@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>After the Vows</title>
+  <defs>
+    <linearGradient id="stone" x1="0" y1="0" x2=".24" y2="1">
+      <stop stop-color="#46334f"/><stop offset=".35" stop-color="#241831"/>
+      <stop offset=".72" stop-color="#150e24"/><stop offset="1" stop-color="#0a0818"/>
+    </linearGradient>
+    <linearGradient id="interior" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#452035"/><stop offset=".58" stop-color="#361932"/><stop offset="1" stop-color="#180c24"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#fff1c4"/><stop offset=".32" stop-color="#ffdc91"/><stop offset=".63" stop-color="#d57054"/>
+      <stop offset=".84" stop-color="#984063"/><stop offset="1" stop-color="#492645"/>
+    </linearGradient>
+    <linearGradient id="rain" x1="0" y1="0" x2="1" y2=".04">
+      <stop stop-color="#55e9ff"/><stop offset=".24" stop-color="#779cfc"/><stop offset=".48" stop-color="#e8bba2"/>
+      <stop offset=".71" stop-color="#ff9c65"/><stop offset="1" stop-color="#ff609b"/>
+    </linearGradient>
+    <linearGradient id="depth" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffdd94"/><stop offset=".17" stop-color="#e07258"/><stop offset=".6" stop-color="#90284a"/>
+      <stop offset=".98" stop-color="#310e34"/>
+    </linearGradient>
+    <radialGradient id="evening" cx=".5" cy="1" r=".96">
+      <stop stop-color="#ffbb69"/><stop offset=".21" stop-color="#f87567"/>
+      <stop offset=".54" stop-color="#ac3259"/><stop offset="1" stop-color="#37163a"/>
+    </radialGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#fff1a5"/><stop offset=".38" stop-color="#ffad5f" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#ff635e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2=".12" y2="1">
+      <stop stop-color="#ad8195"/><stop offset=".4" stop-color="#58374b"/><stop offset="1" stop-color="#140a21"/>
+    </linearGradient>
+    <path id="tile" d="M510 97C306 97 216 91 153 155 93 216 97 289 97 512S94 809 155 870C217 933 302 927 512 927S807 933 869 870C930 809 927 735 927 512S931 216 871 155C808 91 718 97 510 97Z"/>
+    <clipPath id="inset"><use xlink:href="#tile"/></clipPath>
+    <path id="arc" d="M250 768V475a262 262 0 0 1 524 0v293"/>
+    <path id="star" d="M0 -28Q3 -4 21 0Q3 4 0 28Q-3 4 -21 0Q-3 -4 0 -28Z"/>
+  </defs>
+  <use xlink:href="#tile" fill="url(#stone)"/>
+  <g clip-path="url(#inset)">
+    <path d="M98 818 512 612 927 818V928H98Z" fill="#100a20"/>
+    <path d="M250 768V475a262 262 0 0 1 524 0v293L512 625Z" fill="url(#interior)"/>
+    <g fill="none">
+      <use xlink:href="#arc" stroke="url(#rain)" stroke-width="8" transform="translate(-15 -6) scale(1.03 1)"/>
+      <use xlink:href="#arc" stroke="url(#gold)" stroke-width="19"/>
+      <path d="M272 756V475a240 240 0 0 1 480 0V756" stroke="#d3825b" stroke-opacity=".55" stroke-width="3"/>
+      <path d="M321 727V485a191 191 0 0 1 382 0v242" stroke="url(#rain)" stroke-width="7"/>
+      <path d="M334 720V485a178 178 0 0 1 356 0v235" stroke="url(#gold)" stroke-width="15"/>
+    </g>
+    <path d="M397 690V502a115 115 0 0 1 230 0v188Z" fill="url(#evening)"/>
+    <circle cx="512" cy="543" r="199" fill="url(#aura)"/>
+    <circle cx="512" cy="543" r="65" fill="#fff6c3"/>
+    <path d="M397 690V502a115 115 0 0 1 230 0v188" fill="none" stroke="url(#gold)" stroke-width="13"/>
+    <path d="M388 605 442 628 465 622 498 641 557 635 610 606 636 612V702H388Z" fill="#54213e"/>
+    <path d="M386 638 442 646 509 644 595 634 635 620V709H386Z" fill="#260e27"/>
+    <path d="M97 868 449 659H575L927 868M97 757 447 654H577L927 757" fill="none" stroke="url(#rain)" stroke-width="3" opacity=".72"/>
+    <path d="M462 650H562L757 943H267Z" fill="url(#depth)"/>
+    <path d="M512 651 595 929H429Z" fill="url(#aura)" opacity=".44"/>
+    <path d="M384 764 462 650H562L640 764M267 943 454 671M757 943 570 671" fill="none" stroke="url(#gold)" stroke-width="8"/>
+    <path d="M444 679H580M423 709H601M393 755H631M346 827H678M285 920H739" fill="none" stroke="#2e112c" stroke-width="8"/>
+    <path d="M444 675H580M423 705H601M393 751H631M346 823H678M285 916H739" fill="none" stroke="#ffc183" opacity=".55" stroke-width="3"/>
+    <g fill="#ffdf9b"><use xlink:href="#star" transform="translate(512 214) scale(1.95)"/><use xlink:href="#star" transform="translate(196 516)"/><use xlink:href="#star" transform="translate(828 516)"/></g>
+    <g fill="#fff3ca"><use xlink:href="#star" transform="translate(464 458) scale(.42)"/><use xlink:href="#star" transform="translate(568 437) scale(.55)"/></g>
+  </g>
+  <use xlink:href="#tile" fill="none" stroke="url(#edge)" stroke-width="5"/>
+</svg>

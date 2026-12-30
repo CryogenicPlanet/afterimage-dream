@@ -1,0 +1,1 @@
+Package { name: "wedding", ffi: Ffi { symbols: ["reception_start","reception_step"] } }

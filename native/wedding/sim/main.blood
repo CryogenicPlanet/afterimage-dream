@@ -1,0 +1,40 @@
+namespace wedding
+@repr(C) @derive(Copy)
+pub struct Reception { ticks: i32, deadline: i32, tension: i32, partner: i32, outcome: i32 }
+@export("reception_start")
+pub fn start(partner:i32,deadline:i32) -> Reception {
+    Reception { ticks:0, deadline, tension:0, partner, outcome:0 }
+}
+@export("reception_step")
+pub fn step(r:Reception,event:i32) -> Reception {
+    let s=r
+    if s.outcome != 0 { return s }
+    if event == -1 { s.outcome=2 } else if event == -2 {
+        // Pursuers have searched the last sighting and lost the player.
+        if s.tension >= 75 { s.tension = 48 }
+    } else if event == 0 {
+        s.ticks += 1
+        if s.ticks >= s.deadline { s.outcome=3 }
+    } else if event >= 100 {
+        if event - 100 == s.partner { s.outcome=1 }
+        else {s.tension += 35}
+    } else if event > 0 { s.tension += event }
+    if s.tension >= 100 { s.tension=100 }
+    s
+}
+test "identify a guest or lose the dream" {
+    let s=step(start(5,9000),102)
+    assert s.tension==35
+    assert step(s,105).outcome==1
+    assert step(s,65).outcome==0
+    assert step(step(s,65),-1).outcome==2
+    assert step(step(s,65),-2).tension==48
+    assert step(s,-2).tension==35
+    s.ticks=8999
+    assert step(s,0).outcome==3
+}
+test "a program chooses its own clock" {
+    let s=step(start(2,2),0)
+    assert s.outcome==0
+    assert step(s,0).outcome==3
+}

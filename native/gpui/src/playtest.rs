@@ -1,0 +1,277 @@
+//! A keyboard and mouse pilot for regression runs. Uses scene positions only to
+//! aim and plan. All movement is integrated by the player controller.
+use crate::{
+    data::{bearing, heading},
+    game::{Game, Input, clearance},
+};
+use anyhow::{Result, bail, ensure};
+use glam::Vec2;
+
+pub fn aim(g: &mut Game, target: Vec2, pitch: f32) {
+    let yaw = bearing(g.camera.p - target);
+    let a = g.camera.yaw - yaw;
+    g.look(
+        a.sin().atan2(a.cos()) / 0.0032,
+        (g.camera.pitch - pitch) / 0.0032,
+    );
+}
+fn drive(
+    g: &mut Game,
+    mut target: impl FnMut(&Game) -> Vec2,
+    approach: f32,
+    pitch: f32,
+) -> Result<()> {
+    let mut steering = Vec2::ZERO;
+    let mut route = Vec::new();
+    let mut previous = g.camera.p;
+    for tick in 0..60 * 34 {
+        let goal = target(g);
+        let from = g.camera.p;
+        if from.distance(goal) < approach {
+            g.input = Input::default();
+            for _ in 0..12 {
+                g.tick();
+            }
+            aim(g, target(g), pitch);
+            return Ok(());
+        }
+        if tick % 18 == 0 || route.is_empty() {
+            let nearby = g
+                .people
+                .iter()
+                .enumerate()
+                .filter(|(i, b)| {
+                    g.set.present[*i] && b.pos.distance(goal) > 0.72 && b.pos.distance(from) < 9.
+                })
+                .map(|(i, b)| (b.pos, clearance(i) + 0.135))
+                .collect::<Vec<_>>();
+            let end = if g.nav.clear(goal) {
+                goal
+            } else {
+                g.nav.nearest(goal)
+            };
+            route = g
+                .nav
+                .around(from, end, &nearby)
+                .or_else(|| g.nav.route(from, end))
+                .unwrap_or_default();
+            while route.len() > 1 && route.last().unwrap().distance(from) < 0.235 {
+                route.pop();
+            }
+            steering = if tick > 0 && previous.distance(from) < 0.09 {
+                (goal - from).normalize_or_zero().perp()
+                    * if (tick / 90) % 2 == 0 { 1. } else { -1. }
+            } else {
+                Vec2::ZERO
+            };
+            previous = from;
+        }
+        let next = route.last().copied().unwrap_or(goal);
+        if next.distance(from) < 0.16 && route.len() > 1 {
+            route.pop();
+            continue;
+        }
+        let wanted = if steering != Vec2::ZERO {
+            from + steering
+        } else {
+            next
+        };
+        aim(g, wanted, -0.04);
+        g.input = Input {
+            forward: 1.,
+            sprint: from.distance(goal) > 4.5 && next.distance(from) > 1.48,
+            ..Default::default()
+        };
+        let dir = -heading(g.camera.yaw);
+        ensure!(
+            dir.dot((wanted - from).normalize_or_zero()) > 0.99,
+            "camera drift"
+        );
+        g.tick();
+        ensure!(
+            g.nav.player(g.camera.p, 0.),
+            "walked through a solid at {:?}",
+            g.camera.p
+        );
+        ensure!(g.r.outcome == 0, "unexpected ending {}", g.ending());
+    }
+    bail!(
+        "walk stopped at {:?} en route to {:?}, next {:?}",
+        g.camera.p,
+        target(g),
+        route.last()
+    );
+}
+pub fn face_actor(g: &mut Game, id: usize) -> Result<()> {
+    drive(g, |s| s.people[id].pos, 2.49, -0.015)?;
+    ensure!(
+        g.focus() == Some(id) && g.can_talk(id),
+        "could not address {id} at {:?}",
+        g.camera.p
+    );
+    Ok(())
+}
+pub fn face_fixture(g: &mut Game, id: &str) -> Result<()> {
+    let point = g.location(id).unwrap();
+    drive(g, |_| point, 1.94, -0.39)?;
+    ensure!(
+        g.fixture().is_some_and(|(key, _)| key == id),
+        "expected {id} at {point:?}, got {:?} from {:?}",
+        g.fixture(),
+        g.camera.p
+    );
+    Ok(())
+}
+pub fn walk_to(g: &mut Game, point: Vec2) -> Result<()> {
+    drive(g, |_| point, 1.25, 0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{data::*, game::Mode};
+    use glam::vec2;
+    const SEED: u32 = 1737324;
+
+    #[test]
+    fn hotel_on_foot() -> Result<()> {
+        for (index, clue, goal) in [
+            (0, "garden", vec2(0., -11.68)),
+            (1, "suites", vec2(21.95, -1.6)),
+            (2, "garage", vec2(0., 13.3)),
+        ] {
+            let mut g = Game::new(SEED + index)?;
+            g.start();
+            if index == 2 {
+                g.quick_effect("open garage").unwrap()?;
+            }
+            walk_to(&mut g, goal)?;
+            ensure!(g.notes.is_empty(), "knowledge from proximity alone");
+            let q = g
+                .hotel
+                .traces
+                .iter()
+                .find(|t| t.room == clue)
+                .unwrap()
+                .point;
+            drive(&mut g, |_| vec2(q.x, q.z), 2.08, -0.64)?;
+            ensure!(
+                g.use_fixture(),
+                "cannot inspect {} from {:?} (aim {:?})",
+                clue,
+                g.camera.p,
+                q
+            );
+            ensure!(
+                g.opened.contains(clue),
+                "never saw {clue}, at {:?}",
+                g.camera.p
+            );
+            let proof = g
+                .notes
+                .iter()
+                .find_map(|line| (2..=5).find(|&i| line.contains(NAMES[i])));
+            println!(
+                "{} · {clue} via WASD in {:.2} seconds {:?}",
+                g.title(),
+                g.time(),
+                g.notes
+            );
+            let id = proof.ok_or_else(|| anyhow::anyhow!("no identification from {clue}"))?;
+            g.mode(Mode::Notes(Some(id)));
+            g.answer(id);
+            ensure!(g.r.outcome == 1, "incorrect identification");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn private_conversations_on_foot() -> Result<()> {
+        use crate::{
+            bridge::Company,
+            game::{Channel, Follow},
+        };
+        for i in 0..3 {
+            let mut g = Game::new(SEED + i)?;
+            let mut c = Company::new(&Resources::locate()?, true);
+            g.start();
+            let who = Channel::Guest(0);
+            let question = &g.dream.mission().confidence.as_ref().unwrap().request;
+            face_actor(&mut g, 0)?;
+            c.ask(&mut g, who, "Hi", false);
+            assert!(g.overheard(0));
+            c.ask(&mut g, who, question, false);
+            assert!(!g.opened.contains("confidence"));
+            c.ask(&mut g, who, "Could we talk in private?", false);
+            assert_eq!(g.people[0].follow, Some(Follow::Player));
+            c.ask(&mut g, Channel::Architect, "Open the balcony", false);
+            walk_to(&mut g, vec2(8., -12.9))?;
+            for _ in 0..28 * 60 {
+                if g.confidence_ready(0) {
+                    break;
+                }
+                g.tick();
+            }
+            println!(
+                "Walked to {:?}. Mira at {:?}. Listeners {:?}. {}s",
+                g.camera.p,
+                g.people[0].pos,
+                g.people
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, p)| *i != 0 && p.pos.distance(g.people[0].pos) < 3.65)
+                    .map(|(i, p)| (i, p.pos))
+                    .collect::<Vec<_>>(),
+                g.time()
+            );
+            ensure!(
+                g.confidence_ready(0),
+                "Could not get a private moment away from the ballroom"
+            );
+            face_actor(&mut g, 0)?;
+            c.ask(&mut g, who, question, false);
+            ensure!(
+                g.opened.contains("confidence"),
+                "Did not confide: {}",
+                g.speech
+            );
+            let response = g.dialogue.context(who);
+            let choice = (2..=5)
+                .find(|&n| response.contains(NAMES[n]))
+                .ok_or_else(|| anyhow::anyhow!("no name in reply"))?;
+            g.answer(choice);
+            ensure!(g.r.outcome == 1, "bad confidence");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nested_on_foot() -> Result<()> {
+        let mut g = Game::new(SEED)?;
+        g.enable_frame();
+        g.start();
+        face_actor(&mut g, 0)?;
+        g.enter_dream()?;
+        face_actor(&mut g, 2)?;
+        g.enter_dream()?;
+        for key in ["caption", "sheet"] {
+            face_fixture(&mut g, key)?;
+            ensure!(g.use_fixture());
+        }
+        ensure!(g.contract().unwrap().memory().is_some());
+        g.wake()?;
+        face_fixture(&mut g, "camera")?;
+        ensure!(g.use_fixture());
+        walk_to(&mut g, vec2(-1., 7.))?;
+        g.advance(18.);
+        ensure!(
+            g.contract().unwrap().idea().is_some(),
+            "missed the shutter: {}",
+            g.speech
+        );
+        g.wake()?;
+        g.advance(25.);
+        ensure!(g.r.outcome == 1, "missed the wedding: {}", g.speech);
+        Ok(())
+    }
+}

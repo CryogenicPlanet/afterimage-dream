@@ -1,0 +1,1 @@
+Package { name: "station", ffi: Ffi { symbols: ["dream_start", "dream_step","dream_walk", "dream_traverse","dream_lift"] } }

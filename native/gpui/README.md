@@ -1,0 +1,125 @@
+# After the Vows
+
+Walk into a wedding. Find out who Mira plans to leave with before the last car goes. The answer changes with the seed.
+
+**First play.** Press Enter on the invitation, walk up to Mira and press E. Ask her to walk somewhere private, or find the valet and ask about the luggage. You can send someone to investigate on your behalf. Tab opens a separate conversation with the Architect. Try “start the first dance” and watch who leaves the room.
+
+The clock waits on the invitation. Choose a story with the mouse, ← → or 1–4. **P** opens model selection. Start with Enter, a click or movement.
+
+| Story | What you’re after |
+| --- | --- |
+| 1 · After the Vows | Identify Mira’s companion. |
+| 2 · The Glass Negative | Find who took a family photograph. |
+| 3 · Dead Air | Trace a hidden broadcast. |
+| 4 or F · In the Frame | Change what Mira wants out of the wedding portrait. |
+
+See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
+
+## Playing
+
+| Control | Action |
+| --- | --- |
+| Click, mouse | Capture and look around. Arrow keys also work. |
+| WASD, Shift, Space | Walk, sprint, jump. |
+| E | Talk to a named guest or inspect the object you face. Aim down to inspect near someone. |
+| Tab | Change the world privately. |
+| Enter, Escape | Send or cancel. The text field accepts paste and system text input. |
+| N | Pause for evidence. Use ← → to review conversations. In an extraction, choose 1–4 and Enter to answer. |
+| F, R | In the Frame only. Enter the dream of the person in front of you or wake one layer. |
+| M | Mute or unmute the game. |
+| Escape | Pause or resume. While paused, R selects another extraction, F selects In the Frame. |
+| Enter after an ending | Continue with a fresh seed. |
+
+**Dream** measures how much attention the crowd has paid to changes. The second reading belongs to the person in this layer. Someone can trust you while the room turns on you. When the crowd gives chase, break its line of sight. The first three stories can all be solved without violence.
+
+**In the Frame** begins in the same hotel. Stand near Mira, face her and press F. Look for Ada by the platform camera. Enter her dream the same way. The station clock is suspended while you’re in the archive. R brings you back one step. Each world retains its cast, props, timing and physics.
+
+<details>
+<summary>Clues for a second playthrough</summary>
+
+- For an extraction, compare physical clues, interview the witness or follow someone during the performance. “Check the luggage in the garage and report back” sends a guest on a real trip. “Open the garage” can shorten the trip. Darkness, blocked routes and other instructions matter.
+- Give a confidant a reason to talk. Introduce yourself, ask to speak privately and lead them beyond the other guests’ hearing. Ask about the subject of the mystery.
+- In the archive, compare two prints, use the safelight to develop a negative, talk to Ada or watch her open the drawer. Back at the station, try a timer, a mirror or the porter. Let the shutter fire, then wake and watch what Mira does. The two prints come from those actual moments.
+- On the platform, “hold the train” stops the countdown. “Release the train in ninety seconds” starts a new one. “Delay the train by 30 seconds” extends a running one.
+
+</details>
+
+## Queue a change
+
+Press **Tab**, ask for a change and keep moving. Under the clock, a folding diamond shows what the Architect is shaping or trying again. Timers count down in game time. A cue tells you what the change is waiting for. A brief shimmer marks confirmed locations. If a single change lands out of view, turn toward the distance hint. The result says which parts worked and which fell through.
+
+Reopen **Tab** and click **Cancel** beside a change to stop it, even while it’s being prepared. You can queue up to eight scheduled changes per layer. `cancel 1` and `cancel last` target those numbered orders. `clear queue` clears scheduled changes and requests still in line. Use the row’s **Cancel** button for an immediate request already in progress.
+
+| Try saying | What happens |
+| --- | --- |
+| “After the photo, tear Mira’s hem slightly” | The original group photo finishes, then the hem snags. “Mend Mira’s dress” repairs it. |
+| “As they prepare to dance, set the carpet on fire” | The fire starts while the couple gather. A change that misses preparation expires when the dance starts. |
+| “When the dance starts, make it snow” | Snow starts when the couple begin their first turn. |
+| “Lights out in ten seconds” | The current dream counts down ten seconds of play. |
+| “Queue the toast” | The toast waits for the current performance to finish. If the floor is free, it goes next. |
+
+These cues follow the wedding toast, group photograph, first dance and last cars. In the station, the camera countdown and shutter are the photo cues. A hold delays a finish. Calling off the event drops changes that still depend on it. Pausing or going into another layer freezes the queue. Timers, start cues and finish cues can run late if the live Architect is still working. Preparation cues only run while the cast is gathering. World rules are checked again when they fire.
+
+The [queue](src/queue.rs) also accepts script bodies through `onAssemble("dance", "ignite(0,0,0)")`, `after("portrait", "hem(true)")`, `onStart("dance", "w.snow=1")` and `inSeconds(10, "w.dark=true")`. Event names and spoken aliases come from [the schedule](../wedding/situations.json). Timing a supported action does not add a new action to the engine.
+
+## Models and local play
+
+By default Codex Luna handles the Architect and Terra plays the named characters. The game asks for priority on Codex. P also offers one model for both roles, standard Sonnet via Claude Code, or offline play. Live turns use your installed, signed-in CLI and Python 3. They may use the provider’s network and quota. No microphone is recorded by the game. The operating system can supply dictated text to the focused field.
+
+Each role gets its own tools, instructions, observations and conversation. Model calls run off the simulation thread. A response can change the world only through a validated action in the right visit. Recent private dialogue survives an idle reconnection. The unvoiced guests use local routines and pathfinding. If a session fails the game can continue with local dialogue and commands. The pause screen shows the current mode.
+
+Local examples include “first dance”, “group photo”, “make a peephole in the garage wall”, “make it snow”, “gravity 20%”, “tip a candle”, “extinguish”, “restore the candles” and “summon a dragon”. Try “follow me” or “meet me in the garden” with a guest. Free-form new objects use the live Architect’s shape vocabulary. For a single new freestanding object, the Architect can shift placement up to 1.8 metres to leave someone room to walk. Use “exactly” or an explicit script to keep an anchor fixed. New mechanics still need engine support.
+
+## Build and run
+
+On an Apple silicon Mac, open **After the Vows.app** in the Games folder to play the installed copy. The developer build below creates a separate local bundle. The current game uses Rust, GPUI, wgpu and Blood. No Swift build is needed.
+
+Run from this directory with rustup, cargo, Xcode command line tools, Python 3, CMake, Ninja, tar, unzip, curl and shasum. Setup uses a project-local Rust toolchain when the pinned version is unavailable. It finds Blood 0.0.25 via `BLOOD`, the project cache or PATH, and can install a verified local copy on Apple silicon. SDK source archives are verified against pinned SHA-256 digests. The first setup can require network access.
+
+```sh
+./setup.sh
+./run.sh --offline --seed 1737324
+./run.sh --frame
+./run.sh --architect luna --guests sonnet
+```
+
+Rebuild the local app with `./build.sh`. For changes to the native Jolt or Detour bridge run `./native.sh` first. Set `VOWS_NATIVE_LIBS` to use another native build directory. The Rust build compiles the three Blood packages and the QuickJS and Effekseer adapters from current source. The local app’s binary accepts the same arguments.
+
+```sh
+"./After the Vows GPUI.app/Contents/MacOS/after-the-vows" --offline --seed 1737325
+```
+
+The three reference extraction seeds are 1737324, 1737325 and 1737326. A normal launch picks a fresh variant of the first. Use `DREAM_SEED` or `--seed` to repeat a setup. `--agents codex|luna|terra|sonnet` selects a preset. `--offline` disables live sessions. `VOWS_MUTE=1` starts muted. `--portable` switches from native presentation to a GPUI image surface. The latter uses window-relative mouse deltas. Both paths have been checked on Apple silicon. Other operating systems still need platform dependencies, a compatible Blood toolchain and their own build and input tests.
+
+## Verification
+
+```sh
+./check.sh
+./check.sh --headless
+./run.sh --capture .scratch/proof
+./run.sh --memory .scratch/inner
+./run.sh --shot .scratch/detail.png --seed 1737324 \
+  --rule "stage('dance')" --at 13.1 --from 0,1.63,2.58 --to 0,0.97,0 --size 1920x1200
+./run.sh --bench --size 2263x1414
+source ./env.sh
+VOWS_STRESS_SEEDS=720 cargo test --locked varied_full_receptions -- --ignored --nocapture
+VOWS_ALBUM_SEEDS=462 cargo test --locked varied_albums -- --ignored --nocapture
+```
+
+- The default checks exercise Blood, the Python bridge, all Rust packages, offscreen cameras and hidden GPUI interaction. Hidden sessions use no speakers, model providers or OS cursor capture. The portable pass saves composites including the HUD. The native pass checks actual presentations. `--headless` skips the GPUI windows and still needs a GPU adapter.
+- `--shot` applies a validated rule at spawn, advances the actual simulation and sets the camera in metres after the specified time. `--album FILE.png` rebuilds the fictional family contact sheet. `--bench` measures synchronized offscreen gameplay and rendering, excluding window presentation and image readback.
+- To check actual accounts use `./run.sh --agent-check .scratch/live`, optionally with `--agents sonnet`. This opts into three synthetic live turns. Only run ignored `bridge::live` tests when intending to use model quota.
+
+## Where to make changes
+
+- [Cast, clues and objectives](../wedding/missions.json), [schedules and marks](../wedding/situations.json), [individual routines](../wedding/rounds.json) and [the nested story](../layers/in_frame.json) are compiled inputs. The current two kinds of mission have authored rules. Adding another story with the same structure can reuse them.
+- [Scenery](../scenery/README.md) builds seeded geometry, sockets, materials and collision boxes. [Interaction](src/interaction.rs) validates proposed layouts before publishing an edit. [Navigation](src/navigation.rs) replans against changed geometry. The `js:` prefix accepts a bounded body in the same isolated QuickJS world editor used by the Architect.
+- [Game](src/game.rs), [events](src/events.rs) and [wardrobe](src/wardrobe.rs) connect movement to actual performances for eight named people and 32 projections. [Journey](src/journey.rs) suspends each parent world along with its Jolt bodies. [Effekseer](src/sparks.rs) supplies short-lived sprite sprays, [fire](src/fire.rs) handles fuel and moisture and [basin](src/basin.rs) handles ripples.
+- [Host](src/host.rs) owns window events. [Presentation](src/present.rs) isolates macOS surface and cursor code. [Rendering](src/render) uses WGSL and wgpu. [Bridge](src/bridge.rs) owns model processes and queues, and [personas](src/persona.rs) supply each actor’s local context.
+- [People credits](../wedding/anatomy/Wardrobe/CREDITS.md) and notices accompany the meshes. The bundle contains the materials, effect license, original audio data compiled into the game and the Python bridge. Set `DREAM_RESOURCES` to an equivalent directory when working with an unbundled binary.
+
+## Private play records
+
+On macOS, find one folder per run under `~/Library/Application Support/After the Vows GPUI/Runs`. Other hosts use the XDG state directory. Override with `VOWS_RUNS`. The run begins when you enter the world. `Run.json` includes the latest status and selected models, `Transcript.md` records the exchanges and photographs, and `Gameplay.jsonl` is the structured timeline. These contain dialogue and spoilers. A run left in the playing state after a crash has its last saved timeline. The recorder covers game events and in-world camera prints. It never records the desktop.
+
+Each sampled frame in `Gameplay.jsonl` carries a `layout_id`. The first sample for each revision contains a `layout` object with the final prop positions, procedural parts, removals and cuts for that layer. Use these coordinates to inspect where an edit landed. The original tool input may describe a spot someone walked into. The log is for diagnostics and does not resume a saved session.

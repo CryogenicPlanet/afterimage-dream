@@ -1,0 +1,190 @@
+{
+  "mpfb.zip": {
+    "url": "https://codeload.github.com/makehumancommunity/mpfb2/zip/30c159e4632ce72a6c0c6ec9650987cf432608cc",
+    "sha256": "baf69086f830150770a4ff4cad5e57adaf5b8be35def8daf9b962b9528acb72a"
+  },
+  "system.zip": {
+    "url": "https://files.makehumancommunity.org/asset_packs/makehuman_system_assets/makehuman_system_assets_cc0.zip",
+    "sha256": "b542127a8e25547c7c29c19f2d1d2adb9a664c80396ecd694095dbc8028a0107"
+  },
+  "motion/LICENSE": {
+    "url": "https://raw.githubusercontent.com/memoriesrohit/avatar-studio/2fd9ec82fbe1613d40ae38aadcca3f410725f740/LICENSE",
+    "sha256": "463e1d949eadc76ab09d6b47579a137903a0a109527eb8bbf0c68446d72dc7c7"
+  },
+  "motion/THIRD_PARTY_NOTICES.md": {
+    "url": "https://raw.githubusercontent.com/memoriesrohit/avatar-studio/2fd9ec82fbe1613d40ae38aadcca3f410725f740/THIRD_PARTY_NOTICES.md",
+    "sha256": "8f94ab609a0e609933d229a0ecd4a7a45454bc2856f50d3e5173504935beab5d"
+  },
+  "motion/daniel_formal.glb": {
+    "url": "https://raw.githubusercontent.com/memoriesrohit/avatar-studio/2fd9ec82fbe1613d40ae38aadcca3f410725f740/models/daniel_formal.glb",
+    "sha256": "11cd9aba59f694ddd09e32e838b61df70c408c5a8ddf69faa038efeeeebee869"
+  },
+  "motion/sophia_formal.glb": {
+    "url": "https://raw.githubusercontent.com/memoriesrohit/avatar-studio/2fd9ec82fbe1613d40ae38aadcca3f410725f740/models/sophia_formal.glb",
+    "sha256": "329af2fbc680355ac09488a4eedae15650ad0a6b48e71aef304129aed2e170a3"
+  },
+  "library/1317/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/920730419/jacket_bowtie_pants.obj",
+    "sha256": "10e273f7eeb2238df1e2c6b7c3013fcb00a868f8e9fc88513e94e2204b20de49"
+  },
+  "library/1317/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/504968278/jacket_bowtie_pants.mhclo",
+    "sha256": "ec88fc4b60531e0c601bd0f553576f32d54b49821990aae0f3f23391af65ba1c"
+  },
+  "library/1317/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/578541360/SuitBowtie-diff2.png",
+    "sha256": "9c386f415b3624527ea73b7772eceb35afb1e30a1cc92cd7d78c99ce997b6c0b"
+  },
+  "library/1613/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/43572611/dress_keyhole_neck.obj",
+    "sha256": "01a4158a5b5ab1a70f8d78e015084ccbdc1af84d29f5c949a19113beaa18bd05"
+  },
+  "library/1613/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/700741083/dress_keyhole_neck.mhclo",
+    "sha256": "c167b8e68fd4d837f2e6b94b803a08111d6ee6866809adc2ac703e5b7bc87d18"
+  },
+  "library/1613/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/9632860/ZebraD.png",
+    "sha256": "8bb1750470c8d3bad3bffc3330eae9504e3cddf9c481bb22cb4bafe56f090a69"
+  },
+  "library/1730/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1276044616/dress_camisole_full_skirt.obj",
+    "sha256": "bcfc40134106228563e7dc85385b4b06585d21a5103ff249658fba9526cc8d7a"
+  },
+  "library/1730/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/754988546/dress_camisole_full_skirt.mhclo",
+    "sha256": "be6932ff7c09e7b5ef74c6b3575485265b20996f791729c363df089979aade2f"
+  },
+  "library/1730/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/2008325146/CamisoleDressUV.png",
+    "sha256": "564bac9a17874ec4785b62a37a7646bfb6e4b427ac7748bd8303d1d864dad5a3"
+  },
+  "library/1732/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1692806016/shoes_loafers.obj",
+    "sha256": "049cbcef32217b60f112c3bb4e84305aa82f3eeb274478cdb16697affeb0a057"
+  },
+  "library/1732/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1711036613/shoes_loafers.mhclo",
+    "sha256": "e4b70c1620f9fa57b482873182d6abe31750c45f2010c2d62d541dabea0194a7"
+  },
+  "library/1732/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/740904737/Loafers.png",
+    "sha256": "252128dcb209798c7f792c74236ca4a9ac4d4525dfbbcbbbe0fa3cc37860688e"
+  },
+  "library/1732/normals": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1420679582/LoafersNORM.png",
+    "sha256": "8506deea7cb4c474f9b7adfc055e4d518fa9a8ef5ce65191a390642f4dba0327"
+  },
+  "library/1733/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1446875473/suit3.obj",
+    "sha256": "1412a998988f19696e00637afd69e64499d727a0c6ab7527f8713129990f0e43"
+  },
+  "library/1733/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/510129102/suit3.mhclo",
+    "sha256": "e5457dffafce4a5f44e179278c712e64a040b5e5e3aa41f15ed8100be5694c01"
+  },
+  "library/1733/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/388942934/NewSuit3.png",
+    "sha256": "7a3fa6cf10d3fcc2946469efcf066e2f5898d1a9dfa10a3df4a1ff2495dc17dc"
+  },
+  "library/1733/normals": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/981547466/NewSuit3-norm.png",
+    "sha256": "118115b7ecd7254e3f0da718ac728ca9113ae602ba6e77f59b7272490eb87f95"
+  },
+  "library/1734/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/2133708220/flats_ballet.obj",
+    "sha256": "80fd320014dacaa1a58740ae5ee8a37ab32bac05c6f68ddebf1ad1b4a1c86b8c"
+  },
+  "library/1734/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1461460635/flats_ballet.mhclo",
+    "sha256": "9c7336e6b07c7fb004e8c7bb0bd6bc6c49208d7e9fdf09ae5702d1f279d96e4a"
+  },
+  "library/1734/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/2089192867/BalletFlats.png",
+    "sha256": "f72c35c56b670e0936b548090e1f362220e6abbb2cec210674c1c86a5864ef12"
+  },
+  "library/1734/normals": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/963214952/BalletFlatsPlainNorm.png",
+    "sha256": "2162a61c88fdd2b85e7bfea8c1e260cdd679838a66c0c6ed79b77188a02f7b94"
+  },
+  "library/1739/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/498549891/fem_suit2.obj",
+    "sha256": "a322ac52ac113b08e5436dea787768180740c86db7e0a2b07b274b36a16467b3"
+  },
+  "library/1739/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1226282714/fem_suit2.mhclo",
+    "sha256": "3156c2113c18028dd8d12f3d4ad77b29008cd982a444f86f5d18be003240929c"
+  },
+  "library/1739/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/648894738/Fsuit2.png",
+    "sha256": "b3f0a27b957783696a6b9bed71ba73779831515418a72d3f4680cdc972ce990a"
+  },
+  "library/1739/normals": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/688993424/Fsuit2-norm.png",
+    "sha256": "2ce673245d1fb62b6aec0e785bb498268aaeef25a2576612393cc4ddc7cfc8bd"
+  },
+  "library/1740/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1303697806/suit_double_breasted.obj",
+    "sha256": "6bdfe62ca674b169db7a8a3b1df7508e194ed21ab0d252e8ff29a1c0c54e201f"
+  },
+  "library/1740/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1225819979/suit_double_breasted.mhclo",
+    "sha256": "f2a801dcdc36add906e5ec86712007059d6a799585a4434eefab2a10521293f7"
+  },
+  "library/1740/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/112206485/DB-suit.png",
+    "sha256": "0bc92b75e95e4d9a7e2d5f0d9ce1dad6ed442442d4d93217d3fd3984e5ac5a26"
+  },
+  "library/1740/normals": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/695583191/DB-suit-norm.png",
+    "sha256": "e319cfe8f91fc473a85e38303ecc70b48f427877d367bfbbeed9e2c59f30c94f"
+  },
+  "library/1746/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/582146889/suit_dinner_jacket.obj",
+    "sha256": "76ab0a64933f23c08d721524b21be47a9bfd2dae159b01d24ee47137862d6f49"
+  },
+  "library/1746/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/465326663/suit_dinner_jacket.mhclo",
+    "sha256": "ef83aa8df98402e5523d67c1557dcaa301e2dc8d168f77cfd6561f3e22a53d00"
+  },
+  "library/1746/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1069130588/SuitDinnerJacket.png",
+    "sha256": "83d78368f20b5a5dda93ec1828f8ba70af3acda30b0b2b6a682126e276a0af4f"
+  },
+  "library/1746/normals": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/2120985563/SuitDinnerJacket-norm.png",
+    "sha256": "c8e5628ac38c45e92afc9ee6f2df384219a7298bcbde7995132a954b98b929d7"
+  },
+  "library/1854/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1771346703/dress_midi_halter.obj",
+    "sha256": "6091ab3ef6352f997ef1207150b07918b776089461853baded57680d4c8b4918"
+  },
+  "library/1854/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/661335185/dress_midi_halter.mhclo",
+    "sha256": "1ab5986d058dd9a0dc6872f24ef8a47aa171835db8a0dab67c4d8ba97e9da0df"
+  },
+  "library/1854/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/858496719/DressClothUV.png",
+    "sha256": "e426a20f1f1f47b08910263945e8312e4f2087bd68d278845e0e13dc4230f5f1"
+  },
+  "library/1855/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1580237591/dress_long_fluted_skirt.obj",
+    "sha256": "57f2c71a5ceacea90847450d209ad10ede175cbb2fa2a8590e49f84f56c91157"
+  },
+  "library/1855/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/1968/1355097364/dress_long_fluted_skirt.mhclo",
+    "sha256": "3325e36d35ff7e6413c772eddbd23923277963bcab4a9c123dcb42398ef12b62"
+  },
+  "library/3542/obj": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/6969/1290786254/Messy_Bun.obj",
+    "sha256": "9a8459c14a483eeb02e218be21a9f1120e3f279e48669982f4effccfed0836ba"
+  },
+  "library/3542/mhclo": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/6969/1954641260/Messy_Bun.mhclo",
+    "sha256": "44379cf4376b7c35cedefdee761d6b21da3d0239f96083775b52594ff0bae8cd"
+  },
+  "library/3542/diffuse": {
+    "url": "https://files.makehumancommunity.org/sites/default/files/clothes/6969/515268817/messybuntex.png",
+    "sha256": "547960b27c6ec446cbab5613cc7642b75c111fcc006a345e299d8c1a6099b941"
+  }
+}

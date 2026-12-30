@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Somnia · The three doors</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#fbf4ee;font:15px system-ui}
+main{max-width:900px;margin:auto;background:#101127;color:#f8f2e7;border-radius:16px;overflow:hidden;padding:16px}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{font:11px ui-monospace,monospace;letter-spacing:2px;color:#c3bce7}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;touch-action:manipulation}
+#reset{font-size:19px}
+h1{font:normal clamp(22px,4vw,32px) Georgia,serif;text-align:center;margin:9px 0 5px}
+#thought{text-align:center;color:#fbcfa0;font:italic 17px Georgia,serif;min-height:42px;padding:4px 0}
+section{position:relative;isolation:isolate}
+canvas{width:100%;display:block;border-radius:8px}
+.door{position:absolute;top:21%;height:50%;width:23%;transform:translateX(-50%);display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:0}
+.door span{background:#151631ec;padding:4px 8px;border:1px solid #ffffff47;border-radius:20px;font-size:clamp(11px,2vw,14px)}
+.door:hover span{background:#494472}
+.door.watch span{background:#ffda9e;color:#25172e}
+.door:disabled{cursor:default}
+footer{margin-top:14px;min-height:54px}
+#hint{color:#d6d1e9;font-size:14px;line-height:1.45;max-width:410px}
+#go{border-radius:999px;background:#fbdda9;color:#211c37;padding:12px 19px;font-weight:650;white-space:nowrap}
+#go:disabled{opacity:.5}
+@media(max-width:510px){footer{flex-direction:column;text-align:center}#hint{font-size:13px}#go{width:100%}main{padding:12px}#thought{font-size:15px}}
+</style>
+<main>
+<header><b>S O M N I A</b><span id="level"></span><button aria-label="Restart dream" id="reset">↻</button></header>
+<h1 id="goal"></h1>
+<div id="thought" aria-live="polite"></div>
+<section>
+<canvas width="1440" height="840"></canvas>
+<button class="door" style="left:20%"><span></span></button>
+<button class="door" style="left:50%"><span></span></button>
+<button class="door" style="left:80%"><span></span></button>
+</section>
+<footer><div id="hint"></div><button id="go"></button></footer>
+</main>
+<script>
+const $=s=>document.querySelector(s), doors=[...document.querySelectorAll('.door')]
+const c=$('canvas').getContext('2d'), x=[144,360,576], names=['Sea','Pines','City']
+const dreams=[
+ [0,0,[1,2,0],'I’d know the sound of those waves anywhere.'],
+ [2,1,[1,1,2],'It smells like rain on pine needles.'],
+ [1,2,[2,0,2],'All those lit windows. One of them was mine.']
+]
+let round,target,want,rooms,phase,watch,start,choice,finish,changes,flashes,scar
+const go=$('#go'),hint=$('#hint'),thought=$('#thought')
+function begin(n){
+ round=n
+ const [dest,desire,initial,line]=dreams[n]
+ target=dest;want=desire;rooms=initial.slice()
+ phase='edit';start=performance.now();changes=0;watch=1;flashes=[-999,-999,-999];scar=-1
+ $('#level').textContent='DREAM 0'+(n+1)+' / 03'
+ $('#goal').textContent='Lead her through door '+['I','II','III'][target]+'.'
+ thought.textContent='“'+line+'”'
+ hint.textContent='Tap a door to change it while she looks away. Give her just one place she wants to go.'
+ go.textContent='Let her choose';go.disabled=false
+ labels()
+}
+function labels(){
+ doors.forEach((d,i)=>{
+ const lit=phase==='edit'&&watch===i
+ d.disabled=phase!=='edit'
+ d.classList.toggle('watch',lit)
+ d.firstChild.textContent=(lit?'◉ ':'')+names[rooms[i]]
+ d.setAttribute('aria-label','Door '+(i+1)+', '+names[rooms[i]]+(lit?', watched':''))
+ })
+}
+function result(win,line,tip){
+ phase=win?'won':'lost'
+ thought.textContent='“'+line+'”';hint.textContent=tip
+ $('#goal').textContent=win?(round===2?'The memory is yours.':'She chose door '+['I','II','III'][target]+'.'):'She woke up.'
+ go.disabled=false;go.textContent=win?(round===2?'Play again':'Go deeper'):'Retry'
+ labels()
+}
+function gaze(now){
+ const beat=Math.max(0,now-start)/[2100,1650,1300][round]
+ const order=[1,2,1,0],k=Math.floor(beat)%4
+ if(watch!==order[k]){watch=order[k];labels()}
+ return beat%1
+}
+doors.forEach((d,i)=>d.onclick=()=>{
+ if(phase!=='edit')return
+ const now=performance.now()
+ if(i===watch){
+ scar=i;result(false,'That door just changed in front of me.','Wait until the gold light moves off the door before you change it.');return
+ }
+ rooms[i]=(rooms[i]+1)%3;changes++;flashes[i]=now;labels()
+})
+go.onclick=()=>{
+ if(phase==='walking')return
+ if(phase!=='edit')return begin(phase==='won'?(round+1)%3:round)
+ const options=[0,1,2].filter(i=>rooms[i]===want)
+ if(options.length!==1){
+ result(false,options.length?'How can the same place be here twice?':'It’s gone. I can’t find it.', 'Leave exactly one door showing '+names[want]+'.');return
+ }
+ choice=options[0];finish=performance.now()+1350;phase='walking';go.disabled=true;labels()
+ thought.textContent='“There it is.”';hint.textContent='She’s following the memory…'
+}
+$('#reset').onclick=()=>begin(round)
+function rect(a,b,w,h,color){c.fillStyle=color;c.fillRect(a,b,w,h)}
+function circle(a,b,r,color){c.fillStyle=color;c.beginPath();c.arc(a,b,r,0,Math.PI*2);c.fill()}
+function poly(color,...p){c.fillStyle=color;c.beginPath();for(let j=0;j<p.length;j+=2)c.lineTo(p[j],p[j+1]);c.closePath();c.fill()}
+function sky(y,h,...colors){const g=c.createLinearGradient(0,y,0,y+h);colors.forEach((s,i)=>g.addColorStop(i/(colors.length-1),s));return g}
+const rand=i=>Math.abs(Math.sin(i*211.7+3.7)*1734.96)%1
+function arch(){const p=new Path2D();p.moveTo(-61,272);p.arc(0,155,61,Math.PI,2*Math.PI);p.lineTo(61,272);p.closePath();return p}
+const frame=arch()
+function portal(i,t,light){
+ const v=rooms[i]
+ c.save();c.translate(x[i],0)
+ c.lineWidth=12;c.strokeStyle='#171531';c.stroke(frame)
+ c.save();c.clip(frame)
+ rect(-64,90,128,188,[
+ sky(90,185,'#194696','#70e8ed','#2a5090'),
+ sky(92,185,'#326172','#fbdfad','#31867b'),
+ sky(92,185,'#5f3e96','#ff957e','#e35b70')][v])
+ circle(16,148,19,'#fff6ce')
+ if(v===0){
+ rect(-62,180,124,95,sky(180,95,'#278fbc','#172454'))
+ for(let j=0;j<90;j++)rect(rand(j)*132-72+5*Math.sin(t+j),181+rand(j+44)*92,rand(j+8)*31,1,'#abffff88')
+ for(let j=0;j<22;j++)rect(11+7*Math.sin(t*2+j),181+j*3,10+rand(j)*9,1.5,'#fff6c9aa')
+ }else if(v===1){
+ for(let j=0;j<3;j++){
+ const col=['#679895','#296461','#103843'][j]
+ for(let k=0;k<13;k++){
+ const a=k*12-70,b=142+j*24+rand(k+j*47)*48
+ for(let m=0;m<4;m++)poly(col,a,b+m*10,a-8-m*2,b+25+m*10,a+8+m*2,b+25+m*10)
+ rect(a-6,b+50,13,105,col)
+ }}
+ }else{
+ for(let j=0;j<2;j++)for(let k=0;k<9;k++){
+ const a=k*16-67,b=149+rand(k+j*20)*55+j*37
+ rect(a,b,17,130,j?'#241634':'#693660');rect(a+7,b-10,1,10,'#492450')
+ for(let m=0;m<30;m++)if(rand(m*k+j+2)>.51)rect(a+3+m%3*4,b+4+Math.floor(m/3)*7,2,3,'#ffce89')
+ }}
+ rect(-65,90,130,184,'rgba(255,255,255,'+Math.max(0,1-(t*1000-flashes[i])/320)+')')
+ c.restore()
+ c.strokeStyle=scar===i?'#ff605c':light?'#ffe3a3':'#d7d2fb';c.lineWidth=light?4:1.5;c.stroke(frame)
+ c.textAlign='center';c.fillStyle='#fff7db';c.font='22px Georgia';c.fillText(['I','II','III'][i],0,77)
+ if(i===target)poly('#ffe097',0,35,6,45,0,55,-6,45)
+ c.restore()
+}
+function draw(now){
+ const t=now/1000,f=phase==='edit'?gaze(now):0
+ c.setTransform(2,0,0,2,0,0)
+ rect(0,0,720,420,sky(0,307,'#12132e','#483b80','#e48b99','#ffcb99'))
+ for(let j=0;j<128;j++)circle(rand(j)*720,rand(j+700)*212,rand(j+250)*1.3,'#fff6edb0')
+ for(let j=0;j<3;j++)for(let k=0;k<28;k++){
+ const a=k*30-45+10*Math.sin(t*.14+j),b=208+j*32+30*rand(k+31*j)
+ circle(a,b,24+rand(k*3+j)*32,['#a16aa0','#654e88','#342d5a'][j])
+ }
+ rect(0,272,720,150,sky(272,150,'#574672','#201e46','#11122a'))
+ for(let i=0;i<3;i++){
+ poly(['#51dffc45','#67d9ad45','#ff8a9945'][rooms[i]],x[i]-60,272,x[i]+60,272,x[i]+99,420,x[i]-99,420)
+ portal(i,t,phase==='edit'&&watch===i)
+ }
+ for(let j=0;j<450;j++)rect(rand(j)*755-35+6*Math.sin(t+j),273+rand(j+55)*148,rand(j+9)*52,1,j%4?'#19153555':'#ffd9d339')
+ if(phase==='edit'){
+ const a=x[watch]
+ poly('#ffde903a',360,336,a-63,268,a-63,149,a+63,149,a+63,268)
+ rect(a-47,82,94*(1-f),4,'#ffe19d')
+ }
+ const p=phase==='walking'?Math.min(1,1-(finish-now)/1350):phase==='won'?1:0
+ c.save();c.translate(360+(x[choice??1]-360)*p,406-143*p);c.scale(1-p*.46,1-p*.46)
+ const step=p>0&&p<1?Math.sin(t*17)*6:0
+ for(const side of [-1,1])rect(side*6-3,-29,5,28+side*step,'#0c0b21')
+ poly('#101027',-9,-67,9,-67,21,-17,-22,-17)
+ circle(0,-73,11,'#100e25');circle(-7,-79,6,'#100e25')
+ poly('#ff766a',-10,-66,10,-66,9,-61,-10,-61,-31,-54,-55,-60+6*Math.sin(t*3),-31,-59)
+ c.restore()
+ if(phase==='walking'&&now>=finish){
+ if(choice===target)result(true,['We buried it under the pier.','Dad carved our initials into a tree.','Apartment 6B. The key’s under the mat.'][round],changes+' changes. '+['You found the shore. Follow her deeper.','One more memory. She’s looking around faster.','You found the key without asking her for it.'][round])
+ else result(false,'I found it. But who are you?', 'She followed '+names[want]+'. Move that memory to the door marked ♦.')
+ }
+ requestAnimationFrame(draw)
+}
+begin(0);requestAnimationFrame(draw)
+</script>
+</html>

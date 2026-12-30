@@ -1,0 +1,245 @@
+//! Fit an overskirt to the bodice on the formal rig. Preserve the mannequin's
+//! torso, undergarment and actual shoes. A single joint driven by both feet
+//! supports the bottom edge so that crossing the legs never splits the fabric.
+use super::{BONES, Part, SkinVertex};
+use anyhow::{Result, ensure};
+use glam::{Mat4, Vec3, vec3};
+use std::f32::consts::TAU;
+
+const SEAMS: usize = 168;
+const ROWS: usize = 56;
+const HEIGHT: f32 = 1.054;
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn silk(t: f32, angle: f32) -> Vec3 {
+    let side = angle.sin();
+    let front = angle.cos();
+    let back = (-front).max(0.);
+    let fall = t.powf(1.45);
+    let hem = smooth(0.81, 1., t);
+    let waist = smooth(0., 0.026, t);
+    let hip = smooth(0., 0.225, t);
+    let flare = 0.163 + 0.052 * hip + 0.177 * fall + 0.063 * hem;
+    let spread = 0.112
+        + 0.034 * hip
+        + 0.193 * fall
+        + 0.059 * hem
+        + back * back * (0.144 * hem + 0.056 * fall);
+    let gather = 0.0053 * waist + 0.024 * fall;
+    let tail = t * t * (0.04 * side - 0.12 * back);
+    let a = angle + 0.055 * (3. * angle + t * 1.6).sin() + tail;
+    let folds = gather
+        * ((13. * a + 0.4 * t).sin()
+            + 0.56 * (22. * a - 1.2 * t).sin()
+            + 0.35 * (7. * a + 2. * t).cos());
+    let sash = 0.0042 * ((t - 0.022) * 133.).cos() * waist * (1. - smooth(0.034, 0.052, t));
+    let trim = smooth(0., 0.013, t);
+    let drape = folds + sash - 0.027 * (1. - trim);
+    let y =
+        HEIGHT * (1. - t) + 0.008 + t * t * t * (0.004 * (9. * angle + 0.147).cos() - 0.003 * back);
+    vec3(
+        (flare + drape) * side,
+        y,
+        (spread + drape) * front + 0.058 - 0.032 * hip - 0.03 * hem,
+    )
+}
+
+fn vertex(row: usize, col: usize) -> SkinVertex {
+    let step = row as f32 / ROWS as f32;
+    // Finer rings at the waistband.
+    let t = step * (0.44 + 0.56 * step);
+    let u = col as f32 / SEAMS as f32;
+    let a = TAU * u;
+    let tangent = silk(t, a + 0.003) - silk(t, a - 0.003);
+    let rise = silk((t - 0.003).max(0.), a) - silk((t + 0.003).min(1.), a);
+    let normal = tangent.cross(rise).normalize();
+    let train = smooth(0.075, 0.87, t);
+    let top = (1. - smooth(0., 0.21, t)) * (1. - train);
+    SkinVertex {
+        pos: silk(t, a).into(),
+        normal: normal.into(),
+        uv: [u, t],
+        joints: [BONES as u16, 1, 2, 3],
+        weights: [train, 1. - train - 0.84 * top, 0.51 * top, 0.33 * top],
+    }
+}
+
+pub fn fit(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) -> Result<()> {
+    let mut first = 0;
+    let Some(part) = parts.iter_mut().find(|p| {
+        if p.kind == "bridal" {
+            true
+        } else {
+            first += p.indices;
+            false
+        }
+    }) else {
+        return Ok(());
+    };
+    let last = first + part.indices;
+    let mut cloth = Vec::with_capacity(part.indices + ROWS * SEAMS * 6);
+    for tri in i[first..last].as_chunks::<3>().0 {
+        if tri.iter().any(|&idx| v[idx as usize].pos[1] > 0.967) {
+            cloth.extend_from_slice(tri);
+        }
+    }
+    let start = v.len();
+    ensure!(
+        start + (ROWS + 1) * SEAMS <= u16::MAX as usize,
+        "Overskirt exceeds wardrobe vertex limit"
+    );
+    for row in 0..=ROWS {
+        for col in 0..SEAMS {
+            v.push(vertex(row, col));
+            if row < ROWS {
+                let a = (start + row * SEAMS + col) as u16;
+                let b = (start + row * SEAMS + (col + 1) % SEAMS) as u16;
+                cloth.extend_from_slice(&[
+                    a,
+                    a + SEAMS as u16,
+                    b,
+                    b,
+                    a + SEAMS as u16,
+                    b + SEAMS as u16,
+                ]);
+            }
+        }
+    }
+    part.indices = cloth.len();
+    i.splice(first..last, cloth);
+    Ok(())
+}
+
+/// Compute lift from the longer step while keeping the back edge grounded.
+pub fn hem(body: Mat4, support: f32, feet: [Mat4; 2]) -> Mat4 {
+    let mut base = body;
+    base.w_axis.y = support;
+    let inv = base.inverse();
+    let toes = feet
+        .into_iter()
+        .zip([1., -1.])
+        .map(|(foot, side)| (inv * foot).transform_point3(vec3(0.177 * side, 0.041, 0.221)));
+    let reach = toes
+        .map(|p| {
+            let lateral = (p.x.abs() - 0.105).max(0.);
+            p.z + 0.59 * lateral + 0.76 * p.y.max(0.)
+        })
+        .fold(0., f32::max);
+    let heel = feet
+        .into_iter()
+        .zip([1., -1.])
+        .map(|(foot, side)| {
+            let p = (inv * foot).transform_point3(vec3(0.178 * side, 0.053, -0.012));
+            -p.z + 0.49 * (p.x.abs() - 0.095).max(0.) + p.y.max(0.)
+        })
+        .fold(0., f32::max);
+    let travel = (reach - 0.29).clamp(0., 0.46);
+    let drag = (heel - 0.28).clamp(0., 0.34);
+    base * Mat4::from_translation(vec3(0., 0., (travel - drag) * 0.54))
+        * Mat4::from_scale(vec3(
+            1. + (travel + drag) * 0.29,
+            1.,
+            1. + (travel + drag) * 1.91,
+        ))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wardrobe::{Gesture, Motion, Performance, Wardrobe};
+    use glam::{Vec2, Vec3Swizzles};
+    #[test]
+    fn hem_encloses_steps() {
+        let dir = crate::data::Resources::locate().unwrap().wardrobe;
+        let cast = Wardrobe::load(&dir).unwrap();
+        let actor = &cast.actors()[0];
+        let (mut v, mut i) = actor.mesh(&dir).unwrap();
+        let mut parts = actor.parts.clone();
+        let first = v.len();
+        fit(&mut v, &mut i, &mut parts).unwrap();
+        assert!(
+            v[first..]
+                .iter()
+                .all(|p| p.normal.into_iter().all(f32::is_finite)
+                    && (p.weights.iter().sum::<f32>() - 1.).abs() < 1e-5)
+        );
+        assert_eq!(i.len(), parts.iter().map(|p| p.indices).sum::<usize>());
+        let mut head = 0;
+        let shoes = parts
+            .iter()
+            .find_map(|p| {
+                let offset = head;
+                head += p.indices;
+                (p.kind == "shoe").then_some(&i[offset..head])
+            })
+            .unwrap();
+        // Test the real shoe outline against the draped fabric, including
+        // the narrow point where each individual fold turns inward.
+        for f in 0..300 {
+            let time = f as f32 / 60.;
+            let angle = time * 1.2;
+            let duet = f >= 120;
+            let motion = Motion {
+                pos: Vec2::new(0., 2.),
+                yaw: angle,
+                gesture: if duet {
+                    Gesture::Duet
+                } else {
+                    Default::default()
+                },
+                gait: if duet { 0. } else { 1. },
+                travel: time * 1.5,
+                ..Default::default()
+            };
+            let pose = cast.sample(
+                0,
+                &motion,
+                time,
+                Performance {
+                    clock: time,
+                    yaw: angle,
+                    beat: time * 9.,
+                    ..Default::default()
+                },
+            );
+            let at = |p: &SkinVertex| -> Vec3 {
+                p.joints
+                    .iter()
+                    .zip(p.weights)
+                    .map(|(&j, w)| pose.bones[j as usize].transform_point3(p.pos.into()) * w)
+                    .sum()
+            };
+            let mut rings: [Option<Vec<Vec2>>; ROWS + 1] = std::array::from_fn(|_| None);
+            for &idx in shoes.iter().step_by(113) {
+                let point = at(&v[idx as usize]);
+                let p = point.xz();
+                let highest = point.y;
+                let mut row = ROWS;
+                while row > 0 && at(&v[first + SEAMS * row]).y < highest {
+                    row -= 1;
+                }
+                let points = rings[row].get_or_insert_with(|| {
+                    v[first + SEAMS * row..first + SEAMS * (row + 1)]
+                        .iter()
+                        .map(|p| at(p).xz())
+                        .collect()
+                });
+                let mut inside = false;
+                for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+                    if (a.y > p.y) != (b.y > p.y)
+                        && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x
+                    {
+                        inside = !inside;
+                    }
+                }
+                assert!(
+                    inside,
+                    "shoe outside at frame {f} in row {row} at {p:?}, high step {highest}"
+                );
+            }
+        }
+    }
+}

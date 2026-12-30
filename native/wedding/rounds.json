@@ -1,0 +1,55 @@
+{
+  "refuges": ["garden", "suites", "kitchen", "garage", "balcony"],
+  "rounds": {
+    "Bride": [
+      {"place":"photo","offset":[-2.1,0.9],"face":"ballroom","what":"Standing for a portrait","action":"pose"},
+      {"place":"toast","offset":[1.75,1.1],"face":"bar","what":"Greeting family"},
+      {"place":"garden","offset":[-5.1,0.6],"face":"garden","what":"Taking a breath by the fountain","action":"watch"},
+      {"place":"ballroom","offset":[-2.45,3.5],"face":"toast","what":"Listening for the piano"}
+    ],
+    "Groom": [
+      {"place":"bar","offset":[1.4,0.8],"face":"ballroom","what":"Welcoming old friends","action":"cheers"},
+      {"place":"toast","offset":[-1.2,0.65],"face":"ballroom","what":"Rehearsing the toast"},
+      {"place":"photo","offset":[-2.92,-0.61],"face":"photo","what":"Waiting for a photograph","action":"pose"}
+    ],
+    "Photographer": [
+      {"place":"photo","offset":[0.15,0.88],"face":"ballroom","what":"Checking the angle from the tripod","action":"camera"},
+      {"place":"bar","offset":[2.2,-0.95],"face":"toast","what":"Taking candid photographs","action":"camera"},
+      {"place":"garden","offset":[4.2,1.4],"face":"balcony","what":"Framing the skyline","action":"camera"},
+      {"place":"photo","offset":[-0.62,-1.05],"face":"photo","what":"Sorting the prints","action":"print"}
+    ],
+    "Pianist": [
+      {"place":"toast","offset":[-3.0,0.0],"face":"toast","action":"piano","what":"Playing the grand piano"},
+      {"place":"bar","offset":[1.1,-0.21],"face":"bar","what":"Getting a drink","action":"cheers"},
+      {"place":"kitchen","offset":[2.1,-0.6],"face":"kitchen","what":"Taking a break with the staff"}
+    ],
+    "Old friend": [
+      {"place":"suites","offset":[-1.4,0.42],"face":"suites","what":"Looking for a room number"},
+      {"place":"photo","offset":[-2.3,-0.85],"face":"photo","what":"Choosing a photograph","action":"print"},
+      {"place":"garden","offset":[-4.1,-1.4],"face":"garden","what":"Watching the water","action":"watch"}
+    ],
+    "Best man": [
+      {"place":"toast","offset":[2.1,0.6],"face":"toast","what":"Checking on the groom"},
+      {"place":"bar","offset":[1.2,1.6],"face":"ballroom","what":"Sharing a drink","action":"cheers"},
+      {"place":"garden","offset":[5.9,-2.1],"face":"garden","what":"Looking for a quiet spot"}
+    ],
+    "Planner": [
+      {"place":"kitchen","offset":[-0.6,-1.35],"face":"kitchen","what":"Checking the dinner service"},
+      {"place":"toast","offset":[-1.6,1.2],"face":"ballroom","what":"Counting seats"},
+      {"place":"garage","offset":[-2.2,-1.7],"face":"garage","what":"Counting the cars","action":"tickets"}
+    ],
+    "Valet": [
+      {"place":"garage","offset":[-2.6,1.4],"face":"garage","what":"Sorting the claim tickets","action":"tickets"},
+      {"place":"garage","offset":[2.5,-2.1],"face":"garage","what":"Watching the luggage","action":"watch"},
+      {"place":"garage","offset":[-1.6,1.7],"face":"garage","what":"Checking the last pick-up","action":"tickets"}
+    ],
+    "Guest": [
+      {"place":"bar","offset":[1.2,0.2],"face":"ballroom","what":"Catching up over drinks","action":"cheers"},
+      {"place":"photo","offset":[-1.2,0.0],"face":"photo","what":"Looking through the photographs","action":"print"},
+      {"place":"garden","offset":[-4.25,0.25],"face":"garden","what":"Watching the fountain","action":"watch"},
+      {"place":"ballroom","offset":[2.4,3.25],"face":"toast","what":"Catching up with friends"},
+      {"place":"toast","offset":[-1.5,0.4],"face":"ballroom","what":"Talking over dinner"},
+      {"place":"ballroom","offset":[-3.2,4.5],"face":"ballroom","what":"Greeting the next table"}
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+# Character credits
+
+The clothed characters are fitted from [MakeHuman Community](https://static.makehumancommunity.org/about/license.html) hm08 data. The base mesh, rig, weights and adult morph targets are from [MPFB](https://github.com/makehumancommunity/mpfb2/tree/30c159e4632ce72a6c0c6ec9650987cf432608cc/src/mpfb/data). The MakeHuman system assets supply the skin maps, eyes, hair, lashes and brows. CC0. Base mesh copyright holders at the time of release were Data Collection AB, Joel Palmius and Jonas Hauquier.
+
+- [Margaret Toigo](https://static.makehumancommunity.org/assets/assetpacks/suits01.html) created the selected CC0 suits and shoes, IDs 1317, 1732, 1733, 1734, 1739, 1740 and 1746, and the [CC0 dresses](https://static.makehumancommunity.org/assets/assetpacks/dress01.html) 1613, 1730, 1854 and 1855. The fluted gown uses an ivory satin finish in place of the original pattern.
+- The CC0 Messy Bun asset 3542 credits Umongus and Rehman.
+- The in-place clips are derived from [Rohit Biradar's Avatar Studio](https://github.com/memoriesrohit/avatar-studio/tree/2fd9ec82fbe1613d40ae38aadcca3f410725f740) based on [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox). The original skeletons were retargeted and the root travel removed. The MIT texts are included as `AvatarStudio-LICENSE` and `AvatarStudio-THIRD_PARTY_NOTICES.md`. Keep both with copies or substantial portions of the clips.

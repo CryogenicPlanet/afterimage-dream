@@ -1,0 +1,348 @@
+use crate::{
+    geometry::{Instance, Vertex},
+    stage::LightPoint,
+    wardrobe::SkinVertex,
+};
+use wgpu::*;
+pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
+pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+pub const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
+
+pub struct Pipelines {
+    pub occlusion: BindGroupLayout,
+    pub cast_shadow: RenderPipeline,
+    pub object_shadow: RenderPipeline,
+    pub common: BindGroupLayout,
+    pub cloth: BindGroupLayout,
+    pub glass: BindGroupLayout,
+    pub film: BindGroupLayout,
+    pub opaque: RenderPipeline,
+    pub skin: RenderPipeline,
+    pub alpha: RenderPipeline,
+    pub sky: RenderPipeline,
+    pub particles: RenderPipeline,
+    pub grains: RenderPipeline,
+    pub optical: [RenderPipeline; 3],
+    pub post: RenderPipeline,
+}
+fn layout(d: &Device, name: &str, bindings: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
+    layout_from(d, name, bindings, 0)
+}
+fn layout_from(
+    d: &Device,
+    name: &str,
+    bindings: &[(ShaderStages, BindingType)],
+    start: u32,
+) -> BindGroupLayout {
+    let entries = bindings
+        .iter()
+        .enumerate()
+        .map(|(i, (s, t))| BindGroupLayoutEntry {
+            binding: start + i as u32,
+            visibility: *s,
+            ty: *t,
+            count: None,
+        })
+        .collect::<Vec<_>>();
+    d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some(name),
+        entries: &entries,
+    })
+}
+pub fn group(d: &Device, l: &BindGroupLayout, items: &[BindingResource]) -> BindGroup {
+    group_from(d, l, items, 0)
+}
+pub fn group_from(
+    d: &Device,
+    l: &BindGroupLayout,
+    items: &[BindingResource],
+    start: u32,
+) -> BindGroup {
+    let entries = items
+        .iter()
+        .enumerate()
+        .map(|(i, r)| BindGroupEntry {
+            binding: start + i as u32,
+            resource: r.clone(),
+        })
+        .collect::<Vec<_>>();
+    d.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        layout: l,
+        entries: &entries,
+    })
+}
+
+impl Pipelines {
+    pub fn new(d: &Device, output: TextureFormat) -> Self {
+        let sampled = (
+            ShaderStages::FRAGMENT,
+            BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+        );
+        let sampler = (
+            ShaderStages::FRAGMENT,
+            BindingType::Sampler(SamplerBindingType::Filtering),
+        );
+        let uniform = (
+            ShaderStages::VERTEX_FRAGMENT,
+            BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        );
+        let storage = (
+            ShaderStages::VERTEX,
+            BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        );
+        let depth = (
+            ShaderStages::FRAGMENT,
+            BindingType::Texture {
+                sample_type: TextureSampleType::Depth,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+        );
+        let volume = (
+            ShaderStages::FRAGMENT,
+            BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D3,
+                multisampled: false,
+            },
+        );
+        let comparison = (
+            ShaderStages::FRAGMENT,
+            BindingType::Sampler(SamplerBindingType::Comparison),
+        );
+        let occlusion = layout(d, "Silhouette", &[uniform, storage]);
+        let common = layout(
+            d,
+            "Stage",
+            &[
+                uniform, storage, sampler, sampled, sampled, sampled, sampled, sampled, sampled,
+                sampled, depth, comparison, sampled, sampled, volume, volume, sampled,
+            ],
+        );
+        let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);
+        let glass = layout_from(d, "Planar surfaces", &[sampled, sampled, sampler], 3);
+        let film = layout(
+            d,
+            "Negative",
+            &[
+                sampled, sampler, uniform, uniform, volume, depth, sampled, sampled, sampled,
+            ],
+        );
+        let scope = d.push_error_scope(ErrorFilter::Validation);
+        let shader = d.create_shader_module(ShaderModuleDescriptor {
+            label: Some("The Grand Hotel"),
+            source: ShaderSource::Wgsl(
+                format!(
+                    "{}\n{}\n{}\n{}\n{}",
+                    dream_scenery::MATERIALS,
+                    dream_scenery::vista::FINISH,
+                    dream_scenery::FIRE,
+                    include_str!("light.wgsl"),
+                    include_str!("hotel.wgsl")
+                )
+                .into(),
+            ),
+        });
+        let grading = d.create_shader_module(include_wgsl!("film.wgsl"));
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            for module in [&shader, &grading] {
+                for m in pollster::block_on(module.get_compilation_info()).messages {
+                    eprintln!("{}", m.message);
+                }
+            }
+            panic!("Cannot compile the rendering pipeline: {e}");
+        }
+        let new = |vs: &str,
+                   fs: &str,
+                   bindings: &[Option<&BindGroupLayout>],
+                   buffers: &[Option<VertexBufferLayout>],
+                   blend: Option<BlendState>,
+                   writes: bool| {
+            let finish = fs == "film";
+            let fullscreen = matches!(fs, "film" | "soft" | "wide" | "air");
+            let module = if fullscreen { &grading } else { &shader };
+            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some(fs),
+                bind_group_layouts: bindings,
+                immediate_size: 0,
+            });
+            d.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(fs),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module,
+                    entry_point: Some(vs),
+                    buffers,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: (!fullscreen).then_some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(writes),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some(fs),
+                    targets: &[Some(ColorTargetState {
+                        format: if finish { output } else { HDR },
+                        blend,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let buildings = [
+            Some(VertexBufferLayout {
+                array_stride: size_of::<Vertex>() as u64,
+                step_mode: VertexStepMode::Vertex,
+                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Float32x4],
+            }),
+            Some(VertexBufferLayout {
+                array_stride: size_of::<Instance>() as u64,
+                step_mode: VertexStepMode::Instance,
+                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4],
+            }),
+        ];
+        let actors = [Some(VertexBufferLayout {
+            array_stride: size_of::<SkinVertex>() as u64,
+            step_mode: VertexStepMode::Vertex,
+            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Uint16x4],
+        })];
+        let sparks = [Some(VertexBufferLayout {
+            array_stride: size_of::<LightPoint>() as u64,
+            step_mode: VertexStepMode::Instance,
+            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4],
+        })];
+        let add = BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        };
+        let opaque = new(
+            "building",
+            "roomPixel",
+            &[Some(&common), Some(&glass)],
+            &buildings,
+            None,
+            true,
+        );
+        let alpha = new(
+            "building",
+            "roomPixel",
+            &[Some(&common), Some(&glass)],
+            &buildings,
+            Some(BlendState::ALPHA_BLENDING),
+            false,
+        );
+        let skin = new(
+            "person",
+            "clothPixel",
+            &[Some(&common), Some(&cloth)],
+            &actors,
+            None,
+            true,
+        );
+        let additive = Some(BlendState {
+            color: add,
+            alpha: BlendComponent {
+                src_factor: BlendFactor::Zero,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+        });
+        let particles = new(
+            "sprites",
+            "sparkPixel",
+            &[Some(&common)],
+            &sparks,
+            additive,
+            false,
+        );
+        let mut grains = actors.clone();
+        grains[0].as_mut().unwrap().step_mode = VertexStepMode::Instance;
+        let grains = new(
+            "coatGrain",
+            "grainPixel",
+            &[Some(&common)],
+            &grains,
+            additive,
+            false,
+        );
+        let sky = new("screen", "sky", &[Some(&common)], &[], None, false);
+        let optical =
+            ["soft", "wide", "air"].map(|f| new("screen", f, &[Some(&film)], &[], None, false));
+        let post = new("screen", "film", &[Some(&film)], &[], None, false);
+        let silhouettes = |vs: &str, buffers: &[Option<VertexBufferLayout>]| {
+            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some(vs),
+                bind_group_layouts: &[Some(&occlusion)],
+                immediate_size: 0,
+            });
+            d.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(vs),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    buffers,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: DepthBiasState {
+                        constant: 2,
+                        slope_scale: 1.4,
+                        clamp: 0.,
+                    },
+                }),
+                multisample: MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let cast_shadow = silhouettes("castShadow", &actors);
+        let object_shadow = silhouettes("objectShadow", &buildings);
+        Self {
+            common,
+            glass,
+            cloth,
+            film,
+            opaque,
+            alpha,
+            skin,
+            sky,
+            particles,
+            grains,
+            post,
+            optical,
+            occlusion,
+            cast_shadow,
+            object_shadow,
+        }
+    }
+}

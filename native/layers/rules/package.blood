@@ -1,0 +1,1 @@
+Package { name: "exposure", ffi: Ffi { symbols: ["exposure_new","exposure_step"] } }

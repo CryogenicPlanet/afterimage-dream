@@ -1,0 +1,732 @@
+//! Roles choose where to go. The movement layer below has no knowledge of
+//! the story. It steers around occupied space on top of the Detour corridor.
+use crate::{
+    data::*,
+    game::{DT, Game, clearance},
+    geometry::hash,
+    navigation::Routes,
+    wardrobe::CAST,
+};
+use dream_scenery::piano::STAND_Z;
+use glam::{Vec2, Vec3Swizzles, vec2};
+use serde::Deserialize;
+use std::{collections::BTreeMap, sync::LazyLock};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stop {
+    place: String,
+    offset: [f32; 2],
+    face: String,
+    what: String,
+    #[serde(default)]
+    action: Gesture,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct House {
+    refuges: Vec<String>,
+    rounds: BTreeMap<String, Vec<Stop>>,
+}
+static HOUSE: LazyLock<House> = LazyLock::new(|| {
+    let h: House = serde_json::from_str(include_str!("../../wedding/rounds.json")).unwrap();
+    assert!(!h.refuges.is_empty() && h.refuges.iter().all(|s| place(s).is_some()));
+    for job in JOBS.into_iter().chain(["Guest"]) {
+        let stops = &h.rounds[job];
+        assert!(!stops.is_empty());
+        for s in stops {
+            assert!(place(&s.place).is_some() && place(&s.face).is_some() && !s.what.is_empty());
+            assert_ne!(s.action, Gesture::Duet);
+        }
+    }
+    h
+});
+
+#[derive(Default)]
+pub struct Intent {
+    next: usize,
+    face: Option<Vec2>,
+    gesture: Gesture,
+    velocity: Vec2,
+    detour: i8,
+    stalled: f32,
+    best: f32,
+    retry: f32,
+}
+impl Intent {
+    /// Expose a station only for as long as its prop exists. A removed or
+    /// relocated instrument can never keep an invisible player seated.
+    pub fn station(&self, mood: &Mood) -> Option<Vec2> {
+        let p = self.face?;
+        (self.gesture == Gesture::Piano
+            && mood.props.iter().any(|v| v.asset == "piano" && v.at() == p))
+        .then_some(p + Vec2::Y * STAND_Z)
+    }
+    pub fn begin(&mut self, id: usize, mood: &Mood, nav: &Routes) -> Option<Vec2> {
+        let job = JOBS.get(id)?;
+        let stop = &HOUSE.rounds[*job][0];
+        if stop.action != Gesture::Piano {
+            return None;
+        }
+        let p = stop.keyboard(mood)?;
+        if !nav.clear(p + Vec2::Y * STAND_Z) {
+            return None;
+        }
+        self.next = 1;
+        self.face = Some(p);
+        self.gesture = Gesture::Piano;
+        self.station(mood)
+    }
+    pub fn interrupt_missing_station(&mut self, mood: &Mood) -> bool {
+        if self.gesture == Gesture::Piano && self.station(mood).is_none() {
+            self.cancel();
+            return true;
+        }
+        false
+    }
+    pub fn new(i: usize, seed: u32) -> Self {
+        Self {
+            next: (hash(seed as usize + i * 371) * 144.) as usize,
+            best: f32::INFINITY,
+            ..Default::default()
+        }
+    }
+    pub fn watch(&mut self, point: Vec2) {
+        self.face = Some(point);
+        self.gesture = Gesture::Watch;
+    }
+    pub fn cancel(&mut self) {
+        *self = Self {
+            next: self.next,
+            best: f32::INFINITY,
+            ..Default::default()
+        };
+    }
+}
+
+pub fn table_party(nav: &Routes, occupied: &[Vec2], seed: u32, i: usize) -> (Vec2, f32) {
+    // Small conversational groups with a clear aisle and clear kitchen and
+    // service doors. Don't put someone inside a seat when the room changes.
+    let pockets = [
+        vec2(-3.2, 5.95),
+        vec2(3.1, 5.3),
+        vec2(-6.9, 0.3),
+        vec2(6.4, -0.6),
+        vec2(-2.75, -5.7),
+        vec2(3.13, -4.8),
+        vec2(-8.5, -2.15),
+        vec2(8.45, 2.58),
+        vec2(-3.72, -0.74),
+        vec2(3.32, -0.57),
+        vec2(3.21, 7.76),
+    ];
+    let g = (i - NAMES.len()) / 3;
+    let center = pockets[g % pockets.len()];
+    let angle = hash(seed as usize + 31 * g) * std::f32::consts::TAU
+        + (i % 3) as f32 * std::f32::consts::TAU / 3.;
+    let mut distance = -1.;
+    let mut candidate = center;
+    for k in 0..120 {
+        let q = center + heading(angle + k as f32 * 2.4) * (0.72 + k as f32 * 0.024);
+        if !nav.clear(q) || q.x.abs() < 1.91 || q.y > 8.44 || q.x.abs() > 9.4 {
+            continue;
+        }
+        let gap = occupied
+            .iter()
+            .map(|v| v.distance_squared(q))
+            .fold(4., f32::min);
+        // A pocket between two pieces of furniture can fit a body while
+        // having no route out. Only seat arrivals connected to the floor.
+        if gap <= distance || nav.approach(q, Vec2::ZERO).is_none() {
+            continue;
+        }
+        if gap > distance {
+            candidate = q;
+            distance = gap;
+        }
+        if gap > 1.0 {
+            break;
+        }
+    }
+    (candidate, bearing(center - candidate))
+}
+
+impl Stop {
+    fn keyboard(&self, mood: &Mood) -> Option<Vec2> {
+        let mark = place(&self.place)? + Vec2::from_array(self.offset);
+        mood.props
+            .iter()
+            .filter(|p| p.asset == "piano")
+            .map(Prop::at)
+            .min_by(|a, b| {
+                a.distance_squared(mark)
+                    .total_cmp(&b.distance_squared(mark))
+            })
+    }
+}
+
+impl Game {
+    /// Prefer a nearby unclaimed spot to standing on a prop or queuing
+    /// behind somebody else trying to reach exactly the same point.
+    pub fn landing(&self, id: usize, around: Vec2, radius: f32) -> Option<Vec2> {
+        self.landing_where(id, around, radius, |_| true)
+    }
+    pub(crate) fn landing_where(
+        &self,
+        id: usize,
+        around: Vec2,
+        radius: f32,
+        accept: impl Fn(Vec2) -> bool,
+    ) -> Option<Vec2> {
+        let start = self.people[id].pos;
+        (0..42).find_map(|k| {
+            let a = k as f32 * 2.4 + id as f32 * 0.55;
+            let v = around + heading(a) * radius * (k as f32 / 41.).sqrt();
+            if !self.nav.clear(v)
+                || !accept(v)
+                || v.distance(self.camera.p) < clearance(id) + 0.12
+                || self.people.iter().enumerate().any(|(j, p)| {
+                    id != j
+                        && self.set.present[j]
+                        && p.route.first().unwrap_or(&p.pos).distance_squared(v) < 0.93
+                })
+                || self
+                    .director
+                    .current
+                    .as_ref()
+                    .is_some_and(|r| r.duet() && (r.center - v).length() < 2.4)
+            {
+                return None;
+            }
+            self.nav.approach(start, v).map(|_| v)
+        })
+    }
+
+    pub fn round(&mut self, id: usize) {
+        let job = JOBS.get(id).copied().unwrap_or("Guest");
+        let stops = &HOUSE.rounds[job];
+        let start = self.people[id].intent.next;
+        for k in 0..stops.len() {
+            let s = &stops[(start + k) % stops.len()];
+            if self.mood.snow >= 0.7 && matches!(s.place.as_str(), "balcony" | "garden") {
+                continue;
+            }
+            if s.action == Gesture::Pose && self.avoids_portrait(id) {
+                continue;
+            }
+            if s.action == Gesture::Piano {
+                let Some(p) = s.keyboard(&self.mood) else {
+                    continue;
+                };
+                let goal = p + Vec2::Y * STAND_Z;
+                if self.landing(id, goal, 0.).is_some()
+                    && self.go(
+                        id,
+                        goal,
+                        &s.what,
+                        31. + self.people[id].pos.distance(goal) / 1.4,
+                    )
+                {
+                    let who = &mut self.people[id].intent;
+                    who.next = start + k + 1;
+                    who.face = Some(p);
+                    who.gesture = Gesture::Piano;
+                    return;
+                }
+                continue;
+            }
+            let p = place(&s.place).unwrap() + Vec2::from_array(s.offset);
+            let Some(q) = self.landing(id, p, if id < 8 { 1.65 } else { 2.9 }) else {
+                continue;
+            };
+            let duration = 10. + self.rng(14) as f32 + self.people[id].pos.distance(q) / 1.45;
+            if self.go(id, q, &s.what, duration) {
+                let who = &mut self.people[id].intent;
+                who.next = start + k + 1;
+                who.face = place(&s.face);
+                who.gesture = s.action;
+                return;
+            }
+        }
+        self.people[id].next = self.time() + 3.;
+    }
+
+    pub fn resting(&self, id: usize) -> Option<(Vec2, Gesture)> {
+        let a = &self.people[id];
+        if let Some(face) = a.intent.face
+            && a.intent.gesture != Gesture::Idle
+        {
+            if a.intent.gesture == Gesture::Piano
+                && !a
+                    .intent
+                    .station(&self.mood)
+                    .is_some_and(|p| a.pos.distance(p) < 0.025)
+            {
+                return None;
+            }
+            return Some((face, a.intent.gesture));
+        }
+        if let Some(target) = a.follow {
+            use crate::game::Follow;
+            return Some((
+                match target {
+                    Follow::Player => self.camera.p,
+                    Follow::Guest(i) => self.people[i].pos,
+                },
+                Gesture::Watch,
+            ));
+        }
+        if self.mood.fire
+            || self.set.room().is_some()
+            || self.time() < a.directed
+            || (id < NAMES.len() && a.intent.face.is_none())
+        {
+            return None;
+        }
+        let mut nearest = 2.2 * 2.2;
+        let mut other = None;
+        for (j, b) in self.people.iter().enumerate() {
+            if j == id || !self.set.present[j] || !b.route.is_empty() || self.director.owns(j) {
+                continue;
+            }
+            let d = b.pos.distance_squared(a.pos);
+            if d < nearest && self.nav.straight(a.pos, b.pos) {
+                nearest = d;
+                other = Some(b.pos);
+            }
+        }
+        other
+            .or(a.intent.face)
+            .map(|target| (target, Gesture::Idle))
+    }
+
+    /// Local reflexes run without the model. An arrival breaks up a dance
+    /// only if one of the participants can actually see the danger.
+    pub fn startle(&mut self, alarms: &[Vec2]) {
+        if alarms.is_empty() || self.mood.fire {
+            return;
+        }
+        let mut witnesses = vec![];
+        for (i, a) in self.people.iter().enumerate() {
+            if !self.set.present[i] || a.hunter.is_some() || self.at_chat(i) || self.set.working(i)
+            {
+                continue;
+            }
+            let distance = |q: Vec2| a.pos.distance(q);
+            if let Some(&at) = alarms
+                .iter()
+                .filter(|&&p| distance(p) < 9. && self.sees(i, p, 0.48))
+                .min_by(|&&x, &&y| distance(x).total_cmp(&distance(y)))
+            {
+                witnesses.push((i, at));
+            }
+        }
+        if witnesses
+            .iter()
+            .any(|&(i, _)| self.director.mark(i).is_some_and(|m| m.required))
+        {
+            self.hold("The party recoils.");
+        }
+        let now = self.time();
+        for (i, p) in witnesses {
+            let free = self.people[i].directed <= now;
+            if self.director.mark(i).is_some() {
+                self.release(i);
+            }
+            let old = self.people[i].pos;
+            let range = old.distance(p);
+            let end = now + 3.1 + hash(i + 779) * 2.4;
+            let d = if range < 0.15 {
+                heading(hash(i) * std::f32::consts::TAU)
+            } else {
+                (old - p).normalize()
+            };
+            let target = if range <= 5.6 {
+                let stride = (1.87 - 0.21 * range) * (0.74 + hash(i + 88) * 0.44);
+                self.landing_where(i, old + d * stride, 1.33, |q| {
+                    q.distance(p) > range + 0.36
+                        && q.distance(old) < 2.48
+                        && self.nav.straight(old, q)
+                })
+            } else {
+                None
+            };
+            let a = &mut self.people[i];
+            a.notice.shock = Some((p, end));
+
+            // Keep explicit instructions and real conversations intact. A
+            // guest following the player should still do so after a scare.
+            if a.follow.is_none() && free {
+                a.direct(
+                    target.into_iter().collect(),
+                    "Recoiling from the dragon",
+                    end,
+                );
+                a.directed = end - 0.35;
+            }
+        }
+    }
+    pub fn evacuate(&mut self, first: bool) {
+        let hot = &self.world.fire.hot;
+        let threatened = |p: Vec2| hot.iter().any(|q| q.xz().distance_squared(p) < 7.);
+        let mut exits: Vec<_> = match self.set.room() {
+            Some(room) => room
+                .places
+                .iter()
+                .map(|(key, target)| (key.as_str(), Vec2::from_array(target.at)))
+                .collect(),
+            None => HOUSE
+                .refuges
+                .iter()
+                .map(|s| (s.as_str(), place(s).unwrap()))
+                .collect(),
+        };
+        exits.retain(|(_, p)| !threatened(*p));
+        let mut load = BTreeMap::<&str, usize>::new();
+        let mut moves = vec![];
+        for i in 0..CAST {
+            let a = &self.people[i];
+            if !self.set.present[i] || a.hunter.is_some() {
+                continue;
+            }
+            if !first
+                && a.activity.starts_with("Escaping")
+                && !threatened(*a.route.first().unwrap_or(&a.pos))
+                && (!a.route.is_empty() || self.nav.clear(a.pos))
+            {
+                continue;
+            }
+            let rank = |(key, p): &(&str, Vec2)| {
+                let cost = a.pos.distance(*p);
+                let pressure = load.get(key).copied().unwrap_or(0) as f32;
+                cost + 1.85 * pressure
+                    + if threatened(a.pos.lerp(*p, 0.24)) {
+                        8.
+                    } else {
+                        0.
+                    }
+            };
+            exits.sort_by(|a, b| rank(a).total_cmp(&rank(b)));
+            for &(key, center) in &exits {
+                let available = |q: Vec2| {
+                    !threatened(q)
+                        && moves
+                            .iter()
+                            .all(|(_, p, _): &(usize, Vec2, &str)| q.distance(*p) > 0.98)
+                };
+                let Some(q) = self.landing_where(i, center, 4.7, available) else {
+                    continue;
+                };
+                moves.push((i, q, key));
+                *load.entry(key).or_default() += 1;
+                break;
+            }
+        }
+        for (i, p, exit) in moves {
+            let line = if self.set.room().is_some() {
+                "Escaping the fire".into()
+            } else {
+                format!("Escaping to the {exit}")
+            };
+            self.go(i, p, &line, 25.);
+        }
+    }
+}
+
+#[derive(Default, Copy, Clone)]
+struct Neighbour {
+    pos: Vec2,
+    velocity: Vec2,
+    radius: f32,
+}
+
+fn separation(i: usize, j: usize) -> f32 {
+    if i == 0 || j == 0 { 0.735 } else { 0.57 }
+}
+
+impl Game {
+    /// Actors have maximal freedom on their Detour corridor. Only search for
+    /// another heading when the next step or its short preview is obstructed.
+    pub fn walk_actor(&mut self, i: usize, target: Vec2) {
+        let a = &self.people[i];
+        let at = a.pos;
+        let delta = target - at;
+        let distance = delta.length();
+        let hunt = a.hunter.is_some();
+        let step = DT
+            * if hunt {
+                3.65
+            } else if self.mood.fire {
+                2.7
+            } else if self.director.mark(i).is_some_and(|m| {
+                m.required
+                    || self
+                        .dream
+                        .mission()
+                        .opportunity
+                        .as_ref()
+                        .is_some_and(|o| self.dream.answer == i && m.action == o.action)
+            }) || self.set.working(i)
+                || a.errand.is_some()
+            {
+                1.83
+            } else {
+                1.55
+            };
+        let max = distance.min(step);
+        let dest = a.route[0];
+        let mut near = [Neighbour::default(); CAST + 1];
+        let mut count = 0;
+        let mut add = |pos: Vec2, radius: f32, velocity: Vec2| {
+            if (radius + 1.1).powi(2) > pos.distance_squared(at) {
+                near[count] = Neighbour {
+                    pos,
+                    radius,
+                    velocity,
+                };
+                count += 1;
+            }
+        };
+        add(self.camera.p, clearance(i), Vec2::ZERO);
+        if let Some(r) = &self.director.current
+            && r.duet()
+            && !r.marks[i].is_some_and(|m| m.required)
+            && r.marks[0].is_some()
+        {
+            add(r.center, 1.73, Vec2::ZERO);
+        }
+        for (j, b) in self.people.iter().enumerate() {
+            if i != j && self.set.present[j] {
+                add(
+                    b.pos,
+                    separation(i, j),
+                    if b.route.is_empty() {
+                        Vec2::ZERO
+                    } else {
+                        b.intent.velocity
+                    },
+                );
+            }
+        }
+        let near = &near[..count];
+        let direction = delta.normalize_or_zero();
+        let inside = !self.nav.clear(at);
+        let preferred = a.intent.detour;
+        let mut best = at;
+        let mut winning = f32::NEG_INFINITY;
+        let mut bias = 0;
+        let preview = distance.min(0.57);
+        for k in 0_i32..=18 {
+            // Each passes to their right on a head-on approach. Hold the side
+            // while blocked to avoid frame-to-frame steering oscillations.
+            let sign = if k % 2 == 1 { 1 } else { -1 };
+            let side = if k == 0 { 0 } else { sign as i8 };
+            let angle = (sign * ((k + 1) / 2)) as f32 * 0.236;
+            let v = if k == 0 {
+                direction
+            } else {
+                Vec2::from_angle(angle).rotate(direction)
+            };
+            let q = at + v * max;
+            if !(self.nav.clear(q) || (inside && self.nav.player(q, 0.))) {
+                continue;
+            }
+            let mut score = v.dot(direction);
+            if preferred != 0 && side != preferred && side != 0 {
+                score -= 0.23
+            }
+            if k != 0 && !inside && !self.nav.clear(at + v * preview.min(0.26)) {
+                score -= 0.63;
+            }
+            for b in near {
+                let to = b.pos - at;
+                let radius = b.radius.min(to.length());
+                if q.distance_squared(b.pos) + 1e-7 < radius * radius {
+                    score = f32::NEG_INFINITY;
+                    break;
+                }
+                let ahead = v * preview - b.velocity * (preview * DT / step);
+                let closest =
+                    to - ahead * (to.dot(ahead) / ahead.length_squared().max(1e-6)).clamp(0., 1.);
+                score -= (radius + 0.055 - closest.length()).clamp(0., 0.45) * 4.;
+            }
+            if score > winning {
+                best = q;
+                winning = score;
+                bias = side;
+            }
+            if winning > 0.999 {
+                break;
+            }
+        }
+        let clock = self.time();
+        let a = &mut self.people[i];
+        a.pos = best;
+        let motion = best - at;
+        a.intent.velocity += (motion / DT - a.intent.velocity) * 0.24;
+        a.intent.detour = bias;
+        if let Some(p) = a
+            .notice
+            .startled(clock)
+            .filter(|_| !hunt && !self.mood.fire && a.follow.is_none())
+        {
+            a.turn(bearing(p - at), 9.);
+        } else if motion.length_squared() > 1e-9 {
+            a.turn(bearing(motion), 12.);
+        }
+        // Skip a missed intermediate waypoint once the following leg is
+        // accessible. Keep the final sub-cell approach exact for interactions.
+        let shortcut = a.route.len() > 1 && distance < 0.90 && {
+            let next = a.route[a.route.len() - 2];
+            let v = next - best;
+            near.iter().all(|b| {
+                let t = ((b.pos - best).dot(v) / v.length_squared().max(1e-6)).clamp(0., 1.);
+                (best + t * v).distance(b.pos) > b.radius
+            }) && self.nav.straight(best, next)
+        };
+        if best.distance_squared(target) < 1e-7 || shortcut {
+            a.route.pop();
+            a.intent.best = f32::INFINITY;
+            a.intent.stalled = 0.;
+            a.intent.detour = 0;
+            return;
+        }
+        if distance < a.intent.best - 0.038 {
+            a.intent.best = distance;
+            a.intent.stalled = 0.;
+        } else {
+            a.intent.stalled += DT;
+        }
+        if a.intent.stalled < 0.56 || clock < a.intent.retry {
+            return;
+        }
+        self.sidestep(i, dest, near);
+    }
+
+    fn sidestep(&mut self, i: usize, dest: Vec2, near: &[Neighbour]) {
+        let now = self.time();
+        let a = &self.people[i];
+        let at = a.pos;
+        let required = self.director.mark(i).is_some_and(|m| m.required) || self.set.working(i);
+        if !required
+            && !self.director.owns(i)
+            && a.hunter.is_none()
+            && at.distance(dest) < 1.22
+            && near.iter().any(|p| p.pos.distance(dest) < p.radius)
+        {
+            self.people[i].route.clear();
+            return;
+        }
+        let mut avoid = Vec::with_capacity(near.len());
+        for b in near {
+            if b.pos.distance(dest) > b.radius + 0.02 {
+                avoid.push((b.pos, b.radius + 0.055));
+            }
+        }
+        for (j, b) in self.people.iter().enumerate() {
+            if i != j
+                && self.set.present[j]
+                && b.route.is_empty()
+                && at.distance(b.pos) > 1.68
+                && dest.distance(b.pos) > separation(i, j)
+            {
+                avoid.push((b.pos, separation(i, j) + 0.04));
+            }
+        }
+        let path = self
+            .nav
+            .around(at, dest, &avoid)
+            .or_else(|| self.nav.route(at, dest));
+        let a = &mut self.people[i];
+        if let Some(route) = path {
+            a.route = route;
+        } else {
+            a.route.clear();
+        }
+        a.intent.retry = now + 0.74;
+        a.intent.stalled = 0.;
+        a.intent.best = f32::INFINITY;
+    }
+}
+
+impl Game {
+    /// Passers-by yield to a guest trying to get to the stage. Validate the
+    /// short side step against the room, other guests and their reservations.
+    pub fn give_way(&mut self) {
+        if !self.step_no.is_multiple_of(9) {
+            return;
+        }
+        let now = self.time();
+        for i in 0..CAST {
+            let walker = &self.people[i];
+            let Some(&waypoint) = walker.route.last() else {
+                continue;
+            };
+            if !(self.director.owns(i)
+                || self.set.working(i)
+                || self.mood.fire
+                || walker.directed > now
+                || walker.follow.is_some()
+                || walker.intent.stalled > 0.2)
+            {
+                continue;
+            }
+            let from = walker.pos;
+            let forward = (waypoint - from).normalize_or_zero();
+            let end = walker.route[0];
+            let dir = forward.perp();
+            for j in 0..CAST {
+                let b = &self.people[j];
+                if i == j
+                    || !self.set.present[j]
+                    || b.hunter.is_some()
+                    || !b.route.is_empty()
+                    || self.at_chat(j)
+                    || self.director.owns(j)
+                    || self.set.working(j)
+                    || b.directed > now
+                    || b.follow.is_some()
+                {
+                    continue;
+                }
+                let pos = b.pos;
+                let delta = pos - from;
+                let side = delta.dot(dir);
+                if !(0.04..1.61).contains(&delta.dot(forward))
+                    || side.abs() > separation(i, j) + 0.14
+                {
+                    continue;
+                }
+                let right = if side < 0. { -dir } else { dir };
+                let destinations = [
+                    right,
+                    -right,
+                    right * 1.3 + forward * 0.5,
+                    -right * 1.3 + forward * 0.5,
+                    forward * 1.25,
+                ];
+                for offset in destinations {
+                    let q = pos + offset;
+                    if q.distance(end) < separation(i, j) + 0.12
+                        || q.distance(self.camera.p) < clearance(j) + 0.12
+                        || !self.nav.straight(pos, q)
+                        || self.people.iter().enumerate().any(|(k, a)| {
+                            self.set.present[k]
+                                && k != j
+                                && (a.pos.distance(q) < 0.75
+                                    || a.route.first().is_some_and(|p| p.distance(q) < 0.76))
+                        })
+                    {
+                        continue;
+                    }
+                    let b = &mut self.people[j];
+                    b.route.push(q);
+                    b.next = b.next.max(now + 1.4);
+                    b.intent.cancel();
+                    b.intent.face = Some(from);
+                    break;
+                }
+            }
+        }
+    }
+}

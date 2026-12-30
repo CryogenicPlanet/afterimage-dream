@@ -1,0 +1,45 @@
+[package]
+name = "after-the-vows"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dream_scenery = { path = "../scenery" }
+dream_layers = { path = "../layers" }
+rayon = "1.12"
+fontdue = "0.9"
+cpal = "0.18.2"
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+glam = { version = "0.30", features = ["bytemuck", "serde"] }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+tempfile = "3"
+unicode-segmentation = "1"
+wgpu = "31.0.1"
+
+[profile.dev]
+debug = 0
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+codegen-units = 16
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+raw-window-handle = "0.6"
+
+[features]
+ui-checks = ["gpui/test-support", "gpui_platform/test-support"]
+
+[build-dependencies]
+cc = "1"

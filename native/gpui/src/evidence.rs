@@ -1,0 +1,90 @@
+//! Evidence belongs to the thing the player inspects. The slot travels with
+//! the object when a different scenario or venue is built.
+use crate::{
+    data::{heading, xz},
+    game::Game,
+    stage::LightPoint,
+};
+use glam::{Vec3, Vec3Swizzles, vec3};
+
+#[derive(Clone, Copy)]
+pub struct Trace {
+    pub room: &'static str,
+    pub label: &'static str,
+    pub point: Vec3,
+}
+impl Trace {
+    pub fn new(room: &'static str, label: &'static str, point: Vec3) -> Self {
+        Self { room, label, point }
+    }
+}
+impl Game {
+    pub fn trace(&self, mut score: f32) -> Option<(&'static str, &'static str)> {
+        let mut picked = None;
+        for t in &self.hotel.traces {
+            let delta = t.point.xz() - self.camera.p;
+            let facing = delta.normalize_or_zero().dot(-heading(self.camera.yaw));
+            let distance = delta.length();
+            let value = distance + 3.25 * (1. - facing);
+            if distance < 2.75
+                && (facing > 0.6 || distance < 0.55)
+                && self.camera.pitch < 0.36
+                && value < score
+                && self.nav.line(xz(self.camera.p, self.camera.eye), t.point)
+            {
+                picked = Some((t.room, t.label));
+                score = value;
+            }
+        }
+        picked
+    }
+    pub fn inspect(&mut self, id: &str) -> bool {
+        let Some(prose) = self.dream.mission().clues.get(id) else {
+            return false;
+        };
+        let note = self.dream.fill(prose);
+        if self.opened.contains(id) {
+            self.say(note, 6.);
+        } else {
+            self.evidence(id, note);
+        }
+        true
+    }
+    pub fn glints(&self, points: &mut Vec<LightPoint>) {
+        if self.frame.is_some() {
+            return;
+        }
+        for (i, t) in self.hotel.traces.iter().enumerate() {
+            if self.opened.contains(t.room) || self.camera.p.distance_squared(t.point.xz()) > 121. {
+                continue;
+            }
+            let phase = self.time() * 2.58 + i as f32 * 1.55;
+            let strength = phase.sin().max(0.).powi(5);
+            let q = t.point + Vec3::Y * (0.079 + 0.023 * phase.cos());
+            points.push(LightPoint::new(
+                q,
+                vec3(1., 0.8, 0.47) * (0.94 + strength * 4.),
+                0.068 + 0.046 * strength,
+            ));
+            for (k, c) in [
+                vec3(0.4, 0.74, 1.),
+                vec3(1., 0.4, 0.8),
+                vec3(1., 0.89, 0.38),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let spin = phase + k as f32 * 2.094;
+                points.push(LightPoint::new(
+                    q + vec3(
+                        0.064 * spin.cos(),
+                        0.095 + spin.cos() * 0.04,
+                        0.067 * spin.sin(),
+                    ),
+                    c * (0.45 + strength),
+                    0.026,
+                ));
+            }
+        }
+    }
+}

@@ -1,0 +1,61 @@
+{
+  "programs": {
+    "evening": {
+      "seconds": 300,
+      "cues": [
+        {"at": 60, "id": "toast"},
+        {"at": 120, "id": "portrait"},
+        {"at": 180, "id": "dance"},
+        {"at": 240, "id": "departure"}
+      ]
+    },
+    "album": {
+      "seconds": 270,
+      "cues": [
+        {"at": 35, "id": "portrait", "place": "garden"},
+        {"at": 100, "id": "dance"},
+        {"at": 156, "id": "toast"},
+        {"at": 213, "id": "departure"}
+      ]
+    }
+  },
+  "events": {
+    "toast": {
+      "title": "The toast", "aliases": ["speech", "wedding toast"], "place": "toast", "seconds": 23, "lead": 17,
+      "call": "Gathering for a toast", "live": "Julian raises his glass to the room.",
+      "audience": "arc", "guests": 22,
+      "parts": [
+        {"role": "groom", "x": 0, "z": 0, "action": "toast"},
+        {"role": "planner", "x": -1.12, "z": -0.38, "action": "cheers"}
+      ]
+    },
+    "portrait": {
+      "title": "Group photograph", "aliases": ["photo", "picture", "group picture", "group photo", "photograph", "group portrait", "wedding photo", "photos", "photo shoot"], "place": "ballroom", "seconds": 22, "lead": 20,
+      "call": "Lining up for a photo", "live": "Ada frames the group. Hold still.",
+      "audience": "rows", "guests": 16, "needsLight": true,
+      "parts": [
+        {"role": "photographer", "x": 0, "z": 3.55, "action": "camera"},
+        {"role": "bride", "x": -0.41, "z": 0, "action": "pose"},
+        {"role": "groom", "x": 0.41, "z": 0, "action": "pose"}
+      ]
+    },
+    "dance": {
+      "title": "First dance", "aliases": ["wedding dance"], "place": "ballroom", "seconds": 38, "lead": 20,
+      "call": "Clearing the floor", "live": "Mira and Julian take their first turn together.",
+      "audience": "circle", "guests": 24, "tempo": 86, "opensBalcony": true,
+      "parts": [
+        {"role": "bride", "x": -0.453, "z": 0, "action": "duet"},
+        {"role": "groom", "x": 0.453, "z": 0, "action": "duet"}
+      ]
+    },
+    "departure": {
+      "title": "Last cars", "aliases": ["cars", "last car", "send-off"], "place": "garage", "seconds": 45, "lead": 21,
+      "call": "Heading to the cars", "live": "Omar is checking tickets for the last cars.",
+      "audience": "queue", "guests": 12,
+      "parts": [
+        {"role": "valet", "x": -1, "z": 0.75, "action": "tickets"},
+        {"role": "planner", "x": 0, "z": 0.95, "action": "watch"}
+      ]
+    }
+  }
+}

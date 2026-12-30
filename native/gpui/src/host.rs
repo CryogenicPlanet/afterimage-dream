@@ -1,0 +1,1067 @@
+//! GPUI drives events and frame pacing. The game is independent of GPUI and
+//! model I/O, so snapshots, replay tests and live play share one simulation.
+mod compose;
+mod invitation;
+use crate::{
+    bridge::Company,
+    data::{MISSIONS, Resources},
+    game::{Channel, Game, Input, Mode},
+    hud,
+    journal::{Journal, runs_dir},
+    present::{Display, Pointer},
+};
+use anyhow::{Context as _, Result};
+use gpui::{
+    App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
+    size,
+};
+use std::{cell::RefCell, collections::BTreeSet, path::PathBuf, rc::Rc, time::Instant};
+
+pub struct Launch {
+    pub frame: bool,
+    pub res: Resources,
+    pub seed: u32,
+    pub offline: bool,
+    pub models: crate::bridge::Models,
+    pub portable: bool,
+    pub smoke: Option<PathBuf>,
+    pub size: [u32; 2],
+}
+
+pub struct Host {
+    game: Option<Game>,
+    display: Option<Display>,
+    company: Company,
+    allow_providers: bool,
+    choosing_provider: bool,
+    audio: crate::audio::Audio,
+    focus: FocusHandle,
+    pointer: Pointer,
+    held: BTreeSet<String>,
+    draft: compose::Draft,
+    restore: bool,
+    last: Instant,
+    failure: Option<String>,
+    config: Launch,
+}
+impl Host {
+    fn new(config: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.observe_window_activation(window, |state, window, cx| {
+            if !window.is_window_active() {
+                state.audio.silence();
+                state.release();
+                state.restore = false;
+                state.last = Instant::now();
+            }
+            cx.notify();
+        })
+        .detach();
+        let display = Display::new(&config.res, config.portable, window, cx);
+        let failure = display.as_ref().err().map(|e| format!("{e:#}"));
+        let seed = config.seed;
+        let company = Company::new(&config.res, config.offline).with_models(config.models);
+        let mut host = Self {
+            game: None,
+            display: display.ok(),
+            company,
+            allow_providers: !config.offline,
+            choosing_provider: false,
+            audio: crate::audio::Audio::new(),
+            focus,
+            pointer: Pointer::default(),
+            held: BTreeSet::new(),
+            draft: compose::Draft::default(),
+            restore: false,
+            last: Instant::now(),
+            failure,
+            config,
+        };
+        host.restart(seed);
+        host
+    }
+    fn restart(&mut self, seed: u32) {
+        self.choosing_provider = false;
+        self.audio.reset();
+        self.release();
+        self.company.stop();
+        self.game.take();
+        if let Some(d) = &mut self.display {
+            d.clear_album = true;
+        }
+        self.draft.clear();
+        self.restore = false;
+        self.last = Instant::now();
+        let game = Game::new(seed).or_else(|err| {
+            if seed == 42 {
+                return Err(err);
+            }
+            eprintln!("{err}, falling back to seed 42.");
+            Game::new(42)
+        });
+        match game {
+            Ok(mut g) => {
+                if self.config.frame {
+                    g.enable_frame();
+                }
+                g.automatic = !self.config.offline;
+                self.game = Some(g);
+            }
+            Err(e) => self.failure = Some(format!("The hotel could not be prepared. {e:#}")),
+        }
+    }
+    fn begin(g: &mut Game, config: &Launch) {
+        if !g.started {
+            let root = config
+                .smoke
+                .as_ref()
+                .map_or_else(runs_dir, |s| s.join("runs"));
+            match Journal::create(&root, g, (!config.offline).then_some(config.models)) {
+                Ok(j) => {
+                    g.journal = Some(j);
+                    g.record(
+                        "Reception",
+                        &format!("Starting {} · seed {}", g.title(), g.dream.seed),
+                    );
+                    g.save_frame();
+                }
+                Err(e) => g.saving_failed(e),
+            }
+        }
+        g.start();
+    }
+    fn release(&mut self) {
+        self.pointer.release();
+        self.held.clear();
+        if let Some(g) = &mut self.game {
+            g.input = Input::default();
+        }
+    }
+    fn capture(&mut self, window: &Window) {
+        if self.config.smoke.is_none() && window.is_window_active() {
+            self.pointer.grab();
+        }
+    }
+    fn prompt(&mut self, mode: Mode) {
+        self.restore = self.pointer.captured;
+        self.release();
+        self.draft.clear();
+        self.game.as_mut().unwrap().mode(mode);
+    }
+    fn resume(&mut self, window: &Window) {
+        self.game.as_mut().unwrap().mode(Mode::Play);
+        if self.restore {
+            self.capture(window);
+        }
+        self.restore = false;
+    }
+    fn click(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing_provider {
+            self.choosing_provider = false;
+            cx.notify();
+            return;
+        }
+        if self.writing() {
+            self.draft.click(e);
+            window.notify_text_input_changed(&self.focus);
+            cx.notify();
+            return;
+        }
+        self.click_start(window, cx)
+    }
+    fn click_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(g) = &mut self.game
+            && matches!(g.mode, Mode::Play | Mode::Paused)
+            && g.r.outcome == 0
+        {
+            Self::begin(g, &self.config);
+            self.restore = false;
+            self.capture(window);
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+    fn motion(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing() && self.draft.drag(e) {
+            window.notify_text_input_changed(&self.focus);
+            cx.notify();
+            return;
+        }
+        if let Some((dx, dy)) = self.pointer.delta(e)
+            && let Some(g) = &mut self.game
+        {
+            g.look(dx, dy);
+            cx.notify();
+        }
+    }
+    fn key_up(&mut self, e: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.held.remove(&e.keystroke.key.to_lowercase());
+    }
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.to_lowercase();
+        let k = key.as_str();
+        let command = e.keystroke.modifiers.platform || e.keystroke.modifiers.control;
+        if command && matches!(k, "q" | "w") {
+            self.release();
+            self.company.stop();
+            window.remove_window();
+            return;
+        }
+        if !command && !e.is_held && self.provider_key(k) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if !command && !e.is_held && self.select_key(k) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        let Some(g) = &mut self.game else {
+            return;
+        };
+        cx.notify();
+        let enter = matches!(k, "enter" | "return");
+        if k == "f"
+            && !e.is_held
+            && !command
+            && (g.mode == Mode::Paused || g.r.outcome != 0 || (!g.started && !self.config.frame))
+        {
+            self.config.frame = true;
+            let seed = g.dream.seed;
+            self.restart(seed);
+            return;
+        }
+        if g.r.outcome != 0 || (g.mode == Mode::Paused && k == "r") {
+            if (enter || k == "r") && !e.is_held {
+                let count = MISSIONS.len() as u32;
+                let index = (g.dream.index as u32 + 1) % count;
+                let seed = crate::fresh_seed() / count * count;
+                self.config.frame = false;
+                self.restart(seed + index);
+            }
+            return;
+        }
+        if let Mode::Chat(who) = g.mode {
+            match k {
+                "escape" => self.resume(window),
+                "enter" | "return" if !e.is_held => {
+                    let request = self.draft.take();
+                    self.resume(window);
+                    let text = request.trim();
+                    if !text.is_empty() {
+                        self.company
+                            .ask(self.game.as_mut().unwrap(), who, text, false);
+                    }
+                }
+                "enter" | "return" | "tab" => {}
+                _ if self.draft.shortcut(e, cx) => window.notify_text_input_changed(&self.focus),
+                _ => return, // the focused platform text handler owns printable keys
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if e.is_held || command {
+            return;
+        }
+        if k == "m" {
+            g.say(
+                if self.audio.toggle() {
+                    "Sound off"
+                } else {
+                    "Sound on"
+                },
+                1.5,
+            );
+            return;
+        }
+        if let Mode::Notes(choice) = g.mode {
+            if matches!(k, "left" | "right") {
+                g.dialogue.browse(if k == "left" { -1 } else { 1 });
+                return;
+            }
+            if g.dialogue.page > 0 {
+                if k == "escape" {
+                    g.dialogue.page = 0;
+                } else if k == "n" {
+                    self.resume(window);
+                }
+                return;
+            }
+            if g.frame.is_some() {
+                if matches!(k, "n" | "escape") {
+                    self.resume(window);
+                }
+                return;
+            }
+            if let Ok(i @ 1..=4) = k.parse::<usize>() {
+                g.mode = Mode::Notes(Some(i + 1));
+            }
+            if let Some(i) = choice
+                && enter
+                && g.time() >= g.guess_at
+            {
+                g.answer(i);
+                if g.r.outcome == 0 {
+                    self.resume(window);
+                } else {
+                    self.restore = false;
+                    self.release();
+                    self.company.stop();
+                }
+            } else if matches!(k, "n" | "escape") {
+                self.resume(window);
+            }
+            return;
+        }
+        if k == "escape" {
+            if g.mode == Mode::Paused {
+                self.resume(window);
+            } else if g.started {
+                self.prompt(Mode::Paused);
+            }
+            return;
+        }
+        if g.mode == Mode::Paused {
+            return;
+        }
+        if !g.started {
+            if !enter
+                && !matches!(
+                    k,
+                    "w" | "a" | "s" | "d" | "up" | "down" | "space" | "tab" | "e" | "n"
+                )
+            {
+                return;
+            }
+            self.click_start(window, cx);
+            if enter {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        let Some(g) = &mut self.game else { return };
+        cx.stop_propagation();
+        match k {
+            "n" => self.prompt(Mode::Notes(None)),
+            "tab" => self.prompt(Mode::Chat(Channel::Architect)),
+            "f" | "r" if g.frame.is_some() => {
+                let result = if k == "f" { g.enter_dream() } else { g.wake() };
+                if let Err(e) = result {
+                    g.say(e.to_string(), 3.);
+                } else {
+                    self.held.clear();
+                    self.last = Instant::now();
+                }
+            }
+            "e" => {
+                if g.use_fixture() {
+                    return;
+                }
+                if let Some(i) = g.focus().filter(|i| g.can_talk(*i)) {
+                    self.prompt(Mode::Chat(Channel::Guest(i)));
+                } else {
+                    g.say("Walk closer and face a named guest.", 2.);
+                }
+            }
+            "space" => g.jump(),
+            "w" | "a" | "s" | "d" | "up" | "down" | "left" | "right" => {
+                self.held.insert(key);
+            }
+            _ => {}
+        }
+    }
+    fn controls(&mut self, sprint: bool) {
+        if let Some(g) = &mut self.game
+            && g.mode == Mode::Play
+        {
+            let key = |k: &str| self.held.contains(k) as i32 as f32;
+            g.input = Input {
+                forward: key("w") + key("up") - key("s") - key("down"),
+                right: key("d") - key("a"),
+                turn: key("left") - key("right"),
+                sprint,
+            };
+        }
+    }
+    fn update(&mut self, window: &Window) {
+        let now = Instant::now();
+        let delta = now.duration_since(self.last).as_secs_f64().min(0.08);
+        self.last = now;
+        self.controls(window.modifiers().shift);
+        let Some(g) = &mut self.game else {
+            return;
+        };
+        if self.config.smoke.is_some() || !window.is_window_active() || g.r.outcome != 0 {
+            self.audio.silence();
+            return;
+        }
+        if !matches!(g.mode, Mode::Paused | Mode::Notes(_)) {
+            self.company.poll(g);
+        }
+        g.advance(delta);
+        self.audio.tick(g);
+        if g.r.outcome != 0 {
+            self.release();
+            self.company.stop();
+        }
+    }
+}
+impl Render for Host {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update(window);
+        let width = f32::from(window.viewport_size().width);
+        let editor = self.editor(cx);
+        let height = f32::from(window.viewport_size().height);
+        let invitation = self.invitation(width, height, cx);
+        let mut root = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|s, action: &hud::CancelEdit, _, cx| {
+                if let Some(g) = &mut s.game
+                    && g.mode == Mode::Chat(Channel::Architect)
+                {
+                    s.company.cancel(g, action.0);
+                    cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up));
+        if self.failure.is_none()
+            && let (Some(g), Some(display)) = (&mut self.game, &mut self.display)
+        {
+            if let Err(e) = display.develop(g, window) {
+                g.record("Printing failed", &e.to_string());
+            }
+            if self.config.smoke.is_none()
+                && window.is_window_active()
+                && (g.started || display.frames < 3)
+                && g.r.outcome == 0
+                && !matches!(g.mode, Mode::Paused | Mode::Notes(_))
+            {
+                window.request_animation_frame();
+            }
+            let mut view = g.view();
+            if invitation.is_some() {
+                invitation::frame(g, &mut view, width / height);
+            }
+            match display.draw(view, window) {
+                Ok(room) => {
+                    root = root.child(room).child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
+                            .on_mouse_move(cx.listener(Self::motion))
+                            .child(invitation.unwrap_or_else(|| {
+                                hud::overlay(
+                                    g,
+                                    width,
+                                    f32::from(window.viewport_size().height),
+                                    self.pointer.captured,
+                                    editor,
+                                    &display.album,
+                                    &self.company,
+                                )
+                            })),
+                    );
+                }
+                Err(e) => self.failure = Some(format!("Rendering failed. {e:#}")),
+            }
+        }
+        if let Some(error) = &self.failure {
+            root = root
+                .bg(rgb(0x110f1c))
+                .text_color(rgb(0xffd5be))
+                .p(px(36.))
+                .child(error.clone());
+        }
+        root
+    }
+}
+
+pub fn launch(config: Launch) -> Result<()> {
+    let smoke = config.smoke.is_some();
+    let result = Rc::new(RefCell::new(None::<Result<()>>));
+    let output = result.clone();
+    let mut app = gpui_platform::application().with_quit_mode(gpui::QuitMode::LastWindowClosed);
+    #[cfg(target_os = "macos")]
+    if smoke {
+        app = app.with_windowing(gpui::WindowingRequest::Headless);
+    }
+    app.run(move |cx: &mut App| {
+        let bounds = Bounds::centered(
+            None,
+            size(px(config.size[0] as f32), px(config.size[1] as f32)),
+            cx,
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(750.), px(500.))),
+            focus: !smoke,
+            show: !smoke,
+            titlebar: Some(TitlebarOptions {
+                title: Some("After the Vows".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let opening = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| Host::new(config, window, cx))
+        });
+        cx.spawn(
+            async move |cx| match opening.await.context("Opening GPUI window") {
+                Ok(handle) if smoke => {
+                    #[cfg(feature = "ui-checks")]
+                    let checked = cx.update(|cx| smoke_test(handle, cx));
+                    #[cfg(not(feature = "ui-checks"))]
+                    let checked: Result<()> =
+                        Err(anyhow::anyhow!("Build with --features ui-checks"));
+                    // The macOS event loop can terminate the process on quit
+                    // before launch() returns its Result. Fail the check here.
+                    if let Err(error) = checked {
+                        eprintln!("GPUI smoke failed: {error:#}");
+                        std::process::exit(1);
+                    }
+                    *output.borrow_mut() = Some(Ok(()));
+                    cx.update(|cx| {
+                        let _ = handle.update(cx, |s, w, _| {
+                            s.release();
+                            s.company.stop();
+                            w.remove_window();
+                        });
+                        cx.quit();
+                    });
+                }
+                Ok(_) => {
+                    *output.borrow_mut() = Some(Ok(()));
+                    cx.update(|cx| cx.activate(true));
+                }
+                Err(e) => {
+                    *output.borrow_mut() = Some(Err(e));
+                    cx.update(|cx| cx.quit());
+                }
+            },
+        )
+        .detach();
+    });
+    result
+        .borrow_mut()
+        .take()
+        .context("GPUI quit before opening a window")?
+}
+
+#[cfg(feature = "ui-checks")]
+fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
+    use anyhow::ensure;
+    use gpui::{AnyWindowHandle, Keystroke, PlatformInput};
+    let any: AnyWindowHandle = handle.into();
+    let redraw = |cx: &mut App| -> Result<()> {
+        any.update(cx, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+        if let Some(error) = &handle.read(cx)?.failure {
+            anyhow::bail!("{error}");
+        }
+        Ok(())
+    };
+    let key = |cx: &mut App, key: &str| -> Result<()> {
+        let stroke = Keystroke {
+            key: key.into(),
+            key_char: (key.len() == 1).then(|| key.into()),
+            ..Default::default()
+        };
+        any.update(cx, |_, w, cx| {
+            w.dispatch_keystroke(stroke.clone(), cx);
+            w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: stroke }), cx);
+        })?;
+        Ok(())
+    };
+    let save = |cx: &mut App, name: &str| -> Result<()> {
+        let host = handle.read(cx)?;
+        if host.display.as_ref().unwrap().native() {
+            return Ok(());
+        }
+        let path = host
+            .config
+            .smoke
+            .as_ref()
+            .unwrap()
+            .join(format!("{name}.png"));
+        let width = host.config.size[0];
+        let frame = any.update(cx, |_, w, _| w.render_to_image())??;
+        if name == "hud" {
+            let scale = frame.width() as f32 / width as f32;
+            let lit = (34..64)
+                .flat_map(|y| (40..106).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let c = frame.get_pixel((x as f32 * scale) as u32, (y as f32 * scale) as u32);
+                    c[0] > 185 && c[1] > 165 && c[2] > 160
+                })
+                .count();
+            ensure!(lit > 18, "No clock glyphs in the GPUI HUD");
+        }
+        frame.save(&path)?;
+        println!("GPUI composite {}", path.display());
+        Ok(())
+    };
+    redraw(cx)?;
+    redraw(cx)?;
+    save(cx, "invitation")?;
+    // Exercise the picker before entry, while the scene and all providers
+    // are dormant. Keep the entire playable smoke session local.
+    handle.update(cx, |s, _, _| s.allow_providers = true)?;
+    key(cx, "p")?;
+    redraw(cx)?;
+    save(cx, "agents")?;
+    key(cx, "4")?;
+    ensure!(
+        !handle.read(cx)?.config.offline && handle.read(cx)?.company.label().contains("Sonnet"),
+        "Provider not selected"
+    );
+    key(cx, "p")?;
+    key(cx, "5")?;
+    ensure!(
+        handle.read(cx)?.config.offline,
+        "Failed to restore offline dialogue"
+    );
+    handle.update(cx, |s, _, _| s.allow_providers = false)?;
+    key(cx, "right")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().dream.index == 1,
+        "Contract selection"
+    );
+    save(cx, "negative-title")?;
+    key(cx, "right")?;
+    redraw(cx)?;
+    save(cx, "radio-title")?;
+    key(cx, "1")?;
+    key(cx, "x")?;
+    key(cx, "escape")?;
+    redraw(cx)?;
+    ensure!(
+        !handle
+            .read(cx)?
+            .game
+            .as_ref()
+            .is_some_and(|g| g.started || g.mode != Mode::Play),
+        "An unrelated shortcut started or paused the clock"
+    );
+    let press = |cx: &mut App, x: f32, y: f32| -> Result<()> {
+        any.update(cx, |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    first_mouse: false,
+                    position: gpui::point(px(x), px(y)),
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        })?;
+        Ok(())
+    };
+    let [width, height] = handle.read(cx)?.config.size.map(|s| s as f32);
+    let scale = (width / 1240.).min(height / 802.).clamp(0.69, 1.28);
+    press(cx, width * 0.62, height - 65. * scale)?;
+    redraw(cx)?;
+    let picked = handle.read(cx)?.game.as_ref().unwrap();
+    ensure!(
+        !picked.started && picked.dream.index == 2,
+        "Mouse chose the wrong story or started it"
+    );
+    key(cx, "1")?;
+    redraw(cx)?;
+    press(cx, 200., 200.)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().started,
+        "Pointer input missed the GPUI overlay"
+    );
+    redraw(cx)?;
+    save(cx, "hud")?;
+    // Feed the same GPUI mouse path as the portable host without touching
+    // the system cursor, then return to the original camera for the walk.
+    handle.update(cx, |s, _, _| s.pointer.captured = true)?;
+    let motion = |cx: &mut App, x: f32, y: f32| {
+        any.update(cx, |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: gpui::point(px(x), px(y)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+    };
+    motion(cx, 250., 235.)?;
+    motion(cx, 270., 250.)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().camera.yaw < -0.05,
+        "Mouse look did not reach the camera"
+    );
+    motion(cx, 250., 235.)?;
+    handle.update(cx, |s, _, _| s.release())?;
+    key(cx, "space")?;
+    handle.update(cx, |s, _, _| s.game.as_mut().unwrap().advance(0.25))?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().feet > 0.1,
+        "Jump was ignored"
+    );
+    let forward = Keystroke {
+        key: "w".into(),
+        key_char: Some("w".into()),
+        ..Default::default()
+    };
+    any.update(cx, |_, w, cx| {
+        w.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: forward.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+    })?;
+    handle.update(cx, |s, _, _| {
+        s.controls(false);
+        s.game.as_mut().unwrap().advance(0.6);
+    })?;
+    any.update(cx, |_, w, cx| {
+        w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: forward }), cx);
+    })?;
+    ensure!(
+        handle.read(cx)?.held.is_empty(),
+        "A movement key remained stuck after key-up"
+    );
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().can_talk(0),
+        "Movement did not reach Mira"
+    );
+    key(cx, "e")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().mode == Mode::Chat(Channel::Guest(0)),
+        "E did not open dialogue"
+    );
+    // A real native text edit is delivered once and remains isolated from WASD.
+    for c in ["h", "w", "i", "left", "backspace", "right"] {
+        key(cx, c)?;
+    }
+    ensure!(
+        handle.read(cx)?.draft.text() == "hi" && handle.read(cx)?.held.is_empty(),
+        "Guest draft did not receive exactly one edit"
+    );
+    key(cx, "enter")?;
+    redraw(cx)?;
+    ensure!(
+        handle
+            .read(cx)?
+            .game
+            .as_ref()
+            .unwrap()
+            .speech
+            .contains("Mira"),
+        "No guest reply"
+    );
+    save(cx, "talk")?;
+    key(cx, "tab")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().mode == Mode::Chat(Channel::Architect),
+        "Tab did not open Architect"
+    );
+    for c in "first dance".chars() {
+        if c == ' ' {
+            key(cx, "space")?;
+        } else {
+            key(cx, &c.to_string())?;
+        }
+    }
+    redraw(cx)?;
+    save(cx, "architect")?;
+    key(cx, "enter")?;
+    handle.update(cx, |s, _, _| {
+        let g = s.game.as_mut().unwrap();
+        for _ in 0..540 {
+            g.tick();
+        }
+        g.camera.p = glam::vec2(0., 2.6);
+        g.camera.pitch = -0.21;
+    })?;
+    redraw(cx)?;
+    save(cx, "gpui-dance")?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().director.live(),
+        "First dance was not performed"
+    );
+    key(cx, "tab")?;
+    redraw(cx)?;
+    for c in "after the dance slightly tear the bridal gown of mira".chars() {
+        let k = c.to_string();
+        key(cx, if c == ' ' { "space" } else { &k })?;
+    }
+    key(cx, "enter")?;
+    redraw(cx)?;
+    save(cx, "waiting")?;
+    key(cx, "tab")?;
+    redraw(cx)?;
+    save(cx, "queue")?;
+    key(cx, "escape")?;
+    handle.update(cx, |s, _, _| -> Result<()> {
+        let g = s.game.as_mut().unwrap();
+        ensure!(
+            g.director.live() && !g.queue.is_empty() && g.people[0].hem_since.is_none(),
+            "Architect did not preserve the dance"
+        );
+        for _ in 0..40 * 60 {
+            g.tick();
+            if g.queue.is_empty() {
+                break;
+            }
+        }
+        g.advance(0.27);
+        ensure!(
+            g.people[0].hem_since.is_some() && g.queue.is_empty(),
+            "The queued change did not fire after the dance"
+        );
+        Ok(())
+    })??;
+    redraw(cx)?;
+    save(cx, "changed")?;
+    handle.update(cx, |s, _, _| s.game.as_mut().unwrap().advance(5.))?;
+    let host = handle.read(cx)?;
+    ensure!(
+        host.company
+            .construction(host.game.as_ref().unwrap())
+            .is_empty(),
+        "Architect stayed on screen after completion"
+    );
+    key(cx, "n")?;
+    key(cx, "1")?;
+    redraw(cx)?;
+    save(cx, "notes")?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().mode == Mode::Notes(Some(2)),
+        "Notes lost selection"
+    );
+    key(cx, "right")?;
+    key(cx, "right")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().dialogue.page == 2,
+        "Missing conversation"
+    );
+    save(cx, "exchange")?;
+    key(cx, "left")?;
+    key(cx, "left")?;
+    key(cx, "escape")?;
+    redraw(cx)?;
+    key(cx, "escape")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().mode == Mode::Paused,
+        "Escape did not pause"
+    );
+    key(cx, "escape")?;
+    // Inject provider events into the real bridge, without starting a provider.
+    let (sent, reply) = handle.update(cx, |s, _, _| {
+        let (company, sent, reply) = Company::fixture(&s.config.res);
+        s.company = company;
+        (sent, reply)
+    })?;
+    key(cx, "tab")?;
+    redraw(cx)?;
+    for c in "set the ballroom carpet alight in the middle of the aisle".chars() {
+        let k = c.to_string();
+        key(cx, if c == ' ' { "space" } else { &k })?;
+    }
+    key(cx, "enter")?;
+    sent.try_recv()?;
+    handle.update(cx, |s, _, _| s.game.as_mut().unwrap().advance(2.4))?;
+    redraw(cx)?;
+    save(cx, "shaping")?;
+    // Keep the in-flight request, cancel only the later one by mouse.
+    key(cx, "tab")?;
+    redraw(cx)?;
+    for c in "in 30 seconds make it snow".chars() {
+        let k = c.to_string();
+        key(cx, if c == ' ' { "space" } else { &k })?;
+    }
+    key(cx, "enter")?;
+    redraw(cx)?;
+    save(cx, "multiple")?;
+    key(cx, "tab")?;
+    redraw(cx)?;
+    save(cx, "orders")?;
+    press(
+        cx,
+        width * 0.5 + (width - 64.).min(680.) * 0.5 - 45.,
+        height - 124.,
+    )?;
+    redraw(cx)?;
+    save(cx, "cancelled")?;
+    let host = handle.read(cx)?;
+    let game = host.game.as_ref().unwrap();
+    ensure!(
+        game.queue.is_empty()
+            && game.mode == Mode::Chat(Channel::Architect)
+            && game
+                .results()
+                .next()
+                .is_some_and(|r| r.stage == crate::construction::Stage::Cancelled
+                    && r.action == "#2 · make it snow")
+            && host.company.construction(game)[0].stage == crate::construction::Stage::Shaping,
+        "Cancel did not isolate the scheduled change"
+    );
+    key(cx, "escape")?;
+    for (code, name, ok) in [
+        ("w.fire=true", "retrying", false),
+        ("ignite(0,0,0)", "ignition", true),
+    ] {
+        reply.send(serde_json::json!({"action":"rewrite","code":code,"weight":0}))?;
+        handle.update(cx, |s, _, _| {
+            let g = s.game.as_mut().unwrap();
+            s.company.poll(g);
+            g.advance(0.24);
+        })?;
+        ensure!(
+            sent.try_recv()?["ok"] == ok,
+            "Unexpected Architect response"
+        );
+        redraw(cx)?;
+        save(cx, name)?;
+    }
+    handle.update(cx, |s, _, _| s.company = Company::new(&s.config.res, true))?;
+    key(cx, "n")?;
+    let correct = handle.read(cx)?.game.as_ref().unwrap().dream.answer;
+    key(cx, &(correct - 1).to_string())?;
+    key(cx, "enter")?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().r.outcome == 1,
+        "Blood did not accept the answer"
+    );
+    key(cx, "enter")?;
+    redraw(cx)?;
+    let restarted = handle.read(cx)?.game.as_ref().unwrap();
+    ensure!(
+        restarted.r.outcome == 0
+            && !restarted.started
+            && restarted.director.pending.len() == restarted.dream.program().cues.len(),
+        "State leaked after restart"
+    );
+    // Play the second contract as well. Send F, E and R through GPUI and
+    // walk through the actual rooms, including both wake transitions.
+    use crate::playtest::{face_actor, face_fixture, walk_to};
+    use dream_layers::Depth;
+    key(cx, "f")?;
+    redraw(cx)?;
+    save(cx, "nested-intro")?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().frame.is_some(),
+        "Did not select the nested story"
+    );
+    key(cx, "w")?;
+    handle.update(cx, |s, _, _| face_actor(s.game.as_mut().unwrap(), 0))??;
+    key(cx, "f")?;
+    let settle = |cx: &mut App| {
+        handle.update(cx, |s, _, _| {
+            for _ in 0..66 {
+                s.game.as_mut().unwrap().tick();
+            }
+        })
+    };
+    settle(cx)?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().set.depth == Depth::Platform,
+        "Did not enter Mira's dream"
+    );
+    save(cx, "nested-platform")?;
+    handle.update(cx, |s, _, _| face_actor(s.game.as_mut().unwrap(), 2))??;
+    key(cx, "f")?;
+    settle(cx)?;
+    redraw(cx)?;
+    save(cx, "nested-archive")?;
+    for id in ["caption", "sheet"] {
+        handle.update(cx, |s, _, _| face_fixture(s.game.as_mut().unwrap(), id))??;
+        redraw(cx)?;
+        save(cx, &format!("nested-{id}"))?;
+        key(cx, "e")?;
+    }
+    ensure!(
+        handle
+            .read(cx)?
+            .game
+            .as_ref()
+            .unwrap()
+            .contract()
+            .unwrap()
+            .memory()
+            .is_some(),
+        "Failed to find the memory"
+    );
+    key(cx, "r")?;
+    handle.update(cx, |s, _, _| {
+        face_fixture(s.game.as_mut().unwrap(), "camera")
+    })??;
+    redraw(cx)?;
+    save(cx, "nested-camera")?;
+    key(cx, "e")?;
+    handle.update(cx, |s, _, _| {
+        walk_to(s.game.as_mut().unwrap(), glam::vec2(-1., 7.))
+    })??;
+    handle.update(cx, |s, _, _| s.game.as_mut().unwrap().advance(18.))?;
+    redraw(cx)?;
+    ensure!(
+        handle
+            .read(cx)?
+            .game
+            .as_ref()
+            .unwrap()
+            .contract()
+            .unwrap()
+            .idea()
+            .is_some(),
+        "The picture never took"
+    );
+    key(cx, "r")?;
+    handle.update(cx, |s, _, _| s.game.as_mut().unwrap().advance(25.))?;
+    redraw(cx)?;
+    save(cx, "nested-ending")?;
+    ensure!(
+        handle
+            .read(cx)?
+            .display
+            .as_ref()
+            .unwrap()
+            .album
+            .iter()
+            .all(Option::is_some),
+        "Both real exposures must be developed"
+    );
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().r.outcome == 1,
+        "The invitation never happened"
+    );
+    let display = handle.read(cx)?.display.as_ref().unwrap();
+    let native = display.native();
+    #[cfg(target_os = "macos")]
+    ensure!(
+        native != handle.read(cx)?.config.portable,
+        "Expected requested presentation path"
+    );
+    println!(
+        "GPUI smoke: native={native}, {} draws, {} presentations, click, mouse look, jump, walk, guest, Architect, dance, queue, notes, pause, ending, restart and three-layer mission passed",
+        display.frames, display.presented
+    );
+    ensure!(display.presented > 0, "No frames were presented");
+    Ok(())
+}

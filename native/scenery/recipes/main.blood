@@ -1,0 +1,106 @@
+namespace scenery
+
+// Extents in metres. The canopy, glassware and flame are not solid walls.
+@repr(C) @derive(Copy)
+pub struct Form {
+    width:f32, height:f32, depth:f32, solid_height:f32,
+    variation:f32, repeat:i32
+}
+@export("scenery_form")
+pub fn form(kind:i32, seed:u32) -> Form {
+    let rng = std.rand.seeded(seed.to_u64())
+    let t = rng.range_f32(0.0, 1.0)
+    if kind == 0 { return Form {width:0.5, height:0.98 + t*0.06, depth:0.55, solid_height:0.93, variation:t, repeat:6} }
+    if kind == 1 { return Form {width:2.4, height:0.78, depth:2.4, solid_height:0.78, variation:t, repeat:8} }
+    if kind == 2 { return Form {width:2.0, height:0.016, depth:3.0, solid_height:0.0, variation:t, repeat:9} }
+    if kind == 3 { return Form {width:4.75, height:0.016, depth:17.0, solid_height:0.0, variation:t, repeat:22} }
+    if kind == 4 { return Form {width:1.42, height:2.65, depth:0.25, solid_height:2.65, variation:t, repeat:3} }
+    if kind == 5 { return Form {width:2.15, height:1.39+0.09*t, depth:4.50, solid_height:1.44, variation:t, repeat:5} }
+    if kind == 6 { return Form {width:1.24, height:3.52+0.82*t, depth:1.24, solid_height:2.5, variation:t, repeat:13} }
+    if kind == 7 { return Form {width:0.52, height:1.70, depth:0.46, solid_height:1.65, variation:t, repeat:5} }
+    if kind == 8 { return Form {width:3.15, height:2.85, depth:1.45, solid_height:2.85, variation:t, repeat:39} }
+    if kind == 9 { return Form {width:2.36, height:1.84, depth:2.36, solid_height:1.72, variation:t, repeat:10} }
+    if kind == 10 { return Form {width:0.084, height:0.31, depth:0.084, solid_height:0.31, variation:t, repeat:5} }
+    if kind == 11 { return Form {width:0.688, height:0.512, depth:0.22, solid_height:0.44, variation:t, repeat:2} }
+    if kind == 12 { return Form {width:0.998, height:1.65, depth:0.94, solid_height:1.63, variation:t, repeat:3} }
+    if kind == 13 { return Form {width:2.18, height:2.25, depth:2.18, solid_height:0.0, variation:t, repeat:14} }
+    if kind == 14 { return Form {width:0.22, height:0.67, depth:0.23, solid_height:0.0, variation:t, repeat:15} }
+    if kind == 15 { return Form {width:1.12, height:1.52, depth:0.265, solid_height:0.0, variation:t, repeat:12} }
+    if kind == 16 { return Form {width:3.38, height:4.15, depth:17.26, solid_height:4.0, variation:t, repeat:8} }
+    if kind == 17 { return Form {width:2.18, height:0.93, depth:0.68, solid_height:0.93, variation:t, repeat:5} }
+    if kind == 18 { return Form {width:15.4, height:9.3, depth:4.0, solid_height:4.6, variation:t, repeat:26} }
+    if kind == 19 { return Form {width:11.4, height:7.1, depth:4.0, solid_height:3.46, variation:t, repeat:18} }
+    if kind == 20 { return Form {width:1.14, height:1.20, depth:0.69, solid_height:0.944, variation:t, repeat:1} }
+    if kind == 21 { return Form {width:1.155, height:1.64, depth:0.67, solid_height:0.829, variation:t, repeat:4} }
+    if kind == 22 { return Form {width:1.67, height:2.046, depth:0.926, solid_height:0.91, variation:t, repeat:1} }
+    if kind == 23 { return Form {width:1.31, height:2.162, depth:0.711, solid_height:2.161, variation:t, repeat:1} }
+    if kind == 24 { return Form {width:1.26, height:1.71, depth:0.57, solid_height:1.71, variation:t, repeat:9} }
+    if kind == 25 { return Form {width:0.544, height:1.95, depth:0.544, solid_height:1.95, variation:t, repeat:1} }
+    if kind == 26 { return Form {width:0.35, height:1.58, depth:0.35, solid_height:1.46, variation:t, repeat:11} }
+    if kind == 28 { return Form {width:0.155, height:0.11, depth:0.133, solid_height:0.094, variation:t, repeat:72} }
+    if kind == 27 { return Form {width:1.532, height:1.83, depth:1.93, solid_height:1.01, variation:t, repeat:88} }
+    Form {width:0.0, height:0.0, depth:0.0, solid_height:0.0, variation:0.0, repeat:0}
+}
+
+@repr(C) @derive(Copy)
+pub struct Bough { azimuth:f32, base:f32, reach:f32, rise:f32, bend:f32 }
+@export("scenery_canopy")
+pub fn canopy(seed:u32, f:Form, mut out:[Bough]) -> u64 {
+    let rng = std.rand.seeded(seed.to_u64())
+    let count = out.len()
+    if count < 2 { return 0 }
+    for i in 0..count {
+        let t = i.to_f32() / (count-1).to_f32()
+        let fullness = std.f32.sin(0.9 + 1.84*t)
+        out[i] = Bough {
+            azimuth:i.to_f32()*2.399963 + rng.range_f32(-0.29,0.29) + f.variation*6.28,
+            base:f.height*(0.407 + 0.284*t),
+            reach:fullness*f.height*rng.range_f32(0.27,0.42),
+            rise:f.height*rng.range_f32(0.145,0.308),
+            bend:rng.range_f32(-0.38,0.38)
+        }
+    }
+    count
+}
+
+// Launch speed v, vertical drop h. UV for a water ribbon stores elapsed
+// travel time, so a crest accelerates and the splash meets the same pool.
+@export("scenery_fall")
+pub fn fall(h:f32, v:f32, gravity:f32, mut out:[f32]) -> u64 {
+    let count = out.len()/3
+    if count < 2 || h <= 0.0 { return 0 }
+    // Once aerial travel exceeds the stream lifetime it separates into
+    // beads. In zero gravity no sample is accelerated toward the floor.
+    let g = std.f32.clamp(gravity,0.0,4.0)*9.81
+    let duration = std.f32.clamp(std.f32.sqrt(2.0*h/std.f32.clamp(g,0.0001,40.0)),0.0,4.0)
+    for i in 0..count {
+        let t = duration*i.to_f32()/(count-1).to_f32()
+        out[3*i] = v*t
+        out[3*i+1] = 0.5*g*t*t
+        out[3*i+2] = t
+    }
+    count
+}
+
+// Distances are relative to the stand pivot used by the rigid body.
+@export("scenery_wick")
+pub fn wick(i:i32, mut out:[f32]) -> bool {
+    if out.len() < 4 || i < 0 || i >= 5 { return false }
+    let j = i.to_f32() - 2.0
+    let d = std.f32.abs(j)
+    out[0] = j*0.173
+    out[1] = 1.635 - 0.092*d
+    out[2] = 0.042 * std.f32.sin(2.1*j)
+    out[3] = 0.235 - 0.015*d
+    true
+}
+
+test "coherent variation keeps seats and openings in scale" {
+    assert form(0,11).height == form(0,11).height
+    assert form(0,11).depth == form(0,18).depth
+    assert form(0,11).height != form(0,18).height
+    assert form(3,4).solid_height == 0.0
+    assert form(4,2).width > 1.2
+    assert form(5,3).depth == 4.5
+    assert form(888,5).width == 0.0
+}

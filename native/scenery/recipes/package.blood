@@ -1,0 +1,1 @@
+Package { name: "scenery", ffi: Ffi { symbols: ["scenery_form", "scenery_canopy", "scenery_fall", "scenery_wick"] } }

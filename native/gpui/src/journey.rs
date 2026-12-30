@@ -1,0 +1,1015 @@
+//! A visit owns one physical scene. The active visit carries the contract
+//! and a shelf of suspended Games. Suspended games own no shelf themselves.
+//! World time, simulated bodies, residents and the player's pose all pause.
+use crate::{
+    data::{Gesture, JOBS, NAMES, area, bearing, heading, place, xz},
+    game::{Game, Mode},
+    geometry::{Batch, Paint, at},
+    navigation::Routes,
+    stage::LightPoint,
+    wardrobe::CAST,
+};
+use anyhow::{Result, ensure};
+use dream_layers::{
+    Book, Change, Contract, Depth, Framing, Hold, Method, Outcome, Perception, Room, Shoot, Shot,
+    Visit,
+};
+use glam::{Vec2, vec2, vec3};
+use std::sync::LazyLock;
+
+pub static SCRIPT: LazyLock<Book> = LazyLock::new(Book::standard);
+pub fn slot(name: &str) -> usize {
+    NAMES
+        .iter()
+        .position(|s| s.eq_ignore_ascii_case(name))
+        .expect("cast member in scene book")
+}
+pub struct Journey {
+    pub contract: Contract,
+    saved: [Option<Box<Game>>; 3],
+}
+impl Journey {
+    fn new() -> Self {
+        Self {
+            contract: Contract::new(&SCRIPT),
+            saved: Default::default(),
+        }
+    }
+}
+
+pub struct Set {
+    pub depth: Depth,
+    pub present: [bool; CAST],
+    stops: [usize; CAST],
+    pub mirror: Option<f32>,
+    pub lamp: bool,
+    pub drawer: bool,
+    pub shoot: Option<Shoot>,
+    pub countdown_started: bool,
+    pub stepped_aside: [bool; CAST],
+    pub exposure: Option<Box<crate::photograph::Exposure>>,
+    prompt: Option<Shot>,
+    retry: f32,
+    obstruction: Option<&'static str>,
+    stalled_since: f32,
+    closest: f32,
+    invite_after: f32,
+    pub transition: f32,
+    pub departure: f32,
+}
+impl Set {
+    pub fn new(depth: Depth) -> Self {
+        let present = std::array::from_fn(|id| match SCRIPT.room(depth) {
+            None => true,
+            Some(room) if id < 8 => room.resident(NAMES[id]).is_some(),
+            Some(_) => id < if depth == Depth::Archive { 10 } else { 13 },
+        });
+        Self {
+            depth,
+            present,
+            stops: [0; CAST],
+            mirror: None,
+            lamp: false,
+            drawer: false,
+            shoot: None,
+            countdown_started: false,
+            stepped_aside: [false; CAST],
+            exposure: None,
+            prompt: None,
+            retry: 0.,
+            obstruction: None,
+            stalled_since: 0.,
+            closest: f32::INFINITY,
+            invite_after: 0.,
+            transition: -1.,
+            departure: 0.,
+        }
+    }
+    pub fn room(&self) -> Option<&'static Room> {
+        SCRIPT.room(self.depth)
+    }
+    pub fn spawn(&self, id: usize, nav: &Routes) -> Option<(Vec2, &'static str, f32)> {
+        let room = self.room()?;
+        if !self.present[id] {
+            return Some((vec2(-96., -96.), "", f32::INFINITY));
+        }
+        if id < 8 {
+            let part = room.resident(NAMES[id]).unwrap();
+            let p = Vec2::from_array(room.places[&part.stops[0]].at);
+            let p = if nav.clear(p) { p } else { nav.nearest(p) };
+            return Some((p, part.role.as_str(), part.dwell));
+        }
+        let stops: &[&str] = if self.depth == Depth::Archive {
+            &["sink", "window"]
+        } else {
+            &["gate", "post", "far", "waiting", "bench"]
+        };
+        let p = room.places[stops[id - 8]].at;
+        Some((
+            nav.nearest(Vec2::from_array(p)),
+            "Waiting",
+            3. + 1.7 * (id - 8) as f32,
+        ))
+    }
+    pub fn working(&self, id: usize) -> bool {
+        self.shoot.as_ref().is_some_and(|s| {
+            id == slot(&SCRIPT.subject)
+                || id == slot(&SCRIPT.keeper)
+                || (s.marks.helper.is_some() && id == slot(&SCRIPT.helper))
+        })
+    }
+}
+
+impl Game {
+    pub fn can_confide(&self, i: usize) -> bool {
+        self.set.depth == Depth::Archive && i == slot(&SCRIPT.keeper)
+            || self.confidence(i).is_some()
+    }
+    pub fn can_photograph(&self, i: usize) -> bool {
+        self.set.depth == Depth::Platform && i == slot(&SCRIPT.helper)
+    }
+    pub fn title(&self) -> &str {
+        if self.frame.is_some() {
+            &SCRIPT.title
+        } else {
+            &self.dream.mission().title
+        }
+    }
+    pub fn avoids_portrait(&self, id: usize) -> bool {
+        self.contract().is_some_and(|c| c.idea().is_none()) && id == slot(&SCRIPT.subject)
+    }
+    pub fn enable_frame(&mut self) {
+        assert_eq!(self.set.depth, Depth::Hotel);
+        self.frame = Some(Box::new(Journey::new()));
+        self.r.deadline = 86400 * 30;
+        self.latest = "The photographer asks the couple to sit for a portrait.".into();
+        self.say(&SCRIPT.introduction, 10.);
+        self.record("Contract", &SCRIPT.title);
+    }
+    pub fn contract(&self) -> Option<&Contract> {
+        self.frame.as_ref().map(|j| &j.contract)
+    }
+    pub fn visit(&self) -> Option<Visit> {
+        self.contract().map(Contract::visit)
+    }
+    pub fn role(&self, id: usize) -> &str {
+        self.set
+            .room()
+            .and_then(|room| room.resident(NAMES[id]))
+            .map_or(JOBS[id], |p| p.role.as_str())
+    }
+    pub fn goal(&self) -> &str {
+        if let Some(c) = self.contract() {
+            c.goal(&SCRIPT)
+        } else {
+            &self.dream.mission().question
+        }
+    }
+    pub fn location(&self, name: &str) -> Option<Vec2> {
+        if let Some(room) = self.set.room() {
+            room.places
+                .get(&name.to_lowercase())
+                .map(|p| Vec2::from_array(p.at))
+        } else {
+            place(name)
+        }
+    }
+    pub fn area_label(&self, p: Vec2) -> &'static str {
+        let Some(room) = self.set.room() else {
+            return area(p);
+        };
+        let dist = |q: &dream_layers::Place| p.distance_squared(Vec2::from_array(q.at));
+        room.places
+            .iter()
+            .min_by(|(_, a), (_, b)| dist(a).total_cmp(&dist(b)))
+            .unwrap()
+            .0
+    }
+    pub fn next_host(&self) -> Option<usize> {
+        let c = self.contract()?;
+        if c.idea().is_some() || (self.set.depth == Depth::Platform && c.memory().is_some()) {
+            return None;
+        }
+        SCRIPT.next(self.set.depth).map(|r| slot(&r.host))
+    }
+    pub fn enter_dream(&mut self) -> Result<()> {
+        let who = self
+            .next_host()
+            .ok_or_else(|| anyhow::anyhow!("There’s no deeper memory here."))?;
+        ensure!(
+            self.focus() == Some(who) && self.can_talk(who),
+            "Get close to {} and face them.",
+            NAMES[who]
+        );
+        ensure!(
+            self.r.outcome == 0 && self.mode == Mode::Play && !self.hunted(),
+            "Lose the crowd first."
+        );
+        let mut next = self.contract().unwrap().clone();
+        ensure!(next.enter(&SCRIPT, NAMES[who]), "That memory is closed.");
+        self.switch(next)
+    }
+    pub fn wake(&mut self) -> Result<()> {
+        ensure!(
+            self.r.outcome == 0 && self.mode == Mode::Play,
+            "Wait for the current scene to finish."
+        );
+        let mut next = self
+            .contract()
+            .ok_or_else(|| anyhow::anyhow!("You're awake."))?
+            .clone();
+        ensure!(next.wake(), "There’s no shallower layer here.");
+        self.switch(next)
+    }
+    fn switch(&mut self, next: Contract) -> Result<()> {
+        let depth = next.depth();
+        let leaving = self.set.depth;
+        let idx = depth as usize;
+        let mut incoming = if let Some(g) = self.frame.as_mut().unwrap().saved[idx].take() {
+            g
+        } else {
+            Box::new(Self::load(self.dream.seed, depth, Some(&self.world))?)
+        };
+        let mut trip = self.frame.take().unwrap();
+        trip.contract = next;
+        self.record("Threshold", &format!("{leaving:?} → {depth:?}"));
+        incoming.journal = self.journal.take();
+        incoming.save_issue = self.save_issue;
+        incoming.automatic = self.automatic;
+        incoming.requests.clear();
+        incoming.dialogue.forget_waits();
+        incoming.started = true;
+        incoming.mode(Mode::Play);
+        incoming.set.transition = incoming.time() + 0.85;
+        if depth == Depth::Hotel && trip.contract.idea().is_some() {
+            incoming.set.invite_after = incoming.time() + 1.95;
+        }
+        self.mode(Mode::Play);
+        std::mem::swap(self, incoming.as_mut());
+        trip.saved[leaving as usize] = Some(incoming);
+        self.frame = Some(trip);
+        let line = match depth {
+            Depth::Hotel if self.contract().unwrap().idea().is_some() => {
+                "Mira looks for the photographer.".into()
+            }
+            Depth::Platform if self.contract().unwrap().memory().is_some() => {
+                "Get them both in the picture. Try the timer, the mirror or the porter’s bell."
+                    .into()
+            }
+            Depth::Hotel => SCRIPT.introduction.clone(),
+            _ => self.set.room().unwrap().introduction.clone(),
+        };
+        self.record("Arrival", &line);
+        self.say(line, 8.);
+        Ok(())
+    }
+
+    pub fn routine(&mut self, id: usize) {
+        let Some(room) = self.set.room() else {
+            return;
+        };
+        let now = self.time();
+        if id < 8 && self.people[id].observation.is_some() {
+            self.think(id);
+        }
+        if !self.people[id].route.is_empty() {
+            self.people[id].next = now + 1.5;
+            return;
+        }
+        self.set.stops[id] += 1;
+        let (mark, wait) = if id < 8 {
+            let r = room.resident(NAMES[id]).unwrap();
+            (
+                r.stops[self.set.stops[id] % r.stops.len()].as_str(),
+                r.dwell,
+            )
+        } else {
+            let places: &[&str] = if self.set.depth == Depth::Archive {
+                &["sink", "window", "lens", "flowers"]
+            } else {
+                &["bench", "gate", "far", "ticket", "post", "exit"]
+            };
+            (
+                places[(self.set.stops[id] + id) % places.len()],
+                7. + id as f32 * 0.37,
+            )
+        };
+        let p = Vec2::from_array(room.places[mark].at);
+        let action = match mark {
+            "shutter" => "Checking focus",
+            "bell" => "Waiting for luggage",
+            "cabinet" => "Looking for a negative",
+            "clock" => "Checking the departure",
+            "bench" => "Resting",
+            "bags" => "Checking a ticket",
+            "lens" | "sink" => "Rinsing prints",
+            "light" => "Checking the safelight",
+            "flowers" => "Tending the flowers",
+            _ => "Walking",
+        };
+        if !self.go(id, p, action, wait + now.min(1.)) {
+            self.people[id].next = now + 2.;
+        }
+    }
+
+    pub fn station_label(&self) -> Option<String> {
+        if self.set.depth != Depth::Platform {
+            return None;
+        }
+        Some(match self.contract()?.platform_seconds() {
+            None => "Train held".into(),
+            Some(n) => format!("Train   {:02}:{:02}", n / 60, n % 60),
+        })
+    }
+    pub fn layer_view(&self, b: &mut Batch, points: &mut Vec<LightPoint>) {
+        let light = |p, c| LightPoint::new(p, c, 0.75);
+        match self.set.depth {
+            Depth::Platform => {
+                // As the doors close, the clock and the actual carriage share
+                // one authoritative departure event.
+                let travel = self.set.departure.powi(2) * 1.16;
+                for n in 0..3 {
+                    let z = -3.08 + travel - n as f32 * 17.47;
+                    if z > 55. {
+                        continue;
+                    }
+                    b.asset("train", u32::from(n != 0), at(vec3(4.3, -1.09, z), 0.));
+                }
+                if !self.mood.dark {
+                    let c = if self.contract().unwrap().platform_seconds().is_none() {
+                        vec3(0.85, 0.25, 0.04)
+                    } else {
+                        vec3(0.06, 0.65, 0.32)
+                    };
+                    points.push(light(vec3(1.87, 3.45, -12.52), c));
+                }
+            }
+            Depth::Archive if self.set.lamp && !self.mood.dark => {
+                let p = xz(self.location("lamp").unwrap(), 1.71);
+                let lamp = Paint::new(0xff4226, 0.31, 0.08, 5., 4.);
+                b.oval(p, vec3(0.14, 0.11, 0.14), lamp);
+                points.push(LightPoint::new(p, vec3(1.8, 0.09, 0.035), 2.18));
+                let q = xz(self.location("negative").unwrap(), 1.05);
+                points.push(LightPoint::new(q, vec3(1.26, 0.055, 0.024), 1.15));
+            }
+            Depth::Hotel if self.set.shoot.is_some() => {
+                let p = self.set.shoot.as_ref().unwrap().marks.camera;
+                let center = self.set.shoot.as_ref().unwrap().marks;
+                let dir =
+                    (Vec2::from(center.subject) + Vec2::from(center.keeper)) * 0.5 - Vec2::from(p);
+                b.asset("camera", 0, at(xz(p.into(), 0.), bearing(dir)));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Game {
+    /// Decorative parts of the object being inspected may extend past its
+    /// interaction point. Everything else, including an Architect wall, blocks it.
+    fn sight(&self, from: Vec2, to: Vec2, height: f32) -> bool {
+        let a = xz(from, height);
+        let b = xz(to, height);
+        self.world.clear_ray(a, b)
+            && self.nav.solids.iter().all(|s| {
+                !s.crosses(a, b)
+                    || (s.size.x.max(s.size.z) < 1.85 && (s.crosses(a, a) || s.crosses(b, b)))
+            })
+    }
+    pub fn fixture(&self) -> Option<(&'static str, &'static str)> {
+        if self.r.outcome != 0 || self.mode != Mode::Play {
+            return None;
+        }
+        let view = -heading(self.camera.yaw);
+        let mut nearest = None;
+        let mut score = 3.6;
+        // A guest centred in the view gets conversation priority, except when
+        // looking down at the object in their hands or on the work surface.
+        if self.camera.pitch > -0.25
+            && let Some(i) = self.focus().filter(|i| self.can_talk(*i))
+        {
+            let d = self.people[i].pos - self.camera.p;
+            score = d.length() + 7. * (1. - d.normalize_or_zero().dot(view));
+        }
+        if self.frame.is_none() {
+            return self.trace(score);
+        }
+        let room = self.set.room()?;
+        for (id, place) in &room.places {
+            if place.label.is_empty() {
+                continue;
+            }
+            let p = Vec2::from_array(place.at);
+            let d = p - self.camera.p;
+            let aim = d.normalize_or_zero().dot(view);
+            let value = d.length() + 4.3 * (1. - aim);
+            if d.length() < 2.65
+                && aim > 0.68
+                && value < score
+                && self.sight(self.camera.p, p, 1.32)
+            {
+                let label = match id.as_str() {
+                    "lamp" if self.set.lamp => "Switch off the safelight",
+                    "cabinet" if self.set.drawer => "See the hidden photograph",
+                    _ => place.label.as_str(),
+                };
+                nearest = Some((id.as_str(), label));
+                score = value;
+            }
+        }
+        nearest
+    }
+    pub fn use_fixture(&mut self) -> bool {
+        let Some((id, label)) = self.fixture() else {
+            return false;
+        };
+        self.record("Interaction", label);
+        if self.frame.is_none() {
+            return self.inspect(id);
+        }
+        let place = &self.set.room().unwrap().places[id];
+        let mut text = place.note.clone();
+        let mut perception = None;
+        match (self.set.depth, id) {
+            (Depth::Archive, "lamp") => {
+                self.set.lamp = !self.set.lamp;
+                if !self.set.lamp {
+                    text = "The safelight goes dark.".into();
+                } else if self.mood.dark {
+                    text = "The switch clicks. The power is out.".into();
+                }
+            }
+            (Depth::Archive, "negative") => {
+                let on = self.set.lamp && !self.mood.dark;
+                perception = Some(Perception::Negative { light_on: on });
+                if on {
+                    text = "In the window’s reflection, a woman at the camera.".into();
+                }
+            }
+            (Depth::Archive, "sheet") => perception = Some(Perception::ContactSheet),
+            (Depth::Archive, "caption") => perception = Some(Perception::Inscription),
+            (Depth::Archive, "cabinet") if self.set.drawer && !self.mood.dark => {
+                perception = Some(Perception::HiddenPicture {
+                    saw_keeper_reveal: true,
+                });
+                text = "Ada slides a self-portrait out of a stack of family photos.".into();
+            }
+            (Depth::Platform, "camera" | "window" | "bell") => {
+                let method = match id {
+                    "window" => Method::Reflection,
+                    "bell" => Method::StandIn,
+                    _ => Method::Timer,
+                };
+                text = self
+                    .request_picture(method)
+                    .unwrap_or_else(|e| e.to_string());
+            }
+            _ => {}
+        }
+        if perception.is_some() && !self.opened.contains(id) {
+            self.evidence(id, text.clone());
+        } else {
+            self.say(text, 5.);
+        }
+        if let Some(p) = perception {
+            self.perceive(p);
+        }
+        true
+    }
+    pub fn perceive(&mut self, p: Perception) -> bool {
+        let Some(trip) = self.frame.as_mut() else {
+            return false;
+        };
+        let c = &mut trip.contract;
+        let change = c.perceive(c.visit(), p);
+        if let Change::Recalled(route) = change {
+            self.evidence("memory", SCRIPT.memory.clone());
+            self.record("Memory", &format!("{route:?}"));
+            self.say(format!("{}\nR   Wake into Mira’s dream", SCRIPT.memory), 8.);
+            return true;
+        }
+        change == Change::Clue
+    }
+
+    pub fn request_picture(&mut self, method: Method) -> Result<String> {
+        ensure!(
+            self.set.depth == Depth::Platform,
+            "The platform camera is elsewhere."
+        );
+        ensure!(
+            !self.mood.fire && !self.hunted(),
+            "Wait for calm before taking the photograph."
+        );
+        ensure!(
+            self.contract().unwrap().idea().is_none(),
+            "Mira already has the picture."
+        );
+        ensure!(
+            self.set.shoot.as_ref().is_none_or(|s| s.method != method),
+            "The picture is already being set up."
+        );
+        let marks = Framing::platform(&SCRIPT, method);
+        if self.set.mirror != marks.mirror_yaw(marks.keeper) {
+            self.set.mirror = marks.mirror_yaw(marks.keeper);
+            self.rebuild();
+        }
+        let text = match method {
+            Method::Timer => "Ada sets the timer and steps into the frame.",
+            Method::Reflection => "The mirror turns toward Ada and the lens.",
+            Method::StandIn => "The bell rings. Omar hurries to the camera.",
+        };
+        self.stage_picture(method, marks);
+        self.record("Photograph", text);
+        self.signal(text);
+        Ok(text.into())
+    }
+    fn stage_picture(&mut self, method: Method, marks: Framing) {
+        self.set.stepped_aside.fill(false);
+        self.set.shoot = Some(Shoot::start(method, marks));
+        self.set.countdown_started = false;
+        self.set.prompt = None;
+        self.set.retry = 0.;
+        self.set.obstruction = None;
+        self.set.stalled_since = self.time();
+        self.set.closest = f32::INFINITY;
+    }
+    /// Pick a meeting place visible from both sides, including when an
+    /// edit has put two nearby people on opposite sides of a partition.
+    fn reunion(&self, a: usize, b: usize) -> Option<(Vec2, Vec2)> {
+        let (pa, pb) = (self.people[a].pos, self.people[b].pos);
+        let approach = |id: usize, center: Vec2| {
+            let near = center + (self.people[id].pos - center).normalize_or_zero() * 1.32;
+            self.landing_where(id, near, 3.25, |q| {
+                (1.05..=2.96).contains(&q.distance(center)) && self.sight(q, center, 1.52)
+            })
+        };
+        if let Some(q) = approach(a, pb) {
+            return Some((q, pb));
+        }
+        if let Some(q) = approach(b, pa) {
+            return Some((pa, q));
+        }
+        // Neither can be approached in place. Try a third, open area.
+        let f = self.free_frame()?;
+        Some((f.subject.into(), f.keeper.into()))
+    }
+    fn album_tick(&mut self) {
+        if self.contract().unwrap().idea().is_none()
+            || self.set.shoot.is_some()
+            || self.time() < self.set.invite_after
+            || self.mood.fire
+            || self.hunted()
+        {
+            return;
+        }
+        let a = slot(&SCRIPT.subject);
+        let b = slot(&SCRIPT.keeper);
+        if self.at_chat(a) || self.at_chat(b) {
+            return;
+        }
+        if self.director.live() && self.director.owns(a) {
+            return;
+        }
+        self.stop_show("Time for a last photograph");
+        let delta = self.people[b].pos - self.people[a].pos;
+        if delta.length() > 3.35 || !self.sight(self.people[a].pos, self.people[b].pos, 1.52) {
+            if self.time() >= self.set.retry {
+                self.set.retry = self.time() + 1.25;
+                let [qa, qb] = [a, b].map(|i| {
+                    self.people[i]
+                        .route
+                        .first()
+                        .copied()
+                        .unwrap_or(self.people[i].pos)
+                });
+                if (1.05..=3.).contains(&qa.distance(qb))
+                    && self.sight(qa, qb, 1.52)
+                    && self.nav.approach(self.people[a].pos, qa).is_some()
+                    && self.nav.approach(self.people[b].pos, qb).is_some()
+                {
+                    return;
+                }
+                if let Some((ma, mb)) = self.reunion(a, b) {
+                    self.go(a, ma, "Looking for the photographer", 8.);
+                    self.go(b, mb, "Putting away the camera", 8.);
+                } else if self.time() >= self.until {
+                    self.say("Mira can’t get to Ada. Clear a way between them.", 3.);
+                }
+            }
+            return;
+        }
+        let c = &mut self.frame.as_mut().unwrap().contract;
+        if c.invite(c.visit(), true) == Change::Invited {
+            let words = format!(
+                "{}    {}, please. Come stand with me this time.",
+                SCRIPT.subject, SCRIPT.keeper
+            );
+            self.record("Invitation", &words);
+            self.signal(&words);
+            self.say(words, 6.);
+            self.people[a].speaking = self.time() + 3.5;
+            self.people[a].turn(bearing(delta), 40.);
+            self.people[b].turn(bearing(-delta), 40.);
+            self.stage_picture(
+                Method::Timer,
+                Framing {
+                    subject: [0.39, -0.52],
+                    keeper: [-0.39, -0.52],
+                    helper: None,
+                    camera: [0., 3.41],
+                    mirror: None,
+                },
+            );
+        }
+    }
+    // Decide from physical clearance, not the names of the blocking props.
+    // The wedding tripod is portable. At the station the lens and the mirror
+    // are fixed, so moving an obstruction is part of arranging the picture.
+    fn obstruction(&self, marks: Framing) -> Option<&'static str> {
+        let lens = Vec2::from_array(marks.camera);
+        let player = self.camera.p;
+        for (name, point) in [
+            (&SCRIPT.subject, Some(marks.subject)),
+            (&SCRIPT.keeper, Some(marks.keeper)),
+            (&SCRIPT.helper, marks.helper),
+        ] {
+            let Some(q) = point.map(Vec2::from_array) else {
+                continue;
+            };
+            let id = slot(name);
+            if q.distance(player) < crate::game::clearance(id) {
+                return Some("Step aside so they can reach their marks.");
+            }
+            if !self.nav.clear(q) || self.nav.route(self.people[id].pos, q).is_none() {
+                return Some("The way to the photograph is blocked. Clear a path.");
+            }
+        }
+        if self.set.depth == Depth::Hotel && (!self.nav.clear(lens) || lens.distance(player) < 0.52)
+        {
+            return Some("Make some room for the tripod.");
+        }
+        if !self.sight(lens, marks.subject.into(), 1.43)
+            || (marks.mirror.is_none() && !self.sight(lens, marks.keeper.into(), 1.43))
+        {
+            return Some("Something is blocking the lens.");
+        }
+        None
+    }
+    fn free_frame(&self) -> Option<Framing> {
+        for (x, z, yaw) in [
+            (0., -0.52, 0.),
+            (0., -2.65, 0.),
+            (0., 1.6, 0.),
+            (2.1, -1., -0.7),
+            (-2.1, -1., 0.7),
+            (0., 3., std::f32::consts::PI),
+            (0., -4.8, 0.),
+            (2.25, 3., -1.57),
+            (-2.25, 3., 1.57),
+        ] {
+            let q = vec2(x, z);
+            let lens = heading(yaw);
+            let right = vec2(lens.y, -lens.x);
+            let f = Framing {
+                subject: (q + right * 0.39).to_array(),
+                keeper: (q - right * 0.39).to_array(),
+                helper: None,
+                camera: (q + lens * 3.93).to_array(),
+                mirror: None,
+            };
+            if self.obstruction(f).is_none() {
+                return Some(f);
+            }
+        }
+        None
+    }
+    /// Keep a pocket of space behind the subjects as well as in front.
+    /// Side-step idle onlookers who are about to walk between a face and the
+    /// lens. A player can still call a guest back or rearrange this space.
+    fn clear_shot(&mut self, marks: Framing, retry: bool) -> bool {
+        let lens = Vec2::from(marks.camera);
+        let first = Vec2::from(marks.subject);
+        let other = Vec2::from(marks.mirror.unwrap_or(marks.keeper));
+        let towards = ((first - lens).normalize() + (other - lens).normalize()).normalize();
+        let right = towards.perp();
+        let distance = (first - lens).dot(towards);
+        let offset = |p: Vec2| (p - lens).dot(right);
+        let inside = |g: &Game, p: Vec2| {
+            let z = (p - lens).dot(towards);
+            let away = offset(p).abs();
+            if z >= distance + 2.46 {
+                // Beyond the subjects, spare a narrow line of sight through
+                // the ballroom arch. A distant passerby never delays the shot.
+                return g.set.depth == Depth::Hotel
+                    && z < distance + 12.
+                    && away < 0.21 + 0.08 * z
+                    && g.sight(first, p, 1.43);
+            }
+            z > -0.21 && away < 0.51 + z.max(0.) * if marks.mirror.is_some() { 0.44 } else { 0.28 }
+        };
+        let mut unobstructed = true;
+        for i in 0..CAST {
+            if !self.set.present[i]
+                || i == slot(&SCRIPT.subject)
+                || i == slot(&SCRIPT.keeper)
+                || (marks.helper.is_some() && i == slot(&SCRIPT.helper))
+            {
+                continue;
+            }
+            let a = &self.people[i];
+            let p = a.pos;
+            let in_view = inside(self, p);
+            if in_view && (p - lens).dot(towards) < distance + 0.45 {
+                unobstructed = false;
+            }
+            if !retry
+                || self.at_chat(i)
+                || a.hunter.is_some()
+                || (!in_view
+                    && !a
+                        .route
+                        .last()
+                        .is_some_and(|q| inside(self, p.lerp(*q, 0.45))))
+            {
+                continue;
+            }
+            if a.route.first().is_some_and(|&target| !inside(self, target))
+                && a.directed > self.time()
+            {
+                continue;
+            }
+            let side = if offset(p) < 0. { -1. } else { 1. };
+            let mut destination = None;
+            for sign in [side, -side] {
+                let base = p + right * (sign * 2.32 - offset(p));
+                if let Some(q) = self.landing_where(i, base, 1.97, |q| {
+                    !inside(self, q) && (q - p).length() < 3.77
+                }) {
+                    destination = Some(q);
+                    break;
+                }
+            }
+            if let Some(q) = destination {
+                let now = self.time();
+                let following = self.people[i].follow;
+                if self.go(i, q, "Stepping out of the picture", 8.) {
+                    self.set.stepped_aside[i] = true;
+                    let a = &mut self.people[i];
+                    a.follow = following;
+                    a.intent.watch(first);
+                    a.directed = now + 4.;
+                }
+            }
+        }
+        unobstructed
+    }
+
+    fn shoot_tick(&mut self) {
+        let Some(mut shoot) = self.set.shoot.take() else {
+            return;
+        };
+        let alarm = self.hunted() || self.mood.fire;
+        let now = self.time();
+        let retry = now >= self.set.retry;
+        if retry {
+            self.set.retry = now + 1.;
+            if !alarm {
+                let mut issue = self.obstruction(shoot.marks);
+                if issue.is_some()
+                    && self.set.depth == Depth::Hotel
+                    && let Some(free) = self.free_frame()
+                {
+                    shoot = Shoot::start(shoot.method, free);
+                    self.set.prompt = None;
+                    self.set.closest = f32::INFINITY;
+                    self.set.stalled_since = now;
+                    self.record("Shutter", "Reframed the portrait around an obstruction.");
+                    self.say("They move to a clearer spot for the portrait.", 3.);
+                    issue = None;
+                }
+                if let Some(reason) = issue
+                    && self.set.obstruction != issue
+                {
+                    self.say(reason, 5.);
+                }
+                self.set.obstruction = issue;
+            }
+        }
+        let marks = shoot.marks;
+        let cast = [
+            (slot(&SCRIPT.subject), Some(marks.subject)),
+            (slot(&SCRIPT.keeper), Some(marks.keeper)),
+            (slot(&SCRIPT.helper), marks.helper),
+        ];
+        let mut framed = !alarm && self.clear_shot(marks, retry);
+        let mut remaining = 0.;
+        for (id, target) in cast {
+            let Some(q) = target.map(Vec2::from_array) else {
+                continue;
+            };
+            let p = self.people[id].pos;
+            remaining += p.distance(q);
+            if self.at_chat(id) || alarm {
+                framed = false;
+                continue;
+            }
+            if p.distance(q) > 0.115 || !self.nav.clear(q) {
+                framed = false;
+                if retry
+                    && self.people[id]
+                        .route
+                        .first()
+                        .is_none_or(|t| t.distance(q) > 0.1)
+                {
+                    self.go(id, q, "Moving into the photograph", 8.);
+                }
+            } else {
+                let aim = marks
+                    .mirror
+                    .filter(|_| id == slot(&SCRIPT.keeper))
+                    .unwrap_or(marks.camera);
+                let person = &mut self.people[id];
+                person.turn(bearing(Vec2::from_array(aim) - p), 12.);
+                person.look_at = xz(Vec2::from_array(aim), 1.54);
+                person.attention = 1.;
+                person.social = 0.;
+                person.route.clear();
+                person.follow = None;
+                person.gesture = if marks.helper == Some(q.to_array())
+                    || marks.mirror.is_some() && id == slot(&SCRIPT.keeper)
+                {
+                    Gesture::Watch
+                } else {
+                    Gesture::Pose
+                };
+                person.next = now + 5.;
+            }
+        }
+        // Reapply gaze, held props and poses after locomotion at 60 Hz.
+        // Only the contract and its shutter countdown run at 30 Hz.
+        if !self.step_no.is_multiple_of(2) {
+            self.set.shoot = Some(shoot);
+            return;
+        }
+        if remaining < self.set.closest - 0.14 || framed || alarm {
+            self.set.closest = remaining;
+            self.set.stalled_since = now;
+        } else if now - self.set.stalled_since > 5. && self.mode == Mode::Play {
+            self.set.stalled_since = now;
+            self.say(
+                self.set
+                    .obstruction
+                    .unwrap_or("They’re trying to reach the camera. Give them room."),
+                3.,
+            );
+        }
+        let event = shoot.step(framed, !self.mood.dark, alarm, |a, b| {
+            self.sight(a.into(), b.into(), 1.43)
+        });
+        // In the memory they stand apart. Back at the wedding, the
+        // invitation changes what happens in front of the camera, too.
+        if self.set.depth == Depth::Hotel {
+            let a = slot(&SCRIPT.subject);
+            let b = slot(&SCRIPT.keeper);
+            let center = (self.people[a].pos + self.people[b].pos) * 0.5;
+            let toward = (Vec2::from(marks.camera) - center).normalize_or_zero();
+            let hand = xz(center + toward * 0.30, 1.061);
+            if matches!(event, Shot::Countdown(_) | Shot::Flash(_)) {
+                for (id, side) in [(a, -1.), (b, 1.)] {
+                    let p = &mut self.people[id];
+                    p.lean = (p.lean + side * 0.027).clamp(-1., 1.);
+                    p.clasp = hand + vec3(0., side * 0.019, 0.);
+                }
+            } else {
+                for i in [a, b] {
+                    self.people[i].lean *= 0.9;
+                }
+            }
+        }
+        if self.set.depth == Depth::Platform
+            && !self.set.countdown_started
+            && matches!(event, Shot::Countdown(_))
+        {
+            self.set.countdown_started = true;
+            self.cue_started("portrait");
+        }
+        if self.set.prompt != Some(event) {
+            match event {
+                Shot::Wait(Hold::Obscured) => self.say("Something is blocking the lens.", 4.),
+                Shot::Wait(Hold::Dark) => self.say("There’s no light for the photograph.", 4.),
+                Shot::Countdown(n) => self.say(format!("Shutter   ·   {n}"), 1.04),
+                _ => {}
+            }
+            self.set.prompt = Some(event);
+        }
+        if let Shot::Flash(photo) = event {
+            self.set.exposure = Some(Box::new(crate::photograph::Exposure::take(self, marks)));
+            self.director.flash_until = now + 0.35;
+            let c = &mut self.frame.as_mut().unwrap().contract;
+            let change = if self.set.depth == Depth::Platform {
+                c.show(c.visit(), shoot.method, photo)
+            } else {
+                c.portrait(c.visit(), photo)
+            };
+            self.record("Shutter", &format!("{:?} · {change:?}", shoot.method));
+            if self.set.depth == Depth::Platform {
+                self.set.countdown_started = false;
+                self.cue_stopped("portrait", true);
+            }
+            match change {
+                Change::Imprinted(_) => {
+                    self.evidence("idea", SCRIPT.idea.clone());
+                    self.signal("Mira looks down at her picture. Both women are in it.");
+                    self.say(
+                        format!(
+                            "{}    You’re in this one. Can I keep it?\nR   Return to the wedding",
+                            SCRIPT.subject
+                        ),
+                        9.,
+                    );
+                }
+                Change::Complete => self.finish_frame(1),
+                _ => self.say(
+                    "Mira hands back the print. There’s still something missing in Ada’s memory.",
+                    6.,
+                ),
+            }
+        } else {
+            self.set.shoot = Some(shoot);
+        }
+    }
+    fn finish_frame(&mut self, result: i32) {
+        self.r.outcome = result;
+        self.mode(Mode::Play);
+        let line = self.ending();
+        self.record("End", &line);
+        self.say(line, 1e4);
+    }
+    fn archive_tick(&mut self) {
+        let keeper = slot(&SCRIPT.keeper);
+        let p = self.people[keeper].pos;
+        let q = self.location("cabinet").unwrap();
+        let drawer = p.distance(q) < 0.33 && !self.mood.fire;
+        if drawer != self.set.drawer {
+            self.set.drawer = drawer;
+            self.rebuild();
+            self.signal(if drawer {
+                "Ada opens the top drawer."
+            } else {
+                "Ada closes the drawer."
+            });
+        }
+        if drawer {
+            self.people[keeper].gesture = Gesture::Print;
+            self.people[keeper].turn(bearing(vec2(0., -1.)), 9.);
+            let eye = p - self.camera.p;
+            if !self.mood.dark
+                && eye.length() < 5.15
+                && self.visible(p)
+                && self.camera.frames(xz(p, 1.26))
+                && (-heading(self.camera.yaw)).dot(eye.normalize_or_zero()) > 0.86
+                && self.perceive(Perception::HiddenPicture {
+                    saw_keeper_reveal: true,
+                })
+            {
+                self.record("Witnessed", "Ada reveals a self-portrait in the drawer.");
+            }
+        }
+    }
+    pub fn story_tick(&mut self) {
+        if self.r.outcome != 0 {
+            return;
+        }
+        if !self.step_no.is_multiple_of(2) {
+            if self.set.depth == Depth::Archive {
+                self.archive_tick();
+            }
+            self.shoot_tick();
+            return;
+        }
+        match self.set.depth {
+            Depth::Platform => {
+                let c = &mut self.frame.as_mut().unwrap().contract;
+                let missed = c.advance(1) == Change::Missed;
+                let departed = c.status() == Outcome::Departed;
+                if missed {
+                    self.record("Railway", "The last train is pulling away.");
+                    self.say("The last train pulls away.", 4.);
+                    self.set.shoot = None;
+                    self.set.countdown_started = false;
+                    self.cue_stopped("portrait", false);
+                }
+                if departed {
+                    self.set.departure += 1. / 30.;
+                    if self.set.departure > 4.2 {
+                        self.finish_frame(3);
+                    }
+                    return;
+                }
+            }
+            Depth::Archive => self.archive_tick(),
+            Depth::Hotel => self.album_tick(),
+        }
+        self.shoot_tick();
+    }
+}

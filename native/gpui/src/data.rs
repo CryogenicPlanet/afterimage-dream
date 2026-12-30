@@ -1,0 +1,715 @@
+//! The authored schedule, role bindings and both original seed streams.
+use crate::native;
+use anyhow::{Context, Result, ensure};
+use glam::{Vec2, vec2};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+pub const NAMES: [&str; 8] = [
+    "Mira", "Julian", "Ada", "Nico", "Tess", "Leon", "Inez", "Omar",
+];
+pub const JOBS: [&str; 8] = [
+    "Bride",
+    "Groom",
+    "Photographer",
+    "Pianist",
+    "Old friend",
+    "Best man",
+    "Planner",
+    "Valet",
+];
+pub const PLACES: [(&str, Vec2); 9] = [
+    ("ballroom", vec2(0., 0.)),
+    ("toast", vec2(0., -5.)),
+    ("garden", vec2(0., -13.)),
+    ("kitchen", vec2(-17., 0.)),
+    ("suites", vec2(17., 0.)),
+    ("garage", vec2(0., 13.)),
+    ("balcony", vec2(8., -12.)),
+    ("bar", vec2(-7., 0.)),
+    ("photo", vec2(7., 0.)),
+];
+pub const ASSETS: &[&str] = &[
+    "lantern",
+    "flowers",
+    "table",
+    "pillar",
+    "dragon",
+    "fountain",
+    "candelabra",
+    "gift",
+    "tree",
+    "obelisk",
+    "throne",
+    "arch",
+    "car",
+    "case",
+    "wall",
+    "chair",
+    "rug",
+    "door",
+    "waterfall",
+    "camera",
+    "bench",
+    "mirror",
+    "clock",
+    "cabinet",
+    "bell",
+    "enlarger",
+    "safelight",
+    "piano",
+    "rangefinder",
+    "microphone",
+    "prints",
+];
+pub fn place(name: &str) -> Option<Vec2> {
+    PLACES
+        .iter()
+        .find(|(s, _)| s.eq_ignore_ascii_case(name))
+        .map(|(_, p)| *p)
+}
+pub fn area(p: Vec2) -> &'static str {
+    PLACES
+        .iter()
+        .min_by(|a, b| p.distance_squared(a.1).total_cmp(&p.distance_squared(b.1)))
+        .unwrap()
+        .0
+}
+pub fn role(job: &str) -> usize {
+    JOBS.iter()
+        .position(|j| j.eq_ignore_ascii_case(job))
+        .expect("unbound role")
+}
+pub fn xz(p: Vec2, y: f32) -> glam::Vec3 {
+    glam::vec3(p.x, y, p.y)
+}
+pub fn heading(yaw: f32) -> Vec2 {
+    vec2(yaw.sin(), yaw.cos())
+}
+pub fn bearing(v: Vec2) -> f32 {
+    v.x.atan2(v.y)
+}
+
+#[derive(Clone)]
+pub struct Resources {
+    pub wardrobe: PathBuf,
+    pub materials: PathBuf,
+    pub bridge: PathBuf,
+}
+impl Resources {
+    pub fn locate() -> Result<Self> {
+        let bundled = std::env::current_exe()?
+            .parent()
+            .context("no executable directory")?
+            .join("../Resources");
+        let base = std::env::var_os("DREAM_RESOURCES")
+            .map(PathBuf::from)
+            .unwrap_or(bundled);
+        let dirs = if base.join("Wardrobe/index.json").is_file() {
+            Self {
+                wardrobe: base.join("Wardrobe"),
+                materials: base.join("materials"),
+                bridge: base.join("bridge.py"),
+            }
+        } else {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+            Self {
+                wardrobe: root.join("wedding/anatomy/Wardrobe"),
+                materials: root.join("wedding/materials"),
+                bridge: root.join("bridge.py"),
+            }
+        };
+        for path in [&dirs.wardrobe, &dirs.materials, &dirs.bridge] {
+            ensure!(path.exists(), "Missing {}", path.display());
+        }
+        Ok(dirs)
+    }
+}
+pub fn read_json<T: serde::de::DeserializeOwned>(p: impl AsRef<Path>) -> Result<T> {
+    let p = p.as_ref();
+    Ok(serde_json::from_slice(
+        &fs::read(p).with_context(|| format!("reading {}", p.display()))?,
+    )?)
+}
+
+#[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Stationery {
+    #[default]
+    Letter,
+    Place,
+    Receipt,
+    Program,
+    Print,
+}
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Cover {
+    #[default]
+    Bouquet,
+    Camera,
+    Microphone,
+    Pair,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mission {
+    pub title: String,
+    #[serde(default)]
+    pub cover: Cover,
+    pub question: String,
+    pub intro: String,
+    pub lead: String,
+    pub secret: String,
+    pub witness: String,
+    pub witness_index: usize,
+    pub clues: BTreeMap<String, String>,
+    #[serde(default)]
+    pub garden_item: Stationery,
+    #[serde(default)]
+    pub suite_item: Stationery,
+    pub program: String,
+    pub opportunity: Option<Opportunity>,
+    pub confidence: Option<Confidence>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Confidence {
+    pub role: String,
+    pub concerns: String,
+    pub request: String,
+    pub topics: Vec<String>,
+    pub line: String,
+}
+#[derive(Debug, Deserialize)]
+pub struct Opportunity {
+    pub during: String,
+    pub from: Option<String>,
+    pub place: String,
+    pub after: f32,
+    pub action: Gesture,
+    pub seen: String,
+}
+#[derive(Debug, Deserialize)]
+pub struct Programme {
+    pub seconds: i32,
+    pub cues: Vec<Cue>,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct Cue {
+    pub at: f32,
+    pub id: String,
+    pub place: Option<String>,
+}
+impl Cue {
+    pub fn event(&self) -> &'static Occasion {
+        &BOOK.events[&self.id]
+    }
+    pub fn location(&self) -> &str {
+        self.place.as_deref().unwrap_or(&self.event().place)
+    }
+    pub fn call_at(&self) -> f32 {
+        self.at - self.event().lead
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Gesture {
+    #[default]
+    Idle,
+    Watch,
+    Pose,
+    Toast,
+    Cheers,
+    Camera,
+    Duet,
+    Applause,
+    Tickets,
+    Key,
+    Print,
+    Recorder,
+    Piano,
+}
+impl Gesture {
+    pub fn activity(self) -> &'static str {
+        match self {
+            Self::Idle => "Mingling",
+            Self::Watch => "Watching the gathering",
+            Self::Pose => "Posing for the photograph",
+            Self::Toast => "Giving a toast",
+            Self::Cheers => "Raising a glass",
+            Self::Camera => "Taking the photograph",
+            Self::Duet => "Dancing with a partner",
+            Self::Applause => "Applauding",
+            Self::Tickets => "Checking valet tickets",
+            Self::Key => "Checking a brass key",
+            Self::Print => "Examining a photograph",
+            Self::Recorder => "Switching off a recorder",
+            Self::Piano => "Playing the grand piano",
+        }
+    }
+}
+#[derive(Debug, Deserialize)]
+pub struct Role {
+    pub role: String,
+    pub action: Gesture,
+    pub x: f32,
+    pub z: f32,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Occasion {
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    pub title: String,
+    pub place: String,
+    pub seconds: f32,
+    pub lead: f32,
+    pub call: String,
+    pub live: String,
+    pub audience: String,
+    pub guests: usize,
+    pub tempo: Option<f32>,
+    pub parts: Vec<Role>,
+    #[serde(default)]
+    pub needs_light: bool,
+    #[serde(default)]
+    pub opens_balcony: bool,
+}
+#[derive(Deserialize)]
+pub struct Book {
+    pub programs: BTreeMap<String, Programme>,
+    pub events: BTreeMap<String, Occasion>,
+}
+pub static BOOK: LazyLock<Book> = LazyLock::new(|| {
+    let b: Book = serde_json::from_str(include_str!("../../wedding/situations.json")).unwrap();
+    for e in b.events.values() {
+        assert!(place(&e.place).is_some() && e.seconds > 0. && !e.parts.is_empty());
+        for r in &e.parts {
+            role(&r.role);
+        }
+    }
+    b
+});
+pub static MISSIONS: LazyLock<Vec<Mission>> = LazyLock::new(|| {
+    let m: Vec<Mission> =
+        serde_json::from_str(include_str!("../../wedding/missions.json")).unwrap();
+    for mission in &m {
+        let prog = &BOOK.programs[&mission.program];
+        assert!(prog.cues.iter().all(|c| place(c.location()).is_some()));
+        if let Some(c) = &mission.confidence {
+            role(&c.role);
+            assert!(!c.topics.is_empty() && c.line.contains("{who}") && !c.request.is_empty());
+        }
+        if let Some(o) = &mission.opportunity {
+            assert!(
+                prog.cues
+                    .iter()
+                    .any(|c| c.id == o.during && c.event().seconds > o.after)
+                    && place(&o.place).is_some()
+                    && o.from.as_ref().is_none_or(|a| place(a).is_some())
+            );
+        }
+    }
+    m
+});
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Prop {
+    pub asset: String,
+    #[serde(default)]
+    pub house: bool,
+    pub x: f32,
+    pub z: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<dream_scenery::design::Design>,
+}
+impl Prop {
+    pub fn new(asset: &str, x: f32, z: f32) -> Self {
+        Self {
+            asset: asset.into(),
+            house: false,
+            x,
+            z,
+            design: None,
+        }
+    }
+    pub fn name(&self) -> &str {
+        self.design.as_ref().map_or(&self.asset, |d| &d.name)
+    }
+    pub fn at(&self) -> Vec2 {
+        vec2(self.x, self.z)
+    }
+    pub fn extent(&self) -> f32 {
+        match self.asset.as_str() {
+            "dragon" => 1.9,
+            "piano" => 1.58,
+            "rangefinder" => 0.108,
+            "car" | "fountain" | "table" => 1.34,
+            "case" | "gift" | "lantern" | "candelabra" => 0.29,
+            _ => 0.62,
+        }
+    }
+    pub fn variant(&self, seed: u32) -> u32 {
+        seed.wrapping_add_signed((self.x * 103.) as i32)
+            .wrapping_add_signed((self.z * 73.) as i32)
+    }
+}
+#[derive(Serialize)]
+pub struct Screen {
+    pub x: f32,
+    pub z: f32,
+    pub width: f32,
+    pub depth: f32,
+}
+#[derive(Serialize)]
+pub struct Dream {
+    pub seed: u32,
+    pub index: usize,
+    pub answer: usize,
+    pub witness: usize,
+    pub screens: Vec<Screen>,
+    pub scenery: Vec<Prop>,
+    pub snow: f32,
+}
+impl Dream {
+    pub fn new(seed: u32) -> Self {
+        let mut state = seed;
+        let mut next = |n: u32| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) % n
+        };
+        let index = seed as usize % MISSIONS.len();
+        let answer = 2 + next(4) as usize;
+        let theme = [
+            ["candelabra", "obelisk"],
+            ["obelisk", "throne"],
+            ["throne", "candelabra"],
+        ][next(3) as usize];
+        let mut screens = vec![];
+        let mut scenery = vec![Prop::new("piano", -3., -5. - dream_scenery::piano::STAND_Z)];
+        for s in [-1., 1.] {
+            for d in [-1., 1.] {
+                screens.push(Screen {
+                    x: s * (12. + next(3) as f32),
+                    z: d * (3.25 + next(3) as f32 * 0.5),
+                    width: 0.28,
+                    depth: 2. + next(4) as f32 * 0.5,
+                });
+                scenery.push(Prop::new(theme[next(2) as usize], s * 8.9, d * 2.4));
+                scenery.push(Prop::new(
+                    "candelabra",
+                    s * 3.75,
+                    d * (2.7 + next(5) as f32 * 0.7).min(if s < 0. && d < 0. { 3.12 } else { 5.5 }),
+                ));
+            }
+            scenery.push(Prop::new(
+                if next(2) == 0 { "fountain" } else { "tree" },
+                s * (4. + next(2) as f32),
+                -12.25,
+            ));
+        }
+        Self {
+            seed,
+            index,
+            answer,
+            witness: MISSIONS[index].witness_index,
+            screens,
+            scenery,
+            snow: if next(3) == 0 { 0.58 } else { 0. },
+        }
+    }
+    pub fn mission(&self) -> &'static Mission {
+        &MISSIONS[self.index]
+    }
+    pub fn program(&self) -> &'static Programme {
+        &BOOK.programs[&self.mission().program]
+    }
+    pub fn fill(&self, s: &str) -> String {
+        let who = NAMES[self.answer];
+        s.replace("{who}", who)
+            .replace("{initial}", &who[..1])
+            .replace("{last}", &who[who.len() - 2..])
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Cut {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct FireSite {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Mood {
+    pub gravity: f32,
+    pub snow: f32,
+    pub dark: bool,
+    pub balcony: bool,
+    pub fire: bool,
+    pub fire_site: Option<FireSite>,
+    pub news: String,
+    pub props: Vec<Prop>,
+    pub removed: Vec<Prop>,
+    pub cuts: Vec<Cut>,
+}
+impl Mood {
+    pub fn new(d: &Dream) -> Self {
+        Self {
+            gravity: 1.,
+            snow: d.snow,
+            dark: false,
+            balcony: false,
+            fire: false,
+            fire_site: None,
+            news: String::new(),
+            props: d
+                .scenery
+                .iter()
+                .cloned()
+                .map(|p| Prop { house: true, ..p })
+                .collect(),
+            removed: vec![],
+            cuts: vec![],
+        }
+    }
+}
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Edit {
+    Tip { x: Option<f32>, z: Option<f32> },
+    Soak { x: f32, z: f32, radius: f32 },
+    Ignite { x: f32, z: f32, y: f32 },
+    Extinguish,
+    RestoreCandles,
+    Hem { torn: bool },
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Move {
+    pub who: String,
+    #[serde(rename = "where")]
+    pub destination: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Direction {
+    /// Only the simulation can reserve the floor for a released order.
+    #[serde(skip)]
+    pub queued: bool,
+    pub op: String,
+    pub id: String,
+    pub place: Option<String>,
+    pub seconds: Option<f32>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Railway {
+    Hold,
+    Delay { seconds: u32 },
+    Depart { seconds: u32 },
+}
+impl Railway {
+    pub fn order(&self) -> dream_layers::Departure {
+        use dream_layers::Departure;
+        match *self {
+            Self::Hold => Departure::Hold,
+            Self::Delay { seconds } => Departure::Delay(seconds),
+            Self::Depart { seconds } => Departure::DepartIn(seconds),
+        }
+    }
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub w: Mood,
+    pub edits: Vec<Edit>,
+    pub moves: Vec<Move>,
+    pub direction: Option<Direction>,
+    pub train: Option<Railway>,
+    pub picture: Option<dream_layers::Method>,
+    pub lamp: Option<bool>,
+    pub deferred: Option<crate::queue::Plan>,
+}
+impl Change {
+    pub fn parse(old: &Mood, code: &str) -> Result<Self> {
+        Self::evaluate(old, code, false)
+    }
+    // A future action can undo an earlier queued effect. "Lights on" is
+    // still a useful plan while the lights are currently on.
+    pub fn evaluate(old: &Mood, code: &str, preparing: bool) -> Result<Self> {
+        ensure!(code.len() < 4000 && !code.contains('\0'), "Rule too long");
+        let init = serde_json::to_string(old)?;
+        let pre = include_str!("../../wedding/world.js").replacen("INITIAL", &init, 1);
+        let craft = dream_scenery::CRAFT_JS;
+        let controls = include_str!("controls.js");
+        let source = format!(
+            "{pre}\n{craft}\n{controls}\n(()=>{{{code}\n}})();JSON.stringify({{w,moves,edits,direction,train,picture,lamp,deferred}})"
+        );
+        let v: Self = serde_json::from_slice(&native::evaluate(source)?)
+            .map_err(|e| anyhow::anyhow!("Invalid world rule: {e}"))?;
+        let w = &v.w;
+        ensure!(
+            (0.0..=4.).contains(&w.gravity)
+                && (0.0..=1.).contains(&w.snow)
+                && w.news.chars().count() <= 190,
+            "Invalid gravity, weather or announcement"
+        );
+        ensure!(
+            w.fire == old.fire && w.fire_site == old.fire_site,
+            "Use ignite or extinguish"
+        );
+        ensure!(
+            w.props.len() <= 60
+                && w.removed.len() <= 60
+                && w.cuts.len() <= 24
+                && v.moves.len() <= 16
+                && v.edits.len() <= 12,
+            "Too many simultaneous changes"
+        );
+        ensure!(
+            w.cuts.iter().all(|c| c.x.abs() <= 3.
+                && (0.0..=3.).contains(&c.y)
+                && (0.1..=5.).contains(&c.radius)),
+            "Invalid cut in the garage partition"
+        );
+        let inside = |x: f32, z: f32| x.abs() < 24. && z.abs() < 17.;
+        let mut designed = 0;
+        for p in w.props.iter().chain(&w.removed) {
+            ensure!(inside(p.x, p.z), "Place objects inside the scene");
+            match (&*p.asset, &p.design) {
+                ("custom", Some(spec)) => {
+                    designed += 1;
+                    ensure!(
+                        designed <= 4,
+                        "Four custom designs fit in one layer, including removed items. Clear an old design first."
+                    );
+                    ensure!(
+                        serde_json::to_vec(spec)?.len() <= 24576,
+                        "Design exceeds 24 KiB"
+                    );
+                    spec.generate(dream_scenery::Detail::Near)
+                        .map_err(anyhow::Error::msg)?;
+                }
+                (asset, None) if ASSETS.contains(&asset) => {}
+                _ => anyhow::bail!("Use create for a catalog item or craft for a new design"),
+            }
+        }
+        let dragons: Vec<_> = w.props.iter().filter(|p| p.asset == "dragon").collect();
+        ensure!(
+            dragons.len() <= 3
+                && dragons
+                    .iter()
+                    .enumerate()
+                    .all(|(i, a)| dragons[..i].iter().all(|b| a.at().distance(b.at()) >= 7.)),
+            "Leave space for the wings"
+        );
+        for e in &v.edits {
+            ensure!(
+                match *e {
+                    Edit::Tip { x: None, z: None }
+                    | Edit::Extinguish
+                    | Edit::RestoreCandles
+                    | Edit::Hem { .. } => true,
+                    Edit::Tip {
+                        x: Some(x),
+                        z: Some(z),
+                    } => inside(x, z),
+                    Edit::Tip { .. } => false,
+                    Edit::Soak { x, z, radius } => inside(x, z) && (0.1..=24.).contains(&radius),
+                    Edit::Ignite { x, z, y } => inside(x, z) && (0.0..=5.).contains(&y),
+                },
+                "Invalid candle or fire request"
+            );
+        }
+        for m in &v.moves {
+            ensure!(
+                (NAMES.contains(&m.who.as_str())
+                    || ["crowd", "everyone", "couple"].contains(&m.who.as_str()))
+                    && (place(&m.destination).is_some()
+                        || crate::journey::SCRIPT
+                            .platform
+                            .places
+                            .contains_key(&m.destination)
+                        || crate::journey::SCRIPT
+                            .archive
+                            .places
+                            .contains_key(&m.destination)),
+                "Unknown person or place"
+            );
+        }
+        if let Some(d) = &v.direction {
+            ensure!(
+                ["stage", "cancel", "postpone"].contains(&d.op.as_str())
+                    && BOOK.events.contains_key(&d.id)
+                    && d.place.as_ref().is_none_or(|s| place(s).is_some())
+                    && (d.op != "postpone" || (1.0..=240.).contains(&d.seconds.unwrap_or(0.))),
+                "Unknown event or invalid timing"
+            );
+        }
+        let changed = w != old
+            || !v.edits.is_empty()
+            || !v.moves.is_empty()
+            || v.direction.is_some()
+            || v.train.is_some()
+            || v.picture.is_some()
+            || v.lamp.is_some();
+        if v.deferred.is_some() {
+            ensure!(
+                !preparing && !changed,
+                "Queue one action separately from immediate changes."
+            );
+        } else {
+            ensure!(preparing || changed, "No visible change");
+        }
+        Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn real_rules_and_seed() {
+        let d = Dream::new(42);
+        let w = Mood::new(&d);
+        let c=Change::parse(&w,"w.gravity=.2; carve(); create('gift',5,0); fallCandle(); stage('dance','garden'); gather('Omar','bar')").unwrap();
+        assert_eq!(c.w.gravity, 0.2);
+        assert_eq!(c.w.cuts.len(), 1);
+        assert_eq!(c.w.props.len(), w.props.len() + 1);
+        assert_eq!(c.moves.len(), 1);
+        assert_eq!(c.direction.unwrap().id, "dance");
+        for invalid in [
+            "w.fire=true",
+            "w.snow=9",
+            "create('unknown',2,1)",
+            "stage('dance','moon')",
+            "postpone('toast',-4)",
+            "soak(0,1,-2)",
+            "carve(10)",
+            "gather('nobody','garage')",
+            "w.gravity=Infinity",
+            "while(true){}",
+        ] {
+            assert!(Change::parse(&w, invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(Dream::new(1737325).program().seconds, 270);
+        for seed in 0..100 {
+            let d = Dream::new(seed);
+            assert!(d.fill(&d.mission().witness).contains(NAMES[d.answer]));
+        }
+    }
+}

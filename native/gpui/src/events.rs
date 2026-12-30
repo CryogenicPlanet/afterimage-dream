@@ -1,0 +1,773 @@
+//! Only a present, unobstructed cast can perform. A player's direction can
+//! release an audience member or put the whole performance on hold.
+use crate::{
+    data::*,
+    game::{Game, clearance},
+    wardrobe::{CAST, Performance},
+};
+use glam::{Vec2, vec2};
+use std::f32::consts::PI;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Waiting,
+    Assembling,
+    Live,
+}
+#[derive(Clone, Copy)]
+pub struct Mark {
+    pub point: Vec2,
+    pub action: Gesture,
+    pub required: bool,
+}
+
+enum Ending {
+    Completed,
+    Cancelled,
+    Postponed,
+}
+
+pub struct Run {
+    pub started: bool,
+    queued: bool,
+    pub cue: Cue,
+    pub phase: Phase,
+    pub center: Vec2,
+    pub clock: f32,
+    pub marks: [Option<Mark>; CAST],
+    pub reason: String,
+    pub sight: f32,
+    off_camera: bool,
+    opportunity: bool,
+    seated: bool,
+    next_flash: f32,
+    retry: f32,
+    check: f32,
+}
+impl Run {
+    fn new(cue: Cue, queued: bool) -> Self {
+        Self {
+            cue,
+            phase: Phase::Waiting,
+            started: false,
+            queued,
+            center: Vec2::ZERO,
+            clock: 0.,
+            marks: [None; CAST],
+            reason: String::new(),
+            sight: 0.,
+            off_camera: false,
+            opportunity: false,
+            seated: false,
+            next_flash: 2.5,
+            retry: 0.,
+            check: 0.,
+        }
+    }
+    pub(crate) fn duet(&self) -> bool {
+        self.cue
+            .event()
+            .parts
+            .iter()
+            .any(|p| p.action == Gesture::Duet)
+    }
+    fn live_line(&self) -> &'static str {
+        if self.off_camera {
+            &crate::journey::SCRIPT.off_camera
+        } else {
+            &self.cue.event().live
+        }
+    }
+    fn status(&self) -> &str {
+        match self.phase {
+            Phase::Waiting => "On hold",
+            Phase::Assembling => &self.cue.event().call,
+            Phase::Live => &self.cue.event().title,
+        }
+    }
+    fn pose(&self) -> Performance {
+        let beat = self.clock * self.cue.event().tempo.unwrap_or(90.) * PI / 30.;
+        if self.phase == Phase::Live && self.duet() {
+            let a = self.marks[0].unwrap().point;
+            let b = self.marks[1].unwrap().point;
+            let yaw = bearing(b - a) + beat / 16. - 0.042 * beat.sin();
+            let dir = heading(yaw);
+            let center = (a + b) * 0.5
+                + vec2(dir.y, -dir.x) * (0.115 * (beat * 0.5).sin())
+                + dir * (0.032 * beat.sin());
+            Performance {
+                center,
+                yaw,
+                clock: self.clock,
+                beat,
+            }
+        } else {
+            Performance {
+                center: self.center,
+                yaw: 0.,
+                clock: self.clock,
+                beat,
+            }
+        }
+    }
+    fn facing(&self, m: Mark) -> f32 {
+        let target = if m.action == Gesture::Pose {
+            self.marks
+                .iter()
+                .flatten()
+                .find(|m| m.action == Gesture::Camera)
+                .map_or(self.center, |m| m.point)
+        } else {
+            self.center
+        };
+        match m.action {
+            Gesture::Toast => 0.,
+            Gesture::Key => PI * 0.42,
+            Gesture::Print => 0.5 * PI,
+            Gesture::Tickets => PI,
+            _ => bearing(target - m.point),
+        }
+    }
+}
+
+pub struct Director {
+    pub pending: Vec<Cue>,
+    pub current: Option<Run>,
+    pub flash_until: f32,
+}
+impl Director {
+    pub fn new(d: &Dream) -> Self {
+        Self {
+            pending: d.program().cues.clone(),
+            current: None,
+            flash_until: -1.,
+        }
+    }
+    pub fn status(&self) -> &str {
+        self.current.as_ref().map_or("Reception", Run::status)
+    }
+    pub fn summary(&self) -> String {
+        let Some(r) = self.current.as_ref() else {
+            return "Guests are mingling.".into();
+        };
+        let phase = match r.phase {
+            Phase::Waiting => format!("On hold. {}", r.reason),
+            Phase::Assembling => "The performers are still assembling.".into(),
+            Phase::Live => r.live_line().to_owned(),
+        };
+        format!(
+            "{} in the {}. {phase}",
+            r.cue.event().title,
+            r.cue.location()
+        )
+    }
+    pub fn owns(&self, i: usize) -> bool {
+        self.mark(i).is_some()
+    }
+    pub fn live(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|r| r.phase == Phase::Live)
+    }
+    pub fn mark(&self, i: usize) -> Option<Mark> {
+        self.current.as_ref().and_then(|r| r.marks[i])
+    }
+    pub fn facing(&self, m: Mark) -> f32 {
+        self.current.as_ref().map_or(0., |r| r.facing(m))
+    }
+    pub fn pose(&self) -> Performance {
+        self.current
+            .as_ref()
+            .map_or_else(Performance::default, Run::pose)
+    }
+}
+impl Occasion {
+    fn seats(&self) -> Vec<(Vec2, Gesture)> {
+        let mut seats = Vec::new();
+        match self.audience.as_str() {
+            "circle" | "arc" => {
+                let circle = self.audience == "circle";
+                for row in 0..3 {
+                    let r = if circle { 2.95 } else { 3.35 } + 0.94 * row as f32;
+                    let count = (r * if circle { 6. } else { 3. }) as usize;
+                    for k in 0..count {
+                        let ratio = (k as f32 + (row % 2) as f32 * 0.5) / (count - 1) as f32;
+                        let angle = if circle {
+                            0.48 + ratio * 5.32
+                        } else {
+                            -1.26 + ratio * 2.52
+                        };
+                        let action = if !circle {
+                            Gesture::Cheers
+                        } else if k % 3 == 0 {
+                            Gesture::Applause
+                        } else {
+                            Gesture::Watch
+                        };
+                        // Both ends of the aisle are sight lines for the dance.
+                        if circle
+                            && (heading(angle).x.abs() * r < 1.65
+                                || heading(angle).y.abs() * r < 0.87)
+                        {
+                            continue;
+                        }
+                        seats.push((
+                            heading(angle) * (r + 0.13 * ((k * 72 + row) as f32).sin()),
+                            action,
+                        ));
+                    }
+                }
+            }
+            "rows" => {
+                for row in 0..4 {
+                    for i in -4_i32..=4 {
+                        if row == 0 && i.abs() <= 1 {
+                            continue;
+                        }
+                        seats.push((
+                            vec2(
+                                i as f32 * 0.79 + (row % 2) as f32 * 0.395,
+                                -0.87 * row as f32,
+                            ),
+                            Gesture::Pose,
+                        ));
+                    }
+                }
+            }
+            "queue" => {
+                for i in 0..28 {
+                    seats.push((
+                        vec2((i % 4) as f32 * 1.05 - 3.3, -0.52 - (i / 4) as f32 * 0.87),
+                        Gesture::Watch,
+                    ));
+                }
+            }
+            _ => {}
+        }
+        seats
+    }
+}
+
+impl Game {
+    pub fn release(&mut self, i: usize) {
+        self.people[i].directed = self.time() + 18.;
+        if let Some(mark) = self.director.mark(i) {
+            if mark.required {
+                self.hold(&format!("{} stepped away.", NAMES[i]));
+            } else {
+                self.director.current.as_mut().unwrap().marks[i] = None;
+            }
+        }
+    }
+    fn relinquish(&mut self, r: &mut Run) {
+        let now = self.time();
+        for (i, m) in r.marks.iter_mut().enumerate() {
+            if m.take().is_none() || self.people[i].hunter.is_some() {
+                continue;
+            }
+            self.people[i].direct(
+                vec![],
+                "Mingling",
+                now + 0.6 + ((i * 17) % 29) as f32 * 0.24,
+            );
+        }
+        self.director.flash_until = -1.;
+    }
+    pub(crate) fn stop_show(&mut self, reason: &str) {
+        self.end_show(reason, Ending::Cancelled);
+    }
+    fn end_show(&mut self, reason: &str, ending: Ending) {
+        if let Some(mut r) = self.director.current.take() {
+            match ending {
+                Ending::Completed => self.cue_stopped(&r.cue.id, true),
+                Ending::Cancelled => self.cue_stopped(&r.cue.id, false),
+                Ending::Postponed => {}
+            }
+            self.record("Reception", &format!("{} · {reason}", r.cue.event().title));
+            self.relinquish(&mut r);
+            self.latest = "The gathering has dispersed.".into();
+        }
+    }
+    fn pause_show(&mut self, r: &mut Run, reason: &str) {
+        if r.phase != Phase::Waiting || r.reason != reason {
+            self.record(
+                "Reception",
+                &format!("{} on hold. {reason}", r.cue.event().title),
+            );
+            self.relinquish(r);
+            r.phase = Phase::Waiting;
+            r.reason = reason.into();
+            r.opportunity = false;
+            r.seated = false;
+            r.sight = 0.;
+            self.latest = format!("{} on hold. {reason}", r.cue.event().title);
+        }
+        r.retry = self.r.seconds() + 0.65;
+    }
+    pub fn hold(&mut self, reason: &str) {
+        if let Some(mut r) = self.director.current.take() {
+            self.pause_show(&mut r, reason);
+            self.director.current = Some(r);
+        }
+    }
+    pub fn direct_show(&mut self, d: Direction) -> Option<String> {
+        let now = self.r.seconds();
+        let current = self.director.current.as_ref().filter(|r| r.cue.id == d.id);
+        let index = self.director.pending.iter().position(|c| c.id == d.id);
+        let mut cue = if let Some(r) = current {
+            r.cue.clone()
+        } else if let Some(j) = index {
+            self.director.pending[j].clone()
+        } else if d.op == "stage" {
+            Cue {
+                at: now,
+                id: d.id,
+                place: None,
+            }
+        } else {
+            return None;
+        };
+        let at = now.max(cue.at) + d.seconds.unwrap_or(0.);
+        if d.op == "postpone" && at >= self.r.deadline as f32 / 30. {
+            return None;
+        }
+        let was_current = current.is_some();
+        if was_current || d.op == "stage" {
+            if d.op == "postpone" {
+                self.end_show("Postponed", Ending::Postponed);
+            } else {
+                self.stop_show("Called off");
+            }
+        }
+        if !was_current && let Some(i) = index {
+            self.director.pending.remove(i);
+        }
+        let event = cue.event();
+        match d.op.as_str() {
+            "cancel" => {
+                if !was_current {
+                    self.cue_stopped(&cue.id, false);
+                }
+                Some(format!("{} cancelled.", event.title))
+            }
+            "stage" => {
+                cue.at = now;
+                cue.place = d.place.or(cue.place);
+                let line = format!("{} called in the {}.", event.title, cue.location());
+                for p in &event.parts {
+                    let id = role(&p.role);
+                    self.redirect(id);
+                    self.people[id].directed = 0.;
+                }
+                self.director.current = Some(Run::new(cue, d.queued));
+                self.schedule(0.);
+                Some(line)
+            }
+            _ => {
+                cue.at = at;
+                self.director.pending.push(cue);
+                self.director.pending.sort_by(|a, b| a.at.total_cmp(&b.at));
+                Some(format!(
+                    "{} delayed by {:.0}s.",
+                    event.title,
+                    d.seconds.unwrap()
+                ))
+            }
+        }
+    }
+    fn dance_space(&self, c: Vec2) -> bool {
+        self.camera.p.distance(c) >= 1.64
+            && self.nav.clear(c)
+            && (0..18).all(|i| {
+                let axis = heading(PI * i as f32 / 9.);
+                self.nav.clear(c + axis * 0.55) && self.nav.clear(c + axis * 1.05)
+            })
+    }
+    fn assign(&mut self, r: &mut Run, i: usize, m: Mark, path: Vec<Vec2>) {
+        r.marks[i] = Some(m);
+        self.people[i].direct(path, &r.cue.event().call, f32::INFINITY);
+    }
+    fn assemble(&mut self, r: &mut Run) {
+        let event = r.cue.event();
+        if event
+            .parts
+            .iter()
+            .any(|p| self.people[role(&p.role)].directed > self.time())
+        {
+            self.pause_show(r, "A performer is away.");
+            return;
+        }
+        // A staged photograph is not a shortcut around the subject's
+        // decision. Keep her next to the operator, behind the lens, until
+        // she makes that decision herself. Other ceremonies are unchanged.
+        let subject = crate::journey::slot(&crate::journey::SCRIPT.subject);
+        let beside_lens = Some(subject)
+            .filter(|&id| self.avoids_portrait(id))
+            .and_then(|subject| {
+                let camera = event.parts.iter().find(|p| p.action == Gesture::Camera)?;
+                let axis = vec2(camera.x, camera.z).try_normalize()?;
+                event
+                    .parts
+                    .iter()
+                    .any(|p| role(&p.role) == subject && p.action == Gesture::Pose)
+                    .then_some((
+                        subject,
+                        vec2(camera.x, camera.z) + axis * 0.28 + axis.perp() * 1.08,
+                    ))
+            });
+        r.off_camera = beside_lens.is_some();
+        let anchor = place(r.cue.location()).unwrap();
+        let offsets = [
+            Vec2::ZERO,
+            vec2(0., -2.2),
+            vec2(0., 2.2),
+            vec2(-2.3, 0.),
+            vec2(2.3, 0.),
+            vec2(-1.65, -1.6),
+            vec2(1.65, 1.6),
+        ];
+        for offset in offsets {
+            let c = anchor + offset;
+            if r.duet() && !self.dance_space(c) {
+                continue;
+            }
+            let mut paths = vec![];
+            for p in &event.parts {
+                let i = role(&p.role);
+                let (q, action) = match beside_lens {
+                    Some((subject, offset)) if i == subject => (c + offset, Gesture::Watch),
+                    _ => (c + vec2(p.x, p.z), p.action),
+                };
+                if self.camera.p.distance(q) <= clearance(i) + 0.06 {
+                    break;
+                }
+                let Some(path) = self.nav.approach(self.people[i].pos, q) else {
+                    break;
+                };
+                paths.push((
+                    i,
+                    Mark {
+                        point: q,
+                        action,
+                        required: true,
+                    },
+                    path,
+                ));
+            }
+            if paths.len() != event.parts.len() {
+                continue;
+            }
+            if let Some((_, camera, _)) = paths.iter().find(|(_, m, _)| m.action == Gesture::Camera)
+                && !paths
+                    .iter()
+                    .all(|(_, m, _)| self.nav.line(xz(camera.point, 1.5), xz(m.point, 1.5)))
+            {
+                continue;
+            }
+            r.center = c;
+            for (i, m, path) in paths {
+                self.assign(r, i, m, path);
+            }
+            // Put the witness on the edge of the room before the cue. Their
+            // departure must be observable and physically possible in time.
+            let id = self.dream.answer;
+            if self.frame.is_none()
+                && r.marks[id].is_none()
+                && !self.at_chat(id)
+                && self.people[id].directed <= self.time()
+                && let Some(beat) = self.dream.mission().opportunity.as_ref()
+                && r.cue.id == beat.during
+                && let Some(from) = beat.from.as_deref().and_then(place)
+                && let Some(q) = self.landing(id, from, 2.)
+                && let Some(path) = self.nav.approach(self.people[id].pos, q)
+            {
+                self.assign(
+                    r,
+                    id,
+                    Mark {
+                        point: q,
+                        action: Gesture::Watch,
+                        required: false,
+                    },
+                    path,
+                );
+            }
+            r.phase = Phase::Assembling;
+            r.check = self.r.seconds() + 1.;
+            self.record(
+                "Reception",
+                &format!(
+                    "{} · {} · {} places",
+                    event.call,
+                    r.cue.location(),
+                    r.marks.iter().flatten().count()
+                ),
+            );
+            return;
+        }
+        self.pause_show(r, "The floor is blocked.");
+    }
+    fn seat_guests(&mut self, r: &mut Run) {
+        let event = r.cue.event();
+        let mut free: Vec<usize> = (0..CAST)
+            .filter(|&i| {
+                r.marks[i].is_none()
+                    && self.people[i].directed <= self.time()
+                    && !self.at_chat(i)
+                    && (i >= 8 || self.people[i].pos.distance(r.center) < 5.)
+            })
+            .collect();
+        let mut seated = 0;
+        for (offset, action) in event.seats() {
+            if seated >= event.guests || free.is_empty() {
+                break;
+            }
+            let q = r.center + offset;
+            if q.distance(self.camera.p) < 1.
+                || !self.nav.clear(q)
+                || r.marks.iter().flatten().any(|m| m.point.distance(q) < 0.70)
+            {
+                continue;
+            }
+            if event.audience != "queue" && !self.nav.line(xz(q, 1.42), xz(r.center, 1.42)) {
+                continue;
+            }
+            let (index, &i) = free
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    self.people[**a]
+                        .pos
+                        .distance_squared(q)
+                        .total_cmp(&self.people[**b].pos.distance_squared(q))
+                })
+                .unwrap();
+            let Some(path) = self.nav.approach(self.people[i].pos, q) else {
+                continue;
+            };
+            self.assign(
+                r,
+                i,
+                Mark {
+                    point: q,
+                    action,
+                    required: false,
+                },
+                path,
+            );
+            free.swap_remove(index);
+            seated += 1;
+        }
+    }
+    pub fn schedule(&mut self, dt: f32) {
+        if self.set.room().is_some() || self.set.shoot.is_some() {
+            return;
+        }
+        let now = self.r.seconds();
+        if let Some(r) = &self.director.current {
+            // A player-queued performance keeps the floor until it finishes
+            // or exhausts its existing grace period. Natural calls wait.
+            let next = self.director.pending.first().filter(|_| !r.queued);
+            let end =
+                (r.cue.at + r.cue.event().seconds + 18.).min(next.map_or(f32::INFINITY, |c| c.at));
+            if r.clock >= r.cue.event().seconds
+                || now >= end
+                || (r.phase != Phase::Live
+                    && now >= next.map_or(f32::INFINITY, Cue::call_at)
+                    && now >= r.cue.at + 20.)
+            {
+                if r.phase == Phase::Live && r.clock >= r.cue.event().seconds {
+                    self.end_show("Finished", Ending::Completed);
+                } else {
+                    self.stop_show("Missed the window");
+                }
+            }
+        }
+        if self.director.current.is_none()
+            && !self.queue.wants_floor()
+            && self
+                .director
+                .pending
+                .first()
+                .is_some_and(|cue| now >= cue.call_at())
+        {
+            let mut cue = self.director.pending.remove(0);
+            cue.at = cue.at.max(now);
+            self.director.current = Some(Run::new(cue, false));
+        }
+        if let Some(mut r) = self.director.current.take() {
+            self.perform(&mut r, dt);
+            self.director.current = Some(r);
+        }
+    }
+    fn perform(&mut self, r: &mut Run, dt: f32) {
+        let event = r.cue.event();
+        let now = self.r.seconds();
+        if self.mood.fire {
+            self.pause_show(r, "Guests are evacuating.");
+            return;
+        }
+        if self.hunted() {
+            self.pause_show(r, "The crowd has turned.");
+            return;
+        }
+        if self.mood.dark && event.needs_light {
+            self.pause_show(r, "The lights are out.");
+            return;
+        }
+        if r.phase == Phase::Waiting {
+            if now < r.retry {
+                return;
+            }
+            self.assemble(r);
+            if r.phase == Phase::Waiting {
+                return;
+            }
+        }
+        if now >= r.check {
+            r.check = now + 0.7;
+            if r.duet() && !self.dance_space(r.center) {
+                self.pause_show(r, "Making room for the couple.");
+                return;
+            }
+            for i in 0..CAST {
+                let Some(mark) = r.marks[i] else { continue };
+                let p = &mut self.people[i];
+                if !self.nav.clear(mark.point) {
+                    if mark.required {
+                        self.pause_show(r, "A mark is obstructed.");
+                        return;
+                    }
+                    r.marks[i] = None;
+                    p.direct(vec![], "Mingling", now + 2.);
+                } else if p.route.is_empty() && p.pos.distance(mark.point) > 0.01 {
+                    if mark.action == Gesture::Duet && r.phase == Phase::Live {
+                        continue;
+                    }
+                    if let Some(path) = self.nav.approach(p.pos, mark.point) {
+                        p.route = path;
+                    } else if mark.required {
+                        self.pause_show(r, "A route is blocked.");
+                        return;
+                    }
+                }
+            }
+        }
+        // Fill the rows from the front once the participants have crossed
+        // them. A missing observer does not hold up the performers.
+        if !r.seated
+            && (r.clock > 1.6
+                || r.marks
+                    .iter()
+                    .enumerate()
+                    .all(|(i, m)| m.is_none_or(|m| self.people[i].pos.distance(m.point) < 0.65)))
+        {
+            self.seat_guests(r);
+            r.seated = true;
+        }
+        if r.phase == Phase::Assembling {
+            if now < r.cue.at
+                || r.marks.iter().enumerate().any(|(i, m)| {
+                    m.is_some_and(|m| {
+                        m.required
+                            && (!self.people[i].route.is_empty()
+                                || self.people[i].pos.distance(m.point) >= 0.01)
+                    })
+                })
+            {
+                return;
+            }
+            r.phase = Phase::Live;
+            if !r.started {
+                r.started = true;
+                self.cue_started(&r.cue.id);
+            }
+            if event.opens_balcony && !self.mood.balcony {
+                self.mood.balcony = true;
+                self.rebuild();
+            }
+            let line = r.live_line();
+            self.record("Reception", line);
+            self.say(line, 3.);
+            self.signal_from(r.center, line);
+        }
+        r.clock += dt;
+        for (i, m) in r.marks.iter().enumerate() {
+            if let Some(m) = m
+                && self.people[i].route.is_empty()
+                && self.people[i].activity != m.action.activity()
+            {
+                self.people[i].activity = m.action.activity().into();
+            }
+        }
+        if r.clock >= r.next_flash
+            && r.marks
+                .iter()
+                .flatten()
+                .any(|m| m.action == Gesture::Camera)
+        {
+            self.director.flash_until = self.time() + 0.14;
+            r.next_flash += 5.2;
+        }
+        self.perform_opportunity(r, dt);
+    }
+    fn perform_opportunity(&mut self, r: &mut Run, dt: f32) {
+        if self.frame.is_some() {
+            return;
+        }
+        let Some(op) = self.dream.mission().opportunity.as_ref() else {
+            return;
+        };
+        if r.cue.id != op.during || r.clock < op.after || self.opened.contains("observed") {
+            return;
+        }
+        let i = self.dream.answer;
+        if !r.opportunity {
+            if self.people[i].directed > self.time() || self.at_chat(i) {
+                return;
+            }
+            let anchor = place(&op.place).unwrap();
+            let q = self.nav.nearest(anchor);
+            if q.distance(anchor) >= 1.6 {
+                return;
+            }
+            let Some(path) = self.nav.approach(self.people[i].pos, q) else {
+                return;
+            };
+            self.assign(
+                r,
+                i,
+                Mark {
+                    point: q,
+                    action: op.action,
+                    required: false,
+                },
+                path,
+            );
+            self.people[i].activity = "Stepping away".into();
+            r.opportunity = true;
+            self.record(NAMES[i], &format!("Slipped away → {}", op.place));
+        }
+        let a = &self.people[i];
+        if !a.route.is_empty()
+            || !r.marks[i].is_some_and(|m| m.action == op.action && a.pos.distance(m.point) < 0.08)
+        {
+            r.sight = 0.;
+            return;
+        }
+        let delta = a.pos - self.camera.p;
+        let gap = delta.length();
+        if !self.mood.dark
+            && gap < 5.8
+            && self.camera.frames(xz(a.pos, 1.26))
+            && self.visible(a.pos)
+        {
+            r.sight += dt;
+        } else {
+            r.sight = 0.;
+        }
+        if r.sight > 0.85 {
+            self.evidence("observed", self.dream.fill(&op.seen));
+        }
+    }
+}

@@ -1,0 +1,98 @@
+namespace exposure
+
+// Cross-layer state. Every room owns its people, clock, props and agent
+// sessions. The only things that travel across that boundary are memories.
+// The per-frame caller has already resolved sightlines and any physical
+// contact with an object. This reducer has no text or model interface.
+@repr(C) @derive(Copy)
+pub struct Exposure {
+    depth:i32, left:i32, front:i32, back:i32, memory:i32, idea:i32,
+    invited:i32, outcome:i32
+}
+
+@export("exposure_new")
+pub fn create(ticks:i32) -> Exposure {
+    Exposure {depth:0,left:ticks,front:0,back:0,memory:0,idea:0,invited:0,outcome:0}
+}
+
+// Operations belong to their layer. A queued action from an old frame can
+// never arm the shutter or wake the current person.
+@export("exposure_step")
+pub fn apply(e:Exposure, action:i32, arg:i32) -> Exposure {
+    let s=e
+    if s.outcome != 0 { return s }
+    if action == 1 && s.depth<2 && arg == s.depth+1 {
+        // Returning to inspect a memory never destroys a previous result.
+        s.depth += 1
+        return s
+    }
+    if action == 2 && s.depth>0 {
+        s.depth -= 1
+        return s
+    }
+    if s.depth == 2 && s.memory == 0 {
+        // Contact sheet, inscription, red-light development, admission, tail.
+        if action == 10 { s.front = 1 }
+        if action == 11 { s.back = 1 }
+        if s.front == 1 && s.back == 1 { s.memory=1 }
+        if action == 12 && arg == 1 { s.memory=2 }
+        if action == 13 && arg == 1 { s.memory=3 }
+        if action == 14 && arg == 1 { s.memory=4 }
+    }
+    if s.depth == 1 && s.idea == 0 {
+        if action == 20 && s.left>0 && arg>0 {
+            if s.left <= arg {
+                s.left=0
+                s.outcome=2
+            } else {s.left -= arg}
+        }
+        // -1 is an indefinite hold. Only an actual departure command
+        // starts a held train moving again.
+        if action == 21 && arg>0 && arg<=108000 && s.left>0 && s.left<=2147375647 { s.left+=arg }
+        if action == 22 {s.left = -1}
+        if action == 23 && arg>0 && arg<=108000 {s.left=arg}
+        // Only an observed exposure, never a requested stage direction.
+        if action == 24 && s.memory!=0 && s.idea==0 && arg>=1 && arg<=3 {
+            // A completed exposure secures the memory even if the dreamer
+            // lingers on the platform before waking.
+            s.idea=arg
+            s.left = -1
+        }
+    }
+    if s.depth == 0 && s.idea!=0 {
+        if action == 30 && arg == 1 {s.invited=1}
+        if action == 31 && s.invited==1 && arg == 1 {s.outcome=1}
+    }
+    s
+}
+
+test "train clocks suspend in the archive" {
+    let s=apply(create(200),1,1)
+    s=apply(s,21,25)
+    s=apply(s,1,2)
+    assert apply(s,20,200).left==225
+    assert apply(s,21,31).left==225
+    s=apply(s,2,0)
+    assert apply(s,20,224).outcome==0
+    assert apply(s,20,225).outcome==2
+    assert apply(apply(s,22,0),20,500).left == -1
+}
+test "an extraction alone cannot plant an idea" {
+    let s=apply(apply(create(99),1,1),1,2)
+    s=apply(s,10,0)
+    assert s.memory==0
+    s=apply(s,11,0)
+    assert s.memory==1
+    assert apply(s,24,1).idea==0
+    s=apply(s,2,0)
+    s=apply(s,24,2)
+    assert s.idea==2
+    assert apply(s,20,9000).outcome==0
+    assert apply(s,23,5).left == -1
+    assert apply(s,31,1).outcome==0
+    s=apply(s,2,0)
+    assert apply(s,31,1).outcome==0
+    s=apply(s,30,1)
+    assert apply(s,31,0).outcome==0
+    assert apply(s,31,1).outcome==1
+}

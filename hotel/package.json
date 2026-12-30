@@ -1,0 +1,1 @@
+{"private":true,"scripts":{"build":"bun build.js"},"dependencies":{"three":"0.180.0"}}

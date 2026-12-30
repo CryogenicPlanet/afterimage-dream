@@ -1,0 +1,145 @@
+[
+  {
+    "title": "After the Vows",
+    "question": "Who is Mira leaving with?",
+    "intro": "Mira plans to leave with a guest. Identify them before the last car goes.",
+    "lead": "Ask Omar about the bags, or watch who slips away during the dance.",
+    "secret": "Mira and {who} are running away together in the last car. They hid matching cases in the garage.",
+    "witness": "You saw {who} load the cases. Mira tipped you to stay quiet. Share your memory if asked about the bags.",
+    "clues": {
+      "garage": "Two matching bags. One is Mira’s. The second is tagged {initial}.",
+      "suites": "A note under Suite 302 reads “Leave the bouquet. Meet me by the last car.”",
+      "kitchen": "The service book lists an extra car for Mira. Omar signed the order.",
+      "garden": "A place card for {who} lies under Mira’s discarded veil."
+    },
+    "witnessIndex": 7,
+    "gardenItem": "place",
+    "program": "evening",
+    "opportunity": {
+      "during": "dance",
+      "after": 2,
+      "place": "garage",
+      "from": "photo",
+      "action": "key",
+      "seen": "{who} checked the brass key against the tag on Mira’s case."
+    },
+    "confidence": {
+      "role": "Bride",
+      "concerns": "You are planning to sneak away in the last car. Someone else loaded their case next to yours.",
+      "request": "Who are you leaving with?",
+      "topics": [
+        "leaving",
+        "leave",
+        "running",
+        "car",
+        "driver",
+        "bags",
+        "cases",
+        "suitcase",
+        "luggage",
+        "key",
+        "escape",
+        "together",
+        "lover",
+        "eloping",
+        "partner",
+        "passenger"
+      ],
+      "line": "I’m leaving with {who}. Both cases are in the last car. Please let us go."
+    }
+  },
+  {
+    "title": "The Glass Negative",
+    "cover": "camera",
+    "question": "Who stole the photograph?",
+    "intro": "Someone stole the only photograph of Mira’s mother. Identify the thief before the guests leave.",
+    "lead": "Ask Inez about the prints. Watch the suite doors during the toast.",
+    "secret": "{who} took the portrait to save Mira from seeing her estranged mother. Only Mira and the thief know why. Return the print to Suite 302 privately.",
+    "witness": "You counted the prints. {who} was the last to handle the missing portrait. Only admit this when asked about the inventory.",
+    "clues": {
+      "garage": "The valet found a strip of photographic paper inside a luggage tag.",
+      "garden": "A portrait envelope has a torn signature ending in {last}.",
+      "suites": "A receipt from the photo lab bears the name {who}. One duplicate portrait.",
+      "kitchen": "Someone ordered a dry envelope. The service book says Inez took their name."
+    },
+    "witnessIndex": 6,
+    "gardenItem": "print",
+    "suiteItem": "receipt",
+    "program": "album",
+    "opportunity": {
+      "during": "toast",
+      "after": 3,
+      "place": "suites",
+      "from": "photo",
+      "action": "print",
+      "seen": "{who} slipped a photograph into the envelope outside Suite 302."
+    },
+    "confidence": {
+      "role": "Bride",
+      "concerns": "You know who took the portrait of your mother. It hurts to talk about what happened to the print.",
+      "request": "Who took the photograph?",
+      "topics": [
+        "mother",
+        "mum",
+        "mom",
+        "print",
+        "prints",
+        "photo",
+        "photograph",
+        "picture",
+        "stole",
+        "thief",
+        "portrait",
+        "negative",
+        "inventory"
+      ],
+      "line": "{who} took the portrait. I think they were trying to spare me the sight of my mother."
+    }
+  },
+  {
+    "title": "Dead Air",
+    "cover": "microphone",
+    "question": "Who planted the recorder?",
+    "intro": "Someone wired the wedding toast for a live broadcast. Identify the source.",
+    "lead": "Check the microphone. Watch the kitchen during the dance.",
+    "secret": "{who} planted a recorder near the toast to expose a family cover-up. Mira discovered it. The culprit needs the backup tape in the garage.",
+    "witness": "The microphone whistled when {who} connected a small black transmitter. If asked about the sound, tell the stranger what you saw.",
+    "clues": {
+      "toast": "The microphone feeds a second transmitter. Julian heard it whistle during sound check.",
+      "kitchen": "A replacement microphone was signed out with the initial {initial}.",
+      "garage": "A cassette in the luggage reads “Backup for {who} — destroy after the toast.”",
+      "garden": "A folded program marks a frequency beside Julian’s name.",
+      "suites": "A handwritten note asks for silence during the toast. A tiny wire leads outside."
+    },
+    "witnessIndex": 1,
+    "gardenItem": "program",
+    "program": "evening",
+    "opportunity": {
+      "during": "dance",
+      "after": 4,
+      "place": "kitchen",
+      "from": "bar",
+      "action": "recorder",
+      "seen": "I saw {who} take the recorder out and stop the broadcast."
+    },
+    "confidence": {
+      "role": "Bride",
+      "concerns": "You know who put a transmitter on the toast microphone. You fear a family scandal.",
+      "request": "Who planted the recorder?",
+      "topics": [
+        "transmitter",
+        "microphone",
+        "mic",
+        "wired",
+        "whistle",
+        "recorder",
+        "sound",
+        "tape",
+        "broadcast",
+        "audio",
+        "planted"
+      ],
+      "line": "I saw {who} wire the microphone. There’s another tape in the garage."
+    }
+  }
+]
