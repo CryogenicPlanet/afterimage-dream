@@ -156,36 +156,36 @@ pub fn memory(r: &mut Renderer, seed: u32, dir: &Path) -> Result<()> {
     g.camera = camera(vec2(-2.0, 3.0), vec2(-0.44, -1.06), -0.13);
     shot(&g, r, dir, "reflection")?;
     advance(&mut g, 6.);
-    g.set
+    let print = g
+        .set
         .exposure
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("No mirror exposure"))?
-        .develop(&g, r)?
-        .save(dir.join("silver-print.png"))?;
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("No mirror exposure"))?;
+    let marks = print.marks;
+    print.develop(r)?.save(dir.join("silver-print.png"))?;
     // A closer decorative glass in the same sightline must not steal
     // the reflected sitter from this camera's reserved silvering pass.
     g.camera.p = vec2(-3.77, 7.9);
     g.rule("create('mirror',0.9,0.18)", 0)?;
-    g.set
-        .exposure
-        .as_ref()
-        .unwrap()
-        .develop(&g, r)?
+    crate::photograph::Exposure::take(&g, marks)
+        .develop(r)?
         .save(dir.join("second-mirror.png"))?;
     Ok(())
 }
 
-pub fn benchmark(res: &Resources, seed: u32, size: [u32; 2]) -> Result<()> {
+pub fn benchmark(res: &Resources, seed: u32, size: [u32; 2], still: &Still) -> Result<()> {
     let mut r = Renderer::new(res, &wgpu::Instance::default(), None, size[0], size[1])?;
-    let mut g = Game::new(seed)?;
-    g.start();
-    g.rule("stage('dance')", 0)?;
-    advance(&mut g, 9.);
+    let mut g = still.simulate(seed)?;
+    if still.camera.is_none() && still.rule.is_none() && still.seconds == 0. && still.depth == 0 {
+        g.rule("stage('dance')", 0)?;
+        advance(&mut g, 9.);
+    }
+    let yaw = g.excursion.as_ref().map_or(g.camera.yaw, |e| e.camera.yaw);
     let mut samples = vec![];
     for frame in 0..132 {
         let t = Instant::now();
         g.tick();
-        g.camera.yaw = (frame as f32 * 0.04).sin() * 0.32;
+        still.place_camera(&mut g).yaw = yaw + (frame as f32 * 0.04).sin() * 0.32;
         r.offscreen(g.view())?;
         if frame >= 12 {
             samples.push(t.elapsed().as_secs_f64() * 1000.);
@@ -206,7 +206,10 @@ pub fn benchmark(res: &Resources, seed: u32, size: [u32; 2]) -> Result<()> {
 pub struct Still<'a> {
     camera: Option<Camera>,
     seconds: f32,
+    walk: f32,
+    pitch: Option<f32>,
     rule: Option<&'a str>,
+    depth: usize,
 }
 impl<'a> Still<'a> {
     pub fn new(
@@ -214,6 +217,9 @@ impl<'a> Still<'a> {
         to: Option<&str>,
         at: Option<&str>,
         rule: Option<&'a str>,
+        layer: Option<&str>,
+        walk: Option<&str>,
+        pitch: Option<&str>,
     ) -> Result<Self> {
         use glam::{Vec3, Vec3Swizzles};
         let vector = |value: &str| -> Result<Vec3> {
@@ -244,31 +250,104 @@ impl<'a> Still<'a> {
             (0.0..=600.).contains(&seconds),
             "Expected a time between 0 and 600 seconds"
         );
+        let depth = match layer.unwrap_or("hotel") {
+            "hotel" => 0,
+            "platform" => 1,
+            "archive" => 2,
+            _ => anyhow::bail!("Choose hotel, platform or archive"),
+        };
+        let walk = walk.unwrap_or("0").parse::<f32>()?;
+        let pitch = pitch.map(str::parse::<f32>).transpose()?;
+        ensure!(
+            (0.0..=120.).contains(&walk),
+            "Expected walk duration from 0 to 120 seconds"
+        );
+        ensure!(
+            pitch.is_none_or(|p| p.abs() <= 89.),
+            "Expected pitch between -89 and 89 degrees"
+        );
         Ok(Self {
+            depth,
+            walk,
+            pitch: pitch.map(f32::to_radians),
             camera,
             seconds,
             rule,
         })
     }
-    pub fn save(&self, res: &Resources, seed: u32, size: [u32; 2], path: &Path) -> Result<()> {
-        ensure!(
-            path.extension().is_some_and(|ext| ext == "png"),
-            "Use a .png output file"
-        );
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
+    fn simulate(&self, seed: u32) -> Result<Game> {
         let mut g = Game::new(seed)?;
+        if self.depth > 0 {
+            g.enable_frame();
+        }
         g.start();
+        for &(who, range) in [(0, 2.3), (2, 1.65)].iter().take(self.depth) {
+            let p = g.people[who].pos;
+            g.camera = camera(p + vec2(0., range), p, 0.);
+            g.enter_dream()?;
+            advance(&mut g, 1.);
+        }
         if let Some(rule) = self.rule {
             g.rule(rule, 0)?;
+            g.construction.flux = Default::default();
         }
         advance(&mut g, self.seconds);
-        if let Some(camera) = self.camera {
-            g.camera = camera;
+        if self.walk > 0. {
+            g.input.forward = 1.;
+            advance(&mut g, self.walk);
+            g.input.forward = 0.;
         }
+        self.place_camera(&mut g);
+        Ok(g)
+    }
+    fn place_camera<'g>(&self, g: &'g mut Game) -> &'g mut Camera {
+        let view = g
+            .excursion
+            .as_mut()
+            .map_or(&mut g.camera, |e| &mut e.camera);
+        if let Some(camera) = self.camera {
+            *view = camera;
+        }
+        if let Some(angle) = self.pitch {
+            view.pitch = angle;
+        }
+        view
+    }
+    pub fn save(
+        &self,
+        res: &Resources,
+        seed: u32,
+        size: [u32; 2],
+        path: &Path,
+        export: Option<&Path>,
+        sequence: Option<Sequence<'_>>,
+    ) -> Result<()> {
+        if sequence.is_some() {
+            fs::create_dir_all(path)?;
+            ensure!(
+                fs::read_dir(path)?.next().is_none(),
+                "Use a new or empty --sequence directory: {}",
+                path.display()
+            );
+        } else {
+            ensure!(
+                path.extension().is_some_and(|ext| ext == "png"),
+                "Use a .png output file"
+            );
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let mut g = self.simulate(seed)?;
         let mut renderer = Renderer::new(res, &wgpu::Instance::default(), None, size[0], size[1])?;
-        renderer.readback(g.view(), false)?.save(path)?;
+        if let Some(sequence) = sequence {
+            sequence.save(path, self, &mut g, &mut renderer)?;
+        } else {
+            renderer.readback(g.view(), false)?.save(path)?;
+        }
+        if let Some(p) = export {
+            g.mood.environment.save(g.hotel.seed, p)?;
+        }
         println!(
             "{}   seed {}   t={:.2} s   {}",
             path.display(),
@@ -276,6 +355,64 @@ impl<'a> Still<'a> {
             g.time(),
             g.status()
         );
+        Ok(())
+    }
+}
+
+mod take;
+
+pub struct Sequence<'a> {
+    pub take: Option<&'a Path>,
+    pub edit: Option<&'a str>,
+    pub pan: f32,
+}
+impl Sequence<'_> {
+    fn save(self, dir: &Path, still: &Still, g: &mut Game, r: &mut Renderer) -> Result<()> {
+        use std::io::{BufWriter, Write};
+
+        let frame = |index: u32, game: &Game| -> Result<()> {
+            let path = dir.join(format!("frame-{index:04}.png"));
+            let mut out = BufWriter::new(tempfile::NamedTempFile::new_in(dir)?);
+            r.readback(game.view(), false)?
+                .write_to(&mut out, image::ImageFormat::Png)?;
+            out.flush()?;
+            out.into_inner()?.persist_noclobber(path)?;
+            Ok(())
+        };
+        if let Some(script) = self.take {
+            return take::run(script, g, frame);
+        }
+        let mut frame = frame;
+        // Sample 3.8 seconds at 30 fps. The edit falls between frames 40 and
+        // 41. Pan and edit in real time, even if the simulation rate changes.
+        const LAST_TICK: u32 = (114 - 1) * 2;
+        let start = g.ui_tick();
+        g.construction.flux = Default::default();
+        for tick in 0..=LAST_TICK {
+            if tick > 0 {
+                g.advance(1. / 60.);
+                ensure!(g.ui_tick() == start + tick, "Dream ended during --sequence");
+                let camera = still.place_camera(g);
+                camera.yaw += if still.camera.is_some() {
+                    self.pan * (tick as f32 / LAST_TICK as f32)
+                } else {
+                    // Keep natural turns, e.g. riding a moving bridge.
+                    self.pan / LAST_TICK as f32
+                };
+            }
+            if let Some(edit) = self.edit {
+                if (12..81).contains(&tick) {
+                    g.construction.flux.pending(true, g.ui_tick());
+                } else if tick == 81 {
+                    g.construction.flux.pending(false, g.ui_tick());
+                    let result = g.rule(edit, 0)?;
+                    println!("Edit at +1.35 s (tick {})   {result}", g.step_no);
+                }
+            }
+            if tick.is_multiple_of(2) {
+                frame(tick / 2, g)?;
+            }
+        }
         Ok(())
     }
 }

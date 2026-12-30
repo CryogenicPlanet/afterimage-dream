@@ -70,8 +70,9 @@ impl Reception {
 
 pub fn evaluate(code: String) -> Result<Vec<u8>> {
     let source = CString::new(code)?;
-    // Four designs of up to 24 KiB plus the world state and commands.
-    let mut out = vec![0_u8; 144 * 1024];
+    // Keep room for a new high-precision design *before* Rust narrows its
+    // coordinates to f32. A legal committed scene must remain editable.
+    let mut out = vec![0_u8; 1024 * 1024];
     let n = unsafe {
         dream_eval(
             source.as_ptr(),
@@ -80,6 +81,12 @@ pub fn evaluate(code: String) -> Result<Vec<u8>> {
             out.len(),
         )
     };
+    if n < -1 {
+        let len = ((-1 - n) as usize).min(out.len());
+        let reason = String::from_utf8_lossy(&out[..len]);
+        let clean = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+        anyhow::bail!("{}", clean.strip_prefix("Error: ").unwrap_or(&clean));
+    }
     ensure!(
         n > 0 && (n as usize) < out.len(),
         "The rule failed or exceeded its time or memory limit"

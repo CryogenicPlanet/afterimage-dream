@@ -33,6 +33,7 @@ pub struct Journal {
     shots: u32,
     clocks: [f32; 3],
     layouts: [Option<u64>; 3],
+    environments: [Option<crate::environment::Environment>; 3],
     sequence: u64,
     frames: File,
     notes: File,
@@ -106,6 +107,7 @@ impl Journal {
             shots: 0,
             clocks: [0.; 3],
             layouts: [None; 3],
+            environments: Default::default(),
             sequence: 0,
             notes,
         };
@@ -217,23 +219,37 @@ impl Journal {
         let elapsed = self.stamp(g.set.depth, g.time());
         let revision = g.hotel.revision;
         let layer = g.set.depth as usize;
+        let camera = g.viewpoint();
         let mut data = json!({"seq":self.sequence,"elapsed":elapsed,"layout_id":revision,"t":g.time(),"ticks":g.r.ticks,"tension":g.r.tension,"end":g.r.outcome,
             "layer":g.set.depth,"goal":g.goal(),"train":g.station_label(),
-            "x":g.camera.p.x,"z":g.camera.p.y,"yaw":g.camera.yaw,"pitch":g.camera.pitch,
-            "feet":g.feet,"cast":cast,"present":g.set.present.as_slice(),
+            "timeScale":g.mood.time_scale,"uiTime":g.ui_time(),
+            "x":camera.p.x,"z":camera.p.y,"yaw":camera.yaw,"pitch":camera.pitch,"eye":camera.eye,
+            "projectedFrom":g.excursion.as_ref().map(|_|g.camera.p.to_array()),
+            "feet":g.excursion.as_ref().map_or(g.feet,|e|e.feet),"cast":cast,"present":g.set.present.as_slice(),
             "people":g.people[..crate::data::NAMES.len()].iter().map(|a|json!({"activity":a.activity,"anxiety":a.anxiety,"goal":a.route.first().map(|p|p.to_array())})).collect::<Vec<_>>(),"hits":g.hits,"focus":g.focus(),"event":g.status(),
-            "tornHem":g.people[0].hem_since.is_some(),"queued":g.queue.ids(),"gravity":g.mood.gravity,"weather":g.mood.snow,"dark":g.mood.dark,
+            "cameraFilm":g.film_site().map(|_|g.set.film),"tornHem":g.people[0].hem_since.is_some(),"queued":g.queue.ids(),"gravity":g.mood.gravity,"weather":g.mood.weather().snow(),"precipitation":g.mood.weather(),"dark":g.mood.dark,
             "fire":g.mood.fire_site,"burned":g.world.fire.damaged()});
         // Keep the *committed* pose and validated geometry. A proposed
         // action can be adjusted, and replaying a script later might yield a
         // different result. Subsequent samples refer to this revision by ID.
+        let new_environment = self.environments[layer].as_ref() != Some(&g.mood.environment);
+        if new_environment || self.layouts[layer] != Some(revision) {
+            data["environment"] = json!(&g.mood.environment);
+        }
         if self.layouts[layer] != Some(revision) {
             data["layout"] = json!({
-                "props":g.mood.props, "removed":g.mood.removed, "cuts":g.mood.cuts,
+                "props":g.mood.props, "fixes":g.mood.fixes, "removed":g.mood.removed, "cuts":g.mood.cuts,
                 "balcony":g.mood.balcony, "mirror_yaw":g.set.mirror,
             });
         }
         self.append(&data)?;
+        if new_environment {
+            let file = self
+                .folder
+                .join(format!("Environment-{:?}.json", g.set.depth));
+            g.mood.environment.save(g.hotel.seed, &file)?;
+            self.environments[layer] = Some(g.mood.environment.clone());
+        }
         self.layouts[layer] = Some(revision);
         if g.r.outcome != 0 {
             self.status()?;
@@ -328,6 +344,25 @@ mod tests {
     }
 
     #[test]
+    fn samples_keep_layer_rate_and_both_clocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let j = Journal::create(dir.path(), &g, None).unwrap();
+        let folder = j.folder.clone();
+        g.journal = Some(j);
+        g.rule("timeScale(.25)", 0).unwrap();
+        g.advance(4.);
+        g.save_frame();
+        let data = rows(&folder);
+        let sample = data.last().unwrap();
+        assert_eq!(sample["timeScale"], 0.25);
+        assert_eq!(sample["uiTime"], 4.);
+        assert_eq!(sample["t"], 1.);
+        assert_eq!(sample["elapsed"], 1.);
+    }
+
+    #[test]
     fn one_private_timeline_across_layers() {
         let dir = tempfile::tempdir().unwrap();
         let mut g = Game::new(crate::proof::SEED).unwrap();
@@ -352,6 +387,16 @@ mod tests {
             g.advance(1.25);
         }
         assert_eq!(g.set.depth, Depth::Archive);
+        for name in ["Hotel", "Platform", "Archive"] {
+            let bytes = std::fs::read(folder.join(format!("Environment-{name}.json"))).unwrap();
+            let saved: crate::environment::Environment = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(saved.landscape.seed, Some(g.hotel.seed));
+            assert!(
+                !String::from_utf8(bytes)
+                    .unwrap()
+                    .contains("invalid.example")
+            );
+        }
         g.wake().unwrap();
         g.advance(0.35);
         g.wake().unwrap();

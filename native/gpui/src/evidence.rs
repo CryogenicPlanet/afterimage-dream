@@ -17,9 +17,15 @@ impl Trace {
     pub fn new(room: &'static str, label: &'static str, point: Vec3) -> Self {
         Self { room, label, point }
     }
+    pub(crate) fn visible_from(self, game: &Game, eye: Vec3) -> bool {
+        game.nav.line(eye, self.point)
+            && game.world.clear_ray(eye, self.point)
+            && game.fleet.clear_ray(eye, self.point, None)
+    }
 }
 impl Game {
     pub fn trace(&self, mut score: f32) -> Option<(&'static str, &'static str)> {
+        let eye = xz(self.camera.p, self.camera.eye);
         let mut picked = None;
         for t in &self.hotel.traces {
             let delta = t.point.xz() - self.camera.p;
@@ -30,7 +36,7 @@ impl Game {
                 && (facing > 0.6 || distance < 0.55)
                 && self.camera.pitch < 0.36
                 && value < score
-                && self.nav.line(xz(self.camera.p, self.camera.eye), t.point)
+                && t.visible_from(self, eye)
             {
                 picked = Some((t.room, t.label));
                 score = value;

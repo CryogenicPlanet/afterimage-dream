@@ -72,9 +72,7 @@ impl Game {
     fn approach_trace(&self, i: usize, t: Trace) -> Option<Vec2> {
         self.landing_where(i, t.point.xz(), 1.65, |p| {
             let distance = p.distance(t.point.xz());
-            (0.60..=1.65).contains(&distance)
-                && self.nav.line(xz(p, 1.56), t.point)
-                && self.world.clear_ray(xz(p, 1.56), t.point)
+            (0.60..=1.65).contains(&distance) && t.visible_from(self, xz(p, 1.56))
         })
     }
     pub fn investigate(&mut self, i: usize, target: &str) -> bool {
@@ -144,12 +142,9 @@ impl Game {
         a.next = now + 1.5;
         match job.phase {
             Phase::Outbound | Phase::Inspecting(_) => {
-                let eye = xz(p, 1.56);
-                let close = p.distance(t.point.xz()) <= 1.72
-                    && self.nav.line(eye, t.point)
-                    && self.world.clear_ray(eye, t.point);
-                if close {
-                    a.route.clear();
+                let eye = a.sight_point(1.56);
+                if p.distance(t.point.xz()) <= 1.72 && t.visible_from(self, eye) {
+                    self.people[i].route.clear();
                     job.gaze = Some(t.point);
                     if self.mood.dark {
                         job.phase = Phase::Outbound;
@@ -170,9 +165,10 @@ impl Game {
                             job.phase = Phase::Inspecting(now + 1.65);
                         }
                     }
-                } else if ready {
+                } else {
+                    // Losing sight interrupts the inspection even between route retries.
                     job.phase = Phase::Outbound;
-                    if self.people[i].route.is_empty() {
+                    if ready && self.people[i].route.is_empty() {
                         if let Some(path) = self
                             .approach_trace(i, t)
                             .and_then(|q| self.nav.approach(p, q))
@@ -192,8 +188,8 @@ impl Game {
                     job.gaze = Some(xz(target, self.camera.eye));
                     // Don't interrupt a current chat or overwrite a live reply.
                     if self.mode == Mode::Play
-                        && self.dialogue.waiting.iter().all(|w| *w <= now)
-                        && (self.until <= now || self.speech.is_empty())
+                        && self.dialogue.waiting.iter().all(|w| *w <= self.ui_time())
+                        && (self.until <= self.ui_time() || self.speech.is_empty())
                     {
                         let details = problem.map(str::to_string).unwrap_or_else(|| {
                             self.dream.fill(&self.dream.mission().clues[t.room])
@@ -256,6 +252,77 @@ mod tests {
         g.camera.yaw = bearing(g.camera.p - pos);
         assert!(g.can_talk(i));
     }
+
+    fn moving_screen(g: &mut Game, at: Vec3) {
+        let [x, y, z] = at.to_array();
+        g.rule(
+            &format!(
+                r#"animate("Screen",box("stone",[0,0,0],[1,.1,.05]),
+                [[{x},{y},{z}],[{x}+2,{y},{z}]],
+                {{speed:6,ground:false,solid:false,face:false}})"#
+            ),
+            0,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_non_solid_screen_hides_the_service_book_until_it_moves() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        let t = *g.sites().find(|t| t.room == "kitchen").unwrap();
+        g.camera.p = t.point.xz() + Vec2::Y * 1.55;
+        g.camera.pitch = -0.53;
+        assert_eq!(g.fixture(), Some((t.room, t.label)));
+        let eye = xz(g.camera.p, g.camera.eye);
+        moving_screen(&mut g, eye.lerp(t.point, 0.5));
+        assert!(g.fixture().is_none());
+        assert!(!g.use_fixture());
+        assert!(!g.opened.contains(t.room));
+        for _ in 0..10 {
+            g.tick();
+        }
+        assert!(g.use_fixture());
+        assert!(g.opened.contains(t.room));
+    }
+
+    #[test]
+    fn an_obscured_trace_has_no_clear_approach() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        let t = *g.sites().find(|t| t.room == "kitchen").unwrap();
+        assert!(g.approach_trace(5, t).is_some());
+        moving_screen(&mut g, t.point);
+        assert!(g.approach_trace(5, t).is_none());
+    }
+
+    #[test]
+    fn guest_inspection_tracks_the_live_eye_between_route_retries() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        let i = 5;
+        meet(&mut g, i);
+        assert!(g.investigate(i, "kitchen"));
+        let t = *g.sites().find(|t| t.room == "kitchen").unwrap();
+        g.people[i].pos = t.point.xz() + Vec2::Y * 1.55;
+        g.people[i].seated = 0.;
+        let check = |g: &mut Game| {
+            let job = g.people[i].errand.take().unwrap();
+            g.continue_errand(i, job);
+            g.people[i].errand.unwrap()
+        };
+        assert!(matches!(check(&mut g).phase, Phase::Inspecting(_)));
+        let eye = g.people[i].sight_point(1.56);
+        moving_screen(&mut g, eye.lerp(t.point, 0.5));
+        let blocked = check(&mut g);
+        assert!(matches!(blocked.phase, Phase::Outbound) && blocked.gaze.is_none());
+        g.people[i].floor = 0.44;
+        assert!(matches!(check(&mut g).phase, Phase::Inspecting(_)));
+        g.people[i].seated = 1.;
+        assert!(matches!(check(&mut g).phase, Phase::Outbound));
+        assert!(!g.opened.contains(t.room));
+    }
+
     #[test]
     fn opening_a_shortcut_while_the_guest_is_walking_changes_their_route() {
         let duration = |shortcut| {

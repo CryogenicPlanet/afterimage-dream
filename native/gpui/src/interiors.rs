@@ -10,6 +10,20 @@ const LIGHT: Paint = Paint::new(0xffdb92, 0.29, 0.08, 2.8, 4.);
 
 impl Hotel {
     pub fn stage(d: &Dream, mood: &Mood, stage: &Set) -> Self {
+        let mut h = Self::furnish(d, mood, stage);
+        h.portals = mood.environment.portals.clone();
+        // Portal edits already rebuild the room. Keep their castings there
+        // so only the live views and light in the glass change each frame.
+        for pair in &h.portals {
+            pair.draw(&mut h.room);
+        }
+        for door in h.portals.iter().flat_map(crate::portal::Pair::doors) {
+            h.solids.extend(door.posts());
+        }
+        h
+    }
+
+    fn furnish(d: &Dream, mood: &Mood, stage: &Set) -> Self {
         let Some(room) = stage.room() else {
             return Self::new(d, mood);
         };
@@ -17,6 +31,7 @@ impl Hotel {
             bounds: Some(room.bounds),
             seed: d.seed,
             gravity: mood.gravity,
+            fixtures: Registry::new(&mood.fixes),
             revision: REV.fetch_add(1, Ordering::Relaxed),
             ..Default::default()
         };
@@ -42,58 +57,79 @@ impl Hotel {
             {
                 seed = 1;
             }
-            let m = at(p, yaw);
-            let old = h.solids.len();
-            h.asset(key, seed, m);
-            if key == "clock" && p.y > 1. {
-                let cap = p + Vec3::Y * dream_scenery::form(key, seed).unwrap().height;
-                let vault = if room.style == SceneStyle::Rail {
-                    "concourse"
+            h.fixture(
+                key,
+                p,
+                if matches!(
+                    key,
+                    "clock"
+                        | "bell"
+                        | "camera"
+                        | "prints"
+                        | "enlarger"
+                        | "safelight"
+                        | "cabinet"
+                        | "mirror"
+                ) {
+                    Access::Finish
                 } else {
-                    "greenhouse"
-                };
-                let roof = dream_scenery::form(vault, 0).unwrap();
-                let rise = if room.style == SceneStyle::Rail {
-                    4.7
-                } else {
-                    3.64
-                };
-                let crown = roof.height - rise
-                    + rise
-                        * (1. - (cap.x / (roof.width * 0.5 - 0.41)).powi(2))
-                            .max(0.)
-                            .sqrt();
-                let beam = vec3(cap.x, crown - 0.22, cap.z);
-                h.room.rod(cap, beam, 0.037, IRON);
-                for s in [-1., 1.] {
-                    h.room.rod(
-                        cap + Vec3::X * (s * 0.119),
-                        beam + vec3(s * 0.09, 0., 0.),
-                        0.013,
-                        BRONZE,
-                    );
-                    h.room
-                        .rod(beam, beam + vec3(0.45 * s, 0.11, 0.), 0.041, IRON);
-                }
-                for y in [0.06, 0.45, 0.88, 0.98] {
-                    h.room.disc(cap.lerp(beam, y), 0.066, 0.048, GOLD);
-                }
-            }
-            if fixture.decorative {
-                h.solids.truncate(old);
-            }
-            if p.y < 0.01 && !matches!(key, "rug" | "clock") {
-                let form = dream_scenery::form(key, seed).unwrap();
-                h.room.shade(
-                    p + Vec3::Y * 0.012,
-                    (form.width * 1.55).max(1.),
-                    (form.depth * 1.55).max(1.),
-                );
-            }
-            if key == "rug" {
-                let f = dream_scenery::form(key, seed).unwrap();
-                h.fabrics.push((p + Vec3::Y * 0.021, f.width, f.depth));
-            }
+                    Access::Movable
+                },
+                |h| {
+                    let m = at(p, yaw);
+                    let old = h.solids.len();
+                    h.asset(key, seed, m);
+                    if key == "clock" && p.y > 1. {
+                        let cap = p + Vec3::Y * dream_scenery::form(key, seed).unwrap().height;
+                        let vault = if room.style == SceneStyle::Rail {
+                            "concourse"
+                        } else {
+                            "greenhouse"
+                        };
+                        let roof = dream_scenery::form(vault, 0).unwrap();
+                        let rise = if room.style == SceneStyle::Rail {
+                            4.7
+                        } else {
+                            3.64
+                        };
+                        let crown = roof.height - rise
+                            + rise
+                                * (1. - (cap.x / (roof.width * 0.5 - 0.41)).powi(2))
+                                    .max(0.)
+                                    .sqrt();
+                        let beam = vec3(cap.x, crown - 0.22, cap.z);
+                        h.room.rod(cap, beam, 0.037, IRON);
+                        for s in [-1., 1.] {
+                            h.room.rod(
+                                cap + Vec3::X * (s * 0.119),
+                                beam + vec3(s * 0.09, 0., 0.),
+                                0.013,
+                                BRONZE,
+                            );
+                            h.room
+                                .rod(beam, beam + vec3(0.45 * s, 0.11, 0.), 0.041, IRON);
+                        }
+                        for y in [0.06, 0.45, 0.88, 0.98] {
+                            h.room.disc(cap.lerp(beam, y), 0.066, 0.048, GOLD);
+                        }
+                    }
+                    if fixture.decorative {
+                        h.solids.truncate(old);
+                    }
+                    if p.y < 0.01 && !matches!(key, "rug" | "clock") {
+                        let form = dream_scenery::form(key, seed).unwrap();
+                        h.room.shade(
+                            p + Vec3::Y * 0.012,
+                            (form.width * 1.55).max(1.),
+                            (form.depth * 1.55).max(1.),
+                        );
+                    }
+                    if key == "rug" {
+                        let f = dream_scenery::form(key, seed).unwrap();
+                        h.fabrics.push((p + Vec3::Y * 0.021, f.width, f.depth));
+                    }
+                },
+            );
         }
         for prop in &mood.props {
             h.prop(prop);
@@ -145,13 +181,39 @@ impl Hotel {
         }
     }
     fn station(&mut self) {
+        let bay = dream_scenery::form("concourse", 0).unwrap();
+        let pier_x = bay.width * 0.5 - 0.41;
+        let end = 3.5 * bay.depth;
+        // Carry the full 758 mm plinth, including the far pair of piers.
+        let outer = pier_x + 0.40;
+        let length = end + 0.40;
+        let edge = 2.30;
+        let center = 0.5 * (edge - outer);
+        let width = edge + outer;
+        let track = 4.30;
+        let bed = -1.34;
+        let mut site =
+            dream_scenery::vista::Site::new(vec2(center, 0.), vec2(width * 0.5, length), 4.05);
+        site.corridor = Some([track, outer + 0.07 - track, bed]);
+        self.site = Some(site);
         let floor = Paint::new(0x364456, 0.21, 0.26, 0., 1.);
+        self.fixture("floor", vec3(center, 0., 0.), Access::Finish, |h| {
+            h.room.block(
+                vec3(center, -0.535, 0.),
+                vec3(width, 1.07, 2. * length),
+                floor,
+            );
+        });
+        // The outboard row stands across the rails on a separate footing.
+        self.block(
+            vec3(pier_x, bed * 0.5, 0.),
+            vec3(0.80, -bed, 2. * length),
+            SILL,
+        );
         self.room
-            .block(vec3(-2.55, -0.535, 0.), vec3(9.7, 1.07, 27.6), floor);
-        self.room
-            .block(vec3(4.39, -1.29, 0.), vec3(5.1, 0.13, 70.), INK);
+            .asset("concourse_end", 0, at(vec3(0., 0., end), 0.));
         for i in -3i32..=3 {
-            let z = i as f32 * 4.;
+            let z = i as f32 * bay.depth;
             self.room
                 .asset("concourse", i.unsigned_abs() % 3, at(vec3(0., 0., z), 0.));
             self.room
@@ -173,23 +235,11 @@ impl Hotel {
                 0.68,
             );
         }
-        self.windows(vec3(-7.16, 0., 0.), FRAC_PI_2, 28., 4.7, 21);
-        // Last coach, sleepers and tactile edging. The yellow line is the edge
-        // of the player capsule at the gap between platform and carriage.
-        for x in [3.56, 5.03] {
-            self.room
-                .block(vec3(x, -1.14, 0.), vec3(0.126, 0.17, 70.), BRONZE);
-        }
-        for i in -49..=49 {
-            self.room.block(
-                vec3(4.29, -1.20, i as f32 * 0.69),
-                vec3(2.56, 0.127, 0.245),
-                TIMBER,
-            );
-        }
+        self.windows(vec3(-7.16, 0., 0.), FRAC_PI_2, 2. * end, 4.7, 21);
+        // The yellow line marks the safe edge at the gap between platform and carriage.
         for x in [1.58, 2.165, -4.38, -5.] {
             self.room
-                .block(vec3(x, 0.004, 0.), vec3(0.029, 0.009, 27.6), GOLD);
+                .block(vec3(x, 0.004, 0.), vec3(0.029, 0.009, 2. * end), GOLD);
         }
         for i in -27..=27 {
             let z = i as f32 * 0.49;
@@ -220,7 +270,7 @@ impl Hotel {
             let z = i as f32 * 5.;
             let pier = vec3(6.43, 4.55, z);
             self.room
-                .rod(pier - Vec3::Y * 5.81, pier + Vec3::Y * 0.49, 0.078, IRON);
+                .rod(pier.with_y(bed), pier + Vec3::Y * 0.49, 0.078, IRON);
             self.room.rod(pier, pier - Vec3::X * 3.13, 0.051, IRON);
             self.room
                 .rod(pier - Vec3::Y * 1.12, pier - Vec3::X * 0.96, 0.037, IRON);
@@ -239,7 +289,6 @@ impl Hotel {
             self.room
                 .block(vec3(x, 4.46, 0.), vec3(0.027, 0.037, 60.), BRONZE);
         }
-        self.hillside(1.45);
     }
     fn low_fence(&mut self, p: Vec3, width: f32) {
         for y in [0.22, 1.05] {
@@ -261,30 +310,21 @@ impl Hotel {
             }
         }
     }
-    pub(super) fn hillside(&mut self, drop: f32) {
-        use dream_scenery::vista::{Piece, hillside};
-        hillside(self.seed, drop, |part| {
-            let (shape, cols, rows) = match part.piece {
-                Piece::Wall { columns, floors } => (Shape::Block, columns, floors),
-                Piece::Roof => (Shape::Roof, 0, 0),
-                Piece::Spire => (Shape::Cone, 0, 0),
-                Piece::Cornice => (Shape::Block, 0, 0),
-            };
-            self.room.put(
-                shape,
-                part.transform,
-                Paint::new(part.color, cols as f32, rows as f32, part.seed, 33.),
+    fn glasshouse(&mut self) {
+        let bay = dream_scenery::form("greenhouse", 0).unwrap();
+        let end = 2.5 * bay.depth;
+        let radius = bay.width * 0.5 - 0.41;
+        let half = vec2(radius + 0.40, end + 0.40);
+        self.fixture("floor", Vec3::ZERO, Access::Finish, |h| {
+            h.room.block(
+                vec3(0., -0.15, 0.),
+                vec3(2. * half.x, 0.3, 2. * half.y),
+                Paint::new(0x364549, 0.28, 0.16, 0., 1.),
             );
         });
-    }
-    fn glasshouse(&mut self) {
-        self.room.block(
-            vec3(0., -0.15, 0.),
-            vec3(11.2, 0.3, 20.2),
-            Paint::new(0x364549, 0.28, 0.16, 0., 1.),
-        );
+        self.room.asset("greenhouse_end", 0, at(Vec3::Z * end, 0.));
         for i in -2..=2 {
-            let z = i as f32 * 4.;
+            let z = i as f32 * bay.depth;
             self.room.asset("greenhouse", 0, at(vec3(0., 0., z), 0.));
             for s in [-1., 1.] {
                 let x = s * 4.92;
@@ -294,14 +334,17 @@ impl Hotel {
             }
         }
         for s in [-1., 1.] {
-            self.windows(vec3(s * 5.16, 0., 0.), -s * FRAC_PI_2, 20., 3.56, 20);
+            self.windows(vec3(s * 5.16, 0., 0.), -s * FRAC_PI_2, 2. * end, 3.56, 20);
+            let gable = Vec3::Z * (s * (end - 0.08));
             self.windows(
-                vec3(0., 0., s * 9.92),
+                gable,
                 if s < 0. { 0. } else { PI },
-                10.5,
-                6.47,
+                2. * radius,
+                bay.solid_height,
                 11,
             );
+            self.room
+                .asset("fanlight", 0, at(gable, if s < 0. { PI } else { 0. }));
             self.low_fence(vec3(0., 0., s * 8.67), 9.9);
             for k in 0..10 {
                 let z = -9.13 + k as f32 * 2.;
@@ -315,20 +358,81 @@ impl Hotel {
                     .block(vec3(x * s, 0.006, 0.), vec3(0.027, 0.013, 18.), BRONZE);
             }
         }
-        for i in 0..25 {
-            let a = i as f32 / 25. * TAU;
-            let x = a.sin() * (8.2 + hash(i) * 5.);
-            let z = a.cos() * (14.2 + hash(i * 3) * 7.);
-            self.room.asset(
-                "tree",
-                i as u32 % 3,
-                at(vec3(x, -0.74, z), a) * Mat4::from_scale(Vec3::splat(1.61)),
-            );
+        self.site = Some(dream_scenery::vista::Site::new(Vec2::ZERO, half, 2.15));
+    }
+}
+
+#[test]
+fn each_concourse_foot_rests_on_a_slab_including_both_terminal_pairs() {
+    let mut h = Hotel::default();
+    h.station();
+    let site = h.footprint_site();
+    let [x, width, _] = site.corridor.unwrap();
+    let slabs: Vec<_> = h.room.opaque[&Shape::Block]
+        .iter()
+        .map(|i| i.transform)
+        .filter(|m| m.y_axis.y > 1. && (m.w_axis.y + 0.5 * m.y_axis.y).abs() < 0.001)
+        .map(|m| m.inverse())
+        .collect();
+    let mut feet = 0;
+    for (&shape, draws) in &h.room.opaque {
+        let Shape::Recipe(kind @ ("concourse" | "concourse_end"), seed, gravity, false) = shape
+        else {
+            continue;
+        };
+        let model = recipe(kind, seed, gravity).unwrap();
+        for draw in draws {
+            feet += model.boxes.len();
+            for v in model
+                .parts
+                .iter()
+                .flat_map(|p| &p.vertices)
+                .filter(|v| v.position[1] < 0.09)
+            {
+                let p = draw
+                    .transform
+                    .transform_point3(Vec3::from_array(v.position));
+                let here = vec2(p.x, p.z);
+                assert!(
+                    (here - site.center).abs().cmple(site.half).all() || (p.x - x).abs() <= width
+                );
+                assert!(
+                    slabs.iter().any(|inv| {
+                        let q = inv.transform_point3(p.with_y(0.));
+                        q.x.abs() <= 0.5 && q.z.abs() <= 0.5
+                    }),
+                    "unsupported pier at {p:?}"
+                );
+            }
         }
-        self.room.block(
-            vec3(0., -0.86, 0.),
-            vec3(65., 0.15, 65.),
-            Paint::stone(0x102326),
-        );
+    }
+    assert_eq!(feet, 16);
+}
+
+#[test]
+fn both_archive_gables_fit_the_vault_without_a_gap_at_the_crown() {
+    let mut h = Hotel::default();
+    h.glasshouse();
+    let bay = dream_scenery::form("greenhouse", 0).unwrap();
+    let end = 2.5 * bay.depth;
+    let lights = &h.room.alpha[&Shape::Recipe("fanlight", 0, 1f32.to_bits(), true)];
+    let fanlight = recipe("fanlight", 0, 1f32.to_bits()).unwrap();
+    for s in [-1., 1.] {
+        let piece = lights
+            .iter()
+            .find(|i| i.transform.w_axis.z * s > 0.)
+            .unwrap();
+        assert!((end - piece.transform.w_axis.z.abs() - 0.08).abs() < 0.0001);
+        let mut crown: f32 = 0.;
+        for part in fanlight.parts.iter().filter(|p| p.color[3] < 1.) {
+            for v in &part.vertices {
+                let [x, y, _] = v.position;
+                let u = x / (bay.width * 0.5 - 0.41);
+                let t = (y - bay.solid_height) / (bay.height - bay.solid_height);
+                assert!(u * u + t * t <= 1.0001);
+                crown = crown.max(y);
+            }
+        }
+        assert!((crown - bay.height).abs() < 0.001);
     }
 }

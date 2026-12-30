@@ -1,34 +1,94 @@
 //! The shutter records the simulated people at the actual exposure. The
 //! next draw develops one extra offscreen frame through the in-world lens.
 //! No desktop, overlays or player camera are ever captured.
-use crate::{
-    data::bearing,
-    game::Game,
-    render::Renderer,
-    stage::Camera,
-    wardrobe::{CAST, Motion},
-};
+use crate::{data::bearing, game::Game, render::Renderer, stage::Camera, stage::View};
 use anyhow::Result;
 use dream_layers::{Depth, Framing};
 use glam::Vec2;
 use image::RgbaImage;
 
+/// Damage is private until somebody actually tries to expose a frame.
+/// Each layer owns its roll, independent of any decorative camera meshes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Film {
+    #[default]
+    Ready,
+    Jammed,
+    Stalled,
+}
+
+impl Game {
+    pub fn film_site(&self) -> Option<Vec2> {
+        if let Some(shoot) = &self.set.shoot {
+            return Some(shoot.marks.camera.into());
+        }
+        match self.set.depth {
+            Depth::Hotel => Some(self.people[crate::data::role("photographer")].pos),
+            Depth::Platform => self.location("camera"),
+            Depth::Archive => None,
+        }
+    }
+
+    pub fn check_film_edit(&self, edits: &[crate::data::Edit]) -> Result<()> {
+        if edits
+            .iter()
+            .any(|e| matches!(e, crate::data::Edit::Film { .. }))
+        {
+            anyhow::ensure!(
+                self.film_site().is_some(),
+                "There’s no working camera in this room."
+            );
+        }
+        Ok(())
+    }
+
+    /// Called only after everyone has reached their marks and the shutter is due.
+    pub fn expose_film(
+        &mut self,
+        lens: Vec2,
+        operator: Option<usize>,
+        earlier_frame: bool,
+    ) -> bool {
+        if self.set.film == Film::Ready {
+            return true;
+        }
+        self.set.film = Film::Stalled;
+        self.director.flash_until = -1.;
+        let line = if earlier_frame {
+            "The film jammed. Only the earlier shots made it."
+        } else {
+            "The film jammed. No photograph was taken."
+        };
+        self.record("Shutter", line);
+        self.signal_from(lens, line);
+        if let Some(id) = operator {
+            self.people[id].speaking = self.time() + 2.5;
+            self.say(
+                format!("{}    Wait. The film won’t wind.", crate::data::NAMES[id]),
+                4.,
+            );
+        } else {
+            self.say("The film jammed. Reload the camera to try again.", 5.);
+        }
+        false
+    }
+}
+
 pub struct Exposure {
     pub depth: Depth,
-    marks: Framing,
-    cast: [Motion; CAST],
-    time: f32,
+    pub marks: Framing,
+    pub image: View<'static>,
 }
 impl Exposure {
     pub fn take(g: &Game, marks: Framing) -> Self {
         Self {
             depth: g.set.depth,
             marks,
-            cast: std::array::from_fn(|i| g.people[i].motion),
-            time: g.time(),
+            image: g.view().freeze(),
         }
     }
-    pub fn develop(&self, g: &Game, r: &mut Renderer) -> Result<RgbaImage> {
+    pub fn develop(self, r: &mut Renderer) -> Result<RgbaImage> {
         let f = self.marks;
         let a = Vec2::from(f.subject);
         let b = Vec2::from(f.mirror.unwrap_or(f.keeper));
@@ -43,11 +103,9 @@ impl Exposure {
             yaw: bearing(-toward),
             roll: 0.,
         };
-        let mut v = g.view();
-        v.time = self.time;
+        let mut v = self.image;
         v.camera = picture;
         v.preferred_mirror = f.mirror.map(Vec2::from_array);
-        v.cast = self.cast;
         v.transition = 0.;
         v.flash = 0.21;
         v.tension = 0.;

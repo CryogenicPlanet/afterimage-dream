@@ -15,7 +15,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use dream_layers::Depth;
-use glam::{Vec2, vec2};
+use glam::{Vec2, Vec3Swizzles, vec2};
 use std::{
     collections::BTreeSet,
     f32::consts::PI,
@@ -111,6 +111,10 @@ impl Person {
         let diff = to - self.yaw;
         self.yaw += diff.sin().atan2(diff.cos()) * (DT * rate).min(1.);
     }
+}
+
+pub(crate) fn walk_steps(delta: Vec2) -> usize {
+    (delta.length() / 0.045).ceil().max(1.) as usize
 }
 
 pub fn clearance(i: usize) -> f32 {
@@ -219,15 +223,22 @@ pub struct Game {
     pub dream: Dream,
     pub r: Reception,
     pub mood: Mood,
+    pub(crate) history: crate::history::History,
     pub hotel: Hotel,
     pub world: Dynamics,
     pub nav: Routes,
     pub people: [Person; CAST],
     pub camera: Camera,
+    pub excursion: Option<crate::outdoors::Excursion>,
     pub input: Input,
     pub feet: f32,
     pub director: Director,
     pub queue: crate::queue::Queue,
+    pub fleet: crate::transit::Fleet,
+    pub crossings: u32,
+    pub cascade_clock: crate::waterloop::WaterClock,
+    pub curvature: crate::curvature::Curvature,
+    pub alarm: Option<(f32, String)>,
     pub construction: crate::construction::Construction,
     pub mode: Mode,
     pub started: bool,
@@ -250,13 +261,15 @@ pub struct Game {
     pub automatic: bool,
     pub requests: Vec<usize>,
     water: crate::basin::Basin,
-    weather_clock: f32,
+    pub(crate) weather_clock: f32,
     rng: u32,
     velocity: Vec2,
     lift: f32,
     pace: f32,
     pub(crate) stride: f32,
-    acc: f64,
+    // Both clocks belong to this layer and freeze on pause or descent.
+    ui_ticks: f64,
+    step_fraction: f64,
 }
 
 impl Game {
@@ -267,16 +280,36 @@ impl Game {
         let set = Set::new(depth);
         let dream = Dream::new(seed);
         let mut mood = Mood::new(&dream);
-        if set.room().is_some() {
+        if let Some(room) = set.room() {
+            let scene = match room.style {
+                dream_layers::SceneStyle::Rail => "rail",
+                dream_layers::SceneStyle::Conservatory => "conservatory",
+            };
+            let profile = crate::environment::Environment::profile(scene);
+            mood.origin = Some(profile);
+            mood.environment = profile.clone();
             mood.props.clear();
             mood.snow = if depth == Depth::Platform { 0.28 } else { 0. };
         }
         let hotel = Hotel::stage(&dream, &mood, &set);
+        let landscape = &mood.environment.landscape;
+        if landscape.districts.is_empty() {
+            landscape
+                .fit(hotel.footprint_site())
+                .map_err(anyhow::Error::msg)?;
+        } else {
+            // Imported selections without a lot on this map can be dormant.
+            crate::environment::survey(hotel.seed, hotel.footprint_site(), landscape)
+                .map_err(anyhow::Error::msg)?;
+        }
+        crate::portal::validate(&mood.environment.portals, hotel.bounds)
+            .map_err(anyhow::Error::msg)?;
         let world = match parent {
             Some(w) => w.inner(&hotel, depth),
             None => Dynamics::new(&hotel),
         };
         let nav = world.routes(&hotel)?;
+        crate::portal::approaches(&mood.environment.portals, &nav)?;
         let mut camera = Camera::default();
         if let Some(room) = set.room() {
             let [x, z, yaw] = room.entry;
@@ -295,6 +328,7 @@ impl Game {
                 );
             }
         }
+        ensure!(nav.player(camera.p, 0.), "Blocked entrance.");
         let people = cast(seed, &nav, &set, &mood);
         let r = Reception::new(
             dream.answer,
@@ -313,7 +347,17 @@ impl Game {
             set,
             frame: None,
             dream,
+            crossings: 0,
+            cascade_clock: Default::default(),
+            fleet: crate::transit::Fleet::build(
+                &hotel,
+                &mood.environment,
+                0.,
+                &Default::default(),
+            )?,
+            curvature: crate::curvature::Curvature::settled(mood.environment.fold),
             mood,
+            history: Default::default(),
             hotel,
             world,
             nav,
@@ -321,8 +365,10 @@ impl Game {
             r,
             director,
             queue: Default::default(),
+            alarm: None,
             construction: Default::default(),
             camera,
+            excursion: None,
             input: Input::default(),
             mode: Mode::Play,
             started: false,
@@ -351,11 +397,20 @@ impl Game {
             water: crate::basin::Basin::new(),
             weather_clock: 0.,
             rng: seed,
-            acc: 0.,
+            ui_ticks: 0.,
+            step_fraction: 0.,
         })
     }
     pub fn time(&self) -> f32 {
         self.step_no as f32 * DT
+    }
+    /// Active real time for input, model waits and presentation.
+    pub fn ui_time(&self) -> f32 {
+        (self.ui_ticks / 60.) as f32
+    }
+    pub fn ui_tick(&self) -> u32 {
+        // Absorb sub-microsecond drift from fractional display intervals.
+        (self.ui_ticks + 1e-5) as u32
     }
     pub fn rng(&mut self, max: usize) -> usize {
         self.rng = self.rng.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -388,7 +443,7 @@ impl Game {
     }
     pub fn say(&mut self, s: impl Into<String>, seconds: f32) {
         self.speech = s.into();
-        self.until = self.time() + seconds;
+        self.until = self.ui_time() + seconds;
     }
     pub fn hunted(&self) -> bool {
         self.people.iter().any(|a| a.hunter.is_some())
@@ -402,6 +457,8 @@ impl Game {
             }
         } else if self.mood.fire {
             "Evacuating"
+        } else if self.set.shoot.is_some() && self.set.film == crate::photograph::Film::Stalled {
+            "Film jammed"
         } else if let Some(room) = self.set.room() {
             &room.title
         } else {
@@ -409,10 +466,16 @@ impl Game {
         }
     }
     pub fn visible(&self, p: Vec2) -> bool {
+        self.visible_at(p, 0.)
+    }
+    fn visible_at(&self, p: Vec2, floor: f32) -> bool {
         self.nav
-            .line(xz(self.camera.p, self.camera.eye), xz(p, 1.47))
+            .line(xz(self.camera.p, self.camera.eye), xz(p, floor + 1.47))
     }
     pub fn focus(&self) -> Option<usize> {
+        if self.excursion.is_some() {
+            return None;
+        }
         if self.mode != Mode::Play || self.r.outcome != 0 {
             return None;
         }
@@ -429,12 +492,13 @@ impl Game {
             // Use a vertical span so looking at a guest's hands still works,
             // while looking up at a chandelier releases the talk target.
             let pitch = self.camera.pitch;
+            let eye = self.camera.eye - a.floor;
             if d < 6.
                 && aim > 0.72
                 && score < best
-                && pitch >= (0.62 - self.camera.eye).atan2(d) - 0.37
-                && pitch <= (1.94 - self.camera.eye).atan2(d) + 0.37
-                && self.visible(a.pos)
+                && pitch >= (0.62 - eye).atan2(d) - 0.37
+                && pitch <= (1.94 - eye).atan2(d) + 0.37
+                && self.visible_at(a.pos, a.floor)
             {
                 best = score;
                 found = Some(i);
@@ -446,7 +510,7 @@ impl Game {
         i < 8
             && self.set.present[i]
             && self.camera.p.distance(self.people[i].pos) < 3.5
-            && self.visible(self.people[i].pos)
+            && self.visible_at(self.people[i].pos, self.people[i].floor)
     }
     pub fn at_chat(&self, i: usize) -> bool {
         self.mode == Mode::Chat(Channel::Guest(i))
@@ -459,20 +523,30 @@ impl Game {
         self.mode = Mode::Play;
     }
     pub fn mode(&mut self, mode: Mode) {
+        if let Some(e) = &mut self.excursion {
+            e.stop();
+        }
         self.mode = mode;
         self.dialogue.page = 0;
         self.velocity = Vec2::ZERO;
         self.input = Input::default();
-        self.acc = 0.;
     }
     pub fn jump(&mut self) {
-        if self.feet == 0. && self.lift == 0. {
+        if let Some(e) = &mut self.excursion {
+            return e.jump(&self.fleet);
+        }
+        if (self.feet == 0. || self.fleet.supported(self.camera.p, self.feet)) && self.lift == 0. {
             self.lift = 3.45;
         }
     }
+    pub const MOUSE_SCALE: f32 = 0.0032;
     pub fn look(&mut self, dx: f32, dy: f32) {
-        self.camera.yaw -= dx * 0.0032;
-        self.camera.pitch = (self.camera.pitch - dy * 0.0032).clamp(-1.35, 1.35);
+        let camera = self
+            .excursion
+            .as_mut()
+            .map_or(&mut self.camera, |e| &mut e.camera);
+        camera.yaw -= dx * Self::MOUSE_SCALE;
+        camera.pitch = (camera.pitch - dy * Self::MOUSE_SCALE).clamp(-1.35, 1.35);
     }
     pub fn answer(&mut self, i: usize) {
         if self.frame.is_some() {
@@ -517,7 +591,7 @@ impl Game {
             self.say(self.ending(), 1e4);
             return;
         }
-        if self.r.tension < 75 {
+        if self.r.tension < crate::vigilance::HUNT {
             return;
         }
         let count = if self.r.tension >= 100 { 7 } else { 3 };
@@ -545,14 +619,48 @@ impl Game {
                 .total_cmp(&self.camera.p.distance_squared(self.people[j].pos))
         });
         for &i in all.iter().take(count - present) {
-            self.people[i].hunter = Some(Hunter::default());
+            // The player needs a beat to leave the projection or undo a
+            // dangerous rewrite, even when the visit clock is accelerated.
+            let warn = if self.excursion.is_some() { 2.45 } else { 0.86 };
+            self.people[i].hunter = Some(Hunter {
+                ready: self.time() + warn * (self.mood.time_scale as f32).max(1.),
+                ..Default::default()
+            });
             self.people[i].direct(vec![], "Pursuing the dreamer", f32::INFINITY);
         }
     }
-    pub fn walk(&mut self, d: Vec2) {
-        let count = (d.length() / 0.045).ceil().max(1.) as usize;
-        let step = d / count as f32;
+    fn cross_player(&mut self, link: crate::portal::Link, c: crate::portal::Contact) -> bool {
+        let Some((feet, lift)) = self
+            .portal_landing(c.out, c.end, None, self.lift)
+            .filter(|_| !self.fleet.blocked(c.at.xz(), c.at.y))
+        else {
+            if self.until < self.time() {
+                self.say("The other side is blocked.", 1.2);
+            }
+            return false;
+        };
+        self.feet = feet;
+        self.lift = lift;
+        self.camera.p = c.end.xz();
+        self.camera.yaw += link.yaw;
+        self.velocity = link.vector(self.velocity);
+        self.crossings = self.crossings.saturating_add(1);
+        self.record(
+            "Doorway",
+            &format!(
+                "Crossed from ({:.1}, {:.1}) to ({:.1}, {:.1}).",
+                c.at.x, c.at.z, c.out.x, c.out.z
+            ),
+        );
+        true
+    }
+    pub fn walk(&mut self, d: Vec2) -> f32 {
+        let count = walk_steps(d);
+        let mut step = d / count as f32;
+        let passages = self.crossings;
+        let mut travel = 0.;
         for _ in 0..count {
+            let start = self.camera.p;
             for axis in 0..2 {
                 let current = self.camera.p;
                 let mut p = current;
@@ -560,6 +668,7 @@ impl Game {
                 // A jump can clear a swing, but never leaves the capsule inside
                 // furniture when gravity draws it back to the floor.
                 if self.feet <= self.headroom(p)
+                    && self.doorway_clear(p, self.feet)
                     && self.nav.player(p, 0.)
                     && self.nav.player(p, self.feet)
                     && self.people.iter().enumerate().all(|(i, a)| {
@@ -570,17 +679,54 @@ impl Game {
                     self.camera.p = p;
                 }
             }
+            let end = self.camera.p;
+            if start == end {
+                continue;
+            }
+            if let Some((link, c)) = crate::portal::nearest(
+                &self.mood.environment.portals,
+                xz(start, self.feet),
+                xz(end, self.feet),
+                0.22,
+                1.77,
+            ) {
+                if !self.cross_player(link, c) {
+                    self.camera.p = start;
+                    break;
+                }
+                step = link.vector(step);
+            } else if self.crossings != passages && self.fleet.active() {
+                // The usual whole-tick vehicle sweep cannot span two rooms.
+                // Check each remaining sprint step in the destination instead.
+                let Some((feet, lift)) =
+                    self.portal_landing(xz(start, self.feet), xz(end, self.feet), None, self.lift)
+                else {
+                    self.camera.p = start;
+                    break;
+                };
+                self.feet = feet;
+                self.lift = lift;
+            }
+            travel += start.distance(end);
         }
+        travel
     }
-    fn headroom(&self, p: Vec2) -> f32 {
-        match self.set.depth {
+    pub(crate) fn headroom(&self, p: Vec2) -> f32 {
+        let ceiling = match self.set.depth {
             Depth::Hotel => headroom(p),
             Depth::Platform => 2.86 + (1. - (p.x / 7.29).powi(2)).max(0.).sqrt() * 4.37,
             Depth::Archive => 1.81 + (1. - (p.x / 5.29).powi(2)).max(0.).sqrt() * 3.3,
-        }
+        };
+        self.mood
+            .environment
+            .portals
+            .iter()
+            .flat_map(crate::portal::Pair::doors)
+            .map(|door| door.headroom(p))
+            .fold(ceiling, f32::min)
     }
     fn move_player(&mut self) {
-        self.camera.yaw += self.input.turn * DT * 2.2;
+        let at = xz(self.camera.p, self.feet);
         let f = heading(self.camera.yaw);
         let target = (vec2(f.y, -f.x) * self.input.right - f * self.input.forward)
             .clamp_length_max(1.)
@@ -613,11 +759,48 @@ impl Game {
             self.replan();
         }
         let before = self.camera.p;
-        if self.velocity.length_squared() > 1e-9 {
-            self.walk(self.velocity * DT);
+        let passages = self.crossings;
+        let walked = if self.velocity.length_squared() > 1e-9 {
+            self.walk(self.velocity * DT)
+        } else {
+            0.
+        };
+        if self.fleet.active() && passages == self.crossings {
+            let goal = xz(self.camera.p, self.feet);
+            let next = self
+                .fleet
+                .ride(at, goal, &mut self.velocity, &mut self.lift);
+            if next != goal {
+                // A vehicle can carry us over the seam even at rest.
+                if let Some((link, c)) =
+                    crate::portal::nearest(&self.mood.environment.portals, at, next, 0.22, 1.77)
+                {
+                    let clear = self
+                        .nav
+                        .clear_segment(at + glam::Vec3::Y, c.at + glam::Vec3::Y);
+                    if !clear || !self.cross_player(link, c) {
+                        // Refused passage still leaves us on our original deck.
+                        if self.lift <= 0.
+                            && let Some(h) = self.fleet.landing_floor(goal)
+                        {
+                            self.feet = h.max(0.);
+                            self.lift = 0.;
+                        }
+                    }
+                } else if self.nav.player(next.xz(), 0.)
+                    && self.nav.player(next.xz(), next.y)
+                    && self.doorway_clear(next.xz(), next.y)
+                    && self.nav.line(at + glam::Vec3::Y, next + glam::Vec3::Y)
+                {
+                    self.camera.p = next.xz();
+                    self.feet = next.y.clamp(0., self.headroom(next.xz()).max(0.));
+                }
+            }
         }
         let travel = if self.feet > 0. {
             0.
+        } else if self.crossings != passages {
+            walked
         } else {
             before.distance(self.camera.p)
         };
@@ -664,7 +847,9 @@ impl Game {
     /// has another chance to cancel it.
     pub fn redirect(&mut self, id: usize) {
         self.people[id].direction += 1;
-        self.dialogue.waiting[id] = 0.;
+        if let Some(wait) = self.dialogue.waiting.get_mut(id) {
+            *wait = 0.;
+        }
     }
 
     pub fn gather(&mut self, who: &str, location: &str) -> usize {
@@ -704,23 +889,30 @@ impl Game {
         let now = self.time();
         let range = if self.mood.dark { 4.8 } else { 11. };
         if self.people.iter().any(|a| {
-            a.hunter.is_some() && a.pos.distance(self.camera.p) < range && self.visible(a.pos)
+            a.hunter.is_some()
+                && a.pos.distance(self.camera.p) < range
+                && self.visible_at(a.pos, a.floor)
         }) {
             self.sighting = self.camera.p;
             self.last_seen = now;
         } else if now - self.last_seen > 5. {
-            for (i, actor) in self.people.iter_mut().enumerate() {
-                if actor.hunter.take().is_some() {
-                    actor.direct(vec![], "Looking around", now + 1. + (i % 5) as f32 * 0.3);
-                    actor.swing = 0.;
-                    actor.directed = 0.;
-                }
-            }
-            self.hits = 0;
+            self.stand_down();
+            self.history.escaped();
             self.blood(-2);
             self.record("Subconscious", "Pursuers lost sight of you.");
             self.say("The crowd has lost you.", 3.);
         }
+    }
+    pub(crate) fn stand_down(&mut self) {
+        let now = self.time();
+        for (i, actor) in self.people.iter_mut().enumerate() {
+            if actor.hunter.take().is_some() {
+                actor.direct(vec![], "Looking around", now + 1. + (i % 5) as f32 * 0.3);
+                actor.swing = 0.;
+                actor.directed = 0.;
+            }
+        }
+        self.hits = 0;
     }
     fn pursue(&mut self, i: usize) {
         let Some(mut h) = self.people[i].hunter.take() else {
@@ -731,7 +923,7 @@ impl Game {
         let at = self.people[i].pos;
         let d = p - at;
         let dist = d.length();
-        let close = dist < 1.24 && self.visible(at);
+        let close = dist < 1.24 && self.visible_at(at, self.people[i].floor);
         if close && now >= h.ready && h.swing.is_none() {
             h.swing = Some(now);
             h.ready = now + 1.9;
@@ -743,6 +935,7 @@ impl Game {
                 h.swing = None;
                 h.next = now + 0.35;
                 if close && self.feet < 1.05 && now >= self.immune {
+                    self.return_inside();
                     self.hits += 1;
                     self.immune = now + 1.7;
                     self.walk(d * (0.76 / dist.max(0.01)));
@@ -817,11 +1010,11 @@ impl Game {
             }
             return;
         }
-        if now < self.people[i].next
-            || self.director.owns(i)
-            || now < self.people[i].directed
-            || self.mood.fire
-        {
+        if self.director.owns(i) || now < self.people[i].directed || self.mood.fire {
+            return;
+        }
+        self.seek_shelter(i);
+        if now < self.people[i].next {
             return;
         }
         if self.set.room().is_some() {
@@ -861,7 +1054,7 @@ impl Game {
             }
             self.choose(i);
             let listening = i < NAMES.len()
-                && self.dialogue.waiting[i] > now
+                && self.dialogue.waiting[i] > self.ui_time()
                 && self.can_talk(i)
                 && !self.director.owns(i)
                 && !self.set.working(i)
@@ -877,7 +1070,7 @@ impl Game {
             let watching = if i < 8 {
                 self.people[i].anxiety >= 60
             } else {
-                self.r.tension >= 75
+                self.r.tension >= crate::vigilance::HUNT
             };
             let danger = self.people[i].notice.startled(now).filter(|_| {
                 !chat
@@ -896,6 +1089,7 @@ impl Game {
                 && mark.is_none()
                 && !self.set.working(i)
                 && self.people[i].hem_since.is_some_and(|at| now - at < 1.65);
+            let destination = self.people[i].route.first().copied();
             let walking = !self.people[i].route.is_empty() && !chat && !snagged;
             let resting = if !walking
                 && !snagged
@@ -967,6 +1161,12 @@ impl Game {
             } else if let Some((target, _)) = resting {
                 self.people[i].turn(bearing(target - before), 4.);
             }
+            let (dodging, carry) = self.avoid_motion(i, before);
+            let (before, carry) = if paired {
+                (before, carry)
+            } else {
+                self.pass_guest(i, before, carry, destination)
+            };
             let eye_target = if let Some(p) = danger {
                 Some(xz(p, 3.15))
             } else if paired {
@@ -1000,8 +1200,8 @@ impl Game {
             } else {
                 -a.attention
             }) * (DT * 6.);
-            let dist = before.distance(a.pos);
-            let move_weight = if walking && !paired && dist > 0. {
+            let dist = (before + carry).distance(a.pos);
+            let move_weight = if (dodging || walking && !paired) && dist > 0.00001 {
                 1.
             } else {
                 0.
@@ -1036,23 +1236,53 @@ impl Game {
             a.alarm = self.mood.fire || watching || danger.is_some();
         }
     }
+    fn present_to(&mut self, target: f64) {
+        let ticks = target - self.ui_ticks;
+        self.ui_ticks = target;
+        // Like mouse look, arrow keys still turn between slow physics steps.
+        let camera = self
+            .excursion
+            .as_mut()
+            .map_or(&mut self.camera, |e| &mut e.camera);
+        camera.yaw += self.input.turn * DT * 2.2 * ticks as f32;
+    }
     pub fn advance(&mut self, dt: f64) {
         if !self.started
             || self.r.outcome != 0
             || matches!(self.mode, Mode::Paused | Mode::Notes(_))
+            || !dt.is_finite()
+            || dt <= 0.
         {
             return;
         }
-        self.acc += dt;
-        while self.acc >= 1. / 60. && self.r.outcome == 0 {
-            self.acc -= 1. / 60.;
-            self.tick();
+        // Spend whole simulation ticks. Repeatedly subtracting fractional
+        // real time can leave a timer one step short on large advances.
+        let end = self.ui_ticks + dt * 60.;
+        let mut left = self.step_fraction + dt * 60. * self.mood.time_scale;
+        while left >= 1. - 1e-9 {
+            let rate = self.mood.time_scale;
+            left = (left - 1.).max(0.);
+            self.present_to(end - left / rate);
+            self.simulate();
+            if self.r.outcome != 0 {
+                return;
+            }
+            // A queued rule can change the rate for the rest of the frame.
+            if self.mood.time_scale != rate {
+                left *= self.mood.time_scale / rate;
+            }
+        }
+        self.step_fraction = left;
+        self.present_to(end);
+    }
+    /// Deterministic replay advances exactly one simulation tick.
+    pub fn tick(&mut self) {
+        if self.r.outcome == 0 {
+            self.present_to(self.ui_ticks + 1.);
+            self.simulate();
         }
     }
-    pub fn tick(&mut self) {
-        if self.r.outcome != 0 {
-            return;
-        }
+    fn simulate(&mut self) {
         self.step_no += 1;
         if self.step_no.is_multiple_of(2) {
             self.blood(0);
@@ -1064,7 +1294,19 @@ impl Game {
         if self.step_no.is_multiple_of(2) && !self.hotel.fountains.is_empty() {
             self.water.tick(self.mood.gravity);
         }
-        self.move_player();
+        self.fleet.advance(self.time());
+        if let Some(w) = self.mood.environment.cascade {
+            self.cascade_clock.step(&w, DT * self.mood.gravity.sqrt());
+        }
+        if self.move_excursion() {
+            // The body at the return point still falls under gravity.
+            self.velocity = Vec2::ZERO;
+            let input = std::mem::take(&mut self.input);
+            self.move_player();
+            self.input = input;
+        } else {
+            self.move_player();
+        }
         if self.step_no.is_multiple_of(4) {
             self.remember_faces();
         }
@@ -1096,24 +1338,90 @@ impl Game {
         } else {
             self.hotel.bulbs.clone()
         };
-        crate::effects::snow(&mut points, self.mood.snow, self.weather_clock, self.time());
         let mut foreground = Batch::default();
+        if let (Some(h), Some(v)) = (
+            self.mood.environment.lift,
+            self.excursion.as_ref().and_then(|e| e.lift()),
+        ) {
+            h.draw(v, &mut foreground, &mut points);
+        } else {
+            crate::precipitation::precipitation(
+                &mut points,
+                &self.mood.weather(),
+                self.viewpoint(),
+                self.time(),
+                self.weather_clock,
+                self.hotel.footprint_site(),
+                self.excursion.as_ref().map(|e| e.surface.as_ref()),
+                self.hotel.uncovered,
+            );
+        }
+        if let Some(stairs) = self.mood.environment.stairs {
+            let climbing = self.excursion.as_ref().is_some_and(|e| e.on_stair());
+            let eye = if climbing {
+                self.viewpoint().p
+            } else {
+                stairs.spawn().0
+            };
+            let first = points.len();
+            stairs.draw(eye, &mut foreground, &mut points);
+            // This chart has its own notion of up. Keep its geometry and
+            // lamp halos rigid even while the street below is folding.
+            for i in foreground.opaque.values_mut().flatten() {
+                i.motion[3] = -1.;
+            }
+            for light in &mut points[first..] {
+                light.pos[3] = 0.5;
+            }
+        }
+        if let Some(m) = self.mood.environment.mobius {
+            m.above(self.bend())
+                .draw(&mut foreground, &mut points, self.time());
+        }
+        if let Some(s) = self.mood.environment.strata {
+            s.above(self.bend())
+                .draw(&mut foreground, &mut points, self.weather_clock);
+        }
+        if let Some(w) = self.mood.environment.cascade {
+            self.cascade_clock.draw(&w, &mut foreground, &mut points);
+        }
+        if let Some(trip) = &self.excursion {
+            trip.spray(self.mood.environment.sky.daylight, &mut points);
+        }
+        self.fleet.draw(&mut foreground);
         self.layer_view(&mut foreground, &mut points);
         self.glints(&mut points);
-        crate::effects::construction(&mut points, &self.construction, self.step_no);
+        crate::effects::construction(&mut points, &self.construction, self.ui_tick());
         self.world.draw(&mut foreground, &mut points, self.time());
         for dragon in &self.hotel.dragons {
             dragon.draw(&mut foreground, &mut points, self.time());
         }
         let flash = ((self.director.flash_until - self.time()) / 0.14).clamp(0., 1.);
         View {
-            venue: &self.hotel,
+            bend: self.bend(),
+            climbing: self.excursion.as_ref().is_some_and(|e| e.detached()),
+            reflection_y: self
+                .mood
+                .environment
+                .cascade
+                .filter(|_| self.excursion.as_ref().is_some_and(|e| e.aqueduct()))
+                .map_or(0., |w| w.base_y),
+            flux: self
+                .construction
+                .flux
+                .optics(self.ui_tick(), self.mode == Mode::Chat(Channel::Architect)),
+            venue: std::borrow::Cow::Borrowed(&self.hotel),
+            environment: std::borrow::Cow::Borrowed(&self.mood.environment),
             present: self.set.present,
             depth: self.set.depth,
             lamp: self.set.lamp,
-            transition: ((self.set.transition - self.time()) / 0.85).clamp(0., 1.),
-            camera: self.camera,
-            zoom: 1.,
+            transition: ((self.set.transition - self.ui_time()) / 0.85).clamp(0., 1.),
+            camera: self.viewpoint(),
+            zoom: if self.set.depth == Depth::Hotel && self.mood.environment.mezzanine {
+                1. - 0.23 * crate::mezzanine::optics(self.viewpoint())
+            } else {
+                1.
+            },
             preferred_mirror: self
                 .set
                 .shoot
@@ -1121,18 +1429,38 @@ impl Game {
                 .and_then(|s| s.marks.mirror.map(Vec2::from_array)),
             lens_focus: 0.,
             time: self.time(),
-            room: &self.hotel.room,
             revision: self.hotel.revision,
             foreground,
             cast: std::array::from_fn(|i| self.people[i].motion),
+            visitors: if let (Some(e), Some(s)) = (&self.excursion, self.mood.environment.strata)
+                && e.on_strata()
+            {
+                e.visitors(s.above(self.bend()), self.time())
+            } else if self.set.depth == Depth::Hotel
+                && self.mood.environment.mezzanine
+                && self.excursion.as_ref().is_none_or(|e| e.on_mezzanine())
+            {
+                crate::mezzanine::visitors(&self.people, self.time())
+            } else {
+                Vec::new()
+            },
             show: self.director.pose(),
             dark: self.mood.dark,
-            basin: (!self.hotel.fountains.is_empty()).then_some(self.water.slopes.as_slice()),
+            basin: (!self.hotel.fountains.is_empty())
+                .then_some(std::borrow::Cow::Borrowed(self.water.slopes.as_slice())),
             flow: self.weather_clock,
-            snow: self.mood.snow,
+            snow: self.mood.weather().snow(),
+            rain: self.mood.weather().rain(),
+            disturbance: self
+                .excursion
+                .as_ref()
+                .and_then(|e| e.disturbance())
+                .map(std::borrow::Cow::Borrowed),
+            #[cfg(test)]
+            wakes: self.excursion.as_ref().map_or([[0.; 4]; 6], |e| e.wakes()),
             gravity: self.mood.gravity,
             fire: self.world.fire.origin,
-            flash,
+            flash: if self.excursion.is_some() { 0. } else { flash },
             tension: self.r.tension as f32 * 0.01,
             points,
         }

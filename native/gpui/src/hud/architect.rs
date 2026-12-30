@@ -145,7 +145,7 @@ pub(super) fn progress(g: &Game, rows: &[Work<'_>], width: f32) -> Option<Div> {
                 .gap(px(10.))
                 .child(caption("ARCHITECT").flex_none())
                 .child(
-                    caption(label(first, g.step_no))
+                    caption(label(first, g.ui_tick()))
                         .text_color(rgb(ink(first.stage)))
                         .truncate(),
                 ),
@@ -175,7 +175,7 @@ pub(super) fn progress(g: &Game, rows: &[Work<'_>], width: f32) -> Option<Div> {
                 .mt(px(2.))
                 .opacity(other.opacity)
                 .child(
-                    caption(secondary_label(other, g.step_no))
+                    caption(secondary_label(other, g.ui_tick()))
                         .text_color(rgb(ink(other.stage)))
                         .max_w(px(size * 0.42))
                         .truncate(),
@@ -204,7 +204,7 @@ pub(super) fn progress(g: &Game, rows: &[Work<'_>], width: f32) -> Option<Div> {
                     .items_center()
                     .bg(rgba(0x100c1cea))
                     .border_color(rgba((ink(first.stage) << 8) | 76))
-                    .child(mark(first.stage, g.time()))
+                    .child(mark(first.stage, g.ui_time()))
                     .child(content),
             ),
     )
@@ -224,7 +224,7 @@ pub(super) fn orders(g: &Game, rows: &[Work<'_>], height: f32) -> impl IntoEleme
                 Ticket::Order(n) => format!("#{n}   "),
                 _ => String::new(),
             };
-            let mut status = label(r, g.step_no);
+            let mut status = label(r, g.ui_tick());
             if !r.hint.is_empty() && r.stage != Stage::Waiting {
                 status.push_str(" · ");
                 status.push_str(&r.hint);

@@ -41,6 +41,9 @@ pub struct Run {
     opportunity: bool,
     seated: bool,
     next_flash: f32,
+    checking_film: Option<f32>,
+    camera_down: f32,
+    captured: bool,
     retry: f32,
     check: f32,
 }
@@ -60,6 +63,9 @@ impl Run {
             opportunity: false,
             seated: false,
             next_flash: 2.5,
+            checking_film: None,
+            camera_down: 0.,
+            captured: false,
             retry: 0.,
             check: 0.,
         }
@@ -72,7 +78,9 @@ impl Run {
             .any(|p| p.action == Gesture::Duet)
     }
     fn live_line(&self) -> &'static str {
-        if self.off_camera {
+        if self.checking_film.is_some() {
+            "The photographer is checking a film jam."
+        } else if self.off_camera {
             &crate::journey::SCRIPT.off_camera
         } else {
             &self.cue.event().live
@@ -82,6 +90,7 @@ impl Run {
         match self.phase {
             Phase::Waiting => "On hold",
             Phase::Assembling => &self.cue.event().call,
+            Phase::Live if self.checking_film.is_some() => "Film jammed",
             Phase::Live => &self.cue.event().title,
         }
     }
@@ -99,6 +108,7 @@ impl Run {
                 center,
                 yaw,
                 clock: self.clock,
+                camera_down: self.camera_down,
                 beat,
             }
         } else {
@@ -106,6 +116,7 @@ impl Run {
                 center: self.center,
                 yaw: 0.,
                 clock: self.clock,
+                camera_down: self.camera_down,
                 beat,
             }
         }
@@ -570,7 +581,15 @@ impl Game {
             let next = self.director.pending.first().filter(|_| !r.queued);
             let end =
                 (r.cue.at + r.cue.event().seconds + 18.).min(next.map_or(f32::INFINITY, |c| c.at));
-            if r.clock >= r.cue.event().seconds
+            if r.checking_film.is_some_and(|elapsed| elapsed >= 6.) {
+                // Release the group. An earlier good exposure survives a later jam.
+                let ending = if r.captured {
+                    Ending::Completed
+                } else {
+                    Ending::Cancelled
+                };
+                self.end_show("The film jammed. The group breaks up.", ending);
+            } else if r.clock >= r.cue.event().seconds
                 || now >= end
                 || (r.phase != Phase::Live
                     && now >= next.map_or(f32::INFINITY, Cue::call_at)
@@ -682,15 +701,29 @@ impl Game {
                 r.started = true;
                 self.cue_started(&r.cue.id);
             }
-            if event.opens_balcony && !self.mood.balcony {
-                self.mood.balcony = true;
-                self.rebuild();
+            if event.opens_balcony {
+                self.history.balcony_opened();
+                if !self.mood.balcony {
+                    self.mood.balcony = true;
+                    self.rebuild();
+                }
             }
             let line = r.live_line();
             self.record("Reception", line);
             self.say(line, 3.);
             self.signal_from(r.center, line);
         }
+        if let Some(elapsed) = &mut r.checking_film {
+            if self.set.film != crate::photograph::Film::Ready {
+                *elapsed += dt;
+                r.camera_down = (r.camera_down + dt * 1.8).min(1.);
+                return;
+            }
+            r.checking_film = None;
+            r.next_flash = r.clock + 1.1;
+            self.record("Reception", "The photographer winds on a fresh roll.");
+        }
+        r.camera_down = (r.camera_down - dt * 1.8).max(0.);
         r.clock += dt;
         for (i, m) in r.marks.iter().enumerate() {
             if let Some(m) = m
@@ -701,15 +734,33 @@ impl Game {
             }
         }
         if r.clock >= r.next_flash
-            && r.marks
+            && let Some(id) = r
+                .marks
                 .iter()
-                .flatten()
-                .any(|m| m.action == Gesture::Camera)
+                .position(|m| m.is_some_and(|m| m.action == Gesture::Camera))
         {
+            if !self.expose_film(self.people[id].pos, Some(id), r.captured) {
+                self.people[id].activity = "Checking the film advance".into();
+                r.checking_film = Some(0.);
+                return;
+            }
+            r.captured = true;
             self.director.flash_until = self.time() + 0.14;
             r.next_flash += 5.2;
         }
         self.perform_opportunity(r, dt);
+    }
+    /// Frame and trace the same point, even when the player jumps or the
+    /// performer is standing on a moving floor.
+    pub(crate) fn sees_clue(&self, id: usize) -> bool {
+        let eye = xz(self.camera.p, self.camera.eye);
+        let clue = self.people[id].sight_point(1.26);
+        self.excursion.is_none()
+            && !self.mood.dark
+            && self.camera.frames(clue)
+            && self.nav.line(eye, clue)
+            && self.world.clear_ray(eye, clue)
+            && self.fleet.clear_ray(eye, clue, None)
     }
     fn perform_opportunity(&mut self, r: &mut Run, dt: f32) {
         if self.frame.is_some() {
@@ -755,13 +806,7 @@ impl Game {
             r.sight = 0.;
             return;
         }
-        let delta = a.pos - self.camera.p;
-        let gap = delta.length();
-        if !self.mood.dark
-            && gap < 5.8
-            && self.camera.frames(xz(a.pos, 1.26))
-            && self.visible(a.pos)
-        {
+        if a.pos.distance(self.camera.p) < 5.8 && self.sees_clue(i) {
             r.sight += dt;
         } else {
             r.sight = 0.;

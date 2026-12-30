@@ -56,6 +56,7 @@ impl LightPoint {
     }
 }
 
+#[derive(Clone)]
 pub struct Lamp {
     pub at: Vec3,
     pub intensity: Vec3,
@@ -63,8 +64,22 @@ pub struct Lamp {
     pub radius: f32,
     pub core: f32,
 }
+use std::borrow::Cow;
+// Background performances may be rooted on surfaces with their own gravity.
+// Their palettes use the same authored wardrobe as the people in the room.
+pub const VISITORS: usize = 24;
+#[derive(Clone, Copy)]
+pub struct Visitor {
+    pub frame: Mat4,
+    pub motion: Motion,
+}
 pub struct View<'a> {
-    pub venue: &'a crate::hotel::Hotel,
+    pub flux: crate::construction::Optics,
+    pub bend: dream_scenery::vista::Bend,
+    pub climbing: bool,
+    pub reflection_y: f32,
+    pub venue: Cow<'a, crate::hotel::Hotel>,
+    pub environment: Cow<'a, crate::environment::Environment>,
     pub present: [bool; CAST],
     pub depth: dream_layers::Depth,
     pub lamp: bool,
@@ -74,15 +89,19 @@ pub struct View<'a> {
     pub preferred_mirror: Option<Vec2>,
     pub lens_focus: f32,
     pub time: f32,
-    pub room: &'a Batch,
     pub revision: u64,
     pub foreground: Batch,
     pub cast: [Motion; CAST],
+    pub visitors: Vec<Visitor>,
     pub show: Performance,
     pub dark: bool,
     pub snow: f32,
+    pub rain: f32,
+    pub disturbance: Option<Cow<'a, [[f32; 4]]>>,
+    #[cfg(test)]
+    pub wakes: [[f32; 4]; 6],
     pub gravity: f32,
-    pub basin: Option<&'a [[u8; 4]]>,
+    pub basin: Option<Cow<'a, [[u8; 4]]>>,
     pub flow: f32,
     pub fire: Option<Vec3>,
     pub flash: f32,
@@ -91,10 +110,22 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
+    /// The display borrows the set every tick. An exposure has to survive
+    /// queued changes that can replace the whole set on that same tick.
+    pub fn freeze(self) -> View<'static> {
+        View {
+            flux: Default::default(),
+            venue: Cow::Owned(self.venue.into_owned()),
+            environment: Cow::Owned(self.environment.into_owned()),
+            disturbance: self.disturbance.map(|m| Cow::Owned(m.into_owned())),
+            basin: self.basin.map(|m| Cow::Owned(m.into_owned())),
+            ..self
+        }
+    }
     pub fn accessorize(&mut self, id: usize, pose: &Pose) {
         let outfit = &mut self.foreground;
         let m = self.cast[id];
-        let center = xz(m.pos, 0.039);
+        let center = xz(m.pos, 0.039f32.max(m.floor + 0.006));
         let mat = at(center, m.yaw);
         outfit.put(
             Shape::Plane,

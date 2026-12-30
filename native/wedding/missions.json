@@ -6,6 +6,7 @@
     "lead": "Ask Omar about the bags, or watch who slips away during the dance.",
     "secret": "Mira and {who} are running away together in the last car. They hid matching cases in the garage.",
     "witness": "You saw {who} load the cases. Mira tipped you to stay quiet. Share your memory if asked about the bags.",
+    "alignmentClue": "garage",
     "clues": {
       "garage": "Two matching bags. One is Mira’s. The second is tagged {initial}.",
       "suites": "A note under Suite 302 reads “Leave the bouquet. Meet me by the last car.”",
@@ -56,6 +57,7 @@
     "lead": "Ask Inez about the prints. Watch the suite doors during the toast.",
     "secret": "{who} took the portrait to save Mira from seeing her estranged mother. Only Mira and the thief know why. Return the print to Suite 302 privately.",
     "witness": "You counted the prints. {who} was the last to handle the missing portrait. Only admit this when asked about the inventory.",
+    "alignmentClue": "garden",
     "clues": {
       "garage": "The valet found a strip of photographic paper inside a luggage tag.",
       "garden": "A portrait envelope has a torn signature ending in {last}.",
@@ -104,6 +106,7 @@
     "lead": "Check the microphone. Watch the kitchen during the dance.",
     "secret": "{who} planted a recorder near the toast to expose a family cover-up. Mira discovered it. The culprit needs the backup tape in the garage.",
     "witness": "The microphone whistled when {who} connected a small black transmitter. If asked about the sound, tell the stranger what you saw.",
+    "alignmentClue": "kitchen",
     "clues": {
       "toast": "The microphone feeds a second transmitter. Julian heard it whistle during sound check.",
       "kitchen": "A replacement microphone was signed out with the initial {initial}.",

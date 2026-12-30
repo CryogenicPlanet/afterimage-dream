@@ -52,6 +52,7 @@ pub struct Intent {
     stalled: f32,
     best: f32,
     retry: f32,
+    sheltering: bool,
 }
 impl Intent {
     /// Expose a station only for as long as its prop exists. A removed or
@@ -94,6 +95,13 @@ impl Intent {
     pub fn watch(&mut self, point: Vec2) {
         self.face = Some(point);
         self.gesture = Gesture::Watch;
+    }
+    pub(crate) fn crossed(&mut self, link: crate::portal::Link) {
+        self.velocity = link.vector(self.velocity);
+        self.detour = 0;
+        self.stalled = 0.;
+        self.best = f32::INFINITY;
+        self.retry = 0.;
     }
     pub fn cancel(&mut self) {
         *self = Self {
@@ -151,6 +159,10 @@ pub fn table_party(nav: &Routes, occupied: &[Vec2], seed: u32, i: usize) -> (Vec
     (candidate, bearing(center - candidate))
 }
 
+fn exposed([x0, z0, x1, z1]: [f32; 4], p: Vec2, margin: f32) -> bool {
+    p.x > x0 - margin && p.x < x1 + margin && p.y > z0 - margin && p.y < z1 + margin
+}
+
 impl Stop {
     fn keyboard(&self, mood: &Mood) -> Option<Vec2> {
         let mark = place(&self.place)? + Vec2::from_array(self.offset);
@@ -202,15 +214,95 @@ impl Game {
         })
     }
 
+    fn storm(&self) -> Option<[f32; 4]> {
+        self.hotel
+            .uncovered
+            .filter(|_| self.mood.weather().shelter())
+    }
+
+    // Called after the higher-priority jobs in choose(). A guest already
+    // walking to cover keeps that route, even while crossing the terrace.
+    pub(crate) fn seek_shelter(&mut self, id: usize) {
+        // One candidate per tick, including retries after a blocked exit.
+        // This clock stops when the visit is suspended.
+        if !(self.step_no as usize + 31 * id).is_multiple_of(73) {
+            return;
+        }
+        let now = self.time();
+        let a = &self.people[id];
+        let storm = self.storm();
+        if storm.is_none() && !a.intent.sheltering {
+            return;
+        }
+        if a.solo
+            || a.intent.gesture == Gesture::Piano
+            || a.speaking > now
+            || self.dialogue.waiting.get(id).is_some_and(|&end| end > now)
+            || a.notice.startled(now).is_some()
+            || self.hunted()
+            || self.set.shoot.is_some() && self.set.stepped_aside[id]
+        {
+            return;
+        }
+        // The final invitation brings these two together before either
+        // has a photograph mark.
+        use crate::journey::{SCRIPT, slot};
+        if self.contract().is_some_and(|c| c.idea().is_some())
+            && (id == slot(&SCRIPT.subject) || id == slot(&SCRIPT.keeper))
+        {
+            return;
+        }
+        let Some(deck @ [left, top, right, bottom]) = storm else {
+            if a.route.is_empty() {
+                self.people[id].intent.cancel();
+                self.people[id].next = now;
+            }
+            return;
+        };
+        let goal = a.route.first().copied().unwrap_or(a.pos);
+        if !exposed(deck, goal, 0.) {
+            return;
+        }
+        let from = a.pos;
+        // Turn back from an outdoor destination while still inside, or
+        // try the nearest edges of the open area first. Stay clear of the
+        // threshold and of the other guests' reserved landing spots.
+        let mut anchors = [
+            from,
+            vec2(left - 2.4, from.y),
+            vec2(right + 2.4, from.y),
+            vec2(from.x, top - 2.4),
+            vec2(from.x, bottom + 2.4),
+        ];
+        anchors.sort_by(|a, b| {
+            from.distance_squared(*a)
+                .total_cmp(&from.distance_squared(*b))
+        });
+        let dry = |p| !exposed(deck, p, 1.35);
+        let Some(cover) = anchors
+            .into_iter()
+            .find_map(|p| self.landing_where(id, p, 3.8, dry))
+        else {
+            return;
+        };
+        let wait = 4. + hash(id + 31) * 3. + from.distance(cover) / 1.7;
+        if self.go(id, cover, "Taking shelter", wait) {
+            let intent = &mut self.people[id].intent;
+            intent.sheltering = true;
+            if self.nav.line(xz(cover, 1.5), xz(goal, 1.5)) {
+                intent.watch(goal);
+            }
+        }
+    }
+
     pub fn round(&mut self, id: usize) {
+        let storm = self.storm();
+        let dry = |p| storm.is_none_or(|deck| !exposed(deck, p, 0.35));
         let job = JOBS.get(id).copied().unwrap_or("Guest");
         let stops = &HOUSE.rounds[job];
         let start = self.people[id].intent.next;
         for k in 0..stops.len() {
             let s = &stops[(start + k) % stops.len()];
-            if self.mood.snow >= 0.7 && matches!(s.place.as_str(), "balcony" | "garden") {
-                continue;
-            }
             if s.action == Gesture::Pose && self.avoids_portrait(id) {
                 continue;
             }
@@ -219,7 +311,8 @@ impl Game {
                     continue;
                 };
                 let goal = p + Vec2::Y * STAND_Z;
-                if self.landing(id, goal, 0.).is_some()
+                if dry(goal)
+                    && self.landing(id, goal, 0.).is_some()
                     && self.go(
                         id,
                         goal,
@@ -236,7 +329,10 @@ impl Game {
                 continue;
             }
             let p = place(&s.place).unwrap() + Vec2::from_array(s.offset);
-            let Some(q) = self.landing(id, p, if id < 8 { 1.65 } else { 2.9 }) else {
+            if !dry(p) {
+                continue;
+            }
+            let Some(q) = self.landing_where(id, p, if id < 8 { 1.65 } else { 2.9 }, dry) else {
                 continue;
             };
             let duration = 10. + self.rng(14) as f32 + self.people[id].pos.distance(q) / 1.45;
@@ -468,6 +564,7 @@ impl Game {
                         .is_some_and(|o| self.dream.answer == i && m.action == o.action)
             }) || self.set.working(i)
                 || a.errand.is_some()
+                || a.intent.sheltering
             {
                 1.83
             } else {
@@ -576,14 +673,17 @@ impl Game {
         }
         // Skip a missed intermediate waypoint once the following leg is
         // accessible. Keep the final sub-cell approach exact for interactions.
-        let shortcut = a.route.len() > 1 && distance < 0.90 && {
-            let next = a.route[a.route.len() - 2];
-            let v = next - best;
-            near.iter().all(|b| {
-                let t = ((b.pos - best).dot(v) / v.length_squared().max(1e-6)).clamp(0., 1.);
-                (best + t * v).distance(b.pos) > b.radius
-            }) && self.nav.straight(best, next)
-        };
+        let shortcut = a.route.len() > 1
+            && distance < 0.90
+            && self.nav.planned_portal(&a.route).is_none()
+            && {
+                let next = a.route[a.route.len() - 2];
+                let v = next - best;
+                near.iter().all(|b| {
+                    let t = ((b.pos - best).dot(v) / v.length_squared().max(1e-6)).clamp(0., 1.);
+                    (best + t * v).distance(b.pos) > b.radius
+                }) && self.nav.straight(best, next)
+            };
         if best.distance_squared(target) < 1e-7 || shortcut {
             a.route.pop();
             a.intent.best = f32::INFINITY;

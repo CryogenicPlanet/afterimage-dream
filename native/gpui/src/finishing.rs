@@ -83,9 +83,12 @@ impl Hotel {
         let scenario = d.mission();
         let counter = at(vec3(-13.45, 1.006, -4.908), -0.24);
         self.envelope(counter, Stationery::Receipt);
-        let load = vec3(2.05, 0.55, 13.);
+        if let Some(bag) = self.fixtures.get("suitcase.2").filter(|b| !b.hidden()) {
+            let load = bag.transform.transform_point3(vec3(2.05, 0.55, 13.));
+            self.traces
+                .push(Trace::new("garage", "Examine the luggage", load));
+        }
         self.traces.extend([
-            Trace::new("garage", "Examine the luggage", load),
             Trace::new(
                 "kitchen",
                 "Read the service book",

@@ -186,9 +186,18 @@ impl Fire {
             }
         };
         if hotel.bounds.is_none() {
-            keep(vec3(0., 0.026, 0.5), 38, 136, false);
-            for p in TABLES {
-                keep(xz(p, 0.791), 19, 19, true);
+            if hotel.fixtures.get("runner.1").is_some_and(|f| !f.hidden()) {
+                keep(vec3(0., 0.026, 0.5), 38, 136, false);
+            }
+            for table in hotel
+                .fixtures
+                .all
+                .iter()
+                .filter(|f| f.kind == "table" && !f.hidden())
+            {
+                let scale = table.patch.scale.unwrap_or(1.);
+                let side = (19. * scale).ceil() as usize;
+                keep(table.pos + Vec3::Y * 0.791 * scale, side, side, true);
             }
         }
         for &(p, w, d) in &hotel.fabrics {

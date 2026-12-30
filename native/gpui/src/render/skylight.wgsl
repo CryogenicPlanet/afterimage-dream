@@ -1,6 +1,6 @@
-// Bake a continuous 360 degree, linear HDR panorama once at startup.
-// The same sky is visible through the windows, in polished cars and in water.
-// The projection reserves most texels for the band around the horizon.
+// One seamless HDR data texture for the sky, water and polished surfaces.
+// Bake terrain and cloud geometry once. sky.wgsl lights them at the current
+// sun bearing, daylight, haze and palette without rebuilding the panorama.
 const tau = 6.283185307;
 struct Dome { @builtin(position) clip:vec4f,@location(0) uv:vec2f }
 @vertex fn vault(@builtin(vertex_index) i:u32)->Dome{
@@ -42,86 +42,90 @@ fn slope(xz:vec2f, phase:f32)->f32{
     }
     return result;
 }
+
+// A shallow cloud deck seen in perspective. The curved horizon bounds the
+// footprint of the lowest rays. Store density, two differences towards
+// possible light sources and an independent high layer of windblown ice.
+fn cloud_mass(p:vec2f)->f32 {
+    let weather=fbm(p*1.43+vec2f(4.33,-23.21));
+    let billows=fbm(p*5.9+weather*.79+vec2f(.41,.30));
+    return .66*weather+.34*billows;
+}
+fn cloud_deck(across:vec2f,h:f32)->vec4f {
+    let p=across*sqrt(max(0.,1.-h*h)/(.058+h*h));
+    let mass=cloud_mass(p);
+    let up=cloud_mass(p*.927);
+    let side=cloud_mass(p+vec2f(-across.y,across.x)*.104);
+    let cirrus=fbm(p*vec2f(4.5,9.8)+vec2f(-17.,3.07));
+    return vec4f(mass,mass-up,mass-side,cirrus);
+}
+fn foothills(site:vec2f,t:f32,peak:f32)->f32 {
+    return .018+peak*t+.116*(noise(site+vec2f(1.57,5.21))-.63);
+}
+fn rock_height(site:vec2f)->f32 {
+    return .068*(slope(site*.93+13.115,18.92)-.37);
+}
+// Store the face's lateral slope, snow reflectance, optical depth and sky
+// visibility. A negative reflectance marks an emissive valley window.
+fn relief_map(across:vec2f,y:f32,pixel:vec2f)->vec4f {
+    let clear=vec4f(0.,0.,0.,1.);
+    if y>.38 {return clear;}
+    if y<.06 {
+        let forest=-.049+.093*fbm(across*5.6)+.013*noise(across*417.);
+        if y<forest {
+            let needles=noise(across*380.+y*7.);
+            return vec4f(0.,0.,.02+.05*needles*smoothstep(-.08,.0,y),0.);
+        }
+    }
+    let peak=.047+.22*(.7*fbm(across*5.44+61.)+.30*fbm(across*1.09+173.));
+    // At any distance the base, hills and crags add less than .113.
+    // Skip the entire near interval below this ray, including clear sky.
+    let first=i32(max(0.,floor((y-.113)*88./peak)));
+    for (var i=first;i<89;i++) {
+        let t=f32(i)/88.;
+        let site=across*(2.63+6.21*t);
+        let belt=foothills(site,t,peak);
+        // The six ridged octaves can add at most .052 to the envelope.
+        if y>belt+.052 {continue;}
+        if y>belt+rock_height(site) {continue;}
+
+        // Resolve the first visible face inside the step. Sampling the step
+        // itself stretches a single rock normal down the whole cliff.
+        var lo=max(0.,t-1./88.);
+        var hi=t;
+        for(var j=0;j<4;j++){
+            let mid=(lo+hi)*.5;
+            let p=across*(2.63+6.21*mid);
+            if y>foothills(p,mid,peak)+rock_height(p) {lo=mid;} else {hi=mid;}
+        }
+        let depth=.5*(lo+hi);
+        let p=across*(2.63+6.21*depth);
+        let delta=vec2f(-across.y,across.x)*.022;
+        let left=foothills(p-delta,depth,peak)+rock_height(p-delta);
+        let right=foothills(p+delta,depth,peak)+rock_height(p+delta);
+        let tilt=(left-right)/.028;
+        let normal=tilt*inverseSqrt(1.+tilt*tilt);
+        // Snow catches on shelves, exposing the steep walls and gullies.
+        let veins=fbm(p*9.5+vec2f(8.,-12.)*y);
+        let snow=smoothstep(.094,.171,y+.108*(veins-.5)-.056*abs(normal));
+        let albedo=(.047+.85*snow)*(.30+.85*smoothstep(.39,.63,veins));
+        let valley=exp(-abs(y-.056)*24.)*fbm(across*8.5+vec2f(0.,y*12.));
+        let plume=fbm(across*11.2+y*vec2f(28.,23.));
+        let air=.04+depth*.82+valley*smoothstep(.32,.67,plume)*.31;
+        let fields=fbm(across*8.4+vec2f(1.,y*21.));
+        let lights=smoothstep(.993,1.,rand(pixel))*smoothstep(.37,.62,fields)
+            *valley*(1.-smoothstep(.05,.095,y));
+        return vec4f(normal,albedo-1.95*lights,saturate(air),0.);
+    }
+    return clear;
+}
 @fragment fn expose(q:Dome)->@location(0) vec4f {
     let phi=(q.uv.x-.5)*tau;
     let across=vec2f(sin(phi),-cos(phi));
-    let y=q.uv.y*1.32-.32;
-    let d=vec3f(across.x*sqrt(max(1.-y*y,0.)),y,across.y*sqrt(max(1.-y*y,0.)));
-    let source=normalize(vec3f(.14,.247,-1.));
-    let sun=distance(d,source);
-    let lilac=.5+.5*across.x;
-    let band=exp(-9.7*abs(y-.118));
-    let low=mix(vec3f(.076,.027,.13),vec3f(.183,.033,.112),lilac);
-    var col=mix(low,vec3f(.0032,.0064,.037),smoothstep(.05,.58,y));
-    col+=vec3f(.236,.061,.054)*band;
-    col+=vec3f(1.,.359,.22)*(.33/(1.+sun*sun*26.)) * (1.-smoothstep(.28,.91,y));
-    if y>.10 {
-        // Light grazes the undersides of lenticular clouds.
-        let haze=vec2f(d.x,d.z)/(.088+y);
-        let wide=fbm(haze*2.28);
-        let clouds=fbm(haze*vec2f(3.11,5.74)+wide*1.43);
-        let amount=smoothstep(.42,.7,clouds*.57+wide*.43);
-        let light=vec3f(.29,.099,.127)*exp(-sun*1.85)+vec3f(.030,.022,.074);
-        let cloud=light*(.25+1.35*smoothstep(.37,.615,wide));
-        col=mix(col,cloud,amount*.75);
-        col+=vec3f(.225,.051,.044)*amount*(1.-amount)*band;
-        let s=vec2f(atan2(d.x,-d.z),asin(y))*264.;
-        let seed=rand(floor(s));
-        let pixel=fract(s)-vec2f(rand(floor(s)+1.),rand(floor(s)+4.))*.72-.14;
-        let spark=exp(-25.*dot(pixel,pixel))*smoothstep(.994,1.,seed);
-        col+=vec3f(.65,.82,1.16)*spark*(1.-amount)*smoothstep(.15,.52,y);
-        let craters=fbm(d.xy*96.);
-        col+=vec3f(1.,.81,.677)*(1.-smoothstep(.0196,.0214,sun))*(1.12+1.5*craters);
-        col+=vec3f(1.,.53,.31)*.25/(1.+sun*sun*574.);
+    // The upper half resolves -.10 to .40 in ray height. The lower half
+    // uses elevation angle so the overhead clouds converge at the pole.
+    if q.uv.y>=.5 {
+        return cloud_deck(across,sin((q.uv.y-.5)*tau*.5));
     }
-    if y<.405 {
-        // Successive valleys. March the relief from front to back so peaks
-        // mask their own foothills. Higher ridges scatter more warm light.
-        var terrain=vec3f(0.);
-        var hit=false;
-        let horizon=fbm(across*5.44+61.);
-        let plateau=fbm(across*1.09+173.);
-        let peak=.047+.22*(.7*horizon+.30*plateau);
-        for (var i=0;i<89;i++) {
-            let t=f32(i)/88.;
-            let site=across*(2.63+6.21*t);
-            let hills=noise(site+vec2f(1.57,5.21));
-            let belt=.018+peak*t+.116*(hills-.63);
-            if y>belt+.073 {continue;}
-            let cuts=slope(site*.93+13.115,18.92);
-            let altitude=belt+.068*(cuts-.37);
-            if altitude<y {continue;}
-            let side=vec2f(-across.y,across.x)*.015;
-            let lateral=slope(site*.93+13.115+side,18.92);
-            let form=saturate(.41+(cuts-lateral)*3.8);
-            let snow=smoothstep(.121,.25,y+.075*cuts-.025*hills);
-            let crag=fbm(d.xy*vec2f(71.,37.)+vec2f(d.z*47.,0.));
-            let rock=vec3f(.005,.0056,.023)+vec3f(.016,.012,.049)*form*(.32+.9*crag);
-            let glaze=mix(vec3f(.04,.042,.116),vec3f(.58,.29,.34),form*form)*(.32+.68*crag);
-            let face=mix(rock,glaze,snow*smoothstep(.25,.62,crag+.34*form));
-            let mist=vec3f(.144,.039,.139)*(.34+.48*band);
-            let scattering=1.-exp(-.93*t);
-            terrain=mix(face,mist,scattering*.86);
-            terrain+=vec3f(.103,.032,.04)*exp(-2.27*sun)*(.24+.76*form)*t;
-
-            hit=true;
-            break;
-        }
-        if hit {
-            let valley=exp(-abs(y-.032)*17.)*fbm(8.5*across+vec2f(0.,y*12.));
-            let fields=fbm(across*8.4+vec2f(1.,y*21.));
-            let dust=rand(vec2f(phi*3521.,y*6431.));
-            let windows=smoothstep(.994,1.,dust)*smoothstep(.44,.64,fields)*valley;
-            col=terrain+valley*vec3f(.029,.011,.065)+vec3f(2.8,1.19,.38)*windows;
-            // Close tree line along the water. At this distance clustered
-            // needles become one dense irregular edge.
-            let forest=-.049+.093*fbm(across*5.6)+.013*noise(across*417.);
-            if y<forest {
-                let trees=fbm(vec2f(phi*269.,y*17.));
-                col=mix(col,vec3f(.002,.005,.018)*(.39+1.27*trees),.80);
-                col+=vec3f(.31,.13,.074)*windows;
-            }
-        }
-    }
-    return vec4f(col,1.);
+    return relief_map(across,q.uv.y-.10,q.clip.xy);
 }

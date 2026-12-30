@@ -44,6 +44,14 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 
 </details>
 
+## Change the pace
+
+Try **“slow time to 20%”** in Tab, then **“normal speed”** to restore it. “Half speed”, “double speed” and “time scale 0.25” work offline. The multiplier appears beside the clock whenever this layer runs at a different speed. Each dream keeps its own rate on waking or returning.
+
+Walk, jump, listen to the room or watch a falling gift. Everyone and everything in the scene follows the same clock, including the train, mission deadline and queued timers. At 20% speed, **“in 2 seconds, normal speed”** restores the clock after ten seconds of active play. Escape and Notes pause both clocks. Looking around, reading feedback and waiting for the Architect still use real time.
+
+Gravity is independent. Try **“half speed and gravity 25%”**, or `js: timeScale(.5); w.gravity=.25`. The rate `w.timeScale` accepts 0.05 through 3, with 1 for normal speed. Undo restores the edited settings and leaves elapsed time alone.
+
 ## Queue a change
 
 Press **Tab**, ask for a change and keep moving. Under the clock, a folding diamond shows what the Architect is shaping or trying again. Timers count down in game time. A cue tells you what the change is waiting for. A brief shimmer marks confirmed locations. If a single change lands out of view, turn toward the distance hint. The result says which parts worked and which fell through.
@@ -100,6 +108,10 @@ The three reference extraction seeds are 1737324, 1737325 and 1737326. A normal 
 ./run.sh --memory .scratch/inner
 ./run.sh --shot .scratch/detail.png --seed 1737324 \
   --rule "stage('dance')" --at 13.1 --from 0,1.63,2.58 --to 0,0.97,0 --size 1920x1200
+./run.sh --sequence .scratch/dragon --seed 1737324 --at 1 \
+  --from 4.7,2.6,7.3 --to 0,2.58,0 --edit "create('dragon',0,0)" --pan 8
+ffmpeg -n -framerate 30 -i .scratch/dragon/frame-%04d.png \
+  -c:v libx264 -crf 15 -pix_fmt yuv420p .scratch/dragon.mp4
 ./run.sh --bench --size 2263x1414
 source ./env.sh
 VOWS_STRESS_SEEDS=720 cargo test --locked varied_full_receptions -- --ignored --nocapture
@@ -108,6 +120,7 @@ VOWS_ALBUM_SEEDS=462 cargo test --locked varied_albums -- --ignored --nocapture
 
 - The default checks exercise Blood, the Python bridge, all Rust packages, offscreen cameras and hidden GPUI interaction. Hidden sessions use no speakers, model providers or OS cursor capture. The portable pass saves composites including the HUD. The native pass checks actual presentations. `--headless` skips the GPUI windows and still needs a GPU adapter.
 - `--shot` applies a validated rule at spawn, advances the actual simulation and sets the camera in metres after the specified time. `--album FILE.png` rebuilds the fictional family contact sheet. `--bench` measures synchronized offscreen gameplay and rendering, excluding window presentation and image readback.
+- `--sequence DIR` writes 114 lossless PNGs to a new or empty directory for 3.8 seconds of playback at 30 fps. It uses the same setup as `--shot`, including `--rule`, `--at` and camera options. The recording starts with setup effects cleared. Optional `--edit JS` shows a pending request at 0.20 seconds and runs the rule at 1.35 seconds without calling a model. `--pan DEGREES` turns left for positive values and right for negative ones over the full clip. `--export-environment` saves the final scene’s landscape.
 - To check actual accounts use `./run.sh --agent-check .scratch/live`, optionally with `--agents sonnet`. This opts into three synthetic live turns. Only run ignored `bridge::live` tests when intending to use model quota.
 
 ## Where to make changes

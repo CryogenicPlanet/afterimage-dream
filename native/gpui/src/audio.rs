@@ -73,7 +73,13 @@ impl Voice {
         let i = self.cursor as usize;
         let t = (self.cursor - i as f64) as f32;
         self.cursor += self.speed * dt;
-        read(i) * (1. - t) + read((i + 1) % n) * t
+        let sample = read(i) * (1. - t) + read((i + 1) % n) * t;
+        if looping {
+            sample
+        } else {
+            // Truncated foley needs a short attack and decay to avoid clicks.
+            sample * (i as f32 / 62.).min(1.) * ((n - i) as f32 / 650.).min(1.)
+        }
     }
 }
 
@@ -82,6 +88,7 @@ struct Mix {
     piano: Vec2,
     water: Vec2,
     flow: f64,
+    time_scale: f64,
     effects: [Voice; 6],
 }
 impl Mix {
@@ -95,30 +102,34 @@ impl Mix {
 /// One ear never drops out completely, even at a hard pan. Suppress
 /// sound through partitions and doors, using the same boxes as sight.
 fn from(g: &Game, p: Vec2, level: f32, reach: f32) -> Vec2 {
-    let diff = p - g.camera.p;
-    let pan = diff
-        .normalize_or_zero()
-        .dot((-heading(g.camera.yaw)).perp())
-        * 0.8;
-    let a = xz(g.camera.p, g.camera.eye);
+    let eye = g.viewpoint();
+    let diff = p - eye.p;
+    let pan = diff.normalize_or_zero().dot((-heading(eye.yaw)).perp()) * 0.8;
+    let a = xz(eye.p, eye.eye);
     let b = xz(p, 1.32);
     let occluded = g
         .nav
         .solids
         .iter()
         .any(|s| s.crosses(a, b) && !s.crosses(b, b));
-    let gain =
-        level * if occluded { 0.24 } else { 1. } / (1. + diff.length_squared() / (reach * reach));
+    let distance2 = if g.excursion.is_some() {
+        a.distance_squared(b)
+    } else {
+        diff.length_squared()
+    };
+    let gain = level * if occluded { 0.24 } else { 1. } / (1. + distance2 / (reach * reach));
     vec2((1. - pan).sqrt(), (1. + pan).sqrt()) * gain
 }
 
 struct Listener {
     last: Option<Depth>,
     flash_until: f32,
+    film_stuck: bool,
     porter: bool,
     departed: bool,
     step: i32,
     airborne: bool,
+    projecting: bool,
     shoe: [i32; CAST],
 }
 impl Default for Listener {
@@ -126,10 +137,12 @@ impl Default for Listener {
         Self {
             last: None,
             flash_until: -1.,
+            film_stuck: false,
             porter: false,
             departed: false,
             step: 0,
             airborne: false,
+            projecting: false,
             shoe: [0; CAST],
         }
     }
@@ -140,6 +153,7 @@ impl Listener {
         let entering = self.last != Some(depth);
         let mut mix = Mix {
             flow: g.mood.gravity.sqrt() as f64,
+            time_scale: g.mood.time_scale,
             ..Default::default()
         };
         if entering && let Some(prev) = self.last {
@@ -179,12 +193,33 @@ impl Listener {
             mix.emit(SHUTTER, from(g, p, 0.48, 12.), 1.);
         }
         self.flash_until = g.director.flash_until;
+        let stuck = g.set.film == crate::photograph::Film::Stalled;
+        if !entering
+            && stuck
+            && !self.film_stuck
+            && let Some(p) = g.film_site()
+        {
+            // Just the short mechanical catch, without the full shutter or wind.
+            mix.emit(
+                &SHUTTER[..SHUTTER.len().min(1440)],
+                from(g, p, 0.32, 8.),
+                0.67,
+            );
+        }
+        self.film_stuck = stuck;
         if !self.departed && g.set.departure > 0. {
             mix.emit(RAIL, vec2(0.24, 0.34), 1.);
         }
         self.departed = g.set.departure > 0.;
-        let step = (g.stride / PI + 0.65) as i32;
-        if !entering && g.feet == 0. && (step != self.step || self.airborne) {
+        let trip = g.excursion.as_ref();
+        let (step, feet) = trip.map_or(((g.stride / PI + 0.65) as i32, g.feet), |e| {
+            (e.foot(), e.feet)
+        });
+        if !entering
+            && self.projecting == trip.is_some()
+            && feet == 0.
+            && (step != self.step || self.airborne)
+        {
             let (level, speed) = if self.airborne {
                 (0.25, 0.78)
             } else if g.input.sprint {
@@ -192,10 +227,21 @@ impl Listener {
             } else {
                 (0.117, 0.96)
             };
-            mix.emit(STEPS[step as usize % 4], Vec2::splat(level), speed);
+            if trip.is_some_and(|e| e.wet()) {
+                // A short, tapered splash sampled at a different offset per foot.
+                let start = (step as usize % 4) * 11288;
+                mix.emit(
+                    &WATER[start..start + 12960],
+                    Vec2::splat(level * 1.83),
+                    speed * 1.24,
+                );
+            } else {
+                mix.emit(STEPS[step as usize % 4], Vec2::splat(level), speed);
+            }
         }
         self.step = step;
-        self.airborne = g.feet > 0.;
+        self.airborne = feet > 0.;
+        self.projecting = trip.is_some();
         let mut nearest = 4.6;
         let mut heard = None;
         let dancing = g.director.live() && g.director.current.as_ref().is_some_and(|r| r.duet());
@@ -204,7 +250,7 @@ impl Listener {
                 continue;
             }
             let foot = (a.travel * 1.34).floor() as i32;
-            let distance = a.pos.distance(g.camera.p);
+            let distance = a.pos.distance(g.viewpoint().p);
             if !entering && foot != self.shoe[i] && a.gait > 0.4 && distance < nearest {
                 nearest = distance;
                 heard = Some((
@@ -246,7 +292,9 @@ impl Listener {
                 .flat_map(|r| &r.props)
                 .filter(|p| matches!(p.kind.as_str(), "waterfall" | "fountain"))
                 .map(|p| vec2(p.at[0], p.at[2]));
-            if let Some(wet) = placed.chain(built).min_by(|a, b| {
+            if let Some(e) = trip {
+                mix.water = Vec2::splat(e.shore() * 0.14 * mix.flow.min(1.) as f32);
+            } else if let Some(wet) = placed.chain(built).min_by(|a, b| {
                 a.distance_squared(g.camera.p)
                     .total_cmp(&b.distance_squared(g.camera.p))
             }) {
@@ -265,6 +313,7 @@ struct Mixer {
     target: [Vec2; 2],
     master: f32,
     dt: f64,
+    time_scale: f64,
 }
 impl Mixer {
     fn new(rate: u32) -> Self {
@@ -276,10 +325,12 @@ impl Mixer {
             target: [Vec2::ZERO; 2],
             master: 0.,
             dt: RATE / rate as f64,
+            time_scale: 1.,
         }
     }
     fn update(&mut self, m: Mix) {
         self.target = [m.water, m.piano];
+        self.time_scale = m.time_scale;
         self.water.speed = m.flow;
         for voice in m.effects.into_iter().filter(|v| !v.clip.is_empty()) {
             self.playing[self.next] = voice;
@@ -292,7 +343,10 @@ impl Mixer {
         channels: usize,
         on: bool,
     ) {
+        // Rate changes affect voices already in flight. Mute and pan still
+        // respond at the device rate, including in the slowest dream.
         let fade = self.dt as f32;
+        let dt = self.dt * self.time_scale;
         if !on && self.master == 0. {
             out.fill(T::from_sample(0.));
             return;
@@ -305,14 +359,14 @@ impl Mixer {
                 self.water.gain += (self.target[0] - self.water.gain) * fade * 0.00065;
                 self.piano.gain += (self.target[1] - self.piano.gain) * fade * 0.000105;
                 if self.water.gain.length_squared() > 1e-8 {
-                    sum += self.water.gain * self.water.sample(self.dt, true);
+                    sum += self.water.gain * self.water.sample(dt, true);
                 }
                 if self.piano.gain.length_squared() > 1e-8 {
-                    sum += self.piano.gain * self.piano.sample(self.dt, true);
+                    sum += self.piano.gain * self.piano.sample(dt, true);
                 }
                 for v in &mut self.playing {
                     if !v.clip.is_empty() {
-                        sum += v.gain * v.sample(self.dt, false);
+                        sum += v.gain * v.sample(dt, false);
                     }
                 }
                 sum *= self.master;
@@ -501,6 +555,60 @@ mod tests {
         g.director.flash_until = g.time() + 0.2;
         assert!(listener.hear(&g).effects.iter().any(|v| v.clip == SHUTTER));
         assert!(!listener.hear(&g).effects.iter().any(|v| v.clip == SHUTTER));
+    }
+
+    #[test]
+    fn wading_moves_the_listener_and_footsteps() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let mut ear = Listener::default();
+        ear.hear(&g);
+        let body = g.camera.p;
+        g.rule(
+            "landscape({water:36,forest:0,town:0,rocks:0});roam(0,-55)",
+            0,
+        )
+        .unwrap();
+        assert!(g.excursion.as_ref().unwrap().wet());
+        assert!(from(&g, body, 1., 5.).length() < 0.03);
+        let m = ear.hear(&g);
+        assert!(m.water.x > 0.1);
+        g.input.forward = 1.;
+        let mut splashes = 0;
+        for _ in 0..72 {
+            g.tick();
+            splashes += ear
+                .hear(&g)
+                .effects
+                .iter()
+                .filter(|v| v.clip.len() == 12960)
+                .count();
+        }
+        assert!((2..=4).contains(&splashes), "{splashes} splashes");
+        g.return_inside();
+        assert!(from(&g, body, 1., 5.).length() > 1.);
+    }
+
+    #[test]
+    fn dream_rate_updates_playing_voices_while_fades_use_real_time() {
+        let mut g = Game::new(1737324).unwrap();
+        let mut ear = Listener::default();
+        let mut mixer = Mixer::new(24000);
+        let mut buffer = [0_f32; 240];
+        g.rule("timeScale(.25);w.gravity=.25", 0).unwrap();
+        let mut mix = ear.hear(&g);
+        mix.water = Vec2::ONE;
+        mix.emit(SHUTTER, Vec2::ONE, 1.);
+        mixer.update(mix);
+        mixer.render(&mut buffer, 1, true);
+        assert_eq!(mixer.playing[0].cursor, 60.);
+        assert_eq!(mixer.water.cursor, 30.);
+        assert!((mixer.master - 0.72).abs() < 1e-4);
+        g.rule("timeScale(2)", 0).unwrap();
+        mixer.update(ear.hear(&g));
+        mixer.render(&mut buffer, 1, true);
+        assert_eq!(mixer.playing[0].cursor, 540.);
+        assert_eq!(mixer.water.cursor, 270.);
     }
 
     #[test]

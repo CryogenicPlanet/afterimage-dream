@@ -1,0 +1,17 @@
+{
+  "hotel": {},
+  "rail": {
+    "landscape": {
+      "canopy": 0.16, "forest": 0.85, "town": 0.44, "river": 5.2, "relief": 1.18,
+      "ground": 7310982, "lake": 1732719
+    },
+    "sky": {"tint": 12905727, "ridges": 1.19, "stars": 1.55, "haze": 1.21}
+  },
+  "conservatory": {
+    "landscape": {
+      "town": 0.0, "clearing": 8.5, "canopy": 1.0, "forest": 0.56, "river": 13, "water": 0.63, "height": 0.7,
+      "ground": 3492443, "leaves": 15042694, "lake": 1461875
+    },
+    "sky": {"tint": 14090239, "moon": 3.4, "elevation": 20, "aurora": 0.77, "ridges": 0.78}
+  }
+}

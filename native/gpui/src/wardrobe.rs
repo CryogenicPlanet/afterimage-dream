@@ -124,6 +124,10 @@ pub struct Wardrobe {
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Motion {
     pub pos: Vec2,
+    /// Feet in the room frame. Platform motion is separate from the local
+    /// stride used to sample the walk clip.
+    pub floor: f32,
+    pub fall: f32,
     pub yaw: f32,
     pub travel: f32,
     pub gait: f32,
@@ -144,6 +148,7 @@ pub struct Motion {
 #[derive(Default, Clone, Copy)]
 pub struct Performance {
     pub clock: f32,
+    pub camera_down: f32,
     pub beat: f32,
     pub center: Vec2,
     pub yaw: f32,
@@ -310,7 +315,7 @@ impl Rig<'_> {
 
 // Blend the woven runner's height over a short stride at its edge. A
 // duet's shared hand goals and the two sets of feet use the same datum.
-fn footing(p: Vec2) -> f32 {
+pub(crate) fn footing(p: Vec2) -> f32 {
     let edge = (2.375 - p.x.abs()).min(8.5 - (p.y - 0.5).abs());
     0.016 * (0.5 + edge / 0.34).clamp(0., 1.)
 }
@@ -387,6 +392,16 @@ impl Wardrobe {
         &self.index.actors[..16]
     }
     pub fn sample(&self, id: usize, m: &Motion, time: f32, show: Performance) -> Pose {
+        self.sample_at(id, m, time, show, footing(m.pos).max(m.floor))
+    }
+    pub(crate) fn sample_at(
+        &self,
+        id: usize,
+        m: &Motion,
+        time: f32,
+        show: Performance,
+        support: f32,
+    ) -> Pose {
         use Gesture::*;
         let actor = &self.actors()[model_id(id)];
         let clips = &self.clips[id % 2];
@@ -427,7 +442,6 @@ impl Wardrobe {
                 sit,
             );
         }
-        let support = footing(m.pos);
         let body =
             Mat4::from_rotation_translation(Quat::from_rotation_y(m.yaw), xz(m.pos, support))
                 * Mat4::from_rotation_translation(
@@ -507,6 +521,7 @@ impl Wardrobe {
                 (if first { -0.13 } else { 0.115 }) + 0.024 * breath,
                 0.06 * step.sin(),
             ),
+            Camera => (0.42 * show.camera_down, 0.04 * weight),
             Pose => (0.018 * breath, 0.058 * weight),
             Key | Print | Recorder | Tickets => (0.33 + 0.045 * breath, 0.),
             Toast => (0., 0.44 * (show.clock * 0.93).sin()),
@@ -627,7 +642,7 @@ impl Wardrobe {
                 );
             }
             Camera => {
-                let h = (show.clock * 1.6).clamp(0., 1.);
+                let h = (show.clock * 1.6).clamp(0., 1.) * (1. - show.camera_down);
                 // The viewfinder sits 38 mm above centre and 35 mm
                 // behind the lens plate. Track the eye as Ada breathes.
                 let eye = rig.world[26].transform_point3(vec3(-0.03, 0.04, 0.104));
@@ -822,6 +837,7 @@ mod tests {
             let show = Performance {
                 beat: t * 86. * std::f32::consts::PI / 30.,
                 clock: t,
+                camera_down: 0.,
                 yaw: angle,
                 center: Vec2::ZERO,
             };

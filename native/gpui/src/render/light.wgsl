@@ -2,14 +2,6 @@
 @group(0) @binding(15) var direct: texture_3d<f32>;
 
 @group(0) @binding(16) var sky_map:texture_2d<f32>;
-fn dome(d:vec3f)->vec3f {
-    let azimuth=atan2(d.x,-d.z)*.159154943+.5;
-    let uv=vec2f(azimuth,clamp((d.y+.32)/1.32,.002,.998));
-    let sky=textureSampleLevel(sky_map,tiles,uv,0.).rgb;
-    let tint=select(vec3f(1.),vec3f(.62,.93,1.52),f.scene.x==1.);
-    return sky*tint;
-}
-
 // A metre-space volume, built when the set changes. Trilinear filtering is
 // important for moving silhouettes. Clamp explicitly to avoid wrapping an
 // offstage light back into the room.
@@ -44,14 +36,35 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     let garden=select(0.,1.-smoothstep(-8.4,-7.5,p.z),f.scene.x==0.);
     let studio=step(1.5,f.scene.x);
     let station=select(0.,1.,f.scene.x==1.);
-    let lookup=volume_uv(p+.136*n);
+    // The reflected hotel shares the original room's baked lamp field.
+    let reflected=f.fabric.w>0. && p.y>f.fabric.w*.5 && p.y<f.fabric.w+.25 &&
+        abs(p.x)<10.4 && abs(p.z-.5)<8.95;
+    let probe=p+.136*n;
+    let lookup=volume_uv(select(probe,vec3f(probe.x,f.fabric.w-probe.y,probe.z),reflected));
     let lamp=energy(lookup);
-    let direction=textureSampleLevel(direct,tiles,lookup,0.).xyz*2.-1.;
+    let beam=textureSampleLevel(direct,tiles,lookup,0.);
+    var direction=beam.xyz*2.-1.;
+    // The two half-resolution levels are independent, prefiltered diffuse
+    // returns. Sample on the receiver's air side, never a wrapped texel.
+    let air=p+.60*n;
+    let cell=select(air,vec3f(air.x,f.fabric.w-air.y,air.z),reflected);
+    let border=vec3f(1.02)/vec3f(textureDimensions(bounce));
+    let uvw=clamp(volume_uv(cell),border,1.-border);
+    let lamp_return=textureSampleLevel(bounce,tiles,uvw,1.);
+    let sky_return=textureSampleLevel(direct,tiles,uvw,1.);
+    let axes=vec3f(lamp_return.a,max(0.,1.-lamp_return.a-sky_return.a),sky_return.a);
+    // Two parallel patches near a probe seldom see one another. Suppress
+    // their self-return while preserving floor-to-wall colour.
+    let transfer=1.-.81*dot(n*n,axes);
+    if reflected {direction.y=-direction.y;}
     let to_lamp=normalize(direction+vec3f(0.,.012,0.));
     let wrap=select(.10,.31,skin_tone);
     let cosine=saturate((dot(n,to_lamp)+wrap)/(1.+wrap));
     let approach=mix(.53,cosine,saturate(length(direction)*1.47));
-    let occlusion=1.-lamp.w*.56;
+    // A single plane should not heavily shadow its own face. Keep the
+    // original contact weight on floors and between adjoining solids.
+    let corner=max(beam.w,abs(n.y));
+    let occlusion=1.-lamp.w*(.24+.32*corner);
     let light_field=lamp.rgb*(.113+.83*approach);
     let key=normalize(vec3f(-.41,1.,.28));
     let fill=normalize(vec3f(.49,.43,-.81));
@@ -63,7 +76,9 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     let spectral=.52+.48*cos(p.z*.61+p.x*.37+vec3f(.2,2.6,4.7));
     let veil=vec3f(.071,.042,.108)*spectral*(.5+.5*n.y);
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
-    let shade=select(1.,incident(p,normalize(v.n)),p.y<4. && dot(abs(p.xz),vec2f(.035,.001))<1.);
+    let projected=abs(from_light(p).xy);
+    let coverage=(1.-smoothstep(3.60,4.40,p.y))*(1.-smoothstep(.92,1.,max(projected.x,projected.y)));
+    let shade=mix(1.,incident(p,normalize(v.n)),coverage);
     let visibility=mix(vec3f(.16,.21,.36),vec3f(1.),shade);
     // Clear edge light on people in front of a cool window. A diffuse wrap
     // and a little back-scattered red soften skin in deep shadow.
@@ -80,7 +95,15 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
             stage+=vec3f(.12,.043,.024)*(1.-a)+vec3f(.081,.069,.063);
         }
     }
+    let outdoors=saturate(garden+.51*station+.58*studio);
+    let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
     var irradiance=stage*day;
+    let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x);
+    let peak=max(returned.r,max(returned.g,returned.b));
+    irradiance+=returned*occlusion*transfer/(1.+.78*peak);
+    irradiance+=wash*f.air.x*mix(.14,1.07,outdoors)*occlusion;
+    irradiance*=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
+    irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
     let fire=pointLight(p,n,f.fire.xyz+vec3f(0,.46,0),f.fire.w*(3.42+.39*sin(15.*f.eye_time.w)));
     irradiance+=vec3f(1.,.23,.029)*fire+vec3f(1.34,1.51,1.9)*f.weather.w;
     let red=vec3f(1.,.038,.008)*studio*f.scene.y*power;
@@ -98,6 +121,79 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     let lamp_sheen=pow(saturate(dot(n,normalize(to_lamp+view))),spec_power*.56);
     rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
     rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;
+    if style>=140u && style<=142u {
+        // The high windows and roofline of a station reflected in the clearcoat.
+        // Use the world-space ray, so pools of light travel along a moving car.
+        let r=reflect_dir;
+        let high=exp(-abs(r.y-.38-.079*r.x)*19.);
+        let cloud=exp(-abs(r.y-.17+.044*r.z)*8.);
+        let q=dot(p.xz+9.*r.xz,vec2f(.386,.922));
+        let pane=abs(fract(q*.37)-.5);
+        let trim=1.-smoothstep(.091,.19,pane);
+        let window=trim*trim*exp(-abs(r.y-.16-.033*r.x)*14.);
+        let night=mix(vec3f(.02,.025,.048),vec3f(.129,.224,.36),smoothstep(-.1,.71,r.y));
+        let silver=night+vec3f(.35,.61,.95)*(high+.17*cloud)+vec3f(1.,.52,.214)*window;
+        let field=(.35+.65*day)*(silver+.37*glint+.48*lamp.rgb*lamp_sheen);
+        let diffraction=spectral_order(.5+7.8*(r.y-.146-.033*r.x));
+        let gleam=window*window*diffraction*(.27+.73*day);
+        if style==140u {
+            let reflection=(.014+.25*rim+.043*coat)*(1.-.76*rough);
+            rgb=rgb*.71+field*reflection+base*(.054+.131*a+.021*n.y+field*.28)+gleam*.058;
+            // Fine double lining with a row of peened fasteners along
+            // the lower panels. Integrate it across oblique pixels.
+            let q=vec2f(v.local.z+.8, v.local.y-1.4);
+            if abs(q.x)<5.684 && abs(q.y)<.374 && abs(v.local.x)>1.442 {
+                let aa=clamp(.62*fwidth(q.y),.001,.10);
+                let stripe=inlay_line(abs(q.y)-.296,.009,aa)+inlay_line(abs(q.y)-.257,.003,aa);
+                let cell=abs(fract(q.x/1.442+.5)-.5)*1.442;
+                let seam=inlay_line(cell,.005,clamp(.55*fwidth(q.x),.001,.10));
+                let bolt=length(vec2f(fract(q.x*5.54+.5)-.5,5.54*(abs(q.y)-.331)));
+                let head=inlay_line(bolt,.051,5.54*aa)*(1.-smoothstep(.016,.063,aa));
+                let gilt=vec3f(.49,.26,.091)*(.46+.41*field);
+                rgb=mix(rgb,gilt,.39*stripe+.73*head)*(1.-.56*seam);
+            }
+        }else if style==141u {
+            let roll=exp(-abs(r.y+.29+.11*r.z)*37.);
+            rgb=rgb*.39+base*(field*1.02+.066+.096*a+.185*roll)+sqrt(base)*(.133*high+.099*rim+.085*spec)+gleam*.19;
+        }else {
+            rgb=rgb*.31+field*(.34+rim*.62)+vec3f(.072,.19,.262)*(.137+.35*rim)
+                +gleam*.39+(.047+.26*rim)*dome(r);
+        }
+    }else if style==143u {
+        let fletch=pow(.5+.5*cos(v.uv.x*81.6814),6.);
+        let arc=spectral_order(.5+v.uv.y*.47-.32*facing+.036*fletch);
+        rgb=(base*(.19+.72*facing*facing+fletch*.22)+arc*(.78+fletch*1.74)+.11*glint)*power;
+    }else if style==144u {
+        // The writing lamp pools on the folded drapery and the compartment walls.
+        let q=v.local;
+        let height=q.y-2.471;
+        let axis=abs(q.x)-1.04;
+        let warm=exp2(-3.2*height*height-1.84*axis*axis);
+        let weave=.86+.14*grain(floor(q.zy*741.));
+        let pleat=.5+.5*abs(dot(n,normalize(vec3f(.83,.26,.49))));
+        let reach=1.-smoothstep(5.82,6.42,q.z);
+        rgb=.40*rgb+base*vec3f(1.,.612,.387)*weave*(.23+.86*abs(n.y)+1.67*warm)
+            *(.24+power*.76)*pleat*(.31+.69*reach);
+    }
+    if style==126u || style==127u || style==130u {
+        let coat_light=day*occlusion*(glint+lamp.rgb*lamp_sheen+2.2*spec*visibility);
+        rgb=blown_glass(v.local,v.uv,base,facing,reflect_dir,style-100u,irradiance,coat_light);
+    } else if style==128u {
+        // Tight tool marks under a broader, warm reflected strip.
+        let q=vec2f(v.local.x+.24*v.local.y,v.local.z-.41*v.local.y);
+        let brush=fibres(q*45.);
+        let marks=vec2f(v.uv.y*376.99+brush*1.8,250.*length(q)+brush*1.1);
+        let grooves=cos(marks)*(1.-smoothstep(vec2f(1.),vec2f(3.14),fwidth(marks)));
+        let band=exp(-abs(reflect_dir.y+.24+.22*reflect_dir.x)*31.);
+        let gleam=exp(-abs(reflect_dir.z-.39-.21*reflect_dir.x)*48.);
+        let copper=base*(.64+.1*grooves.x+.07*grooves.y+.31*brush);
+        rgb=rgb*.57+(.09+.94*day)*occlusion*(copper*(glint*1.33+2.25*band+1.35*gleam)
+            +sqrt(base)*(.81*spec*visibility+.81*lamp.rgb*lamp_sheen+.19*rim));
+    } else if style==129u {
+        let lateral=normalize(vec3f(view.z,.0001,-view.x));
+        rgb=.013*rgb+light_fibre(v.local,v.uv,base,dot(lateral,normalize(v.n)),f.eye_time.w);
+    }
+    if style>=140u && style<=142u {rgb+=boulevard_glint(v,n,base);}
     if style==21u {
         // The translucent cornea faces outward even when the captured
         // iris mesh uses a separate inward-facing disc.
@@ -152,8 +248,27 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
         let threads=cos(p.y*26.+n.x*5.+vec3f(0.,2.1,4.2));
         rgb+=day*(.8+1.94*rim)*(threads*.21+vec3f(.88,.81,.89));
     }
+    if f.fabric.w>0. && abs(p.x)<10.4 && abs(p.z-.5)<8.75 {
+        // The prism in the high window throws the same ribbon on both rugs.
+        let high=min(p.y,f.fabric.w-p.y);
+        let across=p.x+.62*p.z-.12*high-.20*sin(f.eye_time.w*.29);
+        let streak=across*.175+high*.028;
+        let prism=.5+.5*cos(streak*6.28318+vec3f(0.,-2.094,2.094));
+        let beam=pow(max(.0,1.-abs(fract(streak+.5)-.5)*2.0),2.1);
+        let grazing=(1.-smoothstep(.07,.43,high))*(1.-smoothstep(2.,7.,abs(p.x)));
+        rgb+=power*prism*prism*beam*grazing*(.24+.24*base);
+        if reflected {
+            rgb+=base*vec3(.44,.16,.12)*power*(.52-.48*n.y);
+            rgb+=vec3(.08,.026,.015)*power*max(0.,-n.y);
+        }
+        if human {rgb*=.5+.48*(1.-smoothstep(1.7,6.,distance(p,eye)));}
+    }
+    if f.fabric.w>0. && p.y>7.5 && p.z < -8. && abs(p.x)<3.8 {
+        let bar=1.-smoothstep(.27,1.75,abs(p.x));
+        rgb+=power*(base*vec3(.6,.16,.13)+vec3(.31,.055,.035)*bar*max(.0,-n.y));
+    }
     if style==4u || style==119u {rgb=rgb*power;}
     rgb+=base*v.params.z*select(1.,power,style==4u || style==119u);
-    let fog=1.-exp(-(.013+.009*station+.008*studio)*max(length(p-eye)-3.2,0.));
-    return mix(rgb,vec3f(.065,.052,.124)*day,fog);
+    let fog=1.-exp(-(.013+.009*station+.008*studio)*max(length(p-eye)-3.2,0.)*f.air.y);
+    return mix(rgb,vec3f(.065,.052,.124)*day*f.sky_tint.rgb+f.air.x*vec3f(.35,.47,.62),fog);
 }

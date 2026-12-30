@@ -1,0 +1,393 @@
+//! Plan in the room, not the outer landscape footprint. The pivots remain
+//! on the floor. The caller applies the fitted scale and lift once.
+use super::{Assembly, Spec};
+use crate::{
+    geometry::{Shape, recipe},
+    hotel::Hotel,
+};
+use glam::Vec3;
+use std::rc::Rc;
+
+#[derive(Clone, Copy)]
+pub(super) struct Aisle {
+    x: f32,
+    bow: f32,
+    a: f32,
+    b: f32,
+    pub(super) scale: f32,
+    pub(super) lift: f32,
+}
+
+impl Aisle {
+    pub(super) fn points(self) -> Vec<[f32; 3]> {
+        let Self { x, bow, a, b, .. } = self;
+        let mut points = vec![[x, 0., a]];
+        if bow > 0. {
+            points.push([x + bow, 0., (a + b) * 0.5]);
+        }
+        points.push([x, 0., b]);
+        points
+    }
+}
+
+struct Lane {
+    left: f32,
+    right: f32,
+    score: f32,
+    route: Aisle,
+}
+
+// Every automatic aisle crosses the middle of the room. Reserve disjoint
+// swept strips so independent shuttle clocks can pass at any relative phase.
+pub(super) fn plan(hotel: &Hotel, guides: &[(&Spec, Rc<Assembly>)]) -> Result<Vec<Aisle>, String> {
+    if guides.is_empty() {
+        return Ok(vec![]);
+    }
+    let room = survey(hotel);
+    let mut fixed = Vec::new();
+    let mut flights = Vec::new();
+    for (i, (spec, model)) in guides.iter().enumerate() {
+        let (lo, hi) = model.swept_bounds(spec);
+        let lo = lo * spec.scale;
+        let hi = hi * spec.scale;
+        let lift = spec.lift
+            + if spec.rails {
+                crate::guideway::BED * spec.scale
+            } else {
+                0.
+            };
+        if lo.y + lift > 0.5 || lift > 1.8 {
+            flights.push((i, lo, hi, lift));
+        } else {
+            fixed.push((i, lanes(&room, lo, hi, lift, spec, false, false)?[0].route));
+        }
+    }
+    let mut layouts = vec![(f32::NEG_INFINITY, 0., fixed)];
+    // Start at opposite sides. Additional flyers can take the gap in
+    // between without displacing the first pair to one side.
+    let count = flights.len();
+    for place in (0..count).step_by(2).chain((1..count).step_by(2).rev()) {
+        let (i, lo, hi, lift) = flights[place];
+        let mut choices = lanes(&room, lo, hi, lift, guides[i].0, true, count > 1)?;
+        // Keep only layouts which improve as the right edge advances.
+        // The last predecessor that fits is then the highest-scoring one.
+        choices.sort_unstable_by(|a, b| a.right.total_cmp(&b.right));
+        let mut next = Vec::new();
+        let mut best = f32::NEG_INFINITY;
+        for lane in choices {
+            let n = layouts.partition_point(|(right, _, _)| *right + 0.16 <= lane.left);
+            if n == 0 {
+                continue;
+            }
+            let (_, score, routes) = &layouts[n - 1];
+            let score = score + lane.score;
+            if score > best {
+                best = score;
+                let mut routes = routes.clone();
+                routes.push((i, lane.route));
+                next.push((lane.right, score, routes));
+            }
+        }
+        if next.is_empty() {
+            return Err(
+                "No room to pass in the aisle. Clear a route or supply your own points.".into(),
+            );
+        }
+        layouts = next;
+    }
+    let mut routes = layouts.pop().unwrap().2;
+    routes.sort_unstable_by_key(|r| r.0);
+    Ok(routes.into_iter().map(|(_, r)| r).collect())
+}
+
+struct Room {
+    bounds: Option<[f32; 4]>,
+    roof: f32,
+    obstacles: Vec<(Vec3, Vec3)>,
+    lamps: Vec<Vec3>,
+}
+
+fn survey(hotel: &Hotel) -> Room {
+    let roof = if hotel.bounds.is_some() { 5.4 } else { 4.84 };
+    let mut obstacles: Vec<_> = hotel
+        .solids
+        .iter()
+        .filter(|s| s.above_floor(0.))
+        .map(|s| (s.center - s.size * 0.5, s.center + s.size * 0.5))
+        .collect();
+    // The station clock has no collider. The archive's enlarger and
+    // foliage extend above and beyond their walk-blocking boxes.
+    for (&shape, draws) in &hotel.room.opaque {
+        let Shape::Recipe(
+            kind @ ("clock" | "tree" | "mirror" | "enlarger" | "camera"),
+            seed,
+            g,
+            false,
+        ) = shape
+        else {
+            continue;
+        };
+        let Some(asset) = recipe(kind, seed, g) else {
+            continue;
+        };
+        for draw in draws {
+            let mut a = Vec3::splat(f32::INFINITY);
+            let mut b = -a;
+            for v in asset.parts.iter().flat_map(|p| &p.vertices) {
+                let p = draw.transform.transform_point3(v.position.into());
+                a = a.min(p);
+                b = b.max(p);
+            }
+            if kind == "clock" {
+                b.y = roof; // Include its support rods.
+            }
+            obstacles.push((a, b));
+        }
+    }
+    // Chandelier bells reach 1.073 m from the centre. Include
+    // 15 cm of clearance and respect per-fixture removal.
+    let lamps: Vec<_> = hotel
+        .fixtures
+        .all
+        .iter()
+        .filter(|f| f.kind == "chandelier" && !f.hidden())
+        .map(|f| f.pos)
+        .collect();
+    Room {
+        bounds: hotel.bounds,
+        roof,
+        obstacles,
+        lamps,
+    }
+}
+
+fn lanes(
+    room: &Room,
+    lo: Vec3,
+    hi: Vec3,
+    lift: f32,
+    spec: &Spec,
+    airborne: bool,
+    shared: bool,
+) -> Result<Vec<Lane>, String> {
+    let bob = spec.bob.abs();
+    if !(lo.is_finite()
+        && hi.is_finite()
+        && lo.cmple(hi).all()
+        && lift.is_finite()
+        && bob.is_finite())
+    {
+        return Err("Use finite motion bounds, lift and bob.".into());
+    }
+    let extent = lo.abs().max(hi.abs());
+    // The ballroom aisle ends inside the two flower arches. Even with the
+    // ceiling hidden, the garland lights dip as low as Y=4.98 m.
+    let [left, far, right, near] = room.bounds.unwrap_or([-4.6, -7., 4.6, 8.]);
+    let (cx, cz) = ((left + right) * 0.5, (far + near) * 0.5);
+    // The archive enlarger reaches 2.04 m, the platform mirror 2.21.
+    let deck = if !airborne {
+        0.
+    } else if room.bounds.is_some() {
+        2.34
+    } else {
+        2.08
+    };
+    let obstacles: Vec<_> = room
+        .obstacles
+        .iter()
+        .copied()
+        .filter(|(_, b)| b.y + 0.12 >= deck)
+        .collect();
+    let mut options = vec![];
+    // Prefer full size, then the longest passage near the middle. A
+    // walking body keeps its scale. Allow its feet to touch the floor.
+    for percent in (1..=100).rev() {
+        if !airborne && percent < 100 {
+            break;
+        }
+        let scale = percent as f32 / 100.;
+        let size_score = 100. * scale.ln();
+        let low = deck + bob - lo.y * scale;
+        let top = hi.y * scale + bob;
+        if low + top > room.roof {
+            continue;
+        }
+        let mut high = f32::NEG_INFINITY;
+        for lane in -27..=27 {
+            let x = cx + lane as f32 * 0.10;
+            for bow in [0., 0.30] {
+                if bow > 0. && !airborne {
+                    continue;
+                }
+                // A smooth bow can yaw the whole assembly. Keep the swept
+                // circle clear. A straight guide stays aligned with +Z.
+                let e = extent * scale;
+                let (rx, rz) = if bow > 0. {
+                    let r = e.x.hypot(e.z);
+                    (r + bow, r)
+                } else {
+                    (e.x, e.z)
+                };
+                if x - rx < left + 0.18
+                    || x + rx > right - 0.18
+                    || (room.bounds.is_some() && (x - cx).abs() + rx > 3.65)
+                {
+                    continue;
+                }
+                let cap = room
+                    .lamps
+                    .iter()
+                    .filter(|p| (x - p.x).abs() < rx + 1.22)
+                    .fold(room.roof, |y, p| y.min(p.y - 0.13));
+                if low + top > cap {
+                    continue;
+                }
+                let y = lift.clamp(low, (cap - top).max(low));
+                let mut a = (far + 0.25 + rz).max(cz - 6.0);
+                let mut b = (near - 0.25 - rz).min(cz + 5.2);
+                for &(p, q) in &obstacles {
+                    if x + rx + 0.12 < p.x
+                        || x - rx - 0.12 > q.x
+                        || y + top + 0.12 < p.y
+                        || y + lo.y * scale - bob > q.y + 0.12
+                    {
+                        continue;
+                    }
+                    if q.z < cz {
+                        a = a.max(q.z + rz + 0.12);
+                    } else {
+                        b = b.min(p.z - rz - 0.12);
+                    }
+                }
+                if b - a < 4. || a > cz - 1. || b < cz + 1. {
+                    continue;
+                }
+                let score = b - a - (x - cx).abs() * 0.60 - (lift - y).abs() * 1.75 + bow;
+                if shared || score > high {
+                    if !shared {
+                        options.clear();
+                        high = score;
+                    }
+                    let (left, right) = if spec.face && bow > 0. {
+                        (x - rz, x + bow + rz)
+                    } else {
+                        (x + lo.x * scale, x + bow + hi.x * scale)
+                    };
+                    options.push(Lane {
+                        left,
+                        right,
+                        // Proportional loss of size matters more than a
+                        // slightly longer trip or a more central lane.
+                        score: score + size_score,
+                        route: Aisle {
+                            x,
+                            a,
+                            b,
+                            bow,
+                            scale,
+                            lift: y,
+                        },
+                    });
+                }
+            }
+        }
+        if !shared && !options.is_empty() {
+            break;
+        }
+    }
+    if !options.is_empty() {
+        return Ok(options);
+    }
+    Err("No clear aisle. Reduce the bob or size, clear the route or supply your own points.".into())
+}
+
+// Range of one point rotated about a unit axis through [-limit,limit].
+// Each coordinate is A + B cos(t) + C sin(t). Include the stationary
+// angles, so a fast fan can't slip between sampled poses at admission.
+fn rotation_bounds(p: Vec3, n: Vec3, limit: f32) -> (Vec3, Vec3) {
+    if limit == 0. {
+        return (p, p);
+    }
+    let a = n * n.dot(p);
+    let b = p - a;
+    let c = n.cross(p);
+    let (s, t) = limit.sin_cos();
+    let mut lo = a + t * b - s.abs() * c.abs();
+    let mut hi = a + t * b + s.abs() * c.abs();
+    for j in 0..3 {
+        let peak = c[j].atan2(b[j]).abs();
+        let radius = b[j].hypot(c[j]);
+        if peak <= limit {
+            hi[j] = a[j] + radius
+        }
+        if std::f32::consts::PI - peak <= limit {
+            lo[j] = a[j] - radius
+        }
+    }
+    (lo, hi)
+}
+
+impl super::Assembly {
+    pub(super) fn swept_bounds(&self, spec: &super::Spec) -> (Vec3, Vec3) {
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = -lo;
+        let yaw = glam::Quat::from_rotation_y(spec.yaw.to_radians());
+        if let super::Body::Wire(wire) = &spec.body {
+            let radius = self.extent - wire.center().abs();
+            lo = yaw * wire.center() - radius;
+            hi = yaw * wire.center() + radius;
+        }
+        for mesh in &self.meshes {
+            let joint = mesh.joint.map(|i| &spec.joints[i]);
+            let flex = joint.map_or(0., |j| j.flex);
+            let half = mesh.half + Vec3::new(0.8, 0., 0.6) * flex;
+            for i in 0..8 {
+                let sign = |mask| if i & mask == 0 { -1. } else { 1. };
+                let p = mesh.center + half * Vec3::new(sign(1), sign(2), sign(4));
+                let (mut a, mut b) = (yaw * p, yaw * p);
+                if let Some(j) = joint {
+                    let pivot = yaw * Vec3::from(j.pivot);
+                    let slide = (yaw * Vec3::from(j.slide)).abs();
+                    let limit = if j.spin == 0. {
+                        j.swing.abs().to_radians()
+                    } else {
+                        std::f32::consts::PI
+                    };
+                    let (l, h) =
+                        rotation_bounds(a - pivot, yaw * Vec3::from(j.axis).normalize(), limit);
+                    a = pivot + l - l.abs() * j.pulse.abs() - slide;
+                    b = pivot + h + h.abs() * j.pulse.abs() + slide;
+                }
+                lo = lo.min(a);
+                hi = hi.max(b);
+            }
+        }
+        if spec.spin != 0. {
+            let extent = lo.abs().max(hi.abs());
+            let r = extent.x.hypot(extent.z);
+            lo.x = -r;
+            lo.z = -r;
+            hi.x = r;
+            hi.z = r;
+        }
+        (lo, hi)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn moving_corners_never_exceed_the_envelope() {
+        let p = Vec3::new(-1.5, 0.43, 4.);
+        for axis in [Vec3::Y, Vec3::Z, Vec3::new(1., 2., -3.).normalize()] {
+            for a in [0., 0.6, 2.1, 3., 4.9, std::f32::consts::TAU] {
+                let (lo, hi) = rotation_bounds(p, axis, a);
+                for k in -300..=300 {
+                    let q = glam::Quat::from_axis_angle(axis, a * k as f32 / 300.) * p;
+                    assert!(q.cmpge(lo - 1e-5).all() && q.cmple(hi + 1e-5).all());
+                }
+            }
+        }
+    }
+}

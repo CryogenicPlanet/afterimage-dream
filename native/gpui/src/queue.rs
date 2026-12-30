@@ -2,20 +2,27 @@
 //! An order belongs to one layer. Pausing or visiting a deeper dream freezes it.
 use crate::{
     construction::{Stage, Ticket, Work},
-    data::{BOOK, Change},
+    data::{BOOK, Change, Direction, Mood},
     game::{Channel, Game},
+    persona::Aim,
 };
 use anyhow::{Context, Result, bail, ensure};
 use dream_layers::{Departure, Depth};
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum When {
     Assemble(String),
     Start(String),
     Finish(String),
     Seconds(u32),
+    Lap(i32),
+    Room(u16),
+    Cross(u32),
+    Arrival(String),
+    Align(crate::transit::sight::Alignment),
+    Fold,
     #[serde(skip)]
     Next,
 }
@@ -25,24 +32,68 @@ pub enum When {
 pub struct Plan {
     pub when: When,
     pub code: String,
+    pub caption: Option<String>,
 }
 
+#[derive(Clone)]
 struct Rule {
+    origin: Option<&'static crate::studies::Study>,
     code: String,
     weight: usize,
     model: bool,
 }
 
-struct Job {
+#[derive(Clone)]
+pub(crate) struct Job {
     id: u32,
     action: String,
+    aim: Option<Aim>,
     when: When,
     due: Option<u32>,
     rule: Option<Rule>,
     waiting_for_floor: bool,
+    start_crossings: u32,
+    aligned_since: Option<u32>,
 }
 
+const CAPACITY: usize = 8;
+
 impl Job {
+    fn authored(&self) -> bool {
+        self.rule.as_ref().is_some_and(|r| r.origin.is_some())
+    }
+
+    fn detached(&self, world: &crate::environment::Environment) -> bool {
+        // Independent triggers may fire together. An authored reward,
+        // however, belongs to the original installation even on the tick
+        // that latched it. Never grant evidence on a replacement.
+        match &self.when {
+            When::Room(_) => self.authored() && world.lift.is_none(),
+            When::Align(a) => {
+                (self.due.is_none() || self.authored()) && a.validate(&world.motion).is_err()
+            }
+            _ => false,
+        }
+    }
+
+    fn unhooked(
+        &self,
+        before: &crate::environment::Environment,
+        after: &crate::environment::Environment,
+    ) -> bool {
+        self.detached(after)
+            || match &self.when {
+                When::Room(_) => {
+                    self.authored() && before.lift.map(|l| l.seed) != after.lift.map(|l| l.seed)
+                }
+                When::Align(a) => {
+                    (self.due.is_none() || self.authored())
+                        && crate::transit::replaced(&a.name, &before.motion, &after.motion)
+                }
+                _ => false,
+            }
+    }
+
     fn timing(&self, now: u32) -> String {
         let title = |id: &str| {
             let name = BOOK.events[id].title.to_lowercase();
@@ -64,6 +115,13 @@ impl Job {
             When::Seconds(_) => {
                 format!("in {}s", self.due.unwrap().saturating_sub(now).div_ceil(60))
             }
+            When::Cross(1) => "next time you pass through a portal".into(),
+            When::Cross(n) => format!("after {n} portal crossings"),
+            When::Room(n) => format!("in lobby {n}"),
+            When::Lap(n) => format!("after lap {n}"),
+            When::Arrival(name) => format!("when {name} arrives"),
+            When::Align(a) => format!("when {} lines up", a.name),
+            When::Fold => "when the fold settles".into(),
             When::Assemble(id) => format!("{} prep", BOOK.events[id].title.to_lowercase()),
             When::Start(id) => format!("as {} starts", title(id)),
             When::Finish(id) => format!("after {}", title(id)),
@@ -76,6 +134,81 @@ impl Job {
             action.push('…');
         }
         format!("#{}  ·  {}  ·  {action}", self.id, when)
+    }
+}
+
+// Ticket IDs are unique within a visit. A history step owns only orders
+// written with its setup. An unrelated later timer must keep running.
+// Missing, explicitly cancelled and consumed tickets are never reconstructed.
+#[derive(Default, Clone)]
+pub(crate) struct Attached {
+    pub live: Vec<u32>,
+    dormant: Vec<Job>,
+    since: u32,
+    crossings: u32,
+}
+impl Attached {
+    pub fn prepare(&mut self, g: &Game, next: &Mood) -> Result<()> {
+        self.live.retain(|&id| g.queue.contains(id));
+        let before = &g.mood.environment;
+        let after = &next.environment;
+        for j in &g.queue.jobs {
+            if j.unhooked(before, after) && !self.live.contains(&j.id) {
+                self.live.push(j.id);
+            }
+        }
+        ensure!(
+            g.queue.jobs.len() - self.live.len() + self.dormant.len() <= CAPACITY,
+            "This edit restores scheduled changes. Free a place in the queue first."
+        );
+        for j in &self.dormant {
+            ensure!(!j.detached(after), "The puzzle’s anchors have changed.");
+            if matches!(j.when, When::Seconds(_)) {
+                let remaining = j.due.unwrap().saturating_sub(self.since);
+                ensure!(
+                    g.step_no.saturating_add(remaining) < (g.r.deadline as u32).saturating_mul(2),
+                    "This timer would outlast the dream."
+                );
+            }
+            if matches!(j.when, When::Start(_) | When::Finish(_) | When::Assemble(_))
+                && j.due.is_none()
+            {
+                g.order_due(&j.when, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Swap only after the geometry and occupancy checks have committed.
+    pub fn exchange(&mut self, g: &mut Game) {
+        let mut missing = Vec::new();
+        g.queue.jobs.retain(|j| {
+            if !self.live.contains(&j.id) {
+                return true;
+            }
+            let mut parked = j.clone();
+            parked.aligned_since = None;
+            if parked.authored() && matches!(parked.when, When::Align(_) | When::Room(_)) {
+                parked.due = None;
+            }
+            missing.push(parked);
+            false
+        });
+        self.live.clear();
+        for mut j in self.dormant.drain(..) {
+            if let When::Seconds(_) = j.when {
+                j.due = Some(g.step_no + j.due.unwrap().saturating_sub(self.since));
+            }
+            if let When::Cross(_) = j.when {
+                j.start_crossings += g.crossings.saturating_sub(self.crossings);
+            }
+            self.live.push(j.id);
+            g.queue.jobs.push(j);
+        }
+        g.queue.jobs.sort_by_key(|j| j.id);
+        self.dormant = missing;
+        self.since = g.step_no;
+        self.crossings = g.crossings;
     }
 }
 
@@ -110,6 +243,21 @@ impl Queue {
             row
         })
     }
+    pub fn sight_hint(&self, camera: crate::stage::Camera) -> Option<String> {
+        self.jobs
+            .iter()
+            .filter_map(|j| {
+                let When::Align(a) = &j.when else { return None };
+                if j.due.is_some() {
+                    return None;
+                }
+                let (distance, hint) = a.near(camera, j.aligned_since.is_some())?;
+                Some((distance, &a.name, hint))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, name, hint)| format!("{name}    ·    {hint}"))
+    }
+
     pub fn labels(&self, now: u32) -> impl Iterator<Item = String> {
         self.jobs.iter().map(move |j| {
             let mut label = j.label(now);
@@ -119,11 +267,11 @@ impl Queue {
             label
         })
     }
-    pub fn unprepared(&self) -> Option<(u32, String)> {
+    pub fn unprepared(&self) -> Option<(u32, String, Option<Aim>)> {
         self.jobs
             .iter()
             .find(|j| j.rule.is_none())
-            .map(|j| (j.id, j.action.clone()))
+            .map(|j| (j.id, j.action.clone(), j.aim.clone()))
     }
     // A signal transitions each waiting order once, including when an
     // interrupted performance resumes or a second instance is called later.
@@ -151,9 +299,85 @@ fn cue(s: &str) -> Option<&'static str> {
     })
 }
 
-fn timing(s: &str) -> Option<When> {
+fn physical_cue(g: &Game, s: &str) -> Option<When> {
+    use crate::interaction::count;
+    if matches!(
+        s,
+        "the fold settles" | "the fold finishes" | "the city finishes folding"
+    ) {
+        return Some(When::Fold);
+    }
+    // Resolve only an actual mover. A guest or the station train may
+    // also arrive, but neither signals completion of an animated route.
+    if let Some(subject) = s.strip_suffix(" arrives") {
+        let name = subject.strip_prefix("the ").unwrap_or(subject);
+        if name == "train" && g.set.depth == Depth::Platform
+            || crate::data::NAMES
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        let motions = &g.mood.environment.motion;
+        let mover = motions
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(subject) || m.name.eq_ignore_ascii_case(name))?;
+        return Some(When::Arrival(mover.name.clone()));
+    }
+    let lap = s
+        .strip_prefix("i finish ")
+        .or_else(|| s.strip_prefix("i complete "))
+        .unwrap_or(s);
+    if let Some(n) = lap
+        .strip_prefix("lap ")
+        .or_else(|| lap.strip_suffix(" laps"))
+        .or_else(|| lap.strip_suffix(" lap"))
+    {
+        let n = match n {
+            "a" | "my first" | "the first" => 1,
+            "my second" | "the second" => 2,
+            "my third" | "the third" => 3,
+            _ => count(n)?,
+        };
+        return Some(When::Lap(n.try_into().ok()?));
+    }
+    // Crossings count forward from submission. Laps are absolute.
+    if !s.contains("portal") {
+        return None;
+    }
+    let words = s.split_whitespace().collect::<Vec<_>>();
+    let n = match words.as_slice() {
+        ["i", "cross", "a" | "the", "portal", tail @ ..]
+        | [
+            "i",
+            "go" | "walk",
+            "through",
+            "a" | "the",
+            "portal",
+            tail @ ..,
+        ] => match tail {
+            [] | ["once"] => 1,
+            ["twice"] => 2,
+            [n, "times"] => count(n)?,
+            _ => return None,
+        },
+        ["the", "next", "portal", "crossing"] => 1,
+        [n, "portal", "crossing" | "crossings" | "passages"]
+        | [n, "more", "portal", "crossings" | "passages"]
+        | ["the", "next", n, "portal", "crossings" | "passages"] => count(n)?,
+        _ => return None,
+    };
+    Some(When::Cross(n))
+}
+
+fn timing(g: &Game, s: &str) -> Option<When> {
     let s = s.to_ascii_lowercase();
     let (key, name) = s.split_once(' ')?;
+    if matches!(key, "when" | "once" | "after")
+        && let Some(when) = physical_cue(g, name)
+    {
+        return Some(when);
+    }
     if matches!(key, "in" | "after")
         && let Some(n) = dream_layers::duration_seconds(name)
     {
@@ -215,7 +439,7 @@ fn timing(s: &str) -> Option<When> {
 
 // Accept either word order. Match the entire condition, preferring
 // "when the photo is taken" over the shorter "when the photo".
-fn split_timing(s: &str) -> Option<(When, &str)> {
+fn split_timing<'a>(g: &Game, s: &'a str) -> Option<(When, &'a str)> {
     let split = |i: usize| {
         let a = s[..i].trim_end_matches([',', ' ', ':']);
         let b = s[i..].trim_start_matches([',', ' ', ':']);
@@ -226,13 +450,13 @@ fn split_timing(s: &str) -> Option<(When, &str)> {
     };
     for (i, _) in s.match_indices([' ', ',', ':']).rev() {
         let Some((a, b)) = split(i) else { continue };
-        if let Some(t) = timing(a) {
+        if let Some(t) = timing(g, a) {
             return Some((t, b));
         }
     }
     for (i, _) in s.match_indices([' ', ',', ':']) {
         let Some((a, b)) = split(i) else { continue };
-        if let Some(t) = timing(b) {
+        if let Some(t) = timing(g, b) {
             return Some((t, a));
         }
     }
@@ -256,6 +480,7 @@ impl Game {
     pub fn clear_queue(&mut self, backlog: usize) -> String {
         let n = self.queue.jobs.len() + backlog;
         self.queue.jobs.clear();
+        self.history.clear_queued_puzzles();
         let reply = match n {
             0 => "Nothing queued.".to_owned(),
             1 => "Cleared one queued change.".to_owned(),
@@ -341,6 +566,7 @@ impl Game {
         let s = explicit.unwrap_or(s);
         // "Release the train in 30s" sets the railway's clock immediately.
         if self.set.depth == Depth::Platform
+            && s.contains(" in ")
             && explicit.is_none()
             && !s.starts_with("in ")
             && !s.starts_with("after ")
@@ -360,7 +586,7 @@ impl Game {
             original
         };
         let raw = &original[original.len() - s.len()..];
-        let (when, display) = if let Some(pair) = split_timing(raw) {
+        let (when, display) = if let Some(pair) = split_timing(self, raw) {
             pair
         } else if explicit.is_some() {
             let when = if self.set.depth == Depth::Platform && self.set.shoot.is_some() {
@@ -375,42 +601,147 @@ impl Game {
         } else {
             return None;
         };
-        let action = display.to_ascii_lowercase();
+        let action = display.to_lowercase();
         let action = action.strip_prefix("please ").unwrap_or(&action);
+        // Never turn a missing action or malformed count into an order
+        // for the shorter "when I cross the portal" prefix.
+        if matches!(when, When::Cross(1))
+            && (matches!(action, "once" | "twice")
+                || action.split_whitespace().nth(1) == Some("times"))
+        {
+            return None;
+        }
+        // A single reservation strips its timing from the model prompt.
+        // Send sequences intact so every cue can be prepared in one call.
+        let timed = |s: &str| timing(self, s).is_some() || split_timing(self, s).is_some();
+        let multiple = timed(action)
+            || action
+                .split([',', ';'])
+                .flat_map(|s| s.split(" and "))
+                .flat_map(|s| s.split(" then "))
+                .any(|s| s != action && timed(s.trim().trim_start_matches("then ")));
+        if multiple && !offline {
+            return None;
+        }
+        // An unfamiliar action may include its own setup, e.g. "fold the
+        // city and make it snow when the fold settles". Keep it intact.
+        let local = self.local_rule(action, None);
+        // "Hide that car now and bring it back in five seconds" has
+        // immediate work as well as a timer. Let the Architect prepare
+        // the full plan, leaving ordinary single delayed orders intact.
+        if !offline
+            && local.is_none()
+            && matches!(when, When::Seconds(_))
+            && (action.contains(" then ")
+                || action.contains("now,")
+                || action.contains(" now and ")
+                || action.contains(" and bring it back")
+                || action.contains(" and restore it"))
+        {
+            return None;
+        }
+        if !offline
+            && local.is_none()
+            && matches!(
+                when,
+                When::Lap(_) | When::Cross(_) | When::Arrival(_) | When::Fold
+            )
+        {
+            let modifiers = [
+                "and", "then", "unless", "if", "after", "when", "not", "don't", "don’t",
+            ];
+            if action.contains([',', ';'])
+                || action
+                    .split_whitespace()
+                    .any(|word| modifiers.contains(&word))
+            {
+                return None;
+            }
+        }
         Some((|| {
-            ensure!(
-                timing(action).is_none() && split_timing(action).is_none(),
-                "Use one time per queued change."
-            );
-            let rule = self
-                .local_rule(action)
-                .transpose()?
-                .map(|(code, weight)| Rule {
-                    code,
-                    weight,
-                    model: false,
-                });
+            ensure!(!multiple, "Use one time per queued change.");
+            let rule = local.transpose()?.map(|(code, weight)| Rule {
+                origin: None,
+                code,
+                weight,
+                model: false,
+            });
             ensure!(
                 !offline || rule.is_some(),
                 "That action needs a live Architect. Nothing queued."
             );
-            self.enqueue(when, display, rule)
+            // Local rules already contain exact placement coordinates.
+            let aim = if rule.is_none() {
+                Aim::requested(self, display)
+            } else {
+                None
+            };
+            self.check_slots(1, &self.mood)?;
+            let due = self.order_due(&when, None)?;
+            if let Some(rule) = &rule {
+                self.validate_plan(&self.mood, &when, rule, display)?;
+            }
+            Ok(self.enqueue(when, due, display.into(), rule, aim))
         })())
     }
 
-    fn enqueue(&mut self, when: When, action: &str, rule: Option<Rule>) -> Result<String> {
+    fn check_slots(&self, count: usize, next: &Mood) -> Result<()> {
+        let kept = self
+            .queue
+            .jobs
+            .iter()
+            .filter(|j| !j.unhooked(&self.mood.environment, &next.environment))
+            .count();
         ensure!(self.r.outcome == 0, "The dream is over.");
         ensure!(
-            self.queue.jobs.len() < 8,
-            "Eight changes are queued. Cancel one first."
+            count > 0 && kept + count <= CAPACITY,
+            "Only eight changes fit in the queue. Cancel one first."
         );
-        let due = match &when {
+        ensure!(
+            self.queue.next.checked_add(count as u32).is_some(),
+            "Too many orders."
+        );
+        Ok(())
+    }
+
+    fn order_due(&self, when: &When, setup: Option<&Direction>) -> Result<Option<u32>> {
+        Ok(match when {
+            When::Cross(n) => {
+                ensure!(*n > 0, "Choose a positive number of crossings.");
+                None
+            }
+            When::Room(n) => {
+                ensure!(
+                    [*n / 100, *n / 10 % 10, *n % 10]
+                        .into_iter()
+                        .all(|d| (1..=5).contains(&d)),
+                    "Use a three-digit lobby number with digits 1 to 5."
+                );
+                None
+            }
+            When::Lap(n) => {
+                ensure!(*n > 0, "Choose a positive lap number.");
+                None
+            }
+            When::Arrival(name) => {
+                ensure!(
+                    (1..=36).contains(&name.len())
+                        && name.trim() == name
+                        && !name.contains(char::is_control),
+                    "Use a mover name of 1 to 36 bytes."
+                );
+                None
+            }
+            When::Align(_) | When::Fold => None,
             When::Next => Some(self.step_no),
             When::Seconds(n) => {
                 ensure!((1..=3600).contains(n), "Use a delay of 1 to 3600 seconds.");
-                let due = self.step_no + n * 60;
+                let due = self
+                    .step_no
+                    .checked_add(n * 60)
+                    .context("Timer too long.")?;
                 ensure!(
-                    due < (self.r.deadline as u32) * 2,
+                    due < (self.r.deadline as u32).saturating_mul(2),
                     "The dream ends before that timer."
                 );
                 Some(due)
@@ -433,6 +764,16 @@ impl Game {
                         "Wedding events happen at the hotel. Use a timer here."
                     );
                     let active = self.director.current.as_ref().filter(|r| r.cue.id == *id);
+                    if let Some(d) = setup {
+                        if d.op == "stage" && d.id == *id {
+                            return Ok(None);
+                        }
+                        ensure!(
+                            !(d.op == "cancel" && d.id == *id
+                                || d.op == "stage" && active.is_some()),
+                            "The setup cancels the requested cue."
+                        );
+                    }
                     let future = self.director.pending.iter().any(|c| c.id == *id);
                     ensure!(
                         active.is_some() || future,
@@ -448,18 +789,28 @@ impl Game {
                 );
                 None
             }
-        };
-        if let Some(rule) = &rule {
-            self.validate_plan(&when, rule, action)?;
-        }
+        })
+    }
+
+    fn enqueue(
+        &mut self,
+        when: When,
+        due: Option<u32>,
+        action: String,
+        rule: Option<Rule>,
+        aim: Option<Aim>,
+    ) -> String {
         self.queue.next += 1;
         let job = Job {
             id: self.queue.next,
             when,
-            action: action.into(),
+            action,
+            aim,
             due,
             rule,
             waiting_for_floor: false,
+            start_crossings: self.crossings,
+            aligned_since: None,
         };
         let status = if job.rule.is_some() {
             "Queued"
@@ -468,14 +819,21 @@ impl Game {
         };
         let reply = format!("{status} {}", job.label(self.step_no));
         self.queue.jobs.push(job);
-        Ok(reply)
+        reply
     }
 
-    fn validate_plan(&self, when: &When, rule: &Rule, request: &str) -> Result<()> {
-        let change = Change::evaluate(&self.mood, &rule.code, true)?;
+    fn evaluate_rule(&self, base: &Mood, code: &str, preparing: bool) -> Result<Change> {
+        let site = self.hotel.footprint_site();
+        Change::evaluate(base, code, preparing, Some((self.hotel.seed, site)))
+    }
+    fn validate_plan(&self, base: &Mood, when: &When, rule: &Rule, request: &str) -> Result<()> {
+        if let When::Align(a) = when {
+            a.validate(&base.environment.motion)?;
+        }
+        let change = self.evaluate_rule(base, &rule.code, true)?;
         self.validate_trigger(when, &change)?;
         if rule.model {
-            self.check_speech(&change, request)?;
+            Self::check_speech(base, &change, request)?;
         }
         Ok(())
     }
@@ -483,6 +841,28 @@ impl Game {
     // A branch can select a different direction when evaluated at release.
     // Apply these restrictions to both the prepared and the actual rule.
     fn validate_trigger(&self, when: &When, change: &Change) -> Result<()> {
+        self.check_layer_rule(change)?;
+        self.check_landscape(&change.w)?;
+        crate::portal::validate(&change.w.environment.portals, self.hotel.bounds)
+            .map_err(anyhow::Error::msg)?;
+        // Admission checks use the future fixtures, not the old chandeliers.
+        // Occupancy is rechecked when the order actually fires.
+        let stage = self
+            .restage(&change.w)
+            .then(|| self.staged_hotel(&change.w));
+        if let Some(h) = &stage {
+            h.fixtures.validate()?;
+            if !change.w.environment.portals.is_empty() {
+                let nav = crate::navigation::Routes::within(h.solids.clone(), &[], h.bounds)?;
+                crate::portal::approaches(&change.w.environment.portals, &nav)?;
+            }
+        }
+        let next = self.prepare_fleet(&change.w, stage.as_ref())?;
+        self.prepare_excursion(
+            &change.edits,
+            &change.w,
+            next.as_ref().unwrap_or(&self.fleet),
+        )?;
         ensure!(
             change.deferred.is_none(),
             "A queued effect cannot schedule another rule."
@@ -491,6 +871,11 @@ impl Game {
             When::Assemble(id) | When::Start(id) | When::Finish(id) => Some(id.as_str()),
             _ => None,
         };
+        self.check_film_edit(&change.edits)?;
+        ensure!(
+            change.train.is_none() || self.set.depth == Depth::Platform,
+            "There is no train here."
+        );
         if let Some(d) = &change.direction {
             ensure!(
                 self.set.depth == Depth::Hotel,
@@ -507,6 +892,10 @@ impl Game {
         }
         if change.picture.is_some() {
             ensure!(
+                change.edits.is_empty(),
+                "Start the photograph in its own step."
+            );
+            ensure!(
                 self.set.depth == Depth::Platform && trigger != Some("portrait"),
                 "That would repeat the photograph."
             );
@@ -522,12 +911,16 @@ impl Game {
             .position(|j| j.id == id && j.rule.is_none())
             .context("This order has been withdrawn.")?;
         let job = &self.queue.jobs[index];
+        if let Some(aim) = &job.aim {
+            aim.validate(self)?;
+        }
         let rule = Rule {
+            origin: None,
             code: code.into(),
             weight,
             model: true,
         };
-        self.validate_plan(&job.when, &rule, &job.action)?;
+        self.validate_plan(&self.mood, &job.when, &rule, &job.action)?;
         self.queue.jobs[index].rule = Some(rule);
         let label = format!("Queued {}", self.queue.jobs[index].label(self.step_no));
         self.record("Queue", &label);
@@ -599,6 +992,38 @@ impl Game {
     }
 
     pub fn run_queue(&mut self) {
+        // Latch all observed completions before applying anything. The first
+        // order may unfold the city or take the walker off the staircase.
+        for i in 0..self.queue.jobs.len() {
+            let job = &self.queue.jobs[i];
+            if let When::Align(a) = &job.when
+                && job.due.is_none()
+            {
+                let visible = a.observed(self);
+                let job = &mut self.queue.jobs[i];
+                if visible {
+                    let first = *job.aligned_since.get_or_insert(self.step_no);
+                    if self.step_no.saturating_sub(first) >= 14 {
+                        job.due = Some(self.step_no);
+                    }
+                } else {
+                    job.aligned_since = None;
+                }
+                continue;
+            }
+            if job.due.is_none()
+                && match &job.when {
+                    When::Cross(n) => self.crossings.saturating_sub(job.start_crossings) >= *n,
+                    When::Room(n) => self.excursion.as_ref().and_then(|e| e.lobby()) == Some(*n),
+                    When::Lap(n) => self.excursion.as_ref().is_some_and(|e| e.circuits() >= *n),
+                    When::Arrival(name) => self.arrived(name),
+                    When::Fold => self.folded(),
+                    _ => false,
+                }
+            {
+                self.queue.jobs[i].due = Some(self.step_no);
+            }
+        }
         // Keep submission order for the same cue even if the first plan is
         // still being composed. An unrelated timer need not wait for it.
         let mut i = 0;
@@ -634,8 +1059,15 @@ impl Game {
                 i += 1;
                 continue;
             }
-            let change =
-                Change::parse(&self.mood, &job.rule.as_ref().unwrap().code).and_then(|c| {
+            if let Some(aim) = &job.aim
+                && let Err(error) = aim.validate(self)
+            {
+                self.fail_job(job.id, &error.to_string());
+                continue;
+            }
+            let change = self
+                .evaluate_rule(&self.mood, &job.rule.as_ref().unwrap().code, false)
+                .and_then(|c| {
                     self.validate_trigger(&job.when, &c)?;
                     if let Some(d) = &c.direction
                         && d.op == "stage"
@@ -673,10 +1105,22 @@ impl Game {
                     &rule.code,
                     rule.weight,
                     rule.model.then_some(job.action.as_str()),
+                    job.aim.as_ref(),
                 )
             });
             let (status, line) = match applied {
-                Ok((stage, line)) => (stage.title(), line),
+                Ok((stage, line)) => {
+                    if let When::Align(a) = &job.when
+                        && matches!(stage, Stage::Applied | Stage::Partial)
+                    {
+                        let now = self.ui_tick();
+                        self.construction.flux.reveal(now, a.target);
+                        if let Some(slot) = rule.origin.and_then(|s| s.clue(self)) {
+                            self.inspect(slot);
+                        }
+                    }
+                    (stage.title(), line)
+                }
                 Err(e) => {
                     self.notice(Stage::Failed, &format!("#{} · {}", job.id, e));
                     ("Skipped", e.to_string())
@@ -689,11 +1133,13 @@ impl Game {
         }
     }
 
-    fn check_speech(&self, change: &Change, request: &str) -> Result<()> {
+    fn check_speech(base: &Mood, change: &Change, request: &str) -> Result<()> {
+        if base.news == change.w.news {
+            return Ok(());
+        }
         let mut physical = change.w.clone();
-        physical.news = self.mood.news.clone();
-        let only_speech = physical == self.mood
-            && self.mood.news != change.w.news
+        physical.news = base.news.clone();
+        let only_speech = physical == *base
             && change.train.is_none()
             && change.picture.is_none()
             && change.lamp.is_none()
@@ -734,22 +1180,95 @@ impl Game {
         weight: usize,
         request: Option<&str>,
     ) -> Result<(String, Option<u32>)> {
-        let mut change = Change::parse(&self.mood, code)?;
-        if let Some(plan) = change.deferred.take() {
-            let label = request.unwrap_or(&plan.code).to_owned();
-            let line = self.enqueue(
-                plan.when,
-                &label,
-                Some(Rule {
-                    code: plan.code,
-                    weight,
-                    model: request.is_some(),
-                }),
-            )?;
-            return Ok((line, Some(self.queue.next)));
+        self.execute_aimed_rule(code, weight, request, None)
+    }
+
+    pub(crate) fn execute_aimed_rule(
+        &mut self,
+        code: &str,
+        weight: usize,
+        request: Option<&str>,
+        aim: Option<&Aim>,
+    ) -> Result<(String, Option<u32>)> {
+        if let Some(aim) = aim {
+            aim.validate(self)?;
         }
-        let (_, line) = self.commit_rule(change, code, weight, request)?;
-        Ok((line, None))
+        let mut change = self.evaluate_rule(&self.mood, code, false)?;
+        let Some(plans) = change.deferred.take() else {
+            let (_, line) = self.commit_rule(change, code, weight, request, aim)?;
+            return Ok((line, None));
+        };
+        let origin = crate::studies::authored(code);
+        // Reopening an installation before its room cues have played
+        // should leave even a partially spent set of clocks alone. The
+        // original history step still owns every remaining action.
+        if let Some(study) = origin
+            && self.queue.jobs.iter().any(|job| {
+                matches!(job.when, When::Room(_))
+                    && !job.unhooked(&self.mood.environment, &change.w.environment)
+                    && job
+                        .rule
+                        .as_ref()
+                        .and_then(|r| r.origin)
+                        .is_some_and(|s| std::ptr::eq(s, study))
+            })
+        {
+            if self.excursion.as_ref().and_then(|e| e.lift()).is_none() {
+                let (_, line) = self.commit_rule(change, code, weight, request, aim)?;
+                return Ok((line, None));
+            }
+            let line = format!("{} is already waiting for you.", study.title);
+            self.notice(Stage::Unchanged, &line);
+            return Ok((line, None));
+        }
+        // Preflight as a unit. Each body may depend on the setup, but cues
+        // can arrive in any order. Never pre-apply one pending body to another.
+        self.check_slots(plans.len(), &change.w)?;
+        let mut pending = Vec::with_capacity(plans.len());
+        for Plan {
+            when,
+            code,
+            caption,
+        } in plans
+        {
+            let due = self.order_due(&when, change.direction.as_ref())?;
+            let label = request.or(caption.as_deref()).unwrap_or(&code).to_owned();
+            let rule = Rule {
+                origin,
+                code,
+                weight,
+                model: request.is_some(),
+            };
+            self.validate_plan(&change.w, &when, &rule, &label)?;
+            if matches!(when, When::Align(_)) {
+                let repeated = self.queue.jobs.iter().any(|j| {
+                    j.when == when
+                        && j.rule.as_ref().is_some_and(|r| r.code == rule.code)
+                        && !j.unhooked(&self.mood.environment, &change.w.environment)
+                });
+                let twice = pending
+                    .iter()
+                    .any(|(w, _, _, r): &(_, _, _, Rule)| *w == when && r.code == rule.code);
+                ensure!(
+                    !repeated && !twice,
+                    "That alignment reward is already armed."
+                );
+            }
+            pending.push((when, due, label, rule));
+        }
+        let mut lines = Vec::new();
+        let mark = self.history.mark();
+        if change.changes(&self.mood) {
+            let (_, line) = self.commit_rule(change, code, weight, request, aim)?;
+            lines.push(line);
+        }
+        let follow_up = aim.map(|a| a.after_setup(self));
+        let first = self.queue.next + 1;
+        for (when, due, label, rule) in pending {
+            lines.push(self.enqueue(when, due, label, Some(rule), follow_up.clone()));
+        }
+        self.history.bind(mark, first..=self.queue.next);
+        Ok((lines.join("\n"), Some(self.queue.next)))
     }
 
     fn commit_rule(
@@ -758,13 +1277,33 @@ impl Game {
         code: &str,
         weight: usize,
         request: Option<&str>,
+        aim: Option<&Aim>,
     ) -> Result<(Stage, String)> {
+        if let Some(aim) = aim {
+            aim.bind_candle(&mut change)?;
+        }
         let mut adjusted = None;
         if let Some(text) = request {
-            self.check_speech(&change, text)?;
+            Self::check_speech(&self.mood, &change, text)?;
             let request = text.to_lowercase();
             if !request.contains("exactly") && !request.contains("precisely") {
+                let aisle = crate::transit::fit_request(
+                    &self.mood.environment.motion,
+                    &mut change.w.environment.motion,
+                    &request,
+                );
+                crate::transit::intent::validate_motion(
+                    &self.mood.environment.motion,
+                    &change.w.environment.motion,
+                    &request,
+                )?;
                 adjusted = self.accommodate(&mut change)?;
+                if aisle {
+                    adjusted = Some(format!(
+                        "{}Fitted the flight to a clear span of the aisle.",
+                        adjusted.map(|s| s + " ").unwrap_or_default()
+                    ));
+                }
             }
         }
         let (stage, mut result) = self.apply_change(change, weight)?;

@@ -110,6 +110,11 @@ pub struct Loose {
     persistent: bool,
 }
 impl Loose {
+    fn hit_fraction(&self, start: Vec3, end: Vec3) -> Option<f32> {
+        let local = self.pose.inverse();
+        Solid::new(Vec3::ZERO, self.size)
+            .hit_fraction(local.transform_point3(start), local.transform_point3(end))
+    }
     fn spawn(engine: &Physics, p: &Prop, height: Option<f32>) -> Self {
         let center = xz(p.at(), height.unwrap_or(1.45));
         let size = if p.asset == "gift" {
@@ -205,11 +210,20 @@ impl Dynamics {
     /// Moving bodies are absent from the static navigation mesh. Test
     /// their actual oriented Jolt boxes in body space on the shutter tick.
     pub fn clear_ray(&self, start: Vec3, end: Vec3) -> bool {
-        self.bodies.iter().all(|body| {
-            let local = body.pose.inverse();
-            !Solid::new(Vec3::ZERO, body.size)
-                .crosses(local.transform_point3(start), local.transform_point3(end))
-        })
+        self.bodies
+            .iter()
+            .all(|body| body.hit_fraction(start, end).is_none())
+    }
+    /// Pick the live pose but return the recipe coordinates the prop tools
+    /// use. The permanent gift pile blocks the ray without being editable.
+    pub(crate) fn loose_hit(&self, start: Vec3, end: Vec3) -> Option<(f32, Option<&Prop>)> {
+        self.bodies
+            .iter()
+            .filter_map(|body| {
+                let t = body.hit_fraction(start, end)?;
+                Some((t, (!body.persistent).then_some(&body.prop)))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
     }
     pub fn routes(&self, h: &Hotel) -> Result<Routes> {
         let mut solids = h.solids.clone();
@@ -219,7 +233,7 @@ impl Dynamics {
                 .filter(|s| s.upright)
                 .map(|s| Stand::solid(s.prop.at())),
         );
-        Routes::within(solids, &self.fire.hot, h.bounds)
+        Routes::linked(solids, &self.fire.hot, h.bounds, &h.portals)
     }
     pub fn tip(&mut self, p: Vec2, direction: Option<Vec2>, gravity: f32) -> bool {
         let Some(s) = self.stands.iter_mut().filter(|s| s.upright).min_by(|a, b| {
@@ -256,7 +270,7 @@ impl Dynamics {
             });
         stand.is_some_and(|q| self.tip(q, Some(dir), g))
     }
-    pub fn restore(&mut self, can_place: impl Fn(Vec2) -> bool) -> bool {
+    pub fn restore(&mut self, mut can_place: impl FnMut(Vec2) -> bool) -> bool {
         let mut changed = false;
         for s in &mut self.stands {
             if s.upright || !can_place(s.prop.at()) {

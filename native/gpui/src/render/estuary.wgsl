@@ -1,0 +1,200 @@
+// Paired with render/horizon/water.rs. Occupancy and real quay lights are
+// baked in the unfurled map. Project a ray back into it, even on the return
+// leg of the fold, instead of clamping to pixels in the current viewport.
+struct Waterfront {
+    columns:array<vec4f,147456>, // ground, bottom and top of second layer, material
+    lights:array<vec4f,1024>,   // alternating xyz/colour and animation
+    bins:array<vec4f,24576>,
+    stream:array<vec4f,65536>,
+    wakeOrigin:vec4f,
+    wake:array<vec4f,9216>,
+}
+@group(0) @binding(17) var<storage,read> quay:Waterfront;
+
+fn riverSwell(p:vec2f)->vec3f {
+    let a=vec2f(1.27,.63);
+    let b=vec2f(.71,-1.53);
+    let s=dot(p,a)-f.screen.w*3.73;
+    let t=dot(p,b)-f.screen.w*4.07;
+    return f.flow.y*vec3f(.015*a*cos(s)+.010*b*cos(t),.015*sin(s)+.010*sin(t));
+}
+// Bilinear sampling matches Current::sample at cell centres.
+fn streamAt(p:vec2f)->vec4f {
+    let q=clamp(p+127.5,vec2f(0.),vec2f(255.));
+    let b=min(vec2u(q),vec2u(254u));
+    let u=q-vec2f(b);
+    let i=b.x+b.y*256u;
+    return mix(mix(quay.stream[i],quay.stream[i+1u],u.x),
+               mix(quay.stream[i+256u],quay.stream[i+257u],u.x),u.y);
+}
+fn wakeAt(p:vec2f)->vec4f {
+    let domain=quay.wakeOrigin;
+    let q=(p-domain.xy)*domain.z;
+    if(domain.w<=0. || any(q<vec2f(0.)) || any(q>vec2f(95.))){return vec4f(0.);}
+    let b=min(vec2u(q),vec2u(94u));
+    let u=q-vec2f(b);
+    let i=b.x+b.y*96u;
+    return mix(mix(quay.wake[i],quay.wake[i+1u],u.x),
+               mix(quay.wake[i+96u],quay.wake[i+97u],u.x),u.y);
+}
+fn waterCell(p:vec2f)->vec4f {
+    let q=vec2u(clamp(floor((p+128.)*1.5),vec2f(0.),vec2f(383.)));
+    return quay.columns[q.x+384u*q.y];
+}
+// Same inverse as Bend::unmap: this probe only needs the compressed height
+// for its interval tests. It can pass through the empty centre of the curl.
+fn riverChart(world:vec3f)->vec3f {
+    let k=f.bend.z;
+    let axis=f.bend.xy;
+    let x=dot(world.xz,axis)-f.hinge.x;
+    let z=1.-k*world.y;
+    if abs(k)<.000001 || (x<=0. && z>=0.) {return world;}
+    let h=f.hinge.zw;
+    let tangent=vec2f(1.-2.*h.x*h.x,2.*h.x*h.y);
+    let delta=vec2f(x,world.y)-h.yx*(2.*h.x/k);
+    let tail=dot(delta,tangent);
+    var d=f.hinge.y+tail;
+    var y=dot(delta,vec2f(-tangent.y,tangent.x));
+    if tail<0. {
+        if x<0. {return vec3f(1e5);}
+        let a=k*x;
+        d=atan2(a,z)/k;
+        y=(2.*world.y-k*(x*x+world.y*world.y))/(1.+length(vec2f(a,z)));
+    }
+    let q=world.xz+axis*(d-x);
+    return vec3f(q.x,y,q.y);
+}
+
+fn riverProbe(origin:vec3f,ray:vec3f,sky:vec3f)->vec3f {
+    var run=.33;
+    let base=vec3f(.007,.010,.026)+vec3f(.026,.033,.045)*f.air.x;
+    for(var i=0u;i<25u;i++){
+        run+=.43+.0065*f32(i*i);
+        let p=riverChart(origin+ray*run);
+        if any(abs(p.xz)>vec2f(128.)){continue;}
+        let c=waterCell(p.xz);
+        let bottom=bendProfile(c.y).x;
+        let top=bendProfile(c.z).x;
+        let inside=c.w>0. && p.y>bottom-.035 && p.y<top;
+        let ground=bendProfile(c.x).x;
+        let fade=smoothstep(24.,40.,run);
+        if inside {
+            if c.w<1.5 || c.w>3.5 {return mix(base*.53,sky,fade);}
+            // Diffuse windows in the reflection have the rhythm of the
+            // storeys. The sharply resolved windows come from the mirror.
+            let bay=(p.x*.77+p.z*.61)*select(.76,.99,c.w>2.5);
+            let window=vec2f(bay,(p.y-bottom)*.3521);
+            let q=abs(fract(window)-.5);
+            let mask=(1.-smoothstep(.23,.33,q.x))*(1.-smoothstep(.29,.4,q.y));
+            let bright=grain(floor(window)+floor(c.z)*.172);
+            let tint=mix(f.lamps.rgb*vec3f(.77,.48,.28),vec3f(.15,.28,.58),step(.93,bright));
+            let room=tint*mask*smoothstep(.42,.67,bright)*(1.-.89*f.air.x);
+            return mix(base+room,sky,fade);
+        }
+        if p.y<ground && c.x>f.channel.z-.04 {
+            return mix(base*.74,sky,fade);
+        }
+    }
+    return sky;
+}
+
+// A finite lamp subtends a lobe on the capillary waves. Resolve the narrow
+// glints even if the source is off screen, without sampling a glowing
+// billboard. The same world-space reflection works in the vertical stretch.
+fn quayLights(v:Varying,normal:vec3f,view:vec3f,up:vec3f,pixel:f32)->vec3f {
+    let p=v.intrinsic.xz;
+    if any(abs(p)>vec2f(128.)) || f.air.x>.996 {return vec3f(0.);}
+    let q=min(vec2u((p+128.)*.25),vec2u(63u));
+    let tile=(q.y*64u+q.x)*6u;
+    let rough=.018+.027*smoothstep(.017,.19,pixel);
+    var total=vec3f(0.);
+    for(var slot=0u;slot<24u;slot++){
+        let j=u32(quay.bins[tile+slot/4u][slot%4u]);
+        if j==0u {break;}
+        let l=quay.lights[2u*j-2u];
+        let pos=landmarkMotion(l.xyz,quay.lights[2u*j-1u],true);
+        let ds=distance(pos.xz,p);
+        if ds>=13.9 {continue;}
+        let to=bendPoint(pos)-v.p;
+        let dist2=max(.1,dot(to,to));
+        let li=to*inverseSqrt(dist2);
+        let exposure=dot(up,li);
+        if exposure<.017 {continue;}
+        let h=normalize(view+li);
+        let u=max(0.,1.-dot(normal,h));
+        let falloff=(1.-smoothstep(8.8,13.9,ds))/(1.+.046*dist2);
+        let width=rough+.082*inverseSqrt(dist2);
+        let core=1./(1.+2.*u/(width*width));
+        let wash=1./(1.+49.*u);
+        let color=u32(l.w);
+        let light=vec3f(vec3u(color>>16u,color>>8u,color)&vec3u(255u))/255.;
+        let glint=7.45*core*core+.13*wash*wash+.023*exposure;
+        total+=(light*light+.37*core)*glint*falloff*smoothstep(.017,.19,exposure);
+    }
+    return total*(1.-f.air.x)*(1.-f.air.x*.7);
+}
+
+// A cluster of submerged stones. Metric space keeps shingle a few
+// centimetres across, down to the silt that fills the contact shadows.
+fn shingle(p:vec2f,light:vec2f,pixel:f32)->vec3f {
+    let sand=mix(vec3f(.102,.077,.054),vec3f(.42,.338,.15),fibres(p*1.41));
+    let gravel=fibres(p*23.)*.55+fibres(p*7.4)*.45;
+    let grit=sand*(.34+gravel);
+    if pixel>.089{return grit;}
+    let gravelBank=fibres(p*.81+.47*gravel);
+    let grid=p*vec2f(8.97,11.1)+.22*fibres(2.46*p)+vec2f(1.16*gravelBank,.81*fibres(p*1.41));
+    let home=floor(grid);
+    var d=4.;
+    var edge=4.;
+    var hit=vec2f(0.);
+    var shade=.5;
+    for(var j=-1;j<=1;j++){
+        for(var i=-1;i<=1;i++) {
+            let cell=home+vec2f(f32(i),f32(j));
+            let seed=vec2f(grain(cell),grain(cell+vec2f(9.3,18.1)));
+            let delta=grid-cell-.5-(seed-.5)*.91;
+            let ds=dot(delta,delta);
+            if ds<d {
+                edge=d;d=ds;hit=delta;shade=grain(cell*.719+3.);
+            }else{edge=min(ds,edge);}
+        }
+    }
+    let h=sqrt(saturate(1.-d*2.03));
+    let bevel=smoothstep(.0,.19,edge-d);
+    let lightness=.49+.49*dot(normalize(vec3f(1.22*hit,h+.24)),normalize(vec3f(light,.47)));
+    let stone=mix(vec3f(.073,.057,.045),vec3f(.72,.68,.53),shade*shade);
+    let pebbles=mix(grit*.38,stone*(.42+gravel*.51)*lightness,bevel*smoothstep(.0,.39,h)*smoothstep(.09,.65,gravelBank));
+    return mix(pebbles,grit,smoothstep(.012,.088,pixel));
+}
+fn riverBed(v:Varying,normal:vec3f,n:vec3f,view:vec3f,base:vec3f,depth:f32,pixel:f32,visibility:f32,tide:f32)->vec3f {
+    let light=f.air.x;
+    let water=vec3f(.0016,.003,.007)+base*vec3f(.109,.183,.114)*(.082+.88*light)*(.69+.31*visibility);
+    let x=bendDirection(vec3f(1.,0.,0.),v.intrinsic);
+    let z=normalize(cross(x,n));
+    let r=refract(-view,normal,.75019);
+    let slope=vec2f(dot(r,x),dot(r,z))/max(.33,-dot(n,r));
+    // Two corrections against the actual edited bed. A flat constant
+    // depth would make the stones slide when looking along a bank.
+    let p=v.intrinsic.xz;
+    let near=streamAt(p+slope*depth).w;
+    let second=streamAt(p+slope*max(0.,near)).w;
+    let metres=clamp(.39*depth+.33*near+.28*second,.03,depth+.86);
+    let uv=p+slope*metres;
+    let path=metres*(.9+1./max(.34,-dot(n,r)));
+    let silt=.44*fibres(uv*.37)+.55*fibres(uv*.083);
+    let turbidity=1.09+.82*silt+.65*f.foothills.z;
+    let transmit=exp(-path*(turbidity/f.flow.z)*vec3f(1.62,.99,1.06));
+    let lit=saturate(dot(n,f.moon.xyz));
+    var bottom=vec3f(0.);
+    if transmit.b>.007 {
+        let sun=vec2f(dot(x,f.moon.xyz),dot(z,f.moon.xyz));
+        let stones=shingle(uv,sun,pixel);
+        let lens=textureSampleLevel(waves,tiles,(uv+sun*metres*.36-tide*vec2f(.17,.04))/9.6,0,clamp(log2(max(pixel,.01)*26.),0.,5.)).w;
+        let caustic=1.+1.49*pow(saturate(-.43*lens*f.flow.y),3.)*(1.-smoothstep(.012,.072,pixel));
+        let direct=vec3f(1.16,.95,.71)*visibility*(.16+lit)*caustic;
+        let indirect=vec3f(.235,.341,.47);
+        bottom=stones*(vec3f(.008,.013,.024)+(direct+indirect)*light);
+        bottom*=mix(.86, .34+.46*fibres(uv*2.7),smoothstep(.06,.57,metres));
+    }
+    return mix(water,bottom,transmit);
+}

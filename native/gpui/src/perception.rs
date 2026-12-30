@@ -1,19 +1,65 @@
 //! Facts are committed to the journal together, but a guest only receives
 //! what they could witness. The local crowd never needs an inference call.
+use crate::vigilance::Impact;
 use crate::{data::*, game::Game, wardrobe::CAST};
 use glam::Vec2;
 
+enum Witnesses {
+    Everyone,
+    Exterior(Option<Vec2>),
+    Nearby(Vec2, f32),
+    Group(Vec<Vec2>),
+    // A hidden fault has a site. A change to playback speed has none.
+    Private(Option<Vec2>),
+}
+
 #[derive(Default)]
-pub struct Changes(Vec<(String, Option<(Vec2, f32)>)>);
+pub struct Changes(Vec<(String, Witnesses, Impact)>, Vec<usize>);
 impl Changes {
     pub fn push(&mut self, text: String) {
-        self.0.push((text, None));
+        self.0.push((text, Witnesses::Everyone, Impact::Ordinary));
     }
     pub fn at(&mut self, at: Vec2, extent: f32, text: String) {
-        self.0.push((text, Some((at, extent))));
+        self.0
+            .push((text, Witnesses::Nearby(at, extent), Impact::Ordinary));
+    }
+    pub fn group(&mut self, points: Vec<Vec2>, text: String) {
+        self.0
+            .push((text, Witnesses::Group(points), Impact::Ordinary));
+    }
+    pub fn exterior(&mut self, at: Option<Vec2>, text: String) {
+        self.0
+            .push((text, Witnesses::Exterior(at), Impact::Ordinary));
+    }
+    pub fn private_at(&mut self, at: Vec2, text: String) {
+        self.0
+            .push((text, Witnesses::Private(Some(at)), Impact::Ordinary));
+    }
+    pub fn private(&mut self, text: String) {
+        self.0
+            .push((text, Witnesses::Private(None), Impact::Ordinary));
+    }
+    /// Mark this consequence only. Never let the audience for a public
+    /// announcement stand in for witnesses to something in another room.
+    pub fn impact(&mut self, impact: Impact) {
+        if let Some(last) = self.0.last_mut() {
+            last.2 = impact;
+        }
+    }
+    /// These actions survive a scenery undo, so their contribution must too.
+    pub fn lasting(&mut self, impact: Impact) {
+        self.impact(impact);
+        if !self.0.is_empty() {
+            self.1.push(self.0.len() - 1);
+        }
     }
     pub fn sites(&self) -> impl Iterator<Item = (Vec2, f32)> + '_ {
-        self.0.iter().filter_map(|(_, site)| *site)
+        self.0.iter().filter_map(|(_, site, _)| match *site {
+            Witnesses::Everyone | Witnesses::Exterior(_) => None,
+            Witnesses::Group(ref places) => places.first().map(|p| (*p, 0.4)),
+            Witnesses::Nearby(at, r) => Some((at, r)),
+            Witnesses::Private(at) => at.map(|p| (p, 0.2)),
+        })
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -48,6 +94,20 @@ impl Game {
             )
     }
 
+    // Sample openings at eye height. An opaque wall excludes a witness,
+    // a waist-high rail does not. Use the actual direction for a local edit.
+    fn outside_view(&self, id: usize, target: Option<Vec2>) -> Option<Vec2> {
+        let p = self.people[id].pos;
+        let eye = xz(p, 1.57);
+        let clear = |q| self.nav.line(eye, xz(q, 2.45));
+        if let Some(q) = target {
+            return clear(q).then_some(q);
+        }
+        (0..16)
+            .map(|k| p + heading(std::f32::consts::TAU * k as f32 / 16.) * 74.)
+            .find(|&q| clear(q))
+    }
+
     pub fn signal_from(&mut self, at: Vec2, text: &str) {
         let mut facts = Changes::default();
         facts.at(at, 0.3, text.into());
@@ -59,11 +119,16 @@ impl Game {
         self.notify(facts, false);
     }
     pub fn notify(&mut self, facts: Changes, changed: bool) -> String {
+        self.observe(facts, changed, false).0
+    }
+    pub(crate) fn observe(&mut self, facts: Changes, changed: bool, assess: bool) -> (String, i32) {
+        let mut combined = 0;
+        let mut counts = vec![0; facts.0.len()];
         let now = self.time();
         let event = facts
             .0
             .iter()
-            .map(|(s, _)| s.as_str())
+            .map(|(s, _, _)| s.as_str())
             .collect::<Vec<_>>()
             .join(" ");
         self.latest.clone_from(&event);
@@ -74,14 +139,34 @@ impl Game {
             }
             let mut heard = vec![];
             let mut site = None;
-            for (line, location) in &facts.0 {
-                if let Some((p, r)) = *location {
-                    if !self.sees(id, p, r) {
-                        continue;
+            let mut impossible = 0;
+            for (n, (line, location, impact)) in facts.0.iter().enumerate() {
+                match *location {
+                    Witnesses::Private(_) => continue,
+                    Witnesses::Group(ref places) => {
+                        let Some(&at) = places.iter().find(|&&q| self.sees(id, q, 0.65)) else {
+                            continue;
+                        };
+                        site = Some(at);
                     }
-                    site = Some(p);
+                    Witnesses::Exterior(target) => {
+                        let Some(at) = self.outside_view(id, target) else {
+                            continue;
+                        };
+                        site = Some(at);
+                    }
+                    Witnesses::Nearby(p, r) if !self.sees(id, p, r) => continue,
+                    Witnesses::Nearby(p, _) => site = Some(p),
+                    Witnesses::Everyone => {}
+                }
+                counts[n] += 1;
+                if *impact == Impact::Impossible {
+                    impossible += 1;
                 }
                 heard.push(line.as_str());
+            }
+            if impossible >= 2 {
+                combined += 1;
             }
             if heard.is_empty() {
                 continue;
@@ -118,7 +203,56 @@ impl Game {
         for i in react.into_iter().take(2) {
             self.think(i);
         }
-        event
+        // A compound edit is one beat. Charge for its strongest observed
+        // effect, never for the number of helpers or how the request sounded.
+        let mut refundable = 0;
+        if assess
+            && counts
+                .iter()
+                .zip(&facts.0)
+                .any(|(&n, (_, _, i))| n > 0 && *i != Impact::Ordinary)
+        {
+            let roll = self.rng(100);
+            let before = self.r.tension;
+            let cost = |i, n| crate::vigilance::react(i, n, before, roll);
+            // A catastrophe needs witnesses who observed both impossibilities.
+            // Two disconnected groups don't pool their knowledge.
+            let mut strongest = (
+                cost(Impact::Catastrophic, combined),
+                combined,
+                "Several impossible changes coincide.",
+            );
+            let mut lasting = 0;
+            for (idx, (&n, (cause, _, impact))) in counts.iter().zip(&facts.0).enumerate() {
+                let delta = cost(*impact, n);
+                if facts.1.contains(&idx) {
+                    lasting = lasting.max(delta);
+                }
+                if delta > strongest.0 {
+                    strongest = (delta, n, cause.as_str());
+                }
+            }
+            self.raise_alarm(strongest.0, strongest.1, strongest.2);
+            refundable = (self.r.tension - before - lasting).max(0);
+        }
+        (event, refundable)
+    }
+    pub(crate) fn raise_alarm(&mut self, delta: i32, count: usize, cause: &str) {
+        if delta <= 0 || self.r.outcome != 0 {
+            return;
+        }
+        let before = self.r.tension;
+        self.blood(delta.min(85));
+        let paid = self.r.tension - before;
+        if paid <= 0 {
+            return;
+        }
+        let summary = format!(
+            "+{paid}   ·   {count} {} saw it",
+            if count == 1 { "guest" } else { "guests" }
+        );
+        self.record("Subconscious", &format!("{summary}   {cause}"));
+        self.alarm = Some((self.ui_time() + 5., summary));
     }
 
     pub fn think(&mut self, i: usize) {

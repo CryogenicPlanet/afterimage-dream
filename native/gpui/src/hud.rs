@@ -241,12 +241,17 @@ fn print(album: &crate::present::Album, slot: usize, width: f32, caption_text: &
         .child(gpui::img(photo.clone()).w(px(width)).h(px(width / 1.23)))
         .child(title(caption_text, 16.).text_color(rgb(0x3c2830)))
 }
+pub enum Composer {
+    Text(Div, Div),
+    Book(Div),
+}
+
 pub fn overlay(
     g: &Game,
     width: f32,
     height: f32,
     captured: bool,
-    editor: Option<Div>,
+    editor: Option<Composer>,
     album: &crate::present::Album,
     company: &crate::bridge::Company,
 ) -> Div {
@@ -307,7 +312,7 @@ pub fn overlay(
                     .child(title(g.title(), 34.).my(px(12.)))
                     .child(small("WASD   Walk       Shift   Sprint       Space   Jump"))
                     .child(
-                        small("E   Talk      Tab   Architect      N   Notes      M   Mute")
+                        small("E   Talk      Tab   Architect      N   Notes      M   Mute      Z / Y   Undo / Redo")
                             .mb(px(18.)),
                     )
                     .child(caption("Click to resume      ·      R   New extraction"))
@@ -325,7 +330,7 @@ pub fn overlay(
     } else {
         format!("Mira  {}%", g.people[0].anxiety)
     };
-    let alert = if danger || g.mood.fire {
+    let alert = if danger || g.mood.fire || g.r.tension >= crate::vigilance::WATCH {
         0xff927d
     } else {
         GOLD
@@ -345,12 +350,33 @@ pub fn overlay(
                 .items_center()
                 .gap(px(14.))
                 .child(title(time, 24.))
+                .when(g.mood.time_scale != 1., |row| {
+                    row.child(caption(format!("{:.2}×", g.mood.time_scale)))
+                })
                 .child(caption(g.status().to_uppercase()).text_color(rgb(alert))),
         )
         .child(small(format!(
             "Dream  {}%      ·      {state}",
             g.r.tension
-        )));
+        )))
+        .when_some(
+            g.alarm.as_ref().filter(|(until, _)| *until > g.ui_time()),
+            |panel, (_, reason)| panel.child(small(reason).text_color(rgb(GOLD))),
+        )
+        .when(danger || g.r.tension >= crate::vigilance::WATCH, |panel| {
+            panel.child(
+                small(if danger {
+                    if g.excursion.is_some() {
+                        "Your body is exposed   ·   E   Return"
+                    } else {
+                        "Hide for 5s or Z to undo"
+                    }
+                } else {
+                    "Pursuit at 75%   ·   Z   Undo"
+                })
+                .text_color(rgb(alert)),
+            )
+        });
     let objective = panel()
         .child(title(g.goal(), 20.))
         .child(small(if g.frame.is_none() {
@@ -385,7 +411,11 @@ pub fn overlay(
         let receipt = previous.starts_with("Queued ")
             || previous.starts_with("Preparing ")
             || previous.starts_with('#');
-        let help = "Enter   Send                 Esc   Close";
+        let (editor, help) = match editor {
+            Some(Composer::Book(card)) => return hud.child(bottom(26.).child(card)),
+            Some(Composer::Text(editor, help)) => (editor, help),
+            None => return hud,
+        };
         return hud.child(
             bottom(40.).child(
                 panel()
@@ -404,8 +434,8 @@ pub fn overlay(
                                 .mt(px(8.)),
                         )
                     })
-                    .children(editor)
-                    .child(small(help)),
+                    .child(editor)
+                    .child(help),
             ),
         );
     }
@@ -423,7 +453,9 @@ pub fn overlay(
     if captured {
         hud = hud.child(centered().child(div().size(px(4.)).bg(rgba(0xfff4dfcf)).rounded_full()));
     }
-    if let Some((_, label)) = g.fixture() {
+    if g.excursion.is_none()
+        && let Some((_, label)) = g.fixture()
+    {
         hud = hud.child(bottom(165.).child(panel().child(caption(format!("E     {label}")))));
     } else if let Some(i) = g.focus() {
         let hint = if g.can_talk(i) {
@@ -446,7 +478,7 @@ pub fn overlay(
             ),
         );
     }
-    if g.time() < g.until && !g.speech.is_empty() {
+    if g.ui_time() < g.until && !g.speech.is_empty() {
         let mut dialogue = panel().max_w(px((width - 70.).min(720.))).text_center();
         for (i, line) in g.speech.lines().enumerate() {
             dialogue = if i == 0 {
@@ -457,12 +489,53 @@ pub fn overlay(
         }
         hud = hud.child(bottom(62.).child(dialogue));
     }
-    let hint = if captured && g.time() > 11. {
+    let stair_hint;
+    let hint: &str = if let Some(e) = &g.excursion
+        && e.on_stair()
+    {
+        stair_hint = format!(
+            "Endless stair   ·   {:+.1} m      E   Return      Tab   Architect",
+            e.climb
+        );
+        &stair_hint
+    } else if let Some(hint) = g.excursion.as_ref().and_then(|e| e.lift_hint()) {
+        stair_hint = hint + "      E   Return      Tab   Architect";
+        &stair_hint
+    } else if g.excursion.as_ref().is_some_and(|e| e.on_mezzanine()) {
+        "Mirrored ballroom      E   Return      Tab   Architect"
+    } else if g.excursion.as_ref().is_some_and(|e| e.on_strata()) {
+        "Three galleries       E   Return       Tab   Architect"
+    } else if let Some(e) = &g.excursion
+        && e.on_ribbon()
+    {
+        stair_hint = format!(
+            "Möbius walk   ·   {} turns      E   Return      Tab   Architect",
+            e.circuits().abs()
+        );
+        &stair_hint
+    } else if let Some(e) = &g.excursion
+        && e.by_waterwheel()
+    {
+        "Q   Reverse water       E   Return       Tab   Architect"
+    } else if let Some(cue) = g.alignment_camera().and_then(|c| g.queue.sight_hint(c)) {
+        stair_hint = if g.excursion.is_some() {
+            format!("{cue}     E   Return")
+        } else {
+            cue
+        };
+        &stair_hint
+    } else if g.excursion.is_some() {
+        "E   Return       Tab   Architect"
+    } else if captured && g.ui_time() > 11. {
         return hud;
+    } else if captured && width < 520. {
+        "Shift   Sprint     Space   Jump     Tab   Architect"
     } else if captured {
-        "WASD   Walk       Tab   Architect       Esc   Pause"
+        "WASD   Walk     Shift   Sprint     Space   Jump     Tab   Architect     Esc   Pause"
+    } else if width >= 820. {
+        "WASD   Walk     Shift   Sprint     Space   Jump     Click   Look     E   Talk     Tab   Architect     N   Notes     M   Mute"
     } else {
-        "WASD   Walk       Click   Look       E   Talk      Tab   Architect      N   Notes      M   Mute"
+        "Click   Look     E   Talk     Tab   Architect     N   Notes"
     };
     hud.child(
         bottom(18.).child(

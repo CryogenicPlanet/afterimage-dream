@@ -206,20 +206,6 @@ pub fn field() -> Vec<LightPoint> {
     points
 }
 
-pub fn snow(points: &mut Vec<LightPoint>, intensity: f32, clock: f32, time: f32) {
-    for i in 0..(intensity * 6100.) as usize {
-        let y = (hash(i + 137) * 11. - clock * (0.39 + 0.96 * hash(15 + i))).rem_euclid(11.);
-        let x = hash(77517 + i) * 47. - 23.5 + (time * 0.51 + y * 0.43 + i as f32).sin() * 0.25;
-        let z = hash(i + 5145) * 8.4 - 16.8 + (y * 0.33 + time * 0.45).cos() * 0.14;
-        let color = vec3(0.77, 0.84, 1.) * (0.34 + hash(i * 3) * 0.65);
-        points.push(LightPoint::new(
-            vec3(x, y, z),
-            color,
-            0.009 + 0.021 * hash(i),
-        ));
-    }
-}
-
 #[derive(Default)]
 pub struct Echoes {
     prior: VecDeque<Vec<Vec3>>,

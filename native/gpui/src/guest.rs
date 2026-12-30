@@ -86,6 +86,12 @@ impl Game {
                 )
             };
         }
+        if self.set.film == crate::photograph::Film::Stalled
+            && id == crate::journey::slot(&crate::journey::SCRIPT.keeper)
+            && has(&["camera", "film", "photo", "shutter", "picture", "happened"])
+        {
+            return "The film won’t advance. I need a fresh roll.".into();
+        }
         if let Some(hello) = self.greeting(id, text) {
             return hello.into();
         }

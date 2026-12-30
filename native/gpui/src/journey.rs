@@ -14,7 +14,7 @@ use dream_layers::{
     Book, Change, Contract, Depth, Framing, Hold, Method, Outcome, Perception, Room, Shoot, Shot,
     Visit,
 };
-use glam::{Vec2, vec2, vec3};
+use glam::{Vec2, Vec3, vec2, vec3};
 use std::sync::LazyLock;
 
 pub static SCRIPT: LazyLock<Book> = LazyLock::new(Book::standard);
@@ -44,6 +44,7 @@ pub struct Set {
     pub mirror: Option<f32>,
     pub lamp: bool,
     pub drawer: bool,
+    pub film: crate::photograph::Film,
     pub shoot: Option<Shoot>,
     pub countdown_started: bool,
     pub stepped_aside: [bool; CAST],
@@ -71,6 +72,7 @@ impl Set {
             mirror: None,
             lamp: false,
             drawer: false,
+            film: Default::default(),
             shoot: None,
             countdown_started: false,
             stepped_aside: [false; CAST],
@@ -240,7 +242,7 @@ impl Game {
         incoming.dialogue.forget_waits();
         incoming.started = true;
         incoming.mode(Mode::Play);
-        incoming.set.transition = incoming.time() + 0.85;
+        incoming.set.transition = incoming.ui_time() + 0.85;
         if depth == Depth::Hotel && trip.contract.idea().is_some() {
             incoming.set.invite_after = incoming.time() + 1.95;
         }
@@ -328,12 +330,20 @@ impl Game {
                 // As the doors close, the clock and the actual carriage share
                 // one authoritative departure event.
                 let travel = self.set.departure.powi(2) * 1.16;
+                let pitch = dream_scenery::form("train", 0)
+                    .expect("platform carriage")
+                    .depth;
                 for n in 0..3 {
-                    let z = -3.08 + travel - n as f32 * 17.47;
+                    let z = -3.08 + travel - n as f32 * pitch;
                     if z > 55. {
                         continue;
                     }
-                    b.asset("train", u32::from(n != 0), at(vec3(4.3, -1.09, z), 0.));
+                    let p = self
+                        .hotel
+                        .footprint_site()
+                        .train_at(z)
+                        .expect("station track");
+                    b.asset("train", u32::from(n != 0), at(p, 0.));
                 }
                 if !self.mood.dark {
                     let c = if self.contract().unwrap().platform_seconds().is_none() {
@@ -364,23 +374,39 @@ impl Game {
     }
 }
 
+// Match the optical axis and lens centre in Exposure::develop. The tripod
+// mark itself is inside the camera housing.
+fn portrait_axis(marks: Framing) -> Vec2 {
+    let lens = Vec2::from(marks.camera);
+    let first = Vec2::from(marks.subject);
+    let other = Vec2::from(marks.mirror.unwrap_or(marks.keeper));
+    ((first - lens).normalize() + (other - lens).normalize()).normalize()
+}
+
+fn portrait_lens(marks: Framing) -> Vec3 {
+    xz(Vec2::from(marks.camera) + portrait_axis(marks) * 0.31, 1.54)
+}
+
 impl Game {
     /// Decorative parts of the object being inspected may extend past its
     /// interaction point. Everything else, including an Architect wall, blocks it.
-    fn sight(&self, from: Vec2, to: Vec2, height: f32) -> bool {
-        let a = xz(from, height);
-        let b = xz(to, height);
-        self.world.clear_ray(a, b)
+    fn clear_of_props(&self, a: Vec3, b: Vec3) -> bool {
+        self.nav.direct(a, b)
+            && self.world.clear_ray(a, b)
             && self.nav.solids.iter().all(|s| {
                 !s.crosses(a, b)
                     || (s.size.x.max(s.size.z) < 1.85 && (s.crosses(a, a) || s.crosses(b, b)))
             })
+    }
+    fn sight(&self, a: Vec3, b: Vec3) -> bool {
+        self.clear_of_props(a, b) && self.fleet.clear_ray(a, b, None)
     }
     pub fn fixture(&self) -> Option<(&'static str, &'static str)> {
         if self.r.outcome != 0 || self.mode != Mode::Play {
             return None;
         }
         let view = -heading(self.camera.yaw);
+        let eye = xz(self.camera.p, self.camera.eye);
         let mut nearest = None;
         let mut score = 3.6;
         // A guest centred in the view gets conversation priority, except when
@@ -390,6 +416,21 @@ impl Game {
         {
             let d = self.people[i].pos - self.camera.p;
             score = d.length() + 7. * (1. - d.normalize_or_zero().dot(view));
+        }
+        if self.set.depth == Depth::Hotel
+            && self.mood.environment.mezzanine
+            && self.excursion.is_none()
+        {
+            let p = crate::mezzanine::MOUTH;
+            let d = p - self.camera.p;
+            let aim = d.normalize_or_zero().dot(view);
+            if d.length() < 2.65
+                && (aim > 0.58 || d.length() < 0.55)
+                && d.length() + 2.7 * (1. - aim) < score
+                && self.sight(eye, xz(p, 1.32))
+            {
+                return Some(("mezzanine", "Climb the red stair"));
+            }
         }
         if self.frame.is_none() {
             return self.trace(score);
@@ -403,11 +444,16 @@ impl Game {
             let d = p - self.camera.p;
             let aim = d.normalize_or_zero().dot(view);
             let value = d.length() + 4.3 * (1. - aim);
-            if d.length() < 2.65
-                && aim > 0.68
-                && value < score
-                && self.sight(self.camera.p, p, 1.32)
-            {
+            if d.length() >= 2.65 || aim <= 0.68 || value >= score {
+                continue;
+            }
+            // Looking in the open drawer and witnessing the reveal from
+            // across the room must agree about the print in Ada's hands.
+            let visible = match id.as_str() {
+                "cabinet" if self.set.drawer => self.sees_clue(slot(&SCRIPT.keeper)),
+                _ => self.sight(eye, xz(p, 1.32)),
+            };
+            if visible {
                 let label = match id.as_str() {
                     "lamp" if self.set.lamp => "Switch off the safelight",
                     "cabinet" if self.set.drawer => "See the hidden photograph",
@@ -424,6 +470,12 @@ impl Game {
             return false;
         };
         self.record("Interaction", label);
+        if id == "mezzanine" {
+            if let Err(err) = self.rule("roam('mezzanine')", 0) {
+                self.say(err.to_string(), 2.);
+            }
+            return true;
+        }
         if self.frame.is_none() {
             return self.inspect(id);
         }
@@ -540,7 +592,8 @@ impl Game {
         let approach = |id: usize, center: Vec2| {
             let near = center + (self.people[id].pos - center).normalize_or_zero() * 1.32;
             self.landing_where(id, near, 3.25, |q| {
-                (1.05..=2.96).contains(&q.distance(center)) && self.sight(q, center, 1.52)
+                (1.05..=2.96).contains(&q.distance(center))
+                    && self.sight(xz(q, 1.52), xz(center, 1.52))
             })
         };
         if let Some(q) = approach(a, pb) {
@@ -572,7 +625,12 @@ impl Game {
         }
         self.stop_show("Time for a last photograph");
         let delta = self.people[b].pos - self.people[a].pos;
-        if delta.length() > 3.35 || !self.sight(self.people[a].pos, self.people[b].pos, 1.52) {
+        if delta.length() > 3.35
+            || !self.sight(
+                self.people[a].sight_point(1.52),
+                self.people[b].sight_point(1.52),
+            )
+        {
             if self.time() >= self.set.retry {
                 self.set.retry = self.time() + 1.25;
                 let [qa, qb] = [a, b].map(|i| {
@@ -583,7 +641,7 @@ impl Game {
                         .unwrap_or(self.people[i].pos)
                 });
                 if (1.05..=3.).contains(&qa.distance(qb))
-                    && self.sight(qa, qb, 1.52)
+                    && self.sight(xz(qa, 1.52), xz(qb, 1.52))
                     && self.nav.approach(self.people[a].pos, qa).is_some()
                     && self.nav.approach(self.people[b].pos, qb).is_some()
                 {
@@ -592,7 +650,7 @@ impl Game {
                 if let Some((ma, mb)) = self.reunion(a, b) {
                     self.go(a, ma, "Looking for the photographer", 8.);
                     self.go(b, mb, "Putting away the camera", 8.);
-                } else if self.time() >= self.until {
+                } else if self.ui_time() >= self.until {
                     self.say("Mira can’t get to Ada. Clear a way between them.", 3.);
                 }
             }
@@ -648,8 +706,9 @@ impl Game {
         {
             return Some("Make some room for the tripod.");
         }
-        if !self.sight(lens, marks.subject.into(), 1.43)
-            || (marks.mirror.is_none() && !self.sight(lens, marks.keeper.into(), 1.43))
+        let eye = portrait_lens(marks);
+        if !self.sight(eye, xz(marks.subject.into(), 1.43))
+            || (marks.mirror.is_none() && !self.sight(eye, xz(marks.keeper.into(), 1.43)))
         {
             return Some("Something is blocking the lens.");
         }
@@ -689,8 +748,7 @@ impl Game {
     fn clear_shot(&mut self, marks: Framing, retry: bool) -> bool {
         let lens = Vec2::from(marks.camera);
         let first = Vec2::from(marks.subject);
-        let other = Vec2::from(marks.mirror.unwrap_or(marks.keeper));
-        let towards = ((first - lens).normalize() + (other - lens).normalize()).normalize();
+        let towards = portrait_axis(marks);
         let right = towards.perp();
         let distance = (first - lens).dot(towards);
         let offset = |p: Vec2| (p - lens).dot(right);
@@ -703,7 +761,9 @@ impl Game {
                 return g.set.depth == Depth::Hotel
                     && z < distance + 12.
                     && away < 0.21 + 0.08 * z
-                    && g.sight(first, p, 1.43);
+                    // This is only a background placement heuristic. Don't
+                    // trace moving meshes for every possible spectator mark.
+                    && g.clear_of_props(xz(first, 1.43), xz(p, 1.43));
             }
             z > -0.21 && away < 0.51 + z.max(0.) * if marks.mirror.is_some() { 0.44 } else { 0.28 }
         };
@@ -796,9 +856,11 @@ impl Game {
             }
         }
         let marks = shoot.marks;
+        let subject = slot(&SCRIPT.subject);
+        let keeper = slot(&SCRIPT.keeper);
         let cast = [
-            (slot(&SCRIPT.subject), Some(marks.subject)),
-            (slot(&SCRIPT.keeper), Some(marks.keeper)),
+            (subject, Some(marks.subject)),
+            (keeper, Some(marks.keeper)),
             (slot(&SCRIPT.helper), marks.helper),
         ];
         let mut framed = !alarm && self.clear_shot(marks, retry);
@@ -863,25 +925,42 @@ impl Game {
                 3.,
             );
         }
+        // Preserve the one-off invitation and framing. The station clock
+        // continues even while a fresh roll is needed.
+        if self.set.film == crate::photograph::Film::Stalled {
+            self.set.shoot = Some(shoot);
+            return;
+        }
+        // The cast can be slightly off their marks or on raised ground.
+        // Keep the mirror fixed and trace both legs from the live subjects.
+        let point = |mark: [f32; 2]| {
+            if mark == marks.camera {
+                portrait_lens(marks)
+            } else if mark == marks.subject {
+                self.people[subject].sight_point(1.43)
+            } else if mark == marks.keeper {
+                self.people[keeper].sight_point(1.43)
+            } else {
+                xz(mark.into(), 1.43)
+            }
+        };
         let event = shoot.step(framed, !self.mood.dark, alarm, |a, b| {
-            self.sight(a.into(), b.into(), 1.43)
+            self.sight(point(a), point(b))
         });
         // In the memory they stand apart. Back at the wedding, the
         // invitation changes what happens in front of the camera, too.
         if self.set.depth == Depth::Hotel {
-            let a = slot(&SCRIPT.subject);
-            let b = slot(&SCRIPT.keeper);
-            let center = (self.people[a].pos + self.people[b].pos) * 0.5;
+            let center = (self.people[subject].pos + self.people[keeper].pos) * 0.5;
             let toward = (Vec2::from(marks.camera) - center).normalize_or_zero();
             let hand = xz(center + toward * 0.30, 1.061);
             if matches!(event, Shot::Countdown(_) | Shot::Flash(_)) {
-                for (id, side) in [(a, -1.), (b, 1.)] {
+                for (id, side) in [(subject, -1.), (keeper, 1.)] {
                     let p = &mut self.people[id];
                     p.lean = (p.lean + side * 0.027).clamp(-1., 1.);
                     p.clasp = hand + vec3(0., side * 0.019, 0.);
                 }
             } else {
-                for i in [a, b] {
+                for i in [subject, keeper] {
                     self.people[i].lean *= 0.9;
                 }
             }
@@ -903,6 +982,11 @@ impl Game {
             self.set.prompt = Some(event);
         }
         if let Shot::Flash(photo) = event {
+            if !self.expose_film(marks.camera.into(), None, false) {
+                self.set.shoot = Some(Shoot::start(shoot.method, marks));
+                self.set.prompt = None;
+                return;
+            }
             self.set.exposure = Some(Box::new(crate::photograph::Exposure::take(self, marks)));
             self.director.flash_until = now + 0.35;
             let c = &mut self.frame.as_mut().unwrap().contract;
@@ -963,11 +1047,10 @@ impl Game {
             self.people[keeper].gesture = Gesture::Print;
             self.people[keeper].turn(bearing(vec2(0., -1.)), 9.);
             let eye = p - self.camera.p;
-            if !self.mood.dark
-                && eye.length() < 5.15
-                && self.visible(p)
-                && self.camera.frames(xz(p, 1.26))
+            if eye.length() < 5.15
                 && (-heading(self.camera.yaw)).dot(eye.normalize_or_zero()) > 0.86
+                && self.contract().is_some_and(|c| c.memory().is_none())
+                && self.sees_clue(keeper)
                 && self.perceive(Perception::HiddenPicture {
                     saw_keeper_reveal: true,
                 })

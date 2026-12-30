@@ -80,9 +80,10 @@ impl Display {
         let Some(shot) = g.set.exposure.take() else {
             return Ok(());
         };
-        let mut rgba = shot.develop(g, &mut self.renderer)?;
+        let depth = shot.depth;
+        let mut rgba = shot.develop(&mut self.renderer)?;
         if let Some(j) = &mut g.journal {
-            match j.photograph(shot.depth, &rgba) {
+            match j.photograph(depth, &rgba) {
                 Ok(name) => g.record("Album", &name),
                 Err(e) => {
                     g.record("Saving the portrait", "Portrait could not be written.");
@@ -94,7 +95,7 @@ impl Display {
             pixel.swap(0, 2);
         }
         let film = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
-        if let Some(old) = self.album[shot.depth as usize].replace(film) {
+        if let Some(old) = self.album[depth as usize].replace(film) {
             let _ = window.drop_image(old);
         }
         Ok(())

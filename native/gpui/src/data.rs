@@ -169,6 +169,8 @@ pub struct Mission {
     pub witness: String,
     pub witness_index: usize,
     pub clues: BTreeMap<String, String>,
+    /// One indirect piece of evidence which can also be found in Afterlight.
+    pub alignment_clue: Option<String>,
     #[serde(default)]
     pub garden_item: Stationery,
     #[serde(default)]
@@ -300,6 +302,13 @@ pub static MISSIONS: LazyLock<Vec<Mission>> = LazyLock::new(|| {
     let m: Vec<Mission> =
         serde_json::from_str(include_str!("../../wedding/missions.json")).unwrap();
     for mission in &m {
+        if let Some(slot) = &mission.alignment_clue {
+            let clue = &mission.clues[slot];
+            assert!(
+                !clue.contains("{who}"),
+                "alignment must not reveal the answer"
+            );
+        }
         let prog = &BOOK.programs[&mission.program];
         assert!(prog.cues.iter().all(|c| place(c.location()).is_some()));
         if let Some(c) = &mission.confidence {
@@ -322,6 +331,11 @@ pub static MISSIONS: LazyLock<Vec<Mission>> = LazyLock::new(|| {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Prop {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::scenery_edit::Alteration::empty"
+    )]
+    pub finish: crate::scenery_edit::Alteration,
     pub asset: String,
     #[serde(default)]
     pub house: bool,
@@ -334,6 +348,7 @@ impl Prop {
     pub fn new(asset: &str, x: f32, z: f32) -> Self {
         Self {
             asset: asset.into(),
+            finish: Default::default(),
             house: false,
             x,
             z,
@@ -455,7 +470,14 @@ pub struct FireSite {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Mood {
+    #[serde(default)]
+    pub environment: crate::environment::Environment,
+    #[serde(default)]
+    pub fixes: crate::scenery_edit::Edits,
+    #[serde(skip)]
+    pub origin: Option<&'static crate::environment::Environment>,
     pub gravity: f32,
+    pub time_scale: f64,
     pub snow: f32,
     pub dark: bool,
     pub balcony: bool,
@@ -467,9 +489,21 @@ pub struct Mood {
     pub cuts: Vec<Cut>,
 }
 impl Mood {
+    pub fn weather(&self) -> crate::environment::Shower {
+        self.environment
+            .shower
+            .unwrap_or(crate::environment::Shower {
+                density: self.snow,
+                ..Default::default()
+            })
+    }
     pub fn new(d: &Dream) -> Self {
         Self {
+            environment: crate::environment::Environment::profile("hotel").clone(),
+            fixes: Default::default(),
+            origin: Some(crate::environment::Environment::profile("hotel")),
             gravity: 1.,
+            time_scale: 1.,
             snow: d.snow,
             dark: false,
             balcony: false,
@@ -490,12 +524,34 @@ impl Mood {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Edit {
-    Tip { x: Option<f32>, z: Option<f32> },
-    Soak { x: f32, z: f32, radius: f32 },
-    Ignite { x: f32, z: f32, y: f32 },
+    Tip {
+        x: Option<f32>,
+        z: Option<f32>,
+    },
+    Soak {
+        x: f32,
+        z: f32,
+        radius: f32,
+    },
+    Ignite {
+        x: f32,
+        z: f32,
+        y: f32,
+    },
     Extinguish,
     RestoreCandles,
-    Hem { torn: bool },
+    Hem {
+        torn: bool,
+    },
+    Film {
+        jammed: bool,
+    },
+    Roam {
+        target: String,
+        x: Option<f32>,
+        z: Option<f32>,
+        water: bool,
+    },
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -542,26 +598,113 @@ pub struct Change {
     pub train: Option<Railway>,
     pub picture: Option<dream_layers::Method>,
     pub lamp: Option<bool>,
-    pub deferred: Option<crate::queue::Plan>,
+    pub deferred: Option<Vec<crate::queue::Plan>>,
 }
 impl Change {
+    #[cfg(test)]
     pub fn parse(old: &Mood, code: &str) -> Result<Self> {
-        Self::evaluate(old, code, false)
+        Self::evaluate(old, code, false, None)
     }
     // A future action can undo an earlier queued effect. "Lights on" is
     // still a useful plan while the lights are currently on.
-    pub fn evaluate(old: &Mood, code: &str, preparing: bool) -> Result<Self> {
+    pub fn evaluate(
+        old: &Mood,
+        code: &str,
+        preparing: bool,
+        scene: Option<(u32, dream_scenery::vista::Site)>,
+    ) -> Result<Self> {
         ensure!(code.len() < 4000 && !code.contains('\0'), "Rule too long");
-        let init = serde_json::to_string(old)?;
+        // Parse large numeric fields as data, not thousands of JavaScript
+        // literals. The initial profile is parsed only when an order resets it.
+        let js_data = |value: String| -> Result<String> {
+            Ok(format!("JSON.parse({})", serde_json::to_string(&value)?))
+        };
+        let init = js_data(serde_json::to_string(old)?)?;
+        let origin = js_data(serde_json::to_string(
+            old.origin.unwrap_or(&old.environment),
+        )?)?;
         let pre = include_str!("../../wedding/world.js").replacen("INITIAL", &init, 1);
         let craft = dream_scenery::CRAFT_JS;
-        let controls = include_str!("controls.js");
-        let source = format!(
-            "{pre}\n{craft}\n{controls}\n(()=>{{{code}\n}})();JSON.stringify({{w,moves,edits,direction,train,picture,lamp,deferred}})"
+        let controls = concat!(
+            include_str!("controls.js"),
+            "\n",
+            include_str!("transit/controls.js")
         );
-        let v: Self = serde_json::from_slice(&native::evaluate(source)?)
+        // A map function can share a rule with terrain, settlement and landmark
+        // changes. Discover the final lots first, then replay once in a fresh
+        // realm with only the requested groups. No JS callbacks leave the realm.
+        let evaluate = |lots: &str| {
+            native::evaluate(format!(
+                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\n{controls}\n(()=>{{{code}\n}})();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{w,moves,edits,direction,train,picture,lamp,deferred}},finiteNumber)"
+            ))
+        };
+        let mut bytes = evaluate("null")?;
+        let mut expected = None;
+        if bytes.starts_with(b"[") {
+            use dream_scenery::vista::{Landscape, OUTSIDE};
+            let (seed, site) = scene.context("outsideEach needs the active landscape.")?;
+            let (kinds, mut recipe): (Vec<String>, Landscape) = serde_json::from_slice(&bytes)?;
+            recipe.districts.clear();
+            let mut lots = BTreeMap::new();
+            for kind in kinds {
+                ensure!(
+                    OUTSIDE.contains(&kind.as_str()),
+                    "Use a group for outsideEach."
+                );
+                lots.insert(kind, Vec::new());
+            }
+            let view =
+                crate::environment::survey(seed, site, &recipe).map_err(anyhow::Error::msg)?;
+            for p in &view.parcels {
+                if let Some(rows) = lots.get_mut(p.kind) {
+                    rows.push((
+                        p.key,
+                        p.base.x,
+                        p.base.y,
+                        p.center.y - p.half.y,
+                        2. * p.half.y,
+                    ));
+                }
+            }
+            for rows in lots.values_mut() {
+                rows.sort_unstable_by_key(|p| p.0);
+            }
+            bytes = evaluate(&js_data(serde_json::to_string(&lots)?)?)?;
+            expected = Some(recipe);
+        }
+        let mut v: Self = serde_json::from_slice(&bytes)
             .map_err(|e| anyhow::anyhow!("Invalid world rule: {e}"))?;
+        if let Some(recipe) = expected {
+            let mut result = v.w.environment.landscape.clone();
+            result.districts.clear();
+            ensure!(
+                recipe == result,
+                "Use a deterministic map and return only a patch or null from outsideEach."
+            );
+        }
+        v.w.origin = old.origin;
+        v.validated(old, preparing)
+    }
+
+    pub(crate) fn validated(self, old: &Mood, preparing: bool) -> Result<Self> {
+        let mut v = self;
         let w = &v.w;
+        w.environment.validate().map_err(anyhow::Error::msg)?;
+        ensure!(
+            w.fixes.len() <= 144,
+            "Too many fixture edits. Use a group selector."
+        );
+        for (key, value) in &w.fixes {
+            ensure!(
+                !value.empty() && (1..=64).contains(&key.len()),
+                "Use a fixture name and an edit."
+            );
+            value.validate().map_err(anyhow::Error::msg)?;
+        }
+        ensure!(
+            (0.05..=3.).contains(&w.time_scale),
+            "Time scale must be between 0.05× and 3×. Use 1 for normal speed."
+        );
         ensure!(
             (0.0..=4.).contains(&w.gravity)
                 && (0.0..=1.).contains(&w.snow)
@@ -590,6 +733,9 @@ impl Change {
         let mut designed = 0;
         for p in w.props.iter().chain(&w.removed) {
             ensure!(inside(p.x, p.z), "Place objects inside the scene");
+            p.finish
+                .validate_prop(&p.asset)
+                .map_err(anyhow::Error::msg)?;
             match (&*p.asset, &p.design) {
                 ("custom", Some(spec)) => {
                     designed += 1;
@@ -617,13 +763,30 @@ impl Change {
                     .all(|(i, a)| dragons[..i].iter().all(|b| a.at().distance(b.at()) >= 7.)),
             "Leave space for the wings"
         );
+        ensure!(
+            v.edits
+                .iter()
+                .filter(|e| matches!(e, Edit::Film { .. }))
+                .count()
+                <= 1,
+            "Use one film change per edit."
+        );
         for e in &v.edits {
             ensure!(
                 match *e {
+                    Edit::Roam {
+                        ref target, x, z, ..
+                    } =>
+                        !target.is_empty()
+                            && target.len() <= 64
+                            && (x.is_none() && z.is_none()
+                                || x.zip(z)
+                                    .is_some_and(|(x, z)| x.is_finite() && z.is_finite())),
                     Edit::Tip { x: None, z: None }
                     | Edit::Extinguish
                     | Edit::RestoreCandles
-                    | Edit::Hem { .. } => true,
+                    | Edit::Hem { .. }
+                    | Edit::Film { .. } => true,
                     Edit::Tip {
                         x: Some(x),
                         z: Some(z),
@@ -660,22 +823,43 @@ impl Change {
                 "Unknown event or invalid timing"
             );
         }
-        let changed = w != old
-            || !v.edits.is_empty()
-            || !v.moves.is_empty()
-            || v.direction.is_some()
-            || v.train.is_some()
-            || v.picture.is_some()
-            || v.lamp.is_some();
+        // Reordering props or adding an identity transform is invisible.
+        // Neither should alter the removal stack or displace a real undo.
+        if w.props != old.props && w.props.len() == old.props.len() {
+            let mut remaining: Vec<_> = old.props.iter().collect();
+            for p in &w.props {
+                if let Some(i) = remaining.iter().position(|q| {
+                    q.asset == p.asset
+                        && q.design == p.design
+                        && q.at() == p.at()
+                        && q.finish.same_prop_style(p.finish)
+                }) {
+                    remaining.swap_remove(i);
+                }
+            }
+            if remaining.is_empty() {
+                v.w.props.clone_from(&old.props);
+            }
+        }
+        if v.w.removed != old.removed && v.w.props == old.props {
+            v.w.removed.clone_from(&old.removed);
+        }
         if v.deferred.is_some() {
-            ensure!(
-                !preparing && !changed,
-                "Queue one action separately from immediate changes."
-            );
+            ensure!(!preparing, "A queued effect cannot schedule another rule.");
         } else {
-            ensure!(preparing || changed, "No visible change");
+            ensure!(preparing || v.changes(old), "No visible change");
         }
         Ok(v)
+    }
+
+    pub(crate) fn changes(&self, old: &Mood) -> bool {
+        &self.w != old
+            || !self.edits.is_empty()
+            || !self.moves.is_empty()
+            || self.direction.is_some()
+            || self.train.is_some()
+            || self.picture.is_some()
+            || self.lamp.is_some()
     }
 }
 

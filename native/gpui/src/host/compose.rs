@@ -1,4 +1,4 @@
-//! A single-line draft with soft wraps. Ordinary text goes through the GPUI
+//! A soft-wrapped draft. Ordinary text and Architect scripts use the GPUI
 //! platform input handler, including dictation, input methods and paste.
 //! Keep byte offsets internally. Native text services speak UTF-16.
 use super::*;
@@ -10,6 +10,8 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 const LIMIT: usize = 550;
+// Change::evaluate checks the UTF-8 body, excluding the command prefix.
+const JS_BYTES: usize = 3999;
 const LINE: f32 = 24.;
 #[derive(Default, Clone)]
 struct Buffer {
@@ -22,6 +24,8 @@ type PaintedText = Rc<RefCell<Option<(TextLayout, Range<usize>)>>>;
 #[derive(Default)]
 pub(super) struct Draft {
     content: Buffer,
+    guest: bool,
+    pub(super) rejected: Option<&'static str>,
     marked: Option<Range<usize>>,
     undo: Vec<Buffer>,
     redo: Vec<Buffer>,
@@ -61,10 +65,23 @@ impl Draft {
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
-    pub(super) fn take(&mut self) -> String {
-        std::mem::take(self).content.text
+    pub(super) fn for_mode(mode: Mode) -> Self {
+        Self {
+            guest: matches!(mode, Mode::Chat(Channel::Guest(_))),
+            ..Self::default()
+        }
     }
-    fn insert(
+    pub(super) fn take(&mut self) -> Option<String> {
+        // Enter after a failed paste must not send even a previously valid prefix.
+        self.rejected
+            .is_none()
+            .then(|| std::mem::take(self).content.text)
+    }
+    pub(super) fn script_size(&self) -> Option<String> {
+        let code = self.text().trim_start().strip_prefix("js:")?;
+        (!self.guest).then(|| format!("JS   {} / {JS_BYTES} bytes", code.len()))
+    }
+    pub(super) fn insert(
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
@@ -74,16 +91,57 @@ impl Draft {
         let editing = self.marked.is_some();
         let r = range
             .map(|r| bytes(self.text(), r))
-            .or(self.marked.take())
+            .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection());
-        let available = LIMIT
-            .saturating_sub(self.text().chars().count() - self.text()[r.clone()].chars().count());
-        let clean: String = text
-            .chars()
-            .map(|c| if c.is_whitespace() { ' ' } else { c })
-            .filter(|c| !c.is_control())
-            .take(available)
-            .collect();
+        let left = &self.text()[..r.start];
+        let right = &self.text()[r.end..];
+        // Detect the prefix across the replacement boundaries, including a
+        // body pasted after a typed "js:". Never partially apply an edit.
+        let mut source = left.chars().chain(text.chars()).chain(right.chars());
+        // Keep leading whitespace within the prose budget too.
+        let script = !self.guest
+            && source
+                .by_ref()
+                .take(LIMIT + 3)
+                .skip_while(|c| c.is_whitespace())
+                .take(3)
+                .eq("js:".chars());
+        if script && source.take(JS_BYTES + 1).map(char::len_utf8).sum::<usize>() > JS_BYTES {
+            self.rejected = Some("Not inserted · JS limit 3999 bytes · Edit again or Esc");
+            return;
+        }
+        let mut next = String::new();
+        let mut append = |s: &str| {
+            if script {
+                next.push_str(s);
+            } else {
+                next.extend(
+                    s.chars()
+                        .map(|c| if c.is_whitespace() { ' ' } else { c })
+                        .filter(|c| !c.is_control())
+                        .take(LIMIT + 1),
+                );
+            }
+            next.len()
+        };
+        let a = append(left);
+        let b = append(text);
+        append(right);
+        if !script && next.chars().count() > LIMIT {
+            self.rejected = Some("Not inserted · 550 characters max · Edit again or Esc");
+            return;
+        }
+        // Dropping controls from ordinary prose must never create a command.
+        if (script && text.contains('\0'))
+            || (!script && !self.guest && next.trim_start().starts_with("js:"))
+        {
+            self.rejected = Some("Not inserted · Remove control characters and try again");
+            return;
+        }
+        if self.rejected.is_some() && next == self.text() {
+            return;
+        }
+        self.rejected = None;
         if !editing {
             if self.undo.len() == 32 {
                 self.undo.remove(0);
@@ -91,17 +149,53 @@ impl Draft {
             self.undo.push(self.content.clone());
             self.redo.clear();
         }
-        let (a, b) = (r.start, r.start + clean.len());
-        self.content.text.replace_range(r, &clean);
+        self.content.text = next;
         self.marked = (mark && a < b).then_some(a..b);
         let caret = selection
             .map(|s| {
-                let inside = bytes(&clean, s);
+                let inside = bytes(&self.text()[a..b], s);
                 a + inside.start..a + inside.end
             })
             .unwrap_or(b..b);
         self.select(caret);
         self.layout.borrow_mut().take();
+    }
+    fn preview(&self) -> (String, Range<usize>) {
+        // Keep long dictation around the insertion point, with enough room
+        // above the field for the other person's last words on small screens.
+        let text = self.text();
+        let head = self.content.head;
+        let after = text[head..].chars().count().min(55);
+        let first = text[..head]
+            .char_indices()
+            .rev()
+            .nth(180 - after)
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let last = first
+            + text[first..]
+                .char_indices()
+                .nth(180)
+                .map_or(text.len() - first, |x| x.0);
+        // GPUI splits on LF. Keep display byte offsets identical to the
+        // original for clicks, selections and platform text services.
+        let mut display = text[first..last]
+            .replace("\r\n", " \n")
+            .replace('\r', "\n")
+            .replace('\t', " ")
+            .replace(['\u{2028}', '\u{2029}'], "  \n");
+        let caret = head - first;
+        let start = display[..caret]
+            .rmatch_indices('\n')
+            .nth(2)
+            .map_or(0, |(i, _)| i + 1);
+        let end = display[caret..]
+            .match_indices('\n')
+            .nth(1)
+            .map_or(display.len(), |(i, _)| caret + i);
+        let end = text.floor_char_boundary(first + end) - first;
+        display.truncate(end);
+        display.drain(..start);
+        (display, first + start..first + end)
     }
     fn boundary(&self, back: bool, word: bool) -> usize {
         let at = self.content.head;
@@ -156,6 +250,7 @@ impl Draft {
                     dst.push(std::mem::replace(&mut self.content, previous));
                     self.layout.borrow_mut().take();
                     self.marked = None;
+                    self.rejected = None;
                 }
             }
             "left" | "right" | "home" | "end" | "backspace" | "delete" => {
@@ -229,9 +324,11 @@ impl Draft {
 
 impl Host {
     pub(super) fn writing(&self) -> bool {
-        self.game
-            .as_ref()
-            .is_some_and(|g| matches!(g.mode, Mode::Chat(_)) && g.r.outcome == 0)
+        !self.book.open
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|g| matches!(g.mode, Mode::Chat(_)) && g.r.outcome == 0)
     }
     fn changed(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
@@ -256,21 +353,10 @@ impl Host {
         } else {
             "Say something…"
         };
-        // Keep long dictation around the insertion point, with enough room
-        // above the field for the other person's last words on small screens.
         let text = d.text();
         let head = d.content.head;
-        let after = text[head..].chars().count().min(55);
-        let first = text[..head]
-            .char_indices()
-            .rev()
-            .nth(180 - after)
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let last = first
-            + text[first..]
-                .char_indices()
-                .nth(180)
-                .map_or(text.len() - first, |x| x.0);
+        let (mut display, shown) = d.preview();
+        let (first, last) = (shown.start, shown.end);
         let selection = d.selection();
         let region = d.marked.clone().unwrap_or(selection.clone());
         let highlight = region.start.max(first).saturating_sub(first)
@@ -280,22 +366,18 @@ impl Host {
         } else {
             0x726398d0
         };
-        let display = if text.is_empty() {
-            placeholder
-        } else {
-            &text[first..last]
-        };
-        let label = StyledText::new(display.to_owned()).with_highlights(
-            (!highlight.is_empty()).then(|| {
-                (
-                    highlight,
-                    HighlightStyle {
-                        background_color: Some(rgba(color).into()),
-                        ..Default::default()
-                    },
-                )
-            }),
-        );
+        if text.is_empty() {
+            display.push_str(placeholder);
+        }
+        let label = StyledText::new(display).with_highlights((!highlight.is_empty()).then(|| {
+            (
+                highlight,
+                HighlightStyle {
+                    background_color: Some(rgba(color).into()),
+                    ..Default::default()
+                },
+            )
+        }));
         let layout = label.layout().clone();
         let cached = d.layout.clone();
         let focus = self.focus.clone();
@@ -457,7 +539,99 @@ mod tests {
         d.select(0..d.text().len());
         d.insert(None, "🕵️‍♀️", false, None);
         assert_eq!(d.boundary(true, false), 0);
-        d.insert(None, &"é".repeat(1000), false, None);
+        let fill = LIMIT - d.text().chars().count();
+        d.insert(None, &"é".repeat(fill), false, None);
         assert_eq!(d.text().chars().count(), LIMIT);
+        d.insert(None, "é", false, None);
+        assert!(d.rejected.is_some());
+        assert_eq!(d.text().chars().count(), LIMIT);
+    }
+
+    #[test]
+    fn reject_whole_edit_and_keep_native_selection() {
+        let mut d = Draft::default();
+        d.insert(None, "j\0s:w.gravity=0", false, None);
+        assert!(d.take().is_none());
+        d.insert(None, "js:w.gravity=0; // 🫧", false, None);
+        let original = d.text().to_owned();
+        let end = d.utf(original.len());
+        d.insert(None, &"🫧".repeat(1000), false, None);
+        assert_eq!(d.text(), original);
+        assert_eq!(d.native(d.selection()), end..end);
+        assert_eq!(d.undo.len(), 1);
+        assert!(d.take().is_none());
+        d.insert(None, "", false, None);
+        assert!(d.take().is_none());
+        d.insert(None, "\0", false, None);
+        assert!(d.take().is_none());
+        d.insert(Some(end - 2..end), "雪", false, None);
+        assert_eq!(d.take().unwrap(), "js:w.gravity=0; // 雪");
+    }
+
+    #[test]
+    fn prose_stays_single_line_and_guest_text_is_never_code() {
+        let mut d = Draft::for_mode(Mode::Chat(Channel::Guest(0)));
+        d.insert(None, "js:hello\nthere\t🌖", false, None);
+        assert_eq!(d.text(), "js:hello there 🌖");
+        assert!(d.script_size().is_none());
+        d.select(0..d.text().len());
+        d.insert(None, &"月".repeat(551), false, None);
+        assert!(d.take().is_none());
+        assert_eq!(d.text(), "js:hello there 🌖");
+        d.insert(None, "hi\nMira", false, None);
+        assert_eq!(d.take().unwrap(), "hi Mira");
+    }
+
+    #[test]
+    fn script_preview_tracks_native_caret_without_growing_the_panel() {
+        let mut d = Draft::default();
+        d.insert(None, "js:", false, None);
+        let draft = format!("js:{}", "🫧\r\n\t雪\n\u{2028}次\u{2029}".repeat(100));
+        d.insert(None, &draft[3..], false, None);
+        assert_eq!(d.text(), draft);
+        for head in draft.char_indices().map(|(i, _)| i).chain([draft.len()]) {
+            d.select(head..head);
+            let (display, shown) = d.preview();
+            assert!(shown.start <= head && head <= shown.end);
+            assert_eq!(shown.len(), display.len());
+            assert!(draft.get(shown.clone()).is_some());
+            assert!(display.is_char_boundary(head - shown.start));
+            assert!(display.split('\n').count() <= 4);
+            assert_eq!(bytes(d.text(), d.native(d.selection())), head..head);
+        }
+        d.select(7..7);
+        assert_eq!(d.boundary(false, false), 9);
+        d.select(9..9);
+        assert_eq!(d.boundary(true, false), 7);
+    }
+
+    #[test]
+    fn paste_script_and_parse() {
+        use crate::{
+            data::{Change, Dream, Mood},
+            queue::When,
+        };
+        let w = Mood::new(&Dream::new(42));
+        let mut d = Draft::default();
+        let code = "w.gravity=0; // low gravity\ninSeconds(1,\"w.gravity=1\")";
+        let unicode = code.replace('\n', " 🔆\r\n");
+        let full = format!("{}{}", " ".repeat(JS_BYTES - unicode.len()), unicode);
+        for (prefix, body) in [("js:", code), ("  js:", full.as_str())] {
+            d.insert(None, &format!("{prefix}{body}"), false, None);
+            let request = d.take().unwrap();
+            let source = request.trim().strip_prefix("js:").unwrap();
+            assert_eq!(source, body);
+            let change = Change::parse(&w, source).unwrap();
+            assert_eq!(change.w.gravity, 0.);
+            let plans = change.deferred.unwrap();
+            assert_eq!(plans.len(), 1);
+            assert_eq!(plans[0].when, When::Seconds(1));
+            assert_eq!(plans[0].code, "w.gravity=1");
+        }
+        let oversized = format!("{full};");
+        assert!(Change::parse(&w, &oversized).is_err());
+        d.insert(None, &format!("js:{oversized}"), false, None);
+        assert!(d.text().is_empty());
+        assert!(d.take().is_none());
     }
 }

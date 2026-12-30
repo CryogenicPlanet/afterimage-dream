@@ -74,6 +74,7 @@ struct ResultLine {
 
 #[derive(Default)]
 pub struct Construction {
+    pub flux: Flux,
     recent: VecDeque<ResultLine>,
 }
 impl Construction {
@@ -82,6 +83,95 @@ impl Construction {
             .iter()
             .flat_map(|r| r.sites.iter().map(|&(p, extent)| (r.at, p, extent)))
             .take(8)
+    }
+}
+
+/// The light starts to move as soon as the Architect starts work. A
+/// delayed order has no optical consequence until it actually runs.
+/// This envelope runs on the player's clock even during stopped time.
+#[derive(Default)]
+pub struct Flux {
+    expecting: bool,
+    since: u32,
+    origin: f32,
+    change: Option<(u32, f32, [f32; 4])>,
+    serial: u32,
+}
+#[derive(Default, Clone, Copy)]
+pub struct Optics {
+    pub state: [f32; 4],
+    pub anchor: [f32; 4],
+    pub serial: u32,
+}
+
+fn ramp(x: f32) -> f32 {
+    let t = x.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+impl Flux {
+    fn working(&self, now: u32) -> f32 {
+        let dt = now.saturating_sub(self.since) as f32;
+        if self.expecting {
+            self.origin + (0.51 - self.origin) * ramp(dt / 31.)
+        } else {
+            self.origin * (1. - ramp(dt / 22.))
+        }
+    }
+    pub fn pending(&mut self, on: bool, now: u32) {
+        if self.expecting != on {
+            self.origin = self.working(now);
+            self.expecting = on;
+            self.since = now;
+        }
+    }
+    pub fn commit(&mut self, now: u32, sites: &[(Vec2, f32)]) {
+        let anchor = match sites {
+            [(p, r)] => [p.x, 1., p.y, r.max(0.35)],
+            _ => [0.; 4],
+        };
+        let from = self.optics(now, false).state[0];
+        self.change = Some((now, from, anchor));
+        self.serial = self.serial.wrapping_add(1);
+    }
+    // Protect the just-solved subject, even if the camera turns away.
+    // Negative radius selects a reveal rather than a wake at an edit site.
+    pub fn reveal(&mut self, now: u32, target: [f32; 3]) {
+        if let Some((start, _, at)) = self.change.as_mut()
+            && *start == now
+        {
+            *at = [target[0], target[1], target[2], -1.];
+        }
+    }
+    pub fn optics(&self, now: u32, typing: bool) -> Optics {
+        let mut intensity = self.working(now).max(if typing { 0.12 } else { 0. });
+        let mut age = -1.;
+        let mut anchor = [0.; 4];
+        if let Some((then, from, at)) = self.change
+            && let Some(elapsed) = now.checked_sub(then)
+            && elapsed < if at[3] < 0. { 68 } else { 111 }
+        {
+            age = elapsed as f32 / 60.;
+            anchor = at;
+            let crest = from.max(0.32);
+            let (attack, release) = if at[3] < 0. {
+                (0.155, 0.94)
+            } else {
+                (0.24, 1.58)
+            };
+            let rising = crest + (1. - crest) * ramp(age / attack);
+            intensity = intensity.max(rising * (1. - ramp((age - attack - 0.03) / release)));
+        }
+        Optics {
+            state: [
+                intensity,
+                age,
+                now as f32 / 60.,
+                (self.serial.wrapping_mul(2_654_435_769) >> 8) as f32 / 16777216.,
+            ],
+            anchor,
+            serial: self.serial,
+        }
     }
 }
 
@@ -96,14 +186,15 @@ impl Game {
             Stage::Applied => 240,
             _ => 165,
         };
+        let now = self.ui_tick();
         let recent = &mut self.construction.recent;
         recent.truncate(2);
         recent.push_front(ResultLine {
             stage,
             text: text.to_owned(),
-            at: self.step_no,
+            at: now,
             sites,
-            until: self.step_no + lifetime,
+            until: now + lifetime,
         });
     }
 
@@ -111,7 +202,7 @@ impl Game {
         self.construction
             .recent
             .iter()
-            .filter(|r| self.step_no < r.until)
+            .filter(|r| self.ui_tick() < r.until)
             .map(|r| {
                 let mut row = Work::new(r.stage, &r.text);
                 row.since = r.at;
@@ -133,7 +224,7 @@ impl Game {
                         row.hint = format!("{d:.0} m {side}");
                     }
                 }
-                row.opacity = ((r.until - self.step_no) as f32 / 24.).min(1.);
+                row.opacity = ((r.until - self.ui_tick()) as f32 / 24.).min(1.);
                 row
             })
     }

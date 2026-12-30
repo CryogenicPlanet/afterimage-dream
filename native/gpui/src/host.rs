@@ -1,5 +1,6 @@
 //! GPUI drives events and frame pacing. The game is independent of GPUI and
 //! model I/O, so snapshots, replay tests and live play share one simulation.
+mod book;
 mod compose;
 mod invitation;
 use crate::{
@@ -40,6 +41,7 @@ pub struct Host {
     pointer: Pointer,
     held: BTreeSet<String>,
     draft: compose::Draft,
+    book: book::Browser,
     restore: bool,
     last: Instant,
     failure: Option<String>,
@@ -74,6 +76,7 @@ impl Host {
             pointer: Pointer::default(),
             held: BTreeSet::new(),
             draft: compose::Draft::default(),
+            book: book::Browser::default(),
             restore: false,
             last: Instant::now(),
             failure,
@@ -92,6 +95,7 @@ impl Host {
             d.clear_album = true;
         }
         self.draft.clear();
+        self.book.open = false;
         self.restore = false;
         self.last = Instant::now();
         let game = Game::new(seed).or_else(|err| {
@@ -147,10 +151,12 @@ impl Host {
     fn prompt(&mut self, mode: Mode) {
         self.restore = self.pointer.captured;
         self.release();
-        self.draft.clear();
+        self.draft = compose::Draft::for_mode(mode);
+        self.book.open = false;
         self.game.as_mut().unwrap().mode(mode);
     }
     fn resume(&mut self, window: &Window) {
+        self.book.open = false;
         self.game.as_mut().unwrap().mode(Mode::Play);
         if self.restore {
             self.capture(window);
@@ -161,6 +167,9 @@ impl Host {
         if self.choosing_provider {
             self.choosing_provider = false;
             cx.notify();
+            return;
+        }
+        if self.book.open {
             return;
         }
         if self.writing() {
@@ -245,10 +254,22 @@ impl Host {
             return;
         }
         if let Mode::Chat(who) = g.mode {
+            if who == Channel::Architect
+                && (self.book.open || (k == "tab" && !command && self.draft.text().is_empty()))
+            {
+                if !e.is_held && !command {
+                    self.browse_key(k, window, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
             match k {
                 "escape" => self.resume(window),
                 "enter" | "return" if !e.is_held => {
-                    let request = self.draft.take();
+                    let Some(request) = self.draft.take() else {
+                        cx.stop_propagation();
+                        return;
+                    };
                     self.resume(window);
                     let text = request.trim();
                     if !text.is_empty() {
@@ -347,6 +368,10 @@ impl Host {
         match k {
             "n" => self.prompt(Mode::Notes(None)),
             "tab" => self.prompt(Mode::Chat(Channel::Architect)),
+            "l" => book::cycle_lens(g),
+            "f" | "r" if g.excursion.is_some() && g.frame.is_some() => {
+                g.say("Press E to return before changing layers.", 2.);
+            }
             "f" | "r" if g.frame.is_some() => {
                 let result = if k == "f" { g.enter_dream() } else { g.wake() };
                 if let Err(e) = result {
@@ -356,7 +381,14 @@ impl Host {
                     self.last = Instant::now();
                 }
             }
+            "q" if !e.is_held => {
+                g.operate();
+            }
             "e" => {
+                if g.return_inside() {
+                    self.held.clear();
+                    return;
+                }
                 if g.use_fixture() {
                     return;
                 }
@@ -364,6 +396,11 @@ impl Host {
                     self.prompt(Mode::Chat(Channel::Guest(i)));
                 } else {
                     g.say("Walk closer and face a named guest.", 2.);
+                }
+            }
+            "z" | "y" => {
+                if let Err(e) = g.replay_edit(k == "y", true) {
+                    g.say(e.to_string(), 2.);
                 }
             }
             "space" => g.jump(),
@@ -398,10 +435,15 @@ impl Host {
             self.audio.silence();
             return;
         }
+        let outdoors = g.excursion.is_some();
         if !matches!(g.mode, Mode::Paused | Mode::Notes(_)) {
             self.company.poll(g);
         }
         g.advance(delta);
+        if outdoors != g.excursion.is_some() {
+            self.held.clear();
+            g.input = Input::default();
+        }
         self.audio.tick(g);
         if g.r.outcome != 0 {
             self.release();
@@ -413,8 +455,8 @@ impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update(window);
         let width = f32::from(window.viewport_size().width);
-        let editor = self.editor(cx);
         let height = f32::from(window.viewport_size().height);
+        let editor = self.composer(width, height, cx);
         let invitation = self.invitation(width, height, cx);
         let mut root = div()
             .relative()
@@ -778,6 +820,33 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         handle.read(cx)?.game.as_ref().unwrap().mode == Mode::Chat(Channel::Architect),
         "Tab did not open Architect"
     );
+    save(cx, "empty-architect")?;
+    key(cx, "tab")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.book.open,
+        "Second Tab didn't open the dream book"
+    );
+    save(cx, "dream-book")?;
+    key(cx, "right")?;
+    redraw(cx)?;
+    key(cx, "space")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.draft.text() == "Build a water loop" && !handle.read(cx)?.book.open,
+        "Editing a card did not put its words in the prompt"
+    );
+    key(cx, "escape")?;
+    key(cx, "tab")?;
+    redraw(cx)?;
+    key(cx, "tab")?;
+    key(cx, "left")?;
+    key(cx, "escape")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.writing(),
+        "Backing out of the book lost the Architect prompt"
+    );
     for c in "first dance".chars() {
         if c == ' ' {
             key(cx, "space")?;
@@ -871,6 +940,68 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         "Escape did not pause"
     );
     key(cx, "escape")?;
+    key(cx, "l")?;
+    redraw(cx)?;
+    ensure!(
+        handle
+            .read(cx)?
+            .game
+            .as_ref()
+            .unwrap()
+            .mood
+            .environment
+            .lens
+            .prism
+            > 1.,
+        "Spectral lens did not engage"
+    );
+    key(cx, "l")?;
+    key(cx, "l")?;
+    ensure!(
+        handle
+            .read(cx)?
+            .game
+            .as_ref()
+            .unwrap()
+            .mood
+            .environment
+            .lens
+            == Default::default(),
+        "Lens did not return to normal"
+    );
+    key(cx, "tab")?;
+    key(cx, "tab")?;
+    key(cx, "right")?;
+    redraw(cx)?;
+    key(cx, "enter")?;
+    redraw(cx)?;
+    ensure!(
+        handle
+            .read(cx)?
+            .game
+            .as_ref()
+            .unwrap()
+            .mood
+            .environment
+            .cascade
+            .is_some()
+            && !handle.read(cx)?.book.open,
+        "Build did not run the selected study"
+    );
+    key(cx, "e")?;
+    key(cx, "z")?;
+    ensure!(
+        handle
+            .read(cx)?
+            .game
+            .as_ref()
+            .unwrap()
+            .mood
+            .environment
+            .cascade
+            .is_none(),
+        "Selected study did not undo"
+    );
     // Inject provider events into the real bridge, without starting a provider.
     let (sent, reply) = handle.update(cx, |s, _, _| {
         let (company, sent, reply) = Company::fixture(&s.config.res);
@@ -1051,6 +1182,60 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         handle.read(cx)?.game.as_ref().unwrap().r.outcome == 1,
         "The invitation never happened"
     );
+    // Exercise Q through GPUI on both sides of the car gate. Approach the
+    // bell by walking one circuit, then check the arrival event on foot.
+    use crate::playtest::{lift_circuit, walk_lift};
+    use glam::Vec2;
+    handle.update(cx, |s, _, _| -> Result<()> {
+        s.restart(613998);
+        let g = s
+            .game
+            .as_mut()
+            .context("Failed to restart for lift check")?;
+        g.start();
+        g.rule("fifthLift()", 0)?;
+        ensure!(lift_circuit(g, 1.) == 211);
+        g.rule("onRoom(111,'timeScale(.75)')", 0)?;
+        Ok(())
+    })??;
+    redraw(cx)?;
+    save(cx, "call-lift")?;
+    key(cx, "q")?;
+    handle.update(cx, |s, _, _| {
+        let g = s.game.as_mut().unwrap();
+        for _ in 0..78 {
+            g.tick();
+        }
+        walk_lift(g, 211, Vec2::NEG_Y * 0.22);
+    })?;
+    redraw(cx)?;
+    save(cx, "board-lift")?;
+    key(cx, "q")?;
+    for (n, name) in [(175, "ride-lift"), (340, "lift-arrival")] {
+        handle.update(cx, |s, _, _| {
+            let g = s.game.as_mut().unwrap();
+            for _ in 0..n {
+                g.tick();
+            }
+        })?;
+        redraw(cx)?;
+        save(cx, name)?;
+    }
+    handle.update(cx, |s, _, _| -> Result<()> {
+        let g = s.game.as_mut().unwrap();
+        ensure!(
+            g.excursion.as_ref().unwrap().lift().unwrap().room() == 111 && g.mood.time_scale == 1.,
+            "The lift didn't reach 111 or triggered the lobby from inside the car"
+        );
+        walk_lift(g, 111, Vec2::NEG_Y * 3.92);
+        ensure!(g.mood.time_scale == 0.75, "Arrival action missing");
+        Ok(())
+    })??;
+    key(cx, "e")?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().excursion.is_none(),
+        "E failed to return"
+    );
     let display = handle.read(cx)?.display.as_ref().unwrap();
     let native = display.native();
     #[cfg(target_os = "macos")]
@@ -1059,7 +1244,7 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         "Expected requested presentation path"
     );
     println!(
-        "GPUI smoke: native={native}, {} draws, {} presentations, click, mouse look, jump, walk, guest, Architect, dance, queue, notes, pause, ending, restart and three-layer mission passed",
+        "GPUI smoke: native={native}, {} draws, {} presentations, click, mouse look, jump, walk, guest, Architect, dance, queue, notes, pause, ending, restart, three-layer mission and round-trip lift passed",
         display.frames, display.presented
     );
     ensure!(display.presented > 0, "No frames were presented");

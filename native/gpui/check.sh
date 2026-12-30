@@ -8,7 +8,7 @@ case "${1:-}" in
   ""|--headless) ;;
   *) echo "Usage: ./check.sh [--headless]" >&2; exit 2 ;;
 esac
-proof="$PWD/.scratch/proof"
+proof="${DREAM_PROOF_DIR:-$PWD/.scratch/proof}"
 mkdir -p "$proof"
 blood=${BLOOD:-"$PWD/../.scratch/blood"}
 if [[ ! -x "$blood" ]]; then

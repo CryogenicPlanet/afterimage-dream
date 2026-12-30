@@ -1,15 +1,18 @@
 mod audio;
+mod avenues;
 mod basin;
 mod bridge;
 #[cfg(test)]
 mod checks;
 mod construction;
 mod crowd;
+mod curvature;
 mod data;
 mod dialogue;
 mod dragon;
 mod dynamics;
 mod effects;
+mod environment;
 mod errand;
 mod events;
 mod evidence;
@@ -17,26 +20,45 @@ mod fire;
 mod game;
 mod geometry;
 mod guest;
+mod guideway;
+mod history;
 mod host;
 mod hotel;
 mod hud;
+mod hyperhotel;
+mod impact;
 mod interaction;
 mod journal;
 mod journey;
+mod mezzanine;
+mod mobius;
 mod native;
 mod navigation;
+mod outdoors;
+mod paradox;
 mod perception;
 mod persona;
 mod photograph;
 #[cfg(any(test, feature = "ui-checks"))]
 mod playtest;
+mod portal;
+mod precipitation;
 mod present;
+mod promenade;
 mod proof;
 mod queue;
+mod railpath;
 mod render;
+mod scenery_edit;
 mod sparks;
 mod stage;
+mod strata;
+mod studies;
+mod thoroughfare;
+mod transit;
+mod vigilance;
 mod wardrobe;
+mod waterloop;
 use anyhow::{Context, Result, ensure};
 use std::{
     path::PathBuf,
@@ -59,22 +81,44 @@ fn main() -> Result<()> {
             "--help" | "-h" => {
                 println!(
                     "After the Vows GPUI [--seed NUMBER] [--frame] [--offline] [--portable] [--size 1280x800]
-Live models (uses the selected signed-in local CLI)
+  --environment FILE.json    Landscape and sky, or named profiles\nLive models (uses the selected signed-in local CLI)
   --agents codex|luna|terra|sonnet    [--architect MODEL] [--guests MODEL]
   --agent-check DIR    Three synthetic live turns, no display or audio.
 Offline checks
   --capture DIR
   --memory DIR
   --album FILE.png
-  --shot FILE.png [--from X,Y,Z --to X,Y,Z] [--at SECONDS] [--rule JS]
-  --bench
+  --shot FILE.png | --bench | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
+    [--layer hotel|platform|archive] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
   --smoke DIR | --smoke-native DIR   (requires --features ui-checks)"
                 );
                 return Ok(());
             }
-            "--agents" | "--architect" | "--guests" | "--agent-check" | "--size" | "--seed"
-            | "--album" | "--capture" | "--memory" | "--smoke" | "--smoke-native" | "--shot"
-            | "--at" | "--from" | "--to" | "--rule" => args
+            "--agents"
+            | "--architect"
+            | "--guests"
+            | "--agent-check"
+            | "--size"
+            | "--seed"
+            | "--album"
+            | "--capture"
+            | "--memory"
+            | "--smoke"
+            | "--smoke-native"
+            | "--shot"
+            | "--sequence"
+            | "--edit"
+            | "--pan"
+            | "--take"
+            | "--environment"
+            | "--export-environment"
+            | "--at"
+            | "--walk"
+            | "--pitch"
+            | "--from"
+            | "--to"
+            | "--rule"
+            | "--layer" => args
                 .next()
                 .filter(|s| !s.starts_with("--"))
                 .with_context(|| format!("Missing value for {key}"))?,
@@ -94,6 +138,7 @@ Offline checks
         "--smoke",
         "--smoke-native",
         "--shot",
+        "--sequence",
         "--bench",
         "--album",
         "--capture",
@@ -104,8 +149,23 @@ Offline checks
     .count();
     ensure!(modes <= 1, "Choose only one check mode");
     ensure!(
-        has("--shot") || !["--at", "--from", "--to", "--rule"].into_iter().any(has),
-        "Camera, time and rule options require --shot"
+        has("--shot")
+            || has("--bench")
+            || has("--sequence")
+            || ![
+                "--at", "--walk", "--pitch", "--from", "--to", "--rule", "--layer"
+            ]
+            .into_iter()
+            .any(has),
+        "Camera, time and rule options require --shot, --bench or --sequence"
+    );
+    ensure!(
+        has("--sequence") || !(has("--edit") || has("--pan") || has("--take")),
+        "--edit, --pan and --take require --sequence"
+    );
+    ensure!(
+        !has("--take") || !(has("--edit") || has("--pan")),
+        "A --take already supplies movement and edits"
     );
     ensure!(
         !has("--portable") || !has("--smoke-native"),
@@ -120,6 +180,13 @@ Offline checks
         (480..=4096).contains(&size[0]) && (300..=3072).contains(&size[1]),
         "Invalid image size."
     );
+    ensure!(
+        !has("--export-environment") || has("--shot") || has("--sequence"),
+        "Export a landscape alongside --shot or --sequence"
+    );
+    if let Some(path) = arg("--environment") {
+        environment::Environment::load_file(path.as_ref(), arg("--layer"))?;
+    }
     let res = data::Resources::locate()?;
     let requested = std::env::var("DREAM_SEED").ok().filter(|_| modes == 0);
     let seed = arg("--seed")
@@ -138,8 +205,33 @@ Offline checks
         ensure!(!has("--offline"), "--agent-check requires live providers");
         return bridge::agent_check(&res, models, path.as_ref());
     }
-    if has("--bench") {
-        return proof::benchmark(&res, seed, size);
+    if has("--bench") || has("--shot") || has("--sequence") {
+        let shot = proof::Still::new(
+            arg("--from"),
+            arg("--to"),
+            arg("--at"),
+            arg("--rule"),
+            arg("--layer"),
+            arg("--walk"),
+            arg("--pitch"),
+        )?;
+        if let Some(path) = arg("--shot").or_else(|| arg("--sequence")) {
+            let pan = arg("--pan").unwrap_or("0").parse::<f32>()?;
+            ensure!(pan.is_finite(), "Expected a finite pan angle in degrees");
+            return shot.save(
+                &res,
+                seed,
+                size,
+                path.as_ref(),
+                arg("--export-environment").map(std::path::Path::new),
+                has("--sequence").then_some(proof::Sequence {
+                    edit: arg("--edit"),
+                    take: arg("--take").map(std::path::Path::new),
+                    pan: pan.to_radians(),
+                }),
+            );
+        }
+        return proof::benchmark(&res, seed, size, &shot);
     }
     if let Some(path) = arg("--album") {
         return proof::album(&res, seed, path.as_ref());
@@ -152,10 +244,6 @@ Offline checks
         let mut r =
             render::Renderer::new(&res, &wgpu::Instance::default(), None, size[0], size[1])?;
         return proof::memory(&mut r, seed, path.as_ref());
-    }
-    if let Some(path) = arg("--shot") {
-        let shot = proof::Still::new(arg("--from"), arg("--to"), arg("--at"), arg("--rule"))?;
-        return shot.save(&res, seed, size, path.as_ref());
     }
     let smoke = if let Some(p) = arg("--smoke").or_else(|| arg("--smoke-native")) {
         ensure!(

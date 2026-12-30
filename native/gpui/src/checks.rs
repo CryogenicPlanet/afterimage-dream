@@ -7,6 +7,8 @@ use crate::{
 };
 use glam::{Vec2, vec2};
 
+mod studies;
+
 const SEED: u32 = 1737324;
 fn scene(seed: u32) -> Game {
     let mut g = Game::new(seed).unwrap();
@@ -26,6 +28,585 @@ fn phase(g: &Game) -> Phase {
     g.director.current.as_ref().unwrap().phase
 }
 
+#[test]
+fn environment_landmarks_can_be_built_repeated_edited_and_removed() {
+    let mut g = scene(613998);
+    let original = g.mood.clone();
+    let make = r#"landmark("clock",0,-49,7,[hoop("gold",[0,0,0],1.2,.042,[90,0,0])],{lift:4,spin:8});echoLandmark("clock",20,-54,3,{bob:1.6})"#;
+    edit(&mut g, make);
+    let built = g.mood.clone();
+    assert_eq!(built.environment.landscape.landmarks[0].placements.len(), 2);
+    assert_eq!(built.props, original.props);
+    let brief = g.world_brief();
+    assert!(brief.contains("clock") && !brief.contains("tube"));
+    let scene = dream_scenery::vista::generate(
+        g.hotel.seed,
+        g.hotel.site.unwrap(),
+        &built.environment.landscape,
+    )
+    .unwrap();
+    let ring = &scene.assemblies[0].model;
+    let min = ring
+        .parts
+        .iter()
+        .flat_map(|p| &p.vertices)
+        .map(|v| v.position[1])
+        .fold(f32::INFINITY, f32::min);
+    assert_eq!(min, 0.);
+    assert!(
+        ring.parts
+            .iter()
+            .flat_map(|p| &p.vertices)
+            .any(|v| v.position[1] > 2.4)
+    );
+    assert!(
+        g.rule(
+            r#"craft("bad",2,3,[hoop("gold",[0,0,0],1.2,.042,[90,0,0])])"#,
+            0
+        )
+        .is_err()
+    );
+    assert_eq!(scene.assemblies[0].anchors.len(), 2);
+    assert_eq!(scene.assemblies[0].anchors[1].bob, 1.6);
+    for code in [
+        r#"echoLandmark("clock",0,0,7)"#,
+        r#"eraseLandmark("clock");echoLandmark("clock",0,-70,7)"#,
+        r#"echoLandmark("clock",4,-55,77)"#,
+        r#"for(let i=0;i<80;i++)echoLandmark("clock",0,-50,2)"#,
+        r#"landmark("clock",6,-53,3,[box("plastic",[0,0,0],[9,9,9])])"#,
+    ] {
+        assert!(g.rule(&format!("w.dark=true;{code}"), 0).is_err(), "{code}");
+        assert_eq!(g.mood, built);
+    }
+    edit(&mut g, r#"adjustLandmark("clock",{x:21,lift:6,spin:-5},2)"#);
+    let p = &g.mood.environment.landscape.landmarks[0].placements;
+    assert_eq!(p[0].spin, 8.);
+    assert_eq!((p[1].x, p[1].lift, p[1].spin), (21., 6., -5.));
+    assert!(g.rule(r#"adjustLandmark("clock",{x:1},0)"#, 0).is_err());
+    edit(
+        &mut g,
+        r#"landmark("clock",12,-52,4,[box("gold",[0,1,0],[1,2,1])])"#,
+    );
+    assert_eq!(
+        g.mood.environment.landscape.landmarks[0].placements.len(),
+        1
+    );
+    edit(&mut g, r#"eraseLandmark("clock")"#);
+    assert_eq!(g.mood, original);
+}
+
+#[test]
+fn outside_each_samples_the_new_map_and_reuses_the_original_lot_ids() {
+    let mut g = scene(613998);
+    let initial = g.mood.clone();
+    edit(&mut g, "landscape({town:0})");
+    let rule = r##"landscape({town:1,modern:1});
+        outsideEach("building",({x,key})=>({lift:8+Math.sin(x*.2),spin:key%2?12:-12,color:"#FFAC11"}))"##;
+    edit(&mut g, rule);
+    let mapped = g.mood.clone();
+    let l = &mapped.environment.landscape;
+    let view = crate::environment::survey(g.hotel.seed, g.hotel.footprint_site(), l).unwrap();
+    let samples = &l.districts[0].samples;
+    assert_eq!(l.districts.len(), 1);
+    assert!(samples.len() > 64);
+    let buildings = view
+        .parcels
+        .iter()
+        .filter(|p| p.kind == "building")
+        .collect::<Vec<_>>();
+    assert_eq!(samples.len(), buildings.len());
+    for p in &buildings {
+        let patch = samples[&p.key];
+        assert!((patch.lift.unwrap() - (8. + (p.base.x * 0.2).sin())).abs() < 1e-4);
+        assert_eq!(patch.color, Some(0xffac11));
+        let spin = if p.key % 2 != 0 { 12f32 } else { -12f32 };
+        assert_eq!(view.instances[p.range.start].motion[2], spin.to_radians());
+    }
+    let brief = g.world_brief();
+    assert!(brief.contains("sampledLots") && !brief.contains("\"samples\":{"));
+    let saved = serde_json::to_string(l).unwrap();
+    assert!(!saved.contains("outsideEach"));
+    assert_eq!(*l, serde_json::from_str(&saved).unwrap());
+    edit(
+        &mut g,
+        &format!("outside('{}',{{spin:0}})", buildings[0].id()),
+    );
+    edit(&mut g, r#"outsideEach("building",p=>({bob:2}))"#);
+    let next = crate::environment::survey(
+        g.hotel.seed,
+        g.hotel.footprint_site(),
+        &g.mood.environment.landscape,
+    )
+    .unwrap();
+    let singled = next
+        .parcels
+        .iter()
+        .find(|p| p.id() == buildings[0].id())
+        .unwrap();
+    assert_eq!(next.instances[singled.range.start].motion[2..], [0., 2.]);
+    edit(&mut g, "restoreOutside()");
+    edit(&mut g, rule);
+    assert_eq!(g.mood, mapped);
+    for bad in [
+        "outsideEach('building',()=>null)",
+        "outsideEach('building',()=>({lift:90}))",
+        "outsideEach('building',()=>({lift:0,typo:7}))",
+        "outsideEach('building',()=>({roll:180,stretch:5,scale:5}))",
+        "outsideEach('building',()=>({bob:2}),[0,0,1])",
+        "outsideEach('building',()=>{landscape({town:0});return {spin:4}})",
+        "outsideEach('building.7',()=>({scale:1}))",
+    ] {
+        assert!(g.rule(&format!("w.dark=true;{bad}"), 0).is_err(), "{bad}");
+        assert_eq!(g.mood, mapped);
+    }
+    edit(&mut g, "resetEnvironment()");
+    assert_eq!(g.mood, initial);
+}
+
+#[test]
+fn environment_aim_at_one_house_change_it_and_restore_it() {
+    let mut g = scene(613998);
+    g.camera.p = vec2(1., -16.6);
+    g.camera.yaw = 0.;
+    g.camera.pitch = 0.;
+    let initial = g.mood.clone();
+    let brief = |g: &Game| serde_json::from_str::<serde_json::Value>(&g.world_brief()).unwrap();
+    let b = brief(&g);
+    let target = b["aimedOutside"]
+        .as_str()
+        .unwrap_or_else(|| panic!("No house in {b}"));
+    assert!(target.starts_with("building."), "{target}");
+    for bad in [
+        "outside('building.4294967294',{lift:4})",
+        "outside('tree',{lift:12},[0,0,1])",
+        "outside('tree',{color:Infinity})",
+        "outside('building',{roll:180,scale:5,stretch:5})",
+        "outside('house',{hidden:true})",
+    ] {
+        assert!(g.rule(&format!("w.dark=true;{bad}"), 0).is_err(), "{bad}");
+        assert_eq!(g.mood, initial);
+    }
+    edit(
+        &mut g,
+        &format!(
+            "outside('{target}',{{color:'#fcba51',roll:180}});outside('{target}',{{lift:23,bob:3,spin:7}})"
+        ),
+    );
+    let l = &g.mood.environment.landscape;
+    assert_eq!(l.districts.len(), 1);
+    let order = &l.districts[0];
+    assert_eq!(order.patch.color, Some(0xfcba51));
+    assert_eq!(order.patch.lift, Some(23.));
+    assert_ne!(brief(&g)["aimedOutside"], target);
+    let map = crate::environment::survey(g.hotel.seed, g.hotel.footprint_site(), l).unwrap();
+    let at = map
+        .parcels
+        .iter()
+        .find(|p| p.id() == target)
+        .unwrap()
+        .center;
+    let v = at - crate::data::xz(g.camera.p, g.camera.eye);
+    g.camera.pitch = (v.y + 1.5).atan2(-v.z);
+    advance(&mut g, 1.4);
+    assert_eq!(brief(&g)["aimedOutside"], target);
+    edit(&mut g, &format!("restoreOutside('{target}')"));
+    assert_eq!(g.mood, initial);
+    edit(
+        &mut g,
+        "outside('lamp',{hidden:true});outside('tree',{hidden:true})",
+    );
+    edit(&mut g, "restoreOutside()");
+    assert_eq!(g.mood, initial);
+}
+#[test]
+fn environment_target_a_screen_but_look_through_a_ring() {
+    let mut g = scene(613998);
+    g.camera.p = vec2(1., -16.6);
+    g.camera.yaw = 0.;
+    g.camera.pitch = 0.;
+    let brief = |g: &Game| serde_json::from_str::<serde_json::Value>(&g.world_brief()).unwrap();
+    let start = brief(&g);
+    edit(
+        &mut g,
+        r#"landmark('Screen',1,-24,3,[box('stone',[0,2.5,0],[1.5,5,.5],0)])"#,
+    );
+    let b = brief(&g);
+    assert!(b["aimedOutside"].is_null());
+    assert_eq!(b["aimedLandmark"]["name"], "Screen");
+    assert_eq!(b["aimedLandmark"]["index"], 1);
+    let base = crate::environment::survey(
+        g.hotel.seed,
+        g.hotel.footprint_site(),
+        &g.mood.environment.landscape,
+    )
+    .unwrap()
+    .assemblies[0]
+        .anchors[0]
+        .transform
+        .w_axis
+        .y;
+    // A suspended, upright hoop with its opening at eye height.
+    let lift = g.camera.eye - (base - 0.08) - 3.4;
+    edit(
+        &mut g,
+        &format!(
+            "eraseLandmark('Screen');landmark('Gate',1,-24,3,[hoop('gold',[0,1.13,0],1,.075,[90,0,0])],{{lift:{lift}}})"
+        ),
+    );
+    let looking = brief(&g);
+    assert_eq!(looking["aimedOutside"], start["aimedOutside"]);
+    assert!(looking["aimedLandmark"].is_null());
+    g.camera.yaw = -(3f32 / 7.4).atan();
+    assert_eq!(brief(&g)["aimedLandmark"]["name"], "Gate");
+}
+
+#[test]
+fn environment_overlapping_selections_maintain_per_field_precedence() {
+    let mut g = scene(613998);
+    edit(
+        &mut g,
+        "outside('building',{color:0xff0000});outside('building.14',{color:0x0000ff});outside('building',{bob:2})",
+    );
+    let map = crate::environment::survey(
+        g.hotel.seed,
+        g.hotel.footprint_site(),
+        &g.mood.environment.landscape,
+    )
+    .unwrap();
+    let blue = map
+        .parcels
+        .iter()
+        .find(|p| p.id() == "building.14")
+        .unwrap();
+    let parts = &map.instances[blue.range.clone()];
+    assert!(parts.iter().all(|i| i.color < 256 && i.motion[3] == 2.));
+    edit(&mut g, "restoreOutside('building.14')");
+    let map = crate::environment::survey(
+        g.hotel.seed,
+        g.hotel.footprint_site(),
+        &g.mood.environment.landscape,
+    )
+    .unwrap();
+    assert!(
+        map.instances[blue.range.clone()]
+            .iter()
+            .all(|i| i.color >= 65536 && i.motion[3] == 2.)
+    );
+}
+
+#[test]
+fn environment_edits_are_atomic_and_do_not_restart_the_set() {
+    let mut g = scene(613998);
+    let before = g.mood.clone();
+    let revision = g.hotel.revision;
+    for invalid in [
+        "landscape({town:4})",
+        "sky({ridges:10})",
+        "landscape({sno:1})",
+        "sculpt(1,2,3,Infinity)",
+        "planet(1,2,3,0xff000000)",
+        "for(let i=0;i<25;i++)sculpt(7,8,9,1)",
+    ] {
+        assert!(
+            g.rule(&format!("w.dark=true;{invalid}"), 0).is_err(),
+            "{invalid}"
+        );
+        assert_eq!(g.mood, before);
+    }
+    let bad = g
+        .rule("landscape({waterOffset:-5})", 0)
+        .unwrap_err()
+        .to_string();
+    assert!(bad.contains("waterOffset") && bad.contains("town"), "{bad}");
+    edit(&mut g, "fallCandle()");
+    advance(&mut g, 1.);
+    let fallen = g.world.stands.iter().filter(|s| !s.upright).count();
+    assert!(fallen > 0);
+    let until = g.people[2].directed;
+    let result=g.rule("sky({aurora:1,moon:0});landscape({town:0,lake:'#7744f9'});planet(8,24,6,0x9a42bc,true);sculpt(1,-50,20,14)",0).unwrap();
+    assert!(result.contains("town") && result.contains("aurora"));
+    assert_eq!(g.hotel.revision, revision);
+    assert_eq!(g.world.stands.iter().filter(|s| !s.upright).count(), fallen);
+    assert_eq!(g.people[2].directed, until);
+    assert_eq!(g.mood.environment.landscape.lake, 0x7744f9);
+    assert!(g.mood.environment.sky.bodies[0].rings);
+    edit(&mut g, "undoSculpt();clearPlanets()");
+    assert!(g.mood.environment.landscape.brushes.is_empty());
+    assert!(g.mood.environment.sky.bodies.is_empty());
+    edit(&mut g, "resetEnvironment()");
+    assert_eq!(g.mood.environment, before.environment);
+}
+#[test]
+fn environment_fields_have_real_scale_aim_and_witnesses() {
+    let mut g = scene(SEED);
+    g.camera.p = vec2(5.49, -16.62);
+    g.camera.yaw = 0.;
+    g.camera.pitch = -0.55;
+    g.people[0].pos = vec2(0., -14.);
+    g.people[7].pos = vec2(0., 12.35);
+    let brief: serde_json::Value = serde_json::from_str(&g.world_brief()).unwrap();
+    let view = &brief["view"];
+    assert!(view["terrainHitXYZ"][2].as_f64().unwrap() < -25.);
+    assert!(
+        view["ahead_X_Z_surfaceY_clearRadius_liftOverRidge"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 6
+    );
+    edit(&mut g, "sculpt(5,-54,14,11)");
+    assert!(
+        g.people[0]
+            .observation
+            .as_ref()
+            .is_some_and(|s| s.contains("ground rises"))
+    );
+    assert!(g.people[7].observation.is_none());
+    assert!(
+        !g.prompt_for(Channel::Guest(7), "Hi", false)
+            .contains("ground rises")
+    );
+    edit(
+        &mut g,
+        r#"mapField("rise",(x,z)=>8*Math.cos(Math.hypot(x,z)*0.15));mapField("forest",(x,z)=>x<0?.94:0);mapField("town",(x,z)=>z<-72?1:0)"#,
+    );
+    let land = &g.mood.environment.landscape;
+    assert_eq!(land.fields.rise_at(Vec2::ZERO), 8.);
+    assert!((land.fields.forest_at(vec2(-32., 0.), 0.) - 0.94).abs() < 1e-5);
+    assert_eq!(land.fields.town_at(vec2(-4., 0.), 1.), 0.);
+    assert!(
+        g.world_brief().len() < 5000,
+        "{} bytes",
+        g.world_brief().len()
+    );
+    let before = g.mood.clone();
+    for s in [
+        "mapField('snow',()=>1)",
+        "mapField('forest',()=>200)",
+        "mapField('rise',()=>NaN)",
+        "landscape({fields:{rise:[2,4,8]}})",
+    ] {
+        assert!(g.rule(s, 0).is_err(), "{s}");
+        assert_eq!(g.mood, before);
+    }
+    edit(&mut g, "clearField('rise');landscape({forest:1,town:0})");
+    assert_eq!(g.mood.environment.landscape.fields, Default::default());
+}
+#[test]
+fn environment_dense_repeated_edit_and_reset() {
+    let mut g = scene(SEED);
+    let original = g.mood.environment.clone();
+    let mut times = vec![];
+    for _ in 0..6 {
+        let start = std::time::Instant::now();
+        edit(
+            &mut g,
+            r#"mapField("rise",(x,z)=>Math.sin(x*.13)*Math.cos(z*.1)*25);mapField("town",(x,z)=>1-Math.min(1,Math.abs(x*z)*.001));mapField("forest",(x,z)=>Math.abs(Math.cos((x+z)*.08)));sky({moon:5.5})"#,
+        );
+        times.push(start.elapsed());
+        assert!(g.mood.environment.landscape.fields.forest.len() > 3000);
+        edit(&mut g, "sky({aurora:1})");
+        edit(&mut g, "resetEnvironment()");
+        assert_eq!(g.mood.environment, original);
+    }
+    eprintln!("Triple field timings {times:?}");
+    assert!(g.rule("while(true){}", 0).is_err());
+    assert_eq!(g.mood.environment, original);
+}
+#[test]
+fn environment_edits_follow_the_active_visit_and_queue() {
+    let mut g = Game::new(SEED).unwrap();
+    g.enable_frame();
+    g.start();
+    edit(
+        &mut g,
+        "inSeconds(3,'sky({aurora:1.5});landscape({forest:0.81})')",
+    );
+    edit(&mut g, "sky({stars:2});landscape({town:0})");
+    assert_eq!(g.mood.environment.sky.aurora, 0.);
+    let hotel = g.mood.environment.clone();
+    descend(&mut g, 0);
+    edit(&mut g, "holdTrain()");
+    let rail = g.mood.environment.clone();
+    assert_ne!(rail, hotel);
+    assert!(g.persona(Channel::Architect).contains("sculpt("));
+    edit(&mut g, "landscape({relief:2.9});sky({moon:6})");
+    let snowy = g.mood.environment.clone();
+    descend(&mut g, 2);
+    let glass = g.mood.environment.clone();
+    assert_eq!(glass.landscape.town, 0.);
+    assert_ne!(snowy, glass);
+    edit(&mut g, "planet(2,37,3,'#884422')");
+    advance(&mut g, 4.);
+    edit(&mut g, "resetEnvironment()");
+    assert_eq!(g.mood.environment, glass);
+    g.wake().unwrap();
+    assert_eq!(g.mood.environment, snowy);
+    edit(&mut g, "resetEnvironment()");
+    assert_eq!(g.mood.environment, rail);
+    g.wake().unwrap();
+    assert_eq!(g.mood.environment, hotel);
+    advance(&mut g, 4.);
+    assert!(g.queue.is_empty());
+    assert_eq!(g.mood.environment.sky.aurora, 1.5);
+    assert_eq!(g.mood.environment.sky.stars, 2.);
+    assert_eq!(g.mood.environment.landscape.town, 0.);
+}
+
+#[test]
+fn scenery_edit_a_car_and_walk_below_the_real_mesh() {
+    let mut g = scene(613998);
+    let point = vec2(-6., 13.5);
+    let start = vec2(-6., 10.);
+    assert!(!g.nav.player(point, 0.));
+    g.camera.p = start;
+    g.camera.yaw = std::f32::consts::PI;
+    g.camera.pitch = -0.27;
+    let brief: serde_json::Value = serde_json::from_str(&g.world_brief()).unwrap();
+    assert_eq!(brief["aimedFixture"], "car.1");
+    let count = g.hotel.solids.len();
+    g.walk(point - start);
+    assert!(g.camera.p.distance(point) > 1.);
+    g.camera.p = start;
+    edit(&mut g, "alter('car.1',{lift:2.5,metal:.9,color:'#8194d3'})");
+    assert!(g.nav.player(point, 0.) && g.nav.clear(point));
+    assert!(!g.nav.player(point, 1.));
+    assert!(!g.nav.player(vec2(-12., 13.5), 0.));
+    assert_eq!(g.hotel.solids.len(), count);
+    g.walk(point - start);
+    assert!(g.camera.p.distance(point) < 0.03);
+    let old = g.hotel.revision;
+    assert!(g.rule("restoreFixture('car')", 0).is_err());
+    assert_eq!(old, g.hotel.revision);
+    g.camera.p = start;
+    edit(&mut g, "alter('car',{hidden:true})");
+    assert!(g.nav.player(vec2(-12., 13.5), 0.));
+    assert!(g.hotel.solids.len() < count);
+    edit(&mut g, "restoreFixture('car')");
+    assert_eq!(g.hotel.solids.len(), count);
+    assert!(!g.nav.player(point, 0.));
+}
+#[test]
+fn scenery_clue_moves_with_suitcase_and_undo_recovers_it() {
+    let mut g = scene(613998);
+    let trace = |g: &Game| {
+        g.hotel
+            .traces
+            .iter()
+            .find(|t| t.room == "garage")
+            .map(|t| t.point)
+    };
+    let start = trace(&g).unwrap();
+    let old = g.mood.clone();
+    for s in [
+        "alter('imaginary',{hidden:true})",
+        "alter('floor',{hidden:true})",
+        "alter('table',{scale:-1})",
+        "alter('car',{x:1,z:3})",
+        "alter('wall.1',{lift:1})",
+        "alter('chair.1',{glow:12})",
+        "alter('car',{color:0xfefefe,lift:Infinity})",
+        "alter('table.1',{texture:'wood'})",
+        "sky({moon:7});alter('car.1',{x:0/0,color:1})",
+    ] {
+        assert!(g.rule(&format!("w.dark=true;{s}"), 0).is_err(), "{s}");
+        assert_eq!(g.mood, old);
+    }
+    edit(
+        &mut g,
+        "alter('suitcase.2',{x:3.1,z:14.2,yaw:45,scale:1.5})",
+    );
+    let moved = trace(&g).unwrap();
+    assert!(moved.distance(glam::vec3(3.1, 0.825, 14.2)) < 0.001);
+    assert!(!g.nav.player(vec2(3.1, 14.2), 0.));
+    edit(&mut g, "alter('suitcase.2',{hidden:true})");
+    assert!(trace(&g).is_none());
+    edit(&mut g, "restoreFixture()");
+    assert_eq!(trace(&g), Some(start));
+    assert_eq!(g.mood, old);
+}
+#[test]
+fn scenery_changes_follow_the_active_room_and_a_custom_object() {
+    let mut g = Game::new(SEED).unwrap();
+    g.enable_frame();
+    g.start();
+    edit(
+        &mut g,
+        "alter('chair',{lift:2.4});alter('floor',{texture:'wood',color:'#c58565'})",
+    );
+    let count = g.hotel.solids.len();
+    let start = g.mood.fixes.clone();
+    descend(&mut g, 0);
+    assert!(g.mood.fixes.is_empty());
+    let n = g.hotel.solids.len();
+    edit(&mut g, "alter('bench',{hidden:true})");
+    assert!(g.hotel.solids.len() < n);
+    assert!(g.rule("alter('car',{hidden:true})", 0).is_err());
+    descend(&mut g, 2);
+    edit(&mut g, "alter('tree',{hidden:true})");
+    assert!(
+        g.hotel
+            .fixtures
+            .all
+            .iter()
+            .filter(|f| f.kind == "tree")
+            .all(|f| f.hidden())
+    );
+    assert!(g.rule("alter('cabinet',{hidden:true})", 0).is_err());
+    g.wake().unwrap();
+    assert!(g.hotel.fixtures.get("bench.1").unwrap().hidden());
+    g.wake().unwrap();
+    assert_eq!(g.mood.fixes, start);
+    assert_eq!(g.hotel.solids.len(), count);
+    edit(
+        &mut g,
+        "craft('column',-6,10,[box('stone',[0,1,0],[1,2,1])])",
+    );
+    assert!(!g.nav.player(vec2(-6., 10.), 0.));
+    edit(
+        &mut g,
+        "moveProp('column',-6,10,-5,10);styleProp('column',-5,10,{glow:2,lift:2,scale:.5})",
+    );
+    assert!(g.nav.player(vec2(-6., 10.), 0.) && g.nav.player(vec2(-5., 10.), 0.));
+    assert!(!g.nav.player(vec2(-5., 10.), 1.));
+}
+#[test]
+fn scenery_colliders_follow_the_composed_transform() {
+    let mut g = scene(SEED);
+    edit(&mut g, "alter('chair.2',{yaw:-45})");
+    let solids =
+        |id: &str| g.hotel.solids[g.hotel.fixtures.get(id).unwrap().solids.clone()].to_vec();
+    let a = solids("chair.1");
+    let b = solids("chair.2");
+    assert!(!a.is_empty() && a.len() == b.len());
+    for (a, b) in a.iter().zip(b) {
+        assert!(a.size.abs_diff_eq(b.size, 0.0001));
+    }
+    edit(
+        &mut g,
+        "craft('plaque',-6,10,[box('stone',[0,.02,0],[.8,.04,.8])])",
+    );
+    let p = || vec2(-6., 10.);
+    assert!(g.nav.player(p(), 0.));
+    edit(&mut g, "styleProp('plaque',-6,10,{lift:1.26})");
+    assert!(!g.nav.player(p(), 0.));
+    edit(&mut g, "styleProp('plaque',-6,10,{lift:0,scale:5})");
+    assert!(!g.nav.player(p(), 0.));
+}
+#[test]
+fn scenery_colliders_use_the_final_vertices_of_authored_rotated_parts() {
+    let mut g = scene(SEED);
+    edit(
+        &mut g,
+        "craft('thin',-6,10,[box('stone',[0,1,0],[4,2,.1],0,[0,45,0])]);styleProp('thin',-6,10,{yaw:-45})",
+    );
+    let slab = g.hotel.solids.iter().find(|s| {
+        s.size.x > 3.99 && s.size.x < 4.01 && s.size.y > 1.99 && s.size.y < 2.01 && s.size.z < 0.11
+    });
+    assert!(slab.is_some());
+    assert!(!g.nav.player(vec2(-6., 10.), 0.));
+    assert!(g.nav.player(vec2(-6., 10.6), 0.));
+}
 #[test]
 fn intro_controls_clock_and_ending() {
     let mut g = Game::new(SEED).unwrap();
@@ -118,7 +699,26 @@ fn interrupted_reception_and_witnessed_key() {
     advance(&mut g, 8.);
     assert!(!g.opened.contains("observed"), "Looking at the ceiling");
     g.camera.pitch = -0.12;
-    advance(&mut g, 2.);
+    edit(&mut g, "roam('outside')");
+    advance(&mut g, 1.1);
+    assert!(
+        !g.opened.contains("observed"),
+        "Only the body is facing the key"
+    );
+    assert!(g.return_inside());
+    advance(&mut g, 0.45);
+    assert!(g.director.current.as_ref().unwrap().sight > 0.);
+    edit(
+        &mut g,
+        "animate('Screen',box('stone',[0,1.5,0],[3,3,.1]),[0,14.3],{solid:false,ground:false,face:false})",
+    );
+    advance(&mut g, 1.);
+    assert!(!g.opened.contains("observed"));
+    assert_eq!(g.director.current.as_ref().unwrap().sight, 0.);
+    edit(&mut g, "eraseMotion('Screen')");
+    advance(&mut g, 0.5);
+    assert!(!g.opened.contains("observed"), "Sight must be continuous");
+    advance(&mut g, 0.5);
     assert!(
         g.opened.contains("observed"),
         "{:?} {} {}",
@@ -131,6 +731,130 @@ fn interrupted_reception_and_witnessed_key() {
     assert_ne!(g.people[1].gesture, Gesture::Duet);
     assert!(g.people[0].activity.contains("Escaping"));
 }
+#[test]
+fn damaged_film_waits_for_the_photographer_to_try_the_shutter() {
+    let mut g = scene(613998);
+    advance(&mut g, 112.);
+    let ada = role("photographer");
+    let request = "make the camera film broken so when they try to take a photo it doesn't work";
+    let observed = g.people[ada].observation.clone();
+    let mut company = crate::bridge::Company::new(&Resources::locate().unwrap(), true);
+    company.ask(&mut g, Channel::Architect, request, false);
+    let line = g.dialogue.context(Channel::Architect);
+    assert!(line.contains("film"), "{line}");
+    assert_eq!(g.people[ada].observation, observed);
+    assert!(
+        !g.prompt_for(Channel::Guest(ada), "How’s the camera?", false)
+            .contains("jammed")
+    );
+    assert!(
+        g.prompt_for(Channel::Architect, "", false)
+            .contains("jammed")
+    );
+    edit(&mut g, "after('portrait','hem(true)')");
+    advance(&mut g, 10.);
+    assert_eq!(phase(&g), Phase::Live);
+    assert!(g.director.flash_until < g.time());
+    assert!(!g.status().contains("jam"));
+    advance(&mut g, 1.6);
+    assert!(g.status().contains("jam"), "{}", g.status());
+    assert!(
+        g.people[ada]
+            .observation
+            .as_deref()
+            .unwrap_or("")
+            .contains("film")
+    );
+    assert!(
+        g.local_reply(ada, "What happened to the film?")
+            .contains("film")
+    );
+    assert!(g.director.flash_until < g.time());
+    assert_eq!(g.people[ada].gesture, Gesture::Camera);
+    for _ in 0..20 * 60 {
+        g.tick();
+        assert!(g.director.flash_until < g.time());
+    }
+    assert!(g.queue.is_empty() && g.people[0].hem_since.is_none());
+    assert!(g.director.current.is_none());
+    advance(&mut g, 39.);
+    assert!(g.director.live() && g.director.current.as_ref().unwrap().duet());
+}
+
+#[test]
+fn repairing_the_film_saves_the_same_group_photo() {
+    let mut g = scene(613998);
+    g.queue_request("when the photo starts, jam the camera", true)
+        .unwrap()
+        .unwrap();
+    g.queue_request("after the photo, lights out", true)
+        .unwrap()
+        .unwrap();
+    advance(&mut g, 123.5);
+    assert!(g.status().contains("jam"));
+    assert!(g.director.pose().camera_down > 0.9);
+    assert!(!g.mood.dark && !g.queue.is_empty());
+    g.quick_effect("reload Ada’s camera").unwrap().unwrap();
+    advance(&mut g, 0.8);
+    assert!(g.director.flash_until < 0. && g.director.pose().camera_down == 0.);
+    advance(&mut g, 1.);
+    assert!(g.director.flash_until > 124.);
+    advance(&mut g, 20.);
+    assert!(g.mood.dark && g.queue.is_empty());
+    assert!(g.quick_effect("don't break the camera").is_none());
+    assert!(g.quick_effect("break Nico's camera").is_none());
+    assert!(g.quick_effect("when it snows jam the film").is_none());
+}
+
+#[test]
+fn film_and_failed_exposures_are_local_to_a_visit_and_recoverable() {
+    use crate::photograph::Film;
+    let mut g = scene(SEED);
+    g.enable_frame();
+    edit(&mut g, "jamCamera()");
+    descend(&mut g, 0);
+    assert_eq!(g.set.film, Film::Ready);
+    edit(&mut g, "holdTrain()");
+    descend(&mut g, 2);
+    assert!(g.rule("w.dark=true;jamCamera()", 0).is_err());
+    assert!(!g.mood.dark);
+    use_at(&mut g, "lamp", vec2(1.45, 0.));
+    use_at(&mut g, "negative", vec2(0., 1.36));
+    g.wake().unwrap();
+    g.queue_request("when the photo starts, break the film", true)
+        .unwrap()
+        .unwrap();
+    g.queue_request("after the photo, set gravity to 20%", true)
+        .unwrap()
+        .unwrap();
+    g.request_picture(dream_layers::Method::Timer).unwrap();
+    g.camera.p = vec2(-3.77, 7.9);
+    advance(&mut g, 25.);
+    assert!(g.set.countdown_started && g.set.shoot.is_some());
+    assert_eq!(g.set.film, Film::Stalled);
+    assert!(g.set.exposure.is_none() && g.contract().unwrap().idea().is_none());
+    assert!(g.mood.gravity == 1. && !g.queue.is_empty());
+    g.quick_effect("replace the film").unwrap().unwrap();
+    advance(&mut g, 1.);
+    assert!(g.set.exposure.is_none());
+    advance(&mut g, 8.);
+    assert!(g.set.exposure.is_some() && g.contract().unwrap().idea().is_some());
+    assert!(
+        (g.mood.gravity - 0.2).abs() < 0.001 && g.queue.is_empty(),
+        "gravity {}, queue {:?}, {}",
+        g.mood.gravity,
+        g.queue.ids(),
+        g.dialogue.context(Channel::Architect)
+    );
+    g.wake().unwrap();
+    assert_eq!(g.set.film, Film::Jammed);
+    advance(&mut g, 40.);
+    assert!(g.r.outcome == 0 && g.set.exposure.is_none() && g.set.film == Film::Stalled);
+    edit(&mut g, "reloadCamera()");
+    advance(&mut g, 12.);
+    assert!(g.r.outcome == 1 && g.set.exposure.is_some());
+}
+
 #[test]
 fn group_photo_needs_light() {
     let mut g = scene(SEED);
@@ -1087,8 +1811,103 @@ fn witnessing_the_drawer_uses_pitch_and_keeps_the_print_in_hand() {
     }
     assert!(g.contract().unwrap().memory().is_none());
     g.camera.pitch = -0.15;
+    edit(&mut g, "roam('outside')");
     advance(&mut g, 0.1);
+    assert!(
+        g.contract().unwrap().memory().is_none(),
+        "Outside the archive"
+    );
+    assert!(g.return_inside());
+    g.camera.pitch = -0.35; // Aim at the drawer instead of starting a conversation.
+    assert_eq!(g.fixture().map(|(id, _)| id), Some("cabinet"));
+    edit(
+        &mut g,
+        "animate('Screen',box('stone',[0,1.5,0],[3,3,.1]),[2.96,-4.63],{solid:false,ground:false,face:false})",
+    );
+    advance(&mut g, 0.1);
+    assert!(g.contract().unwrap().memory().is_none());
+    assert!(g.fixture().is_none_or(|(id, _)| id != "cabinet"));
+    edit(
+        &mut g,
+        "retime('Screen',{route:[[2.96,-4.63],[0,-4.63]],speed:4})",
+    );
+    advance(&mut g, 0.75);
     assert!(g.contract().unwrap().memory().is_some());
+}
+
+#[test]
+fn a_moving_screen_resets_the_shutter_but_a_glazed_opening_does_not() {
+    let mut g = scene(SEED);
+    g.enable_frame();
+    descend(&mut g, 0);
+    g.camera.p = vec2(-3.77, 7.9);
+    g.request_picture(dream_layers::Method::Timer).unwrap();
+    for _ in 0..20 * 60 {
+        g.tick();
+        if g.set.countdown_started {
+            break;
+        }
+    }
+    assert!(g.set.countdown_started);
+    advance(&mut g, 1.);
+    assert!(g.set.shoot.as_ref().unwrap().ready());
+    edit(
+        &mut g,
+        "animate('Screen',box('stone',[0,1.63,0],[3.5,3.2,.12]),[-2,1.5],{solid:false,ground:false,face:false})",
+    );
+    advance(&mut g, 4.);
+    assert!(g.set.exposure.is_none());
+    assert!(!g.set.shoot.as_ref().unwrap().ready());
+
+    // Both rays pass through the mesh bounds and glass, missing the rim.
+    edit(
+        &mut g,
+        "retime('Screen',{parts:[hoop('stone',[0,1.48,0],.74,.065,[90,0,0]),box('glass',[0,1.48,0],[1.6,1.6,.05])]})",
+    );
+    advance(&mut g, 2.5);
+    assert!(
+        g.set.exposure.is_none(),
+        "The three-second timer must restart"
+    );
+    advance(&mut g, 5.);
+    assert!(g.set.exposure.is_some());
+}
+
+#[test]
+fn motion_between_the_keeper_and_mirror_blocks_the_reflection() {
+    let mut g = scene(SEED);
+    g.enable_frame();
+    descend(&mut g, 0);
+    g.camera.p = vec2(-3.77, 7.9);
+    // At z=1.5 the two rays from the lens pass to the left of this strip.
+    edit(
+        &mut g,
+        "animate('Strip',box('stone',[0,1.5,0],[.26,2,.1]),[-.295,1.5],{solid:false,ground:false,face:false})",
+    );
+    g.request_picture(dream_layers::Method::Reflection).unwrap();
+    advance(&mut g, 16.);
+    assert!(!g.set.countdown_started && g.set.exposure.is_none());
+    edit(&mut g, "eraseMotion('Strip')");
+    advance(&mut g, 7.);
+    assert!(g.set.exposure.is_some());
+}
+
+#[test]
+fn clue_occlusion_tracks_the_eye_and_the_performers_floor() {
+    let mut g = scene(SEED);
+    g.camera.p = vec2(0., 7.5);
+    g.camera.eye = 2.37;
+    g.camera.pitch = -0.2;
+    g.people[2].pos = vec2(0., 4.5);
+    edit(
+        &mut g,
+        "animate('Strip',box('stone',[0,1.82,0],[2,.14,.1]),[0,6],{solid:false,ground:false,face:false})",
+    );
+    assert!(!g.sees_clue(2));
+    g.people[2].floor = 0.75;
+    assert!(g.sees_clue(2));
+    g.camera.eye = 1.63;
+    assert!(!g.sees_clue(2));
 }
 
 #[test]
@@ -1337,6 +2156,166 @@ fn fitting_the_outside_of_a_hollow_prop_preserves_an_exit() {
 }
 
 #[test]
+fn a_hollow_prop_cannot_seal_the_return_point_while_roaming() {
+    let mut g = scene(613998);
+    g.camera.p = vec2(0., -3.);
+    let body = g.camera.p;
+    edit(&mut g, "roam('bridge')");
+    let eye = g.viewpoint().p;
+    let old = g.mood.clone();
+    let revision = g.hotel.revision;
+    let cage = "craft('planter',0,-3,[radial(4,0,box('wood',[0,.4,.55],[1.2,.8,.1],0))])";
+    for suffix in ["", ";returnInside()"] {
+        let err = g
+            .rule(&format!("w.dark=true;{cage}{suffix}"), 0)
+            .unwrap_err();
+        assert!(err.to_string().contains("way out"), "{err}");
+        assert_eq!(g.mood, old);
+        assert_eq!(g.hotel.revision, revision);
+        assert_eq!(g.viewpoint().p, eye);
+    }
+    assert!(g.return_inside());
+    assert_eq!(g.viewpoint().p, body);
+    g.walk(Vec2::Y);
+    assert!(g.camera.p.distance(body) > 0.99);
+}
+
+const BOOTH: &str = "craft('booth',0,-3,[
+    box('wood',[0,.9,-.75],[2,1.8,.1],0),
+    box('wood',[-.95,.9,0],[.1,1.8,1.6],0),
+    box('wood',[.95,.9,0],[.1,1.8,1.6],0)])";
+
+#[test]
+fn a_screen_across_the_last_opening_moves_only_when_placement_is_flexible() {
+    let mut g = scene(SEED);
+    g.camera.p = vec2(0., -3.);
+    edit(&mut g, BOOTH);
+    let screen = "craft('screen',0,-2.25,[box('wood',[0,.9,0],[1.8,1.8,.1],0)])";
+    assert!(
+        g.execute_rule(screen, 0, Some("Place it exactly here"))
+            .is_err()
+    );
+    let (receipt, _) = g.execute_rule(screen, 0, Some("Put up a screen")).unwrap();
+    let at = g.mood.props.last().unwrap().at();
+    assert!(receipt.contains(&format!("x={:.2}, z={:.2}", at.x, at.y)));
+    assert!((0.5..=1.801).contains(&at.distance(vec2(0., -2.25))));
+    // Walk around the corner through the gap between booth and screen.
+    g.walk(vec2(0., 1.05));
+    g.walk(Vec2::X * 1.7);
+    assert!(g.camera.p.x > 1.6);
+}
+
+#[test]
+fn restoring_two_stands_together_keeps_an_exit_open() {
+    let mut g = scene(SEED);
+    g.camera.p = vec2(0., -3.);
+    edit(
+        &mut g,
+        "create('candelabra',-.35,-2.25);create('candelabra',.35,-2.25);
+        fallCandle(-.35,-2.25);fallCandle(.35,-2.25)",
+    );
+    edit(&mut g, BOOTH);
+    edit(&mut g, "restoreCandles()");
+    let upright = g
+        .world
+        .stands
+        .iter()
+        .filter(|s| s.upright && s.prop.z == -2.25)
+        .count();
+    assert_eq!(upright, 1);
+    assert!(g.rule("restoreCandles()", 0).is_err());
+}
+
+#[test]
+fn a_bent_player_sized_passage_is_an_exit_even_when_guests_cannot_fit() {
+    use crate::navigation::{Routes, Solid};
+    let origin = Vec2::ZERO;
+    let open = Routes::within(vec![], &[], None).unwrap();
+    let mut walls = vec![
+        Solid::base(0.5, -0.32, 2., 2., 0.1),
+        Solid::base(-0.32, 0., 0.1, 2., 1.5),
+        Solid::base(0.95, 1., 0.1, 2., 3.),
+        Solid::base(-0.1, 1.5, 1., 2., 2.46),
+    ];
+    let bent = Routes::within(walls.clone(), &[], None).unwrap();
+    assert!(bent.player(origin, 0.) && !bent.clear(origin));
+    assert!(!open.seals_player_in(origin, |q| bent.player(q, 0.)));
+    walls.push(Solid::base(0.65, 1.1, 0.6, 2., 0.1));
+    let shut = Routes::within(walls, &[], None).unwrap();
+    assert!(bent.seals_player_in(origin, |q| shut.player(q, 0.)));
+    assert!(!shut.seals_player_in(origin, |q| shut.player(q, 0.)));
+}
+
+#[test]
+fn fluted_glass_tracks_the_ribs_at_both_distances() {
+    use dream_scenery::Detail;
+    let w = Mood::new(&Dream::new(SEED));
+    let change = Change::parse(&w,
+        r#"craft("pendant",0,0,fluted("roseglass",[[0.5,1],[0.5,2]],{count:12,twist:30,scallop:.06}),true)"#,
+    ).unwrap();
+    let design = change.w.props.last().unwrap().design.as_ref().unwrap();
+    let near = design.generate(Detail::Near).unwrap();
+    let far = design.generate(Detail::Far).unwrap();
+    assert_eq!(near.boxes, far.boxes);
+    for mesh in [near, far] {
+        let skin = &mesh.parts[0];
+        assert!(skin.color[0] > skin.color[2] && skin.color[3] < 1.);
+        let vertices = &skin.vertices;
+        for y in [1., 2.] {
+            let offset = (y - 1.) * std::f32::consts::PI / 6.;
+            for i in 0..12 {
+                let a = i as f32 * std::f32::consts::TAU / 12. + offset;
+                let p = glam::vec3(a.sin() * 0.5, y, a.cos() * 0.5);
+                assert!(
+                    vertices
+                        .iter()
+                        .any(|v| glam::Vec3::from(v.position).distance(p) < 1e-5)
+                );
+            }
+        }
+        assert!(
+            vertices
+                .iter()
+                .any(|v| v.position[0].hypot(v.position[2]) > 0.51
+                    && (v.position[1] - 1.06).abs() < 1e-5)
+        );
+    }
+    // A directly supplied design must obey the same limits as the helper.
+    for invalid in ["[1,0,0]", "[33,0,0]", "[8,361,0]", "[8,0,.51]"] {
+        let rule = format!(
+            r#"const p=turn("glass",[[.5,1],[.5,2]]);p.form.flutes={invalid};craft("pendant",0,0,[p],true)"#
+        );
+        assert!(Change::parse(&w, &rule).is_err());
+    }
+}
+
+#[test]
+fn fluted_fringe_keeps_the_rim_and_spreads_ribbons_across_phases() {
+    let mut g = scene(613998);
+    edit(
+        &mut g,
+        r#"
+        const parts=fringe("light",.4,0,2,{count:36,ribbons:12});
+        for (const {articulation:{parts:rows}} of parts) {
+            if (rows.filter(p=>p.finish==="prism").length!==4 ||
+                rows.filter(p=>p.finish==="fibre").length!==8) throw Error("uneven phases");
+            for (const p of rows) {
+                const a=p.form.sections[0], b=p.form.sections.at(-1);
+                if (Math.abs(Math.hypot(a[0],a[2])-.4)>1e-6 || a[1]!==0 ||
+                    b[3]!==0 || b[4]!==0) throw Error("loose rim or blunt tip");
+            }
+        }
+        animate("pendant",[fluted("prism",[[.4,0],[.6,.23],[.2,.5]],
+            {count:32,trim:"prism",beads:"opal"}),parts],"aisle",{lift:3,solid:false});
+    "#,
+    );
+    assert!(
+        g.rule(r#"fringe("light",.4,0,2,{count:5,ribbons:6})"#, 0)
+            .is_err()
+    );
+}
+
+#[test]
 fn an_aimed_mount_keeps_its_lens_and_collars_on_the_sight_line() {
     use dream_scenery::{
         Detail,
@@ -1515,6 +2494,124 @@ fn held_delayed_and_cancelled_photos_do_not_fire_early() {
 }
 
 #[test]
+fn sequences_validate_every_body_before_mutating_the_world() {
+    let mut g = scene(613998);
+    let before = g.mood.clone();
+    for invalid in [
+        "afterSeconds(2,'timeScale(4)')",
+        "afterSeconds(0,'w.dark=true')",
+        "afterSeconds(999,'w.dark=true')",
+        "onLap(0,'w.dark=true')",
+        "onArrival('  ','w.dark=true')",
+        "onArrival('a\\nb','w.dark=true')",
+        "onArrival('x'.repeat(37),'w.dark=true')",
+        "onFold(' ')",
+        "onFold('broken(')",
+        r#"onFold("inSeconds(2,'hem(true)')")"#,
+        "after('curtain','w.dark=true')",
+        "afterSeconds(1,'holdTrain()')",
+        "cancel('dance');after('dance','w.dark=true')",
+        "for(let i=0;i<8;++i)onFold('w.dark=true')",
+    ] {
+        let script = format!("fold({{seconds:2}});inSeconds(1,'w.gravity=.2');{invalid}");
+        assert!(g.rule(&script, 0).is_err(), "{invalid}");
+        assert!(g.queue.is_empty() && g.mood == before && !g.folded());
+    }
+    edit(&mut g, "for(let i=1;i<=7;i++)inSeconds(i,'w.dark=true')");
+    assert!(
+        g.rule("w.dark=true;onFold('w.snow=1');onLap(1,'w.snow=0')", 0)
+            .is_err()
+    );
+    assert!(!g.mood.dark);
+    assert_eq!(g.queue.ids(), [1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn sequences_use_the_setup_for_validation_and_the_live_world_on_release() {
+    let mut g = scene(613998);
+    let line = g
+        .rule(
+            r#"landmark('clock',0,-49,7,[hoop('gold',[0,0,0],1.2,.042,[90,0,0])]);
+           afterSeconds(1,"adjustLandmark('clock',{spin:5})");
+           inSeconds(1,"w.gravity=w.timeScale")"#,
+            0,
+        )
+        .unwrap();
+    assert!(
+        line.contains("Queued #1") && line.contains("Queued #2"),
+        "{line}"
+    );
+    assert_eq!(g.queue.ids(), [1, 2]);
+    edit(&mut g, "timeScale(.5);adjustLandmark('clock',{lift:7})");
+    g.advance(1.99);
+    assert_eq!(g.mood.gravity, 1.);
+    g.advance(0.01);
+    let p = &g.mood.environment.landscape.landmarks[0].placements[0];
+    assert_eq!((p.spin, p.lift, g.mood.gravity), (5., 7., 0.5));
+    assert!(g.queue.is_empty());
+}
+
+#[test]
+fn sequences_preserve_other_orders_when_a_live_branch_fails() {
+    let mut g = scene(613998);
+    edit(
+        &mut g,
+        r#"afterSeconds(1,"if(w.dark)onFold('hem(true)');else w.snow=1");
+        inSeconds(2,'w.gravity=.5');afterSeconds(2,'w.gravity*=.5')"#,
+    );
+    assert!(!g.mood.dark && g.mood.snow == 0.);
+    edit(&mut g, "w.dark=true");
+    advance(&mut g, 1.);
+    let message = g.dialogue.context(Channel::Architect);
+    assert!(
+        message.contains("Skipped #1") && message.contains("cannot schedule"),
+        "{message}"
+    );
+    assert_eq!(g.queue.ids(), [2, 3]);
+    advance(&mut g, 1.);
+    assert!(g.queue.is_empty() && g.mood.gravity == 0.25 && g.mood.snow == 0.);
+}
+
+#[test]
+fn sequences_share_one_observed_cue_after_a_fold_is_interrupted() {
+    let mut g = scene(613998);
+    edit(
+        &mut g,
+        "fold({seconds:2});onFold('unfold()');onFold('w.dark=true')",
+    );
+    advance(&mut g, 1.);
+    edit(&mut g, "unfold()");
+    advance(&mut g, 2.);
+    assert_eq!(g.queue.ids(), [1, 2]);
+    assert!(!g.mood.dark);
+    edit(&mut g, "fold({seconds:1})");
+    advance(&mut g, 0.9);
+    assert!(!g.mood.dark);
+    advance(&mut g, 0.2);
+    assert!(g.queue.is_empty() && g.mood.dark && g.mood.environment.fold.is_none());
+}
+
+#[test]
+fn sequences_wait_for_a_complete_lap_and_allow_individual_cancellation() {
+    let mut g = scene(613998);
+    edit(
+        &mut g,
+        "stairs();onLap(1,'returnInside()');onLap(1,'w.dark=true');onArrival('Tram','w.snow=1')",
+    );
+    let labels = g.queue.labels(g.step_no).collect::<Vec<_>>();
+    assert!(labels[0].contains("lap 1") && labels[2].contains("Tram"));
+    g.queue_request("cancel 3", true).unwrap().unwrap();
+    let rise = g.mood.environment.stairs.unwrap().lap_rise();
+    g.excursion.as_mut().unwrap().climb = rise - 0.05;
+    g.run_queue();
+    assert_eq!(g.queue.ids(), [1, 2]);
+    g.excursion.as_mut().unwrap().climb = rise;
+    g.run_queue();
+    assert!(g.queue.is_empty() && g.mood.dark && g.excursion.is_none());
+    assert_eq!(g.mood.snow, 0.);
+}
+
+#[test]
 fn validate_orders_before_mutating_the_world() {
     let mut g = scene(613998);
     for invalid in [
@@ -1522,7 +2619,7 @@ fn validate_orders_before_mutating_the_world() {
         "inSeconds(300,'w.dark=true')",
         "after('curtain','hem(true)')",
         "after('portrait','broken(')",
-        "w.dark=true; after('portrait','hem(true)')",
+        "w.dark=true; after('portrait','broken(')",
         r#"after('portrait',"inSeconds(2,'hem(true)')")"#,
     ] {
         assert!(g.rule(invalid, 0).is_err(), "{invalid}");
@@ -1638,6 +2735,12 @@ fn platform_orders_wait_for_the_real_exposure() {
         assert!(!g.mood.dark);
     }
     assert!(g.set.exposure.is_some() && g.mood.dark && g.queue.is_empty());
+    assert!(!g.set.exposure.as_ref().unwrap().image.dark);
+    let original = g.mood.environment.clone();
+    edit(&mut g, "sky({daylight:1});alter('bench',{hidden:true})");
+    let print = &g.set.exposure.as_ref().unwrap().image;
+    assert_eq!(print.environment.as_ref(), &original);
+    assert!(!print.venue.fixtures.get("bench.1").unwrap().hidden());
     assert!((g.mood.gravity - 0.2).abs() < 0.001);
 }
 
@@ -1671,3 +2774,15 @@ fn queued_performances_take_priority_over_a_late_automatic_photo() {
     advance(&mut g, 53.);
     assert_eq!(g.director.current.as_ref().unwrap().cue.id, "portrait");
 }
+
+mod consequences;
+mod history;
+mod landmarks;
+mod outside;
+mod shelter;
+mod space;
+mod timeflow;
+
+mod motions;
+mod spoken;
+mod topology;

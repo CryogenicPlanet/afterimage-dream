@@ -7,12 +7,101 @@ use crate::{
     game::{Follow, Game, spread},
     hotel::Hotel,
     navigation::{Routes, Solid},
+    persona::Aim,
+    stage::Camera,
+    vigilance::Impact,
 };
 use anyhow::{Result, bail, ensure};
 use dream_layers::{Departure, Depth, Perception};
 use glam::{Vec2, vec2, vec3};
 
+// Counts must be whole. In particular, never round a fractional lap or passage.
+pub(crate) fn count(s: &str) -> Option<u32> {
+    if s.bytes().all(|c| c.is_ascii_digit()) {
+        return s.parse().ok();
+    }
+    const SMALL: &str = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen";
+    const TENS: &str = "twenty thirty forty fifty sixty seventy eighty ninety";
+    let index = |list: &str, word: &str| {
+        list.split_whitespace()
+            .position(|w| w == word)
+            .map(|i| i as u32)
+    };
+    if let Some(n) = index(SMALL, s) {
+        return Some(n);
+    }
+    let (t, u) = match s.split_once(['-', ' ']) {
+        Some((t, u)) => (t, index(SMALL, u).filter(|n| (1..=9).contains(n))?),
+        None => (s, 0),
+    };
+    Some(10 * (2 + index(TENS, t)?) + u)
+}
+
+fn percent(s: &str) -> Option<f64> {
+    let n = s
+        .strip_suffix('%')
+        .or_else(|| s.strip_suffix("percent"))?
+        .trim();
+    Some(n.parse::<f64>().ok().or_else(|| count(n).map(f64::from))? / 100.)
+}
+
+// Only absolute rates. Leave relative, conditional or scoped requests to
+// the Architect. All local clauses still pass through the native validator.
+fn time_scale(s: &str) -> Option<f64> {
+    match s {
+        "normal speed"
+        | "normal time"
+        | "restore normal speed"
+        | "restore normal time"
+        | "back to normal speed"
+        | "reset time scale"
+        | "set time to normal" => return Some(1.),
+        "slow time"
+        | "slow time down"
+        | "slow down time"
+        | "slow motion"
+        | "half speed"
+        | "slow time to half speed" => return Some(0.5),
+        "quarter speed" | "slow time to quarter speed" => return Some(0.25),
+        "double speed" | "speed up time" | "speed time up" => return Some(2.),
+        _ => {}
+    }
+    let (prefix, value) = [
+        "slow time down to ",
+        "slow down time to ",
+        "slow time to ",
+        "slow time ",
+        "speed time up to ",
+        "speed up time to ",
+        "set time to ",
+        "set the time scale to ",
+        "set time scale to ",
+        "time scale ",
+        "time ",
+    ]
+    .into_iter()
+    .find_map(|p| s.strip_prefix(p).map(|v| (p, v)))?;
+    let raw = value
+        .strip_suffix(" of normal speed")
+        .or_else(|| value.strip_suffix(" of normal"))
+        .unwrap_or(value);
+    if let Some(rate) = percent(raw) {
+        return Some(rate);
+    }
+    raw.strip_suffix(['x', '×'])
+        .or_else(|| prefix.contains("scale").then_some(raw))?
+        .trim()
+        .parse()
+        .ok()
+}
+
 fn gravity(s: &str) -> Option<f32> {
+    match s {
+        "half gravity" => return Some(0.5),
+        "quarter gravity" => return Some(0.25),
+        "double gravity" => return Some(2.),
+        _ => {}
+    }
     if matches!(
         s,
         "reset gravity" | "normal gravity" | "restore gravity" | "set gravity to normal"
@@ -39,19 +128,121 @@ fn gravity(s: &str) -> Option<f32> {
         return None;
     }
     let after = after.trim().strip_suffix(" of normal").unwrap_or(after);
-    let raw = after
-        .trim()
-        .strip_suffix('%')
-        .or_else(|| after.trim().strip_suffix("percent"))?
-        .trim();
+    let raw = after.trim();
     let n = raw
         .strip_prefix("to")
         .or_else(|| raw.strip_prefix('='))
         .or_else(|| raw.strip_prefix("at"))
         .unwrap_or(raw)
         .trim();
-    let value = n.parse::<f32>().ok()? * 0.01;
+    let value = percent(n).or_else(|| n.strip_suffix(['x', '×'])?.trim().parse().ok())? as f32;
     (0.0..=4.0).contains(&value).then_some(value)
+}
+
+// These actions can move the player or clear an entire recipe. Only
+// accept a complete request, including when a cue owns its timing.
+fn standalone(s: &str, depth: Depth) -> Option<(String, usize)> {
+    let (verb, object) = s.split_once(' ')?;
+    let (verb, object) = match verb {
+        "build" | "make" | "create" | "invent" => (
+            "build",
+            object
+                .strip_prefix("a ")
+                .or_else(|| object.strip_prefix("an "))
+                .unwrap_or(object),
+        ),
+        _ => (verb, object.strip_prefix("the ").unwrap_or(object)),
+    };
+    let (code, weight) = match (verb, object) {
+        ("use", "spectral lens") | ("split", "light") | ("add", "chromatic aberration") => {
+            ("lens('spectral')", 0)
+        }
+        ("use", "clear lens") | ("clear", "lens") | ("remove", "chromatic aberration") => {
+            ("lens('clear')", 0)
+        }
+        ("reset", "lens") => ("lens('reset')", 0),
+        ("fold", "city") => ("fold()", 3),
+        ("unfold", "city") => ("unfold()", 1),
+        ("open", "a portal") | ("build", "portal" | "looping corridor")
+            if depth == Depth::Hotel =>
+        {
+            ("portal([0,2,0],[0,7.8,180])", 3)
+        }
+        ("clear", "portals") => ("clearPortals()", 1),
+        ("build", "mezzanine" | "mirrored ballroom" | "upside down ballroom")
+            if depth == Depth::Hotel =>
+        {
+            ("mezzanine(true)", 3)
+        }
+        ("clear", "mezzanine" | "mirrored ballroom") => ("mezzanine(false)", 1),
+        ("climb", "red stairs" | "mezzanine") => ("roam('mezzanine')", 1),
+        ("build", "endless staircase" | "endless stairs" | "stairs") => ("stairs()", 3),
+        ("clear", "stairs") => ("clearStairs()", 1),
+        ("build", "möbius strip" | "mobius strip") => ("mobius()", 3),
+        ("clear", "möbius strip" | "mobius strip") => ("clearMobius()", 1),
+        ("build", "fifth lift" | "impossible hotel" | "looping hotel") => ("fifthLift()", 3),
+        ("clear", "fifth lift" | "impossible hotel" | "looping hotel") => ("clearLift()", 1),
+        ("build", "three galleries" | "gravity galleries") => ("strata()", 3),
+        ("clear", "three galleries" | "gravity galleries") => ("clearStrata()", 1),
+        ("build", "water loop") => ("waterLoop()", 3),
+        ("reverse", "water") => ("reverseWater()", 1),
+        ("clear", "water loop") => ("clearWaterLoop()", 1),
+        ("clear", "moving objects") => ("clearMotion()", 1),
+        ("reset", "environment") => ("resetEnvironment()", 1),
+        ("build", vehicle) => {
+            let kind @ ("train" | "car" | "tank") = vehicle.strip_suffix(" on the street")? else {
+                return None;
+            };
+            return Some((format!("animate('Street {kind}','{kind}','street')"), 2));
+        }
+        _ => return None,
+    };
+    Some((code.into(), weight))
+}
+
+// Straightforward faults and repairs are immediate. Unfamiliar conditions,
+// negation and compound requests still go to the Architect intact.
+fn film_request(s: &str) -> Option<&'static str> {
+    let s = s.replace('’', "'");
+    let (action, consequence) = s.split_once(" so ").unwrap_or((&s, ""));
+    if !consequence.is_empty()
+        && !matches!(
+            consequence,
+            "the photo fails"
+                | "the picture fails"
+                | "the camera won't work"
+                | "when they try to take a photo it doesn't work"
+                | "when they try to take a picture it doesn't work"
+        )
+    {
+        return None;
+    }
+    let mut object = false;
+    let mut jam = None;
+    for word in action.trim_end_matches(',').split_whitespace() {
+        match word {
+            "camera" | "camera's" | "film" | "shutter" => object = true,
+            "jam" | "jams" | "jammed" | "break" | "breaks" | "broken" | "ruin" | "ruined"
+            | "spoil" | "spoiled" | "sabotage" | "damage" | "malfunction" | "fails" | "fail"
+                if jam.is_none() =>
+            {
+                jam = Some(true)
+            }
+            "repair" | "reload" | "replace" | "fix" | "restore" | "unjam" | "fresh" | "working"
+                if jam.is_none() =>
+            {
+                jam = Some(false)
+            }
+            "ada's" | "photographer's" | "the" | "in" | "on" | "a" | "roll" | "of" | "make"
+            | "have" | "be" | "is" | "gets" | "get" | "put" | "new" | "again" => {}
+            _ => return None,
+        }
+    }
+    match (object, jam?) {
+        (true, true) => Some("jamCamera()"),
+        (true, false) if consequence.is_empty() => Some("reloadCamera()"),
+        _ => None,
+    }
 }
 
 // Restrict the fast path to a single minor wardrobe change. Different
@@ -83,6 +274,49 @@ fn hem_request(s: &str) -> Option<bool> {
 }
 
 impl Game {
+    pub(crate) fn check_landscape(&self, mood: &Mood) -> Result<()> {
+        let terrain = &mood.environment.landscape;
+        let site = self.hotel.footprint_site();
+        let old = &self.mood.environment.landscape;
+        use dream_scenery::vista::Bridges;
+        let forced = |style| matches!(style, Bridges::Stone | Bridges::Garden);
+        let layout = terrain.crossings != old.crossings;
+        let seeded = terrain.crossings.is_empty()
+            && forced(terrain.bridges)
+            && (terrain.bridges != old.bridges || layout);
+        if terrain.districts.is_empty() && !layout && !seeded {
+            return terrain.fit(site).map_err(anyhow::Error::msg);
+        }
+        let view = crate::environment::survey(self.hotel.seed, site, terrain)
+            .map_err(anyhow::Error::msg)?;
+        let spans = || view.parcels.iter().filter(|p| p.kind == "bridge");
+        ensure!(
+            !seeded || spans().next().is_some(),
+            "No safe crossing here. Use a wider river with two exposed banks."
+        );
+        if layout {
+            for (i, span) in terrain.crossings.iter().enumerate() {
+                let number = i as u32 + 1;
+                ensure!(
+                    !forced(span.style) || spans().any(|p| p.key == number),
+                    "No room for bridge.{number} at x={}. Leave space between bridges and choose two exposed banks away from the tracks.",
+                    span.x
+                );
+            }
+        }
+        let prior = &old.districts;
+        for order in terrain.districts.iter().filter(|s| !prior.contains(s)) {
+            ensure!(
+                view.parcels
+                    .iter()
+                    .any(|g| order.matches(g.kind, g.key, g.base)),
+                "No matching {} in this selection. Aim at an existing object, widen the radius or use a whole group.",
+                order.target
+            );
+        }
+        Ok(())
+    }
+
     pub fn replan(&mut self) {
         let Ok(nav) = self.world.routes(&self.hotel) else {
             return;
@@ -121,7 +355,16 @@ impl Game {
         self.signal(line);
         self.say(line, 4.);
     }
-    fn staged_hotel(&self, w: &Mood) -> Hotel {
+    pub(crate) fn restage(&self, w: &Mood) -> bool {
+        self.mood.gravity != w.gravity
+            || self.mood.environment.mezzanine != w.environment.mezzanine
+            || self.mood.environment.portals != w.environment.portals
+            || self.mood.props != w.props
+            || self.mood.fixes != w.fixes
+            || self.mood.balcony != w.balcony
+            || self.mood.cuts != w.cuts
+    }
+    pub(crate) fn staged_hotel(&self, w: &Mood) -> Hotel {
         let mut h = Hotel::stage(&self.dream, w, &self.set);
         for d in &mut h.dragons {
             d.fit(
@@ -134,7 +377,10 @@ impl Game {
         h
     }
     fn candidate(&self, w: &Mood) -> Result<Hotel> {
+        crate::portal::validate(&w.environment.portals, self.hotel.bounds)
+            .map_err(anyhow::Error::msg)?;
         let h = self.staged_hotel(w);
+        h.fixtures.validate()?;
         // JoltBridge reserves 4,096 slots. Leave enough for all five tapers
         // per stand and both the outgoing and incoming dynamic props.
         ensure!(
@@ -157,16 +403,42 @@ impl Game {
             solids.push(Stand::solid(p.at()));
         }
         let nav = Routes::within(solids, &[], h.bounds)?;
+        crate::portal::approaches(&w.environment.portals, &nav)?;
+        let fits = |p, feet, radius| {
+            // The ground checks reserve a way down. On a deck, reject only
+            // new contacts so an unchanged overhang can't veto a distant edit.
+            let new_contact = |s: &Solid| {
+                s.hits(p, feet, radius)
+                    && !self
+                        .nav
+                        .solids
+                        .iter()
+                        .any(|old| old.center == s.center && old.size == s.size)
+            };
+            h.portals
+                .iter()
+                .flat_map(crate::portal::Pair::doors)
+                .all(|door| !door.blocks(p, feet))
+                && (feet == 0. || !nav.solids.iter().any(new_contact))
+        };
         ensure!(
-            nav.player(self.camera.p, 0.) && nav.player(self.camera.p, self.feet),
+            nav.player(self.camera.p, 0.) && fits(self.camera.p, self.feet, 0.22),
             "Move out of that space before changing it."
+        );
+        // The body stays in this room even while the view roams outside.
+        ensure!(
+            !self
+                .nav
+                .seals_player_in(self.camera.p, |q| nav.player(q, 0.)),
+            "Leave a way out around your body before changing this space."
         );
         for (i, a) in self.people.iter().enumerate() {
             if !self.set.present[i] {
                 continue;
             }
             ensure!(
-                nav.clear(a.pos) || (!self.nav.clear(a.pos) && nav.player(a.pos, 0.)),
+                fits(a.pos, a.floor, 0.33)
+                    && (nav.clear(a.pos) || (!self.nav.clear(a.pos) && nav.player(a.pos, 0.))),
                 "Someone is standing there. Choose a clear spot."
             );
         }
@@ -181,9 +453,10 @@ impl Game {
         if w.props.len() != old.props.len() + 1
             || !w.props.starts_with(&old.props)
             || w.removed != old.removed
+            || old.fixes != w.fixes
             || old.cuts != w.cuts
             || old.balcony != w.balcony
-            || !change.edits.is_empty()
+            || change.edits.iter().any(|e| !matches!(e, Edit::Roam { .. }))
         {
             return Ok(None);
         }
@@ -236,10 +509,17 @@ impl Game {
                     .enumerate()
                     .any(|(i, a)| self.set.present[i] && hull.hits(a.pos - d, 0., 0.38))
         };
-        if !occupied(Vec2::ZERO) {
+        let seals_exit = |d: Vec2| {
+            self.nav.seals_player_in(self.camera.p, |q| {
+                self.nav.player(q, 0.)
+                    && (!hull.blocks_player(q - d, 0.)
+                        || !blocks.iter().any(|b| b.blocks_player(q - d, 0.)))
+            })
+        };
+        if !occupied(Vec2::ZERO) && !seals_exit(Vec2::ZERO) {
             return Ok(None);
         }
-        let has_exit = |pos: Vec2, d: Vec2| {
+        let guest_has_exit = |pos: Vec2, d: Vec2| {
             // Make sure moving the prop into an alcove does not seal the
             // last way out between its footprint and existing scenery.
             !hull.hits(pos - d, 0., 1.42)
@@ -274,19 +554,19 @@ impl Game {
                 }) {
                     continue;
                 }
-                if !has_exit(self.camera.p, d)
+                if seals_exit(d)
                     || self
                         .people
                         .iter()
                         .enumerate()
-                        .any(|(i, a)| self.set.present[i] && !has_exit(a.pos, d))
+                        .any(|(i, a)| self.set.present[i] && !guest_has_exit(a.pos, d))
                 {
                     continue;
                 }
                 p.x = q.x;
                 p.z = q.y;
                 return Ok(Some(format!(
-                    "Placed the {} at x={:.2}, z={:.2} to leave space for someone in the way.",
+                    "Placed the {} at x={:.2}, z={:.2} to leave room to walk.",
                     p.name(),
                     p.x,
                     p.z
@@ -302,8 +582,60 @@ impl Game {
         self.execute_rule(source, weight, None)
             .map(|(line, _)| line)
     }
-    pub fn apply_change(&mut self, change: Change, weight: usize) -> Result<(Stage, String)> {
+    // These checks depend on the current layer, not on when the order
+    // will fire. Enforce them before committing any part of a compound edit.
+    pub(crate) fn check_layer_rule(&self, change: &Change) -> Result<()> {
+        let Change {
+            w,
+            direction,
+            lamp,
+            edits,
+            moves,
+            ..
+        } = change;
+        ensure!(
+            lamp.is_none() || self.set.depth == Depth::Archive,
+            "There is no safelight in this room."
+        );
+        if let Some(room) = self.set.room() {
+            ensure!(
+                direction.is_none()
+                    && self.mood.environment.mezzanine == w.environment.mezzanine
+                    && self.mood.balcony == w.balcony
+                    && self.mood.cuts == w.cuts,
+                "That changes the hotel. Only this layer can change here."
+            );
+            ensure!(
+                w.props.iter().all(|p| room.contains(p.at().into())),
+                "Place the object on this floor."
+            );
+            for e in edits {
+                if let Edit::Ignite { x, z, .. } | Edit::Soak { x, z, .. } = e {
+                    ensure!(room.contains([*x, *z]), "Outside the room");
+                }
+            }
+        }
+        for m in moves {
+            ensure!(
+                self.location(&m.destination).is_some()
+                    && NAMES
+                        .iter()
+                        .position(|&s| s == m.who)
+                        .is_none_or(|i| self.set.present[i]),
+                "Call a person and a destination in this scene."
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_recipe(
+        &mut self,
+        change: Change,
+        _weight: usize,
+        replay: Option<crate::history::Replay>,
+    ) -> Result<(Stage, String, i32)> {
         ensure!(self.r.outcome == 0, "The dream is over.");
+        self.check_layer_rule(&change)?;
         let Change {
             w,
             edits,
@@ -315,10 +647,48 @@ impl Game {
             deferred,
         } = change;
         ensure!(deferred.is_none(), "Schedule this through the Architect.");
+        let stage = self.restage(&w).then(|| self.candidate(&w)).transpose()?;
+        let fleet = self.prepare_fleet(&w, stage.as_ref())?;
+        let final_fleet = fleet.as_ref().unwrap_or(&self.fleet);
+        let mut landing = self.prepare_excursion(&edits, &w, final_fleet)?;
+        // A new walker has no prior contacts, even when the fleet is unchanged.
+        if final_fleet.active()
+            && let Some(trip) = &mut landing
+            && let Some(at) = trip.motion_feet(&trip.surface, self.time())
+        {
+            let floor = final_fleet.landing_floor(at).unwrap_or(at.y).max(at.y);
+            ensure!(
+                !final_fleet.blocked(trip.camera.p, floor),
+                "Choose a landing clear of moving objects."
+            );
+            trip.feet += floor - at.y;
+            trip.camera.eye += floor - at.y;
+        }
+        if let Some(next) = &fleet {
+            self.check_fleet(next, &edits, landing.as_ref())?;
+        }
+        if w.environment.landscape != self.mood.environment.landscape {
+            self.check_landscape(&w)?;
+            if replay.is_some()
+                && let Some(trip) = &self.excursion
+            {
+                let view = crate::environment::survey(
+                    self.hotel.seed,
+                    self.hotel.footprint_site(),
+                    &w.environment.landscape,
+                )
+                .map_err(anyhow::Error::msg)?;
+                ensure!(
+                    trip.can_restore(view, self.time()),
+                    "Step clear before restoring this landscape."
+                );
+            }
+        }
         ensure!(
             self.set.present[0] || !edits.iter().any(|e| matches!(e, Edit::Hem { .. })),
             "Mira isn't here."
         );
+        self.check_film_edit(&edits)?;
         let already_held = matches!(train, Some(Railway::Hold))
             && self.set.depth == Depth::Platform
             && self.contract().is_some_and(|c| {
@@ -350,47 +720,24 @@ impl Game {
             );
             ensure!(edits.is_empty(), "Start the photograph in its own step.");
         }
-        ensure!(
-            lamp.is_none() || self.set.depth == Depth::Archive,
-            "There is no safelight in this room."
-        );
-        if let Some(room) = self.set.room() {
-            ensure!(
-                direction.is_none() && self.mood.balcony == w.balcony && self.mood.cuts == w.cuts,
-                "That changes the hotel. Only this layer can change here."
-            );
-            ensure!(
-                w.props.iter().all(|p| room.contains(p.at().into())),
-                "Place the object on this floor."
-            );
-            for e in &edits {
-                if let Edit::Ignite { x, z, .. } | Edit::Soak { x, z, .. } = e {
-                    ensure!(room.contains([*x, *z]), "Outside the room");
-                }
-            }
-        }
-        for m in &moves {
-            ensure!(
-                self.location(&m.destination).is_some()
-                    && NAMES
-                        .iter()
-                        .position(|&s| s == m.who)
-                        .is_none_or(|i| self.set.present[i]),
-                "Call a person and a destination in this scene."
-            );
-        }
         let mut facts = crate::perception::Changes::default();
         let mut skipped = Vec::new();
-        let mut level = weight.min(4);
-        if self.mood.gravity != w.gravity
-            || self.mood.props != w.props
-            || self.mood.balcony != w.balcony
-            || self.mood.cuts != w.cuts
-        {
-            let h = self.candidate(&w)?;
+
+        if let Some(h) = stage {
+            if self.mood.fixes != w.fixes {
+                self.hotel
+                    .fixtures
+                    .report_changes(&h.fixtures, &mut facts)?;
+            }
             self.hotel = h;
             self.world.apply(&self.hotel);
             self.replan();
+        }
+        if let Some(fleet) = fleet {
+            self.fleet = fleet;
+        }
+        if self.mood.environment.fold != w.environment.fold {
+            self.curvature.retarget(w.environment.fold, self.time());
         }
         let old = std::mem::replace(&mut self.mood, w);
         let now = self.time();
@@ -442,6 +789,123 @@ impl Game {
                 .or_else(|| old.cuts.last())
                 .map_or(0., |c| c.x);
             facts.at(vec2(x, 9.), 0.4, s.into());
+            facts.impact(Impact::Odd);
+        }
+        if old.environment != self.mood.environment {
+            // The renderer owns the exterior. Do not touch the physics world,
+            // guest routes, fallen stands or ongoing events for a sky edit.
+            let new = &self.mood.environment;
+            if old.environment.mezzanine != new.mezzanine {
+                let note = if new.mezzanine {
+                    if self.excursion.is_none()
+                        && crate::mezzanine::inside(self.camera.p)
+                        && self.camera.pitch.abs() < 0.16
+                    {
+                        self.camera.pitch = 0.289;
+                    }
+                    "Another ballroom opens overhead. Press E at the red stair left of the garden."
+                } else {
+                    "The upper ballroom folds away."
+                };
+                facts.at(crate::mezzanine::MOUTH, 2., note.into());
+                facts.impact(Impact::Impossible);
+            }
+            let prev = &old.environment;
+            let terrain = &new.landscape;
+            let before = &prev.landscape;
+            let focus = new
+                .landmark_focus(prev)
+                .or_else(|| {
+                    let selection = terrain
+                        .districts
+                        .iter()
+                        .find(|s| !before.districts.contains(s))?;
+                    if let Some([x, z, _]) = selection.area {
+                        return Some(vec2(x, z));
+                    }
+                    if !selection.target.contains('.') {
+                        return None;
+                    }
+                    let view = crate::environment::survey(
+                        self.hotel.seed,
+                        self.hotel.footprint_site(),
+                        terrain,
+                    )
+                    .ok()?;
+                    view.parcels
+                        .iter()
+                        .find(|p| selection.matches(p.kind, p.key, p.base))
+                        .map(|p| p.base)
+                })
+                .or_else(|| {
+                    terrain
+                        .brushes
+                        .iter()
+                        .find(|b| !before.brushes.contains(b))
+                        .map(|m| vec2(m.x, m.z))
+                });
+            if new.lens != prev.lens {
+                facts.private(
+                    if new.lens.prism > prev.lens.prism {
+                        "Lights split into bands of colour."
+                    } else if new.lens.prism < prev.lens.prism {
+                        "The colours come back into focus."
+                    } else {
+                        "The light changes in your eyes."
+                    }
+                    .into(),
+                );
+            }
+            if new.motion != prev.motion {
+                self.fleet.observations(&mut facts, &prev.motion);
+            }
+            if new.landscape != prev.landscape
+                || new.fold != prev.fold
+                || new.sky != prev.sky
+                || new.shower != prev.shower
+                || new.stairs != prev.stairs
+                || new.mobius != prev.mobius
+                || new.strata != prev.strata
+                || new.lift != prev.lift
+                || new.cascade != prev.cascade
+            {
+                facts.exterior(focus, new.describe(prev));
+                facts.impact(new.impact(prev));
+            }
+            if prev.portals != new.portals {
+                for pair in new.portals.iter().filter(|p| !prev.portals.contains(p)) {
+                    facts.group(
+                        pair.doors().map(|d| d.p).to_vec(),
+                        "Two doorways now look into one another.".into(),
+                    );
+                    facts.impact(Impact::Impossible);
+                }
+                for pair in prev.portals.iter().filter(|p| !new.portals.contains(p)) {
+                    facts.group(
+                        pair.doors().map(|d| d.p).to_vec(),
+                        "The linked doors close.".into(),
+                    );
+                }
+            }
+            if prev.sky.daylight != new.sky.daylight {
+                facts.push(
+                    if new.sky.daylight > prev.sky.daylight {
+                        "Daylight spills into the room."
+                    } else {
+                        "The light fades."
+                    }
+                    .into(),
+                );
+            }
+        }
+        if old.time_scale != self.mood.time_scale {
+            // Everyone in the dream experiences the same passing seconds.
+            let rate = self.mood.time_scale;
+            facts.private(if rate == 1. {
+                "Time is back to normal.".into()
+            } else {
+                format!("Time runs at {rate}× in this dream.")
+            });
         }
         if old.gravity != self.mood.gravity {
             facts.push(format!("Gravity is now {:.1}%.", self.mood.gravity * 100.));
@@ -456,7 +920,10 @@ impl Game {
                 .into(),
             );
         }
-        if old.snow != self.mood.snow {
+        if old.snow != self.mood.snow
+            && self.mood.environment.shower.is_none()
+            && old.environment.shower.is_none()
+        {
             facts.push(
                 if self.mood.snow > 0. {
                     "Snow is falling outside."
@@ -483,22 +950,116 @@ impl Game {
         }
         let mut alarms = vec![];
         let mut removed = old.props;
+        let mut added = Vec::new();
         for p in &self.mood.props {
             if let Some(i) = removed.iter().position(|q| p == q) {
                 removed.swap_remove(i);
             } else {
+                added.push(p);
+            }
+        }
+        for p in added {
+            if let Some(i) = removed
+                .iter()
+                .position(|q| q.asset == p.asset && q.design == p.design && q.house == p.house)
+            {
+                let old = removed.swap_remove(i);
+                let action = if old.at() == p.at() {
+                    "changes"
+                } else {
+                    "moves"
+                };
+                facts.group(
+                    vec![old.at(), p.at()],
+                    format!("The {} {action}.", p.name()),
+                );
+            } else {
                 if p.asset == "dragon" {
                     alarms.push(p.at());
-                    level = 4;
                 }
                 facts.at(p.at(), p.extent(), format!("A {} appears.", p.name()));
+                facts.impact(if p.asset == "dragon" {
+                    Impact::Impossible
+                } else if p.extent() >= 1. || p.design.is_some() {
+                    Impact::Odd
+                } else {
+                    Impact::Ordinary
+                });
             }
         }
         for p in removed {
             facts.at(p.at(), 0., format!("The {} disappears.", p.name()));
+            if p.extent() >= 1. {
+                facts.impact(Impact::Odd);
+            }
         }
         for edit in edits {
             match edit {
+                Edit::Roam { target, .. } => {
+                    if target == "inside" {
+                        if self.return_inside() {
+                            facts.private_at(self.camera.p, "Back inside.".into());
+                        } else {
+                            skipped.push("You’re already inside.");
+                        }
+                    } else if let Some(trip) = landing.take() {
+                        self.excursion = Some(trip);
+                        let label = match target.as_str() {
+                            t if t.starts_with("watch/") => {
+                                format!("You’re beside {}. E returns you to your body.", &t[6..])
+                            }
+                            "point" | "outside" => "You step into the view.".into(),
+                            "bridge" => "You’re on the bridge.".into(),
+                            "hinge" => "Walk toward the bend. E returns you to your body.".into(),
+                            "lift" => "Take the gold arrows to 211. Blue leads back to 111.".into(),
+                            "mezzanine" => {
+                                "Follow the carpet up. E returns you to your body.".into()
+                            }
+                            "strata" => {
+                                "Follow the carpet up the wall. E returns you to your body.".into()
+                            }
+                            "mobius" => {
+                                "Walk straight on. The same clock comes back upside down.".into()
+                            }
+                            "cascade" => {
+                                "Follow the ruby float. Q at the wheel reverses the flow.".into()
+                            }
+                            "stairs" => {
+                                "Climb and turn right at each landing. E returns you to your body."
+                                    .into()
+                            }
+                            "water" | "sea" | "lake" | "river" | "ocean" => {
+                                "The water holds your weight.".into()
+                            }
+                            _ => format!("You step outside by the {target}."),
+                        };
+                        facts.private_at(self.camera.p, label);
+                    }
+                }
+                Edit::Film { jammed } => {
+                    use crate::photograph::Film;
+                    let site = self.film_site().expect("validated camera");
+                    match (self.set.film, jammed) {
+                        (Film::Ready, true) => {
+                            self.set.film = Film::Jammed;
+                            facts.private_at(
+                                site,
+                                "The film is jammed. The next shot will fail.".into(),
+                            );
+                        }
+                        (Film::Ready, false) => skipped.push("The camera already has fresh film."),
+                        (_, true) => skipped.push("The film is already jammed."),
+                        (state, false) => {
+                            self.set.film = Film::Ready;
+                            let line = "Fresh film slides into the camera.".into();
+                            if state == Film::Stalled {
+                                facts.at(site, 0.25, line);
+                            } else {
+                                facts.private_at(site, line);
+                            }
+                        }
+                    }
+                }
                 Edit::Hem { torn } => {
                     if self.people[0].hem_since.is_some() == torn {
                         skipped.push(if torn {
@@ -546,6 +1107,7 @@ impl Game {
                             0.15,
                             format!("Fire breaks out in the {}.", self.area_label(vec2(x, z))),
                         );
+                        facts.lasting(Impact::Odd);
                     } else {
                         skipped.push("The surface won't catch.");
                     }
@@ -560,11 +1122,23 @@ impl Game {
                 Edit::RestoreCandles => {
                     let player = self.camera.p;
                     let people = &self.people;
+                    // Two stands can close a doorway even when either alone fits.
+                    let mut placed = Vec::new();
                     if self.world.restore(|p| {
-                        !Stand::solid(p).hits(player, 0., 0.22)
-                            && people
-                                .iter()
-                                .all(|a| !Stand::solid(p).hits(a.pos, 0., 0.33))
+                        let stand = Stand::solid(p);
+                        if stand.blocks_player(player, 0.)
+                            || people.iter().any(|a| stand.hits(a.pos, 0., 0.33))
+                        {
+                            return false;
+                        }
+                        placed.push(stand);
+                        if self.nav.seals_player_in(player, |q| {
+                            self.nav.player(q, 0.) && !placed.iter().any(|s| s.blocks_player(q, 0.))
+                        }) {
+                            placed.pop();
+                            return false;
+                        }
+                        true
                     }) {
                         self.replan();
                         facts.push("The fallen candelabra reassemble.".into());
@@ -599,11 +1173,12 @@ impl Game {
                 facts.push(format!("{count} guests head for the {}.", m.destination));
             }
         }
+        self.follow_exterior();
         if already_held {
             const HELD: &str = "The last train is still held until you release it.";
             if facts.is_empty() && skipped.is_empty() {
                 self.notice(Stage::Unchanged, HELD);
-                return Ok((Stage::Unchanged, HELD.into()));
+                return Ok((Stage::Unchanged, HELD.into(), 0));
             }
             skipped.push(HELD);
         }
@@ -611,27 +1186,30 @@ impl Game {
             bail!("{}", skipped.first().unwrap_or(&"No visible change."));
         }
         self.startle(&alarms);
-        let sites = facts.sites().take(8).collect();
-        let event = self.notify(facts, true);
+        let sites: Vec<_> = facts.sites().take(8).collect();
+        let (event, refundable) =
+            self.observe(facts, true, replay.as_ref().is_none_or(|step| step.redo));
         self.record("World", &event);
         self.save_frame();
-        let stage = if skipped.is_empty() {
+        let stage = if skipped.is_empty() && replay.as_ref().is_none_or(|r| !r.mixed) {
             Stage::Applied
         } else {
             Stage::Partial
         };
-        let result = std::iter::once(event.as_str())
+        let mut result = std::iter::once(event.as_str())
             .chain(skipped)
             .collect::<Vec<_>>()
             .join(" ");
-        self.notice_at(stage, &result, sites);
-        if self.rng(100) < [0, 25, 50, 85, 100][level] {
-            self.blood([0, 4, 11, 23, 42][level]);
+        if let Some(replay) = replay {
+            result.insert_str(0, replay.prefix);
         }
-        self.schedule(0.);
-        Ok((stage, result))
+        if event != format!("Announcement — {}", self.mood.news) {
+            self.construction.flux.commit(self.ui_tick(), &sites);
+        }
+        self.notice_at(stage, &result, sites);
+        Ok((stage, result, refundable))
     }
-    fn anchor(&self, dragon: bool) -> Option<Vec2> {
+    fn anchor(&self, dragon: bool, camera: Camera) -> Option<Vec2> {
         for offset in [
             0.,
             0.35,
@@ -642,13 +1220,13 @@ impl Game {
             -1.57,
             std::f32::consts::PI,
         ] {
-            let forward = -heading(self.camera.yaw + offset);
+            let forward = -heading(camera.yaw + offset);
             for range in if dragon {
                 [6., 5., 4., 3.]
             } else {
                 [3., 4., 5., 2.]
             } {
-                let q = self.camera.p + forward * range;
+                let q = camera.p + forward * range;
                 if q.x.abs() > 21. || q.y.abs() > 14. || !self.nav.clear(q) {
                     continue;
                 }
@@ -658,7 +1236,7 @@ impl Game {
                 if !dragon && self.people.iter().any(|a| a.pos.distance(q) < 1.45) {
                     continue;
                 }
-                if self.nav.line(xz(self.camera.p, 1.5), xz(q, 1.5)) {
+                if self.nav.line(xz(camera.p, 1.5), xz(q, 1.5)) {
                     return Some(q);
                 }
             }
@@ -669,6 +1247,13 @@ impl Game {
     /// an unfamiliar second change should get a single coherent model turn
     /// with their entire request, never a partially applied first half.
     pub fn quick_effect(&mut self, request: &str) -> Option<Result<String>> {
+        self.quick_effect_from(request, None)
+    }
+    pub(crate) fn quick_effect_from(
+        &mut self,
+        request: &str,
+        aim: Option<&Aim>,
+    ) -> Option<Result<String>> {
         if let Some(code) = request.trim().strip_prefix("js:") {
             return Some(self.rule(code, 2));
         }
@@ -679,6 +1264,16 @@ impl Game {
             .to_lowercase();
         let full = text.trim_end_matches(['!', '.', ',']);
         let full = full.strip_prefix("please ").unwrap_or(full);
+        if let Some(redo) = crate::history::command(full) {
+            return Some(self.replay_edit(redo, full == "undo scenery"));
+        }
+        if let Some(rate) = time_scale(full)
+            && self.mood.time_scale == rate
+        {
+            let line = format!("Time already runs at {rate}× in this dream.");
+            self.notice(Stage::Unchanged, &line);
+            return Some(Ok(line));
+        }
         if let Some(g) = gravity(full)
             && self.mood.gravity == g
         {
@@ -686,13 +1281,32 @@ impl Game {
             self.notice(Stage::Unchanged, &line);
             return Some(Ok(line));
         }
-        let (code, weight) = match self.local_rule(full)? {
+        let (code, weight) = match self.local_rule(full, aim)? {
             Ok(rule) => rule,
             Err(error) => return Some(Err(error)),
         };
         Some(self.rule(&code, weight))
     }
-    pub(crate) fn local_rule(&self, full: &str) -> Option<Result<(String, usize)>> {
+    pub(crate) fn local_rule(
+        &self,
+        full: &str,
+        aim: Option<&Aim>,
+    ) -> Option<Result<(String, usize)>> {
+        if full.split(", ").flat_map(|s| s.split(" and ")).any(|s| {
+            let s = s
+                .trim()
+                .trim_end_matches(',')
+                .trim_start_matches("then ")
+                .trim_start_matches("please ");
+            crate::history::command(s).is_some()
+        }) {
+            return Some(Err(anyhow::anyhow!("Ask to undo or redo on its own.")));
+        }
+        if let Some(edit) =
+            crate::studies::recipe(self, full).or_else(|| standalone(full, self.set.depth))
+        {
+            return Some(Ok(edit));
+        }
         let mut code = vec![];
         let mut kinds = vec![];
         let mut maximum = 0;
@@ -721,6 +1335,7 @@ impl Game {
             let name = snippet.split(['(', '=', ':']).next()?;
             let slot = match name {
                 "holdTrain" | "delayTrain" | "departTrain" => "railway",
+                "jamCamera" | "reloadCamera" => "camera",
                 "carve" | "restoreWall" => "partition",
                 "clearProps" | "undoRemoval" | "spawn" => "placement",
                 other => other,
@@ -730,7 +1345,13 @@ impl Game {
             }
             kinds.push(slot.to_owned());
             if let Some(kind) = snippet.strip_prefix("spawn:") {
-                let Some(q) = self.anchor(kind == "dragon") else {
+                if aim.map_or(self.excursion.is_some(), |a| a.projected)
+                    || kinds.iter().any(|k| k == "roam")
+                {
+                    return None;
+                }
+                let camera = aim.map_or(self.camera, |a| a.camera);
+                let Some(q) = self.anchor(kind == "dragon", camera) else {
                     return Some(Err(anyhow::anyhow!(
                         "Look toward an open space for the {kind}."
                     )));
@@ -749,16 +1370,49 @@ impl Game {
     }
     fn phrase(&self, request: &str) -> Option<(String, usize)> {
         let s = request.trim().trim_end_matches(['!', '.', ',']);
+        if let Some(rate) = time_scale(s) {
+            return Some((format!("timeScale({rate})"), 0));
+        }
         if let Some(g) = gravity(s) {
             return Some((format!("w.gravity={g}"), if g == 1. { 1 } else { 3 }));
         }
         if let Some(torn) = hem_request(s) {
             return Some((format!("hem({torn})"), 0));
         }
+        if let Some(rule) = film_request(s) {
+            return Some((rule.into(), 0));
+        }
+        let trip = match s {
+            "go outside" | "take me outside" | "put me outside" | "let me go outside" => {
+                Some("outside")
+            }
+            "take me to the street" | "put me on the street" | "take me into town" => {
+                Some("street")
+            }
+            "take me to the bridge" | "put me on the bridge" | "take me onto the bridge" => {
+                Some("bridge")
+            }
+            "walk to the fold" | "take me to the fold" | "show me the fold" => Some("hinge"),
+            "take me to the forest" | "put me in the forest" | "take me into the woods" => {
+                Some("forest")
+            }
+            "let me walk on water" | "walk on water" | "put me on the water" => Some("water"),
+            "bring me back inside" | "take me back inside" | "return inside" | "go back inside" => {
+                Some("inside")
+            }
+            _ => None,
+        };
+        if let Some(target) = trip {
+            return Some((format!("roam('{target}')"), 0));
+        }
         if self.set.depth == Depth::Platform {
             // “One minute and thirty seconds” is one operation. Let compound
             // requests reach the Architect intact.
-            let simple = s.split(" and ").skip(1).all(Departure::time_tail);
+            // A vehicle on the road is independent of the station timetable.
+            let simple = !s
+                .split(|c: char| !c.is_alphabetic())
+                .any(|w| matches!(w, "street" | "road" | "bridge" | "after" | "once"))
+                && s.split(" and ").skip(1).all(Departure::time_tail);
             if simple && let Some(order) = Departure::request(request.trim()) {
                 let code = match order {
                     Departure::Hold => "holdTrain()".into(),
@@ -875,10 +1529,13 @@ impl Game {
             "turn on the lights" | "lights on" | "restore power" | "restore the lights" => {
                 ("w.dark=false", 1)
             }
+            "rain" | "make it rain" | "let it rain" => ("shower('rain')", 2),
+            "stop rain" | "stop raining" | "stop the rain" | "clear weather"
+            | "clear the weather" => ("clearWeather()", 1),
             "make it snow" | "snow" | "snow outside" | "let it snow" => ("w.snow=1", 2),
             "stop snow" | "stop snowing" | "stop the snow" => ("w.snow=0", 1),
             "clear props" | "clear all props" => ("clearProps()", 1),
-            "undo removal" | "undo" => ("undoRemoval()", 1),
+            "undo removal" | "undo the removal" => ("undoRemoval()", 1),
             _ => {
                 let mut words = s.split_whitespace().skip_while(|w| {
                     matches!(
@@ -1032,6 +1689,9 @@ impl Game {
                     18.,
                 ) {
                     return false;
+                }
+                if invited {
+                    self.release(j);
                 }
                 self.people[i].activity = label;
             }

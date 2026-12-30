@@ -12,17 +12,24 @@ pub struct Pipelines {
     pub occlusion: BindGroupLayout,
     pub cast_shadow: RenderPipeline,
     pub object_shadow: RenderPipeline,
+    pub valley_shadow: RenderPipeline,
     pub common: BindGroupLayout,
     pub cloth: BindGroupLayout,
     pub glass: BindGroupLayout,
     pub film: BindGroupLayout,
     pub opaque: RenderPipeline,
+    pub threshold: RenderPipeline,
     pub skin: RenderPipeline,
     pub alpha: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
     pub grains: RenderPipeline,
-    pub optical: [RenderPipeline; 3],
+    pub optical: [RenderPipeline; 4],
+    pub starburst: RenderPipeline,
+    pub linked_air: RenderPipeline,
+    pub remember: BindGroupLayout,
+    pub imprint: RenderPipeline,
+    pub trails: RenderPipeline,
     pub post: RenderPipeline,
 }
 fn layout(d: &Device, name: &str, bindings: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
@@ -128,17 +135,49 @@ impl Pipelines {
             d,
             "Stage",
             &[
-                uniform, storage, sampler, sampled, sampled, sampled, sampled, sampled, sampled,
-                sampled, depth, comparison, sampled, sampled, volume, volume, sampled,
+                uniform,
+                storage,
+                sampler,
+                sampled,
+                sampled,
+                sampled,
+                sampled,
+                sampled,
+                sampled,
+                sampled,
+                depth,
+                comparison,
+                (
+                    ShaderStages::FRAGMENT,
+                    BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
+                sampled,
+                volume,
+                volume,
+                sampled,
+                (ShaderStages::FRAGMENT, storage.1),
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);
-        let glass = layout_from(d, "Planar surfaces", &[sampled, sampled, sampler], 3);
+        let glass = layout_from(
+            d,
+            "Planar surfaces",
+            &[sampled, sampled, sampler, sampled],
+            3,
+        );
+        // The starburst vertex stage reads both the reduced light and its HDR source.
+        let light = (ShaderStages::VERTEX_FRAGMENT, sampled.1);
+        let film_depth = (ShaderStages::VERTEX_FRAGMENT, depth.1);
         let film = layout(
             d,
             "Negative",
             &[
-                sampled, sampler, uniform, uniform, volume, depth, sampled, sampled, sampled,
+                light, sampler, uniform, uniform, volume, film_depth, light, sampled, sampled,
+                sampled,
             ],
         );
         let scope = d.push_error_scope(ErrorFilter::Validation);
@@ -146,17 +185,43 @@ impl Pipelines {
             label: Some("The Grand Hotel"),
             source: ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    dream_scenery::vista::FOLD,
                     dream_scenery::MATERIALS,
                     dream_scenery::vista::FINISH,
                     dream_scenery::FIRE,
-                    include_str!("light.wgsl"),
-                    include_str!("hotel.wgsl")
+                    concat!(include_str!("sky.wgsl"), "\n", include_str!("light.wgsl")),
+                    include_str!("thoroughfare.wgsl"),
+                    concat!(
+                        include_str!("hotel.wgsl"),
+                        "\n",
+                        include_str!("estuary.wgsl"),
+                        "\n",
+                        include_str!("../hyperhotel/palais.wgsl"),
+                        "\n",
+                        include_str!("mobius.wgsl"),
+                        "\n",
+                        include_str!("waterloop.wgsl"),
+                        "\n",
+                        include_str!("portals.wgsl")
+                    )
                 )
                 .into(),
             ),
         });
-        let grading = d.create_shader_module(include_wgsl!("film.wgsl"));
+        let grading = d.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Optics and memory"),
+            source: ShaderSource::Wgsl(
+                concat!(
+                    include_str!("film.wgsl"),
+                    "\n",
+                    include_str!("optics.wgsl"),
+                    "\n",
+                    include_str!("flux.wgsl")
+                )
+                .into(),
+            ),
+        });
         if let Some(e) = pollster::block_on(scope.pop()) {
             for module in [&shader, &grading] {
                 for m in pollster::block_on(module.get_compilation_info()).messages {
@@ -172,8 +237,22 @@ impl Pipelines {
                    blend: Option<BlendState>,
                    writes: bool| {
             let finish = fs == "film";
-            let fullscreen = matches!(fs, "film" | "soft" | "wide" | "air");
-            let module = if fullscreen { &grading } else { &shader };
+            let fullscreen = matches!(
+                fs,
+                "film"
+                    | "soft"
+                    | "wide"
+                    | "air"
+                    | "linked_air"
+                    | "imprint"
+                    | "diffraction"
+                    | "starPixel"
+            );
+            let module = if fullscreen || vs == "ghost" {
+                &grading
+            } else {
+                &shader
+            };
             let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some(fs),
                 bind_group_layouts: bindings,
@@ -220,7 +299,7 @@ impl Pipelines {
             Some(VertexBufferLayout {
                 array_stride: size_of::<Instance>() as u64,
                 step_mode: VertexStepMode::Instance,
-                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4],
+                attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4],
             }),
         ];
         let actors = [Some(VertexBufferLayout {
@@ -243,6 +322,18 @@ impl Pipelines {
             "roomPixel",
             &[Some(&common), Some(&glass)],
             &buildings,
+            None,
+            true,
+        );
+        let threshold = new(
+            "threshold",
+            "linkedRoom",
+            &[Some(&common), Some(&glass)],
+            &[Some(VertexBufferLayout {
+                array_stride: 28,
+                step_mode: VertexStepMode::Vertex,
+                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x4],
+            })],
             None,
             true,
         );
@@ -278,6 +369,20 @@ impl Pipelines {
             additive,
             false,
         );
+        let remember = layout(
+            d,
+            "Unravelling surfaces",
+            &[(ShaderStages::VERTEX, sampled.1), sampler, uniform, uniform],
+        );
+        let imprint = new("screen", "imprint", &[Some(&film)], &[], None, false);
+        let trails = new(
+            "ghost",
+            "ghostPixel",
+            &[Some(&remember)],
+            &[],
+            additive,
+            false,
+        );
         let mut grains = actors.clone();
         grains[0].as_mut().unwrap().step_mode = VertexStepMode::Instance;
         let grains = new(
@@ -289,8 +394,10 @@ impl Pipelines {
             false,
         );
         let sky = new("screen", "sky", &[Some(&common)], &[], None, false);
-        let optical =
-            ["soft", "wide", "air"].map(|f| new("screen", f, &[Some(&film)], &[], None, false));
+        let optical = ["soft", "wide", "air", "diffraction"]
+            .map(|f| new("screen", f, &[Some(&film)], &[], None, false));
+        let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
+        let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let post = new("screen", "film", &[Some(&film)], &[], None, false);
         let silhouettes = |vs: &str, buffers: &[Option<VertexBufferLayout>]| {
             let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -327,22 +434,30 @@ impl Pipelines {
         };
         let cast_shadow = silhouettes("castShadow", &actors);
         let object_shadow = silhouettes("objectShadow", &buildings);
+        let valley_shadow = silhouettes("valleyShadow", &buildings);
         Self {
             common,
             glass,
             cloth,
             film,
             opaque,
+            threshold,
             alpha,
             skin,
             sky,
             particles,
             grains,
             post,
+            remember,
+            imprint,
+            trails,
             optical,
+            starburst,
+            linked_air,
             occlusion,
             cast_shadow,
             object_shadow,
+            valley_shadow,
         }
     }
 }

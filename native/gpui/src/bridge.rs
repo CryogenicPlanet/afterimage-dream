@@ -4,6 +4,7 @@ use crate::{
     construction::{Stage, Ticket, Work},
     data::Resources,
     game::{Channel, Game},
+    persona::Aim,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -48,12 +49,13 @@ struct Turn {
     started: u32,
     plan: Option<u32>,
     request: String,
+    aim: Option<Aim>,
     response: String,
     receipt: Option<String>,
     epoch: u32,
     auto: bool,
     used: bool,
-    rejected: bool,
+    rejection: Option<String>,
     observing: Option<String>,
 }
 impl Turn {
@@ -82,6 +84,7 @@ impl Turn {
 struct Backlog {
     context: RequestContext,
     text: String,
+    aim: Option<Aim>,
     entered: Instant,
 }
 
@@ -189,6 +192,21 @@ impl Session {
             .map_err(|_| anyhow::anyhow!("Bridge disconnected"))
     }
     fn begin(&mut self, g: &mut Game, who: Channel, text: &str, auto: bool) -> Result<()> {
+        let aim = if who == Channel::Architect && !auto {
+            Aim::requested(g, text)
+        } else {
+            None
+        };
+        self.begin_at(g, who, text, auto, aim)
+    }
+    fn begin_at(
+        &mut self,
+        g: &mut Game,
+        who: Channel,
+        text: &str,
+        auto: bool,
+        aim: Option<Aim>,
+    ) -> Result<()> {
         if self.turn.is_some() {
             if !auto {
                 self.queued
@@ -207,22 +225,28 @@ impl Session {
                 self.queued.push_back(Backlog {
                     context: RequestContext::current(g, who),
                     text: text.into(),
+                    aim,
                     entered: Instant::now(),
                 });
             }
             return Ok(());
         }
         let (epoch, observing) = if let Channel::Guest(i) = who {
+            let until = g.ui_time() + 8.;
             let a = &mut g.people[i];
             if !auto {
                 a.epoch += 1;
-                g.dialogue.waiting[i] = g.step_no as f32 * crate::game::DT + 8.;
+                g.dialogue.waiting[i] = until;
             }
             (a.epoch, a.observation.clone())
         } else {
             (0, None)
         };
-        let mut message = g.prompt_for(who, text, auto);
+        let mut message = if aim.is_some() {
+            g.prompt_aimed(who, text, auto, aim.as_ref())
+        } else {
+            g.prompt_for(who, text, auto)
+        };
         if self.last_used.is_none() {
             message = g.dialogue.resume(who, message);
         }
@@ -236,14 +260,15 @@ impl Session {
             first_ms: None,
             context: RequestContext::current(g, who),
             retired: false,
-            started: g.step_no,
+            started: g.ui_tick(),
             plan: None,
             request: text.into(),
+            aim,
             response: String::new(),
             receipt: None,
             auto,
             used: false,
-            rejected: false,
+            rejection: None,
             epoch,
             observing,
         });
@@ -252,13 +277,13 @@ impl Session {
     fn receive(&mut self, g: &mut Game, who: Channel) -> Result<()> {
         for _ in 0..48 {
             // A completed answer already in the pipe wins over timeout.
-            // The game clock freezes in Notes, on pause and on focus loss.
+            // Active real time excludes Notes, pause and focus loss.
             let msg = match self.output.try_recv() {
                 Ok(msg) => msg,
                 Err(TryRecvError::Empty) => {
                     if self.turn.as_ref().is_some_and(|t| {
                         t.context == RequestContext::current(g, who)
-                            && g.step_no.saturating_sub(t.started) as f32 * crate::game::DT > 50.
+                            && g.ui_tick().saturating_sub(t.started) > 50 * 60
                     }) {
                         bail!("Timed out");
                     }
@@ -292,13 +317,20 @@ impl Session {
                 msg["target"] = json!("player");
             }
             if let Some(action) = msg["action"].as_str() {
+                let prior = (who == Channel::Architect && turn.plan.is_none())
+                    .then(|| g.mood.environment.clone());
                 let result = if stale || turn.used {
                     Err(anyhow::anyhow!("This turn has expired or already acted."))
                 } else {
                     perform(g, who, turn, action, &msg)
                 };
                 let ok = result.is_ok();
-                let answer = result.unwrap_or_else(|e| e.to_string());
+                let mut answer = result.unwrap_or_else(|e| e.to_string());
+                #[cfg(test)]
+                if who == Channel::Architect && std::env::var_os("DREAM_TEST_TOOL_TRACE").is_some()
+                {
+                    eprintln!("{} -> {} {}", msg["code"], ok, answer);
+                }
                 if ok {
                     turn.used = true;
                     turn.first_ms
@@ -316,7 +348,8 @@ impl Session {
                     }
                 }
                 if !ok && !stale {
-                    turn.rejected = true;
+                    let first = turn.rejection.is_none();
+                    turn.rejection = Some(answer.clone());
                     g.record(&format!("Rejected {}", who.name()), &answer);
                     if who == Channel::Architect
                         && let Some(code) = msg["code"].as_str()
@@ -325,7 +358,22 @@ impl Session {
                             "Unapplied rule",
                             &code.chars().take(4000).collect::<String>(),
                         );
+                        if first && !turn.used {
+                            answer.push_str(
+                                " Nothing changed. Fix this and retry the entire rule once now.",
+                            );
+                        }
                     }
+                }
+                if ok
+                    && let Some(previous) = prior
+                    && previous != g.mood.environment
+                {
+                    answer.push_str(&g.mood.environment.receipt(
+                        &previous,
+                        g.hotel.seed,
+                        g.hotel.footprint_site(),
+                    ));
                 }
                 self.send(json!({"ok":ok,"result":answer}))?;
                 continue;
@@ -361,25 +409,24 @@ impl Session {
                 }
                 if !stale && let Some(id) = turn.plan {
                     if !turn.used {
-                        g.fail_job(id, "The Architect couldn't prepare that change");
+                        g.fail_job(
+                            id,
+                            turn.rejection
+                                .as_deref()
+                                .unwrap_or("The Architect couldn't prepare that change"),
+                        );
                     }
                 } else if !stale && !turn.auto {
-                    if !turn.response.trim().is_empty() {
+                    if who == Channel::Architect
+                        && !turn.used
+                        && let Some(reason) = &turn.rejection
+                    {
+                        g.notice(Stage::Failed, reason);
+                        g.listen(who, &turn.request, &format!("Couldn’t apply · {reason}"));
+                    } else if !turn.response.trim().is_empty() {
                         if who == Channel::Architect && !turn.used {
-                            let label = if turn.rejected {
-                                "Couldn’t apply"
-                            } else {
-                                "No change"
-                            };
-                            let line = format!("{label} · {}", turn.response);
-                            g.notice(
-                                if turn.rejected {
-                                    Stage::Failed
-                                } else {
-                                    Stage::Unchanged
-                                },
-                                &turn.response,
-                            );
+                            let line = format!("No change · {}", turn.response);
+                            g.notice(Stage::Unchanged, &turn.response);
                             g.listen(who, &turn.request, &line);
                         } else {
                             g.listen(who, &turn.request, &turn.response);
@@ -387,11 +434,7 @@ impl Session {
                     } else if let Some(line) = &turn.receipt {
                         confirm(g, who, &turn.request, line);
                     } else if who == Channel::Architect {
-                        let line = if turn.rejected {
-                            "That change didn’t fit the scene. Try a different place or time."
-                        } else {
-                            "The Architect finished without changing the dream."
-                        };
+                        let line = "The Architect finished without changing the dream.";
                         g.notice(Stage::Failed, line);
                         g.listen(who, &turn.request, line);
                     } else {
@@ -405,10 +448,13 @@ impl Session {
                     if entry.context != RequestContext::current(g, who) {
                         continue;
                     }
-                    if who == Channel::Architect && Company::quick(g, &entry.text) {
+                    if who == Channel::Architect
+                        && Company::quick(g, &entry.text, entry.aim.as_ref())
+                    {
                         continue;
                     }
-                    if let Err(error) = self.begin(g, who, &entry.text, false) {
+                    if let Err(error) = self.begin_at(g, who, &entry.text, false, entry.aim.clone())
+                    {
                         self.queued.push_front(entry);
                         return Err(error);
                     }
@@ -515,7 +561,8 @@ fn perform(
             if let Some(id) = turn.plan {
                 g.prepare_job(id, code, weight)
             } else {
-                let (line, scheduled) = g.execute_rule(code, weight, Some(&turn.request))?;
+                let (line, scheduled) =
+                    g.execute_aimed_rule(code, weight, Some(&turn.request), turn.aim.as_ref())?;
                 // A tool may choose a deferred action without a matching
                 // phrase in the request. Its result belongs to the queue too.
                 if let Some(id) = scheduled {
@@ -590,7 +637,7 @@ impl Company {
                     row
                 }
             };
-            row.stage = if turn.rejected {
+            row.stage = if turn.rejection.is_some() {
                 Stage::Retrying
             } else {
                 Stage::Shaping
@@ -643,8 +690,14 @@ impl Company {
             }
         }
     }
-    fn quick(g: &mut Game, text: &str) -> bool {
-        let Some(result) = g.quick_effect(text) else {
+    fn quick(g: &mut Game, text: &str, aim: Option<&Aim>) -> bool {
+        if let Some(aim) = aim
+            && let Err(error) = aim.validate(g)
+        {
+            Self::quick_reply(g, text, Err(error));
+            return true;
+        }
+        let Some(result) = g.quick_effect_from(text, aim) else {
             return false;
         };
         Self::quick_reply(g, text, result);
@@ -772,9 +825,9 @@ impl Company {
                 return;
             }
         }
-        self.dispatch(g, who, text, auto);
+        self.dispatch(g, who, text, auto, None);
     }
-    fn dispatch(&mut self, g: &mut Game, who: Channel, text: &str, auto: bool) {
+    fn dispatch(&mut self, g: &mut Game, who: Channel, text: &str, auto: bool, aim: Option<Aim>) {
         let key = (g.set.depth as i32, who);
         if self.offline {
             if !auto {
@@ -788,7 +841,13 @@ impl Company {
         }
         if self
             .session(g, who, auto)
-            .and_then(|session| session.begin(g, who, text, auto))
+            .and_then(|session| {
+                if aim.is_some() {
+                    session.begin_at(g, who, text, auto, aim)
+                } else {
+                    session.begin(g, who, text, auto)
+                }
+            })
             .is_err()
         {
             self.sessions.remove(&key);
@@ -866,13 +925,17 @@ impl Company {
         }
         let pending = std::mem::take(&mut session.queued);
         drop(session);
-        for Backlog { context, text, .. } in pending {
+        for Backlog {
+            context, text, aim, ..
+        } in pending
+        {
             if g.r.outcome == 0 && context == RequestContext::current(g, who) {
-                if self.sessions.get(&key).is_none_or(|s| s.turn.is_none()) && Self::quick(g, &text)
+                if self.sessions.get(&key).is_none_or(|s| s.turn.is_none())
+                    && Self::quick(g, &text, aim.as_ref())
                 {
                     continue;
                 }
-                self.dispatch(g, who, &text, false);
+                self.dispatch(g, who, &text, false, aim);
             }
         }
     }
@@ -886,14 +949,20 @@ impl Company {
         {
             return;
         }
-        let Some((id, action)) = g.queue.unprepared() else {
+        let Some((id, action, aim)) = g.queue.unprepared() else {
             return;
         };
+        if let Some(pointing) = &aim
+            && let Err(error) = pointing.validate(g)
+        {
+            g.fail_job(id, &error.to_string());
+            return;
+        }
         let prompt = format!(
             "The simulation already owns the timing of queued action #{id}. Prepare ONLY the following change with rewrite_world NOW. It will run later at the trigger. Do not call a scheduling helper, announce the effect, or repeat the performance. Action: {action}"
         );
         let result = self.session(g, who, false).and_then(|session| {
-            session.begin(g, who, &prompt, false)?;
+            session.begin_at(g, who, &prompt, false, aim)?;
             session.turn.as_mut().unwrap().plan = Some(id);
             Ok(())
         });
@@ -981,16 +1050,16 @@ impl Company {
                         g.listen(who, &t.request, &t.response);
                         None
                     } else {
-                        Some(t.request)
+                        Some((t.request, t.aim))
                     }
                 });
             let context = RequestContext::current(g, who);
             let pending = session
                 .queued
                 .drain(..)
-                .filter_map(|r| (r.context == context).then_some(r.text));
-            for text in current.into_iter().chain(pending) {
-                if who == Channel::Architect && Self::quick(g, &text) {
+                .filter_map(|r| (r.context == context).then_some((r.text, r.aim)));
+            for (text, aim) in current.into_iter().chain(pending) {
+                if who == Channel::Architect && Self::quick(g, &text, aim.as_ref()) {
                     continue;
                 }
                 self.local_roles[slot] = true;
@@ -1000,6 +1069,13 @@ impl Company {
             false
         });
         self.prepare_next(g);
+        let who = Channel::Architect;
+        let active = self
+            .sessions
+            .get(&(g.set.depth as i32, who))
+            .and_then(|s| s.turn.as_ref())
+            .is_some_and(|t| !t.used && !t.stale(g, who) && t.plan.is_none());
+        g.construction.flux.pending(active, g.ui_tick());
     }
 }
 
@@ -1170,7 +1246,11 @@ mod live {
             who.name(),
             first,
             start.elapsed(),
-            g.speech
+            if who == Channel::Architect {
+                g.dialogue.context(who)
+            } else {
+                &g.speech
+            }
         );
     }
     fn next(g: &mut Game, id: usize) {
@@ -1178,6 +1258,240 @@ mod live {
         g.camera.p = g.people[id].pos + offset;
         g.camera.yaw = bearing(offset);
         g.enter_dream().unwrap()
+    }
+    /// No kit name, geometry hint, tool name or code is supplied in the
+    /// player turn. Require a new articulated mesh and a moving trajectory.
+    #[test]
+    #[ignore = "live Architect, unseen subject from a player description"]
+    fn architect_builds_an_unlisted_creature_in_motion() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let mut c = Company::new(&Resources::locate().unwrap(), false);
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Dream up an enormous deep sea jellyfish made of stained rose glass with fine brass ribs and trailing, luminous tendrils. Make it breathe and drift back and forth down the middle of this aisle above our heads.",
+        );
+        let before = g.fleet.summary();
+        eprintln!("Live assembly {before}");
+        assert!(
+            g.fleet.has_articulated_design(),
+            "Expected a new assembly with moving parts, got {}",
+            g.latest
+        );
+        for _ in 0..90 {
+            g.tick();
+        }
+        assert_ne!(g.fleet.summary()[0]["position"], before[0]["position"]);
+    }
+    #[test]
+    #[ignore = "live Architect, new articulated subject with no gallery recipe"]
+    fn architect_shapes_an_unlisted_flying_instrument() {
+        let mut game = Game::new(613998).unwrap();
+        game.start();
+        let mut company = Company::new(&Resources::locate().unwrap(), false);
+        turn(
+            &mut company,
+            &mut game,
+            Channel::Architect,
+            "Have a huge flying mandolin drift back and forth above this aisle. Give it an amber pear-shaped body, a long dark neck, real golden strings, and two translucent dragonfly wings beating on hinges.",
+        );
+        let before = game.fleet.summary();
+        eprintln!("Live assembly {before}");
+        assert!(
+            game.fleet.has_articulated_design(),
+            "No new articulated object. {}",
+            game.latest
+        );
+        for _ in 0..120 {
+            game.tick();
+        }
+        assert_ne!(game.fleet.summary()[0]["position"], before[0]["position"]);
+    }
+
+    #[test]
+    #[ignore = "live Architect, unlisted clockwork sea animal"]
+    fn architect_designs_a_second_unlisted_machine() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let mut c = Company::new(&Resources::locate().unwrap(), false);
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Dream me an enormous clockwork nautilus swimming slowly back and forth above this aisle, with a pearl shell coiled into a spiral, a pair of exposed golden gears turning in opposite directions and fans of deep blue fins opening and closing.",
+        );
+        let before = g.fleet.summary();
+        eprintln!("Live assembly {before}");
+        assert!(
+            g.fleet.has_articulated_design(),
+            "Expected a new articulated assembly, got {}",
+            g.latest
+        );
+        for _ in 0..120 {
+            g.tick();
+        }
+        assert_ne!(g.fleet.summary()[0]["position"], before[0]["position"]);
+    }
+    #[test]
+    #[ignore = "live Architect, synthetic request"]
+    fn architect_can_float_parked_cars_and_revert() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        g.camera.p = vec2(-6., 10.);
+        g.camera.yaw = std::f32::consts::PI;
+        g.camera.pitch = -0.27;
+        let mut c = Company::new(&Resources::locate().unwrap(), false);
+        let point = vec2(-6., 13.5);
+        assert!(!g.nav.player(point, 0.));
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Levitate all the parked cars in this garage two and a half metres off the ground so I can walk underneath them. Leave everything else alone.",
+        );
+        assert!(
+            g.hotel
+                .fixtures
+                .all
+                .iter()
+                .filter(|f| f.kind == "car")
+                .all(|f| f.pos.y >= 2. && !f.hidden())
+        );
+        assert!(g.nav.player(point, 0.));
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Bring the cars back down to the floor.",
+        );
+        assert!(!g.nav.player(point, 0.));
+    }
+    #[test]
+    #[ignore = "live Architect, synthetic request"]
+    fn architect_can_invert_the_existing_town() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        g.camera.p = vec2(1., -16.57);
+        g.camera.yaw = 0.;
+        g.camera.pitch = 0.;
+        let initial = g.mood.clone();
+        let mut c = Company::new(&Resources::locate().unwrap(), false);
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Turn all the existing buildings outside upside down and have them float, gently bobbing high in the air. Leave the water, trees and this hotel alone.",
+        );
+        let l = &g.mood.environment.landscape;
+        assert_eq!(l.forest, initial.environment.landscape.forest);
+        assert_eq!(l.water, initial.environment.landscape.water);
+        assert!(l.districts.iter().any(|s| {
+            s.target == "building"
+                && s.area.is_none()
+                && s.patch.bob.is_some_and(|n| n > 0.)
+                && s.patch.lift.is_some_and(|n| n > 1.)
+                && [s.patch.roll, s.patch.pitch]
+                    .into_iter()
+                    .flatten()
+                    .any(|deg| (deg.abs() - 180.).abs() < 1.)
+        }));
+        assert_eq!(g.mood.props, initial.props);
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Restore the town exactly as it was.",
+        );
+        assert_eq!(g.mood.environment, initial.environment);
+    }
+    #[test]
+    #[ignore = "live Architect, synthetic request"]
+    fn architect_can_invent_a_skyline() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        g.camera.p = vec2(5.49, -16.57);
+        g.camera.yaw = 0.;
+        let initial = g.mood.clone();
+        let mut c = Company::new(&Resources::locate().unwrap(), false);
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Across the river, make a colossal golden gyroscope that spins in mid-air. Put two smaller copies next to it, also spinning. Clear the town so we can see them.",
+        );
+        let land = &g.mood.environment.landscape;
+        assert_eq!(land.town, 0.);
+        let spinning = land
+            .landmarks
+            .iter()
+            .flat_map(|l| &l.placements)
+            .filter(|a| a.spin != 0. && a.lift > 0.)
+            .count();
+        assert_eq!(spinning, 3);
+        assert_eq!(g.mood.props, initial.props);
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Remove the three gyroscopes but keep the town gone.",
+        );
+        assert!(g.mood.environment.landscape.landmarks.is_empty());
+        assert_eq!(g.mood.environment.landscape.town, 0.);
+    }
+    #[test]
+    #[ignore = "live Architect, synthetic request"]
+    fn architect_can_reshape_a_landscape_and_restore_it() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        g.camera.p = vec2(5.49, -16.57);
+        g.camera.yaw = 0.;
+        let initial = g.mood.clone();
+        let mut c = Company::new(&Resources::locate().unwrap(), false);
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Erase the whole town outside. Raise a steep island in front of me across the river. Hang a huge ringed violet planet over it and turn on the northern lights. Do it together now.",
+        );
+        let env = &g.mood.environment;
+        assert_eq!(env.landscape.town, 0.);
+        assert!(env.landscape.brushes.iter().any(|b| b.rise > 0.));
+        assert!(env.sky.bodies.iter().any(|p| p.rings));
+        assert!(env.sky.aurora > 0.);
+        assert_eq!(g.mood.props, initial.props);
+        println!("Applied landscape {}", serde_json::to_string(env).unwrap());
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Restore this visit's original terrain, town and sky exactly.",
+        );
+        assert_eq!(g.mood.environment, initial.environment);
+    }
+    #[test]
+    #[ignore = "live Architect, synthetic request"]
+    fn architect_can_sabotage_and_repair_film_without_deleting_a_prop() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let mut c = Company::new(&Resources::locate().unwrap(), false);
+        let equipment = g.mood.props.clone();
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Sabotage the roll inside the photographer’s rangefinder. I want her next exposure to fail, but leave her and the guests in place.",
+        );
+        assert_eq!(g.set.film, crate::photograph::Film::Jammed);
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            "Slip an undamaged roll into that same rangefinder so it works again.",
+        );
+        assert_eq!(g.set.film, crate::photograph::Film::Ready);
+        assert_eq!(g.mood.props, equipment);
     }
     #[test]
     #[ignore = "live Architect, synthetic request"]
@@ -1485,8 +1799,87 @@ impl Company {
     }
 }
 #[cfg(test)]
+mod aim_tests;
+#[cfg(test)]
 mod dialogue_tests {
     use super::*;
+    #[test]
+    fn sequences_reach_the_architect_intact_and_can_retry_as_one_rule() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let who = Channel::Architect;
+        let mut c = Company::new(&Resources::locate().unwrap(), false);
+        let (session, sent, reply) = pipe();
+        c.sessions.insert((0, who), session);
+        let ask =
+            "In two seconds slow time by half, then in four seconds restore it. Begin a fold now";
+        c.ask(&mut g, who, ask, false);
+        let prompt = sent.try_recv().unwrap();
+        assert!(prompt["text"].as_str().unwrap().contains(ask));
+        assert!(g.queue.is_empty());
+        for (rate, ok) in [(10, false), (1, true)] {
+            let code = format!(
+                "fold({{seconds:1}});afterSeconds(2,'timeScale(.5)');afterSeconds(4,'timeScale({rate})')"
+            );
+            reply.send(json!({"action":"rewrite","code":code})).unwrap();
+            c.poll(&mut g);
+            let receipt = sent.try_recv().unwrap();
+            assert_eq!(receipt["ok"], ok);
+            if !ok {
+                assert!(receipt["result"].as_str().unwrap().contains("Time scale"));
+                assert!(g.queue.is_empty() && g.mood.environment.fold.is_none());
+            }
+        }
+        assert_eq!(g.queue.ids(), [1, 2]);
+        reply.send(json!({"delta":"Time is restored."})).unwrap();
+        reply.send(json!({"done":true})).unwrap();
+        c.poll(&mut g);
+        assert!(g.dialogue.context(who).contains("Queued #2"));
+        g.advance(2.);
+        assert!(g.folded() && g.mood.time_scale == 0.5);
+        g.advance(4.);
+        assert!(g.mood.time_scale == 1. && g.queue.is_empty());
+    }
+    #[test]
+    fn prepared_rule_reads_live_rate_and_reports_only_on_release() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let who = Channel::Architect;
+        let mut c = Company::new(&Resources::locate().unwrap(), false);
+        let (session, sent, reply) = pipe();
+        c.sessions.insert((0, who), session);
+        c.ask(&mut g, who, "slow time to 20%", false);
+        c.ask(
+            &mut g,
+            who,
+            "In two seconds, double this dream's current speed and give it one quarter gravity",
+            false,
+        );
+        let prompt = sent.try_recv().unwrap();
+        assert!(
+            prompt["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"timeScale\":0.2")
+        );
+        c.ask(&mut g, who, "In one second, set time scale to 0.25", false);
+        reply.send(json!({"action":"rewrite","code":"timeScale(w.timeScale*2);w.gravity=.25","weight":0})).unwrap();
+        reply.send(json!({"done":true})).unwrap();
+        c.poll(&mut g);
+        assert_eq!(sent.try_recv().unwrap()["ok"], true);
+        assert_eq!((g.mood.time_scale, g.mood.gravity), (0.2, 1.));
+        g.advance(5.);
+        assert_eq!((g.mood.time_scale, g.mood.gravity), (0.25, 1.));
+        g.advance(4.);
+        assert!(g.queue.is_empty());
+        assert_eq!((g.mood.time_scale, g.mood.gravity), (0.5, 0.25));
+        let line = g.dialogue.context(who);
+        assert!(
+            line.contains("Applied #1") && line.contains("0.5×") && line.contains("Gravity"),
+            "{line}"
+        );
+    }
+
     #[test]
     fn clear_does_not_replay_a_queued_request() {
         let mut g = Game::new(613998).unwrap();
@@ -2165,7 +2558,8 @@ mod dialogue_tests {
         assert_eq!(g.step_no, step);
         g.mode(Mode::Play);
         s.receive(&mut g, who).unwrap();
-        g.step_no += 60 * 51; // even a late poll must drain completed replies first
+        g.rule("timeScale(.05)", 0).unwrap();
+        g.advance(51.); // even a late poll must drain completed replies first
         reply
             .send(json!({"delta":"Good to meet you, Rowan."}))
             .unwrap();
@@ -2180,7 +2574,8 @@ mod dialogue_tests {
             .unwrap();
         let earlier = written.try_recv().unwrap()["text"].to_string();
         assert!(earlier.contains("My name is Rowan") && !earlier.contains("Secret lantern"));
-        g.step_no += 60 * 51;
+        g.advance(51.);
+        assert!(g.time() < 6. && g.ui_time() >= 102.);
         assert!(second.receive(&mut g, who).is_err());
     }
     #[test]

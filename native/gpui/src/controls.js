@@ -11,15 +11,337 @@ function portrait(method="timer"){
   picture=choice;
 }
 
-// Store a body, never a copy of w. The engine re-evaluates it in a fresh
-// realm against the live layer once the requested cue actually happens.
 function hem(torn=true){ edits.push({kind:"hem",torn}) }
+// The working camera belongs to this visit. Scenery named "camera" is separate.
+// Travel is an action. Never serialize a player's position into a recipe.
+function roam(target="outside",z,walkOnWater=false) {
+  if(typeof target==="number"){
+    if(typeof z!=="number")throw Error("Use roam(x,z) or roam('bridge').")
+    edits.push({kind:"roam",target:"point",x:target,z,water:walkOnWater})
+  }else{
+    if(z!==undefined)throw Error("Use a single destination name or numeric x,z.")
+    if(typeof target!=="string")throw Error("Expected a destination, or a pair of coordinates.")
+    target=target.trim().toLowerCase()
+    edits.push({kind:"roam",target,water:["river","ocean","water","sea","lake"].includes(target)})
+  }
+}
+function returnInside(){roam("inside")}
+function jamCamera(){ edits.push({kind:"film",jammed:true}) }
+function reloadCamera(){ edits.push({kind:"film",jammed:false}) }
+// Store bodies, never copies of w. Each runs once in a fresh realm.
 let deferred;
-function schedule(when, code){
-  if (deferred || typeof code !== "string" || !code.trim()) throw new Error("Schedule one rule body at a time.");
-  deferred={when,code};
+function schedule(when, code, caption){
+  if(typeof code !== "string" || !code.trim()) throw Error("Supply a non-empty rule body as a string.");
+  if(!deferred) deferred=[];
+  if(deferred.length >= 8) throw Error("Queue at most eight changes.");
+  if (caption!==undefined && (typeof caption!=="string" || !caption.trim() || caption.length>100))
+    throw Error("Give the scheduled change a short caption.");
+  deferred.push({when,code,caption});
 }
 function after(id, code){ schedule({finish:id}, code) }
 function onAssemble(id, code){ schedule({assemble:id}, code) }
 function onStart(id, code){ schedule({start:id}, code) }
-function inSeconds(seconds, code){ schedule({seconds}, code) }
+function onCross(count,code){ schedule({cross:count},code) }
+function onLap(lap, code,caption){ schedule({lap},code,caption) }
+// Each seam references coincident screen positions on distinct moving rods.
+function onAlign(name,eye,target,joins,code,caption){schedule({align:{name,eye,target,joins}},code,caption)}
+function onArrival(name, code){ schedule({arrival:name.trim()}, code) }
+function onFold(code,caption){ schedule("fold",code,caption) }
+// Timers count from submission in dream seconds, including later rate changes.
+function inSeconds(seconds, code,caption){ schedule({seconds},code,caption) }
+function afterSeconds(seconds, code){ inSeconds(seconds, code) }
+function timeScale(rate){ w.timeScale=rate }
+
+// JSON would silently turn NaN and Infinity into null. In a patch this
+// would clear an optional setting while committing the rest of the order.
+function finiteNumber(key,value) {
+  if(typeof value==="number" && !Number.isFinite(value))throw Error("Expected a finite number for "+key+".")
+  return value
+}
+
+// Re-evaluated on release for queued edits. Patch this layer only.
+function rgb(value) {
+  if (typeof value === "string" && /^#[a-f0-9]{6}$/i.test(value)) return parseInt(value.slice(1),16)
+  return value
+}
+function patchScene(target, patch, colors) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw Error("Supply an object of changes.")
+  for (const [key,v] of Object.entries(patch)) {
+    if (!Object.hasOwn(target,key)) throw Error("Unknown setting "+key+". Use "+Object.keys(target).join(", ")+".")
+    target[key]=colors.includes(key)?rgb(v):v
+  }
+}
+function landscape(update){
+  const l=w.environment.landscape
+  patchScene(l, update, ["ground","leaves","lake","lights","facade","roof"])
+  if(Object.hasOwn(update,"bridges")&&!Object.hasOwn(update,"crossings")) l.crossings=[]
+  for(const key of ["forest","town"])if(Object.hasOwn(update,key))l.fields[key]=[]
+}
+function clearField(name) {
+  if(!["rise","town","forest"].includes(name))throw Error("Unknown field. Use rise, town, or forest.")
+  w.environment.landscape.fields[name]=[]
+}
+function mapField(name,fn) {
+  if(typeof fn!=="function")throw Error("mapField needs a function of x,z")
+  clearField(name)
+  const values=w.environment.landscape.fields[name]
+  const relief=name==="rise"
+  const min=relief?-48:0, max=relief?48:1
+  for(let z=-112;z<=112;z+=4) for(let x=-112;x<=112;x+=4) {
+    const value=fn(x,z)
+    if(!Number.isFinite(value)||value<min||value>max)throw Error(name+" must return a number from "+min+" to "+max+" at "+x+","+z+".")
+    values.push(Math.round(value*(relief?100:1000)))
+  }
+}
+function sculpt(x,z,radius,rise){ w.environment.landscape.brushes.push({x,z,radius,rise}) }
+function undoSculpt(){ w.environment.landscape.brushes.pop() }
+function clearSculpt(){ w.environment.landscape.brushes=[] }
+// Keep the original snow shortcut, including scheduled rules, as a direct
+// override. The visit weather is used again when the custom recipe resets.
+let visitSnow=w.snow
+Object.defineProperty(w,"snow",{
+  enumerable:true,
+  get(){return visitSnow},
+  set(level){visitSnow=level; w.environment.shower=null}
+})
+function shower(kind,options={}){
+  const next={kind,color:null,wind:[0,0],density:1,scale:1,speed:1}
+  patchScene(next,options,["color"])
+  w.environment.shower=next
+}
+function clearWeather(){shower("snow",{density:0})}
+function fold(options={}){
+  const change=typeof options==="number"?{angle:options}:options
+  if(!change||typeof change!=="object"||Array.isArray(change))throw Error("Use fold({azimuth,angle,radius,offset,seconds}).")
+  w.environment.fold={...(w.environment.fold??{}),...change}
+}
+function unfold(seconds){
+  if(seconds===undefined)w.environment.fold=null
+  else fold({angle:0,seconds})
+}
+function stairs(options={}){
+  if(!options||typeof options!=="object"||Array.isArray(options))throw Error("Use stairs({steps,rise,side,width}).")
+  const s={...(w.environment.stairs??{}),...options}
+  for(const key of ["stone","brass"])if(key in s)s[key]=rgb(s[key])
+  w.environment.stairs=s
+  if(!edits.some(e=>e.kind==="roam"))roam("stairs")
+}
+function loopStairs(options){stairs(options)}
+function clearStairs(){w.environment.stairs=null}
+function lens(update) {
+  if(update==="clear")update={prism:0,stars:0,bloom:.28,grain:0,contrast:.7}
+  if(update==="spectral")update={prism:2,stars:1.75,bloom:1.23,contrast:1.43,grain:1.1}
+  if(update==="reset")update={prism:1,stars:1,bloom:1,contrast:1,grain:1}
+  patchScene(w.environment.lens,update,[])
+}
+function sky(update){ patchScene(w.environment.sky,update,["tint","horizon","zenith"]) }
+function planet(azimuth,elevation,size,color,rings=false){
+  w.environment.sky.bodies.push({azimuth,elevation,size,color:rgb(color),rings})
+}
+function clearPlanets(){ w.environment.sky.bodies=[] }
+
+// Selections share a field order. A newer group change must not reapply
+// an old colour over a single house, even for per-lot patterns.
+function addOutside(target,area,patch,samples) {
+  const orders=w.environment.landscape.districts
+  const same=s=>s.target===target && JSON.stringify(s.area??null)===JSON.stringify(area)
+  function prune(old,over) {
+    for(const key in over)delete old[key]
+    return !Object.keys(old).length
+  }
+  for(let i=orders.length-1;i>=0;i--)if(same(orders[i])) {
+    const old=orders[i].samples
+    if(old) {
+      for(const k in old) {
+        const over=patch??samples[k]
+        if(over && prune(old[k],over))delete old[k]
+      }
+      if(!Object.keys(old).length)orders.splice(i,1)
+    }else if(patch && prune(orders[i].patch,patch)) orders.splice(i,1)
+  }
+  const tail=orders[orders.length-1]
+  if(tail && same(tail) && !!samples===!!tail.samples) {
+    if(patch)Object.assign(tail.patch,patch)
+    else for(const k in samples)tail.samples[k]=Object.assign(tail.samples[k]??{},samples[k])
+  }else orders.push({target,area,patch,samples})
+}
+function outsideFields(patch) {
+  if(!patch || typeof patch!=="object" || Array.isArray(patch) || !Object.keys(patch).length)
+    throw Error("Supply a change for the selection or use restoreOutside.")
+  const fields={...patch}
+  if("color" in fields) fields.color=rgb(fields.color)
+  return fields
+}
+function outside(target,patch,area=null) {
+  addOutside(target,area,outsideFields(patch))
+}
+
+// One survey of the final map supplies the original coordinates, including
+// hidden and relocated lots. Only bounded numeric patches enter the save.
+const lotRequests=new Set();
+function outsideEach(target,fn,area=null) {
+  if(typeof fn!=="function" || typeof target!=="string")throw Error("Use outsideEach(kind,(item,i)=>patch).")
+  if(area!==null && !(Array.isArray(area) && area.length===3 && area.every(Number.isFinite) && area[2]>0))
+    throw Error("Use [x,z,radius] or omit the area.")
+  if(!lotSurvey) { lotRequests.add(target); return }
+  let lots=lotSurvey[target]
+  if(!Array.isArray(lots))throw Error("Use an exterior group for outsideEach.")
+  if(area)lots=lots.filter(([,x,z])=>(x-area[0])**2+(z-area[1])**2<=area[2]**2)
+  const samples={}
+  for(let i=0;i<lots.length;i++) {
+    const [key,x,z,y,height]=lots[i]
+    const id=target+"."+key
+    const patch=fn({id,key,x,z,y,height},i,lots.length)
+    if(patch===null) continue
+    const fields=outsideFields(patch)
+    for(const k in fields)if(k==="hidden"?typeof fields[k]!=="boolean":!Number.isFinite(fields[k]))
+      throw Error("Invalid "+k+" on "+id+". Return a patch or null.")
+    samples[key]=fields
+  }
+  if(!Object.keys(samples).length) throw Error("No changed "+target+" lots. Widen the selection or choose another group.")
+  addOutside(target,area,undefined,samples)
+}
+function restoreOutside(target,area) {
+  const l=w.environment.landscape
+  if(target===undefined) {l.districts=[];return}
+  l.districts=l.districts.filter(s=>!(s.target===target &&
+    (area===undefined || JSON.stringify(s.area??null)===JSON.stringify(area))))
+}
+function landmarkPlacement(x,z,scale,settings) {
+  const placement={yaw:0,lift:0,spin:0,bob:0,color:null}
+  patchScene(placement,settings,["color"])
+  return {...placement,x,z,scale}
+}
+function landmark(name,x,z,scale,parts,settings={}) {
+  const items=w.environment.landscape.landmarks
+  const placement=landmarkPlacement(x,z,scale,settings)
+  const next={design:{name,parts:parts.flat(3),suspended:true},placements:[placement]}
+  const i=items.findIndex(t=>t.design.name===name)
+  if(i<0)items.push(next)
+  else items[i]=next
+}
+function findLandmark(name,index) {
+  const item=w.environment.landscape.landmarks.find(t=>t.design.name===name)
+  if(!item)throw Error("Unknown landmark "+name+". Use the exact name of an existing design.")
+  if(index!==undefined && (!Number.isInteger(index)||index<1||index>item.placements.length))
+    throw Error("Use a placement number from 1 to "+item.placements.length+".")
+  return item
+}
+function echoLandmark(name,x,z,scale,settings={}) {
+  findLandmark(name).placements.push(landmarkPlacement(x,z,scale,settings))
+}
+function adjustLandmark(name,patch,index) {
+  const {placements}=findLandmark(name,index)
+  for(const p of index===undefined?placements:[placements[index-1]]) {
+    // An untinted saved placement omits color.
+    if(p.color===undefined)p.color=null
+    patchScene(p,patch,["color"])
+  }
+}
+// Only a change to the mesh of one of several copies needs a new design.
+// Give the callback its own parts so mutating them cannot touch siblings.
+function reshapeLandmark(name,parts,index,variantName) {
+  const item=findLandmark(name,index)
+  const before=JSON.stringify(item.design.parts,finiteNumber)
+  const next=typeof parts==="function"?parts(JSON.parse(before)):parts
+  if(!Array.isArray(next)||!next.length)throw Error("Return an array of landmark parts.")
+  const flat=next.flat(3)
+  if(JSON.stringify(flat,finiteNumber)===before)return
+  if(index===undefined||item.placements.length===1) {
+    item.design.parts=flat
+    return
+  }
+  const items=w.environment.landscape.landmarks
+  if(typeof variantName!=="string"||!variantName.trim()||items.some(t=>t.design.name===variantName))
+    throw Error("Give the reshaped copy a unique fourth argument, e.g. reshapeLandmark(name,parts,index,'New tower').")
+  const design={...item.design,name:variantName,parts:flat}
+  items.push({design,placements:item.placements.splice(index-1,1)})
+}
+function eraseLandmark(name,index){
+  const item=findLandmark(name,index)
+  if(index!==undefined && item.placements.length>1) {
+    item.placements.splice(index-1,1)
+    return
+  }
+  const l=w.environment.landscape
+  l.landmarks=l.landmarks.filter(t=>t!==item)
+}
+function clearLandmarks(){w.environment.landscape.landmarks=[]}
+
+// Stable fixture IDs are separate from props carried between edits. A
+// group supplies defaults. An individual may override any of those fields.
+function alter(id,patch) {
+  if(typeof id!=="string" || !/^[a-z][a-zA-Z0-9_]*(\.\d+)?$/.test(id))throw Error("Use a fixture group or id like chair.3")
+  const next={...(Object.hasOwn(w.fixes,id)?w.fixes[id]:{}),...patch}
+  if(next.color!==undefined)next.color=rgb(next.color)
+  w.fixes[id]=next
+}
+function restoreFixture(id){
+  if(id===undefined)w.fixes={}
+  else {
+    delete w.fixes[id]
+    for(const k of Object.keys(w.fixes))if(k.startsWith(id+"."))delete w.fixes[k]
+  }
+}
+function nearestProp(name,x,z) {
+  let best=null,dist=Infinity
+  for(const p of w.props)if(p.asset===name||p.design?.name===name){
+    const d=(p.x-x)**2+(p.z-z)**2
+    if(d<dist){best=p;dist=d}
+  }
+  if(!best)throw Error(name+" is not a prop. Check fixtures and use alter for built-in scenery.")
+  return best
+}
+function moveProp(name,x,z,toX,toZ){
+  const p=nearestProp(name,x,z)
+  p.x=toX
+  p.z=toZ
+}
+function styleProp(name,x,z,patch){
+  const p=nearestProp(name,x,z)
+  if(patch===null){delete p.finish;return}
+  const finish={...p.finish,...patch}
+  if(finish.color!==undefined)finish.color=rgb(finish.color)
+  p.finish=finish
+}
+
+// Each detached walk has a local floor and its own gravity frame. The room
+// continues to run while the viewpoint is walking it.
+function walkSpace(key,options,visit,colors){
+  if(!options||typeof options!=="object"||Array.isArray(options))throw Error("Expected settings for "+key+".")
+  const settings={...(w.environment[key]??{}),...options}
+  if(Object.hasOwn(settings,"baseY")){settings.base_y=settings.baseY;delete settings.baseY}
+  for(const k of colors)if(Object.hasOwn(settings,k))settings[k]=rgb(settings[k])
+  w.environment[key]=settings
+  if(visit&&!edits.some(e=>e.kind==="roam"))roam(key)
+}
+function mezzanine(on=true){w.environment.mezzanine=on}
+function mobius(options={},visit=true){walkSpace("mobius",options,visit,["stone","brass"])}
+function clearMobius(){w.environment.mobius=null}
+function fifthLift(options={},visit=true){walkSpace("lift",options,visit,["brass"])}
+function clearLift(){w.environment.lift=null}
+function onRoom(room,code,caption){schedule({room},code,caption)}
+function strata(options={},visit=true){walkSpace("strata",options,visit,["stone","brass"])}
+function clearStrata(){w.environment.strata=null}
+function waterLoop(options={},visit=true){walkSpace("cascade",options,visit,["stone","brass","water"])}
+function clearWaterLoop(){w.environment.cascade=null}
+function reverseWater(){
+  if(!w.environment.cascade)throw Error("Build a waterLoop first.")
+  const speed=w.environment.cascade.flow??1
+  w.environment.cascade.flow=speed===0?1:-speed
+}
+function portal(a,b,options={}){
+  const pair={...options,a,b}
+  if(!w.environment.portals)w.environment.portals=[]
+  w.environment.portals.push(pair)
+}
+function changePortal(index,patch){
+  const p=w.environment.portals?.[index]
+  if(!p)throw Error("No such pair of doors. First index is zero.")
+  Object.assign(p,patch)
+}
+function erasePortal(index=0){
+  if(!w.environment.portals?.[index])throw Error("No such portal.")
+  w.environment.portals.splice(index,1)
+}
+function clearPortals(){w.environment.portals=[]}

@@ -4,6 +4,12 @@ use crate::{
     game::{Channel, Game},
 };
 
+mod aim;
+pub(crate) use aim::Aim;
+
+const CLOCK: &str = "timeScale(rate) sets w.timeScale in this layer, 0.05 to 3. Use timeScale(.2) for 20% speed or timeScale(1) to restore normal time. Timers, motion, train and performances all count dream seconds. One dream second takes five real seconds at .2. Gravity is independent. Combine both in one body if requested. Use weight 0 for time alone.
+One rewrite can combine an immediate setup and up to eight deferred bodies, or only deferred bodies. For example fold({seconds:2});afterSeconds(3,'timeScale(.3)');afterSeconds(8,'unfold()'). Delays start together, in whole dream seconds. Use onFold('w.snow=1') when the fold settles, onRoom(211,'w.snow=1') on entering a fifthLift lobby, onLap(1,'returnInside()') for a complete lap, onCross(2,'w.dark=true') after you cross any portal two more times, or onArrival('Tram','w.dark=true') when a named mover arrives. Each string runs once against the live world. Do not nest schedules or assume a queued edit has fired.";
+
 impl Game {
     pub fn persona(&self, who: Channel) -> String {
         if let Some(room) = self.set.room() {
@@ -37,28 +43,33 @@ impl Game {
             }
             let special = match self.set.depth {
                 dream_layers::Depth::Platform => {
-                    "holdTrain() holds the train indefinitely. delayTrain(seconds) adds 1–3600 seconds. departTrain(seconds) starts a new actual countdown including after a hold. For an unspecified delay use holdTrain(). Use portrait('timer'), portrait('mirror') or portrait('porter') to arrange the platform picture. Use onStart('portrait','w.snow=1') for the first shutter countdown and after('portrait','w.snow=1') for the completed exposure."
+                    "holdTrain() holds the train indefinitely. delayTrain(seconds) adds 1–3600 seconds. departTrain(seconds) starts a new actual countdown including after a hold. For an unspecified delay use holdTrain(). jamCamera() jams the working camera's film until reloadCamera(). It fails at exposure. Use portrait('timer'), portrait('mirror') or portrait('porter') to arrange the platform picture. Use onStart('portrait','w.snow=1') for the first shutter countdown and after('portrait','w.snow=1') for the completed exposure."
                 }
                 _ => {
                     "safelight(true) switches on the red lamp, safelight(false) switches it off. People still have to look at things themselves."
                 }
             };
             return format!("You are the private dream Architect inside {}. Use rewrite_world with a JavaScript function body for physical changes in this layer. Confirm the returned result in under 15 words. Weight 0–4 measures how impossible the edit looks. People here are {names}. Place names {places}. Floor [minX,minZ,maxX,maxZ] is {:?} metres. Y is up. {special} Use inSeconds(10,'w.dark=true') for a delayed change. If the simulation already owns timing, supply only the inner edit. A queued change has not yet happened.
+            {CLOCK}
             w.gravity=0..4 (1 normal, 0.2 fifth gravity), w.snow=0..1, w.dark=true or false. create(asset,x,z) with {}. removeProp(assetOrCustomName,x,z), clearProps(), undoRemoval(), gather(name,place), ignite(x,z,y), extinguish(), soak(x,z,radius), fallCandle(), restoreCandles(). announce(text) broadcasts speech only, never a physical change. No mind reading or control of thoughts.
-            {}",room.title,room.bounds,ASSETS.join(", "),dream_scenery::CRAFT_INSTRUCTIONS);
+            {}\n{}",room.title,room.bounds,ASSETS.join(", "),dream_scenery::CRAFT_INSTRUCTIONS,crate::environment::TOOLS);
         }
         if who == Channel::Architect {
             return format!(
                 r#"You are the player's private dream architect at a mountain hotel wedding. Use rewrite_world to change physical things. Supply a JavaScript function body. Weight 0–4 means routine to impossible. Confirm only observed results in fewer than fifteen words. Do not substitute an announcement or an unrelated prop for an unavailable effect. Keep private requests private. No file access or mind reading.
 The player and objects use metres. X -23..23, Z -16..16. Positive Y is up. Areas are ballroom, toast, garden, kitchen, suites, garage, balcony, bar and photo. The guests are Mira the bride, Julian the groom, Ada the photographer, Nico the pianist, Tess the old friend, Leon the best man, Inez the planner, Omar the valet.
-Time an edit with after("portrait","hem(true)") for after the group photograph finishes, onAssemble("dance","w.snow=1") while the couple prepares before the dance, onStart("dance","w.snow=1") for the actual start, or inSeconds(10,"w.dark=true") for a delay. Each wrapper takes a string body as its only edit. Never stage the event used as a trigger. If the simulation already owns timing supply just the body. A queued effect is pending, never claim it occurred. hem(true) makes a small tear at the hem of Mira's wedding dress, hem(false) repairs it.
+{CLOCK}
+Time an edit with after("portrait","hem(true)") for after the group photograph finishes, onAssemble("dance","w.snow=1") while the couple prepares before the dance, onStart("dance","w.snow=1") for the actual start, or inSeconds(10,"w.dark=true") for a delay. Never stage the event used as a trigger. If the simulation already owns timing supply just the body. A queued effect is pending, never claim it occurred. hem(true) makes a small tear at the hem of Mira's wedding dress, hem(false) repairs it.
+The active camera is equipment. jamCamera() secretly jams the film. The group still lines up and the shutter fails when someone tries it. reloadCamera() restores it. Do not remove a prop, cancel the photo or announce a fault for these requests.
 stage("dance") calls the first dance. Other IDs are portrait, toast, departure. Optional second argument overrides the place. The cast must reach their marks. postpone(id,seconds), cancel(id). One event operation per edit. gather(who,where) moves everyone, crowd, couple or an exact name. announce(text) broadcasts spoken words.
 w.gravity=0..4 changes jumps, loose bodies and water (normal 1, 20% = 0.2). w.snow=0..1, w.dark=true turns off the power, w.balcony=true opens a private balcony. fallCandle() tips the nearest candelabra or specify (x,z). For an accident use fallCandle alone. Actual wick contact can ignite dry cloth. restoreCandles() restores stands. soak(x,z,radius) protects fabric, including the runner x±2.375 z=-8..9. ignite(x,z,y) starts a fire, y optional floor height. extinguish() puts it out. w.fire and w.fireSite are read-only. Guests flee fire.
 Use create(asset,x,z) with one of {}. Allow 6 metres ahead for a hovering dragon. A wall spans 3m along X. A car spans 2.15m X by 4.5m Z. Loose cases and gifts can be pushed. removeProp(asset,x,z) deletes the nearest listed match including house decor, e.g. the piano. The pianist uses the nearest available keyboard. undoRemoval() restores it. clearProps() removes summoned props. The garage partition is at z=9. carve(x,y,radius) cuts into it, x=-3..3, y=0..3. Use carve(0,1,1.15) for a doorway, carve(0,1.5,0.24) for a peephole, carve(0,1.5,4) for demolition. restoreWall() rebuilds it.
 {}
+{}
 Custom props have their own name. Use removeProp with that exact name. If blocked, retry once in a nearby clear spot."#,
                 ASSETS.join(", "),
-                dream_scenery::CRAFT_INSTRUCTIONS
+                dream_scenery::CRAFT_INSTRUCTIONS,
+                crate::environment::TOOLS
             );
         }
         let Channel::Guest(i) = who else {
@@ -111,10 +122,114 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
         )
     }
     pub fn world_brief(&self) -> String {
-        // Include names and positions. Full procedural recipes stay in the game.
+        self.brief_from(&Aim::read(self))
+    }
+    fn brief_from(&self, aim: &Aim) -> String {
+        // Only the ray belongs to submission time. Rebuild the world, actors,
+        // available space and terrain profile from the active layer.
+        let camera = aim.camera;
         let mut brief = serde_json::to_value(&self.mood).unwrap();
+        if let Some(e) = &self.excursion {
+            brief["projected"] = serde_json::json!({"bodyInside":self.camera.p.to_array(),"eye":e.camera.eye,"wading":e.wet(),"onStairs":e.on_stair(),"onRibbon":e.on_ribbon(),"onStrata":e.on_strata(),"lobby":e.lobby(),"atAqueduct":e.aqueduct(),"climbed":e.climb,"laps":e.circuits()});
+        }
+        if self.mood.environment.fold.is_some() || self.bend().bend[2] != 0. {
+            brief["foldAngle"] = serde_json::json!({"degrees":self.bend().bend[3].to_degrees(),"settled":self.folded()});
+        }
+        brief["fixtures"] = self.hotel.fixtures.brief();
+        if let Some(lens) = self.film_site() {
+            brief["workingCamera"] = serde_json::json!({"x":lens.x,"z":lens.y,"film":self.set.film,
+                "controls":["jamCamera()","reloadCamera()"]});
+        }
+        {
+            let site = self.hotel.footprint_site();
+            let dir = -heading(camera.yaw);
+            let eye = crate::data::xz(camera.p, camera.eye);
+            let landscape = &self.mood.environment.landscape;
+            let tenths = |v: f32| (v * 10.).round() * 0.1;
+            let mut samples = Vec::new();
+            let view = crate::environment::survey(self.hotel.seed, site, landscape).ok();
+            let mut low = -99f32;
+            let mut last = -8.;
+            // Target a bank or island straight ahead. Include how high a
+            // distant prop must sit to clear a ridge in the foreground.
+            for metres in 1..=114 {
+                let d = metres as f32;
+                let p = camera.p + d * dir;
+                if p.length() > 102. {
+                    break;
+                }
+                let [floor, water, margin] = landscape.profile(self.hotel.seed, site, p);
+                if margin < 1. {
+                    continue;
+                }
+                let surface = view
+                    .as_ref()
+                    .and_then(|m| m.terrain(p))
+                    .map_or(floor, |v| v.0)
+                    .max(water);
+                let slope = (surface - eye.y) / d;
+                if d - last >= 9. {
+                    samples.push([
+                        tenths(p.x),
+                        tenths(p.y),
+                        tenths(surface),
+                        tenths(margin),
+                        tenths(((low - slope) * d).max(0.)),
+                    ]);
+                    last = d;
+                }
+                low = low.max(slope);
+            }
+            brief["view"] = serde_json::json!({"bearing":tenths(dir.x.atan2(-dir.y).to_degrees()),
+                "pitch":tenths(camera.pitch.to_degrees()),"terrainHitXYZ":aim.terrain,"blockedBySet":aim.blocked,
+                "eyeY":camera.eye,"projected":aim.projected,
+                "deck":[(site.center-site.half).to_array(),(site.center+site.half).to_array()],
+                "waterY":landscape.profile(self.hotel.seed,site,camera.p)[1],"track":site.corridor,
+                "ahead_X_Z_surfaceY_clearRadius_liftOverRidge":samples});
+        }
         brief["tornHem"] = serde_json::json!(self.people[0].hem_since.is_some());
         brief["queued"] = serde_json::json!(self.queue.labels(self.step_no).collect::<Vec<_>>());
+        if let Some(fields) = brief["environment"]["landscape"]["fields"].as_object_mut() {
+            for field in fields.values_mut() {
+                *field = serde_json::json!(if field.as_array().is_none_or(Vec::is_empty) {
+                    "default"
+                } else {
+                    "painted"
+                });
+            }
+        }
+        if let Some(orders) = brief["environment"]["landscape"]["districts"].as_array_mut() {
+            for order in orders {
+                if let Some(serde_json::Value::Object(samples)) =
+                    order.as_object_mut().unwrap().remove("samples")
+                {
+                    order["sampledLots"] = serde_json::json!(samples.len());
+                    let fields = samples
+                        .values()
+                        .filter_map(|v| v.as_object())
+                        .flat_map(|patch| patch.keys())
+                        .collect::<std::collections::BTreeSet<_>>();
+                    order["fields"] = serde_json::json!(fields);
+                }
+            }
+        }
+        if let Some(items) = brief["environment"]["landscape"]["landmarks"].as_array_mut() {
+            for l in items {
+                if let Some(design) = l.as_object_mut().unwrap().remove("design") {
+                    l["name"] = design["name"].clone();
+                    if let Some(placements) = l["placements"].as_array_mut()
+                        && placements.len() > 4
+                    {
+                        let count = placements.len();
+                        placements.truncate(4);
+                        l["count"] = serde_json::json!(count);
+                    }
+                }
+            }
+        }
+        if !self.mood.environment.motion.is_empty() {
+            brief["environment"]["motion"] = self.fleet.summary();
+        }
         for list in ["props", "removed"] {
             for prop in brief[list].as_array_mut().unwrap() {
                 if let Some(design) = prop.as_object_mut().unwrap().remove("design") {
@@ -122,9 +237,41 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
                 }
             }
         }
+        // The overview is a hint for placement, not a save. Converting
+        // an f32 into a JSON Value would otherwise send its long f64 tail.
+        fn compact(v: &mut serde_json::Value) {
+            use serde_json::Value;
+            match v {
+                Value::Array(values) => values.iter_mut().for_each(compact),
+                Value::Object(fields) => fields.values_mut().for_each(compact),
+                Value::Number(n) if n.is_f64() => {
+                    let v = (n.as_f64().unwrap_or_default() * 100.).round() / 100.;
+                    *n = if v.fract() == 0. {
+                        (v as i64).into()
+                    } else {
+                        serde_json::Number::from_f64(v).unwrap()
+                    };
+                }
+                _ => {}
+            }
+        }
+        compact(&mut brief);
+        brief["timeScale"] = serde_json::json!(self.mood.time_scale);
+        // Nearest-prop edits require the original coordinates, even when
+        // two copies round to the same position in the overview.
+        aim.describe(&mut brief);
         brief.to_string()
     }
     pub fn prompt_for(&self, who: Channel, text: &str, auto: bool) -> String {
+        self.prompt_aimed(who, text, auto, None)
+    }
+    pub(crate) fn prompt_aimed(
+        &self,
+        who: Channel,
+        text: &str,
+        auto: bool,
+        aim: Option<&Aim>,
+    ) -> String {
         let positions = NAMES
             .iter()
             .enumerate()
@@ -172,9 +319,15 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
         };
         match who {
             Channel::Architect => {
-                let p = self.camera.p;
-                let dir = -heading(self.camera.yaw);
-                let world = self.world_brief();
+                let camera = aim.map_or_else(|| self.viewpoint(), |a| a.camera);
+                let p = camera.p;
+                let dir = -heading(camera.yaw);
+                let world = aim.map_or_else(|| self.world_brief(), |a| self.brief_from(a));
+                let pointing = if aim.is_some() {
+                    "Player and view are from submission. Use the original aimed ID, aimedProp name and x,z, or view.terrainHitXYZ for pointing. Never substitute another object. Other world state is current. "
+                } else {
+                    ""
+                };
                 let upcoming = self
                     .director
                     .pending
@@ -204,14 +357,19 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
+                let guide = crate::transit::intent::guide(text);
                 format!(
-                    "Player x={} z={}, facing x={} z={}. World {world}. {summary} {positions}. Candelabra x,z: {stands}. Private request: {text}",
+                    "Player x={} z={}, facing x={} z={}. {pointing}World {world}. {summary} {positions}. Candelabra x,z: {stands}.{guide} Private request: {text}",
                     p.x, p.y, dir.x, dir.y
                 )
             }
             Channel::Guest(i) => {
                 let a = &self.people[i];
-                let part = if self.set.working(i) {
+                let part = if self.set.film == crate::photograph::Film::Stalled
+                    && i == crate::journey::slot(&crate::journey::SCRIPT.keeper)
+                {
+                    "You tried the camera and the film jammed. It needs fresh film before another shot. You don't know why."
+                } else if self.set.working(i) {
                     "You are already taking part in the photograph. Use stay to continue."
                 } else if self.frame.is_some()
                     && self.contract().is_some_and(|c| c.idea().is_some())

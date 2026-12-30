@@ -49,6 +49,8 @@ impl Paint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Shape {
     Block,
+    /// Shared lattice for bending outdoor architecture on the GPU.
+    Course([u16; 3]),
     Roof,
     Cylinder,
     Gem,
@@ -59,10 +61,13 @@ pub enum Shape {
     Veil,
     Tulle,
     Velvet,
+    Filigree,
+    Ferrule,
     Flute(bool),
     Dragon(crate::dragon::Section),
     Recipe(&'static str, u32, u32, bool),
     Craft(usize, bool),
+    Moving(u64, usize, bool),
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -70,6 +75,8 @@ pub struct Instance {
     pub transform: Mat4,
     pub tint: [f32; 4],
     pub params: [f32; 4],
+    /// Shared horizontal pivot, angular velocity and bob height.
+    pub motion: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -85,8 +92,10 @@ pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Batch {
+    pub streets: Vec<crate::thoroughfare::Street>,
+    pub traffic: Vec<crate::thoroughfare::Traffic>,
     pub opaque: BTreeMap<Shape, Vec<Instance>>,
     pub alpha: BTreeMap<Shape, Vec<Instance>>,
     authored: Vec<Rc<Asset>>,
@@ -123,8 +132,16 @@ pub fn hash(i: usize) -> f32 {
 fn translucent(part: &dream_scenery::Part) -> bool {
     part.color[3] < 0.999 || matches!(dream_scenery::material_id(&part.material), 15 | 17 | 18)
 }
+pub fn mesh_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 impl Batch {
     pub fn put(&mut self, key: Shape, m: Mat4, paint: Paint) {
+        self.moving(key, m, paint, [0.; 4]);
+    }
+    pub fn moving(&mut self, key: Shape, m: Mat4, paint: Paint, motion: [f32; 4]) {
         let map = if paint.0[3] < 0.999 {
             &mut self.alpha
         } else {
@@ -134,6 +151,7 @@ impl Batch {
             transform: m,
             tint: paint.0,
             params: paint.1,
+            motion,
         });
     }
     pub fn asset(&mut self, name: &'static str, seed: u32, m: Mat4) -> Option<Rc<Asset>> {
@@ -163,12 +181,69 @@ impl Batch {
             self.put(Shape::Craft(slot, false), m, finish);
         }
     }
+    pub fn bounds(&self, key: Shape) -> Option<(Vec3, Vec3)> {
+        if matches!(key, Shape::Block | Shape::Course(_) | Shape::Roof) {
+            return Some((Vec3::ZERO, Vec3::splat(0.5)));
+        }
+        let Shape::Craft(slot, _) = key else {
+            return None;
+        };
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = -lo;
+        for v in self.authored[slot].parts.iter().flat_map(|p| &p.vertices) {
+            let p = Vec3::from_array(v.position);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        Some(((hi + lo) * 0.5, (hi - lo) * 0.5))
+    }
+    /// The caller supplies one set of opaque instances, all with the same topology.
+    pub fn repeated(&mut self, source: Asset, draws: Vec<Instance>) {
+        if draws.is_empty() {
+            return;
+        }
+        let slot = self.authored.len();
+        self.authored.push(Rc::new(source));
+        self.opaque.insert(Shape::Craft(slot, false), draws);
+    }
     pub fn authored(&mut self, source: Rc<Asset>, m: Mat4) {
         let slot = self.authored.len();
         self.place(&source, m, |alpha| Shape::Craft(slot, alpha));
         self.authored.push(source);
     }
+    /// A runtime assembly can outlive several room revisions. Slots give
+    /// access to this batch's mesh, IDs keep unrelated revisions distinct.
+    pub fn mover(&mut self, id: u64, source: Rc<Asset>, poses: impl Iterator<Item = Mat4>) {
+        self.mover_with(id, source, poses, [0.; 4]);
+    }
+    pub fn mover_with(
+        &mut self,
+        id: u64,
+        source: Rc<Asset>,
+        poses: impl Iterator<Item = Mat4>,
+        motion: [f32; 4],
+    ) {
+        let slot = self.authored.len();
+        for pose in poses {
+            self.place_with(
+                &source,
+                pose,
+                |alpha| Shape::Moving(id, slot, alpha),
+                motion,
+            );
+        }
+        self.authored.push(source);
+    }
     fn place(&mut self, source: &Asset, m: Mat4, key: impl Fn(bool) -> Shape) {
+        self.place_with(source, m, key, [0.; 4]);
+    }
+    fn place_with(
+        &mut self,
+        source: &Asset,
+        m: Mat4,
+        key: impl Fn(bool) -> Shape,
+        motion: [f32; 4],
+    ) {
         for alpha in [false, true] {
             if !source
                 .parts
@@ -186,6 +261,7 @@ impl Batch {
                 transform: m,
                 tint: WHITE.0,
                 params: WHITE.1,
+                motion,
             });
         }
     }
@@ -290,10 +366,58 @@ impl Mesh {
             }
         }
     }
+    fn turn(&mut self, sides: u32, profile: &[(f32, f32)]) {
+        for pair in profile.windows(2) {
+            let [(r, h), (r2, h2)] = [pair[0], pair[1]];
+            self.patch(sides, 1, |u, v| {
+                let x = radial(u * TAU);
+                (
+                    x * (r + v * (r2 - r)) + Vec3::Y * (h + v * (h2 - h)),
+                    (x * (h2 - h) - Vec3::Y * (r2 - r)).normalize(),
+                )
+            })
+        }
+    }
     pub fn make(key: Shape, batch: &Batch) -> Self {
         let mut s = Self::default();
         match key {
             Shape::Dragon(part) => return crate::dragon::mesh(part),
+            Shape::Filigree => {
+                // Paired gold wires form four loops on each side of the glass.
+                // The openwork and its cross section are shared by every edge.
+                for i in 0..4 {
+                    let face = radial(i as f32 * TAU / 4.);
+                    let across = Vec3::Y.cross(face);
+                    for side in [-1., 1.] {
+                        s.patch(3, 24, |u, v| {
+                            let (wave, slope) = (v * TAU * 2.).sin_cos();
+                            let p = face * (1.24 + 0.15 * wave * wave)
+                                + across * (0.94 * side * wave)
+                                + Vec3::Y * (v - 0.5);
+                            let (sin, cos) = (u * TAU).sin_cos();
+                            let n = face * cos + across * sin;
+                            let tilt = (cos * 0.30 * wave + sin * 0.94 * side) * slope * TAU * 2.;
+                            (p + n * 0.19, n - Vec3::Y * tilt)
+                        });
+                    }
+                }
+            }
+            Shape::Ferrule => {
+                // Recessed waist between two beaded rims.
+                s.turn(
+                    12,
+                    &[
+                        (0.94, -0.5),
+                        (1.54, -0.45),
+                        (1.64, -0.32),
+                        (1.26, -0.18),
+                        (1.26, 0.18),
+                        (1.64, 0.32),
+                        (1.54, 0.45),
+                        (0.94, 0.5),
+                    ],
+                );
+            }
             Shape::Flute(liquid) => {
                 // A low foot, stem and tulip cut as a single profile. The
                 // liquid is inset to leave the glass visible at the meniscus.
@@ -328,16 +452,7 @@ impl Mesh {
                         (0.0229, 0.17),
                     ]
                 };
-                for pair in profile.windows(2) {
-                    let [(r, h), (r2, h2)] = [pair[0], pair[1]];
-                    s.patch(24, 1, |u, v| {
-                        let x = radial(u * TAU);
-                        (
-                            x * (r + v * (r2 - r)) + Vec3::Y * (h + v * (h2 - h)),
-                            (x * (h2 - h) - Vec3::Y * (r2 - r)).normalize(),
-                        )
-                    })
-                }
+                s.turn(24, profile);
             }
             Shape::Roof => {
                 // A truncated, four-sided hip roof. A short ridge reads
@@ -346,7 +461,7 @@ impl Mesh {
                     let u = Vec3::Y.cross(n);
                     let pitch = n.abs().dot(vec3(0.228, 0., 0.47));
                     let normal = (n + Vec3::Y * pitch).normalize();
-                    s.patch(1, 1, |x, y| {
+                    s.patch(8, 4, |x, y| {
                         let extent = Vec3::ONE - vec3(0.456, 0., 0.94) * y;
                         (
                             (n * 0.5 + u * (x - 0.5)) * extent + Vec3::Y * (y - 0.5),
@@ -354,11 +469,15 @@ impl Mesh {
                         )
                     });
                 }
-                s.patch(1, 1, |x, y| {
+                s.patch(8, 1, |x, y| {
                     (vec3((x - 0.5) * 0.544, 0.5, (0.5 - y) * 0.06), Vec3::Y)
                 });
             }
-            Shape::Block => {
+            Shape::Block | Shape::Course(_) => {
+                let grid = match key {
+                    Shape::Course(counts) => Vec3::from_array(counts.map(f32::from)),
+                    _ => Vec3::ONE,
+                };
                 for n in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z] {
                     let u = if n.y.abs() > 0.9 {
                         Vec3::X
@@ -366,7 +485,11 @@ impl Mesh {
                         Vec3::Y.cross(n)
                     };
                     let v = n.cross(u);
-                    s.patch(1, 1, |x, y| (n * 0.5 + u * (x - 0.5) + v * (y - 0.5), n));
+                    s.patch(
+                        grid.dot(u.abs()) as u32,
+                        grid.dot(v.abs()) as u32,
+                        |x, y| (n * 0.5 + u * (x - 0.5) + v * (y - 0.5), n),
+                    );
                 }
             }
             Shape::Cylinder | Shape::Cone => {
@@ -478,12 +601,14 @@ impl Mesh {
                     });
                 }
             }
-            Shape::Recipe(_, _, _, alpha) | Shape::Craft(_, alpha) => {
+            Shape::Recipe(_, _, _, alpha) | Shape::Craft(_, alpha) | Shape::Moving(_, _, alpha) => {
                 let asset = match key {
                     Shape::Recipe(kind, seed, g, _) => {
                         recipe(kind, seed, g).expect("recipe disappeared")
                     }
-                    Shape::Craft(slot, _) => batch.authored[slot].clone(),
+                    Shape::Craft(slot, _) | Shape::Moving(_, slot, _) => {
+                        batch.authored[slot].clone()
+                    }
                     _ => unreachable!(),
                 };
                 for part in &asset.parts {

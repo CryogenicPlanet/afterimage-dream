@@ -126,6 +126,61 @@ pub fn walk_to(g: &mut Game, point: Vec2) -> Result<()> {
     drive(g, |_| point, 1.25, 0.)
 }
 
+// Step through the graph with normal player movement. The destination
+// changes only when the controller actually clears a threshold.
+pub fn walk_lift(g: &mut Game, room: u16, goal: Vec2) {
+    for _ in 0..245 {
+        let e = g.excursion.as_mut().unwrap();
+        let v = e.lift().unwrap();
+        let mut delta = goal - e.camera.p;
+        if v.room() != room {
+            let along = if goal.y.abs() < 0.01 { 0 } else { 1 };
+            delta[along] = -goal[along].signum() * 3.2;
+        }
+        if v.room() == room && delta.length() < 0.04 {
+            g.input.forward = 0.;
+            for _ in 0..18 {
+                g.tick();
+            }
+            return;
+        }
+        e.camera.yaw = bearing(-delta);
+        g.input.forward = (delta.length() * 0.69).min(1.);
+        let stride = e.stride;
+        g.tick();
+        assert!(g.excursion.as_ref().unwrap().stride - stride < 0.41);
+    }
+    panic!(
+        "missed {room} at {goal:?}, got {:?}",
+        g.excursion.as_ref().unwrap().camera.p
+    );
+}
+pub fn lift_circuit(g: &mut Game, dir: f32) -> u16 {
+    g.input.sprint = true;
+    let path = if dir > 0. {
+        [121, 222, 212, 211]
+    } else {
+        [151, 552, 512, 511]
+    };
+    let mut here = 111;
+    let mut previous = Vec2::Y * 3.2;
+    walk_lift(g, here, previous);
+    for (n, next) in [Vec2::X * dir, Vec2::NEG_Y, Vec2::NEG_X * dir, Vec2::Y]
+        .into_iter()
+        .zip(path)
+    {
+        let exit = n * 3.2;
+        walk_lift(g, here, previous + exit);
+        walk_lift(g, here, exit);
+        previous = -exit;
+        here = next;
+        walk_lift(g, here, previous);
+    }
+    g.input.sprint = false;
+    walk_lift(g, here, Vec2::NEG_Y * 2.96);
+    here
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
