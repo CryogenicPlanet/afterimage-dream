@@ -207,7 +207,7 @@ impl Display {
     pub fn is_native(&self) -> bool {
         self.surface.is_some()
     }
-    #[cfg(any(test, feature = "ui-checks"))]
+    #[cfg(feature = "ui-checks")]
     pub fn applied_quality(&self) -> (u8, u8) {
         self.applied_quality
     }
