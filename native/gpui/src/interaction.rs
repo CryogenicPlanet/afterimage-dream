@@ -372,6 +372,28 @@ impl Game {
         }
         self.next_heat_route = self.time() + 0.72;
     }
+    fn routes_match(&self, nav: &Routes) -> bool {
+        let solids = self.hotel.solids.iter().copied().chain(
+            self.world
+                .stands
+                .iter()
+                .filter(|s| s.upright)
+                .map(|s| Stand::solid(s.prop.at())),
+        );
+        nav.matches_inputs(
+            solids,
+            &self.world.fire.hot,
+            self.hotel.bounds,
+            &self.hotel.portals,
+        )
+    }
+    fn install_or_replan(&mut self, nav: Option<Routes>) {
+        match nav {
+            Some(nav) if self.routes_match(&nav) => self.install_routes(nav),
+            None if self.routes_match(&self.nav) => {}
+            _ => self.replan(),
+        }
+    }
     pub fn rebuild(&mut self) {
         let next = self.staged_hotel(&self.mood);
         if let Err(reason) = self.world.apply(&next, &self.hotel.solids) {
@@ -384,7 +406,11 @@ impl Game {
     pub fn fire_response(&mut self) {
         self.mood.fire = self.flame_origin().is_some();
         self.mood.fire_site = self.flame_site();
-        self.replan();
+        if !self.routes_match(&self.nav) {
+            self.replan();
+        } else {
+            self.next_heat_route = self.time() + 0.72;
+        }
         let line = if self.mood.fire {
             self.hold("Guests are evacuating.");
             self.evacuate(true);
@@ -445,31 +471,54 @@ impl Game {
         );
         Ok(())
     }
-    fn candidate(&self, w: &Mood) -> Result<(Hotel, Routes)> {
+    fn candidate(&self, w: &Mood) -> Result<(Hotel, Option<Routes>)> {
         crate::portal::validate(&w.environment.portals, self.hotel.bounds)
             .map_err(anyhow::Error::msg)?;
         let h = self.staged_hotel(w);
         h.fixtures.validate()?;
         self.check_solid_budget(&h)?;
         sites::check_supports(self, &h, w)?;
-        let mut solids = h.solids.clone();
-        for (j, p) in h.stands.iter().enumerate() {
-            if self
+        let is_upright = |p: &Prop| {
+            !self
                 .world
                 .stands
                 .iter()
                 .any(|s| s.prop.same_body(p) && !s.upright)
-            {
+        };
+        for (j, p) in h.stands.iter().enumerate() {
+            if !is_upright(p) {
                 continue;
             }
             ensure!(
                 !h.stands[..j].iter().any(|q| p.at().distance(q.at()) < 0.60),
                 "Leave space for the candelabra."
             );
-            solids.push(Stand::solid(p.at()));
         }
-        let nav = Routes::within(solids, &[], h.bounds)?;
-        crate::portal::approaches(&w.environment.portals, &nav)?;
+        let upright_stands = || {
+            h.stands
+                .iter()
+                .filter(|&p| is_upright(p))
+                .map(|p| Stand::solid(p.at()))
+        };
+        let built = if self.nav.matches_static(
+            h.solids.iter().copied().chain(upright_stands()),
+            h.bounds,
+            &h.portals,
+        ) {
+            None
+        } else {
+            let mut solids = Vec::with_capacity(h.solids.len() + h.stands.len());
+            solids.extend_from_slice(&h.solids);
+            solids.extend(upright_stands());
+            Some(Routes::linked(
+                solids,
+                &self.world.fire.hot,
+                h.bounds,
+                &h.portals,
+            )?)
+        };
+        let nav = built.as_ref().unwrap_or(&self.nav);
+        crate::portal::approaches(&w.environment.portals, nav)?;
         let fits = |p, feet, radius| {
             // The ground checks reserve a way down. On a deck, reject only
             // new contacts so an unchanged overhang can't veto a distant edit.
@@ -485,7 +534,7 @@ impl Game {
                 .iter()
                 .flat_map(crate::portal::Pair::doors)
                 .all(|door| !door.blocks(p, feet))
-                && (feet == 0. || !nav.solids.iter().any(new_contact))
+                && (feet == 0. || built.is_none() || !nav.solids.iter().any(new_contact))
         };
         let foot = crate::navigation::FOOT_RADIUS;
         let player_feet = self.feet.max(nav.step_floor(self.camera.p, foot));
@@ -498,9 +547,10 @@ impl Game {
         );
         // The body stays in this room even while the view roams outside.
         ensure!(
-            !self
-                .nav
-                .seals_player_in(self.camera.p, |q| nav.player(q, 0.)),
+            built.is_none()
+                || !self
+                    .nav
+                    .seals_player_in(self.camera.p, |q| nav.player(q, 0.)),
             "Leave a way out around your body before changing this space."
         );
         for (i, a) in self.people.iter().enumerate() {
@@ -513,11 +563,12 @@ impl Game {
                     && (guest_floor <= a.floor
                         || (guest_floor <= self.headroom(a.pos)
                             && nav.body_clear(a.pos, guest_floor, 0.33)))
-                    && (nav.clear(a.pos) || (!self.nav.clear(a.pos) && nav.player(a.pos, 0.))),
+                    && (nav.clear_static(a.pos)
+                        || (!self.nav.clear_static(a.pos) && nav.player(a.pos, 0.))),
                 "Someone is standing there. Choose a clear spot."
             );
         }
-        Ok((h, nav))
+        Ok((h, built))
     }
     /// The room keeps moving while the Architect composes an object.
     /// Only an independent new item can slide around an occupant. Preserve
@@ -634,7 +685,10 @@ impl Game {
                     !edits.iter().any(|e| matches!(e, Edit::Roam { .. })),
                     "Pick up the item after arriving."
                 );
-                ensure!(w.props.get(slot).is_some_and(|p| p.loose.is_some()), "That object is gone.");
+                ensure!(
+                    w.props.get(slot).is_some_and(|p| p.loose.is_some()),
+                    "That object is gone."
+                );
             }
         }
         ensure!(
@@ -760,8 +814,13 @@ impl Game {
         if let Some(next) = &fleet {
             self.check_fleet(next, &edits, landing.as_ref())?;
         }
-        if final_fleet.active() && (stage.is_some() || fleet.is_some()) {
-            let room = stage.as_ref().map_or(&self.nav, |s| &s.1);
+        if final_fleet.active()
+            && (stage.as_ref().is_some_and(|s| s.1.is_some()) || fleet.is_some())
+        {
+            let room = stage
+                .as_ref()
+                .and_then(|s| s.1.as_ref())
+                .unwrap_or(&self.nav);
             self.check_exits(final_fleet, room)?;
         }
         if w.environment.landscape != self.mood.environment.landscape {
@@ -836,7 +895,7 @@ impl Game {
         let mut facts = crate::perception::Changes::default();
         let mut skipped = Vec::new();
 
-        if let Some((h, _)) = stage {
+        if let Some((h, nav)) = stage {
             if self.mood.fixes != w.fixes {
                 self.hotel
                     .fixtures
@@ -844,7 +903,7 @@ impl Game {
             }
             self.world.apply(&h, &self.hotel.solids)?;
             self.hotel = h;
-            self.replan();
+            self.install_or_replan(nav);
         }
         if let Some(fleet) = fleet {
             self.fleet = fleet;
@@ -1983,3 +2042,6 @@ impl Game {
         }
     }
 }
+
+#[cfg(test)]
+mod routes_tests;

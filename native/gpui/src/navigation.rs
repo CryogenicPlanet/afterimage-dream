@@ -117,9 +117,44 @@ impl Solid {
         }
         Some(lo)
     }
+    pub(crate) fn same_bits(self, other: Self) -> bool {
+        self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
+            && self.size.to_array().map(f32::to_bits) == other.size.to_array().map(f32::to_bits)
+            && self.step == other.step
+            && self.movable == other.movable
+            && self.radius.to_bits() == other.radius.to_bits()
+    }
 }
 const W: usize = 97;
 const H: usize = 69;
+const DEFAULT_BOUNDS: [f32; 4] = [-23.75, -16.7, 23.75, 16.7];
+
+fn same_pair(a: Pair, b: Pair) -> bool {
+    a.a.map(f32::to_bits) == b.a.map(f32::to_bits)
+        && a.b.map(f32::to_bits) == b.b.map(f32::to_bits)
+        && a.width.to_bits() == b.width.to_bits()
+        && a.height.to_bits() == b.height.to_bits()
+}
+
+#[cfg(test)]
+thread_local! {
+    static MESH_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn mesh_builds() -> usize {
+    MESH_BUILDS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_mesh_builds() {
+    MESH_BUILDS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn note_mesh_build() {
+    MESH_BUILDS.with(|c| c.set(c.get() + 1));
+}
 fn index(p: Vec2) -> usize {
     let x = (p.x * 2.).round() as i32 + 48;
     let z = (p.y * 2.).round() as i32 + 34;
@@ -140,7 +175,10 @@ pub struct Routes {
     has_danger: bool,
     mask: Vec<u8>,
     island: Vec<usize>,
-    nav: MeshNav,
+    // A fire can temporarily cover the last walkable cell. Keep the real
+    // collision bins and the empty occupancy mask until the next replan.
+    nav: Option<MeshNav>,
+    pairs: Vec<Pair>,
     links: Vec<Link>,
     gates: Vec<shortcuts::Gate>,
 }
@@ -253,20 +291,7 @@ impl Routes {
         island
     }
 
-    pub fn within(solids: Vec<Solid>, heat: &[Vec3], room: Option<[f32; 4]>) -> Result<Self> {
-        Self::linked(solids, heat, room, &[])
-    }
-    pub fn linked(
-        solids: Vec<Solid>,
-        heat: &[Vec3],
-        room: Option<[f32; 4]>,
-        pairs: &[Pair],
-    ) -> Result<Self> {
-        let links = pairs.iter().flat_map(Pair::links).collect::<Vec<_>>();
-        let bounds = room.unwrap_or([-23.75, -16.7, 23.75, 16.7]);
-        let (player_offsets, player_solids, clear_offsets, clear_boxes) = Self::build_bins(&solids);
-        let mut danger = vec![false; W * H];
-        let has_danger = !heat.is_empty();
+    fn fill_danger(heat: &[Vec3], danger: &mut [bool]) {
         for site in heat {
             let i = index(site.xz());
             for z in (i / W).saturating_sub(1)..=(i / W + 1).min(H - 1) {
@@ -275,11 +300,49 @@ impl Routes {
                 }
             }
         }
+    }
+
+    pub fn within(solids: Vec<Solid>, heat: &[Vec3], room: Option<[f32; 4]>) -> Result<Self> {
+        Self::linked(solids, heat, room, &[])
+    }
+    fn build_mesh(mask: &[u8], static_floor: impl FnOnce() -> bool) -> Result<Option<MeshNav>> {
+        if !mask.contains(&1) {
+            ensure!(static_floor(), "Venue inaccessible");
+            return Ok(None);
+        }
+        #[cfg(test)]
+        note_mesh_build();
+        MeshNav::new(mask, W, H).map(Some)
+    }
+
+    pub fn linked(
+        solids: Vec<Solid>,
+        heat: &[Vec3],
+        room: Option<[f32; 4]>,
+        pairs: &[Pair],
+    ) -> Result<Self> {
+        let links = pairs.iter().flat_map(Pair::links).collect::<Vec<_>>();
+        let bounds = room.unwrap_or(DEFAULT_BOUNDS);
+        let (player_offsets, player_solids, clear_offsets, clear_boxes) = Self::build_bins(&solids);
+        let mut danger = vec![false; W * H];
+        let has_danger = !heat.is_empty();
+        Self::fill_danger(heat, &mut danger);
         let mask: Vec<_> = (0..W * H)
             .map(|i| Self::cell_walkable(bounds, &danger, &links, &clear_offsets, &clear_boxes, i))
             .collect();
-        ensure!(mask.contains(&1), "Venue inaccessible");
-        let nav = MeshNav::new(&mask, W, H)?;
+        let nav = Self::build_mesh(&mask, || {
+            has_danger
+                && (0..W * H).any(|i| {
+                    Self::cell_walkable(
+                        bounds,
+                        &[false; W * H],
+                        &links,
+                        &clear_offsets,
+                        &clear_boxes,
+                        i,
+                    ) != 0
+                })
+        })?;
         // Detour neighbours share an edge. Track each connected component
         // so projection never retries the same disconnected patch.
         let island = Self::build_islands(&mask);
@@ -295,6 +358,7 @@ impl Routes {
             mask,
             island,
             nav,
+            pairs: pairs.to_vec(),
             links,
             gates: vec![],
         };
@@ -304,6 +368,84 @@ impl Routes {
 
     pub(crate) fn has_danger(&self) -> bool {
         self.has_danger
+    }
+
+    pub(crate) fn matches_static(
+        &self,
+        solids: impl IntoIterator<Item = Solid>,
+        room: Option<[f32; 4]>,
+        pairs: &[Pair],
+    ) -> bool {
+        let bounds = room.unwrap_or(DEFAULT_BOUNDS);
+        if self.bounds.map(f32::to_bits) != bounds.map(f32::to_bits) {
+            return false;
+        }
+        if self.pairs.len() != pairs.len()
+            || !self.pairs.iter().zip(pairs).all(|(&a, &b)| same_pair(a, b))
+        {
+            return false;
+        }
+        let mut iter = solids.into_iter();
+        for &existing in &self.solids {
+            let Some(next) = iter.next() else {
+                return false;
+            };
+            if !existing.same_bits(next) {
+                return false;
+            }
+        }
+        iter.next().is_none()
+    }
+
+    pub(crate) fn matches_danger(&self, heat: &[Vec3]) -> bool {
+        if self.has_danger == heat.is_empty() {
+            return false;
+        }
+        if !self.has_danger {
+            return true;
+        }
+        let mut expected = [false; W * H];
+        Self::fill_danger(heat, &mut expected);
+        self.danger.as_slice() == expected.as_slice()
+    }
+
+    pub(crate) fn matches_inputs(
+        &self,
+        solids: impl IntoIterator<Item = Solid>,
+        heat: &[Vec3],
+        room: Option<[f32; 4]>,
+        pairs: &[Pair],
+    ) -> bool {
+        self.matches_danger(heat) && self.matches_static(solids, room, pairs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_equivalent(&self, other: &Self) {
+        assert_eq!(
+            self.bounds.map(f32::to_bits),
+            other.bounds.map(f32::to_bits)
+        );
+        assert_eq!(self.solids.len(), other.solids.len());
+        assert!(
+            self.solids
+                .iter()
+                .zip(&other.solids)
+                .all(|(&a, &b)| a.same_bits(b)),
+            "solids mismatch"
+        );
+        assert_eq!(self.has_danger, other.has_danger);
+        assert_eq!(self.danger, other.danger);
+        assert_eq!(self.mask, other.mask);
+        assert_eq!(self.island, other.island);
+        assert_eq!(self.pairs.len(), other.pairs.len());
+        assert!(
+            self.pairs
+                .iter()
+                .zip(&other.pairs)
+                .all(|(&a, &b)| same_pair(a, b)),
+            "pairs mismatch"
+        );
+        assert_eq!(self.gates.len(), other.gates.len());
     }
 
     /// Update moved solids in place, rebuilding the Detour mesh, islands and
@@ -346,8 +488,19 @@ impl Routes {
             for &(i, bit) in &changed {
                 next_mask[i] = bit;
             }
-            ensure!(next_mask.contains(&1), "Venue inaccessible");
-            let nav = MeshNav::new(&next_mask, W, H)?;
+            let nav = Self::build_mesh(&next_mask, || {
+                self.has_danger
+                    && (0..W * H).any(|i| {
+                        Self::cell_walkable(
+                            self.bounds,
+                            &[false; W * H],
+                            &self.links,
+                            &clear_offsets,
+                            &clear_boxes,
+                            i,
+                        ) != 0
+                    })
+            })?;
             let island = Self::build_islands(&next_mask);
             self.mask = next_mask;
             self.nav = nav;
@@ -439,11 +592,17 @@ impl Routes {
         remaining < EDGE && remaining < reach(from, before)
     }
     pub fn clear(&self, p: Vec2) -> bool {
+        self.clear_at(p, true)
+    }
+    pub(crate) fn clear_static(&self, p: Vec2) -> bool {
+        self.clear_at(p, false)
+    }
+    fn clear_at(&self, p: Vec2, check_danger: bool) -> bool {
         if !Self::inside(self.bounds, p) {
             return false;
         }
         let id = index(p);
-        if self.danger[id] {
+        if check_danger && self.danger[id] {
             return false;
         }
         let start = self.clear_offsets[id] as usize;
@@ -474,12 +633,13 @@ impl Routes {
         self.direct(from, to) && self.clear_segment(from, to)
     }
     pub fn nearest(&self, p: Vec2) -> Vec2 {
-        point(self.nearest_id(p))
+        self.nearest_id(p).map_or(p, point)
     }
-    fn nearest_id(&self, p: Vec2) -> usize {
+    fn nearest_id(&self, p: Vec2) -> Option<usize> {
+        self.nav.as_ref()?;
         let start = index(p);
         if self.mask[start] == 1 {
-            return start;
+            return Some(start);
         }
         (0..self.mask.len())
             .filter(|&i| self.mask[i] == 1)
@@ -487,7 +647,6 @@ impl Routes {
                 p.distance_squared(point(a))
                     .total_cmp(&p.distance_squared(point(b)))
             })
-            .unwrap()
     }
     pub(crate) fn straight(&self, a: Vec2, b: Vec2) -> bool {
         !self.crosses_portal(a, b) && self.floor_clear(a, b)
@@ -503,6 +662,7 @@ impl Routes {
         (1..=n).all(|i| self.clear(a.lerp(b, i as f32 / n as f32)))
     }
     pub fn route(&self, from: Vec2, destination: Vec2) -> Option<Vec<Vec2>> {
+        self.nav.as_ref()?;
         let end = if self.clear(destination) {
             destination
         } else {
@@ -520,8 +680,8 @@ impl Routes {
         if self.straight(from, end) {
             return Some(vec![end]);
         }
-        let a = self.nearest_id(from);
-        let b = self.nearest_id(end);
+        let a = self.nearest_id(from)?;
+        let b = self.nearest_id(end)?;
         if let Some(path) = self.between(from, end, a, b) {
             return Some(path);
         }
@@ -615,6 +775,7 @@ impl Routes {
         }
         let mut pts = self
             .nav
+            .as_ref()?
             .path(a, b)?
             .into_iter()
             .map(point)
@@ -658,8 +819,8 @@ impl Routes {
         if avoid.is_empty() {
             return None;
         }
-        let a = self.nearest_id(from);
-        let b = self.nearest_id(to);
+        let a = self.nearest_id(from)?;
+        let b = self.nearest_id(to)?;
         let mut path = self.corridor(a, b, avoid)?;
         if !self.straight(from, path.first().copied().unwrap_or(to)) {
             // The snapped cell may be on the opposite face. Reject this
@@ -803,5 +964,77 @@ mod tests {
                 assert_eq!(map.player(p, 0.), fresh.player(p, 0.));
             }
         }
+    }
+
+    #[test]
+    fn a_fire_covering_every_cell_stops_navigation_but_keeps_the_room() {
+        let room = Some([-0.70, -0.70, 0.70, 0.70]);
+        let map = Routes::within(vec![], &[Vec3::ZERO], room).unwrap();
+        assert!(!map.clear(Vec2::ZERO));
+        assert!(map.clear_static(Vec2::ZERO));
+        assert!(!map.clear_static(Vec2::X));
+        assert!(map.route(Vec2::ZERO, Vec2::X).is_none());
+        assert!(map.around(Vec2::ZERO, Vec2::X, &[(Vec2::Y, 0.5)]).is_none());
+        assert_eq!(map.nearest(Vec2::Y), Vec2::Y);
+        let cool = Routes::within(vec![], &[], room).unwrap();
+        assert!(cool.route(Vec2::ZERO, Vec2::X * 0.25).is_some());
+    }
+
+    #[test]
+    fn matches_inputs_tracks_solids_bounds_portals_and_heat_exactly() {
+        let portals = [Pair {
+            a: [-3., 0., 0.],
+            b: [3., 0., 90.],
+            width: 1.8,
+            height: 2.8,
+        }];
+        let boxes = vec![
+            Solid::base(0., 0., 0.25, 3., 9.),
+            Solid::base(-4., 0., 0.42, 0.1, 0.5).as_step(),
+        ];
+        let room = Some([-7., -6., 7., 6.]);
+        let hot = [vec3(-2.9, 0., 0.)];
+
+        let map = Routes::linked(boxes.clone(), &[], room, &portals).unwrap();
+        assert!(map.matches_inputs(boxes.iter().copied(), &[], room, &portals));
+        assert!(!map.matches_inputs(boxes.iter().copied(), &hot, room, &portals));
+        assert!(!map.matches_inputs(boxes.iter().copied(), &[], None, &portals));
+        assert!(!map.matches_inputs(boxes.iter().copied(), &[], room, &[]));
+
+        let mut flipped = portals;
+        flipped[0].a[2] = 180.;
+        assert!(!map.matches_inputs(boxes.iter().copied(), &[], room, &flipped));
+
+        let mut shifted = boxes.clone();
+        shifted[0].center.x += 0.01;
+        assert!(!map.matches_inputs(shifted.iter().copied(), &[], room, &portals));
+
+        let mut step_changed = boxes.clone();
+        step_changed[1].step = false;
+        assert!(!map.matches_inputs(step_changed.iter().copied(), &[], room, &portals));
+
+        let mut radius_changed = boxes.clone();
+        radius_changed[0].radius = 0.25;
+        assert!(!map.matches_inputs(radius_changed.iter().copied(), &[], room, &portals));
+
+        let mut movable_changed = boxes.clone();
+        movable_changed[0].movable = true;
+        assert!(!map.matches_inputs(movable_changed.iter().copied(), &[], room, &portals));
+
+        assert!(!map.matches_inputs(boxes[..1].iter().copied(), &[], room, &portals));
+
+        let burning = Routes::linked(boxes.clone(), &hot, room, &portals).unwrap();
+        assert!(burning.matches_danger(&hot));
+        assert!(!burning.matches_danger(&[]));
+        assert!(burning.matches_inputs(boxes.iter().copied(), &hot, room, &portals));
+        assert!(!burning.matches_inputs(boxes.iter().copied(), &[], room, &portals));
+        let moved_hot = [vec3(2.9, 0., 0.)];
+        assert!(!burning.matches_danger(&moved_hot));
+        assert!(!burning.matches_inputs(boxes.iter().copied(), &moved_hot, room, &portals));
+        let expanded_hot = [hot[0], vec3(2.9, 0., 0.)];
+        assert!(!burning.matches_danger(&expanded_hot));
+        assert!(!burning.clear(vec2(-2.9, 0.)));
+        assert!(burning.clear_static(vec2(-2.9, 0.)));
+        assert!(!burning.clear_static(vec2(0., 0.)));
     }
 }

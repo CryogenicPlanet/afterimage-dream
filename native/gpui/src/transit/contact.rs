@@ -496,7 +496,9 @@ impl Game {
             let before = self.fleet.barriers(at, radius);
             let open = |q: Vec2, nav: &Routes, walls: &[impact::Footprint]| {
                 let free = if guest.is_some() {
-                    nav.clear(q)
+                    // Compare the two physical envelopes. A fire can spread
+                    // between replans and is not part of the proposed wall.
+                    nav.clear_static(q)
                 } else {
                     nav.player(q, 0.)
                 };
@@ -510,10 +512,7 @@ impl Game {
         };
         let foot = crate::navigation::FOOT_RADIUS;
         let grounded = |at: Vec2, y: f32| {
-            let floor = self
-                .nav
-                .step_floor(at, foot)
-                .max(room.step_floor(at, foot));
+            let floor = self.nav.step_floor(at, foot).max(room.step_floor(at, foot));
             y <= floor + 1e-4
         };
         ensure!(
