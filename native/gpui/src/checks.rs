@@ -2613,6 +2613,81 @@ fn drape_relaxes_folds_that_would_turn_inside_out() {
 }
 
 #[test]
+fn wide_drape_joins_split_hems_and_rejects_invalid_fill() {
+    let w = Mood::new(&Dream::new(SEED));
+    Change::parse(
+        &w,
+        r#"
+        // Oversize hems span two rods. They share a single endpoint.
+        const wide=drape("canvas",[[3,.3,.3],[2,1.5,1.5],[1,.4,.4]],{panels:6,folds:0,trim:"gold"});
+        const hoops=wide.slice(-4).map(x=>x.form.path);
+        for(const [start,row] of [[0,wide.rows[0]],[2,wide.rows.at(-1)]])
+            if(hoops[start].length!==28||String(hoops[start].at(-1))!==String(hoops[start+1][0])||
+               JSON.stringify(hoops[start].concat(hoops[start+1].slice(1)))!==JSON.stringify(row))throw Error("split hoop");
+        let rejected=false;
+        try{drape("canvas",[[2,.2,.2],[1,1,1]],{puff:null})}catch{rejected=true}
+        if(!rejected)throw Error("invalid puff");
+        craft("silk",2,0,wide,true);
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn unfolded_drape_stretches_round_and_fills_only_closed_cuts() {
+    use dream_scenery::Detail;
+    let w = Mood::new(&Dream::new(SEED));
+    let change = Change::parse(
+        &w,
+        r#"
+        const cut=[[4.2,.05,.05],[4,.65,.65],[3.4,1,1],[2.8,.85,.85],[2.15,.4,.4]],r=p=>Math.hypot(p[0],p[2]);
+        const c=drape("canvas",cut,{panels:6,folds:0,trim:"gold"}),ends=c.filter(p=>p.form.kind!=="sheet").slice(-2);
+        const at=y=>c.rows.find(row=>row[0][1]===y);
+        for(const [y,w] of cut)if(!at(y)||Math.abs(r(at(y)[0])-w)>.002)throw Error("moved row "+y);
+        // The cloth fills between seams, but keeps to its authored ends.
+        if(!(r(at(3.4)[2])>1.04)||c.rows.at(-1).some(p=>Math.abs(r(p)-.4)>.002))throw Error("flat gores");
+        // Chords stay close to the round, and a crown starts out flatter than it continues.
+        if(c.rows[0].length!==25)throw Error("faceted");
+        const fall=i=>(c.rows[i][0][1]-c.rows[i+1][0][1])/(r(c.rows[i+1][0])-r(c.rows[i][0]));
+        if(!(fall(0)<fall(1)&&fall(1)<fall(2)))throw Error("pointed crown");
+        // One closed hoop binds each end.
+        for(const [hoop,row] of [[ends[0],c.rows[0]],[ends[1],c.rows.at(-1)]])
+            if(JSON.stringify(hoop.form.path)!==JSON.stringify(row)||String(row[0])!==String(row.at(-1)))throw Error("open hoop");
+        if(c.length!==14||JSON.stringify(c).length>10500)throw Error("too large");
+        craft("envelope",0,0,c,true);
+    "#,
+    )
+    .unwrap();
+    let prop = change.w.props.last().unwrap();
+    let d = prop.design.as_ref().unwrap();
+    d.validate_craft().unwrap();
+    let near = d.local_mesh(Detail::Near).unwrap();
+    assert_eq!(near.boxes, d.local_mesh(Detail::Far).unwrap().boxes);
+}
+
+#[test]
+fn explicit_zero_fill_and_cones_keep_a_level_profile() {
+    use dream_scenery::Detail;
+    let w = Mood::new(&Dream::new(SEED));
+    let change = Change::parse(
+        &w,
+        r#"
+        const cut=[[4.2,.05,.05],[4,.65,.65],[3.4,1,1],[2.8,.85,.85],[2.15,.4,.4]],r=p=>Math.hypot(p[0],p[2]);
+        const level=(...a)=>drape("canvas",...a).rows.every(row=>row.every(p=>Math.abs(r(p)-r(row[0]))<.0021));
+        if(!level(cut,{panels:6,folds:0,puff:0})||!level([[2,.05,.05],[1.8,.5,.5],[1.6,.78,.78]],{panels:6,folds:0}))throw Error("taut cloth filled");
+        // Too abrupt to stretch. It keeps the plain form.
+        craft("crushed",2,0,drape("canvas",[[1.6,.36,.36],[1.56,.44,.44,.38],[1,.12,.12]],{folds:0,panels:4}),true);
+    "#,
+    )
+    .unwrap();
+    let prop = change.w.props.last().unwrap();
+    let d = prop.design.as_ref().unwrap();
+    d.validate_craft().unwrap();
+    let near = d.local_mesh(Detail::Near).unwrap();
+    assert_eq!(near.boxes, d.local_mesh(Detail::Far).unwrap().boxes);
+}
+
+#[test]
 fn drape_curtains_stop_the_player_only_at_the_cloth() {
     let mut g = scene(SEED);
     edit(

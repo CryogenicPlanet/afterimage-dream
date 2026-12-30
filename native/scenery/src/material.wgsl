@@ -294,6 +294,34 @@ fn cast_glass(base:vec3f,n:vec3f,view:vec3f,cone:f32,bend:f32,front:bool)->Casti
     if !front {return Casting(through*scene*.8,.34*opacity,shine*.12);}
     return Casting((through-least*.8)/opacity*scene,opacity,shine);
 }
+// Balanced 1x1 plain-weave canvas on one metric plane (local metres), filtered
+// per axis against its screen-space footprint across close thread and mid slub
+// scales. Returns (weave_tone, slub_tone, slope_u, slope_v), all zero-mean.
+fn canvas_weave(q:vec2f,fw:vec2f)->vec4f {
+    // Skip frequency bands once both axes have dropped below a pixel.
+    let narrow=min(fw.x,fw.y);
+    if narrow>=.014 {return vec4f(0.);}
+    var weave_tone=0.;
+    var slope=vec2f(0.);
+    if narrow<.0013 {
+        let a=fract(q*380.)*6.2831853;
+        let fade=vec2f(1.)-smoothstep(vec2f(.18),vec2f(.46),fw*380.);
+        let c=cos(a)*fade;
+        weave_tone=.11*(.5*(c.x+c.y)-.25*c.x*c.y);
+        slope=-.09*sin(a)*(.5-.25*c.yx)*fade;
+    }
+    var slub=0.;
+    if narrow<.005 {
+        let fine_f=vec2f(220.,62.);
+        let fine_u=(fibres(q*fine_f+vec2f(1.7,3.1))-.5)*(1.-smoothstep(.30,1.,length(fw*fine_f)));
+        let fine_v=(fibres(q.yx*fine_f+vec2f(5.3,2.9))-.5)*(1.-smoothstep(.30,1.,length(fw.yx*fine_f)));
+        slub=.09*(fine_u+fine_v);
+    }
+    let mid_f=vec2f(74.,22.);
+    let mid_u=(fibres(q*mid_f+vec2f(8.1,4.3))-.5)*(1.-smoothstep(.30,1.,length(fw*mid_f)));
+    let mid_v=(fibres(q.yx*mid_f+vec2f(2.7,9.5))-.5)*(1.-smoothstep(.30,1.,length(fw.yx*mid_f)));
+    return vec4f(weave_tone,slub+.085*(mid_u+mid_v),slope);
+}
 fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,rm:vec2f,beam:f32,time:f32)->Coating {
     let dx=dpdx(p);
     let dy=dpdy(p);
@@ -506,9 +534,9 @@ fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f
         rough=.53+.11*(wash-.5)+.12*tooth-.1*edge;
         specular=vec3f(.049);
         soft=.5;
-    } else if id==3u {
-        // Tint changes the dye, not the material. Filter the diagonal
-        // twill from the same local derivatives as the worn edges.
+    } else if id==3u && rm.x<.725 {
+        // Denim: diagonal twill, warp streaks, worn rolled hem and ochre
+        // topstitching. Filter the twill from local derivatives as worn edges.
         let bolt=fleck(local*vec3f(3.1,1.4,3.1)+2.7);
         let phase=(uv.x+.57*uv.y)*2417.;
         let axis=vec3f(1.,.57,.7-.63*.57)*2417.;
@@ -523,40 +551,97 @@ fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f
         let wear=saturate(.41*edge+.42*max(0.,bolt.w)+.3*max(0.,warp)+.33*max(0.,dust));
         let cloth=base*(.86+.24*bolt.w+.33*warp+.2*(wash-.5)+.24*dust+thread_tone)
             +sqrt(base)*.105*wear*(1.+thread_tone);
-        body=max(cloth,.3*base);
-        slope=.055*bolt.xyz+.06*near*patina.xyz+.045*fine*mark.xyz;
-        rough=.73;
+        // Two rows of ochre topstitching inside a worn, rolled hem.
+        // Use chart coordinates on both sides of the cloth. Filter
+        // both rows and thread dashes over the screen pixel footprint.
+        let rim_distance=min(chart,1.-chart);
+        let border=min(rim_distance.x,rim_distance.y);
+        let co=select(chart.x,chart.y,rim_distance.x<rim_distance.y);
+        let step_uv=max(abs(dpdx(chart))+abs(dpdy(chart)),vec2f(.00001));
+        let across=select(step_uv.y,step_uv.x,rim_distance.x<rim_distance.y);
+        let along=select(step_uv.x,step_uv.y,rim_distance.x<rim_distance.y);
+        let folded=1.-smoothstep(.043-across,.048+across,border);
+        let ridge=1.-smoothstep(.0005,.005+across,abs(border-.041));
+        let stitch_width=.0019;
+        let dist=min(abs(border-.017),abs(border-.033));
+        let thread_edge=(1.-smoothstep(stitch_width*.45,stitch_width+across*.85,dist))
+            *min(1.,stitch_width*1.6/across);
+        let thread_dash=.75+.25*cos(co*1256.637)*(1.-smoothstep(.001,.004,along));
+        let cord=thread_edge*thread_dash*(1.-smoothstep(.017,.065,across));
+        let fold_line=fleck(local*vec3f(2.4,5.8,3.7)+.83);
+        let bleach=saturate(.45+2.1*fold_line.w+.25*bolt.w);
+        body=cloth*(.91-.3*folded+.31*ridge+.33*bleach)
+             +vec3f(.049,.073,.091)*(.41*wear+.7*bleach*rim+.35*ridge);
+        body=mix(body,vec3f(.64,.349,.13)*(.94+.15*warp),.84*cord);
+        slope=.055*bolt.xyz+.06*near*patina.xyz+.045*fine*mark.xyz
+            +.094*fold_line.xyz+.02*patina.xyz;
+        rough=.76-.15*folded-.14*cord;
         specular=vec3f(.034);
         scatter=.05;
-        polish=sqrt(base)*.068*rim*(1.+thread_tone);
+        polish=sqrt(base)*.068*rim*(1.+thread_tone)+vec3f(.059,.032,.011)*cord;
         soft=.78;
-        if rm.x<.725 {
-            // Two rows of ochre topstitching inside a worn, rolled hem.
-            // Use chart coordinates on both sides of the cloth. Filter
-            // both rows and thread dashes over the screen pixel footprint.
-            let rim_distance=min(chart,1.-chart);
-            let border=min(rim_distance.x,rim_distance.y);
-            let co=select(chart.x,chart.y,rim_distance.x<rim_distance.y);
-            let step_uv=max(abs(dpdx(chart))+abs(dpdy(chart)),vec2f(.00001));
-            let across=select(step_uv.y,step_uv.x,rim_distance.x<rim_distance.y);
-            let along=select(step_uv.x,step_uv.y,rim_distance.x<rim_distance.y);
-            let folded=1.-smoothstep(.043-across,.048+across,border);
-            let ridge=1.-smoothstep(.0005,.005+across,abs(border-.041));
-            let stitch_width=.0019;
-            let dist=min(abs(border-.017),abs(border-.033));
-            let thread_edge=(1.-smoothstep(stitch_width*.45,stitch_width+across*.85,dist))
-                *min(1.,stitch_width*1.6/across);
-            let thread_dash=.75+.25*cos(co*1256.637)*(1.-smoothstep(.001,.004,along));
-            let cord=thread_edge*thread_dash*(1.-smoothstep(.017,.065,across));
-            let fold_line=fleck(local*vec3f(2.4,5.8,3.7)+.83);
-            let bleach=saturate(.45+2.1*fold_line.w+.25*bolt.w);
-            body=cloth*(.91-.3*folded+.31*ridge+.33*bleach)
-                 +vec3f(.049,.073,.091)*(.41*wear+.7*bleach*rim+.35*ridge);
-            body=mix(body,vec3f(.64,.349,.13)*(.94+.15*warp),.84*cord);
-            slope+=.094*fold_line.xyz+.02*patina.xyz;
-            rough=.76-.15*folded-.14*cord;
-            polish+=vec3f(.059,.032,.011)*cord;
+    } else if id==3u {
+        // Canvas: balanced plain weave and cross-slub across smooth local-space
+        // triplanar planes so curved cloth avoids planar wood-grain arches.
+        let inv_px=1./max(pixel,1.e-6);
+        // Normalize the charts independently so a miniature doesn't lose its
+        // local fabric orientation when the world-space derivative shrinks.
+        let inv_world=1./max(max(length(dx),length(dy)),1.e-7);
+        let dx0=dx*inv_world;
+        let dy0=dy*inv_world;
+        let du0=du*inv_px;
+        let dv0=dv*inv_px;
+        let gw=cross(dx0,dy0);
+        let gl=cross(du0,dv0);
+        let gw2=dot(gw,gw);
+        let gl2=dot(gl,gl);
+        let valid=gw2>1.e-10 && gl2>1.e-10;
+        let inv_gw=inverseSqrt(max(gw2,1.e-10));
+        let inv_gl=inverseSqrt(max(gl2,1.e-10));
+        let gwn=gw*inv_gw;
+        let gln=gl*inv_gl;
+        let scale=sqrt(inv_gl/inv_gw);
+        let raw_ln=dot(gwn,n)*gln+scale*(
+            dot(cross(n,dy0),gwn)*inv_gw*du0+
+            dot(cross(dx0,n),gwn)*inv_gw*dv0);
+        let ln=select(abs(n),abs(raw_ln*inverseSqrt(max(dot(raw_ln,raw_ln),1.e-12))),valid);
+        let w2=ln*ln;
+        let w4=w2*w2;
+        let tw=w4/max(w4.x+w4.y+w4.z,1.e-6);
+        let fw3=sqrt(du*du+dv*dv);
+        var weave_tone=0.;
+        var slub_tone=0.;
+        var weave_slope=vec3f(0.);
+        if tw.z>.005 {
+            let pz=canvas_weave(local.xy,fw3.xy);
+            weave_tone+=tw.z*pz.x;
+            slub_tone+=tw.z*pz.y;
+            weave_slope+=tw.z*vec3f(pz.z,pz.w,0.);
         }
+        if tw.x>.005 {
+            let px=canvas_weave(local.zy,fw3.zy);
+            weave_tone+=tw.x*px.x;
+            slub_tone+=tw.x*px.y;
+            weave_slope+=tw.x*vec3f(0.,px.w,px.z);
+        }
+        if tw.y>.005 {
+            let py=canvas_weave(local.xz,fw3.xz);
+            weave_tone+=tw.y*py.x;
+            slub_tone+=tw.y*py.y;
+            weave_slope+=tw.y*vec3f(py.z,0.,py.w);
+        }
+        let bolt=fleck(local*2.2+2.7);
+        let cloth_grain=weave_tone+slub_tone;
+        let wear=saturate(.35*edge+.28*max(0.,bolt.w)+.22*max(0.,dust));
+        let cloth=base*(.89+.12*bolt.w+.10*(wash-.5)+.14*dust+cloth_grain)
+            +sqrt(base)*.075*wear*(1.+.5*cloth_grain);
+        body=max(cloth,.3*base);
+        slope=.032*bolt.xyz+.048*near*patina.xyz+.035*fine*mark.xyz+weave_slope;
+        rough=clamp(.80-.05*weave_tone+.04*(wash-.5),.68,.90);
+        specular=vec3f(.028);
+        scatter=.048;
+        polish=sqrt(base)*.062*rim*(1.+.5*cloth_grain);
+        soft=.74;
     } else if id==0u {
         let seam=pore_gap(uv*48.+vec2f(wash*1.16,patina.w*.267));
         let web=(1.-smoothstep(.003,.071,seam))*near*smoothstep(.30,.76,wash+.24*dust);

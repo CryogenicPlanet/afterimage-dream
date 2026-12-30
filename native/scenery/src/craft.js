@@ -605,12 +605,14 @@ function vessel(finish,profile,{thickness=.02,inside=finish,trim=finish,ribs=0,t
 // Hanging cloth from a few key sections. Folds start at different heights,
 // deepen toward the hem and calm down beside a free edge. Panels share exact
 // boundary samples, so the seam rods cover the joins. halfZ 0 hangs flat.
-function drape(finish,profile,{gap=0,folds=7,depth=.03,gather=.15,panels=Math.max(2,Math.ceil(folds/5)),puff=0,lining,trim,seam=trim,thickness=.005,at=[0,0,0],angles}={}) {
+// Closed cloth without folds is stretched over its rows. Unless puff is given,
+// a cut that closes in at both ends bellies out a little between its seams.
+function drape(finish,profile,{gap=0,folds=7,depth=.03,gather=.15,panels=Math.max(2,Math.ceil(folds/5)),puff,lining,trim,seam=trim,thickness=.005,at=[0,0,0],angles}={}) {
     const cloths=Array.isArray(finish)?finish:[finish],gaps=Array.isArray(gap)?gap:[gap,gap];
     if(!cloths.length||![...cloths,...[lining,trim,seam].filter(p=>p!=null&&p!==false)].every(s=>typeof s==="string"&&s.trim())||
         !projectionPoint(gaps,2)||gaps.some(g=>g<0||g>300)||gaps.some(g=>g>0)&&gaps.some(g=>g<2)||
         ![folds,panels].every(Number.isInteger)||folds<0||folds>24||panels<1||panels>8||folds>6*panels||
-        ![depth,gather,puff,thickness].every(Number.isFinite)||depth<0||depth>.3||gather<0||gather>1||Math.abs(puff)>.5||
+        ![depth,gather,puff===undefined?0:puff,thickness].every(Number.isFinite)||depth<0||depth>.3||gather<0||gather>1||Math.abs(puff??0)>.5||
         thickness<.002||thickness>.03||!projectionPoint(at,3)||angles!==undefined&&!projectionPoint(angles,3))
         throw Error("Use drape(finish,[[y,halfX,halfZ,x,z],...],{gap:0–300 or [top,hem] both ≥2, folds:0–24 (≤6 per panel), depth:0–.3, gather:0–1, panels:1–8, puff:±.5, lining, trim, seam, thickness:.002–.03, at, angles}).");
     if(!Array.isArray(profile)||profile.length<2||profile.length>8||
@@ -621,35 +623,49 @@ function drape(finish,profile,{gap=0,folds=7,depth=.03,gather=.15,panels=Math.ma
     if(keys.some((k,i)=>k[1]<.02||k[1]>5||!flat&&(k[2]<.02||k[2]>5)||i&&keys[i-1][0]-k[0]<.02)||flat&&gaps[0]+gaps[1]>0)
         throw Error("Space drape rows ≥.02 apart in y, half sizes .02–5. Use halfZ 0 in every row for a flat curtain, without a gap.");
     const TAU=2*Math.PI,free=flat||gaps[0]>0,ease=t=>{t=Math.min(1,Math.max(0,t));return t*t*(3-2*t)};
-    // Monotone slopes against height keep uneven rows free of kinks.
-    const slope=(i,k)=>{
-        const rate=i=>(keys[i+1][k]-keys[i][k])/(keys[i][0]-keys[i+1][0]);
-        const a=rate(Math.max(0,i-1)),b=rate(Math.min(i,n-1));
-        return a*b>0?2*a*b/(a+b):0;
+    const girth=Math.max(...keys.map(k=>Math.max(k[1],k[2]))),widest=flat?2*girth:TAU*girth;
+    const area=k=>k[1]*k[2],ends=Math.max(area(keys[0]),area(keys[n]));
+    const fills=puff===undefined?panels>2&&keys.some(k=>area(k)>ends):puff!==0;
+    let taut=!free&&!folds,total,seams,sections;
+    const plan=()=>{
+        // Monotone slopes keep uneven rows free of kinks. Hanging cloth is
+        // measured by height, stretched cloth along its cut, which rounds a crown.
+        const spans=keys.slice(1).map((q,i)=>taut?Math.hypot(...q.map((v,k)=>v-keys[i][k])):keys[i][0]-q[0]);
+        const slope=(i,k)=>{
+            const rate=i=>(keys[i+1][k]-keys[i][k])/spans[i];
+            const a=rate(Math.max(0,i-1)),b=rate(Math.min(i,n-1)),next=i===0?1:n-1;
+            // Stretched cloth reaches each end along the bend beside it.
+            if(taut&&n>1&&(i===0||i===n)){const m=1.5*a-.5*slope(next,k);return m*a>0?m:0}
+            return a*b>0?2*a*b/(a+b):0;
+        };
+        // Four samples a fold land on every crest and valley. Six round off a few broad ones.
+        // Stretched cloth gets equal panels, with chords within 9 mm of a round up to 28 samples.
+        const per=folds>2?4:6,arc=Math.min(28,Math.max(12,Math.PI/Math.acos(1-Math.min(.5,.009/girth))));
+        total=folds?folds*Math.max(per,Math.ceil((flat?panels:12)/folds)):
+            taut?panels*Math.min(24,Math.max(fills?4:2,Math.ceil(arc/panels))):Math.max(flat?4:12,(puff?4:2)*panels);
+        seams=Array.from({length:panels+1},(_,j)=>Math.round(j*total/panels));
+        // Spend rows where the profile bends or falls furthest, within a budget
+        // of about 210 points a layer, or 330 for a smooth one.
+        const reach=spans.reduce((a,b)=>a+b),slip=taut?Math.min(.006,.0035*widest):.0035*widest;
+        const need=spans.map((drop,i)=>{
+            const bend=Math.max(...[0,1,2,3,4].map(k=>Math.abs(slope(i,k)-slope(i+1,k))))*drop/8;
+            return Math.max(4*drop/reach,Math.sqrt(bend/slip));
+        });
+        const cuts=need.map(()=>1),limit=Math.min(25,Math.max(5,Math.round((folds?210:taut?264:330)/total)));
+        for(let used=n+1;used<limit;used++){
+            const cost=need.map((v,i)=>v/cuts[i]),i=cost.indexOf(Math.max(...cost));
+            if(cost[i]<=1)break;
+            cuts[i]++;
+        }
+        sections=[];
+        for(let i=0;i<n;i++)for(let j=0;j<cuts[i];j++){
+            const p=keys[i],q=keys[i+1],drop=spans[i],t=j/cuts[i],s=1-t;
+            sections.push(p.map((v,k)=>!j?v:!k&&!taut?v-t*drop:
+                v+(q[k]-v)*t*t*(3-2*t)+s*t*drop*(s*slope(i,k)-t*slope(i+1,k))));
+        }
+        sections.push(keys[n]);
     };
-    // Four samples a fold land on every crest and valley. Six round off a few broad ones.
-    const per=folds>2?4:6,total=folds?folds*Math.max(per,Math.ceil((flat?panels:12)/folds)):Math.max(flat?4:12,(puff?4:2)*panels);
-    const seams=Array.from({length:panels+1},(_,j)=>Math.round(j*total/panels));
-    const widest=Math.max(...keys.map(k=>flat?2*k[1]:TAU*Math.max(k[1],k[2])));
-    // Spend rows where the profile bends or falls furthest, within a budget
-    // of about 210 points a layer, or 330 for a smooth one.
-    const need=keys.slice(1).map((q,i)=>{
-        const drop=keys[i][0]-q[0],bend=Math.max(...[1,2,3,4].map(k=>Math.abs(slope(i,k)-slope(i+1,k))))*drop/8;
-        return Math.max(4*drop/height,Math.sqrt(bend/(.0035*widest)));
-    });
-    const cuts=need.map(()=>1),limit=Math.min(25,Math.max(5,Math.round((folds?210:330)/total)));
-    for(let used=n+1;used<limit;used++){
-        const cost=need.map((v,i)=>v/cuts[i]),i=cost.indexOf(Math.max(...cost));
-        if(cost[i]<=1)break;
-        cuts[i]++;
-    }
-    const sections=[];
-    for(let i=0;i<n;i++)for(let j=0;j<cuts[i];j++){
-        const p=keys[i],q=keys[i+1],drop=p[0]-q[0],t=j/cuts[i],s=1-t;
-        sections.push(p.map((v,k)=>!j?v:!k?v-t*drop:
-            v+(q[k]-v)*t*t*(3-2*t)+s*t*drop*(s*slope(i,k)-t*slope(i+1,k))));
-    }
-    sections.push(keys[n]);
+    plan();
     // Millimetres are enough for full-size cloth and keep the design small.
     const grain=widest>.4?1e3:1e4,round=v=>Math.round(v*grain)/grain;
     const hang=slack=>sections.map(([y,w,d,x,z])=>{
@@ -657,6 +673,9 @@ function drape(finish,profile,{gap=0,folds=7,depth=.03,gather=.15,panels=Math.ma
         // Keep every fold wider than it is deep, even where the cloth narrows.
         const pitch=(flat?2*w:(TAU-open)*Math.sqrt(w*d))/Math.max(1,folds);
         const amp=slack*Math.min(depth,.27*pitch,.3*height,flat?1:.4*Math.min(w,d));
+        // Only a cut wider than both its ends holds a belly. Cones and canopies stay taut.
+        const [a,b,r]=[keys[0],keys[n],[y,w,d]].map(k=>Math.sqrt(k[1]*k[2]));
+        const belly=puff===undefined&&taut&&panels>2?r*Math.min(.085,.6/panels)*ease(2.5*(1-Math.max(a,b)/r)):0;
         const warp=s=>(1.1*Math.sin(2*s+1.3)+.5*v*Math.sin(s+.4))/Math.max(4,folds);
         return Array.from({length:total+1},(_,i)=>{
             // Vary fold widths by sliding the samples, which stay on the crests.
@@ -665,7 +684,10 @@ function drape(finish,profile,{gap=0,folds=7,depth=.03,gather=.15,panels=Math.ma
             const start=.12+.12*Math.sin(2*s+.8),calm=free?.5+.5*ease(Math.min(q,1-q)*Math.max(1,folds)):1;
             const wave=folds?(Math.sin(p)+.2*Math.sin(2*p+.6))*(.8+.2*Math.sin(3*s+.5)):0;
             const amount=amp*calm*(gather+(1-gather)*ease((v-start)/(1-start)))*wave;
-            const out=amount+(j>0?slack*puff*Math.sin(Math.PI*(i-k)/(seams[j]-k))*Math.sin(Math.PI*v):0);
+            // No two panels are cut or filled quite alike.
+            const c=j>0?Math.PI*(i-k)/(seams[j]-k):0,lean=.12*Math.sin(3.1*j+6*v)*Math.sin(2*c);
+            const fill=belly*(1+.18*Math.sin(2.4*j+5*v))*(Math.sin(c)**.8+lean)+(puff??0)*Math.sin(Math.PI*v)*Math.sin(c);
+            const out=amount+slack*fill;
             // A hanging hem may ripple up but the trough must not drive
             // its binding or the inside layer through a supporting floor.
             const pad=Math.max(0,(lining?1.5:.9)*thickness-.019);
@@ -698,25 +720,43 @@ function drape(finish,profile,{gap=0,folds=7,depth=.03,gather=.15,panels=Math.ma
             }))));
     };
     // Relax the folds until every panel and its lining hold their shape.
+    // A cut too abrupt to stretch keeps its plain, straight-sided form.
     let rows,outer,inner;
-    for(let slack=1;;slack=slack>.1?.72*slack:0){
+    const fit=slack=>{
         rows=hang(slack);
         outer=cut(rows);
         inner=lining?cut(skin(rows,thickness,!free).map(row=>row.map(p=>p.map(round)))):[];
-        if([...outer,...inner].every(sound))break;
-        if(!slack)throw Error("This cloth folds through itself. Space the rows further apart in y, change size and offset more gently or use a thinner cloth.");
+        return outer.every(sound)&&inner.every(sound);
+    };
+    // If the stretched pattern itself buckles, easing the pressure ten
+    // times is expensive and can't repair the underlying cut.
+    const relax=()=>{
+        if(fit(1))return true;
+        if(!(folds||puff||taut&&fills))return false;
+        if(taut&&!fit(0))return false;
+        for(let slack=.72;slack>.07;slack*=.72)if(fit(slack))return true;
+        return fit(0);
+    };
+    if(!relax()){
+        let recovered=false;
+        if(taut){taut=false;plan();recovered=relax()}
+        if(!recovered)throw Error("This cloth folds through itself. Space the rows further apart in y, change size and offset more gently or use a thinner cloth.");
     }
     const shade=([type,hex])=>hex&&/^[\da-f]{6}$/i.test(hex)?type+"#"+[0,2,4].map(i=>
         Math.round(.68*parseInt(hex.slice(i,i+2),16)).toString(16).padStart(2,"0")).join(""):type;
     const dark=shade(cloths[0].split("#")),parts=[];
     const line=(paint,path,r)=>paint!==null&&paint!==false&&parts.push({...rod(paint??dark,path,Math.max(.002,r)),at,angles});
-    const edge=.9*thickness,last=rows.length-1,column=i=>rows.map(row=>row[i]);
+    // Bindings on stretched cloth carry the load, so they grow with its size.
+    const edge=Math.max(.9*thickness,taut?Math.min(.018,.014*girth):0),last=rows.length-1,column=i=>rows.map(row=>row[i]);
     for(let j=0;j<panels;j++){
         parts.push(sheet(cloths[j%cloths.length],outer[j],thickness,at,angles));
         if(lining)parts.push(sheet(lining,inner[j],thickness,at,angles));
-        line(trim,outer[j][last],edge);
-        if(j||!free)line(seam,column(seams[j]),.7*thickness);
+        if(!taut)line(trim,outer[j][last],edge);
+        if(j||!free)line(seam,column(seams[j]),taut?.7*edge:.7*thickness);
     }
+    // One continuous hoop at each end, split only at the 28-point rod limit.
+    if(taut)for(const row of [rows[0],rows[last]])
+        for(let i=0;i<total;i+=27)line(trim,row.slice(i,i+28),edge);
     // Turn the binding round both corners to close its open tube ends.
     if(free)for(const [i,k] of [[0,1],[total,total-1]])line(trim,[rows[0][k],...column(i),rows[last][k]],edge);
     return Object.assign(parts,{rows});
