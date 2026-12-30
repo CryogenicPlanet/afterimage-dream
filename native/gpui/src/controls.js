@@ -1,6 +1,18 @@
 // Rules apply only to the current physical scene. The native boundary checks
 // depth, actors and the clock before applying any of the returned operations.
 let train, picture, lamp;
+const player=dream?.player;
+function ahead(distance,right=0) {
+  const p=player;
+  const scale=right/(Math.hypot(p.dx,p.dz)||1);
+  return {x:p.x+distance*p.dx-scale*p.dz, y:p.y+distance*p.dy, z:p.z+distance*p.dz+scale*p.dx};
+}
+function guest(name) {
+  const key=String(name).trim().toLowerCase().replace(/^the /,"");
+  const found=dream.guests.filter(p=>p.name.toLowerCase()===key || p.role.toLowerCase()===key);
+  if (found.length!==1) throw Error("Use the exact name of one person in this dream.");
+  return found[0];
+}
 function holdTrain(){ train={op:"hold"} }
 function delayTrain(seconds){ train=seconds===undefined?{op:"hold"}:{op:"delay",seconds} }
 function departTrain(seconds=15){ train={op:"depart",seconds} }
@@ -11,6 +23,21 @@ function portrait(method="timer"){
   picture=choice;
 }
 
+// A target is an identity. Never snapshot the actor's position into a queued edit.
+function affect(who,effect){ edits.push({kind:"affect",who,effect}) }
+function igniteGuest(who){ affect(who,"ignite") }
+function douse(who){ affect(who,"douse") }
+function kill(who){ affect(who,"kill") }
+function revive(who){ affect(who,"revive") }
+function equip(tool){
+  if(typeof tool!=="string" || !tool.trim())throw Error("Give equip a tool name, or use unequip().")
+  edits.push({kind:"equip",tool:tool.trim().toLowerCase()})
+}
+function wield(name,parts,onUse){
+  if (typeof onUse !== "string" || !onUse.trim())throw Error("Pass a JavaScript action body as the third argument to wield.")
+  edits.push({kind:"wield",blueprint:{design:{name,parts:parts.flat(3),suspended:true},onUse}})
+}
+function unequip(){ edits.push({kind:"equip",tool:null}) }
 function hem(torn=true){ edits.push({kind:"hem",torn}) }
 // The working camera belongs to this visit. Scenery named "camera" is separate.
 // Travel is an action. Never serialize a player's position into a recipe.

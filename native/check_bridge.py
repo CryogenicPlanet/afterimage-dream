@@ -175,7 +175,7 @@ def main():
         help="start real local provider sessions",
     )
     parser.add_argument("--guest", default="gpt-6.1-terra")
-    parser.add_argument("--architect", default="gpt-6-luna")
+    parser.add_argument("--architect", default="gpt-6.1-terra")
     parser.add_argument("--save", type=Path)
     args = parser.parse_args()
     os.umask(0o077)

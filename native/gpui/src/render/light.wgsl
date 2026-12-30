@@ -106,6 +106,11 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
     let fire=pointLight(p,n,f.fire.xyz+vec3f(0,.46,0),f.fire.w*(3.42+.39*sin(15.*f.eye_time.w)));
     irradiance+=vec3f(1.,.23,.029)*fire+vec3f(1.34,1.51,1.9)*f.weather.w;
+    let handDelta=f.handheld.xyz-p;
+    let distance2=dot(handDelta,handDelta);
+    let handLight=vec3f(1.,.57,.226)*f.handheld.w*(1.-smoothstep(12.,35.,distance2))/(2.34+distance2);
+    let handDir=handDelta*inverseSqrt(max(.00001,distance2));
+    irradiance+=handLight*(.075+.88*saturate(dot(n,handDir)))*mix(.16,1.,smoothstep(.06,.6,distance2));
     let red=vec3f(1.,.038,.008)*studio*f.scene.y*power;
     irradiance+=red*(pointLight(p,n,vec3f(-3.96,1.62,-2.2),5.6)+pointLight(p,n,vec3f(0.,1.45,-1.66),3.1));
 
@@ -118,6 +123,7 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     if metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
     var rgb=base*irradiance*(1.-.65*metal);
     let coat=(1.-rough)*(1.-rough);
+    rgb+=handLight*fresnel*(.3+coat)*pow(saturate(dot(reflect_dir,handDir)),spec_power*.3);
     let lamp_sheen=pow(saturate(dot(n,normalize(to_lamp+view))),spec_power*.56);
     rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
     rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;

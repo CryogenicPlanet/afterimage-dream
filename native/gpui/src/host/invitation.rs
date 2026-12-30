@@ -274,12 +274,12 @@ pub(super) fn frame(g: &Game, v: &mut crate::stage::View<'_>, aspect: f32) {
 
 use crate::bridge::{Model, Models};
 const CHOICES: [(&str, Option<Models>); 5] = [
+    ("Terra   ·   Architect and guests", Some(Models::DEFAULT)),
+    ("Luna", Some(Models::all(Model::Luna))),
     (
         "Luna builds   ·   Terra plays the guests",
-        Some(Models::DEFAULT),
+        Some(Models::MIXED),
     ),
-    ("Luna", Some(Models::all(Model::Luna))),
-    ("Terra", Some(Models::all(Model::Terra))),
     ("Sonnet", Some(Models::all(Model::Sonnet))),
     ("Offline   ·   Local rules and dialogue", None),
 ];

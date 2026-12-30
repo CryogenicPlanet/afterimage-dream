@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const LIMIT: usize = 550;
 // Change::evaluate checks the UTF-8 body, excluding the command prefix.
-const JS_BYTES: usize = 3999;
+const JS_BYTES: usize = crate::data::RULE_BYTES;
 const LINE: f32 = 24.;
 #[derive(Default, Clone)]
 struct Buffer {
@@ -107,7 +107,7 @@ impl Draft {
                 .take(3)
                 .eq("js:".chars());
         if script && source.take(JS_BYTES + 1).map(char::len_utf8).sum::<usize>() > JS_BYTES {
-            self.rejected = Some("Not inserted · JS limit 3999 bytes · Edit again or Esc");
+            self.rejected = Some("Not inserted · JS limit 12 KiB · Edit again or Esc");
             return;
         }
         let mut next = String::new();
@@ -555,7 +555,7 @@ mod tests {
         d.insert(None, "js:w.gravity=0; // 🫧", false, None);
         let original = d.text().to_owned();
         let end = d.utf(original.len());
-        d.insert(None, &"🫧".repeat(1000), false, None);
+        d.insert(None, &"🫧".repeat(JS_BYTES / "🫧".len()), false, None);
         assert_eq!(d.text(), original);
         assert_eq!(d.native(d.selection()), end..end);
         assert_eq!(d.undo.len(), 1);

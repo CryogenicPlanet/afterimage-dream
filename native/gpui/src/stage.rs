@@ -92,6 +92,7 @@ pub struct View<'a> {
     pub time: f32,
     pub revision: u64,
     pub foreground: Batch,
+    pub hand: Option<(&'a crate::equipment::Equipment, f32, f32)>,
     pub cast: [Motion; CAST],
     pub visitors: Vec<Visitor>,
     pub show: Performance,
@@ -116,6 +117,7 @@ impl View<'_> {
     pub fn freeze(self) -> View<'static> {
         View {
             flux: Default::default(),
+            hand: None,
             venue: Cow::Owned(self.venue.into_owned()),
             environment: Cow::Owned(self.environment.into_owned()),
             disturbance: self.disturbance.map(|m| Cow::Owned(m.into_owned())),
@@ -126,11 +128,33 @@ impl View<'_> {
     pub fn accessorize(&mut self, id: usize, pose: &Pose) {
         let outfit = &mut self.foreground;
         let m = self.cast[id];
-        let center = xz(m.pos, 0.039f32.max(m.floor + 0.006));
+        if m.burning() {
+            // Follow the sampled spine through each stride, panicked twist,
+            // collapse and recovery. Convection still rises in world space.
+            crate::fire::jacket(
+                outfit,
+                &mut self.points,
+                self.time,
+                id,
+                pose.chest,
+                m.burn_for,
+                m.floor,
+            );
+        }
+        // When the hips slide back, keep the contact shadow under the
+        // torso. Lower the decal so it cannot paint over grounded hands.
+        let down = (m.collapse / 0.68).clamp(0., 1.);
+        let y = 0.039f32.max(m.floor + 0.006);
+        let ground = crate::wardrobe::footing(m.pos).max(m.floor) + 0.003;
+        let center = xz(m.pos, y + (ground - y) * down);
         let mat = at(center, m.yaw);
         outfit.put(
             Shape::Plane,
-            mat * transform(vec3(0., 0., -0.1), vec3(1.44, 1., 1.88), Quat::IDENTITY),
+            mat * transform(
+                vec3(0., 0., -0.1 - 0.31 * down),
+                vec3(1.44, 1., 1.88 + 0.94 * down),
+                Quat::IDENTITY,
+            ),
             SHADOW,
         );
         if id == 0 {

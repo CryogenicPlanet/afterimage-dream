@@ -490,7 +490,10 @@ pub fn overlay(
         hud = hud.child(bottom(62.).child(dialogue));
     }
     let stair_hint;
-    let hint: &str = if let Some(e) = &g.excursion
+    let equipment_hint = g.equipment.hint();
+    let hint: &str = if let Some(message) = equipment_hint.as_deref() {
+        message
+    } else if let Some(e) = &g.excursion
         && e.on_stair()
     {
         stair_hint = format!(

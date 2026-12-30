@@ -29,7 +29,7 @@ fn revealWeight(ndc:vec2f)->f32 {
     if camera.rewrite.w>=0. {return 1.;}
     let subject_at=camera.vp*vec4f(camera.rewrite.xyz,1.);
     if subject_at.w<=.05 {return 1.;}
-    let delta=(ndc-subject_at.xy/subject_at.w)*vec2f(camera.screen_size.x/camera.screen_size.y,1.);
+    let delta=(ndc-subject_at.xy/subject_at.w)*vec2f(camera.screen.x/camera.screen.y,1.);
     return mix(.012,1.,smoothstep(.53,1.33,length(delta)));
 }
 
@@ -80,7 +80,7 @@ struct Trace {
     let beam=smoothstep(.58,3.7,b);
     let flash=pow(max(0.,sin(t*3.4+19.*s+wobble)),7.);
     let flare=select(0.,1.,(s>.992 && b>.24) || (r<.032 && b>.71));
-    let scale=clamp(camera.screen_size.y/800.,.75,1.8);
+    let scale=clamp(camera.screen.y/800.,.75,1.8);
     let radius=(.53+.91*s+beam*.46)*scale;
     let flareSize=scale*(17.+76.*flash+30.*beam)*cue.x;
     let span=mix(vec2f(radius),vec2f(flareSize,.43*flareSize),flare);
@@ -88,7 +88,7 @@ struct Trace {
     let color=(hue+vec3f(flash*.27))*(.3+.99*saturate(b)+beam*1.4)+min(sample.rgb,vec3f(2.))*.41;
     let life=smoothstep(0.,.15,phase)*(1.-smoothstep(.76,1.,phase));
     let energy=life*cue.x*revealWeight(at.xy/at.w)*(.47+1.47*crest)*(.42+1.01*s);
-    out.clip=vec4f(at.xy+corner*span*at.w*2./camera.screen_size.xy,at.zw);
+    out.clip=vec4f(at.xy+corner*span*at.w*2./camera.screen.xy,at.zw);
     out.q=corner;
     out.light=color*energy*(1.+flare*flash*3.8);
     out.kind=flare;
@@ -122,8 +122,8 @@ fn refraction(image:vec3f,uv:vec2f,glow:vec3f,bloom:vec3f)->vec3f {
     let f=power*(.34+.66*smoothstep(.0,.07,anchor));
     let axis=vec2f(.86+.34*wobble,.19*sin(at.z*1.11+t+at.y)-.22*wobble);
     let normal=vec2f(-axis.y,axis.x);
-    let scale=vec2f(camera.screen_size.y/camera.screen_size.x,1.);
-    let freq=noise(floor(uv*camera.screen_size.xy));
+    let scale=vec2f(camera.screen.y/camera.screen.x,1.);
+    let freq=noise(floor(uv*camera.screen.xy));
     let pull=axis*(.006+.067*phase*phase+abs(wobble)*.05)*f*scale;
     let lens=uv+normal*(.004+.014*phase)*wobble*scale*f+pull*(freq-.5)*.085;
     var prismatic=vec3f(0.);

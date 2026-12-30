@@ -74,12 +74,8 @@ impl Host {
                     self.draft.insert(None, s.request, false, None);
                 } else {
                     self.resume(window);
-                    self.company.ask(
-                        self.game.as_mut().unwrap(),
-                        Channel::Architect,
-                        s.request,
-                        false,
-                    );
+                    self.company
+                        .open_study(self.game.as_mut().unwrap(), s.request);
                 }
             }
             _ => return,

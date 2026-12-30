@@ -37,7 +37,8 @@ impl Default for Models {
     }
 }
 impl Models {
-    pub const DEFAULT: Self = Self {
+    pub const DEFAULT: Self = Self::all(Model::Terra);
+    pub const MIXED: Self = Self {
         architect: Model::Luna,
         guests: Model::Terra,
     };
@@ -107,6 +108,18 @@ pub fn search_path(inherited: Option<&OsStr>, home: Option<&OsStr>) -> OsString 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_codex_roles_default_to_terra() {
+        for preset in [None, Some("codex"), Some("terra")] {
+            let m = Models::choose(preset, None, None).unwrap();
+            assert_eq!(m.for_channel(Channel::Architect), Model::Terra);
+            assert_eq!(m.for_channel(Channel::Guest(1)), Model::Terra);
+        }
+        assert_eq!(
+            Models::choose(None, Some("luna"), None).unwrap(),
+            Models::MIXED
+        );
+    }
     #[test]
     fn overrides_are_per_role() {
         let m = Models::choose(Some("sonnet"), Some("luna"), None).unwrap();

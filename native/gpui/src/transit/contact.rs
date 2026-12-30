@@ -438,7 +438,9 @@ impl Game {
                         || p.distance(a.pos) >= 0.53f32.min(at.distance(a.pos))
                 })
         };
-        if let Some((side, p)) = self.fleet.dodge(at, floor, predicted) {
+        if self.alive(id)
+            && let Some((side, p)) = self.fleet.dodge(at, floor, predicted)
+        {
             for n in [side, -side] {
                 let q = at + n * (2.95 * crate::game::DT);
                 if clear(self, q) && !self.fleet.blocked(q, floor) {

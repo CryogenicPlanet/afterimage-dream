@@ -1,37 +1,3 @@
-// All space and lighting calculations use metres and linear radiance.
-struct Satellite { direction:vec4f, tint:vec4f }
-struct Frame {
-    vp: mat4x4f,
-    inv: mat4x4f,
-    eye_time: vec4f,
-    screen: vec4f,      // viewport, projection scale, gravity-scaled time
-    weather: vec4f,     // room power, snow, gravity, camera flash
-    fire: vec4f,
-    focus: vec4f,       // duet centre, intensity, tension
-    scene: vec4f,       // layer, safelight, rendering pass, dream cut
-    clip: vec4f,        // positive half-space in a reflected view
-    silver: vec4f,      // active looking glass
-    flux:vec4f, rewrite:vec4f, past:mat4x4f, source:vec4f,
-    bend:vec4f, hinge:vec4f,
-    fabric: vec4f,      // overskirt opening, rain intensity, floor reflection height, inverted ballroom height
-    air: vec4f,         // daylight, haze, aurora, stars
-    sky_tint:vec4f,     // sky tint and ridge height
-    moon:vec4f,         // direction and apparent radius
-    lamps:vec4f,        // city light tint and extra body count
-    horizon:vec4f,      // custom colours, w=0 uses the local light
-    zenith:vec4f,
-    clouds:vec4f,       // cover, drift in turns/sec and panorama offset
-    water:vec4f,        // tint and open water at the far edge
-    foothills:vec4f,    // relief, river width, town and forest density
-    channel:vec4f,      // west and east outlets, water level, seed offset
-    flow:vec4f,         // current, wave scale, attenuation length (m)
-    orbs:array<Satellite,5>,
-    valley:mat4x4f,
-    open_air:vec4f,
-    streets:array<Street,8>,
-    traffic:array<Traffic,24>,
-    boulevard:array<vec4f,16>,
-}
 struct Material { tint:vec4f, params:vec4f }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var<storage, read> skin: array<mat4x4f>;
@@ -66,6 +32,7 @@ fn from_light(p:vec3f)->vec4f{
 // Explicitly flexible joints pass (phase radians, pivot Y, amplitude m, -3).
 // Work before the joint transform so the seam follows any rigid swing or spin.
 const FLEX_JOINT = -3.;
+const HELD = -7.;
 struct FlexVertex { p:vec3f, n:vec3f }
 fn flexVertex(p:vec3f,n:vec3f,s:vec4f)->FlexVertex {
     if s.w!=FLEX_JOINT {return FlexVertex(p,n);}
@@ -101,7 +68,7 @@ fn landmarkMotion(v:vec3f,s:vec4f,axis:bool)->vec3f{
     return base+vec3f(dot(p.xz,spin),p.y+y,dot(p.zx,spin*vec2f(1.,-1.)));
 }
 @vertex fn valleyShadow(@location(0) pos:vec3f,@location(5) c0:vec4f,@location(6) c1:vec4f,@location(7) c2:vec4f,@location(8) c3:vec4f,@location(10) params:vec4f,@location(11) motion:vec4f)->@builtin(position) vec4f {
-    if params.w==36. || params.w==39. {return vec4f(0.,0.,2.,1.);}
+    if motion.w==HELD || params.w==36. || params.w==39. {return vec4f(0.,0.,2.,1.);}
     let local=flexVertex(pos,vec3f(0.),motion).p;
     var world=(mat4x4f(c0,c1,c2,c3)*vec4f(local,1.)).xyz;
     world=landmarkMotion(world,motion,true);
@@ -121,6 +88,7 @@ fn sunlit(p:vec3f,n:vec3f)->f32{
     return mix(.25*(a+b+c+e),1.,smoothstep(.89,1.,border));
 }
 @vertex fn objectShadow(@location(0) pos:vec3f,@location(5) c0:vec4f,@location(6) c1:vec4f,@location(7) c2:vec4f,@location(8) c3:vec4f,@location(11) motion:vec4f)->@builtin(position) vec4f{
+    if motion.w==HELD {return vec4f(0.,0.,2.,1.);}
     let local=flexVertex(pos,vec3f(0.),motion).p;
     return from_light((mat4x4f(c0,c1,c2,c3)*vec4f(local,1.)).xyz);
 }
@@ -132,7 +100,7 @@ fn caught_satin(actor:u32,joint:u32,pos:vec3f,uv:vec2f)->vec3f {
     let x=(uv.x-.094)*2.7;
     let edge=1.-smoothstep(.0,.064,abs(x));
     let flap=opening*edge;
-    let movement=.0028*sin(7.*f.eye_time.w+uv.y*17.);
+    let movement=.0028*sin(7.*f.eye_time.w+uv.y*17.)*smoothstep(.0,.66,skin[1][1].y);
     let side=smoothstep(-.008,.008,x);
     return pos+vec3f(.010+side*.031,.008+side*.026,.011+movement)*flap;
 }
@@ -241,7 +209,7 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
         // The comb follows the skull. The lower folds ride on the torso.
         let pin=smoothstep(1.24,1.69,local.y);
         p=mix(p,(skin[26]*vec4f(local,1.)).xyz,pin);
-        let loose=(1.-pin)*uv.y;
+        let loose=(1.-pin)*uv.y*smoothstep(.0,.66,c1.y);
         let phase=uv.x*7.+f.eye_time.w*1.93-local.y*2.;
         p+=loose*(c0.xyz*.018*sin(phase)+c2.xyz*.021*cos(phase*1.74));
     }
@@ -302,7 +270,14 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
         n=bendNormal(n,intrinsic);
         p=bendPoint(intrinsic);
     }
-    return Varying(f.vp*vec4f(p,1.),p,normalize(n),surface_uv,paint,finish,local,0.,intrinsic);
+    var projected=f.vp*vec4f(p,1.);
+    if motion.w==HELD {
+        // Keep the grip clear of a wall at arm's length without moving
+        // its lighting, nor placing the viewmodel in a remote reflection.
+        projected.z*=.43;
+        if f.scene.z>=.5 {projected=vec4f(0.,0.,2.,1.);}
+    }
+    return Varying(projected,p,normalize(n),surface_uv,paint,finish,local,0.,intrinsic);
 }
 
 @vertex fn person(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
@@ -793,7 +768,8 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
         let front=(v.local+vec3f(0.,.5,0.))*local_scale;
         let phase=v.params.z*vec3f(3.6,8.1,12.33);
         let count=select(10,17,f.scene.z<.5 && length(eye)<5.8);
-        return march_flame(front,towards,f.eye_time.w,phase,count);
+        let fire=march_flame(front,towards,f.eye_time.w,phase,count);
+        return vec4f(fire.rgb*v.tint.rgb,fire.a);
     }
     if style==32u {
         let ash=1.-smoothstep(.24,.98,length(2.*v.uv-1.)+grain(floor(v.p.xz*120.))*.096);

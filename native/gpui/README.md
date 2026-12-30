@@ -21,6 +21,7 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 | --- | --- |
 | Click, mouse | Capture and look around. Arrow keys also work. |
 | WASD, Shift, Space | Walk, sprint, jump. |
+| X, V | Stow or draw your item. Use it with V or a captured left click. |
 | E | Talk to a named guest or inspect the object you face. Aim down to inspect near someone. |
 | Tab | Change the world privately. |
 | Enter, Escape | Send or cancel. The text field accepts paste and system text input. |
@@ -44,9 +45,34 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 
 </details>
 
+## Putting something in your hand
+
+In Tab, try “give me a lantern” or “make a pocket orrery that toggles snow and slow motion when I click.” A lantern lights the room. The hammer can knock a candelabrum over or break a created prop. An extinguisher can douse a guest or treat a patch of fabric. A pistol or hammer can kill a guest and draw the crowd's attention. Click once to capture the mouse, then click again to use the item. **V** works without mouse capture.
+
+### Program a tool
+
+The live Architect can write a shape and a new click action in one JavaScript rule. This is a compact version of an orrery it made in a playtest. Paste the whole block into Tab, including `js:`, to run this version directly.
+
+```js
+js: wield("Pocket orrery", [
+  spindle([0,0,0], [0,.14,0], [["wood",0,1,.025],["brass",.85,1,.03]]),
+  rod("brass", [[0,.14,0],[0,.20,0]], .005),
+  oval("light#FFD878", [0,.25,0], [.065,.065,.065]),
+  ...[90,55,25].map((tilt,i) =>
+    hoop("brass", [0,.25,0], .095 + .025*i, .003, [tilt,i*30,0])),
+  oval("glass#467FE0", [.095,.25,0], [.022,.022,.022]),
+  oval("roseglass", [0,.318,.098], [.026,.026,.026]),
+  oval("amber", [-.13,.25,.064], [.019,.019,.019])
+], "const snow = hit.uses % 2 === 0; w.snow = snow ? 1 : 0; timeScale(snow ? 1/3 : 1)")
+```
+
+Each click runs the function body in a fresh, bounded JavaScript context. It sees the current `dream.time`, `dream.guests`, `player` and `hit`. Use `hit.who` for a visible person, `hit.contact` to distinguish a surface from empty air, and `hit.uses` for the number of prior clicks. Use `guest("the groom")` to read Julian's current position and condition, `igniteGuest("Julian")` for his clothes, and `ignite(x,z,y)` for a fixed spot. When a request points at something, `ahead(3)` uses the view from submission. Every click takes a new aim.
+
+Rules can use loops, functions, arithmetic and the game's scene operations. The engine checks the geometry, occupancy, people and active layer. Rule source is limited to 12 KiB, a handheld design to 24 KiB of serialized geometry instructions, and its click body to 2400 UTF-8 bytes. The script has no filesystem or network APIs. A new engine capability still requires native support.
+
 ## A trip to the mountains
 
-Press Tab twice to browse the Dream Book, or press Tab and type *Take me to the mountains*. The same request works offline in all three layers. Walk along the bank, try *Raise mountains*, *Make rolling hills* or *Flatten hills*, and press E to return. The outdoor edit stays with the current layer.
+Press Tab twice to browse the Dream Book, or press Tab and type *Take me to the mountains*. Offline play also recognizes the request in all three layers. Walk along the bank, try *Raise mountains*, *Make rolling hills* or *Flatten hills*, and press E to return. The outdoor edit stays with the current layer.
 
 For a custom range use `mountains({seed:41,spacing:80,ruggedness:.7,bearing:52})` to set the natural relief. Try `ridge("Pass",[[-70,-56],[-20,-77],[47,-72]],25,14,42)` to draw a crest. Negative rise carves a valley. Move it with `moveRidge("Pass",3,-9)` or remove it with `removeRidge("Pass")`. Edits apply to walking, crossings, vegetation, water, lighting and reflections. The outer terrain extends the view beyond the walking boundary.
 
@@ -78,11 +104,13 @@ The [queue](src/queue.rs) also accepts script bodies through `onAssemble("dance"
 
 ## Models and local play
 
-By default Codex Luna handles the Architect and Terra plays the named characters. The game asks for priority on Codex. P also offers one model for both roles, standard Sonnet via Claude Code, or offline play. Live turns use your installed, signed-in CLI and Python 3. They may use the provider’s network and quota. No microphone is recorded by the game. The operating system can supply dictated text to the focused field.
+By default Codex Terra handles both the Architect and the named characters in separate sessions. The game asks for priority on Codex. P also offers Luna for both roles or just the Architect, standard Sonnet via Claude Code, or offline play. Live turns use your installed, signed-in CLI and Python 3. They may use the provider’s network and quota. No microphone is recorded by the game. The operating system can supply dictated text to the focused field.
 
 Each role gets its own tools, instructions, observations and conversation. Model calls run off the simulation thread. A response can change the world only through a validated action in the right visit. Recent private dialogue survives an idle reconnection. The unvoiced guests use local routines and pathfinding. If a session fails the game can continue with local dialogue and commands. The pause screen shows the current mode.
 
-Local examples include “first dance”, “group photo”, “make a peephole in the garage wall”, “make it snow”, “gravity 20%”, “tip a candle”, “extinguish”, “restore the candles” and “summon a dragon”. Try “follow me” or “meet me in the garden” with a guest. Free-form new objects use the live Architect’s shape vocabulary. For a single new freestanding object, the Architect can shift placement up to 1.8 metres to leave someone room to walk. Use “exactly” or an explicit script to keep an anchor fixed. New mechanics still need engine support.
+In live play, every typed dream goes to the selected Architect, including familiar requests and timed orders. If the provider is unavailable, the game labels any local fallback. Queue controls, Undo, Redo, Dream Book selections and explicit `js:` rules run in the game.
+
+Local examples include “first dance”, “group photo”, “make a peephole in the garage wall”, “make it snow”, “gravity 20%”, “tip a candle”, “extinguish”, “restore the candles” and “summon a dragon”. Try “follow me” or “meet me in the garden” with a guest. Free-form new objects use the live Architect’s shape vocabulary. For a single new freestanding object, the Architect can shift placement up to 1.8 metres to leave someone room to walk. Use “exactly” or an explicit script to keep an anchor fixed.
 
 ## Build and run
 

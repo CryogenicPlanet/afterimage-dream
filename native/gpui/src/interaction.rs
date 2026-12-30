@@ -344,8 +344,8 @@ impl Game {
         self.replan();
     }
     pub fn fire_response(&mut self) {
-        self.mood.fire = self.world.fire.burning();
-        self.mood.fire_site = self.world.fire.site();
+        self.mood.fire = self.flame_origin().is_some();
+        self.mood.fire_site = self.flame_site();
         self.replan();
         let line = if self.mood.fire {
             self.hold("Guests are evacuating.");
@@ -624,13 +624,14 @@ impl Game {
                 }
             }
         }
+        let lives = self.projected_lives(edits)?;
         for m in moves {
             ensure!(
                 self.location(&m.destination).is_some()
                     && NAMES
                         .iter()
                         .position(|&s| s == m.who)
-                        .is_none_or(|i| self.set.present[i]),
+                        .is_none_or(|i| lives[i]),
                 "Call a person and a destination in this scene."
             );
         }
@@ -694,7 +695,7 @@ impl Game {
             }
         }
         ensure!(
-            self.set.present[0] || !edits.iter().any(|e| matches!(e, Edit::Hem { .. })),
+            self.alive(0) || !edits.iter().any(|e| matches!(e, Edit::Hem { .. })),
             "Mira isn't here."
         );
         self.check_film_edit(&edits)?;
@@ -717,6 +718,7 @@ impl Game {
             None
         };
         if let Some(method) = picture {
+            self.picture_cast(method)?;
             ensure!(
                 self.set.depth == Depth::Platform
                     && !self.mood.fire
@@ -1004,6 +1006,25 @@ impl Game {
         }
         for edit in edits {
             match edit {
+                Edit::Wield { blueprint } => {
+                    facts.private(
+                        self.equipment
+                            .wield(blueprint.prepared.expect("validated handheld")),
+                    );
+                }
+                Edit::Equip { tool } => {
+                    if let Some(receipt) = self.equipment.equip(tool) {
+                        facts.private(receipt);
+                    } else {
+                        skipped.push("You already have that in hand.");
+                    }
+                }
+                Edit::Affect { who, effect } => {
+                    let i = self.guest_id(&who)?;
+                    if let Err(reason) = self.affect(i, effect, &mut facts) {
+                        skipped.push(reason);
+                    }
+                }
                 Edit::Roam { target, .. } => {
                     if target == "inside" {
                         if self.return_inside() {
@@ -1122,7 +1143,7 @@ impl Game {
                     }
                 }
                 Edit::Extinguish => {
-                    if self.world.extinguish() {
+                    if self.extinguish_all() {
                         facts.push("The fire is out.".into());
                     } else {
                         skipped.push("There is no fire to extinguish.");
@@ -1157,10 +1178,10 @@ impl Game {
                 }
             }
         }
-        if self.mood.fire != self.world.fire.burning() {
+        if self.mood.fire != self.flame_origin().is_some() {
             self.fire_response();
         }
-        self.mood.fire_site = self.world.fire.site();
+        self.mood.fire_site = self.flame_site();
         if let Some(direction) = direction {
             if let Some(line) = self.direct_show(direction) {
                 facts.push(line);
@@ -1379,6 +1400,9 @@ impl Game {
     }
     fn phrase(&self, request: &str) -> Option<(String, usize)> {
         let s = request.trim().trim_end_matches(['!', '.', ',']);
+        if let Some(rule) = self.personal_request(s) {
+            return Some(rule);
+        }
         if let Some(rate) = time_scale(s) {
             return Some((format!("timeScale({rate})"), 0));
         }
@@ -1596,7 +1620,7 @@ impl Game {
         description: &str,
         invited: bool,
     ) -> bool {
-        if !self.set.present[i] || self.r.outcome != 0 {
+        if !self.alive(i) || self.r.outcome != 0 {
             return false;
         }
         if action == "inspect" {
@@ -1643,7 +1667,7 @@ impl Game {
         let other = NAMES
             .iter()
             .position(|n| n.eq_ignore_ascii_case(target))
-            .filter(|&j| self.set.present[j]);
+            .filter(|&j| self.alive(j));
         let player = target.eq_ignore_ascii_case("player");
         let dest = other.map(|j| self.people[j].pos).or_else(|| {
             if player {

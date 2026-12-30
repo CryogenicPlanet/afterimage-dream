@@ -340,36 +340,74 @@ impl Fire {
             );
         }
         for &(p, heat, phase) in &self.plumes {
-            let area = heat.min(9.).sqrt();
-            let width = (0.10 + 0.17 * area) * heat.min(1.).sqrt();
-            let height = width * (1.21 + 0.75 * phase + 0.105 * (phase * 42. + time * 13.).sin());
-            if width < 0.018 {
-                continue;
-            }
-            b.block(
-                p + Vec3::Y * (height * 0.5),
-                vec3(width, height, width),
-                Paint::new(0xfffffe, width, height, phase, 31.).alpha(0.99),
-            );
-            points.push(LightPoint::new(
-                p + Vec3::Y * height * 0.28,
-                vec3(0.18, 0.027, 0.0018),
-                width * 1.76,
-            ));
-            for k in 0..4 {
-                let angle = phase * 67.1 + k as f32 * 39.18;
-                let life = (time * (0.73 + phase * 0.4) + angle).fract();
-                let drift = vec3((angle + life * 3.).cos(), 0., (angle + life * 4.1).sin());
-                let tip = p
-                    + drift * width * (0.135 + life * 0.28)
-                    + Vec3::Y * height * (0.36 + 0.96 * life);
-                points.push(LightPoint::new(
-                    tip,
-                    vec3(2.88, 0.72, 0.09) * (1. - life),
-                    0.012 + phase * 0.012,
-                ));
-            }
+            plume(b, points, time, p, heat, phase, 0xfffffe);
         }
+    }
+}
+
+pub(crate) fn jacket(
+    b: &mut Batch,
+    points: &mut Vec<LightPoint>,
+    time: f32,
+    id: usize,
+    spine: glam::Mat4,
+    fuel: f32,
+    floor: f32,
+) {
+    let fade = (fuel * 1.6).min(1.);
+    // Scattered points along the lapels, lower back and waist of the coat.
+    for (k, (side, y, front, heat)) in [
+        (-0.132, 0.045, 0.105, 1.8),
+        (0.103, -0.045, -0.087, 2.32),
+        (0.121, -0.155, 0.095, 1.42),
+        (-0.060, -0.19, -0.096, 1.1),
+        (0.024, -0.066, 0.137, 0.86),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let phase = crate::geometry::hash(id * 31 + k);
+        let mut p = spine.transform_point3(vec3(side, y, front));
+        p.y = p.y.max(floor + 0.045);
+        plume(b, points, time, p, heat * fade, phase, 0xffb57e);
+    }
+}
+fn plume(
+    b: &mut Batch,
+    points: &mut Vec<LightPoint>,
+    time: f32,
+    p: Vec3,
+    heat: f32,
+    phase: f32,
+    tint: u32,
+) {
+    let area = heat.min(9.).sqrt();
+    let width = (0.10 + 0.17 * area) * heat.min(1.).sqrt();
+    let height = width * (1.21 + 0.75 * phase + 0.105 * (phase * 42. + time * 13.).sin());
+    if width < 0.018 {
+        return;
+    }
+    b.block(
+        p + Vec3::Y * (height * 0.5),
+        vec3(width, height, width),
+        Paint::new(tint, width, height, phase, 31.).alpha(0.99),
+    );
+    points.push(LightPoint::new(
+        p + Vec3::Y * height * 0.28,
+        vec3(0.18, 0.027, 0.0018),
+        width * 1.76,
+    ));
+    for k in 0..4 {
+        let angle = phase * 67.1 + k as f32 * 39.18;
+        let life = (time * (0.73 + phase * 0.4) + angle).fract();
+        let drift = vec3((angle + life * 3.).cos(), 0., (angle + life * 4.1).sin());
+        let tip =
+            p + drift * width * (0.135 + life * 0.28) + Vec3::Y * height * (0.36 + 0.96 * life);
+        points.push(LightPoint::new(
+            tip,
+            vec3(2.88, 0.72, 0.09) * (1. - life),
+            0.012 + phase * 0.012,
+        ));
     }
 }
 

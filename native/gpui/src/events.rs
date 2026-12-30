@@ -273,7 +273,7 @@ impl Game {
     fn relinquish(&mut self, r: &mut Run) {
         let now = self.time();
         for (i, m) in r.marks.iter_mut().enumerate() {
-            if m.take().is_none() || self.people[i].hunter.is_some() {
+            if m.take().is_none() || !self.alive(i) || self.people[i].hunter.is_some() {
                 continue;
             }
             self.people[i].direct(
@@ -483,6 +483,7 @@ impl Game {
             // departure must be observable and physically possible in time.
             let id = self.dream.answer;
             if self.frame.is_none()
+                && self.alive(id)
                 && r.marks[id].is_none()
                 && !self.at_chat(id)
                 && self.people[id].directed <= self.time()
@@ -522,7 +523,8 @@ impl Game {
         let event = r.cue.event();
         let mut free: Vec<usize> = (0..CAST)
             .filter(|&i| {
-                r.marks[i].is_none()
+                self.alive(i)
+                    && r.marks[i].is_none()
                     && self.people[i].directed <= self.time()
                     && !self.at_chat(i)
                     && (i >= 8 || self.people[i].pos.distance(r.center) < 5.)
@@ -622,6 +624,18 @@ impl Game {
     fn perform(&mut self, r: &mut Run, dt: f32) {
         let event = r.cue.event();
         let now = self.r.seconds();
+        if let Some(i) = event
+            .parts
+            .iter()
+            .map(|p| role(&p.role))
+            .find(|&i| !self.alive(i))
+        {
+            self.pause_show(
+                r,
+                &format!("{} is dead. Ask the Architect to revive them.", NAMES[i]),
+            );
+            return;
+        }
         if self.mood.fire {
             self.pause_show(r, "Guests are evacuating.");
             return;
@@ -773,6 +787,9 @@ impl Game {
             return;
         }
         let i = self.dream.answer;
+        if !self.alive(i) {
+            return;
+        }
         if !r.opportunity {
             if self.people[i].directed > self.time() || self.at_chat(i) {
                 return;

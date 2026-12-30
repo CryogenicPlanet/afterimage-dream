@@ -309,7 +309,10 @@ fn an_idle_guest_rides_the_moving_deck() {
         "animate('Plate',box('metal',[0,.1,0],[2,.2,2],0),[[0,0],[0,2]],{delay:.25,speed:2})",
     );
     advance(&mut g, 0.25);
-    for _ in 0..2 {
+    for n in 0..2 {
+        if n == 1 {
+            edit(&mut g, "kill('Mira')");
+        }
         advance(&mut g, 0.5);
         let p = g.people[0].pos;
         let plate = poses(&g)[0][0].w_axis.truncate();

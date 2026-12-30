@@ -1,7 +1,7 @@
 // A large bend brings out the same glass as the spectral preset. Leave
 // normal play, the clear lens and the shutter's depth of field alone.
 fn starLens()->f32 {
-    if settings.exposure.z>0. || camera.weather.x<=0. || any(camera.screen_size.xy<vec2f(4.)) {
+    if settings.exposure.z>0. || camera.weather.x<=0. || any(camera.screen.xy<vec2f(4.)) {
         return 0.;
     }
     let prism=settings.optics.x;
@@ -59,7 +59,7 @@ struct Star {
     let isolation=smoothstep(.02,.143,brightest/max(1.,sum))*smoothstep(.012,.27,brightest);
     if isolation<.001 {return out;}
     let pos=center+moment.xy/max(.001,moment.z);
-    let uv=pos/camera.screen_size.xy;
+    let uv=pos/camera.screen.xy;
     let edge=min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y));
     // Keep the nearest practical lights, clues and lettering legible.
     let depth=distance(point(uv),camera.eye_time.xyz);
@@ -70,19 +70,19 @@ struct Star {
     // A slightly tilted thin-film coating changes spectral order smoothly
     // with the angle of incidence. A camera pan sweeps the same grating
     // over the lights without rolling a new random number each frame.
-    let slope=(uv-.5)*2.*vec2f(camera.screen_size.x/camera.screen_size.y,1.)/camera.screen_size.z
+    let slope=(uv-.5)*2.*vec2f(camera.screen.x/camera.screen.y,1.)/camera.screen.z
               +vec2f(.36,.24);
     let path=1.-inverseSqrt(1.+dot(slope,slope));
     let phase=8.9*path+.21*(source.b-source.r)/peak;
     let coherence=.5+.5*cos(6.283185*phase);
     let order=focus*(.144+.856*coherence*coherence*coherence);
-    let scale=clamp(camera.screen_size.y/816.,.65,2.4);
+    let scale=clamp(camera.screen.y/816.,.65,2.4);
     let lens=starLens()*settings.optics.y*smoothstep(0.,.008,edge);
     let radius=8.+57.*order;
     // One triangle encloses the diamond-shaped falloff including its tilt.
     let corner=array<vec2f,3>(vec2f(-1.,-1.),vec2f(2.,-1.),vec2f(-1.,2.))[i];
     let q=corner*(1.02*radius);
-    out.clip=vec4f((pos+q*scale)/camera.screen_size.xy*vec2f(2.,-2.)+vec2f(-1.,1.),0.,1.);
+    out.clip=vec4f((pos+q*scale)/camera.screen.xy*vec2f(2.,-2.)+vec2f(-1.,1.),0.,1.);
     out.q=q;
     out.extent=radius;
     out.color=tint*lens*gain*(.011+.148*reach)*isolation;
@@ -128,7 +128,7 @@ fn hot(q:vec2f) -> vec3f {
     let strength=settings.optics.y*(1.-starLens());
     if strength<.001 {return vec4f(0.);}
     let pixel=1./vec2f(textureDimensions(hdr));
-    let scale=clamp(camera.screen_size.y/930.,.42,2.2);
+    let scale=clamp(camera.screen.y/930.,.42,2.2);
     let red=settings.optics.x;
     var star=vec3f(0.);
     // Thin meridional and equatorial spikes. A slight tilt keeps them
@@ -158,7 +158,7 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,bloom:vec3f,o:vec2f,radial:f32,
     let amount=lens.x;
     let dream=starLens();
     let focus=select(1.,.29,settings.exposure.z>0.);
-    let pixel=d*clamp(camera.screen_size.y/900.,.42,2.6);
+    let pixel=d*clamp(camera.screen.y/900.,.42,2.6);
     let delta=vec2f(1.,.09)*pixel*focus*lens.x*(1.-dream);
     let direct=textureSampleLevel(spikes,bilinear,uv,0.).rgb;
     let shaft=vec3f(textureSampleLevel(spikes,bilinear,uv-delta,0.).r,direct.g,textureSampleLevel(spikes,bilinear,uv+delta,0.).b);
@@ -200,7 +200,7 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,bloom:vec3f,o:vec2f,radial:f32,
         let p=camera.eye_time.xyz;
         let extent=min(min(10.2-abs(p.x),8.9-abs(p.z-.5)),camera.fabric.w+1.-p.y);
         let glass=saturate(.7*extent);
-        let axis=vec2f(.92,-.37)*pixel*camera.screen_size.y*.008;
+        let axis=vec2f(.92,-.37)*pixel*camera.screen.y*.008;
         let scarlet=textureSampleLevel(local_glow,bilinear,uv-axis,0.).rgb;
         let violet=textureSampleLevel(local_glow,bilinear,uv+axis*1.14,0.).rgb;
         let hue=vec3f(luma(scarlet),luma(glow),luma(violet));

@@ -134,7 +134,7 @@ impl Game {
         self.latest.clone_from(&event);
         let mut react = Vec::new();
         for id in 0..CAST {
-            if !self.set.present[id] {
+            if !self.alive(id) {
                 continue;
             }
             let mut heard = vec![];

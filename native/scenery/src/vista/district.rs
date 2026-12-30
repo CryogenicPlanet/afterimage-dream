@@ -444,6 +444,17 @@ impl Vista {
     /// Ray direction is normalized in metres. The same pivot and time as
     /// the GPU are used even when the object is spinning or suspended.
     pub fn target(&self, eye: Vec3, dir: Vec3, time: f32, limit: f32) -> Option<Target<'_>> {
+        self.target_at(eye, dir, time, limit)
+            .map(|(target, _)| target)
+    }
+    /// Return the visible surface, including the actual distance for hand tools.
+    pub fn target_at(
+        &self,
+        eye: Vec3,
+        dir: Vec3,
+        time: f32,
+        limit: f32,
+    ) -> Option<(Target<'_>, f32)> {
         let mut hit = None;
         let mut closest = limit;
         for group in &self.parcels {
@@ -503,7 +514,7 @@ impl Vista {
                 }
             }
         }
-        hit
+        hit.map(|target| (target, closest))
     }
 }
 

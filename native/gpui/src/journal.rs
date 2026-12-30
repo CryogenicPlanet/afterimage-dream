@@ -226,7 +226,7 @@ impl Journal {
             "x":camera.p.x,"z":camera.p.y,"yaw":camera.yaw,"pitch":camera.pitch,"eye":camera.eye,
             "projectedFrom":g.excursion.as_ref().map(|_|g.camera.p.to_array()),
             "feet":g.excursion.as_ref().map_or(g.feet,|e|e.feet),"cast":cast,"present":g.set.present.as_slice(),
-            "people":g.people[..crate::data::NAMES.len()].iter().map(|a|json!({"activity":a.activity,"anxiety":a.anxiety,"goal":a.route.first().map(|p|p.to_array())})).collect::<Vec<_>>(),"hits":g.hits,"focus":g.focus(),"event":g.status(),
+            "equipped":g.equipment.name(),"stowed":g.equipment.stowed,"people":g.people[..crate::data::NAMES.len()].iter().map(|a|json!({"activity":a.activity,"fallen":a.fallen,"burning":a.burning(),"collapse":a.collapse,"anxiety":a.anxiety,"goal":a.route.first().map(|p|p.to_array())})).collect::<Vec<_>>(),"hits":g.hits,"focus":g.focus(),"event":g.status(),
             "cameraFilm":g.film_site().map(|_|g.set.film),"tornHem":g.people[0].hem_since.is_some(),"queued":g.queue.ids(),"gravity":g.mood.gravity,"weather":g.mood.weather().snow(),"precipitation":g.mood.weather(),"dark":g.mood.dark,
             "fire":g.mood.fire_site,"burned":g.world.fire.damaged()});
         // Keep the *committed* pose and validated geometry. A proposed
@@ -443,7 +443,7 @@ mod tests {
         let log = Journal::create(dir.path(), &g, Some(crate::bridge::Models::default())).unwrap();
         let record = status(&log.folder);
         assert_eq!(record["offline"], false);
-        assert_eq!(record["models"]["architect"], "gpt-6-luna");
+        assert_eq!(record["models"]["architect"], "gpt-6.1-terra");
         assert_eq!(record["models"]["guests"], "gpt-6.1-terra");
     }
 

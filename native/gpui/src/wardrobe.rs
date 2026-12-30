@@ -9,6 +9,7 @@ use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec3};
 use serde::Deserialize;
 use std::{fs, path::Path};
 
+mod fall;
 pub mod satin;
 pub const BONES: usize = 39;
 pub const PALETTE: usize = BONES + 1;
@@ -144,6 +145,13 @@ pub struct Motion {
     pub swing: f32,
     pub gesture: Gesture,
     pub hem_since: Option<f32>,
+    pub collapse: f32,
+    pub burn_for: f32,
+}
+impl Motion {
+    pub fn burning(&self) -> bool {
+        self.burn_for > 0.
+    }
 }
 #[derive(Default, Clone, Copy)]
 pub struct Performance {
@@ -164,6 +172,7 @@ pub enum Held {
     Tickets,
 }
 pub struct Pose {
+    pub chest: Mat4,
     pub bones: [Mat4; PALETTE],
     pub palms: [Vec3; 2],
     pub held: Option<(Held, Mat4)>,
@@ -182,6 +191,18 @@ struct Rig<'a> {
     world: [Mat4; BONES],
     base: Mat4,
 }
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn hand_frame(finger: Vec3, thumb: Vec3) -> Mat3 {
+    let z = finger.normalize();
+    let x = thumb.cross(z).normalize();
+    Mat3::from_cols(x, z.cross(x), z)
+}
+
 impl Rig<'_> {
     fn forward(&mut self, start: usize, end: usize) {
         for i in start..end {
@@ -222,7 +243,7 @@ impl Rig<'_> {
         swing: f32,
         dance: f32,
         beat: f32,
-    ) -> Vec3 {
+    ) {
         let sign = side as f32 * 2. - 1.;
         let upper = [16, 6][side];
         let wrist = upper + 2;
@@ -250,22 +271,17 @@ impl Rig<'_> {
                 // A hand around a glass is upright even when the elbow is
                 // tilted. Aim a frame built from the metacarpal and thumb,
                 // then solve to the wrist instead of the middle fingertip.
-                let frame = |finger: Vec3, thumb: Vec3| {
-                    let z = finger.normalize();
-                    let x = thumb.cross(z).normalize();
-                    Mat3::from_cols(x, z.cross(x), z)
-                };
-                let bind = frame(palm, self.rest[wrist + 4] - self.rest[wrist]);
+                let bind = hand_frame(palm, self.rest[wrist + 4] - self.rest[wrist]);
                 let (facing, bend) = match kind {
                     Grasp::Clasp => (
-                        frame(
+                        hand_frame(
                             vec3(sign * 0.84, -0.052, 0.53),
                             vec3(-sign * 0.21, 0.62, 1.),
                         ),
                         0.81,
                     ),
                     Grasp::Keys(touch) => (
-                        frame(vec3(-sign * 0.19, -0.064, 1.), vec3(-sign, 0., 0.)),
+                        hand_frame(vec3(-sign * 0.19, -0.064, 1.), vec3(-sign, 0., 0.)),
                         0.26 + touch * 0.118,
                     ),
                     Grasp::Carry(kind) => {
@@ -275,7 +291,7 @@ impl Rig<'_> {
                             Held::Camera => (0.31, 0.58, 0.72),
                             _ => (0.88, 0.14, 0.53),
                         };
-                        (frame(vec3(-sign * inward, pitch, 1.), Vec3::Y), bend)
+                        (hand_frame(vec3(-sign * inward, pitch, 1.), Vec3::Y), bend)
                     }
                 };
                 let world_hand = Quat::from_mat3(&(facing * bind.transpose()));
@@ -309,7 +325,6 @@ impl Rig<'_> {
                 Quat::from_axis_angle(hinge, flex * if j == 3 { 0.66 } else { 1. });
         }
         self.forward(upper, wrist + 7);
-        self.world[wrist].transform_point3(palm)
     }
 }
 
@@ -713,13 +728,13 @@ impl Wardrobe {
             }
             _ => {}
         }
-        let palms = std::array::from_fn(|s| {
+        for (s, target) in targets.iter_mut().enumerate() {
             let mut grasp = held.map(|v| Grasp::Carry(v.0));
             if lean.abs() > 0.001 && s == usize::from(lean > 0.) {
-                let q = targets[s].unwrap_or_else(|| {
+                let q = target.unwrap_or_else(|| {
                     body.transform_point3(vec3(lean.signum() * 0.19, 0.91, 0.13))
                 });
-                targets[s] = Some(q.lerp(m.clasp, lean.abs()));
+                *target = Some(q.lerp(m.clasp, lean.abs()));
                 if lean.abs() > 0.45 {
                     grasp = Some(Grasp::Clasp);
                 }
@@ -736,26 +751,49 @@ impl Wardrobe {
                     STAND_Z - KEY_Z - 0.092 + 0.016 * drift,
                 );
                 let relaxed = vec3(sign * 0.32, 0.95, 0.14);
-                targets[s] = Some(body.transform_point3(relaxed.lerp(keys - root, sit)));
+                *target = Some(body.transform_point3(relaxed.lerp(keys - root, sit)));
                 grasp = Some(Grasp::Keys(0.5 + 0.5 * touch));
             }
             rig.arm(
                 s,
-                targets[s],
+                *target,
                 grasp,
                 if s == 1 { m.swing } else { 0. },
                 m.dance,
                 beat,
-            )
+            );
+        }
+        let skirt = actor.parts.iter().any(|p| p.kind == "dress");
+        if m.burning() || m.collapse > 0. {
+            held = None;
+            if m.burning() && m.collapse < fall::RELEASE {
+                rig.panic(time, ph, m.collapse);
+            }
+            if m.collapse > 0. {
+                rig.collapse(m, support, model_id(id), skirt);
+            }
+            rig.forward(0, BONES);
+        }
+        let palms = [18, 8].map(|wrist| {
+            rig.world[wrist].transform_point3((rig.rest[wrist + 1] - rig.rest[wrist]) * 0.73)
         });
         let mut bones = [Mat4::IDENTITY; PALETTE];
         for (i, bone) in bones[..BONES].iter_mut().enumerate() {
             *bone = rig.world[i] * Mat4::from_translation(-actor.joints[i]);
         }
+        let mut body = rig.base;
         if first {
-            bones[BONES] = satin::hem(body, support, [bones[29], bones[32]]);
+            let feet = [bones[29], bones[32]];
+            if m.collapse > 0. {
+                (body, bones[BONES]) = rig.drape(m, support, bones[4], feet);
+            } else {
+                bones[BONES] = satin::hem(body, support, feet);
+            }
+        } else if skirt {
+            bones[BONES] = rig.skirt(m, bones[1]);
         }
         self::Pose {
+            chest: rig.world[3],
             bones,
             palms,
             held,

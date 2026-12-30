@@ -24,6 +24,8 @@ struct Segment {
 enum Key {
     Q,
     E,
+    V,
+    X,
 }
 
 fn parse(bytes: &[u8]) -> Result<Vec<Segment>> {
@@ -63,6 +65,13 @@ impl Segment {
             println!("Architect   {result}");
         }
         match self.press {
+            Some(Key::V) => {
+                let before = g.equipment.activations;
+                g.use_equipment();
+                ensure!(before != g.equipment.activations, "V had no ready item");
+                println!("Trigger   {}", g.speech);
+            }
+            Some(Key::X) => g.equipment.toggle(),
             Some(Key::Q) => ensure!(g.operate(), "Q had no target"),
             Some(Key::E) => ensure!(
                 g.return_inside() || g.use_fixture(),

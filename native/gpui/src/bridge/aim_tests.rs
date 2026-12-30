@@ -174,9 +174,22 @@ fn deleted_targets_skip_both_queues_and_do_not_block_later_commands() {
     g.camera.p.x = -12.;
     reply.send(json!({"done":true})).unwrap();
     c.poll(&mut g);
-    assert!(g.mood.dark && g.queue.is_empty());
+    assert!(!g.mood.dark && g.queue.is_empty());
+    assert!(
+        g.dialogue
+            .history
+            .iter()
+            .any(|h| h.question.contains("silver") && h.said.contains("original target"))
+    );
+    assert!(prompt(&sent).0.contains("lights out"));
+    reply
+        .send(json!({"action":"rewrite","code":"w.dark=true"}))
+        .unwrap();
+    reply.send(json!({"done":true})).unwrap();
+    c.poll(&mut g);
+    assert!(g.mood.dark);
+    assert_eq!(sent.try_recv().unwrap()["ok"], true);
     assert!(sent.try_recv().is_err());
-    assert!(g.dialogue.context(ARCH).contains("original target"));
 }
 
 #[test]
@@ -391,4 +404,235 @@ fn travel_retires_the_backlog_but_resumes_the_pointed_order_in_its_layer() {
     let (text, brief) = prompt(&sent);
     assert!(text.contains("queued action #1") && text.contains("tint this car blue"));
     assert_eq!(brief["aimedFixture"], "car.1");
+}
+
+#[test]
+fn familiar_live_prompts_must_reach_terra_and_accept_only_a_real_change() {
+    for (words, wrong, wrong_twice, correct) in [
+        (
+            "give me a gun",
+            "create('case',-0.22,6.03)",
+            "equip('pistol');equip('hammer')",
+            "equip('pistol')",
+        ),
+        (
+            "let the groom catch on fire",
+            "ignite(0.4,0,1)",
+            "igniteGuest('Julian');douse('Julian');ignite(0,0)",
+            "igniteGuest('Julian')",
+        ),
+        (
+            "the groom should drop dead",
+            "extinguish()",
+            "kill('Julian');kill('Mira')",
+            "kill('Julian')",
+        ),
+    ] {
+        let (mut g, mut c, sent, reply) = busy();
+        let before = g.mood.clone();
+        c.ask(&mut g, ARCH, words, false);
+        assert_eq!(g.mood, before);
+        assert!(g.equipment.name().is_none() && g.alive(1));
+        reply.send(json!({"done":true})).unwrap();
+        c.poll(&mut g);
+        assert!(prompt(&sent).0.contains(words));
+        for bad in [wrong, wrong_twice] {
+            reply
+                .send(json!({"action":"rewrite","code":bad,"weight":1}))
+                .unwrap();
+            c.poll(&mut g);
+            let result = sent.try_recv().unwrap();
+            assert_eq!(result["ok"], false, "{bad} {result}");
+            assert_eq!(g.mood, before);
+            assert!(
+                g.equipment.name().is_none() && !g.people[1].burning() && g.alive(1) && g.alive(0)
+            );
+        }
+        reply
+            .send(json!({"action":"rewrite","code":correct,"weight":1}))
+            .unwrap();
+        reply
+            .send(json!({"delta":"I did something else."}))
+            .unwrap();
+        c.poll(&mut g);
+        let result = sent.try_recv().unwrap();
+        assert_eq!(g.dialogue.context(ARCH), result["result"].as_str().unwrap());
+        reply.send(json!({"done":true})).unwrap();
+        c.poll(&mut g);
+        assert_eq!(result["ok"], true, "{correct} {result}");
+        assert!(!g.dialogue.context(ARCH).contains("something else"));
+        match words {
+            "give me a gun" => assert_eq!(g.equipment.tool, Some(crate::equipment::Tool::Pistol)),
+            "let the groom catch on fire" => {
+                assert!(g.people[1].burning() && g.world.fire.origin.is_none())
+            }
+            _ => assert!(!g.alive(1) && g.alive(0)),
+        }
+    }
+}
+
+#[test]
+fn preserve_typed_setup_and_do_not_overtake_pending_timers() {
+    let (mut g, mut c, sent, reply) = busy();
+    let sequence = "Turn off the lights now and make it snow when the first dance starts";
+    c.ask(&mut g, ARCH, sequence, false);
+    assert!(g.queue.is_empty());
+    let timer = "In 1 second make it snow";
+    c.ask(&mut g, ARCH, timer, false);
+    assert_eq!(g.queue.ids(), [1]);
+    g.advance(1.5);
+    c.ask(&mut g, ARCH, "stop the snow", false);
+    reply.send(json!({"done":true})).unwrap();
+    c.poll(&mut g);
+    assert!(prompt(&sent).0.contains(sequence));
+    reply.send(json!({"done":true})).unwrap();
+    c.poll(&mut g);
+    let prepared = prompt(&sent).0;
+    assert!(prepared.contains(timer), "{prepared}");
+    reply
+        .send(json!({"action":"rewrite","code":"w.snow=1"}))
+        .unwrap();
+    reply.send(json!({"done":true})).unwrap();
+    c.poll(&mut g);
+    assert_eq!(sent.try_recv().unwrap()["ok"], true);
+    assert!(prompt(&sent).0.contains("stop the snow"));
+    g.tick();
+    assert_eq!(g.mood.snow, 1.);
+    reply
+        .send(json!({"action":"rewrite","code":"w.snow=0"}))
+        .unwrap();
+    reply.send(json!({"done":true})).unwrap();
+    c.poll(&mut g);
+    assert_eq!(sent.try_recv().unwrap()["ok"], true);
+    g.advance(0.5);
+    assert_eq!(g.mood.snow, 0.);
+}
+
+#[test]
+fn full_cast_cannot_force_the_architect_offline() {
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    let mut c = Company::new(&Resources::locate().unwrap(), false);
+    let mut channels = Vec::new();
+    for i in 0..WARM_LIMIT {
+        let who = Channel::Guest(i);
+        let (mut s, out, r) = pipe();
+        s.begin(&mut g, who, "Please wait", false).unwrap();
+        c.sessions.insert((0, who), s);
+        channels.push((out, r));
+    }
+    let (session, sent, _reply) = pipe();
+    c.reconnect = Some(session);
+    c.ask(&mut g, ARCH, "lights out", false);
+    assert!(prompt(&sent).0.contains("lights out"));
+    assert!(!g.mood.dark);
+    assert_eq!(c.sessions.len(), WARM_LIMIT + 1);
+}
+
+#[test]
+fn live_script_and_timer_use_the_ray_submitted_with_the_question() {
+    for prefix in ["", "In 2 seconds "] {
+        let (mut g, mut c, sent, reply) = busy();
+        g.automatic = false;
+        g.camera.p = vec2(0., 4.2);
+        g.camera.yaw = 0.;
+        g.camera.pitch = 0.;
+        c.ask(
+            &mut g,
+            ARCH,
+            &format!("{prefix}set gravity from the point three metres ahead"),
+            false,
+        );
+        g.camera.yaw = PI;
+        reply.send(json!({"done":true})).unwrap();
+        c.poll(&mut g);
+        assert!(prompt(&sent).0.contains("three metres ahead"));
+        reply
+            .send(json!({"action":"rewrite","code":"w.gravity = ahead(3).z < 2 ? .25 : .75"}))
+            .unwrap();
+        reply.send(json!({"done":true})).unwrap();
+        c.poll(&mut g);
+        let r = sent.try_recv().unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        if !prefix.is_empty() {
+            assert_eq!(g.mood.gravity, 1.);
+            g.advance(2.3);
+        }
+        assert_eq!(g.mood.gravity, 0.25);
+    }
+}
+
+#[test]
+fn cancelling_a_stalled_turn_keeps_an_earlier_order_ahead_of_later_input() {
+    let (mut g, mut c, _, _old) = busy();
+    g.automatic = false;
+    let ticket = c.construction(&g).iter().find_map(|w| w.ticket).unwrap();
+    c.ask(&mut g, ARCH, "In 1 second set gravity to 20%", false);
+    g.advance(2.);
+    c.ask(&mut g, ARCH, "set gravity to 50%", false);
+    let (session, sent, reply) = pipe();
+    c.reconnect = Some(session);
+    c.cancel(&mut g, ticket);
+    for (text, code) in [("20%", "w.gravity=.2"), ("50%", "w.gravity=.5")] {
+        let request = prompt(&sent).0;
+        assert!(request.contains(text), "{request}");
+        reply.send(json!({"action":"rewrite","code":code})).unwrap();
+        reply.send(json!({"done":true})).unwrap();
+        c.poll(&mut g);
+        assert_eq!(sent.try_recv().unwrap()["ok"], true);
+        g.tick();
+    }
+    assert!(g.queue.is_empty());
+    assert_eq!(g.mood.gravity, 0.5_f32);
+}
+
+#[test]
+fn a_timed_second_clause_keeps_the_immediate_setup_in_the_live_prompt() {
+    for phrase in [
+        "kill Julian immediately and revive him in five seconds",
+        "kill Julian and revive him in 5 seconds",
+        "put out the lights, turn them back on in 2 seconds",
+    ] {
+        let (mut g, mut c, sent, reply) = busy();
+        c.ask(&mut g, ARCH, phrase, false);
+        assert!(g.queue.is_empty(), "{phrase}");
+        reply.send(json!({"done":true})).unwrap();
+        c.poll(&mut g);
+        assert!(prompt(&sent).0.contains(phrase));
+    }
+}
+
+#[test]
+fn cancellation_keeps_scripts_behind_an_elapsed_change() {
+    let (mut g, mut c, _sent, _reply) = busy();
+    let ticket = c.construction(&g).iter().find_map(|w| w.ticket).unwrap();
+    g.automatic = false;
+    c.ask(&mut g, ARCH, "in 1 second set gravity to 20%", false);
+    g.advance(2.);
+    c.ask(&mut g, ARCH, "js: w.gravity=.5", false);
+    let (session, sent, reply) = pipe();
+    c.reconnect = Some(session);
+    c.cancel(&mut g, ticket);
+    assert!(prompt(&sent).0.contains("20%"));
+    reply
+        .send(json!({"action":"rewrite","code":"w.gravity=.2"}))
+        .unwrap();
+    reply.send(json!({"done":true})).unwrap();
+    c.poll(&mut g);
+    g.tick();
+    assert!(g.queue.is_empty());
+    assert_eq!(g.mood.gravity, 0.5);
+    assert_eq!(sent.try_recv().unwrap()["ok"], true);
+}
+#[test]
+fn a_new_thing_with_a_relative_clause_is_not_a_pointed_edit() {
+    let (mut g, mut c, sent, reply) = busy();
+    car(&mut g);
+    let words = "give me a wand that toggles snow";
+    c.ask(&mut g, ARCH, words, false);
+    assert!(Aim::requested(&g, "place a tree next to that car").is_some());
+    g.rule("alter('car.1',{hidden:true})", 0).unwrap();
+    reply.send(json!({"done":true})).unwrap();
+    c.poll(&mut g);
+    assert!(prompt(&sent).0.contains(words));
 }

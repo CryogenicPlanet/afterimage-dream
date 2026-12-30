@@ -7,6 +7,7 @@ use crate::{
 };
 use glam::{Vec2, vec2};
 
+mod equipment;
 mod studies;
 
 const SEED: u32 = 1737324;
@@ -1231,8 +1232,22 @@ fn the_whole_album_in_three_directions() {
         assert_eq!(g.time(), 0.);
         assert_eq!(g.mood.gravity, 1.);
         let mut held = 0;
-        for _ in 0..1800 {
+        let mut resumed = false;
+        for _ in 0..2400 {
             g.tick();
+            if id == "bell" && !resumed && g.contract().unwrap().invited() && g.set.shoot.is_some()
+            {
+                // Isolate the lifecycle interruption. Applying both effects
+                // in full view of the wedding can end the dream immediately.
+                let mut changes = crate::perception::Changes::default();
+                g.affect(2, crate::life::Effect::Kill, &mut changes)
+                    .unwrap();
+                assert!(g.set.shoot.is_none());
+                advance(&mut g, 1.2);
+                g.affect(2, crate::life::Effect::Revive, &mut changes)
+                    .unwrap();
+                resumed = true;
+            }
             if g.r.outcome != 0 {
                 break;
             }
@@ -1249,7 +1264,15 @@ fn the_whole_album_in_three_directions() {
                 held += 1;
             }
         }
-        assert!(held > 54, "No sustained clasp");
+        assert!(resumed || id != "bell");
+        assert!(
+            held > 54,
+            "No sustained clasp during {id}, outcome {}, tension {}, time {}, {}",
+            g.r.outcome,
+            g.r.tension,
+            g.time(),
+            g.speech
+        );
         assert_eq!(
             g.r.outcome, 1,
             "{id} {:?} {:?} {}",

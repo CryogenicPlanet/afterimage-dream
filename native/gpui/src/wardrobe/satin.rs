@@ -1,7 +1,7 @@
 //! Fit an overskirt to the bodice on the formal rig. Preserve the mannequin's
 //! torso, undergarment and actual shoes. A single joint driven by both feet
 //! supports the bottom edge so that crossing the legs never splits the fabric.
-use super::{BONES, Part, SkinVertex};
+use super::{BONES, Part, SkinVertex, smooth};
 use anyhow::{Result, ensure};
 use glam::{Mat4, Vec3, vec3};
 use std::f32::consts::TAU;
@@ -9,11 +9,6 @@ use std::f32::consts::TAU;
 const SEAMS: usize = 168;
 const ROWS: usize = 56;
 const HEIGHT: f32 = 1.054;
-
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
 
 fn silk(t: f32, angle: f32) -> Vec3 {
     let side = angle.sin();
@@ -71,7 +66,7 @@ fn vertex(row: usize, col: usize) -> SkinVertex {
 pub fn fit(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) -> Result<()> {
     let mut first = 0;
     let Some(part) = parts.iter_mut().find(|p| {
-        if p.kind == "bridal" {
+        if matches!(p.kind.as_str(), "bridal" | "dress") {
             true
         } else {
             first += p.indices;
@@ -81,6 +76,19 @@ pub fn fit(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) -> Res
         return Ok(());
     };
     let last = first + part.indices;
+    if part.kind == "dress" {
+        // On the fitted skirts, the pelvis carries nearly half of the hem.
+        // Give those weights a separate joint so the fabric can follow a
+        // deep knee bend. Its ordinary pose is exactly the pelvis matrix.
+        for &index in &i[first..last] {
+            for joint in &mut v[index as usize].joints {
+                if *joint == 1 {
+                    *joint = BONES as u16;
+                }
+            }
+        }
+        return Ok(());
+    }
     let mut cloth = Vec::with_capacity(part.indices + ROWS * SEAMS * 6);
     for tri in i[first..last].as_chunks::<3>().0 {
         if tri.iter().any(|&idx| v[idx as usize].pos[1] > 0.967) {

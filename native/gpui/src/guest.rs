@@ -338,7 +338,7 @@ impl Game {
         use dream_layers::Depth;
         if text.contains("where") || text.contains("find") {
             for (i, name) in NAMES.iter().enumerate() {
-                if self.set.present[i] && i != id && text.contains(&name.to_lowercase()) {
+                if self.alive(i) && i != id && text.contains(&name.to_lowercase()) {
                     return self.whereabouts(id, i);
                 }
             }

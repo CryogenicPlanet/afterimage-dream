@@ -22,6 +22,7 @@ use std::{
 };
 
 type Clip = &'static [u8];
+mod tools;
 const RATE: f64 = 24000.;
 const STEPS: [Clip; 4] = [
     include_bytes!("../audio/step1.pcm"),
@@ -123,6 +124,7 @@ fn from(g: &Game, p: Vec2, level: f32, reach: f32) -> Vec2 {
 
 struct Listener {
     last: Option<Depth>,
+    activations: u32,
     flash_until: f32,
     film_stuck: bool,
     porter: bool,
@@ -136,6 +138,7 @@ impl Default for Listener {
     fn default() -> Self {
         Self {
             last: None,
+            activations: 0,
             flash_until: -1.,
             film_stuck: false,
             porter: false,
@@ -167,6 +170,12 @@ impl Listener {
                 },
             );
         }
+        // A click persists across frames, but the sound starts once.
+        // Entering a suspended room must not replay its previous action.
+        if !entering && self.activations != g.equipment.activations {
+            tools::sound(&mut mix, &g.equipment);
+        }
+        self.activations = g.equipment.activations;
         self.last = Some(depth);
         let ring = g
             .set
@@ -246,7 +255,7 @@ impl Listener {
         let mut heard = None;
         let dancing = g.director.live() && g.director.current.as_ref().is_some_and(|r| r.duet());
         for (i, a) in g.people.iter().enumerate() {
-            if !g.set.present[i] {
+            if !g.alive(i) {
                 continue;
             }
             let foot = (a.travel * 1.34).floor() as i32;

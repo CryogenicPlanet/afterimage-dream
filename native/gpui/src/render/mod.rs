@@ -37,6 +37,7 @@ struct Frame {
     screen: [f32; 4],
     weather: [f32; 4],
     fire: Vec4,
+    handheld: Vec4,
     focus: [f32; 4],
     scene: [f32; 4],
     clip: Vec4,
@@ -825,7 +826,14 @@ impl Renderer {
         let q = &self.queue;
         let mut vp = Mat4::from_scale(glam::vec3(v.zoom, v.zoom, 1.)) * v.camera.matrix(t.w, t.h);
         let mut eye = xz(v.camera.p, v.camera.eye);
+        let mut grip = glam::Quat::from_euler(
+            glam::EulerRot::YXZ,
+            v.camera.yaw,
+            v.camera.pitch,
+            v.camera.roll,
+        );
         if !v.climbing && v.bend.bend[2] != 0. {
+            grip = v.bend.orientation(eye) * grip;
             let mapped = v.bend.point(eye);
             // Inverse tangent isometry. Authoring, locomotion, contacts and
             // local gravity all live in the same intrinsic coordinates.
@@ -835,6 +843,19 @@ impl Renderer {
                 * Mat4::from_translation(-mapped);
             eye = mapped;
         }
+        let handheld = if let Some((held, stride, pace)) = v.hand
+            && v.lens_focus <= 0.
+        {
+            held.draw(
+                &mut v.foreground,
+                Mat4::from_rotation_translation(grip, eye),
+                v.time,
+                stride,
+                pace,
+            )
+        } else {
+            Vec4::ZERO
+        };
         if let Some(normal_map) = v.basin.as_deref() {
             q.write_texture(
                 self.basin.as_image_copy(),
@@ -929,6 +950,7 @@ impl Renderer {
                 v.flow,
             ],
             weather: [if v.dark { 0. } else { 1. }, v.snow, v.gravity, v.flash],
+            handheld,
             fire: v.fire.map_or(Vec4::ZERO, |p| p.extend(1.)),
             focus: [
                 v.show.center.x,

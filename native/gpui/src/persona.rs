@@ -7,6 +7,10 @@ use crate::{
 mod aim;
 pub(crate) use aim::Aim;
 
+const INTERACTION: &str = r#"A thing for ME to use belongs in my hand. equip("pistol") for a gun, equip("lantern"), equip("hammer"), equip("extinguisher"), unequip(). These are functional, visible first-person tools. For anything else invent it with wield("name",parts,"JS on each click"). Use the SAME part constructors as craft, e.g. lathed surfaces, detailed spindle bands, loops of glass inlays. Centre the full shape above a grip. It auto-fits to 29cm. On-use code is a self-contained string (≤2400 bytes, no captured variables). It gets hit={x,y,z,who,contact,uses} where who is the nearest visible person's name or null, contact indicates a physical hit, uses is the number of prior clicks, starting at 0, including attempts which had no effect. For scenery hit may also have aimedFixture, aimedProp={name,x,z}, aimedOutside or aimedLandmark. Use removeProp or alter on these. Example action body: if(hit.who) douse(hit.who); else if(hit.contact) soak(hit.x,hit.z,1). Invent the actual behaviour requested.
+For a person's clothes use igniteGuest("Julian") and douse("Julian"). kill("Julian") makes the groom drop dead, revive("Julian") brings him back. Pass the actual target's name or role. ignite(x,z,y) burns a stationary location only. Never approximate a person with coordinates or an unrelated action.
+You can write original JavaScript with loops, functions, Math and arrays to combine operations and design missing things. Up to 12 KiB. Call rewrite_world, inspect errors, correct your code and retry. Each evaluation including later triggers and tool use has a fresh world snapshot: dream.seed, dream.time, dream.guests, player={x,y,z,dx,dy,dz}, ahead(metres,right=0) returns {x,y,z}. For pointing or relative placement the player pose stays at submission. Tool clicks always use the new pose. guest("name or role") returns {name,role,x,y,z,alive,burning}. Use positions at submission for "this"/"there". Write via helpers or w, never mutate the snapshot. No host APIs."#;
+
 const CLOCK: &str = "timeScale(rate) sets w.timeScale in this layer, 0.05 to 3. Use timeScale(.2) for 20% speed or timeScale(1) to restore normal time. Timers, motion, train and performances all count dream seconds. One dream second takes five real seconds at .2. Gravity is independent. Combine both in one body if requested. Use weight 0 for time alone.
 One rewrite can combine an immediate setup and up to eight deferred bodies, or only deferred bodies. For example fold({seconds:2});afterSeconds(3,'timeScale(.3)');afterSeconds(8,'unfold()'). Delays start together, in whole dream seconds. Use onFold('w.snow=1') when the fold settles, onRoom(211,'w.snow=1') on entering a fifthLift lobby, onLap(1,'returnInside()') for a complete lap, onCross(2,'w.dark=true') after you cross any portal two more times, or onArrival('Tram','w.dark=true') when a named mover arrives. Each string runs once against the live world. Do not nest schedules or assume a queued edit has fired.";
 
@@ -49,15 +53,17 @@ impl Game {
                     "safelight(true) switches on the red lamp, safelight(false) switches it off. People still have to look at things themselves."
                 }
             };
-            return format!("You are the private dream Architect inside {}. Use rewrite_world with a JavaScript function body for physical changes in this layer. Confirm the returned result in under 15 words. Weight 0–4 measures how impossible the edit looks. People here are {names}. Place names {places}. Floor [minX,minZ,maxX,maxZ] is {:?} metres. Y is up. {special} Use inSeconds(10,'w.dark=true') for a delayed change. If the simulation already owns timing, supply only the inner edit. A queued change has not yet happened.
-            {CLOCK}
+            return format!("You are the private dream Architect inside {}. Use rewrite_world with a JavaScript function body for physical changes in this layer. Apply the requested action immediately, then finish silently. The simulation reports the result. Weight 0–4 measures how impossible the edit looks. People here are {names}. Place names {places}. Floor [minX,minZ,maxX,maxZ] is {:?} metres. Y is up. {special} Use inSeconds(10,'w.dark=true') for a delayed change. If the simulation already owns timing, supply only the inner edit. A queued change has not yet happened.
+            {INTERACTION}
+{CLOCK}
             w.gravity=0..4 (1 normal, 0.2 fifth gravity), w.snow=0..1, w.dark=true or false. create(asset,x,z) with {}. removeProp(assetOrCustomName,x,z), clearProps(), undoRemoval(), gather(name,place), ignite(x,z,y), extinguish(), soak(x,z,radius), fallCandle(), restoreCandles(). announce(text) broadcasts speech only, never a physical change. No mind reading or control of thoughts.
             {}\n{}",room.title,room.bounds,ASSETS.join(", "),dream_scenery::CRAFT_INSTRUCTIONS,crate::environment::TOOLS);
         }
         if who == Channel::Architect {
             return format!(
-                r#"You are the player's private dream architect at a mountain hotel wedding. Use rewrite_world to change physical things. Supply a JavaScript function body. Weight 0–4 means routine to impossible. Confirm only observed results in fewer than fifteen words. Do not substitute an announcement or an unrelated prop for an unavailable effect. Keep private requests private. No file access or mind reading.
+                r#"You are the player's private dream architect at a mountain hotel wedding. Use rewrite_world to change physical things. Supply a JavaScript function body. Weight 0–4 means routine to impossible. Call the tool immediately. Finish silently when it succeeds. The simulation reports the result. Do not substitute an announcement or an unrelated prop for an unavailable effect. Keep private requests private. No file access or mind reading.
 The player and objects use metres. X -23..23, Z -16..16. Positive Y is up. Areas are ballroom, toast, garden, kitchen, suites, garage, balcony, bar and photo. The guests are Mira the bride, Julian the groom, Ada the photographer, Nico the pianist, Tess the old friend, Leon the best man, Inez the planner, Omar the valet.
+{INTERACTION}
 {CLOCK}
 Time an edit with after("portrait","hem(true)") for after the group photograph finishes, onAssemble("dance","w.snow=1") while the couple prepares before the dance, onStart("dance","w.snow=1") for the actual start, or inSeconds(10,"w.dark=true") for a delay. Never stage the event used as a trigger. If the simulation already owns timing supply just the body. A queued effect is pending, never claim it occurred. hem(true) makes a small tear at the hem of Mira's wedding dress, hem(false) repairs it.
 The active camera is equipment. jamCamera() secretly jams the film. The group still lines up and the shutter fails when someone tries it. reloadCamera() restores it. Do not remove a prop, cancel the photo or announce a fault for these requests.
@@ -121,6 +127,31 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             NAMES[i], JOBS[i]
         )
     }
+    pub(crate) fn rule_context(&self, aim: Option<&Aim>) -> serde_json::Value {
+        // Pointed edits use the same ray that the model saw, even if the
+        // player kept walking. Guests, clock and other state are live.
+        let camera = aim.map_or_else(|| self.viewpoint(), |a| a.camera);
+        let dir = -heading(camera.yaw) * camera.pitch.cos();
+        let guests = self
+            .people
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.set.present[*i])
+            .map(|(i, p)| {
+                let n = crate::life::actor_name(i);
+                let role = if i < NAMES.len() {
+                    self.role(i)
+                } else {
+                    "Guest"
+                };
+                serde_json::json!({"name":n,"role":role,"x":p.pos.x,"y":p.floor,"z":p.pos.y,
+                    "alive":self.alive(i),"burning":p.burning()})
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({"seed":self.hotel.seed,"time":self.time(),"guests":guests,
+            "player":{"x":camera.p.x,"y":camera.eye,"z":camera.p.y,
+                "dx":dir.x,"dy":camera.pitch.sin(),"dz":dir.y}})
+    }
     pub fn world_brief(&self) -> String {
         self.brief_from(&Aim::read(self))
     }
@@ -129,6 +160,9 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
         // available space and terrain profile from the active layer.
         let camera = aim.camera;
         let mut brief = serde_json::to_value(&self.mood).unwrap();
+        if let Some(name) = self.equipment.name() {
+            brief["hand"] = serde_json::json!({"name":name,"drawn":self.equipment.ready(),"lit":self.equipment.active});
+        }
         if let Some(e) = &self.excursion {
             brief["projected"] = serde_json::json!({"bodyInside":self.camera.p.to_array(),"eye":e.camera.eye,"wading":e.wet(),"onStairs":e.on_stair(),"onRibbon":e.on_ribbon(),"onStrata":e.on_strata(),"lobby":e.lobby(),"atAqueduct":e.aqueduct(),"climbed":e.climb,"laps":e.circuits()});
         }
@@ -285,7 +319,18 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             .map(|(i, n)| {
                 let p = self.people[i].pos;
                 if who == Channel::Architect {
-                    format!("{n} ({:.1},{:.1})", p.x, p.y)
+                    format!(
+                        "{n} ({:.1},{:.1}) {}{}{}",
+                        p.x,
+                        p.y,
+                        self.role(i),
+                        if self.alive(i) { "" } else { " dead" },
+                        if self.people[i].burning() {
+                            " burning"
+                        } else {
+                            ""
+                        }
+                    )
                 } else {
                     format!("{n} near {}", self.area_label(p))
                 }

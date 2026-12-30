@@ -194,6 +194,8 @@ impl Pipelines {
                     concat!(include_str!("sky.wgsl"), "\n", include_str!("light.wgsl")),
                     include_str!("thoroughfare.wgsl"),
                     concat!(
+                        include_str!("frame.wgsl"),
+                        "\n",
                         include_str!("hotel.wgsl"),
                         "\n",
                         include_str!("estuary.wgsl"),
@@ -216,6 +218,8 @@ impl Pipelines {
             label: Some("Optics and memory"),
             source: ShaderSource::Wgsl(
                 concat!(
+                    include_str!("frame.wgsl"),
+                    "\n",
                     include_str!("film.wgsl"),
                     "\n",
                     include_str!("optics.wgsl"),

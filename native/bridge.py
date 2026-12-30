@@ -182,6 +182,8 @@ def perform(name, args):
             or "\0" in args["code"]
         ):
             return dict(ok=False, result="Missing rule")
+        if len(args["code"].encode("utf-8")) > 12 * 1024:
+            return dict(ok=False, result="Rule exceeds 12 KiB. Use functions and loops.")
         emit(action="rewrite", code=args["code"], weight=args.get("weight"))
     else:
         if (
@@ -260,7 +262,7 @@ def codex():
                     baseInstructions=persona,
                     developerInstructions=GROUNDING
                     if role != "architect"
-                    else "Change only the simulation. Acknowledge the actual result returned by your tool.",
+                    else "For a dream request, immediately call rewrite_world without preamble. On success end silently. The game reports the actual effect. If rejected repair once. Answer questions about the simulation concisely.",
                     dynamicTools=[dict(type="function", **spec)],
                 ),
             )

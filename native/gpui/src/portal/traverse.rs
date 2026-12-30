@@ -79,7 +79,7 @@ impl Game {
             && !self.fleet.blocked(p, at.y)
             && self.people.iter().enumerate().all(|(i, a)| {
                 Some(i) == actor
-                    || !self.set.present[i]
+                    || !self.alive(i)
                     || a.pos.distance(p)
                         >= actor
                             .map_or(clearance(i), |j| if j == 0 || i == 0 { 0.87 } else { 0.62 })

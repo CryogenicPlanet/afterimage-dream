@@ -1,6 +1,6 @@
 //! Playable examples of ordinary Architect requests. The preview has no
-//! authority over the simulation. Submitting a card sends the same words as
-//! typing them, including through the normal queue and undo history.
+//! authority over the simulation. Playing a card invokes the authored rule.
+//! Inserting its words into the composer gives the live model creative control.
 use crate::{data::heading, game::Game};
 use dream_layers::Depth;
 

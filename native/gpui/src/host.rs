@@ -153,7 +153,11 @@ impl Host {
         self.release();
         self.draft = compose::Draft::for_mode(mode);
         self.book.open = false;
-        self.game.as_mut().unwrap().mode(mode);
+        let g = self.game.as_mut().unwrap();
+        g.mode(mode);
+        if mode == Mode::Chat(Channel::Architect) && self.config.smoke.is_none() {
+            self.company.prewarm_architect(g);
+        }
     }
     fn resume(&mut self, window: &Window) {
         self.book.open = false;
@@ -175,6 +179,15 @@ impl Host {
         if self.writing() {
             self.draft.click(e);
             window.notify_text_input_changed(&self.focus);
+            cx.notify();
+            return;
+        }
+        if self.pointer.captured
+            && let Some(g) = &mut self.game
+            && g.mode == Mode::Play
+            && g.equipment.ready()
+        {
+            g.use_equipment();
             cx.notify();
             return;
         }
@@ -403,6 +416,8 @@ impl Host {
                     g.say(e.to_string(), 2.);
                 }
             }
+            "x" if !e.is_held => g.equipment.toggle(),
+            "v" if !e.is_held => g.use_equipment(),
             "space" => g.jump(),
             "w" | "a" | "s" | "d" | "up" | "down" | "left" | "right" => {
                 self.held.insert(key);
@@ -448,6 +463,8 @@ impl Host {
         if g.r.outcome != 0 {
             self.release();
             self.company.stop();
+        } else if matches!(g.mode, Mode::Chat(Channel::Guest(i)) if !g.alive(i)) {
+            self.resume(window);
         }
     }
 }
@@ -1010,6 +1027,56 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         s.company = company;
         (sent, reply)
     })?;
+    // Exercise typed input through the live pipe. First click when
+    // unlocked only captures the pointer. Aim above the cast for this test.
+    key(cx, "tab")?;
+    for c in "give me a gun".chars() {
+        let k = c.to_string();
+        key(cx, if c == ' ' { "space" } else { &k })?;
+    }
+    key(cx, "enter")?;
+    ensure!(
+        sent.try_recv()?["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("give me a gun")),
+        "Known prompt skipped the provider"
+    );
+    reply.send(serde_json::json!({"action":"rewrite","code":"equip('pistol')","weight":1}))?;
+    reply.send(serde_json::json!({"done":true}))?;
+    let old = handle.update(cx, |s, _, _| {
+        let g = s.game.as_mut().unwrap();
+        s.company.poll(g);
+        s.pointer.captured = false;
+        g.camera
+    })?;
+    ensure!(sent.try_recv()?["ok"] == true, "Equip failed");
+    redraw(cx)?;
+    save(cx, "handheld")?;
+    key(cx, "x")?;
+    ensure!(
+        !handle.read(cx)?.game.as_ref().unwrap().equipment.ready(),
+        "X failed to stow"
+    );
+    key(cx, "x")?;
+    press(cx, width * 0.5, height * 0.5)?;
+    handle.update(cx, |s, _, _| {
+        s.pointer.captured = true;
+        let g = s.game.as_mut().unwrap();
+        assert_eq!(g.equipment.recoil, 0.);
+        g.camera.pitch = 1.05;
+        g.cut_camera();
+    })?;
+    press(cx, width * 0.5, height * 0.5)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().equipment.recoil > 0.,
+        "Captured click did not fire"
+    );
+    handle.update(cx, |s, _, _| {
+        let g = s.game.as_mut().unwrap();
+        g.camera = old;
+        g.cut_camera();
+        g.rule("unequip()", 0)
+    })??;
     key(cx, "tab")?;
     redraw(cx)?;
     for c in "set the ballroom carpet alight in the middle of the aisle".chars() {

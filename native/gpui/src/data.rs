@@ -524,6 +524,16 @@ impl Mood {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Edit {
+    Affect {
+        who: String,
+        effect: crate::life::Effect,
+    },
+    Wield {
+        blueprint: Box<crate::equipment::Blueprint>,
+    },
+    Equip {
+        tool: Option<crate::equipment::Tool>,
+    },
     Tip {
         x: Option<f32>,
         z: Option<f32>,
@@ -600,10 +610,12 @@ pub struct Change {
     pub lamp: Option<bool>,
     pub deferred: Option<Vec<crate::queue::Plan>>,
 }
+pub const RULE_BYTES: usize = 12 * 1024;
+
 impl Change {
     #[cfg(test)]
     pub fn parse(old: &Mood, code: &str) -> Result<Self> {
-        Self::evaluate(old, code, false, None)
+        Self::evaluate(old, code, false, None, None)
     }
     // A future action can undo an earlier queued effect. "Lights on" is
     // still a useful plan while the lights are currently on.
@@ -611,9 +623,13 @@ impl Change {
         old: &Mood,
         code: &str,
         preparing: bool,
-        scene: Option<(u32, dream_scenery::vista::Site)>,
+        scene: Option<&crate::game::Game>,
+        aim: Option<&crate::persona::Aim>,
     ) -> Result<Self> {
-        ensure!(code.len() < 4000 && !code.contains('\0'), "Rule too long");
+        ensure!(
+            code.len() <= RULE_BYTES && !code.contains('\0'),
+            "Rule too long"
+        );
         // Parse large numeric fields as data, not thousands of JavaScript
         // literals. The initial profile is parsed only when an order resets it.
         let js_data = |value: String| -> Result<String> {
@@ -624,6 +640,7 @@ impl Change {
             old.origin.unwrap_or(&old.environment),
         )?)?;
         let pre = include_str!("../../wedding/world.js").replacen("INITIAL", &init, 1);
+        let dream = js_data(serde_json::to_string(&scene.map(|g| g.rule_context(aim)))?)?;
         let craft = dream_scenery::CRAFT_JS;
         let controls = concat!(
             include_str!("controls.js"),
@@ -635,14 +652,15 @@ impl Change {
         // realm with only the requested groups. No JS callbacks leave the realm.
         let evaluate = |lots: &str| {
             native::evaluate(format!(
-                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\n{controls}\n(()=>{{{code}\n}})();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{w,moves,edits,direction,train,picture,lamp,deferred}},finiteNumber)"
+                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{w,moves,edits,direction,train,picture,lamp,deferred}},finiteNumber)"
             ))
         };
         let mut bytes = evaluate("null")?;
         let mut expected = None;
         if bytes.starts_with(b"[") {
             use dream_scenery::vista::{Landscape, OUTSIDE};
-            let (seed, site) = scene.context("outsideEach needs the active landscape.")?;
+            let g = scene.context("outsideEach needs the active landscape.")?;
+            let (seed, site) = (g.hotel.seed, g.hotel.footprint_site());
             let (kinds, mut recipe): (Vec<String>, Landscape) = serde_json::from_slice(&bytes)?;
             recipe.districts.clear();
             let mut lots = BTreeMap::new();
@@ -782,7 +800,10 @@ impl Change {
                             && (x.is_none() && z.is_none()
                                 || x.zip(z)
                                     .is_some_and(|(x, z)| x.is_finite() && z.is_finite())),
-                    Edit::Tip { x: None, z: None }
+                    Edit::Affect { ref who, .. } => (1..=64).contains(&who.trim().len()),
+                    Edit::Wield { .. }
+                    | Edit::Equip { .. }
+                    | Edit::Tip { x: None, z: None }
                     | Edit::Extinguish
                     | Edit::RestoreCandles
                     | Edit::Hem { .. }
@@ -795,7 +816,7 @@ impl Change {
                     Edit::Soak { x, z, radius } => inside(x, z) && (0.1..=24.).contains(&radius),
                     Edit::Ignite { x, z, y } => inside(x, z) && (0.0..=5.).contains(&y),
                 },
-                "Invalid candle or fire request"
+                "Invalid target or physical change"
             );
         }
         for m in &v.moves {
@@ -848,6 +869,21 @@ impl Change {
             ensure!(!preparing, "A queued effect cannot schedule another rule.");
         } else {
             ensure!(preparing || v.changes(old), "No visible change");
+        }
+        // Never construct native meshes in the deserializer. Validate
+        // aggregate limits before spending work on even the first device.
+        let mut hands = v
+            .edits
+            .iter_mut()
+            .filter(|e| matches!(e, Edit::Equip { .. } | Edit::Wield { .. }));
+        if let Some(hand) = hands.next() {
+            ensure!(
+                hands.next().is_none(),
+                "Equip or design just one tool at a time."
+            );
+            if let Edit::Wield { blueprint } = hand {
+                blueprint.prepared = Some(blueprint.build()?);
+            }
         }
         Ok(v)
     }

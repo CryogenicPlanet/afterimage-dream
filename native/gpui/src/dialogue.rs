@@ -128,7 +128,7 @@ impl Game {
         let range = if loud { 2.15 } else { 3.65 };
         self.people.iter().enumerate().any(|(i, p)| {
             i != speaker
-                && self.set.present[i]
+                && self.alive(i)
                 && p.pos.distance_squared(a) < range * range
                 && self.nav.line(xz(a, 1.54), xz(p.pos, 1.54))
         })
@@ -144,12 +144,12 @@ impl Game {
             && !self.director.owns(i)
     }
     pub fn sighted(&self, i: usize, j: usize) -> bool {
-        self.set.present[i] && self.set.present[j] && i != j && self.sees(i, self.people[j].pos, 0.)
+        self.alive(i) && self.alive(j) && i != j && self.sees(i, self.people[j].pos, 0.)
     }
     pub fn remember_faces(&mut self) {
         // Stagger the sight tests. Each named guest looks around twice a second.
         let i = (self.step_no / 4) as usize % COUNT;
-        if !self.set.present[i] {
+        if !self.alive(i) {
             return;
         }
         for j in 0..COUNT {

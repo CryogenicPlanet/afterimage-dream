@@ -69,6 +69,7 @@ pub enum Follow {
 }
 pub struct Person {
     pub motion: Motion,
+    pub fallen: bool,
     pub activity: String,
     pub route: Vec<Vec2>,
     pub anxiety: i32,
@@ -173,6 +174,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
         occupied.push(p);
         let delay = crate::geometry::hash(seed as usize + i);
         Person {
+            fallen: false,
             motion: Motion {
                 pos: p,
                 yaw,
@@ -232,6 +234,7 @@ pub struct Game {
     pub nav: Routes,
     pub people: [Person; CAST],
     pub camera: Camera,
+    pub equipment: crate::equipment::Equipment,
     pub excursion: Option<crate::outdoors::Excursion>,
     pub input: Input,
     pub feet: f32,
@@ -269,7 +272,7 @@ pub struct Game {
     velocity: Vec2,
     lift: f32,
     footsteps: Footsteps,
-    pace: f32,
+    pub(crate) pace: f32,
     pub(crate) stride: f32,
     // Both clocks belong to this layer and freeze on pause or descent.
     ui_ticks: f64,
@@ -372,6 +375,7 @@ impl Game {
             alarm: None,
             construction: Default::default(),
             camera,
+            equipment: Default::default(),
             excursion: None,
             input: Input::default(),
             mode: Mode::Play,
@@ -487,7 +491,7 @@ impl Game {
         let mut best = 100_f32;
         let mut found = None;
         for (i, a) in self.people[..8].iter().enumerate() {
-            if !self.set.present[i] {
+            if !self.alive(i) {
                 continue;
             }
             let delta = a.pos - self.camera.p;
@@ -513,7 +517,7 @@ impl Game {
     }
     pub fn can_talk(&self, i: usize) -> bool {
         i < 8
-            && self.set.present[i]
+            && self.alive(i)
             && self.camera.p.distance(self.people[i].pos) < 3.5
             && self.visible_at(self.people[i].pos, self.people[i].floor)
     }
@@ -615,7 +619,7 @@ impl Game {
             );
         }
         let mut all: Vec<_> = (8..CAST)
-            .filter(|&i| self.set.present[i] && self.people[i].hunter.is_none())
+            .filter(|&i| self.alive(i) && self.people[i].hunter.is_none())
             .collect();
         all.sort_by(|&i, &j| {
             self.camera
@@ -677,7 +681,7 @@ impl Game {
                     && self.nav.player(p, 0.)
                     && self.nav.player(p, self.feet)
                     && self.people.iter().enumerate().all(|(i, a)| {
-                        !self.set.present[i]
+                        !self.alive(i)
                             || p.distance(a.pos) >= clearance(i).min(current.distance(a.pos))
                     })
                 {
@@ -840,7 +844,7 @@ impl Game {
         }
     }
     pub fn go(&mut self, i: usize, target: Vec2, activity: &str, wait: f32) -> bool {
-        if !self.set.present[i] {
+        if !self.alive(i) {
             return false;
         }
         let Some(path) = self.nav.route(self.people[i].pos, target) else {
@@ -875,7 +879,7 @@ impl Game {
         let group = matches!(who, "everyone" | "crowd");
         let mut count = 0;
         for i in 0..CAST {
-            if !self.set.present[i]
+            if !self.alive(i)
                 || self.people[i].hunter.is_some()
                 || self.set.working(i)
                 || !(who == "everyone"
@@ -1058,7 +1062,10 @@ impl Game {
         let show = self.director.pose();
         let now = self.time();
         for i in 0..CAST {
-            if !self.set.present[i] {
+            if !self.alive(i) {
+                if self.set.present[i] {
+                    self.avoid_motion(i, self.people[i].pos);
+                }
                 continue;
             }
             if !self.set.working(i) {
@@ -1326,16 +1333,20 @@ impl Game {
         if self.step_no.is_multiple_of(4) {
             self.remember_faces();
         }
+        self.step_conditions();
+        self.equipment.tick();
         self.world.step(self.camera.p, self.feet, DT, self.time());
-        if self.mood.fire != self.world.fire.burning() {
+        if self.mood.fire != self.flame_origin().is_some() {
             self.fire_response();
         }
         if self.mood.fire && self.time() >= self.next_heat_route {
-            self.mood.fire_site = self.world.fire.site();
             self.replan();
             self.evacuate(false);
         }
         self.move_people();
+        if self.mood.fire {
+            self.mood.fire_site = self.flame_site();
+        }
         if self.frame.is_some() {
             self.story_tick();
         }
@@ -1414,6 +1425,11 @@ impl Game {
         }
         let flash = ((self.director.flash_until - self.time()) / 0.14).clamp(0., 1.);
         View {
+            hand: (self.started && self.equipment.ready() && self.r.outcome == 0).then_some((
+                &self.equipment,
+                self.stride,
+                self.pace,
+            )),
             bend: self.bend(),
             climbing: self.excursion.as_ref().is_some_and(|e| e.detached()),
             reflection_y: self
@@ -1475,7 +1491,7 @@ impl Game {
             #[cfg(test)]
             wakes: self.excursion.as_ref().map_or([[0.; 4]; 6], |e| e.wakes()),
             gravity: self.mood.gravity,
-            fire: self.world.fire.origin,
+            fire: self.flame_origin(),
             flash: if self.excursion.is_some() { 0. } else { flash },
             tension: self.r.tension as f32 * 0.01,
             points,

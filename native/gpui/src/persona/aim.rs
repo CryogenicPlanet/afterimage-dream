@@ -74,10 +74,38 @@ impl Aim {
         let lower = text.to_ascii_lowercase();
         let mut relative = false;
         let mut prior = "";
+        let mut indefinite = false;
         for word in lower
             .split(|c: char| !c.is_alphanumeric())
             .filter(|s| !s.is_empty())
         {
+            // "A wand that turns snow to rain" describes a new object.
+            // Only pin the ray if there is an actual pointing clause.
+            let relative_clause = word == "that" && indefinite;
+            if matches!(word, "a" | "an" | "some" | "something") {
+                indefinite = true;
+            } else if matches!(
+                word,
+                "and"
+                    | "then"
+                    | "that"
+                    | "at"
+                    | "on"
+                    | "to"
+                    | "near"
+                    | "behind"
+                    | "above"
+                    | "from"
+                    | "of"
+                    | "beside"
+                    | "under"
+                    | "inside"
+                    | "like"
+                    | "around"
+                    | "through"
+            ) {
+                indefinite = false;
+            }
             if matches!(
                 word,
                 "this"
@@ -91,7 +119,9 @@ impl Aim {
                     | "staring"
                     | "crosshair"
                     | "crosshairs"
-            ) || (word == "that" && !matches!(prior, "so" | "sure" | "ensure" | "such"))
+            ) || (word == "that"
+                && !relative_clause
+                && !matches!(prior, "so" | "sure" | "ensure" | "such"))
             {
                 return Some(Self::read(g));
             }
@@ -123,6 +153,27 @@ impl Aim {
 
     pub(super) fn read(g: &Game) -> Self {
         let camera = g.viewpoint();
+        Self::trace(g, camera, 151., |eye, unit, limit| {
+            let (step, t) = Self::segment(g, camera, eye, unit, limit);
+            t.map(|_| step)
+        })
+        .unwrap_or_else(|| Self {
+            camera,
+            projected: g.excursion.is_some(),
+            terrain: None,
+            blocked: false,
+            hit: None,
+        })
+    }
+
+    /// Use the same bent world and occluders for pointing, editing and
+    /// first-person interactions. Limits are measured along the optical ray.
+    pub(crate) fn trace<T>(
+        g: &Game,
+        camera: Camera,
+        limit: f32,
+        mut ray: impl FnMut(Vec3, Vec3, f32) -> Option<T>,
+    ) -> Option<T> {
         let eye = xz(camera.p, camera.eye);
         let unit = xz(
             -heading(camera.yaw) * camera.pitch.cos(),
@@ -130,7 +181,7 @@ impl Aim {
         );
         let bend = g.bend();
         if bend.bend[2] == 0. {
-            return Self::segment(g, camera, eye, unit, 151.);
+            return ray(eye, unit, limit);
         }
         let detached = g.excursion.as_ref().is_some_and(|e| e.detached());
         let (world, forward) = if detached {
@@ -144,19 +195,19 @@ impl Aim {
         // Combine collinear chords away from the actual turn.
         let mut first: Option<Vec3> = None;
         let mut last: Option<Vec3> = None;
-        let cast = |a: Vec3, b: Vec3| {
+        let mut cast = |a: Vec3, b: Vec3| {
             let length = a.distance(b);
             if !(0.00001..200.).contains(&length) {
                 return None;
             }
-            let step = Self::segment(g, camera, a, (b - a) / length, length);
-            (step.blocked || step.hit.is_some() || step.terrain.is_some()).then_some(step)
+            ray(a, (b - a) / length, length)
         };
-        for i in 0..=605 {
-            let current = if i > 604 {
+        let steps = (limit * 4.).ceil() as usize;
+        for i in 0..=steps + 1 {
+            let current = if i > steps {
                 None
             } else {
-                bend.unmap(world + forward * (i as f32 * 0.25))
+                bend.unmap(world + forward * (i as f32 * 0.25).min(limit))
                     .filter(|p| p.is_finite() && p.abs().max_element() <= 384.)
             };
             if let (Some(a), Some(b)) = (first, last) {
@@ -170,7 +221,7 @@ impl Aim {
                 });
                 if !continuing {
                     if let Some(found) = cast(a, b) {
-                        return found;
+                        return Some(found);
                     }
                     first = if current.is_some_and(|c| c.distance(b) < 20.) {
                         Some(b)
@@ -183,15 +234,15 @@ impl Aim {
             }
             last = current;
         }
-        Self {
-            camera,
-            projected: g.excursion.is_some(),
-            terrain: None,
-            blocked: false,
-            hit: None,
-        }
+        None
     }
-    fn segment(g: &Game, camera: Camera, eye: Vec3, unit: Vec3, limit: f32) -> Self {
+    pub(crate) fn segment(
+        g: &Game,
+        camera: Camera,
+        eye: Vec3,
+        unit: Vec3,
+        limit: f32,
+    ) -> (Self, Option<f32>) {
         let far = eye + unit * limit;
         let room = g
             .nav
@@ -216,7 +267,13 @@ impl Aim {
         let ground = view.as_ref().and_then(|m| m.surface_hit(eye, unit, set));
         let scenery = view
             .as_ref()
-            .and_then(|m| m.target(eye, unit, g.time(), ground.unwrap_or(set)));
+            .and_then(|m| m.target_at(eye, unit, g.time(), ground.unwrap_or(set)));
+        let distance = scenery
+            .as_ref()
+            .map(|(_, t)| *t)
+            .or(ground)
+            .or((set < limit).then_some(set));
+        let scenery = scenery.map(|(target, _)| target);
         let blocked = scenery.is_none() && ground.is_none() && set < limit;
         let terrain = ground
             .filter(|_| scenery.is_none())
@@ -272,16 +329,25 @@ impl Aim {
             }),
             (None, _) => None,
         };
-        Self {
-            camera,
-            projected: g.excursion.is_some(),
-            terrain,
-            blocked,
-            hit,
+        (
+            Self {
+                camera,
+                projected: g.excursion.is_some(),
+                terrain,
+                blocked,
+                hit,
+            },
+            distance,
+        )
+    }
+    pub(crate) fn prop(&self) -> Option<&Prop> {
+        if let Some(Hit::Prop(p)) = &self.hit {
+            Some(p)
+        } else {
+            None
         }
     }
-
-    pub(super) fn describe(&self, brief: &mut Value) {
+    pub(crate) fn describe(&self, brief: &mut Value) {
         match &self.hit {
             Some(Hit::FixedGift) => brief["aimedDecoration"] = json!("fixed gift, not editable"),
             Some(Hit::Fixture(id) | Hit::HiddenFixture(id, _)) => brief["aimedFixture"] = json!(id),

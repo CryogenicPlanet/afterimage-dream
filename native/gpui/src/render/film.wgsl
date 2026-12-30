@@ -1,17 +1,11 @@
 // Short shoulder preserves detail on ivory fabric and candle-lit faces.
 // All optical effects are in linear scene colour and stay behind the GPUI.
-struct Camera {
-    vp:mat4x4f, inv:mat4x4f, eye_time:vec4f, screen_size:vec4f, weather:vec4f,
-    fire:vec4f, focus:vec4f, scene:vec4f, clip:vec4f, silver:vec4f,
-    flux:vec4f, rewrite:vec4f, past:mat4x4f, source:vec4f,
-    bend:vec4f, hinge:vec4f, fabric:vec4f
-}
 @group(0) @binding(0) var hdr:texture_2d<f32>;
 @group(0) @binding(1) var bilinear:sampler;
 struct Print { exposure: vec4f, optics: vec4f }
 @group(0) @binding(2) var<uniform> settings:Print;
 @group(0) @binding(9) var spikes:texture_2d<f32>;
-@group(0) @binding(3) var<uniform> camera:Camera;
+@group(0) @binding(3) var<uniform> camera:Frame;
 @group(0) @binding(4) var field:texture_3d<f32>;
 @group(0) @binding(5) var surfaces:texture_depth_2d;
 @group(0) @binding(6) var local_glow:texture_2d<f32>;
@@ -68,7 +62,7 @@ fn noise(p:vec2f)->f32 {
 }
 
 fn point(uv:vec2f)->vec3f {
-    let sz=camera.screen_size.xy;
+    let sz=camera.screen.xy;
     let pixel=clamp(floor(uv*sz),vec2f(0.),sz-1.);
     let z=textureLoad(surfaces,vec2i(pixel),0);
     let h=camera.inv*vec4f((pixel+.5)/sz*vec2f(2.,-2.)+vec2f(-1.,1.),z,1.);
@@ -78,7 +72,7 @@ fn point(uv:vec2f)->vec3f {
 // their glints cross cell edges without clipping as the viewer moves.
 fn prism_grains(tile:vec2f,layer:u32,depth:f32,incidence:f32)->vec3f {
     // Integrate the increasingly subpixel grains as the camera recedes.
-    let footprint=61.*depth/(camera.screen_size.y*camera.screen_size.z*incidence);
+    let footprint=61.*depth/(camera.screen.y*camera.screen.z*incidence);
     let k=max(.64,1./(1.+1.96*footprint*footprint));
     let focus=settings.exposure.z;
     let blur=select(0.,smoothstep(focus+.35,focus+1.2,depth),focus>0.);
@@ -166,7 +160,7 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
     // Air is half size. Its pixel centres fall on the boundaries between
     // four depth samples. Use full-size texel centres for *all* differences,
     // or a rounding error selects the same texel twice and forms dark bands.
-    let step_xy=1./camera.screen_size.xy;
+    let step_xy=1./camera.screen.xy;
     let dx=step_xy*vec2f(2.,0.);
     let dy=step_xy*vec2f(0.,2.);
     let a=point(uv+dx)-p;
@@ -176,7 +170,7 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
     let n=cross(select(d,c,dot(c,c)<dot(d,d)),select(b,a,dot(a,a)<dot(b,b)));
     let normal=n*inverseSqrt(max(1e-19,dot(n,n)));
     let angle=seed*6.28318;
-    let radius=clamp(.16*camera.screen_size.z*camera.screen_size.y/(dist+.1),4.,53.);
+    let radius=clamp(.16*camera.screen.z*camera.screen.y/(dist+.1),4.,53.);
     var occlusion=0.;
     for(var j=0;j<12;j++){
         let phi=angle+f32(j)*2.399963;
@@ -190,7 +184,7 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
     return clamp(1.-occlusion*.166,.36,1.);
 }
 @fragment fn air(v:Vertex)->@location(0) vec4f{
-    let uv=(floor(v.uv*camera.screen_size.xy)+.5)/camera.screen_size.xy;
+    let uv=(floor(v.uv*camera.screen.xy)+.5)/camera.screen.xy;
     let p=point(uv);
     let ray=p-camera.eye_time.xyz;
     let dist=length(ray);
@@ -231,9 +225,9 @@ fn circle_of_confusion(uv:vec2f, centre:vec3f, distance:f32)->vec3f {
     let depth=(camera.vp*vec4f(p,1.)).w;
     let blur=saturate(1.-(distance+.35)/max(.1,depth));
     if blur<.012 {return centre;}
-    let pupil=vec2f(camera.screen_size.y/camera.screen_size.x,1.)*.0135*blur;
+    let pupil=vec2f(camera.screen.y/camera.screen.x,1.)*.0135*blur;
     let z_min=distance+.35;
-    let start=noise(floor(uv*camera.screen_size.xy))*6.283185;
+    let start=noise(floor(uv*camera.screen.xy))*6.283185;
     var sample=vec2f(cos(start),sin(start));
     let spiral=mat2x2f(vec2f(-.737369,.67549),vec2f(-.67549,-.737369));
     var total=vec4f(centre,1.);
@@ -279,7 +273,7 @@ fn print_film(c:vec3f)->vec3f {
         image+=(.65*c/max(core,.01)+.20)*min(3.,glint)*lens*min(1.8,settings.optics.y);
     }
     if face>.0 {
-        let radius=clamp(camera.screen_size.y*.0034,1.8,8.);
+        let radius=clamp(camera.screen.y*.0034,1.8,8.);
         let falloff=diffuse(hdr,uv,d*radius*.86);
         let grain=noise(vec2f(floor(v.clip.y*.77),10.));
         let line=sin(2.7*camera.eye_time.w+floor(v.clip.y/7.)*.91);

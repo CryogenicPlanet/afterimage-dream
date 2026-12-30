@@ -47,6 +47,7 @@ struct Rule {
 pub(crate) struct Job {
     id: u32,
     action: String,
+    original: Option<(std::time::Instant, String)>,
     aim: Option<Aim>,
     when: When,
     due: Option<u32>,
@@ -266,6 +267,21 @@ impl Queue {
             }
             label
         })
+    }
+    pub fn original(&self, id: u32) -> Option<&str> {
+        self.jobs
+            .iter()
+            .find(|j| j.id == id)?
+            .original
+            .as_ref()
+            .map(|(_, s)| s.as_str())
+    }
+    pub fn pending_before(&self, submitted: std::time::Instant) -> bool {
+        self.jobs
+            .iter()
+            .find(|j| j.rule.is_none())
+            .and_then(|j| j.original.as_ref())
+            .is_some_and(|(t, _)| *t <= submitted)
     }
     pub fn unprepared(&self) -> Option<(u32, String, Option<Aim>)> {
         self.jobs
@@ -625,16 +641,26 @@ impl Game {
         }
         // An unfamiliar action may include its own setup, e.g. "fold the
         // city and make it snow when the fold settles". Keep it intact.
-        let local = self.local_rule(action, None);
+        // A live order reserves only a clock here. The model writes its
+        // action even when the exact wording is in the offline vocabulary.
+        let local = if offline {
+            self.local_rule(action, None)
+        } else {
+            None
+        };
         // "Hide that car now and bring it back in five seconds" has
         // immediate work as well as a timer. Let the Architect prepare
         // the full plan, leaving ordinary single delayed orders intact.
         if !offline
-            && local.is_none()
-            && matches!(when, When::Seconds(_))
             && (action.contains(" then ")
-                || action.contains("now,")
-                || action.contains(" now and ")
+                || action.split_whitespace().any(|word| {
+                    matches!(
+                        word.trim_matches([',', ';']),
+                        "now" | "immediately" | "first" | "instantly"
+                    )
+                })
+                || (raw.starts_with(display)
+                    && (action.contains(" and ") || action.contains([';', ','])))
                 || action.contains(" and bring it back")
                 || action.contains(" and restore it"))
         {
@@ -658,6 +684,13 @@ impl Game {
                 return None;
             }
         }
+        // A missed or unknown cue may be a request to create the
+        // performance. Let the live model see the complete request.
+        if !offline
+            && (self.order_due(&when, None).is_err() || self.check_slots(1, &self.mood).is_err())
+        {
+            return None;
+        }
         Some((|| {
             ensure!(!multiple, "Use one time per queued change.");
             let rule = local.transpose()?.map(|(code, weight)| Rule {
@@ -679,9 +712,9 @@ impl Game {
             self.check_slots(1, &self.mood)?;
             let due = self.order_due(&when, None)?;
             if let Some(rule) = &rule {
-                self.validate_plan(&self.mood, &when, rule, display)?;
+                self.validate_plan(&self.mood, &when, rule, display, aim.as_ref())?;
             }
-            Ok(self.enqueue(when, due, display.into(), rule, aim))
+            Ok(self.enqueue(when, due, display.into(), rule, aim, Some(text)))
         })())
     }
 
@@ -799,10 +832,14 @@ impl Game {
         action: String,
         rule: Option<Rule>,
         aim: Option<Aim>,
+        original: Option<&str>,
     ) -> String {
         self.queue.next += 1;
         let job = Job {
             id: self.queue.next,
+            original: original
+                .filter(|_| rule.is_none())
+                .map(|text| (std::time::Instant::now(), text.to_owned())),
             when,
             action,
             aim,
@@ -822,17 +859,30 @@ impl Game {
         reply
     }
 
-    fn evaluate_rule(&self, base: &Mood, code: &str, preparing: bool) -> Result<Change> {
-        let site = self.hotel.footprint_site();
-        Change::evaluate(base, code, preparing, Some((self.hotel.seed, site)))
+    fn evaluate_rule(
+        &self,
+        base: &Mood,
+        code: &str,
+        preparing: bool,
+        aim: Option<&Aim>,
+    ) -> Result<Change> {
+        Change::evaluate(base, code, preparing, Some(self), aim)
     }
-    fn validate_plan(&self, base: &Mood, when: &When, rule: &Rule, request: &str) -> Result<()> {
+    fn validate_plan(
+        &self,
+        base: &Mood,
+        when: &When,
+        rule: &Rule,
+        request: &str,
+        aim: Option<&Aim>,
+    ) -> Result<()> {
         if let When::Align(a) = when {
             a.validate(&base.environment.motion)?;
         }
-        let change = self.evaluate_rule(base, &rule.code, true)?;
+        let change = self.evaluate_rule(base, &rule.code, true, aim)?;
         self.validate_trigger(when, &change)?;
         if rule.model {
+            self.validate_personal_target(request, &change.edits)?;
             Self::check_speech(base, &change, request)?;
         }
         Ok(())
@@ -920,7 +970,7 @@ impl Game {
             weight,
             model: true,
         };
-        self.validate_plan(&self.mood, &job.when, &rule, &job.action)?;
+        self.validate_plan(&self.mood, &job.when, &rule, &job.action, job.aim.as_ref())?;
         self.queue.jobs[index].rule = Some(rule);
         let label = format!("Queued {}", self.queue.jobs[index].label(self.step_no));
         self.record("Queue", &label);
@@ -938,6 +988,31 @@ impl Game {
         ))
     }
 
+    pub(crate) fn fallback_job(&mut self, id: u32, why: &str) {
+        let Some(job) = self
+            .queue
+            .jobs
+            .iter()
+            .find(|j| j.id == id && j.rule.is_none())
+        else {
+            return;
+        };
+        let Some(Ok((code, weight))) =
+            self.local_rule(&job.action.to_lowercase(), job.aim.as_ref())
+        else {
+            self.fail_job(id, why);
+            return;
+        };
+        match self.prepare_job(id, &code, weight) {
+            Ok(line) => {
+                let label = format!("Local fallback · {line}");
+                self.record("Local fallback", why);
+                self.notice(Stage::Reply, &label);
+                self.dialogue.streaming(Channel::Architect, &label);
+            }
+            Err(error) => self.fail_job(id, &error.to_string()),
+        }
+    }
     pub fn fail_job(&mut self, id: u32, why: &str) {
         self.skip_job(id, Stage::Failed, why);
     }
@@ -1066,7 +1141,12 @@ impl Game {
                 continue;
             }
             let change = self
-                .evaluate_rule(&self.mood, &job.rule.as_ref().unwrap().code, false)
+                .evaluate_rule(
+                    &self.mood,
+                    &job.rule.as_ref().unwrap().code,
+                    false,
+                    job.aim.as_ref(),
+                )
                 .and_then(|c| {
                     self.validate_trigger(&job.when, &c)?;
                     if let Some(d) = &c.direction
@@ -1193,11 +1273,14 @@ impl Game {
         if let Some(aim) = aim {
             aim.validate(self)?;
         }
-        let mut change = self.evaluate_rule(&self.mood, code, false)?;
+        let mut change = self.evaluate_rule(&self.mood, code, false, aim)?;
         let Some(plans) = change.deferred.take() else {
             let (_, line) = self.commit_rule(change, code, weight, request, aim)?;
             return Ok((line, None));
         };
+        if let Some(text) = request {
+            self.validate_personal_target(text, &change.edits)?;
+        }
         let origin = crate::studies::authored(code);
         // Reopening an installation before its room cues have played
         // should leave even a partially spent set of clocks alone. The
@@ -1239,7 +1322,7 @@ impl Game {
                 weight,
                 model: request.is_some(),
             };
-            self.validate_plan(&change.w, &when, &rule, &label)?;
+            self.validate_plan(&change.w, &when, &rule, &label, aim)?;
             if matches!(when, When::Align(_)) {
                 let repeated = self.queue.jobs.iter().any(|j| {
                     j.when == when
@@ -1265,7 +1348,7 @@ impl Game {
         let follow_up = aim.map(|a| a.after_setup(self));
         let first = self.queue.next + 1;
         for (when, due, label, rule) in pending {
-            lines.push(self.enqueue(when, due, label, Some(rule), follow_up.clone()));
+            lines.push(self.enqueue(when, due, label, Some(rule), follow_up.clone(), None));
         }
         self.history.bind(mark, first..=self.queue.next);
         Ok((lines.join("\n"), Some(self.queue.next)))
@@ -1284,6 +1367,7 @@ impl Game {
         }
         let mut adjusted = None;
         if let Some(text) = request {
+            self.validate_personal_target(text, &change.edits)?;
             Self::check_speech(&self.mood, &change, text)?;
             let request = text.to_lowercase();
             if !request.contains("exactly") && !request.contains("precisely") {

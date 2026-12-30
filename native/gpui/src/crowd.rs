@@ -199,14 +199,14 @@ impl Game {
                 || v.distance(self.camera.p) < clearance(id) + 0.12
                 || self.people.iter().enumerate().any(|(j, p)| {
                     id != j
-                        && self.set.present[j]
+                        && self.alive(j)
                         && p.route.first().unwrap_or(&p.pos).distance_squared(v) < 0.93
                 })
-                || self
-                    .director
-                    .current
-                    .as_ref()
-                    .is_some_and(|r| r.duet() && (r.center - v).length() < 2.4)
+                || self.director.current.as_ref().is_some_and(|r| {
+                    r.duet()
+                        && r.phase != crate::events::Phase::Waiting
+                        && (r.center - v).length() < 2.4
+                })
             {
                 return None;
             }
@@ -382,7 +382,7 @@ impl Game {
         let mut nearest = 2.2 * 2.2;
         let mut other = None;
         for (j, b) in self.people.iter().enumerate() {
-            if j == id || !self.set.present[j] || !b.route.is_empty() || self.director.owns(j) {
+            if j == id || !self.alive(j) || !b.route.is_empty() || self.director.owns(j) {
                 continue;
             }
             let d = b.pos.distance_squared(a.pos);
@@ -404,8 +404,7 @@ impl Game {
         }
         let mut witnesses = vec![];
         for (i, a) in self.people.iter().enumerate() {
-            if !self.set.present[i] || a.hunter.is_some() || self.at_chat(i) || self.set.working(i)
-            {
+            if !self.alive(i) || a.hunter.is_some() || self.at_chat(i) || self.set.working(i) {
                 continue;
             }
             let distance = |q: Vec2| a.pos.distance(q);
@@ -482,7 +481,7 @@ impl Game {
         let mut moves = vec![];
         for i in 0..CAST {
             let a = &self.people[i];
-            if !self.set.present[i] || a.hunter.is_some() {
+            if !self.alive(i) || a.hunter.is_some() {
                 continue;
             }
             if !first
@@ -593,7 +592,7 @@ impl Game {
             add(r.center, 1.73, Vec2::ZERO);
         }
         for (j, b) in self.people.iter().enumerate() {
-            if i != j && self.set.present[j] {
+            if i != j && self.alive(j) {
                 add(
                     b.pos,
                     separation(i, j),
@@ -725,7 +724,7 @@ impl Game {
         }
         for (j, b) in self.people.iter().enumerate() {
             if i != j
-                && self.set.present[j]
+                && self.alive(j)
                 && b.route.is_empty()
                 && at.distance(b.pos) > 1.68
                 && dest.distance(b.pos) > separation(i, j)
@@ -778,7 +777,7 @@ impl Game {
             for j in 0..CAST {
                 let b = &self.people[j];
                 if i == j
-                    || !self.set.present[j]
+                    || !self.alive(j)
                     || b.hunter.is_some()
                     || !b.route.is_empty()
                     || self.at_chat(j)
@@ -811,7 +810,7 @@ impl Game {
                         || q.distance(self.camera.p) < clearance(j) + 0.12
                         || !self.nav.straight(pos, q)
                         || self.people.iter().enumerate().any(|(k, a)| {
-                            self.set.present[k]
+                            self.alive(k)
                                 && k != j
                                 && (a.pos.distance(q) < 0.75
                                     || a.route.first().is_some_and(|p| p.distance(q) < 0.76))

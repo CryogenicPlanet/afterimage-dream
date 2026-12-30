@@ -72,6 +72,7 @@ impl Turn {
     }
     fn stale(&self, game: &Game, who: Channel) -> bool {
         self.retired
+            || matches!(who, Channel::Guest(i) if !game.alive(i))
             || RequestContext::current(game, who) != self.context
             || game.r.outcome != 0
             || (!self.used && self.plan.is_some_and(|id| !game.queue.contains(id)))
@@ -329,7 +330,13 @@ impl Session {
                 #[cfg(test)]
                 if who == Channel::Architect && std::env::var_os("DREAM_TEST_TOOL_TRACE").is_some()
                 {
-                    eprintln!("{} -> {} {}", msg["code"], ok, answer);
+                    eprintln!(
+                        "{}ms {} -> {} {}",
+                        turn.sent.elapsed().as_millis(),
+                        msg["code"],
+                        ok,
+                        answer
+                    );
                 }
                 if ok {
                     turn.used = true;
@@ -337,6 +344,11 @@ impl Session {
                         .get_or_insert_with(|| turn.sent.elapsed().as_millis() as u64);
                     if !turn.auto {
                         turn.receipt = Some(receipt(g, who, action, &msg, &answer));
+                        if who == Channel::Architect && turn.plan.is_none() {
+                            // A turn can keep streaming for seconds after it
+                            // acts. Surface the engine's receipt immediately.
+                            g.dialogue.streaming(who, &answer);
+                        }
                         if let Channel::Guest(i) = who {
                             g.dialogue.waiting[i] = 0.;
                             if turn.response.trim().is_empty() && !g.hunted() && !g.mood.fire {
@@ -356,7 +368,10 @@ impl Session {
                     {
                         g.record(
                             "Unapplied rule",
-                            &code.chars().take(4000).collect::<String>(),
+                            &code
+                                .chars()
+                                .take(crate::data::RULE_BYTES)
+                                .collect::<String>(),
                         );
                         if first && !turn.used {
                             answer.push_str(
@@ -382,6 +397,7 @@ impl Session {
             // simulation. Late narration must never claim it already fired.
             if !stale
                 && turn.plan.is_none()
+                && !(turn.used && who == Channel::Architect)
                 && let Some(delta) = msg["delta"].as_str()
             {
                 if !delta.is_empty() {
@@ -423,6 +439,12 @@ impl Session {
                     {
                         g.notice(Stage::Failed, reason);
                         g.listen(who, &turn.request, &format!("Couldn’t apply · {reason}"));
+                    } else if who == Channel::Architect
+                        && let Some(line) = &turn.receipt
+                    {
+                        // The receipt is the actual transaction result, even if
+                        // the model appends a contradictory description.
+                        confirm(g, who, &turn.request, line);
                     } else if !turn.response.trim().is_empty() {
                         if who == Channel::Architect && !turn.used {
                             let line = format!("No change · {}", turn.response);
@@ -443,12 +465,39 @@ impl Session {
                 } else if !turn.response.is_empty() && !stale {
                     g.record(&format!("Private · {}", who.name()), &turn.response);
                 }
+                // A delayed model can finish both its edit and reply in
+                // one poll. Release elapsed orders before any later prompt,
+                // including an explicit script that executes in this poll.
+                if !stale && turn.used && turn.plan.is_some() && !self.queued.is_empty() {
+                    g.run_queue();
+                }
                 self.turn = None;
                 while let Some(entry) = self.queued.pop_front() {
+                    if g.r.outcome != 0 {
+                        self.queued.clear();
+                        break;
+                    }
+                    if who == Channel::Architect
+                        && Company::next_plan(g).is_some()
+                        && g.queue.pending_before(entry.entered)
+                    {
+                        // A timer may have already elapsed while waiting
+                        // for this model. Prepare its earlier order first.
+                        self.queued.push_front(entry);
+                        break;
+                    }
                     if entry.context != RequestContext::current(g, who) {
                         continue;
                     }
                     if who == Channel::Architect
+                        && let Some(aim) = &entry.aim
+                        && let Err(error) = aim.validate(g)
+                    {
+                        Company::quick_reply(g, &entry.text, Err(error));
+                        continue;
+                    }
+                    if who == Channel::Architect
+                        && Company::control(&entry.text)
                         && Company::quick(g, &entry.text, entry.aim.as_ref())
                     {
                         continue;
@@ -577,6 +626,8 @@ fn perform(
 const WARM_LIMIT: usize = 5;
 pub struct Company {
     bridge: PathBuf,
+    #[cfg(test)]
+    reconnect: Option<Session>,
     models: Models,
     local_roles: [bool; 2],
     offline: bool,
@@ -586,6 +637,8 @@ impl Company {
     pub fn new(res: &Resources, offline: bool) -> Self {
         Self {
             bridge: res.bridge.clone(),
+            #[cfg(test)]
+            reconnect: None,
             models: Models::default(),
             local_roles: [offline; 2],
             offline,
@@ -690,6 +743,51 @@ impl Company {
             }
         }
     }
+    // Opening Tab starts the isolated process and its thread, never a paid
+    // turn. First-use recall still goes out with the player's first words.
+    pub fn prewarm_architect(&mut self, g: &Game) {
+        if !self.offline && g.started && g.r.outcome == 0 {
+            let _ = self.session(g, Channel::Architect, false);
+        }
+    }
+    // These are explicit editor controls, not natural-language dream requests.
+    fn control(text: &str) -> bool {
+        let text = text.trim();
+        text.starts_with("js:")
+            || crate::history::command(text.to_ascii_lowercase().trim_end_matches(['!', '.', ',']))
+                .is_some()
+    }
+    pub fn open_study(&mut self, g: &mut Game, request: &str) {
+        if g.r.outcome != 0 {
+            return;
+        }
+        g.record("Dream Book", request);
+        let result = g
+            .quick_effect(request)
+            .unwrap_or_else(|| Err(anyhow::anyhow!("This study isn't available here.")));
+        Self::quick_reply(g, request, result);
+    }
+    fn fallback(g: &mut Game, text: &str, aim: Option<&Aim>, why: &str) {
+        let result = if let Some(aim) = aim
+            && let Err(error) = aim.validate(g)
+        {
+            Err(error)
+        } else if let Some(action) = g.quick_effect_from(text, aim) {
+            action
+        } else {
+            let failure = format!("{why} No local rule fits this request.");
+            g.notice(Stage::Failed, &failure);
+            g.listen(Channel::Architect, text, &failure);
+            return;
+        };
+        let reply = match result {
+            Ok(line) => format!("Local fallback · {line}"),
+            Err(error) => format!("Local fallback failed · {error}"),
+        };
+        g.record("Local fallback", why);
+        g.notice(Stage::Reply, &reply);
+        g.listen(Channel::Architect, text, &reply);
+    }
     fn quick(g: &mut Game, text: &str, aim: Option<&Aim>) -> bool {
         if let Some(aim) = aim
             && let Err(error) = aim.validate(g)
@@ -741,7 +839,7 @@ impl Company {
         false
     }
     pub fn ask(&mut self, g: &mut Game, who: Channel, text: &str, auto: bool) {
-        if g.r.outcome != 0 || matches!(who,Channel::Guest(i) if !g.set.present[i]) {
+        if g.r.outcome != 0 || matches!(who,Channel::Guest(i) if !g.alive(i)) {
             return;
         }
         let key = (g.set.depth as i32, who);
@@ -801,6 +899,7 @@ impl Company {
             }
             // Preserve order when a slower compound edit is still in flight.
             if who == Channel::Architect
+                && (self.offline || Self::control(text))
                 && self
                     .sessions
                     .get(&(g.set.depth as i32, who))
@@ -843,7 +942,7 @@ impl Company {
             .session(g, who, auto)
             .and_then(|session| {
                 if aim.is_some() {
-                    session.begin_at(g, who, text, auto, aim)
+                    session.begin_at(g, who, text, auto, aim.clone())
                 } else {
                     session.begin(g, who, text, auto)
                 }
@@ -853,7 +952,11 @@ impl Company {
             self.sessions.remove(&key);
             if !auto {
                 self.local_roles[usize::from(who != Channel::Architect)] = true;
-                Self::local(g, who, text);
+                if who == Channel::Architect {
+                    Self::fallback(g, text, aim.as_ref(), "Architect unavailable.");
+                } else {
+                    Self::local(g, who, text);
+                }
             }
         }
     }
@@ -925,41 +1028,64 @@ impl Company {
         }
         let pending = std::mem::take(&mut session.queued);
         drop(session);
-        for Backlog {
-            context, text, aim, ..
-        } in pending
-        {
-            if g.r.outcome == 0 && context == RequestContext::current(g, who) {
-                if self.sessions.get(&key).is_none_or(|s| s.turn.is_none())
-                    && Self::quick(g, &text, aim.as_ref())
-                {
-                    continue;
-                }
-                self.dispatch(g, who, &text, false, aim);
+        let context = RequestContext::current(g, who);
+        for entry in pending {
+            if g.r.outcome != 0 || entry.context != context {
+                continue;
             }
+            // Reconnect in submission order. Preserve the original ticket
+            // and its ordering against timers which are still preparing.
+            if g.queue.pending_before(entry.entered) {
+                self.prepare_next(g);
+            }
+            if let Some(s) = self.sessions.get_mut(&key)
+                && s.turn.is_some()
+            {
+                s.queued.push_back(entry);
+                continue;
+            }
+            if let Some(aim) = &entry.aim
+                && let Err(reason) = aim.validate(g)
+            {
+                Self::quick_reply(g, &entry.text, Err(reason));
+                continue;
+            }
+            if Self::control(&entry.text) && Self::quick(g, &entry.text, entry.aim.as_ref()) {
+                continue;
+            }
+            self.dispatch(g, who, &entry.text, false, entry.aim);
+        }
+    }
+    fn next_plan(g: &mut Game) -> Option<(u32, String, Option<Aim>)> {
+        loop {
+            let next = g.queue.unprepared()?;
+            if let Some(pointing) = &next.2
+                && let Err(error) = pointing.validate(g)
+            {
+                g.fail_job(next.0, &error.to_string());
+                continue;
+            }
+            return Some(next);
         }
     }
     fn prepare_next(&mut self, g: &mut Game) {
         self.retire_cancelled_plan(g);
         let who = Channel::Architect;
         let key = (g.set.depth as i32, who);
-        if g.r.outcome != 0
-            || self.offline
-            || self.sessions.get(&key).is_some_and(|s| s.turn.is_some())
-        {
+        if g.r.outcome != 0 || self.offline {
             return;
         }
-        let Some((id, action, aim)) = g.queue.unprepared() else {
+        // Reject any stale pointer before waiting for the worker. These
+        // orders have no valid target, even if another turn is streaming.
+        let Some((id, action, aim)) = Self::next_plan(g) else {
             return;
         };
-        if let Some(pointing) = &aim
-            && let Err(error) = pointing.validate(g)
-        {
-            g.fail_job(id, &error.to_string());
+        if self.sessions.get(&key).is_some_and(|s| s.turn.is_some()) {
             return;
         }
+        let original = g.queue.original(id).unwrap_or(&action);
         let prompt = format!(
-            "The simulation already owns the timing of queued action #{id}. Prepare ONLY the following change with rewrite_world NOW. It will run later at the trigger. Do not call a scheduling helper, announce the effect, or repeat the performance. Action: {action}"
+            "Original request: {original}\nThe simulation already owns the timing of queued action #{id}. Prepare ONLY the following change with rewrite_world NOW. It will run later at the trigger. Do not call a scheduling helper, announce the effect, or repeat the performance. Action: {action}"
         );
         let result = self.session(g, who, false).and_then(|session| {
             session.begin_at(g, who, &prompt, false, aim)?;
@@ -969,15 +1095,25 @@ impl Company {
         if result.is_err() {
             self.sessions.remove(&key);
             self.local_roles[0] = true;
-            g.fail_job(id, "Architect unavailable");
+            g.fallback_job(id, "Architect unavailable");
         }
     }
     fn session(&mut self, g: &Game, who: Channel, auto: bool) -> Result<&mut Session> {
         let key = (g.set.depth as i32, who);
         if !self.sessions.contains_key(&key) {
-            ensure!(self.reserve(key.0, auto), "All voices are busy");
-            let session =
-                Session::connect(command(&self.bridge), who, g, self.models.for_channel(who))?;
+            // The private Architect has one dedicated slot. A full
+            // cast of answering guests is not a provider outage.
+            ensure!(
+                self.reserve(key.0, auto)
+                    || (who == Channel::Architect && self.sessions.len() == WARM_LIMIT),
+                "All voices are busy"
+            );
+            let connect =
+                || Session::connect(command(&self.bridge), who, g, self.models.for_channel(who));
+            #[cfg(test)]
+            let session = self.reconnect.take().map_or_else(connect, Ok)?;
+            #[cfg(not(test))]
+            let session = connect()?;
             self.sessions.insert(key, session);
         }
         Ok(self.sessions.get_mut(&key).unwrap())
@@ -985,6 +1121,9 @@ impl Company {
     pub fn poll(&mut self, g: &mut Game) {
         self.sessions.retain(|&(depth, who), s| {
             if depth == g.set.depth as i32 {
+                if matches!(who, Channel::Guest(i) if !g.alive(i)) {
+                    return false;
+                }
                 let Some(t) = s.turn.as_ref() else {
                     return true;
                 };
@@ -1036,11 +1175,18 @@ impl Company {
                 .and_then(|t| {
                     if let Some(id) = t.plan {
                         if !t.used {
-                            g.fail_job(id, failure);
+                            if t.rejection.is_none() {
+                                g.fallback_job(id, failure);
+                            } else {
+                                g.fail_job(id, failure);
+                            }
                         }
                         None
                     } else if let Some(line) = &t.receipt {
                         confirm(g, who, &t.request, line);
+                        None
+                    } else if who == Channel::Architect && t.rejection.is_none() {
+                        Self::fallback(g, &t.request, t.aim.as_ref(), failure);
                         None
                     } else if who == Channel::Architect {
                         g.notice(Stage::Failed, failure);
@@ -1059,10 +1205,11 @@ impl Company {
                 .drain(..)
                 .filter_map(|r| (r.context == context).then_some((r.text, r.aim)));
             for (text, aim) in current.into_iter().chain(pending) {
-                if who == Channel::Architect && Self::quick(g, &text, aim.as_ref()) {
+                self.local_roles[slot] = true;
+                if who == Channel::Architect {
+                    Self::fallback(g, &text, aim.as_ref(), failure);
                     continue;
                 }
-                self.local_roles[slot] = true;
                 g.record(who.name(), "Session unavailable, using local responses.");
                 Self::local(g, who, &text);
             }
@@ -1129,7 +1276,8 @@ mod tests {
         assert!(
             game.dialogue
                 .context(Channel::Architect)
-                .contains("A toast and a little snow")
+                .to_lowercase()
+                .contains("snow")
         );
         assert_eq!(game.results().next().unwrap().stage, Stage::Applied);
     }
@@ -1803,6 +1951,31 @@ mod aim_tests;
 #[cfg(test)]
 mod dialogue_tests {
     use super::*;
+
+    fn rewrite(
+        c: &mut Company,
+        g: &mut Game,
+        sent: &Receiver<Value>,
+        reply: &mpsc::Sender<Value>,
+        contains: &str,
+        code: &str,
+    ) {
+        let msg = sent
+            .try_recv()
+            .expect("The typed request must reach the model");
+        assert!(
+            msg["text"].as_str().is_some_and(|s| s.contains(contains)),
+            "Missing request: {contains}"
+        );
+        reply
+            .send(json!({"action":"rewrite","code":code,"weight":1}))
+            .unwrap();
+        reply.send(json!({"done":true})).unwrap();
+        c.poll(g);
+        let receipt = sent.try_recv().expect("tool result");
+        assert_eq!(receipt["ok"], true, "{receipt}");
+    }
+
     #[test]
     fn sequences_reach_the_architect_intact_and_can_retry_as_one_rule() {
         let mut g = Game::new(613998).unwrap();
@@ -1849,6 +2022,15 @@ mod dialogue_tests {
         let (session, sent, reply) = pipe();
         c.sessions.insert((0, who), session);
         c.ask(&mut g, who, "slow time to 20%", false);
+        assert_eq!(g.mood.time_scale, 1.);
+        rewrite(
+            &mut c,
+            &mut g,
+            &sent,
+            &reply,
+            "slow time to 20%",
+            "timeScale(.2)",
+        );
         c.ask(
             &mut g,
             who,
@@ -1868,6 +2050,14 @@ mod dialogue_tests {
         c.poll(&mut g);
         assert_eq!(sent.try_recv().unwrap()["ok"], true);
         assert_eq!((g.mood.time_scale, g.mood.gravity), (0.2, 1.));
+        rewrite(
+            &mut c,
+            &mut g,
+            &sent,
+            &reply,
+            "set time scale to 0.25",
+            "timeScale(.25)",
+        );
         g.advance(5.);
         assert_eq!((g.mood.time_scale, g.mood.gravity), (0.25, 1.));
         g.advance(4.);
@@ -1992,8 +2182,19 @@ mod dialogue_tests {
         reply
             .send(json!({"action":"rewrite","code":"w.dark=true"}))
             .unwrap();
+        let (next, requests, answers) = pipe();
+        c.reconnect = Some(next);
         c.cancel(&mut g, keys[0]);
         c.poll(&mut g);
+        assert!(!g.mood.dark && g.mood.gravity == 1.);
+        rewrite(
+            &mut c,
+            &mut g,
+            &requests,
+            &answers,
+            "set gravity to 20%",
+            "w.gravity=.2",
+        );
         assert!(c.construction(&g).iter().all(|r| r.ticket.is_none()));
         assert!(!g.mood.dark && (g.mood.gravity - 0.2).abs() < 0.001);
         assert!(reply.send(json!({"done":true})).is_err());
@@ -2240,8 +2441,13 @@ mod dialogue_tests {
             false,
         );
         sent.try_recv().unwrap();
-        c.ask(&mut g, who, "after the photo, lights on", false);
-        c.ask(&mut g, who, "in 2 seconds set gravity to 20%", false);
+        // Stage two already prepared orders alongside the stalled one.
+        g.queue_request("after the photo, lights on", true)
+            .unwrap()
+            .unwrap();
+        g.queue_request("in 2 seconds set gravity to 20%", true)
+            .unwrap()
+            .unwrap();
         reply
             .send(json!({"action":"rewrite","code":"stage('portrait')"}))
             .unwrap();
@@ -2320,8 +2526,27 @@ mod dialogue_tests {
         );
         sent.try_recv().unwrap();
         c.ask(&mut g, who, "set gravity to 20%", false);
+        let (next, requests, answers) = pipe();
+        c.reconnect = Some(next);
         c.ask(&mut g, who, "cancel #1", false);
         c.ask(&mut g, who, "lights out", false);
+        assert!(g.queue.is_empty() && !g.mood.dark && g.mood.gravity == 1.);
+        rewrite(
+            &mut c,
+            &mut g,
+            &requests,
+            &answers,
+            "set gravity to 20%",
+            "w.gravity=.2",
+        );
+        rewrite(
+            &mut c,
+            &mut g,
+            &requests,
+            &answers,
+            "lights out",
+            "w.dark=true",
+        );
         assert!(g.queue.is_empty() && g.mood.dark && (g.mood.gravity - 0.2).abs() < 0.001);
     }
 
@@ -2525,10 +2750,19 @@ mod dialogue_tests {
             assert_eq!(sent.try_recv().unwrap()["ok"], true);
             assert!((g.mood.gravity - 0.2).abs() < 1e-5);
             c.ask(&mut g, who, "reset gravity", false);
-            assert_eq!(g.mood.gravity, 1.);
+            assert_eq!(g.mood.gravity, 0.2);
             if !failure {
                 reply.send(json!({"delta":"Gravity is now 20%."})).unwrap();
                 reply.send(json!({"done":true})).unwrap();
+                c.poll(&mut g);
+                rewrite(
+                    &mut c,
+                    &mut g,
+                    &sent,
+                    &reply,
+                    "reset gravity",
+                    "w.gravity=1",
+                );
             }
             drop(reply);
             c.poll(&mut g);
@@ -2655,6 +2889,15 @@ mod dialogue_tests {
         reply.send(json!({"delta":"The tables are set."})).unwrap();
         reply.send(json!({"done":true})).unwrap();
         c.poll(&mut g);
+        assert_eq!(g.mood.gravity, 1.);
+        rewrite(
+            &mut c,
+            &mut g,
+            &written,
+            &reply,
+            "gravity 20%",
+            "w.gravity=.2",
+        );
         assert!((g.mood.gravity - 0.2).abs() < 1e-6);
         assert!(written.try_recv().is_err());
         for n in 1..=12 {

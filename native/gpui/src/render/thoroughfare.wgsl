@@ -1,8 +1,3 @@
-// Intrinsic ground coordinates stay attached to the scenery through a fold.
-// Widths and distances are in metres. A zero length ends the active list.
-struct Street { center:vec2f, along:vec2f, curb:f32, end:f32, walk:f32, gauge:f32 }
-struct Traffic { base:vec3f, slope:f32, along:vec2f, half:vec2f, lamp:vec4f }
-
 fn gaslight()->vec3f{
     return pow(f.lamps.rgb,vec3f(2.2))*(1.-.98*f.air.x);
 }

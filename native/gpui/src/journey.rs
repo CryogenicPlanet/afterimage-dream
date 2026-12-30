@@ -544,6 +544,18 @@ impl Game {
         change == Change::Clue
     }
 
+    pub(crate) fn picture_cast(&self, method: Method) -> Result<()> {
+        for who in [&SCRIPT.subject, &SCRIPT.keeper]
+            .into_iter()
+            .chain((method == Method::StandIn).then_some(&SCRIPT.helper))
+        {
+            ensure!(
+                self.alive(slot(who)),
+                "{who} cannot join the picture. Revive them or try another way."
+            );
+        }
+        Ok(())
+    }
     pub fn request_picture(&mut self, method: Method) -> Result<String> {
         ensure!(
             self.set.depth == Depth::Platform,
@@ -561,6 +573,7 @@ impl Game {
             self.set.shoot.as_ref().is_none_or(|s| s.method != method),
             "The picture is already being set up."
         );
+        self.picture_cast(method)?;
         let marks = Framing::platform(&SCRIPT, method);
         if self.set.mirror != marks.mirror_yaw(marks.keeper) {
             self.set.mirror = marks.mirror_yaw(marks.keeper);
@@ -618,7 +631,7 @@ impl Game {
         }
         let a = slot(&SCRIPT.subject);
         let b = slot(&SCRIPT.keeper);
-        if self.at_chat(a) || self.at_chat(b) {
+        if !self.alive(a) || !self.alive(b) || self.at_chat(a) || self.at_chat(b) {
             return;
         }
         if self.director.live() && self.director.owns(a) {
@@ -669,6 +682,10 @@ impl Game {
             self.people[a].speaking = self.time() + 3.5;
             self.people[a].turn(bearing(delta), 40.);
             self.people[b].turn(bearing(-delta), 40.);
+        }
+        // A fall can interrupt the countdown after the invitation.
+        // Resume framing once all participants are available again.
+        if self.contract().is_some_and(|c| c.invited()) {
             self.stage_picture(
                 Method::Timer,
                 Framing {
@@ -770,7 +787,7 @@ impl Game {
         };
         let mut unobstructed = true;
         for i in 0..CAST {
-            if !self.set.present[i]
+            if !self.alive(i)
                 || i == slot(&SCRIPT.subject)
                 || i == slot(&SCRIPT.keeper)
                 || (marks.helper.is_some() && i == slot(&SCRIPT.helper))
@@ -1034,7 +1051,7 @@ impl Game {
         let keeper = slot(&SCRIPT.keeper);
         let p = self.people[keeper].pos;
         let q = self.location("cabinet").unwrap();
-        let drawer = p.distance(q) < 0.33 && !self.mood.fire;
+        let drawer = self.alive(keeper) && p.distance(q) < 0.33 && !self.mood.fire;
         if drawer != self.set.drawer {
             self.set.drawer = drawer;
             self.rebuild();
