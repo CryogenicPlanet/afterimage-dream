@@ -4,9 +4,9 @@
 mod scenario;
 mod service;
 mod shutter;
-pub use service::duration_seconds;
 pub use scenario::{Book, Fixture, Place, Resident, Room, SceneStyle};
 use serde::{Deserialize, Serialize};
+pub use service::duration_seconds;
 pub use shutter::{Framing, Hold, Shoot, Shot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +16,8 @@ pub enum Depth {
     Hotel = 0,
     Platform = 1,
     Archive = 2,
+    /// Personal extraction scenes are outside the portrait contract.
+    Memory = 3,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -280,6 +282,7 @@ impl Contract {
             Depth::Archive if self.has_caption() => &book.archive.missing_front,
             Depth::Archive if self.has_sheet() => &book.archive.missing_back,
             Depth::Archive => &book.archive.objective,
+            Depth::Memory => unreachable!("personal visits have no portrait contract"),
         }
     }
 }

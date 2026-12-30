@@ -25,6 +25,7 @@ pub struct Book {
 pub enum SceneStyle {
     Rail,
     Conservatory,
+    Pavilion,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,7 +87,7 @@ impl Room {
     pub fn resident(&self, name: &str) -> Option<&Resident> {
         self.cast.iter().find(|p| p.who.eq_ignore_ascii_case(name))
     }
-    fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         let [x, z, yaw] = self.entry;
         if !self.contains([x, z])
             || !yaw.is_finite()
@@ -160,7 +161,7 @@ impl Book {
     }
     pub fn room(&self, depth: Depth) -> Option<&Room> {
         match depth {
-            Depth::Hotel => None,
+            Depth::Hotel | Depth::Memory => None,
             Depth::Platform => Some(&self.platform),
             Depth::Archive => Some(&self.archive),
         }
@@ -169,7 +170,7 @@ impl Book {
         match depth {
             Depth::Hotel => Some(&self.platform),
             Depth::Platform => Some(&self.archive),
-            Depth::Archive => None,
+            Depth::Archive | Depth::Memory => None,
         }
     }
 }

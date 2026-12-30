@@ -835,7 +835,7 @@ impl Renderer {
             pipeline::OUTPUT
         };
         let (d, q) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
-            label: Some("After the Vows"),
+            label: Some(crate::GAME_TITLE),
             required_features: gpu_profile::features(&adapter),
             ..Default::default()
         }))?;
@@ -851,7 +851,7 @@ impl Renderer {
             Use::STORAGE,
             ((CAST + VISITORS) * PALETTE * size_of::<Mat4>()) as u64,
         );
-        let exposure = storage(&d, "Exposure", Use::UNIFORM, 32);
+        let exposure = storage(&d, "Exposure", Use::UNIFORM, 48);
         let sampler = d.create_sampler(&gpu::SamplerDescriptor {
             address_mode_u: gpu::AddressMode::Repeat,
             address_mode_v: gpu::AddressMode::Repeat,
@@ -1273,7 +1273,7 @@ impl Renderer {
         let current = Negative {
             inverse: vp.inverse(),
             eye,
-            layer: v.depth as u32,
+            layer: v.scene_id,
             seed: v.venue.seed,
             clock: v.flux.state[2],
             serial: v.flux.serial,
@@ -1348,7 +1348,12 @@ impl Renderer {
                 &self.horizon,
             ),
             scene: [
-                v.depth as u32 as f32,
+                match v.room_style {
+                    None => 0.,
+                    Some(dream_layers::SceneStyle::Rail) => 1.,
+                    Some(dream_layers::SceneStyle::Conservatory) => 2.,
+                    Some(dream_layers::SceneStyle::Pavilion) => 3.,
+                },
                 if v.lamp && !v.dark { 1. } else { 0. },
                 0.,
                 v.transition,
@@ -1459,6 +1464,10 @@ impl Renderer {
                 v.environment.lens.stars,
                 v.environment.lens.bloom,
                 v.environment.lens.contrast,
+                v.environment.lens.style as u8 as f32,
+                if v.returning { -1. } else { 1. },
+                0.,
+                0.,
             ]),
         );
         let mut palette = [[Mat4::IDENTITY; PALETTE]; CAST + VISITORS];
@@ -1925,10 +1934,19 @@ impl Renderer {
             r.set_pipeline(&self.pipelines.particles);
             if !v.dark && flags.fabric[3] == 0. {
                 r.set_vertex_buffer(0, self.lights.slice(..));
-                self.light_field
-                    .visible(v.depth as usize, &frustum, |span| {
-                        r.draw(0..6, span);
-                    });
+                // These static glints trace the architecture of three specific
+                // shells. An owner's position on the dream stack is unrelated.
+                use dream_layers::SceneStyle;
+                let field = match v.room_style {
+                    None => Some(0),
+                    Some(SceneStyle::Rail) => Some(1),
+                    Some(SceneStyle::Conservatory) => Some(2),
+                    Some(SceneStyle::Pavilion) => None,
+                };
+                if let Some(field) = field {
+                    self.light_field
+                        .visible(field, &frustum, |span| r.draw(0..6, span));
+                }
             }
             if !v.points.is_empty() {
                 r.set_vertex_buffer(0, self.sparks.slice(..));

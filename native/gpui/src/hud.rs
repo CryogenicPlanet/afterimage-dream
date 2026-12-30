@@ -71,7 +71,7 @@ fn bottom(y: f32) -> Div {
         .flex()
         .justify_center()
 }
-fn notes(g: &Game, selection: Option<usize>, width: f32) -> Div {
+fn notes(g: &Game, selection: Option<usize>, width: f32, height: f32) -> Div {
     let book = &g.dialogue;
     if let Some(e) = book.page.checked_sub(1).and_then(|i| book.history.get(i)) {
         let older = if book.page < book.history.len() {
@@ -115,8 +115,50 @@ fn notes(g: &Game, selection: Option<usize>, width: f32) -> Div {
         }
     };
     let mut rows = div().flex().flex_col().gap(px(7.));
+    // Keep the answer controls reachable with a long list of keepsakes.
+    let evidence = |rows: Div| {
+        div()
+            .id(("evidence", g.scene_id() as usize))
+            .min_h_0()
+            .max_h(px((height - 322.).clamp(88., 470.)))
+            .overflow_y_scroll()
+            .child(ledger(rows))
+    };
+    if let Some(world) = g.set.memory {
+        for note in g.notes.iter().rev() {
+            rows = rows.child(small(format!("•    {note}")).text_color(rgb(CREAM)));
+        }
+        let more = if g.dives.depth() < g.dives.limit() {
+            "Face another guest and press F to go deeper."
+        } else {
+            g.dives.at_limit()
+        };
+        return centered().bg(rgba(0x050414a8)).child(
+            panel()
+                .w(px(576_f32.min(width - 40.)))
+                .p(px(23.))
+                .bg(rgb(0x181322))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(caption(format!(
+                    "{}     ·     CLOCKS PAUSED",
+                    g.dives.path_label()
+                )))
+                .child(title(&world.room.title, 28.))
+                .child(small(&world.hint))
+                .child(caption(&g.dream.mission().question))
+                .child(evidence(rows))
+                .child(small(more))
+                .child(caption(format!(
+                    "N    Resume       ·       R    Wake to {} during play",
+                    g.dives.parent()
+                ))),
+        );
+    }
     if let Some(c) = g.contract() {
         let hint = match g.set.depth {
+            Depth::Memory => unreachable!("personal visits have no portrait contract"),
             Depth::Hotel if c.idea().is_some() => {
                 "Stay close to Mira. Give her time to find Ada and choose a portrait."
             }
@@ -148,6 +190,7 @@ fn notes(g: &Game, selection: Option<usize>, width: f32) -> Div {
             rows = rows.child(small(&SCRIPT.idea).text_color(rgb(CREAM)));
         }
         let chapter = match g.set.depth {
+            Depth::Memory => unreachable!("personal visits have no portrait contract"),
             Depth::Hotel => "THE WEDDING",
             Depth::Platform => "WEDDING     /     MIRA’S PLATFORM",
             Depth::Archive => "WEDDING     /     MIRA’S PLATFORM     /     ADA’S ARCHIVE",
@@ -179,7 +222,7 @@ fn notes(g: &Game, selection: Option<usize>, width: f32) -> Div {
     if g.notes.is_empty() {
         rows = rows.child(small(&g.dream.mission().lead));
     }
-    for note in &g.notes {
+    for note in g.notes.iter().rev() {
         rows = rows.child(small(format!("•    {note}")).text_color(rgb(CREAM)));
     }
     let mut names = div().flex().gap(px(6.)).w_full();
@@ -222,7 +265,20 @@ fn notes(g: &Game, selection: Option<usize>, width: f32) -> Div {
                 g.dream.seed
             )))
             .child(title(&g.dream.mission().question, 26.))
-            .child(ledger(rows))
+            .when(g.can_dive(), |p| {
+                p.child(small(format!(
+                    "F   Enter a dream   ·   {} sedation   ·   {} {}   /   {}s each",
+                    g.dives.loadout.selected().name(),
+                    g.dives.limit(),
+                    if g.dives.limit() == 1 {
+                        "layer"
+                    } else {
+                        "layers"
+                    },
+                    g.dives.seconds()
+                )))
+            })
+            .child(evidence(rows))
             .child(names)
             .child(small(hint)),
     )
@@ -283,6 +339,7 @@ pub fn overlay(
                             .child(print(album, 0, w, "After the vows")),
                     )
                     .child(title(g.ending(), if width < 940. { 23. } else { 29. }))
+                    .when_some(g.dives.reward.as_ref(), |p, line| p.child(caption(line)))
                     .child(small("Enter   Next extraction        F   In the Frame")),
             ),
         );
@@ -295,12 +352,13 @@ pub fn overlay(
                     .p(px(28.))
                     .child(caption(g.title()))
                     .child(title(g.ending(), 34.).my(px(12.)))
+                    .when_some(g.dives.reward.as_ref(), |p, line| p.child(caption(line)))
                     .child(small("Enter   Next extraction        F   In the Frame")),
             ),
         );
     }
     if let Mode::Notes(selection) = g.mode {
-        return hud.child(notes(g, selection, width));
+        return hud.child(notes(g, selection, width, height));
     }
     if g.mode == Mode::Paused {
         let Some(button) = pause_graphics else {
@@ -329,6 +387,13 @@ pub fn overlay(
     let danger = g.hunted();
     let state = if danger {
         format!("Hits  {}/3", g.hits)
+    } else if let Some(world) = g.set.memory {
+        format!(
+            "{}   ·   Layer {}/{}",
+            world.room.host,
+            g.dives.depth(),
+            g.dives.limit()
+        )
     } else if g.set.depth == Depth::Archive {
         format!("Ada  {}%", g.people[2].anxiety)
     } else {
@@ -372,7 +437,15 @@ pub fn overlay(
         });
     let objective = panel()
         .child(title(g.goal(), 20.))
-        .child(small(if g.frame.is_none() {
+        .child(small(if g.set.memory.is_some() {
+            if g.dives.depth() < g.dives.limit() {
+                "F   Dive deeper     R   Wake     N   Notes"
+            } else {
+                "R   Wake     N   Notes"
+            }
+        } else if g.can_dive() {
+            "F   Enter a dream      N   Notes & answer"
+        } else if g.frame.is_none() {
             "N     Notes & answer"
         } else if g.set.depth == Depth::Hotel {
             "N     Notes"

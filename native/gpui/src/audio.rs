@@ -174,7 +174,7 @@ fn source(g: &Game, p: Vec2, height: Option<f32>, level: f32, reach: f32) -> Vec
 }
 
 struct Listener {
-    last: Option<Depth>,
+    last: Option<(usize, i32, u64)>,
     activations: u32,
     swing: Option<(u32, bool)>,
     launch: u64,
@@ -308,22 +308,24 @@ impl Listener {
 
     fn hear(&mut self, g: &Game) -> Mix {
         let depth = g.set.depth;
-        let entering = self.last != Some(depth);
+        let level = if g.set.memory.is_some() {
+            g.dives.depth()
+        } else {
+            depth as usize
+        };
+        let scene = (level, g.scene_id(), g.dives.epoch);
+        let entering = self.last != Some(scene);
         let mut mix = Mix {
             flow: g.mood.gravity.sqrt() as f64,
             time_scale: g.mood.time_scale,
             new_layer: entering && self.last.is_some(),
             ..Default::default()
         };
-        if entering && let Some(prev) = self.last {
+        if entering && let Some((prev, _, _)) = self.last {
             mix.emit(
                 BELL,
                 Vec2::splat(0.13),
-                if depth as i32 > prev as i32 {
-                    -0.73
-                } else {
-                    0.68
-                },
+                if level > prev { -0.73 } else { 0.68 },
             );
         }
         // A click persists across frames, but the sound starts once.
@@ -356,7 +358,7 @@ impl Listener {
         }
         self.explosion = g.world.flight.serial;
         self.activations = g.equipment.activations;
-        self.last = Some(depth);
+        self.last = Some(scene);
         let ring = g
             .set
             .shoot

@@ -39,6 +39,7 @@ impl Journey {
 
 pub struct Set {
     pub depth: Depth,
+    pub memory: Option<&'static crate::memory::World>,
     pub present: [bool; CAST],
     stops: [usize; CAST],
     pub mirror: Option<f32>,
@@ -56,6 +57,7 @@ pub struct Set {
     closest: f32,
     invite_after: f32,
     pub transition: f32,
+    pub returning: bool,
     pub departure: f32,
 }
 impl Set {
@@ -67,6 +69,7 @@ impl Set {
         });
         Self {
             depth,
+            memory: None,
             present,
             stops: [0; CAST],
             mirror: None,
@@ -84,11 +87,14 @@ impl Set {
             closest: f32::INFINITY,
             invite_after: 0.,
             transition: -1.,
+            returning: false,
             departure: 0.,
         }
     }
     pub fn room(&self) -> Option<&'static Room> {
-        SCRIPT.room(self.depth)
+        self.memory
+            .map(|w| &w.room)
+            .or_else(|| SCRIPT.room(self.depth))
     }
     pub fn spawn(&self, id: usize, nav: &Routes) -> Option<(Vec2, &'static str, f32)> {
         let room = self.room()?;
@@ -101,7 +107,9 @@ impl Set {
             let p = if nav.clear(p) { p } else { nav.nearest(p) };
             return Some((p, part.role.as_str(), part.dwell));
         }
-        let stops: &[&str] = if self.depth == Depth::Archive {
+        let stops: &[&str] = if self.memory.is_some() {
+            &crate::memory::WATCHERS
+        } else if self.depth == Depth::Archive {
             &["sink", "window"]
         } else {
             &["gate", "post", "far", "waiting", "bench"]
@@ -140,7 +148,7 @@ impl Game {
     pub fn avoids_portrait(&self, id: usize) -> bool {
         self.contract().is_some_and(|c| c.idea().is_none()) && id == slot(&SCRIPT.subject)
     }
-    pub fn enable_frame(&mut self) {
+    pub fn select_planting(&mut self) {
         assert_eq!(self.set.depth, Depth::Hotel);
         self.frame = Some(Box::new(Journey::new()));
         self.r.deadline = 86400 * 30;
@@ -161,6 +169,13 @@ impl Game {
             .map_or(JOBS[id], |p| p.role.as_str())
     }
     pub fn goal(&self) -> &str {
+        if let Some(world) = self.set.memory {
+            return if self.remembered() {
+                &world.room.leave
+            } else {
+                &world.room.objective
+            };
+        }
         if let Some(c) = self.contract() {
             c.goal(&SCRIPT)
         } else {
@@ -188,13 +203,27 @@ impl Game {
             .0
     }
     pub fn next_host(&self) -> Option<usize> {
+        if self.can_dive() {
+            return self.focus().filter(|&i| self.can_enter_memory(i).is_ok());
+        }
         let c = self.contract()?;
+        if self.set.depth as usize >= self.dives.limit() {
+            return None;
+        }
         if c.idea().is_some() || (self.set.depth == Depth::Platform && c.memory().is_some()) {
             return None;
         }
         SCRIPT.next(self.set.depth).map(|r| slot(&r.host))
     }
     pub fn enter_dream(&mut self) -> Result<()> {
+        ensure!(self.excursion.is_none(), "Return to the room first.");
+        if self.can_dive() {
+            return self.enter_memory();
+        }
+        ensure!(
+            self.ready_to_start(),
+            "Equip Sustained or Deep before entering In the Frame."
+        );
         let who = self
             .next_host()
             .ok_or_else(|| anyhow::anyhow!("There’s no deeper memory here."))?;
@@ -226,6 +255,9 @@ impl Game {
             self.r.outcome == 0 && self.mode == Mode::Play,
             "Wait for the current scene to finish."
         );
+        if self.set.memory.is_some() {
+            return self.leave_memory(false);
+        }
         let mut next = self
             .contract()
             .ok_or_else(|| anyhow::anyhow!("You're awake."))?
@@ -233,19 +265,13 @@ impl Game {
         ensure!(next.wake(), "There’s no shallower layer here.");
         self.switch(next)
     }
-    fn switch(&mut self, next: Contract) -> Result<()> {
-        let depth = next.depth();
-        let leaving = self.set.depth;
-        let idx = depth as usize;
-        let mut incoming = if let Some(g) = self.frame.as_mut().unwrap().saved[idx].take() {
-            g
-        } else {
-            Box::new(Self::load(self.dream.seed, depth, Some(&self.world))?)
-        };
-        let mut trip = self.frame.take().unwrap();
-        trip.contract = next;
-        self.record("Threshold", &format!("{leaving:?} → {depth:?}"));
+    // Transfer the live window and journal, never ownership of the
+    // outgoing physics, edit queue, input state, or conversation waits.
+    pub(crate) fn transfer(&mut self, incoming: &mut Box<Game>, returning: bool) {
         incoming.journal = self.journal.take();
+        if let Some(j) = &mut incoming.journal {
+            j.enter_scene(incoming.set.memory.map(|w| w.owner));
+        }
         incoming.save_issue = self.save_issue;
         incoming.automatic = self.automatic;
         incoming.requests.clear();
@@ -254,12 +280,32 @@ impl Game {
         incoming.mode(Mode::Play);
         incoming.cut_camera();
         incoming.set.transition = incoming.ui_time() + 0.85;
-        if depth == Depth::Hotel && trip.contract.idea().is_some() {
-            incoming.set.invite_after = incoming.time() + 1.95;
-        }
+        incoming.set.returning = returning;
         self.mode(Mode::Play);
         self.release_grip();
         std::mem::swap(self, incoming.as_mut());
+    }
+    fn switch(&mut self, next: Contract) -> Result<()> {
+        let depth = next.depth();
+        let leaving = self.set.depth;
+        let idx = depth as usize;
+        ensure!(
+            idx <= self.dives.limit() || idx < leaving as usize,
+            "This sedative cannot hold another layer."
+        );
+        let mut incoming = if let Some(g) = self.frame.as_mut().unwrap().saved[idx].take() {
+            g
+        } else {
+            Box::new(Self::load(self.dream.seed, depth, Some(&self.world))?)
+        };
+        let mut trip = self.frame.take().unwrap();
+        trip.contract = next;
+        self.record("Threshold", &format!("{leaving:?} → {depth:?}"));
+        incoming.dives.loadout = self.dives.loadout;
+        self.transfer(&mut incoming, idx < leaving as usize);
+        if depth == Depth::Hotel && trip.contract.idea().is_some() {
+            self.set.invite_after = self.time() + 1.95;
+        }
         trip.saved[leaving as usize] = Some(incoming);
         self.frame = Some(trip);
         let line = match depth {
@@ -298,7 +344,9 @@ impl Game {
                 r.dwell,
             )
         } else {
-            let places: &[&str] = if self.set.depth == Depth::Archive {
+            let places: &[&str] = if self.set.memory.is_some() {
+                &crate::memory::WATCHERS
+            } else if self.set.depth == Depth::Archive {
                 &["sink", "window", "lens", "flowers"]
             } else {
                 &["bench", "gate", "far", "ticket", "post", "exit"]
@@ -336,6 +384,23 @@ impl Game {
         })
     }
     pub fn layer_view(&self, b: &mut Batch, points: &mut Vec<LightPoint>) {
+        if let Some(world) = self.set.memory {
+            self.memory_view(world, b);
+            // Show the clue from across the room. Fade its halo before
+            // approaching so it never obscures the actual object.
+            if !self.remembered() {
+                let distance = self.camera.p.distance(world.mark());
+                let glow = ((distance - 1.8) / 3.5).clamp(0., 1.);
+                if glow > 0. {
+                    let [r, g, b, _] = crate::geometry::rgb(world.accent);
+                    let hue = vec3(r, g, b);
+                    let p = crate::data::xz(world.mark(), 1.36);
+                    points.push(LightPoint::new(p, (hue + 0.13) * glow * 0.69, 1.22));
+                    points.push(LightPoint::new(p, vec3(0.69, 0.57, 0.41) * glow, 0.24));
+                }
+            }
+            return;
+        }
         let light = |p, c| LightPoint::new(p, c, 0.75);
         match self.set.depth {
             Depth::Platform => {
@@ -456,7 +521,7 @@ impl Game {
                 return Some(("mezzanine", "Climb the red stair"));
             }
         }
-        if self.frame.is_none() {
+        if self.frame.is_none() && self.set.memory.is_none() {
             return self.trace(score);
         }
         let room = self.set.room()?;
@@ -501,6 +566,10 @@ impl Game {
             if let Err(err) = self.rule("roam('mezzanine')", 0) {
                 self.say(err.to_string(), 2.);
             }
+            return true;
+        }
+        if let Some(world) = self.set.memory {
+            self.read_memory(world);
             return true;
         }
         if self.frame.is_none() {
@@ -1249,6 +1318,7 @@ impl Game {
             return;
         }
         match self.set.depth {
+            Depth::Memory => unreachable!("personal visits have no portrait contract"),
             Depth::Platform => {
                 let c = &mut self.frame.as_mut().unwrap().contract;
                 let missed = c.advance(1) == Change::Missed;

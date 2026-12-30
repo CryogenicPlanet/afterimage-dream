@@ -109,7 +109,7 @@ impl Game {
     }
 
     pub fn confidence(&self, i: usize) -> Option<&'static crate::data::Confidence> {
-        if self.frame.is_some() {
+        if self.frame.is_some() || self.set.memory.is_some() {
             return None;
         }
         self.dream
@@ -223,6 +223,7 @@ impl Game {
         }
         use dream_layers::Depth;
         Some(match self.set.depth {
+            Depth::Memory => "You found your way in.",
             Depth::Archive if id == 2 => "Hello. Mind the negatives, they’re still wet.",
             Depth::Archive => "Have you met the photographer?",
             Depth::Platform if id == 0 => "You just caught me. I was about to leave.",

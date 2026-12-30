@@ -51,6 +51,7 @@ pub struct Host {
     book: book::Browser,
     graphics: Graphics,
     prefs: PrefsStore,
+    career: crate::mastery::Career,
     graphics_menu: graphics::Menu,
     frame_meter: FrameMeter,
     restore: bool,
@@ -82,6 +83,12 @@ impl Host {
         })
         .detach();
         let prefs = config.prefs.clone();
+        let career = crate::mastery::Career::open(match &prefs {
+            PrefsStore::File(path) if config.smoke.is_none() => {
+                Some(path.with_file_name("Mastery.json"))
+            }
+            _ => None,
+        });
         let loaded = prefs.load();
         let graphics = loaded.graphics;
         let display = Display::new(&config.res, config.portable, graphics, window, cx);
@@ -102,6 +109,7 @@ impl Host {
             book: book::Browser::default(),
             graphics,
             prefs,
+            career,
             graphics_menu: graphics::Menu::with_notice(loaded.warning),
             frame_meter: FrameMeter::new(),
             restore: false,
@@ -140,8 +148,9 @@ impl Host {
         match game {
             Ok(mut g) => {
                 if self.config.frame {
-                    g.enable_frame();
+                    g.select_planting();
                 }
+                g.dives.loadout = crate::mastery::Loadout::from_career(&self.career);
                 g.automatic = !self.config.offline;
                 self.game = Some(g);
             }
@@ -247,6 +256,10 @@ impl Host {
             && matches!(g.mode, Mode::Play | Mode::Paused)
             && g.r.outcome == 0
         {
+            if !g.started && !g.ready_to_start() {
+                cx.notify();
+                return;
+            }
             let was_stopped = !g.started || g.mode == Mode::Paused;
             Self::begin(g, &self.config);
             if was_stopped {
@@ -308,6 +321,11 @@ impl Host {
             self.release();
             self.company.stop();
             window.remove_window();
+            return;
+        }
+        if self.check_kick(window) {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if self.graphics_key(e, window, cx) {
@@ -419,7 +437,7 @@ impl Host {
                 }
                 return;
             }
-            if g.frame.is_some() {
+            if g.frame.is_some() || g.set.memory.is_some() {
                 if matches!(k, "n" | "escape") {
                     self.resume(window);
                     cx.notify();
@@ -436,6 +454,9 @@ impl Host {
                 && g.time() >= g.guess_at
             {
                 g.answer(i);
+                if g.r.outcome == 1 {
+                    g.complete_story(&mut self.career);
+                }
                 if g.r.outcome == 0 {
                     self.resume(window);
                 } else {
@@ -478,7 +499,7 @@ impl Host {
                 return;
             }
             self.click_start(window, cx);
-            if enter {
+            if enter || !self.game.as_ref().is_some_and(|g| g.started) {
                 cx.stop_propagation();
                 return;
             }
@@ -490,16 +511,17 @@ impl Host {
             "n" => self.prompt(Mode::Notes(None)),
             "tab" => self.prompt(Mode::Chat(Channel::Architect)),
             "l" => book::cycle_lens(g),
-            "f" | "r" if g.excursion.is_some() && g.frame.is_some() => {
+            "f" if g.excursion.is_some() && (g.frame.is_some() || g.can_dive()) => {
                 g.say("Press E to return before changing layers.", 2.);
             }
-            "f" | "r" if g.frame.is_some() => {
+            "f" | "r" if g.frame.is_some() || g.can_dive() => {
                 let result = if k == "f" { g.enter_dream() } else { g.wake() };
                 if let Err(e) = result {
                     g.say(e.to_string(), 3.);
                 } else {
                     self.held.clear();
                     g.release_trigger();
+                    self.frame_meter.note_discontinuity();
                     self.last = Instant::now();
                 }
             }
@@ -566,7 +588,30 @@ impl Host {
             };
         }
     }
+    // Input actions can break a dream between fixed steps. Resolve the
+    // return before dispatching an end screen or interpreting the next key.
+    fn check_kick(&mut self, window: &Window) -> bool {
+        let Some(g) = self.game.as_mut() else {
+            return false;
+        };
+        if g.set.memory.is_none() || g.r.outcome == 0 {
+            return false;
+        }
+        g.kick_if_needed();
+        self.finish_kick(window);
+        true
+    }
+    fn finish_kick(&mut self, window: &Window) {
+        self.held.clear();
+        self.draft.clear();
+        self.frame_meter.note_discontinuity();
+        self.last = Instant::now();
+        self.resume(window);
+    }
     fn update(&mut self, window: &Window) {
+        if self.check_kick(window) {
+            return;
+        }
         let now = Instant::now();
         let delta = now.duration_since(self.last).as_secs_f64().min(0.08);
         self.last = now;
@@ -579,17 +624,24 @@ impl Host {
             return;
         }
         let outdoors = g.excursion.is_some();
+        let epoch = g.dives.epoch;
         if !matches!(g.mode, Mode::Paused | Mode::Notes(_)) {
             self.company.poll(g);
         }
         g.advance(delta);
-        if outdoors != g.excursion.is_some() {
+        g.kick_if_needed();
+        if outdoors != g.excursion.is_some() || epoch != g.dives.epoch {
             self.held.clear();
             g.release_trigger();
             g.input = Input::default();
         }
         self.audio.tick(g);
-        if g.r.outcome != 0 {
+        if g.r.outcome == 1 {
+            g.complete_story(&mut self.career);
+        }
+        if epoch != g.dives.epoch {
+            self.finish_kick(window);
+        } else if g.r.outcome != 0 {
             self.release();
             self.company.stop();
         } else if matches!(g.mode, Mode::Chat(Channel::Guest(i)) if !g.alive(i) || g.people[i].frozen())
@@ -650,7 +702,7 @@ impl Render for Host {
                 started: g.started,
                 invitation: show_invitation,
                 outcome: g.r.outcome,
-                depth: g.set.depth as u8,
+                depth: g.scene_id() as u8,
                 revision: g.hotel.revision,
                 layout: g.hotel.layout,
                 camera: [
@@ -753,7 +805,7 @@ pub fn launch(config: Launch) -> Result<()> {
             focus: !smoke,
             show: !smoke,
             titlebar: Some(TitlebarOptions {
-                title: Some("After the Vows".into()),
+                title: Some(crate::GAME_TITLE.into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1615,14 +1667,90 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
             && restarted.director.pending.len() == restarted.dream.program().cues.len(),
         "State leaked after restart"
     );
-    // Play the second contract as well. Send F, E and R through GPUI and
-    // walk through the actual rooms, including both wake transitions.
+    use crate::mastery::Sedative;
     use crate::playtest::{face_actor, face_fixture, walk_to};
     use dream_layers::Depth;
-    // Enter chose a random next story. Replay nested failures from the
-    // exact seed passed to the smoke harness after checking that reset.
+    let settle = |cx: &mut App| {
+        handle.update(cx, |s, _, _| {
+            for _ in 0..66 {
+                s.game.as_mut().unwrap().tick();
+            }
+        })
+    };
+    // Exercise actual field training through GPUI, in the smoke profile.
+    // Aim and place the tester at each interaction. Keys do all travel,
+    // evidence collection, waking, loadout changes and answer submission.
+    let extract = |cx: &mut App, paths: &[&[usize]]| -> Result<()> {
+        key(cx, "enter")?;
+        for path in paths {
+            for &id in *path {
+                handle.update(cx, |s, _, _| face_actor(s.game.as_mut().unwrap(), id))??;
+                key(cx, "f")?;
+                settle(cx)?;
+                ensure!(
+                    handle
+                        .read(cx)?
+                        .game
+                        .as_ref()
+                        .unwrap()
+                        .set
+                        .memory
+                        .is_some_and(|w| w.owner == id),
+                    "Failed to dive into {id}"
+                );
+            }
+            handle.update(cx, |s, _, _| {
+                face_fixture(s.game.as_mut().unwrap(), "memory")
+            })??;
+            key(cx, "e")?;
+            ensure!(
+                handle.read(cx)?.game.as_ref().unwrap().remembered(),
+                "Keepsake wasn't examined"
+            );
+            for _ in *path {
+                key(cx, "r")?;
+                settle(cx)?;
+            }
+        }
+        key(cx, "n")?;
+        let answer = handle.read(cx)?.game.as_ref().unwrap().dream.answer;
+        key(cx, &(answer - 1).to_string())?;
+        key(cx, "enter")?;
+        ensure!(
+            handle.read(cx)?.game.as_ref().unwrap().r.outcome == 1,
+            "Extraction failed"
+        );
+        key(cx, "enter")?;
+        Ok(())
+    };
+    handle.update(cx, |s, _, _| s.restart(1737324))?;
+    key(cx, "f")?;
+    key(cx, "c")?;
+    key(cx, "enter")?;
+    key(cx, "w")?;
+    ensure!(
+        !handle.read(cx)?.game.as_ref().unwrap().started,
+        "Locked planting contract started"
+    );
+    redraw(cx)?;
+    save(cx, "locked-contract")?;
+    key(cx, "2")?;
+    redraw(cx)?;
+    save(cx, "first-sedative")?;
+    extract(cx, &[&[0], &[2]])?;
+    ensure!(
+        handle.read(cx)?.career.unlocked() == Sedative::Sustained,
+        "Two returns and missions should earn Sustained"
+    );
+    // Even a trained player must deliberately choose a stronger dose.
     handle.update(cx, |s, _, _| s.restart(s.config.seed))?;
     key(cx, "f")?;
+    key(cx, "enter")?;
+    ensure!(
+        !handle.read(cx)?.game.as_ref().unwrap().started,
+        "Unlocked sedative auto-equipped"
+    );
+    key(cx, "c")?;
     redraw(cx)?;
     save(cx, "nested-intro")?;
     ensure!(
@@ -1632,13 +1760,6 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     key(cx, "w")?;
     handle.update(cx, |s, _, _| face_actor(s.game.as_mut().unwrap(), 0))??;
     key(cx, "f")?;
-    let settle = |cx: &mut App| {
-        handle.update(cx, |s, _, _| {
-            for _ in 0..66 {
-                s.game.as_mut().unwrap().tick();
-            }
-        })
-    };
     settle(cx)?;
     redraw(cx)?;
     ensure!(
@@ -1697,6 +1818,10 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     handle.update(cx, |s, _, _| s.game.as_mut().unwrap().advance(25.))?;
     redraw(cx)?;
     save(cx, "nested-ending")?;
+    // Smoke advances time manually, outside the regular active-window tick.
+    handle.update(cx, |s, _, _| {
+        s.game.as_mut().unwrap().complete_story(&mut s.career)
+    })?;
     ensure!(
         handle
             .read(cx)?
@@ -1715,6 +1840,7 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     // Drop a real object, recover it by sight, then throw it. A repeated
     // V event from the previous tool must not count as a fresh press.
     handle.update(cx, |s, _, _| -> Result<()> {
+        s.config.frame = false;
         s.restart(613998);
         let g = s.game.as_mut().context("Failed to restart for pickup")?;
         g.start();
@@ -1825,6 +1951,74 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         handle.read(cx)?.game.as_ref().unwrap().excursion.is_none(),
         "E failed to return"
     );
+    handle.update(cx, |s, _, _| {
+        s.config.frame = false;
+        s.restart(1737324);
+    })?;
+    key(cx, "3")?;
+    key(cx, "c")?;
+    redraw(cx)?;
+    save(cx, "sustained-sedative")?;
+    // Distinct second-layer minds. There is no free rank from case wins.
+    ensure!(
+        handle.read(cx)?.career.unlocked() == Sedative::Sustained,
+        "Won cases bypassed deep training"
+    );
+    extract(cx, &[&[0, 2], &[0, 4], &[1, 3], &[1, 5]])?;
+    ensure!(
+        handle.read(cx)?.career.unlocked() == Sedative::Deep,
+        "Missing field training"
+    );
+    handle.update(cx, |s, _, _| s.restart(1737324))?;
+    key(cx, "2")?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().dives.limit() == 1,
+        "A dose leaked across runs"
+    );
+    key(cx, "c")?;
+    key(cx, "c")?;
+    redraw(cx)?;
+    save(cx, "oneiro-missions")?;
+    key(cx, "enter")?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().dives.limit() == 3,
+        "Deep sedation must hold three guest layers"
+    );
+    for (id, name) in [(0, "mira"), (2, "ada"), (3, "nico")] {
+        handle.update(cx, |s, _, _| face_actor(s.game.as_mut().unwrap(), id))??;
+        redraw(cx)?;
+        save(cx, &format!("approach-{name}"))?;
+        key(cx, "f")?;
+        settle(cx)?;
+        redraw(cx)?;
+        let game = handle.read(cx)?.game.as_ref().unwrap();
+        ensure!(
+            game.set.memory.is_some_and(|w| w.owner == id),
+            "F failed to reach {name}"
+        );
+        save(cx, &format!("oneiro-{name}"))?;
+    }
+    handle.update(cx, |s, _, _| {
+        face_fixture(s.game.as_mut().unwrap(), "memory")
+    })??;
+    key(cx, "e")?;
+    key(cx, "n")?;
+    redraw(cx)?;
+    save(cx, "personal-notes")?;
+    key(cx, "n")?;
+    for n in (0..3).rev() {
+        key(cx, "r")?;
+        settle(cx)?;
+        redraw(cx)?;
+        let g = handle.read(cx)?.game.as_ref().unwrap();
+        ensure!(
+            g.dives.depth() == n && g.notes.iter().any(|s| s.starts_with("Nico")),
+            "R did not return with evidence to layer {n}"
+        );
+    }
+    key(cx, "n")?;
+    redraw(cx)?;
+    save(cx, "returned-notes")?;
     let display = handle.read(cx)?.display.as_ref().unwrap();
     let native = display.native();
     #[cfg(target_os = "macos")]
@@ -1833,7 +2027,7 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         "Expected requested presentation path"
     );
     println!(
-        "GPUI smoke: native={native}, {} draws, {} presentations, click, mouse look, jump, walk, guest, Architect, dance, queue, notes, pause, ending, restart, three-layer mission and round-trip lift passed",
+        "GPUI smoke: native={native}, {} draws, {} presentations, click, mouse look, jump, walk, guest, Architect, dance, queue, notes, pause, ending, restart, three-layer mission, round-trip lift and personal extraction passed",
         display.frames, display.presented
     );
     ensure!(display.presented > 0, "No frames were presented");

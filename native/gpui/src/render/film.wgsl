@@ -2,7 +2,7 @@
 // All optical effects are in linear scene colour and stay behind the GPUI.
 @group(0) @binding(0) var hdr:texture_2d<f32>;
 @group(0) @binding(1) var bilinear:sampler;
-struct Print { exposure: vec4f, optics: vec4f }
+struct Print { exposure: vec4f, optics: vec4f, stock: vec4f }
 @group(0) @binding(2) var<uniform> settings:Print;
 @group(0) @binding(9) var spikes:texture_2d<f32>;
 @group(0) @binding(3) var<uniform> camera:Frame;
@@ -373,13 +373,103 @@ fn clear_edges(uv:vec2f)->vec3f {
     }
     return total.rgb/total.a;
 }
+// Linear print space. A traveller keeps the same silhouette and animation
+// in every process. The two diagonal pairs are already sampled for AA.
+// Normalising the edge by irradiance picks out folds in a dark coat without
+// drawing fat outlines around every lamp. Keep the point of the light bright.
+fn pigment(v:f32,n:f32)->f32 {
+    let p=v*n;
+    return (floor(p)+smoothstep(.19,.81,fract(p)))/n;
+}
+fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec3f {
+    let y=clamp(luma(x),0.,1.);
+    let v=sqrt(y);
+    let ink=smoothstep(.24,1.31,contrast/(.076+length(local)))*(1.-smoothstep(.5,.98,v))*(1.-.35*face);
+    let white=smoothstep(.63,1.,v);
+    let sat=x-y;
+    switch style {
+        case 1u: {
+            // Bleached train windows, cool blacks and amber halation.
+            let shade=vec3f(.004,.012,.028)*(1.-v);
+            let neg=x*mix(vec3f(.77,1.03,1.22),vec3f(1.39,1.05,.71),smoothstep(.08,.62,v));
+            return shade+mix(neg,vec3f(1.04,.89,.77),white*.56)+.17*sat;
+        }
+        case 2u: {
+            // A small number of luminous bands separated by lead cames.
+            let t=mix(v,pigment(v,8.),.88);
+            let jewel=mix(vec3f(.34,.39,1.36),vec3f(1.56,.75,.32),smoothstep(.04,.54,v));
+            let hue=max(vec3f(.04),x/(y+.012));
+            let enamel=vec3f(.006,.002,.016)+pow(hue,vec3f(1.25))*jewel*t*t*1.13;
+            return mix(enamel*(1.-.87*ink),x*1.17,.28+.49*white);
+        }
+        case 3u: {
+            // Ferric blue to chalk white on the photographer's contact sheet.
+            let paper=vec3f(.9,.97,1.);
+            let dye=mix(vec3f(.002,.005,.032),vec3f(.011,.22,.5),smoothstep(.04,.61,v));
+            let print=mix(dye,paper,smoothstep(.31,1.,v))*(1.-.39*ink);
+            let brass=smoothstep(.04,.52,x.r-x.b)*smoothstep(.06,.66,v);
+            return mix(print,x,.38*brass);
+        }
+        case 4u: {
+            // A brushed score. Paper fibres live on the sheet, while the
+            // masses and black contours move with the singer or instrument.
+            let rough=noise(floor(p*.52))-.5;
+            let tone=clamp(v*1.37+.009*rough,0.,1.);
+            let t=mix(tone,pigment(tone,9.),.48);
+            let wash=mix(vec3f(.007,.006,.011),vec3f(1.,.91,.747),t*(.33+.67*t));
+            let seal=smoothstep(.18,.68,x.r-max(x.g,x.b));
+            let vermilion=vec3f(.91,.087,.033)*t;
+            return mix(wash,vermilion,seal*.79)*(1.-.77*ink)*(1.+.034*rough);
+        }
+        case 5u: {
+            // Matte, broken pigments in a high-key spring garden.
+            let t=mix(v,pigment(v,7.),.8);
+            let tint=mix(vec3f(.54,.83,1.42),vec3f(1.27,1.04,.81),smoothstep(.19,.77,t));
+            let ground=vec3f(.005,.009,.02)+tint*t*(.44+.53*t);
+            return (ground+sat*1.27)*(1.-.28*ink)+.09*white;
+        }
+        case 6u: {
+            // Hard silver with a red spot plate.
+            let k=max(0.,v*1.15-.044);
+            let paper=vec3f(.003,.003,.005)+k*k*vec3f(.9,.97,1.035);
+            let red=smoothstep(.01,.085,x.r-max(x.g,x.b)*1.55);
+            return mix(paper,x*vec3f(1.19,.44,.44),red)*(1.-.35*ink);
+        }
+        case 7u: {
+            // An astrolabe etched in brass on peacock enamel.
+            let teal=vec3f(.002,.009,.017)+vec3f(.014,.20,.225)*v;
+            let brass=vec3f(1.52,.796,.24)*v;
+            let hot=smoothstep(.12,.54,v+clamp(x.r-x.b,-.24,.33)+.16*ink);
+            let gilt=mix(teal,brass,hot);
+            return mix(gilt*(.46+.62*v),vec3f(1.,.936,.68),white);
+        }
+        case 8u: {
+            let night=x*vec3f(.68,.9,1.3)+vec3f(.008,.004,.024);
+            let neon=mix(vec3f(.02,.94,1.5),vec3f(1.65,.025,.45),smoothstep(-.055,.084,x.r-x.b));
+            return mix(night,neon*(y+.15*v),.52-.27*white)+.21*sat;
+        }
+        default: {return x;}
+    }
+}
 @fragment fn film(v:Vertex)->@location(0) vec4f{
     let exposure=settings.exposure;
     let d=1./vec2f(textureDimensions(hdr));
     let o=v.uv-.5;
     let radial=dot(o,o);
     let edge=camera.scene.w;
-    let uv=select(v.uv,v.uv-o*edge*edge*(.126+.073*radial),edge!=0.);
+    var uv=v.uv;
+    var crossing=0.;
+    if edge>0. {
+        // A ripple travels out from the face you approached. It converges
+        // on the original focal point when you wake. No full-frame flash.
+        let dir=settings.stock.y;
+        let r=length(o*vec2f(camera.screen.x/camera.screen.y,1.));
+        let path=select(1.-r,r,dir>0.);
+        let front=path-(1.15-1.34*edge);
+        crossing=exp2(-27.*front*front)*smoothstep(0.,.35,edge);
+        let twist=vec2f(-o.y,o.x)*.038*crossing*dir;
+        uv-=o*(edge*edge*.125+crossing*.046)+twist;
+    }
     let center=textureSampleLevel(hdr,bilinear,uv,0.);
     let c=center.rgb;
     let a=tap(uv+d*vec2f(.57,.57));let b=tap(uv+d*vec2f(-.57,.57));
@@ -430,7 +520,21 @@ fn clear_edges(uv:vec2f)->vec3f {
     }
     x*=.75-1.03*radial;
     x=print_film(response(x));
-    if edge!=0. {x=mix(x,vec3f(.944,.807,.962),edge*edge*.94);}
+    if settings.stock.x>0. {
+        x=max(vec3f(0.),dream_print(u32(settings.stock.x),x,contrast,avg,v.clip.xy,face));
+    }
+    if edge>0. {
+        // Let bright edges in the new room pull coloured trails through
+        // the seam. Deep shadows keep their shape even on a quick return.
+        let smear=o*settings.stock.y*(.026*edge*edge+.074*crossing);
+        let far=tap(uv-smear);
+        let near=tap(uv-smear*.38);
+        let ribbon=vec3f(far.r,near.g,c.b);
+        let spectrum=ribbon/(.55+ribbon);
+        let sheen=min(1.,settings.optics.x)*crossing;
+        let silk=vec3f(.014,.008,.032)+vec3f(.063,.045,.031)*spectrum;
+        x=mix(x,silk,.81*edge*edge)+sheen*.38*spectrum;
+    }
     if exposure.w>0. {
         let salt=noise(v.clip.xy)-.5;
         x+=salt*.016*exposure.w*(.11+sqrt(max(0.,luma(x))));

@@ -63,6 +63,7 @@ pub enum Shape {
     Velvet,
     Filigree,
     Ferrule,
+    Baluster,
     Flute(bool),
     Dragon(crate::dragon::Section),
     Recipe(&'static str, u32, u32, bool),
@@ -445,6 +446,41 @@ impl Mesh {
                         });
                     }
                 }
+            }
+            Shape::Baluster => {
+                // Turned marble foot, a cove and narrow neck with a double bead.
+                s.turn(
+                    28,
+                    &[
+                        (0., -0.5),
+                        (0.95, -0.5),
+                        (1., -0.47),
+                        (1., -0.421),
+                        (0.96, -0.41),
+                        (0.87, -0.405),
+                        (0.89, -0.38),
+                        (0.85, -0.32),
+                        (0.67, -0.265),
+                        (0.65, -0.246),
+                        (0.7, -0.23),
+                        (0.7, -0.213),
+                        (0.59, -0.204),
+                        (0.5, -0.164),
+                        (0.41, -0.072),
+                        (0.345, 0.039),
+                        (0.32, 0.232),
+                        (0.365, 0.334),
+                        (0.61, 0.373),
+                        (0.745, 0.383),
+                        (0.767, 0.397),
+                        (0.751, 0.421),
+                        (0.56, 0.44),
+                        (0.57, 0.464),
+                        (0.6, 0.48),
+                        (0.59, 0.5),
+                        (0., 0.5),
+                    ],
+                );
             }
             Shape::Ferrule => {
                 // Recessed waist between two beaded rims.

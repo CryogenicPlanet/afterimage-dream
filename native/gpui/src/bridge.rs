@@ -27,12 +27,14 @@ pub use diagnostic::agent_check;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RequestContext {
     visit: Option<dream_layers::Visit>,
+    dive_epoch: u64,
     direction: u32,
 }
 impl RequestContext {
     fn current(g: &Game, who: Channel) -> Self {
         Self {
             visit: g.visit(),
+            dive_epoch: g.dives.epoch,
             direction: match who {
                 Channel::Guest(i) => g.people[i].direction,
                 Channel::Architect => 0,
@@ -693,7 +695,7 @@ impl Company {
     /// internal instructions. Fold it into the matching player order instead.
     pub fn construction<'a>(&'a self, g: &'a Game) -> Vec<Work<'a>> {
         let who = Channel::Architect;
-        let session = self.sessions.get(&(g.set.depth as i32, who));
+        let session = self.sessions.get(&(g.scene_id(), who));
         let active = session
             .and_then(|s| s.turn.as_ref())
             .filter(|t| !t.used && !t.stale(g, who));
@@ -755,7 +757,9 @@ impl Company {
                 g.listen(who, text, &reply);
             }
             Channel::Architect => {
-                let line = if g.set.room().is_some() {
+                let line = if g.set.memory.is_some() {
+                    "Offline. Try “make it snow”, “slow down time” or “gravity 20%” in this dream."
+                } else if g.set.room().is_some() {
                     "Offline. Try “set the timer”, “delay the train” or “turn on the lamp” in the matching room."
                 } else {
                     "Offline. Try “first dance”, “make it snow”, “gravity 20%” or “open garage”."
@@ -866,7 +870,7 @@ impl Company {
         {
             return;
         }
-        let key = (g.set.depth as i32, who);
+        let key = (g.scene_id(), who);
         if self
             .sessions
             .get(&key)
@@ -903,7 +907,7 @@ impl Company {
                 && let Some(reply) = g.greeting(i, text)
                 && self
                     .sessions
-                    .get(&(g.set.depth as i32, who))
+                    .get(&(g.scene_id(), who))
                     .is_none_or(|s| s.turn.as_ref().is_none_or(|t| t.auto))
             {
                 g.people[i].epoch += 1;
@@ -926,7 +930,7 @@ impl Company {
                 && (self.offline || Self::control(text))
                 && self
                     .sessions
-                    .get(&(g.set.depth as i32, who))
+                    .get(&(g.scene_id(), who))
                     .is_none_or(|s| s.turn.as_ref().is_none_or(|t| t.used) && s.queued.is_empty())
                 && let Some(result) = g.quick_effect(text)
             {
@@ -951,7 +955,7 @@ impl Company {
         self.dispatch(g, who, text, auto, None);
     }
     fn dispatch(&mut self, g: &mut Game, who: Channel, text: &str, auto: bool, aim: Option<Aim>) {
-        let key = (g.set.depth as i32, who);
+        let key = (g.scene_id(), who);
         if self.offline {
             if !auto {
                 self.local_roles[usize::from(who != Channel::Architect)] = true;
@@ -986,7 +990,7 @@ impl Company {
     }
     fn retire_cancelled_plan(&mut self, g: &mut Game) {
         let who = Channel::Architect;
-        let key = (g.set.depth as i32, who);
+        let key = (g.scene_id(), who);
         let abandoned = self
             .sessions
             .get(&key)
@@ -1004,7 +1008,7 @@ impl Company {
             }
             return;
         }
-        let Some(s) = self.sessions.get_mut(&(g.set.depth as i32, who)) else {
+        let Some(s) = self.sessions.get_mut(&(g.scene_id(), who)) else {
             return;
         };
         let text =
@@ -1038,7 +1042,7 @@ impl Company {
     }
     fn interrupt_architect(&mut self, g: &mut Game) {
         let who = Channel::Architect;
-        let key = (g.set.depth as i32, who);
+        let key = (g.scene_id(), who);
         // The provider has one turn in flight per pipe. Close this pipe to
         // interrupt it. Resubmit unrelated player input exactly once.
         let mut session = self.sessions.remove(&key).unwrap();
@@ -1095,7 +1099,7 @@ impl Company {
     fn prepare_next(&mut self, g: &mut Game) {
         self.retire_cancelled_plan(g);
         let who = Channel::Architect;
-        let key = (g.set.depth as i32, who);
+        let key = (g.scene_id(), who);
         if g.r.outcome != 0 || self.offline {
             return;
         }
@@ -1123,7 +1127,7 @@ impl Company {
         }
     }
     fn session(&mut self, g: &Game, who: Channel, auto: bool) -> Result<&mut Session> {
-        let key = (g.set.depth as i32, who);
+        let key = (g.scene_id(), who);
         if !self.sessions.contains_key(&key) {
             // The private Architect has one dedicated slot. A full
             // cast of answering guests is not a provider outage.
@@ -1144,7 +1148,7 @@ impl Company {
     }
     pub fn poll(&mut self, g: &mut Game) {
         self.sessions.retain(|&(depth, who), s| {
-            if depth == g.set.depth as i32 {
+            if depth == g.scene_id() {
                 if matches!(who, Channel::Guest(i) if !g.alive(i) || g.people[i].frozen()) {
                     if let Channel::Guest(i) = who {
                         g.dialogue.waiting[i] = 0.;
@@ -1190,7 +1194,7 @@ impl Company {
                     self.local_roles[slot] = true;
                 }
             }
-            if depth != g.set.depth as i32 || g.r.outcome != 0 {
+            if depth != g.scene_id() || g.r.outcome != 0 {
                 return false;
             }
             let failure = if error.to_string() == "Timed out" {
@@ -1232,10 +1236,9 @@ impl Company {
             let context = RequestContext::current(g, who);
             let guest_blocked =
                 matches!(who, Channel::Guest(i) if !g.alive(i) || g.people[i].frozen());
-            let pending = session
-                .queued
-                .drain(..)
-                .filter_map(|r| (r.context == context && !guest_blocked).then_some((r.text, r.aim)));
+            let pending = session.queued.drain(..).filter_map(|r| {
+                (r.context == context && !guest_blocked).then_some((r.text, r.aim))
+            });
             for (text, aim) in current.into_iter().chain(pending) {
                 self.local_roles[slot] = true;
                 if who == Channel::Architect {
@@ -1251,7 +1254,7 @@ impl Company {
         let who = Channel::Architect;
         let active = self
             .sessions
-            .get(&(g.set.depth as i32, who))
+            .get(&(g.scene_id(), who))
             .and_then(|s| s.turn.as_ref())
             .is_some_and(|t| !t.used && !t.stale(g, who) && t.plan.is_none());
         g.construction.flux.pending(active, g.ui_tick());
@@ -1388,7 +1391,7 @@ mod live {
     use glam::vec2;
     fn turn(c: &mut Company, g: &mut Game, who: Channel, text: &str) {
         let start = Instant::now();
-        let key = (g.set.depth as i32, who);
+        let key = (g.scene_id(), who);
         c.ask(g, who, text, false);
         if who == Channel::Architect && c.sessions.get(&key).is_some_and(|s| s.turn.is_some()) {
             assert_eq!(c.construction(g)[0].stage, Stage::Shaping);
@@ -2915,7 +2918,7 @@ mod dialogue_tests {
         let mut c = Company::new(&Resources::locate().unwrap(), false);
         let (s, _written, replies) = pipe();
         let who = Channel::Architect;
-        c.sessions.insert((g.set.depth as i32, who), s);
+        c.sessions.insert((g.scene_id(), who), s);
         c.ask(&mut g, who, "Redecorate the railway.", false);
         c.ask(&mut g, who, "Delay the train for 15 seconds", false);
         assert_eq!(g.contract().unwrap().platform_seconds(), Some(210));
@@ -2950,7 +2953,7 @@ mod dialogue_tests {
         let mut c = Company::new(&resources, false);
         let (s, written, reply) = pipe();
         let who = Channel::Architect;
-        let d = g.set.depth as i32;
+        let d = g.scene_id();
         c.sessions.insert((d, who), s);
         c.ask(&mut g, who, "Rearrange the furniture.", false);
         c.ask(&mut g, who, "gravity 20%", false);

@@ -1,0 +1,206 @@
+[
+  {
+    "host": "Mira",
+    "title": "The Last Carriage",
+    "hall": "tracks",
+    "cast": ["Mira","Ada","Omar","Tess"],
+    "keepsake": "pocket watch",
+    "hint": "The last train never comes. My watch stopped between the benches.",
+    "identity": "You have packed a case for every life you could have lived.",
+    "mark": [-3.1,-1.35],
+    "stops": [[-0.2,1.8],[-4.4,1.4],[1.1,5.2],[-3.9,6.4]],
+    "environment": {
+      "lens": {"style": "afterglow", "prism": 1.16, "stars": 1.37, "bloom": 1.1, "grain": 0.87},
+      "sky": {"horizon": 16756102, "zenith": 1053510, "daylight": 0.06, "azimuth": -11, "elevation": 11, "moon": 1.32, "haze": 1.24, "stars": 1.7, "ridges": 1.25, "range_yaw": 12},
+      "landscape": {"forest": 0.95, "town": 0.32, "canopy": 0.09, "relief": 1.51, "river": 6, "ground": 6649226, "leaves": 3236203}
+    },
+    "accent": 16757093,
+    "snow": 0.28,
+    "props": []
+  },
+  {
+    "host": "Julian",
+    "title": "The Unfinished Vow",
+    "hall": "chapel",
+    "cast": ["Julian","Leon","Nico","Inez"],
+    "keepsake": "wedding rings",
+    "hint": "Walk down the aisle. The rings are still waiting for us.",
+    "identity": "You have repeated the toast so often you forget your own voice.",
+    "mark": [0,-4.7],
+    "stops": [[1.7,-4],[-3.45,-0.92],[3.3,-0.6],[-1.26,4.65]],
+    "environment": {
+      "lens": {"style": "stained_glass", "prism": 0.82, "stars": 1.25, "bloom": 0.91, "grain": 0.67},
+      "sky": {"horizon": 16749889, "zenith": 3672103, "daylight": 0.13, "azimuth": -14, "elevation": 16, "moon": 2.55, "ridges": 0.61, "haze": 1.05, "clouds": 0.53},
+      "landscape": {"forest": 0.66, "town": 0.03, "clearing": 6, "canopy": 0.95, "river": 9, "relief": 0.55, "leaves": 12669469, "lake": 5256038}
+    },
+    "accent": 16728646,
+    "snow": 0,
+    "props": [
+      {"kind":"candelabra","at":[-1.67,0,-5.37]},
+      {"kind":"bench","at":[-3.5,0,1]},
+      {"kind":"bench","at":[-3.5,0,3]},
+      {"kind":"bench","at":[-3.5,0,-1.85]},
+      {"kind":"tree","at":[-4.44,0,-6.38]},
+      {"kind":"candelabra","at":[1.67,0,-5.37]},
+      {"kind":"bench","at":[3.5,0,1]},
+      {"kind":"bench","at":[3.5,0,3]},
+      {"kind":"bench","at":[3.5,0,-1.85]},
+      {"kind":"tree","at":[4.44,0,-6.38]},
+      {"kind":"microphone","at":[-1.25,0,-4]},
+      {"kind":"runner","at":[0,0,0.66]}
+    ]
+  },
+  {
+    "host": "Ada",
+    "title": "The Unfixed Image",
+    "hall": "gallery",
+    "cast": ["Ada","Nico","Inez","Mira"],
+    "keepsake": "camera",
+    "hint": "Find my camera in front of the enlarger. Its last picture won’t print.",
+    "identity": "You keep developing pictures that have yet to be taken.",
+    "mark": [0.1,0.45],
+    "stops": [[1.86,-0.48],[-2.4,1.6],[2.6,3.65],[-0.93,5.9]],
+    "environment": {
+      "lens": {"style": "cyanotype", "prism": 0.35, "stars": 0.6, "bloom": 0.72, "grain": 1.2},
+      "sky": {"horizon": 5753308, "zenith": 396579, "daylight": 0.03, "azimuth": -27, "moon": 2.3, "elevation": 14, "haze": 1.87, "ridges": 0.34},
+      "landscape": {"forest": 0.06, "town": 0.64, "height": 1.41, "modern": 0.03, "river": 11, "relief": 0.2, "water": 0.38, "facade": 10607871, "roof": 1385024}
+    },
+    "accent": 6941695,
+    "snow": 0.03,
+    "props": []
+  },
+  {
+    "host": "Nico",
+    "title": "The Silent Cadenza",
+    "hall": "recital",
+    "cast": ["Nico","Tess","Julian","Leon"],
+    "keepsake": "lyre",
+    "hint": "The music stopped just before the piano. A lyre still hangs in the air.",
+    "identity": "You only play when the guests are asleep. One note sticks in your throat.",
+    "mark": [0,-0.8],
+    "stops": [[2.45,-3.14],[-2.4,-1.04],[2.51,1.8],[-1.68,4.13]],
+    "environment": {
+      "lens": {"style": "ink", "prism": 0.14, "stars": 0.55, "bloom": 0.54, "grain": 0.86},
+      "sky": {"horizon": 16767919, "zenith": 1123923, "daylight": 0.29, "azimuth": 24, "elevation": 8, "moon": 2.9, "haze": 1.97, "range_yaw": -77, "ridges": 1.4, "clouds": 0.62},
+      "landscape": {"forest": 0.36, "town": 0, "relief": 1.9, "canopy": 0.04, "river": 16, "water": 1, "leaves": 4083031}
+    },
+    "accent": 16290384,
+    "snow": 0,
+    "props": [
+      {"kind":"piano","at":[0,0,-3.92],"yaw":148},
+      {"kind":"rug","at":[0,0,-2.9]},
+      {"kind":"candelabra","at":[-1.9,0,-4.4]},
+      {"kind":"chair","at":[-3.96,0,1],"yaw":-15},
+      {"kind":"chair","at":[-3.94,0,2.37],"yaw":-15},
+      {"kind":"candelabra","at":[1.9,0,-4.4]},
+      {"kind":"chair","at":[3.96,0,1],"yaw":15},
+      {"kind":"chair","at":[3.94,0,2.37],"yaw":15}
+    ]
+  },
+  {
+    "host": "Tess",
+    "title": "April in Reverse",
+    "hall": "orchard",
+    "cast": ["Tess","Mira","Ada","Omar"],
+    "keepsake": "butterfly",
+    "hint": "Look for the butterfly beside the fountain. It remembers that night.",
+    "identity": "You used to hide notes under the water. The petals here fall back into their buds.",
+    "mark": [1.8,-2.8],
+    "stops": [[-2.4,-1.5],[-3,0.76],[3.4,0.6],[1,4.5]],
+    "environment": {
+      "lens": {"style": "gouache", "prism": 0.65, "stars": 0.9, "bloom": 0.74, "grain": 0.48},
+      "sky": {"horizon": 16766632, "zenith": 1934212, "daylight": 0.74, "moon": 0, "aurora": 1.9, "haze": 1.36, "ridges": 0.76, "range_yaw": 131, "stars": 0.22},
+      "landscape": {"forest": 0.87, "town": 0, "clearing": 9, "canopy": 0.92, "relief": 0.65, "river": 15, "water": 0.88, "leaves": 14111113, "ground": 4426840, "lake": 4366502}
+    },
+    "accent": 16136311,
+    "snow": 0,
+    "props": [
+      {"kind":"fountain","at":[-0.85,0,-3.62]},
+      {"kind":"bench","at":[-3.15,0,2.86],"yaw":12},
+      {"kind":"bench","at":[3.8,0,2.52],"yaw":-20},
+      {"kind":"tree","at":[-4.77,0,-6.34],"yaw":57,"seed":2},
+      {"kind":"tree","at":[-4.76,0,-1.97],"yaw":135,"seed":5},
+      {"kind":"tree","at":[-4.75,0,5.12],"yaw":114,"seed":3},
+      {"kind":"tree","at":[4.77,0,-6.34],"yaw":57,"seed":2},
+      {"kind":"tree","at":[4.76,0,-1.97],"yaw":135,"seed":5},
+      {"kind":"tree","at":[4.75,0,5.12],"yaw":114,"seed":3}
+    ]
+  },
+  {
+    "host": "Leon",
+    "title": "The Losing Side",
+    "hall": "board",
+    "cast": ["Leon","Julian","Tess","Nico"],
+    "keepsake": "chess king",
+    "hint": "Find the king near the centre. It’s the one piece neither of us could move.",
+    "identity": "You once let Julian win. You have never stopped replaying the last move.",
+    "mark": [-0.57,-2.46],
+    "stops": [[1.7,-2.22],[-2.95,-1.2],[3.2,1.27],[-1.6,4.8]],
+    "environment": {
+      "lens": {"style": "noir", "prism": 0.17, "stars": 0.76, "bloom": 0.76, "contrast": 1.19, "grain": 1.27},
+      "sky": {"horizon": 14525080, "zenith": 1642290, "daylight": 0.05, "azimuth": -14, "moon": 3.1, "elevation": 13, "stars": 0.42, "haze": 1.37, "clouds": 0.83, "ridges": 0.61},
+      "landscape": {"forest": 0.12, "canopy": 0.22, "town": 0.86, "modern": 0.13, "height": 1.47, "river": 9, "relief": 0.8, "lights": 16736593}
+    },
+    "accent": 12553215,
+    "snow": 0,
+    "props": [
+      {"kind":"mirror","at":[0,0,-7.67],"yaw":180},
+      {"kind":"chair","at":[-2,0,-6.47],"yaw":145},
+      {"kind":"chair","at":[2,0,-6.47],"yaw":215},
+      {"kind":"candelabra","at":[-3,0,-6.47]},
+      {"kind":"candelabra","at":[3,0,-6.47]}
+    ]
+  },
+  {
+    "host": "Inez",
+    "title": "Borrowed Minutes",
+    "hall": "meridian",
+    "cast": ["Inez","Omar","Leon","Ada"],
+    "keepsake": "hourglass",
+    "hint": "Follow the minute hand. I hid an hourglass beneath the big dial.",
+    "identity": "Nothing takes exactly the time you allot it. The clock keeps demanding more.",
+    "mark": [0,-5.65],
+    "stops": [[-1.38,-4.44],[-3.42,1],[3.39,1.12],[1.72,4]],
+    "environment": {
+      "lens": {"style": "gilded", "prism": 0.82, "stars": 0.96, "bloom": 0.9, "grain": 0.8},
+      "sky": {"horizon": 16750411, "zenith": 1255494, "daylight": 0.22, "azimuth": 0, "moon": 1.6, "elevation": 10, "clouds": 0.12, "stars": 2.6, "ridges": 0.62, "range_yaw": 73, "bodies": [{"azimuth": -18, "elevation": 15, "size": 5.5, "color": 16759125, "rings": true}]},
+      "landscape": {"town": 0.16, "forest": 0.16, "river": 21, "water": 0.82, "canopy": 0.49, "ground": 6838335, "leaves": 13535026, "relief": 1.5}
+    },
+    "accent": 16360775,
+    "snow": 0,
+    "props": [
+      {"kind":"cabinet","at":[-3.98,0,-5.2],"yaw":120},
+      {"kind":"cabinet","at":[4.09,0,-5.3],"yaw":-123},
+      {"kind":"rug","at":[0,0,-5.7]},
+      {"kind":"table","at":[-3.6,0,-1.3]},
+      {"kind":"table","at":[3.65,0,-1.3]},
+      {"kind":"bell","at":[1.71,0,-6.2]}
+    ]
+  },
+  {
+    "host": "Omar",
+    "title": "The Night Shift",
+    "hall": "motor_court",
+    "cast": ["Omar","Inez","Mira","Julian"],
+    "keepsake": "steering wheel",
+    "hint": "Between the cars there’s a steering wheel. I remember where it took us.",
+    "identity": "You have forgotten the way home. You recognise the cars by their lights.",
+    "mark": [0,-2.84],
+    "stops": [[1.34,-4.22],[-1.57,-0.36],[2.25,2.36],[-1.57,4.6]],
+    "environment": {
+      "lens": {"style": "neon", "prism": 0.48, "stars": 1.08, "bloom": 1.08, "grain": 0.82},
+      "sky": {"horizon": 11228296, "zenith": 132900, "daylight": 0.02, "azimuth": 22, "elevation": 21, "moon": 0.83, "ridges": 0, "haze": 0.77, "stars": 0.61, "clouds": 0.18},
+      "landscape": {"town": 1, "modern": 0.98, "height": 2.23, "forest": 0.02, "canopy": 0.12, "river": 6, "relief": 0.18, "facade": 1588833, "lights": 6344191, "ground": 2631740}
+    },
+    "accent": 3662554,
+    "snow": 0.11,
+    "props": [
+      {"kind":"car","at":[-3.77,0,-3.48],"yaw":9,"seed":1},
+      {"kind":"suitcase","at":[-3.5,0,-0.31],"yaw":12,"seed":3},
+      {"kind":"bench","at":[-4.8,0,4.2],"yaw":-90},
+      {"kind":"car","at":[3.77,0,-3.48],"yaw":-9,"seed":3},
+      {"kind":"suitcase","at":[3.5,0,-0.31],"yaw":12,"seed":3},
+      {"kind":"bench","at":[4.8,0,4.2],"yaw":90}
+    ]
+  }
+]

@@ -8,7 +8,7 @@ cargo build --release --locked
 mkdir -p .scratch
 stage=$(mktemp -d "$PWD/.scratch/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-name="After the Vows GPUI"
+name="Oneiro"
 if [[ "$(uname -s)" == Darwin ]]; then
   bundle="$name.app"
   contents="$stage/$bundle/Contents"
@@ -24,8 +24,8 @@ if [[ "$(uname -s)" == Darwin ]]; then
   cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>After the Vows</string>
-<key>CFBundleDisplayName</key><string>After the Vows</string>
+<key>CFBundleName</key><string>Oneiro</string>
+<key>CFBundleDisplayName</key><string>Oneiro</string>
 <key>CFBundleIconFile</key><string>Moongate.icns</string>
 <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M%S)</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>

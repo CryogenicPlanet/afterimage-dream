@@ -66,6 +66,9 @@ impl Game {
                 );
             }
             let special = match self.set.depth {
+                dream_layers::Depth::Memory => {
+                    "Only this person's world changes. Preserve the memory on its lit stand. Use afterSeconds for local events. The player controls descent, waking and evidence."
+                }
                 dream_layers::Depth::Platform => {
                     "holdTrain() holds the train indefinitely. delayTrain(seconds) adds 1–3600 seconds. departTrain(seconds) starts a new actual countdown including after a hold. For an unspecified delay use holdTrain(). jamCamera() jams the working camera's film until reloadCamera(). It fails at exposure. Use portrait('timer'), portrait('mirror') or portrait('porter') to arrange the platform picture. Use onStart('portrait','w.snow=1') for the first shutter countdown and after('portrait','w.snow=1') for the completed exposure."
                 }
@@ -414,7 +417,16 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             .collect::<Vec<_>>()
             .join(", ");
         let summary = if let Some(room) = self.set.room() {
-            if let Some(s) = self.station_label() {
+            if let Some(world) = self.set.memory {
+                format!(
+                    "{} · {}’s dream, layer {}/{}. {}",
+                    room.title,
+                    room.host,
+                    self.dives.depth(),
+                    self.dives.limit(),
+                    world.hint
+                )
+            } else if let Some(s) = self.station_label() {
                 s
             } else {
                 format!(

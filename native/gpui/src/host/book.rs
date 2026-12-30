@@ -30,19 +30,18 @@ impl Browser {
 }
 
 pub(super) fn cycle_lens(g: &mut Game) {
-    let prism = g.mood.environment.lens.prism;
-    let (words, label) = if prism == 0. {
-        ("reset the lens", "Dream")
-    } else if prism > 1. {
-        ("use the clear lens", "Clear")
+    // Detect the actual presets. Several authored rooms have prism > 1.
+    let lens = g.mood.environment.lens;
+    let (rule, label) = if lens.prism == 0. && lens.stars == 0. {
+        ("lens('dream')", "Dream")
+    } else if lens.prism == 2. && lens.stars == 1.75 {
+        ("lens('clear')", "Clear")
     } else {
-        ("use the spectral lens", "Spectral")
+        ("lens('spectral')", "Spectral")
     };
-    if let Some(result) = g.quick_effect(words) {
-        match result {
-            Ok(_) => g.say(format!("{label} lens"), 1.6),
-            Err(e) => g.say(e.to_string(), 2.),
-        }
+    match g.rule(rule, 0) {
+        Ok(_) => g.say(format!("{label} lens"), 1.6),
+        Err(e) => g.say(e.to_string(), 2.),
     }
 }
 
@@ -223,5 +222,38 @@ impl Host {
             .child(story)
             .child(toolbar);
         Some(hud::Composer::Book(sheet))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cycle_lens;
+    use crate::{environment::ArtStyle, game::Game, proof::face_guest};
+    #[test]
+    fn optical_presets_cycle_without_repainting_a_personal_dream() {
+        let mut g = Game::new(1737325).unwrap();
+        g.start();
+        for id in 0..crate::data::NAMES.len() {
+            face_guest(&mut g, id).unwrap();
+            g.enter_dream().unwrap();
+            let original = g.mood.environment.lens;
+            let style = if original.style == ArtStyle::Noir {
+                "ink"
+            } else {
+                "noir"
+            };
+            g.rule(&format!("lens({{style:'{style}'}})"), 0).unwrap();
+            let custom = g.mood.environment.lens;
+            assert_ne!(custom.style, original.style);
+            for prism in [2., 0., original.prism] {
+                cycle_lens(&mut g);
+                assert_eq!(g.mood.environment.lens.prism, prism);
+                assert_eq!(g.mood.environment.lens.style, custom.style);
+            }
+            assert_eq!(g.mood.environment.lens, custom);
+            g.rule("lens('reset')", 0).unwrap();
+            assert_eq!(g.mood.environment.lens, original);
+            g.wake().unwrap();
+        }
     }
 }

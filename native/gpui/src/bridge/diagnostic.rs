@@ -9,7 +9,7 @@ use crate::{
 };
 
 fn turn(company: &mut Company, game: &mut Game, who: Channel, line: &str) -> Result<()> {
-    let key = (game.set.depth as i32, who);
+    let key = (game.scene_id(), who);
     let model = company.models.for_channel(who);
     let start = Instant::now();
     company.ask(game, who, line, false);

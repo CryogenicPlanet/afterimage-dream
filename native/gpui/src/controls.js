@@ -475,7 +475,13 @@ function clearStairs(){w.environment.stairs=null}
 function lens(update) {
   if(update==="clear")update={prism:0,stars:0,bloom:.28,grain:0,contrast:.7}
   if(update==="spectral")update={prism:2,stars:1.75,bloom:1.23,contrast:1.43,grain:1.1}
-  if(update==="reset")update={prism:1,stars:1,bloom:1,contrast:1,grain:1}
+  if(update==="dream"){
+    const style=w.environment.lens.style
+    resetLens()
+    w.environment.lens.style=style
+    return
+  }
+  if(update==="reset")return resetLens()
   patchScene(w.environment.lens,update,[])
 }
 function sky(update){ patchScene(w.environment.sky,update,["tint","horizon","zenith"]) }

@@ -170,6 +170,7 @@ function motionBody(source){
     }
   }
 
+  globalThis.resetLens = function resetLens() { w.environment.lens = parse(originJson).lens; };
   globalThis.resetEnvironment = function resetEnvironment() {
     const env = parse(originJson);
     wrapList(env?.motion, originSpecs);

@@ -216,7 +216,7 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,glow_center:vec3f,bloom:vec3f,o:vec2
     var base=max(image,vec3f(0.));
     if amount>0. || edge!=0. {
         let offset=o*pixel*radial*(6.4+settings.exposure.y*4.7)*amount*(1.-.54*dream);
-        let shift=(offset+o*edge*edge*.033)*focus;
+        let shift=(offset+o*edge*edge*.029*min(1.,settings.optics.x))*focus;
         let displaced=vec3f(tap(uv+shift).r-c.r,0.,tap(uv-shift).b-c.b);
         base=max(image+displaced*((.47+.36*edge)*(1.-.72*face)),vec3f(0.));
     }

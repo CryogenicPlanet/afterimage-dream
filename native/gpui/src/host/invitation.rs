@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     hud::{caption, small, title},
     journey::SCRIPT,
+    mastery::Sedative,
 };
 use gpui::{Div, linear_color_stop as stop, linear_gradient as fade, rgba};
 
@@ -37,6 +38,10 @@ impl Host {
         if g.started || g.mode != Mode::Play {
             return false;
         }
+        if key == "c" {
+            self.game.as_mut().unwrap().cycle_sedative();
+            return true;
+        }
         let count = MISSIONS.len() + 1;
         let slot = match key {
             "left" => (selected(g) + count - 1) % count,
@@ -66,23 +71,110 @@ impl Host {
         let margin = 64. * scale;
         let trim = rgba(0xf8d39866);
         let layer = if let Some(m) = MISSIONS.get(slot) {
-            ("EXTRACTION", m.intro.as_str())
+            (
+                if game.can_dive() {
+                    "LAYERED EXTRACTION"
+                } else {
+                    "EXTRACTION"
+                },
+                m.intro.as_str(),
+            )
         } else {
             (
-                "INCEPTION     /     THREE LAYERS",
+                "PLANTING     /     HOTEL + TWO DREAMS",
                 SCRIPT.introduction.as_str(),
             )
         };
+        let layered = game.can_dive() || game.frame.is_some();
+        let ready = game.ready_to_start();
+        let dosage = game.dives.loadout;
+        let unlocked = dosage.unlocked();
+        let mut sedatives = div()
+            .flex()
+            .items_center()
+            .gap(px(9. * scale))
+            .mt(px(18. * scale))
+            .child(
+                caption(if unlocked == Sedative::Light {
+                    "SEDATIVE"
+                } else {
+                    "C    SEDATIVE"
+                })
+                .text_size(px((12. * scale).max(10.))),
+            );
+        for dose in [Sedative::Light, Sedative::Sustained, Sedative::Deep] {
+            if dose > unlocked {
+                continue;
+            }
+            let active = dose == dosage.selected();
+            sedatives = sedatives.child(
+                div()
+                    .id(("sedative", dose.layers()))
+                    .cursor_pointer()
+                    .border_b_1()
+                    .border_color(if active {
+                        rgba(0xffd695dd)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .px(px(5. * scale))
+                    .py(px(2.))
+                    .hover(|d| d.bg(rgba(0xffd6951e)))
+                    .child(small(dose.name()).text_color(rgb(if active {
+                        0xffe3b3
+                    } else {
+                        0xd3bfc6
+                    })))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(g) = s.game.as_mut()
+                                && !g.started
+                            {
+                                g.dives.loadout.equip(dose);
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            );
+        }
+        let mut preparation = div().flex().flex_col().gap(px(4.)).child(sedatives);
+        if let Some(progress) = self.career.progress() {
+            preparation = preparation
+                .child(
+                    small(format!("Next   ·   {progress}"))
+                        .text_size(px((13. * scale).clamp(11., 15.))),
+                )
+                .child(
+                    small("Bring a keepsake back and solve the case to earn credit.")
+                        .text_size(px((13. * scale).clamp(11., 15.)))
+                        .text_color(rgb(0xc7b8c0)),
+                );
+        }
         let stamp = div()
             .flex()
             .items_center()
             .gap(px(14.))
             .child(div().w(px(32. * scale)).h(px(1.)).bg(rgb(0xe5ba7f)))
-            .child(caption(layer.0).text_size(px(13. * scale.max(0.9))));
+            .child(caption(layer.0).text_size(px(13. * scale.max(0.9))))
+            .when(game.can_dive(), |stamp| {
+                let depth = game.dives.limit();
+                stamp.child(small(format!(
+                    "{} {}   ·   {}s each",
+                    depth,
+                    if depth == 1 {
+                        "guest layer"
+                    } else {
+                        "guest layers"
+                    },
+                    game.dives.seconds()
+                )))
+            });
         let invitation = div()
             .absolute()
             .left(px(margin))
-            .bottom(px(204. * scale))
+            .bottom(px(if layered { 136. * scale } else { 204. * scale }))
             .w(px(w * 0.53))
             .child(stamp)
             .child(
@@ -95,23 +187,44 @@ impl Host {
                     .max_w(px(440. * scale))
                     .text_color(rgb(0xeee1d6)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .mt(px(35. * scale))
-                    .gap(px(11.))
-                    .child(
-                        div()
-                            .border_1()
-                            .rounded(px(4.))
-                            .border_color(trim)
-                            .px(px(9.))
-                            .py(px(3.))
-                            .child(caption("↵")),
-                    )
-                    .child(title("Enter dream", (22. * scale).max(18.))),
-            );
+            .when(layered, |i| i.child(preparation))
+            .when(!ready, |i| {
+                i.child(
+                    caption(if unlocked == Sedative::Light {
+                        "Locked   ·   Requires Sustained sedation"
+                    } else {
+                        "C   Equip Sustained or Deep to enter"
+                    })
+                    .mt(px(16. * scale))
+                    .text_color(rgb(0xffd398)),
+                )
+            })
+            .when(ready, |i| {
+                i.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .mt(px(if layered { 16. * scale } else { 27. * scale }))
+                        .gap(px(11.))
+                        .child(
+                            div()
+                                .border_1()
+                                .rounded(px(4.))
+                                .border_color(trim)
+                                .px(px(9.))
+                                .py(px(3.))
+                                .child(caption("↵")),
+                        )
+                        .child(title("Enter dream", (22. * scale).max(18.)))
+                        .when(game.can_dive() && w > 950., |row| {
+                            row.child(
+                                small("F   Enter a guest’s dream in play")
+                                    .text_color(rgb(0xeac899))
+                                    .ml(px(10.)),
+                            )
+                        }),
+                )
+            });
         let mut stories = div()
             .absolute()
             .bottom(px(42. * scale))
@@ -127,7 +240,11 @@ impl Host {
         {
             let active = i == slot;
             let id = if i == MISSIONS.len() {
-                "F".into()
+                if unlocked == Sedative::Light && w > 960. {
+                    "LOCKED".into()
+                } else {
+                    "F".into()
+                }
             } else {
                 format!("{:02}", i + 1)
             };
@@ -188,6 +305,20 @@ impl Host {
                 )))
                 .when(!self.choosing_provider, |p| p.child(invitation))
                 .child(stories)
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(34. * scale))
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .gap(px(15. * scale))
+                        .child(div().w(px(26. * scale)).h(px(1.)).bg(trim))
+                        .child(title(crate::GAME_TITLE, (34. * scale).max(23.)))
+                        .child(div().w(px(26. * scale)).h(px(1.)).bg(trim)),
+                )
                 .child(
                     div()
                         .absolute()

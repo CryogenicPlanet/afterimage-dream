@@ -47,6 +47,10 @@ impl Hotel {
         match room.style {
             SceneStyle::Rail => h.station(),
             SceneStyle::Conservatory => h.glasshouse(),
+            SceneStyle::Pavilion => h.pavilion_dream(stage.memory.unwrap()),
+        }
+        if let Some(world) = stage.memory {
+            h.keepsake(world.mark());
         }
         for fixture in &room.props {
             let key = dream_scenery::KINDS

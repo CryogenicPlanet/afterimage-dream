@@ -206,6 +206,12 @@ impl Game {
         {
             return self.whereabouts(id, j);
         }
+        if let Some(world) = self.set.memory {
+            if id == world.owner {
+                return world.hint.clone();
+            }
+            return format!("{} told me, “{}”", world.room.host, world.hint);
+        }
         if let Some(c) = self.confidence(id) {
             let pressing = c.topics.iter().any(|t| words.contains(&t.as_str()))
                 || has(&["secret", "alone", "trust me", "tell me now", "between us"]);
@@ -385,6 +391,7 @@ impl Game {
             Depth::Platform if helper=>"If she needs to step in, there’s a timer. Or just ring my bell.",
             Depth::Platform=>"You could catch Ada in that big mirror. Watch the clock, though.",
             Depth::Archive if keeper=>"These are Mira’s family albums. There’s one face we’ll have to look for.",
+            Depth::Memory=>unreachable!("portrait dialogue requires a contract"),
             Depth::Archive=>"Switch the red light on before you look at the negative. Ada keeps something in that cabinet, too."
         }.into()
     }

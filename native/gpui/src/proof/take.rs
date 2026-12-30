@@ -25,6 +25,8 @@ struct Segment {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Key {
+    F,
+    R,
     Q,
     E,
     V,
@@ -73,8 +75,10 @@ impl Segment {
             println!("Architect   {result}");
         }
         match self.press {
+            Some(Key::F) => g.enter_dream()?,
+            Some(Key::R) => g.wake()?,
             Some(Key::V) if g.carrying() => {
-                ensure!(g.throw_carried(),"V could not throw this object");
+                ensure!(g.throw_carried(), "V could not throw this object");
                 println!("Throw");
             }
             Some(Key::V) => {
@@ -131,15 +135,17 @@ fn play(
     sample: &mut dyn FnMut(&Game) -> Result<()>,
     frame: &mut impl FnMut(u32, &Game) -> Result<()>,
 ) -> Result<()> {
-    let start = g.ui_tick();
     let mut index = 0;
     let mut held = false;
     let result = segments.iter().try_for_each(|s| {
-        if held && s.hold.is_none() {
+        if held && (s.hold.is_none() || matches!(s.press, Some(Key::F | Key::R))) {
             g.release_trigger();
             held = false;
         }
         s.start(g).with_context(|| format!("At frame {index}"))?;
+        if matches!(s.press,Some(Key::F | Key::R)) {
+            println!("Frame {index} · {} · {}",g.dives.path_label(),g.status());
+        }
         if !held && s.hold.is_some() {
             ensure!(g.trigger_ready(), "At frame {index}: V had no ready item");
             g.press_trigger();
@@ -156,13 +162,22 @@ fn play(
                 step * s.look_right.to_radians() / Game::MOUSE_SCALE,
                 -step * s.look_up.to_radians() / Game::MOUSE_SCALE,
             );
+            // The active scene owns the clock. A dive resumes a guest’s
+            // suspended time, and a kick swaps back during advance itself.
+            let before = g.ui_tick();
+            let epoch = g.dives.epoch;
             g.advance(1. / 60.);
+            let woke = epoch != g.dives.epoch;
+            ensure!(
+                g.r.outcome == 0 && (woke || g.ui_tick() == before + 1),
+                "Dream ended during frame {index}"
+            );
+            if woke {
+                held = false;
+                g.release_trigger();
+            }
             sample(g)?;
             if tick % 2 == 1 {
-                ensure!(
-                    g.ui_tick() == start + 2 * (index + 1),
-                    "Dream ended during frame {index}"
-                );
                 frame(index, g)?;
                 index += 1;
             }
@@ -198,6 +213,69 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn descend_take_extracts_a_clue_on_foot_and_walks_the_entire_stack_back() {
+        let mut g = Game::new(1737325).unwrap();
+        g.dives.loadout = crate::mastery::Loadout::staged(2);
+        g.start();
+        let take = parse(include_bytes!("../../takes/descend.json")).unwrap();
+        let mut sequence = Vec::new();
+        play(&take, &mut g, &mut |_| Ok(()), &mut |_, g| {
+            let owner = g.set.memory.map(|w| w.room.host.as_str());
+            if sequence.last() != Some(&owner) {
+                sequence.push(owner);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            sequence,
+            [
+                None,
+                Some("Mira"),
+                Some("Ada"),
+                Some("Nico"),
+                Some("Ada"),
+                Some("Mira"),
+                None
+            ]
+        );
+        assert_eq!(g.notes.len(), 1);
+        assert!(
+            g.notes[0].starts_with("Nico")
+                && g.notes[0].contains(crate::data::NAMES[g.dream.answer])
+        );
+        assert_eq!(g.r.outcome, 0);
+    }
+    #[test]
+    fn a_take_wakes_to_the_suspended_clock_and_can_resume_it() {
+        let mut g = Game::new(1737325).unwrap();
+        g.start();
+        g.advance(4.2);
+        super::super::face_guest(&mut g, 0).unwrap();
+        let take = parse(
+            br#"[{"frames":8,"press":"f"},{"frames":3,"press":"r"},{"frames":2,"press":"f"}]"#,
+        )
+        .unwrap();
+        let mut clocks = Vec::new();
+        play(&take, &mut g, &mut |_| Ok(()), &mut |_, g| {
+            clocks.push((g.dives.depth(), g.ui_tick()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(clocks[7], (1, 16));
+        assert_eq!(clocks[10], (0, 258));
+        assert_eq!(clocks[12], (1, 20));
+        g.r.ticks = g.r.deadline - 1;
+        play(
+            &parse(br#"[{"frames":4}]"#).unwrap(),
+            &mut g,
+            &mut |_| Ok(()),
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(g.dives.depth(), 0);
+    }
     #[test]
     fn press_past_a_guard_and_escape_by_rebuilding_the_partition() {
         let take = parse(include_bytes!("../../takes/attention.json")).unwrap();

@@ -1,0 +1,321 @@
+use super::*;
+use crate::{
+    data::{bearing, heading},
+    mastery::Career,
+    proof::face_guest,
+};
+fn game(index: u32, tier: u8) -> Game {
+    let mut g = Game::new(1737324 + index).unwrap();
+    g.dives.loadout = crate::mastery::Loadout::staged(tier);
+    g.start();
+    g
+}
+fn descend(g: &mut Game, who: usize) {
+    face_guest(g, who).unwrap();
+    assert!(g.focus_hint(who).contains("Enter dream"), "{}", NAMES[who]);
+    g.enter_dream().unwrap();
+    assert_eq!(g.set.memory.unwrap().owner, who);
+}
+fn collect(g: &mut Game) {
+    let p = g.set.memory.unwrap().mark();
+    let entry = g.camera.p;
+    for i in 0..48 {
+        let spot = p + heading(std::f32::consts::TAU * i as f32 / 48.) * 1.56;
+        if !g.nav.player(spot, 0.) || g.nav.route(entry, spot).is_none() {
+            continue;
+        }
+        g.camera.p = spot;
+        g.camera.yaw = bearing(spot - p);
+        g.camera.pitch = -0.29;
+        if let Some(("memory", _)) = g.fixture() {
+            assert!(g.use_fixture());
+            assert!(g.remembered());
+            return;
+        }
+    }
+    panic!("{} has no way to the keepsake from {entry:?}", g.status());
+}
+#[test]
+fn eight_hosts_have_reachable_clues_and_leave_the_reception_in_place() {
+    for index in 1..=2 {
+        let mut g = game(index, 0);
+        let start = g.time();
+        for (id, name) in NAMES.iter().enumerate() {
+            descend(&mut g, id);
+            assert!(g.set.present[id], "{name}");
+            assert_eq!(g.r.deadline, 1800);
+            assert_eq!(g.dives.parent(), "the hotel");
+            g.advance(0.25);
+            assert!(g.set.room().unwrap().cast.len() >= 3);
+            assert!(g.mood.environment.validate().is_ok());
+            assert_eq!(g.r.outcome, 0);
+            collect(&mut g);
+            assert!(g.notes.last().unwrap().contains(NAMES[g.dream.answer]));
+            assert!(!g.notes.last().unwrap().contains('{'));
+            let n = g.notes.len();
+            g.use_fixture();
+            assert_eq!(g.notes.len(), n);
+            for resident in &g.set.room().unwrap().cast {
+                let other = slot(&resident.who);
+                face_guest(&mut g, other).unwrap();
+                assert!(g.enter_dream().is_err());
+            }
+            g.wake().unwrap();
+            assert_eq!(g.notes.len(), id + 1);
+            assert_eq!(g.time(), start);
+        }
+    }
+}
+
+#[test]
+fn three_layers_have_independent_times_and_branches() {
+    let mut g = game(1, 2);
+    g.rule("afterSeconds(1,'w.dark=true')", 0).unwrap();
+    descend(&mut g, 0);
+    assert_eq!(g.r.deadline, 3600);
+    g.rule("afterSeconds(2,'w.snow=.82')", 0).unwrap();
+    g.advance(0.5);
+    let moment = g.step_no;
+    descend(&mut g, 2);
+    face_guest(&mut g, 0).unwrap();
+    assert!(g.enter_dream().is_err(), "no cycle");
+    g.advance(3.);
+    collect(&mut g);
+    descend(&mut g, 3);
+    assert_eq!(g.dives.depth(), 3);
+    let answer = g.dream.answer;
+    g.answer(answer);
+    assert_eq!(g.r.outcome, 0, "accuse only at the hotel");
+    collect(&mut g);
+    g.advance(4.);
+    g.wake().unwrap();
+    assert!((g.time() - 3.).abs() < 1e-5);
+    assert_eq!(g.notes.len(), 2);
+    g.wake().unwrap();
+    assert_eq!(g.step_no, moment);
+    assert!(g.mood.snow < 0.4);
+    let eye = g.camera.p;
+    g.wake().unwrap();
+    assert_eq!(g.time(), 0.);
+    assert!(!g.mood.dark);
+    assert_eq!(g.notes.len(), 2);
+    descend(&mut g, 6);
+    assert_eq!(g.time(), 0.);
+    g.advance(2.1);
+    assert!(g.mood.snow < 0.1);
+    g.wake().unwrap();
+    descend(&mut g, 0);
+    assert_eq!(g.camera.p, eye);
+    assert_eq!(g.step_no, moment);
+    g.advance(1.7);
+    assert!((g.mood.snow - 0.82).abs() < 1e-4);
+    g.wake().unwrap();
+    g.advance(1.1);
+    assert!(g.mood.dark);
+    g.answer(answer);
+    assert_eq!(g.r.outcome, 1);
+}
+
+#[test]
+fn a_timeout_wakes_one_layer_and_cannot_be_reset_by_reentry() {
+    let mut g = game(2, 1);
+    descend(&mut g, 6);
+    descend(&mut g, 2);
+    assert_eq!(g.r.deadline, 2700);
+    g.r.ticks = g.r.deadline - 1;
+    g.mode(Mode::Notes(None));
+    g.advance(2.);
+    assert_eq!(g.dives.depth(), 2);
+    g.mode(Mode::Play);
+    g.advance(0.1);
+    assert_eq!(g.dives.depth(), 1);
+    assert_eq!(g.r.outcome, 0);
+    face_guest(&mut g, 2).unwrap();
+    assert!(g.enter_dream().is_err());
+    g.wake().unwrap();
+    assert_eq!(g.r.outcome, 0);
+}
+#[test]
+fn tutorial_is_single_layer_and_easy_wins_never_unlock_deep_dives() {
+    let mut career = Career::open(None);
+    let mut g = game(0, 0);
+    assert!(!g.can_dive());
+    face_guest(&mut g, 2).unwrap();
+    assert!(g.enter_dream().is_err());
+    g.complete_story(&mut career);
+    assert_eq!(career.unlocked(), crate::mastery::Sedative::Light);
+    for i in [0, 0, 1, 2] {
+        let mut g = game(i, 0);
+        g.answer(g.dream.answer);
+        assert_eq!(g.r.outcome, 1);
+        g.complete_story(&mut career);
+        assert_eq!(career.unlocked(), crate::mastery::Sedative::Light);
+    }
+}
+
+#[test]
+fn only_secure_round_trips_on_winning_runs_count() {
+    use crate::mastery::Sedative;
+    let mut career = Career::open(None);
+    let mut tutorial = game(0, 0);
+    tutorial.answer(tutorial.dream.answer);
+    tutorial.complete_story(&mut career);
+    let mut lost = game(1, 0);
+    descend(&mut lost, 2);
+    collect(&mut lost);
+    lost.wake().unwrap();
+    lost.r.outcome = 2;
+    lost.complete_story(&mut career);
+
+    let mut g = game(1, 0);
+    descend(&mut g, 0);
+    collect(&mut g);
+    g.wake().unwrap();
+    descend(&mut g, 2);
+    collect(&mut g);
+    g.r.outcome = 2;
+    g.kick_if_needed();
+    assert_eq!(g.dives.depth(), 0);
+    assert_eq!(g.notes.len(), 2);
+    g.answer(g.dream.answer);
+    g.complete_story(&mut career);
+    assert_eq!(career.unlocked(), Sedative::Light);
+    assert!(career.progress().unwrap().contains("1/2 dreamers"));
+    // Revisiting a solved story can earn new experience, but waking
+    // involuntarily on the outer leg loses every return in that chain.
+    let mut chain = game(1, 1);
+    descend(&mut chain, 0);
+    descend(&mut chain, 2);
+    collect(&mut chain);
+    chain.wake().unwrap();
+    chain.r.outcome = 2;
+    chain.kick_if_needed();
+    chain.answer(chain.dream.answer);
+    chain.complete_story(&mut career);
+    assert_eq!(career.unlocked(), Sedative::Light);
+
+    let mut retry = game(1, 0);
+    descend(&mut retry, 2);
+    collect(&mut retry);
+    retry.wake().unwrap();
+    retry.answer(retry.dream.answer);
+    retry.complete_story(&mut career);
+    assert_eq!(career.unlocked(), Sedative::Sustained);
+    let mut plant = Game::new(1737324).unwrap();
+    plant.select_planting();
+    plant.cycle_sedative();
+    plant.start();
+    assert!(!plant.started);
+    plant.dives.loadout = crate::mastery::Loadout::from_career(&career);
+    assert!(!plant.dives.loadout.equip(Sedative::Deep));
+    plant.start();
+    assert!(!plant.started);
+    plant.cycle_sedative();
+    plant.start();
+    assert!(plant.started);
+    plant.cycle_sedative();
+    assert_eq!(plant.dives.loadout.selected(), Sedative::Sustained);
+}
+
+#[test]
+fn residents_have_no_hotel_secret_and_watchers_only_turn_here() {
+    for (id, name) in NAMES.iter().enumerate() {
+        let mut g = game(2, 1);
+        descend(&mut g, id);
+        assert!(!g.can_confide(0));
+        assert!(!g.hunted());
+        assert!(g.people.iter().all(|p| p.hunter.is_none()));
+        g.evidence("private", "Only on this side of the glass".into());
+        g.advance(5.8);
+        g.blood(crate::vigilance::HUNT - g.r.tension);
+        g.advance(0.25);
+        assert!(g.hunted(), "{}", g.status());
+        assert!(g.people.iter().any(|p| p.hunter.is_some()), "{name}");
+        g.wake().unwrap();
+        assert!(!g.hunted());
+        assert!(g.notes.is_empty());
+        assert_eq!(g.r.tension, 0);
+    }
+}
+
+#[test]
+fn a_style_is_editable_reversible_and_local_to_its_dream() {
+    use crate::environment::ArtStyle;
+    let mut g = game(1, 2);
+    let home = g.mood.environment.lens;
+    descend(&mut g, 0);
+    let original = g.mood.environment.lens;
+    assert_eq!(original.style, ArtStyle::Afterglow);
+    let rev = g.hotel.revision;
+    g.rule("lens({style:'noir'})", 0).unwrap();
+    assert_eq!(g.mood.environment.lens.style, ArtStyle::Noir);
+    assert_eq!(rev, g.hotel.revision);
+    assert!(g.rule("lens({style:'missing'});timeScale(.2)", 0).is_err());
+    assert_eq!(g.mood.time_scale, 1.);
+    assert_eq!(g.mood.environment.lens.style, ArtStyle::Noir);
+    descend(&mut g, 2);
+    assert_eq!(g.mood.environment.lens.style, ArtStyle::Cyanotype);
+    g.wake().unwrap();
+    assert_eq!(g.mood.environment.lens.style, ArtStyle::Noir);
+    g.rule("lens('reset')", 0).unwrap();
+    assert_eq!(g.mood.environment.lens, original);
+    g.wake().unwrap();
+    assert_eq!(g.mood.environment.lens, home);
+}
+
+#[test]
+fn the_notebook_follows_the_player_but_local_notes_do_not() {
+    let mut g = game(1, 2);
+    g.notes.push("hotel note".into());
+    descend(&mut g, 0);
+    assert!(g.notes.is_empty());
+    collect(&mut g);
+    let mira = g.notes[0].clone();
+    g.notes.push("station note".into());
+    g.wake().unwrap();
+    assert_eq!(g.notes, ["hotel note", &mira]);
+    descend(&mut g, 4);
+    assert_eq!(g.notes, [mira.as_str()]);
+    descend(&mut g, 0);
+    g.wake().unwrap();
+    assert!(!g.speech.contains("New evidence"));
+    assert_eq!(g.notes, [mira.as_str()]);
+    descend(&mut g, 0);
+    // The same object reveals more when we reach it a layer deeper.
+    collect(&mut g);
+    assert_eq!(g.notes.len(), 3);
+    g.wake().unwrap();
+    assert!(g.speech.contains("New evidence"));
+    assert_eq!(g.notes.len(), 2);
+    g.wake().unwrap();
+    assert_eq!(g.notes.len(), 3);
+    assert!(!g.notes.iter().any(|s| s == "station note"));
+    descend(&mut g, 2);
+    assert_eq!(g.notes.len(), 2);
+}
+
+#[test]
+fn each_answer_has_three_consistent_pairs_and_personal_clues_for_both_missions() {
+    for seed in [1737325, 1737326] {
+        let mut dream = crate::data::Dream::new(seed);
+        for (answer, &name) in NAMES.iter().enumerate().take(6).skip(2) {
+            dream.answer = answer;
+            let mut partners = std::collections::BTreeSet::new();
+            for world in WORLDS.iter() {
+                let [first, second, third] = [1, 2, 3].map(|depth| world.finding(&dream, depth));
+                let text = first.split_once("  /  ").unwrap().1;
+                let names: Vec<_> = (2..6).filter(|&id| text.contains(NAMES[id])).collect();
+                assert_eq!(names.len(), 2, "{text}");
+                assert!(names.contains(&answer));
+                partners.insert(*names.iter().find(|&&id| id != answer).unwrap());
+                assert!(third.split_once("  /  ").unwrap().1.contains(name));
+                assert!(
+                    [first, second, third]
+                        .iter()
+                        .all(|s| !s.contains(['{', '}']))
+                );
+            }
+            assert_eq!(partners.len(), 3);
+        }
+    }
+}

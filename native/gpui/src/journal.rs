@@ -192,6 +192,8 @@ struct AgentRow<'a> {
     elapsed: f32,
     time: f32,
     layer: Depth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dreamer: Option<&'static str>,
     agent: &'a serde_json::Value,
 }
 
@@ -200,6 +202,8 @@ struct RecordRow<'a> {
     seq: u64,
     elapsed: f32,
     layer: Depth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dreamer: Option<&'static str>,
     time: f32,
     speaker: &'a str,
     event: &'a str,
@@ -218,6 +222,8 @@ struct SampleRow<'a> {
     tension: i32,
     end: i32,
     layer: Depth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dreamer: Option<&'static str>,
     goal: &'a str,
     train: Option<String>,
     time_scale: f64,
@@ -255,14 +261,16 @@ struct SampleRow<'a> {
     layout: Option<&'a LayerLayout>,
 }
 
+const SCENES: usize = Depth::Memory as usize + crate::data::NAMES.len();
 pub struct Journal {
     folder: PathBuf,
     opening: serde_json::Value,
     state: &'static str,
     shots: u32,
-    clocks: [f32; 3],
-    layouts: [Option<LayerLayout>; 3],
-    environments: [Option<crate::environment::Environment>; 3],
+    owner: Option<usize>,
+    clocks: [f32; SCENES],
+    layouts: [Option<LayerLayout>; SCENES],
+    environments: [Option<crate::environment::Environment>; SCENES],
     sequence: u64,
     frames: File,
     notes: File,
@@ -337,8 +345,9 @@ impl Journal {
             frames: file("Gameplay.jsonl")?,
             folder,
             shots: 0,
-            clocks: [0.; 3],
-            layouts: [None, None, None],
+            owner: game.set.memory.map(|w| w.owner),
+            clocks: [0.; SCENES],
+            layouts: Default::default(),
             environments: Default::default(),
             sequence: 0,
             notes,
@@ -354,6 +363,7 @@ impl Journal {
         meta["state"] = json!(self.state);
         meta["layers"] =
             json!({"hotel":self.clocks[0],"platform":self.clocks[1],"archive":self.clocks[2]});
+        meta["memories"] = json!(&self.clocks[3..]);
         meta["elapsed"] = json!(self.clocks.iter().sum::<f32>());
         meta["seq"] = json!(self.sequence);
         meta["portraits"] = json!(self.shots);
@@ -364,8 +374,11 @@ impl Journal {
         tmp.persist(self.folder.join("Run.json"))?;
         Ok(())
     }
+    pub(crate) fn enter_scene(&mut self, owner: Option<usize>) {
+        self.owner = owner;
+    }
     fn stamp(&mut self, depth: Depth, clock: f32) -> f32 {
-        let layer = &mut self.clocks[depth as usize];
+        let layer = &mut self.clocks[depth as usize + self.owner.unwrap_or_default()];
         *layer = layer.max(clock);
         self.sequence += 1;
         self.clocks.iter().sum()
@@ -394,6 +407,7 @@ impl Journal {
             elapsed,
             time: clock,
             layer: depth,
+            dreamer: self.owner.map(|i| crate::data::NAMES[i]),
             agent: &agent,
         };
         self.append_serializable(&row)
@@ -412,6 +426,7 @@ impl Journal {
             seq: self.sequence,
             elapsed,
             layer: depth,
+            dreamer: self.owner.map(|i| crate::data::NAMES[i]),
             time: clock,
             speaker: who,
             event: line,
@@ -441,7 +456,7 @@ impl Journal {
             text
         )?;
         self.notes.write_all(&self.buf)?;
-        if outcome != 0 {
+        if outcome != 0 && depth != Depth::Memory {
             self.state = match outcome {
                 1 => "solved",
                 2 => "collapsed",
@@ -465,7 +480,7 @@ impl Journal {
     pub fn sample(&mut self, g: &Game) -> Result<()> {
         let elapsed = self.stamp(g.set.depth, g.time());
         let revision = g.hotel.revision;
-        let layer = g.set.depth as usize;
+        let layer = g.scene_id() as usize;
         let camera = g.viewpoint();
 
         // Keep the *committed* pose and validated geometry. A proposed
@@ -489,6 +504,7 @@ impl Journal {
             tension: g.r.tension,
             end: g.r.outcome,
             layer: g.set.depth,
+            dreamer: self.owner.map(|i| crate::data::NAMES[i]),
             goal: g.goal(),
             train: g.station_label(),
             time_scale: g.mood.time_scale,
@@ -526,9 +542,10 @@ impl Journal {
         self.append_serializable(&row)?;
 
         if new_environment {
-            let path = self
-                .folder
-                .join(format!("Environment-{:?}.json", g.set.depth));
+            let path = self.folder.join(match g.set.memory {
+                Some(w) => format!("Environment-Memory-{}.json", w.room.host),
+                None => format!("Environment-{:?}.json", g.set.depth),
+            });
             g.mood.environment.save(g.hotel.seed, &path)?;
             self.environments[layer] = Some(g.mood.environment.clone());
         }
@@ -646,6 +663,47 @@ mod tests {
         assert_eq!(sample["uiTime"], 4.);
         assert_eq!(sample["t"], 1.);
         assert_eq!(sample["elapsed"], 1.);
+    }
+
+    #[test]
+    fn personal_clocks_and_paths_survive_a_kick() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(1737325).unwrap();
+        g.dives.loadout = crate::mastery::Loadout::staged(1);
+        g.start();
+        let j = Journal::create(dir.path(), &g, None).unwrap();
+        let folder = j.folder.clone();
+        g.journal = Some(j);
+        for id in [0, 2] {
+            crate::proof::face_guest(&mut g, id).unwrap();
+            g.enter_dream().unwrap();
+            g.advance(1.);
+        }
+        g.read_memory(g.set.memory.unwrap());
+        g.r.ticks = g.r.deadline - 1;
+        g.advance(0.25);
+        assert_eq!(g.dives.depth(), 1);
+        assert_eq!(status(&folder)["state"], "playing");
+        g.wake().unwrap();
+        g.advance(0.5);
+        assert_eq!(g.notes.len(), 1);
+        assert!(!g.save_issue);
+        let data = rows(&folder);
+        for guest in ["Mira", "Ada"] {
+            assert!(data.iter().any(|line| line["dreamer"] == guest));
+            assert!(
+                folder
+                    .join(format!("Environment-Memory-{guest}.json"))
+                    .is_file()
+            );
+        }
+        assert!(
+            data.windows(2)
+                .all(|p| p[0]["elapsed"].as_f64() <= p[1]["elapsed"].as_f64())
+        );
+        assert!(data.last().unwrap()["dreamer"].is_null());
+        drop(g);
+        assert_eq!(status(&folder)["state"], "closed");
     }
 
     #[test]

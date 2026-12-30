@@ -1,6 +1,6 @@
-# After the Vows
+# Oneiro
 
-Walk into a wedding. Find out who Mira plans to leave with before the last car goes. The answer changes with the seed.
+Enter a dream, investigate a secret and bring the evidence back. In the first story, **After the Vows**, walk into a wedding and find out who Mira plans to leave with before the last car goes. The answer changes with the seed.
 
 **First play.** Press Enter on the invitation, walk up to Mira and press E. Ask her to walk somewhere private, or find the valet and ask about the luggage. You can send someone to investigate on your behalf. Tab opens a separate conversation with the Architect. Try “start the first dance” and watch who leaves the room.
 
@@ -28,7 +28,7 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 | Tab | Change the world privately. |
 | Enter, Escape | Send or cancel. The text field accepts paste and system text input. |
 | N | Pause for evidence. Use ← → to review conversations. In an extraction, choose 1–4 and Enter to answer. |
-| F, R | In the Frame only. Enter the dream of the person in front of you or wake one layer. |
+| F, R | In the later stories, face a nearby guest and press F to enter their dream. R wakes you one layer. |
 | M | Mute or unmute the game. |
 | G, F3 | Open Graphics on the invitation, during play or while paused. The game clock stops until you return. |
 | Escape | Pause or resume. While paused, R selects another extraction, F selects In the Frame. |
@@ -38,7 +38,25 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 
 Watch nearby guests at 35%. From 55% someone may step into your path and raise a hand. Back off or undo the edit with Z. Walking into them can earn a shove. Forcing your way through again can start a hunt, as can raising pressure to 75%. Hunters try to cut off your retreat. Dodge during the windup, put a wall between you and the crowd and stay out of sight for five dream seconds. Three hits wake you up. A spectacular change in a crowded room can skip the warning.
 
-**In the Frame** begins in the same hotel. Stand near Mira, face her and press F. Look for Ada by the platform camera. Enter her dream the same way. The station clock is suspended while you’re in the archive. R brings you back one step. Each world retains its cast, props, timing and physics.
+### Inside another dream
+
+**The Glass Negative** and **Dead Air** let you investigate at the hotel, dive into a guest’s dream or do both. Walk towards a named guest until you see **F   Enter dream**. Inside, press **E** at the floating object to recover a clue. **N** opens your notes and shows the path back. Stand near another guest to go deeper with **F**. Return with **R** at any time and answer at the hotel.
+
+Each guest has a world of their own, complete with a cast and a keepsake. Compare what you find in two first-layer dreams, or follow a single path for more direct evidence. The air, time, changed scenery and people you leave behind stay where you left them. Coming back to the same person resumes their clock. A timeout or a successful attack that wakes you costs the current layer. Your notes survive.
+
+On the invitation, press **C** or click the sedative to cycle through earned doses. Every run starts with Light selected. You can change it until you start the mission. The hotel does not count towards the layer limit.
+
+| Dose | How to earn it | Guest layers | Time per guest in extraction |
+| --- | --- | --- | --- |
+| Light | Available from the start | 1 | 60 seconds |
+| Sustained | Solve 2 different missions and return with keepsakes from 2 different dreamers | 2 | 90 seconds |
+| Deep | Solve 3 different missions and return with keepsakes from 4 different dreamers at depth 2 | 3 | 120 seconds |
+
+For training credit, examine a keepsake, wake voluntarily all the way back to the hotel and win the mission. A forced wake costs the current trip’s credit. You keep your notes and previous successful trips. With Light, visit Mira, wake, then visit Ada from the hotel. With Sustained, enter Ada from Mira’s world for a depth-two clue. Replays can train you on new dreamers even though the mission counts once. Your best recovery depth for each guest and completed stories are stored in `Mastery.json` beside graphics preferences.
+
+Try a different visual treatment through the Architect. Use “print this room as a cyanotype” or the direct rule `js:lens({style:"cyanotype"})`. The other looks are `afterglow`, `stained_glass`, `ink`, `gouache`, `noir`, `gilded`, `neon` and `natural`. The change stays in this world. Use `js:lens("reset")` for its original look, or Z to undo.
+
+**In the Frame** requires Sustained or Deep. This planting mission uses a fixed route with its own clocks. It begins in the same hotel. Stand near Mira, face her and press F. Look for Ada by the platform camera. Enter her dream the same way. The station clock is suspended while you’re in the archive. R brings you back one step. Each world retains its cast, props, timing and physics.
 
 <details>
 <summary>Clues for a second playthrough</summary>
@@ -270,21 +288,21 @@ Local examples include “first dance”, “group photo”, “make a peephole 
 
 ## Build and run
 
-On an Apple silicon Mac, open **After the Vows.app** in the Games folder to play the installed copy. The developer build below creates a separate local bundle. The current game uses Rust, GPUI, wgpu and Blood. No Swift build is needed.
+On an Apple silicon Mac, open **Oneiro.app** in the Games folder to play the installed copy. The developer build below creates a separate local bundle. The current game uses Rust, GPUI, wgpu and Blood. No Swift build is needed.
 
 Run from this directory with rustup, cargo, Xcode command line tools, Python 3, CMake, Ninja, tar, unzip, curl and shasum. Setup uses a project-local Rust toolchain when the pinned version is unavailable. It finds Blood 0.0.25 via `BLOOD`, the project cache or PATH, and can install a verified local copy on Apple silicon. SDK source archives are verified against pinned SHA-256 digests. The first setup can require network access.
 
 ```sh
 ./setup.sh
 ./run.sh --offline --seed 1737324
-./run.sh --frame
+./run.sh --frame  # Open the planting invitation. Equip Sustained or Deep before starting.
 ./run.sh --architect luna --guests sonnet
 ```
 
 Rebuild the local app with `./build.sh`. For changes to the native Jolt or Detour bridge run `./native.sh` first. Set `VOWS_NATIVE_LIBS` to use another native build directory. The Rust build compiles the three Blood packages and the QuickJS and Effekseer adapters from current source. The local app’s binary accepts the same arguments.
 
 ```sh
-"./After the Vows GPUI.app/Contents/MacOS/after-the-vows" --offline --seed 1737325
+"./Oneiro.app/Contents/MacOS/after-the-vows" --offline --seed 1737325
 ```
 
 The three reference extraction seeds are 1737324, 1737325 and 1737326. A normal launch picks a fresh variant of the first. Use `DREAM_SEED` or `--seed` to repeat a setup. `--agents codex|luna|terra|sonnet` selects a preset. `--offline` disables live sessions. `VOWS_MUTE=1` starts muted. `--portable` switches from native presentation to a GPUI image surface. The latter uses window-relative mouse deltas. Both paths have been checked on Apple silicon. Other operating systems still need platform dependencies, a compatible Blood toolchain and their own build and input tests.
@@ -303,6 +321,8 @@ The three reference extraction seeds are 1737324, 1737325 and 1737326. A normal 
 ffmpeg -n -framerate 30 -i .scratch/dragon/frame-%04d.png \
   -c:v libx264 -crf 15 -pix_fmt yuv420p .scratch/dragon.mp4
 ./run.sh --offline --rehearse takes/attention.json --seed 1737324
+./run.sh --offline --rehearse takes/descend.json --seed 1737325 --mastery 2 --at 0
+./run.sh --offline --shot .scratch/recital.png --seed 1737325 --layer Mira/Ada/Nico
 ./run.sh --bench --size 2263x1414
 ./run.sh --bench --size 2263x1414 --quality balanced
 ./run.sh --bench-edits --seed 1737324 --size 2263x1414 --quality high
@@ -313,6 +333,7 @@ VOWS_STRESS_SEEDS=720 cargo test --locked varied_full_receptions -- --ignored --
 VOWS_ALBUM_SEEDS=462 cargo test --locked varied_albums -- --ignored --nocapture
 ```
 
+- The [descent take](takes/descend.json) walks from the hotel through three guests, reads the keepsake and wakes three times. Use `--sequence .scratch/descend --take takes/descend.json` in place of `--rehearse takes/descend.json` to render the walk. The `--mastery` flag stages both training and dose for a capture (0 Light, 1 Sustained, 2 Deep). `--layer` stages the start of a shot at a particular guest or chain of guests. Neither option changes the saved profile.
 - For comparisons, use the same seed and size. The offscreen benchmark waits for the GPU on each frame. Optional `--quality high|balanced|performance` scales the supplied size for benchmarks, stills and sequences. The hidden native cadence test runs each preset at a simulated display refresh rate from 24 to 240 Hz and reports submission intervals, deferrals and host cost. It exercises GPUI and the native surface without measuring monitor scanout. Test runs ignore the player's saved profile.
 - `--bench-edits` emits JSON lines with timings for each local edit, the following simulation tick and the first synchronized offscreen frame. The scene includes an active dance, dream transitions, moving constructs, placement and undo. Each new moving design has its own cold sample. Craft placements use fresh geometry on each repetition. Clearing weather starts with two seconds of settled snow. Each summary reports its sample count and only includes p95 for 20 or more samples. Model, window and display latency are outside this measurement.
 - The default checks exercise Blood, the Python bridge, all Rust packages, offscreen cameras and hidden GPUI interaction. Hidden sessions use no speakers, model providers or OS cursor capture. The portable pass saves composites including the HUD. The native pass checks actual presentations. `--headless` skips the GPUI windows and still needs a GPU adapter.
@@ -324,6 +345,7 @@ VOWS_ALBUM_SEEDS=462 cargo test --locked varied_albums -- --ignored --nocapture
 
 ## Where to make changes
 
+- [Guest worlds](src/memories.json) define the host, cast, route stops, props, keepsake and art direction. [Descent and recall](src/memory.rs) transfer the active simulation. The mission’s `memories` block supplies its clue for each depth.
 - [Cast, clues and objectives](../wedding/missions.json), [schedules and marks](../wedding/situations.json), [individual routines](../wedding/rounds.json) and [the nested story](../layers/in_frame.json) are compiled inputs. The current two kinds of mission have authored rules. Adding another story with the same structure can reuse them.
 - [Scenery](../scenery/README.md) builds seeded geometry, sockets, materials and collision boxes. [Interaction](src/interaction.rs) validates proposed layouts before publishing an edit. [Navigation](src/navigation.rs) replans against changed geometry. The `js:` prefix accepts a bounded body in the same isolated QuickJS world editor used by the Architect.
 - [Game](src/game.rs), [events](src/events.rs) and [wardrobe](src/wardrobe.rs) connect movement to actual performances for eight named people and 32 projections. [Journey](src/journey.rs) suspends each parent world along with its Jolt bodies. [Effekseer](src/sparks.rs) supplies short-lived sprite sprays, [fire](src/fire.rs) handles fuel and moisture and [basin](src/basin.rs) handles ripples.

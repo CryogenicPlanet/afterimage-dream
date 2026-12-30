@@ -51,6 +51,48 @@
   },
   {
     "title": "The Glass Negative",
+    "memories": {
+      "Mira": {
+        "first": "The watch stopped when the portrait vanished. Two names circle that minute, {pair}.",
+        "second": "Inside the case, the last two letters of the thief’s signature read “{last}”.",
+        "third": "The hands run backward. You see {who} hide the portrait of Mira’s mother inside a coat."
+      },
+      "Julian": {
+        "first": "Two faces reflect in the rings at the door to Suite 302. You recognise {pair}.",
+        "second": "A signature on the print sleeve curves along the band. It ends in “{last}”.",
+        "third": "Turn the rings together and a scene comes into focus. {who} slips the print out of its sleeve."
+      },
+      "Ada": {
+        "first": "You see {pair} at the darkroom door. One has a picture under a coat.",
+        "second": "A signature on the stolen print sharpens in the viewfinder. It ends in “{last}”.",
+        "third": "An unexposed frame develops in your hand. It shows {who} taking the portrait."
+      },
+      "Nico": {
+        "first": "Pluck a string. You hear two voices by the print table, {pair}.",
+        "second": "Two notes spell the last letters of the name on the stolen sleeve, “{last}”.",
+        "third": "A voice plays back through the strings. “I took the photograph. Please don’t tell Mira.” It’s {who}."
+      },
+      "Tess": {
+        "first": "The wings carry a dusting of silver. Two people touched the fresh prints, {pair}.",
+        "second": "A scrap of the stolen sleeve clings to a wing. The signature ends in “{last}”.",
+        "third": "The wings unfold like a contact sheet. In the last picture {who} pockets the portrait."
+      },
+      "Leon": {
+        "first": "Only two pieces can reach the square where the picture lay. They bear the names {pair}.",
+        "second": "Under the king, a torn slip names whoever took the print. Only “{last}” remains.",
+        "third": "Tip the king. A tiny figure of {who} steps out carrying the missing portrait."
+      },
+      "Inez": {
+        "first": "The sand runs up to the last two signatures in the print ledger, {pair}.",
+        "second": "The grains settle over a signature for the missing print. Its last letters read “{last}”.",
+        "third": "Between the grains sits a receipt. {who} signed for the portrait of Mira’s mother."
+      },
+      "Omar": {
+        "first": "The wheel turns towards two luggage tags stained with photo emulsion. They belong to {pair}.",
+        "second": "A silver luggage tag is wrapped around the wheel. The thief’s name ends in “{last}”.",
+        "third": "In the reflection on the horn, {who} hides the stolen portrait inside a suitcase."
+      }
+    },
     "cover": "camera",
     "question": "Who stole the photograph?",
     "intro": "Someone stole the only photograph of Mira’s mother. Identify the thief before the guests leave.",
@@ -100,6 +142,48 @@
   },
   {
     "title": "Dead Air",
+    "memories": {
+      "Mira": {
+        "first": "A second hand ticks twice over the sound check. The two people still at the mic were {pair}.",
+        "second": "The recorder’s owner engraved one initial on the watch, “{initial}”.",
+        "third": "The dial becomes a mirror. In it, {who} tapes the recorder beneath the microphone."
+      },
+      "Julian": {
+        "first": "Two voices echo inside the bands just before the mic whistles. You recognise {pair}.",
+        "second": "The rings hum with a test call. The operator gives one initial, “{initial}”.",
+        "third": "One ring picks up a transmission. “{who} here. Go live when I give the signal.”"
+      },
+      "Ada": {
+        "first": "A photograph of the microphone shows two people with the case open, {pair}.",
+        "second": "A tiny label on the recorder comes into focus. Its owner signed it “{initial}”.",
+        "third": "The shutter fires on its own. The picture shows {who} wiring the mic to a transmitter."
+      },
+      "Nico": {
+        "first": "The strings repeat a sound check. Only {pair} knew which channel was live.",
+        "second": "A voice signs off on the hidden channel with the initial “{initial}”.",
+        "third": "The strings pick up the operator’s voice. “{who} here. Start when Julian speaks.”"
+      },
+      "Tess": {
+        "first": "A strand of cable loops around the wings. Two names are printed on the spool, {pair}.",
+        "second": "The wings beat out the first letter of the broadcaster’s name, “{initial}”.",
+        "third": "The wings beat in time with the tape. “I hid the recorder by the mic.” You recognise the voice of {who}."
+      },
+      "Leon": {
+        "first": "Two pieces guard the live microphone. The names on their bases are {pair}.",
+        "second": "Beneath the king sits the recorder’s battery. The owner scratched an initial into it, “{initial}”.",
+        "third": "The king splits open. Inside is a tape marked “{who} · Private feed · Wedding toast”."
+      },
+      "Inez": {
+        "first": "The glass shows two people signing out equipment before the toast, {pair}.",
+        "second": "A mic slip surfaces in the sand. The person who took it signed “{initial}”.",
+        "third": "The sand clears to reveal a signed instruction. “Keep my recorder running through the toast. {who}.”"
+      },
+      "Omar": {
+        "first": "Only two people handled the bag with the backup tape. The wheel traces their names, {pair}.",
+        "second": "A label in the steering column bears the recorder owner’s initial, “{initial}”.",
+        "third": "The car radio catches a private test. “It’s {who}. I hid the recorder by the microphone.”"
+      }
+    },
     "cover": "microphone",
     "question": "Who planted the recorder?",
     "intro": "Someone wired the wedding toast for a live broadcast. Identify the source.",

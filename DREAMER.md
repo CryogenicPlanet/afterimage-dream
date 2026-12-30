@@ -1,6 +1,6 @@
 # The Dreamer
 
-**[Play After the Vows](native/gpui/README.md)**. The current build uses GPUI, wgpu and Blood. Pick one of three extraction stories or enter In the Frame for a three-layer mission. The [mission catalog](native/wedding/missions.json), [nested story](native/layers/in_frame.json) and [scenery library](native/scenery/README.md) are the starting points for new work.
+**[Play Oneiro](native/gpui/README.md)**. The current build uses GPUI, wgpu and Blood. Start with After the Vows. In The Glass Negative and Dead Air, press F near a guest to enter their world and R to return. In the Frame has its own three-layer story. The [mission catalog](native/wedding/missions.json), [nested story](native/layers/in_frame.json) and [scenery library](native/scenery/README.md) are the starting points for new work.
 
 ## Earlier design notes · Night Service
 

@@ -166,6 +166,8 @@ pub struct Mission {
     #[serde(default)]
     pub cover: Cover,
     pub question: String,
+    #[serde(default)]
+    pub memories: Option<std::collections::BTreeMap<String, crate::memory::Clues>>,
     pub intro: String,
     pub lead: String,
     pub secret: String,
@@ -305,6 +307,15 @@ pub static MISSIONS: LazyLock<Vec<Mission>> = LazyLock::new(|| {
     let m: Vec<Mission> =
         serde_json::from_str(include_str!("../../wedding/missions.json")).unwrap();
     for mission in &m {
+        if let Some(clues) = &mission.memories {
+            for host in NAMES {
+                assert!(
+                    clues.contains_key(host),
+                    "{} needs a keepsake for {host}",
+                    mission.title
+                );
+            }
+        }
         if let Some(slot) = &mission.alignment_clue {
             let clue = &mission.clues[slot];
             assert!(

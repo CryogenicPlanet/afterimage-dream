@@ -1,6 +1,15 @@
-# After the Vows playtest · 28 December 2026
+# Oneiro playtest
 
-The installed copy lives at `~/general/games/After the Vows.app`. See the [field guide](README.md) for controls, launch flags, file locations and repeatable checks. Use **P** on the invitation to choose a provider. The clock starts on entry.
+## Training and dream travel · 30 December 2026
+
+1. On a new profile, select **In the Frame**. Enter, movement and clicking should leave you at the invitation. Choose **After the Vows** and solve it. The tutorial stays in the hotel.
+2. Select **The Glass Negative** with Light. Face a named guest and press **F**. Find the keepsake, use **E**, check the clue with **N** and close the notebook. Check that another dive is unavailable. Return with **R**. Visit a different guest, bring the second clue back and win.
+3. Select **In the Frame** again. The invitation should still block entry until you choose Sustained with **C** or click the dose. Select **Dead Air** and choose Sustained. Dive through two different guests and examine the second guest’s keepsake. Return twice. Check the parent clocks, local edits and notebook. Repeat for different second guests. A kick on the way out keeps the notes but cancels training for that trip.
+4. After three different wins and four different second-layer recoveries on wins, restart the app. Check that Deep is now available and Light is still selected by default. Choose Deep in an extraction. Try Mira → Ada → Nico, examine the lyre and wake three times.
+
+## After the Vows playtest · 28 December 2026
+
+The installed copy lives at `~/general/games/Oneiro.app`. See the [field guide](README.md) for controls, launch flags, file locations and repeatable checks. Use **P** on the invitation to choose a provider. The clock starts on entry.
 
 ## 29 December · Seeing the Architect at work
 

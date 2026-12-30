@@ -87,8 +87,11 @@ pub struct View<'a> {
     pub environment: Cow<'a, crate::environment::Environment>,
     pub present: [bool; CAST],
     pub depth: dream_layers::Depth,
+    pub scene_id: u32,
+    pub room_style: Option<dream_layers::SceneStyle>,
     pub lamp: bool,
     pub transition: f32,
+    pub returning: bool,
     pub camera: Camera,
     pub zoom: f32,
     /// Actual optical magnification, independent of camera and print framing.

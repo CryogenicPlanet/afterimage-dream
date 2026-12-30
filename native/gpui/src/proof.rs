@@ -122,6 +122,15 @@ pub fn capture(res: &Resources, seed: u32, dir: &Path, size: [u32; 2]) -> Result
     Ok(())
 }
 
+// Rehearsals and simulation fixtures have no career or player save. The
+// live invitation uses select_planting and the player's chosen sedative.
+impl Game {
+    pub(super) fn enable_frame(&mut self) {
+        self.select_planting();
+        self.dives.loadout = crate::mastery::Loadout::staged(1);
+    }
+}
+
 pub fn memory(r: &mut Renderer, seed: u32, dir: &Path) -> Result<()> {
     let mut g = Game::new(seed)?;
     g.enable_frame();
@@ -177,7 +186,12 @@ pub fn benchmark(res: &Resources, seed: u32, size: [u32; 2], still: &Still) -> R
     let mut r = still.renderer(res, size)?;
     let size = r.size();
     let mut g = still.simulate(seed)?;
-    if still.camera.is_none() && still.rule.is_none() && still.seconds == 0. && still.depth == 0 {
+    if still.camera.is_none()
+        && still.rule.is_none()
+        && still.seconds == 0.
+        && still.depth == 0
+        && still.sleepers.is_empty()
+    {
         g.rule("stage('dance')", 0)?;
         advance(&mut g, 9.);
     }
@@ -220,6 +234,8 @@ pub struct Still<'a> {
     pitch: Option<f32>,
     rule: Option<&'a str>,
     depth: usize,
+    sleepers: Vec<usize>,
+    mastery: u8,
 }
 pub fn vantage(from: Option<&str>, to: Option<&str>) -> Result<Option<Camera>> {
     use glam::{Vec3, Vec3Swizzles};
@@ -249,6 +265,28 @@ pub fn vantage(from: Option<&str>, to: Option<&str>) -> Result<Option<Camera>> {
     Ok(camera)
 }
 
+/// Find a nearby, visible spot in the active room for a staged transition.
+/// The normal focus, stasis, sight and dream checks still apply.
+pub(crate) fn face_guest(g: &mut Game, who: usize) -> Result<()> {
+    ensure!(g.alive(who), "{} is absent here", crate::data::NAMES[who]);
+    let p = g.people[who].pos;
+    let original = g.camera;
+    for r in [2.1, 1.3, 0.86] {
+        for i in 0..24 {
+            let eye = p + crate::data::heading(i as f32 * std::f32::consts::TAU / 24.) * r;
+            if !g.nav.player(eye, 0.) {
+                continue;
+            }
+            g.camera = camera(eye, p, 0.);
+            if g.focus() == Some(who) && g.can_talk(who) {
+                return Ok(());
+            }
+        }
+    }
+    g.camera = original;
+    anyhow::bail!("Unable to approach {}", crate::data::NAMES[who])
+}
+
 impl<'a> Still<'a> {
     pub fn new(
         from: Option<&str>,
@@ -265,11 +303,27 @@ impl<'a> Still<'a> {
             (0.0..=600.).contains(&seconds),
             "Expected a time between 0 and 600 seconds"
         );
+        let mut sleepers = Vec::new();
         let depth = match layer.unwrap_or("hotel") {
             "hotel" => 0,
             "platform" => 1,
             "archive" => 2,
-            _ => anyhow::bail!("Choose hotel, platform or archive"),
+            path => {
+                for name in path.split('/') {
+                    let who = crate::data::NAMES
+                        .iter()
+                        .position(|s| s.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("Choose hotel, platform, archive, or a named dreamer")
+                        })?;
+                    ensure!(
+                        !sleepers.contains(&who) && sleepers.len() < 3,
+                        "Use up to three different dreamers"
+                    );
+                    sleepers.push(who);
+                }
+                0
+            }
         };
         let walk = walk.unwrap_or("0").parse::<f32>()?;
         let pitch = pitch.map(str::parse::<f32>).transpose()?;
@@ -284,6 +338,8 @@ impl<'a> Still<'a> {
         Ok(Self {
             graphics: Default::default(),
             depth,
+            mastery: sleepers.len().saturating_sub(1) as u8,
+            sleepers,
             walk,
             pitch: pitch.map(f32::to_radians),
             camera,
@@ -310,6 +366,17 @@ impl<'a> Still<'a> {
     }
     /// Reproduce the delay until the live rule landed. Occupancy and
     /// sight lines depend on where guests were at the time of the edit.
+    pub fn mastery(mut self, tier: Option<&str>) -> Result<Self> {
+        if let Some(value) = tier {
+            let tier = value.parse::<u8>()?;
+            ensure!(
+                tier <= 2 && tier >= self.mastery,
+                "Use mastery 0, 1 or 2 with enough layers for this path"
+            );
+            self.mastery = tier;
+        }
+        Ok(self)
+    }
     pub fn before_rule(mut self, seconds: Option<&str>, request: Option<&'a str>) -> Result<Self> {
         ensure!(
             request.is_none_or(|s| self.rule.is_some() && !s.trim().is_empty() && s.len() <= 4096),
@@ -356,6 +423,22 @@ impl<'a> Still<'a> {
             g.camera = camera(p + vec2(0., range), p, 0.);
             g.enter_dream()?;
             advance(&mut g, 1.);
+        }
+        if self.depth == 0 {
+            g.dives.loadout = crate::mastery::Loadout::staged(self.mastery);
+        }
+        if !self.sleepers.is_empty() {
+            ensure!(
+                g.can_dive(),
+                "Use a layered extraction such as --seed 1737325"
+            );
+            // Staged captures use the real F transition. Grant the required
+            // skill only to this in-memory run and never write a profile.
+            for &who in &self.sleepers {
+                face_guest(&mut g, who)?;
+                g.enter_dream()?;
+                advance(&mut g, 1.);
+            }
         }
         if let Some(rule) = self.rule {
             let aim = self

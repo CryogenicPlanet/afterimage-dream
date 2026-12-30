@@ -26,7 +26,7 @@ impl Game {
         match self.set.depth {
             Depth::Hotel => Some(self.people[crate::data::role("photographer")].pos),
             Depth::Platform => self.location("camera"),
-            Depth::Archive => None,
+            Depth::Archive | Depth::Memory => None,
         }
     }
 

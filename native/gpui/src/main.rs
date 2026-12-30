@@ -36,7 +36,9 @@ mod interaction;
 mod journal;
 mod journey;
 mod life;
+mod mastery;
 mod mechanism;
+mod memory;
 mod mezzanine;
 mod mobius;
 mod native;
@@ -83,6 +85,8 @@ fn fresh_seed() -> u32 {
         .as_nanos()
         % 3_000_000) as u32
 }
+const GAME_TITLE: &str = "Oneiro";
+
 fn main() -> Result<()> {
     use std::collections::BTreeMap;
     let mut args = std::env::args().skip(1);
@@ -91,7 +95,7 @@ fn main() -> Result<()> {
         let data = match key.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "After the Vows GPUI [--seed NUMBER] [--frame] [--offline] [--portable] [--size 1280x800]
+                    "Oneiro [--seed NUMBER] [--frame] [--offline] [--portable] [--size 1280x800]
   --environment FILE.json    Landscape and sky, or named profiles\nLive models (uses the selected signed-in local CLI)
   --agents codex|luna|terra|sonnet    [--architect MODEL] [--guests MODEL]
   --agent-check DIR    Three synthetic live turns, no display or audio.
@@ -102,7 +106,7 @@ Offline checks
   --shot FILE.png | --bench | --bench-edits | --rehearse INPUT.json | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
     [--quality high|balanced|performance]  Scale --size and set reflection and shadow detail for shots, sequences and benchmarks.
     [--observe-from x,y,z --observe-to x,y,z]  Fixed witness camera on a sequence
-    [--layer hotel|platform|archive] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--request TEXT] [--before-rule SECONDS] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
+    [--layer hotel|platform|archive|Mira/Ada/Nico] [--mastery 0|1|2] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--request TEXT] [--before-rule SECONDS] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
   --smoke DIR | --smoke-native DIR   (requires --features ui-checks)"
                 );
                 return Ok(());
@@ -125,6 +129,7 @@ Offline checks
             | "--pan"
             | "--observe-from"
             | "--observe-to"
+            | "--mastery"
             | "--take"
             | "--environment"
             | "--export-environment"
@@ -183,6 +188,7 @@ Offline checks
                 "--from",
                 "--to",
                 "--rule",
+                "--mastery",
                 "--layer"
             ]
             .into_iter()
@@ -264,6 +270,7 @@ Offline checks
             arg("--pitch"),
         )?
         .quality(quality)
+        .mastery(arg("--mastery"))?
         .before_rule(arg("--before-rule"), arg("--request"))?;
         if let Some(input) = arg("--rehearse") {
             return shot.rehearse(seed, input.as_ref());

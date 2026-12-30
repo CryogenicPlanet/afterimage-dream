@@ -13,10 +13,16 @@ pub(crate) mod breach;
 use breach::Mount;
 #[path = "chairs.rs"]
 pub(crate) mod chairs;
+#[path = "dream_stage.rs"]
+mod dream_stage;
 #[path = "finishing.rs"]
 mod finishing;
 #[path = "interiors.rs"]
 mod interiors;
+#[path = "ivories.rs"]
+mod ivories;
+#[path = "meridian.rs"]
+mod meridian;
 #[path = "service.rs"]
 pub(crate) mod service;
 use std::{

@@ -82,7 +82,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let power=f.weather.x;
     let day=.045+.955*power;
     let garden=select(0.,1.-smoothstep(-8.4,-7.5,p.z),f.scene.x==0.);
-    let studio=step(1.5,f.scene.x);
+    let studio=select(0.,1.,f.scene.x==2.);
     let station=select(0.,1.,f.scene.x==1.);
     // The reflected hotel shares the original room's baked lamp field.
     let reflected=f.fabric.w>0. && p.y>f.fabric.w*.5 && p.y<f.fabric.w+.25 &&
@@ -156,7 +156,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             stage+=(vec3f(.12,.043,.024)*(1.-a)+vec3f(.081,.069,.063))*nook;
         }
     }
-    let outdoors=saturate(garden+.51*station+.58*studio);
+    let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
     var irradiance=stage*day;
     let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x);

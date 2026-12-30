@@ -239,6 +239,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
 
 pub struct Game {
     pub frame: Option<Box<Journey>>,
+    pub dives: crate::memory::Dives,
     pub set: Set,
     pub dream: Dream,
     pub r: Reception,
@@ -304,19 +305,28 @@ impl Game {
         Self::load(seed, Depth::Hotel, None)
     }
     pub(crate) fn load(seed: u32, depth: Depth, parent: Option<&Dynamics>) -> Result<Self> {
-        let set = Set::new(depth);
+        Self::load_scene(seed, Set::new(depth), parent)
+    }
+    pub(crate) fn load_scene(seed: u32, set: Set, parent: Option<&Dynamics>) -> Result<Self> {
+        let depth = set.depth;
         let dream = Dream::new(seed);
         let mut mood = Mood::new(&dream);
         if let Some(room) = set.room() {
-            let scene = match room.style {
-                dream_layers::SceneStyle::Rail => "rail",
-                dream_layers::SceneStyle::Conservatory => "conservatory",
+            use crate::environment::Environment;
+            use dream_layers::SceneStyle;
+            let profile = match (set.memory, room.style) {
+                (Some(world), _) => Environment::customized(&room.host, &world.environment),
+                (None, SceneStyle::Rail) => Environment::profile("rail"),
+                (None, SceneStyle::Conservatory) => Environment::profile("conservatory"),
+                (None, SceneStyle::Pavilion) => Environment::profile("pavilion"),
             };
-            let profile = crate::environment::Environment::profile(scene);
             mood.origin = Some(profile);
             mood.environment = profile.clone();
             mood.props.clear();
             mood.snow = if depth == Depth::Platform { 0.28 } else { 0. };
+            if let Some(world) = set.memory {
+                mood.snow = world.snow;
+            }
         }
         let hotel = Hotel::stage(&dream, &mood, &set);
         let landscape = &mood.environment.landscape;
@@ -359,20 +369,21 @@ impl Game {
         let people = cast(seed, &nav, &set, &mood);
         let r = Reception::new(
             dream.answer,
-            if parent.is_some() {
+            if set.room().is_some() {
                 86400
             } else {
                 dream.program().seconds
             },
         );
         let mut director = Director::new(&dream);
-        if parent.is_some() {
+        if set.room().is_some() {
             director.pending.clear();
         }
         let intro = format!("{}\n{}", dream.mission().intro, dream.mission().lead);
         Ok(Self {
             set,
             frame: None,
+            dives: Default::default(),
             dream,
             crossings: 0,
             cascade_clock: Default::default(),
@@ -554,6 +565,8 @@ impl Game {
         } else if self.can_talk(i) {
             if self.next_host() == Some(i) {
                 "       E   Talk       F   Enter dream"
+            } else if self.set.memory.is_some() && self.dives.depth() >= self.dives.limit() {
+                "       E   Talk       R   Wake"
             } else {
                 "       E   Talk"
             }
@@ -572,7 +585,7 @@ impl Game {
         self.mode == Mode::Chat(Channel::Guest(i))
     }
     pub fn start(&mut self) {
-        if self.r.outcome != 0 {
+        if self.r.outcome != 0 || !self.ready_to_start() {
             return;
         }
         self.started = true;
@@ -615,7 +628,7 @@ impl Game {
         camera.pitch = (camera.pitch - dy * scale).clamp(-1.35, 1.35);
     }
     pub fn answer(&mut self, i: usize) {
-        if self.frame.is_some() {
+        if self.frame.is_some() || self.set.memory.is_some() {
             return;
         }
         if self.time() < self.guess_at || !(2..=5).contains(&i) || self.r.outcome != 0 {
@@ -630,6 +643,9 @@ impl Game {
         }
     }
     pub fn ending(&self) -> String {
+        if self.set.memory.is_some() {
+            return "The memory breaks.".into();
+        }
         if self.frame.is_some() {
             return match self.r.outcome {
                 1 => crate::journey::SCRIPT.complete.clone(),
@@ -654,7 +670,14 @@ impl Game {
         self.r.step(event);
         if self.r.outcome != 0 {
             self.mode(Mode::Play);
-            self.record("End", &self.ending());
+            self.record(
+                if self.set.memory.is_some() {
+                    "Kick"
+                } else {
+                    "End"
+                },
+                &self.ending(),
+            );
             self.say(self.ending(), 1e4);
             return;
         }
@@ -768,10 +791,14 @@ impl Game {
         self.stance.eye() + 0.15
     }
     pub(crate) fn headroom(&self, p: Vec2) -> f32 {
-        let ceiling = match self.set.depth {
-            Depth::Hotel => headroom(p),
-            Depth::Platform => 2.86 + (1. - (p.x / 7.29).powi(2)).max(0.).sqrt() * 4.37,
-            Depth::Archive => 1.81 + (1. - (p.x / 5.29).powi(2)).max(0.).sqrt() * 3.3,
+        use dream_layers::SceneStyle;
+        let ceiling = match self.set.room().map(|r| r.style) {
+            None => headroom(p),
+            Some(SceneStyle::Rail) => 2.86 + (1. - (p.x / 7.29).powi(2)).max(0.).sqrt() * 4.37,
+            Some(SceneStyle::Conservatory) => {
+                1.81 + (1. - (p.x / 5.29).powi(2)).max(0.).sqrt() * 3.3
+            }
+            Some(SceneStyle::Pavilion) => 4.68,
         };
         self.mood
             .environment
@@ -1296,6 +1323,7 @@ impl Game {
             self.poses.remember(&self.people, self.director.pose());
             self.simulate();
             if self.r.outcome != 0 {
+                self.kick_if_needed();
                 return;
             }
             // A queued rule can change the rate for the rest of the frame.
@@ -1317,6 +1345,7 @@ impl Game {
             let remainder = std::mem::take(&mut self.step_fraction);
             self.simulate();
             self.step_fraction = remainder;
+            self.kick_if_needed();
         }
     }
     fn simulate(&mut self) {
@@ -1513,7 +1542,10 @@ impl Game {
             environment: std::borrow::Cow::Borrowed(&self.mood.environment),
             present: self.set.present,
             depth: self.set.depth,
+            scene_id: self.scene_id() as u32,
+            room_style: self.set.room().map(|r| r.style),
             lamp: self.set.lamp,
+            returning: self.set.returning,
             transition: ((self.set.transition - self.ui_time()) / 0.85).clamp(0., 1.),
             camera,
             lens_power: self.optics.power(),
