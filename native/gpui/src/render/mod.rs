@@ -275,6 +275,10 @@ struct Instances {
     covered: bool,
     groups: Option<venue::Groups>,
 }
+fn live_instance(inst: &geometry::Instance) -> bool {
+    inst.transform != Mat4::ZERO && inst.transform.determinant() != 0.
+}
+
 impl Instances {
     fn scene() -> Self {
         Self {
@@ -294,26 +298,39 @@ impl Instances {
         if let Some(groups) = &mut self.groups {
             groups.clear();
         }
-        self.alpha_start = batch.opaque.len();
         self.covered = self.groups.is_some();
-        for (&key, list) in batch.opaque.iter().chain(&batch.alpha) {
-            let cache_key = mesh_key(key);
-            let mesh = meshes
-                .entry(cache_key)
-                .or_insert_with(|| Geometry::new(d, key, batch, self.groups.is_some()));
-            if mesh.design.is_none() && batch.designs.contains(&key) {
-                mesh.design = Some(Box::new(practicals::Design::new(batch, key)));
-            }
-            let start = self.scratch.len() as u32;
-            if let Some(groups) = &mut self.groups {
-                if self.draws.len() < self.alpha_start {
-                    self.covered &= mesh.covered && list.iter().all(|i| covered_instance(i.params));
+        for (opaque, map) in [(true, &batch.opaque), (false, &batch.alpha)] {
+            for (&key, list) in map {
+                let start = self.scratch.len() as u32;
+                for &inst in list {
+                    if live_instance(&inst) {
+                        self.scratch.push(inst);
+                    }
                 }
-                groups.add(key, mesh, list, start, self.draws.len() < self.alpha_start);
+                let end = self.scratch.len() as u32;
+                if start == end {
+                    continue;
+                }
+                let live = &self.scratch[start as usize..end as usize];
+                let cache_key = mesh_key(key);
+                let mesh = meshes
+                    .entry(cache_key)
+                    .or_insert_with(|| Geometry::new(d, key, batch, self.groups.is_some()));
+                if mesh.design.is_none() && batch.designs.contains(&key) {
+                    mesh.design = Some(Box::new(practicals::Design::new(batch, key)));
+                }
+                if let Some(groups) = &mut self.groups {
+                    if opaque {
+                        self.covered &=
+                            mesh.covered && live.iter().all(|i| covered_instance(i.params));
+                    }
+                    groups.add(key, mesh, live, start, opaque);
+                }
+                self.draws.push((cache_key, start..end));
             }
-            self.scratch.extend_from_slice(list);
-            self.draws
-                .push((cache_key, start..self.scratch.len() as u32));
+            if opaque {
+                self.alpha_start = self.draws.len();
+            }
         }
         if self.scratch.is_empty() {
             return;
@@ -769,6 +786,7 @@ pub struct Renderer {
     foreground: Instances,
     revision: Option<u64>,
     instance_revision: u64,
+    lamps_revision: u64,
     wardrobe: Wardrobe,
     cast: Vec<Model>,
     tears: [Tear; CAST],
@@ -1036,6 +1054,7 @@ impl Renderer {
             foreground: Instances::scene(),
             revision: None,
             instance_revision: 0,
+            lamps_revision: 0,
             wardrobe,
             cast,
             tears: [Tear::default(); CAST],
@@ -1515,7 +1534,10 @@ impl Renderer {
                     || v.venue.room.opaque.contains_key(k)
                     || v.venue.room.alpha.contains_key(k)
             });
+        }
+        if self.revision != Some(v.revision) || self.lamps_revision != v.venue.lamps_revision {
             self.fields.bake(q, &v.venue);
+            self.lamps_revision = v.venue.lamps_revision;
         }
         // A moving fixture changes culling bounds and instance transforms,
         // without invalidating room meshes, baked lighting or actor trails.
@@ -2097,5 +2119,44 @@ mod tests {
         let (ev_after, ins_after) = sync_movers(&mut cache, &fg_after, 0.);
         assert!(ev_after > 0);
         assert_eq!(ins_after, 0);
+    }
+
+    #[test]
+    fn hidden_zero_instances_are_filtered_out_of_gpu_batches() {
+        use glam::Vec3Swizzles;
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let form = dream_scenery::form("table", 2).unwrap();
+        let tc = glam::vec3(6.55, form.height, -4.85);
+        let glass = dream_scenery::table_items(2)
+            .into_iter()
+            .find(|it| matches!(it.part, dream_scenery::TablePart::Glass(true)))
+            .unwrap();
+        let gw = glam::vec3(6.55, 0., -4.85) + glass.at;
+        let dir = (gw - tc).xz().normalize();
+        let start = gw.xz() - dir * 0.22;
+        let rule = format!(
+            "const p=craft('Puck',{:.4},{:.4},[box('brass',[0,0.03,0],[0.14,0.06,0.14])]);
+             styleProp('Puck',{:.4},{:.4},{{lift:{:.4}}});
+             loose(p,{{mass:0.7,friction:0.04,velocity:[{:.4},0,{:.4}]}});",
+            start.x,
+            start.y,
+            start.x,
+            start.y,
+            form.height + 0.002,
+            dir.x * 3.0,
+            dir.y * 3.0
+        );
+        g.rule(&rule, 0).unwrap();
+        for _ in 0..12 {
+            g.tick();
+        }
+        let table_key = Shape::Recipe("table", 2, 1_f32.to_bits(), false);
+        let rows = &g.hotel.room.opaque[&table_key];
+        assert!(rows.iter().any(|i| i.transform == Mat4::ZERO));
+        assert!(
+            rows.iter().filter(|i| live_instance(i)).count() == 0,
+            "hidden intact table instance must be excluded from GPU upload and culling groups"
+        );
     }
 }

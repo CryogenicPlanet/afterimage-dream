@@ -150,6 +150,28 @@ pub struct Loose {
     pub(crate) custom: Option<loose::CustomBody>,
 }
 impl Loose {
+    pub(crate) fn geometry(&self) -> (Vec3, Vec3, Option<f32>, f32) {
+        match &self.custom {
+            Some(c) => {
+                let local_c = if c.sphere_radius.is_some() {
+                    Vec3::ZERO
+                } else {
+                    c.local_center()
+                };
+                (
+                    local_c,
+                    (c.bounds_max - c.bounds_min) * 0.5,
+                    c.sphere_radius,
+                    c.mass,
+                )
+            }
+            None => {
+                let half = self.size * 0.5;
+                let mass = (self.size.x * self.size.y * self.size.z * 600.).clamp(2., 25.);
+                (Vec3::ZERO, half, None, mass)
+            }
+        }
+    }
     pub(crate) fn center(&self) -> Vec3 {
         self.pose.transform_point3(self.custom.as_ref().map_or(Vec3::ZERO, loose::CustomBody::local_center))
     }

@@ -268,6 +268,11 @@ impl Registry {
     pub fn get(&self, id: &str) -> Option<&Fixture> {
         self.all.iter().find(|s| s.id == id)
     }
+    pub(crate) fn set_spill(&mut self, i: usize, spill: crate::hotel::service::Spill) {
+        let id = self.all[i].id.clone();
+        self.all[i].patch.spill = Some(Box::new(spill.clone()));
+        self.edits.entry(id).or_default().spill = Some(Box::new(spill));
+    }
     pub fn validate(&self) -> anyhow::Result<()> {
         if let Some(issue) = &self.problem {
             anyhow::bail!("{issue}");

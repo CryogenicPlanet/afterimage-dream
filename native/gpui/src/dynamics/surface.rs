@@ -6,6 +6,11 @@ use crate::flight::Push;
 use std::sync::LazyLock;
 
 impl Dynamics {
+    /// Apply a physical impulse in N·s directly to a loose body by Jolt handle.
+    pub(crate) fn impulse_loose(&self, id: i32, impulse: Vec3, at: Vec3) -> bool {
+        impulse.is_finite() && at.is_finite() && self.engine.impulse(id, impulse, at)
+    }
+
     /// Apply up to `peak` N·s to each loose case or gift. Use the nearest
     /// point on its oriented box so an off-centre strike also imparts spin.
     /// Falloff uses squared remaining range. Returns the number pushed.

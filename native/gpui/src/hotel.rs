@@ -223,6 +223,7 @@ pub struct Hotel {
     pub(crate) crafts: CraftCache,
     surfaces: fixturecast::Surfaces,
     pub revision: u64,
+    pub(crate) lamps_revision: u64,
     pub bulbs: Vec<LightPoint>,
     pub lamps: Vec<crate::stage::Lamp>,
     pub stands: Vec<Prop>,
@@ -250,6 +251,9 @@ impl Hotel {
         if self.chairs.still() && self.service.still() {
             self.layout = None;
         }
+    }
+    pub(super) fn lamps_changed(&mut self) {
+        self.lamps_revision = REV.fetch_add(1, Ordering::Relaxed);
     }
     #[cfg(test)]
     pub fn new(d: &Dream, w: &Mood) -> Self {

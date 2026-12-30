@@ -9,7 +9,11 @@ use crate::{
 use dream_scenery::{TableItem, TablePart as Part, table_items};
 use glam::Vec3Swizzles;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+
+#[path = "service/contact.rs"]
+mod contact;
+pub(crate) use contact::SweepLeg;
 
 // A full service has 72 pieces. Bound both the retained motion records and
 // the extra draws across a room full of user-placed tables. No Jolt slots.
@@ -17,12 +21,54 @@ const LIMIT: usize = 384;
 const SHARDS: usize = 5;
 // Socket n owns the stem or intact setting at n * STRIDE, followed by its shards.
 const STRIDE: usize = 1 + SHARDS;
+const TABLE_CANDLES: u8 = 4;
+
 fn shard(velocity: Vec3, i: usize) -> (f32, Vec3) {
     let angle = i as f32 * TAU / SHARDS as f32;
     (
         angle,
         velocity * (0.66 + hash(i) * 0.43) + radial(angle) * 0.87,
     )
+}
+
+fn kicked_part(part: Part, broken: bool) -> Part {
+    match part {
+        Part::Candle(ci, _) => Part::Candle(ci, false),
+        Part::Glass(_) => if broken { Part::Stem } else { Part::Glass(false) },
+        other => other,
+    }
+}
+
+fn wine_pose(frame: Mat4, index: usize, item: TableItem, wine: Vec2) -> Mat4 {
+    let pos = item.at + Vec3::Y * 0.002 + xz(wine.normalize_or_zero(), 0.) * 0.075;
+    frame
+        * at(pos, crate::data::bearing(wine))
+        * Mat4::from_scale(vec3(0.86 + hash(index) * 0.4, 1., 0.67 + wine.length() * 0.12))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ContactTarget<'a> {
+    Fixture(&'a str),
+    Prop(&'a Arc<()>),
+}
+
+pub(crate) fn record_kicks(patch: &mut Alteration, seed: u32, added: &[Kick]) {
+    let spill = patch.spill.get_or_insert_with(|| {
+        Box::new(Spill {
+            seed,
+            kicks: Vec::new(),
+            flights: BTreeMap::new(),
+        })
+    });
+    for &k in added {
+        if let Some(old) = spill.kicks.iter_mut().find(|old| old.index == k.index) {
+            // Only intact pieces can receive another impulse.
+            spill.flights.remove(&(k.index as usize * STRIDE));
+            *old = k;
+        } else {
+            spill.kicks.push(k);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,16 +93,12 @@ struct Flight {
 }
 
 fn acceleration(gravity: f32, scale: f32) -> f32 {
-    if gravity < 0.0001 {
-        0.
-    } else {
-        9.81 * gravity / scale
-    }
+    if gravity < 0.0001 { 0. } else { 9.81 * gravity / scale }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Kick {
+pub(crate) struct Kick {
     index: u8,
     tick: u32,
     velocity: Vec3,
@@ -81,7 +123,7 @@ pub(crate) struct Response {
 
 #[derive(Default, Clone)]
 pub(crate) struct Service {
-    tables: Vec<Table>,
+    pub(crate) tables: Vec<Table>,
     moving: Vec<Motion>,
 }
 
@@ -140,13 +182,18 @@ impl Service {
 }
 
 #[derive(Clone)]
-struct Table {
+pub(crate) struct Table {
     owner: SurfaceOwner,
     seed: u32,
     frame: Mat4,
+    inv_frame: Mat4,
+    items: Arc<[TableItem]>,
+    bounds: [Vec3; 2],
     // One combined receiver before impact, one per socket afterwards.
     rows: Vec<Row>,
     shards: Vec<(Socket, Row)>,
+    lamps: std::ops::Range<usize>,
+    lit_candles: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -157,29 +204,40 @@ struct Row {
     upper: Option<(usize, Option<usize>)>,
 }
 
+fn place_setting(b: &mut Batch, part: Part, pose: Mat4, style: Option<&Alteration>) {
+    b.setting(part, pose);
+    if let Some(patch) = style {
+        for (map, alpha) in [(&mut b.opaque, false), (&mut b.alpha, true)] {
+            if let Some(inst) = map.get_mut(&Shape::Setting(part, alpha)).and_then(|v| v.last_mut()) {
+                patch.apply_surface(inst);
+            }
+        }
+    }
+}
+
 impl Row {
-    fn place(b: &mut Batch, part: Part, pose: Mat4) -> Self {
+    fn alpha_shape(self) -> Shape {
+        match self.shape {
+            Shape::Setting(p, _) => Shape::Setting(p, true),
+            Shape::Recipe(k, s, g, _) => Shape::Recipe(k, s, g, true),
+            _ => unreachable!(),
+        }
+    }
+
+    fn place(b: &mut Batch, part: Part, pose: Mat4, style: Option<&Alteration>) -> Self {
         let shape = Shape::Setting(part, false);
-        b.setting(part, pose);
+        place_setting(b, part, pose, style);
         Self {
             shape,
             slot: b.opaque[&shape].len() - 1,
-            alpha: b
-                .alpha
-                .get(&Shape::Setting(part, true))
-                .map(|v| v.len() - 1),
+            alpha: b.alpha.get(&Shape::Setting(part, true)).map(|v| v.len() - 1),
             upper: None,
         }
     }
 
     fn mirror(&mut self, b: &Batch) {
         let upper = self.slot + b.opaque[&self.shape].len();
-        let alpha = self.alpha.map(|i| {
-            let Shape::Setting(p, _) = self.shape else {
-                unreachable!()
-            };
-            i + b.alpha[&Shape::Setting(p, true)].len()
-        });
+        let alpha = self.alpha.map(|i| i + b.alpha[&self.alpha_shape()].len());
         self.upper = Some((upper, alpha));
     }
 
@@ -191,12 +249,14 @@ impl Row {
     fn set(self, b: &mut Batch, pose: Mat4) {
         for (i, a, m) in self.places() {
             b.opaque.get_mut(&self.shape).unwrap()[i].transform = m * pose;
-            if let Some(slot) = a
-                && let Shape::Setting(p, _) = self.shape
-            {
-                b.alpha.get_mut(&Shape::Setting(p, true)).unwrap()[slot].transform = m * pose;
+            if let Some(slot) = a {
+                b.alpha.get_mut(&self.alpha_shape()).unwrap()[slot].transform = m * pose;
             }
         }
+    }
+
+    fn hide(self, b: &mut Batch) {
+        self.set(b, Mat4::ZERO);
     }
 }
 
@@ -207,6 +267,15 @@ struct Motion {
     row: Row,
     frame: Mat4,
     path: Path,
+}
+
+#[derive(Clone, Copy)]
+struct PlaceCtx<'a> {
+    draw_base: Mat4,
+    frame: Mat4,
+    owner: SurfaceOwner,
+    style: Option<&'a Alteration>,
+    now: Option<u32>,
 }
 
 impl Hotel {
@@ -234,18 +303,26 @@ impl Hotel {
             unreachable!()
         };
         let base = draws.last().unwrap().transform;
+        let frame = edit * base;
+        let items: Arc<[TableItem]> = Arc::from(table_items(seed));
         let mut table = Table {
             owner,
             seed,
-            frame: edit * base,
+            frame,
+            inv_frame: frame.inverse(),
+            bounds: contact::intact_table_bounds(&items),
+            items: items.clone(),
             rows: Vec::new(),
             shards: Vec::new(),
+            lamps: first_lamp..self.lamps.len(),
+            lit_candles: TABLE_CANDLES,
         };
         let Some(spill) = &patch.spill else {
+            let alpha_key = Shape::Recipe("table", seed, g, true);
             table.rows.push(Row {
                 shape,
                 slot: draws.len() - 1,
-                alpha: None,
+                alpha: self.room.alpha.get(&alpha_key).map(|v| v.len() - 1),
                 upper: None,
             });
             self.service.tables.push(table);
@@ -259,131 +336,314 @@ impl Hotel {
                 map.remove(&key);
             }
         }
-        self.room.setting(Part::Base(seed), base);
-        let first_motion = self.service.moving.len();
-        let mut lit = 0;
-        let mut candles = 0;
-        for (i, item) in table_items(seed).into_iter().enumerate() {
-            let kick = spill.kicks.iter().find(|k| k.index as usize == i);
-            if matches!(item.part, Part::Candle(..)) {
-                candles += 1;
-                lit += usize::from(kick.is_none());
-            }
-            if let Some(&k) = kick {
-                let part = match item.part {
-                    Part::Candle(i, _) => Part::Candle(i, false),
-                    Part::Glass(_) => {
-                        if let Some(wine) = k.wine {
-                            let pos = item.at
-                                + Vec3::Y * 0.002
-                                + xz(wine.normalize_or_zero(), 0.) * 0.075;
-                            self.room.setting(
-                                Part::Wine,
-                                base * at(pos, crate::data::bearing(wine))
-                                    * Mat4::from_scale(vec3(
-                                        0.86 + hash(i) * 0.4,
-                                        1.,
-                                        0.67 + wine.length() * 0.12,
-                                    )),
-                            );
-                        }
-                        if k.broken {
-                            Part::Stem
-                        } else {
-                            Part::Glass(false)
-                        }
-                    }
-                    _ => item.part,
-                };
-                let (at, rotation) = k.start.unwrap_or((item.at, item.rotation));
-                let placed = TableItem {
-                    part,
-                    at,
-                    rotation,
-                    ..item
-                };
-                let piece = i * STRIDE;
-                let row = self.toss(base, &table, placed, k, spill, piece);
-                table.rows.push(row);
-                if k.broken {
-                    for j in 0..SHARDS {
-                        let (angle, velocity) = shard(k.velocity, j);
-                        let shard = TableItem {
-                            part: Part::Shard,
-                            at: at + rotation * Vec3::Y * 0.098,
-                            rotation: rotation * Quat::from_rotation_y(angle),
-                            scale: 1.,
-                        };
-                        let kicked = Kick {
-                            velocity,
-                            spin: k.spin + angle,
-                            ..k
-                        };
-                        let key = Socket(piece + 1 + j);
-                        let row = self.toss(base, &table, shard, kicked, spill, key.0);
-                        table.shards.push((key, row));
-                    }
-                }
-            } else {
-                let pose = transform(item.at, Vec3::splat(item.scale), item.rotation);
-                table
-                    .rows
-                    .push(Row::place(&mut self.room, item.part, base * pose));
-            }
-        }
-        // A fork or napkin that lands on a plate rests on the porcelain.
-        let plates: Vec<_> = table
-            .rows
-            .iter()
-            .filter(|r| r.shape == Shape::Setting(Part::Plate, false))
-            .map(|r| {
-                self.room.opaque[&r.shape][r.slot]
-                    .transform
-                    .w_axis
-                    .truncate()
-            })
-            .collect();
-        for m in &mut self.service.moving[first_motion..] {
-            if m.path.item.part == Part::Plate || m.path.flight.gravity == 0. {
-                continue;
-            }
-            let p = (base * m.path.pose(m.path.end)).w_axis.truncate();
-            if plates
-                .iter()
-                .any(|q| (q.y - p.y).abs() < 0.13 && q.xz().distance(p.xz()) < 0.165)
-            {
-                m.path.on_plate = true;
-                m.row.set(&mut self.room, base * m.path.pose(m.path.end));
-            }
-        }
+        let ctx = PlaceCtx { draw_base: base, frame, owner, style: None, now: None };
+        let (rows, shards, candles, lit) = self.split_table(ctx, seed, &items, spill);
+        table.rows = rows;
+        table.shards = shards;
+        table.lit_candles = lit;
         for lamp in &mut self.lamps[first_lamp..] {
             lamp.intensity *= lit as f32 / candles as f32;
         }
+        let table_idx = self.service.tables.len();
         self.service.tables.push(table);
+        let base_inv = base.inverse();
+        self.mark_on_plate(table_idx, base, base_inv, None);
+        self.refresh_table_bounds(table_idx, base_inv);
     }
 
-    fn toss(
+    fn split_table(
         &mut self,
-        base: Mat4,
-        table: &Table,
+        ctx: PlaceCtx<'_>,
+        seed: u32,
+        items: &[TableItem],
+        spill: &Spill,
+    ) -> (Vec<Row>, Vec<(Socket, Row)>, u8, u8) {
+        place_setting(&mut self.room, Part::Base(seed), ctx.draw_base, ctx.style);
+        let mut rows = Vec::with_capacity(items.len());
+        let mut shards = Vec::new();
+        let (mut candles, mut lit) = (0u8, 0u8);
+        for (i, &item) in items.iter().enumerate() {
+            let kick = spill.kicks.iter().find(|k| k.index as usize == i);
+            if matches!(item.part, Part::Candle(..)) {
+                candles += 1;
+                lit += u8::from(kick.is_none());
+            }
+            if let Some(&k) = kick {
+                let row = self.launch_kicked(ctx, i, item, k, spill, true, &mut shards);
+                rows.push(row);
+            } else {
+                let pose = transform(item.at, Vec3::splat(item.scale), item.rotation);
+                rows.push(Row::place(&mut self.room, item.part, ctx.draw_base * pose, ctx.style));
+            }
+        }
+        (rows, shards, candles, lit)
+    }
+
+    fn launch_kicked(
+        &mut self,
+        ctx: PlaceCtx<'_>,
+        i: usize,
         item: TableItem,
         k: Kick,
         spill: &Spill,
-        piece: usize,
+        emit_wine: bool,
+        shards_out: &mut Vec<(Socket, Row)>,
     ) -> Row {
-        let row = Row::place(&mut self.room, item.part, base);
+        if emit_wine
+            && matches!(item.part, Part::Glass(_))
+            && let Some(wine) = k.wine
+        {
+            place_setting(&mut self.room, Part::Wine, wine_pose(ctx.draw_base, i, item, wine), ctx.style);
+        }
+        let (at, rotation) = k.start.unwrap_or((item.at, item.rotation));
+        let placed = TableItem { part: kicked_part(item.part, k.broken), at, rotation, ..item };
+        let piece = i * STRIDE;
+        let row = self.toss(ctx, placed, k, spill, piece);
+        if k.broken {
+            for j in 0..SHARDS {
+                let (angle, velocity) = shard(k.velocity, j);
+                let sh = TableItem {
+                    part: Part::Shard,
+                    at: at + rotation * Vec3::Y * 0.098,
+                    rotation: rotation * Quat::from_rotation_y(angle),
+                    scale: 1.,
+                };
+                let key = Socket(piece + 1 + j);
+                let srow = self.toss(ctx, sh, Kick { velocity, spin: k.spin + angle, ..k }, spill, key.0);
+                shards_out.push((key, srow));
+            }
+        }
+        row
+    }
+
+    fn toss(&mut self, ctx: PlaceCtx<'_>, item: TableItem, k: Kick, spill: &Spill, piece: usize) -> Row {
+        let row = Row::place(&mut self.room, item.part, ctx.draw_base, ctx.style);
         let mesh = self.room.source(row.shape).unwrap();
-        let frame = table.frame;
-        let path = Path::new(item, k, frame, &mesh, spill.flights.get(&piece).copied());
-        row.set(&mut self.room, base * path.pose(path.end));
+        let path = Path::new(item, k, ctx.frame, &mesh, spill.flights.get(&piece).copied());
+        let t = ctx.now.map_or(path.end, |tick| path.age(tick).min(path.end));
+        row.set(&mut self.room, ctx.draw_base * path.pose(t));
         self.service.moving.push(Motion {
-            owner: table.owner,
+            owner: ctx.owner,
             piece,
             row,
-            frame,
+            frame: ctx.frame,
             path,
         });
         row
+    }
+
+    // A fork or napkin that lands on a plate rests on the porcelain.
+    // Re-evaluate all moving pieces on this table so multi-tick plate kicks match rebuild().
+    fn mark_on_plate(&mut self, table_idx: usize, draw_base: Mat4, draw_base_inv: Mat4, now: Option<u32>) {
+        let owner = self.service.tables[table_idx].owner;
+        let plates: Vec<Vec3> = self.service.tables[table_idx]
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.shape == Shape::Setting(Part::Plate, false))
+            .map(|(idx, r)| {
+                self.service
+                    .moving
+                    .iter()
+                    .find(|m| m.owner == owner && m.piece == idx * STRIDE)
+                    .map_or_else(
+                        || (draw_base_inv * self.room.opaque[&r.shape][r.slot].transform).w_axis.truncate(),
+                        |m| m.path.pose(m.path.end).w_axis.truncate(),
+                    )
+            })
+            .collect();
+        for m in &mut self.service.moving {
+            if m.owner != owner || m.path.item.part == Part::Plate || m.path.flight.gravity == 0. {
+                continue;
+            }
+            let p = m.path.pose(m.path.end).w_axis.truncate();
+            let on = plates
+                .iter()
+                .any(|q| (q.y - p.y).abs() < 0.13 && q.xz().distance(p.xz()) < 0.165);
+            if m.path.on_plate != on {
+                m.path.on_plate = on;
+                let t = now.map_or(m.path.end, |tick| m.path.age(tick).min(m.path.end));
+                m.row.set(&mut self.room, draw_base * m.path.pose(t));
+            }
+        }
+    }
+
+    fn refresh_table_bounds(&mut self, table_idx: usize, draw_base_inv: Mat4) {
+        let table = &self.service.tables[table_idx];
+        if table.rows.len() == 1 {
+            self.service.tables[table_idx].bounds = contact::intact_table_bounds(&table.items);
+            return;
+        }
+        let owner = table.owner;
+        let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for (i, &item) in table.items.iter().enumerate() {
+            let row = table.rows[i];
+            if row.shape == Shape::Setting(Part::Stem, false) {
+                continue;
+            }
+            let local_pose = self
+                .service
+                .moving
+                .iter()
+                .find(|m| m.owner == owner && m.piece == i * STRIDE)
+                .map_or_else(
+                    || draw_base_inv * self.room.opaque[&row.shape][row.slot].transform,
+                    |m| m.path.pose(m.path.end),
+                );
+            let [a, b] = contact::volume_bounds(item.part, local_pose);
+            lo = lo.min(a);
+            hi = hi.max(b);
+        }
+        self.service.tables[table_idx].bounds = [lo, hi];
+    }
+
+    fn mirror_new_draws(
+        &mut self,
+        table_idx: usize,
+        first_motion: usize,
+        starts_opaque: &BTreeMap<Shape, usize>,
+        starts_alpha: &BTreeMap<Shape, usize>,
+    ) {
+        let reflect = crate::mezzanine::reflect();
+        let mirror_map = |map: &mut BTreeMap<Shape, Vec<Instance>>,
+                          starts: &BTreeMap<Shape, usize>|
+         -> BTreeMap<Shape, usize> {
+            map.iter_mut()
+                .filter_map(|(&k, list)| {
+                    let start = starts.get(&k).copied().unwrap_or(0);
+                    let added = list.len().saturating_sub(start);
+                    if added == 0 {
+                        return None;
+                    }
+                    let end = list.len();
+                    list.extend_from_within(start..end);
+                    for inst in &mut list[end..] {
+                        inst.transform = reflect * inst.transform;
+                    }
+                    Some((k, added))
+                })
+                .collect()
+        };
+        let opaque_added = mirror_map(&mut self.room.opaque, starts_opaque);
+        let alpha_added = mirror_map(&mut self.room.alpha, starts_alpha);
+        let attach = |r: &mut Row| {
+            if r.upper.is_none()
+                && let Some(&da) = opaque_added.get(&r.shape)
+            {
+                let ua = r.alpha.map(|a| a + alpha_added.get(&r.alpha_shape()).copied().unwrap_or(0));
+                r.upper = Some((r.slot + da, ua));
+            }
+        };
+        let table = &mut self.service.tables[table_idx];
+        for r in table.rows.iter_mut().chain(table.shards.iter_mut().map(|(_, r)| r)) {
+            attach(r);
+        }
+        for m in &mut self.service.moving[first_motion..] {
+            attach(&mut m.row);
+        }
+    }
+
+    pub(super) fn apply_service_kicks(
+        &mut self,
+        table_idx: usize,
+        added: &[Kick],
+        spill: &Spill,
+        patch: &Alteration,
+        now: u32,
+    ) {
+        let t = &self.service.tables[table_idx];
+        let (owner, seed, frame, inv_frame, old_lit) = (t.owner, t.seed, t.frame, t.inv_frame, t.lit_candles);
+        let items = t.items.clone();
+        let lamps = t.lamps.clone();
+        let mirrored = t.rows.first().is_some_and(|r| r.upper.is_some());
+        let ctx = PlaceCtx { draw_base: frame, frame, owner, style: Some(patch), now: Some(now) };
+        let first_motion = self.service.moving.len();
+        let (mut new_draws, mut refit) = (false, Vec::new());
+        let (mut starts_opaque, mut starts_alpha) = (BTreeMap::new(), BTreeMap::new());
+        let mark_starts = |room: &Batch| {
+            (
+                room.opaque.iter().map(|(&k, v)| (k, v.len())).collect(),
+                room.alpha.iter().map(|(&k, v)| (k, v.len())).collect(),
+            )
+        };
+
+        let new_lit = if self.service.tables[table_idx].rows.len() == 1 {
+            // Split this single table in place without rebuilding the room.
+            new_draws = true;
+            (starts_opaque, starts_alpha) = mark_starts(&self.room);
+            self.service.tables[table_idx].rows[0].hide(&mut self.room);
+            let (rows, shards, _, lit) = self.split_table(ctx, seed, &items, spill);
+            self.service.tables[table_idx].rows = rows;
+            self.service.tables[table_idx].shards = shards;
+            lit
+        } else {
+            let mut extinguished = 0u8;
+            if added.iter().any(|k| {
+                let i = k.index as usize;
+                self.service.tables[table_idx].rows[i].shape
+                    != Shape::Setting(kicked_part(items[i].part, k.broken), false)
+                    || k.broken
+            }) {
+                new_draws = true;
+                (starts_opaque, starts_alpha) = mark_starts(&self.room);
+            }
+            for &k in added {
+                let i = k.index as usize;
+                let item = items[i];
+                let old_row = self.service.tables[table_idx].rows[i];
+                if let Part::Candle(ci, _) = item.part
+                    && old_row.shape == Shape::Setting(Part::Candle(ci, true), false)
+                {
+                    extinguished += 1;
+                }
+                let part = kicked_part(item.part, k.broken);
+                let (at, rotation) = k.start.unwrap_or((item.at, item.rotation));
+                if old_row.shape == Shape::Setting(part, false) {
+                    let placed = TableItem { part, at, rotation, ..item };
+                    let mesh = self.room.source(old_row.shape).unwrap();
+                    let path = Path::new(placed, k, frame, &mesh, None);
+                    old_row.set(&mut self.room, frame * path.pose(path.age(now).min(path.end)));
+                    self.service.moving.push(Motion { owner, piece: i * STRIDE, row: old_row, frame, path });
+                    for (slot, _, _) in old_row.places() {
+                        refit.push((old_row.shape, slot));
+                    }
+                } else {
+                    let emit_wine = old_row.shape == Shape::Setting(Part::Glass(true), false);
+                    old_row.hide(&mut self.room);
+                    let mut new_shards = Vec::new();
+                    let row = self.launch_kicked(ctx, i, item, k, spill, emit_wine, &mut new_shards);
+                    self.service.tables[table_idx].rows[i] = row;
+                    self.service.tables[table_idx].shards.extend(new_shards);
+                }
+            }
+            old_lit.saturating_sub(extinguished)
+        };
+
+        self.mark_on_plate(table_idx, frame, inv_frame, Some(now));
+        self.refresh_table_bounds(table_idx, inv_frame);
+
+        if old_lit > 0 && new_lit != old_lit {
+            for lamp in &mut self.lamps[lamps] {
+                lamp.intensity *= new_lit as f32 / old_lit as f32;
+            }
+            self.lamps_changed();
+        }
+        self.service.tables[table_idx].lit_candles = new_lit;
+
+        if new_draws {
+            // Record only lower draws under `owner`, then append mirrored upper draws
+            // (which belong to SurfaceOwner::Room, matching mezzanine::build).
+            let sf = self.surface_frame(owner).unwrap_or(frame);
+            self.record_surfaces(owner, sf, &starts_opaque);
+            if mirrored {
+                self.mirror_new_draws(table_idx, first_motion, &starts_opaque, &starts_alpha);
+            }
+        } else {
+            for (shape, slot) in refit {
+                self.refit_draw(shape, slot);
+            }
+        }
+        self.instances_changed();
     }
 
     pub(crate) fn mirror_service(&mut self) {
@@ -691,7 +951,7 @@ impl Game {
                     .props
                     .iter()
                     .chain(&self.mood.removed)
-                    .find(|q| std::sync::Arc::ptr_eq(&q.instance, &p.instance))
+                    .find(|q| Arc::ptr_eq(&q.instance, &p.instance))
             {
                 carry(&current.finish, &mut p.finish);
             }
@@ -740,20 +1000,7 @@ impl Game {
     pub(crate) fn push_service(&mut self, push: crate::flight::Push) -> Response {
         let source = push.ray_start;
         let mut response = Response::default();
-        let mut used: usize = self
-            .mood
-            .fixes
-            .values()
-            .chain(
-                self.mood
-                    .props
-                    .iter()
-                    .chain(&self.mood.removed)
-                    .map(|p| &p.finish),
-            )
-            .filter_map(|p| p.spill.as_deref())
-            .map(|s| s.kicks.len())
-            .sum();
+        let mut used = self.service_kicks_used();
         for table in &self.hotel.service.tables {
             let patch = match table.owner {
                 SurfaceOwner::Fixture(i) => {
@@ -781,7 +1028,7 @@ impl Game {
                 continue;
             }
             let mut added = Vec::new();
-            for (index, item) in table_items(table.seed).into_iter().enumerate() {
+            for (index, &item) in table.items.iter().enumerate() {
                 let row = table.rows.get(index).unwrap_or(&table.rows[0]);
                 let previous = patch
                     .spill
@@ -801,7 +1048,7 @@ impl Game {
                     }
                     let pose = self.hotel.room.opaque[&row.shape][row.slot].transform;
                     let (_, rotation, at) =
-                        (table.frame.inverse() * pose).to_scale_rotation_translation();
+                        (table.inv_frame * pose).to_scale_rotation_translation();
                     Some((at, rotation))
                 } else if used >= LIMIT {
                     continue;
@@ -826,33 +1073,28 @@ impl Game {
                 let mut best = None;
                 for (slot, _, mirror) in row.places() {
                     let frame = mirror * table.frame;
+                    let inv = table.inv_frame * mirror;
                     let at = frame.transform_point3(anchor);
                     let pressure = push.strength(at) / scale;
                     if pressure <= threshold || !push.reaches(self, at, Some((row.shape, slot))) {
                         continue;
                     }
-                    let local = frame.inverse().transform_point3(source);
+                    let local = inv.transform_point3(source);
                     if local.y < form.height && anchor.y > form.height {
                         let t = (form.height - local.y) / (anchor.y - local.y);
                         if local.lerp(anchor, t).xz().length() < form.width * 0.5 {
                             continue;
                         }
                     }
-                    if best.is_none_or(|(p, _, _, _)| pressure > p) {
-                        best = Some((pressure, frame, at, local));
+                    if best.is_none_or(|(p, _, _, _, _)| pressure > p) {
+                        best = Some((pressure, frame, inv, at, local));
                     }
                 }
-                let Some((pressure, frame, at, local)) = best else {
+                let Some((pressure, frame, inv, at, local)) = best else {
                     continue;
                 };
-                let spread = if matches!(item.part, Bloom(_)) {
-                    1.68
-                } else {
-                    0.47
-                };
-                let axis = push
-                    .axis
-                    .map(|u| frame.inverse().transform_vector3(u).normalize());
+                let spread = if matches!(item.part, Bloom(_)) { 1.68 } else { 0.47 };
+                let axis = push.axis.map(|u| inv.transform_vector3(u).normalize());
                 let dir = if let Some(u) = axis {
                     // The direction belongs to the room, even on a rotated
                     // or inverted table. Give flat items a little lift.
@@ -874,11 +1116,7 @@ impl Game {
                     Glass(_) => 0.15,
                     _ => 0.13,
                 };
-                let dir = if axis.is_some() {
-                    dir.normalize_or_zero()
-                } else {
-                    dir
-                };
+                let dir = if axis.is_some() { dir.normalize_or_zero() } else { dir };
                 let mut travel = self.service_travel(at, frame, dir, scale, extent);
                 let broken =
                     push.axis.is_none() && matches!(item.part, Glass(_)) && pressure > 0.78;
@@ -916,22 +1154,7 @@ impl Game {
                 SurfaceOwner::Prop(i) => &mut self.mood.props[i].finish,
                 SurfaceOwner::Room => unreachable!(),
             };
-            let spill = target.spill.get_or_insert_with(|| {
-                Box::new(Spill {
-                    seed: table.seed,
-                    kicks: Vec::new(),
-                    flights: BTreeMap::new(),
-                })
-            });
-            for k in added {
-                if let Some(old) = spill.kicks.iter_mut().find(|old| old.index == k.index) {
-                    // Only intact pieces can receive another impulse.
-                    spill.flights.remove(&(k.index as usize * STRIDE));
-                    *old = k;
-                } else {
-                    spill.kicks.push(k);
-                }
-            }
+            record_kicks(target, table.seed, &added);
             response.changed = true;
         }
         if response.changed {
@@ -952,6 +1175,16 @@ impl Game {
             .filter_map(|b| Solid::new(b.center, b.size + pad).hit_fraction(at, end))
             .fold(1., f32::min);
         (3. * nearest).min(5. / scale)
+    }
+
+    fn service_kicks_used(&self) -> usize {
+        self.mood
+            .fixes
+            .values()
+            .chain(self.mood.props.iter().chain(&self.mood.removed).map(|p| &p.finish))
+            .filter_map(|p| p.spill.as_deref())
+            .map(|s| s.kicks.len())
+            .sum()
     }
 }
 

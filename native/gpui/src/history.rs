@@ -173,6 +173,46 @@ impl History {
         }
     }
 
+    // Live physics contact on a table outlives earlier unrelated edits across undo/redo.
+    pub(crate) fn service_contact(
+        &mut self,
+        target: crate::hotel::service::ContactTarget<'_>,
+        seed: u32,
+        added: &[crate::hotel::service::Kick],
+    ) {
+        for stack in [&mut self.undo, &mut self.redo] {
+            for step in stack.iter_mut() {
+                for field in &mut step.fields {
+                    match (field, target) {
+                        (
+                            Field::Fixtures(fixes),
+                            crate::hotel::service::ContactTarget::Fixture(id),
+                        ) => {
+                            if fixes.contains_key(id) || fixes.len() < crate::data::FIXTURE_LIMIT {
+                                crate::hotel::service::record_kicks(
+                                    fixes.entry(id.to_owned()).or_default(),
+                                    seed,
+                                    added,
+                                );
+                            }
+                        }
+                        (
+                            Field::Props(props, removed),
+                            crate::hotel::service::ContactTarget::Prop(instance),
+                        ) => {
+                            for p in props.iter_mut().chain(removed.iter_mut()) {
+                                if std::sync::Arc::ptr_eq(&p.instance, instance) {
+                                    crate::hotel::service::record_kicks(&mut p.finish, seed, added);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
     // Death supersedes prior stasis toggles for that guest across undo/redo.
     pub(crate) fn stasis_cleared(&mut self, guest: usize) {
         let top_pruned = self.undo.last().is_some_and(|step| {

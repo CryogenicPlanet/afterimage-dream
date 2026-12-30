@@ -126,6 +126,9 @@ impl Hotel {
                     // with no authored asset and no separate walk collider.
                     let primitive = Mesh::make(shape, &self.room);
                     for draw in draws {
+                        if !draw.transform.is_finite() || draw.transform.determinant() == 0. {
+                            continue;
+                        }
                         for tri in primitive.indices.as_chunks::<3>().0 {
                             f(tri.map(|i| {
                                 draw.transform.transform_point3(Vec3::from(
@@ -137,6 +140,9 @@ impl Hotel {
                     continue;
                 };
                 for draw in draws {
+                    if !draw.transform.is_finite() || draw.transform.determinant() == 0. {
+                        continue;
+                    }
                     for part in &mesh.parts {
                         let vertex = |i: u32| {
                             draw.transform

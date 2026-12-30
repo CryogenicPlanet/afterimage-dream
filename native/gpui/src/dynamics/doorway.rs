@@ -145,18 +145,14 @@ impl Game {
             DT,
             self.time(),
         );
-        if self.mood.environment.portals.is_empty() {
-            self.world.step_with_player(
-                self.camera.p,
-                self.feet,
-                player_height,
-                player_teleport,
-                DT,
-                self.time(),
-            );
-            return;
-        }
-        let before: Vec<(i32, Mat4)> = self.world.bodies.iter().map(|b| (b.id, b.pose)).collect();
+        let need_before = !self.world.bodies.is_empty()
+            && (!self.mood.environment.portals.is_empty()
+                || !self.hotel.service.tables.is_empty());
+        let before: Vec<(i32, Mat4)> = if need_before {
+            self.world.bodies.iter().map(|b| (b.id, b.pose)).collect()
+        } else {
+            Vec::new()
+        };
         self.world.step_with_player(
             self.camera.p,
             self.feet,
@@ -165,14 +161,29 @@ impl Game {
             DT,
             self.time(),
         );
-        self.carry_loose_portals(&before);
+        let portal_legs = if !self.mood.environment.portals.is_empty() && !before.is_empty() {
+            self.carry_loose_portals(&before)
+        } else {
+            Vec::new()
+        };
+        if !self.hotel.service.tables.is_empty() && !before.is_empty() {
+            self.contact_service(&before, &portal_legs);
+        }
     }
 
-    fn carry_loose_portals(&mut self, before: &[(i32, Mat4)]) {
+    fn carry_loose_portals(&mut self, before: &[(i32, Mat4)]) -> Vec<crate::hotel::service::SweepLeg> {
         let portals = self.mood.environment.portals.clone();
+        let mut legs = Vec::new();
         if portals.is_empty() {
-            return;
+            return legs;
         }
+        let interp_pose = |a: Mat4, b: Mat4, t: f32| {
+            let p = a.w_axis.truncate().lerp(b.w_axis.truncate(), t);
+            let r = Quat::from_mat4(&a)
+                .normalize()
+                .slerp(Quat::from_mat4(&b).normalize(), t);
+            (p, r, Mat4::from_rotation_translation(r, p))
+        };
         for idx in 0..self.world.bodies.len() {
             let id = self.world.bodies[idx].id;
             let Some(&(_, prev_pose)) = before.iter().find(|&&(k, _)| k == id) else {
@@ -193,6 +204,7 @@ impl Game {
             let fits_height = hit.half_h * 2. <= entry.height - 0.01
                 && hit.at.y - hit.half_h >= -FLOOR_SLOP
                 && hit.at.y + hit.half_h <= entry.height + FIT_SLOP;
+            let (entry_pos, entry_rot, entry_pose) = interp_pose(prev_pose, curr_pose, hit.t);
             if fits_width && fits_height {
                 let rot_delta = Quat::from_rotation_y(hit.link.yaw);
                 let curr_pos = curr_pose.w_axis.truncate();
@@ -221,19 +233,52 @@ impl Game {
                     self.portal_exit_clear(idx, &hit, new_pos, new_rot)
                     && self.world.engine.teleport(id, adjusted_pos, new_rot, new_vel, new_spin)
                 {
-                    self.world.bodies[idx].pose =
-                        Mat4::from_rotation_translation(new_rot, adjusted_pos);
+                    let exit_end_pose = Mat4::from_rotation_translation(new_rot, adjusted_pos);
+                    self.world.bodies[idx].pose = exit_end_pose;
+                    let exit_start_pose = Mat4::from_rotation_translation(
+                        (rot_delta * entry_rot).normalize(),
+                        hit.link.map.transform_point3(entry_pos),
+                    );
+                    legs.push(crate::hotel::service::SweepLeg {
+                        body_idx: idx,
+                        prev_pose,
+                        curr_pose: entry_pose,
+                        velocity: Some((vel, spin)),
+                        impulse_map: Some((hit.link.map, rot_delta)),
+                    });
+                    legs.push(crate::hotel::service::SweepLeg {
+                        body_idx: idx,
+                        prev_pose: exit_start_pose,
+                        curr_pose: exit_end_pose,
+                        velocity: Some((new_vel, new_spin)),
+                        impulse_map: None,
+                    });
                     continue;
                 }
                 self.bounce_at_portal_entry(idx, hit.link.entry, hit.prev_side, prev_pose, vel, spin);
+                legs.push(crate::hotel::service::SweepLeg {
+                    body_idx: idx,
+                    prev_pose,
+                    curr_pose: entry_pose,
+                    velocity: Some((vel, spin)),
+                    impulse_map: None,
+                });
             } else if hit.local_x.abs() < entry.width * 0.5 + 0.02
                 && hit.at.y - hit.half_h < entry.height + LINTEL
             {
                 // Center crossed inside the aperture/lintel without fitting cleanly:
                 // keep the body on the entry side instead of leaking behind the door.
                 self.bounce_at_portal_entry(idx, hit.link.entry, hit.prev_side, prev_pose, vel, spin);
+                legs.push(crate::hotel::service::SweepLeg {
+                    body_idx: idx,
+                    prev_pose,
+                    curr_pose: entry_pose,
+                    velocity: Some((vel, spin)),
+                    impulse_map: None,
+                });
             }
         }
+        legs
     }
 
     fn bounce_at_portal_entry(
