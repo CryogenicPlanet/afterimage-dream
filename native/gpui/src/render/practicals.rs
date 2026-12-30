@@ -166,7 +166,7 @@ impl Design {
             let mut c = Vec4::from_array(part.color).truncate();
             if row.params[0] == -2. {
                 c = Vec4::from_array(row.tint).truncate()
-                    * (0.27 + 0.92 * c.dot(vec3(0.2126, 0.7152, 0.0722)));
+                    * (0.78 + 0.38 * c.dot(vec3(0.2126, 0.7152, 0.0722)));
             }
             let mut faces = Vec::with_capacity(part.indices.len() / 3);
             for &[i, j, k] in part.indices.as_chunks::<3>().0 {

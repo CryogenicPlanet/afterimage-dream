@@ -199,9 +199,9 @@ impl Alteration {
             ];
         } else if matches!(i.params[3] as u32, 0..=5) {
             if let Some(tint) = color {
-                let light = i.tint[0] * 0.22 + i.tint[1] * 0.7 + i.tint[2] * 0.08;
+                let light = i.tint[0] * 0.2126 + i.tint[1] * 0.7152 + i.tint[2] * 0.0722;
                 for (d, t) in i.tint.iter_mut().zip(tint).take(3) {
-                    *d = t * (0.58 + light * 0.73);
+                    *d = t * (0.78 + light * 0.38);
                 }
             }
             i.params[0] = self.roughness.unwrap_or(i.params[0]);
