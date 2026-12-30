@@ -117,7 +117,8 @@ fn sunlit(p:vec3f,n:vec3f)->f32{
     let b=textureSampleCompareLevel(silhouettes,compare,uv+d*vec2f(-.24,.61),depth);
     let c=textureSampleCompareLevel(silhouettes,compare,uv-d*vec2f(.61,.24),depth);
     let e=textureSampleCompareLevel(silhouettes,compare,uv-d*vec2f(-.24,.61),depth);
-    return mix(.25*(a+b+c+e),1.,smoothstep(.89,1.,max(abs(q.x),abs(q.y))));
+    let border=max(max(abs(q.x),abs(q.y)),abs(2.*q.z-1.));
+    return mix(.25*(a+b+c+e),1.,smoothstep(.89,1.,border));
 }
 @vertex fn objectShadow(@location(0) pos:vec3f,@location(5) c0:vec4f,@location(6) c1:vec4f,@location(7) c2:vec4f,@location(8) c3:vec4f,@location(11) motion:vec4f)->@builtin(position) vec4f{
     let local=flexVertex(pos,vec3f(0.),motion).p;
@@ -172,12 +173,28 @@ struct Varying {
     @location(6) satin:f32,
     @location(7) intrinsic:vec3f,
 }
+// The ray fan is packed in angular order from +X toward +Z.
+fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
+    let lane = index/3u;
+    let word = select(first[min(3u,lane)],last[lane%2u],lane>=4u);
+    return f32((u32(word)>>((index%3u)*8u))&255u)/255.;
+}
 @vertex fn building(@location(0) pos:vec3f,@location(1) normal:vec3f,@location(2) uv:vec2f,
        @location(3) tint:vec4f,@location(4) props:vec4f,@location(5) c0:vec4f,@location(6) c1:vec4f,
        @location(7) c2:vec4f,@location(8) c3:vec4f,@location(9) color:vec4f,@location(10) params:vec4f,@location(11) motion:vec4f)->Varying {
     let m=mat4x4f(c0,c1,c2,c3);
     var finish=select(params,props,params.x<0.);
     var paint=color*tint;
+    if params.w==35. {
+        paint=color;
+        let wind=atan2(f.moon.z,f.moon.x)*2.54647909+16.;
+        let i=u32(wind);
+        let horizon=mix(ridge_sine(tint,props.xy,i%16u),ridge_sine(tint,props.xy,(i+1u)%16u),fract(wind));
+        // An unfolding valley recovers its ray lighting as it lies flat.
+        let flat=1.-smoothstep(.0001,.013,abs(f.bend.z));
+        finish.y=mix(1.,props.z,flat);
+        finish.z=mix(1.,smoothstep(-.043,.052,f.moon.y-horizon),flat);
+    }
     if params.x == -2. || params.x == -3. {
         if params.x == -2. {
             let level=dot(tint.rgb,vec3f(.2126,.7152,.0722));

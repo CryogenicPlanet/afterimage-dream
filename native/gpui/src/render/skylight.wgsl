@@ -27,6 +27,41 @@ fn fbm(p:vec2f)->f32 {
     }
     return sum;
 }
+// Gradient noise bends the long fault lines. Ridged octaves cut the rock.
+fn gradient(cell:vec2f,d:vec2f)->f32 {
+    let g=abs(4.*fract(rand(cell)+vec2f(0.,.25))-2.)-1.;
+    return dot(g,d);
+}
+fn perlin(p:vec2f)->f32 {
+    let cell=floor(p);
+    let f=fract(p);
+    let t=f*f*f*(f*(f*6.-15.)+10.);
+    let x=vec2f(1.,0.);
+    let z=vec2f(0.,1.);
+    return mix(mix(gradient(cell,f),gradient(cell+x,f-x),t.x),
+               mix(gradient(cell+z,f-z),gradient(cell+1.,f-1.),t.x),t.y);
+}
+// Eight overlapping fault blocks, each with a shoulder and subsidiary
+// summit. A wrapped block ID keeps both slopes continuous at the meridian.
+fn massif(u:f32,across:vec2f)->f32 {
+    let x=u*8.-.122+.106*(noise(across*5.9+23.1)-.5)+.123*perlin(across*4.35+16.7);
+    var crest=0.;
+    for(var j=-1;j<=1;j++){
+        let block=floor(x)+f32(j);
+        let id=vec2f(fract(block*.125)*8.,39.23);
+        let offset=x-block-.23-.54*rand(id);
+        let grade=.269+.187*rand(id+select(3.,8.,offset>0.));
+        let height=.091+.128*rand(id+10.);
+        let spur=select(-1.,1.,rand(id+18.)>.5)*(.18+.16*rand(id+11.));
+        let saddle=.036+.062*rand(id+15.);
+        crest=max(crest,height-saddle-.38*abs(offset+spur));
+        let flank=abs(offset);
+        let shoulder=flank*(.51+.49*smoothstep(.03,.25,flank));
+        crest=max(crest,height-grade*shoulder);
+    }
+    let shoulders=fbm(across*6.3+16.4);
+    return .053+.078*(shoulders-.5)+crest+.029*smoothstep(.026,.184,crest);
+}
 fn slope(xz:vec2f, phase:f32)->f32{
     var p=xz;
     var result=0.;
@@ -59,15 +94,20 @@ fn cloud_deck(across:vec2f,h:f32)->vec4f {
     let cirrus=fbm(p*vec2f(4.5,9.8)+vec2f(-17.,3.07));
     return vec4f(mass,mass-up,mass-side,cirrus);
 }
-fn foothills(site:vec2f,t:f32,peak:f32)->f32 {
-    return .018+peak*t+.116*(noise(site+vec2f(1.57,5.21))-.63);
+fn foothills(site:vec2f,t:f32,peak:vec2f)->f32 {
+    let range=peak.x*t*(.36+.64*t);
+    let spur=peak.y*max(0.,1.-2.84*abs(t-.56));
+    let low=(1.-t)*(1.-t);
+    let folds=(.111-.039*t*t)*(noise(site+vec2f(1.57,5.21))-.58);
+    return .016-.085*low*low+max(range,spur)+folds;
 }
 fn rock_height(site:vec2f)->f32 {
-    return .068*(slope(site*.93+13.115,18.92)-.37);
+    return .078*(slope(site*.93+13.115,18.92)-.38);
 }
 // Store the face's lateral slope, snow reflectance, optical depth and sky
 // visibility. A negative reflectance marks an emissive valley window.
-fn relief_map(across:vec2f,y:f32,pixel:vec2f)->vec4f {
+fn relief_map(across:vec2f,uv:vec2f,pixel:vec2f)->vec4f {
+    let y=uv.y-.10;
     let clear=vec4f(0.,0.,0.,1.);
     if y>.38 {return clear;}
     if y<.06 {
@@ -77,45 +117,64 @@ fn relief_map(across:vec2f,y:f32,pixel:vec2f)->vec4f {
             return vec4f(0.,0.,.02+.05*needles*smoothstep(-.08,.0,y),0.);
         }
     }
-    let peak=.047+.22*(.7*fbm(across*5.44+61.)+.30*fbm(across*1.09+173.));
-    // At any distance the base, hills and crags add less than .113.
-    // Skip the entire near interval below this ray, including clear sky.
-    let first=i32(max(0.,floor((y-.113)*88./peak)));
-    for (var i=first;i<89;i++) {
-        let t=f32(i)/88.;
-        let site=across*(2.63+6.21*t);
+    // Separate the broad slope from the rock face. The same two
+    // bearings give a rounded crest and its outward lateral normal.
+    let side=vec2f(-across.y,across.x);
+    let arc=.042;
+    let west=massif(uv.x-arc/tau,across-side*arc);
+    let east=massif(uv.x+arc/tau,across+side*arc);
+    let crest=(west+east)*.5;
+    let grade=(west-east)/(2.*arc);
+    let foot=.038+.081*fbm(across*4.+29.);
+    let peak=vec2f(crest,foot);
+    let strike=1.3*perlin(across*2.3+7.);
+    let toe=across*3.06+side*strike;
+    let run=across*5.79-side*strike;
+    // At every depth the base and crags add less than .122 to uplift.
+    let first=select(0,i32(floor((y-.122)/crest*72.)),y>foot+.122);
+    for (var i=first;i<=72;i++) {
+        let t=f32(i)/72.;
+        let site=toe+run*t;
         let belt=foothills(site,t,peak);
-        // The six ridged octaves can add at most .052 to the envelope.
-        if y>belt+.052 {continue;}
+        // The six ridged octaves can add at most .059 to the envelope.
+        if y>belt+.059 {continue;}
         if y>belt+rock_height(site) {continue;}
 
         // Resolve the first visible face inside the step. Sampling the step
         // itself stretches a single rock normal down the whole cliff.
-        var lo=max(0.,t-1./88.);
+        var lo=max(0.,t-1./72.);
         var hi=t;
         for(var j=0;j<4;j++){
             let mid=(lo+hi)*.5;
-            let p=across*(2.63+6.21*mid);
+            let p=toe+run*mid;
             if y>foothills(p,mid,peak)+rock_height(p) {lo=mid;} else {hi=mid;}
         }
         let depth=.5*(lo+hi);
-        let p=across*(2.63+6.21*depth);
-        let delta=vec2f(-across.y,across.x)*.022;
+        let p=toe+run*depth;
+        let delta=side*.025;
         let left=foothills(p-delta,depth,peak)+rock_height(p-delta);
         let right=foothills(p+delta,depth,peak)+rock_height(p+delta);
-        let tilt=(left-right)/.028;
-        let normal=tilt*inverseSqrt(1.+tilt*tilt);
-        // Snow catches on shelves, exposing the steep walls and gullies.
-        let veins=fbm(p*9.5+vec2f(8.,-12.)*y);
-        let snow=smoothstep(.094,.171,y+.108*(veins-.5)-.056*abs(normal));
-        let albedo=(.047+.85*snow)*(.30+.85*smoothstep(.39,.63,veins));
-        let valley=exp(-abs(y-.056)*24.)*fbm(across*8.5+vec2f(0.,y*12.));
+        let next=p+.003*run;
+        let back=foothills(next,depth+.003,peak)+rock_height(next);
+        let incline=(left-right)/.013+grade*smoothstep(.58,.96,depth);
+        let rise=max(0.,back-y)/.004;
+        let face=normalize(vec3f(incline,1.,rise));
+        // Fresh snow collects on shelves and in chutes. Dry cliff walls
+        // interrupt the snowline even high up under a cornice.
+        let veins=fbm(p*11.2+vec2f(5.,-11.)*y);
+        let bands=fbm(p*3.1+vec2f(19.,184.)*y);
+        let cliff=1.-smoothstep(.42,.91,face.y);
+        let snow=smoothstep(.106,.195,y+.128*(veins-.5)+.065*(bands-.5)-.079*cliff);
+        let mantle=snow*(1.-.69*cliff);
+        let albedo=(.043+1.01*mantle)*(.47+.60*smoothstep(.25,.67,veins)+.64*(bands-.5));
+        let valley=exp(-abs(y-.051)*25.)*fbm(across*8.5+vec2f(0.,y*12.));
         let plume=fbm(across*11.2+y*vec2f(28.,23.));
-        let air=.04+depth*.82+valley*smoothstep(.32,.67,plume)*.31;
+        let shelves=.17*smoothstep(.36,.44,depth)+.23*smoothstep(.64,.76,depth);
+        let air=.037+depth*.49+shelves+valley*smoothstep(.32,.67,plume)*.24;
         let fields=fbm(across*8.4+vec2f(1.,y*21.));
         let lights=smoothstep(.993,1.,rand(pixel))*smoothstep(.37,.62,fields)
             *valley*(1.-smoothstep(.05,.095,y));
-        return vec4f(normal,albedo-1.95*lights,saturate(air),0.);
+        return vec4f(face.x,albedo-1.95*lights,saturate(air),0.);
     }
     return clear;
 }
@@ -127,5 +186,5 @@ fn relief_map(across:vec2f,y:f32,pixel:vec2f)->vec4f {
     if q.uv.y>=.5 {
         return cloud_deck(across,sin((q.uv.y-.5)*tau*.5));
     }
-    return relief_map(across,q.uv.y-.10,q.clip.xy);
+    return relief_map(across,q.uv,q.clip.xy);
 }

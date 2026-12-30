@@ -59,7 +59,7 @@ impl SkyFrame {
         };
         let source = bearing(s.azimuth, s.elevation, s.moon);
         let mut axis = Vec4::from_array(source).truncate();
-        axis.y = axis.y.max(0.39);
+        axis.y = axis.y.max(0.13);
         axis = axis.normalize();
         let up = if axis.y > 0.98 {
             glam::Vec3::Z
@@ -103,6 +103,9 @@ impl SkyFrame {
     }
 }
 
+#[path = "spillway.rs"]
+mod spillway;
+pub(super) mod transfer;
 mod visibility;
 pub(super) mod water;
 use visibility::Strip;
@@ -112,6 +115,7 @@ pub(super) struct Horizon {
     streets: Vec<crate::thoroughfare::Street>,
     pub(super) lamps: Vec<[f32; 4]>,
     pub sea: Option<f32>,
+    pub(super) spray: spillway::Spillways,
     extent: f32,
     channel: [f32; 4],
     sun: Option<(Mat4, vista::Bend)>,
@@ -175,12 +179,14 @@ impl Horizon {
         });
         let mut objects = Batch::default();
         self.streets.clone_from(&v.foreground.streets);
+        self.spray.prepare(d, &vista, v, &mut objects);
         crate::thoroughfare::curbs(&vista, &self.streets, v.time, &mut objects);
         self.lamps =
             crate::thoroughfare::lamps(&vista, &self.streets, v.time, recipe.lights, &mut objects);
         crate::thoroughfare::galleries(&vista, &self.streets, site.center, v.time, &mut objects);
+        let (land, river) = vista.panorama(seed, recipe);
         objects.painted(
-            vista.land.clone(),
+            land,
             Mat4::IDENTITY,
             Paint::new(
                 recipe.ground,
@@ -195,11 +201,11 @@ impl Horizon {
             ),
         );
         objects.painted(
-            vista.water.clone(),
+            river,
             Mat4::IDENTITY,
             Paint::new(recipe.lake, 0., 0., 0., 36.),
         );
-        let mut trees: [Vec<Instance>; 18] = Default::default();
+        let mut trees: [Vec<Instance>; 21] = Default::default();
         for i in &vista.instances {
             if matches!(i.piece, Piece::Reed(_))
                 && self
@@ -236,13 +242,15 @@ impl Horizon {
                         Piece::Pine(_) => (if close { 0 } else { 3 }, 0.),
                         Piece::Broadleaf(_) => (if close { 6 } else { 9 }, 1.),
                         Piece::Rock(_) => (12, 2.),
+                        Piece::Reed(3..) => (15, 4.),
                         Piece::Reed(_) => (15, 3.),
                         _ => unreachable!(),
                     };
+                    let sway = close || matches!(i.piece, Piece::Reed(3..));
                     trees[id as usize + offset].push(Instance {
                         transform: i.transform,
                         tint: rgb(i.color),
-                        params: [if close { 1. } else { 0. }, variant, i.seed, 37.],
+                        params: [if sway { 1. } else { 0. }, variant, i.seed, 37.],
                         motion: i.motion,
                     });
                     continue;
@@ -274,7 +282,7 @@ impl Horizon {
                 3..=5 => vista::far_pine(v),
                 6..=11 => vista::broadleaf(v, id >= 9),
                 12..=14 => vista::outcrop(v),
-                _ => vista::sedge(v),
+                _ => vista::sedge((id - 15) as u8),
             };
             objects.repeated(shape, group);
         }
@@ -321,7 +329,7 @@ impl Horizon {
         self.draws.upload(d, q, &mut self.meshes, &objects);
         self.meshes
             .entry(Shape::Block)
-            .or_insert_with(|| Geometry::new(d, Shape::Block, &objects));
+            .or_insert_with(|| Geometry::new(d, Shape::Block, &objects, false));
         self.strips = self
             .draws
             .draws

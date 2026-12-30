@@ -490,6 +490,8 @@ impl Render for Host {
             let mut view = g.view();
             if invitation.is_some() {
                 invitation::frame(g, &mut view, width / height);
+            } else {
+                view.camera = g.player_camera();
             }
             match display.draw(view, window) {
                 Ok(room) => {

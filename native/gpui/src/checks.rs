@@ -2776,6 +2776,7 @@ fn queued_performances_take_priority_over_a_late_automatic_photo() {
 }
 
 mod consequences;
+mod footsteps;
 mod history;
 mod landmarks;
 mod outside;

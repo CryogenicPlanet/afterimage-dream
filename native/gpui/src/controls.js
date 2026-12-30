@@ -77,6 +77,30 @@ function landscape(update){
   if(Object.hasOwn(update,"bridges")&&!Object.hasOwn(update,"crossings")) l.crossings=[]
   for(const key of ["forest","town"])if(Object.hasOwn(update,key))l.fields[key]=[]
 }
+// Move the hills without changing river bends or district seeds.
+// A named ridge retains its own grain when it is translated.
+function mountains(update) {
+  patchScene(w.environment.landscape.highlands, update, [])
+}
+function ridge(name,path,width=23,rise=19,seed=0) {
+  if(typeof name!=="string"||!name.trim())throw Error("Give the range a name.")
+  const ranges=w.environment.landscape.highlands.ranges
+  const i=ranges.findIndex(r=>r.name===name)
+  const next={name,path,width,rise,seed}
+  if(i<0) ranges.push(next)
+  else ranges[i]=next
+}
+function moveRidge(name,dx,dz) {
+  const r=w.environment.landscape.highlands.ranges.find(r=>r.name===name)
+  if(!r||!Number.isFinite(dx)||!Number.isFinite(dz))throw Error("Use moveRidge(name,dx,dz) with a known range and two metre offsets.")
+  r.path=r.path.map(([x,z])=>[x+dx,z+dz])
+}
+function removeRidge(name) {
+  const ranges=w.environment.landscape.highlands.ranges
+  const i=ranges.findIndex(r=>r.name===name)
+  if(i<0)throw Error("No such mountain range.")
+  ranges.splice(i,1)
+}
 function clearField(name) {
   if(!["rise","town","forest"].includes(name))throw Error("Unknown field. Use rise, town, or forest.")
   w.environment.landscape.fields[name]=[]

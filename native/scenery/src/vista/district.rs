@@ -301,7 +301,7 @@ fn facets(piece: Piece, far: bool) -> Option<&'static Facets> {
     static ROOF: LazyLock<Facets> = LazyLock::new(|| shell(Piece::Roof));
     static POST: LazyLock<Facets> = LazyLock::new(|| shell(Piece::Post));
     static SPIRE: LazyLock<Facets> = LazyLock::new(|| shell(Piece::Spire));
-    static MESHES: [[OnceLock<Facets>; 3]; 6] = [const { [const { OnceLock::new() }; 3] }; 6];
+    static MESHES: [[OnceLock<Facets>; 6]; 6] = [const { [const { OnceLock::new() }; 6] }; 6];
     let (family, id, build): (usize, u8, fn(u8) -> Asset) = match piece {
         Piece::Roof => return Some(&ROOF),
         Piece::Post => return Some(&POST),
@@ -530,7 +530,16 @@ impl Grid {
                 patch.layer(over);
             }
         }
-        let (mut center, mut half) = bounds(&out[start.0..]);
+        // Trailing, non-solid planting follows its span. Keep the crossing's
+        // original pivot and clearance for edits, then bound the whole group
+        // again below for picking and culling.
+        let parts = &out[start.0..];
+        let rigid = if kind == "bridge" && patch != Adjustment::default() {
+            &parts[..parts.partition_point(|i| !matches!(i.piece, Piece::Reed(_)))]
+        } else {
+            parts
+        };
+        let (mut center, mut half) = bounds(rigid);
         if patch.hidden == Some(true) {
             out.truncate(start.0);
             self.lighting.truncate(start.1);

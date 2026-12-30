@@ -161,6 +161,15 @@ fn standalone(s: &str, depth: Depth) -> Option<(String, usize)> {
             ("lens('clear')", 0)
         }
         ("reset", "lens") => ("lens('reset')", 0),
+        ("build" | "raise", "mountains" | "mountain range") => (
+            "landscape({relief:1.65});mountains({spacing:59,ruggedness:.86})",
+            2,
+        ),
+        ("build" | "raise", "hills" | "rolling hills") => (
+            "landscape({relief:.76});mountains({spacing:76,ruggedness:.11})",
+            1,
+        ),
+        ("flatten", "hills" | "mountains") => ("landscape({relief:0});mountains({ranges:[]})", 1),
         ("fold", "city") => ("fold()", 3),
         ("unfold", "city") => ("unfold()", 1),
         ("open", "a portal") | ("build", "portal" | "looping corridor")

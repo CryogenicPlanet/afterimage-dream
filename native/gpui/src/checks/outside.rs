@@ -353,3 +353,54 @@ fn travel_phrases_and_queued_returns_use_the_active_visit() {
     advance(&mut g, 1.3);
     assert!(g.excursion.is_none());
 }
+
+#[test]
+fn mountain_edits_queue_and_undo_on_the_same_terrain() {
+    let mut g = scene(HOTEL);
+    let original = g.mood.environment.landscape.clone();
+    g.quick_effect("Raise mountains").unwrap().unwrap();
+    assert!(g.mood.environment.landscape.relief > original.relief);
+    edit(
+        &mut g,
+        "mountains({spacing:86, bearing:37, seed:90, offset:[8,-3]});ridge('High pass',[[-60,-60],[0,-72],[54,-64]],24,18,25)",
+    );
+    let sculpted = g.mood.environment.landscape.clone();
+    let h = &sculpted.highlands;
+    assert_eq!(h.seed, Some(90));
+    assert_eq!(h.offset, [8., -3.]);
+    assert_eq!(h.ranges.len(), 1);
+    assert_eq!(sculpted.seed, original.seed);
+    assert_eq!(sculpted.town, original.town);
+    assert!(g.rule("moveRidge('High pass',320,0)", 0).is_err());
+    assert!(g.rule("mountains({spacing:2})", 0).is_err());
+    assert_eq!(g.mood.environment.landscape, sculpted);
+    edit(&mut g, "inSeconds(1,\"moveRidge('High pass',5,2)\")");
+    advance(&mut g, 0.9);
+    assert_eq!(g.mood.environment.landscape, sculpted);
+    advance(&mut g, 0.2);
+    assert_eq!(
+        g.mood.environment.landscape.highlands.ranges[0].path[1],
+        [5., -70.]
+    );
+    g.replay_edit(false, true).unwrap();
+    assert_eq!(g.mood.environment.landscape, sculpted);
+    edit(&mut g, "removeRidge('High pass')");
+    assert!(g.mood.environment.landscape.highlands.ranges.is_empty());
+    g.quick_effect("Flatten hills").unwrap().unwrap();
+    assert_eq!(g.mood.environment.landscape.relief, 0.);
+}
+
+#[test]
+fn a_trip_to_the_mountains_unfolds_a_previous_city() {
+    let mut g = scene(HOTEL);
+    g.quick_effect("Fold the city over the river and take me there")
+        .unwrap()
+        .unwrap();
+    advance(&mut g, 6.5);
+    assert!(g.return_inside());
+    g.quick_effect("Take me to the mountains").unwrap().unwrap();
+    advance(&mut g, 0.5);
+    assert!(g.excursion.is_some());
+    assert!(g.mood.environment.fold.is_none_or(|fold| fold.angle == 0.));
+    assert!(g.return_inside());
+}

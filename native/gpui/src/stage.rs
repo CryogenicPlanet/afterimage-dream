@@ -33,7 +33,8 @@ impl Camera {
         clip.w > 0.05 && clip.y.abs() < clip.w * 0.96 && clip.x.abs() < clip.w
     }
     pub fn matrix(self, w: u32, h: u32) -> Mat4 {
-        let projection = Mat4::perspective_rh(59_f32.to_radians(), w as f32 / h as f32, 0.05, 160.);
+        let projection =
+            Mat4::perspective_rh(59_f32.to_radians(), w as f32 / h as f32, 0.05, 1440.);
         let facing = Quat::from_rotation_y(self.yaw)
             * Quat::from_rotation_x(self.pitch)
             * Quat::from_rotation_z(self.roll);

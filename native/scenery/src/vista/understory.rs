@@ -4,10 +4,10 @@ use super::settlement::Lot;
 use super::*;
 use std::f32::consts::TAU;
 
-fn radial(angle: f32) -> Vec3 {
+pub(super) fn radial(angle: f32) -> Vec3 {
     vec3(angle.sin(), 0., angle.cos())
 }
-fn vertex(m: &mut Part, p: Vec3, n: Vec3, uv: [f32; 2]) {
+pub(super) fn vertex(m: &mut Part, p: Vec3, n: Vec3, uv: [f32; 2]) {
     m.vertices.push(Vertex {
         position: p.to_array(),
         normal: n.normalize_or_zero().to_array(),
@@ -236,7 +236,7 @@ pub fn outcrop(variant: u8) -> Asset {
 
 // Each plant is one two-sided mesh and one instance. The integral part
 // of U / 2 distinguishes leaf, petal, pollen and seed head in vista.wgsl.
-fn blade(m: &mut Part, root: Vec3, knee: Vec3, tip: Vec3, width: Vec3) {
+pub(super) fn blade(m: &mut Part, root: Vec3, knee: Vec3, tip: Vec3, width: Vec3) {
     let j = m.vertices.len() as u32;
     let side = width.normalize();
     let face = Vec3::Y.cross(side);
@@ -255,7 +255,7 @@ fn blade(m: &mut Part, root: Vec3, knee: Vec3, tip: Vec3, width: Vec3) {
         .extend([j, j + 2, j + 1, j + 2, j + 3, j + 1, j + 1, j + 3, j + 4]);
 }
 
-fn stem(m: &mut Part, start: Vec3, end: Vec3, width: Vec3) {
+pub(super) fn stem(m: &mut Part, start: Vec3, end: Vec3, width: Vec3) {
     let j = m.vertices.len() as u32;
     let normal = Vec3::Y.cross(width.normalize()) + Vec3::Y * 0.49;
     for (p, t) in [(start, 0.), (end, 1.)] {
@@ -347,6 +347,9 @@ fn fern(m: &mut Part, dir: Vec3, reach: f32, rise: f32) {
 }
 
 pub fn sedge(variant: u8) -> Asset {
+    if (3..=5).contains(&variant) {
+        return super::settlement::primrose::clump(variant);
+    }
     let mut m = surface("sedge");
     let r = |i: u32| noise(variant as u32 * 81937 + i * 31913);
     let root = -Vec3::Y * 0.109;
@@ -502,9 +505,9 @@ pub(super) fn scatter(f: &Field, g: &mut Grid, lots: &[Lot], out: &mut Vec<Insta
             let patches = value(p * 0.129, f.seed ^ 193);
             let fracture = fade(0.36, 0.66, patches);
             let rocks = f.spec.rocks
-                * (fracture * (0.84 * steep + 0.84 * wet) + 0.037 * fade(0.57, 0.77, patches));
+                * (fracture * (0.33 * steep + 0.84 * wet) + 0.037 * fade(0.57, 0.77, patches));
             if rocks > r(2) && (f.spec.relief > 0. || steep > 0. || wet > 0.) {
-                let radius = 0.31 + (0.52 + 2.39 * steep + 0.47 * wet) * r(5);
+                let radius = 0.26 + (0.43 + 1.16 * steep + 0.47 * wet) * r(5);
                 if d < radius * 1.54 || lots.iter().any(|l| l.contains(p, radius * 1.26)) {
                     continue;
                 }
@@ -512,14 +515,14 @@ pub(super) fn scatter(f: &Field, g: &mut Grid, lots: &[Lot], out: &mut Vec<Insta
                 place(
                     out,
                     Piece::Rock((r(4) * 2.999) as u8),
-                    vec3(p.x, y - radius * 0.17, p.y),
+                    vec3(p.x, y - radius * 0.21, p.y),
                     vec3(
                         radius,
-                        radius * (0.41 + 0.48 * r(7) + 0.24 * steep),
+                        radius * (0.44 + 0.28 * r(7) - 0.02 * steep),
                         radius * (0.43 + r(8) * 0.52),
                     ),
                     delta.x.atan2(delta.y) + r(9) * 0.42 - 0.21,
-                    0x726778,
+                    0x827e71,
                     r(10),
                 );
                 g.light(p, radius + 0.42, -0.88);

@@ -242,6 +242,7 @@ impl Game {
         incoming.dialogue.forget_waits();
         incoming.started = true;
         incoming.mode(Mode::Play);
+        incoming.cut_camera();
         incoming.set.transition = incoming.ui_time() + 0.85;
         if depth == Depth::Hotel && trip.contract.idea().is_some() {
             incoming.set.invite_after = incoming.time() + 1.95;

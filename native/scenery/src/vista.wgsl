@@ -692,6 +692,23 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
                 let flutes=fibres((q.xz+q.y*.04)*37.);
                 albedo=vec3f(.118,.069,.051)*(.74+.53*flutes+.41*tuft);
                 lit=evening(albedo,n)*(.45+.61*saturate(v.local.y));
+            }else if v.params.y==4. {
+                // Garden drifts. UV encodes the organ and the distance
+                // from its base. Preserve the dark soil between crowns.
+                let seed=v.params.z;
+                let tip=v.uv.y;
+                let growth=saturate(1.59*v.local.y);
+                let leaf=mix(vec3f(.012,.066,.047),vec3f(.14,.376,.031),.46*seed+.42*tuft);
+                let rib=1.-smoothstep(.02,.135,abs(v.uv.x-.5));
+                let blades=leaf*(.24+.37*needle+.91*growth+.18*rib)*select(1.,.34,v.uv.x<0.);
+                let silk=base*(.57+.68*tip)+vec3f(.014)*tip*tip;
+                let pollen=select(vec3f(.29,.064,.013)+tip*vec3f(.71,.49,.046),vec3f(.74,.55,.32),v.uv.x>5.5);
+                let flower=select(silk,pollen*(.41+.72*tip),v.uv.x>3.5);
+                albedo=mix(select(blades,flower,v.uv.x>1.5),vec3f(.72,.74,.89),frost);
+                let dusk=(1.-smoothstep(.055,.51,f.air.x))*(1.-frost);
+                let intensity=select(growth*(.42+4.14*tip*tip),select(1.87,.43,v.uv.x>5.5),v.uv.x>1.5);
+                let glow=seed*seed*dusk*(.54+.68*tuft+.38*needle)*intensity;
+                lit=evening(albedo,n)+albedo*(.056+glow);
             }else if v.params.y==3. {
                 let seed=v.params.z;
                 let growth=smoothstep(.015,.86,v.local.y);
@@ -831,7 +848,15 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
     if style!=36u {
         if style==39u {lit*=1.-day*.93;}
         else {
-            let visible=sunlit(v.p,n);
+            let terrain=style==35u;
+            let sky=select(1.,v.params.y,terrain);
+            let visible=min(sunlit(v.p,n),select(1.,v.params.z,terrain));
+            // Occluded valleys keep a cool skylight fill. Soft local contact
+            // from trees and masonry is independent of this long-range pass.
+            if terrain {
+                lit*=mix(vec3f(.21,.29,.46),vec3f(1.),sky*sky);
+                lit+=day*albedo*vec3f(.18,.25,.36)*sky*(1.-visible);
+            }
             let sun=.105+visible*1.51*saturate(dot(n,f.moon.xyz));
             let neon=smoothstep(.13,.52,max(lit.r,max(lit.g,lit.b)));
             lit*=mix(.63+.37*visible,1.,neon);
@@ -842,13 +867,41 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
             lit*=mix(vec3f(1.),f.sky_tint.rgb,.73);
         }
     }
-    let veil=1.-exp(-.0087*max(0.,d-22.)*f.air.y);
+    let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
+    let plain=smoothstep(72.,163.,extent);
+    if style==35u && plain>0. {
+        // Ground distant settlements and treelines on the actual mesh.
+        // Both the reflection and the main camera now use this same hit.
+        let p=v.intrinsic.xz;
+        let grove=fibres(p*.036+12.);
+        let brush=fibres(p*.172);
+        let canopy=fibres(p*.47+.81*brush);
+        let height=v.intrinsic.y-f.channel.z;
+        let steep=1.-n.y;
+        let bank=smoothstep(.2,2.,height);
+        let forest=smoothstep(.32,.71,grove+.28*brush+.09*canopy-.19)*bank
+            *(1.-smoothstep(.15,.55,steep))*saturate(1.65*f.foothills.w)*(1.-smoothstep(27.,58.,height));
+        let rock=smoothstep(13.,58.,height+13.*(grove-.44)+37.*steep);
+        let crag=mix(vec3f(.16,.155,.17),vec3f(.27,.253,.234),brush);
+        let frost=smoothstep(56.,93.,height+29.*(brush-.39)-68.*steep);
+        let light=.16*v.params.y+1.12*v.params.z*saturate(dot(f.moon.xyz,n));
+        let mineral=mix(crag,vec3f(.72,.8,.86),frost);
+        let firs=(.22+.33*canopy+.35*brush)*vec3f(.65,.85,.94);
+        lit*=mix(vec3f(1.),firs,forest*plain);
+        lit=mix(lit,mineral*mix(.14,.91,day)*light*vec3f(.97,1.,1.13)*f.sky_tint.rgb,rock*plain);
+        if f.foothills.z>.01 {
+            let field=smoothstep(.29,.75,.94*grove+.51*brush-.052*height);
+            let towns=(field*(1.-.76*forest)+.54*exp(-abs(v.uv.x-11.)*.13))*bank;
+            lit=hamlet(p,normalize(delta),lit,saturate(towns*f.foothills.z*1.5)*plain,d);
+        }
+    }
+    let veil=1.-exp(-.0062*max(0.,d-22.)*(f.air.y+.11));
     let dusk=vec3f(.038,.031,.106)+vec3f(.057,.029,.066)*exp(-abs(v.p.y)*.15);
     let mist=mix(dusk,vec3f(.225,.345,.511),day)*f.sky_tint.rgb;
     // Fade in the source landscape. The tail of a folded map can pass
     // directly over the origin even when it is beyond the last tile.
-    let extent=abs(v.intrinsic.xz);
-    let far=smoothstep(96.,135.,max(extent.x,extent.y));
+    let folded=smoothstep(.001,.012,abs(f.bend.z));
+    let far=mix(smoothstep(399.,684.,extent),smoothstep(105.,151.,extent),folded);
     let fogged=mix(lit,mist,veil*.90);
     if far<=0. {return fogged;}
     return mix(fogged,beyond(normalize(delta)),far);

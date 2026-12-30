@@ -118,6 +118,15 @@ static BOOK: &[Study] = &[
     },
     Study {
         purpose: Landscape,
+        title: "Above the treeline",
+        request: "Take me to the mountains",
+        hint: "Follow the river. Try raising the mountains or flattening the hills. Press E to return.",
+        picture: include_bytes!("studies/highlands.jpg"),
+        place: Anywhere,
+        recipe: Script(include_str!("studies/highlands.js")),
+    },
+    Study {
+        purpose: Landscape,
         title: "The rising river",
         request: "Fold the city over the river and take me there",
         hint: "Walk toward the bend. The ground carries you up with it. Press E to return.",

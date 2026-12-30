@@ -4,7 +4,7 @@
 use crate::{
     data::{Edit, Mood, bearing, heading},
     environment::survey,
-    game::{DT, Game, Input},
+    game::{DT, Footsteps, Game, Input},
     stage::Camera,
 };
 use anyhow::{Result, ensure};
@@ -52,6 +52,7 @@ pub struct Excursion {
     velocity: Vec2,
     lift: f32,
     pub(crate) stride: f32,
+    pub(crate) footsteps: Footsteps,
     // World-space x,z, simulation time and strength of the last six contacts.
     wake: wake::Wake,
 
@@ -167,6 +168,7 @@ impl Excursion {
             velocity: Vec2::ZERO,
             lift: 0.,
             stride: 0.,
+            footsteps: Footsteps::default(),
             wake: Default::default(),
 
             last_time: time,
@@ -494,6 +496,9 @@ impl Excursion {
         nav: &crate::navigation::Routes,
         cast: &[crate::game::Person; crate::wardrobe::CAST],
     ) -> bool {
+        let start = self.camera;
+        let floor = self.ground.floor;
+        let fall = -self.lift;
         if !self.settle(time, None) {
             return false;
         }
@@ -503,6 +508,7 @@ impl Excursion {
         if let Floor::Lift(v) = &mut self.floor {
             v.tick(self.camera.p);
         }
+        let carried = self.camera.p != start.p || self.ground.floor != floor;
         let last_step = self.foot();
         let landing = self.feet > 0.;
         let was_wet = self.ground.water;
@@ -626,11 +632,17 @@ impl Excursion {
         } else {
             0.
         };
-        c.eye = base.floor
-            + 1.63
-            + self.feet
-            + wave
-            + 0.017 * self.stride.sin() * travel.min(DT * 3.) / (DT * 3.);
+        let eye = base.floor + 1.63 + self.feet + wave;
+        c.eye = eye + 0.017 * self.stride.sin() * travel.min(DT * 3.) / (DT * 3.);
+        if matches!(self.floor, Floor::Land) {
+            if carried {
+                // A bridge carried us, or the terrain moved underfoot.
+                self.footsteps.cut(*c, eye);
+            } else {
+                let walked = travel.min(self.velocity.length() * DT);
+                self.footsteps.step(start, *c, eye, walked, self.feet, fall);
+            }
+        }
         let relative = if base.water && self.feet == 0. && !self.over_water {
             (c.p - old) / DT - self.surface.velocity(c.p) * gravity.sqrt()
         } else {
@@ -691,6 +703,7 @@ impl Game {
             return false;
         }
         self.input = Input::default();
+        self.cut_camera();
         self.record("View", "Back inside.");
         true
     }
@@ -967,6 +980,7 @@ impl Game {
                 p.camera.eye += next.y.max(g.floor) - goal.y;
                 p.feet = (next.y - g.floor).max(0.);
                 p.ground = g;
+                p.footsteps.cut(p.camera, p.camera.eye);
             }
         } else if p.circuits() != before && p.circuits().abs() > before.abs() {
             let direction = if p.climb > 0. { "up" } else { "down" };

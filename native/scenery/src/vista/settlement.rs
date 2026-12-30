@@ -55,6 +55,7 @@ fn lamp(out: &mut Vec<Instance>, p: Vec3, lights: u32, r: f32) {
     }
 }
 
+pub(super) mod primrose;
 mod quay;
 
 // Z is the direction of the span. Shear both end faces to meet the next
@@ -128,6 +129,7 @@ fn bridge(f: &Field, g: &mut Grid, out: &mut Vec<Instance>, site: Crossing, lots
     if style == Bridges::Garden {
         let bridge = crossing::Span::new(f, c, [y0, y1], r, min);
         bridge.build(f, g, out);
+        primrose::plant(f, g, out, x, lots);
         return;
     }
     let deck = |t: f32| blend(y0, y1, 0.5 + 0.5 * t) + 0.048 + (1. - t * t) * r.min(9.) * 0.201;
@@ -971,47 +973,136 @@ pub(super) fn build(
     if f.spec.town == 0. && f.spec.fields.town.is_empty() {
         return lots;
     }
+    let fixed = lots.len();
+    let density_limit = 0.81;
+    let mut style = f.spec.clone();
     for side in [-1., 1.] {
+        let start = lots.len();
+        let bank = |x| {
+            let (z, w) = f.river(x);
+            z * side + w
+        };
         for j in 0..16 {
+            let row = 27 * j + if side > 0. { 500 } else { 0 };
+            let address = |i| row + (i + 13) as u32;
+            let key = |i| f.seed.wrapping_add(address(i) * 97);
+            let spire = |i| i == 2 && j == 1 && side < 0.;
+            let quay = j == 0 && side < 0.;
+            let inland = j as f32 * 10.47;
+            let m = f.spec.modern;
+            let modern = if j == 0 {
+                m * m * m
+            } else {
+                m + 0.47 * m * (1. - m)
+            };
+            let mut first = -13;
+            let mut end = first;
             for i in -13i32..=13 {
-                // Stable parcel IDs. Deleting a house does not reshuffle
-                // neighbouring windows, tree seeds or towers.
-                let key = ((i + 13) as u32 + 27 * j + if side > 0. { 500 } else { 0 }) * 97;
-                let n = f.seed.wrapping_add(key);
+                let n = key(i);
                 let r = |k: u32| noise(n.wrapping_add(k));
-                let x = i as f32 * 8.25 + 1.25 + 0.51 * r(24);
-                let (z, w) = f.river(x);
-                let z = z + side * (w + 8.01 + j as f32 * 10.47 + 1.34 * r(25));
-                let p = vec2(x, z);
-                let dist = p.length();
-                let landmark = i == 2 && j == 1 && side < 0.;
-                let density = if j == 0 && side < 0. {
+                // Keep parcel keys independent of occupancy. A seeded run
+                // shares its building line, period and cross streets.
+                if i == end {
+                    first = i;
+                    end += 3 + (noise(n ^ 1851) * 2.999) as i32;
+                }
+                // Survey the original grid before fitting the frontage.
+                // A wider corner must not delete a boundary address.
+                let survey = i as f32 * 8.25 + 1.25 + 0.51 * r(24);
+                let dist = vec2(survey, bank(survey) + 8.01 + inland + 1.34 * r(25)).length();
+                let density = if quay {
                     1.14
                 } else if dist < 46. {
                     0.41
                 } else {
-                    0.81
+                    density_limit
                 };
-                if dist > 108.
-                    || s.distance(p) < 8.5
-                    || (!landmark && r(28) > density * f.town(p))
-                    || (landmark && f.town(p) < 0.15)
+                let landmark = spire(i);
+                if dist > 108. || (!landmark && r(28) > density) {
+                    continue;
+                }
+                let b = |k| noise(key(first) ^ k);
+                let edge = |dir: i32| {
+                    let next = i + dir;
+                    let k = i.max(next);
+                    let street = k == first || k == end;
+                    let line = 1.5 + (k as f32 - 0.5) * 8.25;
+                    // Even at full density some lots are always vacant.
+                    // Widen the corners here or leave room for a grove.
+                    let vacant = !quay
+                        && (-13..=13).contains(&next)
+                        && !spire(next)
+                        && noise(key(next).wrapping_add(28)) > density_limit;
+                    if vacant {
+                        let extra = if noise(key(next) ^ 231) < 0.43 {
+                            2.05
+                        } else {
+                            -1.17
+                        };
+                        line + dir as f32 * extra
+                    } else if street {
+                        line - dir as f32 * 1.28
+                    } else {
+                        // Both neighbours use the same irregular boundary.
+                        line + 2.04 * (noise(key(k).wrapping_add(24)) - 0.5) - dir as f32 * 0.02
+                    }
+                };
+                let (left, right) = (edge(-1), edge(1));
+                let x = (left + right) * 0.5;
+                let width = right - left;
+                let depth = 6.17 + 0.28 * (width - 7.) + 0.66 * r(23);
+                let half = vec2(width, depth) * 0.5;
+                let setback = if j == 0 {
+                    3.25 * fade(0.67, 0.95, b(132))
+                } else {
+                    0.
+                };
+                let line = bank(x) + 4.74 + 0.77 * b(132) + inland + setback;
+                let mut front = line.max(bank(left).max(bank(right)) + 4.64);
+                // Leave a walk past steps and awnings, also on the inside
+                // of a bend where the previous street can run diagonally.
+                for lot in &lots[start..] {
+                    if (x - lot.center.x).abs() < half.x + lot.half.x {
+                        front = front.max(side * lot.center.y + lot.half.y + 1.68);
+                    }
+                }
+                let p = vec2(x, side * (front + half.y));
+                let demand = f.town(p);
+                if s.distance(p) < 8.5
+                    || (landmark && demand < 0.15)
+                    || (!landmark && r(28) > density * demand)
+                    || lots[..fixed]
+                        .iter()
+                        .any(|l| ((p - l.center).abs() - l.half - half).max_element() < 0.)
                 {
                     continue;
                 }
-                let half = vec2(3.41 + 0.51 * r(21), 2.87 + 0.75 * r(23));
-                if lots
-                    .iter()
-                    .any(|l| ((p - l.center).abs() - l.half - half).max_element() < 0.)
-                {
-                    continue;
-                }
-                let lot = Lot { center: p, half };
+                // Low waterfront terraces, then taller buildings on broad
+                // inland plots. Vary storey count, keeping doors to scale.
+                let era = if r(80) < 0.7 { b(813) } else { r(61) };
+                style.modern = if era < modern { 1. } else { 0. };
+                let height = if era >= modern {
+                    0.88 + 0.38 * b(821)
+                } else if j == 0 {
+                    0.26 + 0.25 * b(317) + 0.13 * fade(7., 10., width)
+                } else {
+                    let core = fade(0.27, 0.77, value(p * 0.021, f.seed ^ 2479));
+                    0.29 + (0.35 * core + 0.44 * fade(6.7, 11., width)) * demand
+                };
+                style.height = f.spec.height * height;
+                let local = Field { spec: &style, ..*f };
+                let mut lot = Lot { center: p, half };
                 let mark = g.mark(out);
-                if house(f, g, out, &lot, n, -side, landmark) {
-                    g.group(mark, f, out, "building", key / 97 + 1, p);
-                    lots.push(lot);
+                if !house(&local, g, out, &lot, n, -side, landmark) {
+                    // A terrace may straddle a steep slope. Keep this
+                    // address if a smaller house can sit on solid ground.
+                    lot.half = half.min(vec2(3.41, 2.92));
+                    if !house(&local, g, out, &lot, n, -side, landmark) {
+                        continue;
+                    }
                 }
+                g.group(mark, f, out, "building", address(i) + 1, p);
+                lots.push(lot);
             }
         }
     }

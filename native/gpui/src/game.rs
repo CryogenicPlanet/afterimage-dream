@@ -22,6 +22,9 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
+mod footsteps;
+pub(crate) use footsteps::Footsteps;
+
 pub const DT: f32 = 1. / 60.;
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Input {
@@ -265,6 +268,7 @@ pub struct Game {
     rng: u32,
     velocity: Vec2,
     lift: f32,
+    footsteps: Footsteps,
     pace: f32,
     pub(crate) stride: f32,
     // Both clocks belong to this layer and freeze on pause or descent.
@@ -374,6 +378,7 @@ impl Game {
             started: false,
             feet: 0.,
             velocity: Vec2::ZERO,
+            footsteps: Footsteps::default(),
             pace: 0.,
             lift: 0.,
             stride: 0.,
@@ -726,6 +731,8 @@ impl Game {
             .fold(ceiling, f32::min)
     }
     fn move_player(&mut self) {
+        let start = self.camera;
+        let fall = -self.lift;
         let at = xz(self.camera.p, self.feet);
         let f = heading(self.camera.yaw);
         let target = (vec2(f.y, -f.x) * self.input.right - f * self.input.forward)
@@ -765,12 +772,14 @@ impl Game {
         } else {
             0.
         };
+        let mut carried = false;
         if self.fleet.active() && passages == self.crossings {
             let goal = xz(self.camera.p, self.feet);
             let next = self
                 .fleet
                 .ride(at, goal, &mut self.velocity, &mut self.lift);
             if next != goal {
+                carried = true;
                 // A vehicle can carry us over the seam even at rest.
                 if let Some((link, c)) =
                     crate::portal::nearest(&self.mood.environment.portals, at, next, 0.22, 1.77)
@@ -806,7 +815,14 @@ impl Game {
         };
         self.stride += travel * PI / 0.93;
         self.pace += ((travel / (DT * 2.75)).min(1.) - self.pace) * (DT * 12.);
-        self.camera.eye = 1.63 + self.feet + 0.018 * self.pace * (self.stride * 2.).sin();
+        let eye = 1.63 + self.feet;
+        self.camera.eye = eye + 0.018 * self.pace * (self.stride * 2.).sin();
+        if self.crossings != passages || carried || self.excursion.is_some() {
+            self.footsteps.cut(self.camera, eye);
+        } else {
+            self.footsteps
+                .step(start, self.camera, eye, travel, self.feet, fall);
+        }
         self.camera.roll = 0.075 * ((self.immune - self.time() - 1.43) / 0.27).clamp(0., 1.);
     }
     pub fn evidence(&mut self, key: &str, line: String) {

@@ -56,31 +56,37 @@ fn ridge_light(d:vec3f,site:vec2f,rock:vec3f,twilight:f32,solar:f32,lower:vec3f)
     let day=f.air.x;
     let across=dot(vec2f(-d.z,d.x),f.moon.xz);
     let along=dot(d.xz,f.moon.xz);
-    let offset=vec2f(.008*across,min(.499-site.y,.006+.064*f.moon.y));
+    let offset=vec2f(.006*across,min(.499-site.y,.004+.047*f.moon.y));
     let shoulder=textureSampleLevel(sky_map,tiles,site+offset,0.);
     let sun=saturate(f.moon.w*55.);
-    let shadow=sun*smoothstep(.016,.18,rock.z*(1.-shoulder.w)-shoulder.z);
-    let key=saturate(.21+.72*f.moon.y+.89*rock.x*across-.58*along);
-    let light=key*sun*(1.-.78*shadow);
-    let shade=mix(vec3f(.005,.008,.026),vec3f(.032,.06,.091),day);
-    let fill=mix(vec3f(.033,.049,.109),vec3f(.19,.221,.288),day);
-    let rim=mix(mix(vec3f(.145,.16,.25),vec3f(1.65,1.31,.98),day),vec3f(1.09,.56,.32),twilight);
-    let stone=shade+max(0.,rock.y)*(fill+rim*light)+rim*(.044*light*day);
+    let shadow=sun*smoothstep(.027,.175,rock.z*(1.-shoulder.w)-shoulder.z);
+    let key=saturate(.14+.81*f.moon.y+1.21*rock.x*across-.46*along);
+    let alpine=smoothstep(.146,.24,site.y);
+    let light=key*sun*(1.-.84*shadow)*(.22+.78*alpine);
+    let shade=mix(vec3f(.004,.007,.022),vec3f(.023,.049,.082),day);
+    let fill=mix(vec3f(.043,.071,.166),vec3f(.169,.229,.329),day);
+    let rim=mix(mix(vec3f(.163,.21,.371),vec3f(1.57,1.22,.91),day),vec3f(1.21,.496,.233),twilight);
+    // The bake is shared across worlds. Vary snow cover and valley mist
+    // with the landscape seed while keeping the ridge and its reflection aligned.
+    let seed=fract(f.channel.w*.618034);
+    let snow=max(rock.y,.038*smoothstep(.11,.36,rock.z))*(.89+.21*seed);
+    let edge=shoulder.w*solar*(.22+.39*twilight);
+    let stone=shade+snow*(fill+rim*(light+edge))+rim*(.029*light*day+.055*edge);
     let towns=f.lamps.rgb*f.lamps.rgb*(2.8*max(0.,-rock.y)*(1.-day)*f.foothills.z);
 
     // Reuse the seamless wind field to let banks of vapour settle at
     // different heights. The nearest forest stays darker than the far crags.
-    let uv=vec2f(site.x+f.eye_time.w*f.clouds.y*.24,clamp(.64+.72*d.y,.501,.998));
+    let uv=vec2f(site.x+seed+f.eye_time.w*f.clouds.y*.24,clamp(.64+.72*d.y,.501,.998));
     let wind=textureSampleLevel(sky_map,tiles,uv,0.);
     let bank=wind.x+.34*wind.w;
     let height=d.y-.021-.092*(bank-.66);
-    let layer=exp(-138.*height*height)*bank;
-    let air=mix(vec3f(.053,.072,.148),vec3f(.399,.473,.574),day);
-    let mist=mix(air,lower,saturate(.17*layer+.23*solar+.54*f.horizon.w));
+    let layer=exp(-178.*height*height)*bank;
+    let air=mix(vec3f(.059,.077,.164),vec3f(.38,.483,.614),day);
+    let mist=mix(air,lower,saturate(.15*layer+.28*solar+.54*f.horizon.w));
     let scatter=mist*(1.-.23*shadow)+lower*solar*solar*(.86*layer+.26*rock.z*twilight);
     let city=smoothstep(.34,.95,f.foothills.z);
     let plain=1.-smoothstep(.15,.95,f.sky_tint.w);
-    let depth=max(.061,rock.z)*(.7+1.12*layer)+(.2+.83*city+.94*plain)*layer;
+    let depth=max(.054,rock.z)*(.53+1.19*layer)+(.2+.83*city+.94*plain)*layer;
     let fog=1.-exp(-mix(f.air.y,sqrt(f.air.y),plain*.76)*depth);
     return mix(stone,scatter,fog)+towns*(1.-.64*fog);
 }
@@ -235,25 +241,6 @@ fn dome(d:vec3f)->vec3f {
     return col*f.sky_tint.rgb;
 }
 
-// Perspective continuation of the vista. Use the same surface for the last
-// band of the mesh and the background, including reflected or rolled views.
-fn highland(p:vec2f)->vec2f {
-    let ridges=fibres(p*.0082+f.channel.w);
-    let bend=vec2f(p.x-104.,p.y-f.channel.y+56.);
-    let west=8.*sin((p.x+104.)*.038)*smoothstep(105.,256.,-p.x);
-    let outlet=mix(f.channel.x,f.channel.y,smoothstep(-104.,104.,p.x));
-    let into_hills=smoothstep(0.,171.,-bend.y);
-    let meander=49.+83.*sin(.012*p.y+.52)+32.*sin(.027*p.y+1.2);
-    // Distances to the straight quay, quarter-circle and winding section.
-    // Take the nearer branch in the inside of the bend.
-    let quay=length(vec2f(max(bend.x,0.),p.y-outlet-west));
-    let river=length(vec2f(p.x-mix(160.,meander,into_hills),max(bend.y,0.)));
-    let channel=select(min(quay,river),abs(length(bend)-56.),all(bend>vec2f(0.)));
-    let width=f.foothills.y*mix(1.,1.45+2.17*ridges,into_hills);
-    let bank=select(120.,channel-width,width>0.);
-    let height=24.*ridges*ridges*smoothstep(0.,86.,bank)*min(1.,f.foothills.x);
-    return vec2f(height,bank);
-}
 // Low pitched roofs, lit frontages and lanes. Cast a short ray through
 // each lot to distinguish the sunlit roofs from their shaded walls.
 fn hamlet(p:vec2f,d:vec3f,base:vec3f,population:f32,range:f32)->vec3f {
@@ -285,69 +272,8 @@ fn hamlet(p:vec2f,d:vec3f,base:vec3f,population:f32,range:f32)->vec3f {
     let lod=smoothstep(.55,1.74,range/(f.screen.y*f.screen.z));
     return mix(base,mix(lot,base+glow,lod),village);
 }
-fn valley_floor(d:vec3f)->vec3f {
-    let drop=f.eye_time.y-f.channel.z;
-    let ground=drop/max(.001,-d.y);
-    // Interpolate the first hillside between altitude slices. It conceals
-    // both the river and the lights in the next valley.
-    let stride=min(24.,drop*.68)/8.;
-    var gap=0.;
-    var range=ground;
-    for(var i=8;i>=0;i--){
-        let y=f32(i)*stride;
-        let ray=ground*(1.-y/drop);
-        let h=y-highland(f.eye_time.xz+d.xz*ray).x;
-        if h<=0. {
-            let t=select(-h/max(.0001,gap-h),0.,i==8);
-            range=ray-stride*ground/drop*t;
-            break;
-        }
-        gap=h;
-    }
-    let p=f.eye_time.xz+d.xz*range;
-    let slope=highland(p);
-    let day=f.air.x;
-    let woods=fibres(p*.0294+12.);
-    let brush=fibres(p*.152);
-    let tree=mat2x2f(.47,.72,-.72,.47)*p;
-    let needles=.62*fibres(tree)+.38*fibres(tree*2.6);
-    let inland=smoothstep(104.,170.,length(p));
-    let bank=slope.y+inland*(7.*(woods-.5)+3.*(brush-.5));
-    let forest=smoothstep(.25,.75,woods+.045*slope.x+.27*brush-.16)*min(1.,f.foothills.w*1.6);
-    let lit=saturate(.56+.24*(slope.x-highland(p+f.moon.xz*5.).x));
-    let moss=mix(vec3f(.029,.041,.106),vec3f(.175,.27,.226),day);
-    let valley=moss*(.57+.94*lit)*(.41+.65*needles+.54*brush)*(.97-.56*forest);
-    var col=valley;
-    if bank<.75 {
-        let flicker=fibres(p*vec2f(.52,2.1)+f.eye_time.w*.35)-.5;
-        let reflection=vec3f(d.x+flicker*.094,-d.y+flicker*.19,d.z);
-        let delta=reflection-f.moon.xyz;
-        let gleam=saturate(f.moon.w*51.)/(1.+dot(delta,delta)*310.);
-        let wet=f.water.rgb*vec3f(.11,.125,.235)+vec3f(.074,.032,.052);
-        let sky=mix(wet,vec3f(.32,.52,.69),day)*(.86+.51*flicker);
-        let moon=vec3f(1.,.67,.35)*gleam*(.57+.99*flicker);
-        col=mix(col,(sky+moon)*(.38+.62*inland),1.-smoothstep(-1.,.75,bank));
-    } else {
-        let plots=smoothstep(.29,.75,.94*woods+.51*brush-.052*slope.x);
-        let build=plots*(1.-.67*forest)+.54*exp(-abs(bank-11.)*.13);
-        col=hamlet(p,d,col,saturate(build*f.foothills.z*1.5)*inland,range);
-    }
-    col+=f.lamps.rgb*f.lamps.rgb*(1.-day)*f.foothills.z*exp(-.46*abs(bank-1.7))*(.13+.17*needles);
-    let mist=mix(vec3f(.058,.025,.097),vec3f(.266,.4,.578),day);
-    let depth=1.-exp(-.00156*range*f.air.y);
-    return mix(col,mist,depth*.89)*f.sky_tint.rgb;
-}
-fn lowlands(d:vec3f)->vec3f {
-    let raised=smoothstep(5.,22.,f.eye_time.y)*(1.-smoothstep(.03,.48,f.water.w));
-    let amount=raised*smoothstep(0.,.027,-d.y);
-    if amount<=0. {return dome(d);}
-    let ground=valley_floor(d);
-    if amount>=1. {return ground;}
-    return mix(dome(d),ground,amount);
-}
-
 fn beyond(d:vec3f)->vec3f {
-    if d.y>=0. || f.water.w==0. {return lowlands(d);}
+    if d.y>=0. || f.water.w==0. {return dome(d);}
     // Continue a flooded basin to the optical horizon with the same sky
     // and light as the nearer reflection. No flat dark band at the rim.
     let dist=abs(d.y);
@@ -356,5 +282,5 @@ fn beyond(d:vec3f)->vec3f {
     let v=normalize(vec3f(d.x+ripple*.013*visibility,dist+ripple*.043*visibility,d.z));
     let far=mix(dome(v),f.water.rgb*vec3f(.03,.055,.08),.16+.17*visibility+.15*ripple);
     if f.water.w*visibility>=1. {return far;}
-    return mix(lowlands(d),far,f.water.w*visibility);
+    return mix(dome(d),far,f.water.w*visibility);
 }

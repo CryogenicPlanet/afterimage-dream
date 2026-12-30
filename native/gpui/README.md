@@ -44,6 +44,12 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 
 </details>
 
+## A trip to the mountains
+
+Press Tab twice to browse the Dream Book, or press Tab and type *Take me to the mountains*. The same request works offline in all three layers. Walk along the bank, try *Raise mountains*, *Make rolling hills* or *Flatten hills*, and press E to return. The outdoor edit stays with the current layer.
+
+For a custom range use `mountains({seed:41,spacing:80,ruggedness:.7,bearing:52})` to set the natural relief. Try `ridge("Pass",[[-70,-56],[-20,-77],[47,-72]],25,14,42)` to draw a crest. Negative rise carves a valley. Move it with `moveRidge("Pass",3,-9)` or remove it with `removeRidge("Pass")`. Edits apply to walking, crossings, vegetation, water, lighting and reflections. The outer terrain extends the view beyond the walking boundary.
+
 ## Change the pace
 
 Try **“slow time to 20%”** in Tab, then **“normal speed”** to restore it. “Half speed”, “double speed” and “time scale 0.25” work offline. The multiplier appears beside the clock whenever this layer runs at a different speed. Each dream keeps its own rate on waking or returning.

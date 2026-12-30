@@ -7,6 +7,7 @@ mod pipeline;
 mod portals;
 mod spectrum;
 mod texture;
+mod venue;
 mod volume;
 use crate::{
     data::{Resources, xz},
@@ -100,6 +101,7 @@ fn attachment(view: &gpu::TextureView) -> Option<gpu::RenderPassColorAttachment<
 
 const SHADOW_SIZE: u32 = 2048;
 struct Model {
+    joints: venue::Joints,
     samples: gpu::Buffer,
     surface: Vec<crate::wardrobe::SkinVertex>,
     vertices: gpu::Buffer,
@@ -110,15 +112,30 @@ struct Geometry {
     v: gpu::Buffer,
     i: gpu::Buffer,
     n: u32,
+    pieces: venue::Pieces,
 }
 impl Geometry {
-    fn new(d: &gpu::Device, key: Shape, batch: &Batch) -> Self {
-        let mesh = Mesh::make(key, batch);
+    fn new(d: &gpu::Device, key: Shape, batch: &Batch, scene: bool) -> Self {
+        let mut mesh = Mesh::make(key, batch);
+        if matches!(key, Shape::Craft(_, false))
+            && batch
+                .opaque
+                .get(&key)
+                .and_then(|items| items.first())
+                .is_some_and(|i| i.params[3] == 35.)
+        {
+            horizon::transfer::trace(&mut mesh.vertices);
+        }
         assert!(!mesh.indices.is_empty(), "{key:?} has no geometry");
         Self {
             v: init(d, "Geometry", Use::VERTEX, cast_slice(&mesh.vertices)),
             i: init(d, "Elements", Use::INDEX, cast_slice(&mesh.indices)),
             n: mesh.indices.len() as u32,
+            pieces: if scene {
+                venue::Pieces::new(&mesh)
+            } else {
+                Default::default()
+            },
         }
     }
 }
@@ -128,8 +145,15 @@ struct Instances {
     buffer: Option<gpu::Buffer>,
     draws: Vec<(Shape, Range<u32>)>,
     alpha_start: usize,
+    groups: Option<venue::Groups>,
 }
 impl Instances {
+    fn scene() -> Self {
+        Self {
+            groups: Some(Default::default()),
+            ..Default::default()
+        }
+    }
     fn upload(
         &mut self,
         d: &gpu::Device,
@@ -139,12 +163,18 @@ impl Instances {
     ) {
         let mut instances = Vec::new();
         self.draws.clear();
+        if let Some(groups) = &mut self.groups {
+            groups.clear();
+        }
         self.alpha_start = batch.opaque.len();
         for (&key, list) in batch.opaque.iter().chain(&batch.alpha) {
-            meshes
+            let mesh = meshes
                 .entry(key)
-                .or_insert_with(|| Geometry::new(d, key, batch));
+                .or_insert_with(|| Geometry::new(d, key, batch, self.groups.is_some()));
             let start = instances.len() as u32;
+            if let Some(groups) = &mut self.groups {
+                groups.add(mesh, list, start);
+            }
             instances.extend_from_slice(list);
             self.draws.push((key, start..instances.len() as u32));
         }
@@ -640,6 +670,7 @@ impl Renderer {
             let cloud = diffraction::cloud(&v, &i, &sections);
             ensure!(!cloud.is_empty(), "No surface on {}", a.file);
             cast.push(Model {
+                joints: venue::Joints::new(&v),
                 samples: init(&d, "Silver grains", Use::VERTEX, cast_slice(&cloud)),
                 surface: cloud[..256].to_vec(),
                 vertices: init(&d, &a.file, Use::VERTEX, cast_slice(&v)),
@@ -694,11 +725,11 @@ impl Renderer {
             exposure,
             targets,
             meshes: BTreeMap::new(),
-            room: Instances::default(),
+            room: Instances::scene(),
             horizon: Default::default(),
             river_columns,
             spectrum,
-            foreground: Instances::default(),
+            foreground: Instances::scene(),
             revision: None,
             wardrobe,
             cast,
@@ -1014,6 +1045,12 @@ impl Renderer {
             );
             visible.push(id);
         }
+        let mut posed = [None; CAST + VISITORS];
+        for &id in &visible {
+            if id != 0 {
+                posed[id] = self.cast[model_id(id)].joints.posed(&palette[id]);
+            }
+        }
         self.echoes.finish(&mut v);
         q.write_buffer(
             &self.skin,
@@ -1157,10 +1194,20 @@ impl Renderer {
             if pass == 2 {
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 self.horizon.draw(&mut r, view);
+                self.horizon
+                    .spray
+                    .draw(&mut r, view, &self.pipelines.spillway, &self.valley[pass]);
                 continue;
             }
-            self.room.draw(&mut r, &self.meshes, false, false);
-            self.foreground.draw(&mut r, &self.meshes, false, false);
+            let window = match pass {
+                1 => venue::mirror(&flags, &self.room, &self.foreground),
+                p if p > STAGE => t.portals.cut(p),
+                _ => None,
+            };
+            let frustum = venue::Frustum::new(view, window);
+            self.room.colour(&mut r, &self.meshes, false, &frustum);
+            self.foreground
+                .colour(&mut r, &self.meshes, false, &frustum);
             r.set_bind_group(0, &self.valley[pass], &[]);
             self.horizon.draw(&mut r, view);
             r.set_bind_group(0, &self.common[pass], &[]);
@@ -1169,7 +1216,7 @@ impl Renderer {
                 .copied()
                 .filter(|&id| pass <= STAGE || t.portals.sees(pass, view, centers[id]));
             r.set_pipeline(&self.pipelines.skin);
-            for id in cast.clone() {
+            for id in cast.clone().filter(|&id| frustum.sees_skin(posed[id])) {
                 let model = &self.cast[model_id(id)];
                 r.set_vertex_buffer(0, model.vertices.slice(..));
                 r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
@@ -1182,10 +1229,14 @@ impl Renderer {
             if pass >= STAGE {
                 t.portals.draw(&mut r, pass, &self.pipelines, &t.blank);
             }
+            self.horizon
+                .spray
+                .draw(&mut r, view, &self.pipelines.spillway, &self.valley[pass]);
             r.set_pipeline(&self.pipelines.alpha);
+            r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
-            self.room.draw(&mut r, &self.meshes, true, false);
-            self.foreground.draw(&mut r, &self.meshes, true, false);
+            self.room.colour(&mut r, &self.meshes, true, &frustum);
+            self.foreground.colour(&mut r, &self.meshes, true, &frustum);
             // No CPU copy of the current silhouette. Six vertices identify the
             // actor and every instance looks up that actor's current bone palette.
             if !v.dark {

@@ -21,6 +21,7 @@ pub struct Pipelines {
     pub threshold: RenderPipeline,
     pub skin: RenderPipeline,
     pub alpha: RenderPipeline,
+    pub spillway: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
     pub grains: RenderPipeline,
@@ -203,7 +204,9 @@ impl Pipelines {
                         "\n",
                         include_str!("waterloop.wgsl"),
                         "\n",
-                        include_str!("portals.wgsl")
+                        include_str!("portals.wgsl"),
+                        "\n",
+                        include_str!("spillway.wgsl")
                     )
                 )
                 .into(),
@@ -345,6 +348,14 @@ impl Pipelines {
             Some(BlendState::ALPHA_BLENDING),
             false,
         );
+        let spillway = new(
+            "spillVertex",
+            "spillPixel",
+            &[Some(&common)],
+            &buildings,
+            Some(BlendState::ALPHA_BLENDING),
+            false,
+        );
         let skin = new(
             "person",
             "clothPixel",
@@ -443,6 +454,7 @@ impl Pipelines {
             opaque,
             threshold,
             alpha,
+            spillway,
             skin,
             sky,
             particles,

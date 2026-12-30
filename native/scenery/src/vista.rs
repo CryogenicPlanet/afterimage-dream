@@ -13,7 +13,11 @@ mod fields;
 mod fold;
 pub use fields::{Fields, SIDE};
 pub use fold::{Bend, FOLD, Fold};
+mod foreshore;
 mod foundation;
+mod highlands;
+mod horizon;
+pub use highlands::{Highlands, Ridge};
 mod landmarks;
 pub use landmarks::{Anchor, Assembly, Landmark, Placement};
 mod riparian;
@@ -122,6 +126,7 @@ pub struct Crossing {
 pub struct Landscape {
     pub seed: Option<u32>,
     pub relief: f32,
+    pub highlands: Highlands,
     pub water: f32,
     pub river: f32,
     pub bridges: Bridges,
@@ -157,6 +162,7 @@ impl Default for Landscape {
         Self {
             seed: None,
             relief: 1.,
+            highlands: Highlands::default(),
             water: 0.,
             river: 8.7,
             bridges: Bridges::Auto,
@@ -202,6 +208,7 @@ impl Landscape {
     }
     fn check_fields(&self) -> Result<(), &'static str> {
         self.fields.validate()?;
+        self.highlands.validate()?;
         if self.districts.len() > 64 {
             return Err("At most 64 outdoor selections. Use a group or radius.");
         }
@@ -425,6 +432,7 @@ struct Field<'a> {
     spec: &'a Landscape,
     seed: u32,
     phase: f32,
+    uplift: highlands::Uplift,
     sea: f32,
 }
 impl<'a> Field<'a> {
@@ -435,27 +443,30 @@ impl<'a> Field<'a> {
             site,
             spec,
             seed,
+            uplift: highlands::Uplift::new(&spec.highlands, seed),
             phase: noise(seed ^ 581) * std::f32::consts::TAU,
             sea: (-site.drop + spec.water).min(deck - 0.27),
         }
     }
-    /// Lateral meanders are slow enough for the river walks to remain level.
+    /// Settled reaches retain a gentle, level walk along each bank.
     fn river(&self, x: f32) -> (f32, f32) {
         let bend =
             3.35 * (x * 0.053 + self.phase).sin() + 0.96 * (x * 0.123 + self.phase * 2.).sin();
         let width = self.spec.river * (1. + 0.119 * (x * 0.084 - self.phase).sin());
-        (
-            self.site.center.y - self.site.half.y - 10.8 - self.spec.river + bend,
-            width,
-        )
+        let center = self.site.center.y - self.site.half.y - 10.8 - self.spec.river + bend;
+        let (mid, width) = foreshore::channel(self, x, center, width);
+        // The channel widens into long meanders outside the quays. Water
+        // still follows the same submerged triangles through the last bend.
+        let plain = fade(110., 385., x.abs());
+        let bend = (x * 0.016 + self.phase).sin() + 0.26 * (x * 0.034 - self.phase).cos();
+        (mid + 46. * bend * plain, width * (1. + 0.82 * plain))
     }
     /// Signed distance in metres inland from the quay.
     fn bank(&self, p: Vec2) -> f32 {
-        if self.spec.river <= 0. {
-            return 200.;
-        }
-        let (mid, w) = self.river(p.x);
-        (p.y - mid).abs() - w
+        Self::setback(p.y, self.river(p.x))
+    }
+    fn setback(z: f32, (mid, w): (f32, f32)) -> f32 {
+        if w > 0. { (z - mid).abs() - w } else { 200. }
     }
     fn town(&self, p: Vec2) -> f32 {
         self.spec.fields.town_at(p, self.spec.town)
@@ -463,22 +474,47 @@ impl<'a> Field<'a> {
     fn forest(&self, p: Vec2) -> f32 {
         self.spec.fields.forest_at(p, self.spec.forest)
     }
+    fn vertex(&self, p: Vec2, y: f32, bank: f32) -> Vertex {
+        let shore =
+            if self.spec.river >= 2. && self.spec.town == 0. && self.spec.fields.town.is_empty() {
+                (y - self.sea) * 2.7
+            } else {
+                blend(bank.max(8.), bank, fade(0.025, 0.13, self.town(p)))
+            };
+        Vertex {
+            position: [p.x, y, p.y],
+            normal: [0., 1., 0.],
+            uv: [shore, 0.],
+        }
+    }
     fn height(&self, p: Vec2, bank: f32) -> f32 {
         let d = self.site.distance(p);
-        let low = value(p * 0.038, self.seed);
-        let wide = value(p * 0.013, self.seed ^ 23471);
-        let ridge = 1. - (2. * wide - 1.).abs();
-        let grit = value(p * 0.15, self.seed ^ 1437) - 0.5;
-        let high = fade(5., 94., d);
-        let hill = (low - 0.35) * (3.6 + high * 8.)
-            + ridge * ridge * high * 20.
-            + grit * (0.83 + high * 2.1);
-        // Cut a level terrace into a settled bank. An undeveloped river
-        // retains its natural slope. A later brush can break either profile.
-        let terrace = fade(0., 0.36, self.town(p));
-        let mut y =
-            1.18 + fade(2.4 + 8. * terrace, 17. + 6. * terrace, bank) * hill * self.spec.relief;
+        // Low and gently occupied ground around the town, long ranges
+        // beyond it. Cut a level terrace into developed banks. Local
+        // edits are layered on last so they may still move the water.
+        let town = self.town(p);
+        let terrace = fade(0., 0.36, town);
+        let inland = fade(1.5 + 8. * terrace, 33. + 4. * terrace, bank);
+        let h = &self.spec.highlands;
+        let hill = if inland > 0. && self.spec.relief > 0. {
+            self.uplift.natural(h, p, d, town) * self.spec.relief
+        } else {
+            0.
+        };
+        let mut y = 1.18 + inland * hill;
+        // Long folds rise behind the foothills. The river and the rail pass
+        // cut through them as well. A flat map must stay flat at every LOD.
+        let reach = p.length();
+        if reach > 96. && self.spec.relief > 0. {
+            let ascent = fade(96., 416., reach) * fade(0., 104., bank.min(d));
+            let summit = self.uplift.massif(h, p) * self.spec.relief.sqrt();
+            y += ascent * (summit - 0.75 * inland * hill);
+        }
         if bank < 1.05 {
+            let low = value(p * 0.038, self.seed);
+            let wide = value(p * 0.013, self.seed ^ 23471);
+            let ridge = 1. - (2. * wide - 1.).abs();
+            let grit = value(p * 0.15, self.seed ^ 1437) - 0.5;
             // On a natural bank the underwater shelf extends several
             // metres into the channel. Retaining walls have a sharp toe.
             let shelf = self.spec.river.min(10.) * (0.43 + 0.25 * wide);
@@ -488,6 +524,10 @@ impl<'a> Field<'a> {
             let beach = blend(shoal, 1.18, fade(-0.87, 1.05, bank));
             y = blend(beach, blend(bed, 1.18, fade(-1.65, 1.05, bank)), terrace);
         }
+        y = foreshore::shelf(self, p, bank, y);
+        for range in &h.ranges {
+            y += range.at(p, h.ruggedness);
+        }
         y += self.spec.fields.rise_at(p);
         for b in &self.spec.brushes {
             let t = p.distance_squared(vec2(b.x, b.z)) / (b.radius * b.radius);
@@ -495,12 +535,16 @@ impl<'a> Field<'a> {
                 y += b.rise * (1. - t) * (1. - t);
             }
         }
-        y = (y - self.site.drop).clamp(-58., 55.);
+        y = (y - self.site.drop).clamp(-58., 55. + 182. * fade(RANGE, 365., p.abs().max_element()));
         // Keep terrain out of the playable envelope even under extreme edits.
         let margin = ((p - self.site.center).abs() - self.site.half).max_element();
-        let mut cap = -0.31 + fade(1.2, 12., margin) * 60.;
+        let mut cap = -0.31 + fade(1.2, 12., margin) * 60. + 182. * fade(120., 265., margin);
         if let Some([x, width, level]) = self.site.corridor {
-            cap = cap.min(level - 0.22 + 60. * fade(1.1, 10., (x - p.x).abs() - width));
+            cap = cap.min(
+                level - 0.22
+                    + 60. * fade(1.1, 10., (x - p.x).abs() - width)
+                    + 182. * fade(82., 212., (x - p.x).abs() - width),
+            );
         }
         y.min(cap)
     }
@@ -545,13 +589,14 @@ impl Grid {
     fn build(f: &Field) -> Self {
         // Shared vertices out to the fog line, denser at play distance.
         let axis = &*AXIS;
+        let course = axis.map(|x| f.river(x));
         let mut part = surface("watershed");
         part.vertices.reserve(N * N);
         part.indices.reserve(6 * (N - 1) * (N - 1));
         for (j, &z) in axis.iter().enumerate() {
             for (i, &x) in axis.iter().enumerate() {
                 let p = vec2(x, z);
-                let bank = f.bank(p);
+                let bank = Field::setback(z, course[i]);
                 let mut y = f.height(p, bank);
                 // The nonuniform grid gets coarser near the boundary. A
                 // triangle can cross a narrow rail even with all vertices
@@ -571,11 +616,7 @@ impl Grid {
                 {
                     y = y.min(bed - 0.22);
                 }
-                part.vertices.push(Vertex {
-                    position: [x, y, z],
-                    normal: [0., 1., 0.],
-                    uv: [blend(bank.max(8.), bank, fade(0.025, 0.13, f.town(p))), 0.],
-                });
+                part.vertices.push(f.vertex(p, y, bank));
                 if i > 0 && j > 0 {
                     let e = (j * N + i) as u32;
                     let a = e - N as u32 - 1;
@@ -690,6 +731,7 @@ pub fn generate(seed: u32, site: Site, spec: &Landscape) -> Result<Vista, &'stat
     let lots = settlement::build(&field, &mut grid, &mut instances, reserved);
     understory::scatter(&field, &mut grid, &lots, &mut instances);
     trees::grove(&field, &mut grid, &lots, &mut instances);
+    foreshore::scatter(&field, &mut grid, &lots, &mut instances);
     if let Some(issue) = grid.invalid {
         return Err(issue);
     }
