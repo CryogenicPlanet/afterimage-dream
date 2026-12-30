@@ -349,21 +349,47 @@ fn open_lock(path: &Path) -> Result<File, String> {
         .map_err(|e| format!("lock open failed: {e}"))?;
     #[cfg(unix)]
     let _ = lock.set_permissions(fs::Permissions::from_mode(0o600));
-    // The result screen must still open if another process stalls mid-save.
-    use std::{fs::TryLockError, thread, time::Duration};
     let started = std::time::Instant::now();
+    wait_for_writer(path, &lock, || {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        started.elapsed()
+    })?;
+    Ok(lock)
+}
+
+// Do not hold up the result screen for a stalled writer. A queue of winners
+// publishing new profiles can share one extra interval, even on slow disks.
+fn wait_for_writer(
+    path: &Path,
+    lock: &File,
+    mut pause: impl FnMut() -> std::time::Duration,
+) -> Result<(), String> {
+    use std::{fs::TryLockError, time::Duration};
+    const WAIT: Duration = Duration::from_millis(180);
+    let mut elapsed = Duration::ZERO;
+    let mut budget = WAIT;
+    let mut initial = None;
+    // Only observe atomic replacements on contention. The actual merge
+    // always reads again under the lock and reports any profile errors.
+    let snapshot = || read_disk(path).ok().flatten();
     loop {
         match lock.try_lock() {
-            Ok(()) => return Ok(lock),
-            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => return Ok(lock),
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => return Ok(()),
             Err(TryLockError::Error(e)) => return Err(format!("lock failed: {e}")),
-            Err(TryLockError::WouldBlock) if started.elapsed() < Duration::from_millis(180) => {
-                thread::sleep(Duration::from_millis(2))
+            Err(TryLockError::WouldBlock) => {
+                let before = initial.get_or_insert_with(snapshot);
+                if elapsed >= budget {
+                    if budget != WAIT || snapshot().is_none_or(|now| Some(&now) == before.as_ref())
+                    {
+                        return Err("profile is in use".into());
+                    }
+                    budget += WAIT;
+                }
+                elapsed = pause();
             }
-            Err(TryLockError::WouldBlock) => break,
         }
     }
-    Err("profile is in use".into())
 }
 
 fn save_merged(
@@ -382,7 +408,7 @@ fn save_merged(
     dirs.recursive(true)
         .create(parent)
         .map_err(|e| io_err(format!("dir create failed: {e}")))?;
-    let _lock = open_lock(path).map_err(io_err)?;
+    let lock = open_lock(path).map_err(io_err)?;
 
     let (mut unchanged, (mut merged, mut received)) = match read_disk(path) {
         Ok(None) => (false, Default::default()),
@@ -436,6 +462,9 @@ fn save_merged(
     }
     tmp.persist(path)
         .map_err(|e| io_err(format!("persist failed: {}", e.error)))?;
+    // The replacement is visible. The next winner can merge while the
+    // directory sync completes.
+    drop(lock);
     #[cfg(unix)]
     let _ = File::open(parent).and_then(|dir| dir.sync_all());
     *won = merged;
@@ -637,6 +666,36 @@ mod tests {
         career.win("beta");
         assert_eq!(Career::open(Some(path)).won.len(), 2);
     }
+
+    #[test]
+    fn only_an_advancing_profile_earns_one_extra_wait() {
+        use std::time::Duration;
+        for (progress, release) in [(false, false), (true, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("mastery.json");
+            let mut writer = Some(open_lock(&path).unwrap());
+            let next = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(lock_path(&path))
+                .unwrap();
+            let mut pauses = 0;
+            let result = wait_for_writer(&path, &next, || {
+                pauses += 1;
+                assert!(pauses <= 2);
+                if progress {
+                    fs::write(&path, format!(r#"{{"schema":1,"won":["{pauses}"]}}"#)).unwrap();
+                }
+                if release && pauses == 2 {
+                    drop(writer.take());
+                }
+                Duration::from_millis(180 * pauses)
+            });
+            assert_eq!(result.is_ok(), release);
+            assert_eq!(pauses, if progress { 2 } else { 1 });
+        }
+    }
+
     #[test]
     fn concurrent_runs_merge_without_losing_wins() {
         let dir = tempfile::tempdir().unwrap();
@@ -659,7 +718,7 @@ mod tests {
             handles.push(thread::spawn(move || {
                 let mut c = Career::open(Some(p));
                 c.win(&format!("parallel-{idx}"));
-                assert!(c.warning.is_none());
+                assert!(c.warning.is_none(), "{:?}", c.warning);
             }));
         }
         for handle in handles {
