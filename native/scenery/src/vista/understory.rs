@@ -1,0 +1,598 @@
+//! Small repeated meshes for a second scale of detail. All are modelled
+//! about their actual root; a change in terrain keeps their feet planted.
+use super::settlement::Lot;
+use super::*;
+use std::f32::consts::TAU;
+
+fn radial(angle: f32) -> Vec3 {
+    vec3(angle.sin(), 0., angle.cos())
+}
+fn vertex(m: &mut Part, p: Vec3, n: Vec3, uv: [f32; 2]) {
+    m.vertices.push(Vertex {
+        position: p.to_array(),
+        normal: n.normalize_or_zero().to_array(),
+        uv,
+    });
+}
+fn wood(m: &mut Part, a: Vec3, b: Vec3, r0: f32, r1: f32, steps: u32) {
+    let dir = (b - a).normalize();
+    let side = dir.any_orthonormal_vector();
+    let other = dir.cross(side);
+    let start = m.vertices.len() as u32;
+    for i in 0..steps {
+        let (s, c) = (i as f32 * TAU / steps as f32).sin_cos();
+        let n = side * c + other * s;
+        vertex(m, a + n * r0, n, [-1., 0.]);
+        vertex(m, b + n * r1, n, [-1., 1.]);
+        let j = start + 2 * i;
+        let k = start + 2 * ((i + 1) % steps);
+        m.indices.extend([j, k, j + 1, j + 1, k, k + 1]);
+    }
+}
+
+/// Raised centres catch light in groups. Keep each spray two-sided, with
+/// normals following the crown instead of the flat sides of the polygon.
+fn crown(m: &mut Part, center: Vec3, size: Vec3, id: u32, distant: bool, trailing: bool) {
+    let r = |i: u32| noise(i.wrapping_mul(713).wrapping_add(id));
+    let (count, sides) = if distant { (4, 4) } else { (13, 6) };
+    for k in 0..count {
+        let i = 11 * k;
+        let dir = radial(k as f32 * 2.39996 + r(i));
+        let up = 1.56 * r(i + 1) - 0.51;
+        let ray = (dir + up * Vec3::Y).normalize();
+        let tip = center + size * ray * (0.134 + 0.638 * r(i + 2));
+        let u = Vec3::Y.cross(dir);
+        let v = u.cross(ray).normalize();
+        let n = ray * 0.71 + Vec3::Y * (0.94 + up) + center.with_y(0.) * 0.63;
+        let s = if distant {
+            0.97 + 0.36 * r(i + 3)
+        } else {
+            0.55 + r(i + 3) * 0.39
+        };
+        let start = m.vertices.len() as u32;
+        // Turn the leaf chart independently of the underlying branch.
+        let turn = Vec2::from_angle(TAU * r(i + 9));
+        vertex(m, tip + ray * size * 0.52, n, [0.5, 0.5]);
+        for j in 0..sides {
+            let (x, y) = (j as f32 * TAU / sides as f32 + r(i + 10)).sin_cos();
+            let edge = (u * x + v * y) * size * s * (0.81 + r(i + 4 + j) * 0.35);
+            vertex(
+                m,
+                tip + edge,
+                n + u * x * 0.71 + v * y * 1.13,
+                (turn.rotate(vec2(x, y)) * 0.5 + 0.5).to_array(),
+            );
+            m.indices
+                .extend([start, start + 1 + j, start + 1 + (j + 1) % sides]);
+        }
+    }
+    if !trailing {
+        return;
+    }
+    // Willow shoots arch beyond the fork before falling free. U in 2..3
+    // gives them a lengthwise leaf pattern instead of the round spray.
+    let (shoots, steps, width) = if distant {
+        (2, 1, 0.205)
+    } else {
+        (5, 2, 0.148)
+    };
+    for k in 0..shoots {
+        let i = 300 + k * 8;
+        let a = k as f32 * 2.39996 + r(i) * 1.6;
+        let dir = radial(a);
+        let side = Vec3::Y.cross(dir);
+        let reach = 0.11 + r(i + 1) * 0.17;
+        let fall = 0.217 + r(i + 2) * 0.236;
+        let breadth = width * (0.72 + 0.61 * r(i + 4));
+        for j in 0..=steps {
+            let t = j as f32 / steps as f32;
+            let p = center + dir * reach * (0.53 + 1.49 * t - 1.02 * t * t) - Vec3::Y * (fall * t)
+                + side * (r(i + 3) - 0.5) * 0.205 * t;
+            let start = m.vertices.len() as u32;
+            for s in [-1., 1.] {
+                vertex(
+                    m,
+                    p + side * (s * breadth * (0.92 - (0.13 + r(i + 5) * 0.43) * t)),
+                    dir + side * s * 0.42 + Vec3::Y * (0.96 - 1.2 * t),
+                    [2.5 + 0.5 * s, t],
+                );
+            }
+            if j < steps {
+                m.indices
+                    .extend([start, start + 2, start + 1, start + 2, start + 3, start + 1]);
+            }
+        }
+    }
+}
+
+pub fn broadleaf(variant: u8, distant: bool) -> Asset {
+    let mut m = surface("leafage");
+    let seed = variant as u32 * 3983 + 2009;
+    let r = |i: u32| noise(i.wrapping_mul(433).wrapping_add(seed));
+    let elbow = vec3(r(3) * 0.12 - 0.06, 0.278, r(4) * 0.12 - 0.06);
+    let fork = elbow + vec3(0.081, 0.176, -0.038);
+    wood(
+        &mut m,
+        -Vec3::Y * 0.025,
+        elbow,
+        0.055,
+        0.036,
+        if distant { 4 } else { 10 },
+    );
+    wood(&mut m, elbow, fork, 0.037, 0.026, 6);
+    if !distant {
+        for i in 0..4 {
+            let root = radial(i as f32 * 1.57 + 0.43 * r(20 + i)) * 0.091 - Vec3::Y * 0.026;
+            wood(&mut m, root, elbow * 0.37, 0.029, 0.021, 4);
+        }
+    }
+    // Vary the branch habit as well as the seed. A high spreading crown,
+    // a trailing canopy and an upright tree share the same trunk and pivot.
+    let (spread, low, high, spray) = match variant {
+        0 => (1., 0.487, 0.762, vec3(0.328, 0.095, 0.337)),
+        1 => (0.98, 0.53, 0.779, vec3(0.304, 0.128, 0.306)),
+        _ => (0.81, 0.368, 0.802, vec3(0.23, 0.144, 0.262)),
+    };
+    // Apical branches are shorter and steeper. Golden angle separation
+    // breaks the symmetry between copies even at the same height.
+    let count = if distant { 10 } else { 13 };
+    for j in 0..count {
+        let t = j as f32 / (count - 1) as f32;
+        let i = 40 + j * 19;
+        let a = 2.39996 * j as f32 + 0.42 * r(i);
+        let dir = radial(a);
+        let w = spread * (0.379 + 0.367 * r(i + 1)) * (1. - t.powi(3));
+        let start = elbow.lerp(fork, (t * 2.).min(1.));
+        let mid = start
+            + dir * w * (0.44 + 0.17 * r(i + 6))
+            + Vec3::Y * (0.09 + 0.107 * t + r(i + 7) * 0.071)
+            + radial(a + 1.54) * (r(i + 8) - 0.5) * 0.15;
+        let top = (dir * w).with_y(blend(low, high, t) + 0.088 * r(i + 2));
+        let tip = top + radial(a + 1.57) * (0.13 * r(i + 3));
+        if !distant {
+            wood(&mut m, start, mid, 0.021, 0.011, 5);
+            wood(&mut m, mid, tip, 0.011, 0.0035, 4);
+            for s in [-1., 1.] {
+                let end = mid.lerp(tip, 0.71) + radial(a + s * 1.31) * (0.11 + r(i + 4) * 0.12);
+                wood(&mut m, mid, end, 0.007, 0.003, 3);
+                for twig in [-1., 1.] {
+                    let q = end
+                        + radial(a + s * 1.4 + twig * 0.73) * 0.117
+                        + Vec3::Y * (0.038 + twig * 0.019);
+                    wood(&mut m, end, q, 0.0029, 0.001, 3);
+                }
+            }
+        } else if j < 3 {
+            wood(&mut m, start, mid, 0.023, 0.013, 3);
+            wood(&mut m, mid, tip, 0.013, 0.004, 3);
+        } else if t < 0.65 || j + 1 == count {
+            wood(&mut m, start, tip, 0.021, 0.005, 3);
+        }
+        let size = spray * (0.82 + 0.32 * r(i + 5));
+        crown(
+            &mut m,
+            tip,
+            size,
+            seed + i * 684,
+            distant,
+            variant == 1 && t < 0.76,
+        );
+    }
+    Asset {
+        parts: vec![m],
+        ..Default::default()
+    }
+}
+
+/// Fractured, offset rings give changing strata and a buried foot. Flat
+/// normals preserve the planes of rock, while adjacent facets share edges.
+pub fn outcrop(variant: u8) -> Asset {
+    let mut m = surface("granite");
+    let r = |i: u32| noise(variant as u32 * 12443 + i.wrapping_mul(34651));
+    let point = |j: u32, i: u32| {
+        let k = i % 9;
+        let a = (k as f32 + 0.208 * r(k)) * TAU / 9.;
+        let p = radial(a) * (0.83 + 0.34 * r(k + 13));
+        let t = j as f32;
+        let width = [1., 1.06, 0.91, 0.66, 0.23][j as usize];
+        let y = [-0.74, -0.031, 0.41, 0.72, 0.903][j as usize];
+        let q = p * width * (0.9 + 0.15 * r(k + 93 + 21 * j));
+        vec3(
+            q.x + t * (r(55) - 0.5) * 0.134,
+            y + 0.153 * r(k + 304 + 14 * j) + 0.115 * q.x - 0.091 * q.z,
+            q.z,
+        )
+    };
+    let mut tri = |a: Vec3, b: Vec3, c: Vec3| {
+        let id = m.vertices.len() as u32;
+        let n = (b - a).cross(c - a).normalize();
+        for p in [a, b, c] {
+            vertex(&mut m, p, n, [p.x, p.z]);
+        }
+        m.indices.extend([id, id + 1, id + 2]);
+    };
+    for i in 0..9 {
+        for j in 0..4 {
+            let (a, b, c, d) = (
+                point(j, i),
+                point(j, i + 1),
+                point(j + 1, i),
+                point(j + 1, i + 1),
+            );
+            tri(a, b, c);
+            tri(b, d, c);
+        }
+        tri(
+            point(4, i),
+            point(4, i + 1),
+            point(4, 0).lerp(point(4, 4), 0.5).with_y(1.07),
+        );
+    }
+    Asset {
+        parts: vec![m],
+        ..Default::default()
+    }
+}
+
+// Each plant is one two-sided mesh and one instance. The integral part
+// of U / 2 distinguishes leaf, petal, pollen and seed head in vista.wgsl.
+fn blade(m: &mut Part, root: Vec3, knee: Vec3, tip: Vec3, width: Vec3) {
+    let j = m.vertices.len() as u32;
+    let side = width.normalize();
+    let face = Vec3::Y.cross(side);
+    for s in [-1., 1.] {
+        let u = 0.5 + s * 0.5;
+        vertex(m, root + width * (0.43 * s), face + Vec3::Y * 0.21, [u, 0.]);
+        vertex(
+            m,
+            knee + width * s,
+            face + Vec3::Y * 0.86 + side * s * 0.51,
+            [u, 0.57],
+        );
+    }
+    vertex(m, tip, face * 0.35 + Vec3::Y, [0.5, 1.]);
+    m.indices
+        .extend([j, j + 2, j + 1, j + 2, j + 3, j + 1, j + 1, j + 3, j + 4]);
+}
+
+fn stem(m: &mut Part, start: Vec3, end: Vec3, width: Vec3) {
+    let j = m.vertices.len() as u32;
+    let normal = Vec3::Y.cross(width.normalize()) + Vec3::Y * 0.49;
+    for (p, t) in [(start, 0.), (end, 1.)] {
+        vertex(m, p - width, normal, [0., t]);
+        vertex(m, p + width, normal, [1., t]);
+    }
+    m.indices.extend([j, j + 1, j + 2, j + 1, j + 3, j + 2]);
+}
+
+// Five cupped petals share a slanted flower head. The ochre disk overlaps
+// their bases, including when seen from below or from the side.
+fn bloom(m: &mut Part, head: Vec3, dir: Vec3, radius: f32) {
+    let face = (Vec3::Y + dir * 0.73).normalize();
+    let u = dir.cross(Vec3::Y);
+    let v = face.cross(u);
+    let spoke = |i: u32| {
+        let (s, c) = (TAU * i as f32 / 5.).sin_cos();
+        (u * s + v * c) * radius
+    };
+    for i in 0..5 {
+        let d = spoke(i);
+        let w = face.cross(d);
+        let j = m.vertices.len() as u32;
+        vertex(m, head, face, [2.5, 0.]);
+        for s in [-1., 1.] {
+            let side = w * s;
+            let normal = face + (side * 0.44 - d * 0.23) / radius;
+            let uv = 2.5 + s * 0.5;
+            vertex(
+                m,
+                head + d * 0.54 + side * 0.44 + face * radius * 0.09,
+                normal,
+                [uv, 0.5],
+            );
+            vertex(
+                m,
+                head + d * 0.93 + side * 0.24 + face * radius * 0.35,
+                normal,
+                [uv, 1.],
+            );
+        }
+        m.indices
+            .extend([j, j + 1, j + 3, j + 1, j + 2, j + 3, j + 2, j + 4, j + 3]);
+        vertex(m, head + face * radius * 0.27, face, [4.5, 1.]);
+        for k in [i, i + 1] {
+            vertex(
+                m,
+                head + spoke(k) * 0.33 + face * radius * 0.02,
+                face,
+                [4.5, 0.],
+            );
+        }
+        m.indices.extend([j + 5, j + 6, j + 7]);
+    }
+}
+
+fn fern(m: &mut Part, dir: Vec3, reach: f32, rise: f32) {
+    let side = dir.cross(Vec3::Y);
+    let root = Vec3::Y * -0.083;
+    let knee = dir * (reach * 0.42) + Vec3::Y * rise;
+    let tip = dir * reach + Vec3::Y * (rise - 0.16 * reach);
+    blade(m, root, knee, tip, side * 0.024);
+    // Attach the paired leaflets to the actual two segments of the rib.
+    for k in 0..4 {
+        for s in [-1., 1.] {
+            let t = 0.33 + k as f32 * 0.152 + s * 0.017;
+            let start = if t < 0.5 {
+                root.lerp(knee, 2. * t)
+            } else {
+                knee.lerp(tip, 2. * t - 1.)
+            };
+            let size = 1.23 - t;
+            let end = start + (dir * 0.24 + side * s * 0.31 + Vec3::Y * (0.27 - t * 0.26)) * size;
+            let middle = start.lerp(end, 0.44) + Vec3::Y * 0.028;
+            let width = (dir - side * 0.53 * s) * 0.094 * size;
+            let j = m.vertices.len() as u32;
+            let normal = Vec3::Y + dir * (0.71 - t) + side * s * 0.34;
+            for (p, uv) in [
+                (start, [0.5, 0.]),
+                (middle - width, [0., 0.44]),
+                (middle + width, [1., 0.44]),
+                (end, [0.5, 1.]),
+            ] {
+                vertex(m, p, normal, uv);
+            }
+            m.indices.extend([j, j + 1, j + 2, j + 2, j + 1, j + 3]);
+        }
+    }
+}
+
+pub fn sedge(variant: u8) -> Asset {
+    let mut m = surface("sedge");
+    let r = |i: u32| noise(variant as u32 * 81937 + i * 31913);
+    let root = -Vec3::Y * 0.109;
+    let count = match variant {
+        1 => 5,
+        2 => 10,
+        _ => 16,
+    };
+    for k in 0..count {
+        let i = k * 10;
+        let dir = radial(k as f32 * 2.39996 + r(i) * 0.45);
+        let reach = 0.42 + r(i + 1) * 0.61;
+        if variant == 1 {
+            fern(&mut m, dir, reach, 0.96 - reach * 0.54 + r(i + 2) * 0.21);
+            continue;
+        }
+        let side = dir.cross(Vec3::Y);
+        let height = (1.01 - reach * 0.57 + r(i + 2) * 0.19) * if variant == 2 { 0.58 } else { 1. };
+        let width = if variant == 2 { 0.094 } else { 0.032 } + 0.028 * r(i + 3);
+        let start = root + dir * (0.074 + r(i + 5) * 0.054);
+        let tip = dir * reach + Vec3::Y * height + side * (r(i + 4) - 0.5) * 0.25;
+        // The outer blades rise from separate feet and curl over their
+        // neighbours. Thin inner blades only need a single bend.
+        if variant == 0 && k < 9 {
+            let joint = dir * reach * 0.27 + Vec3::Y * (height * 0.43 + 0.16 * reach);
+            let knee = dir * reach * 0.61 + Vec3::Y * (height * 0.81 + 0.16 * reach);
+            stem(&mut m, start, joint, side * width * 0.43);
+            blade(&mut m, joint, knee, tip, side * width);
+        } else {
+            let knee = dir * reach * 0.43 + Vec3::Y * (height * 0.64 + 0.16 * reach);
+            blade(&mut m, start, knee, tip, side * width);
+        }
+    }
+    if variant != 1 {
+        for k in 0..if variant == 2 { 3 } else { 4 } {
+            let i = 321 + k * 13;
+            let dir = radial(k as f32 * 2.4 + 0.52 * r(i));
+            let head = dir * (0.26 + r(i + 1) * 0.46) + Vec3::Y * (0.59 + r(i + 2) * 0.21);
+            for axis in [dir, dir.cross(Vec3::Y)] {
+                stem(&mut m, root, head, axis * 0.012);
+            }
+            if variant == 2 {
+                bloom(&mut m, head, dir, 0.16 + 0.059 * r(i + 3));
+            } else {
+                let tip = head + dir * 0.13 + Vec3::Y * 0.22;
+                let waist = head.lerp(tip, 0.39);
+                for axis in [dir, dir.cross(Vec3::Y)] {
+                    let j = m.vertices.len() as u32;
+                    let width = axis * 0.053;
+                    for (p, t) in [
+                        (head, 0.),
+                        (waist - width, 0.39),
+                        (waist + width, 0.39),
+                        (tip, 1.),
+                    ] {
+                        vertex(&mut m, p, dir + Vec3::Y, [6.5, t]);
+                    }
+                    m.indices.extend([j, j + 1, j + 2, j + 2, j + 1, j + 3]);
+                }
+            }
+        }
+    }
+    Asset {
+        parts: vec![m],
+        ..Default::default()
+    }
+}
+
+/// Keep the bed and plants inside the same tree parcel as the square curb.
+/// A single edit then carries their materials, movement and selection.
+pub(super) fn planter(out: &mut Vec<Instance>, base: Vec3, key: u32, color: u32) {
+    let soil = base + Vec3::Y * 0.474;
+    place(
+        out,
+        Piece::Stone,
+        soil,
+        vec3(1.31, 0.024, 1.31),
+        0.,
+        0x47352e,
+        0.,
+    );
+    for k in 0..8u32 {
+        let r = |j: u32| noise(key.wrapping_add(919 + 19 * k + j));
+        let dir = radial(k as f32 * TAU / 8.);
+        let center = soil + dir / dir.abs().max_element() * (0.385 + 0.045 * r(0));
+        let species = if k % 2 == 0 || r(1) < 0.34 { 2 } else { 1 };
+        let radius = 0.225 + r(2) * 0.066;
+        let h = if species == 2 {
+            0.27 + r(3) * 0.19
+        } else {
+            0.19 + r(3) * 0.12
+        };
+        place(
+            out,
+            Piece::Reed(species),
+            center,
+            vec3(radius, h, radius),
+            TAU * r(4),
+            color,
+            r(5),
+        );
+    }
+}
+
+pub(super) fn scatter(f: &Field, g: &mut Grid, lots: &[Lot], out: &mut Vec<Instance>) {
+    if f.spec.rocks == 0. && f.spec.forest == 0. && f.spec.fields.forest.is_empty() {
+        return;
+    }
+    // Lots reserve authored and undeveloped footprints. Also protect the
+    // actual steps, furniture and swept bounds of relocated buildings.
+    let built: Vec<_> = g
+        .parcels
+        .iter()
+        .map(|group| {
+            let center = vec2(group.center.x, group.center.z);
+            let half = vec2(group.half.x, group.half.z);
+            if let Some(first) = out[group.range.clone()].first()
+                && first.motion[2] != 0.
+            {
+                let pivot = vec2(first.motion[0], first.motion[1]);
+                return Lot {
+                    center: pivot,
+                    half: Vec2::splat(((center - pivot).abs() + half).length()),
+                };
+            }
+            Lot { center, half }
+        })
+        .collect();
+    for j in 0..91u32 {
+        for i in 0..91u32 {
+            let cell = j * 91 + i;
+            let k = f.seed.wrapping_add(cell * 91) ^ 5348613;
+            let r = |id: u32| noise(k.wrapping_add(id));
+            let p = vec2(i as f32 - 45.5 + r(0), j as f32 - 45.5 + r(1)) * 2.29;
+            let d = f.site.distance(p);
+            if d < 1.14 || d > 71. || p.length_squared() > 108. * 108. {
+                continue;
+            }
+            let bank = f.bank(p);
+            if bank < 7.6 && f.town(p) > 0.12 {
+                continue;
+            }
+            let y = g.sample(p);
+            if y < f.sea - 0.31 {
+                continue;
+            }
+            let delta = vec2(
+                g.sample(p + Vec2::X * 0.74) - g.sample(p - Vec2::X * 0.74),
+                g.sample(p + Vec2::Y * 0.74) - g.sample(p - Vec2::Y * 0.74),
+            );
+            let steep = fade(0.35, 1.75, delta.length());
+            let wet = 1. - fade(0.02, 0.89, (y - f.sea).abs());
+            let patches = value(p * 0.129, f.seed ^ 193);
+            let fracture = fade(0.36, 0.66, patches);
+            let rocks = f.spec.rocks
+                * (fracture * (0.84 * steep + 0.84 * wet) + 0.037 * fade(0.57, 0.77, patches));
+            if rocks > r(2) && (f.spec.relief > 0. || steep > 0. || wet > 0.) {
+                let radius = 0.31 + (0.52 + 2.39 * steep + 0.47 * wet) * r(5);
+                if d < radius * 1.54 || lots.iter().any(|l| l.contains(p, radius * 1.26)) {
+                    continue;
+                }
+                let mark = g.mark(out);
+                place(
+                    out,
+                    Piece::Rock((r(4) * 2.999) as u8),
+                    vec3(p.x, y - radius * 0.17, p.y),
+                    vec3(
+                        radius,
+                        radius * (0.41 + 0.48 * r(7) + 0.24 * steep),
+                        radius * (0.43 + r(8) * 0.52),
+                    ),
+                    delta.x.atan2(delta.y) + r(9) * 0.42 - 0.21,
+                    0x726778,
+                    r(10),
+                );
+                g.light(p, radius + 0.42, -0.88);
+                g.group(mark, f, out, "rock", cell + 1, p);
+                continue;
+            }
+            // Concentrate detail near the site, with intermittent patches
+            // along rural shores and a sparse falloff across the walkable area.
+            let near = (1. - fade(17., 44., d)) * (1. - fade(31., 61., p.length()));
+            let verge = 1. - fade(2., 7., d.min(bank - 6.7));
+            // A near-level flood can wet the entire grid. Give the full
+            // reed bonus to banks and nearby plants.
+            let shore = wet * near.max(fade(0.04, 0.41, delta.length()));
+            let growth =
+                (0.19 + patches * 1.26 + verge * 0.31) * (0.14 + 0.86 * near) + shore * 0.71;
+            // Preserve the original grass keys in the first 32 metres
+            // around the deck and tracks wherever their footprint still fits.
+            let original = if d <= 32. { (0.93 + wet) * patches } else { 0. };
+            if y < f.sea - 0.03 || r(3) >= f.forest(p) * growth.max(original) * (1. - steep) {
+                continue;
+            }
+            let count = 1 + (near * (1.32 + 1.5 * patches) + r(11)) as u32;
+            let bloom = fade(0.37, 0.79, value(p * 0.203, f.seed ^ 7611));
+            let mark = g.mark(out);
+            for a in 0..count {
+                // Satellites share the patch's edit key but use their own
+                // triangle contact and clearance, even beside a brush cut.
+                let o = 15 * a;
+                let angle = 2.4 * a as f32 + TAU * r(12) + 0.54 * r(o + 13);
+                let spread = if a == 0 { 0. } else { 0.41 + r(o + 14) * 0.67 };
+                let q = p + vec2(angle.cos(), angle.sin()) * spread;
+                let h = g.sample(q);
+                let size = if a == 0 { 1. } else { 0.61 + 0.32 * r(o + 1) };
+                let radius = (0.29 + 0.36 * r(o + 6)) * size;
+                let clear = 1.25 * radius + 0.08;
+                if h < f.sea - 0.03
+                    || (y - h).abs() > 0.47
+                    || f.site.distance(q) < clear + 0.23
+                    || f.forest(q) <= 0.
+                    || (f.bank(q) < 6.85 + clear * 1.16 && f.town(q) > 0.025)
+                    || lots.iter().chain(&built).any(|l| l.contains(q, clear))
+                {
+                    if a == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                let flower = (0.04 + bloom * (0.4 + 0.23 * verge)) * (1. - 0.86 * wet);
+                let species = if r(o + 4) < flower {
+                    2
+                } else if r(o + 5) < 0.44 * (1. - wet) {
+                    1
+                } else {
+                    0
+                };
+                let height = ((0.22 + r(o + 7) * 0.37 + wet * 0.29) * size).max(0.67 * radius);
+                let hue = 0.19 + 0.55 * r(o + 2);
+                let channel = |shift: u32| {
+                    let at = |c: u32| ((c >> shift) & 255) as f32;
+                    (blend(at(f.spec.ground), at(f.spec.leaves), hue) as u32) << shift
+                };
+                place(
+                    out,
+                    Piece::Reed(species),
+                    vec3(q.x, h - 0.011, q.y),
+                    vec3(radius, height, radius * (0.73 + r(o + 8) * 0.27)),
+                    TAU * r(o + 9),
+                    channel(16) | channel(8) | channel(0),
+                    r(o + 10),
+                );
+                g.light(q, radius + 0.49, -0.29);
+            }
+            g.group(mark, f, out, "grass", cell + 1, p);
+        }
+    }
+}

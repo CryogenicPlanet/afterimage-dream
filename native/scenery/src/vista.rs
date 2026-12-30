@@ -1,169 +1,714 @@
-//! A hillside town for distant views. Two rings of terraces below the
-//! observer, assembled from instances of a unit cube, a hipped roof, and
-//! a cone. Interior lights live in the facade shader, not in the light list.
-use glam::{Mat4, Quat, Vec3, vec3};
-use std::f32::consts::{PI, TAU};
+//! A continuous, seeded watershed around a playable site. All measurements
+//! are metres, Y up. Nothing here knows a room name, mission, or renderer.
+//! A site can reserve a level footprint and a running line for e.g. a train.
+//! Ground samples, water depth, lights, streets, trees and building footings
+//! come from the same field. Renderers can batch the repeated pieces by kind.
+mod current;
+pub use current::{CURRENT_SIDE, Current};
+mod district;
+#[cfg(test)]
+mod tests;
+pub use district::{Adjustment, District, KINDS as OUTSIDE, Parcel, Target};
+mod fields;
+mod fold;
+pub use fields::{Fields, SIDE};
+pub use fold::{Bend, FOLD, Fold};
+mod foundation;
+mod landmarks;
+pub use landmarks::{Anchor, Assembly, Landmark, Placement};
+mod riparian;
+mod settlement;
+mod sky;
+mod towers;
+pub use sky::{Body, MAX_BODIES, Sky};
+mod traverse;
+mod trees;
+pub use traverse::{Ground, Span, WALK_LIMIT};
+mod understory;
+use crate::{Asset, Part, Vertex};
+use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
+use serde::{Deserialize, Serialize};
+pub use understory::{broadleaf, outcrop, sedge};
 
 pub const FINISH: &str = include_str!("vista.wgsl");
+pub const RANGE: f32 = 138.;
+const RAIL_HEAD: f32 = 0.275;
+const TRACK_HALF: f32 = crate::line::HALF_GAUGE + 0.11;
+const HALF: usize = 106;
+const N: usize = 2 * HALF + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Site {
+    pub center: Vec2,
+    pub half: Vec2,
+    /// Height of the playable deck above the nominal waterline.
+    pub drop: f32,
+    /// X centre, half width and bed elevation of an optional through line.
+    pub corridor: Option<[f32; 3]>,
+}
+impl Site {
+    pub fn new(center: Vec2, half: Vec2, drop: f32) -> Self {
+        Self {
+            center,
+            half,
+            drop,
+            corridor: None,
+        }
+    }
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.center.is_finite()
+            || !self.half.is_finite()
+            || self.half.min_element() < 0.25
+            || (self.center.abs() + self.half).max_element() > 112.
+            || !(0. ..=48.).contains(&self.drop)
+        {
+            return Err(
+                "The site needs finite half extents of at least 0.25m, within ±112m and a drop of 0–48m",
+            );
+        }
+        if let Some([x, w, y]) = self.corridor
+            && (!(0.25..=48.).contains(&w)
+                || !(0. ..=112.).contains(&(x.abs() + w))
+                || !(-48. ..=0.).contains(&y))
+        {
+            return Err("Check the corridor width, position and elevation");
+        }
+        Ok(())
+    }
+    /// Place the sleeper train with its wheel treads on the running surface.
+    pub fn train_at(self, z: f32) -> Option<Vec3> {
+        self.corridor
+            .filter(|[_, w, _]| *w >= TRACK_HALF)
+            .map(|[x, _, bed]| vec3(x, bed + RAIL_HEAD - crate::line::TREAD, z))
+    }
+    fn distance(self, p: Vec2) -> f32 {
+        let deck = ((p - self.center).abs() - self.half).max_element();
+        self.corridor
+            .map_or(deck, |[x, w, _]| deck.min((p.x - x).abs() - w))
+    }
+}
+
+/// Authored edits are stored in world space. Changing a seed preserves
+/// deliberate crests and basins. No dense map or texture has to be saved.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Brush {
+    pub x: f32,
+    pub z: f32,
+    pub radius: f32,
+    pub rise: f32,
+}
+
+/// Auto follows settlement density. The other styles are independent of
+/// development, so inhabited and wild banks can have different crossings.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Bridges {
+    #[default]
+    Auto,
+    None,
+    Stone,
+    Garden,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Crossing {
+    pub x: f32,
+    pub style: Bridges,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Landscape {
+    pub seed: Option<u32>,
+    pub relief: f32,
+    pub water: f32,
+    pub river: f32,
+    pub bridges: Bridges,
+    /// Optional explicit sites in metres. Preserve requested slot numbers
+    /// if an upstream crossing is hidden or flooded.
+    pub crossings: Vec<Crossing>,
+    /// Signed flow rate in m/s, dimensionless wave amplitude and optical
+    /// attenuation length in metres. Retained across changes of map seed.
+    pub current: f32,
+    pub waves: f32,
+    pub clarity: f32,
+    pub town: f32,
+    pub height: f32,
+    pub forest: f32,
+    /// Fraction of deciduous trees and coverage of exposed rock.
+    pub canopy: f32,
+    pub rocks: f32,
+    pub modern: f32,
+    pub facade: Option<u32>,
+    pub roof: Option<u32>,
+    pub clearing: f32,
+    pub ground: u32,
+    pub leaves: u32,
+    pub lake: u32,
+    pub lights: u32,
+    pub districts: Vec<District>,
+    pub fields: Fields,
+    pub brushes: Vec<Brush>,
+    pub landmarks: Vec<Landmark>,
+}
+impl Default for Landscape {
+    fn default() -> Self {
+        Self {
+            seed: None,
+            relief: 1.,
+            water: 0.,
+            river: 8.7,
+            bridges: Bridges::Auto,
+            crossings: vec![],
+            current: 0.64,
+            waves: 1.,
+            clarity: 2.9,
+            town: 0.81,
+            height: 1.,
+            forest: 0.64,
+            canopy: 0.37,
+            rocks: 0.57,
+            modern: 0.,
+            facade: None,
+            roof: None,
+            clearing: 3.15,
+            ground: 0x426558,
+            leaves: 0x27625a,
+            lake: 0x16647c,
+            lights: 0xffb25e,
+            districts: Vec::new(),
+            fields: Fields::default(),
+            brushes: vec![],
+            landmarks: vec![],
+        }
+    }
+}
+impl Landscape {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        self.check_fields()?;
+        landmarks::prepare(self, None)?;
+        Ok(())
+    }
+    /// Small, allocation-free survey of a sightline for level builders.
+    /// Use the emitted mesh for exact triangle contacts.
+    pub fn profile(&self, seed: u32, site: Site, p: Vec2) -> [f32; 3] {
+        let f = Field::new(site, self, seed);
+        [f.height(p, f.bank(p)), f.sea, site.distance(p)]
+    }
+    /// Centre Z and half width of the seeded watercourse before local edits.
+    pub fn river_at(&self, seed: u32, site: Site, x: f32) -> (f32, f32) {
+        Field::new(site, self, seed).river(x)
+    }
+    fn check_fields(&self) -> Result<(), &'static str> {
+        self.fields.validate()?;
+        if self.districts.len() > 64 {
+            return Err("At most 64 outdoor selections. Use a group or radius.");
+        }
+        if self.crossings.len() > 6 || self.crossings.iter().any(|s| !(-84.0..=84.).contains(&s.x))
+        {
+            return Err("Choose up to six river crossings, each at x between -84 and 84 metres.");
+        }
+        let mut bytes = 0;
+        for edit in &self.districts {
+            edit.validate()?;
+            if !edit.samples.is_empty() {
+                bytes += serde_json::to_vec(&edit.samples)
+                    .map_err(|_| "Invalid parcel samples.")?
+                    .len();
+                if bytes > 48 * 1024 {
+                    return Err(
+                        "outsideEach samples exceed 48 KiB. Narrow the area or use outside for shared changes.",
+                    );
+                }
+            }
+        }
+        for (value, min, max, message) in [
+            (self.relief, 0., 3., "relief must be 0 to 3"),
+            (
+                self.water,
+                -36.,
+                36.,
+                "water offset must be -36 to 36 metres",
+            ),
+            (
+                self.river,
+                0.,
+                24.,
+                "river half width must be 0 to 24 metres",
+            ),
+            (
+                self.current,
+                -3.,
+                3.,
+                "river current must be -3 to 3 metres per second",
+            ),
+            (self.waves, 0., 3., "wave amplitude must be 0 to 3"),
+            (
+                self.clarity,
+                0.05,
+                32.,
+                "water clarity must be 0.05 to 32 metres",
+            ),
+            (self.town, 0., 1., "town density must be 0 to 1"),
+            (self.height, 0.25, 4., "building height must be 0.25 to 4"),
+            (self.forest, 0., 1., "forest density must be 0 to 1"),
+            (self.canopy, 0., 1., "canopy mix must be 0 to 1"),
+            (self.rocks, 0., 1., "rock coverage must be 0 to 1"),
+            (
+                self.modern,
+                0.,
+                1.,
+                "modern building fraction must be 0 to 1",
+            ),
+            (
+                self.clearing,
+                0.,
+                74.,
+                "tree setback must be 0 to 74 metres",
+            ),
+        ] {
+            if !(min..=max).contains(&value) {
+                return Err(message);
+            }
+        }
+        if [
+            self.ground,
+            self.leaves,
+            self.lake,
+            self.lights,
+            self.facade.unwrap_or_default(),
+            self.roof.unwrap_or_default(),
+        ]
+        .iter()
+        .any(|&v| v > 0xffffff)
+        {
+            return Err("landscape colours must be RGB");
+        }
+        if self.brushes.len() > 24 {
+            return Err("at most 24 active landforms");
+        }
+        if self.brushes.iter().any(|b| {
+            !((-120. ..=120.).contains(&b.x)
+                && (-120. ..=120.).contains(&b.z)
+                && (2. ..=96.).contains(&b.radius)
+                && (-48. ..=48.).contains(&b.rise))
+        }) {
+            return Err("landform centre must be within 120m, radius 2–96m, rise -48 to 48m");
+        }
+        Ok(())
+    }
+    pub fn fit(&self, site: Site) -> Result<(), &'static str> {
+        site.validate()?;
+        landmarks::prepare(self, Some(site)).map(|_| ())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Piece {
-    Wall { columns: u8, floors: u8 },
+    Wall {
+        columns: u8,
+        floors: u8,
+    },
+    Glass {
+        columns: u8,
+        floors: u8,
+    },
+    Stone,
     Cornice,
+    /// Walkable stone tread with a continuous ramp transform.
+    Deck,
+    /// Timber deck and joinery use the same support transforms as stone.
+    Cedar {
+        tread: bool,
+    },
+    /// Diameter in x/z, height in y. The post, caps and mouldings
+    /// share one cylindrical mesh.
+    Post,
+    Iron,
+    Lantern,
     Roof,
     Spire,
+    Light,
+    Pine(u8),
+    Broadleaf(u8),
+    Rock(u8),
+    Reed(u8),
+}
+impl Piece {
+    pub fn is_deck(self) -> bool {
+        matches!(self, Self::Deck | Self::Cedar { tread: true })
+    }
 }
 #[derive(Clone, Copy, Debug)]
-pub struct Part {
+pub struct Instance {
     pub piece: Piece,
     pub transform: Mat4,
     pub color: u32,
+    /// Authored dimensions for a continuous course. A free-standing
+    /// piece has [0, 0]. Courses use seed for the station along the span.
+    pub course: [f32; 2],
     pub seed: f32,
+    pub motion: [f32; 4],
+}
+#[derive(Default)]
+pub struct Vista {
+    pub land: Asset,
+    pub water: Asset,
+    pub parcels: Vec<Parcel>,
+    pub instances: Vec<Instance>,
+    pub assemblies: Vec<Assembly>,
+    site: Option<Site>,
+    foundations: std::ops::Range<usize>,
+    traversal: std::sync::OnceLock<traverse::WalkMap>,
+    stream: std::sync::OnceLock<Current>,
+    flow_rate: f32,
+    wave_scale: f32,
 }
 fn noise(mut n: u32) -> f32 {
     n = n.wrapping_mul(747796405).wrapping_add(2891336453);
     n = ((n >> ((n >> 28) + 4)) ^ n).wrapping_mul(277803737);
     ((n >> 22) ^ n) as f32 / u32::MAX as f32
 }
-
-/// Extends from 40 to 100 metres. Set drop to the height of the camera's
-/// floor above street level. The station and hotel overlook the same lamps.
-pub fn hillside(seed: u32, drop: f32, mut add: impl FnMut(Part)) {
-    let lime = [0x82737b, 0xaa7d62, 0x716d74, 0x805659, 0xa88d7d, 0x657083];
-    let slate = [0x242a45, 0x34314a, 0x273f47, 0x613b40];
-    for (ring, lots, radius) in [(0u32, 36u32, 47.), (1, 62, 83.)] {
-        for lot in 0..lots {
-            let n = seed.wrapping_add(ring * 1500 + lot * 19);
-            let r = |i: u32| noise(n.wrapping_add(i));
-            let angle = TAU * (lot as f32 + ring as f32 * 0.72) / lots as f32;
-            let slope = (angle * 3. + 2.4).cos() * 2.1 + (angle * 7.).sin() * 1.07;
-            // Streets and a gap along the railway.
-            if r(1) < 0.10 || (angle.sin() * radius - 4.).abs() < 5.4 {
-                continue;
+fn fade(a: f32, b: f32, v: f32) -> f32 {
+    let t = ((v - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+fn blend(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+fn value(p: Vec2, seed: u32) -> f32 {
+    let i = p.floor().as_ivec2();
+    let f = p - p.floor();
+    let k = f * f * (3. - 2. * f);
+    let h = seed
+        .wrapping_add((i.x as u32).wrapping_mul(6151))
+        .wrapping_add((i.y as u32).wrapping_mul(99991));
+    let r = |d| noise(h.wrapping_add(d));
+    blend(
+        blend(r(0), r(6151), k.x),
+        blend(r(99991), r(106142), k.x),
+        k.y,
+    )
+}
+fn surface(name: &str) -> Part {
+    Part {
+        material: name.to_string(),
+        color: [1.; 4],
+        roughness: 1.,
+        metal: 0.,
+        emission: 0.,
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    }
+}
+fn place(
+    out: &mut Vec<Instance>,
+    piece: Piece,
+    p: Vec3,
+    size: Vec3,
+    yaw: f32,
+    color: u32,
+    seed: f32,
+) {
+    out.push(Instance {
+        piece,
+        transform: Mat4::from_scale_rotation_translation(size, Quat::from_rotation_y(yaw), p),
+        color,
+        course: [0.; 2],
+        seed,
+        motion: [0.; 4],
+    });
+}
+struct Field<'a> {
+    site: Site,
+    spec: &'a Landscape,
+    seed: u32,
+    phase: f32,
+    sea: f32,
+}
+impl<'a> Field<'a> {
+    fn new(site: Site, spec: &'a Landscape, seed: u32) -> Self {
+        let seed = spec.seed.unwrap_or(seed);
+        let deck = site.corridor.map_or(0., |[_, _, y]| y);
+        Self {
+            site,
+            spec,
+            seed,
+            phase: noise(seed ^ 581) * std::f32::consts::TAU,
+            sea: (-site.drop + spec.water).min(deck - 0.27),
+        }
+    }
+    /// Lateral meanders are slow enough for the river walks to remain level.
+    fn river(&self, x: f32) -> (f32, f32) {
+        let bend =
+            3.35 * (x * 0.053 + self.phase).sin() + 0.96 * (x * 0.123 + self.phase * 2.).sin();
+        let width = self.spec.river * (1. + 0.119 * (x * 0.084 - self.phase).sin());
+        (
+            self.site.center.y - self.site.half.y - 10.8 - self.spec.river + bend,
+            width,
+        )
+    }
+    /// Signed distance in metres inland from the quay.
+    fn bank(&self, p: Vec2) -> f32 {
+        if self.spec.river <= 0. {
+            return 200.;
+        }
+        let (mid, w) = self.river(p.x);
+        (p.y - mid).abs() - w
+    }
+    fn town(&self, p: Vec2) -> f32 {
+        self.spec.fields.town_at(p, self.spec.town)
+    }
+    fn forest(&self, p: Vec2) -> f32 {
+        self.spec.fields.forest_at(p, self.spec.forest)
+    }
+    fn height(&self, p: Vec2, bank: f32) -> f32 {
+        let d = self.site.distance(p);
+        let low = value(p * 0.038, self.seed);
+        let wide = value(p * 0.013, self.seed ^ 23471);
+        let ridge = 1. - (2. * wide - 1.).abs();
+        let grit = value(p * 0.15, self.seed ^ 1437) - 0.5;
+        let high = fade(5., 94., d);
+        let hill = (low - 0.35) * (3.6 + high * 8.)
+            + ridge * ridge * high * 20.
+            + grit * (0.83 + high * 2.1);
+        // Cut a level terrace into a settled bank. An undeveloped river
+        // retains its natural slope. A later brush can break either profile.
+        let terrace = fade(0., 0.36, self.town(p));
+        let mut y =
+            1.18 + fade(2.4 + 8. * terrace, 17. + 6. * terrace, bank) * hill * self.spec.relief;
+        if bank < 1.05 {
+            // On a natural bank the underwater shelf extends several
+            // metres into the channel. Retaining walls have a sharp toe.
+            let shelf = self.spec.river.min(10.) * (0.43 + 0.25 * wide);
+            let outer = shelf.max(1.65);
+            let bed = -2.85 + low + (1. - terrace) * (grit * 0.85 + 0.41 * (ridge - 0.5));
+            let shoal = blend(bed, -0.23, fade(-outer, -0.43, bank));
+            let beach = blend(shoal, 1.18, fade(-0.87, 1.05, bank));
+            y = blend(beach, blend(bed, 1.18, fade(-1.65, 1.05, bank)), terrace);
+        }
+        y += self.spec.fields.rise_at(p);
+        for b in &self.spec.brushes {
+            let t = p.distance_squared(vec2(b.x, b.z)) / (b.radius * b.radius);
+            if t < 1. {
+                y += b.rise * (1. - t) * (1. - t);
             }
-            let tower = lot % 13 == 3 && ring == 1;
-            let floors = if tower { 8 } else { 5 + (r(2) * 2.9) as u8 };
-            let width = if tower { 3.65 } else { 5.52 + 1.48 * r(3) };
-            let depth = if tower { 3.65 } else { 4.8 + 1.31 * r(4) };
-            let high = (floors as f32) * 2.48;
-            let top = high - 12.9 - drop + slope + 1.8 * r(6) + ring as f32 * 1.2;
-            let eaves = if tower { 1.47 } else { 1.32 + r(7) * 1.79 };
-            let point = vec3(angle.sin(), 0., angle.cos()) * (radius + r(8) * 2.9);
-            let root = Mat4::from_rotation_translation(
-                Quat::from_rotation_y(angle + PI),
-                point + Vec3::Y * top,
-            );
-            let mut part = |piece, center, size, color| {
-                add(Part {
-                    piece,
-                    transform: root
-                        * Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, center),
-                    color,
-                    seed: r(0),
+        }
+        y = (y - self.site.drop).clamp(-58., 55.);
+        // Keep terrain out of the playable envelope even under extreme edits.
+        let margin = ((p - self.site.center).abs() - self.site.half).max_element();
+        let mut cap = -0.31 + fade(1.2, 12., margin) * 60.;
+        if let Some([x, width, level]) = self.site.corridor {
+            cap = cap.min(level - 0.22 + 60. * fade(1.1, 10., (x - p.x).abs() - width));
+        }
+        y.min(cap)
+    }
+}
+
+static AXIS: std::sync::LazyLock<[f32; N]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let t = (i as f32 - HALF as f32) / HALF as f32;
+        t * (78. + (RANGE - 78.) * t * t * t * t)
+    })
+});
+
+fn index(x: f32) -> usize {
+    AXIS.partition_point(|&v| v <= x).clamp(1, N - 1) - 1
+}
+/// Interpolate on the emitted triangles, including which way the quad
+/// splits. Sampling the continuous noise again leaves thin air at a trunk.
+fn sample_height(vertices: &[Vertex], p: Vec2) -> f32 {
+    let i = index(p.x);
+    let j = index(p.y);
+    let t = |v: f32, k: usize| ((v - AXIS[k]) / (AXIS[k + 1] - AXIS[k])).clamp(0., 1.);
+    let x = t(p.x, i);
+    let z = t(p.y, j);
+    let a = j * N + i;
+    let y = |k: usize| vertices[k].position[1];
+    y(a) * (1. - x.max(z))
+        + y(a + N + 1) * x.min(z)
+        + if x > z {
+            y(a + 1) * (x - z)
+        } else {
+            y(a + N) * (z - x)
+        }
+}
+
+struct Grid {
+    part: Part,
+    lighting: Vec<(Vec2, f32, f32)>,
+    parcels: Vec<Parcel>,
+    invalid: Option<&'static str>,
+}
+impl Grid {
+    fn build(f: &Field) -> Self {
+        // Shared vertices out to the fog line, denser at play distance.
+        let axis = &*AXIS;
+        let mut part = surface("watershed");
+        part.vertices.reserve(N * N);
+        part.indices.reserve(6 * (N - 1) * (N - 1));
+        for (j, &z) in axis.iter().enumerate() {
+            for (i, &x) in axis.iter().enumerate() {
+                let p = vec2(x, z);
+                let bank = f.bank(p);
+                let mut y = f.height(p, bank);
+                // The nonuniform grid gets coarser near the boundary. A
+                // triangle can cross a narrow rail even with all vertices
+                // outside it. Constrain every corner of any touching cell.
+                let left = axis[i.saturating_sub(1)];
+                let right = axis[(i + 1).min(N - 1)];
+                let front = axis[j.saturating_sub(1)];
+                let back = axis[(j + 1).min(N - 1)];
+                let lo = f.site.center - f.site.half;
+                let hi = f.site.center + f.site.half;
+                if right >= lo.x && left <= hi.x && front <= hi.y && back >= lo.y {
+                    y = y.min(-0.31);
+                }
+                if let Some([x, w, bed]) = f.site.corridor
+                    && left <= x + w
+                    && right >= x - w
+                {
+                    y = y.min(bed - 0.22);
+                }
+                part.vertices.push(Vertex {
+                    position: [x, y, z],
+                    normal: [0., 1., 0.],
+                    uv: [blend(bank.max(8.), bank, fade(0.025, 0.13, f.town(p))), 0.],
                 });
-            };
-            let color = lime[(r(9) * 5.99) as usize];
-            let tile = slate[(r(10) * 3.99) as usize];
-            let columns = if tower { 2 } else { 3 + (r(5) > 0.43) as u8 };
-            part(
-                Piece::Wall { columns, floors },
-                vec3(0., -high * 0.5, 0.),
-                vec3(width, high, depth),
-                color,
-            );
-            part(
-                Piece::Cornice,
-                Vec3::ZERO,
-                vec3(width + 0.24, 0.28, depth + 0.24),
-                0xb0937e,
-            );
-            part(
-                Piece::Roof,
-                vec3(0., eaves * 0.5, 0.),
-                vec3(width + 0.51, eaves, depth + 0.51),
-                tile,
-            );
-            if tower {
-                part(
-                    Piece::Wall {
-                        columns: 2,
-                        floors: 1,
-                    },
-                    vec3(0., eaves + 1., 0.),
-                    vec3(2., 2.6, 1.81),
-                    color,
-                );
-                part(
-                    Piece::Spire,
-                    vec3(0., eaves + 4.53, 0.),
-                    vec3(1.62, 4.84, 1.62),
-                    0x204750,
-                );
-                part(
-                    Piece::Cornice,
-                    vec3(0., eaves + 7.37, 0.),
-                    vec3(0.09, 1.25, 0.09),
-                    0xdaa267,
-                );
-            } else {
-                // Chimneys and dormers grow out of the slope.
-                let chimney = r(11) * width * 0.63 - width * 0.315;
-                part(
-                    Piece::Cornice,
-                    vec3(chimney, eaves * 0.62, 0.),
-                    vec3(0.48, eaves + 0.92, 0.56),
-                    0x754147,
-                );
-                part(
-                    Piece::Cornice,
-                    vec3(chimney, eaves * 1.12 + 0.46, 0.),
-                    vec3(0.61, 0.17, 0.68),
-                    0x41343a,
-                );
-                if r(14) > 0.38 && eaves > 1.8 {
-                    for x in [-width * 0.24, width * 0.24] {
-                        part(
-                            Piece::Wall {
-                                columns: 1,
-                                floors: 1,
-                            },
-                            vec3(x, eaves * 0.295, depth * 0.33),
-                            vec3(1.01, 1.42, 1.36),
-                            color,
-                        );
-                        part(
-                            Piece::Roof,
-                            vec3(x, eaves * 0.295 + 0.91, depth * 0.33),
-                            vec3(1.17, 0.48, 1.52),
-                            tile,
-                        );
-                    }
+                if i > 0 && j > 0 {
+                    let e = (j * N + i) as u32;
+                    let a = e - N as u32 - 1;
+                    part.indices.extend_from_slice(&[a, e - 1, e, a, e, a + 1]);
+                }
+            }
+        }
+        for j in 0..N {
+            for i in 0..N {
+                let at = |x: usize, y: usize| Vec3::from_array(part.vertices[y * N + x].position);
+                let dz = at(i, (j + 1).min(N - 1)) - at(i, j.saturating_sub(1));
+                let dx = at((i + 1).min(N - 1), j) - at(i.saturating_sub(1), j);
+                part.vertices[j * N + i].normal = dz.cross(dx).normalize().into();
+            }
+        }
+        Self {
+            part,
+            lighting: Vec::new(),
+            parcels: Vec::new(),
+            invalid: None,
+        }
+    }
+    fn sample(&self, p: Vec2) -> f32 {
+        sample_height(&self.part.vertices, p)
+    }
+    fn rectangle(&self, p: Vec2, half: Vec2) -> [usize; 4] {
+        [
+            index(p.x - half.x),
+            index(p.x + half.x) + 1,
+            index(p.y - half.y),
+            index(p.y + half.y) + 1,
+        ]
+    }
+    fn span(&self, p: Vec2, half: Vec2) -> (f32, f32) {
+        let [l, r, t, b] = self.rectangle(p, half);
+        let mut lo = f32::MAX;
+        let mut hi = f32::MIN;
+        for j in t..=b {
+            for i in l..=r {
+                let y = self.part.vertices[j * N + i].position[1];
+                lo = lo.min(y);
+                hi = hi.max(y);
+            }
+        }
+        (lo, hi)
+    }
+    fn light(&mut self, p: Vec2, r: f32, energy: f32) {
+        self.lighting.push((p, r, energy));
+    }
+    fn bake(&mut self, p: Vec2, radius: f32, amp: f32) {
+        let [l, r, t, b] = self.rectangle(p, Vec2::splat(radius));
+        for j in t..=b {
+            for i in l..=r {
+                let v = &mut self.part.vertices[j * N + i];
+                let r = vec2(v.position[0], v.position[2]).distance_squared(p) / (radius * radius);
+                if r < 1. {
+                    v.uv[1] += amp * (1. - r) * (1. - r) / (1. + 6. * r);
                 }
             }
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn same_skyline_at_both_elevations() {
-        let build = |lift| {
-            let mut parts = Vec::new();
-            hillside(345, lift, |p| parts.push(p));
-            parts
-        };
-        let high = build(10.);
-        let low = build(2.);
-        assert!(high.len() > 360 && high.len() < 990);
-        assert_eq!(low.len(), high.len());
-        for (p, q) in high.iter().zip(low) {
-            let offset = p.transform.w_axis.truncate();
-            assert!(offset.with_y(0.).length() > 39.);
-            assert!(p.transform.determinant() > 0.);
-            assert!((q.transform.w_axis.truncate() - offset - Vec3::Y * 8.).length() < 0.0001);
-            assert_eq!(q.piece, p.piece);
+    fn finish(self, sea: f32) -> (Asset, Asset) {
+        let mut water = surface("river");
+        let mut indices = vec![u32::MAX; self.part.vertices.len()];
+        for tri in self.part.indices.as_chunks::<3>().0 {
+            if tri
+                .iter()
+                .all(|&k| self.part.vertices[k as usize].position[1] >= sea)
+            {
+                continue;
+            }
+            for &idx in tri {
+                let i = idx as usize;
+                if indices[i] == u32::MAX {
+                    let v = self.part.vertices[i];
+                    let [x, y, z] = v.position;
+                    indices[i] = water.vertices.len() as u32;
+                    water.vertices.push(Vertex {
+                        position: [x, sea, z],
+                        normal: [0., 1., 0.],
+                        uv: [sea - y, v.uv[1]],
+                    });
+                }
+                water.indices.push(indices[i]);
+            }
         }
+        let mut lake = Asset::default();
+        if !water.indices.is_empty() {
+            lake.parts.push(water)
+        }
+        (
+            Asset {
+                parts: vec![self.part],
+                ..Default::default()
+            },
+            lake,
+        )
     }
+}
+pub use trees::{far_pine, pine};
+pub fn generate(seed: u32, site: Site, spec: &Landscape) -> Result<Vista, &'static str> {
+    site.validate()?;
+    spec.check_fields()?;
+    let mut assemblies = landmarks::prepare(spec, Some(site))?;
+    let field = Field::new(site, spec, seed);
+    let mut grid = Grid::build(&field);
+    let mut instances = Vec::new();
+    let reserved = landmarks::seat(&mut assemblies, &field, &mut grid, &mut instances);
+    let start = instances.len();
+    foundation::build(&field, &mut grid, &mut instances);
+    let foundations = start..instances.len();
+    let lots = settlement::build(&field, &mut grid, &mut instances, reserved);
+    understory::scatter(&field, &mut grid, &lots, &mut instances);
+    trees::grove(&field, &mut grid, &lots, &mut instances);
+    if let Some(issue) = grid.invalid {
+        return Err(issue);
+    }
+    let parcels = std::mem::take(&mut grid.parcels);
+    for (p, r, l) in std::mem::take(&mut grid.lighting) {
+        grid.bake(p, r, l);
+    }
+    let (land, water) = grid.finish(field.sea);
+    Ok(Vista {
+        site: Some(site),
+        foundations,
+        traversal: Default::default(),
+        stream: Default::default(),
+        flow_rate: spec.current,
+        wave_scale: spec.waves,
+        parcels,
+        land,
+        water,
+        instances,
+        assemblies,
+    })
 }
