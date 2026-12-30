@@ -172,10 +172,80 @@ fn refraction(d:vec3f)->vec3f{
     return gallery_light(d,.22)*.31+(.06+beam*.79)*band*band;
 }
 
+// A narrow, dispersed reflection. The three caustics meet in the white
+// highlight but separate before falling back into the unlit glass.
+fn spectral_order(phase:f32)->vec3f {
+    let delta=fract(phase)-.5+vec3f(-.166,0.,.166);
+    return exp(-delta*delta*153.);
+}
+
+fn blown_glass(p:vec3f,uv:vec2f,base:vec3f,facing:f32,ray:vec3f,id:u32,
+    irradiance:vec3f,reflection:vec3f)->vec3f {
+    let opal=id==27u;
+    let prism=id==30u;
+    let rim=pow(1.-facing,3.);
+    let path=inverseSqrt(.54+.46*facing*facing);
+    let q=vec2f(p.x+.31*p.z,p.y-.26*p.z)*3.2;
+    let curl=fibres(q+vec2f(1.4*path,0.));
+    let wisps=fibres(q*vec2f(2.1,6.4)+vec2f(curl,2.6*curl));
+    let flute=.5-.5*cos(6.283185*uv.x);
+    let depth=4.7*path+2.7*curl+1.36*wisps+.83*flute;
+    let strand=pow(.5+.5*cos(6.7*depth+.5*p.y),10.);
+    let fire=spectral_order(depth*.47);
+    let tint=base*base/max(.01,max(base.g,max(base.r,base.b)));
+    let key=dot(irradiance,vec3f(.25,.56,.19));
+    let body=tint*(.17+.92*wisps+.36*flute)*(.13+key);
+    let sheen=fire*(.07+.39*strand+.17*rim)*select(1.,2.2,opal);
+    let albedo=select(body,body*.46,prism);
+    let coat=reflection*(.1+.5*rim+.23*strand);
+    let pin=pow(abs(cos(3.141593*uv.x)),110.);
+    let silver=select(0.,pin*(.28+1.7*strand),prism);
+    let phase=uv.y*2.71+.36*ray.y+.13*ray.z+.051*flute+.12*wisps;
+    let band=spectral_order(phase);
+    let window=.5+.5*cos(4.6*ray.x+2.7*ray.z+2.4*ray.y+curl*1.15);
+    let light=.55+1.11*key+.31*length(reflection);
+    let strength=select(select(1.42,.93,opal),8.2,prism);
+    let spark=pow(.5+.5*cos(ray.y*32.+ray.x*18.+3.2*wisps),23.);
+    let glints=pow(.5+.5*cos(ray.z*62.+28.*ray.x+depth),7.)*spark;
+    return albedo+coat+sheen*(.23+key)+silver*(.68*sqrt(base)+.42*fire)+light*strength*
+        (band*(.004+pow(window,5.))*(.21+.87*flute)+glints*(.19+1.12*fire));
+}
+
+// A fine, lit thread within the sweep. Its wider lower envelope admits
+// dispersed highlights. Filter the beads as their pitch approaches a pixel.
+fn light_fibre(p:vec3f,uv:vec2f,base:vec3f,across:f32,time:f32)->vec3f {
+    let phase=uv.y*9.3-time*.81+p.x*5.7+p.z*7.2;
+    let index=uv.y*(140.-55.*uv.y)+p.x*1.43+p.z*1.7;
+    let d=fract(index)-.5;
+    let pulse=.5+.5*cos(8.43*floor(index)+phase*2.3);
+    let tint=.5+.5*cos(vec3f(0.,2.1,4.19)+floor(index)*2.4+phase*1.37);
+    let blur=min(.6,fwidth(index));
+    let width2=1./(73.+165.*uv.y*uv.y);
+    let coverage=width2+.12*blur*blur;
+    let bead=sqrt(width2/coverage)*exp(-d*d/coverage);
+    let hot=pow(pulse,11.);
+    let wire=exp(-across*across*29.);
+    let flare=spectral_order(across*.32+.5);
+    let tail=.06+uv.y*uv.y;
+    let core=exp(-across*across*(14.+128.*tail));
+    let fire=2.4*sqrt(base)+.54;
+    return base*(.012+wire*(.39+.24*cos(phase)))+bead*
+        (core*(tint*tint*tint*tint*(.78+12.*pulse)+hot*fire*2.55)+
+        flare*hot*tail*12.);
+}
+
 // The ribbons contain flight time rather than height. Advect highlights with
 // the local stream velocity. Ripples use distance to the impact curve.
 fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->vec4f{
     let facing=saturate(abs(dot(view,n)));
+    if id==26u || id==27u || id==30u {
+        let edge=pow(1.-facing,2.);
+        let alpha=mix(lit.a,.94,edge);
+        return vec4f(lit.rgb,alpha*select(.59,1.,dot(view,n)>0.));
+    }
+    if id==29u {
+        return vec4f(lit.rgb,.03+.83*smoothstep(.015,.56,max(lit.r,max(lit.g,lit.b))));
+    }
     if id==18u {
         let height=uv.y;
         let core=pow(facing,1.44)*(1.-smoothstep(.2,.91,height));

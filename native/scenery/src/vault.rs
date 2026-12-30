@@ -86,10 +86,13 @@ fn pier(m: &mut Model, c: V, h: f32, finish: Finish) {
         m.ring(BRONZE, c + V::Y * y, r, 0.013, 19);
     }
 }
-fn span(m: &mut Model, seed: u32, f: Form, rise: f32, finish: Finish) {
+// A terminal frame is centred on its own origin. Reuse the same truss
+// and feet without extending or double-drawing the last roof panel.
+fn span(m: &mut Model, seed: u32, f: Form, rise: f32, finish: Finish, terminal: bool) {
     let inside = f.width * 0.5 - 0.41;
     let h = f.height - rise;
     let end = 0.5 * f.depth;
+    let frame = if terminal { 0. } else { -end };
     let ribs = f.repeat as usize;
     let mut rng = Random::new(seed);
     let profile = |t: f32, z: f32, pad: f32| {
@@ -98,9 +101,12 @@ fn span(m: &mut Model, seed: u32, f: Form, rise: f32, finish: Finish) {
     };
     for side in [-1., 1.] {
         let x = side * inside;
-        let on = v(x, 0., -end);
+        let on = v(x, 0., frame);
         pier(m, on, h, finish);
         m.solid(on + V::Y * (h * 0.5), v(0.715, h, 0.715));
+        if terminal {
+            continue;
+        }
         for (y, w, height, mat) in [
             (h - 0.041, 0.49, 0.166, finish),
             (h + 0.144, 0.262, 0.237, finish),
@@ -146,18 +152,18 @@ fn span(m: &mut Model, seed: u32, f: Form, rise: f32, finish: Finish) {
         (-0.361, 0.073, finish),
         (0.091, 0.018, BRONZE),
     ] {
-        m.tube(mat, 8, ribs * 2, |t| (profile(t, -end, offset), r));
+        m.tube(mat, 8, ribs * 2, |t| (profile(t, frame, offset), r));
     }
     // Triangulated spandrels carry the roof. Single crossbars are shared
     // between sections. No doubled glass or alternating depth fragments.
     for j in 0..ribs * 2 {
         let t = j as f32 / (ribs * 2) as f32;
-        let c = profile(t, -end, -0.362);
-        let e = profile(t + 0.5 / (ribs * 2) as f32, -end, -0.02);
+        let c = profile(t, frame, -0.362);
+        let e = profile(t + 0.5 / (ribs * 2) as f32, frame, -0.02);
         m.rod(finish, c, e, 0.028, 0.028, 6);
         m.rod(
             finish,
-            profile(t + 1. / (ribs * 2) as f32, -end, -0.362),
+            profile(t + 1. / (ribs * 2) as f32, frame, -0.362),
             e,
             0.028,
             0.028,
@@ -166,6 +172,12 @@ fn span(m: &mut Model, seed: u32, f: Form, rise: f32, finish: Finish) {
         if j % 2 == 0 {
             m.oval(GOLD, c, v(0.067, 0.075, 0.077), 7);
         }
+    }
+    let pin = profile(0.5, frame, -0.315);
+    m.rod(BRONZE, pin, pin - V::Y * 0.276, 0.033, 0.021, 8);
+    m.oval(SHADE, pin - V::Y * 0.36, v(0.136, 0.176, 0.136), 14);
+    if terminal {
+        return;
     }
     for j in 0..ribs {
         let u = j as f32 / ribs as f32;
@@ -197,13 +209,41 @@ fn span(m: &mut Model, seed: u32, f: Form, rise: f32, finish: Finish) {
             (profile(t, -end + f.depth * k as f32 / 4., 0.058), 0.013)
         });
     }
-    let pin = profile(0.5, -end, -0.315);
-    m.rod(BRONZE, pin, pin - V::Y * 0.276, 0.033, 0.021, 8);
-    m.oval(SHADE, pin - V::Y * 0.36, v(0.136, 0.176, 0.136), 14);
 }
-pub(crate) fn concourse(m: &mut Model, seed: u32, f: Form) {
-    span(m, seed, f, 4.7, IRON_DARK)
+pub(crate) fn concourse(m: &mut Model, seed: u32, f: Form, terminal: bool) {
+    span(m, seed, f, 4.7, IRON_DARK, terminal)
 }
-pub(crate) fn greenhouse(m: &mut Model, seed: u32, f: Form) {
-    span(m, seed, f, 3.64, IRON)
+pub(crate) fn greenhouse(m: &mut Model, seed: u32, f: Form, terminal: bool) {
+    span(m, seed, f, f.height - f.solid_height, IRON, terminal)
+}
+
+// A single sheet fitted to the arched ribs, with bronze glazing bars on
+// the outside. Its straight lower edge beds into the wall's transom.
+pub(crate) fn fanlight(m: &mut Model, f: Form) {
+    let spring = f.solid_height;
+    let center = v(0., spring, 0.036);
+    let edge = |t: f32| {
+        let (s, c) = (t * PI).sin_cos();
+        v(
+            -(f.width * 0.5 - 0.41) * c,
+            spring + (f.height - spring) * s,
+            0.036,
+        )
+    };
+    let steps = 2 * f.repeat as usize;
+    m.grid(ROOF, steps, 1, false, |u, t| {
+        let q = edge(u);
+        v(q.x, mix(spring - 0.015, q.y, t), 0.)
+    });
+    for j in 1..12 {
+        m.rod(IRON, center, edge(j as f32 / 12.), 0.029, 0.021, 7);
+    }
+    for (ratio, radius, finish) in [
+        (0.31, 0.023, BRONZE),
+        (0.72, 0.021, BRONZE),
+        (1., 0.042, IRON),
+    ] {
+        m.tube(finish, 8, steps, |u| (center.lerp(edge(u), ratio), radius));
+    }
+    m.oval(GOLD, center, v(0.154, 0.154, 0.091), 16);
 }

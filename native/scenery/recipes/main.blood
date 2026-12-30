@@ -26,7 +26,7 @@ pub fn form(kind:i32, seed:u32) -> Form {
     if kind == 13 { return Form {width:2.18, height:2.25, depth:2.18, solid_height:0.0, variation:t, repeat:14} }
     if kind == 14 { return Form {width:0.22, height:0.67, depth:0.23, solid_height:0.0, variation:t, repeat:15} }
     if kind == 15 { return Form {width:1.12, height:1.52, depth:0.265, solid_height:0.0, variation:t, repeat:12} }
-    if kind == 16 { return Form {width:3.38, height:4.15, depth:17.26, solid_height:4.0, variation:t, repeat:8} }
+    if kind == 16 { return Form {width:3.38, height:4.16, depth:17.47, solid_height:4.16, variation:t, repeat:8} }
     if kind == 17 { return Form {width:2.18, height:0.93, depth:0.68, solid_height:0.93, variation:t, repeat:5} }
     if kind == 18 { return Form {width:15.4, height:9.3, depth:4.0, solid_height:4.6, variation:t, repeat:26} }
     if kind == 19 { return Form {width:11.4, height:7.1, depth:4.0, solid_height:3.46, variation:t, repeat:18} }

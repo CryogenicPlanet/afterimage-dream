@@ -9,10 +9,28 @@ fn new_asset_works_at_both_distances() {
     let far = d.generate(Detail::Far).unwrap();
     assert!(near.triangles() > far.triangles());
     assert_eq!(near.boxes, far.boxes);
-    assert_eq!(
-        near.boxes.len(),
-        d.parts.iter().map(|p| p.repeat as usize).sum::<usize>()
-    );
+    // Sweeps and rings must keep their centres open. A box per
+    // component would turn all of the intersecting rings into solids.
+    let copies = d.parts.iter().map(|p| p.repeat as usize).sum::<usize>();
+    assert!((copies + 1..=32 * copies).contains(&near.boxes.len()));
+    for asset in [&near, &far] {
+        for vert in asset
+            .parts
+            .iter()
+            .flat_map(|p| &p.vertices)
+            .filter(|v| v.position[1] > 0.055)
+        {
+            assert!(
+                asset
+                    .boxes
+                    .iter()
+                    .any(|b| (0..3)
+                        .all(|i| (vert.position[i] - b[i]).abs() <= 0.5 * b[i + 3] + 1e-5)),
+                "uncovered vertex {:?}",
+                vert.position
+            );
+        }
+    }
     assert_eq!(near.parts.iter().filter(|p| p.emission > 0.).count(), 1);
     let recovered = Design::parse(&serde_json::to_string(&d).unwrap()).unwrap();
     assert_eq!(near.boxes, recovered.generate(Detail::Near).unwrap().boxes);

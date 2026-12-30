@@ -42,7 +42,11 @@ pub enum Material {
     Stone,
     Metal,
     Gold,
+    Brass,
     Glass,
+    Prism,
+    Fibre,
+    Opal,
     Porcelain,
     Velvet,
     Leaf,
@@ -57,7 +61,11 @@ impl Material {
             Self::Stone => ("stone", 0x8b8b8e, 48, 11, 100, 0),
             Self::Metal => ("steel", 0xc2c7d2, 25, 81, 100, 0),
             Self::Gold => ("gilt", 0xd49a4c, 23, 79, 100, 0),
-            Self::Glass => ("crystal", 0x8dd3dd, 10, 20, 36, 0),
+            Self::Brass => ("polished brass", 0xe3ac61, 18, 89, 100, 0),
+            Self::Glass => ("blown glass", 0x8dd3dd, 9, 6, 43, 0),
+            Self::Prism => ("diffraction glass", 0xbbcee9, 8, 9, 64, 0),
+            Self::Fibre => ("light fibre", 0xffc281, 19, 6, 72, 0),
+            Self::Opal => ("fire opal", 0x96defa, 14, 7, 69, 1),
             Self::Porcelain => ("porcelain", 0xffeddf, 22, 0, 100, 0),
             Self::Velvet => ("velvet", 0x84253d, 68, 0, 100, 0),
             Self::Leaf => ("leaf", 0x365635, 61, 0, 100, 0),
@@ -86,12 +94,23 @@ pub enum Shape {
     },
     Turn {
         profile: Vec<(f32, f32)>,
+        /// Number of lobes, total twist in degrees and scallop height at the first row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flutes: Option<(u8, f32, f32)>,
     },
     Tube {
         path: Vec<[f32; 3]>,
         radius: f32,
         #[serde(default)]
         tip: Option<f32>,
+    },
+    Sweep {
+        /// Centre, two perpendicular radii, and roll in degrees about the tangent.
+        sections: Vec<[f32; 6]>,
+    },
+    Sheet {
+        rows: Vec<Vec<[f32; 3]>>,
+        thickness: f32,
     },
 }
 const LIMIT: usize = 192;
@@ -103,6 +122,158 @@ fn length(v: f32) -> bool {
 }
 fn xyz(v: &[f32; 3]) -> bool {
     v.iter().all(|x| x.abs() <= BOUNDS)
+}
+
+fn centre(s: &[f32; 6]) -> V {
+    v(s[0], s[1], s[2])
+}
+
+fn valid_sweep(rows: &[[f32; 6]]) -> bool {
+    (2..=28).contains(&rows.len())
+        && rows.iter().enumerate().all(|(i, s)| {
+            let tip = (i == 0 || i + 1 == rows.len()) && s[3] == 0. && s[4] == 0.;
+            xyz(&centre(s).to_array())
+                && (tip || (length(s[3]) && length(s[4])))
+                && s[5].abs() <= 1440.
+        })
+        && rows.iter().any(|s| s[3] > 0.)
+        && rows.windows(2).all(|p| {
+            centre(&p[1]).distance(centre(&p[0])) >= 0.002 && (p[1][5] - p[0][5]).abs() <= 360.
+        })
+        && rows.windows(3).all(|p| {
+            // An exact reversal has no unique cross section at the bend.
+            let mid = centre(&p[1]);
+            (mid - centre(&p[0]))
+                .normalize()
+                .dot((centre(&p[2]) - mid).normalize())
+                > -0.999
+        })
+}
+
+fn sweep(m: &mut Model, paint: Finish, rows: &[[f32; 6]], sides: usize) {
+    let last = rows.len() - 1;
+    let point = |i| centre(&rows[i]);
+    let tangent = |i: usize| {
+        let a = (point(i) - point(i.saturating_sub(1))).normalize_or_zero();
+        let b = (point((i + 1).min(last)) - point(i)).normalize_or_zero();
+        (a + b).normalize()
+    };
+    // Monotone Hermite interpolation rounds shoulders without bulging
+    // beyond the requested radii or pinching through zero at a narrow neck.
+    let profile = |i: usize| v(rows[i][3], rows[i][4], rows[i][5]);
+    let slope = |i: usize| {
+        let rate = |j| (profile(j + 1) - profile(j)) / point(j + 1).distance(point(j));
+        let a = rate(i.saturating_sub(1));
+        let b = rate(i.min(last - 1));
+        let mean = |x: f32, y: f32| if x * y > 0. { 2. * x * y / (x + y) } else { 0. };
+        v(mean(a.x, b.x), mean(a.y, b.y), mean(a.z, b.z))
+    };
+    let mut axis = tangent(0);
+    let mut width = if axis.x.abs() > 0.95 { V::Z } else { V::X };
+    let mut rings = Vec::new();
+    for i in 0..last {
+        let (p, q) = (point(i), point(i + 1));
+        let span = p.distance(q) / 3.;
+        let c = [p, p + tangent(i) * span, q - tangent(i + 1) * span, q];
+        let (a, b) = (profile(i), profile(i + 1));
+        let r = [a, a + slope(i) * span, b - slope(i + 1) * span, b];
+        let steps = ((b.z - a.z).abs() / 15.).ceil() as usize;
+        let steps = steps.max(if last == 1 { 1 } else { 5 });
+        for j in usize::from(i > 0)..=steps {
+            let t = j as f32 / steps as f32;
+            let d = (c[1] - p)
+                .lerp(c[2] - c[1], t)
+                .lerp((c[2] - c[1]).lerp(q - c[2], t), t)
+                .normalize();
+            // Carry the unrolled frame round bends. Applying roll afterwards
+            // keeps twist absolute and independent of the sampling density.
+            width = Quat::from_rotation_arc(axis, d) * width;
+            width = (width - d * d.dot(width)).normalize();
+            axis = d;
+            let [rx, rz, roll] = bezier(r, t).to_array();
+            let x = Quat::from_axis_angle(d, roll.to_radians()) * width;
+            rings.push((bezier(c, t), x * rx, x.cross(d) * rz));
+        }
+    }
+    let edge = |i: usize, u: f32| {
+        let (_, x, z) = rings[i];
+        let (s, c) = (u.fract() * TAU).sin_cos();
+        x * s + z * c
+    };
+    let n = rings.len() - 1;
+    m.grid(paint, sides, n, true, |u, t| {
+        let i = (t * n as f32).round() as usize;
+        rings[i].0 + edge(i, u)
+    });
+    // Separate caps keep the rim crisp. A zero-radius tip already closes.
+    for i in [0, n] {
+        if rings[i].1 != V::ZERO {
+            m.grid(paint, sides, 1, true, |u, t| {
+                rings[i].0 + edge(i, u) * if i == 0 { t } else { 1. - t }
+            });
+        }
+    }
+}
+
+fn sheet_layers(rows: &[Vec<[f32; 3]>], thickness: f32) -> Option<Vec<[V; 2]>> {
+    let (w, h) = (rows.first()?.len(), rows.len());
+    if !(2..=25).contains(&w)
+        || !(2..=25).contains(&h)
+        || !(0.001..=0.15).contains(&thickness)
+        || !rows.iter().all(|row| row.len() == w && row.iter().all(xyz))
+    {
+        return None;
+    }
+    let p = |x: usize, y: usize| V::from_array(rows[y][x]);
+    let mut layers = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let du = p((x + 1).min(w - 1), y) - p(x.saturating_sub(1), y);
+            let dv = p(x, (y + 1).min(h - 1)) - p(x, y.saturating_sub(1));
+            let offset = du.cross(dv).try_normalize()? * (thickness * 0.5);
+            layers.push([p(x, y) - offset, p(x, y) + offset]);
+        }
+    }
+    // Reject collapsed cells and local folds, including a thick offset
+    // turning inside out on the concave side of a tight bend.
+    for y in 0..h - 1 {
+        for x in 0..w - 1 {
+            let i = y * w + x;
+            for tri in [[i, i + 1, i + w], [i + w, i + 1, i + w + 1]] {
+                let [a, b, c] = tri.map(|k| layers[k]);
+                for side in 0..2 {
+                    let n = (b[side] - a[side]).cross(c[side] - a[side]);
+                    if [a, b, c]
+                        .iter()
+                        .any(|[lo, hi]| n.dot(*hi - *lo) <= thickness * 1e-8)
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    Some(layers)
+}
+
+fn sheet(m: &mut Model, paint: Finish, rows: &[Vec<[f32; 3]>], thickness: f32) {
+    let layers = sheet_layers(rows, thickness).expect("validated sheet");
+    let (w, h) = (rows[0].len() - 1, rows.len() - 1);
+    let p = |u: f32, v: f32, side: f32| {
+        let x = (u * w as f32).round() as usize;
+        let y = (v * h as f32).round() as usize;
+        layers[y * (w + 1) + x][side as usize]
+    };
+    // Keep the same samples on every seam at either distance. Transposing
+    // reverses winding without flipping the diagonal of a warped quad.
+    let distant = std::mem::take(&mut m.distant);
+    m.grid(paint, w, h, false, |u, v| p(u, v, 1.));
+    m.mapped(paint, h, w, false, |v, u| (p(u, v, 0.), [u, v]));
+    for edge in [0., 1.] {
+        m.grid(paint, w, 1, false, |u, t| p(u, edge, (t - edge).abs()));
+        m.grid(paint, h, 1, false, |v, t| p(edge, v, 1. - (t - edge).abs()));
+    }
+    m.distant = distant;
 }
 
 impl Piece {
@@ -120,8 +291,11 @@ impl Piece {
             }
             Shape::Oval { size } => size.iter().copied().all(length),
             Shape::Ring { radius, tube } => length(*radius) && length(*tube) && tube < radius,
-            Shape::Turn { profile } => {
+            Shape::Turn { profile, flutes } => {
                 (2..=26).contains(&profile.len())
+                    && flutes.is_none_or(|(n, a, h)| {
+                        (2..=32).contains(&n) && a.abs() <= 360. && h.abs() <= 0.5
+                    })
                     && profile
                         .iter()
                         .all(|(r, y)| (0.0..=5.).contains(r) && y.abs() <= BOUNDS)
@@ -135,6 +309,8 @@ impl Piece {
                     && path.iter().all(xyz)
                     && path.windows(2).all(|p| p[0] != p[1])
             }
+            Shape::Sweep { sections } => valid_sweep(sections),
+            Shape::Sheet { rows, thickness } => sheet_layers(rows, *thickness).is_some(),
         };
         if !ok {
             return Err("Malformed geometry");
@@ -150,7 +326,7 @@ impl Piece {
         };
         Ok(self.finish.surface(rgb))
     }
-    fn draw(&self, m: &mut Model, paint: Finish) {
+    fn draw(&self, m: &mut Model, paint: Finish, large: bool) {
         let [x, y, z] = self.angles.map(f32::to_radians);
         let ori = Quat::from_euler(glam::EulerRot::YXZ, y, x, z);
         for j in 0..self.repeat {
@@ -159,22 +335,188 @@ impl Piece {
             let p = q * (V::from_array(self.at) + V::Z * self.orbit);
             m.apply(p, q * ori, |m| match &self.form {
                 Shape::Box { size, bevel } => m.block(paint, V::ZERO, V::from_array(*size), *bevel),
-                Shape::Oval { size } => m.oval(paint, V::ZERO, V::from_array(*size) * 0.5, 20),
-                Shape::Ring { radius, tube } => m.ring(paint, V::ZERO, *radius, *tube, 40),
-                Shape::Turn { profile } => m.turn(paint, V::ZERO, 36, profile),
+                Shape::Oval { size } => m.oval(
+                    paint,
+                    V::ZERO,
+                    V::from_array(*size) * 0.5,
+                    if large && size.iter().any(|&v| v > 0.32) {
+                        44
+                    } else {
+                        20
+                    },
+                ),
+                Shape::Ring { radius, tube } => {
+                    m.ring(paint, V::ZERO, *radius, *tube, if large { 96 } else { 40 })
+                }
+                Shape::Turn { profile, flutes } => {
+                    if let Some((count, twist, scallop)) = *flutes {
+                        // An even number of samples per flute retains both its
+                        // crest and its metal seam when alternate columns drop.
+                        let n = count as usize;
+                        let sides = n * if n < 8 { 16 } else { 8 };
+                        let rows = profile.len() - 1;
+                        m.mapped(paint, sides, rows, true, |u, t| {
+                            let (r, y) = profile[(t * rows as f32).round() as usize];
+                            let a = u.fract() * TAU + t * twist.to_radians();
+                            let lobe = if r == 0. {
+                                0.
+                            } else {
+                                (u * n as f32 * PI).sin().powi(2)
+                            };
+                            let radius = r * (1. + lobe * (0.51 / n as f32).min(0.13));
+                            let rise = scallop * (1. - t).powi(5) * lobe;
+                            (radial(a) * radius + V::Y * (y + rise), [u * n as f32, t])
+                        });
+                    } else {
+                        m.turn(paint, V::ZERO, if large { 64 } else { 36 }, profile);
+                    }
+                }
                 Shape::Tube { path, radius, tip } => {
                     let n = path.len() - 1;
                     let last = tip.unwrap_or(*radius);
-                    m.tube(paint, 10, n, |t| {
+                    m.tube(paint, if large { 18 } else { 10 }, n, |t| {
                         (
                             V::from_array(path[(t * n as f32).round() as usize]),
                             mix(*radius, last, t),
                         )
                     });
                 }
+                Shape::Sweep { sections } => {
+                    // Slender luminous strands need fewer facets, especially
+                    // in an articulated fringe with dozens of fine sweeps.
+                    let sides = if self.finish == Material::Fibre {
+                        12
+                    } else if large {
+                        40
+                    } else {
+                        24
+                    };
+                    sweep(m, paint, sections, sides);
+                }
+                Shape::Sheet { rows, thickness } => sheet(m, paint, rows, *thickness),
             });
         }
     }
+}
+
+const SEGMENTS: usize = 32;
+
+// The two sides of a sheet have opposite winding. Group adjacent *cells*
+// (not rows or vertices) to keep the open space inside vaults and sails.
+// Split the denser axis more finely, even for a 2 x 25 ribbon.
+fn sheet_boxes(
+    single: &Asset,
+    cols: usize,
+    rows: usize,
+    project: impl Fn(V) -> V,
+    mut emit: impl FnMut(V, V),
+) {
+    let vertices = &single.parts[0].vertices;
+    let (w, h) = (cols - 1, rows - 1);
+    let (mut nx, mut ny) = (w, h);
+    while nx * ny > SEGMENTS {
+        if nx > ny {
+            nx -= 1;
+        } else {
+            ny -= 1;
+        }
+    }
+    for y in 0..ny {
+        for x in 0..nx {
+            let mut lo = V::splat(f32::INFINITY);
+            let mut hi = -lo;
+            for j in (y * h / ny)..=((y + 1) * h / ny) {
+                for i in (x * w / nx)..=((x + 1) * w / nx) {
+                    for index in [j * cols + i, cols * rows + i * rows + j] {
+                        let p = project(V::from(vertices[index].position));
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                }
+            }
+            emit(lo, hi);
+        }
+    }
+}
+
+// Measure one dense copy at its final local rotation. A single box around
+// a curved rail or arch would block the path through it.
+fn sweep_boxes(
+    piece: &Piece,
+    single: &Asset,
+    project: impl Fn(V) -> V,
+    mut emit: impl FnMut(V, V),
+) -> bool {
+    let radial = match &piece.form {
+        Shape::Sheet { rows, .. } => {
+            sheet_boxes(single, rows[0].len(), rows.len(), project, emit);
+            return true;
+        }
+        Shape::Sweep { .. } | Shape::Tube { .. } => false,
+        Shape::Ring { .. } => true,
+        Shape::Turn { profile, .. } if profile.iter().all(|&(r, _)| r > 0.) => true,
+        _ => return false,
+    };
+    // Model::grid emits a row at each t. The first grid holds the body.
+    // Subsequent sweep caps lie inside the corresponding end sections.
+    let verts = &single.parts[0].vertices;
+    let pitch = verts.iter().take_while(|v| v.uv[1] == 0.).count();
+    let rows = 1 + verts
+        .chunks_exact(pitch)
+        .skip(1)
+        .take_while(|r| r[0].uv[1] > 0.)
+        .count();
+    let empty = (V::splat(f32::INFINITY), V::splat(f32::NEG_INFINITY));
+    let mut sections = vec![empty; if radial { pitch } else { rows }];
+    for (i, vertex) in verts[..rows * pitch].iter().enumerate() {
+        let p = project(V::from(vertex.position));
+        let (lo, hi) = &mut sections[if radial { i % pitch } else { i / pitch }];
+        *lo = lo.min(p);
+        *hi = hi.max(p);
+    }
+    // Group by arc length. A tightly twisted tip can have hundreds
+    // of rows even when the rest of the sweep has only a few.
+    let mut boxes = [empty; SEGMENTS];
+    let distance = |pair: &[(V, V)]| {
+        let ((a, b), (c, d)) = (pair[0], pair[1]);
+        ((c - a) + (d - b)).length() * 0.5
+    };
+    let total = sections.windows(2).map(distance).sum::<f32>().max(0.001);
+    let mut travelled = 0.;
+    for (i, pair) in sections.windows(2).enumerate() {
+        let ((a, b), (c, d)) = (pair[0], pair[1]);
+        if radial {
+            // Far detail skips alternate longitude columns. Keep
+            // both dense chords and the coarse chord in one box.
+            let (lo, hi) = &mut boxes[(i / 2 * 2) * SEGMENTS / (sections.len() - 1)];
+            *lo = lo.min(a).min(c);
+            *hi = hi.max(b).max(d);
+            continue;
+        }
+        // Split sparse diagonal spans. Interpolating bounds conservatively
+        // covers every triangle between the two consecutive rings.
+        let length = distance(pair);
+        let span = (c - a).abs().max((d - b).abs());
+        let diagonal = span.element_sum() - span.max_element();
+        let steps = ((diagonal / 0.35).ceil() as usize).clamp(1, SEGMENTS);
+        for j in 0..steps {
+            let at = travelled + length * (j as f32 / steps as f32);
+            let index = (at / total * SEGMENTS as f32) as usize;
+            let (lo, hi) = &mut boxes[index.min(SEGMENTS - 1)];
+            for t in [j, j + 1] {
+                let u = t as f32 / steps as f32;
+                *lo = lo.min(a.lerp(c, u));
+                *hi = hi.max(b.lerp(d, u));
+            }
+        }
+        travelled += length;
+    }
+    for (lo, hi) in boxes {
+        if lo.x <= hi.x {
+            emit(lo, hi);
+        }
+    }
+    true
 }
 
 impl Design {
@@ -200,6 +542,48 @@ impl Design {
         self.parts.iter().map(Piece::prepare).collect()
     }
     pub fn generate(&self, detail: Detail) -> Result<Asset, &'static str> {
+        let mut mesh = self.local_mesh(detail)?;
+        mesh.boxes
+            .retain(|[_, y, _, _, h, _]| *y + *h * 0.5 > 0.055);
+        Ok(mesh)
+    }
+    /// All colliders, including thin trims at the local floor. Consumers
+    /// applying a second transform must test floor clearance in world space.
+    pub fn local_mesh(&self, detail: Detail) -> Result<Asset, &'static str> {
+        self.build(detail, false, false, None)
+    }
+    // A skyline design can use its natural pivot. Its bottom is aligned
+    // after meshing, leaving small indoor props' floor checks untouched.
+    pub(super) fn landmark(&self) -> Result<Asset, &'static str> {
+        self.build(Detail::Near, true, false, None)
+    }
+    /// Parts share one pivot with their parent assembly. Preserve negative
+    /// coordinates for wheels, swinging joints and hanging appendages.
+    pub fn articulated(&self) -> Result<Asset, &'static str> {
+        self.build(Detail::Near, true, true, None)
+    }
+    /// Return a local render mesh and tight world-space bounds per component or sweep segment.
+    /// Every bound comes from the final vertices. Applying the placement
+    /// to a previously rotated AABB can close a completely open passage.
+    pub fn instance(
+        &self,
+        detail: Detail,
+        root: glam::Mat4,
+    ) -> Result<(Asset, Vec<[f32; 6]>), &'static str> {
+        if !root.is_finite() {
+            return Err("Invalid transform");
+        }
+        let mut boxes = vec![];
+        let mesh = self.build(detail, false, false, Some((root, &mut boxes)))?;
+        Ok((mesh, boxes))
+    }
+    fn build(
+        &self,
+        detail: Detail,
+        large: bool,
+        articulated: bool,
+        mut instance: Option<(glam::Mat4, &mut Vec<[f32; 6]>)>,
+    ) -> Result<Asset, &'static str> {
         let finishes = self.prepare()?;
         let mut m = Model::default();
         m.distant = detail == Detail::Far;
@@ -211,7 +595,7 @@ impl Design {
             let mut part = Model::default();
             let mut single = piece.clone();
             single.repeat = 1;
-            single.draw(&mut part, paint);
+            single.draw(&mut part, paint, large);
             let single_asset = part.finish();
             budget += single_asset.triangles() * piece.repeat as usize;
             if budget > 105_000 {
@@ -221,16 +605,22 @@ impl Design {
                 let q = Quat::from_rotation_y(TAU * copy as f32 / piece.repeat as f32);
                 let mut min = V::splat(f32::INFINITY);
                 let mut max = -min;
+                let (mut low, mut high) = (min, max);
                 for vertex in single_asset.parts.iter().flat_map(|p| &p.vertices) {
                     let pos = q * V::from_array(vertex.position);
                     min = min.min(pos);
                     max = max.max(pos);
+                    if let Some((root, _)) = &instance {
+                        let point = root.transform_point3(V::new(pos.x, pos.y.max(0.), pos.z));
+                        low = low.min(point);
+                        high = high.max(point);
+                    }
                 }
                 // A splayed foot terminating at y=0 has a sloping end
                 // plane. Trim the part meeting the floor as a joiner would.
                 let foot =
                     matches!(piece.form, Shape::Tube { .. }) && !self.suspended && max.y > 0.05;
-                if min.y < if foot { -0.085 } else { -0.02 } {
+                if !large && min.y < if foot { -0.085 } else { -0.02 } {
                     return Err(
                         "A part is below the floor. Set each foot at y=0. Box and oval positions refer to their centres.",
                     );
@@ -240,22 +630,84 @@ impl Design {
                         "Part outside a 10 × 7 × 10 m volume. Use local coordinates centred on the base.",
                     );
                 }
-                min.y = min.y.max(0.);
-                if max.y > 0.055 {
-                    m.solid((min + max) * 0.5, (max - min).max(V::splat(0.008)));
+                if articulated && min.y < -BOUNDS {
+                    return Err(
+                        "A joint extends below -7 local metres. Scale the assembly instead.",
+                    );
                 }
-                bounds.push((min, max));
+                if large && !articulated {
+                    continue;
+                }
+                let local = |p: V| {
+                    let mut p = q * p;
+                    if !articulated {
+                        p.y = p.y.max(0.);
+                    }
+                    p
+                };
+                let mut add_local = |lo: V, hi: V| {
+                    m.solid((lo + hi) * 0.5, (hi - lo).max(V::splat(0.008)));
+                    if !articulated && !self.suspended {
+                        bounds.push((lo, hi));
+                    }
+                };
+                if !sweep_boxes(piece, &single_asset, local, &mut add_local) {
+                    if !articulated {
+                        min.y = min.y.max(0.);
+                        max.y = max.y.max(0.);
+                    }
+                    add_local(min, max);
+                }
+                if let Some((root, boxes)) = &mut instance {
+                    // Project vertices first. Rotating a local box again can
+                    // fill in the open side of an arch or a bent rail.
+                    let mut add_world = |lo: V, hi: V| {
+                        let c = (lo + hi) * 0.5;
+                        let b = (hi - lo).max(V::splat(0.008));
+                        boxes.push([c.x, c.y, c.z, b.x, b.y, b.z]);
+                    };
+                    if !sweep_boxes(
+                        piece,
+                        &single_asset,
+                        |p| root.transform_point3(local(p)),
+                        &mut add_world,
+                    ) {
+                        add_world(low, high);
+                    }
+                }
             }
-            piece.draw(&mut m, paint);
+            piece.draw(&mut m, paint, large);
         }
         let mut result = m.finish();
+        if articulated {
+            return if result.triangles() >= 8 {
+                Ok(result)
+            } else {
+                Err("Empty shape")
+            };
+        }
+        let floor = if large {
+            result
+                .parts
+                .iter()
+                .flat_map(|p| &p.vertices)
+                .map(|v| v.position[1])
+                .fold(f32::INFINITY, f32::min)
+        } else {
+            0.
+        };
         for vertex in result.parts.iter_mut().flat_map(|p| &mut p.vertices) {
-            vertex.position[1] = vertex.position[1].max(0.);
+            vertex.position[1] = (vertex.position[1] - floor).max(0.);
+            if large && vertex.position[1] > BOUNDS {
+                return Err(
+                    "Landmark height exceeds 7 local metres. Use a larger placement scale.",
+                );
+            }
         }
         if result.triangles() < 8 {
             return Err("Empty shape");
         }
-        if !self.suspended {
+        if !self.suspended && !large {
             // Broad-phase support graph for authored assemblies. This catches
             // detached pieces without requiring watertight solid geometry.
             let mut attached: Vec<_> = bounds.iter().map(|(lo, _)| lo.y <= 0.025).collect();
@@ -295,8 +747,324 @@ impl Design {
                     b[0] -= pivot.x;
                     b[2] -= pivot.z;
                 }
+                if let Some((root, boxes)) = instance {
+                    let shift = root.transform_vector3(pivot);
+                    for b in boxes {
+                        b[0] -= shift.x;
+                        b[1] -= shift.y;
+                        b[2] -= shift.z;
+                    }
+                }
             }
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn swept_collision_follows_the_arch_and_keeps_the_pivot() {
+        let arch = parse(&[
+            [-3., -1., 0., 0.12, 0.1, 0.],
+            [0., 3.5, 0., 0.2, 0.1, 40.],
+            [3., -1., 0., 0.12, 0.1, 0.],
+        ])
+        .unwrap();
+        let piece = &arch.parts[0];
+        let mut dense = Model::default();
+        piece.draw(&mut dense, piece.prepare().unwrap(), false);
+        let single = dense.finish();
+        let q = Quat::from_rotation_y(0.57);
+        let mut model = Model::default();
+        assert!(sweep_boxes(
+            piece,
+            &single,
+            |p| q * p,
+            |lo, hi| model.solid((lo + hi) * 0.5, (hi - lo).max(V::splat(0.008)))
+        ));
+        let boxes = model.finish().boxes;
+        assert!((2..=32).contains(&boxes.len()));
+        let hits = |p: V, half: V| {
+            boxes.iter().any(|&[x, y, z, w, h, d]| {
+                (p - v(x, y, z)).abs().cmple(v(w, h, d) * 0.5 + half).all()
+            })
+        };
+        assert!(!hits(v(0., 0.9, 0.), v(0.32, 0.9, 0.32)));
+        assert!(hits(q * v(-3., -1., 0.), V::ZERO));
+        for vertex in &single.parts[0].vertices {
+            assert!(hits(q * V::from(vertex.position), V::splat(1e-5)));
+        }
+    }
+
+    use super::*;
+    use serde_json::json;
+
+    fn parse(rows: &[[f32; 6]]) -> Result<Design, &'static str> {
+        Design::parse(
+            &json!({"name":"test","parts":[
+                {"finish":"metal","form":{"kind":"sweep","sections":rows}}
+            ]})
+            .to_string(),
+        )
+    }
+
+    fn check_mesh(mesh: &Asset, root: glam::Mat4, boxes: &[[f32; 6]]) {
+        for a in mesh.parts.iter().flat_map(|part| &part.vertices) {
+            let p = root.transform_point3(V::from(a.position));
+            assert!(
+                boxes.iter().any(|&[x, y, z, w, h, d]| (p - v(x, y, z))
+                    .abs()
+                    .cmple(v(w, h, d) * 0.5 + V::splat(1e-5))
+                    .all()),
+                "vertex outside bounds at {p:?}"
+            );
+            assert!(V::from(a.normal).is_normalized());
+        }
+    }
+
+    #[test]
+    fn projection_moves_with_the_recentered_feet() {
+        let bracket = Design::parse(
+            r#"{"name":"Bracket","parts":[
+            {"finish":"wood","at":[1,0.42,-3],"form":{"kind":"box","size":[0.1,0.84,0.1]}}
+        ]}"#,
+        )
+        .unwrap();
+        let root = glam::Mat4::from_scale_rotation_translation(
+            v(0.7, 1.4, 1.7),
+            Quat::from_rotation_y(0.84) * Quat::from_rotation_x(0.57),
+            v(12., 2., -5.),
+        );
+        for detail in [Detail::Near, Detail::Far] {
+            let (asset, boxes) = bracket.instance(detail, root).unwrap();
+            check_mesh(&asset, root, &boxes);
+            check_mesh(&asset, glam::Mat4::IDENTITY, &asset.boxes);
+        }
+    }
+    #[test]
+    fn static_vault_stays_open_and_does_not_support_an_orphan() {
+        let mut gate = parse(&[
+            [-1.8, 0., 0., 0.12, 0.11, 0.],
+            [-1.8, 2.5, 0., 0.12, 0.11, 0.],
+            [0., 3.5, 0., 0.14, 0.14, 0.],
+            [1.8, 2.5, 0., 0.12, 0.11, 0.],
+            [1.8, 0., 0., 0.12, 0.11, 0.],
+        ])
+        .unwrap();
+        let root =
+            glam::Mat4::from_rotation_translation(Quat::from_rotation_y(0.76), v(-4., 0., 1.5));
+        for detail in [Detail::Near, Detail::Far] {
+            let (mesh, boxes) = gate.instance(detail, root).unwrap();
+            check_mesh(&mesh, root, &boxes);
+            check_mesh(&mesh, glam::Mat4::IDENTITY, &mesh.boxes);
+            for (walk, sections) in [(V::ZERO, &mesh.boxes), (root.w_axis.truncate(), &boxes)] {
+                assert!(sections.iter().all(|&[x, y, z, w, h, d]| y - h / 2. > 1.85
+                    || (walk.x - x).abs() > w / 2. + 0.32
+                    || (walk.z - z).abs() > d / 2. + 0.32));
+            }
+        }
+        gate.parts.push(
+            serde_json::from_value(json!({
+                "finish":"gold","at":[0,1.2,0],"form":{"kind":"oval","size":[0.15,0.15,0.15]}
+            }))
+            .unwrap(),
+        );
+        assert!(matches!(gate.local_mesh(Detail::Near),Err(e) if e.contains("detached")));
+    }
+
+    #[test]
+    fn vaulted_sheets_have_walkable_openings_along_either_axis() {
+        let strips = [(-2., 0.), (-2., 3.), (2., 3.), (2., 0.)]
+            .map(|(x, y)| vec![[x, y, -0.25], [x, y, 0.25]]);
+        let transpose = [0, 1].map(|i| strips.iter().map(|row| row[i]).collect());
+        for rows in [&strips[..], &transpose[..]] {
+            let mut vault = parse_sheet(rows, 0.01).unwrap();
+            vault.suspended = false;
+            let root = glam::Mat4::from_rotation_y(-0.87);
+            let (asset, boxes) = vault.instance(Detail::Near, root).unwrap();
+            check_mesh(&asset, root, &boxes);
+            assert!(boxes.iter().all(|&[x, y, z, w, h, d]| y - h * 0.5 > 1.85
+                || x.abs() - w * 0.5 > 0.33
+                || z.abs() - d * 0.5 > 0.33));
+            vault.parts.push(
+                serde_json::from_value(json!({
+                    "finish":"gold","at":[0,1.25,0],"form":{"kind":"box","size":[0.12,0.18,0.13]}
+                }))
+                .unwrap(),
+            );
+            assert!(matches!(vault.generate(Detail::Near), Err(e) if e.contains("detached")));
+        }
+    }
+
+    #[test]
+    fn a_landmark_seats_on_the_mesh_instead_of_the_local_origin() {
+        let mut design = Design::parse(
+            r#"{"name":"Roof","parts":[
+            {"finish":"stone","at":[0,2,0],"form":{"kind":"box","size":[1,1,1]}}
+        ]}"#,
+        )
+        .unwrap();
+        for height in [2., -3.] {
+            design.parts[0].at[1] = height;
+            let asset = design.landmark().unwrap();
+            let ys = asset
+                .parts
+                .iter()
+                .flat_map(|p| &p.vertices)
+                .map(|v| v.position[1]);
+            assert_eq!(ys.clone().fold(f32::INFINITY, f32::min), 0.);
+            assert_eq!(ys.fold(f32::NEG_INFINITY, f32::max), 1.);
+        }
+    }
+
+    fn parse_sheet(rows: &[Vec<[f32; 3]>], thickness: f32) -> Result<Design, &'static str> {
+        Design::parse(
+            &json!({"name":"sail","suspended":true,"parts":[
+                {"finish":"velvet","form":{"kind":"sheet","rows":rows,"thickness":thickness}}
+            ]})
+            .to_string(),
+        )
+    }
+
+    fn sheet_row(y: f32) -> Vec<[f32; 3]> {
+        (0..25)
+            .map(|i| {
+                let x = i as f32 / 8.;
+                [x, y, 0.04 * (4. * x + y).sin()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn curved_sheet_has_closed_edges_and_outward_normals_at_both_distances() {
+        let rows = [1., 1.25, 1.5, 1.75].map(sheet_row);
+        let design = parse_sheet(&rows, 0.006).unwrap();
+        let root = glam::Mat4::from_rotation_y(0.7);
+        for detail in [Detail::Near, Detail::Far] {
+            let (mesh, boxes) = design.instance(detail, root).unwrap();
+            assert_eq!(mesh.triangles(), 4 * (24 * 3 + 24 + 3));
+            check_mesh(&mesh, root, &boxes);
+            let part = &mesh.parts[0];
+            let mut edges = std::collections::HashSet::new();
+            for tri in part.indices.as_chunks::<3>().0 {
+                let vertices = [0, 1, 2].map(|i| part.vertices[tri[i] as usize]);
+                let [a, b, c] = vertices.map(|v| V::from(v.position));
+                let face = (b - a).cross(c - a);
+                assert!(vertices.iter().all(|v| face.dot(V::from(v.normal)) > 0.));
+                let pos = vertices.map(|v| v.position.map(f32::to_bits));
+                for i in 0..3 {
+                    let (a, b) = (pos[i], pos[(i + 1) % 3]);
+                    if !edges.remove(&(b, a)) {
+                        assert!(edges.insert((a, b)));
+                    }
+                }
+            }
+            assert!(edges.is_empty());
+        }
+    }
+
+    #[test]
+    fn sheet_rejects_bad_cells_and_excessive_detail() {
+        let mut reversed = sheet_row(1.);
+        reversed.reverse();
+        for rows in [
+            vec![],
+            vec![sheet_row(0.)],
+            vec![sheet_row(0.), vec![]],
+            vec![sheet_row(0.), sheet_row(0.)],
+            vec![sheet_row(0.), reversed],
+            vec![sheet_row(0.), sheet_row(8.)],
+        ] {
+            assert!(parse_sheet(&rows, 0.006).is_err());
+        }
+        let bend = [1., 2.].map(|y| vec![[-0.01, y, 0.], [0., y, 0.01], [0.01, y, 0.]]);
+        assert!(parse_sheet(&bend, 0.006).is_ok());
+        assert!(parse_sheet(&bend, 0.1).is_err());
+        let rows: Vec<_> = (0..26).map(|j| sheet_row(j as f32 / 8.)).collect();
+        assert!(parse_sheet(&rows, 0.006).is_err());
+        assert!(parse_sheet(&rows[..2], 0.).is_err());
+        let mut design = parse_sheet(&rows[..25], 0.006).unwrap();
+        design.parts[0].repeat = 48;
+        assert_eq!(
+            design.generate(Detail::Far).unwrap_err(),
+            "Design exceeds triangle budget"
+        );
+    }
+
+    #[test]
+    fn rolled_sweep_has_closed_ends_and_stable_bounds() {
+        let design = parse(&[
+            [0., 0., 0., 0.2, 0.04, 0.],
+            [0., 0.6, 0., 0.3, 0.1, 45.],
+            [0., 1., 0., 0.25, 0.02, 90.],
+        ])
+        .unwrap();
+        let near = design.local_mesh(Detail::Near).unwrap();
+        let far = design.local_mesh(Detail::Far).unwrap();
+        assert_eq!(near.boxes, far.boxes);
+        assert!(near.triangles() > far.triangles());
+        for mesh in [&near, &far] {
+            let vertices = &mesh.parts[0].vertices;
+            let at = |p: V, n: V| {
+                vertices.iter().any(|a| {
+                    V::from(a.position).distance(p) < 1e-5 && V::from(a.normal).dot(n) > 0.999
+                })
+            };
+            assert!(at(V::X * 0.2, -V::Y));
+            assert!(at(V::Y + V::Z * 0.25, V::Y));
+            check_mesh(mesh, glam::Mat4::IDENTITY, &near.boxes);
+        }
+    }
+
+    #[test]
+    fn sweep_transports_the_width_through_a_bend_to_a_point() {
+        let mut design = parse(&[
+            [0., 1., 0., 0.12, 0.003, 0.],
+            [0.8, 1., 0., 0.2, 0.003, 0.],
+            [0.8, 2., 0., 0., 0., 0.],
+        ])
+        .unwrap();
+        design.suspended = true;
+        let root = glam::Mat4::from_rotation_y(0.6);
+        let (mesh, boxes) = design.instance(Detail::Near, root).unwrap();
+        let vertices = &mesh.parts[0].vertices;
+        assert!(vertices.iter().any(|a| a.position == [0.8, 2., 0.]));
+        assert!(vertices.iter().any(|a| (a.position[2] - 0.2).abs() < 1e-5));
+        check_mesh(&mesh, root, &boxes);
+    }
+
+    #[test]
+    fn sweep_rejects_bad_sections_and_preserves_design_limits() {
+        let a = [0., 0., 0., 0.1, 0.1, 0.];
+        let b = [0., 1., 0., 0.1, 0.1, 0.];
+        assert!(parse(&[a]).is_err());
+        assert!(parse(&[a, a]).is_err());
+        assert!(parse(&[a, b, a]).is_err());
+        assert!(parse(&[[0.; 6], [0., 1., 0., 0., 0., 0.]]).is_err());
+        for (i, bad) in [
+            (0, f32::INFINITY),
+            (3, 0.),
+            (4, -0.2),
+            (5, 361.),
+            (5, f32::NAN),
+        ] {
+            let mut c = b;
+            c[i] = bad;
+            assert!(!valid_sweep(&[a, c]));
+        }
+        let rows: Vec<_> = (0..29)
+            .map(|i| [0., i as f32 * 0.1, 0., 0.1, 0.1, 0.])
+            .collect();
+        assert!(parse(&rows).is_err());
+        let mut design = parse(&rows[..28]).unwrap();
+        design.parts[0].repeat = 48;
+        assert_eq!(
+            design.generate(Detail::Far).unwrap_err(),
+            "Design exceeds triangle budget"
+        );
+        design.parts[0].repeat = 1;
+        design.parts[0].at[0] = 4.99;
+        assert!(design.generate(Detail::Near).is_err());
     }
 }

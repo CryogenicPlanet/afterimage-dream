@@ -4,14 +4,16 @@ mod blood;
 mod cache;
 mod candles;
 mod coach;
+mod crawler;
 pub mod cutout;
 pub mod design;
 mod fixtures;
 mod furniture;
 mod garden;
 mod joinery;
-mod line;
+pub mod line;
 mod model;
+pub mod mount;
 pub mod piano;
 mod studio_props;
 mod textiles;
@@ -84,6 +86,8 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
     let f = form(
         match kind {
             "stand" => "candelabra",
+            "concourse_end" => "concourse",
+            "greenhouse_end" | "fanlight" => "greenhouse",
             "jamb" | "leaf" => "door",
             _ => kind,
         },
@@ -96,6 +100,7 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
         "chair" => furniture::chair(&mut m, seed, f),
         "tree" => garden::tree(&mut m, seed, f),
         "car" => coach::vehicle(&mut m, seed, f),
+        "tank" => crawler::tank(&mut m, seed, f),
         "waterfall" => water::cascade(&mut m, seed, f, gravity),
         "fountain" => water::fountain(&mut m, seed, f, gravity),
         "rug" | "runner" => textiles::carpet(&mut m, f, seed, kind == "runner"),
@@ -114,8 +119,11 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
         "mirror" => studio_props::mirror(&mut m, seed, f),
         "cabinet" => studio_props::cabinet(&mut m, seed, f),
         "safelight" => studio_props::safelight(&mut m, seed, f),
-        "concourse" => vault::concourse(&mut m, seed, f),
-        "greenhouse" => vault::greenhouse(&mut m, seed, f),
+        "concourse" | "concourse_end" => vault::concourse(&mut m, seed, f, kind == "concourse_end"),
+        "greenhouse" | "greenhouse_end" => {
+            vault::greenhouse(&mut m, seed, f, kind == "greenhouse_end")
+        }
+        "fanlight" => vault::fanlight(&mut m, f),
         "train" => line::train(&mut m, seed, f),
         "bench" => line::bench(&mut m, seed, f),
         "chandelier" => fixtures::chandelier(&mut m, seed, f),
@@ -159,6 +167,16 @@ pub fn material_id(name: &str) -> u32 {
         "mirror" => 23,
         "negative" => 24,
         "silverprint" => 25,
+        "blown glass" => 26,
+        "fire opal" => 27,
+        "polished brass" => 28,
+        "light fibre" => 29,
+        "diffraction glass" => 30,
+        "coach lacquer" => 40,
+        "coach metal" => 41,
+        "coach glass" => 42,
+        "fresnel lens" => 43,
+        "brocade" => 44,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,
