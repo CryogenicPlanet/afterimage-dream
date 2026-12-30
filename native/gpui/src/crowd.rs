@@ -5,7 +5,7 @@ use crate::{
     game::{DT, Game, clearance},
     geometry::hash,
     navigation::Routes,
-    wardrobe::CAST,
+    wardrobe::{CAST, model_id},
 };
 use dream_scenery::piano::STAND_Z;
 use glam::{Vec2, Vec3Swizzles, vec2};
@@ -87,7 +87,25 @@ impl Intent {
     }
     pub fn new(i: usize, seed: u32) -> Self {
         Self {
-            next: (hash(seed as usize + i * 371) * 144.) as usize,
+            next: if i < NAMES.len() {
+                (hash((seed as usize).wrapping_add(i * 371)) * 144.) as usize
+            } else {
+                // Stagger the copies of a wardrobe rig across the guest round.
+                // The two pairs with shared clothes start half a circuit apart.
+                let count = HOUSE.rounds["Guest"].len();
+                let first = (hash((seed as usize).wrapping_add(19)) * count as f32) as usize;
+                let offset = [
+                    0,
+                    2,
+                    2 + count / 2,
+                    1,
+                    count / 2,
+                    0,
+                    count / 2,
+                    1 + count / 2,
+                ];
+                (first + offset[i % 8] + (i - NAMES.len()) / 8) % count
+            },
             best: f32::INFINITY,
             ..Default::default()
         }
@@ -112,25 +130,77 @@ impl Intent {
     }
 }
 
+const GROUPS: [Vec2; 11] = [
+    vec2(-3.2, 5.95),
+    vec2(3.1, 5.3),
+    vec2(-6.9, 0.3),
+    vec2(6.4, -0.6),
+    vec2(-2.75, -5.7),
+    vec2(3.13, -4.8),
+    vec2(-8.5, -2.15),
+    vec2(8.45, 2.58),
+    vec2(-3.72, -0.74),
+    vec2(3.32, -0.57),
+    vec2(3.21, 7.76),
+];
+
+/// Different scans can share a dress or jacket. Keep both the recurring face
+/// and the recurring cut in mind when composing groups of extras.
+pub(crate) fn same_cut(a: usize, b: usize) -> bool {
+    let cut = |id| match model_id(id) {
+        14 => 8,  // brocade
+        15 => 11, // dinner jacket
+        other => other,
+    };
+    cut(a) == cut(b)
+}
+
+// Spread extras across conversations, trading off group size against
+// distance from similar outfits. Build this once when the room is cast.
+// Only the location changes. The simulation keeps its original actor IDs.
+pub(crate) fn seating(seed: u32) -> [usize; CAST] {
+    const { assert!(CAST - NAMES.len() <= GROUPS.len() * 3) };
+    let mut seats = std::array::from_fn(|i| i);
+    let mut occupancy = [0usize; GROUPS.len()];
+    // Seat the most common silhouettes first while the far tables are free.
+    let mut order: [usize; CAST - NAMES.len()] = std::array::from_fn(|i| i + NAMES.len());
+    order.sort_by_cached_key(|&i| {
+        std::cmp::Reverse((NAMES.len()..CAST).filter(|&j| same_cut(i, j)).count())
+    });
+    for (index, &id) in order.iter().enumerate() {
+        let mut scores = [0.; GROUPS.len()];
+        for (g, &p) in GROUPS.iter().enumerate() {
+            scores[g] =
+                hash((seed as usize).wrapping_add(id * 109 + g * 17)) - occupancy[g] as f32 * 2.;
+            for &j in &order[..index] {
+                let seat = seats[j];
+                if same_cut(j, id) {
+                    let distance = p.distance_squared(GROUPS[(seat - NAMES.len()) / 3]);
+                    let cost = if model_id(j) == model_id(id) {
+                        90.
+                    } else {
+                        30.
+                    };
+                    scores[g] -= cost / (1. + distance) + if distance < 16. { 12. } else { 0. };
+                }
+            }
+        }
+        let g = (0..GROUPS.len())
+            .filter(|&i| occupancy[i] < 3)
+            .max_by(|&a, &b| scores[a].total_cmp(&scores[b]))
+            .unwrap();
+        seats[id] = NAMES.len() + g * 3 + occupancy[g];
+        occupancy[g] += 1;
+    }
+    seats
+}
+
 pub fn table_party(nav: &Routes, occupied: &[Vec2], seed: u32, i: usize) -> (Vec2, f32) {
     // Small conversational groups with a clear aisle and clear kitchen and
     // service doors. Don't put someone inside a seat when the room changes.
-    let pockets = [
-        vec2(-3.2, 5.95),
-        vec2(3.1, 5.3),
-        vec2(-6.9, 0.3),
-        vec2(6.4, -0.6),
-        vec2(-2.75, -5.7),
-        vec2(3.13, -4.8),
-        vec2(-8.5, -2.15),
-        vec2(8.45, 2.58),
-        vec2(-3.72, -0.74),
-        vec2(3.32, -0.57),
-        vec2(3.21, 7.76),
-    ];
     let g = (i - NAMES.len()) / 3;
-    let center = pockets[g % pockets.len()];
-    let angle = hash(seed as usize + 31 * g) * std::f32::consts::TAU
+    let center = GROUPS[g % GROUPS.len()];
+    let angle = hash((seed as usize).wrapping_add(31 * g)) * std::f32::consts::TAU
         + (i % 3) as f32 * std::f32::consts::TAU / 3.;
     let mut distance = -1.;
     let mut candidate = center;
@@ -190,8 +260,23 @@ impl Game {
         radius: f32,
         accept: impl Fn(Vec2) -> bool,
     ) -> Option<Vec2> {
+        self.preferred_landing(id, around, radius, accept, |_| 1.)
+    }
+
+    // Search once. A fully preferred spot ends the search, otherwise
+    // retain the best reachable alternative around an obstructed stop.
+    fn preferred_landing(
+        &self,
+        id: usize,
+        around: Vec2,
+        radius: f32,
+        accept: impl Fn(Vec2) -> bool,
+        prefer: impl Fn(Vec2) -> f32,
+    ) -> Option<Vec2> {
         let start = self.people[id].pos;
-        (0..42).find_map(|k| {
+        let mut best = None;
+        let mut score = -1.;
+        for k in 0..42 {
             let a = k as f32 * 2.4 + id as f32 * 0.55;
             let v = around + heading(a) * radius * (k as f32 / 41.).sqrt();
             if !self.nav.clear(v)
@@ -208,10 +293,18 @@ impl Game {
                         && (r.center - v).length() < 2.4
                 })
             {
-                return None;
+                continue;
             }
-            self.nav.approach(start, v).map(|_| v)
-        })
+            let value = prefer(v);
+            if value > score && self.nav.approach(start, v).is_some() {
+                if value >= 1. {
+                    return Some(v);
+                }
+                best = Some(v);
+                score = value;
+            }
+        }
+        best
     }
 
     fn storm(&self) -> Option<[f32; 4]> {
@@ -333,9 +426,34 @@ impl Game {
             if !dry(p) {
                 continue;
             }
-            let Some(q) = self.landing_where(id, p, if id < 8 { 1.65 } else { 2.9 }, |q| {
-                dry(q) && self.shot_clear(q)
-            }) else {
+            let open = |q| dry(q) && self.shot_clear(q);
+            let destination = if id < NAMES.len() {
+                self.landing_where(id, p, 1.65, open)
+            } else {
+                // Prefer a different part of the same stop. Never block an
+                // otherwise valid route just because two guests look alike.
+                self.preferred_landing(id, p, 2.9, open, |q| {
+                    self.people
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != id && same_cut(id, *j) && self.alive(*j))
+                        .map(|(j, person)| {
+                            let desired = if model_id(j) == model_id(id) {
+                                2.6f32
+                            } else {
+                                2.2
+                            };
+                            person
+                                .route
+                                .first()
+                                .unwrap_or(&person.pos)
+                                .distance_squared(q)
+                                / desired.powi(2)
+                        })
+                        .fold(1., f32::min)
+                })
+            };
+            let Some(q) = destination else {
                 continue;
             };
             let duration = 10. + self.rng(14) as f32 + self.people[id].pos.distance(q) / 1.45;
@@ -722,6 +840,13 @@ impl Game {
             }
         }
         let clock = self.time();
+        // During a close guard step the feet can shuffle sideways or back.
+        // Keep the raised hands facing the player instead of twisting 90°
+        // into the direction of a two-step sidestep.
+        let guard_step = hunt
+            && at.distance_squared(self.camera.p) < 1.01_f32.powi(2)
+            && dest.distance_squared(self.camera.p) < 0.90_f32.powi(2)
+            && self.sight_of_player(i);
         let a = &mut self.people[i];
         a.pos = best;
         let motion = best - at;
@@ -731,6 +856,8 @@ impl Game {
             !hunt && !self.mood.fire && a.follow.is_none() && !a.reaction.is_some_and(|r| r.fleeing)
         }) {
             a.turn(bearing(p - at), 9.);
+        } else if guard_step {
+            a.turn(bearing(self.camera.p - best), 10.);
         } else if motion.length_squared() > 1e-9 {
             a.turn(bearing(motion), 12.);
         }
@@ -898,5 +1025,80 @@ impl Game {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod seating_tests {
+    use super::*;
+
+    #[test]
+    fn varied_groups_have_unique_spots_and_reduce_adjacent_lookalikes() {
+        let mut old = 0;
+        let mut new = 0;
+        let group = |slot: usize| GROUPS[(slot - NAMES.len()) / 3];
+        for seed in (0..128).chain([613998, 1737324, u32::MAX]) {
+            let seats = seating(seed);
+            assert_eq!(seats, seating(seed));
+            for (i, &seat) in seats.iter().take(NAMES.len()).enumerate() {
+                assert_eq!(seat, i);
+            }
+            for i in NAMES.len()..CAST {
+                assert!((NAMES.len()..NAMES.len() + GROUPS.len() * 3).contains(&seats[i]));
+                for j in NAMES.len()..i {
+                    assert_ne!(seats[i], seats[j]);
+                    if same_cut(i, j) {
+                        assert_ne!(group(seats[i]), group(seats[j]), "seed {seed}: {i} and {j}");
+                        old += usize::from(group(i).distance(group(j)) < 4.);
+                        new += usize::from(group(seats[i]).distance(group(seats[j])) < 4.);
+                    }
+                }
+            }
+        }
+        assert!(new * 2 < old, "close pairs {old} -> {new}");
+    }
+
+    #[test]
+    fn first_round_staggers_reused_faces() {
+        let stops = HOUSE.rounds["Guest"].len();
+        for seed in [0, 1, 613998, u32::MAX] {
+            let mut visits = vec![0; stops];
+            for i in NAMES.len()..CAST {
+                let start = Intent::new(i, seed).next;
+                visits[start] += 1;
+                for j in i.saturating_sub(8 * (stops - 1)).max(NAMES.len())..i {
+                    if model_id(i) == model_id(j) {
+                        assert_ne!(start, Intent::new(j, seed).next);
+                    }
+                }
+            }
+            let average = (CAST - NAMES.len()).div_ceil(stops);
+            assert!(*visits.iter().max().unwrap() <= average + 1, "{visits:?}");
+        }
+    }
+    #[test]
+    #[ignore = "Simulate the first two minutes of 32 receptions with different guest routes"]
+    fn reception_queue_sweep() {
+        let mut missed = vec![];
+        for seed in [613998, 1737324, 613999].into_iter().chain(0..29) {
+            let mut g = Game::new(seed).unwrap();
+            g.start();
+            for request in [
+                "after the toast start the first dance",
+                "after the dance set gravity to 20%",
+            ] {
+                g.queue_request(request, true).unwrap().unwrap();
+            }
+            for _ in 0..(150 * 60) {
+                g.tick();
+                if (g.mood.gravity - 0.2).abs() < 0.001 {
+                    break;
+                }
+            }
+            if (g.mood.gravity - 0.2).abs() >= 0.001 {
+                missed.push(seed);
+            }
+        }
+        assert!(missed.is_empty(), "missed follow-ups {missed:?}");
     }
 }

@@ -151,6 +151,13 @@ pub fn fabric(p: &Part, id: usize) -> Paint {
             0x342326, 0xa99d8c, 0x2f1e22, 0x211a22, 0x9e663e, 0x271924, 0x76512f, 0x653d2b,
         ][id],
         "bridal" => 0xf2e5d2,
+        "dress" if id >= 8 => {
+            if p.albedo.starts_with("1730") {
+                0xc2c2c2
+            } else {
+                0xffffff
+            }
+        }
         "dress" => [0xb47184, 0x5facab, 0x846699, 0xd09759, 0x7d96c5][id / 2 % 5],
         "suit" => match id {
             2 => 0x73988a,
@@ -244,4 +251,68 @@ pub fn signs(d: &gpu::Device, q: &gpu::Queue) -> Result<gpu::TextureView> {
         false,
         &rgba,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(kind: &str, albedo: &str) -> Part {
+        Part {
+            kind: kind.into(),
+            albedo: albedo.into(),
+            normal: None,
+            indices: 0,
+        }
+    }
+
+    #[test]
+    fn named_characters_and_non_dress_materials_keep_original_fabric_paint() {
+        let mira = fabric(&part("bridal", ""), 0);
+        assert_eq!(mira.0, rgb(0xf2e5d2));
+        assert_eq!(mira.1, [0.29, 0., 0., 23.]);
+
+        let tess = fabric(&part("dress", "1730-diffuse.jpg"), 4);
+        assert_eq!(tess.0, rgb(0x846699));
+        assert_eq!(tess.1, [0.44, 0., 0., 23.]);
+
+        let inez = fabric(&part("dress", "1613-diffuse.jpg"), 6);
+        assert_eq!(inez.0, rgb(0xd09759));
+        assert_eq!(inez.1, [0.44, 0., 0., 23.]);
+
+        let ada = fabric(&part("suit", "1739-diffuse.jpg"), 2);
+        assert_eq!(ada.0, rgb(0x73988a));
+        assert_eq!(ada.1, [0.52, 0., 0., 29.]);
+
+        let bg_suit = fabric(&part("suit", "1317-diffuse.jpg"), 11);
+        assert_eq!(bg_suit.0, rgb(0xc7796d));
+        assert_eq!(bg_suit.1, [0.59, 0., 0., 25.]);
+
+        let skin = fabric(&part("skin", "skins-young_asian_female.jpg"), 8);
+        assert_eq!(skin.0, rgb(0xffffff));
+        assert_eq!(skin.1, [0.58, 0., 0., 20.]);
+
+        let hair = fabric(&part("hair", "hair-ponytail01.png"), 8);
+        let expected_hair = rgb(0x342326);
+        for c in 0..3 {
+            assert!((hair.0[c] - (expected_hair[c] * 0.76 + 0.24)).abs() < 1e-6);
+        }
+        assert_eq!(hair.1, [0.55, 0., 0., 22.]);
+    }
+
+    #[test]
+    fn background_dresses_use_neutral_base_tint_for_single_pass_dyebath() {
+        for (id, albedo, expected) in [
+            (8, "1854-diffuse.jpg", 0xffffff),
+            (10, "1730-diffuse.jpg", 0xc2c2c2),
+            (12, "1613-diffuse.jpg", 0xffffff),
+            (14, "1854-diffuse.jpg", 0xffffff),
+        ] {
+            let Paint(tint, params) = fabric(&part("dress", albedo), id);
+            assert_eq!(tint, rgb(expected));
+            assert_eq!(tint[0], tint[1]);
+            assert_eq!(tint[1], tint[2]);
+            assert_eq!(params, [0.44, 0., 0., 23.]);
+        }
+    }
 }

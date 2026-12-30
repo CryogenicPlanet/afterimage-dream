@@ -167,6 +167,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
         vec2(1., 12.),
     ];
     let mut occupied = vec![];
+    let seats = crate::crowd::seating(seed);
     std::array::from_fn(|i| {
         let start = set.spawn(i, nav);
         let mut intent = crate::crowd::Intent::new(i, seed);
@@ -183,7 +184,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
             let pos = nav.nearest(at);
             (pos, if i == 0 { 0. } else { bearing(-pos) })
         } else {
-            crate::crowd::table_party(nav, &occupied, seed, i)
+            crate::crowd::table_party(nav, &occupied, seed, seats[i])
         };
         occupied.push(p);
         let delay = crate::geometry::hash(seed as usize + i);
@@ -1011,7 +1012,7 @@ impl Game {
             return;
         }
         self.seek_shelter(i);
-        if now < self.people[i].next {
+        if now < self.people[i].next || (self.mood.dark && self.director.waiting_in_dark(i, now)) {
             return;
         }
         if self.set.shoot.is_some() && self.set.stepped_aside[i] {

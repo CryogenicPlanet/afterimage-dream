@@ -27,7 +27,15 @@ enum Ending {
     Postponed,
 }
 
+// Owned by this cue so replacement, cancellation and expiry release the
+// cast immediately. Only idle wandering is deferred during a short outage.
+struct Blackout {
+    until: f32,
+    waiting: Vec<usize>,
+}
+
 pub struct Run {
+    blackout: Option<Blackout>,
     pub started: bool,
     queued: bool,
     pub cue: Cue,
@@ -52,6 +60,7 @@ impl Run {
         Self {
             cue,
             phase: Phase::Waiting,
+            blackout: None,
             started: false,
             queued,
             center: Vec2::ZERO,
@@ -171,6 +180,14 @@ impl Director {
             r.cue.event().title,
             r.cue.location()
         )
+    }
+    pub(crate) fn waiting_in_dark(&self, i: usize, now: f32) -> bool {
+        self.current.as_ref().is_some_and(|r| {
+            r.phase == Phase::Waiting
+                && r.blackout
+                    .as_ref()
+                    .is_some_and(|b| now < b.until && b.waiting.contains(&i))
+        })
     }
     pub fn owns(&self, i: usize) -> bool {
         self.mark(i).is_some()
@@ -310,6 +327,7 @@ impl Game {
                 &format!("{} on hold. {reason}", r.cue.event().title),
             );
             self.relinquish(r);
+            r.blackout = None;
             r.phase = Phase::Waiting;
             r.reason = reason.into();
             r.opportunity = false;
@@ -553,15 +571,23 @@ impl Game {
             if event.audience != "queue" && !self.nav.line(xz(q, 1.42), xz(r.center, 1.42)) {
                 continue;
             }
+            let cost = |i: usize| {
+                // Preserve queue order. Elsewhere, give a small preference to
+                // a different silhouette in the next seat.
+                let repeats = event.audience != "queue"
+                    && r.marks.iter().enumerate().any(|(j, seat)| {
+                        seat.as_ref().is_some_and(|m| {
+                            m.point.distance_squared(q) < 6.25 && crate::crowd::same_cut(i, j)
+                        })
+                    });
+                self.people[i].pos.distance_squared(q) + if repeats { 9. } else { 0. }
+            };
             let (index, &i) = free
                 .iter()
                 .enumerate()
-                .min_by(|(_, a), (_, b)| {
-                    self.people[**a]
-                        .pos
-                        .distance_squared(q)
-                        .total_cmp(&self.people[**b].pos.distance_squared(q))
-                })
+                .map(|(index, guest)| ((index, guest), cost(*guest)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(entry, _)| entry)
                 .unwrap();
             let Some(path) = self.nav.approach(self.people[i].pos, q) else {
                 continue;
@@ -662,7 +688,27 @@ impl Game {
             return;
         }
         if self.mood.dark && event.needs_light {
+            // Keep people who have already arrived close to their marks. A
+            // flicker while reassembling must not keep resetting the clock.
+            let standby = (r.phase != Phase::Waiting).then(|| Blackout {
+                until: r.blackout.as_ref().map_or(self.time() + 8., |b| b.until),
+                waiting: r
+                    .marks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, mark)| {
+                        let mark = (*mark)?;
+                        (mark.required
+                            && (r.phase == Phase::Live
+                                || self.people[i].pos.distance(mark.point) < 0.2))
+                            .then_some(i)
+                    })
+                    .collect(),
+            });
             self.pause_show(r, "The lights are out.");
+            if let Some(standby) = standby.filter(|s| !s.waiting.is_empty()) {
+                r.blackout = Some(standby);
+            }
             return;
         }
         if r.phase == Phase::Waiting {
@@ -731,6 +777,7 @@ impl Game {
                 return;
             }
             r.phase = Phase::Live;
+            r.blackout = None;
             if !r.started {
                 r.started = true;
                 self.cue_started(&r.cue.id);

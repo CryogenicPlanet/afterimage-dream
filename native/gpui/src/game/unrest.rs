@@ -202,7 +202,7 @@ impl Game {
         }
     }
 
-    pub(super) fn sight_of_player(&self, i: usize) -> bool {
+    pub(crate) fn sight_of_player(&self, i: usize) -> bool {
         let a = &self.people[i];
         let from = xz(a.pos, a.floor + 1.52 - 0.46 * a.seated);
         let to = xz(self.camera.p, self.camera.eye);

@@ -361,7 +361,15 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     var tone=cloth.tint.rgb;
     let material=cloth.params.w;
     let variant=actor/8u;
-    if actor>=8u && (material==23. || material==25. || material==22.) {
+    if actor>=8u && material==23. {
+        // Reserve white silk for the couple. Dye background dresses once
+        // in a restrained jewel-tone ensemble so repeated rigs stay distinct.
+        let jewels=array<vec3f,8>(
+            vec3f(.80,.24,.29),vec3f(.22,.59,.62),vec3f(.58,.34,.69),vec3f(.75,.54,.25),
+            vec3f(.26,.43,.78),vec3f(.74,.34,.52),vec3f(.23,.59,.40),vec3f(.51,.57,.23));
+        let slot=(actor-8u)/2u;
+        tone*=jewels[(slot+(slot/8u)*2u)%8u];
+    } else if actor>=8u && (material==25. || material==22.) {
         // Reserve white silk for the couple. Dye alternate outfits rather
         // than repeating the same outfit each time a background rig is reused.
         let dyes=array<vec3f,4>(vec3f(.41,.75,.72),vec3f(.72,.67,.81),vec3f(1.,.54,.46),vec3f(.71,.78,.55));

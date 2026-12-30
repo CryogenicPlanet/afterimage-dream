@@ -712,6 +712,23 @@ mod tests {
 
     fn shooting() -> Game {
         let mut g = scene();
+        // These animation measurements track specific rigs frame by frame.
+        // Block the witnesses and the three sparring partners at the same
+        // tables regardless of how the live reception distributes outfits.
+        let mut occupied: Vec<_> = g.people[..crate::data::NAMES.len()]
+            .iter()
+            .map(|p| p.pos)
+            .collect();
+        for i in crate::data::NAMES.len()..CAST {
+            let (p, yaw) = crate::crowd::table_party(&g.nav, &occupied, 613998, i);
+            g.people[i].pos = p;
+            g.people[i].yaw = yaw;
+            occupied.push(p);
+        }
+        open_fire(g)
+    }
+
+    fn open_fire(mut g: Game) -> Game {
         g.rule("equip('pistol')", 0).unwrap();
         g.advance(0.3);
         g.camera.p = vec2(-3.35, 5.5);
@@ -720,6 +737,30 @@ mod tests {
         g.advance(23. / 30.);
         g.use_equipment();
         g
+    }
+
+    #[test]
+    fn live_reception_recruits_nearby_pursuers_and_their_strikes_land() {
+        // No fixed blocking here. The closest three people and the one who
+        // actually reaches the player depend on traffic through the aisle.
+        let mut g = open_fire(scene());
+        let mut raised = false;
+        let mut contact = false;
+        for _ in 0..240 {
+            let prev = g.hits;
+            g.tick();
+            raised |= g
+                .people
+                .iter()
+                .any(|p| p.hunter.is_some() && p.reaction.is_some_and(|r| r.guard > 0.8));
+            if g.hits > prev {
+                contact = true;
+                assert!(g.people.iter().any(|p| p.hunter.is_some()
+                    && p.swing > 0.99
+                    && p.pos.distance(g.camera.p) < 1.1));
+            }
+        }
+        assert!(raised && contact);
     }
 
     #[test]

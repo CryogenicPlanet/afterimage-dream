@@ -2991,15 +2991,39 @@ fn queued_mixed_actions_show_the_same_outcome_in_tab_and_history() {
 }
 
 #[test]
+fn blackout_standby_expires_with_the_cue_and_allows_direction() {
+    let mut g = scene(613998);
+    edit(&mut g, "stage('portrait')");
+    advance(&mut g, 12.);
+    assert!(g.director.live());
+    edit(&mut g, "w.dark=true");
+    advance(&mut g, 1.);
+    assert!(g.director.waiting_in_dark(2, g.time()));
+    assert!(!g.director.waiting_in_dark(2, g.time() + 8.));
+    g.release(2);
+    let start = g.people[2].pos;
+    assert!(g.go(2, start + vec2(1., 0.), "Stepping aside", 8.));
+    advance(&mut g, 0.6);
+    assert!(start.distance(g.people[2].pos) > 0.25);
+    edit(&mut g, "cancel('portrait')");
+    assert!(!g.director.waiting_in_dark(0, g.time()));
+}
+
+#[test]
 fn held_delayed_and_cancelled_photos_do_not_fire_early() {
     let mut g = scene(613998);
     edit(&mut g, "after('portrait','hem(true)')");
     edit(&mut g, "onStart('portrait','w.gravity=.5')");
     advance(&mut g, 121.);
     assert_eq!(g.mood.gravity, 0.5);
+    let cast = [0, 1, 2].map(|i| g.people[i].pos);
     edit(&mut g, "w.dark=true");
     advance(&mut g, 6.);
     assert!(!g.director.live() && g.people[0].hem_since.is_none());
+    for (i, position) in cast.iter().enumerate() {
+        assert!(g.people[i].pos.distance(*position) < 0.2);
+        assert!(!g.director.owns(i));
+    }
     edit(&mut g, "w.dark=false");
     advance(&mut g, 16.);
     assert!(g.people[0].hem_since.is_none());
