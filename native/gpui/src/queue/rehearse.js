@@ -1,5 +1,5 @@
-function rehearse(actions) {
-    const initial=JSON.stringify(w), cast=JSON.stringify(dream)
+function rehearse(actions, snapshotWorld, restoreWorld) {
+    const initial=snapshotWorld(), cast=JSON.stringify(dream)
     const subject=dream.guests.find(g=>g.alive)
     const person=subject&&{kind:"guest",who:subject.name,x:subject.x,y:subject.y+1.3,z:subject.z}
     const floor={kind:"room",who:null,x:player.x,y:0,z:player.z}
@@ -11,7 +11,7 @@ function rehearse(actions) {
         // impact). Do not recurse unboundedly if a tool replaces itself.
         if(typeof code!=="string" || seen.has(kind+":"+code) || seen.size>=16)return
         seen.add(kind+":"+code)
-        actions.push({name,kind,code,slot,world:slot===null?initial:JSON.stringify(w)})
+        actions.push({name,kind,code,slot,world:slot===null?initial:snapshotWorld()})
     }
     for(const {name,kind,code,slot,world=initial} of actions) {
         // A dynamic function has the realm's API but no access to locals
@@ -23,7 +23,7 @@ function rehearse(actions) {
         for(const target of fixed||timed?[floor]:samples) for(const uses of timed?[0]:[0,1]) {
             // Removing the switch in one trial must not suppress its other
             // controls. Restore serializable state before every contact.
-            Object.assign(w,JSON.parse(world))
+            Object.assign(w,restoreWorld(world))
             const fresh=JSON.parse(cast)
             Object.assign(player,fresh.player)
             Object.assign(dream,fresh,{player})

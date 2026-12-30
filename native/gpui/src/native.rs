@@ -56,6 +56,8 @@ pub(crate) struct PhysicsContact {
 const _: () = assert!(size_of::<PhysicsContact>() == 32 && align_of::<PhysicsContact>() == 4);
 pub(crate) const CONTACT_KIND_LOOSE: u8 = 1;
 pub(crate) const CONTACT_KIND_ACTOR: u8 = 3;
+pub(crate) type MotionLoaderFn =
+    unsafe extern "C" fn(*const c_void, u32, i32, *mut usize) -> *const c_char;
 
 unsafe extern "C" {
     fn reception_start(partner: i32, deadline: i32) -> Reception;
@@ -71,6 +73,9 @@ unsafe extern "C" {
         library_len: usize,
         snapshot: *const c_char,
         snapshot_len: usize,
+        loader: Option<MotionLoaderFn>,
+        loader_ctx: *const c_void,
+        mode: i32,
     ) -> i32;
     fn vows_nav_create(open: *const u8, width: i32, height: i32) -> *mut c_void;
     fn vows_nav_free(world: *mut c_void);
@@ -254,14 +259,34 @@ fn library() -> Result<&'static [u8]> {
 }
 
 pub fn evaluate(code: String) -> Result<Vec<u8>> {
-    run_js(None, &code)
+    run_js(None, &code, None, std::ptr::null(), 0)
 }
 
-pub(crate) fn evaluate_scene(snapshot: String, code: &str) -> Result<Vec<u8>> {
-    run_js(Some(CString::new(snapshot)?), code)
+pub(crate) fn evaluate_scene(
+    snapshot: String,
+    code: &str,
+    loader: Option<MotionLoaderFn>,
+    loader_ctx: *const c_void,
+) -> Result<Vec<u8>> {
+    run_js(Some(CString::new(snapshot)?), code, loader, loader_ctx, 1)
 }
 
-fn run_js(snapshot: Option<CString>, code: &str) -> Result<Vec<u8>> {
+pub(crate) fn evaluate_rehearse(
+    snapshot: String,
+    code: &str,
+    loader: Option<MotionLoaderFn>,
+    loader_ctx: *const c_void,
+) -> Result<Vec<u8>> {
+    run_js(Some(CString::new(snapshot)?), code, loader, loader_ctx, 2)
+}
+
+fn run_js(
+    snapshot: Option<CString>,
+    code: &str,
+    loader: Option<MotionLoaderFn>,
+    loader_ctx: *const c_void,
+    mode: i32,
+) -> Result<Vec<u8>> {
     let source = CString::new(code)?;
     let (kit, len, init, size) = if let Some(context) = &snapshot {
         let lib = library()?;
@@ -287,6 +312,9 @@ fn run_js(snapshot: Option<CString>, code: &str) -> Result<Vec<u8>> {
             len,
             init,
             size,
+            loader,
+            loader_ctx,
+            mode,
         )
     };
     if n < -1 {

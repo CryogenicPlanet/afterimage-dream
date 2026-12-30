@@ -4,7 +4,9 @@ use anyhow::{Context, Result, ensure};
 use glam::{Vec2, vec2};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    cell::OnceCell,
+    collections::{BTreeMap, HashSet},
+    ffi::{c_char, c_void},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
@@ -716,38 +718,255 @@ fn js_data(value: String) -> Result<String> {
     Ok(format!("JSON.parse({})", serde_json::to_string(&value)?))
 }
 
+#[cfg(test)]
+thread_local! {
+    static LAZY_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct LazySpec<'a> {
+    spec: &'a crate::transit::Spec,
+    body_json: OnceCell<Vec<u8>>,
+    joints_json: OnceCell<Vec<u8>>,
+}
+
+impl<'a> LazySpec<'a> {
+    fn new(spec: &'a crate::transit::Spec) -> Self {
+        Self {
+            spec,
+            body_json: OnceCell::new(),
+            joints_json: OnceCell::new(),
+        }
+    }
+
+    fn json_bytes(&self, kind: i32) -> Option<&[u8]> {
+        let cell = if kind == 0 {
+            &self.body_json
+        } else {
+            &self.joints_json
+        };
+        if let Some(bytes) = cell.get() {
+            return Some(bytes);
+        }
+        #[cfg(test)]
+        LAZY_LOADS.with(|c| c.set(c.get() + 1));
+        let mut encoded = if kind == 0 {
+            self.spec.body_json().ok()?
+        } else {
+            self.spec.joints_json().ok()?
+        };
+        encoded.push(0);
+        let _ = cell.set(encoded);
+        cell.get().map(Vec::as_slice)
+    }
+}
+
+unsafe extern "C" fn load_lazy_motion(
+    userdata: *const c_void,
+    handle: u32,
+    kind: i32,
+    out_len: *mut usize,
+) -> *const c_char {
+    if userdata.is_null() || out_len.is_null() || (kind != 0 && kind != 1) {
+        return std::ptr::null();
+    }
+    // SAFETY: Realm::eval / Realm::rehearse pass a live &Vec<LazySpec<'_>> for the
+    // duration of the synchronous dream_eval call. OnceCell provides interior
+    // mutability without moving the Vec backing allocation.
+    let specs = unsafe { &*(userdata as *const Vec<LazySpec<'_>>) };
+    let Some(entry) = specs.get(handle as usize) else {
+        return std::ptr::null();
+    };
+    let Some(bytes) = entry.json_bytes(kind) else {
+        return std::ptr::null();
+    };
+    unsafe {
+        *out_len = bytes.len() - 1;
+    }
+    bytes.as_ptr() as *const c_char
+}
+
+#[derive(Deserialize)]
+struct KeptSpec(u8, i32, usize, usize, u8, u8);
+
 /// Source for a single snapshot. Every call to eval starts in a new
 /// QuickJS realm, including surveys and rehearsals of a model's controls.
-pub(crate) struct Realm {
+pub(crate) struct Realm<'a> {
     context: String,
+    specs: Vec<LazySpec<'a>>,
 }
-impl Realm {
+impl<'a> Realm<'a> {
     pub(crate) fn new(
-        old: &Mood,
+        old: &'a Mood,
         scene: Option<&crate::game::Game>,
         aim: Option<&crate::persona::Aim>,
     ) -> Result<Self> {
+        let mut specs = Vec::new();
+        let mut register = |list: &'a [crate::transit::Spec]| -> Vec<(usize, u8)> {
+            list.iter()
+                .map(|s| {
+                    let id = specs.len();
+                    specs.push(LazySpec::new(s));
+                    (id, u8::from(s.has_joints()))
+                })
+                .collect()
+        };
+        let motion_meta = register(&old.environment.motion);
+        let removed_meta: Vec<(usize, Vec<(usize, u8)>)> = old
+            .removed
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.parked.is_empty())
+            .map(|(i, p)| (i, register(&p.parked)))
+            .collect();
+        let props_meta: Vec<(usize, Vec<(usize, u8)>)> = old
+            .props
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.parked.is_empty())
+            .map(|(i, p)| (i, register(&p.parked)))
+            .collect();
+        let origin_env = old.origin.unwrap_or(&old.environment);
+        let origin_meta = if old.origin.is_none() {
+            motion_meta.clone()
+        } else {
+            register(&origin_env.motion)
+        };
+
         // Parse large numeric fields as data, not thousands of JavaScript
-        // literals. The initial profile is parsed only when an order resets it.
-        let init = js_data(serde_json::to_string(old)?)?;
-        let origin = js_data(serde_json::to_string(
-            old.origin.unwrap_or(&old.environment),
+        // literals. Existing moving geometry stays on the Rust side behind
+        // lazy JS proxies unless a rule reads or mutates it.
+        let init = js_data(crate::transit::with_stripped_geometry(|| {
+            serde_json::to_string(old)
+        })?)?;
+        let origin = serde_json::to_string(&crate::transit::with_stripped_geometry(|| {
+            serde_json::to_string(origin_env)
+        })?)?;
+        let dream = js_data(serde_json::to_string(
+            &scene.map(|g| g.rule_context(old, aim)),
         )?)?;
-        let dream = js_data(serde_json::to_string(&scene.map(|g| g.rule_context(old, aim)))?)?;
+        let lazy_specs = serde_json::to_string(&serde_json::json!({
+            "m": motion_meta,
+            "r": removed_meta,
+            "p": props_meta,
+        }))?;
+        let origin_specs = serde_json::to_string(&origin_meta)?;
         Ok(Self {
             context: format!(
-                "const INITIAL={init};const dream={dream};function resetEnvironment(){{w.environment={origin};}}\n"
+                "const INITIAL={init};const dream={dream};globalThis.__vowsOriginJson={origin};globalThis.__vowsLazySpecs={lazy_specs};globalThis.__vowsOriginSpecs={origin_specs};\n"
             ),
+            specs,
         })
     }
+
+    fn loader(&self) -> (Option<native::MotionLoaderFn>, *const c_void) {
+        if self.specs.is_empty() {
+            (None, std::ptr::null())
+        } else {
+            (
+                Some(load_lazy_motion),
+                (&self.specs as *const Vec<LazySpec<'a>>).cast::<c_void>(),
+            )
+        }
+    }
+
     pub(crate) fn eval(&self, lots: &str, sites: &str, code: &str) -> Result<Vec<u8>> {
+        let (loader, ctx) = self.loader();
         native::evaluate_scene(
             format!(
                 "{}const lotSurvey={lots};\nconst siteSurvey={sites};",
                 self.context
             ),
             code,
+            loader,
+            ctx,
         )
+    }
+
+    pub(crate) fn rehearse(&self, code: &str) -> Result<Vec<u8>> {
+        let (loader, ctx) = self.loader();
+        native::evaluate_rehearse(
+            format!(
+                "{}const lotSurvey=null;\nconst siteSurvey=null;",
+                self.context
+            ),
+            code,
+            loader,
+            ctx,
+        )
+    }
+
+    fn restore_kept(&self, w: &mut Mood, kept: &[KeptSpec]) -> Result<()> {
+        if kept.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            w.environment.motion.len() <= 8
+                && w.removed.iter().all(|p| p.parked.len() <= 8),
+            "Keep at most 8 motions and 24 moving copies in this layer."
+        );
+        ensure!(w.removed.len() <= 60, "Too many simultaneous changes");
+        let mut seen = HashSet::with_capacity(kept.len());
+        let mut handle_uses = vec![0_usize; self.specs.len()];
+        let mut reused_bytes = 0_usize;
+        for &KeptSpec(kind, rem_idx, spec_idx, handle, keep_body, keep_joints) in kept {
+            ensure!(
+                keep_body <= 1 && keep_joints <= 1 && (keep_body | keep_joints) != 0,
+                "Invalid motion reference"
+            );
+            ensure!(
+                seen.insert((kind, rem_idx, spec_idx)),
+                "Duplicate motion reference"
+            );
+            let entry = self.specs.get(handle).context("Invalid motion handle")?;
+            let src = entry.spec;
+            ensure!(
+                keep_joints == 0 || src.has_joints(),
+                "Invalid motion joints reference"
+            );
+            handle_uses[handle] += 1;
+            if handle_uses[handle] > 1 {
+                if keep_body == 1 {
+                    reused_bytes += entry.json_bytes(0).map_or(0, |b| b.len().saturating_sub(1));
+                }
+                if keep_joints == 1 {
+                    reused_bytes += entry.json_bytes(1).map_or(0, |b| b.len().saturating_sub(1));
+                }
+                // Guard against aliasing a heavy spec dozens of times across
+                // removed props before transit::validate checks MOTION_BYTES.
+                ensure!(
+                    reused_bytes <= crate::transit::MOTION_BYTES * 2,
+                    "Active and removed moving designs together exceed 384 KiB. Simplify the geometry."
+                );
+            }
+            let dst = match kind {
+                0 => {
+                    ensure!(rem_idx == -1, "Invalid motion target");
+                    w.environment
+                        .motion
+                        .get_mut(spec_idx)
+                        .context("Invalid motion index")?
+                }
+                1 => {
+                    let r = usize::try_from(rem_idx)
+                        .ok()
+                        .context("Invalid parked prop index")?;
+                    w.removed
+                        .get_mut(r)
+                        .context("Invalid parked prop index")?
+                        .parked
+                        .get_mut(spec_idx)
+                        .context("Invalid parked motion index")?
+                }
+                _ => anyhow::bail!("Invalid motion target"),
+            };
+            if keep_body == 1 {
+                dst.copy_body_from(src);
+            }
+            if keep_joints == 1 {
+                dst.copy_joints_from(src);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -796,9 +1015,7 @@ impl Change {
         // changes. Discover the final lots first, then replay once in a fresh
         // realm with only the requested groups. No JS callbacks leave the realm.
         let evaluate = |lots: &str, sites: &str| {
-            realm.eval(lots,sites,&format!(
-                "(()=>{{{code}\n}})();poseBuilds();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow,plots:localBuilds.map(buildSite)}},finiteNumber)"
-            ))
+            realm.eval(lots, sites, &format!("(()=>{{{code}\n}})()"))
         };
         let mut lot_data = String::from("null");
         let mut bytes = evaluate(&lot_data, "null")?;
@@ -838,16 +1055,21 @@ impl Change {
             expected = Some(recipe);
         }
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Evaluated {
             change: Change,
             origins: Vec<(Option<usize>, bool)>,
             #[serde(rename = "castSnow")]
             cast_snow: bool,
             plots: Vec<crate::interaction::Plot>,
+            #[serde(default, rename = "keptMotion")]
+            kept_motion: Vec<KeptSpec>,
         }
-        let decode = |b: &[u8]| {
-            serde_json::from_slice::<Evaluated>(b)
-                .map_err(|e| anyhow::anyhow!("Invalid world rule: {e}"))
+        let decode = |b: &[u8]| -> Result<Evaluated> {
+            let mut evaluated = serde_json::from_slice::<Evaluated>(b)
+                .map_err(|e| anyhow::anyhow!("Invalid world rule: {e}"))?;
+            realm.restore_kept(&mut evaluated.change.w, &evaluated.kept_motion)?;
+            Ok(evaluated)
         };
         let mut result = decode(&bytes)?;
         let mut seats = Vec::new();
@@ -909,6 +1131,7 @@ impl Change {
             origins,
             cast_snow,
             plots: _,
+            kept_motion: _,
         } = result;
         // A rule may insert the same JS reference twice. Only one resulting
         // prop can inherit the original instance.
@@ -1274,6 +1497,9 @@ impl Change {
             || self.lamp.is_some()
     }
 }
+
+#[cfg(test)]
+mod motion_tests;
 
 #[cfg(test)]
 mod tests {

@@ -78,7 +78,9 @@ impl Game {
             let realm = Realm::new(&change.w, Some(self), aim)?;
             let tests = serde_json::to_string(&actions)?;
             let probe = include_str!("rehearse.js");
-            realm.eval("null", "null", &format!("({probe})({tests});'ok'"))?;
+            realm.rehearse(&format!(
+                "(snapshotWorld,restoreWorld)=>{{({probe})({tests},snapshotWorld,restoreWorld);return 'ok'}}"
+            ))?;
         }
         Ok(())
     }

@@ -20,6 +20,327 @@ function motionBody(source){
   const all=source.flat(5)
   return {body:all.filter(p=>!p.articulation),joints:all.filter(p=>p.articulation).map(p=>p.articulation)}
 }
+// Keep existing motion geometry on the Rust side until a rule reads or mutates it.
+// Runs before mounts and priorMotion so they capture proxy object identity.
+(() => {
+  const { create, keys: ownEnumKeys, hasOwn } = Object;
+  const {
+    apply,
+    get: rGet,
+    set: rSet,
+    setPrototypeOf: rSetProto,
+    deleteProperty: rDel,
+    defineProperty: rDef,
+    getOwnPropertyDescriptor: rDesc,
+    ownKeys: rKeys,
+    preventExtensions: rPrevent,
+  } = Reflect;
+  const { isArray } = Array, { stringify, parse } = JSON, { isFinite: finite } = Number;
+  const _Proxy = Proxy, _Error = Error;
+  const wmGet = WeakMap.prototype.get, wmSet = WeakMap.prototype.set, setEach = Set.prototype.forEach;
+  const _poseBuilds = poseBuilds, _buildSite = buildSite, _propOrigins = propOrigins;
+
+  const loadMotion = globalThis.__vowsLoadMotion;
+  const lazySpecs = globalThis.__vowsLazySpecs;
+  const originJson = globalThis.__vowsOriginJson;
+  const originSpecs = globalThis.__vowsOriginSpecs;
+  delete globalThis.__vowsLoadMotion;
+  delete globalThis.__vowsLazySpecs;
+  delete globalThis.__vowsOriginJson;
+  delete globalThis.__vowsOriginSpecs;
+
+  const proxies = new WeakMap(), targets = new WeakMap();
+  let trackedCount = 0;
+
+  const UNDEF_DESC = create(null);
+  UNDEF_DESC.value = undefined;
+  UNDEF_DESC.writable = UNDEF_DESC.enumerable = UNDEF_DESC.configurable = false;
+
+  function def(obj, key, value) {
+    const d = create(null);
+    d.value = value;
+    d.writable = d.enumerable = d.configurable = true;
+    rDef(obj, key, d);
+  }
+  function safeArr() {
+    const a = [];
+    rDef(a, "toJSON", UNDEF_DESC);
+    return a;
+  }
+  function materialize(st, prop) {
+    const val = loadMotion(st.id, prop === "body" ? 0 : 1);
+    def(st.target, prop, val);
+    st[prop] = false;
+    return val;
+  }
+
+  function ensureLoaded(t, p) {
+    if (p === "body" || p === "joints") {
+      const st = apply(wmGet, targets, [t]);
+      if (st?.[p]) materialize(st, p);
+    }
+  }
+
+  const handler = create(null);
+  handler.get = (t, p, r) => (ensureLoaded(t, p), rGet(t, p, r));
+  handler.getOwnPropertyDescriptor = (t, p) => (ensureLoaded(t, p), rDesc(t, p));
+  handler.set = (t, p, v, r) => {
+    const st = apply(wmGet, targets, [t]);
+    if (st && r === st.proxy) {
+      if ((p === "body" || p === "joints") && st[p]) {
+        const ok = rSet(t, p, v, t);
+        if (ok) st[p] = false;
+        return ok;
+      }
+      const d = rDesc(t, p);
+      if (d !== undefined && hasOwn(d, "value")) return rSet(t, p, v, t);
+    }
+    return rSet(t, p, v, r);
+  };
+  handler.deleteProperty = (t, p) => {
+    const ok = rDel(t, p);
+    if (ok && (p === "body" || p === "joints")) {
+      const st = apply(wmGet, targets, [t]);
+      if (st) st[p] = false;
+    }
+    return ok;
+  };
+  handler.defineProperty = (t, p, d) => {
+    // Forward only the descriptor fields actually passed to the proxy.
+    rSetProto(d, null);
+    if (p === "body" || p === "joints") {
+      const st = apply(wmGet, targets, [t]);
+      if (st?.[p]) {
+        if (hasOwn(d, "value") || hasOwn(d, "get") || hasOwn(d, "set")) {
+          const ok = rDef(t, p, d);
+          if (ok) st[p] = false;
+          return ok;
+        }
+        materialize(st, p);
+      }
+    }
+    return rDef(t, p, d);
+  };
+  handler.preventExtensions = (t) => {
+    const st = apply(wmGet, targets, [t]);
+    if (st) {
+      if (st.body) materialize(st, "body");
+      if (st.joints) materialize(st, "joints");
+    }
+    return rPrevent(t);
+  };
+
+  function wrapLazy(target, id, lazyBody, lazyJoints) {
+    if (!loadMotion || target === null || typeof target !== "object") return target;
+    const st = create(null);
+    st.target = target;
+    st.id = id;
+    st.body = lazyBody;
+    st.joints = lazyJoints;
+    const proxy = new _Proxy(target, handler);
+    st.proxy = proxy;
+    apply(wmSet, targets, [target, st]);
+    apply(wmSet, proxies, [proxy, st]);
+    trackedCount++;
+    return proxy;
+  }
+
+  function wrapList(list, meta) {
+    if (!meta || !isArray(list)) return;
+    for (let i = 0; i < meta.length && i < list.length; i++) {
+      const id = meta[i][0], hasJoints = meta[i][1];
+      def(list, i, wrapLazy(list[i], id, true, hasJoints === 1));
+    }
+  }
+
+  if (lazySpecs) {
+    wrapList(w.environment?.motion, lazySpecs.m);
+    for (const [arr, entries] of [[w.removed, lazySpecs.r], [w.props, lazySpecs.p]]) {
+      if (entries && isArray(arr)) {
+        for (let i = 0; i < entries.length; i++) {
+          wrapList(arr[entries[i][0]]?.parked, entries[i][1]);
+        }
+      }
+    }
+  }
+
+  globalThis.resetEnvironment = function resetEnvironment() {
+    const env = parse(originJson);
+    wrapList(env?.motion, originSpecs);
+    w.environment = env;
+  };
+
+  function hasJoints(m) {
+    const st = m !== null && typeof m === "object" ? apply(wmGet, proxies, [m]) : undefined;
+    if (st?.joints) return true;
+    return !!(m.joints?.length);
+  }
+
+  globalThis.servo = function servo(name, fraction, seconds = .6) {
+    const m = motion(name);
+    if (!m.pinned || !hasJoints(m))
+      throw Error("Use servo() on a pinned single-point motion with at least one joint.");
+    if (typeof fraction !== "number" || !Number.isFinite(fraction) || fraction < 0 || fraction > 1)
+      throw Error("Use a servo fraction from 0 to 1.");
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0 || seconds > 30)
+      throw Error("Use 0–30 dream seconds for servo().");
+    const unchanged = m.pose === fraction && (!priorMotion.has(m) || priorMotion.get(m) === fraction);
+    if (unchanged && !(m.poseSeconds > 0)) return;
+    if (unchanged && m.rate === 0 && priorMotion.has(m) && dream?.pendingServos && !dream.pendingServos.includes(m.name)) return;
+    if (!priorMotion.has(m)) {
+      if (m.poseFrom === undefined && typeof m.pose === "number" && m.pose !== fraction) m.poseFrom = m.pose;
+      else if (m.poseFrom === fraction) {
+        delete m.poseFrom;
+        delete m.poseSeconds;
+        m.pose = fraction;
+        return;
+      }
+    } else if (m.pose !== fraction) {
+      delete m.poseFrom;
+    }
+    m.pose = fraction;
+    m.poseSeconds = seconds;
+    if (seconds > 0 && m.rate === 0) m.rate = 1;
+  };
+
+  function checkFinite(key, value) {
+    if (typeof value === "number" && !finite(value)) {
+      throw _Error("Expected a finite number for " + key + ".");
+    }
+    return value;
+  }
+
+  function shallowCopy(obj, transform) {
+    if (obj === null || typeof obj !== "object" || isArray(obj) || typeof obj.toJSON === "function") return obj;
+    const out = create(null), keys = ownEnumKeys(obj);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i], v = obj[k];
+      // toJSON has already been consulted. A getter may have changed
+      // it to a callable during traversal. Never let that run a second
+      // serialization hook after we've recorded the geometry indices.
+      if (k !== "toJSON" || typeof v !== "function") out[k] = transform(k, v);
+    }
+    return out;
+  }
+
+  function mapArr(list, fn) {
+    if (!isArray(list) || typeof list.toJSON === "function") return list;
+    const out = safeArr();
+    for (let i = 0; i < list.length; i++) def(out, i, fn(list[i], i));
+    return out;
+  }
+
+  function stripSpec(m, targetKind, remIdx, specIdx, kept, forSnapshot) {
+    if (m === null || typeof m !== "object") return m;
+    const st = apply(wmGet, proxies, [m]);
+    if (st === undefined || (!st.body && !st.joints)) return m;
+    if (typeof m.toJSON === "function") return m;
+    const target = st.target;
+    const keys = rKeys(target);
+    const copy = create(null);
+    let keepBody = false, keepJoints = false;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (typeof k !== "string") continue;
+      if (k === "body" && st.body) {
+        keepBody = true;
+        copy.body = forSnapshot ? null : safeArr();
+        continue;
+      }
+      if (k === "joints" && st.joints) {
+        keepJoints = true;
+        if (forSnapshot) copy.joints = null;
+        continue;
+      }
+      const d = rDesc(target, k);
+      if (d === undefined || !d.enumerable) continue;
+      const value = rGet(target, k, m);
+      if (k !== "toJSON" || typeof value !== "function") copy[k] = value;
+    }
+    if (keepBody || keepJoints) {
+      const rec = [targetKind, remIdx, specIdx, st.id, keepBody ? 1 : 0, keepJoints ? 1 : 0];
+      rDef(rec, "toJSON", UNDEF_DESC);
+      def(kept, kept.length, rec);
+    }
+    return copy;
+  }
+
+  function stripWorld(rootW, kept, forSnapshot) {
+    return shallowCopy(rootW, (k, v) =>
+      k === "environment"
+        ? shallowCopy(v, (ek, ev) =>
+            ek === "motion" ? mapArr(ev, (m, i) => stripSpec(m, 0, -1, i, kept, forSnapshot)) : ev)
+        : k === "removed"
+        ? mapArr(v, (prop, r) =>
+            prop !== null && typeof prop === "object" && hasOwn(prop, "parked")
+              ? shallowCopy(prop, (pk, pv) =>
+                  pk === "parked" ? mapArr(pv, (m, i) => stripSpec(m, 1, r, i, kept, forSnapshot)) : pv)
+              : prop)
+        : v
+    );
+  }
+
+  function makeFinish(mountsFinish) {
+    return function finish() {
+      _poseBuilds();
+      mountsFinish();
+      if (lotRequests.size) {
+        const reqs = safeArr();
+        apply(setEach, lotRequests, [v => { def(reqs, reqs.length, v); }]);
+        return stringify([reqs, w.environment.landscape], checkFinite);
+      }
+      const plots = safeArr();
+      for (let i = 0; i < localBuilds.length; i++) {
+        def(plots, plots.length, _buildSite(localBuilds[i]));
+      }
+      const change = create(null);
+      change.w = w;
+      change.moves = moves;
+      change.edits = edits;
+      change.direction = direction;
+      change.train = train;
+      change.picture = picture;
+      change.lamp = lamp;
+      change.deferred = deferred;
+      const payload = create(null);
+      payload.change = change;
+      payload.origins = _propOrigins();
+      payload.castSnow = castSnow;
+      payload.plots = plots;
+      if (trackedCount > 0) {
+        const kept = safeArr();
+        change.w = stripWorld(w, kept, false);
+        if (kept.length > 0) payload.keptMotion = kept;
+      }
+      return stringify(payload, checkFinite);
+    };
+  }
+
+  function snapshot() {
+    if (trackedCount === 0) return { json: stringify(w), kept: null };
+    const kept = safeArr();
+    const json = stringify(stripWorld(w, kept, true));
+    return { json, kept: kept.length ? kept : null };
+  }
+
+  function restore(snap) {
+    const next = parse(snap.json);
+    const kept = snap.kept;
+    if (kept) {
+      for (let i = 0; i < kept.length; i++) {
+        const e = kept[i];
+        const list = e[0] === 0 ? next.environment?.motion : next.removed?.[e[1]]?.parked;
+        if (isArray(list) && e[2] < list.length) {
+          def(list, e[2], wrapLazy(list[e[2]], e[3], e[4] === 1, e[5] === 1));
+        }
+      }
+    }
+    return next;
+  }
+
+  globalThis.__vowsInit = (mountsFinish) => [makeFinish(mountsFinish), snapshot, restore];
+})();
+
 // During an edit keep the actual JS parent, even if another prop is moved,
 // removed or given the same name. Persist only its slot in this snapshot.
 // A parked assembly travels with undoRemoval, outside the active fleet.
@@ -162,7 +483,8 @@ function retime(name,patch) {
   if(typeof patch==="number")patch={speed:patch}
   if(!patch||typeof patch!=="object"||Array.isArray(patch))throw Error("Use retime(name,{speed:2})")
   const update={...patch}
-  checkWireSolid(update.parts??update.body??m.body,update)
+  if(Object.hasOwn(update,"solid")&&update.solid!==false)
+    checkWireSolid(update.parts??update.body??m.body,update)
   const see=update.watch
   delete update.watch
   const hasMount=Object.hasOwn(update,"mount")
@@ -233,32 +555,6 @@ function retime(name,patch) {
     }
   }
   if(see)watch(name)
-}
-function servo(name,fraction,seconds=.6){
-  const m=motion(name)
-  if(!m.pinned||!(m.joints?.length))
-    throw Error("Use servo() on a pinned single-point motion with at least one joint.")
-  if(typeof fraction!=="number"||!Number.isFinite(fraction)||fraction<0||fraction>1)
-    throw Error("Use a servo fraction from 0 to 1.")
-  if(typeof seconds!=="number"||!Number.isFinite(seconds)||seconds<0||seconds>30)
-    throw Error("Use 0–30 dream seconds for servo().")
-  const unchanged=m.pose===fraction&&(!priorMotion.has(m)||priorMotion.get(m)===fraction)
-  if(unchanged&&!(m.poseSeconds>0))return
-  if(unchanged&&m.rate===0&&priorMotion.has(m)&&dream?.pendingServos&&!dream.pendingServos.includes(m.name))return
-  if(!priorMotion.has(m)){
-    if(m.poseFrom===undefined&&typeof m.pose==="number"&&m.pose!==fraction)m.poseFrom=m.pose
-    else if(m.poseFrom===fraction){
-      delete m.poseFrom
-      delete m.poseSeconds
-      m.pose=fraction
-      return
-    }
-  }else if(m.pose!==fraction){
-    delete m.poseFrom
-  }
-  m.pose=fraction
-  m.poseSeconds=seconds
-  if(seconds>0&&m.rate===0)m.rate=1
 }
 function reshapeMotion(name,fn){
   const m=motion(name)
@@ -358,3 +654,8 @@ function gears(finish,a,b,{teeth=[18,12],spin=30,axis=[0,0,1],mounted=true,...st
         gear(finish,pivot,teeth[i]*step,teeth[i],{...style,axis:normal,angle:i?angle+180+180/m:angle}),
         {pivot,mounted,axis:normal,spin:i?-spin*n/m:spin}));
 }
+(() => {
+  const init = globalThis.__vowsInit;
+  delete globalThis.__vowsInit;
+  return init(mounts.finish);
+})();

@@ -242,12 +242,55 @@ impl Joint {
     }
 }
 
+thread_local! {
+    static STRIP_SPEC_GEOMETRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn with_stripped_geometry<T>(f: impl FnOnce() -> T) -> T {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            STRIP_SPEC_GEOMETRY.with(|c| c.set(self.0));
+        }
+    }
+    let prev = STRIP_SPEC_GEOMETRY.with(|c| c.replace(true));
+    let _guard = Guard(prev);
+    f()
+}
+
+fn serialize_body<S: serde::Serializer>(
+    body: &Body,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    if STRIP_SPEC_GEOMETRY.with(std::cell::Cell::get) {
+        serializer.serialize_none()
+    } else {
+        body.serialize(serializer)
+    }
+}
+
+fn serialize_joints<S: serde::Serializer>(
+    joints: &[Joint],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    if STRIP_SPEC_GEOMETRY.with(std::cell::Cell::get) {
+        serializer.serialize_none()
+    } else {
+        joints.serialize(serializer)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub name: String,
+    #[serde(serialize_with = "serialize_body")]
     body: Body,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "serialize_joints"
+    )]
     joints: Vec<Joint>,
     route: Route,
     #[serde(default = "pace")]
@@ -454,6 +497,26 @@ pub fn validate(specs: &[Spec]) -> Result<(), &'static str> {
 }
 
 impl Spec {
+    pub(crate) fn has_joints(&self) -> bool {
+        !self.joints.is_empty()
+    }
+
+    pub(crate) fn body_json(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(&self.body)
+    }
+
+    pub(crate) fn joints_json(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(&self.joints)
+    }
+
+    pub(crate) fn copy_body_from(&mut self, other: &Self) {
+        self.body = other.body.clone();
+    }
+
+    pub(crate) fn copy_joints_from(&mut self, other: &Self) {
+        self.joints = other.joints.clone();
+    }
+
     pub(crate) fn validate_mount(&self, props: &[crate::data::Prop]) -> Result<()> {
         if let Some(slot) = self.mount {
             ensure!(
