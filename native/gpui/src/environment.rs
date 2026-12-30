@@ -468,9 +468,14 @@ impl Environment {
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
         let mut saved = self.clone();
         saved.landscape.seed.get_or_insert(seed);
-        serde_json::to_writer(&mut tmp, &saved)?;
-        tmp.write_all(b"\n")?;
-        tmp.flush()?;
+        // Serialize to a buffer so a design full of points doesn't issue
+        // a separate file write for each token. Flush before atomic rename.
+        {
+            let mut out = std::io::BufWriter::new(&mut tmp);
+            serde_json::to_writer(&mut out, &saved)?;
+            out.write_all(b"\n")?;
+            out.flush()?;
+        }
         tmp.persist(path)?;
         Ok(())
     }

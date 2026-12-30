@@ -1,0 +1,337 @@
+//! Restrict raster work to the stage's actual reflection lookups. Linked
+//! views and other reflections bind the blank images, even inside a fold.
+use super::{
+    Frame, Shape,
+    venue::{Bounds, Frustum},
+};
+use crate::geometry::Instance;
+use glam::{Vec2, Vec3, Vec3Swizzles, Vec4, vec2, vec3};
+
+struct Slab {
+    lo: Vec2,
+    hi: Vec2,
+    solid: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Receivers {
+    floors: Vec<Slab>,
+    unknown: bool,
+}
+
+impl Receivers {
+    pub fn clear(&mut self) {
+        self.floors.clear();
+        self.unknown = false;
+    }
+
+    pub fn add(&mut self, key: Shape, rows: &[Instance], opaque: bool, other_receiver: bool) {
+        self.unknown |= other_receiver;
+        for i in rows {
+            // Keep the aqueduct (waterloop_floor), nonstandard materials,
+            // and any independently animated receivers on the full path.
+            let style = i.params[3].round_ties_even();
+            if i.motion[3] == -2. || matches!(style as u32, 36 | 311) {
+                self.unknown = true;
+            }
+            if i.params[0] < 0. || style != 1. {
+                continue;
+            }
+            let m = i.transform;
+            let c = m.w_axis.truncate();
+            let h = vec3(m.x_axis.x, m.y_axis.y, m.z_axis.z) * 0.5;
+            if key != Shape::Block
+                || i.motion != [0.; 4]
+                || !h.cmpgt(Vec3::ZERO).all()
+                || m.x_axis != Vec4::X * m.x_axis.x
+                || m.y_axis != Vec4::Y * m.y_axis.y
+                || m.z_axis != Vec4::Z * m.z_axis.z
+                || !m.is_finite()
+            {
+                self.unknown = true;
+                continue;
+            }
+            // Only upward faces within 16 mm of y=0 sample marble_floor.
+            if (c.y + h.y).abs() < 0.02 {
+                let lo = c.xz() - h.xz();
+                let hi = c.xz() + h.xz();
+                if c.y + h.y != 0. {
+                    self.unknown = true;
+                    continue;
+                }
+                let solid = opaque;
+                // Neighbouring opaque blocks may share a complete edge. Join
+                // only matching endpoints, never approximate gaps or T-joints.
+                if solid
+                    && let Some(previous) = self.floors.iter_mut().find(|f| {
+                        f.solid
+                            && f.lo.y == lo.y
+                            && f.hi.y == hi.y
+                            && (f.hi.x == lo.x || f.lo.x == hi.x)
+                    })
+                {
+                    previous.lo.x = previous.lo.x.min(lo.x);
+                    previous.hi.x = previous.hi.x.max(hi.x);
+                } else {
+                    self.floors.push(Slab { lo, hi, solid });
+                }
+            }
+        }
+    }
+}
+
+// Upper bound on one component of the lookup in marble_floor, in NDC.
+// Each slope is at most .057/2 + .036/2 + .006/2 + .0026/2 + .027
+// (UNORM, rain <= 1). Reflecting in that normal then in world Y rotates
+// the ray by <= 2 atan(sqrt(2) * .0778), a chord < .22. Projecting to
+// one camera axis and forward can only shorten that chord. The original
+// projected ray's length is >= 1/sqrt(1 + 1/other_scale^2). Bound its
+// angular change before the perspective divide, including off-axis rays.
+fn reach(edge: f32, scale: f32, other_scale: f32) -> f32 {
+    let turn = (0.23 * 1_f32.hypot(other_scale.recip())).asin();
+    let angle = (edge / scale).atan() + turn;
+    if angle >= std::f32::consts::FRAC_PI_2 {
+        return 1.;
+    }
+    edge * 0.51 + scale * angle.tan() * 0.49
+}
+
+/// None means that no receiver can sample the floor texture.
+pub(super) fn floor(view: &Frame, size: Vec2, batches: [&Receivers; 2]) -> Option<[u32; 4]> {
+    let full = Some([0, 0, size.x as u32, size.y as u32]);
+    let aspect = view.screen[0] / view.screen[1];
+    let scale = view.screen[2] * vec2(1. / aspect, 1.);
+    // Keep the shader's max(.16, w) inactive even after the .23 chord.
+    // With folds, an eye crossing or aqueduct motion, draw all texels.
+    if view.bend[2] != 0.
+        || view.fabric[2] != 0.
+        || view.eye_time.y.abs() < 0.2
+        || batches.iter().any(|r| r.unknown)
+        || (1. + scale.recip().length_squared()).sqrt().recip() < 0.41
+    {
+        return full;
+    }
+    let mut lo = Vec2::INFINITY;
+    let mut hi = Vec2::NEG_INFINITY;
+    for slab in batches.into_iter().flat_map(|r| &r.floors) {
+        let a = slab.lo - 0.02;
+        let b = slab.hi + 0.02;
+        let corners = [
+            vec3(a.x, 0., a.y),
+            vec3(b.x, 0., a.y),
+            vec3(b.x, 0., b.y),
+            vec3(a.x, 0., b.y),
+        ];
+        if let Some((min, max)) = super::portals::receiver(view, corners) {
+            lo = lo.min(min);
+            hi = hi.max(max);
+        }
+    }
+    if !lo.cmple(hi).all() {
+        return None;
+    }
+    // Longest tap (.57,.93), roll-dependent stretch <= .80 + 1.06.
+    // Radius <= .023 UV, so add .094 in NDC, then two filter texels.
+    let edge = |x, y| {
+        vec2(reach(x, scale.x, scale.y), reach(y, scale.y, scale.x)) + 0.094 * vec2(1. / aspect, 1.)
+    };
+    let min = ((0.5 - 0.5 * edge(-lo.x, hi.y)) * size).floor() - 2.;
+    let max = ((0.5 + 0.5 * edge(hi.x, -lo.y)) * size).ceil() + 2.;
+    let a = min.max(Vec2::ZERO).as_uvec2();
+    let b = max.min(size).as_uvec2();
+    Some([a.x, a.y, b.x - a.x, b.y - a.y])
+}
+
+// The extended panorama can contain water beyond the navigation grid.
+// Track every emitted triangle and include riverSwell's full displacement.
+pub(super) fn river_bounds(asset: &dream_scenery::Asset, waves: f32) -> Vec<Bounds> {
+    let pad = Vec3::Y * (0.025 * waves.abs()) + 0.02;
+    let mut boxes = Vec::new();
+    for part in &asset.parts {
+        let point = |id: u32| Vec3::from(part.vertices[id as usize].position);
+        let cell = |tri: &[u32; 3]| (point(tri[0]).xz() / 6.).floor();
+        for chunk in part
+            .indices
+            .as_chunks::<3>()
+            .0
+            .chunk_by(|a, b| cell(a) == cell(b))
+        {
+            let mut lo = Vec3::INFINITY;
+            let mut hi = Vec3::NEG_INFINITY;
+            for &i in chunk.iter().flatten() {
+                let p = point(i);
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+            boxes.push(Bounds::new(lo - pad, hi + pad));
+        }
+    }
+    boxes
+}
+
+// All rays to a water patch must pass through the interior of one real
+// depth-writing slab.
+fn covered(view: &Frame, b: Bounds, batches: [&Receivers; 2]) -> bool {
+    let eye = view.eye_time.truncate();
+    let d = b.center - eye;
+    let f = view.vp.row(3).truncate();
+    let z = f.dot(d);
+    let dz = f.abs().dot(b.extent);
+    // Include two pixels per axis at the furthest depth before projecting
+    // through the slab. The same guard grows at grazing angles.
+    let padded = b.extent + 6. * (z + dz).max(0.) / (view.screen[1] * view.screen[2]);
+    if eye.y < 0.2 || b.center.y + padded.y > -0.1 {
+        return false;
+    }
+    let near = eye.y / (-d.y + padded.y);
+    let far = eye.y / (-d.y - padded.y);
+    // Keep the occluder past near clipping, with a strict depth margin.
+    // The perspective depth difference is >= .05 * (1/t - 1) / z.
+    if near * (z - dz) < 0.1 || 0.05 * (1. / far - 1.) < 0.00005 * (z + dz) {
+        return false;
+    }
+    let center = eye.xz() + d.xz() * (0.5 * (near + far));
+    let extent = padded.xz() * far + d.xz().abs() * (0.5 * (far - near));
+    batches.into_iter().flat_map(|r| &r.floors).any(|s| {
+        s.solid
+            && (center - extent - 0.125).cmpgt(s.lo).all()
+            && (center + extent + 0.125).cmplt(s.hi).all()
+    })
+}
+
+/// Water can sample far beyond its own pixels. Keep the entire reflection
+/// whenever a single displaced patch may reach the stage.
+pub(super) fn water(view: &Frame, batches: [&Receivers; 2], river: &[Bounds]) -> bool {
+    if view.bend[2] != 0. || batches.iter().any(|r| r.unknown) {
+        return true;
+    }
+    let f = Frustum::new(
+        view,
+        Some([0, 0, view.screen[0] as u32, view.screen[1] as u32]),
+    );
+    river
+        .iter()
+        .any(|&b| f.sees(b) && !covered(view, b, batches))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stage::Camera;
+    use bytemuck::Zeroable;
+    use glam::{Mat4, Vec4Swizzles};
+
+    fn view(pitch: f32, roll: f32) -> Frame {
+        let c = Camera {
+            pitch,
+            roll,
+            ..Default::default()
+        };
+        Frame {
+            vp: c.matrix(2263, 1414),
+            eye_time: Vec4::new(c.p.x, c.eye, c.p.y, 0.),
+            screen: [2263., 1414., 1. / 29.5_f32.to_radians().tan(), 0.],
+            clip: Vec4::W,
+            ..Frame::zeroed()
+        }
+    }
+
+    fn slab(x: f32) -> Instance {
+        Instance {
+            transform: Mat4::from_translation(vec3(x, -0.05, 0.))
+                * Mat4::from_scale(vec3(10., 0.1, 20.)),
+            params: [0.28, 0.19, 0., 1.],
+            ..Instance::zeroed()
+        }
+    }
+
+    #[test]
+    fn only_a_solid_unbroken_deck_can_hide_a_river() {
+        let mut room = Receivers::default();
+        let other = Receivers::default();
+        let mut v = view(-0.06, 0.);
+        let river = [Bounds::new(vec3(-1., -12., -44.), vec3(1., -11., -40.))];
+        assert!(water(&v, [&room, &other], &river));
+        for (x, opaque, visible) in [(5., true, false), (5.001, true, true), (5., false, true)] {
+            room.clear();
+            room.add(Shape::Block, &[slab(-5.), slab(x)], opaque, false);
+            assert_eq!(water(&v, [&room, &other], &river), visible);
+        }
+        room.clear();
+        room.add(Shape::Block, &[slab(0.)], true, false);
+        v.bend[2] = 0.01;
+        assert!(water(&v, [&room, &other], &river));
+        assert_eq!(
+            floor(&v, vec2(1131., 707.), [&room, &other]),
+            Some([0, 0, 1131, 707])
+        );
+    }
+
+    #[test]
+    fn sky_misses_the_floor_but_moving_and_near_receivers_keep_all_texels() {
+        let mut room = Receivers::default();
+        let other = Receivers::default();
+        let v = view(1.3, 0.);
+        room.add(Shape::Block, &[slab(0.)], true, false);
+        assert_eq!(floor(&v, vec2(1131., 707.), [&room, &other]), None);
+        let mut moving = slab(0.);
+        moving.motion[3] = -2.;
+        room.add(Shape::Block, &[moving], false, false);
+        assert_eq!(
+            floor(&v, vec2(1131., 707.), [&room, &other]),
+            Some([0, 0, 1131, 707])
+        );
+        room.clear();
+        let mut crossing = v;
+        crossing.eye_time.y = 0.02;
+        assert_eq!(
+            floor(&crossing, vec2(1131., 707.), [&room, &other]),
+            Some([0, 0, 1131, 707])
+        );
+    }
+
+    #[test]
+    fn rolled_floor_keeps_perturbed_rays_and_roughness_taps() {
+        let mut room = Receivers::default();
+        room.add(Shape::Block, &[slab(0.)], true, false);
+        let other = Receivers::default();
+        for size in [vec2(1131., 707.), vec2(754., 471.), vec2(565., 353.)] {
+            let uv = |q: Vec4| 0.5 + vec2(0.5, -0.5) * q.xy() / q.w;
+            let mut partial = 0;
+            for roll in [0., 0.41, 1.57, 2.64, 3.12] {
+                let v = view(0.15, roll);
+                let [x, y, w, h] = floor(&v, size, [&room, &other]).unwrap();
+                assert!(x + w <= size.x as u32 && y + h <= size.y as u32);
+                partial += usize::from(w < size.x as u32 || h < size.y as u32);
+                let mut samples = 0;
+                for i in -5..=5 {
+                    for j in -10..=9 {
+                        let p = vec3(i as f32, 0., j as f32);
+                        let clip = v.vp * p.extend(1.);
+                        if clip.w < 0.05 || clip.xy().abs().max_element() > clip.w {
+                            continue;
+                        }
+                        for slope in [-0.0778, 0.0778] {
+                            let n = vec3(slope, 1., 0.0778).normalize();
+                            let ray = (p - v.eye_time.truncate())
+                                .normalize()
+                                .reflect(n)
+                                .reflect(Vec3::Y);
+                            let center = uv(clip).lerp(uv(v.vp * ray.extend(0.)), 0.49);
+                            samples += 1;
+                            for sign in [-1., 1.] {
+                                let q = (center + sign * 0.0467 * vec2(1414. / 2263., 1.)) * size;
+                                let pixel = q.clamp(Vec2::ZERO, size - 1.).as_uvec2();
+                                assert!(
+                                    (x..x + w).contains(&pixel.x) && (y..y + h).contains(&pixel.y)
+                                );
+                            }
+                        }
+                    }
+                }
+                assert!(samples > 0);
+            }
+            assert!(partial >= 3);
+        }
+    }
+}

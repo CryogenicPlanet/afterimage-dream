@@ -22,6 +22,7 @@ mod fire;
 mod flight;
 mod game;
 mod geometry;
+mod graphics;
 mod guest;
 mod guideway;
 mod hand;
@@ -97,6 +98,7 @@ Offline checks
   --memory DIR
   --album FILE.png
   --shot FILE.png | --bench | --rehearse INPUT.json | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
+    [--quality high|balanced|performance]  Scale --size and set reflection and shadow detail for shots, sequences and benchmarks.
     [--observe-from x,y,z --observe-to x,y,z]  Fixed witness camera on a sequence
     [--layer hotel|platform|archive] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--request TEXT] [--before-rule SECONDS] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
   --smoke DIR | --smoke-native DIR   (requires --features ui-checks)"
@@ -108,6 +110,7 @@ Offline checks
             | "--guests"
             | "--agent-check"
             | "--size"
+            | "--quality"
             | "--seed"
             | "--album"
             | "--capture"
@@ -195,6 +198,12 @@ Offline checks
         !has("--portable") || !has("--smoke-native"),
         "Native and portable presentation are mutually exclusive"
     );
+    ensure!(
+        !has("--quality") || has("--bench") || has("--shot") || has("--sequence"),
+        "Use --quality with --bench, --shot or --sequence. Set live graphics in the menu."
+    );
+    let quality = graphics::Preset::parse(arg("--quality").unwrap_or("high"))
+        .context("Expected --quality high, balanced or performance")?;
     let observer = proof::vantage(arg("--observe-from"), arg("--observe-to"))?;
     ensure!(
         observer.is_none() || has("--sequence"),
@@ -244,6 +253,7 @@ Offline checks
             arg("--walk"),
             arg("--pitch"),
         )?
+        .quality(quality)
         .before_rule(arg("--before-rule"), arg("--request"))?;
         if let Some(input) = arg("--rehearse") {
             return shot.rehearse(seed, input.as_ref());
@@ -289,6 +299,11 @@ Offline checks
     } else {
         None
     };
+    let prefs = if smoke.is_some() {
+        graphics::PrefsStore::isolated()
+    } else {
+        graphics::PrefsStore::default_for_app()
+    };
     host::launch(host::Launch {
         models,
         frame: has("--frame"),
@@ -298,5 +313,6 @@ Offline checks
         portable: has("--portable") || has("--smoke"),
         smoke,
         size,
+        prefs,
     })
 }

@@ -28,6 +28,7 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 | N | Pause for evidence. Use ← → to review conversations. In an extraction, choose 1–4 and Enter to answer. |
 | F, R | In the Frame only. Enter the dream of the person in front of you or wake one layer. |
 | M | Mute or unmute the game. |
+| G, F3 | Open Graphics on the invitation, during play or while paused. The game clock stops until you return. |
 | Escape | Pause or resume. While paused, R selects another extraction, F selects In the Frame. |
 | Enter after an ending | Continue with a fresh seed. |
 
@@ -46,6 +47,14 @@ Watch nearby guests at 35%. From 55% someone may step into your path and raise a
 - On the platform, “hold the train” stops the countdown. “Release the train in ninety seconds” starts a new one. “Delay the train by 30 seconds” extends a running one.
 
 </details>
+
+## Graphics
+
+Press **G** or select **Graphics** on the invitation or pause screen. Try **2 · Balanced** if the camera feels choppy. **1 · Performance** favours speed and **3 · High** restores full detail. High is the default. Escape returns to where you were, including a paused game. Use the mouse or ↑ ↓ to choose a setting and ← → to adjust it. The app remembers changes on this computer.
+
+- **Render scale** changes the width and height of the 3D view. Performance uses 60%, Balanced uses 75%, and High uses 100%. The upper limit includes a 3.2 megapixel budget on the native surface or 1.3 megapixels on the portable path. Text stays at the window's resolution.
+- **Reflections** and **shadows** can be set separately. Low reflections skip the polished-floor pass. Mirrors and water retain a smaller reflection image. Lower shadow settings shrink the maps and take fewer samples.
+- **Performance overlay** shows the actual 3D resolution and recent frame intervals during play. The 95th percentile helps spot hitches. The meter measures application submissions, which can differ from what the monitor shows.
 
 ## Putting something in your hand
 
@@ -177,11 +186,15 @@ ffmpeg -n -framerate 30 -i .scratch/dragon/frame-%04d.png \
   -c:v libx264 -crf 15 -pix_fmt yuv420p .scratch/dragon.mp4
 ./run.sh --offline --rehearse takes/attention.json --seed 1737324
 ./run.sh --bench --size 2263x1414
+./run.sh --bench --size 2263x1414 --quality balanced
+source ./env.sh
+VOWS_TEST_HZ=60 cargo run --locked --features ui-checks -- --offline --seed 1737324 --smoke-native .scratch/cadence
 source ./env.sh
 VOWS_STRESS_SEEDS=720 cargo test --locked varied_full_receptions -- --ignored --nocapture
 VOWS_ALBUM_SEEDS=462 cargo test --locked varied_albums -- --ignored --nocapture
 ```
 
+- For comparisons, use the same seed and size. The offscreen benchmark waits for the GPU on each frame. Optional `--quality high|balanced|performance` scales the supplied size for benchmarks, stills and sequences. The hidden native cadence test runs each preset at a simulated display refresh rate from 24 to 240 Hz and reports submission intervals, deferrals and host cost. It exercises GPUI and the native surface without measuring monitor scanout. Test runs ignore the player's saved profile.
 - The default checks exercise Blood, the Python bridge, all Rust packages, offscreen cameras and hidden GPUI interaction. Hidden sessions use no speakers, model providers or OS cursor capture. The portable pass saves composites including the HUD. The native pass checks actual presentations. `--headless` skips the GPUI windows and still needs a GPU adapter.
 - `--shot` applies a validated rule at spawn, advances the actual simulation and sets the camera in metres after the specified time. `--album FILE.png` rebuilds the fictional family contact sheet. `--bench` measures synchronized offscreen gameplay and rendering, excluding window presentation and image readback.
 - `--sequence DIR` writes 114 lossless PNGs to a new or empty directory for 3.8 seconds of playback at 30 fps. It uses the same setup as `--shot`, including `--rule`, `--at` and camera options. The recording starts with setup effects cleared. Optional `--edit JS` shows a pending request at 0.20 seconds and runs the rule at 1.35 seconds without calling a model. `--pan DEGREES` turns left for positive values and right for negative ones over the full clip. `--export-environment` saves the final scene’s landscape.

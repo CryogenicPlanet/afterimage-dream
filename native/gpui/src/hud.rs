@@ -13,9 +13,9 @@ use crate::{
 use dream_layers::Depth;
 use gpui::{Div, FontWeight, div, prelude::*, px, rgb, rgba};
 
-const CREAM: u32 = 0xfff5df;
-const GOLD: u32 = 0xf7c988;
-const MUTED: u32 = 0xd4c5ca;
+pub(crate) const CREAM: u32 = 0xfff5df;
+pub(crate) const GOLD: u32 = 0xf7c988;
+pub(crate) const MUTED: u32 = 0xd4c5ca;
 const PANEL: u32 = 0x100c1cdd;
 #[cfg(target_os = "macos")]
 const SERIF: &str = "Baskerville";
@@ -248,10 +248,10 @@ pub enum Composer {
 
 pub fn overlay(
     g: &Game,
-    width: f32,
-    height: f32,
+    [width, height]: [f32; 2],
     captured: bool,
     editor: Option<Composer>,
+    pause_graphics: Option<Div>,
     album: &crate::present::Album,
     company: &crate::bridge::Company,
 ) -> Div {
@@ -303,6 +303,9 @@ pub fn overlay(
         return hud.child(notes(g, selection, width));
     }
     if g.mode == Mode::Paused {
+        let Some(button) = pause_graphics else {
+            return hud;
+        };
         return hud.child(
             centered().bg(rgba(0x090614a8)).child(
                 panel()
@@ -313,8 +316,9 @@ pub fn overlay(
                     .child(small("WASD   Walk       Shift   Sprint       Space   Jump"))
                     .child(
                         small("E   Talk      Tab   Architect      N   Notes      M   Mute      Z / Y   Undo / Redo")
-                            .mb(px(18.)),
+                            .mb(px(14.)),
                     )
+                    .child(div().flex().justify_center().mb(px(16.)).child(button))
                     .child(caption("Click to resume      ·      R   New extraction"))
                     .child(small("F   Start In the Frame   ·   Three layers").mt(px(10.)))
                     .child(small(company.label()).mt(px(16.))),
@@ -525,11 +529,11 @@ pub fn overlay(
     } else if captured && width < 520. {
         "Shift   Sprint     Space   Jump     Tab   Architect"
     } else if captured {
-        "WASD   Walk     Shift   Sprint     Space   Jump     Tab   Architect     Esc   Pause"
+        "WASD   Walk     Shift   Sprint     Space   Jump     Tab   Architect     G   Graphics     Esc   Pause"
     } else if width >= 820. {
-        "WASD   Walk     Shift   Sprint     Space   Jump     Click   Look     E   Talk     Tab   Architect     N   Notes     M   Mute"
+        "WASD   Walk     Shift   Sprint     Space   Jump     Click   Look     E   Talk     Tab   Architect     N   Notes     G   Graphics     M   Mute"
     } else {
-        "Click   Look     E   Talk     Tab   Architect     N   Notes"
+        "Click   Look     E   Talk     Tab   Architect     N   Notes     G   Graphics"
     };
     hud.child(
         bottom(18.).child(

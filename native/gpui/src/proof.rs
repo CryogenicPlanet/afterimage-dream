@@ -174,14 +174,15 @@ pub fn memory(r: &mut Renderer, seed: u32, dir: &Path) -> Result<()> {
 }
 
 pub fn benchmark(res: &Resources, seed: u32, size: [u32; 2], still: &Still) -> Result<()> {
-    let mut r = Renderer::new(res, &wgpu::Instance::default(), None, size[0], size[1])?;
+    let mut r = still.renderer(res, size)?;
+    let size = r.size();
     let mut g = still.simulate(seed)?;
     if still.camera.is_none() && still.rule.is_none() && still.seconds == 0. && still.depth == 0 {
         g.rule("stage('dance')", 0)?;
         advance(&mut g, 9.);
     }
     let yaw = g.excursion.as_ref().map_or(g.camera.yaw, |e| e.camera.yaw);
-    let mut samples = vec![];
+    let mut samples = Vec::with_capacity(120);
     for frame in 0..132 {
         let t = Instant::now();
         g.tick();
@@ -195,8 +196,14 @@ pub fn benchmark(res: &Resources, seed: u32, size: [u32; 2], still: &Still) -> R
     let p50 = samples[60];
     let p95 = samples[114];
     println!(
-        "{} {}×{} · 120 synchronized offscreen frames, gameplay + animation + GPU, no readback · median {:.2} ms, p95 {:.2} ms",
-        r.description, size[0], size[1], p50, p95
+        "{} {}×{} · 120 synchronized offscreen frames, gameplay + animation + GPU, no readback · median {:.2} ms, p95 {:.2} ms, p99 {:.2} ms · {}",
+        r.description,
+        size[0],
+        size[1],
+        p50,
+        p95,
+        samples[118],
+        still.graphics.profile_label()
     );
     Ok(())
 }
@@ -204,6 +211,7 @@ pub fn benchmark(res: &Resources, seed: u32, size: [u32; 2], still: &Still) -> R
 /// A noninteractive camera for checking new scenery and directing experiments.
 /// The simulation runs from the spawn point, then this camera samples the scene.
 pub struct Still<'a> {
+    graphics: crate::graphics::Graphics,
     camera: Option<Camera>,
     request: Option<&'a str>,
     before: f32,
@@ -274,6 +282,7 @@ impl<'a> Still<'a> {
             "Expected pitch between -89 and 89 degrees"
         );
         Ok(Self {
+            graphics: Default::default(),
             depth,
             walk,
             pitch: pitch.map(f32::to_radians),
@@ -283,6 +292,21 @@ impl<'a> Still<'a> {
             seconds,
             rule,
         })
+    }
+    pub fn quality(mut self, quality: crate::graphics::Preset) -> Self {
+        self.graphics = quality.graphics();
+        self
+    }
+    fn renderer(&self, res: &Resources, size: [u32; 2]) -> Result<Renderer> {
+        let [w, h] = self.graphics.scaled_size(size);
+        Renderer::with_quality(
+            res,
+            &wgpu::Instance::default(),
+            None,
+            w,
+            h,
+            self.graphics.quality_args(),
+        )
     }
     /// Reproduce the delay until the live rule landed. Occupancy and
     /// sight lines depend on where guests were at the time of the edit.
@@ -390,7 +414,7 @@ impl<'a> Still<'a> {
             }
         }
         let mut g = self.simulate(seed)?;
-        let mut renderer = Renderer::new(res, &wgpu::Instance::default(), None, size[0], size[1])?;
+        let mut renderer = self.renderer(res, size)?;
         if let Some(sequence) = sequence {
             sequence.save(path, self, &mut g, &mut renderer)?;
         } else {

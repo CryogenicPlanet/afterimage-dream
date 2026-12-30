@@ -19,10 +19,15 @@ fn pointLight(p:vec3f,n:vec3f,source:vec3f,strength:f32)->f32{
     return strength*(.17+.83*saturate(dot(n,normalize(d))))/(.53+dot(d,d));
 }
 
-fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
+fn illuminate(v:Varying,n:vec3f,base:vec3f)->vec3f {
+    return radiance(v,n,base,true);
+}
+// Pass person=false as a constant where no skin, hair or clothing can
+// appear, so the compiler can drop those finishes.
+fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool)->vec3f{
     let style=u32(round(v.params.w));
-    let human=style>=20u && style<30u;
-    let skin_tone=style==20u;
+    let human=person && style>=20u && style<30u;
+    let skin_tone=person && style==20u;
     let rough=clamp(v.params.x,.08,1.);
     let metal=saturate(v.params.y);
     let p=v.p; let eye=f.eye_time.xyz;
@@ -78,7 +83,8 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
     let coverage=(1.-smoothstep(3.60,4.40,p.y))*(1.-smoothstep(.92,1.,max(projected.x,projected.y)));
-    let shade=mix(1.,incident(p,normalize(v.n)),coverage);
+    var shade=1.;
+    if coverage>0. {shade=mix(1.,incident(p,normalize(v.n)),coverage);}
     let visibility=mix(vec3f(.16,.21,.36),vec3f(1.),shade);
     // Clear edge light on people in front of a cool window. A diffuse wrap
     // and a little back-scattered red soften skin in deep shadow.
@@ -144,132 +150,135 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     let lamp_sheen=pow(saturate(dot(n,normalize(to_lamp+view))),spec_power*.56);
     rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
     rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;
-    if style>=140u && style<=142u {
-        // The high windows and roofline of a station reflected in the clearcoat.
-        // Use the world-space ray, so pools of light travel along a moving car.
-        let r=reflect_dir;
-        let high=exp(-abs(r.y-.38-.079*r.x)*19.);
-        let cloud=exp(-abs(r.y-.17+.044*r.z)*8.);
-        let q=dot(p.xz+9.*r.xz,vec2f(.386,.922));
-        let pane=abs(fract(q*.37)-.5);
-        let trim=1.-smoothstep(.091,.19,pane);
-        let window=trim*trim*exp(-abs(r.y-.16-.033*r.x)*14.);
-        let night=mix(vec3f(.02,.025,.048),vec3f(.129,.224,.36),smoothstep(-.1,.71,r.y));
-        let silver=night+vec3f(.35,.61,.95)*(high+.17*cloud)+vec3f(1.,.52,.214)*window;
-        let field=(.35+.65*day)*(silver+.37*glint+.48*lamp.rgb*lamp_sheen);
-        let diffraction=spectral_order(.5+7.8*(r.y-.146-.033*r.x));
-        let gleam=window*window*diffraction*(.27+.73*day);
-        if style==140u {
-            let reflection=(.014+.25*rim+.043*coat)*(1.-.76*rough);
-            rgb=rgb*.71+field*reflection+base*(.054+.131*a+.021*n.y+field*.28)+gleam*.058;
-            // Fine double lining with a row of peened fasteners along
-            // the lower panels. Integrate it across oblique pixels.
-            let q=vec2f(v.local.z+.8, v.local.y-1.4);
-            if abs(q.x)<5.684 && abs(q.y)<.374 && abs(v.local.x)>1.442 {
-                let aa=clamp(.62*fwidth(q.y),.001,.10);
-                let stripe=inlay_line(abs(q.y)-.296,.009,aa)+inlay_line(abs(q.y)-.257,.003,aa);
-                let cell=abs(fract(q.x/1.442+.5)-.5)*1.442;
-                let seam=inlay_line(cell,.005,clamp(.55*fwidth(q.x),.001,.10));
-                let bolt=length(vec2f(fract(q.x*5.54+.5)-.5,5.54*(abs(q.y)-.331)));
-                let head=inlay_line(bolt,.051,5.54*aa)*(1.-smoothstep(.016,.063,aa));
-                let gilt=vec3f(.49,.26,.091)*(.46+.41*field);
-                rgb=mix(rgb,gilt,.39*stripe+.73*head)*(1.-.56*seam);
+    // People, vehicles, glass, water and the other individual finishes.
+    if style>=7u && (style<30u || style>=115u) {
+        if style>=140u && style<=142u {
+            // The high windows and roofline of a station reflected in the clearcoat.
+            // Use the world-space ray, so pools of light travel along a moving car.
+            let r=reflect_dir;
+            let high=exp(-abs(r.y-.38-.079*r.x)*19.);
+            let cloud=exp(-abs(r.y-.17+.044*r.z)*8.);
+            let q=dot(p.xz+9.*r.xz,vec2f(.386,.922));
+            let pane=abs(fract(q*.37)-.5);
+            let trim=1.-smoothstep(.091,.19,pane);
+            let window=trim*trim*exp(-abs(r.y-.16-.033*r.x)*14.);
+            let night=mix(vec3f(.02,.025,.048),vec3f(.129,.224,.36),smoothstep(-.1,.71,r.y));
+            let silver=night+vec3f(.35,.61,.95)*(high+.17*cloud)+vec3f(1.,.52,.214)*window;
+            let field=(.35+.65*day)*(silver+.37*glint+.48*lamp.rgb*lamp_sheen);
+            let diffraction=spectral_order(.5+7.8*(r.y-.146-.033*r.x));
+            let gleam=window*window*diffraction*(.27+.73*day);
+            if style==140u {
+                let reflection=(.014+.25*rim+.043*coat)*(1.-.76*rough);
+                rgb=rgb*.71+field*reflection+base*(.054+.131*a+.021*n.y+field*.28)+gleam*.058;
+                // Fine double lining with a row of peened fasteners along
+                // the lower panels. Integrate it across oblique pixels.
+                let q=vec2f(v.local.z+.8, v.local.y-1.4);
+                if abs(q.x)<5.684 && abs(q.y)<.374 && abs(v.local.x)>1.442 {
+                    let aa=clamp(.62*fwidth(q.y),.001,.10);
+                    let stripe=inlay_line(abs(q.y)-.296,.009,aa)+inlay_line(abs(q.y)-.257,.003,aa);
+                    let cell=abs(fract(q.x/1.442+.5)-.5)*1.442;
+                    let seam=inlay_line(cell,.005,clamp(.55*fwidth(q.x),.001,.10));
+                    let bolt=length(vec2f(fract(q.x*5.54+.5)-.5,5.54*(abs(q.y)-.331)));
+                    let head=inlay_line(bolt,.051,5.54*aa)*(1.-smoothstep(.016,.063,aa));
+                    let gilt=vec3f(.49,.26,.091)*(.46+.41*field);
+                    rgb=mix(rgb,gilt,.39*stripe+.73*head)*(1.-.56*seam);
+                }
+            }else if style==141u {
+                let roll=exp(-abs(r.y+.29+.11*r.z)*37.);
+                rgb=rgb*.39+base*(field*1.02+.066+.096*a+.185*roll)+sqrt(base)*(.133*high+.099*rim+.085*spec)+gleam*.19;
+            }else {
+                rgb=rgb*.31+field*(.34+rim*.62)+vec3f(.072,.19,.262)*(.137+.35*rim)
+                    +gleam*.39+(.047+.26*rim)*dome(r);
             }
-        }else if style==141u {
-            let roll=exp(-abs(r.y+.29+.11*r.z)*37.);
-            rgb=rgb*.39+base*(field*1.02+.066+.096*a+.185*roll)+sqrt(base)*(.133*high+.099*rim+.085*spec)+gleam*.19;
-        }else {
-            rgb=rgb*.31+field*(.34+rim*.62)+vec3f(.072,.19,.262)*(.137+.35*rim)
-                +gleam*.39+(.047+.26*rim)*dome(r);
+        }else if style==143u {
+            let fletch=pow(.5+.5*cos(v.uv.x*81.6814),6.);
+            let arc=spectral_order(.5+v.uv.y*.47-.32*facing+.036*fletch);
+            rgb=(base*(.19+.72*facing*facing+fletch*.22)+arc*(.78+fletch*1.74)+.11*glint)*power;
+        }else if style==144u {
+            // The writing lamp pools on the folded drapery and the compartment walls.
+            let q=v.local;
+            let height=q.y-2.471;
+            let axis=abs(q.x)-1.04;
+            let warm=exp2(-3.2*height*height-1.84*axis*axis);
+            let weave=.86+.14*grain(floor(q.zy*741.));
+            let pleat=.5+.5*abs(dot(n,normalize(vec3f(.83,.26,.49))));
+            let reach=1.-smoothstep(5.82,6.42,q.z);
+            rgb=.40*rgb+base*vec3f(1.,.612,.387)*weave*(.23+.86*abs(n.y)+1.67*warm)
+                *(.24+power*.76)*pleat*(.31+.69*reach);
         }
-    }else if style==143u {
-        let fletch=pow(.5+.5*cos(v.uv.x*81.6814),6.);
-        let arc=spectral_order(.5+v.uv.y*.47-.32*facing+.036*fletch);
-        rgb=(base*(.19+.72*facing*facing+fletch*.22)+arc*(.78+fletch*1.74)+.11*glint)*power;
-    }else if style==144u {
-        // The writing lamp pools on the folded drapery and the compartment walls.
-        let q=v.local;
-        let height=q.y-2.471;
-        let axis=abs(q.x)-1.04;
-        let warm=exp2(-3.2*height*height-1.84*axis*axis);
-        let weave=.86+.14*grain(floor(q.zy*741.));
-        let pleat=.5+.5*abs(dot(n,normalize(vec3f(.83,.26,.49))));
-        let reach=1.-smoothstep(5.82,6.42,q.z);
-        rgb=.40*rgb+base*vec3f(1.,.612,.387)*weave*(.23+.86*abs(n.y)+1.67*warm)
-            *(.24+power*.76)*pleat*(.31+.69*reach);
-    }
-    if style==126u || style==127u || style==130u {
-        let coat_light=day*occlusion*(glint+lamp.rgb*lamp_sheen+2.2*spec*visibility);
-        rgb=blown_glass(v.local,v.uv,base,facing,reflect_dir,style-100u,irradiance,coat_light);
-    } else if style==128u {
-        // Tight tool marks under a broader, warm reflected strip.
-        let q=vec2f(v.local.x+.24*v.local.y,v.local.z-.41*v.local.y);
-        let brush=fibres(q*45.);
-        let marks=vec2f(v.uv.y*376.99+brush*1.8,250.*length(q)+brush*1.1);
-        let grooves=cos(marks)*(1.-smoothstep(vec2f(1.),vec2f(3.14),fwidth(marks)));
-        let band=exp(-abs(reflect_dir.y+.24+.22*reflect_dir.x)*31.);
-        let gleam=exp(-abs(reflect_dir.z-.39-.21*reflect_dir.x)*48.);
-        let copper=base*(.64+.1*grooves.x+.07*grooves.y+.31*brush);
-        rgb=rgb*.57+(.09+.94*day)*occlusion*(copper*(glint*1.33+2.25*band+1.35*gleam)
-            +sqrt(base)*(.81*spec*visibility+.81*lamp.rgb*lamp_sheen+.19*rim));
-    } else if style==129u {
-        let lateral=normalize(vec3f(view.z,.0001,-view.x));
-        rgb=.013*rgb+light_fibre(v.local,v.uv,base,dot(lateral,normalize(v.n)),f.eye_time.w);
-    }
-    if style>=140u && style<=142u {rgb+=boulevard_glint(v,n,base);}
-    if style==21u {
-        // The translucent cornea faces outward even when the captured
-        // iris mesh uses a separate inward-facing disc.
-        let cornea=faceForward(normalize(v.n),-view,normalize(v.n));
-        let catchlight=pow(saturate(dot(cornea,normalize(view+vec3f(-.139,.16,.02)))),189.);
-        let glimmer=pow(saturate(dot(cornea,normalize(view+vec3f(.156,.11,.04)))),641.);
-        rgb=rgb*1.75+day*base*.38+vec3f(1.,.94,.82)*(catchlight*1.68+.86*glimmer)*power;
-    }else if skin_tone {
-        rgb+=day*(vec3f(.106,.054,.024)*rim+vec3f(.062,.047,.031)*spec);
-    } else if style==23u {
-        // Two lobes for satin, with a cool narrow highlight at grazing angles.
-        let silk=dot(n,normalize(key+view));
-        rgb+=day*(.39*rim+.25*spec+.073*pow(saturate(silk),6.))*sqrt(base);
-    } else if style==22u {
-        // Comb the reflection into a narrow band transverse to the lock.
-        let tangent=normalize(vec3f(.0001,1.,.0001) - n*n.y);
-        let lobe=dot(tangent,normalize(view+fill));
-        let anisotropy=pow(saturate(1.-lobe*lobe),24.)*b;
-        rgb+=day*(vec3f(.049,.089,.158)*rim+.015*sqrt(base)+vec3f(.17,.14,.154)*anisotropy);
-    } else if style==25u || style==29u {
-        rgb+=day*(vec3f(.081,.142,.217)*rim+.036*sqrt(base));
-    }
-    if style==8u || (style>=115u && style<=117u) {
-        let wave=sin(35.*p.x+sin(14.*p.z+f.eye_time.w*3.)+f.eye_time.w*sqrt(f.weather.z+.01)*5.+v.uv.y*22.);
-        rgb+=day*glint*(.09+.16*rim+.10*wave*wave)+day*vec3f(.022,.11,.19)*(.5+.5*wave);
-    }
-    if style==9u {
-        // A vein running down each finger blooms only along the thin
-        // trailing film. Dispersion depends on the incident direction.
-        let u=abs(2.*v.uv.x-1.);
-        let thin=smoothstep(.865,1.,v.uv.y);
-        let stria=sin(63.*v.local.y+3.*sin(v.local.x*6.)+27.*v.local.z);
-        let phase=v.local.x*4.5+v.local.y*3.1+facing*4.7+stria*.38;
-        let opal=.5+.5*cos(phase+vec3f(0.,2.1,4.2));
-        let scatter=opal*opal*(.36+.31*stria)*(.91+.57*rim);
-        let scar=pow(saturate(u),10.);
-        let vein=pow(saturate(.5+.5*cos(74.*u+sin(18.*v.uv.y)*2.)),5.);
-        let film=vec3f(.172,.017,.025)*(.31+.08*stria)*(1.-u*u);
-        rgb+=film*(.38+vein*.51+rim)+scatter*(thin*thin+.12*vein+.39*scar);
-    }
-    if style==11u {
-        let a=v.local.y*6.+dot(n,vec3f(-.4,.9,.4))*3.6+v.local.z*3.;
-        let oil=.5+.5*cos(a+vec3f(.0,2.1,4.2));
-        let polish=saturate(.62+.38*sin(110.*v.local.y+36.*v.local.z));
-        rgb+=day*(.003+rim*(.062+.26*polish*polish))*oil*oil*oil;
-    }
-    if style==12u {
-        let stripe=pow(abs(sin(7.*n.x+3.*n.z+view.x)),28.);
-        rgb+=day*(vec3f(.19,.21,.34)*rim+vec3f(1.,.88,.64)*stripe*(.24+.52*rim));
-    }
-    if style==7u {
-        let threads=cos(p.y*26.+n.x*5.+vec3f(0.,2.1,4.2));
-        rgb+=day*(.8+1.94*rim)*(threads*.21+vec3f(.88,.81,.89));
+        if style==126u || style==127u || style==130u {
+            let coat_light=day*occlusion*(glint+lamp.rgb*lamp_sheen+2.2*spec*visibility);
+            rgb=blown_glass(v.local,v.uv,base,facing,reflect_dir,style-100u,irradiance,coat_light);
+        } else if style==128u {
+            // Tight tool marks under a broader, warm reflected strip.
+            let q=vec2f(v.local.x+.24*v.local.y,v.local.z-.41*v.local.y);
+            let brush=fibres(q*45.);
+            let marks=vec2f(v.uv.y*376.99+brush*1.8,250.*length(q)+brush*1.1);
+            let grooves=cos(marks)*(1.-smoothstep(vec2f(1.),vec2f(3.14),fwidth(marks)));
+            let band=exp(-abs(reflect_dir.y+.24+.22*reflect_dir.x)*31.);
+            let gleam=exp(-abs(reflect_dir.z-.39-.21*reflect_dir.x)*48.);
+            let copper=base*(.64+.1*grooves.x+.07*grooves.y+.31*brush);
+            rgb=rgb*.57+(.09+.94*day)*occlusion*(copper*(glint*1.33+2.25*band+1.35*gleam)
+                +sqrt(base)*(.81*spec*visibility+.81*lamp.rgb*lamp_sheen+.19*rim));
+        } else if style==129u {
+            let lateral=normalize(vec3f(view.z,.0001,-view.x));
+            rgb=.013*rgb+light_fibre(v.local,v.uv,base,dot(lateral,normalize(v.n)),f.eye_time.w);
+        }
+        if style>=140u && style<=142u {rgb+=boulevard_glint(v,n,base);}
+        if style==21u {
+            // The translucent cornea faces outward even when the captured
+            // iris mesh uses a separate inward-facing disc.
+            let cornea=faceForward(normalize(v.n),-view,normalize(v.n));
+            let catchlight=pow(saturate(dot(cornea,normalize(view+vec3f(-.139,.16,.02)))),189.);
+            let glimmer=pow(saturate(dot(cornea,normalize(view+vec3f(.156,.11,.04)))),641.);
+            rgb=rgb*1.75+day*base*.38+vec3f(1.,.94,.82)*(catchlight*1.68+.86*glimmer)*power;
+        }else if skin_tone {
+            rgb+=day*(vec3f(.106,.054,.024)*rim+vec3f(.062,.047,.031)*spec);
+        } else if style==23u {
+            // Two lobes for satin, with a cool narrow highlight at grazing angles.
+            let silk=dot(n,normalize(key+view));
+            rgb+=day*(.39*rim+.25*spec+.073*pow(saturate(silk),6.))*sqrt(base);
+        } else if style==22u {
+            // Comb the reflection into a narrow band transverse to the lock.
+            let tangent=normalize(vec3f(.0001,1.,.0001) - n*n.y);
+            let lobe=dot(tangent,normalize(view+fill));
+            let anisotropy=pow(saturate(1.-lobe*lobe),24.)*b;
+            rgb+=day*(vec3f(.049,.089,.158)*rim+.015*sqrt(base)+vec3f(.17,.14,.154)*anisotropy);
+        } else if style==25u || style==29u {
+            rgb+=day*(vec3f(.081,.142,.217)*rim+.036*sqrt(base));
+        }
+        if style==8u || (style>=115u && style<=117u) {
+            let wave=sin(35.*p.x+sin(14.*p.z+f.eye_time.w*3.)+f.eye_time.w*sqrt(f.weather.z+.01)*5.+v.uv.y*22.);
+            rgb+=day*glint*(.09+.16*rim+.10*wave*wave)+day*vec3f(.022,.11,.19)*(.5+.5*wave);
+        }
+        if style==9u {
+            // A vein running down each finger blooms only along the thin
+            // trailing film. Dispersion depends on the incident direction.
+            let u=abs(2.*v.uv.x-1.);
+            let thin=smoothstep(.865,1.,v.uv.y);
+            let stria=sin(63.*v.local.y+3.*sin(v.local.x*6.)+27.*v.local.z);
+            let phase=v.local.x*4.5+v.local.y*3.1+facing*4.7+stria*.38;
+            let opal=.5+.5*cos(phase+vec3f(0.,2.1,4.2));
+            let scatter=opal*opal*(.36+.31*stria)*(.91+.57*rim);
+            let scar=pow(saturate(u),10.);
+            let vein=pow(saturate(.5+.5*cos(74.*u+sin(18.*v.uv.y)*2.)),5.);
+            let film=vec3f(.172,.017,.025)*(.31+.08*stria)*(1.-u*u);
+            rgb+=film*(.38+vein*.51+rim)+scatter*(thin*thin+.12*vein+.39*scar);
+        }
+        if style==11u {
+            let a=v.local.y*6.+dot(n,vec3f(-.4,.9,.4))*3.6+v.local.z*3.;
+            let oil=.5+.5*cos(a+vec3f(.0,2.1,4.2));
+            let polish=saturate(.62+.38*sin(110.*v.local.y+36.*v.local.z));
+            rgb+=day*(.003+rim*(.062+.26*polish*polish))*oil*oil*oil;
+        }
+        if style==12u {
+            let stripe=pow(abs(sin(7.*n.x+3.*n.z+view.x)),28.);
+            rgb+=day*(vec3f(.19,.21,.34)*rim+vec3f(1.,.88,.64)*stripe*(.24+.52*rim));
+        }
+        if style==7u {
+            let threads=cos(p.y*26.+n.x*5.+vec3f(0.,2.1,4.2));
+            rgb+=day*(.8+1.94*rim)*(threads*.21+vec3f(.88,.81,.89));
+        }
     }
     if f.fabric.w>0. && abs(p.x)<10.4 && abs(p.z-.5)<8.75 {
         // The prism in the high window throws the same ribbon on both rugs.
@@ -320,8 +329,9 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
         rgb+=practical_light(p,n,view,base,rough,metal);
     }
     if f.contact.z>0. && (style<=5u || style==107u || style==108u) &&
-       abs(p.y)<.048 && n.y>.85 && textureDimensions(silhouettes).x==3072u {
-        rgb*=ground_contact(p);
+       abs(p.y)<.048 && n.y>.85 {
+        let shadow_size=textureDimensions(silhouettes);
+        if shadow_size.x!=shadow_size.y {rgb*=ground_contact(p);}
     }
     let fog=1.-exp(-(.013+.009*station+.008*studio)*max(length(p-eye)-3.2,0.)*f.air.y);
     return mix(rgb,vec3f(.065,.052,.124)*day*f.sky_tint.rgb+f.air.x*vec3f(.35,.47,.62),fog);

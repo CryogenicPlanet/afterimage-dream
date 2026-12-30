@@ -21,9 +21,14 @@ impl Bounds {
         hi: Vec2::ONE,
     };
 
+    fn aperture(self, f: &Frame, corners: [Vec3; 4]) -> Option<(Self, f32)> {
+        self.project(f, corners)
+            .filter(|&(_, pixels)| pixels >= 0.5)
+    }
+
     // Clip before dividing by w, including oblique approaches where the
     // eye is between the two jambs. Retain the last few cm to the threshold.
-    fn aperture(self, f: &Frame, corners: [Vec3; 4]) -> Option<(Self, f32)> {
+    fn project(self, f: &Frame, corners: [Vec3; 4]) -> Option<(Self, f32)> {
         // Use doubles for this small CPU polygon. At a millimetre from a
         // tilted opening, cancellation in world coordinates can cost pixels.
         let [x, y, z, w] =
@@ -71,7 +76,7 @@ impl Bounds {
             prev = q;
         }
         let pixels = area.abs() * 0.125 * f.screen[0] * f.screen[1];
-        (pixels >= 0.5).then_some((bounds, pixels))
+        Some((bounds, pixels))
     }
     fn scissor(self, f: &Frame) -> [u32; 4] {
         let size = Vec2::new(f.screen[0], f.screen[1]);
@@ -86,6 +91,19 @@ impl Bounds {
             .as_uvec2();
         [lo.x, lo.y, hi.x - lo.x, hi.y - lo.y]
     }
+}
+
+// A reflection receiver can cover a sample even if its projected area
+// is less than half a pixel. Keep the outer two pixels on all four sides.
+pub(super) fn receiver(f: &Frame, corners: [Vec3; 4]) -> Option<(Vec2, Vec2)> {
+    let edge = Vec2::ONE + 4. / Vec2::new(f.screen[0], f.screen[1]);
+    let (b, _) = Bounds {
+        lo: -edge,
+        hi: edge,
+    }
+    .project(f, corners)?;
+    let clamp = |p: Vec2| p.clamp(Vec2::NEG_ONE, Vec2::ONE);
+    Some((clamp(b.lo), clamp(b.hi)))
 }
 
 struct Pane {

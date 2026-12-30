@@ -2,7 +2,7 @@
 //! tile against this pass's reflected frustum, including the clip plane.
 //! The shadow atlas instead sees every stationary caster and separately
 //! just the moving instances, which may share the exact same mesh.
-use super::{Frame, Instance};
+use super::Instance;
 use glam::{Vec3, Vec4};
 use std::ops::Range;
 
@@ -15,10 +15,6 @@ pub(super) fn animated(i: &Instance) -> bool {
 pub(super) fn cell(i: &Instance) -> (i32, i32) {
     let p = i.transform.w_axis;
     ((p.x / 32.).floor() as i32, (p.z / 32.).floor() as i32)
-}
-pub(super) fn planes(view: &Frame) -> [Vec4; 7] {
-    let [x, y, z, w] = view.vp.transpose().to_cols_array_2d().map(Vec4::from_array);
-    [w + x, w - x, w + y, w - y, z, w - z, view.clip]
 }
 struct Tile {
     span: Range<u32>,

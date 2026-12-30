@@ -1,6 +1,11 @@
 //! GPUI owns the window, events and HUD. On macOS its native-view primitive
 //! composites a wgpu surface under the UI with no GPU → CPU round trip.
-use crate::{data::Resources, render::Renderer, stage::View};
+use crate::{
+    data::Resources,
+    graphics::Graphics,
+    render::{Renderer, SurfaceFrame},
+    stage::View,
+};
 use anyhow::Result;
 use gpui::{
     AnyElement, App, IntoElement, MouseMoveEvent, NativeView, ObjectFit, RenderImage, Styled,
@@ -8,51 +13,160 @@ use gpui::{
 };
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
 struct Embedded {
-    // The surface must be dropped before the retain held by NativeView.
     surface: wgpu::Surface<'static>,
     view: NativeView,
 }
 pub type Album = [Option<Arc<RenderImage>>; 2];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SceneStamp {
+    pub generation: u64,
+    pub step_no: u32,
+    pub ui_time: u32,
+    pub started: bool,
+    pub invitation: bool,
+    pub outcome: i32,
+    pub depth: u8,
+    pub revision: u64,
+    pub layout: Option<u64>,
+    pub camera: [u32; 6],
+    pub size: [u32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawPlan {
+    Render,
+    Reuse,
+    Defer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawOutcome {
+    Presented,
+    Reused,
+    Deferred,
+    Occluded,
+}
+
+impl DrawOutcome {
+    fn retry(self, running: bool, settling: bool) -> bool {
+        self != Self::Occluded && (self == Self::Deferred || running || settling)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Pacer {
+    last_stamp: Option<SceneStamp>,
+    // Native macOS views start 0x0 and hidden until GPUI's first MacWindow::draw
+    // applies layout. Requiring two completed presents ensures one lands after
+    // the NSView is sized and visible.
+    settled_presents: u8,
+    // An input-driven GPUI redraw can land after GPU completion but before
+    // scanout. Don't ask Metal for another drawable until the display tick.
+    waiting_for_tick: bool,
+}
+impl Pacer {
+    pub(crate) const MAX_IN_FLIGHT: u64 = 2;
+
+    pub(crate) fn needs_settle(&self, native: bool) -> bool {
+        native && self.settled_presents < 2
+    }
+
+    pub(crate) fn plan(
+        &self,
+        native: bool,
+        paced: bool,
+        live: bool,
+        stamp: SceneStamp,
+        in_flight: u64,
+        has_backing: bool,
+    ) -> DrawPlan {
+        let scene_changed =
+            self.last_stamp != Some(stamp) || self.needs_settle(native) || !has_backing;
+        if !live && !scene_changed {
+            return DrawPlan::Reuse;
+        }
+        if paced && native && has_backing && self.waiting_for_tick {
+            return DrawPlan::Defer;
+        }
+        if paced && native && has_backing && in_flight != 0 {
+            // A one-frame fence reduces even 17 ms of work to 30 Hz at
+            // 60 Hz. Allow a single successor while this view is animating,
+            // never a duplicate draw from input or a resize behind old work.
+            let successor = live
+                && self.last_stamp.is_some_and(|last| {
+                    last != stamp && last.size == stamp.size && last.generation == stamp.generation
+                });
+            if !successor || in_flight >= Self::MAX_IN_FLIGHT {
+                return DrawPlan::Defer;
+            }
+        }
+        DrawPlan::Render
+    }
+
+    pub(crate) fn record_present(&mut self, stamp: SceneStamp) {
+        self.last_stamp = Some(stamp);
+        self.settled_presents = self.settled_presents.saturating_add(1);
+    }
+}
+
 pub struct Display {
     pub album: Album,
     pub clear_album: bool,
+    // Drop order: unconfigure and drop the wgpu surface before both the
+    // renderer's device and the NativeView retaining the NSView.
+    surface: Option<wgpu::Surface<'static>>,
     renderer: Renderer,
-    embedded: Option<Embedded>,
+    graphics: Graphics,
+    applied_quality: (u8, u8),
+    view: Option<NativeView>,
     image: Option<Arc<RenderImage>>,
+    pacer: Pacer,
     pub frames: u64,
     pub presented: u64,
+    pub deferred: u64,
+    pub reused: u64,
 }
 impl Display {
     pub fn new(
         resources: &Resources,
         portable: bool,
+        graphics: Graphics,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self> {
+        let graphics = graphics.sanitized();
         let instance = wgpu::Instance::default();
         #[cfg(target_os = "macos")]
-        let embedded = if portable {
-            None
+        let (surface, view) = if portable {
+            (None, None)
         } else {
             match mac::embed(&instance, window, cx) {
-                Ok(view) => Some(view),
+                Ok(Embedded { surface, view }) => (Some(surface), Some(view)),
                 Err(e) => {
                     eprintln!("Native surface unavailable ({e:#}), using image presentation");
-                    None
+                    (None, None)
                 }
             }
         };
         #[cfg(not(target_os = "macos"))]
-        let embedded = {
+        let (surface, view) = {
             let _ = (cx, portable);
-            None::<Embedded>
+            (None::<wgpu::Surface<'static>>, None::<NativeView>)
         };
-        let surface = embedded.as_ref().map(|n| &n.surface);
-        let [w, h] = dimensions(window, embedded.is_some());
-        let mut renderer = Renderer::new(resources, &instance, surface, w, h)?;
-        renderer.resize(w, h, surface)?;
+        let [w, h] = dimensions(window, surface.is_some(), graphics);
+        let applied_quality = graphics.quality_args();
+        let mut renderer = Renderer::with_quality(
+            resources,
+            &instance,
+            surface.as_ref(),
+            w,
+            h,
+            applied_quality,
+        )?;
+        renderer.resize(w, h, surface.as_ref())?;
         eprintln!(
             "GPUI presentation via {}",
             if surface.is_some() {
@@ -62,14 +176,40 @@ impl Display {
             }
         );
         Ok(Self {
+            surface,
             renderer,
-            embedded,
+            graphics,
+            applied_quality,
+            view,
             image: None,
+            pacer: Pacer::default(),
             album: Default::default(),
             clear_album: false,
             frames: 0,
             presented: 0,
+            deferred: 0,
+            reused: 0,
         })
+    }
+    pub fn set_graphics(&mut self, graphics: Graphics) {
+        let graphics = graphics.sanitized();
+        self.graphics = graphics;
+        let quality = graphics.quality_args();
+        if quality != self.applied_quality {
+            graphics.apply_to_renderer(&mut self.renderer);
+            self.applied_quality = quality;
+            self.pacer.last_stamp = None;
+        }
+    }
+    pub fn render_size(&self) -> [u32; 2] {
+        self.renderer.size()
+    }
+    pub fn is_native(&self) -> bool {
+        self.surface.is_some()
+    }
+    #[cfg(any(test, feature = "ui-checks"))]
+    pub fn applied_quality(&self) -> (u8, u8) {
+        self.applied_quality
     }
     pub fn develop(&mut self, g: &mut crate::game::Game, window: &mut Window) -> Result<()> {
         if std::mem::take(&mut self.clear_album) {
@@ -100,18 +240,87 @@ impl Display {
         }
         Ok(())
     }
-    pub fn draw(&mut self, view: View<'_>, window: &mut Window) -> Result<AnyElement> {
-        let [w, h] = dimensions(window, self.embedded.is_some());
-        if [w, h] != self.renderer.size() {
-            self.renderer
-                .resize(w, h, self.embedded.as_ref().map(|n| &n.surface))?;
+    pub(crate) fn target_size(&self, window: &mut Window) -> [u32; 2] {
+        dimensions(window, self.surface.is_some(), self.graphics)
+    }
+    pub(crate) fn schedule_tick(&mut self, outcome: DrawOutcome, running: bool) -> bool {
+        if self.pacer.waiting_for_tick
+            || !outcome.retry(running, self.pacer.needs_settle(self.is_native()))
+        {
+            return false;
         }
+        self.pacer.waiting_for_tick = true;
+        true
+    }
+    pub(crate) fn begin_tick(&mut self) {
+        self.pacer.waiting_for_tick = false;
+    }
+    fn existing_element(&self) -> AnyElement {
+        if let Some(view) = &self.view {
+            return view.clone().into_any_element();
+        }
+        let data = self
+            .image
+            .clone()
+            .expect("portable backing image exists when reusing or deferring");
+        img(data)
+            .size_full()
+            .object_fit(ObjectFit::Fill)
+            .into_any_element()
+    }
+    pub(crate) fn draw<'a>(
+        &mut self,
+        window: &mut Window,
+        paced: bool,
+        live: bool,
+        stamp: SceneStamp,
+        build_view: impl FnOnce() -> View<'a>,
+    ) -> Result<(AnyElement, DrawOutcome)> {
+        let native = self.surface.is_some();
+        let has_backing = if native {
+            self.view.is_some()
+        } else {
+            self.image.is_some()
+        };
+        let in_flight = if paced && native {
+            self.renderer.in_flight()
+        } else {
+            0
+        };
         self.frames += 1;
-        if let Some(native) = &self.embedded {
-            if self.renderer.present(view, &native.surface)? {
-                self.presented += 1;
+        match self
+            .pacer
+            .plan(native, paced, live, stamp, in_flight, has_backing)
+        {
+            DrawPlan::Reuse => {
+                self.reused += 1;
+                return Ok((self.existing_element(), DrawOutcome::Reused));
             }
-            return Ok(native.view.clone().into_any_element());
+            DrawPlan::Defer => {
+                self.deferred += 1;
+                return Ok((self.existing_element(), DrawOutcome::Deferred));
+            }
+            DrawPlan::Render => {}
+        }
+        let [w, h] = stamp.size;
+        if [w, h] != self.renderer.size() {
+            self.renderer.resize(w, h, self.surface.as_ref())?;
+        }
+        let view = build_view();
+        if let Some(surface) = &self.surface {
+            let outcome = match self.renderer.present(view, surface)? {
+                SurfaceFrame::Presented => {
+                    self.presented += 1;
+                    self.pacer.record_present(stamp);
+                    DrawOutcome::Presented
+                }
+                SurfaceFrame::Retry => {
+                    self.deferred += 1;
+                    DrawOutcome::Deferred
+                }
+                SurfaceFrame::Occluded => DrawOutcome::Occluded,
+            };
+            return Ok((self.existing_element(), outcome));
         }
         let frame = image::Frame::new(self.renderer.readback(view, true)?);
         let data = Arc::new(RenderImage::new(vec![frame]));
@@ -119,27 +328,28 @@ impl Display {
             let _ = window.drop_image(old);
         }
         self.presented += 1;
-        Ok(img(data)
-            .size_full()
-            .object_fit(ObjectFit::Fill)
-            .into_any_element())
+        self.pacer.record_present(stamp);
+        Ok((
+            img(data)
+                .size_full()
+                .object_fit(ObjectFit::Fill)
+                .into_any_element(),
+            DrawOutcome::Presented,
+        ))
     }
     #[cfg(feature = "ui-checks")]
     pub fn native(&self) -> bool {
-        self.embedded.is_some()
+        self.is_native()
     }
 }
-fn dimensions(window: &mut Window, native: bool) -> [u32; 2] {
+fn dimensions(window: &mut Window, native: bool, graphics: Graphics) -> [u32; 2] {
     let size = window.viewport_size();
-    let w = f32::from(size.width).max(16.);
-    let h = f32::from(size.height).max(16.);
-    // Leave enough bandwidth to composite the full-resolution GPUI overlay.
-    let pixel_budget = if native { 3_200_000. } else { 1_300_000. };
-    let factor = window.scale_factor().min((pixel_budget / (w * h)).sqrt());
-    [
-        (w * factor).round().max(2.) as u32,
-        (h * factor).round().max(2.) as u32,
-    ]
+    graphics.scaled_dimensions(
+        f32::from(size.width),
+        f32::from(size.height),
+        window.scale_factor(),
+        native,
+    )
 }
 
 #[derive(Default)]
@@ -148,6 +358,8 @@ pub struct Pointer {
     skip: bool,
     relative: bool,
     last: Option<(f32, f32)>,
+    #[cfg(target_os = "macos")]
+    last_event: Option<(usize, u64)>,
 }
 impl Pointer {
     pub fn grab(&mut self) {
@@ -157,6 +369,7 @@ impl Pointer {
         #[cfg(target_os = "macos")]
         {
             self.relative = mac::lock();
+            self.last_event = None;
         }
         self.captured = true;
         self.skip = true;
@@ -171,6 +384,10 @@ impl Pointer {
         self.captured = false;
         self.skip = false;
         self.last = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.last_event = None;
+        }
     }
     pub fn delta(&mut self, e: &MouseMoveEvent) -> Option<(f32, f32)> {
         if !self.captured {
@@ -183,7 +400,7 @@ impl Pointer {
         }
         #[cfg(target_os = "macos")]
         if self.relative {
-            return mac::delta();
+            return mac::delta(&mut self.last_event);
         }
         old.map(|a| (p.0 - a.0, p.1 - a.1))
     }
@@ -197,9 +414,23 @@ impl Drop for Pointer {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn accept_motion_event(
+    kind: usize,
+    token: (usize, u64),
+    last_event: &mut Option<(usize, u64)>,
+) -> bool {
+    // NSEventType: MouseMoved=5, LeftMouseDragged=6, RightMouseDragged=7, OtherMouseDragged=27.
+    if !matches!(kind, 5 | 6 | 7 | 27) || *last_event == Some(token) {
+        return false;
+    }
+    *last_event = Some(token);
+    true
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::Embedded;
+    use super::{Embedded, accept_motion_event};
     use anyhow::Result;
     use gpui::{App, NativeView, Window, rgb};
     use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
@@ -246,18 +477,326 @@ mod mac {
             let _: () = msg_send![class!(NSCursor), unhide];
         }
     }
-    pub(super) fn delta() -> Option<(f32, f32)> {
-        // Consult exactly the event currently being dispatched. Reading
-        // absolute coordinates after disassociating the pointer returns zero.
+    pub(super) fn delta(last_event: &mut Option<(usize, u64)>) -> Option<(f32, f32)> {
+        // Consult only a live mouse-motion NSEvent currently being dispatched,
+        // and ignore replayed events (e.g., GPUI's synthetic_drag timer).
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
             let event: *mut AnyObject = msg_send![app, currentEvent];
             if event.is_null() {
                 return None;
             }
+            let kind: usize = msg_send![event, type];
+            let timestamp: f64 = msg_send![event, timestamp];
+            if !accept_motion_event(kind, (event as usize, timestamp.to_bits()), last_event) {
+                return None;
+            }
             let x: f64 = msg_send![event, deltaX];
             let y: f64 = msg_send![event, deltaY];
             Some((x as f32, y as f32))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stamp(step_no: u32, size: [u32; 2]) -> SceneStamp {
+        SceneStamp {
+            generation: 1,
+            step_no,
+            ui_time: (step_no as f32 / 60.).to_bits(),
+            started: true,
+            invitation: false,
+            outcome: 0,
+            depth: 0,
+            revision: 1,
+            layout: None,
+            camera: [0; 6],
+            size,
+        }
+    }
+
+    #[test]
+    fn slow_gpu_overlaps_one_frame_and_never_accepts_a_third() {
+        use std::collections::VecDeque;
+        for (hz, gpu_ms) in [(60., 17.), (60., 24.5), (120., 24.5)] {
+            let mut pacer = Pacer::default();
+            let mut done: VecDeque<f64> = VecDeque::new();
+            let mut submitted = 0;
+            for tick in 0..120 {
+                let now = tick as f64 * 1000. / hz;
+                while done.front().is_some_and(|finished| *finished <= now) {
+                    done.pop_front();
+                }
+                let s = stamp(tick, [2263, 1414]);
+                match pacer.plan(true, true, true, s, done.len() as u64, true) {
+                    DrawPlan::Render => {
+                        let ready = (now + 2.).max(done.back().copied().unwrap_or(0.));
+                        done.push_back(ready + gpu_ms);
+                        assert!(done.len() <= 2);
+                        submitted += 1;
+                        pacer.record_present(s);
+                    }
+                    DrawPlan::Defer => assert_eq!(done.len(), 2),
+                    DrawPlan::Reuse => panic!("Live frame was never submitted"),
+                }
+            }
+            let available = 120. * 1000. / hz / gpu_ms;
+            assert!((submitted as f64 - available).abs() < 2.);
+        }
+    }
+
+    #[test]
+    fn display_tick_guards_against_input_after_fast_gpu_completion() {
+        let mut pacer = Pacer::default();
+        let a = stamp(40, [1024, 768]);
+        pacer.record_present(a);
+        let mut b = a;
+        b.camera[3] = 0.4f32.to_bits();
+        pacer.waiting_for_tick = true;
+        assert_eq!(pacer.plan(true, true, true, b, 0, true), DrawPlan::Defer);
+        pacer.waiting_for_tick = false;
+        assert_eq!(pacer.plan(true, true, true, b, 0, true), DrawPlan::Render);
+        // Inactive resize and layer recovery still get a chance to finish.
+        assert!(DrawOutcome::Deferred.retry(false, false));
+        assert!(DrawOutcome::Presented.retry(false, true));
+        assert!(!DrawOutcome::Reused.retry(false, false));
+        assert!(!DrawOutcome::Occluded.retry(true, true));
+    }
+
+    #[test]
+    fn fast_gpu_runs_full_60hz_under_native_true() {
+        // 13.5 ms GPU + 1.9 ms CPU finishes inside one 16.67 ms refresh.
+        let mut pacer = Pacer::default();
+        let mut done_ms: Option<f64> = None;
+        let mut presents = 0u32;
+        for tick in 0..12u32 {
+            let now_ms = tick as f64 * (1000. / 60.);
+            if done_ms.is_some_and(|done| now_ms >= done) {
+                done_ms = None;
+            }
+            let in_flight = u64::from(done_ms.is_some());
+            let s = stamp(tick, [2263, 1414]);
+            assert_eq!(
+                pacer.plan(true, true, true, s, in_flight, true),
+                DrawPlan::Render
+            );
+            pacer.record_present(s);
+            done_ms = Some(now_ms + 1.9 + 13.5);
+            presents += 1;
+        }
+        assert_eq!(presents, 12);
+    }
+
+    #[test]
+    fn static_screens_settle_then_reuse_and_redraw_on_story_resize_or_end_for_native_true_and_false()
+     {
+        for native in [true, false] {
+            let mut pacer = Pacer::default();
+            let mut has_backing = native;
+            let mut cover = stamp(0, [1280, 800]);
+            cover.started = false;
+            cover.invitation = true;
+
+            // First draw always renders.
+            assert_eq!(
+                pacer.plan(native, true, false, cover, 0, has_backing),
+                DrawPlan::Render
+            );
+            pacer.record_present(cover);
+            has_backing = true;
+
+            if native {
+                // Native mode requires a second settled present once NSView layout applies,
+                // deferring if the first frame is still in flight.
+                assert!(pacer.needs_settle(true));
+                assert_eq!(
+                    pacer.plan(true, true, false, cover, 1, true),
+                    DrawPlan::Defer
+                );
+                assert_eq!(
+                    pacer.plan(true, true, false, cover, 0, true),
+                    DrawPlan::Render
+                );
+                pacer.record_present(cover);
+                assert!(!pacer.needs_settle(true));
+            } else {
+                assert!(!pacer.needs_settle(false));
+            }
+
+            // Subsequent hover / notes / pause redraws with identical stamp reuse the backing.
+            assert_eq!(
+                pacer.plan(native, true, false, cover, 0, has_backing),
+                DrawPlan::Reuse
+            );
+
+            // Story switch bumps generation: must render (or defer while GPU busy on native).
+            let mut story2 = cover;
+            story2.generation += 1;
+            if native {
+                assert_eq!(
+                    pacer.plan(true, true, false, story2, 1, true),
+                    DrawPlan::Defer
+                );
+            }
+            assert_eq!(
+                pacer.plan(native, true, false, story2, 0, has_backing),
+                DrawPlan::Render
+            );
+            pacer.record_present(story2);
+            assert_eq!(
+                pacer.plan(native, true, false, story2, 0, has_backing),
+                DrawPlan::Reuse
+            );
+
+            // Resize forces a redraw (deferred until idle in native mode to avoid blocking drag).
+            let mut resized = story2;
+            resized.size = [1600, 1000];
+            if native {
+                assert_eq!(
+                    pacer.plan(true, true, false, resized, 1, true),
+                    DrawPlan::Defer
+                );
+            }
+            assert_eq!(
+                pacer.plan(native, true, false, resized, 0, has_backing),
+                DrawPlan::Render
+            );
+            pacer.record_present(resized);
+
+            // Ending transition (step/outcome changed, live=false) renders final frame once.
+            let mut ended = resized;
+            ended.step_no = 1500;
+            ended.ui_time = 25.0_f32.to_bits();
+            ended.started = true;
+            ended.invitation = false;
+            ended.outcome = 1;
+            assert_eq!(
+                pacer.plan(native, true, false, ended, 0, has_backing),
+                DrawPlan::Render
+            );
+            pacer.record_present(ended);
+            assert_eq!(
+                pacer.plan(native, true, false, ended, 0, has_backing),
+                DrawPlan::Reuse
+            );
+        }
+    }
+
+    #[test]
+    fn unpaced_smoke_never_defers_on_in_flight_for_native_true_and_false() {
+        for native in [true, false] {
+            let mut pacer = Pacer::default();
+            let s0 = stamp(1, [1280, 800]);
+            assert_eq!(
+                pacer.plan(native, false, true, s0, 1, native),
+                DrawPlan::Render
+            );
+            pacer.record_present(s0);
+            let s1 = stamp(2, [1280, 800]);
+            assert_eq!(
+                pacer.plan(native, false, true, s1, 1, true),
+                DrawPlan::Render
+            );
+        }
+    }
+
+    #[test]
+    fn chat_input_mid_frame_defers_duplicate_3d_in_native_mode() {
+        let mut pacer = Pacer::default();
+        let s0 = stamp(10, [2263, 1414]);
+        assert_eq!(pacer.plan(true, true, true, s0, 0, true), DrawPlan::Render);
+        pacer.record_present(s0);
+        // Keystroke triggers draw_after_input while Frame 10 is still on the GPU.
+        assert_eq!(pacer.plan(true, true, true, s0, 1, true), DrawPlan::Defer);
+    }
+
+    #[test]
+    fn resize_and_restart_wait_for_the_old_drawables_even_in_play() {
+        let mut pacer = Pacer::default();
+        pacer.record_present(stamp(0, [2263, 1414]));
+        let frame = stamp(1, [2263, 1414]);
+        let mut restart = frame;
+        restart.generation += 1;
+        for changed in [stamp(1, [1697, 1061]), restart] {
+            assert_eq!(
+                pacer.plan(true, true, true, changed, 1, true),
+                DrawPlan::Defer
+            );
+            assert_eq!(
+                pacer.plan(true, true, true, changed, 0, true),
+                DrawPlan::Render
+            );
+        }
+        assert_eq!(
+            pacer.plan(true, true, true, frame, 1, true),
+            DrawPlan::Render
+        );
+        assert_eq!(
+            pacer.plan(true, true, true, frame, 2, true),
+            DrawPlan::Defer
+        );
+    }
+
+    #[test]
+    fn failed_native_acquire_retries_instead_of_marking_settled() {
+        let mut pacer = Pacer::default();
+        let mut cover = stamp(0, [1280, 800]);
+        cover.started = false;
+        cover.invitation = true;
+        assert_eq!(
+            pacer.plan(true, true, false, cover, 0, true),
+            DrawPlan::Render
+        );
+        // Simulate a failed acquire (Lost/Outdated/Occluded): record_present is NOT called.
+        assert!(pacer.needs_settle(true));
+        assert_eq!(
+            pacer.plan(true, true, false, cover, 0, true),
+            DrawPlan::Render
+        );
+        pacer.record_present(cover);
+        assert!(pacer.needs_settle(true));
+        pacer.record_present(cover);
+        assert!(!pacer.needs_settle(true));
+        assert_eq!(
+            pacer.plan(true, true, false, cover, 0, true),
+            DrawPlan::Reuse
+        );
+    }
+
+    #[test]
+    fn motion_event_filter_rejects_non_mouse_and_replayed_synthetic_drags() {
+        let mut last = None;
+        // KeyDown (10) and FlagsChanged (12) must never be queried for deltaX/deltaY.
+        assert!(!accept_motion_event(
+            10,
+            (0x1000, 1.0_f64.to_bits()),
+            &mut last
+        ));
+        assert!(!accept_motion_event(
+            12,
+            (0x1001, 2.0_f64.to_bits()),
+            &mut last
+        ));
+        assert!(last.is_none());
+        // Genuine LeftMouseDragged (6) is accepted once; synthetic_drag replay is ignored.
+        assert!(accept_motion_event(
+            6,
+            (0x2000, 3.0_f64.to_bits()),
+            &mut last
+        ));
+        assert!(!accept_motion_event(
+            6,
+            (0x2000, 3.0_f64.to_bits()),
+            &mut last
+        ));
+        // A new MouseMoved (5) event with a new timestamp is accepted.
+        assert!(accept_motion_event(
+            5,
+            (0x2000, 4.0_f64.to_bits()),
+            &mut last
+        ));
     }
 }

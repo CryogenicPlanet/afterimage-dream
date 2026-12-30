@@ -325,6 +325,7 @@ impl Draft {
 impl Host {
     pub(super) fn writing(&self) -> bool {
         !self.book.open
+            && !self.graphics_menu.open
             && self
                 .game
                 .as_ref()

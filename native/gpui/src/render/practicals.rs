@@ -172,6 +172,7 @@ impl Emitter {
 pub(super) fn lighting<'a>(
     v: &View,
     eye: Vec3,
+    atlas: Atlas,
     design: impl Fn(Shape) -> &'a Design,
     visible: impl Fn(Vec4) -> bool,
 ) -> ([Light; 4], Vec4) {
@@ -210,7 +211,7 @@ pub(super) fn lighting<'a>(
     hi = hi.min(eye.xz() + window);
     let contact = if hi.cmpgt(lo).all() {
         // Stationary texels even while the camera walks or the arm rotates.
-        let grid = vec2(64., 32.);
+        let grid = atlas.contact_grid();
         let p = ((lo + hi) * 0.5 * grid).round() / grid;
         let e = (hi - lo) * 0.5 + 0.03;
         Vec4::new(p.x, p.y, e.x, e.y)
@@ -221,11 +222,61 @@ pub(super) fn lighting<'a>(
 }
 
 // Reserve a strip below the 3072 × 2304 key for two six-face shadows
-// and a 768 × 256 contact map. The lighting pass already uses all 16
-// sampled texture slots on WebGPU. Mirrors read the same world-space atlas.
+// and a 768 × 256 contact map. All regions scale uniformly by 1, 1/2
+// or 1/4 so normalized atlas UVs remain exact across shadow presets.
+// The lighting pass already uses all 16 sampled texture slots on WebGPU.
+// Mirrors read the same world-space atlas.
+pub(super) const KEY_W: u32 = 3072;
+pub(super) const KEY_H: u32 = 2304;
 pub(super) const STRIP: u32 = 256;
 const FACE: u32 = 192;
 const FACES: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Atlas {
+    divisor: u32,
+}
+impl Atlas {
+    pub const fn new(shadows: u8) -> Self {
+        Self {
+            divisor: match shadows {
+                0 => 4,
+                1 => 2,
+                _ => 1,
+            },
+        }
+    }
+    pub const fn width(self) -> u32 {
+        KEY_W / self.divisor
+    }
+    pub const fn height(self) -> u32 {
+        (KEY_H + STRIP) / self.divisor
+    }
+    pub const fn key_width(self) -> u32 {
+        KEY_W / self.divisor
+    }
+    pub const fn key_height(self) -> u32 {
+        KEY_H / self.divisor
+    }
+    pub const fn strip(self) -> u32 {
+        STRIP / self.divisor
+    }
+    pub const fn face(self) -> u32 {
+        FACE / self.divisor
+    }
+    pub const fn contact_x(self) -> u32 {
+        (FACES as u32 * FACE) / self.divisor
+    }
+    pub const fn contact_w(self) -> u32 {
+        (KEY_W - FACES as u32 * FACE) / self.divisor
+    }
+    pub const fn valley(self) -> u32 {
+        super::SHADOW_SIZE / self.divisor
+    }
+    pub fn contact_grid(self) -> Vec2 {
+        vec2(64., 32.) / self.divisor as f32
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -272,10 +323,17 @@ impl Cameras {
         Self { faces }
     }
 
-    pub fn key(&self, r: &mut gpu::RenderPass) {
+    pub fn key(&self, r: &mut gpu::RenderPass, atlas: Atlas) {
         // The first binding stays zero-initialized for the fixed key.
         r.set_bind_group(1, &self.faces[0].1, &[]);
-        r.set_viewport(0., 0., 3072., 2304., 0., 1.);
+        r.set_viewport(
+            0.,
+            0.,
+            atlas.key_width() as f32,
+            atlas.key_height() as f32,
+            0.,
+            1.,
+        );
     }
 
     pub fn draw(
@@ -283,6 +341,7 @@ impl Cameras {
         q: &gpu::Queue,
         r: &mut gpu::RenderPass,
         view: &Frame,
+        atlas: Atlas,
         mut draw: impl FnMut(&mut gpu::RenderPass, Option<(usize, &venue::Frustum)>),
     ) {
         if view.contact.z == 0. && view.practicals[0].center.w == 0. {
@@ -300,6 +359,7 @@ impl Cameras {
             );
             r.set_bind_group(1, group, &[]);
         };
+        let strip_y = atlas.key_height() as f32;
         if view.contact.z > 0. {
             // View the first 34 cm from below. Feet register at their own
             // height even when a tabletop blocks the overhead projection.
@@ -312,9 +372,17 @@ impl Cameras {
                 Vec4::new(-2. * x / w, 2. * z / h, 0.15, 1.),
             );
             bind(r, 1, vp, 1);
-            r.set_viewport(2304., 2304., 768., 256., 0., 1.);
+            r.set_viewport(
+                atlas.contact_x() as f32,
+                strip_y,
+                atlas.contact_w() as f32,
+                atlas.strip() as f32,
+                0.,
+                1.,
+            );
             draw(r, None);
         }
+        let face = atlas.face();
         let mut camera = *view;
         for i in 0..FACES {
             let light = view.practicals[i / 6];
@@ -324,10 +392,10 @@ impl Cameras {
             camera.vp = projection(light, i % 6);
             bind(r, i + 2, camera.vp, 2);
             r.set_viewport(
-                (i as u32 * FACE) as f32,
-                2304.,
-                FACE as f32,
-                FACE as f32,
+                (i as u32 * face) as f32,
+                strip_y,
+                face as f32,
+                face as f32,
                 0.,
                 1.,
             );
@@ -355,7 +423,13 @@ mod tests {
                 designs.insert(key, Design::new(batch, key));
             }
         }
-        lighting(v, Vec3::ZERO, |key| &designs[&key], |_| visible)
+        lighting(
+            v,
+            Vec3::ZERO,
+            Atlas::new(2),
+            |key| &designs[&key],
+            |_| visible,
+        )
     }
 
     fn sample(v: &View) -> Vec<Light> {
@@ -461,6 +535,25 @@ mod tests {
                 ),
                 "{face} {pos:?}"
             );
+        }
+    }
+
+    #[test]
+    fn scaled_shadow_atlas_preserves_exact_subregion_ratios() {
+        for (tier, w, h, valley) in [
+            (2, 3072, 2560, 2048),
+            (1, 1536, 1280, 1024),
+            (0, 768, 640, 512),
+        ] {
+            let a = Atlas::new(tier);
+            assert_eq!((a.width(), a.height(), a.valley()), (w, h, valley));
+            assert_ne!(a.width(), a.height());
+            assert_eq!(a.key_width(), a.width());
+            assert_eq!(a.key_height() + a.strip(), a.height());
+            assert_eq!(a.key_height() * 10, a.height() * 9);
+            assert_eq!(a.face() * FACES as u32, a.contact_x());
+            assert_eq!(a.contact_x() + a.contact_w(), a.width());
+            assert!(a.face() <= a.strip());
         }
     }
 }

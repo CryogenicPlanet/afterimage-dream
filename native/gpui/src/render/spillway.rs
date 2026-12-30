@@ -4,7 +4,7 @@ use super::*;
 use crate::geometry::{Instance, Paint, hash};
 use dream_scenery::{
     Asset, Part, Vertex,
-    vista::{Bend, Landscape, Site, Vista},
+    vista::{Landscape, Site, Vista},
 };
 use glam::{Vec2, Vec3Swizzles, vec2, vec3};
 
@@ -59,20 +59,15 @@ impl Spillways {
     pub(in crate::render) fn draw(
         &self,
         r: &mut gpu::RenderPass,
-        view: &Frame,
+        view: &venue::Frustum,
         pipeline: &gpu::RenderPipeline,
         bindings: &gpu::BindGroup,
     ) {
         let (Some(mesh), Some(Outlets { data, strip, wash })) = (&self.mesh, &self.active) else {
             return;
         };
-        let planes = visibility::planes(view);
-        let bend = Bend {
-            bend: view.bend,
-            hinge: view.hinge,
-        };
         let mut bound = false;
-        strip.visible(Some(&planes), bend, false, |range| {
+        strip.visible(Some(&view.planes), view.bend, false, |range| {
             if !bound {
                 r.set_pipeline(pipeline);
                 r.set_bind_group(0, bindings, &[]);

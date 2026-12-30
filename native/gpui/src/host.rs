@@ -1,15 +1,19 @@
 //! GPUI drives events and frame pacing. The game is independent of GPUI and
 //! model I/O, so snapshots, replay tests and live play share one simulation.
 mod book;
+#[cfg(feature = "ui-checks")]
+mod cadence;
 mod compose;
+mod graphics;
 mod invitation;
 use crate::{
     bridge::Company,
     data::{MISSIONS, Resources},
     game::{Channel, Game, Input, Mode},
+    graphics::{FrameMeter, Graphics, PrefsStore},
     hud,
     journal::{Journal, runs_dir},
-    present::{Display, Pointer},
+    present::{Display, DrawOutcome, Pointer, SceneStamp},
 };
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -30,6 +34,7 @@ pub struct Launch {
     pub portable: bool,
     pub smoke: Option<PathBuf>,
     pub size: [u32; 2],
+    pub prefs: PrefsStore,
 }
 
 pub struct Host {
@@ -44,8 +49,14 @@ pub struct Host {
     held: BTreeSet<String>,
     draft: compose::Draft,
     book: book::Browser,
+    graphics: Graphics,
+    prefs: PrefsStore,
+    graphics_menu: graphics::Menu,
+    frame_meter: FrameMeter,
     restore: bool,
     last: Instant,
+    scene_generation: u64,
+    paced: bool,
     failure: Option<String>,
     config: Launch,
 }
@@ -64,12 +75,16 @@ impl Host {
                 state.audio.silence();
                 state.release();
                 state.restore = false;
-                state.last = Instant::now();
+                state.frame_meter.note_discontinuity();
             }
+            state.last = Instant::now();
             cx.notify();
         })
         .detach();
-        let display = Display::new(&config.res, config.portable, window, cx);
+        let prefs = config.prefs.clone();
+        let loaded = prefs.load();
+        let graphics = loaded.graphics;
+        let display = Display::new(&config.res, config.portable, graphics, window, cx);
         let failure = display.as_ref().err().map(|e| format!("{e:#}"));
         let seed = config.seed;
         let company = Company::new(&config.res, config.offline).with_models(config.models);
@@ -85,8 +100,14 @@ impl Host {
             held: BTreeSet::new(),
             draft: compose::Draft::default(),
             book: book::Browser::default(),
+            graphics,
+            prefs,
+            graphics_menu: graphics::Menu::with_notice(loaded.warning),
+            frame_meter: FrameMeter::new(),
             restore: false,
             last: Instant::now(),
+            scene_generation: 0,
+            paced: config.smoke.is_none(),
             failure,
             config,
         };
@@ -104,8 +125,11 @@ impl Host {
         }
         self.draft.clear();
         self.book.open = false;
+        self.graphics_menu.open = false;
+        self.frame_meter.note_discontinuity();
         self.restore = false;
         self.last = Instant::now();
+        self.scene_generation = self.scene_generation.wrapping_add(1);
         let game = Game::new(seed).or_else(|err| {
             if seed == 42 {
                 return Err(err);
@@ -158,6 +182,9 @@ impl Host {
         }
     }
     fn prompt(&mut self, mode: Mode) {
+        if matches!(mode, Mode::Paused | Mode::Notes(_)) {
+            self.frame_meter.note_discontinuity();
+        }
         self.restore = self.pointer.captured;
         self.release();
         self.draft = compose::Draft::for_mode(mode);
@@ -170,13 +197,23 @@ impl Host {
     }
     fn resume(&mut self, window: &Window) {
         self.book.open = false;
-        self.game.as_mut().unwrap().mode(Mode::Play);
+        let g = self.game.as_mut().unwrap();
+        let was_paused = matches!(g.mode, Mode::Paused | Mode::Notes(_));
+        g.mode(Mode::Play);
+        if was_paused {
+            self.frame_meter.note_discontinuity();
+            self.last = Instant::now();
+        }
         if self.restore {
             self.capture(window);
         }
         self.restore = false;
     }
     fn click(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.graphics_menu.open {
+            self.close_graphics(window, cx);
+            return;
+        }
         if self.choosing_provider {
             self.choosing_provider = false;
             cx.notify();
@@ -210,7 +247,11 @@ impl Host {
             && matches!(g.mode, Mode::Play | Mode::Paused)
             && g.r.outcome == 0
         {
+            let was_stopped = !g.started || g.mode == Mode::Paused;
             Self::begin(g, &self.config);
+            if was_stopped {
+                self.last = Instant::now();
+            }
             self.restore = false;
             self.capture(window);
             window.focus(&self.focus, cx);
@@ -227,7 +268,9 @@ impl Host {
             && let Some(g) = &mut self.game
         {
             g.look(dx, dy);
-            cx.notify();
+            if dx != 0. || dy != 0. {
+                cx.notify();
+            }
         }
     }
     // Both bindings pull one trigger. Releasing either while the other is
@@ -267,6 +310,10 @@ impl Host {
             window.remove_window();
             return;
         }
+        if self.graphics_key(e, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if !command && !e.is_held && self.provider_key(k) {
             cx.stop_propagation();
             cx.notify();
@@ -280,7 +327,6 @@ impl Host {
         let Some(g) = &mut self.game else {
             return;
         };
-        cx.notify();
         let enter = matches!(k, "enter" | "return");
         if k == "f"
             && !e.is_held
@@ -290,6 +336,7 @@ impl Host {
             self.config.frame = true;
             let seed = g.dream.seed;
             self.restart(seed);
+            cx.notify();
             return;
         }
         if g.r.outcome != 0 || (g.mode == Mode::Paused && k == "r") {
@@ -299,6 +346,7 @@ impl Host {
                 let seed = crate::fresh_seed() / count * count;
                 self.config.frame = false;
                 self.restart(seed + index);
+                cx.notify();
             }
             return;
         }
@@ -313,7 +361,10 @@ impl Host {
                 return;
             }
             match k {
-                "escape" => self.resume(window),
+                "escape" => {
+                    self.resume(window);
+                    cx.notify();
+                }
                 "enter" | "return" if !e.is_held => {
                     let Some(request) = self.draft.take() else {
                         cx.stop_propagation();
@@ -325,9 +376,13 @@ impl Host {
                         self.company
                             .ask(self.game.as_mut().unwrap(), who, text, false);
                     }
+                    cx.notify();
                 }
                 "enter" | "return" | "tab" => {}
-                _ if self.draft.shortcut(e, cx) => window.notify_text_input_changed(&self.focus),
+                _ if self.draft.shortcut(e, cx) => {
+                    window.notify_text_input_changed(&self.focus);
+                    cx.notify();
+                }
                 _ => return, // the focused platform text handler owns printable keys
             }
             cx.stop_propagation();
@@ -345,29 +400,36 @@ impl Host {
                 },
                 1.5,
             );
+            cx.notify();
             return;
         }
         if let Mode::Notes(choice) = g.mode {
             if matches!(k, "left" | "right") {
                 g.dialogue.browse(if k == "left" { -1 } else { 1 });
+                cx.notify();
                 return;
             }
             if g.dialogue.page > 0 {
                 if k == "escape" {
                     g.dialogue.page = 0;
+                    cx.notify();
                 } else if k == "n" {
                     self.resume(window);
+                    cx.notify();
                 }
                 return;
             }
             if g.frame.is_some() {
                 if matches!(k, "n" | "escape") {
                     self.resume(window);
+                    cx.notify();
                 }
                 return;
             }
+            let mut changed = false;
             if let Ok(i @ 1..=4) = k.parse::<usize>() {
                 g.mode = Mode::Notes(Some(i + 1));
+                changed = true;
             }
             if let Some(i) = choice
                 && enter
@@ -381,16 +443,23 @@ impl Host {
                     self.release();
                     self.company.stop();
                 }
+                changed = true;
             } else if matches!(k, "n" | "escape") {
                 self.resume(window);
+                changed = true;
+            }
+            if changed {
+                cx.notify();
             }
             return;
         }
         if k == "escape" {
             if g.mode == Mode::Paused {
                 self.resume(window);
+                cx.notify();
             } else if g.started {
                 self.prompt(Mode::Paused);
+                cx.notify();
             }
             return;
         }
@@ -414,6 +483,7 @@ impl Host {
         }
         let Some(g) = &mut self.game else { return };
         cx.stop_propagation();
+        let mut changed = true;
         match k {
             "n" => self.prompt(Mode::Notes(None)),
             "tab" => self.prompt(Mode::Chat(Channel::Architect)),
@@ -438,9 +508,11 @@ impl Host {
                 if g.return_inside() {
                     self.held.clear();
                     g.release_trigger();
+                    cx.notify();
                     return;
                 }
                 if g.use_fixture() {
+                    cx.notify();
                     return;
                 }
                 if let Some(i) = g.focus().filter(|i| g.can_talk(*i)) {
@@ -465,7 +537,10 @@ impl Host {
             "w" | "a" | "s" | "d" | "up" | "down" | "left" | "right" => {
                 self.held.insert(key);
             }
-            _ => {}
+            _ => changed = false,
+        }
+        if changed {
+            cx.notify();
         }
     }
     fn controls(&mut self, sprint: bool) {
@@ -519,6 +594,13 @@ impl Render for Host {
         let height = f32::from(window.viewport_size().height);
         let editor = self.composer(width, height, cx);
         let invitation = self.invitation(width, height, cx);
+        let pause_graphics = self
+            .game
+            .as_ref()
+            .is_some_and(|g| {
+                g.started && g.r.outcome == 0 && g.mode == Mode::Paused && !self.graphics_menu.open
+            })
+            .then(|| self.pause_graphics_button(cx));
         let mut root = div()
             .relative()
             .size_full()
@@ -536,50 +618,97 @@ impl Render for Host {
             .on_key_up(cx.listener(Self::key_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up));
+        let mut scene = None;
         if self.failure.is_none()
             && let (Some(g), Some(display)) = (&mut self.game, &mut self.display)
         {
             if let Err(e) = display.develop(g, window) {
                 g.record("Printing failed", &e.to_string());
             }
-            if self.config.smoke.is_none()
-                && window.is_window_active()
-                && (g.started || display.frames < 3)
+            let live = g.started
                 && g.r.outcome == 0
                 && !matches!(g.mode, Mode::Paused | Mode::Notes(_))
-            {
-                window.request_animation_frame();
-            }
-            let mut view = g.view();
-            if invitation.is_some() {
-                invitation::frame(g, &mut view, width / height);
-            } else {
-                view.camera = g.player_camera();
-            }
-            match display.draw(view, window) {
-                Ok(room) => {
-                    root = root.child(room).child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
-                            .on_mouse_move(cx.listener(Self::motion))
-                            .child(invitation.unwrap_or_else(|| {
-                                hud::overlay(
-                                    g,
-                                    width,
-                                    f32::from(window.viewport_size().height),
-                                    self.pointer.captured,
-                                    editor,
-                                    &display.album,
-                                    &self.company,
-                                )
-                            })),
-                    );
+                && !self.graphics_menu.open;
+            let paced = self.paced;
+            let show_invitation = invitation.is_some();
+            let cam = g.player_camera();
+            let stamp = SceneStamp {
+                generation: self.scene_generation,
+                step_no: g.step_no,
+                ui_time: g.ui_time().to_bits(),
+                started: g.started,
+                invitation: show_invitation,
+                outcome: g.r.outcome,
+                depth: g.set.depth as u8,
+                revision: g.hotel.revision,
+                layout: g.hotel.layout,
+                camera: [
+                    cam.p.x.to_bits(),
+                    cam.p.y.to_bits(),
+                    cam.eye.to_bits(),
+                    cam.pitch.to_bits(),
+                    cam.yaw.to_bits(),
+                    cam.roll.to_bits(),
+                ],
+                size: display.target_size(window),
+            };
+            let draw_start = Instant::now();
+            match display.draw(window, paced, live, stamp, || {
+                let mut view = g.view();
+                if show_invitation {
+                    invitation::frame(g, &mut view, width / height);
+                } else {
+                    view.camera = cam;
+                }
+                view
+            }) {
+                Ok((room, outcome)) => {
+                    // The hidden cadence replay drives its own simulated display link.
+                    let running =
+                        live && (window.is_window_active() || self.config.smoke.is_some());
+                    if paced && display.schedule_tick(outcome, running) {
+                        cx.on_next_frame(window, |host, _, cx| {
+                            if let Some(display) = &mut host.display {
+                                display.begin_tick();
+                            }
+                            cx.notify();
+                        });
+                    }
+                    if outcome == DrawOutcome::Presented {
+                        let draw_end = Instant::now();
+                        let draw_ms = draw_end.duration_since(draw_start).as_secs_f32() * 1000.;
+                        self.frame_meter.record(draw_end, draw_ms, running);
+                    }
+                    let base = invitation.unwrap_or_else(|| {
+                        hud::overlay(
+                            g,
+                            [width, height],
+                            self.pointer.captured,
+                            editor,
+                            pause_graphics,
+                            &display.album,
+                            &self.company,
+                        )
+                    });
+                    scene = Some((room, base));
                 }
                 Err(e) => self.failure = Some(format!("Rendering failed. {e:#}")),
             }
+        }
+        if let Some((room, base)) = scene {
+            let modal = self.graphics_modal(width, cx);
+            let meter = self.frame_time_overlay(width);
+            root = root.child(room).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
+                    .on_mouse_move(cx.listener(Self::motion))
+                    .child(base)
+                    .when_some(modal, |layer, m| layer.child(m))
+                    .when_some(meter, |layer, m| layer.child(m)),
+            );
         }
         if let Some(error) = &self.failure {
             root = root
@@ -720,7 +849,152 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     };
     redraw(cx)?;
     redraw(cx)?;
+    if let Ok(hz) = std::env::var("VOWS_TEST_HZ") {
+        return cadence::measure(
+            handle,
+            cx,
+            hz.parse()?,
+            |cx| {
+                any.update(cx, |_, window, cx| window.simulate_next_frame(cx))?;
+                Ok(())
+            },
+            redraw,
+        );
+    }
     save(cx, "invitation")?;
+    // Exercise the graphics menu on the title screen without touching user
+    // preferences or starting the clock.
+    {
+        let host = handle.read(cx)?;
+        ensure!(
+            !host.prefs.is_persistent()
+                && host.graphics == Graphics::default()
+                && host.display.as_ref().unwrap().applied_quality() == (2, 2),
+            "Smoke run must start isolated at default High graphics"
+        );
+    }
+    let full_size = handle.read(cx)?.display.as_ref().unwrap().render_size();
+    key(cx, "g")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics_menu.open && !handle.read(cx)?.game.as_ref().unwrap().started,
+        "G did not open Graphics on the title screen"
+    );
+    save(cx, "graphics-title")?;
+    key(cx, "1")?;
+    redraw(cx)?;
+    let perf_size = {
+        let host = handle.read(cx)?;
+        let display = host.display.as_ref().unwrap();
+        let size = display.render_size();
+        let full_ratio = full_size[0] as f32 / full_size[1] as f32;
+        let perf_ratio = size[0] as f32 / size[1] as f32;
+        ensure!(
+            host.graphics.render_scale_percent == 60
+                && display.applied_quality() == (0, 0)
+                && size[0] < full_size[0]
+                && size[1] < full_size[1]
+                && (full_ratio - perf_ratio).abs() < 0.02,
+            "Performance preset did not scale render target cleanly: {size:?} vs {full_size:?}"
+        );
+        size
+    };
+    key(cx, "down")?;
+    key(cx, "right")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics.render_scale_percent == 65
+            && handle.read(cx)?.graphics.profile_label() == "Custom"
+            && handle.read(cx)?.display.as_ref().unwrap().render_size()[0] > perf_size[0],
+        "Render scale step did not resize framebuffer"
+    );
+    key(cx, "down")?;
+    key(cx, "right")?;
+    key(cx, "down")?;
+    key(cx, "right")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.display.as_ref().unwrap().applied_quality() == (1, 1),
+        "Reflection and shadow levels did not reach renderer"
+    );
+    key(cx, "down")?;
+    key(cx, "space")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics.show_frame_time,
+        "Frame-time overlay did not toggle on"
+    );
+    ensure!(
+        handle.read(cx)?.frame_time_overlay(750.).is_none(),
+        "Meter obscured the graphics dialog"
+    );
+    save(cx, "graphics-custom")?;
+    key(cx, "2")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics.render_scale_percent == 75
+            && handle.read(cx)?.graphics.show_frame_time,
+        "Balanced preset should preserve frame-time overlay toggle"
+    );
+    // Gameplay, contract and provider keys must not leak while Graphics is open.
+    for leaked in ["w", "f", "p"] {
+        key(cx, leaked)?;
+    }
+    ensure!(
+        handle.read(cx)?.graphics_menu.open
+            && !handle.read(cx)?.choosing_provider
+            && handle.read(cx)?.held.is_empty()
+            && !handle.read(cx)?.game.as_ref().unwrap().started
+            && handle.read(cx)?.game.as_ref().unwrap().frame.is_none(),
+        "Keys leaked through the open Graphics menu"
+    );
+    key(cx, "up")?;
+    key(cx, "enter")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics == Graphics::default()
+            && handle.read(cx)?.display.as_ref().unwrap().applied_quality() == (2, 2)
+            && handle.read(cx)?.display.as_ref().unwrap().render_size() == full_size,
+        "Reset did not restore full High graphics and framebuffer size"
+    );
+    key(cx, "escape")?;
+    redraw(cx)?;
+    ensure!(
+        !handle.read(cx)?.graphics_menu.open && !handle.read(cx)?.game.as_ref().unwrap().started,
+        "Escape did not close Graphics back to title"
+    );
+    key(cx, "f3")?;
+    ensure!(
+        handle.read(cx)?.graphics_menu.open,
+        "F3 did not open Graphics"
+    );
+    key(cx, "f3")?;
+    ensure!(
+        !handle.read(cx)?.graphics_menu.open,
+        "F3 did not close Graphics"
+    );
+    let cmd_comma = Keystroke {
+        key: ",".into(),
+        key_char: Some(",".into()),
+        modifiers: gpui::Modifiers {
+            platform: true,
+            ..Default::default()
+        },
+    };
+    any.update(cx, |_, w, cx| {
+        w.dispatch_keystroke(cmd_comma.clone(), cx);
+    })?;
+    ensure!(
+        handle.read(cx)?.graphics_menu.open,
+        "Cmd+, did not open Graphics"
+    );
+    any.update(cx, |_, w, cx| {
+        w.dispatch_keystroke(cmd_comma, cx);
+    })?;
+    ensure!(
+        !handle.read(cx)?.graphics_menu.open,
+        "Cmd+, did not close Graphics"
+    );
     // Exercise the picker before entry, while the scene and all providers
     // are dormant. Keep the entire playable smoke session local.
     handle.update(cx, |s, _, _| s.allow_providers = true)?;
@@ -739,6 +1013,8 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         "Failed to restore offline dialogue"
     );
     handle.update(cx, |s, _, _| s.allow_providers = false)?;
+    // The supplied seed can open on any contract.
+    key(cx, "1")?;
     key(cx, "right")?;
     redraw(cx)?;
     ensure!(
@@ -778,6 +1054,26 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     };
     let [width, height] = handle.read(cx)?.config.size.map(|s| s as f32);
     let scale = (width / 1240.).min(height / 802.).clamp(0.69, 1.28);
+    // Click the top-right Graphics discovery pill on the title screen,
+    // verify card clicks do not dismiss or start the game, and close on backdrop.
+    press(cx, width - 64. * scale - 44., 42. * scale + 12.)?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics_menu.open && !handle.read(cx)?.game.as_ref().unwrap().started,
+        "Mouse click on title Graphics pill did not open Graphics"
+    );
+    press(cx, width * 0.5, height * 0.5)?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics_menu.open && !handle.read(cx)?.game.as_ref().unwrap().started,
+        "Clicking inside Graphics card should keep it open without starting"
+    );
+    press(cx, 20., 20.)?;
+    redraw(cx)?;
+    ensure!(
+        !handle.read(cx)?.graphics_menu.open && !handle.read(cx)?.game.as_ref().unwrap().started,
+        "Backdrop click on title Graphics should close without starting"
+    );
     press(cx, width * 0.62, height - 65. * scale)?;
     redraw(cx)?;
     let picked = handle.read(cx)?.game.as_ref().unwrap();
@@ -1113,6 +1409,64 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         g.camera.pitch = 1.05;
         g.cut_camera();
     })?;
+    // Opening Graphics during armed, captured play must pause, release pointer
+    // capture, block firing/restart leakage, and restore Play cleanly on close.
+    key(cx, "g")?;
+    redraw(cx)?;
+    {
+        let host = handle.read(cx)?;
+        let g = host.game.as_ref().unwrap();
+        ensure!(
+            host.graphics_menu.open
+                && g.mode == Mode::Paused
+                && !host.pointer.captured
+                && host.restore
+                && g.equipment.recoil == 0.,
+            "Opening Graphics in play did not pause and save pointer capture"
+        );
+    }
+    key(cx, "v")?;
+    key(cx, "r")?;
+    ensure!(
+        handle.read(cx)?.graphics_menu.open
+            && !handle.read(cx)?.trigger_held()
+            && handle.read(cx)?.game.as_ref().unwrap().equipment.recoil == 0.,
+        "Trigger or restart key leaked while Graphics was open"
+    );
+    press(cx, 20., 20.)?;
+    redraw(cx)?;
+    {
+        let host = handle.read(cx)?;
+        let g = host.game.as_ref().unwrap();
+        ensure!(
+            !host.graphics_menu.open
+                && g.mode == Mode::Play
+                && !host.restore
+                && !host.trigger_held()
+                && g.equipment.recoil == 0.,
+            "Closing Graphics via backdrop leaked a shot or failed to resume"
+        );
+    }
+    // Opening Graphics from Pause must return to Pause on Escape.
+    key(cx, "escape")?;
+    redraw(cx)?;
+    save(cx, "pause")?;
+    key(cx, "g")?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics_menu.open,
+        "G from Pause did not open Graphics"
+    );
+    key(cx, "escape")?;
+    redraw(cx)?;
+    ensure!(
+        !handle.read(cx)?.graphics_menu.open
+            && handle.read(cx)?.game.as_ref().unwrap().mode == Mode::Paused,
+        "Closing Graphics opened from Pause did not return to Pause"
+    );
+    key(cx, "escape")?;
+    redraw(cx)?;
+    handle.update(cx, |s, _, _| s.pointer.captured = true)?;
     press(cx, width * 0.5, height * 0.5)?;
     ensure!(
         handle.read(cx)?.game.as_ref().unwrap().equipment.recoil > 0.,
@@ -1237,6 +1591,9 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     // walk through the actual rooms, including both wake transitions.
     use crate::playtest::{face_actor, face_fixture, walk_to};
     use dream_layers::Depth;
+    // Enter chose a random next story. Replay nested failures from the
+    // exact seed passed to the smoke harness after checking that reset.
+    handle.update(cx, |s, _, _| s.restart(s.config.seed))?;
     key(cx, "f")?;
     redraw(cx)?;
     save(cx, "nested-intro")?;

@@ -19,6 +19,10 @@ pub struct Pipelines {
     pub glass: BindGroupLayout,
     pub film: BindGroupLayout,
     pub opaque: [RenderPipeline; 2],
+    pub covered: [RenderPipeline; 2],
+    pub room_depth: RenderPipeline,
+    pub skin_depth: RenderPipeline,
+    pub clipped: [RenderPipeline; 2],
     pub threshold: RenderPipeline,
     pub skin: [RenderPipeline; 2],
     pub alpha: [RenderPipeline; 2],
@@ -307,7 +311,11 @@ impl Pipelines {
                     targets: &[Some(ColorTargetState {
                         format: if finish { output } else { HDR },
                         blend,
-                        write_mask: ColorWrites::ALL,
+                        write_mask: if matches!(fs, "roomDepth" | "clothDepth") {
+                            ColorWrites::empty()
+                        } else {
+                            ColorWrites::ALL
+                        },
                     })],
                     compilation_options: Default::default(),
                 }),
@@ -328,7 +336,9 @@ impl Pipelines {
                    buffers: &[Option<VertexBufferLayout>],
                    blend,
                    writes| {
-            std::array::from_fn(|i| build(vs, fs, bindings, buffers, blend, writes, i != 0))
+            let variant = |lamps| build(vs, fs, bindings, buffers, blend, writes, lamps);
+            let (off, on) = rayon::join(|| variant(false), || variant(true));
+            [off, on]
         };
         let buildings = [
             Some(VertexBufferLayout {
@@ -357,14 +367,31 @@ impl Pipelines {
             dst_factor: BlendFactor::One,
             operation: BlendOperation::Add,
         };
-        let opaque = lit(
-            "building",
-            "roomPixel",
-            &[Some(&common), Some(&glass)],
-            &buildings,
-            None,
-            true,
-        );
+        let walls = [Some(&common), Some(&glass)];
+        let wardrobe = [Some(&common), Some(&cloth)];
+        // Metal can compile the expensive fragment variants concurrently.
+        // These closures share only immutable layouts and shader modules.
+        let room = |fs| lit("building", fs, &walls, &buildings, None, true);
+        let rooms = || {
+            rayon::join(
+                || room("roomPixel"),
+                || rayon::join(|| room("coveredPixel"), || room("clippedPixel")),
+            )
+        };
+        let translucent = || {
+            lit(
+                "building",
+                "roomPixel",
+                &walls,
+                &buildings,
+                Some(BlendState::ALPHA_BLENDING),
+                false,
+            )
+        };
+        let costumes = || lit("person", "clothPixel", &wardrobe, &actors, None, true);
+        let ((opaque, (covered, clipped)), (alpha, skin)) =
+            rayon::join(rooms, || rayon::join(translucent, costumes));
+        let room_depth = new("building", "roomDepth", &walls, &buildings, None, true);
         let threshold = new(
             "threshold",
             "linkedRoom",
@@ -377,14 +404,6 @@ impl Pipelines {
             None,
             true,
         );
-        let alpha = lit(
-            "building",
-            "roomPixel",
-            &[Some(&common), Some(&glass)],
-            &buildings,
-            Some(BlendState::ALPHA_BLENDING),
-            false,
-        );
         let spillway = new(
             "spillVertex",
             "spillPixel",
@@ -393,14 +412,7 @@ impl Pipelines {
             Some(BlendState::ALPHA_BLENDING),
             false,
         );
-        let skin = lit(
-            "person",
-            "clothPixel",
-            &[Some(&common), Some(&cloth)],
-            &actors,
-            None,
-            true,
-        );
+        let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
         let additive = Some(BlendState {
             color: add,
             alpha: BlendComponent {
@@ -490,6 +502,10 @@ impl Pipelines {
             cloth,
             film,
             opaque,
+            covered,
+            room_depth,
+            skin_depth,
+            clipped,
             threshold,
             alpha,
             spillway,

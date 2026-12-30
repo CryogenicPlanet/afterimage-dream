@@ -109,20 +109,41 @@ pub(super) mod transfer;
 mod visibility;
 pub(super) mod water;
 use visibility::Strip;
-#[derive(Default)]
 pub(super) struct Horizon {
     key: Option<(u32, Site, Landscape)>,
     streets: Vec<crate::thoroughfare::Street>,
     pub(super) lamps: Vec<[f32; 4]>,
     pub sea: Option<f32>,
+    pub(super) river: Vec<venue::Bounds>,
     pub(super) spray: spillway::Spillways,
     extent: f32,
     channel: [f32; 4],
+    shadow_size: u32,
     sun: Option<(Mat4, vista::Bend)>,
     sun_cache: Option<gpu::TextureView>,
     strips: Vec<Strip>,
     draws: Instances,
     meshes: BTreeMap<Shape, Geometry>,
+}
+impl Default for Horizon {
+    fn default() -> Self {
+        Self {
+            key: None,
+            streets: Vec::new(),
+            lamps: Vec::new(),
+            sea: None,
+            river: Vec::new(),
+            spray: Default::default(),
+            extent: 0.,
+            channel: [0.; 4],
+            shadow_size: SHADOW_SIZE,
+            sun: None,
+            sun_cache: None,
+            strips: Vec::new(),
+            draws: Default::default(),
+            meshes: BTreeMap::new(),
+        }
+    }
 }
 impl Horizon {
     pub(super) fn prepare(
@@ -185,6 +206,7 @@ impl Horizon {
             crate::thoroughfare::lamps(&vista, &self.streets, v.time, recipe.lights, &mut objects);
         crate::thoroughfare::galleries(&vista, &self.streets, site.center, v.time, &mut objects);
         let (land, river) = vista.panorama(seed, recipe);
+        self.river = reflections::river_bounds(&river, recipe.waves);
         objects.painted(
             land,
             Mat4::IDENTITY,
@@ -347,12 +369,37 @@ impl Horizon {
             })
             .collect();
         if moving {
-            self.sun_cache.get_or_insert_with(|| {
-                target(d, SHADOW_SIZE, SHADOW_SIZE, pipeline::DEPTH, Tex::COPY_SRC)
-                    .create_view(&Default::default())
-            });
+            if self
+                .sun_cache
+                .as_ref()
+                .is_none_or(|v| v.texture().width() != self.shadow_size)
+            {
+                self.sun_cache = Some(
+                    target(
+                        d,
+                        self.shadow_size,
+                        self.shadow_size,
+                        pipeline::DEPTH,
+                        Tex::COPY_SRC,
+                    )
+                    .create_view(&Default::default()),
+                );
+            }
         } else {
             self.sun_cache = None;
+        }
+    }
+    pub(super) fn resize_shadow(&mut self, d: &gpu::Device, size: u32) {
+        if self.shadow_size == size {
+            return;
+        }
+        self.shadow_size = size;
+        self.sun = None;
+        if self.sun_cache.is_some() {
+            self.sun_cache = Some(
+                target(d, size, size, pipeline::DEPTH, Tex::COPY_SRC)
+                    .create_view(&Default::default()),
+            );
         }
     }
     pub(super) fn sun_changed(&mut self, sky: SkyFrame, bend: vista::Bend) -> bool {
@@ -403,6 +450,7 @@ impl Horizon {
             render(cmd, self.sun_cache.as_ref().unwrap_or(out), false);
         }
         if let Some(depth) = &self.sun_cache {
+            debug_assert_eq!(depth.texture().size(), out.texture().size());
             cmd.copy_texture_to_texture(
                 depth.texture().as_image_copy(),
                 out.texture().as_image_copy(),
@@ -411,22 +459,16 @@ impl Horizon {
             render(cmd, out, true);
         }
     }
-    pub(super) fn draw(&self, r: &mut gpu::RenderPass, view: &Frame) {
+    pub(super) fn draw(&self, r: &mut gpu::RenderPass, view: &venue::Frustum) {
         self.draw_selected(r, Some(view), false);
     }
-    fn draw_selected(&self, r: &mut gpu::RenderPass, view: Option<&Frame>, moving: bool) {
+    fn draw_selected(&self, r: &mut gpu::RenderPass, view: Option<&venue::Frustum>, moving: bool) {
         let Some(buffer) = &self.draws.buffer else {
             return;
         };
         r.set_vertex_buffer(1, buffer.slice(..));
-        let planes = view.map(visibility::planes);
-        let bend = view.map_or_else(
-            || self.sun.map(|(_, b)| b).unwrap_or_default(),
-            |v| vista::Bend {
-                bend: v.bend,
-                hinge: v.hinge,
-            },
-        );
+        let planes = view.map(|v| &v.planes);
+        let bend = view.map_or_else(|| self.sun.map(|(_, b)| b).unwrap_or_default(), |v| v.bend);
         for ((shape, _), strip) in self.draws.draws.iter().zip(&self.strips) {
             let m = if bend.bend[2] == 0. && matches!(shape, Shape::Course(_)) {
                 &self.meshes[&Shape::Block]
@@ -434,7 +476,7 @@ impl Horizon {
                 &self.meshes[shape]
             };
             let mut bound = false;
-            strip.visible(planes.as_ref(), bend, moving, |indices| {
+            strip.visible(planes, bend, moving, |indices| {
                 if !bound {
                     r.set_vertex_buffer(0, m.v.slice(..));
                     r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);

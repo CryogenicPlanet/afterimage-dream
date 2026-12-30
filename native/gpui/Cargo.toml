@@ -18,7 +18,7 @@ gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit",
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 tempfile = "3"
 unicode-segmentation = "1"

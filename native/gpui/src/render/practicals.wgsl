@@ -49,18 +49,20 @@ fn bulb_visibility(index:u32, lamp:Practical, ray:vec3f, n:vec3f)->f32 {
     let z=abs(q.z);
     if z<=near+.006 {return 1.;}
     let slot=index*6u+face+select(0u,1u,q.z<0.);
+    let dim=vec2f(textureDimensions(silhouettes));
+    let scale=dim.x/3072.;
     let px=vec2f(192.*f32(slot)+96.,2400.)+q.xy*vec2f(86.4,-86.4)/z;
     let depth=(1.-near/(z-.005))*far/(far-near);
-    let texel=1./vec2f(textureDimensions(silhouettes));
-    let radius=.44+min(1.93,7.5*lamp.power.w);
+    let texel=1./dim;
+    let radius=max(.44,(.44+min(1.93,7.5*lamp.power.w))*scale);
     // Correct each depth comparison on the receiver plane, especially
     // near a cube seam where the floor can be very oblique.
     let normal=select(select(n.yzx,n.zxy,face==2u),n.xyz,face==4u);
     let slope=normal.xy*vec2f(1.,-1.)*(near*far/(far-near)) /
-        (86.4*max(.07,-dot(normal,q)));
+        (86.4*scale*max(.07,-dot(normal,q)));
     // A slightly rotated cross plus the centre. Each comparison filters
     // four depths in hardware; no dynamically indexed per-pixel arrays.
-    let uv=px*texel;
+    let uv=px/vec2f(3072.,2560.);
     let x=vec2f(.94,.34)*radius;
     let y=vec2f(-x.y,x.x);
     let bias=clamp(vec2f(dot(x,slope),dot(y,slope)),vec2f(-.035),vec2f(.035));
@@ -81,8 +83,11 @@ fn ground_contact(p:vec3f)->f32 {
     // Fade at the camera window and keep all taps inside the contact tile.
     if edge<=.15 {return 1.;}
     let px=vec2f(2688.,2432.)+delta*vec2f(64.,32.);
-    let scale=1./vec2f(textureDimensions(silhouettes));
-    let uv=px*scale;
+    let scale=1./vec2f(3072.,2560.);
+    // The low atlas has eight rows per metre. Leave half a texel
+    // for the bilinear filter above even the furthest contact tap.
+    let first=.9+.5/f32(textureDimensions(silhouettes).y);
+    let uv=max(px*scale,vec2f(0.,first+.078*32.*scale.y));
     let d=scale*vec2f(64.,32.);
     let near=.15+2.5*(.054+p.y);
     let far=.15+2.5*(.12+p.y);

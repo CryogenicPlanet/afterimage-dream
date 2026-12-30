@@ -56,6 +56,11 @@ impl Host {
         if game.started || game.mode != Mode::Play {
             return None;
         }
+        // Keep the scene as the backdrop. Underlying controls must not
+        // compete with the dialog or accept clicks through it.
+        if self.graphics_menu.open {
+            return Some(div().absolute().inset_0());
+        }
         let slot = selected(game);
         let scale = (w / 1240.).min(h / 802.).clamp(0.69, 1.28);
         let margin = 64. * scale;
@@ -166,6 +171,7 @@ impl Host {
             stories = stories.child(tab);
         }
         let agents = self.provider_choices(cx);
+        let graphics_button = self.title_graphics_button(cx);
         Some(
             div()
                 .absolute()
@@ -188,6 +194,13 @@ impl Host {
                         .left(px(margin))
                         .top(px(42. * scale))
                         .child(agents),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(margin))
+                        .top(px(42. * scale))
+                        .child(graphics_button),
                 ),
         )
     }
@@ -342,6 +355,7 @@ impl Host {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|s, _, _, cx| {
+                            s.graphics_menu.open = false;
                             s.choosing_provider = true;
                             cx.stop_propagation();
                             cx.notify()
