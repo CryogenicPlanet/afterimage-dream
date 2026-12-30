@@ -97,7 +97,7 @@ Offline checks
   --capture DIR
   --memory DIR
   --album FILE.png
-  --shot FILE.png | --bench | --rehearse INPUT.json | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
+  --shot FILE.png | --bench | --bench-edits | --rehearse INPUT.json | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
     [--quality high|balanced|performance]  Scale --size and set reflection and shadow detail for shots, sequences and benchmarks.
     [--observe-from x,y,z --observe-to x,y,z]  Fixed witness camera on a sequence
     [--layer hotel|platform|archive] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--request TEXT] [--before-rule SECONDS] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
@@ -139,7 +139,7 @@ Offline checks
                 .next()
                 .filter(|s| !s.starts_with("--"))
                 .with_context(|| format!("Missing value for {key}"))?,
-            "--offline" | "--portable" | "--bench" | "--frame" => String::new(),
+            "--offline" | "--portable" | "--bench" | "--bench-edits" | "--frame" => String::new(),
             _ => anyhow::bail!("Unknown option {key}. Use --help for options."),
         };
         ensure!(
@@ -158,6 +158,7 @@ Offline checks
         "--sequence",
         "--rehearse",
         "--bench",
+        "--bench-edits",
         "--album",
         "--capture",
         "--memory",
@@ -199,8 +200,12 @@ Offline checks
         "Native and portable presentation are mutually exclusive"
     );
     ensure!(
-        !has("--quality") || has("--bench") || has("--shot") || has("--sequence"),
-        "Use --quality with --bench, --shot or --sequence. Set live graphics in the menu."
+        !has("--quality")
+            || has("--bench")
+            || has("--bench-edits")
+            || has("--shot")
+            || has("--sequence"),
+        "Use --quality with --bench, --bench-edits, --shot or --sequence. Set live graphics in the menu."
     );
     let quality = graphics::Preset::parse(arg("--quality").unwrap_or("high"))
         .context("Expected --quality high, balanced or performance")?;
@@ -239,6 +244,9 @@ Offline checks
                 fresh_seed() / n * n
             }
         });
+    if has("--bench-edits") {
+        return proof::bench_edits(&res, seed, size, quality);
+    }
     if let Some(path) = arg("--agent-check") {
         ensure!(!has("--offline"), "--agent-check requires live providers");
         return bridge::agent_check(&res, models, path.as_ref());

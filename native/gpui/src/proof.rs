@@ -446,7 +446,9 @@ impl<'a> Still<'a> {
     }
 }
 
+mod edits;
 mod take;
+pub use edits::run as bench_edits;
 
 pub struct Sequence<'a> {
     pub observer: Option<Camera>,

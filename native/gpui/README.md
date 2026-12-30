@@ -246,6 +246,7 @@ ffmpeg -n -framerate 30 -i .scratch/dragon/frame-%04d.png \
 ./run.sh --offline --rehearse takes/attention.json --seed 1737324
 ./run.sh --bench --size 2263x1414
 ./run.sh --bench --size 2263x1414 --quality balanced
+./run.sh --bench-edits --seed 1737324 --size 2263x1414 --quality high
 source ./env.sh
 VOWS_TEST_HZ=60 cargo run --locked --features ui-checks -- --offline --seed 1737324 --smoke-native .scratch/cadence
 source ./env.sh
@@ -254,6 +255,7 @@ VOWS_ALBUM_SEEDS=462 cargo test --locked varied_albums -- --ignored --nocapture
 ```
 
 - For comparisons, use the same seed and size. The offscreen benchmark waits for the GPU on each frame. Optional `--quality high|balanced|performance` scales the supplied size for benchmarks, stills and sequences. The hidden native cadence test runs each preset at a simulated display refresh rate from 24 to 240 Hz and reports submission intervals, deferrals and host cost. It exercises GPUI and the native surface without measuring monitor scanout. Test runs ignore the player's saved profile.
+- `--bench-edits` emits JSON lines with timings for each local edit, the following simulation tick and the first synchronized offscreen frame. The scene includes an active dance, dream transitions, moving constructs, placement and undo. Each new moving design has its own cold sample. Craft placements use fresh geometry on each repetition. Clearing weather starts with two seconds of settled snow. Each summary reports its sample count and only includes p95 for 20 or more samples. Model, window and display latency are outside this measurement.
 - The default checks exercise Blood, the Python bridge, all Rust packages, offscreen cameras and hidden GPUI interaction. Hidden sessions use no speakers, model providers or OS cursor capture. The portable pass saves composites including the HUD. The native pass checks actual presentations. `--headless` skips the GPUI windows and still needs a GPU adapter.
 - `--shot` applies a validated rule at spawn, advances the actual simulation and sets the camera in metres after the specified time. `--album FILE.png` rebuilds the fictional family contact sheet. `--bench` measures synchronized offscreen gameplay and rendering, excluding window presentation and image readback.
 - `--sequence DIR` writes 114 lossless PNGs to a new or empty directory for 3.8 seconds of playback at 30 fps. It uses the same setup as `--shot`, including `--rule`, `--at` and camera options. The recording starts with setup effects cleared. Optional `--edit JS` shows a pending request at 0.20 seconds and runs the rule at 1.35 seconds without calling a model. `--pan DEGREES` turns left for positive values and right for negative ones over the full clip. `--export-environment` saves the final scene’s landscape.
