@@ -1,4 +1,4 @@
-# Current game · Oneiro
+# Current game · Borrowed Sleep
 
 Read [the GPUI guide](gpui/README.md) for controls, provider options, reproduction commands and build steps. Run `cd gpui && ./setup.sh` for a clean native build. The Rust game uses the [wedding data](wedding/missions.json), the [guest worlds](gpui/src/memories.json), the [three-layer story](layers/in_frame.json) and [procedural scenery](scenery/README.md). Launch the current game from `gpui` with `./run.sh`.
 

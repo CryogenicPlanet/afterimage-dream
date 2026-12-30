@@ -1,4 +1,4 @@
-# Oneiro playtest
+# Borrowed Sleep playtest
 
 ## Training and dream travel · 30 December 2026
 
@@ -9,7 +9,7 @@
 
 ## After the Vows playtest · 28 December 2026
 
-The installed copy lives at `~/general/games/Oneiro.app`. See the [field guide](README.md) for controls, launch flags, file locations and repeatable checks. Use **P** on the invitation to choose a provider. The clock starts on entry.
+The installed copy lives at `~/general/games/Borrowed Sleep.app`. See the [field guide](README.md) for controls, launch flags, file locations and repeatable checks. Use **P** on the invitation to choose a provider. The clock starts on entry.
 
 ## 29 December · Seeing the Architect at work
 

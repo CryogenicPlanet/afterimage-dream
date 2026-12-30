@@ -1978,7 +1978,7 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     key(cx, "c")?;
     key(cx, "c")?;
     redraw(cx)?;
-    save(cx, "oneiro-missions")?;
+    save(cx, "missions")?;
     key(cx, "enter")?;
     ensure!(
         handle.read(cx)?.game.as_ref().unwrap().dives.limit() == 3,
@@ -1996,7 +1996,7 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
             game.set.memory.is_some_and(|w| w.owner == id),
             "F failed to reach {name}"
         );
-        save(cx, &format!("oneiro-{name}"))?;
+        save(cx, &format!("personal-{name}"))?;
     }
     handle.update(cx, |s, _, _| {
         face_fixture(s.game.as_mut().unwrap(), "memory")

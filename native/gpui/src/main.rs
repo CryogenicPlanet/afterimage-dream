@@ -85,7 +85,7 @@ fn fresh_seed() -> u32 {
         .as_nanos()
         % 3_000_000) as u32
 }
-const GAME_TITLE: &str = "Oneiro";
+const GAME_TITLE: &str = "Borrowed Sleep";
 
 fn main() -> Result<()> {
     use std::collections::BTreeMap;
@@ -95,7 +95,7 @@ fn main() -> Result<()> {
         let data = match key.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Oneiro [--seed NUMBER] [--frame] [--offline] [--portable] [--size 1280x800]
+                    "{GAME_TITLE} [--seed NUMBER] [--frame] [--offline] [--portable] [--size 1280x800]
   --environment FILE.json    Landscape and sky, or named profiles\nLive models (uses the selected signed-in local CLI)
   --agents codex|luna|terra|sonnet    [--architect MODEL] [--guests MODEL]
   --agent-check DIR    Three synthetic live turns, no display or audio.

@@ -1,4 +1,4 @@
-# Oneiro
+# Borrowed Sleep
 
 Enter a dream, investigate a secret and bring the evidence back. In the first story, **After the Vows**, walk into a wedding and find out who Mira plans to leave with before the last car goes. The answer changes with the seed.
 
@@ -288,7 +288,7 @@ Local examples include “first dance”, “group photo”, “make a peephole 
 
 ## Build and run
 
-On an Apple silicon Mac, open **Oneiro.app** in the Games folder to play the installed copy. The developer build below creates a separate local bundle. The current game uses Rust, GPUI, wgpu and Blood. No Swift build is needed.
+On an Apple silicon Mac, open **Borrowed Sleep.app** in the Games folder to play the installed copy. The developer build below creates a separate local bundle. The current game uses Rust, GPUI, wgpu and Blood. No Swift build is needed.
 
 Run from this directory with rustup, cargo, Xcode command line tools, Python 3, CMake, Ninja, tar, unzip, curl and shasum. Setup uses a project-local Rust toolchain when the pinned version is unavailable. It finds Blood 0.0.25 via `BLOOD`, the project cache or PATH, and can install a verified local copy on Apple silicon. SDK source archives are verified against pinned SHA-256 digests. The first setup can require network access.
 
@@ -302,7 +302,7 @@ Run from this directory with rustup, cargo, Xcode command line tools, Python 3, 
 Rebuild the local app with `./build.sh`. For changes to the native Jolt or Detour bridge run `./native.sh` first. Set `VOWS_NATIVE_LIBS` to use another native build directory. The Rust build compiles the three Blood packages and the QuickJS and Effekseer adapters from current source. The local app’s binary accepts the same arguments.
 
 ```sh
-"./Oneiro.app/Contents/MacOS/after-the-vows" --offline --seed 1737325
+"./Borrowed Sleep.app/Contents/MacOS/after-the-vows" --offline --seed 1737325
 ```
 
 The three reference extraction seeds are 1737324, 1737325 and 1737326. A normal launch picks a fresh variant of the first. Use `DREAM_SEED` or `--seed` to repeat a setup. `--agents codex|luna|terra|sonnet` selects a preset. `--offline` disables live sessions. `VOWS_MUTE=1` starts muted. `--portable` switches from native presentation to a GPUI image surface. The latter uses window-relative mouse deltas. Both paths have been checked on Apple silicon. Other operating systems still need platform dependencies, a compatible Blood toolchain and their own build and input tests.
