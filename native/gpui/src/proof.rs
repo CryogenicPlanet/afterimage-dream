@@ -182,10 +182,19 @@ pub fn memory(r: &mut Renderer, seed: u32, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn benchmark(res: &Resources, seed: u32, size: [u32; 2], still: &Still) -> Result<()> {
+pub fn benchmark(
+    res: &Resources,
+    seed: u32,
+    size: [u32; 2],
+    still: &Still,
+    script: Option<&Path>,
+) -> Result<()> {
     let mut r = still.renderer(res, size)?;
     let size = r.size();
-    let mut g = still.simulate(seed)?;
+    let mut g = still.simulate(seed, script.is_none())?;
+    if let Some(path) = script {
+        return take::benchmark(path, &mut g, &mut r, seed, still.graphics.profile_label());
+    }
     if still.camera.is_none()
         && still.rule.is_none()
         && still.seconds == 0.
@@ -393,7 +402,7 @@ impl<'a> Still<'a> {
         Ok(self)
     }
     pub fn rehearse(&self, seed: u32, path: &Path) -> Result<()> {
-        let mut g = self.simulate(seed)?;
+        let mut g = self.simulate(seed, true)?;
         let mut stage = String::new();
         take::run(
             path,
@@ -412,7 +421,7 @@ impl<'a> Still<'a> {
             &mut |_| Ok(()),
         )
     }
-    fn simulate(&self, seed: u32) -> Result<Game> {
+    fn simulate(&self, seed: u32, report_edits: bool) -> Result<Game> {
         let mut g = Game::new(seed)?;
         if self.depth > 0 {
             g.enable_frame();
@@ -447,17 +456,19 @@ impl<'a> Still<'a> {
             advance(&mut g, self.before);
             let n = g.mood.props.len();
             let (receipt, _) = g.execute_aimed_rule(rule, 0, self.request, aim.as_ref())?;
-            println!("Edit at tick {}   {receipt}", g.step_no);
-            for p in g.mood.props.iter().skip(n) {
-                let at = p.at();
-                println!(
-                    "Placed {:?} at [{:.3},{:.3},{:.3}] yaw {:.1}",
-                    p.name(),
-                    at.x,
-                    p.finish.lift.unwrap_or_default(),
-                    at.y,
-                    p.finish.yaw.unwrap_or_default()
-                );
+            if report_edits {
+                println!("Edit at tick {}   {receipt}", g.step_no);
+                for p in g.mood.props.iter().skip(n) {
+                    let at = p.at();
+                    println!(
+                        "Placed {:?} at [{:.3},{:.3},{:.3}] yaw {:.1}",
+                        p.name(),
+                        at.x,
+                        p.finish.lift.unwrap_or_default(),
+                        at.y,
+                        p.finish.yaw.unwrap_or_default()
+                    );
+                }
             }
             g.construction.flux = Default::default();
         }
@@ -508,7 +519,7 @@ impl<'a> Still<'a> {
                 fs::create_dir_all(parent)?;
             }
         }
-        let mut g = self.simulate(seed)?;
+        let mut g = self.simulate(seed, true)?;
         let mut renderer = self.renderer(res, size)?;
         if let Some(sequence) = sequence {
             sequence.save(path, self, &mut g, &mut renderer)?;

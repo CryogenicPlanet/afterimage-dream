@@ -47,24 +47,27 @@ fn summary_json((group, case, cold): Case, samples: &[Sample]) -> Value {
     let mut val = json!({
         "kind": "summary", "group": group, "case": case, "cold": cold, "n": samples.len(),
     });
-    let m = val.as_object_mut().expect("summary object");
     for (i, p) in ["apply", "step", "frame", "total"].into_iter().enumerate() {
-        let mut v: Vec<f64> = samples.iter().map(|s| s[i]).collect();
-        v.sort_by(f64::total_cmp);
-        let n = v.len();
-        if n == 0 {
-            continue;
-        }
-        let p50 = (v[(n - 1) / 2] + v[n / 2]) * 0.5;
-        for (k, x) in [("min", v[0]), ("p50", p50), ("max", v[n - 1])] {
-            m.insert(format!("{p}_{k}_ms"), json!(r3(x)));
-        }
-        if n >= P95_MIN {
-            let p95 = v[(n * 95).div_ceil(100) - 1];
-            m.insert(format!("{p}_p95_ms"), json!(r3(p95)));
-        }
+        distribution(&mut val, p, samples.iter().map(|s| s[i]).collect());
     }
     val
+}
+
+pub(super) fn distribution(summary: &mut Value, p: &str, mut v: Vec<f64>) {
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n == 0 {
+        return;
+    }
+    let m = summary.as_object_mut().expect("summary object");
+    let p50 = (v[(n - 1) / 2] + v[n / 2]) * 0.5;
+    for (k, x) in [("min", v[0]), ("p50", p50), ("max", v[n - 1])] {
+        m.insert(format!("{p}_{k}_ms"), json!(r3(x)));
+    }
+    if n >= P95_MIN {
+        let p95 = v[(n * 95).div_ceil(100) - 1];
+        m.insert(format!("{p}_p95_ms"), json!(r3(p95)));
+    }
 }
 
 fn calm(g: &mut Game) {

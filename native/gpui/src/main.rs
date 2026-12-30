@@ -103,7 +103,7 @@ Offline checks
   --capture DIR
   --memory DIR
   --album FILE.png
-  --shot FILE.png | --bench | --bench-edits | --rehearse INPUT.json | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
+  --shot FILE.png | --bench [--take INPUT.json] | --bench-edits | --rehearse INPUT.json | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
     [--quality high|balanced|performance]  Scale --size and set reflection and shadow detail for shots, sequences and benchmarks.
     [--observe-from x,y,z --observe-to x,y,z]  Fixed witness camera on a sequence
     [--layer hotel|platform|archive|Mira/Ada/Nico] [--mastery 0|1|2] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--request TEXT] [--before-rule SECONDS] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
@@ -196,8 +196,12 @@ Offline checks
         "Camera, time and rule options require --shot, --bench, --sequence or --rehearse"
     );
     ensure!(
-        has("--sequence") || !(has("--edit") || has("--pan") || has("--take")),
-        "--edit, --pan and --take require --sequence"
+        has("--sequence") || !(has("--edit") || has("--pan")),
+        "--edit and --pan require --sequence"
+    );
+    ensure!(
+        !has("--take") || has("--sequence") || has("--bench"),
+        "--take requires --sequence or --bench"
     );
     ensure!(
         !has("--take") || !(has("--edit") || has("--pan")),
@@ -292,7 +296,13 @@ Offline checks
                 }),
             );
         }
-        return proof::benchmark(&res, seed, size, &shot);
+        return proof::benchmark(
+            &res,
+            seed,
+            size,
+            &shot,
+            arg("--take").map(std::path::Path::new),
+        );
     }
     if let Some(path) = arg("--album") {
         return proof::album(&res, seed, path.as_ref());

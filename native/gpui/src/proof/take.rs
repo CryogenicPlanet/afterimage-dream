@@ -3,7 +3,7 @@
 use crate::game::{Game, Input};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Instant};
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -66,29 +66,35 @@ fn parse(bytes: &[u8]) -> Result<Vec<Segment>> {
     Ok(segments)
 }
 impl Segment {
-    fn start(&self, g: &mut Game) -> Result<()> {
+    fn start(&self, g: &mut Game, trace: bool) -> Result<()> {
         if let Some(words) = &self.request {
             let result = g
                 .queue_request(words, true)
                 .or_else(|| g.quick_effect(words))
                 .context("Takes need an offline Architect request")??;
-            println!("Architect   {result}");
+            if trace {
+                println!("Architect   {result}");
+            }
         }
         match self.press {
             Some(Key::F) => g.enter_dream()?,
             Some(Key::R) => g.wake()?,
             Some(Key::V) if g.carrying() => {
                 ensure!(g.throw_carried(), "V could not throw this object");
-                println!("Throw");
+                if trace {
+                    println!("Throw");
+                }
             }
             Some(Key::V) => {
                 let before = g.equipment.activations;
                 g.use_equipment();
                 ensure!(before != g.equipment.activations, "V had no ready item");
-                if g.equipment.swings() {
-                    println!("Swing     {}", g.equipment.name().unwrap_or_default());
-                } else {
-                    println!("Trigger   {}", g.speech);
+                if trace {
+                    if g.equipment.swings() {
+                        println!("Swing     {}", g.equipment.name().unwrap_or_default());
+                    } else {
+                        println!("Trigger   {}", g.speech);
+                    }
                 }
             }
             Some(Key::X) => g.toggle_item(),
@@ -99,7 +105,9 @@ impl Segment {
                     "E had no scenery target; looking at {}",
                     g.sightline(2.65).brief(g, 0)
                 );
-                println!("Interact   {}", g.speech);
+                if trace {
+                    println!("Interact   {}", g.speech);
+                }
             }
             None => (),
         }
@@ -122,11 +130,15 @@ pub(super) fn run(
     mut frame: impl FnMut(u32, &Game) -> Result<()>,
     sample: &mut dyn FnMut(&Game) -> Result<()>,
 ) -> Result<()> {
+    play(&load(file)?, g, sample, &mut frame)
+}
+
+fn load(file: &Path) -> Result<Vec<Segment>> {
     ensure!(
         file.is_file() && fs::metadata(file)?.len() <= 65536,
         "Use a take file up to 64 KiB"
     );
-    play(&parse(&fs::read(file)?)?, g, sample, &mut frame)
+    parse(&fs::read(file)?)
 }
 
 fn play(
@@ -135,6 +147,16 @@ fn play(
     sample: &mut dyn FnMut(&Game) -> Result<()>,
     frame: &mut impl FnMut(u32, &Game) -> Result<()>,
 ) -> Result<()> {
+    replay(segments, g, sample, frame, true)
+}
+
+fn replay(
+    segments: &[Segment],
+    g: &mut Game,
+    sample: &mut dyn FnMut(&Game) -> Result<()>,
+    frame: &mut impl FnMut(u32, &Game) -> Result<()>,
+    trace: bool,
+) -> Result<()> {
     let mut index = 0;
     let mut held = false;
     let result = segments.iter().try_for_each(|s| {
@@ -142,9 +164,9 @@ fn play(
             g.release_trigger();
             held = false;
         }
-        s.start(g).with_context(|| format!("At frame {index}"))?;
-        if matches!(s.press,Some(Key::F | Key::R)) {
-            println!("Frame {index} · {} · {}",g.dives.path_label(),g.status());
+        s.start(g, trace).with_context(|| format!("At frame {index}"))?;
+        if trace && matches!(s.press, Some(Key::F | Key::R)) {
+            println!("Frame {index} · {} · {}", g.dives.path_label(), g.status());
         }
         if !held && s.hold.is_some() {
             ensure!(g.trigger_ready(), "At frame {index}: V had no ready item");
@@ -182,6 +204,9 @@ fn play(
                 index += 1;
             }
         }
+        if !trace {
+            return Ok(());
+        }
         let view = g.excursion.as_ref().map_or(g.camera, |e| e.camera);
         println!(
             "#{index:04}  eye {:.3},{:.3},{:.3}  yaw {:.1}  pitch {:.1}  t={:.2}  rate {}  gravity {}  pressure {}  stage {}  hits {}  queued {:?}  lobby {:?}  crossings {}",
@@ -210,9 +235,146 @@ fn play(
     result
 }
 
+#[derive(Clone, Copy)]
+struct Timing {
+    scene: i32,
+    depth: usize,
+    crossing: bool,
+    step_ms: f64,
+    frame_ms: f64,
+}
+
+// Use the same two simulation ticks per image as --sequence. Include the
+// input at a segment boundary (especially F/R) in that first frame. Keep
+// file parsing, warmup, readback and printing out of the measurements.
+fn measure(
+    segments: &[Segment],
+    g: &mut Game,
+    mut draw: impl FnMut(&Game) -> Result<()>,
+) -> Result<Vec<Timing>> {
+    let mut times = Vec::with_capacity(segments.iter().map(|s| s.frames as usize).sum());
+    let mut previous = g.scene_id();
+    let mut start = Instant::now();
+    replay(
+        segments,
+        g,
+        &mut |_| Ok(()),
+        &mut |_, g| {
+            let render = Instant::now();
+            draw(g)?;
+            let frame_ms = render.elapsed().as_secs_f64() * 1000.;
+            let scene = g.scene_id();
+            times.push(Timing {
+                scene,
+                depth: if g.set.memory.is_some() {
+                    g.dives.depth()
+                } else {
+                    g.set.depth as usize
+                },
+                crossing: scene != previous,
+                step_ms: (render - start).as_secs_f64() * 1000.,
+                frame_ms,
+            });
+            previous = scene;
+            start = Instant::now();
+            Ok(())
+        },
+        false,
+    )?;
+    Ok(times)
+}
+
+pub(super) fn benchmark(
+    path: &Path,
+    g: &mut Game,
+    renderer: &mut super::Renderer,
+    seed: u32,
+    quality: &str,
+) -> Result<()> {
+    use serde_json::json;
+    let segments = load(path)?;
+    let mut draw = |game: &Game| {
+        let mut view = game.view();
+        view.camera = game.player_camera();
+        renderer.offscreen(view)
+    };
+    // Prime the starting view without advancing the game or visiting any
+    // of the destinations. First visits and returns remain distinguishable.
+    for _ in 0..12 {
+        draw(g)?;
+    }
+    let times = measure(&segments, g, draw)?;
+    let meta = json!({
+        "kind": "meta", "bench": "take", "seed": seed, "quality": quality,
+        "adapter": renderer.description, "size": renderer.size(), "n": times.len(),
+        "ticks_per_frame": 2,
+    });
+    println!("{meta}");
+    for (frame, t) in times.iter().enumerate() {
+        let sample = json!({
+            "kind": "sample", "frame": frame, "scene": t.scene, "depth": t.depth,
+            "crossing": t.crossing, "step_ms": t.step_ms, "frame_ms": t.frame_ms,
+            "total_ms": t.step_ms + t.frame_ms,
+        });
+        println!("{sample}");
+    }
+    let mut summary = json!({"kind": "summary", "bench": "take", "n": times.len()});
+    for (key, values) in [
+        ("step", times.iter().map(|t| t.step_ms).collect::<Vec<_>>()),
+        ("frame", times.iter().map(|t| t.frame_ms).collect()),
+        (
+            "total",
+            times.iter().map(|t| t.step_ms + t.frame_ms).collect(),
+        ),
+    ] {
+        super::edits::distribution(&mut summary, key, values);
+    }
+    println!("{summary}");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn benchmark_follows_the_player_and_labels_only_the_first_frame_after_each_crossing() {
+        let mut g = Game::new(1737325).unwrap();
+        g.dives.loadout = crate::mastery::Loadout::staged(2);
+        g.start();
+        let take = parse(include_bytes!("../../takes/descend.json")).unwrap();
+        let times = measure(&take, &mut g, |_| Ok(())).unwrap();
+        assert_eq!(times.len(), 673);
+        let crossings: Vec<_> = times
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.crossing)
+            .map(|(i, t)| (i, t.depth))
+            .collect();
+        assert_eq!(
+            crossings,
+            [(99, 1), (212, 2), (356, 3), (533, 2), (573, 1), (613, 0)]
+        );
+        assert_eq!(g.notes.len(), 1);
+        assert_eq!(g.scene_id(), times[0].scene);
+    }
+
+    #[test]
+    fn benchmark_tracks_the_portrait_contract_outside_the_guest_stack() {
+        let mut g = Game::new(1737324).unwrap();
+        g.enable_frame();
+        g.start();
+        super::super::face_guest(&mut g, 0).unwrap();
+        let take = parse(br#"[{"frames":2,"press":"f"},{"frames":1,"press":"r"}]"#).unwrap();
+        let times = measure(&take, &mut g, |_| Ok(())).unwrap();
+        assert_eq!(
+            times
+                .iter()
+                .map(|t| (t.depth, t.crossing))
+                .collect::<Vec<_>>(),
+            [(1, true), (1, false), (0, true)]
+        );
+    }
+
     #[test]
     fn descend_take_extracts_a_clue_on_foot_and_walks_the_entire_stack_back() {
         let mut g = Game::new(1737325).unwrap();
