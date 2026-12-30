@@ -10,6 +10,9 @@ function craft(name,x,z,parts,suspended=false) {
 // Preserve the common axis of turned pieces only while composing a recipe.
 // No JS metadata is retained by the renderer.
 const turnedAxes = new WeakMap();
+// Handheld faces retain the direction in which they can be read, even
+// when the author spreads the individual pieces into a larger assembly.
+const readingFaces = new WeakMap();
 
 // A stand can arrive upside down, with all three braces sharing one
 // point near the floor and an instrument balancing on their outer ends.
@@ -140,6 +143,108 @@ function drum(finish,profile,at=[0,0,0],angles) {
     if(b[0]>0)rows.push([0,b[1]]);
     p.form.profile=rows;
     return p;
+}
+// A closed turned shell and loose contents cut from the same silhouette.
+// Inside a joint the native side keeps the surface level as it moves.
+function filled(shell,contents,profile,{level=.5,drain=0,repose=0,gap,smooth=true,at=[0,0,0],angles}={}) {
+    if(!Array.isArray(profile)||profile.length<2||profile.length>24||
+       !profile.every((p,i)=>projectionPoint(p,2)&&p[0]>=0&&(!i||p[1]-profile[i-1][1]>=.002-1e-9)))
+        throw Error("filled(shell,contents,[[radius,y],...]) needs 2–24 rows with y rising by .002 or more.")
+    let rows=profile.map(p=>p.slice());
+    if(smooth&&rows.length>2){
+        // Monotone curves round the shoulders without pinching a neck.
+        const n=rows.length-1;
+        const rate=i=>(rows[i+1][0]-rows[i][0])/(rows[i+1][1]-rows[i][1]);
+        const slope=i=>{
+            if(i===0||i===n)return rate(i?n-1:0);
+            const a=rate(i-1),b=rate(i);
+            return a*b>0?2*a*b/(a+b):0;
+        };
+        const steps=Math.floor(23/n),curve=[];
+        for(let i=0;i<n;i++)for(let j=0;j<steps;j++){
+            const t=j/steps,[r0,y0]=rows[i],[r1,y1]=rows[i+1],h=y1-y0;
+            curve.push([Math.max(0,(1+2*t)*(1-t)**2*r0+t*(1-t)**2*h*slope(i)+
+                t*t*(3-2*t)*r1+t*t*(t-1)*h*slope(i+1)),y0+t*h]);
+        }
+        rows=[...curve,rows[n]];
+    }
+    const last=rows.length-1,wide=Math.max(...rows.map(p=>p[0])),height=rows[last][1]-rows[0][1];
+    if(gap===undefined)gap=shell?Math.min(Math.max(.001,.035*wide),.25*height):0;
+    else if(!Number.isFinite(gap)||gap<0||gap>.45*height)
+        throw Error("Use filled gap between 0 and 45% of the vessel height.");
+    let inner;
+    if(gap===0){
+        inner=rows.map(([r,y],i)=>[i&&i<last?Math.max(.0006,r):r,y]);
+    }else{
+        // Offset each wall segment inward by gap and clip swallowed spans so
+        // steep shoulders stay strictly inside the shell and monotonic in y.
+        const yMin=rows[0][1]+gap,yMax=rows[last][1]-gap;
+        const wallR=y=>{
+            let i=1;
+            while(i<last&&rows[i][1]<y)i++;
+            const [r0,y0]=rows[i-1],[r1,y1]=rows[i];
+            const t=Math.min(1,Math.max(0,(y-y0)/(y1-y0)));
+            return r0+(r1-r0)*t;
+        };
+        const segs=[];
+        for(let i=0;i<last;i++){
+            const [r0,y0]=rows[i],[r1,y1]=rows[i+1];
+            const dr=r1-r0,dy=y1-y0,len=Math.hypot(dr,dy);
+            const nx=-dy/len,ny=dr/len,g=Math.min(gap,.7*Math.max(r0,r1));
+            segs.push({nx,ny,d:nx*r0+ny*y0+g,i,r0,y0,r1,y1});
+        }
+        const atY=(s,y)=>(s.d-s.ny*y)/s.nx;
+        const meet=(a,b)=>{
+            const det=a.nx*b.ny-a.ny*b.nx;
+            if(Math.abs(det)<1e-7)return null;
+            let r=(a.d*b.ny-a.ny*b.d)/det,y=(a.nx*b.d-a.d*b.nx)/det;
+            // Limit concave miter spikes at sharp V-waists.
+            if(det<0&&a.i+1===b.i&&Math.hypot(r-a.r1,y-a.y1)>1.8*gap){
+                const vx=a.nx+b.nx,vy=a.ny+b.ny,vl=Math.hypot(vx,vy);
+                if(vl>1e-6){r=a.r1+1.5*gap*vx/vl;y=a.y1+1.5*gap*vy/vl;}
+            }
+            return {r,y};
+        };
+        const chain=[];
+        for(const seg of segs){
+            if(!chain.length){
+                chain.push({r:atY(seg,yMin),y:yMin,seg});
+                continue;
+            }
+            while(chain.length){
+                const top=chain[chain.length-1],p=meet(top.seg,seg);
+                if(!p){
+                    if(atY(seg,top.y)<atY(top.seg,top.y)){chain.pop();continue;}
+                    break;
+                }
+                if(p.y<=top.y){chain.pop();continue;}
+                if(p.y>=yMax)break;
+                chain.push({r:p.r,y:p.y,seg});
+                break;
+            }
+            if(!chain.length)chain.push({r:atY(seg,yMin),y:yMin,seg});
+        }
+        const raw=[...chain.map(({r,y})=>[r,y]),[atY(chain[chain.length-1].seg,yMax),yMax]];
+        const cap=(r,y,end)=>{
+            const w=wallR(y);
+            return end?Math.max(0,Math.min(w,r)):Math.min(w,Math.max(.0006,r));
+        };
+        inner=[[cap(raw[0][0],yMin,true),yMin]];
+        for(let i=1;i<raw.length-1;i++){
+            const [r,y]=raw[i];
+            if(y>yMin+5e-4&&y<yMax-5e-4&&y-inner[inner.length-1][1]>=5e-4&&wallR(y)>=.0006)
+                inner.push([cap(r,y,false),y]);
+        }
+        inner.push([cap(raw[raw.length-1][0],yMax,true),yMax]);
+    }
+    const parts=[piece(contents,at,{kind:"fill",profile:inner,level,drain,repose},angles)];
+    if(shell) {
+        const wall=drum(shell,rows,at,angles);
+        // A thin vessel should show the contents through both walls.
+        if(wall.finish==="glass")wall.finish="clear";
+        parts.unshift(wall);
+    }
+    return parts;
 }
 function rod(finish,path,radius,tip) {
     return piece(finish,[0,0,0],{kind:"tube",path,radius,tip});
@@ -1225,5 +1330,159 @@ function shell(finish,profile,{depth=.12,crown=.28,trim="gold",binding,inlay,gau
         if(b<6)line(trim,front.map(row=>row[b]),fine);
     }
     // 10 base parts, ≤10 decorative parts and two per sharp interior row.
+    return parts;
+}
+
+// A finished instrument that grows out of a surface along its normal: coin
+// edge, polished bezel, stepped enamel, printed track, bevelled needles.
+// Everything visible sits ahead of `at`, so a face cannot sink into a case.
+// Angles run clockwise from the top, as read from the front.
+function dial(finish,at,r,{mode="clock",value,run,normal=[0,0,1],roll=0,case:casing="brass",trim="gold",
+    inner,marks,hands,hand,accent="porcelain#D7301F",ticks,arc,zone}={}) {
+    const kind={clock:{ticks:[12,5],arc:[0,360],step:.47,hand:"breguet",value:10.15},
+        gauge:{ticks:[10,5],arc:[-135,135],step:.3,hand:"sword",value:.62,zone:[.8,1]},
+        compass:{ticks:[12,3],arc:[0,360],step:.55,hand:"lozenge",value:0}}[mode];
+    if(!kind)throw Error('Use dial mode "clock", "gauge" or "compass".');
+    const automatic=mode==="clock" && run===undefined;
+    if(run!=="servo")run=run===undefined ? 0 : +run;
+    value??=kind.value; ticks??=kind.ticks; arc??=kind.arc; hand??=kind.hand;
+    if(zone===undefined)zone=kind.zone;
+    const [major,minor]=Array.isArray(ticks)?ticks:[],[from,to]=Array.isArray(arc)?arc:[],span=to-from;
+    if(typeof finish!=="string"||!projectionPoint(at,3)||!(r>=.05&&r<=2.5)||![value,roll].every(Number.isFinite))
+        throw Error("Use dial(faceFinish,[x,y,z],radius .05–2.5,{mode,value}). Handheld designs auto-fit, so build them at .05 or more.");
+    if(!projectionPoint(ticks,2)||!Number.isInteger(major)||!Number.isInteger(minor)||major<2||major>24||minor<1||minor>10||major*minor>120)
+        throw Error("Use ticks:[major 2–24, divisions 1–10] with at most 120 in all.");
+    if(!projectionPoint(arc,2)||!(span>=30&&span<=360)||Math.abs(from)>360||mode!=="gauge"&&span!==360)
+        throw Error("Use arc:[start,end] in degrees clockwise from the top, 30–360 apart. Clocks and compasses are full circles.");
+    if(zone!==undefined&&zone!==null&&zone!==false&&!(projectionPoint(zone,2)&&zone[0]>=0&&zone[1]<=1&&zone[1]-zone[0]>=.02)||mode==="gauge"&&(value<0||value>1))
+        throw Error("Use a gauge value and zone:[from,to] as fractions 0–1.");
+    if(!["breguet","sword","lozenge"].includes(hand)||!(run==="servo"&&mode!=="clock"||Math.abs(run)<=(mode==="clock"?240:180)))
+        throw Error('Use hand "breguet", "sword" or "lozenge". run is clock speed ±240, needle tremble in degrees, or "servo" for a gauge or compass.');
+
+    // Ink on pale enamel, ivory on dark. Pick needles that read on both steps.
+    const light=f=>{
+        const [name,hex]=f.split("#"),n=parseInt(hex,16);
+        return hex?(.3*(n>>16)+.59*(n>>8&255)+.11*(n&255))/255:/^(ink|leather|velvet|wood|leaf|denim)$/.test(name)?.15:.8;
+    };
+    const pale=light(finish)>.45;
+    inner??=mode==="compass"?"porcelain#124A55":pale?"porcelain#D3AE6C":"metal#59616E";
+    marks??=pale?"ink#17131C":"porcelain#FFF3DA";
+    const reads=f=>Math.min(...[finish,inner].map(b=>Math.abs(light(f)-light(b))));
+    hands??=mode==="compass"?accent:["metal#172B66","porcelain#FFF3DA",accent].sort((a,b)=>reads(b)-reads(a))[0];
+
+    const frame=gearPlane(normal),n=frame.normal,turned=frame.angles;
+    const near=v=>Math.round(v*1e5)/1e5,rad=Math.PI/180;
+    const count=major*minor,pitch=span/count,full=span===360;
+    // Keep cut points within r/2500 on any size, or finer for dense narrow arcs.
+    const unit=pitch*r<.05?1e6:10**Math.ceil(-Math.log10(Math.min(.0008,.05*pitch*.802*rad)*r));
+    const snap=p=>p.map(v=>Math.round(v*r*unit)/unit);
+    const polar=(a,d)=>snap([d*Math.sin(a*rad),d*Math.cos(a*rad)]);
+    const lathe=(paint,rows,flutes)=>piece(paint,at,{kind:"turn",profile:rows.map(p=>p.map(v=>near(v*r))),flutes},turned);
+    // Printed work is seated in the enamel with just its front exposed.
+    const thick=Math.max(.015,.00201/r),front=.1,plate=Math.max(.03,thick+.01);
+    const cut=(paint,outline,z,a=0,holes=[],bevel=0)=>extrude(paint,outline,{holes,thickness:Math.max(.002,thick*r),bevel:bevel*r,
+        at:at.map((v,i)=>near(v+n[i]*r*(z-thick/2))),angles:[turned[0]-90,turned[1],-((a+roll)%360)]});
+    const stack=mode==="clock"?3:1,above=i=>front+.018+(i+1)*(thick+.005);
+    const high=Math.max(.2,above(stack-1)+.012),seat=Math.min(.012,.003/r),lip=high-front,s=kind.step;
+
+    const parts=[
+        lathe(casing,[[0,-seat],[.87,-seat],[.9,-seat+.004],[.93,.03],[.955,.036],[.965,.045],[.965,.48*high],[.955,.52*high],[.9,.54*high]],[32,0,0]),
+        lathe(casing,[[.9,.5*high],[.965,.5*high],[.985,.52*high],[1,.6*high],[1,.74*high],[.988,.88*high],[.96,.97*high],
+            [.93,high],[.905,.985*high],[.888,front+.86*lip],[.88,front+.7*lip],[.866,front+.1*lip],[.864,front-.02]]),
+        // One turning passes behind the enamel and surfaces twice, as the
+        // fillet inside the bezel and as the step around the centre.
+        lathe(trim,[[.88,front-.02],[.872,front+.016],[.866,front+.02],[.856,front+.02],[.85,front+.016],[.846,front-.004],
+            [.84,front-plate-.012],[s+.03,front-plate-.012],[s+.014,front-.004],[s+.011,front+.007],[s+.007,front+.01],
+            [s-.003,front+.01],[s-.007,front+.007],[s-.01,front-.02]]),
+        lathe(finish,[[.875,front-plate],[.873,front-.003],[.87,front],[.86,front],[s+.02,front],[s+.012,front],[s+.01,front-.003],[s+.01,front-plate]]),
+        lathe(inner,[[0,front-plate-.012],[s-.002,front-plate-.012],[s-.002,front-.012],[s-.006,front-.009],[s-.02,front-.008],[.5*s,front-.004],[0,front-.002]]),
+    ];
+    // A band with teeth pointing in. Long scales split between two ticks.
+    const comb=(paint,a,b,outer,width,z,teeth=[])=>{
+        const step=Math.max(1,Math.ceil((b-a)/7.5)),rim=(d,k)=>polar(a+(b-a)*k/step,d);
+        const rimPts=[],toothPts=[],root=outer-width;
+        for(let k=0;k<=step;k++)rimPts.push([a+(b-a)*k/step,[rim(root,k)]]);
+        for(let j=0;j<teeth.length;j++){
+            const [t,tip,raw]=teeth[j];
+            const left=j?(t-teeth[j-1][0])/2:t-a,right=j<teeth.length-1?(teeth[j+1][0]-t)/2:b-t;
+            // Even a 5 cm, 120-division gauge needs 50 microns between
+            // vertices at both the root seam and the tapered needle tip.
+            const room=Math.min(left,right)*root*rad;
+            const half=Math.min(raw,.72*room,room-.000055/r);
+            const narrow=Math.max(.62*half,.000029/r);
+            const across=(d,w,side)=>polar(t+side*Math.asin(w/d)/rad,d);
+            const wide=Math.asin(half/root)/rad;
+            for(let i=rimPts.length-1;i>=0;i--)if(Math.abs(rimPts[i][0]-t)<wide+.4&&rimPts[i][0]!==a&&rimPts[i][0]!==b)rimPts.splice(i,1);
+            toothPts.push([t,[across(root,half,-1),across(tip,narrow,-1),across(tip,narrow,1),across(root,half,1)]]);
+        }
+        const inside=[...rimPts,...toothPts].sort((p,q)=>q[0]-p[0]);
+        return cut(paint,[...Array.from({length:step+1},(_,k)=>rim(outer,k)),...inside.flatMap(([,p])=>p.slice().reverse())],z);
+    };
+    const scale=Array.from({length:count+(full?0:1)},(_,i)=>{
+        const big=i%minor===0,lead=full&&i===0;
+        return [from+i*pitch,big?(mode==="compass"?.71:lead?.6:.645):.755,big?(lead?.03:.017):.0065];
+    });
+    const pad=full?pitch/2:Math.min(1.6,Math.max(.5,(360-span)/2-.5));
+    let runs=full||span>350?2:1,size;
+    for(;;runs++){
+        size=Math.ceil(scale.length/runs);
+        const wide=(size-1)*pitch+(full?pitch:Math.max(pitch,2*pad));
+        const step=Math.max(1,Math.ceil(wide/7.5));
+        if(2*(step+1)+4*size<=184)break;
+    }
+    if(zone){
+        const za=from+span*zone[0],zb=from+span*zone[1];
+        if(zb-za>355){const zm=(za+zb)/2;parts.push(comb(accent,za,zm,.8,.075,front+.006),comb(accent,zm,zb,.8,.075,front+.006));}
+        else parts.push(comb(accent,za,zb,.8,.075,front+.006));
+    }
+    for(let i=0;i<scale.length;i+=size){
+        const teeth=scale.slice(i,i+size),last=i+size>=scale.length;
+        parts.push(comb(marks,teeth[0][0]-(i||full?pitch/2:pad),teeth[teeth.length-1][0]+(!last||full?pitch/2:pad),.815,.013,front+.012,teeth));
+    }
+    if(mode==="compass"){
+        // An eight point rose, then the shaded half of every point.
+        const reach=k=>k%2?.32:.5;
+        parts.push(cut("porcelain#FFF3DA",Array.from({length:16},(_,i)=>polar(i*22.5,i%2?.17:reach(i/2))),front+.006),
+            cut(trim,Array.from({length:8},(_,k)=>[polar(45*k,reach(k)-.004),polar(45*k+22.5,.168),polar(45*k+45,.05)]).flat(),front+.012),
+            cut(accent,[[-.045,.6],[-.045,.71],[-.018,.71],[.022,.647],[.022,.71],[.045,.71],[.045,.6],[.018,.6],[-.022,.663],[-.022,.6]]
+                .map(snap),front+.013));
+    }
+    // Half outline [halfWidth,y] from tail to tip, mirrored about the needle.
+    const needle=(paint,side,layer,a,holes=[])=>{
+        const right=side.map(snap);
+        return cut(paint,[...right,...right.slice().reverse().filter(p=>p[0]).map(([x,y])=>[-x,y])],above(layer),a,holes,.45*thick);
+    };
+    const shape=(length,w)=>{
+        if(hand!=="breguet")return [[[0,-.26*length],[w,-.2*length],[.5*w,0],[1.15*w,.66*length],[0,length]],[]];
+        // The hollow moon sits off centre, leaving a crescent at its tip.
+        const y=.73*length,m=2.3*w,moon=[];
+        for(let i=0;i<=8;i++){const t=(165-19*i)*rad;moon.push([m*Math.sin(t),y+m*Math.cos(t)]);}
+        return [[[.7*w,-.2*length],[.45*w,-.03*length],[.55*w,.06*length],...moon,[0,length]],
+            [Array.from({length:16},(_,i)=>snap([.62*m*Math.cos(i*Math.PI/8),y-.22*m+.62*m*Math.sin(i*Math.PI/8)]))]];
+    };
+    let set;
+    if(mode==="clock"){
+        const h=((value%12)+12)%12,m=h%1*60;
+        const [a,b]=[shape(.48,.03),shape(.735,.024)];
+        set=[[needle(hands,a[0],0,30*h,a[1]),1/120],[needle(hands,b[0],1,6*Math.floor(m+1e-6),b[1]),.1],
+            [needle(accent,[[.022,-.2],[.022,-.1],[.006,-.07],[.0045,.6],[0,.78]],2,210),6]];
+    }else{
+        const angle=run==="servo"?from:mode==="gauge"?from+span*value:value;
+        const [side,holes]=shape(.7,mode==="gauge"?.03:.055),w=.055,tip=.5;
+        set=hand==="lozenge"?[[needle(hands,[[w,0],[0,tip+.16]],0,angle),1],[needle("porcelain#FFF3DA",[[w,0],[0,tip+.06]],0,angle+180),1]]:
+            [[needle(hands,side,0,angle,holes),1]];
+    }
+    const top=above(stack-1);
+    parts.push(lathe(trim,[[0,front-plate],[.02,front-plate],[.02,top+.001],[.058,top+.001],[.064,top+.006],[.062,top+.014],[.05,top+.022],[.03,top+.024],[.026,top+.018],[0,top+.017]]));
+    // Craft holds still parts only. Hand the moving needles over as joints
+    // for animate or wield, each turning clockwise about its own arbor.
+    const still=!run,axis=n.map(v=>v?-v:0),motion=run==="servo"?{swing:span,frequency:0}:{swing:run,frequency:.7};
+    if(still)parts.push(...set.map(([p])=>p));
+    const clockwork=speed=>set.map(([p,rate])=>({articulation:{parts:[p],pivot:at,axis,spin:rate*speed}}));
+    parts.moving=still?[]:mode==="clock"?clockwork(run):
+        [{articulation:{parts:set.map(([p])=>p),pivot:at,axis,...motion}}];
+    // A handheld clock can run all by itself. Keep ordinary craft static,
+    // and honour an explicit run:0 on a stopped watch.
+    readingFaces.set(parts[0],{radius:r,normal:n,clock:automatic?clockwork(1):null});
     return parts;
 }

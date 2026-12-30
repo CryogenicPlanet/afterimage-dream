@@ -64,7 +64,7 @@ pub(crate) struct Payload {
     trail: String,
     from: Option<Point>,
     to: Option<Point>,
-    on_impact: String,
+    pub(crate) on_impact: String,
     #[serde(skip)]
     pub(crate) trigger: Option<Trigger>,
 }
@@ -469,7 +469,9 @@ impl Game {
                 serde_json::json!({ "slot": slot, "asset": asset })
             })
             .unwrap_or_default();
-        let action = format!("const hit={point};\nbindImpactProp(hit,{binding});\n{code}");
+        let action = format!(
+            "const hit={point}, uses=hit.uses;\nbindImpactProp(hit,{binding});\n(()=>{{\n{code}\n}})()"
+        );
         self.resolve_contact(&action, hit)
     }
 

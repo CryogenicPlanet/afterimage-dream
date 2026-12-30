@@ -99,6 +99,93 @@ fn programmable_handheld_reads_the_new_target_on_every_use() {
 }
 
 #[test]
+fn handheld_actions_count_clicks_and_can_shadow_the_shorthand() {
+    let mut g = aisle();
+    edit(
+        &mut g,
+        r#"wield('Tempo',[rod('brass',[[0,0,0],[0,.14,0]],.012)],"if(uses%2===0)timeScale(.2);else timeScale(1)")"#,
+    );
+    for speed in [0.2, 1., 0.2] {
+        g.use_equipment();
+        assert_eq!(g.mood.time_scale, speed, "{}", g.speech);
+        for _ in 0..20 {
+            g.equipment.tick();
+        }
+    }
+    edit(
+        &mut g,
+        r#"wield('Local',[rod('brass',[[0,0,0],[0,.14,0]],.012)],"const uses=3; w.dark=hit.uses===0 && uses===3")"#,
+    );
+    g.use_equipment();
+    assert!(g.mood.dark, "{}", g.speech);
+}
+
+#[test]
+fn a_launcher_rehearses_the_action_on_landing_and_scheduled_actions() {
+    let mut g = aisle();
+    let code = r#"const r=3;
+        wield('Cannon', [rod('metal',[[0,0,0],[0,0,-.8]],.04)],
+            "launch({speed:22,gravity:0,trail:'jet'}, 'blast(hit,r)')",
+            {length:.8,muzzle:[0,0,-.8]})"#;
+    for bad in [
+        code.to_string(),
+        code.replace("blast(hit,r)", "if(hit.who) timeScale(delayBy)"),
+        code.replace(
+            "launch({speed:22,gravity:0,trail:'jet'}, 'blast(hit,r)')",
+            "inSeconds(1, 'timeScale(delayBy)')",
+        ),
+    ] {
+        let error = g
+            .execute_rule(&bad, 1, Some("a launcher"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Cannon") && error.contains("not defined"),
+            "{error}"
+        );
+        assert!(g.equipment.device.is_none() && g.queue.is_empty());
+    }
+    g.execute_rule(
+        &code.replace("blast(hit,r)", "blast(hit,3)"),
+        1,
+        Some("a launcher"),
+    )
+    .unwrap();
+    assert!(g.equipment.device.is_some());
+}
+
+#[test]
+fn missing_names_in_generated_actions_get_a_repair_before_delivery() {
+    let mut g = aisle();
+    edit(&mut g, "equip('hammer')");
+    let bad = r#"const speed=.25;w.dark=true;
+        wield('Delay',[rod('metal',[[0,0,0],[0,.18,0]],.015)],'if (hit.who && uses) timeScale(speed)')"#;
+    let error = g
+        .execute_rule(bad, 1, Some("press the button to slow the guests down"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("speed") && error.contains("Delay"),
+        "{error}"
+    );
+    assert!(!g.mood.dark);
+    assert_eq!(g.equipment.tool, Some(crate::equipment::Tool::Hammer));
+    let queued = format!("inSeconds(1,{})", serde_json::to_string(bad).unwrap());
+    let error = g
+        .execute_rule(&queued, 1, Some("make me the device in a moment"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("speed"), "{error}");
+    assert!(g.queue.is_empty());
+    let live = r#"wield('Switch',[rod('gold',[[0,0,0],[0,.14,0]],.012)],
+        "if(!hit.who) throw Error('aim at a guest'); w.dark=uses===0; stasis(hit)")"#;
+    g.execute_rule(live, 1, Some("give me a switch")).unwrap();
+    assert!(!g.mood.dark && !g.people[1].frozen());
+    g.use_equipment();
+    assert!(g.mood.dark && g.people[1].frozen(), "{}", g.speech);
+}
+
+#[test]
 fn a_queued_script_reads_live_positions_and_target_roles() {
     let mut g = aisle();
     edit(
@@ -1048,4 +1135,71 @@ fn a_replacement_in_the_same_spot_does_not_inherit_a_body() {
             );
         }
     }
+}
+
+#[test]
+fn a_short_beam_can_reach_one_metre_past_a_long_barrel() {
+    let mut g = aisle();
+    edit(
+        &mut g,
+        r#"wield('Probe',[rod('brass',[[0,0,0],[0,0,-1.4]],.025)],
+        "if(hit.who) stasis(hit)",{length:1.4,muzzle:[0,0,-1.4],beam:{range:1}})"#,
+    );
+    let eye = xz(g.camera.p, g.camera.eye);
+    let tip = g.outlet(g.player_camera()).unwrap().w_axis.truncate();
+    let (end, landed) = g.view().beam_target.unwrap();
+    assert!(!landed && (end.distance(tip) - 1.).abs() < 0.002);
+    assert!(end.distance(eye) > 1.35);
+    g.people[1].pos = vec2(0., end.z + 0.1);
+    let (target, landed) = g.view().beam_target.unwrap();
+    assert!(landed && target.distance(tip) < 1., "{tip:?} {target:?}");
+    g.use_equipment();
+    assert!(g.people[1].frozen(), "{}", g.speech);
+}
+
+#[test]
+fn generated_beam_and_click_agree_about_range_cover_and_stowing() {
+    let mut g = aisle();
+    let equip = |settings: &str| {
+        format!(
+            r#"wield('Lamp',[rod('brass',[[0,0,0],[0,0,-.32]],.025)],
+    "if(hit.who)stasis(hit)",{{length:.32,muzzle:[0,0,-.32],beam:{settings}}})"#
+        )
+    };
+    for settings in [
+        "{power:5}",
+        "{angle:-1}",
+        "{range:65}",
+        "{color:0}",
+        "{arbitrary:1}",
+    ] {
+        assert!(g.rule(&equip(settings), 0).is_err(), "{settings}");
+        assert!(g.view().beam_target.is_none());
+    }
+    edit(&mut g, &equip("{range:1}"));
+    let tip = g.outlet(g.player_camera()).unwrap().w_axis.truncate();
+    let (end, landed) = g.view().beam_target.unwrap();
+    assert!(!landed);
+    assert!((end.distance(tip) - 1.).abs() < 0.002);
+    g.use_equipment();
+    assert!(!g.people[1].frozen());
+    edit(&mut g, &equip("true"));
+    let (target, landed) = g.view().beam_target.unwrap();
+    assert!(landed);
+    assert!(target.z.abs() < 0.46, "{target:?}");
+    assert!(g.world_brief().contains("\"lit\":true"));
+    g.equipment.toggle();
+    assert!(g.view().beam_target.is_none());
+    assert!(g.world_brief().contains("\"lit\":false"));
+    g.equipment.toggle();
+    g.use_equipment();
+    assert!(g.people[1].frozen(), "{}", g.speech);
+    assert!(!g.people[0].frozen());
+    g.camera.p = vec2(18., 3.6);
+    aim(&mut g, vec3(18., 1.6, 3.));
+    edit(&mut g, "create('wall',18,3)");
+    assert!(
+        g.view().beam_target.is_none(),
+        "a tool through cover must go dark"
+    );
 }

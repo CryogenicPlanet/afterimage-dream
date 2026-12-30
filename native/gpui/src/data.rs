@@ -691,6 +691,51 @@ pub struct Change {
 }
 pub const RULE_BYTES: usize = 12 * 1024;
 
+fn js_data(value: String) -> Result<String> {
+    Ok(format!("JSON.parse({})", serde_json::to_string(&value)?))
+}
+
+/// Source for a single snapshot. Every call to eval starts in a new
+/// QuickJS realm, including surveys and rehearsals of a model's controls.
+pub(crate) struct Realm {
+    base: String,
+    context: String,
+}
+impl Realm {
+    pub(crate) fn new(
+        old: &Mood,
+        scene: Option<&crate::game::Game>,
+        aim: Option<&crate::persona::Aim>,
+    ) -> Result<Self> {
+        // Parse large numeric fields as data, not thousands of JavaScript
+        // literals. The initial profile is parsed only when an order resets it.
+        let init = js_data(serde_json::to_string(old)?)?;
+        let origin = js_data(serde_json::to_string(
+            old.origin.unwrap_or(&old.environment),
+        )?)?;
+        let pre = include_str!("../../wedding/world.js").replacen("INITIAL", &init, 1);
+        let dream = js_data(serde_json::to_string(&scene.map(|g| g.rule_context(aim)))?)?;
+        let craft = dream_scenery::CRAFT_JS;
+        let controls = concat!(
+            include_str!("controls.js"),
+            "\n",
+            include_str!("transit/controls.js")
+        );
+        Ok(Self {
+            base: format!(
+                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\n"
+            ),
+            context: format!("const dream={dream};\n{controls}\n"),
+        })
+    }
+    pub(crate) fn eval(&self, lots: &str, sites: &str, code: &str) -> Result<Vec<u8>> {
+        native::evaluate(format!(
+            "{}const lotSurvey={lots};\nconst siteSurvey={sites};\n{}{code}",
+            self.base, self.context
+        ))
+    }
+}
+
 impl Change {
     #[cfg(test)]
     pub fn parse(old: &Mood, code: &str) -> Result<Self> {
@@ -731,29 +776,13 @@ impl Change {
             code.len() <= RULE_BYTES && !code.contains('\0'),
             "Rule too long"
         );
-        // Parse large numeric fields as data, not thousands of JavaScript
-        // literals. The initial profile is parsed only when an order resets it.
-        let js_data = |value: String| -> Result<String> {
-            Ok(format!("JSON.parse({})", serde_json::to_string(&value)?))
-        };
-        let init = js_data(serde_json::to_string(old)?)?;
-        let origin = js_data(serde_json::to_string(
-            old.origin.unwrap_or(&old.environment),
-        )?)?;
-        let pre = include_str!("../../wedding/world.js").replacen("INITIAL", &init, 1);
-        let dream = js_data(serde_json::to_string(&scene.map(|g| g.rule_context(aim)))?)?;
-        let craft = dream_scenery::CRAFT_JS;
-        let controls = concat!(
-            include_str!("controls.js"),
-            "\n",
-            include_str!("transit/controls.js")
-        );
+        let realm = Realm::new(old, scene, aim)?;
         // A map function can share a rule with terrain, settlement and landmark
         // changes. Discover the final lots first, then replay once in a fresh
         // realm with only the requested groups. No JS callbacks leave the realm.
         let evaluate = |lots: &str, sites: &str| {
-            native::evaluate(format!(
-                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst siteSurvey={sites};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();poseBuilds();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow,plots:localBuilds.map(buildSite)}},finiteNumber)"
+            realm.eval(lots,sites,&format!(
+                "(()=>{{{code}\n}})();poseBuilds();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow,plots:localBuilds.map(buildSite)}},finiteNumber)"
             ))
         };
         let mut lot_data = String::from("null");
@@ -1021,7 +1050,16 @@ impl Change {
                         designed <= 4,
                         "Four custom designs fit in one layer, including removed items. Clear an old design first."
                     );
-                    if checked.contains(&slot) {
+                    // Surveyed and committed geometry has already passed every
+                    // craft limit. A finish, movement or undo keeps that proof
+                    // only while this very prop still owns the exact design.
+                    if checked.contains(&slot)
+                        || old.props.iter().chain(&old.removed).any(|before| {
+                            Arc::ptr_eq(&p.instance, &before.instance)
+                                && before.asset == p.asset
+                                && before.design.as_ref() == Some(spec)
+                        })
+                    {
                         continue;
                     }
                     spec.validate_craft().map_err(|reason| {

@@ -22,7 +22,10 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use dream_scenery::{
     Asset, Detail,
-    design::{Design, Piece},
+    design::{
+        Design, Piece,
+        fill::{Fill, Flow},
+    },
     vista::{Site, Vista},
 };
 use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
@@ -557,6 +560,11 @@ struct Mesh {
 struct Assembly {
     gear: Option<train::Gear>,
     meshes: Vec<Mesh>,
+    /// Loose contents and the mesh whose frame carries their vessel. They
+    /// only draw. Contact and sight already stop at the vessel.
+    fills: Vec<(usize, Fill)>,
+    fill_sig: u64,
+    distant: bool,
     extent: Vec3,
     tris: usize,
     boxes: usize,
@@ -568,6 +576,9 @@ impl Assembly {
             return Ok(Self {
                 gear: None,
                 meshes: vec![],
+                fills: vec![],
+                fill_sig: 0,
+                distant: detail == Detail::Far,
                 extent: wire.validate().map_err(anyhow::Error::msg)?,
                 // Three capped cylinders and up to two vertex jewels per edge.
                 tris: wire.edge_count() * (3 * 120 + 2 * 80),
@@ -639,6 +650,8 @@ impl Assembly {
             .articulated()
             .map_err(anyhow::Error::msg)
         };
+        let mut fills = Vec::new();
+        let body = usize::from(!matches!(&s.body, Body::Built(parts) if parts.is_empty()));
         match &s.body {
             Body::Kit(kind) => add(
                 car.or_else(|| dream_scenery::generate(kind, s.seed.unwrap_or(seed)))
@@ -649,7 +662,9 @@ impl Assembly {
                 s.solid,
             )?,
             Body::Built(parts) if !parts.is_empty() => {
-                let mut body = built(parts)?;
+                let (rigid, loose) = Fill::split(parts).map_err(anyhow::Error::msg)?;
+                fills.extend(loose.into_iter().map(|f| (0, f)));
+                let mut body = built(&rigid)?;
                 let bearings = s
                     .joints
                     .iter()
@@ -664,7 +679,16 @@ impl Assembly {
             _ => {}
         }
         for (i, j) in s.joints.iter().enumerate() {
-            let mut mesh = built(&j.parts)?;
+            let (rigid, loose) = Fill::split(&j.parts).map_err(anyhow::Error::msg)?;
+            ensure!(
+                loose.is_empty() || j.flex == 0.,
+                "Keep a filled vessel on a rigid joint, without flex."
+            );
+            fills.extend(loose.into_iter().map(|mut f| {
+                f.shift(j.rest_offset());
+                (body + i, f)
+            }));
+            let mut mesh = built(&rigid)?;
             if j.local {
                 // Resolve once, after instancing radial repeats. All subsequent
                 // queries (including swept bounds and flex) use the body frame.
@@ -686,9 +710,52 @@ impl Assembly {
             }
             add(mesh, Some(i), s.solid && j.solid == Some(true))?;
         }
+        let mut fill_hasher = std::collections::hash_map::DefaultHasher::new();
+        for &(mesh_idx, ref fill) in &fills {
+            use std::hash::Hash;
+            let (lo, hi) = fill.bounds();
+            ensure!(
+                lo.is_finite() && hi.is_finite(),
+                "A moving part has no finite bounds."
+            );
+            ensure!(
+                lo.abs().max(hi.abs()).cmple(Vec3::new(5., 7., 5.)).all(),
+                "Filled vessel in {} extends beyond the assembly. Check relative offsets.",
+                s.name
+            );
+            extent = extent.max(lo.abs().max(hi.abs()));
+            let m = &mut meshes[mesh_idx];
+            let m_lo = (m.center - m.half).min(lo);
+            let m_hi = (m.center + m.half).max(hi);
+            m.center = (m_lo + m_hi) * 0.5;
+            m.half = (m_hi - m_lo) * 0.5;
+            m.radius = m_hi.distance(m_lo) * 0.5;
+            mesh_idx.hash(&mut fill_hasher);
+            fill.hash_state(&mut fill_hasher);
+        }
+        let fill_sig = if fills.is_empty() {
+            0
+        } else {
+            std::hash::Hasher::finish(&fill_hasher)
+        };
+        // Every pool is cut again as it moves, so keep them few.
+        ensure!(
+            fills.len() * s.count as usize <= 12,
+            "Use at most 12 filled vessels in {}, counting copies.",
+            s.name
+        );
+        tris += fills.len() * FILL_TRIANGLES;
+        ensure!(
+            tris <= 245_000,
+            "Simplify {} to under 245k triangles.",
+            s.name
+        );
         Ok(Self {
             gear,
             meshes,
+            fills,
+            fill_sig,
+            distant: detail == Detail::Far,
             extent,
             tris,
             boxes,
@@ -720,8 +787,16 @@ struct Stroke {
 }
 
 #[derive(Clone, Debug)]
+struct SavedPools {
+    fill_sig: u64,
+    fills_per_copy: usize,
+    flows: Vec<Flow>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct ActuatorPose {
     name: String,
+    actuator: bool,
     pinned: bool,
     delay: f32,
     lift: f32,
@@ -735,6 +810,7 @@ pub(crate) struct ActuatorPose {
     arrived: bool,
     pending_arrival: bool,
     age: f64,
+    pools: Option<SavedPools>,
 }
 
 #[derive(Clone)]
@@ -751,6 +827,44 @@ struct ParkedPose {
     arrived: bool,
     pending_arrival: bool,
     age: f64,
+    pools: Option<SavedPools>,
+}
+
+/// A full budget for one pool. Its real mesh changes with the attitude.
+const FILL_TRIANGLES: usize = dream_scenery::design::fill::MAX_TRIANGLES;
+
+/// The contents of one vessel on one copy. Meshes are cut lazily on draw so
+/// multi-tick simulation steps never allocate discarded buffers. A new cut
+/// takes a new mesh ID, retiring old buffers with any finished mover.
+#[derive(Clone)]
+struct Pool {
+    flow: Flow,
+    cache: std::cell::RefCell<Option<(u64, Rc<Asset>, bool)>>,
+}
+
+impl Pool {
+    fn new(flow: Flow) -> Self {
+        Self {
+            flow,
+            cache: std::cell::RefCell::new(None),
+        }
+    }
+
+    fn invalidate(&mut self) {
+        *self.cache.get_mut() = None;
+    }
+
+    fn draw(&self, fill: &Fill, distant: bool) -> (u64, Rc<Asset>) {
+        let mut cache = self.cache.borrow_mut();
+        if let Some((id, mesh, far)) = cache.as_ref()
+            && *far == distant
+        {
+            return (*id, mesh.clone());
+        }
+        let built = (mesh_id(), Rc::new(fill.mesh_detail(&self.flow, distant)));
+        *cache = Some((built.0, built.1.clone(), distant));
+        built
+    }
 }
 
 #[derive(Clone)]
@@ -782,6 +896,7 @@ struct Run {
     stroke_resolved: bool,
     age: f64,
     frames: Vec<Frame>,
+    pools: Vec<Pool>,
     trucks: Vec<train::Truck>,
     track: Rc<Batch>,
 }

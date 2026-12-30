@@ -10,7 +10,7 @@ use crate::{
     perception::Changes,
     vigilance::Impact,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use dream_scenery::{Asset, design::Design};
 use glam::{Mat4, Vec3, Vec3Swizzles, vec3};
 use serde::{Deserialize, Serialize};
@@ -47,10 +47,23 @@ pub struct Blueprint {
     pub design: Design,
     on_use: Use,
     pub hold: Option<Hold>,
+    beam: Option<Beam>,
+    read_from: Option<[f32; 3]>,
     #[serde(default)]
     joints: Vec<motion::Joint>,
     #[serde(skip)]
     pub prepared: Option<Device>,
+}
+
+/// Optics belong to the same tip as a projected action. The switch can
+/// fire any valid rule, or fire rounds while the sight remains illuminated.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Beam {
+    pub color: u32,
+    pub angle: f32,
+    pub range: f32,
+    pub power: f32,
 }
 
 /// In the original model frame (+Y up, -Z forward). Only length is in fitted metres.
@@ -90,13 +103,14 @@ struct Round {
 /// Seat a one-handed emitter on its actual crown, even on a hollow
 /// hoop or an offset stem. Prefer a centre point on a flat cap, then the
 /// nearest top edge or tip. Never average across holes in the mesh.
-fn crown(mesh: &Asset, low: Vec3, high: Vec3) -> Vec3 {
+fn crown(mesh: &Asset, turn: Mat4, low: Vec3, high: Vec3) -> Vec3 {
     let goal = ((low + high) * 0.5).with_y(high.y);
     let mut best = low;
     let mut cost = f32::INFINITY;
     let tol = 1.0e-5_f32 * (high - low).max_element();
     for part in &mesh.parts {
-        let vertex = |i: u32| Vec3::from_array(part.vertices[i as usize].position);
+        let vertex =
+            |i: u32| turn.transform_point3(Vec3::from_array(part.vertices[i as usize].position));
         for tri in part.indices.as_chunks::<3>().0 {
             let [a, b, c] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
             let top = |p: Vec3| p.y >= high.y - tol;
@@ -129,7 +143,24 @@ fn crown(mesh: &Asset, low: Vec3, high: Vec3) -> Vec3 {
 }
 
 impl Blueprint {
+    pub(crate) fn script(&self) -> Option<&str> {
+        match &self.on_use {
+            Use::Script(body) => Some(body),
+            Use::Firearm { .. } => None,
+        }
+    }
+
     pub(crate) fn build(&self) -> Result<Device> {
+        if let Some(beam) = self.beam {
+            ensure!(
+                beam.color > 0
+                    && beam.color <= 0xffffff
+                    && (1.0..=24.).contains(&beam.angle)
+                    && (1.0..=45.).contains(&beam.range)
+                    && (0.05..=4.).contains(&beam.power),
+                "Use a visible RGB beam color, angle 1–24°, range 1–45 m, power .05–4."
+            );
+        }
         match &self.on_use {
             Use::Script(action) => {
                 ensure!(
@@ -172,37 +203,61 @@ impl Blueprint {
             "The tool needs a visible surface."
         );
         let (mut joints, swept_span) = self.moving_meshes(&mesh, (low + high) * 0.5, span)?;
-        let (fit, brace) = if let Some(hold) = &self.hold {
+        let (fit, brace, tip) = if let Some(hold) = &self.hold {
             let (fit, brace) = crate::hand::Brace::fit(hold, &mesh, low, high)?;
-            (fit, Some(brace))
+            let tip = fit.transform_point3(brace.muzzle);
+            (fit, Some(brace), tip)
         } else {
             // Seat the lowest part on the brass socket. An asymmetric head
             // should not pull the handle sideways out of the fingers.
-            let mut a = high;
-            let mut b = low;
+            // Map the same reading plane as gearPlane() back to the
+            // player's lens. Find the seat AFTER turning the work, so a
+            // horizontal face is lifted clear of the fingers as well.
+            let mut turn = Mat4::IDENTITY;
+            if let Some(normal) = self.read_from {
+                let n = Vec3::from(normal)
+                    .try_normalize()
+                    .context("Give readFrom a nonzero surface normal.")?;
+                turn = Mat4::from_rotation_x(-0.08)
+                    * Mat4::from_rotation_y(-0.59)
+                    * Mat4::from_rotation_x(n.y.atan2(n.xz().length()))
+                    * Mat4::from_rotation_y(-n.x.atan2(n.z));
+                low = Vec3::splat(f32::INFINITY);
+                high = Vec3::splat(f32::NEG_INFINITY);
+                for v in mesh.parts.iter().flat_map(|p| &p.vertices) {
+                    let p = turn.transform_point3(Vec3::from(v.position));
+                    low = low.min(p);
+                    high = high.max(p);
+                }
+            }
+            let bottom = low.y;
+            let mut a = Vec3::splat(f32::INFINITY);
+            let mut b = Vec3::splat(f32::NEG_INFINITY);
             for v in mesh.parts.iter().flat_map(|p| &p.vertices) {
-                let p = Vec3::from_array(v.position);
-                if p.y <= low.y + 0.011 * span {
+                let p = turn.transform_point3(Vec3::from(v.position));
+                if p.y <= bottom + 0.011 * span {
                     a = a.min(p);
                     b = b.max(p);
                 }
             }
-            let foot = (0.5 * (a + b)).with_y(low.y);
+            let foot = (0.5 * (a + b)).with_y(bottom);
             // Fit the moving head's entire orbit without changing the seat.
             let radius = (b - a).xz().length() * 0.139 / swept_span;
             let lift = if radius < 0.027 { 0.036 } else { 0.084 };
             let fit = Mat4::from_translation(Vec3::Y * lift)
-                * Mat4::from_scale(Vec3::splat(0.279 / swept_span))
+                * Mat4::from_scale(Vec3::splat(
+                    if self.read_from.is_some() {
+                        0.211
+                    } else {
+                        0.279
+                    } / swept_span,
+                ))
                 * Mat4::from_translation(-foot);
-            (fit, None)
+            // The emitter sits on the upper rim as held, even on a
+            // horizontal dial that has been raised to face the reader.
+            let tip = fit.transform_point3(crown(&mesh, turn, low, high));
+            (fit * turn, None, tip)
         };
-        // No separate muzzle on vertical, single-hand creations. Let a
-        // launch emerge at the crown, above the hand holding its base.
-        let tip = fit.transform_point3(
-            brace
-                .as_ref()
-                .map_or_else(|| crown(&mesh, low, high), |b| b.muzzle),
-        );
         let detailed = matches!(
             &self.hold,
             Some(Hold::Braced {
@@ -251,6 +306,7 @@ impl Blueprint {
             fit,
             brace,
             rule: self.on_use.clone(),
+            beam: self.beam,
             uses: 0,
         })
     }
@@ -267,6 +323,7 @@ pub struct Device {
     action: Option<crate::hand::Action>,
     brace: Option<crate::hand::Brace>,
     rule: Use,
+    pub(crate) beam: Option<Beam>,
     pub(crate) uses: u32,
 }
 
@@ -368,6 +425,7 @@ impl Equipment {
         *self = Self {
             activations: self.activations,
             report: std::mem::take(&mut self.report),
+            active: device.beam.is_some(),
             device: Some(device),
             ..Default::default()
         };
@@ -427,6 +485,18 @@ impl Game {
         let device = held.device.as_ref()?;
         Some(device.emitter(lens * device.grip(held, self.time(), self.stride, self.pace)))
     }
+    /// Measure the intended point using the actual sightline. Stop light
+    /// at a wall between our eye and the tool, even with the tip through it.
+    pub(crate) fn beam_target(&self) -> Option<(Vec3, bool)> {
+        if !self.started || self.r.outcome != 0 || !self.equipment.ready() {
+            return None;
+        }
+        let beam = self.equipment.device.as_ref()?.beam?;
+        let tip = self.outlet(self.player_camera())?.w_axis.truncate();
+        let (hit, target) = self.held_line(tip, beam.range, true);
+        Some((target?, !matches!(hit.contact, Hit::Air)))
+    }
+
     pub fn press_trigger(&mut self) {
         if self.equipment.held
             || !self.equipment.ready()
@@ -485,6 +555,10 @@ impl Game {
         .zip(self.outlet(cam));
         let sight = if let Some((_, outlet)) = trigger {
             self.fire_line(outlet.w_axis.truncate(), range)
+        } else if let Some(beam) = self.equipment.device.as_ref().and_then(|d| d.beam)
+            && let Some(outlet) = self.outlet(cam)
+        {
+            self.fire_line(outlet.w_axis.truncate(), beam.range)
         } else {
             self.sightline(range)
         };
@@ -510,7 +584,9 @@ impl Game {
                 };
                 let (name, body) = (device.name.clone(), body.clone());
                 let hit = sight.brief(self, uses);
-                let code = format!("const hit={hit};\n{body}");
+                // Keep the zero-based click count in the enclosing scope.
+                // A tool can still declare a private local named uses.
+                let code = format!("const hit={hit}, uses=hit.uses;\n(()=>{{\n{body}\n}})()");
                 self.world.fire.ignition = crate::fire::Ignition::capture(self, &sight);
                 let result = self.contact_rule(sight.surface_point(), |game| {
                     game.execute_with_trigger(&code, 1, None, None, Some(trigger))

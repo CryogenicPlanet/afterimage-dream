@@ -104,9 +104,18 @@ struct PreviousPose<'a> {
 }
 
 impl Run {
-    fn actuator_pose(&self) -> ActuatorPose {
+    fn saved_pools(&self) -> Option<SavedPools> {
+        (!self.pools.is_empty()).then(|| SavedPools {
+            fill_sig: self.model.fill_sig,
+            fills_per_copy: self.model.fills.len(),
+            flows: self.pools.iter().map(|p| p.flow.clone()).collect(),
+        })
+    }
+
+    fn actuator_pose(&self, actuator: bool) -> ActuatorPose {
         ActuatorPose {
             name: self.spec.name.clone(),
+            actuator,
             pinned: self.spec.pinned,
             delay: self.spec.delay,
             lift: self.lift,
@@ -120,6 +129,7 @@ impl Run {
             arrived: self.arrived,
             pending_arrival: self.pending_arrival,
             age: self.age,
+            pools: self.saved_pools(),
         }
     }
 
@@ -159,6 +169,13 @@ impl Run {
             Some((model, fit)) => (model, Some(fit)),
             None => (Self::model(spec, hotel, old, detail)?, None),
         };
+        // Enforce the pool cap even when an Assembly is reused across retime({count}).
+        ensure!(
+            model.fills.len() * spec.count as usize <= 12,
+            "Use at most 12 filled vessels in {}, counting copies.",
+            spec.name
+        );
+        let restore_actuator = restore.filter(|p| p.actuator);
         let (mut scale, mut lift) = (spec.scale, spec.lift);
         let mut size = model.extent * 2. * scale;
         let points = match &spec.route {
@@ -258,7 +275,7 @@ impl Run {
             pending_arrival =
                 p.pending_arrival && spec.pinned && lift == p.lift && spec.pose == p.pose;
         }
-        if let Some(pose) = restore {
+        if let Some(pose) = restore_actuator {
             if !spec.pinned && !pose.pinned && spec.travel == Travel::Once {
                 distance = pose.distance as f32;
                 kick = pose.kick;
@@ -319,7 +336,7 @@ impl Run {
         }
         let slide = if !spec.pinned {
             None
-        } else if let Some(pose) = restore.filter(|p| p.pinned) {
+        } else if let Some(pose) = restore_actuator.filter(|p| p.pinned) {
             if lift == pose.lift {
                 pose.slide
             } else {
@@ -476,7 +493,7 @@ impl Run {
         };
         let (stroke, stroke_resolved) = match spec.pose {
             Some(target) if spec.pinned => {
-                if let Some(pose) = restore.filter(|p| p.pinned) {
+                if let Some(pose) = restore_actuator.filter(|p| p.pinned) {
                     (
                         next_stroke(
                             pose.pose,
@@ -554,11 +571,86 @@ impl Run {
             pending_arrival,
             stroke_resolved,
             frames: vec![],
+            pools: vec![],
             trucks: vec![],
             track: Rc::new(track),
         };
         r.pose(floor);
+        let from_saved = |saved: &SavedPools, r: &Self| -> Option<Vec<Pool>> {
+            if saved.fill_sig != r.model.fill_sig || saved.fills_per_copy != r.model.fills.len() {
+                return None;
+            }
+            Some(
+                r.vessels()
+                    .enumerate()
+                    .map(|(idx, (fill, frame))| {
+                        let flow = saved
+                            .flows
+                            .get(idx)
+                            .filter(|fl| fill.matches_flow(fl))
+                            .cloned()
+                            .map(|mut flow| {
+                                fill.resync(&mut flow, frame.to);
+                                flow
+                            })
+                            .unwrap_or_else(|| fill.start(frame.to));
+                        Pool::new(flow)
+                    })
+                    .collect(),
+            )
+        };
+        r.pools = if let Some(pools) = restore
+            .and_then(|p| p.pools.as_ref())
+            .and_then(|saved| from_saved(saved, &r))
+        {
+            pools
+        } else if let Some(o) = old
+            && o.model.fill_sig == r.model.fill_sig
+            && o.model.fills.len() == r.model.fills.len()
+        {
+            r.vessels()
+                .enumerate()
+                .map(|(idx, (fill, frame))| {
+                    if let Some(mut pool) = o
+                        .pools
+                        .get(idx)
+                        .filter(|p| fill.matches_flow(&p.flow))
+                        .cloned()
+                    {
+                        if fill.resync(&mut pool.flow, frame.to) {
+                            pool.invalidate();
+                        }
+                        pool
+                    } else {
+                        Pool::new(fill.start(frame.to))
+                    }
+                })
+                .collect()
+        } else if let Some(pools) = parked
+            .and_then(|p| p.pools.as_ref())
+            .and_then(|saved| from_saved(saved, &r))
+        {
+            pools
+        } else {
+            r.vessels()
+                .map(|(fill, frame)| Pool::new(fill.start(frame.to)))
+                .collect()
+        };
         Ok(r)
+    }
+    fn vessels(&self) -> impl Iterator<Item = (&Fill, Frame)> {
+        self.frames
+            .chunks(self.model.meshes.len().max(1))
+            .flat_map(|copy| self.model.fills.iter().map(|(i, fill)| (fill, copy[*i])))
+    }
+    fn stir(&mut self, gravity: f32, dt: f32) {
+        let mut pools = std::mem::take(&mut self.pools);
+        for (pool, (fill, frame)) in pools.iter_mut().zip(self.vessels()) {
+            if fill.step(&mut pool.flow, frame.to, gravity, dt) {
+                pool.invalidate();
+            }
+        }
+        self.pools = pools;
     }
     pub(super) fn actual_lift(&self) -> f32 {
         lift_at(self.lift, self.slide)
@@ -868,6 +960,7 @@ impl Fleet {
                     arrived: r.arrived,
                     pending_arrival: r.pending_arrival,
                     age: r.age,
+                    pools: r.saved_pools(),
                 });
             }
         }
@@ -969,6 +1062,13 @@ impl Fleet {
             r.advance(crate::game::DT, &floor);
         }
     }
+    /// Let loose contents answer the poses of this tick. Previews of a
+    /// route only advance, so they never cut a mesh.
+    pub fn stir(&mut self, gravity: f32) {
+        for r in &mut self.runs {
+            r.stir(gravity, crate::game::DT * r.spec.rate.abs());
+        }
+    }
     pub fn draw(&self, out: &mut Batch) {
         for r in &self.runs {
             if let Some(&street) = r.track.streets.first() {
@@ -1012,6 +1112,10 @@ impl Fleet {
                 if mesh.joint.is_some() || matches!(r.spec.body, Body::Built(_)) {
                     out.mark_design(shape);
                 }
+            }
+            for (pool, (fill, frame)) in r.pools.iter().zip(r.vessels()) {
+                let (id, mesh) = pool.draw(fill, r.model.distant);
+                out.mover(id, mesh, std::iter::once(frame.to));
             }
         }
     }
@@ -1090,8 +1194,8 @@ impl Fleet {
                 }
                 _ => false,
             };
-            if capture {
-                poses.push(r.actuator_pose());
+            if capture || (!r.pools.is_empty() && b != Some(a)) {
+                poses.push(r.actuator_pose(capture));
             }
         }
         poses
@@ -1101,7 +1205,7 @@ impl Fleet {
             .iter()
             .map(|p| {
                 self.find(&p.name)
-                    .map_or_else(|| p.clone(), Run::actuator_pose)
+                    .map_or_else(|| p.clone(), |r| r.actuator_pose(p.actuator))
             })
             .collect()
     }
@@ -1337,4 +1441,43 @@ fn stowed_joint_uses_wave_and_matrix_stays_positive_invertible() {
         let expected_scale = stowed + (1. - stowed) * wave.max(0.);
         assert!((m.y_axis.length() - expected_scale).abs() < 1e-5);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn lazy_pool_meshing_defers_cut_until_draw() {
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    g.rule(
+        "animate('Vial', [joint(filled('glass','amber',[[.05,-.2],[.05,.2]],{level:.4,smooth:false}),{axis:[0,0,1],swing:180})], [0,1,2], {pose:0,solid:false})",
+        0,
+    )
+    .unwrap();
+    assert!(
+        g.fleet.runs[0].pools[0].cache.borrow().is_none(),
+        "pool should not cut a mesh before first draw"
+    );
+    let mut batch = Batch::default();
+    g.fleet.draw(&mut batch);
+    let first_id = g.fleet.runs[0].pools[0].cache.borrow().as_ref().unwrap().0;
+    let run = &g.fleet.runs[0];
+    let pool = &run.pools[0];
+    let (fill, _) = run.vessels().next().unwrap();
+    let far = !run.model.distant;
+    let lod = pool.draw(fill, far).0;
+    assert_ne!(first_id, lod);
+    assert_eq!(pool.draw(fill, far).0, lod);
+    // Flip and simulate 20 ticks without drawing: cache stays cleared (no eager cuts).
+    g.rule("servo('Vial', 1, .5)", 0).unwrap();
+    for _ in 0..20 {
+        g.tick();
+    }
+    assert!(
+        g.fleet.runs[0].pools[0].cache.borrow().is_none(),
+        "stir() should only invalidate the pool cache, not cut meshes eagerly"
+    );
+    let mut batch2 = Batch::default();
+    g.fleet.draw(&mut batch2);
+    let second_id = g.fleet.runs[0].pools[0].cache.borrow().as_ref().unwrap().0;
+    assert_ne!(first_id, second_id);
 }

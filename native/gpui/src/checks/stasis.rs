@@ -264,7 +264,10 @@ fn stasis_stops_hunter_pursuit_attack_and_breaks_sight() {
     g.people[first].yaw = 0.;
     g.people[first].swing = 0.6;
     let locked_pos = g.people[first].pos;
-    edit(&mut g, &format!("stasis('{}', true)", crate::life::actor_name(first)));
+    edit(
+        &mut g,
+        &format!("stasis('{}', true)", crate::life::actor_name(first)),
+    );
     assert!(g.people[first].frozen());
     assert!(g.people[first].hunter.is_none());
     assert_eq!(g.people[first].swing, 0.6);
@@ -272,7 +275,10 @@ fn stasis_stops_hunter_pursuit_attack_and_breaks_sight() {
     assert!(g.people[first].hunter.is_none());
     assert_eq!(g.people[first].pos, locked_pos);
     assert_eq!(g.people[first].swing, 0.6);
-    edit(&mut g, &format!("stasis('{}', false)", crate::life::actor_name(first)));
+    edit(
+        &mut g,
+        &format!("stasis('{}', false)", crate::life::actor_name(first)),
+    );
     assert!(!g.people[first].frozen());
     assert_eq!(g.people[first].swing, 0.);
     drop(g);
@@ -394,9 +400,11 @@ fn stasis_honors_death_revive_burning_and_interruptions() {
 
     // Shoot frozen Julian dead: death clears stasis and body collapses.
     edit(&mut g, "equip('pistol')");
+    let stopped = g.people[1].clock(g.time());
     g.use_equipment();
     assert!(!g.alive(1));
     assert!(!g.people[1].frozen());
+    assert!((g.people[1].clock(g.time()) - stopped).abs() < 1e-5);
     advance(&mut g, 1.4);
     assert!(g.people[1].collapse > 0.99);
 
@@ -527,13 +535,19 @@ fn stasis_pauses_fire_prevents_heat_transfer_and_resumes_flames_on_thaw() {
     // Part 2: Dousing a frozen burning guest clears flames without snapping held pose.
     edit(&mut g, "stasis('Julian', true)");
     let v_pre_douse = g.view();
-    let pose_pre_douse = wardrobe.sample(1, &v_pre_douse.cast[1], v_pre_douse.time, v_pre_douse.show);
+    let pose_pre_douse =
+        wardrobe.sample(1, &v_pre_douse.cast[1], v_pre_douse.time, v_pre_douse.show);
     edit(&mut g, "douse('Julian')");
     assert!(!g.people[1].burning() && g.people[1].frozen());
     let v_post_douse = g.view();
     pose_eq(
         &pose_pre_douse,
-        &wardrobe.sample(1, &v_post_douse.cast[1], v_post_douse.time, v_post_douse.show),
+        &wardrobe.sample(
+            1,
+            &v_post_douse.cast[1],
+            v_post_douse.time,
+            v_post_douse.show,
+        ),
     );
 
     // Part 3: A frozen calm guest cannot be ignited by rule or nearby fire and never enters rig panic.
@@ -552,7 +566,12 @@ fn stasis_pauses_fire_prevents_heat_transfer_and_resumes_flames_on_thaw() {
     let v_after_fire = g2.view();
     pose_eq(
         &calm_pose,
-        &wardrobe.sample(1, &v_after_fire.cast[1], v_after_fire.time, v_after_fire.show),
+        &wardrobe.sample(
+            1,
+            &v_after_fire.cast[1],
+            v_after_fire.time,
+            v_after_fire.show,
+        ),
     );
 }
 
@@ -604,7 +623,10 @@ fn stasis_history_handles_death_refund_net_zero_and_mixed_prefixes() {
     g.people[3].pos = vec2(0., -1.2);
     let before_tension = g.r.tension;
     edit(&mut g, "w.snow = 1; stasis('Julian', true)");
-    assert!(g.r.tension > before_tension, "expected stasis to raise dream pressure");
+    assert!(
+        g.r.tension > before_tension,
+        "expected stasis to raise dream pressure"
+    );
     edit(&mut g, "equip('pistol')");
     g.use_equipment();
     assert!(!g.alive(1) && !g.people[1].frozen());
@@ -707,4 +729,48 @@ fn stasis_obstruction_detects_frozen_bystander_in_portrait_lens() {
         "obstruction should clear after thawing bystander: {}",
         g.speech
     );
+}
+
+#[test]
+fn thawing_before_the_next_tick_also_releases_a_warning() {
+    let mut g = aisle();
+    g.people[1].warning = 0.8;
+    g.people[1].shove = 0.5;
+    edit(&mut g, "stasis('Julian',true)");
+    edit(&mut g, "stasis('Julian',false)");
+    assert_eq!(g.people[1].paused_for, 0.);
+    advance(&mut g, 0.4);
+    let p = &g.people[1];
+    assert!(p.warning == 0. && p.shove == 0.);
+}
+
+#[test]
+fn stasis_resumes_local_time_and_only_reactions_already_in_progress() {
+    let mut g = aisle();
+    advance(&mut g, 0.15);
+    g.startle_at(vec3(0., 1.4, 1.0), true);
+    let now = g.time();
+    let p = &mut g.people[1];
+    let mut pending = crate::reaction::Reaction::default();
+    pending.start = now + 0.25;
+    pending.partner = true;
+    pending.witnessed = true;
+    p.reaction = Some(pending);
+    p.warning = 0.75;
+    p.shove = 0.55;
+    p.lean = -0.6;
+    for _ in 0..2 {
+        let t = g.people[1].clock(g.time());
+        edit(&mut g, "stasis('Julian',true)");
+        advance(&mut g, 1.3);
+        assert!((g.people[1].clock(g.time()) - t).abs() < 0.0001);
+        edit(&mut g, "stasis('Julian',false)");
+        assert!((g.people[1].clock(g.time()) - t).abs() < 0.0001);
+        assert!(g.people[1].reaction.is_none());
+    }
+    assert!(g.people[1].warning > 0.5 && g.people[1].shove > 0.4 && g.people[1].lean < -0.3);
+    advance(&mut g, 0.4);
+    let p = &g.people[1];
+    assert!(p.warning == 0. && p.shove == 0. && p.lean == 0.);
+    assert!(p.clock(g.time()) > now + 0.3);
 }

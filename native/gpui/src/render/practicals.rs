@@ -13,6 +13,64 @@ pub(super) struct Light {
     pub power: Vec4,
 }
 
+/// One directional shadow. The fourth component of the origin is its
+/// throw in metres, axis.w the cone slope, colour.w the sightline distance.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Spot {
+    pub origin: Vec4,
+    pub axis: Vec4,
+    pub colour: Vec4,
+    vp: Mat4,
+}
+impl Spot {
+    pub fn from_hand(v: &View, pose: Mat4) -> Option<Self> {
+        let (target, landed) = v.beam_target?;
+        let (hand, stride, pace) = v.hand?;
+        let d = hand.device.as_ref()?;
+        let beam = d.beam?;
+        if v.lens_focus > 0. {
+            return None;
+        }
+        let origin = d
+            .emitter(pose * d.grip(hand, v.time, stride, pace))
+            .w_axis
+            .truncate();
+        let delta = if v.climbing {
+            target
+        } else {
+            v.bend.point(target)
+        } - origin;
+        let axis = delta.try_normalize()?;
+        let up = if axis.y.abs() > 0.98 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        let slope = beam.angle.to_radians().tan();
+        // Overscan past the feathered edge, with a little space for PCF.
+        let projection = Mat4::perspective_rh(2. * (slope * 1.84).atan(), 1., 0.026, beam.range);
+        let tint = Vec4::from_array(crate::geometry::rgb(beam.color))
+            .truncate()
+            .powf(2.2);
+        let pulse = hand.recoil.powi(4);
+        // Negative distances carry mist only, without a reflected pool.
+        let reach = delta.length().min(beam.range) * if landed { 1. } else { -1. };
+        Some(Self {
+            origin: origin.extend(beam.range),
+            axis: axis.extend(slope),
+            colour: (tint * beam.power * (1. + 0.62 * pulse)).extend(reach),
+            vp: projection * Mat4::look_to_rh(origin, axis, up),
+        })
+    }
+}
+
+pub(super) enum ShadowView<'a> {
+    Ground,
+    Bulb(usize, &'a venue::Frustum),
+    Beam(&'a venue::Frustum),
+}
+
 pub(super) struct Design {
     sources: Vec<Emitter>,
     center: Vec3,
@@ -286,7 +344,7 @@ struct Projection {
 }
 
 pub(super) struct Cameras {
-    faces: [(gpu::Buffer, gpu::BindGroup); FACES + 2],
+    faces: [(gpu::Buffer, gpu::BindGroup); FACES + 3],
 }
 
 fn projection(light: Light, face: usize) -> Mat4 {
@@ -342,9 +400,10 @@ impl Cameras {
         r: &mut gpu::RenderPass,
         view: &Frame,
         atlas: Atlas,
-        mut draw: impl FnMut(&mut gpu::RenderPass, Option<(usize, &venue::Frustum)>),
+        mut draw: impl FnMut(&mut gpu::RenderPass, ShadowView<'_>),
     ) {
-        if view.contact.z == 0. && view.practicals[0].center.w == 0. {
+        let lit = view.spot.origin.w > 0.;
+        if view.contact.z == 0. && view.practicals[0].center.w == 0. && !lit {
             return;
         }
         let bind = |r: &mut gpu::RenderPass, slot: usize, vp: Mat4, mode: u32| {
@@ -380,10 +439,25 @@ impl Cameras {
                 0.,
                 1.,
             );
-            draw(r, None);
+            draw(r, ShadowView::Ground);
         }
-        let face = atlas.face();
         let mut camera = *view;
+        if lit {
+            // Leave the key, first lamp and contact map untouched. Compress
+            // only the second lamp's six faces while the tool is actually out.
+            camera.vp = view.spot.vp;
+            bind(r, FACES + 2, camera.vp, 3);
+            let size = atlas.strip();
+            r.set_viewport(
+                (atlas.contact_x() - size) as f32,
+                strip_y,
+                size as f32,
+                size as f32,
+                0.,
+                1.,
+            );
+            draw(r, ShadowView::Beam(&venue::Frustum::new(&camera, None)));
+        }
         for i in 0..FACES {
             let light = view.practicals[i / 6];
             if light.center.w == 0. {
@@ -391,15 +465,17 @@ impl Cameras {
             }
             camera.vp = projection(light, i % 6);
             bind(r, i + 2, camera.vp, 2);
-            r.set_viewport(
-                (i as u32 * face) as f32,
-                strip_y,
-                face as f32,
-                face as f32,
-                0.,
-                1.,
+            let face = if lit && i >= 6 {
+                atlas.face() * 3 / 4
+            } else {
+                atlas.face()
+            };
+            let x = (i / 6) as u32 * 6 * atlas.face() + (i % 6) as u32 * face;
+            r.set_viewport(x as f32, strip_y, face as f32, face as f32, 0., 1.);
+            draw(
+                r,
+                ShadowView::Bulb(i / 6, &venue::Frustum::new(&camera, None)),
             );
-            draw(r, Some((i / 6, &venue::Frustum::new(&camera, None))));
         }
     }
 }

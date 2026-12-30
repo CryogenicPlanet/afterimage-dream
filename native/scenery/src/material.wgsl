@@ -588,6 +588,13 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
     let facing=saturate(abs(dot(view,n)));
     if id==26u || id==27u || id==30u {
         let edge=pow(1.-facing,2.);
+        // Thin bulbs use a low absorption finish. Keep the bright reflection
+        // at grazing angles but leave a clear centre through both walls.
+        if id==26u && lit.a<.12 {
+            let reflection=smoothstep(.48,2.,max(lit.r,max(lit.g,lit.b)));
+            let opacity=mix(lit.a+.21*reflection,.89,edge*sqrt(edge));
+            return vec4f(lit.rgb,opacity*select(.28,1.,dot(view,n)>0.));
+        }
         let alpha=mix(lit.a,.94,edge);
         return vec4f(lit.rgb,alpha*select(.59,1.,dot(view,n)>0.));
     }

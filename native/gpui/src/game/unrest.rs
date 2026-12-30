@@ -382,6 +382,18 @@ impl Game {
 
     pub(super) fn watch(&mut self) {
         let now = self.time();
+        // Stasis releases the boundary slot immediately. Any number of
+        // guests can thaw together and finish retracting their hands.
+        for (i, p) in self.people.iter_mut().enumerate() {
+            if (p.warning > 0. || p.shove > 0.)
+                && !p.frozen()
+                && !self.unrest.boundary.is_some_and(|b| b.who == i)
+                && !self.unrest.lowering.is_some_and(|(id, _)| id == i)
+            {
+                p.warning = (p.warning - 4. * DT).max(0.);
+                p.shove = (p.shove - 4. * DT).max(0.);
+            }
+        }
         if let Some((i, start)) = self.unrest.lowering
             && now >= start
         {

@@ -233,6 +233,47 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
     }
     return clamp(1.-occlusion*.166,.36,1.);
 }
+// Integrate haze only between the two intersections with the lamp's
+// cone. Depth ends a ray at a sleeve or wall before the intended target.
+fn shaft(p:vec3f)->vec3f {
+    let eye=camera.eye_time.xyz;
+    let dir=normalize(p-eye);
+    let axis=camera.spot.axis.xyz;
+    let offset=eye-camera.spot.origin.xyz;
+    let c=dot(dir,axis);
+    if c<.18 {return vec3f(0.);}
+    let z=dot(offset,axis);
+    let slope=camera.spot.axis.w;
+    let limit=min(length(p-eye),(abs(camera.spot.colour.w)-z)/c);
+    let m=offset-z*axis;
+    let n=dir-c*axis;
+    let s2=slope*slope;
+    let a=dot(n,n)-s2*c*c;
+    let b=dot(m,n)-s2*z*c;
+    let k=dot(m,m)-s2*z*z;
+    let disc=b*b-a*k;
+    if disc<=0. || limit<=0. {return vec3f(0.);}
+    // Measure from the plane of the lens so both roots are well behaved.
+    let t0=max(0.,-z/c);
+    let b0=b+a*t0;
+    let u=max(k+t0*(2.*b+a*t0),0.);
+    let h=sqrt(disc);
+    let near=t0+u/max(h-b0,1e-7);
+    let far=min(limit,select(limit,t0+(h-b0)/max(a,1e-7),a>1e-7));
+    if far<=near {return vec3f(0.);}
+    let step=(far-near)/8.;
+    var mass=0.;
+    for(var i=0u;i<8u;i++) {
+        let t=near+step*(f32(i)+.5);
+        let r=m+t*n;
+        let w=z+t*c;
+        let d2=dot(r,r)/max(.000001,w*w*s2);
+        let density=(1.-smoothstep(.36,1.,d2))*(.23+.77*exp(-6.*d2));
+        mass+=density/(.12+w*w);
+    }
+    return camera.spot.colour.rgb*(mass*step*.044);
+}
+
 @fragment fn air(v:Vertex)->@location(0) vec4f{
     let uv=(floor(v.uv*camera.screen.xy)+.5)/camera.screen.xy;
     let p=point(uv);
@@ -240,7 +281,9 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
     let dist=length(ray);
     let seed=noise(v.clip.xy);
     let shade=contact(uv,p,dist,seed);
-    if camera.weather.x<=0. {return vec4f(0.,0.,0.,shade);}
+    var cone=vec3f(0.);
+    if camera.spot.origin.w>0. {cone=shaft(p);}
+    if camera.weather.x<=0. {return vec4f(cone,shade);}
     let depth=min(dist,21.);
     let step_len=depth*.0833333;
     let size=vec3f(textureDimensions(field));
@@ -260,7 +303,7 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
         atten*=atten_step;
     }
     let haze=select(.0045,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
-    return vec4f(fog*haze*step_len*camera.weather.x,shade);
+    return vec4f(cone+fog*haze*step_len*camera.weather.x,shade);
 }
 const DIFFUSE_OFFSET=array<vec2f,8>(
     vec2f(0.5916080,0.0000000),vec2f(-0.8567427,0.7848516),vec2f(0.1340112,-1.5271022),

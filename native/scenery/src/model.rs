@@ -108,6 +108,18 @@ impl Model {
         });
         &mut self.parts[*idx]
     }
+    /// Triangles with their own normals, placed in the current frame.
+    pub fn append(&mut self, m: Finish, vertices: &[Vertex], indices: &[u32]) {
+        let (origin, rot) = (self.origin, self.angle);
+        let mesh = self.batch(m);
+        let start = mesh.vertices.len() as u32;
+        mesh.vertices.extend(vertices.iter().map(|v| Vertex {
+            position: (origin + rot * V::from(v.position)).into(),
+            normal: (rot * V::from(v.normal)).into(),
+            uv: v.uv,
+        }));
+        mesh.indices.extend(indices.iter().map(|i| i + start));
+    }
     // +u cross +v is the front. Derive normals after sampling so seams and
     // macro deformation are identical on all renderer backends.
     pub fn grid(

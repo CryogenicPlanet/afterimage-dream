@@ -1112,6 +1112,29 @@ fn all_architect_props_have_a_representation() {
 }
 
 #[test]
+fn an_existing_prop_cannot_keep_its_validation_after_the_geometry_changes() {
+    let base = Mood::new(&Dream::new(SEED));
+    let placed = Change::parse(
+        &base,
+        "craft('Block',1,-3,[box('wood',[0,.24,0],[.52,.48,.45])])",
+    )
+    .unwrap()
+    .w;
+    let prop = placed.props.last().unwrap();
+    let invalid = "w.props.at(-1).design.parts[0].at[1]=4";
+    let reason = Change::parse(&placed, invalid)
+        .err()
+        .expect("detached geometry")
+        .to_string();
+    assert!(reason.contains(".design"), "{reason}");
+    let moved = Change::parse(&placed, "w.props.at(-1).x = 0").unwrap().w;
+    let last = moved.props.last().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&prop.instance, &last.instance));
+    assert_eq!(last.x, 0.);
+    assert_eq!(prop.design, last.design);
+}
+
+#[test]
 fn craft_rejects_disconnected_parts_then_projects_undo_and_collision() {
     use crate::geometry::{Mesh, Shape};
     let mut g = scene(SEED);
@@ -3180,6 +3203,8 @@ mod shelter;
 mod space;
 mod timeflow;
 
+mod dials;
 mod motions;
 mod spoken;
 mod topology;
+mod vessels;

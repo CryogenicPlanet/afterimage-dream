@@ -1,5 +1,7 @@
 //! The Architect prepares a rule, but only the simulation may release it.
 //! An order belongs to one layer. Pausing or visiting a deeper dream freezes it.
+mod rehearse;
+
 use crate::{
     construction::{Stage, Ticket, Work},
     data::{BOOK, Change, Direction, Mood},
@@ -900,6 +902,7 @@ impl Game {
         if rule.model {
             self.validate_personal_target(request, &change.edits)?;
             Self::check_speech(base, &change, request)?;
+            self.rehearse(base, &change, aim)?;
         }
         Ok(())
     }
@@ -1318,6 +1321,9 @@ impl Game {
             aim.validate(self)?;
         }
         let mut change = self.evaluate_rule(&self.mood, code, false, aim, trigger)?;
+        if request.is_some() {
+            self.rehearse(&self.mood, &change, aim)?;
+        }
         let Some(plans) = change.deferred.take() else {
             let (_, line) = self.commit_rule(change, code, weight, request, aim)?;
             return Ok((line, None));

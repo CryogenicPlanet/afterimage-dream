@@ -17,9 +17,9 @@ pub(crate) struct Mechanism {
     #[serde(default)]
     pub state: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    on_use: Option<String>,
+    pub(crate) on_use: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    on_hit: Option<String>,
+    pub(crate) on_hit: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -225,3 +225,19 @@ fn a_pin_only_interference_keeps_the_full_ring_diameter() {
     );
     assert!(d.joints[0].mesh.boxes.len() > free.joints[0].mesh.boxes.len());
 }
+
+#[test]
+fn a_watch_with_a_beam_still_ticks_and_uses_the_upper_rim() {
+    for hold in [
+        "{beam:true}",
+        "{readFrom:[0,1,0]}",
+        "{beam:true,readFrom:[0,1,0]}",
+    ] {
+        let d = device(&format!(
+            r#"const w1=dial('porcelain',[0,0,0],.12,{{normal:[0,1,0]}});
+                    wield('Watch',[w1],'timeScale(.3)',{hold})"#
+        ));
+        assert!(d.joints.len() >= 2, "{hold}");
+        assert!(d.tip.y > 0.19, "{hold} {:?}", d.tip);
+    }
+}

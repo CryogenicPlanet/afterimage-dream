@@ -171,10 +171,31 @@ pub struct Motion {
     pub burn_for: f32,
     pub(crate) reaction: Option<crate::reaction::Reaction>,
     pub stasis: Option<Stasis>,
+    /// Running time lost to completed pauses. Independent of show and event clocks.
+    pub paused_for: f32,
 }
 impl Motion {
     pub fn burning(&self) -> bool {
         self.burn_for > 0.
+    }
+    /// Resume the local pose and reaction clocks at the instant captured.
+    /// Both an ordinary thaw and a fall out of stasis need the same offset.
+    pub(crate) fn release_clock(&mut self, now: f32) -> Option<Stasis> {
+        let snapshot = self.stasis.take()?;
+        if let Some(t) = &mut self.hem_since {
+            *t = now - (snapshot.time - *t).max(0.);
+        }
+        self.paused_for += (now - snapshot.time).max(0.);
+        // An unperceived report cannot trigger a new gasp on release.
+        if self.reaction.is_some_and(|r| r.start > snapshot.time) {
+            self.reaction = None;
+        } else if let Some(r) = &mut self.reaction {
+            r.thaw(snapshot.time, now);
+        }
+        Some(snapshot)
+    }
+    pub fn clock(&self, now: f32) -> f32 {
+        (self.stasis.map_or(now, |s| s.time) - self.paused_for).max(0.)
     }
     pub fn frozen(&self) -> bool {
         self.stasis.is_some()
@@ -465,6 +486,10 @@ impl Wardrobe {
         } else {
             (m, time, show)
         };
+        // Timestamps for reactions are in room time. The pose cycle, idle
+        // breathing, blinking and burning resume at the held phase.
+        let event_time = time;
+        let time = m.clock(time);
         let actor = &self.actors()[model_id(id)];
         let clips = &self.clips[id % 2];
         let phase = id as f32 * 0.618034;
@@ -667,8 +692,8 @@ impl Wardrobe {
             .reaction
             .filter(|r| responsive && (r.look > 0. || sit > 0.))
             .or_else(|| (responsive && m.swing != 0.).then(|| flinch::fight(m.swing)));
-        let grief = flinch::Grief::sample(reaction, time, sit);
-        let reflex = reaction.map(|r| rig.flinch(id, m, r, grief, time));
+        let grief = flinch::Grief::sample(reaction, event_time, sit);
+        let reflex = reaction.map(|r| rig.flinch(id, m, r, grief, event_time));
         let mut targets = [None, None];
         let mut held = None;
         let mut grip = |item: Held, q: Vec3, offsets: [Option<Vec3>; 2], tilt: f32| {
@@ -841,7 +866,12 @@ impl Wardrobe {
         if let Some(flinch) = reflex.filter(|_| m.gesture != Piano) {
             rig.cover_face(flinch, prop, grief, m);
             if carries_flute(id) && prop.is_none() && sit == 0. {
-                rig.release_flute(flinch, m, time, body.transform_point3(flute + flute_grip));
+                rig.release_flute(
+                    flinch,
+                    m,
+                    event_time,
+                    body.transform_point3(flute + flute_grip),
+                );
             }
         }
         let skirt = actor.parts.iter().any(|p| p.kind == "dress");

@@ -180,14 +180,19 @@ impl Game {
 
     /// The end of a held tool can already be through a doorway, or tucked
     /// behind cover. Stop at the first surface swept by the held barrel.
+    fn to_tip(&self, eye: Vec3, tip: Vec3) -> (Course, Option<Sight>) {
+        let mut path = Course::default();
+        let contact = path.travel(self, eye, tip);
+        (path, contact)
+    }
+
     pub(crate) fn muzzle_path(
         &self,
         eye: Vec3,
         tip: Vec3,
         aim: Vec3,
     ) -> (Vec3, Vec3, Option<Sight>) {
-        let mut path = Course::default();
-        let contact = path.travel(self, eye, tip);
+        let (path, contact) = self.to_tip(eye, tip);
         (
             contact.as_ref().map_or(path.end, |hit| hit.at),
             path.map.transform_point3(aim),
@@ -198,22 +203,49 @@ impl Game {
     /// A reticle designates a point, not a right to hit the selected
     /// object. Recast from the real muzzle and follow that path to contact.
     pub(crate) fn fire_line(&self, tip: Vec3, range: f32) -> Sight {
-        let (reticle, target) = self.aimed_contact(range);
-        if self.excursion.as_ref().is_some_and(|e| e.detached()) {
-            return reticle;
-        }
+        let beam = self
+            .equipment
+            .device
+            .as_ref()
+            .is_some_and(|d| d.beam.is_some());
+        self.held_line(tip, range, beam).0
+    }
+
+    /// The second result is the optical endpoint before crossing any
+    /// portals. A blocked hand has no visible cone past the blocker.
+    pub(crate) fn held_line(&self, tip: Vec3, range: f32, beam: bool) -> (Sight, Option<Vec3>) {
         let cam = self.player_camera();
         let eye = xz(cam.p, cam.eye);
+        let detached = self.excursion.as_ref().is_some_and(|e| e.detached());
+        // A beam measures its range from the emitter. The reticle must be
+        // able to see past the hand even for a very short cone.
+        let sight_range = if beam && !detached {
+            range + eye.distance(tip)
+        } else {
+            range
+        };
+        let (reticle, target) = self.aimed_contact(sight_range);
+        if detached {
+            return (reticle, Some(target));
+        }
         let forward = -cam.lens().z_axis.truncate();
-        let target = if (target - tip).dot(forward) > 0.01 {
+        let depth = (target - tip).dot(forward);
+        let target = if beam && depth < 0.32 {
+            // When the reticle crosses a silhouette right beside the lens,
+            // ease back to parallel rays instead of whipping through 90°.
+            let t = (depth / 0.32).max(0.);
+            (tip + forward * 0.32).lerp(target, t * t * (3. - 2. * t))
+        } else if depth > 0.01 {
             target
         } else {
             tip + forward * range
         };
-        let (origin, aim, blocked) = self.muzzle_path(eye, tip, target);
+        let (hand, blocked) = self.to_tip(eye, tip);
         if let Some(hit) = blocked {
-            return hit;
+            return (hit, None);
         }
+        let origin = hand.end;
+        let aim = hand.map.transform_point3(target);
         let bend = self.bend();
         let p = bend.point(origin);
         let delta = bend.point(aim) - p;
@@ -222,15 +254,21 @@ impl Game {
             ..Course::default()
         };
         let Some(dir) = delta.try_normalize() else {
-            return path.miss();
+            return (path.miss(), None);
         };
         // Extending past a grazed contact matters when the two rays pass
         // on opposite sides of a silhouette.
-        let remaining = (range - eye.distance(tip)).max(delta.length().min(range)) + 0.001;
-        Aim::trace_world(self, p, dir, remaining, |a, d, length| {
+        let remaining = if beam {
+            range
+        } else {
+            (range - eye.distance(tip)).max(delta.length().min(range)) + 0.001
+        };
+        let hit = Aim::trace_world(self, p, dir, remaining, |a, d, length| {
             path.travel(self, a, a + d * length)
         })
-        .unwrap_or_else(|| path.miss())
+        .unwrap_or_else(|| path.miss());
+        let apparent = beam.then(|| (path.map * hand.map).inverse().transform_point3(hit.at));
+        (hit, apparent)
     }
 
     /// Small pieces use the same portal and occlusion tests as a shot.

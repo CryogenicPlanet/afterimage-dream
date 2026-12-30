@@ -35,6 +35,41 @@ fn state(g: &Game) -> u16 {
 }
 
 #[test]
+fn a_self_removing_switch_does_not_hide_its_second_callback() {
+    let mut g = hall();
+    let bad = format!(
+        r#"{KNOB}interact(p,{{label:'Break', onUse:"removeProp(self.name,self.x,self.z)",onHit:"if (self.state===0) missingFn()"}})"#
+    );
+    let error = g
+        .execute_rule(&bad, 1, Some("break the switch"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("missingFn"), "{error}");
+}
+
+#[test]
+fn a_rehearsal_detects_missing_prop_bindings_without_moving_the_switch() {
+    let mut g = hall();
+    let bad = format!(
+        r#"{KNOB}interact(p,{{label:'Press', onUse:"self.state++",onHit:"changeMe(self)"}})"#
+    );
+    let count = g.mood.props.len();
+    let error = g
+        .execute_rule(&bad, 1, Some("a switch that changes when hit"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("changeMe"), "{error}");
+    assert_eq!(count, g.mood.props.len());
+    g.execute_rule(
+        &bad.replace("changeMe(self)", "self.state++"),
+        1,
+        Some("a switch"),
+    )
+    .unwrap();
+    assert_eq!(state(&g), 0);
+}
+
+#[test]
 fn state_lives_on_the_object_and_undo_does_not_run_the_callback_again() {
     let mut g = hall();
     edit(

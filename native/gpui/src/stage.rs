@@ -96,6 +96,8 @@ pub struct View<'a> {
     pub time: f32,
     pub revision: u64,
     pub foreground: Batch,
+    /// Apparent optical endpoint and whether the beam found a surface.
+    pub beam_target: Option<(Vec3, bool)>,
     pub hand: Option<(&'a crate::equipment::Equipment, f32, f32)>,
     pub cast: [Motion; CAST],
     pub visitors: Vec<Visitor>,
@@ -124,6 +126,7 @@ impl View<'_> {
         View {
             flux: Default::default(),
             hand: None,
+            beam_target: None,
             venue: Cow::Owned(self.venue.into_owned()),
             environment: Cow::Owned(self.environment.into_owned()),
             disturbance: self.disturbance.map(|m| Cow::Owned(m.into_owned())),
@@ -134,7 +137,7 @@ impl View<'_> {
     pub fn accessorize(&mut self, id: usize, pose: &Pose, seams: &crate::fire::Seams) {
         let outfit = &mut self.foreground;
         let m = self.cast[id];
-        let actor_time = m.stasis.map_or(self.time, |s| s.time);
+        let actor_time = m.clock(self.time);
         if m.burning() {
             crate::fire::jacket(outfit, &mut self.points, actor_time, id, pose, m, seams);
         }

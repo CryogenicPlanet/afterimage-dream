@@ -70,10 +70,11 @@ struct Frame {
     traffic: [crate::thoroughfare::Traffic; 24],
     boulevard: [[f32; 4]; crate::thoroughfare::MAX_LAMPS],
     burning: [[f32; 4]; CAST / 4],
-    stopped: [[f32; 4]; CAST / 4],
+    clocks: [[f32; 4]; (CAST + VISITORS) / 2],
     tears: [[Vec4; 3]; CAST],
     practicals: [practicals::Light; 4],
     contact: Vec4,
+    spot: practicals::Spot,
 }
 
 fn init(d: &gpu::Device, label: &str, usage: Use, bytes: &[u8]) -> gpu::Buffer {
@@ -1268,6 +1269,8 @@ impl Renderer {
         let past = t.frozen.unwrap_or(current);
         let flags = Frame {
             practicals: Default::default(),
+            spot: practicals::Spot::from_hand(&v, Mat4::from_rotation_translation(grip, eye))
+                .unwrap_or_else(practicals::Spot::zeroed),
             contact: Vec4::ZERO,
             flux: v.flux.state,
             rewrite: v.flux.anchor,
@@ -1286,8 +1289,19 @@ impl Renderer {
                 self.horizon.lamps.get(i).copied().unwrap_or_default()
             }),
             burning: std::array::from_fn(|i| std::array::from_fn(|j| v.cast[i * 4 + j].burn_for)),
-            stopped: std::array::from_fn(|i| {
-                std::array::from_fn(|j| v.cast[i * 4 + j].stasis.map_or(-1., |s| s.time))
+            clocks: std::array::from_fn(|i| {
+                let sample = |id: usize| {
+                    let motion = v
+                        .cast
+                        .get(id)
+                        .or_else(|| v.visitors.get(id - CAST).map(|visitor| &visitor.motion));
+                    motion.map_or([v.time, -1.], |m| {
+                        [m.clock(v.time), m.stasis.map_or(-1., |s| s.time)]
+                    })
+                };
+                let [a, b] = sample(i * 2);
+                let [c, d] = sample(i * 2 + 1);
+                [a, b, c, d]
             }),
             tears: std::array::from_fn(|i| {
                 self.tears[i].sample(
@@ -1601,14 +1615,19 @@ impl Renderer {
             self.light_cameras
                 .draw(q, &mut r, &views[STAGE], atlas, |r, frustum| {
                     r.set_pipeline(&self.pipelines.object_shadow);
-                    if let Some((index, frustum)) = frustum {
-                        nearby[index].colour(r, &self.meshes, false, frustum);
-                        self.foreground.colour(r, &self.meshes, false, frustum);
-                        actors(r, Some(frustum));
-                    } else {
-                        self.room.draw(r, &self.meshes, Casters::Designs);
-                        self.foreground.draw(r, &self.meshes, Casters::Designs);
-                    }
+                    use practicals::ShadowView;
+                    let (scene, frustum) = match frustum {
+                        ShadowView::Ground => {
+                            self.room.draw(r, &self.meshes, Casters::Designs);
+                            self.foreground.draw(r, &self.meshes, Casters::Designs);
+                            return;
+                        }
+                        ShadowView::Bulb(index, f) => (&nearby[index], f),
+                        ShadowView::Beam(f) => (&self.room, f),
+                    };
+                    scene.colour(r, &self.meshes, false, frustum);
+                    self.foreground.colour(r, &self.meshes, false, frustum);
+                    actors(r, Some(frustum));
                 });
         }
         self.horizon.shadow(
@@ -1689,7 +1708,8 @@ impl Renderer {
             r.set_pipeline(&self.pipelines.sky);
             r.set_bind_group(0, &self.common[pass], &[]);
             r.draw(0..3, 0..1);
-            let lit = usize::from(pass != 2 && lights[0].center.w > 0.);
+            let lit =
+                usize::from(pass != 2 && (lights[0].center.w > 0. || view.spot.origin.w > 0.));
             r.set_pipeline(&self.pipelines.opaque[lit]);
             r.set_bind_group(1, glass, &[]);
             let frustum = venue::Frustum::new(view, window);

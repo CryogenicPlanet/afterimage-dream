@@ -111,9 +111,13 @@ struct ShadowCamera { vp:mat4x4f, mode:vec4u }
     return from_light(world);
 }
 // The wearer, hem, sewn sequins and shadows share the same time sample.
+fn wearerClock(actor:u32)->vec2f {
+    if actor>=64u {return vec2f(f.eye_time.w,-1.);}
+    let pair=f.clocks[actor/2u];
+    return select(pair.xy,pair.zw,(actor&1u)!=0u);
+}
 fn wearerTime(actor:u32)->f32 {
-    let captured=f.stopped[actor/4u][actor%4u];
-    return select(f.eye_time.w,captured,captured>=0.);
+    return wearerClock(actor).x;
 }
 // A single pleat of the foot-driven satin layer. Keep the lining in
 // place and pull its two edges away from the seam, including in shadow.
@@ -467,7 +471,7 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
     }
     if v.intrinsic.y>0. {light=mix(light,snagged(v,light,color),v.intrinsic.y);}
     let actor=u32(round(v.intrinsic.z));
-    let captured=f.stopped[actor/4u][actor%4u];
+    let captured=wearerClock(actor).y;
     if captured>=0. {
         // A thin, stationary nacre edge. The highlights travel with the
         // observer while the underlying pose and clothing stay readable.

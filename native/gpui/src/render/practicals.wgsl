@@ -48,10 +48,12 @@ fn bulb_visibility(index:u32, lamp:Practical, ray:vec3f, n:vec3f)->f32 {
     let far=lamp.center.w;
     let z=abs(q.z);
     if z<=near+.006 {return 1.;}
-    let slot=index*6u+face+select(0u,1u,q.z<0.);
+    let slot=face+select(0u,1u,q.z<0.);
+    let size=select(192.,144.,index==1u && f.spot.origin.w>0.);
+    let focal=.45*size;
     let dim=vec2f(textureDimensions(silhouettes));
     let scale=dim.x/3072.;
-    let px=vec2f(192.*f32(slot)+96.,2400.)+q.xy*vec2f(86.4,-86.4)/z;
+    let px=vec2f(1152.*f32(index)+size*(f32(slot)+.5),2304.+.5*size)+q.xy*vec2f(focal,-focal)/z;
     let depth=(1.-near/(z-.005))*far/(far-near);
     let texel=1./dim;
     let radius=max(.44,(.44+min(1.93,7.5*lamp.power.w))*scale);
@@ -59,7 +61,7 @@ fn bulb_visibility(index:u32, lamp:Practical, ray:vec3f, n:vec3f)->f32 {
     // near a cube seam where the floor can be very oblique.
     let normal=select(select(n.yzx,n.zxy,face==2u),n.xyz,face==4u);
     let slope=normal.xy*vec2f(1.,-1.)*(near*far/(far-near)) /
-        (86.4*scale*max(.07,-dot(normal,q)));
+        (focal*scale*max(.07,-dot(normal,q)));
     // A slightly rotated cross plus the centre. Each comparison filters
     // four depths in hardware; no dynamically indexed per-pixel arrays.
     let uv=px/vec2f(3072.,2560.);
@@ -72,6 +74,46 @@ fn bulb_visibility(index:u32, lamp:Practical, ray:vec3f, n:vec3f)->f32 {
         +textureSampleCompareLevel(silhouettes,compare,uv+y*texel,depth+bias.y)
         +textureSampleCompareLevel(silhouettes,compare,uv-y*texel,depth-bias.y);
     return clear*.2;
+}
+
+// A tool projects from its physical tip. Its own small shadow camera
+// occupies the last square before the contact map while the beam is on.
+fn lens_light(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,rough:f32,metal:f32)->vec3f {
+    let delta=p-f.spot.origin.xyz;
+    let axis=f.spot.axis.xyz;
+    let z=dot(delta,axis);
+    let radius=z*f.spot.axis.w;
+    let across=delta-z*axis;
+    if z<.028 || z>=f.spot.origin.w || dot(across,across)>3.1*radius*radius {return vec3f(0.);}
+    let dir=normalize(-delta);
+    let facing=saturate(dot(n,dir));
+    let d=length(across)/radius;
+    // Broad reflector spill, a soft inner hot spot and a faint caustic
+    // around the polished lip. Keep even the narrow edge in the overscan.
+    let light_core=(1.-smoothstep(.68,1.,d))*(.38+.58*exp(-6.*d*d)+.095*exp(-410.*(d-.72)*(d-.72)));
+    let lamp=light_core+.115*(1.-smoothstep(.67,1.75,d));
+    let size=vec2f(textureDimensions(silhouettes));
+    var visible=1.;
+    if size.x!=size.y {
+        let bias=min(.014,1.6*radius*24./size.x);
+        let bias_pos=p+dir*(.0015+.0004*z)+n*(bias*(1.-facing));
+        let h=f.spot.vp*vec4f(bias_pos,1.);
+        let q=h.xyz/max(.01,h.w);
+        // Include the bilinear footprint of the farthest PCF tap even at 64px.
+        let atlas=vec2f(3072.,2560.);
+        let limit=vec2f(1.)-1.3*(atlas/128.)/size;
+        let uv=(vec2f(2176.,2432.)+vec2f(128.,-128.)*clamp(q.xy,-limit,limit))/atlas;
+        let tap=vec2f(.69,.34)/size;
+        let rot=vec2f(-.34,.69)/size;
+        visible=.25*(textureSampleCompareLevel(silhouettes,compare,uv+tap,q.z)
+           +textureSampleCompareLevel(silhouettes,compare,uv-tap,q.z)
+           +textureSampleCompareLevel(silhouettes,compare,uv+rot,q.z)
+           +textureSampleCompareLevel(silhouettes,compare,uv-rot,q.z));
+    }
+    let fade=1.-smoothstep(.72,1.,z/f.spot.origin.w);
+    let spec=pow(saturate(dot(reflect(-eye,n),dir)),mix(110.,6.,rough));
+    let sheen=mix(vec3f(.09),base,metal)*(.24+1.22*(1.-rough))*spec;
+    return visible*lamp*fade*f.spot.colour.rgb*(base*((.16+.91*facing)*(1.-.60*metal))+sheen)*(4.9/(5.6+z*z*.116));
 }
 
 // First depth above the walking surface, rendered from the actual feet.

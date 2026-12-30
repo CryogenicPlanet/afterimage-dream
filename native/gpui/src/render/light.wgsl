@@ -355,6 +355,24 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
     }
     if MADE_LIGHTS && !(style==100u && v.params.z>0.) {
         rgb+=practical_light(p,n,view,base,rough,metal);
+        if f.spot.origin.w>0. && v.satin!=HELD {
+            // Keep the eye catchlights, folds and skin values readable at
+            // arm's length while letting polished surfaces catch the beam.
+            let lit=lens_light(p,n,view,base,rough,metal);
+            let peak=max(lit.r,max(lit.g,lit.b));
+            rgb+=lit/(1.+peak*select(.19,1.31,human));
+            // The largest patch of return light lies just in front of the
+            // illuminated surface. Keep this soft fill close to that patch.
+            let distance=f.spot.colour.w;
+            let return_point=f.spot.origin.xyz+f.spot.axis.xyz*max(0.,distance-.21);
+            let gap=return_point-p;
+            let r2=dot(gap,gap);
+            if distance>0. && r2<1.65 {
+                let wrap=.36+.64*saturate(dot(n,gap)*inverseSqrt(.0001+r2));
+                let gain=.123*(1.-smoothstep(.24,1.65,r2))/(1.+3.4*r2+.048*distance*distance);
+                rgb+=base*f.spot.colour.rgb*gain*wrap*(1.-.85*metal);
+            }
+        }
     }
     if f.contact.z>0. && (style<=5u || style==107u || style==108u) &&
        abs(p.y)<.048 && n.y>.85 {

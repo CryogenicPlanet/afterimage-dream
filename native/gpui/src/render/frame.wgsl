@@ -1,3 +1,4 @@
+struct Spot {origin:vec4f,axis:vec4f,colour:vec4f,vp:mat4x4f}
 // Both the world and the film pass read the same Rust Frame uniform.
 // Intrinsic ground coordinates stay attached to the scenery through a fold.
 // Widths and distances are in metres. A zero length ends the active list.
@@ -45,8 +46,9 @@ struct Frame {
     traffic:array<Traffic,24>,
     boulevard:array<vec4f,16>,
     burning: array<vec4f,10>, // seconds of fuel per principal, four per vector
-    stopped: array<vec4f,10>, // captured dream time per wearer, negative while moving
+    clocks: array<vec4f,32>, // local time and capture instant for each guest and visitor
     tears: array<mat3x4f,40>, // bind point and two tangents per principal
     practicals:array<Practical,4>, // position and reach, linear intensity and source radius
     contact:vec4f, // centre and occupied half extents of the ground map
+    spot:Spot,
 }

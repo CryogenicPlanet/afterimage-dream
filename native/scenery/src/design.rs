@@ -4,6 +4,7 @@
 use crate::{Asset, Detail, model::*};
 use serde::{Deserialize, Serialize};
 
+pub mod fill;
 mod relief;
 mod tips;
 
@@ -56,6 +57,7 @@ pub enum Material {
     Gold,
     Brass,
     Glass,
+    Clear,
     Prism,
     Fibre,
     Opal,
@@ -77,6 +79,7 @@ impl Material {
             Self::Gold => ("gilt", 0xd49a4c, 23, 79, 100, 0),
             Self::Brass => ("polished brass", 0xe3ac61, 18, 89, 100, 0),
             Self::Glass => ("blown glass", 0x8dd3dd, 9, 6, 43, 0),
+            Self::Clear => ("blown glass", 0xc4e1ec, 9, 6, 9, 0),
             Self::Prism => ("diffraction glass", 0xbbcee9, 8, 9, 64, 0),
             Self::Fibre => ("light fibre", 0xffc281, 19, 6, 72, 0),
             Self::Opal => ("fire opal", 0x96defa, 14, 7, 69, 1),
@@ -136,6 +139,17 @@ pub enum Shape {
         thickness: f32,
         #[serde(default)]
         bevel: f32,
+    },
+    /// Loose contents inside a turned vessel, with rising [radius, y] rows of
+    /// its interior. Level is a share of the volume, drain the seconds for
+    /// all of it to pass a neck, repose the slope in degrees that grains hold.
+    Fill {
+        profile: Vec<(f32, f32)>,
+        level: f32,
+        #[serde(default)]
+        drain: f32,
+        #[serde(default)]
+        repose: f32,
     },
 }
 const LIMIT: usize = 192;
@@ -487,6 +501,7 @@ impl Piece {
             Shape::Sweep { .. } => "sweep",
             Shape::Sheet { .. } => "sheet",
             Shape::Extrude { .. } => "extrude",
+            Shape::Fill { .. } => "fill",
         };
         match copy {
             Some(j) if self.repeat > 1 => format!("parts[{index}] {kind} copy[{j}]"),
@@ -503,6 +518,10 @@ impl Piece {
             ),
             Shape::Box { size, bevel } => format!(
                 "Size {size:?} m, bevel {bevel} m. Use full sizes 0.002–6 m and bevel 0–1 m."
+            ),
+            Shape::Fill { profile, .. } => format!(
+                "{} interior rows. Use 2–26 [radius,y] rows with rising Y, positive radii between the ends, level .02–.98, drain 0–600 s, repose 0–60°.",
+                profile.len()
             ),
             Shape::Oval { size } => format!("Size {size:?} m. Use full sizes 0.002–6 m."),
             Shape::Ring { radius, tube } => format!(
@@ -592,6 +611,12 @@ impl Piece {
                     && path.windows(2).all(|p| p[0] != p[1])
             }
             Shape::Sweep { sections } => valid_sweep(sections),
+            Shape::Fill {
+                profile,
+                level,
+                drain,
+                repose,
+            } => fill::valid(profile, *level, *drain, *repose),
             Shape::Sheet { rows, thickness } => sheet_layers(rows, *thickness).is_some(),
             Shape::Extrude {
                 outline,
@@ -633,7 +658,11 @@ impl Piece {
             }
             return Err("Use a glow of 0–8");
         }
-        let paint = self.finish.surface(rgb);
+        let mut paint = self.finish.surface(rgb);
+        if matches!(self.form, Shape::Fill { .. }) {
+            // Glass blends over its contents, so draw them with the solids.
+            paint = paint.alpha(100);
+        }
         Ok(Prepared {
             paint: self.glow.map_or(paint, |g| paint.powered(g)),
             open: [false; 2],
@@ -714,6 +743,13 @@ impl Piece {
                     sweep(m, paint, sections, sides, prepared.open);
                 }
                 Shape::Sheet { rows, thickness } => sheet(m, paint, rows, *thickness),
+                Shape::Fill { .. } => {
+                    let fill = fill::Fill::new(&self.form, paint, V::ZERO, Quat::IDENTITY);
+                    let up = (q * ori).inverse() * V::Y;
+                    if let Some(fill) = fill {
+                        fill.cut(m, up, up, &fill.rest(up), None);
+                    }
+                }
                 Shape::Extrude { .. } => prepared
                     .relief
                     .as_ref()
@@ -1064,13 +1100,43 @@ impl Design {
         let mut budget = 0;
         let mut bounds = Vec::new();
         let mut solids = Vec::with_capacity(self.parts.len());
+        let mut tilted_fills: Vec<Option<Vec<Asset>>> = vec![None; self.parts.len()];
         for (index, (piece, part_data)) in self.parts.iter().zip(&mut prepared).enumerate() {
-            let mut part = Model::default();
-            let mut single = piece.clone();
-            single.repeat = 1;
-            single.draw(&mut part, part_data, large);
-            let single_asset = part.finish();
-            let cost = single_asset.triangles() * piece.repeat as usize;
+            let tilted_fill = matches!(piece.form, Shape::Fill { .. })
+                && piece.repeat > 1
+                && (1..piece.repeat).any(|copy| (piece.copy_frame(copy).0 * V::Y).y < 1. - 1e-5);
+            let (single_asset, cost) = if tilted_fill {
+                let (at, ori) = piece.pose();
+                let mut copies = Vec::with_capacity(piece.repeat as usize);
+                let mut total = 0;
+                for copy in 0..piece.repeat {
+                    let mut part = Model::default();
+                    let (q, offset) = piece.copy_frame(copy);
+                    let p = offset + q * at;
+                    part.apply(p, q * ori, |m| {
+                        if let Some(fill) =
+                            fill::Fill::new(&piece.form, part_data.paint, V::ZERO, Quat::IDENTITY)
+                        {
+                            let up = (q * ori).inverse() * V::Y;
+                            fill.cut(m, up, up, &fill.rest(up), None);
+                        }
+                    });
+                    let asset = part.finish();
+                    total += asset.triangles();
+                    copies.push(asset);
+                }
+                let first = copies[0].clone();
+                tilted_fills[index] = Some(copies);
+                (first, total)
+            } else {
+                let mut part = Model::default();
+                let mut single = piece.clone();
+                single.repeat = 1;
+                single.draw(&mut part, part_data, large);
+                let asset = part.finish();
+                let cost = asset.triangles() * piece.repeat as usize;
+                (asset, cost)
+            };
             budget += cost;
             if budget > TRIANGLE_LIMIT {
                 if let Some(r) = report {
@@ -1105,10 +1171,14 @@ impl Design {
             }
         }
         for (index, (piece, part_data)) in self.parts.iter().zip(&mut prepared).enumerate() {
-            let single_asset = &solids[index].0;
             let extrusion = part_data.relief.is_some();
             for copy in 0..piece.repeat {
-                let (q, offset) = piece.copy_frame(copy);
+                let (single_asset, q, offset) = if let Some(copies) = &tilted_fills[index] {
+                    (&copies[copy as usize], Quat::IDENTITY, V::ZERO)
+                } else {
+                    let (q, offset) = piece.copy_frame(copy);
+                    (&solids[index].0, q, offset)
+                };
                 let mut min = V::splat(f32::INFINITY);
                 let mut max = -min;
                 let (mut low, mut high) = (min, max);

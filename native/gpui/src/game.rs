@@ -554,9 +554,7 @@ impl Game {
     }
     pub fn talk_target(&self) -> std::result::Result<usize, String> {
         match self.focus() {
-            Some(i) if self.people[i].frozen() => {
-                Err(format!("{} is frozen in stasis.", NAMES[i]))
-            }
+            Some(i) if self.people[i].frozen() => Err(format!("{} is frozen in stasis.", NAMES[i])),
             Some(i) if self.can_talk(i) => Ok(i),
             _ => Err("Walk closer and face a named guest.".into()),
         }
@@ -1040,7 +1038,8 @@ impl Game {
                 continue;
             }
             if !self.set.working(i) {
-                self.people[i].lean = 0.;
+                let p = &mut self.people[i];
+                p.lean -= p.lean.clamp(-DT * 4., DT * 4.);
             }
             self.pursue(i);
             if self.r.outcome != 0 {
@@ -1317,6 +1316,7 @@ impl Game {
             self.water.tick(self.mood.gravity);
         }
         self.fleet.advance(self.time());
+        self.fleet.stir(self.mood.gravity);
         if let Some(w) = self.mood.environment.cascade {
             self.cascade_clock.step(&w, DT * self.mood.gravity.sqrt());
         }
@@ -1470,6 +1470,7 @@ impl Game {
             self.poses.sample(&mut cast, &mut show, f);
         }
         View {
+            beam_target: self.beam_target(),
             hand: (self.started && self.equipment.ready() && self.r.outcome == 0).then_some((
                 &self.equipment,
                 self.stride,

@@ -273,11 +273,11 @@ impl Game {
     fn fall(&mut self, i: usize) {
         // Capture the living pose before releasing the role, gesture and stride.
         // If the guest was held in stasis, begin the fall from that exact pose.
-        let (capture_time, capture_show) = self.people[i]
-            .stasis
-            .map_or_else(|| (self.time(), self.director.pose()), |s| (s.time, s.show));
-        let release = Strike::capture(i, &self.people[i].motion, capture_time, capture_show);
-        self.people[i].stasis = None;
+        let now = self.time();
+        let show = self.people[i]
+            .release_clock(now)
+            .map_or_else(|| self.director.pose(), |s| s.show);
+        let release = Strike::capture(i, &self.people[i].motion, now, show);
         self.history.stasis_cleared(i);
         self.redirect(i);
         self.requests.retain(|&who| who != i);
@@ -491,13 +491,7 @@ impl Game {
                 .step_floor(self.people[i].pos, crate::navigation::FOOT_RADIUS);
             let limit = self.headroom(self.people[i].pos).max(0.);
             let p = &mut self.people[i];
-            let snapshot = p.stasis.take().expect("thawing frozen guest");
-            if let Some(t) = &mut p.hem_since {
-                *t = now - (snapshot.time - *t).max(0.);
-            }
-            if let Some(r) = &mut p.reaction {
-                r.thaw(snapshot.time, now);
-            }
+            p.release_clock(now).expect("thawing frozen guest");
             p.notice.shock = None;
             p.notice.glance = None;
             p.notice.glance_until = 0.;
@@ -505,9 +499,6 @@ impl Game {
             p.alarm = false;
             p.swing = 0.;
             p.offhand = false;
-            p.warning = 0.;
-            p.shove = 0.;
-            p.lean = 0.;
             if p.floor < ground {
                 p.floor = ground.min(limit);
                 if p.fall < 0. {
@@ -516,7 +507,10 @@ impl Game {
             }
             p.intent.interrupt_missing_station(&self.mood);
             let burning = p.burning();
-            let at_piano = !burning && p.intent.station(&self.mood).is_some();
+            let at_piano = !burning
+                && p.intent
+                    .station(&self.mood)
+                    .is_some_and(|seat| p.pos.distance(seat) < 0.025);
             p.route.clear();
             p.follow = None;
             p.errand = None;

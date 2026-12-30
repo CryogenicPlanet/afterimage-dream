@@ -311,6 +311,7 @@ pub(crate) fn fit(parts: &[Piece], grip: Vec3, span: f32, detailed: bool) -> Res
                         | Material::Prism
                         | Material::Fibre
                         | Material::Glass
+                        | Material::Clear
                         | Material::Opal
                 )
         })

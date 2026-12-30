@@ -116,6 +116,16 @@ function wield(name,parts,onUse,hold,suspended=false){
   const design={name,parts:[],suspended}, joints=[]
   function collect(source,parent){
     const group=motionBody(source)
+    if(parent===0 && Array.isArray(group.body) && !hold){
+      for(const part of group.body){
+        const clock=readingFaces.get(part)?.clock
+        if(!clock || group.joints.length+clock.length>16) continue
+        const needles=clock.map(j=>j.articulation.parts[0])
+        if(!needles.every(p=>group.body.includes(p)))continue
+        group.body=group.body.filter(p=>!needles.includes(p))
+        group.joints.push(...clock.map(j=>j.articulation))
+      }
+    }
     if(!Array.isArray(group.body)||!group.body.length)
       throw Error("Leave a fixed handle and at least one part on each handheld joint.")
     if(design.parts.length+group.body.length>48)throw Error("Use up to 48 parts across the whole tool.")
@@ -127,8 +137,35 @@ function wield(name,parts,onUse,hold,suspended=false){
       collect(parts,index)
     }
   }
+  // A light is independent of grip style and click action. Even a one-
+  // handed wand with no stock or explicit muzzle can project one.
+  let beam
+  if(hold?.beam!==undefined){
+    const {beam:source,...rest}=hold
+    if(source!==true && (!source||typeof source!=="object"||Array.isArray(source)))
+      throw Error("Use beam:true or beam:{color,angle,range,power} in the fourth argument to wield.")
+    beam={color:0xeef6ff,angle:7,range:18,power:1,...source}
+    beam.color=rgb(beam.color)
+    hold=onUse?.round || Object.keys(rest).length ? rest : undefined
+  }
+  // Braced tools point down their barrel. For a hand-held instrument
+  // prefer the broadest dial unless the author names a reading direction.
+  let readFrom=hold?.readFrom
+  if(readFrom!==undefined){
+    const {readFrom:_,...rest}=hold
+    hold=Object.keys(rest).length ? rest : undefined
+    if(hold || onUse?.round)throw Error("readFrom faces a handheld display toward you. Omit the barrel grip.")
+  }
   collect(parts,0)
-  edits.push({kind:"wield",blueprint:{design,joints,onUse,hold}})
+  if(readFrom===undefined && !hold) {
+    let largest
+    for (const part of design.parts) {
+      const face=readingFaces.get(part)
+      if(face && (!largest || face.radius>largest.radius))largest=face
+    }
+    readFrom=largest?.normal
+  }
+  edits.push({kind:"wield",blueprint:{design,joints,onUse,hold,beam,readFrom}})
 }
 // Contact rules run in a fresh, bounded realm when a moving object
 // reaches something, even if its creator has put the tool away.
