@@ -23,6 +23,7 @@ use std::{
 
 type Clip = &'static [u8];
 mod cadence;
+mod cues;
 mod impacts;
 mod pressure;
 mod shot;
@@ -137,6 +138,21 @@ fn spatial(g: &Game, b: Vec3, level: f32, reach: f32) -> Vec2 {
     source(g, b.xz(), Some(b.y), level, reach)
 }
 
+fn spatial_sound(g: &Game, event: &crate::sound::SoundEvent, level: f32) -> Vec2 {
+    let eye = g.viewpoint();
+    let a = xz(eye.p, eye.eye);
+    let b = event.at;
+    let transmission = g.sound_transmission(a, b, event.emitter.as_ref(), event.detached);
+    if transmission <= 0. {
+        return Vec2::ZERO;
+    }
+    let diff = b.xz() - eye.p;
+    let pan = diff.normalize_or_zero().dot((-heading(eye.yaw)).perp()) * 0.8;
+    let distance2 = a.distance_squared(b);
+    let gain = level * transmission / (1. + distance2 / (event.range * event.range));
+    vec2((1. - pan).sqrt(), (1. + pan).sqrt()) * gain
+}
+
 fn source(g: &Game, p: Vec2, height: Option<f32>, level: f32, reach: f32) -> Vec2 {
     let eye = g.viewpoint();
     let diff = p - eye.p;
@@ -177,6 +193,7 @@ struct Listener {
     shoe: [i32; CAST],
     pressure: pressure::Pressure,
     impacts: impacts::Impacts,
+    cues: cues::Cues,
     falls: [(bool, f32); CAST],
     guarding: [(f32, bool); CAST],
 }
@@ -202,6 +219,7 @@ impl Default for Listener {
             shoe: [0; CAST],
             pressure: Default::default(),
             impacts: Default::default(),
+            cues: Default::default(),
             falls: [(false, 0.); CAST],
             guarding: [(0., false); CAST],
         }
@@ -482,6 +500,7 @@ impl Listener {
             }
         }
         self.impacts.hear(g, &mut mix, entering);
+        self.cues.hear(g, &mut mix, entering);
         if mix.flow > 0. {
             let placed = g
                 .mood
@@ -748,6 +767,7 @@ impl Audio {
     pub fn silence(&mut self) {
         self.listener.pressure = Default::default();
         self.listener.impacts.reset();
+        self.listener.cues.reset();
         if let Some(out) = &self.output {
             out.live.store(false, Ordering::Relaxed);
         }
@@ -773,6 +793,7 @@ impl Audio {
             self.listener.launch,
             self.listener.pressure,
             self.listener.impacts,
+            self.listener.cues,
         );
         let mut mix = self.listener.hear(g);
         if self.muted {
@@ -789,6 +810,7 @@ impl Audio {
                 self.listener.launch,
                 self.listener.pressure,
                 self.listener.impacts,
+                self.listener.cues,
             ) = previous;
             return;
         }

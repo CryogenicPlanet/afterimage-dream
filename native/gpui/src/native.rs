@@ -234,6 +234,7 @@ fn library() -> Result<&'static [u8]> {
             include_str!("../../wedding/world.js"),
             dream_scenery::CRAFT_JS,
             include_str!("controls.js"),
+            include_str!("sound/controls.js"),
             include_str!("transit/controls.js"),
         ]
         .join("\n"),

@@ -157,6 +157,16 @@ pulls toward the tool. Whether a chair tilts or slides depends on the impact.
 
 To attach a real light to a prop, call `spotlight(p,{from:[0,1,0],to:[0,0,3],mounted:true})`. The offsets turn with the prop. Use `interact(p,{label:"Switch lamp",onUse:"self.light()"})` for a switch. A guest name or an XYZ anchor also works as a spotlight target. The room can have two active spotlights plus the hand beam.
 
+### Draw someone’s attention
+
+An invented tool or switch can make a real sound. For example, make a bell ring at a point in the room. You can also put this call inside the action of a held object.
+
+```js
+sound("bell", {at: [3, 1, -2], range: 8, pitch: 1, volume: .8})
+```
+
+Choose bell, knock, clatter, rattle, shutter, click, glass, metal, ceramic, step, scuff, strike, whoosh or hiss. Omit the position to play from your location. A guest who hears it can glance at the source. One wall muffles the cue, and two separate barriers block it. Each edit may play up to four sounds.
+
 ### Stop one person's clock
 
 Try *Give me a flashlight that freezes the person I shine it on. Another

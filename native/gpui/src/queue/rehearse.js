@@ -44,6 +44,7 @@ function rehearse(actions, snapshotWorld, restoreWorld) {
                 // the requested state. Only missing bindings are conclusive.
                 if(e instanceof ReferenceError)throw Error(name+" "+kind+" failed on a test contact. "+e.message+
                     ". Actions run later in a fresh world. Use API names and embed local values in the action string.")
+                if(e?.soundValidation)throw Error(name+" "+kind+" failed on a test contact. "+e.message)
                 continue
             }
             for(const e of edits) {

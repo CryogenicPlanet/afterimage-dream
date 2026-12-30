@@ -13,6 +13,7 @@ mod plots;
 mod pressure;
 mod restpose;
 mod servo;
+mod sound;
 mod spokes;
 mod stasis;
 mod studies;

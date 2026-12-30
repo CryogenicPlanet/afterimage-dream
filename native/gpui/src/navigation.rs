@@ -95,6 +95,10 @@ impl Solid {
         self.hit_fraction(a, b).is_some()
     }
     pub fn hit_fraction(&self, a: Vec3, b: Vec3) -> Option<f32> {
+        self.hit_interval(a, b).map(|(entry, _)| entry)
+    }
+    /// Entry and exit along the finite segment, in fractions of its length.
+    pub(crate) fn hit_interval(&self, a: Vec3, b: Vec3) -> Option<(f32, f32)> {
         let delta = b - a;
         let mut lo = 0_f32;
         let mut hi = 1_f32;
@@ -115,7 +119,7 @@ impl Solid {
                 }
             }
         }
-        Some(lo)
+        Some((lo, hi))
     }
     pub(crate) fn same_bits(self, other: Self) -> bool {
         self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)

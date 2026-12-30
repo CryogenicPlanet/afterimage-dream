@@ -707,10 +707,17 @@ impl Game {
                     "const hit={hit}, uses=hit.uses;\nbindImpactProp(hit,{binding});\n(()=>{{\n{body}\n}})()"
                 );
                 self.world.fire.ignition = crate::fire::Ignition::capture(self, &sight);
+                let before_sound = self.sound_serial();
                 let result = self.contact_rule(sight.surface_point(), |game| {
                     game.execute_with_trigger(&code, 1, None, None, Some(trigger))
                         .map(|(line, _)| line)
                 });
+                if self.sound_serial() != before_sound {
+                    self.equipment.action_sound = false;
+                    if let Some(motion) = &mut self.equipment.motion {
+                        motion.silent_impact = true;
+                    }
+                }
                 match result {
                     Ok(line) => {
                         self.say(line, 2.);

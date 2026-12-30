@@ -113,7 +113,37 @@ pub(super) fn launch(mix: &mut Mix, g: &Game, sound: crate::flight::LaunchSound)
     }
 }
 
-fn impact() -> &'static [u8] {
+/// Loose seeds strike the shell twice, first on the outward stroke and
+/// then more softly as the hand stops. Each impact excites a short rustle.
+pub(super) fn rattle() -> &'static [u8] {
+    static RATTLE: LazyLock<Vec<u8>> = LazyLock::new(|| {
+        let mut shell = shot::band(850., 3700.);
+        let mut teeth = shot::band(4400., 9800.);
+        let mut grains = 0.;
+        burst(0.28, move |t, high, low| {
+            let pulse = |at: f32| (-((t - at) * 39.).powi(2)).exp();
+            let density = pulse(0.067) + 0.68 * pulse(0.18);
+            let n = high + low;
+            grains *= 0.968;
+            if n > 1. - 0.09 * density {
+                grains += 0.85;
+            }
+            let impact = grains * n;
+            shell(impact) * 1.8 + teeth(impact) * 1.4
+        })
+    });
+    &RATTLE
+}
+
+pub(super) fn air() -> &'static [u8] {
+    &AIR
+}
+
+pub(super) fn spray() -> &'static [u8] {
+    &SPRAY
+}
+
+pub(super) fn impact() -> &'static [u8] {
     // The authored hammer clip includes the pause before impact.
     // A timed stroke has already spent those ticks winding up.
     &STRIKE[2 * (HAMMER_WINDUP * RATE as f32) as usize..]

@@ -267,9 +267,14 @@ fn bend(flex: Option<(&Joint, f32)>) -> impl Fn(Vec3) -> Vec3 + Copy {
     move |v| flex.map_or(v, |(j, phase)| flex_vertex(v, j.pivot[1], j.flex, phase))
 }
 
+#[derive(Clone, Copy)]
 enum Query<'a> {
     Sight(Option<&'a str>),
     Surface,
+    Acoustic {
+        mount: Option<usize>,
+        min_top_y: f32,
+    },
 }
 
 impl Fleet {
@@ -277,6 +282,20 @@ impl Fleet {
     /// settings do not determine which surfaces a camera can see through.
     pub(crate) fn clear_ray(&self, eye: Vec3, p: Vec3, except: Option<&str>) -> bool {
         self.cast(eye, p - eye, 1., Query::Sight(except)).is_none()
+    }
+
+    /// Acoustic ray through solid physical moving barriers (including glass),
+    /// ignoring non-solid ornaments, low barriers below `min_top_y` or
+    /// `Solid::FLOOR_COVER`, and runs mounted on the emitting prop.
+    pub(crate) fn clear_acoustic_ray(
+        &self,
+        eye: Vec3,
+        p: Vec3,
+        mount: Option<usize>,
+        min_top_y: f32,
+    ) -> bool {
+        self.cast(eye, p - eye, 1., Query::Acoustic { mount, min_top_y })
+            .is_none()
     }
 
     /// Nearest surface in metres. Transparent panes still have a physical
@@ -364,20 +383,38 @@ impl Fleet {
         let p = eye + ray * limit;
         let (lo, hi) = (eye.min(p), eye.max(p));
         let sight = matches!(query, Query::Sight(_));
+        let any_hit = matches!(query, Query::Sight(_) | Query::Acoustic { .. });
         let mut best = None;
         for r in &self.runs {
-            if let Query::Sight(Some(name)) = query
-                && r.spec.name.eq_ignore_ascii_case(name)
-            {
-                continue;
+            match query {
+                Query::Sight(name) if name.is_some_and(|n| r.spec.name.eq_ignore_ascii_case(n)) => {
+                    continue;
+                }
+                Query::Acoustic { mount, .. }
+                    if !r.spec.solid || mount.is_some_and(|slot| r.spec.mount == Some(slot)) =>
+                {
+                    continue;
+                }
+                _ => {}
             }
             // A delayed run is already drawn at its initial pose.
-            for (frame, (m, f)) in r.surfaces(!sight) {
+            for (frame, (m, f)) in r.surfaces(matches!(query, Query::Surface)) {
+                if matches!(query, Query::Acoustic { .. }) && !m.solid {
+                    continue;
+                }
                 let flex = r.flex(m);
                 let pad = flex.map_or(0., |(j, _)| j.flex);
                 // Motion and joint scales are uniform. Reject remote meshes
                 // against the segment's bounds before inverting each pose.
                 let center = f.transform_point3(m.center);
+                if let Query::Acoustic { min_top_y, .. } = query {
+                    let half_y = f.x_axis.y.abs() * m.half.x
+                        + f.y_axis.y.abs() * m.half.y
+                        + f.z_axis.y.abs() * m.half.z;
+                    if center.y + half_y <= min_top_y || 2. * half_y <= Solid::FLOOR_COVER {
+                        continue;
+                    }
+                }
                 let radius_sq = (m.radius + pad).powi(2) * f.x_axis.length_squared();
                 if center.distance_squared(center.clamp(lo, hi)) > radius_sq {
                     continue;
@@ -398,7 +435,7 @@ impl Fleet {
                         point,
                     };
                     best = Some((distance, f.transform_vector3(normal).normalize(), hit));
-                    if sight {
+                    if any_hit {
                         return best;
                     }
                     limit = distance;

@@ -59,6 +59,7 @@ mod railpath;
 mod reaction;
 mod render;
 mod scenery_edit;
+mod sound;
 mod sparks;
 mod spotlight;
 mod stage;

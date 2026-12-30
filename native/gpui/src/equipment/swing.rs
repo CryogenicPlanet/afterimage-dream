@@ -138,6 +138,7 @@ pub(super) struct Motion {
     pub depth: f32,
     sampled_at: f32,
     pending: bool,
+    pub(super) silent_impact: bool,
 }
 
 impl Motion {
@@ -152,7 +153,7 @@ impl Equipment {
     pub(crate) fn swing_sound(&self) -> Option<(u32, bool)> {
         let motion = self.motion?;
         (PERIOD - self.next_use + 1e-5 >= 4. * DT)
-            .then_some((self.activations, !motion.pending && self.struck))
+            .then_some((self.activations, !motion.pending && self.struck && !motion.silent_impact))
     }
 }
 
@@ -164,6 +165,7 @@ impl Game {
             depth,
             sampled_at: self.time(),
             pending: true,
+            silent_impact: false,
         });
         self.equipment.action_sound = false;
         self.equipment.next_use = PERIOD;

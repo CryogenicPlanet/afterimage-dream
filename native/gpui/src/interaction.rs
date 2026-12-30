@@ -1434,6 +1434,7 @@ impl Game {
                         skipped.push("No fallen stand has room to reassemble.");
                     }
                 }
+                Edit::Sound { cue } => self.emit_sound(cue, &mut facts),
             }
         }
         if self.mood.fire != self.flame_origin().is_some() {

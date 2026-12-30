@@ -884,6 +884,9 @@ pub enum Edit {
         z: Option<f32>,
         water: bool,
     },
+    Sound {
+        cue: crate::sound::SoundCue,
+    },
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1648,6 +1651,7 @@ impl Change {
                 <= 1,
             "Use one film change per edit."
         );
+        crate::sound::validate_edits(&v.edits)?;
         for e in &v.edits {
             ensure!(
                 match *e {
@@ -1711,6 +1715,10 @@ impl Change {
                             && y.abs() <= 200.
                             && normal
                                 .is_none_or(|n| n.iter().all(|c| c.is_finite() && c.abs() <= 1.01)),
+                    Edit::Sound { ref cue } => {
+                        cue.check(w.props.len())?;
+                        true
+                    }
                 },
                 "Invalid target or physical change"
             );
@@ -1765,9 +1773,17 @@ impl Change {
                 })
                 .collect::<Option<Vec<_>>>();
             if let Some(slots) = slots {
-                // The JS mount indices refer to the submitted ordering.
+                // The JS mount and sound prop indices refer to the submitted ordering.
                 for m in &mut v.w.environment.motion {
                     m.remap_mount(&slots);
+                }
+                for e in &mut v.edits {
+                    if let Edit::Sound { cue } = e
+                        && let Some(slot) = &mut cue.slot
+                    {
+                        // SoundCue::check validated this index before canonicalization.
+                        *slot = slots[*slot];
+                    }
                 }
                 v.w.props.clone_from(&old.props);
                 // Restoring the removal order must not undo a fixture
