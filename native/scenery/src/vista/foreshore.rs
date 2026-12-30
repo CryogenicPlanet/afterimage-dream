@@ -280,7 +280,7 @@ impl Shore<'_> {
         let flowers = r(8) < 0.42;
         let seed_heads = r(9) < 0.44;
         let near = 1. - fade(58., 101., edge.length());
-        for j in 0..26 {
+        for j in 0..32 {
             let v = |n| r(400 + j * 21 + n);
             let group = j % 4;
             let centre = along * ((r(61 + group) - 0.5) * 4.6)
@@ -302,16 +302,29 @@ impl Shore<'_> {
             {
                 continue;
             }
+            // The last addresses fill the gaps with first-year growth.
+            let seedling = j >= 26;
             let scrub = j < 3
                 && cross > 1.65
                 && h > 0.059
                 && v(3) < f.spec.canopy * 1.38
                 && f.site.distance(q) > f.spec.clearing + 1.1;
+            // Height follows spread. A few old crowns stand among many young
+            // ones, and low shrubs keep their leaves close to the ground.
             let (piece, width, tall, tint) = if scrub {
+                let width = 0.81 + 0.93 * v(5) * v(4);
                 (
-                    Piece::Broadleaf(if v(4) < 0.5 { 0 } else { 2 }),
-                    1.09 + 1.03 * v(5),
-                    0.77 + 1.22 * v(6),
+                    Piece::Broadleaf(2),
+                    width,
+                    width * (0.66 + 0.31 * v(6)),
+                    v(7),
+                )
+            } else if seedling {
+                let width = 0.22 + 0.23 * v(5);
+                (
+                    Piece::Reed(if v(3) < 0.72 { 0 } else { 1 }),
+                    width,
+                    width * (0.61 + 0.47 * v(6)) - h.min(0.),
                     v(7),
                 )
             } else if h < -0.078 || (seed_heads && v(3) < 0.39) {
@@ -324,14 +337,21 @@ impl Shore<'_> {
             } else if flowers && h >= 0. && (group == 0 || (group == 1 && r(10) < 0.57)) {
                 (Piece::Reed(2), 0.21 + 0.17 * v(5), 0.40 + 0.42 * v(6), hue)
             } else {
-                (Piece::Reed(1), 0.68 + 0.73 * v(5), 0.24 + 0.58 * v(6), v(7))
+                let width = 0.43 + 0.83 * v(5).powf(1.6);
+                (Piece::Reed(1), width, width * (0.53 + 0.36 * v(6)), v(7))
             };
             let light = 0.16 + 0.41 * bright + 0.33 * v(8);
             let channel = |shift: u32, gain: f32| {
                 let c = ((f.spec.leaves >> shift) & 255) as f32;
                 ((c * (0.54 + gain * light)).min(255.) as u32) << shift
             };
-            let color = channel(16, 2.65) | channel(8, 0.94) | channel(0, 0.38);
+            // Fronds stay cool near the water. A few exposed, mature
+            // colonies dry together, including their outer seed heads.
+            let straw = fade(0.50, 0.91, r(75 + group) * 0.68 + v(14) * 0.32)
+                * fade(-0.09, 0.45, h);
+            let color = channel(16, 0.84 + 1.65 * straw)
+                | channel(8, 1.20 - 0.23 * straw)
+                | channel(0, 0.61 - 0.18 * straw);
             let size = vec3(width, tall, width * (0.64 + 0.36 * v(9)));
             let lean = (along * (v(11) - 0.5) - inland * v(12)) * tall * 0.51;
             let mut transform = Mat4::from_scale_rotation_translation(

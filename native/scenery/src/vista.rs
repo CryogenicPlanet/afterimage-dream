@@ -32,7 +32,7 @@ mod understory;
 use crate::{Asset, Part, Vertex};
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
-pub use understory::{broadleaf, outcrop, sedge};
+pub use understory::{broadleaf, far_sedge, outcrop, sedge};
 
 pub const FINISH: &str = include_str!("vista.wgsl");
 pub const RANGE: f32 = 138.;

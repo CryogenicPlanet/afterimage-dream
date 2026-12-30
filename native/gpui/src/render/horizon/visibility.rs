@@ -14,7 +14,12 @@ pub(super) fn animated(i: &Instance) -> bool {
 }
 pub(super) fn cell(i: &Instance) -> (i32, i32) {
     let p = i.transform.w_axis;
-    ((p.x / 32.).floor() as i32, (p.z / 32.).floor() as i32)
+    let width = if vegetation(i) && i.params[1] == 3. {
+        12.
+    } else {
+        32.
+    };
+    ((p.x / width).floor() as i32, (p.z / width).floor() as i32)
 }
 struct Tile {
     span: Range<u32>,
@@ -22,11 +27,22 @@ struct Tile {
     extent: Vec3,
 }
 impl Tile {
-    fn overlaps(&self, planes: &[Vec4; 7], bend: dream_scenery::vista::Bend) -> bool {
+    fn visible_lod(
+        &self,
+        planes: &[Vec4; 7],
+        bend: dream_scenery::vista::Bend,
+        detail: Option<Vec4>,
+    ) -> Option<bool> {
         let (center, extent) = bend.bounds(self.center, self.extent);
-        planes
+        let c = center.extend(1.);
+        if planes
             .iter()
-            .all(|p| p.dot(center.extend(1.)) + p.truncate().abs().dot(extent) >= 0.)
+            .any(|p| p.dot(c) + p.truncate().abs().dot(extent) < 0.)
+        {
+            return None;
+        }
+        // Keep the complete tile detailed until even the nearest point is far.
+        Some(detail.is_some_and(|p| p.dot(c) > p.truncate().abs().dot(extent)))
     }
 }
 pub(super) struct Strip {
@@ -85,7 +101,8 @@ impl Strip {
         planes: Option<&[Vec4; 7]>,
         bend: dream_scenery::vista::Bend,
         moving: bool,
-        mut draw: impl FnMut(Range<u32>),
+        detail: Option<Vec4>,
+        mut draw: impl FnMut(Range<u32>, bool),
     ) {
         let Some(planes) = planes else {
             let span = if moving {
@@ -94,28 +111,30 @@ impl Strip {
                 self.whole.start..self.pivot
             };
             if !span.is_empty() {
-                draw(span);
+                draw(span, false);
             }
             return;
         };
         if self.tiles.is_empty() {
-            draw(self.whole.clone());
+            draw(self.whole.clone(), false);
             return;
         }
-        let mut visible: Option<Range<u32>> = None;
+        let mut visible: Option<(Range<u32>, bool)> = None;
         for tile in &self.tiles {
-            if tile.overlaps(planes, bend) {
-                if let Some(s) = &mut visible {
-                    s.end = tile.span.end;
-                } else {
-                    visible = Some(tile.span.clone());
-                }
-            } else if let Some(s) = visible.take() {
-                draw(s);
+            let lod = tile.visible_lod(planes, bend, detail);
+            if let Some((span, far)) = &mut visible
+                && lod == Some(*far)
+            {
+                span.end = tile.span.end;
+                continue;
             }
+            if let Some((span, far)) = visible.take() {
+                draw(span, far);
+            }
+            visible = lod.map(|far| (tile.span.clone(), far));
         }
-        if let Some(s) = visible {
-            draw(s);
+        if let Some((span, far)) = visible {
+            draw(span, far);
         }
     }
 }
@@ -140,12 +159,46 @@ mod tests {
             None,
         );
         let mut a = vec![];
-        strip.visible(None, Default::default(), false, |s| a.push(s));
-        strip.visible(None, Default::default(), true, |s| a.push(s));
-        strip.visible(Some(&[Vec4::W; 7]), Default::default(), false, |s| {
-            a.push(s)
-        });
+        strip.visible(None, Default::default(), false, None, |s, _| a.push(s));
+        strip.visible(None, Default::default(), true, None, |s, _| a.push(s));
+        strip.visible(
+            Some(&[Vec4::W; 7]),
+            Default::default(),
+            false,
+            None,
+            |s, _| a.push(s),
+        );
         assert_eq!(a, [12..13, 13..15, 12..15]);
+    }
+    #[test]
+    fn detail_ranges_merge_only_across_complete_visible_tiles() {
+        let strip = Strip::new(
+            &[-72., -38., -32.1, -2., 3., 42., 101.].map(|x| item(x, 37., 0.)),
+            4..11,
+            Some((Vec3::ZERO, Vec3::splat(1.))),
+        );
+        let mut planes = [Vec4::W; 7];
+        planes[6] = -Vec4::X + 70. * Vec4::W;
+        let mut draws = vec![];
+        strip.visible(
+            Some(&planes),
+            Default::default(),
+            false,
+            Some(-Vec4::X - Vec4::W * 28.),
+            |s, far| draws.push((s, far)),
+        );
+        assert_eq!(draws, [(4..7, true), (7..10, false)]);
+        // The whole second tile straddles the new plane, so even its far
+        // member must go through the close path.
+        draws.clear();
+        strip.visible(
+            Some(&planes),
+            Default::default(),
+            false,
+            Some(-Vec4::X - Vec4::W * 35.),
+            |s, far| draws.push((s, far)),
+        );
+        assert_eq!(draws, [(4..5, true), (5..10, false)]);
     }
     #[test]
     fn trees_crossing_a_reflection_plane_are_kept() {
@@ -157,7 +210,9 @@ mod tests {
         let mut planes = [Vec4::W; 7];
         planes[6] = Vec4::X;
         let mut a = vec![];
-        strip.visible(Some(&planes), Default::default(), false, |s| a.push(s));
+        strip.visible(Some(&planes), Default::default(), false, None, |s, _| {
+            a.push(s)
+        });
         assert_eq!(a, vec![4..7]);
     }
 }

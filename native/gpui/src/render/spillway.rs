@@ -67,7 +67,7 @@ impl Spillways {
             return;
         };
         let mut bound = false;
-        strip.visible(Some(&view.planes), view.bend, false, |range| {
+        strip.visible(Some(&view.planes), view.bend, false, None, |range, _| {
             if !bound {
                 r.set_pipeline(pipeline);
                 r.set_bind_group(0, bindings, &[]);

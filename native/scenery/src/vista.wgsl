@@ -411,30 +411,198 @@ fn masonry(p:vec2f,base:vec3f,n:vec3f,pixel:f32)->vec3f{
     let patina=variance*(.28+.72*bond)+.32*bevel;
     return evening(base,n)*mix(patina,.92,smoothstep(.042,.21,pixel));
 }
-fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
+// Smooth noise in x with its slope along each axis of p in yz.
+fn loam(p:vec2f)->vec3f{
+    let i=floor(p);
+    let q=p-i;
+    let t=q*q*(3.-2.*q);
+    let a=grain(i);
+    let b=grain(i+vec2f(1.,0.))-a;
+    let c=grain(i+vec2f(0.,1.))-a;
+    let d=grain(i+1.)-a-b-c;
+    return vec3f(a+b*t.x+c*t.y+d*t.x*t.y,6.*q*(1.-q)*(vec2f(b,c)+d*t.yx));
+}
+// Four upright blades against one ray, all in cells with the ray entering at
+// the tips. q is the offset to each root, lean the horizontal run to each tip.
+// Adds brightness and the share of straw, and returns what is still clear.
+fn culms(qx:vec4f,qz:vec4f,lean:mat2x4f,sy:vec4f,vary:vec4f,ray:vec3f,tall:f32,px:f32,sun:vec2f,
+    clear:f32,seen:ptr<function,vec2f>)->f32{
+    let nx=-ray.y*lean[1]-ray.z*sy;
+    let ny=ray.z*lean[0]-ray.x*lean[1];
+    let nz=ray.x*sy+ray.y*lean[0];
+    let scale=1./max(vec4f(.000001),nx*nx+ny*ny+nz*nz);
+    // Closest approach of the two lines, from 0 at the root to 1 at the tip.
+    let s=((qz*ray.y-tall*ray.z)*nx+(qz*ray.x-qx*ray.z)*ny+(tall*ray.x-qx*ray.y)*nz)*scale;
+    let arc=.62*(vary.yzwx-.5)*s*(1.-s);
+    let off=abs((qx*nx-tall*ny+qz*nz)*sqrt(scale)+arc);
+    // Filter the width over the pixel. Thin blades then fade evenly into the
+    // tone of the turf instead of breaking up.
+    let width=max(vec4f(0.),.039*(1.-s*s)*(.6+.8*vary));
+    let cover=clamp((width+.5*px-off)/px,vec4f(0.),min(vec4f(1.),2.*width/px))*step(vec4f(0.),s);
+    let blade=(.24+1.3*s*sy/tall)*(.62+.76*vary.wzyx)*(1.-.9*(lean[0]*sun.x+lean[1]*sun.y));
+    let straw=smoothstep(vec4f(.56),vec4f(.94),vary.zxwy);
+    let gap=(1.-cover.x)*(1.-cover.y)*(1.-cover.z)*(1.-cover.w);
+    let share=clear*(1.-gap)/max(.0001,dot(cover,vec4f(1.)));
+    *seen+=share*vec2f(dot(cover,blade),dot(cover,straw));
+    return clear*gap;
+}
+// Follow the view ray down through a short sward. The mesh is the tip of the
+// grass, so stems and rocks stand in it. A cell holds one tuft and four loose
+// blades that never cross its edge, and the ray visits the cells in order.
+// ray has the horizontal direction in xz and the fall towards the soil in y.
+// Returns the brightness, the share of straw and the soil left uncovered.
+fn sward(p:vec2f,ray:vec3f,size:f32,vigour:f32,pitch:f32,key:vec2f)->vec3f{
+    let turn=mat2x2f(.829,.559,-.559,.829);
+    let o=turn*p/size;
+    let flat=turn*ray.xz;
+    let d=vec3f(flat.x,ray.y,flat.y);
+    let sun=turn*key;
+    let tall=1.24*vigour;
+    let px=1.4*pitch/size;
+    let ahead=flat>=vec2f(0.);
+    let inv=1./max(abs(flat),vec2f(.0001));
+    var cell=floor(o);
+    var next=select(o-cell,1.-o+cell,ahead)*inv;
+    var clear=1.;
+    var seen=vec2f(0.);
+    for(var i=0;i<4;i++) {
+        let id=bitcast<vec2u>(vec2i(cell));
+        let seed=(id.x*0x9e3779b1u)^(id.y*0x85ebca6bu);
+        let a=fleck_corners(seed+vec4u(0u,40503u,9176u,61211u))+.5;
+        let b=fleck_corners(seed+vec4u(7919u,104729u,51749u,23063u))+.5;
+        let q=cell-o;
+        // Splay the tuft around one crown, at right angles before jitter.
+        let spin=6.283*a.z;
+        let c=vec2f(cos(spin),sin(spin));
+        let fan=mat2x4f(vec4f(c.x,-c.y,-c.x,c.y),vec4f(c.y,c.x,-c.y,-c.x));
+        let crown=q+.24+.52*a.xy;
+        let reach=.07+.14*b;
+        clear=culms(crown.x+.04*fan[0],crown.y+.04*fan[1],mat2x4f(fan[0]*reach,fan[1]*reach),
+            tall*(.25+.75*a.w)*(.6+.4*b.yzwx),b,d,tall,px,sun,clear,&seen);
+        // Loose blades lean inwards from the whole cell. They close the lanes
+        // between crowns, which would otherwise line up into planted rows.
+        let e=fract(a.wxyz*7.31+b*3.17);
+        let g=fract(b.zwxy*5.93+a*4.71);
+        clear=culms(q.x+.05+.9*e,q.y+.05+.9*g,mat2x4f(.24*(b-e),.24*(b.yzwx-g)),
+            tall*(.3+.56*e.yzwx),g.wxyz,d,tall,px,sun,clear,&seen);
+        if clear<.04 || min(next.x,next.y)*d.y>=tall {break;}
+        if next.x<next.y {
+            cell.x+=select(-1.,1.,ahead.x);
+            next.x+=inv.x;
+        } else {
+            cell.y+=select(-1.,1.,ahead.y);
+            next.y+=inv.y;
+        }
+    }
+    return vec3f(seen,clear);
+}
+struct Land { lit:vec3f, albedo:vec3f, normal:vec3f }
+fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->Land{
     let xz=v.intrinsic.xz;
-    let vertical=dot(n,bendDirection(vec3f(0.,1.,0.),v.intrinsic));
-    let turf=fibres(xz*.73);
+    let east=bendDirection(vec3f(1.,0.,0.),v.intrinsic);
+    let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
+    let south=bendDirection(vec3f(0.,0.,1.),v.intrinsic);
+    let vertical=dot(n,up);
+    let delta=v.p-f.eye_time.xyz;
+    // The ground is foreshortened, upright blades are not. pixel covers the
+    // long axis of the footprint and pitch the short one.
+    let distance=max(.0001,length(delta));
+    let pitch=distance/(.5*f.screen.y*f.screen.z);
+    let near=min(pixel,3.*pitch);
+    // Drop each octave before it passes under a pixel.
+    let keep=1.-smoothstep(vec3f(.28),vec3f(.85),pixel*vec3f(.73,1.93,5.19));
+    let swell=loam(xz*.73);
+    let mound=loam(xz*1.93+7.);
+    let clod=loam(xz*5.19);
+    let turf=swell.x;
     let field=fibres(xz*.162);
-    let detail=fibres(xz*5.19);
+    let detail=mix(.5,clod.x,keep.z);
+    let hummock=mix(.5,mound.x,keep.y);
     let frost=f.weather.y*smoothstep(.47,.95,vertical);
-    let veins=fibres(xz*1.48+v.intrinsic.y*vec2f(3.1,2.4));
+    let veins=mix(.5,fibres(xz*1.48+v.intrinsic.y*vec2f(3.1,2.4)),keep.y);
     let face=sin(v.intrinsic.y*7.4+field*5.8+veins*.92);
     let layers=1.-.29*smoothstep(.72,.99,face)*(1.-smoothstep(.13,.3,pixel));
-    let root=mix(vec3f(.074,.063,.086),vec3f(.214,.185,.191),field)*(.56+detail*.42+veins*.47)*layers;
+    let root=mix(vec3f(.077,.067,.071),vec3f(.209,.187,.172),field)*(.56+detail*.42+veins*.47)*layers;
     let moss=smoothstep(.49,.94,vertical+veins*.17-.074);
     let path=(1.-smoothstep(5.69,6.85,v.uv.x+.31*turf))*smoothstep(.24,.99,v.uv.x)*smoothstep(0.,.2,v.params.x);
-    let sand=vec3f(.59,.42,.32);
     let wet=1.-smoothstep(.24,1.1,v.uv.x);
-    // Moss, worn earth and finer straw follow the slope. Keep the close
-    // detail locked to the terrain, fading it before it spans a pixel.
-    let dry=smoothstep(.32,.74,.42*turf+.31*field+.18*detail+.16*veins);
-    let meadow=mix(vec3f(.67,.92,.97),vec3f(1.67,1.24,.83),dry);
-    var green=base*meadow*(.55+field*.57+turf*.57+detail*.59);
-    if pixel<.055 && path<.99 && moss>0. {
-        let fine=1.-smoothstep(.012,.055,pixel);
-        let thatch=fibres(vec2f(xz.x+xz.y*.49,xz.y-xz.x*.42)*vec2f(13.1,27.2)+vec2f(turf,detail)*1.32);
-        green*=1.+fine*(thatch-.5)*.54;
+    var slope=.12*keep.x*swell.yz+.13*keep.y*mound.yz+.09*keep.z*clod.yz;
+
+    // Pasture dries on the crowns of the mounds and stays lush between them.
+    let dry=smoothstep(.46,.78,.40*turf+.34*field+.17*hummock+.12*detail);
+    let lush=smoothstep(.40,.74,.55*(1.-field)+.27*(1.-turf)+.22*(1.-hummock));
+    var hue=mix(vec3f(.74,.99,.96),vec3f(1.46,1.22,.90),dry);
+    hue=mix(hue,vec3f(.38,.78,.81),.86*lush);
+    // Bare earth on worn crowns, along sheep tracks and at the damp margin.
+    let grade=sqrt(max(0.,1.-vertical*vertical))/max(.2,vertical);
+    let track=smoothstep(.5,.97,sin(v.intrinsic.y*5.3+field*9.+turf*4.1))*smoothstep(.25,.7,hummock+.3*(veins-.5))
+        *smoothstep(.17,.36,grade)*(1.-smoothstep(.09,.27,pixel*min(1.,grade)));
+    let damp=1.-smoothstep(.30,1.62,v.uv.x+.95*(turf-.5)+.8*(detail-.5));
+    let worn=smoothstep(.64,.78,.56*(1.-turf)+.36*veins+.42*(detail-.5));
+    let bare=saturate(max(damp,max(.84*worn,.62*track)));
+    // Retain the palette of a custom landscape, including dark blue turf.
+    let earth_tint=mix(base,vec3f(dot(base,vec3f(.27,.65,.08))),.62);
+    var soil=earth_tint*vec3f(.84,.62,.51)*(.43+.63*detail+.32*veins+.21*field);
+
+    // Beyond the resolved tufts keep the average of the same grass.
+    let gaze=delta/distance;
+    let fall=max(.045,-dot(gaze,n)/max(.2,vertical));
+    let ray=normalize(vec3f(dot(gaze,east),fall,dot(gaze,south)));
+    let key=vec2f(dot(f.moon.xyz,east),dot(f.moon.xyz,south));
+    // In the water pass the grazing view, wave distortion and spatial
+    // filtering already integrate the stalks. Portals and mirrors can zoom.
+    let resolved=select(1.,0.,f.scene.z==3.)*(1.-smoothstep(.46,.96,frost));
+    let grown=moss*(1.-path)*resolved;
+    let transition=smoothstep(.008,.011,pitch);
+    let blades=grown*(1.-transition);
+    // Further off, bunch grass stands above the unresolved sward.
+    let bunches=grown*transition*(1.-smoothstep(.014,.033,pitch));
+    let flat=1.-blades-bunches;
+    var tone=(.72+.56*detail)*flat;
+    var straw=.26*flat;
+    let fine=(1.-smoothstep(.012,.055,near))*resolved;
+    let stand=(.66+.44*hummock)*(1.-.5*bare);
+    var litter=.34;
+    var gravel_slope=vec2f(0.);
+    if fine>0. && path<.99 {
+        let thatch=fibres(vec2f(xz.x+xz.y*.49,xz.y-xz.x*.42)*vec2f(83.,171.)+vec2f(turf,detail)*1.32);
+        litter=mix(litter,.06+.56*thatch*thatch+.2*detail,fine*(1.-smoothstep(.0025,.007,pitch)));
+        if bare>0. && moss>0. {
+            // Crumbs and small stones, half sunk into the open earth.
+            let crumb=loam(xz*31.+detail);
+            soil*=1.+fine*(1.1*(crumb.x-.5)+.5*(thatch-.5));
+            let grid=xz*9.1+.6*vec2f(turf,veins);
+            let home=floor(grid);
+            let shape=vec3f(grain(home),grain(home+17.),grain(home+31.));
+            let size=.077+.17*shape.z*shape.z;
+            // Keep the whole contact penumbra inside its home cell. Jitter
+            // stays fixed as the camera changes the filtering footprint.
+            let squash=vec2f(1.,.8+.7*shape.z);
+            let room=vec2f(.5)-(size+.135)/squash;
+            let q=(fract(grid)-.5-(2.*shape.xy-1.)*room)*squash;
+            let sunk=step(.42,grain(home+54.))*fine*smoothstep(.42,.75,bare);
+            let rim=(1.-smoothstep(size-.03,size+.05+min(.084,pixel*4.),length(q)))*sunk;
+            let stone=mix(vec3f(.105,.097,.092),vec3f(.305,.285,.255),shape.y)*(.75+.5*crumb.x);
+            soil=mix(soil*(1.-.45*sunk*(1.-smoothstep(size,size+.135,length(q)))),stone,rim);
+            gravel_slope=fine*(1.-frost)*mix(.07*crumb.yz,-.65*q/size,rim);
+        }
+    }
+    // Displace both levels in the same world chart. The two independent
+    // offsets bend entire patches without making individual stalks swim.
+    let meadow=xz+.14*vec2f(turf,field)+.055*vec2f(hummock,veins)+.023*vec2f(detail,1.-detail);
+    if blades>0. {
+        let grass=sward(meadow,ray,.061,stand,pitch,key);
+        tone+=2.4*(grass.x+grass.z*litter)*blades;
+        straw+=(grass.y+grass.z*.5)*blades;
+    }
+    if bunches>0. {
+        let grass=sward(meadow,ray,.19,stand,pitch,key);
+        tone+=(.28+1.5*(grass.x+grass.z*.34))*bunches;
+        straw+=(grass.y+grass.z*.4)*bunches;
+    }
+    var green=base*hue*tone;
+    green=mix(green,base*vec3f(1.49,1.13,.88)*tone,saturate(straw*(.19+.81*dry)));
+    if fine>0. && path<.99 && moss>0. {
         // Baked contact weights concentrate fallen leaves under the plants.
         let bed=smoothstep(.016,.29,-v.uv.y);
         if bed>0. {
@@ -442,23 +610,34 @@ fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
             let cell=floor(litter);
             let seed=grain(cell);
             let axis=vec2f(cos(seed*6.28),sin(seed*6.28));
-            let q=fract(litter)-.5-(vec2f(grain(cell+42.),grain(cell-9.))-.5)*.68;
+            let q=fract(litter)-.5-(vec2f(grain(cell+42.),grain(cell-9.))-.5)*.54;
             let uv=vec2f(dot(q,axis),dot(q,vec2f(axis.y,-axis.x)));
             let edge=abs(uv.y+.017*sin(uv.x*19.))+.36*abs(uv.x);
-            let leaf=(1.-smoothstep(.027,.054+pixel,edge))*smoothstep(.34,.62,detail);
-            let hue=mix(vec3f(.19,.095,.062),vec3f(.46,.24,.22),seed);
-            green=mix(green,hue,leaf*fine*bed*.82);
+            let leaf=(1.-smoothstep(.027,.054+min(.024,pixel),edge))*smoothstep(.34,.62,detail);
+            let tint=mix(vec3f(.19,.095,.062),vec3f(.43,.235,.105),seed);
+            green=mix(green,tint,leaf*fine*bed*.82);
         }
     }
-    let grass=mix(root,green,moss);
-    let earth=evening(mix(grass,vec3f(.54,.52,.68),frost),n);
+    // Tufts thin out over the earth instead of ending at a painted edge.
+    let open=bare*(1.-.75*(blades+bunches)*smoothstep(.7,1.4,tone));
+    let grass=mix(root,mix(green,soil*(1.-.38*damp),open),moss);
+    let ground=mix(grass,vec3f(.54,.52,.68),frost);
+    // Only displace the visible soil. A horizontal height-field
+    // derivative rotates the normal in proportion to its up component.
+    slope=(slope+open*moss*gravel_slope)*(1.-.6*frost)*max(0.,vertical);
+    let normal=normalize(n-(east*slope.x+south*slope.y)*(1.-path));
+
+    let sand=vec3f(.59,.42,.32);
+    let earth=evening(mix(ground*1.3,ground,frost),normal);
     let lamp=max(0.,v.uv.y);
     let trim=(1.-smoothstep(.048,.113+pixel,abs(v.uv.x-1.11)))*path;
     let bounce=mix(.13,.47,path)+trim*.19;
     let lamp_light=pow(f.lamps.rgb,vec3f(2.2))*(1.-.96*f.air.x)*lamp*(bounce+.093*detail);
     var lit=mix(earth,masonry(xz,sand,n,pixel),path*.88);
     lit+=trim*vec3f(.109,.084,.05);
-    return lit*(1.+.64*clamp(v.uv.y,-1.,0.))*(1.-wet*.26)+lamp_light;
+    let contact=clamp(v.uv.y,-1.,0.);
+    lit=lit*(1.+.64*contact)*(1.-wet*.26)+lamp_light;
+    return Land(lit,mix(ground*(1.+.4*contact),base,path),normal);
 }
 fn spume(p:vec2f,aa:f32)->f32{
     let c=floor(p);
@@ -663,11 +842,18 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
     let d=length(delta);
     var lit=vec3f(0.);
     var albedo=base;
+    var relief=n;
     switch style {
         case 95u: {lit=redwood(v,base,n,pixel);}
         case 33u: {lit=township(v,base,n,pixel);}
         case 61u: {lit=office(v,base,n,pixel);}
-        case 35u: {lit=land_light(v,base,n,pixel);}
+        case 35u: {
+            let land=land_light(v,base,n,pixel);
+            lit=land.lit;
+            // Daylight below has to see the same grass and earth.
+            albedo=land.albedo;
+            relief=land.normal;
+        }
         case 36u: {lit=river_light(v,base,n,pixel,screen_uv,metric);}
         case 37u: {
             let seeds=vec2f(v.params.z*36.,0.);
@@ -726,7 +912,7 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
                 }else{
                     let vein=1.-smoothstep(.025,.13,abs(v.uv.x-.5));
                     let hue=mix(vec3f(.74,1.03,1.19),vec3f(1.18,1.12,.78),seed);
-                    let leaf=base*hue*(.47+.92*growth+.23*vein+.37*tuft);
+                    let leaf=base*hue*(.47+.92*growth+.23*vein+.37*tuft)*select(1.,.34,v.uv.x<0.);
                     let tint=mix(leaf,vec3f(.31,.39,.17),growth*(.062+.14*v.uv.y));
                     albedo=mix(tint,vec3f(.64,.73,.85),frost);
                     lit=evening(albedo,n)*(.52+.83*growth)+albedo*(.021+growth*(.071+.19*rim));
@@ -857,7 +1043,7 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
                 lit*=mix(vec3f(.21,.29,.46),vec3f(1.),sky*sky);
                 lit+=day*albedo*vec3f(.18,.25,.36)*sky*(1.-visible);
             }
-            let sun=.105+visible*1.51*saturate(dot(n,f.moon.xyz));
+            let sun=.105+visible*1.51*saturate(dot(relief,f.moon.xyz));
             let neon=smoothstep(.13,.52,max(lit.r,max(lit.g,lit.b)));
             lit*=mix(.63+.37*visible,1.,neon);
             lit*=1.-day*.45;

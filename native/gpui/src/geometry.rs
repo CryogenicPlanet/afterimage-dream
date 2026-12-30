@@ -229,14 +229,19 @@ impl Batch {
         }
         Some(((hi + lo) * 0.5, (hi - lo) * 0.5))
     }
-    /// The caller supplies one set of opaque instances, all with the same topology.
-    pub fn repeated(&mut self, source: Asset, draws: Vec<Instance>) {
-        if draws.is_empty() {
-            return;
-        }
+    /// Register opaque geometry separately so a distance mesh can use the
+    /// same instances as the near mesh without submitting a second draw.
+    pub fn register_opaque(&mut self, source: Asset) -> Shape {
         let slot = self.authored.len();
         self.authored.push(Rc::new(source));
-        self.opaque.insert(Shape::Craft(slot, false), draws);
+        Shape::Craft(slot, false)
+    }
+    /// The caller supplies one set of opaque instances, all with the same topology.
+    pub fn repeated(&mut self, source: Asset, draws: Vec<Instance>) {
+        if !draws.is_empty() {
+            let shape = self.register_opaque(source);
+            self.opaque.insert(shape, draws);
+        }
     }
     pub fn authored(&mut self, source: Rc<Asset>, m: Mat4) -> Shape {
         let slot = self.authored.len();

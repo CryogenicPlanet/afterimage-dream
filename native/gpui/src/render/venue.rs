@@ -81,6 +81,7 @@ pub(super) struct Frustum {
     pub(super) planes: [Vec4; 7],
     pub(super) bend: Bend,
     w_plane: Vec4,
+    focal_pixels: f32,
     ndc_step: Vec2,
 }
 impl Frustum {
@@ -112,8 +113,14 @@ impl Frustum {
                 hinge: view.hinge,
             },
             w_plane: w,
+            focal_pixels: view.screen[1] * view.screen[2] * 0.5,
             ndc_step: Vec2::new(1. / view.screen[0].max(1.), 1. / view.screen[1].max(1.)),
         }
+    }
+
+    /// Positive beyond the depth at which a face-on feature spans one pixel.
+    pub(super) fn detail_plane(&self, metres: f32) -> Vec4 {
+        self.w_plane - Vec4::W * (metres * self.focal_pixels)
     }
 
     // Match from_light(p) in hotel.wgsl for the fixed overhead shadow atlas.
@@ -126,6 +133,7 @@ impl Frustum {
             planes: [x + w, w - x, y + w, w - y, z, w - z, Vec4::W],
             bend: Bend::default(),
             w_plane: w,
+            focal_pixels: f32::MAX,
             ndc_step: Vec2::ZERO,
         }
     }

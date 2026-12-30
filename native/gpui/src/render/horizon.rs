@@ -125,6 +125,7 @@ pub(super) struct Horizon {
     strips: Vec<Strip>,
     draws: Instances,
     meshes: BTreeMap<Shape, Geometry>,
+    far_plants: BTreeMap<Shape, Geometry>,
 }
 impl Default for Horizon {
     fn default() -> Self {
@@ -143,6 +144,7 @@ impl Default for Horizon {
             strips: Vec::new(),
             draws: Default::default(),
             meshes: BTreeMap::new(),
+            far_plants: BTreeMap::new(),
         }
     }
 }
@@ -307,6 +309,7 @@ impl Horizon {
                 i.motion,
             );
         }
+        self.far_plants.clear();
         for (id, group) in trees.into_iter().enumerate() {
             if group.is_empty() {
                 continue;
@@ -319,7 +322,13 @@ impl Horizon {
                 12..=14 => vista::outcrop(v),
                 _ => vista::sedge((id - 15) as u8),
             };
-            objects.repeated(shape, group);
+            let key = objects.register_opaque(shape);
+            objects.opaque.insert(key, group);
+            if (15..=17).contains(&id) {
+                let simple = objects.register_opaque(vista::far_sedge(v));
+                self.far_plants
+                    .insert(key, Geometry::new(d, simple, &objects, false));
+            }
         }
         for group in &vista.assemblies {
             let mut model = group.model.clone();
@@ -374,7 +383,14 @@ impl Horizon {
                         matches!(shape, Shape::Block | Shape::Course(_) | Shape::Roof)
                             || visibility::vegetation(i)
                     })
-                    .and_then(|_| objects.bounds(*shape));
+                    .and_then(|_| {
+                        // Include the wider silhouette of the distance mesh.
+                        if self.far_plants.contains_key(shape) {
+                            Some(Piece::Reed(0).size())
+                        } else {
+                            objects.bounds(*shape)
+                        }
+                    });
                 Strip::new(group, range.clone(), bounds)
             })
             .collect();
@@ -485,14 +501,17 @@ impl Horizon {
             } else {
                 &self.meshes[shape]
             };
-            let mut bound = false;
-            strip.visible(planes, bend, moving, |indices| {
-                if !bound {
-                    r.set_vertex_buffer(0, m.v.slice(..));
-                    r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
-                    bound = true;
+            let simple = self.far_plants.get(shape);
+            let detail = simple.and_then(|_| view.map(|v| v.detail_plane(0.021)));
+            let mut bound = None;
+            strip.visible(planes, bend, moving, detail, |indices, far| {
+                let mesh = if far { simple.unwrap() } else { m };
+                if bound != Some(far) {
+                    r.set_vertex_buffer(0, mesh.v.slice(..));
+                    r.set_index_buffer(mesh.i.slice(..), gpu::IndexFormat::Uint32);
+                    bound = Some(far);
                 }
-                r.draw_indexed(0..m.n, 0, indices);
+                r.draw_indexed(0..mesh.n, 0, indices);
             });
         }
     }

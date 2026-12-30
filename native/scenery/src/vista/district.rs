@@ -162,7 +162,8 @@ impl Parcel {
     }
 }
 impl Piece {
-    pub(super) fn size(self) -> (Vec3, Vec3) {
+    /// Local parcel centre and half extents, including both distances of a plant.
+    pub fn size(self) -> (Vec3, Vec3) {
         match self {
             Piece::Pine(_) => (Vec3::Y * 0.49, vec3(1.14, 0.56, 1.14)),
             Piece::Broadleaf(_) => (Vec3::Y * 0.49, vec3(1.17, 0.63, 1.17)),
