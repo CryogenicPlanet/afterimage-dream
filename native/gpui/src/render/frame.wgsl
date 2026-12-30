@@ -1,4 +1,26 @@
 struct Spot {origin:vec4f,axis:vec4f,colour:vec4f,vp:mat4x4f}
+// Slot 0 is the tool in hand. The others stand in the world, packed from 1.
+const SPOTS=3u;
+// A tool projects from a point, a standing light from a disc of glass.
+fn spot_lens(i:u32)->f32 {return select(.045,0.,i==0u);}
+// Lit spots take 256 px squares right to left, beginning beside the contact
+// map. Clamp to leave the filter's footprint inside the square, even at 64 px.
+// A standing light's outer ring reaches 1.12 texels, plus half for the hardware.
+fn spot_uv(i:u32,hand:bool,at:vec2f,size:vec2f)->vec2f {
+    let atlas=vec2f(3072.,2560.);
+    let limit=vec2f(1.)-select(1.7,1.3,i==0u)*(atlas/128.)/size;
+    let tile=f32(i)-select(1.,0.,hand);
+    return (vec2f(2176.-256.*tile,2432.)+vec2f(128.,-128.)*clamp(at,-limit,limit))/atlas;
+}
+// Haze and dust share one feathered section, by squared fraction of the
+// radius, and thin out together as the light spreads along its throw.
+fn beam_section(d2:f32)->f32 {
+    let edge=saturate(1.-d2);
+    return edge*edge*(.30+.70*exp(-3.2*d2));
+}
+fn beam_air(along:f32,radius:f32,throw_m:f32)->f32 {
+    return (1.-smoothstep(.55,1.,along/throw_m))*pow(radius+.22,-1.25);
+}
 // Both the world and the film pass read the same Rust Frame uniform.
 // Intrinsic ground coordinates stay attached to the scenery through a fold.
 // Widths and distances are in metres. A zero length ends the active list.
@@ -50,5 +72,5 @@ struct Frame {
     tears: array<mat3x4f,40>, // bind point and two tangents per principal
     practicals:array<Practical,4>, // position and reach, linear intensity and source radius
     contact:vec4f, // centre and occupied half extents of the ground map
-    spot:Spot,
+    spots:array<Spot,SPOTS>,
 }

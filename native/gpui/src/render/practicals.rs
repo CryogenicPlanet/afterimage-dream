@@ -4,7 +4,7 @@ use super::{Batch, Frame, Shape, Use, gpu, pipeline, storage, venue};
 use crate::{geometry::Instance, stage::View};
 use bytemuck::{Pod, Zeroable};
 use dream_scenery::vista::Bend;
-use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4, vec2, vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, Vec4, vec2, vec3};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
@@ -12,6 +12,13 @@ pub(super) struct Light {
     pub center: Vec4,
     pub power: Vec4,
 }
+
+/// The tool in hand, then up to two lights standing in the world.
+pub(super) const SPOTS: usize = 3;
+/// Radius of a standing light's glass in metres. Matches spot_lens() in frame.wgsl.
+const LENS: f32 = 0.045;
+/// Dust per standing light. Matches MOTES in practicals.wgsl.
+pub(super) const MOTES: u32 = 1400;
 
 /// One directional shadow. The fourth component of the origin is its
 /// throw in metres, axis.w the cone slope, colour.w the sightline distance.
@@ -63,6 +70,79 @@ impl Spot {
             vp: projection * Mat4::look_to_rh(origin, axis, up),
         })
     }
+
+    /// A light on a stand or in the rigging. The target gives its direction
+    /// only: the beam runs on until its own shadow map finds a surface.
+    fn standing(from: Vec3, to: Vec3, beam: crate::equipment::Beam, bend: Bend) -> Option<Self> {
+        let origin = bend.point(from);
+        let delta = bend.point(to) - origin;
+        let axis = delta.try_normalize()?;
+        let slope = beam.angle.to_radians().tan();
+        // The cone leaves a disc of glass, so its apex sits behind the lamp.
+        // Start past the housing, which must never shade its own light.
+        let setback = LENS / slope;
+        let projection = Mat4::perspective_rh(
+            2. * (slope * 1.84).atan(),
+            1.,
+            setback + 0.09,
+            setback + beam.range,
+        );
+        // Carry one frame along the shortest arc. A fixed up vector would
+        // spin the shadow texels as the aim crosses overhead. Some direction
+        // must lack a stable frame. This one slants up into the rafters.
+        let rest = vec3(0.31, -0.83, 0.46).normalize();
+        let up = Quat::from_rotation_arc(rest, axis) * rest.any_orthonormal_vector();
+        let tint = Vec4::from_array(crate::geometry::rgb(beam.color))
+            .truncate()
+            .powf(2.2);
+        Some(Self {
+            origin: origin.extend(beam.range),
+            axis: axis.extend(slope),
+            colour: (tint * beam.power).extend(delta.length().min(beam.range)),
+            vp: projection * Mat4::look_to_rh(origin - axis * setback, axis, up),
+        })
+    }
+
+    pub fn lit(&self) -> bool {
+        self.origin.w > 0.
+    }
+
+    /// Whether a person at this point could stand in the light, on screen or off.
+    pub fn reaches(&self, body: Vec3) -> bool {
+        let delta = body - self.origin.truncate();
+        let z = delta.dot(self.axis.truncate());
+        let across = (delta - z * self.axis.truncate()).length();
+        self.lit()
+            && z > -1.2
+            && z < self.origin.w + 1.2
+            && across < 1.2 + 1.8 * (LENS + z.max(0.) * self.axis.w)
+    }
+
+    fn bounds(&self) -> venue::Bounds {
+        let from = self.origin.truncate();
+        let axis = self.axis.truncate();
+        let to = from + axis * self.origin.w;
+        let disc = (Vec3::ONE - axis * axis).max(Vec3::ZERO).map(f32::sqrt);
+        let near = disc * (1.8 * LENS);
+        let far = disc * (1.8 * (LENS + self.origin.w * self.axis.w));
+        venue::Bounds::new((from - near).min(to - far), (from + near).max(to + far))
+    }
+}
+
+/// Standing lights whose beam can reach a pixel of some view. The others
+/// cost neither a shadow map nor a wider fragment shader.
+pub(super) fn standing(v: &View, visible: impl Fn(venue::Bounds) -> bool) -> [Spot; SPOTS - 1] {
+    let mut list = [Spot::zeroed(); SPOTS - 1];
+    let lights = v
+        .shafts
+        .iter()
+        .flatten()
+        .filter_map(|&(from, to, beam)| Spot::standing(from, to, beam, v.bend))
+        .filter(|s| visible(s.bounds()));
+    for (slot, spot) in list.iter_mut().zip(lights) {
+        *slot = spot;
+    }
+    list
 }
 
 pub(super) enum ShadowView<'a> {
@@ -319,8 +399,15 @@ impl Atlas {
     pub const fn strip(self) -> u32 {
         STRIP / self.divisor
     }
-    pub const fn face(self) -> u32 {
-        FACE / self.divisor
+    /// Left edge and face size of one lamp's six shadows. Each spot takes a
+    /// square off the right of the strip. Matches lamp_faces() in practicals.wgsl.
+    const fn lamp(self, index: u32, spots: usize) -> (u32, u32) {
+        let (pitch, face) = match (spots, index) {
+            (0, _) | (1, 0) => (FACE, FACE),
+            (1, _) => (FACE, FACE * 3 / 4),
+            _ => (FACE * 2 / 3, FACE * 2 / 3),
+        };
+        (index * 6 * pitch / self.divisor, face / self.divisor)
     }
     pub const fn contact_x(self) -> u32 {
         (FACES as u32 * FACE) / self.divisor
@@ -344,7 +431,7 @@ struct Projection {
 }
 
 pub(super) struct Cameras {
-    faces: [(gpu::Buffer, gpu::BindGroup); FACES + 3],
+    faces: [(gpu::Buffer, gpu::BindGroup); FACES + 2 + SPOTS],
 }
 
 fn projection(light: Light, face: usize) -> Mat4 {
@@ -402,8 +489,8 @@ impl Cameras {
         atlas: Atlas,
         mut draw: impl FnMut(&mut gpu::RenderPass, ShadowView<'_>),
     ) {
-        let lit = view.spot.origin.w > 0.;
-        if view.contact.z == 0. && view.practicals[0].center.w == 0. && !lit {
+        let spots = view.spots.iter().filter(|s| s.lit()).count();
+        if view.contact.z == 0. && view.practicals[0].center.w == 0. && spots == 0 {
             return;
         }
         let bind = |r: &mut gpu::RenderPass, slot: usize, vp: Mat4, mode: u32| {
@@ -442,14 +529,15 @@ impl Cameras {
             draw(r, ShadowView::Ground);
         }
         let mut camera = *view;
-        if lit {
-            // Leave the key, first lamp and contact map untouched. Compress
-            // only the second lamp's six faces while the tool is actually out.
-            camera.vp = view.spot.vp;
-            bind(r, FACES + 2, camera.vp, 3);
+        // Leave the key and contact map untouched. The lamps' faces give up
+        // only as much of the strip as the spots in this frame need.
+        for (tile, (i, spot)) in (1..).zip(view.spots.iter().enumerate().filter(|(_, s)| s.lit())) {
+            camera.vp = spot.vp;
+            // A standing light may sit inside its own luminous mesh.
+            bind(r, FACES + 2 + i, camera.vp, if i == 0 { 3 } else { 2 });
             let size = atlas.strip();
             r.set_viewport(
-                (atlas.contact_x() - size) as f32,
+                (atlas.contact_x() - tile * size) as f32,
                 strip_y,
                 size as f32,
                 size as f32,
@@ -465,12 +553,8 @@ impl Cameras {
             }
             camera.vp = projection(light, i % 6);
             bind(r, i + 2, camera.vp, 2);
-            let face = if lit && i >= 6 {
-                atlas.face() * 3 / 4
-            } else {
-                atlas.face()
-            };
-            let x = (i / 6) as u32 * 6 * atlas.face() + (i % 6) as u32 * face;
+            let (left, face) = atlas.lamp(i as u32 / 6, spots);
+            let x = left + (i % 6) as u32 * face;
             r.set_viewport(x as f32, strip_y, face as f32, face as f32, 0., 1.);
             draw(
                 r,
@@ -614,6 +698,69 @@ mod tests {
         }
     }
 
+    fn beam(angle: f32, range: f32) -> crate::equipment::Beam {
+        crate::equipment::Beam {
+            color: 0xffd0a0,
+            angle,
+            range,
+            power: 2.,
+        }
+    }
+
+    #[test]
+    fn a_standing_beam_registers_its_target_and_edge_at_any_tilt() {
+        let from = vec3(1., 3., -2.);
+        for angle in [1_f32, 12., 24.] {
+            // Through both poles, and level.
+            let v = std::f32::consts::FRAC_PI_2;
+            for tilt in [-v - 0.0001, -v, -v + 0.0001, -1.2, 0., 0.7, v - 0.0001, v, v + 0.0001] {
+                let aim = vec3(tilt.cos() * 0.6, tilt.sin(), tilt.cos() * 0.8);
+                let s = Spot::standing(from, from + aim * 4., beam(angle, 9.), Bend::default())
+                    .unwrap();
+                let hit = s.vp.project_point3(from + aim * 4.);
+                assert!(hit.truncate().length() < 1e-3 && (0.0..1.).contains(&hit.z));
+                let side = aim.any_orthonormal_vector();
+                let edge = from + aim * 4. + side * (LENS + 4. * s.axis.w);
+                let edge = s.vp.project_point3(edge).truncate().length();
+                assert!((edge - 1. / 1.84).abs() < 2e-3, "{angle} {tilt} {edge}");
+                // The housing is never in front of its own light.
+                assert!(s.vp.project_point3(from + aim * 0.05).z < 0.);
+                assert!(s.vp.project_point3(from + aim * 0.12).z > 0.);
+            }
+        }
+        assert!(Spot::standing(from, from, beam(9., 9.), Bend::default()).is_none());
+    }
+
+    #[test]
+    fn shadow_texels_do_not_spin_as_the_aim_crosses_a_pole() {
+        let across = |x: f32, y: f32| {
+            let s = Spot::standing(Vec3::ZERO, vec3(x, y, 0.), beam(12., 9.), Bend::default());
+            s.unwrap().vp.row(0).truncate().normalize()
+        };
+        for y in [-4., 4.] {
+            assert!(across(-0.02, y).dot(across(0.02, y)) > 0.999);
+        }
+    }
+
+    #[test]
+    fn unseen_beams_are_dropped_and_the_rest_stay_packed() {
+        let g = Game::new(1737324).unwrap();
+        let mut v = g.view();
+        v.shafts = [
+            Some((vec3(-9., 4., 0.), vec3(-9., 0., 0.), beam(9., 6.))),
+            Some((vec3(3., 4., 0.), vec3(3., 0., 0.), beam(9., 6.))),
+        ];
+        let all = standing(&v, |_| true);
+        assert!(all.iter().all(Spot::lit));
+        let near = standing(&v, |b| b.center.x > 0.);
+        assert!(near[0].lit() && !near[1].lit());
+        assert_eq!(near[0].origin.x, 3.);
+        assert!(near[0].reaches(vec3(3.4, 1., 0.)) && !near[0].reaches(vec3(6., 1., 0.)));
+        assert!(!near[1].reaches(Vec3::ZERO));
+        v.shafts = [None; 2];
+        assert!(!standing(&v, |_| true).iter().any(Spot::lit));
+    }
+
     #[test]
     fn scaled_shadow_atlas_preserves_exact_subregion_ratios() {
         for (tier, w, h, valley) in [
@@ -627,9 +774,15 @@ mod tests {
             assert_eq!(a.key_width(), a.width());
             assert_eq!(a.key_height() + a.strip(), a.height());
             assert_eq!(a.key_height() * 10, a.height() * 9);
-            assert_eq!(a.face() * FACES as u32, a.contact_x());
+            // Lamps and spots always fill the strip without overlapping.
+            for spots in 0..=SPOTS {
+                let (first, wide) = a.lamp(0, spots);
+                let (second, narrow) = a.lamp(1, spots);
+                assert_eq!(first, 0);
+                assert!(wide * 6 <= second && wide.max(narrow) <= a.strip());
+                assert!(second + narrow * 6 + spots as u32 * a.strip() <= a.contact_x());
+            }
             assert_eq!(a.contact_x() + a.contact_w(), a.width());
-            assert!(a.face() <= a.strip());
         }
     }
 }

@@ -75,7 +75,7 @@ struct Frame {
     tears: [[Vec4; 3]; CAST],
     practicals: [practicals::Light; 4],
     contact: Vec4,
-    spot: practicals::Spot,
+    spots: [practicals::Spot; practicals::SPOTS],
 }
 
 fn init(d: &gpu::Device, label: &str, usage: Use, bytes: &[u8]) -> gpu::Buffer {
@@ -528,7 +528,7 @@ fn reflection_targets(
         }
     });
     let reflection_depth =
-        target(d, rw, rh, pipeline::DEPTH, Tex::empty()).create_view(&Default::default());
+        target(d, rw, rh, pipeline::DEPTH, Tex::TEXTURE_BINDING).create_view(&Default::default());
     let glass = pipeline::group_from(
         d,
         &p.glass,
@@ -1288,10 +1288,15 @@ impl Renderer {
         }
         t.last = (v.lens_focus <= 0.).then_some(current);
         let past = t.frozen.unwrap_or(current);
+        let mut spots = [practicals::Spot::zeroed(); practicals::SPOTS];
+        if let Some(tool) =
+            practicals::Spot::from_hand(&v, Mat4::from_rotation_translation(grip, eye))
+        {
+            spots[0] = tool;
+        }
         let flags = Frame {
             practicals: Default::default(),
-            spot: practicals::Spot::from_hand(&v, Mat4::from_rotation_translation(grip, eye))
-                .unwrap_or_else(practicals::Spot::zeroed),
+            spots,
             contact: Vec4::ZERO,
             flux: v.flux.state,
             rewrite: v.flux.anchor,
@@ -1419,6 +1424,16 @@ impl Renderer {
                 STAGE => true,
                 _ => t.portals.cut(i).is_some(),
             });
+        let shafts = practicals::standing(&v, |bounds| {
+            passes
+                .clone()
+                .any(|i| i != 2 && venue::Frustum::new(&views[i], None).sees_beam(bounds))
+        });
+        for view in &mut views {
+            view.spots[1..].copy_from_slice(&shafts);
+        }
+        // Someone behind the camera can still walk through a visible beam.
+        let shades = |body: Vec3| shafts.iter().any(|s| s.reaches(body));
         q.write_buffer(
             &self.exposure,
             0,
@@ -1461,7 +1476,7 @@ impl Renderer {
                 let clip = views[i].vp * centers[id].extend(1.);
                 clip.w >= -1.8 && clip.x.abs() <= clip.w + 2.7 && clip.y.abs() <= clip.w + 2.7
             });
-            if !in_frame {
+            if !in_frame && !shades(centers[id]) {
                 continue;
             }
             let pose = self.wardrobe.sample(id, &m, v.time, v.show);
@@ -1487,7 +1502,8 @@ impl Renderer {
                 }
                 let clip = views[i].vp * center.extend(1.);
                 clip.w >= -1.8 && clip.x.abs() <= clip.w + 2.7 && clip.y.abs() <= clip.w + 2.7
-            }) {
+            }) && !shades(center)
+            {
                 continue;
             }
             let pose = self
@@ -1662,6 +1678,26 @@ impl Renderer {
             &self.depth_bindings,
             &mut times,
         );
+        let standing = shafts.iter().filter(|s| s.lit()).count() as u32;
+        let shade = (standing > 0).then(|| {
+            group(
+                d,
+                &self.pipelines.shade,
+                &[TV(&self.light_depth), S(&self.lighting.shadow_filter)],
+            )
+        });
+        let haze = |r: &mut gpu::RenderPass, pass: usize, depth: &gpu::TextureView| {
+            let view = [
+                self.frame[pass].as_entire_binding(),
+                TV(&self.lighting.fields[0]),
+                TV(depth),
+            ];
+            let view = pipeline::group_from(d, &self.pipelines.air, &view, 3);
+            r.set_pipeline(&self.pipelines.beam_haze);
+            r.set_bind_group(0, &view, &[]);
+            r.set_bind_group(1, &shade, &[]);
+            r.draw(0..3, 0..1);
+        };
         // Actor poses, shadows, afterimages and light selection above must still
         // see every camera, even when no pixel will read its colour target.
         let receivers =
@@ -1716,7 +1752,7 @@ impl Renderer {
                     view: if half { &t.reflection_depth } else { &t.depth },
                     depth_ops: Some(gpu::Operations {
                         load: gpu::LoadOp::Clear(1.),
-                        store: if !stage && !linked_air {
+                        store: if !stage && !linked_air && shade.is_none() {
                             gpu::StoreOp::Discard
                         } else {
                             gpu::StoreOp::Store
@@ -1732,8 +1768,9 @@ impl Renderer {
             r.set_pipeline(&self.pipelines.sky);
             r.set_bind_group(0, &self.common[pass], &[]);
             r.draw(0..3, 0..1);
-            let lit =
-                usize::from(pass != 2 && (lights[0].center.w > 0. || view.spot.origin.w > 0.));
+            let lit = usize::from(
+                pass != 2 && (lights[0].center.w > 0. || view.spots.iter().any(|s| s.lit())),
+            );
             r.set_pipeline(&self.pipelines.opaque[lit]);
             r.set_bind_group(1, glass, &[]);
             let frustum = venue::Frustum::new(view, window);
@@ -1891,6 +1928,10 @@ impl Renderer {
                 r.set_vertex_buffer(0, self.sparks.slice(..));
                 r.draw(0..6, 0..v.points.len() as u32);
             }
+            if standing > 0 {
+                r.set_pipeline(&self.pipelines.motes);
+                r.draw(0..6, 0..practicals::MOTES * standing);
+            }
             if stage && t.frozen.is_some() {
                 r.set_pipeline(&self.pipelines.trails);
                 r.set_bind_group(0, &t.afterimage, &[]);
@@ -1898,14 +1939,17 @@ impl Renderer {
             }
             // The final emulsion sees only the threshold's depth. Expose
             // the sliver of air on the other side before reusing its depth
-            // buffer. Additive blending preserves the film holdout.
-            if linked_air {
+            // buffer. Additive blending preserves the film holdout. Beams
+            // also hang in front of a looking glass and a polished floor.
+            if linked_air || (shade.is_some() && !stage) {
                 drop(r);
                 let mut dst = attachment(colour).unwrap();
                 dst.ops.load = gpu::LoadOp::Load;
                 let mut air = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                     label: Some("Light through the glass"),
                     timestamp_writes: times.render(match pass {
+                        0 => "air_floor",
+                        1 => "air_mirror",
                         4 => "air1",
                         5 => "air2",
                         _ => "air_deep",
@@ -1913,11 +1957,20 @@ impl Renderer {
                     color_attachments: &[Some(dst)],
                     ..Default::default()
                 });
-                let [x, y, w, h] = t.portals.cut(pass).unwrap();
+                let [x, y, w, h] = window.unwrap();
                 air.set_scissor_rect(x, y, w, h);
-                air.set_pipeline(&self.pipelines.linked_air);
-                air.set_bind_group(0, &t.linked_air[pass - STAGE - 1], &[]);
-                air.draw(0..3, 0..1);
+                if linked_air {
+                    air.set_pipeline(&self.pipelines.linked_air);
+                    air.set_bind_group(0, &t.linked_air[pass - STAGE - 1], &[]);
+                    air.draw(0..3, 0..1);
+                }
+                if shade.is_some() {
+                    haze(
+                        &mut air,
+                        pass,
+                        if half { &t.reflection_depth } else { &t.depth },
+                    );
+                }
             }
         }
         for (idx, dest) in t.diffusion.iter().enumerate() {
@@ -1937,6 +1990,9 @@ impl Renderer {
             r.set_pipeline(&self.pipelines.optical[idx]);
             r.set_bind_group(0, &t.optical[idx % 2], &[]);
             r.draw(0..3, 0..1);
+            if idx == 2 && shade.is_some() {
+                haze(&mut r, STAGE, &t.depth);
+            }
             // Match starLens() in optics.wgsl. The cross-screen pass already
             // binds both the quarter-size emulsion and the original HDR image.
             let lens = v.environment.lens;

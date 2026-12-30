@@ -146,6 +146,10 @@ impl Frustum {
         .intersects(&self.planes)
     }
 
+    pub fn sees_beam(&self, bounds: Bounds) -> bool {
+        bounds.intersects(&self.planes)
+    }
+
     // person() uses the posed palette directly, without the scenery fold.
     // clothDepth and clothPixel discard all fragments with dot(f.clip, p) < .002.
     pub fn sees_skin(&self, posed: Option<Bounds>) -> bool {

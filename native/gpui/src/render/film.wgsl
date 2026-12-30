@@ -238,13 +238,13 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
 fn shaft(p:vec3f)->vec3f {
     let eye=camera.eye_time.xyz;
     let dir=normalize(p-eye);
-    let axis=camera.spot.axis.xyz;
-    let offset=eye-camera.spot.origin.xyz;
+    let axis=camera.spots[0].axis.xyz;
+    let offset=eye-camera.spots[0].origin.xyz;
     let c=dot(dir,axis);
     if c<.18 {return vec3f(0.);}
     let z=dot(offset,axis);
-    let slope=camera.spot.axis.w;
-    let limit=min(length(p-eye),(abs(camera.spot.colour.w)-z)/c);
+    let slope=camera.spots[0].axis.w;
+    let limit=min(length(p-eye),(abs(camera.spots[0].colour.w)-z)/c);
     let m=offset-z*axis;
     let n=dir-c*axis;
     let s2=slope*slope;
@@ -271,7 +271,7 @@ fn shaft(p:vec3f)->vec3f {
         let density=(1.-smoothstep(.36,1.,d2))*(.23+.77*exp(-6.*d2));
         mass+=density/(.12+w*w);
     }
-    return camera.spot.colour.rgb*(mass*step*.044);
+    return camera.spots[0].colour.rgb*(mass*step*.044);
 }
 
 @fragment fn air(v:Vertex)->@location(0) vec4f{
@@ -282,7 +282,7 @@ fn shaft(p:vec3f)->vec3f {
     let seed=noise(v.clip.xy);
     let shade=contact(uv,p,dist,seed);
     var cone=vec3f(0.);
-    if camera.spot.origin.w>0. {cone=shaft(p);}
+    if camera.spots[0].origin.w>0. {cone=shaft(p);}
     if camera.weather.x<=0. {return vec4f(cone,shade);}
     let depth=min(dist,21.);
     let step_len=depth*.0833333;
@@ -350,6 +350,29 @@ fn print_film(c:vec3f)->vec3f {
     let shade=vec3f(.0,.00074,.0023)*toe;
     return mix(vec3f(lx),x,1.028)+shade;
 }
+// The air is half size. A bright beam behind a dark shoulder would show
+// its blocks, so gather only neighbours at this pixel's own distance. The
+// same nine texels average the dithered march over its noise pattern.
+fn clear_edges(uv:vec2f)->vec3f {
+    let size=vec2f(textureDimensions(room_air));
+    let last=vec2i(textureDimensions(room_air))-1;
+    let full=vec2i(textureDimensions(surfaces))-1;
+    // The projection's last row alone turns a depth into metres.
+    let lens=vec2f(camera.inv[2].w,camera.inv[3].w);
+    let here=lens.x*textureLoad(surfaces,clamp(vec2i(uv*camera.screen.xy),vec2i(0),full),0)+lens.y;
+    let at=uv*size-.5;
+    let base=vec2i(round(at));
+    var total=vec4f(0.);
+    for(var j=0;j<9;j++) {
+        let texel=clamp(base+vec2i(j%3,j/3)-1,vec2i(0),last);
+        let pixel=clamp(vec2i((vec2f(texel)+.5)/size*camera.screen.xy),vec2i(0),full);
+        let there=lens.x*textureLoad(surfaces,pixel,0)+lens.y;
+        let o=vec2f(texel)-at;
+        let weight=exp2(-.9*dot(o,o)-30.*abs(1.-here/there))+1e-5;
+        total+=vec4f(textureLoad(room_air,texel,0).rgb*weight,weight);
+    }
+    return total.rgb/total.a;
+}
 @fragment fn film(v:Vertex)->@location(0) vec4f{
     let exposure=settings.exposure;
     let d=1./vec2f(textureDimensions(hdr));
@@ -394,7 +417,8 @@ fn print_film(c:vec3f)->vec3f {
         world_p=point(uv);
     }
     if need_coc {image=circle_of_confusion(uv,world_p,image,exposure.z);}
-    let atmosphere=textureSampleLevel(room_air,bilinear,uv,0.);
+    var atmosphere=textureSampleLevel(room_air,bilinear,uv,0.);
+    if camera.spots[1].origin.w>0. {atmosphere=vec4f(clear_edges(uv),atmosphere.a);}
     image=image*atmosphere.a+atmosphere.rgb;
     if air_gain>0. {image+=crystal_air_at(world_p,air_gain);}
     let glow_center=textureSampleLevel(local_glow,bilinear,uv,0.).rgb;

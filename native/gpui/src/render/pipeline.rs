@@ -33,6 +33,10 @@ pub struct Pipelines {
     pub optical: [RenderPipeline; 4],
     pub starburst: RenderPipeline,
     pub linked_air: RenderPipeline,
+    pub air: BindGroupLayout,
+    pub shade: BindGroupLayout,
+    pub beam_haze: RenderPipeline,
+    pub motes: RenderPipeline,
     pub remember: BindGroupLayout,
     pub imprint: RenderPipeline,
     pub trails: RenderPipeline,
@@ -187,6 +191,10 @@ impl Pipelines {
                 sampled,
             ],
         );
+        // The film's camera, field and depth keep their binding numbers, so
+        // any view can lend its own depth without a whole film group.
+        let air = layout_from(d, "View through haze", &[uniform, volume, depth], 3);
+        let shade = layout(d, "Beam shadows", &[depth, comparison]);
         let scope = d.push_error_scope(ErrorFilter::Validation);
         // Specialize the lit fragment shaders so ordinary rooms and the
         // distant valley keep their original register pressure. The valley
@@ -245,7 +253,9 @@ impl Pipelines {
                     "\n",
                     include_str!("optics.wgsl"),
                     "\n",
-                    include_str!("flux.wgsl")
+                    include_str!("flux.wgsl"),
+                    "\n",
+                    include_str!("haze.wgsl")
                 )
                 .into(),
             ),
@@ -273,6 +283,7 @@ impl Pipelines {
                     | "wide"
                     | "air"
                     | "linked_air"
+                    | "beam_haze"
                     | "imprint"
                     | "diffraction"
                     | "starPixel"
@@ -458,6 +469,9 @@ impl Pipelines {
             .map(|f| new("screen", f, &[Some(&film)], &[], None, false));
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
         let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
+        let haze = [Some(&air), Some(&shade)];
+        let beam_haze = new("screen", "beam_haze", &haze, &[], additive, false);
+        let motes = new("mote", "motePixel", &[Some(&common)], &[], additive, false);
         let post = new("screen", "film", &[Some(&film)], &[], None, false);
         let silhouettes = |vs: &str, buffers: &[Option<VertexBufferLayout>], local: bool| {
             let groups = [Some(&occlusion), Some(&projection)];
@@ -520,6 +534,10 @@ impl Pipelines {
             optical,
             starburst,
             linked_air,
+            air,
+            shade,
+            beam_haze,
+            motes,
             occlusion,
             projection,
             cast_shadow,
