@@ -108,22 +108,88 @@ pub struct Batch {
 }
 // The render pass and the room ray can revisit different recipes each frame.
 // Keep the same budget, evicting the least recently used mesh.
-type Assets = VecDeque<((&'static str, u32, u32), Rc<Asset>)>;
+const RECIPE_CAPACITY: usize = 40;
+type RecipeKey = (&'static str, u32, u32);
+type Assets = VecDeque<(RecipeKey, Rc<Asset>)>;
 thread_local! {static ASSETS:RefCell<Assets>=const{RefCell::new(VecDeque::new())};}
+
+fn gravity_key(kind: &str, g: f32) -> u32 {
+    if matches!(kind, "waterfall" | "fountain") {
+        g.to_bits()
+    } else {
+        1_f32.to_bits()
+    }
+}
+
+fn cached(cache: &mut Assets, key: RecipeKey) -> Option<Rc<Asset>> {
+    let pos = cache.iter().rposition(|(k, _)| *k == key)?;
+    if pos + 1 < cache.len() {
+        let entry = cache.remove(pos)?;
+        cache.push_back(entry);
+    }
+    Some(cache.back()?.1.clone())
+}
+
+fn remember(cache: &mut Assets, key: RecipeKey, asset: Rc<Asset>) {
+    if cache.len() >= RECIPE_CAPACITY {
+        cache.pop_front();
+    }
+    cache.push_back((key, asset));
+}
+
+// Build the new room's missing meshes in parallel. All Rc handles and cache
+// mutations stay on the game thread. Placement and collision still consume
+// the resulting meshes in the authored order.
+pub(super) fn prepare_recipes(keys: impl Iterator<Item = (&'static str, u32)>, gravity: f32) {
+    use rayon::prelude::*;
+    if rayon::current_num_threads() == 1 {
+        return;
+    }
+    let missing = ASSETS.with_borrow_mut(|cache| {
+        let mut missing = Vec::new();
+        for (kind, seed) in keys.take(RECIPE_CAPACITY) {
+            let key = (kind, seed, gravity_key(kind, gravity));
+            if !missing.contains(&key) && cached(cache, key).is_none() {
+                missing.push(key);
+            }
+        }
+        // Evict before allocating. A room switch can replace several large
+        // trees at once, and the active room has just promoted its hits.
+        if missing.len() > 1 {
+            let evict = (cache.len() + missing.len()).saturating_sub(RECIPE_CAPACITY);
+            cache.drain(..evict);
+        }
+        missing
+    });
+    if missing.len() < 2 {
+        return;
+    }
+    let meshes: Vec<_> = missing
+        .into_par_iter()
+        .map(|key @ (kind, seed, g)| {
+            (
+                key,
+                dream_scenery::with_gravity(kind, seed, f32::from_bits(g)),
+            )
+        })
+        .collect();
+    ASSETS.with_borrow_mut(|cache| {
+        for (key, asset) in meshes {
+            if let Some(asset) = asset {
+                remember(cache, key, Rc::new(asset));
+            }
+        }
+    });
+}
+
 pub fn recipe(kind: &'static str, seed: u32, g: u32) -> Option<Rc<Asset>> {
     ASSETS.with_borrow_mut(|cache| {
         let key = (kind, seed, g);
-        if let Some(i) = cache.iter().rposition(|(k, _)| *k == key) {
-            let entry = cache.remove(i).unwrap();
-            let asset = entry.1.clone();
-            cache.push_back(entry);
+        if let Some(asset) = cached(cache, key) {
             return Some(asset);
         }
         let a = Rc::new(dream_scenery::with_gravity(kind, seed, f32::from_bits(g))?);
-        if cache.len() >= 40 {
-            cache.pop_front();
-        }
-        cache.push_back((key, a.clone()));
+        remember(cache, key, a.clone());
         Some(a)
     })
 }
@@ -181,11 +247,7 @@ impl Batch {
         m: Mat4,
         g: f32,
     ) -> Option<Rc<Asset>> {
-        let g = if matches!(name, "waterfall" | "fountain") {
-            g.to_bits()
-        } else {
-            1_f32.to_bits()
-        };
+        let g = gravity_key(name, g);
         let source = recipe(name, seed, g)?;
         self.place(&source, m, |alpha| Shape::Recipe(name, seed, g, alpha));
         Some(source)
@@ -704,5 +766,64 @@ impl Mesh {
             }
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod recipe_tests {
+    use super::*;
+
+    #[test]
+    fn preparing_a_room_keeps_requested_hits_and_resolves_gravity_once() {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap()
+            .install(|| {
+                let unit = 1_f32.to_bits();
+                let old = recipe("bell", 3, unit).unwrap();
+                // Make the bell the oldest entry so a naive bulk insertion
+                // would evict it before the room places it.
+                ASSETS.with_borrow_mut(|cache| {
+                    for seed in 1..RECIPE_CAPACITY as u32 {
+                        remember(cache, ("tree", seed, unit), Rc::new(Asset::default()));
+                    }
+                });
+                let gravity = 0.4_f32;
+                prepare_recipes(
+                    [
+                        ("waterfall", 30),
+                        ("bell", 3),
+                        ("mirror", 0),
+                        ("waterfall", 30),
+                    ]
+                    .into_iter(),
+                    gravity,
+                );
+                let key = ("waterfall", 30, gravity.to_bits());
+                let water = ASSETS.with_borrow(|cache| {
+                    assert_eq!(cache.len(), RECIPE_CAPACITY);
+                    assert_eq!(cache.iter().filter(|(k, _)| *k == key).count(), 1);
+                    assert_eq!(cache.back().unwrap().0, ("mirror", 0, unit));
+                    cache.iter().find(|(k, _)| *k == key).unwrap().1.clone()
+                });
+                assert!(Rc::ptr_eq(&old, &recipe("bell", 3, unit).unwrap()));
+                let placed = Batch::default()
+                    .asset_at_gravity("waterfall", 30, Mat4::IDENTITY, gravity)
+                    .unwrap();
+                assert!(Rc::ptr_eq(&placed, &water));
+                let direct = dream_scenery::with_gravity("waterfall", 30, gravity).unwrap();
+                assert_eq!(water.boxes, direct.boxes);
+                assert_eq!(water.parts.len(), direct.parts.len());
+                for (a, b) in water.parts.iter().zip(&direct.parts) {
+                    assert_eq!(a.indices, b.indices);
+                    assert!(
+                        a.vertices
+                            .iter()
+                            .map(|v| v.position)
+                            .eq(b.vertices.iter().map(|v| v.position))
+                    );
+                }
+            });
     }
 }

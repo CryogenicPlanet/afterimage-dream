@@ -197,6 +197,7 @@ pub const SIGNS: [&str; 9] = [
     "SUITE 303",
     "SUITE 304",
 ];
+const CARS_PER_SIDE: u32 = 3;
 pub const TABLES: [Vec2; 4] = [
     vec2(-6.55, -4.85),
     vec2(-6.55, 5.6),
@@ -834,9 +835,9 @@ impl Hotel {
                     2.53,
                 );
             }
-            for j in 0..3 {
+            for j in 0..CARS_PER_SIDE {
                 let x = s * (6. + 6. * j as f32);
-                let seed = j + if s > 0. { 3 } else { 0 };
+                let seed = j + if s > 0. { CARS_PER_SIDE } else { 0 };
                 self.fixture("car", vec3(x, 0., 13.5), Access::Movable, |h| {
                     h.car(vec3(x, 0., 13.5), seed);
                 });
@@ -1233,6 +1234,12 @@ impl Hotel {
         }
         self.prop_solids.push(start..self.solids.len());
     }
+    fn prop_seed(p: &Prop, seed: u32) -> u32 {
+        p.finish
+            .spill
+            .as_ref()
+            .map_or_else(|| p.variant(seed) % 12, |s| s.seed)
+    }
     fn draw_prop(&mut self, p: &Prop) {
         if matches!(p.asset.as_str(), "table" | "rug") {
             let f = dream_scenery::form(&p.asset, 0).unwrap();
@@ -1259,11 +1266,7 @@ impl Hotel {
             .find(|&a| p.asset == a)
             .expect("validated prop");
         let q = xz(p.at(), 0.);
-        let seed = p
-            .finish
-            .spill
-            .as_ref()
-            .map_or_else(|| p.variant(self.seed) % 12, |s| s.seed);
+        let seed = Self::prop_seed(p, self.seed);
         match key {
             "candelabra" => self.stands.push(p.clone()),
             "case" | "gift" => self.loose.push(p.clone()),

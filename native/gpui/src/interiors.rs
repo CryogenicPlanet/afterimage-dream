@@ -2,14 +2,47 @@
 //! The fitted props use the same recipes as the live Architect.
 use super::*;
 use crate::journey::Set;
-use dream_layers::SceneStyle;
+use dream_layers::{Fixture, Room, SceneStyle};
 
 const IRON: Paint = Paint::new(0x203c48, 0.39, 0.6, 0., 0.);
 const SILL: Paint = Paint::new(0x56414a, 0.36, 0.16, 0., 2.);
 const LIGHT: Paint = Paint::new(0xffdb92, 0.29, 0.08, 2.8, 4.);
 
+fn fitting(room: &Room, stage: &Set, fixture: &Fixture) -> (&'static str, u32) {
+    let key = dream_scenery::KINDS
+        .iter()
+        .copied()
+        .find(|&k| k == fixture.kind)
+        .expect("checked scenery recipe");
+    let open = key == "cabinet"
+        && stage.drawer
+        && (fixture.at[0] - room.places["cabinet"].at[0]).abs() < 0.01;
+    (key, if open { 1 } else { fixture.seed })
+}
+
 impl Hotel {
     pub fn stage(d: &Dream, mood: &Mood, stage: &Set) -> Self {
+        // Only prepare a fresh arrival. Edits and previews already have warm
+        // geometry and may remove, replace or move individual fixtures.
+        if let Some(room) = stage.room() {
+            prepare_recipes(
+                room.props.iter().map(|f| fitting(room, stage, f)),
+                mood.gravity,
+            );
+        } else {
+            let props = mood.props.iter().filter_map(|p| {
+                if p.design.is_some() || p.loose.is_some() {
+                    return None;
+                }
+                ["tree", "fountain", "piano"]
+                    .into_iter()
+                    .find(|&kind| p.asset == kind)
+                    .map(|kind| (kind, Self::prop_seed(p, d.seed)))
+            });
+            let cars = (0..2 * CARS_PER_SIDE).map(|i| ("car", i));
+            let tables = (0..TABLES.len() as u32).map(|i| ("table", i));
+            prepare_recipes(props.chain(cars).chain(tables), mood.gravity);
+        }
         Self::stage_with(d, mood, stage, CraftCache::default())
     }
 
@@ -53,22 +86,13 @@ impl Hotel {
             h.keepsake(world.mark());
         }
         for fixture in &room.props {
-            let key = dream_scenery::KINDS
-                .iter()
-                .copied()
-                .find(|&k| k == fixture.kind)
-                .expect("checked scenery recipe");
+            let (key, seed) = fitting(room, stage, fixture);
             let p = Vec3::from_array(fixture.at);
-            let mut seed = fixture.seed;
             let mut yaw = fixture.yaw.to_radians();
             if key == "mirror"
                 && let Some(a) = stage.mirror
             {
                 yaw = a;
-            }
-            if key == "cabinet" && stage.drawer && (p.x - room.places["cabinet"].at[0]).abs() < 0.01
-            {
-                seed = 1;
             }
             h.fixture(
                 key,
