@@ -698,7 +698,6 @@ fn js_data(value: String) -> Result<String> {
 /// Source for a single snapshot. Every call to eval starts in a new
 /// QuickJS realm, including surveys and rehearsals of a model's controls.
 pub(crate) struct Realm {
-    base: String,
     context: String,
 }
 impl Realm {
@@ -713,26 +712,21 @@ impl Realm {
         let origin = js_data(serde_json::to_string(
             old.origin.unwrap_or(&old.environment),
         )?)?;
-        let pre = include_str!("../../wedding/world.js").replacen("INITIAL", &init, 1);
         let dream = js_data(serde_json::to_string(&scene.map(|g| g.rule_context(aim)))?)?;
-        let craft = dream_scenery::CRAFT_JS;
-        let controls = concat!(
-            include_str!("controls.js"),
-            "\n",
-            include_str!("transit/controls.js")
-        );
         Ok(Self {
-            base: format!(
-                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\n"
+            context: format!(
+                "const INITIAL={init};const dream={dream};function resetEnvironment(){{w.environment={origin};}}\n"
             ),
-            context: format!("const dream={dream};\n{controls}\n"),
         })
     }
     pub(crate) fn eval(&self, lots: &str, sites: &str, code: &str) -> Result<Vec<u8>> {
-        native::evaluate(format!(
-            "{}const lotSurvey={lots};\nconst siteSurvey={sites};\n{}{code}",
-            self.base, self.context
-        ))
+        native::evaluate_scene(
+            format!(
+                "{}const lotSurvey={lots};\nconst siteSurvey={sites};",
+                self.context
+            ),
+            code,
+        )
     }
 }
 

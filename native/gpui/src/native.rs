@@ -30,7 +30,17 @@ unsafe extern "C" {
     fn reception_start(partner: i32, deadline: i32) -> Reception;
     fn reception_step(r: *const Reception, event: i32) -> Reception;
     fn blood_last_trap_code() -> i32;
-    fn dream_eval(code: *const c_char, len: usize, out: *mut u8, cap: usize) -> i32;
+    fn vows_compile_library(code: *const c_char, len: usize, out: *mut u8, cap: usize) -> usize;
+    fn dream_eval(
+        code: *const c_char,
+        len: usize,
+        out: *mut u8,
+        cap: usize,
+        library: *const u8,
+        library_len: usize,
+        snapshot: *const c_char,
+        snapshot_len: usize,
+    ) -> i32;
     fn vows_nav_create(open: *const u8, width: i32, height: i32) -> *mut c_void;
     fn vows_nav_free(world: *mut c_void);
     fn vows_nav_path(
@@ -99,8 +109,64 @@ impl Reception {
     }
 }
 
+// Share only the bytecode of helpers baked into this executable. Never
+// deserialize a model response or persist a QuickJS heap between actions.
+fn library() -> Result<&'static [u8]> {
+    static KIT: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
+    if let Some(bytes) = KIT.get() {
+        return Ok(bytes);
+    }
+    let source = CString::new(
+        [
+            include_str!("../../wedding/world.js"),
+            dream_scenery::CRAFT_JS,
+            include_str!("controls.js"),
+            include_str!("transit/controls.js"),
+        ]
+        .join("\n"),
+    )?;
+    let mut out = vec![0; 256 * 1024];
+    loop {
+        // The compiler returns the required byte count even if the buffer
+        // was too small. A transient failure leaves the next call free to retry.
+        let n = unsafe {
+            vows_compile_library(
+                source.as_ptr(),
+                source.as_bytes().len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        ensure!(n > 0, "Could not compile the built-in world library");
+        if n <= out.len() {
+            out.truncate(n);
+            return Ok(KIT.get_or_init(|| out.into_boxed_slice()));
+        }
+        out.resize(n, 0);
+    }
+}
+
 pub fn evaluate(code: String) -> Result<Vec<u8>> {
+    run_js(None, &code)
+}
+
+pub(crate) fn evaluate_scene(snapshot: String, code: &str) -> Result<Vec<u8>> {
+    run_js(Some(CString::new(snapshot)?), code)
+}
+
+fn run_js(snapshot: Option<CString>, code: &str) -> Result<Vec<u8>> {
     let source = CString::new(code)?;
+    let (kit, len, init, size) = if let Some(context) = &snapshot {
+        let lib = library()?;
+        (
+            lib.as_ptr(),
+            lib.len(),
+            context.as_ptr(),
+            context.as_bytes().len(),
+        )
+    } else {
+        (std::ptr::null(), 0, std::ptr::null(), 0)
+    };
     // Keep room for a new high-precision design *before* Rust narrows its
     // coordinates to f32. A legal committed scene must remain editable.
     let mut out = vec![0_u8; 1024 * 1024];
@@ -110,6 +176,10 @@ pub fn evaluate(code: String) -> Result<Vec<u8>> {
             source.as_bytes().len(),
             out.as_mut_ptr(),
             out.len(),
+            kit,
+            len,
+            init,
+            size,
         )
     };
     if n < -1 {

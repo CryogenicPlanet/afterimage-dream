@@ -402,6 +402,36 @@ fn environment_fields_have_real_scale_aim_and_witnesses() {
     assert_eq!(g.mood.environment.landscape.fields, Default::default());
 }
 #[test]
+fn a_cached_script_library_keeps_each_world_isolated() {
+    let mut a = scene(SEED);
+    let mut b = scene(SEED + 1);
+    let baseline = b.mood.environment.clone();
+    for _ in 0..3 {
+        edit(
+            &mut a,
+            "globalThis.leak=42;Array.prototype.secret=1;sky({moon:3});sky=()=>{throw Error('stale function')}",
+        );
+        assert!(
+            a.rule("while(true){}", 0)
+                .unwrap_err()
+                .to_string()
+                .contains("interrupted")
+        );
+        assert!(
+            a.rule("globalThis.leak=new Array(1e7).fill('x')", 0)
+                .is_err()
+        );
+        for world in [&mut a, &mut b] {
+            edit(
+                world,
+                "if('leak' in globalThis||[].secret)throw Error('shared');sky({moon:2});resetEnvironment();w.dark=!w.dark",
+            );
+        }
+        assert_eq!(b.mood.environment, baseline);
+    }
+}
+
+#[test]
 fn environment_dense_repeated_edit_and_reset() {
     let mut g = scene(SEED);
     let original = g.mood.environment.clone();
@@ -1123,8 +1153,7 @@ fn an_existing_prop_cannot_keep_its_validation_after_the_geometry_changes() {
     let prop = placed.props.last().unwrap();
     let invalid = "w.props.at(-1).design.parts[0].at[1]=4";
     let reason = Change::parse(&placed, invalid)
-        .err()
-        .expect("detached geometry")
+        .expect_err("detached geometry")
         .to_string();
     assert!(reason.contains(".design"), "{reason}");
     let moved = Change::parse(&placed, "w.props.at(-1).x = 0").unwrap().w;

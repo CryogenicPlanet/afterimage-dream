@@ -84,6 +84,10 @@ Each click runs the function body in a fresh, bounded JavaScript context. It see
 
 For a newly invented firearm, pass `firearm({rate:9,impulse:.78})` as the third argument of `wield`, alongside a fourth argument like `{length:.9,grip:[0,-.08,.15],muzzle:[0,0,-.5]}`. Supply contact points in original design units, with +Y up and −Z forward. Rate 0 is single fire. A positive rate sets shots per dream second. Recoil, flashes, casing movement and the shot are handled together. For a projectile instead, use a click body such as `launch({speed:22,gravity:0,trail:'jet'},'blast(hit,3)')`. The impact body gets the new contact. It can also ignite a moving surface with `igniteSurface(hit)`.
 
+For a working light add `beam:true` in the fourth argument to `wield`, or give it `beam:{color:0xffda98,range:8,angle:6,power:1}`. Range starts at the emitter. The light stays on while the tool is drawn. The click callback can use `hit` to act on the illuminated target. Stow the tool to put out the light.
+
+An action runs later in its own world snapshot. It can use the current scene and its arguments. Embed any construction-time constants in the action string. The Architect tries representative contacts before delivering the tool, including nested impacts. A successful trial can still miss paths that need a particular target, count or scene state.
+
 Rules can use loops, functions, arithmetic and the game's scene operations. The engine checks the geometry, occupancy, people and active layer. Rule source is limited to 12 KiB, a handheld design to 24 KiB of serialized geometry instructions, and its click body to 2400 UTF-8 bytes. The script has no filesystem or network APIs. A new engine capability still requires native support.
 
 ### Give a prop a job
