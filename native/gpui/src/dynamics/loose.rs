@@ -174,6 +174,7 @@ fn material_density(m: Material) -> f32 {
         | Material::Clear
         | Material::Prism
         | Material::Opal => 1800.,
+        Material::Sand => 1600.,
         Material::Wood => 650.,
         Material::Velvet | Material::Canvas | Material::Denim | Material::Leaf | Material::Leather => {
             400.

@@ -146,7 +146,9 @@ function drum(finish,profile,at=[0,0,0],angles) {
 }
 // A closed turned shell and loose contents cut from the same silhouette.
 // Inside a joint the native side keeps the surface level as it moves.
-function filled(shell,contents,profile,{level=.5,drain=0,repose=0,gap,smooth=true,at=[0,0,0],angles}={}) {
+function filled(shell,contents,profile,{level=.5,drain=0,repose,gap,smooth=true,at=[0,0,0],angles}={}) {
+    // Dry matter holds a slope. Glass, resin, metal, ink and light run level.
+    repose??=/^(sand|stone|wood|leaf|canvas|fabric|denim|velvet|leather)(#|$)/.test(contents)?33:0;
     if(!Array.isArray(profile)||profile.length<2||profile.length>24||
        !profile.every((p,i)=>projectionPoint(p,2)&&p[0]>=0&&(!i||p[1]-profile[i-1][1]>=.002-1e-9)))
         throw Error("filled(shell,contents,[[radius,y],...]) needs 2–24 rows with y rising by .002 or more.")

@@ -67,7 +67,7 @@ pub fn cloud(vertices: &[SkinVertex], indices: &[u16], parts: &[Part]) -> Vec<Sk
                     slot -= 1;
                 }
                 weights[slot] = weight;
-                joints[slot] = j as u16;
+                joints[slot] = j as u8;
             }
             let sum = weights.iter().sum::<f32>();
             SkinVertex {
@@ -76,6 +76,7 @@ pub fn cloud(vertices: &[SkinVertex], indices: &[u16], parts: &[Part]) -> Vec<Sk
                 uv: [hash(3 * i + 2), density],
                 weights: weights.map(|w| w / sum),
                 joints,
+                open: [0; 4],
             }
         })
         .collect()
@@ -99,7 +100,8 @@ mod test {
             normal: Vec3::Z.into(),
             uv: [0.; 2],
             weights: [0.45, 0.33, 0.12, 0.1],
-            joints: [0, 1, 2, 3].map(|j| 4 * i as u16 + j),
+            joints: [0, 1, 2, 3].map(|j| 4 * i as u8 + j),
+            open: [0; 4],
         });
         let part = Part {
             kind: "coat".into(),

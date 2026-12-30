@@ -27,6 +27,38 @@ fn pointLight(p:vec3f,n:vec3f,source:vec3f,strength:f32)->f32{
     return strength*(.17+.83*saturate(dot(n,normalize(d))))/(.53+dot(d,d));
 }
 
+// Bare skin, set by the wardrobe's pixel stage. The direction in which it is
+// open, the closed share of its sky, its smooth normal and its film of oil.
+struct Flesh { open:vec3f, closed:f32, bare:vec3f, oil:f32 }
+var<private> flesh:Flesh;
+// The part of a lamp that clears the brow, nose and chin. Compare the opening
+// with a bare horizon, so that the terminator is not darkened twice.
+fn unshaded(to:vec3f)->f32 {
+    let limit=sqrt(saturate(flesh.closed-.03));
+    let seen=smoothstep(limit-.34,limit+.34,dot(flesh.open,to));
+    let bare=smoothstep(-.34,.34,dot(flesh.bare,to));
+    return min(1.,(seen+.04)/(bare+.04));
+}
+// Every head has the same UV layout: the midline is at .518 and the lips are
+// centred on .910.
+fn oil_film(uv:vec2f)->f32 {
+    let q=uv-vec2f(.910,.518);
+    let lips=1.-smoothstep(.6,1.,length(q/vec2f(.0165,.024)));
+    let middle=exp(-q.y*q.y*900.)*smoothstep(.70,.76,uv.x)*(1.-smoothstep(.94,.97,uv.x));
+    return .12+.38*middle+.9*lips;
+}
+// Skin reflects through a thin film of oil. The broad lobe draws the planes of
+// a cheek or brow, and carries most of the form on dark skin. The narrow one
+// sits on the nose, forehead and lips.
+fn skin_gloss(n:vec3f,view:vec3f,to:vec3f)->f32 {
+    let ndl=dot(n,to);
+    if ndl<=0. {return 0.;}
+    let hv=to+view;
+    let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
+    let nh=saturate(dot(n,h));
+    let f=.028+.972*pow(1.-saturate(dot(view,h)),5.);
+    return f*(2.05*pow(nh,14.)+flesh.oil*7.*pow(nh,64.))*ndl;
+}
 fn illuminate(v:Varying,n:vec3f,base:vec3f)->vec3f {
     return radiance(v,n,base,true,false);
 }
@@ -73,17 +105,29 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
     let to_lamp=normalize(direction+vec3f(0.,.012,0.));
     let wrap=select(.10,.31,skin_tone);
     let cosine=saturate((dot(n,to_lamp)+wrap)/(1.+wrap));
-    let approach=mix(.53,cosine,saturate(length(direction)*1.47));
+    var approach=mix(.53,cosine,saturate(length(direction)*1.47));
     // A single plane should not heavily shadow its own face. Keep the
     // original contact weight on floors and between adjoining solids.
     let corner=max(beam.w,abs(n.y));
     let occlusion=1.-lamp.w*(.24+.32*corner);
-    let light_field=lamp.rgb*(.113+.83*approach);
     let key=normalize(vec3f(-.41,1.,.28));
     let fill=normalize(vec3f(.49,.43,-.81));
-    let a=saturate((dot(n,key)+wrap)/(1.+wrap));
-    let b=saturate(dot(n,fill));
-    let ambient=mix(vec3f(.051,.049,.113),vec3f(.131,.159,.335),garden)*(.81+.36*n.y);
+    var a=saturate((dot(n,key)+wrap)/(1.+wrap));
+    var b=saturate(dot(n,fill));
+    var lamp_clear=1.;
+    var key_clear=1.;
+    // Light returned by neighbouring skin keeps a crease red instead of grey.
+    var nook=vec3f(1.);
+    if skin_tone {
+        lamp_clear=unshaded(to_lamp);
+        key_clear=unshaded(key);
+        approach*=lamp_clear;
+        a*=key_clear;
+        b*=unshaded(fill);
+        nook=pow(vec3f(max(1.-flesh.closed,.0001)),vec3f(.85,1.15,1.25));
+    }
+    let light_field=lamp.rgb*(.113*nook+.83*approach);
+    let ambient=mix(vec3f(.051,.049,.113),vec3f(.131,.159,.335),garden)*(.81+.36*n.y)*nook;
     let cool=vec3f(.198,.327,.68)*(1.+.34*station);
     let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden);
     let spectral=.52+.48*cos(p.z*.61+p.x*.37+vec3f(.2,2.6,4.7));
@@ -102,11 +146,11 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
     if human {
         let camera=normalize(view+vec3f(-.4,.45,.32));
         let fill_face=.026+.086*saturate(dot(n,camera));
-        stage+=fill_face*vec3f(.92,.88,1.)*.70+vec3f(.15,.044,.047)*(1.-shade)*b;
+        stage+=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.15,.044,.047)*(1.-shade)*b;
         let side=select(vec3f(.21,.49,1.),vec3f(1.,.174,.32),dot(n,vec3f(1.,0.,.5))>0.);
         stage+=side*(.24+rim*1.18)*b;
         if skin_tone {
-            stage+=vec3f(.12,.043,.024)*(1.-a)+vec3f(.081,.069,.063);
+            stage+=(vec3f(.12,.043,.024)*(1.-a)+vec3f(.081,.069,.063))*nook;
         }
     }
     let outdoors=saturate(garden+.51*station+.58*studio);
@@ -114,7 +158,7 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
     var irradiance=stage*day;
     let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x);
     let peak=max(returned.r,max(returned.g,returned.b));
-    irradiance+=returned*occlusion*transfer/(1.+.78*peak);
+    irradiance+=returned*nook*occlusion*transfer/(1.+.78*peak);
     irradiance+=wash*f.air.x*mix(.14,1.07,outdoors)*occlusion;
     irradiance*=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
     irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
@@ -142,7 +186,9 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
     let handIntensity=f.handheld.w-handPeak*.59*(1.-smoothstep(1.5,16.,distance2));
     let handLight=f.hand_color.rgb*handIntensity*(1.-smoothstep(12.,35.,distance2))/(2.34+distance2);
     let handDir=handDelta*inverseSqrt(max(.00001,distance2));
-    irradiance+=handLight*(.075+.88*saturate(dot(n,handDir)))*mix(.16,1.,smoothstep(.06,.6,distance2));
+    var hand_clear=1.;
+    if skin_tone {hand_clear=unshaded(handDir);}
+    irradiance+=handLight*(.075*nook+.88*hand_clear*saturate(dot(n,handDir)))*mix(.16,1.,smoothstep(.06,.6,distance2));
     let red=vec3f(1.,.038,.008)*studio*f.scene.y*power;
     irradiance+=red*(pointLight(p,n,vec3f(-3.96,1.62,-2.2),5.6)+pointLight(p,n,vec3f(0.,1.45,-1.66),3.1));
 
@@ -183,6 +229,8 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
     let coat=(1.-rough)*(1.-rough);
     if cornea {
         rgb+=handLight*tear_glint(reflect_dir,handDir,.098,eye_spread)*.67;
+    }else if skin_tone {
+        rgb+=handLight*skin_gloss(n,view,handDir)*hand_clear;
     }else{
         rgb+=handLight*fresnel*(.3+coat)*pow(saturate(dot(reflect_dir,handDir)),spec_power*.3);
     }
@@ -284,7 +332,14 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
             rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*.10
                 +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10);
         }else if skin_tone {
-            rgb+=day*(vec3f(.106,.054,.024)*rim+vec3f(.062,.047,.031)*spec);
+            rgb+=day*vec3f(.106,.054,.024)*rim*nook;
+            // The lit room behind the viewer, from the side of the face fill.
+            let across=normalize(view+vec3f(-.62,.62,.32));
+            // Hold violet lamps to half their tint. On dark skin it looks like ash.
+            let lit=mix(lamp.rgb,dot(lamp.rgb,vec3f(.3,.59,.11))*vec3f(1.16,.97,.80),.5);
+            rgb+=day*occlusion*(lit*skin_gloss(n,view,to_lamp)*lamp_clear
+                +pin*1.4*visibility*skin_gloss(n,view,key)*key_clear
+                +(.55*lit+vec3f(.135,.112,.10))*skin_gloss(n,view,across)*unshaded(across));
         } else if style==23u {
             // Two lobes for satin, with a cool narrow highlight at grazing angles.
             let silk=dot(n,normalize(key+view));
@@ -377,11 +432,11 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
             (edge+fillSky)*optic*polished);
     }
     if MADE_LIGHTS && !(style==100u && v.params.z>0.) {
-        rgb+=practical_light(p,n,view,base,rough,metal);
+        rgb+=practical_light(p,n,view,base,rough,metal,skin_tone,nook);
         if f.spot.origin.w>0. && v.satin!=HELD {
             // Keep the eye catchlights, folds and skin values readable at
             // arm's length while letting polished surfaces catch the beam.
-            let lit=lens_light(p,n,view,base,rough,metal,cornea,eye_spread);
+            let lit=lens_light(p,n,view,base,rough,metal,cornea,eye_spread,skin_tone,nook);
             let peak=max(lit.r,max(lit.g,lit.b));
             rgb+=lit/(1.+peak*select(.19,1.31,human));
             // The largest patch of return light lies just in front of the
@@ -393,7 +448,7 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
             if distance>0. && r2<1.65 {
                 let wrap=.36+.64*saturate(dot(n,gap)*inverseSqrt(.0001+r2));
                 let gain=.123*(1.-smoothstep(.24,1.65,r2))/(1.+3.4*r2+.048*distance*distance);
-                rgb+=base*f.spot.colour.rgb*gain*wrap*(1.-.85*metal);
+                rgb+=base*nook*f.spot.colour.rgb*gain*wrap*(1.-.85*metal);
             }
         }
     }

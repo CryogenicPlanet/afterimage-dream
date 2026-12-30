@@ -364,7 +364,9 @@ fn print_film(c:vec3f)->vec3f {
     let avg=(a+b+u+t)*.25;
     let contrast=max(max(length(a-u),length(b-t)),length(c-avg));
     var image=mix(c,avg,.44*smoothstep(.08,.45,contrast));
-    let face=smoothstep(.08,.74,1.-center.a);
+    // A head holds back .3 of its alpha, and up to 1 as it nears the viewer.
+    let hold=1.-center.a;
+    let face=smoothstep(0.,.3,hold);
     // Restore a narrow core only at local maxima attenuated by the AA taps.
     // A broad white surface has no excess over its neighbours.
     let lens=starLens();
@@ -374,15 +376,15 @@ fn print_film(c:vec3f)->vec3f {
         let glint=smoothstep(.08,.51,core-surround)*lightMass(center);
         image+=(.65*c/max(core,.01)+.20)*min(3.,glint)*lens*min(1.8,settings.optics.y);
     }
-    if face>.0 {
-        let radius=clamp(camera.screen.y*.0034,1.8,8.);
+    let radius=min(8.,camera.screen.y*.0034*saturate((hold-.3)/.7));
+    if radius>.15 {
         let falloff=diffuse(hdr,uv,d*radius*.86);
         let grain=noise(vec2f(floor(v.clip.y*.77),10.));
         let line=sin(2.7*camera.eye_time.w+floor(v.clip.y/7.)*.91);
         let scan=.27+.73*pow(.5+.5*sin(uv.y*21.+camera.eye_time.w*1.6+line*.11),5.);
         let split=d*vec2f((.6+.39*line+.65*grain+exposure.y*1.76)*radius*scan,0.);
         let front=vec3f(tap(uv+split).r,falloff.g,tap(uv-split).b);
-        image=mix(image,mix(falloff,front,.43),face*.84);
+        image=mix(image,mix(falloff,front,.43),smoothstep(.15,.75,radius)*.84);
     }
     let air_gain=crystal_gain();
     let need_flux=camera.flux.x>.0 && exposure.z<=0.;

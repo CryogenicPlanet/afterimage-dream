@@ -228,7 +228,9 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     if params.x == -2. || params.x == -3. {
         if params.x == -2. {
             let level=dot(tint.rgb,vec3f(.2126,.7152,.0722));
-            paint=vec4f(color.rgb*(.27+level*.92),paint.a);
+            // Paint replaces the dye. Preserve local value contrast before
+            // the fragment shader linearises it without double-darkening.
+            paint=vec4f(color.rgb*(.78+level*.38),paint.a);
         }
         finish=vec4f(select(finish.xyz,params.yzw,params.yzw>=vec3f(0.)),props.w);
     }
@@ -346,7 +348,7 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
 }
 
 @vertex fn person(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
-      @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u)->Varying {
+      @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     var p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
@@ -380,7 +382,10 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     }
     // An eye carries its optical axis. The pixel stage rounds the cornea.
     let facing=select(normal,vec3f(0.,0.,1.),material==21.);
-    return Varying(f.vp*p,p.xyz,normalize((m*vec4f(facing,0.)).xyz),uv,vec4f(tone,cloth.tint.a),cloth.params,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),fabric);
+    // Skin sends its opening in place of the finish, which clothPixel restores.
+    var finish=cloth.params;
+    if material==20. {finish=vec4f((m*vec4f(open.xyz,0.)).xyz,open.w);}
+    return Varying(f.vp*p,p.xyz,normalize((m*vec4f(facing,0.)).xyz),uv,vec4f(tone,cloth.tint.a),finish,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),fabric);
 }
 
 fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f32)->vec3f{
@@ -389,6 +394,25 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
     let m=inverseSqrt(max(1e-11,max(dot(t,t),dot(b,b))));
     let s=sample_n*2.-1.;
     return normalize(n*max(.4,s.z)+strength*m*(s.x*t+s.y*b));
+}
+// Pores and lip creases are in the photograph. Raise them where a pixel is
+// finer than they are, or they would shimmer.
+fn pores(n:vec3f,color:vec3f,uv:vec2f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->vec3f {
+    let fine=1.-smoothstep(.0007,.0016,max(length(dp),length(dq)));
+    var height=0.;
+    if fine>0. {
+        let grey=vec3f(.3,.59,.11);
+        let broad=dot(textureSampleGrad(albedo,tiles,uv,du*7.,dv*7.).rgb,grey);
+        height=.0008*fine*clamp(dot(color,grey)/max(broad,.01)-1.,-.5,.5);
+    }
+    // Neighbouring pixels can differ on that branch, so take the slope out here.
+    let slope=vec2f(dpdx(height),dpdy(height));
+    let x=cross(dq,n); let y=cross(n,dp);
+    let area=dot(dp,x);
+    // A crease can turn edge-on within a pixel. Fade through zero
+    // as its projected area vanishes to avoid a flipped specular pin.
+    let floor_area=max(1e-12,.15*length(dp)*length(dq));
+    return normalize(n-(x*slope.x+y*slope.y)*(area/max(area*area,floor_area*floor_area)));
 }
 struct Eyeball { normal:vec3f, color:vec3f, blur:f32 }
 // The atlas is an orthographic front view of both globes on one diagonal, so
@@ -445,7 +469,7 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     // A pupil is a few pixels wide. Hold most of it out of the soft focus and
     // colour split that the film pass gives a face, until it is far enough
     // away for a sharp dark dot to look like a hole.
-    return Eyeball(n,color,mix(.16,.72,smoothstep(.09,.30,pixel)));
+    return Eyeball(n,color,smoothstep(.09,.30,pixel));
 }
 // Seed depth only for fully opaque texels. Leave the entire fringe and
 // its strand-dependent coverage to the original colour pass below.
@@ -461,14 +485,19 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     let ocular=v.params.w==21.;
     let dp=dpdx(v.p); let dq=dpdy(v.p);
     let du=dpdx(v.uv); let dv=dpdy(v.uv);
-    var soften=.94;
+    var soften=1.;
     if ocular {
         let eye=eyeball(v,dp,dq,du,dv);
         v.n=eye.normal;
         tex=vec4f(eye.color,1.);
         soften=eye.blur;
     }
-    let n=select(perturb(normalize(v.n),dp,dq,du,dv,bump,.61),v.n,ocular);
+    var n=select(perturb(normalize(v.n),dp,dq,du,dv,bump,.61),v.n,ocular);
+    if cloth.params.w==20. {
+        flesh=Flesh(normalize(v.params.xyz),v.params.w,normalize(v.n),oil_film(v.uv));
+        v.params=cloth.params;
+        n=pores(n,tex.rgb,v.uv,dp,dq,du,dv);
+    }
     let hair=v.params.w==22.;
     let cosmetic=v.params.w==26. || v.params.w==27.;
     let lock=v.local.x*546.+v.local.y*94.+v.local.z*310.;
@@ -509,9 +538,13 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
         color=mix(color,lining,cut);
         color=mix(color,vec3f(1.,.89,.73),fray*(.67+.31*thread));
     }
-    let portrait=smoothstep(.845,.928,ratio)*(1.-smoothstep(.99,1.03,ratio));
     // The alpha channel is an in-focus holdout in the film pass. Restrict
     // diffraction to the animated head; leave clothing and the room intact.
+    // Its softness spans two millimetres of skin. A fixed number of pixels
+    // wipes the eyes and mouth from everyone past arm's length. Measure it
+    // here, where a face seen through a doorway still has its own distance.
+    let portrait=smoothstep(.862,.900,ratio)*(1.-smoothstep(.99,1.03,ratio));
+    let softness=saturate(.294*f.screen.z/max(.1,distance(f.eye_time.xyz,v.p)));
     var light=illuminate(v,n,color);
     if f.flux.x>0. && f.weather.x>0. && v.local.y>1.20 && !cosmetic && !ocular {
         let edge=1.-smoothstep(.02,select(.56,.82,hair),abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
@@ -538,7 +571,7 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
         light=memory+iridescence*((.08+.65*rim)*rim+sweep*(.1+.5*rim));
     }
     if v.intrinsic.x>0. {light=scorch(v,light,wearerTime(actor));}
-    return vec4f(light,1.-portrait*soften);
+    return vec4f(light,1.-portrait*(.3+.7*soften*softness));
 }
 // Use the swept chart for the nap and lamp pools, so the weave, the
 // light and the shadow register as gravity turns through 90 degrees.
@@ -1130,7 +1163,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
                 }
             }
             let beam=2.*distance_to_eye/max(1.,f.screen.y*f.screen.z);
-            let coat=worked_surface(id,v.local,v.uv,v.p,n,view,base,v.params.xy,beam);
+            let coat=worked_surface(id,v.local,v.uv,v.p,n,view,base,v.params.xy,beam,f.eye_time.w);
             base=coat.pigment;
             n=coat.normal;
             // The new clear coat supplies its own internal reflection. Keep

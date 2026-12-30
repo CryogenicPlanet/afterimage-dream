@@ -69,6 +69,7 @@ pub enum Material {
     Light,
     Ink,
     Leather,
+    Sand,
 }
 impl Material {
     fn surface(self, rgb: Option<u32>) -> Finish {
@@ -91,6 +92,7 @@ impl Material {
             Self::Light => ("filament", 0xffc281, 30, 0, 100, 18),
             Self::Ink => ("shadow", 0x14121c, 74, 1, 100, 0),
             Self::Leather => ("leather", 0x733821, 48, 3, 100, 0),
+            Self::Sand => ("sand", 0xd9b975, 82, 0, 100, 0),
         };
         surface(name, rgb.unwrap_or(c), r, m).alpha(a).lit(e)
     }
@@ -747,7 +749,7 @@ impl Piece {
                     let fill = fill::Fill::new(&self.form, paint, V::ZERO, Quat::IDENTITY);
                     let up = (q * ori).inverse() * V::Y;
                     if let Some(fill) = fill {
-                        fill.cut(m, up, up, &fill.rest(up), None);
+                        fill.cut(m, &fill.settled(up));
                     }
                 }
                 Shape::Extrude { .. } => prepared
@@ -1118,7 +1120,7 @@ impl Design {
                             fill::Fill::new(&piece.form, part_data.paint, V::ZERO, Quat::IDENTITY)
                         {
                             let up = (q * ori).inverse() * V::Y;
-                            fill.cut(m, up, up, &fill.rest(up), None);
+                            fill.cut(m, &fill.settled(up));
                         }
                     });
                     let asset = part.finish();

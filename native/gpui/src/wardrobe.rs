@@ -63,9 +63,18 @@ pub struct SkinVertex {
     pub normal: [f32; 3],
     pub uv: [f32; 2],
     pub weights: [f32; 4],
-    pub joints: [u16; 4],
+    pub joints: [u8; 4],
+    /// Skin only: the open direction and the closed share, from `render::faces`.
+    pub open: [i8; 4],
 }
 const _: () = assert!(size_of::<SkinVertex>() == 56);
+const _: () = assert!(PALETTE <= 256);
+/// How far the neck, head and face joints carry a vertex.
+pub fn on_head(v: &SkinVertex) -> f32 {
+    let held = |j: u8| matches!(j, 25 | 26 | 33..=38);
+    let own = v.joints.iter().zip(v.weights).filter(|&(&j, _)| held(j));
+    own.map(|(_, w)| w).sum()
+}
 
 impl Actor {
     pub fn mesh(&self, dir: &Path) -> Result<(Vec<SkinVertex>, Vec<u16>)> {
@@ -78,14 +87,17 @@ impl Actor {
         );
         let mut vertices: Vec<SkinVertex> = bytemuck::pod_collect_to_vec(&bytes[..n]);
         let elements: Vec<u16> = bytemuck::pod_collect_to_vec(&bytes[n..]);
-        ensure!(
-            vertices
-                .iter()
-                .all(|v| v.joints.iter().all(|&j| (j as usize) < BONES)
-                    && (v.weights.iter().sum::<f32>() - 1.).abs() < 0.01),
-            "bad weights {}",
-            self.file
-        );
+        for v in &mut vertices {
+            // The file gives each joint 16 bits. One byte is enough.
+            let joints: [u16; 4] = bytemuck::cast([v.joints, v.open.map(|b| b as u8)]);
+            ensure!(
+                joints.iter().all(|&j| (j as usize) < BONES)
+                    && (v.weights.iter().sum::<f32>() - 1.).abs() < 0.01,
+                "bad weights {}",
+                self.file
+            );
+            (v.joints, v.open) = (joints.map(|j| j as u8), [0; 4]);
+        }
         ensure!(
             elements.iter().all(|&j| (j as usize) < self.vertices),
             "bad index {}",
@@ -94,7 +106,7 @@ impl Actor {
         for i in self.eye_elements(&elements) {
             let v = &mut vertices[i];
             v.weights = [1., 0., 0., 0.];
-            v.joints = [(EYES + usize::from(v.pos[0] < 0.)) as u16, 0, 0, 0];
+            v.joints = [(EYES + usize::from(v.pos[0] < 0.)) as u8, 0, 0, 0];
         }
         Ok((vertices, elements))
     }

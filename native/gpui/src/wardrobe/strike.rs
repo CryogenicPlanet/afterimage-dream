@@ -179,10 +179,9 @@ impl StrikeMesh {
             }
             first = end;
         }
-        const _: () = assert!(super::PALETTE <= 256);
         let points = vertices
             .iter()
-            .map(|v| (v.pos.into(), v.joints.map(|j| j as u8), v.weights))
+            .map(|v| (v.pos.into(), v.joints, v.weights))
             .collect();
         Self {
             points,

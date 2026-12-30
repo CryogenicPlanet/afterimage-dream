@@ -58,8 +58,9 @@ fn vertex(row: usize, col: usize) -> SkinVertex {
         pos: silk(t, a).into(),
         normal: normal.into(),
         uv: [u, t],
-        joints: [BONES as u16, 1, 2, 3],
+        joints: [BONES as u8, 1, 2, 3],
         weights: [train, 1. - train - 0.84 * top, 0.51 * top, 0.33 * top],
+        open: [0; 4],
     }
 }
 
@@ -83,7 +84,7 @@ pub fn fit(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) -> Res
         for &index in &i[first..last] {
             for joint in &mut v[index as usize].joints {
                 if *joint == 1 {
-                    *joint = BONES as u16;
+                    *joint = BONES as u8;
                 }
             }
         }

@@ -144,6 +144,7 @@ fn crafted_finish(id:u32,rm:vec2f)->bool {
         case 13u: {return all(pair==vec2u(61,0));} // leaf
         case 21u: {return all(pair==vec2u(48,3));} // leather
         case 26u: {return all(pair==vec2u(9,6));}  // blown glass
+        case 31u: {return all(pair==vec2u(82,0));}  // sand
         default: {return false;}
     }
 }
@@ -228,6 +229,14 @@ fn pane_light(r:vec3f,rough:f32,cone:f32)->vec3f {
         vec3f(1.,.58,.26)*(.56*brass+.098*saturate(-r.y));
 }
 
+// One grain per cell, with a random facet in xyz and its shade in w.
+fn grain_cell(p:vec3f)->vec4f {
+    let i=bitcast<vec3u>(vec3i(floor(p)));
+    let cell=dot(i,vec3u(1,1777,79231));
+    let v=fleck_corners(cell+vec4u(0,40503,9176,61211));
+    return vec4f(2.*v.xyz,v.w+.5);
+}
+
 struct Coating {
     pigment:vec3f,
     normal:vec3f,
@@ -236,7 +245,7 @@ struct Coating {
     // Share of the room's local lamplight a matte body scatters back.
     soft:f32,
 }
-fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,rm:vec2f,beam:f32)->Coating {
+fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,rm:vec2f,beam:f32,time:f32)->Coating {
     let dx=dpdx(p);
     let dy=dpdy(p);
     let du=dpdx(local);
@@ -400,6 +409,43 @@ fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f
         specular=vec3f(.047);
         scatter=.027;
         soft=.52;
+    } else if id==31u {
+        // Loose grains. Sizes run from one to several pixels so the surface
+        // stays granular at any distance without crawling. Contrast falls as
+        // more real grains share each cell.
+        let size=max(.00042,1.15*pixel);
+        let octave=log2(size/.00042);
+        let whole=floor(octave);
+        // A thread in flight carries its grains along with it.
+        let flying=chart.x>=60.;
+        // A cut surface brings its own shelter, darker down in a pit.
+        let open=select(1.,saturate(chart.y),abs(chart.x-32.)<1.);
+        let q=select(local,vec3f(chart.x*.004,chart.y-1.1*time,.0),flying);
+        let pitch=1./(.00042*exp2(whole));
+        let one=grain_cell(q*pitch);
+        let two=grain_cell(q*pitch*.5+7.3);
+        let cell=mix(one,two,octave-whole);
+        let strength=inverseSqrt(1.+.55*octave);
+        // Pale quartz, honey and a scatter of dark mineral.
+        let pale=smoothstep(.55,.95,cell.w);
+        let dark=1.-smoothstep(.03,.13,cell.w);
+        let clump=.5+.42*patina.w+.34*fleck(local*47.).w;
+        body=base*(.93+.20*(clump-.5)+strength*(.34*(cell.w-.5)-.30*dark));
+        body=mix(body,sqrt(base)*.92,.30*strength*pale);
+        // Each grain is a small tilted facet, which breaks up the light.
+        slope=strength*.55*cell.xyz+.05*near*patina.xyz;
+        rough=.82;
+        specular=vec3f(.03);
+        // Light entering between grains comes back out warmer at an edge.
+        let level=saturate(n.y);
+        body*=open;
+        scatter=.21-.05*level;
+        polish=base*vec3f(1.1,.86,.56)*(.11-.05*level+.17*rim)*open;
+        let h=normalize(view+vec3f(-.41,1.,.28)*.93);
+        let facet=cell.xyz+n*.35;
+        let mirror=saturate(dot(facet*inverseSqrt(max(dot(facet,facet),1e-6)),h));
+        polish+=vec3f(1.,.93,.80)*strength*strength*pow(mirror,42.)*step(.62,cell.w)*1.3;
+        soft=.95-.25*level;
     } else if id==0u && rm.x>.5 {
         // Rubber retains its finish for every colour, even a bright tyre.
         body=base*(1.+.3*tooth)+vec3f(.0021);

@@ -1,6 +1,6 @@
 // The room switch controls the hotel's fittings. Designed filaments have
 // their own colour and power, including in a blackout or a reflection.
-fn practical_light(p:vec3f, n:vec3f, view:vec3f, base:vec3f, rough:f32, metal:f32)->vec3f {
+fn practical_light(p:vec3f, n:vec3f, view:vec3f, base:vec3f, rough:f32, metal:f32, skin_tone:bool, nook:vec3f)->vec3f {
     var sum=vec3f(0.);
     let reflected=reflect(-view,n);
     let f0=mix(vec3f(.04),base,metal);
@@ -17,14 +17,18 @@ fn practical_light(p:vec3f, n:vec3f, view:vec3f, base:vec3f, rough:f32, metal:f3
         let cutoff=1.-d2/(reach*reach);
         let energy=lamp.power.rgb*cutoff*cutoff/(.039+d2+core*core*2.);
         let NoL=saturate(dot(n,wi));
-        sum+=energy*diffuse*.038;
+        sum+=energy*diffuse*nook*.038;
         if NoL==0. {continue;}
         // Broaden the reflected source as its solid angle grows.
         let spread=rough*rough+core*core/(.05+d2);
         let shine=pow(saturate(dot(reflected,wi)),3./(.015+spread));
-        let highlight=f0*(.27+1.63*(1.-rough))*shine;
+        var highlight=f0*(.27+1.63*(1.-rough))*shine;
         var visible=1.;
         if i<2u {visible=bulb_visibility(i,lamp,-delta,n);}
+        if skin_tone {
+            highlight=vec3f(skin_gloss(n,view,wi));
+            visible*=unshaded(wi);
+        }
         sum+=energy*visible*(.92*diffuse*NoL+highlight);
     }
     return sum;
@@ -78,7 +82,7 @@ fn bulb_visibility(index:u32, lamp:Practical, ray:vec3f, n:vec3f)->f32 {
 
 // A tool projects from its physical tip. Its own small shadow camera
 // occupies the last square before the contact map while the beam is on.
-fn lens_light(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,rough:f32,metal:f32,cornea:bool,spread:f32)->vec3f {
+fn lens_light(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,rough:f32,metal:f32,cornea:bool,spread:f32,skin_tone:bool,nook:vec3f)->vec3f {
     let delta=p-f.spot.origin.xyz;
     let axis=f.spot.axis.xyz;
     let z=dot(delta,axis);
@@ -86,7 +90,7 @@ fn lens_light(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,rough:f32,metal:f32,cornea:bo
     let across=delta-z*axis;
     if z<.028 || z>=f.spot.origin.w || dot(across,across)>3.1*radius*radius {return vec3f(0.);}
     let dir=normalize(-delta);
-    let facing=saturate(dot(n,dir));
+    var facing=saturate(dot(n,dir));
     let d=length(across)/radius;
     // Broad reflector spill, a soft inner hot spot and a faint caustic
     // around the polished lip. Keep even the narrow edge in the overscan.
@@ -114,7 +118,13 @@ fn lens_light(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,rough:f32,metal:f32,cornea:bo
     let spec=pow(saturate(dot(reflect(-eye,n),dir)),mix(110.,6.,rough));
     var sheen=mix(vec3f(.09),base,metal)*(.24+1.22*(1.-rough))*spec;
     if cornea {sheen=vec3f(.56*tear_glint(reflect(-eye,n),dir,.088,spread));}
-    return visible*lamp*fade*f.spot.colour.rgb*(base*((.16+.91*facing)*(1.-.60*metal))+sheen)*(4.9/(5.6+z*z*.116));
+    if skin_tone {
+        // The beam's shadow tile is too coarse for a nose or a brow.
+        let clear=unshaded(dir);
+        sheen=vec3f(skin_gloss(n,eye,dir)*clear);
+        facing*=clear;
+    }
+    return visible*lamp*fade*f.spot.colour.rgb*(base*((.16*nook+.91*facing)*(1.-.60*metal))+sheen)*(4.9/(5.6+z*z*.116));
 }
 
 // First depth above the walking surface, rendered from the actual feet.

@@ -2,6 +2,7 @@
 //! the same passes. Only image presentation and QA perform CPU readback.
 mod crevice;
 mod diffraction;
+mod faces;
 mod gpu_profile;
 mod horizon;
 mod pipeline;
@@ -933,6 +934,7 @@ impl Renderer {
             let (mut v, mut i) = a.mesh(&res.wardrobe)?;
             let mut sections = a.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
+            faces::shade(&mut v, &i, &sections, a.height);
             let cloud = diffraction::cloud(&v, &i, &sections);
             let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
                 .with_context(|| format!("No clothing surface on {}", a.file))?;

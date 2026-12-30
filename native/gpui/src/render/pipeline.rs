@@ -355,7 +355,7 @@ impl Pipelines {
         let actors = [Some(VertexBufferLayout {
             array_stride: size_of::<SkinVertex>() as u64,
             step_mode: VertexStepMode::Vertex,
-            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Uint16x4],
+            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Uint8x4,5=>Snorm8x4],
         })];
         let sparks = [Some(VertexBufferLayout {
             array_stride: size_of::<LightPoint>() as u64,

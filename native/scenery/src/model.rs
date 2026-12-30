@@ -18,6 +18,13 @@ impl Finish {
         self.5 = n;
         self
     }
+    /// Loose grains in the colour of a matte finish. Others keep their own.
+    pub fn ground(self) -> Self {
+        if self.3 > 20 || self.4 > 0 || self.5 < 100 {
+            return self;
+        }
+        surface("sand", self.1, 82, 0)
+    }
     /// Lit glass is as opaque as a lit bulb, so it also lights the room.
     /// Unlit, any finish looks as it was made.
     pub fn powered(self, glow: f32) -> Self {

@@ -173,6 +173,7 @@ pub fn material_id(name: &str) -> u32 {
         "polished brass" => 28,
         "light fibre" => 29,
         "diffraction glass" => 30,
+        "sand" => 31,
         "coach lacquer" => 40,
         "coach metal" => 41,
         "coach glass" => 42,

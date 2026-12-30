@@ -512,3 +512,32 @@ fn filled_shallow_steep_shoulder_and_shell_null_boundaries() {
         assert!(format!("{err:#}").contains("gap"), "{opts}: {err:#}");
     }
 }
+
+#[test]
+fn dry_contents_hold_a_slope_and_liquids_run_level_by_default() {
+    use dream_scenery::design::Shape as PartShape;
+
+    for (contents, options, expected) in [
+        ("sand#D9B975", "{}", 33.),
+        ("canvas#D9B975", "{drain:12}", 33.),
+        ("canvas", "{repose:0}", 0.),
+        ("sand", "{repose:25}", 25.),
+        ("amber", "{}", 0.),
+        ("glass#E8860C", "{drain:12}", 0.),
+        ("ink", "{}", 0.),
+    ] {
+        let code =
+            format!("craft('Jar',0,0,filled('glass','{contents}',[[.05,0],[.05,.2]],{options}))");
+        let d = parse(&code).unwrap().pop().unwrap();
+        let repose = d.parts.iter().find_map(|p| match &p.form {
+            PartShape::Fill { repose, .. } => Some(*repose),
+            _ => None,
+        });
+        assert_eq!(repose, Some(expected), "{code}");
+        let near = d.generate(Detail::Near).unwrap();
+        let sand = near.parts.iter().any(|p| p.material == "sand");
+        assert_eq!(sand, expected > 0. || contents == "sand", "{code}");
+    }
+    // The finish also works on anything else that is made of sand.
+    parse("craft('Dune',0,0,[drum('sand',[[.4,0],[.2,.1],[.02,.16]])])").unwrap();
+}
