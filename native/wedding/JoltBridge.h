@@ -71,7 +71,34 @@ int32_t vows_world_impulse(
     float px, float py, float pz);
 void vows_world_remove(VowsWorld *world, int32_t handle);
 void vows_world_gravity(VowsWorld *world, float scale);
+typedef struct VowsCharacterProxy {
+    int32_t id;
+    uint8_t kind;     // 0 = upright (1 or 2 vertical cylinders), 1 = downed/collapsing (1 or 2 capsules)
+    uint8_t teleport; // non-zero = snap pose with zero velocity
+    uint16_t pad;
+    float pos[3];
+    float rot[4];     // quaternion xyzw
+    float part0[4];   // kind 0: [radius, y_min, y_max, z_off]; kind 1: [ax, ay, az, r0]
+    float part1[4];   // kind 0: [radius, y_min, y_max, z_off] (radius<=0 omits); kind 1: [bx, by, bz, r1] (r1<=0 single capsule a->b)
+    float part2[4];   // kind 1: [cx, cy, cz, 0] (seg2 b->c when r1>0)
+} VowsCharacterProxy;
+
+void vows_world_sync_characters(
+    VowsWorld *world,
+    float dt,
+    const VowsCharacterProxy *proxies,
+    int32_t count);
+int32_t vows_world_character_count(VowsWorld *world);
+int32_t vows_world_active_character_count(VowsWorld *world);
 void vows_world_step(VowsWorld *world, float dt, float playerX, float playerZ, float feetY);
+void vows_world_step_ex(
+    VowsWorld *world,
+    float dt,
+    float playerX,
+    float playerZ,
+    float feetY,
+    float playerHeight,
+    int32_t playerTeleport);
 // Writes position xyz followed by quaternion xyzw. Returns 0 for stale handles.
 int32_t vows_world_pose(VowsWorld *world, int32_t handle, float *out7);
 // Writes linear velocity xyz followed by angular velocity xyz. Returns 0 for stale handles.

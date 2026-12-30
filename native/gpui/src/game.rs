@@ -753,6 +753,9 @@ impl Game {
         }
         travel
     }
+    pub(crate) fn player_height(&self) -> f32 {
+        self.stance.eye() + 0.15
+    }
     pub(crate) fn headroom(&self, p: Vec2) -> f32 {
         let ceiling = match self.set.depth {
             Depth::Hotel => headroom(p),

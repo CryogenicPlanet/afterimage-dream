@@ -26,6 +26,21 @@ struct VowsWorld {
     _private: [u8; 0],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CharacterProxy {
+    pub id: i32,
+    pub kind: u8,
+    pub teleport: u8,
+    pub pad: u16,
+    pub pos: [f32; 3],
+    pub rot: [f32; 4],
+    pub part0: [f32; 4],
+    pub part1: [f32; 4],
+    pub part2: [f32; 4],
+}
+const _: () = assert!(size_of::<CharacterProxy>() == 84 && align_of::<CharacterProxy>() == 4);
+
 unsafe extern "C" {
     fn reception_start(partner: i32, deadline: i32) -> Reception;
     fn reception_step(r: *const Reception, event: i32) -> Reception;
@@ -127,7 +142,27 @@ unsafe extern "C" {
     ) -> i32;
     fn vows_world_remove(world: *mut VowsWorld, handle: i32);
     fn vows_world_gravity(world: *mut VowsWorld, scale: f32);
+    fn vows_world_sync_characters(
+        world: *mut VowsWorld,
+        dt: f32,
+        proxies: *const CharacterProxy,
+        count: i32,
+    );
+    #[cfg(test)]
+    fn vows_world_character_count(world: *mut VowsWorld) -> i32;
+    #[cfg(test)]
+    fn vows_world_active_character_count(world: *mut VowsWorld) -> i32;
+    #[cfg(test)]
     fn vows_world_step(world: *mut VowsWorld, dt: f32, player_x: f32, player_z: f32, feet: f32);
+    fn vows_world_step_ex(
+        world: *mut VowsWorld,
+        dt: f32,
+        player_x: f32,
+        player_z: f32,
+        feet: f32,
+        player_height: f32,
+        player_teleport: i32,
+    );
     fn vows_world_pose(world: *mut VowsWorld, handle: i32, out: *mut f32) -> i32;
     fn vows_world_velocity(world: *mut VowsWorld, handle: i32, out6: *mut f32) -> i32;
     fn vows_world_teleport(
@@ -399,8 +434,40 @@ impl Layer {
     fn gravity(&self, g: f32) {
         unsafe { vows_world_gravity(self.0.as_ptr(), g) }
     }
+    fn sync_characters(&self, dt: f32, proxies: &[CharacterProxy]) {
+        unsafe {
+            vows_world_sync_characters(
+                self.0.as_ptr(),
+                dt,
+                proxies.as_ptr(),
+                proxies.len() as i32,
+            )
+        }
+    }
+    #[cfg(test)]
+    fn character_count(&self) -> usize {
+        unsafe { vows_world_character_count(self.0.as_ptr()).max(0) as usize }
+    }
+    #[cfg(test)]
+    fn active_character_count(&self) -> usize {
+        unsafe { vows_world_active_character_count(self.0.as_ptr()).max(0) as usize }
+    }
+    #[cfg(test)]
     fn step(&self, dt: f32, p: Vec2, feet: f32) {
         unsafe { vows_world_step(self.0.as_ptr(), dt, p.x, p.y, feet) }
+    }
+    fn step_ex(&self, dt: f32, p: Vec2, feet: f32, player_height: f32, player_teleport: bool) {
+        unsafe {
+            vows_world_step_ex(
+                self.0.as_ptr(),
+                dt,
+                p.x,
+                p.y,
+                feet,
+                player_height,
+                player_teleport as i32,
+            )
+        }
     }
     fn pose(&self, id: i32, out: &mut [f32; 7]) -> bool {
         unsafe { vows_world_pose(self.0.as_ptr(), id, out.as_mut_ptr()) == 1 }
@@ -552,8 +619,31 @@ impl Physics {
     pub fn gravity(&self, g: f32) {
         self.active().gravity(g)
     }
+    pub(crate) fn sync_characters(&self, dt: f32, proxies: &[CharacterProxy]) {
+        self.active().sync_characters(dt, proxies)
+    }
+    #[cfg(test)]
+    pub(crate) fn character_count(&self) -> usize {
+        self.active().character_count()
+    }
+    #[cfg(test)]
+    pub(crate) fn active_character_count(&self) -> usize {
+        self.active().active_character_count()
+    }
+    #[cfg(test)]
     pub fn step(&self, dt: f32, p: Vec2, feet: f32) {
         self.active().step(dt, p, feet)
+    }
+    pub(crate) fn step_ex(
+        &self,
+        dt: f32,
+        p: Vec2,
+        feet: f32,
+        player_height: f32,
+        player_teleport: bool,
+    ) {
+        self.active()
+            .step_ex(dt, p, feet, player_height, player_teleport)
     }
     pub fn pose(&self, id: i32) -> Mat4 {
         let mut p = [0.; 7];

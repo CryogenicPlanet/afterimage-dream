@@ -1,5 +1,6 @@
 //! Jolt owns all falling objects. Rebuilding an opening or deleting a prop
 //! cannot reset the position or velocity of an unrelated loose body.
+mod characters;
 mod doorway;
 pub(crate) mod facets;
 pub(crate) mod loose;
@@ -213,6 +214,7 @@ impl Loose {
 pub struct Dynamics {
     engine: Physics,
     fixed: Vec<i32>,
+    characters: characters::CharacterProxies,
     pub stands: Vec<Stand>,
     pub bodies: Vec<Loose>,
     pub fire: Fire,
@@ -238,6 +240,7 @@ impl Dynamics {
         let mut s = Self {
             engine,
             fixed: vec![],
+            characters: Default::default(),
             stands: vec![],
             bodies,
             fire: Fire::new(),
@@ -470,8 +473,20 @@ impl Dynamics {
         }
         changed
     }
+    #[cfg(test)]
     pub fn step(&mut self, p: Vec2, feet: f32, dt: f32, time: f32) {
-        self.engine.step(dt, p, feet);
+        self.step_with_player(p, feet, 1.78, false, dt, time);
+    }
+    pub(crate) fn step_with_player(
+        &mut self,
+        p: Vec2,
+        feet: f32,
+        player_height: f32,
+        player_teleport: bool,
+        dt: f32,
+        time: f32,
+    ) {
+        self.engine.step_ex(dt, p, feet, player_height, player_teleport);
         for b in &mut self.bodies {
             b.pose = self.engine.pose(b.id);
         }

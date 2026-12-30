@@ -136,12 +136,35 @@ fn find_crossing(
 
 impl Game {
     pub(crate) fn step_dynamics(&mut self) {
+        let player_height = self.player_height();
+        let player_teleport = self.world.sync_characters(
+            &self.people,
+            &self.set.present,
+            self.hotel.bounds.is_none(),
+            self.crossings,
+            DT,
+            self.time(),
+        );
         if self.mood.environment.portals.is_empty() {
-            self.world.step(self.camera.p, self.feet, DT, self.time());
+            self.world.step_with_player(
+                self.camera.p,
+                self.feet,
+                player_height,
+                player_teleport,
+                DT,
+                self.time(),
+            );
             return;
         }
         let before: Vec<(i32, Mat4)> = self.world.bodies.iter().map(|b| (b.id, b.pose)).collect();
-        self.world.step(self.camera.p, self.feet, DT, self.time());
+        self.world.step_with_player(
+            self.camera.p,
+            self.feet,
+            player_height,
+            player_teleport,
+            DT,
+            self.time(),
+        );
         self.carry_loose_portals(&before);
     }
 
@@ -344,10 +367,26 @@ impl Game {
             }
         }
 
-        let p_lo = vec3(self.camera.p.x - 0.24, self.feet, self.camera.p.y - 0.24);
-        let p_hi = vec3(self.camera.p.x + 0.24, self.feet + 1.75, self.camera.p.y + 0.24);
+        let p_lo = vec3(self.camera.p.x - 0.27, self.feet, self.camera.p.y - 0.27);
+        let p_hi = vec3(
+            self.camera.p.x + 0.27,
+            self.feet + self.player_height(),
+            self.camera.p.y + 0.27,
+        );
         if aabb_overlaps(test_lo, test_hi, p_lo, p_hi) {
             return None;
+        }
+
+        let has_runner = self.hotel.bounds.is_none();
+        let now = self.time();
+        for (i, person) in self.people.iter().enumerate() {
+            if !self.set.present[i] {
+                continue;
+            }
+            let (c_lo, c_hi) = super::characters::world_aabb(i, person, has_runner, now);
+            if aabb_overlaps(test_lo, test_hi, c_lo, c_hi) {
+                return None;
+            }
         }
 
         Some(new_pos)

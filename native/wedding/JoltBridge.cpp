@@ -13,6 +13,7 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/RegisterTypes.h>
@@ -26,7 +27,7 @@
 
 namespace {
 using namespace JPH;
-constexpr ObjectLayer fixedLayer = 0, propLayer = 1, playerLayer = 2;
+constexpr ObjectLayer fixedLayer = 0, propLayer = 1, playerLayer = 2, npcLayer = 3;
 
 // Shared Jolt registration is reference-counted across all live VowsWorld
 // instances (including any active legacy Swift layers). Only registration and
@@ -74,13 +75,27 @@ struct VowsWorld {
     // Constructed first (retains shared Jolt runtime) and destroyed last
     // (after PhysicsSystem and TempAllocator tear down outside the lock).
     RuntimeLease runtime;
-    JPH::BroadPhaseLayerInterfaceTable layers{3, 2};
-    JPH::ObjectLayerPairFilterTable pairs{3};
+    JPH::BroadPhaseLayerInterfaceTable layers{4, 2};
+    JPH::ObjectLayerPairFilterTable pairs{4};
     std::unique_ptr<JPH::ObjectVsBroadPhaseLayerFilterTable> filter;
     JPH::TempAllocatorImplWithMallocFallback temp{4 * 1024 * 1024};
     JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
     JPH::PhysicsSystem physics;
     JPH::BodyID player;
+    float playerHeight = 1.78f;
+    bool playerMoving = false;
+    struct CharacterProxy {
+        JPH::BodyID body;
+        uint8_t kind = 0;
+        bool moving = false;
+        uint64_t seenEpoch = 0;
+        float part0[4] = {};
+        float part1[4] = {};
+        float part2[4] = {};
+    };
+    std::unordered_map<int32_t, CharacterProxy> characters;
+    uint64_t characterEpoch = 0;
+    bool charactersSyncedThisStep = false;
     std::unordered_map<int32_t, JPH::BodyID> boxes;
 
     VowsWorld() {
@@ -88,11 +103,13 @@ struct VowsWorld {
         layers.MapObjectToBroadPhaseLayer(fixedLayer, BroadPhaseLayer(0));
         layers.MapObjectToBroadPhaseLayer(propLayer, BroadPhaseLayer(1));
         layers.MapObjectToBroadPhaseLayer(playerLayer, BroadPhaseLayer(1));
+        layers.MapObjectToBroadPhaseLayer(npcLayer, BroadPhaseLayer(1));
         pairs.EnableCollision(propLayer, fixedLayer);
         pairs.EnableCollision(propLayer, propLayer);
         pairs.EnableCollision(propLayer, playerLayer);
-        filter = std::make_unique<ObjectVsBroadPhaseLayerFilterTable>(layers, 2, pairs, 3);
-        physics.Init(4098, 0, 16384, 8192, layers, *filter, pairs);
+        pairs.EnableCollision(propLayer, npcLayer);
+        filter = std::make_unique<ObjectVsBroadPhaseLayerFilterTable>(layers, 2, pairs, 4);
+        physics.Init(4352, 0, 16384, 8192, layers, *filter, pairs);
         BodyCreationSettings floor(new BoxShape(Vec3(100,.5f,100)), RVec3(0,-.5f,0),
                                    Quat::sIdentity(), EMotionType::Static, fixedLayer);
         physics.GetBodyInterface().CreateAndAddBody(floor, EActivation::DontActivate);
@@ -478,23 +495,352 @@ void vows_world_gravity(VowsWorld *world, float scale) {
         if (bodies.GetMotionType(id) == EMotionType::Dynamic) bodies.ActivateBody(id);
 }
 
-void vows_world_step(VowsWorld *world, float dt, float x, float z, float feetY) {
+namespace {
+bool readBodyBounds(VowsWorld *world, JPH::BodyID id, JPH::AABox &outBounds) {
     using namespace JPH;
-    if (!world || !(dt > 0) || !std::isfinite(dt+x+z+feetY)) return;
-    auto &bodies = world->physics.GetBodyInterface();
-    dt = std::min(dt,0.1f);
-    const RVec3 target(x,.9f+feetY,z);
-    if (world->player.IsInvalid()) {
-        BodyCreationSettings player(new CapsuleShape(.62f,.27f),target,Quat::sIdentity(),
-                                    EMotionType::Kinematic,playerLayer);
-        world->player = bodies.CreateAndAddBody(player,EActivation::Activate);
+    BodyLockRead lock(world->physics.GetBodyLockInterfaceNoLock(), id);
+    if (!lock.Succeeded()) return false;
+    outBounds = lock.GetBody().GetWorldSpaceBounds();
+    return true;
+}
+
+JPH::Quat quatFromY(JPH::Vec3 dir) {
+    using namespace JPH;
+    float len = dir.Length();
+    if (!(len > 1.0e-5f)) return Quat::sIdentity();
+    Vec3 u = dir / len;
+    float dot = Vec3::sAxisY().Dot(u);
+    if (dot > 0.99999f) return Quat::sIdentity();
+    if (dot < -0.99999f) return Quat::sRotation(Vec3::sAxisX(), JPH_PI);
+    return Quat::sFromTo(Vec3::sAxisY(), u).Normalized();
+}
+
+JPH::RefConst<JPH::Shape> makePlayerShape(float height) {
+    using namespace JPH;
+    float h = std::clamp(height, 0.50f, 2.20f);
+    float halfH = h * 0.5f;
+    float radius = 0.27f;
+    float bevel = std::min({0.015f, halfH * 0.25f, radius * 0.25f});
+    return new RotatedTranslatedShape(
+        Vec3(0.0f, halfH, 0.0f),
+        Quat::sIdentity(),
+        new CylinderShape(halfH, radius, bevel));
+}
+
+bool validCylinderPart(const float *part) {
+    float r = part[0], y0 = part[1], y1 = part[2], z = part[3];
+    return std::isfinite(r + y0 + y1 + z) &&
+           r >= 0.05f && r <= 1.0f &&
+           y0 >= -0.25f && y1 <= 3.0f &&
+           (y1 - y0) >= 0.04f &&
+           std::abs(z) <= 1.0f;
+}
+
+bool validEndpoint(const float *p) {
+    return std::isfinite(p[0] + p[1] + p[2]) &&
+           std::abs(p[0]) <= 3.0f && std::abs(p[1]) <= 3.0f && std::abs(p[2]) <= 3.0f;
+}
+
+void makeSegmentShape(
+    JPH::Vec3 a,
+    JPH::Vec3 b,
+    float radius,
+    JPH::Vec3 &outMid,
+    JPH::Quat &outRot,
+    JPH::RefConst<JPH::Shape> &outShape) {
+    using namespace JPH;
+    Vec3 delta = b - a;
+    float len = delta.Length();
+    outMid = (a + b) * 0.5f;
+    if (len < 0.02f) {
+        outRot = Quat::sIdentity();
+        outShape = new SphereShape(radius);
     } else {
-        // Do not launch props across the hall when the player teleports.
-        if ((bodies.GetPosition(world->player)-target).Length() > 12*dt)
-            bodies.SetPosition(world->player,target,EActivation::Activate);
-        bodies.MoveKinematic(world->player,target,Quat::sIdentity(),dt);
+        outRot = quatFromY(delta);
+        outShape = new CapsuleShape(len * 0.5f, radius);
     }
-    world->physics.Update(dt, std::max(1,int(std::ceil(dt*60 - .0001f))), &world->temp, &world->jobs);
+}
+
+JPH::RefConst<JPH::Shape> buildCharacterShape(
+    uint8_t kind,
+    const float *p0,
+    const float *p1,
+    const float *p2) {
+    using namespace JPH;
+    if (kind == 0) {
+        if (!validCylinderPart(p0)) return nullptr;
+        float h0 = (p0[2] - p0[1]) * 0.5f;
+        float y0 = (p0[1] + p0[2]) * 0.5f;
+        float b0 = std::min({0.012f, h0 * 0.25f, p0[0] * 0.25f});
+        if (!std::isfinite(p1[0]) || p1[0] <= 0.0f) {
+            return new RotatedTranslatedShape(
+                Vec3(0.0f, y0, p0[3]),
+                Quat::sIdentity(),
+                new CylinderShape(h0, p0[0], b0));
+        }
+        if (!validCylinderPart(p1)) return nullptr;
+        float h1 = (p1[2] - p1[1]) * 0.5f;
+        float y1 = (p1[1] + p1[2]) * 0.5f;
+        float b1 = std::min({0.015f, h1 * 0.25f, p1[0] * 0.25f});
+        StaticCompoundShapeSettings compound;
+        compound.AddShape(Vec3(0.0f, y0, p0[3]), Quat::sIdentity(), new CylinderShape(h0, p0[0], b0));
+        compound.AddShape(Vec3(0.0f, y1, p1[3]), Quat::sIdentity(), new CylinderShape(h1, p1[0], b1));
+        auto created = compound.Create();
+        return created.HasError() ? nullptr : created.Get();
+    }
+    if (kind == 1) {
+        if (!validEndpoint(p0) || !validEndpoint(p1) ||
+            !std::isfinite(p0[3]) || !(p0[3] >= 0.04f && p0[3] <= 0.6f)) {
+            return nullptr;
+        }
+        Vec3 a(p0[0], p0[1], p0[2]);
+        Vec3 b(p1[0], p1[1], p1[2]);
+        Vec3 mid0;
+        Quat rot0;
+        RefConst<Shape> seg0;
+        makeSegmentShape(a, b, p0[3], mid0, rot0, seg0);
+        if (!std::isfinite(p1[3]) || p1[3] <= 0.0f) {
+            return new RotatedTranslatedShape(mid0, rot0, seg0.GetPtr());
+        }
+        if (!(p1[3] >= 0.04f && p1[3] <= 0.6f) || !validEndpoint(p2)) {
+            return nullptr;
+        }
+        Vec3 c(p2[0], p2[1], p2[2]);
+        Vec3 mid1;
+        Quat rot1;
+        RefConst<Shape> seg1;
+        makeSegmentShape(b, c, p1[3], mid1, rot1, seg1);
+        StaticCompoundShapeSettings compound;
+        compound.AddShape(mid0, rot0, seg0.GetPtr());
+        compound.AddShape(mid1, rot1, seg1.GetPtr());
+        auto created = compound.Create();
+        return created.HasError() ? nullptr : created.Get();
+    }
+    return nullptr;
+}
+
+bool partsDiffer(const float *a, const float *b, float eps) {
+    for (int i = 0; i < 4; ++i) {
+        if (std::abs(a[i] - b[i]) > eps) return true;
+    }
+    return false;
+}
+
+void copy4(float *dst, const float *src) {
+    for (int i = 0; i < 4; ++i) dst[i] = src[i];
+}
+}
+
+void vows_world_sync_characters(
+    VowsWorld *world,
+    float dt,
+    const VowsCharacterProxy *proxies,
+    int32_t count) {
+    using namespace JPH;
+    if (!world || !(dt > 0.0f) || !std::isfinite(dt)) return;
+    if (count < 0 || (count > 0 && !proxies)) return;
+    dt = std::min(dt, 0.1f);
+    ++world->characterEpoch;
+    world->charactersSyncedThisStep = true;
+    auto &bodies = world->physics.GetBodyInterface();
+
+    const int32_t limit = std::min(count, 64);
+    for (int32_t i = 0; i < limit; ++i) {
+        const VowsCharacterProxy &p = proxies[i];
+        if (p.id < 0 || p.kind > 1) continue;
+        if (!finiteArray(p.pos, 3) || !finiteArray(p.rot, 4)) continue;
+        if (std::abs(p.pos[0]) > 512.0f || std::abs(p.pos[1]) > 512.0f || std::abs(p.pos[2]) > 512.0f) {
+            continue;
+        }
+        Quat targetRot(p.rot[0], p.rot[1], p.rot[2], p.rot[3]);
+        if (!(targetRot.LengthSq() > 1.0e-6f)) continue;
+        targetRot = targetRot.Normalized();
+        RVec3 targetPos(p.pos[0], p.pos[1], p.pos[2]);
+
+        auto it = world->characters.find(p.id);
+        if (it == world->characters.end()) {
+            if (world->characters.size() >= 64) continue;
+            auto shape = buildCharacterShape(p.kind, p.part0, p.part1, p.part2);
+            if (!shape) continue;
+            BodyCreationSettings settings(shape, targetPos, targetRot, EMotionType::Kinematic, npcLayer);
+            settings.mFriction = 0.45f;
+            settings.mRestitution = 0.12f;
+            BodyID id = bodies.CreateAndAddBody(settings, EActivation::DontActivate);
+            if (id.IsInvalid()) continue;
+            AABox bounds;
+            if (readBodyBounds(world, id, bounds)) wakeNearBounds(world, bounds);
+            VowsWorld::CharacterProxy state;
+            state.body = id;
+            state.kind = p.kind;
+            state.moving = false;
+            state.seenEpoch = world->characterEpoch;
+            copy4(state.part0, p.part0);
+            copy4(state.part1, p.part1);
+            copy4(state.part2, p.part2);
+            world->characters.emplace(p.id, state);
+            continue;
+        }
+
+        auto &state = it->second;
+        state.seenEpoch = world->characterEpoch;
+        bool kindChanged = (state.kind != p.kind);
+        bool shapeChanged = kindChanged ||
+            partsDiffer(state.part0, p.part0, 0.015f) ||
+            partsDiffer(state.part1, p.part1, 0.015f) ||
+            (p.kind == 1 && partsDiffer(state.part2, p.part2, 0.015f));
+        if (shapeChanged) {
+            auto shape = buildCharacterShape(p.kind, p.part0, p.part1, p.part2);
+            if (shape) {
+                AABox oldBounds;
+                bool hadBounds = readBodyBounds(world, state.body, oldBounds);
+                bodies.SetShape(state.body, shape, false, EActivation::DontActivate);
+                state.kind = p.kind;
+                copy4(state.part0, p.part0);
+                copy4(state.part1, p.part1);
+                copy4(state.part2, p.part2);
+                if (hadBounds) wakeNearBounds(world, oldBounds);
+                AABox newBounds;
+                if (readBodyBounds(world, state.body, newBounds)) wakeNearBounds(world, newBounds);
+            }
+        }
+
+        RVec3 curPos;
+        Quat curRot;
+        bodies.GetPositionAndRotation(state.body, curPos, curRot);
+        if (curRot.Dot(targetRot) < 0.0f) targetRot = -targetRot;
+        float posDistSq = Vec3(targetPos - curPos).LengthSq();
+        float dot = std::clamp(curRot.Dot(targetRot), 0.0f, 1.0f);
+        float angDelta = 2.0f * std::acos(dot);
+        float maxStep = 5.5f * dt;
+        bool snap = (p.teleport != 0) || kindChanged || dt < 1.0e-4f ||
+                    posDistSq > maxStep * maxStep || angDelta > 10.0f * dt;
+        if (snap) {
+            if (posDistSq > 1.0e-8f || angDelta > 2.0e-3f || state.moving) {
+                AABox oldBounds;
+                bool hadBounds = readBodyBounds(world, state.body, oldBounds);
+                bodies.SetPositionAndRotation(state.body, targetPos, targetRot, EActivation::DontActivate);
+                bodies.SetLinearAndAngularVelocity(state.body, Vec3::sZero(), Vec3::sZero());
+                bodies.DeactivateBody(state.body);
+                state.moving = false;
+                if (hadBounds) wakeNearBounds(world, oldBounds);
+                AABox newBounds;
+                if (readBodyBounds(world, state.body, newBounds)) wakeNearBounds(world, newBounds);
+            }
+        } else if (posDistSq > 1.0e-8f || angDelta > 2.0e-3f) {
+            bodies.MoveKinematic(state.body, targetPos, targetRot, dt);
+            state.moving = true;
+        } else if (state.moving) {
+            bodies.SetLinearAndAngularVelocity(state.body, Vec3::sZero(), Vec3::sZero());
+            bodies.DeactivateBody(state.body);
+            state.moving = false;
+        }
+    }
+
+    for (auto it = world->characters.begin(); it != world->characters.end();) {
+        if (it->second.seenEpoch == world->characterEpoch) {
+            ++it;
+            continue;
+        }
+        AABox wakeBox;
+        bool hasBounds = readBodyBounds(world, it->second.body, wakeBox);
+        bodies.RemoveBody(it->second.body);
+        bodies.DestroyBody(it->second.body);
+        it = world->characters.erase(it);
+        if (hasBounds) wakeNearBounds(world, wakeBox);
+    }
+}
+
+int32_t vows_world_character_count(VowsWorld *world) {
+    if (!world) return 0;
+    return static_cast<int32_t>(world->characters.size());
+}
+
+int32_t vows_world_active_character_count(VowsWorld *world) {
+    if (!world) return 0;
+    auto &bodies = world->physics.GetBodyInterface();
+    int32_t active = 0;
+    for (const auto &entry : world->characters) {
+        if (bodies.IsActive(entry.second.body)) ++active;
+    }
+    return active;
+}
+
+void vows_world_step(VowsWorld *world, float dt, float x, float z, float feetY) {
+    vows_world_step_ex(world, dt, x, z, feetY, 1.78f, 0);
+}
+
+void vows_world_step_ex(
+    VowsWorld *world,
+    float dt,
+    float x,
+    float z,
+    float feetY,
+    float playerHeight,
+    int32_t playerTeleport) {
+    using namespace JPH;
+    if (!world || !(dt > 0) || !std::isfinite(dt + x + z + feetY + playerHeight)) return;
+    auto &bodies = world->physics.GetBodyInterface();
+    dt = std::min(dt, 0.1f);
+    if (!world->charactersSyncedThisStep && !world->characters.empty()) {
+        for (auto &entry : world->characters) {
+            if (entry.second.moving) {
+                bodies.SetLinearAndAngularVelocity(entry.second.body, Vec3::sZero(), Vec3::sZero());
+                bodies.DeactivateBody(entry.second.body);
+                entry.second.moving = false;
+            }
+        }
+    }
+    world->charactersSyncedThisStep = false;
+
+    const float clampedH = std::clamp(playerHeight, 0.50f, 2.20f);
+    const RVec3 target(x, feetY, z);
+    if (world->player.IsInvalid()) {
+        BodyCreationSettings player(makePlayerShape(clampedH), target, Quat::sIdentity(),
+                                    EMotionType::Kinematic, playerLayer);
+        player.mFriction = 0.45f;
+        player.mRestitution = 0.12f;
+        world->player = bodies.CreateAndAddBody(player, EActivation::DontActivate);
+        world->playerHeight = clampedH;
+        world->playerMoving = false;
+    } else {
+        if (std::abs(clampedH - world->playerHeight) > 0.01f) {
+            AABox oldBounds;
+            bool hadBounds = readBodyBounds(world, world->player, oldBounds);
+            bodies.SetShape(world->player, makePlayerShape(clampedH), false, EActivation::DontActivate);
+            if (clampedH < world->playerHeight) {
+                if (hadBounds) wakeNearBounds(world, oldBounds);
+            } else {
+                AABox newBounds;
+                if (readBodyBounds(world, world->player, newBounds)) wakeNearBounds(world, newBounds);
+            }
+            world->playerHeight = clampedH;
+        }
+        RVec3 curPos = bodies.GetPosition(world->player);
+        float distSq = Vec3(target - curPos).LengthSq();
+        float maxStep = 12.0f * dt;
+        // Do not launch props across the hall when the player teleports.
+        if (playerTeleport != 0 || dt < 1.0e-4f || distSq > maxStep * maxStep) {
+            if (distSq > 1.0e-8f || world->playerMoving) {
+                AABox oldBounds;
+                bool hadBounds = readBodyBounds(world, world->player, oldBounds);
+                bodies.SetPositionAndRotation(world->player, target, Quat::sIdentity(), EActivation::DontActivate);
+                bodies.SetLinearAndAngularVelocity(world->player, Vec3::sZero(), Vec3::sZero());
+                bodies.DeactivateBody(world->player);
+                world->playerMoving = false;
+                if (hadBounds) wakeNearBounds(world, oldBounds);
+                AABox newBounds;
+                if (readBodyBounds(world, world->player, newBounds)) wakeNearBounds(world, newBounds);
+            }
+        } else if (distSq > 1.0e-8f) {
+            bodies.MoveKinematic(world->player, target, Quat::sIdentity(), dt);
+            world->playerMoving = true;
+        } else if (world->playerMoving) {
+            bodies.SetLinearAndAngularVelocity(world->player, Vec3::sZero(), Vec3::sZero());
+            bodies.DeactivateBody(world->player);
+            world->playerMoving = false;
+        }
+    }
+    world->physics.Update(dt, std::max(1, int(std::ceil(dt * 60 - .0001f))), &world->temp, &world->jobs);
 }
 
 int32_t vows_world_pose(VowsWorld *world, int32_t handle, float *out) {

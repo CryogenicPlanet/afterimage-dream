@@ -93,11 +93,13 @@ fn accommodate_reserves_live_loose_bodies_at_moved_poses() {
     }
 
     // Sliding around a guest must also avoid landing on the live loose body.
+    // Keep Mira outside Roller's own shoe-contact footprint (0.50 m > 0.32 + 0.09 m)
+    // while staying inside guest clearance so SideTable still slides past Roller.
     g.set.present[0] = true;
-    g.people[0].pos = live - vec2(0.20, 0.);
+    g.people[0].pos = live - vec2(0.50, 0.);
     let guest_rule = format!(
         "craft('SideTable',{:.3},{:.3},[box('wood',[0,0.24,0],[0.38,0.48,0.38])])",
-        live.x - 0.20,
+        live.x - 0.50,
         live.y
     );
     let mut change2 = Change::parse(&g.mood, &guest_rule).unwrap();
