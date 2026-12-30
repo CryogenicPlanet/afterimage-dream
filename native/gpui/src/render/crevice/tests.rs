@@ -1026,3 +1026,309 @@ fn bench_pack_hot_vs_uncached() {
         all_ms / shot_ms.max(1e-6),
     );
 }
+
+#[test]
+fn bresenham_stride_and_parallel_paths_match_single_threaded_bits() {
+    // 1. Verify Bresenham stride + skipped-part jump matches exact u128 formula.
+    for (total, budget, skip_start, skip_len) in [
+        (50_000usize, RAW_TRI_SOFT_CAP, 12_345usize, 777usize),
+        (97_988, RAW_TRI_SOFT_CAP, 33_333, 5_432),
+        (100_003, RAW_TRI_SOFT_CAP, 0, 1_000),
+    ] {
+        let mut acc = 0usize;
+        let mut idx = 0usize;
+        while idx < total {
+            if idx == skip_start {
+                acc = ((acc as u128 + skip_len as u128 * budget as u128) % total as u128) as usize;
+                idx += skip_len;
+                continue;
+            }
+            acc += budget;
+            let got = if acc >= total {
+                acc -= total;
+                true
+            } else {
+                false
+            };
+            let want = ((idx as u128 + 1) * budget as u128) / total as u128
+                > (idx as u128 * budget as u128) / total as u128;
+            assert_eq!(got, want, "stride mismatch at idx={idx}/{total}");
+            idx += 1;
+        }
+    }
+
+    let one_thread = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let multi_thread = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let assert_bits = |label: &str, asset: &Asset, opaque_only: bool, want_par_path: u8| {
+        let (par, par_stats) = multi_thread.install(|| {
+            let out = compute_exposure(asset, opaque_only);
+            (out, LAST_PASS4_STATS.get())
+        });
+        let (seq, seq_stats) = one_thread.install(|| {
+            let out = compute_exposure(asset, opaque_only);
+            (out, LAST_PASS4_STATS.get())
+        });
+        assert_eq!(
+            par_stats.path, want_par_path,
+            "{label}: unexpected parallel path {par_stats:?}"
+        );
+        assert_eq!(
+            seq_stats.path, 0,
+            "{label}: 1-thread run did not take sequential path {seq_stats:?}"
+        );
+        assert_eq!(par.len(), seq.len(), "{label}: len mismatch");
+        for (i, (&a, &b)) in par.iter().zip(seq.iter()).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{label}: bit mismatch at {i}");
+        }
+        par_stats
+    };
+
+    let xz =
+        |nx, nz, o, sx, sz| grid_plane(nx, nz, o, [sx, 0.0, 0.0], [0.0, 0.0, sz], [0.0, 1.0, 0.0]);
+    let yz =
+        |ny, nz, o, sy, sz| grid_plane(ny, nz, o, [0.0, sy, 0.0], [0.0, 0.0, sz], [1.0, 0.0, 0.0]);
+
+    // 2. Medium multi-part mesh (parallel non-vcache, fallback normal, NaN pos).
+    let mut floor = xz(45, 45, [-0.8, 0.0, -0.8], 1.6, 1.6);
+    floor.vertices[17].normal = [0.0, 0.0, 0.0];
+    floor.vertices[29].position[0] = f32::NAN;
+    let mut glass = uv_sphere(0.32, 32, 16);
+    glass.material = "blown glass".into();
+    glass.color[3] = 0.45;
+    let wall = yz(24, 24, [-0.3, 0.0, -0.6], 0.9, 1.4);
+    let medium = Asset {
+        parts: vec![floor, glass, wall],
+        boxes: vec![],
+    };
+    assert_bits("medium_opaque", &medium, true, 1);
+    assert_bits("medium_all", &medium, false, 1);
+
+    // 3. Dense >12k mesh (parallel batched vcache dedup + copy replay).
+    let mut dense_a = xz(120, 105, [0.0, 0.0, -0.5], 0.6, 1.0);
+    dense_a.vertices[5].normal = [0.0, 0.0, 0.0];
+    dense_a.vertices[11].position[1] = f32::INFINITY;
+    let seam_dups = xz(20, 20, [0.0, 0.0, -0.5], 0.6, 1.0);
+    let dense_wall = yz(10, 10, [0.0, 0.0, -0.5], 0.6, 1.0);
+    let dense = Asset {
+        parts: vec![dense_a, seam_dups, dense_wall],
+        boxes: vec![],
+    };
+    assert_bits("dense_vcache", &dense, true, 2);
+
+    // 4. Shallow >12k mesh (thin strip yields <= 16 surfels / <= 4 leaf blocks,
+    //    so count * leaf_factor < PAR_QUERY_MIN_WORK stays on sequential vcache).
+    let flat_dense = Asset {
+        parts: vec![xz(120, 105, [0.0, 0.0, 0.0], 0.01, 0.8)],
+        boxes: vec![],
+    };
+    assert_bits("flat_dense_seq", &flat_dense, true, 0);
+
+    // 5. >49,152-triangle mesh with mid-asset non-casting flame skip.
+    let hi_a = xz(120, 110, [-0.5, 0.0, -0.5], 1.0, 1.0);
+    let mut flame = xz(10, 10, [-0.2, 0.1, -0.2], 0.4, 0.4);
+    flame.material = "flame".into();
+    flame.emission = 4.0;
+    let hi_b = yz(120, 110, [-0.5, 0.0, -0.5], 1.0, 1.0);
+    let strided = Asset {
+        parts: vec![hi_a, flame, hi_b],
+        boxes: vec![],
+    };
+    assert!(
+        strided
+            .parts
+            .iter()
+            .map(|p| p.indices.len() / 3)
+            .sum::<usize>()
+            > RAW_TRI_SOFT_CAP
+    );
+    let strided_stats = assert_bits("strided_50k", &strided, true, 2);
+    assert!(
+        strided_stats.flushes >= 2,
+        "expected multi-batch miss flush on >26k unique verts, got {strided_stats:?}"
+    );
+    assert!(
+        strided_stats.max_miss_cap <= PAR_VCACHE_MISS_BATCH,
+        "miss scratch exceeded cap: {strided_stats:?}"
+    );
+    assert!(
+        strided_stats.max_copy_cap <= PAR_VCACHE_COPY_BATCH,
+        "copy scratch exceeded cap: {strided_stats:?}"
+    );
+
+    // 6. High-hit >36k duplicate mesh: exercises copy-batch cap without
+    //    over-reserving misses upfront, and matches sequential bit-for-bit.
+    let base_sheet = xz(24, 24, [-0.5, 0.0, -0.5], 1.0, 1.0);
+    let hit_wall = yz(12, 12, [-0.5, 0.0, -0.5], 0.6, 1.0);
+    let mut dup_parts = Vec::with_capacity(64);
+    dup_parts.push(hit_wall);
+    for _ in 0..60 {
+        dup_parts.push(base_sheet.clone());
+    }
+    let high_hit = Asset {
+        parts: dup_parts,
+        boxes: vec![],
+    };
+    let hit_stats = assert_bits("high_hit_copy_batch", &high_hit, true, 2);
+    assert!(
+        hit_stats.flushes >= 2,
+        "expected multi-batch copy flush on >37k hits, got {hit_stats:?}"
+    );
+    assert!(
+        hit_stats.max_miss_cap < PAR_VCACHE_MISS_BATCH,
+        "high-hit mesh over-reserved miss scratch: {hit_stats:?}"
+    );
+    assert!(
+        hit_stats.max_copy_cap <= PAR_VCACHE_COPY_BATCH,
+        "copy scratch exceeded cap: {hit_stats:?}"
+    );
+}
+
+#[test]
+fn real_medusa_and_nautilus_cold_and_warm_pack_are_bit_deterministic() {
+    let mut g = crate::game::Game::new(613998).unwrap();
+    g.start();
+    g.rule(include_str!("../../studies/medusa.js"), 0).unwrap();
+    g.rule(include_str!("../../studies/nautilus.js"), 0)
+        .unwrap();
+    let v = g.view();
+    let one_thread = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let (mut checked, mut had_vcache, mut had_par) = (0usize, false, false);
+    for batch in [&v.venue.room, &v.foreground] {
+        for &key in &batch.designs {
+            let Some(src) = batch.source(key) else {
+                continue;
+            };
+            let mut m1 = crate::geometry::Mesh::make(key, batch);
+            let mut m2 = crate::geometry::Mesh::make(key, batch);
+            let mut m3 = crate::geometry::Mesh::make(key, batch);
+            had_vcache |= m1.vertices.len() > VERTEX_CACHE_THRESHOLD;
+            had_par |= (PAR_QUERY_MIN_VERTS..=VERTEX_CACHE_THRESHOLD).contains(&m1.vertices.len());
+            let asset: &Asset = &src;
+            reset_thread_cache();
+            pack(asset, &mut m1);
+            pack(asset, &mut m3); // warm hit
+            one_thread.install(|| {
+                reset_thread_cache();
+                pack(asset, &mut m2); // single-thread sequential cold run
+            });
+            for (i, ((a, b), c)) in m1
+                .vertices
+                .iter()
+                .zip(&m2.vertices)
+                .zip(&m3.vertices)
+                .enumerate()
+            {
+                assert!(a.tint[3].is_finite() && (-2.0..=-1.0).contains(&a.tint[3]));
+                assert_eq!(
+                    a.tint[3].to_bits(),
+                    b.tint[3].to_bits(),
+                    "{key:?} v{i} par-vs-seq drift"
+                );
+                assert_eq!(
+                    a.tint[3].to_bits(),
+                    c.tint[3].to_bits(),
+                    "{key:?} v{i} warm drift"
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 20 && had_vcache && had_par);
+}
+
+#[test]
+fn canon_f32_and_unrolled_cache_key_handle_edge_cases() {
+    assert_eq!(canon_f32(0.0), 0);
+    assert_eq!(canon_f32(-0.0), 0);
+    assert_eq!(canon_f32(f32::NAN), 0x7fc0_0000);
+    assert_eq!(canon_f32(f32::from_bits(0x7fc0_1234)), 0x7fc0_0000);
+    assert_eq!(canon_f32(f32::from_bits(0xffc0_0001)), 0x7fc0_0000);
+
+    let base_part = solid_part(
+        vec![
+            vtx([0.0, 0.25, 0.0], [0.2, 0.9, 0.3]),
+            vtx([1.0, 0.50, 0.0], [0.2, 0.9, 0.3]),
+            vtx([0.0, 0.75, 1.0], [0.2, 0.9, 0.3]),
+            vtx([1.0, 1.00, 1.0], [0.2, 0.9, 0.3]),
+            vtx([0.5, 0.20, 0.5], [0.2, 0.9, 0.3]),
+            vtx([0.2, 0.40, 0.8], [0.2, 0.9, 0.3]),
+            vtx([0.8, 0.60, 0.2], [0.2, 0.9, 0.3]),
+        ],
+        vec![0, 1, 2, 1, 3, 2, 0, 1, 4, 1, 3, 4, 2, 5, 6],
+    );
+    let base = Asset {
+        parts: vec![base_part],
+        boxes: vec![],
+    };
+    let key0 = asset_cache_key(&base, 7, 7, 15);
+
+    let mut neg_zero = base.clone();
+    neg_zero.parts[0].vertices[0].position[0] = -0.0;
+    assert!(asset_cache_key(&neg_zero, 7, 7, 15) == key0);
+
+    for vi in 0..7 {
+        let mut m = base.clone();
+        m.parts[0].vertices[vi].position[1] += 1e-3;
+        assert!(asset_cache_key(&m, 7, 7, 15) != key0, "vertex {vi} missed");
+    }
+    for ii in [0, 7, 8, 11, 12, 14] {
+        let mut m = base.clone();
+        m.parts[0].indices[ii] ^= 1;
+        assert!(asset_cache_key(&m, 7, 7, 15) != key0, "index {ii} missed");
+    }
+
+    // Bit-63 cancellation regression: mirroring 4k-vertex parts across y=0
+    // (negating position[1]) or flipping normal[0]/normal[2] signs on all
+    // vertices flips bit 63 an even number of times per lane and must still
+    // produce distinct 128-bit cache keys.
+    for nverts in [4usize, 8, 16] {
+        let verts: Vec<Vertex> = (0..nverts)
+            .map(|i| {
+                let t = (i + 1) as f32 * 0.125;
+                vtx([t, t + 0.5, t * 0.5], [0.6, 0.0, 0.8])
+            })
+            .collect();
+        let indices: Vec<u32> = (0..nverts as u32).collect();
+        let orig = Asset {
+            parts: vec![solid_part(verts, indices)],
+            boxes: vec![],
+        };
+        let orig_key = asset_cache_key(&orig, nverts, nverts, nverts);
+
+        let mut mirror_y = orig.clone();
+        for v in &mut mirror_y.parts[0].vertices {
+            v.position[1] = -v.position[1];
+        }
+        assert!(
+            asset_cache_key(&mirror_y, nverts, nverts, nverts) != orig_key,
+            "y-mirror bit-63 collision at nverts={nverts}"
+        );
+
+        let mut flip_nx = orig.clone();
+        for v in &mut flip_nx.parts[0].vertices {
+            v.normal[0] = -v.normal[0];
+        }
+        assert!(
+            asset_cache_key(&flip_nx, nverts, nverts, nverts) != orig_key,
+            "normal.x sign-flip bit-63 collision at nverts={nverts}"
+        );
+
+        let mut flip_nz = orig.clone();
+        for v in &mut flip_nz.parts[0].vertices {
+            v.normal[2] = -v.normal[2];
+        }
+        assert!(
+            asset_cache_key(&flip_nz, nverts, nverts, nverts) != orig_key,
+            "normal.z sign-flip bit-63 collision at nverts={nverts}"
+        );
+    }
+}

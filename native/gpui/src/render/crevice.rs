@@ -8,6 +8,7 @@
 //! hemisphere, with a finite radius and a bias against self-shadowing.
 
 use dream_scenery::Asset;
+use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::f32::consts::{FRAC_1_PI, FRAC_1_SQRT_2};
@@ -74,6 +75,15 @@ const MAX_VISITS_HUGE: u32 = 32;
 const VERTEX_CACHE_THRESHOLD: usize = 12_000;
 const VERTEX_CACHE_SIZE: usize = 16_384;
 const VERTEX_CACHE_MASK: usize = VERTEX_CACHE_SIZE - 1;
+
+/// Receiver vertex and BVH-leaf work thresholds for Rayon BVH queries.
+/// Keeps small or shallow designs sequential without wakeup jitter.
+const PAR_QUERY_MIN_VERTS: usize = 1_536;
+const PAR_QUERY_MIN_WORK: usize = 256_000;
+const PAR_QUERY_CHUNK: usize = 64;
+/// Fixed batch caps for parallel `vcache` evaluation (~768 KiB peak scratch).
+const PAR_VCACHE_MISS_BATCH: usize = 16_384;
+const PAR_VCACHE_COPY_BATCH: usize = 32_768;
 
 /// Small bounded thread-local exposure cache for repeated static revisions and
 /// duplicate assets. Tiny objects bypass hashing and cache eviction overhead.
@@ -178,6 +188,26 @@ thread_local! {
         const { RefCell::new(ExposureCache::new(CACHE_MAX_ENTRIES, CACHE_MAX_BYTES)) };
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Pass4Stats {
+    path: u8, // 0 = seq, 1 = par_tasks, 2 = par_vcache
+    flushes: usize,
+    max_miss_cap: usize,
+    max_copy_cap: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static LAST_PASS4_STATS: std::cell::Cell<Pass4Stats> =
+        const { std::cell::Cell::new(Pass4Stats {
+            path: 0,
+            flushes: 0,
+            max_miss_cap: 0,
+            max_copy_cap: 0,
+        }) };
+}
+
 #[derive(Clone, Copy)]
 struct Surfel {
     pos: [f32; 3],
@@ -186,6 +216,8 @@ struct Surfel {
     normal: [f32; 3],
     /// Precomputed `CREASE_ALPHA * sqrt(r2)`.
     ar: f32,
+    /// Precomputed projected disk half-extents along X/Y/Z for BVH bounds.
+    span: [f32; 3],
 }
 
 /// 4-wide Structure-of-Arrays leaf block so LLVM auto-vectorizes leaf
@@ -210,6 +242,15 @@ struct MergeAccum {
     norm_sum: [f32; 3],
 }
 
+#[inline(always)]
+fn add_accum(dst: &mut MergeAccum, acc: MergeAccum) {
+    dst.sum_r2 += acc.sum_r2;
+    for k in 0..3 {
+        dst.pos_sum[k] += acc.pos_sum[k];
+        dst.norm_sum[k] += acc.norm_sum[k];
+    }
+}
+
 struct SurfelMerger {
     /// Open-addressed keys (`0` = empty, bit 63 set = occupied).
     keys: Vec<u64>,
@@ -219,10 +260,25 @@ struct SurfelMerger {
     accums: Vec<MergeAccum>,
     bmin: [f32; 3],
     inv_cell: f32,
+    /// Precomputed `[sx, sy, sz]` per dominant normal axis (`0`, `1`, `2`).
+    scale_xyz: [[f32; 3]; 3],
+    /// Single-entry MRU cache exploiting quad/strip spatial coherence.
+    last_key: u64,
+    last_idx: u16,
     coarsen_steps: u8,
 }
 
 impl SurfelMerger {
+    #[inline]
+    fn make_scale_xyz(inv_cell: f32) -> [[f32; 3]; 3] {
+        let inv_n = inv_cell * 2.5;
+        [
+            [inv_n, inv_cell, inv_cell],
+            [inv_cell, inv_n, inv_cell],
+            [inv_cell, inv_cell, inv_n],
+        ]
+    }
+
     fn new(expected_entries: usize, bmin: [f32; 3], inv_cell: f32) -> Self {
         let cap = (expected_entries.min(MAX_SURFELS).saturating_mul(2))
             .next_power_of_two()
@@ -233,6 +289,9 @@ impl SurfelMerger {
             accums: Vec::with_capacity(expected_entries.min(MAX_SURFELS).min(1024)),
             bmin,
             inv_cell,
+            scale_xyz: Self::make_scale_xyz(inv_cell),
+            last_key: 0,
+            last_idx: 0,
             coarsen_steps: 0,
         }
     }
@@ -241,34 +300,30 @@ impl SurfelMerger {
     fn cell_key(&self, pos: [f32; 3], dir6: u64) -> u64 {
         // Anisotropic binning: 2.5x finer along the dominant normal axis so
         // stacked parallel surfaces (~2.5-5 cm apart) never collapse together.
-        let norm_axis = (dir6 >> 1) as usize;
-        let inv_n = self.inv_cell * 2.5;
-        let sx = if norm_axis == 0 { inv_n } else { self.inv_cell };
-        let sy = if norm_axis == 1 { inv_n } else { self.inv_cell };
-        let sz = if norm_axis == 2 { inv_n } else { self.inv_cell };
-        let ix = (((pos[0] - self.bmin[0]) * sx).max(0.0) as u64).min(0xF_FFFF);
-        let iy = (((pos[1] - self.bmin[1]) * sy).max(0.0) as u64).min(0xF_FFFF);
-        let iz = (((pos[2] - self.bmin[2]) * sz).max(0.0) as u64).min(0xF_FFFF);
+        let s = self.scale_xyz[(dir6 >> 1) as usize];
+        let ix = (((pos[0] - self.bmin[0]) * s[0]).max(0.0) as u64).min(0xF_FFFF);
+        let iy = (((pos[1] - self.bmin[1]) * s[1]).max(0.0) as u64).min(0xF_FFFF);
+        let iz = (((pos[2] - self.bmin[2]) * s[2]).max(0.0) as u64).min(0xF_FFFF);
         (1u64 << 63) | (ix << 43) | (iy << 23) | (iz << 3) | dir6
     }
 
-    #[inline]
+    #[inline(always)]
     fn try_insert_accum(&mut self, pos: [f32; 3], dir6: u64, acc: MergeAccum) -> bool {
         let key = self.cell_key(pos, dir6);
+        if key == self.last_key {
+            add_accum(&mut self.accums[self.last_idx as usize], acc);
+            return true;
+        }
         let mask = self.keys.len() - 1;
         let mut slot = (mix64(key) as usize) & mask;
         let max_probes = self.keys.len().min(128);
         for _ in 0..max_probes {
             let k = self.keys[slot];
             if k == key {
-                let dst = &mut self.accums[self.indices[slot] as usize];
-                dst.sum_r2 += acc.sum_r2;
-                dst.pos_sum[0] += acc.pos_sum[0];
-                dst.pos_sum[1] += acc.pos_sum[1];
-                dst.pos_sum[2] += acc.pos_sum[2];
-                dst.norm_sum[0] += acc.norm_sum[0];
-                dst.norm_sum[1] += acc.norm_sum[1];
-                dst.norm_sum[2] += acc.norm_sum[2];
+                let idx = self.indices[slot];
+                self.last_key = key;
+                self.last_idx = idx;
+                add_accum(&mut self.accums[idx as usize], acc);
                 return true;
             }
             if k == 0 {
@@ -279,6 +334,8 @@ impl SurfelMerger {
                 self.keys[slot] = key;
                 self.indices[slot] = idx;
                 self.accums.push(acc);
+                self.last_key = key;
+                self.last_idx = idx;
                 return true;
             }
             slot = (slot + 1) & mask;
@@ -287,6 +344,7 @@ impl SurfelMerger {
     }
 
     #[cold]
+    #[inline(never)]
     fn rebuild(&mut self, new_cap: usize, new_inv_cell: f32) {
         let old = std::mem::take(&mut self.accums);
         self.keys.clear();
@@ -294,6 +352,8 @@ impl SurfelMerger {
         self.indices.clear();
         self.indices.resize(new_cap, 0);
         self.inv_cell = new_inv_cell;
+        self.scale_xyz = Self::make_scale_xyz(new_inv_cell);
+        self.last_key = 0;
         self.accums.reserve(old.len().min(MAX_SURFELS));
         for acc in old {
             if acc.sum_r2 <= 1e-14 {
@@ -310,7 +370,7 @@ impl SurfelMerger {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn insert(&mut self, pos: [f32; 3], normal: [f32; 3], dir6: u64, r2: f32) {
         if r2 <= 1e-14 {
             return;
@@ -320,9 +380,14 @@ impl SurfelMerger {
             pos_sum: [pos[0] * r2, pos[1] * r2, pos[2] * r2],
             norm_sum: [normal[0] * r2, normal[1] * r2, normal[2] * r2],
         };
-        if self.try_insert_accum(pos, dir6, acc) {
-            return;
+        if !self.try_insert_accum(pos, dir6, acc) {
+            self.insert_slow(pos, dir6, acc);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_slow(&mut self, pos: [f32; 3], dir6: u64, acc: MergeAccum) {
         // Grow hash table up to 16384 before coarsening the merge grid.
         if self.accums.len() < MAX_SURFELS && self.keys.len() < 16_384 {
             let new_cap = (self.keys.len() * 2).min(16_384);
@@ -367,11 +432,14 @@ impl SurfelMerger {
             } else {
                 continue;
             }
+            let r = acc.sum_r2.sqrt();
+            let span = std::array::from_fn(|k| r * (1.0 - n[k] * n[k]).max(0.0).sqrt());
             surfels.push(Surfel {
                 pos,
                 r2: acc.sum_r2,
                 normal: n,
-                ar: CREASE_ALPHA * acc.sum_r2.sqrt(),
+                ar: CREASE_ALPHA * r,
+                span,
             });
         }
         surfels
@@ -411,10 +479,12 @@ pub(super) fn exposure(asset: &Asset) -> Vec<f32> {
 /// cast attenuated occlusion into the BVH, while only non-translucent receiver
 /// vertices (matching `Mesh::make` opaque order) are queried and returned.
 fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
+    let is_receiver_part =
+        |part: &dream_scenery::Part| !opaque_only || !crate::geometry::translucent(part);
     let receiver_verts: usize = asset
         .parts
         .iter()
-        .filter(|p| !opaque_only || !crate::geometry::translucent(p))
+        .filter(|p| is_receiver_part(p))
         .map(|p| p.vertices.len())
         .sum();
     if receiver_verts == 0 {
@@ -426,6 +496,7 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
     let mut bmin = [f32::INFINITY; 3];
     let mut bmax = [f32::NEG_INFINITY; 3];
     let mut any_finite = false;
+    let mut all_positions_finite = true;
     let mut needs_fallback_normal = false;
     let mut raw_index_tris: usize = 0;
     let mut casting_parts_left: usize = 0;
@@ -435,7 +506,7 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
         if part_caster_weight(part) >= 0.05 {
             casting_parts_left += 1;
         }
-        let check_normal = !opaque_only || !crate::geometry::translucent(part);
+        let check_normal = is_receiver_part(part);
         for v in &part.vertices {
             if finite3(v.position) {
                 any_finite = true;
@@ -443,6 +514,8 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
                     bmin[k] = bmin[k].min(v.position[k]);
                     bmax[k] = bmax[k].max(v.position[k]);
                 }
+            } else {
+                all_positions_finite = false;
             }
             if check_normal && (!finite3(v.normal) || len_sq(v.normal) < 1e-8) {
                 needs_fallback_normal = true;
@@ -493,22 +566,31 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
     };
     let mut recv_base: usize = 0;
 
+    let use_stride = raw_index_tris > RAW_TRI_SOFT_CAP;
     let tri_stride_budget = raw_index_tris.min(RAW_TRI_SOFT_CAP);
-    let tri_area_scale = if raw_index_tris > RAW_TRI_SOFT_CAP {
+    let tri_area_scale = if use_stride {
         raw_index_tris as f32 / RAW_TRI_SOFT_CAP as f32
     } else {
         1.0
     };
-    let mut tri_seen: usize = 0;
+    let mut stride_acc: usize = 0;
+    let mut cached_coarsen = merger.coarsen_steps;
+    let eff_max_edge = max_edge.max(1.25 / merger.inv_cell);
+    let mut eff_max_edge2 = eff_max_edge * eff_max_edge;
 
     for part in &asset.parts {
         let v_len = part.vertices.len();
-        let is_receiver = !opaque_only || !crate::geometry::translucent(part);
+        let part_tris = part.indices.as_chunks::<3>().0;
+        let is_receiver = is_receiver_part(part);
         let caster_w = part_caster_weight(part);
         let cast = caster_w >= 0.05;
         let collect_fb = needs_fallback_normal && is_receiver;
         if !cast && !collect_fb {
-            tri_seen += part.indices.len() / 3;
+            if use_stride {
+                stride_acc = ((stride_acc as u128
+                    + part_tris.len() as u128 * tri_stride_budget as u128)
+                    % raw_index_tris as u128) as usize;
+            }
             if is_receiver {
                 recv_base += v_len;
             }
@@ -532,9 +614,20 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
             part_splits_start = part_splits;
         }
 
-        for tri in part.indices.as_chunks::<3>().0 {
-            let take = stride_take(tri_seen, raw_index_tris, tri_stride_budget);
-            tri_seen += 1;
+        let scale_w = caster_w * tri_area_scale;
+        let verts = part.vertices.as_slice();
+        for tri in part_tris {
+            let take = if use_stride {
+                stride_acc += tri_stride_budget;
+                if stride_acc >= raw_index_tris {
+                    stride_acc -= raw_index_tris;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
             if !take && !collect_fb {
                 continue;
             }
@@ -542,10 +635,10 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
             if i0 >= v_len || i1 >= v_len || i2 >= v_len {
                 continue;
             }
-            let p0 = part.vertices[i0].position;
-            let p1 = part.vertices[i1].position;
-            let p2 = part.vertices[i2].position;
-            if !(finite3(p0) && finite3(p1) && finite3(p2)) {
+            let p0 = verts[i0].position;
+            let p1 = verts[i1].position;
+            let p2 = verts[i2].position;
+            if !all_positions_finite && !(finite3(p0) && finite3(p1) && finite3(p2)) {
                 continue;
             }
             let e1 = sub(p1, p0);
@@ -570,15 +663,16 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
             let inv_len = 1.0 / cr_len;
             let normal = [cr[0] * inv_len, cr[1] * inv_len, cr[2] * inv_len];
             let dir6 = normal_dir6(normal);
-            let scale_w = caster_w * tri_area_scale;
 
             // Keep split target aligned with the current merge cell size so
             // coarsened huge designs don't waste splits below cell resolution.
-            let eff_max_edge = max_edge.max(1.25 / merger.inv_cell);
-            let eff_max_edge2 = eff_max_edge * eff_max_edge;
-            let e3 = sub(p2, p1);
-            let longest2 = len_sq(e1).max(len_sq(e2)).max(len_sq(e3));
-            if longest2 > eff_max_edge2 && part_splits > 0 {
+            let longest2 = if part_splits > 0 {
+                let e3 = sub(p2, p1);
+                len_sq(e1).max(len_sq(e2)).max(len_sq(e3))
+            } else {
+                0.0
+            };
+            if longest2 > eff_max_edge2 {
                 let ratio = (longest2 / eff_max_edge2).sqrt();
                 let needed = (2.0 * ratio.log2()).ceil().max(1.0) as u8;
                 let depth_cap = if part_splits < 16 {
@@ -606,6 +700,11 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
                 let c = tri_centroid(p0, p1, p2);
                 merger.insert(c, normal, dir6, r2);
             }
+            if merger.coarsen_steps != cached_coarsen {
+                cached_coarsen = merger.coarsen_steps;
+                let eme = max_edge.max(1.25 / merger.inv_cell);
+                eff_max_edge2 = eme * eme;
+            }
         }
         if cast {
             split_remaining = split_remaining.saturating_sub(part_splits_start - part_splits);
@@ -626,55 +725,192 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
     let mut nodes = Vec::with_capacity(est_nodes);
     let mut leaves4 = Vec::with_capacity(n_surfels.div_ceil(4) + est_nodes / 2);
     build_bvh(&mut surfels, 0, n_surfels, &mut nodes, &mut leaves4);
+    drop(surfels);
 
     // 4. Evaluate per-vertex exposure in exact receiver order.
-    let mut out = Vec::with_capacity(receiver_verts);
     let max_visits = if receiver_verts > 40_000 {
         MAX_VISITS_HUGE
     } else {
         MAX_VISITS
     };
     let use_spatial_cache = receiver_verts > VERTEX_CACHE_THRESHOLD;
+    // Fine ~4 mm step at R=0.16 m prevents blocky voxel banding on creases and
+    // curved bevels while still deduplicating coincident seam/dense vertices.
+    let cache_step = (radius * 0.025).max(1e-4);
+    let inv_qpos = 1.0 / cache_step;
+    let eval_v = |p: [f32; 3], n: [f32; 3], stack: &mut [u32; 48]| {
+        let occ = query_bvh(
+            p,
+            n,
+            radius2,
+            inv_radius2,
+            max_visits,
+            &nodes,
+            &leaves4,
+            stack,
+        );
+        if occ == 0.0 {
+            1.0
+        } else {
+            (-OCCLUSION_GAIN * occ).exp().clamp(0.0, 1.0)
+        }
+    };
+    let leaf_factor = leaves4.len().clamp(1, 256);
+    let par_query = |count: usize| {
+        count >= PAR_QUERY_MIN_VERTS
+            && count.saturating_mul(leaf_factor) >= PAR_QUERY_MIN_WORK
+            && rayon::current_num_threads() > 1
+    };
+
+    if use_spatial_cache && par_query(receiver_verts) {
+        // Batched sequential dedup preserves exact direct-mapped eviction
+        // order while capping transient scratch to ~768 KiB.
+        let mut out = vec![1.0f32; receiver_verts];
+        let mut vcache = vec![(0u64, 0u32); VERTEX_CACHE_SIZE];
+        let mut misses: Vec<(u32, [f32; 3], [f32; 3], f32)> = Vec::new();
+        let mut copies: Vec<(u32, u32)> = Vec::new();
+        #[cfg(test)]
+        let (mut flushes, mut max_miss_cap, mut max_copy_cap) = (0usize, 0usize, 0usize);
+
+        let eval_chunk = |chunk: &mut [(u32, [f32; 3], [f32; 3], f32)]| {
+            let mut stack = [0u32; 48];
+            for m in chunk {
+                m.3 = eval_v(m.1, m.2, &mut stack);
+            }
+        };
+        let mut flush = |misses: &mut Vec<(u32, [f32; 3], [f32; 3], f32)>,
+                         copies: &mut Vec<(u32, u32)>,
+                         out: &mut [f32]| {
+            if misses.is_empty() && copies.is_empty() {
+                return;
+            }
+            #[cfg(test)]
+            {
+                flushes += 1;
+                max_miss_cap = max_miss_cap.max(misses.capacity());
+                max_copy_cap = max_copy_cap.max(copies.capacity());
+            }
+            if par_query(misses.len()) {
+                misses.par_chunks_mut(PAR_QUERY_CHUNK).for_each(eval_chunk);
+            } else if !misses.is_empty() {
+                eval_chunk(misses);
+            }
+            for m in misses.iter() {
+                out[m.0 as usize] = m.3;
+            }
+            misses.clear();
+            for &(dst, src) in copies.iter() {
+                out[dst as usize] = out[src as usize];
+            }
+            copies.clear();
+        };
+
+        let mut v_idx: usize = 0;
+        for part in asset.parts.iter().filter(|p| is_receiver_part(p)) {
+            for v in &part.vertices {
+                if let Some(n) =
+                    resolve_receiver_normal(v, all_positions_finite, &fallback_normals, v_idx)
+                {
+                    if let Some((key, slot)) = vcache_slot(v.position, n, bmin, inv_qpos) {
+                        let (prev_key, prev_owner) = vcache[slot];
+                        if prev_key == key {
+                            copies.push((v_idx as u32, prev_owner));
+                            if copies.len() == PAR_VCACHE_COPY_BATCH {
+                                flush(&mut misses, &mut copies, &mut out);
+                            }
+                            v_idx += 1;
+                            continue;
+                        }
+                        vcache[slot] = (key, v_idx as u32);
+                    }
+                    misses.push((v_idx as u32, v.position, n, 1.0));
+                    if misses.len() == PAR_VCACHE_MISS_BATCH {
+                        flush(&mut misses, &mut copies, &mut out);
+                    }
+                }
+                v_idx += 1;
+            }
+        }
+        drop(vcache);
+        flush(&mut misses, &mut copies, &mut out);
+        #[cfg(test)]
+        LAST_PASS4_STATS.set(Pass4Stats {
+            path: 2,
+            flushes,
+            max_miss_cap,
+            max_copy_cap,
+        });
+        return out;
+    }
+
+    if !use_spatial_cache && par_query(receiver_verts) {
+        let mut out = vec![1.0f32; receiver_verts];
+        let mut tasks =
+            Vec::with_capacity(receiver_verts.div_ceil(PAR_QUERY_CHUNK) + asset.parts.len());
+        let mut out_rest = out.as_mut_slice();
+        let mut fb_off = 0usize;
+        for part in asset.parts.iter().filter(|p| is_receiver_part(p)) {
+            let nv = part.vertices.len();
+            let (part_out, next_out) = out_rest.split_at_mut(nv);
+            out_rest = next_out;
+            let part_fb = fallback_normals.get(fb_off..fb_off + nv).unwrap_or(&[]);
+            fb_off += nv;
+            for (ci, (vc, oc)) in part
+                .vertices
+                .chunks(PAR_QUERY_CHUNK)
+                .zip(part_out.chunks_mut(PAR_QUERY_CHUNK))
+                .enumerate()
+            {
+                let s = ci * PAR_QUERY_CHUNK;
+                let fc = part_fb.get(s..s + vc.len()).unwrap_or(&[]);
+                tasks.push((vc, fc, oc));
+            }
+        }
+        tasks.into_par_iter().for_each(|(vs, fbs, dst)| {
+            let mut stack = [0u32; 48];
+            for (i, (v, slot)) in vs.iter().zip(dst.iter_mut()).enumerate() {
+                if let Some(n) = resolve_receiver_normal(v, all_positions_finite, fbs, i) {
+                    *slot = eval_v(v.position, n, &mut stack);
+                }
+            }
+        });
+        #[cfg(test)]
+        LAST_PASS4_STATS.set(Pass4Stats {
+            path: 1,
+            flushes: 0,
+            max_miss_cap: 0,
+            max_copy_cap: 0,
+        });
+        return out;
+    }
+
+    let mut out = Vec::with_capacity(receiver_verts);
     let mut vcache = if use_spatial_cache {
         vec![(0u64, 1.0f32); VERTEX_CACHE_SIZE]
     } else {
         Vec::new()
     };
-    // Fine ~4 mm step at R=0.16 m prevents blocky voxel banding on creases and
-    // curved bevels while still deduplicating coincident seam/dense vertices.
-    let cache_step = (radius * 0.025).max(1e-4);
-    let inv_qpos = 1.0 / cache_step;
-    let eval_v = |p: [f32; 3], n: [f32; 3]| {
-        let occ = query_bvh(p, n, radius2, inv_radius2, max_visits, &nodes, &leaves4);
-        (-OCCLUSION_GAIN * occ).exp().clamp(0.0, 1.0)
-    };
+    let mut stack = [0u32; 48];
     let mut v_idx: usize = 0;
 
-    for part in &asset.parts {
-        if opaque_only && crate::geometry::translucent(part) {
-            continue;
-        }
+    for part in asset.parts.iter().filter(|p| is_receiver_part(p)) {
         for v in &part.vertices {
-            let vis = if !finite3(v.position) {
-                1.0
-            } else if let Some(n) = resolve_normal(v.normal, &fallback_normals, v_idx) {
-                let key = if use_spatial_cache {
-                    vertex_cache_key(v.position, n, bmin, inv_qpos)
-                } else {
-                    0
-                };
-                if key != 0 {
-                    let slot = (mix64(key) as usize) & VERTEX_CACHE_MASK;
+            let vis = if let Some(n) =
+                resolve_receiver_normal(v, all_positions_finite, &fallback_normals, v_idx)
+            {
+                if use_spatial_cache
+                    && let Some((key, slot)) = vcache_slot(v.position, n, bmin, inv_qpos)
+                {
                     let entry = vcache[slot];
                     if entry.0 == key {
                         entry.1
                     } else {
-                        let res = eval_v(v.position, n);
+                        let res = eval_v(v.position, n, &mut stack);
                         vcache[slot] = (key, res);
                         res
                     }
                 } else {
-                    eval_v(v.position, n)
+                    eval_v(v.position, n, &mut stack)
                 }
             } else {
                 1.0
@@ -684,7 +920,37 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
         }
     }
 
+    #[cfg(test)]
+    LAST_PASS4_STATS.set(Pass4Stats {
+        path: 0,
+        flushes: 0,
+        max_miss_cap: 0,
+        max_copy_cap: 0,
+    });
     out
+}
+
+#[inline(always)]
+fn resolve_receiver_normal(
+    v: &dream_scenery::Vertex,
+    all_positions_finite: bool,
+    fallback: &[[f32; 3]],
+    idx: usize,
+) -> Option<[f32; 3]> {
+    if !all_positions_finite && !finite3(v.position) {
+        return None;
+    }
+    resolve_normal(v.normal, fallback, idx)
+}
+
+#[inline(always)]
+fn vcache_slot(pos: [f32; 3], n: [f32; 3], bmin: [f32; 3], inv_qpos: f32) -> Option<(u64, usize)> {
+    let key = vertex_cache_key(pos, n, bmin, inv_qpos);
+    if key == 0 {
+        None
+    } else {
+        Some((key, (mix64(key) as usize) & VERTEX_CACHE_MASK))
+    }
 }
 
 #[inline(always)]
@@ -772,49 +1038,64 @@ fn part_caster_weight(part: &dream_scenery::Part) -> f32 {
 
 #[inline(always)]
 fn canon_f32(x: f32) -> u32 {
-    if x == 0.0 {
-        0
-    } else if x.is_nan() {
-        0x7fc0_0000
-    } else {
-        x.to_bits()
-    }
+    let bits = (x + 0.0).to_bits();
+    if x.is_nan() { 0x7fc0_0000 } else { bits }
 }
 
 #[derive(Clone, Copy)]
 struct Hasher128 {
     h0: u64,
     h1: u64,
+    h2: u64,
+    h3: u64,
 }
 
 impl Hasher128 {
     const K0: u64 = 0xff51_afd7_ed55_8ccd;
     const K1: u64 = 0xc4ce_b9fe_1a85_ec53;
+    const K2: u64 = 0x9e37_79b9_7f4a_7c15;
+    const K3: u64 = 0xc2b2_ae3d_27d4_eb4f;
 
     #[inline(always)]
     fn new() -> Self {
         Self {
             h0: 0x9e37_79b9_7f4a_7c15,
             h1: 0xc2b2_ae3d_27d4_eb4f,
+            h2: 0x517c_c1b7_2722_0a95,
+            h3: 0x2545_f491_4f6c_dd1d,
         }
     }
 
     #[inline(always)]
     fn write_u64(&mut self, x: u64) {
-        self.h0 = (self.h0 ^ x).wrapping_mul(Self::K0);
-        self.h1 = (self.h1 ^ x.rotate_left(29)).wrapping_mul(Self::K1);
+        self.h0 = (self.h0.rotate_left(27) ^ x).wrapping_mul(Self::K0);
+        self.h1 = (self.h1.rotate_left(31) ^ x.rotate_left(29)).wrapping_mul(Self::K1);
+        self.h2 = (self.h2.rotate_left(19) ^ x.rotate_left(13)).wrapping_mul(Self::K2);
+        self.h3 = (self.h3.rotate_left(23) ^ x.rotate_left(47)).wrapping_mul(Self::K3);
     }
 
     #[inline(always)]
     fn write_pair(&mut self, a: u64, b: u64) {
-        self.h0 = (self.h0 ^ a).wrapping_mul(Self::K0);
-        self.h1 = (self.h1 ^ b).wrapping_mul(Self::K1);
+        self.h0 = (self.h0.rotate_left(27) ^ a).wrapping_mul(Self::K0);
+        self.h1 = (self.h1.rotate_left(31) ^ b).wrapping_mul(Self::K1);
+        self.h2 = (self.h2.rotate_left(19) ^ a.rotate_left(17)).wrapping_mul(Self::K2);
+        self.h3 = (self.h3.rotate_left(23) ^ b.rotate_left(41)).wrapping_mul(Self::K3);
+    }
+
+    #[inline(always)]
+    fn write_quad(&mut self, a: u64, b: u64, c: u64, d: u64) {
+        self.h0 = (self.h0.rotate_left(27) ^ a).wrapping_mul(Self::K0);
+        self.h1 = (self.h1.rotate_left(31) ^ b).wrapping_mul(Self::K1);
+        self.h2 = (self.h2.rotate_left(19) ^ c).wrapping_mul(Self::K2);
+        self.h3 = (self.h3.rotate_left(23) ^ d).wrapping_mul(Self::K3);
     }
 
     #[inline(always)]
     fn finish(self) -> (u64, u64) {
-        let a = mix64(self.h0 ^ self.h1.rotate_left(17));
-        let b = mix64(self.h1 ^ self.h0.rotate_left(37));
+        let lo = self.h0 ^ self.h2.rotate_left(13);
+        let hi = self.h1 ^ self.h3.rotate_left(31);
+        let a = mix64(lo ^ hi.rotate_left(17));
+        let b = mix64(hi ^ lo.rotate_left(37));
         (a, b)
     }
 }
@@ -833,18 +1114,39 @@ fn asset_cache_key(
         h.write_u64((caster_bits << 1) | is_translucent);
         h.write_pair(part.vertices.len() as u64, part.indices.len() as u64);
 
-        for v in &part.vertices {
-            let p0 = canon_f32(v.position[0]) as u64;
-            let p1 = canon_f32(v.position[1]) as u64;
-            let p2 = canon_f32(v.position[2]) as u64;
-            let n0 = canon_f32(v.normal[0]) as u64;
-            let n1 = canon_f32(v.normal[1]) as u64;
-            let n2 = canon_f32(v.normal[2]) as u64;
-            h.write_pair(p0 | (p1 << 32), p2 | (n0 << 32));
-            h.write_u64(n1 | (n2 << 32));
+        let pack_v = |v: &dream_scenery::Vertex| {
+            (
+                (canon_f32(v.position[0]) as u64) | ((canon_f32(v.position[1]) as u64) << 32),
+                (canon_f32(v.position[2]) as u64) | ((canon_f32(v.normal[0]) as u64) << 32),
+                (canon_f32(v.normal[1]) as u64) | ((canon_f32(v.normal[2]) as u64) << 32),
+            )
+        };
+        let (vquads, vrem) = part.vertices.as_chunks::<4>();
+        for [v0, v1, v2, v3] in vquads {
+            let (a0, a1, a2) = pack_v(v0);
+            let (b0, b1, b2) = pack_v(v1);
+            let (c0, c1, c2) = pack_v(v2);
+            let (d0, d1, d2) = pack_v(v3);
+            h.write_quad(a0, a1, a2, b0);
+            h.write_quad(b1, b2, c0, c1);
+            h.write_quad(c2, d0, d1, d2);
+        }
+        for v in vrem {
+            let (v0, v1, v2) = pack_v(v);
+            h.write_pair(v0, v1);
+            h.write_u64(v2);
         }
 
-        let (quads, rem) = part.indices.as_chunks::<4>();
+        let (octs, rem8) = part.indices.as_chunks::<8>();
+        for &[i0, i1, i2, i3, i4, i5, i6, i7] in octs {
+            h.write_quad(
+                (i0 as u64) | ((i1 as u64) << 32),
+                (i2 as u64) | ((i3 as u64) << 32),
+                (i4 as u64) | ((i5 as u64) << 32),
+                (i6 as u64) | ((i7 as u64) << 32),
+            );
+        }
+        let (quads, rem) = rem8.as_chunks::<4>();
         for &[a, b, c, d] in quads {
             h.write_pair(
                 (a as u64) | ((b as u64) << 32),
@@ -864,19 +1166,6 @@ fn asset_cache_key(
         total_verts,
         total_indices,
     }
-}
-
-#[inline]
-fn stride_take(idx: usize, total: usize, budget: usize) -> bool {
-    if budget >= total {
-        return true;
-    }
-    if budget == 0 {
-        return false;
-    }
-    let a = ((idx as u128 + 1) * budget as u128) / total as u128;
-    let b = (idx as u128 * budget as u128) / total as u128;
-    a > b
 }
 
 /// Deterministically split an oversized triangle along its longest edge using
@@ -947,25 +1236,19 @@ fn build_bvh(
     let node_idx = nodes.len();
     let count = end - start;
 
-    let mut bmin = [f32::INFINITY; 3];
-    let mut bmax = [f32::NEG_INFINITY; 3];
+    if count <= LEAF_SIZE {
+        let node = pack_leaf(&surfels[start..end], leaves4);
+        nodes.push(node);
+        return node_idx;
+    }
+
     let mut pmin = [f32::INFINITY; 3];
     let mut pmax = [f32::NEG_INFINITY; 3];
     for s in &surfels[start..end] {
-        let r = s.r2.sqrt();
         for k in 0..3 {
             pmin[k] = pmin[k].min(s.pos[k]);
             pmax[k] = pmax[k].max(s.pos[k]);
-            let span = r * (1.0 - s.normal[k] * s.normal[k]).max(0.0).sqrt();
-            bmin[k] = bmin[k].min(s.pos[k] - span);
-            bmax[k] = bmax[k].max(s.pos[k] + span);
         }
-    }
-
-    if count <= LEAF_SIZE {
-        let node = pack_leaf(bmin, bmax, &surfels[start..end], leaves4);
-        nodes.push(node);
-        return node_idx;
     }
 
     let ext = [pmax[0] - pmin[0], pmax[1] - pmin[1], pmax[2] - pmin[2]];
@@ -978,7 +1261,7 @@ fn build_bvh(
     };
 
     if ext[axis] <= 1e-9 {
-        let node = pack_leaf(bmin, bmax, &surfels[start..end], leaves4);
+        let node = pack_leaf(&surfels[start..end], leaves4);
         nodes.push(node);
         return node_idx;
     }
@@ -994,9 +1277,9 @@ fn build_bvh(
     }
 
     nodes.push(Node {
-        min: bmin,
+        min: [0.0; 3],
         r2: 0.0,
-        max: bmax,
+        max: [0.0; 3],
         extent2: 0.0,
         center: [0.0; 3],
         ar: 0.0,
@@ -1010,6 +1293,9 @@ fn build_bvh(
 
     let left = nodes[left_idx];
     let right = nodes[right_idx];
+
+    let bmin = std::array::from_fn(|k| left.min[k].min(right.min[k]));
+    let bmax = std::array::from_fn(|k| left.max[k].max(right.max[k]));
 
     let total_r2 = left.r2 + right.r2;
     let inv_r2 = if total_r2 > 1e-20 {
@@ -1042,7 +1328,9 @@ fn build_bvh(
     node_idx
 }
 
-fn pack_leaf(bmin: [f32; 3], bmax: [f32; 3], slice: &[Surfel], leaves4: &mut Vec<Surfel4>) -> Node {
+fn pack_leaf(slice: &[Surfel], leaves4: &mut Vec<Surfel4>) -> Node {
+    let mut bmin = [f32::INFINITY; 3];
+    let mut bmax = [f32::NEG_INFINITY; 3];
     let mut sum_r2 = 0.0f32;
     let mut cx = 0.0f32;
     let mut cy = 0.0f32;
@@ -1051,6 +1339,10 @@ fn pack_leaf(bmin: [f32; 3], bmax: [f32; 3], slice: &[Surfel], leaves4: &mut Vec
     let mut ny = 0.0f32;
     let mut nz = 0.0f32;
     for s in slice {
+        for k in 0..3 {
+            bmin[k] = bmin[k].min(s.pos[k] - s.span[k]);
+            bmax[k] = bmax[k].max(s.pos[k] + s.span[k]);
+        }
         sum_r2 += s.r2;
         cx += s.pos[0] * s.r2;
         cy += s.pos[1] * s.r2;
@@ -1131,6 +1423,7 @@ fn partition_in_place(slice: &mut [Surfel], axis: usize, split: f32) -> usize {
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn query_bvh(
     p: [f32; 3],
     n: [f32; 3],
@@ -1139,6 +1432,7 @@ fn query_bvh(
     max_visits: u32,
     nodes: &[Node],
     leaves4: &[Surfel4],
+    stack: &mut [u32; 48],
 ) -> f32 {
     let root = &nodes[0];
     if aabb_min_dist_sq(p, root.min, root.max) >= radius2
@@ -1147,7 +1441,6 @@ fn query_bvh(
         return 0.0;
     }
 
-    let mut stack = [0u32; 48];
     let mut sp = 1usize;
     stack[0] = 0;
 
