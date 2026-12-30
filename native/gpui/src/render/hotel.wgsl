@@ -202,6 +202,10 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     let m=mat4x4f(c0,c1,c2,c3);
     var finish=select(params,props,params.x<0.);
     var paint=color*tint;
+    // Negative source alpha on opaque creations holds -(1 + local exposure).
+    // Retain the actual instance fade (formation, erasure and transparencies).
+    let designed=tint.a<=-1. && props.w>=100. && params.w!=35.;
+    if designed {paint.a=color.a;}
     if params.w==35. {
         paint=color;
         let wind=atan2(f.moon.z,f.moon.x)*2.54647909+16.;
@@ -329,7 +333,7 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
         projected.z*=.43;
         if f.scene.z>=.5 {projected=vec4f(0.,0.,2.,1.);}
     }
-    return Varying(projected,p,normalize(n),surface_uv,paint,finish,local,select(0.,HELD,motion.w==HELD),intrinsic);
+    return Varying(projected,p,normalize(n),surface_uv,paint,finish,local,select(select(0.,-tint.a,designed),HELD,motion.w==HELD),intrinsic);
 }
 
 @vertex fn person(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
@@ -1029,12 +1033,14 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
     if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
     var surface=v;
     var sheen=vec3f(0.);
+    var worked=false;
     var clarity=0.;
     var window=vec4f(0.);
     if style>=100u {
         let id=style-100u;
         // Held objects carry a negative sentinel, including custom weapons.
-        if v.satin>=0. && crafted_finish(id,v.params.xy) {
+        worked=v.satin>=0. && crafted_finish(id,v.params.xy);
+        if worked {
             let view=normalize(f.eye_time.xyz-v.p);
             let distance_to_eye=length(f.eye_time.xyz-v.p);
             let air=exp(-.019*f.air.y*max(distance_to_eye-3.2,0.));
@@ -1068,12 +1074,13 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
                 sheen+=coat.pigment*lamp.rgb*(coat.soft*f.weather.x*air*turn*turn*(1.-.68*lamp.w));
             }
         }else{base=surface_tint(id,v.local,v.uv,base);}
+        if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
     }
     if outside && v.p.y<.15 && n.y>.9 && f.frost[0].point.w<0. {
         let powder=driftCover(v.p,max(length(dp),length(dq)),0.,f.weather.y);
         base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
     }
-    let lit=vec4f(radiance(surface,n,base,!covered)+sheen,v.tint.a);
+    let lit=vec4f(radiance(surface,n,base,!covered,worked)+sheen,v.tint.a);
     if style>=100u {
         let view=normalize(f.eye_time.xyz-v.p);
         let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);

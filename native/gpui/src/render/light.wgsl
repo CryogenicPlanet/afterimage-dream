@@ -20,11 +20,11 @@ fn pointLight(p:vec3f,n:vec3f,source:vec3f,strength:f32)->f32{
 }
 
 fn illuminate(v:Varying,n:vec3f,base:vec3f)->vec3f {
-    return radiance(v,n,base,true);
+    return radiance(v,n,base,true,false);
 }
 // Pass person=false as a constant where no skin, hair or clothing can
 // appear, so the compiler can drop those finishes.
-fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool)->vec3f{
+fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
     let style=u32(round(v.params.w));
     let human=person && style>=20u && style<30u;
     let skin_tone=person && style==20u;
@@ -110,6 +110,11 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool)->vec3f{
     irradiance+=wash*f.air.x*mix(.14,1.07,outdoors)*occlusion;
     irradiance*=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
     irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
+    // The room probes cannot resolve a millimetre between the layers of
+    // a prop. Leave direct flash and fire alone even in deep crevices.
+    let designed=style>=100u && v.satin>.5;
+    let cavity=select(1.,mix(.42,1.,saturate(v.satin-1.)),designed);
+    irradiance*=cavity;
     let fire=pointLight(p,n,f.fire.xyz+vec3f(0,.46,0),f.fire.w*(3.42+.39*sin(15.*f.eye_time.w)));
     irradiance+=vec3f(1.,.23,.029)*fire+vec3f(1.34,1.51,1.9)*f.weather.w;
     if f.impulse.w > .001 {
@@ -141,6 +146,29 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool)->vec3f{
     var environment=glint*(.56+b*.23)+.21*light_field;
     if metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
     var rgb=base*irradiance*(1.-.65*metal);
+    if designed {environment*=cavity;}
+    if designed && v.params.z<=0. {
+        // A broad window and a narrower warm return, fixed in the room so
+        // glints travel over the piece as the player walks around it.
+        let distance_fade=1.-smoothstep(3.4,12.,length(eye-p));
+        let daylight=.045+.84*power+.43*f.air.x;
+        let room=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
+        let wrap_light=room*(distance_fade*daylight*cavity*occlusion*(1.-studio*f.scene.y));
+        let vertical=select(reflect_dir.y,-reflect_dir.y,reflected);
+        let across=reflect_dir.x*.90+reflect_dir.z*.436;
+        let width=.034+.32*rough*rough;
+        let skylight=exp(-abs(across+.47)/(width*1.38))*smoothstep(-.43,.26,vertical);
+        let sidelight=exp(-abs(across-.65)/width)*(1.-smoothstep(.21,.67,abs(vertical-.06)));
+        let window=vec3f(.45,.72,1.22)*skylight+vec3f(1.40,.72,.33)*sidelight;
+        let edge=pow(1.-facing,2.);
+        let glancing=mix(vec3f(.042+.058*rough),base,metal)+edge*.12;
+        // Use one strip reflection. Surfaces already finished by the
+        // material pass receive its sheen and a smaller diffuse return.
+        let diffuse=base*(.048+.18*a+.10*b)*(1.-.6*metal);
+        let strip=glancing*window*(.21+.81*(1.-rough))
+            +edge*vec3f(.06,.10,.19)*(.28+.62*b);
+        rgb+=wrap_light*select(diffuse+strip,.68*diffuse,worked);
+    }
     let coat=(1.-rough)*(1.-rough);
     rgb+=handLight*fresnel*(.3+coat)*pow(saturate(dot(reflect_dir,handDir)),spec_power*.3);
     // Broad amber reflection of the gas jet on the near side of the glove

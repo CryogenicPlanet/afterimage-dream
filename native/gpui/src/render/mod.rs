@@ -1,5 +1,6 @@
 //! Portable wgpu renderer. A live surface and offscreen capture use exactly
 //! the same passes. Only image presentation and QA perform CPU readback.
+mod crevice;
 mod diffraction;
 mod gpu_profile;
 mod horizon;
@@ -197,6 +198,10 @@ struct Geometry {
 impl Geometry {
     fn new(d: &gpu::Device, key: Shape, batch: &Batch, scene: bool) -> Self {
         let mut mesh = Mesh::make(key, batch);
+        let is_design = batch.designs.contains(&key);
+        if is_design && let Some(source) = batch.source(key) {
+            crevice::pack(&source, &mut mesh);
+        }
         if matches!(key, Shape::Craft(_, false))
             && batch
                 .opaque
@@ -212,10 +217,7 @@ impl Geometry {
             v: init(d, "Geometry", Use::VERTEX, cast_slice(&mesh.vertices)),
             i: init(d, "Elements", Use::INDEX, cast_slice(&mesh.indices)),
             n: mesh.indices.len() as u32,
-            design: batch
-                .designs
-                .contains(&key)
-                .then(|| Box::new(practicals::Design::new(batch, key))),
+            design: is_design.then(|| Box::new(practicals::Design::new(batch, key))),
             pieces: if scene {
                 venue::Pieces::new(&mesh)
             } else {
