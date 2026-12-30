@@ -1,8 +1,13 @@
 //! A control lives on a prop, including its changing state. The contact is
 //! sampled by the same rays as a shot. Never re-pick by name or position
 //! after a projectile has already changed the scene.
-use crate::{contact::{Hit,Sight,Surface}, data::Mood, game::Game};
+use crate::{
+    contact::{Hit, Sight, Surface},
+    data::Mood,
+    game::Game,
+};
 use anyhow::{Context, Result, ensure};
+mod assist;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -125,19 +130,23 @@ impl Game {
         {
             return None;
         }
-        let s = self.sightline(2.65);
+        let (s, chart) = self.aimed_chart(assist::REACH);
         let responds = |s: &Sight| {
-            s.prop(self).and_then(|p| p.mechanism.as_ref()).is_some_and(|m| m.on_use.is_some())
+            s.prop(self)
+                .and_then(|p| p.mechanism.as_ref())
+                .is_some_and(|m| m.on_use.is_some())
         };
         if responds(&s) {
             return Some(s);
         }
-        // A moving deck can have its switch at the rider's feet. Keep
-        // aimed controls, conversations and authored actions accessible.
-        if !self.fleet.supported(self.camera.p, self.feet)
-            || matches!(s.contact, Hit::Guest(i) if self.can_talk(i))
-            || self.fixture().is_some()
-        {
+        if matches!(s.contact, Hit::Guest(i) if self.can_talk(i)) {
+            return None;
+        }
+        if let Some(hit) = self.nearby_control(&s, chart) {
+            return self.fixture().is_none().then_some(hit);
+        }
+        // A moving deck can have its switch at the rider's feet.
+        if !self.fleet.supported(self.camera.p, self.feet) || self.fixture().is_some() {
             return None;
         }
         let feet = crate::data::xz(self.camera.p, self.feet);
@@ -152,8 +161,7 @@ impl Game {
             at: origin - up * distance,
             normal,
         };
-        (normal.y > 0.7 && (deck.at.y - feet.y).abs() < 0.025 && responds(&deck))
-            .then_some(deck)
+        (normal.y > 0.7 && (deck.at.y - feet.y).abs() < 0.025 && responds(&deck)).then_some(deck)
     }
     pub(crate) fn mechanism_label(&self) -> Option<&str> {
         let p = self.reachable_control()?.prop(self)?;

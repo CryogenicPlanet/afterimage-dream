@@ -312,6 +312,18 @@ impl Fleet {
         self.cast(eye, unit.try_normalize()?, limit, Query::Surface)
     }
 
+    /// Current bounds are a broad phase only. A control still needs an
+    /// unobstructed triangle hit on the moving mesh or its parent.
+    pub(crate) fn mounted_bounds(&self, slot: usize) -> impl Iterator<Item = Solid> + '_ {
+        self.runs
+            .iter()
+            .filter(move |run| run.spec.mount == Some(slot))
+            .flat_map(|run| run.surfaces(true))
+            .map(|(_, (mesh, pose))| {
+                crate::hotel::Hotel::placed_box(pose, mesh.center, mesh.half * 2.)
+            })
+    }
+
     pub(crate) fn parent_slot(&self, hit: &FleetAnchor) -> Option<usize> {
         self.runs.iter().find_map(|r| {
             let slot = r.spec.mount?;

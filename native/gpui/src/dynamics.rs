@@ -320,19 +320,20 @@ impl Loose {
                 .map_or(Vec3::ZERO, loose::CustomBody::local_center),
         )
     }
+    pub(crate) fn body_bounds(&self) -> Solid {
+        match &self.custom {
+            Some(c) => Hotel::placed_box(
+                self.pose,
+                (c.bounds_min + c.bounds_max) * 0.5,
+                c.bounds_max - c.bounds_min,
+            ),
+            None => Hotel::placed_box(self.pose, Vec3::ZERO, self.size),
+        }
+    }
     pub(crate) fn reservation_solid(&self) -> Solid {
-        let (lo, hi) = match &self.custom {
-            Some(c) => (c.bounds_min, c.bounds_max),
-            None => (-self.size * 0.5, self.size * 0.5),
-        };
-        let center = (lo + hi) * 0.5;
-        let half = (hi - lo) * 0.5;
-        let world_c = self.pose.transform_point3(center);
-        let world_h = self.pose.x_axis.truncate().abs() * half.x
-            + self.pose.y_axis.truncate().abs() * half.y
-            + self.pose.z_axis.truncate().abs() * half.z;
-        let min = world_c - world_h;
-        let mut max = world_c + world_h;
+        let body = self.body_bounds();
+        let min = body.center - body.size * 0.5;
+        let mut max = body.center + body.size * 0.5;
         // Keep low floor-level loose bodies above FLOOR_COVER so fit_where
         // never treats them as flat rugs to spawn over.
         if min.y <= Solid::FLOOR_COVER && max.y <= Solid::FLOOR_COVER {

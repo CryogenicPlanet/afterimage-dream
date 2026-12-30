@@ -74,7 +74,7 @@ impl Sight {
         hit["contact"] = json!(!matches!(self.contact, Hit::Air));
         if let Some(p) = self.prop(g) {
             let coord = |v: f32| v.to_string().parse::<serde_json::Number>().unwrap();
-            let (x,z) = g.world.location(p).map_or((p.x,p.z),|at|(at.x, at.z));
+            let (x, z) = g.world.location(p).map_or((p.x, p.z), |at| (at.x, at.z));
             hit["aimedProp"] = json!({"name":p.name(),"x":coord(x),"z":coord(z)});
         }
         hit["kind"] = Value::from(match &self.contact {
@@ -155,11 +155,18 @@ impl Course {
 
 impl Game {
     pub(crate) fn sightline(&self, limit: f32) -> Sight {
-        self.aimed_contact(limit).0
+        self.aimed_chart(limit).0
     }
 
     /// Physical hit and its apparent position in the shooter's chart.
     pub(crate) fn aimed_contact(&self, limit: f32) -> (Sight, Vec3) {
+        let (hit, chart) = self.aimed_chart(limit);
+        let apparent = chart.inverse().transform_point3(hit.at);
+        (hit, apparent)
+    }
+
+    /// Accumulated rigid map from camera space into the world at contact.
+    pub(crate) fn aimed_chart(&self, limit: f32) -> (Sight, Mat4) {
         let camera = self.player_camera();
         let mut path = Course {
             end: xz(camera.p, camera.eye),
@@ -175,8 +182,7 @@ impl Game {
             path.travel(self, a, a + d * length)
         })
         .unwrap_or_else(|| path.miss());
-        let apparent = path.map.inverse().transform_point3(hit.at);
-        (hit, apparent)
+        (hit, path.map)
     }
 
     /// The end of a held tool can already be through a doorway, or tucked

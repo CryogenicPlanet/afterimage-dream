@@ -1031,23 +1031,117 @@ fn retime_unmounts_and_parent_scale_rescales_mounted_lift() {
 #[test]
 fn rider_can_work_the_deck_without_staring_at_the_floor() {
     let mut g = hall();
-    edit(&mut g, r#"
+    edit(
+        &mut g,
+        r#"
         const p=craft('Lift',0,3.25,[box('metal',[0,.04,0],[1.65,.08,1.65])]);
         animate('Deck',[joint([box('wood',[0,.09,0],[1.5,.18,1.5])],{pivot:[0,0,0],slide:[0,1,0],solid:true})],[0,0,3.25],{mount:p,pose:0,solid:true});
         interact(p,{label:'Ride',state:0,onUse:"self.state^=1;servo('Deck',self.state)"});
-    "#);
+    "#,
+    );
     focus(&mut g, 0., 1.63, 1.);
     assert!(g.mechanism_label().is_none());
-    g.camera.p = vec2(0.,3.25);
+    g.camera.p = vec2(0., 3.25);
     g.feet = 0.18;
-    focus(&mut g,0.,1.63,0.);
-    assert_eq!(g.mechanism_label(),Some("Ride"));
+    focus(&mut g, 0., 1.63, 0.);
+    assert_eq!(g.mechanism_label(), Some("Ride"));
     assert!(g.use_fixture());
     advance(&mut g, 1.4);
-    assert!(g.feet > 1.1, "feet {} / {}",g.feet,g.speech);
+    assert!(g.feet > 1.1, "feet {} / {}", g.feet, g.speech);
     assert!(g.use_fixture());
-    advance(&mut g,1.4);
-    assert!((g.feet-0.18).abs()<0.01);
+    advance(&mut g, 1.4);
+    assert!((g.feet - 0.18).abs() < 0.01);
     g.feet = 0.45;
     assert!(g.mechanism_label().is_none(), "jumped off");
+}
+
+#[test]
+fn small_control_forgiveness_covers_near_miss_occlusion_motion_and_portals() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        r#"const p=craft('Toy key',0,4.725,[box('brass',[0,.025,0],[.15,.05,.15])]);
+        interact(p,{label:'Wind train',onUse:'self.state++',onHit:'self.state+=10'})"#,
+    );
+    let aim = |g: &mut Game, z: f32| {
+        g.camera.p = vec2(0., z);
+        g.camera.yaw = 0.;
+        g.camera.pitch = -std::f32::consts::FRAC_PI_4;
+        g.cut_camera();
+    };
+    aim(&mut g, 6.309);
+    assert!(g.use_fixture() && state(&g) == 1);
+    aim(&mut g, 6.217);
+    assert!(
+        g.sightline(2.65).prop(&g).is_none()
+            && g.mechanism_label() == Some("Wind train")
+            && g.use_fixture()
+            && state(&g) == 2
+    );
+    edit(&mut g, "equip('pistol')");
+    g.use_equipment();
+    assert_eq!(state(&g), 2);
+    aim(&mut g, 5.95);
+    assert!(g.mechanism_label().is_none());
+    g.camera.p = vec2(0., 6.95);
+    focus(&mut g, 0., 0.025, 4.725);
+    assert!(g.mechanism_label().is_none());
+    aim(&mut g, 6.217);
+    edit(&mut g, "create('wall',0,5.4)");
+    assert!(g.mechanism_label().is_none());
+    edit(&mut g, "removeProp('wall',0,5.4)");
+    g.people[1].pos = vec2(0., 5.4);
+    assert!(g.mechanism_label().is_none());
+    g.people[1].pos = vec2(7., -3.);
+    edit(&mut g, "moveProp('Toy key',0,4.725,.45,4.725)");
+    g.camera.p = vec2(0., 6.625);
+    focus(&mut g, 0.35, 0.025, 4.725);
+    assert!(g.sightline(2.65).prop(&g).is_none() && g.mechanism_label() == Some("Wind train"));
+    g.people[1].pos = vec2(0., 4.725);
+    assert!(g.talk_target() == Ok(1) && g.mechanism_label().is_none());
+    g.people[1].pos = vec2(7., -3.);
+    edit(
+        &mut g,
+        r#"animate('Key',[box('brass',[0,.45,0],[.1,.12,.04])],[.45,0,4.725],{solid:false,mount:nearestProp('Toy key',.45,4.725)})"#,
+    );
+    g.camera.p = vec2(0., 6.217);
+    focus(&mut g, 0.45, 0.55, 4.725);
+    assert!(g.sightline(2.65).prop(&g).is_none() && g.mechanism_label() == Some("Wind train"));
+    edit(
+        &mut g,
+        "animate('Gate',[box('metal',[0,.6,0],[1,1.2,.1])],[0,0,5.4],{solid:true,face:false})",
+    );
+    assert!(g.mechanism_label().is_none());
+    let mut p = hall();
+    p.camera.p = vec2(0., 6.217);
+    edit(
+        &mut p,
+        r#"interact(craft('Hidden',0,4.725,[box('brass',[0,.025,0],[.15,.05,.15])]),{label:'Hidden',onUse:'self.state++'});
+        interact(craft('Portal key',0,1.325,[box('brass',[0,.025,0],[.15,.05,.15])]),{label:'Portal key',onUse:'self.state++'});portal([0,5.4,0],[0,2,180])"#,
+    );
+    aim(&mut p, 6.217);
+    assert!(
+        p.sightline(2.65).prop(&p).is_none()
+            && p.mechanism_label() == Some("Portal key")
+            && p.use_fixture()
+    );
+    edit(&mut p, "removeProp('Portal key',0,1.325)");
+    assert!(p.mechanism_label().is_none());
+}
+
+#[test]
+fn a_mounted_handle_can_be_smaller_than_its_cabinet() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        r#"const p=craft('Cabinet',0,4.725,[box('wood',[0,.16,0],[1.08,.32,.45])]);
+        interact(p,{label:'Open cabinet',onUse:'self.state++'});
+        animate('Knob',[box('brass',[0,.45,0],[.1,.12,.04])],[0,0,4.725],{solid:false,mount:p})"#,
+    );
+    g.camera.p = vec2(0., 6.217);
+    focus(&mut g, 0., 0.55, 4.725);
+    assert!(g.sightline(2.65).prop(&g).is_none());
+    assert_eq!(g.mechanism_label(), Some("Open cabinet"));
+    assert!(g.use_fixture());
+    assert_eq!(state(&g), 1);
 }
