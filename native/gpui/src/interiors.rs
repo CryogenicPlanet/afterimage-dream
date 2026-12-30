@@ -10,7 +10,15 @@ const LIGHT: Paint = Paint::new(0xffdb92, 0.29, 0.08, 2.8, 4.);
 
 impl Hotel {
     pub fn stage(d: &Dream, mood: &Mood, stage: &Set) -> Self {
-        let mut h = Self::furnish(d, mood, stage);
+        Self::stage_with(d, mood, stage, CraftCache::default())
+    }
+
+    pub(crate) fn restage(&self, d: &Dream, mood: &Mood, stage: &Set) -> Self {
+        Self::stage_with(d, mood, stage, self.crafts.clone())
+    }
+
+    fn stage_with(d: &Dream, mood: &Mood, stage: &Set, crafts: CraftCache) -> Self {
+        let mut h = Self::furnish(d, mood, stage, crafts);
         h.portals = mood.environment.portals.clone();
         // Portal edits already rebuild the room. Keep their castings there
         // so only the live views and light in the glass change each frame.
@@ -23,15 +31,16 @@ impl Hotel {
         h
     }
 
-    fn furnish(d: &Dream, mood: &Mood, stage: &Set) -> Self {
+    fn furnish(d: &Dream, mood: &Mood, stage: &Set, crafts: CraftCache) -> Self {
         let Some(room) = stage.room() else {
-            return Self::new(d, mood);
+            return Self::new_with(d, mood, crafts);
         };
         let mut h = Self {
             bounds: Some(room.bounds),
             seed: d.seed,
             gravity: mood.gravity,
             fixtures: Registry::new(&mood.fixes),
+            crafts,
             revision: REV.fetch_add(1, Ordering::Relaxed),
             ..Default::default()
         };

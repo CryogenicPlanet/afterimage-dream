@@ -20,9 +20,157 @@ mod interiors;
 #[path = "service.rs"]
 pub(crate) mod service;
 use std::{
+    cell::RefCell,
+    collections::VecDeque,
     f32::consts::{FRAC_PI_2, PI, TAU},
+    io,
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
+
+const CRAFT_CACHE_ENTRIES: usize = 16;
+const CRAFT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+struct SliceEq<'a>(&'a [u8]);
+impl io::Write for SliceEq<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.0.starts_with(buf) {
+            self.0 = &self.0[buf.len()..];
+            Ok(buf.len())
+        } else {
+            Err(io::ErrorKind::InvalidData.into())
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct CraftEntry {
+    design: dream_scenery::design::Design,
+    json: Box<[u8]>,
+    root: [u32; 16],
+    mesh: Rc<dream_scenery::Asset>,
+    solids: Rc<[Solid]>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct CraftCacheInner {
+    entries: VecDeque<CraftEntry>,
+    bytes: usize,
+    #[cfg(test)]
+    hits: u64,
+    #[cfg(test)]
+    misses: u64,
+}
+
+impl CraftCacheInner {
+    fn same_design(entry: &CraftEntry, design: &dream_scenery::design::Design) -> bool {
+        // PartialEq rejects NaN/Inf against validated finite entries without
+        // allocating; streaming JSON equality distinguishes -0.0 vs +0.0
+        // without duplicating Shape or Material enum mappings.
+        if entry.design != *design {
+            return false;
+        }
+        let mut eq = SliceEq(&entry.json);
+        serde_json::to_writer(&mut eq, design).is_ok() && eq.0.is_empty()
+    }
+
+    fn get(
+        &mut self,
+        design: &dream_scenery::design::Design,
+        root: [u32; 16],
+    ) -> Option<(Rc<dream_scenery::Asset>, Rc<[Solid]>)> {
+        let pos = self
+            .entries
+            .iter()
+            .rposition(|e| e.root == root && Self::same_design(e, design))?;
+        if pos + 1 < self.entries.len()
+            && let Some(entry) = self.entries.remove(pos)
+        {
+            self.entries.push_back(entry);
+        }
+        #[cfg(test)]
+        {
+            self.hits += 1;
+        }
+        let hit = self.entries.back()?;
+        Some((Rc::clone(&hit.mesh), Rc::clone(&hit.solids)))
+    }
+
+    fn insert(
+        &mut self,
+        design: &dream_scenery::design::Design,
+        root: [u32; 16],
+        mesh: Rc<dream_scenery::Asset>,
+        solids: Rc<[Solid]>,
+    ) {
+        let Ok(json) = serde_json::to_vec(design) else {
+            return;
+        };
+        let json = json.into_boxed_slice();
+        let bytes = mesh.bytes()
+            + solids.len() * std::mem::size_of::<Solid>()
+            + json.len() * 2
+            + std::mem::size_of::<CraftEntry>();
+        if bytes > CRAFT_CACHE_BYTES {
+            return;
+        }
+        while self.entries.len() >= CRAFT_CACHE_ENTRIES || self.bytes + bytes > CRAFT_CACHE_BYTES {
+            let Some(old) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+        self.bytes += bytes;
+        self.entries.push_back(CraftEntry {
+            design: design.clone(),
+            json,
+            root,
+            mesh,
+            solids,
+            bytes,
+        });
+    }
+}
+
+/// Bounded per-world cache for stationary custom craft meshes and collisions.
+#[derive(Default, Clone)]
+pub(crate) struct CraftCache(Rc<RefCell<CraftCacheInner>>);
+
+impl CraftCache {
+    pub(crate) fn instance(
+        &self,
+        design: &dream_scenery::design::Design,
+        root: Mat4,
+    ) -> Result<(Rc<dream_scenery::Asset>, Rc<[Solid]>), &'static str> {
+        if !root.is_finite() {
+            return Err("Invalid transform");
+        }
+        let key = root.to_cols_array().map(f32::to_bits);
+        if let Some(hit) = self.0.borrow_mut().get(design, key) {
+            return Ok(hit);
+        }
+        #[cfg(test)]
+        {
+            self.0.borrow_mut().misses += 1;
+        }
+        let (mesh, bounds) = design.instance(dream_scenery::Detail::Near, root)?;
+        let mesh = Rc::new(mesh);
+        let solids: Rc<[Solid]> = Hotel::design_solids(bounds).collect();
+        self.0
+            .borrow_mut()
+            .insert(design, key, Rc::clone(&mesh), Rc::clone(&solids));
+        Ok((mesh, solids))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> (u64, u64, usize, usize) {
+        let inner = self.0.borrow();
+        (inner.hits, inner.misses, inner.entries.len(), inner.bytes)
+    }
+}
 
 #[path = "fixturecast.rs"]
 mod fixturecast;
@@ -72,6 +220,7 @@ pub struct Hotel {
     // One range per Mood::props entry, including empty ranges for loose bodies.
     pub prop_solids: Vec<std::ops::Range<usize>>,
     pub(super) collision_root: Mat4,
+    pub(crate) crafts: CraftCache,
     surfaces: fixturecast::Surfaces,
     pub revision: u64,
     pub bulbs: Vec<LightPoint>,
@@ -102,13 +251,18 @@ impl Hotel {
             self.layout = None;
         }
     }
+    #[cfg(test)]
     pub fn new(d: &Dream, w: &Mood) -> Self {
+        Self::new_with(d, w, CraftCache::default())
+    }
+    pub(super) fn new_with(d: &Dream, w: &Mood, crafts: CraftCache) -> Self {
         let mut h = Self {
             seed: d.seed,
             uncovered: Some([-23.5, -16.8, 23.5, -8.05]),
             gravity: w.gravity,
             fixtures: Registry::new(&w.fixes),
             walls: breach::Walls::new(&w.breaches),
+            crafts,
             revision: REV.fetch_add(1, Ordering::Relaxed),
             ..Self::default()
         };
@@ -1024,6 +1178,7 @@ impl Hotel {
         let mut h = Self {
             seed: self.seed,
             gravity: self.gravity,
+            crafts: self.crafts.clone(),
             ..Self::default()
         };
         h.prop(prop);
@@ -1078,11 +1233,12 @@ impl Hotel {
         }
         if let Some(design) = &p.design {
             let root = at(xz(p.at(), 0.), 0.);
-            let (mesh, bounds) = design
-                .instance(dream_scenery::Detail::Near, self.collision_root * root)
+            let (mesh, solids) = self
+                .crafts
+                .instance(design, self.collision_root * root)
                 .expect("validated design");
-            self.solids.extend(Self::design_solids(bounds));
-            let shape = self.room.authored(std::rc::Rc::new(mesh), root);
+            self.solids.extend_from_slice(&solids);
+            let shape = self.room.authored(mesh, root);
             self.room.mark_design(shape);
             self.register_glass(self.prop_solids.len(), shape);
             return;
@@ -1219,3 +1375,6 @@ pub fn gift(b: &mut Batch, root: Mat4, seed: u32) {
 #[cfg(test)]
 #[path = "chairs_test.rs"]
 mod chairs_test;
+#[cfg(test)]
+#[path = "craft_cache_test.rs"]
+mod craft_cache_test;

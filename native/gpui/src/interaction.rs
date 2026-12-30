@@ -419,7 +419,7 @@ impl Game {
             || self.mood.breaches != w.breaches
     }
     pub(crate) fn staged_hotel(&self, w: &Mood) -> Hotel {
-        let mut h = Hotel::stage(&self.dream, w, &self.set);
+        let mut h = self.hotel.restage(&self.dream, w, &self.set);
         h.resume_chairs(self.step_no, &w.props);
         h.resume_service(self.step_no);
         for d in &mut h.dragons {
