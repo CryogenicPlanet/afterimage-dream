@@ -778,9 +778,9 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
                 m.3 = eval_v(m.1, m.2, &mut stack);
             }
         };
-        let mut flush = |misses: &mut Vec<(u32, [f32; 3], [f32; 3], f32)>,
-                         copies: &mut Vec<(u32, u32)>,
-                         out: &mut [f32]| {
+        let flush = |misses: &mut Vec<(u32, [f32; 3], [f32; 3], f32)>,
+                     copies: &mut Vec<(u32, u32)>,
+                     out: &mut [f32]| {
             if misses.is_empty() && copies.is_empty() {
                 return;
             }
@@ -804,6 +804,8 @@ fn compute_exposure(asset: &Asset, opaque_only: bool) -> Vec<f32> {
             }
             copies.clear();
         };
+        #[cfg(test)]
+        let mut flush = flush;
 
         let mut v_idx: usize = 0;
         for part in asset.parts.iter().filter(|p| is_receiver_part(p)) {
