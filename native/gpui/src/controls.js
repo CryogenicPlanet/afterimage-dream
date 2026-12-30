@@ -141,10 +141,19 @@ function equip(tool){
   edits.push({kind:"equip",tool:tool.trim().toLowerCase()})
 }
 function firearm(options={}) { return {round:{rate:0,impulse:1,...options}} }
+// The contact tick is owned by the layer, including slow motion.
+function swing(style="sweep",effect=1) {
+  if(!["sweep","chop","thrust"].includes(style))
+    throw Error("Use swing('sweep' | 'chop' | 'thrust', power or on-hit code).")
+  const stroke=typeof effect==="string"?{style,power:1,action:effect}:{style,power:effect}
+  if(!Number.isFinite(stroke.power) || stroke.power<.05 || stroke.power>2)
+    throw Error("Give swing a power of .05 to 2 or a short action string.")
+  return {stroke}
+}
 // As in craft, suspend a deliberately floating assembly explicitly.
 function wield(name,parts,onUse,hold,suspended=false){
-  if(onUse?.round) hold??={}
-  else if (typeof onUse !== "string" || !onUse.trim())throw Error("Pass firearm() or a JavaScript action body as the third argument to wield.")
+  if(onUse?.round || onUse?.stroke) hold??={}
+  else if (typeof onUse !== "string" || !onUse.trim())throw Error("Pass firearm(), swing() or a JavaScript action body as the third argument to wield.")
   // Keep one design budget. Each joint owns the run of pieces before
   // the next joint and turns in its parent's original model coordinates.
   const design={name,parts:[],suspended}, joints=[]
@@ -180,7 +189,7 @@ function wield(name,parts,onUse,hold,suspended=false){
       throw Error("Use beam:true or beam:{color,angle,range,power} in the fourth argument to wield.")
     beam={color:0xeef6ff,angle:7,range:18,power:1,...source}
     beam.color=rgb(beam.color)
-    hold=onUse?.round || Object.keys(rest).length ? rest : undefined
+    hold=onUse?.round || onUse?.stroke || Object.keys(rest).length ? rest : undefined
   }
   // Braced tools point down their barrel. For a hand-held instrument
   // prefer the broadest dial unless the author names a reading direction.
@@ -188,7 +197,7 @@ function wield(name,parts,onUse,hold,suspended=false){
   if(readFrom!==undefined){
     const {readFrom:_,...rest}=hold
     hold=Object.keys(rest).length ? rest : undefined
-    if(hold || onUse?.round)throw Error("readFrom faces a handheld display toward you. Omit the barrel grip.")
+    if(hold || onUse?.round || onUse?.stroke)throw Error("readFrom faces a handheld display toward you. Omit the barrel grip.")
   }
   collect(parts,0)
   if(readFrom===undefined && !hold) {

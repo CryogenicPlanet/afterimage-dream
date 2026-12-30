@@ -23,7 +23,7 @@ impl Game {
                     if let Some(code) = blueprint.script() {
                         actions.push(Action {
                             name: &blueprint.design.name,
-                            kind: "click",
+                            kind: if blueprint.swings() { "swing" } else { "click" },
                             code,
                             slot: None,
                         });

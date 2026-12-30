@@ -159,6 +159,7 @@ fn source(g: &Game, p: Vec2, height: Option<f32>, level: f32, reach: f32) -> Vec
 struct Listener {
     last: Option<Depth>,
     activations: u32,
+    swing: Option<(u32, bool)>,
     launch: u64,
     explosion: u64,
     frost_seed: Option<u32>,
@@ -182,6 +183,7 @@ impl Default for Listener {
         Self {
             last: None,
             activations: 0,
+            swing: None,
             launch: 0,
             explosion: 0,
             frost_seed: None,
@@ -319,6 +321,7 @@ impl Listener {
                 tools::launch(&mut mix, g, sound);
             }
         }
+        self.hear_swing(g, &mut mix, entering);
         self.frost_contact(g, &mut mix, entering);
         self.contacts(g, &mut mix, entering, activated);
         self.crowd_breath(g, &mut mix, entering);
@@ -754,12 +757,14 @@ impl Audio {
     pub fn tick(&mut self, g: &Game) {
         if !g.started || g.r.outcome != 0 || matches!(g.mode, Mode::Notes(_) | Mode::Paused) {
             self.listener.activations = g.equipment.activations;
+            self.listener.swing = g.equipment.swing_sound();
             self.silence();
             return;
         }
         let previous = (
             self.listener.last,
             self.listener.activations,
+            self.listener.swing,
             self.listener.launch,
             self.listener.pressure,
         );
@@ -774,6 +779,7 @@ impl Audio {
             (
                 self.listener.last,
                 self.listener.activations,
+                self.listener.swing,
                 self.listener.launch,
                 self.listener.pressure,
             ) = previous;

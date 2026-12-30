@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 
 mod motion;
+mod swing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -91,6 +92,7 @@ pub enum Hold {
 enum Use {
     Script(String),
     Firearm { round: Round },
+    Swing { stroke: swing::Stroke },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -143,10 +145,15 @@ fn crown(mesh: &Asset, turn: Mat4, low: Vec3, high: Vec3) -> Vec3 {
 }
 
 impl Blueprint {
+    pub(crate) fn swings(&self) -> bool {
+        matches!(self.on_use, Use::Swing { .. })
+    }
+
     pub(crate) fn script(&self) -> Option<&str> {
         match &self.on_use {
             Use::Script(body) => Some(body),
             Use::Firearm { .. } => None,
+            Use::Swing { stroke } => stroke.action.as_deref(),
         }
     }
 
@@ -161,14 +168,21 @@ impl Blueprint {
                 "Use a visible RGB beam color, angle 1–24°, range 1–45 m, power .05–4."
             );
         }
+        if let Some(action) = self.script() {
+            ensure!(
+                action.len() <= 2400 && !action.trim().is_empty() && !action.contains('\0'),
+                "Give the tool a short rule to run on use."
+            );
+            // Syntax only. A real trigger pull gets a fresh target and world.
+            crate::native::evaluate(format!("((hit)=>{{\n{}\n}});'ok'", action))?;
+        }
         match &self.on_use {
-            Use::Script(action) => {
+            Use::Script(_) => {}
+            Use::Swing { stroke } => {
                 ensure!(
-                    action.len() <= 2400 && !action.trim().is_empty() && !action.contains('\0'),
-                    "Give the tool a short rule to run on use."
+                    self.hold.is_some() && (0.05..=2.).contains(&stroke.power),
+                    "Use swing('sweep', power) with power .05–2 and the handle along -Z."
                 );
-                // Syntax only. A real trigger pull gets a fresh target and world.
-                crate::native::evaluate(format!("((hit)=>{{\n{}\n}});'ok'", action))?;
             }
             Use::Firearm { round } => {
                 ensure!(
@@ -331,9 +345,22 @@ impl Device {
     // Rendering, collision, muzzle effects and point lighting all use this
     // frame. Never infer placement or motion from the name of the object.
     pub(crate) fn grip(&self, held: &Equipment, time: f32, stride: f32, pace: f32) -> Mat4 {
+        self.grip_and_slide(held, time, stride, pace).0
+    }
+
+    // The item stays rigid. Sliding both hands up a shaft changes how
+    // much projects beyond them, not the length of the item.
+    fn grip_and_slide(&self, held: &Equipment, time: f32, stride: f32, pace: f32) -> (Mat4, Vec3) {
         let firing = held.report.emission(self.id).is_some();
         let recoil = if firing { 0. } else { held.recoil };
         let base = if let Some(brace) = &self.brace {
+            if let Some(stroke) = self.stroke() {
+                let rest = brace.pose(time, stride, pace, 0.);
+                return held.motion.map_or((rest, Vec3::ZERO), |motion| {
+                    let elapsed = motion.sample(time, held.next_use);
+                    stroke.grip(rest, self.tip, motion.depth, elapsed)
+                });
+            }
             brace.pose(time, stride, pace, recoil)
         } else {
             let phase = time * 1.7;
@@ -346,7 +373,7 @@ impl Device {
                 * Mat4::from_rotation_y(0.21 + 0.06 * phase.sin())
                 * Mat4::from_rotation_z(0.095 + 0.19 * (recoil * std::f32::consts::PI).sin())
         };
-        base * held.report.kick(self.id)
+        (base * held.report.kick(self.id), Vec3::ZERO)
     }
     pub(crate) fn emitter(&self, pose: Mat4) -> Mat4 {
         pose * Mat4::from_translation(self.tip)
@@ -362,6 +389,7 @@ pub struct Equipment {
     // In simulation seconds. Keep the fractional remainder between shots.
     pub(crate) held: bool,
     next_use: f32,
+    motion: Option<swing::Motion>,
     pub(crate) report: crate::hand::report::Reports,
     pub activations: u32,
     pub struck: bool,
@@ -394,6 +422,9 @@ impl Equipment {
         self.round().is_some_and(|r| r.rate > 0.)
     }
     fn period(&self) -> f32 {
+        if self.swings() {
+            return swing::PERIOD;
+        }
         self.round()
             .filter(|r| r.rate > 0.)
             .map_or(0.26, |r| 1. / r.rate)
@@ -435,6 +466,10 @@ impl Equipment {
         if self.name().is_some() {
             self.held = false;
             self.stowed = !self.stowed;
+            if self.swings() {
+                // Cancel the action and its pose, but finish the recovery.
+                self.motion = None;
+            }
         }
     }
     pub fn ready(&self) -> bool {
@@ -458,6 +493,7 @@ impl Equipment {
             Some(Tool::Hammer) => "Swing",
             None if self.automatic() => "Hold to fire",
             None if self.fires_round() => "Fire",
+            None if self.swings() => "Swing",
             None => "Use",
         };
         Some(format!(
@@ -516,6 +552,7 @@ impl Game {
         let repeat =
             self.equipment.held && self.equipment.automatic() && self.equipment.next_use > 0.;
         self.equipment.tick();
+        self.advance_swing();
         if repeat && self.equipment.next_use <= 0. {
             let remainder = self.equipment.next_use;
             self.use_equipment();
@@ -534,7 +571,12 @@ impl Game {
             return;
         }
         let tool = self.equipment.tool;
-        let mut facts = Changes::default();
+        self.equipment.activations = self.equipment.activations.wrapping_add(1);
+        if self.equipment.swings() {
+            self.begin_swing();
+            return;
+        }
+        self.equipment.action_sound = true;
         let range = match tool {
             Some(Tool::Hammer) => 2.3,
             Some(Tool::Extinguisher) => 6.,
@@ -562,35 +604,55 @@ impl Game {
         } else {
             self.sightline(range)
         };
+        self.equipment.next_use = self.equipment.period();
+        self.equipment.recoil = 1.;
+        self.resolve_tool(sight, trigger);
+    }
+    fn resolve_tool(&mut self, sight: Sight, trigger: Option<(Pulse, Mat4)>) {
+        let tool = self.equipment.tool;
+        let mut facts = Changes::default();
         let Sight {
-            direction,
+            mut direction,
             at,
             ref contact,
             ..
         } = sight;
-        self.equipment.activations = self.equipment.activations.wrapping_add(1);
         self.equipment.struck = !matches!(contact, Hit::Air);
-        self.equipment.next_use = self.equipment.period();
-        self.equipment.recoil = 1.;
-        self.equipment.action_sound = true;
+        let mut stroke = None;
         if let Some(device) = &mut self.equipment.device {
             let uses = device.uses;
             device.uses = uses.saturating_add(1);
-            if let Use::Script(body) = &device.rule {
+            let script = match &device.rule {
+                Use::Script(body) => Some(body),
+                Use::Swing { stroke: s } => {
+                    stroke = Some((s.power, s.direction(direction)));
+                    s.action.as_ref()
+                }
+                Use::Firearm { .. } => None,
+            };
+            if let Some(body) = script {
                 // The callback may itself replace the device.
                 let trigger = crate::flight::Trigger {
                     device: device.id,
                     uses,
                 };
                 let (name, body) = (device.name.clone(), body.clone());
-                let hit = sight.brief(self, uses);
+                let mut hit = sight.brief(self, uses);
+                if let Some((_, d)) = stroke {
+                    hit["swing"] = serde_json::json!({"x":d.x,"y":d.y,"z":d.z});
+                }
                 // Keep the zero-based click count in the enclosing scope.
                 // A tool can still declare a private local named uses.
-                let binding = sight.prop(self).and_then(|p| {
-                    let slot = self.mood.props.iter().position(|q| std::ptr::eq(p,q))?;
-                    Some(serde_json::json!({"slot":slot,"asset":p.asset}))
-                }).unwrap_or_default();
-                let code = format!("const hit={hit}, uses=hit.uses;\nbindImpactProp(hit,{binding});\n(()=>{{\n{body}\n}})()");
+                let binding = sight
+                    .prop(self)
+                    .and_then(|p| {
+                        let slot = self.mood.props.iter().position(|q| std::ptr::eq(p, q))?;
+                        Some(serde_json::json!({"slot":slot,"asset":p.asset}))
+                    })
+                    .unwrap_or_default();
+                let code = format!(
+                    "const hit={hit}, uses=hit.uses;\nbindImpactProp(hit,{binding});\n(()=>{{\n{body}\n}})()"
+                );
                 self.world.fire.ignition = crate::fire::Ignition::capture(self, &sight);
                 let result = self.contact_rule(sight.surface_point(), |game| {
                     game.execute_with_trigger(&code, 1, None, None, Some(trigger))
@@ -663,6 +725,7 @@ impl Game {
                         && let Some(action) = &d.action
                         && self.excursion.as_ref().is_none_or(|e| !e.detached())
                     {
+                        let cam = self.player_camera();
                         let ejection = nozzle * Mat4::from_translation(action.port() - d.tip);
                         let (turn, start, cover) =
                             self.travel_fragment(xz(cam.p, cam.eye), ejection.w_axis.truncate());
@@ -693,7 +756,15 @@ impl Game {
                         self.startle_at(xz(origin.p, origin.eye), true);
                     }
                 }
+                if let Some((_, axis)) = stroke {
+                    direction = axis;
+                }
                 match contact {
+                    Hit::Guest(i) if let Some((power, _)) = stroke => {
+                        if self.catch_balance(*i, at, direction * power) {
+                            facts.at(at.xz(), 0.2, "They stumble back.".into());
+                        }
+                    }
                     Hit::Guest(i) => {
                         if self.affect(*i, Effect::Kill, &mut facts).is_ok() {
                             self.strike_person(
@@ -716,14 +787,29 @@ impl Game {
                         facts.at(at.xz(), 0.2, "The candelabra topples.".into());
                     }
                     Hit::Body(body)
-                        if self
-                            .world
-                            .strike(body, direction * if shot { 96. * impulse } else { 187. }) =>
+                        if self.world.strike(
+                            body,
+                            direction
+                                * if shot {
+                                    96. * impulse
+                                } else if let Some((power, _)) = stroke {
+                                    52. * power
+                                } else {
+                                    187.
+                                },
+                        ) =>
                     {
                         facts.at(at.xz(), 0.2, "The impact knocks it aside.".into());
                     }
                     _ if !shot && impact.is_some() => {
-                        facts.at(at.xz(), 0.2, "The hammer strikes the control.".into());
+                        facts.at(at.xz(), 0.2, "The control clicks.".into());
+                    }
+                    _ if stroke.is_some() => {
+                        facts.private(if self.equipment.struck {
+                            "The blow glances off.".into()
+                        } else {
+                            "Out of reach. Move closer or crouch.".into()
+                        });
                     }
                     _ if !shot && sight.prop(self).is_some() => {
                         let p = sight.prop(self).unwrap();
@@ -777,7 +863,7 @@ impl Equipment {
             }
         }
         if let Some(device) = &self.device {
-            let grip = device.grip(self, time, stride, pace);
+            let (grip, slide) = device.grip_and_slide(self, time, stride, pace);
             let pose = lens * grip;
             let nozzle = device.emitter(pose);
             self.report.vent(b, nozzle, device.id);
@@ -786,7 +872,7 @@ impl Equipment {
                 light = nozzle.w_axis.truncate().extend(power);
             }
             if let Some(brace) = &device.brace {
-                brace.draw(b, lens, grip);
+                brace.draw(b, lens, grip * Mat4::from_translation(slide));
             } else {
                 crate::hand::custom(b, pose);
             }

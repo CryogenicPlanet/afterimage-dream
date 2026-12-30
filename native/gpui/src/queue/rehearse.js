@@ -33,6 +33,7 @@ function rehearse(actions) {
             const hit={...(fixed?surface(w.props[slot]):target),contact:target.kind!=="air",uses,
                 direction:{x:0,y:0,z:-1},normal:{x:0,y:1,z:0}}
             if(fixed)hit.action=kind
+            if(kind==="swing")hit.swing={...hit.direction}
             if(kind==="impact")hit.seconds=.35
             try {
                 if(fixed)run(controlAt(slot),hit)
@@ -47,7 +48,11 @@ function rehearse(actions) {
             }
             for(const e of edits) {
                 if(e.kind==="launch")nested(name,"impact",e.payload.onImpact)
-                if(e.kind==="wield")nested(e.blueprint.design.name,"click",e.blueprint.onUse)
+                if(e.kind==="wield"){
+                    const {design,onUse}=e.blueprint
+                    if(onUse?.stroke)nested(design.name,"swing",onUse.stroke.action)
+                    else nested(design.name,"click",onUse)
+                }
             }
             for(const event of deferred??[])nested(name,"event",event.code)
             w.props.forEach((p,i)=>{

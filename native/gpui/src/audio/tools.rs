@@ -35,9 +35,10 @@ static AIR: LazyLock<Vec<u8>> = LazyLock::new(|| {
         low * speed
     })
 });
+const HAMMER_WINDUP: f32 = 0.107;
 static STRIKE: LazyLock<Vec<u8>> = LazyLock::new(|| {
     burst(0.33, |t, high, low| {
-        let pulse = (t - 0.107).max(0.);
+        let pulse = (t - HAMMER_WINDUP).max(0.);
         if pulse == 0. {
             return 0.;
         }
@@ -109,6 +110,31 @@ pub(super) fn launch(mix: &mut Mix, g: &Game, sound: crate::flight::LaunchSound)
             mix.emit(&frost::ECHO[1], vec2(0., wet), 1.);
         }
         LaunchSound::Air => mix.emit(&AIR, right * 0.39, 1.2),
+    }
+}
+
+fn impact() -> &'static [u8] {
+    // The authored hammer clip includes the pause before impact.
+    // A timed stroke has already spent those ticks winding up.
+    &STRIKE[2 * (HAMMER_WINDUP * RATE as f32) as usize..]
+}
+
+impl Listener {
+    pub(super) fn hear_swing(&mut self, g: &Game, mix: &mut Mix, entering: bool) {
+        let now = g.equipment.swing_sound();
+        if let Some((id, struck)) = now
+            && !entering
+            && now != self.swing
+        {
+            let right = vec2(0.89, 1.);
+            if self.swing.is_none_or(|(prev, _)| prev != id) && !struck {
+                mix.emit(&AIR, right * 0.39, 1.);
+            }
+            if struck {
+                mix.emit(impact(), right * 0.35, 1.);
+            }
+        }
+        self.swing = now;
     }
 }
 
@@ -237,6 +263,44 @@ mod tests {
         g.use_equipment();
         assert_eq!(clips(ear.hear(&g)), [true, true]);
         assert_eq!(clips(ear.hear(&g)), [false, false]);
+    }
+
+    #[test]
+    fn strokes_have_a_drive_and_a_separate_once_only_impact() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        g.camera.p = glam::vec2(0., 4.);
+        g.camera.pitch = 0.;
+        g.camera.yaw = 0.;
+        g.nav.solids.clear();
+        g.nav
+            .solids
+            .push(crate::navigation::Solid::base(0., 3., 4., 3., 0.1));
+        g.rule("wield('Club',[spindle([0,0,.2],[0,0,-.65],[['wood',0,1,.025]])],swing('chop',.7),{length:.91,grip:[0,0,.14],muzzle:[0,0,-.65]})",0).unwrap();
+        let mut listener = Listener::default();
+        let sample = |m: super::Mix| {
+            (
+                m.effects.iter().any(|v| v.clip == super::AIR.as_slice()),
+                m.effects.iter().any(|v| v.clip == super::impact()),
+            )
+        };
+        assert_eq!(sample(listener.hear(&g)), (false, false));
+        g.use_equipment();
+        for tick in 0..29 {
+            assert_eq!(sample(listener.hear(&g)), (tick == 4, tick == 9), "{tick}");
+            assert_eq!(sample(listener.hear(&g)), (false, false));
+            assert_eq!(sample(Listener::default().hear(&g)), (false, false));
+            g.cycle_equipment();
+        }
+        g.nav.solids.clear();
+        g.camera.pitch = 1.18;
+        g.cut_camera();
+        assert!(matches!(g.sightline(1.5).contact, crate::contact::Hit::Air));
+        g.use_equipment();
+        for tick in 0..29 {
+            assert_eq!(sample(listener.hear(&g)), (tick == 4, false), "{tick}");
+            g.cycle_equipment();
+        }
     }
 
     #[test]

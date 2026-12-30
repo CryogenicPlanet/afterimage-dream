@@ -1203,3 +1203,5 @@ fn generated_beam_and_click_agree_about_range_cover_and_stowing() {
         "a tool through cover must go dark"
     );
 }
+
+mod strokes;

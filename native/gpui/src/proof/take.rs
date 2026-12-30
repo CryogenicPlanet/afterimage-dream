@@ -77,7 +77,11 @@ impl Segment {
                 let before = g.equipment.activations;
                 g.use_equipment();
                 ensure!(before != g.equipment.activations, "V had no ready item");
-                println!("Trigger   {}", g.speech);
+                if g.equipment.swings() {
+                    println!("Swing     {}", g.equipment.name().unwrap_or_default());
+                } else {
+                    println!("Trigger   {}", g.speech);
+                }
             }
             Some(Key::X) => g.equipment.toggle(),
             Some(Key::Q) => ensure!(g.operate(), "Q had no target"),
