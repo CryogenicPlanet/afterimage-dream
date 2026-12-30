@@ -746,7 +746,7 @@ pub struct Renderer {
     reflections: u8,
     shadows: u8,
     basin: gpu::Texture,
-    fields: [gpu::Texture; 2],
+    fields: volume::Fields,
     pipelines: Pipelines,
     lighting: LightingViews,
     light_depth: gpu::TextureView,
@@ -877,8 +877,9 @@ impl Renderer {
             &pipelines.occlusion,
             &[frame[3].as_entire_binding(), skin.as_entire_binding()],
         );
-        let fields = [volume::texture(&d), volume::texture(&d)];
+        let fields = volume::Fields::new(&d);
         let field_views = fields
+            .textures()
             .each_ref()
             .map(|f| f.create_view(&Default::default()));
         let album = texture::album(&d, &q)?;
@@ -977,7 +978,7 @@ impl Renderer {
             w,
             h,
             (&exposure, &frame),
-            &fields[0],
+            &fields.textures()[0],
             reflections,
         );
         let mut field = crate::effects::field();
@@ -1101,7 +1102,7 @@ impl Renderer {
                 w,
                 h,
                 (&self.exposure, &self.frame),
-                &self.fields[0],
+                &self.fields.textures()[0],
                 self.reflections,
             );
         }
@@ -1498,7 +1499,7 @@ impl Renderer {
                     || v.venue.room.opaque.contains_key(k)
                     || v.venue.room.alpha.contains_key(k)
             });
-            volume::bake(q, &self.fields, &v.venue);
+            self.fields.bake(q, &v.venue);
         }
         // A moving fixture changes culling bounds and instance transforms,
         // without invalidating room meshes, baked lighting or actor trails.
