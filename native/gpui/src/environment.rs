@@ -188,28 +188,37 @@ impl Lens {
     }
 }
 
-// Validation, pointing and mesh upload share one generated landscape. Keep
-// at most one per game thread and never retain an entire visit history here.
+// Validation, pointing and mesh upload share generated landscapes across
+// the active dream stack (hotel plus up to three nested layers).
 struct Survey {
     seed: u32,
     site: Site,
     recipe: Landscape,
     view: Rc<Vista>,
 }
+const MAX_SURVEYS: usize = 4;
 thread_local! {
-    static CURRENT:RefCell<Option<Survey>>=const{RefCell::new(None)};
+    static CURRENT: RefCell<std::collections::VecDeque<Survey>> =
+        const { RefCell::new(std::collections::VecDeque::new()) };
 }
 pub fn survey(seed: u32, site: Site, recipe: &Landscape) -> Result<Rc<Vista>, &'static str> {
-    CURRENT.with_borrow_mut(|slot| {
-        if let Some(cached) = slot
-            && cached.seed == seed
-            && cached.site == site
-            && cached.recipe == *recipe
+    CURRENT.with_borrow_mut(|cache| {
+        if let Some(pos) = cache
+            .iter()
+            .rposition(|c| c.seed == seed && c.site == site && c.recipe == *recipe)
         {
-            return Ok(cached.view.clone());
+            if pos + 1 < cache.len()
+                && let Some(entry) = cache.remove(pos)
+            {
+                cache.push_back(entry);
+            }
+            return Ok(cache.back().unwrap().view.clone());
         }
         let view = Rc::new(vista::generate(seed, site, recipe)?);
-        *slot = Some(Survey {
+        if cache.len() >= MAX_SURVEYS {
+            cache.pop_front();
+        }
+        cache.push_back(Survey {
             seed,
             site,
             recipe: recipe.clone(),

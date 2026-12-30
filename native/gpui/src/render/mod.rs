@@ -26,7 +26,7 @@ use glam::{Mat4, Vec3, Vec4};
 use pipeline::{Pipelines, group};
 use portals::{DEEP, STAGE, VIEWS};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     ops::Range,
     sync::{
         Arc,
@@ -191,6 +191,57 @@ fn depth_coverage_requires_known_solid_finishes() {
     assert!(!covered_mesh(&mesh));
 }
 
+struct PreparedGeometry {
+    covered: bool,
+    mesh: Mesh,
+    pieces: venue::Pieces,
+    design: Option<Box<practicals::Design>>,
+}
+impl PreparedGeometry {
+    fn build(
+        mut mesh: Mesh,
+        source: Option<&dream_scenery::Asset>,
+        is_design: bool,
+        design_row: Option<geometry::Instance>,
+        trace_transfer: bool,
+        scene: bool,
+    ) -> Self {
+        if is_design && let Some(asset) = source {
+            crevice::pack(asset, &mut mesh);
+        }
+        if trace_transfer {
+            horizon::transfer::trace(&mut mesh.vertices);
+        }
+        Self {
+            covered: scene && covered_mesh(&mesh),
+            design: if is_design {
+                Some(Box::new(practicals::Design::from_asset(
+                    source.expect("design source"),
+                    design_row.as_ref().expect("design row"),
+                )))
+            } else {
+                None
+            },
+            pieces: if scene {
+                venue::Pieces::new(&mesh)
+            } else {
+                Default::default()
+            },
+            mesh,
+        }
+    }
+    fn upload(self, d: &gpu::Device) -> Geometry {
+        Geometry {
+            covered: self.covered,
+            v: init(d, "Geometry", Use::VERTEX, cast_slice(&self.mesh.vertices)),
+            i: init(d, "Elements", Use::INDEX, cast_slice(&self.mesh.indices)),
+            n: self.mesh.indices.len() as u32,
+            design: self.design,
+            pieces: self.pieces,
+        }
+    }
+}
+
 struct Geometry {
     covered: bool,
     v: gpu::Buffer,
@@ -201,32 +252,39 @@ struct Geometry {
 }
 impl Geometry {
     fn new(d: &gpu::Device, key: Shape, batch: &Batch, scene: bool) -> Self {
-        let mut mesh = Mesh::make(key, batch);
+        let mesh = Mesh::make(key, batch);
+        assert!(!mesh.indices.is_empty(), "{key:?} has no geometry");
         let is_design = batch.designs.contains(&key);
-        if is_design && let Some(source) = batch.source(key) {
-            crevice::pack(&source, &mut mesh);
-        }
-        if matches!(key, Shape::Craft(_, false))
+        let source = is_design.then(|| batch.source(key)).flatten();
+        let design_row = is_design
+            .then(|| batch.opaque.get(&key).and_then(|v| v.first()).copied())
+            .flatten();
+        let trace_transfer = matches!(key, Shape::Craft(_, false))
             && batch
                 .opaque
                 .get(&key)
                 .and_then(|items| items.first())
-                .is_some_and(|i| i.params[3] == 35.)
-        {
-            horizon::transfer::trace(&mut mesh.vertices);
-        }
-        assert!(!mesh.indices.is_empty(), "{key:?} has no geometry");
+                .is_some_and(|i| i.params[3] == 35.);
+        PreparedGeometry::build(
+            mesh,
+            source.as_deref(),
+            is_design,
+            design_row,
+            trace_transfer,
+            scene,
+        )
+        .upload(d)
+    }
+
+    fn clone_primitive(&self) -> Self {
+        debug_assert!(self.design.is_none());
         Self {
-            covered: scene && covered_mesh(&mesh),
-            v: init(d, "Geometry", Use::VERTEX, cast_slice(&mesh.vertices)),
-            i: init(d, "Elements", Use::INDEX, cast_slice(&mesh.indices)),
-            n: mesh.indices.len() as u32,
-            design: is_design.then(|| Box::new(practicals::Design::new(batch, key))),
-            pieces: if scene {
-                venue::Pieces::new(&mesh)
-            } else {
-                Default::default()
-            },
+            covered: self.covered,
+            v: self.v.clone(),
+            i: self.i.clone(),
+            n: self.n,
+            pieces: Default::default(),
+            design: None,
         }
     }
 }
@@ -272,8 +330,10 @@ struct Instances {
     buffer: Option<gpu::Buffer>,
     scratch: Vec<geometry::Instance>,
     draws: Vec<(Shape, Range<u32>)>,
+    draw_covered: Vec<bool>,
     alpha_start: usize,
     covered: bool,
+    any_covered: bool,
     groups: Option<venue::Groups>,
 }
 fn live_instance(inst: &geometry::Instance) -> bool {
@@ -296,10 +356,87 @@ impl Instances {
     ) {
         self.scratch.clear();
         self.draws.clear();
+        self.draw_covered.clear();
         if let Some(groups) = &mut self.groups {
             groups.clear();
         }
         self.covered = self.groups.is_some();
+        self.any_covered = false;
+        let scene = self.groups.is_some();
+        // Build multiple novel meshes (e.g. moving joint assemblies with
+        // crevice::pack + practicals::Design) in parallel before GPU upload.
+        let mut missing: Vec<(Shape, Shape)> = Vec::new();
+        for map in [&batch.opaque, &batch.alpha] {
+            for (&key, list) in map {
+                if !list.iter().any(live_instance) {
+                    continue;
+                }
+                let cache_key = mesh_key(key);
+                if !meshes.contains_key(&cache_key)
+                    && !missing.iter().any(|(ck, _)| *ck == cache_key)
+                {
+                    missing.push((cache_key, key));
+                }
+            }
+        }
+        if missing.len() > 1 {
+            use rayon::prelude::*;
+            // Keep Rc<Asset> on the main thread; share only immutable &Asset
+            // slices across rayon workers for parallel crevice::pack / Design / Pieces.
+            let sources: Vec<Option<std::rc::Rc<dream_scenery::Asset>>> = missing
+                .iter()
+                .map(|&(_, key)| batch.designs.contains(&key).then(|| batch.source(key)).flatten())
+                .collect();
+            let jobs: Vec<_> = missing
+                .iter()
+                .zip(&sources)
+                .map(|(&(cache_key, key), source)| {
+                    let mesh = Mesh::make(key, batch);
+                    assert!(!mesh.indices.is_empty(), "{key:?} has no geometry");
+                    let is_design = batch.designs.contains(&key);
+                    let design_row = is_design
+                        .then(|| batch.opaque.get(&key).and_then(|v| v.first()).copied())
+                        .flatten();
+                    let trace_transfer = matches!(key, Shape::Craft(_, false))
+                        && batch
+                            .opaque
+                            .get(&key)
+                            .and_then(|items| items.first())
+                            .is_some_and(|i| i.params[3] == 35.);
+                    (
+                        cache_key,
+                        mesh,
+                        source.as_deref(),
+                        is_design,
+                        design_row,
+                        trace_transfer,
+                    )
+                })
+                .collect();
+            let built: Vec<(Shape, PreparedGeometry)> = jobs
+                .into_par_iter()
+                .map(
+                    |(cache_key, mesh, source, is_design, design_row, trace_transfer)| {
+                        (
+                            cache_key,
+                            PreparedGeometry::build(
+                                mesh,
+                                source,
+                                is_design,
+                                design_row,
+                                trace_transfer,
+                                scene,
+                            ),
+                        )
+                    },
+                )
+                .collect();
+            for (cache_key, prep) in built {
+                meshes.insert(cache_key, prep.upload(d));
+            }
+        } else if let Some((cache_key, key)) = missing.pop() {
+            meshes.insert(cache_key, Geometry::new(d, key, batch, scene));
+        }
         for (opaque, map) in [(true, &batch.opaque), (false, &batch.alpha)] {
             for (&key, list) in map {
                 let start = self.scratch.len() as u32;
@@ -322,8 +459,11 @@ impl Instances {
                 }
                 if let Some(groups) = &mut self.groups {
                     if opaque {
-                        self.covered &=
+                        let is_cov =
                             mesh.covered && live.iter().all(|i| covered_instance(i.params));
+                        self.covered &= is_cov;
+                        self.any_covered |= is_cov;
+                        self.draw_covered.push(is_cov);
                     }
                     groups.add(key, mesh, live, start, opaque);
                 }
@@ -753,6 +893,17 @@ pub(super) enum SurfaceFrame {
     Occluded,
 }
 
+const MAX_CACHED_ROOMS: usize = 3;
+const MAX_CACHED_MOVER_SCENES: usize = 3;
+const MAX_RECIPE_MESHES: usize = 64;
+
+struct CachedRoom {
+    revision: u64,
+    instance_revision: u64,
+    room: Instances,
+    crafts: BTreeMap<Shape, Geometry>,
+}
+
 pub struct Renderer {
     gpu_profile: Option<gpu_profile::Profiler>,
     device: gpu::Device,
@@ -786,6 +937,9 @@ pub struct Renderer {
     revision: Option<u64>,
     instance_revision: u64,
     lamps_revision: u64,
+    scene_id: Option<u32>,
+    suspended_rooms: VecDeque<CachedRoom>,
+    suspended_movers: VecDeque<(u32, BTreeMap<Shape, Geometry>)>,
     wardrobe: Wardrobe,
     cast: Vec<Model>,
     tears: [Tear; CAST],
@@ -1054,6 +1208,9 @@ impl Renderer {
             revision: None,
             instance_revision: 0,
             lamps_revision: 0,
+            scene_id: None,
+            suspended_rooms: VecDeque::new(),
+            suspended_movers: VecDeque::new(),
             wardrobe,
             cast,
             tears: [Tear::default(); CAST],
@@ -1162,6 +1319,8 @@ impl Renderer {
         let target = image.texture.create_view(&Default::default());
         self.render(view, &target, false)?;
         self.queue.present(image);
+        // Release one-shot photograph capture buffers once back in live native play.
+        self.targets.capture = None;
         Ok(SurfaceFrame::Presented)
     }
 
@@ -1549,30 +1708,113 @@ impl Renderer {
             0,
             cast_slice(&palette[..CAST + v.visitors.len().min(VISITORS)]),
         );
-        if self.revision != Some(v.revision) {
-            self.meshes.retain(|k, _| {
-                // Craft slots are local to this revision of the scene.
-                if matches!(k, Shape::Craft(..)) {
-                    return false;
-                }
-                !matches!(k, Shape::Recipe(..) | Shape::Setting(..))
-                    || v.venue.room.opaque.contains_key(k)
-                    || v.venue.room.alpha.contains_key(k)
-            });
-        }
         if self.revision != Some(v.revision) || self.lamps_revision != v.venue.lamps_revision {
             self.fields.bake(q, &v.venue);
             self.lamps_revision = v.venue.lamps_revision;
         }
-        // A moving fixture changes culling bounds and instance transforms,
-        // without invalidating room meshes, baked lighting or actor trails.
-        if self.revision != Some(v.revision) || self.instance_revision != v.venue.revision {
+        if self.revision != Some(v.revision) {
+            // Craft slots are local to a room revision; stash them with the
+            // outgoing room batch so warm dream swaps reuse GPU buffers.
+            let craft_keys: Vec<_> = self
+                .meshes
+                .keys()
+                .copied()
+                .filter(|k| matches!(k, Shape::Craft(..)))
+                .collect();
+            let mut outgoing_crafts = BTreeMap::new();
+            for key in craft_keys {
+                if let Some(mesh) = self.meshes.remove(&key) {
+                    outgoing_crafts.insert(key, mesh);
+                }
+            }
+            if let Some(old_rev) = self.revision {
+                let outgoing_room = std::mem::replace(&mut self.room, Instances::scene());
+                if self.suspended_rooms.len() >= MAX_CACHED_ROOMS {
+                    self.suspended_rooms.pop_front();
+                }
+                self.suspended_rooms.push_back(CachedRoom {
+                    revision: old_rev,
+                    instance_revision: self.instance_revision,
+                    room: outgoing_room,
+                    crafts: outgoing_crafts,
+                });
+            }
+            if let Some(pos) = self
+                .suspended_rooms
+                .iter()
+                .rposition(|c| c.revision == v.revision && c.instance_revision == v.venue.revision)
+            {
+                let hit = self.suspended_rooms.remove(pos).unwrap();
+                self.room = hit.room;
+                self.meshes.extend(hit.crafts);
+                self.instance_revision = hit.instance_revision;
+                self.revision = Some(v.revision);
+            } else {
+                let recipe_count = self
+                    .meshes
+                    .keys()
+                    .filter(|k| matches!(k, Shape::Recipe(..) | Shape::Setting(..)))
+                    .count();
+                if recipe_count > MAX_RECIPE_MESHES {
+                    let suspended = &self.suspended_rooms;
+                    self.meshes.retain(|k, _| {
+                        !matches!(k, Shape::Recipe(..) | Shape::Setting(..))
+                            || v.venue.room.opaque.contains_key(k)
+                            || v.venue.room.alpha.contains_key(k)
+                            || suspended
+                                .iter()
+                                .any(|r| r.room.draws.iter().any(|(dk, _)| dk == k))
+                    });
+                }
+                self.room.upload(d, q, &mut self.meshes, &v.venue.room);
+                self.instance_revision = v.venue.revision;
+                self.revision = Some(v.revision);
+            }
+        } else if self.instance_revision != v.venue.revision {
+            // A moving fixture changes culling bounds and instance transforms,
+            // without invalidating room meshes, baked lighting or actor trails.
             self.room.upload(d, q, &mut self.meshes, &v.venue.room);
             self.instance_revision = v.venue.revision;
-            self.revision = Some(v.revision);
         }
-        // Edits and returning from another layer can retire a mesh even
-        // if the static hotel batch did not change.
+        // Preserve suspended dream layers' moving meshes across layer swaps,
+        // while still evicting retired movers in the active scene immediately.
+        if v.lens_focus <= 0. && self.scene_id != Some(v.scene_id) {
+            if let Some(old_scene) = self.scene_id {
+                let moving_keys: Vec<_> = self
+                    .meshes
+                    .keys()
+                    .copied()
+                    .filter(|k| matches!(k, Shape::Moving(..)))
+                    .collect();
+                let mut outgoing = BTreeMap::new();
+                for key in moving_keys {
+                    if let Some(mesh) = self.meshes.remove(&key) {
+                        outgoing.insert(key, mesh);
+                    }
+                }
+                if !outgoing.is_empty() {
+                    if let Some(pos) = self
+                        .suspended_movers
+                        .iter()
+                        .rposition(|(s, _)| *s == old_scene)
+                    {
+                        self.suspended_movers.remove(pos);
+                    } else if self.suspended_movers.len() >= MAX_CACHED_MOVER_SCENES {
+                        self.suspended_movers.pop_front();
+                    }
+                    self.suspended_movers.push_back((old_scene, outgoing));
+                }
+            }
+            if let Some(pos) = self
+                .suspended_movers
+                .iter()
+                .rposition(|(s, _)| *s == v.scene_id)
+            {
+                let (_, cached) = self.suspended_movers.remove(pos).unwrap();
+                self.meshes.extend(cached);
+            }
+            self.scene_id = Some(v.scene_id);
+        }
         retain_movers(&mut self.meshes, &v.foreground, v.lens_focus);
         self.foreground
             .upload(d, q, &mut self.meshes, &v.foreground);
@@ -1774,18 +2016,18 @@ impl Renderer {
             if let Some([x, y, w, h]) = window {
                 r.set_scissor_rect(x, y, w, h);
             }
-            r.set_pipeline(&self.pipelines.sky);
-            r.set_bind_group(0, &self.common[pass], &[]);
-            r.draw(0..3, 0..1);
             let lit = usize::from(
                 pass != 2 && (lights[0].center.w > 0. || view.spots.iter().any(|s| s.lit())),
             );
-            r.set_pipeline(&self.pipelines.opaque[lit]);
-            r.set_bind_group(1, glass, &[]);
             let frustum = venue::Frustum::new(view, window);
             if pass == 2 {
+                r.set_pipeline(&self.pipelines.opaque[0]);
                 r.set_bind_group(0, &self.valley[pass], &[]);
+                r.set_bind_group(1, glass, &[]);
                 self.horizon.draw(&mut r, &frustum);
+                r.set_pipeline(&self.pipelines.sky);
+                r.set_bind_group(0, &self.common[pass], &[]);
+                r.draw(0..3, 0..1);
                 self.horizon.spray.draw(
                     &mut r,
                     &frustum,
@@ -1794,6 +2036,8 @@ impl Renderer {
                 );
                 continue;
             }
+            r.set_bind_group(0, &self.common[pass], &[]);
+            r.set_bind_group(1, glass, &[]);
             let draw_cast = |r: &mut gpu::RenderPass, pipeline: &gpu::RenderPipeline| {
                 r.set_pipeline(pipeline);
                 for &id in &visible {
@@ -1832,24 +2076,28 @@ impl Renderer {
             };
             // Seed depth in the same render pass. Keep LessEqual and replay
             // the original colour order so coplanar details still win ties.
-            if self.room.covered {
+            if self.room.any_covered || (stage && self.foreground.any_covered) {
                 r.set_pipeline(&self.pipelines.room_depth);
-                self.room.colour(&mut r, &self.meshes, false, &frustum);
+                if self.room.any_covered {
+                    self.room.depth_prepass(&mut r, &self.meshes, &frustum);
+                }
+                if stage && self.foreground.any_covered {
+                    self.foreground
+                        .depth_prepass(&mut r, &self.meshes, &frustum);
+                }
             }
             if stage {
                 draw_cast(&mut r, &self.pipelines.skin_depth);
                 r.set_bind_group(1, glass, &[]);
             }
+            let fast = if view.clip != Vec4::W {
+                &self.pipelines.clipped[lit]
+            } else {
+                &self.pipelines.covered[lit]
+            };
+            let fallback = &self.pipelines.opaque[lit];
             for batch in [&self.room, &self.foreground] {
-                let pipeline = if !batch.covered {
-                    &self.pipelines.opaque
-                } else if view.clip != Vec4::W {
-                    &self.pipelines.clipped
-                } else {
-                    &self.pipelines.covered
-                };
-                r.set_pipeline(&pipeline[lit]);
-                batch.colour(&mut r, &self.meshes, false, &frustum);
+                batch.colour_opaque(&mut r, &self.meshes, &frustum, fast, fallback);
             }
             r.set_pipeline(&self.pipelines.opaque[0]);
             r.set_bind_group(0, &self.valley[pass], &[]);
@@ -1859,6 +2107,10 @@ impl Renderer {
             if pass >= STAGE {
                 t.portals.draw(&mut r, pass, &self.pipelines, &t.blank);
             }
+            // Shade sky only where depth remains at the cleared far plane (1.0).
+            r.set_pipeline(&self.pipelines.sky);
+            r.set_bind_group(0, &self.common[pass], &[]);
+            r.draw(0..3, 0..1);
             self.horizon.spray.draw(
                 &mut r,
                 &frustum,

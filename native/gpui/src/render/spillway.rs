@@ -14,13 +14,21 @@ pub(in crate::render) struct Spillways {
     active: Option<Outlets>,
 }
 
-struct Outlets {
+pub(super) struct Outlets {
     data: gpu::Buffer,
     strip: Strip,
     wash: Geometry,
 }
 
 impl Spillways {
+    pub(super) fn take_active(&mut self) -> Option<Outlets> {
+        self.active.take()
+    }
+
+    pub(super) fn set_active(&mut self, active: Option<Outlets>) {
+        self.active = active;
+    }
+
     pub(super) fn prepare(
         &mut self,
         d: &gpu::Device,

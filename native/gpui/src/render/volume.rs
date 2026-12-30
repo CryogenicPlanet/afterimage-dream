@@ -9,6 +9,7 @@ use crate::{
 };
 use glam::{Vec3, Vec4, vec3};
 use rayon::prelude::*;
+use std::collections::VecDeque;
 use wgpu::{
     Device, Extent3d, Queue, TexelCopyBufferLayout, Texture, TextureDescriptor, TextureDimension,
     TextureFormat, TextureUsages,
@@ -575,6 +576,14 @@ struct Projection {
 }
 
 impl Projection {
+    fn matches(&self, lamps: &[PreparedLamp], solids: &[PreparedSolid], walls: &[Instance]) -> bool {
+        !self.direct[0].is_empty()
+            && self.lamps == lamps
+            && self.solids == solids
+            && bytemuck::cast_slice::<_, u8>(&self.walls) == bytemuck::cast_slice::<_, u8>(walls)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     fn update(&mut self, lamps: &[Lamp], solids: &[Solid], blocks: &[Instance]) -> [bool; 2] {
         let lamps = prepare_lamps(lamps);
         let solids = prepare_solids(solids);
@@ -583,6 +592,15 @@ impl Projection {
             .filter(|b| qualifies_block(b).is_some())
             .copied()
             .collect();
+        self.update_prepared(lamps, solids, walls)
+    }
+
+    fn update_prepared(
+        &mut self,
+        lamps: Vec<PreparedLamp>,
+        solids: Vec<PreparedSolid>,
+        walls: Vec<Instance>,
+    ) -> [bool; 2] {
         let first = self.direct[0].is_empty();
         let relight = first || self.lamps != lamps;
         let contact = first || self.solids != solids;
@@ -632,16 +650,20 @@ impl Projection {
     }
 }
 
+const MAX_CACHED_FIELDS: usize = 3;
+
 /// Texture lifetime and upload history must match, including after resize.
 pub(super) struct Fields {
     textures: [Texture; 2],
     projection: Projection,
+    cached: VecDeque<Projection>,
 }
 impl Fields {
     pub(super) fn new(device: &Device) -> Self {
         Self {
             textures: std::array::from_fn(|_| texture(device)),
             projection: Projection::default(),
+            cached: VecDeque::new(),
         }
     }
     pub(super) fn textures(&self) -> &[Texture; 2] {
@@ -654,8 +676,45 @@ impl Fields {
             .opaque
             .get(&Shape::Block)
             .map_or(&[][..], Vec::as_slice);
-        let p = &mut self.projection;
-        let [direct, bounce] = p.update(&venue.lamps, &venue.solids, blocks);
+        let lamps = prepare_lamps(&venue.lamps);
+        let solids = prepare_solids(&venue.solids);
+        let walls: Vec<_> = blocks
+            .iter()
+            .filter(|b| qualifies_block(b).is_some())
+            .copied()
+            .collect();
+        let [direct, bounce] = if self.projection.matches(&lamps, &solids, &walls) {
+            [false, false]
+        } else if let Some(pos) = self
+            .cached
+            .iter()
+            .rposition(|p| p.matches(&lamps, &solids, &walls))
+        {
+            let hit = self.cached.remove(pos).unwrap();
+            let prev = std::mem::replace(&mut self.projection, hit);
+            if !prev.direct[0].is_empty() {
+                if self.cached.len() >= MAX_CACHED_FIELDS {
+                    self.cached.pop_front();
+                }
+                self.cached.push_back(prev);
+            }
+            [true, true]
+        } else {
+            let same_room = self.projection.direct[0].is_empty()
+                || (!lamps.is_empty() && self.projection.lamps == lamps)
+                || (!walls.is_empty()
+                    && bytemuck::cast_slice::<_, u8>(&self.projection.walls)
+                        == bytemuck::cast_slice::<_, u8>(&walls));
+            if !same_room {
+                let prev = std::mem::take(&mut self.projection);
+                if self.cached.len() >= MAX_CACHED_FIELDS {
+                    self.cached.pop_front();
+                }
+                self.cached.push_back(prev);
+            }
+            self.projection.update_prepared(lamps, solids, walls)
+        };
+        let p = &self.projection;
         for (level, dirty, data) in [(0, direct, &p.direct), (1, bounce, &p.bounce)] {
             if !dirty {
                 continue;

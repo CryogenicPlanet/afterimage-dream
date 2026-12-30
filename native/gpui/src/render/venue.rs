@@ -457,6 +457,79 @@ impl Instances {
             });
         }
     }
+
+    pub(super) fn depth_prepass(
+        &self,
+        r: &mut gpu::RenderPass,
+        meshes: &BTreeMap<Shape, Geometry>,
+        view: &Frustum,
+    ) {
+        if !self.any_covered {
+            return;
+        }
+        let Some(buffer) = &self.buffer else { return };
+        let groups = self.groups.as_ref().unwrap();
+        r.set_vertex_buffer(1, buffer.slice(..));
+        for index in 0..self.alpha_start {
+            if !self.draw_covered[index] {
+                continue;
+            }
+            let mut bound = false;
+            groups.visible(index, view, |indices, rows| {
+                if !bound {
+                    let m = &meshes[&self.draws[index].0];
+                    r.set_vertex_buffer(0, m.v.slice(..));
+                    r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
+                    bound = true;
+                }
+                r.draw_indexed(indices, 0, rows);
+            });
+        }
+    }
+
+    pub(super) fn colour_opaque(
+        &self,
+        r: &mut gpu::RenderPass,
+        meshes: &BTreeMap<Shape, Geometry>,
+        view: &Frustum,
+        covered_pipe: &gpu::RenderPipeline,
+        fallback_pipe: &gpu::RenderPipeline,
+    ) {
+        let Some(buffer) = &self.buffer else { return };
+        if self.alpha_start == 0 {
+            return;
+        }
+        if self.covered {
+            r.set_pipeline(covered_pipe);
+            self.colour(r, meshes, false, view);
+            return;
+        }
+        if !self.any_covered {
+            r.set_pipeline(fallback_pipe);
+            self.colour(r, meshes, false, view);
+            return;
+        }
+        let groups = self.groups.as_ref().unwrap();
+        r.set_vertex_buffer(1, buffer.slice(..));
+        let mut active: Option<bool> = None;
+        for index in 0..self.alpha_start {
+            let is_cov = self.draw_covered[index];
+            let mut bound = false;
+            groups.visible(index, view, |indices, rows| {
+                if active != Some(is_cov) {
+                    r.set_pipeline(if is_cov { covered_pipe } else { fallback_pipe });
+                    active = Some(is_cov);
+                }
+                if !bound {
+                    let m = &meshes[&self.draws[index].0];
+                    r.set_vertex_buffer(0, m.v.slice(..));
+                    r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
+                    bound = true;
+                }
+                r.draw_indexed(indices, 0, rows);
+            });
+        }
+    }
 }
 
 // roomPixel() samples silver at the main screen UV on material 123. Include

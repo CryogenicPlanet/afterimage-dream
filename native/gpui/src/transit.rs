@@ -514,8 +514,24 @@ pub fn validate(specs: &[Spec]) -> Result<(), &'static str> {
     // Vertex grids can use far more data per part than small primitives.
     // Bound saved/loaded worlds as well as fresh scripts. Reserve space in
     // the rules VM for other scenery and for editing an existing design.
-    if aggregate > 0 && !matches!(serde_json::to_vec(specs), Ok(v) if v.len() <= MOTION_BYTES) {
-        return Err("The moving designs exceed 384 KiB. Use fewer curve or grid samples.");
+    if aggregate > 0 {
+        struct Count(usize);
+        impl std::io::Write for Count {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 += buf.len();
+                if self.0 > MOTION_BYTES {
+                    return Err(std::io::Error::other("exceeded"));
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut counter = Count(0);
+        if serde_json::to_writer(&mut counter, specs).is_err() || counter.0 > MOTION_BYTES {
+            return Err("The moving designs exceed 384 KiB. Use fewer curve or grid samples.");
+        }
     }
     if aggregate > 768 {
         return Err(

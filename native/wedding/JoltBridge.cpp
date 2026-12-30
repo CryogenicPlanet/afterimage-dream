@@ -61,12 +61,27 @@ std::mutex &runtimeMutex() {
 }
 size_t runtimeUsers = 0;
 
+struct StepScratch {
+    JPH::TempAllocatorImplWithMallocFallback temp{4 * 1024 * 1024};
+    JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
+    static_assert(
+        std::is_same_v<decltype(jobs), JPH::JobSystemSingleThreaded>,
+        "LooseContactListener::record mutates contacts unsynchronized and requires JobSystemSingleThreaded");
+};
+
+std::mutex &stepScratchMutex() {
+    static auto *mutex = new std::mutex();
+    return *mutex;
+}
+std::unique_ptr<StepScratch> sharedScratch;
+
 void retainRuntime() {
     std::lock_guard<std::mutex> lock(runtimeMutex());
     if (runtimeUsers == 0) {
         RegisterDefaultAllocator();
         Factory::sInstance = new Factory();
         RegisterTypes();
+        sharedScratch = std::make_unique<StepScratch>();
     }
     ++runtimeUsers;
 }
@@ -75,6 +90,10 @@ void releaseRuntime() {
     std::lock_guard<std::mutex> lock(runtimeMutex());
     if (runtimeUsers == 0) return;
     if (--runtimeUsers == 0) {
+        {
+            std::lock_guard<std::mutex> stepLock(stepScratchMutex());
+            sharedScratch.reset();
+        }
         UnregisterTypes();
         delete Factory::sInstance;
         Factory::sInstance = nullptr;
@@ -100,11 +119,6 @@ struct VowsWorld {
     JPH::BroadPhaseLayerInterfaceTable layers{4, 2};
     JPH::ObjectLayerPairFilterTable pairs{4};
     std::unique_ptr<JPH::ObjectVsBroadPhaseLayerFilterTable> filter;
-    JPH::TempAllocatorImplWithMallocFallback temp{4 * 1024 * 1024};
-    JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
-    static_assert(
-        std::is_same_v<decltype(jobs), JPH::JobSystemSingleThreaded>,
-        "LooseContactListener::record mutates contacts unsynchronized and requires JobSystemSingleThreaded");
     JPH::PhysicsSystem physics;
     JPH::BodyID player;
     float playerHeight = 1.78f;
@@ -290,7 +304,7 @@ struct VowsWorld {
         pairs.EnableCollision(propLayer, playerLayer);
         pairs.EnableCollision(propLayer, npcLayer);
         filter = std::make_unique<ObjectVsBroadPhaseLayerFilterTable>(layers, 2, pairs, 4);
-        physics.Init(4352, 0, 16384, 8192, layers, *filter, pairs);
+        physics.Init(4352, 0, 8192, 4096, layers, *filter, pairs);
         BodyCreationSettings floor(new BoxShape(Vec3(100,.5f,100)), RVec3(0,-.5f,0),
                                    Quat::sIdentity(), EMotionType::Static, fixedLayer);
         physics.GetBodyInterface().CreateAndAddBody(floor, EActivation::DontActivate);
@@ -1040,7 +1054,8 @@ void vows_world_step_ex(
     world->contactCount = 0;
     const int subSteps = std::max(1, int(std::ceil(dt * 60 - .0001f)));
     world->stepDt = dt / static_cast<float>(subSteps);
-    world->physics.Update(dt, subSteps, &world->temp, &world->jobs);
+    std::lock_guard<std::mutex> stepLock(stepScratchMutex());
+    world->physics.Update(dt, subSteps, &sharedScratch->temp, &sharedScratch->jobs);
 }
 
 int32_t vows_world_take_contacts(VowsWorld *world, VowsContact *out, int32_t capacity) {

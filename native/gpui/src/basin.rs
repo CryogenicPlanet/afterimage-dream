@@ -2,7 +2,7 @@
 //! game's finite-difference solver, using the new recipe's tier dimensions.
 //! One slope texture is shared by every fountain, as in the original hotel.
 use glam::{Vec2, vec2};
-use std::{borrow::Cow, f32::consts::TAU, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, f32::consts::TAU, rc::Rc};
 
 pub const N: usize = 64;
 const DIM: usize = 3 * N * N;
@@ -24,6 +24,7 @@ pub struct Basin {
     gravity: f32,
     clock: f32,
     slopes: Vec<[u8; 4]>,
+    preview: RefCell<Option<(f32, Vec<[u8; 4]>)>>,
 }
 impl Basin {
     pub fn new() -> Self {
@@ -87,6 +88,7 @@ impl Basin {
             gravity: -1.,
             clock: 0.,
             slopes: vec![[128, 128, 0, 255]; DIM],
+            preview: RefCell::new(None),
         }
     }
     fn impact(&mut self, tier: usize, r: f32, count: usize, rot: f32) {
@@ -134,18 +136,31 @@ impl Basin {
         if phase == 0. || gravity == 0. {
             return Cow::Borrowed(&self.slopes);
         }
-        let mut next = self.clone();
-        next.tick(gravity);
-        for (slope, old) in next.slopes.iter_mut().zip(&self.slopes) {
+        let cached = self
+            .preview
+            .borrow()
+            .as_ref()
+            .is_some_and(|(g, _)| g.to_bits() == gravity.to_bits());
+        if !cached {
+            let mut next = self.clone();
+            next.preview = RefCell::new(None);
+            next.tick(gravity);
+            *self.preview.borrow_mut() = Some((gravity, next.slopes));
+        }
+        let cache = self.preview.borrow();
+        let target = &cache.as_ref().unwrap().1;
+        let mut out = self.slopes.clone();
+        for (slope, next) in out.iter_mut().zip(target) {
             for i in 0..2 {
-                let start = old[i] as f32;
-                slope[i] = (start + phase * (slope[i] as f32 - start)).round() as u8;
+                let start = slope[i] as f32;
+                slope[i] = (start + phase * (next[i] as f32 - start)).round() as u8;
             }
         }
-        Cow::Owned(next.slopes)
+        Cow::Owned(out)
     }
     /// Exactly 30 Hz. Bound the Courant number even at four times gravity.
     pub fn tick(&mut self, g: f32) {
+        *self.preview.get_mut() = None;
         if self.gravity != g {
             self.jets(g);
         }

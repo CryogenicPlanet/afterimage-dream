@@ -311,7 +311,11 @@ impl Pipelines {
                 depth_stencil: (!fullscreen).then_some(DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: Some(writes),
-                    depth_compare: Some(CompareFunction::LessEqual),
+                    depth_compare: Some(if fs == "sky" {
+                        CompareFunction::Equal
+                    } else {
+                        CompareFunction::LessEqual
+                    }),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),

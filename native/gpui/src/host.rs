@@ -281,7 +281,10 @@ impl Host {
             && let Some(g) = &mut self.game
         {
             g.look(dx, dy);
-            if dx != 0. || dy != 0. {
+            let tick_pending = self.paced
+                && self.pointer.captured
+                && self.display.as_ref().is_some_and(Display::waiting_for_tick);
+            if (dx != 0. || dy != 0.) && !tick_pending {
                 cx.notify();
             }
         }

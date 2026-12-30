@@ -255,6 +255,9 @@ impl Display {
     pub(crate) fn begin_tick(&mut self) {
         self.pacer.waiting_for_tick = false;
     }
+    pub(crate) fn waiting_for_tick(&self) -> bool {
+        self.pacer.waiting_for_tick
+    }
     fn existing_element(&self) -> AnyElement {
         if let Some(view) = &self.view {
             return view.clone().into_any_element();

@@ -179,7 +179,7 @@ fn spallStone(v:Varying,n:vec3f,dp:vec3f,dq:vec3f)->vec4f {
     var surface=v;
     surface.n=n;
     surface.params=vec4f(.91,0.,0.,111.);
-    return vec4f(illuminate(surface,n,base),1.);
+    return vec4f(radiance(surface,n,base,false,false),1.);
 }
 
 fn plumePixel(v:Varying,style:u32,dp:vec3f,dq:vec3f)->vec4f {

@@ -223,6 +223,8 @@ struct Image {
 pub(super) struct Portals {
     plan: Plan,
     images: [Option<Image>; VIEWS - STAGE - 1],
+    idle: [u8; VIEWS - STAGE - 1],
+    sampler: Option<gpu::Sampler>,
     vertices: Option<gpu::Buffer>,
 }
 impl Portals {
@@ -238,9 +240,19 @@ impl Portals {
         self.plan.select(&links, views);
         if links.is_empty() {
             self.images.fill_with(|| None);
+            self.idle = [0; VIEWS - STAGE - 1];
             return;
         }
         if self.plan.panes[0].is_empty() {
+            for i in 0..self.images.len() {
+                if self.images[i].is_some() {
+                    self.idle[i] = self.idle[i].saturating_add(1);
+                    if self.idle[i] >= 30 {
+                        self.images[i] = None;
+                        self.idle[i] = 0;
+                    }
+                }
+            }
             return;
         }
         let vertices: Vec<[f32; 7]> = links
@@ -272,31 +284,42 @@ impl Portals {
             ));
         }
         q.write_buffer(self.vertices.as_ref().unwrap(), 0, bytes);
+        let sampler = self.sampler.get_or_insert_with(|| {
+            d.create_sampler(&gpu::SamplerDescriptor {
+                mag_filter: gpu::FilterMode::Linear,
+                min_filter: gpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        });
         for (i, cut) in self.plan.cuts.iter().enumerate() {
-            if cut.is_some() && self.images[i].is_none() {
-                let s = views[STAGE + i + 1].screen;
-                let color = target(
-                    d,
-                    s[0] as u32,
-                    s[1] as u32,
-                    pipeline::HDR,
-                    Tex::TEXTURE_BINDING,
-                )
-                .create_view(&Default::default());
-                let sampler = d.create_sampler(&gpu::SamplerDescriptor {
-                    mag_filter: gpu::FilterMode::Linear,
-                    min_filter: gpu::FilterMode::Linear,
-                    ..Default::default()
-                });
-                // The stage already uses all sixteen fragment textures.
-                // Switch the planar group only for the aperture triangles.
-                let glass = pipeline::group_from(
-                    d,
-                    &p.glass,
-                    &[TV(&color), TV(&color), S(&sampler), TV(&color)],
-                    3,
-                );
-                self.images[i] = Some(Image { color, glass });
+            if cut.is_some() {
+                self.idle[i] = 0;
+                if self.images[i].is_none() {
+                    let s = views[STAGE + i + 1].screen;
+                    let color = target(
+                        d,
+                        s[0] as u32,
+                        s[1] as u32,
+                        pipeline::HDR,
+                        Tex::TEXTURE_BINDING,
+                    )
+                    .create_view(&Default::default());
+                    // The stage already uses all sixteen fragment textures.
+                    // Switch the planar group only for the aperture triangles.
+                    let glass = pipeline::group_from(
+                        d,
+                        &p.glass,
+                        &[TV(&color), TV(&color), S(sampler), TV(&color)],
+                        3,
+                    );
+                    self.images[i] = Some(Image { color, glass });
+                }
+            } else if self.images[i].is_some() {
+                self.idle[i] = self.idle[i].saturating_add(1);
+                if self.idle[i] >= 30 {
+                    self.images[i] = None;
+                    self.idle[i] = 0;
+                }
             }
         }
     }

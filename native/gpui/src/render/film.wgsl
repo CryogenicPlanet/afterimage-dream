@@ -221,15 +221,17 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
     let normal=n*inverseSqrt(max(1e-19,dot(n,n)));
     let angle=seed*6.28318;
     let radius=clamp(.16*camera.screen.z*camera.screen.y/(dist+.1),4.,53.);
+    var dir=vec2f(cos(angle),sin(angle));
+    let spiral=mat2x2f(vec2f(-.7373688,.6754903),vec2f(-.6754903,-.7373688));
     var occlusion=0.;
     for(var j=0;j<12;j++){
-        let phi=angle+f32(j)*2.399963;
         let r=.074+.925*f32(j)/11.;
-        let o=vec2f(cos(phi),sin(phi))*max(1.7,radius*r*r)*step_xy;
+        let o=dir*max(1.7,radius*r*r)*step_xy;
         let delta=point(uv+o)-p;
         let len=length(delta);
         let elevation=max(0.,(dot(normal,delta)-.0025)/(len+.001)-.11);
         occlusion+=elevation*(1.-smoothstep(.083,.36,len));
+        dir=spiral*dir;
     }
     return clamp(1.-occlusion*.166,.36,1.);
 }

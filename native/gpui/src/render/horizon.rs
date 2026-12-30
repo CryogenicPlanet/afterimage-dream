@@ -109,7 +109,29 @@ mod spillway;
 pub(super) mod transfer;
 mod visibility;
 pub(super) mod water;
+use std::collections::VecDeque;
 use visibility::Strip;
+
+const MAX_CACHED_HORIZONS: usize = 3;
+
+struct CachedHorizon {
+    key: (u32, Site, Landscape),
+    streets: Vec<crate::thoroughfare::Street>,
+    lamps: Vec<[f32; 4]>,
+    sea: Option<f32>,
+    river: Vec<venue::Bounds>,
+    spray_active: Option<spillway::Outlets>,
+    extent: f32,
+    channel: [f32; 4],
+    shadow_size: u32,
+    sun_cache: Option<gpu::TextureView>,
+    strips: Vec<Strip>,
+    draws: Instances,
+    meshes: BTreeMap<Shape, Geometry>,
+    far_plants: BTreeMap<Shape, Geometry>,
+    water_cols: Option<Box<[[f32; 4]]>>,
+}
+
 pub(super) struct Horizon {
     key: Option<(u32, Site, Landscape)>,
     streets: Vec<crate::thoroughfare::Street>,
@@ -126,6 +148,8 @@ pub(super) struct Horizon {
     draws: Instances,
     meshes: BTreeMap<Shape, Geometry>,
     far_plants: BTreeMap<Shape, Geometry>,
+    water_cols: Option<Box<[[f32; 4]]>>,
+    cache: VecDeque<CachedHorizon>,
 }
 impl Default for Horizon {
     fn default() -> Self {
@@ -145,10 +169,38 @@ impl Default for Horizon {
             draws: Default::default(),
             meshes: BTreeMap::new(),
             far_plants: BTreeMap::new(),
+            water_cols: None,
+            cache: VecDeque::new(),
         }
     }
 }
 impl Horizon {
+    fn save_active(&mut self) {
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        if self.cache.len() >= MAX_CACHED_HORIZONS {
+            self.cache.pop_front();
+        }
+        self.cache.push_back(CachedHorizon {
+            key,
+            streets: std::mem::take(&mut self.streets),
+            lamps: std::mem::take(&mut self.lamps),
+            sea: self.sea.take(),
+            river: std::mem::take(&mut self.river),
+            spray_active: self.spray.take_active(),
+            extent: std::mem::take(&mut self.extent),
+            channel: std::mem::take(&mut self.channel),
+            shadow_size: self.shadow_size,
+            sun_cache: self.sun_cache.take(),
+            strips: std::mem::take(&mut self.strips),
+            draws: std::mem::take(&mut self.draws),
+            meshes: std::mem::take(&mut self.meshes),
+            far_plants: std::mem::take(&mut self.far_plants),
+            water_cols: self.water_cols.take(),
+        });
+    }
+
     pub(super) fn prepare(
         &mut self,
         d: &gpu::Device,
@@ -167,8 +219,48 @@ impl Horizon {
         {
             return;
         }
-        self.sun = None;
-        let mut moving = false;
+        if let Some(pos) = self.cache.iter().rposition(|c| {
+            c.key.0 == seed
+                && c.key.1 == site
+                && c.key.2 == *recipe
+                && c.streets == v.foreground.streets
+        }) {
+            let hit = self.cache.remove(pos).unwrap();
+            self.save_active();
+            self.key = Some(hit.key);
+            self.streets = hit.streets;
+            self.lamps = hit.lamps;
+            self.sea = hit.sea;
+            self.river = hit.river;
+            self.spray.set_active(hit.spray_active);
+            self.extent = hit.extent;
+            self.channel = hit.channel;
+            // valley_depth is shared across layers; always re-render it on swap.
+            self.sun = None;
+            self.sun_cache = if hit.sun_cache.is_some() && hit.shadow_size != self.shadow_size {
+                Some(
+                    target(
+                        d,
+                        self.shadow_size,
+                        self.shadow_size,
+                        pipeline::DEPTH,
+                        Tex::COPY_SRC,
+                    )
+                    .create_view(&Default::default()),
+                )
+            } else {
+                hit.sun_cache
+            };
+            self.strips = hit.strips;
+            self.draws = hit.draws;
+            self.meshes = hit.meshes;
+            self.far_plants = hit.far_plants;
+            self.water_cols = hit.water_cols;
+            if let Some(cols) = &self.water_cols {
+                water::upload(q, table, cols);
+            }
+            return;
+        }
         let vista = match crate::environment::survey(seed, site, recipe) {
             Ok(view) => view,
             Err(reason) => {
@@ -176,6 +268,16 @@ impl Horizon {
                 return;
             }
         };
+        let reused: BTreeMap<Shape, Geometry> = self
+            .meshes
+            .iter()
+            .filter(|(shape, _)| !matches!(shape, Shape::Craft(..)))
+            .map(|(&shape, g)| (shape, g.clone_primitive()))
+            .collect();
+        self.save_active();
+        self.meshes = reused;
+        self.sun = None;
+        let mut moving = false;
         self.key = Some((seed, site, recipe.clone()));
         let vista = &*vista;
         // Overlap panorama extension and water-column baking; both only read
@@ -188,9 +290,10 @@ impl Horizon {
             },
             || (!vista.water.parts.is_empty()).then(|| water::columns(vista)),
         );
-        if let Some(cols) = water_cols {
+        self.water_cols = water_cols.map(|cols| {
             water::upload(q, table, &cols);
-        }
+            cols.into_boxed_slice()
+        });
         self.sea = vista.water.parts.first().map(|m| m.vertices[0].position[1]);
         // Continue the quay at the centre of the mesh's 82–126 m fade.
         self.channel = [

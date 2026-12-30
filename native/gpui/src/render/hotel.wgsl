@@ -866,7 +866,7 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     surface.params.y=mix(v.params.y,.81,brass)*(1.-snow);
     let frostColour=vec3f(.338,.539,.815)*(.12+1.18*cover.z)+.09*pigment;
     let diffuse=mix(pigment*(1.-.45*film),frostColour,snow*.86);
-    let lit=illuminate(surface,n,diffuse)+vec3f(.24,.59,1.08)*cover.y;
+    let lit=radiance(surface,n,diffuse,false,false)+vec3f(.24,.59,1.08)*cover.y;
     if f.scene.z>=.5 || f.fabric.z!=0. {return vec4f(lit,v.tint.a);}
 
     // Project the perturbed ray through the flat mirror's camera. The half-
@@ -920,7 +920,7 @@ fn window_glass(surface:Varying,n:vec3f,view:vec3f,base:vec3f,room:vec3f)->vec4f
     // At night only the lamps read in a window. Drop the ambient floor of the
     // reflection, which would lay a grey veil over whatever is inside.
     let lamps=gallery_light(reflect(-view,n*side),.04);
-    let shine=illuminate(surface,n,vec3f(0.))+mirror*room*lamps*lamps/(.7+lamps);
+    let shine=radiance(surface,n,vec3f(0.),false,false)+mirror*room*lamps*lamps/(.7+lamps);
     let peak=max(shine.r,max(shine.g,shine.b));
     return vec4f(shine+.05*depth*base*room,clamp(max(depth,max(mirror,.6*peak)),0.,.94));
 }
@@ -1003,13 +1003,13 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
                 let band=.5+.5*cos(vec3f(0.,2.1,4.19)+v.p.y*3.6+v.p.x*4.+edge*14.);
                 let patina=vec3f(.69,.44,.22)*(.64+band*band*.66);
                 panel.params=vec4f(.27,.36+bead*.41,(.011+bead*.42)*f.weather.x,0.);
-                return vec4f(illuminate(panel,n,mix(base*(.46+oak_color),patina,bead)),1.);
+                return vec4f(radiance(panel,n,mix(base*(.46+oak_color),patina,bead),false,false),1.);
             }
             let surface=marquetry(vec2f(v.p.x-v.params.x,v.p.y),v.params.z,oak_color,
               clamp(.46*max(length(dp),length(dq)),.00048,.024));
             panel.params=vec4f(surface.roughness,surface.metal,surface.glint*f.weather.x,0.);
             n=normalize(n+vec3f(surface.normal_xy,0.));
-            return vec4f(illuminate(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19))),1.);
+            return vec4f(radiance(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19)),false,false),1.);
         }
     }
     if !covered && style>=83u && style<=85u {
@@ -1212,7 +1212,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
         let powder=driftCover(v.p,max(length(dp),length(dq)),0.,f.weather.y);
         base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
     }
-    let lit=vec4f(radiance(surface,n,base,!covered,worked)+sheen,v.tint.a);
+    let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,v.tint.a);
     if style>=100u {
         let view=normalize(f.eye_time.xyz-v.p);
         let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);

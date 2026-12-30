@@ -223,6 +223,10 @@ impl Design {
     pub fn new(batch: &Batch, key: Shape) -> Self {
         let asset = batch.source(key).unwrap();
         let row = &batch.opaque[&key][0];
+        Self::from_asset(&asset, row)
+    }
+
+    pub fn from_asset(asset: &dream_scenery::Asset, row: &Instance) -> Self {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
         let mut sources = Vec::new();
