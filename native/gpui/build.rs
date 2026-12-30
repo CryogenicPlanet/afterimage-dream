@@ -61,7 +61,14 @@ fn main() {
     for ext in ["cpp", "h"] {
         println!("cargo:rerun-if-changed=../wedding/JoltBridge.{ext}");
     }
-    cc::Build::new()
+    let mut physics = cc::Build::new();
+    if std::env::var_os("CARGO_CFG_UNIX").is_some() {
+        physics.flag_if_supported("-pthread");
+    }
+    if std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
+        physics.flag_if_supported("-faligned-allocation");
+    }
+    physics
         .cpp(true)
         .std("c++17")
         .define("NDEBUG", None)

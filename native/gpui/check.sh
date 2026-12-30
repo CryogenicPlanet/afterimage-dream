@@ -23,6 +23,8 @@ for package in ../layers ../scenery; do
 done
 # The shipping app excludes the UI harness. Compile both feature paths.
 cargo check --locked
+# Exercise final Jolt teardown and re-initialisation with no concurrent worlds.
+cargo test --locked --features ui-checks -- --exact native::tests::legacy_c_abi_preserves_swift_semantics_and_coexists_with_handles
 cargo test --locked --features ui-checks
 cargo build --locked --features ui-checks
 # Other validation builds may replace Cargo's shared debug executable while

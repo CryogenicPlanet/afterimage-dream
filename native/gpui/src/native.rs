@@ -1,13 +1,13 @@
-//! Native ABI boundary. Only the game thread touches the Jolt singleton and
-//! each Detour object. Rendering receives immutable values, never native handles.
+//! Native ABI boundary. Each simulation owns isolated Jolt and Detour handles
+//! on its owning thread. Rendering receives immutable values, never native handles.
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::Serialize;
 use std::{
+    cell::OnceCell,
     ffi::{CString, c_char, c_void},
     ptr::NonNull,
     rc::Rc,
-    sync::{Mutex, MutexGuard},
 };
 
 #[repr(C)]
@@ -20,6 +20,11 @@ pub struct Reception {
     pub outcome: i32,
 }
 const _: () = assert!(size_of::<Reception>() == 20 && align_of::<Reception>() == 4);
+
+#[repr(C)]
+struct VowsWorld {
+    _private: [u8; 0],
+}
 
 unsafe extern "C" {
     fn reception_start(partner: i32, deadline: i32) -> Reception;
@@ -35,17 +40,42 @@ unsafe extern "C" {
         path: *mut i32,
         capacity: i32,
     ) -> i32;
-    fn vows_reset();
-    fn vows_layer(depth: i32) -> i32;
-    fn vows_shutdown();
-    fn vows_box(x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, dynamic: i32) -> i32;
-    fn vows_topple(x: f32, z: f32, dx: f32, dz: f32) -> i32;
-    fn vows_detach(parent: i32, x: f32, y: f32, z: f32, radius: f32, half_height: f32) -> i32;
-    fn vows_impulse(handle: i32, ix: f32, iy: f32, iz: f32, px: f32, py: f32, pz: f32) -> i32;
-    fn vows_remove(handle: i32);
-    fn vows_gravity(scale: f32);
-    fn vows_step(dt: f32, player_x: f32, player_z: f32, feet: f32);
-    fn vows_pose(handle: i32, out: *mut f32) -> i32;
+    fn vows_world_create() -> *mut VowsWorld;
+    fn vows_world_destroy(world: *mut VowsWorld);
+    fn vows_world_box(
+        world: *mut VowsWorld,
+        x: f32,
+        y: f32,
+        z: f32,
+        hx: f32,
+        hy: f32,
+        hz: f32,
+        dynamic: i32,
+    ) -> i32;
+    fn vows_world_topple(world: *mut VowsWorld, x: f32, z: f32, dx: f32, dz: f32) -> i32;
+    fn vows_world_detach(
+        world: *mut VowsWorld,
+        parent: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        radius: f32,
+        half_height: f32,
+    ) -> i32;
+    fn vows_world_impulse(
+        world: *mut VowsWorld,
+        handle: i32,
+        ix: f32,
+        iy: f32,
+        iz: f32,
+        px: f32,
+        py: f32,
+        pz: f32,
+    ) -> i32;
+    fn vows_world_remove(world: *mut VowsWorld, handle: i32);
+    fn vows_world_gravity(world: *mut VowsWorld, scale: f32);
+    fn vows_world_step(world: *mut VowsWorld, dt: f32, player_x: f32, player_z: f32, feet: f32);
+    fn vows_world_pose(world: *mut VowsWorld, handle: i32, out: *mut f32) -> i32;
     fn vows_wind(x: f32, z: f32, t: f32) -> f32;
 }
 
@@ -127,20 +157,97 @@ impl Drop for MeshNav {
     }
 }
 
-static WORLD: Mutex<()> = Mutex::new(());
-struct Worlds {
-    _exclusive: MutexGuard<'static, ()>,
+const MAX_LAYERS: usize = 3;
+
+struct Layer(NonNull<VowsWorld>);
+impl Layer {
+    fn new() -> Self {
+        // SAFETY: vows_world_create retains the shared Jolt runtime and returns
+        // an owned, isolated simulation handle.
+        let ptr = unsafe { vows_world_create() };
+        Self(NonNull::new(ptr).expect("Failed to initialize Jolt world"))
+    }
+    fn cuboid(&self, p: Vec3, h: Vec3, dynamic: bool) -> i32 {
+        // SAFETY: self.0 is live, Physics is !Send/!Sync, and no callbacks re-enter.
+        unsafe {
+            vows_world_box(
+                self.0.as_ptr(),
+                p.x,
+                p.y,
+                p.z,
+                h.x,
+                h.y,
+                h.z,
+                dynamic as i32,
+            )
+        }
+    }
+    fn tip(&self, p: Vec2, dir: Vec2) -> i32 {
+        unsafe { vows_world_topple(self.0.as_ptr(), p.x, p.y, dir.x, dir.y) }
+    }
+    fn detach(&self, id: i32, p: Vec3, radius: f32, half_height: f32) -> i32 {
+        unsafe { vows_world_detach(self.0.as_ptr(), id, p.x, p.y, p.z, radius, half_height) }
+    }
+    fn impulse(&self, id: i32, impulse: Vec3, at: Vec3) -> bool {
+        unsafe {
+            vows_world_impulse(
+                self.0.as_ptr(),
+                id,
+                impulse.x,
+                impulse.y,
+                impulse.z,
+                at.x,
+                at.y,
+                at.z,
+            ) != 0
+        }
+    }
+    fn remove(&self, id: i32) {
+        unsafe { vows_world_remove(self.0.as_ptr(), id) }
+    }
+    fn gravity(&self, g: f32) {
+        unsafe { vows_world_gravity(self.0.as_ptr(), g) }
+    }
+    fn step(&self, dt: f32, p: Vec2, feet: f32) {
+        unsafe { vows_world_step(self.0.as_ptr(), dt, p.x, p.y, feet) }
+    }
+    fn pose(&self, id: i32, out: &mut [f32; 7]) -> bool {
+        unsafe { vows_world_pose(self.0.as_ptr(), id, out.as_mut_ptr()) == 1 }
+    }
 }
+impl Drop for Layer {
+    fn drop(&mut self) {
+        // SAFETY: Layer uniquely owns this VowsWorld handle; no raw pointer escapes.
+        unsafe { vows_world_destroy(self.0.as_ptr()) }
+    }
+}
+
+struct Worlds {
+    layers: [OnceCell<Layer>; MAX_LAYERS],
+}
+impl Worlds {
+    fn new() -> Self {
+        let layers = [const { OnceCell::new() }; MAX_LAYERS];
+        layers[0].get_or_init(Layer::new);
+        Self { layers }
+    }
+    fn layer(&self, depth: i32) -> &Layer {
+        let idx = usize::try_from(depth)
+            .ok()
+            .filter(|&d| d < MAX_LAYERS)
+            .expect("Invalid dream layer");
+        self.layers[idx].get_or_init(Layer::new)
+    }
+}
+
 pub struct Physics {
     worlds: Rc<Worlds>,
     depth: i32,
 }
 impl Physics {
     pub fn new() -> Self {
-        let token = WORLD.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { vows_reset() };
         Self {
-            worlds: Rc::new(Worlds { _exclusive: token }),
+            worlds: Rc::new(Worlds::new()),
             depth: 0,
         }
     }
@@ -150,57 +257,40 @@ impl Physics {
             depth,
         }
     }
-    fn select(&self) {
-        assert_eq!(unsafe { vows_layer(self.depth) }, 1, "Invalid dream layer");
+    fn active(&self) -> &Layer {
+        self.worlds.layer(self.depth)
     }
     pub fn cuboid(&self, p: Vec3, size: Vec3, dynamic: bool) -> i32 {
-        self.select();
         let h = size * 0.5;
-        let id = unsafe { vows_box(p.x, p.y, p.z, h.x, h.y, h.z, dynamic as i32) };
+        let id = self.active().cuboid(p, h, dynamic);
         assert!(id >= 0, "Invalid Jolt body or collider budget exceeded");
         id
     }
     pub fn tip(&self, p: Vec2, dir: Vec2) -> i32 {
-        self.select();
-        unsafe { vows_topple(p.x, p.y, dir.x, dir.y) }
+        self.active().tip(p, dir)
     }
     pub fn detach(&self, id: i32, p: Vec3, radius: f32, half_height: f32) -> i32 {
-        self.select();
-        unsafe { vows_detach(id, p.x, p.y, p.z, radius, half_height) }
+        self.active().detach(id, p, radius, half_height)
     }
     pub fn impulse(&self, id: i32, impulse: Vec3, at: Vec3) -> bool {
-        self.select();
-        unsafe { vows_impulse(id, impulse.x, impulse.y, impulse.z, at.x, at.y, at.z) != 0 }
+        self.active().impulse(id, impulse, at)
     }
     pub fn remove(&self, id: i32) {
-        self.select();
-        unsafe { vows_remove(id) }
+        self.active().remove(id)
     }
     pub fn gravity(&self, g: f32) {
-        self.select();
-        unsafe { vows_gravity(g) }
+        self.active().gravity(g)
     }
     pub fn step(&self, dt: f32, p: Vec2, feet: f32) {
-        self.select();
-        unsafe { vows_step(dt, p.x, p.y, feet) }
+        self.active().step(dt, p, feet)
     }
     pub fn pose(&self, id: i32) -> Mat4 {
-        self.select();
         let mut p = [0.; 7];
-        assert_eq!(
-            unsafe { vows_pose(id, p.as_mut_ptr()) },
-            1,
-            "stale Jolt handle"
-        );
+        assert!(self.active().pose(id, &mut p), "stale Jolt handle");
         Mat4::from_rotation_translation(
             Quat::from_xyzw(p[3], p[4], p[5], p[6]),
             Vec3::from_slice(&p[..3]),
         )
-    }
-}
-impl Drop for Worlds {
-    fn drop(&mut self) {
-        unsafe { vows_shutdown() }
     }
 }
 pub fn wind(p: Vec2, t: f32) -> f32 {
@@ -210,6 +300,22 @@ pub fn wind(p: Vec2, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Barrier};
+
+    unsafe extern "C" {
+        fn vows_reset();
+        fn vows_layer(depth: i32) -> i32;
+        fn vows_shutdown();
+        fn vows_box(x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, dynamic: i32) -> i32;
+        fn vows_topple(x: f32, z: f32, dx: f32, dz: f32) -> i32;
+        fn vows_detach(parent: i32, x: f32, y: f32, z: f32, radius: f32, half_height: f32) -> i32;
+        fn vows_impulse(handle: i32, ix: f32, iy: f32, iz: f32, px: f32, py: f32, pz: f32) -> i32;
+        fn vows_remove(handle: i32);
+        fn vows_gravity(scale: f32);
+        fn vows_step(dt: f32, player_x: f32, player_z: f32, feet: f32);
+        fn vows_pose(handle: i32, out: *mut f32) -> i32;
+    }
+
     #[test]
     fn impact_only_wakes_dynamic_bodies_in_the_right_layer() {
         let sim = Physics::new();
@@ -229,6 +335,353 @@ mod tests {
         sim.remove(body);
         assert!(!sim.impulse(body, push, start));
     }
+
+    #[test]
+    fn two_physics_roots_and_interleaved_layers_stay_isolated() {
+        let a = Physics::new();
+        let b = Physics::new();
+        let a1 = a.layer(1);
+        let a2 = a.layer(2);
+        let b1 = b.layer(1);
+
+        a.gravity(1.0);
+        a1.gravity(0.0);
+        a2.gravity(2.0);
+        b.gravity(0.25);
+        b1.gravity(0.0);
+
+        let origin = Vec3::new(0., 4.0, -2.);
+        let ba = a.cuboid(origin, Vec3::splat(0.2), true);
+        let ba1 = a1.cuboid(origin, Vec3::splat(0.2), true);
+        let ba2 = a2.cuboid(origin, Vec3::splat(0.2), true);
+        let bb = b.cuboid(origin, Vec3::splat(0.2), true);
+        let bb1 = b1.cuboid(origin, Vec3::splat(0.2), true);
+
+        // Handles never alias across distinct roots or sibling layers.
+        let push = Vec3::X * 15.;
+        assert!(!b.impulse(ba, push, origin));
+        assert!(!a.impulse(bb, push, origin));
+        assert!(!a1.impulse(ba, push, origin));
+        assert!(!b1.impulse(ba1, push, origin));
+        // Removing a foreign handle is a safe no-op.
+        b.remove(ba);
+        assert_eq!(a.pose(ba).w_axis.y, 4.0);
+
+        // Interleave stepping across both roots and all nested layers.
+        for _ in 0..18 {
+            a.step(1. / 60., Vec2::ZERO, 0.);
+            b1.step(1. / 60., Vec2::ZERO, 0.);
+            a2.step(1. / 60., Vec2::ZERO, 0.);
+            b.step(1. / 60., Vec2::ZERO, 0.);
+            a1.step(1. / 60., Vec2::ZERO, 0.);
+        }
+
+        let ya = a.pose(ba).w_axis.y;
+        let ya1 = a1.pose(ba1).w_axis.y;
+        let ya2 = a2.pose(ba2).w_axis.y;
+        let yb = b.pose(bb).w_axis.y;
+        let yb1 = b1.pose(bb1).w_axis.y;
+
+        assert_eq!(ya1, 4.0);
+        assert_eq!(yb1, 4.0);
+        assert!(ya2 < ya && ya < yb && yb < 4.0, "{ya2} < {ya} < {yb} < 4.0");
+
+        // Stepping only b must leave a's layers frozen.
+        for _ in 0..10 {
+            b.step(1. / 60., Vec2::ZERO, 0.);
+        }
+        assert_eq!(a.pose(ba).w_axis.y, ya);
+        assert_eq!(a2.pose(ba2).w_axis.y, ya2);
+        assert!(b.pose(bb).w_axis.y < yb);
+
+        // Drop all handles to root a; root b and its layers remain intact.
+        drop(a1);
+        drop(a2);
+        drop(a);
+
+        let yb_before = b.pose(bb).w_axis.y;
+        assert!(b.impulse(bb, push, Vec3::new(0., yb_before, -2.)));
+        for _ in 0..8 {
+            b.step(1. / 60., Vec2::ZERO, 0.);
+        }
+        let pose_b = b.pose(bb);
+        assert!(pose_b.w_axis.x > 0.05 && pose_b.w_axis.y < yb_before);
+
+        // Dropping a layer handle keeps that layer alive inside its root bundle.
+        drop(b1);
+        let b1_again = b.layer(1);
+        assert_eq!(b1_again.pose(bb1).w_axis.y, 4.0);
+        // A new layer on b can still be lazily initialized after a was dropped.
+        let b2 = b.layer(2);
+        let bb2 = b2.cuboid(origin, Vec3::splat(0.2), true);
+        assert!(!b.impulse(bb2, push, origin));
+        for _ in 0..10 {
+            b2.step(1. / 60., Vec2::ZERO, 0.);
+        }
+        assert!(b2.pose(bb2).w_axis.y < 4.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "Invalid dream layer")]
+    fn invalid_layer_depth_panics() {
+        let sim = Physics::new();
+        sim.layer(3).gravity(1.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "Invalid dream layer")]
+    fn negative_layer_depth_panics() {
+        let sim = Physics::new();
+        sim.layer(-1).gravity(1.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "stale Jolt handle")]
+    fn foreign_world_handle_pose_panics_as_stale() {
+        let a = Physics::new();
+        let b = Physics::new();
+        let id_a = a.cuboid(Vec3::new(0., 2., 0.), Vec3::splat(0.2), true);
+        let _id_b = b.cuboid(Vec3::new(0., 2., 0.), Vec3::splat(0.2), true);
+        let _ = b.pose(id_a);
+    }
+
+    #[test]
+    fn two_games_on_same_thread_stay_isolated_and_survive_dropping_one() {
+        use crate::game::Game;
+        use dream_layers::Depth;
+
+        let mut g1 = Game::new(613998).unwrap();
+        let mut g2 = Game::new(1737324).unwrap();
+        g1.enable_frame();
+        g2.enable_frame();
+        g1.start();
+        g2.start();
+
+        // Descend g1 into Platform while g2 stays in Hotel.
+        let host1 = g1.people[0].pos;
+        g1.camera.p = host1 + Vec2::new(0., 1.96);
+        g1.camera.yaw = 0.;
+        g1.camera.pitch = -0.36;
+        g1.enter_dream().unwrap();
+        assert_eq!(g1.set.depth, Depth::Platform);
+        assert_eq!(g2.set.depth, Depth::Hotel);
+
+        // Tip a stand in g2 and interleave stepping both games.
+        let stand_pos = g2.world.stands[0].prop.at();
+        assert!(g2.world.tip(stand_pos, Some(Vec2::X), 1.0));
+        for _ in 0..30 {
+            g1.tick();
+            g2.tick();
+        }
+        let g2_stand_y = g2.world.stands[0].pose.y_axis.y;
+        assert!(g2_stand_y < 0.99, "g2 stand should topple: {g2_stand_y}");
+
+        // Drop g1 (tearing down both its Hotel and Platform Jolt layers);
+        // g2 must keep simulating and descend/wake cleanly.
+        drop(g1);
+
+        for _ in 0..30 {
+            g2.tick();
+        }
+        assert!(g2.world.stands[0].pose.y_axis.y < g2_stand_y);
+
+        let host2 = g2.people[0].pos;
+        g2.camera.p = host2 + Vec2::new(0., 1.96);
+        g2.camera.yaw = 0.;
+        g2.camera.pitch = -0.36;
+        g2.enter_dream().unwrap();
+        assert_eq!(g2.set.depth, Depth::Platform);
+        for _ in 0..15 {
+            g2.tick();
+        }
+        g2.wake().unwrap();
+        assert_eq!(g2.set.depth, Depth::Hotel);
+        for _ in 0..15 {
+            g2.tick();
+        }
+    }
+
+    #[test]
+    fn concurrent_physics_roots_and_games_across_threads() {
+        use crate::game::Game;
+
+        // 1) Multi-threaded Physics roots + nested layers + runtime retain/release churn.
+        let n_threads = 4;
+        let barrier = Arc::new(Barrier::new(n_threads));
+        let mut handles = Vec::with_capacity(n_threads);
+        for t in 0..n_threads {
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for round in 0..3 {
+                    let sim = Physics::new();
+                    let sub = sim.layer(1);
+                    let g = 0.5 + 0.5 * (t as f32);
+                    sim.gravity(g);
+                    sub.gravity(0.0);
+
+                    let start = Vec3::new(0., 3.5, -2.);
+                    let id = sim.cuboid(start, Vec3::splat(0.25), true);
+                    let sub_id = sub.cuboid(start, Vec3::splat(0.25), true);
+                    let toppled = sim.tip(Vec2::new(1.5, -1.5), Vec2::X);
+                    assert!(toppled >= 0);
+
+                    for _ in 0..24 {
+                        sim.step(1. / 60., Vec2::ZERO, 0.);
+                        sub.step(1. / 60., Vec2::ZERO, 0.);
+                    }
+                    let y = sim.pose(id).w_axis.y;
+                    let sub_y = sub.pose(sub_id).w_axis.y;
+                    let topple_pose = sim.pose(toppled);
+                    let child = sim.detach(
+                        toppled,
+                        topple_pose.w_axis.truncate() + Vec3::Y * 0.5,
+                        0.03,
+                        0.15,
+                    );
+                    assert!(child >= 0);
+                    sim.step(1. / 60., Vec2::ZERO, 0.);
+                    assert!(sim.pose(child).w_axis.is_finite());
+                    assert!(
+                        y < 3.45 && sub_y == 3.5,
+                        "t={t} r={round}: y={y} sub={sub_y}"
+                    );
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        // 2) Two full Game instances stepping concurrently on separate threads.
+        let game_barrier = Arc::new(Barrier::new(2));
+        let mut game_handles = Vec::with_capacity(2);
+        for seed in [613998_u32, 1737324_u32] {
+            let barrier = game_barrier.clone();
+            game_handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let mut g = Game::new(seed).unwrap();
+                g.enable_frame();
+                g.start();
+                for _ in 0..20 {
+                    g.tick();
+                }
+                let host = g.people[0].pos;
+                g.camera.p = host + Vec2::new(0., 1.96);
+                g.camera.yaw = 0.;
+                g.camera.pitch = -0.36;
+                g.enter_dream().unwrap();
+                for _ in 0..10 {
+                    g.tick();
+                }
+                g.wake().unwrap();
+                for _ in 0..10 {
+                    g.tick();
+                }
+                g.time()
+            }));
+        }
+        for h in game_handles {
+            assert!(h.join().unwrap() > 0.3);
+        }
+    }
+
+    #[test]
+    fn legacy_c_abi_preserves_swift_semantics_and_coexists_with_handles() {
+        struct Shutdown;
+        impl Drop for Shutdown {
+            fn drop(&mut self) {
+                unsafe { vows_shutdown() }
+            }
+        }
+        let _cleanup = Shutdown;
+        unsafe {
+            let mut pose = [0.0_f32; 7];
+            vows_reset();
+            // Repeated reset without shutdown invalidates prior legacy handles.
+            let b_pre_reset = vows_box(0., 2., -2., 0.1, 0.1, 0.1, 1);
+            assert!(b_pre_reset >= 0);
+            vows_reset();
+            assert_eq!(vows_pose(b_pre_reset, pose.as_mut_ptr()), 0);
+            let b0 = vows_box(0., 3., -2., 0.1, 0.1, 0.1, 1);
+            assert!(b0 >= 0);
+            assert_ne!(b0, b_pre_reset);
+
+            // Break off a moving candle through the old ABI.
+            let holder = vows_topple(5., 2., 1., 0.);
+            assert!(holder >= 0);
+            let wax = vows_detach(holder, 5., 1.1, 2., 0.04, 0.1);
+            assert!(wax >= 0 && wax != holder);
+            vows_remove(holder);
+            assert_eq!(vows_pose(wax, pose.as_mut_ptr()), 1);
+            vows_remove(wax);
+            assert_eq!(vows_detach(holder, 5., 1.1, 2., 0.04, 0.1), -1);
+
+            // Coexist with an isolated handle world while legacy is active.
+            let isolated = Physics::new();
+            let iso_id = isolated.cuboid(Vec3::new(0., 3., -2.), Vec3::splat(0.2), true);
+            assert!(!isolated.impulse(b0, Vec3::X * 10., Vec3::new(0., 3., -2.)));
+            assert_eq!(vows_impulse(iso_id, 10., 0., 0., 0., 3., -2.), 0);
+
+            assert_eq!(vows_layer(1), 1);
+            assert_eq!(vows_pose(b0, pose.as_mut_ptr()), 0);
+            vows_gravity(0.);
+            let b1 = vows_box(0., 5., -2., 0.1, 0.1, 0.1, 1);
+            assert!(b1 >= 0);
+            for _ in 0..10 {
+                vows_step(1. / 60., 0., 0., 0.);
+            }
+            assert_eq!(vows_pose(b1, pose.as_mut_ptr()), 1);
+            assert_eq!(pose[1], 5.);
+
+            assert_eq!(vows_layer(0), 1);
+            for _ in 0..10 {
+                vows_step(1. / 60., 0., 0., 0.);
+            }
+            assert_eq!(vows_pose(b0, pose.as_mut_ptr()), 1);
+            assert!(pose[1] < 2.95);
+            assert_eq!(vows_layer(3), 0);
+
+            vows_remove(b0);
+            assert_eq!(vows_pose(b0, pose.as_mut_ptr()), 0);
+
+            // Shutting down legacy must not tear down Jolt while `isolated` is live.
+            vows_shutdown();
+            assert_eq!(vows_layer(0), 0);
+            assert_eq!(vows_box(0., 1., 0., 0.1, 0.1, 0.1, 1), -1);
+
+            for _ in 0..10 {
+                isolated.step(1. / 60., Vec2::ZERO, 0.);
+            }
+            assert!(isolated.pose(iso_id).w_axis.y < 2.95);
+
+            // check.sh also runs this test in isolation so the last runtime
+            // lease is released here even on parallel builders.
+            drop(isolated);
+            vows_reset();
+            let fresh = vows_box(0., 2., 0., 0.1, 0.1, 0.1, 1);
+            assert!(fresh >= 0);
+            assert_eq!(vows_pose(fresh, pose.as_mut_ptr()), 1);
+        }
+    }
+
+    #[test]
+    fn null_handles_never_route_to_an_active_world() {
+        let w = std::ptr::null_mut();
+        unsafe {
+            let mut pose = [0.; 7];
+            assert_eq!(vows_world_box(w, 1., 2., 3., 1., 1., 1., 1), -1);
+            assert_eq!(vows_world_topple(w, 1., 2., 3., 4.), -1);
+            assert_eq!(vows_world_detach(w, 0, 1., 2., 3., 0.1, 0.1), -1);
+            assert_eq!(vows_world_impulse(w, 0, 1., 2., 3., 4., 5., 6.), 0);
+            assert_eq!(vows_world_pose(w, 0, pose.as_mut_ptr()), 0);
+            vows_world_remove(w, 0);
+            vows_world_gravity(w, 0.);
+            vows_world_step(w, 1. / 60., 0., 0., 0.);
+            vows_world_destroy(w);
+        }
+    }
+
     #[test]
     fn blood_owns_all_three_endings() {
         let mut r = Reception::new(4, 2);
