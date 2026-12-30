@@ -8,6 +8,8 @@
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/EstimateCollisionResponse.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -23,11 +25,31 @@
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <type_traits>
 #include <unordered_map>
 
 namespace {
 using namespace JPH;
 constexpr ObjectLayer fixedLayer = 0, propLayer = 1, playerLayer = 2, npcLayer = 3;
+constexpr uint8_t kKindFixed = 0, kKindLoose = 1, kKindProp = 2, kKindActor = 3;
+constexpr int32_t kMaxStepContacts = 24;
+constexpr float kMinAddedSpeed = 0.28f;
+constexpr float kMinPersistedSpeed = 0.65f;
+constexpr float kMinImpactImpulse = 0.012f;
+
+inline uint64_t packUserData(uint8_t kind, int32_t handle) {
+    uint32_t lo = handle >= 0 ? static_cast<uint32_t>(handle) + 1u : 0u;
+    return (static_cast<uint64_t>(kind) << 32) | static_cast<uint64_t>(lo);
+}
+
+inline uint8_t unpackKind(uint64_t userData) {
+    return static_cast<uint8_t>(userData >> 32);
+}
+
+inline int32_t unpackHandle(uint64_t userData) {
+    uint32_t lo = static_cast<uint32_t>(userData & 0xffffffffu);
+    return lo == 0u ? -1 : static_cast<int32_t>(lo - 1u);
+}
 
 // Shared Jolt registration is reference-counted across all live VowsWorld
 // instances (including any active legacy Swift layers). Only registration and
@@ -80,6 +102,9 @@ struct VowsWorld {
     std::unique_ptr<JPH::ObjectVsBroadPhaseLayerFilterTable> filter;
     JPH::TempAllocatorImplWithMallocFallback temp{4 * 1024 * 1024};
     JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
+    static_assert(
+        std::is_same_v<decltype(jobs), JPH::JobSystemSingleThreaded>,
+        "LooseContactListener::record mutates contacts unsynchronized and requires JobSystemSingleThreaded");
     JPH::PhysicsSystem physics;
     JPH::BodyID player;
     float playerHeight = 1.78f;
@@ -97,9 +122,165 @@ struct VowsWorld {
     uint64_t characterEpoch = 0;
     bool charactersSyncedThisStep = false;
     std::unordered_map<int32_t, JPH::BodyID> boxes;
+    std::array<VowsContact, kMaxStepContacts> contacts{};
+    int32_t contactCount = 0;
+    int32_t looseCount = 0;
+    float stepDt = 1.0f / 60.0f;
+
+    struct LooseContactListener final : public JPH::ContactListener {
+        VowsWorld *world = nullptr;
+
+        void record(
+            const JPH::Body &inBody1,
+            const JPH::Body &inBody2,
+            const JPH::ContactManifold &inManifold,
+            const JPH::ContactSettings &ioSettings,
+            bool persisted) {
+            using namespace JPH;
+            if (!world || ioSettings.mIsSensor) return;
+            const uint64_t u1 = inBody1.GetUserData();
+            const uint64_t u2 = inBody2.GetUserData();
+            const uint8_t kind1 = unpackKind(u1);
+            const uint8_t kind2 = unpackKind(u2);
+            if (kind1 != kKindLoose && kind2 != kKindLoose) return;
+
+            const uint numPoints = static_cast<uint>(inManifold.mRelativeContactPointsOn1.size());
+            if (numPoints == 0) return;
+
+            const Vec3 normal = inManifold.mWorldSpaceNormal;
+            float bestClosing = 0.0f;
+            RVec3 bestPos = inManifold.GetWorldSpaceContactPointOn1(0);
+            for (uint c = 0; c < numPoints; ++c) {
+                const RVec3 p1 = inManifold.GetWorldSpaceContactPointOn1(c);
+                const RVec3 p2 = inManifold.GetWorldSpaceContactPointOn2(c);
+                const Vec3 v1 = inBody1.GetPointVelocity(p1);
+                const Vec3 v2 = inBody2.GetPointVelocity(p2);
+                const float closing = -(v2 - v1).Dot(normal);
+                if (closing > bestClosing) {
+                    bestClosing = closing;
+                    bestPos = (p1 + p2) * 0.5;
+                }
+            }
+            if (!std::isfinite(bestClosing)) return;
+            // Filter speculative contacts that will not actually close during this substep.
+            if (inManifold.mPenetrationDepth < 0.0f &&
+                bestClosing * world->stepDt + inManifold.mPenetrationDepth < 0.0f) {
+                return;
+            }
+            // Jolt runs JobApplyGravity before JobFindCollisions, so awake dynamic bodies
+            // already include one substep of gravity velocity before contact resolution.
+            const Vec3 g = world->physics.GetGravity();
+            auto gravityDv = [&](const Body &b) -> Vec3 {
+                if (b.GetMotionType() != EMotionType::Dynamic || !b.IsActive()) return Vec3::sZero();
+                const MotionProperties *mp = b.GetMotionPropertiesUnchecked();
+                const float damp = std::max(0.0f, 1.0f - mp->GetLinearDamping() * world->stepDt);
+                return g * (mp->GetGravityFactor() * world->stepDt * damp);
+            };
+            const Vec3 gDv = gravityDv(inBody2) - gravityDv(inBody1);
+            const float gClose = std::max(0.0f, -gDv.Dot(normal));
+            const float netClosing = bestClosing - gClose;
+            const float minSpeed = persisted ? kMinPersistedSpeed : kMinAddedSpeed;
+            if (!(netClosing >= minSpeed)) return;
+
+            CollisionEstimationResult est;
+            EstimateCollisionResponse(inBody1, inBody2, inManifold, est, ioSettings, 1.0f, 2);
+            float impulse = 0.0f;
+            for (float j : est.mContactImpulse) {
+                if (j > 0.0f && std::isfinite(j)) impulse += j;
+            }
+            const float netImpulse = bestClosing > 0.0f ? impulse * (netClosing / bestClosing) : 0.0f;
+            if (!(netImpulse >= kMinImpactImpulse) || !std::isfinite(netImpulse)) return;
+
+            const int32_t h1 = unpackHandle(u1);
+            const int32_t h2 = unpackHandle(u2);
+            int32_t handleA = -1;
+            int32_t handleB = -1;
+            uint8_t kindB = kKindFixed;
+            if (kind1 == kKindLoose && kind2 == kKindLoose) {
+                if (h1 <= h2) {
+                    handleA = h1;
+                    handleB = h2;
+                } else {
+                    handleA = h2;
+                    handleB = h1;
+                }
+                kindB = kKindLoose;
+            } else if (kind1 == kKindLoose) {
+                handleA = h1;
+                handleB = h2;
+                kindB = kind2;
+            } else {
+                handleA = h2;
+                handleB = h1;
+                kindB = kind1;
+            }
+            if (handleA < 0) return;
+
+            VowsContact entry{};
+            entry.handleA = handleA;
+            entry.handleB = handleB;
+            entry.kindB = kindB;
+            entry.persisted = persisted ? 1u : 0u;
+            entry.pad = 0;
+            entry.pos[0] = static_cast<float>(bestPos.GetX());
+            entry.pos[1] = static_cast<float>(bestPos.GetY());
+            entry.pos[2] = static_cast<float>(bestPos.GetZ());
+            entry.normalSpeed = netClosing;
+            entry.impulse = netImpulse;
+            if (!std::isfinite(entry.pos[0] + entry.pos[1] + entry.pos[2])) return;
+
+            for (int32_t i = 0; i < world->contactCount; ++i) {
+                VowsContact &cur = world->contacts[static_cast<size_t>(i)];
+                if (cur.handleA == entry.handleA &&
+                    cur.handleB == entry.handleB &&
+                    cur.kindB == entry.kindB) {
+                    if (entry.normalSpeed > cur.normalSpeed) {
+                        uint8_t mergedPersisted = (cur.persisted && entry.persisted) ? 1u : 0u;
+                        cur = entry;
+                        cur.persisted = mergedPersisted;
+                    } else if (!entry.persisted) {
+                        cur.persisted = 0;
+                    }
+                    return;
+                }
+            }
+            if (world->contactCount < kMaxStepContacts) {
+                world->contacts[static_cast<size_t>(world->contactCount++)] = entry;
+                return;
+            }
+            int32_t weakest = 0;
+            for (int32_t i = 1; i < kMaxStepContacts; ++i) {
+                if (world->contacts[static_cast<size_t>(i)].impulse <
+                    world->contacts[static_cast<size_t>(weakest)].impulse) {
+                    weakest = i;
+                }
+            }
+            if (entry.impulse > world->contacts[static_cast<size_t>(weakest)].impulse) {
+                world->contacts[static_cast<size_t>(weakest)] = entry;
+            }
+        }
+
+        void OnContactAdded(
+            const JPH::Body &inBody1,
+            const JPH::Body &inBody2,
+            const JPH::ContactManifold &inManifold,
+            JPH::ContactSettings &ioSettings) override {
+            record(inBody1, inBody2, inManifold, ioSettings, false);
+        }
+
+        void OnContactPersisted(
+            const JPH::Body &inBody1,
+            const JPH::Body &inBody2,
+            const JPH::ContactManifold &inManifold,
+            JPH::ContactSettings &ioSettings) override {
+            record(inBody1, inBody2, inManifold, ioSettings, true);
+        }
+    };
+    LooseContactListener contactListener;
 
     VowsWorld() {
         using namespace JPH;
+        contactListener.world = this;
         layers.MapObjectToBroadPhaseLayer(fixedLayer, BroadPhaseLayer(0));
         layers.MapObjectToBroadPhaseLayer(propLayer, BroadPhaseLayer(1));
         layers.MapObjectToBroadPhaseLayer(playerLayer, BroadPhaseLayer(1));
@@ -113,6 +294,10 @@ struct VowsWorld {
         BodyCreationSettings floor(new BoxShape(Vec3(100,.5f,100)), RVec3(0,-.5f,0),
                                    Quat::sIdentity(), EMotionType::Static, fixedLayer);
         physics.GetBodyInterface().CreateAndAddBody(floor, EActivation::DontActivate);
+    }
+
+    ~VowsWorld() {
+        physics.SetContactListener(nullptr);
     }
 };
 
@@ -144,10 +329,11 @@ void wakeNearBounds(VowsWorld *world, const JPH::AABox &bounds) {
     world->physics.GetBodyInterface().ActivateBodiesInAABox(box, bpFilter, objFilter);
 }
 
-int32_t addBody(VowsWorld *world, const JPH::BodyCreationSettings &settings) {
+int32_t addBody(VowsWorld *world, const JPH::BodyCreationSettings &settings, uint8_t kind) {
     using namespace JPH;
     if (!world || world->boxes.size() >= 4096) return -1;
-    auto id = world->physics.GetBodyInterface().CreateAndAddBody(settings,
+    auto &bodies = world->physics.GetBodyInterface();
+    auto id = bodies.CreateAndAddBody(settings,
         settings.mMotionType == EMotionType::Dynamic ? EActivation::Activate : EActivation::DontActivate);
     if (id.IsInvalid()) return -1;
     if (settings.mMotionType == EMotionType::Static) {
@@ -166,6 +352,10 @@ int32_t addBody(VowsWorld *world, const JPH::BodyCreationSettings &settings) {
     do {
         handle = static_cast<int32_t>(nextHandle.fetch_add(1, std::memory_order_relaxed) & 0x7fffffffu);
     } while (!world->boxes.emplace(handle, id).second);
+    bodies.SetUserData(id, packUserData(kind, handle));
+    if (kind == kKindLoose && world->looseCount++ == 0) {
+        world->physics.SetContactListener(&world->contactListener);
+    }
     return handle;
 }
 }
@@ -189,7 +379,7 @@ int32_t vows_world_box(VowsWorld *world, float x, float y, float z, float hx, fl
     settings.mFriction = .55f;
     settings.mRestitution = .16f;
     if (dynamicBody) settings.mMotionQuality = EMotionQuality::LinearCast;
-    return addBody(world, settings);
+    return addBody(world, settings, dynamicBody ? kKindProp : kKindFixed);
 }
 
 int32_t vows_world_cylinder(VowsWorld *world, float x, float y, float z, float halfHeight, float radius) {
@@ -201,7 +391,7 @@ int32_t vows_world_cylinder(VowsWorld *world, float x, float y, float z, float h
         Quat::sIdentity(), EMotionType::Static, fixedLayer);
     settings.mFriction = .55f;
     settings.mRestitution = .16f;
-    return addBody(world, settings);
+    return addBody(world, settings, kKindFixed);
 }
 
 namespace {
@@ -381,7 +571,7 @@ int32_t vows_world_hull(
     if (!applyDynamicProps(settings, vel6, resolvedMass, friction, restitution, linearDamping, angularDamping)) {
         return -1;
     }
-    int32_t id = addBody(world, settings);
+    int32_t id = addBody(world, settings, kKindLoose);
     if (id >= 0 && outMass) *outMass = resolvedMass;
     return id;
 }
@@ -408,7 +598,7 @@ int32_t vows_world_sphere(
     if (!applyDynamicProps(settings, vel6, mass, friction, restitution, linearDamping, angularDamping)) {
         return -1;
     }
-    return addBody(world, settings);
+    return addBody(world, settings, kKindLoose);
 }
 
 // Local origin is the base of the fixture. Keep the centre of mass calculated
@@ -433,7 +623,7 @@ int32_t vows_world_topple(VowsWorld *world, float x, float z, float dx, float dz
     settings.mFriction=.68f;
     settings.mLinearVelocity=Vec3(1.24f*dx,0,1.24f*dz);
     settings.mAngularVelocity=Vec3(2.65f*dz,0,-2.65f*dx);
-    return addBody(world, settings);
+    return addBody(world, settings, kKindProp);
 }
 
 int32_t vows_world_detach(VowsWorld *world, int32_t parent, float x, float y, float z, float radius, float halfHeight) {
@@ -451,7 +641,7 @@ int32_t vows_world_detach(VowsWorld *world, int32_t parent, float x, float y, fl
     settings.mFriction=.62f;
     settings.mAngularDamping=1.25f;
     settings.mRestitution=.08f;
-    return addBody(world, settings);
+    return addBody(world, settings, kKindProp);
 }
 
 int32_t vows_world_impulse(VowsWorld *world, int32_t handle, float ix, float iy, float iz, float px, float py, float pz) {
@@ -480,9 +670,14 @@ void vows_world_remove(VowsWorld *world, int32_t handle) {
         }
     }
     auto &bodies = world->physics.GetBodyInterface();
+    bool wasLoose = unpackKind(bodies.GetUserData(entry->second)) == kKindLoose;
     bodies.RemoveBody(entry->second);
     bodies.DestroyBody(entry->second);
     world->boxes.erase(entry);
+    if (wasLoose && world->looseCount > 0 && --world->looseCount == 0) {
+        world->physics.SetContactListener(nullptr);
+        world->contactCount = 0;
+    }
     if (hasBounds) wakeNearBounds(world, wakeBox);
 }
 
@@ -665,6 +860,7 @@ void vows_world_sync_characters(
             BodyCreationSettings settings(shape, targetPos, targetRot, EMotionType::Kinematic, npcLayer);
             settings.mFriction = 0.45f;
             settings.mRestitution = 0.12f;
+            settings.mUserData = packUserData(kKindActor, -1);
             BodyID id = bodies.CreateAndAddBody(settings, EActivation::DontActivate);
             if (id.IsInvalid()) continue;
             AABox bounds;
@@ -799,6 +995,7 @@ void vows_world_step_ex(
                                     EMotionType::Kinematic, playerLayer);
         player.mFriction = 0.45f;
         player.mRestitution = 0.12f;
+        player.mUserData = packUserData(kKindActor, -1);
         world->player = bodies.CreateAndAddBody(player, EActivation::DontActivate);
         world->playerHeight = clampedH;
         world->playerMoving = false;
@@ -840,7 +1037,28 @@ void vows_world_step_ex(
             world->playerMoving = false;
         }
     }
-    world->physics.Update(dt, std::max(1, int(std::ceil(dt * 60 - .0001f))), &world->temp, &world->jobs);
+    world->contactCount = 0;
+    const int subSteps = std::max(1, int(std::ceil(dt * 60 - .0001f)));
+    world->stepDt = dt / static_cast<float>(subSteps);
+    world->physics.Update(dt, subSteps, &world->temp, &world->jobs);
+}
+
+int32_t vows_world_take_contacts(VowsWorld *world, VowsContact *out, int32_t capacity) {
+    if (!world || world->contactCount <= 0) return 0;
+    if (!out || capacity <= 0) {
+        world->contactCount = 0;
+        return 0;
+    }
+    const int32_t n = std::min(world->contactCount, capacity);
+    for (int32_t i = 0; i < n; ++i) {
+        out[i] = world->contacts[static_cast<size_t>(i)];
+    }
+    world->contactCount = 0;
+    return n;
+}
+
+void vows_world_clear_contacts(VowsWorld *world) {
+    if (world) world->contactCount = 0;
 }
 
 int32_t vows_world_pose(VowsWorld *world, int32_t handle, float *out) {

@@ -106,6 +106,21 @@ int32_t vows_world_velocity(VowsWorld *world, int32_t handle, float *out6);
 // Moves a dynamic body to pose7 (px,py,pz,qx,qy,qz,qw) with vel6 (vx,vy,vz,wx,wy,wz) and wakes it.
 int32_t vows_world_teleport(VowsWorld *world, int32_t handle, const float *pose7, const float *vel6);
 
+typedef struct VowsContact {
+    int32_t handleA;
+    int32_t handleB;
+    uint8_t kindB;     // 0 = fixed, 1 = loose custom, 2 = other dynamic prop, 3 = player/npc
+    uint8_t persisted; // 0 = OnContactAdded, 1 = OnContactPersisted
+    uint16_t pad;
+    float pos[3];
+    float normalSpeed;
+    float impulse;
+} VowsContact;
+
+// Drains real contact impacts for custom loose bodies from the most recent step.
+int32_t vows_world_take_contacts(VowsWorld *world, VowsContact *out, int32_t capacity);
+void vows_world_clear_contacts(VowsWorld *world);
+
 // Legacy single-game-thread API (preserved for the wedding Swift app).
 // Single game thread, metres, Y up. Reset invalidates all handles.
 void vows_reset(void);

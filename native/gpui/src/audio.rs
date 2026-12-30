@@ -23,6 +23,7 @@ use std::{
 
 type Clip = &'static [u8];
 mod cadence;
+mod impacts;
 mod pressure;
 mod shot;
 mod tools;
@@ -175,6 +176,7 @@ struct Listener {
     rustle: Option<(f32, Vec2)>,
     shoe: [i32; CAST],
     pressure: pressure::Pressure,
+    impacts: impacts::Impacts,
     falls: [(bool, f32); CAST],
     guarding: [(f32, bool); CAST],
 }
@@ -199,6 +201,7 @@ impl Default for Listener {
             rustle: None,
             shoe: [0; CAST],
             pressure: Default::default(),
+            impacts: Default::default(),
             falls: [(false, 0.); CAST],
             guarding: [(0., false); CAST],
         }
@@ -478,6 +481,7 @@ impl Listener {
                 mix.emit(v.clip, v.gain, v.speed);
             }
         }
+        self.impacts.hear(g, &mut mix, entering);
         if mix.flow > 0. {
             let placed = g
                 .mood
@@ -743,6 +747,7 @@ impl Audio {
     }
     pub fn silence(&mut self) {
         self.listener.pressure = Default::default();
+        self.listener.impacts.reset();
         if let Some(out) = &self.output {
             out.live.store(false, Ordering::Relaxed);
         }
@@ -767,6 +772,7 @@ impl Audio {
             self.listener.swing,
             self.listener.launch,
             self.listener.pressure,
+            self.listener.impacts,
         );
         let mut mix = self.listener.hear(g);
         if self.muted {
@@ -782,6 +788,7 @@ impl Audio {
                 self.listener.swing,
                 self.listener.launch,
                 self.listener.pressure,
+                self.listener.impacts,
             ) = previous;
             return;
         }

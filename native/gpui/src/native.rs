@@ -41,6 +41,22 @@ pub(crate) struct CharacterProxy {
 }
 const _: () = assert!(size_of::<CharacterProxy>() == 84 && align_of::<CharacterProxy>() == 4);
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PhysicsContact {
+    pub handle_a: i32,
+    pub handle_b: i32,
+    pub kind_b: u8,
+    pub persisted: u8,
+    pub pad: u16,
+    pub pos: [f32; 3],
+    pub normal_speed: f32,
+    pub impulse: f32,
+}
+const _: () = assert!(size_of::<PhysicsContact>() == 32 && align_of::<PhysicsContact>() == 4);
+pub(crate) const CONTACT_KIND_LOOSE: u8 = 1;
+pub(crate) const CONTACT_KIND_ACTOR: u8 = 3;
+
 unsafe extern "C" {
     fn reception_start(partner: i32, deadline: i32) -> Reception;
     fn reception_step(r: *const Reception, event: i32) -> Reception;
@@ -171,6 +187,12 @@ unsafe extern "C" {
         pose7: *const f32,
         vel6: *const f32,
     ) -> i32;
+    fn vows_world_take_contacts(
+        world: *mut VowsWorld,
+        out: *mut PhysicsContact,
+        capacity: i32,
+    ) -> i32;
+    fn vows_world_clear_contacts(world: *mut VowsWorld);
     fn vows_wind(x: f32, z: f32, t: f32) -> f32;
 }
 
@@ -478,6 +500,15 @@ impl Layer {
     fn teleport(&self, id: i32, pose7: &[f32; 7], vel6: &[f32; 6]) -> bool {
         unsafe { vows_world_teleport(self.0.as_ptr(), id, pose7.as_ptr(), vel6.as_ptr()) == 1 }
     }
+    fn take_contacts(&self, out: &mut [PhysicsContact]) -> usize {
+        unsafe {
+            vows_world_take_contacts(self.0.as_ptr(), out.as_mut_ptr(), out.len() as i32).max(0)
+                as usize
+        }
+    }
+    fn clear_contacts(&self) {
+        unsafe { vows_world_clear_contacts(self.0.as_ptr()) }
+    }
 }
 impl Drop for Layer {
     fn drop(&mut self) {
@@ -666,6 +697,12 @@ impl Physics {
         let pose7 = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w];
         let vel6 = [vel.x, vel.y, vel.z, spin.x, spin.y, spin.z];
         self.active().teleport(id, &pose7, &vel6)
+    }
+    pub(crate) fn take_contacts(&self, out: &mut [PhysicsContact]) -> usize {
+        self.active().take_contacts(out)
+    }
+    pub(crate) fn clear_contacts(&self) {
+        self.active().clear_contacts()
     }
 }
 #[cfg(test)]

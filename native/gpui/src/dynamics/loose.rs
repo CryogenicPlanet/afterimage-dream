@@ -153,6 +153,94 @@ enum PreparedCollider {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum AcousticMaterial {
+    Glass,
+    #[default]
+    Wood,
+    Ceramic,
+    Metal,
+}
+
+impl AcousticMaterial {
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Wood => 0,
+            Self::Ceramic => 1,
+            Self::Metal => 2,
+            Self::Glass => 3,
+        }
+    }
+
+    pub(crate) const fn combine(self, other: Self) -> Self {
+        if self.rank() >= other.rank() {
+            self
+        } else {
+            other
+        }
+    }
+}
+
+fn part_acoustic(m: Material) -> (AcousticMaterial, bool) {
+    match m {
+        Material::Glass
+        | Material::Clear
+        | Material::Prism
+        | Material::Opal
+        | Material::Light
+        | Material::Fibre => (AcousticMaterial::Glass, false),
+        Material::Metal | Material::Gold | Material::Brass => (AcousticMaterial::Metal, false),
+        Material::Porcelain | Material::Stone | Material::Sand => {
+            (AcousticMaterial::Ceramic, matches!(m, Material::Sand))
+        }
+        Material::Wood | Material::Ink => (AcousticMaterial::Wood, false),
+        Material::Velvet
+        | Material::Canvas
+        | Material::Denim
+        | Material::Leaf
+        | Material::Leather => (AcousticMaterial::Wood, true),
+    }
+}
+
+fn acoustic_profile(design: &Design, surface: &Alteration) -> (AcousticMaterial, bool) {
+    if design.parts.is_empty() {
+        return if surface.metal.is_some_and(|m| m >= 0.7) {
+            (AcousticMaterial::Metal, false)
+        } else {
+            (AcousticMaterial::Wood, false)
+        };
+    }
+    let mut counts = [0_usize; 4];
+    let mut soft = 0_usize;
+    for part in &design.parts {
+        let (mat, is_soft) = part_acoustic(part.finish);
+        counts[mat.rank() as usize] += 1;
+        if is_soft {
+            soft += 1;
+        }
+    }
+    let order = [
+        AcousticMaterial::Wood,
+        AcousticMaterial::Ceramic,
+        AcousticMaterial::Metal,
+        AcousticMaterial::Glass,
+    ];
+    let mut chosen = AcousticMaterial::Wood;
+    let mut best = 0_usize;
+    for mat in order {
+        let n = counts[mat.rank() as usize];
+        // Break ties toward the more resonant material (Glass > Metal > Ceramic > Wood).
+        if n >= best && n > 0 {
+            best = n;
+            chosen = mat;
+        }
+    }
+    if surface.metal.is_some_and(|m| m >= 0.7) && chosen != AcousticMaterial::Glass {
+        return (AcousticMaterial::Metal, false);
+    }
+    (chosen, soft * 2 >= design.parts.len())
+}
+
 struct PreparedLoose {
     mesh: Rc<Asset>,
     scale: f32,
@@ -162,6 +250,8 @@ struct PreparedLoose {
     world_xz_max: Vec2,
     collider: PreparedCollider,
     surface: Alteration,
+    acoustic: AcousticMaterial,
+    damped: bool,
     spec: LooseSpec,
 }
 
@@ -595,6 +685,7 @@ fn prepare(prop: &Prop, validate_hull: bool) -> Result<PreparedLoose> {
         "Keep loose prop geometry inside the scene."
     );
 
+    let (acoustic, damped) = acoustic_profile(effective, &surface);
     Ok(PreparedLoose {
         mesh: Rc::new(mesh),
         scale,
@@ -604,6 +695,8 @@ fn prepare(prop: &Prop, validate_hull: bool) -> Result<PreparedLoose> {
         world_xz_max,
         collider,
         surface,
+        acoustic,
+        damped,
         spec: spec.clone(),
     })
 }
@@ -652,11 +745,15 @@ pub(crate) struct CustomBody {
     pub(crate) bounds_max: Vec3,
     pub(crate) sphere_radius: Option<f32>,
     pub(crate) mass: f32,
+    pub(crate) acoustic: AcousticMaterial,
+    pub(crate) damped: bool,
     pub(crate) surface: Alteration,
 }
 
 pub(super) struct Repaint {
     surface: Alteration,
+    acoustic: AcousticMaterial,
+    damped: bool,
     mesh: Option<Rc<Asset>>,
 }
 
@@ -664,6 +761,7 @@ impl CustomBody {
     pub(super) fn repaint(&self, old: &Prop, next: &Prop) -> Result<Repaint> {
         let design = next.design.as_ref().context("Missing loose design")?;
         let (surface, powered) = coating(next, design);
+        let (acoustic, damped) = acoustic_profile(powered.as_ref().unwrap_or(design), &surface);
         // A lamp inside a larger model owns its glow. Only its changes
         // need new vertices. Shape, silhouette and local basis are identical.
         let mesh = if old.finish.glow != next.finish.glow
@@ -674,11 +772,18 @@ impl CustomBody {
         } else {
             None
         };
-        Ok(Repaint {surface, mesh})
+        Ok(Repaint {
+            surface,
+            acoustic,
+            damped,
+            mesh,
+        })
     }
 
     pub(super) fn apply_repaint(&mut self, paint: Repaint) {
         self.surface = paint.surface;
+        self.acoustic = paint.acoustic;
+        self.damped = paint.damped;
         if let Some(mesh) = paint.mesh {
             self.mesh_id = mesh_id();
             // Powered and unpowered finishes may batch different faces
@@ -774,6 +879,8 @@ impl CustomBody {
             bounds_max: prep.bounds_max - local_offset,
             sphere_radius,
             mass,
+            acoustic: prep.acoustic,
+            damped: prep.damped,
             surface: prep.surface,
         };
         Some((id, pose, size, body))

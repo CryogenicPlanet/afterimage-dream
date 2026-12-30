@@ -15,7 +15,7 @@ use crate::{
     fire::Fire,
     geometry::*,
     hotel::{Hotel, gift, luggage},
-    native::Physics,
+    native::{CONTACT_KIND_ACTOR, CONTACT_KIND_LOOSE, Physics, PhysicsContact},
     navigation::{Routes, Solid},
     stage::LightPoint,
 };
@@ -23,6 +23,81 @@ use anyhow::Result;
 use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 
 const TAPER_RADIUS: f32 = 0.031;
+const IMPACT_CAP: usize = 32;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LooseImpact {
+    pub(crate) serial: u64,
+    pub(crate) time: f32,
+    pub(crate) handle_a: i32,
+    pub(crate) handle_b: i32,
+    pub(crate) kind_b: u8,
+    pub(crate) persisted: bool,
+    pub(crate) material: loose::AcousticMaterial,
+    pub(crate) damped: bool,
+    pub(crate) pos: Vec3,
+    pub(crate) normal_speed: f32,
+    pub(crate) impulse: f32,
+    pub(crate) effective_mass: f32,
+}
+
+struct ImpactLog {
+    ring: [LooseImpact; IMPACT_CAP],
+    write: usize,
+    len: usize,
+    serial: u64,
+}
+
+impl Default for ImpactLog {
+    fn default() -> Self {
+        Self {
+            ring: [LooseImpact::default(); IMPACT_CAP],
+            write: 0,
+            len: 0,
+            serial: 0,
+        }
+    }
+}
+
+impl ImpactLog {
+    fn push(&mut self, mut impact: LooseImpact) {
+        self.serial = self.serial.wrapping_add(1);
+        impact.serial = self.serial;
+        self.ring[self.write] = impact;
+        self.write = (self.write + 1) % IMPACT_CAP;
+        self.len = (self.len + 1).min(IMPACT_CAP);
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn invalidate_handle(&mut self, handle: i32) {
+        let start = (self.write + IMPACT_CAP - self.len) % IMPACT_CAP;
+        for i in 0..self.len {
+            let slot = &mut self.ring[(start + i) % IMPACT_CAP];
+            if slot.handle_a == handle
+                || (slot.kind_b == CONTACT_KIND_LOOSE && slot.handle_b == handle)
+            {
+                slot.handle_a = -1;
+            }
+        }
+    }
+
+    fn since(&self, cursor: u64) -> impl Iterator<Item = LooseImpact> + '_ {
+        let unread = self.serial.wrapping_sub(cursor);
+        let count = if unread == 0 || unread > u64::MAX / 2 || self.len == 0 {
+            0
+        } else {
+            unread.min(self.len as u64) as usize
+        };
+        let start = (self.write + IMPACT_CAP - count) % IMPACT_CAP;
+        (0..count).filter_map(move |i| {
+            let item = self.ring[(start + i) % IMPACT_CAP];
+            (item.handle_a >= 0).then_some(item)
+        })
+    }
+}
 
 /// Local position and side of a loose body, stand or one of its tapers.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,6 +314,8 @@ pub struct Dynamics {
     characters: characters::CharacterProxies,
     pub stands: Vec<Stand>,
     pub bodies: Vec<Loose>,
+    custom_loose: usize,
+    impacts: ImpactLog,
     pub fire: Fire,
     pub flight: crate::flight::Flight,
     pub snow: crate::precipitation::Snowpack,
@@ -265,6 +342,8 @@ impl Dynamics {
             characters: Default::default(),
             stands: vec![],
             bodies,
+            custom_loose: 0,
+            impacts: Default::default(),
             fire: Fire::new(),
             flight: Default::default(),
             snow: Default::default(),
@@ -364,6 +443,7 @@ impl Dynamics {
         for stand in old {
             stand.remove(engine);
         }
+        let impacts = &mut self.impacts;
         let mut slots = keep.into_iter();
         self.bodies.retain_mut(|body| {
             let next = slots.next().unwrap();
@@ -371,6 +451,9 @@ impl Dynamics {
                 return true;
             }
             let Some((prop, paint)) = next else {
+                if body.custom.is_some() {
+                    impacts.invalidate_handle(body.id);
+                }
                 engine.remove(body.id);
                 return false;
             };
@@ -381,6 +464,8 @@ impl Dynamics {
             true
         });
         self.bodies.extend(new_bodies);
+        self.custom_loose = self.bodies.iter().filter(|b| b.custom.is_some()).count();
+        self.engine.clear_contacts();
         Ok(())
     }
     /// Moving bodies are absent from the static navigation mesh. Test
@@ -482,7 +567,69 @@ impl Dynamics {
             std::mem::replace(s, replacement).remove(&self.engine);
             changed = true;
         }
+        if changed {
+            self.engine.clear_contacts();
+            self.impacts.clear();
+        }
         changed
+    }
+    pub(crate) fn impact_serial(&self) -> u64 {
+        self.impacts.serial
+    }
+    pub(crate) fn impacts_since(&self, cursor: u64) -> impl Iterator<Item = LooseImpact> + '_ {
+        self.impacts.since(cursor)
+    }
+    fn collect_impacts(&mut self, time: f32) {
+        let mut raw = [PhysicsContact::default(); 24];
+        let n = self.engine.take_contacts(&mut raw);
+        if n == 0 {
+            return;
+        }
+        for c in &raw[..n] {
+            let Some(a) = self
+                .bodies
+                .iter()
+                .find(|b| b.id == c.handle_a)
+                .and_then(|b| b.custom.as_ref())
+            else {
+                continue;
+            };
+            let (material, damped, effective_mass) = if c.kind_b == CONTACT_KIND_LOOSE {
+                let Some(b) = self
+                    .bodies
+                    .iter()
+                    .find(|b| b.id == c.handle_b)
+                    .and_then(|b| b.custom.as_ref())
+                else {
+                    continue;
+                };
+                (
+                    a.acoustic.combine(b.acoustic),
+                    a.damped && b.damped,
+                    (a.mass * b.mass) / (a.mass + b.mass).max(1e-4),
+                )
+            } else {
+                (a.acoustic, a.damped || c.kind_b == CONTACT_KIND_ACTOR, a.mass)
+            };
+            let pos = Vec3::from(c.pos);
+            if !pos.is_finite() || !c.normal_speed.is_finite() || !c.impulse.is_finite() {
+                continue;
+            }
+            self.impacts.push(LooseImpact {
+                serial: 0,
+                time,
+                handle_a: c.handle_a,
+                handle_b: c.handle_b,
+                kind_b: c.kind_b,
+                persisted: c.persisted != 0,
+                material,
+                damped,
+                pos,
+                normal_speed: c.normal_speed,
+                impulse: c.impulse,
+                effective_mass,
+            });
+        }
     }
     pub fn extinguish(&mut self) -> bool {
         let mut changed = self.fire.burning();
@@ -511,6 +658,9 @@ impl Dynamics {
         self.engine.step_ex(dt, p, feet, player_height, player_teleport);
         for b in &mut self.bodies {
             b.pose = self.engine.pose(b.id);
+        }
+        if self.custom_loose > 0 {
+            self.collect_impacts(time);
         }
         for s in &mut self.stands {
             s.step(&self.engine, &mut self.fire, dt);
@@ -591,5 +741,39 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn impact_log_handles_ring_overflow_clear_and_handle_invalidation() {
+        let mut log = ImpactLog::default();
+        let make = |handle_a: i32, handle_b: i32, kind_b: u8| LooseImpact {
+            handle_a,
+            handle_b,
+            kind_b,
+            ..Default::default()
+        };
+        for i in 0..70_i32 {
+            log.push(make(i, -1, 0));
+        }
+        assert_eq!(log.serial, 70);
+        // Overflow > 2 * IMPACT_CAP must still return the 32 most recent entries in order.
+        let recent: Vec<u64> = log.since(0).map(|x| x.serial).collect();
+        let expected: Vec<u64> = (39..=70).collect();
+        assert_eq!(recent, expected);
+        // Cursor ahead of serial (e.g. world reset) returns empty instead of wrapping.
+        assert_eq!(log.since(99).count(), 0);
+        // Invalidating a removed custom body drops both handle_a and loose handle_b entries.
+        log.push(make(200, 201, CONTACT_KIND_LOOSE));
+        log.push(make(202, 200, CONTACT_KIND_LOOSE));
+        log.push(make(203, 200, 0));
+        log.invalidate_handle(200);
+        let kept: Vec<i32> = log.since(70).map(|x| x.handle_a).collect();
+        assert_eq!(kept, vec![203]);
+        // Clear hides old entries while preserving monotonic serials.
+        log.clear();
+        assert_eq!(log.since(0).count(), 0);
+        log.push(make(300, -1, 0));
+        let after_clear: Vec<(u64, i32)> = log.since(0).map(|x| (x.serial, x.handle_a)).collect();
+        assert_eq!(after_clear, vec![(74, 300)]);
     }
 }
