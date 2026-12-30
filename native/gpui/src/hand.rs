@@ -17,7 +17,7 @@ use crate::{
     equipment::Tool,
     geometry::{Batch, Paint, Shape, hash, transform},
 };
-pub(crate) use brace::Brace;
+pub(crate) use brace::{Brace, Handle};
 use form::Model;
 use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};

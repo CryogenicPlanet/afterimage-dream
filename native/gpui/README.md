@@ -115,6 +115,17 @@ An action runs later in its own world snapshot. It can use the current scene and
 
 Rules can use loops, functions, arithmetic and the game's scene operations. The engine checks the geometry, occupancy, people and active layer. Rule source is limited to 12 KiB, a handheld design to 24 KiB of serialized geometry instructions, and its click body to 2400 UTF-8 bytes. The script has no filesystem or network APIs. A new engine capability still requires native support.
 
+### Draw a handgrip
+
+The game takes cross-sections through a handheld design and fits the glove around a straight stem at either end. Leave about 10 cm of clear handle, 2–5 cm across, after fitting. If the design has no handle, the hand holds it on a small socket. For a tall upright instrument, draw the shaft along +Y, leave room to grasp it about 24 cm below the top, and specify only its length. This one changes the pace of the room.
+
+```js
+js: wield("Storm glass", [
+  spindle([0,-.37,0],[0,.27,0],[["wood",0,1,.015],["brass",.91,.98,.018]]),
+  oval("prism",[0,.3,0],[.1,.1,.1])
+], "timeScale(w.timeScale === .5 ? 1 : .5)", {length:.72})
+```
+
 ### Look through a lens
 
 Ask for binoculars or a table telescope. Click or press V to use a handheld instrument. E operates a control in reach, otherwise it lowers the lens. Esc always lowers it during play. Stowing the held tool with X lowers it too.

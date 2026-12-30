@@ -120,8 +120,8 @@ struct Round {
 /// Seat a one-handed emitter on its actual crown, even on a hollow
 /// hoop or an offset stem. Prefer a centre point on a flat cap, then the
 /// nearest top edge or tip. Never average across holes in the mesh.
-fn crown(mesh: &Asset, turn: Mat4, low: Vec3, high: Vec3) -> Vec3 {
-    let goal = ((low + high) * 0.5).with_y(high.y);
+fn crown(mesh: &Asset, turn: Mat4, low: Vec3, high: Vec3, hanging: bool) -> Vec3 {
+    let goal = ((low + high) * 0.5).with_y(if hanging { low.y } else { high.y });
     let mut best = low;
     let mut cost = f32::INFINITY;
     let tol = 1.0e-5_f32 * (high - low).max_element();
@@ -130,7 +130,7 @@ fn crown(mesh: &Asset, turn: Mat4, low: Vec3, high: Vec3) -> Vec3 {
             |i: u32| turn.transform_point3(Vec3::from_array(part.vertices[i as usize].position));
         for tri in part.indices.as_chunks::<3>().0 {
             let [a, b, c] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
-            let top = |p: Vec3| p.y >= high.y - tol;
+            let top = |p: Vec3| (p.y - goal.y).abs() <= tol;
             if top(a) && top(b) && top(c) {
                 let left = |p: Vec3, q: Vec3| (q - p).xz().perp_dot((goal - p).xz());
                 let d = vec3(left(a, b), left(b, c), left(c, a));
@@ -225,10 +225,38 @@ impl Blueprint {
             "The tool needs a visible surface."
         );
         let (mut joints, swept_span) = self.moving_meshes(&mesh, (low + high) * 0.5, span)?;
-        let (fit, brace, tip) = if let Some(hold) = &self.hold {
+        // A length alone can describe a staff. Preserve explicitly anchored,
+        // ballistic and contact tools on the two-handed aiming path.
+        let upright = match self.hold {
+            None => Some(0.279),
+            Some(Hold::Braced {
+                grip: None,
+                muzzle: None,
+                length: Some(l),
+                ..
+            }) if (0.3..=1.45).contains(&l)
+                && (high.y - low.y) >= span * 0.98
+                && (high - low).xz().max_element() < 0.58 * span =>
+            {
+                Some(l)
+            }
+            _ => None,
+        };
+        let (fit, mount, tip) = if let Some(length) = upright
+            && matches!(self.on_use, Use::Script(_))
+            && self.beam.is_none()
+            && self.read_from.is_none()
+            && joints.is_empty()
+            && !self.design.suspended
+            && let Some((fit, hand)) =
+                crate::hand::Handle::fit(&mesh, low, high, length / swept_span)
+        {
+            let tip = fit.transform_point3(crown(&mesh, Mat4::IDENTITY, low, high, hand.hanging));
+            (fit, Mount::Gripped(hand), tip)
+        } else if let Some(hold) = &self.hold {
             let (fit, brace) = crate::hand::Brace::fit(hold, &mesh, low, high)?;
             let tip = fit.transform_point3(brace.muzzle);
-            (fit, Some(brace), tip)
+            (fit, Mount::Braced(brace), tip)
         } else {
             // Seat the lowest part on the brass socket. An asymmetric head
             // should not pull the handle sideways out of the fingers.
@@ -277,22 +305,24 @@ impl Blueprint {
                 * Mat4::from_translation(-foot);
             // The emitter sits on the upper rim as held, even on a
             // horizontal dial that has been raised to face the reader.
-            let tip = fit.transform_point3(crown(&mesh, turn, low, high));
-            (fit * turn, None, tip)
+            let tip = fit.transform_point3(crown(&mesh, turn, low, high, false));
+            (fit * turn, Mount::Socket, tip)
         };
-        let detailed = matches!(
-            &self.hold,
-            Some(Hold::Braced {
-                detail: None | Some(true),
-                ..
-            })
-        );
+        let braced = matches!(mount, Mount::Braced(_));
+        let detailed = braced
+            && matches!(
+                &self.hold,
+                Some(Hold::Braced {
+                    detail: None | Some(true),
+                    ..
+                })
+            );
         // Fit the fixed support after the hands and muzzle. Leave animated
         // clearances and working actions to their own fitters.
         let support = if !self.design.suspended
             && joints.is_empty()
             && matches!(self.on_use, Use::Script(_))
-            && (self.hold.is_none() || detailed)
+            && (!braced || detailed)
         {
             crate::hand::socket::fit(
                 &self.design.parts,
@@ -326,12 +356,19 @@ impl Blueprint {
             name: self.design.name.clone(),
             mesh: Rc::new(mesh),
             fit,
-            brace,
+            mount,
             rule: self.on_use.clone(),
             beam: self.beam,
             uses: 0,
         })
     }
+}
+
+#[derive(Debug)]
+enum Mount {
+    Socket,
+    Gripped(crate::hand::Handle),
+    Braced(crate::hand::Brace),
 }
 
 #[derive(Debug)]
@@ -343,7 +380,7 @@ pub struct Device {
     fit: Mat4,
     tip: Vec3,
     action: Option<crate::hand::Action>,
-    brace: Option<crate::hand::Brace>,
+    mount: Mount,
     rule: Use,
     pub(crate) beam: Option<Beam>,
     pub(crate) uses: u32,
@@ -361,25 +398,29 @@ impl Device {
     fn grip_and_slide(&self, held: &Equipment, time: f32, stride: f32, pace: f32) -> (Mat4, Vec3) {
         let firing = held.report.emission(self.id).is_some();
         let recoil = if firing { 0. } else { held.recoil };
-        let base = if let Some(brace) = &self.brace {
-            if let Some(stroke) = self.stroke() {
-                let rest = brace.pose(time, stride, pace, 0.);
-                return held.motion.map_or((rest, Vec3::ZERO), |motion| {
-                    let elapsed = motion.sample(time, held.next_use);
-                    stroke.grip(rest, self.tip, motion.depth, elapsed)
-                });
+        let base = match &self.mount {
+            Mount::Braced(brace) => {
+                if let Some(stroke) = self.stroke() {
+                    let rest = brace.pose(time, stride, pace, 0.);
+                    return held.motion.map_or((rest, Vec3::ZERO), |motion| {
+                        let elapsed = motion.sample(time, held.next_use);
+                        stroke.grip(rest, self.tip, motion.depth, elapsed)
+                    });
+                }
+                brace.pose(time, stride, pace, recoil)
             }
-            brace.pose(time, stride, pace, recoil)
-        } else {
-            let phase = time * 1.7;
-            let offset = vec3(
-                0.206 + 0.009 * pace * stride.sin(),
-                -0.168 + 0.004 * phase.sin() + 0.007 * pace * (stride * 2.).sin(),
-                -0.449 + 0.028 * (std::f32::consts::PI * recoil).sin(),
-            );
-            Mat4::from_translation(offset)
-                * Mat4::from_rotation_y(0.21 + 0.06 * phase.sin())
-                * Mat4::from_rotation_z(0.095 + 0.19 * (recoil * std::f32::consts::PI).sin())
+            Mount::Gripped(handle) => handle.pose(time, stride, pace, recoil),
+            Mount::Socket => {
+                let phase = time * 1.7;
+                let offset = vec3(
+                    0.206 + 0.009 * pace * stride.sin(),
+                    -0.168 + 0.004 * phase.sin() + 0.007 * pace * (stride * 2.).sin(),
+                    -0.449 + 0.028 * (std::f32::consts::PI * recoil).sin(),
+                );
+                Mat4::from_translation(offset)
+                    * Mat4::from_rotation_y(0.21 + 0.06 * phase.sin())
+                    * Mat4::from_rotation_z(0.095 + 0.19 * (recoil * std::f32::consts::PI).sin())
+            }
         };
         (base * held.report.kick(self.id), Vec3::ZERO)
     }
@@ -912,10 +953,10 @@ impl Equipment {
             if power > 0. {
                 light = nozzle.w_axis.truncate().extend(power);
             }
-            if let Some(brace) = &device.brace {
-                brace.draw(b, lens, grip * Mat4::from_translation(slide));
-            } else {
-                crate::hand::custom(b, pose);
+            match &device.mount {
+                Mount::Braced(brace) => brace.draw(b, lens, grip * Mat4::from_translation(slide)),
+                Mount::Gripped(handle) => handle.draw(b, lens, grip),
+                Mount::Socket => crate::hand::custom(b, pose),
             }
             let root = pose * device.fit;
             b.mover_with(

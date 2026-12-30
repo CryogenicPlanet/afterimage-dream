@@ -7,7 +7,7 @@ use super::report::ease;
 use crate::{equipment::Hold, geometry::Batch};
 use anyhow::{Context, Result, ensure};
 use dream_scenery::Asset;
-use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
+use glam::{EulerRot, Mat4, Quat, Vec3, Vec3Swizzles, vec3};
 use tailoring::{Grasp, Hand};
 
 #[derive(Debug)]
@@ -207,6 +207,130 @@ fn support(mesh: &Asset, grip: Vec3, scale: f32, length: f32) -> Option<Section>
         .flat_map(|r| [r, r - 0.035, r + 0.035])
         .filter(|&r| r >= 0.094 && r <= length - 0.05)
         .find_map(across)
+}
+
+/// A one-handed object with its own handle. The same glove, sleeve and
+/// two-link reach used for braced tools can follow an upright post too.
+#[derive(Debug)]
+pub(crate) struct Handle {
+    hand: Hand,
+    rest: Vec3,
+    pub(crate) hanging: bool,
+}
+
+impl Handle {
+    pub(crate) fn fit(mesh: &Asset, low: Vec3, high: Vec3, scale: f32) -> Option<(Mat4, Self)> {
+        let span = (high - low) * scale;
+        let staff = span.y >= 0.30 - 1e-5;
+        if span.y < 0.165 || (!staff && span.x.max(span.z) < 0.080) {
+            return None;
+        }
+        // Leave room for a pommel. A taper, ring or pair of parallel rails
+        // is not a grip just because a single cut fits between the fingers.
+        let candidate = |hanging: bool| {
+            let seat = if staff {
+                // Reach up the shaft so that the head remains in view.
+                high.y - (span.y * 0.71).min(0.244) / scale
+            } else if hanging {
+                high.y - 0.053 / scale
+            } else {
+                low.y + 0.053 / scale
+            };
+            let cut = |d: f32| section(mesh, 1, seat + d / scale);
+            let middle = cut(0.)?;
+            let grip = middle.center();
+            // A hanging tool needs its body below the hand. An offset tube
+            // on one edge of a wide base is more likely a spout.
+            if hanging && (grip - (high + low) * 0.5).xz().length() * scale > 0.045 {
+                return None;
+            }
+            let fits = |s: &Section| {
+                let size = (s.high - s.low) * scale;
+                (0.016..=0.054).contains(&size.x)
+                    && (0.016..=0.054).contains(&size.z)
+                    && size.x.max(size.z) < 2. * size.x.min(size.z)
+                    && (size - (middle.high - middle.low) * scale)
+                        .xz()
+                        .abs()
+                        .max_element()
+                        <= 0.009
+                    && (s.center() - grip).xz().length() * scale < 0.006
+            };
+            if !fits(&middle) || !fits(&cut(-0.034)?) || !fits(&cut(0.034)?) {
+                return None;
+            }
+            // The wider body must actually sit on the far side of the
+            // fingers, not across the hand or on an unseen antenna.
+            let clearance = 0.046 / scale;
+            for edge in [-0.046, 0.046] {
+                if let Some(slice) = cut(edge)
+                    && slice
+                        .edge
+                        .iter()
+                        .any(|v| (*v - grip).xz().length() * scale > 0.038)
+                {
+                    return None;
+                }
+            }
+            if mesh.parts.iter().flat_map(|p| &p.vertices).any(|v| {
+                let p = Vec3::from_array(v.position) - grip;
+                p.y.abs() < clearance && p.xz().length() * scale > 0.038
+            }) {
+                return None;
+            }
+            let fit = Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(-grip);
+            let rest = if staff {
+                vec3(0.168, -0.129, -0.501)
+            } else if hanging {
+                vec3(0.235, -0.010, -0.510)
+            } else {
+                vec3(0.204, -0.180, -0.465)
+            };
+            let hand = Hand::cup(
+                middle.edge,
+                fit,
+                Grasp::Post {
+                    axis: Vec3::Y,
+                    gap: 0.12,
+                },
+                rest,
+            );
+            Some((
+                fit,
+                Self {
+                    hand,
+                    rest,
+                    hanging,
+                },
+            ))
+        };
+        if staff {
+            candidate(false)
+        } else {
+            candidate(false).or_else(|| candidate(true))
+        }
+    }
+
+    pub(crate) fn pose(&self, time: f32, stride: f32, pace: f32, recoil: f32) -> Mat4 {
+        let t = 1. - recoil;
+        let swing = (t * std::f32::consts::TAU).sin() * recoil;
+        let shift = vec3(
+            0.009 * pace * stride.sin(),
+            0.004 * (time * 1.7).sin() + 0.006 * pace * (2. * stride).sin(),
+            -0.018 * swing,
+        );
+        let lean = if self.hanging { -0.24 } else { 0.1 };
+        let rotation = Quat::from_euler(
+            EulerRot::YXZ,
+            0.27,
+            0.25 + 0.45 * swing,
+            lean - 0.34 * swing,
+        );
+        Mat4::from_rotation_translation(rotation, self.rest + shift)
+    }
+    pub(crate) fn draw(&self, batch: &mut Batch, lens: Mat4, pose: Mat4) {
+        self.hand.draw(batch, lens, pose);
+    }
 }
 
 impl Brace {

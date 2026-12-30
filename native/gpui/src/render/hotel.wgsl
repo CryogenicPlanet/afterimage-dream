@@ -514,7 +514,23 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     let fringe=(1.-smoothstep(.949,.971,ratio))*smoothstep(.046,.106,v.local.z);
     let coverage=select(.31,.329+.034*fibre+.015*fringe,hair);
     if tex.a<coverage || dot(f.clip,vec4f(v.p,1.))<.002 {discard;}
-    var color=tex.rgb*pow(v.tint.rgb,vec3f(2.2));
+    let actor=u32(round(v.intrinsic.z));
+    let dye=pow(v.tint.rgb,vec3f(2.2));
+    var color=tex.rgb*dye;
+    if actor>=8u && v.params.w==23. {
+        // Recover fabric structure from dark crimson damask (1854), charcoal
+        // jacquard (1613) and lighter floral cloth (1730) before dyeing so
+        // non-red jewel tones never cancel against coloured ground fabric.
+        let level=dot(tex.rgb,vec3f(.2126,.7152,.0722));
+        let peak=max(tex.r,max(tex.g,tex.b));
+        let floor_c=min(tex.r,min(tex.g,tex.b));
+        let chroma=(peak-floor_c)/max(peak,.0001);
+        let fabric_v=mix(level,peak,chroma*chroma*chroma);
+        let cloth_v=min(1.,fabric_v*3.6/(1.+1.8*fabric_v));
+        let peak_dye=max(dye.r,max(dye.g,dye.b));
+        let dyed=mix(dye,vec3f(peak_dye),.28*smoothstep(.45,.88,cloth_v));
+        color=cloth_v*dyed;
+    }
     if hair {
         let lit_strand=sin(1238.*v.uv.x+8.*v.uv.y+6.1*fibre);
         color*=.82+.2*lit_strand+.11*fibre;
@@ -565,7 +581,6 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
         light+=f.flux.x*gain*sheen*colour;
     }
     if v.intrinsic.y>0. {light=mix(light,snagged(v,light,color),v.intrinsic.y);}
-    let actor=u32(round(v.intrinsic.z));
     let captured=wearerClock(actor).y;
     if captured>=0. {
         // A thin, stationary nacre edge. The highlights travel with the
@@ -1154,8 +1169,9 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
     var window=vec4f(0.);
     if style>=100u {
         let id=style-100u;
-        // Held objects carry a negative sentinel, including custom weapons.
-        worked=v.satin>=0. && crafted_finish(id,v.params.xy);
+        // Keep the grain, wear and room reflections of a crafted piece
+        // when it enters the hand. The glass lens uses its own optics.
+        worked=(v.satin>=0. || (v.satin==HELD && id!=26u)) && crafted_finish(id,v.params.xy);
         if worked {
             let view=normalize(f.eye_time.xyz-v.p);
             let distance_to_eye=length(f.eye_time.xyz-v.p);

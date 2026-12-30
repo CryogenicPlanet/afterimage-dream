@@ -237,6 +237,79 @@ fn a_one_handed_wheel_fits_at_the_top_of_its_orbit() {
 }
 
 #[test]
+fn a_free_hand_wraps_the_stem_at_either_end_of_an_invention() {
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    // Same name, action, proportions and offset. Only the shape changes.
+    for sign in [-1., 1.] {
+        let rule = format!(
+            r#"
+            const h = {sign};
+            wield("Parcel",[
+                spindle([.03,0,-.04],[.03,.13*h,-.04],[["wood",0,1,.017]]),
+                oval("metal",[.03,.20*h,-.04],[.18,.16,.18])
+            ],"w.dark=!w.dark")"#
+        );
+        g.rule(&rule, 0).unwrap();
+        let d = g.equipment.device.as_ref().unwrap();
+        assert!(matches!(d.mount, Mount::Gripped(_)));
+        let grip = d.fit.inverse().transform_point3(Vec3::ZERO);
+        assert!(grip.xz().abs_diff_eq(glam::vec2(0.03, -0.04), 0.001));
+        assert!((0.04..0.07).contains(&(grip.y * sign)));
+        let body = d.fit.transform_point3(vec3(0.03, 0.20 * sign, -0.04));
+        let hand = d.grip(&g.equipment, g.time(), 0., 0.);
+        assert!(hand.transform_vector3(body).y * sign > 0.11);
+        assert!((d.tip.y - body.y) * sign > 0.06);
+        g.use_equipment();
+        g.advance(0.05);
+        let d = g.equipment.device.as_ref().unwrap();
+        let moving = d.grip(&g.equipment, g.time(), 0., 0.);
+        assert!(
+            moving
+                .transform_point3(body)
+                .distance(hand.transform_point3(body))
+                > 0.025
+        );
+        g.advance(0.3);
+    }
+    g.rule(
+        r#"wield("Parcel",[box("metal",[0,0,0],[.15,.2,.2])],"w.dark=true")"#,
+        0,
+    )
+    .unwrap();
+    assert!(matches!(
+        g.equipment.device.as_ref().unwrap().mount,
+        Mount::Socket
+    ));
+}
+
+#[test]
+fn a_staff_keeps_its_upright_axis_without_relaxing_barrel_checks() {
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    let staff = r#"wield("Storm glass", [
+         spindle([0,-.37,0],[0,.27,0],[["wood",0,1,.015]]),
+         oval("glass",[0,.3,0],[.1,.1,.1])
+    ],"w.dark=true",{length:.72})"#;
+    g.rule(staff, 0).unwrap();
+    let d = g.equipment.device.as_ref().unwrap();
+    assert!(matches!(d.mount, Mount::Gripped(_)));
+    let axis = d.fit.transform_vector3(Vec3::Y * 0.72);
+    assert!(axis.abs_diff_eq(Vec3::Y * 0.72, 0.001));
+    assert!(d.tip.y > 0.20 && d.tip.y < 0.26);
+    for invalid in [
+        staff.replace(".72}", "2.0}"),
+        staff.replace(".72}", ".72,grip:[0,0,4]}"),
+        staff.replace("\"w.dark=true\"", "firearm()"),
+        staff.replace("\"w.dark=true\"", "swing('chop',1)"),
+    ] {
+        assert!(g.rule(&invalid, 0).is_err(), "{invalid}");
+    }
+    g.use_equipment();
+    assert!(g.mood.dark);
+}
+
+#[test]
 fn an_offset_nozzle_emits_from_solid_geometry() {
     let mut g = Game::new(1737324).unwrap();
     g.start();
