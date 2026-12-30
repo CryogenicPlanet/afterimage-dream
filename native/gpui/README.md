@@ -108,6 +108,18 @@ fresh sandbox, so use `self` and `hit` inside them, never captured variables.
 To push things from a tool action, call `impulse(hit,2.7,1.2)`. Negative force
 pulls toward the tool. Whether a chair tilts or slides depends on the impact.
 
+### Stop one person's clock
+
+Try *Give me a flashlight that freezes the person I shine it on. Another
+click thaws them.* While the rest of the room moves, a stopped guest keeps
+their pose, can block a route, and cannot talk, pursue or complete an event.
+A second click on that person lets them move again. A freezing action is
+conspicuous to witnesses. Z can undo it.
+
+The rule `stasis("Mira",true)` stops one clock. Passing `false` restarts it.
+In an on-use or projectile callback, `if(hit.who)stasis(hit)` toggles the
+person actually hit. A role or a `guest(...)` reference works too.
+
 ### Build a lift in the room
 
 Try *Build me a brass colonnade with a stage I can ride up and back down*.

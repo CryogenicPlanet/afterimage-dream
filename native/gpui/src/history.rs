@@ -45,6 +45,7 @@ enum Field {
     Snow(f32),
     Gravity(f32),
     TimeScale(f64),
+    Stasis(Vec<(usize, bool)>),
 }
 
 impl Step {
@@ -93,9 +94,12 @@ impl Step {
             fields.push(Field::TimeScale(old.time_scale));
         }
         let mixed = old.news != next.news
-            || c.edits
-                .iter()
-                .any(|e| !matches!(e, crate::data::Edit::Fracture { .. }))
+            || c.edits.iter().any(|e| {
+                !matches!(
+                    e,
+                    crate::data::Edit::Fracture { .. } | crate::data::Edit::Stasis { .. }
+                )
+            })
             || !c.moves.is_empty()
             || c.direction.is_some()
             || c.train.is_some()
@@ -129,6 +133,7 @@ impl Step {
                 Field::Snow(v) => swap(&mut w.snow, v),
                 Field::Gravity(v) => swap(&mut w.gravity, v),
                 Field::TimeScale(v) => swap(&mut w.time_scale, v),
+                Field::Stasis(_) => {}
             }
         }
     }
@@ -167,6 +172,41 @@ impl History {
             });
         }
     }
+
+    // Death supersedes prior stasis toggles for that guest across undo/redo.
+    pub(crate) fn stasis_cleared(&mut self, guest: usize) {
+        let top_pruned = self.undo.last().is_some_and(|step| {
+            step.fields.len() == 1
+                && matches!(
+                    &step.fields[0],
+                    Field::Stasis(entries) if entries.iter().all(|&(id, _)| id == guest)
+                )
+        });
+        for stack in [&mut self.undo, &mut self.redo] {
+            stack.retain_mut(|step| {
+                let mut changed = false;
+                step.fields.retain_mut(|field| {
+                    let Field::Stasis(entries) = field else {
+                        return true;
+                    };
+                    let before = entries.len();
+                    entries.retain(|&(id, _)| id != guest);
+                    if entries.len() != before {
+                        changed = true;
+                    }
+                    !entries.is_empty()
+                });
+                if changed {
+                    step.mixed = true;
+                    step.paid = 0;
+                }
+                !step.fields.is_empty()
+            });
+        }
+        if top_pruned {
+            self.last_was_action = true;
+        }
+    }
 }
 
 pub(crate) fn command(text: &str) -> Option<bool> {
@@ -194,6 +234,12 @@ pub(crate) struct Replay {
 impl Game {
     pub fn apply_change(&mut self, mut change: Change, weight: usize) -> Result<(Stage, String)> {
         self.prepare_fractures(&mut change)?;
+        let before_stasis: [bool; crate::wardrobe::CAST] =
+            std::array::from_fn(|i| self.people[i].frozen());
+        let had_stasis = change
+            .edits
+            .iter()
+            .any(|e| matches!(e, crate::data::Edit::Stasis { .. }));
         let mut step = Step::capture(&self.mood, &self.fleet, &change);
         step.attached.prepare(self, &change.w)?;
         let (stage, line, refundable) = self.apply_recipe(change, weight, None)?;
@@ -205,6 +251,16 @@ impl Game {
             }
             _ => true,
         });
+        let changed_stasis: Vec<(usize, bool)> = before_stasis
+            .into_iter()
+            .enumerate()
+            .filter(|&(i, was)| was != self.people[i].frozen())
+            .collect();
+        if !changed_stasis.is_empty() {
+            step.fields.push(Field::Stasis(changed_stasis));
+        } else if had_stasis {
+            step.mixed = true;
+        }
         if matches!(stage, Stage::Applied | Stage::Partial) {
             self.history.last_was_action = step.fields.is_empty() && step.mixed;
             if !step.fields.is_empty() {
@@ -238,10 +294,29 @@ impl Game {
             .ok_or_else(|| anyhow::anyhow!("No scenery edit to {verb} in this dream."))?;
         let mut w = self.mood.clone();
         step.swap(&mut w);
+        let mut edits = Vec::new();
+        for field in &step.fields {
+            if let Field::Stasis(entries) = field {
+                for &(i, want_frozen) in entries {
+                    if self.alive(i) && self.people[i].frozen() != want_frozen {
+                        edits.push(crate::data::Edit::Stasis {
+                            who: crate::life::actor_name(i),
+                            mode: if want_frozen {
+                                crate::life::StasisMode::Freeze
+                            } else {
+                                crate::life::StasisMode::Thaw
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        let only_stasis = step.fields.iter().all(|f| matches!(f, Field::Stasis(_)));
+        let has_stasis = step.fields.iter().any(|f| matches!(f, Field::Stasis(_)));
         let change = Change {
             placement: Default::default(),
             w,
-            edits: vec![],
+            edits,
             moves: vec![],
             direction: None,
             train: None,
@@ -254,17 +329,48 @@ impl Game {
         let next_poses = self.fleet.capture_matching(&step.poses);
         let replay = Replay {
             redo,
-            prefix: match (redo, step.mixed) {
-                (false, false) => "Undid the last scenery edit. ",
-                (true, false) => "Redid the scenery edit. ",
-                (false, true) => "Undid only the scenery. Other actions were left alone. ",
-                (true, true) => "Redid only the scenery. Other actions were left alone. ",
+            prefix: match (redo, step.mixed, only_stasis, has_stasis) {
+                (false, false, true, _) => "Undid the last stasis change. ",
+                (true, false, true, _) => "Redid the stasis change. ",
+                (false, false, false, false) => "Undid the last scenery edit. ",
+                (true, false, false, false) => "Redid the scenery edit. ",
+                (false, false, false, true) => "Undid the last change. ",
+                (true, false, false, true) => "Redid the change. ",
+                (false, true, true, _) => {
+                    "Undid only the stasis change. Other actions were left alone. "
+                }
+                (true, true, true, _) => {
+                    "Redid only the stasis change. Other actions were left alone. "
+                }
+                (false, true, false, false) => {
+                    "Undid only the scenery. Other actions were left alone. "
+                }
+                (true, true, false, false) => {
+                    "Redid only the scenery. Other actions were left alone. "
+                }
+                (false, true, false, true) => {
+                    "Undid only the scenery and stasis changes. Other actions were left alone. "
+                }
+                (true, true, false, true) => {
+                    "Redid only the scenery and stasis changes. Other actions were left alone. "
+                }
             },
             mixed: step.mixed,
             poses: step.poses.clone(),
         };
+        let before_stasis: [bool; crate::wardrobe::CAST] =
+            std::array::from_fn(|i| self.people[i].frozen());
         let before = self.r.tension;
         let (_, line, refundable) = self.apply_recipe(change, 0, Some(replay))?;
+        let inverted_stasis: Vec<(usize, bool)> = before_stasis
+            .into_iter()
+            .enumerate()
+            .filter(|&(i, was)| was != self.people[i].frozen())
+            .collect();
+        step.fields.retain(|f| !matches!(f, Field::Stasis(_)));
+        if !inverted_stasis.is_empty() {
+            step.fields.push(Field::Stasis(inverted_stasis));
+        }
         step.poses = next_poses;
         step.attached.exchange(self);
         if redo {

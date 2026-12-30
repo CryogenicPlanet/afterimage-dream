@@ -272,13 +272,27 @@ fn architect_probe() -> Result<()> {
     turn(&mut c, &mut g, Channel::Architect, &line)?;
     println!("Reply  ·  {}", g.dialogue.context(Channel::Architect));
     for p in g.mood.props.iter().skip(before) {
-        println!("Placed  ·  {} at {:?}", p.name(), p.at());
+        println!(
+            "Placed  ·  {} at {:?}  lift {:.3}  support {:?}",
+            p.name(),
+            p.at(),
+            p.finish.lift.unwrap_or_default(),
+            p.support.as_ref().and_then(|s| s.name(&g.mood))
+        );
+    }
+    for (i, person) in g.people.iter().enumerate().filter(|(_, p)| p.frozen()) {
+        println!(
+            "Stopped  ·  {} at {:?}",
+            crate::life::actor_name(i),
+            person.pos
+        );
     }
     ensure!(
         g.mood.props.iter().skip(before).any(|p| p.design.is_some())
             || g.fleet.active()
-            || g.equipment.ready(),
-        "No new object in the scene"
+            || g.equipment.ready()
+            || g.people.iter().any(|p| p.frozen()),
+        "No new object or stopped person in the scene"
     );
     Ok(())
 }

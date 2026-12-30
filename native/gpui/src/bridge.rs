@@ -75,7 +75,7 @@ impl Turn {
     }
     fn stale(&self, game: &Game, who: Channel) -> bool {
         self.retired
-            || matches!(who, Channel::Guest(i) if !game.alive(i))
+            || matches!(who, Channel::Guest(i) if !game.alive(i) || game.people[i].frozen())
             || RequestContext::current(game, who) != self.context
             || game.r.outcome != 0
             || (!self.used && self.plan.is_some_and(|id| !game.queue.contains(id)))
@@ -302,8 +302,11 @@ impl Session {
             let Some(turn) = &mut self.turn else { continue };
             // A layer can be left and revisited while a provider is still
             // streaming. Retire only work from old visits, never a new ask.
-            self.queued
-                .retain(|r| r.context == RequestContext::current(g, who) && g.r.outcome == 0);
+            self.queued.retain(|r| {
+                r.context == RequestContext::current(g, who)
+                    && g.r.outcome == 0
+                    && !matches!(who, Channel::Guest(i) if !g.alive(i) || g.people[i].frozen())
+            });
             let stale = turn.stale(g, who) || (turn.auto && !self.queued.is_empty());
             let mut msg = msg;
             if !stale
@@ -490,7 +493,9 @@ impl Session {
                 }
                 self.turn = None;
                 while let Some(entry) = self.queued.pop_front() {
-                    if g.r.outcome != 0 {
+                    if g.r.outcome != 0
+                        || matches!(who, Channel::Guest(i) if !g.alive(i) || g.people[i].frozen())
+                    {
                         self.queued.clear();
                         break;
                     }
@@ -856,7 +861,9 @@ impl Company {
         false
     }
     pub fn ask(&mut self, g: &mut Game, who: Channel, text: &str, auto: bool) {
-        if g.r.outcome != 0 || matches!(who,Channel::Guest(i) if !g.alive(i)) {
+        if g.r.outcome != 0
+            || matches!(who, Channel::Guest(i) if !g.alive(i) || g.people[i].frozen())
+        {
             return;
         }
         let key = (g.set.depth as i32, who);
@@ -1138,7 +1145,13 @@ impl Company {
     pub fn poll(&mut self, g: &mut Game) {
         self.sessions.retain(|&(depth, who), s| {
             if depth == g.set.depth as i32 {
-                if matches!(who, Channel::Guest(i) if !g.alive(i)) {
+                if matches!(who, Channel::Guest(i) if !g.alive(i) || g.people[i].frozen()) {
+                    if let Channel::Guest(i) = who {
+                        g.dialogue.waiting[i] = 0.;
+                    }
+                    if let Some(t) = s.turn.as_ref() {
+                        t.report(g, who, s.model, "superseded");
+                    }
                     return false;
                 }
                 let Some(t) = s.turn.as_ref() else {
@@ -1217,10 +1230,12 @@ impl Company {
                     }
                 });
             let context = RequestContext::current(g, who);
+            let guest_blocked =
+                matches!(who, Channel::Guest(i) if !g.alive(i) || g.people[i].frozen());
             let pending = session
                 .queued
                 .drain(..)
-                .filter_map(|r| (r.context == context).then_some((r.text, r.aim)));
+                .filter_map(|r| (r.context == context && !guest_blocked).then_some((r.text, r.aim)));
             for (text, aim) in current.into_iter().chain(pending) {
                 self.local_roles[slot] = true;
                 if who == Channel::Architect {
@@ -3005,5 +3020,58 @@ mod dialogue_tests {
         assert!(answer.contains(original) && !answer.contains("garage"));
         g.step_no += 60 * 76;
         assert!(g.local_reply(0, "Where is Julian?").contains("haven’t"));
+    }
+    #[test]
+    fn frozen_guest_cannot_speak_or_act_on_inflight_chat_including_freeze_thaw() {
+        let resources = Resources::locate().unwrap();
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+
+        // Part 1: Freezing mid-turn makes the turn stale so actions and deltas are ignored.
+        let (mut s, out, reply) = pipe();
+        let mira = Channel::Guest(0);
+        s.begin(&mut g, mira, "Follow me.", false).unwrap();
+        assert!(out.try_recv().unwrap().get("text").is_some());
+        g.rule("stasis('Mira', true)", 1).unwrap();
+        assert!(s.turn.as_ref().unwrap().stale(&g, mira));
+        reply
+            .send(json!({"action":"follow","target":"player","activity":"Following","suspicion":0}))
+            .unwrap();
+        reply.send(json!({"delta":"Right behind you."})).unwrap();
+        reply.send(json!({"done":true})).unwrap();
+        s.receive(&mut g, mira).unwrap();
+        assert_eq!(out.try_recv().unwrap()["ok"], false);
+        assert!(g.people[0].follow.is_none());
+        assert_eq!(g.people[0].speaking, 0.);
+        assert!(g.dialogue.history.is_empty());
+
+        // Part 2: Freeze-thaw before poll supersedes the pre-freeze turn and backlog.
+        let mut c = Company::new(&resources, false);
+        let (s2, out2, reply2) = pipe();
+        let julian = Channel::Guest(1);
+        c.sessions.insert((0, julian), s2);
+        c.ask(&mut g, julian, "Follow me.", false);
+        c.ask(&mut g, julian, "Come to the bar.", false);
+        assert!(out2.try_recv().unwrap().get("text").is_some());
+        g.rule("stasis('Julian', true)", 1).unwrap();
+        g.rule("stasis('Julian', false)", 1).unwrap();
+        reply2
+            .send(json!({"action":"follow","target":"player","activity":"Following","suspicion":0}))
+            .unwrap();
+        reply2.send(json!({"delta":"Coming."})).unwrap();
+        reply2.send(json!({"done":true})).unwrap();
+        c.poll(&mut g);
+        assert!(!c.sessions.contains_key(&(0, julian)));
+        assert!(g.people[1].follow.is_none());
+        assert_eq!(g.people[1].speaking, 0.);
+        assert!(g.dialogue.history.is_empty());
+
+        // Part 3: Company::ask ignores a currently frozen guest completely.
+        let mut offline = Company::new(&resources, true);
+        let before_speech = g.speech.clone();
+        offline.ask(&mut g, mira, "Hello!", false);
+        assert_eq!(g.speech, before_speech);
+        assert!(g.dialogue.history.is_empty());
+        assert!(offline.sessions.is_empty());
     }
 }

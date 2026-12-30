@@ -199,7 +199,17 @@ impl Game {
             .next_host()
             .ok_or_else(|| anyhow::anyhow!("There’s no deeper memory here."))?;
         ensure!(
-            self.focus() == Some(who) && self.can_talk(who),
+            self.focus() == Some(who),
+            "Get close to {} and face them.",
+            NAMES[who]
+        );
+        ensure!(
+            !self.people[who].frozen(),
+            "{} is frozen in stasis. Thaw them first.",
+            NAMES[who]
+        );
+        ensure!(
+            self.can_talk(who),
             "Get close to {} and face them.",
             NAMES[who]
         );
@@ -564,9 +574,14 @@ impl Game {
             .into_iter()
             .chain((method == Method::StandIn).then_some(&SCRIPT.helper))
         {
+            let id = slot(who);
             ensure!(
-                self.alive(slot(who)),
+                self.alive(id),
                 "{who} cannot join the picture. Revive them or try another way."
+            );
+            ensure!(
+                !self.people[id].frozen(),
+                "{who} is frozen in stasis and cannot join the picture."
             );
         }
         Ok(())
@@ -646,7 +661,13 @@ impl Game {
         }
         let a = slot(&SCRIPT.subject);
         let b = slot(&SCRIPT.keeper);
-        if !self.alive(a) || !self.alive(b) || self.at_chat(a) || self.at_chat(b) {
+        if !self.alive(a)
+            || !self.alive(b)
+            || self.people[a].frozen()
+            || self.people[b].frozen()
+            || self.at_chat(a)
+            || self.at_chat(b)
+        {
             return;
         }
         if self.director.live() && self.director.owns(a) {
@@ -744,6 +765,23 @@ impl Game {
             || (marks.mirror.is_none() && !self.sight(eye, xz(marks.keeper.into(), 1.43)))
         {
             return Some("Something is blocking the lens.");
+        }
+        let first = Vec2::from_array(marks.subject);
+        let towards = portrait_axis(marks);
+        let distance = (first - lens).dot(towards);
+        for i in 0..CAST {
+            if !self.alive(i)
+                || !self.people[i].frozen()
+                || i == slot(&SCRIPT.subject)
+                || i == slot(&SCRIPT.keeper)
+                || (marks.helper.is_some() && i == slot(&SCRIPT.helper))
+            {
+                continue;
+            }
+            let p = self.people[i].pos;
+            if self.in_shot(marks, p) && (p - lens).dot(towards) < distance + 0.45 {
+                return Some("A guest frozen in stasis is blocking the lens.");
+            }
         }
         None
     }
@@ -870,7 +908,7 @@ impl Game {
             if in_view && (p - lens).dot(towards) < distance + 0.45 {
                 unobstructed = false;
             }
-            if !sweep || self.at_chat(i) || a.hunter.is_some() {
+            if !sweep || self.at_chat(i) || a.hunter.is_some() || a.frozen() {
                 continue;
             }
             let approaching = !in_view && {
@@ -1007,7 +1045,7 @@ impl Game {
             };
             let p = self.people[id].pos;
             remaining += p.distance(q);
-            if self.at_chat(id) || alarm {
+            if self.at_chat(id) || self.people[id].frozen() || alarm {
                 framed = false;
                 continue;
             }
@@ -1167,6 +1205,9 @@ impl Game {
     }
     fn archive_tick(&mut self) {
         let keeper = slot(&SCRIPT.keeper);
+        if self.people[keeper].frozen() {
+            return;
+        }
         let p = self.people[keeper].pos;
         let q = self.location("cabinet").unwrap();
         let drawer = self.alive(keeper) && p.distance(q) < 0.33 && !self.mood.fire;

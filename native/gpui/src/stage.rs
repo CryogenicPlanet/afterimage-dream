@@ -134,8 +134,9 @@ impl View<'_> {
     pub fn accessorize(&mut self, id: usize, pose: &Pose, seams: &crate::fire::Seams) {
         let outfit = &mut self.foreground;
         let m = self.cast[id];
+        let actor_time = m.stasis.map_or(self.time, |s| s.time);
         if m.burning() {
-            crate::fire::jacket(outfit, &mut self.points, self.time, id, pose, m, seams);
+            crate::fire::jacket(outfit, &mut self.points, actor_time, id, pose, m, seams);
         }
         // Anchor the decal to the fallen body's actual long axis. Lower
         // it so it cannot paint over the hands at contact.
@@ -292,7 +293,7 @@ impl View<'_> {
                 }
                 for j in 0..11 {
                     let off = radial(j as f32 * 1.6) * 0.016;
-                    let h = 0.084 + 0.049 * (0.114 * self.time + hash(j)).fract();
+                    let h = 0.084 + 0.049 * (0.114 * actor_time + hash(j)).fract();
                     outfit.oval(
                         base.transform_point3(off + Vec3::Y * h),
                         Vec3::splat(0.00089),

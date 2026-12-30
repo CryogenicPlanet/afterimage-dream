@@ -139,7 +139,7 @@ impl Game {
         let mut guests = false;
         for i in 0..self.people.len() {
             let p = &self.people[i];
-            if !self.alive(i) || p.burning() || p.collapse > 0. {
+            if !self.alive(i) || p.frozen() || p.burning() || p.collapse > 0. {
                 continue;
             }
             let feet = p.sight_point(0.);

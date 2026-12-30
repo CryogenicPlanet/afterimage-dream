@@ -172,20 +172,31 @@ impl Game {
         }
     }
 
+    pub(crate) fn unrest_release_frozen(&mut self, i: usize) {
+        self.unrest.looks.retain(|g| g.who != i);
+        if self.unrest.boundary.is_some_and(|b| b.who == i) {
+            self.end_watch();
+        }
+        if self.unrest.lowering.is_some_and(|(who, _)| who == i) {
+            self.unrest.lowering = None;
+        }
+        self.people[i].hunter = None;
+    }
+
     pub(crate) fn end_watch(&mut self) {
         self.unrest.looks.clear();
         self.unrest.until = 0.;
         if let Some(b) = self.unrest.boundary.take() {
             let now = self.time();
             let a = &mut self.people[b.who];
-            if a.epoch == b.epoch && a.hunter.is_none() {
+            if a.epoch == b.epoch && a.hunter.is_none() && !a.frozen() {
                 a.route.clear();
                 a.activity = "Looking around".into();
                 a.next = now + 0.55;
             }
             // Release the route immediately but let the upper body finish the
             // gesture, including the transition from open palm to a guard.
-            if a.warning > 0. || a.shove > 0. {
+            if !a.frozen() && (a.warning > 0. || a.shove > 0.) {
                 self.unrest.lowering = Some((b.who, now + 0.11));
             }
         }
@@ -204,6 +215,7 @@ impl Game {
     fn available(&self, i: usize) -> bool {
         let a = &self.people[i];
         self.alive(i)
+            && !a.frozen()
             && !a.burning()
             && a.seated < 0.02
             && a.hunter.is_none()
@@ -374,10 +386,14 @@ impl Game {
             && now >= start
         {
             let a = &mut self.people[i];
-            a.warning = (a.warning - 4. * DT).max(0.);
-            a.shove = (a.shove - 4. * DT).max(0.);
-            if a.warning == 0. && a.shove == 0. {
+            if a.frozen() {
                 self.unrest.lowering = None;
+            } else {
+                a.warning = (a.warning - 4. * DT).max(0.);
+                a.shove = (a.shove - 4. * DT).max(0.);
+                if a.warning == 0. && a.shove == 0. {
+                    self.unrest.lowering = None;
+                }
             }
         }
         if self.r.tension < WATCH
@@ -471,7 +487,11 @@ impl Game {
         let mut slots = [false; 7];
         for i in NAMES.len()..CAST {
             if let Some(h) = &self.people[i].hunter {
-                if h.slot < count && self.alive(i) && !self.people[i].burning() {
+                if h.slot < count
+                    && self.alive(i)
+                    && !self.people[i].burning()
+                    && !self.people[i].frozen()
+                {
                     slots[h.slot] = true;
                 } else {
                     self.release_hunter(i);
@@ -483,7 +503,11 @@ impl Game {
         }
         let mut all = Vec::new();
         for i in NAMES.len()..CAST {
-            if self.people[i].hunter.is_some() || !self.alive(i) || self.people[i].burning() {
+            if self.people[i].hunter.is_some()
+                || !self.alive(i)
+                || self.people[i].burning()
+                || self.people[i].frozen()
+            {
                 continue;
             }
             let cost = self.people[i].pos.distance(self.sighting)
@@ -508,7 +532,9 @@ impl Game {
             return;
         }
         let now = self.time();
-        if (0..CAST).any(|i| self.people[i].hunter.is_some() && self.sight_of_player(i)) {
+        if (0..CAST).any(|i| {
+            self.people[i].hunter.is_some() && !self.people[i].frozen() && self.sight_of_player(i)
+        }) {
             self.sighting = self.camera.p;
             self.last_seen = now;
             if self.velocity.length_squared() > 0.49 {
@@ -619,6 +645,9 @@ impl Game {
     }
 
     pub(super) fn pursue(&mut self, i: usize) {
+        if self.people[i].frozen() {
+            return;
+        }
         // A flame can arrive during the tick, after roster selection.
         if self.people[i].burning() {
             self.release_hunter(i);

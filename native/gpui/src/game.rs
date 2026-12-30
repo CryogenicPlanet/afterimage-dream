@@ -535,8 +535,31 @@ impl Game {
     pub fn can_talk(&self, i: usize) -> bool {
         i < 8
             && self.alive(i)
+            && !self.people[i].frozen()
             && self.camera.p.distance(self.people[i].pos) < 3.5
             && self.visible_at(self.people[i].pos, self.people[i].floor)
+    }
+    pub fn focus_hint(&self, i: usize) -> &'static str {
+        if self.people[i].frozen() {
+            "       Frozen in stasis"
+        } else if self.can_talk(i) {
+            if self.next_host() == Some(i) {
+                "       E   Talk       F   Enter dream"
+            } else {
+                "       E   Talk"
+            }
+        } else {
+            ""
+        }
+    }
+    pub fn talk_target(&self) -> std::result::Result<usize, String> {
+        match self.focus() {
+            Some(i) if self.people[i].frozen() => {
+                Err(format!("{} is frozen in stasis.", NAMES[i]))
+            }
+            Some(i) if self.can_talk(i) => Ok(i),
+            _ => Err("Walk closer and face a named guest.".into()),
+        }
     }
     pub fn at_chat(&self, i: usize) -> bool {
         self.mode == Mode::Chat(Channel::Guest(i))
@@ -875,7 +898,7 @@ impl Game {
         }
     }
     pub fn go(&mut self, i: usize, target: Vec2, activity: &str, wait: f32) -> bool {
-        if !self.alive(i) {
+        if !self.alive(i) || self.people[i].frozen() {
             return false;
         }
         let Some(path) = self.nav.route(self.people[i].pos, target) else {
@@ -911,6 +934,7 @@ impl Game {
         let mut count = 0;
         for i in 0..CAST {
             if !self.alive(i)
+                || self.people[i].frozen()
                 || self.people[i].hunter.is_some()
                 || self.set.working(i)
                 || !(who == "everyone"
@@ -1010,6 +1034,9 @@ impl Game {
                 if self.set.present[i] {
                     self.avoid_motion(i, self.people[i].pos);
                 }
+                continue;
+            }
+            if self.people[i].frozen() {
                 continue;
             }
             if !self.set.working(i) {
@@ -1321,7 +1348,9 @@ impl Game {
         }
         self.move_people();
         self.step_reactions();
-        self.people[0].step_train(DT);
+        if !self.people[0].frozen() {
+            self.people[0].step_train(DT);
+        }
         if self.mood.fire {
             self.mood.fire_site = self.flame_site();
         }

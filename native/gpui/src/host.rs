@@ -515,10 +515,9 @@ impl Host {
                     cx.notify();
                     return;
                 }
-                if let Some(i) = g.focus().filter(|i| g.can_talk(*i)) {
-                    self.prompt(Mode::Chat(Channel::Guest(i)));
-                } else {
-                    g.say("Walk closer and face a named guest.", 2.);
+                match g.talk_target() {
+                    Ok(i) => self.prompt(Mode::Chat(Channel::Guest(i))),
+                    Err(msg) => g.say(msg, 2.),
                 }
             }
             "z" | "y" => {
@@ -582,7 +581,7 @@ impl Host {
         if g.r.outcome != 0 {
             self.release();
             self.company.stop();
-        } else if matches!(g.mode, Mode::Chat(Channel::Guest(i)) if !g.alive(i)) {
+        } else if matches!(g.mode, Mode::Chat(Channel::Guest(i)) if !g.alive(i) || g.people[i].frozen()) {
             self.resume(window);
         }
     }

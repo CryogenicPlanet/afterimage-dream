@@ -407,7 +407,12 @@ impl Game {
         }
         let mut witnesses = vec![];
         for (i, a) in self.people.iter().enumerate() {
-            if !self.alive(i) || a.hunter.is_some() || self.at_chat(i) || self.set.working(i) {
+            if !self.alive(i)
+                || a.frozen()
+                || a.hunter.is_some()
+                || self.at_chat(i)
+                || self.set.working(i)
+            {
                 continue;
             }
             let distance = |q: Vec2| a.pos.distance(q);
@@ -484,7 +489,7 @@ impl Game {
         let mut moves = vec![];
         for i in 0..CAST {
             let a = &self.people[i];
-            if !self.alive(i) || a.hunter.is_some() {
+            if !self.alive(i) || a.frozen() || a.hunter.is_some() {
                 continue;
             }
             if !first
@@ -790,6 +795,9 @@ impl Game {
         let now = self.time();
         for i in 0..CAST {
             let walker = &self.people[i];
+            if walker.frozen() {
+                continue;
+            }
             let Some(&waypoint) = walker.route.last() else {
                 continue;
             };
@@ -810,6 +818,7 @@ impl Game {
                 let b = &self.people[j];
                 if i == j
                     || !self.alive(j)
+                    || b.frozen()
                     || b.hunter.is_some()
                     || self.unrest.looks(j, now)
                     || !b.route.is_empty()

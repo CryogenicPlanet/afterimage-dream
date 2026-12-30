@@ -22,6 +22,14 @@ pub enum Effect {
     Revive,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StasisMode {
+    Freeze,
+    Thaw,
+    Toggle,
+}
+
 pub(crate) fn actor_name(i: usize) -> String {
     NAMES
         .get(i)
@@ -32,6 +40,7 @@ pub(crate) fn actor_name(i: usize) -> String {
 enum Personal {
     Hand(Option<Tool>),
     Person(usize, Effect),
+    Stasis(usize, StasisMode),
 }
 
 impl Personal {
@@ -47,6 +56,14 @@ impl Personal {
                     Effect::Revive => "revive",
                 };
                 (format!("{function}('{}')", actor_name(i)), 3)
+            }
+            Self::Stasis(i, mode) => {
+                let arg = match mode {
+                    StasisMode::Freeze => "true",
+                    StasisMode::Thaw => "false",
+                    StasisMode::Toggle => "'toggle'",
+                };
+                (format!("stasis('{}',{arg})", actor_name(i)), 3)
             }
         }
     }
@@ -184,6 +201,20 @@ impl Game {
                 return Some(Personal::Person(i, effect));
             }
         }
+        for (start, end, mode) in [
+            ("freeze ", " in place", StasisMode::Freeze),
+            ("put ", " in stasis", StasisMode::Freeze),
+            ("freeze ", "", StasisMode::Freeze),
+            ("release ", " from stasis", StasisMode::Thaw),
+            ("unfreeze ", "", StasisMode::Thaw),
+            ("thaw ", "", StasisMode::Thaw),
+        ] {
+            if let Some(who) = s.strip_prefix(start).and_then(|s| s.strip_suffix(end))
+                && let Ok(i) = self.identify(who)
+            {
+                return Some(Personal::Stasis(i, mode));
+            }
+        }
         None
     }
 
@@ -203,6 +234,9 @@ impl Game {
                 (Personal::Person(i, wanted), Edit::Affect { who, effect }) => {
                     wanted == *effect && self.guest_id(who).ok() == Some(i)
                 }
+                (Personal::Stasis(i, wanted), Edit::Stasis { who, mode }) => {
+                    wanted == *mode && self.guest_id(who).ok() == Some(i)
+                }
                 _ => false,
             });
         ensure!(
@@ -218,13 +252,19 @@ impl Game {
     pub(crate) fn projected_lives(&self, edits: &[Edit]) -> Result<[bool; CAST]> {
         let mut lives = std::array::from_fn(|i| self.alive(i));
         for edit in edits {
-            if let Edit::Affect { who, effect } = edit {
-                let i = self.guest_id(who)?;
-                match effect {
-                    Effect::Kill => lives[i] = false,
-                    Effect::Revive => lives[i] = true,
-                    _ => {}
+            match edit {
+                Edit::Affect { who, effect } => {
+                    let i = self.guest_id(who)?;
+                    match effect {
+                        Effect::Kill => lives[i] = false,
+                        Effect::Revive => lives[i] = true,
+                        _ => {}
+                    }
                 }
+                Edit::Stasis { who, .. } => {
+                    self.guest_id(who)?;
+                }
+                _ => {}
             }
         }
         Ok(lives)
@@ -232,7 +272,13 @@ impl Game {
 
     fn fall(&mut self, i: usize) {
         // Capture the living pose before releasing the role, gesture and stride.
-        let release = Strike::capture(i, &self.people[i].motion, self.time(), self.director.pose());
+        // If the guest was held in stasis, begin the fall from that exact pose.
+        let (capture_time, capture_show) = self.people[i]
+            .stasis
+            .map_or_else(|| (self.time(), self.director.pose()), |s| (s.time, s.show));
+        let release = Strike::capture(i, &self.people[i].motion, capture_time, capture_show);
+        self.people[i].stasis = None;
+        self.history.stasis_cleared(i);
         self.redirect(i);
         self.requests.retain(|&who| who != i);
         // Release the whole performance before touching one half of a duet.
@@ -315,6 +361,9 @@ impl Game {
         let site = self.people[i].pos;
         let (line, impact) = match effect {
             Effect::Ignite => {
+                if self.people[i].frozen() {
+                    return Err("That guest is frozen in stasis.");
+                }
                 if self.people[i].burning() {
                     return Err("Their clothes are already on fire.");
                 }
@@ -365,15 +414,146 @@ impl Game {
         Ok(())
     }
 
+    pub(crate) fn apply_stasis(
+        &mut self,
+        i: usize,
+        mode: StasisMode,
+        facts: &mut Changes,
+    ) -> Result<bool, &'static str> {
+        if !self.alive(i) {
+            return Err("That guest is dead.");
+        }
+        let was_frozen = self.people[i].frozen();
+        let freeze = match mode {
+            StasisMode::Freeze => true,
+            StasisMode::Thaw => false,
+            StasisMode::Toggle => !was_frozen,
+        };
+        if freeze == was_frozen {
+            return Err(if freeze {
+                "That guest is already in stasis."
+            } else {
+                "That guest isn’t in stasis."
+            });
+        }
+        let name = actor_name(i);
+        let site = self.people[i].pos;
+        if freeze {
+            let snapshot = crate::wardrobe::Stasis {
+                time: self.time(),
+                show: self.director.pose(),
+                burning: self.people[i].burning(),
+            };
+            self.people[i].stasis = Some(snapshot);
+            self.redirect(i);
+            self.requests.retain(|&who| who != i);
+            if let Some(wait) = self.dialogue.waiting.get_mut(i) {
+                *wait = 0.;
+            }
+            if self.at_chat(i) {
+                self.mode(crate::game::Mode::Play);
+            }
+            self.unrest_release_frozen(i);
+            if self.director.current.as_ref().is_some_and(|r| {
+                r.marks[i].is_some_and(|m| m.required)
+                    || r.cue
+                        .event()
+                        .parts
+                        .iter()
+                        .any(|p| crate::data::role(&p.role) == i)
+            }) {
+                self.hold(&format!("{name} is frozen in stasis."));
+            } else if let Some(run) = self.director.current.as_mut() {
+                run.marks[i] = None;
+            }
+            if self.set.working(i) {
+                self.set.shoot = None;
+                self.set.countdown_started = false;
+                self.cue_stopped("portrait", false);
+                self.record("Photograph", "The sitting breaks up.");
+            }
+            let p = &mut self.people[i];
+            p.route.clear();
+            p.follow = None;
+            p.errand = None;
+            p.solo = false;
+            p.hunter = None;
+            p.speaking = 0.;
+            p.observation = None;
+            p.activity = "Frozen in stasis".into();
+            p.epoch += 1;
+            facts.at(site, 0.35, format!("{name} freezes in place."));
+            facts.impact(Impact::Impossible);
+        } else {
+            let now = self.time();
+            let ground = self
+                .nav
+                .step_floor(self.people[i].pos, crate::navigation::FOOT_RADIUS);
+            let limit = self.headroom(self.people[i].pos).max(0.);
+            let p = &mut self.people[i];
+            let snapshot = p.stasis.take().expect("thawing frozen guest");
+            if let Some(t) = &mut p.hem_since {
+                *t = now - (snapshot.time - *t).max(0.);
+            }
+            if let Some(r) = &mut p.reaction {
+                r.thaw(snapshot.time, now);
+            }
+            p.notice.shock = None;
+            p.notice.glance = None;
+            p.notice.glance_until = 0.;
+            p.notice.unusual = None;
+            p.alarm = false;
+            p.swing = 0.;
+            p.offhand = false;
+            p.warning = 0.;
+            p.shove = 0.;
+            p.lean = 0.;
+            if p.floor < ground {
+                p.floor = ground.min(limit);
+                if p.fall < 0. {
+                    p.fall = 0.;
+                }
+            }
+            p.intent.interrupt_missing_station(&self.mood);
+            let burning = p.burning();
+            let at_piano = !burning && p.intent.station(&self.mood).is_some();
+            p.route.clear();
+            p.follow = None;
+            p.errand = None;
+            p.solo = false;
+            p.directed = 0.;
+            p.next = now + 0.5;
+            p.epoch += 1;
+            if at_piano {
+                p.activity = crate::data::Gesture::Piano.activity().into();
+            } else {
+                p.gesture = crate::data::Gesture::Idle;
+                p.activity = "Looking around".into();
+            }
+            if self.mood.fire || burning {
+                self.next_heat_route = self.next_heat_route.min(now);
+            }
+            facts.at(site, 0.35, format!("{name} resumes moving."));
+            facts.impact(Impact::Ordinary);
+        }
+        Ok(freeze)
+    }
+
     pub(crate) fn extinguish_all(&mut self) -> bool {
         let mut changed = self.world.extinguish();
-        for p in &mut self.people {
-            changed |= p.douse();
+        for (i, p) in self.people.iter_mut().enumerate() {
+            if p.douse() {
+                self.world.fire.cool_guest(i);
+                changed = true;
+            }
         }
         changed
     }
     fn burning_guest(&self) -> Option<Vec3> {
-        self.people.iter().find(|a| a.burning()).map(Person::cloth)
+        self.people
+            .iter()
+            .find(|a| a.burning() && !a.frozen())
+            .map(Person::cloth)
     }
     pub(crate) fn flame_origin(&self) -> Option<Vec3> {
         self.burning_guest().or(self.world.fire.origin)
@@ -389,6 +569,9 @@ impl Game {
     }
     pub(crate) fn step_conditions(&mut self) {
         for (i, p) in self.people.iter_mut().enumerate() {
+            if p.frozen() {
+                continue;
+            }
             p.motion.step_collapse(p.fallen, self.mood.gravity, DT);
             if !p.burning() {
                 continue;

@@ -453,15 +453,7 @@ pub fn overlay(
     {
         hud = hud.child(bottom(165.).child(panel().child(caption(format!("E     {label}")))));
     } else if let Some(i) = g.focus() {
-        let hint = if g.can_talk(i) {
-            if g.next_host() == Some(i) {
-                "       E   Talk       F   Enter dream"
-            } else {
-                "       E   Talk"
-            }
-        } else {
-            ""
-        };
+        let hint = g.focus_hint(i);
         hud = hud.child(
             bottom(165.).child(
                 div()

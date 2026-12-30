@@ -135,7 +135,7 @@ impl Game {
         self.latest.clone_from(&event);
         let mut react = Vec::new();
         for id in 0..CAST {
-            if !self.alive(id) {
+            if !self.alive(id) || self.people[id].frozen() {
                 continue;
             }
             let mut heard = vec![];
@@ -261,6 +261,8 @@ impl Game {
 
     pub fn think(&mut self, i: usize) {
         if !self.automatic
+            || !self.alive(i)
+            || self.people[i].frozen()
             || self.requests.contains(&i)
             || self.time() < self.people[i].notice.next_thought
         {

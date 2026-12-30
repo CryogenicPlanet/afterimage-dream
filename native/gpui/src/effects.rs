@@ -234,7 +234,8 @@ impl Echoes {
         if distance > 13. {
             return;
         }
-        let moving = a.collapse == 0.
+        let moving = !a.frozen()
+            && a.collapse == 0.
             && a.reaction.is_none()
             && (a.gait > 0.08
                 || a.dance > 0.1

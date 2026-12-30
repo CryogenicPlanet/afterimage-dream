@@ -45,6 +45,7 @@ struct Frame {
     traffic:array<Traffic,24>,
     boulevard:array<vec4f,16>,
     burning: array<vec4f,10>, // seconds of fuel per principal, four per vector
+    stopped: array<vec4f,10>, // captured dream time per wearer, negative while moving
     tears: array<mat3x4f,40>, // bind point and two tangents per principal
     practicals:array<Practical,4>, // position and reach, linear intensity and source radius
     contact:vec4f, // centre and occupied half extents of the ground map

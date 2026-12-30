@@ -88,7 +88,7 @@ pub(crate) fn jacket(
             Shape::Plane,
             frame,
             Paint::new(0xffffff, width, heat, phase, 49.).alpha(0.99),
-            [0., 0., 0., -1.],
+            [time, 0., 0., -1.],
         );
 
         // Each spark widens its spiral as it leaves the cloth. Project the

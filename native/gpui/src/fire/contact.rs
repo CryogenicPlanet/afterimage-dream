@@ -435,7 +435,7 @@ impl Game {
             .people
             .iter()
             .enumerate()
-            .filter(|(i, p)| self.set.present[*i] && p.burning())
+            .filter(|(i, p)| self.set.present[*i] && p.burning() && !p.frozen())
             .map(|(_, p)| p.cloth())
             .collect();
         let hot_bounds = self.world.fire.hot.first().map(|&first| {
@@ -457,6 +457,9 @@ impl Game {
                     .is_none()
         };
         for (i, p) in self.people.iter().enumerate() {
+            if p.frozen() {
+                continue;
+            }
             touch.resist[i] = (touch.resist[i] - EXCHANGE).max(0.);
             if p.burning() || !self.set.present[i] || touch.resist[i] > 0. {
                 touch.heat[i] = 0.;

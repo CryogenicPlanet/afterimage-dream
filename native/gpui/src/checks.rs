@@ -14,6 +14,7 @@ mod pressure;
 mod restpose;
 mod servo;
 mod spokes;
+mod stasis;
 mod studies;
 mod threshold;
 

@@ -25,7 +25,9 @@ impl Poses {
         for (a, b) in self.cast.iter().zip(cast) {
             // A running step is ~6 cm. Cuts, new gestures and impacts are
             // discrete and take effect immediately at the authoritative pose.
-            if a.gesture != b.gesture
+            if a.frozen()
+                || b.frozen()
+                || a.gesture != b.gesture
                 || a.pos.distance_squared(b.pos) > 0.12 * 0.12
                 || (a.floor - b.floor).abs() > 0.28
                 || a.strike.is_some() != b.strike.is_some()

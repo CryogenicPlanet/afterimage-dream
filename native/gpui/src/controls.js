@@ -83,6 +83,25 @@ function igniteSurface(hit) {
 function douse(who){ affect(who,"douse") }
 function kill(who){ affect(who,"kill") }
 function revive(who){ affect(who,"revive") }
+function stasisTarget(target) {
+  if (typeof target === "string") {
+    const who = target.trim();
+    if (!who) throw Error("Pass a guest name, role, guest object, or hit with a person.");
+    return who;
+  }
+  if (target && typeof target === "object" && !Array.isArray(target)) {
+    if (typeof target.who === "string" && target.who.trim()) return target.who.trim();
+    if (typeof target.name === "string" && target.name.trim()) return target.name.trim();
+    if ("who" in target) throw Error("Aim at a person to apply stasis.");
+  }
+  throw Error("Pass a guest name, role, guest object, or hit with a person.");
+}
+function stasis(target, state = "toggle") {
+  const who = stasisTarget(target);
+  const mode = state === "toggle" ? "toggle" : state === true ? "freeze" : state === false ? "thaw" : null;
+  if (!mode) throw Error("Use stasis(target, true | false | 'toggle').");
+  edits.push({ kind: "stasis", who, mode });
+}
 function equip(tool){
   if(typeof tool!=="string" || !tool.trim())throw Error("Give equip a tool name, or use unequip().")
   edits.push({kind:"equip",tool:tool.trim().toLowerCase()})

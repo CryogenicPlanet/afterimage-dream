@@ -575,6 +575,10 @@ pub enum Edit {
         who: String,
         effect: crate::life::Effect,
     },
+    Stasis {
+        who: String,
+        mode: crate::life::StasisMode,
+    },
     Wield {
         blueprint: Box<crate::equipment::Blueprint>,
     },
@@ -1061,7 +1065,9 @@ impl Change {
                             && (x.is_none() && z.is_none()
                                 || x.zip(z)
                                     .is_some_and(|(x, z)| x.is_finite() && z.is_finite())),
-                    Edit::Affect { ref who, .. } => (1..=64).contains(&who.trim().len()),
+                    Edit::Affect { ref who, .. } | Edit::Stasis { ref who, .. } => {
+                        (1..=64).contains(&who.trim().len())
+                    }
                     Edit::Wield { .. }
                     | Edit::Equip { .. }
                     | Edit::Tip { x: None, z: None }

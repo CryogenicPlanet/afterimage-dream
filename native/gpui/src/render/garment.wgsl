@@ -45,7 +45,7 @@ fn frayed(v:Varying,light:vec3f)->vec3f {
 
 // Sample the same rest surface that the flames leave, even where the jacket
 // folds at the waist. The bite stays fixed, only the live edge flickers.
-fn scorch(v:Varying,incident:vec3f)->vec3f {
+fn scorch(v:Varying,incident:vec3f,time:f32)->vec3f {
     // Soot dulls specular highlights on the burning cloth.
     let peak=max(incident.r,max(incident.g,incident.b));
     let light=incident/(1.+.78*max(0.,peak-.66));
@@ -66,15 +66,15 @@ fn scorch(v:Varying,incident:vec3f)->vec3f {
     let weave=ashNoise(uv*328.);
     let crust=vec3f(.022,.009,.004)*(.28+weave);
     let warmth=1.-smoothstep(.88,2.22,dist);
-    let bounce=.71+.29*ashNoise(uv*13.+vec3f(0.,-3.,0.)*f.eye_time.w);
+    let bounce=.71+.29*ashNoise(uv*13.+vec3f(0.,-3.,0.)*time);
     let lightwrap=warmth*bounce*(vec3f(.215,.044,.003)+light*vec3f(.07,.004,0.));
     let lit=light*(1.-warmth*vec3f(.68,.79,.87))+lightwrap;
-    let ember=ashNoise(uv*75.+vec3f(.7,-1.2,.3)*f.eye_time.w);
+    let ember=ashNoise(uv*75.+vec3f(.7,-1.2,.3)*time);
     let sparks=smoothstep(.36,.78,ember+.21*weave);
     let live=(1.-smoothstep(.008,.062,abs(dist-.78)))*sparks;
     let coal=smoothstep(.62,.97,scorched+.21*weave)*smoothstep(.49,.81,ember);
     let heat=(1.-smoothstep(.19,.74,d))*(.35+.70*ember)*(.45+.54*weave);
-    let glow=ashNoise(uv*vec3f(65.,19.,65.)-vec3f(0.,5.3*f.eye_time.w,0.))+.29*ember+.22*weave;
+    let glow=ashNoise(uv*vec3f(65.,19.,65.)-vec3f(0.,5.3*time,0.))+.29*ember+.22*weave;
     let wick=heat*smoothstep(.55,1.07,glow);
     let edge=vec3f(.92,.079,.001)*(live+.07*soot*ember+coal*soot)+heat*vec3f(.41,.034,.002)+wick*vec3f(.87,.18,0.);
     return mix(incident,mix(lit,crust,soot)+edge,fade);
@@ -83,7 +83,7 @@ fn scorch(v:Varying,incident:vec3f)->vec3f {
 // A thin convecting sheet faces the eye around its updraft. Keep its true
 // depth between folds, arms and other people. The top spreads as the
 // viewer looks down the length of the flame, including in a mirror.
-fn garmentSheet(origin:vec3f,rise:vec3f,uv:vec2f,paint:vec4f,props:vec4f)->Varying {
+fn garmentSheet(origin:vec3f,rise:vec3f,uv:vec2f,paint:vec4f,props:vec4f,time:f32)->Varying {
     let eye=normalize(f.eye_time.xyz-origin);
     let right=cross(eye,normalize(rise));
     let width=props.x;
@@ -91,14 +91,14 @@ fn garmentSheet(origin:vec3f,rise:vec3f,uv:vec2f,paint:vec4f,props:vec4f)->Varyi
     let cap=cross(across,eye)*(1.-smoothstep(.14,.84,length(right)));
     let y=uv.y*1.45;
     let p=origin+rise*y+width*((uv.x-.5)*across+(y-.174)*cap)+eye*width*.034;
-    return Varying(f.vp*vec4f(p,1.),p,eye,vec2f(uv.x-.5,y),paint,props,origin,0.,p);
+    return Varying(f.vp*vec4f(p,1.),p,eye,vec2f(uv.x-.5,y),paint,props,origin,time,p);
 }
 
 fn garmentFire(v:Varying)->vec4f {
     let x=v.uv.x;
     let y=v.uv.y;
     let phase=v.params.z;
-    let t=f.eye_time.w*(1.19+.48*phase);
+    let t=v.satin*(1.19+.48*phase);
     let shift=vec2f(57.4,34.9)*phase;
     // Carry two scales of folds up the sheet, then break up the edges
     // with finer filaments. A separate core stays attached at the root.

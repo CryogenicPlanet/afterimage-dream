@@ -220,11 +220,12 @@ impl Listener {
         // Someone close to the victim can react without a surrounding crowd.
         if now >= self.intake_after
             && let Some(p) = g.people.iter().find(|p| {
-                p.reaction.is_some_and(|r| {
-                    r.partner
-                        && r.start >= self.intake_after
-                        && (0.0..0.33).contains(&(now - r.start))
-                })
+                !p.frozen()
+                    && p.reaction.is_some_and(|r| {
+                        r.partner
+                            && r.start >= self.intake_after
+                            && (0.0..0.33).contains(&(now - r.start))
+                    })
             })
         {
             mix.emit(INTAKE, spatial(g, p.sight_point(1.49), 0.54, 5.8), 1.);
@@ -238,11 +239,13 @@ impl Listener {
         let mut nearest = None;
         let mut wings = [Vec2::ZERO; 2];
         for p in &g.people {
-            if p.reaction.is_some_and(|r| {
-                r.witnessed
-                    && r.start >= self.breath_after
-                    && (0.0..0.55).contains(&(now - r.start))
-            }) {
+            if !p.frozen()
+                && p.reaction.is_some_and(|r| {
+                    r.witnessed
+                        && r.start >= self.breath_after
+                        && (0.0..0.55).contains(&(now - r.start))
+                })
+            {
                 let at = from(g, p.pos, 0.30, 6.);
                 level += at;
                 let wing = &mut wings[usize::from(at.x < at.y)];
@@ -414,7 +417,7 @@ impl Listener {
         let mut heard = None;
         let dancing = g.director.live() && g.director.current.as_ref().is_some_and(|r| r.duet());
         for (i, a) in g.people.iter().enumerate() {
-            if !g.alive(i) {
+            if !g.alive(i) || a.frozen() {
                 continue;
             }
             let foot = (a.travel * 1.34).floor() as i32;
@@ -444,10 +447,9 @@ impl Listener {
         }
         // An ensemble is audible only in a populated reception. Keep the
         // hush after an incident for as long as witnesses are reacting.
-        let shocked = g
-            .people
-            .iter()
-            .any(|p| p.reaction.is_some_and(|r| r.witnessed || r.loud));
+        let shocked = g.people.iter().enumerate().any(|(i, p)| {
+            g.alive(i) && !p.frozen() && p.reaction.is_some_and(|r| r.witnessed || r.loud)
+        });
         if g.mood.fire || g.hunted() || shocked {
             mix.piano = Vec2::ZERO;
         }
@@ -456,7 +458,9 @@ impl Listener {
                 .people
                 .iter()
                 .enumerate()
-                .filter(|(i, a)| g.alive(*i) && a.pos.distance_squared(g.viewpoint().p) < 144.)
+                .filter(|(i, a)| {
+                    g.alive(*i) && !a.frozen() && a.pos.distance_squared(g.viewpoint().p) < 144.
+                })
                 .fold((0_u32, Vec2::ZERO), |(n, p), (_, a)| (n + 1, p + a.pos));
             if count >= 3 {
                 let gain =
@@ -940,5 +944,49 @@ mod tests {
         g.set.departure = 0.02;
         assert!(listener.hear(&g).effects.iter().any(|v| v.clip == RAIL));
         assert!(!listener.hear(&g).effects.iter().any(|v| v.clip == RAIL));
+    }
+
+    #[test]
+    fn frozen_startled_guest_does_not_duck_piano_or_room() {
+        let mut g = Game::new(1737324).unwrap();
+        g.automatic = false;
+        g.start();
+        g.camera.p = Vec2::ZERO;
+        // Gather several calm guests within earshot and startle Julian alone.
+        for (i, person) in g.people.iter_mut().take(5).enumerate() {
+            person.pos = vec2(i as f32 * 0.9 - 1.8, -1.5);
+            person.reaction = None;
+        }
+        g.people[1].pos = vec2(0., -1.5);
+        g.startle_at(glam::vec3(0., 1.4, -1.0), true);
+        assert!(g.people[1].reaction.is_some_and(|r| r.loud));
+        for (i, person) in g.people.iter_mut().enumerate() {
+            if i != 1 {
+                person.reaction = None;
+            }
+        }
+        let mut ear = Listener::default();
+        let _ = ear.hear(&g);
+        let ducked = ear.hear(&g);
+        assert_eq!(
+            ducked.room,
+            Vec2::ZERO,
+            "live startled guest should duck room"
+        );
+        assert_eq!(
+            ducked.piano,
+            Vec2::ZERO,
+            "live startled guest should duck piano"
+        );
+
+        // Freezing the only startled guest restores ambient room audio.
+        g.rule("stasis('Julian', true)", 1).unwrap();
+        assert!(g.people[1].frozen() && g.people[1].reaction.is_some_and(|r| r.loud));
+        let restored = ear.hear(&g);
+        assert_ne!(
+            restored.room,
+            Vec2::ZERO,
+            "frozen startled guest must not permanently duck room audio"
+        );
     }
 }

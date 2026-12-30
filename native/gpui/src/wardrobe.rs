@@ -126,6 +126,16 @@ pub struct Wardrobe {
     values: Vec<Vec4>,
     channels: Vec<usize>,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stasis {
+    /// World clock captured at the moment stasis engaged.
+    pub time: f32,
+    /// Shared performance state captured at the moment stasis engaged.
+    pub show: Performance,
+    /// Whether clothing was burning at the moment stasis engaged.
+    pub burning: bool,
+}
+
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Motion {
     pub pos: Vec2,
@@ -160,13 +170,17 @@ pub struct Motion {
     pub(crate) strike: Option<Strike>,
     pub burn_for: f32,
     pub(crate) reaction: Option<crate::reaction::Reaction>,
+    pub stasis: Option<Stasis>,
 }
 impl Motion {
     pub fn burning(&self) -> bool {
         self.burn_for > 0.
     }
+    pub fn frozen(&self) -> bool {
+        self.stasis.is_some()
+    }
 }
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub struct Performance {
     pub clock: f32,
     pub camera_down: f32,
@@ -440,11 +454,14 @@ impl Wardrobe {
     ) -> Pose {
         use Gesture::*;
         // Reconstruct the interrupted performance while its joints still carry weight.
+        // A guest held in stasis keeps their captured world and show clocks.
         let impact = m.strike.filter(Strike::active);
         let released;
         let (m, time, show) = if let Some(s) = impact.filter(|s| !s.recovering) {
             released = s.release(*m);
             (&released, s.time, s.show)
+        } else if let Some(s) = m.stasis {
+            (m, s.time, s.show)
         } else {
             (m, time, show)
         };
@@ -642,7 +659,8 @@ impl Wardrobe {
             // Face controls parent to the head. Legs are unchanged.
             rig.forward(26, BONES);
         }
-        let responsive = !m.burning()
+        let burning = m.stasis.map_or(m.burning(), |s| s.burning);
+        let responsive = !burning
             && (m.collapse == 0. || impact.is_some_and(|s| !s.recovering))
             && matches!(m.gesture, Idle | Watch | Applause | Toast | Cheers | Piano);
         let reaction = m
@@ -827,9 +845,9 @@ impl Wardrobe {
             }
         }
         let skirt = actor.parts.iter().any(|p| p.kind == "dress");
-        if m.burning() || m.collapse > 0. || impact.is_some() {
+        if burning || m.collapse > 0. || impact.is_some() {
             held = None;
-            if m.burning() && m.collapse < fall::RELEASE {
+            if burning && m.collapse < fall::RELEASE {
                 rig.panic(time, ph, m.collapse);
             }
             if let Some(s) = impact {

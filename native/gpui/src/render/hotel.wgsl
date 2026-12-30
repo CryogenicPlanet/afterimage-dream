@@ -110,6 +110,11 @@ struct ShadowCamera { vp:mat4x4f, mode:vec4u }
     }
     return from_light(world);
 }
+// The wearer, hem, sewn sequins and shadows share the same time sample.
+fn wearerTime(actor:u32)->f32 {
+    let captured=f.stopped[actor/4u][actor%4u];
+    return select(f.eye_time.w,captured,captured>=0.);
+}
 // A single pleat of the foot-driven satin layer. Keep the lining in
 // place and pull its two edges away from the seam, including in shadow.
 fn caught_satin(actor:u32,joint:u32,pos:vec3f,uv:vec2f)->vec3f {
@@ -118,7 +123,7 @@ fn caught_satin(actor:u32,joint:u32,pos:vec3f,uv:vec2f)->vec3f {
     let x=(uv.x-.094)*2.7;
     let edge=1.-smoothstep(.0,.064,abs(x));
     let flap=opening*edge;
-    let movement=.0028*sin(7.*f.eye_time.w+uv.y*17.)*smoothstep(.0,.66,skin[1][1].y);
+    let movement=.0028*sin(7.*wearerTime(actor)+uv.y*17.)*smoothstep(.0,.66,skin[1][1].y);
     let side=smoothstep(-.008,.008,x);
     return pos+vec3f(.010+side*.031,.008+side*.026,.011+movement)*flap;
 }
@@ -244,7 +249,7 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     let style=u32(round(finish.w));
     if style>=185u && style<=189u {return plumeVertex(pos,uv,m,paint,finish,motion);}
     if style>=190u && style<=193u {return singeSheet(m,uv,paint,finish);}
-    if style==49u {return garmentSheet(c3.xyz,c1.xyz,uv,paint,finish);}
+    if style==49u {return garmentSheet(c3.xyz,c1.xyz,uv,paint,finish,motion.x);}
     var local=pos;
     let waterloop=motion.w == -2.;
     let tick=select(fountainClock(style,m[3].xyz),motion.x,waterloop);
@@ -359,7 +364,7 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
         if material==25. {tone+=vec3f(.08,.04,.06);}
     }
     // Only fabric can carry fuel or a tear. Pass the facing weight and wearer.
-    var fabric=vec3f(0.);
+    var fabric=vec3f(0.,0.,f32(actor));
     if actor<40u && (material==23. || material==25. || material==29.) {
         fabric.x=f.burning[actor/4u][actor%4u];
         let tear=f.tears[actor];
@@ -368,7 +373,6 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
             // within the reach of a long pulled thread.
             fabric.y=tear[0].w*smoothstep(-.46,.29,dot(normal,cross(tear[1].xyz,tear[2].xyz)));
         }
-        fabric.z=f32(actor);
     }
     return Varying(f.vp*p,p.xyz,normalize((m*vec4f(normal,0.)).xyz),uv,vec4f(tone,cloth.tint.a),cloth.params,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),fabric);
 }
@@ -462,7 +466,20 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
         light+=f.flux.x*gain*sheen*colour;
     }
     if v.intrinsic.y>0. {light=mix(light,snagged(v,light,color),v.intrinsic.y);}
-    if v.intrinsic.x>0. {light=scorch(v,light);}
+    let actor=u32(round(v.intrinsic.z));
+    let captured=f.stopped[actor/4u][actor%4u];
+    if captured>=0. {
+        // A thin, stationary nacre edge. The highlights travel with the
+        // observer while the underlying pose and clothing stay readable.
+        let grazing=1.-saturate(abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
+        let rim=grazing*grazing;
+        let polar=dot(v.local,vec3f(2.8,5.2,1.7))+grazing*3.4+captured*.81;
+        let iridescence=vec3f(.23,.44,.60)+vec3f(.2,.23,.22)*cos(vec3f(0.,-2.1,2.1)+polar);
+        let sweep=1.-smoothstep(.02,.19,abs(v.local.y-(f.eye_time.w-captured)*4.5));
+        let memory=mix(light,dot(light,vec3f(.21,.72,.07))*vec3f(.72,1.06,1.35),.30);
+        light=memory+iridescence*((.08+.65*rim)*rim+sweep*(.1+.5*rim));
+    }
+    if v.intrinsic.x>0. {light=scorch(v,light,wearerTime(actor));}
     return vec4f(light,1.-portrait*.94);
 }
 // Use the swept chart for the nap and lamp pools, so the weave, the
@@ -1235,7 +1252,7 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
     let n=normalize((m*vec4f(normal,0.)).xyz);
     let surface=(m*vec4f(pos,1.)).xyz;
     let eye=normalize(f.eye_time.xyz-surface);
-    let t=f.eye_time.w;
+    let t=wearerTime(actor);
     let s=seed.x;
     let contour=1.-smoothstep(.03,.56,abs(dot(n,eye)));
     let memory=.27*max(f.focus.w,f.scene.w);

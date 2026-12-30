@@ -70,6 +70,7 @@ struct Frame {
     traffic: [crate::thoroughfare::Traffic; 24],
     boulevard: [[f32; 4]; crate::thoroughfare::MAX_LAMPS],
     burning: [[f32; 4]; CAST / 4],
+    stopped: [[f32; 4]; CAST / 4],
     tears: [[Vec4; 3]; CAST],
     practicals: [practicals::Light; 4],
     contact: Vec4,
@@ -1284,6 +1285,9 @@ impl Renderer {
                 self.horizon.lamps.get(i).copied().unwrap_or_default()
             }),
             burning: std::array::from_fn(|i| std::array::from_fn(|j| v.cast[i * 4 + j].burn_for)),
+            stopped: std::array::from_fn(|i| {
+                std::array::from_fn(|j| v.cast[i * 4 + j].stasis.map_or(-1., |s| s.time))
+            }),
             tears: std::array::from_fn(|i| {
                 self.tears[i].sample(
                     &self.wardrobe,
@@ -1307,9 +1311,10 @@ impl Renderer {
             silver: plane.unwrap_or(Vec4::W),
             // Use the captured cast for prints as well as the live camera.
             fabric: [
-                v.cast[0]
-                    .hem_since
-                    .map_or(0., |t| ((v.time - t) / 0.41).clamp(0., 1.)),
+                v.cast[0].hem_since.map_or(0., |t| {
+                    let bride_time = v.cast[0].stasis.map_or(v.time, |s| s.time);
+                    ((bride_time - t) / 0.41).clamp(0., 1.)
+                }),
                 v.rain,
                 if self.reflections == 0 {
                     -1e6

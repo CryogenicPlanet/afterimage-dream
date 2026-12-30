@@ -353,6 +353,9 @@ impl Game {
             }
         }
         for i in 0..self.people.len() {
+            if self.people[i].frozen() {
+                continue;
+            }
             let pos = self.people[i].pos;
             let new_ground = self.nav.step_floor(pos, foot);
             let limit = self.headroom(pos).max(0.);
@@ -386,7 +389,7 @@ impl Game {
         } else {
             let now = self.time();
             for (i, a) in self.people.iter_mut().enumerate() {
-                if a.hunter.is_none() && a.activity.starts_with("Escaping") {
+                if a.hunter.is_none() && !a.frozen() && a.activity.starts_with("Escaping") {
                     a.direct(vec![], "Catching my breath", now + 1.2 + (i % 8) as f32);
                 }
             }
@@ -782,7 +785,7 @@ impl Game {
         self.track_fire(0.);
         let now = self.time();
         for a in &mut self.people {
-            if a.intent.interrupt_missing_station(&self.mood) {
+            if !a.frozen() && a.intent.interrupt_missing_station(&self.mood) {
                 a.direct(Vec::new(), "Looking for the missing instrument", now + 2.5);
             }
         }
@@ -1099,6 +1102,12 @@ impl Game {
                 Edit::Affect { who, effect } => {
                     let i = self.guest_id(&who)?;
                     if let Err(reason) = self.affect(i, effect, &mut facts) {
+                        skipped.push(reason);
+                    }
+                }
+                Edit::Stasis { who, mode } => {
+                    let i = self.guest_id(&who)?;
+                    if let Err(reason) = self.apply_stasis(i, mode, &mut facts) {
                         skipped.push(reason);
                     }
                 }
@@ -1697,7 +1706,7 @@ impl Game {
         description: &str,
         invited: bool,
     ) -> bool {
-        if !self.alive(i) || self.r.outcome != 0 {
+        if !self.alive(i) || self.people[i].frozen() || self.r.outcome != 0 {
             return false;
         }
         if action == "inspect" {
@@ -1781,6 +1790,7 @@ impl Game {
             "invite" => {
                 let Some(j) = other.filter(|&j| {
                     i != j
+                        && !self.people[j].frozen()
                         && !self.director.owns(j)
                         && !self.set.working(j)
                         && !self.at_chat(j)

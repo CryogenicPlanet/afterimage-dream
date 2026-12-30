@@ -46,6 +46,21 @@ fn approach(x: &mut f32, goal: f32, rise: f32, fall: f32) {
 const PURSUIT_FLINCH: f32 = 0.36;
 
 impl Reaction {
+    pub(crate) fn thaw(&mut self, frozen_at: f32, now: f32) {
+        let elapsed = (now - frozen_at).max(0.);
+        self.start += elapsed;
+        self.jolt += elapsed;
+        self.hold = (now - self.start).max(0.);
+        self.stepped = true;
+        self.decided = true;
+        self.fleeing = false;
+        self.who = None;
+        if !self.partner {
+            self.loud = false;
+            self.witnessed = false;
+        }
+    }
+
     fn flinch(&mut self, now: f32) -> bool {
         let pulse = (0.0..0.15).contains(&(now - self.jolt));
         approach(
@@ -168,8 +183,10 @@ impl Game {
     // short recovery step only if the current task and floor allow it.
     pub(crate) fn catch_balance(&mut self, i: usize, source: Vec3, push: Vec3) -> bool {
         let p = &self.people[i];
-        if p.reaction
-            .is_some_and(|r| r.loud || r.witnessed || r.guard > 0.)
+        if !self.alive(i)
+            || p.frozen()
+            || p.reaction
+                .is_some_and(|r| r.loud || r.witnessed || r.guard > 0.)
         {
             return false;
         }
@@ -221,7 +238,7 @@ impl Game {
         };
         for i in 0..CAST {
             let p = &self.people[i];
-            if !self.alive(i) || p.burning() || p.collapse > 0. {
+            if !self.alive(i) || p.frozen() || p.burning() || p.collapse > 0. {
                 continue;
             }
             let eye = p.sight_point(1.56);
@@ -442,6 +459,9 @@ impl Game {
         let now = self.time();
         for i in 0..CAST {
             let p = &self.people[i];
+            if p.frozen() {
+                continue;
+            }
             let pursuing = p.hunter.is_some();
             let swinging = p.swing.abs() > 0.001;
             let ready =
