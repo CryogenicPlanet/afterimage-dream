@@ -104,6 +104,30 @@ pub struct Optics {
     pub serial: u32,
 }
 
+impl Optics {
+    // A dive opens around a face. A wake is shorter and clears the middle
+    // early so a run of quick returns still reads. No work tickets, events,
+    // or changes to the suspended world's own construction envelope.
+    pub fn crossing(&mut self, remaining: f32, returning: bool, scene: u32) -> bool {
+        let age = 1. - remaining.clamp(0., 1.);
+        let (peak, release) = if returning {
+            (0.72, 0.72)
+        } else {
+            (0.94, 0.84)
+        };
+        let breath = (0.67 + 0.33 * ramp(age / 0.13)) * (1. - ramp((age - 0.16) / release));
+        if peak * breath > self.state[0] {
+            self.state[0] = peak * breath;
+            self.state[1] = age * 0.85;
+            self.state[3] = (scene as f32 * 0.618034 + if returning { 0.5 } else { 0. }).fract();
+            self.anchor = [0.; 4];
+            true
+        } else {
+            false
+        }
+    }
+}
+
 fn ramp(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
     t * t * (3. - 2. * t)

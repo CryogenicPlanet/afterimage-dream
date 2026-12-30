@@ -91,6 +91,7 @@ pub struct View<'a> {
     pub room_style: Option<dream_layers::SceneStyle>,
     pub lamp: bool,
     pub transition: f32,
+    pub transition_from: Option<u32>,
     pub returning: bool,
     pub camera: Camera,
     pub zoom: f32,
@@ -131,6 +132,8 @@ impl View<'_> {
     pub fn freeze(self) -> View<'static> {
         View {
             flux: Default::default(),
+            transition: 0.,
+            transition_from: None,
             hand: None,
             lens_power: 1.,
             beam_target: None,

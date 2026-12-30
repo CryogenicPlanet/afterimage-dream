@@ -1,5 +1,6 @@
 //! Portable wgpu renderer. A live surface and offscreen capture use exactly
 //! the same passes. Only image presentation and QA perform CPU readback.
+mod afterimage;
 mod crevice;
 mod diffraction;
 mod faces;
@@ -475,8 +476,7 @@ struct Targets {
     memory: gpu::TextureView,
     afterimage: gpu::BindGroup,
     samples: u32,
-    last: Option<Negative>,
-    frozen: Option<Negative>,
+    history: afterimage::History,
     w: u32,
     h: u32,
     rw: u32,
@@ -653,8 +653,7 @@ impl Targets {
             memory,
             afterimage,
             samples: mw * mh,
-            last: None,
-            frozen: None,
+            history: Default::default(),
             diffusion,
             capture: None,
         }
@@ -1267,9 +1266,10 @@ impl Renderer {
         let plane = looking_glass(&v.venue.room, eye, vp, v.preferred_mirror);
         self.horizon.prepare(d, q, &self.river_columns, &v);
         horizon::water::disturbance(q, &self.river_columns, v.disturbance.as_deref());
-        // Only copy when the envelope starts or a new edit actually lands.
-        // Reusing the old depth gives parallax when the player walks away.
-        // Never reproject a different visit, a still or a resized drawable.
+        // An ordinary edit reprojects the last exposure in its own world.
+        // A deliberate threshold can also carry the outgoing colours and
+        // depth. Rebase those rays on the arrival camera exactly once. The
+        // two rooms do not share coordinates, actors or a simulation clock.
         let current = Negative {
             inverse: vp.inverse(),
             eye,
@@ -1278,21 +1278,15 @@ impl Renderer {
             clock: v.flux.state[2],
             serial: v.flux.serial,
         };
-        let last = t.last.filter(|prev| {
-            prev.layer == current.layer
-                && prev.seed == current.seed
-                && (0.0..=1.0).contains(&(current.clock - prev.clock))
-        });
-        let armed = v.flux.state[0] > 0.03 && v.lens_focus <= 0.;
-        let refresh =
-            armed && last.is_some_and(|prev| prev.serial != current.serial || t.frozen.is_none());
-        if !armed || last.is_none() {
-            t.frozen = None;
-        } else if refresh {
-            t.frozen = last;
-        }
-        t.last = (v.lens_focus <= 0.).then_some(current);
-        let past = t.frozen.unwrap_or(current);
+        let trail = t.history.advance(
+            current,
+            &mut v.flux,
+            v.lens_focus <= 0.,
+            v.transition_from,
+            v.transition,
+            v.returning,
+        );
+        let past = trail.past.unwrap_or(current);
         let mut spots = [practicals::Spot::zeroed(); practicals::SPOTS];
         if let Some(tool) =
             practicals::Spot::from_hand(&v, Mat4::from_rotation_translation(grip, eye))
@@ -1306,7 +1300,7 @@ impl Renderer {
             flux: v.flux.state,
             rewrite: v.flux.anchor,
             past: past.inverse,
-            source: past.eye.extend(1.),
+            source: past.eye.extend(trail.direction),
             bend: v.bend.bend,
             hinge: v.bend.hinge,
             open_air: v.venue.uncovered.unwrap_or_default(),
@@ -1615,7 +1609,7 @@ impl Renderer {
         if self.horizon.sea.is_some() {
             self.spectrum.evolve(&mut cmd, q, v.flow, &mut times);
         }
-        if refresh {
+        if trail.refresh {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Last instant before a rewrite"),
                 timestamp_writes: times.render("imprint"),
@@ -1956,7 +1950,7 @@ impl Renderer {
                 r.set_pipeline(&self.pipelines.motes);
                 r.draw(0..6, 0..practicals::MOTES * standing);
             }
-            if stage && t.frozen.is_some() {
+            if stage && trail.past.is_some() {
                 r.set_pipeline(&self.pipelines.trails);
                 r.set_bind_group(0, &t.afterimage, &[]);
                 r.draw(0..6, 0..t.samples);

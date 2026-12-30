@@ -1546,6 +1546,7 @@ impl Game {
             room_style: self.set.room().map(|r| r.style),
             lamp: self.set.lamp,
             returning: self.set.returning,
+            transition_from: self.set.transition_from,
             transition: ((self.set.transition - self.ui_time()) / 0.85).clamp(0., 1.),
             camera,
             lens_power: self.optics.power(),

@@ -76,7 +76,17 @@ struct Trace {
     let wind=vec3f(.91+.29*wobble,.52*wobble+.21*sin(p.x*2.+t),-.55*cos(p.y*.9+t))*(.26+phase*1.31);
     let flow=(wind*(.12+.88*crest)*cue.x*(.37+delta*1.7)
         +vec3f(r-.5,s-.32,r*s-.27)*phase*phase*(.09+.22*delta))*clamp(dist*.19,.2,4.6);
-    let pos=p+flow-rel*(.009+.018*phase);
+    // At a threshold the old triangles come apart along the ray.
+    // Nearby silhouettes travel faster than the ceiling and skyline.
+    var pos=p+flow-rel*(.009+.018*phase);
+    let crossing=camera.source.w;
+    if crossing!=0. {
+        let age=1.-camera.scene.w;
+        let peel=smoothstep(0.,.76,age*(.78+.57*s)+.065*wobble);
+        let drift=mix(.09,.73,peel);
+        let slide=peel*(.22+.24*r+.25/(1.+.17*dist));
+        pos=p+flow*drift-rel*(.045+crossing*slide);
+    }
     let at=camera.vp*vec4f(pos,1.);
     if at.w<=0.05 || any(abs(at.xy)>at.ww*1.32) {return out;}
     let corner=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),

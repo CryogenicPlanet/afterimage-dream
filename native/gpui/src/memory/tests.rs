@@ -68,6 +68,58 @@ fn eight_hosts_have_reachable_clues_and_leave_the_reception_in_place() {
 }
 
 #[test]
+fn a_crossing_remembers_only_the_departing_room_and_is_absent_from_exposures() {
+    let mut g = game(1, 1);
+    let lobby = g.view().scene_id;
+    assert_eq!(g.view().transition_from, None);
+    descend(&mut g, 0);
+    let first = g.view().scene_id;
+    assert_ne!(first, lobby);
+    assert_eq!(g.view().transition_from, Some(lobby));
+    assert!(!g.view().returning);
+    assert!(g.view().transition > 0.99);
+    g.advance(0.3);
+    assert!((0.5..0.8).contains(&g.view().transition));
+    let still = g.view().freeze();
+    assert_eq!(still.transition, 0.);
+    assert_eq!(still.transition_from, None);
+    descend(&mut g, 2);
+    let second = g.view().scene_id;
+    assert_eq!(g.view().transition_from, Some(first));
+    g.wake().unwrap();
+    assert!(g.view().returning);
+    assert_eq!(g.view().scene_id, first);
+    assert_eq!(g.view().transition_from, Some(second));
+    g.advance(1.);
+    assert_eq!(g.view().transition, 0.);
+    g.wake().unwrap();
+    assert_eq!(g.view().transition_from, Some(first));
+    assert_eq!(g.view().scene_id, lobby);
+}
+
+#[test]
+fn a_crossing_releases_completely_and_respects_stronger_construction() {
+    use crate::construction::Optics;
+    for returning in [true, false] {
+        let mut optics = Optics::default();
+        optics.crossing(0., returning, 2);
+        assert_eq!(optics.state, [0.; 4]);
+        optics.crossing(0.87, returning, 2);
+        assert!(optics.state[0] > 0.7);
+        let mut build = Optics {
+            state: [1., 0.2, 0.5, 0.6],
+            anchor: [1.; 4],
+            serial: 3,
+        };
+        let original = build;
+        build.crossing(0.87, returning, 2);
+        assert_eq!(build.state, original.state);
+        assert_eq!(build.anchor, original.anchor);
+        assert_eq!(build.serial, original.serial);
+    }
+}
+
+#[test]
 fn three_layers_have_independent_times_and_branches() {
     let mut g = game(1, 2);
     g.rule("afterSeconds(1,'w.dark=true')", 0).unwrap();

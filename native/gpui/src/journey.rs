@@ -57,6 +57,7 @@ pub struct Set {
     closest: f32,
     invite_after: f32,
     pub transition: f32,
+    pub transition_from: Option<u32>,
     pub returning: bool,
     pub departure: f32,
 }
@@ -87,6 +88,7 @@ impl Set {
             closest: f32::INFINITY,
             invite_after: 0.,
             transition: -1.,
+            transition_from: None,
             returning: false,
             departure: 0.,
         }
@@ -280,6 +282,7 @@ impl Game {
         incoming.mode(Mode::Play);
         incoming.cut_camera();
         incoming.set.transition = incoming.ui_time() + 0.85;
+        incoming.set.transition_from = Some(self.scene_id() as u32);
         incoming.set.returning = returning;
         self.mode(Mode::Play);
         self.release_grip();
