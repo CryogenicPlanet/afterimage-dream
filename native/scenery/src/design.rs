@@ -5,6 +5,7 @@ use crate::{Asset, Detail, model::*};
 use serde::{Deserialize, Serialize};
 
 mod relief;
+mod tips;
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +33,8 @@ pub struct Piece {
     pub repeat: u8,
     #[serde(default)]
     pub orbit: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array: Option<PolarArray>,
     pub finish: Material,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -176,7 +179,40 @@ fn valid_sweep(rows: &[[f32; 6]]) -> bool {
         })
 }
 
-fn sweep(m: &mut Model, paint: Finish, rows: &[[f32; 6]], sides: usize) {
+/// One dense section of a sweep. Both radii are vectors in the plane of the cut.
+#[derive(Clone, Copy)]
+struct Ring {
+    at: V,
+    x: V,
+    z: V,
+    /// Position along the authored spine, for its texture.
+    t: f32,
+    /// A declared section or part of a rounded end.
+    keep: bool,
+}
+
+impl Ring {
+    fn lerp(self, to: Self, t: f32) -> Self {
+        Self {
+            at: self.at.lerp(to.at, t),
+            x: self.x.lerp(to.x, t),
+            z: self.z.lerp(to.z, t),
+            t: mix(self.t, to.t, t),
+            keep: false,
+        }
+    }
+
+    /// Error in the surface as a fraction of its narrow radius if this ring
+    /// were replaced by a straight run between its neighbours.
+    fn deviation(&self, a: &Self, b: &Self) -> f32 {
+        let t = self.at.distance(a.at) / a.at.distance(b.at);
+        let c = a.lerp(*b, t);
+        let moved = self.at.distance(c.at) + self.x.distance(c.x).max(self.z.distance(c.z));
+        moved / self.x.length().min(self.z.length())
+    }
+}
+
+fn sweep_rings(rows: &[[f32; 6]]) -> Vec<Ring> {
     let last = rows.len() - 1;
     let point = |i| centre(&rows[i]);
     let tangent = |i: usize| {
@@ -218,24 +254,127 @@ fn sweep(m: &mut Model, paint: Finish, rows: &[[f32; 6]], sides: usize) {
             axis = d;
             let [rx, rz, roll] = bezier(r, t).to_array();
             let x = Quat::from_axis_angle(d, roll.to_radians()) * width;
-            rings.push((bezier(c, t), x * rx, x.cross(d) * rz));
+            rings.push(Ring {
+                at: bezier(c, t),
+                x: x * rx,
+                z: x.cross(d) * rz,
+                t: 0.,
+                keep: j == 0 || j == steps,
+            });
         }
     }
-    let edge = |i: usize, u: f32| {
-        let (_, x, z) = rings[i];
+    let n = (rings.len() - 1) as f32;
+    for (i, ring) in rings.iter_mut().enumerate() {
+        ring.t = i as f32 / n;
+    }
+    rings
+}
+
+/// Depth of the ellipsoid that finishes this end if nothing is fitted to it.
+/// Tips, blades, sheets and wires stay as authored. So do a single straight
+/// taper and an end that repeats its section, which are cut stock.
+fn end_depth(rows: &[[f32; 6]], end: usize) -> Option<f32> {
+    let n = rows.len() - 1;
+    let (a, b) = [(0, 1), (n, n - 1)].map(|(i, j)| (&rows[i], &rows[j]))[end];
+    let (minor, major) = (a[3].min(a[4]), a[3].max(a[4]));
+    if n < 2 || minor < 0.006 || a[3..5] == b[3..5] {
+        return None;
+    }
+    // A broad section gets a shallower crown, up to a hemisphere for a round
+    // one. Leave the neighbouring section intact, and any lip close to the end.
+    let depth = (minor * minor / major).min(centre(a).distance(centre(b)) * 0.6);
+    (depth >= minor * 0.25).then_some(depth)
+}
+
+/// Replace the last stretch with an ellipsoid ending on the declared centre.
+/// Interpolating the existing rings keeps it inside the original solid.
+fn dome(rings: &mut Vec<Ring>, depth: f32, steps: usize) {
+    let body = rings.clone();
+    let at = |mut left: f32| {
+        for p in body.windows(2).rev() {
+            let length = p[0].at.distance(p[1].at);
+            if left <= length {
+                return p[1].lerp(p[0], left / length);
+            }
+            left -= length;
+        }
+        body[0]
+    };
+    let mut run = 0.;
+    let end = (1..body.len()).rev().find(|&i| {
+        run += body[i].at.distance(body[i - 1].at);
+        run > depth * 1.02
+    });
+    rings.truncate(end.unwrap_or(1));
+    rings.extend((0..=steps).map(|k| {
+        // Shorten the facets toward the pole so its normal meets the axis,
+        // more so when there are few of them.
+        let a = HALF_PI * (1. - (1. - k as f32 / steps as f32).powf(1. + 2. / steps as f32));
+        let ring = at(depth * (1. - a.sin()));
+        let scale = if k == steps { 0. } else { a.cos() };
+        Ring {
+            x: ring.x * scale,
+            z: ring.z * scale,
+            keep: true,
+            ..ring
+        }
+    }));
+}
+
+/// Round the open ends without spending more triangles than the flat caps.
+/// The straightest dense rings along the body pay for it. A shape that needs
+/// all of them, such as a tight twist, keeps its cut ends.
+fn round_ends(rings: &[Ring], depth: [Option<f32>; 2]) -> Option<Vec<Ring>> {
+    let limit = rings.len() + depth.iter().flatten().count();
+    if limit == rings.len() {
+        return None;
+    }
+    // Give the deeper end the finer curve if there aren't enough for both.
+    let first = depth[0] > depth[1];
+    let mut steps = (3..=6)
+        .rev()
+        .flat_map(|a| (3..=a).rev().map(move |b| [a, b]));
+    steps.find_map(|[more, less]| {
+        let mut rings = rings.to_vec();
+        for (end, d) in depth.into_iter().enumerate() {
+            rings.reverse();
+            if let Some(d) = d {
+                dome(&mut rings, d, if first == (end == 0) { more } else { less });
+            }
+        }
+        while rings.len() > limit {
+            let (i, error) = (1..rings.len() - 1)
+                .filter(|&i| !rings[i].keep)
+                .map(|i| (i, rings[i].deviation(&rings[i - 1], &rings[i + 1])))
+                .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            if error > 0.06 {
+                return None;
+            }
+            rings.remove(i);
+        }
+        Some(rings)
+    })
+}
+
+fn sweep(m: &mut Model, paint: Finish, rows: &[[f32; 6]], sides: usize, open: [bool; 2]) {
+    let rings = sweep_rings(rows);
+    let depth = [0, 1].map(|end| open[end].then(|| end_depth(rows, end)).flatten());
+    let rings = round_ends(&rings, depth).unwrap_or(rings);
+    let edge = |r: &Ring, u: f32| {
         let (s, c) = (u.fract() * TAU).sin_cos();
-        x * s + z * c
+        r.x * s + r.z * c
     };
     let n = rings.len() - 1;
-    m.grid(paint, sides, n, true, |u, t| {
-        let i = (t * n as f32).round() as usize;
-        rings[i].0 + edge(i, u)
+    m.mapped(paint, sides, n, true, |u, t| {
+        let r = &rings[(t * n as f32).round() as usize];
+        (r.at + edge(r, u), [u, r.t])
     });
     // Separate caps keep the rim crisp. A zero-radius tip already closes.
     for i in [0, n] {
-        if rings[i].1 != V::ZERO {
+        let r = &rings[i];
+        if r.x != V::ZERO {
             m.grid(paint, sides, 1, true, |u, t| {
-                rings[i].0 + edge(i, u) * if i == 0 { t } else { 1. - t }
+                r.at + edge(r, u) * if i == 0 { t } else { 1. - t }
             });
         }
     }
@@ -304,10 +443,39 @@ fn sheet(m: &mut Model, paint: Finish, rows: &[Vec<[f32; 3]>], thickness: f32) {
 
 struct Prepared {
     paint: Finish,
+    /// Ends of a sweep to round.
+    open: [bool; 2],
     relief: Option<relief::Relief>,
 }
 
+/// Copy one authored part around a line in the assembly frame. A partial
+/// fan includes both end stops. A full circle never duplicates its seam.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolarArray {
+    pivot: [f32; 3],
+    axis: [f32; 3],
+    degrees: f32,
+}
 impl Piece {
+    fn copy_frame(&self, copy: u8) -> (Quat, V) {
+        if copy == 0 {
+            return (Quat::IDENTITY, V::ZERO);
+        }
+        if let Some(array) = &self.array {
+            let count = self.repeat - u8::from(array.degrees.abs() < 360.);
+            let angle = array.degrees.to_radians() * copy as f32 / count as f32;
+            let q = Quat::from_axis_angle(V::from(array.axis).normalize(), angle);
+            let pivot = V::from(array.pivot);
+            (q, pivot - q * pivot)
+        } else {
+            (
+                Quat::from_rotation_y(TAU * copy as f32 / self.repeat as f32),
+                V::ZERO,
+            )
+        }
+    }
+
     // Use source indices and fixed vocabulary only. Recipes can contain private text.
     fn label(&self, index: usize, copy: Option<u8>) -> String {
         let kind = match self.form {
@@ -366,6 +534,23 @@ impl Piece {
         index: usize,
         mut report: Option<&mut CraftReport>,
     ) -> Result<Prepared, &'static str> {
+        if self.array.as_ref().is_some_and(|a| {
+            !xyz(&a.pivot)
+                || !xyz(&a.axis)
+                || V::from(a.axis).length_squared() < 1e-8
+                || !(0.01..=360.).contains(&a.degrees.abs())
+                || self.orbit != 0.
+        }) {
+            if let Some(r) = report {
+                r.hint = format!(
+                    "{}. Use a pivot within ±7 m, a unit axis and no radial orbit.",
+                    self.label(index, None)
+                );
+            }
+            return Err(
+                "Use around(count,pivot,axis,parts,degrees) with a nonzero axis and an arc ±.01–360 degrees.",
+            );
+        }
         if !(1..=48).contains(&self.repeat)
             || !(0.0..=5.).contains(&self.orbit)
             || !xyz(&self.at)
@@ -451,6 +636,7 @@ impl Piece {
         let paint = self.finish.surface(rgb);
         Ok(Prepared {
             paint: self.glow.map_or(paint, |g| paint.powered(g)),
+            open: [false; 2],
             relief,
         })
     }
@@ -465,9 +651,8 @@ impl Piece {
         let paint = prepared.paint;
         let (at, ori) = self.pose();
         for j in 0..self.repeat {
-            let rad = j as f32 * TAU / self.repeat as f32;
-            let q = Quat::from_rotation_y(rad);
-            let p = q * at;
+            let (q, offset) = self.copy_frame(j);
+            let p = offset + q * at;
             m.apply(p, q * ori, |m| match &self.form {
                 Shape::Box { size, bevel } => m.block(paint, V::ZERO, V::from_array(*size), *bevel),
                 Shape::Oval { size } => m.oval(
@@ -526,7 +711,7 @@ impl Piece {
                     } else {
                         24
                     };
-                    sweep(m, paint, sections, sides);
+                    sweep(m, paint, sections, sides, prepared.open);
                 }
                 Shape::Sheet { rows, thickness } => sheet(m, paint, rows, *thickness),
                 Shape::Extrude { .. } => prepared
@@ -710,8 +895,13 @@ impl CraftReport {
             }
         }
         let (_, other, radial) = self.owner(support);
+        let sleeve = [part, other].into_iter().find(|&i| {
+            matches!(&design.parts[i].form, Shape::Turn {profile,..} if profile.iter().all(|&(r,_)| r>0.))
+        });
+        let hint = sleeve.map_or_else(String::new, |i|
+            format!(" parts[{i}] is a hollow turn. Use drum with the same arguments for solid ends that support the center."));
         format!(
-            "{} to nearest supported {}. Bounds gap {:.4} m, local XYZ toward contact [{:.4}, {:.4}, {:.4}] m. Join within {JOIN_TOLERANCE} m per axis.",
+            "{} to nearest supported {}.{hint} Bounds gap {:.4} m, local XYZ toward contact [{:.4}, {:.4}, {:.4}] m. Join within {JOIN_TOLERANCE} m per axis.",
             design.parts[part].label(part, Some(copy)),
             design.parts[other].label(other, Some(radial)),
             gap_squared.sqrt(),
@@ -754,15 +944,22 @@ impl Design {
             ));
         }
         let mut report = CraftReport::default();
-        self.build(Detail::Near, false, false, instance, Some(&mut report))
-            .map(drop)
-            .map_err(|reason| {
-                if report.hint.is_empty() {
-                    reason.into()
-                } else {
-                    format!("{}. {}", reason.trim_end_matches('.'), report.hint)
-                }
-            })
+        self.build(
+            Detail::Near,
+            false,
+            false,
+            true,
+            instance,
+            Some(&mut report),
+        )
+        .map(drop)
+        .map_err(|reason| {
+            if report.hint.is_empty() {
+                reason.into()
+            } else {
+                format!("{}. {}", reason.trim_end_matches('.'), report.hint)
+            }
+        })
     }
 
     /// The same design with its light sources at this level, or None if it
@@ -823,17 +1020,17 @@ impl Design {
     /// All colliders, including thin trims at the local floor. Consumers
     /// applying a second transform must test floor clearance in world space.
     pub fn local_mesh(&self, detail: Detail) -> Result<Asset, &'static str> {
-        self.build(detail, false, false, None, None)
+        self.build(detail, false, false, true, None, None)
     }
     // A skyline design can use its natural pivot. Its bottom is aligned
     // after meshing, leaving small indoor props' floor checks untouched.
     pub(super) fn landmark(&self) -> Result<Asset, &'static str> {
-        self.build(Detail::Near, true, false, None, None)
+        self.build(Detail::Near, true, false, false, None, None)
     }
     /// Parts share one pivot with their parent assembly. Preserve negative
     /// coordinates for wheels, swinging joints and hanging appendages.
     pub fn articulated(&self) -> Result<Asset, &'static str> {
-        self.build(Detail::Near, true, true, None, None)
+        self.build(Detail::Near, true, true, true, None, None)
     }
     /// Return a local render mesh and tight world-space bounds per component or sweep segment.
     /// Project occupied spans or vertices directly. Applying the placement
@@ -847,7 +1044,7 @@ impl Design {
             return Err("Invalid transform");
         }
         let mut boxes = vec![];
-        let mesh = self.build(detail, false, false, Some((root, &mut boxes)), None)?;
+        let mesh = self.build(detail, false, false, true, Some((root, &mut boxes)), None)?;
         Ok((mesh, boxes))
     }
     fn build(
@@ -855,21 +1052,23 @@ impl Design {
         detail: Detail,
         large: bool,
         articulated: bool,
+        round: bool,
         mut instance: Option<(glam::Mat4, &mut Vec<[f32; 6]>)>,
         mut report: Option<&mut CraftReport>,
     ) -> Result<Asset, &'static str> {
-        let prepared = self.prepare(report.as_deref_mut())?;
+        let mut prepared = self.prepare(report.as_deref_mut())?;
         let mut m = Model::default();
         m.distant = detail == Detail::Far;
         // Use the canonical dense pass to measure the same occupied space at
         // either detail level. Separate components leave walkable gaps open.
         let mut budget = 0;
         let mut bounds = Vec::new();
-        for (index, (piece, mut part_data)) in self.parts.iter().zip(prepared).enumerate() {
+        let mut solids = Vec::with_capacity(self.parts.len());
+        for (index, (piece, part_data)) in self.parts.iter().zip(&mut prepared).enumerate() {
             let mut part = Model::default();
             let mut single = piece.clone();
             single.repeat = 1;
-            single.draw(&mut part, &part_data, large);
+            single.draw(&mut part, part_data, large);
             let single_asset = part.finish();
             let cost = single_asset.triangles() * piece.repeat as usize;
             budget += cost;
@@ -883,14 +1082,38 @@ impl Design {
                 }
                 return Err("Design exceeds triangle budget");
             }
+            let points = single_asset.parts.iter().flat_map(|p| &p.vertices);
+            let (lo, hi) = points.fold((V::INFINITY, V::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v.position.into()), hi.max(v.position.into()))
+            });
+            solids.push((single_asset, lo, hi));
+        }
+        // Settle the ends on the whole assembly before measuring anything, so
+        // support and collision follow the tips that are drawn.
+        if round {
+            let mut work = tips::DESIGN_WORK;
+            let open = tips::open_ends(&self.parts, &solids, !articulated, &mut work);
+            for (i, open) in open.into_iter().enumerate() {
+                if open != [false; 2] {
+                    let mut part = Model::default();
+                    let mut single = self.parts[i].clone();
+                    single.repeat = 1;
+                    prepared[i].open = open;
+                    single.draw(&mut part, &prepared[i], large);
+                    solids[i].0 = part.finish();
+                }
+            }
+        }
+        for (index, (piece, part_data)) in self.parts.iter().zip(&mut prepared).enumerate() {
+            let single_asset = &solids[index].0;
             let extrusion = part_data.relief.is_some();
             for copy in 0..piece.repeat {
-                let q = Quat::from_rotation_y(TAU * copy as f32 / piece.repeat as f32);
+                let (q, offset) = piece.copy_frame(copy);
                 let mut min = V::splat(f32::INFINITY);
                 let mut max = -min;
                 let (mut low, mut high) = (min, max);
                 for vertex in single_asset.parts.iter().flat_map(|p| &p.vertices) {
-                    let pos = q * V::from_array(vertex.position);
+                    let pos = offset + q * V::from_array(vertex.position);
                     min = min.min(pos);
                     max = max.max(pos);
                     if let Some((root, _)) = &instance {
@@ -946,7 +1169,7 @@ impl Design {
                     continue;
                 }
                 let local = |p: V| {
-                    let mut p = q * p;
+                    let mut p = offset + q * p;
                     // Extrusions already clear the floor. Preserve the linear
                     // frame for their collision sweep, including below the pivot.
                     if !articulated && !extrusion {
@@ -960,7 +1183,7 @@ impl Design {
                         bounds.push((lo, hi));
                     }
                 };
-                if !sweep_boxes(piece, &mut part_data, &single_asset, local, &mut add_local) {
+                if !sweep_boxes(piece, part_data, single_asset, local, &mut add_local) {
                     if !articulated {
                         min.y = min.y.max(0.);
                         max.y = max.y.max(0.);
@@ -982,8 +1205,8 @@ impl Design {
                     };
                     if !sweep_boxes(
                         piece,
-                        &mut part_data,
-                        &single_asset,
+                        part_data,
+                        single_asset,
                         |p| root.transform_point3(local(p)),
                         &mut add_world,
                     ) {
@@ -991,7 +1214,7 @@ impl Design {
                     }
                 }
             }
-            piece.draw(&mut m, &part_data, large);
+            piece.draw(&mut m, part_data, large);
         }
         let mut result = m.finish();
         if articulated {
@@ -1064,6 +1287,17 @@ impl Design {
                 }
             }
             if attached.contains(&false) {
+                // The joint allowance is looser than contact. Never reject a
+                // design that holds together with its ends cut.
+                if prepared.iter().any(|p| p.open != [false; 2]) {
+                    if let Some((_, boxes)) = &mut instance {
+                        boxes.clear();
+                    }
+                    if let Some(r) = &mut report {
+                        **r = CraftReport::default();
+                    }
+                    return self.build(detail, large, articulated, false, instance, report);
+                }
                 if let Some(r) = report
                     && let Some(first) = attached.iter().position(|&ok| !ok)
                 {
@@ -1367,6 +1601,47 @@ mod tests {
     }
 
     #[test]
+    fn polar_copies_use_the_same_offset_axis_for_mesh_fit_and_collision() {
+        let mut design = parse(&[
+            [0., 1.25, 0.35, 0.07, 0.03, 0.],
+            [0., 1.35, 0.36, 0.065, 0.04, 0.],
+            [0., 1.65, 0.39, 0.04, 0.04, 0.],
+        ])
+        .unwrap();
+        design.suspended = true;
+        design.parts[0].repeat = 4;
+        design.parts[0].array = Some(PolarArray {
+            pivot: [0., 1., 0.35],
+            axis: [0., 0., 2.],
+            degrees: 360.,
+        });
+        let root = glam::Mat4::from_rotation_y(0.37);
+        let (mesh, boxes) = design.instance(Detail::Near, root).unwrap();
+        check_mesh(&mesh, root, &boxes);
+        let expected = [
+            v(0., 1.35, 0.36),
+            v(-0.35, 1., 0.36),
+            v(0., 0.65, 0.36),
+            v(0.35, 1., 0.36),
+        ];
+        for p in expected {
+            let p = root.transform_point3(p);
+            assert!(
+                boxes.iter().any(|&[x, y, z, w, h, d]| (p - v(x, y, z))
+                    .abs()
+                    .cmple(v(w, h, d) * 0.5)
+                    .all())
+            );
+        }
+        let part = &mut design.parts[0];
+        part.array.as_mut().unwrap().degrees = -90.;
+        let (q, offset) = part.copy_frame(3);
+        assert!((offset + q * expected[0]).distance(expected[3]) < 0.0001);
+        part.array.as_mut().unwrap().axis = [0.; 3];
+        assert!(design.generate(Detail::Near).is_err());
+    }
+
+    #[test]
     fn sweep_transports_the_width_through_a_bend_to_a_point() {
         let mut design = parse(&[
             [0., 1., 0., 0.12, 0.003, 0.],
@@ -1381,6 +1656,197 @@ mod tests {
         assert!(vertices.iter().any(|a| a.position == [0.8, 2., 0.]));
         assert!(vertices.iter().any(|a| (a.position[2] - 0.2).abs() < 1e-5));
         check_mesh(&mesh, root, &boxes);
+    }
+
+    // An end is cut if its rim still stands in the plane of the last section.
+    pub(super) fn cut_ends(
+        sections: &[[f32; 6]],
+        others: serde_json::Value,
+        suspended: bool,
+    ) -> [bool; 2] {
+        let mut parts = vec![json!({
+            "finish":"porcelain","form":{"kind":"sweep","sections":sections}
+        })];
+        parts.extend(others.as_array().unwrap().iter().cloned());
+        let design: Design =
+            serde_json::from_value(json!({"name":"ends","suspended":suspended,"parts":parts}))
+                .unwrap();
+        let [near, far] = [Detail::Near, Detail::Far].map(|d| {
+            let mesh = design.local_mesh(d).unwrap();
+            let skin = mesh.parts.iter().find(|p| p.material == "porcelain");
+            [0, sections.len() - 1].map(|i| {
+                let end = centre(&sections[i]);
+                skin.unwrap().vertices.iter().any(|a| {
+                    let offset = V::from(a.position) - end;
+                    (offset.length() - sections[i][3]).abs() < 1e-4
+                        && offset.dot(V::from(a.normal)).abs() < 1e-3
+                })
+            })
+        });
+        assert_eq!(near, far);
+        near
+    }
+
+    pub(super) const LIMB: [[f32; 6]; 3] = [
+        [0., 1., 0., 0.05, 0.05, 0.],
+        [0., 1.3, 0., 0.07, 0.07, 0.],
+        [0., 1.6, 0., 0.06, 0.06, 0.],
+    ];
+
+    #[test]
+    fn open_sweep_ends_close_on_the_declared_centre_with_smooth_normals() {
+        let mut design = parse(&[
+            [0., 1., 0., 0.03, 0.03, 0.],
+            [0.02, 1.3, 0., 0.08, 0.05, 0.],
+            [0.02, 1.7, 0., 0.1, 0.07, 0.],
+        ])
+        .unwrap();
+        design.suspended = true;
+        let mut flat = Model::default();
+        let piece = &design.parts[0];
+        piece.draw(&mut flat, &piece.prepare(0, None).unwrap(), false);
+        let flat = flat.finish().triangles();
+        let root = glam::Mat4::from_rotation_y(0.4);
+        let survey = design.survey(root).unwrap();
+        for detail in [Detail::Near, Detail::Far] {
+            let (mesh, boxes) = design.instance(detail, root).unwrap();
+            assert_eq!(boxes, survey);
+            assert!(mesh.triangles() <= flat);
+            check_mesh(&mesh, root, &boxes);
+            let part = &mesh.parts[0];
+            let ys = part.vertices.iter().map(|a| a.position[1]);
+            assert_eq!(ys.clone().fold(f32::INFINITY, f32::min), 1.);
+            assert_eq!(ys.fold(0., f32::max), 1.7);
+            for (end, axis) in [([0., 1., 0.], -V::Y), ([0.02, 1.7, 0.], V::Y)] {
+                let mut pole = part
+                    .vertices
+                    .iter()
+                    .filter(|a| a.position == end)
+                    .peekable();
+                assert!(pole.peek().is_some());
+                assert!(pole.all(|a| V::from(a.normal).dot(axis) > 0.97));
+            }
+            let mut edges = std::collections::HashSet::new();
+            for tri in part.indices.as_chunks::<3>().0 {
+                let vertices = tri.map(|i| part.vertices[i as usize]);
+                let [a, b, c] = vertices.map(|v| V::from(v.position));
+                let Some(face) = (b - a).cross(c - a).try_normalize() else {
+                    continue;
+                };
+                // A crease between a wall and a flat cap reaches 90 degrees.
+                assert!(vertices.iter().all(|v| face.dot(V::from(v.normal)) > 0.86));
+                let pos = vertices.map(|v| v.position.map(f32::to_bits));
+                for i in 0..3 {
+                    let (a, b) = (pos[i], pos[(i + 1) % 3]);
+                    if !edges.remove(&(b, a)) {
+                        assert!(edges.insert((a, b)));
+                    }
+                }
+            }
+            assert!(edges.is_empty());
+        }
+    }
+
+    #[test]
+    fn cut_stock_tips_and_blades_keep_their_authored_ends() {
+        let ends = |rows: &[[f32; 6]]| cut_ends(rows, json!([]), true);
+        assert_eq!(ends(&LIMB), [false; 2]);
+        assert_eq!(ends(&[LIMB[0], LIMB[2]]), [true; 2]);
+        let mut rows = LIMB;
+        rows[1][3..5].copy_from_slice(&LIMB[2][3..5]);
+        assert_eq!(ends(&rows), [false, true]);
+        rows = LIMB;
+        rows[2][4] = 0.01;
+        assert_eq!(ends(&rows), [false, true]);
+        rows[2][3..5].fill(0.002);
+        assert_eq!(ends(&rows), [false, true]);
+        rows[2][3..5].fill(0.);
+        let mut design = parse(&rows).unwrap();
+        design.suspended = true;
+        let mesh = design.local_mesh(Detail::Near).unwrap();
+        assert!(
+            mesh.parts[0]
+                .vertices
+                .iter()
+                .any(|a| a.position == [0., 1.6, 0.])
+        );
+    }
+
+    #[test]
+    fn fitted_sweep_ends_keep_the_section_their_joint_needs() {
+        let ends = |others| cut_ends(&LIMB, others, true);
+        let block = |x: f32, y: f32| json!([{"finish":"wood","at":[x,y,0],"form":{"kind":"box","size":[0.3,0.2,0.3]}}]);
+        // Resting on a plate, sunk into one, and clear above it.
+        assert_eq!(ends(block(0., 0.9)), [true, false]);
+        assert_eq!(ends(block(0., 0.95)), [true, false]);
+        assert_eq!(ends(block(0., 0.86)), [false; 2]);
+        // Joined only along one side of the rim.
+        assert_eq!(ends(block(0.17, 0.91)), [true, false]);
+        // A trim ring, a continuing section and a bare rod.
+        assert_eq!(
+            ends(json!([{"finish":"gold","at":[0,1.6,0],
+                "form":{"kind":"ring","radius":0.06,"tube":0.005}}])),
+            [false, true]
+        );
+        assert_eq!(
+            ends(json!([{"finish":"opal","form":{"kind":"sweep","sections":[
+                LIMB[2],[0.,1.8,0.,0.05,0.05,0.],[0.,2.,0.,0.,0.,0.]]}}])),
+            [false, true]
+        );
+        assert_eq!(
+            ends(json!([{"finish":"brass","form":{"kind":"tube",
+                "path":[[0,0.5,0],[0,1,0]],"radius":0.02}}])),
+            [true, false]
+        );
+        // A small gem at the tip, or a twin overlapping alongside, is no seat.
+        assert_eq!(
+            ends(json!([
+                {"finish":"opal","at":[0,1.6,0.01],"form":{"kind":"oval","size":[0.05,0.07,0.02]}},
+                {"finish":"metal","at":[0.07,0,0],"form":{"kind":"sweep","sections":LIMB}}
+            ])),
+            [false; 2]
+        );
+        // The floor trims a foot, but not a limb lying along it.
+        let foot = LIMB.map(|[x, y, z, a, b, roll]| [x, y - 1., z, a, b, roll]);
+        assert_eq!(cut_ends(&foot, json!([]), false), [true, false]);
+        let lying = LIMB.map(|[x, y, z, a, b, roll]| [y - 1.3, 0.07 + x, z, a, b, roll]);
+        assert_eq!(cut_ends(&lying, json!([]), false), [false; 2]);
+    }
+
+    #[test]
+    fn rounding_a_design_at_the_triangle_limit_costs_nothing() {
+        let rows: Vec<_> = (0..28)
+            .map(|i| {
+                let t = i as f32 / 27.;
+                [
+                    0.3 * (3. * t).sin(),
+                    1. + 2. * t,
+                    0.,
+                    0.03 + 0.03 * t,
+                    0.04,
+                    0.,
+                ]
+            })
+            .collect();
+        let mut design = parse(&rows).unwrap();
+        design.suspended = true;
+        design.parts[0].repeat = 15;
+        design.parts[0].orbit = 2.;
+        let flat = 15 * (27 * 5 + 2) * 24 * 2;
+        assert!(flat <= TRIANGLE_LIMIT && flat + flat / 15 > TRIANGLE_LIMIT);
+        let mesh = design.local_mesh(Detail::Near).unwrap();
+        assert!(mesh.triangles() <= flat);
+        for copy in 0..15 {
+            let q = Quat::from_rotation_y(copy as f32 * TAU / 15.);
+            let tip = q * (centre(&rows[27]) + V::Z * 2.);
+            let near = mesh.parts[0].vertices.iter().filter(|a| {
+                let gap = V::from(a.position).distance(tip);
+                gap < 0.02
+            });
+            // One pole and the ring beside it, rather than a full flat rim.
+            assert!(near.count() > 25);
+        }
+        assert!(design.validate_craft().is_ok());
     }
 
     #[test]
@@ -1420,3 +1886,5 @@ mod tests {
 
 #[cfg(test)]
 mod relief_tests;
+#[cfg(test)]
+mod tips_tests;

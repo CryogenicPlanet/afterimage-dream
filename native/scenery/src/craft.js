@@ -129,6 +129,18 @@ function turn(finish,profile,at=[0,0,0],angles) {
     }
     return piece(finish,at,{kind:"turn",profile},angles);
 }
+// Close a lathed profile onto its axis. A turn with two positive radii
+// is deliberately a hollow sleeve; never add caps to that existing shape.
+function drum(finish,profile,at=[0,0,0],angles) {
+    const p=turn(finish,profile,at,angles);
+    const rows=p.form.profile.slice();
+    if(rows.length<2)throw Error("drum requires at least two radius/height pairs.");
+    const a=rows[0], b=rows[rows.length-1];
+    if(a[0]>0)rows.unshift([0,a[1]]);
+    if(b[0]>0)rows.push([0,b[1]]);
+    p.form.profile=rows;
+    return p;
+}
 function rod(finish,path,radius,tip) {
     return piece(finish,[0,0,0],{kind:"tube",path,radius,tip});
 }
@@ -183,8 +195,47 @@ function extrude(finish,outline,options={}) {
         throw Error("Pass at and angles as [x,y,z] triples.");
     return piece(finish,at,{kind:"extrude",outline,holes,thickness,bevel},angles);
 }
+// One native array for the entire (possibly intricate) blade. Copy it
+// about the shaft before the driving joint rotates the assembled wheel.
+function around(repeat,pivot,axis,parts,degrees=360) {
+    const length=projectionPoint(axis,3)?Math.hypot(...axis):0;
+    if(!Number.isInteger(repeat)||repeat<1||repeat>48||!projectionPoint(pivot,3)||
+       pivot.some(x=>Math.abs(x)>7)||!Number.isFinite(length)||length<.0001||
+       !Number.isFinite(degrees)||Math.abs(degrees)<.01||Math.abs(degrees)>360)
+        throw Error("Use around(count,pivot,axis,parts,degrees=360) with 1–48 copies, pivot within ±7 m, nonzero axis and arc .01–360° in either direction.");
+    const array={pivot,axis:axis.map(x=>x/length),degrees};
+    return [parts].flat(4).map(p=>{
+        if(!p?.form || p.array || p.orbit || p.repeat>1)
+            throw Error("Give around() an ordinary part or parts. Put the result inside the joint.");
+        return {...p,repeat,array};
+    });
+}
 function radial(repeat,orbit,part) {
+    if(part?.array)throw Error("Use one radial() or around() group per part.");
     if(Array.isArray(part))return part.map(p=>radial(repeat,orbit,p));
+    // A moving part has its own pivot, travel and axis in the parent
+    // frame. Preserve those as well as the geometry in every copy.
+    if(part?.articulation){
+        if(!Number.isInteger(repeat)||repeat<1||repeat>16||!Number.isFinite(orbit)||orbit<0||orbit>5)
+            throw Error("Use radial(1–16,0–5,joint) for moving copies.");
+        const j=part.articulation;
+        return Array.from({length:repeat},(_,i)=>{
+            const yaw=360*i/repeat, theta=yaw*Math.PI/180;
+            const s=Math.sin(theta), c=Math.cos(theta);
+            const rotate=([x,y,z],add=0)=>[c*x+s*(z+add),y,c*(z+add)-s*x];
+            const parts=j.parts.map(p=>{
+                if(!p?.form||p.array)throw Error("Put ordinary parts inside each repeated joint.");
+                if(!j.local && orbit && p.repeat>1)
+                    throw Error("Use a socket for a ring of joints containing inner radial copies.");
+                const at=rotate(p.at,(p.orbit??0)+(j.local?0:orbit));
+                // Native Euler order is YXZ, so world yaw adds on the left.
+                const [x,y,z]=p.angles??[0,0,0];
+                return {...p,at,angles:[x,(y+yaw)%360,z],orbit:0};
+            });
+            return {articulation:{...j,parts,pivot:rotate(j.pivot??[0,0,0],orbit),
+                axis:rotate(j.axis??[0,1,0]),slide:rotate(j.slide??[0,0,0])}};
+        });
+    }
     return {...part,repeat,orbit};
 }
 function tripod(finish,apex,radius=.47,base=0) {
@@ -220,16 +271,26 @@ function spindle(a,b,bands) {
     const dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2];
     const length=Math.hypot(dx,dy,dz);
     const angles=[Math.atan2(Math.hypot(dx,dz),dy)*180/Math.PI,Math.atan2(dx,dz)*180/Math.PI,0];
-    // A turned collar over a full-length core often ends flush. Give the
-    // outermost band ownership of each end cap, even if authored first.
-    return bands.map(([finish,start,end,r,tip=r],i)=>{
-        const covered=(edge,radius,outer)=>bands.some((b,j)=>{
-            const other=b[outer]??b[3];
-            return edge===b[outer-2] && (other>radius || (other===radius && j>i));
+    // An applied cap has less axial depth than its core. Expose the
+    // short inlay even when a wider band shares its end, with later
+    // layers winning ties. Recess the backing, never extend the axis.
+    const caps=(edge)=>{
+        const groups=new Map(), inset=[];
+        bands.forEach((band,i)=>{
+            const at=band[edge];
+            if(!groups.has(at))groups.set(at,[]);
+            groups.get(at).push({i,span:band[2]-band[1]});
         });
-        const recess=Math.min(.0015,Math.max(0,length*(end-start)*.07));
-        const low=length*start+(covered(start,r,3)?recess:0);
-        const high=length*end-(covered(end,tip,4)?recess:0);
+        for(const layers of groups.values()){
+            layers.sort((a,b)=>a.span-b.span||b.i-a.i);
+            const step=Math.min(.0015,.14*length*Math.max(0,layers[0].span)/Math.max(1,layers.length-1));
+            layers.forEach(({i},rank)=>inset[i]=step*rank);
+        }
+        return inset;
+    }
+    const startCap=caps(1),endCap=caps(2);
+    return bands.map(([finish,start,end,r,tip=r],i)=>{
+        const low=length*start+startCap[i],high=length*end-endCap[i];
         const bevel=Math.min(.005,Math.abs(high-low)*.14);
         const p=turn(finish,[[0,low],[r*.93,low],[r,low+bevel],[tip,high-bevel],[tip*.93,high],[0,high]],a,angles);
         turnedAxes.set(p,[a,b]);

@@ -4,6 +4,11 @@ function joint(parts,options={}) {
   if (!Array.isArray(parts)) parts=[parts]
   return {articulation:{...options,parts:parts.flat(4)}}
 }
+// Build at the origin of a hinge without re-adding its offset to each part.
+function socket(pivot,parts,options={}) {
+  if(!projectionPoint(pivot,3))throw Error("Use socket([x,y,z],parts,motion).")
+  return joint(parts,{mounted:true,...options,pivot,local:true})
+}
 function checkWireSolid(source,options){
   if(Array.isArray(source?.vertices) && Object.hasOwn(options,"solid") && options.solid!==false)
     throw Error("A projected wire is light. Omit solid or use solid:false.")
@@ -57,6 +62,12 @@ const mounts = (() => {
           const p=same[0], origin=start.get(p)
           parent=origin?.x===x&&origin?.z===z ? origin : {p,x,z,...settings(p)}
         }
+      }
+      if(m.poseFrom==null)delete m.poseEdge
+      else if(!priorMotion.has(m)){
+        const original=Array.from(priorMotion.keys()).find(o=>o.name.toLowerCase()===m.name.toLowerCase())
+        if(original?.poseFrom!=null&&!original.poseEdge)m.poseEdge=true
+        else delete m.poseEdge
       }
       delete m.attach
       delete m.mount
@@ -145,6 +156,7 @@ function animate(name,source,route="aisle",options={}){
   w.environment.motion[i<0?w.environment.motion.length:i]=next
   if(see&&!edits.some(e=>e.kind==="roam"))watch(name)
 }
+const priorMotion=new Map([...(w.environment.motion??[]),...(w.removed??[]).flatMap(p=>p.parked??[])].map(m=>[m,m.pose]))
 function retime(name,patch) {
   const m=motion(name)
   if(typeof patch==="number")patch={speed:patch}
@@ -166,9 +178,51 @@ function retime(name,patch) {
   }
   if(update.parts!==undefined){Object.assign(update,motionBody(update.parts));delete update.parts}
   if(update.name!==undefined)throw Error("Keep the same motion name.")
+  const hasPose=update.pose!==undefined
+  if(Object.hasOwn(update,"poseSeconds")&&update.poseSeconds===undefined)delete update.poseSeconds
+  if(Object.hasOwn(update,"poseFrom")&&update.poseFrom===undefined)delete update.poseFrom
+  if(Object.hasOwn(update,"pose")){
+    if(update.pose===undefined){
+      delete update.pose
+    }else if(update.pose===null){
+      delete m.pose
+      delete m.poseFrom
+      delete m.poseSeconds
+      delete update.pose
+    }else{
+      const sameSettled=m.pose===update.pose&&!(m.poseSeconds>0)&&update.poseSeconds===undefined
+      if(!priorMotion.has(m)){
+        if(m.poseFrom===undefined&&typeof m.pose==="number"&&m.pose!==update.pose)m.poseFrom=m.pose
+        else if(m.poseFrom===update.pose)delete m.poseFrom
+      }else if(m.pose!==update.pose){
+        delete m.poseFrom
+      }
+      if(update.poseSeconds===undefined){
+        if(sameSettled){
+          if(update.lift===undefined)delete update.seconds
+        }else if(update.seconds!==undefined){
+          update.poseSeconds=update.seconds
+          if(update.lift===undefined)delete update.seconds
+        }else if(m.pose!==update.pose){
+          update.poseSeconds=.6
+        }
+      }
+    }
+  }
   if(update.lift!==undefined||update.seconds!==undefined)mounts.markLift(m)
+  // poseFrom describes the first stroke of a newly animated assembly.
+  // A shape edit on an existing actuator should keep the live pose.
+  if(priorMotion.has(m)&&(update.body!==undefined||update.joints!==undefined||update.seed!==undefined))delete m.poseFrom
   Object.assign(m,update)
-  if(update.route!==undefined&&!m.pinned)mounts.unlink(m)
+  if(update.route!==undefined&&!m.pinned){
+    mounts.unlink(m)
+    if(!hasPose){delete m.pose;delete m.poseFrom;delete m.poseSeconds}
+  }
+  if(Object.hasOwn(patch,"parts")&&!(m.joints?.length)&&!hasPose){
+    delete m.pose
+    delete m.poseFrom
+    delete m.poseSeconds
+  }
   if(hasMount){
     if(mount===false||mount===null){
       mounts.unlink(m)
@@ -180,9 +234,36 @@ function retime(name,patch) {
   }
   if(see)watch(name)
 }
+function servo(name,fraction,seconds=.6){
+  const m=motion(name)
+  if(!m.pinned||!(m.joints?.length))
+    throw Error("Use servo() on a pinned single-point motion with at least one joint.")
+  if(typeof fraction!=="number"||!Number.isFinite(fraction)||fraction<0||fraction>1)
+    throw Error("Use a servo fraction from 0 to 1.")
+  if(typeof seconds!=="number"||!Number.isFinite(seconds)||seconds<0||seconds>30)
+    throw Error("Use 0–30 dream seconds for servo().")
+  const unchanged=m.pose===fraction&&(!priorMotion.has(m)||priorMotion.get(m)===fraction)
+  if(unchanged&&!(m.poseSeconds>0))return
+  if(unchanged&&m.rate===0&&priorMotion.has(m)&&dream?.pendingServos&&!dream.pendingServos.includes(m.name))return
+  if(!priorMotion.has(m)){
+    if(m.poseFrom===undefined&&typeof m.pose==="number"&&m.pose!==fraction)m.poseFrom=m.pose
+    else if(m.poseFrom===fraction){
+      delete m.poseFrom
+      delete m.poseSeconds
+      m.pose=fraction
+      return
+    }
+  }else if(m.pose!==fraction){
+    delete m.poseFrom
+  }
+  m.pose=fraction
+  m.poseSeconds=seconds
+  if(seconds>0&&m.rate===0)m.rate=1
+}
 function reshapeMotion(name,fn){
   const m=motion(name)
   if(!Array.isArray(m.body))throw Error("To change a kit object provide new parts with retime(name,{parts:...}).")
+  if(priorMotion.has(m))delete m.poseFrom
   const parts=fn(m.body,m.joints??[])
   if(parts!==undefined)m.body=parts.flat(4)
 }

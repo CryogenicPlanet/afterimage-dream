@@ -100,6 +100,10 @@ fn pace() -> f32 {
     2.4
 }
 
+fn is_zero(v: &f32) -> bool {
+    *v == 0.
+}
+
 // An omitted flag can inherit a default. Explicit null is not a boolean.
 fn flag<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
     bool::deserialize(value).map(Some)
@@ -111,6 +115,18 @@ struct Joint {
     parts: Vec<Piece>,
     #[serde(default)]
     mounted: bool,
+    /// Socket geometry is authored relative to the hinge, including radial
+    /// repeats. Ordinary joints use the body frame, even with non-zero pivots.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    local: bool,
+    /// Part of the shared stroke in which this joint moves. The same pose
+    /// on the way back recovers the same geometry in reverse order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    during: Option<[f32; 2]>,
+    /// Positive rest scale around the socket. Keep transforms invertible
+    /// for contact, attachment and ray queries even when folded shut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stowed: Option<f32>,
     #[serde(default)]
     pivot: [f32; 3],
     #[serde(default = "up")]
@@ -143,7 +159,23 @@ struct Joint {
 }
 
 impl Joint {
+    /// Convert part coordinates to the rest frame used by both the mesh
+    /// and the sightline solver. A world-space joint already includes this.
+    fn rest_offset(&self) -> Vec3 {
+        if self.local {
+            Vec3::from(self.pivot)
+        } else {
+            Vec3::ZERO
+        }
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
+        if self.during.is_some_and(|[a, b]| {
+            !(0.0..=1.0).contains(&a) || !(0.0..=1.0).contains(&b) || (a - b).abs() < 0.01
+        }) || self.stowed.is_some_and(|k| !(0.02..=1.).contains(&k))
+        {
+            return Err("Use during:[start,end] inside 0–1, at least .01 apart, and stowed:.02–1.");
+        }
         if !(0.0..=2.0).contains(&self.flex)
             || self.flex > 0. && self.solid == Some(true)
             || self.pulse.abs() > 0.8
@@ -177,15 +209,28 @@ impl Joint {
         }
         Ok(())
     }
-    fn matrix(&self, t: f32, rolled: f64) -> Mat4 {
+    fn matrix(&self, t: f32, rolled: f64, pose: Option<f32>) -> Mat4 {
         let pivot = Vec3::from(self.pivot);
-        let wave = (std::f32::consts::TAU * self.frequency * t + self.phase.to_radians()).sin();
+        let wave = pose.unwrap_or_else(|| {
+            (std::f32::consts::TAU * self.frequency * t + self.phase.to_radians()).sin()
+        });
+        let wave = if let Some([start, end]) = self.during {
+            let u = ((wave - start) / (end - start)).clamp(0., 1.);
+            u * u * (3. - 2. * u)
+        } else {
+            wave
+        };
         let angle = match self.roll {
             Some(r) => (rolled / f64::from(r) % std::f64::consts::TAU) as f32,
             None => (self.spin * t + self.swing * wave).to_radians(),
         };
         let q = Quat::from_axis_angle(Vec3::from(self.axis).normalize(), angle);
-        let scale = 1. + self.pulse * wave;
+        let scale = self
+            .stowed
+            .map_or(1. + self.pulse * wave, |rest| {
+                rest + (1. + self.pulse - rest) * wave.max(0.)
+            })
+            .max(0.02);
         Mat4::from_scale_rotation_translation(
             Vec3::splat(scale),
             q,
@@ -210,6 +255,20 @@ pub struct Spec {
     pinned: bool,
     #[serde(default)]
     seconds: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pose: Option<f32>,
+    #[serde(default, rename = "poseFrom", skip_serializing_if = "Option::is_none")]
+    pose_from: Option<f32>,
+    // A newly authored first stroke may be numerically identical to a
+    // settled one. An edge distinguishes rebuilding from retiming it.
+    #[serde(
+        default,
+        rename = "poseEdge",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pose_edge: bool,
+    #[serde(default, rename = "poseSeconds", skip_serializing_if = "is_zero")]
+    pose_seconds: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mount: Option<usize>,
     #[serde(default)]
@@ -276,6 +335,33 @@ pub fn validate(specs: &[Spec]) -> Result<(), &'static str> {
         }
         if !(0.0..=30.).contains(&s.seconds) {
             return Err("Use 0–30 dream seconds to change lift.");
+        }
+        if !(0.0..=30.).contains(&s.pose_seconds) {
+            return Err("Use 0–30 dream seconds for a servo stroke.");
+        }
+        if s.joints.iter().any(|j| {
+            (j.during.is_some() || j.stowed.is_some()) && (s.pose.is_none() || j.roll.is_some())
+        }) {
+            return Err("Use during or stowed on a nonrolling joint with pose:0 in animate.");
+        }
+        if let Some(pose) = s.pose {
+            if !(0.0..=1.0).contains(&pose) {
+                return Err("Use a pose fraction from 0 to 1.");
+            }
+            if !s.pinned || s.joints.is_empty() {
+                return Err(
+                    "Use pose and servo on a pinned single-point motion with at least one joint.",
+                );
+            }
+        } else if s.pose_seconds != 0. {
+            return Err("Use poseSeconds only with pose or servo.");
+        } else if s.pose_from.is_some() {
+            return Err("Use poseFrom only with pose or servo.");
+        }
+        if let Some(from) = s.pose_from
+            && !(0.0..=1.0).contains(&from)
+        {
+            return Err("Use a pose fraction from 0 to 1.");
         }
         if !(0.0..=8.).contains(&s.rate) {
             return Err("Use a motion rate 0 to 8 (0 holds the current pose).");
@@ -410,7 +496,7 @@ pub(crate) fn replaced(name: &str, old: &[Spec], next: &[Spec]) -> bool {
                 || a.joints
                     .iter()
                     .zip(&b.joints)
-                    .any(|(a, b)| a.parts != b.parts)
+                    .any(|(a, b)| a.parts != b.parts || a.rest_offset() != b.rest_offset())
         }
         (Some(_), None) => true,
         _ => false,
@@ -565,7 +651,27 @@ impl Assembly {
             _ => {}
         }
         for (i, j) in s.joints.iter().enumerate() {
-            add(built(&j.parts)?, Some(i), s.solid && j.solid == Some(true))?;
+            let mut mesh = built(&j.parts)?;
+            if j.local {
+                // Resolve once, after instancing radial repeats. All subsequent
+                // queries (including swept bounds and flex) use the body frame.
+                let offset = j.rest_offset();
+                for v in mesh.parts.iter_mut().flat_map(|p| &mut p.vertices) {
+                    let p = Vec3::from(v.position) + offset;
+                    ensure!(
+                        p.abs().cmple(Vec3::new(5., 7., 5.)).all(),
+                        "Socket in {} extends beyond the assembly. Check relative offsets.",
+                        s.name
+                    );
+                    v.position = p.to_array();
+                }
+                for b in &mut mesh.boxes {
+                    b[0] += offset.x;
+                    b[1] += offset.y;
+                    b[2] += offset.z;
+                }
+            }
+            add(mesh, Some(i), s.solid && j.solid == Some(true))?;
         }
         Ok(Self {
             gear,
@@ -591,15 +697,31 @@ struct Lift {
 }
 
 #[derive(Clone, Debug)]
+struct Stroke {
+    from: f32,
+    elapsed: f32,
+    seconds: f32,
+    /// Per-joint starting waves when blending from differently phased
+    /// oscillating joints. Empty when all joints share `from`.
+    joints: Vec<f32>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct ActuatorPose {
     name: String,
     pinned: bool,
+    delay: f32,
     lift: f32,
     slide: Option<Lift>,
+    pose: Option<f32>,
+    pose_seconds: f32,
+    stroke: Option<Stroke>,
     distance: f64,
     kick: f64,
     rolled: f64,
     arrived: bool,
+    pending_arrival: bool,
+    age: f64,
 }
 
 #[derive(Clone)]
@@ -609,8 +731,12 @@ struct ParkedPose {
     delay: f32,
     lift: f32,
     slide: Option<Lift>,
+    pose: Option<f32>,
+    pose_seconds: f32,
+    stroke: Option<Stroke>,
     rolled: f64,
     arrived: bool,
+    pending_arrival: bool,
     age: f64,
 }
 
@@ -628,6 +754,7 @@ struct Run {
     seating: Option<clearance::FloorSeating>,
     pose_cache: Option<motion::PoseCache>,
     slide: Option<Lift>,
+    stroke: Option<Stroke>,
     /// Head distance along the open guide. The whole train must fit before
     /// reversing as a unit, including its last follower.
     distance: f64,
@@ -638,6 +765,8 @@ struct Run {
     spacing: f32,
     direction: f64,
     arrived: bool,
+    pending_arrival: bool,
+    stroke_resolved: bool,
     age: f64,
     frames: Vec<Frame>,
     trucks: Vec<train::Truck>,
@@ -685,6 +814,7 @@ pub(crate) fn fit_request(before: &[Spec], after: &mut [Spec], request: &str) ->
     if added.next().is_some()
         || new.fit == Some(false)
         || new.mount.is_some()
+        || new.pose.is_some()
         || new.travel == Travel::Loop
         || new.start.is_some()
     {

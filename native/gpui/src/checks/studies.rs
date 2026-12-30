@@ -289,6 +289,28 @@ fn moving_parts_explain_material_and_profile_errors() {
 }
 
 #[test]
+fn a_socket_alignment_observes_the_rendered_anchor_and_drops_replaced_seams() {
+    let mut g = layer(0);
+    let script = r#"
+        animate("Seam",[
+            socket([0,1.63,0],rod("gold",[[0,0,0],[.3,0,0]],.04)),
+            joint(rod("gold",[[0,1.63,1],[.2,1.63,1]],.04))
+        ],[0,4.5],{ground:false,face:false,solid:false});
+        onAlign("Seam",[0,1.63,7.5],[0,1.63,4.5],[[[0,0,0],[1,0,0]]],"timeScale(.5)")
+    "#;
+    g.rule(&script.replace("socket([0,", "socket([.52,"), 0)
+        .unwrap();
+    frames(&mut g, 26);
+    assert_eq!(g.queue.ids(), [1]);
+    assert_eq!(g.mood.time_scale, 1.);
+    g.rule(script, 0).unwrap();
+    assert_eq!(g.queue.ids(), [2]);
+    frames(&mut g, 26);
+    assert!(g.queue.is_empty());
+    assert_eq!(g.mood.time_scale, 0.5);
+}
+
+#[test]
 fn replacement_with_the_same_pin_indices_restarts_the_hold_and_retires_the_old_reward() {
     let mut g = layer(0);
     let original = r#"animate("Test",[joint(rod("gold",[[0,1.63,0],[.3,1.63,0]],.04)),joint(rod("gold",[[0,1.63,1],[.2,1.63,1]],.04))],[0,4.5],{ground:false,face:false,solid:false});onAlign("Test",[0,1.63,7.5],[0,1.63,4.5],[[[0,0,0],[1,0,0]]],"w.gravity*=.5")"#;

@@ -29,7 +29,7 @@ fn anchor(spec: &Spec, [j, r, k]: Pin) -> Option<Vec3> {
     let Shape::Tube { path, .. } = &side.form else {
         return None;
     };
-    Some(Vec3::from(*path.get(k as usize)?) + Vec3::from(side.at))
+    Some(Vec3::from(*path.get(k as usize)?) + Vec3::from(side.at) + joint.rest_offset())
 }
 
 impl crate::game::Person {

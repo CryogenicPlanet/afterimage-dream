@@ -10,6 +10,136 @@ use crate::{
 use glam::vec2;
 
 impl Spec {
+    fn occupies_mount(&self, slot: usize) -> bool {
+        self.mount == Some(slot)
+            && self.solid
+            && (!matches!(&self.body, Body::Built(parts) if parts.is_empty())
+                || self.joints.iter().any(|j| j.solid == Some(true)))
+    }
+
+    /// The second evaluation may use the resolved location of the new
+    /// prop, but cannot replace its fitted wings with different geometry.
+    pub(crate) fn mounts_follow(slot: usize, delta: Vec2, first: &[Self], second: &[Self]) -> bool {
+        let mut actual = second.iter().filter(|s| s.occupies_mount(slot));
+        for old in first.iter().filter(|s| s.occupies_mount(slot)) {
+            let Some(new) = actual.next() else {
+                return false;
+            };
+            let mut expected = old.clone();
+            expected.shift_mount(slot, delta);
+            let (Route::Points(a), Route::Points(b)) = (&mut expected.route, &new.route) else {
+                return false;
+            };
+            if a.len() != b.len() {
+                return false;
+            }
+            for (p, q) in a.iter_mut().zip(b) {
+                if Vec3::from(*p).distance(Vec3::from(*q)) > 0.0001 {
+                    return false;
+                }
+                *p = *q;
+            }
+            if expected != *new {
+                return false;
+            }
+        }
+        actual.next().is_none()
+    }
+}
+
+impl Game {
+    /// Other solid mounts cannot disappear for the survey and return
+    /// inside a proposed building on the resolved pass.
+    pub(crate) fn same_reservations(&self, first: &[Spec], second: &[Spec], own: &[usize]) -> bool {
+        let reserved = |s: &&Spec| self.reserve_other(s, own);
+        first
+            .iter()
+            .filter(reserved)
+            .eq(second.iter().filter(reserved))
+    }
+
+    fn reserve_other(&self, s: &Spec, own: &[usize]) -> bool {
+        s.pinned
+            && s.solid
+            && match s.mount {
+                Some(slot) => !own.contains(&slot),
+                // A new standalone mechanism may still be using the new
+                // design's unresolved position until replay.
+                None => self.fleet.find(&s.name).is_some(),
+            }
+    }
+
+    /// A previous turn can have left a parked arm clear of its eventual
+    /// sweep. Reserve the whole sweep unless this edit removed that arm.
+    pub(crate) fn other_mounts(&self, specs: &[Spec], own: &[usize]) -> Result<Vec<Solid>> {
+        ensure!(specs.len() <= 8, "Keep at most eight motions per layer.");
+        let mut blocks = Vec::new();
+        for s in specs.iter().filter(|s| self.reserve_other(s, own)) {
+            self.reserve_stationary(s, &mut blocks)?;
+        }
+        Ok(blocks)
+    }
+
+    /// A rigid decorative mount is free to overhang. A solid leaf, carriage
+    /// or platform needs its stroke clear even on the far side of the post.
+    /// Sweep only the solid meshes, keeping the space between posts usable.
+    pub(crate) fn reserve_mounts(
+        &self,
+        specs: &[Spec],
+        slot: usize,
+        blocks: &mut Vec<Solid>,
+    ) -> Result<()> {
+        ensure!(specs.len() <= 8, "Keep at most eight motions per layer.");
+        for s in specs.iter().filter(|s| s.occupies_mount(slot)) {
+            self.reserve_stationary(s, blocks)?;
+        }
+        Ok(())
+    }
+
+    fn reserve_stationary(&self, s: &Spec, blocks: &mut Vec<Solid>) -> Result<()> {
+        // Unrelated trajectories can still contain unresolved anchors
+        // during the survey. Validate them only on the resolved pass.
+        validate(std::slice::from_ref(s)).map_err(anyhow::Error::msg)?;
+        let Route::Points(points) = &s.route else {
+            bail!("Use a fixed anchor for {}.", s.name)
+        };
+        ensure!(
+            s.pinned && s.speed == 0. && points.len() == 2,
+            "Use a stationary mount for {}.",
+            s.name
+        );
+        let model = if let Some(r) = self.fleet.find(&s.name).filter(|r| r.spec == *s) {
+            r.model.clone()
+        } else {
+            Rc::new(Assembly::build(s, self.hotel.seed, Detail::Near)?)
+        };
+        let at = Vec3::from(points[0]) + Vec3::Y * s.lift;
+        let outer = Mat4::from_scale_rotation_translation(
+            Vec3::splat(s.scale),
+            Quat::from_rotation_y(s.yaw.to_radians()),
+            at,
+        );
+        let bob = Vec3::Y * s.bob.abs();
+        for mesh in model.meshes.iter().filter(|m| m.solid) {
+            if mesh.joint.is_none() && s.spin == 0. {
+                blocks.extend(mesh.model.boxes.iter().map(|&[x, y, z, w, h, d]| {
+                    let mut b = Hotel::placed_box(outer, vec3(x, y, z), vec3(w, h, d));
+                    b.size += 2. * bob;
+                    b
+                }));
+            } else {
+                let (lo, hi) = model.swept_meshes(s, std::slice::from_ref(mesh));
+                blocks.push(Solid::new(
+                    at + (lo + hi) * (s.scale * 0.5),
+                    (hi - lo) * s.scale + 2. * bob,
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Spec {
     pub(super) fn floor_route(&self, hotel: &Hotel) -> Option<&[[f32; 3]]> {
         if self.lift != 0. {
             return None;
@@ -63,10 +193,13 @@ impl Assembly {
                 Self::rolling_support(j)
                     || (self.meshes.len() == 1
                         && j.solid != Some(false)
-                        && !j.mounted
+                        // A socket with no other mesh or mount is its own
+                        // support. There is no parent to supply a bearing.
+                        && (!j.mounted || (j.local && s.mount.is_none()))
                         && j.flex == 0.
                         && j.slide == [0.; 3]
                         && j.pulse == 0.
+                        && j.stowed.is_none()
                         && (j.spin != 0. || j.swing != 0.))
             }
         }
@@ -100,9 +233,21 @@ impl Assembly {
     // Rigid bases depend only on base; rolling wheels depend only on base and rolled.
     fn timed_support(&self, s: &Spec) -> bool {
         self.meshes.len() == 1
-            && self.meshes[0]
-                .joint
-                .is_some_and(|i| s.joints[i].roll.is_none() && self.is_support(&self.meshes[0], s))
+            && self.meshes[0].joint.is_some_and(|i| {
+                s.joints[i].roll.is_none()
+                    && self.is_support(&self.meshes[0], s)
+                    && (s.pose.is_none() || s.joints[i].spin != 0.)
+            })
+    }
+
+    fn posed_support(&self, s: &Spec) -> bool {
+        s.pose.is_some()
+            && self.meshes.len() == 1
+            && self.meshes[0].joint.is_some_and(|i| {
+                s.joints[i].roll.is_none()
+                    && self.is_support(&self.meshes[0], s)
+                    && s.joints[i].swing != 0.
+            })
     }
 
     // Only shallow surfaces are walkable at floor level. The remaining
@@ -133,6 +278,7 @@ pub(super) struct FloorSeating {
     base: Mat4,
     rolled: f64,
     t: f32,
+    pose: Option<f32>,
     offset: f32,
 }
 
@@ -141,6 +287,7 @@ impl Run {
         let Some(patches) = self.floor.as_deref() else {
             return 0.;
         };
+        let pose = self.actual_pose();
         // Evaluate floor seating at the unlifted floor pose so delayed lift
         // slides rise smoothly from the seated surface instead of cancelling.
         let mut base = root;
@@ -150,10 +297,16 @@ impl Run {
         } else {
             0.
         };
+        let key_pose = if self.model.posed_support(&self.spec) {
+            pose
+        } else {
+            None
+        };
         if let Some(hit) = self.seating
             && hit.base == base
             && hit.rolled == self.rolled
             && hit.t == key_t
+            && hit.pose == key_pose
         {
             return hit.offset;
         }
@@ -162,9 +315,9 @@ impl Run {
             if !self.model.is_support(m, &self.spec) {
                 continue;
             }
-            let pose = m
-                .joint
-                .map_or(base, |i| base * self.spec.joints[i].matrix(t, self.rolled));
+            let pose = m.joint.map_or(base, |i| {
+                base * self.spec.joints[i].matrix(t, self.rolled, pose)
+            });
             let body = Hotel::placed_box(pose, m.center, m.half * 2.);
             let mut flat = 0_f32;
             let mut cap = 0_f32;
@@ -215,6 +368,7 @@ impl Run {
             base,
             rolled: self.rolled,
             t: key_t,
+            pose: key_pose,
             offset,
         });
         offset

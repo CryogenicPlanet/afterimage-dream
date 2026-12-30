@@ -347,3 +347,139 @@ fn an_open_canopy_has_side_access_and_real_posts() {
             .is_some()
     );
 }
+
+#[test]
+fn walk_in_rejects_blocked_approaches_before_placing_the_design() {
+    let mut g = hall();
+    let before = g.mood.clone();
+    for (extra, level, message) in [
+        ("box('wood',[0,.09,0],[1.8,.18,1.5])", "1.2", "sill"),
+        ("box('brass',[0,.76,.6],[.16,1.52,.16])", "0", "gap"),
+        ("box('wood',[0,2.35,0],[1.9,.16,.21])", "1.1", "beam"),
+        ("box('wood',[0,.06,0],[1.8,.12,1.5])", "p.z?1:0", "fixed"),
+        ("box('wood',[0,.06,0],[1.8,.12,1.5])", "-1", "foot level"),
+    ] {
+        let s = format!(
+            "w.dark=true;let p=buildHere('Stage',[{extra},...[-.8,.8].map(x=>box('wood',[x,1.2,0],[.13,2.4,.18]))],90);walkIn(p,[0,0],{level})"
+        );
+        let err = g.rule(&s, 0).unwrap_err().to_string();
+        assert!(err.contains(message), "{s} gave {err}");
+        assert_eq!(before, g.mood);
+    }
+}
+
+#[test]
+fn a_low_threshold_and_rotated_walk_in_reach_the_real_landing() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        "walkIn(buildHere('Stage',[box('wood',[0,.06,0],[1.8,.12,1.5]),...[-.8,.8].map(x=>box('wood',[x,1.2,0],[.13,2.4,.18])),box('wood',[0,2.35,0],[1.9,.16,.21])],90))",
+    );
+    let at = g.mood.props.last().unwrap().at();
+    g.camera.p = at + vec2(1.3, 0.);
+    g.walk(vec2(-1.3, 0.));
+    assert!(g.camera.p.distance(at) < 0.01);
+    assert!((g.nav.step_floor(at, 0.22) - 0.12).abs() < 0.001);
+}
+
+#[test]
+fn fitted_arms_must_follow_the_surveyed_mount() {
+    let mut g = hall();
+    let original = g.mood.clone();
+    for (size, x) in [("p.z?4:1", "p.x"), ("1", "p.x+Math.sign(p.z)")] {
+        let rule = format!(
+            "let p=buildHere('Hub',box('wood',[0,.5,0],[.3,1,.3]));animate('Arm',[box('wood',[0,1.,0],[{size},.1,.1])],[{x},0,p.z],{{solid:true,mount:p}})"
+        );
+        let e = g.rule(&rule, 0).unwrap_err().to_string();
+        assert!(e.contains("fixed"), "{e}");
+        assert_eq!(g.mood, original);
+    }
+}
+
+#[test]
+fn the_swept_tip_of_a_gate_has_room_even_with_another_new_post() {
+    for yaw in [0., 90.] {
+        let mut g = hall();
+        let n = g.mood.props.len();
+        edit(&mut g,&format!("for (const i of [1,2]) {{
+            let p=buildHere('Hub'+i,box('wood',[0,.5,0],[.2,1,.2]),{yaw});
+            animate('Wing'+i,[socket([0,.5,0],box('wood',[.9,0,0],[1.8,.9,.08]),{{axis:[0,1,0],swing:90,solid:true}})],[p.x,0,p.z],{{mount:p,pose:0,solid:true}});
+        }}"));
+        let mut a = vec![];
+        let mut b = vec![];
+        g.reserve_mounts(&g.mood.environment.motion, n, &mut a)
+            .unwrap();
+        g.reserve_mounts(&g.mood.environment.motion, n + 1, &mut b)
+            .unwrap();
+        assert_eq!((a.len(), b.len()), (1, 1));
+        let (a, b) = (a[0], b[0]);
+        assert!(a.size.x > 1.75 && a.size.z > 1.75);
+        assert!(
+            (a.center - b.center)
+                .abs()
+                .cmpge((a.size + b.size) * 0.5 - Vec3::splat(0.0001))
+                .any()
+        );
+        assert!(!a.hits(g.camera.p, 0., 0.22) && !b.hits(g.camera.p, 0., 0.22));
+    }
+}
+
+#[test]
+fn static_walk_in_errors_are_rejected_at_scheduling_time() {
+    let mut g = hall();
+    let err=g.rule(r#"inSeconds(1,"let p=buildHere('Stage',box('wood',[0,.09,0],[1.8,.18,1.5]));walkIn(p,[0,0],1.2)")"#,0).unwrap_err().to_string();
+    assert!(err.contains("sill"), "{err}");
+}
+
+#[test]
+fn other_routes_may_connect_unresolved_mounts_and_future_edits_keep_the_stroke_clear() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        r#"
+        let a=buildHere('Station A',box('wood',[0,.5,0],[.3,1,.3]));
+        let b=buildHere('Station B',box('wood',[0,.5,0],[.3,1,.3]));
+        animate('Gate A',[socket([0,.5,0],box('wood',[.6,0,0],[1.2,.9,.08]),{axis:[0,1,0],swing:90,solid:true})],
+         [a.x,0,a.z],{mount:a,pose:0,solid:true});
+        animate('Car',[box('brass',[0,.5,0],[.4,.4,.4])],[[a.x,2,a.z],[b.x,2,b.z]],{solid:false});
+    "#,
+    );
+    let swept = g.other_mounts(&g.mood.environment.motion, &[]).unwrap();
+    assert_eq!(swept.len(), 1);
+    let sweep = swept[0];
+    let spot = sweep.center;
+    let rule = format!(
+        "craft('New post',{},{},[box('wood',[0,.5,0],[.12,1,.12])])",
+        spot.x, spot.z
+    );
+    // Typed requests have automatic placement. A raw rule is exact.
+    g.execute_rule(&rule, 0, Some("add a new post by the gate"))
+        .unwrap();
+    let at = g.mood.props.last().unwrap().at();
+    assert!(!sweep.hits(at, 0., 0.06));
+    edit(&mut g, "eraseMotion('Gate A')");
+    assert!(
+        g.other_mounts(&g.mood.environment.motion, &[])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn solid_stationary_strokes_cannot_appear_during_replay_or_be_buried_by_furniture() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        r#"animate("Gate", [socket([0,.5,0],box("wood",[.6,0,0],[1.2,.9,.08]),{axis:[0,1,0],swing:90,solid:true})],[0,0,4.5],{face:false,solid:true,pose:0})"#,
+    );
+    let bad = r#"let p=buildHere("Post",box("wood",[0,.5,0],[.12,1,.12])); if (!p.x && !p.z) eraseMotion("Gate")"#;
+    let msg = g.rule(bad, 0).unwrap_err().to_string();
+    assert!(msg.contains("anchor fixed"), "{msg}");
+    let sweep = g.other_mounts(&g.mood.environment.motion, &[]).unwrap()[0];
+    let pos = sweep.center;
+    let chair = format!("create('chair',{},{})", pos.x, pos.z);
+    g.execute_rule(&chair, 0, Some("add a chair near the gate"))
+        .unwrap();
+    let p = g.mood.props.last().unwrap();
+    assert!(!sweep.hits(p.at(), 0., 0.2));
+}

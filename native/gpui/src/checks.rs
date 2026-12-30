@@ -12,6 +12,7 @@ mod mechanism;
 mod plots;
 mod pressure;
 mod restpose;
+mod servo;
 mod spokes;
 mod studies;
 mod threshold;
@@ -2592,7 +2593,9 @@ fn drape_explains_unusable_cloth_before_meshing() {
         let err = Change::parse(&w, &format!("drape('velvet',{args})")).unwrap_err();
         let err = err.to_string();
         assert!(
-            ["Use ", "Space ", "This cloth"].iter().any(|s| err.contains(s)),
+            ["Use ", "Space ", "This cloth"]
+                .iter()
+                .any(|s| err.contains(s)),
             "{args}: {err}"
         );
     }
@@ -2665,6 +2668,46 @@ fn fluted_fringe_keeps_the_rim_and_spreads_ribbons_across_phases() {
         g.rule(r#"fringe("light",.4,0,2,{count:5,ribbons:6})"#, 0)
             .is_err()
     );
+}
+
+#[test]
+fn a_closed_turn_supports_an_axle_but_a_sleeve_remains_hollow() {
+    let w = Mood::new(&Dream::new(SEED));
+    let script = r#"
+        const profile=[[.88,0],[.89,.16],[.85,.2]];
+        const drumPart=drum('wood',profile);
+        if(profile.length!==3 || drumPart.form.profile.length!==5)
+            throw Error("Axis closure must not modify shared control points");
+        craft('Motor',2,-3,[drumPart,rod('brass',[[0,.18,0],[0,1.5,0]],.04)])
+    "#;
+    Change::parse(&w, script).unwrap();
+    let open = script.replace("[drumPart,rod", "[turn('wood',profile),rod");
+    assert!(
+        Change::parse(&w, &open)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("hollow turn")
+    );
+}
+
+#[test]
+fn spindle_exposes_caps_at_both_ends_in_any_order_and_preserves_length() {
+    let w = Mood::new(&Dream::new(SEED));
+    let script = r#"
+        const core=["gold",0,1,.125], bezel=["metal",.7,1,.116],
+            dial=["porcelain",.9,1,.105], rear=["wood",0,.09,.06];
+        for(const stack of [[core,bezel,dial,rear],[rear,dial,bezel,core]]) {
+            const parts=spindle([0,.6,0],[0,.63,0],stack);
+            const profile=band=>parts[stack.indexOf(band)].form.profile;
+            const low=b=>profile(b)[0][1], high=b=>profile(b).at(-1)[1];
+            if(low(rear)!==0||low(core)<=0||Math.abs(high(dial)-.03)>1e-7||
+                high(dial)<=high(bezel)||high(bezel)<=high(core))
+                throw Error("Exposed cap is buried or protruding.");
+            if(stack[0]===core)craft("Inset",1,-3,[box("wood",[0,.3,0],[.15,.6,.15]),parts])
+        }
+    "#;
+    Change::parse(&w, script).unwrap();
 }
 
 #[test]

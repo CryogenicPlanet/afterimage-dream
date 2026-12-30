@@ -26,6 +26,16 @@ function buildHere(name,parts,yaw){
   localBuilds.push({prop,facing})
   return prop
 }
+// Declare the landing a body needs to reach. The native survey transforms
+// this local path with the design, including its final yaw and scale.
+function walkIn(prop, point=[0,0], top=0) {
+  const lot=localBuilds.find(b=>b.prop===prop)
+  if(!lot||!Array.isArray(point)||point.length!==2||!point.every(Number.isFinite)||
+     !Number.isFinite(top)||top<0||top>7||point.some(t=>Math.abs(t)>5))
+    throw Error("Use walkIn(p,[x,z],top) on a buildHere prop. Local x,z within ±5 m and highest foot level 0–7 m.")
+  lot.entry=[point[0],point[1],top]
+  return prop
+}
 // Apply the initial turn as a single assembly. Attachments were authored
 // against the same local +Z front and mounts.finish rotates them too.
 function poseBuilds() {

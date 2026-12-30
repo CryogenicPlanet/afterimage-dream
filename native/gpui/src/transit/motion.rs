@@ -30,12 +30,56 @@ impl<'a> Ground<'a> {
     }
 }
 
+const POSE_EPS: f32 = 1e-5;
+
+fn smoothstep(elapsed: f32, seconds: f32) -> f32 {
+    let t = (elapsed / seconds).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 fn lift_at(target: f32, slide: Option<Lift>) -> f32 {
     let Some(slide) = slide else {
         return target;
     };
-    let t = (slide.elapsed / slide.seconds).clamp(0., 1.);
-    slide.from + (target - slide.from) * t * t * (3. - 2. * t)
+    slide.from + (target - slide.from) * smoothstep(slide.elapsed, slide.seconds)
+}
+
+impl Stroke {
+    fn uniform(from: f32, seconds: f32) -> Self {
+        Self {
+            from,
+            elapsed: 0.,
+            seconds,
+            joints: Vec::new(),
+        }
+    }
+    fn at(&self, target: f32) -> f32 {
+        self.from + (target - self.from) * smoothstep(self.elapsed, self.seconds)
+    }
+    fn at_joint(&self, target: f32, joint: usize) -> f32 {
+        let from = self.joints.get(joint).copied().unwrap_or(self.from);
+        from + (target - from) * smoothstep(self.elapsed, self.seconds)
+    }
+}
+
+fn pose_at(target: Option<f32>, stroke: Option<&Stroke>) -> Option<f32> {
+    target.map(|p| stroke.map_or(p, |s| s.at(p)))
+}
+
+fn joint_pose_at(target: Option<f32>, stroke: Option<&Stroke>, joint: usize) -> Option<f32> {
+    target.map(|p| stroke.map_or(p, |s| s.at_joint(p, joint)))
+}
+
+fn joint_uses_wave(j: &Joint) -> bool {
+    j.roll.is_none() && (j.swing != 0. || j.slide != [0.; 3] || j.pulse != 0. || j.stowed.is_some())
+}
+
+fn assembly_changed(a: &Spec, b: &Spec) -> bool {
+    a.body != b.body || a.seed != b.seed || a.joints != b.joints
+}
+
+fn joint_wave_at(j: &Joint, t: f32) -> f32 {
+    (std::f32::consts::TAU * j.frequency * t + j.phase.to_radians()).sin()
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +87,8 @@ pub(super) struct PoseCache {
     distance: f64,
     rolled: f64,
     lift: f32,
+    pose: Option<f32>,
+    stroke_elapsed: f32,
     t: f32,
     ground_time: f32,
     ground_dynamic: bool,
@@ -62,12 +108,18 @@ impl Run {
         ActuatorPose {
             name: self.spec.name.clone(),
             pinned: self.spec.pinned,
+            delay: self.spec.delay,
             lift: self.lift,
             slide: self.slide,
+            pose: self.spec.pose,
+            pose_seconds: self.spec.pose_seconds,
+            stroke: self.stroke.clone(),
             distance: self.distance,
             kick: self.kick,
             rolled: self.rolled,
             arrived: self.arrived,
+            pending_arrival: self.pending_arrival,
+            age: self.age,
         }
     }
 
@@ -165,6 +217,7 @@ impl Run {
         let mut age = -(spec.delay as f64);
         let mut direction = 1.;
         let mut arrived = false;
+        let mut pending_arrival = false;
         let mut kick = 0.;
         let mut rolled = 0.;
         if let Some(r) = old {
@@ -188,7 +241,12 @@ impl Run {
                     arrived = same
                         && r.arrived
                         && spec.speed.signum() == r.spec.speed.signum()
-                        && (!spec.pinned || lift == r.lift);
+                        && (!spec.pinned || (lift == r.lift && spec.pose == r.spec.pose));
+                    pending_arrival = same
+                        && r.pending_arrival
+                        && spec.pinned
+                        && lift == r.lift
+                        && spec.pose == r.spec.pose;
                 }
             }
         } else if let Some(p) = parked {
@@ -196,7 +254,9 @@ impl Run {
                 age = p.age;
             }
             rolled = p.rolled;
-            arrived = p.arrived && (!spec.pinned || lift == p.lift);
+            arrived = p.arrived && (!spec.pinned || (lift == p.lift && spec.pose == p.pose));
+            pending_arrival =
+                p.pending_arrival && spec.pinned && lift == p.lift && spec.pose == p.pose;
         }
         if let Some(pose) = restore {
             if !spec.pinned && !pose.pinned && spec.travel == Travel::Once {
@@ -205,7 +265,12 @@ impl Run {
                 rolled = pose.rolled;
                 arrived = pose.arrived;
             } else if spec.pinned && pose.pinned {
-                arrived = pose.arrived && lift == pose.lift;
+                if old.is_none_or(|r| spec.delay != r.spec.delay) && spec.delay == pose.delay {
+                    age = pose.age;
+                }
+                arrived = pose.arrived && lift == pose.lift && spec.pose == pose.pose;
+                pending_arrival =
+                    pose.pending_arrival && lift == pose.lift && spec.pose == pose.pose;
             }
         }
         let distance = if spec.pinned {
@@ -287,6 +352,184 @@ impl Run {
         } else {
             None
         };
+        let build_joint_stroke = |mut waves: Vec<f32>, target: f32| -> (Option<Stroke>, bool) {
+            let mut moved = false;
+            let mut furthest = target;
+            let mut max_delta = 0_f32;
+            let mut first_wave: Option<f32> = None;
+            let mut uniform = true;
+            for (i, j) in spec.joints.iter().enumerate() {
+                if !joint_uses_wave(j) {
+                    continue;
+                }
+                let mut w = waves.get(i).copied().unwrap_or(0.);
+                if j.stowed.is_some() {
+                    w = w.max(0.);
+                    if let Some(slot) = waves.get_mut(i) {
+                        *slot = w;
+                    }
+                }
+                let d = (w - target).abs();
+                if d > POSE_EPS {
+                    moved = true;
+                }
+                if d > max_delta {
+                    max_delta = d;
+                    furthest = w;
+                }
+                if let Some(first) = first_wave {
+                    if (w - first).abs() > POSE_EPS {
+                        uniform = false;
+                    }
+                } else {
+                    first_wave = Some(w);
+                }
+            }
+            if !moved || spec.pose_seconds <= 0. {
+                return (None, moved);
+            }
+            let stroke = if uniform {
+                Stroke::uniform(first_wave.unwrap_or(furthest), spec.pose_seconds)
+            } else {
+                Stroke {
+                    from: furthest,
+                    elapsed: 0.,
+                    seconds: spec.pose_seconds,
+                    joints: waves,
+                }
+            };
+            (Some(stroke), true)
+        };
+        let has_negative_stowed = |s: &Stroke, target: f32| {
+            spec.joints
+                .iter()
+                .enumerate()
+                .any(|(i, j)| j.stowed.is_some() && s.at_joint(target, i) < 0.)
+        };
+        let next_stroke = |prev_pose: Option<f32>,
+                           prev_seconds: f32,
+                           prev_stroke: Option<&Stroke>,
+                           prev_age: f64,
+                           prev_joints: &[Joint],
+                           target: f32|
+         -> (Option<Stroke>, bool) {
+            if prev_pose == Some(target)
+                && (prev_stroke.is_none() || prev_seconds == spec.pose_seconds)
+                && prev_stroke.is_none_or(|s| !has_negative_stowed(s, target))
+            {
+                return (prev_stroke.cloned(), false);
+            }
+            if let Some(p) = prev_pose
+                && let Some(s) = prev_stroke
+                && !s.joints.is_empty()
+                && s.joints.len() == spec.joints.len()
+            {
+                let waves = (0..spec.joints.len()).map(|i| s.at_joint(p, i)).collect();
+                let (stroke, _) = build_joint_stroke(waves, target);
+                let resolved = stroke.is_none();
+                return (stroke, resolved);
+            }
+            if prev_pose.is_none() {
+                let t0 = prev_age.max(0.) as f32;
+                let source = if prev_joints.len() == spec.joints.len() {
+                    prev_joints
+                } else {
+                    &spec.joints
+                };
+                let waves = spec
+                    .joints
+                    .iter()
+                    .zip(source)
+                    .map(|(dst, src)| {
+                        let prev_osc = src.stowed.is_none() && joint_uses_wave(src);
+                        if dst.stowed.is_some() {
+                            if prev_osc {
+                                joint_wave_at(src, t0).max(0.)
+                            } else {
+                                0.
+                            }
+                        } else if prev_osc {
+                            joint_wave_at(src, t0)
+                        } else {
+                            target
+                        }
+                    })
+                    .collect();
+                let (stroke, _) = build_joint_stroke(waves, target);
+                let resolved = stroke.is_none();
+                return (stroke, resolved);
+            }
+            let from = pose_at(prev_pose, prev_stroke).unwrap_or(0.);
+            if from < 0. && spec.joints.iter().any(|j| j.stowed.is_some()) {
+                let waves = vec![from; spec.joints.len()];
+                let (stroke, moved) = build_joint_stroke(waves, target);
+                let resolved = stroke.is_none() && (prev_stroke.is_some() || moved);
+                return (stroke, resolved);
+            }
+            let moved = (from - target).abs() > POSE_EPS;
+            if spec.pose_seconds > 0. && moved {
+                (Some(Stroke::uniform(from, spec.pose_seconds)), false)
+            } else {
+                let resolved = prev_stroke.is_some() || moved;
+                (None, resolved)
+            }
+        };
+        let (stroke, stroke_resolved) = match spec.pose {
+            Some(target) if spec.pinned => {
+                if let Some(pose) = restore.filter(|p| p.pinned) {
+                    (
+                        next_stroke(
+                            pose.pose,
+                            pose.pose_seconds,
+                            pose.stroke.as_ref(),
+                            pose.age,
+                            &spec.joints,
+                            target,
+                        )
+                        .0,
+                        false,
+                    )
+                } else if let Some(r) = old.filter(|r| r.spec.pinned) {
+                    if let Some(from) = spec.pose_from.filter(|_| {
+                        r.spec.pose_from != spec.pose_from
+                            || r.spec.pose_edge != spec.pose_edge
+                            || assembly_changed(&r.spec, spec)
+                    }) {
+                        next_stroke(Some(from), 0., None, age, &spec.joints, target)
+                    } else {
+                        next_stroke(
+                            r.spec.pose,
+                            r.spec.pose_seconds,
+                            r.stroke.as_ref(),
+                            r.age,
+                            &r.spec.joints,
+                            target,
+                        )
+                    }
+                } else if let Some(p) = parked {
+                    next_stroke(
+                        p.pose,
+                        p.pose_seconds,
+                        p.stroke.as_ref(),
+                        p.age,
+                        &spec.joints,
+                        target,
+                    )
+                } else if let Some(from) = spec.pose_from {
+                    next_stroke(Some(from), 0., None, age, &spec.joints, target)
+                } else {
+                    (None, false)
+                }
+            }
+            _ => (None, false),
+        };
+        if spec.pinned && (slide.is_some() || stroke.is_some()) {
+            arrived = false;
+            pending_arrival = false;
+        } else if stroke_resolved && spec.pinned && slide.is_none() && stroke.is_none() {
+            arrived = true;
+            pending_arrival = true;
+        }
         let mut r = Self {
             spec: spec.clone(),
             floor: model.floor_patches(spec, hotel),
@@ -297,6 +540,7 @@ impl Run {
             // Reversals start at the actual pose. Rebuilding an unrelated
             // object must neither restart the slide nor snap it to its end.
             slide,
+            stroke,
             revision: hotel.revision,
             model,
             path,
@@ -307,6 +551,8 @@ impl Run {
             direction,
             age,
             arrived,
+            pending_arrival,
+            stroke_resolved,
             frames: vec![],
             trucks: vec![],
             track: Rc::new(track),
@@ -317,20 +563,35 @@ impl Run {
     pub(super) fn actual_lift(&self) -> f32 {
         lift_at(self.lift, self.slide)
     }
+    pub(super) fn actual_pose(&self) -> Option<f32> {
+        pose_at(self.spec.pose, self.stroke.as_ref())
+    }
     fn advance(&mut self, dt: f32, floor: &Ground<'_>) {
         let s = &self.spec;
         let old = self.age;
         self.age += dt as f64 * s.rate as f64;
         let elapsed = self.age.max(0.) - old.max(0.);
         if s.pinned {
-            self.arrived = false;
+            self.arrived = std::mem::take(&mut self.pending_arrival);
+            self.stroke_resolved = false;
         }
+        let mut finished = false;
         if let Some(slide) = &mut self.slide {
             slide.elapsed += elapsed as f32;
             if slide.elapsed >= slide.seconds {
                 self.slide = None;
-                self.arrived = true;
+                finished = true;
             }
+        }
+        if let Some(stroke) = &mut self.stroke {
+            stroke.elapsed += elapsed as f32;
+            if stroke.elapsed >= stroke.seconds {
+                self.stroke = None;
+                finished = true;
+            }
+        }
+        if finished && self.slide.is_none() && self.stroke.is_none() {
+            self.arrived = true;
         }
         let cruise = s.speed as f64 * self.direction;
         let mut delta = elapsed * cruise;
@@ -444,19 +705,24 @@ impl Run {
         let s = &self.spec;
         s.spin != 0.
             || s.bob != 0.
-            || s.joints
-                .iter()
-                .any(|j| j.spin != 0. || j.swing != 0. || j.slide != [0.; 3] || j.pulse != 0.)
+            || s.joints.iter().any(|j| {
+                j.spin != 0.
+                    || (s.pose.is_none() && (j.swing != 0. || j.slide != [0.; 3] || j.pulse != 0.))
+            })
     }
     fn pose(&mut self, floor: &Ground<'_>) {
         let t = self.age.max(0.) as f32;
         let lift = self.actual_lift();
+        let pose = self.actual_pose();
+        let stroke_elapsed = self.stroke.as_ref().map_or(-1., |s| s.elapsed);
         let key_t = if self.has_time_pose() { t } else { 0. };
         if let Some(cache) = &mut self.pose_cache
             && !self.frames.is_empty()
             && cache.distance == self.distance
             && cache.rolled == self.rolled
             && cache.lift == lift
+            && cache.pose == pose
+            && cache.stroke_elapsed == stroke_elapsed
             && cache.t == key_t
             && (!cache.ground_dynamic || cache.ground_time == floor.time)
         {
@@ -495,10 +761,13 @@ impl Run {
                 next(root);
             }
             for mesh in &self.model.meshes {
-                next(
-                    mesh.joint
-                        .map_or(root, |j| root * self.spec.joints[j].matrix(t, self.rolled)),
-                );
+                next(mesh.joint.map_or(root, |j| {
+                    root * self.spec.joints[j].matrix(
+                        t,
+                        self.rolled,
+                        joint_pose_at(self.spec.pose, self.stroke.as_ref(), j),
+                    )
+                }));
             }
         }
         let ground_dynamic = floor.dynamic.get();
@@ -506,6 +775,8 @@ impl Run {
             distance: self.distance,
             rolled: self.rolled,
             lift,
+            pose,
+            stroke_elapsed,
             t: key_t,
             ground_time: if ground_dynamic { floor.time } else { 0. },
             ground_dynamic,
@@ -590,8 +861,12 @@ impl Fleet {
                     delay: r.spec.delay,
                     lift: r.lift,
                     slide: r.slide,
+                    pose: r.spec.pose,
+                    pose_seconds: r.spec.pose_seconds,
+                    stroke: r.stroke.clone(),
                     rolled: r.rolled,
                     arrived: r.arrived,
+                    pending_arrival: r.pending_arrival,
                     age: r.age,
                 });
             }
@@ -740,6 +1015,23 @@ impl Fleet {
             }
         }
     }
+    // The stored target and duration do not tell the script whether the
+    // player has already seen this stroke finish. Consult live progress
+    // even when an edit removes and restores a paused mechanism.
+    pub(crate) fn pending_servos(&self) -> Vec<&str> {
+        self.runs
+            .iter()
+            .filter(|r| r.stroke.is_some())
+            .map(|r| r.spec.name.as_str())
+            .chain(
+                self.parked
+                    .iter()
+                    .filter(|p| p.stroke.is_some())
+                    .map(|p| p.name.as_str()),
+            )
+            .collect()
+    }
+
     pub(super) fn find(&self, name: &str) -> Option<&Run> {
         self.runs
             .iter()
@@ -772,11 +1064,30 @@ impl Fleet {
                     vb != 0. && (va == 0. || va.signum() != vb.signum())
                 }
                 Some(b) if a.pinned && b.pinned => {
-                    a.lift != b.lift || (a.rate == 0. && b.rate > 0. && r.slide.is_some())
+                    a.lift != b.lift
+                        || a.pose != b.pose
+                        || a.pose_from != b.pose_from
+                        || a.pose_edge != b.pose_edge
+                        || (assembly_changed(a, b)
+                            && (a.pose_from.is_some() || b.pose_from.is_some()))
+                        || (a.pose.is_some()
+                            && a.pose_seconds != b.pose_seconds
+                            && r.stroke.is_some())
+                        || (a.rate == 0.
+                            && b.rate > 0.
+                            && (r.slide.is_some() || r.stroke.is_some()))
                 }
-                // eraseMotion and clearProps can discard a mounted drive
-                // without parking it on the parent's removal stack.
-                None if a.pinned && r.slide.is_some() => true,
+                // eraseMotion, clearProps or unpinning can discard a mounted
+                // drive without parking it on the parent's removal stack.
+                None | Some(_)
+                    if a.pinned
+                        && (r.slide.is_some()
+                            || r.stroke.is_some()
+                            || a.pose_from.is_some()
+                            || (a.delay > 0. && r.age > -(a.delay as f64))) =>
+                {
+                    true
+                }
                 _ => false,
             };
             if capture {
@@ -808,7 +1119,7 @@ impl Fleet {
             let s=&r.spec;
             let kind=match &s.body{Body::Kit(k)=>k.as_str(),Body::Built(_)=>"custom",Body::Wire(_)=>"projection"};
             let path=match &s.route{Route::Guide(Guide::Street)=>"street",Route::Guide(Guide::Bridge)=>"bridge",Route::Guide(Guide::Aisle)=>"aisle",Route::Points(_)=>"points"};
-            serde_json::json!({"name":s.name,"kind":kind,"route":path,"position":r.focus().to_array(),"joints":s.joints.len(),"count":s.count,"speed":s.speed,"rate":s.rate,"mount":s.mount,"travel":s.travel,"distance":r.distance,"length":r.path.length(),"arrived":r.arrived,"scale":r.scale,"lift":r.lift})
+            serde_json::json!({"name":s.name,"kind":kind,"route":path,"position":r.focus().to_array(),"joints":s.joints.len(),"count":s.count,"speed":s.speed,"rate":s.rate,"mount":s.mount,"travel":s.travel,"distance":r.distance,"length":r.path.length(),"arrived":r.arrived,"scale":r.scale,"lift":r.lift,"pose":r.actual_pose()})
         }).collect())
     }
     pub fn observations(&self, changes: &mut crate::perception::Changes, old: &[Spec]) {
@@ -818,6 +1129,16 @@ impl Fleet {
                 continue;
             }
             let prev = old.iter().find(|r| r.name == s.name);
+            if let Some(p) = prev
+                && run.stroke.is_none()
+                && !run.stroke_resolved
+                && (Spec {
+                    pose_seconds: p.pose_seconds,
+                    ..s.clone()
+                }) == *p
+            {
+                continue;
+            }
             let adding = prev.is_none();
             let verb = if s.rate == 0. {
                 "pauses"
@@ -827,10 +1148,14 @@ impl Fleet {
                 "rises"
             } else if prev.is_some_and(|p| p.lift > s.lift) {
                 "descends"
+            } else if prev.is_some_and(|p| p.pose != s.pose) && s.pose.is_some() {
+                "shifts"
             } else if matches!(&s.body,Body::Wire(w) if w.spinning()) {
                 "turns through four dimensions"
             } else if s.speed == 0. && s.spin != 0. {
                 "turns in place"
+            } else if s.speed == 0. && s.pose.is_some() {
+                "holds still"
             } else if s.speed == 0. && (!s.joints.is_empty() || s.bob != 0.) {
                 "comes to life"
             } else if s.speed == 0. {
@@ -966,5 +1291,50 @@ fn independent_aisle_shuttles_keep_room_to_pass() {
         let remaining = &g.fleet.runs[0];
         assert_eq!(remaining.path.sample(0.).p, solo.path.sample(0.).p);
         assert_eq!(remaining.scale, solo.scale);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stowed_joint_uses_wave_and_matrix_stays_positive_invertible() {
+    let joint = Joint {
+        parts: vec![],
+        mounted: true,
+        local: true,
+        during: None,
+        stowed: Some(0.5),
+        pivot: [0., 1., 0.],
+        axis: [0., 1., 0.],
+        spin: 0.,
+        roll: None,
+        swing: 0.,
+        slide: [0.; 3],
+        frequency: 1.,
+        phase: 0.,
+        flex: 0.,
+        pulse: 0.,
+        solid: Some(true),
+    };
+    assert!(joint_uses_wave(&joint));
+    for (stowed, wave) in [
+        (0.5, -1.0),
+        (0.08, -1.0),
+        (0.02, -1.0),
+        (0.5, 0.0),
+        (0.5, 1.0),
+    ] {
+        let j = Joint {
+            stowed: Some(stowed),
+            ..joint.clone()
+        };
+        let m = j.matrix(0., 0., Some(wave));
+        assert!(m.is_finite());
+        assert!(
+            m.determinant() > 0.,
+            "stowed={stowed} wave={wave} det={}",
+            m.determinant()
+        );
+        let expected_scale = stowed + (1. - stowed) * wave.max(0.);
+        assert!((m.y_axis.length() - expected_scale).abs() < 1e-5);
     }
 }

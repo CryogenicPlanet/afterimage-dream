@@ -331,6 +331,39 @@ fn rotation_bounds(p: Vec3, n: Vec3, limit: f32) -> (Vec3, Vec3) {
     (lo, hi)
 }
 
+// Range of one point rotated about a unit axis through [0, signed_angle].
+fn rotation_arc(p: Vec3, n: Vec3, signed_angle: f32) -> (Vec3, Vec3) {
+    if signed_angle == 0. {
+        return (p, p);
+    }
+    let (n, limit) = if signed_angle < 0. {
+        (-n, -signed_angle)
+    } else {
+        (n, signed_angle)
+    };
+    let a = n * n.dot(p);
+    let b = p - a;
+    let c = n.cross(p);
+    if limit >= std::f32::consts::TAU {
+        let radius = (b * b + c * c).map(f32::sqrt);
+        return (a - radius, a + radius);
+    }
+    let (s, t) = limit.sin_cos();
+    let end = a + t * b + s * c;
+    let mut lo = p.min(end);
+    let mut hi = p.max(end);
+    for j in 0..3 {
+        let radius = b[j].hypot(c[j]);
+        if c[j].atan2(b[j]).rem_euclid(std::f32::consts::TAU) <= limit {
+            hi[j] = a[j] + radius;
+        }
+        if (-c[j]).atan2(-b[j]).rem_euclid(std::f32::consts::TAU) <= limit {
+            lo[j] = a[j] - radius;
+        }
+    }
+    (lo, hi)
+}
+
 impl super::Assembly {
     pub(super) fn swept_bounds(&self, spec: &super::Spec) -> (Vec3, Vec3) {
         self.swept_meshes(spec, &self.meshes)
@@ -369,16 +402,32 @@ impl super::Assembly {
                 let (mut a, mut b) = (yaw * p, yaw * p);
                 if let Some(j) = joint {
                     let pivot = yaw * Vec3::from(j.pivot);
-                    let slide = (yaw * Vec3::from(j.slide)).abs();
-                    let limit = if j.spin == 0. {
-                        j.swing.abs().to_radians()
+                    let axis = yaw * Vec3::from(j.axis).normalize();
+                    if spec.pose.is_some() {
+                        let slide = yaw * Vec3::from(j.slide);
+                        let (l, h) = if j.spin == 0. {
+                            rotation_arc(a - pivot, axis, j.swing.to_radians())
+                        } else {
+                            rotation_bounds(a - pivot, axis, std::f32::consts::PI)
+                        };
+                        let rest = j.stowed.unwrap_or(1.);
+                        let s0 = rest.min(1. + j.pulse);
+                        let s1 = rest.max(1. + j.pulse);
+                        let lo_s = (l * s0).min(l * s1);
+                        let hi_s = (h * s0).max(h * s1);
+                        a = pivot + lo_s + Vec3::ZERO.min(slide);
+                        b = pivot + hi_s + Vec3::ZERO.max(slide);
                     } else {
-                        std::f32::consts::PI
-                    };
-                    let (l, h) =
-                        rotation_bounds(a - pivot, yaw * Vec3::from(j.axis).normalize(), limit);
-                    a = pivot + l - l.abs() * j.pulse.abs() - slide;
-                    b = pivot + h + h.abs() * j.pulse.abs() + slide;
+                        let slide = (yaw * Vec3::from(j.slide)).abs();
+                        let limit = if j.spin == 0. {
+                            j.swing.abs().to_radians()
+                        } else {
+                            std::f32::consts::PI
+                        };
+                        let (l, h) = rotation_bounds(a - pivot, axis, limit);
+                        a = pivot + l - l.abs() * j.pulse.abs() - slide;
+                        b = pivot + h + h.abs() * j.pulse.abs() + slide;
+                    }
                 }
                 lo = lo.min(a);
                 hi = hi.max(b);

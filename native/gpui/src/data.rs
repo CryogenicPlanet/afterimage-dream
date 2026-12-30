@@ -745,7 +745,7 @@ impl Change {
         // realm with only the requested groups. No JS callbacks leave the realm.
         let evaluate = |lots: &str, sites: &str| {
             native::evaluate(format!(
-                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst siteSurvey={sites};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();poseBuilds();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow,plots:localBuilds.map(b=>w.props.indexOf(b.prop))}},finiteNumber)"
+                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst siteSurvey={sites};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();poseBuilds();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow,plots:localBuilds.map(b=>w.props.indexOf(b.prop)),entries:localBuilds.map(b=>b.entry??null)}},finiteNumber)"
             ))
         };
         let mut lot_data = String::from("null");
@@ -792,6 +792,7 @@ impl Change {
             #[serde(rename = "castSnow")]
             cast_snow: bool,
             plots: Vec<usize>,
+            entries: Vec<Option<[f32; 3]>>,
         }
         let decode = |b: &[u8]| {
             serde_json::from_slice::<Evaluated>(b)
@@ -802,15 +803,31 @@ impl Change {
             // Run the same rule with resolved pivots. The first pass is a
             // survey only. Never commit its edits, timers or event handlers.
             let game = scene.context("buildHere needs a live room.")?;
-            let coords = game.find_builds(aim, &result.change.w.props, &result.plots, preparing)?;
+            let coords = game.find_builds(
+                aim,
+                &result.change.w,
+                &result.plots,
+                &result.entries,
+                preparing,
+            )?;
             let sites = js_data(serde_json::to_string(&coords)?)?;
             let next = decode(&evaluate(&lot_data, &sites)?)?;
             ensure!(
-                next.plots == result.plots
+                game.same_reservations(
+                    &result.change.w.environment.motion,
+                    &next.change.w.environment.motion,
+                    &result.plots,
+                ) && next.plots == result.plots
+                    && next.entries == result.entries
                     && result.plots.iter().zip(&coords).all(|(&slot, &at)| {
                         let before = &result.change.w.props[slot];
                         next.change.w.props.get(slot).is_some_and(|p| {
-                            p.asset == before.asset
+                            crate::transit::Spec::mounts_follow(
+                                slot,
+                                Vec2::from_array(at),
+                                &result.change.w.environment.motion,
+                                &next.change.w.environment.motion,
+                            ) && p.asset == before.asset
                                 && p.house == before.house
                                 && p.design == before.design
                                 && p.finish == before.finish
@@ -831,6 +848,7 @@ impl Change {
             origins,
             cast_snow,
             plots,
+            entries: _,
         } = result;
         // A rule may insert the same JS reference twice. Only one resulting
         // prop can inherit the original instance.

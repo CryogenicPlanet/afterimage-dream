@@ -108,6 +108,37 @@ fresh sandbox, so use `self` and `hit` inside them, never captured variables.
 To push things from a tool action, call `impulse(hit,2.7,1.2)`. Negative force
 pulls toward the tool. Whether a chair tilts or slides depends on the impact.
 
+### Build a lift in the room
+
+Try *Build me a brass colonnade with a stage I can ride up and back down*.
+Terra can combine a stationary frame, a moving platform and a button.
+This shorter version uses the frame itself as the button. Step inside,
+look at a column and press **E**. Press again mid-stroke to reverse.
+
+```js
+const p=buildHere("Stage",[-1.15,1.15].flatMap(x=>[-1,0,1].map(z=>
+  drum("brass",[[.13,0],[.11,.08],[.085,.12],[.085,2.35],[.14,2.42]],[x,0,z])
+)))
+walkIn(p,[0,0],1.1)
+animate("Lift",[
+  joint([box("wood",[0,.09,0],[1.95,.18,1.85]),
+         box("brass",[0,.19,0],[.5,.025,.5])],
+        {pivot:[0,0,0],slide:[0,1,0],solid:true})
+],[p.x,0,p.z],{mount:p,pose:0,solid:true})
+interact(p,{label:"Raise stage",onUse:
+  "self.state^=1;self.label=self.state?'Lower stage':'Raise stage';servo('Lift',self.state,.9)"})
+```
+
+`buildHere` measures the assembly, including solid moving parts, and fits
+it near the player. Its local front faces +Z. `walkIn(p,[x,z],top)` requests
+a clear way in and room to stand at the highest foot level. Use `craft`
+for a fixed location. One rule can place up to four new assemblies.
+
+Use `socket(pivot,parts,{axis,swing})` for a hinge with parts drawn relative
+to the pivot. Use `during:[0,.45]` on a lid and `during:[.45,1]` on the
+mechanism beneath it to open the lid first. The same timing closes them
+in reverse. `around(n,pivot,axis,parts)` makes radial copies on any axis.
+
 ## A trip to the mountains
 
 Press Tab twice to browse the Dream Book, or press Tab and type *Take me to the mountains*. Offline play also recognizes the request in all three layers. Walk along the bank, try *Raise mountains*, *Make rolling hills* or *Flatten hills*, and press E to return. The outdoor edit stays with the current layer.

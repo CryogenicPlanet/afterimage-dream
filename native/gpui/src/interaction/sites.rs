@@ -14,6 +14,101 @@ fn bounds(blocks: &[Solid]) -> (Vec3, Vec3) {
     (lo, hi)
 }
 
+// A requested passage is measured through the actual posts, not through
+// a solid box around the entire arch. Keep this separate from solids so
+// there is no invisible wall, blocked sight line or occupied player space.
+#[derive(Clone, Copy)]
+struct Access {
+    landing: Vec2,
+    outside: Vec2,
+    top: f32,
+}
+
+impl Access {
+    fn new(
+        frame: glam::Mat4,
+        [x, z, top]: [f32; 3],
+        frame_blocks: &[Solid],
+        fixed_count: usize,
+    ) -> Result<Self> {
+        ensure!(
+            x.abs() <= 5. && z.abs() <= 5. && (0.0..=7.).contains(&top),
+            "Use local x,z within ±5 m and foot level 0–7 m for walkIn."
+        );
+        let landing = frame.transform_point3(vec3(x, 0., z)).xz();
+        let top = frame.transform_point3(vec3(x, top, z)).y;
+        let front = frame.transform_vector3(Vec3::Z).xz().normalize_or_zero();
+        let (lo, hi) = bounds(frame_blocks);
+        let center = (lo + hi).xz() * 0.5;
+        let half = (hi - lo).xz() * 0.5;
+        ensure!(
+            front != Vec2::ZERO && (landing - center).abs().cmple(half + 0.3).all(),
+            "Put the walkIn landing inside the frame of the design."
+        );
+        let edge = (center - landing).dot(front) + half.dot(front.abs());
+        let access = Self {
+            landing,
+            outside: landing + front * (edge + 0.55),
+            top,
+        };
+        for b in &frame_blocks[..fixed_count] {
+            if access.blocked(*b) {
+                if b.top() <= 0.5 {
+                    bail!(
+                        "The entrance crosses a fixed {:.2} m sill. Lower all fixed base layers to a combined height of at most .14 m. The moving platform can start up to .20 m high.",
+                        b.top()
+                    );
+                }
+                if b.bottom() > 1. {
+                    bail!(
+                        "The walkIn landing or entrance has a beam at {:.2} m. Keep 2.1 m clear above the highest foot level ({:.2} m).",
+                        b.bottom(),
+                        top
+                    );
+                }
+                bail!(
+                    "The walkIn entrance is blocked. Leave a clear .85 m gap from +Z to local [{x:.2},{z:.2}] and move fixed posts to the sides."
+                );
+            }
+        }
+        Ok(access)
+    }
+
+    fn at(self, d: Vec2) -> Self {
+        Self {
+            landing: self.landing + d,
+            outside: self.outside + d,
+            ..self
+        }
+    }
+
+    fn blocked(self, b: Solid) -> bool {
+        if !b.blocks_walk(0.) {
+            return false;
+        }
+        // Conservative horizontal sweep includes a little steering margin.
+        // Keep the entire vertical stroke clear, including halfway through.
+        let guard = Solid::new(b.center, b.size + vec3(0.56, 0., 0.56));
+        let start = xz(self.landing, b.center.y);
+        let end = xz(self.outside, b.center.y);
+        (b.bottom() < 2.01 && guard.crosses(start, end))
+            || (b.bottom() < self.top + 1.84 && guard.crosses(start, start))
+    }
+
+    fn fits(self, game: &Game, reserved: &[Solid]) -> bool {
+        self.top <= game.headroom(self.landing)
+            && game.nav.player(self.outside, 0.)
+            && game.doorway_clear(self.outside, 0.)
+            && game.nav.direct(xz(self.landing, 1.), xz(self.outside, 1.))
+            && !game
+                .nav
+                .solids
+                .iter()
+                .chain(reserved)
+                .any(|&b| self.blocked(b))
+    }
+}
+
 impl Game {
     pub(super) fn fit_positions(
         &self,
@@ -178,7 +273,11 @@ impl Game {
             }
             false
         };
-        if !craft && !occupied(Vec2::ZERO) && !seals_exit(Vec2::ZERO) {
+        if !craft
+            && !occupied(Vec2::ZERO)
+            && !seals_exit(Vec2::ZERO)
+            && (reserved.is_empty() || !overlaps(Vec2::ZERO))
+        {
             return Some(Vec2::ZERO);
         }
         offsets.into_iter().find(|&d| {
@@ -201,17 +300,28 @@ impl Game {
     pub(crate) fn find_builds(
         &self,
         aim: Option<&Aim>,
-        props: &[Prop],
+        world: &Mood,
         slots: &[usize],
+        entries: &[Option<[f32; 3]>],
         preparing: bool,
     ) -> Result<Vec<[f32; 2]>> {
+        let props = &world.props;
+        ensure!(
+            entries.len() == slots.len(),
+            "Keep one survey per buildHere design."
+        );
         ensure!(slots.len() <= 4, "Use up to four designs per layer.");
         ensure!(
             preparing || !aim.map_or(self.excursion.is_some(), |a| a.projected),
             "Use an outdoor landmark for the landscape. buildHere places objects inside the room."
         );
         let camera = aim.map_or_else(|| self.viewpoint(), |a| a.camera);
-        let mut reserved = Vec::new();
+        let mut reserved = if preparing {
+            vec![]
+        } else {
+            self.other_mounts(&world.environment.motion, slots)?
+        };
+        let mut lanes = Vec::new();
         let mut sites = Vec::new();
         for (i, &slot) in slots.iter().enumerate() {
             let p = props
@@ -234,7 +344,7 @@ impl Game {
             // A queued order may run after the room or the player moves.
             // Validate its geometry through Change::validated, then search
             // for an actual position only when that order is released.
-            if preparing {
+            if preparing && entries[i].is_none() {
                 sites.push(self.camera.p.to_array());
                 continue;
             }
@@ -247,7 +357,21 @@ impl Game {
                 !blocks.is_empty(),
                 "Give buildHere solid supports, or use craft with a fixed position."
             );
-            let at = self.visible_site(camera, &blocks, &reserved)?;
+            let fixed_count = blocks.len();
+            self.reserve_mounts(&world.environment.motion, slot, &mut blocks)?;
+            let entry = entries[i]
+                .map(|point| Access::new(p.finish.matrix(Vec3::ZERO), point, &blocks, fixed_count))
+                .transpose()?;
+            if preparing {
+                // Validate an impossible doorway when the cue is added.
+                // The search for an actual spot still waits until release.
+                sites.push(self.camera.p.to_array());
+                continue;
+            }
+            let at = self.visible_site(camera, &blocks, &reserved, entry, &lanes)?;
+            if let Some(lane) = entry {
+                lanes.push(lane.at(at));
+            }
             sites.push(at.to_array());
             for block in &mut blocks {
                 block.center += xz(at, 0.);
@@ -257,7 +381,14 @@ impl Game {
         Ok(sites)
     }
 
-    fn visible_site(&self, camera: Camera, blocks: &[Solid], reserved: &[Solid]) -> Result<Vec2> {
+    fn visible_site(
+        &self,
+        camera: Camera,
+        blocks: &[Solid],
+        reserved: &[Solid],
+        entry: Option<Access>,
+        lanes: &[Access],
+    ) -> Result<Vec2> {
         let [left, back, right, front] = self.hotel.bounds.unwrap_or([-23.75, -16.7, 23.75, 16.7]);
         let (lo, hi) = bounds(blocks);
         let size = hi - lo;
@@ -303,7 +434,13 @@ impl Game {
             // A mat may be thinner than the existing runner. Aim just
             // above the covers so they cannot hide the mat's midpoint.
             let target = xz(center.xz() + d, center.y.max(Solid::FLOOR_COVER + 0.01));
-            self.nav.line(eye, target) && !reserved.iter().any(|s| s.crosses(eye, target))
+            self.nav.line(eye, target)
+                && !reserved.iter().any(|s| s.crosses(eye, target))
+                && entry.is_none_or(|e| e.at(d).fits(self, reserved))
+                && !lanes.iter().any(|e| {
+                    let lane = e.at(-d);
+                    blocks.iter().any(|&s| lane.blocked(s))
+                })
         });
         self.fit_positions(blocks, true, offsets, reserved).with_context(||
             format!("No clear spot in view for {:.1} × {:.1} × {:.1} m (width, height, depth). Shrink the design or pick open ground.",size.x,size.y,size.z))

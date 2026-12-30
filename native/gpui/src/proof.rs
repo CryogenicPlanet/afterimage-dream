@@ -362,8 +362,20 @@ impl<'a> Still<'a> {
                 .request
                 .and_then(|s| crate::persona::Aim::requested(&g, s));
             advance(&mut g, self.before);
+            let n = g.mood.props.len();
             let (receipt, _) = g.execute_aimed_rule(rule, 0, self.request, aim.as_ref())?;
             println!("Edit at tick {}   {receipt}", g.step_no);
+            for p in g.mood.props.iter().skip(n) {
+                let at = p.at();
+                println!(
+                    "Placed {:?} at [{:.3},{:.3},{:.3}] yaw {:.1}",
+                    p.name(),
+                    at.x,
+                    p.finish.lift.unwrap_or_default(),
+                    at.y,
+                    p.finish.yaw.unwrap_or_default()
+                );
+            }
             g.construction.flux = Default::default();
         }
         advance(&mut g, self.seconds);

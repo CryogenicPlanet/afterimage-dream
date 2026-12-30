@@ -558,7 +558,8 @@ impl Game {
         if !movable && !craft {
             return Ok(None);
         }
-        let blocks = self.hotel.footprint(p);
+        let mut blocks = self.hotel.footprint(p);
+        self.reserve_mounts(&w.environment.motion, old.props.len(), &mut blocks)?;
         if blocks.is_empty() {
             return Ok(None);
         }
@@ -573,7 +574,8 @@ impl Game {
                     .map(move |i| heading(i as f32 * std::f32::consts::TAU / count as f32) * radius)
             })
             .filter(|&d| d == Vec2::ZERO || self.nav.straight(origin, origin + d));
-        let Some(d) = self.fit_positions(&blocks, craft, offsets, &[]) else {
+        let reserved = self.other_mounts(&w.environment.motion, &[old.props.len()])?;
+        let Some(d) = self.fit_positions(&blocks, craft, offsets, &reserved) else {
             bail!(
                 "No safe space within 1.8 m. Place it on open ground where everyone can still get out."
             )
