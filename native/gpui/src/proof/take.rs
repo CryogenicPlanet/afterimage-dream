@@ -12,6 +12,7 @@ struct Segment {
     forward: f32,
     right: f32,
     sprint: bool,
+    crouch: bool,
     jump: bool,
     // Relative mouse movement in degrees, eased across this segment.
     look_right: f32,
@@ -94,6 +95,7 @@ impl Segment {
             forward: self.forward,
             right: self.right,
             sprint: self.sprint,
+            crouch: self.crouch,
             ..Default::default()
         };
         if self.jump {

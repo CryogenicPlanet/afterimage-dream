@@ -25,7 +25,7 @@ use std::{
 mod footsteps;
 mod poses;
 mod unrest;
-pub(crate) use footsteps::Footsteps;
+pub(crate) use footsteps::{Footsteps, Stance};
 
 pub const DT: f32 = 1. / 60.;
 #[derive(Default, Clone, Copy, Debug)]
@@ -34,6 +34,7 @@ pub struct Input {
     pub right: f32,
     pub turn: f32,
     pub sprint: bool,
+    pub crouch: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +251,7 @@ pub struct Game {
     pub excursion: Option<crate::outdoors::Excursion>,
     pub input: Input,
     pub feet: f32,
+    stance: Stance,
     pub director: Director,
     pub queue: crate::queue::Queue,
     pub fleet: crate::transit::Fleet,
@@ -395,6 +397,7 @@ impl Game {
             mode: Mode::Play,
             started: false,
             feet: 0.,
+            stance: Stance::default(),
             velocity: Vec2::ZERO,
             footsteps: Footsteps::default(),
             poses: Default::default(),
@@ -772,9 +775,10 @@ impl Game {
         let prev_ground = self.nav.step_floor(self.camera.p, foot);
         let grounded_floor = self.feet <= prev_ground + 1e-4 && self.lift == 0.;
         let f = heading(self.camera.yaw);
+        self.stance.step(self.input.crouch);
         let target = (vec2(f.y, -f.x) * self.input.right - f * self.input.forward)
             .clamp_length_max(1.)
-            * if self.input.sprint { 5.6 } else { 2.75 };
+            * self.stance.speed(self.input.sprint);
         self.velocity += (target - self.velocity) * (1. - (-DT * 18.).exp());
         if self.lift != 0. || self.feet > prev_ground {
             let dv = 9.81 * self.mood.gravity * DT;
@@ -872,7 +876,7 @@ impl Game {
         };
         self.stride += travel * PI / 0.93;
         self.pace += ((travel / (DT * 2.75)).min(1.) - self.pace) * (DT * 12.);
-        let eye = 1.63 + self.feet;
+        let eye = self.stance.eye() + self.feet;
         self.camera.eye = eye + 0.018 * self.pace * (self.stride * 2.).sin();
         if self.crossings != passages || carried || self.excursion.is_some() {
             self.footsteps.cut(self.camera, eye);

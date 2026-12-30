@@ -533,7 +533,7 @@ impl Host {
             }
             "v" if g.equipment.ready() => self.trigger_down("v"),
             "space" => g.jump(),
-            "w" | "a" | "s" | "d" | "up" | "down" | "left" | "right" => {
+            "w" | "a" | "s" | "d" | "c" | "up" | "down" | "left" | "right" => {
                 self.held.insert(key);
             }
             _ => changed = false,
@@ -551,6 +551,7 @@ impl Host {
                 forward: key("w") + key("up") - key("s") - key("down"),
                 right: key("d") - key("a"),
                 turn: key("left") - key("right"),
+                crouch: self.held.contains("c"),
                 sprint,
             };
         }
@@ -581,7 +582,8 @@ impl Host {
         if g.r.outcome != 0 {
             self.release();
             self.company.stop();
-        } else if matches!(g.mode, Mode::Chat(Channel::Guest(i)) if !g.alive(i) || g.people[i].frozen()) {
+        } else if matches!(g.mode, Mode::Chat(Channel::Guest(i)) if !g.alive(i) || g.people[i].frozen())
+        {
             self.resume(window);
         }
     }
@@ -1117,31 +1119,48 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         handle.read(cx)?.game.as_ref().unwrap().feet > 0.1,
         "Jump was ignored"
     );
-    let forward = Keystroke {
-        key: "w".into(),
-        key_char: Some("w".into()),
-        ..Default::default()
-    };
-    any.update(cx, |_, w, cx| {
-        w.dispatch_event(
-            PlatformInput::KeyDown(KeyDownEvent {
-                keystroke: forward.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            }),
-            cx,
+    let hold_for = |cx: &mut App, letter: &str, seconds| -> Result<()> {
+        let k = Keystroke {
+            key: letter.into(),
+            key_char: Some(letter.into()),
+            ..Default::default()
+        };
+        any.update(cx, |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: k.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        })?;
+        handle.update(cx, |s, _, _| {
+            s.controls(false);
+            s.game.as_mut().unwrap().advance(seconds);
+        })?;
+        any.update(cx, |_, w, cx| {
+            w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: k }), cx);
+        })?;
+        ensure!(
+            handle.read(cx)?.held.is_empty(),
+            "A movement key remained stuck after key-up"
         );
-    })?;
+        Ok(())
+    };
+    hold_for(cx, "w", 0.6)?;
+    hold_for(cx, "c", 0.36)?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().camera.eye < 1.1,
+        "Duck was ignored"
+    );
     handle.update(cx, |s, _, _| {
         s.controls(false);
-        s.game.as_mut().unwrap().advance(0.6);
-    })?;
-    any.update(cx, |_, w, cx| {
-        w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: forward }), cx);
+        s.game.as_mut().unwrap().advance(0.36);
     })?;
     ensure!(
-        handle.read(cx)?.held.is_empty(),
-        "A movement key remained stuck after key-up"
+        handle.read(cx)?.game.as_ref().unwrap().camera.eye > 1.6,
+        "Duck remained held"
     );
     ensure!(
         handle.read(cx)?.game.as_ref().unwrap().can_talk(0),

@@ -4,7 +4,7 @@
 use crate::{
     data::{Edit, Mood, bearing, heading},
     environment::survey,
-    game::{DT, Footsteps, Game, Input},
+    game::{DT, Footsteps, Game, Input, Stance},
     stage::Camera,
 };
 use anyhow::{Result, ensure};
@@ -43,6 +43,7 @@ fn deck(floor: f32) -> Ground {
 pub struct Excursion {
     pub camera: Camera,
     pub feet: f32,
+    stance: Stance,
     floor: Floor,
     party: crate::promenade::Promenade,
     pub climb: f32,
@@ -162,6 +163,7 @@ impl Excursion {
         let mut trip = Self {
             camera,
             feet: 0.,
+            stance: Stance::default(),
             surface: map,
             over_water,
             ground,
@@ -477,7 +479,7 @@ impl Excursion {
         }
         self.feet = self.feet.min((g.ceiling - g.floor - 1.78).max(0.));
         self.camera.p = p;
-        self.camera.eye = g.floor + 1.63 + self.feet;
+        self.camera.eye = g.floor + self.stance.eye() + self.feet;
         self.camera.yaw = yaw;
         self.ground = g;
         if let Some(next) = replacement {
@@ -512,10 +514,11 @@ impl Excursion {
         let last_step = self.foot();
         let landing = self.feet > 0.;
         let was_wet = self.ground.water;
+        self.stance.step(input.crouch && !self.wet());
         let c = &mut self.camera;
         let old = c.p;
         let f = heading(c.yaw);
-        let speed = if input.sprint { 5.6 } else { WALK_SPEED };
+        let speed = self.stance.speed(input.sprint);
         let water = if self.ground.water && !self.over_water {
             0.6
         } else {
@@ -632,7 +635,14 @@ impl Excursion {
         } else {
             0.
         };
-        let eye = base.floor + 1.63 + self.feet + wave;
+        // On the first step into water even a fully crouched player
+        // takes a swimming posture. Never dip the lens through the water.
+        let head = if base.water && !self.over_water {
+            self.stance.eye().max(1.40)
+        } else {
+            self.stance.eye()
+        };
+        let eye = base.floor + head + self.feet + wave;
         c.eye = eye + 0.017 * self.stride.sin() * travel.min(DT * 3.) / (DT * 3.);
         if matches!(self.floor, Floor::Land) {
             if carried {
@@ -924,7 +934,7 @@ impl Game {
             };
             x.floor = Floor::Aqueduct(new);
             x.ground = deck(y);
-            x.camera.eye = y + 1.63 + x.feet;
+            x.camera.eye = y + x.stance.eye() + x.feet;
         }
         if let Floor::Stair(old) = x.floor
             && Some(old) != self.mood.environment.stairs
@@ -941,7 +951,7 @@ impl Game {
             x.climb *= new.lap_rise() / old.lap_rise();
             x.floor = Floor::Stair(new);
             x.ground = Excursion::stair_floor(new, x.camera.p);
-            x.camera.eye = x.ground.floor + 1.63 + x.feet;
+            x.camera.eye = x.ground.floor + x.stance.eye() + x.feet;
         }
         if !Rc::ptr_eq(&view, &x.surface) && !x.settle(time, Some(view)) {
             self.return_inside();

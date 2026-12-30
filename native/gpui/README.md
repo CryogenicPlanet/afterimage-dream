@@ -21,6 +21,7 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 | --- | --- |
 | Click, mouse | Capture and look around. Arrow keys also work. |
 | WASD, Shift, Space | Walk, sprint, jump. |
+| Hold C | Duck for a closer look at a table or to drop out of sight behind cover. You can move slowly and use a tool. |
 | X, V | X stows or draws. V or a captured left click uses your item. Hold either trigger for automatic fire. |
 | E | Talk to a named guest or inspect the object you face. Aim down to inspect near someone. |
 | Tab | Change the world privately. |

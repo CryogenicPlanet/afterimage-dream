@@ -313,7 +313,7 @@ pub fn overlay(
                     .p(px(28.))
                     .child(caption("PAUSED"))
                     .child(title(g.title(), 34.).my(px(12.)))
-                    .child(small("WASD   Walk       Shift   Sprint       Space   Jump"))
+                    .child(small("WASD   Walk       Shift   Sprint       C   Duck       Space   Jump"))
                     .child(
                         small("E   Talk      Tab   Architect      N   Notes      M   Mute      Z / Y   Undo / Redo")
                             .mb(px(14.)),

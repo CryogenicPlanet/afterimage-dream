@@ -123,3 +123,33 @@ fn portal_and_roaming_layer_cuts_do_not_replay_the_last_step() {
     descend(&mut g, 0);
     assert_eq!(p, g.player_camera().p);
 }
+
+#[test]
+fn ducking_changes_sight_and_speed_without_moving_the_floor() {
+    for outside in [false, true] {
+        let mut g = walk(outside);
+        g.input.forward = 0.;
+        let start = g.viewpoint();
+        g.input.crouch = true;
+        let mut previous = start.eye;
+        for _ in 0..24 {
+            g.tick();
+            let c = g.viewpoint();
+            assert_eq!(c.p, start.p);
+            assert!(c.eye <= previous && previous - c.eye < 0.056);
+            previous = c.eye;
+        }
+        let low = g.viewpoint().eye;
+        assert!((start.eye - 0.58 - low).abs() < 1e-5);
+        assert_eq!(g.player_camera().eye, low);
+        let context = g.rule_context(None);
+        assert!((context["player"]["y"].as_f64().unwrap() - low as f64).abs() < 1e-5);
+        g.input.sprint = true;
+        g.input.forward = 1.;
+        g.advance(0.5);
+        assert!((0.47..0.67).contains(&g.viewpoint().p.distance(start.p)));
+        g.input = Default::default();
+        g.advance(1.3);
+        assert_eq!(g.player_camera().eye, start.eye);
+    }
+}

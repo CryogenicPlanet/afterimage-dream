@@ -4,6 +4,34 @@ use super::{Camera, DT, Game, xz};
 use glam::{Vec3, Vec3Swizzles};
 use std::f32::consts::TAU;
 
+/// Bend down to look across a tabletop or take cover. Move the actual
+/// eye so sight checks, tools and the Architect all see the same change.
+/// The feet and the space reserved for standing stay put.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Stance(f32);
+
+impl Stance {
+    pub(crate) fn step(&mut self, crouch: bool) {
+        let rate = if crouch { 3.6 } else { -3.1 };
+        self.0 = (self.0 + rate * DT).clamp(0., 1.);
+    }
+
+    pub(crate) fn eye(self) -> f32 {
+        let t = self.0;
+        1.63 - 0.58 * t * t * (3. - 2. * t)
+    }
+
+    pub(crate) fn speed(self, sprint: bool) -> f32 {
+        if self.0 > 0. {
+            1.25
+        } else if sprint {
+            5.6
+        } else {
+            2.75
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Footsteps {
     source: Option<Vec3>,
