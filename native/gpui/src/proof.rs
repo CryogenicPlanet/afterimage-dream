@@ -205,12 +205,42 @@ pub fn benchmark(res: &Resources, seed: u32, size: [u32; 2], still: &Still) -> R
 /// The simulation runs from the spawn point, then this camera samples the scene.
 pub struct Still<'a> {
     camera: Option<Camera>,
+    request: Option<&'a str>,
+    before: f32,
     seconds: f32,
     walk: f32,
     pitch: Option<f32>,
     rule: Option<&'a str>,
     depth: usize,
 }
+pub fn vantage(from: Option<&str>, to: Option<&str>) -> Result<Option<Camera>> {
+    use glam::{Vec3, Vec3Swizzles};
+    let vector = |value: &str| -> Result<Vec3> {
+        let vals = value
+            .split(',')
+            .map(|s| s.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()?;
+        ensure!(
+            vals.len() == 3 && vals.iter().all(|x| x.abs() < 160.),
+            "Use three finite metre coordinates, e.g. 0,1.63,7.5"
+        );
+        Ok(Vec3::from_slice(&vals))
+    };
+    let camera = match (from, to) {
+        (None, None) => None,
+        (Some(a), Some(b)) => {
+            let p = vector(a)?;
+            let d = vector(b)? - p;
+            ensure!(d.length() > 0.001, "Choose two distinct camera points");
+            let mut c = camera(p.xz(), p.xz() + d.xz(), d.y.atan2(d.xz().length()));
+            c.eye = p.y;
+            Some(c)
+        }
+        _ => anyhow::bail!("Use --from and --to together"),
+    };
+    Ok(camera)
+}
+
 impl<'a> Still<'a> {
     pub fn new(
         from: Option<&str>,
@@ -221,30 +251,7 @@ impl<'a> Still<'a> {
         walk: Option<&str>,
         pitch: Option<&str>,
     ) -> Result<Self> {
-        use glam::{Vec3, Vec3Swizzles};
-        let vector = |value: &str| -> Result<Vec3> {
-            let vals = value
-                .split(',')
-                .map(|s| s.trim().parse::<f32>())
-                .collect::<Result<Vec<_>, _>>()?;
-            ensure!(
-                vals.len() == 3 && vals.iter().all(|x| x.abs() < 160.),
-                "Use three finite metre coordinates, e.g. 0,1.63,7.5"
-            );
-            Ok(Vec3::from_slice(&vals))
-        };
-        let camera = match (from, to) {
-            (None, None) => None,
-            (Some(a), Some(b)) => {
-                let p = vector(a)?;
-                let d = vector(b)? - p;
-                ensure!(d.length() > 0.001, "Choose two distinct camera points");
-                let mut c = camera(p.xz(), p.xz() + d.xz(), d.y.atan2(d.xz().length()));
-                c.eye = p.y;
-                Some(c)
-            }
-            _ => anyhow::bail!("Use --from and --to together"),
-        };
+        let camera = vantage(from, to)?;
         let seconds = at.unwrap_or("0").parse::<f32>()?;
         ensure!(
             (0.0..=600.).contains(&seconds),
@@ -271,9 +278,48 @@ impl<'a> Still<'a> {
             walk,
             pitch: pitch.map(f32::to_radians),
             camera,
+            request: None,
+            before: 0.,
             seconds,
             rule,
         })
+    }
+    /// Reproduce the delay until the live rule landed. Occupancy and
+    /// sight lines depend on where guests were at the time of the edit.
+    pub fn before_rule(mut self, seconds: Option<&str>, request: Option<&'a str>) -> Result<Self> {
+        ensure!(
+            request.is_none_or(|s| self.rule.is_some() && !s.trim().is_empty() && s.len() <= 4096),
+            "Supply the original nonempty --request alongside --rule"
+        );
+        self.request = request;
+        if let Some(delay) = seconds {
+            self.before = delay.parse()?;
+            ensure!(
+                self.rule.is_some() && (0.0..=600.).contains(&self.before),
+                "Set --rule and use a delay between 0 and 600 seconds"
+            );
+        }
+        Ok(self)
+    }
+    pub fn rehearse(&self, seed: u32, path: &Path) -> Result<()> {
+        let mut g = self.simulate(seed)?;
+        let mut stage = String::new();
+        take::run(
+            path,
+            &mut g,
+            |frame, g| {
+                let hint = g.pressure_hint().unwrap_or_default();
+                let next = format!("{hint} {}", g.hits);
+                if stage != next {
+                    if !hint.is_empty() || g.hits != 0 {
+                        println!("Frame {frame} · {hint} · {} hits", g.hits);
+                    }
+                    stage = next;
+                }
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        )
     }
     fn simulate(&self, seed: u32) -> Result<Game> {
         let mut g = Game::new(seed)?;
@@ -288,7 +334,12 @@ impl<'a> Still<'a> {
             advance(&mut g, 1.);
         }
         if let Some(rule) = self.rule {
-            g.rule(rule, 0)?;
+            let aim = self
+                .request
+                .and_then(|s| crate::persona::Aim::requested(&g, s));
+            advance(&mut g, self.before);
+            let (receipt, _) = g.execute_aimed_rule(rule, 0, self.request, aim.as_ref())?;
+            println!("Edit at tick {}   {receipt}", g.step_no);
             g.construction.flux = Default::default();
         }
         advance(&mut g, self.seconds);
@@ -362,6 +413,7 @@ impl<'a> Still<'a> {
 mod take;
 
 pub struct Sequence<'a> {
+    pub observer: Option<Camera>,
     pub take: Option<&'a Path>,
     pub edit: Option<&'a str>,
     pub pan: f32,
@@ -370,19 +422,40 @@ impl Sequence<'_> {
     fn save(self, dir: &Path, still: &Still, g: &mut Game, r: &mut Renderer) -> Result<()> {
         use std::io::{BufWriter, Write};
 
+        let observer = self.observer;
+        let interactive = self.take.is_some();
         let frame = |index: u32, game: &Game| -> Result<()> {
             let path = dir.join(format!("frame-{index:04}.png"));
             let mut out = BufWriter::new(tempfile::NamedTempFile::new_in(dir)?);
-            r.readback(game.view(), false)?
+            let mut view = game.view();
+            if let Some(camera) = observer {
+                view.camera = camera;
+                view.hand = None;
+                view.zoom = 1.;
+            } else if interactive {
+                // Input replays must use exactly the camera seen in play,
+                // including stride, impacts and interpolation in slow time.
+                view.camera = game.player_camera();
+            }
+            r.readback(view, false)?
                 .write_to(&mut out, image::ImageFormat::Png)?;
             out.flush()?;
             out.into_inner()?.persist_noclobber(path)?;
             Ok(())
         };
+        crate::audio::record(g, |g, sample| self.play(still, g, frame, sample))
+    }
+
+    fn play(
+        self,
+        still: &Still,
+        g: &mut Game,
+        mut frame: impl FnMut(u32, &Game) -> Result<()>,
+        sample: &mut dyn FnMut(&Game) -> Result<()>,
+    ) -> Result<()> {
         if let Some(script) = self.take {
-            return take::run(script, g, frame);
+            return take::run(script, g, frame, sample);
         }
-        let mut frame = frame;
         // Sample 3.8 seconds at 30 fps. The edit falls between frames 40 and
         // 41. Pan and edit in real time, even if the simulation rate changes.
         const LAST_TICK: u32 = (114 - 1) * 2;
@@ -409,11 +482,13 @@ impl Sequence<'_> {
                     println!("Edit at +1.35 s (tick {})   {result}", g.step_no);
                 }
             }
+            sample(g)?;
             if tick.is_multiple_of(2) {
                 frame(tick / 2, g)?;
             }
         }
-        Ok(())
+        // Hold the last PNG for the full two ticks without moving the camera.
+        sample(g)
     }
 }
 

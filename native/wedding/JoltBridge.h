@@ -13,6 +13,8 @@ int32_t vows_box(float x, float y, float z, float halfX, float halfY, float half
 // Release a fixture and split off a child with its parent's current point velocity.
 int32_t vows_topple(float x, float z, float dx, float dz);
 int32_t vows_detach(int32_t parent, float x, float y, float z, float radius, float halfHeight);
+// A finite, off-centre impulse on an existing dynamic body. No new handle.
+int32_t vows_impulse(int32_t handle, float ix, float iy, float iz, float px, float py, float pz);
 void vows_remove(int32_t handle);
 void vows_gravity(float scale);
 void vows_step(float dt, float playerX, float playerZ, float feetY);

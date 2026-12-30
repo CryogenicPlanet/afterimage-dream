@@ -188,7 +188,8 @@ fn street_material(v:Varying,n:vec3f,pixel:f32)->vec3f{
     let bond=mix(.89,.28+.72*coverage+.34*bevel,fine);
     base*=bond*(1.+(.53*(clinker-.5)+.31*(mottled-.5)+.22*(grit-.5))*fine);
     base*=.6+.4*smoothstep(.0,.14,abs(nearest));
-    base=mix(base,vec3f(.67,.71,.82),f.weather.y*.72);
+    let rime=driftCover(v.p,pixel,1.-bond,f.weather.y);
+    base=mix(base,vec3f(.47,.56,.72)*(.56+.75*rime.z),rime.x*.72)+vec3f(.22,.61,1.12)*rime.y;
     let slope=vec2f(clinker,grain(id+37.))-.5;
     let rough=vec2f(grit,mottled)-.5;
     let tilt=fine*(slope*.048+rough*.068+bevel*q*.49);
@@ -197,7 +198,7 @@ fn street_material(v:Varying,n:vec3f,pixel:f32)->vec3f{
     let reflected=reflect(-view,normal);
     let eye=pow(1.-saturate(dot(view,normal)),2.);
     let pool=smoothstep(.22,.66,stone*.69+.18*mottled+.13*grit);
-    let wet=coating*(.15+.86*pool+.54*f.fabric.y)*(1.-f.weather.y*.96);
+    let wet=coating*(.15+.86*pool+.54*f.fabric.y)*(1.-rime.x*.96);
     let polish=wet*(.30+.70*bond)*(.98+.52*fine*(grit-.5));
     let sky=mix(vec3f(.095,.124,.217),vec3f(.337,.427,.575),f.air.x);
     let moon=pow(saturate(dot(reflected,f.moon.xyz)),129.)*saturate(f.moon.w*53.);

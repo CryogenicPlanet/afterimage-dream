@@ -14,10 +14,12 @@ use crate::{
 use anyhow::{Context as _, Result};
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
-    size,
+    MouseMoveEvent, MouseUpEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px, rgb, size,
 };
 use std::{cell::RefCell, collections::BTreeSet, path::PathBuf, rc::Rc, time::Instant};
+
+const LEFT_MOUSE: &str = "mouse-left";
 
 pub struct Launch {
     pub frame: bool,
@@ -51,6 +53,12 @@ impl Host {
     fn new(config: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.on_blur(&focus, window, |state, _, cx| {
+            state.release();
+            state.restore = false;
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_activation(window, |state, window, cx| {
             if !window.is_window_active() {
                 state.audio.silence();
@@ -140,6 +148,7 @@ impl Host {
         self.pointer.release();
         self.held.clear();
         if let Some(g) = &mut self.game {
+            g.release_trigger();
             g.input = Input::default();
         }
     }
@@ -183,11 +192,14 @@ impl Host {
             return;
         }
         if self.pointer.captured
-            && let Some(g) = &mut self.game
+            && !e.first_mouse
+            && let Some(g) = &self.game
             && g.mode == Mode::Play
+            && g.started
+            && g.r.outcome == 0
             && g.equipment.ready()
         {
-            g.use_equipment();
+            self.trigger_down(LEFT_MOUSE);
             cx.notify();
             return;
         }
@@ -218,8 +230,32 @@ impl Host {
             cx.notify();
         }
     }
+    // Both bindings pull one trigger. Releasing either while the other is
+    // down must neither interrupt a burst nor produce another press.
+    fn trigger_held(&self) -> bool {
+        self.held.contains("v") || self.held.contains(LEFT_MOUSE)
+    }
+    fn trigger_down(&mut self, button: &'static str) {
+        let first = !self.trigger_held();
+        self.held.insert(button.into());
+        if first && let Some(g) = &mut self.game {
+            g.press_trigger();
+        }
+    }
+    fn button_up(&mut self, button: &str) {
+        if self.held.remove(button)
+            && matches!(button, "v" | LEFT_MOUSE)
+            && !self.trigger_held()
+            && let Some(g) = &mut self.game
+        {
+            g.release_trigger();
+        }
+    }
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.button_up(LEFT_MOUSE);
+    }
     fn key_up(&mut self, e: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.held.remove(&e.keystroke.key.to_lowercase());
+        self.button_up(&e.keystroke.key.to_lowercase());
     }
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.to_lowercase();
@@ -391,6 +427,7 @@ impl Host {
                     g.say(e.to_string(), 3.);
                 } else {
                     self.held.clear();
+                    g.release_trigger();
                     self.last = Instant::now();
                 }
             }
@@ -400,6 +437,7 @@ impl Host {
             "e" => {
                 if g.return_inside() {
                     self.held.clear();
+                    g.release_trigger();
                     return;
                 }
                 if g.use_fixture() {
@@ -416,8 +454,13 @@ impl Host {
                     g.say(e.to_string(), 2.);
                 }
             }
-            "x" if !e.is_held => g.equipment.toggle(),
-            "v" if !e.is_held => g.use_equipment(),
+            "x" => {
+                self.held.remove("v");
+                self.held.remove(LEFT_MOUSE);
+                g.release_trigger();
+                g.equipment.toggle();
+            }
+            "v" if g.equipment.ready() => self.trigger_down("v"),
             "space" => g.jump(),
             "w" | "a" | "s" | "d" | "up" | "down" | "left" | "right" => {
                 self.held.insert(key);
@@ -457,6 +500,7 @@ impl Host {
         g.advance(delta);
         if outdoors != g.excursion.is_some() {
             self.held.clear();
+            g.release_trigger();
             g.input = Input::default();
         }
         self.audio.tick(g);
@@ -489,7 +533,9 @@ impl Render for Host {
                 }
             }))
             .on_key_down(cx.listener(Self::key_down))
-            .on_key_up(cx.listener(Self::key_up));
+            .on_key_up(cx.listener(Self::key_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up));
         if self.failure.is_none()
             && let (Some(g), Some(display)) = (&mut self.game, &mut self.display)
         {
@@ -1060,6 +1106,7 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     key(cx, "x")?;
     press(cx, width * 0.5, height * 0.5)?;
     handle.update(cx, |s, _, _| {
+        assert!(!s.trigger_held(), "Recapture pulled the trigger");
         s.pointer.captured = true;
         let g = s.game.as_mut().unwrap();
         assert_eq!(g.equipment.recoil, 0.);
@@ -1070,6 +1117,35 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     ensure!(
         handle.read(cx)?.game.as_ref().unwrap().equipment.recoil > 0.,
         "Captured click did not fire"
+    );
+    let v = Keystroke {
+        key: "v".into(),
+        key_char: Some("v".into()),
+        ..Default::default()
+    };
+    any.update(cx, |_, w, cx| {
+        w.dispatch_keystroke(v.clone(), cx);
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: gpui::point(px(-1.), px(-1.)),
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    let host = handle.read(cx)?;
+    ensure!(
+        host.held.contains("v") && !host.held.contains(LEFT_MOUSE),
+        "Releasing outside the window should leave only V down"
+    );
+    any.update(cx, |_, w, cx| {
+        w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: v }), cx);
+    })?;
+    let host = handle.read(cx)?;
+    ensure!(
+        !host.trigger_held() && !host.game.as_ref().unwrap().equipment.held,
+        "V release left the trigger down"
     );
     handle.update(cx, |s, _, _| {
         let g = s.game.as_mut().unwrap();

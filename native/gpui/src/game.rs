@@ -23,6 +23,8 @@ use std::{
 };
 
 mod footsteps;
+mod poses;
+mod unrest;
 pub(crate) use footsteps::Footsteps;
 
 pub const DT: f32 = 1. / 60.;
@@ -60,6 +62,10 @@ pub struct Hunter {
     next: f32,
     ready: f32,
     swing: Option<f32>,
+    release: Option<f32>,
+    slot: usize,
+    direction: Vec2,
+    blows: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +119,13 @@ impl Person {
     }
     pub fn turn(&mut self, to: f32, rate: f32) {
         let diff = to - self.yaw;
-        self.yaw += diff.sin().atan2(diff.cos()) * (DT * rate).min(1.);
+        let turn = diff.sin().atan2(diff.cos()) * (DT * rate).min(1.);
+        self.yaw += if self.reaction.is_some() {
+            // The head turns first, followed by a weight shift and the feet.
+            turn.clamp(-4.3 * DT, 4.3 * DT)
+        } else {
+            turn
+        };
     }
 }
 
@@ -253,6 +265,7 @@ pub struct Game {
     pub opened: BTreeSet<String>,
     pub guess_at: f32,
     pub hits: u32,
+    pub(crate) unrest: unrest::Unrest,
     // Projections search together, but lose the player behind occluders.
     sighting: Vec2,
     last_seen: f32,
@@ -272,6 +285,7 @@ pub struct Game {
     velocity: Vec2,
     lift: f32,
     footsteps: Footsteps,
+    poses: poses::Poses,
     pub(crate) pace: f32,
     pub(crate) stride: f32,
     // Both clocks belong to this layer and freeze on pause or descent.
@@ -383,6 +397,7 @@ impl Game {
             feet: 0.,
             velocity: Vec2::ZERO,
             footsteps: Footsteps::default(),
+            poses: Default::default(),
             pace: 0.,
             lift: 0.,
             stride: 0.,
@@ -391,6 +406,7 @@ impl Game {
             opened: BTreeSet::new(),
             guess_at: 0.,
             hits: 0,
+            unrest: Default::default(),
             sighting: camera.p,
             last_seen: 0.,
             immune: 0.,
@@ -455,7 +471,7 @@ impl Game {
         self.until = self.ui_time() + seconds;
     }
     pub fn hunted(&self) -> bool {
-        self.people.iter().any(|a| a.hunter.is_some())
+        self.unrest.searching
     }
     pub fn status(&self) -> &str {
         if self.hunted() {
@@ -474,6 +490,7 @@ impl Game {
             self.director.status()
         }
     }
+    #[cfg(test)]
     pub fn visible(&self, p: Vec2) -> bool {
         self.visible_at(p, 0.)
     }
@@ -535,6 +552,7 @@ impl Game {
         if let Some(e) = &mut self.excursion {
             e.stop();
         }
+        self.release_trigger();
         self.mode = mode;
         self.dialogue.page = 0;
         self.velocity = Vec2::ZERO;
@@ -593,6 +611,7 @@ impl Game {
         if self.r.outcome != 0 {
             return;
         }
+        let previous = self.r.tension;
         self.r.step(event);
         if self.r.outcome != 0 {
             self.mode(Mode::Play);
@@ -600,43 +619,13 @@ impl Game {
             self.say(self.ending(), 1e4);
             return;
         }
+        if self.r.tension > previous {
+            self.attention_rises();
+        }
         if self.r.tension < crate::vigilance::HUNT {
             return;
         }
-        let count = if self.r.tension >= 100 { 7 } else { 3 };
-        let present = self.people.iter().filter(|p| p.hunter.is_some()).count();
-        if count <= present {
-            return;
-        }
-        if present == 0 {
-            self.hold("The crowd has turned.");
-            self.sighting = self.camera.p;
-            self.last_seen = self.time();
-            self.say("They’ve seen you. Break their line of sight!", 3.);
-            self.record(
-                "Subconscious",
-                &format!("Pursuit began at {}%", self.r.tension),
-            );
-        }
-        let mut all: Vec<_> = (8..CAST)
-            .filter(|&i| self.alive(i) && self.people[i].hunter.is_none())
-            .collect();
-        all.sort_by(|&i, &j| {
-            self.camera
-                .p
-                .distance_squared(self.people[i].pos)
-                .total_cmp(&self.camera.p.distance_squared(self.people[j].pos))
-        });
-        for &i in all.iter().take(count - present) {
-            // The player needs a beat to leave the projection or undo a
-            // dangerous rewrite, even when the visit clock is accelerated.
-            let warn = if self.excursion.is_some() { 2.45 } else { 0.86 };
-            self.people[i].hunter = Some(Hunter {
-                ready: self.time() + warn * (self.mood.time_scale as f32).max(1.),
-                ..Default::default()
-            });
-            self.people[i].direct(vec![], "Pursuing the dreamer", f32::INFINITY);
-        }
+        self.turn_crowd();
     }
     fn cross_player(&mut self, link: crate::portal::Link, c: crate::portal::Contact) -> bool {
         let Some((feet, lift)) = self
@@ -653,6 +642,7 @@ impl Game {
         self.camera.p = c.end.xz();
         self.camera.yaw += link.yaw;
         self.velocity = link.vector(self.velocity);
+        self.unrest.cross(link);
         self.crossings = self.crossings.saturating_add(1);
         self.record(
             "Doorway",
@@ -682,7 +672,8 @@ impl Game {
                     && self.nav.player(p, self.feet)
                     && self.people.iter().enumerate().all(|(i, a)| {
                         !self.alive(i)
-                            || p.distance(a.pos) >= clearance(i).min(current.distance(a.pos))
+                            || p.distance(a.pos)
+                                >= self.personal_space(i).min(current.distance(a.pos))
                     })
                 {
                     self.camera.p = p;
@@ -771,8 +762,9 @@ impl Game {
         }
         let before = self.camera.p;
         let passages = self.crossings;
-        let walked = if self.velocity.length_squared() > 1e-9 {
-            self.walk(self.velocity * DT)
+        let delta = self.velocity * DT + self.unrest.shove_step(self.time());
+        let walked = if delta.length_squared() > 1e-9 {
+            self.walk(delta)
         } else {
             0.
         };
@@ -827,7 +819,6 @@ impl Game {
             self.footsteps
                 .step(start, self.camera, eye, travel, self.feet, fall);
         }
-        self.camera.roll = 0.075 * ((self.immune - self.time() - 1.43) / 0.27).clamp(0., 1.);
     }
     pub fn evidence(&mut self, key: &str, line: String) {
         if self.opened.insert(key.to_owned()) {
@@ -902,97 +893,6 @@ impl Game {
         }
         count
     }
-    fn track_player(&mut self) {
-        if !self.hunted() {
-            return;
-        }
-        let now = self.time();
-        let range = if self.mood.dark { 4.8 } else { 11. };
-        if self.people.iter().any(|a| {
-            a.hunter.is_some()
-                && a.pos.distance(self.camera.p) < range
-                && self.visible_at(a.pos, a.floor)
-        }) {
-            self.sighting = self.camera.p;
-            self.last_seen = now;
-        } else if now - self.last_seen > 5. {
-            self.stand_down();
-            self.history.escaped();
-            self.blood(-2);
-            self.record("Subconscious", "Pursuers lost sight of you.");
-            self.say("The crowd has lost you.", 3.);
-        }
-    }
-    pub(crate) fn stand_down(&mut self) {
-        let now = self.time();
-        for (i, actor) in self.people.iter_mut().enumerate() {
-            if actor.hunter.take().is_some() {
-                actor.direct(vec![], "Looking around", now + 1. + (i % 5) as f32 * 0.3);
-                actor.swing = 0.;
-                actor.directed = 0.;
-            }
-        }
-        self.hits = 0;
-    }
-    fn pursue(&mut self, i: usize) {
-        let Some(mut h) = self.people[i].hunter.take() else {
-            return;
-        };
-        let now = self.time();
-        let p = self.camera.p;
-        let at = self.people[i].pos;
-        let d = p - at;
-        let dist = d.length();
-        let close = dist < 1.24 && self.visible_at(at, self.people[i].floor);
-        if close && now >= h.ready && h.swing.is_none() {
-            h.swing = Some(now);
-            h.ready = now + 1.9;
-        }
-        if let Some(start) = h.swing {
-            self.people[i].route.clear();
-            let t = now - start;
-            if t >= 0.48 {
-                h.swing = None;
-                h.next = now + 0.35;
-                if close && self.feet < 1.05 && now >= self.immune {
-                    self.return_inside();
-                    self.hits += 1;
-                    self.immune = now + 1.7;
-                    self.walk(d * (0.76 / dist.max(0.01)));
-                    self.record(
-                        "Subconscious",
-                        &format!("Guest {i} struck you · {}/3", self.hits),
-                    );
-                    if self.hits >= 3 {
-                        self.blood(-1);
-                    } else {
-                        self.say(
-                            if self.hits == 1 {
-                                "They hit you. Keep moving."
-                            } else {
-                                "One more hit and you wake up."
-                            },
-                            1.6,
-                        );
-                    }
-                }
-            }
-            self.people[i].swing = if t < 0.3 {
-                -t
-            } else {
-                ((t - 0.30) / 0.16).min(1.)
-            };
-        } else {
-            if close {
-                self.people[i].route.clear();
-            } else if now >= h.next {
-                self.people[i].route = self.nav.route(at, self.sighting).unwrap_or_default();
-                h.next = now + 0.35 + (i % 5) as f32 * 0.035;
-            }
-            self.people[i].swing = (1. - (now - (h.ready - 1.42)) / 0.25).clamp(0., 1.);
-        }
-        self.people[i].hunter = Some(h);
-    }
     fn choose(&mut self, i: usize) {
         let now = self.time();
         if self.at_chat(i) || self.people[i].hunter.is_some() || self.set.working(i) {
@@ -1058,6 +958,7 @@ impl Game {
     fn move_people(&mut self) {
         self.track_player();
         self.schedule(DT);
+        self.watch();
         self.give_way();
         let show = self.director.pose();
         let now = self.time();
@@ -1075,7 +976,10 @@ impl Game {
             if self.r.outcome != 0 {
                 return;
             }
-            self.choose(i);
+            let observing = self.unrest.looks(i, now);
+            if !observing {
+                self.choose(i);
+            }
             let listening = i < NAMES.len()
                 && self.dialogue.waiting[i] > self.ui_time()
                 && self.can_talk(i)
@@ -1090,16 +994,16 @@ impl Game {
             let mark = self.director.mark(i);
             let active = self.director.live() && mark.is_some();
             let paired = active && mark.unwrap().action == Gesture::Duet;
-            let watching = if i < 8 {
-                self.people[i].anxiety >= 60
-            } else {
-                self.r.tension >= crate::vigilance::HUNT
-            };
+            let watching = observing
+                || (i < NAMES.len() && self.people[i].anxiety >= 60
+                    || self.people[i].hunter.is_some())
+                    && self.sight_of_player(i);
             let danger = self.people[i].notice.startled(now).filter(|_| {
                 !chat
                     && !self.mood.fire
                     && self.people[i].hunter.is_none()
                     && self.people[i].follow.is_none()
+                    && !self.people[i].reaction.is_some_and(|r| r.fleeing)
                     && !active
             });
             // Keep the route, but give a small snag one beat to register.
@@ -1113,10 +1017,14 @@ impl Game {
                 && !self.set.working(i)
                 && self.people[i].hem_since.is_some_and(|at| now - at < 1.65);
             let destination = self.people[i].route.first().copied();
-            let walking = !self.people[i].route.is_empty() && !chat && !snagged;
+            let walking = !self.people[i].route.is_empty()
+                && !chat
+                && !snagged
+                && (!observing || self.unrest.intercepted(i));
             let resting = if !walking
                 && !snagged
                 && !chat
+                && danger.is_none()
                 && !watching
                 && mark.is_none()
                 && !self.people[i].solo
@@ -1174,6 +1082,9 @@ impl Game {
                 self.people[i].turn(bearing(p - before), 6.);
             } else if let Some(m) = mark.filter(|_| !chat) {
                 self.people[i].turn(self.director.facing(m), 8.);
+            } else if let Some(h) = self.people[i].hunter.as_ref().filter(|h| h.swing.is_some()) {
+                let yaw = bearing(h.direction);
+                self.people[i].turn(yaw, 12.);
             } else if chat
                 || watching
                 || (self.people[i].speaking > now && self.camera.p.distance(before) < 3.5)
@@ -1191,7 +1102,11 @@ impl Game {
                 self.pass_guest(i, before, carry, destination)
             };
             let eye_target = if let Some(p) = danger {
-                Some(xz(p, 3.15))
+                Some(
+                    self.people[i]
+                        .reaction
+                        .map_or_else(|| xz(p, 3.15), |r| r.at),
+                )
             } else if paired {
                 let partner = show.center + heading(show.yaw) * if i == 0 { 0.453 } else { -0.453 };
                 Some(xz(partner, if i == 0 { 1.733 } else { 1.589 }))
@@ -1200,7 +1115,7 @@ impl Game {
             } else if !walking
                 && (chat
                     || (self.people[i].speaking > now && self.camera.p.distance(before) < 3.5)
-                    || (watching && self.visible(before)))
+                    || watching)
             {
                 Some(xz(self.camera.p, self.camera.eye))
             } else {
@@ -1246,12 +1161,13 @@ impl Game {
                     }
                 })
             };
-            let social = a.speaking > now
-                || (resting.is_some()
-                    && !walking
-                    && i % 3 != 2
-                    && !self.mood.fire
-                    && a.gesture == Gesture::Idle);
+            let social = !watching
+                && (a.speaking > now
+                    || (resting.is_some()
+                        && !walking
+                        && i % 3 != 2
+                        && !self.mood.fire
+                        && a.gesture == Gesture::Idle));
             a.gait += (move_weight - a.gait) * (DT * 13.);
             a.social += ((social as i32) as f32 - a.social) * (DT * 8.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
@@ -1281,11 +1197,14 @@ impl Game {
         // Spend whole simulation ticks. Repeatedly subtracting fractional
         // real time can leave a timer one step short on large advances.
         let end = self.ui_ticks + dt * 60.;
-        let mut left = self.step_fraction + dt * 60. * self.mood.time_scale;
+        // A fixed step (including a repeat shot or shutter release) must
+        // never see the interpolation remainder from the preceding display.
+        let mut left = std::mem::take(&mut self.step_fraction) + dt * 60. * self.mood.time_scale;
         while left >= 1. - 1e-9 {
             let rate = self.mood.time_scale;
             left = (left - 1.).max(0.);
             self.present_to(end - left / rate);
+            self.poses.remember(&self.people, self.director.pose());
             self.simulate();
             if self.r.outcome != 0 {
                 return;
@@ -1298,11 +1217,17 @@ impl Game {
         self.step_fraction = left;
         self.present_to(end);
     }
+    pub(crate) fn carry_velocity(&self) -> glam::Vec3 {
+        crate::data::xz(self.velocity, self.lift)
+    }
     /// Deterministic replay advances exactly one simulation tick.
     pub fn tick(&mut self) {
         if self.r.outcome == 0 {
             self.present_to(self.ui_ticks + 1.);
+            self.poses = Default::default();
+            let remainder = std::mem::take(&mut self.step_fraction);
             self.simulate();
+            self.step_fraction = remainder;
         }
     }
     fn simulate(&mut self) {
@@ -1313,7 +1238,11 @@ impl Game {
         if self.r.outcome != 0 {
             return;
         }
+        self.world.snow.refresh(&self.hotel, None);
         self.weather_clock += DT * self.mood.gravity.sqrt();
+        self.world
+            .snow
+            .step(&self.mood.weather(), self.mood.gravity, DT);
         if self.step_no.is_multiple_of(2) && !self.hotel.fountains.is_empty() {
             self.water.tick(self.mood.gravity);
         }
@@ -1334,8 +1263,12 @@ impl Game {
             self.remember_faces();
         }
         self.step_conditions();
-        self.equipment.tick();
+        self.cycle_equipment();
+        self.step_flight();
+        self.step_chairs();
+        self.hotel.step_service(self.step_no);
         self.world.step(self.camera.p, self.feet, DT, self.time());
+        self.track_fire(DT);
         if self.mood.fire != self.flame_origin().is_some() {
             self.fire_response();
         }
@@ -1344,6 +1277,8 @@ impl Game {
             self.evacuate(false);
         }
         self.move_people();
+        self.step_reactions();
+        self.people[0].step_train(DT);
         if self.mood.fire {
             self.mood.fire_site = self.flame_site();
         }
@@ -1360,6 +1295,26 @@ impl Game {
         }
     }
     pub fn view(&self) -> View<'_> {
+        // Only presentation consumes the part of a dream tick still in
+        // the accumulator. It belongs to this visit, survives a pause or
+        // descent, and already accounts for rate changes within advance().
+        self.sample_view(Some(self.step_fraction as f32))
+    }
+    /// The in-world shutter sees the exact fixed step that fired the cue.
+    pub(crate) fn exposure_view(&self) -> View<'_> {
+        self.sample_view(None)
+    }
+    fn sample_view(&self, substep: Option<f32>) -> View<'_> {
+        let fraction = substep.unwrap_or(0.);
+        let basin_phase = substep.map_or(0., |f| ((self.step_no % 2) as f32 + f) * 0.5);
+        let dt = DT * fraction;
+        let time = (self.step_no as f32 + fraction) * DT;
+        let water_dt = dt * self.mood.gravity.sqrt();
+        let flow = self.weather_clock + water_dt;
+        let (air, cover) = self
+            .world
+            .snow
+            .sample(self.mood.weather(), self.mood.gravity, fraction);
         let mut points = if self.mood.dark {
             vec![]
         } else {
@@ -1374,10 +1329,10 @@ impl Game {
         } else {
             crate::precipitation::precipitation(
                 &mut points,
-                &self.mood.weather(),
+                &air,
                 self.viewpoint(),
-                self.time(),
-                self.weather_clock,
+                time,
+                flow,
                 self.hotel.footprint_site(),
                 self.excursion.as_ref().map(|e| e.surface.as_ref()),
                 self.hotel.uncovered,
@@ -1403,27 +1358,45 @@ impl Game {
         }
         if let Some(m) = self.mood.environment.mobius {
             m.above(self.bend())
-                .draw(&mut foreground, &mut points, self.time());
+                .draw(&mut foreground, &mut points, time);
         }
         if let Some(s) = self.mood.environment.strata {
             s.above(self.bend())
-                .draw(&mut foreground, &mut points, self.weather_clock);
+                .draw(&mut foreground, &mut points, flow);
         }
         if let Some(w) = self.mood.environment.cascade {
-            self.cascade_clock.draw(&w, &mut foreground, &mut points);
+            self.cascade_clock
+                .draw(&w, &mut foreground, &mut points, water_dt);
         }
         if let Some(trip) = &self.excursion {
-            trip.spray(self.mood.environment.sky.daylight, &mut points);
+            trip.spray(self.mood.environment.sky.daylight, &mut points, water_dt);
         }
+        let camera = self.world.flight.aftershock(
+            self.equipment
+                .report
+                .present(self.unrest.hit_view(self.viewpoint(), self.time())),
+        );
+        self.equipment.report.draw(&mut foreground, camera);
+        self.world.flight.draw(&mut foreground, camera, dt);
+        for mut frost in self.world.snow.contacts() {
+            frost.age += dt;
+            crate::flight::crystallize(&mut foreground, &mut points, camera, frost);
+        }
+        self.world.fire.draw_marks(&mut foreground, camera);
         self.fleet.draw(&mut foreground);
         self.layer_view(&mut foreground, &mut points);
-        self.glints(&mut points);
+        self.glints(&mut points, time);
         crate::effects::construction(&mut points, &self.construction, self.ui_tick());
-        self.world.draw(&mut foreground, &mut points, self.time());
+        self.world.draw(&mut foreground, &mut points, time);
         for dragon in &self.hotel.dragons {
-            dragon.draw(&mut foreground, &mut points, self.time());
+            dragon.draw(&mut foreground, &mut points, time);
         }
-        let flash = ((self.director.flash_until - self.time()) / 0.14).clamp(0., 1.);
+        let flash = ((self.director.flash_until - time) / 0.14).clamp(0., 1.);
+        let mut cast = std::array::from_fn(|i| self.people[i].motion);
+        let mut show = self.director.pose();
+        if let Some(f) = substep {
+            self.poses.sample(&mut cast, &mut show, f);
+        }
         View {
             hand: (self.started && self.equipment.ready() && self.r.outcome == 0).then_some((
                 &self.equipment,
@@ -1448,7 +1421,7 @@ impl Game {
             depth: self.set.depth,
             lamp: self.set.lamp,
             transition: ((self.set.transition - self.ui_time()) / 0.85).clamp(0., 1.),
-            camera: self.viewpoint(),
+            camera,
             zoom: if self.set.depth == Depth::Hotel && self.mood.environment.mezzanine {
                 1. - 0.23 * crate::mezzanine::optics(self.viewpoint())
             } else {
@@ -1460,28 +1433,29 @@ impl Game {
                 .as_ref()
                 .and_then(|s| s.marks.mirror.map(Vec2::from_array)),
             lens_focus: 0.,
-            time: self.time(),
-            revision: self.hotel.revision,
+            time,
+            revision: self.hotel.layout.unwrap_or(self.hotel.revision),
             foreground,
-            cast: std::array::from_fn(|i| self.people[i].motion),
+            cast,
             visitors: if let (Some(e), Some(s)) = (&self.excursion, self.mood.environment.strata)
                 && e.on_strata()
             {
-                e.visitors(s.above(self.bend()), self.time())
+                e.visitors(s.above(self.bend()), time)
             } else if self.set.depth == Depth::Hotel
                 && self.mood.environment.mezzanine
                 && self.excursion.as_ref().is_none_or(|e| e.on_mezzanine())
             {
-                crate::mezzanine::visitors(&self.people, self.time())
+                crate::mezzanine::visitors(&cast, time)
             } else {
                 Vec::new()
             },
-            show: self.director.pose(),
+            show,
             dark: self.mood.dark,
             basin: (!self.hotel.fountains.is_empty())
-                .then_some(std::borrow::Cow::Borrowed(self.water.slopes.as_slice())),
-            flow: self.weather_clock,
-            snow: self.mood.weather().snow(),
+                .then(|| self.water.sample(self.mood.gravity, basin_phase)),
+            flow,
+            snow: cover,
+            frost: self.world.snow.fronts(dt),
             rain: self.mood.weather().rain(),
             disturbance: self
                 .excursion
@@ -1492,6 +1466,7 @@ impl Game {
             wakes: self.excursion.as_ref().map_or([[0.; 4]; 6], |e| e.wakes()),
             gravity: self.mood.gravity,
             fire: self.flame_origin(),
+            radiance: self.world.flight.radiance_at(xz(camera.p, camera.eye), dt),
             flash: if self.excursion.is_some() { 0. } else { flash },
             tension: self.r.tension as f32 * 0.01,
             points,

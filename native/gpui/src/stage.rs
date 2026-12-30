@@ -26,6 +26,13 @@ impl Default for Camera {
     }
 }
 impl Camera {
+    pub(crate) fn lens(self) -> Mat4 {
+        let facing = Quat::from_rotation_y(self.yaw)
+            * Quat::from_rotation_x(self.pitch)
+            * Quat::from_rotation_z(self.roll);
+        Mat4::from_rotation_translation(facing, xz(self.p, self.eye))
+    }
+
     /// A 59° vertical lens with a small margin at the edge of the frame.
     /// Use the optical axis of the actual camera, including jumps and roll.
     pub fn frames(self, point: Vec3) -> bool {
@@ -35,10 +42,7 @@ impl Camera {
     pub fn matrix(self, w: u32, h: u32) -> Mat4 {
         let projection =
             Mat4::perspective_rh(59_f32.to_radians(), w as f32 / h as f32, 0.05, 1440.);
-        let facing = Quat::from_rotation_y(self.yaw)
-            * Quat::from_rotation_x(self.pitch)
-            * Quat::from_rotation_z(self.roll);
-        projection * Mat4::from_rotation_translation(facing, xz(self.p, self.eye)).inverse()
+        projection * self.lens().inverse()
     }
 }
 
@@ -98,6 +102,7 @@ pub struct View<'a> {
     pub show: Performance,
     pub dark: bool,
     pub snow: f32,
+    pub frost: [crate::precipitation::reach::Front; 2],
     pub rain: f32,
     pub disturbance: Option<Cow<'a, [[f32; 4]]>>,
     #[cfg(test)]
@@ -106,6 +111,7 @@ pub struct View<'a> {
     pub basin: Option<Cow<'a, [[u8; 4]]>>,
     pub flow: f32,
     pub fire: Option<Vec3>,
+    pub radiance: (glam::Vec4, Vec3),
     pub flash: f32,
     pub tension: f32,
     pub points: Vec<LightPoint>,
@@ -125,36 +131,56 @@ impl View<'_> {
             ..self
         }
     }
-    pub fn accessorize(&mut self, id: usize, pose: &Pose) {
+    pub fn accessorize(&mut self, id: usize, pose: &Pose, seams: &crate::fire::Seams) {
         let outfit = &mut self.foreground;
         let m = self.cast[id];
         if m.burning() {
-            // Follow the sampled spine through each stride, panicked twist,
-            // collapse and recovery. Convection still rises in world space.
-            crate::fire::jacket(
-                outfit,
-                &mut self.points,
-                self.time,
-                id,
-                pose.chest,
-                m.burn_for,
-                m.floor,
-            );
+            crate::fire::jacket(outfit, &mut self.points, self.time, id, pose, m, seams);
         }
-        // When the hips slide back, keep the contact shadow under the
-        // torso. Lower the decal so it cannot paint over grounded hands.
+        // Anchor the decal to the fallen body's actual long axis. Lower
+        // it so it cannot paint over the hands at contact.
         let down = (m.collapse / 0.68).clamp(0., 1.);
         let y = 0.039f32.max(m.floor + 0.006);
         let ground = crate::wardrobe::footing(m.pos).max(m.floor) + 0.003;
         let center = xz(m.pos, y + (ground - y) * down);
-        let mat = at(center, m.yaw);
+        let shadow = if let Some(body) = m.strike_centers() {
+            // Let the distant penumbra follow the body only as weight
+            // transfers from the shoes. Contact darkening hugs each limb.
+            let axis = body[4] - body[0];
+            let yaw = axis.x.atan2(axis.z);
+            let near = |p: Vec3| (1. - (p.y - ground - 0.14) / 0.36).clamp(0., 1.);
+            for (p, w, d) in [
+                (body[1], 0.65, 0.76),
+                (body[2], 0.56, 0.54),
+                (body[4], 0.76, 0.81),
+                (body[5], 0.32, 0.42),
+                (pose.palms[0], 0.19, 0.29),
+                (pose.palms[1], 0.19, 0.29),
+            ] {
+                let alpha = near(p) * 0.67;
+                if alpha > 0.01 {
+                    outfit.put(
+                        Shape::Plane,
+                        at(p.with_y(ground), yaw) * Mat4::from_scale(vec3(w, 1., d)),
+                        SHADOW.alpha(alpha),
+                    );
+                }
+            }
+            at(
+                center.lerp(body[2].with_y(center.y), near(body[2]).sqrt()),
+                yaw,
+            )
+        } else {
+            at(center, m.yaw) * Mat4::from_translation(vec3(0., 0., -0.1 - 0.31 * down))
+        };
         outfit.put(
             Shape::Plane,
-            mat * transform(
-                vec3(0., 0., -0.1 - 0.31 * down),
-                vec3(1.44, 1., 1.88 + 0.94 * down),
-                Quat::IDENTITY,
-            ),
+            shadow
+                * transform(
+                    Vec3::ZERO,
+                    vec3(1.44, 1., 1.88 + 0.94 * down),
+                    Quat::IDENTITY,
+                ),
             SHADOW,
         );
         if id == 0 {
@@ -210,13 +236,15 @@ impl View<'_> {
                     49,
                     21,
                 );
+                // The ties stay on the stem as the wrist turns, but the
+                // two satin tails hang under their knots.
+                let down = base.inverse().transform_vector3(Vec3::NEG_Y).normalize();
+                let hang = Quat::from_rotation_arc(Vec3::NEG_Y, down);
+                let size = vec3(0.022, 0.237, 0.009);
                 for side in [-1., 1.] {
-                    block(
-                        outfit,
-                        vec3(side * 0.034, -0.138, -0.009),
-                        vec3(0.022, 0.237, 0.009),
-                        IVORY,
-                    );
+                    let knot = vec3(side * 0.034, -0.0195, -0.009);
+                    let mid = knot + down * (0.5 * size.y);
+                    outfit.put(Shape::Block, base * transform(mid, size, hang), IVORY);
                 }
             }
             Held::Camera => {

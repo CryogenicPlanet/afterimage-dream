@@ -172,7 +172,7 @@ impl Aim {
         g: &Game,
         camera: Camera,
         limit: f32,
-        mut ray: impl FnMut(Vec3, Vec3, f32) -> Option<T>,
+        ray: impl FnMut(Vec3, Vec3, f32) -> Option<T>,
     ) -> Option<T> {
         let eye = xz(camera.p, camera.eye);
         let unit = xz(
@@ -180,15 +180,28 @@ impl Aim {
             camera.pitch.sin(),
         );
         let bend = g.bend();
-        if bend.bend[2] == 0. {
-            return ray(eye, unit, limit);
-        }
         let detached = g.excursion.as_ref().is_some_and(|e| e.detached());
-        let (world, forward) = if detached {
+        let (world, forward) = if detached || bend.bend[2] == 0. {
             (eye, unit)
         } else {
             (bend.point(eye), bend.direction(eye, unit))
         };
+        Self::trace_world(g, world, forward, limit, ray)
+    }
+
+    /// In folded space the lens and the held object start at different
+    /// points. March both rays against the same inverse map.
+    pub(crate) fn trace_world<T>(
+        g: &Game,
+        world: Vec3,
+        forward: Vec3,
+        limit: f32,
+        mut ray: impl FnMut(Vec3, Vec3, f32) -> Option<T>,
+    ) -> Option<T> {
+        let bend = g.bend();
+        if bend.bend[2] == 0. {
+            return ray(world, forward, limit);
+        }
         // A straight line of sight is now curved in map space. Invert
         // the ray in short chords and let the usual occlusion ordering
         // choose objects. A ray through the void can find the street again.
@@ -340,13 +353,6 @@ impl Aim {
             distance,
         )
     }
-    pub(crate) fn prop(&self) -> Option<&Prop> {
-        if let Some(Hit::Prop(p)) = &self.hit {
-            Some(p)
-        } else {
-            None
-        }
-    }
     pub(crate) fn describe(&self, brief: &mut Value) {
         match &self.hit {
             Some(Hit::FixedGift) => brief["aimedDecoration"] = json!("fixed gift, not editable"),
@@ -404,7 +410,7 @@ impl Aim {
             && let Some(f) = g.hotel.fixtures.get(id)
             && f.hidden()
         {
-            next.hit = Some(Hit::HiddenFixture(id.clone(), f.patch));
+            next.hit = Some(Hit::HiddenFixture(id.clone(), f.patch.clone()));
         }
         next
     }
@@ -422,9 +428,11 @@ impl Aim {
                 .fixtures
                 .get(id)
                 .is_some_and(|f| f.patch == *expected),
-            Some(Hit::Prop(old)) if old.asset == "candelabra" => {
-                g.world.stands.iter().any(|s| s.upright && s.prop == **old)
-            }
+            Some(Hit::Prop(old)) if old.asset == "candelabra" => g
+                .world
+                .stands
+                .iter()
+                .any(|s| s.upright && s.prop.same_body(old)),
             Some(Hit::Prop(old)) => {
                 let mut copies = g
                     .mood

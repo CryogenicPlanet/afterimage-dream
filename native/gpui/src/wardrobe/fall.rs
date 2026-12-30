@@ -6,8 +6,13 @@ use std::f32::consts::FRAC_PI_2;
 
 pub(super) const RELEASE: f32 = 0.23;
 
+// Distances from the pelvis to the back of each fitted outfit, mm.
+pub(super) const SEAT: [u8; 16] = [
+    106, 136, 152, 148, 155, 161, 140, 140, 138, 149, 158, 166, 147, 140, 141, 158,
+];
+
 impl Rig<'_> {
-    fn loose_hand(&mut self, wrist: usize, side: f32, bend: f32) {
+    pub(super) fn loose_hand(&mut self, wrist: usize, side: f32, bend: f32) {
         let palm = self.rest[wrist + 1] - self.rest[wrist];
         let hinge = -side * hand_frame(palm, self.rest[wrist + 4] - self.rest[wrist]).y_axis;
         for j in 1..=3 {
@@ -15,6 +20,31 @@ impl Rig<'_> {
                 Quat::from_axis_angle(hinge, bend * if j == 3 { 0.66 } else { 1. });
         }
         self.local[wrist + 4..=wrist + 6].fill(Quat::IDENTITY);
+    }
+
+    pub(super) fn hinge_elbow(&mut self, upper: usize, lower: Quat) {
+        let first = self.rest[upper + 1] - self.rest[upper];
+        let second = self.rest[upper + 2] - self.rest[upper + 1];
+        // Keep the elbow on its hinge, even when the forearm points
+        // directly opposite its bind direction as it sweeps past the face.
+        let arm = self.local[upper] * first;
+        let forearm = lower * second;
+        self.local[upper] =
+            Quat::from_mat3(&(hand_frame(arm, forearm) * hand_frame(first, second).transpose()));
+        self.local[upper + 1] = Quat::from_axis_angle(
+            first.cross(second).normalize(),
+            arm.angle_between(forearm) - first.angle_between(second),
+        );
+    }
+
+    pub(super) fn turn_wrist(&mut self, wrist: usize, hand: Quat, land: f32) {
+        // Split supination between the forearm and the wrist so
+        // the cuff does not pinch closed under the turn of the palm.
+        let axis = (self.rest[wrist] - self.rest[wrist - 1]).normalize();
+        let twist = Quat::from_vec4((axis * axis.dot(hand.xyz())).extend(hand.w)).normalize();
+        let share = Quat::IDENTITY.slerp(twist, 0.56 * land);
+        self.local[wrist - 1] *= share;
+        self.local[wrist] = share.inverse() * Quat::IDENTITY.slerp(hand, land);
     }
 
     pub(super) fn panic(&mut self, time: f32, phase: f32, collapse: f32) {
@@ -44,17 +74,7 @@ impl Rig<'_> {
             let reach = reach.clamp_length_max((first.length() + second.length()) * 0.944);
             self.local[upper - 1] = Quat::from_rotation_z(side * (0.18 + 0.13 * a.sin()));
             let lower = self.chain(upper, second, reach, vec3(side, -0.42, -0.25));
-            // Keep the elbow on its hinge, even when the forearm points
-            // directly opposite its bind direction as it sweeps past the face.
-            let arm = self.local[upper] * first;
-            let forearm = lower * second;
-            self.local[upper] = Quat::from_mat3(
-                &(hand_frame(arm, forearm) * hand_frame(first, second).transpose()),
-            );
-            self.local[upper + 1] = Quat::from_axis_angle(
-                first.cross(second).normalize(),
-                arm.angle_between(forearm) - first.angle_between(second),
-            );
+            self.hinge_elbow(upper, lower);
             self.local[upper + 2] = Quat::from_rotation_x(0.29 * (a - 0.65).sin())
                 * Quat::from_rotation_z(side * 0.23 * a.cos());
             self.loose_hand(upper + 2, side, 0.12 + 0.11 * a.cos());
@@ -62,10 +82,6 @@ impl Rig<'_> {
     }
 
     pub(super) fn collapse(&mut self, m: &Motion, floor: f32, model: usize, skirt: bool) {
-        // Distances from the pelvis to the back of each fitted outfit, mm.
-        const SEAT: [u8; 16] = [
-            106, 136, 152, 148, 155, 161, 140, 140, 138, 149, 158, 166, 147, 140, 141, 158,
-        ];
         let seat = SEAT[model] as f32 * 0.001;
         let broad = model % 2 == 1;
         let bias = if (model + 1) % 4 < 2 { 1. } else { -1. };
@@ -207,13 +223,7 @@ impl Rig<'_> {
             let thumb = vec3(side * finger.z, 0.46 + 0.25 * slack, -side * finger.x);
             let palm = hand_frame(finger, thumb);
             let hand = parent.inverse() * Quat::from_mat3(&(palm * bind.transpose()));
-            // Split supination between the forearm and the wrist so
-            // the cuff does not pinch closed under the turn of the palm.
-            let axis = (self.rest[wrist] - self.rest[wrist - 1]).normalize();
-            let twist = Quat::from_vec4((axis * axis.dot(hand.xyz())).extend(hand.w)).normalize();
-            let share = Quat::IDENTITY.slerp(twist, 0.56 * land);
-            self.local[wrist - 1] *= share;
-            self.local[wrist] = share.inverse() * Quat::IDENTITY.slerp(hand, land);
+            self.turn_wrist(wrist, hand, land);
             self.loose_hand(
                 wrist,
                 side,
@@ -237,6 +247,22 @@ impl Rig<'_> {
         let yaw = Quat::from_rotation_y(m.yaw);
         let hip = self.world[1].w_axis.truncate();
         let knees = (self.world[28].w_axis + self.world[31].w_axis).truncate() * 0.5;
+        if m.strike.is_some_and(|s| s.active()) {
+            let frame = Quat::from_mat4(&self.world[1]);
+            let aim =
+                Quat::from_rotation_arc(frame * Vec3::NEG_Y, (knees - hip).normalize()) * frame;
+            let spread = (self.world[28].w_axis - self.world[31].w_axis).length();
+            let mut panel = Mat4::from_scale_rotation_translation(
+                vec3((0.86 + spread).clamp(1., 1.43), 1., 1.12),
+                aim,
+                hip,
+            );
+            let gather = smooth(0.42, 0.19, hip.y - m.floor);
+            panel.x_axis.y *= 1. - 0.71 * gather;
+            panel.z_axis.y *= 1. - 0.68 * gather;
+            panel.y_axis.y = panel.y_axis.y.min((hip.y - m.floor - 0.153) / 0.52);
+            return pelvis * (1. - fold) + (panel * Mat4::from_translation(-self.rest[1])) * fold;
+        }
         let leg = yaw.inverse() * (knees - hip);
         let gather = (leg.y / leg.length()).max(0.);
         let skirt = Mat4::from_scale_rotation_translation(
@@ -256,6 +282,44 @@ impl Rig<'_> {
         spine: Mat4,
         feet: [Mat4; 2],
     ) -> (Mat4, Mat4) {
+        if m.strike.is_some_and(|s| s.active()) {
+            // Keep the waistband fixed. Aim the satin down both shins,
+            // compressing its vertical spread when the skirt meets the floor.
+            let enter = smooth(0.06, 0.32, m.collapse);
+            let hip = self.world[1].w_axis.truncate();
+            let ankles = (self.world[29].w_axis + self.world[32].w_axis).truncate() * 0.5;
+            let q = Quat::from_mat4(&self.world[1]);
+            let fall = (hip - ankles).try_normalize().unwrap_or(Vec3::Y);
+            let tilt = smooth(0.92, 0.18, fall.y);
+            let mut train = Mat4::from_quat(Quat::from_rotation_arc(q * Vec3::Y, fall) * q);
+            let mut veil = spine;
+            let pin = spine.transform_point3(self.rest[4]);
+            veil.x_axis.y *= 1. - 0.75 * tilt;
+            veil.z_axis.y *= 1. - 0.75 * tilt;
+            veil.y_axis.y *= 1. - 0.92 * tilt;
+            veil.w_axis = (pin - veil.transform_vector3(self.rest[4])).extend(1.);
+            let highest = feet
+                .into_iter()
+                .zip([1., -1.])
+                .map(|(foot, side)| foot.transform_point3(vec3(0.18 * side, 0.042, 0.221)).y)
+                .fold(ankles.y + 0.05, f32::max);
+            let clearance = (1.11 * (highest - floor)).clamp(0.19, 0.36);
+            let spread = vec3(
+                1. + 0.15 * tilt,
+                1. - (1. - clearance) * tilt,
+                1. + 0.15 * tilt,
+            );
+            train.x_axis = (train.x_axis.truncate() * spread).extend(0.);
+            train.z_axis = (train.z_axis.truncate() * spread).extend(0.);
+            let reach = (train.x_axis.y * 0.49).hypot(train.z_axis.y * 0.60);
+            let hem = (ankles + (ankles - hip) * 0.21).with_y(floor + reach);
+            train.w_axis = hem.extend(1.);
+            train.y_axis = ((hip - hem) / self.rest[1].y).extend(0.);
+            return (
+                self.base * (1. - enter) + veil * enter,
+                satin::hem(self.base, floor, feet) * (1. - enter) + train * enter,
+            );
+        }
         let tilt = smooth(0.14, 0.67, m.collapse);
         let yaw = Quat::from_rotation_y(m.yaw);
         let hem =

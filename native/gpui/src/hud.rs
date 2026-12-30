@@ -363,19 +363,8 @@ pub fn overlay(
             g.alarm.as_ref().filter(|(until, _)| *until > g.ui_time()),
             |panel, (_, reason)| panel.child(small(reason).text_color(rgb(GOLD))),
         )
-        .when(danger || g.r.tension >= crate::vigilance::WATCH, |panel| {
-            panel.child(
-                small(if danger {
-                    if g.excursion.is_some() {
-                        "Your body is exposed   ·   E   Return"
-                    } else {
-                        "Hide for 5s or Z to undo"
-                    }
-                } else {
-                    "Pursuit at 75%   ·   Z   Undo"
-                })
-                .text_color(rgb(alert)),
-            )
+        .when_some(g.pressure_hint(), |panel, hint| {
+            panel.child(small(hint).text_color(rgb(alert)))
         });
     let objective = panel()
         .child(title(g.goal(), 20.))

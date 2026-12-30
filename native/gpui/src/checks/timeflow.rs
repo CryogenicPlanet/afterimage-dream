@@ -183,3 +183,197 @@ fn nested_clocks_keep_their_fraction_queue_history_and_departure() {
     g.quick_effect("undo").unwrap().unwrap();
     assert_eq!(g.mood.time_scale, 0.5);
 }
+
+#[test]
+fn render_clock_spends_the_remainder_once_and_only_in_this_layer() {
+    let mut g = Game::new(613998).unwrap();
+    g.advance(0.5);
+    assert_eq!(g.view().time, 0.);
+    g.enable_frame();
+    g.start();
+    edit(&mut g, "w.gravity=.25;timeScale(.25)");
+    g.advance(1. / 30.);
+    assert_eq!((g.step_no, g.r.ticks, g.time()), (0, 0, 0.));
+    let sample = |g: &Game| {
+        let v = g.view();
+        (v.time, v.flow)
+    };
+    let first = sample(&g);
+    assert_eq!(first, (1. / 120., 1. / 240.));
+    for mode in [Mode::Notes(None), Mode::Paused] {
+        g.mode(mode);
+        g.advance(30.);
+        assert_eq!(sample(&g), first);
+    }
+    g.mode(Mode::Play);
+    descend(&mut g, 0);
+    assert_eq!(sample(&g), (0., 0.));
+    g.advance(0.7);
+    g.wake().unwrap();
+    assert_eq!(sample(&g), first);
+    for rate in [0.05, 0.25, 1., 3., 0.2] {
+        g.mood.time_scale = rate;
+        for hz in [30., 60., 144., 48.] {
+            let a = sample(&g);
+            g.advance(1. / hz);
+            let b = sample(&g);
+            let delta = (rate / hz) as f32;
+            assert!((b.0 - a.0 - delta).abs() < 1e-6);
+            assert!((b.1 - a.1 - 0.5 * delta).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn automatic_fire_is_independent_of_the_previous_display_fraction() {
+    let fire = |intervals: &[f64]| {
+        let mut g = scene(613998);
+        edit(
+            &mut g,
+            r#"wield("Test",[box("wood",[0.,0.,0.],[.071,.08,.8],.008)],
+            firearm({rate:15}),{length:.9,grip:[0.,0.,.22],muzzle:[0.,0.,-.4]})"#,
+        );
+        g.input.right = 1.;
+        g.input.sprint = true;
+        g.press_trigger();
+        for dt in intervals {
+            g.advance(dt / 60.);
+        }
+        assert_eq!((g.step_no, g.equipment.activations), (4, 2));
+        // Sample the world-space emission of the second shot.
+        let mut b = crate::geometry::Batch::default();
+        g.equipment.report.draw(&mut b, g.viewpoint());
+        b.alpha[&crate::geometry::Shape::Plane]
+            .last()
+            .unwrap()
+            .transform
+            .w_axis
+    };
+    assert_eq!(fire(&[4.]), fire(&[3.9, 0.1]));
+}
+
+#[test]
+fn fractional_frame_samples_both_fronts_and_untouched_fountain_ticks() {
+    use crate::precipitation::Frost;
+    let mut g = scene(613998);
+    edit(&mut g, "w.snow=1;timeScale(.25)");
+    for seed in [1, 2] {
+        g.world.snow.refresh(
+            &g.hotel,
+            Some(Frost {
+                origin: glam::vec3(seed as f32, 0., -10.),
+                normal: glam::Vec3::Y,
+                age: 0.,
+                seed,
+            }),
+        );
+        g.advance(4. / 30.);
+    }
+    let before = g.view().freeze();
+    g.advance(1. / 30.);
+    let half = g.view().freeze();
+    assert_eq!(g.step_no, 4);
+    assert_eq!(g.world.snow.contacts().count(), 2);
+    for (sim, front) in g.world.snow.contacts().zip(half.frost) {
+        assert_eq!(front.point.w, sim.age + 1. / 120.);
+        assert_eq!(front.point.truncate(), sim.origin);
+    }
+    assert!(half.snow > g.world.snow.cover);
+    assert!(half.basin != before.basin);
+    assert!(half.basin == g.view().basin);
+    g.advance(3. / 30.);
+    let next = g.view();
+    assert_eq!(g.step_no, 6);
+    assert!(next.snow > half.snow);
+    for ((a, b), c) in before
+        .basin
+        .unwrap()
+        .iter()
+        .zip(half.basin.unwrap().iter())
+        .zip(next.basin.unwrap().iter())
+    {
+        for i in 0..2 {
+            assert!((b[i] as f32 - (0.75 * a[i] as f32 + 0.25 * c[i] as f32)).abs() <= 0.5);
+        }
+    }
+}
+
+#[test]
+fn a_walk_interpolates_on_screen_but_the_shutter_freezes_the_simulated_guest() {
+    let mut g = scene(613998);
+    g.set.present.fill(false);
+    g.set.present[0] = true;
+    g.people[0].pos = vec2(0., 1.5);
+    assert!(g.go(0, Vec2::ZERO, "Taking a bow", 10.));
+    g.advance(0.3);
+    let old = g.people[0].motion;
+    g.advance(1.5 / 60.);
+    let now = g.people[0].motion;
+    assert!(now.pos.distance(old.pos) > 0.01);
+    let screen = g.view().cast[0];
+    assert!(screen.pos.distance((old.pos + now.pos) * 0.5) < 1e-6);
+    assert!((screen.travel - (old.travel + now.travel) * 0.5).abs() < 1e-6);
+    let marks =
+        dream_layers::Framing::platform(&crate::journey::SCRIPT, dream_layers::Method::Timer);
+    let still = crate::photograph::Exposure::take(&g, marks).image;
+    assert_eq!(still.cast[0].pos, now.pos);
+    assert_eq!(still.time, g.time());
+    g.people[0].pos += Vec2::X * 6.;
+    assert_eq!(g.view().cast[0].pos, g.people[0].pos);
+    assert_eq!(still.cast[0].pos, now.pos);
+}
+
+#[test]
+fn a_rate_cue_splits_the_render_interval_at_its_fixed_tick() {
+    let mut g = scene(613998);
+    edit(&mut g, "inSeconds(1, 'timeScale(.25)')");
+    g.advance(59.6 / 60.);
+    let t = g.view().time;
+    assert_eq!(g.step_no, 59);
+    assert!((t - 59.6 / 60.).abs() < 1e-6);
+    g.advance(1.2 / 60.);
+    assert_eq!((g.step_no, g.mood.time_scale), (60, 0.25));
+    let frame = g.view().freeze();
+    // Four tenths at full speed, then eight tenths at quarter speed.
+    assert!((frame.time - t - 0.6 / 60.).abs() < 1e-6);
+    g.advance(0.);
+    assert_eq!(g.view().time, frame.time);
+    assert!(g.view().basin == frame.basin);
+    g.advance(1. / 30.);
+    assert!((g.view().time - frame.time - 1. / 120.).abs() < 1e-6);
+}
+
+#[test]
+fn sampling_a_burst_does_not_advance_its_lifetime() {
+    let mut g = scene(613998);
+    edit(&mut g, "blast({x:1,y:1,z:0},1);timeScale(.25)");
+    let eye = glam::Vec3::ZERO;
+    let initial = g.world.flight.radiance(eye).0.w;
+    g.advance(1. / 30.);
+    let frame = g.view().radiance.0.w;
+    assert!(frame > 0. && frame < initial);
+    assert_eq!(g.world.flight.radiance(eye).0.w, initial);
+    g.advance(1. / 30.);
+    assert!(g.world.flight.radiance(eye).0.w < frame);
+}
+
+#[test]
+fn slow_duet_keeps_both_hands_together_between_steps() {
+    let mut g = scene(613998);
+    edit(&mut g, "stage('dance');timeScale(.25)");
+    advance(&mut g, 9.);
+    assert_eq!(g.people[0].gesture, Gesture::Duet);
+    let rack = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
+    g.advance(4. / 60.);
+    let mut clock = g.view().show.clock;
+    for _ in 0..64 {
+        g.advance(1. / 30.);
+        let v = g.view();
+        assert!((v.show.clock - clock - 1. / 120.).abs() < 1e-6);
+        clock = v.show.clock;
+        let [a, b] = [0, 1].map(|i| rack.sample(i, &v.cast[i], v.time, v.show));
+        for k in 0..2 {
+            assert!(a.palms[k].distance(b.palms[1 - k]) < 0.001);
+        }
+    }
+}

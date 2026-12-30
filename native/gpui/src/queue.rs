@@ -3,6 +3,7 @@
 use crate::{
     construction::{Stage, Ticket, Work},
     data::{BOOK, Change, Direction, Mood},
+    flight::Trigger,
     game::{Channel, Game},
     persona::Aim,
 };
@@ -41,6 +42,8 @@ struct Rule {
     code: String,
     weight: usize,
     model: bool,
+    // A delayed launch belongs to the click that queued it, even across tool changes.
+    trigger: Option<Trigger>,
 }
 
 #[derive(Clone)]
@@ -698,6 +701,7 @@ impl Game {
                 code,
                 weight,
                 model: false,
+                trigger: None,
             });
             ensure!(
                 !offline || rule.is_some(),
@@ -712,7 +716,7 @@ impl Game {
             self.check_slots(1, &self.mood)?;
             let due = self.order_due(&when, None)?;
             if let Some(rule) = &rule {
-                self.validate_plan(&self.mood, &when, rule, display, aim.as_ref())?;
+                self.validate_plan(None, &when, rule, display, aim.as_ref())?;
             }
             Ok(self.enqueue(when, due, display.into(), rule, aim, Some(text)))
         })())
@@ -865,22 +869,34 @@ impl Game {
         code: &str,
         preparing: bool,
         aim: Option<&Aim>,
+        trigger: Option<Trigger>,
     ) -> Result<Change> {
-        Change::evaluate(base, code, preparing, Some(self), aim)
+        let mut change = Change::evaluate(base, code, preparing, Some(self), aim)?;
+        for edit in &mut change.edits {
+            if let crate::data::Edit::Launch { payload } = edit {
+                payload.trigger = trigger;
+            }
+        }
+        Ok(change)
     }
     fn validate_plan(
         &self,
-        base: &Mood,
+        setup: Option<&Change>,
         when: &When,
         rule: &Rule,
         request: &str,
         aim: Option<&Aim>,
     ) -> Result<()> {
+        let base = setup.map_or(&self.mood, |c| &c.w);
         if let When::Align(a) = when {
             a.validate(&base.environment.motion)?;
         }
-        let change = self.evaluate_rule(base, &rule.code, true, aim)?;
-        self.validate_trigger(when, &change)?;
+        ensure!(
+            !rule.code.trim().is_empty(),
+            "Supply a non-empty rule body."
+        );
+        let change = self.evaluate_rule(base, &rule.code, true, aim, rule.trigger)?;
+        self.validate_trigger(when, &change, setup)?;
         if rule.model {
             self.validate_personal_target(request, &change.edits)?;
             Self::check_speech(base, &change, request)?;
@@ -890,7 +906,7 @@ impl Game {
 
     // A branch can select a different direction when evaluated at release.
     // Apply these restrictions to both the prepared and the actual rule.
-    fn validate_trigger(&self, when: &When, change: &Change) -> Result<()> {
+    fn validate_trigger(&self, when: &When, change: &Change, setup: Option<&Change>) -> Result<()> {
         self.check_layer_rule(change)?;
         self.check_landscape(&change.w)?;
         crate::portal::validate(&change.w.environment.portals, self.hotel.bounds)
@@ -908,11 +924,12 @@ impl Game {
             }
         }
         let next = self.prepare_fleet(&change.w, stage.as_ref())?;
-        self.prepare_excursion(
+        let landing = self.prepare_excursion(
             &change.edits,
             &change.w,
             next.as_ref().unwrap_or(&self.fleet),
         )?;
+        self.check_flight(&change.edits, landing.as_ref(), setup)?;
         ensure!(
             change.deferred.is_none(),
             "A queued effect cannot schedule another rule."
@@ -969,8 +986,9 @@ impl Game {
             code: code.into(),
             weight,
             model: true,
+            trigger: None,
         };
-        self.validate_plan(&self.mood, &job.when, &rule, &job.action, job.aim.as_ref())?;
+        self.validate_plan(None, &job.when, &rule, &job.action, job.aim.as_ref())?;
         self.queue.jobs[index].rule = Some(rule);
         let label = format!("Queued {}", self.queue.jobs[index].label(self.step_no));
         self.record("Queue", &label);
@@ -1140,15 +1158,17 @@ impl Game {
                 self.fail_job(job.id, &error.to_string());
                 continue;
             }
+            let rule = job.rule.as_ref().unwrap();
             let change = self
                 .evaluate_rule(
                     &self.mood,
-                    &job.rule.as_ref().unwrap().code,
+                    &rule.code,
                     false,
                     job.aim.as_ref(),
+                    rule.trigger,
                 )
                 .and_then(|c| {
-                    self.validate_trigger(&job.when, &c)?;
+                    self.validate_trigger(&job.when, &c, None)?;
                     if let Some(d) = &c.direction
                         && d.op == "stage"
                         && self
@@ -1270,10 +1290,21 @@ impl Game {
         request: Option<&str>,
         aim: Option<&Aim>,
     ) -> Result<(String, Option<u32>)> {
+        self.execute_with_trigger(code, weight, request, aim, None)
+    }
+
+    pub(crate) fn execute_with_trigger(
+        &mut self,
+        code: &str,
+        weight: usize,
+        request: Option<&str>,
+        aim: Option<&Aim>,
+        trigger: Option<Trigger>,
+    ) -> Result<(String, Option<u32>)> {
         if let Some(aim) = aim {
             aim.validate(self)?;
         }
-        let mut change = self.evaluate_rule(&self.mood, code, false, aim)?;
+        let mut change = self.evaluate_rule(&self.mood, code, false, aim, trigger)?;
         let Some(plans) = change.deferred.take() else {
             let (_, line) = self.commit_rule(change, code, weight, request, aim)?;
             return Ok((line, None));
@@ -1321,8 +1352,9 @@ impl Game {
                 code,
                 weight,
                 model: request.is_some(),
+                trigger,
             };
-            self.validate_plan(&change.w, &when, &rule, &label, aim)?;
+            self.validate_plan(Some(&change), &when, &rule, &label, aim)?;
             if matches!(when, When::Align(_)) {
                 let repeated = self.queue.jobs.iter().any(|j| {
                     j.when == when

@@ -23,6 +23,7 @@ pub mod vista;
 mod water;
 pub use blood::{Form, KINDS, fall, form, wick};
 pub use cache::{Detail, Library};
+pub use furniture::{TableItem, TablePart, table_items};
 use model::{Model, V};
 
 #[derive(Clone, Debug, Default)]

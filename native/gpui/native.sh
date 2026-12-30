@@ -54,7 +54,6 @@ cat > "$out/jolt/CMakeLists.txt" <<CMAKE
 cmake_minimum_required(VERSION 3.22)
 project(VowsNative LANGUAGES CXX)
 add_subdirectory(JoltPhysics-5.7.0/Build)
-target_sources(Jolt PRIVATE "$base/../wedding/JoltBridge.cpp")
 set_target_properties(Jolt PROPERTIES OUTPUT_NAME VowsJolt ARCHIVE_OUTPUT_DIRECTORY "$out/jolt")
 file(GLOB DETOUR "$out/nav/recastnavigation-1.6.0/Detour/Source/*.cpp")
 add_library(Navigation STATIC \${DETOUR} "$base/../wedding/NavBridge.cpp")

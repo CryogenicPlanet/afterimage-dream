@@ -1385,7 +1385,8 @@ impl WaterClock {
             self.seconds += f64::from(w.flow) * f64::from(dt);
         }
     }
-    pub fn draw(&self, w: &WaterLoop, b: &mut Batch, points: &mut Vec<LightPoint>) {
+    pub fn draw(&self, w: &WaterLoop, b: &mut Batch, points: &mut Vec<LightPoint>, dt: f32) {
+        let seconds = self.seconds + f64::from(w.flow) * f64::from(dt);
         let mut slot = self.cache.borrow_mut();
         if slot
             .as_ref()
@@ -1395,16 +1396,16 @@ impl WaterClock {
         }
         let cache = slot.as_mut().unwrap();
         let base = w.base();
-        cache.pose(base, self.seconds);
-        cache.set.draw(b, self.seconds as f32);
-        cache.wheel.draw(b, self.seconds as f32);
-        cache.ripples.draw(b, self.seconds as f32);
+        cache.pose(base, seconds);
+        cache.set.draw(b, seconds as f32);
+        cache.wheel.draw(b, seconds as f32);
+        cache.ripples.draw(b, seconds as f32);
         let prior = points.len();
         points.extend_from_slice(&cache.spray);
 
         // A ruby float remains trackable in bright daylight, when the
         // aureole by itself is easily lost in reflections off the trough.
-        let (p, n, v) = parcel(self.seconds.rem_euclid(lap() as f64) as f32);
+        let (p, n, v) = parcel(seconds.rem_euclid(lap() as f64) as f32);
         let up = n.cross(v.normalize());
         let float = base
             * Mat4::from_rotation_translation(Quat::from_rotation_arc(Vec3::Y, up), p + up * 0.063);
@@ -1603,7 +1604,7 @@ mod tests {
         let capture = |clock: &WaterClock, w: &WaterLoop| {
             let mut b = Batch::default();
             let mut points = vec![];
-            clock.draw(w, &mut b, &mut points);
+            clock.draw(w, &mut b, &mut points, 0.);
             let mut ids = vec![];
             let mut poses = vec![];
             for (&key, instances) in b.opaque.iter().chain(b.alpha.iter()) {
@@ -1650,7 +1651,7 @@ mod tests {
         let w = WaterLoop::default();
         let mut b = Batch::default();
         let mut lights = vec![];
-        WaterClock::default().draw(&w, &mut b, &mut lights);
+        WaterClock::default().draw(&w, &mut b, &mut lights, 0.);
         let mut triangles = 0;
         let mut water = 0;
         for (&key, poses) in b.opaque.iter().chain(b.alpha.iter()) {

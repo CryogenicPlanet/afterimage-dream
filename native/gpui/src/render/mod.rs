@@ -13,7 +13,7 @@ use crate::{
     data::{Resources, xz},
     geometry::{self, Batch, Mesh, Shape},
     stage::{LightPoint, VISITORS, View},
-    wardrobe::{CAST, PALETTE, Wardrobe, model_id},
+    wardrobe::{CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id},
 };
 use anyhow::{Context, Result, bail, ensure};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
@@ -36,8 +36,12 @@ struct Frame {
     eye_time: Vec4,
     screen: [f32; 4],
     weather: [f32; 4],
+    frost: [crate::precipitation::reach::Front; 2],
     fire: Vec4,
     handheld: Vec4,
+    hand_color: Vec4,
+    impulse: Vec4,
+    impulse_color: Vec4,
     focus: [f32; 4],
     scene: [f32; 4],
     clip: Vec4,
@@ -54,6 +58,8 @@ struct Frame {
     streets: [crate::thoroughfare::Street; 8],
     traffic: [crate::thoroughfare::Traffic; 24],
     boulevard: [[f32; 4]; crate::thoroughfare::MAX_LAMPS],
+    burning: [[f32; 4]; CAST / 4],
+    tears: [[Vec4; 3]; CAST],
 }
 
 fn init(d: &gpu::Device, label: &str, usage: Use, bytes: &[u8]) -> gpu::Buffer {
@@ -103,6 +109,8 @@ fn attachment(view: &gpu::TextureView) -> Option<gpu::RenderPassColorAttachment<
 const SHADOW_SIZE: u32 = 2048;
 struct Model {
     joints: venue::Joints,
+    strike_mesh: StrikeMesh,
+    seams: crate::fire::Seams,
     samples: gpu::Buffer,
     surface: Vec<crate::wardrobe::SkinVertex>,
     vertices: gpu::Buffer,
@@ -230,7 +238,7 @@ impl Instances {
                             | "bench"
                             | "stand",
                         ..
-                    )
+                    ) | Shape::Setting(..)
                 )
             {
                 continue;
@@ -506,8 +514,10 @@ pub struct Renderer {
     spectrum: spectrum::Spectrum,
     foreground: Instances,
     revision: Option<u64>,
+    instance_revision: u64,
     wardrobe: Wardrobe,
     cast: Vec<Model>,
+    tears: [Tear; CAST],
     lights: gpu::Buffer,
     light_spans: [std::ops::Range<u32>; 3],
     echoes: crate::effects::Echoes,
@@ -647,12 +657,18 @@ impl Renderer {
             let (mut v, mut i) = a.mesh(&res.wardrobe)?;
             let mut sections = a.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
+            let cloud = diffraction::cloud(&v, &i, &sections);
+            let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
+                .with_context(|| format!("No clothing surface on {}", a.file))?;
+            let marks = seams.marks();
             let mut first = 0u32;
             let mut parts = vec![];
             for p in &sections {
                 let geometry::Paint(mut tint, params) = texture::fabric(p, id);
                 tint[3] = a.height;
-                let material = init(&d, "Fabric", Use::UNIFORM, cast_slice(&[tint, params]));
+                let mut fabric = vec![tint, params];
+                fabric.extend(marks);
+                let material = init(&d, "Fabric", Use::UNIFORM, cast_slice(&fabric));
                 let albedo = if p.kind == "bridal" { "" } else { &p.albedo };
                 let normal = p.normal.as_deref().unwrap_or("flat");
                 let binding = group(
@@ -668,14 +684,14 @@ impl Renderer {
                 parts.push((first..end, binding));
                 first = end;
             }
-            let cloud = diffraction::cloud(&v, &i, &sections);
-            ensure!(!cloud.is_empty(), "No surface on {}", a.file);
             cast.push(Model {
+                seams,
                 joints: venue::Joints::new(&v),
                 samples: init(&d, "Silver grains", Use::VERTEX, cast_slice(&cloud)),
                 surface: cloud[..256].to_vec(),
                 vertices: init(&d, &a.file, Use::VERTEX, cast_slice(&v)),
                 indices: init(&d, "Skin elements", Use::INDEX, cast_slice(&i)),
+                strike_mesh: StrikeMesh::new(&v, i, &sections),
                 parts,
             });
         }
@@ -732,8 +748,10 @@ impl Renderer {
             spectrum,
             foreground: Instances::scene(),
             revision: None,
+            instance_revision: 0,
             wardrobe,
             cast,
+            tears: [Tear::default(); CAST],
             lights,
             light_spans,
             echoes: Default::default(),
@@ -914,6 +932,15 @@ impl Renderer {
             boulevard: std::array::from_fn(|i| {
                 self.horizon.lamps.get(i).copied().unwrap_or_default()
             }),
+            burning: std::array::from_fn(|i| std::array::from_fn(|j| v.cast[i * 4 + j].burn_for)),
+            tears: std::array::from_fn(|i| {
+                self.tears[i].sample(
+                    &self.wardrobe,
+                    i,
+                    &v.cast[i],
+                    &self.cast[model_id(i)].strike_mesh,
+                )
+            }),
             sky: horizon::SkyFrame::new(
                 &v.environment.sky,
                 &v.environment.landscape,
@@ -949,8 +976,16 @@ impl Renderer {
                 v.zoom / (29.5_f32.to_radians()).tan(),
                 v.flow,
             ],
+            frost: v.frost,
             weather: [if v.dark { 0. } else { 1. }, v.snow, v.gravity, v.flash],
             handheld,
+            hand_color: v.hand.map_or(Vec4::ZERO, |(h, _, _)| {
+                h.report
+                    .spectrum(h.device.as_ref().map_or(0, |d| d.id))
+                    .extend(0.)
+            }),
+            impulse: v.radiance.0,
+            impulse_color: v.radiance.1.extend(0.),
             fire: v.fire.map_or(Vec4::ZERO, |p| p.extend(1.)),
             focus: [
                 v.show.center.x,
@@ -1032,7 +1067,7 @@ impl Renderer {
             }
             let pose = self.wardrobe.sample(id, &m, v.time, v.show);
             *bones = pose.bones;
-            v.accessorize(id, &pose);
+            v.accessorize(id, &pose, &self.cast[model_id(id)].seams);
             self.echoes
                 .actor(id, &mut v, &pose, &self.cast[model_id(id)].surface);
             visible.push(id);
@@ -1085,12 +1120,17 @@ impl Renderer {
                 if matches!(k, Shape::Craft(..)) {
                     return false;
                 }
-                !matches!(k, Shape::Recipe(..))
+                !matches!(k, Shape::Recipe(..) | Shape::Setting(..))
                     || v.venue.room.opaque.contains_key(k)
                     || v.venue.room.alpha.contains_key(k)
             });
             volume::bake(q, &self.fields, &v.venue);
+        }
+        // A moving fixture changes culling bounds and instance transforms,
+        // without invalidating room meshes, baked lighting or actor trails.
+        if self.revision != Some(v.revision) || self.instance_revision != v.venue.revision {
             self.room.upload(d, q, &mut self.meshes, &v.venue.room);
+            self.instance_revision = v.venue.revision;
             self.revision = Some(v.revision);
         }
         // Edits and returning from another layer can retire a mesh even
@@ -1277,7 +1317,14 @@ impl Renderer {
                     let scale = (4.0 * v.zoom / distance.max(1.)).min(1.);
                     let detail = if half { 0.32 } else { 1. };
                     let filament = if flags.fabric[3] > 0. { 0.25 } else { 1. };
-                    let count = (diffraction::N as f32 * filament * detail * scale * scale) as u32;
+                    // Let the outline disappear with the actor's movement.
+                    let life = if id < CAST {
+                        (1. - v.cast[id].collapse * 1.65).clamp(0., 1.)
+                    } else {
+                        1.
+                    };
+                    let count =
+                        (diffraction::N as f32 * life * filament * detail * scale * scale) as u32;
                     if count < 256 {
                         continue;
                     }

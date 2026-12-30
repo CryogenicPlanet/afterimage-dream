@@ -1,7 +1,8 @@
 //! The shared generator knows about footprints. A mission supplies just
 //! enough data to give each visit a different view from its windows.
 use anyhow::{Context, ensure};
-use dream_scenery::vista::{self, Landscape, Site, Sky, Vista};
+use dream_scenery::vista::{self, ExteriorAnchor, Landscape, Site, Sky, Vista};
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, rc::Rc};
 use std::{
@@ -197,6 +198,111 @@ pub fn survey(seed: u32, site: Site, recipe: &Landscape) -> Result<Rc<Vista>, &'
         Ok(view)
     })
 }
+
+impl crate::game::Game {
+    fn exterior_view(&self) -> Option<Rc<Vista>> {
+        if let Some(trip) = &self.excursion {
+            return Some(trip.surface.clone());
+        }
+        survey(
+            self.hotel.seed,
+            self.hotel.footprint_site(),
+            &self.mood.environment.landscape,
+        )
+        .ok()
+    }
+
+    /// One intrinsic chord of Aim::trace. A room wall, moving prop or vehicle
+    /// can hide a hillside even if the landscape itself has an unobstructed ray.
+    pub(crate) fn exterior_hit(
+        &self,
+        eye: Vec3,
+        unit: Vec3,
+        limit: f32,
+    ) -> Option<(f32, Vec3, ExteriorAnchor)> {
+        let hit = self.exterior_view()?.exterior_hit(
+            eye,
+            unit,
+            self.time(),
+            self.weather_clock,
+            limit,
+        )?;
+        let end = eye + unit * hit.0;
+        (self.nav.line(eye, end)
+            && self.world.clear_ray(eye, end)
+            && self.fleet.clear_ray(eye, end, None))
+        .then_some(hit)
+    }
+
+    pub(crate) fn exterior_at(&self, anchor: &ExteriorAnchor) -> Option<(Vec3, Vec3)> {
+        self.exterior_view()?
+            .exterior_at(anchor, self.time(), self.weather_clock)
+    }
+}
+
+#[test]
+fn exterior_cast_stops_at_closed_solids_and_leaves_detached_floors_alone() {
+    use crate::{game::Game, navigation::Solid};
+    use glam::{Vec3, vec3};
+    let mut game = Game::new(613998).unwrap();
+    game.start();
+    game.rule(
+        "landscape({relief:0,town:0,river:0,forest:0,rocks:0,water:-10});roam(0,-50)",
+        0,
+    )
+    .unwrap();
+    let eye = vec3(0., 30., -50.);
+    let hit = |g: &Game| g.exterior_hit(eye, -Vec3::Y, 120.);
+    let (d, _, anchor) = hit(&game).unwrap();
+    let contact = game.exterior_at(&anchor).unwrap().0;
+    assert!(contact.distance(eye - Vec3::Y * d) < 0.0001);
+    game.nav
+        .solids
+        .push(Solid::new(eye - Vec3::Y * 3., Vec3::ONE));
+    assert!(hit(&game).is_none());
+    game.nav.solids.pop();
+    game.rule("sculpt(0,-50,10,3)", 0).unwrap();
+    assert!(game.exterior_at(&anchor).unwrap().0.y > contact.y + 2.8);
+    game.rule("stairs()", 0).unwrap();
+    assert!(game.excursion.as_ref().unwrap().detached());
+    // The detached eye must miss even if aimed at the physical ground.
+    let camera = &mut game.excursion.as_mut().unwrap().camera;
+    camera.p = glam::vec2(0., -50.);
+    camera.eye = 30.;
+    camera.pitch = -std::f32::consts::FRAC_PI_2;
+    assert!(matches!(
+        game.sightline(120.).contact,
+        crate::contact::Hit::Air
+    ));
+    assert!(hit(&game).is_some() && game.exterior_at(&anchor).is_some());
+}
+
+#[test]
+fn exterior_cast_uses_the_intrinsic_chords_of_a_folded_balcony_view() {
+    use crate::{data::xz, game::Game, persona::Aim};
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    g.rule("fold({seconds:0});landscape({town:0,forest:0,rocks:0,relief:0,river:0});landmark('signal',0,-87,2,[oval('gold',[0,1,0],[1,1,1])])",0).unwrap();
+    let map = g.exterior_view().unwrap();
+    let center = map.assemblies[0].anchors[0]
+        .transform
+        .transform_point3(Vec3::Y);
+    g.camera.p = glam::vec2(0., -16.);
+    g.camera.eye = 2.35;
+    let d = (g.bend().point(center) - xz(g.camera.p, g.camera.eye)).normalize();
+    g.camera.yaw = (-d.x).atan2(-d.z);
+    g.camera.pitch = d.y.asin();
+    let (p, anchor) = Aim::trace(&g, g.camera, 151., |eye, unit, limit| {
+        let (t, _, a) = g.exterior_hit(eye, unit, limit)?;
+        Some((eye + unit * t, a))
+    })
+    .unwrap();
+    assert!(p.distance(center) < 2.1);
+    assert!(g.exterior_at(&anchor).unwrap().0.distance(p) < 0.001);
+    g.rule("eraseLandmark('signal')", 0).unwrap();
+    assert!(g.exterior_at(&anchor).is_none());
+}
+
 // The recipe stores one mesh for many copies. Diff by name, then by
 // placement, so moving or deleting an echo never reports a new skyline.
 struct LandmarkChange<'a> {

@@ -1,6 +1,7 @@
 //! Subconscious pressure from a committed change, independent of personal distrust.
 
 pub const WATCH: i32 = 35;
+pub const CHALLENGE: i32 = 55;
 pub const HUNT: i32 = 75;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

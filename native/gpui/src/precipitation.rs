@@ -1,4 +1,4 @@
-//! Stateless weather. Tile selection follows the eye, but trajectories and
+//! World-space precipitation. Tile selection follows the eye, but trajectories and
 //! contact with the scene are in world metres, even in a reflected view.
 use crate::{
     environment::{Downpour, Shower},
@@ -8,6 +8,109 @@ use crate::{
 use dream_scenery::vista::{Site, Vista};
 use glam::{Vec3, vec2, vec3};
 use std::f32::consts::TAU;
+
+// Snowfall rate, settled snow and a cold front are different things. The
+// suspended dream owns its deposits, including the partial thaw on a return.
+pub(crate) mod reach;
+#[derive(Default)]
+pub(crate) struct Snowpack {
+    pub cover: f32,
+    strength: f32,
+    pub contact: Option<Frost>,
+    reach: Option<Box<reach::Reach>>,
+    previous: Option<(Frost, Box<reach::Reach>)>,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct Frost {
+    pub origin: Vec3,
+    pub normal: Vec3,
+    pub age: f32,
+    pub seed: u32,
+}
+
+impl Snowpack {
+    fn deposits(&self, weather: &Shower, gravity: f32, dt: f32) -> (f32, f32) {
+        let snow = weather.snow();
+        let rate = if self.strength < snow { 4.4 } else { 2.8 };
+        let strength = self.strength + (snow - self.strength).clamp(-rate * dt, rate * dt);
+        let deposit = strength * weather.speed.max(0.) * gravity.max(0.).sqrt();
+        let melt = 0.075 * (1. - snow) + weather.rain() * 0.21;
+        let cover = (self.cover + (deposit * (1. - self.cover) * 0.119 - melt) * dt).clamp(0., 1.);
+        (strength, cover)
+    }
+    pub fn step(&mut self, weather: &Shower, gravity: f32, dt: f32) {
+        (self.strength, self.cover) = self.deposits(weather, gravity, dt);
+        if let Some((c, _)) = &mut self.previous {
+            c.age += dt;
+            if c.age > 3.8 {
+                self.previous = None;
+            }
+        }
+        if let Some(c) = &mut self.contact {
+            c.age += dt;
+            if c.age > 3.8 {
+                self.contact = None
+            }
+        }
+    }
+    // Sample between deposit updates without consuming a weather tick or
+    // changing the lifetimes of any contact fields.
+    pub fn sample(&self, mut weather: Shower, gravity: f32, fraction: f32) -> (Shower, f32) {
+        let (strength, cover) = self.deposits(&weather, gravity, crate::game::DT);
+        let strength = self.strength + fraction * (strength - self.strength);
+        if weather.kind == Downpour::Snow {
+            weather.density *= (strength * 1.22 + 0.06).min(1.);
+        }
+        (weather, self.cover + fraction * (cover - self.cover))
+    }
+    pub fn refresh(&mut self, h: &crate::hotel::Hotel, new_contact: Option<Frost>) {
+        if let Some(c) = new_contact {
+            // Keep the outgoing front alive when a different surface is
+            // struck. Repeated hits in one spot refresh it without stacking.
+            if let Some(old) = self.contact
+                && c.origin.distance(old.origin) > 0.28
+            {
+                self.previous = self.reach.take().map(|field| (old, field));
+            }
+            self.contact = Some(c);
+        }
+        if let Some((old, field)) = &mut self.previous
+            && field.rev != h.revision
+        {
+            **field = reach::Reach::new(h, *old);
+        }
+        if let Some(c) = self.contact {
+            if new_contact.is_some() || self.reach.as_ref().is_none_or(|r| r.rev != h.revision) {
+                self.reach = Some(Box::new(reach::Reach::new(h, c)));
+            }
+        } else {
+            self.reach = None;
+        }
+    }
+    pub fn fronts(&self, dt: f32) -> [reach::Front; 2] {
+        let face = |contact: Option<Frost>, field: Option<&reach::Reach>| {
+            let point = contact.map_or(-glam::Vec4::W, |c| c.origin.extend(c.age + dt));
+            let normal = contact.map_or(glam::Vec4::ZERO, |c| {
+                c.normal.extend((c.seed & 255) as f32 * 0.023)
+            });
+            reach::Front {
+                point,
+                normal,
+                detour: field.map_or([[0; 4]; 256], |m| m.packed),
+            }
+        };
+        let old = self.previous.as_ref();
+        [
+            face(self.contact, self.reach.as_deref()),
+            face(old.map(|(c, _)| *c), old.map(|(_, m)| m.as_ref())),
+        ]
+    }
+    pub fn contacts(&self) -> impl Iterator<Item = Frost> + '_ {
+        self.contact
+            .into_iter()
+            .chain(self.previous.as_ref().map(|(c, _)| *c))
+    }
+}
 
 // The integer part of pos.w selects the sprite. Below 8, its fraction holds
 // three signed 7-bit components exactly. Project the trail in the shader so a

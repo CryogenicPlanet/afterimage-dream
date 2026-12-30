@@ -33,6 +33,7 @@ enum Field {
     Fixtures(Edits),
     Props(Vec<Prop>, Vec<Prop>),
     Cuts(Vec<Cut>),
+    Breaches(Vec<crate::hotel::breach::Breach>),
     Balcony(bool),
     Dark(bool),
     Snow(f32),
@@ -47,14 +48,22 @@ impl Step {
         if old.environment != next.environment {
             fields.push(Field::Environment(Box::new(old.environment.clone())));
         }
-        if old.fixes != next.fixes {
+        // Pressure can move fixtures only after the wall opening commits.
+        let blast = c
+            .edits
+            .iter()
+            .any(|e| matches!(e, crate::data::Edit::Blast { .. }));
+        if old.fixes != next.fixes || blast {
             fields.push(Field::Fixtures(old.fixes.clone()));
         }
-        if old.props != next.props {
+        if old.props != next.props || blast {
             fields.push(Field::Props(old.props.clone(), old.removed.clone()));
         }
         if old.cuts != next.cuts {
             fields.push(Field::Cuts(old.cuts.clone()));
+        }
+        if old.breaches != next.breaches {
+            fields.push(Field::Breaches(old.breaches.clone()));
         }
         if old.balcony != next.balcony {
             fields.push(Field::Balcony(old.balcony));
@@ -72,7 +81,9 @@ impl Step {
             fields.push(Field::TimeScale(old.time_scale));
         }
         let mixed = old.news != next.news
-            || !c.edits.is_empty()
+            || c.edits
+                .iter()
+                .any(|e| !matches!(e, crate::data::Edit::Fracture { .. }))
             || !c.moves.is_empty()
             || c.direction.is_some()
             || c.train.is_some()
@@ -99,6 +110,7 @@ impl Step {
                     swap(&mut w.removed, removed);
                 }
                 Field::Cuts(v) => swap(&mut w.cuts, v),
+                Field::Breaches(v) => swap(&mut w.breaches, v),
                 Field::Balcony(v) => swap(&mut w.balcony, v),
                 Field::Dark(v) => swap(&mut w.dark, v),
                 Field::Snow(v) => swap(&mut w.snow, v),
@@ -166,11 +178,17 @@ pub(crate) struct Replay {
 }
 
 impl Game {
-    pub fn apply_change(&mut self, change: Change, weight: usize) -> Result<(Stage, String)> {
+    pub fn apply_change(&mut self, mut change: Change, weight: usize) -> Result<(Stage, String)> {
+        self.prepare_fractures(&mut change)?;
         let mut step = Step::capture(&self.mood, &change);
         step.attached.prepare(self, &change.w)?;
         let (stage, line, refundable) = self.apply_recipe(change, weight, None)?;
         step.paid = refundable;
+        step.fields.retain(|f| match f {
+            Field::Fixtures(before) => before != &self.mood.fixes,
+            Field::Props(before, _) => before != &self.mood.props,
+            _ => true,
+        });
         if matches!(stage, Stage::Applied | Stage::Partial) {
             self.history.last_was_action = step.fields.is_empty() && step.mixed;
             if !step.fields.is_empty() {
@@ -233,12 +251,15 @@ impl Game {
             step.paid = refundable;
         } else if step.paid > 0 {
             self.r.step(-100 - step.paid);
+            self.end_watch();
             let text = format!("Undo   ·   −{} dream pressure", before - self.r.tension);
             self.record("Subconscious", &text);
             self.alarm = Some((self.ui_time() + 4., text));
             if self.r.tension < crate::vigilance::HUNT && self.hunted() {
                 self.stand_down();
                 self.say("The crowd stands down.", 2.5);
+            } else if self.hunted() {
+                self.turn_crowd();
             }
             self.save_frame();
         }

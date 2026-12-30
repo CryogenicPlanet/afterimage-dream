@@ -1,0 +1,196 @@
+//! Keep a contact in the coordinate system of the part that actually moved.
+//! Tapers start in the five authored sockets and become separate Jolt bodies.
+use super::facets::Facets;
+use super::*;
+use std::sync::LazyLock;
+
+impl Dynamics {
+    /// Apply up to `peak` N·s to each loose case or gift. Use the nearest
+    /// point on its oriented box so an off-centre strike also imparts spin.
+    /// Falloff uses squared remaining range. Returns the number pushed.
+    #[cfg(test)]
+    pub(crate) fn radial_impulse(&self, origin: Vec3, radius: f32, peak: f32) -> usize {
+        self.push_loose(origin, radius, peak, |_| true)
+    }
+
+    pub(crate) fn push_loose(
+        &self,
+        origin: Vec3,
+        radius: f32,
+        peak: f32,
+        exposed: impl Fn(Vec3) -> bool,
+    ) -> usize {
+        if !origin.is_finite()
+            || !radius.is_finite()
+            || !peak.is_finite()
+            || radius <= 0.
+            || peak <= 0.
+        {
+            return 0;
+        }
+        let mut count = 0;
+        for b in &self.bodies {
+            let local = b.pose.inverse().transform_point3(origin);
+            let half = b.size * 0.5;
+            let at = local.clamp(-half, half);
+            let delta = at - local;
+            let distance = delta.length();
+            if distance >= radius || !exposed(b.pose.transform_point3(at)) {
+                continue;
+            }
+            // If the source touches or penetrates the box, push towards
+            // the centre. At the exact centre there is no radial direction.
+            let Some(dir) = delta.try_normalize().or_else(|| (-local).try_normalize()) else {
+                continue;
+            };
+            let impulse = b.pose.transform_vector3(dir) * (peak * (1. - distance / radius).powi(2));
+            if self
+                .engine
+                .impulse(b.id, impulse, b.pose.transform_point3(at))
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub(crate) fn surface_at(&self, anchor: &BodyAnchor) -> Option<(Vec3, Vec3)> {
+        let pose = if let Some(b) = self.bodies.iter().find(|b| b.id == anchor.key) {
+            b.pose
+        } else {
+            let s = self.stands.iter().find(|s| s.key == anchor.key)?;
+            match anchor.socket {
+                Some(i) => s.taper(i)?.0,
+                None => s.pose,
+            }
+        };
+        Some((
+            pose.transform_point3(anchor.point),
+            pose.transform_vector3(anchor.normal).try_normalize()?,
+        ))
+    }
+
+    /// Nearest physical face, including the permanent gifts. Return metres
+    /// along the ray and the face normal oriented towards the incoming eye.
+    pub(crate) fn surface_hit(
+        &self,
+        eye: Vec3,
+        unit: Vec3,
+        mut limit: f32,
+    ) -> Option<(f32, Vec3, BodyAnchor)> {
+        if !eye.is_finite() || !limit.is_finite() || limit <= 0. {
+            return None;
+        }
+        let unit = unit.try_normalize()?;
+        let mut best = None;
+        let mut cast = |pose: Mat4, key, socket, shape: RigidShape| {
+            let inv = pose.inverse();
+            let p = inv.transform_vector3(eye - pose.w_axis.truncate());
+            let d = inv.transform_vector3(unit);
+            if let Some((distance, normal)) = shape.hit(p, d, limit) {
+                let normal = if normal.dot(d) > 0. { -normal } else { normal };
+                let anchor = BodyAnchor {
+                    key,
+                    socket,
+                    point: p + d * distance,
+                    normal,
+                };
+                limit = distance;
+                best = Some((distance, pose.transform_vector3(normal).normalize(), anchor));
+            }
+        };
+        for body in &self.bodies {
+            cast(body.pose, body.id, None, RigidShape::Box(body.size));
+        }
+        for s in &self.stands {
+            cast(s.pose, s.key, None, RigidShape::Stand);
+            for i in 0..5 {
+                if let Some((pose, h)) = s.taper(i) {
+                    cast(pose, s.key, Some(i), RigidShape::Wax(h));
+                }
+            }
+        }
+        best
+    }
+}
+
+enum RigidShape {
+    Box(Vec3),
+    Stand,
+    Wax(f32),
+}
+
+impl RigidShape {
+    fn hit(self, p: Vec3, d: Vec3, limit: f32) -> Option<(f32, Vec3)> {
+        let end = p + d * limit;
+        match self {
+            Self::Box(size) => {
+                let solid = Solid::new(Vec3::ZERO, size);
+                let half = size * 0.5;
+                // A segment starting inside only makes contact at the exit.
+                let t = if p.abs().cmplt(half).all() {
+                    if end.abs().cmplt(half).all() {
+                        return None;
+                    }
+                    (1. - solid.hit_fraction(end, p)?) * limit
+                } else {
+                    solid.hit_fraction(p, end)? * limit
+                };
+                let q = p + d * t;
+                let axis = (q.abs() - half).abs().min_position();
+                Some((t, Vec3::AXES[axis] * q[axis].signum()))
+            }
+            Self::Stand => {
+                // The navigation box fills air between the arms and misses
+                // the outer cups. Trace the bare metal, even before release.
+                let (model, faces) = &*STAND;
+                if !faces.bounds.crosses(p, end) {
+                    return None;
+                }
+                faces
+                    .cast(model, [p, d], limit, 0., false, |v| v)
+                    .map(|(t, n, _)| (t, n))
+            }
+            Self::Wax(h) => {
+                // Match the taper radius and height, including both flat caps. Compute
+                // the chord about its closest point to avoid subtracting two
+                // large squared distances when aiming at a thin distant wick.
+                let mut nearest = limit;
+                let mut best = None;
+                let r2 = TAPER_RADIUS * TAPER_RADIUS;
+                let half = h * 0.5;
+                if d.y != 0. {
+                    for sign in [-1., 1.] {
+                        let t = (sign * half - p.y) / d.y;
+                        if (0. ..=nearest).contains(&t) && (p + d * t).xz().length_squared() <= r2 {
+                            nearest = t;
+                            best = Some((t, Vec3::Y * sign));
+                        }
+                    }
+                }
+                let a = d.xz().length_squared();
+                if a > 0. {
+                    let mid = -p.xz().dot(d.xz()) / a;
+                    let gap = r2 - (p.xz() + d.xz() * mid).length_squared();
+                    if gap >= 0. {
+                        let chord = (gap / a).sqrt();
+                        for t in [mid - chord, mid + chord] {
+                            let q = p + d * t;
+                            if (0. ..=nearest).contains(&t) && q.y.abs() <= half {
+                                return Some((t, q.with_y(0.).try_normalize()?));
+                            }
+                        }
+                    }
+                }
+                best
+            }
+        }
+    }
+}
+
+// The bare stand is common to all attached and released poses.
+static STAND: LazyLock<(dream_scenery::Asset, Facets)> = LazyLock::new(|| {
+    let model = dream_scenery::generate("stand", 1).unwrap();
+    let faces = Facets::new(&model);
+    (model, faces)
+});

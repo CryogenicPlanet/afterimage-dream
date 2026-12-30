@@ -68,6 +68,7 @@ impl Changes {
 
 #[derive(Default)]
 pub struct Attention {
+    pub unusual: Option<f32>,
     pub observed_at: f32,
     pub next_thought: f32,
     pub glance: Option<Vec2>,
@@ -160,6 +161,9 @@ impl Game {
                     Witnesses::Everyone => {}
                 }
                 counts[n] += 1;
+                if assess && *impact != Impact::Ordinary {
+                    self.people[id].notice.unusual = Some(now);
+                }
                 if *impact == Impact::Impossible {
                     impossible += 1;
                 }

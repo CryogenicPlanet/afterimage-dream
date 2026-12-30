@@ -234,8 +234,12 @@ impl Echoes {
         if distance > 13. {
             return;
         }
-        let moving =
-            a.gait > 0.08 || a.dance > 0.1 || a.gesture == Gesture::Duet || id == 0 || a.alarm;
+        let moving = a.collapse == 0.
+            && a.reaction.is_none()
+            && (a.gait > 0.08
+                || a.dance > 0.1
+                || a.gesture == Gesture::Duet
+                || (id == 0 && !a.alarm));
         if self.collect && moving {
             // Only the past poses must be retained in world space. The denser,
             // live surface is skinned in the renderer on the same palette.

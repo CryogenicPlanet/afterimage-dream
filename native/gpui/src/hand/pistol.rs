@@ -137,55 +137,7 @@ pub(super) fn build() -> Model {
     );
     m.collar(JADE, vec3(0., 89., -196.), Vec3::Z, 1.8, 2.3);
 
-    // Six actual recesses, becoming shallower as they approach the rear band.
     let drum = vec3(0., 55., 0.);
-    let profile = [
-        (-82., 23., 0.),
-        (-80., 25., 0.),
-        (-77., 25., 0.12),
-        (-74., 25., 0.9),
-        (-69., 25., 1.),
-        (-48., 25., 1.),
-        (-43., 25., 0.8),
-        (-39., 25., 0.12),
-        (-38., 25., 0.),
-        (-32., 25., 0.),
-        (-30., 24., 0.),
-        (-30., 0.01, 0.),
-    ];
-    m.rings(STEEL, 72, profile.len(), |i, a| {
-        let (z, r, cut) = profile[i];
-        let radius = r - cut * 3.8 * (0.5 + 0.5 * (6. * a).cos()).powi(3);
-        drum + vec3(a.cos() * radius, a.sin() * radius, z)
-    });
-    for (z, h, f) in [
-        (-83., 3., DARK),
-        (-79., 1.6, GOLD),
-        (-37., 1.1, GOLD),
-        (-34., 2.8, BRASS),
-        (-30., 1.8, DARK),
-    ] {
-        m.collar(f, drum + Vec3::Z * z, Vec3::Z, 25.25, h);
-    }
-    for i in 0..6 {
-        let a = (i as f32 + 0.5) * TAU / 6.;
-        let u = vec3(a.cos(), a.sin(), 0.);
-        let v = Vec3::Z.cross(u);
-        let ridge = [
-            (-74., 0.),
-            (-69., 2.),
-            (-48., 2.),
-            (-42., 0.),
-            (-48., -2.),
-            (-69., -2.),
-            (-74., 0.),
-        ];
-        m.line(
-            BRASS,
-            0.54,
-            &ridge.map(|(z, x)| drum + u * 24.94 + v * x + Vec3::Z * z),
-        );
-    }
     m.turn(
         STEEL,
         drum,
@@ -254,6 +206,73 @@ pub(super) fn build() -> Model {
         ],
     );
 
+    let crest = vec3(0., 46., 24.);
+    m.collar(BRASS, crest, Vec3::Z, 7.5, 2.);
+    m.collar(DARK, crest + Vec3::Z, Vec3::Z, 6.2, 1.);
+    m.tube(GOLD, 5, 9, |i| {
+        let a = i as f32 * PI / 4.;
+        let r = if i % 2 == 0 { 5. } else { 1.7 };
+        (crest + vec3(a.cos() * r, a.sin() * r, 1.9), 0.47)
+    });
+    m.finish()
+}
+
+pub(super) fn cylinder() -> Model {
+    let mut m = Form::default();
+    // Six actual recesses, becoming shallower as they approach the rear band.
+    let drum = vec3(0., 55., 0.);
+    let profile = [
+        (-82., 23., 0.),
+        (-80., 25., 0.),
+        (-77., 25., 0.12),
+        (-74., 25., 0.9),
+        (-69., 25., 1.),
+        (-48., 25., 1.),
+        (-43., 25., 0.8),
+        (-39., 25., 0.12),
+        (-38., 25., 0.),
+        (-32., 25., 0.),
+        (-30., 24., 0.),
+        (-30., 0.01, 0.),
+    ];
+    m.rings(STEEL, 72, profile.len(), |i, a| {
+        let (z, r, cut) = profile[i];
+        let radius = r - cut * 3.8 * (0.5 + 0.5 * (6. * a).cos()).powi(3);
+        drum + vec3(a.cos() * radius, a.sin() * radius, z)
+    });
+    for (z, h, f) in [
+        (-83., 3., DARK),
+        (-79., 1.6, GOLD),
+        (-37., 1.1, GOLD),
+        (-34., 2.8, BRASS),
+        (-30., 1.8, DARK),
+    ] {
+        m.collar(f, drum + Vec3::Z * z, Vec3::Z, 25.25, h);
+    }
+    for i in 0..6 {
+        let a = (i as f32 + 0.5) * TAU / 6.;
+        let u = vec3(a.cos(), a.sin(), 0.);
+        let v = Vec3::Z.cross(u);
+        let ridge = [
+            (-74., 0.),
+            (-69., 2.),
+            (-48., 2.),
+            (-42., 0.),
+            (-48., -2.),
+            (-69., -2.),
+            (-74., 0.),
+        ];
+        m.line(
+            BRASS,
+            0.54,
+            &ridge.map(|(z, x)| drum + u * 24.94 + v * x + Vec3::Z * z),
+        );
+    }
+    m.finish()
+}
+
+pub(super) fn hammer() -> Model {
+    let mut m = Form::default();
     // Unbroken arc on the exposed hammer, with transverse thumb serrations.
     m.fillet(
         DARK,
@@ -283,13 +302,5 @@ pub(super) fn build() -> Model {
             &[-5., 5.].map(|x| vec3(x, 76.6 + i as f32 * 0.88, 17. + i as f32 * 2.5)),
         );
     }
-    let crest = vec3(0., 46., 24.);
-    m.collar(BRASS, crest, Vec3::Z, 7.5, 2.);
-    m.collar(DARK, crest + Vec3::Z, Vec3::Z, 6.2, 1.);
-    m.tube(GOLD, 5, 9, |i| {
-        let a = i as f32 * PI / 4.;
-        let r = if i % 2 == 0 { 5. } else { 1.7 };
-        (crest + vec3(a.cos() * r, a.sin() * r, 1.9), 0.47)
-    });
     m.finish()
 }

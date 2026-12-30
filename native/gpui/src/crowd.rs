@@ -550,8 +550,8 @@ impl Game {
         let hunt = a.hunter.is_some();
         let step = DT
             * if hunt {
-                3.65
-            } else if self.mood.fire {
+                if self.r.tension >= 100 { 4.18 } else { 3.65 }
+            } else if self.mood.fire || a.reaction.is_some_and(|r| r.fleeing) {
                 2.7
             } else if self.director.mark(i).is_some_and(|m| {
                 m.required
@@ -583,7 +583,7 @@ impl Game {
                 count += 1;
             }
         };
-        add(self.camera.p, clearance(i), Vec2::ZERO);
+        add(self.camera.p, self.personal_space(i), Vec2::ZERO);
         if let Some(r) = &self.director.current
             && r.duet()
             && !r.marks[i].is_some_and(|m| m.required)
@@ -661,11 +661,9 @@ impl Game {
         let motion = best - at;
         a.intent.velocity += (motion / DT - a.intent.velocity) * 0.24;
         a.intent.detour = bias;
-        if let Some(p) = a
-            .notice
-            .startled(clock)
-            .filter(|_| !hunt && !self.mood.fire && a.follow.is_none())
-        {
+        if let Some(p) = a.notice.startled(clock).filter(|_| {
+            !hunt && !self.mood.fire && a.follow.is_none() && !a.reaction.is_some_and(|r| r.fleeing)
+        }) {
             a.turn(bearing(p - at), 9.);
         } else if motion.length_squared() > 1e-9 {
             a.turn(bearing(motion), 12.);
@@ -779,6 +777,7 @@ impl Game {
                 if i == j
                     || !self.alive(j)
                     || b.hunter.is_some()
+                    || self.unrest.looks(j, now)
                     || !b.route.is_empty()
                     || self.at_chat(j)
                     || self.director.owns(j)

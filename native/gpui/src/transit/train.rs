@@ -27,29 +27,58 @@ impl Assembly {
 
 pub(super) struct Gear {
     detail: Detail,
-    bogie: (u64, Rc<Asset>),
-    axle: (u64, Rc<Asset>),
+    bogie: Mesh,
+    axle: Mesh,
 }
 impl Gear {
     pub(super) fn new(bogie: Asset, axle: Asset, detail: Detail) -> Self {
+        let part = |model: Asset| {
+            let half = model
+                .parts
+                .iter()
+                .flat_map(|p| &p.vertices)
+                .map(|v| Vec3::from(v.position).abs())
+                .fold(Vec3::ZERO, Vec3::max);
+            Mesh {
+                id: mesh_id(),
+                model: Rc::new(model),
+                joint: None,
+                solid: false,
+                center: Vec3::ZERO,
+                half,
+                radius: half.length(),
+            }
+        };
         Self {
             detail,
-            bogie: (mesh_id(), Rc::new(bogie)),
-            axle: (mesh_id(), Rc::new(axle)),
+            bogie: part(bogie),
+            axle: part(axle),
         }
     }
+    pub(super) fn frames<'a>(
+        &'a self,
+        trucks: &'a [Truck],
+    ) -> impl Iterator<Item = (&'a Mesh, Mat4)> {
+        trucks.iter().flat_map(|t| {
+            [
+                (&self.bogie, t.bogie),
+                (&self.axle, t.axles[0]),
+                (&self.axle, t.axles[1]),
+            ]
+        })
+    }
     pub(super) fn triangles(&self) -> usize {
-        TRUCKS.len() * (self.bogie.1.triangles() + 2 * self.axle.1.triangles())
+        TRUCKS.len() * (self.bogie.model.triangles() + 2 * self.axle.model.triangles())
     }
     pub(super) fn draw(&self, trucks: &[Truck], out: &mut Batch) {
         out.mover(
-            self.bogie.0,
-            self.bogie.1.clone(),
+            self.bogie.id,
+            self.bogie.model.clone(),
             trucks.iter().map(|p| p.bogie),
         );
         out.mover(
-            self.axle.0,
-            self.axle.1.clone(),
+            self.axle.id,
+            self.axle.model.clone(),
             trucks.iter().flat_map(|p| p.axles),
         );
     }

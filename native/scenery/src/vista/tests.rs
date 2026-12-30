@@ -709,3 +709,213 @@ fn picking_through_faceted_parcels_keeps_the_nearest_real_hit() {
         }
     }
 }
+
+#[test]
+fn exterior_cast_tracks_sculpted_faces_water_and_high_eyes() {
+    let site = Site::new(Vec2::ZERO, Vec2::ONE, 3.);
+    let mut recipe = Landscape {
+        river: 0.,
+        town: 0.,
+        forest: 0.,
+        rocks: 0.,
+        relief: 0.,
+        water: -10.,
+        ..Default::default()
+    };
+    let xz = vec2(45.14, -22.26);
+    let eye = vec3(xz.x, 242., xz.y);
+    let first = generate(4, site, &recipe).unwrap();
+    let (t, n, anchor) = first.exterior_hit(eye, -Vec3::Y, 0., 0., 300.).unwrap();
+    assert!(t > 240. && n.distance(Vec3::Y) < 0.0001);
+    assert!(
+        first
+            .exterior_hit(eye, -Vec3::Y, 0., 0., t - 0.01)
+            .is_none()
+    );
+    assert!(first.exterior_hit(eye, Vec3::ZERO, 0., 0., 300.).is_none());
+    assert!(
+        first
+            .exterior_hit(eye, -Vec3::Y, f32::NAN, 0., 300.)
+            .is_none()
+    );
+    recipe.brushes.push(Brush {
+        x: 48.,
+        z: -21.,
+        radius: 13.,
+        rise: 8.,
+    });
+    let hill = generate(4, site, &recipe).unwrap();
+    let (point, n) = hill.exterior_at(&anchor, 0., 0.).unwrap();
+    let height = |p| hill.terrain(p).unwrap().0;
+    assert!(point.distance(vec3(xz.x, height(xz), xz.y)) < 0.0001);
+    assert!(point.y > eye.y - t + 5.);
+    let slope = |axis| height(xz + axis * 0.001) - height(xz - axis * 0.001);
+    let expected = vec3(-slope(Vec2::X), 0.002, -slope(Vec2::Y)).normalize();
+    assert!(n.distance(expected) < 0.003, "{n:?} {expected:?}");
+    recipe.brushes[0].rise = -20.;
+    let lake = generate(4, site, &recipe).unwrap();
+    let (t, normal, water) = lake.exterior_hit(eye, -Vec3::Y, 0., 0., 300.).unwrap();
+    let (initial, _) = lake.exterior_at(&water, 0., 0.).unwrap();
+    assert!(normal.y > 0.98 && (eye.y - t - initial.y).abs() < 0.0001);
+    let (wave, n) = lake.exterior_at(&water, 0., 1.4).unwrap();
+    assert!((wave.y - initial.y).abs() > 0.001);
+    let (t, hit_n, _) = lake.exterior_hit(eye, -Vec3::Y, 0., 1.4, 300.).unwrap();
+    assert!((wave.y - (eye.y - t)).abs() < 0.0001 && n.distance(hit_n) < 0.0001);
+    assert!(hill.exterior_at(&water, 0., 0.).is_none());
+    assert!(
+        generate(5, site, &recipe)
+            .unwrap()
+            .exterior_at(&anchor, 0., 0.)
+            .is_none()
+    );
+}
+
+#[test]
+fn exterior_cast_follows_a_parcel_through_animated_affine_edits() {
+    let site = Site::new(Vec2::ZERO, vec2(24., 17.), 11.85);
+    let mut recipe = Landscape::default();
+    let scene = generate(613998, site, &recipe).unwrap();
+    let eye = vec3(1., 1.63, -16.5);
+    let dir = Vec3::NEG_Z;
+    let lot = scene.pick(eye, dir, 0., 66.).unwrap();
+    let (dist, normal, anchor) = scene.exterior_hit(eye, dir, 0., 0., 66.).unwrap();
+    let q = eye + dist * dir;
+    assert_eq!(lot.kind, "building");
+    assert!(normal.dot(dir) < -0.1 && normal.is_normalized());
+    let patch = Adjustment {
+        yaw: Some(29.),
+        pitch: Some(-17.),
+        roll: Some(10.),
+        scale: Some(0.8),
+        stretch: Some(1.25),
+        lift: Some(32.),
+        spin: Some(41.),
+        bob: Some(5.),
+        dx: Some(8.),
+        ..Default::default()
+    };
+    recipe.districts.push(District {
+        target: lot.id(),
+        area: None,
+        patch,
+        samples: Default::default(),
+    });
+    let moved = generate(613998, site, &recipe).unwrap();
+    let next = moved.parcels.iter().find(|p| p.id() == lot.id()).unwrap();
+    let part = moved.instances[next.range.start];
+    let edit = part.transform * scene.instances[lot.range.start].transform.inverse();
+    let [x, z, rate, bob] = part.motion;
+    let pivot = vec3(x, 0., z);
+    for time in [0.2, 1.6, 7.8] {
+        let spin = Quat::from_rotation_y(rate * time);
+        let lift = bob * (0.5 - 0.5 * (time * 0.86 + x * 0.23 + z * 0.19).cos());
+        let expected = pivot + spin * (edit.transform_point3(q) - pivot) + Vec3::Y * lift;
+        let expected_n = spin
+            * edit
+                .inverse()
+                .transpose()
+                .transform_vector3(normal)
+                .normalize();
+        let (p, n) = moved.exterior_at(&anchor, time, 0.).unwrap();
+        assert!(p.distance(expected) < 0.001, "{p:?} {expected:?}");
+        assert!(n.distance(expected_n) < 0.0001);
+        let (t, hit_n, _) = moved.exterior_hit(p + n * 0.03, -n, time, 0., 0.1).unwrap();
+        assert!((t - 0.03).abs() < 0.0001 && hit_n.distance(n) < 0.0001);
+    }
+    recipe.districts[0].patch.hidden = Some(true);
+    assert!(
+        generate(613998, site, &recipe)
+            .unwrap()
+            .exterior_at(&anchor, 0., 0.)
+            .is_none()
+    );
+}
+
+#[test]
+fn exterior_cast_respects_landmark_openings_placement_edits_and_erasure() {
+    let site = Site::new(Vec2::ZERO, Vec2::ONE, 3.);
+    let mut recipe: Landscape = serde_json::from_value(serde_json::json!({
+        "town":0,"forest":0,"rocks":0,"river":0,"relief":0,
+        "landmarks":[{"design":{"name":"arch","parts":[
+            {"finish":"stone","at":[-1,1,0],"form":{"kind":"box","size":[0.3,2,0.2]}},
+            {"finish":"glass","at":[1,1,0],"form":{"kind":"box","size":[0.3,2,0.2]}},
+            {"finish":"gold","at":[0,2,0],"form":{"kind":"box","size":[2.4,0.3,0.2]}}
+        ]},"placements":[{"x":0,"z":-40,"scale":2,"lift":42},{"x":15,"z":-40,"scale":2,"lift":42}]}]
+    }))
+    .unwrap();
+    let map = generate(9, site, &recipe).unwrap();
+    let base = map.assemblies[0].anchors[0].transform;
+    let eye = base.transform_point3(vec3(0., 1., 2.));
+    assert!(map.exterior_hit(eye, Vec3::NEG_Z, 0., 0., 9.).is_none());
+    let (t, n, a) = map
+        .exterior_hit(eye + Vec3::X * 2., Vec3::NEG_Z, 0., 0., 9.)
+        .unwrap();
+    assert!((t - 3.8).abs() < 0.0001 && n.distance(Vec3::Z) < 0.0001);
+    // An erased arch must not hand its contact to another copy below it,
+    // even if both were originally placed at exactly the same X,Z.
+    let mut stacked = recipe.clone();
+    stacked.landmarks[0].placements[1].x = 0.;
+    stacked.landmarks[0].placements[1].lift = 0.;
+    let pair = generate(9, site, &stacked).unwrap();
+    let (_, _, above) = pair
+        .exterior_hit(eye + Vec3::X * 2., Vec3::NEG_Z, 0., 0., 9.)
+        .unwrap();
+    let foot = pair.assemblies[0].anchors[1].transform.w_axis.truncate();
+    let (t, n, plinth) = pair
+        .exterior_hit(foot + Vec3::Y, -Vec3::Y, 0., 0., 2.)
+        .unwrap();
+    assert!((t - 1.).abs() < 0.0001 && n.distance(Vec3::Y) < 0.0001);
+    assert!(pair.exterior_at(&plinth, 0., 0.).unwrap().0.distance(foot) < 0.0001);
+    stacked.landmarks[0].placements.remove(0);
+    let one = generate(9, site, &stacked).unwrap();
+    assert!(one.exterior_at(&above, 0., 0.).is_none());
+    let copy = &mut recipe.landmarks[0].placements[0];
+    (copy.x, copy.z, copy.scale, copy.yaw, copy.spin, copy.bob) = (-8., -31., 4., 90., 45., 4.);
+    let moved = generate(9, site, &recipe).unwrap();
+    let (q, n) = moved.exterior_at(&a, 2., 0.).unwrap();
+    let origin = moved.assemblies[0].anchors[0].transform.w_axis.truncate();
+    let rise = 2. - 2. * (2. * 0.86 + origin.x * 0.23 + origin.z * 0.19).cos();
+    assert!(
+        q.distance(origin + vec3(-4., 4. + rise, -0.4)) < 0.0001 && n.distance(-Vec3::Z) < 0.0001
+    );
+    let (_, _, shifted) = moved.exterior_hit(q + n, -n, 2., 0., 2.).unwrap();
+    recipe.landmarks[0].placements.remove(0);
+    assert!(
+        generate(9, site, &recipe)
+            .unwrap()
+            .exterior_at(&shifted, 2., 0.)
+            .is_none()
+    );
+}
+
+#[test]
+fn exterior_cast_meets_unassigned_quay_stone_above_the_bank() {
+    let map = generate(
+        613998,
+        Site::new(Vec2::ZERO, vec2(24., 17.), 11.85),
+        &Landscape {
+            town: 1.,
+            river: 2.5,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let stone = map.instances[map.foundations.end..]
+        .iter()
+        .find(|i| {
+            i.piece == Piece::Stone
+                && i.seed == 0.41
+                && (i.transform.z_axis.z - 0.354).abs() < 0.0001
+        })
+        .unwrap();
+    let p = stone.transform.transform_point3(vec3(0., 0.5, 0.38));
+    let n = stone
+        .transform
+        .z_axis
+        .truncate()
+        .cross(stone.transform.x_axis.truncate())
+        .normalize();
+    let (t, hit, anchor) = map.exterior_hit(p + n * 0.01, -n, 0., 0., 0.02).unwrap();
+    assert!((t - 0.01).abs() < 0.0001 && hit.distance(n) < 0.0001);
+    assert!(map.exterior_at(&anchor, 5., 0.).unwrap().0.distance(p) < 0.0001);
+}

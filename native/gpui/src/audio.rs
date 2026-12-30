@@ -11,7 +11,7 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use dream_layers::{Depth, Method};
-use glam::{Vec2, vec2};
+use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
 use std::{
     f32::consts::PI,
     sync::{
@@ -22,8 +22,14 @@ use std::{
 };
 
 type Clip = &'static [u8];
+mod cadence;
+mod pressure;
+mod shot;
 mod tools;
+mod wav;
+pub(crate) use wav::record;
 const RATE: f64 = 24000.;
+const RELEASE: usize = 650;
 const STEPS: [Clip; 4] = [
     include_bytes!("../audio/step1.pcm"),
     include_bytes!("../audio/step2.pcm"),
@@ -31,6 +37,14 @@ const STEPS: [Clip; 4] = [
     include_bytes!("../audio/step4.pcm"),
 ];
 const SHUTTER: Clip = include_bytes!("../audio/shutter.pcm");
+// Wordless audience intake, original Sound recording trimmed to 1.82 s.
+const STARTLE: Clip = include_bytes!("../audio/startle.pcm");
+const INTAKE: Clip = include_bytes!("../audio/catch.pcm");
+const FRIGHT: Clip = include_bytes!("../audio/fright.pcm");
+const FLEE: Clip = include_bytes!("../audio/flee.pcm");
+const CLATTER: Clip = include_bytes!("../audio/clatter.pcm");
+const SCUFF: Clip = include_bytes!("../audio/scatter.pcm");
+const ROOM: Clip = include_bytes!("../audio/lounge.pcm");
 const BELL: Clip = include_bytes!("../audio/bell.pcm");
 const RAIL: Clip = include_bytes!("../audio/rail.pcm");
 const PIANO: Clip = include_bytes!("../audio/piano.pcm");
@@ -42,6 +56,7 @@ struct Voice {
     gain: Vec2,
     cursor: f64,
     speed: f64,
+    layer_tail: f32,
 }
 impl Voice {
     fn new(clip: Clip, gain: Vec2, speed: f64) -> Self {
@@ -54,6 +69,13 @@ impl Voice {
                 0.
             },
             speed,
+            layer_tail: 0.,
+        }
+    }
+    fn release(&mut self) {
+        if self.speed > 0. {
+            let end = 2 * (self.cursor as usize + RELEASE);
+            self.clip = &self.clip[..self.clip.len().min(end)];
         }
     }
     fn sample(&mut self, dt: f64, looping: bool) -> f32 {
@@ -79,7 +101,7 @@ impl Voice {
             sample
         } else {
             // Truncated foley needs a short attack and decay to avoid clicks.
-            sample * (i as f32 / 62.).min(1.) * ((n - i) as f32 / 650.).min(1.)
+            sample * (i as f32 / 62.).min(1.) * ((n - i) as f32 / RELEASE as f32).min(1.)
         }
     }
 }
@@ -88,9 +110,13 @@ impl Voice {
 struct Mix {
     piano: Vec2,
     water: Vec2,
+    room: Vec2,
     flow: f64,
     time_scale: f64,
-    effects: [Voice; 6],
+    effects: [Voice; 15],
+    rounds: cadence::Batch,
+    new_layer: bool,
+    resumed: bool,
 }
 impl Mix {
     fn emit(&mut self, clip: Clip, gain: Vec2, speed: f64) {
@@ -103,17 +129,25 @@ impl Mix {
 /// One ear never drops out completely, even at a hard pan. Suppress
 /// sound through partitions and doors, using the same boxes as sight.
 fn from(g: &Game, p: Vec2, level: f32, reach: f32) -> Vec2 {
+    source(g, p, None, level, reach)
+}
+
+fn spatial(g: &Game, b: Vec3, level: f32, reach: f32) -> Vec2 {
+    source(g, b.xz(), Some(b.y), level, reach)
+}
+
+fn source(g: &Game, p: Vec2, height: Option<f32>, level: f32, reach: f32) -> Vec2 {
     let eye = g.viewpoint();
     let diff = p - eye.p;
+    let b = xz(p, height.unwrap_or(1.32));
     let pan = diff.normalize_or_zero().dot((-heading(eye.yaw)).perp()) * 0.8;
     let a = xz(eye.p, eye.eye);
-    let b = xz(p, 1.32);
     let occluded = g
         .nav
         .solids
         .iter()
         .any(|s| s.crosses(a, b) && !s.crosses(b, b));
-    let distance2 = if g.excursion.is_some() {
+    let distance2 = if height.is_some() || g.excursion.is_some() {
         a.distance_squared(b)
     } else {
         diff.length_squared()
@@ -125,6 +159,9 @@ fn from(g: &Game, p: Vec2, level: f32, reach: f32) -> Vec2 {
 struct Listener {
     last: Option<Depth>,
     activations: u32,
+    launch: u64,
+    explosion: u64,
+    frost_seed: Option<u32>,
     flash_until: f32,
     film_stuck: bool,
     porter: bool,
@@ -132,13 +169,22 @@ struct Listener {
     step: i32,
     airborne: bool,
     projecting: bool,
+    breath_after: f32,
+    intake_after: f32,
+    rustle: Option<(f32, Vec2)>,
     shoe: [i32; CAST],
+    pressure: pressure::Pressure,
+    falls: [(bool, f32); CAST],
+    guarding: [(f32, bool); CAST],
 }
 impl Default for Listener {
     fn default() -> Self {
         Self {
             last: None,
             activations: 0,
+            launch: 0,
+            explosion: 0,
+            frost_seed: None,
             flash_until: -1.,
             film_stuck: false,
             porter: false,
@@ -146,17 +192,101 @@ impl Default for Listener {
             step: 0,
             airborne: false,
             projecting: false,
+            breath_after: 0.,
+            intake_after: 0.,
+            rustle: None,
             shoe: [0; CAST],
+            pressure: Default::default(),
+            falls: [(false, 0.); CAST],
+            guarding: [(0., false); CAST],
         }
     }
 }
 impl Listener {
+    // Play one distributed reaction per wave, only when several people
+    // actually saw the fall. A sound behind a wall is not enough.
+    fn crowd_breath(&mut self, g: &Game, mix: &mut Mix, entering: bool) {
+        let now = g.time();
+        if entering {
+            self.breath_after = now;
+            self.intake_after = now;
+            self.rustle = None;
+            return;
+        }
+        if self.rustle.is_some_and(|(t, _)| now >= t) {
+            let (_, at) = self.rustle.take().unwrap();
+            mix.emit(SCUFF, from(g, at, 0.31, 8.), 0.94);
+        }
+        // Someone close to the victim can react without a surrounding crowd.
+        if now >= self.intake_after
+            && let Some(p) = g.people.iter().find(|p| {
+                p.reaction.is_some_and(|r| {
+                    r.partner
+                        && r.start >= self.intake_after
+                        && (0.0..0.33).contains(&(now - r.start))
+                })
+            })
+        {
+            mix.emit(INTAKE, spatial(g, p.sight_point(1.49), 0.54, 5.8), 1.);
+            self.intake_after = now + 3.6;
+        }
+        if now < self.breath_after {
+            return;
+        }
+        let mut n = 0;
+        let mut level = Vec2::ZERO;
+        let mut nearest = None;
+        let mut wings = [Vec2::ZERO; 2];
+        for p in &g.people {
+            if p.reaction.is_some_and(|r| {
+                r.witnessed
+                    && r.start >= self.breath_after
+                    && (0.0..0.55).contains(&(now - r.start))
+            }) {
+                let at = from(g, p.pos, 0.30, 6.);
+                level += at;
+                let wing = &mut wings[usize::from(at.x < at.y)];
+                if wing.length_squared() < at.length_squared() {
+                    *wing = at;
+                }
+                if nearest.is_none_or(|(d, _)| at.length_squared() > d) {
+                    nearest = Some((at.length_squared(), p.pos));
+                }
+                n += 1;
+            }
+        }
+        if n >= 3 {
+            mix.emit(
+                STARTLE,
+                level * (0.47 / n as f32),
+                0.92 + 0.1 * crate::geometry::hash(g.step_no as usize) as f64,
+            );
+            // One wave, localized to real witnesses on either side. The
+            // first gasp is close and abrupt. Feet and voices fan out later.
+            let [mut near, mut far] = wings;
+            if far.length_squared() > near.length_squared() {
+                std::mem::swap(&mut near, &mut far);
+            }
+            // A single sharp cry, then panicking footsteps from across the
+            // room. Doubling and detuning a crowd reads like celebration.
+            if near.max_element() > 0.012 {
+                mix.emit(FRIGHT, near * 0.65, 0.925);
+            }
+            if far.max_element() > 0.012 {
+                mix.emit(FLEE, far * 0.87, 1.06);
+            }
+            self.rustle = nearest.map(|(_, at)| (now + 0.34, at));
+            self.breath_after = now + 2.6;
+        }
+    }
+
     fn hear(&mut self, g: &Game) -> Mix {
         let depth = g.set.depth;
         let entering = self.last != Some(depth);
         let mut mix = Mix {
             flow: g.mood.gravity.sqrt() as f64,
             time_scale: g.mood.time_scale,
+            new_layer: entering && self.last.is_some(),
             ..Default::default()
         };
         if entering && let Some(prev) = self.last {
@@ -172,9 +302,32 @@ impl Listener {
         }
         // A click persists across frames, but the sound starts once.
         // Entering a suspended room must not replay its previous action.
-        if !entering && self.activations != g.equipment.activations {
-            tools::sound(&mut mix, &g.equipment);
+        let delta = g.equipment.activations.wrapping_sub(self.activations);
+        let advanced = !entering && (1..=i32::MAX as u32).contains(&delta);
+        if advanced {
+            mix.rounds.collect(g, delta);
         }
+        let activated = advanced && g.equipment.action_sound;
+        if activated && !g.equipment.fires_round() {
+            tools::sound(&mut mix, g);
+        }
+        for sound in g.world.flight.launches_since(&mut self.launch) {
+            if !entering {
+                tools::launch(&mut mix, g, sound);
+            }
+        }
+        self.frost_contact(g, &mut mix, entering);
+        self.contacts(g, &mut mix, entering, activated);
+        self.crowd_breath(g, &mut mix, entering);
+        for blast in &g.world.flight.bursts {
+            if blast.id > self.explosion && !entering {
+                shot::burst(&mut mix, g, blast.at, blast.radius, blast.fractured);
+                if blast.furniture {
+                    mix.emit(CLATTER, spatial(g, blast.at, 0.58, 9.), 0.93);
+                }
+            }
+        }
+        self.explosion = g.world.flight.serial;
         self.activations = g.equipment.activations;
         self.last = Some(depth);
         let ring = g
@@ -251,6 +404,8 @@ impl Listener {
         self.step = step;
         self.airborne = feet > 0.;
         self.projecting = trip.is_some();
+        let pressure = g.pressure_sound();
+        let mut hunters = [Voice::default(); 2];
         let mut nearest = 4.6;
         let mut heard = None;
         let dancing = g.director.live() && g.director.current.as_ref().is_some_and(|r| r.duet());
@@ -259,14 +414,17 @@ impl Listener {
                 continue;
             }
             let foot = (a.travel * 1.34).floor() as i32;
-            let distance = a.pos.distance(g.viewpoint().p);
-            if !entering && foot != self.shoe[i] && a.gait > 0.4 && distance < nearest {
-                nearest = distance;
-                heard = Some((
-                    a.pos,
-                    (foot.wrapping_add(i as i32)).rem_euclid(4) as usize,
-                    a.hunter.is_some(),
-                ));
+            if !entering && foot != self.shoe[i] && a.gait > 0.4 {
+                let distance = a.pos.distance(g.viewpoint().p);
+                let clip = (foot.wrapping_add(i as i32)).rem_euclid(4) as usize;
+                if a.hunter.is_some() {
+                    if distance < 10. {
+                        pressure::step(g, &mut hunters, i, clip, pressure.0);
+                    }
+                } else if distance < nearest {
+                    nearest = distance;
+                    heard = Some((a.pos, clip));
+                }
             }
             self.shoe[i] = foot;
             if a.gesture == Gesture::Piano && a.seated > 0.37 && a.intent.station(&g.mood).is_some()
@@ -274,18 +432,40 @@ impl Listener {
                 mix.piano = from(g, a.pos, 0.45, 8.);
             }
         }
-        if let Some((p, i, hunt)) = heard {
-            mix.emit(
-                STEPS[i],
-                from(g, p, if hunt { 0.14 } else { 0.047 }, 2.4),
-                0.86 + 0.046 * i as f64,
-            );
+        if let Some((p, i)) = heard {
+            mix.emit(STEPS[i], from(g, p, 0.047, 2.4), 0.86 + 0.046 * i as f64);
         }
         if dancing {
             mix.piano = from(g, g.director.current.as_ref().unwrap().center, 0.42, 10.);
         }
-        if g.mood.fire || g.hunted() {
+        // An ensemble is audible only in a populated reception. Keep the
+        // hush after an incident for as long as witnesses are reacting.
+        let shocked = g
+            .people
+            .iter()
+            .any(|p| p.reaction.is_some_and(|r| r.witnessed || r.loud));
+        if g.mood.fire || g.hunted() || shocked {
             mix.piano = Vec2::ZERO;
+        }
+        if g.set.room().is_none() && !g.mood.fire && !shocked {
+            let (count, center) = g
+                .people
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| g.alive(*i) && a.pos.distance_squared(g.viewpoint().p) < 144.)
+                .fold((0_u32, Vec2::ZERO), |(n, p), (_, a)| (n + 1, p + a.pos));
+            if count >= 3 {
+                let gain =
+                    if dancing { 0.033 } else { 0.081 } * ((count - 2) as f32 * 0.12).min(1.);
+                mix.room = from(g, center / count as f32, gain, 10.);
+            }
+        }
+        self.pressure
+            .hear(g, &mut mix, entering, pressure, g.brass_contact());
+        for v in hunters {
+            if !v.clip.is_empty() {
+                mix.emit(v.clip, v.gain, v.speed);
+            }
         }
         if mix.flow > 0. {
             let placed = g
@@ -315,11 +495,13 @@ impl Listener {
 }
 
 struct Mixer {
-    playing: [Voice; 16],
+    playing: [Voice; 24],
+    gunfire: cadence::Gunfire,
     next: usize,
     water: Voice,
     piano: Voice,
-    target: [Vec2; 2],
+    target: [Vec2; 3],
+    lounge: [Voice; 2],
     master: f32,
     dt: f64,
     time_scale: f64,
@@ -327,21 +509,57 @@ struct Mixer {
 impl Mixer {
     fn new(rate: u32) -> Self {
         Self {
-            playing: [Voice::default(); 16],
+            playing: [Voice::default(); 24],
+            gunfire: Default::default(),
             next: 0,
             water: Voice::new(WATER, Vec2::ZERO, 1.),
             piano: Voice::new(PIANO, Vec2::ZERO, 1.),
-            target: [Vec2::ZERO; 2],
+            target: [Vec2::ZERO; 3],
+            lounge: [
+                Voice::new(ROOM, Vec2::ZERO, 1.),
+                Voice {
+                    cursor: RATE * 5.75,
+                    ..Voice::new(ROOM, Vec2::ZERO, 1.)
+                },
+            ],
             master: 0.,
             dt: RATE / rate as f64,
             time_scale: 1.,
         }
     }
+    fn clear_effects(&mut self) {
+        self.playing.fill(Voice::default());
+        self.gunfire = Default::default();
+    }
     fn update(&mut self, m: Mix) {
-        self.target = [m.water, m.piano];
+        // Pause and resume can both happen before the callback next runs.
+        if m.resumed {
+            self.clear_effects();
+        }
+        self.target = [m.water, m.piano, m.room];
         self.time_scale = m.time_scale;
         self.water.speed = m.flow;
+        if m.new_layer {
+            // Drop queued attacks. Fade the old room on the device clock,
+            // even when the new room runs at 5% speed.
+            for v in &mut self.playing {
+                if v.cursor == 0. {
+                    *v = Voice::default();
+                } else {
+                    v.layer_tail = RELEASE as f32;
+                }
+            }
+            self.gunfire.release();
+        }
+        self.gunfire.push(m.rounds);
         for voice in m.effects.into_iter().filter(|v| !v.clip.is_empty()) {
+            // Short, frequent steps and cases should reuse finished slots
+            // before cutting across a longer reaction.
+            if !self.playing[self.next].clip.is_empty()
+                && let Some(i) = self.playing.iter().position(|v| v.clip.is_empty())
+            {
+                self.next = i;
+            }
             self.playing[self.next] = voice;
             self.next = (self.next + 1) % self.playing.len();
         }
@@ -356,9 +574,13 @@ impl Mixer {
         // respond at the device rate, including in the slowest dream.
         let fade = self.dt as f32;
         let dt = self.dt * self.time_scale;
-        if !on && self.master == 0. {
-            out.fill(T::from_sample(0.));
-            return;
+        if !on {
+            self.gunfire.release();
+            if self.master == 0. {
+                self.clear_effects();
+                out.fill(T::from_sample(0.));
+                return;
+            }
         }
         for frame in out.chunks_exact_mut(channels) {
             self.master =
@@ -373,14 +595,43 @@ impl Mixer {
                 if self.piano.gain.length_squared() > 1e-8 {
                     sum += self.piano.gain * self.piano.sample(dt, true);
                 }
-                for v in &mut self.playing {
-                    if !v.clip.is_empty() {
-                        sum += v.gain * v.sample(dt, false);
+                for (voice, pan) in self.lounge.iter_mut().zip([vec2(1., 0.23), vec2(0.23, 1.)]) {
+                    let rate = if self.target[2] == Vec2::ZERO {
+                        0.0018
+                    } else {
+                        0.00028
+                    };
+                    voice.gain += (self.target[2] * pan - voice.gain) * fade * rate;
+                    if voice.gain.length_squared() > 1e-9 {
+                        sum += voice.gain * voice.sample(dt, true);
                     }
                 }
+                for v in &mut self.playing {
+                    if !v.clip.is_empty() {
+                        let mut gain = v.gain;
+                        if v.layer_tail > 0. {
+                            v.layer_tail -= fade;
+                            if v.layer_tail <= 0. {
+                                *v = Voice::default();
+                                continue;
+                            }
+                            gain *= v.layer_tail / RELEASE as f32;
+                        }
+                        sum += gain * v.sample(dt, false);
+                    }
+                }
+                sum += self.gunfire.sample(dt);
                 sum *= self.master;
             }
-            let value = sum.clamp(Vec2::splat(-0.94), Vec2::splat(0.94));
+            // Overlapping reports and landings can exceed the old hard clip.
+            // A linked soft knee keeps their stereo image and tends to 0.94.
+            let peak = sum.abs().max_element();
+            let value = if peak > 0.76 {
+                let over = peak - 0.76;
+                sum * ((0.76 + 0.18 * over / (0.18 + over)) / peak)
+            } else {
+                sum
+            };
             if channels == 1 {
                 frame[0] = T::from_sample((value.x + value.y) * 0.5);
             } else {
@@ -388,6 +639,9 @@ impl Mixer {
                 frame[1] = T::from_sample(value.y);
                 frame[2..].fill(T::from_sample(0.));
             }
+        }
+        if !on && self.master == 0. {
+            self.clear_effects();
         }
     }
 }
@@ -476,7 +730,8 @@ impl Audio {
         self.output = None;
         self.listener = Listener::default();
     }
-    pub fn silence(&self) {
+    pub fn silence(&mut self) {
+        self.listener.pressure = Default::default();
         if let Some(out) = &self.output {
             out.live.store(false, Ordering::Relaxed);
         }
@@ -490,15 +745,32 @@ impl Audio {
     }
     pub fn tick(&mut self, g: &Game) {
         if !g.started || g.r.outcome != 0 || matches!(g.mode, Mode::Notes(_) | Mode::Paused) {
+            self.listener.activations = g.equipment.activations;
             self.silence();
             return;
         }
-        let mix = self.listener.hear(g);
+        let previous = (
+            self.listener.last,
+            self.listener.activations,
+            self.listener.launch,
+            self.listener.pressure,
+        );
+        let mut mix = self.listener.hear(g);
         if self.muted {
             return;
         }
         let out = self.output.get_or_insert_with(Output::open);
-        let _ = out.tx.try_send(mix);
+        mix.resumed = !out.live.load(Ordering::Relaxed);
+        if out.tx.try_send(mix).is_err() {
+            // Retry from simulation history, never block the game thread.
+            (
+                self.listener.last,
+                self.listener.activations,
+                self.listener.launch,
+                self.listener.pressure,
+            ) = previous;
+            return;
+        }
         out.live.store(true, Ordering::Relaxed);
     }
 }
@@ -506,6 +778,30 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_gasps_once_only_after_seeing_someone_fall() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let mut ear = Listener::default();
+        let mut gasp = |g: &Game| ear.hear(g).effects.iter().any(|v| v.clip == STARTLE);
+        assert!(!gasp(&g));
+        g.startle_at(xz(g.camera.p, 1.3), true);
+        g.advance(0.24);
+        assert!(!gasp(&g));
+        g.rule("kill('Julian')", 0).unwrap();
+        assert!(!gasp(&g));
+        g.advance(0.34);
+        assert!(gasp(&g));
+        assert!(!gasp(&g));
+        assert!(
+            !Listener::default()
+                .hear(&g)
+                .effects
+                .iter()
+                .any(|v| v.clip == STARTLE)
+        );
+    }
 
     #[test]
     fn scene_audio_tracks_movement_and_focus_without_an_output_device() {

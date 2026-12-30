@@ -184,8 +184,16 @@ function spindle(a,b,bands) {
     const dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2];
     const length=Math.hypot(dx,dy,dz);
     const angles=[Math.atan2(Math.hypot(dx,dz),dy)*180/Math.PI,Math.atan2(dx,dz)*180/Math.PI,0];
-    return bands.map(([finish,start,end,r,tip=r])=>{
-        const low=length*start, high=length*end;
+    // A turned collar over a full-length core often ends flush. Give the
+    // outermost band ownership of each end cap, even if authored first.
+    return bands.map(([finish,start,end,r,tip=r],i)=>{
+        const covered=(edge,radius,outer)=>bands.some((b,j)=>{
+            const other=b[outer]??b[3];
+            return edge===b[outer-2] && (other>radius || (other===radius && j>i));
+        });
+        const recess=Math.min(.0015,Math.max(0,length*(end-start)*.07));
+        const low=length*start+(covered(start,r,3)?recess:0);
+        const high=length*end-(covered(end,tip,4)?recess:0);
         const bevel=Math.min(.005,Math.abs(high-low)*.14);
         const p=turn(finish,[[0,low],[r*.93,low],[r,low+bevel],[tip,high-bevel],[tip*.93,high],[0,high]],a,angles);
         turnedAxes.set(p,[a,b]);

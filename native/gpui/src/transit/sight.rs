@@ -1,11 +1,13 @@
 //! An anamorphic picture is complete when its edges actually line up.
 //! Addresses refer to joint, rod and sample on that rod, so edits and joint
 //! animation affect the observed result without running script in the frame.
-use super::{Fleet, Game, Joint, Quat, Spec, Vec3};
+use super::{Fleet, Game, Joint, Mat4, Mesh, Quat, Run, Spec, Vec3};
+use crate::dynamics::facets::{FacePoint, Facets};
 use crate::{data::xz, game::Mode, navigation::Solid, stage::Camera};
 use anyhow::{Context, Result, ensure};
 use dream_scenery::design::Shape;
 use serde::Deserialize;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 type Pin = [u8; 3];
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -206,25 +208,6 @@ impl Alignment {
     }
 }
 
-// A collision box can fill a hole or omit an entire non-solid screen.
-// Transform the segment once per pose, then test both sides of opaque faces.
-fn crosses_triangle(start: Vec3, delta: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
-    let (u, v) = (b - a, c - a);
-    let h = delta.cross(v);
-    let det = u.dot(h);
-    if det.abs() < 1e-9 {
-        return false;
-    }
-    let offset = start - a;
-    let x = offset.dot(h) / det;
-    if !(0. ..=1.).contains(&x) {
-        return false;
-    }
-    let q = offset.cross(u);
-    let y = delta.dot(q) / det;
-    y >= 0. && x + y <= 1. && (0. ..1.).contains(&(v.dot(q) / det))
-}
-
 // Match render/hotel.wgsl::flexVertex before applying the rigid pose.
 fn flex_vertex(v: Vec3, j: &Joint, phase: f32) -> Vec3 {
     let h = (v.y - j.pivot[1]).abs();
@@ -235,56 +218,148 @@ fn flex_vertex(v: Vec3, j: &Joint, phase: f32) -> Vec3 {
     v + Vec3::new(0.8 * x.sin(), 0., 0.6 * z.sin()) * gain
 }
 
+/// A mesh ID follows the model across route and speed edits. Rebuilding
+/// the mesh disarms it. The frame identifies the copy and joint. Keep
+/// barycentric weights so a bending triangle carries the mark with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FleetAnchor {
+    mesh: u64,
+    frame: usize,
+    point: FacePoint,
+}
+
+impl Run {
+    // Train wheelsets have independent poses. Number the two frame arrays
+    // separately so adding a coach cannot move an existing axle's address.
+    fn surfaces(&self, gear: bool) -> impl Iterator<Item = (usize, (&Mesh, Mat4))> {
+        let body = self.frames().map(|(m, f)| (m, f.to)).enumerate();
+        let trucks = self
+            .model
+            .gear
+            .iter()
+            .filter(move |_| gear)
+            .flat_map(|g| g.frames(&self.trucks))
+            .enumerate();
+        body.chain(trucks)
+    }
+}
+
+// Shared by every copy and tick, including repeated shots on the same
+// train. Cache only small local bounds, never a model or an animated pose.
+fn facets(mesh: &Mesh) -> Rc<Facets> {
+    thread_local! {
+        static CACHE: RefCell<BTreeMap<u64,Rc<Facets>>> = const { RefCell::new(BTreeMap::new()) };
+    }
+    CACHE.with_borrow_mut(|map| {
+        if let Some(bounds) = map.get(&mesh.id) {
+            return bounds.clone();
+        }
+        if map.len() >= 32 {
+            map.pop_first();
+        }
+        let bounds = Rc::new(Facets::new(&mesh.model));
+        map.insert(mesh.id, bounds.clone());
+        bounds
+    })
+}
+
+fn bend(flex: Option<(&Joint, f32)>) -> impl Fn(Vec3) -> Vec3 + Copy {
+    move |v| flex.map_or(v, |(j, phase)| flex_vertex(v, j, phase))
+}
+
+enum Query<'a> {
+    Sight(Option<&'a str>),
+    Surface,
+}
+
 impl Fleet {
     /// Ignore only the design whose own seams are being aligned. Collision
     /// settings do not determine which surfaces a camera can see through.
     pub(crate) fn clear_ray(&self, eye: Vec3, p: Vec3, except: Option<&str>) -> bool {
+        self.cast(eye, p - eye, 1., Query::Sight(except)).is_none()
+    }
+
+    /// Nearest surface in metres. Transparent panes still have a physical
+    /// surface even though a sightline passes through them.
+    pub(crate) fn surface_hit(
+        &self,
+        eye: Vec3,
+        unit: Vec3,
+        limit: f32,
+    ) -> Option<(f32, Vec3, FleetAnchor)> {
+        if !eye.is_finite() || !limit.is_finite() || limit <= 0. {
+            return None;
+        }
+        self.cast(eye, unit.try_normalize()?, limit, Query::Surface)
+    }
+
+    /// Sample the same side of the current triangle, even after it turns away.
+    pub(crate) fn surface_at(&self, hit: &FleetAnchor) -> Option<(Vec3, Vec3)> {
+        let (r, m, f) = self.runs.iter().find_map(|r| {
+            let (_, (m, f)) = r
+                .surfaces(true)
+                .find(|(i, (m, _))| *i == hit.frame && m.id == hit.mesh)?;
+            Some((r, m, f))
+        })?;
+        let (p, n) = hit.point.sample(&m.model, bend(r.flex(m)))?;
+        Some((
+            f.transform_point3(p),
+            f.transform_vector3(n).try_normalize()?,
+        ))
+    }
+
+    fn cast(
+        &self,
+        eye: Vec3,
+        ray: Vec3,
+        mut limit: f32,
+        query: Query<'_>,
+    ) -> Option<(f32, Vec3, FleetAnchor)> {
+        let p = eye + ray * limit;
         let (lo, hi) = (eye.min(p), eye.max(p));
-        self.runs
-            .iter()
+        let sight = matches!(query, Query::Sight(_));
+        let mut best = None;
+        for r in &self.runs {
+            if let Query::Sight(Some(name)) = query
+                && r.spec.name.eq_ignore_ascii_case(name)
+            {
+                continue;
+            }
             // A delayed run is already drawn at its initial pose.
-            .filter(|r| except.is_none_or(|name| !r.spec.name.eq_ignore_ascii_case(name)))
-            .all(|r| {
-                r.frames().all(|(m, f)| {
-                    let flex = m.joint.map(|i| &r.spec.joints[i]).filter(|j| j.flex > 0.);
-                    let pad = flex.map_or(0., |j| j.flex);
-                    // Motion and joint scales are uniform. Reject remote meshes
-                    // against the segment's bounds before inverting each pose.
-                    let center = f.to.transform_point3(m.center);
-                    let radius_sq = (m.radius + pad).powi(2) * f.to.x_axis.length_squared();
-                    if center.distance_squared(center.clamp(lo, hi)) > radius_sq {
-                        return true;
+            for (frame, (m, f)) in r.surfaces(!sight) {
+                let flex = r.flex(m);
+                let pad = flex.map_or(0., |(j, _)| j.flex);
+                // Motion and joint scales are uniform. Reject remote meshes
+                // against the segment's bounds before inverting each pose.
+                let center = f.transform_point3(m.center);
+                let radius_sq = (m.radius + pad).powi(2) * f.x_axis.length_squared();
+                if center.distance_squared(center.clamp(lo, hi)) > radius_sq {
+                    continue;
+                }
+                let inv = f.inverse();
+                let start = inv.transform_vector3(eye - f.w_axis.truncate());
+                let dir = inv.transform_vector3(ray);
+                let bounds = Solid::new(m.center, (m.half + Vec3::splat(pad + 1e-5)) * 2.);
+                if !bounds.crosses(start, start + dir * limit) {
+                    continue;
+                }
+                if let Some((distance, normal, point)) =
+                    facets(m).cast(&m.model, [start, dir], limit, pad, sight, bend(flex))
+                {
+                    let hit = FleetAnchor {
+                        mesh: m.id,
+                        frame,
+                        point,
+                    };
+                    best = Some((distance, f.transform_vector3(normal).normalize(), hit));
+                    if sight {
+                        return best;
                     }
-                    let inv = f.to.inverse();
-                    let start = inv.transform_point3(eye);
-                    let end = inv.transform_point3(p);
-                    if !Solid::new(m.center, (m.half + Vec3::splat(pad)) * 2.).crosses(start, end) {
-                        return true;
-                    }
-                    let phase = flex.map_or(0., |j| {
-                        std::f32::consts::TAU * j.frequency * r.age.max(0.) as f32
-                            + j.phase.to_radians()
-                    });
-                    for part in &m.model.parts {
-                        // Keep the same opacity test as geometry::translucent.
-                        if part.color[3] < 0.999
-                            || matches!(dream_scenery::material_id(&part.material), 15 | 17 | 18)
-                        {
-                            continue;
-                        }
-                        let vertex = |i: u32| {
-                            let v = Vec3::from(part.vertices[i as usize].position);
-                            flex.map_or(v, |j| flex_vertex(v, j, phase))
-                        };
-                        for tri in part.indices.as_chunks::<3>().0 {
-                            if crosses_triangle(start, end - start, tri.map(vertex)) {
-                                return false;
-                            }
-                        }
-                    }
-                    true
-                })
-            })
+                    limit = distance;
+                }
+            }
+        }
+        best
     }
 }
 
@@ -445,3 +520,7 @@ mod tests {
         assert_eq!(g.mood.gravity, 0.5);
     }
 }
+
+#[cfg(test)]
+#[path = "surface_pick.rs"]
+mod surface_pick;

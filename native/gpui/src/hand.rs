@@ -1,16 +1,23 @@
 //! First-person tools. All solid meshes are built once in grip space.
 //! Only their poses and the short-lived light and mist change each frame.
+mod action;
+pub(crate) use action::{Action, draw_brass};
+mod brace;
 mod extinguisher;
+mod fittings;
 mod form;
+pub(crate) use fittings::fit as finish_design;
 mod glove;
 mod hammer;
 mod lantern;
 mod pistol;
+pub(crate) mod report;
 
 use crate::{
     equipment::Tool,
     geometry::{Batch, Paint, Shape, hash, transform},
 };
+pub(crate) use brace::Brace;
 use form::Model;
 use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -35,8 +42,10 @@ thread_local! {
         m.turn(STEEL,Vec3::ZERO,Vec3::Y,&[(56.,0.01),(56.,19.),(64.,21.),(80.,25.),(80.,0.01)]);
         m.finish()
     };
-    static SLEEVE:Model=glove::sleeve();
+    static SLEEVE:Model=glove::sleeve(370.);
     static PISTOL:Model=pistol::build();
+    static CYLINDER:Model=pistol::cylinder();
+    static SPUR:Model=pistol::hammer();
     static LANTERN:Model=lantern::build(false);
     static LIT:Model=lantern::build(true);
     static FLAME:Model=lantern::flame();
@@ -45,19 +54,53 @@ thread_local! {
     static HAMMER:Model=hammer::build();
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw(
-    batch: &mut Batch,
+struct Grip {
+    pose: Mat4,
+    wrist: Quat,
+    active: bool,
+    age: f32,
+}
+impl Grip {
+    fn outlet(&self, tool: Tool) -> Mat4 {
+        let tip = match tool {
+            Tool::Pistol => pistol::MUZZLE,
+            Tool::Lantern => lantern::WICK,
+            _ => Vec3::ZERO,
+        };
+        self.pose * Mat4::from_translation(tip * 0.001)
+    }
+}
+
+pub(crate) fn pistol_outlet(
+    lens: Mat4,
+    clock: f32,
+    stride: f32,
+    movement: f32,
+    held: &crate::equipment::Equipment,
+) -> Mat4 {
+    grip(lens, Tool::Pistol, clock, stride, movement, held).outlet(Tool::Pistol)
+}
+
+fn grip(
     lens: Mat4,
     tool: Tool,
     clock: f32,
     stride: f32,
     movement: f32,
-    recoil: f32,
-    active: bool,
-) {
+    held: &crate::equipment::Equipment,
+) -> Grip {
+    let recoil = held.recoil;
+    let active = match tool {
+        Tool::Extinguisher => recoil > 0.,
+        _ => held.active,
+    };
+    let age = if held.report.emission(0).is_some() {
+        held.report.age()
+    } else {
+        1.
+    };
     let (mut hand, mut yaw, mut pitch, mut roll) = match tool {
-        Tool::Pistol => (vec3(0.132, -0.139, -0.382), 0., 0., -0.075),
+        Tool::Pistol => (report::GRIP, 0., 0., report::ROLL),
         Tool::Lantern => (vec3(0.174, -0.115, -0.415), 0.32, 0., -0.055),
         Tool::Extinguisher => (vec3(0.167, -0.117, -0.410), 0., 0., -0.026),
         Tool::Hammer => (vec3(0.149, -0.142, -0.427), 0.082, -0.042, -0.051),
@@ -80,11 +123,13 @@ pub fn draw(
     match tool {
         Tool::Pistol => {
             (yaw, pitch) = aim(pistol::MUZZLE);
-            let kick = (t * PI).sin().max(0.) * (-4.9 * t).exp() * 4.5;
-            pitch += 0.305 * kick + 0.028 * (TAU * t).sin().min(0.);
-            hand += vec3(0.009, 0.013, 0.039) * kick;
-            roll -= 0.085 * kick;
-            wrist = Quat::from_rotation_x(-0.19 * kick);
+            let action = report::Stroke::new(age);
+            pitch += action.lift * 0.485;
+            yaw -= action.lift * 0.058;
+            hand += vec3(0.009, 0.016, 0.048) * action.thrust;
+            hand.y += 0.008 * action.lift;
+            roll -= 0.16 * action.lift;
+            wrist = Quat::from_rotation_x(-0.35 * action.lift);
         }
         Tool::Hammer => {
             let strike = (PI * t.powf(0.68)).sin().max(0.).powi(3);
@@ -109,6 +154,31 @@ pub fn draw(
     }
     let pose = lens
         * Mat4::from_rotation_translation(Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll), hand);
+    Grip {
+        pose,
+        wrist,
+        active,
+        age,
+    }
+}
+
+pub fn draw(
+    batch: &mut Batch,
+    lens: Mat4,
+    tool: Tool,
+    clock: f32,
+    stride: f32,
+    movement: f32,
+    held: &crate::equipment::Equipment,
+) -> Mat4 {
+    let held_pose = grip(lens, tool, clock, stride, movement, held);
+    let outlet = held_pose.outlet(tool);
+    let Grip {
+        pose,
+        wrist,
+        active,
+        age,
+    } = held_pose;
     // Counter-rotate around the actual cuff. The hammer can follow through
     // without kicking the forearm above the wrist and into the field of view.
     let sleeve = pose * Mat4::from_rotation_translation(wrist, glove::WRIST - wrist * glove::WRIST);
@@ -116,9 +186,30 @@ pub fn draw(
     match tool {
         Tool::Pistol => {
             PISTOL.with(|g| g.draw(batch, pose));
-            if t < 0.42 {
-                flash(batch, pose, t);
-            }
+            // The cylinder advances with the return of the hammer. One
+            // sixth-turn lands on the same fluting as the original pose.
+            let cycle = report::ease(0.045, 0.204, age);
+            let pivot = |p: Vec3, q: Quat| pose * Mat4::from_rotation_translation(q, p - q * p);
+            CYLINDER.with(|g| {
+                g.draw(
+                    batch,
+                    pivot(
+                        vec3(0., 0.055, 0.),
+                        Quat::from_rotation_z((cycle - 1.) * TAU / 6.),
+                    ),
+                )
+            });
+            SPUR.with(|g| {
+                g.draw(
+                    batch,
+                    pivot(
+                        vec3(0., 0.054, 0.009),
+                        Quat::from_rotation_x(-0.64 * (1. - cycle)),
+                    ),
+                )
+            });
+            held.report.vent(batch, outlet, 0);
+            report::cylinder(batch, pose, age);
         }
         Tool::Hammer => HAMMER.with(|g| g.draw(batch, pose)),
         Tool::Lantern => {
@@ -126,7 +217,7 @@ pub fn draw(
             lamp.with(|g| g.draw(batch, pose));
             if active {
                 let breath = 1. + 0.07 * (clock * 13.).sin() + 0.035 * (clock * 21.).sin();
-                let flame = pose * Mat4::from_translation(lantern::WICK * 0.001);
+                let flame = outlet;
                 FLAME.with(|g| g.draw(batch, flame * Mat4::from_scale(vec3(1., breath, 1.))));
                 haze(
                     batch,
@@ -152,6 +243,7 @@ pub fn draw(
             }
         }
     }
+    outlet
 }
 
 // The hotel's ash material supplies soft edges. HDR tints feed its normal
@@ -164,55 +256,6 @@ fn haze(batch: &mut Batch, pose: Mat4, p: Vec3, w: f32, h: f32, angle: f32, rgba
         Paint(rgba, [0.6, 0., 0., 32.]),
         HELD,
     );
-}
-
-fn flash(batch: &mut Batch, pose: Mat4, t: f32) {
-    let tip = pose * Mat4::from_translation(pistol::MUZZLE * 0.001);
-    if t < 0.21 {
-        let s = 0.84 * (1. - t / 0.21).sqrt();
-        let origin = vec3(0., 0., -0.035 * s);
-        haze(
-            batch,
-            tip,
-            origin,
-            0.28 * s,
-            0.26 * s,
-            0.,
-            [2.2, 1.05, 0.25, 0.70],
-        );
-        for i in 0..9 {
-            let a = i as f32 * TAU / 9. + t * 0.77;
-            let len = s * (0.028 + 0.063 * hash(25 + i));
-            let p = origin + vec3(a.cos(), a.sin(), -0.76) * len * 0.66;
-            haze(batch, tip, p, len * 2.2, 0.016 * s, a, [4., 1.9, 0.5, 0.83]);
-        }
-        haze(
-            batch,
-            tip,
-            origin,
-            0.125 * s,
-            0.13 * s,
-            0.,
-            [4.7, 3.7, 2.2, 0.99],
-        );
-    }
-    for i in 0..7 {
-        let v = vec3(
-            0.13 * (hash(i) - 0.5),
-            0.12 * hash(i + 32),
-            -0.35 * hash(i + 74),
-        );
-        let w = 0.046 + t * 0.15;
-        haze(
-            batch,
-            tip,
-            v * t,
-            w,
-            w * 1.26,
-            0.,
-            [0.76, 0.79, 0.85, (0.42 - t) * 0.21],
-        );
-    }
 }
 
 fn spray(batch: &mut Batch, pose: Mat4, clock: f32) {

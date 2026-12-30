@@ -7,8 +7,11 @@ use crate::{
 mod aim;
 pub(crate) use aim::Aim;
 
-const INTERACTION: &str = r#"A thing for ME to use belongs in my hand. equip("pistol") for a gun, equip("lantern"), equip("hammer"), equip("extinguisher"), unequip(). These are functional, visible first-person tools. For anything else invent it with wield("name",parts,"JS on each click"). Use the SAME part constructors as craft, e.g. lathed surfaces, detailed spindle bands, loops of glass inlays. Centre the full shape above a grip. It auto-fits to 29cm. On-use code is a self-contained string (≤2400 bytes, no captured variables). It gets hit={x,y,z,who,contact,uses} where who is the nearest visible person's name or null, contact indicates a physical hit, uses is the number of prior clicks, starting at 0, including attempts which had no effect. For scenery hit may also have aimedFixture, aimedProp={name,x,z}, aimedOutside or aimedLandmark. Use removeProp or alter on these. Example action body: if(hit.who) douse(hit.who); else if(hit.contact) soak(hit.x,hit.z,1). Invent the actual behaviour requested.
-For a person's clothes use igniteGuest("Julian") and douse("Julian"). kill("Julian") makes the groom drop dead, revive("Julian") brings him back. Pass the actual target's name or role. ignite(x,z,y) burns a stationary location only. Never approximate a person with coordinates or an unrelated action.
+const INTERACTION: &str = r#"A thing for ME to use belongs in my hand. equip("pistol") for an ordinary handgun only, equip("lantern"), equip("hammer"), equip("extinguisher"), unequip(). These are functional, visible first-person tools. For anything else invent it with wield("name",parts,"JS on each click"). Use the SAME part constructors as craft, e.g. lathed surfaces, detailed spindle bands, loops of glass inlays. Centre the full shape above a grip. It auto-fits to 29cm. For long or two-handed devices use wield(name,parts,onUse,{length:.9}) with +Y up, -Z FORWARD, length .3–1.45m fitted end-to-end, optional grip:[x,y,z] (trigger hand) and muzzle:[x,y,z] on the axis, both in ORIGINAL design units. For a specific or automatic gun create its distinctive complete form, use wield(name,parts,firearm({rate:9,impulse:.78}),{length:.9,grip:[0,-.08,.15],muzzle:[0,0,-.5]}). firearm() is a native trigger object, not a string. rate 1 to 15 repeats while held in dream seconds, 0 single. impulse .15 to 2 drives recoil and strikes. Automatics with a flat-sided metal receiver can cycle and throw brass; eject:false for caseless. No need to script hits or flashes.
+Craft functional proportions. The player sees the REAR looking down -Z. Keep the stock short behind the grip, a clear sightline, shaped foregrip and butt, small stepped barrels, sights and contrast in the fittings. Layer dark steel, wood, inset enamel and precision highlights. Avoid bulky endcaps. Keep a launcher bore radius around .05m fitted. Aim out the FRONT. For a moving mechanism include joint([parts],{pivot:[x,y,z],axis:[0,1,0],spin:50}) inside the wield parts (degrees/s, optional swing:20,frequency:.6). Use real bearings and connect every moving assembly to the fixed handle. For orbiting rings, nest smaller hoops inside a yoke via crossing pivot pins, slim engraved brass, dark inlay, jewels, radii <=.16m. Leave the muzzle forward of all rotating pieces. At most 48 parts, 16 joints.
+For arbitrary behavior use a string instead. On-use code is a self-contained string (≤2400 bytes, no captured variables). It gets hit={x,y,z,who,contact,uses} where who is the nearest visible person's name or null, contact indicates a physical hit, uses is the number of prior clicks, starting at 0, including attempts which had no effect. For scenery hit may also have aimedFixture, aimedProp={name,x,z}, aimedOutside or aimedLandmark. Use removeProp or alter on these. Example action body: if(hit.who) douse(hit.who); else if(hit.contact) soak(hit.x,hit.z,1). fracture({x,y,z},radius) cuts a real opening in nearby walls and screens (0.08–8 m, radius 1.55 at y=1.15 for a walkable passage). On click, use if(hit.contact) fracture(hit,1.6).
+Invent mechanics as well as looks. launch({speed:18,gravity:.08,life:4,radius:.055,trail:"orb",color:0xffad57,bounces:0},"JS on impact") fires from the muzzle toward your aim, or from/to explicit {x,y,z}. Options optional, m/s .25–120, local gravity factor -4..4, seconds .05–12, visual radius .012–.22, trail jet/orb/dart/none, up to 6 bounces. The string gets NEW hit (who, uses, x,y,z, normal, direction, seconds, kind guest/body/room/motion/outside/water/air on expiry). No captured variables, launch or scheduling in impacts. blast(point,radius=3,force=1) sends a shockwave, affects guests, knocks loose bodies and breaks real partitions. Radius .25–12, force .05–3. For a requested launcher invent a long braced device. Put launch({speed:22,gravity:0,trail:'jet'},'blast(hit,3)') INSIDE its onUse code. blast handles its own wall damage; don't also call fracture. No explosion until fired. For a magic seed an impact could grow a tree or change a rule. Invent the actual behaviour requested.
+For any physical surface use igniteSurface(hit) on click or impact. The fire follows the actual face, moving body or guest. Use ignite(x,z,y) at a known surface. For a person's clothes use igniteGuest("Julian") and douse("Julian"). kill("Julian") makes the groom drop dead, revive("Julian") brings him back. Pass the actual target's name or role. ignite(x,z,y) burns a stationary location only. Never approximate a person with coordinates or an unrelated action.
 You can write original JavaScript with loops, functions, Math and arrays to combine operations and design missing things. Up to 12 KiB. Call rewrite_world, inspect errors, correct your code and retry. Each evaluation including later triggers and tool use has a fresh world snapshot: dream.seed, dream.time, dream.guests, player={x,y,z,dx,dy,dz}, ahead(metres,right=0) returns {x,y,z}. For pointing or relative placement the player pose stays at submission. Tool clicks always use the new pose. guest("name or role") returns {name,role,x,y,z,alive,burning}. Use positions at submission for "this"/"there". Write via helpers or w, never mutate the snapshot. No host APIs."#;
 
 const CLOCK: &str = "timeScale(rate) sets w.timeScale in this layer, 0.05 to 3. Use timeScale(.2) for 20% speed or timeScale(1) to restore normal time. Timers, motion, train and performances all count dream seconds. One dream second takes five real seconds at .2. Gravity is independent. Combine both in one body if requested. Use weight 0 for time alone.
@@ -264,8 +267,26 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
         if !self.mood.environment.motion.is_empty() {
             brief["environment"]["motion"] = self.fleet.summary();
         }
+        // Keep native trajectories out of the world overview. Count only
+        // settings that actually moved or broke.
+        fn service(patch: &mut serde_json::Value) {
+            if let Some(spill) = patch.get_mut("spill")
+                && let Some(kicks) = spill["kicks"].as_array()
+            {
+                *spill = serde_json::json!({
+                    "scattered": kicks.len(),
+                    "shattered": kicks.iter().filter(|k| k["broken"] == true).count(),
+                });
+            }
+        }
+        if let Some(fixes) = brief["fixes"].as_object_mut() {
+            fixes.values_mut().for_each(service);
+        }
         for list in ["props", "removed"] {
             for prop in brief[list].as_array_mut().unwrap() {
+                if let Some(finish) = prop.get_mut("finish") {
+                    service(finish);
+                }
                 if let Some(design) = prop.as_object_mut().unwrap().remove("design") {
                     prop["name"] = design["name"].clone();
                 }

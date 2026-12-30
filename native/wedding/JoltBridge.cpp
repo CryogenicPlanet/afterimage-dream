@@ -146,6 +146,16 @@ int32_t vows_detach(int32_t parent,float x,float y,float z,float radius,float ha
     return addBody(settings);
 }
 
+int32_t vows_impulse(int32_t handle,float ix,float iy,float iz,float px,float py,float pz) {
+    if (!world || !std::isfinite(ix+iy+iz+px+py+pz)) return 0;
+    const auto it=world->boxes.find(handle);
+    if (it==world->boxes.end()) return 0;
+    auto &bodies=world->physics.GetBodyInterface();
+    if (bodies.GetMotionType(it->second)!=EMotionType::Dynamic) return 0;
+    bodies.AddImpulse(it->second,Vec3(ix,iy,iz),RVec3(px,py,pz));
+    return 1;
+}
+
 void vows_remove(int32_t handle) {
     if (!world) return;
     auto entry = world->boxes.find(handle);

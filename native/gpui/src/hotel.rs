@@ -8,14 +8,25 @@ use crate::{
     stage::LightPoint,
 };
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
+#[path = "breach.rs"]
+pub(crate) mod breach;
+use breach::Mount;
+#[path = "chairs.rs"]
+pub(crate) mod chairs;
 #[path = "finishing.rs"]
 mod finishing;
 #[path = "interiors.rs"]
 mod interiors;
+#[path = "service.rs"]
+pub(crate) mod service;
 use std::{
     f32::consts::{FRAC_PI_2, PI, TAU},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+#[path = "fixturecast.rs"]
+mod fixturecast;
+pub(crate) use fixturecast::{SurfaceHit, SurfaceOwner};
 
 const INK: Paint = Paint::stone(0x172740);
 const JADE: Paint = Paint::stone(0x154143);
@@ -49,11 +60,17 @@ pub struct Hotel {
     pub fabrics: Vec<(Vec3, f32, f32)>,
     pub room: Batch,
     pub fixtures: Registry,
+    pub(crate) chairs: chairs::Chairs,
+    pub(crate) service: service::Service,
+    // Instance motion invalidates aim and culling, not the lamp bake.
+    pub(crate) layout: Option<u64>,
+    pub(crate) walls: breach::Walls,
     pub solids: Vec<Solid>,
     pub portals: Vec<crate::portal::Pair>,
     // One range per Mood::props entry, including empty ranges for loose bodies.
     pub prop_solids: Vec<std::ops::Range<usize>>,
     pub(super) collision_root: Mat4,
+    surfaces: fixturecast::Surfaces,
     pub revision: u64,
     pub bulbs: Vec<LightPoint>,
     pub lamps: Vec<crate::stage::Lamp>,
@@ -74,12 +91,20 @@ impl Hotel {
             dream_scenery::vista::Site::new((lo + hi) * 0.5, (hi - lo) * 0.5, 3.)
         })
     }
+    fn instances_changed(&mut self) {
+        self.layout.get_or_insert(self.revision);
+        self.revision = REV.fetch_add(1, Ordering::Relaxed);
+        if self.chairs.still() && self.service.still() {
+            self.layout = None;
+        }
+    }
     pub fn new(d: &Dream, w: &Mood) -> Self {
         let mut h = Self {
             seed: d.seed,
             uncovered: Some([-23.5, -16.8, 23.5, -8.05]),
             gravity: w.gravity,
             fixtures: Registry::new(&w.fixes),
+            walls: breach::Walls::new(&w.breaches),
             revision: REV.fetch_add(1, Ordering::Relaxed),
             ..Self::default()
         };
@@ -96,7 +121,14 @@ impl Hotel {
         h.dress(d);
         h.partition(&w.cuts);
         for s in &d.screens {
-            h.panel(s.x, s.z, s.depth, 3.05, Paint::stone(0x674460), true);
+            h.panel(
+                s.x,
+                s.z,
+                s.depth,
+                3.05,
+                Paint::stone(0x674460),
+                Mount::Screen,
+            );
         }
         for p in &w.props {
             h.prop(p);
@@ -113,17 +145,20 @@ impl Hotel {
     // Compose placement and edit before taking the axis-aligned extent.
     // AABB(AABB(chair rotated 45°) rotated -45°) nearly doubles its size.
     fn collider(&mut self, local: Mat4, center: Vec3, size: Vec3) {
-        let m = self.collision_root * local;
+        self.solids
+            .push(Self::placed_box(self.collision_root * local, center, size));
+    }
+    fn placed_box(m: Mat4, center: Vec3, size: Vec3) -> Solid {
         let extent = m.x_axis.truncate().abs() * size.x
             + m.y_axis.truncate().abs() * size.y
             + m.z_axis.truncate().abs() * size.z;
-        let center = m.transform_point3(center);
-        self.solids.push(Solid::new(center, extent));
+        Solid::new(m.transform_point3(center), extent)
     }
     fn asset(&mut self, kind: &'static str, seed: u32, root: Mat4) -> bool {
         let Some(asset) = self.room.asset_at_gravity(kind, seed, root, self.gravity) else {
             return false;
         };
+        self.surfaces.catalog(kind, seed, &asset);
         for [x, y, z, w, h, d] in asset.boxes.iter().copied() {
             self.collider(root, vec3(x, y, z), vec3(w, h, d));
         }
@@ -173,7 +208,8 @@ impl Hotel {
             Paint::new(0xffffff, 0.42, 0.1, 0., 40. + id as f32),
         );
     }
-    fn panel(&mut self, x: f32, z: f32, width: f32, h: f32, color: Paint, side: bool) {
+    fn panel(&mut self, x: f32, z: f32, width: f32, h: f32, color: Paint, mount: Mount<'_>) {
+        let side = mount.side();
         let access = if x.abs() >= 23.94 || z.abs() >= 16.94 {
             Access::Finish
         } else {
@@ -187,13 +223,44 @@ impl Hotel {
             },
             vec3(x, 0., z),
             access,
-            |hse| hse.wall_panel(x, z, width, h, color, side),
+            |hse| {
+                let base = vec3(x, 0., z);
+                let opening = if access == Access::Removable {
+                    hse.fracture(base, vec3(width, h, 0.32), color, mount)
+                } else {
+                    None
+                };
+                if opening.is_none() {
+                    let size = if side {
+                        vec3(0.32, h, width)
+                    } else {
+                        vec3(width, h, 0.32)
+                    };
+                    hse.block(base + Vec3::Y * (h * 0.5), size, color);
+                }
+                hse.wall_detail(base, width, h, side, opening.as_ref());
+            },
         );
     }
-    fn wall_panel(&mut self, x: f32, z: f32, width: f32, h: f32, color: Paint, side: bool) {
+    fn wall_detail(
+        &mut self,
+        base: Vec3,
+        width: f32,
+        h: f32,
+        side: bool,
+        opening: Option<&breach::Section>,
+    ) {
         let orient = |a, b, c| if side { vec3(c, b, a) } else { vec3(a, b, c) };
-        let base = vec3(x, 0., z);
-        self.block(base + Vec3::Y * (h * 0.5), orient(width, h, 0.32), color);
+        let trim = |room: &mut Batch, p: Vec3, size: Vec3, paint: Paint| {
+            let mut piece = |q: Vec3, s: Vec3| {
+                room.block(base + orient(q.x, q.y, q.z), orient(s.x, s.y, s.z), paint);
+            };
+            if let Some(section) = opening {
+                section.trim(p, size, piece);
+            } else {
+                piece(p, size);
+            }
+        };
         let count = (width / 1.54).round().max(1.) as usize;
         let span = width / count as f32;
         for face in [-1., 1.] {
@@ -205,9 +272,10 @@ impl Hotel {
                 (h - 0.16, 0.27, 0.052, TIMBER),
                 (h - 0.314, 0.034, 0.066, BRONZE),
             ] {
-                self.room.block(
-                    base + orient(0., y, face * 0.18),
-                    orient(width, thick, depth),
+                trim(
+                    &mut self.room,
+                    vec3(0., y, face * 0.18),
+                    vec3(width, thick, depth),
                     paint,
                 );
             }
@@ -216,21 +284,30 @@ impl Hotel {
                 let b = base + orient(u, 0., 0.17 * face);
                 for (bottom, top) in [(0.34, 0.837), (1.146, h - 0.45)] {
                     for s in [-1., 1.] {
-                        self.room.block(
-                            b + orient(s * (span * 0.5 - 0.084), (bottom + top) * 0.5, 0.),
-                            orient(0.023, top - bottom, 0.023),
+                        trim(
+                            &mut self.room,
+                            vec3(
+                                u + s * (span * 0.5 - 0.084),
+                                (bottom + top) * 0.5,
+                                0.17 * face,
+                            ),
+                            vec3(0.023, top - bottom, 0.023),
                             BRONZE,
                         );
                     }
                     for y in [bottom, top] {
-                        self.room.block(
-                            b + orient(0., y, 0.),
-                            orient(span - 0.14, 0.025, 0.023),
+                        trim(
+                            &mut self.room,
+                            vec3(u, y, 0.17 * face),
+                            vec3(span - 0.14, 0.025, 0.023),
                             BRONZE,
                         );
                     }
                 }
-                if j % 2 == 0 && width > 1.25 {
+                if j % 2 == 0
+                    && width > 1.25
+                    && opening.is_none_or(|section| section.supports_sconce(u))
+                {
                     let bulb = b + orient(0., 2.13, 0.087 * face);
                     let yaw = if side {
                         FRAC_PI_2 * face
@@ -355,21 +432,15 @@ impl Hotel {
             for i in 0..8 {
                 let a = i as f32 * TAU / 8.;
                 let q = c + radial(a) * 1.47;
-                self.fixture("chair", q, Access::Movable, |h| {
-                    if mirror && j == 0 {
-                        return;
-                    }
-                    h.asset("chair", j as u32, at(q, a + PI));
-                    h.room.shade(q + Vec3::Y * 0.011, 0.94, 0.92);
-                });
+                self.banquet_chair(q, j as u32, a + PI, mirror && j == 0);
             }
         }
         for s in [-1., 1.] {
             let wing = if s < 0. { JADE } else { PLUM };
-            self.panel(10. * s, -5.1, 5.8, 5.3, wing, true);
-            self.panel(10. * s, 5.6, 6.8, 5.3, wing, true);
-            self.panel(s * 6.93, -8., 6.14, 4.55, JADE, false);
-            self.panel(s * 6.53, 9., 6.94, 5.3, INK, false);
+            self.panel(10. * s, -5.1, 5.8, 5.3, wing, Mount::Side);
+            self.panel(10. * s, 5.6, 6.8, 5.3, wing, Mount::Side);
+            self.panel(s * 6.93, -8., 6.14, 4.55, JADE, Mount::Front);
+            self.panel(s * 6.53, 9., 6.94, 5.3, INK, Mount::Front);
             self.arch(10. * s, 0., 2.2, 2.7, 0.79, true);
             self.block(vec3(10. * s, 4.44, 0.), vec3(0.32, 1.74, 4.4), TIMBER);
             self.sign(
@@ -549,7 +620,7 @@ impl Hotel {
         });
         self.room
             .block(vec3(0., 5.32, 13.), vec3(48., 0.23, 8.05), INK);
-        self.panel(0., 17., 48., 5.3, INK, false);
+        self.panel(0., 17., 48., 5.3, INK, Mount::Front);
         for s in [-1., 1.] {
             let wing = if s < 0. { JADE } else { PLUM };
             self.fixture("floor", vec3(17. * s, 0., 0.5), Access::Finish, |h| {
@@ -561,11 +632,11 @@ impl Hotel {
             });
             self.room
                 .block(vec3(17. * s, 5.3, 0.5), vec3(14., 0.26, 17.), TIMBER);
-            self.panel(23.965 * s, 0.5, 17., 5.3, wing, true);
-            self.panel(24. * s, 13., 8., 5.3, INK, true);
+            self.panel(23.965 * s, 0.5, 17., 5.3, wing, Mount::Side);
+            self.panel(24. * s, 13., 8., 5.3, INK, Mount::Side);
             for z in [-8., 9.] {
-                self.panel(14.6 * s, z, 9.2, 3.32, wing, false);
-                self.panel(23.4 * s, z, 1.2, 3.32, wing, false);
+                self.panel(14.6 * s, z, 9.2, 3.32, wing, Mount::Front);
+                self.panel(23.4 * s, z, 1.2, 3.32, wing, Mount::Front);
                 self.arch(21. * s, z, 1.8, 2.4, 0.79, false);
                 self.block(vec3(17. * s, 4.32, z), vec3(14., 2., 0.32), TIMBER);
                 let sign = if z < 0. { 1. } else { -1. };
@@ -860,9 +931,15 @@ impl Hotel {
         // Attach ornament to the surviving wood itself. This material
         // looks up one continuous design across cuts of arbitrary size.
         let lacquer = Paint::new(0x834342, 0., 9., 6., 34.);
-        if cuts.is_empty() {
+        let infill = self.fracture(
+            vec3(0., 0., 9.),
+            vec3(6., 3., 0.4),
+            lacquer,
+            Mount::Garage(cuts),
+        );
+        if infill.is_none() && cuts.is_empty() {
             self.block(vec3(0., 1.5, 9.), vec3(6., 3., 0.4), lacquer);
-        } else {
+        } else if infill.is_none() {
             let disks = cuts
                 .iter()
                 .map(|c| dream_scenery::cutout::Disc {
@@ -930,7 +1007,12 @@ impl Hotel {
     }
     fn prop(&mut self, p: &Prop) {
         let start = self.solids.len();
-        self.transformed(xz(p.at(), 0.), p.finish, |h| h.draw_prop(p));
+        self.transformed(
+            xz(p.at(), 0.),
+            &p.finish,
+            SurfaceOwner::Prop(self.prop_solids.len()),
+            |h| h.draw_prop(p),
+        );
         self.prop_solids.push(start..self.solids.len());
     }
     fn draw_prop(&mut self, p: &Prop) {
@@ -958,17 +1040,23 @@ impl Hotel {
             .find(|&a| p.asset == a)
             .expect("validated prop");
         let q = xz(p.at(), 0.);
-        let seed = p.variant(self.seed) % 12;
+        let seed = p
+            .finish
+            .spill
+            .as_ref()
+            .map_or_else(|| p.variant(self.seed) % 12, |s| s.seed);
         match key {
             "candelabra" => self.stands.push(p.clone()),
             "case" | "gift" => self.loose.push(p.clone()),
             "dragon" => self.dragons.push(crate::dragon::Flight::new(p.at())),
             "pillar" => self.column(p.x, p.z),
-            "wall" => self.block(
-                q + Vec3::Y * 1.525,
-                vec3(3.08, 3.05, 0.32),
-                Paint::new(0x406658, p.x, p.z, 3.08, 34.),
-            ),
+            "wall" => {
+                let size = vec3(3.08, 3.05, 0.32);
+                let paint = Paint::new(0x406658, p.x, p.z, size.x, 34.);
+                if self.fracture(q, size, paint, Mount::Prop(p)).is_none() {
+                    self.block(q + Vec3::Y * (size.y * 0.5), size, paint);
+                }
+            }
             "flowers" => self
                 .room
                 .flowers(at(q + Vec3::Y * 0.18, 0.), 0.309, 34, seed as usize),
@@ -1074,3 +1162,7 @@ pub fn gift(b: &mut Batch, root: Mat4, seed: u32) {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "chairs_test.rs"]
+mod chairs_test;

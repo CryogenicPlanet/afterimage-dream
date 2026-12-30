@@ -200,8 +200,8 @@ impl Excursion {
     pub(crate) fn wakes(&self) -> [[f32; 4]; 6] {
         self.wake.hits
     }
-    pub(crate) fn spray(&self, daylight: f32, points: &mut Vec<crate::stage::LightPoint>) {
-        self.wake.spray(&self.surface, daylight, points);
+    pub(crate) fn spray(&self, daylight: f32, points: &mut Vec<crate::stage::LightPoint>, dt: f32) {
+        self.wake.spray(&self.surface, daylight, points, dt);
     }
     fn contact(&mut self, force: f32) {
         if !self.ground.water {

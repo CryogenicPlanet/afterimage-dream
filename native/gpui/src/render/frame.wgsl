@@ -6,14 +6,19 @@ struct Traffic { base:vec3f, slope:f32, along:vec2f, half:vec2f, lamp:vec4f }
 
 // All space and lighting calculations use metres and linear radiance.
 struct Satellite { direction:vec4f, tint:vec4f }
+struct Front { point:vec4f, normal:vec4f, detour:array<vec4u,256> }
 struct Frame {
     vp: mat4x4f,
     inv: mat4x4f,
     eye_time: vec4f,
     screen: vec4f,      // viewport, projection scale, gravity-scaled time
     weather: vec4f,     // room power, snow, gravity, camera flash
+    frost: array<Front,2>, // impact, surface normal, seconds and path detours in metres
     fire: vec4f,
     handheld: vec4f,
+    hand_color: vec4f,
+    impulse: vec4f,
+    impulse_color: vec4f,
     focus: vec4f,       // duet centre, intensity, tension
     scene: vec4f,       // layer, safelight, rendering pass, dream cut
     clip: vec4f,        // positive half-space in a reflected view
@@ -38,4 +43,6 @@ struct Frame {
     streets:array<Street,8>,
     traffic:array<Traffic,24>,
     boulevard:array<vec4f,16>,
+    burning: array<vec4f,10>, // seconds of fuel per principal, four per vector
+    tears: array<mat3x4f,40>, // bind point and two tangents per principal
 }

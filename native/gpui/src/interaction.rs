@@ -330,6 +330,9 @@ impl Game {
         let Ok(nav) = self.world.routes(&self.hotel) else {
             return;
         };
+        self.install_routes(nav);
+    }
+    pub(crate) fn install_routes(&mut self, nav: Routes) {
         self.nav = nav;
         for a in &mut self.people {
             if let Some(goal) = a.route.first().copied() {
@@ -339,8 +342,9 @@ impl Game {
         self.next_heat_route = self.time() + 0.72;
     }
     pub fn rebuild(&mut self) {
-        self.hotel = self.staged_hotel(&self.mood);
-        self.world.apply(&self.hotel);
+        let next = self.staged_hotel(&self.mood);
+        self.world.apply(&next, &self.hotel.solids);
+        self.hotel = next;
         self.replan();
     }
     pub fn fire_response(&mut self) {
@@ -372,9 +376,12 @@ impl Game {
             || self.mood.fixes != w.fixes
             || self.mood.balcony != w.balcony
             || self.mood.cuts != w.cuts
+            || self.mood.breaches != w.breaches
     }
     pub(crate) fn staged_hotel(&self, w: &Mood) -> Hotel {
         let mut h = Hotel::stage(&self.dream, w, &self.set);
+        h.resume_chairs(self.step_no);
+        h.resume_service(self.step_no);
         for d in &mut h.dragons {
             d.fit(
                 self.camera.p,
@@ -385,11 +392,7 @@ impl Game {
         }
         h
     }
-    fn candidate(&self, w: &Mood) -> Result<Hotel> {
-        crate::portal::validate(&w.environment.portals, self.hotel.bounds)
-            .map_err(anyhow::Error::msg)?;
-        let h = self.staged_hotel(w);
-        h.fixtures.validate()?;
+    pub(crate) fn check_solid_budget(&self, h: &Hotel) -> Result<()> {
         // JoltBridge reserves 4,096 slots. Leave enough for all five tapers
         // per stand and both the outgoing and incoming dynamic props.
         ensure!(
@@ -400,9 +403,22 @@ impl Game {
                 <= 4096,
             "Too many solid objects for the hotel."
         );
+        Ok(())
+    }
+    fn candidate(&self, w: &Mood) -> Result<Hotel> {
+        crate::portal::validate(&w.environment.portals, self.hotel.bounds)
+            .map_err(anyhow::Error::msg)?;
+        let h = self.staged_hotel(w);
+        h.fixtures.validate()?;
+        self.check_solid_budget(&h)?;
         let mut solids = h.solids.clone();
         for (j, p) in h.stands.iter().enumerate() {
-            if self.world.stands.iter().any(|s| s.prop == *p && !s.upright) {
+            if self
+                .world
+                .stands
+                .iter()
+                .any(|s| s.prop.same_body(p) && !s.upright)
+            {
                 continue;
             }
             ensure!(
@@ -464,6 +480,7 @@ impl Game {
             || w.removed != old.removed
             || old.fixes != w.fixes
             || old.cuts != w.cuts
+            || old.breaches != w.breaches
             || old.balcony != w.balcony
             || change.edits.iter().any(|e| !matches!(e, Edit::Roam { .. }))
         {
@@ -611,7 +628,8 @@ impl Game {
                 direction.is_none()
                     && self.mood.environment.mezzanine == w.environment.mezzanine
                     && self.mood.balcony == w.balcony
-                    && self.mood.cuts == w.cuts,
+                    && self.mood.cuts == w.cuts
+                    && self.mood.breaches == w.breaches,
                 "That changes the hotel. Only this layer can change here."
             );
             ensure!(
@@ -619,6 +637,11 @@ impl Game {
                 "Place the object on this floor."
             );
             for e in edits {
+                if let Edit::Ignite { x, z, y, .. } = e
+                    && self.world.flight.contact == Some(vec3(*x, *y, *z))
+                {
+                    continue;
+                }
                 if let Edit::Ignite { x, z, .. } | Edit::Soak { x, z, .. } = e {
                     ensure!(room.contains([*x, *z]), "Outside the room");
                 }
@@ -661,6 +684,7 @@ impl Game {
         let fleet = self.prepare_fleet(&w, stage.as_ref())?;
         let final_fleet = fleet.as_ref().unwrap_or(&self.fleet);
         let mut landing = self.prepare_excursion(&edits, &w, final_fleet)?;
+        self.check_flight(&edits, landing.as_ref(), None)?;
         // A new walker has no prior contacts, even when the fleet is unchanged.
         if final_fleet.active()
             && let Some(trip) = &mut landing
@@ -740,8 +764,8 @@ impl Game {
                     .fixtures
                     .report_changes(&h.fixtures, &mut facts)?;
             }
+            self.world.apply(&h, &self.hotel.solids);
             self.hotel = h;
-            self.world.apply(&self.hotel);
             self.replan();
         }
         if let Some(fleet) = fleet {
@@ -751,6 +775,7 @@ impl Game {
             self.curvature.retarget(w.environment.fold, self.time());
         }
         let old = std::mem::replace(&mut self.mood, w);
+        self.track_fire(0.);
         let now = self.time();
         for a in &mut self.people {
             if a.intent.interrupt_missing_station(&self.mood) {
@@ -779,6 +804,27 @@ impl Game {
                 }
                 .into(),
             );
+        }
+        if old.breaches != self.mood.breaches {
+            let current = &self.mood.breaches;
+            let panels = old
+                .breaches
+                .iter()
+                .chain(current)
+                .filter(|b| old.breaches.contains(b) != current.contains(b))
+                .map(|b| b.panel)
+                .collect();
+            let opened = current.iter().any(|b| !old.breaches.contains(b));
+            facts.group(
+                panels,
+                if opened {
+                    "The partition breaks open."
+                } else {
+                    "The partition is restored."
+                }
+                .into(),
+            );
+            facts.impact(Impact::Odd);
         }
         if old.cuts != self.mood.cuts {
             self.world
@@ -1006,6 +1052,10 @@ impl Game {
         }
         for edit in edits {
             match edit {
+                // Damage is projected in panel space before recording history.
+                Edit::Fracture { .. } => {}
+                Edit::Launch { payload } => self.launch(*payload, &mut facts),
+                Edit::Blast { wave } => self.detonate(wave, &mut facts),
                 Edit::Wield { blueprint } => {
                     facts.private(
                         self.equipment
@@ -1130,8 +1180,8 @@ impl Game {
                         skipped.push("There is no fabric there.");
                     }
                 }
-                Edit::Ignite { x, z, y } => {
-                    if self.world.fire.ignite(vec3(x, y, z)) {
+                Edit::Ignite { x, z, y, normal } => {
+                    if self.light_surface(vec3(x, y, z), normal) {
                         facts.at(
                             vec2(x, z),
                             0.15,
@@ -1233,7 +1283,7 @@ impl Game {
         if let Some(replay) = replay {
             result.insert_str(0, replay.prefix);
         }
-        if event != format!("Announcement — {}", self.mood.news) {
+        if !self.world.flight.physical && event != format!("Announcement — {}", self.mood.news) {
             self.construction.flux.commit(self.ui_tick(), &sites);
         }
         self.notice_at(stage, &result, sites);

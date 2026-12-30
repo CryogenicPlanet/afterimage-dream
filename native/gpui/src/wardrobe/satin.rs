@@ -1,9 +1,9 @@
 //! Fit an overskirt to the bodice on the formal rig. Preserve the mannequin's
 //! torso, undergarment and actual shoes. A single joint driven by both feet
 //! supports the bottom edge so that crossing the legs never splits the fabric.
-use super::{BONES, Part, SkinVertex, smooth};
+use super::{BONES, Motion, Part, SkinVertex, smooth};
 use anyhow::{Result, ensure};
-use glam::{Mat4, Vec3, vec3};
+use glam::{Mat4, Vec2, Vec3, vec3};
 use std::f32::consts::TAU;
 
 const SEAMS: usize = 168;
@@ -122,11 +122,63 @@ pub fn fit(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) -> Res
     Ok(())
 }
 
-/// Compute lift from the longer step while keeping the back edge grounded.
-pub fn hem(body: Mat4, support: f32, feet: [Mat4; 2]) -> Mat4 {
-    let mut base = body;
-    base.w_axis.y = support;
-    let inv = base.inverse();
+/// Advance on simulation ticks, never on pose reads. The same hem is then
+/// available to an observer, a reflection and a paused photograph.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Train {
+    center: Vec2,
+    yaw: f32,
+    stride: f32,
+}
+
+impl Motion {
+    pub(crate) fn step_train(&mut self, dt: f32) {
+        if !self.reaction.is_some_and(|r| r.witnessed && r.look > 0.)
+            || self.seated > 0.
+            || self.collapse > 0.
+        {
+            self.train = None;
+            return;
+        }
+        let train = self.train.get_or_insert(Train {
+            center: self.pos,
+            yaw: self.yaw,
+            stride: self.gait,
+        });
+        let turn = train.yaw - self.yaw;
+        train.yaw = self.yaw + turn.sin().atan2(turn.cos()).clamp(-0.65, 0.65) * (-7. * dt).exp();
+        train.center =
+            self.pos + (train.center - self.pos).clamp_length_max(0.15) * (-9. * dt).exp();
+        let rate = if self.gait > train.stride { 16. } else { 5.5 };
+        train.stride += (self.gait - train.stride) * (1. - (-rate * dt).exp());
+    }
+}
+
+impl Train {
+    pub(super) fn drape(self, body: Mat4, floor: f32, feet: [Mat4; 2], m: &Motion) -> Mat4 {
+        let mut base = body * Mat4::from_rotation_y(0.5 * (self.yaw - m.yaw));
+        base.w_axis.y = floor;
+        let inv = base.inverse();
+        let lag = inv.transform_vector3(crate::data::xz(self.center - m.pos, 0.));
+        // Inner fold clearances at shoe height. Fit both ends of the
+        // stride, then let the floor edge slide within the remaining slack.
+        const TOE: f32 = 0.34;
+        const HEEL: f32 = 0.40;
+        let (front, back) = shoe_reach(inv, feet);
+        let depth = (1. + 0.40 * self.stride).max((front + back) / (TOE + HEEL));
+        let shift = (2. * lag.z * self.stride.powi(2))
+            .max(front - TOE * depth)
+            .min(HEEL * depth - back);
+        let mut hem = Mat4::from_scale(vec3(1. + 0.14 * self.stride, 1., depth));
+        hem.w_axis = vec3(0.5 * lag.x, 0., shift).extend(1.);
+        // A high heel needs extra clearance around the calf, not a
+        // longer train. Shear the upper rings while the edge stays down.
+        hem.y_axis.z = -0.36 * shift - 0.85 * (back - 0.35).max(0.);
+        base * hem
+    }
+}
+
+fn shoe_reach(inv: Mat4, feet: [Mat4; 2]) -> (f32, f32) {
     let toes = feet
         .into_iter()
         .zip([1., -1.])
@@ -145,6 +197,14 @@ pub fn hem(body: Mat4, support: f32, feet: [Mat4; 2]) -> Mat4 {
             -p.z + 0.49 * (p.x.abs() - 0.095).max(0.) + p.y.max(0.)
         })
         .fold(0., f32::max);
+    (reach, heel)
+}
+
+/// Compute lift from the longer step while keeping the back edge grounded.
+pub fn hem(body: Mat4, support: f32, feet: [Mat4; 2]) -> Mat4 {
+    let mut base = body;
+    base.w_axis.y = support;
+    let (reach, heel) = shoe_reach(base.inverse(), feet);
     let travel = (reach - 0.29).clamp(0., 0.46);
     let drag = (heel - 0.28).clamp(0., 0.34);
     base * Mat4::from_translation(vec3(0., 0., (travel - drag) * 0.54))

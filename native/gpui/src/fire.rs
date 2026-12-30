@@ -11,6 +11,8 @@ use crate::{
 use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 use std::collections::BTreeMap;
 
+mod contact;
+
 const PITCH: f32 = 0.125;
 const DT: f32 = 0.05;
 
@@ -38,9 +40,6 @@ struct Fabric {
     cells: Vec<Cell>,
     next: Vec<Cell>,
     active: bool,
-    // Architect fuel on bare stone survives unrelated scene edits but is
-    // discarded on an explicit extinguish. Removed textiles take their fuel.
-    temporary: bool,
 }
 impl Fabric {
     fn new(center: Vec3, w: usize, h: usize, circle: bool) -> Self {
@@ -73,7 +72,6 @@ impl Fabric {
             next: cells.clone(),
             cells,
             active: false,
-            temporary: false,
         }
     }
     fn pos(&self, i: usize) -> Vec3 {
@@ -149,6 +147,8 @@ impl Fabric {
 }
 
 pub struct Fire {
+    marks: Vec<contact::Mark>,
+    touch: contact::Touch,
     fabric: Vec<Fabric>,
     acc: f32,
     pub hot: Vec<Vec3>,
@@ -162,6 +162,8 @@ impl Fire {
         fabric.extend(TABLES.map(|p| Fabric::new(xz(p, 0.791), 19, 19, true)));
         Self {
             fabric,
+            marks: vec![],
+            touch: Default::default(),
             acc: 0.,
             hot: vec![],
             plumes: vec![],
@@ -178,7 +180,7 @@ impl Fire {
         let mut keep = |pos: Vec3, w: usize, h: usize, circle| {
             if let Some(i) = old
                 .iter()
-                .position(|f| !f.temporary && f.center == pos && f.w == w && f.h == h)
+                .position(|f| f.center == pos && f.w == w && f.h == h)
             {
                 self.fabric.push(old.swap_remove(i));
             } else {
@@ -208,7 +210,6 @@ impl Fire {
                 p.y > 0.5,
             );
         }
-        self.fabric.extend(old.into_iter().filter(|f| f.temporary));
         self.refresh();
     }
     pub fn site(&self) -> Option<FireSite> {
@@ -230,34 +231,34 @@ impl Fire {
             }
         }
     }
-    pub fn ignite(&mut self, p: Vec3) -> bool {
+    fn ignite_cloth(&mut self, p: Vec3) -> Option<bool> {
         for s in &mut self.fabric {
             if (s.center.y - p.y).abs() < 0.165
                 && let Some(i) = s.index(p.xz())
             {
                 if !s.heat(i, 1.5) {
-                    return false;
+                    return Some(false);
                 }
                 self.refresh();
-                return true;
+                return Some(true);
             }
         }
-        // An explicit Architect flame on stone has its own small fuel patch.
-        if self.fabric.iter().filter(|f| f.temporary).count() >= 12 {
-            return false;
-        }
-        let mut patch = Fabric::new(p, 5, 5, true);
-        patch.temporary = true;
-        patch.heat(12, 1.5);
-        self.fabric.push(patch);
-        self.refresh();
-        true
+        None
     }
     pub fn soak(&mut self, p: Vec2, radius: f32) -> bool {
+        self.dampen(p, radius, |_| true)
+    }
+    fn dampen(&mut self, p: Vec2, radius: f32, reaches: impl Fn(Vec3) -> bool) -> bool {
         let mut touched = false;
+        for m in &mut self.marks {
+            if p.distance(m.at.xz()) < radius && reaches(m.at) {
+                m.douse();
+                touched = true;
+            }
+        }
         for s in &mut self.fabric {
             for i in 0..s.cells.len() {
-                if s.valid[i] && p.distance(s.pos(i).xz()) < radius {
+                if s.valid[i] && p.distance(s.pos(i).xz()) < radius && reaches(s.pos(i)) {
                     s.cells[i].heat = 0.;
                     s.cells[i].wet = 1.;
                     s.active = true;
@@ -275,7 +276,8 @@ impl Fire {
             }
             s.active = true;
         }
-        self.fabric.retain(|s| !s.temporary);
+        self.marks.clear();
+        self.touch = Default::default();
         self.refresh();
     }
     fn refresh(&mut self) {
@@ -309,6 +311,8 @@ impl Fire {
             );
             self.plumes.push((center / heat, heat, phase));
         }
+        self.hot
+            .extend(self.marks.iter().filter(|m| m.lit()).map(|m| m.at));
         if self.origin.is_none_or(|old| !self.hot.contains(&old)) {
             self.origin = self.hot.get(self.hot.len() / 2).copied();
         }
@@ -345,33 +349,9 @@ impl Fire {
     }
 }
 
-pub(crate) fn jacket(
-    b: &mut Batch,
-    points: &mut Vec<LightPoint>,
-    time: f32,
-    id: usize,
-    spine: glam::Mat4,
-    fuel: f32,
-    floor: f32,
-) {
-    let fade = (fuel * 1.6).min(1.);
-    // Scattered points along the lapels, lower back and waist of the coat.
-    for (k, (side, y, front, heat)) in [
-        (-0.132, 0.045, 0.105, 1.8),
-        (0.103, -0.045, -0.087, 2.32),
-        (0.121, -0.155, 0.095, 1.42),
-        (-0.060, -0.19, -0.096, 1.1),
-        (0.024, -0.066, 0.137, 0.86),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let phase = crate::geometry::hash(id * 31 + k);
-        let mut p = spine.transform_point3(vec3(side, y, front));
-        p.y = p.y.max(floor + 0.045);
-        plume(b, points, time, p, heat * fade, phase, 0xffb57e);
-    }
-}
+mod garment;
+pub(crate) use garment::{Seams, jacket};
+
 fn plume(
     b: &mut Batch,
     points: &mut Vec<LightPoint>,
@@ -435,6 +415,6 @@ mod tests {
         fire.extinguish();
         assert_eq!(before, fire.damaged());
         assert!(fire.soak(Vec2::ZERO, 1.));
-        assert!(!fire.ignite(vec3(0., 0.025, 0.)));
+        assert!(fire.ignite_cloth(vec3(0., 0.025, 0.)) == Some(false));
     }
 }

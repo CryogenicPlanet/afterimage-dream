@@ -330,6 +330,7 @@ impl Session {
                 #[cfg(test)]
                 if who == Channel::Architect && std::env::var_os("DREAM_TEST_TOOL_TRACE").is_some()
                 {
+                    eprintln!("Scene tick {}", g.step_no);
                     eprintln!(
                         "{}ms {} -> {} {}",
                         turn.sent.elapsed().as_millis(),

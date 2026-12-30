@@ -41,6 +41,7 @@ unsafe extern "C" {
     fn vows_box(x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, dynamic: i32) -> i32;
     fn vows_topple(x: f32, z: f32, dx: f32, dz: f32) -> i32;
     fn vows_detach(parent: i32, x: f32, y: f32, z: f32, radius: f32, half_height: f32) -> i32;
+    fn vows_impulse(handle: i32, ix: f32, iy: f32, iz: f32, px: f32, py: f32, pz: f32) -> i32;
     fn vows_remove(handle: i32);
     fn vows_gravity(scale: f32);
     fn vows_step(dt: f32, player_x: f32, player_z: f32, feet: f32);
@@ -167,6 +168,10 @@ impl Physics {
         self.select();
         unsafe { vows_detach(id, p.x, p.y, p.z, radius, half_height) }
     }
+    pub fn impulse(&self, id: i32, impulse: Vec3, at: Vec3) -> bool {
+        self.select();
+        unsafe { vows_impulse(id, impulse.x, impulse.y, impulse.z, at.x, at.y, at.z) != 0 }
+    }
     pub fn remove(&self, id: i32) {
         self.select();
         unsafe { vows_remove(id) }
@@ -205,6 +210,25 @@ pub fn wind(p: Vec2, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn impact_only_wakes_dynamic_bodies_in_the_right_layer() {
+        let sim = Physics::new();
+        let start = Vec3::new(0., 1.7, -3.);
+        let body = sim.cuboid(start, Vec3::splat(0.25), true);
+        let d = sim.cuboid(Vec3::ZERO, Vec3::splat(0.5), false);
+        let push = Vec3::X * 25.;
+        assert!(!sim.impulse(d, push, start));
+        assert!(!sim.layer(1).impulse(body, push, start));
+        assert!(!sim.impulse(body, Vec3::NAN, start));
+        assert!(sim.impulse(body, push, start + Vec3::Y * 0.09));
+        for _ in 0..6 {
+            sim.step(1. / 60., Vec2::ZERO, 0.);
+        }
+        let pose = sim.pose(body);
+        assert!(pose.w_axis.x > 0.05 && pose.x_axis.y.abs() > 0.07);
+        sim.remove(body);
+        assert!(!sim.impulse(body, push, start));
+    }
     #[test]
     fn blood_owns_all_three_endings() {
         let mut r = Reception::new(4, 2);

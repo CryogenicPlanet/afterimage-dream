@@ -1,12 +1,13 @@
 //! A guest is an identity in a particular dream, not a position in the hotel.
 //! Cast membership survives a fall so the body remains visible and addressable.
+mod impact;
 use crate::{
     data::{Edit, FireSite, JOBS, NAMES, heading, xz},
     equipment::Tool,
     game::{DT, Follow, Game, Person},
     perception::Changes,
     vigilance::Impact,
-    wardrobe::CAST,
+    wardrobe::{CAST, Strike},
 };
 use anyhow::{Result, ensure};
 use glam::Vec3;
@@ -55,6 +56,9 @@ impl Person {
     // Centre of a coat or dress. Keep the emitter in the actor's local frame
     // even when the stage is rising or the person has moved since the request.
     pub(crate) fn cloth(&self) -> Vec3 {
+        if let Some(centers) = self.strike_centers() {
+            return centers[3];
+        }
         let t = ((self.collapse - 0.09) / 0.61).clamp(0., 1.);
         let fall = t * t * (3. - 2. * t);
         xz(
@@ -227,6 +231,8 @@ impl Game {
     }
 
     fn fall(&mut self, i: usize) {
+        // Capture the living pose before releasing the role, gesture and stride.
+        let release = Strike::capture(i, &self.people[i].motion, self.time(), self.director.pose());
         self.redirect(i);
         self.requests.retain(|&who| who != i);
         // Release the whole performance before touching one half of a duet.
@@ -251,11 +257,14 @@ impl Game {
         let p = &mut self.people[i];
         p.direct(Vec::new(), "Dead", f32::INFINITY);
         p.fallen = true;
+        p.strike = Some(release);
         p.observation = None;
         p.hunter = None;
         p.speaking = 0.;
         p.gait = 0.;
         p.swing = 0.;
+        p.warning = 0.;
+        p.shove = 0.;
         p.lean = 0.;
         p.dance = 0.;
         p.applause = 0.;
@@ -268,6 +277,31 @@ impl Game {
             if b.follow == Some(Follow::Guest(i)) {
                 b.direct(vec![], "Looking around", now + 1.);
             }
+        }
+    }
+
+    /// Attach the incoming ray to a just-released performer. Scripted deaths
+    /// have no impulse and retain their own collapse.
+    pub(crate) fn strike_person(
+        &mut self,
+        i: usize,
+        direction: Vec3,
+        hit_world: Vec3,
+        strength: f32,
+    ) {
+        let p = &mut self.people[i];
+        if p.fallen
+            && let Some(s) = p.strike
+            && !s.active()
+        {
+            p.strike = Some(impact::constrained(
+                p.motion,
+                s,
+                direction,
+                hit_world,
+                strength,
+                &self.nav.solids,
+            ));
         }
     }
 
@@ -294,6 +328,7 @@ impl Game {
                 if !self.people[i].douse() {
                     return Err("Their clothes aren’t on fire.");
                 }
+                self.world.fire.cool_guest(i);
                 (format!("The flames on {name} go out."), Impact::Ordinary)
             }
             Effect::Kill => {
@@ -312,6 +347,7 @@ impl Game {
                     return Err("Make room for them to stand up.");
                 };
                 self.redirect(i);
+                self.world.fire.cool_guest(i);
                 let now = self.time();
                 let p = &mut self.people[i];
                 p.douse();
@@ -321,6 +357,9 @@ impl Game {
                 (format!("{name} comes back to life."), Impact::Impossible)
             }
         };
+        if matches!(effect, Effect::Kill | Effect::Ignite) {
+            self.startle_guest(i);
+        }
         facts.at(site, 0.35, line);
         facts.lasting(impact);
         Ok(())
@@ -349,15 +388,15 @@ impl Game {
             .or_else(|| self.world.fire.site())
     }
     pub(crate) fn step_conditions(&mut self) {
-        for p in &mut self.people {
-            let fall = if p.fallen { 1. } else { -1. };
-            p.collapse = (p.collapse + fall * DT / 1.1).clamp(0., 1.);
+        for (i, p) in self.people.iter_mut().enumerate() {
+            p.motion.step_collapse(p.fallen, self.mood.gravity, DT);
             if !p.burning() {
                 continue;
             }
             p.burn_for -= DT;
             if p.burn_for <= 0. {
                 p.douse();
+                self.world.fire.cool_guest(i);
                 continue;
             }
             // Only physical contact transfers heat to a surface. A moving

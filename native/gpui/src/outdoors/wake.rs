@@ -140,12 +140,12 @@ impl Wake {
 
     // Analytic flight in the same gravity-scaled seconds as the solver.
     // The launch ring has gaps where the bank or another stone is dry.
-    pub fn spray(&self, map: &Vista, daylight: f32, points: &mut Vec<LightPoint>) {
+    pub fn spray(&self, map: &Vista, daylight: f32, points: &mut Vec<LightPoint>, dt: f32) {
         if self.remaining <= 0. {
             return;
         }
         for [x, z, time, force] in self.hits {
-            let age = self.clock - time;
+            let age = self.clock + dt - time;
             if force <= 0. || age > 0.73 {
                 continue;
             }
@@ -298,7 +298,7 @@ mod tests {
             field.advance(&map, p, Vec2::ZERO, 1.);
         }
         let mut drops = Vec::new();
-        field.spray(&map, 1., &mut drops);
+        field.spray(&map, 1., &mut drops, 0.);
         assert!(drops.len() > 30);
         for d in drops {
             let (y, line) = map.terrain(vec2(d.pos[0], d.pos[2])).unwrap();
@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(field.wave[k], Vec3::ZERO);
         assert_eq!(field.get().unwrap()[k + 1], [0.; 4]);
         let mut points = vec![];
-        field.spray(&island, 1., &mut points);
+        field.spray(&island, 1., &mut points, 0.);
         assert!(points.is_empty());
     }
 

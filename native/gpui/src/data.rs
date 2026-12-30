@@ -7,9 +7,10 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
+pub(crate) const FIXTURE_LIMIT: usize = 144;
 pub const NAMES: [&str; 8] = [
     "Mira", "Julian", "Ada", "Nico", "Tess", "Leon", "Inez", "Omar",
 ];
@@ -331,11 +332,17 @@ pub static MISSIONS: LazyLock<Vec<Mission>> = LazyLock::new(|| {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Prop {
+    // Pointer identity survives moves, undo and index shifts. The unit value
+    // keeps recipe equality and serialization independent of runtime identity.
+    #[serde(skip)]
+    pub(crate) instance: Arc<()>,
     #[serde(
         default,
         skip_serializing_if = "crate::scenery_edit::Alteration::empty"
     )]
     pub finish: crate::scenery_edit::Alteration,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breaches: Vec<Cut>,
     pub asset: String,
     #[serde(default)]
     pub house: bool,
@@ -347,13 +354,19 @@ pub struct Prop {
 impl Prop {
     pub fn new(asset: &str, x: f32, z: f32) -> Self {
         Self {
+            instance: Arc::new(()),
             asset: asset.into(),
+            breaches: Vec::new(),
             finish: Default::default(),
             house: false,
             x,
             z,
             design: None,
         }
+    }
+    /// Reuse physical state only for the same instance with unchanged geometry.
+    pub(crate) fn same_body(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.instance, &other.instance) && self == other
     }
     pub fn name(&self) -> &str {
         self.design.as_ref().map_or(&self.asset, |d| &d.name)
@@ -487,6 +500,8 @@ pub struct Mood {
     pub props: Vec<Prop>,
     pub removed: Vec<Prop>,
     pub cuts: Vec<Cut>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breaches: Vec<crate::hotel::breach::Breach>,
 }
 impl Mood {
     pub fn weather(&self) -> crate::environment::Shower {
@@ -518,6 +533,7 @@ impl Mood {
                 .collect(),
             removed: vec![],
             cuts: vec![],
+            breaches: vec![],
         }
     }
 }
@@ -543,7 +559,20 @@ pub enum Edit {
         z: f32,
         radius: f32,
     },
+    Launch {
+        payload: Box<crate::flight::Payload>,
+    },
+    Blast {
+        wave: crate::flight::Wave,
+    },
+    Fracture {
+        x: f32,
+        y: f32,
+        z: f32,
+        radius: f32,
+    },
     Ignite {
+        normal: Option<[f32; 3]>,
         x: f32,
         z: f32,
         y: f32,
@@ -626,6 +655,28 @@ impl Change {
         scene: Option<&crate::game::Game>,
         aim: Option<&crate::persona::Aim>,
     ) -> Result<Self> {
+        Self::run(old, code, preparing, scene, aim, false).map(|(change, _)| change)
+    }
+
+    // A second hit in a blizzard still produces frost at the new contact.
+    // Track writes, not substrings in JavaScript: reading a snowy world or
+    // taking a different conditional branch must not create an ice front.
+    pub(crate) fn at_contact(
+        game: &crate::game::Game,
+        code: &str,
+        solid: bool,
+    ) -> Result<(Self, bool)> {
+        Self::run(&game.mood, code, false, Some(game), None, solid)
+    }
+
+    fn run(
+        old: &Mood,
+        code: &str,
+        preparing: bool,
+        scene: Option<&crate::game::Game>,
+        aim: Option<&crate::persona::Aim>,
+        solid_impact: bool,
+    ) -> Result<(Self, bool)> {
         ensure!(
             code.len() <= RULE_BYTES && !code.contains('\0'),
             "Rule too long"
@@ -652,7 +703,7 @@ impl Change {
         // realm with only the requested groups. No JS callbacks leave the realm.
         let evaluate = |lots: &str| {
             native::evaluate(format!(
-                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{w,moves,edits,direction,train,picture,lamp,deferred}},finiteNumber)"
+                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow}},finiteNumber)"
             ))
         };
         let mut bytes = evaluate("null")?;
@@ -690,8 +741,37 @@ impl Change {
             bytes = evaluate(&js_data(serde_json::to_string(&lots)?)?)?;
             expected = Some(recipe);
         }
-        let mut v: Self = serde_json::from_slice(&bytes)
+        #[derive(Deserialize)]
+        struct Evaluated {
+            change: Change,
+            origins: Vec<Option<usize>>,
+            #[serde(rename = "castSnow")]
+            cast_snow: bool,
+        }
+        let Evaluated {
+            change: mut v,
+            origins,
+            cast_snow,
+        } = serde_json::from_slice(&bytes)
             .map_err(|e| anyhow::anyhow!("Invalid world rule: {e}"))?;
+        // A rule may insert the same JS reference twice. Only one resulting
+        // prop can inherit the original instance.
+        let mut before: Vec<_> = old.props.iter().chain(&old.removed).map(Some).collect();
+        for (p, slot) in v.w.props.iter_mut().chain(&mut v.w.removed).zip(origins) {
+            let original = slot.and_then(|i| before.get_mut(i)).and_then(Option::take);
+            let spill = original
+                .filter(|old| old.asset == p.asset)
+                .and_then(|old| old.finish.spill.as_ref());
+            ensure!(
+                p.finish.spill.is_none() || p.finish.spill.as_ref() == spill,
+                "Only a blast can scatter a table."
+            );
+            // Clearing a prop's finish doesn't replace its physical contents.
+            p.finish.spill = spill.cloned();
+            if let Some(original) = original {
+                p.instance = original.instance.clone();
+            }
+        }
         if let Some(recipe) = expected {
             let mut result = v.w.environment.landscape.clone();
             result.districts.clear();
@@ -700,16 +780,34 @@ impl Change {
                 "Use a deterministic map and return only a patch or null from outsideEach."
             );
         }
+        // Scripts can rearrange or discard existing walls, but impact records
+        // are authored only by native geometric projection. History bypasses
+        // this ownership check and validates the restored state separately.
+        crate::hotel::breach::check_script(old, &v.w)?;
+        for (id, patch) in &v.w.fixes {
+            ensure!(
+                patch.fall.is_none() || patch.fall == old.fixes.get(id).and_then(|p| p.fall),
+                "Only a blast can topple a chair."
+            );
+            ensure!(
+                patch.spill.is_none()
+                    || patch.spill.as_ref() == old.fixes.get(id).and_then(|p| p.spill.as_ref()),
+                "Only a blast can scatter a table."
+            );
+        }
         v.w.origin = old.origin;
-        v.validated(old, preparing)
+        let snow = v.w.weather().snow();
+        let frost = solid_impact && snow > 0. && (cast_snow || snow > old.weather().snow());
+        Ok((v.validated(old, preparing || frost)?, frost))
     }
 
     pub(crate) fn validated(self, old: &Mood, preparing: bool) -> Result<Self> {
         let mut v = self;
         let w = &v.w;
         w.environment.validate().map_err(anyhow::Error::msg)?;
+        crate::hotel::breach::validate(w)?;
         ensure!(
-            w.fixes.len() <= 144,
+            w.fixes.len() <= FIXTURE_LIMIT,
             "Too many fixture edits. Use a group selector."
         );
         for (key, value) in &w.fixes {
@@ -814,7 +912,22 @@ impl Change {
                     } => inside(x, z),
                     Edit::Tip { .. } => false,
                     Edit::Soak { x, z, radius } => inside(x, z) && (0.1..=24.).contains(&radius),
-                    Edit::Ignite { x, z, y } => inside(x, z) && (0.0..=5.).contains(&y),
+                    Edit::Launch { ref payload } => {
+                        payload.check()?;
+                        true
+                    }
+                    Edit::Blast { ref wave } => wave.valid(),
+                    Edit::Fracture { x, y, z, radius } =>
+                        x.abs() <= 32.
+                            && z.abs() <= 25.
+                            && (-8.0..=16.).contains(&y)
+                            && (0.08..=8.).contains(&radius),
+                    Edit::Ignite { x, z, y, normal } =>
+                        x.abs() <= 200.
+                            && z.abs() <= 200.
+                            && y.abs() <= 200.
+                            && normal
+                                .is_none_or(|n| n.iter().all(|c| c.is_finite() && c.abs() <= 1.01)),
                 },
                 "Invalid target or physical change"
             );
@@ -851,9 +964,11 @@ impl Change {
             for p in &w.props {
                 if let Some(i) = remaining.iter().position(|q| {
                     q.asset == p.asset
+                        && q.house == p.house
+                        && q.breaches == p.breaches
                         && q.design == p.design
                         && q.at() == p.at()
-                        && q.finish.same_prop_style(p.finish)
+                        && q.finish.same_prop_style(&p.finish)
                 }) {
                     remaining.swap_remove(i);
                 }

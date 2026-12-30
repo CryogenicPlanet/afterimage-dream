@@ -1,6 +1,8 @@
 //! Address a generated assembly instead of individual trim meshes.
 //! Keys come from the parcel grid, never the number of surviving props.
+mod anchor;
 use super::*;
+pub use anchor::ExteriorAnchor;
 use std::{collections::BTreeMap, ops::Range};
 
 pub const KINDS: &[&str] = &[
@@ -176,7 +178,7 @@ pub(super) fn span(t: Mat4, e: Vec3) -> Vec3 {
         + t.y_axis.truncate().abs() * e.y
         + t.z_axis.truncate().abs() * e.z
 }
-fn bounds(items: &[Instance]) -> (Vec3, Vec3) {
+fn bounds<'a>(items: impl IntoIterator<Item = &'a Instance>) -> (Vec3, Vec3) {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = -lo;
     for i in items {
@@ -189,8 +191,11 @@ fn bounds(items: &[Instance]) -> (Vec3, Vec3) {
     ((lo + hi) * 0.5, (hi - lo) * 0.5)
 }
 fn distance(p: Vec3, d: Vec3, h: Vec3) -> Option<f32> {
-    let mut near = 0.0f32;
-    let mut far = 180.0f32;
+    interval(p, d, h).map(|(entry, _)| entry.max(0.))
+}
+fn interval(p: Vec3, d: Vec3, h: Vec3) -> Option<(f32, f32)> {
+    let mut near = f32::NEG_INFINITY;
+    let mut far = f32::INFINITY;
     for j in 0..3 {
         if d[j].abs() < 1e-7 {
             if p[j].abs() > h[j] {
@@ -206,7 +211,7 @@ fn distance(p: Vec3, d: Vec3, h: Vec3) -> Option<f32> {
             }
         }
     }
-    Some(near)
+    (far >= 0.).then_some((near, far))
 }
 pub enum Target<'a> {
     Lot(&'a Parcel),
@@ -215,6 +220,9 @@ pub enum Target<'a> {
 /// A solid bounding box around a ring or arch would select empty space.
 /// Cast against the real local triangles, preserving world-space t.
 pub(super) fn triangle(p: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    crossing(p, d, a, b, c).map(|(t, _)| t)
+}
+fn crossing(p: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, Vec2)> {
     let e = b - a;
     let f = c - a;
     let h = d.cross(f);
@@ -233,13 +241,13 @@ pub(super) fn triangle(p: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f3
         return None;
     }
     let t = f.dot(q) / det;
-    (t >= 0.).then_some(t)
+    (t >= 0.).then_some((t, vec2(u, v)))
 }
 
 // Adjacent triangles come from the same branch or leaf spray. Reject
 // whole runs of them before testing the individual faces of a large tree.
 const BATCH: usize = 16;
-struct Facets {
+pub(super) struct Facets {
     faces: Vec<[Vec3; 3]>,
     bounds: Vec<(Vec3, Vec3)>,
 }
@@ -314,8 +322,28 @@ fn facets(piece: Piece, far: bool) -> Option<&'static Facets> {
         Piece::Reed(i) => (5, i, sedge),
         _ => return None,
     };
-    Some(MESHES[family].get(id as usize)?.get_or_init(|| {
-        let mesh = build(id);
+    Some(
+        MESHES[family]
+            .get(id as usize)?
+            .get_or_init(|| Facets::from_mesh(&build(id))),
+    )
+}
+
+// The impact lives on the actual local face. Keep its barycentric weights so
+// a reshaped landmark with the same topology can carry the contact with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Patch {
+    Block(Vec3, Vec3),
+    Face {
+        index: usize,
+        count: usize,
+        uv: Vec2,
+        reverse: bool,
+    },
+}
+
+impl Facets {
+    fn from_mesh(mesh: &Asset) -> Self {
         let mut faces = Vec::with_capacity(mesh.triangles());
         for part in &mesh.parts {
             for tri in part.indices.as_chunks::<3>().0 {
@@ -323,19 +351,42 @@ fn facets(piece: Piece, far: bool) -> Option<&'static Facets> {
             }
         }
         Facets::new(faces)
-    }))
+    }
+    fn hit(&self, p: Vec3, d: Vec3, mut closest: f32) -> Option<(f32, Patch)> {
+        let mut hit = None;
+        for (block, &(center, half)) in self.bounds.iter().enumerate() {
+            if !distance(p - center, d, half).is_some_and(|t| t < closest) {
+                continue;
+            }
+            let start = block * BATCH;
+            for (i, &[a, b, c]) in self.faces[start..].iter().take(BATCH).enumerate() {
+                if let Some((t, uv)) = crossing(p, d, a, b, c)
+                    && t < closest
+                {
+                    closest = t;
+                    hit = Some((
+                        t,
+                        Patch::Face {
+                            index: start + i,
+                            count: self.faces.len(),
+                            uv,
+                            reverse: (b - a).cross(c - a).dot(d) > 0.,
+                        },
+                    ));
+                }
+            }
+        }
+        hit
+    }
 }
 
+impl Assembly {
+    fn faces(&self) -> &Facets {
+        self.facets.get_or_init(|| Facets::from_mesh(&self.model))
+    }
+}
 impl Instance {
-    fn hit(&self, p: Vec3, d: Vec3, site: Option<Site>, limit: f32) -> Option<f32> {
-        let inv = self.transform.inverse();
-        let p = inv.transform_point3(p);
-        let d = inv.transform_vector3(d);
-        let (base, half) = self.piece.size();
-        let near = distance(p - base, d, half)?;
-        if near >= limit {
-            return None;
-        }
+    fn faces(&self, site: Option<Site>) -> Option<&'static Facets> {
         // Match the terrain renderer's detail choice at the static root.
         let root = self.transform.w_axis;
         let far = site.is_some_and(|s| {
@@ -344,50 +395,194 @@ impl Instance {
                 .cmpge(s.half + 29.)
                 .any()
         });
-        let Some(mesh) = facets(self.piece, far) else {
-            return Some(near);
-        };
-        let mut closest = limit;
-        for (&(center, half), batch) in mesh.bounds.iter().zip(mesh.faces.chunks(BATCH)) {
-            if !distance(p - center, d, half).is_some_and(|t| t < closest) {
-                continue;
-            }
-            for &[a, b, c] in batch {
-                if let Some(t) = triangle(p, d, a, b, c)
-                    && t < closest
-                {
-                    closest = t;
-                }
-            }
+        facets(self.piece, far)
+    }
+    fn hit(&self, p: Vec3, d: Vec3, site: Option<Site>, limit: f32) -> Option<(f32, Patch)> {
+        let inv = self.transform.inverse();
+        let p = inv.transform_point3(p);
+        let d = inv.transform_vector3(d);
+        let (base, half) = self.piece.size();
+        let (near, far) = interval(p - base, d, half)?;
+        if near >= limit {
+            return None;
         }
-        (closest < limit).then_some(closest)
+        if let Some(mesh) = self.faces(site) {
+            return mesh.hit(p, d, limit);
+        }
+        // A ray starting inside a solid meets its exit face, never a
+        // fictitious plane at the eye.
+        let t = if near >= 0. { near } else { far };
+        if t >= limit {
+            return None;
+        }
+        let mut point = p + d * t;
+        let axis = point.abs().max_position();
+        let mut normal = Vec3::ZERO;
+        normal[axis] = point[axis].signum();
+        point[axis] = normal[axis] * 0.5;
+        Some((t, Patch::Block(point, normal)))
     }
 }
 
-pub(super) fn unspin(p: Vec3, d: Vec3, time: f32, [x, z, spin, bob]: [f32; 4]) -> (Vec3, Vec3) {
-    if spin == 0. && bob == 0. {
+fn motion_at(time: f32, [x, z, spin, bob]: [f32; 4]) -> (Vec3, Quat, Vec3) {
+    let y = bob * (0.5 - 0.5 * (time * 0.86 + x * 0.23 + z * 0.19).cos());
+    (
+        vec3(x, 0., z),
+        Quat::from_rotation_y(time * spin),
+        Vec3::Y * y,
+    )
+}
+pub(super) fn unspin(p: Vec3, d: Vec3, time: f32, motion: [f32; 4]) -> (Vec3, Vec3) {
+    if motion[2] == 0. && motion[3] == 0. {
         return (p, d);
     }
-    let pivot = vec3(x, 0., z);
-    let y = bob * (0.5 - 0.5 * (time * 0.86 + x * 0.23 + z * 0.19).cos());
-    let inv = Quat::from_rotation_y(-time * spin);
-    (pivot + inv * (p - pivot - Vec3::Y * y), inv * d)
+    let (pivot, spin, lift) = motion_at(time, motion);
+    let inv = spin.conjugate();
+    (pivot + inv * (p - pivot - lift), inv * d)
 }
+impl Anchor {
+    fn motion(&self) -> [f32; 4] {
+        [
+            self.transform.w_axis.x,
+            self.transform.w_axis.z,
+            self.spin,
+            self.bob,
+        ]
+    }
+}
+enum Object<'a> {
+    Parcel(&'a Parcel, usize),
+    Landmark {
+        group: &'a Assembly,
+        copy: usize,
+        plinth: bool,
+    },
+}
+
+// A folded shot may have hundreds of short chords. Skip runs of adjacent
+// parcels and foundation details, allowing for all phases of their motion.
+// Only the surviving pieces need an inverse transform and a mesh test.
+pub(super) struct PickBounds {
+    lots: Vec<(Vec3, Vec3)>,
+    fixed: Vec<usize>,
+    fixed_bounds: Vec<(Vec3, Vec3)>,
+}
+fn candidates<'a, T>(
+    items: &'a [T],
+    groups: &'a [(Vec3, Vec3)],
+    eye: Vec3,
+    dir: Vec3,
+    limit: f32,
+) -> impl Iterator<Item = (usize, &'a T)> {
+    items
+        .chunks(BATCH)
+        .zip(groups)
+        .enumerate()
+        .filter(move |(_, (_, (center, half)))| {
+            distance(eye - *center, dir, *half + 0.0001).is_some_and(|t| t < limit)
+        })
+        .flat_map(|(i, (chunk, _))| {
+            chunk
+                .iter()
+                .enumerate()
+                .map(move |(j, p)| (i * BATCH + j, p))
+        })
+}
+
 impl Vista {
+    fn pick_bounds(&self) -> &PickBounds {
+        self.picking.get_or_init(|| {
+            let lots = self
+                .parcels
+                .chunks(BATCH)
+                .map(|group| {
+                    let mut lo = Vec3::splat(f32::INFINITY);
+                    let mut hi = -lo;
+                    for lot in group {
+                        let motion = self.instances[lot.range.clone()]
+                            .first()
+                            .map_or([0.; 4], |i| i.motion);
+                        let (p, h) = traverse::sway_bound(lot.center, lot.half, motion);
+                        let c = vec3(p.x, lot.center.y, p.y);
+                        let r = vec3(h.x, lot.half.y, h.y);
+                        lo = lo.min(c - r);
+                        hi = hi.max(c + r + Vec3::Y * motion[3]);
+                    }
+                    ((lo + hi) * 0.5, (hi - lo) * 0.5)
+                })
+                .collect();
+            // Plinths precede the foundations. After that, authored lots
+            // are emitted in order, interleaved with fixed quay and curb
+            // stones. Those faces still block a ray and can carry a mark.
+            let mut start = self.foundations.start;
+            let mut fixed = Vec::new();
+            for lot in &self.parcels {
+                fixed.extend(start..lot.range.start);
+                start = lot.range.end;
+            }
+            fixed.extend(start..self.instances.len());
+            let fixed_bounds = fixed
+                .chunks(BATCH)
+                .map(|ids| bounds(ids.iter().map(|&i| &self.instances[i])))
+                .collect();
+            PickBounds {
+                lots,
+                fixed,
+                fixed_bounds,
+            }
+        })
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GroundFace {
+    indices: [usize; 3],
+    uv: Vec2,
+    water: bool,
+}
+
+fn interpolate([a, b, c]: [Vec3; 3], uv: Vec2) -> Vec3 {
+    a + (b - a) * uv.x + (c - a) * uv.y
+}
+
+impl Vista {
+    // Grid::finish lifts triangles with at least one submerged corner. The
+    // renderer displaces those vertices using the independent weather clock.
+    fn water_face(&self, land: [Vec3; 3], level: f32, clock: Option<f32>) -> Option<[Vec3; 3]> {
+        if land.iter().all(|v| v.y >= level) {
+            return None;
+        }
+        Some(land.map(|v| v.with_y(level + clock.map_or(0., |t| self.swell(vec2(v.x, v.z), t)))))
+    }
+    fn level(&self) -> Option<f32> {
+        Some(self.water.parts.first()?.vertices.first()?.position[1])
+    }
     /// Terrain only, measured in metres along a normalized view ray.
     /// Step to the next nonuniform grid boundary and test the two exact
     /// rendered triangles. A silhouette can be thinner than a sample step.
     pub fn surface_hit(&self, eye: Vec3, dir: Vec3, limit: f32) -> Option<f32> {
+        self.ground_contact(eye, dir, limit, None).map(|(t, _)| t)
+    }
+    fn ground_contact(
+        &self,
+        eye: Vec3,
+        dir: Vec3,
+        limit: f32,
+        clock: Option<f32>,
+    ) -> Option<(f32, GroundFace)> {
         let vertices = &self.land.parts.first()?.vertices;
         let mut nearest = limit;
-        if let Some((_, Some(level))) = self.terrain(vec2(eye.x, eye.z))
-            && dir.y < -1e-6
-        {
-            let t = (level - eye.y) / dir.y;
-            if t > 0. && t < nearest {
-                nearest = t;
-            }
-        }
+        let mut hit = None;
+        let sea = self.level().filter(|&y| {
+            let wave = if clock.is_some() {
+                self.wave_scale * 0.025
+            } else {
+                0.
+            };
+            let end = eye.y + dir.y * limit;
+            (clock.is_some() || dir.y < 0.)
+                && eye.y.min(end) <= y + wave
+                && eye.y.max(end) >= y - wave
+        });
         let (mut i, mut j) = (index(eye.x), index(eye.z));
         let boundary = |k: usize, start: f32, d: f32| {
             if d.abs() < 1e-6 {
@@ -399,10 +594,38 @@ impl Vista {
         while i < N - 1 && j < N - 1 {
             let k = i + j * N;
             for mid in [k + 1, k + N] {
-                if let Some(t) = triangle(eye, dir, vertex(k), vertex(mid), vertex(k + N + 1))
+                let indices = [k, mid, k + N + 1];
+                let land = indices.map(vertex);
+                let [a, b, c] = land;
+                if let Some((t, uv)) = crossing(eye, dir, a, b, c)
                     && t < nearest
                 {
                     nearest = t;
+                    hit = Some((
+                        t,
+                        GroundFace {
+                            indices,
+                            uv,
+                            water: false,
+                        },
+                    ));
+                }
+                if let Some(level) = sea
+                    && let Some([a, b, c]) = self.water_face(land, level, clock)
+                    && let Some((t, uv)) = crossing(eye, dir, a, b, c)
+                    && t > 0.
+                    && t < nearest
+                    && interpolate([a, b, c], uv).y > interpolate(land, uv).y
+                {
+                    nearest = t;
+                    hit = Some((
+                        t,
+                        GroundFace {
+                            indices,
+                            uv,
+                            water: true,
+                        },
+                    ));
                 }
             }
             let x = boundary(i, eye.x, dir.x);
@@ -417,22 +640,32 @@ impl Vista {
                 j = if dir.z > 0. { j + 1 } else { j.wrapping_sub(1) };
             }
         }
-        (nearest < limit).then_some(nearest)
+        hit
     }
     /// Include the underside of every playable deck and track. A walker
     /// in the valley should never target a house through its foundations.
     pub fn foundation_hit(&self, eye: Vec3, dir: Vec3) -> Option<f32> {
-        self.instances[self.foundations.clone()]
-            .iter()
-            .filter_map(|i| {
-                let inv = i.transform.inverse();
-                distance(
-                    inv.transform_point3(eye),
-                    inv.transform_vector3(dir),
-                    Vec3::splat(0.5),
-                )
-            })
-            .min_by(f32::total_cmp)
+        self.fixed_contact(eye, dir, f32::INFINITY, self.foundations.len())
+            .map(|(t, _, _)| t)
+    }
+    fn fixed_contact(
+        &self,
+        eye: Vec3,
+        dir: Vec3,
+        mut closest: f32,
+        count: usize,
+    ) -> Option<(f32, usize, Patch)> {
+        let mut hit = None;
+        let map = self.pick_bounds();
+        for (slot, &index) in candidates(&map.fixed[..count], &map.fixed_bounds, eye, dir, closest)
+        {
+            let part = &self.instances[index];
+            if let Some((t, patch)) = part.hit(eye, dir, self.site, closest) {
+                closest = t;
+                hit = Some((t, slot, patch));
+            }
+        }
+        hit
     }
     /// Pick a generated parcel unless a nearer landmark hides it.
     pub fn pick(&self, eye: Vec3, dir: Vec3, time: f32, limit: f32) -> Option<&Parcel> {
@@ -455,9 +688,25 @@ impl Vista {
         time: f32,
         limit: f32,
     ) -> Option<(Target<'_>, f32)> {
+        let (t, object, _) = self.object_hit(eye, dir, time, limit)?;
+        let target = match object {
+            Object::Parcel(group, _) => Target::Lot(group),
+            Object::Landmark { group, copy, .. } => Target::Structure {
+                name: &group.name,
+                placement: copy + 1,
+            },
+        };
+        Some((target, t))
+    }
+    fn object_hit(
+        &self,
+        eye: Vec3,
+        dir: Vec3,
+        time: f32,
+        mut closest: f32,
+    ) -> Option<(f32, Object<'_>, Patch)> {
         let mut hit = None;
-        let mut closest = limit;
-        for group in &self.parcels {
+        for (_, group) in candidates(&self.parcels, &self.pick_bounds().lots, eye, dir, closest) {
             let items = &self.instances[group.range.clone()];
             let Some(first) = items.first() else {
                 continue;
@@ -466,55 +715,50 @@ impl Vista {
             if !distance(p - group.center, d, group.half).is_some_and(|t| t < closest) {
                 continue;
             }
-            for part in items {
-                if let Some(t) = part.hit(p, d, self.site, closest) {
+            for (slot, part) in items.iter().enumerate() {
+                if let Some((t, patch)) = part.hit(p, d, self.site, closest) {
                     closest = t;
-                    hit = Some(Target::Lot(group));
+                    hit = Some((t, Object::Parcel(group, slot), patch));
                 }
             }
         }
         for group in &self.assemblies {
-            for (i, a) in group.anchors.iter().enumerate() {
-                let mut found = false;
-                if let Some(idx) = a.plinth {
-                    let m = self.instances[idx].transform.inverse();
-                    if let Some(t) = distance(
-                        m.transform_point3(eye),
-                        m.transform_vector3(dir),
-                        Vec3::splat(0.5),
-                    ) && t < closest
-                    {
-                        closest = t;
-                        found = true;
-                    }
+            for (copy, a) in group.anchors.iter().enumerate() {
+                if let Some(idx) = a.plinth
+                    && let Some((t, patch)) = self.instances[idx].hit(eye, dir, self.site, closest)
+                {
+                    closest = t;
+                    hit = Some((
+                        t,
+                        Object::Landmark {
+                            group,
+                            copy,
+                            plinth: true,
+                        },
+                        patch,
+                    ));
                 }
-                let center = a.transform.w_axis;
-                let (p, d) = unspin(eye, dir, time, [center.x, center.z, a.spin, a.bob]);
+                let (p, d) = unspin(eye, dir, time, a.motion());
                 let m = a.transform.inverse();
                 let p = m.transform_point3(p);
                 let d = m.transform_vector3(d);
-                if distance(p - group.center, d, group.half).is_some_and(|t| t < closest) {
-                    for part in &group.model.parts {
-                        let point = |k: u32| Vec3::from_array(part.vertices[k as usize].position);
-                        for &[a, b, c] in part.indices.as_chunks::<3>().0 {
-                            if let Some(t) = triangle(p, d, point(a), point(b), point(c))
-                                && t < closest
-                            {
-                                found = true;
-                                closest = t;
-                            }
-                        }
-                    }
-                }
-                if found {
-                    hit = Some(Target::Structure {
-                        name: &group.name,
-                        placement: i + 1,
-                    });
+                if distance(p - group.center, d, group.half).is_some_and(|t| t < closest)
+                    && let Some((t, patch)) = group.faces().hit(p, d, closest)
+                {
+                    closest = t;
+                    hit = Some((
+                        t,
+                        Object::Landmark {
+                            group,
+                            copy,
+                            plinth: false,
+                        },
+                        patch,
+                    ));
                 }
             }
         }
-        hit.map(|target| (target, closest))
+        hit
     }
 }
 

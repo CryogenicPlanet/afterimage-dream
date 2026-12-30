@@ -41,6 +41,7 @@ pub struct Assembly {
     pub(super) half: Vec3,
     pub(super) center: Vec3,
     pub model: Asset,
+    pub(super) facets: std::sync::OnceLock<district::Facets>,
     pub anchors: Vec<Anchor>,
 }
 
@@ -126,6 +127,7 @@ pub(super) fn prepare(spec: &Landscape, site: Option<Site>) -> Result<Vec<Assemb
         built.push(Assembly {
             name: item.design.name.clone(),
             model,
+            facets: Default::default(),
             anchors,
             center: Vec3::Y * top * 0.5,
             half: vec3(radius, top * 0.5, radius),

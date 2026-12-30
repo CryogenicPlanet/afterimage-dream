@@ -85,7 +85,7 @@ impl Exposure {
         Self {
             depth: g.set.depth,
             marks,
-            image: g.view().freeze(),
+            image: g.exposure_view().freeze(),
         }
     }
     pub fn develop(self, r: &mut Renderer) -> Result<RgbaImage> {

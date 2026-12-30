@@ -8,6 +8,7 @@ use crate::{
 use glam::{Vec2, vec2};
 
 mod equipment;
+mod pressure;
 mod studies;
 
 const SEED: u32 = 1737324;

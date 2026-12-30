@@ -170,3 +170,115 @@ fn architect_playtest_invention() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "live Terra, an original automatic with sustained fire"]
+fn architect_playtest_automatic() -> Result<()> {
+    let (mut c, mut g) = playtest()?;
+    turn(
+        &mut c,
+        &mut g,
+        Channel::Architect,
+        "Give me an AK-47 in my hands. I want to hold down fire.",
+    )?;
+    ensure!(
+        g.equipment.ready() && g.equipment.automatic(),
+        "Expected a functioning automatic rifle, got {:?}.",
+        g.equipment.name()
+    );
+    ensure!(g.equipment.activations == 0, "Weapon fired while equipping");
+    g.camera.pitch = 0.52;
+    g.cut_camera();
+    g.press_trigger();
+    g.advance(0.59);
+    g.release_trigger();
+    let count = g.equipment.activations;
+    ensure!((3..=10).contains(&count), "{count} activations");
+    g.advance(0.55);
+    ensure!(count == g.equipment.activations, "Didn't stop on release");
+    Ok(())
+}
+
+#[test]
+#[ignore = "live Terra, delayed actions on two first-person creations"]
+fn architect_playtest_projectiles() -> Result<()> {
+    for explosive in [true, false] {
+        let (mut c, mut g) = playtest()?;
+        turn(
+            &mut c,
+            &mut g,
+            Channel::Architect,
+            if explosive {
+                "Give me an ornate brass rocket launcher in my hands. On click it should shoot a real rocket, blow a walkable hole in a wall and hit anyone behind that breach."
+            } else {
+                "Invent a long hand-held frost astrolabe with opals and spinning brass rings. On click it fires a blue ball that travels through the air. Only when the ball hits a surface, make it snow heavily and put the dream into quarter speed."
+            },
+        )?;
+        ensure!(
+            g.equipment.ready() && g.equipment.tool.is_none(),
+            "Missing invention. {}",
+            g.speech
+        );
+        ensure!(
+            g.world.flight.serial == 0 && g.mood.snow == 0. && g.mood.time_scale == 1.,
+            "Changed before click"
+        );
+        // Aim after generation so no inference call needs to know the test's target.
+        for (i, a) in g.people.iter_mut().enumerate() {
+            a.pos = glam::vec2(0.015 * i as f32, 4.7);
+            a.floor = 0.;
+        }
+        // A nearby guest should be hit only after the wall stops shielding them.
+        g.people[8].pos = glam::vec2(6.4, -8.66);
+        g.camera.p = glam::vec2(6.4, -2.6);
+        ensure!(g.nav.player(g.camera.p, 0.), "Invalid firing point");
+        g.camera.yaw = 0.;
+        g.camera.pitch = -0.084;
+        g.cut_camera();
+        g.use_equipment();
+        ensure!(
+            g.world.flight.serial == 0 && g.mood.snow == 0. && g.mood.time_scale == 1.,
+            "Skipped the flight"
+        );
+        for _ in 0..180 {
+            g.step_flight();
+            if g.world.flight.serial > 0 || g.mood.snow > 0. {
+                break;
+            }
+        }
+        let success = if explosive {
+            g.world.flight.bursts.first().is_some_and(|v| v.fractured)
+                && g.nav.clear(glam::vec2(6.4, -8.))
+                && !g.alive(8)
+        } else {
+            g.mood.snow >= 0.5 && (g.mood.time_scale - 0.25).abs() < 0.01
+        };
+        ensure!(success, "Impact of {:?}: {}", g.equipment.name(), g.speech);
+        println!("{} · {}", g.equipment.name().unwrap_or("Tool"), g.speech);
+    }
+    Ok(())
+}
+
+/// One fresh session for an unassisted invention. Keep the subject out of
+/// the prompt library and capture tool retries as well as the final reply.
+#[test]
+#[ignore = "live Terra, set DREAM_TEST_PLAYER_LINE to one synthetic request"]
+fn architect_probe() -> Result<()> {
+    let line = std::env::var("DREAM_TEST_PLAYER_LINE").context("Set DREAM_TEST_PLAYER_LINE")?;
+    ensure!(!line.trim().is_empty(), "Empty playtest");
+    let (mut c, mut g) = playtest()?;
+    let before = g.mood.props.len();
+    println!("View {:?}, yaw {:.3}  ·  {line}", g.camera.p, g.camera.yaw);
+    turn(&mut c, &mut g, Channel::Architect, &line)?;
+    println!("Reply  ·  {}", g.dialogue.context(Channel::Architect));
+    for p in g.mood.props.iter().skip(before) {
+        println!("Placed  ·  {} at {:?}", p.name(), p.at());
+    }
+    ensure!(
+        g.mood.props.iter().skip(before).any(|p| p.design.is_some())
+            || g.fleet.active()
+            || g.equipment.ready(),
+        "No new object in the scene"
+    );
+    Ok(())
+}

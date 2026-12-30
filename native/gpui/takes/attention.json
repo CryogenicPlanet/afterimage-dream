@@ -1,0 +1,14 @@
+[
+  {"frames":26},
+  {"request":"js:create('dragon',0,1.5)","frames":137},
+  {"request":"js:carve()","frames":42},
+  {"request":"js:restoreWall()","frames":38},
+  {"request":"js:carve()","frames":22},
+  {"frames":72},
+  {"forward":1,"frames":16},
+  {"frames":37},
+  {"forward":1,"frames":22},
+  {"frames":74},
+  {"forward":-1,"sprint":true,"frames":14},
+  {"request":"js:restoreWall()","frames":168}
+]

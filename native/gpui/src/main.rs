@@ -5,6 +5,7 @@ mod bridge;
 #[cfg(test)]
 mod checks;
 mod construction;
+mod contact;
 mod crowd;
 mod curvature;
 mod data;
@@ -18,6 +19,7 @@ mod errand;
 mod events;
 mod evidence;
 mod fire;
+mod flight;
 mod game;
 mod geometry;
 mod guest;
@@ -44,6 +46,7 @@ mod persona;
 mod photograph;
 #[cfg(any(test, feature = "ui-checks"))]
 mod playtest;
+mod plume;
 mod portal;
 mod precipitation;
 mod present;
@@ -51,6 +54,7 @@ mod promenade;
 mod proof;
 mod queue;
 mod railpath;
+mod reaction;
 mod render;
 mod scenery_edit;
 mod sparks;
@@ -91,8 +95,9 @@ Offline checks
   --capture DIR
   --memory DIR
   --album FILE.png
-  --shot FILE.png | --bench | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
-    [--layer hotel|platform|archive] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
+  --shot FILE.png | --bench | --rehearse INPUT.json | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
+    [--observe-from x,y,z --observe-to x,y,z]  Fixed witness camera on a sequence
+    [--layer hotel|platform|archive] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--request TEXT] [--before-rule SECONDS] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
   --smoke DIR | --smoke-native DIR   (requires --features ui-checks)"
                 );
                 return Ok(());
@@ -112,9 +117,14 @@ Offline checks
             | "--sequence"
             | "--edit"
             | "--pan"
+            | "--observe-from"
+            | "--observe-to"
             | "--take"
             | "--environment"
             | "--export-environment"
+            | "--rehearse"
+            | "--request"
+            | "--before-rule"
             | "--at"
             | "--walk"
             | "--pitch"
@@ -142,6 +152,7 @@ Offline checks
         "--smoke-native",
         "--shot",
         "--sequence",
+        "--rehearse",
         "--bench",
         "--album",
         "--capture",
@@ -155,12 +166,21 @@ Offline checks
         has("--shot")
             || has("--bench")
             || has("--sequence")
+            || has("--rehearse")
             || ![
-                "--at", "--walk", "--pitch", "--from", "--to", "--rule", "--layer"
+                "--request",
+                "--before-rule",
+                "--at",
+                "--walk",
+                "--pitch",
+                "--from",
+                "--to",
+                "--rule",
+                "--layer"
             ]
             .into_iter()
             .any(has),
-        "Camera, time and rule options require --shot, --bench or --sequence"
+        "Camera, time and rule options require --shot, --bench, --sequence or --rehearse"
     );
     ensure!(
         has("--sequence") || !(has("--edit") || has("--pan") || has("--take")),
@@ -173,6 +193,11 @@ Offline checks
     ensure!(
         !has("--portable") || !has("--smoke-native"),
         "Native and portable presentation are mutually exclusive"
+    );
+    let observer = proof::vantage(arg("--observe-from"), arg("--observe-to"))?;
+    ensure!(
+        observer.is_none() || has("--sequence"),
+        "An observer requires --sequence"
     );
     let (w, h) = arg("--size")
         .unwrap_or("1280x800")
@@ -208,7 +233,7 @@ Offline checks
         ensure!(!has("--offline"), "--agent-check requires live providers");
         return bridge::agent_check(&res, models, path.as_ref());
     }
-    if has("--bench") || has("--shot") || has("--sequence") {
+    if has("--bench") || has("--shot") || has("--sequence") || has("--rehearse") {
         let shot = proof::Still::new(
             arg("--from"),
             arg("--to"),
@@ -217,7 +242,11 @@ Offline checks
             arg("--layer"),
             arg("--walk"),
             arg("--pitch"),
-        )?;
+        )?
+        .before_rule(arg("--before-rule"), arg("--request"))?;
+        if let Some(input) = arg("--rehearse") {
+            return shot.rehearse(seed, input.as_ref());
+        }
         if let Some(path) = arg("--shot").or_else(|| arg("--sequence")) {
             let pan = arg("--pan").unwrap_or("0").parse::<f32>()?;
             ensure!(pan.is_finite(), "Expected a finite pan angle in degrees");
@@ -228,6 +257,7 @@ Offline checks
                 path.as_ref(),
                 arg("--export-environment").map(std::path::Path::new),
                 has("--sequence").then_some(proof::Sequence {
+                    observer,
                     edit: arg("--edit"),
                     take: arg("--take").map(std::path::Path::new),
                     pan: pan.to_radians(),

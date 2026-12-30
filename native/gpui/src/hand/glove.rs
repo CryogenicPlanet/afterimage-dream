@@ -11,6 +11,28 @@ const CUFF: Finish = Finish("linen", 0xe9dbc5, 0.63, 0.02, 0.13);
 const SUIT: Finish = Finish("velvet", 0x263148, 0.59, 0.02, 0.24);
 
 pub(super) fn fit(m: &mut Form, trigger: bool) {
+    close(m, trigger, 0.);
+}
+
+pub(super) fn grasp(radius: f32) -> Model {
+    let mut m = Form::default();
+    close(&mut m, false, (radius * 1000. - 18.).max(-2.));
+    m.finish()
+}
+
+fn close(m: &mut Form, trigger: bool, extra: f32) {
+    // Unroll the same glove around a wider fore-end. Keep the knuckles'
+    // arc length, the stitch paths and the location of the wrist.
+    let wrap = |p: Vec3, finger: bool| {
+        if extra == 0. || p.z >= 55. {
+            return p;
+        }
+        let angle = p.x.atan2(p.z);
+        let arc = if finger { angle.rem_euclid(TAU) } else { angle };
+        let (s, c) = (arc * 27. / (27. + extra)).sin_cos();
+        let r = p.x.hypot(p.z) + extra;
+        p.lerp(vec3(r * s, p.y, r * c - extra), ((55. - p.z) / 30.).min(1.))
+    };
     // Palm and heel. The wrist rotates gradually into the cut of the sleeve.
     let stations = [
         (-19., 22., 4., 3., 18.),
@@ -31,10 +53,13 @@ pub(super) fn fit(m: &mut Form, trigger: bool) {
     m.rings(KID, 28, stations.len(), |i, a| {
         let (z, x, y, w, h) = stations[i];
         let fold = (a * 3. + z * 0.32_f32).sin() * (1. - ((z - 60.) / 24.).abs()).max(0.);
-        vec3(
-            x + (w + fold) * a.cos(),
-            y + (h + fold) * a.sin() + 2. * a.cos(),
-            z,
+        wrap(
+            vec3(
+                x + (w + fold) * a.cos(),
+                y + (h + fold) * a.sin() + 2. * a.cos(),
+                z,
+            ),
+            false,
         )
     });
     for i in 0..4 {
@@ -62,6 +87,7 @@ pub(super) fn fit(m: &mut Form, trigger: bool) {
                 p.x += t * 12.;
             }
         }
+        let curve = curve.map(|(p, r)| (wrap(p, true), r));
         m.tube(KID, 12, curve.len(), |k| curve[k]);
         let seam = curve.map(|(p, r)| p + Vec3::Y * r * 0.96);
         m.line(PALM, 0.64, &seam[1..10]);
@@ -81,6 +107,7 @@ pub(super) fn fit(m: &mut Form, trigger: bool) {
         (vec3(-21., 10., -26.), 4.6),
         (vec3(-20., 10., -27.), 0.12),
     ];
+    let thumb = thumb.map(|(p, r)| (wrap(p, false), r));
     m.tube(KID, 18, thumb.len(), |i| thumb[i]);
     // Piped gusset at the thumb, with waxed saddle stitches on its edge.
     let edge = |i: usize| {
@@ -105,7 +132,7 @@ pub(super) fn fit(m: &mut Form, trigger: bool) {
 
 pub(super) const WRIST: Vec3 = vec3(0.014, -0.016, 0.068);
 
-pub(super) fn sleeve() -> Model {
+pub(super) fn sleeve(end: f32) -> Model {
     let mut m = Form::default();
     // Glove welt, linen shirt and the folded jacket edge.
     let center = |z: f32| vec3(14. + (z - 68.) * 0.30, -16. - (z - 68.) * 0.29, z);
@@ -158,7 +185,7 @@ pub(super) fn sleeve() -> Model {
             (112., 42., 48.),
             (132., 43., 49.),
             (163., 46., 52.),
-            (370., 64., 71.),
+            (end, 64., 71.),
         ],
     );
     let stripe = Finish("silk", 0x485270, 0.47, 0.05, 0.18);
@@ -173,7 +200,7 @@ pub(super) fn sleeve() -> Model {
                 ring(112., 42., 48., a),
                 ring(132., 43., 49., a),
                 ring(163., 46., 52., a),
-                ring(370., 64., 71., a),
+                ring(end, 64., 71., a),
             ],
         );
     }

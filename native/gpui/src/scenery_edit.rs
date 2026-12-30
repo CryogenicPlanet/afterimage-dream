@@ -3,7 +3,7 @@
 //! meshes, colliders, lamps, fire surfaces, and inspection points.
 use crate::{
     geometry::{Instance, Shape, rgb},
-    hotel::Hotel,
+    hotel::{Hotel, SurfaceOwner},
 };
 use glam::{Mat4, Quat, Vec3, Vec3Swizzles, Vec4, vec3};
 use serde::{Deserialize, Serialize};
@@ -21,9 +21,13 @@ pub enum Texture {
     Velvet,
 }
 
-#[derive(Debug, PartialEq, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Alteration {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fall: Option<crate::hotel::chairs::Fall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) spill: Option<Box<crate::hotel::service::Spill>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,6 +64,8 @@ impl Alteration {
     }
     fn layer(self, over: Self) -> Self {
         Self {
+            fall: over.fall.or(self.fall),
+            spill: over.spill.or(self.spill),
             hidden: over.hidden.or(self.hidden),
             x: over.x.or(self.x),
             z: over.z.or(self.z),
@@ -100,6 +106,9 @@ impl Alteration {
             return Ok(());
         }
         self.validate()?;
+        if self.fall.is_some() {
+            return Err("Only a blast can topple a chair.");
+        }
         if self.texture.is_some() {
             return Err(
                 "Use texture on floor, wall or facade. Props accept color and material settings.",
@@ -122,7 +131,7 @@ impl Alteration {
     }
     // Compare effective appearance, not optional defaults or overrides
     // masked by a group. Hidden fixtures have no visible finish.
-    fn surface(self) -> Self {
+    fn surface(&self) -> Self {
         Self {
             color: self.color,
             glow: self.glow,
@@ -132,13 +141,14 @@ impl Alteration {
             ..Default::default()
         }
     }
-    pub(crate) fn same_prop_style(self, other: Self) -> bool {
-        self.surface() == other.surface()
+    pub(crate) fn same_prop_style(&self, other: &Self) -> bool {
+        self.spill == other.spill
+            && self.surface() == other.surface()
             && self
                 .matrix(Vec3::ZERO)
                 .abs_diff_eq(other.matrix(Vec3::ZERO), 1e-5)
     }
-    fn matrix(self, base: Vec3) -> Mat4 {
+    fn matrix(&self, base: Vec3) -> Mat4 {
         let target = vec3(
             self.x.unwrap_or(base.x),
             base.y + self.lift.unwrap_or(0.),
@@ -150,7 +160,7 @@ impl Alteration {
             target,
         ) * Mat4::from_translation(-base)
     }
-    fn apply(self, i: &mut Instance, matrix: Mat4) {
+    fn apply(&self, i: &mut Instance, matrix: Mat4) {
         let shadow = i.params[0] >= 0. && i.params[3] == 6.;
         if shadow && self.lift.unwrap_or(0.) > 0. {
             let mut ground = matrix;
@@ -264,19 +274,23 @@ struct Start {
     traces: usize,
 }
 impl Start {
-    fn mark(h: &Hotel) -> Self {
+    fn mark(h: &Hotel, edited: bool) -> Self {
         let count =
             |m: &BTreeMap<Shape, Vec<Instance>>| m.iter().map(|(k, v)| (*k, v.len())).collect();
         Self {
             opaque: count(&h.room.opaque),
-            alpha: count(&h.room.alpha),
+            alpha: if edited {
+                count(&h.room.alpha)
+            } else {
+                BTreeMap::new()
+            },
             lamps: h.lamps.len(),
             bulbs: h.bulbs.len(),
             fabrics: h.fabrics.len(),
             traces: h.traces.len(),
         }
     }
-    fn finish(self, h: &mut Hotel, patch: Alteration, m: Mat4) {
+    fn finish(self, h: &mut Hotel, patch: &Alteration, m: Mat4) {
         for (map, offsets) in [
             (&mut h.room.opaque, self.opaque),
             (&mut h.room.alpha, self.alpha),
@@ -322,7 +336,6 @@ impl Start {
     }
 }
 impl Hotel {
-    /// Only modified groups need to inspect the newly appended batches.
     pub(super) fn fixture(
         &mut self,
         kind: &'static str,
@@ -332,8 +345,9 @@ impl Hotel {
     ) {
         let count = self.fixtures.all.iter().filter(|s| s.kind == kind).count() + 1;
         let id = format!("{kind}.{count}");
-        let all = self.fixtures.edits.get(kind).copied().unwrap_or_default();
-        let patch = all.layer(self.fixtures.edits.get(&id).copied().unwrap_or_default());
+        let all = self.fixtures.edits.get(kind).cloned().unwrap_or_default();
+        let positioned_group = all.x.is_some() || all.z.is_some();
+        let patch = all.layer(self.fixtures.edits.get(&id).cloned().unwrap_or_default());
         let m = patch.matrix(base);
         let pos = m.transform_point3(base);
         if !patch.empty() {
@@ -357,7 +371,7 @@ impl Hotel {
                 Some(format!(
                     "The working {id} must remain in place. Change its finish instead."
                 ))
-            } else if all.x.is_some() || all.z.is_some() {
+            } else if positioned_group {
                 Some(format!(
                     "Give a specific id such as {id} to position one item."
                 ))
@@ -374,7 +388,12 @@ impl Hotel {
         }
         let first = self.solids.len();
         if patch.hidden != Some(true) {
-            self.transformed(base, patch, draw);
+            self.transformed(
+                base,
+                &patch,
+                SurfaceOwner::Fixture(self.fixtures.all.len()),
+                draw,
+            );
         }
         self.fixtures.all.push(Fixture {
             id,
@@ -389,17 +408,20 @@ impl Hotel {
     pub(super) fn transformed(
         &mut self,
         base: Vec3,
-        patch: Alteration,
+        patch: &Alteration,
+        owner: SurfaceOwner,
         draw: impl FnOnce(&mut Hotel),
     ) {
-        let start = (!patch.empty()).then(|| Start::mark(self));
+        let start = Start::mark(self, !patch.empty());
         let parent = self.collision_root;
         let m = patch.matrix(base);
         self.collision_root = parent * m;
         draw(self);
         self.collision_root = parent;
-        if let Some(cursor) = start {
-            cursor.finish(self, patch, m);
+        self.set_table(owner, patch, m, &start.opaque, start.lamps);
+        self.record_surfaces(owner, m * Mat4::from_translation(base), &start.opaque);
+        if !patch.empty() {
+            start.finish(self, patch, m);
         }
     }
 }
@@ -432,6 +454,8 @@ impl Registry {
             if old.hidden() == current.hidden()
                 && (old.hidden()
                     || old.patch.surface() == current.patch.surface()
+                        && old.patch.fall == current.patch.fall
+                        && old.patch.spill == current.patch.spill
                         && old.transform.abs_diff_eq(current.transform, 1e-5))
             {
                 continue;

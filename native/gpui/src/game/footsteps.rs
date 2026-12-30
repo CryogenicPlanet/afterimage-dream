@@ -99,12 +99,20 @@ impl Game {
     }
 
     pub(crate) fn player_camera(&self) -> Camera {
-        let camera = self.viewpoint();
-        let track = match &self.excursion {
-            Some(e) if e.detached() => return camera,
-            Some(e) => &e.footsteps,
-            None => &self.footsteps,
+        // Resolve the feet before contact lag or an eye-height change will
+        // be mistaken for a camera cut throughout the shove.
+        let view = self.viewpoint();
+        let camera = match &self.excursion {
+            Some(e) if e.detached() => view,
+            trip => {
+                let f = self.step_fraction as f32;
+                let track = trip.as_ref().map_or(&self.footsteps, |e| &e.footsteps);
+                self.unrest
+                    .hit_view(track.present(view, f), self.time() + f * DT)
+            }
         };
-        track.present(camera, self.step_fraction as f32)
+        self.world
+            .flight
+            .aftershock(self.equipment.report.present(camera))
     }
 }

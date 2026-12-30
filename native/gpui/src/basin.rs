@@ -2,7 +2,7 @@
 //! game's finite-difference solver, using the new recipe's tier dimensions.
 //! One slope texture is shared by every fountain, as in the original hotel.
 use glam::{Vec2, vec2};
-use std::f32::consts::TAU;
+use std::{borrow::Cow, f32::consts::TAU, rc::Rc};
 
 pub const N: usize = 64;
 const DIM: usize = 3 * N * N;
@@ -10,14 +10,15 @@ const MID: f32 = (N - 1) as f32 * 0.5;
 const RADIUS: [f32; 3] = [1.064, 0.704, 0.373];
 const SPINDLE: [f32; 3] = [0.19, 0.151, 0.095];
 
+#[derive(Clone)]
 pub struct Basin {
     current: Vec<f32>,
     prior: Vec<f32>,
-    cells: Vec<[usize; 5]>,
+    cells: Rc<[[usize; 5]]>,
     strikes: Vec<(usize, f32)>,
     gravity: f32,
     clock: f32,
-    pub slopes: Vec<[u8; 4]>,
+    slopes: Vec<[u8; 4]>,
 }
 impl Basin {
     pub fn new() -> Self {
@@ -53,7 +54,7 @@ impl Basin {
         Self {
             current: vec![0.; DIM],
             prior: vec![0.; DIM],
-            cells,
+            cells: cells.into(),
             strikes: vec![],
             gravity: -1.,
             clock: 0.,
@@ -96,6 +97,23 @@ impl Basin {
             self.impact(0, (0.924 - 0.435 / g).abs(), 12, 0.61);
         }
     }
+    /// The normal map advances every two simulation ticks. Preview the
+    /// next solve on a private copy, so a still at a tick boundary remains
+    /// exact and a mid-step gravity edit cannot change the solver's state.
+    pub fn sample(&self, gravity: f32, phase: f32) -> Cow<'_, [[u8; 4]]> {
+        if phase == 0. || gravity == 0. {
+            return Cow::Borrowed(&self.slopes);
+        }
+        let mut next = self.clone();
+        next.tick(gravity);
+        for (slope, old) in next.slopes.iter_mut().zip(&self.slopes) {
+            for i in 0..2 {
+                let start = old[i] as f32;
+                slope[i] = (start + phase * (slope[i] as f32 - start)).round() as u8;
+            }
+        }
+        Cow::Owned(next.slopes)
+    }
     /// Exactly 30 Hz. Bound the Courant number even at four times gravity.
     pub fn tick(&mut self, g: f32) {
         if self.gravity != g {
@@ -109,7 +127,7 @@ impl Basin {
         self.clock += rate / 30.;
         for _ in 0..steps {
             let h = &self.current;
-            for &[i, l, r, u, d] in &self.cells {
+            for &[i, l, r, u, d] in self.cells.iter() {
                 let lap = h[l] + h[r] + h[u] + h[d] - 4. * h[i];
                 self.prior[i] = h[i] + (h[i] - self.prior[i]) * damping + lap * coefficient;
             }
@@ -121,7 +139,7 @@ impl Basin {
         }
         let h = &self.current;
         let encode = |v: f32| (128. + 260. * v).round() as u8;
-        for &[i, l, r, u, d] in &self.cells {
+        for &[i, l, r, u, d] in self.cells.iter() {
             self.slopes[i] = [encode(h[l] - h[r]), encode(h[u] - h[d]), 0, 255];
         }
     }

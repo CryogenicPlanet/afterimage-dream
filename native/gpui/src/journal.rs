@@ -238,7 +238,7 @@ impl Journal {
         }
         if self.layouts[layer] != Some(revision) {
             data["layout"] = json!({
-                "props":g.mood.props, "fixes":g.mood.fixes, "removed":g.mood.removed, "cuts":g.mood.cuts,
+                "props":g.mood.props, "fixes":g.mood.fixes, "removed":g.mood.removed, "cuts":g.mood.cuts, "breaches":g.mood.breaches,
                 "balcony":g.mood.balcony, "mirror_yaw":g.set.mirror,
             });
         }

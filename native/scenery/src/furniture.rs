@@ -109,27 +109,26 @@ pub(crate) fn chair(m: &mut Model, seed: u32, shape: Form) {
     }
 }
 
-fn drink(m: &mut Model, c: V, wine: bool) {
-    m.turn(
-        GLASS,
-        c,
-        15,
-        &[
-            (0., 0.),
-            (0.035, 0.001),
-            (0.035, 0.003),
-            (0.009, 0.006),
-            (0.003, 0.013),
-            (0.003, 0.086),
-            (0.012, 0.098),
-            (0.035, 0.112),
-            (0.041, 0.135),
-            (0.039, 0.155),
-            (0.032, 0.183),
-        ],
-    );
-    m.ring(IVORY, c + V::Y * 0.183, 0.032, 0.0013, 14);
+fn drink(m: &mut Model, c: V, wine: bool, broken: bool) {
+    let profile = [
+        (0., 0.),
+        (0.035, 0.001),
+        (0.035, 0.003),
+        (0.009, 0.006),
+        (0.003, 0.013),
+        (0.003, 0.086),
+        (0.012, 0.098),
+        (0.035, 0.112),
+        (0.041, 0.135),
+        (0.039, 0.155),
+        (0.032, 0.183),
+    ];
+    m.turn(GLASS, c, 15, if broken { &profile[..7] } else { &profile });
     m.ring(STEEL, c + V::Y * 0.002, 0.033, 0.0014, 13);
+    if broken {
+        return;
+    }
+    m.ring(IVORY, c + V::Y * 0.183, 0.032, 0.0013, 14);
     if wine {
         m.turn(
             WINE,
@@ -145,8 +144,8 @@ fn drink(m: &mut Model, c: V, wine: bool) {
         );
     }
 }
-fn setting(m: &mut Model, seed: u32) {
-    let c = V::Z * 0.905;
+fn plate(m: &mut Model) {
+    let c = V::ZERO;
     m.turn(
         GOLD,
         c,
@@ -177,62 +176,56 @@ fn setting(m: &mut Model, seed: u32) {
     for r in [0.145, 0.151] {
         m.ring(GOLD, c + V::Y * 0.032, r, 0.0015, 32);
     }
-    if m.distant {
-        return;
-    }
-    for side in [-1., 1.] {
-        let cut = c + V::X * 0.202 * side;
+}
+
+fn silver(m: &mut Model, knife: bool) {
+    let cut = V::ZERO;
+    m.block(
+        STEEL,
+        cut + v(0., 0.006, 0.044),
+        v(0.016, 0.012, 0.118),
+        0.004,
+    );
+    m.ring(GOLD, cut + v(0., 0.011, 0.085), 0.005, 0.0014, 8);
+    if knife {
         m.block(
             STEEL,
-            cut + v(0., 0.006, 0.044),
-            v(0.016, 0.012, 0.118),
-            0.004,
+            cut + v(-0.004, 0.006, -0.058),
+            v(0.021, 0.006, 0.105),
+            0.002,
         );
-        m.ring(GOLD, cut + v(0., 0.011, 0.085), 0.005, 0.0014, 8);
-        if side < 0. {
-            m.block(
+    } else {
+        m.block(
+            STEEL,
+            cut + v(0., 0.007, -0.036),
+            v(0.026, 0.007, 0.05),
+            0.003,
+        );
+        for i in 0..4 {
+            let x = (i as f32 - 1.5) * 0.0073;
+            m.rod(
                 STEEL,
-                cut + v(-0.004, 0.006, -0.058),
-                v(0.021, 0.006, 0.105),
-                0.002,
+                cut + v(x, 0.007, -0.057),
+                cut + v(x, 0.013, -0.102),
+                0.0027,
+                0.0008,
+                5,
             );
-        } else {
-            m.block(
-                STEEL,
-                cut + v(0., 0.007, -0.036),
-                v(0.026, 0.007, 0.05),
-                0.003,
-            );
-            for i in 0..4 {
-                let x = (i as f32 - 1.5) * 0.0073;
-                m.rod(
-                    STEEL,
-                    cut + v(x, 0.007, -0.057),
-                    cut + v(x, 0.013, -0.102),
-                    0.0027,
-                    0.0008,
-                    5,
-                );
-            }
         }
     }
-    drink(m, c + v(-0.17, 0., -0.205), seed.is_multiple_of(3));
-    m.apply(c + V::Y * 0.035, Quat::from_rotation_y(0.41), |m| {
-        for i in 0..3 {
-            m.block(
-                if seed.is_multiple_of(2) {
-                    velvet(0)
-                } else {
-                    NAPERY
-                },
-                v(0., 0.008 + i as f32 * 0.007, 0.),
-                v(0.085, 0.01, 0.219 - i as f32 * 0.013),
-                0.004,
-            );
-        }
-        m.apply(V::Y * 0.018, Quat::from_rotation_x(HALF_PI), |m| {
-            m.ring(GOLD, V::ZERO, 0.041, 0.005, 14)
-        });
+}
+
+fn linen(m: &mut Model, red: bool) {
+    for i in 0..3 {
+        m.block(
+            if red { velvet(0) } else { NAPERY },
+            v(0., 0.008 + i as f32 * 0.007, 0.),
+            v(0.085, 0.01, 0.219 - i as f32 * 0.013),
+            0.004,
+        );
+    }
+    m.apply(V::Y * 0.018, Quat::from_rotation_x(HALF_PI), |m| {
+        m.ring(GOLD, V::ZERO, 0.041, 0.005, 14)
     });
 }
 
@@ -253,7 +246,34 @@ pub(crate) fn flower(m: &mut Model, p: V, size: f32, seed: u32) {
         });
     }
 }
-pub(crate) fn table(m: &mut Model, seed: u32, f: Form) {
+fn votive(m: &mut Model, i: u32, lit: bool) {
+    let p = V::ZERO;
+    m.turn(
+        GOLD,
+        p,
+        17,
+        &[
+            (0., 0.),
+            (0.069, 0.),
+            (0.067, 0.009),
+            (0.048, 0.016),
+            (0.044, 0.026),
+            (0., 0.021),
+        ],
+    );
+    taper(
+        m,
+        p + V::Y * 0.02,
+        0.04,
+        0.155 + 0.023 * (i % 2) as f32,
+        i,
+        lit,
+    );
+    m.turn(GLASS, p, 18, &[(0.055, 0.014), (0.055, 0.226)]);
+    m.ring(GOLD, p + V::Y * 0.226, 0.055, 0.002, 16);
+}
+
+fn base(m: &mut Model, f: Form) {
     let top = f.height;
     let r = f.width / 2.;
     m.solid(v(0., top * 0.5, 0.), v(f.width, top, f.depth));
@@ -283,40 +303,7 @@ pub(crate) fn table(m: &mut Model, seed: u32, f: Form) {
             hem(u, y + 0.011 * t) + radial(TAU * u) * 0.0015
         });
     }
-    for i in 0..f.repeat {
-        m.apply(
-            V::Y * top,
-            Quat::from_rotation_y(i as f32 * TAU / f.repeat as f32),
-            |m| setting(m, seed.wrapping_add(i as u32)),
-        );
-    }
     let c = V::Y * top;
-    for i in 0..4 {
-        let p = c + radial(i as f32 * HALF_PI + PI / 4.) * 0.443;
-        m.turn(
-            GOLD,
-            p,
-            17,
-            &[
-                (0., 0.),
-                (0.069, 0.),
-                (0.067, 0.009),
-                (0.048, 0.016),
-                (0.044, 0.026),
-                (0., 0.021),
-            ],
-        );
-        taper(
-            m,
-            p + V::Y * 0.02,
-            0.04,
-            0.155 + 0.023 * (i % 2) as f32,
-            i,
-            true,
-        );
-        m.turn(GLASS, p, 18, &[(0.055, 0.014), (0.055, 0.226)]);
-        m.ring(GOLD, p + V::Y * 0.226, 0.055, 0.002, 16);
-    }
     m.turn(
         BRONZE,
         c,
@@ -343,24 +330,188 @@ pub(crate) fn table(m: &mut Model, seed: u32, f: Form) {
             32,
         );
     }
+}
+
+/// Local sockets and reusable meshes for the very same service as the
+/// single, batched table. The bowl and cloth remain on the solid support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TablePart {
+    Base(u32),
+    Plate,
+    Silver(bool),
+    Glass(bool),
+    Stem,
+    Shard,
+    Wine,
+    Linen(bool),
+    Candle(u32, bool),
+    Bloom(u32),
+}
+
+impl TablePart {
+    fn draw(self, m: &mut Model, scale: f32) {
+        match self {
+            Self::Base(seed) => {
+                let f = crate::form("table", seed).unwrap();
+                base(m, f);
+                layout(seed, f, |item| stems(m, f, item));
+            }
+            Self::Plate => plate(m),
+            Self::Silver(knife) => silver(m, knife),
+            Self::Glass(full) => drink(m, V::ZERO, full, false),
+            Self::Stem => drink(m, V::ZERO, false, true),
+            Self::Shard => {
+                // A fifth of the bowl, with the same curved rim as the glass.
+                let side = |u: f32, t: f32| {
+                    let r = mix(0.012, 0.032, t) + 0.021 * (t * PI).sin();
+                    radial((u - 0.5) * TAU / 5.) * r + V::Y * (0.085 * t)
+                };
+                m.grid(GLASS, 4, 5, false, side);
+                m.tube(IVORY, 4, 5, |u| (side(u, 1.), 0.0013));
+            }
+            Self::Wine => {
+                let edge = |a: f32| {
+                    radial(a)
+                        * v(0.064, 0., 0.116)
+                        * (1. + 0.16 * (5. * a).sin() + 0.08 * (9. * a).cos())
+                };
+                m.grid(WINE.alpha(66), 42, 1, true, |u, t| edge(u * TAU) * t);
+                m.grid(WINE.alpha(32), 42, 1, true, |u, t| {
+                    edge(u * TAU) * (1. + t * 0.12)
+                });
+                for (x, z, r) in [
+                    (0.042, 0.141, 0.012),
+                    (-0.01, 0.163, 0.007),
+                    (-0.05, 0.119, 0.009),
+                    (0.08, 0.057, 0.006),
+                ] {
+                    m.grid(WINE.alpha(62), 9, 1, true, |u, t| {
+                        v(x, 0., z) + radial(u * TAU) * (r * t)
+                    });
+                }
+            }
+            Self::Linen(red) => linen(m, red),
+            Self::Candle(i, lit) => votive(m, i, lit),
+            Self::Bloom(seed) => flower(m, V::ZERO, scale, seed),
+        }
+    }
+
+    pub fn asset(self) -> crate::Asset {
+        let mut m = Model::default();
+        self.draw(&mut m, 1.);
+        m.finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TableItem {
+    pub part: TablePart,
+    pub at: V,
+    pub rotation: Quat,
+    pub scale: f32,
+}
+
+pub fn table_items(seed: u32) -> Vec<TableItem> {
+    let mut items = Vec::new();
+    layout(seed, crate::form("table", seed).unwrap(), |item| {
+        items.push(item)
+    });
+    items
+}
+
+fn layout(seed: u32, f: Form, mut add: impl FnMut(TableItem)) {
+    use TablePart::*;
+    let c = V::Y * f.height;
+    for i in 0..f.repeat {
+        let n = seed.wrapping_add(i as u32);
+        let yaw = Quat::from_rotation_y(i as f32 * TAU / f.repeat as f32);
+        let p = V::Z * 0.905;
+        for (part, offset) in [
+            (Plate, V::ZERO),
+            (Silver(true), -V::X * 0.202),
+            (Silver(false), V::X * 0.202),
+            (Glass(n.is_multiple_of(3)), v(-0.17, 0., -0.205)),
+            (Linen(n.is_multiple_of(2)), V::Y * 0.035),
+        ] {
+            add(TableItem {
+                part,
+                at: c + yaw * (p + offset),
+                rotation: if matches!(part, Linen(_)) {
+                    yaw * Quat::from_rotation_y(0.41)
+                } else {
+                    yaw
+                },
+                scale: 1.,
+            });
+        }
+    }
+    for i in 0..4 {
+        add(TableItem {
+            part: Candle(i, true),
+            at: c + radial(i as f32 * HALF_PI + PI / 4.) * 0.443,
+            rotation: Quat::IDENTITY,
+            scale: 1.,
+        });
+    }
     let mut rng = Random::new(seed);
     for j in 0..28 {
         let a = j as f32 * 2.399963;
-        let dir = radial(a);
         let s = 0.24 * (j as f32 / 28.).sqrt();
-        let q = c + dir * s + V::Y * (0.428 - 2.71 * s * s);
+        add(TableItem {
+            part: Bloom(j + seed % 64),
+            at: c + radial(a) * s + V::Y * (0.428 - 2.71 * s * s),
+            rotation: Quat::from_rotation_y(a) * Quat::from_rotation_x(s * 4.7),
+            scale: rng.span(0.056, 0.089),
+        });
+    }
+}
+
+fn stems(m: &mut Model, f: Form, item: TableItem) {
+    if matches!(item.part, TablePart::Bloom(_)) {
         m.rod(
             surface("leaf", 0x334b2c, 51, 0),
-            c + V::Y * 0.169,
-            q,
+            V::Y * (f.height + 0.169),
+            item.at,
             0.014,
             0.009,
             6,
         );
-        m.apply(
-            q,
-            Quat::from_rotation_y(a) * Quat::from_rotation_x(s * 4.7),
-            |m| flower(m, V::ZERO, rng.span(0.056, 0.089), j + seed % 64),
-        );
+    }
+}
+
+pub(crate) fn table(m: &mut Model, seed: u32, f: Form) {
+    base(m, f);
+    layout(seed, f, |item| {
+        use TablePart::*;
+        if m.distant && matches!(item.part, Silver(_) | Glass(_) | Linen(_)) {
+            return;
+        }
+        stems(m, f, item);
+        m.apply(item.at, item.rotation, |m| item.part.draw(m, item.scale));
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn loose_service_uses_every_part_of_the_intact_table_once() {
+    use std::collections::BTreeMap;
+    let counts = |assets: &[crate::Asset]| {
+        let mut parts = BTreeMap::new();
+        for p in assets.iter().flat_map(|a| &a.parts) {
+            let key = (p.material.clone(), p.color.map(f32::to_bits));
+            *parts.entry(key).or_insert(0) += p.indices.len();
+        }
+        parts
+    };
+    for seed in [0, 2, 11] {
+        let table = crate::generate("table", seed).unwrap();
+        let mut split = vec![TablePart::Base(seed).asset()];
+        assert_eq!(split[0].boxes, table.boxes);
+        for item in table_items(seed) {
+            let mesh = item.part.asset();
+            assert!(mesh.boxes.is_empty());
+            split.push(mesh);
+        }
+        assert_eq!(counts(&split), counts(&[table]));
     }
 }

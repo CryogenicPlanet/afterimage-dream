@@ -5,7 +5,7 @@ use dream_scenery::Asset;
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     f32::consts::{PI, TAU},
     rc::Rc,
 };
@@ -66,6 +66,7 @@ pub enum Shape {
     Flute(bool),
     Dragon(crate::dragon::Section),
     Recipe(&'static str, u32, u32, bool),
+    Setting(dream_scenery::TablePart, bool),
     Craft(usize, bool),
     Moving(u64, usize, bool),
 }
@@ -99,19 +100,26 @@ pub struct Batch {
     pub opaque: BTreeMap<Shape, Vec<Instance>>,
     pub alpha: BTreeMap<Shape, Vec<Instance>>,
     authored: Vec<Rc<Asset>>,
+    settings: BTreeMap<dream_scenery::TablePart, Rc<Asset>>,
 }
-type Assets = BTreeMap<(&'static str, u32, u32), Rc<Asset>>;
-thread_local! {static ASSETS:RefCell<Assets>=const{RefCell::new(BTreeMap::new())};}
+// The render pass and the room ray can revisit different recipes each frame.
+// Keep the same budget, evicting the least recently used mesh.
+type Assets = VecDeque<((&'static str, u32, u32), Rc<Asset>)>;
+thread_local! {static ASSETS:RefCell<Assets>=const{RefCell::new(VecDeque::new())};}
 pub fn recipe(kind: &'static str, seed: u32, g: u32) -> Option<Rc<Asset>> {
     ASSETS.with_borrow_mut(|cache| {
-        if let Some(a) = cache.get(&(kind, seed, g)) {
-            return Some(a.clone());
+        let key = (kind, seed, g);
+        if let Some(i) = cache.iter().rposition(|(k, _)| *k == key) {
+            let entry = cache.remove(i).unwrap();
+            let asset = entry.1.clone();
+            cache.push_back(entry);
+            return Some(asset);
         }
         let a = Rc::new(dream_scenery::with_gravity(kind, seed, f32::from_bits(g))?);
         if cache.len() >= 40 {
-            cache.pop_first();
+            cache.pop_front();
         }
-        cache.insert((kind, seed, g), a.clone());
+        cache.push_back((key, a.clone()));
         Some(a)
     })
 }
@@ -129,7 +137,7 @@ pub fn hash(i: usize) -> f32 {
     let w = ((n >> ((n >> 28) + 4)) ^ n).wrapping_mul(277803737);
     ((w >> 22) ^ w) as f32 / (u32::MAX as f32)
 }
-fn translucent(part: &dream_scenery::Part) -> bool {
+pub(crate) fn translucent(part: &dream_scenery::Part) -> bool {
     part.color[3] < 0.999 || matches!(dream_scenery::material_id(&part.material), 15 | 17 | 18)
 }
 pub fn mesh_id() -> u64 {
@@ -173,12 +181,28 @@ impl Batch {
         self.place(&source, m, |alpha| Shape::Recipe(name, seed, g, alpha));
         Some(source)
     }
+    pub(crate) fn setting(&mut self, part: dream_scenery::TablePart, m: Mat4) {
+        let asset = self
+            .settings
+            .entry(part)
+            .or_insert_with(|| Rc::new(part.asset()))
+            .clone();
+        self.place(&asset, m, |alpha| Shape::Setting(part, alpha));
+    }
     /// An opaque generated mesh with one continuous procedural finish.
     pub fn painted(&mut self, source: Asset, m: Mat4, finish: Paint) {
         if !source.parts.is_empty() {
             let slot = self.authored.len();
             self.authored.push(Rc::new(source));
             self.put(Shape::Craft(slot, false), m, finish);
+        }
+    }
+    pub(crate) fn source(&self, key: Shape) -> Option<Rc<Asset>> {
+        match key {
+            Shape::Recipe(kind, seed, g, _) => recipe(kind, seed, g),
+            Shape::Setting(part, _) => self.settings.get(&part).cloned(),
+            Shape::Craft(slot, _) | Shape::Moving(_, slot, _) => self.authored.get(slot).cloned(),
+            _ => None,
         }
     }
     pub fn bounds(&self, key: Shape) -> Option<(Vec3, Vec3)> {
@@ -601,16 +625,11 @@ impl Mesh {
                     });
                 }
             }
-            Shape::Recipe(_, _, _, alpha) | Shape::Craft(_, alpha) | Shape::Moving(_, _, alpha) => {
-                let asset = match key {
-                    Shape::Recipe(kind, seed, g, _) => {
-                        recipe(kind, seed, g).expect("recipe disappeared")
-                    }
-                    Shape::Craft(slot, _) | Shape::Moving(_, slot, _) => {
-                        batch.authored[slot].clone()
-                    }
-                    _ => unreachable!(),
-                };
+            Shape::Setting(_, alpha)
+            | Shape::Recipe(_, _, _, alpha)
+            | Shape::Craft(_, alpha)
+            | Shape::Moving(_, _, alpha) => {
+                let asset = batch.source(key).expect("missing batch mesh");
                 for part in &asset.parts {
                     if translucent(part) != alpha {
                         continue;

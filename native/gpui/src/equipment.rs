@@ -1,19 +1,22 @@
 //! Layer-local first-person objects. The Architect can also write a new
 //! device from mesh primitives and a bounded game rule evaluated on use.
 use crate::{
-    data::{heading, xz},
+    contact::{Hit, Sight},
+    data::xz,
     game::{DT, Game, Mode},
     geometry::{Batch, mesh_id},
+    hand::report::{Exhaust, Pulse},
     life::Effect,
     perception::Changes,
-    persona::Aim,
     vigilance::Impact,
 };
 use anyhow::{Result, ensure};
-use dream_scenery::{Asset, Detail, design::Design};
+use dream_scenery::{Asset, design::Design};
 use glam::{Mat4, Vec3, Vec3Swizzles, vec3};
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
+
+mod motion;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,30 +45,120 @@ impl Tool {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Blueprint {
     pub design: Design,
-    pub on_use: String,
+    on_use: Use,
+    pub hold: Option<Hold>,
+    #[serde(default)]
+    joints: Vec<motion::Joint>,
     #[serde(skip)]
     pub prepared: Option<Device>,
 }
 
+/// In the original model frame (+Y up, -Z forward). Only length is in fitted metres.
+#[derive(Debug, Deserialize)]
+// An untagged struct variant accepts a map only. A plain struct would
+// silently accept positional arrays such as [null, null, null].
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "a hold object with optional grip [x,y,z], muzzle [x,y,z] and length in metres"
+)]
+pub enum Hold {
+    Braced {
+        grip: Option<[f32; 3]>,
+        muzzle: Option<[f32; 3]>,
+        length: Option<f32>,
+        detail: Option<bool>,
+    },
+}
+
+/// A native action bypasses JavaScript only after the Architect has
+/// explicitly selected it. A device's name has no bearing on its behavior.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Use {
+    Script(String),
+    Firearm { round: Round },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Round {
+    rate: f32,
+    impulse: f32,
+    eject: Option<bool>,
+}
+/// Seat a one-handed emitter on its actual crown, even on a hollow
+/// hoop or an offset stem. Prefer a centre point on a flat cap, then the
+/// nearest top edge or tip. Never average across holes in the mesh.
+fn crown(mesh: &Asset, low: Vec3, high: Vec3) -> Vec3 {
+    let goal = ((low + high) * 0.5).with_y(high.y);
+    let mut best = low;
+    let mut cost = f32::INFINITY;
+    let tol = 1.0e-5_f32 * (high - low).max_element();
+    for part in &mesh.parts {
+        let vertex = |i: u32| Vec3::from_array(part.vertices[i as usize].position);
+        for tri in part.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
+            let top = |p: Vec3| p.y >= high.y - tol;
+            if top(a) && top(b) && top(c) {
+                let left = |p: Vec3, q: Vec3| (q - p).xz().perp_dot((goal - p).xz());
+                let d = vec3(left(a, b), left(b, c), left(c, a));
+                if (d.min_element() >= 0. || d.max_element() <= 0.) && d.abs().max_element() > 0. {
+                    return goal;
+                }
+            }
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if !top(p) {
+                    continue;
+                }
+                let edge = q - p;
+                let v = if top(q) && edge.length_squared() > 0. {
+                    p + edge * ((goal - p).dot(edge) / edge.length_squared()).clamp(0., 1.)
+                } else {
+                    p
+                };
+                let d = v.distance_squared(goal);
+                if d < cost {
+                    cost = d;
+                    best = v;
+                }
+            }
+        }
+    }
+    best
+}
+
 impl Blueprint {
     pub(crate) fn build(&self) -> Result<Device> {
-        ensure!(
-            self.on_use.len() <= 2400
-                && !self.on_use.trim().is_empty()
-                && !self.on_use.contains('\0'),
-            "Give the tool a short rule to run on use."
-        );
-        ensure!(
-            serde_json::to_vec(&self.design)?.len() <= 24576,
-            "Handheld design exceeds 24 KiB."
-        );
-        // Parse the callback in an isolated, resource-limited realm. Its
-        // body runs only on a real click with a new target and world.
-        crate::native::evaluate(format!("((hit)=>{{\n{}\n}});'ok'", self.on_use))?;
-        let mesh = self
-            .design
-            .local_mesh(Detail::Near)
-            .map_err(anyhow::Error::msg)?;
+        match &self.on_use {
+            Use::Script(action) => {
+                ensure!(
+                    action.len() <= 2400 && !action.trim().is_empty() && !action.contains('\0'),
+                    "Give the tool a short rule to run on use."
+                );
+                // Syntax only. A real trigger pull gets a fresh target and world.
+                crate::native::evaluate(format!("((hit)=>{{\n{}\n}});'ok'", action))?;
+            }
+            Use::Firearm { round } => {
+                ensure!(
+                    self.hold.is_some(),
+                    "Specify grip and muzzle on the tool's -Z axis."
+                );
+                ensure!(
+                    (round.rate == 0. || (1.0..=15.).contains(&round.rate))
+                        && (0.15..=2.).contains(&round.impulse),
+                    "Use firearm({{rate,impulse}}) with shots per dream second 1–15 (0 for single) and impulse .15–2."
+                );
+            }
+        }
+        let mut bytes = serde_json::to_vec(&self.design)?.len();
+        if !self.joints.is_empty() {
+            bytes += serde_json::to_vec(&self.joints)?.len();
+        }
+        ensure!(bytes <= 24576, "Handheld design exceeds 24 KiB.");
+        // A grip can sit below the design origin. Preserve the same coordinates
+        // for its mesh and anchors instead of clipping against a scenery floor.
+        let mut mesh = self.fixed_mesh()?;
         let mut low = Vec3::splat(f32::INFINITY);
         let mut high = Vec3::splat(f32::NEG_INFINITY);
         for v in mesh.parts.iter().flat_map(|p| &p.vertices) {
@@ -78,28 +171,62 @@ impl Blueprint {
             span.is_finite() && span > 0.001,
             "The tool needs a visible surface."
         );
-        // Seat the lowest part on the brass socket. An asymmetric head
-        // should not pull the handle sideways out of the fingers.
-        let mut a = high;
-        let mut b = low;
-        for v in mesh.parts.iter().flat_map(|p| &p.vertices) {
-            let p = Vec3::from_array(v.position);
-            if p.y <= low.y + 0.011 * span {
-                a = a.min(p);
-                b = b.max(p);
+        let (mut joints, swept_span) = self.moving_meshes(&mesh, (low + high) * 0.5, span)?;
+        let (fit, brace) = if let Some(hold) = &self.hold {
+            let (fit, brace) = crate::hand::Brace::fit(hold, &mesh, low, high)?;
+            (fit, Some(brace))
+        } else {
+            // Seat the lowest part on the brass socket. An asymmetric head
+            // should not pull the handle sideways out of the fingers.
+            let mut a = high;
+            let mut b = low;
+            for v in mesh.parts.iter().flat_map(|p| &p.vertices) {
+                let p = Vec3::from_array(v.position);
+                if p.y <= low.y + 0.011 * span {
+                    a = a.min(p);
+                    b = b.max(p);
+                }
             }
+            let foot = (0.5 * (a + b)).with_y(low.y);
+            // Fit the moving head's entire orbit without changing the seat.
+            let radius = (b - a).xz().length() * 0.139 / swept_span;
+            let lift = if radius < 0.027 { 0.036 } else { 0.084 };
+            let fit = Mat4::from_translation(Vec3::Y * lift)
+                * Mat4::from_scale(Vec3::splat(0.279 / swept_span))
+                * Mat4::from_translation(-foot);
+            (fit, None)
+        };
+        // No separate muzzle on vertical, single-hand creations. Let a
+        // launch emerge at the crown, above the hand holding its base.
+        let tip = fit.transform_point3(
+            brace
+                .as_ref()
+                .map_or_else(|| crown(&mesh, low, high), |b| b.muzzle),
+        );
+        let mut action = None;
+        if matches!(
+            &self.hold,
+            Some(Hold::Braced {
+                detail: None | Some(true),
+                ..
+            })
+        ) {
+            if let Use::Firearm { round } = self.on_use
+                && round.eject.unwrap_or(round.rate > 0.)
+            {
+                action = crate::hand::Action::fit(&mesh, fit, tip);
+            }
+            self.finish_details(&mut mesh, &mut joints);
         }
-        let foot = (0.5 * (a + b)).with_y(low.y);
-        let radius = (b - a).xz().length() * 0.139 / span;
-        let lift = if radius < 0.027 { 0.036 } else { 0.084 };
-        let fit = Mat4::from_translation(Vec3::Y * lift)
-            * Mat4::from_scale(Vec3::splat(0.279 / span))
-            * Mat4::from_translation(-foot);
         Ok(Device {
+            action,
+            tip,
             id: mesh_id(),
+            joints,
             name: self.design.name.clone(),
             mesh: Rc::new(mesh),
             fit,
+            brace,
             rule: self.on_use.clone(),
             uses: 0,
         })
@@ -108,28 +235,88 @@ impl Blueprint {
 
 #[derive(Debug)]
 pub struct Device {
-    id: u64,
+    pub(crate) id: u64,
     name: String,
     mesh: Rc<Asset>,
+    joints: Vec<motion::Moving>,
     fit: Mat4,
-    rule: String,
-    uses: u32,
+    tip: Vec3,
+    action: Option<crate::hand::Action>,
+    brace: Option<crate::hand::Brace>,
+    rule: Use,
+    pub(crate) uses: u32,
+}
+
+impl Device {
+    // Rendering, collision, muzzle effects and point lighting all use this
+    // frame. Never infer placement or motion from the name of the object.
+    pub(crate) fn grip(&self, held: &Equipment, time: f32, stride: f32, pace: f32) -> Mat4 {
+        let firing = held.report.emission(self.id).is_some();
+        let recoil = if firing { 0. } else { held.recoil };
+        let base = if let Some(brace) = &self.brace {
+            brace.pose(time, stride, pace, recoil)
+        } else {
+            let phase = time * 1.7;
+            let offset = vec3(
+                0.206 + 0.009 * pace * stride.sin(),
+                -0.168 + 0.004 * phase.sin() + 0.007 * pace * (stride * 2.).sin(),
+                -0.449 + 0.028 * (std::f32::consts::PI * recoil).sin(),
+            );
+            Mat4::from_translation(offset)
+                * Mat4::from_rotation_y(0.21 + 0.06 * phase.sin())
+                * Mat4::from_rotation_z(0.095 + 0.19 * (recoil * std::f32::consts::PI).sin())
+        };
+        base * held.report.kick(self.id)
+    }
+    pub(crate) fn emitter(&self, pose: Mat4) -> Mat4 {
+        pose * Mat4::from_translation(self.tip)
+    }
 }
 
 #[derive(Default)]
 pub struct Equipment {
     pub tool: Option<Tool>,
-    device: Option<Device>,
+    pub(crate) device: Option<Device>,
     pub active: bool,
     pub recoil: f32,
+    // In simulation seconds. Keep the fractional remainder between shots.
+    pub(crate) held: bool,
+    next_use: f32,
+    pub(crate) report: crate::hand::report::Reports,
     pub activations: u32,
     pub struck: bool,
+    // A replacement never inherits a click. Projectiles supply their own sound.
+    pub(crate) action_sound: bool,
     pub stowed: bool,
 }
 
 impl Equipment {
     pub fn tick(&mut self) {
-        self.recoil = (self.recoil - DT / 0.26).max(0.);
+        if self.next_use > 0. {
+            self.next_use -= DT;
+            if self.next_use.abs() < 1e-6 {
+                self.next_use = 0.
+            }
+        }
+        self.recoil = (self.next_use / self.period()).clamp(0., 1.);
+        self.report.tick();
+    }
+    fn round(&self) -> Option<Round> {
+        match &self.device.as_ref()?.rule {
+            Use::Firearm { round } => Some(*round),
+            _ => None,
+        }
+    }
+    pub(crate) fn fires_round(&self) -> bool {
+        self.tool == Some(Tool::Pistol) || self.round().is_some()
+    }
+    pub(crate) fn automatic(&self) -> bool {
+        self.round().is_some_and(|r| r.rate > 0.)
+    }
+    fn period(&self) -> f32 {
+        self.round()
+            .filter(|r| r.rate > 0.)
+            .map_or(0.26, |r| 1. / r.rate)
     }
     pub fn name(&self) -> Option<&str> {
         self.device
@@ -143,6 +330,7 @@ impl Equipment {
         }
         *self = Self {
             activations: self.activations,
+            report: std::mem::take(&mut self.report),
             tool,
             active: tool == Some(Tool::Lantern),
             ..Default::default()
@@ -156,6 +344,7 @@ impl Equipment {
         let reply = format!("{} in hand. Click to use · X to put away.", device.name);
         *self = Self {
             activations: self.activations,
+            report: std::mem::take(&mut self.report),
             device: Some(device),
             ..Default::default()
         };
@@ -163,6 +352,7 @@ impl Equipment {
     }
     pub fn toggle(&mut self) {
         if self.name().is_some() {
+            self.held = false;
             self.stowed = !self.stowed;
         }
     }
@@ -185,6 +375,8 @@ impl Equipment {
             }
             Some(Tool::Extinguisher) => "Spray",
             Some(Tool::Hammer) => "Swing",
+            None if self.automatic() => "Hold to fire",
+            None if self.fires_round() => "Fire",
             None => "Use",
         };
         Some(format!(
@@ -193,107 +385,52 @@ impl Equipment {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Hit {
-    Guest(usize),
-    Stand,
-    Surface,
-    Air,
-}
-struct Sight {
-    contact: Hit,
-    at: Vec3,
-    target: Option<Aim>,
-}
-
 impl Game {
-    // Resolve the same bent ray as the player sees, in each segment
-    // comparing physical scenery with the guest volumes before acting.
-    fn sightline(&self, limit: f32) -> Sight {
-        let camera = self.player_camera();
-        let mut end = xz(camera.p, camera.eye);
-        Aim::trace(self, camera, limit, |eye, unit, length| {
-            end = eye + unit * length;
-            let (aim, d) = Aim::segment(self, camera, eye, unit, length);
-            let mut dist = d.unwrap_or(length);
-            let mut contact = if d.is_some() {
-                if aim.prop().is_some_and(|p| {
-                    self.world
-                        .stands
-                        .iter()
-                        .any(|s| s.upright && s.prop.at() == p.at())
-                }) {
-                    Hit::Stand
-                } else {
-                    Hit::Surface
-                }
-            } else {
-                Hit::Air
-            };
-            // A framed layer has no outdoor terrain at its deck.
-            if unit.y < -0.001 && self.excursion.is_none() && eye.y >= 0. && -eye.y / unit.y < dist
-            {
-                dist = -eye.y / unit.y;
-                contact = Hit::Surface;
-            }
-            if self.excursion.is_none() {
-                for (i, p) in self.people.iter().enumerate() {
-                    if !self.set.present[i] {
-                        continue;
-                    }
-                    let base = xz(p.pos, p.floor - 0.44 * p.seated);
-                    let flat = ((p.collapse - 0.09) / 0.61).clamp(0., 1.);
-                    let flat = flat * flat * (3. - 2. * flat);
-                    let back = xz(-heading(p.yaw), 0.);
-                    // Match the skinned fall: hips skid back 46cm, the
-                    // head settles behind them, the feet stay near the mark.
-                    for (height, radius, along) in [
-                        (0.26, 0.22, -0.27),
-                        (0.6, 0.23, 0.09),
-                        (0.94, 0.24, 0.46),
-                        (1.23, 0.25, 0.78),
-                        (1.43, 0.22, 0.99),
-                        (1.65, 0.152, 1.18),
-                    ] {
-                        let center =
-                            base + (Vec3::Y * height).lerp(Vec3::Y * 0.15 + back * along, flat);
-                        let rel = center - eye;
-                        let gap = radius * radius - rel.cross(unit).length_squared();
-                        if gap > 0. {
-                            let t = rel.dot(unit) - gap.sqrt();
-                            if t >= 0. && t < dist {
-                                dist = t;
-                                contact = Hit::Guest(i);
-                            }
-                        }
-                    }
-                }
-            }
-            let at = eye + dist * unit;
-            if !self.fleet.clear_ray(eye, at, None) || !self.nav.direct(eye, at) {
-                return Some(Sight {
-                    contact: Hit::Air,
-                    at: eye,
-                    target: None,
-                });
-            }
-            if matches!(contact, Hit::Air) {
-                return None;
-            }
-            let target = if d == Some(dist) { Some(aim) } else { None };
-            Some(Sight {
-                contact,
-                at,
-                target,
-            })
-        })
-        .unwrap_or(Sight {
-            contact: Hit::Air,
-            at: end,
-            target: None,
-        })
+    pub(crate) fn outlet(&self, cam: crate::stage::Camera) -> Option<Mat4> {
+        let held = &self.equipment;
+        if !held.ready() {
+            return None;
+        }
+        let lens = cam.lens();
+        if held.tool == Some(Tool::Pistol) {
+            return Some(crate::hand::pistol_outlet(
+                lens,
+                self.time(),
+                self.stride,
+                self.pace,
+                held,
+            ));
+        }
+        let device = held.device.as_ref()?;
+        Some(device.emitter(lens * device.grip(held, self.time(), self.stride, self.pace)))
     }
-
+    pub fn press_trigger(&mut self) {
+        if self.equipment.held
+            || !self.equipment.ready()
+            || !self.started
+            || self.mode != Mode::Play
+            || self.r.outcome != 0
+        {
+            return;
+        }
+        self.equipment.held = true;
+        self.use_equipment();
+    }
+    pub fn release_trigger(&mut self) {
+        self.equipment.held = false;
+    }
+    pub(crate) fn cycle_equipment(&mut self) {
+        let repeat =
+            self.equipment.held && self.equipment.automatic() && self.equipment.next_use > 0.;
+        self.equipment.tick();
+        if repeat && self.equipment.next_use <= 0. {
+            let remainder = self.equipment.next_use;
+            self.use_equipment();
+            if self.equipment.held {
+                self.equipment.next_use += remainder;
+            }
+        }
+    }
     pub fn use_equipment(&mut self) {
         if !self.equipment.ready()
             || self.mode != Mode::Play
@@ -310,14 +447,62 @@ impl Game {
             Some(Tool::Extinguisher) => 6.,
             _ => 45.,
         };
+        let cam = self.player_camera();
+        let trigger = if tool == Some(Tool::Pistol) {
+            Some(Pulse::PISTOL)
+        } else {
+            self.equipment.device.as_ref().and_then(|d| {
+                self.equipment.round().map(|r| Pulse {
+                    owner: d.id,
+                    exhaust: Exhaust::Powder,
+                    impulse: r.impulse,
+                })
+            })
+        }
+        .zip(self.outlet(cam));
+        let sight = if let Some((_, outlet)) = trigger {
+            self.fire_line(outlet.w_axis.truncate(), range)
+        } else {
+            self.sightline(range)
+        };
         let Sight {
-            contact,
+            direction,
             at,
-            target,
-        } = self.sightline(range);
+            ref contact,
+            ..
+        } = sight;
         self.equipment.activations = self.equipment.activations.wrapping_add(1);
         self.equipment.struck = !matches!(contact, Hit::Air);
+        self.equipment.next_use = self.equipment.period();
         self.equipment.recoil = 1.;
+        self.equipment.action_sound = true;
+        if let Some(device) = &mut self.equipment.device {
+            let uses = device.uses;
+            device.uses = uses.saturating_add(1);
+            if let Use::Script(body) = &device.rule {
+                // The callback may itself replace the device.
+                let trigger = crate::flight::Trigger {
+                    device: device.id,
+                    uses,
+                };
+                let (name, body) = (device.name.clone(), body.clone());
+                let hit = sight.brief(self, uses);
+                let code = format!("const hit={hit};\n{body}");
+                let result = self.contact_rule(sight.surface_point(), |game| {
+                    game.execute_with_trigger(&code, 1, None, None, Some(trigger))
+                        .map(|(line, _)| line)
+                });
+                match result {
+                    Ok(line) => {
+                        self.say(line, 2.);
+                    }
+                    Err(e) => {
+                        self.say(format!("{name} · {e}"), 3.);
+                    }
+                }
+                return;
+            }
+        }
         match tool {
             Some(Tool::Lantern) => {
                 self.equipment.active = !self.equipment.active;
@@ -333,10 +518,10 @@ impl Game {
             Some(Tool::Extinguisher) => {
                 let mut changed = false;
                 if let Hit::Guest(i) = contact {
-                    changed = self.affect(i, Effect::Douse, &mut facts).is_ok();
+                    changed = self.affect(*i, Effect::Douse, &mut facts).is_ok();
                 }
-                if matches!(contact, Hit::Surface | Hit::Stand)
-                    && self.world.fire.soak(at.xz(), 1.35)
+                if matches!(contact, Hit::Surface(_) | Hit::Body(_))
+                    && self.spray_surface(at, sight.normal, 1.35)
                 {
                     changed = true;
                     facts.at(at.xz(), 1.35, "Foam covers the surface.".into());
@@ -349,28 +534,75 @@ impl Game {
                 }
                 self.mood.fire_site = self.flame_site();
             }
-            Some(Tool::Pistol | Tool::Hammer) => {
-                let shot = tool == Some(Tool::Pistol);
-                if shot {
+            Some(Tool::Pistol | Tool::Hammer) | None => {
+                let shot = trigger.is_some();
+                let impulse = trigger.map_or(1., |(p, _)| p.impulse);
+                if let Some((pulse, nozzle)) = trigger {
+                    if let Some(d) = &self.equipment.device
+                        && let Some(action) = &d.action
+                        && self.excursion.as_ref().is_none_or(|e| !e.detached())
+                    {
+                        let ejection = nozzle * Mat4::from_translation(action.port() - d.tip);
+                        let (turn, start, cover) =
+                            self.travel_fragment(xz(cam.p, cam.eye), ejection.w_axis.truncate());
+                        if cover.is_none() {
+                            let pose = Mat4::from_rotation_translation(
+                                turn * glam::Quat::from_mat4(&ejection),
+                                start,
+                            );
+                            self.world.flight.brass.eject(
+                                pose,
+                                impulse,
+                                self.equipment.activations,
+                                self.equipment.period(),
+                                turn * self.carry_velocity(),
+                            );
+                        }
+                    }
+                    self.equipment.report.release(
+                        pulse,
+                        nozzle,
+                        Some(&sight),
+                        self.equipment.activations,
+                    );
                     facts.at(self.viewpoint().p, 0.2, "A shot rings out.".into());
                     facts.lasting(Impact::Odd);
+                    if self.excursion.as_ref().is_none_or(|e| !e.detached()) {
+                        let origin = self.viewpoint();
+                        self.startle_at(xz(origin.p, origin.eye), true);
+                    }
                 }
                 match contact {
                     Hit::Guest(i) => {
-                        let _ = self.affect(i, Effect::Kill, &mut facts);
+                        if self.affect(*i, Effect::Kill, &mut facts).is_ok() {
+                            self.strike_person(
+                                *i,
+                                direction,
+                                at,
+                                if shot { impulse } else { 1.25 },
+                            );
+                        }
                     }
-                    Hit::Stand
-                        if self.world.tip(
-                            at.xz(),
-                            Some(-heading(self.camera.yaw)),
-                            self.mood.gravity,
-                        ) =>
+                    Hit::Body(body)
+                        if self.world.stand_at(body).is_some_and(|s| s.upright)
+                            && self.world.tip(
+                                self.world.stand_at(body).unwrap().prop.at(),
+                                Some(direction.xz().normalize_or_zero()),
+                                self.mood.gravity,
+                            ) =>
                     {
                         self.replan();
                         facts.at(at.xz(), 0.2, "The candelabra topples.".into());
                     }
-                    Hit::Surface if !shot && target.as_ref().and_then(Aim::prop).is_some() => {
-                        let p = target.as_ref().and_then(Aim::prop).unwrap();
+                    Hit::Body(body)
+                        if self
+                            .world
+                            .strike(body, direction * if shot { 96. * impulse } else { 187. }) =>
+                    {
+                        facts.at(at.xz(), 0.2, "The impact knocks it aside.".into());
+                    }
+                    _ if !shot && sight.prop(self).is_some() => {
+                        let p = sight.prop(self).unwrap();
                         let source = format!(
                             "removeProp({},{},{})",
                             serde_json::json!(p.name()),
@@ -386,34 +618,6 @@ impl Game {
                     }
                     _ => {}
                 }
-            }
-            None => {
-                let who = match contact {
-                    Hit::Guest(i) => Some(crate::life::actor_name(i)),
-                    _ => None,
-                };
-                let Some(device) = &mut self.equipment.device else {
-                    return;
-                };
-                let name = device.name.clone();
-                let mut hit = serde_json::json!({"x":at.x,"y":at.y,"z":at.z,"who":who,"uses":device.uses,
-                    "contact":!matches!(contact,Hit::Air)});
-                if let Some(aim) = target {
-                    aim.describe(&mut hit);
-                }
-                let code = format!("const hit={hit};\n{}", device.rule);
-                // Count an actual trigger pull even if its mode has no
-                // effect here. The callback may itself replace the device.
-                device.uses = device.uses.saturating_add(1);
-                match self.rule(&code, 1) {
-                    Ok(line) => {
-                        self.say(line, 2.);
-                    }
-                    Err(e) => {
-                        self.say(format!("{name} · {e}"), 3.);
-                    }
-                }
-                return;
             }
         }
         let line = self.observe(facts, true, true).0;
@@ -434,43 +638,52 @@ impl Equipment {
     ) -> glam::Vec4 {
         let mut light = glam::Vec4::ZERO;
         if let Some(tool) = self.tool {
-            let active = match tool {
-                Tool::Extinguisher => self.recoil > 0.,
-                _ => self.active,
-            };
-            crate::hand::draw(b, lens, tool, time, stride, pace, self.recoil, active);
+            let nozzle = crate::hand::draw(b, lens, tool, time, stride, pace, self);
             let power = match tool {
-                Tool::Lantern if active => {
+                Tool::Lantern if self.active => {
                     6.5 + 0.16 * (time * 9.8).sin() + 0.08 * (time * 17.7).sin()
                 }
-                Tool::Pistol => 18. * ((self.recoil - 0.71) / 0.29).clamp(0., 1.).powi(2),
+                Tool::Pistol => self.report.light(),
                 _ => 0.,
             };
             if power > 0. {
-                light = lens
-                    .transform_point3(vec3(0.116, -0.09, -0.50))
-                    .extend(power);
+                light = nozzle.w_axis.truncate().extend(power);
             }
         }
         if let Some(device) = &self.device {
-            let phase = time * 1.7;
-            let offset = vec3(
-                0.206 + 0.009 * pace * stride.sin(),
-                -0.168 + 0.004 * phase.sin() + 0.007 * pace * (stride * 2.).sin(),
-                -0.449 + 0.028 * self.recoil,
-            );
-            let pose = lens
-                * Mat4::from_translation(offset)
-                * Mat4::from_rotation_y(0.21 + 0.06 * phase.sin())
-                * Mat4::from_rotation_z(0.095 + 0.19 * (self.recoil * std::f32::consts::PI).sin());
-            crate::hand::custom(b, pose);
+            let grip = device.grip(self, time, stride, pace);
+            let pose = lens * grip;
+            let nozzle = device.emitter(pose);
+            self.report.vent(b, nozzle, device.id);
+            let power = self.report.illuminate(device.id);
+            if power > 0. {
+                light = nozzle.w_axis.truncate().extend(power);
+            }
+            if let Some(brace) = &device.brace {
+                brace.draw(b, lens, grip);
+            } else {
+                crate::hand::custom(b, pose);
+            }
+            let root = pose * device.fit;
             b.mover_with(
                 device.id,
                 device.mesh.clone(),
-                std::iter::once(pose * device.fit),
+                std::iter::once(root),
                 crate::hand::HELD,
             );
+            motion::draw(&device.joints, b, root, time);
+            if let Some(action) = &device.action {
+                let age = if self.report.emission(device.id).is_some() {
+                    self.report.age()
+                } else {
+                    1.
+                };
+                action.draw(b, pose, age, self.period());
+            }
         }
         light
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -8,7 +8,7 @@ pub use current::{CURRENT_SIDE, Current};
 mod district;
 #[cfg(test)]
 mod tests;
-pub use district::{Adjustment, District, KINDS as OUTSIDE, Parcel, Target};
+pub use district::{Adjustment, District, ExteriorAnchor, KINDS as OUTSIDE, Parcel, Target};
 mod fields;
 mod fold;
 pub use fields::{Fields, SIDE};
@@ -366,7 +366,9 @@ pub struct Vista {
     pub instances: Vec<Instance>,
     pub assemblies: Vec<Assembly>,
     site: Option<Site>,
+    seed: u32,
     foundations: std::ops::Range<usize>,
+    picking: std::sync::OnceLock<district::PickBounds>,
     traversal: std::sync::OnceLock<traverse::WalkMap>,
     stream: std::sync::OnceLock<Current>,
     flow_rate: f32,
@@ -742,7 +744,9 @@ pub fn generate(seed: u32, site: Site, spec: &Landscape) -> Result<Vista, &'stat
     let (land, water) = grid.finish(field.sea);
     Ok(Vista {
         site: Some(site),
+        seed: field.seed,
         foundations,
+        picking: Default::default(),
         traversal: Default::default(),
         stream: Default::default(),
         flow_rate: spec.current,

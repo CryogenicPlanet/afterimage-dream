@@ -17,8 +17,12 @@ pub(super) const WOOD: Finish = Finish("walnut", 0xad532c, 0.36, 0.09, 0.16);
 pub(super) const IVORY: Finish = Finish("enamel", 0xf8e8c2, 0.26, 0.13, 0.21);
 pub(super) const JADE: Finish = Finish("enamel", 0x35ad9b, 0.16, 0.26, 0.46);
 
+#[derive(Debug)]
 pub(super) struct Model(u64, Rc<Asset>);
 impl Model {
+    pub(super) fn loose(&self, batch: &mut Batch, poses: impl Iterator<Item = Mat4>) {
+        batch.mover(self.0, self.1.clone(), poses);
+    }
     pub fn draw(&self, batch: &mut Batch, pose: Mat4) {
         // Remain rigid even when the hotel folds.
         batch.mover_with(self.0, self.1.clone(), std::iter::once(pose), super::HELD);
@@ -26,7 +30,7 @@ impl Model {
 }
 
 #[derive(Default)]
-pub(super) struct Form(Asset);
+pub(super) struct Form(pub(super) Asset);
 
 impl Form {
     pub fn glaze(&mut self, alpha: f32) {

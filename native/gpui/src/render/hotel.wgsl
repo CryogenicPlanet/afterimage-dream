@@ -1,4 +1,4 @@
-struct Material { tint:vec4f, params:vec4f }
+struct Material { tint:vec4f, params:vec4f, seams:array<vec4f,8> }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var<storage, read> skin: array<mat4x4f>;
 @group(0) @binding(2) var tiles: sampler;
@@ -189,9 +189,12 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
         paint=vec4f(paint.rgb*unpack4x8unorm(u32(motion.x)).zyx,paint.a);
     }
     let style=u32(round(finish.w));
+    if style>=185u && style<=189u {return plumeVertex(pos,uv,m,paint,finish,motion);}
+    if style>=190u && style<=193u {return singeSheet(m,uv,paint,finish);}
+    if style==49u {return garmentSheet(c3.xyz,c1.xyz,uv,paint,finish);}
     var local=pos;
     let waterloop=motion.w == -2.;
-    let tick=select(phase_time(style),motion.x,waterloop);
+    let tick=select(fountainClock(style,m[3].xyz),motion.x,waterloop);
     if waterloop {
         local=waterloop_motion(style,pos,uv,tick);
     } else if style>=100u && motion.w!=FLEX_JOINT {
@@ -277,7 +280,7 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
         projected.z*=.43;
         if f.scene.z>=.5 {projected=vec4f(0.,0.,2.,1.);}
     }
-    return Varying(projected,p,normalize(n),surface_uv,paint,finish,local,0.,intrinsic);
+    return Varying(projected,p,normalize(n),surface_uv,paint,finish,local,select(0.,HELD,motion.w==HELD),intrinsic);
 }
 
 @vertex fn person(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
@@ -302,7 +305,19 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
         tone*=select(dye*1.13,mix(vec3f(.73),dye,.44),material==22.);
         if material==25. {tone+=vec3f(.08,.04,.06);}
     }
-    return Varying(f.vp*p,p.xyz,normalize((m*vec4f(normal,0.)).xyz),uv,vec4f(tone,cloth.tint.a),cloth.params,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),p.xyz);
+    // Only fabric can carry fuel or a tear. Pass the facing weight and wearer.
+    var fabric=vec3f(0.);
+    if actor<40u && (material==23. || material==25. || material==29.) {
+        fabric.x=f.burning[actor/4u][actor%4u];
+        let tear=f.tears[actor];
+        if tear[0].w>0. {
+            // Reject the far side of a narrow sleeve, even when it comes
+            // within the reach of a long pulled thread.
+            fabric.y=tear[0].w*smoothstep(-.46,.29,dot(normal,cross(tear[1].xyz,tear[2].xyz)));
+        }
+        fabric.z=f32(actor);
+    }
+    return Varying(f.vp*p,p.xyz,normalize((m*vec4f(normal,0.)).xyz),uv,vec4f(tone,cloth.tint.a),cloth.params,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),fabric);
 }
 
 fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f32)->vec3f{
@@ -386,6 +401,8 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
         let gain=smoothstep(1.20,1.40,v.local.y)*(1.-smoothstep(5.,11.,1./v.clip.w));
         light+=f.flux.x*gain*sheen*colour;
     }
+    if v.intrinsic.y>0. {light=mix(light,snagged(v,light,color),v.intrinsic.y);}
+    if v.intrinsic.x>0. {light=scorch(v,light);}
     return vec4f(light,1.-portrait*.94);
 }
 // Use the swept chart for the nap and lamp pools, so the weave, the
@@ -629,7 +646,9 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let brush=(fibres(axis*p*flip*vec2f(16.,171.))-.5)*(1.-smoothstep(.001,.004,pixel));
     let wear=.49*cloud+.31*mottling+.20*(tooth.x+.5);
     let rain=select(0.,f.fabric.y,outside);
-    let snow=select(0.,f.weather.y,outside);
+    var cover=vec3f(0.);
+    if outside || f.frost[0].point.w>=0. {cover=driftCover(v.p,pixel,joint,select(0.,f.weather.y,outside));}
+    let snow=cover.x;
     let hollow=wear+.065*max(bevel.x,bevel.y)+.04*(seed.x-.5);
     let film=rain*(.22+.78*smoothstep(.455,.54,hollow));
     let dry=v.params.x+.165*(seed.x-.5)+.56*(wear-.5)+.16*tooth.y+.22*brush;
@@ -652,10 +671,11 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let recess=max(joint,bezel*setting);
     let pigment=mix(stone_color*(1.-.72*recess),vec3f(.39,.20,.061)*(.84+.46*brush),brass);
     var surface=v;
-    surface.params.x=rough;
-    surface.params.y=mix(v.params.y,.81,brass);
-    let diffuse=mix(pigment*(1.-.45*film),vec3f(.83,.87,1.),snow*.65);
-    let lit=illuminate(surface,n,diffuse);
+    surface.params.x=mix(rough,.36+.43*cover.z,snow);
+    surface.params.y=mix(v.params.y,.81,brass)*(1.-snow);
+    let frostColour=vec3f(.338,.539,.815)*(.12+1.18*cover.z)+.09*pigment;
+    let diffuse=mix(pigment*(1.-.45*film),frostColour,snow*.86);
+    let lit=illuminate(surface,n,diffuse)+vec3f(.24,.59,1.08)*cover.y;
     if f.scene.z>=.5 || f.fabric.z!=0. {return vec4f(lit,v.tint.a);}
 
     // Project the perturbed ray through the flat mirror's camera. The half-
@@ -689,6 +709,11 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
 }
 
 @fragment fn roomPixel(v:Varying)->@location(0) vec4f{
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    return glaze(v,roomRadiance(v),pixel);
+}
+
+fn roomRadiance(v:Varying)->vec4f {
     let style=u32(round(v.params.w));
     var n=normalize(v.n);
     let plane=select(select(v.p.zy,v.p.xy,abs(n.z)>abs(n.x)),v.p.xz,abs(n.y)>.65);
@@ -697,8 +722,11 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
     let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
     if dot(f.clip,vec4f(v.p,1.))<.002 || (style==36u && f.scene.z==3.) { discard; }
+    if style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
+    if style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
     var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     let screen_uv=v.clip.xy/f.screen.xy;
+    if style==49u {return garmentFire(v);}
     if style>=300u {
         return waterloop_pixel(v,style-300u,base,max(length(dp),length(dq)));
     }
@@ -771,6 +799,64 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
         let fire=march_flame(front,towards,f.eye_time.w,phase,count);
         return vec4f(fire.rgb*v.tint.rgb,fire.a);
     }
+    if style==176u {
+        let q=2.*v.uv-1.;
+        let t=v.params.x;
+        let u=q*3.4+vec2f(v.params.y*31.,-t*11.);
+        let warp=fibres(u)*.57+fibres(u*2.69)*.29+fibres(u*7.7)*.14;
+        if v.params.z>2.5 {
+            // An emissive gas discharge has a blue-white throat and a
+            // translucent expanding shell, tinted by the emitted charge.
+            let side=v.params.z>3.5;
+            let axis=select(length(q),abs(q.y)*1.51+abs(q.x+.44)*.87,side);
+            let r=axis+.24*(warp-.47);
+            let core=1.-smoothstep(.04,.48,r);
+            let ring=exp(-abs(r-.52-4.*t)*19.);
+            let edge=1.-smoothstep(.73,.99,axis);
+            return vec4f(v.tint.rgb*(1.2+2.2*ring+4.4*core)+vec3f(1.8*core*core),
+              edge*(.13+core*.71+ring*.6)*v.tint.a);
+        }
+        if v.params.z>1.5 {
+            let along=v.uv.x;
+            let taper=smoothstep(.0,.36,along)*(1.-smoothstep(.29,1.,along));
+            let cut=abs(q.y+.29*(warp-.5)*along);
+            let r=cut/(.14+.74*taper)+along*.57;
+            let hot=1.-smoothstep(.01,.97,r+(warp-.5)*.9);
+            let a=(1.-smoothstep(.15,.92,r+(warp-.54)*.7))*(1.-smoothstep(.72,1.,along));
+            return vec4f(mix(vec3f(2.74,.24,.018),vec3f(11.,7.,3.8),hot)*v.tint.rgb,a*v.tint.a);
+        }
+        let a=atan2(q.y,q.x+.00001);
+        let edge=fibres(u*1.71+q*2.+v.params.y);
+        let lobe=pow(saturate(.5+.5*cos(a*5.+warp*4.7+edge*3.1+v.params.y*12.)),5.);
+        let r=length(q);
+        let heat=1.-smoothstep(.04,.56,r+.31*(warp-.5)+.11*(edge-.5)-lobe*.11);
+        let hot=heat*heat;
+        let centre=1.-smoothstep(.0,.24,r);
+        let veil=exp(-r*r*5.6);
+        let alpha=(1.-smoothstep(.69,.98,r))*saturate(heat*1.6+.41*veil);
+        let glow=mix(vec3f(1.84,.139,.019),vec3f(6.7,2.62,.31),hot);
+        let colour=mix(glow,vec3f(12.,9.7,5.6),centre+hot*(1.-centre)*.38);
+        return vec4f(colour*v.tint.rgb,alpha*v.tint.a);
+    }
+    if style==177u {
+        let q=2.*v.uv-1.;
+        let seed=v.params.y;
+        let t=v.params.x;
+        let u=q*1.83+vec2f(seed*173.,t*1.8);
+        let flow=vec2f(fibres(u),fibres(u+22.3))-.5;
+        let drift=u+flow*1.9;
+        let curl=fibres(drift*1.91)+.46*fibres(drift*5.1)+.21*fibres(drift*12.2);
+        let edge=length(q+flow*.33);
+        let density=smoothstep(.32,1.18,curl)*(1.-smoothstep(.11,.94,edge));
+        let rim=.28+.71*smoothstep(.51,1.28,curl);
+        return vec4f(v.tint.rgb*rim,density*v.tint.a);
+    }
+    if style==178u {
+        let q=2.*v.uv-1.;
+        let crossfall=1.-smoothstep(.02,.93,abs(q.y));
+        let alpha=crossfall*(1.-smoothstep(.21,1.,abs(q.x)));
+        return vec4f(v.tint.rgb*(.54+crossfall*.74),alpha*v.tint.a);
+    }
     if style==32u {
         let ash=1.-smoothstep(.24,.98,length(2.*v.uv-1.)+grain(floor(v.p.xz*120.))*.096);
         return vec4f(base+f.weather.x*.001,ash*v.tint.a);
@@ -835,11 +921,14 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     }
     if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
     if style>=100u {base=surface_tint(style-100u,v.local,v.uv,base);}
-    if outside && v.p.y<.15 && n.y>.9 {base=mix(base,vec3f(.83,.87,1.),f.weather.y*.65);}
+    if outside && v.p.y<.15 && n.y>.9 && f.frost[0].point.w<0. {
+        let powder=driftCover(v.p,max(length(dp),length(dq)),0.,f.weather.y);
+        base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
+    }
     let lit=vec4f(illuminate(v,n,base),v.tint.a);
     if style>=100u {
         let view=normalize(f.eye_time.xyz-v.p);
-        return scenery_finish(style-100u,v.local,v.uv,n,view,phase_time(style),lit);
+        return scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);
     }
     return lit;
 }
@@ -991,10 +1080,13 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
     let t=f.eye_time.w;
     let s=seed.x;
     let contour=1.-smoothstep(.03,.56,abs(dot(n,eye)));
-    let memory=max(f.focus.w,f.scene.w);
+    let memory=.27*max(f.focus.w,f.scene.w);
     let subject=select(.26,.96,actor==0u || (actor==2u && f.scene.x>0.5));
     let couple=select(0.,f.focus.z,actor<=1u);
-    let amp=subject+memory*.93+couple*.42;
+    // Preserve the prismatic crest as the world changes. A calm dress
+    // still needs dark folds and a readable face between the sequins.
+    let restraint=mix(select(.53,.41,actor==0u),1.,saturate(f.flux.x*2.+couple));
+    let amp=(subject+memory*.71+couple*.42)*restraint;
     let phase=surface.y*10.4+f32(actor)*1.64;
     let r=fract(81.13*s);
     let corners=array<vec2f,6>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
@@ -1058,7 +1150,7 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
     let flare=pow(saturate(sin(s*91.+t*(1.75+r*2.3))),6.);
     let eyes=select(1.,smoothstep(.03,.068,abs(pos.y-1.554)),seed.y<.5 && actor==0u);
     let strength=eyes*(contour*(.24+.78*band)+.083*band)*(.21+1.67*flare)*amp*seed.y;
-    let lift=(.002+r*r*r*(.029+memory*.076))*contour;
+    let lift=(.002+r*r*r*(.013+memory*.032))*contour;
     let p=vec4f(surface+eye*.004+n*lift,1.);
     var clip=f.vp*p;
     if dot(f.clip,p)<.003 || strength<.011 || clip.w<.23 {

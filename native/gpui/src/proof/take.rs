@@ -17,6 +17,8 @@ struct Segment {
     look_right: f32,
     look_up: f32,
     press: Option<Key>,
+    // Adjacent segments with hold: "v" share one continuous press.
+    hold: Option<Key>,
     request: Option<String>,
 }
 #[derive(Deserialize)]
@@ -45,6 +47,11 @@ fn parse(bytes: &[u8]) -> Result<Vec<Segment>> {
         ensure!(
             s.look_right.abs() <= 720. && s.look_up.abs() <= 180.,
             "Use degrees for mouse turns"
+        );
+        ensure!(matches!(s.hold, None | Some(Key::V)), "Only V can be held");
+        ensure!(
+            s.hold.is_none() || !matches!(s.press, Some(Key::V)),
+            "Use either press or hold for V"
         );
         ensure!(
             s.request
@@ -95,23 +102,35 @@ pub(super) fn run(
     file: &Path,
     g: &mut Game,
     mut frame: impl FnMut(u32, &Game) -> Result<()>,
+    sample: &mut dyn FnMut(&Game) -> Result<()>,
 ) -> Result<()> {
     ensure!(
         file.is_file() && fs::metadata(file)?.len() <= 65536,
         "Use a take file up to 64 KiB"
     );
-    play(&parse(&fs::read(file)?)?, g, &mut frame)
+    play(&parse(&fs::read(file)?)?, g, sample, &mut frame)
 }
 
 fn play(
     segments: &[Segment],
     g: &mut Game,
+    sample: &mut dyn FnMut(&Game) -> Result<()>,
     frame: &mut impl FnMut(u32, &Game) -> Result<()>,
 ) -> Result<()> {
     let start = g.ui_tick();
     let mut index = 0;
-    for s in segments {
+    let mut held = false;
+    let result = segments.iter().try_for_each(|s| {
+        if held && s.hold.is_none() {
+            g.release_trigger();
+            held = false;
+        }
         s.start(g).with_context(|| format!("At frame {index}"))?;
+        if !held && s.hold.is_some() {
+            ensure!(g.equipment.ready(), "At frame {index}: V had no ready item");
+            g.press_trigger();
+            held = true;
+        }
         let ticks = 2 * s.frames;
         let eased = |n: u32| {
             let t = n as f32 / ticks as f32;
@@ -124,6 +143,7 @@ fn play(
                 -step * s.look_up.to_radians() / Game::MOUSE_SCALE,
             );
             g.advance(1. / 60.);
+            sample(g)?;
             if tick % 2 == 1 {
                 ensure!(
                     g.ui_tick() == start + 2 * (index + 1),
@@ -135,7 +155,7 @@ fn play(
         }
         let view = g.excursion.as_ref().map_or(g.camera, |e| e.camera);
         println!(
-            "#{index:04}  eye {:.3},{:.3},{:.3}  yaw {:.1}  pitch {:.1}  t={:.2}  rate {}  gravity {}  pressure {}  queued {:?}  lobby {:?}  crossings {}",
+            "#{index:04}  eye {:.3},{:.3},{:.3}  yaw {:.1}  pitch {:.1}  t={:.2}  rate {}  gravity {}  pressure {}  stage {}  hits {}  queued {:?}  lobby {:?}  crossings {}",
             view.p.x,
             view.eye,
             view.p.y,
@@ -145,18 +165,95 @@ fn play(
             g.mood.time_scale,
             g.mood.gravity,
             g.r.tension,
+            g.status(),
+            g.hits,
             g.queue.ids(),
             g.excursion.as_ref().and_then(|e| e.lobby()),
             g.crossings
         );
+        Ok(())
+    });
+    // A failed sample or frame write must also let go.
+    if held {
+        g.release_trigger();
     }
     g.input = Input::default();
-    Ok(())
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn press_past_a_guard_and_escape_by_rebuilding_the_partition() {
+        let take = parse(include_bytes!("../../takes/attention.json")).unwrap();
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        let (mut looking, mut stop, mut shoves, mut hits, mut hidden) = (false, false, 0, 0, 0.);
+        let mut event = None;
+        let wardrobe =
+            crate::wardrobe::Wardrobe::load(&crate::data::Resources::locate().unwrap().wardrobe)
+                .unwrap();
+        let mut warning = None;
+        let mut transition = 0;
+        play(&take, &mut g, &mut |_| Ok(()), &mut |_, g| {
+            // Use the same skin as the renderer. Clearing the warning on the
+            // first tick of pursuit used to pop a hand down nearly a metre.
+            let palms = |i: usize| {
+                wardrobe
+                    .sample(i, &g.people[i].motion, g.time(), Default::default())
+                    .palms
+            };
+            if !g.hunted() {
+                if let Some(i) = g.people.iter().position(|p| p.warning > 0.9) {
+                    warning = Some((i, palms(i)));
+                }
+            } else if let Some((i, prev)) = &mut warning
+                && transition < 12
+            {
+                let current = palms(*i);
+                for (before, after) in prev.iter().zip(current) {
+                    assert!(
+                        before.distance(after) < 0.16,
+                        "jumped from {before:?} to {after:?}"
+                    );
+                }
+                *prev = current;
+                transition += 1;
+            }
+            if g.r.tension < crate::vigilance::CHALLENGE {
+                looking |= (crate::data::NAMES.len()..g.people.len())
+                    .any(|i| g.unrest.looks(i, g.time()) && g.people[i].attention > 0.65);
+            }
+            stop |= g.people.iter().any(|a| a.warning > 0.85);
+            if let Some((id, _, violent)) = g.pressure_sound().1
+                && Some(id) != event
+            {
+                event = Some(id);
+                if violent {
+                    hits += 1;
+                } else {
+                    shoves += 1;
+                    assert_eq!(g.hits, 0);
+                    assert!(!g.hunted());
+                }
+            }
+            if g.hunted() && g.status() == "Searching" {
+                assert!(g.camera.p.y > 9.);
+                hidden += 1. / 30.;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(looking && stop && hidden > 4.5);
+        assert_eq!(transition, 12);
+        assert_eq!((shoves, hits), (1, 2));
+        assert_eq!(
+            (g.hunted(), g.hits, g.r.tension, g.r.outcome),
+            (false, 0, 48, 0)
+        );
+    }
+
     #[test]
     fn both_jewels_can_be_solved_on_foot_from_the_invitation() {
         for (words, path, rate) in [
@@ -177,7 +274,8 @@ mod tests {
             assert_eq!(g.queue.ids().len(), 1);
             assert_eq!(g.queue.sight_hint(g.camera), None);
             let mut held = false;
-            play(&parse(path.as_bytes()).unwrap(), &mut g, &mut |_, g| {
+            let take = parse(path.as_bytes()).unwrap();
+            play(&take, &mut g, &mut |_| Ok(()), &mut |_, g| {
                 held |= g
                     .queue
                     .sight_hint(g.camera)
@@ -199,9 +297,61 @@ mod tests {
             r#"[{"frames":2,"teleport":[1,2,3]}]"#,
             r#"[{"frames":3,"right":-1.1}]"#,
             r#"[{"frames":501},{"frames":400}]"#,
+            r#"[{"frames":1,"hold":"q"}]"#,
+            r#"[{"frames":1,"hold":"v","press":"v"}]"#,
         ] {
             assert!(parse(s.as_bytes()).is_err());
         }
+    }
+    #[test]
+    fn a_hold_spans_camera_moves_and_releases_on_stop_or_error() {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        let take = parse(
+            br#"[
+                {"frames":12,"request":"js:equip('lantern')","press":"v"},
+                {"frames":12,"hold":"v"},
+                {"frames":1,"hold":"v","look_right":5},
+                {"frames":1},
+                {"frames":1,"hold":"v"}
+            ]"#,
+        )
+        .unwrap();
+        let mut ticks = 0;
+        play(
+            &take,
+            &mut g,
+            &mut |g| {
+                let uses = match ticks {
+                    0..24 => 1,
+                    24..52 => 2,
+                    _ => 3,
+                };
+                assert_eq!(g.equipment.activations, uses, "tick {ticks}");
+                if ticks < 24 || (50..52).contains(&ticks) {
+                    assert!(!g.equipment.held, "tick {ticks}");
+                }
+                ticks += 1;
+                Ok(())
+            },
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(ticks, 54);
+        assert!(!g.equipment.held);
+
+        g.advance(0.5);
+        let take = parse(br#"[{"frames":1,"hold":"v","right":1}]"#).unwrap();
+        let result = play(
+            &take,
+            &mut g,
+            &mut |_| anyhow::bail!("sample failed"),
+            &mut |_, _| Ok(()),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "sample failed");
+        assert_eq!(g.equipment.activations, 4);
+        assert!(!g.equipment.held);
+        assert_eq!(g.input.right, 0.);
     }
     #[test]
     fn motion_and_time_are_sampled_through_the_play_loop() {
@@ -210,11 +360,18 @@ mod tests {
         let at = g.camera.p;
         let mut frames = vec![];
         let take=parse(br#"[{"frames":18,"right":1},{"frames":12,"look_right":45,"request":"js:timeScale(.5);w.gravity=.2","jump":true}]"#).unwrap();
-        play(&take, &mut g, &mut |i, g| {
+        let mut ticks = 0;
+        let mut sample = |g: &Game| {
+            ticks += 1;
+            assert_eq!(g.ui_tick(), ticks);
+            Ok(())
+        };
+        play(&take, &mut g, &mut sample, &mut |i, g| {
             frames.push((i, g.step_no));
             Ok(())
         })
         .unwrap();
+        assert_eq!(ticks, 60);
         assert_eq!(frames.len(), 30);
         assert_eq!(frames[29], (29, 48));
         assert!(g.camera.p.x - at.x > 1. && g.camera.eye > 1.82);

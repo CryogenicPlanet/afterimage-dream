@@ -34,7 +34,7 @@ pub fn optics(camera: Camera) -> f32 {
     (extent * 0.7).clamp(0., 1.)
 }
 
-fn reflect() -> Mat4 {
+pub(crate) fn reflect() -> Mat4 {
     Mat4::from_translation(Vec3::Y * HEIGHT) * Mat4::from_scale(vec3(1., -1., 1.))
 }
 
@@ -51,11 +51,11 @@ pub fn visible(index: usize, visitor: &Visitor) -> bool {
 }
 // The party behind the rail is visible across the garden arch.
 // Keep them in the same slots for the lifetime of the suspended floor.
-pub fn visitors(cast: &[Person; CAST], time: f32) -> Vec<Visitor> {
+pub fn visitors(cast: &[Motion; CAST], time: f32) -> Vec<Visitor> {
     let mirror = reflect();
     let mut guests = Vec::with_capacity(SLOTS.len() + 4);
-    guests.extend(subjects(cast).map(|g| {
-        let mut motion = g.motion;
+    guests.extend(SLOTS.iter().map(|&i| {
+        let mut motion = cast[i];
         motion.floor = motion.floor.max(footing(motion.pos));
         Visitor {
             frame: mirror,
@@ -419,6 +419,8 @@ fn glass(h: &mut Hotel) {
     }
 }
 pub fn build(h: &mut Hotel) {
+    h.mirror_chairs();
+    h.mirror_service();
     let matrix = reflect();
     for map in [&mut h.room.opaque, &mut h.room.alpha] {
         for list in map.values_mut() {

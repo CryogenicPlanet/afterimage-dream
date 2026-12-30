@@ -26,6 +26,12 @@ function portrait(method="timer"){
 // A target is an identity. Never snapshot the actor's position into a queued edit.
 function affect(who,effect){ edits.push({kind:"affect",who,effect}) }
 function igniteGuest(who){ affect(who,"ignite") }
+function igniteSurface(hit) {
+  if (!hit || hit.contact === false) throw Error("Aim at a person or a physical surface.")
+  if (hit.who) return igniteGuest(hit.who)
+  const n = hit.normal
+  edits.push({kind:"ignite",x:hit.x,z:hit.z,y:hit.y,normal:n && [n.x,n.y,n.z]})
+}
 function douse(who){ affect(who,"douse") }
 function kill(who){ affect(who,"kill") }
 function revive(who){ affect(who,"revive") }
@@ -33,10 +39,40 @@ function equip(tool){
   if(typeof tool!=="string" || !tool.trim())throw Error("Give equip a tool name, or use unequip().")
   edits.push({kind:"equip",tool:tool.trim().toLowerCase()})
 }
-function wield(name,parts,onUse){
-  if (typeof onUse !== "string" || !onUse.trim())throw Error("Pass a JavaScript action body as the third argument to wield.")
-  edits.push({kind:"wield",blueprint:{design:{name,parts:parts.flat(3),suspended:true},onUse}})
+function firearm(options={}) { return {round:{rate:0,impulse:1,...options}} }
+function wield(name,parts,onUse,hold){
+  if(onUse?.round) hold??={}
+  else if (typeof onUse !== "string" || !onUse.trim())throw Error("Pass firearm() or a JavaScript action body as the third argument to wield.")
+  // Keep one design budget. Each joint owns the run of pieces before
+  // the next joint and turns in its parent's original model coordinates.
+  const design={name,parts:[],suspended:true}, joints=[]
+  function collect(source,parent){
+    const group=motionBody(source)
+    if(!Array.isArray(group.body)||!group.body.length)
+      throw Error("Leave a fixed handle and at least one part on each handheld joint.")
+    if(design.parts.length+group.body.length>48)throw Error("Use up to 48 parts across the whole tool.")
+    design.parts.push(...group.body)
+    for(const {parts,...motion} of group.joints){
+      if(joints.length>=16 || !Array.isArray(parts))throw Error("Use up to 16 handheld joints with parts.")
+      if("parent" in motion || "first" in motion)throw Error("Nest joint(parts,options) to compose rotations.")
+      const index=joints.push({...motion,parent,first:design.parts.length})
+      collect(parts,index)
+    }
+  }
+  collect(parts,0)
+  edits.push({kind:"wield",blueprint:{design,joints,onUse,hold}})
 }
+// Contact rules run in a fresh, bounded realm when a moving object
+// reaches something, even if its creator has put the tool away.
+function launch(options,onImpact) {
+  if(typeof onImpact!=="string" || !onImpact.trim()) throw Error("Use launch(options, 'JS on contact').")
+  const point=p=>p==null?undefined:{x:p.x,y:p.y,z:p.z}
+  edits.push({kind:"launch",payload:{speed:18,gravity:0.08,life:4,bounces:0,radius:0.055,color:0xffad57,trail:"orb",...options,from:point(options?.from),to:point(options?.to),onImpact}})
+}
+function blast({x,y,z,normal},radius=3,force=1){
+  edits.push({kind:"blast",wave:{x,y,z,normal,radius,force}})
+}
+function fracture({x,y,z},radius=1.55){ edits.push({kind:"fracture",x,y,z,radius}) }
 function unequip(){ edits.push({kind:"equip",tool:null}) }
 function hem(torn=true){ edits.push({kind:"hem",torn}) }
 // The working camera belongs to this visit. Scenery named "camera" is separate.
@@ -149,15 +185,16 @@ function undoSculpt(){ w.environment.landscape.brushes.pop() }
 function clearSculpt(){ w.environment.landscape.brushes=[] }
 // Keep the original snow shortcut, including scheduled rules, as a direct
 // override. The visit weather is used again when the custom recipe resets.
-let visitSnow=w.snow
+let visitSnow=w.snow,castSnow=false
 Object.defineProperty(w,"snow",{
   enumerable:true,
   get(){return visitSnow},
-  set(level){visitSnow=level; w.environment.shower=null}
+  set(level){castSnow=true;visitSnow=level; w.environment.shower=null}
 })
 function shower(kind,options={}){
   const next={kind,color:null,wind:[0,0],density:1,scale:1,speed:1}
   patchScene(next,options,["color"])
+  castSnow=kind==="snow"
   w.environment.shower=next
 }
 function clearWeather(){shower("snow",{density:0})}
@@ -334,8 +371,36 @@ function restoreFixture(id){
     for(const k of Object.keys(w.fixes))if(k.startsWith(id+"."))delete w.fixes[k]
   }
 }
-function nearestProp(name,x,z) {
-  let best=null,dist=Infinity
+// Match objects by reference across one rule. A newly created or relocated
+// twin can have the same name and coordinates as a removed prop.
+const propOrigins = (() => {
+  const before = new Map([...w.props,...w.removed].map((p,i)=>[p,i]))
+  return () => [...w.props,...w.removed].map(p=>before.get(p))
+})()
+function bindImpactProp(hit,binding) {
+  if(!binding)return
+  const {x,z}=hit, target={...hit.aimedProp}, struck=w.props[binding.slot]
+  const remove=removeProp, nearest=nearestProp
+  // Keep the old address in nearest searches, including rounded coordinates.
+  // An edit aimed more closely at another prop still selects that prop.
+  const aimed=(name,u,v)=>(name===target.name || name===binding.asset)
+    && Number.isFinite(+u) && Number.isFinite(+v)
+    && ((+u===x && +v===z) || nearest(name,u,v,target)===target)
+  removeProp=(asset,u,v)=>{
+    if(!aimed(asset,u,v))return remove(asset,u,v)
+    const i=w.props.indexOf(struck)
+    if(i<0)return
+    w.removed.push(w.props.splice(i,1)[0])
+    if(w.removed.length>60)w.removed.shift()
+  }
+  nearestProp=(asset,u,v)=>{
+    if(!aimed(asset,u,v))return nearest(asset,u,v)
+    if(!w.props.includes(struck))throw Error("The struck prop is gone.")
+    return struck
+  }
+}
+function nearestProp(name,x,z,best=null) {
+  let dist=best?(best.x-x)**2+(best.z-z)**2:Infinity
   for(const p of w.props)if(p.asset===name||p.design?.name===name){
     const d=(p.x-x)**2+(p.z-z)**2
     if(d<dist){best=p;dist=d}

@@ -41,7 +41,7 @@ fn bin(n: f32) -> usize {
 fn horizontal(p: Vec3) -> Vec2 {
     vec2(p.x, p.z)
 }
-fn sway_bound(p: Vec3, half: Vec3, motion: [f32; 4]) -> (Vec2, Vec2) {
+pub(super) fn sway_bound(p: Vec3, half: Vec3, motion: [f32; 4]) -> (Vec2, Vec2) {
     let c = horizontal(p);
     let e = horizontal(half);
     if motion[2] == 0. {

@@ -21,7 +21,7 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 | --- | --- |
 | Click, mouse | Capture and look around. Arrow keys also work. |
 | WASD, Shift, Space | Walk, sprint, jump. |
-| X, V | Stow or draw your item. Use it with V or a captured left click. |
+| X, V | X stows or draws. V or a captured left click uses your item. Hold either trigger for automatic fire. |
 | E | Talk to a named guest or inspect the object you face. Aim down to inspect near someone. |
 | Tab | Change the world privately. |
 | Enter, Escape | Send or cancel. The text field accepts paste and system text input. |
@@ -31,7 +31,9 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 | Escape | Pause or resume. While paused, R selects another extraction, F selects In the Frame. |
 | Enter after an ending | Continue with a fresh seed. |
 
-**Dream** measures how much attention the crowd has paid to changes. The second reading belongs to the person in this layer. Someone can trust you while the room turns on you. When the crowd gives chase, break its line of sight. The first three stories can all be solved without violence.
+**Dream** measures how much attention the crowd has paid to changes. The second reading belongs to the person in this layer. Someone can trust you while the room turns on you. The first three stories can all be solved without violence.
+
+Watch nearby guests at 35%. From 55% someone may step into your path and raise a hand. Back off or undo the edit with Z. Walking into them can earn a shove. Forcing your way through again can start a hunt, as can raising pressure to 75%. Hunters try to cut off your retreat. Dodge during the windup, put a wall between you and the crowd and stay out of sight for five dream seconds. Three hits wake you up. A spectacular change in a crowded room can skip the warning.
 
 **In the Frame** begins in the same hotel. Stand near Mira, face her and press F. Look for Ada by the platform camera. Enter her dream the same way. The station clock is suspended while you’re in the archive. R brings you back one step. Each world retains its cast, props, timing and physics.
 
@@ -48,6 +50,8 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 ## Putting something in your hand
 
 In Tab, try “give me a lantern” or “make a pocket orrery that toggles snow and slow motion when I click.” A lantern lights the room. The hammer can knock a candelabrum over or break a created prop. An extinguisher can douse a guest or treat a patch of fabric. A pistol or hammer can kill a guest and draw the crowd's attention. Click once to capture the mouse, then click again to use the item. **V** works without mouse capture.
+
+Try “give me a two-handed automatic rifle with a wooden stock” or “make a brass launcher whose shots break the wall.” The Architect writes geometry and trigger behavior. Automatic fire uses the dream clock. A launcher can fire a projectile that travels through the room before the effect runs. Both have to clear cover at the muzzle. Aim at the plaster beside a door to cut another way through.
 
 ### Program a tool
 
@@ -67,6 +71,8 @@ js: wield("Pocket orrery", [
 ```
 
 Each click runs the function body in a fresh, bounded JavaScript context. It sees the current `dream.time`, `dream.guests`, `player` and `hit`. Use `hit.who` for a visible person, `hit.contact` to distinguish a surface from empty air, and `hit.uses` for the number of prior clicks. Use `guest("the groom")` to read Julian's current position and condition, `igniteGuest("Julian")` for his clothes, and `ignite(x,z,y)` for a fixed spot. When a request points at something, `ahead(3)` uses the view from submission. Every click takes a new aim.
+
+For a newly invented firearm, pass `firearm({rate:9,impulse:.78})` as the third argument of `wield`, alongside a fourth argument like `{length:.9,grip:[0,-.08,.15],muzzle:[0,0,-.5]}`. Supply contact points in original design units, with +Y up and −Z forward. Rate 0 is single fire. A positive rate sets shots per dream second. Recoil, flashes, casing movement and the shot are handled together. For a projectile instead, use a click body such as `launch({speed:22,gravity:0,trail:'jet'},'blast(hit,3)')`. The impact body gets the new contact. It can also ignite a moving surface with `igniteSurface(hit)`.
 
 Rules can use loops, functions, arithmetic and the game's scene operations. The engine checks the geometry, occupancy, people and active layer. Rule source is limited to 12 KiB, a handheld design to 24 KiB of serialized geometry instructions, and its click body to 2400 UTF-8 bytes. The script has no filesystem or network APIs. A new engine capability still requires native support.
 
@@ -146,6 +152,7 @@ The three reference extraction seeds are 1737324, 1737325 and 1737326. A normal 
   --from 4.7,2.6,7.3 --to 0,2.58,0 --edit "create('dragon',0,0)" --pan 8
 ffmpeg -n -framerate 30 -i .scratch/dragon/frame-%04d.png \
   -c:v libx264 -crf 15 -pix_fmt yuv420p .scratch/dragon.mp4
+./run.sh --offline --rehearse takes/attention.json --seed 1737324
 ./run.sh --bench --size 2263x1414
 source ./env.sh
 VOWS_STRESS_SEEDS=720 cargo test --locked varied_full_receptions -- --ignored --nocapture
@@ -155,6 +162,8 @@ VOWS_ALBUM_SEEDS=462 cargo test --locked varied_albums -- --ignored --nocapture
 - The default checks exercise Blood, the Python bridge, all Rust packages, offscreen cameras and hidden GPUI interaction. Hidden sessions use no speakers, model providers or OS cursor capture. The portable pass saves composites including the HUD. The native pass checks actual presentations. `--headless` skips the GPUI windows and still needs a GPU adapter.
 - `--shot` applies a validated rule at spawn, advances the actual simulation and sets the camera in metres after the specified time. `--album FILE.png` rebuilds the fictional family contact sheet. `--bench` measures synchronized offscreen gameplay and rendering, excluding window presentation and image readback.
 - `--sequence DIR` writes 114 lossless PNGs to a new or empty directory for 3.8 seconds of playback at 30 fps. It uses the same setup as `--shot`, including `--rule`, `--at` and camera options. The recording starts with setup effects cleared. Optional `--edit JS` shows a pending request at 0.20 seconds and runs the rule at 1.35 seconds without calling a model. `--pan DEGREES` turns left for positive values and right for negative ones over the full clip. `--export-environment` saves the final scene’s landscape.
+- `--rehearse INPUT.json` replays a take without rendering. Use `--sequence DIR --take INPUT.json` with the same seed to inspect the motion. The take contains an array of segments with `frames` at 30 fps, optional movement, a `request` in offline syntax, `press` or `hold`. The attention example uses a witnessed change, a warning, pursuit and escape through a breach. To replay a synthetic model rule with its original placement context, add `--rule JS --request TEXT --before-rule SECONDS`. The delay advances the simulation before applying the rule. `--at` advances it afterward.
+- For a fresh synthetic Architect trial with a live account, run `DREAM_TEST_PLAYER_LINE='Make a revolving garden gate' DREAM_TEST_TOOL_TRACE=1 cargo test --locked --features ui-checks architect_probe -- --ignored --nocapture --test-threads=1` after sourcing `env.sh`. Tracing prints generated code. Use invented prompts and keep transcripts local.
 - To check actual accounts use `./run.sh --agent-check .scratch/live`, optionally with `--agents sonnet`. This opts into three synthetic live turns. Only run ignored `bridge::live` tests when intending to use model quota.
 
 ## Where to make changes

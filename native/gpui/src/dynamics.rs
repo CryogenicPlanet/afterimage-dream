@@ -1,5 +1,10 @@
 //! Jolt owns all falling objects. Rebuilding an opening or deleting a prop
 //! cannot reset the position or velocity of an unrelated loose body.
+pub(crate) mod facets;
+mod surface;
+#[cfg(test)]
+mod surface_pick;
+
 use crate::{
     data::{Prop, xz},
     fire::Fire,
@@ -12,8 +17,20 @@ use crate::{
 use anyhow::Result;
 use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 
+const TAPER_RADIUS: f32 = 0.031;
+
+/// Local position and side of a loose body, stand or one of its tapers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BodyAnchor {
+    key: i32,
+    socket: Option<i32>,
+    point: Vec3,
+    normal: Vec3,
+}
+
 #[derive(Clone)]
 pub struct Piece {
+    socket: i32,
     id: i32,
     pose: Mat4,
     height: f32,
@@ -23,6 +40,8 @@ pub struct Stand {
     pub upright: bool,
     pub pose: Mat4,
     pub pieces: Vec<Piece>,
+    // The first handle names the installation even after toppling swaps the Jolt body.
+    key: i32,
     handle: i32,
     life: f32,
 }
@@ -33,12 +52,14 @@ impl Stand {
     }
     fn new(engine: &Physics, p: &Prop) -> Self {
         let shape = Self::solid(p.at());
+        let handle = engine.cuboid(shape.center, shape.size, false);
         Self {
             prop: p.clone(),
             upright: true,
             pose: at(xz(p.at(), 0.), 0.),
             pieces: vec![],
-            handle: engine.cuboid(shape.center, shape.size, false),
+            key: handle,
+            handle,
             life: 12.,
         }
     }
@@ -48,6 +69,18 @@ impl Stand {
             engine.remove(c.id);
         }
     }
+    fn mounted_taper(&self, socket: i32) -> (Mat4, f32) {
+        let [x, y, z, h] = dream_scenery::wick(socket).unwrap();
+        let center = vec3(x, y - h * 0.5, z);
+        (self.pose * Mat4::from_translation(center), h)
+    }
+    fn taper(&self, socket: i32) -> Option<(Mat4, f32)> {
+        if self.pieces.is_empty() {
+            return Some(self.mounted_taper(socket));
+        }
+        let piece = self.pieces.iter().find(|p| p.socket == socket)?;
+        Some((piece.pose, piece.height))
+    }
     fn step(&mut self, engine: &Physics, fire: &mut Fire, dt: f32) {
         if self.upright {
             return;
@@ -55,11 +88,12 @@ impl Stand {
         self.pose = engine.pose(self.handle);
         if self.pose.y_axis.y < 0.68 && self.pieces.is_empty() {
             for i in 0..5 {
-                let [x, y, z, height] = dream_scenery::wick(i).unwrap();
-                let point = self.pose.transform_point3(vec3(x, y - height * 0.5, z));
-                let id = engine.detach(self.handle, point, 0.031, height * 0.5);
+                let (pose, height) = self.mounted_taper(i);
+                let point = pose.w_axis.truncate();
+                let id = engine.detach(self.handle, point, TAPER_RADIUS, height * 0.5);
                 if id >= 0 {
                     self.pieces.push(Piece {
+                        socket: i,
                         id,
                         pose: engine.pose(id),
                         height,
@@ -90,7 +124,7 @@ impl Stand {
                 let h = piece.height;
                 b.put(
                     Shape::Cylinder,
-                    piece.pose * Mat4::from_scale(vec3(0.031, h, 0.031)),
+                    piece.pose * Mat4::from_scale(vec3(TAPER_RADIUS, h, TAPER_RADIUS)),
                     IVORY,
                 );
                 if self.life > 0. {
@@ -139,6 +173,8 @@ pub struct Dynamics {
     pub stands: Vec<Stand>,
     pub bodies: Vec<Loose>,
     pub fire: Fire,
+    pub flight: crate::flight::Flight,
+    pub snow: crate::precipitation::Snowpack,
     pub sparks: crate::sparks::Sparks,
     gravity: f32,
 }
@@ -162,26 +198,56 @@ impl Dynamics {
             stands: vec![],
             bodies,
             fire: Fire::new(),
+            flight: Default::default(),
+            snow: Default::default(),
             sparks: Default::default(),
             gravity: hotel.gravity,
         };
-        s.apply(hotel);
+        s.apply(hotel, &[]);
         s
     }
-    pub fn apply(&mut self, h: &Hotel) {
+    /// A blast changes only fixed geometry. Replacing every static body
+    /// between successive shots exhausts Jolt's deferred broadphase nodes
+    /// before its next step. Preserve matching handles, including duplicates.
+    fn recut(&mut self, old: &[Solid], new: &[Solid]) {
+        let key = |s: &Solid| {
+            (
+                s.center.to_array().map(f32::to_bits),
+                s.size.to_array().map(f32::to_bits),
+            )
+        };
+        debug_assert_eq!(old.len(), self.fixed.len());
+        let mut existing = std::collections::BTreeMap::<_, Vec<i32>>::new();
+        for (s, id) in old.iter().zip(self.fixed.drain(..)) {
+            existing.entry(key(s)).or_default().push(id);
+        }
+        let keep = new
+            .iter()
+            .map(|s| existing.get_mut(&key(s)).and_then(Vec::pop))
+            .collect::<Vec<_>>();
+        for id in existing.into_values().flatten() {
+            self.engine.remove(id);
+        }
+        for (s, id) in new.iter().zip(keep) {
+            self.fixed
+                .push(id.unwrap_or_else(|| self.engine.cuboid(s.center, s.size, false)));
+        }
+    }
+
+    pub(crate) fn move_fixed(&mut self, index: usize, s: Solid) {
+        self.engine.remove(self.fixed[index]);
+        self.fixed[index] = self.engine.cuboid(s.center, s.size, false);
+    }
+
+    pub fn apply(&mut self, h: &Hotel, old: &[Solid]) {
         self.fire.surfaces(h);
+        self.recut(old, &h.solids);
         let engine = &self.engine;
-        for id in self.fixed.drain(..) {
-            engine.remove(id);
-        }
-        for s in &h.solids {
-            self.fixed.push(engine.cuboid(s.center, s.size, false));
-        }
         self.engine.gravity(h.gravity);
         self.gravity = h.gravity;
         let mut old = std::mem::take(&mut self.stands);
         for p in &h.stands {
-            let actor = if let Some(i) = old.iter().position(|s| s.prop == *p) {
+            let actor = if let Some(i) = old.iter().position(|s| s.prop.same_body(p)) {
                 old.swap_remove(i)
             } else {
                 Stand::new(engine, p)
@@ -196,7 +262,7 @@ impl Dynamics {
             if b.persistent {
                 return true;
             }
-            if let Some(i) = pending.iter().position(|p| p == &b.prop) {
+            if let Some(i) = pending.iter().position(|p| p.same_body(&b.prop)) {
                 pending.swap_remove(i);
                 true
             } else {
@@ -224,6 +290,24 @@ impl Dynamics {
                 Some((t, (!body.persistent).then_some(&body.prop)))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+    pub(crate) fn stand_at(&self, anchor: &BodyAnchor) -> Option<&Stand> {
+        self.stands.iter().find(|s| s.key == anchor.key)
+    }
+    pub(crate) fn body_prop(&self, anchor: &BodyAnchor) -> Option<&Prop> {
+        self.stand_at(anchor).map(|s| &s.prop).or_else(|| {
+            self.bodies
+                .iter()
+                .find(|b| b.id == anchor.key && !b.persistent)
+                .map(|b| &b.prop)
+        })
+    }
+    pub(crate) fn strike(&self, anchor: &BodyAnchor, impulse: Vec3) -> bool {
+        if !self.bodies.iter().any(|b| b.id == anchor.key) {
+            return false;
+        }
+        self.surface_at(anchor)
+            .is_some_and(|(point, _)| self.engine.impulse(anchor.key, impulse, point))
     }
     pub fn routes(&self, h: &Hotel) -> Result<Routes> {
         let mut solids = h.solids.clone();
@@ -363,7 +447,7 @@ mod tests {
         });
         let open = Hotel::new(&d, &w);
         world.extinguish();
-        world.apply(&open);
+        world.apply(&open, &h.solids);
         assert_eq!(
             world
                 .routes(&open)

@@ -306,6 +306,16 @@ impl Run {
             }
         }
     }
+    // Draws and surface sampling must agree on phase during a delayed start.
+    pub(super) fn flex(&self, m: &Mesh) -> Option<(&Joint, f32)> {
+        let j = &self.spec.joints[m.joint?];
+        if j.flex == 0. {
+            return None;
+        }
+        let phase =
+            std::f32::consts::TAU * j.frequency * self.age.max(0.) as f32 + j.phase.to_radians();
+        Some((j, phase))
+    }
     pub(super) fn frames(&self) -> impl Iterator<Item = (&Mesh, Frame)> {
         self.model
             .meshes
@@ -438,12 +448,7 @@ impl Fleet {
                     .skip(i)
                     .step_by(r.model.meshes.len())
                     .map(|f| f.to);
-                if let Some(i) = mesh.joint
-                    && r.spec.joints[i].flex > 0.
-                {
-                    let j = &r.spec.joints[i];
-                    let phase = std::f32::consts::TAU * j.frequency * r.age.max(0.) as f32
-                        + j.phase.to_radians();
+                if let Some((j, phase)) = r.flex(mesh) {
                     out.mover_with(
                         mesh.id,
                         mesh.model.clone(),

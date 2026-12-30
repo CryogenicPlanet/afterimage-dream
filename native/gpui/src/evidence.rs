@@ -56,7 +56,7 @@ impl Game {
         }
         true
     }
-    pub fn glints(&self, points: &mut Vec<LightPoint>) {
+    pub fn glints(&self, points: &mut Vec<LightPoint>, time: f32) {
         if self.frame.is_some() {
             return;
         }
@@ -64,7 +64,7 @@ impl Game {
             if self.opened.contains(t.room) || self.camera.p.distance_squared(t.point.xz()) > 121. {
                 continue;
             }
-            let phase = self.time() * 2.58 + i as f32 * 1.55;
+            let phase = time * 2.58 + i as f32 * 1.55;
             let strength = phase.sin().max(0.).powi(5);
             let q = t.point + Vec3::Y * (0.079 + 0.023 * phase.cos());
             points.push(LightPoint::new(

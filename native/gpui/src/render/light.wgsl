@@ -106,9 +106,22 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
     let fire=pointLight(p,n,f.fire.xyz+vec3f(0,.46,0),f.fire.w*(3.42+.39*sin(15.*f.eye_time.w)));
     irradiance+=vec3f(1.,.23,.029)*fire+vec3f(1.34,1.51,1.9)*f.weather.w;
+    if f.impulse.w > .001 {
+        let d = f.impulse.xyz - p;
+        let d2 = dot(d,d);
+        let incoming = d * inverseSqrt(max(d2, .00001));
+        let edge = .09 + .91*saturate(dot(n,incoming));
+        let shine = pow(saturate(dot(reflect(-view,n),incoming)), 48.);
+        irradiance+=f.impulse_color.rgb * f.impulse.w * (edge + shine * (1.-rough))
+            * (1.-smoothstep(18., 63., d2)) / (1.18 + d2);
+    }
     let handDelta=f.handheld.xyz-p;
     let distance2=dot(handDelta,handDelta);
-    let handLight=vec3f(1.,.57,.226)*f.handheld.w*(1.-smoothstep(12.,35.,distance2))/(2.34+distance2);
+    // Compress the near-field peak from an impulse, retaining the
+    // continuous lamp's exposure and the flash grazing the barrel.
+    let handPeak=max(f.handheld.w-7.,0.);
+    let handIntensity=f.handheld.w-handPeak*.59*(1.-smoothstep(1.5,16.,distance2));
+    let handLight=f.hand_color.rgb*handIntensity*(1.-smoothstep(12.,35.,distance2))/(2.34+distance2);
     let handDir=handDelta*inverseSqrt(max(.00001,distance2));
     irradiance+=handLight*(.075+.88*saturate(dot(n,handDir)))*mix(.16,1.,smoothstep(.06,.6,distance2));
     let red=vec3f(1.,.038,.008)*studio*f.scene.y*power;
@@ -124,6 +137,10 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     var rgb=base*irradiance*(1.-.65*metal);
     let coat=(1.-rough)*(1.-rough);
     rgb+=handLight*fresnel*(.3+coat)*pow(saturate(dot(reflect_dir,handDir)),spec_power*.3);
+    // Broad amber reflection of the gas jet on the near side of the glove
+    // and receiver. The ordinary point-light glint is subpixel on these.
+    let jet=max(f.handheld.w-4.,0.)*(1.-smoothstep(.042,.193,distance2));
+    rgb+=jet*f.hand_color.rgb*f.hand_color.rgb*(.026+.11*metal)*(.09+.91*rim+.38*saturate(dot(n,handDir)));
     let lamp_sheen=pow(saturate(dot(n,normalize(to_lamp+view))),spec_power*.56);
     rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
     rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;
@@ -275,6 +292,30 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
     }
     if style==4u || style==119u {rgb=rgb*power;}
     rgb+=base*v.params.z*select(1.,power,style==4u || style==119u);
+    if v.satin==HELD {
+        // Nearby polished fittings can be almost black if they sample the
+        // same low-frequency irradiance as a wall. Add two soft reflected
+        // strips, along the skylight and the warm side of the camera.
+        let right=normalize(vec3f(f.vp[0].x,f.vp[1].x,f.vp[2].x));
+        let up=normalize(vec3f(f.vp[0].y,f.vp[1].y,f.vp[2].y));
+        let over=dot(up,n);
+        let side=dot(right,n);
+        let horizon=dot(up,reflect_dir);
+        let reflected=dot(right,reflect_dir);
+        let bevel=pow(saturate(1.-facing),2.);
+        let fine=smoothstep(.16,.74,metal);
+        let blue=vec3f(.47,.69,1.);
+        let gold=vec3f(1.,.59,.32);
+        let stripe=exp2(-abs(horizon-.36+.18*reflected)*mix(23.,5.,rough));
+        let warm=exp2(-abs(reflected+.67-.1*horizon)*mix(18.,4.,rough));
+        let fillSky=blue*(.015+.043*saturate(over+.27)+.032*bevel);
+        let edge=gold*(.016*saturate(-side)+.089*warm)+blue*(.13*stripe);
+        let optic=mix(vec3f(1.),normalize(max(base,vec3f(.001)))*1.73,.64);
+        let grain=.93+.07*fibres(v.local.xz*vec2f(920.,86.)+v.local.y*1017.);
+        let polished=mix(.063,1.,fine)*(1.-rough*.61);
+        rgb+=day*grain*(base*(.087+.16*saturate(over-.43*side))+
+            (edge+fillSky)*optic*polished);
+    }
     let fog=1.-exp(-(.013+.009*station+.008*studio)*max(length(p-eye)-3.2,0.)*f.air.y);
     return mix(rgb,vec3f(.065,.052,.124)*day*f.sky_tint.rgb+f.air.x*vec3f(.35,.47,.62),fog);
 }

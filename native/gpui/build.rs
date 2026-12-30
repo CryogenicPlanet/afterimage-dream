@@ -56,6 +56,25 @@ fn main() {
         .warnings(false)
         .opt_level(2)
         .compile("VowsFX");
+    // Keep the small ABI wrapper in lockstep with Rust, even when a
+    // previously built Jolt distribution is reused between checkouts.
+    for ext in ["cpp", "h"] {
+        println!("cargo:rerun-if-changed=../wedding/JoltBridge.{ext}");
+    }
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .define("NDEBUG", None)
+        .define("JPH_OBJECT_LAYER_BITS", Some("16"))
+        .define("JPH_OBJECT_STREAM", None)
+        .define("JPH_USE_CPU_COMPUTE", None)
+        .flag_if_supported("-fno-rtti")
+        .flag_if_supported("-fno-exceptions")
+        .include(dir.join("jolt/JoltPhysics-5.7.0"))
+        .file("../wedding/JoltBridge.cpp")
+        .warnings(false)
+        .opt_level(2)
+        .compile("VowsPhysics");
     for (source, name) in [
         ("jolt/libVowsJolt.a", "VowsJolt"),
         ("nav/libNavigation.a", "Navigation"),
