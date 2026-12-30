@@ -11,14 +11,14 @@ impl Dynamics {
     /// Falloff uses squared remaining range. Returns the number pushed.
     #[cfg(test)]
     pub(crate) fn radial_impulse(&self, origin: Vec3, radius: f32, peak: f32) -> usize {
-        self.push_loose(Push::radial(origin, radius, 1.), peak, |_| true)
+        self.push_loose(Push::radial(origin, radius, 1.), peak, |_, _| true)
     }
 
     pub(crate) fn push_loose(
         &self,
         push: Push,
         peak: f32,
-        exposed: impl Fn(Vec3) -> bool,
+        exposed: impl Fn(Vec3, i32) -> bool,
     ) -> usize {
         let Push {
             source: origin,
@@ -39,24 +39,37 @@ impl Dynamics {
         let mut count = 0;
         for b in &self.bodies {
             let local = b.pose.inverse().transform_point3(origin);
-            let half = b.size * 0.5;
-            let at = local.clamp(-half, half);
+            let at = match &b.custom {
+                Some(c) => c.closest_local_point(local),
+                None => {
+                    let half = b.size * 0.5;
+                    local.clamp(-half, half)
+                }
+            };
             let delta = at - local;
             let distance = delta.length();
-            if distance >= radius || !exposed(b.pose.transform_point3(at)) {
+            if distance >= radius || !exposed(b.pose.transform_point3(at), b.id) {
                 continue;
             }
             // If the source touches or penetrates the box, push towards
             // the centre. At the exact centre there is no radial direction.
+            let center = b
+                .custom
+                .as_ref()
+                .map_or(Vec3::ZERO, loose::CustomBody::local_center);
             let Some(dir) = axis.or_else(|| {
                 delta
                     .try_normalize()
-                    .or_else(|| (-local).try_normalize())
+                    .or_else(|| (center - local).try_normalize())
                     .map(|v| b.pose.transform_vector3(v))
             }) else {
                 continue;
             };
-            let impulse = dir * (peak * (1. - distance / radius).powi(2));
+            let raw = dir * (peak * (1. - distance / radius).powi(2));
+            let impulse = match &b.custom {
+                Some(c) => c.impulse_scale(raw),
+                None => raw,
+            };
             if self
                 .engine
                 .impulse(b.id, impulse, b.pose.transform_point3(at))
@@ -69,10 +82,18 @@ impl Dynamics {
 
     // A table can be seen between the arms of a stand. Use the actual
     // metal and wax here, with the receiving assembly allowed at the end.
-    pub(crate) fn clear_impulse(&self, from: Vec3, to: Vec3, stand: Option<&Stand>) -> bool {
+    pub(crate) fn clear_impulse(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        stand: Option<&Stand>,
+        body: Option<i32>,
+    ) -> bool {
         let ray = to - from;
         self.surface_hit(from, ray, ray.length())
-            .is_none_or(|(_, _, hit)| stand.is_some_and(|s| hit.key == s.key))
+            .is_none_or(|(_, _, hit)| {
+                stand.is_some_and(|s| hit.key == s.key) || body.is_some_and(|id| hit.key == id)
+            })
     }
 
     // Upright stands need their fixed collider released by tip(). Once
@@ -151,7 +172,24 @@ impl Dynamics {
             None => key == anchor.key,
         };
         let pose = if let Some(b) = self.bodies.iter().find(|b| owns(b.id, &b.prop)) {
-            b.pose
+            match &b.custom {
+                Some(c) => {
+                    let m = c.render_transform(b.pose);
+                    if b.id != anchor.key {
+                        // Editing a loose prop's design or scale replaces its body;
+                        // verify the saved local surface still exists there.
+                        let at = m.transform_point3(anchor.point);
+                        let n = m.transform_vector3(anchor.normal).try_normalize()?;
+                        let (dist, _, _, _) =
+                            c.surface_hit(b.pose, at + n * 0.012, -n, 0.026)?;
+                        if (dist - 0.012).abs() > 0.009 {
+                            return None;
+                        }
+                    }
+                    m
+                }
+                None => b.pose,
+            }
         } else {
             let s = self.stands.iter().find(|s| owns(s.key, &s.prop))?;
             match anchor.socket {
@@ -195,7 +233,9 @@ impl Dynamics {
             }
         };
         for body in &self.bodies {
-            cast(body.pose, body.id, None, RigidShape::Box(body.size));
+            if body.custom.is_none() {
+                cast(body.pose, body.id, None, RigidShape::Box(body.size));
+            }
         }
         for s in &self.stands {
             cast(s.pose, s.key, None, RigidShape::Stand);
@@ -203,6 +243,22 @@ impl Dynamics {
                 if let Some((pose, h)) = s.taper(i) {
                     cast(pose, s.key, Some(i), RigidShape::Wax(h));
                 }
+            }
+        }
+        drop(cast);
+        for body in &self.bodies {
+            if let Some(c) = &body.custom
+                && let Some((distance, world_normal, local_point, local_normal)) =
+                    c.surface_hit(body.pose, eye, unit, limit)
+            {
+                let anchor = BodyAnchor {
+                    key: body.id,
+                    socket: None,
+                    point: local_point,
+                    normal: local_normal,
+                };
+                limit = distance;
+                best = Some((distance, world_normal, anchor));
             }
         }
         best

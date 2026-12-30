@@ -289,7 +289,7 @@ impl Game {
         }
         self.check_solid_budget(&next)?;
         let nav = self.world.routes(&next)?;
-        self.world.apply(&next, &self.hotel.solids);
+        self.world.apply(&next, &self.hotel.solids).unwrap();
         self.hotel = next;
         self.mood = w;
         self.install_routes(nav);

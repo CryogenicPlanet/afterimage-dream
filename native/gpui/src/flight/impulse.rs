@@ -71,15 +71,68 @@ impl Push {
     }
 
     pub(crate) fn reaches(self, g: &Game, p: Vec3, receiver: Option<(Shape, usize)>) -> bool {
-        self.exposed(g, p, receiver, None)
+        self.exposed(g, p, receiver, None, None)
     }
 
-    fn exposed(
+    pub(super) fn mapped(self, link: crate::portal::Link) -> Self {
+        Self {
+            source: link.map.transform_point3(self.source),
+            ray_start: link.map.transform_point3(self.ray_start),
+            radius: self.radius,
+            force: self.force,
+            axis: self.axis.map(|a| link.map.transform_vector3(a)),
+        }
+    }
+
+    pub(super) fn exposed_through_portal(
+        self,
+        g: &Game,
+        link: crate::portal::Link,
+        mapped: Self,
+        p: Vec3,
+        body: i32,
+    ) -> bool {
+        let a = link.exit.distance(mapped.ray_start.xz());
+        let b = link.exit.distance(p.xz());
+        if a.abs() <= 1e-5 || b.abs() <= 1e-5 || a * b >= 0. {
+            return false;
+        }
+        let t = a / (a - b);
+        let q_exit = mapped.ray_start.lerp(p, t);
+        let local_x = glam::Vec2::from_angle(link.exit.yaw)
+            .rotate(q_exit.xz() - link.exit.p)
+            .x;
+        if local_x.abs() > link.exit.width * 0.5 || !(0. ..=link.exit.height).contains(&q_exit.y) {
+            return false;
+        }
+        let q_entry = link.map.inverse().transform_point3(q_exit);
+        let entry_len = self.ray_start.distance(q_entry);
+        let exit_len = p.distance(q_exit);
+        if entry_len <= 1e-5 || exit_len <= 1e-5 {
+            return false;
+        }
+        let q_entry_in = q_entry + (self.ray_start - q_entry) * (0.002 / entry_len).min(0.5);
+        let q_exit_out = q_exit + (p - q_exit) * (0.002 / exit_len).min(0.5);
+        if link.entry.distance(q_entry_in.xz()).abs() <= 1e-5
+            || link.exit.distance(q_exit_out.xz()).abs() <= 1e-5
+        {
+            return false;
+        }
+        let exit_leg = Self {
+            ray_start: q_exit_out,
+            ..mapped
+        };
+        self.exposed(g, q_entry_in, None, None, None)
+            && exit_leg.exposed(g, p, None, None, Some(body))
+    }
+
+    pub(super) fn exposed(
         self,
         g: &Game,
         p: Vec3,
         receiver: Option<(Shape, usize)>,
         stand: Option<&crate::dynamics::Stand>,
+        body: Option<i32>,
     ) -> bool {
         if !g.pressure_to(self.ray_start, p, receiver) {
             return false;
@@ -94,7 +147,7 @@ impl Push {
         // As in raycast, the tail of the navigation list consists of
         // barriers without a render mesh. Keep those solid too.
         let fixed = g.hotel.solids.len() + g.world.stands.iter().filter(|s| s.upright).count();
-        g.world.clear_impulse(self.ray_start, to, stand)
+        g.world.clear_impulse(self.ray_start, to, stand, body)
             && !g
                 .nav
                 .solids
@@ -110,7 +163,7 @@ impl Game {
         let normal = push.normal.map_or(Vec3::ZERO, Point::p).normalize_or_zero();
         let field = Push {
             source: push.point(),
-            ray_start: push.point() + normal * 0.036,
+            ray_start: self.pressure_origin(push.point(), normal),
             radius: push.radius,
             force: push.force.abs(),
             axis: Some(axis),
@@ -119,12 +172,10 @@ impl Game {
             && self.fleet.nudge(field.source, normal, axis * field.force);
         // Jolt uses impulses in N·s. At the default density the .18 m³
         // gift starts at about 2.7 m/s from a full-strength central push.
-        let loose = self
-            .world
-            .push_loose(field, 490., |at| field.reaches(self, at, None));
+        let loose = self.push_loose_connected(field, 490.);
         let (dressing, tips) = self
             .world
-            .push_stands(field, |at, s| field.exposed(self, at, None, Some(s)));
+            .push_stands(field, |at, s| field.exposed(self, at, None, Some(s), None));
         let mut tipped = false;
         for at in tips {
             tipped |= self

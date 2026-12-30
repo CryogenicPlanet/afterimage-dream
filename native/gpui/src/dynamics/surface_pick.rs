@@ -30,14 +30,14 @@ fn pile_and_rotated_case_obey_range_and_body_identity() {
     close(n, normal);
     let next = at(vec3(4., 2., 1.), -1.2);
     w.bodies.last_mut().unwrap().pose = next;
-    w.apply(&h, &h.solids);
+    w.apply(&h, &h.solids).unwrap();
     let (q, n) = w.surface_at(&anchor).unwrap();
     close(q, next.transform_point3(face));
     close(n, next.transform_vector3(Vec3::Z));
     h.loose.clear();
-    w.apply(&h, &h.solids);
+    w.apply(&h, &h.solids).unwrap();
     h.loose.push(Prop::new("case", -2., -2.));
-    w.apply(&h, &h.solids);
+    w.apply(&h, &h.solids).unwrap();
     assert!(w.surface_at(&anchor).is_none());
     close(w.surface_at(&gift).unwrap().0, vec3(2.75, 0.26, 5.74));
 }

@@ -37,8 +37,8 @@ const mounts = (() => {
   for(const p of w.removed) for(const m of p.parked??[])
     links.set(m,{p,x:p.x,z:p.z,...settings(p)})
   function link(m,p) {
-    if(!w.props.includes(p) || p.asset!=="custom" || !m.pinned)
-      throw Error("Mount a single-point motion on a craft prop.")
+    if(!w.props.includes(p) || p.asset!=="custom" || p.loose || !m.pinned)
+      throw Error("Mount a single-point motion on a stationary craft prop.")
     if(links.get(m)?.p===p)return
     links.set(m,{p,x:p.x,z:p.z,...settings(p)})
   }
@@ -56,7 +56,7 @@ const mounts = (() => {
         // A second, non-colliding assembly authored exactly at a fresh
         // craft's pivot belongs to that craft, even when created first.
         const [x,,z]=m.route[0]
-        const same=w.props.filter(p=>!before.has(p)&&p.asset==="custom"&&(
+        const same=w.props.filter(p=>!before.has(p)&&p.asset==="custom"&&!p.loose&&(
           (p.x===x&&p.z===z)||(start.get(p)?.x===x&&start.get(p)?.z===z)))
         if(same.length===1&&m.solid===false){
           const p=same[0], origin=start.get(p)

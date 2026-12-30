@@ -47,8 +47,70 @@ pub(crate) struct Burst {
 }
 
 impl Game {
+    /// Offset a pressure origin slightly off its contact face without ever
+    /// stepping across a portal plane into unrelated space behind the door.
+    pub(crate) fn pressure_origin(&self, at: Vec3, normal: Vec3) -> Vec3 {
+        if normal == Vec3::ZERO {
+            return at;
+        }
+        let shifted = at + normal * 0.036;
+        if let Some((_, c)) =
+            crate::portal::nearest(&self.mood.environment.portals, at, shifted, 0., 0.)
+        {
+            return at + (shifted - at) * (c.t * 0.5);
+        }
+        if !self.nav.direct(at, shifted) {
+            return at;
+        }
+        shifted
+    }
+
+    pub(crate) fn portal_links_in_range(
+        &self,
+        source: Vec3,
+        radius: f32,
+    ) -> Vec<crate::portal::Link> {
+        self.mood
+            .environment
+            .portals
+            .iter()
+            .flat_map(crate::portal::Pair::links)
+            .filter(|link| {
+                let d = link.entry.distance(source.xz()).abs();
+                d > 1e-5 && d < radius
+            })
+            .collect()
+    }
+
+    pub(crate) fn push_loose_connected(&self, field: Push, peak: f32) -> usize {
+        let hit = std::cell::RefCell::new(Vec::new());
+        let mut count = self.world.push_loose(field, peak, |at, id| {
+            let ok = field.exposed(self, at, None, None, Some(id));
+            if ok {
+                hit.borrow_mut().push(id);
+            }
+            ok
+        });
+        for link in self.portal_links_in_range(field.source, field.radius) {
+            let mapped = field.mapped(link);
+            count += self.world.push_loose(mapped, peak, |at, id| {
+                if hit.borrow().contains(&id) {
+                    return false;
+                }
+                let ok =
+                    field.exposed_through_portal(self, link, mapped, at, id);
+                if ok {
+                    hit.borrow_mut().push(id);
+                }
+                ok
+            });
+        }
+        count
+    }
+
     /// Test pressure along the open span only. The initiating face and the
-    /// receiver are allowed to be endpoints, but a closed door shields people.
+    /// receiver are allowed to be endpoints, but a closed door or portal plane
+    /// shields anything physically behind it.
     fn pressure_path(&self, a: Vec3, b: Vec3) -> bool {
         self.pressure_to(a, b, None)
     }
@@ -58,29 +120,29 @@ impl Game {
         b: Vec3,
         receiver: Option<(crate::geometry::Shape, usize)>,
     ) -> bool {
+        if !self.nav.direct(a, b)
+            || crate::portal::nearest(&self.mood.environment.portals, a, b, 0., 0.).is_some()
+        {
+            return false;
+        }
         let len = a.distance(b);
         if len < 0.045 {
             return true;
         }
         let u = (b - a) / len;
         let from = a + u * 0.018;
-        let to = b - u * 0.018;
-        self.nav.direct(from, to)
-            && self
-                .hotel
-                .surface_except(from, u, len - 0.036, receiver)
-                .is_none()
+        self.hotel
+            .surface_except(from, u, len - 0.036, receiver)
+            .is_none()
             && self.fleet.surface_hit(from, u, len - 0.036).is_none()
     }
 
     pub(crate) fn detonate(&mut self, w: Wave, facts: &mut Changes) {
         let center = w.point();
         let n = w.normal.map_or(Vec3::ZERO, Point::p).normalize_or_zero();
-        let source = center + n * 0.036;
+        let source = self.pressure_origin(center, n);
         let field = Push::radial(source, w.radius, w.force);
-        let moved = self
-            .world
-            .push_loose(field, 136., |at| self.pressure_path(source, at));
+        let moved = self.push_loose_connected(field, 136.);
         let tips: Vec<_> = self
             .world
             .stands

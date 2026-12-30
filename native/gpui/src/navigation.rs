@@ -13,6 +13,7 @@ pub struct Solid {
     pub center: Vec3,
     pub size: Vec3,
     pub step: bool,
+    pub radius: f32,
 }
 /// Foot stance radius used to sample low step-over floor details underfoot.
 pub(crate) const FOOT_RADIUS: f32 = 0.16;
@@ -30,6 +31,7 @@ impl Solid {
             center,
             size,
             step: false,
+            radius: 0.,
         }
     }
     pub fn base(x: f32, z: f32, width: f32, height: f32, depth: f32) -> Self {
@@ -37,7 +39,12 @@ impl Solid {
             center: vec3(x, height * 0.5, z),
             size: vec3(width, height, depth),
             step: false,
+            radius: 0.,
         }
+    }
+    pub fn with_radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
     }
     /// Mark a low floor-level detail as step-overable by walkers when its top
     /// stays within `STEP_OVER`. Taller solids remain regular obstacles.

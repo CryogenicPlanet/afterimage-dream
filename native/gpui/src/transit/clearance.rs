@@ -544,7 +544,7 @@ impl Game {
             self.world
                 .bodies
                 .iter()
-                .map(|b| Hotel::placed_box(b.pose, Vec3::ZERO, b.size)),
+                .map(crate::dynamics::Loose::reservation_solid),
         );
         obstacles.extend(
             self.fleet

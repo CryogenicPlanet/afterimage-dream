@@ -11,6 +11,8 @@ pub(crate) struct Plot {
     pub slot: usize,
     pub(super) entry: Option<[f32; 3]>,
     pub(super) on: Option<Target>,
+    /// First plot in this group and horizontal offset in world axes.
+    pub(super) layout: Option<(usize, [f32; 2])>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -22,11 +24,19 @@ pub(super) enum Target {
 
 // During a survey, Prop is a slot in the proposed scene, not the old one.
 // Resolve its stable identity only after replay has inherited old instances.
+#[derive(Clone, Copy)]
 pub(crate) struct Site {
     pub at: Vec3,
     parent: Option<(SurfaceOwner, f32)>,
 }
 impl Site {
+    pub(super) fn offset(mut self, delta: Vec3) -> Self {
+        self.at += delta;
+        if let Some((_, bottom)) = &mut self.parent {
+            *bottom -= delta.y;
+        }
+        self
+    }
     pub(super) fn floor(at: Vec2) -> Self {
         Self {
             at: xz(at, 0.),
@@ -71,14 +81,23 @@ pub(super) struct SupportingScene<'a> {
     pub lanes: &'a [Access],
 }
 
+pub(super) fn old_prop_slot(
+    old_props: &[Prop],
+    world_props: &[Prop],
+    origins: &[(Option<usize>, bool)],
+    slot: usize,
+) -> Option<usize> {
+    let p = world_props.get(slot)?;
+    let i = origins.get(slot)?.0?;
+    // Only the first reference to an old JS prop inherits its identity.
+    // The tail of origins belongs to removed objects, never live slots.
+    let old = old_props.get(i)?;
+    (p.asset == old.asset && !origins[..slot].iter().any(|x| x.0 == Some(i))).then_some(i)
+}
+
 impl SupportingScene<'_> {
     fn old_slot(&self, slot: usize) -> Option<usize> {
-        let p = self.world.props.get(slot)?;
-        let i = self.origins.get(slot)?.0?;
-        // Only the first reference to an old JS prop inherits its identity.
-        // The tail of origins belongs to removed objects, never live slots.
-        let old = self.game.mood.props.get(i)?;
-        (p.asset == old.asset && !self.origins[..slot].iter().any(|x| x.0 == Some(i))).then_some(i)
+        old_prop_slot(&self.game.mood.props, &self.world.props, self.origins, slot)
     }
 
     fn choices(&self, target: &Target) -> Result<Vec<SurfaceOwner>> {
@@ -155,7 +174,8 @@ impl SupportingScene<'_> {
         Ok(v)
     }
 
-    pub(super) fn place(&self, target: &Target, parts: &[Solid], fixed: usize) -> Result<Site> {
+    pub(super) fn place(&self, target: &Target, layout: &Layout, fixed: usize) -> Result<Site> {
+        let parts = &layout.parts;
         let current = &self.game.hotel;
         let low = parts[..fixed]
             .iter()
@@ -170,7 +190,8 @@ impl SupportingScene<'_> {
         let half = (max - min).xz() * 0.5;
         let offset = (max + min).xz() * 0.5;
         let (bottom, high) = bounds(parts);
-        let [left, back, right, front] = current.bounds.unwrap_or([-23.75, -16.7, 23.75, 16.7]);
+        let limits = current.bounds.unwrap_or([-23.75, -16.7, 23.75, 16.7]);
+        let [left, back, right, front] = limits;
         // Bound the work on malformed or very crowded surfaces. Each foot
         // casts five rays. A large design spends its budget in fewer trials.
         let mut planes_left = 24;
@@ -189,6 +210,12 @@ impl SupportingScene<'_> {
                     (current, parent, &current.solids[f.solids.clone()])
                 }
                 Prop(i) => {
+                    if self.world.props.get(i).is_some_and(|p| p.loose.is_some()) {
+                        if matches!(target, Target::Slot(_)) {
+                            bail!("Cannot rest another prop on a loose physics prop.");
+                        }
+                        continue;
+                    }
                     if let Some(n) = self.earlier.iter().position(|&s| s == i) {
                         // The earlier design was validated by survey() and has a real site.
                         if self.sites[n].parent.is_some() {
@@ -201,7 +228,11 @@ impl SupportingScene<'_> {
                         (&tmp, Prop(0), tmp.solids.as_slice())
                     } else if let Some(j) = self.old_slot(i) {
                         let p = &self.game.mood.props[j];
-                        if p.support.is_some() || p.finish.fall.is_some() || p.asset == "chair" {
+                        if p.support.is_some()
+                            || p.loose.is_some()
+                            || p.finish.fall.is_some()
+                            || p.asset == "chair"
+                        {
                             continue;
                         }
                         (
@@ -228,7 +259,7 @@ impl SupportingScene<'_> {
                 planes_left -= 1;
                 let top = b.top();
                 let y = top + 0.001 - low;
-                if !(0.0..=12.).contains(&y) {
+                if !layout.fits_height(y) {
                     continue;
                 }
                 let span = b.size.xz() * 0.5 - half;
@@ -252,10 +283,7 @@ impl SupportingScene<'_> {
                         let p = ((center + rel * span) * 1000.).round() / 1000.;
                         let q = p + offset;
                         let goal = xz(q, top + ((high.y - low) * 0.6).clamp(0.07, 0.55));
-                        if p.x.abs() >= 24.
-                            || p.y.abs() >= 17.
-                            || !(left..=right).contains(&p.x)
-                            || !(back..=front).contains(&p.y)
+                        if !layout.fits_room(p, limits)
                             || bottom.x + p.x < left
                             || high.x + p.x > right
                             || bottom.z + p.y < back
@@ -351,7 +379,10 @@ impl Support {
                 let same = |p: &&Prop| Arc::ptr_eq(key, &p.instance);
                 let old = base.props.iter().find(same)?;
                 let next = world.props.iter().find(same).filter(|p| {
-                    p.design == old.design && p.finish.fall.is_none() && p.support.is_none()
+                    p.design == old.design
+                        && p.loose.is_none()
+                        && p.finish.fall.is_none()
+                        && p.support.is_none()
                 });
                 Some((prop_frame(old), next.map(prop_frame)))
             }
@@ -379,6 +410,27 @@ pub(crate) fn carry_supported(
             &world.removed[i - world.props.len()]
         };
         let Some(binding) = &p.support else {
+            if p.loose.is_none()
+                && let Some(lift) = p.finish.lift
+                && base.props.iter().chain(&base.removed).any(|o| {
+                    Arc::ptr_eq(&p.instance, &o.instance)
+                        && o.loose.is_some()
+                        && o.finish.lift == p.finish.lift
+                })
+            {
+                let p = if active {
+                    &mut world.props[i]
+                } else {
+                    &mut world.removed[i - world.props.len()]
+                };
+                p.finish.lift = None;
+                if active && lift.abs() > 0.0001 {
+                    let shift = Mat4::from_translation(Vec3::NEG_Y * lift);
+                    for m in &mut world.environment.motion {
+                        m.carry_mount(Some(i), shift, 0.);
+                    }
+                }
+            }
             continue;
         };
         let Some(old) = base
@@ -391,11 +443,38 @@ pub(crate) fn carry_supported(
         };
         let frames = binding.frames(g, base, world);
         let bottom = binding.bottom;
+        let loose_host = if active
+            && p.loose.is_none()
+            && old.finish.lift == p.finish.lift
+            && old.at() == p.at()
+        {
+            match &binding.owner {
+                Parent::Prop(key) => world
+                    .props
+                    .iter()
+                    .find(|q| Arc::ptr_eq(&q.instance, key) && q.loose.is_some())
+                    .map(|q| q.name().to_owned()),
+                Parent::Fixture(_) => None,
+            }
+        } else {
+            None
+        };
+        if let Some(host_name) = loose_host {
+            bail!(
+                "Move supported objects off {} before making it loose.",
+                host_name
+            );
+        }
         let p = if active {
             &mut world.props[i]
         } else {
             &mut world.removed[i - world.props.len()]
         };
+        if p.loose.is_some() {
+            // Once loose, Jolt owns contact with any supporting surface.
+            p.support = None;
+            continue;
+        }
         if !active
             && base
                 .props
@@ -469,7 +548,7 @@ pub(crate) fn carry_supported(
                     .get(i)
                     .context("Keep the supporting object in the room.")?;
                 ensure!(
-                    p.support.is_none() && i != slot,
+                    p.support.is_none() && p.loose.is_none() && i != slot,
                     "Use one stable support below the device."
                 );
                 Parent::Prop(p.instance.clone())
@@ -489,7 +568,11 @@ pub(crate) fn carry_supported(
                 "Keep the support in place during this build. It can move once the object is on top."
             );
         }
-        world.props[slot].support = Some(binding);
+        // Initial tabletop height is already recorded in finish.lift;
+        // once loose, Jolt simulates gravity and tabletop contact from here.
+        if world.props[slot].loose.is_none() {
+            world.props[slot].support = Some(binding);
+        }
     }
     Ok(())
 }

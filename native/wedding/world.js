@@ -10,12 +10,17 @@ function create(asset,x,z){const p={asset,x,z};w.props.push(p);return p}
 function clearProps(){w.props=w.props.filter(p=>p.house)}
 function carve(x=0,y=1,radius=1.15){w.cuts.push({x,y,radius})}
 function restoreWall(){w.cuts=[]}
+function findProp(asset,x,z,best=null){
+  let distance=best?(best.x-x)**2+(best.z-z)**2:Infinity
+  for(const p of w.props)if(p.asset===asset || p.design?.name===asset){
+    const at=typeof positionOf==="function"?positionOf(p):p
+    const d=(at.x-x)**2+(at.z-z)**2
+    if(d<distance){best=p;distance=d}
+  }
+  return best
+}
 function removeProp(asset,x,z){
-  let best=-1, distance=Infinity
-  w.props.forEach((p,i)=>{
-    const d=(p.x-x)**2+(p.z-z)**2
-    if((p.asset===asset || (p.design && p.design.name===asset)) && d<distance){best=i;distance=d}
-  })
+  const best=w.props.indexOf(findProp(asset,x,z))
   if(best>=0){
     w.removed.push(w.props.splice(best,1)[0])
     if(w.removed.length>60)w.removed.shift()

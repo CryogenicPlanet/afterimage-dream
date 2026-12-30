@@ -20,7 +20,7 @@ enum Hit {
     Fixture(String),
     // Only a follow-up belonging to this plan may address the hidden slot.
     HiddenFixture(String, crate::scenery_edit::Alteration),
-    Prop(Rc<Prop>),
+    Prop(Rc<Prop>, Vec2),
     FixedGift,
     Lot {
         kind: &'static str,
@@ -64,6 +64,13 @@ pub(crate) struct Aim {
     pub(super) terrain: Option<[f32; 3]>,
     pub(super) blocked: bool,
     hit: Option<Hit>,
+}
+
+// Give the model and the edit realm the same decimal address captured
+// at submission. A moving body may be somewhere else by the time it replies.
+fn prop_address(p:&Prop,at:Vec2)->Value {
+    let coord=|v:f32|v.to_string().parse::<serde_json::Number>().unwrap();
+    json!({"name":p.name(),"x":coord(at.x),"z":coord(at.y)})
 }
 
 impl Aim {
@@ -310,7 +317,10 @@ impl Aim {
                     })
                 }),
             (None, Some((_, prop))) if blocked => {
-                Some(prop.map_or(Hit::FixedGift, |p| Hit::Prop(Rc::new(p.clone()))))
+                Some(prop.map_or(Hit::FixedGift, |p| {
+                    let at=g.world.location(p).map_or_else(||p.at(), |v| Vec2::new(v.x,v.z));
+                    Hit::Prop(Rc::new(p.clone()),at)
+                }))
             }
             (None, _) if blocked => room.filter(|&(_, t)| t <= deck).and_then(|(idx, _)| {
                 if let Some(f) = g
@@ -338,7 +348,7 @@ impl Aim {
                         .nth(idx - g.hotel.solids.len())?
                         .prop
                 };
-                Some(Hit::Prop(Rc::new(prop.clone())))
+                Some(Hit::Prop(Rc::new(prop.clone()),prop.at()))
             }),
             (None, _) => None,
         };
@@ -363,7 +373,7 @@ impl Aim {
                 .iter()
                 .position(|f| &f.id == id)
                 .map(SurfaceOwner::Fixture),
-            Hit::Prop(p) => g
+            Hit::Prop(p, _) => g
                 .mood
                 .props
                 .iter()
@@ -371,6 +381,18 @@ impl Aim {
                 .map(SurfaceOwner::Prop),
             _ => None,
         }
+    }
+
+    /// While Terra plans an edit a ball can roll past its twin. Bind the
+    /// original address to its owner without moving the owner's spawn point.
+    pub(super) fn body_address(&self, g: &Game, snapshot: &crate::data::Mood) -> Option<Value> {
+        let Hit::Prop(p, at) = self.hit.as_ref()? else { return None };
+        g.world.location(p)?;
+        let slot = snapshot.props.iter().position(|q| q.same_rigid_body(p))?;
+        let mut address=prop_address(p,*at);
+        address["slot"]=slot.into();
+        address["asset"]=json!(p.asset);
+        Some(address)
     }
 
     pub(crate) fn has_target(&self) -> bool {
@@ -381,11 +403,7 @@ impl Aim {
         match &self.hit {
             Some(Hit::FixedGift) => brief["aimedDecoration"] = json!("fixed gift, not editable"),
             Some(Hit::Fixture(id) | Hit::HiddenFixture(id, _)) => brief["aimedFixture"] = json!(id),
-            Some(Hit::Prop(p)) => {
-                // Use the shortest decimal that round-trips to the recipe's f32.
-                let coord = |v: f32| v.to_string().parse::<serde_json::Number>().unwrap();
-                brief["aimedProp"] = json!({"name":p.name(),"x":coord(p.x),"z":coord(p.z)});
-            }
+            Some(Hit::Prop(p, at)) => brief["aimedProp"] = prop_address(p,*at),
             Some(Hit::Lot { kind, key, .. }) => {
                 brief["aimedOutside"] = json!(format!("{kind}.{key}"))
             }
@@ -399,7 +417,7 @@ impl Aim {
     /// fallCandle() usually means nearest to the player. For a pointing
     /// request keep the original stand, including when releasing a timer.
     pub(crate) fn bind_candle(&self, change: &mut Change) -> Result<()> {
-        let Some(Hit::Prop(p)) = &self.hit else {
+        let Some(Hit::Prop(p, _)) = &self.hit else {
             return Ok(());
         };
         if p.asset == "candelabra" {
@@ -452,12 +470,13 @@ impl Aim {
                 .fixtures
                 .get(id)
                 .is_some_and(|f| f.patch == *expected),
-            Some(Hit::Prop(old)) if old.asset == "candelabra" => g
+            Some(Hit::Prop(old, _)) if old.asset == "candelabra" => g
                 .world
                 .stands
                 .iter()
                 .any(|s| s.upright && s.prop.same_body(old)),
-            Some(Hit::Prop(old)) => {
+            Some(Hit::Prop(old, _)) if old.loose.is_some() => g.mood.props.iter().any(|p| p.same_rigid_body(old)),
+            Some(Hit::Prop(old, _)) => {
                 let mut copies = g
                     .mood
                     .props

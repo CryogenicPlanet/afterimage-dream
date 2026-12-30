@@ -142,7 +142,7 @@ fn ducking_changes_sight_and_speed_without_moving_the_floor() {
         let low = g.viewpoint().eye;
         assert!((start.eye - 0.58 - low).abs() < 1e-5);
         assert_eq!(g.player_camera().eye, low);
-        let context = g.rule_context(None);
+        let context = g.rule_context(&g.mood,None);
         assert!((context["player"]["y"].as_f64().unwrap() - low as f64).abs() < 1e-5);
         g.input.sprint = true;
         g.input.forward = 1.;

@@ -357,6 +357,8 @@ pub struct Prop {
     pub z: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design: Option<dream_scenery::design::Design>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loose: Option<crate::dynamics::loose::LooseSpec>,
 }
 impl Prop {
     pub fn new(asset: &str, x: f32, z: f32) -> Self {
@@ -372,6 +374,7 @@ impl Prop {
             x,
             z,
             design: None,
+            loose: None,
         }
     }
     /// Recipe equality omits runtime identity. Only the original object
@@ -391,13 +394,25 @@ impl Prop {
 
     /// Reuse physical state only for the same instance with unchanged geometry.
     pub(crate) fn same_body(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.instance, &other.instance)
-            && self.asset == other.asset
+        self.finish == other.finish && self.same_rigid_body(other)
+    }
+
+    /// Keep a moving body's contact history and momentum through repainting.
+    /// Only the pose, collider and physical recipe belong to the Jolt body.
+    pub(crate) fn same_rigid_body(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.instance, &other.instance) && self.same_geometry(other)
+    }
+
+    pub(crate) fn same_geometry(&self, other: &Self) -> bool {
+        self.asset == other.asset
             && self.house == other.house
             && self.at() == other.at()
-            && self.finish == other.finish
+            && self.finish.yaw == other.finish.yaw
+            && self.finish.scale == other.finish.scale
+            && self.finish.lift == other.finish.lift
             && self.breaches == other.breaches
             && self.design == other.design
+            && self.loose == other.loose
     }
     pub fn name(&self) -> &str {
         self.design.as_ref().map_or(&self.asset, |d| &d.name)
@@ -712,7 +727,7 @@ impl Realm {
         let origin = js_data(serde_json::to_string(
             old.origin.unwrap_or(&old.environment),
         )?)?;
-        let dream = js_data(serde_json::to_string(&scene.map(|g| g.rule_context(aim)))?)?;
+        let dream = js_data(serde_json::to_string(&scene.map(|g| g.rule_context(old, aim)))?)?;
         Ok(Self {
             context: format!(
                 "const INITIAL={init};const dream={dream};function resetEnvironment(){{w.environment={origin};}}\n"
@@ -868,6 +883,7 @@ impl Change {
                             ) && p.asset == before.asset
                                 && p.house == before.house
                                 && p.design == before.design
+                                && p.loose == before.loose
                                 && p.finish == finish
                                 && p.at() == vec2(at.x, at.z)
                         })
@@ -1047,25 +1063,35 @@ impl Change {
                     // Surveyed and committed geometry has already passed every
                     // craft limit. A finish, movement or undo keeps that proof
                     // only while this very prop still owns the exact design.
-                    if checked.contains(&slot)
-                        || old.props.iter().chain(&old.removed).any(|before| {
-                            Arc::ptr_eq(&p.instance, &before.instance)
-                                && before.asset == p.asset
-                                && before.design.as_ref() == Some(spec)
+                    let original = old.props.iter().chain(&old.removed).find(|before| {
+                        Arc::ptr_eq(&p.instance, &before.instance)
+                            && before.asset == p.asset
+                            && before.design.as_ref() == Some(spec)
+                    });
+                    if !checked.contains(&slot) && original.is_none() {
+                        spec.validate_craft().map_err(|reason| {
+                            let (list, index) = if slot < w.props.len() {
+                                ("props", slot)
+                            } else {
+                                ("removed", slot - w.props.len())
+                            };
+                            anyhow::anyhow!("w.{list}[{index}].design — {reason}")
+                        })?;
+                    }
+                    if p.loose.is_some()
+                        && !original.is_some_and(|before| {
+                            p.same_body(before) && before.parked.is_empty() == p.parked.is_empty()
                         })
                     {
-                        continue;
+                        crate::dynamics::loose::validate_custom_loose(p)?;
                     }
-                    spec.validate_craft().map_err(|reason| {
-                        let (list, index) = if slot < w.props.len() {
-                            ("props", slot)
-                        } else {
-                            ("removed", slot - w.props.len())
-                        };
-                        anyhow::anyhow!("w.{list}[{index}].design — {reason}")
-                    })?;
                 }
-                (asset, None) if ASSETS.contains(&asset) => {}
+                (asset, None) if ASSETS.contains(&asset) => {
+                    ensure!(
+                        p.loose.is_none(),
+                        "Use loose() only on a craft() or buildHere() prop."
+                    );
+                }
                 _ => anyhow::bail!("Use create for a catalog item or craft for a new design"),
             }
         }
@@ -1177,6 +1203,7 @@ impl Change {
                             && q.house == p.house
                             && q.breaches == p.breaches
                             && q.design == p.design
+                            && q.loose == p.loose
                             && q.at() == p.at()
                             && q.mechanism == p.mechanism
                             && q.support == p.support

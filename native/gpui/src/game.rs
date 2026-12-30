@@ -1341,7 +1341,7 @@ impl Game {
         self.step_flight();
         self.step_chairs();
         self.hotel.step_service(self.step_no);
-        self.world.step(self.camera.p, self.feet, DT, self.time());
+        self.step_dynamics();
         self.track_fire(DT);
         if self.mood.fire != self.flame_origin().is_some() {
             self.fire_response();

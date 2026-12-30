@@ -7,6 +7,10 @@ use crate::{
 mod aim;
 pub(crate) use aim::Aim;
 
+const LOOSE: &str = r#"Use loose(p,{mass:.45,velocity:[0,0,2],spin:[0,8,0]}) on a new craft or buildHere prop meant to roll, tip, collide, spin or fall. Skip unneeded options. Kilograms .05–25, velocity up to 12 m/s, spin up to 60 rad/s. friction .02–1.5, restitution 0–.85. A compact grounded solid up to .8 m per axis, 24 parts, 8000 triangles. Uses a convex hull. Set collider:"sphere" only for a ball. No attached motions, carried props or suspended parts. Set it on a table with buildHere(name,parts,{on:"table"}). Its live [x,y,z] is the current center. positionOf(p) and a switch's self.x,self.y,self.z track it. Target live x,z with nearestProp, styleProp, moveProp and removeProp. To kick it where it is, use impulse(positionOf(p),1,.5,[0,0,-1]).
+For 2–4 separate props that belong together, use const [a,b]=buildGroup([{name:"...",parts:[...],at:[-.2,0],loose:{velocity:[1,0,0]}},{name:"...",parts:[...],at:[.2,0],loose:true}],{on:"table"}). Omit options for floor. One clear site keeps exact relative [x,z] offsets in metres. Each item may have yaw in degrees. Keep their bounds apart. Omit loose for fixed items. Inline spin and velocity turn with each item. Separate buildHere calls scatter independently.
+Physical events need a starter. For a collision give the first loose piece spin or velocity toward the next. Tip a tall narrow body toward +X with spin:[0,0,-12] or toward +Z with spin:[12,0,0]. Make the thin axis point along travel and space centers about half its height apart. Leave followers free under gravity."#;
+
 const BUILD_HERE: &str = r#"For a new design near the player prefer buildHere("name",[parts]) instead of guessing x,z. Same local parts as craft. It finds visible free space, faces +Z toward the player in quarter turns (optional third argument overrides yaw in degrees), and returns the actual prop. Use p.x,p.z for actions on that prop, keep its shape and pivot fixed during placement. For a tabletop object or anything requested ON something, use buildHere("name",[parts],{on:"table"}) to fit a free patch of its actual surface. Also accepts on:"table.2", on:"aim" for the pointed fixture/prop, on:p for a flat prop (including an earlier buildHere), on:true for any nearby support, and yaw in degrees. Keep feet compact (a set table fits ~.25 m), draw base at y=0 and mount at [p.x,0,p.z]. It follows its support. For a fixed location or hanging design use craft. Show the defining face toward local +Z, or turn a long object broadside for a clear silhouette. Make it recognizable without its name. Vary the outline and use real construction details (fasteners, cut-outs, hems, inlays) with contrasting materials at their true scale. For fabric use drape. A vault gives the open structure only. Vary sections and add the details of the requested object, keeping a body-width path at every fork. For a walk-in design or ride, call walkIn(p,[x,z],top) after buildHere. Give the local landing [x,z] (default [0,0]) and highest foot level top including lift travel (default 0). It checks a straight entrance from +Z and headroom. Leave a .85m wide approach and 2.1m clear overhead even at full lift. Static thresholds including trim must be below .14m, moving platform top starts below .20m. Keep the boarding side open."#;
 
 const INTERACTION: &str = r#"To build a permanent working device in the world, bind interact(p,{label:"Pull cord",state:0,onUse:"self.state^=1;servo('Fin',self.state)",onHit:"self.state=1;servo('Fin',1)"}) to a prop p from buildHere, craft, create or nearestProp(name,x,z). Put a visible control within reach. Use servo on a pinned animate with pose:0 to open or close once, retime on cycling parts. Use a path at speed:0 for sliding parts, signed speed to move. Set solid:true on both animate and the joint for a physical moving surface. For decorative motion: animate('Drive',joints,[p.x,0,p.z],{mount:p,solid:false,rate:0}), and onUse:"self.state^=1;retime('Drive',{rate:self.state})". rate:0 freezes its pose, speed:0 only stops travel. A label (1–42 chars) and at least one JS string are required. E uses the first surface within 2.65m. onHit responds to shots, hammer and projectile contact, cannot launch or schedule. Each handler is self-contained (2400 bytes, no closures) with self.name,x,z, writable self.state (integer 0..65535), self.label, hit.action ("use","shot","hammer","projectile") and hit as below. interact(prop,null) disconnects. State persists on move, undo restores it. Give every interaction a visible outcome.
@@ -66,6 +70,7 @@ impl Game {
             {INTERACTION}
 {BUILD_HERE}
 {CLOCK}
+{LOOSE}
             w.gravity=0..4 (1 normal, 0.2 fifth gravity), w.snow=0..1, w.dark=true or false. create(asset,x,z) with {}. removeProp(assetOrCustomName,x,z), clearProps(), undoRemoval(), gather(name,place), ignite(x,z,y), extinguish(), soak(x,z,radius), fallCandle(), restoreCandles(). announce(text) broadcasts speech only, never a physical change. No mind reading or control of thoughts.
             {}\n{}",room.title,room.bounds,ASSETS.join(", "),dream_scenery::CRAFT_INSTRUCTIONS,crate::environment::TOOLS);
         }
@@ -76,6 +81,7 @@ The player and objects use metres. X -23..23, Z -16..16. Positive Y is up. Areas
 {INTERACTION}
 {BUILD_HERE}
 {CLOCK}
+{LOOSE}
 Time an edit with after("portrait","hem(true)") for after the group photograph finishes, onAssemble("dance","w.snow=1") while the couple prepares before the dance, onStart("dance","w.snow=1") for the actual start, or inSeconds(10,"w.dark=true") for a delay. Never stage the event used as a trigger. If the simulation already owns timing supply just the body. A queued effect is pending, never claim it occurred. hem(true) makes a small tear at the hem of Mira's wedding dress, hem(false) repairs it.
 The active camera is equipment. jamCamera() secretly jams the film. The group still lines up and the shutter fails when someone tries it. reloadCamera() restores it. Do not remove a prop, cancel the photo or announce a fault for these requests.
 stage("dance") calls the first dance. Other IDs are portrait, toast, departure. Optional second argument overrides the place. The cast must reach their marks. postpone(id,seconds), cancel(id). One event operation per edit. gather(who,where) moves everyone, crowd, couple or an exact name. announce(text) broadcasts spoken words.
@@ -138,7 +144,11 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             NAMES[i], JOBS[i]
         )
     }
-    pub(crate) fn rule_context(&self, aim: Option<&Aim>) -> serde_json::Value {
+    pub(crate) fn rule_context(
+        &self,
+        snapshot: &crate::data::Mood,
+        aim: Option<&Aim>,
+    ) -> serde_json::Value {
         // Pointed edits use the same ray that the model saw, even if the
         // player kept walking. Guests, clock and other state are live.
         let camera = aim.map_or_else(|| self.viewpoint(), |a| a.camera);
@@ -160,6 +170,10 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             })
             .collect::<Vec<_>>();
         serde_json::json!({"seed":self.hotel.seed,"time":self.time(),"guests":guests,
+            "bodies":snapshot.props.iter().enumerate().filter_map(|(i,p)|{
+                self.world.location(p).map(|at| (i,at.to_array()))
+            }).collect::<Vec<_>>(),
+            "aimedBody":aim.and_then(|a|a.body_address(self, snapshot)),
             "pendingServos":self.fleet.pending_servos(),
             "player":{"x":camera.p.x,"y":camera.eye,"z":camera.p.y,
                 "dx":dir.x,"dy":camera.pitch.sin(),"dz":dir.y}})
@@ -292,6 +306,9 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             fixes.values_mut().for_each(service);
         }
         for (i, p) in self.mood.props.iter().enumerate() {
+            if let Some(at) = self.world.location(p) {
+                brief["props"][i]["live"] = serde_json::json!(at.to_array());
+            }
             if let Some(parent) = p.support.as_ref().and_then(|s| s.name(&self.mood)) {
                 brief["props"][i]["restingOn"] = parent.into();
             }

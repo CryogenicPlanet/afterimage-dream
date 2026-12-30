@@ -3,9 +3,145 @@
 use super::*;
 use anyhow::Context;
 use glam::{Vec3, Vec3Swizzles};
+#[cfg(test)]
+mod loose_tests;
 mod support;
 pub(crate) use support::{Plot, Support, carry_supported, check_supports};
 use support::{Site, SupportingScene};
+
+/// A layout is surveyed as a single footprint, with separate static
+/// supports, movement clearances and post-placement object identities.
+#[derive(Default)]
+struct Layout {
+    parts: Vec<Solid>,
+    swept: Vec<Solid>,
+    occupied: Vec<Solid>,
+    // Each item has its own pivot and its own legal height even though
+    // the shared footprint rests on a single plane.
+    pivots: Vec<(Vec3, f32)>,
+    bottom: Option<f32>,
+    entry: Option<Access>,
+}
+
+impl Layout {
+    fn fits_height(&self, y: f32) -> bool {
+        self.pivots
+            .iter()
+            .all(|(d, max)| (0.0..=*max).contains(&(y + d.y)))
+    }
+
+    fn fits_room(&self, at: Vec2, [left, back, right, front]: [f32; 4]) -> bool {
+        self.pivots.iter().all(|(d, _)| {
+            let p = at + d.xz();
+            p.x.abs() < 24.
+                && p.y.abs() < 17.
+                && (left..=right).contains(&p.x)
+                && (back..=front).contains(&p.y)
+        })
+    }
+
+    fn add(
+        &mut self,
+        game: &Game,
+        motion: &[crate::transit::Spec],
+        plot: &Plot,
+        p: &Prop,
+    ) -> Result<()> {
+        let design = p.design.as_ref().context("Give buildHere a new design.")?;
+        ensure!(!design.suspended, "Use craft to hang a suspended design.");
+        p.finish
+            .validate_prop(&p.asset)
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            p.loose.is_none() || plot.entry.is_none(),
+            "Cannot use walkIn() on a loose physics prop."
+        );
+        ensure!(
+            plot.on.is_none() || (plot.entry.is_none() && p.finish.lift.is_none()),
+            "Use walkIn for a floor structure. A tabletop object gets its height from the support."
+        );
+        let root = p.finish.matrix(Vec3::ZERO);
+        let boxes = design.survey(root).map_err(anyhow::Error::msg)?;
+        let mut blocks: Vec<_> = crate::hotel::Hotel::design_solids(boxes).collect();
+        ensure!(
+            !blocks.is_empty(),
+            "Give buildHere solid supports, or use craft with a fixed position."
+        );
+        let fixed = blocks.len();
+        let mut delta = Vec3::ZERO;
+        if let Some((_, at)) = plot.layout {
+            let at = Vec2::from_array(at);
+            ensure!(at.length() <= 5.001, "Keep each offset within 5 m.");
+            // Every foot lands on the same face, even for designs with
+            // different pivots. Record the exact lift for replay and carry.
+            let low = bounds(&blocks).0.y;
+            let y = if plot.on.is_some() {
+                *self.bottom.get_or_insert(low) - low
+            } else {
+                0.
+            };
+            delta = xz(at, y);
+        }
+        game.reserve_mounts(motion, plot.slot, &mut blocks)?;
+        if let Some(point) = plot.entry {
+            ensure!(self.entry.is_none(), "Give each group one entrance.");
+            let lane = Access::new(root, point, &blocks, fixed)?.at(delta.xz());
+            ensure!(
+                !self.occupied.iter().any(|&b| lane.blocked(b)),
+                "Keep the group's entrance clear."
+            );
+            self.entry = Some(lane);
+        } else if let Some(lane) = self.entry {
+            ensure!(
+                !blocks.iter().any(|&b| lane.at(-delta.xz()).blocked(b)),
+                "Keep the group's entrance clear."
+            );
+        }
+        for b in &mut blocks {
+            b.center += delta;
+        }
+        let start = self.occupied.len();
+        if p.loose.is_some() {
+            let (lo, hi) = bounds(&blocks);
+            self.occupied
+                .push(reserve_loose_solid(Solid::new((lo + hi) * 0.5, hi - lo)));
+        } else {
+            self.occupied.extend_from_slice(&blocks);
+        }
+        for a in &self.occupied[start..] {
+            ensure!(
+                !self.occupied[..start].iter().any(|b| (a.center - b.center)
+                    .abs()
+                    .cmplt((a.size + b.size) * 0.5 - Vec3::splat(0.0001))
+                    .all()),
+                "Separate the items in buildGroup. {} overlaps another item.",
+                p.name()
+            );
+        }
+        self.parts.extend_from_slice(&blocks[..fixed]);
+        self.swept.extend_from_slice(&blocks[fixed..]);
+        let max_lift = if p.loose.is_some() {
+            crate::dynamics::loose::MAX_LIFT
+        } else {
+            12.
+        };
+        self.pivots.push((delta, max_lift));
+        Ok(())
+    }
+}
+
+fn is_loose_prop(p: &Prop) -> bool {
+    p.loose.is_some() || matches!(p.asset.as_str(), "gift" | "case")
+}
+
+fn reserve_loose_solid(s: Solid) -> Solid {
+    let min = s.center - s.size * 0.5;
+    let mut max = s.center + s.size * 0.5;
+    if min.y <= Solid::FLOOR_COVER && max.y <= Solid::FLOOR_COVER {
+        max.y = Solid::FLOOR_COVER + 0.005;
+    }
+    Solid::new((min + max) * 0.5, max - min)
+}
 
 fn bounds(blocks: &[Solid]) -> (Vec3, Vec3) {
     let mut lo = Vec3::splat(f32::INFINITY);
@@ -135,10 +271,10 @@ impl Game {
         let near = |at: Vec2, radius: f32| {
             at.cmpge(min.xz() - radius).all() && at.cmple(max.xz() + radius).all()
         };
-        let overlaps = |d: Vec2| {
+        let hits_any = |solids: &[Solid], d: Vec2| {
             let offset = xz(d, 0.);
             let (lo, hi) = (min + offset, max + offset);
-            self.nav.solids.iter().chain(reserved).any(|s| {
+            solids.iter().any(|s| {
                 let half = s.size * 0.5;
                 s.above_floor(0.)
                     && lo.cmplt(s.center + half).all()
@@ -151,6 +287,7 @@ impl Game {
                     })
             })
         };
+        let overlaps = |d: Vec2| hits_any(&self.nav.solids, d) || hits_any(reserved, d);
         // For a craft, the walking-height bounds locate people who need
         // a way out. Only actual posts, panels, etc. occupy the floor.
         // Low step-over floor details still check solid overlaps below.
@@ -290,7 +427,7 @@ impl Game {
         if !craft
             && !occupied(Vec2::ZERO)
             && !seals_exit(Vec2::ZERO)
-            && (reserved.is_empty() || !overlaps(Vec2::ZERO))
+            && !hits_any(reserved, Vec2::ZERO)
             && supported(Vec2::ZERO)
         {
             return Some(Vec2::ZERO);
@@ -311,6 +448,48 @@ impl Game {
 }
 
 impl Game {
+    fn planned_prop_solids(&self, p: &Prop, grounded: bool, out: &mut Vec<Solid>) -> Result<()> {
+        if matches!(p.asset.as_str(), "gift" | "case") && p.loose.is_none() {
+            let size = if p.asset == "gift" {
+                vec3(0.62, 0.50, 0.58)
+            } else {
+                let form = dream_scenery::form("suitcase", p.variant(1) % 6).unwrap();
+                vec3(form.width, form.solid_height, form.depth)
+            };
+            out.push(Solid::base(p.x, p.z, size.x, size.y, size.z));
+            return Ok(());
+        }
+        if let Some(design) = &p.design {
+            p.finish
+                .validate_prop(&p.asset)
+                .map_err(anyhow::Error::msg)?;
+            let mut finish = p.finish.clone();
+            if grounded {
+                finish.lift = None;
+            }
+            let root = glam::Mat4::from_translation(xz(p.at(), 0.)) * finish.matrix(Vec3::ZERO);
+            let boxes = design.survey(root).map_err(anyhow::Error::msg)?;
+            let solids: Vec<_> = crate::hotel::Hotel::design_solids(boxes).collect();
+            if !solids.is_empty() {
+                if p.loose.is_some() {
+                    let (lo, hi) = bounds(&solids);
+                    out.push(reserve_loose_solid(Solid::new((lo + hi) * 0.5, hi - lo)));
+                } else {
+                    out.extend(solids);
+                }
+            }
+        } else if ASSETS.contains(&p.asset.as_str()) && p.finish.validate_prop(&p.asset).is_ok() {
+            if grounded && p.finish.lift.is_some() {
+                let mut copy = p.clone();
+                copy.finish.lift = None;
+                out.extend(self.hotel.footprint(&copy));
+            } else {
+                out.extend(self.hotel.footprint(p));
+            }
+        }
+        Ok(())
+    }
+
     /// Fit against the real room at the instant of application. Use the
     /// original view for framing, even if the player turned during a reply.
     pub(crate) fn find_builds(
@@ -332,63 +511,99 @@ impl Game {
         let mut reserved = if preparing {
             vec![]
         } else {
-            self.other_mounts(&world.environment.motion, &slots)?
+            let mut r = self.other_mounts(&world.environment.motion, &slots)?;
+            r.extend(
+                self.world
+                    .bodies
+                    .iter()
+                    .filter(|b| b.persistent)
+                    .map(crate::dynamics::Loose::reservation_solid),
+            );
+            for (i, p) in props.iter().enumerate() {
+                if slots.contains(&i) {
+                    continue;
+                }
+                if let Some(j) = support::old_prop_slot(&self.mood.props, props, origins, i) {
+                    let old = &self.mood.props[j];
+                    if is_loose_prop(p) {
+                        if let Some(body) = self.world.bodies.iter().find(|b| {
+                            !b.persistent && std::sync::Arc::ptr_eq(&b.prop.instance, &old.instance)
+                        }) && old.same_geometry(p)
+                        {
+                            r.push(body.reservation_solid());
+                        } else {
+                            self.planned_prop_solids(p, false, &mut r)?;
+                        }
+                    } else if is_loose_prop(old) {
+                        self.planned_prop_solids(p, old.finish.lift == p.finish.lift, &mut r)?;
+                    } else if !old.same_geometry(p) {
+                        let grounded = old.support.is_some()
+                            && old.at() != p.at()
+                            && old.finish.lift == p.finish.lift;
+                        self.planned_prop_solids(p, grounded, &mut r)?;
+                    }
+                } else {
+                    let grounded = p.loose.is_none()
+                        && origins
+                            .get(i)
+                            .and_then(|x| x.0)
+                            .filter(|&j| !origins[..i].iter().any(|x| x.0 == Some(j)))
+                            .and_then(|j| j.checked_sub(self.mood.props.len()))
+                            .and_then(|k| self.mood.removed.get(k))
+                            .is_some_and(|old| {
+                                old.asset == p.asset
+                                    && old.loose.is_some()
+                                    && old.finish.lift == p.finish.lift
+                            });
+                    self.planned_prop_solids(p, grounded, &mut r)?;
+                }
+            }
+            r
         };
         let mut lanes = Vec::new();
         let mut sites = Vec::new();
-        for (i, &slot) in slots.iter().enumerate() {
-            let p = props
-                .get(slot)
-                .context("Keep each buildHere object in the room.")?;
-            ensure!(
-                p.asset == "custom"
-                    && !p.house
-                    && p.breaches.is_empty()
-                    && p.finish.spill.is_none()
-                    && !slots[..i].contains(&slot)
-                    && p.at() == Vec2::ZERO,
-                "Keep the original buildHere prop and its anchor, or use craft at fixed coordinates."
-            );
-            let design = p.design.as_ref().context("Give buildHere a new design.")?;
-            ensure!(!design.suspended, "Use craft to hang a suspended design.");
-            p.finish
-                .validate_prop(&p.asset)
-                .map_err(anyhow::Error::msg)?;
-            // A queued order may run after the room or the player moves.
-            // Validate its geometry through Change::validated, then search
-            // for an actual position only when that order is released.
+        while sites.len() < plots.len() {
+            let i = sites.len();
             let plot = &plots[i];
-            if plot.on.is_some() {
+            let count = if let Some((first, _)) = plot.layout {
+                ensure!(first == i, "Keep buildGroup items together.");
+                let count = plots[i..]
+                    .iter()
+                    .take_while(|p| p.layout.is_some_and(|(id, _)| id == first))
+                    .count();
+                ensure!(count >= 2, "Use buildHere for a single item.");
+                count
+            } else {
+                1
+            };
+            let mut layout = Layout::default();
+            for (j, part) in plots[i..i + count].iter().enumerate() {
+                ensure!(part.on == plot.on, "Give the group one support.");
+                let p = props
+                    .get(part.slot)
+                    .context("Keep each buildHere object in the room.")?;
                 ensure!(
-                    plot.entry.is_none() && p.finish.lift.is_none(),
-                    "Use walkIn for a floor structure. A tabletop object gets its height from the support."
+                    p.asset == "custom"
+                        && !p.house
+                        && p.breaches.is_empty()
+                        && p.finish.spill.is_none()
+                        && !slots[..i + j].contains(&part.slot)
+                        && p.at() == Vec2::ZERO,
+                    "Keep the original buildHere prop and its anchor, or use craft at fixed coordinates."
                 );
+                layout.add(self, &world.environment.motion, part, p)?;
             }
-            if preparing && plot.entry.is_none() {
-                sites.push(Site::floor(self.camera.p));
-                continue;
-            }
-            // p is still at zero, so the finish is the entire transform.
-            let boxes = design
-                .survey(p.finish.matrix(Vec3::ZERO))
-                .map_err(anyhow::Error::msg)?;
-            let mut blocks: Vec<_> = crate::hotel::Hotel::design_solids(boxes).collect();
-            ensure!(
-                !blocks.is_empty(),
-                "Give buildHere solid supports, or use craft with a fixed position."
-            );
-            let fixed_count = blocks.len();
-            self.reserve_mounts(&world.environment.motion, slot, &mut blocks)?;
-            let entry = plot
-                .entry
-                .map(|point| Access::new(p.finish.matrix(Vec3::ZERO), point, &blocks, fixed_count))
-                .transpose()?;
+            // Validate geometry at queue time. Choose the real support and
+            // reserve the complete footprint only when the cue is released.
             if preparing {
-                // Validate an impossible doorway when the cue is added.
-                // The search for an actual spot still waits until release.
-                sites.push(Site::floor(self.camera.p));
+                // A pending shape can be wider than the gap between the
+                // player and a wall. Test its size at a neutral origin.
+                sites.extend(std::iter::repeat_n(Site::floor(Vec2::ZERO), count));
                 continue;
             }
+            let fixed = layout.parts.len();
+            layout.parts.append(&mut layout.swept);
+            let entry = layout.entry;
             let site = if let Some(on) = &plot.on {
                 SupportingScene {
                     game: self,
@@ -401,18 +616,23 @@ impl Game {
                     sites: &sites,
                     lanes: &lanes,
                 }
-                .place(on, &blocks, fixed_count)?
+                .place(on, &layout, fixed)?
             } else {
-                Site::floor(self.visible_site(camera, &blocks, &reserved, entry, &lanes)?)
+                Site::floor(self.visible_site(camera, &layout, &reserved, &lanes)?)
             };
             if let Some(lane) = entry {
                 lanes.push(lane.at(site.at.xz()));
             }
-            for block in &mut blocks {
-                block.center += site.at;
+            for mut s in layout.occupied {
+                s.center += site.at;
+                reserved.push(s);
             }
-            sites.push(site);
-            reserved.extend(blocks);
+            sites.extend(
+                layout
+                    .pivots
+                    .into_iter()
+                    .map(|(delta, _)| site.offset(delta)),
+            );
         }
         Ok(sites)
     }
@@ -420,12 +640,14 @@ impl Game {
     fn visible_site(
         &self,
         camera: Camera,
-        blocks: &[Solid],
+        layout: &Layout,
         reserved: &[Solid],
-        entry: Option<Access>,
         lanes: &[Access],
     ) -> Result<Vec2> {
-        let [left, back, right, front] = self.hotel.bounds.unwrap_or([-23.75, -16.7, 23.75, 16.7]);
+        let blocks = &layout.parts;
+        let entry = layout.entry;
+        let room = self.hotel.bounds.unwrap_or([-23.75, -16.7, 23.75, 16.7]);
+        let [left, back, right, front] = room;
         let (lo, hi) = bounds(blocks);
         let size = hi - lo;
         let center = (lo + hi) * 0.5;
@@ -450,10 +672,7 @@ impl Game {
                 let point = camera.p + forward * (gap + depth) + lateral * side;
                 // Give JS stable, millimetre-precise coordinates for mounts.
                 let d = ((point - center.xz()) * 1000.).round() / 1000.;
-                if d.x.abs() >= 24.
-                    || d.y.abs() >= 17.
-                    || !(left..=right).contains(&d.x)
-                    || !(back..=front).contains(&d.y)
+                if !layout.fits_room(d, room)
                     || lo.x + d.x < left
                     || hi.x + d.x > right
                     || lo.z + d.y < back

@@ -460,7 +460,9 @@ impl Spec {
                 self.pinned
                     && self.speed == 0.
                     && matches!(&self.route,Route::Points(v) if v.len()==2)
-                    && props.get(slot).is_some_and(|p| p.asset == "custom"),
+                    && props
+                        .get(slot)
+                        .is_some_and(|p| p.asset == "custom" && p.loose.is_none()),
                 "Mount {} on a stationary craft.",
                 self.name
             );

@@ -45,6 +45,16 @@ impl FacePoint {
 
 impl Facets {
     pub fn new(asset: &Asset) -> Self {
+        Self::from_parts(asset, false)
+    }
+
+    /// A loose solid can itself be a lamp. Emission changes shading, not
+    /// whether you can grab, strike or operate its shell.
+    pub(super) fn solid(asset: &Asset) -> Self {
+        Self::from_parts(asset, true)
+    }
+
+    fn from_parts(asset: &Asset, solid: bool) -> Self {
         let mut groups = Vec::new();
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
@@ -71,7 +81,7 @@ impl Facets {
                     part: i,
                     first: j * GROUP,
                     opaque: part.color[3] >= 0.999,
-                    physical: material != 16 && part.material != "filament",
+                    physical: solid || (material != 16 && part.material != "filament"),
                 });
             }
         }

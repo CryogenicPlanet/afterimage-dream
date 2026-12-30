@@ -1,6 +1,10 @@
 //! Jolt owns all falling objects. Rebuilding an opening or deleting a prop
 //! cannot reset the position or velocity of an unrelated loose body.
+mod doorway;
 pub(crate) mod facets;
+pub(crate) mod loose;
+#[cfg(test)]
+mod loose_tests;
 mod surface;
 #[cfg(test)]
 mod surface_pick;
@@ -137,19 +141,57 @@ impl Stand {
     }
 }
 pub struct Loose {
-    id: i32,
-    prop: Prop,
+    pub(crate) id: i32,
+    pub(crate) prop: Prop,
     pub(crate) size: Vec3,
     pub pose: Mat4,
-    persistent: bool,
+    pub(crate) persistent: bool,
+    pub(crate) custom: Option<loose::CustomBody>,
 }
 impl Loose {
-    fn hit_fraction(&self, start: Vec3, end: Vec3) -> Option<f32> {
+    pub(crate) fn center(&self) -> Vec3 {
+        self.pose.transform_point3(self.custom.as_ref().map_or(Vec3::ZERO, loose::CustomBody::local_center))
+    }
+    pub(crate) fn reservation_solid(&self) -> Solid {
+        let (lo, hi) = match &self.custom {
+            Some(c) => (c.bounds_min, c.bounds_max),
+            None => (-self.size * 0.5, self.size * 0.5),
+        };
+        let center = (lo + hi) * 0.5;
+        let half = (hi - lo) * 0.5;
+        let world_c = self.pose.transform_point3(center);
+        let world_h = self.pose.x_axis.truncate().abs() * half.x
+            + self.pose.y_axis.truncate().abs() * half.y
+            + self.pose.z_axis.truncate().abs() * half.z;
+        let min = world_c - world_h;
+        let mut max = world_c + world_h;
+        // Keep low floor-level loose bodies above FLOOR_COVER so fit_where
+        // never treats them as flat rugs to spawn over.
+        if min.y <= Solid::FLOOR_COVER && max.y <= Solid::FLOOR_COVER {
+            max.y = Solid::FLOOR_COVER + 0.005;
+        }
+        Solid::new((min + max) * 0.5, max - min)
+    }
+    fn hit_fraction(&self, start: Vec3, end: Vec3, sight: bool) -> Option<f32> {
+        if let Some(custom) = &self.custom {
+            return custom.hit_fraction(self.pose, start, end, sight);
+        }
         let local = self.pose.inverse();
         Solid::new(Vec3::ZERO, self.size)
             .hit_fraction(local.transform_point3(start), local.transform_point3(end))
     }
-    fn spawn(engine: &Physics, p: &Prop, height: Option<f32>) -> Self {
+    fn spawn(engine: &Physics, p: &Prop, height: Option<f32>, solids: &[Solid]) -> Option<Self> {
+        if p.loose.is_some() {
+            let (id, pose, size, custom) = loose::CustomBody::spawn(engine, p, solids)?;
+            return Some(Self {
+                id,
+                prop: p.clone(),
+                size,
+                pose,
+                persistent: false,
+                custom: Some(custom),
+            });
+        }
         let center = xz(p.at(), height.unwrap_or(1.45));
         let size = if p.asset == "gift" {
             vec3(0.62, 0.50, 0.58)
@@ -158,13 +200,14 @@ impl Loose {
             vec3(form.width, form.solid_height, form.depth)
         };
         let id = engine.cuboid(center, size, true);
-        Self {
+        Some(Self {
             id,
             prop: p.clone(),
             size,
             pose: at(center, 0.),
             persistent: height.is_some(),
-        }
+            custom: None,
+        })
     }
 }
 pub struct Dynamics {
@@ -190,7 +233,7 @@ impl Dynamics {
         let bodies = [(2.75, 5.45, 0.26), (3.4, 5.58, 0.26), (3.05, 5.55, 0.79)]
             .into_iter()
             .filter(|_| hotel.bounds.is_none())
-            .map(|(x, z, h)| Loose::spawn(&engine, &Prop::new("gift", x, z), Some(h)))
+            .filter_map(|(x, z, h)| Loose::spawn(&engine, &Prop::new("gift", x, z), Some(h), &[]))
             .collect();
         let mut s = Self {
             engine,
@@ -203,9 +246,17 @@ impl Dynamics {
             sparks: Default::default(),
             gravity: hotel.gravity,
         };
-        s.apply(hotel, &[]);
+        s.apply(hotel, &[]).expect("validated initial scene");
         s
     }
+    fn fixed_body(&self, s: Solid) -> i32 {
+        if s.radius > 0. {
+            self.engine.cylinder(s.center, s.size.y * 0.5, s.radius)
+        } else {
+            self.engine.cuboid(s.center, s.size, false)
+        }
+    }
+
     /// A blast changes only fixed geometry. Replacing every static body
     /// between successive shots exhausts Jolt's deferred broadphase nodes
     /// before its next step. Preserve matching handles, including duplicates.
@@ -214,6 +265,7 @@ impl Dynamics {
             (
                 s.center.to_array().map(f32::to_bits),
                 s.size.to_array().map(f32::to_bits),
+                s.radius.to_bits(),
             )
         };
         debug_assert_eq!(old.len(), self.fixed.len());
@@ -229,17 +281,47 @@ impl Dynamics {
             self.engine.remove(id);
         }
         for (s, id) in new.iter().zip(keep) {
-            self.fixed
-                .push(id.unwrap_or_else(|| self.engine.cuboid(s.center, s.size, false)));
+            self.fixed.push(id.unwrap_or_else(|| self.fixed_body(*s)));
         }
     }
 
     pub(crate) fn move_fixed(&mut self, index: usize, s: Solid) {
         self.engine.remove(self.fixed[index]);
-        self.fixed[index] = self.engine.cuboid(s.center, s.size, false);
+        self.fixed[index] = self.fixed_body(s);
     }
 
-    pub fn apply(&mut self, h: &Hotel, old: &[Solid]) {
+    pub fn apply(&mut self, h: &Hotel, old: &[Solid]) -> Result<()> {
+        // Stage any fallible changes before touching the existing room. A
+        // rejected hull must not leave an invisible prop in the recipe or
+        // discard another object's pose. No physics step runs in between.
+        let mut pending: Vec<_> = h.loose.iter().collect();
+        let mut keep = Vec::with_capacity(self.bodies.len());
+        for body in &self.bodies {
+            let next = if body.persistent {
+                None
+            } else if let Some(i) = pending.iter().position(|p| p.same_rigid_body(&body.prop)) {
+                let p = pending.swap_remove(i);
+                let paint = if p.finish != body.prop.finish {
+                    body.custom.as_ref().map(|c| c.repaint(&body.prop, p)).transpose()?
+                } else {
+                    None
+                };
+                Some((p, paint))
+            } else {
+                None
+            };
+            keep.push(next);
+        }
+        let mut new_bodies: Vec<Loose> = Vec::with_capacity(pending.len());
+        for p in pending {
+            let Some(body) = Loose::spawn(&self.engine, p, None, &h.solids) else {
+                for b in new_bodies {
+                    self.engine.remove(b.id);
+                }
+                anyhow::bail!("Could not create a physics body for {}.", p.name());
+            };
+            new_bodies.push(body);
+        }
         self.fire.surfaces(h);
         self.recut(old, &h.solids);
         let engine = &self.engine;
@@ -257,36 +339,43 @@ impl Dynamics {
         for stand in old {
             stand.remove(engine);
         }
-        let mut pending = h.loose.clone();
-        self.bodies.retain(|b| {
-            if b.persistent {
+        let mut slots = keep.into_iter();
+        self.bodies.retain_mut(|body| {
+            let next = slots.next().unwrap();
+            if body.persistent {
                 return true;
             }
-            if let Some(i) = pending.iter().position(|p| p.same_body(&b.prop)) {
-                pending.swap_remove(i);
-                true
-            } else {
-                engine.remove(b.id);
-                false
+            let Some((prop, paint)) = next else {
+                engine.remove(body.id);
+                return false;
+            };
+            if let (Some(custom), Some(paint)) = (&mut body.custom, paint) {
+                custom.apply_repaint(paint);
             }
+            body.prop.finish.clone_from(&prop.finish);
+            true
         });
-        self.bodies
-            .extend(pending.iter().map(|p| Loose::spawn(engine, p, None)));
+        self.bodies.extend(new_bodies);
+        Ok(())
     }
     /// Moving bodies are absent from the static navigation mesh. Test
     /// their actual oriented Jolt boxes in body space on the shutter tick.
     pub fn clear_ray(&self, start: Vec3, end: Vec3) -> bool {
         self.bodies
             .iter()
-            .all(|body| body.hit_fraction(start, end).is_none())
+            .all(|body| body.hit_fraction(start, end, true).is_none())
     }
-    /// Pick the live pose but return the recipe coordinates the prop tools
-    /// use. The permanent gift pile blocks the ray without being editable.
+    /// Live center of an editable body. The permanent gifts have no recipe.
+    pub(crate) fn location(&self, prop: &Prop) -> Option<Vec3> {
+        self.bodies.iter()
+            .find(|b| !b.persistent && b.prop.same_rigid_body(prop))
+            .map(Loose::center)
+    }
     pub(crate) fn loose_hit(&self, start: Vec3, end: Vec3) -> Option<(f32, Option<&Prop>)> {
         self.bodies
             .iter()
             .filter_map(|body| {
-                let t = body.hit_fraction(start, end)?;
+                let t = body.hit_fraction(start, end, false)?;
                 Some((t, (!body.persistent).then_some(&body.prop)))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -303,9 +392,13 @@ impl Dynamics {
         })
     }
     pub(crate) fn strike(&self, anchor: &BodyAnchor, impulse: Vec3) -> bool {
-        if !self.bodies.iter().any(|b| b.id == anchor.key) {
+        let Some(body) = self.bodies.iter().find(|b| b.id == anchor.key) else {
             return false;
-        }
+        };
+        let impulse = match &body.custom {
+            Some(c) => c.impulse_scale(impulse),
+            None => impulse,
+        };
         self.surface_at(anchor)
             .is_some_and(|(point, _)| self.engine.impulse(anchor.key, impulse, point))
     }
@@ -393,6 +486,10 @@ impl Dynamics {
             stand.draw(b, points);
         }
         for item in &self.bodies {
+            if let Some(custom) = &item.custom {
+                custom.draw(item.pose, b);
+                continue;
+            }
             let gift_box = item.prop.asset == "gift";
             let m = item.pose * Mat4::from_translation(-Vec3::Y * item.size.y * 0.5);
             let id = item.prop.variant(1);
@@ -447,7 +544,7 @@ mod tests {
         });
         let open = Hotel::new(&d, &w);
         world.extinguish();
-        world.apply(&open, &h.solids);
+        world.apply(&open, &h.solids).unwrap();
         assert_eq!(
             world
                 .routes(&open)

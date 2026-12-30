@@ -74,7 +74,8 @@ impl Sight {
         hit["contact"] = json!(!matches!(self.contact, Hit::Air));
         if let Some(p) = self.prop(g) {
             let coord = |v: f32| v.to_string().parse::<serde_json::Number>().unwrap();
-            hit["aimedProp"] = json!({"name":p.name(),"x":coord(p.x),"z":coord(p.z)});
+            let (x,z) = g.world.location(p).map_or((p.x,p.z),|at|(at.x, at.z));
+            hit["aimedProp"] = json!({"name":p.name(),"x":coord(x),"z":coord(z)});
         }
         hit["kind"] = Value::from(match &self.contact {
             Hit::Guest(i) => {

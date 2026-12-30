@@ -164,7 +164,20 @@ impl Hotel {
         };
         self.surfaces.catalog(kind, seed, &asset);
         for [x, y, z, w, h, d] in asset.boxes.iter().copied() {
-            self.collider(root, vec3(x, y, z), vec3(w, h, d));
+            if kind == "table" {
+                let m = self.collision_root * root;
+                let scale = m
+                    .x_axis
+                    .truncate()
+                    .length()
+                    .min(m.z_axis.truncate().length());
+                // Match the visual circular tablecloth rim (furniture::base / service.rs).
+                let radius = (w.min(d) * 0.5 - 0.026).max(0.05) * scale;
+                self.solids
+                    .push(Self::placed_box(m, vec3(x, y, z), vec3(w, h, d)).with_radius(radius));
+            } else {
+                self.collider(root, vec3(x, y, z), vec3(w, h, d));
+            }
         }
         true
     }
@@ -1024,6 +1037,12 @@ impl Hotel {
     }
 
     fn prop(&mut self, p: &Prop) {
+        if p.loose.is_some() {
+            let start = self.solids.len();
+            self.loose.push(p.clone());
+            self.prop_solids.push(start..start);
+            return;
+        }
         // Glow drives a design's own light sources and spares its body.
         if let Some(design) = p.finish.glow.and_then(|g| p.design.as_ref()?.powered(g)) {
             let mut p = p.clone();

@@ -15,6 +15,49 @@ int32_t vows_world_box(
     float x, float y, float z,
     float halfX, float halfY, float halfZ,
     int32_t dynamicBody);
+int32_t vows_world_cylinder(
+    VowsWorld *world,
+    float x, float y, float z,
+    float halfHeight, float radius);
+// Validate a bounded convex hull and return its positive volume (m^3), or < 0 on error.
+float vows_hull_volume(const float *pointsXyz, int32_t count, float maxConvexRadius);
+// Validate a bounded convex hull; writes positive volume (m^3) and minimum
+// face-plane thickness (m). Returns 1 on success, 0 on error.
+int32_t vows_hull_metrics(
+    const float *pointsXyz,
+    int32_t count,
+    float maxConvexRadius,
+    float *outVolume,
+    float *outThickness);
+// Create a dynamic convex-hull body with pose7 (px,py,pz,qx,qy,qz,qw) and vel6 (vx,vy,vz,wx,wy,wz).
+// If mass == 0, computes mass = clamp(hullVolume * autoDensity, minMass, maxMass) and writes it to outMass.
+int32_t vows_world_hull(
+    VowsWorld *world,
+    const float *pointsXyz,
+    int32_t count,
+    float maxConvexRadius,
+    const float *pose7,
+    const float *vel6,
+    float mass,
+    float autoDensity,
+    float minMass,
+    float maxMass,
+    float friction,
+    float restitution,
+    float linearDamping,
+    float angularDamping,
+    float *outMass);
+// Create a dynamic sphere body with pose7 (px,py,pz,qx,qy,qz,qw) and vel6 (vx,vy,vz,wx,wy,wz).
+int32_t vows_world_sphere(
+    VowsWorld *world,
+    float radius,
+    const float *pose7,
+    const float *vel6,
+    float mass,
+    float friction,
+    float restitution,
+    float linearDamping,
+    float angularDamping);
 int32_t vows_world_topple(VowsWorld *world, float x, float z, float dx, float dz);
 int32_t vows_world_detach(
     VowsWorld *world,
@@ -31,6 +74,10 @@ void vows_world_gravity(VowsWorld *world, float scale);
 void vows_world_step(VowsWorld *world, float dt, float playerX, float playerZ, float feetY);
 // Writes position xyz followed by quaternion xyzw. Returns 0 for stale handles.
 int32_t vows_world_pose(VowsWorld *world, int32_t handle, float *out7);
+// Writes linear velocity xyz followed by angular velocity xyz. Returns 0 for stale handles.
+int32_t vows_world_velocity(VowsWorld *world, int32_t handle, float *out6);
+// Moves a dynamic body to pose7 (px,py,pz,qx,qy,qz,qw) with vel6 (vx,vy,vz,wx,wy,wz) and wakes it.
+int32_t vows_world_teleport(VowsWorld *world, int32_t handle, const float *pose7, const float *vel6);
 
 // Legacy single-game-thread API (preserved for the wedding Swift app).
 // Single game thread, metres, Y up. Reset invalidates all handles.

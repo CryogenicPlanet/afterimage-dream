@@ -62,6 +62,49 @@ unsafe extern "C" {
         hz: f32,
         dynamic: i32,
     ) -> i32;
+    fn vows_world_cylinder(
+        world: *mut VowsWorld,
+        x: f32,
+        y: f32,
+        z: f32,
+        half_height: f32,
+        radius: f32,
+    ) -> i32;
+    fn vows_hull_metrics(
+        points_xyz: *const f32,
+        count: i32,
+        max_convex_radius: f32,
+        out_volume: *mut f32,
+        out_thickness: *mut f32,
+    ) -> i32;
+    fn vows_world_hull(
+        world: *mut VowsWorld,
+        points_xyz: *const f32,
+        count: i32,
+        max_convex_radius: f32,
+        pose7: *const f32,
+        vel6: *const f32,
+        mass: f32,
+        auto_density: f32,
+        min_mass: f32,
+        max_mass: f32,
+        friction: f32,
+        restitution: f32,
+        linear_damping: f32,
+        angular_damping: f32,
+        out_mass: *mut f32,
+    ) -> i32;
+    fn vows_world_sphere(
+        world: *mut VowsWorld,
+        radius: f32,
+        pose7: *const f32,
+        vel6: *const f32,
+        mass: f32,
+        friction: f32,
+        restitution: f32,
+        linear_damping: f32,
+        angular_damping: f32,
+    ) -> i32;
     fn vows_world_topple(world: *mut VowsWorld, x: f32, z: f32, dx: f32, dz: f32) -> i32;
     fn vows_world_detach(
         world: *mut VowsWorld,
@@ -86,6 +129,13 @@ unsafe extern "C" {
     fn vows_world_gravity(world: *mut VowsWorld, scale: f32);
     fn vows_world_step(world: *mut VowsWorld, dt: f32, player_x: f32, player_z: f32, feet: f32);
     fn vows_world_pose(world: *mut VowsWorld, handle: i32, out: *mut f32) -> i32;
+    fn vows_world_velocity(world: *mut VowsWorld, handle: i32, out6: *mut f32) -> i32;
+    fn vows_world_teleport(
+        world: *mut VowsWorld,
+        handle: i32,
+        pose7: *const f32,
+        vel6: *const f32,
+    ) -> i32;
     fn vows_wind(x: f32, z: f32, t: f32) -> f32;
 }
 
@@ -252,6 +302,77 @@ impl Layer {
             )
         }
     }
+    fn cylinder(&self, p: Vec3, half_height: f32, radius: f32) -> i32 {
+        // SAFETY: self.0 is live, Physics is !Send/!Sync, and no callbacks re-enter.
+        unsafe { vows_world_cylinder(self.0.as_ptr(), p.x, p.y, p.z, half_height, radius) }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn hull(
+        &self,
+        points: &[f32],
+        count: i32,
+        max_convex_radius: f32,
+        pose7: &[f32; 7],
+        vel6: &[f32; 6],
+        mass: f32,
+        auto_density: f32,
+        min_mass: f32,
+        max_mass: f32,
+        friction: f32,
+        restitution: f32,
+        linear_damping: f32,
+        angular_damping: f32,
+    ) -> (i32, f32) {
+        let mut out_mass = mass;
+        // SAFETY: self.0 is live, Physics is !Send/!Sync, and slices/pointers are valid for the call.
+        let id = unsafe {
+            vows_world_hull(
+                self.0.as_ptr(),
+                points.as_ptr(),
+                count,
+                max_convex_radius,
+                pose7.as_ptr(),
+                vel6.as_ptr(),
+                mass,
+                auto_density,
+                min_mass,
+                max_mass,
+                friction,
+                restitution,
+                linear_damping,
+                angular_damping,
+                &mut out_mass,
+            )
+        };
+        (id, out_mass)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn sphere(
+        &self,
+        radius: f32,
+        pose7: &[f32; 7],
+        vel6: &[f32; 6],
+        mass: f32,
+        friction: f32,
+        restitution: f32,
+        linear_damping: f32,
+        angular_damping: f32,
+    ) -> i32 {
+        // SAFETY: self.0 is live, Physics is !Send/!Sync, and slices are valid for the call.
+        unsafe {
+            vows_world_sphere(
+                self.0.as_ptr(),
+                radius,
+                pose7.as_ptr(),
+                vel6.as_ptr(),
+                mass,
+                friction,
+                restitution,
+                linear_damping,
+                angular_damping,
+            )
+        }
+    }
     fn tip(&self, p: Vec2, dir: Vec2) -> i32 {
         unsafe { vows_world_topple(self.0.as_ptr(), p.x, p.y, dir.x, dir.y) }
     }
@@ -283,6 +404,12 @@ impl Layer {
     }
     fn pose(&self, id: i32, out: &mut [f32; 7]) -> bool {
         unsafe { vows_world_pose(self.0.as_ptr(), id, out.as_mut_ptr()) == 1 }
+    }
+    fn velocity(&self, id: i32, out: &mut [f32; 6]) -> bool {
+        unsafe { vows_world_velocity(self.0.as_ptr(), id, out.as_mut_ptr()) == 1 }
+    }
+    fn teleport(&self, id: i32, pose7: &[f32; 7], vel6: &[f32; 6]) -> bool {
+        unsafe { vows_world_teleport(self.0.as_ptr(), id, pose7.as_ptr(), vel6.as_ptr()) == 1 }
     }
 }
 impl Drop for Layer {
@@ -336,6 +463,80 @@ impl Physics {
         assert!(id >= 0, "Invalid Jolt body or collider budget exceeded");
         id
     }
+    pub fn cylinder(&self, p: Vec3, half_height: f32, radius: f32) -> i32 {
+        let id = self.active().cylinder(p, half_height, radius);
+        assert!(id >= 0, "Invalid Jolt body or collider budget exceeded");
+        id
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn hull(
+        &self,
+        points: &[Vec3],
+        max_convex_radius: f32,
+        pos: Vec3,
+        rot: Quat,
+        vel: Vec3,
+        spin: Vec3,
+        mass: Option<f32>,
+        auto_density: f32,
+        min_mass: f32,
+        max_mass: f32,
+        friction: f32,
+        restitution: f32,
+        linear_damping: f32,
+        angular_damping: f32,
+    ) -> Option<(i32, f32)> {
+        let count = i32::try_from(points.len()).ok()?;
+        let flat: Vec<f32> = points.iter().flat_map(|p| p.to_array()).collect();
+        let q = rot.normalize();
+        let pose7 = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w];
+        let vel6 = [vel.x, vel.y, vel.z, spin.x, spin.y, spin.z];
+        let (id, resolved_mass) = self.active().hull(
+            &flat,
+            count,
+            max_convex_radius,
+            &pose7,
+            &vel6,
+            mass.unwrap_or(0.),
+            auto_density,
+            min_mass,
+            max_mass,
+            friction,
+            restitution,
+            linear_damping,
+            angular_damping,
+        );
+        (id >= 0 && resolved_mass.is_finite() && resolved_mass > 0.).then_some((id, resolved_mass))
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn sphere(
+        &self,
+        radius: f32,
+        pos: Vec3,
+        rot: Quat,
+        vel: Vec3,
+        spin: Vec3,
+        mass: f32,
+        friction: f32,
+        restitution: f32,
+        linear_damping: f32,
+        angular_damping: f32,
+    ) -> Option<i32> {
+        let q = rot.normalize();
+        let pose7 = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w];
+        let vel6 = [vel.x, vel.y, vel.z, spin.x, spin.y, spin.z];
+        let id = self.active().sphere(
+            radius,
+            &pose7,
+            &vel6,
+            mass,
+            friction,
+            restitution,
+            linear_damping,
+            angular_damping,
+        );
+        (id >= 0).then_some(id)
+    }
     pub fn tip(&self, p: Vec2, dir: Vec2) -> i32 {
         self.active().tip(p, dir)
     }
@@ -362,7 +563,44 @@ impl Physics {
             Vec3::from_slice(&p[..3]),
         )
     }
+    pub fn velocity(&self, id: i32) -> (Vec3, Vec3) {
+        let mut v = [0.; 6];
+        assert!(self.active().velocity(id, &mut v), "stale Jolt handle");
+        (Vec3::from_slice(&v[..3]), Vec3::from_slice(&v[3..6]))
+    }
+    pub fn teleport(&self, id: i32, pos: Vec3, rot: Quat, vel: Vec3, spin: Vec3) -> bool {
+        if !rot.is_finite() || rot.length_squared() <= 1e-6 {
+            return false;
+        }
+        let q = rot.normalize();
+        let pose7 = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w];
+        let vel6 = [vel.x, vel.y, vel.z, spin.x, spin.y, spin.z];
+        self.active().teleport(id, &pose7, &vel6)
+    }
 }
+#[cfg(test)]
+pub fn hull_volume(points: &[Vec3], max_convex_radius: f32) -> Option<f32> {
+    hull_metrics(points, max_convex_radius).map(|(v, _)| v)
+}
+
+pub fn hull_metrics(points: &[Vec3], max_convex_radius: f32) -> Option<(f32, f32)> {
+    let count = i32::try_from(points.len()).ok()?;
+    let flat: Vec<f32> = points.iter().flat_map(|p| p.to_array()).collect();
+    let mut vol = 0_f32;
+    let mut thickness = 0_f32;
+    let ok = unsafe {
+        vows_hull_metrics(
+            flat.as_ptr(),
+            count,
+            max_convex_radius,
+            &mut vol,
+            &mut thickness,
+        )
+    };
+    (ok == 1 && vol.is_finite() && vol > 0. && thickness.is_finite() && thickness > 0.)
+        .then_some((vol, thickness))
+}
+
 pub fn wind(p: Vec2, t: f32) -> f32 {
     unsafe { vows_wind(p.x, p.y, t) }
 }
@@ -741,6 +979,35 @@ mod tests {
         unsafe {
             let mut pose = [0.; 7];
             assert_eq!(vows_world_box(w, 1., 2., 3., 1., 1., 1., 1), -1);
+            assert_eq!(vows_world_cylinder(w, 1., 2., 3., 0.5, 1.), -1);
+            let p7 = [0., 1., 0., 0., 0., 0., 1.];
+            let v6 = [0.; 6];
+            let pts = [0., 0., 0., 0.2, 0., 0., 0., 0.2, 0., 0., 0., 0.2];
+            let mut out_mass = 0.;
+            assert_eq!(
+                vows_world_hull(
+                    w,
+                    pts.as_ptr(),
+                    4,
+                    0.01,
+                    p7.as_ptr(),
+                    v6.as_ptr(),
+                    1.,
+                    900.,
+                    0.12,
+                    18.,
+                    0.5,
+                    0.2,
+                    0.05,
+                    0.08,
+                    &mut out_mass
+                ),
+                -1
+            );
+            assert_eq!(
+                vows_world_sphere(w, 0.1, p7.as_ptr(), v6.as_ptr(), 1., 0.5, 0.2, 0.05, 0.08),
+                -1
+            );
             assert_eq!(vows_world_topple(w, 1., 2., 3., 4.), -1);
             assert_eq!(vows_world_detach(w, 0, 1., 2., 3., 0.1, 0.1), -1);
             assert_eq!(vows_world_impulse(w, 0, 1., 2., 3., 4., 5., 6.), 0);

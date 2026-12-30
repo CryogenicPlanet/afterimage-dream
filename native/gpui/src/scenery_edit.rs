@@ -173,6 +173,10 @@ impl Alteration {
         if shadow {
             return;
         }
+        self.apply_surface(i);
+    }
+
+    pub(crate) fn apply_surface(&self, i: &mut Instance) {
         let color = self.color.map(rgb);
         if i.params[0] < 0. {
             if color.is_none()

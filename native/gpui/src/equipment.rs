@@ -586,7 +586,11 @@ impl Game {
                 let hit = sight.brief(self, uses);
                 // Keep the zero-based click count in the enclosing scope.
                 // A tool can still declare a private local named uses.
-                let code = format!("const hit={hit}, uses=hit.uses;\n(()=>{{\n{body}\n}})()");
+                let binding = sight.prop(self).and_then(|p| {
+                    let slot = self.mood.props.iter().position(|q| std::ptr::eq(p,q))?;
+                    Some(serde_json::json!({"slot":slot,"asset":p.asset}))
+                }).unwrap_or_default();
+                let code = format!("const hit={hit}, uses=hit.uses;\nbindImpactProp(hit,{binding});\n(()=>{{\n{body}\n}})()");
                 self.world.fire.ignition = crate::fire::Ignition::capture(self, &sight);
                 let result = self.contact_rule(sight.surface_point(), |game| {
                     game.execute_with_trigger(&code, 1, None, None, Some(trigger))

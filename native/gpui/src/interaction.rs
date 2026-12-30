@@ -13,7 +13,7 @@ use crate::{
 };
 use anyhow::{Result, bail, ensure};
 use dream_layers::{Departure, Depth, Perception};
-use glam::{Vec2, vec2, vec3};
+use glam::{Vec2, Vec3Swizzles, vec2, vec3};
 
 mod sites;
 pub(crate) use sites::{Plot, Support, carry_supported};
@@ -374,7 +374,10 @@ impl Game {
     }
     pub fn rebuild(&mut self) {
         let next = self.staged_hotel(&self.mood);
-        self.world.apply(&next, &self.hotel.solids);
+        if let Err(reason) = self.world.apply(&next, &self.hotel.solids) {
+            self.signal(&reason.to_string());
+            return;
+        }
         self.hotel = next;
         self.replan();
     }
@@ -433,7 +436,7 @@ impl Game {
         // JoltBridge reserves 4,096 slots. Leave enough for all five tapers
         // per stand and both the outgoing and incoming dynamic props.
         ensure!(
-            h.solids.len()
+            h.solids.len().max(self.hotel.solids.len())
                 + 6 * (h.stands.len() + self.world.stands.len())
                 + h.loose.len()
                 + self.world.bodies.len()
@@ -553,6 +556,7 @@ impl Game {
                     | "case"
                     | "gift"
             )
+            || p.loose.is_some()
             || p.design.as_ref().is_some_and(|d| d.suspended)
         {
             return Ok(None);
@@ -579,7 +583,13 @@ impl Game {
                     .map(move |i| heading(i as f32 * std::f32::consts::TAU / count as f32) * radius)
             })
             .filter(|&d| d == Vec2::ZERO || self.nav.straight(origin, origin + d));
-        let reserved = self.other_mounts(&w.environment.motion, &[old.props.len()])?;
+        let mut reserved = self.other_mounts(&w.environment.motion, &[old.props.len()])?;
+        reserved.extend(
+            self.world
+                .bodies
+                .iter()
+                .map(crate::dynamics::Loose::reservation_solid),
+        );
         let Some(d) = self.fit_positions(&blocks, craft, offsets, &reserved) else {
             bail!(
                 "No safe space within 1.8 m. Place it on open ground where everyone can still get out."
@@ -634,6 +644,29 @@ impl Game {
                 w.props.iter().all(|p| room.contains(p.at().into())),
                 "Place the object on this floor."
             );
+            let pending = match &change.placement {
+                crate::data::Placement::Pending(slots) => slots.as_slice(),
+                _ => &[],
+            };
+            for (slot, p) in w.props.iter().enumerate() {
+                if p.loose.is_none() || pending.contains(&slot) {
+                    continue;
+                }
+                let unchanged = self.mood.props.iter().any(|q| {
+                    q.asset == "custom"
+                        && q.design == p.design
+                        && q.finish == p.finish
+                        && q.loose == p.loose
+                        && q.at() == p.at()
+                });
+                if !unchanged {
+                    let (lo, hi) = crate::dynamics::loose::prop_world_xz_bounds(p)?;
+                    ensure!(
+                        room.contains([lo.x, lo.y]) && room.contains([hi.x, hi.y]),
+                        "Place the object on this floor."
+                    );
+                }
+            }
             for e in edits {
                 if let Edit::Ignite { x, z, y, .. } = e
                     && self.world.flight.contact == Some(vec3(*x, *y, *z))
@@ -767,6 +800,21 @@ impl Game {
             );
             ensure!(edits.is_empty(), "Start the photograph in its own step.");
         }
+        // Witnesses remember the spot where the object actually changed,
+        // including when a rolling prop has left its original support.
+        let prior: Vec<_> = self
+            .world
+            .bodies
+            .iter()
+            .filter(|b| !b.persistent)
+            .map(|b| (b.prop.instance.clone(), b.center().xz()))
+            .collect();
+        let previous = |p: &crate::data::Prop| {
+            prior
+                .iter()
+                .find(|(id, _)| std::sync::Arc::ptr_eq(id, &p.instance))
+                .map_or(p.at(), |(_, at)| *at)
+        };
         let mut facts = crate::perception::Changes::default();
         let mut skipped = Vec::new();
 
@@ -776,7 +824,7 @@ impl Game {
                     .fixtures
                     .report_changes(&h.fixtures, &mut facts)?;
             }
-            self.world.apply(&h, &self.hotel.solids);
+            self.world.apply(&h, &self.hotel.solids)?;
             self.hotel = h;
             self.replan();
         }
@@ -1034,21 +1082,32 @@ impl Game {
                 added.push(p);
             }
         }
+        // Immediate motion may last a fraction of a second. Keep the
+        // cluster readable through the edit's spectral flash.
+        let mut launch_center = glam::Vec3::ZERO;
+        let mut launches = 0;
         for p in added {
+            if p.loose.is_some()
+                && !removed.iter().any(|q| p.same_rigid_body(q))
+                && let Some(center) = self.world.location(p)
+            {
+                launch_center += center;
+                launches += 1;
+            }
             if let Some(i) = removed
                 .iter()
-                .position(|q| q.asset == p.asset && q.design == p.design && q.house == p.house)
+                .position(|q| std::sync::Arc::ptr_eq(&q.instance, &p.instance))
+                .or_else(|| {
+                    removed.iter().position(|q| {
+                        q.asset == p.asset && q.design == p.design && q.house == p.house
+                    })
+                })
             {
                 let old = removed.swap_remove(i);
-                let action = if old.at() == p.at() {
-                    "changes"
-                } else {
-                    "moves"
-                };
-                facts.group(
-                    vec![old.at(), p.at()],
-                    format!("The {} {action}.", p.name()),
-                );
+                let from = previous(&old);
+                let to = self.world.location(p).map_or(p.at(), |v| v.xz());
+                let action = if from == to { "changes" } else { "moves" };
+                facts.group(vec![from, to], format!("The {} {action}.", p.name()));
             } else {
                 if p.asset == "dragon" {
                     alarms.push(p.at());
@@ -1063,7 +1122,11 @@ impl Game {
                     } else {
                         format!("A {} appears.", p.name())
                     };
-                facts.at(p.at(), p.extent(), message);
+                facts.at(
+                    self.world.location(p).map_or(p.at(), |v| v.xz()),
+                    p.extent(),
+                    message,
+                );
                 facts.impact(if p.asset == "dragon" {
                     Impact::Impossible
                 } else if p.extent() >= 1. || p.design.is_some() {
@@ -1074,7 +1137,7 @@ impl Game {
             }
         }
         for p in removed {
-            facts.at(p.at(), 0., format!("The {} disappears.", p.name()));
+            facts.at(previous(&p), 0., format!("The {} disappears.", p.name()));
             if p.extent() >= 1. {
                 facts.impact(Impact::Odd);
             }
@@ -1325,7 +1388,13 @@ impl Game {
             result.insert_str(0, replay.prefix);
         }
         if !self.world.flight.physical && event != format!("Announcement — {}", self.mood.news) {
-            self.construction.flux.commit(self.ui_tick(), &sites);
+            let now = self.ui_tick();
+            self.construction.flux.commit(now, &sites);
+            if launches != 0 {
+                self.construction
+                    .flux
+                    .reveal(now, (launch_center / launches as f32).to_array());
+            }
         }
         self.notice_at(stage, &result, sites);
         Ok((stage, result, refundable))

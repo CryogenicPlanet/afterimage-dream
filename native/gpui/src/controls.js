@@ -18,8 +18,7 @@ function buildHere(name,parts,options){
   if(!dream)throw Error("buildHere needs a live room. Use craft for fixed coordinates.")
   if(localBuilds.length>=4)throw Error("Use up to four new designs in one room.")
   const [x,y,z]=siteSurvey?.[localBuilds.length]??[0,0,0]
-  const {dx,dz}=dream.player
-  const facing=yaw??90*Math.round(Math.atan2(-dx,-dz)*2/Math.PI)
+  const facing=yaw??buildFacing()
   if(!Number.isFinite(facing)||Math.abs(facing)>720)throw Error("Pass a yaw in degrees or omit it to face the player.")
   const prop=craft(name,x,z,Array.isArray(parts)?parts:[parts])
   // Automatic placement already measures the true footprint. Retain
@@ -28,6 +27,41 @@ function buildHere(name,parts,options){
   mounts.remember(prop)
   localBuilds.push({prop,facing,on,y})
   return prop
+}
+// One measured site, separate prop identities. Offsets are in the
+// layout's horizontal frame (+X right, +Z front), in metres.
+function buildGroup(items,{on,yaw}={}) {
+  if(!dream)throw Error("buildGroup needs a live room. Use craft for fixed coordinates.")
+  if(!Array.isArray(items)||items.length<2||items.length+localBuilds.length>4)
+    throw Error("Use 2 to 4 items with name, parts and at:[x,z] in one layout.")
+  const first=localBuilds.length
+  const facing=yaw??buildFacing()
+  if(!Number.isFinite(facing)||Math.abs(facing)>720)throw Error("Give a group yaw in degrees.")
+  return Array.from(items,({name,parts,at,yaw:turn=0,loose:body})=>{
+    if(!Array.isArray(at)||at.length!==2||!at.every(Number.isFinite)||Math.hypot(...at)>5||
+       !Number.isFinite(turn)||Math.abs(turn)>720)
+      throw Error("Use local at:[x,z] within 5 m and optional yaw in degrees for each item.")
+    const p=buildHere(name,parts,{on,yaw:(facing+turn)%360})
+    const [x,,z]=turnVector([at[0],0,at[1]],facing)
+    localBuilds.at(-1).layout=[first,[x,z]]
+    // Inline launches follow the member's facing as the layout turns.
+    if(body!=null&&body!==false){
+      if(body!==true&&(typeof body!=="object"||Array.isArray(body)))
+        throw Error("Set loose to true or an object with mass, velocity or spin.")
+      loose(p,body===true?{}:{local:true,...body})
+    }
+    return p
+  })
+}
+function buildFacing(){
+  const {dx,dz}=dream.player
+  return 90*Math.round(Math.atan2(-dx,-dz)*2/Math.PI)
+}
+function turnVector(v,degrees){
+  if(!Array.isArray(v)||v.length!==3||!v.every(Number.isFinite))
+    throw Error("Use [x,y,z] for each velocity or spin.")
+  const [x,y,z]=v, r=degrees*Math.PI/180, c=Math.cos(r), s=Math.sin(r)
+  return [x*c+z*s,y,z*c-x*s]
 }
 // Declare the landing a body needs to reach. The native survey transforms
 // this local path with the design, including its final yaw and scale.
@@ -50,10 +84,10 @@ function poseBuilds() {
     if(facing && prop.finish?.yaw===undefined)prop.finish={...prop.finish,yaw:facing}
   }
 }
-function buildSite({prop,on,entry}) {
+function buildSite({prop,on,entry,layout}) {
   if(on===true)on="*"
   if(typeof on==="object"&&on)on=w.props.indexOf(on)
-  return {slot:w.props.indexOf(prop),entry,on}
+  return {slot:w.props.indexOf(prop),entry,on,layout}
 }
 function guest(name) {
   const key=String(name).trim().toLowerCase().replace(/^the /,"");
@@ -506,6 +540,46 @@ function interact(prop,options) {
   }
   return prop
 }
+// Identity survives reordering and removal. Only the physical simulation
+// can supply a live position. Never serialize it over the authored origin.
+const physicalPositions = new Map((dream?.bodies??[]).map(([slot,[x,y,z]])=>{
+  const p=w.props[slot]
+  return [p,{x,y,z,fromX:p?.x,fromZ:p?.z,loose:p?.loose}]
+}))
+function positionOf(p) {
+  const at=physicalPositions.get(p)
+  if(at && at.fromX===p.x && at.fromZ===p.z && at.loose===p.loose)
+    return {x:at.x,y:at.y,z:at.z}
+  return {x:p.x,y:p.finish?.lift??localBuilds.find(b=>b.prop===p)?.y??0,z:p.z}
+}
+// Opt a compact invented solid prop into Jolt rigid-body physics. Pass null
+// or false to return it to stationary scenery.
+function loose(prop,options={}) {
+  if(!w.props.includes(prop)||prop.asset!=="custom"||!prop.design)
+    throw Error("Pass a custom craft() or buildHere() prop to loose().")
+  if(options===null||options===false) {
+    if(prop.loose!==undefined) {
+      delete prop.loose
+      if(prop.finish&&"lift" in prop.finish) {
+        const {lift,...rest}=prop.finish
+        if(Object.keys(rest).length)prop.finish=rest
+        else delete prop.finish
+      }
+    }
+    return prop
+  }
+  if(typeof options!=="object"||Array.isArray(options))
+    throw Error("Pass an options object to loose(prop, options), or null to make it stationary.")
+  const {local,...next}=options
+  if(typeof next.spin==="number")next.spin=[0,next.spin,0]
+  if(local){
+    const yaw=prop.finish?.yaw??localBuilds.find(b=>b.prop===prop)?.facing??0
+    if(next.spin!==undefined)next.spin=turnVector(next.spin,yaw)
+    if(next.velocity!==undefined)next.velocity=turnVector(next.velocity,yaw)
+  }
+  prop.loose=next
+  return prop
+}
 function controlAt(slot) {
   const prop=w.props[slot]
   const current=()=>{
@@ -514,7 +588,7 @@ function controlAt(slot) {
   }
   return Object.freeze({
     get name(){return prop.design?.name??prop.asset},
-    get x(){return prop.x},get z(){return prop.z},
+    get x(){return positionOf(prop).x},get y(){return positionOf(prop).y},get z(){return positionOf(prop).z},
     get state(){return current().state},set state(v){
       const m=current()
       if(!Number.isInteger(v)||v<0||v>65535)throw Error("Control state must be an integer from 0 to 65535.")
@@ -564,14 +638,11 @@ function bindImpactProp(hit,binding) {
   }
 }
 function nearestProp(name,x,z,best=null) {
-  let dist=best?(best.x-x)**2+(best.z-z)**2:Infinity
-  for(const p of w.props)if(p.asset===name||p.design?.name===name){
-    const d=(p.x-x)**2+(p.z-z)**2
-    if(d<dist){best=p;dist=d}
-  }
+  best=findProp(name,x,z,best)
   if(!best)throw Error(name+" is not a prop. Check fixtures and use alter for built-in scenery.")
   return best
 }
+if(dream?.aimedBody)bindImpactProp({...dream.aimedBody,aimedProp:dream.aimedBody},dream.aimedBody)
 function moveProp(name,x,z,toX,toZ){
   const p=nearestProp(name,x,z)
   mounts.remember(p)
