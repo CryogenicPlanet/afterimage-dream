@@ -653,7 +653,13 @@ impl Game {
                 rotations[k as usize].rotate(direction)
             };
             let q = at + v * max;
-            if !(self.nav.clear(q) || (inside && self.nav.player(q, 0.))) {
+            let step = self.nav.step_floor(q, crate::navigation::FOOT_RADIUS);
+            if !(self.nav.clear(q) || (inside && self.nav.player(q, 0.)))
+                || (step > 0.
+                    && (step > self.headroom(q)
+                        || !self.doorway_clear(q, step)
+                        || !self.nav.body_clear(q, step, 0.33)))
+            {
                 continue;
             }
             let mut score = v.dot(direction);

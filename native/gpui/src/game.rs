@@ -283,7 +283,7 @@ pub struct Game {
     pub(crate) weather_clock: f32,
     rng: u32,
     velocity: Vec2,
-    lift: f32,
+    pub(crate) lift: f32,
     footsteps: Footsteps,
     poses: poses::Poses,
     pub(crate) pace: f32,
@@ -562,7 +562,12 @@ impl Game {
         if let Some(e) = &mut self.excursion {
             return e.jump(&self.fleet);
         }
-        if (self.feet == 0. || self.fleet.supported(self.camera.p, self.feet)) && self.lift == 0. {
+        let ground = self
+            .nav
+            .step_floor(self.camera.p, crate::navigation::FOOT_RADIUS);
+        if (self.feet <= ground + 1e-4 || self.fleet.supported(self.camera.p, self.feet))
+            && self.lift == 0.
+        {
             self.lift = 3.45;
         }
     }
@@ -654,6 +659,11 @@ impl Game {
         true
     }
     pub fn walk(&mut self, d: Vec2) -> f32 {
+        let foot = crate::navigation::FOOT_RADIUS;
+        let on_step = self.lift == 0.
+            && self.feet > 0.
+            && self.feet <= self.nav.step_floor(self.camera.p, foot) + 1e-4
+            && !self.fleet.supported(self.camera.p, self.feet);
         let count = walk_steps(d);
         let mut step = d / count as f32;
         let passages = self.crossings;
@@ -666,10 +676,18 @@ impl Game {
                 p[axis] += step[axis];
                 // A jump can clear a swing, but never leaves the capsule inside
                 // furniture when gravity draws it back to the floor.
-                if self.feet <= self.headroom(p)
-                    && self.doorway_clear(p, self.feet)
+                // Once our feet clear a sill, the landing can be lower.
+                // Keep altitude for a jump, a vehicle or a portal crossing.
+                let floor = self.nav.step_floor(p, foot);
+                let next_feet = if on_step && passages == self.crossings {
+                    floor
+                } else {
+                    self.feet.max(floor)
+                };
+                if next_feet <= self.headroom(p)
+                    && self.doorway_clear(p, next_feet)
                     && self.nav.player(p, 0.)
-                    && self.nav.player(p, self.feet)
+                    && self.nav.player(p, next_feet)
                     && self.people.iter().enumerate().all(|(i, a)| {
                         !self.alive(i)
                             || p.distance(a.pos)
@@ -726,15 +744,18 @@ impl Game {
             .fold(ceiling, f32::min)
     }
     fn move_player(&mut self) {
+        let foot = crate::navigation::FOOT_RADIUS;
         let start = self.camera;
         let fall = -self.lift;
         let at = xz(self.camera.p, self.feet);
+        let prev_ground = self.nav.step_floor(self.camera.p, foot);
+        let grounded_floor = self.feet <= prev_ground + 1e-4 && self.lift == 0.;
         let f = heading(self.camera.yaw);
         let target = (vec2(f.y, -f.x) * self.input.right - f * self.input.forward)
             .clamp_length_max(1.)
             * if self.input.sprint { 5.6 } else { 2.75 };
         self.velocity += (target - self.velocity) * (1. - (-DT * 18.).exp());
-        if self.lift != 0. || self.feet > 0. {
+        if self.lift != 0. || self.feet > prev_ground {
             let dv = 9.81 * self.mood.gravity * DT;
             self.feet += (self.lift - 0.5 * dv) * DT;
             self.lift -= dv;
@@ -747,8 +768,8 @@ impl Game {
                     0.
                 };
             }
-            if self.feet <= 0. {
-                self.feet = 0.;
+            if self.feet <= prev_ground {
+                self.feet = prev_ground;
                 self.lift = 0.;
             }
         }
@@ -768,6 +789,20 @@ impl Game {
         } else {
             0.
         };
+        let ground = self.nav.step_floor(self.camera.p, foot);
+        if self.feet < ground {
+            self.feet = ground.min(self.headroom(self.camera.p).max(0.));
+            if self.lift < 0. {
+                self.lift = 0.;
+            }
+        } else if grounded_floor
+            && self.lift == 0.
+            && self.feet > ground
+            && passages == self.crossings
+            && !self.fleet.supported(self.camera.p, self.feet)
+        {
+            self.feet = ground;
+        }
         let mut carried = false;
         if self.fleet.active() && passages == self.crossings {
             let goal = xz(self.camera.p, self.feet);
@@ -788,7 +823,7 @@ impl Game {
                         if self.lift <= 0.
                             && let Some(h) = self.fleet.landing_floor(goal)
                         {
-                            self.feet = h.max(0.);
+                            self.feet = h.max(ground);
                             self.lift = 0.;
                         }
                     }
@@ -798,11 +833,16 @@ impl Game {
                     && self.nav.line(at + glam::Vec3::Y, next + glam::Vec3::Y)
                 {
                     self.camera.p = next.xz();
-                    self.feet = next.y.clamp(0., self.headroom(next.xz()).max(0.));
+                    let next_ground = self.nav.step_floor(next.xz(), foot);
+                    self.feet = next
+                        .y
+                        .clamp(next_ground, self.headroom(next.xz()).max(next_ground));
                 }
             }
         }
-        let travel = if self.feet > 0. {
+        let ground = self.nav.step_floor(self.camera.p, foot);
+        let airborne = (self.feet - ground).max(0.);
+        let travel = if airborne > 1e-4 {
             0.
         } else if self.crossings != passages {
             walked
@@ -817,7 +857,7 @@ impl Game {
             self.footsteps.cut(self.camera, eye);
         } else {
             self.footsteps
-                .step(start, self.camera, eye, travel, self.feet, fall);
+                .step(start, self.camera, eye, travel, airborne, fall);
         }
     }
     pub fn evidence(&mut self, key: &str, line: String) {

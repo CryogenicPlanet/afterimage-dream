@@ -135,9 +135,13 @@ fn gallery_light(r:vec3f,rough:f32)->vec3f{
 fn crafted_finish(id:u32,rm:vec2f)->bool {
     let pair=vec2u(round(rm*100.));
     switch id {
-        case 0u: {return all(pair==vec2u(22,0));}  // porcelain
+        case 0u: {return all(pair==vec2u(22,0)) || all(pair==vec2u(74,1));} // porcelain, ink
         case 1u: {return all(pair==vec2u(39,4));}  // walnut
+        case 3u: {return pair.y==0u && (pair.x==73u || pair.x==72u);}  // canvas, denim
+        case 2u: {return all(pair==vec2u(68,0));}  // velvet
         case 6u: {return all(pair==vec2u(25,81)) || all(pair==vec2u(23,79));}
+        case 11u: {return all(pair==vec2u(48,11));} // stone
+        case 13u: {return all(pair==vec2u(61,0));} // leaf
         case 21u: {return all(pair==vec2u(48,3));} // leather
         case 26u: {return all(pair==vec2u(9,6));}  // blown glass
         default: {return false;}
@@ -229,8 +233,10 @@ struct Coating {
     normal:vec3f,
     finish:vec2f,
     reflection:vec3f,
+    // Share of the room's local lamplight a matte body scatters back.
+    soft:f32,
 }
-fn worked_surface(id:u32,local:vec3f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,rm:vec2f,beam:f32)->Coating {
+fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,rm:vec2f,beam:f32)->Coating {
     let dx=dpdx(p);
     let dy=dpdy(p);
     let du=dpdx(local);
@@ -269,7 +275,7 @@ fn worked_surface(id:u32,local:vec3f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,
         let reflection=pane_light(ray,.098,cone)+.64*gallery_light(ray,.133);
         let iridescence=spectral_order(.5+.87*ray.y+.32*wash);
         let flash=(.136+.54*rim)*reflection*(1.+.52*iridescence);
-        return Coating(tint,normal,rm,inner+flash+fire*.37*band);
+        return Coating(tint,normal,rm,inner+flash+fire*.37*band,0.);
     }
     let cone=.46*length(fwidth(reflect(-view,n)));
     let patina=fleck(local*131.+wash);
@@ -284,6 +290,7 @@ fn worked_surface(id:u32,local:vec3f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,
     var specular=vec3f(.055);
     var scatter=0.;
     var polish=vec3f(0.);
+    var soft=0.;
     if id==1u {
         // Slightly skewed log axis. Growth layers continue through the
         // board, its end grain and every rounded edge without UV seams.
@@ -354,6 +361,103 @@ fn worked_surface(id:u32,local:vec3f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,
         rough=.127+.121*wash+.22*oxide+.11*cut;
         specular=mix(vec3f(.069),.81*exposed+.043,metal)*(1.-.66*oxide);
         scatter=.021+.112*paint;
+    } else if id==2u {
+        // Cut pile. Handling leaves broad patches leaning different ways,
+        // so the same cloth is dark face on and bright along its edges.
+        let lean=fleck(local*vec3f(7.3,3.4,7.3)+.7*wash);
+        let nap=fibres(uv*vec2f(1090.,173.))-.5;
+        // Soft vertical creases, wider than the pile, survive at a distance.
+        let fall=fibres(vec2f(uv.x*17.+.9*lean.w,uv.y*1.7));
+        let pile=saturate(.5+.46*lean.w+.62*(fall-.5)+.34*dust+fine*(.42*nap+.3*mark.w));
+        body=base*(.43+.82*pile);
+        slope=.085*lean.xyz+.026*near*patina.xyz+.052*fine*mark.xyz;
+        let graze=1.-facing;
+        polish=sqrt(base)*(.008+.27*graze*graze)*(.3+1.1*pile);
+        rough=.71;
+        specular=vec3f(.031);
+        scatter=.016+.11*pile*graze;
+        soft=.64;
+    } else if id==13u {
+        // A waxy skin over wet tissue. The pigment drifts from blue-green
+        // to yellow-green and thin edges pass light.
+        let field=fleck(local*vec3f(5.1,2.3,5.1)+.31);
+        let age=saturate(.5+.72*field.w+.55*(wash-.5)+.25*dust);
+        let q=uv*vec2f(39.,13.)+.8*wash;
+        let ridge=abs(fibres(q)+.31*fibres(q*vec2f(2.7,3.1))-.655);
+        let vein=near*(1.-smoothstep(.012,.075,ridge));
+        body=base*mix(vec3f(.60,.76,1.10),vec3f(1.39,1.03,.58),age)*(1.+.24*dust+.21*tooth);
+        body=mix(body,sqrt(base)*.61,.17*vein);
+        slope=.10*field.xyz+.052*near*patina.xyz+.034*fine*mark.xyz;
+        rough=.37+.13*(1.-age)+.12*dust-.06*vein;
+        specular=vec3f(.047,.052,.044);
+        scatter=.006;
+        polish=base*vec3f(1.52,1.16,.42)*(.29*rim+.012);
+        soft=.62;
+    } else if id==11u {
+        body=surface_tint(id,local,vec2f(0.),base)*(1.+.27*dust+.24*tooth);
+        slope=.05*near*patina.xyz+.062*fine*mark.xyz;
+        rough=.45-.13*wash+.16*dust;
+        specular=vec3f(.047);
+        scatter=.027;
+        soft=.52;
+    } else if id==0u && rm.x>.5 {
+        // Rubber retains its finish for every colour, even a bright tyre.
+        body=base*(1.+.3*tooth)+vec3f(.0021);
+        slope=.021*near*patina.xyz+.071*fine*mark.xyz;
+        rough=.53+.11*(wash-.5)+.12*tooth-.1*edge;
+        specular=vec3f(.049);
+        soft=.5;
+    } else if id==3u {
+        // Tint changes the dye, not the material. Filter the diagonal
+        // twill from the same local derivatives as the worn edges.
+        let bolt=fleck(local*vec3f(3.1,1.4,3.1)+2.7);
+        let phase=(uv.x+.57*uv.y)*2417.;
+        let axis=vec3f(1.,.57,.7-.63*.57)*2417.;
+        let footprint=abs(dot(du,axis))+abs(dot(dv,axis));
+        let wale=cos(phase)*(1.-smoothstep(.9,2.8,footprint));
+        let slub=fibres(uv*vec2f(811.,31.))+fibres(uv.yx*vec2f(727.,37.))-1.;
+        let thread_tone=.16*wale+.38*thread*slub;
+        // Uneven yarn leaves long warp streaks that remain visible across
+        // the room after the individual wales have been filtered away.
+        let lane=vec2f(uv.x*61.,uv.y*1.9);
+        let warp=(fibres(lane)+.6*fibres(lane*vec2f(3.7,1.6)+9.)-.8)*(1.-smoothstep(.004,.02,pixel));
+        let wear=saturate(.41*edge+.42*max(0.,bolt.w)+.3*max(0.,warp)+.33*max(0.,dust));
+        let cloth=base*(.86+.24*bolt.w+.33*warp+.2*(wash-.5)+.24*dust+thread_tone)
+            +sqrt(base)*.105*wear*(1.+thread_tone);
+        body=max(cloth,.3*base);
+        slope=.055*bolt.xyz+.06*near*patina.xyz+.045*fine*mark.xyz;
+        rough=.73;
+        specular=vec3f(.034);
+        scatter=.05;
+        polish=sqrt(base)*.068*rim*(1.+thread_tone);
+        soft=.78;
+        if rm.x<.725 {
+            // Two rows of ochre topstitching inside a worn, rolled hem.
+            // Use chart coordinates on both sides of the cloth. Filter
+            // both rows and thread dashes over the screen pixel footprint.
+            let rim_distance=min(chart,1.-chart);
+            let border=min(rim_distance.x,rim_distance.y);
+            let co=select(chart.x,chart.y,rim_distance.x<rim_distance.y);
+            let step_uv=max(abs(dpdx(chart))+abs(dpdy(chart)),vec2f(.00001));
+            let across=select(step_uv.y,step_uv.x,rim_distance.x<rim_distance.y);
+            let along=select(step_uv.x,step_uv.y,rim_distance.x<rim_distance.y);
+            let folded=1.-smoothstep(.043-across,.048+across,border);
+            let ridge=1.-smoothstep(.0005,.005+across,abs(border-.041));
+            let stitch_width=.0019;
+            let dist=min(abs(border-.017),abs(border-.033));
+            let thread_edge=(1.-smoothstep(stitch_width*.45,stitch_width+across*.85,dist))
+                *min(1.,stitch_width*1.6/across);
+            let thread_dash=.75+.25*cos(co*1256.637)*(1.-smoothstep(.001,.004,along));
+            let cord=thread_edge*thread_dash*(1.-smoothstep(.017,.065,across));
+            let fold_line=fleck(local*vec3f(2.4,5.8,3.7)+.83);
+            let bleach=saturate(.45+2.1*fold_line.w+.25*bolt.w);
+            body=cloth*(.91-.3*folded+.31*ridge+.33*bleach)
+                 +vec3f(.049,.073,.091)*(.41*wear+.7*bleach*rim+.35*ridge);
+            body=mix(body,vec3f(.64,.349,.13)*(.94+.15*warp),.84*cord);
+            slope+=.094*fold_line.xyz+.02*patina.xyz;
+            rough=.76-.15*folded-.14*cord;
+            polish+=vec3f(.059,.032,.011)*cord;
+        }
     } else if id==0u {
         let seam=pore_gap(uv*48.+vec2f(wash*1.16,patina.w*.267));
         let web=(1.-smoothstep(.003,.071,seam))*near*smoothstep(.30,.76,wash+.24*dust);
@@ -371,7 +475,7 @@ fn worked_surface(id:u32,local:vec3f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,
     let facing_key=saturate(.5+.5*dot(bump,vec3f(-.79,.48,.38)));
     let bounce=vec3f(.8,.87,1.)*max(.0,.022+.225*facing_key+.063*bump.y);
     let light=body*(scatter+bounce*(1.-.8*metal));
-    return Coating(body,bump*side,vec2f(rough,metal),sheen+light+max(polish,vec3f(0.)));
+    return Coating(body,bump*side,vec2f(rough,metal),sheen+light+max(polish,vec3f(0.)),soft);
 }
 
 // Apply in both the color and the shadow pass. Surface motion remains in

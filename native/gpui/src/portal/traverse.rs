@@ -21,22 +21,28 @@ impl Door {
     }
 }
 
+impl Door {
+    pub(crate) fn approaches(self) -> impl Iterator<Item = Vec2> {
+        let n = self.normal();
+        let reach = (self.width * 0.5 - 0.43).min(0.5);
+        [-0.35, 0., 0.35].into_iter().flat_map(move |forward| {
+            [-reach, 0., reach]
+                .into_iter()
+                .map(move |side| self.p + n * forward + n.perp() * side)
+        })
+    }
+}
+
 pub(crate) fn approaches(pairs: &[Pair], nav: &Routes) -> Result<()> {
     for (i, pair) in pairs.iter().enumerate() {
         for d in pair.doors() {
-            let n = d.normal();
-            let reach = (d.width * 0.5 - 0.43).min(0.5);
-            for forward in [-0.35, 0., 0.35] {
-                for side in [-reach, 0., reach] {
-                    ensure!(
-                        nav.player(d.p + n * forward + n.perp() * side, 0.),
-                        "Door pair {} opens into something near ({:.1}, {:.1}). Leave standing space on both faces.",
-                        i + 1,
-                        d.p.x,
-                        d.p.y
-                    );
-                }
-            }
+            ensure!(
+                d.approaches().all(|p| nav.player(p, 0.)),
+                "Door pair {} opens into something near ({:.1}, {:.1}). Leave standing space on both faces.",
+                i + 1,
+                d.p.x,
+                d.p.y
+            );
         }
     }
     Ok(())
@@ -102,9 +108,16 @@ impl Game {
         let steps = crate::game::walk_steps(end.xz() - out.xz());
         for i in 0..=steps {
             let p = out.xz().lerp(end.xz(), i as f32 / steps as f32);
+            let step = self.nav.step_floor(p, crate::navigation::FOOT_RADIUS);
+            if feet < step {
+                feet = step;
+                if lift < 0. {
+                    lift = 0.;
+                }
+            }
             if let Some(h) = self.fleet.landing_floor(xz(p, feet)) {
                 if lift <= 0. {
-                    feet = h.max(0.);
+                    feet = h.max(step);
                     lift = 0.;
                 } else if h > feet + 0.00001 {
                     // Wait for a rising jump to clear the lip of the step.

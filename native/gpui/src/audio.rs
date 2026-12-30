@@ -374,9 +374,13 @@ impl Listener {
         }
         self.departed = g.set.departure > 0.;
         let trip = g.excursion.as_ref();
-        let (step, feet) = trip.map_or(((g.stride / PI + 0.65) as i32, g.feet), |e| {
-            (e.foot(), e.feet)
-        });
+        let (step, feet) = trip.map_or(
+            (
+                (g.stride / PI + 0.65) as i32,
+                (g.feet - g.nav.step_floor(g.camera.p, crate::navigation::FOOT_RADIUS)).max(0.),
+            ),
+            |e| (e.foot(), e.feet),
+        );
         if !entering
             && self.projecting == trip.is_some()
             && feet == 0.

@@ -92,7 +92,7 @@ function piece(finish,at,form,angles) {
     const [type,color]=finish.split("#");
     if(type==="roseglass")return {finish:"glass",color:color??"DB5479",at,form,angles};
     if(type==="amber")return {finish:"opal",color:color??"F0911B",at,form,angles};
-    const material=({iron:"metal",rubber:"ink",ivory:"porcelain"})[type]||type;
+    const material=({iron:"metal",rubber:"ink",ivory:"porcelain",fabric:"canvas"})[type]||type;
     return {finish:material,color,at,form,angles};
 }
 // Name the parts that shine. styleProp's glow then powers them alone, in
@@ -237,6 +237,96 @@ function spindle(a,b,bands) {
     });
 }
 
+// Open sections span X. A run may meander, taper or branch into another
+// run at a shared Z. Never stretch one slab across the entrance or floor.
+// Keep each arch and its trim on the same stations so their collision
+// follows the lining, including under a sloping roof.
+function vault(finish,sections,{trim=finish,wall=.055,ribs=true,seams=false,open=false,liner}={}) {
+    if(!Array.isArray(sections)||sections.length<2||sections.length>9||
+       !Number.isFinite(wall)||wall<.008||wall>.135||
+       ![finish,trim].every(s=>typeof s==="string"&&s.trim())||
+       typeof open!=="boolean"||(liner!==undefined && typeof liner!=="boolean")||typeof ribs!=="boolean"||typeof seams!=="boolean")
+        throw Error("vault takes 2–9 sections, wall .008–.135, trim finish and boolean ribs or seams.");
+    let direction=0;
+    const cloth=["canvas","fabric","denim","velvet"].includes(finish.split("#")[0]);
+    const soft=cloth&&!open;
+    const gauge=wall*.79;
+    // On steep, changing roofs, station j must still meet station j on
+    // the next ring. Keep the same horizontal sample distribution along
+    // the entire run, using the shallowest section to set the bend.
+    const archBase=(r,h)=>Math.max(1.91,h-Math.min(r*.92,h*.39));
+    const bend=Math.min(1,...sections.map(s=>projectionPoint(s,4)
+        ?(s[3]-archBase(s[2]/2,s[3]))/Math.max(.5,s[2]*.365):1));
+    const rings=sections.map((section,i)=>{
+        if(!projectionPoint(section,4))
+            throw Error("Give each vault section as [centreX,z,width,height].");
+        const [x,z,width,h]=section;
+        if(width<1||h<2.05||h+gauge>7||Math.abs(x)+width/2+gauge>5||Math.abs(z)+gauge>5)
+            throw Error("Use walkable vault sections at least 1 m wide and 2.05 high, within ±5 X/Z and 7 m high including edge trim.");
+        if(i) {
+            const dz=z-sections[i-1][1];
+            if(!direction)direction=Math.sign(dz);
+            if(dz*direction<.12)
+                throw Error("Advance every section along Z by at least .12 m. Start a new vault at a fork.");
+        }
+        const r=width/2, spring=archBase(r,h);
+        const point=(x,y)=>[x,y,z].map(v=>Math.round(v*1e4)/1e4);
+        if(!soft){
+            const crown=samples(17,t=>{
+                const s=2*t-1, u=bend*Math.sin(s*Math.PI*.5)+(1-bend)*s;
+                return point(x+r*u,spring+(h-spring)*Math.sqrt(Math.max(0,1-u*u)));
+            });
+            // A short shoulder keeps the first roof normal local to the
+            // arch when consecutive sections have very different heights.
+            const shoulder=spring-Math.max(.24,2.4*wall);
+            return [point(x-r,0),point(x-r,shoulder),...crown,point(x+r,shoulder),point(x+r,0)];
+        }
+        // Cloth under tension has a broad crown and slack around the
+        // haunches. Sample the side folds too, keeping the feet vertical.
+        const cut=[0,.14,.32,.48,.74,.9,1];
+        const inset=[.017,.017,.048,0,.034,.012,.026];
+        const edge=s=>cut.map((t,j)=>point(x+s*r*(1-inset[j]),spring*t));
+        const arch=samples(9,t=>{
+            const u=(1-bend)*(2*t-1)-bend*Math.cos(t*Math.PI);
+            return point(x+r*.974*u,spring+(h-spring)*Math.max(0,1-u*u)**.345);
+        });
+        return [...edge(-1),...arch.slice(1,-1),...edge(1).reverse()];
+    });
+    // Keep the collar sections unchanged where runs join. Let cloth
+    // settle between them without spending the whole design budget.
+    const rows=[rings[0]];
+    for(let i=1;i<rings.length;i++){
+        const a=rings[i-1],b=rings[i],span=Math.abs(a[0][2]-b[0][2]);
+        if(soft&&rings.length<=5&&span>.9){
+            const mid=(a[0][0]+b[0][0]+a.at(-1)[0]+b.at(-1)[0])*.25;
+            rows.push(a.map(([x,y,z],j)=>{
+                const p=b[j],xx=(x+p[0])*.5, yy=(y+p[1])*.5;
+                // The authored ends already reserve room for the tube. Slack
+                // must stay inside the same design envelope between them.
+                const fullness=Math.min(.025*Math.min(1,span/2,bend*2), Math.max(0,5-gauge-Math.abs(xx))/Math.max(.001,Math.abs(xx-mid)));
+                const dx=fullness*(xx-mid)*Math.sin(j*1.84+i)*Math.min(1,yy);
+                const sag=fullness*Math.max(0,yy-1.94)*(.5+.5*Math.cos(j*2.3));
+                return [xx+dx,yy-sag,(z+p[2])*.5].map(v=>Math.round(v*1e4)/1e4);
+            }));
+        }
+        rows.push(b);
+    }
+    const top=open?rows.map(row=>row.slice(2,-2)):rows;
+    const out=[sheet(finish,top,wall)];
+    if(liner??(finish.split("#")[0]==="denim"&&!open)){
+        out.push(sheet(finish,rows.map(row=>[row[0],row.at(-1)].map(([x,,z])=>[x,.006,z])),.012));
+    }
+    rings.forEach((row,i)=>{
+        if(!ribs && i && i<rings.length-1)return;
+        const foot=([x,,z])=>[x,0,z];
+        out.push(rod(trim,[foot(row[0]),...row.slice(1,-1),foot(row.at(-1))],gauge));
+    });
+    if(seams){
+        const rails=soft?[4,6,14,16]:[2,10,18];
+        for(const j of rails)out.push(rod(trim,rows.map(row=>row[j]),wall*.61));
+    }
+    return out;
+}
 // Run trim on actual mesh edges, even on a warped sheet. Round the four
 // junctions to cover the open ends of the native tubes.
 function loft(finish,rows,{ribs=0,trim=finish,thickness=.006,radius=Math.max(.009,.8*thickness)}={}) {
@@ -342,6 +432,126 @@ function vessel(finish,profile,{thickness=.02,inside=finish,trim=finish,ribs=0,t
         parts.push(sheet(sign<0?inside:finish,face,lined?thickness/2:thickness,at,angles));
     }
     return parts;
+}
+
+// Hanging cloth from a few key sections. Folds start at different heights,
+// deepen toward the hem and calm down beside a free edge. Panels share exact
+// boundary samples, so the seam rods cover the joins. halfZ 0 hangs flat.
+function drape(finish,profile,{gap=0,folds=7,depth=.03,gather=.15,panels=Math.max(2,Math.ceil(folds/5)),puff=0,lining,trim,seam=trim,thickness=.005,at=[0,0,0],angles}={}) {
+    const cloths=Array.isArray(finish)?finish:[finish],gaps=Array.isArray(gap)?gap:[gap,gap];
+    if(!cloths.length||![...cloths,...[lining,trim,seam].filter(p=>p!=null&&p!==false)].every(s=>typeof s==="string"&&s.trim())||
+        !projectionPoint(gaps,2)||gaps.some(g=>g<0||g>300)||gaps.some(g=>g>0)&&gaps.some(g=>g<2)||
+        ![folds,panels].every(Number.isInteger)||folds<0||folds>24||panels<1||panels>8||folds>6*panels||
+        ![depth,gather,puff,thickness].every(Number.isFinite)||depth<0||depth>.3||gather<0||gather>1||Math.abs(puff)>.5||
+        thickness<.002||thickness>.03||!projectionPoint(at,3)||angles!==undefined&&!projectionPoint(angles,3))
+        throw Error("Use drape(finish,[[y,halfX,halfZ,x,z],...],{gap:0–300 or [top,hem] both ≥2, folds:0–24 (≤6 per panel), depth:0–.3, gather:0–1, panels:1–8, puff:±.5, lining, trim, seam, thickness:.002–.03, at, angles}).");
+    if(!Array.isArray(profile)||profile.length<2||profile.length>8||
+        !profile.every(r=>Array.isArray(r)&&r.length>1&&r.length<6&&projectionPoint(r,r.length)))
+        throw Error("Use 2–8 drape rows of [y,halfX,halfZ=0,offsetX=0,offsetZ=0].");
+    const keys=profile.map(([y,w,d=0,x=0,z=0])=>[y,w,d,x,z]).sort((a,b)=>b[0]-a[0]),n=keys.length-1;
+    const flat=keys.every(k=>k[2]===0),height=keys[0][0]-keys[n][0];
+    if(keys.some((k,i)=>k[1]<.02||k[1]>5||!flat&&(k[2]<.02||k[2]>5)||i&&keys[i-1][0]-k[0]<.02)||flat&&gaps[0]+gaps[1]>0)
+        throw Error("Space drape rows ≥.02 apart in y, half sizes .02–5. Use halfZ 0 in every row for a flat curtain, without a gap.");
+    const TAU=2*Math.PI,free=flat||gaps[0]>0,ease=t=>{t=Math.min(1,Math.max(0,t));return t*t*(3-2*t)};
+    // Monotone slopes against height keep uneven rows free of kinks.
+    const slope=(i,k)=>{
+        const rate=i=>(keys[i+1][k]-keys[i][k])/(keys[i][0]-keys[i+1][0]);
+        const a=rate(Math.max(0,i-1)),b=rate(Math.min(i,n-1));
+        return a*b>0?2*a*b/(a+b):0;
+    };
+    // Four samples a fold land on every crest and valley. Six round off a few broad ones.
+    const per=folds>2?4:6,total=folds?folds*Math.max(per,Math.ceil((flat?panels:12)/folds)):Math.max(flat?4:12,(puff?4:2)*panels);
+    const seams=Array.from({length:panels+1},(_,j)=>Math.round(j*total/panels));
+    const widest=Math.max(...keys.map(k=>flat?2*k[1]:TAU*Math.max(k[1],k[2])));
+    // Spend rows where the profile bends or falls furthest, within a budget
+    // of about 210 points a layer, or 330 for a smooth one.
+    const need=keys.slice(1).map((q,i)=>{
+        const drop=keys[i][0]-q[0],bend=Math.max(...[1,2,3,4].map(k=>Math.abs(slope(i,k)-slope(i+1,k))))*drop/8;
+        return Math.max(4*drop/height,Math.sqrt(bend/(.0035*widest)));
+    });
+    const cuts=need.map(()=>1),limit=Math.min(25,Math.max(5,Math.round((folds?210:330)/total)));
+    for(let used=n+1;used<limit;used++){
+        const cost=need.map((v,i)=>v/cuts[i]),i=cost.indexOf(Math.max(...cost));
+        if(cost[i]<=1)break;
+        cuts[i]++;
+    }
+    const sections=[];
+    for(let i=0;i<n;i++)for(let j=0;j<cuts[i];j++){
+        const p=keys[i],q=keys[i+1],drop=p[0]-q[0],t=j/cuts[i],s=1-t;
+        sections.push(p.map((v,k)=>!j?v:!k?v-t*drop:
+            v+(q[k]-v)*t*t*(3-2*t)+s*t*drop*(s*slope(i,k)-t*slope(i+1,k))));
+    }
+    sections.push(keys[n]);
+    // Millimetres are enough for full-size cloth and keep the design small.
+    const grain=widest>.4?1e3:1e4,round=v=>Math.round(v*grain)/grain;
+    const hang=slack=>sections.map(([y,w,d,x,z])=>{
+        const v=(keys[0][0]-y)/height,open=(gaps[0]+(gaps[1]-gaps[0])*v)*Math.PI/180;
+        // Keep every fold wider than it is deep, even where the cloth narrows.
+        const pitch=(flat?2*w:(TAU-open)*Math.sqrt(w*d))/Math.max(1,folds);
+        const amp=slack*Math.min(depth,.27*pitch,.3*height,flat?1:.4*Math.min(w,d));
+        const warp=s=>(1.1*Math.sin(2*s+1.3)+.5*v*Math.sin(s+.4))/Math.max(4,folds);
+        return Array.from({length:total+1},(_,i)=>{
+            // Vary fold widths by sliding the samples, which stay on the crests.
+            const q=free?i/total:i%total/total,s=TAU*q,p=folds*s;
+            const u=q+(folds?(warp(s)-warp(0))/TAU:0),j=seams.findIndex(k=>k>i),k=seams[j-1];
+            const start=.12+.12*Math.sin(2*s+.8),calm=free?.5+.5*ease(Math.min(q,1-q)*Math.max(1,folds)):1;
+            const wave=folds?(Math.sin(p)+.2*Math.sin(2*p+.6))*(.8+.2*Math.sin(3*s+.5)):0;
+            const amount=amp*calm*(gather+(1-gather)*ease((v-start)/(1-start)))*wave;
+            const out=amount+(j>0?slack*puff*Math.sin(Math.PI*(i-k)/(seams[j]-k))*Math.sin(Math.PI*v):0);
+            // A hanging hem may ripple up but the trough must not drive
+            // its binding or the inside layer through a supporting floor.
+            const pad=Math.max(0,(lining?1.5:.9)*thickness-.019);
+            const lift=keys[n][0]===0 && at[1]===0 && !angles
+                ? Math.max(pad-y,.3*amount*v**3) : .3*amount*v**3;
+            if(flat)return [x+w*(2*u-1),y+lift,z+out].map(round);
+            const a=free?open/2+(TAU-open)*u:TAU*u+Math.PI/2;
+            const sin=Math.sin(a),cos=Math.cos(a),scale=out/Math.hypot(d*sin,w*cos);
+            return [x+sin*(w+scale*d),y+lift,z+cos*(d+scale*w)].map(round);
+        });
+    });
+    const sub=(a,b)=>a.map((v,k)=>v-b[k]),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    const cross=(a,b)=>a.map((_,k)=>a[(k+1)%3]*b[(k+2)%3]-a[(k+2)%3]*b[(k+1)%3]);
+    // Offset along the normals the native sheet will use.
+    const skin=(grid,by,loop)=>grid.map((row,j)=>row.map((p,i)=>{
+        const m=row.length-1,wrap=k=>loop?(k+m)%m:Math.min(m,Math.max(0,k));
+        const normal=cross(sub(row[wrap(i+1)],row[wrap(i-1)]),sub((grid[j+1]??row)[i],(grid[j-1]??row)[i]));
+        const scale=by/Math.hypot(...normal);
+        return p.map((v,k)=>v+scale*normal[k]);
+    }));
+    const cut=grid=>seams.slice(1).map((b,j)=>grid.map(row=>row.slice(seams[j],b+1)));
+    // The native sheet rejects cloth that turns through itself.
+    const sound=grid=>{
+        const sides=[skin(grid,-thickness/2),skin(grid,thickness/2)];
+        const up=grid.map((row,j)=>row.map((_,i)=>sub(sides[1][j][i],sides[0][j][i])));
+        return grid.slice(1).every((row,j)=>row.slice(1).every((_,i)=>
+            [[[j,i],[j,i+1],[j+1,i]],[[j+1,i],[j,i+1],[j+1,i+1]]].every(tri=>sides.every(side=>{
+                const [a,b,c]=tri.map(([y,x])=>side[y][x]),n=cross(sub(b,a),sub(c,a));
+                return tri.every(([y,x])=>dot(n,up[y][x])>.02*thickness*Math.hypot(...n));
+            }))));
+    };
+    // Relax the folds until every panel and its lining hold their shape.
+    let rows,outer,inner;
+    for(let slack=1;;slack=slack>.1?.72*slack:0){
+        rows=hang(slack);
+        outer=cut(rows);
+        inner=lining?cut(skin(rows,thickness,!free).map(row=>row.map(p=>p.map(round)))):[];
+        if([...outer,...inner].every(sound))break;
+        if(!slack)throw Error("This cloth folds through itself. Space the rows further apart in y, change size and offset more gently or use a thinner cloth.");
+    }
+    const shade=([type,hex])=>hex&&/^[\da-f]{6}$/i.test(hex)?type+"#"+[0,2,4].map(i=>
+        Math.round(.68*parseInt(hex.slice(i,i+2),16)).toString(16).padStart(2,"0")).join(""):type;
+    const dark=shade(cloths[0].split("#")),parts=[];
+    const line=(paint,path,r)=>paint!==null&&paint!==false&&parts.push({...rod(paint??dark,path,Math.max(.002,r)),at,angles});
+    const edge=.9*thickness,last=rows.length-1,column=i=>rows.map(row=>row[i]);
+    for(let j=0;j<panels;j++){
+        parts.push(sheet(cloths[j%cloths.length],outer[j],thickness,at,angles));
+        if(lining)parts.push(sheet(lining,inner[j],thickness,at,angles));
+        line(trim,outer[j][last],edge);
+        if(j||!free)line(seam,column(seams[j]),.7*thickness);
+    }
+    // Turn the binding round both corners to close its open tube ends.
+    if(free)for(const [i,k] of [[0,1],[total,total-1]])line(trim,[rows[0][k],...column(i),rows[last][k]],edge);
+    return Object.assign(parts,{rows});
 }
 
 function pathMarks(path) {
@@ -631,6 +841,8 @@ function dialSweep(finish,rows,at,angles) {
 }
 
 // Mirror the tread, inset rim and stepped hub across the same axle centre.
+// A sidewall stands about as tall as the tyre is wide, so width/r alone
+// carries one construction from a fine wire wheel to a full balloon tyre.
 function wheel(finish,at,r,{width,axis=[1,0,0],spokes=5,rim,trim="brass"}={}) {
     const material=typeof finish==="string"&&finish.split("#")[0];
     const wood=material==="wood",rubber=["rubber","ink","leather"].includes(material);
@@ -641,35 +853,62 @@ function wheel(finish,at,r,{width,axis=[1,0,0],spokes=5,rim,trim="brass"}={}) {
         !Number.isInteger(spokes)||(spokes!==0&&(spokes<3||spokes>16)))
         throw Error("Use a wheel centre, radius .04–4 m, width .02–6 m and 0 or 3–16 spokes.");
     const {angles}=gearPlane(axis),face=[angles[0]-90,angles[1],0],h=width/2;
+    // full is 1 from motorcycle proportions up. Below that the tyre and rim
+    // thin toward the tread with full, the hub and spokes faster with bulk.
+    const full=Math.min(1,width/r/(wood ? .2 : .36)),bulk=full*full;
     const round=v=>Math.round(v*1e6)/1e6;
+    const blend=(slim,wide)=>slim+(wide-slim)*bulk;
+    const taper=(slim,wide)=>wide.map((row,i)=>row.map((v,k)=>blend(slim[i][k],v)));
+    const outer=d=>1-(1-d)*full;
     const band=(paint,side)=>{
         const rows=side.map(([d,z])=>[round(d*r),round(-z*h)]);
         rows.push(...rows.slice().reverse().map(([d,z])=>[d,-z]));
         if(rows[0][0])rows.push(rows[0]);
         return turn(paint,rows,at,angles);
     };
+    const ring=(paint,side)=>band(paint,side.map(([d,z])=>[outer(d),z]));
     // A narrow metal tyre binds a wooden felloe. Rubber has a rounded
-    // shoulder and drainage grooves. A hard roller has a flat bearing face.
+    // shoulder and drainage grooves, and closes to a plain round section when
+    // slender. A hard roller has a flat bearing face.
     const tread=wood ? [[.68,.5],[.72,.8],[.77,.84],[.82,.76],[.9,.76],[.945,.7]] :
-        rubber ? [[.66,.81],[.7,.95],[.79,1],[.87,.98],[.96,.85],[.995,.7],
-            [1,.54],[.969,.5],[1,.46],[1,.2],[.969,.16],[1,.12]] :
+        rubber ? taper([[.68,.64],[.72,.79],[.77,.92],[.82,.99],[.86,.99],[.9,.93],
+            [.935,.82],[.96,.68],[.978,.52],[.989,.36],[.997,.2],[1,.08]],
+            [[.66,.81],[.7,.95],[.79,1],[.87,.98],[.96,.85],[.995,.7],
+            [1,.54],[.969,.5],[1,.46],[1,.2],[.969,.16],[1,.12]]) :
         [[.66,.82],[.7,.9],[.85,.9],[.88,.98],[.96,.98],[1,.87],[1,.78],[.976,.75],[1,.72]];
+    // The same five turnings at any width. A slender hub is a spool, with a
+    // flange at each side for the wires. A wooden one stays a solid nave.
+    const nave=[[0,.93],[.13,.93],[.16,.87],[.17,.64],[.215,.5],[.22,.32]];
+    const spool=wood ? nave.map(([d,z])=>[.5*d,z]) :
+        [[0,.93],[.024,.93],[.029,.86],[.066,.84],[.07,.58],[.034,.46]];
     const parts=[
-        band(finish==="rubber" ? "ink#25252B" : finish,tread),
-        band(rim,wood ? [[.9,.69],[.93,.89],[.97,.9],[1,.77]] :
-            [[.56,.61],[.59,.88],[.63,.96],[.69,.95],[.71,.88],[.68,.75]]),
-        band(rim,[[0,.93],[.13,.93],[.16,.87],[.17,.64],[.215,.5],[.22,.32]]),
-        band(trim,[[0,.988],[.078,.98],[.112,.95],[.116,.89]]),
-        box("ink",at,[.12*r,Math.max(.002,.029*r),width],.001,face)
+        ring(finish==="rubber" ? "ink#25252B" : finish,tread),
+        ring(rim,wood ? [[.9,.69],[.93,.89],[.97,.9],[1,.77]] :
+            [[.56,blend(.3,.61)],[.59,blend(.66,.88)],[.63,blend(.84,.96)],
+                [.69,blend(.88,.95)],[.71,blend(.82,.88)],[.68,blend(.6,.75)]]),
+        band(rim,taper(spool,nave)),
+        band(trim,taper([[0,.988],[.02,.98],[.026,.95],[.027,.89]],
+            [[0,.988],[.078,.98],[.112,.95],[.116,.89]])),
+        box("ink",at,[blend(.016,.12)*r,Math.max(.002,blend(.016,.029)*r),width],.001,face)
     ];
-    const reach=wood ? .71 : .59,web=wood ? finish : rim;
-    if(!spokes)parts.push(band(web,[[.18,.49],[.29,.33],[.46,.32],[reach,.57]]));
+    const reach=outer(wood ? .71 : .59),web=wood ? finish : rim;
+    if(!spokes)parts.push(band(web,taper([[.03,.4],[.2,.2],[.6,.2],[reach,.42]],
+        [[.18,.49],[.29,.33],[.46,.32],[reach,.57]])));
+    // Slender metal spokes are straight wires. Alternate ones leave opposite
+    // flanges and lean opposite ways, so each pair crosses like lacing.
+    const wire=wood ? .02 : .0046,curve=wood ? 0 : .19;
     for(let i=0;i<spokes;i++) {
-        const a=2*Math.PI*i/spokes,curve=wood ? 0 : .19;
-        const row=(d,b,w,z)=>[d*r*Math.cos(a+b),d*r*Math.sin(a+b),0,
-            Math.max(.002,w*r*Math.min(1,8/spokes)),Math.max(.002,z*h)].map(round);
-        parts.push(dialSweep(web,[row(.16,0,.078,.41),row(.65*reach,.74*curve,.048,.25),
-            row(reach,curve,.082,.42)],at,face));
+        const a=2*Math.PI*i/spokes,side=i%2 ? -1 : 1;
+        const polar=(d,b)=>[d*Math.cos(a+b),d*Math.sin(a+b)];
+        const foot=polar(wood ? .08 : .06,wood ? 0 : -1.1*(spokes%2 ? 1 : side)),tip=polar(reach,0);
+        const row=(d,b,w,z,t)=>{
+            const c=polar(d,b).map((v,k)=>r*blend(foot[k]+(tip[k]-foot[k])*t,v));
+            return [...c,wood ? 0 : (1-bulk)*(1-t)*.7*side*h,
+                Math.max(.002,blend(wire,w*Math.min(1,8/spokes))*r),
+                Math.max(.002,blend(Math.min(wire*r,.4*h),z*h))].map(round);
+        };
+        parts.push(dialSweep(web,[row(.16,0,.078,.41,0),row(.65*reach,.74*curve,.048,.25,.6),
+            row(reach,curve,.082,.42,1)],at,face));
     }
     return parts;
 }

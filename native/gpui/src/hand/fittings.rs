@@ -132,6 +132,7 @@ pub(crate) fn fit(mesh: &mut Asset, pieces: &[Piece], available: &mut usize) {
         let retained = Design {
             name: "Support".into(),
             suspended: true,
+            keep_origin: true,
             parts: pieces
                 .iter()
                 .enumerate()

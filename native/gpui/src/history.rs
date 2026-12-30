@@ -239,6 +239,7 @@ impl Game {
         let mut w = self.mood.clone();
         step.swap(&mut w);
         let change = Change {
+            placement: Default::default(),
             w,
             edits: vec![],
             moves: vec![],

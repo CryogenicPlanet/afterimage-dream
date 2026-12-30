@@ -15,6 +15,8 @@ use anyhow::{Result, bail, ensure};
 use dream_layers::{Departure, Depth, Perception};
 use glam::{Vec2, vec2, vec3};
 
+mod sites;
+
 // Counts must be whole. In particular, never round a fractional lap or passage.
 pub(crate) fn count(s: &str) -> Option<u32> {
     if s.bytes().all(|c| c.is_ascii_digit()) {
@@ -333,10 +335,35 @@ impl Game {
         self.install_routes(nav);
     }
     pub(crate) fn install_routes(&mut self, nav: Routes) {
+        let foot = crate::navigation::FOOT_RADIUS;
+        let old_player_ground = self.nav.step_floor(self.camera.p, foot);
+        let old_guest_grounds: [f32; crate::wardrobe::CAST] =
+            std::array::from_fn(|i| self.nav.step_floor(self.people[i].pos, foot));
         self.nav = nav;
-        for a in &mut self.people {
+        let new_player_ground = self.nav.step_floor(self.camera.p, foot);
+        if (self.feet <= old_player_ground + 1e-4 && self.lift == 0.)
+            || self.feet < new_player_ground
+        {
+            let next = new_player_ground.min(self.headroom(self.camera.p).max(0.));
+            self.camera.eye += next - self.feet;
+            self.feet = next;
+            if self.lift < 0. {
+                self.lift = 0.;
+            }
+        }
+        for i in 0..self.people.len() {
+            let pos = self.people[i].pos;
+            let new_ground = self.nav.step_floor(pos, foot);
+            let limit = self.headroom(pos).max(0.);
+            let a = &mut self.people[i];
+            if (a.floor <= old_guest_grounds[i] + 1e-4 && a.fall == 0.) || a.floor < new_ground {
+                a.floor = new_ground.min(limit);
+                if a.fall < 0. {
+                    a.fall = 0.;
+                }
+            }
             if let Some(goal) = a.route.first().copied() {
-                a.route = self.nav.route(a.pos, goal).unwrap_or_default();
+                a.route = self.nav.route(pos, goal).unwrap_or_default();
             }
         }
         self.next_heat_route = self.time() + 0.72;
@@ -452,8 +479,13 @@ impl Game {
                 .all(|door| !door.blocks(p, feet))
                 && (feet == 0. || !nav.solids.iter().any(new_contact))
         };
+        let foot = crate::navigation::FOOT_RADIUS;
+        let player_feet = self.feet.max(nav.step_floor(self.camera.p, foot));
         ensure!(
-            nav.player(self.camera.p, 0.) && fits(self.camera.p, self.feet, 0.22),
+            nav.player(self.camera.p, 0.)
+                && player_feet <= self.headroom(self.camera.p)
+                && (player_feet <= self.feet || nav.player(self.camera.p, player_feet))
+                && fits(self.camera.p, player_feet, 0.22),
             "Move out of that space before changing it."
         );
         // The body stays in this room even while the view roams outside.
@@ -467,8 +499,12 @@ impl Game {
             if !self.set.present[i] {
                 continue;
             }
+            let guest_floor = a.floor.max(nav.step_floor(a.pos, foot));
             ensure!(
-                fits(a.pos, a.floor, 0.33)
+                fits(a.pos, guest_floor, 0.33)
+                    && (guest_floor <= a.floor
+                        || (guest_floor <= self.headroom(a.pos)
+                            && nav.body_clear(a.pos, guest_floor, 0.33)))
                     && (nav.clear(a.pos) || (!self.nav.clear(a.pos) && nav.player(a.pos, 0.))),
                 "Someone is standing there. Choose a clear spot."
             );
@@ -481,7 +517,8 @@ impl Game {
     pub fn accommodate(&self, change: &mut Change) -> Result<Option<String>> {
         let old = &self.mood;
         let w = &mut change.w;
-        if w.props.len() != old.props.len() + 1
+        if matches!(change.placement, crate::data::Placement::Fitted)
+            || w.props.len() != old.props.len() + 1
             || !w.props.starts_with(&old.props)
             || w.removed != old.removed
             || old.fixes != w.fixes
@@ -522,136 +559,40 @@ impl Game {
             return Ok(None);
         }
         let blocks = self.hotel.footprint(p);
-        // For a craft, the walking-height bounds locate people who need
-        // a way out. Only actual posts, panels, etc. occupy the floor.
-        let mut lo = glam::Vec3::splat(f32::INFINITY);
-        let mut hi = -lo;
-        for b in &blocks {
-            if b.above_floor(0.) && b.center.y - b.size.y * 0.5 < 1.77 {
-                lo = lo.min(b.center - b.size * 0.5);
-                hi = hi.max(b.center + b.size * 0.5);
-            }
-        }
-        if !lo.is_finite() {
+        if blocks.is_empty() {
             return Ok(None);
         }
-        let hull = Solid::new((lo + hi) * 0.5, hi - lo);
-        let touches = |at: Vec2, feet: f32, radius: f32| {
-            (hull.hits(at, 0., radius) && (!craft || blocks.iter().any(|b| b.hits(at, 0., radius))))
-                || (feet != 0. && blocks.iter().any(|b| b.hits(at, feet, radius)))
-        };
-        let occupied = |d: Vec2| {
-            touches(self.camera.p - d, self.feet, 0.27)
-                || self
-                    .people
-                    .iter()
-                    .enumerate()
-                    .any(|(i, a)| self.set.present[i] && touches(a.pos - d, a.floor, 0.38))
-        };
-        let seals_exit = |d: Vec2| {
-            self.nav.seals_player_in(self.camera.p, |q| {
-                self.nav.player(q, 0.)
-                    && (!hull.blocks_player(q - d, 0.)
-                        || !blocks.iter().any(|b| b.blocks_player(q - d, 0.)))
-            })
-        };
-        let can_leave = |from: Vec2, d: Vec2, player: bool| {
-            let radius = if player { 0.27 } else { 0.38 };
-            if !hull.hits(from - d, 0., if player { radius } else { 1.42 }) {
-                return true;
-            }
-            // Follow bends around the actual pieces and existing scenery.
-            // A metre of clear floor alone can still lie inside a large cage.
-            // A start can be 1.42 m outside one face. The far edge is
-            // clear of the opposite face by more than a body's radius.
-            const STEP: f32 = 0.1;
-            let edge = ((hull.size.x.max(hull.size.z) + 2.) / STEP).ceil() as usize;
-            let n = 2 * edge + 1;
-            let mut seen = vec![false; n * n];
-            let mut stack = vec![n * n / 2];
-            seen[n * n / 2] = true;
-            while let Some(i) = stack.pop() {
-                let delta =
-                    (vec2((i % n) as f32, (i / n) as f32) - Vec2::splat(edge as f32)) * STEP;
-                let q = from + delta;
-                let clear = if player {
-                    self.nav.player(q, 0.)
-                } else {
-                    self.nav.clear(q)
-                };
-                if !clear || !self.doorway_clear(q, 0.) || touches(q - d, 0., radius) {
-                    continue;
-                }
-                if !hull.hits(q - d, 0., radius) && (player || delta.length_squared() >= 1.) {
-                    return true;
-                }
-                for next in [i - 1, i + 1, i - n, i + n] {
-                    if !seen[next] {
-                        seen[next] = true;
-                        stack.push(next);
-                    }
-                }
-            }
-            false
-        };
-        if !craft && !occupied(Vec2::ZERO) && !seals_exit(Vec2::ZERO) {
-            return Ok(None);
-        }
-        // Radial order favours the smallest change. An unbroken segment of
-        // walkable floor prevents fitting through a wall into another room.
-        // An occupied pivot can still lie in the open centre of a frame.
-        // Validate it in place, but never slide from an obstructed anchor.
+        // An occupied pivot may be the open centre of an archway. Only
+        // slide an unobstructed pivot over a continuous walkable segment.
         let rings = if movable { 12 } else { 0 };
-        for ring in 0..=rings {
-            let radius = ring as f32 * 0.15;
-            let count = if ring == 0 { 1 } else { 8 + 4 * ring };
-            for i in 0..count {
-                let d = heading(i as f32 * std::f32::consts::TAU / count as f32) * radius;
-                let q = origin + d;
-                if (ring > 0 && !self.nav.straight(origin, q)) || occupied(d) {
-                    continue;
-                }
-                let offset = xz(d, 0.);
-                if blocks.iter().any(|b| {
-                    self.nav.solids.iter().any(|s| {
-                        s.above_floor(0.)
-                            && (b.center + offset - s.center)
-                                .abs()
-                                .cmplt((b.size + s.size) * 0.5)
-                                .all()
-                    })
-                }) {
-                    continue;
-                }
-                if seals_exit(d)
-                    || !can_leave(self.camera.p, d, true)
-                    || self
-                        .people
-                        .iter()
-                        .enumerate()
-                        .any(|(i, a)| self.set.present[i] && !can_leave(a.pos, d, false))
-                {
-                    continue;
-                }
-                if ring == 0 {
-                    return Ok(None);
-                }
-                p.x = q.x;
-                p.z = q.y;
-                for m in &mut w.environment.motion {
-                    m.shift_mount(old.props.len(), q - origin);
-                }
-                return Ok(Some(format!(
-                    "Placed the {} at x={:.2}, z={:.2} to leave room to walk.",
-                    p.name(),
-                    p.x,
-                    p.z
-                )));
-            }
+        let offsets = (0..=rings)
+            .flat_map(|ring| {
+                let radius = ring as f32 * 0.15;
+                let count = if ring == 0 { 1 } else { 8 + 4 * ring };
+                (0..count)
+                    .map(move |i| heading(i as f32 * std::f32::consts::TAU / count as f32) * radius)
+            })
+            .filter(|&d| d == Vec2::ZERO || self.nav.straight(origin, origin + d));
+        let Some(d) = self.fit_positions(&blocks, craft, offsets, &[]) else {
+            bail!(
+                "No safe space within 1.8 m. Place it on open ground where everyone can still get out."
+            )
+        };
+        if d == Vec2::ZERO {
+            return Ok(None);
         }
-        bail!(
-            "No safe space within 1.8 m. Place it on open ground where everyone can still get out."
-        )
+        let q = origin + d;
+        p.x = q.x;
+        p.z = q.y;
+        for m in &mut w.environment.motion {
+            m.shift_mount(old.props.len(), q - origin);
+        }
+        Ok(Some(format!(
+            "Placed the {} at x={:.2}, z={:.2} to leave room to walk.",
+            p.name(),
+            p.x,
+            p.z
+        )))
     }
 
     pub fn rule(&mut self, source: &str, weight: usize) -> Result<String> {
@@ -728,6 +669,7 @@ impl Game {
             picture,
             lamp,
             deferred,
+            ..
         } = change;
         ensure!(deferred.is_none(), "Schedule this through the Architect.");
         if replay.is_some() {

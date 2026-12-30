@@ -1049,13 +1049,24 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
                 }
             }
             let beam=2.*distance_to_eye/max(1.,f.screen.y*f.screen.z);
-            let coat=worked_surface(id,v.local,v.p,n,view,base,v.params.xy,beam);
+            let coat=worked_surface(id,v.local,v.uv,v.p,n,view,base,v.params.xy,beam);
             base=coat.pigment;
             n=coat.normal;
             // The new clear coat supplies its own internal reflection. Keep
             // the glass ID below for transmission and back-face opacity.
             surface.params=vec4f(coat.finish,v.params.z,select(v.params.w,100.,id==26u));
             sheen=coat.reflection*room;
+            if coat.soft>0. {
+                // Matte bodies have little reflection to describe their form.
+                // Shape them with the baked lamps already around them, wrapped
+                // over the pile and closed off beside a solid.
+                let near=volume_uv(v.p+.22*n);
+                let lamp=energy(near);
+                let beam=textureSampleLevel(direct,tiles,near,0.);
+                let to_lamp=normalize(beam.xyz*2.-1.+vec3f(-.59,.36,.29));
+                let turn=saturate(.42+.58*dot(n,to_lamp));
+                sheen+=coat.pigment*lamp.rgb*(coat.soft*f.weather.x*air*turn*turn*(1.-.68*lamp.w));
+            }
         }else{base=surface_tint(id,v.local,v.uv,base);}
     }
     if outside && v.p.y<.15 && n.y>.9 && f.frost[0].point.w<0. {

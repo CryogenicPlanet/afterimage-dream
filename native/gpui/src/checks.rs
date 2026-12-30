@@ -9,9 +9,12 @@ use glam::{Vec2, vec2};
 
 mod equipment;
 mod mechanism;
+mod plots;
 mod pressure;
 mod restpose;
+mod spokes;
 mod studies;
+mod threshold;
 
 const SEED: u32 = 1737324;
 fn scene(seed: u32) -> Game {
@@ -2495,6 +2498,103 @@ fn vessel_rejects_collapsed_or_unbounded_sections_before_meshing() {
     ] {
         let err = Change::parse(&w, &format!("vessel('wood',{args})")).unwrap_err();
         assert!(err.to_string().contains("Use "), "{args}: {err}");
+    }
+}
+
+#[test]
+fn drape_hangs_an_open_lined_shell_with_deepening_folds() {
+    use dream_scenery::Detail;
+    let w = Mood::new(&Dream::new(SEED));
+    let change = Change::parse(
+        &w,
+        r#"
+        const cut=[[1.6,.08,.06],[1.54,.19,.09],[1.1,.22,.12],[.5,.34,.22]];
+        const c=drape("velvet#B98A2C",cut,{gap:[24,40],folds:7,depth:.05,panels:3,lining:"ink"});
+        const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        const sheets=c.filter(p=>p.form.kind==="sheet");
+        if(sheets.length!==6||c.length!==13)throw Error("parts "+c.length);
+        // Neighbouring panels share their seam and the binding meets the front edges.
+        for(const [a,b] of [[0,2],[2,4]])
+            if(!same(sheets[a].form.rows.map(r=>r.at(-1)),sheets[b].form.rows.map(r=>r[0])))throw Error("open seam");
+        if(!same(c.at(-1).form.path.slice(1,-1),c.rows.map(r=>r.at(-1))))throw Error("loose edge");
+        // Second differences measure the ripple independently of the overall cut.
+        const ripple=r=>r.slice(1,-1).reduce((s,p,i)=>s+Math.hypot(...p.map((v,k)=>r[i][k]-2*v+r[i+2][k])),0);
+        if(!(ripple(c.rows.at(-1))>4*ripple(c.rows[0])))throw Error("flat hem");
+        if(JSON.stringify(c).length>14000)throw Error("too large");
+        craft("shell",0,0,c,true);
+    "#,
+    )
+    .unwrap();
+    let d = change.w.props.last().unwrap().design.as_ref().unwrap();
+    d.validate_craft().unwrap();
+    let near = d.local_mesh(Detail::Near).unwrap();
+    assert_eq!(near.boxes, d.local_mesh(Detail::Far).unwrap().boxes);
+    let solid = |p: [f32; 3]| {
+        near.boxes
+            .iter()
+            .any(|b| (0..3).all(|k| (p[k] - b[k]).abs() <= b[k + 3] * 0.5 + 1e-5))
+    };
+    // Reach through the front to the inside of the back, at chest and hem.
+    for y in [0.6, 0.9, 1.2] {
+        for z in [0., 0.05, 0.15, 0.3] {
+            assert!(!solid([0., y, z]), "blocked at {y}, {z}");
+        }
+        assert!((1..40).any(|i| solid([0., y, i as f32 * -0.01])));
+        assert!((1..50).any(|i| solid([i as f32 * 0.01, y, 0.])));
+    }
+}
+
+#[test]
+fn drape_relaxes_folds_that_would_turn_inside_out() {
+    let w = Mood::new(&Dream::new(SEED));
+    // At full depth this hem folds through itself and the native sheet refuses it.
+    let change = Change::parse(
+        &w,
+        r#"craft("bell",0,0,drape("velvet",[[1.8,.28,.43],[1.5,.35,.48],[1.36,.41,.27]],
+        {folds:7,depth:.1,gather:.48}),true)"#,
+    )
+    .unwrap();
+    let d = change.w.props.last().unwrap().design.as_ref().unwrap();
+    d.validate_craft().unwrap();
+}
+
+#[test]
+fn drape_curtains_stop_the_player_only_at_the_cloth() {
+    let mut g = scene(SEED);
+    edit(
+        &mut g,
+        r#"const side=s=>drape("velvet",[[2.3,.5,0,s*1.05],[.02,.5,0,s*1.05]],{folds:12,depth:.3,gather:1,thickness:.02});
+        craft("curtains",0,0,[side(-1),side(1),rod("brass",[[-1.6,2.31,0],[1.6,2.31,0]],.03)])"#,
+    );
+    let at = g.mood.props.last().unwrap().at();
+    g.camera.p = at - Vec2::Y;
+    assert!(g.walk(2. * Vec2::Y) > 1.99);
+    g.camera.p = at + vec2(1.05, -1.);
+    let distance = g.walk(2. * Vec2::Y);
+    assert!((0.5..0.95).contains(&distance), "walked {distance} m");
+}
+
+#[test]
+fn drape_explains_unusable_cloth_before_meshing() {
+    let w = Mood::new(&Dream::new(SEED));
+    for args in [
+        "[[1,.2,.2]]",
+        "samples(9,t=>[t,.2,.2])",
+        "[[1,.2,.2],[1,.3,.2]]",
+        "[[1,.2,.2],[0,.3,0]]",
+        "[[1,.2],[0,.3]],{gap:30}",
+        "[[1,.2,.2],[0,.3,NaN]]",
+        "[[1,.2,.2],[0,.3,.2]],{gap:[0,40]}",
+        "[[1,.2,.2],[0,.3,.2]],{folds:13,panels:2}",
+        "[[1,.2,.2],[0,.3,.2]],{thickness:0}",
+        "[[1,.05,.05],[.9,.05,.05,3],[.8,.05,.05]],{thickness:.03}",
+    ] {
+        let err = Change::parse(&w, &format!("drape('velvet',{args})")).unwrap_err();
+        let err = err.to_string();
+        assert!(
+            ["Use ", "Space ", "This cloth"].iter().any(|s| err.contains(s)),
+            "{args}: {err}"
+        );
     }
 }
 

@@ -12,27 +12,70 @@ use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 pub struct Solid {
     pub center: Vec3,
     pub size: Vec3,
+    pub step: bool,
 }
+/// Foot stance radius used to sample low step-over floor details underfoot.
+pub(crate) const FOOT_RADIUS: f32 = 0.16;
+
 impl Solid {
+    /// Shallow floor covers (carpets, woven runners, portal sills) that
+    /// walkers, furniture and floor-seated motion can all rest on directly.
+    pub const FLOOR_COVER: f32 = 0.022;
+    /// Low floor-level details (tracks, sills, flat runners up to 14 cm)
+    /// that walkers can step onto and cross without climbing stacked stairs.
+    pub const STEP_OVER: f32 = 0.142;
+
     pub fn new(center: Vec3, size: Vec3) -> Self {
-        Self { center, size }
+        Self {
+            center,
+            size,
+            step: false,
+        }
     }
     pub fn base(x: f32, z: f32, width: f32, height: f32, depth: f32) -> Self {
         Self {
             center: vec3(x, height * 0.5, z),
             size: vec3(width, height, depth),
+            step: false,
         }
+    }
+    /// Mark a low floor-level detail as step-overable by walkers when its top
+    /// stays within `STEP_OVER`. Taller solids remain regular obstacles.
+    pub fn as_step(mut self) -> Self {
+        self.step = self.top() <= Self::STEP_OVER;
+        self
+    }
+    pub fn top(&self) -> f32 {
+        self.center.y + self.size.y * 0.5
+    }
+    pub fn bottom(&self) -> f32 {
+        self.center.y - self.size.y * 0.5
     }
     // Carpets and shallow thresholds can be stood on.
     pub fn above_floor(&self, y: f32) -> bool {
-        self.center.y + self.size.y * 0.5 > y + 0.022
+        self.top() > y + Self::FLOOR_COVER
+    }
+    // Low floor details up to 14 cm remain solid for physics and overlap
+    // checks, but walkers step onto and over them instead of stopping.
+    pub fn step_over(&self) -> bool {
+        self.step && self.top() <= Self::STEP_OVER
+    }
+    pub fn blocks_walk(&self, y: f32) -> bool {
+        self.above_floor(y) && !self.step_over()
     }
     pub fn hits(&self, p: Vec2, y: f32, r: f32) -> bool {
-        if self.center.y - self.size.y * 0.5 >= y + 1.77 || !self.above_floor(y) {
+        if self.bottom() >= y + 1.77 || !self.blocks_walk(y) {
             return false;
         }
         let d = (self.center.xz() - p).abs() - self.size.xz() * 0.5;
         d.max(Vec2::ZERO).length_squared() < r * r
+    }
+    pub(crate) fn step_top(&self, p: Vec2, r: f32) -> Option<f32> {
+        if !self.above_floor(0.) || !self.step_over() {
+            return None;
+        }
+        let d = (self.center.xz() - p).abs() - self.size.xz() * 0.5;
+        (d.max(Vec2::ZERO).length_squared() < r * r).then(|| self.top())
     }
     pub(crate) fn blocks_player(&self, p: Vec2, feet: f32) -> bool {
         self.hits(p, feet, 0.22)
@@ -100,7 +143,7 @@ impl Routes {
             let min = index(b.center.xz() - reach);
             let max = index(b.center.xz() + reach);
             let (x0, z0, x1, z1) = (min % W, min / W, max % W, max / W);
-            let at_floor = b.center.y - b.size.y * 0.5 < 1.77 && b.above_floor(0.);
+            let at_floor = b.bottom() < 1.77 && b.blocks_walk(0.);
             ranges.push((x0, z0, x1, z1, at_floor));
             for z in z0..=z1 {
                 let row = z * W;
@@ -314,6 +357,9 @@ impl Routes {
         p.x > x && p.x < x1 && p.y > z && p.y < z1
     }
     pub fn player(&self, p: Vec2, feet: f32) -> bool {
+        self.body_clear(p, feet, 0.22)
+    }
+    pub(crate) fn body_clear(&self, p: Vec2, feet: f32, radius: f32) -> bool {
         if !Self::inside(self.bounds, p) {
             return false;
         }
@@ -322,7 +368,24 @@ impl Routes {
         let end = self.player_offsets[id + 1] as usize;
         !self.player_solids[start..end]
             .iter()
-            .any(|&i| self.solids[i as usize].blocks_player(p, feet))
+            .any(|&i| self.solids[i as usize].hits(p, feet, radius))
+    }
+    /// Highest walk-over floor detail (above flat floor covers, up to STEP_OVER)
+    /// supporting a footprint of radius `r` at `p`, or 0.0 on the bare floor.
+    pub fn step_floor(&self, p: Vec2, r: f32) -> f32 {
+        if self.solids.is_empty() || !Self::inside(self.bounds, p) {
+            return 0.;
+        }
+        let id = index(p);
+        let start = self.player_offsets[id] as usize;
+        let end = self.player_offsets[id + 1] as usize;
+        let mut h = 0_f32;
+        for &i in &self.player_solids[start..end] {
+            if let Some(top) = self.solids.get(i as usize).and_then(|s| s.step_top(p, r)) {
+                h = h.max(top);
+            }
+        }
+        h
     }
     /// Follow the same axis steps as Game::walk, including bends too narrow
     /// for the guest grid. Only compare with the old room if the proposed

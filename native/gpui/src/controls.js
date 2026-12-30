@@ -7,6 +7,32 @@ function ahead(distance,right=0) {
   const scale=right/(Math.hypot(p.dx,p.dz)||1);
   return {x:p.x+distance*p.dx-scale*p.dz, y:p.y+distance*p.dy, z:p.z+distance*p.dz+scale*p.dx};
 }
+// A survey replays this same bounded edit in a fresh realm. Return the
+// resolved position to the script, so joints, switches and follow-up
+// actions refer to the position the validated geometry actually occupies.
+const localBuilds=[]
+function buildHere(name,parts,yaw){
+  if(!dream)throw Error("buildHere needs a live room. Use craft for fixed coordinates.")
+  if(localBuilds.length>=4)throw Error("Use up to four new designs in one room.")
+  const pos=siteSurvey?.[localBuilds.length]??[0,0]
+  const {dx,dz}=dream.player
+  const facing=yaw??90*Math.round(Math.atan2(-dx,-dz)*2/Math.PI)
+  if(!Number.isFinite(facing)||Math.abs(facing)>720)throw Error("Pass a yaw in degrees or omit it to face the player.")
+  const prop=craft(name,pos[0],pos[1],Array.isArray(parts)?parts:[parts])
+  // Automatic placement already measures the true footprint. Retain
+  // off-centre supports so a later attachment can use the same frame.
+  prop.design.keep_origin=true
+  mounts.remember(prop)
+  localBuilds.push({prop,facing})
+  return prop
+}
+// Apply the initial turn as a single assembly. Attachments were authored
+// against the same local +Z front and mounts.finish rotates them too.
+function poseBuilds() {
+  for(const {prop,facing} of localBuilds) {
+    if(facing && prop.finish?.yaw===undefined)prop.finish={...prop.finish,yaw:facing}
+  }
+}
 function guest(name) {
   const key=String(name).trim().toLowerCase().replace(/^the /,"");
   const found=dream.guests.filter(p=>p.name.toLowerCase()===key || p.role.toLowerCase()===key);

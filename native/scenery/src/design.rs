@@ -13,6 +13,10 @@ pub struct Design {
     pub parts: Vec<Piece>,
     #[serde(default)]
     pub suspended: bool,
+    /// A drive or a second object shares this frame. Moving just the
+    /// footprint to the origin would pull its bearings off their mounts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_origin: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -54,6 +58,8 @@ pub enum Material {
     Opal,
     Porcelain,
     Velvet,
+    Canvas,
+    Denim,
     Leaf,
     Light,
     Ink,
@@ -73,6 +79,8 @@ impl Material {
             Self::Opal => ("fire opal", 0x96defa, 14, 7, 69, 1),
             Self::Porcelain => ("porcelain", 0xffeddf, 22, 0, 100, 0),
             Self::Velvet => ("velvet", 0x84253d, 68, 0, 100, 0),
+            Self::Canvas => ("canvas", 0xb49572, 73, 0, 100, 0),
+            Self::Denim => ("canvas", 0x355783, 72, 0, 100, 0),
             Self::Leaf => ("leaf", 0x365635, 61, 0, 100, 0),
             Self::Light => ("filament", 0xffc281, 30, 0, 100, 18),
             Self::Ink => ("shadow", 0x14121c, 74, 1, 100, 0),
@@ -718,6 +726,24 @@ impl Design {
     /// Validate a deserialized craft edit in a single near-mesh pass. Keep repair
     /// hints out of ordinary mesh generation, placement and rendering.
     pub fn validate_craft(&self) -> Result<(), String> {
+        self.check_craft(None)
+    }
+
+    /// Survey an untrusted recipe. Derive collision from the same pass that
+    /// checks support and geometry, before deciding whether to place it.
+    pub fn survey(&self, root: glam::Mat4) -> Result<Vec<[f32; 6]>, String> {
+        if !root.is_finite() {
+            return Err("Invalid transform".into());
+        }
+        let mut boxes = Vec::new();
+        self.check_craft(Some((root, &mut boxes)))?;
+        Ok(boxes)
+    }
+
+    fn check_craft(
+        &self,
+        instance: Option<(glam::Mat4, &mut Vec<[f32; 6]>)>,
+    ) -> Result<(), String> {
         let bytes = serde_json::to_vec(self)
             .map_err(|_| "Invalid design JSON")?
             .len();
@@ -728,7 +754,7 @@ impl Design {
             ));
         }
         let mut report = CraftReport::default();
-        self.build(Detail::Near, false, false, None, Some(&mut report))
+        self.build(Detail::Near, false, false, instance, Some(&mut report))
             .map(drop)
             .map_err(|reason| {
                 if report.hint.is_empty() {
@@ -1050,7 +1076,7 @@ impl Design {
             // An agent may have added the placement to the part offsets too.
             // Keep the global anchor directly under the object's actual feet.
             let pivot = (base_min + base_max) * v(0.5, 0., 0.5);
-            if pivot.x.abs().max(pivot.z.abs()) > 0.05 {
+            if !self.keep_origin && pivot.x.abs().max(pivot.z.abs()) > 0.05 {
                 for vert in result.parts.iter_mut().flat_map(|p| &mut p.vertices) {
                     vert.position = (V::from_array(vert.position) - pivot).into();
                 }

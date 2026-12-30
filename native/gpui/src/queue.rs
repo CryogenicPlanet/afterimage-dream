@@ -919,7 +919,20 @@ impl Game {
         if let Some(h) = &stage {
             h.fixtures.validate()?;
             if !change.w.environment.portals.is_empty() {
-                let nav = crate::navigation::Routes::within(h.solids.clone(), &[], h.bounds)?;
+                let mut solids = h.solids.clone();
+                // A scheduled build has no final position. Keep checking every
+                // explicit edit in the same rule, including a fixed new wall.
+                if let crate::data::Placement::Pending(slots) = &change.placement {
+                    let mut ranges: Vec<_> = slots
+                        .iter()
+                        .map(|&i| h.prop_solids.get(i).cloned().context("Missing staged prop"))
+                        .collect::<Result<_>>()?;
+                    ranges.sort_unstable_by_key(|r| std::cmp::Reverse(r.start));
+                    for range in ranges {
+                        solids.drain(range);
+                    }
+                }
+                let nav = crate::navigation::Routes::within(solids, &[], h.bounds)?;
                 crate::portal::approaches(&change.w.environment.portals, &nav)?;
             }
         }

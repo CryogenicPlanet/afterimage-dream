@@ -456,7 +456,8 @@ impl Game {
                 return true;
             }
             let start_ok = if player {
-                self.feet == 0. && self.nav.player(origin, 0.)
+                self.feet <= self.nav.step_floor(origin, crate::navigation::FOOT_RADIUS) + 1e-4
+                    && self.nav.player(origin, 0.)
             } else {
                 self.nav.clear(origin)
             };
@@ -603,9 +604,10 @@ impl Game {
                 if self.nav.seals_player_in(self.camera.p, |at| {
                     self.nav.player(at, 0.) && !blocks_player(at)
                 }) || !can_leave(self.camera.p, hull, shift, true)
-                    || guests
-                        .iter()
-                        .any(|&(a, _)| a.floor == 0. && !can_leave(a.pos, hull, shift, false))
+                    || guests.iter().any(|&(a, _)| {
+                        a.floor <= self.nav.step_floor(a.pos, crate::navigation::FOOT_RADIUS) + 1e-4
+                            && !can_leave(a.pos, hull, shift, false)
+                    })
                 {
                     continue;
                 }

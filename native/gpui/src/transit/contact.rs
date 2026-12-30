@@ -508,13 +508,23 @@ impl Game {
                 |q| open(q, room, &after),
             )
         };
+        let foot = crate::navigation::FOOT_RADIUS;
+        let grounded = |at: Vec2, y: f32| {
+            let floor = self
+                .nav
+                .step_floor(at, foot)
+                .max(room.step_floor(at, foot));
+            y <= floor + 1e-4
+        };
         ensure!(
-            self.feet != 0. || !trapped(self.camera.p, None),
+            !grounded(self.camera.p, self.feet) || !trapped(self.camera.p, None),
             "Leave an opening around your body. Try a wider gap or a different position."
         );
         for (i, person) in self.people.iter().enumerate() {
             ensure!(
-                !self.set.present[i] || person.floor != 0. || !trapped(person.pos, Some(i)),
+                !self.set.present[i]
+                    || !grounded(person.pos, person.floor)
+                    || !trapped(person.pos, Some(i)),
                 "Leave a way out for the guest. Try a wider gap or a different position."
             );
         }
@@ -555,11 +565,27 @@ impl Game {
 
     pub(crate) fn avoid_motion(&mut self, id: usize, at: Vec2) -> (bool, Vec2) {
         use crate::game::DT;
+        let foot = crate::navigation::FOOT_RADIUS;
         let floor = self.people[id].floor;
-        if !self.fleet.active() && floor == 0. {
-            return (false, Vec2::ZERO);
-        }
+        let prev_ground = self.nav.step_floor(at, foot);
         let to = self.people[id].pos;
+        let ground = self.nav.step_floor(to, foot);
+        let grounded_floor = floor <= prev_ground + 1e-4 && self.people[id].fall == 0.;
+        if !self.fleet.active() {
+            if grounded_floor {
+                let y = ground.clamp(0., self.headroom(to).max(0.));
+                let guest = &mut self.people[id];
+                guest.floor = y;
+                guest.fall = 0.;
+                return (false, Vec2::ZERO);
+            }
+            if floor <= ground {
+                let guest = &mut self.people[id];
+                guest.floor = ground;
+                guest.fall = 0.;
+                return (false, Vec2::ZERO);
+            }
+        }
         let mut target = to;
         let mut reacting = false;
         let clear = |world: &Game, p: Vec2| {
@@ -598,7 +624,12 @@ impl Game {
         let before = vec3(at.x, floor, at.y);
         let mut lift = self.people[id].fall;
         let dv = self.mood.gravity * DT * 9.81;
-        let goal = (floor + (lift - dv * 0.5) * DT).max(0.);
+        let target_ground = self.nav.step_floor(target, foot);
+        let goal = if grounded_floor {
+            target_ground
+        } else {
+            (floor + (lift - dv * 0.5) * DT).max(target_ground)
+        };
         lift -= dv;
         let result = self.fleet.ride(
             before,
@@ -629,10 +660,18 @@ impl Game {
             target = at;
             carry = Vec2::ZERO;
         }
-        let y = result.y.clamp(0., self.headroom(target).max(0.));
+        let final_ground = self.nav.step_floor(target, foot);
+        let y = result
+            .y
+            .max(final_ground)
+            .clamp(0., self.headroom(target).max(0.));
         let guest = &mut self.people[id];
         guest.floor = y;
-        guest.fall = if y == 0. || y != result.y { 0. } else { lift };
+        guest.fall = if y <= final_ground + 1e-4 || y != result.y {
+            0.
+        } else {
+            lift
+        };
         guest.pos = target;
         (reacting, carry)
     }

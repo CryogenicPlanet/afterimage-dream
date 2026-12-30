@@ -62,6 +62,9 @@ const mounts = (() => {
       delete m.mount
       if(!m.pinned||!parent)return true
       const {p}=parent
+      // An asymmetrical base and its moving parts share an authored origin.
+      // Leave existing world props in place when adding a new drive.
+      if(!before.has(p) && p.design)p.design.keep_origin=true
       const end=settings(p), scale=end.scale/parent.scale
       const yaw=end.yaw-parent.yaw, angle=yaw*Math.PI/180
       if(p.x!==parent.x||p.z!==parent.z||yaw!==0||scale!==1||end.lift!==parent.lift){

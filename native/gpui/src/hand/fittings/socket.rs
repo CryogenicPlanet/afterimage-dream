@@ -284,6 +284,7 @@ pub(crate) fn fit(parts: &[Piece], grip: Vec3, span: f32, detailed: bool) -> Res
         let mesh = Design {
             name: "Support".into(),
             suspended: true,
+            keep_origin: true,
             parts: vec![p.clone()],
         }
         .articulated()

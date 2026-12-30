@@ -1009,6 +1009,13 @@ impl Hotel {
         }
         h.solids
     }
+    pub(crate) fn design_solids(bounds: Vec<[f32; 6]>) -> impl Iterator<Item = Solid> {
+        bounds
+            .into_iter()
+            .filter(|[_, y, _, _, h, _]| y + h * 0.5 > 0.)
+            .map(|[x, y, z, w, h, d]| Solid::new(vec3(x, y, z), vec3(w, h, d)).as_step())
+    }
+
     fn prop(&mut self, p: &Prop) {
         // Glow drives a design's own light sources and spares its body.
         if let Some(design) = p.finish.glow.and_then(|g| p.design.as_ref()?.powered(g)) {
@@ -1048,11 +1055,7 @@ impl Hotel {
             let (mesh, bounds) = design
                 .instance(dream_scenery::Detail::Near, self.collision_root * root)
                 .expect("validated design");
-            for [x, y, z, w, h, d] in bounds {
-                if y + h * 0.5 > 0.055 {
-                    self.solids.push(Solid::new(vec3(x, y, z), vec3(w, h, d)));
-                }
-            }
+            self.solids.extend(Self::design_solids(bounds));
             let shape = self.room.authored(std::rc::Rc::new(mesh), root);
             self.room.mark_design(shape);
             self.register_glass(self.prop_solids.len(), shape);

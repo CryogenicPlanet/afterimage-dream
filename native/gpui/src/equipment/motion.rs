@@ -102,6 +102,7 @@ impl Blueprint {
             name: self.design.name.clone(),
             parts: parts.to_vec(),
             suspended: true,
+            keep_origin: true,
         }
         .articulated()
         .map_err(anyhow::Error::msg)

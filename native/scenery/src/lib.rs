@@ -145,7 +145,7 @@ pub fn material_id(name: &str) -> u32 {
     match name {
         "walnut" | "oak" | "rosewood" => 1,
         "velvet" | "silk" => 2,
-        "linen" => 3,
+        "linen" | "canvas" => 3,
         "wax" => 4,
         "crystal" | "auto glass" => 5,
         "gilt" | "steel" | "aged bronze" => 6,

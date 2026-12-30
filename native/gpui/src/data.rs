@@ -657,9 +657,21 @@ impl Railway {
         }
     }
 }
+/// Only the native survey can authorize a placement. A deferred rule has
+/// checked its recipes, but its placeholder pivots occupy no space yet.
+#[derive(Default, Debug)]
+pub(crate) enum Placement {
+    #[default]
+    Explicit,
+    Pending(Vec<usize>),
+    Fitted,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
+    #[serde(skip)]
+    pub(crate) placement: Placement,
     pub w: Mood,
     pub edits: Vec<Edit>,
     pub moves: Vec<Move>,
@@ -731,12 +743,13 @@ impl Change {
         // A map function can share a rule with terrain, settlement and landmark
         // changes. Discover the final lots first, then replay once in a fresh
         // realm with only the requested groups. No JS callbacks leave the realm.
-        let evaluate = |lots: &str| {
+        let evaluate = |lots: &str, sites: &str| {
             native::evaluate(format!(
-                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow}},finiteNumber)"
+                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst siteSurvey={sites};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();poseBuilds();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow,plots:localBuilds.map(b=>w.props.indexOf(b.prop))}},finiteNumber)"
             ))
         };
-        let mut bytes = evaluate("null")?;
+        let mut lot_data = String::from("null");
+        let mut bytes = evaluate(&lot_data, "null")?;
         let mut expected = None;
         if bytes.starts_with(b"[") {
             use dream_scenery::vista::{Landscape, OUTSIDE};
@@ -768,7 +781,8 @@ impl Change {
             for rows in lots.values_mut() {
                 rows.sort_unstable_by_key(|p| p.0);
             }
-            bytes = evaluate(&js_data(serde_json::to_string(&lots)?)?)?;
+            lot_data = js_data(serde_json::to_string(&lots)?)?;
+            bytes = evaluate(&lot_data, "null")?;
             expected = Some(recipe);
         }
         #[derive(Deserialize)]
@@ -777,13 +791,47 @@ impl Change {
             origins: Vec<(Option<usize>, bool)>,
             #[serde(rename = "castSnow")]
             cast_snow: bool,
+            plots: Vec<usize>,
+        }
+        let decode = |b: &[u8]| {
+            serde_json::from_slice::<Evaluated>(b)
+                .map_err(|e| anyhow::anyhow!("Invalid world rule: {e}"))
+        };
+        let mut result = decode(&bytes)?;
+        if !result.plots.is_empty() {
+            // Run the same rule with resolved pivots. The first pass is a
+            // survey only. Never commit its edits, timers or event handlers.
+            let game = scene.context("buildHere needs a live room.")?;
+            let coords = game.find_builds(aim, &result.change.w.props, &result.plots, preparing)?;
+            let sites = js_data(serde_json::to_string(&coords)?)?;
+            let next = decode(&evaluate(&lot_data, &sites)?)?;
+            ensure!(
+                next.plots == result.plots
+                    && result.plots.iter().zip(&coords).all(|(&slot, &at)| {
+                        let before = &result.change.w.props[slot];
+                        next.change.w.props.get(slot).is_some_and(|p| {
+                            p.asset == before.asset
+                                && p.house == before.house
+                                && p.design == before.design
+                                && p.finish == before.finish
+                                && p.at() == Vec2::from_array(at)
+                        })
+                    }),
+                "Keep each buildHere design, orientation and anchor fixed during placement. Use resolved coordinates only for follow-up actions."
+            );
+            result = next;
+            result.change.placement = if preparing {
+                Placement::Pending(result.plots.clone())
+            } else {
+                Placement::Fitted
+            };
         }
         let Evaluated {
             change: mut v,
             origins,
             cast_snow,
-        } = serde_json::from_slice(&bytes)
-            .map_err(|e| anyhow::anyhow!("Invalid world rule: {e}"))?;
+            plots,
+        } = result;
         // A rule may insert the same JS reference twice. Only one resulting
         // prop can inherit the original instance.
         let mut before: Vec<_> = old.props.iter().chain(&old.removed).map(Some).collect();
@@ -840,10 +888,25 @@ impl Change {
         v.w.origin = old.origin;
         let snow = v.w.weather().snow();
         let frost = solid_impact && snow > 0. && (cast_snow || snow > old.weather().snow());
-        Ok((v.validated(old, preparing || frost)?, frost))
+        // Immediate placements have already meshed every surveyed recipe and
+        // checked exact design equality against the replay. A queued edit
+        // deliberately skips that survey until release.
+        let checked = if matches!(v.placement, Placement::Fitted) {
+            plots.as_slice()
+        } else {
+            &[]
+        };
+        Ok((
+            v.validate_after_survey(old, preparing || frost, checked)?,
+            frost,
+        ))
     }
 
     pub(crate) fn validated(self, old: &Mood, preparing: bool) -> Result<Self> {
+        self.validate_after_survey(old, preparing, &[])
+    }
+
+    fn validate_after_survey(self, old: &Mood, preparing: bool, checked: &[usize]) -> Result<Self> {
         let mut v = self;
         let w = &v.w;
         w.environment.validate().map_err(anyhow::Error::msg)?;
@@ -921,6 +984,9 @@ impl Change {
                         designed <= 4,
                         "Four custom designs fit in one layer, including removed items. Clear an old design first."
                     );
+                    if checked.contains(&slot) {
+                        continue;
+                    }
                     spec.validate_craft().map_err(|reason| {
                         let (list, index) = if slot < w.props.len() {
                             ("props", slot)

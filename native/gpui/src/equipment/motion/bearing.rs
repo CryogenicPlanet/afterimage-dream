@@ -190,6 +190,7 @@ fn asset(parts: Vec<Piece>) -> Option<Asset> {
         name: "Mount".into(),
         parts,
         suspended: true,
+        keep_origin: true,
     }
     .articulated()
     .ok()

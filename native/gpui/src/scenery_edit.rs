@@ -149,7 +149,7 @@ impl Alteration {
                 .matrix(Vec3::ZERO)
                 .abs_diff_eq(other.matrix(Vec3::ZERO), 1e-5)
     }
-    fn matrix(&self, base: Vec3) -> Mat4 {
+    pub(crate) fn matrix(&self, base: Vec3) -> Mat4 {
         let target = vec3(
             self.x.unwrap_or(base.x),
             base.y + self.lift.unwrap_or(0.),
