@@ -226,17 +226,15 @@ impl Joint {
             wave
         }
     }
-    /// Motion relative to the parent joint, or to the body without one.
-    fn matrix(&self, t: f32, rolled: f64, pose: Option<f32>) -> Mat4 {
+    /// Transform for an already-eased `wave`, rotation `angle` (radians) and unit `axis`.
+    #[inline]
+    fn transform(&self, wave: f32, angle: f32, axis: Vec3) -> Mat4 {
         let pivot = Vec3::from(self.pivot);
-        let wave = self.eased(pose.unwrap_or_else(|| {
-            (std::f32::consts::TAU * self.frequency * t + self.phase.to_radians()).sin()
-        }));
-        let angle = match self.roll {
-            Some(r) => (rolled / f64::from(r) % std::f64::consts::TAU) as f32,
-            None => (self.spin * t + self.swing * wave).to_radians(),
+        let q = if angle == 0. {
+            Quat::IDENTITY
+        } else {
+            Quat::from_axis_angle(axis, angle)
         };
-        let q = Quat::from_axis_angle(Vec3::from(self.axis).normalize(), angle);
         let scale = self
             .stowed
             .map_or(1. + self.pulse * wave, |rest| {
@@ -248,6 +246,27 @@ impl Joint {
             q,
             pivot - q * pivot * scale + Vec3::from(self.slide) * wave,
         )
+    }
+    /// Motion for an already-eased servo stroke wave (non-rolling, non-spinning).
+    #[inline]
+    fn stroke_matrix(&self, wave: f32, axis: Vec3) -> Mat4 {
+        self.transform(wave, (self.swing * wave).to_radians(), axis)
+    }
+    /// Motion relative to the parent joint, or to the body without one.
+    fn matrix(&self, t: f32, rolled: f64, pose: Option<f32>) -> Mat4 {
+        let wave = self.eased(pose.unwrap_or_else(|| {
+            (std::f32::consts::TAU * self.frequency * t + self.phase.to_radians()).sin()
+        }));
+        let angle = match self.roll {
+            Some(r) => (rolled / f64::from(r) % std::f64::consts::TAU) as f32,
+            None => (self.spin * t + self.swing * wave).to_radians(),
+        };
+        let axis = if angle == 0. {
+            Vec3::Y
+        } else {
+            Vec3::from(self.axis).normalize()
+        };
+        self.transform(wave, angle, axis)
     }
 }
 
@@ -643,6 +662,7 @@ struct Assembly {
     extent: Vec3,
     tris: usize,
     boxes: usize,
+    swept: std::cell::RefCell<Option<aisle::SweptCache>>,
 }
 
 impl Assembly {
@@ -658,6 +678,7 @@ impl Assembly {
                 // Three capped cylinders and up to two vertex jewels per edge.
                 tris: wire.edge_count() * (3 * 120 + 2 * 80),
                 boxes: 0,
+                swept: std::cell::RefCell::new(None),
             });
         }
         let mut meshes = vec![];
@@ -847,6 +868,7 @@ impl Assembly {
             extent,
             tris,
             boxes,
+            swept: std::cell::RefCell::new(None),
         })
     }
 }

@@ -830,6 +830,23 @@ impl Run {
         let initial = self.frames.is_empty();
         let mut k = 0;
         self.trucks.clear();
+        let mut stack_poses = [Mat4::IDENTITY; 16];
+        let mut heap_poses = Vec::new();
+        let joint_poses: &mut [Mat4] = if self.spec.joints.len() <= stack_poses.len() {
+            &mut stack_poses[..self.spec.joints.len()]
+        } else {
+            heap_poses.resize(self.spec.joints.len(), Mat4::IDENTITY);
+            &mut heap_poses
+        };
+        if !joint_poses.is_empty() {
+            linkage::poses(&self.spec.joints, joint_poses, |j| {
+                self.spec.joints[j].matrix(
+                    t,
+                    self.rolled,
+                    joint_pose_at(self.spec.pose, self.stroke.as_ref(), j),
+                )
+            });
+        }
         for i in 0..self.spec.count {
             let d = self.distance as f32 - i as f32 * self.spacing;
             let mut root = self.root(d, floor, t);
@@ -853,15 +870,7 @@ impl Run {
                 next(root);
             }
             for mesh in &self.model.meshes {
-                next(mesh.joint.map_or(root, |j| {
-                    root * linkage::matrix(&self.spec.joints, j, &|j| {
-                        self.spec.joints[j].matrix(
-                            t,
-                            self.rolled,
-                            joint_pose_at(self.spec.pose, self.stroke.as_ref(), j),
-                        )
-                    })
-                }));
+                next(mesh.joint.map_or(root, |j| root * joint_poses[j]));
             }
         }
         let ground_dynamic = floor.dynamic.get();

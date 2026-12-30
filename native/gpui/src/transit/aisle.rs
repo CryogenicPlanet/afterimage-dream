@@ -407,64 +407,195 @@ pub(super) fn swept_point(j: &super::Joint, posed: bool, yaw: glam::Quat, p: Vec
     }
 }
 
+#[inline]
+fn f32_key(v: f32) -> u32 {
+    (v + 0.).to_bits()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct JointKey {
+    parent: Option<usize>,
+    during: Option<[u32; 2]>,
+    stowed: Option<u32>,
+    pivot: [u32; 3],
+    axis: [u32; 3],
+    spin: u32,
+    roll: Option<u32>,
+    swing: u32,
+    slide: [u32; 3],
+    flex: u32,
+    pulse: u32,
+}
+
+impl JointKey {
+    fn from_joint(j: &super::Joint) -> Self {
+        let super::Joint {
+            parts: _,
+            parent,
+            mounted: _,
+            local: _,
+            during,
+            stowed,
+            pivot,
+            axis,
+            spin,
+            roll,
+            swing,
+            slide,
+            frequency: _,
+            phase: _,
+            flex,
+            pulse,
+            solid: _,
+        } = j;
+        Self {
+            parent: *parent,
+            during: during.map(|[a, b]| [f32_key(a), f32_key(b)]),
+            stowed: stowed.map(f32_key),
+            pivot: pivot.map(f32_key),
+            axis: axis.map(f32_key),
+            spin: f32_key(*spin),
+            roll: roll.map(f32_key),
+            swing: f32_key(*swing),
+            slide: slide.map(f32_key),
+            flex: f32_key(*flex),
+            pulse: f32_key(*pulse),
+        }
+    }
+}
+
+/// Cached per-mesh swept bounds (before whole-body `spec.spin`).
+pub(super) struct SweptCache {
+    yaw: u32,
+    posed: bool,
+    joints: Vec<JointKey>,
+    per_mesh: Vec<(Vec3, Vec3)>,
+}
+
+impl SweptCache {
+    fn build(spec: &super::Spec, meshes: &[super::Mesh]) -> Self {
+        let yaw = glam::Quat::from_rotation_y(spec.yaw.to_radians());
+        let mut strokes = vec![None; meshes.len()];
+        linkage::stroke_bounds_all(spec, meshes, yaw, &mut strokes);
+        let per_mesh = meshes
+            .iter()
+            .zip(strokes)
+            .map(|(mesh, stroke)| stroke.unwrap_or_else(|| swept_mesh_non_stroke(spec, mesh, yaw)))
+            .collect();
+        Self {
+            yaw: f32_key(spec.yaw),
+            posed: spec.pose.is_some(),
+            joints: spec.joints.iter().map(JointKey::from_joint).collect(),
+            per_mesh,
+        }
+    }
+
+    fn matches(&self, spec: &super::Spec) -> bool {
+        self.yaw == f32_key(spec.yaw)
+            && self.posed == spec.pose.is_some()
+            && self.joints.len() == spec.joints.len()
+            && self
+                .joints
+                .iter()
+                .zip(&spec.joints)
+                .all(|(k, j)| *k == JointKey::from_joint(j))
+    }
+}
+
+fn apply_spin(spin: f32, mut lo: Vec3, mut hi: Vec3) -> (Vec3, Vec3) {
+    if spin != 0. {
+        let extent = lo.abs().max(hi.abs());
+        let r = extent.x.hypot(extent.z);
+        lo.x = -r;
+        lo.z = -r;
+        hi.x = r;
+        hi.z = r;
+    }
+    (lo, hi)
+}
+
+fn swept_mesh_non_stroke(spec: &super::Spec, mesh: &super::Mesh, yaw: glam::Quat) -> (Vec3, Vec3) {
+    let joint = mesh.joint.map(|i| &spec.joints[i]);
+    let half = mesh.half + Vec3::new(0.8, 0., 0.6) * joint.map_or(0., |j| j.flex);
+    let mut a = Vec3::splat(f32::INFINITY);
+    let mut b = -a;
+    let mut include = |p: Vec3| {
+        let (l, h) = joint.map_or((p, p), |j| swept_point(j, spec.pose.is_some(), yaw, p));
+        a = a.min(l);
+        b = b.max(h);
+    };
+    if joint.is_some_and(|j| j.roll.is_some()) {
+        // Sweeping the corners of a wheel's box would lift its
+        // tread above the aisle. Sweep the mesh around its axle.
+        for v in mesh.model.parts.iter().flat_map(|p| &p.vertices) {
+            include(yaw * Vec3::from(v.position));
+        }
+    } else {
+        for p in corners(mesh.center, half) {
+            include(yaw * p);
+        }
+    }
+    if let Some(i) = mesh.joint {
+        (a, b) = linkage::carried_bounds(spec, i, mesh.center, half, yaw, (a, b));
+    }
+    (a, b)
+}
+
 impl super::Assembly {
     pub(super) fn swept_bounds(&self, spec: &super::Spec) -> (Vec3, Vec3) {
         self.swept_meshes(spec, &self.meshes)
     }
 
     pub(super) fn swept_meshes(&self, spec: &super::Spec, meshes: &[super::Mesh]) -> (Vec3, Vec3) {
+        if let super::Body::Wire(wire) = &spec.body {
+            let yaw = glam::Quat::from_rotation_y(spec.yaw.to_radians());
+            let radius = self.extent - wire.center().abs();
+            return apply_spin(
+                spec.spin,
+                yaw * wire.center() - radius,
+                yaw * wire.center() + radius,
+            );
+        }
+        if meshes.is_empty() {
+            return apply_spin(
+                spec.spin,
+                Vec3::splat(f32::INFINITY),
+                Vec3::splat(f32::NEG_INFINITY),
+            );
+        }
+        let mut slot = self.swept.borrow_mut();
+        if slot.as_ref().is_none_or(|c| !c.matches(spec)) {
+            *slot = Some(SweptCache::build(spec, &self.meshes));
+        }
+        let cache = slot.as_ref().unwrap();
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
-        let yaw = glam::Quat::from_rotation_y(spec.yaw.to_radians());
-        if let super::Body::Wire(wire) = &spec.body {
-            let radius = self.extent - wire.center().abs();
-            lo = yaw * wire.center() - radius;
-            hi = yaw * wire.center() + radius;
-        }
-        for mesh in meshes {
-            let joint = mesh.joint.map(|i| &spec.joints[i]);
-            let flex = joint.map_or(0., |j| j.flex);
-            let half = mesh.half + Vec3::new(0.8, 0., 0.6) * flex;
-            if let Some(i) = mesh.joint
-                && let Some((a, b)) = linkage::stroke_bounds(spec, i, mesh.center, half, yaw)
-            {
+        if std::ptr::eq(meshes.as_ptr(), self.meshes.as_ptr()) && meshes.len() == self.meshes.len()
+        {
+            for &(a, b) in &cache.per_mesh {
                 lo = lo.min(a);
                 hi = hi.max(b);
-                continue;
             }
-            let mut a = Vec3::splat(f32::INFINITY);
-            let mut b = -a;
-            let mut include = |p: Vec3| {
-                let (l, h) = joint.map_or((p, p), |j| swept_point(j, spec.pose.is_some(), yaw, p));
-                a = a.min(l);
-                b = b.max(h);
-            };
-            if joint.is_some_and(|j| j.roll.is_some()) {
-                // Sweeping the corners of a wheel's box would lift its
-                // tread above the aisle. Sweep the mesh around its axle.
-                for v in mesh.model.parts.iter().flat_map(|p| &p.vertices) {
-                    include(yaw * Vec3::from(v.position));
-                }
-            } else {
-                for p in corners(mesh.center, half) {
-                    include(yaw * p);
-                }
+        } else {
+            for mesh in meshes {
+                let (a, b) = self
+                    .meshes
+                    .iter()
+                    .position(|m| m.id == mesh.id)
+                    .map(|i| cache.per_mesh[i])
+                    .unwrap_or_else(|| {
+                        let yaw = glam::Quat::from_rotation_y(spec.yaw.to_radians());
+                        let half = mesh.half
+                            + Vec3::new(0.8, 0., 0.6) * mesh.joint.map_or(0., |i| spec.joints[i].flex);
+                        mesh.joint
+                            .and_then(|i| linkage::stroke_bounds(spec, i, mesh.center, half, yaw))
+                            .unwrap_or_else(|| swept_mesh_non_stroke(spec, mesh, yaw))
+                    });
+                lo = lo.min(a);
+                hi = hi.max(b);
             }
-            if let Some(i) = mesh.joint {
-                (a, b) = linkage::carried_bounds(spec, i, mesh.center, half, yaw, (a, b));
-            }
-            lo = lo.min(a);
-            hi = hi.max(b);
         }
-        if spec.spin != 0. {
-            let extent = lo.abs().max(hi.abs());
-            let r = extent.x.hypot(extent.z);
-            lo.x = -r;
-            lo.z = -r;
-            hi.x = r;
-            hi.z = r;
-        }
-        (lo, hi)
+        apply_spin(spec.spin, lo, hi)
     }
 }
 

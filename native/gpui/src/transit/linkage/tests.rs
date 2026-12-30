@@ -434,3 +434,234 @@ fn the_brief_gives_the_architect_working_examples() {
     }
     assert!(width(&g, "Together") < 1. && width(&g, "Staged") < 1.);
 }
+
+#[test]
+fn sixteen_joint_stroke_bounds_stay_conservative_and_snug() {
+    let cases = [
+        (
+            "uniform16",
+            r#"
+                const n=16, span=.25;
+                const pts=Array.from({length:n+1},(_,i)=>[(i-n/2)*span,1.0,0]);
+                animate('Deep',[
+                    box('metal',[0,2.1,0],[n*span+.2,.08,.12]),
+                    chain(pts,to=>box('wood',[to[0]/2,0,0],[span-.02,1.8,.04]),{axis:[0,1,0],fold:80,solid:true})
+                ],[0,0,1.5],{ground:false,face:false,solid:true,pose:0,yaw:25});
+            "#,
+            0.15,
+        ),
+        (
+            "staged16",
+            r#"
+                const n=16, span=.25;
+                const pts=Array.from({length:n+1},(_,i)=>[(i-n/2)*span,1.0,0]);
+                animate('Deep',
+                    chain(pts,to=>box('wood',[to[0]/2,0,0],[span-.02,1.8,.04]),i=>({
+                        axis:[0,1,0],swing:i===0?80:(i%2?-160:160),during:[i/n,(i+1)/n],solid:true
+                    })),
+                [0,0,1.5],{ground:false,face:false,solid:true,pose:0});
+            "#,
+            0.15,
+        ),
+        (
+            "reversed_and_stowed",
+            r#"
+                const n=16, span=.15;
+                const pts=Array.from({length:n+1},(_,i)=>[(i-n/2)*span,1.0,0]);
+                animate('Deep',
+                    chain(pts,to=>box('wood',[to[0]/2,0,0],[span-.02,1.6,.04]),i=>({
+                        axis:[0,1,0],swing:i===0?60:(i%2?-120:120),
+                        slide:[0.05,0,0.03],
+                        during:i%2?[(i+5)/(n+4),i/(n+4)]:[i/(n+4),(i+5)/(n+4)],
+                        stowed:i===15?0.25:undefined,
+                        pulse:i===0?0.1:0,
+                        flex:i===15?0.2:0,
+                        solid:i<15
+                    })),
+                [0,0,1.5],{ground:false,face:false,solid:true,pose:0,yaw:35});
+            "#,
+            0.35,
+        ),
+        (
+            "star16_narrow_windows",
+            r#"
+                const root = joint(box('metal', [0, 1, 0], [.2, .2, .2]), {
+                    pivot: [0, 1, 0], axis: [0, 1, 0], swing: 1
+                });
+                const arms = Array.from({length: 15}, (_, i) => {
+                    const start = i / 16;
+                    return joint(box('brass', [2, 1, 0], [4, .08, .08]), {
+                        parent: root, pivot: [0, 1, 0], axis: [0, 1, 0],
+                        swing: 360, during: [start, start + 0.0101]
+                    });
+                });
+                animate('Deep', [root, ...arms], [0, 0, 1.5], {
+                    ground: false, face: false, solid: false, pose: 0, yaw: 15
+                });
+            "#,
+            0.15,
+        ),
+    ];
+    for (label, js, slack) in cases {
+        let mut g = hall();
+        edit(&mut g, js);
+        let spec = run(&g, "Deep").spec.clone();
+        let model = Assembly::build(&spec, 1, Detail::Near).unwrap();
+        let (all_lo, all_hi) = model.swept_bounds(&spec);
+        let per_mesh: Vec<_> = model
+            .meshes
+            .iter()
+            .map(|m| model.swept_meshes(&spec, std::slice::from_ref(m)))
+            .collect();
+        let mut union_lo = Vec3::splat(f32::INFINITY);
+        let mut union_hi = Vec3::splat(f32::NEG_INFINITY);
+        for &(a, b) in &per_mesh {
+            union_lo = union_lo.min(a);
+            union_hi = union_hi.max(b);
+        }
+        assert!(
+            all_lo.abs_diff_eq(union_lo, 1e-5) && all_hi.abs_diff_eq(union_hi, 1e-5),
+            "{label}: swept_bounds ({all_lo}, {all_hi}) != union ({union_lo}, {union_hi})"
+        );
+        let yaw_q = Quat::from_rotation_y(spec.yaw.to_radians());
+        for (mi, m) in model.meshes.iter().enumerate() {
+            let Some(i) = m.joint else { continue };
+            let half = m.half + Vec3::new(0.8, 0., 0.6) * spec.joints[i].flex;
+            if let Some((s_lo, s_hi)) = stroke_bounds(&spec, i, m.center, half, yaw_q) {
+                let (b_lo, b_hi) = per_mesh[mi];
+                assert!(
+                    b_lo.abs_diff_eq(s_lo, 1e-5) && b_hi.abs_diff_eq(s_hi, 1e-5),
+                    "{label} mesh {mi}: batched ({b_lo}, {b_hi}) != single ({s_lo}, {s_hi})"
+                );
+            }
+        }
+
+        let mut samples: Vec<f32> = (0..=400).map(|k| k as f32 / 400.).collect();
+        for j in &spec.joints {
+            if let Some([a, b]) = j.during {
+                for k in 0..=80 {
+                    samples.push(a + (b - a) * (k as f32 / 80.));
+                }
+            }
+        }
+        let yaw = Mat4::from_rotation_y(spec.yaw.to_radians());
+        let mut seen = [Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)];
+        let mut joint_poses = vec![Mat4::IDENTITY; spec.joints.len()];
+        for u in samples {
+            super::poses(&spec.joints, &mut joint_poses, |j| {
+                spec.joints[j].matrix(0., 0., Some(u))
+            });
+            for (mi, m) in model.meshes.iter().enumerate() {
+                let at = m.joint.map_or(yaw, |i| yaw * joint_poses[i]);
+                let (m_lo, m_hi) = per_mesh[mi];
+                for v in m.model.parts.iter().flat_map(|p| &p.vertices) {
+                    let p = at.transform_point3(v.position.into());
+                    seen = [seen[0].min(p), seen[1].max(p)];
+                    assert!(
+                        p.cmpge(m_lo - 1e-4).all() && p.cmple(m_hi + 1e-4).all(),
+                        "{label} mesh {mi} at u={u}: {p} outside {m_lo} {m_hi}"
+                    );
+                    assert!(
+                        p.cmpge(all_lo - 1e-4).all() && p.cmple(all_hi + 1e-4).all(),
+                        "{label} all at u={u}: {p} outside {all_lo} {all_hi}"
+                    );
+                }
+            }
+        }
+        let extra = (seen[0] - all_lo).max(all_hi - seen[1]).max_element();
+        assert!(
+            extra < slack,
+            "{label}: {extra} m of slack, {seen:?} in {all_lo} {all_hi}"
+        );
+    }
+}
+
+#[test]
+fn swept_cache_reuses_invariant_motion_and_invalidates_on_kinematic_changes() {
+    let mut g = hall();
+    edit(&mut g, FOLDING);
+    let base_spec = run(&g, "Partition").spec.clone();
+    let model = Assembly::build(&base_spec, 1, Detail::Near).unwrap();
+
+    let single = model.swept_meshes(&base_spec, std::slice::from_ref(&model.meshes[3]));
+    let full = model.swept_bounds(&base_spec);
+    assert_eq!(
+        single,
+        model.swept_meshes(&base_spec, std::slice::from_ref(&model.meshes[3]))
+    );
+    assert_eq!(full, model.swept_bounds(&base_spec));
+
+    // Changing only pose target value preserves swept bounds (still posed).
+    let mut posed_other = base_spec.clone();
+    posed_other.pose = Some(1.);
+    assert_eq!(full, model.swept_bounds(&posed_other));
+
+    // Changing spec.spin applies whole-body rotation envelope on top of cached per-mesh bounds.
+    let mut spun = base_spec.clone();
+    spun.spin = 90.;
+    let spun_fresh = Assembly::build(&spun, 1, Detail::Near)
+        .unwrap()
+        .swept_bounds(&spun);
+    assert_eq!(model.swept_bounds(&spun), spun_fresh);
+    assert_eq!(model.swept_bounds(&base_spec), full);
+
+    // Changing yaw invalidates cache and matches fresh Assembly.
+    let mut turned = base_spec.clone();
+    turned.yaw = 42.;
+    let turned_fresh = Assembly::build(&turned, 1, Detail::Near)
+        .unwrap()
+        .swept_bounds(&turned);
+    let turned_cached = model.swept_bounds(&turned);
+    assert!(
+        turned_cached.0.abs_diff_eq(turned_fresh.0, 1e-5)
+            && turned_cached.1.abs_diff_eq(turned_fresh.1, 1e-5)
+    );
+    assert!(!turned_cached.0.abs_diff_eq(full.0, 1e-2));
+
+    // Switching pose Some -> None invalidates cache and matches fresh Assembly.
+    let mut unposed = base_spec.clone();
+    unposed.pose = None;
+    let unposed_fresh = Assembly::build(&unposed, 1, Detail::Near)
+        .unwrap()
+        .swept_bounds(&unposed);
+    assert_eq!(model.swept_bounds(&unposed), unposed_fresh);
+
+    // Mutating joint swing on the same Assembly invalidates cache.
+    let mut tighter = base_spec.clone();
+    tighter.joints[1].swing = -40.;
+    let tighter_fresh = Assembly::build(&tighter, 1, Detail::Near)
+        .unwrap()
+        .swept_bounds(&tighter);
+    assert_eq!(model.swept_bounds(&tighter), tighter_fresh);
+}
+
+#[test]
+fn linear_poses_match_recursive_matrix_across_copies() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        r#"
+            const n=16, span=.15;
+            const pts=Array.from({length:n+1},(_,i)=>[(i-n/2)*span,1.0,0]);
+            animate('Chain',
+                chain(pts,to=>box('wood',[to[0]/2,0,0],[span-.02,1.2,.04]),{axis:[0,1,0],swing:45,stagger:25}),
+                [[-3,0,2],[3,0,2]],{ground:false,face:false,solid:false,count:4,spacing:0.4,speed:1.0,travel:'shuttle'});
+        "#,
+    );
+    for _ in 0..20 {
+        g.tick();
+        let r = run(&g, "Chain");
+        connected(r);
+        let t = r.age.max(0.) as f32;
+        let mut linear = vec![Mat4::IDENTITY; r.spec.joints.len()];
+        super::poses(&r.spec.joints, &mut linear, |j| {
+            r.spec.joints[j].matrix(t, r.rolled, None)
+        });
+        for (i, &got) in linear.iter().enumerate() {
+            let expected = matrix(&r.spec.joints, i, &|j| {
+                r.spec.joints[j].matrix(t, r.rolled, None)
+            });
+            assert!(got.abs_diff_eq(expected, 1e-6), "joint {i}: {got} vs {expected}");
+        }
+    }
+}
