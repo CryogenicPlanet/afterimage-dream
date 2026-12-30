@@ -22,7 +22,8 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 | Click, mouse | Capture and look around. Arrow keys also work. |
 | WASD, Shift, Space | Walk, sprint, jump. |
 | Hold C | Duck for a closer look at a table or to drop out of sight behind cover. You can move slowly and use a tool. |
-| X, V | X stows or draws. V or a captured left click uses your item. Hold either trigger for automatic fire. |
+| Q | In the hotel, aim at a loose object within 2.35 m to pick it up. Q drops it again. Outside, use the nearby lift or waterwheel. |
+| X, V | V or a captured left click throws what you are carrying. X stows or draws a tool. V or a captured left click uses your item. Hold either trigger for automatic fire. |
 | E | Talk to a named guest or inspect the object you face. Aim down to inspect near someone. |
 | Tab | Change the world privately. |
 | Enter, Escape | Send or cancel. The text field accepts paste and system text input. |
@@ -63,6 +64,28 @@ In Tab, try “give me a lantern” or “make a pocket orrery that toggles snow
 
 Try “give me a two-handed automatic rifle with a wooden stock” or “make a brass launcher whose shots break the wall.” The Architect writes geometry and trigger behavior. Automatic fire uses the dream clock. A launcher can fire a projectile that travels through the room before the effect runs. Both have to clear cover at the muzzle. Aim at the plaster beside a door to cut another way through.
 
+### Make a throw or start a chain reaction
+
+Try *Put a heavy blue glass ball in my hand and stand six wooden pins in a triangle down the aisle*. A loose object stays in the simulation as you carry it. It can bump into the door on the way through. Aim down with **C** held and press **Q** to retrieve a ball from the floor. Picking up a body stows a drawn tool automatically.
+
+To try the throw directly, paste this line into Tab.
+
+```js
+js: holdHere("Pearl", oval("glass#2266BB",[0,.12,0],[.24,.24,.24]), {mass:3,collider:"sphere"})
+```
+
+For a set, `buildGroup` keeps the offsets in metres and turns the whole layout together. Try this in a clear aisle.
+
+```js
+js: const tiles=buildGroup(Array.from({length:8},(_,i)=>({
+  name:"Fin "+i, parts:[box("wood",[0,.12,0],[.075,.24,.028],.003)],
+  at:[(i-3.5)*.12,0], yaw:90, loose:true
+})),{yaw:90})
+tipToward(tiles[0],tiles[1])
+```
+
+Only the first tile gets a push. The rest fall through contact. Set `loose` to an object with mass, friction, restitution, spin or velocity for individual pieces. For a single prop use `loose(p,options)`. Each loose design must fit within 80 cm on each axis, 24 parts and 8,000 triangles. Use a sphere for balls and the default convex hull for other shapes. The layer can accommodate up to 12 small designs or four heavy ones, subject to the combined geometry limits.
+
 ### Program a tool
 
 The live Architect can write a shape and a new click action in one JavaScript rule. This is a compact version of an orrery it made in a playtest. Paste the whole block into Tab, including `js:`, to run this version directly.
@@ -83,6 +106,8 @@ js: wield("Pocket orrery", [
 Each click runs the function body in a fresh, bounded JavaScript context. It sees the current `dream.time`, `dream.guests`, `player` and `hit`. Use `hit.who` for a visible person, `hit.contact` to distinguish a surface from empty air, and `hit.uses` for the number of prior clicks. Use `guest("the groom")` to read Julian's current position and condition, `igniteGuest("Julian")` for his clothes, and `ignite(x,z,y)` for a fixed spot. When a request points at something, `ahead(3)` uses the view from submission. Every click takes a new aim.
 
 For a newly invented firearm, pass `firearm({rate:9,impulse:.78})` as the third argument of `wield`, alongside a fourth argument like `{length:.9,grip:[0,-.08,.15],muzzle:[0,0,-.5]}`. Supply contact points in original design units, with +Y up and −Z forward. Rate 0 is single fire. A positive rate sets shots per dream second. Recoil, flashes, casing movement and the shot are handled together. For a projectile instead, use a click body such as `launch({speed:22,gravity:0,trail:'jet'},'blast(hit,3)')`. The impact body gets the new contact. It can also ignite a moving surface with `igniteSurface(hit)`.
+
+For a striking tool pass `swing("sweep",.7)` as the third argument to `wield`. Other strokes are `"chop"` and `"thrust"`. Build the shaft down −Z and set the muzzle at the striking head. Aim at the bowl of a glass to tip it, then try a harder blow. Contact is measured at the instant of the strike. Hold **C** to reach the floor with a short tool.
 
 For a working light add `beam:true` in the fourth argument to `wield`, or give it `beam:{color:0xffda98,range:8,angle:6,power:1}`. Range starts at the emitter. The light stays on while the tool is drawn. The click callback can use `hit` to act on the illuminated target. Stow the tool to put out the light.
 
@@ -113,6 +138,8 @@ fresh sandbox, so use `self` and `hit` inside them, never captured variables.
 To push things from a tool action, call `impulse(hit,2.7,1.2)`. Negative force
 pulls toward the tool. Whether a chair tilts or slides depends on the impact.
 
+To attach a real light to a prop, call `spotlight(p,{from:[0,1,0],to:[0,0,3],mounted:true})`. The offsets turn with the prop. Use `interact(p,{label:"Switch lamp",onUse:"self.light()"})` for a switch. A guest name or an XYZ anchor also works as a spotlight target. The room can have two active spotlights plus the hand beam.
+
 ### Stop one person's clock
 
 Try *Give me a flashlight that freezes the person I shine it on. Another
@@ -130,7 +157,9 @@ person actually hit. A role or a `guest(...)` reference works too.
 Try *Build me a brass colonnade with a stage I can ride up and back down*.
 Terra can combine a stationary frame, a moving platform and a button.
 This shorter version uses the frame itself as the button. Step inside,
-look at a column and press **E**. Press again mid-stroke to reverse.
+press **E** and press again mid-stroke to reverse. While riding, you can
+look across the room. A person or control directly under the reticle
+still takes priority over the platform.
 
 ```js
 const p=buildHere("Stage",[-1.15,1.15].flatMap(x=>[-1,0,1].map(z=>
@@ -149,12 +178,15 @@ interact(p,{label:"Raise stage",onUse:
 `buildHere` measures the assembly, including solid moving parts, and fits
 it near the player. Its local front faces +Z. `walkIn(p,[x,z],top)` requests
 a clear way in and room to stand at the highest foot level. Use `craft`
-for a fixed location. One rule can place up to four new assemblies.
+for a fixed location. One rule can request four independent
+placements. A group of pieces takes one placement.
 
 Use `socket(pivot,parts,{axis,swing})` for a hinge with parts drawn relative
 to the pivot. Use `during:[0,.45]` on a lid and `during:[.45,1]` on the
 mechanism beneath it to open the lid first. The same timing closes them
 in reverse. `around(n,pivot,axis,parts)` makes radial copies on any axis.
+
+For a continuous articulated run, use `chain(points,(to,i)=>parts,{axis:[0,1,0],fold:80,solid:true})` inside `animate`. Give it the successive hinge points at rest. Draw each panel from its hinge at the local origin to the vector `to`. A servo folds alternate panels in opposite directions and their pivots travel together. See the [working screen](src/transit/linkage/folding.js).
 
 ### Put an object on a table
 
