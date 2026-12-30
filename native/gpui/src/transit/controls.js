@@ -17,8 +17,14 @@ function motionBody(source){
   if(Array.isArray(source?.vertices))return {body:source,joints:[],solid:false}
   if(typeof source==="string")return {body:source.toLowerCase(),joints:[]}
   if(!Array.isArray(source))source=[source]
-  const all=source.flat(5)
-  return {body:all.filter(p=>!p.articulation),joints:all.filter(p=>p.articulation).map(p=>p.articulation)}
+  const all=source.flat(5), linked=all.filter(p=>p.articulation)
+  return {body:all.filter(p=>!p.articulation),joints:linked.map(({articulation:a},i)=>{
+    if(a.parent==null||typeof a.parent==="number")return a
+    // Copy, so one set of joints can be animated more than once.
+    const parent=linked.indexOf(a.parent)
+    if(parent<0||parent>=i)throw Error("Put each parent joint before its child in the same parts array. For copies of a linked group, build every group with its own joints in a loop.")
+    return {...a,parent}
+  })}
 }
 // Keep existing motion geometry on the Rust side until a rule reads or mutates it.
 // Runs before mounts and priorMotion so they capture proxy object identity.
@@ -612,6 +618,34 @@ function hinges(sockets,build,{stagger=0,phase=0,...motion}={}) {
         if(!projectionPoint(p,3))throw Error("Use XYZ sockets.");
         return joint(build(p,i),{mounted:true,...motion,pivot:p,phase:phase+stagger*i});
     });
+}
+
+// Links that carry one another. Part i is drawn from its hinge at [0,0,0] to
+// the next hinge at `to`. A fold turns alternate links to either side, so
+// equal spans keep every second hinge on the original line.
+function chain(points,build,motion={}) {
+    if(!Array.isArray(points)||points.length<2||points.length>17||
+        ![...points].every(p=>projectionPoint(p,3))||typeof build!=="function")
+        throw Error("Use chain([[x,y,z],...],(to,i)=>parts,{axis,fold}) with 2–17 hinge points in the body frame.");
+    const links=[];
+    for(let i=0;i<points.length-1;i++){
+        const cfg=typeof motion==="function"?motion(i):motion;
+        if(!cfg||typeof cfg!=="object"||Array.isArray(cfg))
+            throw Error("Use a motion object for each link.");
+        const {fold,stagger=0,...own}=cfg;
+        if(!Number.isFinite(stagger)||(own.phase!==undefined&&!Number.isFinite(own.phase))||
+            !Number.isFinite((own.phase??0)+stagger*i))
+            throw Error("Use finite phase and stagger angles for each link.");
+        if(fold!==undefined){
+            if(!Number.isFinite(fold)||Math.abs(fold)>90||own.swing!==undefined)
+                throw Error("Use fold within ±90° in place of swing.");
+            own.swing=i?(i%2?-2:2)*fold:fold;
+        }
+        if(stagger)own.phase=(own.phase??0)+stagger*i;
+        if(i)own.parent=links[i-1];
+        links.push(socket(points[i],build(points[i+1].map((v,k)=>v-points[i][k]),i),own));
+    }
+    return links;
 }
 
 // Plain numbers are serialized once.

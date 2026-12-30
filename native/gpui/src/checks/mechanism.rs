@@ -1027,3 +1027,27 @@ fn retime_unmounts_and_parent_scale_rescales_mounted_lift() {
         .unwrap();
     assert!(loose["mount"].is_null(), "{loose}");
 }
+
+#[test]
+fn rider_can_work_the_deck_without_staring_at_the_floor() {
+    let mut g = hall();
+    edit(&mut g, r#"
+        const p=craft('Lift',0,3.25,[box('metal',[0,.04,0],[1.65,.08,1.65])]);
+        animate('Deck',[joint([box('wood',[0,.09,0],[1.5,.18,1.5])],{pivot:[0,0,0],slide:[0,1,0],solid:true})],[0,0,3.25],{mount:p,pose:0,solid:true});
+        interact(p,{label:'Ride',state:0,onUse:"self.state^=1;servo('Deck',self.state)"});
+    "#);
+    focus(&mut g, 0., 1.63, 1.);
+    assert!(g.mechanism_label().is_none());
+    g.camera.p = vec2(0.,3.25);
+    g.feet = 0.18;
+    focus(&mut g,0.,1.63,0.);
+    assert_eq!(g.mechanism_label(),Some("Ride"));
+    assert!(g.use_fixture());
+    advance(&mut g, 1.4);
+    assert!(g.feet > 1.1, "feet {} / {}",g.feet,g.speech);
+    assert!(g.use_fixture());
+    advance(&mut g,1.4);
+    assert!((g.feet-0.18).abs()<0.01);
+    g.feet = 0.45;
+    assert!(g.mechanism_label().is_none(), "jumped off");
+}

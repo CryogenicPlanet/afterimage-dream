@@ -854,11 +854,13 @@ impl Run {
             }
             for mesh in &self.model.meshes {
                 next(mesh.joint.map_or(root, |j| {
-                    root * self.spec.joints[j].matrix(
-                        t,
-                        self.rolled,
-                        joint_pose_at(self.spec.pose, self.stroke.as_ref(), j),
-                    )
+                    root * linkage::matrix(&self.spec.joints, j, &|j| {
+                        self.spec.joints[j].matrix(
+                            t,
+                            self.rolled,
+                            joint_pose_at(self.spec.pose, self.stroke.as_ref(), j),
+                        )
+                    })
                 }));
             }
         }
@@ -1403,6 +1405,7 @@ fn independent_aisle_shuttles_keep_room_to_pass() {
 fn stowed_joint_uses_wave_and_matrix_stays_positive_invertible() {
     let joint = Joint {
         parts: vec![],
+        parent: None,
         mounted: true,
         local: true,
         during: None,

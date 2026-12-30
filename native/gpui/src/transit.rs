@@ -6,6 +6,7 @@ mod clearance;
 mod contact;
 mod hyperwire;
 pub(crate) mod intent;
+mod linkage;
 mod motion;
 #[cfg(test)]
 mod rolling;
@@ -116,6 +117,10 @@ fn flag<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::E
 #[serde(deny_unknown_fields)]
 struct Joint {
     parts: Vec<Piece>,
+    /// An earlier joint of this assembly that carries this one. Pivots, axes
+    /// and slides all stay in the shared rest frame of the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<usize>,
     #[serde(default)]
     mounted: bool,
     /// Socket geometry is authored relative to the hinge, including radial
@@ -212,17 +217,21 @@ impl Joint {
         }
         Ok(())
     }
-    fn matrix(&self, t: f32, rolled: f64, pose: Option<f32>) -> Mat4 {
-        let pivot = Vec3::from(self.pivot);
-        let wave = pose.unwrap_or_else(|| {
-            (std::f32::consts::TAU * self.frequency * t + self.phase.to_radians()).sin()
-        });
-        let wave = if let Some([start, end]) = self.during {
+    /// This joint's own share of the common stroke.
+    fn eased(&self, wave: f32) -> f32 {
+        if let Some([start, end]) = self.during {
             let u = ((wave - start) / (end - start)).clamp(0., 1.);
             u * u * (3. - 2. * u)
         } else {
             wave
-        };
+        }
+    }
+    /// Motion relative to the parent joint, or to the body without one.
+    fn matrix(&self, t: f32, rolled: f64, pose: Option<f32>) -> Mat4 {
+        let pivot = Vec3::from(self.pivot);
+        let wave = self.eased(pose.unwrap_or_else(|| {
+            (std::f32::consts::TAU * self.frequency * t + self.phase.to_radians()).sin()
+        }));
         let angle = match self.roll {
             Some(r) => (rolled / f64::from(r) % std::f64::consts::TAU) as f32,
             None => (self.spin * t + self.swing * wave).to_radians(),
@@ -435,6 +444,7 @@ pub fn validate(specs: &[Spec]) -> Result<(), &'static str> {
             j.validate()?;
             parts += j.parts.len();
         }
+        linkage::validate(&s.joints)?;
         match &s.body {
             Body::Kit(k)
                 if !dream_scenery::KINDS.contains(&k.as_str())
@@ -715,6 +725,16 @@ impl Assembly {
             .articulated()
             .map_err(anyhow::Error::msg)
         };
+        // Seat a hinge on whatever carries it, the body or another joint.
+        let bearings = |parent: Option<usize>| {
+            s.joints
+                .iter()
+                .filter(move |j| j.mounted && j.slide == [0.; 3] && j.parent == parent)
+                .map(|j| dream_scenery::mount::Socket {
+                    pivot: j.pivot,
+                    axle: (j.spin != 0. || j.roll.is_some()).then_some(j.axis),
+                })
+        };
         let mut fills = Vec::new();
         let body = usize::from(!matches!(&s.body, Body::Built(parts) if parts.is_empty()));
         match &s.body {
@@ -730,15 +750,7 @@ impl Assembly {
                 let (rigid, loose) = Fill::split(parts).map_err(anyhow::Error::msg)?;
                 fills.extend(loose.into_iter().map(|f| (0, f)));
                 let mut body = built(&rigid)?;
-                let bearings = s
-                    .joints
-                    .iter()
-                    .filter(|j| j.mounted && j.slide == [0.; 3])
-                    .map(|j| dream_scenery::mount::Socket {
-                        pivot: j.pivot,
-                        axle: (j.spin != 0. || j.roll.is_some()).then_some(j.axis),
-                    });
-                dream_scenery::mount::fit(&mut body, bearings);
+                dream_scenery::mount::fit(&mut body, bearings(None));
                 add(body, None, s.solid)?;
             }
             _ => {}
@@ -773,6 +785,7 @@ impl Assembly {
                     b[2] += offset.z;
                 }
             }
+            dream_scenery::mount::fit(&mut mesh, bearings(Some(i)));
             add(mesh, Some(i), s.solid && j.solid == Some(true))?;
         }
         let mut fill_hasher = std::collections::hash_map::DefaultHasher::new();
@@ -797,6 +810,16 @@ impl Assembly {
             m.radius = m_hi.distance(m_lo) * 0.5;
             mesh_idx.hash(&mut fill_hasher);
             fill.hash_state(&mut fill_hasher);
+        }
+        for m in &meshes {
+            ensure!(
+                m.joint.is_none_or(|i| {
+                    let bend = Vec3::new(0.8, 0., 0.6) * s.joints[i].flex;
+                    linkage::within_reach(&s.joints, i, m.center, m.half + bend)
+                }),
+                "Linked joints in {} can reach over 16 m from the body. Use fewer or shorter links, or less slide.",
+                s.name
+            );
         }
         let fill_sig = if fills.is_empty() {
             0

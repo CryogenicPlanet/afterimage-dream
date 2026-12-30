@@ -1,7 +1,7 @@
 //! A control lives on a prop, including its changing state. The contact is
 //! sampled by the same rays as a shot. Never re-pick by name or position
 //! after a projectile has already changed the scene.
-use crate::{contact::Sight, data::Mood, game::Game};
+use crate::{contact::{Hit,Sight,Surface}, data::Mood, game::Game};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -126,8 +126,34 @@ impl Game {
             return None;
         }
         let s = self.sightline(2.65);
-        s.prop(self)?.mechanism.as_ref()?.on_use.as_ref()?;
-        Some(s)
+        let responds = |s: &Sight| {
+            s.prop(self).and_then(|p| p.mechanism.as_ref()).is_some_and(|m| m.on_use.is_some())
+        };
+        if responds(&s) {
+            return Some(s);
+        }
+        // A moving deck can have its switch at the rider's feet. Keep
+        // aimed controls, conversations and authored actions accessible.
+        if !self.fleet.supported(self.camera.p, self.feet)
+            || matches!(s.contact, Hit::Guest(i) if self.can_talk(i))
+            || self.fixture().is_some()
+        {
+            return None;
+        }
+        let feet = crate::data::xz(self.camera.p, self.feet);
+        let up = glam::Vec3::Y;
+        // The rest position may be flush with the frame it is mounted in.
+        // Query the supporting deck, even when their two faces coincide.
+        let origin = feet + 0.06 * up;
+        let (distance, normal, anchor) = self.fleet.surface_hit(origin, -up, 0.09)?;
+        let deck = Sight {
+            contact: Hit::Surface(Surface::Vehicle(anchor)),
+            direction: -up,
+            at: origin - up * distance,
+            normal,
+        };
+        (normal.y > 0.7 && (deck.at.y - feet.y).abs() < 0.025 && responds(&deck))
+            .then_some(deck)
     }
     pub(crate) fn mechanism_label(&self) -> Option<&str> {
         let p = self.reachable_control()?.prop(self)?;

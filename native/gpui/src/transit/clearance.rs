@@ -178,7 +178,7 @@ fn inside(hotel: &Hotel, p: Vec2) -> bool {
 
 impl Assembly {
     fn rolling_support(j: &Joint) -> bool {
-        j.roll.is_some() && j.slide == [0.; 3]
+        j.roll.is_some() && j.slide == [0.; 3] && j.parent.is_none()
     }
 
     // A rigid body or non-sliding rolling wheel supports the assembly on the
@@ -396,7 +396,9 @@ impl Sweep {
         let (lo, hi) = model.swept_bounds(s);
         let mut half = (hi - lo) * 0.5;
         let mut center = (hi + lo) * 0.5;
-        center.y = half.y;
+        if !s.pinned || model.has_base(s) {
+            center.y = half.y;
+        }
         let mut turn = Quat::IDENTITY;
         if s.face {
             if points.len() == 2 {
@@ -434,7 +436,11 @@ impl Sweep {
         let mut launch = Vec::new();
         let base = &model.meshes[0];
         if s.spin == 0. && base.joint.is_none() && (!s.face || points.len() == 2) {
-            let bottom = model.base_bottom(s).unwrap_or(base.center.y - base.half.y);
+            let bottom = if s.pinned && !model.has_base(s) {
+                0.
+            } else {
+                model.base_bottom(s).unwrap_or(base.center.y - base.half.y)
+            };
             let at = path[0] - center - Vec3::Y * (bottom * s.scale);
             let root = Mat4::from_scale_rotation_translation(Vec3::splat(s.scale), turn, at);
             let pose = root * Mat4::from_rotation_y(s.yaw.to_radians());
@@ -565,22 +571,19 @@ impl Game {
         let mut lanes = Vec::new();
         for run in &self.fleet.runs {
             let s = &run.spec;
-            let active_lane =
-                !s.pinned && !(s.travel == Travel::Once && run.arrived && s.speed != 0.);
-            if (active_lane && !route.stationary)
-                || (!active_lane && !s.pinned)
-                || !run.model.meshes.iter().any(|m| m.solid)
-                || !run.model.has_base(s)
-            {
+            if !run.model.meshes.iter().any(|m| m.solid) {
                 continue;
             }
-            if let Some(points) = s.floor_route(room) {
-                let other = Sweep::new(&run.model, s, points)?;
-                if s.pinned {
-                    obstacles.push(Solid::new(other.path[0], 2. * other.half));
-                } else {
-                    lanes.push(other);
-                }
+            if s.pinned {
+                // A folding partition or a ceiling hinge need not have a
+                // chassis on the floor. Its occupied space still changes.
+                self.reserve_stationary(s, &mut obstacles)?;
+            } else if route.stationary
+                && !(s.travel == Travel::Once && run.arrived && s.speed != 0.)
+                && let Some(points) = s.floor_route(room)
+                && run.model.has_base(s)
+            {
+                lanes.push(Sweep::new(&run.model, s, points)?);
             }
         }
         let guests: Vec<_> = self
@@ -601,7 +604,7 @@ impl Game {
         let margin = vec3(0.08, rise, 0.08);
         let obstacles: Vec<_> = obstacles
             .into_iter()
-            .filter(|s| s.center.y - s.size.y * 0.5 < half.y * 2. + rise)
+            .filter(|s| s.center.y - s.size.y * 0.5 < route.high.y + rise)
             .map(|s| Solid::new(s.center, s.size + margin * 2.))
             .collect();
         let can_leave = |origin: Vec2, hull: Solid, shift: Vec3, player: bool| {
@@ -803,7 +806,12 @@ impl Game {
             return Ok(None);
         };
         let model = Assembly::build(s, self.hotel.seed, Detail::Near)?;
-        if !model.has_base(s) {
+        // A screen made entirely of folding leaves has no rigid foot to
+        // follow the floor. Keep its authored height and fit its whole stroke.
+        let partition = s.pinned
+            && s.joints.iter().any(|j| j.parent.is_some())
+            && model.meshes.iter().any(|m| m.solid);
+        if !partition && !model.has_base(s) {
             return Ok(None);
         }
         let sweep = Sweep::new(&model, s, points)?;

@@ -1,6 +1,6 @@
 //! Plan in the room, not the outer landscape footprint. The pivots remain
 //! on the floor. The caller applies the fitted scale and lift once.
-use super::{Assembly, Spec};
+use super::{Assembly, Spec, linkage};
 use crate::{
     geometry::{Shape, recipe},
     hotel::Hotel,
@@ -364,6 +364,49 @@ fn rotation_arc(p: Vec3, n: Vec3, signed_angle: f32) -> (Vec3, Vec3) {
     (lo, hi)
 }
 
+pub(super) fn corners(center: Vec3, half: Vec3) -> impl Iterator<Item = Vec3> {
+    (0..8).map(move |i| {
+        let sign = |mask| if i & mask == 0 { -1. } else { 1. };
+        center + half * Vec3::new(sign(1), sign(2), sign(4))
+    })
+}
+
+/// Range of one point through a joint's motion relative to its parent. The
+/// point and the result are in the yawed rest frame.
+pub(super) fn swept_point(j: &super::Joint, posed: bool, yaw: glam::Quat, p: Vec3) -> (Vec3, Vec3) {
+    let pivot = yaw * Vec3::from(j.pivot);
+    let axis = yaw * Vec3::from(j.axis).normalize();
+    let slide = yaw * Vec3::from(j.slide);
+    if posed && j.roll.is_none() {
+        let (l, h) = if j.spin == 0. {
+            rotation_arc(p - pivot, axis, j.swing.to_radians())
+        } else {
+            rotation_bounds(p - pivot, axis, std::f32::consts::PI)
+        };
+        let rest = j.stowed.unwrap_or(1.);
+        let s0 = rest.min(1. + j.pulse);
+        let s1 = rest.max(1. + j.pulse);
+        let lo_s = (l * s0).min(l * s1);
+        let hi_s = (h * s0).max(h * s1);
+        (
+            pivot + lo_s + Vec3::ZERO.min(slide),
+            pivot + hi_s + Vec3::ZERO.max(slide),
+        )
+    } else {
+        let slide = slide.abs();
+        let limit = if j.spin == 0. && j.roll.is_none() {
+            j.swing.abs().to_radians()
+        } else {
+            std::f32::consts::PI
+        };
+        let (l, h) = rotation_bounds(p - pivot, axis, limit);
+        (
+            pivot + l - l.abs() * j.pulse.abs() - slide,
+            pivot + h + h.abs() * j.pulse.abs() + slide,
+        )
+    }
+}
+
 impl super::Assembly {
     pub(super) fn swept_bounds(&self, spec: &super::Spec) -> (Vec3, Vec3) {
         self.swept_meshes(spec, &self.meshes)
@@ -380,58 +423,38 @@ impl super::Assembly {
         }
         for mesh in meshes {
             let joint = mesh.joint.map(|i| &spec.joints[i]);
-            if let Some(j) = joint.filter(|j| j.roll.is_some()) {
-                // Sweeping the corners of a wheel's box would lift its
-                // tread above the aisle. Sweep the mesh around its axle.
-                let pivot = yaw * Vec3::from(j.pivot);
-                let axis = yaw * Vec3::from(j.axis).normalize();
-                let slide = (yaw * Vec3::from(j.slide)).abs();
-                for v in mesh.model.parts.iter().flat_map(|p| &p.vertices) {
-                    let p = yaw * Vec3::from(v.position) - pivot;
-                    let (a, b) = rotation_bounds(p, axis, std::f32::consts::PI);
-                    lo = lo.min(pivot + a - slide);
-                    hi = hi.max(pivot + b + slide);
-                }
-                continue;
-            }
             let flex = joint.map_or(0., |j| j.flex);
             let half = mesh.half + Vec3::new(0.8, 0., 0.6) * flex;
-            for i in 0..8 {
-                let sign = |mask| if i & mask == 0 { -1. } else { 1. };
-                let p = mesh.center + half * Vec3::new(sign(1), sign(2), sign(4));
-                let (mut a, mut b) = (yaw * p, yaw * p);
-                if let Some(j) = joint {
-                    let pivot = yaw * Vec3::from(j.pivot);
-                    let axis = yaw * Vec3::from(j.axis).normalize();
-                    if spec.pose.is_some() {
-                        let slide = yaw * Vec3::from(j.slide);
-                        let (l, h) = if j.spin == 0. {
-                            rotation_arc(a - pivot, axis, j.swing.to_radians())
-                        } else {
-                            rotation_bounds(a - pivot, axis, std::f32::consts::PI)
-                        };
-                        let rest = j.stowed.unwrap_or(1.);
-                        let s0 = rest.min(1. + j.pulse);
-                        let s1 = rest.max(1. + j.pulse);
-                        let lo_s = (l * s0).min(l * s1);
-                        let hi_s = (h * s0).max(h * s1);
-                        a = pivot + lo_s + Vec3::ZERO.min(slide);
-                        b = pivot + hi_s + Vec3::ZERO.max(slide);
-                    } else {
-                        let slide = (yaw * Vec3::from(j.slide)).abs();
-                        let limit = if j.spin == 0. {
-                            j.swing.abs().to_radians()
-                        } else {
-                            std::f32::consts::PI
-                        };
-                        let (l, h) = rotation_bounds(a - pivot, axis, limit);
-                        a = pivot + l - l.abs() * j.pulse.abs() - slide;
-                        b = pivot + h + h.abs() * j.pulse.abs() + slide;
-                    }
-                }
+            if let Some(i) = mesh.joint
+                && let Some((a, b)) = linkage::stroke_bounds(spec, i, mesh.center, half, yaw)
+            {
                 lo = lo.min(a);
                 hi = hi.max(b);
+                continue;
             }
+            let mut a = Vec3::splat(f32::INFINITY);
+            let mut b = -a;
+            let mut include = |p: Vec3| {
+                let (l, h) = joint.map_or((p, p), |j| swept_point(j, spec.pose.is_some(), yaw, p));
+                a = a.min(l);
+                b = b.max(h);
+            };
+            if joint.is_some_and(|j| j.roll.is_some()) {
+                // Sweeping the corners of a wheel's box would lift its
+                // tread above the aisle. Sweep the mesh around its axle.
+                for v in mesh.model.parts.iter().flat_map(|p| &p.vertices) {
+                    include(yaw * Vec3::from(v.position));
+                }
+            } else {
+                for p in corners(mesh.center, half) {
+                    include(yaw * p);
+                }
+            }
+            if let Some(i) = mesh.joint {
+                (a, b) = linkage::carried_bounds(spec, i, mesh.center, half, yaw, (a, b));
+            }
+            lo = lo.min(a);
+            hi = hi.max(b);
         }
         if spec.spin != 0. {
             let extent = lo.abs().max(hi.abs());
