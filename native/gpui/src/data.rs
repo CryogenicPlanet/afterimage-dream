@@ -336,10 +336,13 @@ pub struct Prop {
     // keeps recipe equality and serialization independent of runtime identity.
     #[serde(skip)]
     pub(crate) instance: Arc<()>,
+    // Inherited by native identity, never writable through a script.
+    #[serde(skip)]
+    pub(crate) support: Option<crate::interaction::Support>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) mechanism: Option<crate::mechanism::Mechanism>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    parked: Vec<crate::transit::Spec>,
+    pub(crate) parked: Vec<crate::transit::Spec>,
     #[serde(
         default,
         skip_serializing_if = "crate::scenery_edit::Alteration::empty"
@@ -359,6 +362,7 @@ impl Prop {
     pub fn new(asset: &str, x: f32, z: f32) -> Self {
         Self {
             instance: Arc::new(()),
+            support: None,
             mechanism: None,
             parked: Vec::new(),
             asset: asset.into(),
@@ -745,7 +749,7 @@ impl Change {
         // realm with only the requested groups. No JS callbacks leave the realm.
         let evaluate = |lots: &str, sites: &str| {
             native::evaluate(format!(
-                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst siteSurvey={sites};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();poseBuilds();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow,plots:localBuilds.map(b=>w.props.indexOf(b.prop)),entries:localBuilds.map(b=>b.entry??null)}},finiteNumber)"
+                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst siteSurvey={sites};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();poseBuilds();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow,plots:localBuilds.map(buildSite)}},finiteNumber)"
             ))
         };
         let mut lot_data = String::from("null");
@@ -791,14 +795,15 @@ impl Change {
             origins: Vec<(Option<usize>, bool)>,
             #[serde(rename = "castSnow")]
             cast_snow: bool,
-            plots: Vec<usize>,
-            entries: Vec<Option<[f32; 3]>>,
+            plots: Vec<crate::interaction::Plot>,
         }
         let decode = |b: &[u8]| {
             serde_json::from_slice::<Evaluated>(b)
                 .map_err(|e| anyhow::anyhow!("Invalid world rule: {e}"))
         };
         let mut result = decode(&bytes)?;
+        let mut seats = Vec::new();
+        let slots: Vec<_> = result.plots.iter().map(|b| b.slot).collect();
         if !result.plots.is_empty() {
             // Run the same rule with resolved pivots. The first pass is a
             // survey only. Never commit its edits, timers or event handlers.
@@ -807,38 +812,45 @@ impl Change {
                 aim,
                 &result.change.w,
                 &result.plots,
-                &result.entries,
+                &result.origins,
                 preparing,
             )?;
-            let sites = js_data(serde_json::to_string(&coords)?)?;
+            let points: Vec<_> = coords.iter().map(|site| site.at.to_array()).collect();
+            let sites = js_data(serde_json::to_string(&points)?)?;
             let next = decode(&evaluate(&lot_data, &sites)?)?;
             ensure!(
                 game.same_reservations(
                     &result.change.w.environment.motion,
                     &next.change.w.environment.motion,
-                    &result.plots,
+                    &slots,
                 ) && next.plots == result.plots
-                    && next.entries == result.entries
-                    && result.plots.iter().zip(&coords).all(|(&slot, &at)| {
+                    && next.origins == result.origins
+                    && slots.iter().zip(&coords).all(|(&slot, site)| {
+                        let at = site.at;
                         let before = &result.change.w.props[slot];
+                        let mut finish = before.finish.clone();
+                        if at.y != 0. {
+                            finish.lift = Some(at.y);
+                        }
                         next.change.w.props.get(slot).is_some_and(|p| {
                             crate::transit::Spec::mounts_follow(
                                 slot,
-                                Vec2::from_array(at),
+                                at,
                                 &result.change.w.environment.motion,
                                 &next.change.w.environment.motion,
                             ) && p.asset == before.asset
                                 && p.house == before.house
                                 && p.design == before.design
-                                && p.finish == before.finish
-                                && p.at() == Vec2::from_array(at)
+                                && p.finish == finish
+                                && p.at() == vec2(at.x, at.z)
                         })
                     }),
                 "Keep each buildHere design, orientation and anchor fixed during placement. Use resolved coordinates only for follow-up actions."
             );
+            seats = coords;
             result = next;
             result.change.placement = if preparing {
-                Placement::Pending(result.plots.clone())
+                Placement::Pending(slots.clone())
             } else {
                 Placement::Fitted
             };
@@ -847,8 +859,7 @@ impl Change {
             change: mut v,
             origins,
             cast_snow,
-            plots,
-            entries: _,
+            plots: _,
         } = result;
         // A rule may insert the same JS reference twice. Only one resulting
         // prop can inherit the original instance.
@@ -873,6 +884,7 @@ impl Change {
             p.finish.spill = spill.cloned();
             if let Some(original) = same {
                 p.instance = original.instance.clone();
+                p.support = original.support.clone();
                 if bound
                     && let (Some(next), Some(previous)) = (&mut p.mechanism, &original.mechanism)
                 {
@@ -903,6 +915,9 @@ impl Change {
                 "Use impulse or blast to scatter a table."
             );
         }
+        if let Some(game) = scene {
+            crate::interaction::carry_supported(game, old, &mut v.w, &slots, seats)?;
+        }
         v.w.origin = old.origin;
         let snow = v.w.weather().snow();
         let frost = solid_impact && snow > 0. && (cast_snow || snow > old.weather().snow());
@@ -910,7 +925,7 @@ impl Change {
         // checked exact design equality against the replay. A queued edit
         // deliberately skips that survey until release.
         let checked = if matches!(v.placement, Placement::Fitted) {
-            plots.as_slice()
+            slots.as_slice()
         } else {
             &[]
         };
@@ -1126,6 +1141,7 @@ impl Change {
                             && q.design == p.design
                             && q.at() == p.at()
                             && q.mechanism == p.mechanism
+                            && q.support == p.support
                             && q.finish.same_prop_style(&p.finish)
                     })
                 })

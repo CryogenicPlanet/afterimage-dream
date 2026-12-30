@@ -483,3 +483,217 @@ fn solid_stationary_strokes_cannot_appear_during_replay_or_be_buried_by_furnitur
     let p = g.mood.props.last().unwrap();
     assert!(!sweep.hits(p.at(), 0., 0.2));
 }
+
+// A surface request measures the visible mesh and keeps the motion and
+// collision shapes attached across room edits.
+#[test]
+fn tabletop_clear_patch_follows_a_set_table_and_its_moving_parts() {
+    use crate::geometry::Shape;
+    use glam::Mat4;
+    let mut g = hall();
+    let prop = |g: &Game| {
+        let p = g.mood.props.last().unwrap();
+        xz(p.at(), p.finish.lift.unwrap_or_default())
+    };
+    let rotor = |g: &Game| {
+        g.view()
+            .foreground
+            .opaque
+            .iter()
+            .find_map(|(k, v)| matches!(k, Shape::Moving(..)).then(|| v[0].transform))
+            .unwrap()
+    };
+    edit(
+        &mut g,
+        r#"let p=buildHere('Motor',box('wood',[0,.15,0],[.16,.3,.16]),{on:'table.2'});
+    animate('Rotor',box('brass',[0,.35,0],[.32,.06,.1]),[p.x,0,p.z],{mount:p,solid:false})"#,
+    );
+    let f = g.hotel.fixtures.get("table.2").unwrap();
+    let spot = prop(&g);
+    let motion = rotor(&g);
+    let local = spot - f.pos;
+    assert!(local.y > 0.6 && local.y < 1.);
+    assert!(local.length() < 1.5);
+    let original_table = f.pos;
+    assert!(g.world_brief().contains("\"restingOn\":\"table.2\""));
+    assert!(
+        (motion.w_axis.truncate() - spot).length() < 0.01,
+        "{motion:?} {spot:?}"
+    );
+    edit(&mut g, "alter('table.2',{yaw:90,lift:.21})");
+    let twist = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let next = original_table + twist.transform_vector3(local) + Vec3::Y * 0.21;
+    assert!(next.distance(prop(&g)) < 0.001);
+    assert!(next.distance(rotor(&g).w_axis.truncate()) < 0.001);
+    let b = &g.hotel.solids[g.hotel.prop_solids.last().unwrap().start];
+    assert!(b.center.distance(next + Vec3::Y * 0.15) < 0.002);
+    g.replay_edit(false, true).unwrap();
+    assert!(spot.distance(prop(&g)) < 0.001);
+    g.replay_edit(true, true).unwrap();
+    assert!(next.distance(prop(&g)) < 0.001);
+    edit(&mut g, "alter('table.2',{hidden:true})");
+    assert!(prop(&g).y.abs() < 0.001 && rotor(&g).w_axis.y.abs() < 0.001);
+}
+
+#[test]
+fn tabletop_custom_support_and_drive_can_be_built_together_then_reindexed() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        r#"craft('Stray',3.8,2.8,[box('wood',[0,.2,0],[.1,.4,.1])]);
+    let p=buildHere('Lectern',box('wood',[0,.35,0],[1.5,.7,.82]));
+    buildHere('Gong',box('gold',[0,.15,0],[.14,.3,.32]),{on:p})"#,
+    );
+    let top = |g: &Game| g.mood.props.last().unwrap().finish.lift.unwrap_or_default();
+    assert!((top(&g) - 0.701).abs() < 0.002);
+    edit(
+        &mut g,
+        "removeProp('Stray',3.8,2.8);moveProp('Lectern',0,5,-2,4);styleProp('Lectern',-2,4,{lift:.24,yaw:90})",
+    );
+    let p = g.mood.props.last().unwrap();
+    assert!(p.at().distance(vec2(-2., 4.)) < 0.81 && (top(&g) - 0.941).abs() < 0.002);
+    edit(&mut g, "removeProp('Lectern',-2,4)");
+    assert!(top(&g).abs() < 0.001);
+}
+
+#[test]
+fn tabletop_absent_or_too_small_never_falls_back_to_floor() {
+    let mut g = hall();
+    let n = g.mood.props.len();
+    for rule in [
+        "buildHere('Bowl',box('wood',[0,.12,0],[.1,.24,.1]),{on:'no-table'})",
+        "buildHere('Bowl',box('wood',[0,.12,0],[4,.24,4]),{on:'table.1'})",
+        "let p=buildHere('Lift',box('wood',[0,.05,0],[.4,.1,.4]),{on:true});walkIn(p)",
+    ] {
+        assert!(g.rule(rule, 0).is_err(), "{rule}");
+        assert_eq!(g.mood.props.len(), n);
+    }
+}
+
+#[test]
+fn tabletop_landing_uses_the_pointed_table_and_avoids_dishes_inside_a_wide_foot() {
+    use crate::persona::Aim;
+    use dream_scenery::{TablePart, table_items};
+    use glam::Vec3Swizzles;
+    let mut g = hall();
+    let table = g.hotel.fixtures.get("table.2").unwrap().pos;
+    let at = table + glam::vec3(0., 0.78, 0.45);
+    g.camera.p = table.xz() + vec2(0., 2.25);
+    g.camera.yaw = 0.;
+    let d = at - xz(g.camera.p, g.camera.eye);
+    g.camera.pitch = (d.y / d.length()).asin();
+    g.cut_camera();
+    let aim = Aim::requested(&g, "put it on this table").unwrap();
+    g.camera.yaw = std::f32::consts::PI;
+    g.execute_aimed_rule(
+        "buildHere('Dial',drum('brass',[[.18,0],[.18,.025],[.12,.045]],[0,0,0]),{on:'aim'})",
+        0,
+        None,
+        Some(&aim),
+    )
+    .unwrap();
+    let p = g.mood.props.last().unwrap();
+    assert_eq!(p.support.as_ref().unwrap().name(&g.mood), Some("table.2"));
+    let rel = p.at() - table.xz();
+    // Glass stems and plates have no walk-blocking boxes. A ray at the
+    // centre and each corner alone allowed overlap with the windmill base.
+    for item in table_items(1) {
+        let r = match item.part {
+            TablePart::Glass(_) => 0.03,
+            TablePart::Plate => 0.145,
+            _ => continue,
+        };
+        assert!(rel.distance(item.at.xz()) > 0.18 + r, "{item:?} vs {rel:?}");
+    }
+}
+
+#[test]
+fn tabletop_handles_stored_drives_direct_moves_and_cues_on_a_new_plinth() {
+    use crate::geometry::Shape;
+    let mut g = hall();
+    edit(
+        &mut g,
+        r#"let p=buildHere('Stand',box('wood',[0,.35,0],[1.5,.7,.82]));
+       let m=buildHere('Gauge',box('brass',[0,.1,0],[.2,.2,.2]),{on:p});
+       animate('Hand',box('brass',[0,.21,0],[.16,.01,.01]),[m.x,0,m.z],{mount:m,solid:false});
+       inSeconds(1,"styleProp('Gauge',0,0,{color:0x116677})")"#,
+    );
+    advance(&mut g, 1.3);
+    let read = |g: &Game| {
+        let gauge = g.mood.props.last().unwrap();
+        let at = xz(gauge.at(), gauge.finish.lift.unwrap_or_default());
+        let arm = g
+            .view()
+            .foreground
+            .opaque
+            .iter()
+            .find_map(|(k, v)| {
+                matches!(k, Shape::Moving(..)).then(|| v[0].transform.w_axis.truncate())
+            })
+            .unwrap();
+        assert!(arm.distance(at) < 0.002, "{arm:?} vs {at:?}");
+        at
+    };
+    assert_eq!(g.mood.props.last().unwrap().finish.color, Some(0x116677));
+    let old = read(&g);
+    assert!((old.y - 0.701).abs() < 0.002);
+    edit(&mut g, "removeProp('Gauge',0,0)");
+    edit(&mut g, "styleProp('Stand',0,0,{lift:.25,yaw:90})");
+    edit(&mut g, "undoRemoval()");
+    assert!((read(&g).y - 0.951).abs() < 0.002);
+    edit(&mut g, "moveProp('Gauge',0,0,2,4)");
+    assert!(read(&g).distance(glam::vec3(2., 0., 4.)) < 0.001);
+    assert!(g.mood.props.last().unwrap().support.is_none());
+    g.replay_edit(false, true).unwrap();
+    assert!((read(&g).y - 0.951).abs() < 0.002);
+}
+
+#[test]
+fn tabletop_deferred_build_uses_the_new_height_at_release() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        r#"inSeconds(1,"buildHere('Cup',box('wood',[0,0.1,0],[0.11,0.2,0.11]),{on:'table.2'})")"#,
+    );
+    edit(&mut g, "alter('table.2',{lift:.128})");
+    advance(&mut g, 1.3);
+    let p = g.mood.props.last().unwrap();
+    assert_eq!(p.name(), "Cup", "{}", g.speech);
+    assert!((p.finish.lift.unwrap() - 0.909).abs() < 0.005);
+}
+
+#[test]
+fn tabletop_size_change_must_keep_the_whole_base_on_the_support() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        "let p=buildHere('Plinth',box('wood',[0,.35,0],[.88,.7,.82]));buildHere('Bust',box('stone',[0,.2,0],[.24,.4,.24]),{on:p})",
+    );
+    let original = g.mood.props.clone();
+    for change in [
+        "styleProp('Plinth',0,0,{scale:.15})",
+        "styleProp('Bust',0,0,{scale:6})",
+    ] {
+        assert!(g.rule(change, 0).is_err(), "{change}");
+        assert_eq!(g.mood.props, original);
+    }
+    edit(&mut g, "styleProp('Plinth',0,0,{scale:1.2})");
+    assert!((g.mood.props.last().unwrap().finish.lift.unwrap() - 0.841).abs() < 0.0001);
+}
+
+#[test]
+fn tabletop_rejects_removed_or_duplicated_js_references() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        "buildHere('Stand',box('wood',[0,.35,0],[1.5,.7,.82]))",
+    );
+    let n = g.mood.props.len();
+    for rule in [
+        "removeProp('Stand',0,0);buildHere('Cup',box('wood',[0,.1,0],[.1,.2,.1]),{on:true});localBuilds[0].on=w.props.length",
+        "w.props.push(w.props.at(-1));buildHere('Cup',box('wood',[0,.1,0],[.1,.2,.1]),{on:true});localBuilds[0].on=w.props.length-2",
+    ] {
+        assert!(g.rule(rule, 0).is_err(), "{rule}");
+        assert_eq!(g.mood.props.len(), n);
+    }
+}

@@ -11,19 +11,22 @@ function ahead(distance,right=0) {
 // resolved position to the script, so joints, switches and follow-up
 // actions refer to the position the validated geometry actually occupies.
 const localBuilds=[]
-function buildHere(name,parts,yaw){
+function buildHere(name,parts,options){
+  const {on,yaw}=typeof options==="object"&&options!==null?options:{yaw:options}
+  if(on!=null && on!==true && !(typeof on==="string"&&on.trim()) && !w.props.includes(on))
+    throw Error("Use {on:'table'}, {on:'aim'}, {on:true} or {on:prop} for a level supporting surface.")
   if(!dream)throw Error("buildHere needs a live room. Use craft for fixed coordinates.")
   if(localBuilds.length>=4)throw Error("Use up to four new designs in one room.")
-  const pos=siteSurvey?.[localBuilds.length]??[0,0]
+  const [x,y,z]=siteSurvey?.[localBuilds.length]??[0,0,0]
   const {dx,dz}=dream.player
   const facing=yaw??90*Math.round(Math.atan2(-dx,-dz)*2/Math.PI)
   if(!Number.isFinite(facing)||Math.abs(facing)>720)throw Error("Pass a yaw in degrees or omit it to face the player.")
-  const prop=craft(name,pos[0],pos[1],Array.isArray(parts)?parts:[parts])
+  const prop=craft(name,x,z,Array.isArray(parts)?parts:[parts])
   // Automatic placement already measures the true footprint. Retain
   // off-centre supports so a later attachment can use the same frame.
   prop.design.keep_origin=true
   mounts.remember(prop)
-  localBuilds.push({prop,facing})
+  localBuilds.push({prop,facing,on,y})
   return prop
 }
 // Declare the landing a body needs to reach. The native survey transforms
@@ -39,9 +42,18 @@ function walkIn(prop, point=[0,0], top=0) {
 // Apply the initial turn as a single assembly. Attachments were authored
 // against the same local +Z front and mounts.finish rotates them too.
 function poseBuilds() {
-  for(const {prop,facing} of localBuilds) {
+  for(const {prop,facing,on,y} of localBuilds) {
+    if(on!=null) {
+      if(prop.finish?.lift!==undefined)throw Error("The surface sets the height. Draw the device from local y=0.")
+      if(y)prop.finish={...prop.finish,lift:y}
+    }
     if(facing && prop.finish?.yaw===undefined)prop.finish={...prop.finish,yaw:facing}
   }
+}
+function buildSite({prop,on,entry}) {
+  if(on===true)on="*"
+  if(typeof on==="object"&&on)on=w.props.indexOf(on)
+  return {slot:w.props.indexOf(prop),entry,on}
 }
 function guest(name) {
   const key=String(name).trim().toLowerCase().replace(/^the /,"");

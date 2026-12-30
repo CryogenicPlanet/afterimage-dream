@@ -353,6 +353,26 @@ impl Aim {
             distance,
         )
     }
+    pub(crate) fn support(&self, g: &Game) -> Option<crate::hotel::SurfaceOwner> {
+        use crate::hotel::SurfaceOwner;
+        match self.hit.as_ref()? {
+            Hit::Fixture(id) => g
+                .hotel
+                .fixtures
+                .all
+                .iter()
+                .position(|f| &f.id == id)
+                .map(SurfaceOwner::Fixture),
+            Hit::Prop(p) => g
+                .mood
+                .props
+                .iter()
+                .position(|q| q.same_contact(p))
+                .map(SurfaceOwner::Prop),
+            _ => None,
+        }
+    }
+
     pub(crate) fn has_target(&self) -> bool {
         self.hit.is_some()
     }

@@ -104,6 +104,41 @@ impl Hotel {
         }
     }
 
+    /// Visit the material geometry once per owned draw. A recipe's source
+    /// includes its transparent parts, which are deliberately absent from
+    /// opaque targeting rays but can still displace a tabletop object.
+    pub(crate) fn visit_support(&self, owner: SurfaceOwner, mut f: impl FnMut([Vec3; 3])) {
+        for (&shape, spans) in &self.surfaces.spans {
+            for (range, key) in spans {
+                if *key != owner {
+                    continue;
+                }
+                let Some(mesh) = self.room.source(shape) else {
+                    continue;
+                };
+                let Some(draws) = self
+                    .room
+                    .opaque
+                    .get(&shape)
+                    .and_then(|draws| draws.get(range.clone()))
+                else {
+                    continue;
+                };
+                for draw in draws {
+                    for part in &mesh.parts {
+                        let vertex = |i: u32| {
+                            draw.transform
+                                .transform_point3(Vec3::from(part.vertices[i as usize].position))
+                        };
+                        for tri in part.indices.as_chunks::<3>().0 {
+                            f([vertex(tri[0]), vertex(tri[1]), vertex(tri[2])]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn move_surface(&mut self, owner: SurfaceOwner, frame: Mat4) {
         self.surfaces.frames.insert(owner, frame);
     }

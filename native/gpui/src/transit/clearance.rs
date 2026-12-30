@@ -19,7 +19,7 @@ impl Spec {
 
     /// The second evaluation may use the resolved location of the new
     /// prop, but cannot replace its fitted wings with different geometry.
-    pub(crate) fn mounts_follow(slot: usize, delta: Vec2, first: &[Self], second: &[Self]) -> bool {
+    pub(crate) fn mounts_follow(slot: usize, delta: Vec3, first: &[Self], second: &[Self]) -> bool {
         let mut actual = second.iter().filter(|s| s.occupies_mount(slot));
         for old in first.iter().filter(|s| s.occupies_mount(slot)) {
             let Some(new) = actual.next() else {

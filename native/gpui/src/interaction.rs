@@ -16,6 +16,7 @@ use dream_layers::{Departure, Depth, Perception};
 use glam::{Vec2, vec2, vec3};
 
 mod sites;
+pub(crate) use sites::{Plot, Support, carry_supported};
 
 // Counts must be whole. In particular, never round a fractional lap or passage.
 pub(crate) fn count(s: &str) -> Option<u32> {
@@ -444,6 +445,7 @@ impl Game {
         let h = self.staged_hotel(w);
         h.fixtures.validate()?;
         self.check_solid_budget(&h)?;
+        sites::check_supports(self, &h, w)?;
         let mut solids = h.solids.clone();
         for (j, p) in h.stands.iter().enumerate() {
             if self
@@ -587,7 +589,7 @@ impl Game {
         p.x = q.x;
         p.z = q.y;
         for m in &mut w.environment.motion {
-            m.shift_mount(old.props.len(), q - origin);
+            m.shift_mount(old.props.len(), xz(q - origin, 0.));
         }
         Ok(Some(format!(
             "Placed the {} at x={:.2}, z={:.2} to leave room to walk.",
@@ -1043,7 +1045,17 @@ impl Game {
                 if p.asset == "dragon" {
                     alarms.push(p.at());
                 }
-                facts.at(p.at(), p.extent(), format!("A {} appears.", p.name()));
+                let message =
+                    if let Some(parent) = p.support.as_ref().and_then(|s| s.name(&self.mood)) {
+                        let surface = parent
+                            .rsplit_once('.')
+                            .filter(|(_, id)| count(id).is_some())
+                            .map_or(parent, |(kind, _)| kind);
+                        format!("A {} appears on the {surface}.", p.name())
+                    } else {
+                        format!("A {} appears.", p.name())
+                    };
+                facts.at(p.at(), p.extent(), message);
                 facts.impact(if p.asset == "dragon" {
                     Impact::Impossible
                 } else if p.extent() >= 1. || p.design.is_some() {

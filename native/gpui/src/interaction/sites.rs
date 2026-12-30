@@ -3,6 +3,9 @@
 use super::*;
 use anyhow::Context;
 use glam::{Vec3, Vec3Swizzles};
+mod support;
+pub(crate) use support::{Plot, Support, carry_supported, check_supports};
+use support::{Site, SupportingScene};
 
 fn bounds(blocks: &[Solid]) -> (Vec3, Vec3) {
     let mut lo = Vec3::splat(f32::INFINITY);
@@ -116,6 +119,17 @@ impl Game {
         craft: bool,
         offsets: impl IntoIterator<Item = Vec2>,
         reserved: &[Solid],
+    ) -> Option<Vec2> {
+        self.fit_where(blocks, craft, offsets, reserved, |_| true)
+    }
+
+    fn fit_where(
+        &self,
+        blocks: &[Solid],
+        craft: bool,
+        offsets: impl IntoIterator<Item = Vec2>,
+        reserved: &[Solid],
+        mut supported: impl FnMut(Vec2) -> bool,
     ) -> Option<Vec2> {
         let (min, max) = bounds(blocks);
         let near = |at: Vec2, radius: f32| {
@@ -277,12 +291,14 @@ impl Game {
             && !occupied(Vec2::ZERO)
             && !seals_exit(Vec2::ZERO)
             && (reserved.is_empty() || !overlaps(Vec2::ZERO))
+            && supported(Vec2::ZERO)
         {
             return Some(Vec2::ZERO);
         }
         offsets.into_iter().find(|&d| {
             !overlaps(d)
                 && !occupied(d)
+                && supported(d)
                 && !seals_exit(d)
                 && can_leave(self.camera.p, d, true)
                 && self
@@ -301,15 +317,12 @@ impl Game {
         &self,
         aim: Option<&Aim>,
         world: &Mood,
-        slots: &[usize],
-        entries: &[Option<[f32; 3]>],
+        plots: &[Plot],
+        origins: &[(Option<usize>, bool)],
         preparing: bool,
-    ) -> Result<Vec<[f32; 2]>> {
+    ) -> Result<Vec<Site>> {
         let props = &world.props;
-        ensure!(
-            entries.len() == slots.len(),
-            "Keep one survey per buildHere design."
-        );
+        let slots: Vec<_> = plots.iter().map(|b| b.slot).collect();
         ensure!(slots.len() <= 4, "Use up to four designs per layer.");
         ensure!(
             preparing || !aim.map_or(self.excursion.is_some(), |a| a.projected),
@@ -319,7 +332,7 @@ impl Game {
         let mut reserved = if preparing {
             vec![]
         } else {
-            self.other_mounts(&world.environment.motion, slots)?
+            self.other_mounts(&world.environment.motion, &slots)?
         };
         let mut lanes = Vec::new();
         let mut sites = Vec::new();
@@ -344,8 +357,15 @@ impl Game {
             // A queued order may run after the room or the player moves.
             // Validate its geometry through Change::validated, then search
             // for an actual position only when that order is released.
-            if preparing && entries[i].is_none() {
-                sites.push(self.camera.p.to_array());
+            let plot = &plots[i];
+            if plot.on.is_some() {
+                ensure!(
+                    plot.entry.is_none() && p.finish.lift.is_none(),
+                    "Use walkIn for a floor structure. A tabletop object gets its height from the support."
+                );
+            }
+            if preparing && plot.entry.is_none() {
+                sites.push(Site::floor(self.camera.p));
                 continue;
             }
             // p is still at zero, so the finish is the entire transform.
@@ -359,23 +379,39 @@ impl Game {
             );
             let fixed_count = blocks.len();
             self.reserve_mounts(&world.environment.motion, slot, &mut blocks)?;
-            let entry = entries[i]
+            let entry = plot
+                .entry
                 .map(|point| Access::new(p.finish.matrix(Vec3::ZERO), point, &blocks, fixed_count))
                 .transpose()?;
             if preparing {
                 // Validate an impossible doorway when the cue is added.
                 // The search for an actual spot still waits until release.
-                sites.push(self.camera.p.to_array());
+                sites.push(Site::floor(self.camera.p));
                 continue;
             }
-            let at = self.visible_site(camera, &blocks, &reserved, entry, &lanes)?;
+            let site = if let Some(on) = &plot.on {
+                SupportingScene {
+                    game: self,
+                    camera,
+                    aim,
+                    world,
+                    origins,
+                    reserved: &reserved,
+                    earlier: &slots[..i],
+                    sites: &sites,
+                    lanes: &lanes,
+                }
+                .place(on, &blocks, fixed_count)?
+            } else {
+                Site::floor(self.visible_site(camera, &blocks, &reserved, entry, &lanes)?)
+            };
             if let Some(lane) = entry {
-                lanes.push(lane.at(at));
+                lanes.push(lane.at(site.at.xz()));
             }
-            sites.push(at.to_array());
             for block in &mut blocks {
-                block.center += xz(at, 0.);
+                block.center += site.at;
             }
+            sites.push(site);
             reserved.extend(blocks);
         }
         Ok(sites)

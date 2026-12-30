@@ -998,16 +998,23 @@ impl Hotel {
     /// The placement search can translate these boxes without recreating
     /// meshes, the hotel, or a navigation mesh at every trial position.
     pub fn footprint(&self, prop: &Prop) -> Vec<Solid> {
+        let mut h = self.single_prop(prop);
+        for stand in h.stands {
+            h.solids.push(crate::dynamics::Stand::solid(stand.at()));
+        }
+        h.solids
+    }
+
+    /// Only pass a validated recipe. Keep the rendered faces as well as
+    /// the collision boxes when another design rests on this one.
+    pub(crate) fn single_prop(&self, prop: &Prop) -> Self {
         let mut h = Self {
             seed: self.seed,
             gravity: self.gravity,
             ..Self::default()
         };
         h.prop(prop);
-        for stand in h.stands {
-            h.solids.push(crate::dynamics::Stand::solid(stand.at()));
-        }
-        h.solids
+        h
     }
     pub(crate) fn design_solids(bounds: Vec<[f32; 6]>) -> impl Iterator<Item = Solid> {
         bounds

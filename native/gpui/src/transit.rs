@@ -472,13 +472,26 @@ impl Spec {
         }
     }
 
-    pub(crate) fn shift_mount(&mut self, slot: usize, delta: glam::Vec2) {
+    /// Move a pinned system with its support, preserving the synthetic
+    /// 2 cm reference point, stroke phase and the scale of the object.
+    pub(crate) fn carry_mount(&mut self, slot: Option<usize>, matrix: glam::Mat4, turn: f32) {
+        if self.mount == slot
+            && let Route::Points(points) = &mut self.route
+            && let [first, second] = &mut points[..]
+        {
+            let p = matrix.transform_point3(glam::Vec3::from(*first));
+            *first = p.to_array();
+            *second = (p + glam::Vec3::Z * 0.02).to_array();
+            self.yaw = (self.yaw + turn) % 360.;
+        }
+    }
+
+    pub(crate) fn shift_mount(&mut self, slot: usize, delta: glam::Vec3) {
         if self.mount == Some(slot)
             && let Route::Points(points) = &mut self.route
         {
             for p in points {
-                p[0] += delta.x;
-                p[2] += delta.y;
+                *p = (glam::Vec3::from(*p) + delta).to_array();
             }
         }
     }

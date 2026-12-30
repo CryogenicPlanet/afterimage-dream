@@ -232,6 +232,18 @@ pub struct Fixture {
     pub solids: std::ops::Range<usize>,
 }
 impl Fixture {
+    pub(crate) fn changed_frame(&self, edits: &Edits) -> Option<Mat4> {
+        let over = edits
+            .get(self.kind)
+            .cloned()
+            .unwrap_or_default()
+            .layer(edits.get(&self.id).cloned().unwrap_or_default());
+        if over.hidden.unwrap_or_default() || over.fall.is_some() {
+            return None;
+        }
+        let base = self.transform.inverse().transform_point3(self.pos);
+        Some(over.matrix(base) * Mat4::from_translation(base))
+    }
     pub fn hidden(&self) -> bool {
         self.patch.hidden.unwrap_or(false)
     }

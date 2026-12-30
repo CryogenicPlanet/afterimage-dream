@@ -139,6 +139,17 @@ to the pivot. Use `during:[0,.45]` on a lid and `during:[.45,1]` on the
 mechanism beneath it to open the lid first. The same timing closes them
 in reverse. `around(n,pivot,axis,parts)` makes radial copies on any axis.
 
+### Put an object on a table
+
+`buildHere("Vase",parts,{on:"table"})` looks for room between the existing
+place settings. Use a specific fixture such as `"table.2"`, `"aim"` for the
+surface you pointed at, `true` for a nearby flat support, or an earlier
+`buildHere` prop for a custom plinth. Draw the feet at local y=0 and mount
+moving parts at `[p.x,0,p.z]`. The base and its moving parts follow the
+support when you move or turn it. Moving the item off the table or removing
+its support puts it on the floor. One stable support per item is allowed.
+A queued request measures room on the surface when the cue fires.
+
 ## A trip to the mountains
 
 Press Tab twice to browse the Dream Book, or press Tab and type *Take me to the mountains*. Offline play also recognizes the request in all three layers. Walk along the bank, try *Raise mountains*, *Make rolling hills* or *Flatten hills*, and press E to return. The outdoor edit stays with the current layer.
