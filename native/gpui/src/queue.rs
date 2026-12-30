@@ -1414,6 +1414,13 @@ impl Game {
                     &request,
                 )?;
                 adjusted = self.accommodate(&mut change)?;
+                if !aisle && adjusted.is_none() && crate::studies::authored(code).is_none() {
+                    adjusted = self.place_motion(&mut change, &request, aim)?;
+                }
+                // Fitting may change paths or relocate mounted assemblies.
+                for m in &change.w.environment.motion {
+                    m.validate_mount(&change.w.props)?;
+                }
                 if aisle {
                     adjusted = Some(format!(
                         "{}Fitted the flight to a clear span of the aisle.",

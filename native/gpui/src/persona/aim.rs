@@ -353,6 +353,10 @@ impl Aim {
             distance,
         )
     }
+    pub(crate) fn has_target(&self) -> bool {
+        self.hit.is_some()
+    }
+
     pub(crate) fn describe(&self, brief: &mut Value) {
         match &self.hit {
             Some(Hit::FixedGift) => brief["aimedDecoration"] = json!("fixed gift, not editable"),

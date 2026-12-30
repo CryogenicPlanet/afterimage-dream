@@ -1178,9 +1178,20 @@ fn a_late_view_finds_the_same_piece_of_jacket_after_the_guest_moves() {
     assert_eq!(tear.sample(&cast, 1, &m, &mesh), [Vec4::ZERO; 3]);
     m.strike = Some(s);
     let point = tear.sample(&cast, 1, &m, &mesh);
-    assert!(point[0].w > 0. && point[0].z < 0.);
+    assert!(point[0].z < 0.);
+    // The tear opens over the first few ticks. Its surface coordinates
+    // and orientation must remain fixed, even with a cold projection cache.
+    assert_eq!(point[0].w, 0.12);
+    let mut open = point;
+    m.collapse = 0.03 / Strike::DURATION;
+    open[0].w = 0.12 + 0.03 / 0.061;
+    let partial = tear.sample(&cast, 1, &m, &mesh);
+    assert!(partial[0].abs_diff_eq(open[0], 1e-6));
+    assert_eq!(partial[1..], open[1..]);
+    open[0].w = 1.;
     m.collapse = 1.;
     m.pos.x += 1.25;
     m.yaw += 1.4;
-    assert_eq!(Tear::default().sample(&cast, 1, &m, &mesh), point);
+    assert_eq!(tear.sample(&cast, 1, &m, &mesh), open);
+    assert_eq!(Tear::default().sample(&cast, 1, &m, &mesh), open);
 }

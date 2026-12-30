@@ -130,6 +130,250 @@ fn gallery_light(r:vec3f,rough:f32)->vec3f{
     return env+vec3f(1.,.84,.69)*bars*2.6+vec3f(.95,.52,.37)*strip*1.35+vec3f(.28,.58,1.)*windows;
 }
 
+// design::Material shares some IDs with the permanent furniture. Compare
+// the integer percentages in the recipe, never the author's choice of RGB.
+fn crafted_finish(id:u32,rm:vec2f)->bool {
+    let pair=vec2u(round(rm*100.));
+    switch id {
+        case 0u: {return all(pair==vec2u(22,0));}  // porcelain
+        case 1u: {return all(pair==vec2u(39,4));}  // walnut
+        case 6u: {return all(pair==vec2u(25,81)) || all(pair==vec2u(23,79));}
+        case 21u: {return all(pair==vec2u(48,3));} // leather
+        case 26u: {return all(pair==vec2u(9,6));}  // blown glass
+        default: {return false;}
+    }
+}
+
+// The gap between nearby pores produces both the narrow seams in a hide
+// and a faint network of hairlines under the glaze of fired porcelain.
+fn pore_gap(q:vec2f)->f32 {
+    let cell=floor(q);
+    let f=fract(q);
+    var d=vec2f(9.);
+    for(var y=-1;y<=1;y++) {
+        for(var x=-1;x<=1;x++) {
+            let b=vec2f(f32(x),f32(y));
+            let j=vec2f(grain(cell+b),grain(cell+b+vec2f(42.,13.)));
+            let p=b+.12+.76*j-f;
+            let r=dot(p,p);
+            d=vec2f(min(d.x,r),min(d.y,max(d.x,r)));
+        }
+    }
+    return sqrt(d.y)-sqrt(d.x);
+}
+
+// Sample a continuous field in object metres. The analytic slope in xyz
+// keeps the polish smooth under magnification, including on the back of a
+// spindle where planar projections stretch. Value in w is centred at zero.
+fn fleck_corners(seed:vec4u)->vec4f {
+    let v=(seed^(seed>>vec4u(16)))*0x7feb352du;
+    let w=(v^(v>>vec4u(15)))*0x846ca68bu;
+    return vec4f(w>>vec4u(8))*(1./16777216.)-.5;
+}
+fn fleck(p:vec3f)->vec4f {
+    let i=bitcast<vec3u>(vec3i(floor(p)));
+    let pitch=vec3u(1,1777,79231);
+    let cell=dot(i,pitch)+vec4u(0,pitch.x,pitch.y,pitch.x+pitch.y);
+    let a=fleck_corners(cell);
+    let b=fleck_corners(cell+pitch.z);
+    let f=fract(p);
+    let s=f*f*(3.-2.*f);
+    let z=mix(a,b,s.z);
+    let x=mix(z.xz,z.yw,s.x);
+    let dz=mix((b-a).xz,(b-a).yw,s.x);
+    let grad=vec3f(mix(z.y-z.x,z.w-z.z,s.y),x.y-x.x,mix(dz.x,dz.y,s.y));
+    return vec4f(grad*(6.*f*(1.-f)),mix(x.x,x.y,s.y));
+}
+
+// Reconstruct the cotangent frame from actual positions. The determinant
+// accounts for mirrored instances, arbitrary rotation and nonuniform scale.
+fn relief_normal(n:vec3f,dx:vec3f,dy:vec3f,slope:vec2f)->vec3f {
+    let a=cross(dy,n);
+    let b=cross(n,dx);
+    let det=dot(dx,a);
+    let grad=(a*slope.x+b*slope.y)*sign(det)/max(abs(det),1.e-10);
+    return normalize(n-grad*min(1.,.13/max(length(grad),.0001)));
+}
+
+// Vertical panes complement the high bands of gallery_light. The reflected
+// direction is in world space. Filter each bar over the geometric pixel cone
+// before the smaller surface relief perturbs the reflection.
+fn pane_light(r:vec3f,rough:f32,cone:f32)->vec3f {
+    let blur=min(.54,cone+rough*rough*.37);
+    let q=vec2f(.87*r.x+.49*r.z,.87*r.z-.49*r.x);
+    let d=abs(q+vec2f(.076,.034)*r.y);
+    let high=1.-smoothstep(.32,.87,abs(r.y-.12));
+    let broad=exp2(-d*d*vec2f(12.,21.));
+    let width=vec2f(.042,.022)+blur;
+    let strip=exp2(-d*d/(width*width))*vec2f(.042,.022)/width;
+    let edge=abs(d.x-.114);
+    let tie=.011+blur;
+    let line=.011/tie*exp2(-edge*edge/(tie*tie));
+    let top=.29+.14*q.y;
+    let beam=.045+blur;
+    let lamp=.045/beam*exp2(-(r.y-top)*(r.y-top)/(beam*beam));
+    let sky=vec3f(.53,.71,1.)*(.67*broad.x+3.69*strip.x+2.63*line);
+    let gold=vec3f(1.,.65,.37)*(.58*broad.y+4.97*strip.y);
+    let windows=sky*(.51+.49*smoothstep(-.54,-.08,r.y))+gold;
+    let trim=.75+.25*smoothstep(.019,.048+blur,abs(r.y-.12));
+    let edge_light=vec3f(.89,.74,.59)*lamp*(.17+.51*broad.y);
+    let horizon=abs(r.y+.234-.14*q.x);
+    let rail=.022+blur;
+    let brass=exp2(-horizon*horizon/(rail*rail))*.022/rail;
+    return windows*(high*trim+2.04*lamp)+edge_light+
+        vec3f(1.,.58,.26)*(.56*brass+.098*saturate(-r.y));
+}
+
+struct Coating {
+    pigment:vec3f,
+    normal:vec3f,
+    finish:vec2f,
+    reflection:vec3f,
+}
+fn worked_surface(id:u32,local:vec3f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,rm:vec2f,beam:f32)->Coating {
+    let dx=dpdx(p);
+    let dy=dpdy(p);
+    let du=dpdx(local);
+    let dv=dpdy(local);
+    // Fade each octave over its footprint before it can alias at distance.
+    let pixel=max(length(du),length(dv));
+    let fine=1.-smoothstep(.00055,.00245,pixel);
+    let thread=1.-smoothstep(.0011,.0042,pixel);
+    let near=1.-smoothstep(.002,.011,pixel);
+    let side=select(-1.,1.,dot(normal,view)>=0.);
+    let n=normal*side;
+    // Signed change of the normal per metre marks convex, worn edges.
+    let k=max(dot(dpdx(n),dx)/max(1.e-9,dot(dx,dx)),
+        dot(dpdy(n),dy)/max(1.e-9,dot(dy,dy)));
+    let edge=smoothstep(6.,39.,k);
+    let facing=saturate(dot(n,view));
+    let rim=pow(1.-facing,3.);
+    let uv=local.xy+vec2f(.7,-.63)*local.z;
+    let wash=.5+fleck(local*11.).w;
+    if id==26u {
+        // Filter the glass with the projected beam diameter. Evaluate this
+        // analytically so the result is independent of neighbouring layers.
+        let cone=clamp(beam*(5.2+3.8*rim)/max(.29,facing),.001,.14);
+        // The longer optical path saturates the rim. Concentrate a thin
+        // dispersed caustic around the secondary, internal reflection.
+        let ray=reflect(-view,n);
+        let back=reflect(refract(-view,n,.667),n);
+        let caustic=pane_light(back,.11,cone);
+        let bend=.61*back.x-.72*back.y+.11*back.z+.047*(wash-.5);
+        let width=.013+.38*cone;
+        let fire=.013/width*exp2(-bend*bend/(width*width));
+        let band=spectral_order(.5+5.1*bend);
+        let ripple=.5+.5*sin(73.*local.y+11.*wash+3.*back.x);
+        let tint=base*(1.59-1.17*facing);
+        let inner=tint*(.112+.09*ripple+1.07*caustic+fire*(1.8+1.53*band));
+        let reflection=pane_light(ray,.098,cone)+.64*gallery_light(ray,.133);
+        let iridescence=spectral_order(.5+.87*ray.y+.32*wash);
+        let flash=(.136+.54*rim)*reflection*(1.+.52*iridescence);
+        return Coating(tint,normal,rm,inner+flash+fire*.37*band);
+    }
+    let cone=.46*length(fwidth(reflect(-view,n)));
+    let patina=fleck(local*131.+wash);
+    let mark=fleck(local*419.);
+    let dust=near*patina.w;
+    let tooth=fine*mark.w;
+    var slope=vec3f(0.);
+    var relief=vec2f(0.);
+    var rough=rm.x;
+    var metal=rm.y;
+    var body=base;
+    var specular=vec3f(.055);
+    var scatter=0.;
+    var polish=vec3f(0.);
+    if id==1u {
+        // Slightly skewed log axis. Growth layers continue through the
+        // board, its end grain and every rounded edge without UV seams.
+        let along=local.x-.24*local.z;
+        let plane=vec2f(local.y+.043*along,local.z+.137*local.x);
+        let wave=fibres(vec2f(along*2.4,plane.x*12.+plane.y*5.));
+        let r=length(plane+vec2f(-.18,.209)+.032*wave+.004*wash);
+        let curl=fibres(vec2f(along*7.,r*66.));
+        let radial=r+.0043*curl+.0012*fibres(vec2f(along*14.,r*188.));
+        let phase=radial*1096.+5.1*wave+1.4*curl;
+        let growth=.5+.5*cos(phase);
+        let ring=(1.-smoothstep(.76,3.14,fwidth(phase)))*(.26-pow(growth,4.));
+        let ribbon=sin(r*116.+wave*3.4+curl*1.6);
+        let strand=fibres(vec2f(along*9.,radial*523.))-.5;
+        // Thin open vessels interrupt the smoother bands of figure.
+        let pore=fibres(vec2f(along*83.,radial*861.+.37*curl));
+        let vessel=fine*smoothstep(.71,.90,pore);
+        let ray=fibres(vec2f(along*4.5,r*384.+wave*2.1))-.5;
+        let fibre=.41*strand+.29*ray;
+        let figure=.079*ribbon+.27*(curl-.5)+.19*ring+thread*fibre+
+            .373*fine*(pore-.5)-.227*vessel;
+        body=base*max(vec3f(.18),1.+figure*vec3f(.9,1.23,1.46));
+        // Figured timber flashes across the fibres as the eye moves.
+        // Follow a line of constant growth radius in the tangent plane.
+        let axis=dx*dpdy(r)-dy*dpdx(r);
+        let tangent=axis*inverseSqrt(max(1.e-19,dot(axis,axis)));
+        let h=normalize(view+vec3f(.29,.69,.65));
+        let along_light=dot(tangent,h);
+        let silk=exp2(-22.*along_light*along_light);
+        polish=sqrt(base)*vec3f(.134,.076,.033)*silk*(.44+.32*ribbon+thread*fibre-.27*vessel);
+        let vein=.000082*fibre-.000032*pore;
+        relief=vec2f(dpdx(vein),dpdy(vein))*thread;
+        slope=.008*fine*mark.xyz;
+        rough=.235-.077*figure+.043*vessel;
+        specular=vec3f(.054,.043,.034);
+        scatter=.109+.046*ribbon;
+    } else if id==21u {
+        let fold=abs(fibres(uv*vec2f(28.,48.)+wash*1.9)-.48);
+        let cells=pore_gap(uv*307.+vec2f(1.39*wash,1.08*patina.w));
+        let grain_depth=.31+.65*smoothstep(.17,.88,wash+.54*patina.w);
+        let seam=(1.-smoothstep(.014,.235,cells))*thread*grain_depth;
+        let crease=near*(1.-smoothstep(.0,.068,fold));
+        let hide=1.01+.36*(wash-.5)+.27*dust+.295*tooth-.22*seam-.15*crease+.34*edge;
+        body=base*hide;
+        let pebble=.00039*fold+.000093*smoothstep(.0,.38,cells)*grain_depth;
+        relief=vec2f(dpdx(pebble),dpdy(pebble))*thread;
+        slope=.037*near*patina.xyz+.041*fine*mark.xyz;
+        let burnish=pow(saturate(dot(n,normalize(view+vec3f(.23,.63,.75)))),7.);
+        polish=vec3f(.045,.033,.025)*burnish*saturate(.54+.6*dust-.5*seam-.33*crease);
+        rough=.49+.15*seam-.19*edge-.108*wash;
+        specular=vec3f(.059,.047,.042)*(.86+.7*edge-.57*seam);
+        scatter=.101+.17*rim;
+    } else if id==6u {
+        // A saturated steel tint suggests paint. Neutral steel and gilt
+        // retain coloured conducting highlights.
+        let peak=max(base.r,max(base.g,base.b));
+        let chroma=(peak-min(base.r,min(base.g,base.b)))/max(.005,peak);
+        let paint=select(0.,smoothstep(.27,.74,chroma),rm.x>.24);
+        let rake=fibres(vec2f(local.x+.58*local.z,local.y-.12*local.x)*vec2f(29.,438.));
+        let cut=fine*smoothstep(.68,.91,rake);
+        let wear=.383*wash+.344*dust+.32*tooth+.15*edge+.163*cut;
+        let chips=smoothstep(.48,.565,wear);
+        let oxide=smoothstep(.365,.49,wear)*(1.-chips);
+        let exposed=mix(base,vec3f(.46,.309,.209),paint*chips);
+        metal=mix(.92,.104,paint*(1.-chips));
+        body=exposed*(1.-.40*metal+.12*(wash-.5)+.143*dust-.26*oxide-.124*cut);
+        slope=(.010*near*patina.xyz+.014*fine*mark.xyz)*(.67+.45*paint+1.4*oxide);
+        rough=.127+.121*wash+.22*oxide+.11*cut;
+        specular=mix(vec3f(.069),.81*exposed+.043,metal)*(1.-.66*oxide);
+        scatter=.021+.112*paint;
+    } else if id==0u {
+        let seam=pore_gap(uv*48.+vec2f(wash*1.16,patina.w*.267));
+        let web=(1.-smoothstep(.003,.071,seam))*near*smoothstep(.30,.76,wash+.24*dust);
+        body=base*(1.+.056*(wash-.5)+.033*dust-.127*web);
+        slope=.0042*near*patina.xyz+.0036*fine*mark.xyz;
+        rough=.101+.031*wash;
+        specular=vec3f(.128)*(1.-.32*web);
+        scatter=.007;
+    }
+    let tilt=vec2f(dot(slope,du),dot(slope,dv));
+    let bump=relief_normal(n,dx,dy,tilt+relief);
+    let ray=reflect(-view,bump);
+    let fresnel=specular+rim*(1.-specular)*(.34-.29*rough);
+    let sheen=pane_light(ray,rough,cone)*fresnel*(1.-rough);
+    let facing_key=saturate(.5+.5*dot(bump,vec3f(-.79,.48,.38)));
+    let bounce=vec3f(.8,.87,1.)*max(.0,.022+.225*facing_key+.063*bump.y);
+    let light=body*(scatter+bounce*(1.-.8*metal));
+    return Coating(body,bump*side,vec2f(rough,metal),sheen+light+max(polish,vec3f(0.)));
+}
+
 // Apply in both the color and the shadow pass. Surface motion remains in
 // local space, including while the owner is being moved or turned.
 fn scenery_motion(id:u32,p:vec3f,uv:vec2f,t:f32)->vec3f {

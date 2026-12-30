@@ -8,7 +8,9 @@ use crate::{
 use glam::{Vec2, vec2};
 
 mod equipment;
+mod mechanism;
 mod pressure;
+mod restpose;
 mod studies;
 
 const SEED: u32 = 1737324;
@@ -2159,6 +2161,126 @@ fn a_bystander_crossing_the_aisle_during_craft_keeps_their_space() {
 }
 
 #[test]
+fn open_frame_fits_the_occupied_aisle() {
+    let mut g = scene(613998);
+    advance(&mut g, 8.05);
+    assert_eq!(g.step_no, 483);
+    let recipe = r#"craft('Soccer goal',0,5,[rod('metal#F4F4F0',[[-3.66,.045,0],[-3.66,2.44,0],[3.66,2.44,0],[3.66,.045,0]],.045),
+        rod('metal#F4F4F0',[[-3.66,.035,0],[-3.66,.035,-1.5],[3.66,.035,-1.5],[3.66,.035,0]],.035),
+        rod('metal#F4F4F0',[[-3.66,2.44,0],[-3.66,2.44,-1.5],[3.66,2.44,-1.5],[3.66,2.44,0]],.03),
+        rod('metal#F4F4F0',[[-3.66,2.44,-1.5],[-3.66,.035,-1.5]],.025),
+        rod('metal#F4F4F0',[[3.66,2.44,-1.5],[3.66,.035,-1.5]],.025),
+        ...Array.from({length:13},(_,i)=>rod('fibre#EEEEEE',[[-3.6+i*.6,.035,-1.5],[-3.6+i*.6,2.44,-1.5],[-3.6+i*.6,2.44,0]],.006)),
+        ...Array.from({length:7},(_,i)=>rod('fibre#EEEEEE',[[-3.66,.35+i*.34,0],[-3.66,.35+i*.34,-1.5],[3.66,.35+i*.34,-1.5],[3.66,.35+i*.34,0]],.006))]);"#;
+    let requested = vec2(0., 5.);
+    let body = g.camera.p;
+    let cast = g.people.each_ref().map(|a| a.pos);
+    let (receipt, _) = g
+        .execute_rule(
+            recipe,
+            0,
+            Some("Put a soccer goal here that I can walk into."),
+        )
+        .unwrap();
+    let prop = g.mood.props.last().unwrap();
+    let actual = prop.at();
+    assert!(receipt.contains(&format!("x={:.2}, z={:.2}", actual.x, actual.y)));
+    assert!(actual.distance(requested) <= 1.801);
+    assert_eq!(g.camera.p, body);
+    assert_eq!(g.people.each_ref().map(|a| a.pos), cast);
+    // The design is centred on its footprint. Enter through the mouth,
+    // keep the back net solid, and walk back out between the posts.
+    assert!(!g.nav.player(actual - Vec2::Y * 0.75, 0.));
+    g.walk(actual - body);
+    assert!(g.camera.p.distance(actual) < 0.02);
+    g.walk(body - actual);
+    assert!(g.camera.p.distance(body) < 0.02);
+    let mut inside = 0;
+    for (i, pos) in cast.into_iter().enumerate() {
+        if g.set.present[i] && (pos - actual).abs().cmplt(vec2(3.66, 0.77)).all() {
+            inside += 1;
+            assert!(g.nav.approach(pos, body).is_some(), "guest {i} at {pos:?}");
+        }
+    }
+    assert!(inside > 0);
+}
+
+#[test]
+fn an_open_partition_can_wrap_around_an_occupant_with_a_bent_exit() {
+    let code = "craft('screening room',0,-3,[
+        box('wood',[0,.9,-1.15],[3,1.8,.1],0),
+        box('wood',[-1.45,.9,0],[.1,1.8,2.4],0),
+        box('wood',[1.45,.9,0],[.1,1.8,2.4],0),
+        box('wood',[-.5,.9,1.15],[2,1.8,.1],0),
+        box('wood',[.5,.9,0],[2,1.8,.1],0)])";
+    for guest in [true, false] {
+        let mut g = scene(SEED);
+        let pos = vec2(-0.95, -3.55);
+        if guest {
+            g.people[0].pos = pos;
+        } else {
+            g.camera.p = pos;
+        }
+        g.execute_rule(code, 0, Some("Put up the partition"))
+            .unwrap();
+        assert_eq!(g.mood.props.last().unwrap().at(), vec2(0., -3.));
+        if guest {
+            assert_eq!(g.people[0].pos, pos);
+            assert!(g.nav.approach(pos, vec2(1., -1.)).is_some());
+        } else {
+            assert_eq!(g.camera.p, pos);
+            g.walk(Vec2::Y * 1.1);
+            g.walk(Vec2::X * 1.9);
+            g.walk(Vec2::Y * 1.45);
+            assert!(g.camera.p.distance(vec2(0.95, -1.)) < 0.02);
+        }
+    }
+}
+
+#[test]
+fn a_long_walk_inside_a_closed_frame_is_not_an_exit() {
+    let cage = "craft('court',0,-3,[radial(4,0,box('wood',[0,.9,2.5],[5.1,1.8,.1],0))])";
+    // Leave no furniture or other bystanders to veto the cage first.
+    use crate::navigation::{Routes, Solid};
+    for guest in [true, false] {
+        let mut g = scene(SEED);
+        g.set.present.fill(false);
+        g.set.present[0] = guest;
+        let pos = vec2(0.65, -3.);
+        if guest {
+            g.people[0].pos = pos;
+        } else {
+            g.camera.p = pos;
+        }
+        for solids in [vec![], vec![Solid::base(0., -3., 0.1, 1., 0.1)]] {
+            g.nav = Routes::within(solids, &[], None).unwrap();
+            let mut proposal = Change::parse(&g.mood, cage).unwrap();
+            assert!(
+                g.accommodate(&mut proposal).is_err(),
+                "guest={guest}, clear anchor={}",
+                g.nav.clear(vec2(0., -3.))
+            );
+            assert_eq!(proposal.w.props.last().unwrap().at(), vec2(0., -3.));
+        }
+    }
+}
+
+#[test]
+fn a_fitted_frame_keeps_the_opening_clear_of_an_existing_wall() {
+    let mut g = scene(SEED);
+    let start = vec2(0., -3.);
+    let wall = "craft('backstop',0,-2.05,[box('wood',[0,.9,0],[3,1.8,.1],0)])";
+    edit(&mut g, wall);
+    g.people[0].pos = start;
+    g.execute_rule(BOOTH, 0, Some("Put the booth here"))
+        .unwrap();
+    let at = g.mood.props.last().unwrap().at();
+    assert!(at.distance(start) <= 1.801 && at.y < start.y - 0.5);
+    assert_eq!(g.people[0].pos, start);
+    assert!(g.nav.approach(start, vec2(0., 1.)).is_some());
+}
+
+#[test]
 fn fitting_the_outside_of_a_hollow_prop_preserves_an_exit() {
     let code = "craft('planter',0,-3,[radial(4,0,box('wood',[0,.4,.55],[1.2,.8,.1],0))])";
     for is_guest in [true, false] {
@@ -2268,6 +2390,112 @@ fn a_bent_player_sized_passage_is_an_exit_even_when_guests_cannot_fit() {
     let shut = Routes::within(walls, &[], None).unwrap();
     assert!(bent.seals_player_in(origin, |q| shut.player(q, 0.)));
     assert!(!shut.seals_player_in(origin, |q| shut.player(q, 0.)));
+}
+
+#[test]
+fn vessel_passage_admits_the_player_and_stops_them_at_the_side() {
+    let mut g = scene(SEED);
+    edit(
+        &mut g,
+        r#"craft("passage",0,0,vessel("wood",[[0,1.17,1.31,.25],[.394,1.037,1.31,.25],[.788,1.17,1.31,.25]],
+        {through:true,inside:"ink",thickness:.021,angles:[90,0,0],at:[0,1.32,-.394]}))"#,
+    );
+    let at = g.mood.props.last().unwrap().at();
+    g.camera.p = at - Vec2::Y;
+    assert!(g.walk(2. * Vec2::Y) > 1.99);
+    assert!(g.walk(-Vec2::Y) > 0.99);
+    // The player's 22 cm radius reaches the rising sill before the upright wall.
+    let distance = g.walk(1.6 * Vec2::X);
+    assert!((0.45..0.91).contains(&distance), "walked {distance} m");
+    let eye = glam::vec3(at.x, 1.5, at.y);
+    assert!(!g.nav.line(eye, eye + 1.6 * glam::Vec3::X));
+}
+
+#[test]
+fn vessel_keeps_the_floor_lining_and_open_bore_at_both_distances() {
+    use dream_scenery::Detail;
+    let w = Mood::new(&Dream::new(SEED));
+    let change = Change::parse(
+        &w,
+        r#"
+        craft("basin",0,0,vessel("wood",[[0,.32,.22,.25],[.2,.45,.3,.5],[.5,.54,.37,1,.08,-.03]],
+            {inside:"porcelain",trim:"gold",thickness:.04,ribs:8}));
+        craft("duct",1,0,vessel("metal",[[0,.4,.25],[1,.4,.25]],
+            {through:true,at:[0,1,-.5],angles:[90,0,0],thickness:.04}),true);
+        craft("tilted",2,0,vessel("metal",[[0,.4,.3],[3,.4,.3]],
+            {through:true,inside:"ink",at:[0,1,0],angles:[45,45,0]}),true);
+        craft("sleeve",3,0,vessel("metal",[[0,.14,.10],[2.5,.14,.10]],
+            {through:true,at:[0,2,0],angles:[45,45,0]}),true);
+    "#,
+    )
+    .unwrap();
+    let mut designs = change.w.props.iter().filter_map(|p| p.design.as_ref());
+    let mut mesh = || {
+        let d = designs.next().unwrap();
+        let near = d.local_mesh(Detail::Near).unwrap();
+        let far = d.local_mesh(Detail::Far).unwrap();
+        assert_eq!(near.boxes, far.boxes);
+        near
+    };
+    let basin = mesh();
+    assert_eq!(basin.parts.len(), 3);
+    // The base keeps the exterior underneath and the lining on top.
+    for (layer, y, sign) in [(0, 0.0072, -1.), (1, 0.0472, 1.)] {
+        assert!(
+            basin.parts[layer]
+                .vertices
+                .iter()
+                .any(|v| (v.position[1] - y).abs() < 1e-5 && v.normal[1] * sign > 0.999)
+        );
+    }
+    let points = basin.parts.iter().flat_map(|part| &part.vertices);
+    assert!(points.clone().any(|v| v.position[1] < 0.0001));
+    assert!(points.clone().any(|v| v.position[1] > 0.4999));
+    // The native thickness offset must leave both halves on the joining plane.
+    let seam = basin.parts[0]
+        .vertices
+        .iter()
+        .map(|v| v.position)
+        .filter(|[x, y, z]| x.abs() > 0.4 && (y - 0.2).abs() < 0.03 && z.abs() < 0.01);
+    assert!(seam.clone().count() >= 4 && seam.into_iter().all(|[_, _, z]| z.abs() < 1e-6));
+    let solid = |mesh: &dream_scenery::Asset, p: [f32; 3]| {
+        mesh.boxes
+            .iter()
+            .any(|b| (0..3).all(|k| (p[k] - b[k]).abs() <= b[k + 3] * 0.5 + 1e-5))
+    };
+    assert!(solid(&basin, [0., 0.03, 0.]) && solid(&basin, [0.45, 0.2, 0.]));
+    let duct = mesh();
+    assert!(solid(&duct, [0.39, 1., 0.]) && solid(&duct, [0.41, 1., 0.]));
+    assert!(!solid(&duct, [0.362, 1., 0.]) && !solid(&duct, [0.44, 1., 0.]));
+    let tilt = mesh();
+    let sleeve = mesh();
+    for i in 0..=100 {
+        let t = i as f32 / 100.;
+        assert!(!solid(&basin, [0., 0.06 + 0.44 * t, 0.]));
+        assert!(!solid(&duct, [0., 1., t - 0.5]));
+        let up = t * std::f32::consts::FRAC_1_SQRT_2;
+        assert!(!solid(&tilt, [1.5 * t, 1. + 3. * up, 1.5 * t]));
+        assert!(!solid(&sleeve, [1.25 * t, 2. + 2.5 * up, 1.25 * t]));
+    }
+}
+
+#[test]
+fn vessel_rejects_collapsed_or_unbounded_sections_before_meshing() {
+    let w = Mood::new(&Dream::new(SEED));
+    for args in [
+        "[[0,1,1]]",
+        "samples(9,t=>[t,1,1])",
+        "[[0,1,1],[0,1,1]]",
+        "[[0,.01,1],[1,1,1]]",
+        "[[0,1,1],[1,1,1,.1]]",
+        "[[0,1,1],[1,1,1,1,NaN]]",
+        "[[0,1,1],[1,1,1]],{thickness:0}",
+        "[[0,1,1],[1,1,1]],{angles:[0,361,0]}",
+        "[[0,1,1],[1,1,1]],{ribs:14}",
+    ] {
+        let err = Change::parse(&w, &format!("vessel('wood',{args})")).unwrap_err();
+        assert!(err.to_string().contains("Use "), "{args}: {err}");
+    }
 }
 
 #[test]

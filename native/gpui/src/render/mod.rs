@@ -5,6 +5,7 @@ mod gpu_profile;
 mod horizon;
 mod pipeline;
 mod portals;
+mod practicals;
 mod spectrum;
 mod texture;
 mod venue;
@@ -60,6 +61,8 @@ struct Frame {
     boulevard: [[f32; 4]; crate::thoroughfare::MAX_LAMPS],
     burning: [[f32; 4]; CAST / 4],
     tears: [[Vec4; 3]; CAST],
+    practicals: [practicals::Light; 4],
+    contact: Vec4,
 }
 
 fn init(d: &gpu::Device, label: &str, usage: Use, bytes: &[u8]) -> gpu::Buffer {
@@ -122,6 +125,7 @@ struct Geometry {
     i: gpu::Buffer,
     n: u32,
     pieces: venue::Pieces,
+    design: Option<Box<practicals::Design>>,
 }
 impl Geometry {
     fn new(d: &gpu::Device, key: Shape, batch: &Batch, scene: bool) -> Self {
@@ -140,6 +144,10 @@ impl Geometry {
             v: init(d, "Geometry", Use::VERTEX, cast_slice(&mesh.vertices)),
             i: init(d, "Elements", Use::INDEX, cast_slice(&mesh.indices)),
             n: mesh.indices.len() as u32,
+            design: batch
+                .designs
+                .contains(&key)
+                .then(|| Box::new(practicals::Design::new(batch, key))),
             pieces: if scene {
                 venue::Pieces::new(&mesh)
             } else {
@@ -147,6 +155,12 @@ impl Geometry {
             },
         }
     }
+}
+
+enum Casters {
+    Room,
+    Foreground,
+    Designs,
 }
 
 #[derive(Default)]
@@ -205,25 +219,20 @@ impl Instances {
         }
         q.write_buffer(self.buffer.as_ref().unwrap(), 0, data);
     }
-    fn draw(
-        &self,
-        r: &mut gpu::RenderPass,
-        meshes: &BTreeMap<Shape, Geometry>,
-        alpha: bool,
-        shadows: bool,
-    ) {
-        let calls = if alpha {
-            &self.draws[self.alpha_start..]
-        } else {
-            &self.draws[..self.alpha_start]
-        };
+    fn draw(&self, r: &mut gpu::RenderPass, meshes: &BTreeMap<Shape, Geometry>, casters: Casters) {
+        let calls = &self.draws[..self.alpha_start];
         if calls.is_empty() {
             return;
         }
         r.set_vertex_buffer(1, self.buffer.as_ref().unwrap().slice(..));
         for (key, range) in calls {
             // Keep architectural roofs and chandeliers out of the direct light.
-            if shadows
+            let m = &meshes[key];
+            if matches!(casters, Casters::Designs) && m.design.is_none() {
+                continue;
+            }
+            if matches!(casters, Casters::Room)
+                && m.design.is_none()
                 && !matches!(
                     key,
                     Shape::Recipe(
@@ -243,7 +252,6 @@ impl Instances {
             {
                 continue;
             }
-            let m = &meshes[key];
             r.set_vertex_buffer(0, m.v.slice(..));
             r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
             r.draw_indexed(0..m.n, 0, range.clone());
@@ -499,6 +507,7 @@ pub struct Renderer {
     fields: [gpu::Texture; 2],
     pipelines: Pipelines,
     light_depth: gpu::TextureView,
+    light_cameras: practicals::Cameras,
     valley_depth: gpu::TextureView,
     valley: [gpu::BindGroup; VIEWS],
     depth_bindings: gpu::BindGroup,
@@ -592,8 +601,15 @@ impl Renderer {
             dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let light_depth = target(&d, 3072, 2304, pipeline::DEPTH, Tex::TEXTURE_BINDING)
-            .create_view(&Default::default());
+        let light_cameras = practicals::Cameras::new(&d, &pipelines.projection);
+        let light_depth = target(
+            &d,
+            3072,
+            2304 + practicals::STRIP,
+            pipeline::DEPTH,
+            Tex::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
         let shadow_filter = d.create_sampler(&gpu::SamplerDescriptor {
             compare: Some(gpu::CompareFunction::LessEqual),
             mag_filter: gpu::FilterMode::Linear,
@@ -733,6 +749,7 @@ impl Renderer {
             fields,
             pipelines,
             light_depth,
+            light_cameras,
             valley_depth,
             valley,
             depth_bindings,
@@ -916,6 +933,8 @@ impl Renderer {
         t.last = (v.lens_focus <= 0.).then_some(current);
         let past = t.frozen.unwrap_or(current);
         let flags = Frame {
+            practicals: Default::default(),
+            contact: Vec4::ZERO,
             flux: v.flux.state,
             rewrite: v.flux.anchor,
             past: past.inverse,
@@ -1020,9 +1039,6 @@ impl Renderer {
                 0 | STAGE => true,
                 _ => t.portals.cut(i).is_some(),
             });
-        for i in passes.clone() {
-            q.write_buffer(&self.frame[i], 0, bytes_of(&views[i]));
-        }
         q.write_buffer(
             &self.exposure,
             0,
@@ -1142,6 +1158,26 @@ impl Renderer {
         });
         self.foreground
             .upload(d, q, &mut self.meshes, &v.foreground);
+        let (lights, contact) = practicals::lighting(
+            &v,
+            eye,
+            |key| {
+                self.meshes[&key]
+                    .design
+                    .as_deref()
+                    .expect("uploaded design")
+            },
+            |source| {
+                passes
+                    .clone()
+                    .any(|i| i != 2 && venue::Frustum::new(&views[i], None).sees_light(source))
+            },
+        );
+        for i in passes.clone() {
+            views[i].practicals = lights;
+            views[i].contact = contact;
+            q.write_buffer(&self.frame[i], 0, bytes_of(&views[i]));
+        }
         ensure!(v.points.len() <= 98304, "Particle budget exceeded");
         if !v.points.is_empty() {
             q.write_buffer(&self.sparks, 0, cast_slice(&v.points));
@@ -1179,18 +1215,43 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            self.light_cameras.key(&mut r);
             r.set_pipeline(&self.pipelines.object_shadow);
             r.set_bind_group(0, &self.depth_bindings, &[]);
-            self.room.draw(&mut r, &self.meshes, false, true);
-            self.foreground.draw(&mut r, &self.meshes, false, false);
-            r.set_pipeline(&self.pipelines.cast_shadow);
-            for &id in &visible {
-                let model = &self.cast[model_id(id)];
-                r.set_vertex_buffer(0, model.vertices.slice(..));
-                r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
-                let count = model.parts.last().unwrap().0.end;
-                r.draw_indexed(0..count, 0, id as u32..id as u32 + 1);
-            }
+            self.room.draw(&mut r, &self.meshes, Casters::Room);
+            self.foreground
+                .draw(&mut r, &self.meshes, Casters::Foreground);
+            let actors = |r: &mut gpu::RenderPass, view: Option<&venue::Frustum>| {
+                r.set_pipeline(&self.pipelines.cast_shadow);
+                for &id in &visible {
+                    if view.is_some_and(|f| !f.sees_skin(posed[id])) {
+                        continue;
+                    }
+                    let model = &self.cast[model_id(id)];
+                    r.set_vertex_buffer(0, model.vertices.slice(..));
+                    r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
+                    let count = model.parts.last().unwrap().0.end;
+                    r.draw_indexed(0..count, 0, id as u32..id as u32 + 1);
+                }
+            };
+            actors(&mut r, None);
+            let nearby = lights[..2]
+                .iter()
+                .take_while(|l| l.center.w > 0.)
+                .map(|l| self.room.near_lamp(l.center, v.bend))
+                .collect::<Vec<_>>();
+            self.light_cameras
+                .draw(q, &mut r, &views[STAGE], |r, frustum| {
+                    r.set_pipeline(&self.pipelines.object_shadow);
+                    if let Some((index, frustum)) = frustum {
+                        nearby[index].colour(r, &self.meshes, false, frustum);
+                        self.foreground.colour(r, &self.meshes, false, frustum);
+                        actors(r, Some(frustum));
+                    } else {
+                        self.room.draw(r, &self.meshes, Casters::Designs);
+                        self.foreground.draw(r, &self.meshes, Casters::Designs);
+                    }
+                });
         }
         self.horizon.shadow(
             &mut cmd,
@@ -1251,7 +1312,8 @@ impl Renderer {
             r.set_pipeline(&self.pipelines.sky);
             r.set_bind_group(0, &self.common[pass], &[]);
             r.draw(0..3, 0..1);
-            r.set_pipeline(&self.pipelines.opaque);
+            let lit = usize::from(pass != 2 && lights[0].center.w > 0.);
+            r.set_pipeline(&self.pipelines.opaque[lit]);
             r.set_bind_group(1, glass, &[]);
             if pass == 2 {
                 r.set_bind_group(0, &self.valley[pass], &[]);
@@ -1270,6 +1332,9 @@ impl Renderer {
             self.room.colour(&mut r, &self.meshes, false, &frustum);
             self.foreground
                 .colour(&mut r, &self.meshes, false, &frustum);
+            if lit != 0 {
+                r.set_pipeline(&self.pipelines.opaque[0]);
+            }
             r.set_bind_group(0, &self.valley[pass], &[]);
             self.horizon.draw(&mut r, view);
             r.set_bind_group(0, &self.common[pass], &[]);
@@ -1277,7 +1342,7 @@ impl Renderer {
                 .iter()
                 .copied()
                 .filter(|&id| pass <= STAGE || t.portals.sees(pass, view, centers[id]));
-            r.set_pipeline(&self.pipelines.skin);
+            r.set_pipeline(&self.pipelines.skin[lit]);
             for id in cast.clone().filter(|&id| frustum.sees_skin(posed[id])) {
                 let model = &self.cast[model_id(id)];
                 r.set_vertex_buffer(0, model.vertices.slice(..));
@@ -1294,7 +1359,7 @@ impl Renderer {
             self.horizon
                 .spray
                 .draw(&mut r, view, &self.pipelines.spillway, &self.valley[pass]);
-            r.set_pipeline(&self.pipelines.alpha);
+            r.set_pipeline(&self.pipelines.alpha[lit]);
             r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
             self.room.colour(&mut r, &self.meshes, true, &frustum);

@@ -209,10 +209,10 @@ impl Alignment {
 }
 
 // Match render/hotel.wgsl::flexVertex before applying the rigid pose.
-fn flex_vertex(v: Vec3, j: &Joint, phase: f32) -> Vec3 {
-    let h = (v.y - j.pivot[1]).abs();
-    let span = 0.08 + 1.5 * j.flex;
-    let gain = j.flex * h * h / (h * h + span * span);
+pub(crate) fn flex_vertex(v: Vec3, pivot: f32, flex: f32, phase: f32) -> Vec3 {
+    let h = (v.y - pivot).abs();
+    let span = 0.08 + 1.5 * flex;
+    let gain = flex * h * h / (h * h + span * span);
     let x = phase + (0.64 * v.z - 1.21 * h) / span;
     let z = phase + 1.24 - (0.51 * v.x + 0.91 * h) / span;
     v + Vec3::new(0.8 * x.sin(), 0., 0.6 * z.sin()) * gain
@@ -264,7 +264,7 @@ fn facets(mesh: &Mesh) -> Rc<Facets> {
 }
 
 fn bend(flex: Option<(&Joint, f32)>) -> impl Fn(Vec3) -> Vec3 + Copy {
-    move |v| flex.map_or(v, |(j, phase)| flex_vertex(v, j, phase))
+    move |v| flex.map_or(v, |(j, phase)| flex_vertex(v, j.pivot[1], j.flex, phase))
 }
 
 enum Query<'a> {
@@ -291,6 +291,52 @@ impl Fleet {
             return None;
         }
         self.cast(eye, unit.try_normalize()?, limit, Query::Surface)
+    }
+
+    pub(crate) fn parent_slot(&self, hit: &FleetAnchor) -> Option<usize> {
+        self.runs.iter().find_map(|r| {
+            let slot = r.spec.mount?;
+            r.surfaces(true)
+                .any(|(i, (m, _))| i == hit.frame && m.id == hit.mesh)
+                .then_some(slot)
+        })
+    }
+
+    /// A guided object accepts only a direct contact, projected onto the
+    /// path at the struck copy. Probe the live face, never the current aim.
+    pub(crate) fn nudge(&mut self, at: Vec3, normal: Vec3, impulse: Vec3) -> bool {
+        let Some((d, _, hit)) = self.surface_hit(at + normal * 0.01, -normal, 0.012) else {
+            return false;
+        };
+        if (d - 0.01).abs() > 0.001 {
+            return false;
+        }
+        let Some(run) = self
+            .runs
+            .iter_mut()
+            .find(|r| r.model.meshes.iter().any(|m| m.id == hit.mesh))
+        else {
+            return false;
+        };
+        if run.spec.rails || run.model.gear.is_some() || run.age < 0. || run.path.length() < 0.1 {
+            return false;
+        }
+        let copy = hit.frame / run.model.meshes.len();
+        let forward = run
+            .path
+            .sample(run.distance as f32 - run.spacing * copy as f32)
+            .forward;
+        let load = (run.model.extent.max_element() * run.scale).max(1.) * run.spec.count as f32;
+        let speed = impulse.dot(forward) * 2.2 / load;
+        if speed.abs() < 0.04
+            || run.spec.travel != super::Travel::Loop
+                && (speed < 0. && run.distance as f32 <= run.spacing * (run.spec.count - 1) as f32
+                    || speed > 0. && run.distance as f32 >= run.path.length())
+        {
+            return false;
+        }
+        run.kick = (run.kick + speed as f64).clamp(-4., 4.);
+        true
     }
 
     /// Sample the same side of the current triangle, even after it turns away.

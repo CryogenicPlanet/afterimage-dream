@@ -229,6 +229,15 @@ impl Journal {
             "equipped":g.equipment.name(),"stowed":g.equipment.stowed,"people":g.people[..crate::data::NAMES.len()].iter().map(|a|json!({"activity":a.activity,"fallen":a.fallen,"burning":a.burning(),"collapse":a.collapse,"anxiety":a.anxiety,"goal":a.route.first().map(|p|p.to_array())})).collect::<Vec<_>>(),"hits":g.hits,"focus":g.focus(),"event":g.status(),
             "cameraFilm":g.film_site().map(|_|g.set.film),"tornHem":g.people[0].hem_since.is_some(),"queued":g.queue.ids(),"gravity":g.mood.gravity,"weather":g.mood.weather().snow(),"precipitation":g.mood.weather(),"dark":g.mood.dark,
             "fire":g.mood.fire_site,"burned":g.world.fire.damaged()});
+        // Control state is independent of the geometry revision.
+        data["controls"] = json!(
+            g.mood
+                .props
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.mechanism.as_ref().map(|m| (i, m.brief())))
+                .collect::<Vec<_>>()
+        );
         // Keep the *committed* pose and validated geometry. A proposed
         // action can be adjusted, and replaying a script later might yield a
         // different result. Subsequent samples refer to this revision by ID.

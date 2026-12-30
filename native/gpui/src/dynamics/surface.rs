@@ -2,6 +2,7 @@
 //! Tapers start in the five authored sockets and become separate Jolt bodies.
 use super::facets::Facets;
 use super::*;
+use crate::flight::Push;
 use std::sync::LazyLock;
 
 impl Dynamics {
@@ -10,16 +11,23 @@ impl Dynamics {
     /// Falloff uses squared remaining range. Returns the number pushed.
     #[cfg(test)]
     pub(crate) fn radial_impulse(&self, origin: Vec3, radius: f32, peak: f32) -> usize {
-        self.push_loose(origin, radius, peak, |_| true)
+        self.push_loose(Push::radial(origin, radius, 1.), peak, |_| true)
     }
 
     pub(crate) fn push_loose(
         &self,
-        origin: Vec3,
-        radius: f32,
+        push: Push,
         peak: f32,
         exposed: impl Fn(Vec3) -> bool,
     ) -> usize {
+        let Push {
+            source: origin,
+            radius,
+            force,
+            axis,
+            ..
+        } = push;
+        let peak = peak * force;
         if !origin.is_finite()
             || !radius.is_finite()
             || !peak.is_finite()
@@ -40,10 +48,15 @@ impl Dynamics {
             }
             // If the source touches or penetrates the box, push towards
             // the centre. At the exact centre there is no radial direction.
-            let Some(dir) = delta.try_normalize().or_else(|| (-local).try_normalize()) else {
+            let Some(dir) = axis.or_else(|| {
+                delta
+                    .try_normalize()
+                    .or_else(|| (-local).try_normalize())
+                    .map(|v| b.pose.transform_vector3(v))
+            }) else {
                 continue;
             };
-            let impulse = b.pose.transform_vector3(dir) * (peak * (1. - distance / radius).powi(2));
+            let impulse = dir * (peak * (1. - distance / radius).powi(2));
             if self
                 .engine
                 .impulse(b.id, impulse, b.pose.transform_point3(at))
@@ -54,11 +67,93 @@ impl Dynamics {
         count
     }
 
+    // A table can be seen between the arms of a stand. Use the actual
+    // metal and wax here, with the receiving assembly allowed at the end.
+    pub(crate) fn clear_impulse(&self, from: Vec3, to: Vec3, stand: Option<&Stand>) -> bool {
+        let ray = to - from;
+        self.surface_hit(from, ray, ray.length())
+            .is_none_or(|(_, _, hit)| stand.is_some_and(|s| hit.key == s.key))
+    }
+
+    // Upright stands need their fixed collider released by tip(). Once
+    // released the frame and each fallen taper own separate Jolt handles.
+    pub(crate) fn push_stands(
+        &self,
+        push: Push,
+        exposed: impl Fn(Vec3, &Stand) -> bool,
+    ) -> (bool, Vec<Vec2>) {
+        let mut moved = false;
+        let mut tips = Vec::new();
+        let Some(axis) = push.axis else {
+            return (false, tips);
+        };
+        let taper = |pose: Mat4, h: f32| {
+            let up = pose.y_axis.truncate();
+            let center = pose.w_axis.truncate();
+            let along = (push.source - center).dot(up).clamp(-h * 0.5, h * 0.5);
+            center + up * along
+        };
+        for s in &self.stands {
+            let local = s.pose.inverse().transform_point3(push.source);
+            let stem = Vec3::Y * local.y.clamp(0.05, 1.24);
+            let arm = vec3(local.x.clamp(-0.45, 0.45), 1.02, 0.);
+            let mut at = s.pose.transform_point3(
+                if local.distance_squared(stem) < local.distance_squared(arm) {
+                    stem
+                } else {
+                    arm
+                },
+            );
+            if s.pieces.is_empty() {
+                // Until release a hit anywhere on a taper loads the frame.
+                for i in 0..5 {
+                    let (pose, h) = s.mounted_taper(i);
+                    let p = taper(pose, h);
+                    if p.distance_squared(push.source) < at.distance_squared(push.source) {
+                        at = p;
+                    }
+                }
+            }
+            let power = push.strength(at);
+            if power > 0. && exposed(at, s) {
+                if s.upright {
+                    if power * axis.xz().length() > 0.36 {
+                        tips.push(s.prop.at());
+                    }
+                } else {
+                    moved |= self.engine.impulse(s.handle, axis * (power * 72.), at);
+                }
+            }
+            for piece in &s.pieces {
+                let at = taper(piece.pose, piece.height);
+                let power = push.strength(at);
+                if power > 0. && exposed(at, s) {
+                    moved |= self.engine.impulse(piece.id, axis * (power * 1.2), at);
+                }
+            }
+        }
+        (moved, tips)
+    }
+
     pub(crate) fn surface_at(&self, anchor: &BodyAnchor) -> Option<(Vec3, Vec3)> {
-        let pose = if let Some(b) = self.bodies.iter().find(|b| b.id == anchor.key) {
+        self.surface_on(anchor, None)
+    }
+
+    // Moving a placed prop can replace its rigid body. Preserve the original
+    // part-local contact, including the candle socket, on that same instance.
+    pub(crate) fn surface_on(
+        &self,
+        anchor: &BodyAnchor,
+        instance: Option<&std::sync::Arc<()>>,
+    ) -> Option<(Vec3, Vec3)> {
+        let owns = |key, prop: &Prop| match instance {
+            Some(id) => std::sync::Arc::ptr_eq(id, &prop.instance),
+            None => key == anchor.key,
+        };
+        let pose = if let Some(b) = self.bodies.iter().find(|b| owns(b.id, &b.prop)) {
             b.pose
         } else {
-            let s = self.stands.iter().find(|s| s.key == anchor.key)?;
+            let s = self.stands.iter().find(|s| owns(s.key, &s.prop))?;
             match anchor.socket {
                 Some(i) => s.taper(i)?.0,
                 None => s.pose,

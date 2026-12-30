@@ -22,6 +22,46 @@ fn parts(&[x, y, z, w, h, d]: &[f32; 6]) -> Option<(Vec3, Vec3)> {
     (center.is_finite() && half.is_finite() && half.min_element() > 0.).then_some((center, half))
 }
 
+/// Ground-level slice of a posed box. Cache the transform while testing
+/// many potential steps in one edit. Use the sweep's own separating axes,
+/// so a rotated arch keeps its opening and a low sill stays traversable.
+pub(crate) struct Footprint {
+    center: Vec3,
+    axes: Mat3,
+    extent: Vec3,
+}
+impl Footprint {
+    pub(crate) fn near(
+        pose: Mat4,
+        b: &[f32; 6],
+        origin: Vec3,
+        radius: f32,
+        height: f32,
+    ) -> Option<Self> {
+        let (local, half) = parts(b)?;
+        let axes = Mat3::from_mat4(pose) * Mat3::from_diagonal(half);
+        let extent =
+            axes.x_axis.abs() + axes.y_axis.abs() + axes.z_axis.abs() + vec3(radius, 0., radius);
+        let center = pose.transform_point3(local);
+        let d = center - origin;
+        (d.y + extent.y > STEP + EPS
+            && d.y - extent.y < height
+            && d.x.abs() <= extent.x + 2.
+            && d.z.abs() <= extent.z + 2.)
+            .then_some(Self {
+                center,
+                axes,
+                extent,
+            })
+    }
+    pub(crate) fn blocks(&self, feet: Vec3, radius: f32, height: f32) -> bool {
+        let d = feet + Vec3::Y * (height * 0.5) - self.center;
+        d.x.abs() <= self.extent.x
+            && d.z.abs() <= self.extent.z
+            && cast(self.axes, self.axes, d, d, radius, height * 0.5).is_some()
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Contact {
     time: f32,

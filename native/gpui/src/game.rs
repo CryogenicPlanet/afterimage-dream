@@ -937,6 +937,9 @@ impl Game {
         if now < self.people[i].next {
             return;
         }
+        if self.set.shoot.is_some() && self.set.stepped_aside[i] {
+            return;
+        }
         if self.set.room().is_some() {
             self.routine(i);
             return;

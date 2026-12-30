@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 // the extra draws across a room full of user-placed tables. No Jolt slots.
 const LIMIT: usize = 384;
 const SHARDS: usize = 5;
+// Socket n owns the stem or intact setting at n * STRIDE, followed by its shards.
+const STRIDE: usize = 1 + SHARDS;
 fn shard(velocity: Vec3, i: usize) -> (f32, Vec3) {
     let angle = i as f32 * TAU / SHARDS as f32;
     (
@@ -28,6 +30,28 @@ fn shard(velocity: Vec3, i: usize) -> (f32, Vec3) {
 pub(crate) struct Spill {
     pub(crate) seed: u32,
     kicks: Vec<Kick>,
+    // One current flight per socket and fragment, never a log of edits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    flights: BTreeMap<usize, Flight>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Flight {
+    tick: u32,
+    elapsed: f32,
+    phase: f32,
+    y: f32,
+    vy: f32,
+    gravity: f32,
+}
+
+fn acceleration(gravity: f32, scale: f32) -> f32 {
+    if gravity < 0.0001 {
+        0.
+    } else {
+        9.81 * gravity / scale
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,9 +85,57 @@ pub(crate) struct Service {
     moving: Vec<Motion>,
 }
 
+// The same key is used by flight rebasing and retained here after landing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Socket(usize);
+
+impl Socket {
+    pub(crate) fn item(index: usize) -> Self {
+        Self(index * STRIDE)
+    }
+
+    pub(crate) fn index(self) -> Option<usize> {
+        self.0.is_multiple_of(STRIDE).then_some(self.0 / STRIDE)
+    }
+}
+
 impl Service {
     pub(super) fn still(&self) -> bool {
         self.moving.is_empty()
+    }
+
+    // Draw slots change when another table is scattered or removed. The
+    // socket within its own table and the side of the mirror do not.
+    pub(crate) fn socket(
+        &self,
+        (shape, slot): (Shape, usize),
+    ) -> Option<(SurfaceOwner, Socket, bool)> {
+        self.tables.iter().find_map(|t| {
+            let rows = t.rows.iter().enumerate().map(|(i, r)| (Socket::item(i), r));
+            rows.chain(t.shards.iter().map(|(key, r)| (*key, r)))
+                .find_map(|(key, row)| {
+                    if row.shape != shape {
+                        return None;
+                    }
+                    let upper = row.upper.is_some_and(|(j, _)| j == slot);
+                    (upper || row.slot == slot).then_some((t.owner, key, upper))
+                })
+        })
+    }
+
+    pub(crate) fn setting_draw(
+        &self,
+        owner: SurfaceOwner,
+        key: Socket,
+        upper: bool,
+    ) -> Option<(Shape, usize)> {
+        let t = self.tables.iter().find(|t| t.owner == owner)?;
+        let row = if let Some(i) = key.index() {
+            t.rows.get(if t.rows.len() == 1 { 0 } else { i })?
+        } else {
+            &t.shards.iter().find(|(k, _)| *k == key)?.1
+        };
+        Some((row.shape, if upper { row.upper?.0 } else { row.slot }))
     }
 }
 
@@ -74,6 +146,7 @@ struct Table {
     frame: Mat4,
     // One combined receiver before impact, one per socket afterwards.
     rows: Vec<Row>,
+    shards: Vec<(Socket, Row)>,
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +202,8 @@ impl Row {
 
 #[derive(Clone, Copy)]
 struct Motion {
+    owner: SurfaceOwner,
+    piece: usize,
     row: Row,
     frame: Mat4,
     path: Path,
@@ -164,6 +239,7 @@ impl Hotel {
             seed,
             frame: edit * base,
             rows: Vec::new(),
+            shards: Vec::new(),
         };
         let Some(spill) = &patch.spill else {
             table.rows.push(Row {
@@ -226,7 +302,8 @@ impl Hotel {
                     rotation,
                     ..item
                 };
-                let row = self.toss(base, table.frame, placed, k);
+                let piece = i * STRIDE;
+                let row = self.toss(base, &table, placed, k, spill, piece);
                 table.rows.push(row);
                 if k.broken {
                     for j in 0..SHARDS {
@@ -242,7 +319,9 @@ impl Hotel {
                             spin: k.spin + angle,
                             ..k
                         };
-                        self.toss(base, table.frame, shard, kicked);
+                        let key = Socket(piece + 1 + j);
+                        let row = self.toss(base, &table, shard, kicked, spill, key.0);
+                        table.shards.push((key, row));
                     }
                 }
             } else {
@@ -265,7 +344,7 @@ impl Hotel {
             })
             .collect();
         for m in &mut self.service.moving[first_motion..] {
-            if m.path.item.part == Part::Plate || m.path.kick.gravity == 0. {
+            if m.path.item.part == Part::Plate || m.path.flight.gravity == 0. {
                 continue;
             }
             let p = (base * m.path.pose(m.path.end)).w_axis.truncate();
@@ -283,18 +362,37 @@ impl Hotel {
         self.service.tables.push(table);
     }
 
-    fn toss(&mut self, base: Mat4, frame: Mat4, item: TableItem, k: Kick) -> Row {
+    fn toss(
+        &mut self,
+        base: Mat4,
+        table: &Table,
+        item: TableItem,
+        k: Kick,
+        spill: &Spill,
+        piece: usize,
+    ) -> Row {
         let row = Row::place(&mut self.room, item.part, base);
         let mesh = self.room.source(row.shape).unwrap();
-        let path = Path::new(item, k, frame, &mesh);
+        let frame = table.frame;
+        let path = Path::new(item, k, frame, &mesh, spill.flights.get(&piece).copied());
         row.set(&mut self.room, base * path.pose(path.end));
-        self.service.moving.push(Motion { row, frame, path });
+        self.service.moving.push(Motion {
+            owner: table.owner,
+            piece,
+            row,
+            frame,
+            path,
+        });
         row
     }
 
     pub(crate) fn mirror_service(&mut self) {
         for table in &mut self.service.tables {
-            for r in &mut table.rows {
+            for r in table
+                .rows
+                .iter_mut()
+                .chain(table.shards.iter_mut().map(|(_, row)| row))
+            {
                 r.mirror(&self.room);
             }
         }
@@ -307,7 +405,11 @@ impl Hotel {
         self.service.moving.retain(|m| {
             let t = m.path.age(now);
             if t >= m.path.end {
-                return false;
+                // A drift times out in mid-air. Keep its final pose available
+                // to the gravity edit, without ticking it while suspended.
+                return m.path.flight.gravity == 0.
+                    && self.gravity >= 0.0001
+                    && m.path.sample(m.path.end).0.y > m.path.rest;
             }
             m.row.set(&mut self.room, m.frame * m.path.pose(t));
             true
@@ -318,12 +420,19 @@ impl Hotel {
         if self.service.still() {
             return;
         }
+        let mut moved = Vec::new();
         self.service.moving.retain(|m| {
             let t = m.path.age(now);
             m.row
                 .set(&mut self.room, m.frame * m.path.pose(t.min(m.path.end)));
+            for (slot, _, _) in m.row.places() {
+                moved.push((m.row.shape, slot));
+            }
             t < m.path.end
         });
+        for (shape, slot) in moved {
+            self.refit_draw(shape, slot);
+        }
         self.instances_changed();
     }
 }
@@ -333,6 +442,7 @@ impl Hotel {
 #[derive(Clone, Copy)]
 struct Path {
     kick: Kick,
+    flight: Flight,
     item: TableItem,
     pivot: Vec3,
     origin: Vec3,
@@ -352,10 +462,16 @@ struct Path {
 
 impl Path {
     fn age(&self, now: u32) -> f32 {
-        now.saturating_sub(self.kick.tick) as f32 * DT
+        now.saturating_sub(self.flight.tick) as f32 * DT
     }
 
-    fn new(item: TableItem, k: Kick, frame: Mat4, asset: &dream_scenery::Asset) -> Self {
+    fn new(
+        item: TableItem,
+        k: Kick,
+        frame: Mat4,
+        asset: &dream_scenery::Asset,
+        flight: Option<Flight>,
+    ) -> Self {
         use Part::*;
         let (height, tilt) = match item.part {
             Glass(_) => (0.092, FRAC_PI_2),
@@ -378,8 +494,17 @@ impl Path {
         let axis = Vec3::Y.cross(k.velocity).normalize_or(Vec3::X);
         let form = dream_scenery::form("table", 0).unwrap();
         let floor = -frame.w_axis.y / frame.y_axis.y;
+        let flight = flight.unwrap_or(Flight {
+            tick: k.tick,
+            elapsed: 0.,
+            phase: 0.,
+            y: origin.y,
+            vy: k.velocity.y,
+            gravity: k.gravity,
+        });
         let mut path = Self {
             kick: k,
+            flight,
             item,
             pivot,
             origin,
@@ -408,10 +533,18 @@ impl Path {
         }
         let contact = |surface: f32| {
             let rest = surface - low + 0.001;
-            let drop = (origin.y - rest).max(0.);
-            let hit = if k.gravity > 0. {
-                (k.velocity.y + (k.velocity.y * k.velocity.y + 2. * k.gravity * drop).sqrt())
-                    / k.gravity
+            let drop = (flight.y - rest).max(0.);
+            let v = flight.vy;
+            let g = flight.gravity;
+            let hit = if g > 0. {
+                let speed = (v * v + 2. * g * drop).sqrt();
+                // The downward root can be arbitrarily close to contact.
+                let time = if v < 0. {
+                    2. * drop / (speed - v)
+                } else {
+                    (v + speed) / g
+                };
+                time.max(DT)
             } else {
                 2.
             };
@@ -423,15 +556,20 @@ impl Path {
         } else {
             contact(floor)
         };
-        path.end = path.hit
-            + if k.gravity > 0. {
-                (path.hit * 0.25).min(0.16)
-            } else {
-                0.
-            };
+        path.end = if flight.gravity > 0. {
+            path.hit + (path.hit * 0.25).min(0.16)
+        } else if flight.phase == 1. && flight.vy == 0. {
+            0. // Undoing a release before time advances leaves it suspended.
+        } else {
+            path.hit
+        };
         path
     }
+    fn elapsed(&self, t: f32) -> f32 {
+        self.flight.elapsed + if self.flight.phase < 1. { t } else { 0. }
+    }
     fn horizontal(&self, t: f32) -> Vec2 {
+        let t = self.elapsed(t);
         let delta = self.kick.velocity.xz() * t / (1. + 0.94 * t);
         self.origin.xz() + delta.clamp_length_max(self.kick.travel)
     }
@@ -450,20 +588,48 @@ impl Path {
             * Quat::from_axis_angle(self.axis, self.pitch(phase))
             * self.item.rotation
     }
-    fn pose(&self, t: f32) -> Mat4 {
-        let k = self.kick;
-        let phase = (t / self.hit).min(1.);
-        let rot = if t >= self.hit {
+    fn phase(&self, t: f32) -> f32 {
+        self.flight.phase + (1. - self.flight.phase) * (t / self.hit).min(1.)
+    }
+
+    fn rebase(&self, tick: u32, gravity: f32) -> Flight {
+        let t = self.age(tick).min(self.end);
+        let f = self.flight;
+        let vy = if t >= self.end {
+            0.
+        } else if f.gravity == 0. {
+            f.vy / (1. + t).powi(2)
+        } else if t >= self.hit {
+            0.5 * f.gravity * (self.end + self.hit - 2. * t)
+        } else {
+            f.vy - f.gravity * t
+        };
+        // Keep the actual pivot height, including clearance and plate lift.
+        // Drag and roll continue along the original sweep, even for shards.
+        Flight {
+            tick,
+            elapsed: self.elapsed(t.min(self.hit)),
+            phase: self.phase(t),
+            y: self.sample(t).0.y,
+            vy,
+            gravity,
+        }
+    }
+
+    fn sample(&self, t: f32) -> (Vec3, Quat) {
+        let f = self.flight;
+        let phase = self.phase(t);
+        let rot = if phase >= 1. {
             self.turn
         } else {
             self.angle(phase)
         };
-        let y = if k.gravity == 0. {
-            self.origin.y + k.velocity.y * t / (1. + t)
+        let y = if f.gravity == 0. {
+            f.y + f.vy * t / (1. + t)
         } else if t >= self.hit {
-            self.rest + 0.5 * k.gravity * (t - self.hit) * (self.end - t)
+            self.rest + 0.5 * f.gravity * (t - self.hit) * (self.end - t)
         } else {
-            self.origin.y + k.velocity.y * t - 0.5 * k.gravity * t * t
+            f.y + f.vy * t - 0.5 * f.gravity * t * t
         };
         let centre = self.horizontal(t.min(self.hit));
         // For rotation about a horizontal axis, height is the signed
@@ -476,26 +642,103 @@ impl Path {
         let (s, c) = self.pitch(phase).sin_cos();
         let [a, b] = self.bounds;
         let low = (a.x * c).min(b.x * c) + (a.y * s).min(b.y * s);
-        let y = if t < self.hit {
+        let y = if t < self.hit || f.gravity == 0. {
             y.max(support - low)
         } else {
             y
         };
         let y = if self.on_plate {
-            y + 0.032 * phase.powi(3)
+            y + 0.032 * (t / self.hit).min(1.).powi(3)
         } else {
             y
         };
-        let pos = xz(centre, y) - rot * self.pivot;
-        transform(pos, Vec3::splat(self.item.scale), rot)
+        (xz(centre, y), rot)
+    }
+
+    fn pose(&self, t: f32) -> Mat4 {
+        let (centre, rot) = self.sample(t);
+        transform(centre - rot * self.pivot, Vec3::splat(self.item.scale), rot)
     }
 }
 
 impl Game {
+    // History swaps whole prop and fixture lists. Preserve the current
+    // flight when the same table and impulse survive an undo or redo.
+    pub(crate) fn restore_service_flights(&self, w: &mut Mood) {
+        let carry = |from: &Alteration, to: &mut Alteration| {
+            if let (Some(live), Some(saved)) = (&from.spill, &mut to.spill)
+                && live.seed == saved.seed
+            {
+                for (&piece, &flight) in &live.flights {
+                    let index = piece / STRIDE;
+                    if let Some(k) = live.kicks.iter().find(|k| k.index as usize == index)
+                        && saved.kicks.contains(k)
+                    {
+                        saved.flights.insert(piece, flight);
+                    }
+                }
+            }
+        };
+        for (id, patch) in &mut w.fixes {
+            if let Some(current) = self.mood.fixes.get(id) {
+                carry(current, patch);
+            }
+        }
+        for p in w.props.iter_mut().chain(&mut w.removed) {
+            if p.finish.spill.is_some()
+                && let Some(current) = self
+                    .mood
+                    .props
+                    .iter()
+                    .chain(&self.mood.removed)
+                    .find(|q| std::sync::Arc::ptr_eq(&q.instance, &p.instance))
+            {
+                carry(&current.finish, &mut p.finish);
+            }
+        }
+    }
+
+    // Undo changes gravity at the current tick. It must not rewind the
+    // impulse, relight candles, or emit another blast.
+    pub(crate) fn rebase_service(&mut self) {
+        let mut changed = false;
+        for m in &self.hotel.service.moving {
+            let gravity = acceleration(self.mood.gravity, m.frame.x_axis.truncate().length());
+            if gravity == m.path.flight.gravity {
+                continue;
+            }
+            let patch = match m.owner {
+                SurfaceOwner::Fixture(i) => self
+                    .mood
+                    .fixes
+                    .get_mut(&self.hotel.fixtures.all[i].id)
+                    .unwrap(),
+                SurfaceOwner::Prop(i) => &mut self.mood.props[i].finish,
+                SurfaceOwner::Room => unreachable!(),
+            };
+            patch
+                .spill
+                .as_mut()
+                .unwrap()
+                .flights
+                .insert(m.piece, m.path.rebase(self.step_no, gravity));
+            changed = true;
+        }
+        if changed {
+            // Re-evaluate the landing supports as a group, plates first.
+            self.hotel = self.staged_hotel(&self.mood);
+        }
+    }
+
     // Pressure on light, free items decays farther than structural damage.
     // A chair back can shelter just one place. A closed wall, a portal or
     // the table itself can shelter every place, even within the cut radius.
     pub(crate) fn scatter_service(&mut self, source: Vec3, radius: f32, force: f32) -> Response {
+        self.push_service(crate::flight::Push::radial(source, radius * 1.65, force))
+    }
+
+    pub(crate) fn push_service(&mut self, push: crate::flight::Push) -> Response {
+        let source = push.ray_start;
         let mut response = Response::default();
         let mut used: usize = self
             .mood
@@ -531,8 +774,8 @@ impl Game {
             if patch.spill.is_none()
                 && (used >= LIMIT
                     || table.rows[0].places().all(|(_, _, m)| {
-                        m.transform_point3(centre).distance(source)
-                            > radius * 1.65 + scale * form.width * 0.5
+                        m.transform_point3(centre).distance(push.source)
+                            > push.radius + scale * form.width * 0.5
                     }))
             {
                 continue;
@@ -584,10 +827,8 @@ impl Game {
                 for (slot, _, mirror) in row.places() {
                     let frame = mirror * table.frame;
                     let at = frame.transform_point3(anchor);
-                    let pressure = force * (1. - source.distance(at) / (radius * 1.65)) / scale;
-                    if pressure <= threshold
-                        || !self.pressure_to(source, at, Some((row.shape, slot)))
-                    {
+                    let pressure = push.strength(at) / scale;
+                    if pressure <= threshold || !push.reaches(self, at, Some((row.shape, slot))) {
                         continue;
                     }
                     let local = frame.inverse().transform_point3(source);
@@ -609,8 +850,18 @@ impl Game {
                 } else {
                     0.47
                 };
-                let dir = (anchor - local).xz().normalize_or(Vec2::Y);
-                let dir = Vec2::from_angle((noise - 0.5) * spread).rotate(dir);
+                let axis = push
+                    .axis
+                    .map(|u| frame.inverse().transform_vector3(u).normalize());
+                let dir = if let Some(u) = axis {
+                    // The direction belongs to the room, even on a rotated
+                    // or inverted table. Give flat items a little lift.
+                    u.xz() * 1.8
+                } else {
+                    let dir = (anchor - local).xz().normalize_or(Vec2::Y);
+                    Vec2::from_angle((noise - 0.5) * spread).rotate(dir)
+                };
+                let lift = lift * axis.map_or(1., |u| (1. + u.y).max(0.28));
                 let power = (pressure - threshold).min(1.65).sqrt();
                 let velocity = xz(
                     dir * slide * (0.85 + 0.42 * hash(index + table.seed as usize * 113)),
@@ -623,8 +874,14 @@ impl Game {
                     Glass(_) => 0.15,
                     _ => 0.13,
                 };
+                let dir = if axis.is_some() {
+                    dir.normalize_or_zero()
+                } else {
+                    dir
+                };
                 let mut travel = self.service_travel(at, frame, dir, scale, extent);
-                let broken = matches!(item.part, Glass(_)) && pressure > 0.78;
+                let broken =
+                    push.axis.is_none() && matches!(item.part, Glass(_)) && pressure > 0.78;
                 if broken {
                     for i in 0..SHARDS {
                         let v = shard(velocity, i).1.xz().normalize_or(dir);
@@ -637,11 +894,7 @@ impl Game {
                     index: index as u8,
                     tick: self.step_no,
                     velocity,
-                    gravity: if self.mood.gravity < 0.0001 {
-                        0.
-                    } else {
-                        9.81 * self.mood.gravity / scale
-                    },
+                    gravity: acceleration(self.mood.gravity, scale),
                     travel,
                     spin: (hash(index * 11 + table.seed as usize) - 0.5) * 5.1,
                     broken,
@@ -667,10 +920,13 @@ impl Game {
                 Box::new(Spill {
                     seed: table.seed,
                     kicks: Vec::new(),
+                    flights: BTreeMap::new(),
                 })
             });
             for k in added {
                 if let Some(old) = spill.kicks.iter_mut().find(|old| old.index == k.index) {
+                    // Only intact pieces can receive another impulse.
+                    spill.flights.remove(&(k.index as usize * STRIDE));
                     *old = k;
                 } else {
                     spill.kicks.push(k);

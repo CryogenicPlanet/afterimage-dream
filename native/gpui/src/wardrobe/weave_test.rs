@@ -25,7 +25,10 @@ fn deep_graze_seats_on_the_facing_panel_and_stays_there() {
     let mut strike = Strike::capture(1, &m, time, Performance::default());
     strike.impulse(&m, ray, at, 1.);
     m.strike = Some(strike);
+    // Compare fully opened projections on both sides of the move.
+    m.collapse = 0.1 / Strike::DURATION;
     let frame = Tear::default().sample(&cast, 1, &m, &mesh);
+    assert_eq!(frame[0].w, 1.);
     let p = frame[0].truncate();
     let normal = frame[1].truncate().cross(frame[2].truncate());
     assert!(

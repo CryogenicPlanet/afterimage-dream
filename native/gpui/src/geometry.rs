@@ -99,6 +99,9 @@ pub struct Batch {
     pub traffic: Vec<crate::thoroughfare::Traffic>,
     pub opaque: BTreeMap<Shape, Vec<Instance>>,
     pub alpha: BTreeMap<Shape, Vec<Instance>>,
+    // Opaque batches created from a design. Craft and Moving slots also
+    // contain set pieces, vehicles and first-person meshes.
+    pub designs: Vec<Shape>,
     authored: Vec<Rc<Asset>>,
     settings: BTreeMap<dream_scenery::TablePart, Rc<Asset>>,
 }
@@ -146,6 +149,11 @@ pub fn mesh_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 impl Batch {
+    pub fn mark_design(&mut self, key: Shape) {
+        if self.opaque.contains_key(&key) {
+            self.designs.push(key);
+        }
+    }
     pub fn put(&mut self, key: Shape, m: Mat4, paint: Paint) {
         self.moving(key, m, paint, [0.; 4]);
     }
@@ -230,15 +238,21 @@ impl Batch {
         self.authored.push(Rc::new(source));
         self.opaque.insert(Shape::Craft(slot, false), draws);
     }
-    pub fn authored(&mut self, source: Rc<Asset>, m: Mat4) {
+    pub fn authored(&mut self, source: Rc<Asset>, m: Mat4) -> Shape {
         let slot = self.authored.len();
         self.place(&source, m, |alpha| Shape::Craft(slot, alpha));
         self.authored.push(source);
+        Shape::Craft(slot, false)
     }
     /// A runtime assembly can outlive several room revisions. Slots give
     /// access to this batch's mesh, IDs keep unrelated revisions distinct.
-    pub fn mover(&mut self, id: u64, source: Rc<Asset>, poses: impl Iterator<Item = Mat4>) {
-        self.mover_with(id, source, poses, [0.; 4]);
+    pub fn mover(
+        &mut self,
+        id: u64,
+        source: Rc<Asset>,
+        poses: impl Iterator<Item = Mat4>,
+    ) -> Shape {
+        self.mover_with(id, source, poses, [0.; 4])
     }
     pub fn mover_with(
         &mut self,
@@ -246,7 +260,7 @@ impl Batch {
         source: Rc<Asset>,
         poses: impl Iterator<Item = Mat4>,
         motion: [f32; 4],
-    ) {
+    ) -> Shape {
         let slot = self.authored.len();
         for pose in poses {
             self.place_with(
@@ -257,6 +271,7 @@ impl Batch {
             );
         }
         self.authored.push(source);
+        Shape::Moving(id, slot, false)
     }
     fn place(&mut self, source: &Asset, m: Mat4, key: impl Fn(bool) -> Shape) {
         self.place_with(source, m, key, [0.; 4]);

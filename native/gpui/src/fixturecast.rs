@@ -7,7 +7,7 @@ use crate::{
 use glam::{Mat3, Mat4, Vec3};
 use std::{
     cell::{OnceCell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     rc::Rc,
 };
@@ -31,6 +31,8 @@ pub(crate) struct SurfaceHit {
     pub local: Vec3,
     pub local_normal: Vec3,
     pub distance: f32,
+    // Only valid in the current hotel. Resolve a moving part before a rebuild.
+    pub draw: (Shape, usize),
 }
 
 #[derive(Default, Clone)]
@@ -38,11 +40,16 @@ pub(super) struct Surfaces {
     // Draws outside an editable group (e.g. the ballroom columns) are Room.
     spans: BTreeMap<Shape, Vec<(Range<usize>, SurfaceOwner)>>,
     frames: BTreeMap<SurfaceOwner, Mat4>,
+    // Only interactive props opt in to touch on a clear surface. Sight,
+    // pictures and opaque room picking must still see through that glass.
+    glass: BTreeMap<usize, Rc<Model>>,
     // All catalog placements in a hotel use the same room gravity.
     recipes: BTreeMap<(&'static str, u32), Solid>,
     // The render scene can be cloned into a photograph. Share its lazy index
     // only with that snapshot. A rebuilt hotel has new Craft slots and poses.
     index: RefCell<Option<Rc<Index>>>,
+    index_rev: RefCell<u64>,
+    moved: RefCell<BTreeSet<(Shape, usize)>>,
 }
 
 impl Surfaces {
@@ -56,6 +63,21 @@ impl Surfaces {
 }
 
 impl Hotel {
+    pub(super) fn register_glass(&mut self, slot: usize, shape: Shape) {
+        let Shape::Craft(key, _) = shape else { return };
+        let shape = Shape::Craft(key, true);
+        if self.room.alpha.contains_key(&shape) {
+            self.surfaces.glass.insert(
+                slot,
+                Rc::new(Model {
+                    shape,
+                    local: Solid::new(Vec3::ZERO, Vec3::ZERO),
+                    primitive: None,
+                    boxes: OnceCell::new(),
+                }),
+            );
+        }
+    }
     pub(crate) fn record_surfaces(
         &mut self,
         owner: SurfaceOwner,
@@ -63,6 +85,12 @@ impl Hotel {
         starts: &BTreeMap<Shape, usize>,
     ) {
         self.surfaces.index.take();
+        self.surfaces.moved.borrow_mut().clear();
+        if let SurfaceOwner::Prop(i) = owner
+            && self.surfaces.glass.contains_key(&i)
+        {
+            self.surfaces.frames.insert(owner, frame);
+        }
         for (&key, draws) in &self.room.opaque {
             let start = starts.get(&key).copied().unwrap_or(0);
             if start < draws.len() {
@@ -77,8 +105,20 @@ impl Hotel {
     }
 
     pub(super) fn move_surface(&mut self, owner: SurfaceOwner, frame: Mat4) {
-        self.surfaces.index.take();
         self.surfaces.frames.insert(owner, frame);
+    }
+
+    pub(super) fn refit_draw(&mut self, shape: Shape, slot: usize) {
+        if self.surfaces.index.borrow().is_some() {
+            self.surfaces.moved.borrow_mut().insert((shape, slot));
+        }
+    }
+
+    pub(super) fn advance_surface_revision(&mut self, old: u64, new: u64) {
+        let mut rev = self.surfaces.index_rev.borrow_mut();
+        if *rev == old {
+            *rev = new;
+        }
     }
 
     /// Owner-local metres to room space, including the current edit.
@@ -104,20 +144,113 @@ impl Hotel {
         limit: f32,
         receiver: Option<(Shape, usize)>,
     ) -> Option<SurfaceHit> {
+        self.surface_where(eye, unit, limit, |_, draw| receiver != Some(draw))
+    }
+
+    pub(crate) fn surface_where(
+        &self,
+        eye: Vec3,
+        unit: Vec3,
+        limit: f32,
+        accepts: impl Fn(SurfaceOwner, (Shape, usize)) -> bool,
+    ) -> Option<SurfaceHit> {
         if !eye.is_finite() || !limit.is_finite() || limit <= 0. {
             return None;
         }
         let unit = unit.try_normalize()?;
         let mut cache = self.surfaces.index.borrow_mut();
-        if cache.as_ref().is_some_and(|i| i.revision != self.revision) {
+        let mut index_rev = self.surfaces.index_rev.borrow_mut();
+        let mut moved = self.surfaces.moved.borrow_mut();
+        if cache.is_some() && *index_rev != self.revision {
             cache.take();
+            moved.clear();
+        } else if !moved.is_empty() {
+            let ok = cache
+                .as_mut()
+                .and_then(Rc::get_mut)
+                .is_some_and(|idx| idx.refit(&self.room, &moved));
+            moved.clear();
+            if !ok {
+                cache.take();
+            }
         }
-        let index = cache.get_or_insert_with(|| Rc::new(Index::new(self)));
-        let (distance, owner, normal) = index.hit(&self.room, eye, unit, limit, receiver)?;
+        let index = cache.get_or_insert_with(|| {
+            *index_rev = self.revision;
+            Rc::new(Index::new(self))
+        });
+        let (distance, draw, normal) = index.hit(&self.room, eye, unit, limit, accepts)?;
+        let part = (index.models[draw.model].shape, draw.slot);
+        self.local_hit(eye, unit, distance, draw.owner, normal, part)
+    }
+
+    pub(crate) fn control_glass(
+        &self,
+        props: &[crate::data::Prop],
+        eye: Vec3,
+        unit: Vec3,
+        limit: f32,
+    ) -> Option<SurfaceHit> {
+        self.glass_where(eye, unit, limit, |slot| {
+            props.get(slot).is_some_and(|p| p.mechanism.is_some())
+        })
+    }
+
+    pub(crate) fn glass_where(
+        &self,
+        eye: Vec3,
+        unit: Vec3,
+        mut limit: f32,
+        accepts: impl Fn(usize) -> bool,
+    ) -> Option<SurfaceHit> {
+        let mut first = None;
+        for (&slot, model) in &self.surfaces.glass {
+            if !accepts(slot) {
+                continue;
+            }
+            let Some(draw) = self
+                .room
+                .alpha
+                .get(&model.shape)
+                .and_then(|draws| draws.first())
+            else {
+                continue;
+            };
+            let inv = draw.transform.inverse();
+            if let Some((dist, n)) = model.hit(
+                &self.room,
+                inv.transform_point3(eye),
+                inv.transform_vector3(unit),
+                limit,
+            ) {
+                let normal = (Mat3::from_mat4(inv).transpose() * n).normalize();
+                first = self.local_hit(
+                    eye,
+                    unit,
+                    dist,
+                    SurfaceOwner::Prop(slot),
+                    normal,
+                    (model.shape, 0),
+                );
+                limit = dist;
+            }
+        }
+        first
+    }
+
+    fn local_hit(
+        &self,
+        eye: Vec3,
+        unit: Vec3,
+        distance: f32,
+        owner: SurfaceOwner,
+        normal: Vec3,
+        draw: (Shape, usize),
+    ) -> Option<SurfaceHit> {
         let frame = self.surface_frame(owner)?;
         let point = eye + unit * distance;
         Some(SurfaceHit {
             owner,
+            draw,
             point,
             normal,
             distance,
@@ -150,6 +283,7 @@ fn bounds(points: impl Iterator<Item = Vec3>) -> Solid {
 
 struct Model {
     shape: Shape,
+    local: Solid,
     primitive: Option<Mesh>,
     boxes: OnceCell<Box<[Solid]>>,
 }
@@ -166,16 +300,15 @@ struct Node {
 }
 #[derive(Default)]
 struct Index {
-    revision: u64,
     models: Vec<Model>,
     draws: Vec<Draw>,
     nodes: Vec<Node>,
+    lookup: OnceCell<BTreeMap<(Shape, usize), usize>>,
 }
 
 impl Index {
     fn new(h: &Hotel) -> Self {
         let mut index = Self {
-            revision: h.revision,
             draws: Vec::with_capacity(h.room.opaque.values().map(Vec::len).sum()),
             ..Self::default()
         };
@@ -201,6 +334,7 @@ impl Index {
             let (center, half) = (local.center, local.size * 0.5);
             index.models.push(Model {
                 shape,
+                local,
                 primitive,
                 boxes: OnceCell::new(),
             });
@@ -247,6 +381,68 @@ impl Index {
         index
     }
 
+    fn refit(&mut self, room: &Batch, moved: &BTreeSet<(Shape, usize)>) -> bool {
+        if self.draws.is_empty() || self.nodes.is_empty() {
+            return moved.is_empty();
+        }
+        let lookup = self.lookup.get_or_init(|| {
+            self.draws
+                .iter()
+                .enumerate()
+                .map(|(idx, d)| ((self.models[d.model].shape, d.slot), idx))
+                .collect()
+        });
+        for &(shape, slot) in moved {
+            let Some(draw_inst) = room.opaque.get(&shape).and_then(|v| v.get(slot)) else {
+                return false;
+            };
+            let skipped = draw_inst.motion != [0.; 4]
+                || draw_inst.tint[3] < 0.999
+                || (draw_inst.params[0] >= 0. && matches!(draw_inst.params[3], 6. | 10.));
+            if skipped {
+                if lookup.contains_key(&(shape, slot)) {
+                    return false;
+                }
+                continue;
+            }
+            let Some(&draw_idx) = lookup.get(&(shape, slot)) else {
+                return false;
+            };
+            let m = draw_inst.transform;
+            if !m.is_finite() || m.determinant() == 0. {
+                return false;
+            }
+            let draw = &mut self.draws[draw_idx];
+            let local = self.models[draw.model].local;
+            let (center, half) = (local.center, local.size * 0.5);
+            let extent = m.x_axis.truncate().abs() * half.x
+                + m.y_axis.truncate().abs() * half.y
+                + m.z_axis.truncate().abs() * half.z;
+            draw.bounds = Solid::new(m.transform_point3(center), extent * 2. + 0.00004);
+        }
+        for i in (0..self.nodes.len()).rev() {
+            let leaf = self.nodes[i].leaf.clone();
+            if !leaf.is_empty() {
+                let items = &self.draws[leaf];
+                self.nodes[i].bounds = bounds(items.iter().flat_map(|item| {
+                    let b = item.bounds;
+                    [b.center - b.size * 0.5, b.center + b.size * 0.5]
+                }));
+            } else {
+                let left = i + 1;
+                let right = self.nodes[left].skip;
+                let a = self.nodes[left].bounds;
+                let b = self.nodes[right].bounds;
+                let a_half = a.size * 0.5;
+                let b_half = b.size * 0.5;
+                let lo = (a.center - a_half).min(b.center - b_half);
+                let hi = (a.center + a_half).max(b.center + b_half);
+                self.nodes[i].bounds = Solid::new((lo + hi) * 0.5, hi - lo);
+            }
+        }
+        true
+    }
+
     // Preorder traversal: on a miss jump past both children in one step.
     fn split(&mut self, range: Range<usize>) {
         let items = &mut self.draws[range.clone()];
@@ -281,8 +477,8 @@ impl Index {
         eye: Vec3,
         unit: Vec3,
         mut limit: f32,
-        receiver: Option<(Shape, usize)>,
-    ) -> Option<(f32, SurfaceOwner, Vec3)> {
+        accepts: impl Fn(SurfaceOwner, (Shape, usize)) -> bool,
+    ) -> Option<(f32, &Draw, Vec3)> {
         let mut hit = None;
         let mut end = eye + unit * limit;
         let mut i = 0;
@@ -297,7 +493,7 @@ impl Index {
                     continue;
                 }
                 let model = &self.models[draw.model];
-                if receiver == Some((model.shape, draw.slot)) {
+                if !accepts(draw.owner, (model.shape, draw.slot)) {
                     continue;
                 }
                 let inv = room.opaque[&model.shape][draw.slot].transform.inverse();
@@ -309,7 +505,7 @@ impl Index {
                     let normal = (Mat3::from_mat4(inv).transpose() * n).normalize();
                     limit = t;
                     end = eye + unit * limit;
-                    hit = Some((t, draw.owner, normal));
+                    hit = Some((t, draw, normal));
                 }
             }
         }
@@ -328,7 +524,8 @@ impl Model {
             f(&m.indices, &|i| Vec3::from(m.vertices[i as usize].position));
         } else {
             let a = room.source(self.shape).expect("room mesh");
-            for p in a.parts.iter().filter(|p| !translucent(p)) {
+            let glass = matches!(self.shape, Shape::Craft(_, true));
+            for p in a.parts.iter().filter(|p| translucent(p) == glass) {
                 f(&p.indices, &|i| Vec3::from(p.vertices[i as usize].position));
             }
         }
@@ -553,6 +750,42 @@ mod tests {
         assert!(cast(&hotel, 0.).is_none());
         assert!(cast(&old, 0.).is_some());
         assert!(cast(&old, 4.).is_none());
+    }
+
+    #[test]
+    fn moving_draws_leave_no_phantom_hits_in_the_old_bounds() {
+        let mut hotel = Hotel::default();
+        // More than one leaf. Move the first block through the other
+        // half of the tree with two simulation steps between casts.
+        for i in 0..32 {
+            hotel
+                .room
+                .block(vec3(i as f32 * 1.5, 1., 3.), Vec3::ONE, GOLD);
+        }
+        let hit = |h: &Hotel, x| h.surface_hit(vec3(x, 1., 0.), Vec3::Z, 5.).is_some();
+        assert!(hit(&hotel, 0.));
+        for x in [48., 49.5] {
+            hotel.room.opaque.get_mut(&Shape::Block).unwrap()[0]
+                .transform
+                .w_axis
+                .x = x;
+            hotel.refit_draw(Shape::Block, 0);
+            hotel.instances_changed();
+        }
+        assert!(!hit(&hotel, 0.));
+        assert!(!hit(&hotel, 48.));
+        assert!(hit(&hotel, 49.5));
+        let frozen = hotel.clone();
+        hotel.room.opaque.get_mut(&Shape::Block).unwrap()[0]
+            .transform
+            .w_axis
+            .x = -3.;
+        hotel.refit_draw(Shape::Block, 0);
+        hotel.instances_changed();
+        assert!(!hit(&hotel, 49.5));
+        assert!(hit(&hotel, -3.));
+        assert!(hit(&frozen, 49.5));
+        assert!(!hit(&frozen, -3.));
     }
 
     #[test]

@@ -87,10 +87,23 @@ fn sunlit(p:vec3f,n:vec3f)->f32{
     let border=max(max(abs(q.x),abs(q.y)),abs(2.*q.z-1.));
     return mix(.25*(a+b+c+e),1.,smoothstep(.89,1.,border));
 }
-@vertex fn objectShadow(@location(0) pos:vec3f,@location(5) c0:vec4f,@location(6) c1:vec4f,@location(7) c2:vec4f,@location(8) c3:vec4f,@location(11) motion:vec4f)->@builtin(position) vec4f{
+// Keep the large scene / skin buffers bound through all shadow views.
+// Mode 0 is the overhead key, 1 the ground map and 2 a lamp face.
+struct ShadowCamera { vp:mat4x4f, mode:vec4u }
+@group(1) @binding(7) var<uniform> shadow_camera:ShadowCamera;
+@vertex fn objectShadow(@location(0) pos:vec3f,@location(4) props:vec4f,@location(5) c0:vec4f,@location(6) c1:vec4f,@location(7) c2:vec4f,@location(8) c3:vec4f,@location(10) params:vec4f,@location(11) motion:vec4f)->@builtin(position) vec4f{
     if motion.w==HELD {return vec4f(0.,0.,2.,1.);}
     let local=flexVertex(pos,vec3f(0.),motion).p;
-    return from_light((mat4x4f(c0,c1,c2,c3)*vec4f(local,1.)).xyz);
+    var world=(mat4x4f(c0,c1,c2,c3)*vec4f(local,1.)).xyz;
+    if shadow_camera.mode.x!=0u {
+        // A source mesh can share a draw with its housing. Clip just the
+        // luminous triangles from the lamp maps to let the light escape.
+        let glow=select(props.z,params.w,params.x<= -2. && params.w>=0.);
+        if shadow_camera.mode.x==2u && params.x<0. && glow>0. {return vec4f(0.,0.,2.,1.);}
+        if motion.w>=0. || motion.w==FLEX_JOINT {world=bendPoint(world);}
+        return shadow_camera.vp*vec4f(world,1.);
+    }
+    return from_light(world);
 }
 // A single pleat of the foot-driven satin layer. Keep the lining in
 // place and pull its two edges away from the seam, including in shadow.
@@ -107,7 +120,9 @@ fn caught_satin(actor:u32,joint:u32,pos:vec3f,uv:vec2f)->vec3f {
 @vertex fn castShadow(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u)->@builtin(position) vec4f{
     let j=ids+vec4u(actor*40u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    return from_light((m*vec4f(caught_satin(actor,ids.x,pos,uv),1.)).xyz);
+    let p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
+    if shadow_camera.mode.x!=0u {return shadow_camera.vp*p;}
+    return from_light(p.xyz);
 }
 fn incident(p:vec3f,n:vec3f)->f32{
     // Project offsets onto the receiver plane. Uncorrected taps on steep
@@ -117,7 +132,8 @@ fn incident(p:vec3f,n:vec3f)->f32{
     let reach=smoothstep(.0,.36,to_key);
     let coord=from_light(p+n*(.008+.023*(1.-reach)));
     let uv=coord.xy*vec2f(.5,-.5)+.5;
-    let texel=1./vec2f(textureDimensions(silhouettes));
+    // Keep the original key's texel scale in the upper 2304 / 2560 rows.
+    let texel=1./vec2f(3072.,2304.);
     let d=coord.z-.0018;
     var visible=0.;
     for(var i=0;i<8;i++){
@@ -125,7 +141,7 @@ fn incident(p:vec3f,n:vec3f)->f32{
         let offset=vec2f(cos(angle),sin(angle))*sqrt(f32(i)+.1);
         let o=offset*texel*.85;
         let shift=clamp(.10*dot(o*vec2f(52.,-38.),slope),-.008,.008)*reach;
-        visible+=textureSampleCompareLevel(silhouettes,compare,uv+o,d+shift);
+        visible+=textureSampleCompareLevel(silhouettes,compare,(uv+o)*vec2f(1.,.9),d+shift);
     }
     return mix(.58,visible*.125,smoothstep(-.17,.18,to_key));
 }
@@ -708,6 +724,32 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     return vec4f(lit*(1.-coat*.84)+image*coat/(1.+light*.066),1.);
 }
 
+// A flat, pale sheet of guest glass is a window, not a thick casting. Curved
+// ware, rounded rims and stained panes keep the blown-glass finish. Coarse
+// derivatives give a whole quad the same answer, so it can branch safely.
+fn pane_clarity(v:Varying,base:vec3f)->f32 {
+    let bend=max(length(dpdxCoarse(v.n))/max(1.e-7,length(dpdxCoarse(v.p))),
+        length(dpdyCoarse(v.n))/max(1.e-7,length(dpdyCoarse(v.p)))); // radians per metre
+    let pale=min(base.r,min(base.g,base.b))/max(.001,max(base.r,max(base.g,base.b)));
+    return (1.-smoothstep(.8,2.4,bend))*smoothstep(.12,.30,pale);
+}
+// Premultiplied. Both faces of the sheet reflect by Fresnel, over a trace of
+// absorption. Dark tints stay smoked. The room's own lamps supply the glints.
+fn window_glass(surface:Varying,n:vec3f,view:vec3f,base:vec3f,room:vec3f)->vec4f {
+    let side=select(-1.,1.,dot(n,view)>=0.);
+    let grazing=1.-saturate(abs(dot(n,view)));
+    let bounce=.04+.96*pow(grazing,5.);
+    let mirror=2.*bounce/(1.+bounce)*select(.45,1.,side>0.);
+    // Stay above the .08 cut-off in glaze(), or frost skips the pane.
+    let depth=mix(surface.tint.a,.085,smoothstep(.02,.40,max(base.r,max(base.g,base.b))));
+    // At night only the lamps read in a window. Drop the ambient floor of the
+    // reflection, which would lay a grey veil over whatever is inside.
+    let lamps=gallery_light(reflect(-view,n*side),.04);
+    let shine=illuminate(surface,n,vec3f(0.))+mirror*room*lamps*lamps/(.7+lamps);
+    let peak=max(shine.r,max(shine.g,shine.b));
+    return vec4f(shine+.05*depth*base*room,clamp(max(depth,max(mirror,.6*peak)),0.,.94));
+}
+
 @fragment fn roomPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     return glaze(v,roomRadiance(v),pixel);
@@ -920,15 +962,48 @@ fn roomRadiance(v:Varying)->vec4f {
         n=normalize(n+vec3f(slopes.x,0.,slopes.y)*1.38);
     }
     if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
-    if style>=100u {base=surface_tint(style-100u,v.local,v.uv,base);}
+    var surface=v;
+    var sheen=vec3f(0.);
+    var clarity=0.;
+    var window=vec4f(0.);
+    if style>=100u {
+        let id=style-100u;
+        // Held objects carry a negative sentinel, including custom weapons.
+        if v.satin>=0. && crafted_finish(id,v.params.xy) {
+            let view=normalize(f.eye_time.xyz-v.p);
+            let distance_to_eye=length(f.eye_time.xyz-v.p);
+            let air=exp(-.019*f.air.y*max(distance_to_eye-3.2,0.));
+            let fill=mix(vec3f(1.),f.sky_tint.rgb,.23+.36*f.air.x);
+            let room=air*fill*(.06+.88*f.weather.x+.31*f.air.x);
+            if id==26u {
+                clarity=pane_clarity(v,base);
+                if clarity>0. {
+                    surface.params.w=100.;
+                    window=window_glass(surface,n,view,base,room);
+                    if clarity>=1. {return vec4f(window.rgb/window.a,window.a);}
+                }
+            }
+            let beam=2.*distance_to_eye/max(1.,f.screen.y*f.screen.z);
+            let coat=worked_surface(id,v.local,v.p,n,view,base,v.params.xy,beam);
+            base=coat.pigment;
+            n=coat.normal;
+            // The new clear coat supplies its own internal reflection. Keep
+            // the glass ID below for transmission and back-face opacity.
+            surface.params=vec4f(coat.finish,v.params.z,select(v.params.w,100.,id==26u));
+            sheen=coat.reflection*room;
+        }else{base=surface_tint(id,v.local,v.uv,base);}
+    }
     if outside && v.p.y<.15 && n.y>.9 && f.frost[0].point.w<0. {
         let powder=driftCover(v.p,max(length(dp),length(dq)),0.,f.weather.y);
         base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
     }
-    let lit=vec4f(illuminate(v,n,base),v.tint.a);
+    let lit=vec4f(illuminate(surface,n,base)+sheen,v.tint.a);
     if style>=100u {
         let view=normalize(f.eye_time.xyz-v.p);
-        return scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);
+        let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);
+        if clarity<=0. {return solid;}
+        let blend=mix(vec4f(solid.rgb*solid.a,solid.a),window,clarity);
+        return vec4f(blend.rgb/blend.a,blend.a);
     }
     return lit;
 }

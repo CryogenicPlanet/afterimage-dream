@@ -4,6 +4,8 @@
 use crate::{Asset, Detail, model::*};
 use serde::{Deserialize, Serialize};
 
+mod relief;
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Design {
@@ -29,6 +31,9 @@ pub struct Piece {
     pub finish: Material,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// A light source and its level. At 0 it shows its ordinary finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<f32>,
     pub form: Shape,
 }
 fn one() -> u8 {
@@ -112,8 +117,21 @@ pub enum Shape {
         rows: Vec<Vec<[f32; 3]>>,
         thickness: f32,
     },
+    /// Closed XY loops. Depth extends equally to either side of Z=0.
+    Extrude {
+        outline: Vec<[f32; 2]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<Vec<[f32; 2]>>,
+        thickness: f32,
+        #[serde(default)]
+        bevel: f32,
+    },
 }
 const LIMIT: usize = 192;
+const BYTE_LIMIT: usize = 24 * 1024;
+const TRIANGLE_LIMIT: usize = 105_000;
+const FLOOR_TOLERANCE: f32 = 0.025;
+const JOIN_TOLERANCE: f32 = 0.019;
 const BOUNDS: f32 = 7.;
 // Each expression is checked before generating indices, even if a later
 // expression is the one that makes the whole creation invalid.
@@ -276,15 +294,86 @@ fn sheet(m: &mut Model, paint: Finish, rows: &[Vec<[f32; 3]>], thickness: f32) {
     m.distant = distant;
 }
 
+struct Prepared {
+    paint: Finish,
+    relief: Option<relief::Relief>,
+}
+
 impl Piece {
-    fn prepare(&self) -> Result<Finish, &'static str> {
+    // Use source indices and fixed vocabulary only. Recipes can contain private text.
+    fn label(&self, index: usize, copy: Option<u8>) -> String {
+        let kind = match self.form {
+            Shape::Box { .. } => "box",
+            Shape::Oval { .. } => "oval",
+            Shape::Ring { .. } => "ring (hoop)",
+            Shape::Turn { .. } => "turn",
+            Shape::Tube { .. } => "tube (rod)",
+            Shape::Sweep { .. } => "sweep",
+            Shape::Sheet { .. } => "sheet",
+            Shape::Extrude { .. } => "extrude",
+        };
+        match copy {
+            Some(j) if self.repeat > 1 => format!("parts[{index}] {kind} copy[{j}]"),
+            _ => format!("parts[{index}] {kind}"),
+        }
+    }
+
+    fn geometry_hint(&self) -> String {
+        match &self.form {
+            Shape::Extrude { outline, holes, .. } => format!(
+                "{} outline points and {} holes. Make each loop simple, planar and disjoint.",
+                outline.len(),
+                holes.len()
+            ),
+            Shape::Box { size, bevel } => format!(
+                "Size {size:?} m, bevel {bevel} m. Use full sizes 0.002–6 m and bevel 0–1 m."
+            ),
+            Shape::Oval { size } => format!("Size {size:?} m. Use full sizes 0.002–6 m."),
+            Shape::Ring { radius, tube } => format!(
+                "Radius {radius} m, tube {tube} m. Both must be 0.002–6 m with tube smaller than radius."
+            ),
+            Shape::Turn { profile, .. } => format!(
+                "{} profile rows. Use 2–26, no adjacent duplicates, radius 0–5 m (at least one positive), |Y| ≤7 m. Flutes 2–32, twist ±360°, scallop ±0.5 m.",
+                profile.len()
+            ),
+            Shape::Tube { path, radius, tip } => format!(
+                "{} path points, radii {radius} and {} m. Use 2–28 points within ±7 m, no adjacent duplicates, radii 0.002–6 m.",
+                path.len(),
+                tip.unwrap_or(*radius)
+            ),
+            Shape::Sweep { sections } => format!(
+                "{} sections. Use 2–28 centres within ±7 m, ≥0.002 m apart, no reversals. Radii 0.002–6 m or both zero at a tip only. Roll ±1440°, ≤360° per span.",
+                sections.len()
+            ),
+            Shape::Sheet { rows, thickness } => format!(
+                "{} rows, {} columns in first row, thickness {thickness} m. Use a rectangular 2–25 by 2–25 grid within ±7 m, no folds or collapsed cells, thickness 0.001–0.15 m.",
+                rows.len(),
+                rows.first().map_or(0, Vec::len)
+            ),
+        }
+    }
+
+    fn prepare(
+        &self,
+        index: usize,
+        mut report: Option<&mut CraftReport>,
+    ) -> Result<Prepared, &'static str> {
         if !(1..=48).contains(&self.repeat)
             || !(0.0..=5.).contains(&self.orbit)
             || !xyz(&self.at)
             || !self.angles.iter().all(|a| a.abs() <= 360.)
         {
+            if let Some(r) = report {
+                r.hint = format!(
+                    "{}. Repeat {} (1–48), orbit {} m (0–5 m), coordinates ±7 m, angles ±360°.",
+                    self.label(index, None),
+                    self.repeat,
+                    self.orbit
+                );
+            }
             return Err("Invalid placement, angle or radial repeat");
         }
+        let mut relief = None;
         let ok = match &self.form {
             Shape::Box { size, bevel } => {
                 size.iter().copied().all(length) && (0.0..=1.).contains(bevel)
@@ -311,28 +400,66 @@ impl Piece {
             }
             Shape::Sweep { sections } => valid_sweep(sections),
             Shape::Sheet { rows, thickness } => sheet_layers(rows, *thickness).is_some(),
+            Shape::Extrude {
+                outline,
+                holes,
+                thickness,
+                bevel,
+            } => {
+                let shape = relief::Relief::new(outline, holes, *thickness, *bevel);
+                if shape.is_err()
+                    && let Some(r) = report.as_deref_mut()
+                {
+                    r.hint = format!("{}. {}", self.label(index, None), self.geometry_hint());
+                }
+                relief = Some(shape?);
+                true
+            }
         };
         if !ok {
+            if let Some(r) = report {
+                r.hint = format!("{}. {}", self.label(index, None), self.geometry_hint());
+            }
             return Err("Malformed geometry");
         }
         let rgb = if let Some(hex) = &self.color {
             let digits = hex.strip_prefix('#').unwrap_or(hex);
             if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if let Some(r) = report {
+                    r.hint = self.label(index, None);
+                }
                 return Err("Expected six hex digits");
             }
             Some(u32::from_str_radix(digits, 16).map_err(|_| "Invalid finish")?)
         } else {
             None
         };
-        Ok(self.finish.surface(rgb))
+        if self.glow.is_some_and(|g| !(0.0..=8.).contains(&g)) {
+            if let Some(r) = report {
+                r.hint = self.label(index, None);
+            }
+            return Err("Use a glow of 0–8");
+        }
+        let paint = self.finish.surface(rgb);
+        Ok(Prepared {
+            paint: self.glow.map_or(paint, |g| paint.powered(g)),
+            relief,
+        })
     }
-    fn draw(&self, m: &mut Model, paint: Finish, large: bool) {
+    fn pose(&self) -> (V, Quat) {
         let [x, y, z] = self.angles.map(f32::to_radians);
-        let ori = Quat::from_euler(glam::EulerRot::YXZ, y, x, z);
+        (
+            V::from_array(self.at) + V::Z * self.orbit,
+            Quat::from_euler(glam::EulerRot::YXZ, y, x, z),
+        )
+    }
+    fn draw(&self, m: &mut Model, prepared: &Prepared, large: bool) {
+        let paint = prepared.paint;
+        let (at, ori) = self.pose();
         for j in 0..self.repeat {
             let rad = j as f32 * TAU / self.repeat as f32;
             let q = Quat::from_rotation_y(rad);
-            let p = q * (V::from_array(self.at) + V::Z * self.orbit);
+            let p = q * at;
             m.apply(p, q * ori, |m| match &self.form {
                 Shape::Box { size, bevel } => m.block(paint, V::ZERO, V::from_array(*size), *bevel),
                 Shape::Oval { size } => m.oval(
@@ -394,6 +521,11 @@ impl Piece {
                     sweep(m, paint, sections, sides);
                 }
                 Shape::Sheet { rows, thickness } => sheet(m, paint, rows, *thickness),
+                Shape::Extrude { .. } => prepared
+                    .relief
+                    .as_ref()
+                    .expect("validated extrusion")
+                    .draw(m, paint),
             });
         }
     }
@@ -443,10 +575,16 @@ fn sheet_boxes(
 // a curved rail or arch would block the path through it.
 fn sweep_boxes(
     piece: &Piece,
+    prepared: &mut Prepared,
     single: &Asset,
     project: impl Fn(V) -> V,
     mut emit: impl FnMut(V, V),
 ) -> bool {
+    if let Some(plate) = &mut prepared.relief {
+        let (at, ori) = piece.pose();
+        plate.boxes(|p| project(at + ori * p), emit);
+        return true;
+    }
     let radial = match &piece.form {
         Shape::Sheet { rows, .. } => {
             sheet_boxes(single, rows[0].len(), rows.len(), project, emit);
@@ -519,27 +657,136 @@ fn sweep_boxes(
     true
 }
 
+// Only craft validation needs to map segmented collision bounds back to source copies.
+#[derive(Default)]
+struct CraftReport {
+    hint: String,
+    // Exclusive end of this copy's bounds, source part and radial copy index.
+    copies: Vec<(usize, usize, u8)>,
+}
+
+impl CraftReport {
+    fn owner(&self, bound: usize) -> (usize, usize, u8) {
+        self.copies[self.copies.partition_point(|&(end, ..)| end <= bound)]
+    }
+
+    fn support_hint(
+        &self,
+        design: &Design,
+        bounds: &[(V, V)],
+        attached: &[bool],
+        first: usize,
+    ) -> String {
+        let (end, part, copy) = self.owner(first);
+        // Search all detached segments of this copy against only floor-connected
+        // segments. A neighbouring orphan cannot support it.
+        let mut gap_squared = f32::INFINITY;
+        let mut delta = V::ZERO;
+        let mut support = 0;
+        for i in first..end {
+            if attached[i] {
+                continue;
+            }
+            let (lo, hi) = bounds[i];
+            for (j, &(min, max)) in bounds.iter().enumerate() {
+                if !attached[j] {
+                    continue;
+                }
+                let shift = (min - hi).max(V::ZERO) - (lo - max).max(V::ZERO);
+                let distance = shift.length_squared();
+                if distance < gap_squared {
+                    gap_squared = distance;
+                    delta = shift;
+                    support = j;
+                }
+            }
+        }
+        let (_, other, radial) = self.owner(support);
+        format!(
+            "{} to nearest supported {}. Bounds gap {:.4} m, local XYZ toward contact [{:.4}, {:.4}, {:.4}] m. Join within {JOIN_TOLERANCE} m per axis.",
+            design.parts[part].label(part, Some(copy)),
+            design.parts[other].label(other, Some(radial)),
+            gap_squared.sqrt(),
+            delta.x,
+            delta.y,
+            delta.z
+        )
+    }
+}
+
 impl Design {
+    /// Validate a deserialized craft edit in a single near-mesh pass. Keep repair
+    /// hints out of ordinary mesh generation, placement and rendering.
+    pub fn validate_craft(&self) -> Result<(), String> {
+        let bytes = serde_json::to_vec(self)
+            .map_err(|_| "Invalid design JSON")?
+            .len();
+        if bytes > BYTE_LIMIT {
+            return Err(format!(
+                "Design exceeds 24 KiB. {bytes} bytes (limit {BYTE_LIMIT}), {} parts (limit 48). Reduce samples or parts.",
+                self.parts.len()
+            ));
+        }
+        let mut report = CraftReport::default();
+        self.build(Detail::Near, false, false, None, Some(&mut report))
+            .map(drop)
+            .map_err(|reason| {
+                if report.hint.is_empty() {
+                    reason.into()
+                } else {
+                    format!("{}. {}", reason.trim_end_matches('.'), report.hint)
+                }
+            })
+    }
+
+    /// The same design with its light sources at this level, or None if it
+    /// has none and any glow belongs to the whole object.
+    pub fn powered(&self, glow: f32) -> Option<Self> {
+        let mut design = self.clone();
+        let mut found = false;
+        for p in &mut design.parts {
+            if p.glow.is_some() || p.finish == Material::Light {
+                p.glow = Some(glow);
+                found = true;
+            }
+        }
+        found.then_some(design)
+    }
+
     pub fn parse(source: &str) -> Result<Self, &'static str> {
-        if source.len() > 24576 {
+        if source.len() > BYTE_LIMIT {
             return Err("Design exceeds 24 KiB");
         }
         let design: Self = serde_json::from_str(source).map_err(|_| "Invalid design JSON")?;
-        design.prepare()?;
+        design.prepare(None)?;
         Ok(design)
     }
-    fn prepare(&self) -> Result<Vec<Finish>, &'static str> {
+    fn prepare(&self, mut report: Option<&mut CraftReport>) -> Result<Vec<Prepared>, &'static str> {
         if self.name.trim().is_empty()
             || self.name.len() > 48
             || self.name.chars().any(char::is_control)
             || !(1..=48).contains(&self.parts.len())
         {
+            if let Some(r) = report {
+                r.hint = format!(
+                    "Got {} parts after flattening. Use a nonblank name of at most 48 bytes without control characters.",
+                    self.parts.len()
+                );
+            }
             return Err("Expected a name and 1–48 parts");
         }
-        if self.parts.iter().map(|p| p.repeat as usize).sum::<usize>() > LIMIT {
+        let count = self.parts.iter().map(|p| p.repeat as usize).sum::<usize>();
+        if count > LIMIT {
+            if let Some(r) = report {
+                r.hint = format!("Got {count} copies after repeats. Reduce to at most {LIMIT}.");
+            }
             return Err("Too many instances");
         }
-        self.parts.iter().map(Piece::prepare).collect()
+        self.parts
+            .iter()
+            .enumerate()
+            .map(|(i, piece)| piece.prepare(i, report.as_deref_mut()))
+            .collect()
     }
     pub fn generate(&self, detail: Detail) -> Result<Asset, &'static str> {
         let mut mesh = self.local_mesh(detail)?;
@@ -550,20 +797,20 @@ impl Design {
     /// All colliders, including thin trims at the local floor. Consumers
     /// applying a second transform must test floor clearance in world space.
     pub fn local_mesh(&self, detail: Detail) -> Result<Asset, &'static str> {
-        self.build(detail, false, false, None)
+        self.build(detail, false, false, None, None)
     }
     // A skyline design can use its natural pivot. Its bottom is aligned
     // after meshing, leaving small indoor props' floor checks untouched.
     pub(super) fn landmark(&self) -> Result<Asset, &'static str> {
-        self.build(Detail::Near, true, false, None)
+        self.build(Detail::Near, true, false, None, None)
     }
     /// Parts share one pivot with their parent assembly. Preserve negative
     /// coordinates for wheels, swinging joints and hanging appendages.
     pub fn articulated(&self) -> Result<Asset, &'static str> {
-        self.build(Detail::Near, true, true, None)
+        self.build(Detail::Near, true, true, None, None)
     }
     /// Return a local render mesh and tight world-space bounds per component or sweep segment.
-    /// Every bound comes from the final vertices. Applying the placement
+    /// Project occupied spans or vertices directly. Applying the placement
     /// to a previously rotated AABB can close a completely open passage.
     pub fn instance(
         &self,
@@ -574,7 +821,7 @@ impl Design {
             return Err("Invalid transform");
         }
         let mut boxes = vec![];
-        let mesh = self.build(detail, false, false, Some((root, &mut boxes)))?;
+        let mesh = self.build(detail, false, false, Some((root, &mut boxes)), None)?;
         Ok((mesh, boxes))
     }
     fn build(
@@ -583,24 +830,34 @@ impl Design {
         large: bool,
         articulated: bool,
         mut instance: Option<(glam::Mat4, &mut Vec<[f32; 6]>)>,
+        mut report: Option<&mut CraftReport>,
     ) -> Result<Asset, &'static str> {
-        let finishes = self.prepare()?;
+        let prepared = self.prepare(report.as_deref_mut())?;
         let mut m = Model::default();
         m.distant = detail == Detail::Far;
         // Use the canonical dense pass to measure the same occupied space at
         // either detail level. Separate components leave walkable gaps open.
         let mut budget = 0;
         let mut bounds = Vec::new();
-        for (piece, paint) in self.parts.iter().zip(finishes) {
+        for (index, (piece, mut part_data)) in self.parts.iter().zip(prepared).enumerate() {
             let mut part = Model::default();
             let mut single = piece.clone();
             single.repeat = 1;
-            single.draw(&mut part, paint, large);
+            single.draw(&mut part, &part_data, large);
             let single_asset = part.finish();
-            budget += single_asset.triangles() * piece.repeat as usize;
-            if budget > 105_000 {
+            let cost = single_asset.triangles() * piece.repeat as usize;
+            budget += cost;
+            if budget > TRIANGLE_LIMIT {
+                if let Some(r) = report {
+                    r.hint = format!(
+                        "{budget} triangles through {} (adds {cost}, repeat {}). Limit {TRIANGLE_LIMIT}. Reduce repeats or samples.",
+                        piece.label(index, None),
+                        piece.repeat
+                    );
+                }
                 return Err("Design exceeds triangle budget");
             }
+            let extrusion = part_data.relief.is_some();
             for copy in 0..piece.repeat {
                 let q = Quat::from_rotation_y(TAU * copy as f32 / piece.repeat as f32);
                 let mut min = V::splat(f32::INFINITY);
@@ -620,12 +877,36 @@ impl Design {
                 // plane. Trim the part meeting the floor as a joiner would.
                 let foot =
                     matches!(piece.form, Shape::Tube { .. }) && !self.suspended && max.y > 0.05;
-                if !large && min.y < if foot { -0.085 } else { -0.02 } {
+                // Clipping a closed extrusion to the floor would collapse its bevel or rim.
+                let floor = if extrusion {
+                    -1e-6
+                } else if foot {
+                    -0.085
+                } else {
+                    -0.02
+                };
+                if !large && min.y < floor {
+                    if let Some(r) = report {
+                        r.hint = format!(
+                            "{} local min Y {:.4} m. Raise by {:.4} m for floor contact.",
+                            piece.label(index, Some(copy)),
+                            min.y,
+                            -min.y
+                        );
+                    }
                     return Err(
                         "A part is below the floor. Set each foot at y=0. Box and oval positions refer to their centres.",
                     );
                 }
                 if max.y > BOUNDS || min.x.min(min.z) < -5. || max.x.max(max.z) > 5. {
+                    if let Some(r) = report {
+                        r.hint = format!(
+                            "{} local XYZ bounds {:.4?} to {:.4?} m.",
+                            piece.label(index, Some(copy)),
+                            min.to_array(),
+                            max.to_array()
+                        );
+                    }
                     return Err(
                         "Part outside a 10 × 7 × 10 m volume. Use local coordinates centred on the base.",
                     );
@@ -640,7 +921,9 @@ impl Design {
                 }
                 let local = |p: V| {
                     let mut p = q * p;
-                    if !articulated {
+                    // Extrusions already clear the floor. Preserve the linear
+                    // frame for their collision sweep, including below the pivot.
+                    if !articulated && !extrusion {
                         p.y = p.y.max(0.);
                     }
                     p
@@ -651,12 +934,17 @@ impl Design {
                         bounds.push((lo, hi));
                     }
                 };
-                if !sweep_boxes(piece, &single_asset, local, &mut add_local) {
+                if !sweep_boxes(piece, &mut part_data, &single_asset, local, &mut add_local) {
                     if !articulated {
                         min.y = min.y.max(0.);
                         max.y = max.y.max(0.);
                     }
                     add_local(min, max);
+                }
+                if let Some(r) = &mut report
+                    && !self.suspended
+                {
+                    r.copies.push((bounds.len(), index, copy));
                 }
                 if let Some((root, boxes)) = &mut instance {
                     // Project vertices first. Rotating a local box again can
@@ -668,6 +956,7 @@ impl Design {
                     };
                     if !sweep_boxes(
                         piece,
+                        &mut part_data,
                         &single_asset,
                         |p| root.transform_point3(local(p)),
                         &mut add_world,
@@ -676,7 +965,7 @@ impl Design {
                     }
                 }
             }
-            piece.draw(&mut m, paint, large);
+            piece.draw(&mut m, &part_data, large);
         }
         let mut result = m.finish();
         if articulated {
@@ -710,9 +999,26 @@ impl Design {
         if !self.suspended && !large {
             // Broad-phase support graph for authored assemblies. This catches
             // detached pieces without requiring watertight solid geometry.
-            let mut attached: Vec<_> = bounds.iter().map(|(lo, _)| lo.y <= 0.025).collect();
+            let mut attached: Vec<_> = bounds
+                .iter()
+                .map(|(lo, _)| lo.y <= FLOOR_TOLERANCE)
+                .collect();
             let mut reached: Vec<usize> = (0..bounds.len()).filter(|&i| attached[i]).collect();
             if reached.is_empty() {
+                if let Some(r) = report
+                    && let Some((i, (lo, _))) = bounds
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| a.0.y.total_cmp(&b.0.y))
+                {
+                    let (_, part, copy) = r.owner(i);
+                    r.hint = format!(
+                        "Lowest {} local min Y {:.4} m. Lower the assembly by {:.4} m to Y=0 (floor tolerance {FLOOR_TOLERANCE} m).",
+                        self.parts[part].label(part, Some(copy)),
+                        lo.y,
+                        lo.y
+                    );
+                }
                 return Err("Place the base at local [0,0,0] on the floor");
             }
             let mut base_min = V::splat(f32::INFINITY);
@@ -721,7 +1027,7 @@ impl Design {
                 base_min = base_min.min(bounds[i].0);
                 base_max = base_max.max(bounds[i].1);
             }
-            let tol = V::splat(0.019);
+            let tol = V::splat(JOIN_TOLERANCE);
             while let Some(i) = reached.pop() {
                 let (lo, hi) = bounds[i];
                 for (j, &(min, max)) in bounds.iter().enumerate() {
@@ -732,6 +1038,11 @@ impl Design {
                 }
             }
             if attached.contains(&false) {
+                if let Some(r) = report
+                    && let Some(first) = attached.iter().position(|&ok| !ok)
+                {
+                    r.hint = r.support_hint(self, &bounds, &attached, first);
+                }
                 return Err(
                     "A floating part is detached. Join the pieces using shared coordinates.",
                 );
@@ -773,12 +1084,14 @@ mod tests {
         .unwrap();
         let piece = &arch.parts[0];
         let mut dense = Model::default();
-        piece.draw(&mut dense, piece.prepare().unwrap(), false);
+        let mut prepared = piece.prepare(0, None).unwrap();
+        piece.draw(&mut dense, &prepared, false);
         let single = dense.finish();
         let q = Quat::from_rotation_y(0.57);
         let mut model = Model::default();
         assert!(sweep_boxes(
             piece,
+            &mut prepared,
             &single,
             |p| q * p,
             |lo, hi| model.solid((lo + hi) * 0.5, (hi - lo).max(V::splat(0.008)))
@@ -809,7 +1122,7 @@ mod tests {
         )
     }
 
-    fn check_mesh(mesh: &Asset, root: glam::Mat4, boxes: &[[f32; 6]]) {
+    pub(super) fn check_mesh(mesh: &Asset, root: glam::Mat4, boxes: &[[f32; 6]]) {
         for a in mesh.parts.iter().flat_map(|part| &part.vertices) {
             let p = root.transform_point3(V::from(a.position));
             assert!(
@@ -871,6 +1184,11 @@ mod tests {
             .unwrap(),
         );
         assert!(matches!(gate.local_mesh(Detail::Near),Err(e) if e.contains("detached")));
+        let err = gate.validate_craft().unwrap_err();
+        assert!(
+            err.contains("parts[1] oval") && err.contains("parts[0] sweep"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -986,6 +1304,11 @@ mod tests {
         assert!(parse_sheet(&rows[..2], 0.).is_err());
         let mut design = parse_sheet(&rows[..25], 0.006).unwrap();
         design.parts[0].repeat = 48;
+        let err = design.validate_craft().unwrap_err();
+        assert!(
+            err.contains("119808 triangles through parts[0] sheet") && err.contains("105000"),
+            "{err}"
+        );
         assert_eq!(
             design.generate(Detail::Far).unwrap_err(),
             "Design exceeds triangle budget"
@@ -1068,3 +1391,6 @@ mod tests {
         assert!(design.generate(Detail::Near).is_err());
     }
 }
+
+#[cfg(test)]
+mod relief_tests;

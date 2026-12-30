@@ -25,7 +25,12 @@ done
 cargo check --locked
 cargo test --locked --features ui-checks
 cargo build --locked --features ui-checks
-binary="$CARGO_TARGET_DIR/debug/after-the-vows"
+# Other validation builds may replace Cargo's shared debug executable while
+# the smoke tests are running. Keep every view and the benchmark on this build.
+run_dir=$(mktemp -d "$CARGO_TARGET_DIR/debug/check.XXXXXXXX")
+trap 'rm -f "$run_dir/after-the-vows"; rmdir "$run_dir"' EXIT
+binary="$run_dir/after-the-vows"
+cp "$CARGO_TARGET_DIR/debug/after-the-vows" "$binary"
 "$binary" --capture "$proof"
 "$binary" --shot "$proof/side-dragon.png" --rule "create('dragon',0,0)" \
   --at 0.8 --from 4.7,2.6,7.3 --to 0,2.58,0

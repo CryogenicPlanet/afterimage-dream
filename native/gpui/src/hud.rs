@@ -443,7 +443,9 @@ pub fn overlay(
         hud = hud.child(centered().child(div().size(px(4.)).bg(rgba(0xfff4dfcf)).rounded_full()));
     }
     if g.excursion.is_none()
-        && let Some((_, label)) = g.fixture()
+        && let Some(label) = g
+            .mechanism_label()
+            .or_else(|| g.fixture().map(|(_, label)| label))
     {
         hud = hud.child(bottom(165.).child(panel().child(caption(format!("E     {label}")))));
     } else if let Some(i) = g.focus() {

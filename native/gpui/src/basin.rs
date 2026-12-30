@@ -14,48 +14,76 @@ const SPINDLE: [f32; 3] = [0.19, 0.151, 0.095];
 pub struct Basin {
     current: Vec<f32>,
     prior: Vec<f32>,
-    cells: Rc<[[usize; 5]]>,
+    /// Contiguous horizontal spans of interior wet cells where all four
+    /// cardinal neighbours are wet (l = i - 1, r = i + 1, u = i - N, d = i + N).
+    spans: Rc<[(u16, u16)]>,
+    /// Boundary wet cells touching a dry rim or spindle, with clamped indices.
+    edges: Rc<[[u16; 5]]>,
     strikes: Vec<(usize, f32)>,
+    strike_values: Vec<f32>,
     gravity: f32,
     clock: f32,
     slopes: Vec<[u8; 4]>,
 }
 impl Basin {
     pub fn new() -> Self {
-        let mut cells = Vec::with_capacity(DIM);
+        let mut spans = Vec::new();
+        let mut edges = Vec::new();
         for tier in 0..3 {
             let wet = |x: usize, y: usize| {
                 let r = (vec2(x as f32, y as f32) - Vec2::splat(MID)).length();
                 r < MID - 0.8 && r > MID * SPINDLE[tier] / RADIUS[tier]
             };
             for y in 1..N - 1 {
+                let row = tier * N * N + y * N;
+                let mut span_start: Option<u16> = None;
+                let mut span_len: u16 = 0;
                 for x in 1..N - 1 {
                     if !wet(x, y) {
+                        if let Some(start) = span_start.take() {
+                            spans.push((start, span_len));
+                            span_len = 0;
+                        }
                         continue;
                     }
-                    let i = tier * N * N + y * N + x;
-                    let neighbour = |x, y| {
-                        if wet(x, y) {
-                            tier * N * N + y * N + x
+                    let i = row + x;
+                    let wl = wet(x - 1, y);
+                    let wr = wet(x + 1, y);
+                    let wu = wet(x, y - 1);
+                    let wd = wet(x, y + 1);
+                    if wl && wr && wu && wd {
+                        if span_start.is_none() {
+                            span_start = Some(i as u16);
+                            span_len = 1;
                         } else {
-                            i
+                            span_len += 1;
                         }
-                    };
-                    cells.push([
-                        i,
-                        neighbour(x - 1, y),
-                        neighbour(x + 1, y),
-                        neighbour(x, y - 1),
-                        neighbour(x, y + 1),
-                    ]);
+                    } else {
+                        if let Some(start) = span_start.take() {
+                            spans.push((start, span_len));
+                            span_len = 0;
+                        }
+                        edges.push([
+                            i as u16,
+                            if wl { (i - 1) as u16 } else { i as u16 },
+                            if wr { (i + 1) as u16 } else { i as u16 },
+                            if wu { (i - N) as u16 } else { i as u16 },
+                            if wd { (i + N) as u16 } else { i as u16 },
+                        ]);
+                    }
+                }
+                if let Some(start) = span_start {
+                    spans.push((start, span_len));
                 }
             }
         }
         Self {
             current: vec![0.; DIM],
             prior: vec![0.; DIM],
-            cells: cells.into(),
+            spans: spans.into(),
+            edges: edges.into(),
             strikes: vec![],
+            strike_values: vec![],
             gravity: -1.,
             clock: 0.,
             slopes: vec![[128, 128, 0, 255]; DIM],
@@ -75,6 +103,7 @@ impl Basin {
     }
     fn jets(&mut self, g: f32) {
         self.strikes.clear();
+        self.strike_values.clear();
         self.gravity = g;
         // The lip's horizontal speed is independent of gravity. At low g a
         // stream can miss the adjacent tier and land in the bowl below.
@@ -96,6 +125,7 @@ impl Basin {
             self.impact(2, 0.029 + 0.174 / g.sqrt(), 13, 0.);
             self.impact(0, (0.924 - 0.435 / g).abs(), 12, 0.61);
         }
+        self.strike_values.resize(self.strikes.len(), 0.);
     }
     /// The normal map advances every two simulation ticks. Preview the
     /// next solve on a private copy, so a still at a tick boundary remains
@@ -125,22 +155,63 @@ impl Basin {
         let coefficient = 0.32 * speed * speed;
         let damping = if g == 0. { 0. } else { 0.971 };
         self.clock += rate / 30.;
+        // `self.clock` and `speed` are invariant across Courant substeps.
+        let clock_phase = self.clock * 27.;
+        for (dst, &(_, phase)) in self.strike_values.iter_mut().zip(&self.strikes) {
+            let t = clock_phase + phase;
+            *dst = speed * (0.27 * t.sin() + 0.13 * (2.3 * t + phase).sin());
+        }
         for _ in 0..steps {
-            let h = &self.current;
-            for &[i, l, r, u, d] in self.cells.iter() {
-                let lap = h[l] + h[r] + h[u] + h[d] - 4. * h[i];
-                self.prior[i] = h[i] + (h[i] - self.prior[i]) * damping + lap * coefficient;
+            let h = self.current.as_slice();
+            let p = self.prior.as_mut_slice();
+            for &(start, len) in self.spans.iter() {
+                let s = start as usize;
+                let n = len as usize;
+                let hl = &h[s - 1..s - 1 + n];
+                let hc = &h[s..s + n];
+                let hr = &h[s + 1..s + 1 + n];
+                let hu = &h[s - N..s - N + n];
+                let hd = &h[s + N..s + N + n];
+                let out = &mut p[s..s + n];
+                for k in 0..n {
+                    let hi = hc[k];
+                    let lap = hl[k] + hr[k] + hu[k] + hd[k] - 4. * hi;
+                    out[k] = hi + (hi - out[k]) * damping + lap * coefficient;
+                }
+            }
+            for &[i, l, r, u, d] in self.edges.iter() {
+                let hi = h[i as usize];
+                let lap = h[l as usize] + h[r as usize] + h[u as usize] + h[d as usize] - 4. * hi;
+                let pi = &mut p[i as usize];
+                *pi = hi + (hi - *pi) * damping + lap * coefficient;
             }
             std::mem::swap(&mut self.prior, &mut self.current);
-            for &(i, phase) in &self.strikes {
-                let t = self.clock * 27. + phase;
-                self.current[i] = speed * (0.27 * t.sin() + 0.13 * (2.3 * t + phase).sin());
+            for (&(i, _), &val) in self.strikes.iter().zip(&self.strike_values) {
+                self.current[i] = val;
             }
         }
-        let h = &self.current;
+        let h = self.current.as_slice();
+        let slopes = self.slopes.as_mut_slice();
         let encode = |v: f32| (128. + 260. * v).round() as u8;
-        for &[i, l, r, u, d] in self.cells.iter() {
-            self.slopes[i] = [encode(h[l] - h[r]), encode(h[u] - h[d]), 0, 255];
+        for &(start, len) in self.spans.iter() {
+            let s = start as usize;
+            let n = len as usize;
+            let hl = &h[s - 1..s - 1 + n];
+            let hr = &h[s + 1..s + 1 + n];
+            let hu = &h[s - N..s - N + n];
+            let hd = &h[s + N..s + N + n];
+            let out = &mut slopes[s..s + n];
+            for k in 0..n {
+                out[k] = [encode(hl[k] - hr[k]), encode(hu[k] - hd[k]), 0, 255];
+            }
+        }
+        for &[i, l, r, u, d] in self.edges.iter() {
+            slopes[i as usize] = [
+                encode(h[l as usize] - h[r as usize]),
+                encode(h[u as usize] - h[d as usize]),
+                0,
+                255,
+            ];
         }
     }
 }

@@ -10,6 +10,7 @@ use std::f32::consts::TAU;
 
 mod housing;
 mod orbit;
+pub(crate) mod socket;
 #[cfg(test)]
 mod tests;
 mod turning;

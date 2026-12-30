@@ -2,6 +2,17 @@ use super::*;
 use crate::impact;
 use dream_scenery::vista::Ground;
 
+impl Run {
+    /// A delayed departure is temporary. A stopped motor or a one-way
+    /// route at its destination will block a passage until the next edit.
+    fn stopped(&self) -> bool {
+        self.kick == 0.
+            && (self.spec.speed == 0.
+                || self.spec.rate == 0.
+                || (self.spec.travel == Travel::Once && self.arrived))
+    }
+}
+
 impl Fleet {
     /// Fit the opening shot from dry ground. Previewing a copy keeps grades,
     /// delayed starts and shuttle reversals on the same clock as the show.
@@ -13,6 +24,7 @@ impl Fleet {
         };
         let mut preview = Self {
             runs: vec![r.clone()],
+            parked: vec![],
             view: self.view.clone(),
             site: self.site,
         };
@@ -238,6 +250,12 @@ impl Fleet {
 const R: f32 = 0.23;
 const H: f32 = 1.77;
 
+/// The room's personal space already allows for wider clothing. Subtract
+/// the player's radius to get the clearance against a solid surface.
+pub(super) fn stride(id: usize) -> f32 {
+    crate::game::clearance(id) - R
+}
+
 impl Run {
     /// For an edit, ignore only the individual solids already at this pose.
     /// A retime can keep a contact, and an unchanged spec can move on a refit.
@@ -264,16 +282,23 @@ impl Run {
     }
 }
 
+struct Dodge {
+    point: Vec2,
+    choices: [Vec2; 5],
+    count: usize,
+    wait_if_blocked: bool,
+}
+
 impl Fleet {
     pub fn active(&self) -> bool {
         !self.runs.is_empty()
     }
 
-    fn near(&self, p: Vec3, range: f32) -> impl Iterator<Item = (&Mesh, Frame)> {
+    fn near(&self, p: Vec3, range: f32) -> impl Iterator<Item = (&Run, &Mesh, Frame)> {
         self.runs
             .iter()
-            .flat_map(Run::frames)
-            .filter(move |(m, f)| {
+            .flat_map(|run| run.frames().map(move |(mesh, frame)| (run, mesh, frame)))
+            .filter(move |(_, m, f)| {
                 if !m.solid {
                     return false;
                 }
@@ -285,9 +310,22 @@ impl Fleet {
                 b.distance_squared(p) <= extent * extent
             })
     }
+    fn barriers(&self, p: Vec2, radius: f32) -> Vec<impact::Footprint> {
+        let feet = crate::data::xz(p, 0.);
+        self.near(feet, 4.)
+            // Do not mistake a passing cart for a permanent wall.
+            .filter(|(r, _, _)| r.spec.pinned || r.stopped())
+            .flat_map(|(_, m, f)| {
+                m.model
+                    .boxes
+                    .iter()
+                    .filter_map(move |b| impact::Footprint::near(f.to, b, feet, radius, H))
+            })
+            .collect()
+    }
     fn floors(&self, feet: Vec3) -> impl Iterator<Item = f32> {
         self.near(feet, 0.4)
-            .filter_map(move |(m, f)| impact::support(f.to, &m.model.boxes, feet, R))
+            .filter_map(move |(_, m, f)| impact::support(f.to, &m.model.boxes, feet, R))
     }
     pub fn supported(&self, p: Vec2, y: f32) -> bool {
         self.floors(vec3(p.x, y, p.y))
@@ -308,7 +346,7 @@ impl Fleet {
         }
         let mut end = target;
         if *lift <= 0. {
-            for (m, f) in self.near(from, 0.5) {
+            for (_, m, f) in self.near(from, 0.5) {
                 if let Some(h) = impact::support(f.from, &m.model.boxes, from, R)
                     && (h - from.y).abs() < 0.008
                 {
@@ -319,7 +357,7 @@ impl Fleet {
             }
         }
         let mut step = None::<f32>;
-        for (m, f) in self.near(from, 2.1 + end.distance(from)) {
+        for (_, m, f) in self.near(from, 2.1 + end.distance(from)) {
             if let Some(hit) = impact::sweep(f.from, f.to, &m.model.boxes, from, end, R, H) {
                 end = hit.outside;
                 let normal = hit.normal.xz().normalize_or_zero();
@@ -347,19 +385,44 @@ impl Fleet {
 
     /// Predict the next short stretch of traffic for guest steering. Use
     /// the same body volumes as contact, not the larger visibility sphere.
-    fn dodge(&self, at: Vec2, floor: f32, toward: Vec2) -> Option<(Vec2, Vec2)> {
+    fn dodge(&self, at: Vec2, floor: f32, step: Vec2, goal: Vec2, stride: f32) -> Option<Dodge> {
         if self.runs.is_empty() {
             return None;
         }
         let p = vec3(at.x, floor, at.y);
         let mut best = None;
         let mut time = f32::INFINITY;
-        for (m, frame) in self.near(p, 8.) {
+        for (run, m, frame) in self.near(p, 8.) {
             let shift = frame.to.w_axis.truncate() - frame.from.w_axis.truncate();
-            let motion = (shift * 42.).clamp_length_max(7.);
+            let fitted = run.floor.is_some();
+            let stationary = run.stopped() || (run.kick == 0. && run.age < 0.);
+            let fixed = fitted && stationary;
+            // The velocity of a rocking pivot reverses. Extrapolating it as a
+            // vehicle makes a passing guest change sides on every half swing.
+            // Instead look half a second along the guest's next straight leg.
+            let (toward, motion) = if fixed {
+                (goal.clamp_length_max(step.length() * 30.), Vec3::ZERO)
+            } else {
+                // Moving floor loads and the people around them look ahead
+                // the same 0.7 seconds so a stride clears the trailing edge.
+                let ticks = if fitted { 42. } else { 15. };
+                (step * ticks, (shift * 42.).clamp_length_max(7.))
+            };
+            let margin = if fitted { stride } else { 0.36 };
             let q = p + vec3(toward.x, 0., toward.y);
             let soon = Mat4::from_translation(motion) * frame.to;
-            let Some(hit) = impact::sweep(frame.to, soon, &m.model.boxes, p, q, 0.36, 1.74) else {
+            let hit = impact::sweep(frame.to, soon, &m.model.boxes, p, q, margin, 1.74);
+            // Another walker can deflect this tick's step off the planned
+            // leg. Check that actual step against the guest grid's 33 cm
+            // clearance, even if the longer preview was heading away.
+            let Some(hit) = hit.or_else(|| {
+                if fixed && step != Vec2::ZERO {
+                    let next = p + vec3(step.x, 0., step.y);
+                    impact::sweep(frame.to, frame.to, &m.model.boxes, p, next, 0.33, H)
+                } else {
+                    None
+                }
+            }) else {
                 continue;
             };
             // The top of a deck is a support, not approaching traffic.
@@ -368,8 +431,7 @@ impl Fleet {
             }
             let center = frame.to.transform_point3(m.center).xz();
             let diff = at - center;
-            let axis = motion
-                .xz()
+            let axis = if fixed { goal } else { motion.xz() }
                 .try_normalize()
                 .or_else(|| toward.try_normalize());
             let side = if let Some(axis) = axis {
@@ -379,13 +441,86 @@ impl Fleet {
                 diff.try_normalize().unwrap_or(Vec2::X)
             };
             time = hit.time;
-            best = Some((side, center));
+            // When another guest or a chair blocks the preferred step,
+            // try to skirt it before reversing. Repeatedly switching sides
+            // can leave a guest trapped directly in front of the load.
+            let away = hit.normal.xz().normalize_or(side);
+            let directions: &[Vec2] = if fixed {
+                &[
+                    side,
+                    away,
+                    (side + away).normalize_or(side),
+                    -side,
+                    (away - side).normalize_or(away),
+                ]
+            } else if fitted {
+                let along = motion.xz().normalize_or(side.perp());
+                &[
+                    side,
+                    (side + along).normalize_or(side),
+                    (side - along).normalize_or(side),
+                    away,
+                    -side,
+                ]
+            } else {
+                &[side, -side]
+            };
+            let speed = if fixed { 1.55 } else { 2.95 };
+            let mut choices = [Vec2::ZERO; 5];
+            for (out, &dir) in choices.iter_mut().zip(directions) {
+                *out = dir * (speed * crate::game::DT);
+            }
+            best = Some(Dodge {
+                point: center,
+                choices,
+                count: directions.len(),
+                wait_if_blocked: fixed,
+            });
         }
         best
     }
 }
 
 impl Game {
+    /// Validate the *combined* room after all edits. A placement search can
+    /// move an unpinned request, but exact coordinates, switches, undo and
+    /// scripted edits must also preserve a path out through nearby solids.
+    pub(crate) fn check_exits(&self, next: &Fleet, room: &crate::navigation::Routes) -> Result<()> {
+        use crate::{data::xz, navigation::Routes};
+        let trapped = |at: Vec2, guest: Option<usize>| {
+            let radius = guest.map_or(R, stride);
+            let after = next.barriers(at, radius);
+            if after.is_empty() {
+                return false;
+            }
+            let before = self.fleet.barriers(at, radius);
+            let open = |q: Vec2, nav: &Routes, walls: &[impact::Footprint]| {
+                let free = if guest.is_some() {
+                    nav.clear(q)
+                } else {
+                    nav.player(q, 0.)
+                };
+                free && !walls.iter().any(|b| b.blocks(xz(q, 0.), radius, H))
+            };
+            Routes::loses_exit(
+                at,
+                |q| open(q, &self.nav, &before),
+                |q| open(q, room, &after),
+            )
+        };
+        ensure!(
+            self.feet != 0. || !trapped(self.camera.p, None),
+            "Leave an opening around your body. Try a wider gap or a different position."
+        );
+        for (i, person) in self.people.iter().enumerate() {
+            ensure!(
+                !self.set.present[i] || person.floor != 0. || !trapped(person.pos, Some(i)),
+                "Leave a way out for the guest. Try a wider gap or a different position."
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_fleet(
         &self,
         next: &Fleet,
@@ -425,7 +560,6 @@ impl Game {
             return (false, Vec2::ZERO);
         }
         let to = self.people[id].pos;
-        let predicted = (to - at) * 15.;
         let mut target = to;
         let mut reacting = false;
         let clear = |world: &Game, p: Vec2| {
@@ -438,11 +572,15 @@ impl Game {
                         || p.distance(a.pos) >= 0.53f32.min(at.distance(a.pos))
                 })
         };
+        let goal = self.people[id].route.last().copied().unwrap_or(to) - at;
         if self.alive(id)
-            && let Some((side, p)) = self.fleet.dodge(at, floor, predicted)
+            && let Some(pass) = self.fleet.dodge(at, floor, to - at, goal, stride(id))
         {
-            for n in [side, -side] {
-                let q = at + n * (2.95 * crate::game::DT);
+            if pass.wait_if_blocked {
+                target = at;
+            }
+            for &step in &pass.choices[..pass.count] {
+                let q = at + step;
                 if clear(self, q) && !self.fleet.blocked(q, floor) {
                     target = q;
                     reacting = true;
@@ -450,7 +588,7 @@ impl Game {
                 }
             }
             let a = &mut self.people[id];
-            a.notice.glance = Some(p);
+            a.notice.glance = Some(pass.point);
             a.notice.glance_until = self.step_no as f32 * crate::game::DT + 0.65;
             if reacting {
                 a.turn(crate::data::bearing(target - at), 11.);

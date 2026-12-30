@@ -18,6 +18,18 @@ impl Finish {
         self.5 = n;
         self
     }
+    /// Lit glass is as opaque as a lit bulb, so it also lights the room.
+    /// Unlit, any finish looks as it was made.
+    pub fn powered(self, glow: f32) -> Self {
+        if glow <= 0. {
+            return if self.0 == "filament" {
+                self.lit(0)
+            } else {
+                self
+            };
+        }
+        surface("filament", self.1, 30, 0).lit((glow * 10.).round().max(1.) as u8)
+    }
 }
 pub(crate) const GOLD: Finish = surface("gilt", 0xe0aa63, 24, 84);
 pub(crate) const BRONZE: Finish = surface("aged bronze", 0x885637, 39, 69);

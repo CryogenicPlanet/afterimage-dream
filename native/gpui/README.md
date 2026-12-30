@@ -76,6 +76,29 @@ For a newly invented firearm, pass `firearm({rate:9,impulse:.78})` as the third 
 
 Rules can use loops, functions, arithmetic and the game's scene operations. The engine checks the geometry, occupancy, people and active layer. Rule source is limited to 12 KiB, a handheld design to 24 KiB of serialized geometry instructions, and its click body to 2400 UTF-8 bytes. The script has no filesystem or network APIs. A new engine capability still requires native support.
 
+### Give a prop a job
+
+A rule can build a switch, connect it to a moving object, and make each
+press change what the player can walk through. Try this in a clear aisle.
+
+```js
+const p=craft("Switch",0,3.3,[
+  box("wood",[0,.55,0],[.22,1.1,.23]),
+  box("brass",[0,1.2,0],[.38,.24,.28])
+])
+animate("Screen",[box("metal",[0,1,0],[2,2,.12])],
+  [[1.6,0,2.4],[1.6,2.5,2.4]],{speed:0,ground:false,face:false,solid:true})
+interact(p,{label:"Lift",onUse:
+  "self.state^=1;self.label=self.state?'Lower':'Lift';retime('Screen',self.state?1.8:-1.8)"})
+```
+
+Aim at the switch and press **E**. The moving screen carries its collider.
+An `onHit` rule can also respond to a projectile. Each prop owns its own
+integer `self.state` (0–65535) and prompt `self.label`. Handlers run in a
+fresh sandbox, so use `self` and `hit` inside them, never captured variables.
+To push things from a tool action, call `impulse(hit,2.7,1.2)`. Negative force
+pulls toward the tool. Whether a chair tilts or slides depends on the impact.
+
 ## A trip to the mountains
 
 Press Tab twice to browse the Dream Book, or press Tab and type *Take me to the mountains*. Offline play also recognizes the request in all three layers. Walk along the bank, try *Raise mountains*, *Make rolling hills* or *Flatten hills*, and press E to return. The outdoor edit stays with the current layer.

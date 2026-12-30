@@ -30,11 +30,10 @@ impl Boundary {
         Some(Self {
             lead,
             stop: m.warning.max(push).clamp(0., 1.),
-            // The approach clock already eases each endpoint. Start raising
-            // the free hand before putting power through the shoulders.
+            // Gather the free hand before driving with both shoulders.
             free: if held.is_none() { 1. - m.seated } else { 0. },
-            gather: push * (2. - push),
-            drive: push * push,
+            gather: smooth(0., 0.76, push),
+            drive: smooth(0.47, 1., push),
         })
     }
 }
@@ -43,11 +42,11 @@ impl Rig<'_> {
     pub(super) fn brace_for_push(&mut self, b: Boundary, m: &Motion) {
         let room = 1. - self.crowded(m);
         let gait = m.gait;
-        let load = b.gather * (1. - b.drive);
+        let load = b.gather * (1. - b.drive) * (1. - 0.48 * room);
         let shift = vec3(
-            -0.019 * load,
-            -0.047 * load - 0.022 * b.drive,
-            -0.037 * load + (0.046 + 0.032 * room) * b.drive,
+            -0.026 * load,
+            -0.092 * load - 0.026 * b.drive,
+            -0.069 * load + (0.083 + 0.026 * room) * b.drive,
         ) * (1. - gait);
         if shift.y < -0.0001 {
             self.plant(shift, Quat::from_rotation_x(-0.14 * load), 0.);
@@ -55,7 +54,7 @@ impl Rig<'_> {
         // Show the first hand without hunching. As the other hand comes
         // up the shoulders square, then both clavicles follow through.
         let turn = -0.095 * b.lead * b.stop * b.free * (1. - b.gather);
-        let tilt = 0.039 * load + (0.081 + 0.112 * room) * b.drive;
+        let tilt = 0.068 * load + (0.142 + 0.063 * room) * b.drive;
         for spine in &mut self.local[2..=4] {
             *spine *= Quat::from_rotation_y(turn / 3.) * Quat::from_rotation_x(tilt / 3.);
         }
@@ -168,10 +167,12 @@ impl Rig<'_> {
                 .slerp(midway.slerp(facing, weight), weight);
             let lower = self.local[upper] * self.local[upper + 1];
             self.turn_wrist(wrist, lower.inverse() * lift, 1.);
-            // The fitted fingers are already curled slightly in bind space.
-            self.loose_hand(wrist, side, -0.046);
-            self.local[wrist + 1] = Quat::from_axis_angle(-side * bind.y_axis, -0.297);
-            self.local[wrist + 4] = Quat::from_axis_angle(side * bind.z_axis, -0.36);
+            // Let the low hand hang loose. Spread the thumb and straighten
+            // the fingers as the palm turns out, before it takes weight.
+            let open = smooth(0.25, 0.92, weight);
+            self.loose_hand(wrist, side, 0.21 - 0.256 * open);
+            self.local[wrist + 1] = Quat::from_axis_angle(-side * bind.y_axis, 0.12 - 0.417 * open);
+            self.local[wrist + 4] = Quat::from_axis_angle(side * bind.z_axis, -0.36 * open);
             for (q, prior) in self.local[upper..upper + 9].iter_mut().zip(prior) {
                 *q = prior.slerp(*q, smooth(0., 0.15, weight));
             }

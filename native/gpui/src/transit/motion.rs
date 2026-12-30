@@ -5,12 +5,22 @@ pub(super) struct Ground<'a> {
     view: &'a Vista,
     site: Site,
     time: f32,
+    dynamic: std::cell::Cell<bool>,
 }
-impl Ground<'_> {
+impl<'a> Ground<'a> {
+    fn new(view: &'a Vista, site: Site, time: f32) -> Self {
+        Self {
+            view,
+            site,
+            time,
+            dynamic: std::cell::Cell::new(false),
+        }
+    }
     pub(super) fn height(&self, p: Vec2) -> f32 {
         if (p - self.site.center).abs().cmple(self.site.half).all() {
             return 0.;
         }
+        self.dynamic.set(true);
         if let Some(g) = self.view.ground(p, self.time, true) {
             return g.floor;
         }
@@ -20,7 +30,47 @@ impl Ground<'_> {
     }
 }
 
+fn lift_at(target: f32, slide: Option<Lift>) -> f32 {
+    let Some(slide) = slide else {
+        return target;
+    };
+    let t = (slide.elapsed / slide.seconds).clamp(0., 1.);
+    slide.from + (target - slide.from) * t * t * (3. - 2. * t)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PoseCache {
+    distance: f64,
+    rolled: f64,
+    lift: f32,
+    t: f32,
+    ground_time: f32,
+    ground_dynamic: bool,
+    settled: bool,
+}
+
+/// Sources for a rebuild. An undo snapshot can override either a running
+/// object or a parked one without resetting unrelated motion.
+struct PreviousPose<'a> {
+    old: Option<&'a Run>,
+    parked: Option<&'a ParkedPose>,
+    restore: Option<&'a ActuatorPose>,
+}
+
 impl Run {
+    fn actuator_pose(&self) -> ActuatorPose {
+        ActuatorPose {
+            name: self.spec.name.clone(),
+            pinned: self.spec.pinned,
+            lift: self.lift,
+            slide: self.slide,
+            distance: self.distance,
+            kick: self.kick,
+            rolled: self.rolled,
+            arrived: self.arrived,
+        }
+    }
+
     fn model(
         spec: &Spec,
         hotel: &Hotel,
@@ -45,7 +95,11 @@ impl Run {
         spec: &Spec,
         hotel: &Hotel,
         floor: &Ground<'_>,
-        old: Option<&Run>,
+        PreviousPose {
+            old,
+            parked,
+            restore,
+        }: PreviousPose<'_>,
         detail: Detail,
         aisle: Option<(Rc<Assembly>, super::aisle::Aisle)>,
     ) -> Result<Self> {
@@ -111,10 +165,13 @@ impl Run {
         let mut age = -(spec.delay as f64);
         let mut direction = 1.;
         let mut arrived = false;
+        let mut kick = 0.;
+        let mut rolled = 0.;
         if let Some(r) = old {
             if spec.delay == r.spec.delay {
                 age = r.age;
             }
+            rolled = r.rolled;
             if spec.start == r.spec.start {
                 let same =
                     spec.route == r.spec.route && (path.length() - r.path.length()).abs() < 1e-4;
@@ -125,11 +182,35 @@ impl Run {
                 };
                 if spec.travel == r.spec.travel {
                     direction = r.direction;
-                    arrived = same && r.arrived && spec.speed.signum() == r.spec.speed.signum();
+                    if same && spec.delay == r.spec.delay && Rc::ptr_eq(&r.model, &model) {
+                        kick = r.kick;
+                    }
+                    arrived = same
+                        && r.arrived
+                        && spec.speed.signum() == r.spec.speed.signum()
+                        && (!spec.pinned || lift == r.lift);
                 }
             }
+        } else if let Some(p) = parked {
+            if spec.delay == p.delay {
+                age = p.age;
+            }
+            rolled = p.rolled;
+            arrived = p.arrived && (!spec.pinned || lift == p.lift);
         }
-        let distance = if spec.travel == Travel::Loop {
+        if let Some(pose) = restore {
+            if !spec.pinned && !pose.pinned && spec.travel == Travel::Once {
+                distance = pose.distance as f32;
+                kick = pose.kick;
+                rolled = pose.rolled;
+                arrived = pose.arrived;
+            } else if spec.pinned && pose.pinned {
+                arrived = pose.arrived && lift == pose.lift;
+            }
+        }
+        let distance = if spec.pinned {
+            0.
+        } else if spec.travel == Travel::Loop {
             path.head(distance).rem_euclid(max)
         } else {
             path.head(distance).max(min)
@@ -171,14 +252,57 @@ impl Run {
                 &mut track,
             );
         }
+        let slide = if !spec.pinned {
+            None
+        } else if let Some(pose) = restore.filter(|p| p.pinned) {
+            if lift == pose.lift {
+                pose.slide
+            } else {
+                (spec.seconds > 0.).then(|| Lift {
+                    from: lift_at(pose.lift, pose.slide),
+                    elapsed: 0.,
+                    seconds: spec.seconds,
+                })
+            }
+        } else if let Some(r) = old.filter(|r| r.spec.pinned) {
+            if lift == r.lift {
+                r.slide
+            } else {
+                (spec.seconds > 0.).then(|| Lift {
+                    from: r.actual_lift(),
+                    elapsed: 0.,
+                    seconds: spec.seconds,
+                })
+            }
+        } else if let Some(p) = parked {
+            if lift == p.lift {
+                p.slide
+            } else {
+                (spec.seconds > 0.).then(|| Lift {
+                    from: lift_at(p.lift, p.slide),
+                    elapsed: 0.,
+                    seconds: spec.seconds,
+                })
+            }
+        } else {
+            None
+        };
         let mut r = Self {
             spec: spec.clone(),
+            floor: model.floor_patches(spec, hotel),
+            seating: None,
+            pose_cache: None,
             scale,
             lift,
+            // Reversals start at the actual pose. Rebuilding an unrelated
+            // object must neither restart the slide nor snap it to its end.
+            slide,
             revision: hotel.revision,
             model,
             path,
             distance: distance as f64,
+            kick,
+            rolled,
             spacing,
             direction,
             age,
@@ -190,20 +314,43 @@ impl Run {
         r.pose(floor);
         Ok(r)
     }
+    pub(super) fn actual_lift(&self) -> f32 {
+        lift_at(self.lift, self.slide)
+    }
     fn advance(&mut self, dt: f32, floor: &Ground<'_>) {
         let s = &self.spec;
         let old = self.age;
-        self.age += dt as f64;
-        let delta = (self.age.max(0.) - old.max(0.)) * s.speed as f64 * self.direction;
+        self.age += dt as f64 * s.rate as f64;
+        let elapsed = self.age.max(0.) - old.max(0.);
+        if s.pinned {
+            self.arrived = false;
+        }
+        if let Some(slide) = &mut self.slide {
+            slide.elapsed += elapsed as f32;
+            if slide.elapsed >= slide.seconds {
+                self.slide = None;
+                self.arrived = true;
+            }
+        }
+        let cruise = s.speed as f64 * self.direction;
+        let mut delta = elapsed * cruise;
+        if self.kick != 0. {
+            // Integrate drag on the same clock as the guide. Moving the
+            // root here keeps contact, joints and arrival cues in sync.
+            let next = self.kick * (-3.6 * elapsed).exp();
+            delta += (self.kick - next) / 3.6;
+            self.kick = if next.abs() < 0.001 { 0. } else { next };
+        }
         // A shuttle stop or a lap is an edge. The queue latches it in
         // run_queue. A later order must wait for the next stop.
-        if s.travel != Travel::Once {
+        if !s.pinned && s.travel != Travel::Once {
             self.arrived = false;
         }
         if delta != 0. {
             let end = self.path.length() as f64;
             let start = (self.spacing * (s.count - 1) as f32) as f64;
-            let d = self.distance + delta;
+            let before = self.distance;
+            let d = before + delta;
             match s.travel {
                 Travel::Loop => {
                     // At the wrap itself a negative departure starts a new
@@ -215,6 +362,13 @@ impl Run {
                     };
                     self.arrived = (delta > 0. && d >= end) || (delta < 0. && d <= 0.);
                     self.distance = d.rem_euclid(end);
+                }
+                // A pull can return a delivery to its departure stop.
+                // Absorb the kick there without completing or reversing it.
+                _ if delta * cruise < 0. && (d <= start || d >= end) => {
+                    self.distance = d.clamp(start, end);
+                    self.arrived = false;
+                    self.kick = 0.;
                 }
                 Travel::Once => {
                     self.arrived = (delta > 0. && d >= end) || (delta < 0. && d <= start);
@@ -233,6 +387,17 @@ impl Run {
                     self.arrived = d <= start || d >= end;
                 }
             }
+            // Only a loop consumes the entire step across a wrap. Elsewhere
+            // measure the net travel after clamping or reflecting at a stop.
+            let moved = if s.travel == Travel::Loop {
+                delta
+            } else {
+                self.distance - before
+            };
+            self.rolled += moved / f64::from(self.scale);
+        }
+        if self.arrived && s.travel != Travel::Loop {
+            self.kick = 0.;
         }
         self.pose(floor);
     }
@@ -259,7 +424,7 @@ impl Run {
                 .try_normalize()
                 .unwrap_or(forward);
         }
-        p.y += self.lift
+        p.y += self.actual_lift()
             + s.bob * (t * s.frequency * std::f32::consts::TAU).sin()
             + if s.rails && !self.track.streets.first().is_some_and(|s| s.embedded()) {
                 crate::guideway::BED * self.scale
@@ -275,13 +440,44 @@ impl Run {
         let spin = Quat::from_rotation_y((s.yaw + s.spin * t).to_radians());
         Mat4::from_scale_rotation_translation(Vec3::splat(self.scale), align * spin, p)
     }
+    fn has_time_pose(&self) -> bool {
+        let s = &self.spec;
+        s.spin != 0.
+            || s.bob != 0.
+            || s.joints
+                .iter()
+                .any(|j| j.spin != 0. || j.swing != 0. || j.slide != [0.; 3] || j.pulse != 0.)
+    }
     fn pose(&mut self, floor: &Ground<'_>) {
         let t = self.age.max(0.) as f32;
+        let lift = self.actual_lift();
+        let key_t = if self.has_time_pose() { t } else { 0. };
+        if let Some(cache) = &mut self.pose_cache
+            && !self.frames.is_empty()
+            && cache.distance == self.distance
+            && cache.rolled == self.rolled
+            && cache.lift == lift
+            && cache.t == key_t
+            && (!cache.ground_dynamic || cache.ground_time == floor.time)
+        {
+            if !cache.settled {
+                for frame in &mut self.frames {
+                    frame.from = frame.to;
+                }
+                cache.settled = true;
+            }
+            return;
+        }
+        floor.dynamic.set(false);
+        let initial = self.frames.is_empty();
         let mut k = 0;
         self.trucks.clear();
         for i in 0..self.spec.count {
             let d = self.distance as f32 - i as f32 * self.spacing;
             let mut root = self.root(d, floor, t);
+            if self.floor.is_some() {
+                root.w_axis.y += self.floor_offset(root, t);
+            }
             if self.model.gear.is_some() {
                 let suspension = self.running_gear(d, &mut root, floor);
                 self.trucks.extend(suspension);
@@ -301,10 +497,20 @@ impl Run {
             for mesh in &self.model.meshes {
                 next(
                     mesh.joint
-                        .map_or(root, |j| root * self.spec.joints[j].matrix(t)),
+                        .map_or(root, |j| root * self.spec.joints[j].matrix(t, self.rolled)),
                 );
             }
         }
+        let ground_dynamic = floor.dynamic.get();
+        self.pose_cache = Some(PoseCache {
+            distance: self.distance,
+            rolled: self.rolled,
+            lift,
+            t: key_t,
+            ground_time: if ground_dynamic { floor.time } else { 0. },
+            ground_dynamic,
+            settled: initial || self.frames.iter().all(|f| f.from == f.to),
+        });
     }
     // Draws and surface sampling must agree on phase during a delayed start.
     pub(super) fn flex(&self, m: &Mesh) -> Option<(&Joint, f32)> {
@@ -335,9 +541,66 @@ impl Run {
 
 impl Fleet {
     pub fn build(hotel: &Hotel, world: &Environment, time: f32, previous: &Self) -> Result<Self> {
+        Self::build_with(hotel, world, time, previous, &[], &[], &[], &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_with(
+        hotel: &Hotel,
+        world: &Environment,
+        time: f32,
+        previous: &Self,
+        old_props: &[crate::data::Prop],
+        next_props: &[crate::data::Prop],
+        next_removed: &[crate::data::Prop],
+        overrides: &[ActuatorPose],
+    ) -> Result<Self> {
         validate(&world.motion).map_err(anyhow::Error::msg)?;
+        let mut parked: Vec<ParkedPose> = previous
+            .parked
+            .iter()
+            .filter(|p| {
+                next_removed
+                    .iter()
+                    .any(|r| std::sync::Arc::ptr_eq(&r.instance, &p.parent))
+            })
+            .cloned()
+            .collect();
+        for r in &previous.runs {
+            if world
+                .motion
+                .iter()
+                .any(|s| s.name.eq_ignore_ascii_case(&r.spec.name))
+            {
+                continue;
+            }
+            if let Some(slot) = r.spec.mount
+                && let Some(prop) = old_props.get(slot)
+                && next_removed
+                    .iter()
+                    .any(|p| std::sync::Arc::ptr_eq(&p.instance, &prop.instance))
+            {
+                parked.retain(|p| {
+                    !(std::sync::Arc::ptr_eq(&p.parent, &prop.instance)
+                        && p.name.eq_ignore_ascii_case(&r.spec.name))
+                });
+                parked.push(ParkedPose {
+                    parent: prop.instance.clone(),
+                    name: r.spec.name.clone(),
+                    delay: r.spec.delay,
+                    lift: r.lift,
+                    slide: r.slide,
+                    rolled: r.rolled,
+                    arrived: r.arrived,
+                    age: r.age,
+                });
+            }
+        }
         if world.motion.is_empty() {
-            return Ok(Self::default());
+            return Ok(Self {
+                parked,
+                ..Self::default()
+            });
         }
         let site = hotel.footprint_site();
         let view = survey(hotel.seed, site, &world.landscape).map_err(anyhow::Error::msg)?;
@@ -369,11 +632,23 @@ impl Fleet {
         let mut total_boxes = 0;
         for spec in &world.motion {
             let old = previous.find(&spec.name);
+            let parked_old = if old.is_none() {
+                spec.mount
+                    .and_then(|slot| next_props.get(slot))
+                    .and_then(|prop| previous.find_parked(&prop.instance, &spec.name))
+            } else {
+                None
+            };
+            let restore = overrides
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&spec.name));
             let run = match old {
                 Some(r)
-                    if r.model.supports(detail)
+                    if restore.is_none()
+                        && r.model.supports(detail)
                         && r.spec == *spec
                         && (!in_aisle(spec) || !refit)
+                        && (r.floor.is_none() || r.revision == hotel.revision)
                         && same_view =>
                 {
                     r.clone()
@@ -381,12 +656,12 @@ impl Fleet {
                 _ => Run::build(
                     spec,
                     hotel,
-                    &Ground {
-                        view: &view,
-                        site,
-                        time,
+                    &Ground::new(&view, site, time),
+                    PreviousPose {
+                        old,
+                        parked: parked_old,
+                        restore,
                     },
-                    old,
                     detail,
                     if in_aisle(spec) { aisles.next() } else { None },
                 )?,
@@ -405,6 +680,7 @@ impl Fleet {
         }
         Ok(Self {
             runs,
+            parked,
             view: Some(view),
             site: Some(site),
         })
@@ -413,7 +689,7 @@ impl Fleet {
         let (Some(view), Some(site)) = (&self.view, self.site) else {
             return;
         };
-        let floor = Ground { view, site, time };
+        let floor = Ground::new(view, site, time);
         for r in &mut self.runs {
             r.advance(crate::game::DT, &floor);
         }
@@ -448,15 +724,18 @@ impl Fleet {
                     .skip(i)
                     .step_by(r.model.meshes.len())
                     .map(|f| f.to);
-                if let Some((j, phase)) = r.flex(mesh) {
+                let shape = if let Some((j, phase)) = r.flex(mesh) {
                     out.mover_with(
                         mesh.id,
                         mesh.model.clone(),
                         frames,
                         [phase, j.pivot[1], j.flex, -3.],
-                    );
+                    )
                 } else {
-                    out.mover(mesh.id, mesh.model.clone(), frames);
+                    out.mover(mesh.id, mesh.model.clone(), frames)
+                };
+                if mesh.joint.is_some() || matches!(r.spec.body, Body::Built(_)) {
+                    out.mark_design(shape);
                 }
             }
         }
@@ -465,6 +744,55 @@ impl Fleet {
         self.runs
             .iter()
             .find(|r| r.spec.name.eq_ignore_ascii_case(name))
+    }
+    fn find_parked(&self, parent: &std::sync::Arc<()>, name: &str) -> Option<&ParkedPose> {
+        self.parked.iter().find(|p| {
+            std::sync::Arc::ptr_eq(&p.parent, parent) && p.name.eq_ignore_ascii_case(name)
+        })
+    }
+    // Capture only bounded one-shot actuator poses that saturate at an end
+    // (one-way path gates started from rest or reversed, and pinned lifts
+    // changing target or resuming a paused slide). Leave continuous shuttles,
+    // loops and live-clock speed tweaks on their live trajectory across undo.
+    pub(crate) fn capture_actuators(&self, old: &[Spec], next: &[Spec]) -> Vec<ActuatorPose> {
+        let mut poses = Vec::new();
+        for a in old {
+            let Some(r) = self.find(&a.name) else {
+                continue;
+            };
+            let b = next.iter().find(|s| s.name.eq_ignore_ascii_case(&a.name));
+            let capture = match b {
+                Some(b)
+                    if !a.pinned
+                        && !b.pinned
+                        && a.travel == Travel::Once
+                        && b.travel == Travel::Once =>
+                {
+                    let (va, vb) = (a.speed * a.rate, b.speed * b.rate);
+                    vb != 0. && (va == 0. || va.signum() != vb.signum())
+                }
+                Some(b) if a.pinned && b.pinned => {
+                    a.lift != b.lift || (a.rate == 0. && b.rate > 0. && r.slide.is_some())
+                }
+                // eraseMotion and clearProps can discard a mounted drive
+                // without parking it on the parent's removal stack.
+                None if a.pinned && r.slide.is_some() => true,
+                _ => false,
+            };
+            if capture {
+                poses.push(r.actuator_pose());
+            }
+        }
+        poses
+    }
+    pub(crate) fn capture_matching(&self, poses: &[ActuatorPose]) -> Vec<ActuatorPose> {
+        poses
+            .iter()
+            .map(|p| {
+                self.find(&p.name)
+                    .map_or_else(|| p.clone(), Run::actuator_pose)
+            })
+            .collect()
     }
     #[cfg(test)]
     pub(crate) fn has_articulated_design(&self) -> bool {
@@ -480,7 +808,7 @@ impl Fleet {
             let s=&r.spec;
             let kind=match &s.body{Body::Kit(k)=>k.as_str(),Body::Built(_)=>"custom",Body::Wire(_)=>"projection"};
             let path=match &s.route{Route::Guide(Guide::Street)=>"street",Route::Guide(Guide::Bridge)=>"bridge",Route::Guide(Guide::Aisle)=>"aisle",Route::Points(_)=>"points"};
-            serde_json::json!({"name":s.name,"kind":kind,"route":path,"position":r.focus().to_array(),"joints":s.joints.len(),"count":s.count,"speed":s.speed,"travel":s.travel,"distance":r.distance,"length":r.path.length(),"arrived":r.arrived,"scale":r.scale,"lift":r.lift})
+            serde_json::json!({"name":s.name,"kind":kind,"route":path,"position":r.focus().to_array(),"joints":s.joints.len(),"count":s.count,"speed":s.speed,"rate":s.rate,"mount":s.mount,"travel":s.travel,"distance":r.distance,"length":r.path.length(),"arrived":r.arrived,"scale":r.scale,"lift":r.lift})
         }).collect())
     }
     pub fn observations(&self, changes: &mut crate::perception::Changes, old: &[Spec]) {
@@ -489,8 +817,17 @@ impl Fleet {
             if old.contains(s) {
                 continue;
             }
-            let adding = !old.iter().any(|r| r.name == s.name);
-            let verb = if matches!(&s.body,Body::Wire(w) if w.spinning()) {
+            let prev = old.iter().find(|r| r.name == s.name);
+            let adding = prev.is_none();
+            let verb = if s.rate == 0. {
+                "pauses"
+            } else if prev.is_some_and(|p| p.rate == 0.) {
+                "resumes"
+            } else if prev.is_some_and(|p| p.lift < s.lift) {
+                "rises"
+            } else if prev.is_some_and(|p| p.lift > s.lift) {
+                "descends"
+            } else if matches!(&s.body,Body::Wire(w) if w.spinning()) {
                 "turns through four dimensions"
             } else if s.speed == 0. && s.spin != 0. {
                 "turns in place"
@@ -540,20 +877,55 @@ impl Game {
         next: &crate::data::Mood,
         stage: Option<&Hotel>,
     ) -> Result<Option<Fleet>> {
+        self.prepare_fleet_with(next, stage, &[])
+    }
+
+    pub(crate) fn prepare_fleet_with(
+        &self,
+        next: &crate::data::Mood,
+        stage: Option<&Hotel>,
+        overrides: &[ActuatorPose],
+    ) -> Result<Option<Fleet>> {
         let env = &next.environment;
         let prev = &self.mood.environment;
         let refit = stage.is_some()
             && env
                 .motion
                 .iter()
-                .any(|s| matches!(s.route, Route::Guide(Guide::Aisle)));
+                .any(|s| s.fit == Some(true) || matches!(s.route, Route::Guide(Guide::Aisle)));
         if !refit
+            && overrides.is_empty()
             && env.motion == prev.motion
             && (env.motion.is_empty() || env.landscape == prev.landscape)
         {
+            let stale_parked = self.fleet.parked.iter().any(|p| {
+                !next
+                    .removed
+                    .iter()
+                    .any(|r| std::sync::Arc::ptr_eq(&r.instance, &p.parent))
+            });
+            if stale_parked {
+                let mut pruned = self.fleet.clone();
+                pruned.parked.retain(|p| {
+                    next.removed
+                        .iter()
+                        .any(|r| std::sync::Arc::ptr_eq(&r.instance, &p.parent))
+                });
+                return Ok(Some(pruned));
+            }
             return Ok(None);
         }
-        Fleet::build(stage.unwrap_or(&self.hotel), env, self.time(), &self.fleet).map(Some)
+        Fleet::build_with(
+            stage.unwrap_or(&self.hotel),
+            env,
+            self.time(),
+            &self.fleet,
+            &self.mood.props,
+            &next.props,
+            &next.removed,
+            overrides,
+        )
+        .map(Some)
     }
 }
 

@@ -90,6 +90,12 @@ impl Path {
         })
     }
 
+    /// The same piecewise-linear centreline used for motion, including
+    /// the closing chord of a loop and any overshoot of a smooth bend.
+    pub(crate) fn positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.nodes.iter().map(|n| n.p.as_vec3())
+    }
+
     pub fn length(&self) -> f32 {
         self.nodes.last().unwrap().distance as f32
     }

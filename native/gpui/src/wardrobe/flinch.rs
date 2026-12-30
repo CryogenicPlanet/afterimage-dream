@@ -87,6 +87,19 @@ pub(super) fn fight(swing: f32) -> Reaction {
     r
 }
 
+// Sample once for both shoulders and hands. The lead is a preference,
+// independent of which fist the simulation commits on the next swing.
+#[derive(Clone, Copy)]
+pub(super) struct Reflex {
+    r: Reaction,
+    lead: f32,
+    front: f32,
+    reach: f32,
+    beat: f32,
+    follow: f32,
+    release: f32,
+}
+
 impl Rig<'_> {
     pub(super) fn plant(&mut self, shift: Vec3, tuck: Quat, brace: f32) {
         self.offset[1] += shift;
@@ -123,14 +136,36 @@ impl Rig<'_> {
             * smooth(0.1, 0.55, front)
     }
 
-    pub(super) fn flinch(&mut self, id: usize, m: &Motion, r: Reaction, grief: Grief) {
+    pub(super) fn flinch(
+        &mut self,
+        id: usize,
+        m: &Motion,
+        r: Reaction,
+        grief: Grief,
+        time: f32,
+    ) -> Reflex {
         let kick = smooth(0., 1., r.recoil);
         let look = smooth(0., 1., r.look);
         let bias = if hash(id + 133) < 0.5 { 1. } else { -1. };
+        // Keep the same hand up as a guest lets go of a flute to run.
+        let lead = if super::carries_flute(id) { -1. } else { bias };
+        let duck = hash(id + 18);
+        let front = if duck < 0.5 { 1. } else { -1. };
+        let reach = smooth(0.13, 0.86, hash(id + 114));
+        let age = (time - r.start).max(0.);
+        let phase = age * (3.2 + 1.5 * hash(id + 20)) + 2.39 * id as f32;
+        let beat = (phase + 0.65 * (phase * 0.58).sin()).sin();
+        let follow = (0.82 * phase + 0.9 + 3.6 * m.travel).sin();
+        let wait = 0.14 + 0.51 * hash(id + 196);
+        let release = smooth(wait, wait + 0.44, age) * (1. - 0.47 * kick);
         // Flex under load without dragging either planted shoe. Re-solve
         // each leg to its captured ankle, preserving the ankle's rotation.
         let side = if m.offhand { -1. } else { 1. };
         let drive = punch(m.swing) * r.guard;
+        // Settle over one hip, bring the leading shoulder around and
+        // give the weight back to the committed strike at full extension.
+        let ready = r.guard * look * (1. - drive.max(0.));
+        let poise = front * ready * (0.64 + 0.36 * beat) * (1.25 - 0.62 * reach);
         let crowded = if drive > 0. { self.crowded(m) } else { 0. };
         let brace = r.brace * (1. - 0.81 * m.gait) * (1. - m.seated);
         let dip =
@@ -146,7 +181,8 @@ impl Rig<'_> {
             let shift =
                 vec3(
                     (0.039 * grief.fold + 0.021 * grief.sway) * (1. - m.gait)
-                        + 0.055 * bias * brace,
+                        + 0.055 * bias * brace
+                        - 0.085 * poise * brace,
                     -dip,
                     -0.56 * dip - 0.028 * grief.fold * (1. - m.gait),
                 ) + vec3(-0.018 * side, 0., transfer) * drive * (1. - m.gait) * (1. - m.seated);
@@ -157,11 +193,7 @@ impl Rig<'_> {
                 brace,
             );
         }
-        let bend = if r.loud {
-            0.12 + 0.186 * hash(id + 18)
-        } else {
-            -0.167
-        };
+        let bend = if r.loud { 0.12 + 0.186 * duck } else { -0.167 };
         let curl = kick * bend
             + 0.36 * r.brace
             + 0.13 * r.run
@@ -174,14 +206,16 @@ impl Rig<'_> {
             + 0.34 * grief.fold
             + (0.13 - 0.170 * crowded) * drive;
         for joint in &mut self.local[2..=4] {
-            *joint *= Quat::from_rotation_y(0.105 * r.turn * look - 0.161 * side * drive)
-                * Quat::from_rotation_x(curl / 3.)
-                * Quat::from_rotation_z(
-                    bias * (0.052 * kick + 0.017 * r.cover + 0.042 * r.brace)
-                        + 0.047 * grief.fold
-                        + 0.019 * grief.sway
-                        + 0.039 * side * drive,
-                );
+            *joint *=
+                Quat::from_rotation_y(0.105 * r.turn * look - 0.161 * side * drive - 0.081 * poise)
+                    * Quat::from_rotation_x(curl / 3.)
+                    * Quat::from_rotation_z(
+                        bias * (0.052 * kick + 0.017 * r.cover + 0.042 * r.brace)
+                            + 0.047 * grief.fold
+                            + 0.019 * grief.sway
+                            + 0.039 * side * drive
+                            + 0.022 * poise,
+                    );
         }
         self.local[25] *=
             Quat::from_rotation_x(0.123 * kick - 0.13 * grief.fold - 0.22 * r.brace - 0.12 * r.run);
@@ -196,7 +230,9 @@ impl Rig<'_> {
         for (shoulder, side) in [(5, 1.), (15, -1.)] {
             self.local[shoulder] *= Quat::from_rotation_z(
                 side * (0.19 * kick + 0.074 * r.cover + 0.11 * r.brace - 0.12 * grief.fold
-                    + 0.022 * grief.tremor),
+                    + 0.022 * grief.tremor)
+                    + 0.079 * poise
+                    + 0.069 * bias * kick * (1. - r.guard),
             );
             if (side < 0.) == m.offhand {
                 // Lift under the chin as the distance closes. The shorter
@@ -206,12 +242,17 @@ impl Rig<'_> {
                     * Quat::from_rotation_z((0.205 + shrug) * side * drive);
             }
         }
-        self.offset[33] = self.offset[33].lerp(vec3(0., -0.0186, 0.0075), kick);
-        self.offset[34] = self.offset[34].lerp(vec3(0., -0.0186, -0.0075), kick);
-        self.offset[35].y += look * (0.003 - 0.006 * r.guard);
+        // Squint at a report without losing the sight line during a volley.
+        let squint = 0.04 + kick * (0.31 + 0.14 * reach) * (1. - 0.65 * r.guard);
+        for (lid, sign) in [(33, 1.), (34, -1.)] {
+            self.offset[lid] =
+                self.offset[lid].lerp(vec3(0., -0.0186, sign * 0.0075) * squint, look.max(kick));
+        }
+        self.offset[35].y += look * (0.003 - 0.006 * r.guard) - 0.0015 * ready * (beat + reach);
         self.offset[36] *= 1. - look;
         self.offset[37] *= 1. - look;
-        let jaw = 1. - r.guard * (0.94 - 0.45 * drive.max(0.));
+        let jaw =
+            1. - r.guard * (0.94 - 0.45 * drive.max(0.)) + ready * reach * (0.22 + 0.18 * beat);
         self.offset[38] = self.offset[38].lerp(vec3(0., -0.012, -0.007) * jaw, r.cover);
         self.forward(0, BONES);
         if r.guard > 0. {
@@ -229,16 +270,55 @@ impl Rig<'_> {
             self.forward(26, 27);
             self.forward(33, BONES);
         }
+        Reflex {
+            r,
+            lead,
+            front,
+            reach,
+            beat,
+            follow,
+            release,
+        }
+    }
+
+    // The idle flute vanishes on the first step. Ease out of the grip
+    // even if the other hand is already at the ear.
+    pub(super) fn release_flute(&mut self, reflex: Reflex, m: &Motion, time: f32, at: Vec3) {
+        let r = reflex.r;
+        let keep = (1. - smooth(0.48, 0.92, time - r.start))
+            * (1. - smooth(0.10, 1., m.gait.max(r.run).max(r.guard)));
+        if keep > 0. {
+            let prior: [_; 9] = std::array::from_fn(|j| self.local[6 + j]);
+            self.arm(
+                1,
+                Some(at),
+                Some(super::Grasp::Carry(Held::Flute, 0.)),
+                0.,
+                0.,
+            );
+            for (q, from) in self.local[6..15].iter_mut().zip(prior) {
+                *q = from.slerp(*q, keep);
+            }
+            self.forward(6, 15);
+        }
     }
 
     pub(super) fn cover_face(
         &mut self,
-        id: usize,
-        r: Reaction,
+        reflex: Reflex,
         held: Option<Held>,
         grief: Grief,
         m: &Motion,
     ) {
+        let Reflex {
+            r,
+            lead,
+            front,
+            reach,
+            beat,
+            follow,
+            release,
+        } = reflex;
         if r.cover <= 0. {
             return;
         }
@@ -246,10 +326,11 @@ impl Rig<'_> {
             Some(Held::Bouquet | Held::Camera) => 1.,
             Some(Held::Flute) => -1.,
             Some(_) => return,
-            None if hash(id + 133) < 0.5 => 1.,
-            None => -1.,
+            None => lead,
         };
-        let ears = held.is_none() && r.ears;
+        let witness = matches!(held, None | Some(Held::Flute)) && !r.partner;
+        let ears = r.ears && witness;
+        let swing = punch(m.swing);
         for (upper, side) in [(6, 1.), (16, -1.)] {
             if held.is_some() && side != lead {
                 continue;
@@ -257,7 +338,7 @@ impl Rig<'_> {
             let amount = if side == lead {
                 smooth(0., 0.89, r.cover)
             } else {
-                smooth(0.16, 1., r.cover) * (1. - r.run)
+                smooth(0.075 + 0.22 * reach, 1., r.cover) * (1. - r.run)
             };
             let amount = amount + (smooth(0., 0.86, r.cover) - amount) * r.guard;
             if amount <= 0. {
@@ -268,7 +349,7 @@ impl Rig<'_> {
             let face = parent * self.world[26];
             let forearm = self.rest[wrist] - self.rest[wrist - 1];
             let first = self.rest[upper + 1] - self.rest[upper];
-            let down = vec3(side * 0.185, -0.33, 0.155);
+            let mut down = vec3(side * 0.185, -0.33, 0.155);
             let (mut target, finger, thumb) = if ears {
                 (
                     vec3(side * 0.108, 0.015, 0.012),
@@ -296,17 +377,81 @@ impl Rig<'_> {
             let bind = hand_frame(palm, self.rest[wrist + 4] - self.rest[wrist]);
             let align = |f, t| Quat::from_mat3(&(hand_frame(f, t) * bind.transpose()));
             let mut guard = align(finger, thumb);
+            if witness && r.guard < 1. {
+                if side == lead {
+                    // The shielding hand can slide to the cheek to listen.
+                    let slide = release * (0.26 + 0.74 * reach);
+                    if ears {
+                        target += vec3(
+                            side * (0.012 + 0.014 * follow),
+                            -0.144 + 0.031 * beat,
+                            0.112,
+                        ) * slide;
+                        guard = guard.slerp(align(vec3(-side * 0.77, 0.64, 0.28), -Vec3::Z), slide);
+                    } else {
+                        target += vec3(side * 0.058, -0.096 + 0.022 * beat, 0.017 * follow) * slide;
+                    }
+                } else {
+                    // Follow the chest with the free arm, so turning
+                    // to look over the shoulder does not drag it around.
+                    let open = if ears {
+                        release + (1. - release) * reach * 0.61
+                    } else {
+                        1.
+                    };
+                    let chest = self.world[26].inverse() * self.world[4];
+                    let brace = self.rest[25] - self.rest[4]
+                        + vec3(
+                            side * (0.042 + 0.209 * reach + 0.029 * follow),
+                            -0.229 + 0.125 * reach + 0.052 * follow,
+                            0.202 + 0.178 * reach + 0.033 * beat,
+                        );
+                    target = target.lerp(chest.transform_point3(brace), open);
+                    target += vec3(side * 0.25, 0., 0.35) * (open * (1. - open));
+                    let facing = align(
+                        vec3(-side * (0.94 - 0.71 * reach), 0.48 + 0.42 * reach, 0.35),
+                        -Vec3::Z,
+                    );
+                    guard = guard.slerp(Quat::from_mat4(&chest) * facing, open);
+                    down.z -= 0.21 * open * (1. - r.guard);
+                }
+            }
             if r.guard > 0. {
                 // Turn the shoulder through the punch, not the aim point.
                 // A glance aside must not send the fist past the player.
-                let drive = if (side < 0.) == m.offhand {
-                    punch(m.swing)
+                let drive = if (side < 0.) == m.offhand { swing } else { 0. };
+                // While waiting, one hand tests the distance, the other
+                // protects the jaw. Gather both as the striking arm loads.
+                let probe = if side == front {
+                    vec3(
+                        side * (0.079 + 0.132 * reach + 0.035 * follow),
+                        -0.145 - 0.123 * reach + 0.056 * beat - 0.029 * m.gait,
+                        0.32 - 0.145 * reach + 0.071 * beat,
+                    )
                 } else {
-                    0.
+                    vec3(
+                        side * (0.107 - 0.044 * reach - 0.034 * follow),
+                        -0.024 - 0.142 * reach - 0.048 * follow,
+                        0.158 + 0.051 * reach - 0.032 * follow,
+                    )
                 };
-                let rest = vec3(side * 0.136, -0.05 - side * 0.019, 0.182 + side * 0.04);
+                let gather = (swing.max(0.) - 1.7 * swing.min(0.)).max(0.58 * r.recoil);
+                let rest = probe.lerp(
+                    vec3(side * 0.136, -0.05 - side * 0.019, 0.182 + side * 0.04),
+                    gather,
+                );
                 let load = rest + vec3(-side * 0.112, 0.045, 0.257) * drive.min(0.);
-                let ready = align(vec3(-side * 0.24, 1., 0.33), vec3(side * 0.33, 0., -1.));
+                let low = if side == front { 1. - gather } else { 0. };
+                down.z -= 0.21 * low * r.guard;
+                down.x -= side * 0.125 * (1. - low) * (1. - gather) * r.guard;
+                let ready = align(
+                    vec3(
+                        -side * (0.24 + 0.45 * reach * low),
+                        1. - 0.52 * low,
+                        0.33 + 0.43 * low,
+                    ),
+                    vec3(side * (0.33 + 0.39 * low), 0.23 * low, -1.),
+                );
                 let mut point = load;
                 let mut fist = ready;
                 if drive > 0. {
@@ -397,6 +542,82 @@ mod tests {
         wardrobe::Wardrobe,
     };
     use glam::vec2;
+
+    #[test]
+    fn waiting_guards_move_independently_and_see_through_a_report() {
+        let cast = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
+        let mut high = [0; 2];
+        // The three closest pursuers in the attention take.
+        for id in [9, 13, 18] {
+            let mut m = Motion {
+                alarm: true,
+                reaction: Some(fight(1.)),
+                ..Default::default()
+            };
+            let hands = |t| {
+                let p = cast.sample(id, &m, t, Default::default());
+                p.palms.map(|h| p.bones[26].inverse().transform_point3(h))
+            };
+            let start = hands(0.);
+            let mut travel = 0_f32;
+            for frame in 1..=60 {
+                let now = hands(frame as f32 / 30.);
+                for (a, b) in now.into_iter().zip(start) {
+                    travel = travel.max(a.distance(b));
+                }
+                let gap = now[0].y - now[1].y;
+                if gap.abs() > 0.08 {
+                    high[usize::from(gap < 0.)] += 1;
+                }
+            }
+            assert!(travel > 0.06, "guest {id} froze in guard: {travel}");
+            m.reaction.as_mut().unwrap().recoil = 1.;
+            let p = cast.sample(id, &m, 1., Default::default());
+            for lid in [33, 34] {
+                let offset = p.bones[26].inverse() * p.bones[lid];
+                assert!(offset.w_axis.y > -0.006, "guest {id} shut their eyes");
+            }
+        }
+        assert!(high.iter().all(|&n| n > 15), "{high:?}");
+    }
+
+    #[test]
+    fn witnesses_release_one_ear_and_stay_under_cover() {
+        let cast = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
+        let mut r = Reaction::default();
+        r.ears = true;
+        r.loud = true;
+        r.look = 1.;
+        r.cover = 1.;
+        r.brace = 0.65;
+        let m = Motion {
+            reaction: Some(r),
+            alarm: true,
+            ..Default::default()
+        };
+        for id in 8..16 {
+            let head = cast.actors()[id].joints[26];
+            let mut released = false;
+            for frame in 12..=60 {
+                let p = cast.sample(id, &m, frame as f32 / 30., Default::default());
+                let [a, b] = p
+                    .palms
+                    .map(|h| h.distance(p.bones[26].transform_point3(head)));
+                assert!(a.min(b) < 0.25, "guest {id} lost cover");
+                released |= a.max(b) > 0.28;
+            }
+            assert!(released, "guest {id} kept both ears clamped");
+        }
+        let carrying = cast.sample(11, &Motion { alarm: false, ..m }, 0.4, Default::default());
+        assert_eq!(carrying.held.unwrap().0, Held::Flute);
+        let start = cast.sample(11, &Motion { gait: 0.217, ..m }, 0.417, Default::default());
+        for (a, b) in carrying.palms.into_iter().zip(start.palms) {
+            assert!(
+                a.distance(b) < 0.12,
+                "jump after releasing a glass: {a} to {b}"
+            );
+        }
+    }
 
     #[test]
     fn the_bridal_train_settles_and_the_bouquet_stays_in_the_lowered_hand() {

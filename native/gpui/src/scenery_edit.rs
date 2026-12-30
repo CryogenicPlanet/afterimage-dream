@@ -106,8 +106,8 @@ impl Alteration {
             return Ok(());
         }
         self.validate()?;
-        if self.fall.is_some() {
-            return Err("Only a blast can topple a chair.");
+        if self.fall.is_some() && asset != "chair" {
+            return Err("Only a chair can have a seat pose.");
         }
         if self.texture.is_some() {
             return Err(
@@ -142,7 +142,8 @@ impl Alteration {
         }
     }
     pub(crate) fn same_prop_style(&self, other: &Self) -> bool {
-        self.spill == other.spill
+        self.fall == other.fall
+            && self.spill == other.spill
             && self.surface() == other.surface()
             && self
                 .matrix(Vec3::ZERO)

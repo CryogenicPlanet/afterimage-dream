@@ -311,6 +311,10 @@ fn rotation_bounds(p: Vec3, n: Vec3, limit: f32) -> (Vec3, Vec3) {
     let a = n * n.dot(p);
     let b = p - a;
     let c = n.cross(p);
+    if limit >= std::f32::consts::PI {
+        let radius = (b * b + c * c).map(f32::sqrt);
+        return (a - radius, a + radius);
+    }
     let (s, t) = limit.sin_cos();
     let mut lo = a + t * b - s.abs() * c.abs();
     let mut hi = a + t * b + s.abs() * c.abs();
@@ -329,6 +333,10 @@ fn rotation_bounds(p: Vec3, n: Vec3, limit: f32) -> (Vec3, Vec3) {
 
 impl super::Assembly {
     pub(super) fn swept_bounds(&self, spec: &super::Spec) -> (Vec3, Vec3) {
+        self.swept_meshes(spec, &self.meshes)
+    }
+
+    pub(super) fn swept_meshes(&self, spec: &super::Spec, meshes: &[super::Mesh]) -> (Vec3, Vec3) {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
         let yaw = glam::Quat::from_rotation_y(spec.yaw.to_radians());
@@ -337,8 +345,22 @@ impl super::Assembly {
             lo = yaw * wire.center() - radius;
             hi = yaw * wire.center() + radius;
         }
-        for mesh in &self.meshes {
+        for mesh in meshes {
             let joint = mesh.joint.map(|i| &spec.joints[i]);
+            if let Some(j) = joint.filter(|j| j.roll.is_some()) {
+                // Sweeping the corners of a wheel's box would lift its
+                // tread above the aisle. Sweep the mesh around its axle.
+                let pivot = yaw * Vec3::from(j.pivot);
+                let axis = yaw * Vec3::from(j.axis).normalize();
+                let slide = (yaw * Vec3::from(j.slide)).abs();
+                for v in mesh.model.parts.iter().flat_map(|p| &p.vertices) {
+                    let p = yaw * Vec3::from(v.position) - pivot;
+                    let (a, b) = rotation_bounds(p, axis, std::f32::consts::PI);
+                    lo = lo.min(pivot + a - slide);
+                    hi = hi.max(pivot + b + slide);
+                }
+                continue;
+            }
             let flex = joint.map_or(0., |j| j.flex);
             let half = mesh.half + Vec3::new(0.8, 0., 0.6) * flex;
             for i in 0..8 {

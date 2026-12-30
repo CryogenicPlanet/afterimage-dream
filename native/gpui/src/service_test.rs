@@ -445,4 +445,173 @@ fn no_gravity_drifts_to_a_bounded_pose_while_tiny_waves_leave_no_event() {
         g.hotel.room.opaque[&m.row.shape][m.row.slot].transform,
         pose
     );
+    let current = |g: &Game| g.hotel.room.opaque[&m.row.shape][m.row.slot].transform;
+    // Undo also swaps the prop list. The same falling plate must not rewind.
+    g.rule("w.gravity=1;create('gift',15,2.35)", 0).unwrap();
+    assert!(current(&g).abs_diff_eq(pose, 1e-5));
+    assert!(!g.hotel.service.still());
+    advance(&mut g, 10);
+    let falling = current(&g);
+    assert!(falling.w_axis.y < pose.w_axis.y);
+    g.replay_edit(false, false).unwrap();
+    assert!(current(&g).abs_diff_eq(falling, 1e-5));
+    g.replay_edit(true, false).unwrap();
+    advance(&mut g, 120);
+    assert!(current(&g).w_axis.y < 0.9);
+    assert!(g.hotel.service.still());
+}
+
+#[test]
+fn scheduled_gravity_brings_airborne_settings_down_with_loose_props() {
+    let mut g = game();
+    g.rule(
+        "w.gravity=0;create('table',18,1.5);create('gift',15,2.35)",
+        0,
+    )
+    .unwrap();
+    g.rule(
+        "blast({x:18,y:1.34,z:1.5},2,1.2);inSeconds(1,'w.gravity=1')",
+        0,
+    )
+    .unwrap();
+    let plate = *g
+        .hotel
+        .service
+        .moving
+        .iter()
+        .find(|m| m.path.item.part == Part::Plate)
+        .unwrap();
+    let pose = |g: &Game| g.hotel.room.opaque[&plate.row.shape][plate.row.slot].transform;
+    advance(&mut g, 59);
+    assert_eq!(g.mood.gravity, 0.);
+    g.tick();
+    let mid = pose(&g);
+    assert_eq!(g.mood.gravity, 1.);
+    assert!(mid.w_axis.y > 1. && mid.abs_diff_eq(plate.frame * plate.path.pose(1.), 1e-5));
+    advance(&mut g, 240);
+    let gift = g.world.bodies.last().unwrap().pose.w_axis.y;
+    let y = pose(&g).w_axis.y;
+    assert!((0.2..0.3).contains(&gift));
+    assert!(y.abs() < 0.01, "plate at {y} with the gift at {gift}");
+    assert!(g.hotel.service.still());
+}
+
+#[test]
+fn undoing_gravity_keeps_the_current_flight_and_the_original_blast() {
+    let mut g = game();
+    g.rule("w.gravity=0", 0).unwrap();
+    g.rule(WALL, 0).unwrap();
+    let pieces = |g: &Game| {
+        let room = &g.hotel.room;
+        room.opaque
+            .iter()
+            .chain(&room.alpha)
+            .filter(|(shape, _)| matches!(shape, Shape::Setting(..)))
+            .flat_map(|(shape, rows)| rows.iter().map(move |r| (*shape, r.transform)))
+            .collect::<Vec<_>>()
+    };
+    let kicks = spill(&g).kicks.clone();
+    assert!(kicks.iter().any(|k| k.broken));
+    let check = |g: &Game, before: Vec<(Shape, Mat4)>| {
+        let after = pieces(g);
+        assert_eq!(before.len(), after.len());
+        for ((part, prev), (next, pose)) in before.into_iter().zip(after) {
+            assert_eq!(part, next);
+            assert!(prev.abs_diff_eq(pose, 1e-5), "{part:?}: {prev} -> {pose}");
+        }
+        assert_eq!(g.world.flight.serial, 1);
+        assert_eq!(spill(g).kicks, kicks);
+    };
+    advance(&mut g, 37);
+    let mid = pieces(&g);
+    g.rule("w.gravity=1;alter('table.3',{color:0xa04d33})", 0)
+        .unwrap();
+    check(&g, mid);
+    advance(&mut g, 10);
+    let falling = pieces(&g);
+    g.replay_edit(false, false).unwrap();
+    assert_eq!(g.mood.gravity, 0.);
+    check(&g, falling);
+    advance(&mut g, 4);
+    let drift = pieces(&g);
+    g.replay_edit(true, false).unwrap();
+    assert_eq!(g.mood.gravity, 1.);
+    check(&g, drift);
+    advance(&mut g, 2);
+    let mid = pieces(&g);
+    g.rebuild();
+    assert_eq!(mid, pieces(&g));
+    advance(&mut g, 150);
+    assert!(g.hotel.service.still());
+    let settled = pieces(&g);
+    g.replay_edit(false, false).unwrap();
+    assert!(g.hotel.service.still());
+    assert_eq!(settled, pieces(&g));
+    assert_eq!(
+        spill(&g).flights.len(),
+        kicks.len() + SHARDS * kicks.iter().filter(|k| k.broken).count()
+    );
+}
+
+#[test]
+fn directed_sweep_clears_a_rotated_table_without_breaking_glass() {
+    let mut g = game();
+    g.rule(
+        "create('table',18,1.5);styleProp('table',18,1.5,{yaw:71})",
+        0,
+    )
+    .unwrap();
+    let before = g.mood.props.clone();
+    g.rule("impulse({x:18,y:1.25,z:1.5},2.7,2.4,[0,0,1])", 0)
+        .unwrap();
+    let t = g.hotel.service.tables.last().unwrap();
+    let kicks = &g
+        .mood
+        .props
+        .last()
+        .unwrap()
+        .finish
+        .spill
+        .as_ref()
+        .unwrap()
+        .kicks;
+    let count = kicks.len();
+    assert!(count > 40 && kicks.iter().all(|k| !k.broken));
+    assert!(kicks.iter().all(|k| {
+        let velocity = t.frame.transform_vector3(k.velocity);
+        velocity.z > 0. && velocity.x.abs() < 1e-4
+    }));
+    let landed_on_floor = g
+        .hotel
+        .service
+        .moving
+        .iter()
+        .filter(|m| {
+            let path = &m.path;
+            (path.pose(path.end).w_axis.y - path.floor).abs() < 0.22
+        })
+        .count();
+    assert!(landed_on_floor > count / 2, "{landed_on_floor} of {count}");
+    assert_eq!(g.world.flight.serial, 0);
+    advance(&mut g, 9);
+    assert!(!g.hotel.service.still());
+    g.replay_edit(false, false).unwrap();
+    assert_eq!(g.mood.props, before);
+    assert!(g.hotel.service.still());
+    g.replay_edit(true, false).unwrap();
+    assert_eq!(
+        g.mood
+            .props
+            .last()
+            .unwrap()
+            .finish
+            .spill
+            .as_ref()
+            .unwrap()
+            .kicks
+            .len(),
+        count
+    );
+    advance(&mut g, 180);
+    assert!(g.hotel.service.still());
 }

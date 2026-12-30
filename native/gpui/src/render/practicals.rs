@@ -1,0 +1,466 @@
+//! A made light is part of the mesh. Measure its luminous surface once,
+//! then carry those samples with the draw, including each copy and joint.
+use super::{Batch, Frame, Shape, Use, gpu, pipeline, storage, venue};
+use crate::{geometry::Instance, stage::View};
+use bytemuck::{Pod, Zeroable};
+use dream_scenery::vista::Bend;
+use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4, vec2, vec3};
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+pub(super) struct Light {
+    pub center: Vec4,
+    pub power: Vec4,
+}
+
+pub(super) struct Design {
+    sources: Vec<Emitter>,
+    center: Vec3,
+    radius: f32,
+}
+
+struct Emitter {
+    center: Vec3,
+    area: f32,
+    colour: Vec3,
+}
+
+struct Patch {
+    center: Vec3,
+    area: f32,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+// Equal finishes are batched together. Separate disconnected bulbs (even
+// centimetres apart) and sample long strips, up to four points per part.
+// Use the triangles' extent for the gap test: a coarse, solid box only
+// has a handful of triangle centres, but its surface crosses the midplane.
+fn gather(samples: &mut [Patch], colour: Vec3, depth: usize, out: &mut Vec<Emitter>) {
+    if samples.is_empty() {
+        return;
+    }
+    if depth < 2 {
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = -lo;
+        for p in &*samples {
+            lo = lo.min(p.lo);
+            hi = hi.max(p.hi);
+        }
+        let span = hi - lo;
+        let axis = span.max_position();
+        let cut = lo[axis] + 0.5 * span[axis];
+        let gap = samples.iter().all(|p| p.hi[axis] < cut || p.lo[axis] > cut);
+        let long = span[axis] > 0.55 && span.min_element() < 0.7 * span[axis];
+        if gap || long {
+            let mut end = 0;
+            for i in 0..samples.len() {
+                if samples[i].center[axis] < cut {
+                    samples.swap(i, end);
+                    end += 1;
+                }
+            }
+            if end > 0 && end < samples.len() {
+                let (left, right) = samples.split_at_mut(end);
+                gather(left, colour, depth + 1, out);
+                gather(right, colour, depth + 1, out);
+                return;
+            }
+        }
+    }
+    let sum = samples
+        .iter()
+        .map(|p| p.center.extend(1.) * p.area)
+        .sum::<Vec4>();
+    if sum.w > 1e-7 {
+        out.push(Emitter {
+            center: sum.truncate() / sum.w,
+            area: sum.w,
+            colour,
+        });
+    }
+}
+
+impl Design {
+    pub fn new(batch: &Batch, key: Shape) -> Self {
+        let asset = batch.source(key).unwrap();
+        let row = &batch.opaque[&key][0];
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = -lo;
+        let mut sources = Vec::new();
+        for part in &asset.parts {
+            if crate::geometry::translucent(part) {
+                continue;
+            }
+            for v in &part.vertices {
+                let p = Vec3::from_array(v.position);
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+            // Match building()'s per-instance styleProp colour and glow overrides.
+            let mut strength = part.emission;
+            if row.params[0] <= -2. && row.params[3] >= 0. {
+                strength = row.params[3];
+            }
+            if strength <= 0. {
+                continue;
+            }
+            let mut c = Vec4::from_array(part.color).truncate();
+            if row.params[0] == -2. {
+                c = Vec4::from_array(row.tint).truncate()
+                    * (0.27 + 0.92 * c.dot(vec3(0.2126, 0.7152, 0.0722)));
+            }
+            let mut faces = Vec::with_capacity(part.indices.len() / 3);
+            for &[i, j, k] in part.indices.as_chunks::<3>().0 {
+                let [a, b, c] = [i, j, k].map(|i| Vec3::from(part.vertices[i as usize].position));
+                let area = (b - a).cross(c - a).length() * 0.5;
+                if area > 0. {
+                    faces.push(Patch {
+                        center: (a + b + c) / 3.,
+                        area,
+                        lo: a.min(b).min(c),
+                        hi: a.max(b).max(c),
+                    });
+                }
+            }
+            gather(&mut faces, c.powf(2.2) * strength, 0, &mut sources);
+        }
+        Self {
+            sources,
+            center: (lo + hi) * 0.5,
+            radius: lo.distance(hi) * 0.5,
+        }
+    }
+
+    // A conservative envelope bounds just the fragment work. The actual
+    // shadows always come from the triangles, including on flexing joints.
+    fn footprint(&self, row: &Instance, bend: Bend) -> Option<(Vec2, Vec2)> {
+        let radius = (self.radius + row.motion[2].abs()) * row.transform.x_axis.truncate().length();
+        let p = row.transform.transform_point3(self.center);
+        let (p, r) = bend.bounds(p, Vec3::splat(radius));
+        if p.y - r.y > 0.2 || p.y + r.y < -0.06 {
+            return None;
+        }
+        let pad = r.xz() + 0.42;
+        Some((p.xz() - pad, p.xz() + pad))
+    }
+}
+
+impl Emitter {
+    fn placed(&self, row: &Instance, bend: Bend) -> Light {
+        let [phase, pivot, flex, mode] = row.motion;
+        let p = if mode == -3. {
+            crate::transit::sight::flex_vertex(self.center, pivot, flex, phase)
+        } else {
+            self.center
+        };
+        let position = bend.point(row.transform.transform_point3(p));
+        // The game uses uniform scale for props, joint pulses and copies.
+        let area = self.area * row.transform.x_axis.truncate().length_squared();
+        let core = (area / (4. * std::f32::consts::PI))
+            .sqrt()
+            .clamp(0.045, 0.57);
+        let power = self.colour * (3.6 * area / (1. + 0.53 * area));
+        let reach = (1.5 + 2. * power.max_element().sqrt()).min(6.);
+        Light {
+            center: position.extend(reach),
+            power: power.extend(core),
+        }
+    }
+}
+
+pub(super) fn lighting<'a>(
+    v: &View,
+    eye: Vec3,
+    design: impl Fn(Shape) -> &'a Design,
+    visible: impl Fn(Vec4) -> bool,
+) -> ([Light; 4], Vec4) {
+    let mut list = [Light::default(); 4];
+    let mut rank = [0.; 4];
+    let mut lo = Vec2::splat(f32::INFINITY);
+    let mut hi = -lo;
+    for batch in [&v.venue.room, &v.foreground] {
+        for &key in &batch.designs {
+            let model = design(key);
+            for row in &batch.opaque[&key] {
+                if let Some((a, b)) = model.footprint(row, v.bend) {
+                    lo = lo.min(a);
+                    hi = hi.max(b);
+                }
+                for source in &model.sources {
+                    let light = source.placed(row, v.bend);
+                    let distance = eye.distance_squared(light.center.truncate());
+                    // Preserve author order between equal nearby emitters as
+                    // the observer walks around an assembly.
+                    let score = light.power.truncate().max_element() / distance.max(25.);
+                    if score <= rank[3] || !visible(light.center) {
+                        continue;
+                    }
+                    let i = rank.partition_point(|s| *s >= score);
+                    rank[i..].rotate_right(1);
+                    list[i..].rotate_right(1);
+                    rank[i] = score;
+                    list[i] = light;
+                }
+            }
+        }
+    }
+    let window = vec2(6., 4.);
+    lo = lo.max(eye.xz() - window);
+    hi = hi.min(eye.xz() + window);
+    let contact = if hi.cmpgt(lo).all() {
+        // Stationary texels even while the camera walks or the arm rotates.
+        let grid = vec2(64., 32.);
+        let p = ((lo + hi) * 0.5 * grid).round() / grid;
+        let e = (hi - lo) * 0.5 + 0.03;
+        Vec4::new(p.x, p.y, e.x, e.y)
+    } else {
+        Vec4::ZERO
+    };
+    (list, contact)
+}
+
+// Reserve a strip below the 3072 × 2304 key for two six-face shadows
+// and a 768 × 256 contact map. The lighting pass already uses all 16
+// sampled texture slots on WebGPU. Mirrors read the same world-space atlas.
+pub(super) const STRIP: u32 = 256;
+const FACE: u32 = 192;
+const FACES: usize = 12;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Projection {
+    vp: Mat4,
+    mode: [u32; 4],
+}
+
+pub(super) struct Cameras {
+    faces: [(gpu::Buffer, gpu::BindGroup); FACES + 2],
+}
+
+fn projection(light: Light, face: usize) -> Mat4 {
+    // Light -> receiver, dominant axis forward. Same cyclic swizzle for
+    // positive and negative faces because the shadow pass is two-sided.
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+    let axis = face / 2;
+    let forward = axes[axis] * if face.is_multiple_of(2) { 1. } else { -1. };
+    let near = light.power.w * 0.76;
+    let far = light.center.w;
+    let depth = far / (far - near);
+    let camera = Mat4::from_cols(
+        (axes[(axis + 1) % 3] * 0.90).extend(0.),
+        (axes[(axis + 2) % 3] * 0.90).extend(0.),
+        (forward * depth).extend(-near * depth),
+        forward.extend(0.),
+    )
+    .transpose();
+    camera * Mat4::from_translation(-light.center.truncate())
+}
+
+impl Cameras {
+    pub fn new(d: &gpu::Device, layout: &gpu::BindGroupLayout) -> Self {
+        let faces = std::array::from_fn(|_| {
+            let matrix = storage(
+                d,
+                "Shadow camera",
+                Use::UNIFORM,
+                size_of::<Projection>() as u64,
+            );
+            let bindings = pipeline::group_from(d, layout, &[matrix.as_entire_binding()], 7);
+            (matrix, bindings)
+        });
+        Self { faces }
+    }
+
+    pub fn key(&self, r: &mut gpu::RenderPass) {
+        // The first binding stays zero-initialized for the fixed key.
+        r.set_bind_group(1, &self.faces[0].1, &[]);
+        r.set_viewport(0., 0., 3072., 2304., 0., 1.);
+    }
+
+    pub fn draw(
+        &self,
+        q: &gpu::Queue,
+        r: &mut gpu::RenderPass,
+        view: &Frame,
+        mut draw: impl FnMut(&mut gpu::RenderPass, Option<(usize, &venue::Frustum)>),
+    ) {
+        if view.contact.z == 0. && view.practicals[0].center.w == 0. {
+            return;
+        }
+        let bind = |r: &mut gpu::RenderPass, slot: usize, vp: Mat4, mode: u32| {
+            let (buffer, group) = &self.faces[slot];
+            q.write_buffer(
+                buffer,
+                0,
+                bytemuck::bytes_of(&Projection {
+                    vp,
+                    mode: [mode, 0, 0, 0],
+                }),
+            );
+            r.set_bind_group(1, group, &[]);
+        };
+        if view.contact.z > 0. {
+            // View the first 34 cm from below. Feet register at their own
+            // height even when a tabletop blocks the overhead projection.
+            let [x, z, _, _] = view.contact.to_array();
+            let (w, h) = (12., 8.);
+            let vp = Mat4::from_cols(
+                Vec4::X * (2. / w),
+                Vec4::Z * 2.5,
+                Vec4::Y * (-2. / h),
+                Vec4::new(-2. * x / w, 2. * z / h, 0.15, 1.),
+            );
+            bind(r, 1, vp, 1);
+            r.set_viewport(2304., 2304., 768., 256., 0., 1.);
+            draw(r, None);
+        }
+        let mut camera = *view;
+        for i in 0..FACES {
+            let light = view.practicals[i / 6];
+            if light.center.w == 0. {
+                break;
+            }
+            camera.vp = projection(light, i % 6);
+            bind(r, i + 2, camera.vp, 2);
+            r.set_viewport(
+                (i as u32 * FACE) as f32,
+                2304.,
+                FACE as f32,
+                FACE as f32,
+                0.,
+                1.,
+            );
+            draw(r, Some((i / 6, &venue::Frustum::new(&camera, None))));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+
+    fn scene(rule: &str) -> Game {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.rule(rule, 0).unwrap();
+        g
+    }
+
+    fn probe(v: &View, visible: bool) -> ([Light; 4], Vec4) {
+        let mut designs = std::collections::BTreeMap::new();
+        for batch in [&v.venue.room, &v.foreground] {
+            for &key in &batch.designs {
+                designs.insert(key, Design::new(batch, key));
+            }
+        }
+        lighting(v, Vec3::ZERO, |key| &designs[&key], |_| visible)
+    }
+
+    fn sample(v: &View) -> Vec<Light> {
+        probe(v, true)
+            .0
+            .into_iter()
+            .filter(|l| l.center.w > 0.)
+            .collect()
+    }
+
+    #[test]
+    fn two_bulbs_share_a_finish_but_follow_their_own_mesh() {
+        let mut g=scene("craft('Rail',0,-3,[oval('light#66CCFF',[.15,.7,0],[.12,.12,.12]),oval('light#66CCFF',[-.15,.7,0],[.12,.12,.12])],true);
+            styleProp('Rail',0,-3,{yaw:90,lift:.3,scale:1.2})");
+        let saved = g.view().freeze();
+        let lamps = sample(&saved);
+        assert_eq!(lamps.len(), 2);
+        for z in [-3.18, -2.82] {
+            assert!(
+                lamps
+                    .iter()
+                    .any(|l| l.center.truncate().distance(vec3(0., 1.14, z)) < 0.003),
+                "{:?}",
+                lamps.iter().map(|l| l.center).collect::<Vec<_>>()
+            );
+        }
+        assert!(lamps[0].power.z > lamps[0].power.x);
+        g.rule("styleProp('Rail',0,-3,{glow:0})", 0).unwrap();
+        assert!(sample(&g.view()).is_empty());
+        assert_eq!(sample(&saved).len(), 2);
+        g.rule("removeProp('Rail',0,-3)", 0).unwrap();
+        assert!(g.view().venue.room.designs.is_empty());
+    }
+
+    #[test]
+    fn source_tracks_the_joint_and_retires_with_it() {
+        let mut g = scene(
+            "animate('Turn',[
+            box('wood',[0,.1,0],[.4,.2,.4]),
+            joint(oval('light#FF6633',[.8,.82,0],[.24,.24,.24]),{axis:[0,1,0],spin:90})
+        ],[0,-3],{solid:false})",
+        );
+        for expected in [vec3(0.8, 0.82, -3.), vec3(0., 0.82, -3.8)] {
+            let lamps = sample(&g.view());
+            assert_eq!(lamps.len(), 1);
+            assert!(
+                lamps[0].center.truncate().distance(expected) < 0.003,
+                "{:?}",
+                lamps[0].center
+            );
+            for _ in 0..60 {
+                g.tick();
+            }
+        }
+        g.rule("eraseMotion('Turn')", 0).unwrap();
+        assert!(sample(&g.view()).is_empty());
+    }
+
+    #[test]
+    fn a_lifted_light_retains_its_colour_but_loses_foot_contact() {
+        let mut g = scene(
+            "craft('Disc',0,-3,[box('wood',[0,.1,0],[.45,.2,.45])]);
+            styleProp('Disc',0,-3,{color:0xFF2400,glow:2})",
+        );
+        let (lamps, contact) = probe(&g.view(), true);
+        assert!(lamps[0].power.x > lamps[0].power.y && contact.z > 0.);
+        assert_eq!(probe(&g.view(), false).0[0].center, Vec4::ZERO);
+        g.rule("styleProp('Disc',0,-3,{lift:1})", 0).unwrap();
+        let (raised, contact) = probe(&g.view(), true);
+        assert_eq!(contact, Vec4::ZERO);
+        assert_eq!(raised[0].power, lamps[0].power);
+        assert!((raised[0].center.y - lamps[0].center.y - 1.).abs() < 0.002);
+    }
+
+    #[test]
+    fn glass_and_kit_bulbs_do_not_activate_a_design_pass() {
+        let g = scene(
+            "craft('Lens',0,-3,[oval('glass',[0,.4,0],[.8,.8,.8])],true);
+                    create('lantern',-5,8)",
+        );
+        let (lamps, contacts) = probe(&g.view(), true);
+        assert_eq!(lamps[0].center, Vec4::ZERO);
+        assert_eq!(contacts, Vec4::ZERO);
+    }
+
+    #[test]
+    fn all_six_faces_agree_with_the_fragment_depth() {
+        let lamp = Light {
+            center: vec3(-3., 1.6, 1.7).extend(5.),
+            power: Vec4::splat(0.12),
+        };
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        for face in 0_usize..6 {
+            let k = face / 2;
+            let direction = axes[k] * if face.is_multiple_of(2) { 1. } else { -1. };
+            let v = direction * 2. + axes[(k + 1) % 3] * 1.5 - axes[(k + 2) % 3] * 0.5;
+            let pos = projection(lamp, face).project_point3(lamp.center.truncate() + v);
+            let near = 0.76 * lamp.power.w;
+            assert!(
+                pos.abs_diff_eq(
+                    vec3(0.675, -0.225, (1. - near / 2.) * 5. / (5. - near)),
+                    1e-5
+                ),
+                "{face} {pos:?}"
+            );
+        }
+    }
+}

@@ -10,6 +10,7 @@ pub const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 
 pub struct Pipelines {
     pub occlusion: BindGroupLayout,
+    pub projection: BindGroupLayout,
     pub cast_shadow: RenderPipeline,
     pub object_shadow: RenderPipeline,
     pub valley_shadow: RenderPipeline,
@@ -17,10 +18,10 @@ pub struct Pipelines {
     pub cloth: BindGroupLayout,
     pub glass: BindGroupLayout,
     pub film: BindGroupLayout,
-    pub opaque: RenderPipeline,
+    pub opaque: [RenderPipeline; 2],
     pub threshold: RenderPipeline,
-    pub skin: RenderPipeline,
-    pub alpha: RenderPipeline,
+    pub skin: [RenderPipeline; 2],
+    pub alpha: [RenderPipeline; 2],
     pub spillway: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
@@ -132,6 +133,7 @@ impl Pipelines {
             BindingType::Sampler(SamplerBindingType::Comparison),
         );
         let occlusion = layout(d, "Silhouette", &[uniform, storage]);
+        let projection = layout_from(d, "Shadow camera", &[uniform], 7);
         let common = layout(
             d,
             "Stage",
@@ -182,11 +184,14 @@ impl Pipelines {
             ],
         );
         let scope = d.push_error_scope(ErrorFilter::Validation);
-        let shader = d.create_shader_module(ShaderModuleDescriptor {
+        // Specialize the lit fragment shaders so ordinary rooms and the
+        // distant valley keep their original register pressure. The valley
+        // also binds a different depth texture in the same slot.
+        let world = |lamps: bool| ShaderModuleDescriptor {
             label: Some("The Grand Hotel"),
             source: ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    "const MADE_LIGHTS:bool={lamps};\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                     dream_scenery::vista::FOLD,
                     dream_scenery::MATERIALS,
                     dream_scenery::vista::FINISH,
@@ -195,6 +200,8 @@ impl Pipelines {
                     include_str!("thoroughfare.wgsl"),
                     concat!(
                         include_str!("frame.wgsl"),
+                        "\n",
+                        include_str!("practicals.wgsl"),
                         "\n",
                         include_str!("hotel.wgsl"),
                         "\n",
@@ -221,7 +228,9 @@ impl Pipelines {
                 )
                 .into(),
             ),
-        });
+        };
+        let shader = d.create_shader_module(world(false));
+        let with_lamps = d.create_shader_module(world(true));
         let grading = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("Optics and memory"),
             source: ShaderSource::Wgsl(
@@ -238,19 +247,20 @@ impl Pipelines {
             ),
         });
         if let Some(e) = pollster::block_on(scope.pop()) {
-            for module in [&shader, &grading] {
+            for module in [&shader, &with_lamps, &grading] {
                 for m in pollster::block_on(module.get_compilation_info()).messages {
                     eprintln!("{}", m.message);
                 }
             }
             panic!("Cannot compile the rendering pipeline: {e}");
         }
-        let new = |vs: &str,
-                   fs: &str,
-                   bindings: &[Option<&BindGroupLayout>],
-                   buffers: &[Option<VertexBufferLayout>],
-                   blend: Option<BlendState>,
-                   writes: bool| {
+        let build = |vs: &str,
+                     fs: &str,
+                     bindings: &[Option<&BindGroupLayout>],
+                     buffers: &[Option<VertexBufferLayout>],
+                     blend: Option<BlendState>,
+                     writes: bool,
+                     lamps: bool| {
             let finish = fs == "film";
             let fullscreen = matches!(
                 fs,
@@ -292,7 +302,7 @@ impl Pipelines {
                 }),
                 multisample: MultisampleState::default(),
                 fragment: Some(FragmentState {
-                    module,
+                    module: if lamps { &with_lamps } else { module },
                     entry_point: Some(fs),
                     targets: &[Some(ColorTargetState {
                         format: if finish { output } else { HDR },
@@ -304,6 +314,21 @@ impl Pipelines {
                 multiview_mask: None,
                 cache: None,
             })
+        };
+        let new =
+            |vs,
+             fs,
+             bindings: &[Option<&BindGroupLayout>],
+             buffers: &[Option<VertexBufferLayout>],
+             blend,
+             writes| { build(vs, fs, bindings, buffers, blend, writes, false) };
+        let lit = |vs,
+                   fs,
+                   bindings: &[Option<&BindGroupLayout>],
+                   buffers: &[Option<VertexBufferLayout>],
+                   blend,
+                   writes| {
+            std::array::from_fn(|i| build(vs, fs, bindings, buffers, blend, writes, i != 0))
         };
         let buildings = [
             Some(VertexBufferLayout {
@@ -332,7 +357,7 @@ impl Pipelines {
             dst_factor: BlendFactor::One,
             operation: BlendOperation::Add,
         };
-        let opaque = new(
+        let opaque = lit(
             "building",
             "roomPixel",
             &[Some(&common), Some(&glass)],
@@ -352,7 +377,7 @@ impl Pipelines {
             None,
             true,
         );
-        let alpha = new(
+        let alpha = lit(
             "building",
             "roomPixel",
             &[Some(&common), Some(&glass)],
@@ -368,7 +393,7 @@ impl Pipelines {
             Some(BlendState::ALPHA_BLENDING),
             false,
         );
-        let skin = new(
+        let skin = lit(
             "person",
             "clothPixel",
             &[Some(&common), Some(&cloth)],
@@ -422,10 +447,11 @@ impl Pipelines {
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
         let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let post = new("screen", "film", &[Some(&film)], &[], None, false);
-        let silhouettes = |vs: &str, buffers: &[Option<VertexBufferLayout>]| {
+        let silhouettes = |vs: &str, buffers: &[Option<VertexBufferLayout>], local: bool| {
+            let groups = [Some(&occlusion), Some(&projection)];
             let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some(vs),
-                bind_group_layouts: &[Some(&occlusion)],
+                bind_group_layouts: if local { &groups } else { &groups[..1] },
                 immediate_size: 0,
             });
             d.create_render_pipeline(&RenderPipelineDescriptor {
@@ -455,9 +481,9 @@ impl Pipelines {
                 cache: None,
             })
         };
-        let cast_shadow = silhouettes("castShadow", &actors);
-        let object_shadow = silhouettes("objectShadow", &buildings);
-        let valley_shadow = silhouettes("valleyShadow", &buildings);
+        let cast_shadow = silhouettes("castShadow", &actors, true);
+        let object_shadow = silhouettes("objectShadow", &buildings, true);
+        let valley_shadow = silhouettes("valleyShadow", &buildings, false);
         Self {
             common,
             glass,
@@ -479,6 +505,7 @@ impl Pipelines {
             starburst,
             linked_air,
             occlusion,
+            projection,
             cast_shadow,
             object_shadow,
             valley_shadow,

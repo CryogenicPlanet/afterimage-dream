@@ -2,10 +2,13 @@
 //! route, and a clock. Only data crosses the Architect boundary. The same
 //! matrices drive instancing, standing, contact, attention and pointing.
 mod aisle;
+mod clearance;
 mod contact;
 mod hyperwire;
 pub(crate) mod intent;
 mod motion;
+#[cfg(test)]
+mod rolling;
 pub mod sight;
 mod train;
 
@@ -97,6 +100,11 @@ fn pace() -> f32 {
     2.4
 }
 
+// An omitted flag can inherit a default. Explicit null is not a boolean.
+fn flag<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(value).map(Some)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Joint {
@@ -109,6 +117,9 @@ struct Joint {
     axis: [f32; 3],
     #[serde(default)]
     spin: f32,
+    /// Rolling radius in the same unscaled metres as the pivot and parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    roll: Option<f32>,
     #[serde(default)]
     swing: f32,
     #[serde(default)]
@@ -121,19 +132,34 @@ struct Joint {
     flex: f32,
     #[serde(default)]
     pulse: f32,
-    #[serde(default)]
-    solid: bool,
+    // On a body made wholly of a rigid support joint, distinguish omitted
+    // solidity from a deliberate opt-out. Appendages stay non-solid by default.
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "Option::is_none"
+    )]
+    solid: Option<bool>,
 }
 
 impl Joint {
     fn validate(&self) -> Result<(), &'static str> {
         if !(0.0..=2.0).contains(&self.flex)
-            || self.flex > 0. && self.solid
+            || self.flex > 0. && self.solid == Some(true)
             || self.pulse.abs() > 0.8
         {
             return Err(
                 "Flex 0–2 m requires a nonsolid joint. Pulse is a scale variation from −0.8 to 0.8.",
             );
+        }
+        if let Some(r) = self.roll
+            && (!(0.04..=4.).contains(&r)
+                || self.spin != 0.
+                || self.swing != 0.
+                || self.pulse != 0.
+                || self.flex != 0.)
+        {
+            return Err("Use roll .04–4 m on a rigid joint without spin, swing, pulse or flex.");
         }
         if !self.pivot.iter().all(|a| a.abs() <= 8.)
             || !self.slide.iter().all(|a| a.abs() <= 8.)
@@ -151,10 +177,13 @@ impl Joint {
         }
         Ok(())
     }
-    fn matrix(&self, t: f32) -> Mat4 {
+    fn matrix(&self, t: f32, rolled: f64) -> Mat4 {
         let pivot = Vec3::from(self.pivot);
         let wave = (std::f32::consts::TAU * self.frequency * t + self.phase.to_radians()).sin();
-        let angle = (self.spin * t + self.swing * wave).to_radians();
+        let angle = match self.roll {
+            Some(r) => (rolled / f64::from(r) % std::f64::consts::TAU) as f32,
+            None => (self.spin * t + self.swing * wave).to_radians(),
+        };
         let q = Quat::from_axis_angle(Vec3::from(self.axis).normalize(), angle);
         let scale = 1. + self.pulse * wave;
         Mat4::from_scale_rotation_translation(
@@ -175,10 +204,26 @@ pub struct Spec {
     route: Route,
     #[serde(default = "pace")]
     speed: f32,
+    #[serde(default = "unit")]
+    rate: f32,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    seconds: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mount: Option<usize>,
     #[serde(default)]
     travel: Travel,
     #[serde(default = "yes")]
     ground: bool,
+    // None preserves authored point routes. Room placement records true
+    // for floor contact on playback. An explicit false pins the request.
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fit: Option<bool>,
     #[serde(default = "yes")]
     smooth: bool,
     #[serde(default = "yes")]
@@ -211,6 +256,8 @@ pub struct Spec {
     seed: Option<u32>,
 }
 
+pub(crate) const MOTION_BYTES: usize = 384 * 1024;
+
 pub fn validate(specs: &[Spec]) -> Result<(), &'static str> {
     if specs.len() > 8 || specs.iter().map(|s| s.count as usize).sum::<usize>() > 24 {
         return Err("Keep at most 8 motions and 24 moving copies in this layer.");
@@ -226,6 +273,12 @@ pub fn validate(specs: &[Spec]) -> Result<(), &'static str> {
                 .any(|p| p.name.eq_ignore_ascii_case(&s.name))
         {
             return Err("Each motion needs a distinct name of 1–36 bytes.");
+        }
+        if !(0.0..=30.).contains(&s.seconds) {
+            return Err("Use 0–30 dream seconds to change lift.");
+        }
+        if !(0.0..=8.).contains(&s.rate) {
+            return Err("Use a motion rate 0 to 8 (0 holds the current pose).");
         }
         if s.speed.abs() > 75.
             || !(0.025..=14.).contains(&s.scale)
@@ -300,7 +353,7 @@ pub fn validate(specs: &[Spec]) -> Result<(), &'static str> {
     // Vertex grids can use far more data per part than small primitives.
     // Bound saved/loaded worlds as well as fresh scripts. Reserve space in
     // the rules VM for other scenery and for editing an existing design.
-    if aggregate > 0 && !matches!(serde_json::to_vec(specs), Ok(v) if v.len() <= 384 * 1024) {
+    if aggregate > 0 && !matches!(serde_json::to_vec(specs), Ok(v) if v.len() <= MOTION_BYTES) {
         return Err("The moving designs exceed 384 KiB. Use fewer curve or grid samples.");
     }
     if aggregate > 768 {
@@ -309,6 +362,40 @@ pub fn validate(specs: &[Spec]) -> Result<(), &'static str> {
         );
     }
     Ok(())
+}
+
+impl Spec {
+    pub(crate) fn validate_mount(&self, props: &[crate::data::Prop]) -> Result<()> {
+        if let Some(slot) = self.mount {
+            ensure!(
+                self.pinned
+                    && self.speed == 0.
+                    && matches!(&self.route,Route::Points(v) if v.len()==2)
+                    && props.get(slot).is_some_and(|p| p.asset == "custom"),
+                "Mount {} on a stationary craft.",
+                self.name
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remap_mount(&mut self, slots: &[usize]) {
+        if let Some(slot) = &mut self.mount {
+            // validate_mount checked this index before the reorder.
+            *slot = slots[*slot];
+        }
+    }
+
+    pub(crate) fn shift_mount(&mut self, slot: usize, delta: glam::Vec2) {
+        if self.mount == Some(slot)
+            && let Route::Points(points) = &mut self.route
+        {
+            for p in points {
+                p[0] += delta.x;
+                p[2] += delta.y;
+            }
+        }
+    }
 }
 
 // A named installation can be replaced in the same edit. Indices alone
@@ -469,7 +556,7 @@ impl Assembly {
                     .filter(|j| j.mounted && j.slide == [0.; 3])
                     .map(|j| dream_scenery::mount::Socket {
                         pivot: j.pivot,
-                        axle: (j.spin != 0.).then_some(j.axis),
+                        axle: (j.spin != 0. || j.roll.is_some()).then_some(j.axis),
                     });
                 dream_scenery::mount::fit(&mut body, bearings);
                 add(body, None, s.solid)?;
@@ -477,7 +564,7 @@ impl Assembly {
             _ => {}
         }
         for (i, j) in s.joints.iter().enumerate() {
-            add(built(&j.parts)?, Some(i), s.solid && j.solid)?;
+            add(built(&j.parts)?, Some(i), s.solid && j.solid == Some(true))?;
         }
         Ok(Self {
             gear,
@@ -495,6 +582,37 @@ struct Frame {
     to: Mat4,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Lift {
+    from: f32,
+    elapsed: f32,
+    seconds: f32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ActuatorPose {
+    name: String,
+    pinned: bool,
+    lift: f32,
+    slide: Option<Lift>,
+    distance: f64,
+    kick: f64,
+    rolled: f64,
+    arrived: bool,
+}
+
+#[derive(Clone)]
+struct ParkedPose {
+    parent: std::sync::Arc<()>,
+    name: String,
+    delay: f32,
+    lift: f32,
+    slide: Option<Lift>,
+    rolled: f64,
+    arrived: bool,
+    age: f64,
+}
+
 #[derive(Clone)]
 struct Run {
     spec: Spec,
@@ -505,9 +623,17 @@ struct Run {
     revision: u64,
     scale: f32,
     lift: f32,
+    floor: Option<Rc<[crate::navigation::Solid]>>,
+    seating: Option<clearance::FloorSeating>,
+    pose_cache: Option<motion::PoseCache>,
+    slide: Option<Lift>,
     /// Head distance along the open guide. The whole train must fit before
     /// reversing as a unit, including its last follower.
     distance: f64,
+    /// Extra velocity along the guide, in m/s. Local to this run.
+    kick: f64,
+    /// Signed local travel, continuous across laps, refits and route edits.
+    rolled: f64,
     spacing: f32,
     direction: f64,
     arrived: bool,
@@ -520,6 +646,7 @@ struct Run {
 #[derive(Default, Clone)]
 pub struct Fleet {
     runs: Vec<Run>,
+    parked: Vec<ParkedPose>,
     view: Option<Rc<Vista>>,
     site: Option<Site>,
 }
@@ -530,6 +657,13 @@ impl Game {
     }
 }
 
+fn pinned(request: &str) -> bool {
+    request.contains(['[', ']', '(', ')'])
+        || request.chars().any(|c| c.is_ascii_digit())
+        || request.contains("exact")
+        || request.contains("precise")
+}
+
 /// Resolve a named location in the player's request. A guessed pair of
 /// endpoints can add its height to lift and fly above the ceiling. Keep
 /// explicit scripts, coordinates, loops, multiple routes and retimes intact.
@@ -537,10 +671,7 @@ pub(crate) fn fit_request(before: &[Spec], after: &mut [Spec], request: &str) ->
     if !request
         .split(|c: char| !c.is_alphanumeric())
         .any(|w| w == "aisle")
-        || request.contains(['[', ']', '(', ')'])
-        || request.chars().any(|c| c.is_ascii_digit())
-        || request.contains("exact")
-        || request.contains("precise")
+        || pinned(request)
     {
         return false;
     }
@@ -550,7 +681,12 @@ pub(crate) fn fit_request(before: &[Spec], after: &mut [Spec], request: &str) ->
     let Some(new) = added.next() else {
         return false;
     };
-    if added.next().is_some() || new.travel == Travel::Loop || new.start.is_some() {
+    if added.next().is_some()
+        || new.fit == Some(false)
+        || new.mount.is_some()
+        || new.travel == Travel::Loop
+        || new.start.is_some()
+    {
         return false;
     }
     if new.speed == 0. {

@@ -246,3 +246,188 @@ fn an_offset_nozzle_emits_from_solid_geometry() {
     assert!((0.087..0.109).contains(&point.x));
     assert!((point.y - 0.25).abs() < 1e-5 && point.z.abs() < 0.011);
 }
+
+// An angled shaft with a recessed core and a curved head. The straight
+// extension of the shaft would miss the arch in depth.
+const FORK: &str = r##"wield("Gauge",[
+  spindle([0,-.35,.12],[0,.35,-.12],[["wood",0,1,.025],["leather",0,.28,.031],["brass",.28,.32,.033],["brass",.92,1,.032]]),
+  rod("metal",[[-.12,.34,-.12],[-.12,.48,-.12],[-.09,.54,-.12],[0,.57,-.12],[.09,.54,-.12],[.12,.48,-.12],[.12,.34,-.12]],.024),
+  box("porcelain#c52e35",[-.12,.36,-.12],[.05,.09,.05]),
+  box("porcelain#c52e35",[.12,.36,-.12],[.05,.09,.05])
+],"w.dark=true",{length:.9})"##;
+
+#[test]
+fn the_pin_meets_both_surfaces_in_three_dimensions() {
+    use crate::dynamics::facets::Facets;
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    g.rule(FORK, 0).unwrap();
+    let d = g.equipment.device.as_ref().unwrap();
+    let queries = Facets::new(&d.mesh);
+    // Probe the real mesh from the front and side, at both shoulders and
+    // every 2 mm along the exposed length. Neither tine can satisfy this.
+    for i in 0..=112 {
+        let p = vec3(0., 0.339 + 0.002 * i as f32, -0.12);
+        for dir in [Vec3::X, Vec3::Z] {
+            // The lengthwise ray is entirely inside the transverse bar.
+            if dir == Vec3::X && p.y > 0.545 {
+                continue;
+            }
+            let hit = queries.cast(&d.mesh, [p - dir * 0.05, dir], 0.10, 0., false, |v| v);
+            assert!(hit.is_some(), "open at {p:?} along {dir:?}");
+        }
+        assert!(
+            d.mesh.boxes.iter().any(|&[x, y, z, s, t, u]| {
+                (p - vec3(x, y, z)).abs().cmple(vec3(s, t, u) * 0.5).all()
+            }),
+            "no contact volume at {p:?}"
+        );
+    }
+    let (fit, tip, n) = (d.fit, d.tip, d.mesh.triangles());
+    assert!(n <= 105_000);
+    g.use_equipment();
+    assert!(g.mood.dark);
+    g.rule(&FORK.replace("{length:.9})", "{length:.9},true)"), 0)
+        .unwrap();
+    let free = g.equipment.device.as_ref().unwrap();
+    assert_eq!((fit, tip), (free.fit, free.tip));
+    assert!(n > free.mesh.triangles());
+    assert!(
+        Facets::new(&free.mesh)
+            .cast(
+                &free.mesh,
+                [vec3(0., 0.45, -0.2), Vec3::Z],
+                0.16,
+                0.,
+                false,
+                |v| v
+            )
+            .is_none()
+    );
+}
+
+#[test]
+fn disconnected_tool_reports_both_indices_before_replacing_anything() {
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    g.rule("equip('lantern')", 0).unwrap();
+    let err = g
+        .rule(
+            r#"w.dark=true; wield('Gauge', [
+        rod('wood',[[0,0,0],[0,.32,0]],.018),
+        box('metal',[.31,.35,.29],[.09,.1,.15])
+    ],'w.snow=1')"#,
+            0,
+        )
+        .unwrap_err()
+        .to_string();
+    for text in ["parts[0]", "parts[1]", "gap", "XYZ"] {
+        assert!(err.contains(text), "{err}");
+    }
+    assert!(!g.mood.dark);
+    assert_eq!(g.equipment.name(), Some("Lantern"));
+}
+
+#[test]
+fn tilted_stock_and_a_transverse_plate_fit_from_either_end() {
+    use crate::dynamics::facets::Facets;
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    for stock in [
+        "rod('wood',[a,b],.021)",
+        "spindle(b,a,[['metal',0,1,.021]])",
+        "box('wood',[.3,.16,-.1],[.042,.4,.042],0,[0,0,-30])",
+    ] {
+        let script = format!(
+            r#"
+        const a=[.2,.16-.1*Math.sqrt(3),-.1], b=[.4,.16+.1*Math.sqrt(3),-.1]
+        wield("Punch",[box('stone',[.45,.16+.15*Math.sqrt(3),-.1],[.22,.06,.07],0,[0,0,-30]),{stock}],"w.dark=true")"#
+        );
+        g.rule(&script, 0).unwrap();
+        let d = g.equipment.device.as_ref().unwrap();
+        let seat = vec3(0.425, 0.16 + 0.125 * 3_f32.sqrt(), -0.1);
+        assert!(
+            Facets::new(&d.mesh)
+                .cast(
+                    &d.mesh,
+                    [seat - 0.05 * Vec3::Z, Vec3::Z],
+                    0.1,
+                    0.,
+                    false,
+                    |p| p
+                )
+                .is_some(),
+            "{stock}"
+        );
+    }
+}
+
+#[test]
+fn leave_sights_effects_and_existing_bearings_clear() {
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    for rule in [
+        r#"wield("Optic",[rod('wood',[[0,0,0],[0,.3,0]],.014),oval('light',[0,.4,0],[.08,.08,.08])],"w.dark=true",null)"#,
+        r#"wield("Dial",[turn("wood",[[.035,0],[.04,.12],[.065,.14],[.07,.15]]),spindle([0,.14,0],[0,.42,0],[["brass",0,1,.012]]),oval("light",[0,.43,0],[.065,.065,.065]),hoop("brass",[0,.43,0],.14,.004,[70,0,0])],"w.dark=true",null)"#,
+        r#"wield("Level",[box("metal",[0,0,0],[.06,.05,.42],0),box("metal",[0,.039,.12],[.024,.02,.022],0),box("brass",[0,.039,-.12],[.024,.02,.022],0)],"w.dark=true",{length:.55})"#,
+        r#"wield("Arc",[spindle([0,0,.25],[0,0,-.55],[["brass",0,1,.042]]),rod("metal",[[-.14,0,0],[-.14,.17,0],[0,.24,0],[.14,.17,0],[.14,0,0]],.012)],"w.dark=true",{length:.8})"#,
+    ] {
+        g.rule(rule, 0).unwrap();
+        let fitted = g.equipment.device.as_ref().unwrap();
+        let signature = (fitted.mesh.triangles(), fitted.mesh.boxes.clone());
+        let free = format!("{},true)", rule.strip_suffix(')').unwrap());
+        g.rule(&free, 0).unwrap();
+        let authored = g.equipment.device.as_ref().unwrap();
+        assert_eq!(
+            signature,
+            (authored.mesh.triangles(), authored.mesh.boxes.clone()),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn a_centreline_through_a_hole_is_not_a_seat() {
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    let rule = r#"wield("Ring",[rod("metal",[[0,0,0],[0,.4,0]],.023),hoop("brass",[0,.47,0],.11,.007)],"w.dark=true")"#;
+    assert!(
+        g.rule(rule, 0)
+            .unwrap_err()
+            .to_string()
+            .contains("parts[1]")
+    );
+}
+
+#[test]
+fn short_missing_piece_between_straight_rods_gets_a_coupling() {
+    use crate::dynamics::facets::Facets;
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    g.rule(r#"wield('Level',[rod('wood',[[0,0,0],[0,.4,0]],.023),rod('metal',[[0,.64,0],[0,.46,0]],.021)],"w.dark=true")"#,0).unwrap();
+    let d = g.equipment.device.as_ref().unwrap();
+    let query = Facets::new(&d.mesh);
+    for y in [0.40, 0.43, 0.46] {
+        assert!(
+            query
+                .cast(&d.mesh, [vec3(0., y, -0.1), Vec3::Z], 0.2, 0., false, |p| p)
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn the_pin_shares_the_design_budget() {
+    let mut g = Game::new(613998).unwrap();
+    g.start();
+    let tool = r#"wield("Gauge",[
+        spindle([0,0,0],[0,.44,0],[['wood',0,1,.02]]),
+        radial(39,0,hoop("brass",[0,.1,0],.021,.004)),
+        radial(38,0,hoop("brass",[0,.2,0],.021,.004)),
+        box("metal",[0,.55,0],[.09,.1,.09])
+    ],"w.dark=true")"#;
+    let error = g.rule(tool, 0).unwrap_err().to_string();
+    assert!(error.contains("handle joint"), "{error}");
+    g.rule(&tool.replace("radial(39", "radial(38"), 0).unwrap();
+    assert!(g.equipment.device.as_ref().unwrap().mesh.triangles() <= 105_000);
+}

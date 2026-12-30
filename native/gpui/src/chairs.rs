@@ -48,7 +48,7 @@ struct Place {
 }
 #[derive(Clone, Copy)]
 struct Chair {
-    owner: usize,
+    owner: SurfaceOwner,
     shape: Shape,
     place: Place,
     upper: Option<Place>,
@@ -70,6 +70,23 @@ impl Chairs {
 }
 
 impl Chair {
+    fn patch<'a>(
+        self,
+        fixtures: &'a Registry,
+        props: &'a [Prop],
+    ) -> &'a crate::scenery_edit::Alteration {
+        match self.owner {
+            SurfaceOwner::Fixture(i) => &fixtures.all[i].patch,
+            SurfaceOwner::Prop(i) => &props[i].finish,
+            SurfaceOwner::Room => unreachable!(),
+        }
+    }
+    fn root(self, h: &Hotel) -> Vec3 {
+        h.room.opaque[&self.shape][self.place.slot]
+            .transform
+            .w_axis
+            .truncate()
+    }
     fn places(self) -> impl Iterator<Item = (Place, Mat4)> {
         std::iter::once((self.place, Mat4::IDENTITY))
             .chain(self.upper.map(|p| (p, crate::mezzanine::reflect())))
@@ -80,11 +97,16 @@ impl Chair {
     }
 
     fn set(self, h: &mut Hotel, pose: Mat4) {
-        let f = &mut h.fixtures.all[self.owner];
-        f.pos = pose.w_axis.truncate();
-        f.transform = pose * self.base.inverse();
-        let frame = f.transform * Mat4::from_translation(self.base.w_axis.truncate());
-        h.move_surface(SurfaceOwner::Fixture(self.owner), frame);
+        let edit = pose * self.base.inverse();
+        if let SurfaceOwner::Fixture(i) = self.owner {
+            let f = &mut h.fixtures.all[i];
+            f.pos = pose.w_axis.truncate();
+            f.transform = edit;
+        }
+        h.move_surface(
+            self.owner,
+            edit * Mat4::from_translation(self.base.w_axis.truncate()),
+        );
         // Keep the soft contact on the floor, broadening under the back.
         let up = pose.y_axis.truncate();
         let center = pose.w_axis.truncate().xz() + up.xz() * 0.5;
@@ -94,6 +116,7 @@ impl Chair {
             h.room.opaque.get_mut(&self.shape).unwrap()[p.slot].transform = m * pose;
             h.room.alpha.get_mut(&Shape::Plane).unwrap()[p.shadow].transform = m * shadow;
             h.solids[p.solid..p.solid + 2].copy_from_slice(&self.boxes(m * pose));
+            h.refit_draw(self.shape, p.slot);
         }
     }
 }
@@ -112,6 +135,23 @@ impl Hotel {
         if f.solids.is_empty() {
             return;
         }
+        self.bind_chair(
+            SurfaceOwner::Fixture(owner),
+            seed,
+            base,
+            f.solids.start,
+            f.patch.fall,
+        );
+    }
+
+    pub(super) fn bind_chair(
+        &mut self,
+        owner: SurfaceOwner,
+        seed: u32,
+        base: Mat4,
+        solid: usize,
+        fall: Option<Fall>,
+    ) {
         let shape = Shape::Recipe("chair", seed, 1_f32.to_bits(), false);
         let part = self.room.source(shape).unwrap();
         let chair = Chair {
@@ -120,18 +160,18 @@ impl Hotel {
             place: Place {
                 slot: self.room.opaque[&shape].len() - 1,
                 shadow: self.room.alpha[&Shape::Plane].len() - 1,
-                solid: f.solids.start,
+                solid,
             },
             upper: None,
             base,
-            upright: f.transform * base,
+            upright: self.room.opaque[&shape].last().unwrap().transform,
             parts: std::array::from_fn(|i| {
                 let [x, y, z, w, h, d] = part.boxes[i];
                 Solid::new(vec3(x, y, z), vec3(w, h, d))
             }),
         };
         self.chairs.all.push(chair);
-        if let Some(fall) = f.patch.fall {
+        if let Some(fall) = fall {
             chair.set(self, chair.upright * fall.pose(chair.parts[0], 1.));
         }
     }
@@ -148,10 +188,10 @@ impl Hotel {
         }
     }
 
-    pub(crate) fn resume_chairs(&mut self, now: u32) {
+    pub(crate) fn resume_chairs(&mut self, now: u32, props: &[Prop]) {
         for i in 0..self.chairs.all.len() {
             let c = self.chairs.all[i];
-            if let Some(k) = self.fixtures.all[c.owner].patch.fall
+            if let Some(k) = c.patch(&self.fixtures, props).fall
                 && k.phase(now) < 1.
             {
                 c.set(self, c.upright * k.pose(c.parts[0], k.phase(now)));
@@ -182,7 +222,7 @@ impl Game {
     }
 
     fn chair_clear(&self, c: Chair, pose: Mat4, solids: &[Solid], reserved: &[Solid]) -> bool {
-        let root = self.hotel.fixtures.all[c.owner].pos;
+        let root = c.root(&self.hotel);
         let [left, back, right, front] = self.hotel.bounds.unwrap_or([-23.75, -16.7, 23.75, 16.7]);
         // A round table's box already meets diagonal seats. They may move
         // out of that contact, never farther in or through to the other side.
@@ -221,12 +261,13 @@ impl Game {
         true
     }
 
-    pub(crate) fn scatter_chairs(&mut self, source: Vec3, pressure: impl Fn(Vec3) -> f32) -> bool {
+    pub(crate) fn scatter_chairs(&mut self, push: crate::flight::Push) -> Option<&'static str> {
+        let mut tipped = false;
         let mut reserved = Vec::new();
         for i in 0..self.hotel.chairs.all.len() {
             let c = self.hotel.chairs.all[i];
-            let f = &self.hotel.fixtures.all[c.owner];
-            let old = f.patch.fall;
+            let patch = c.patch(&self.hotel.fixtures, &self.mood.props);
+            let old = patch.fall;
             if self
                 .hotel
                 .chairs
@@ -234,12 +275,12 @@ impl Game {
                 .iter()
                 .any(|active| active.owner == c.owner)
                 || c.upright.w_axis.y > 0.001
-                || (self.mood.fixes.len() >= crate::data::FIXTURE_LIMIT
-                    && !self.mood.fixes.contains_key(&f.id))
+                || matches!(c.owner, SurfaceOwner::Fixture(j) if self.mood.fixes.len() >= crate::data::FIXTURE_LIMIT
+                    && !self.mood.fixes.contains_key(&self.hotel.fixtures.all[j].id))
             {
                 continue;
             }
-            let solids = &self.hotel.solids[f.solids.clone()];
+            let solids = &self.hotel.solids[c.place.solid..c.place.solid + 2];
             if solids.iter().any(|&b| self.chair_occupied(b)) {
                 continue;
             }
@@ -248,20 +289,34 @@ impl Game {
                 .flat_map(|(p, _)| {
                     self.hotel.solids[p.solid..p.solid + 2]
                         .iter()
-                        .map(move |s| (s.center, p.slot))
+                        .map(move |s| {
+                            let at = if push.axis.is_some() {
+                                let half = s.size * 0.5;
+                                push.source.clamp(s.center - half, s.center + half)
+                            } else {
+                                s.center
+                            };
+                            (at, p.slot)
+                        })
                 })
                 .filter_map(|(at, slot)| {
-                    let force = pressure(at);
-                    (force > 0.1 && self.pressure_to(source, at, Some((c.shape, slot))))
-                        .then_some(force)
+                    let force = push.strength(at);
+                    (force > 0.1 && push.reaches(self, at, Some((c.shape, slot)))).then_some(force)
                 })
                 .fold(0., f32::max);
             if power == 0. {
                 continue;
             }
-            let local = c.upright.inverse().transform_vector3(f.pos - source).xz();
+            let axis = push
+                .axis
+                .unwrap_or_else(|| c.root(&self.hotel) - push.source);
+            let local = c.upright.inverse().transform_vector3(axis).xz();
             let dir = local.normalize_or(Vec2::NEG_Y);
-            let speed = (power / f.patch.scale.unwrap_or(1.)).min(2.);
+            let lateral = push.axis.map_or(1., |v| v.xz().length());
+            let speed = (power * lateral / patch.scale.unwrap_or(1.)).min(2.);
+            if push.axis.is_some() && speed < 0.1 {
+                continue;
+            }
             let edge = old.and_then(|k| k.edge);
             let slide = Fall {
                 offset: old.map_or(Vec2::ZERO, |k| k.offset + k.skid),
@@ -281,7 +336,26 @@ impl Game {
                 skid: primary * (0.08 + 0.31 * speed),
                 ..slide
             };
-            let can_tip = !slide.down && speed > 0.22 && self.mood.gravity > 0.;
+            // For a directed push, test the moment about the leading
+            // feet. A low kick slides the seat. A high, horizontal push
+            // can tip it, and a downward push on the rear resists tipping.
+            let torque = push.axis.map(|_| {
+                let inv = c.upright.inverse();
+                let axis = inv.transform_vector3(axis);
+                let axis = axis.normalize_or_zero();
+                let edge = xz(primary, 0.);
+                let pivot = edge * (0.5 * c.parts[0].size.dot(edge.abs()));
+                let hit = inv.transform_point3(push.source);
+                let arm = hit - pivot;
+                let moment = arm.y * axis.dot(edge) - arm.dot(edge) * axis.y;
+                // A broad gust cannot put its lever arm above the backrest.
+                let height = c.parts[1].center.y + c.parts[1].size.y * 0.5;
+                power * moment.min(height) / patch.scale.unwrap_or(1.)
+            });
+            let can_tip = !slide.down
+                && speed > 0.22
+                && self.mood.gravity > 0.
+                && torque.is_none_or(|v| v > 1.52 * self.mood.gravity.sqrt());
             let options = [
                 can_tip.then_some(tip),
                 can_tip.then_some(Fall {
@@ -289,12 +363,16 @@ impl Game {
                     ..tip
                 }),
                 Some(slide),
-                // A glancing hit on a backrest can shove the chair sideways
-                // along the table even when the table stops forward travel.
-                (!slide.down && dir.y > 0.4 && dir.x.abs() > 0.02).then_some(Fall {
-                    skid: Vec2::X * dir.x.signum() * (0.06 + 0.21 * speed * dir.x.abs().sqrt()),
+                push.axis.is_some().then_some(Fall {
+                    skid: slide.skid * 0.5,
                     ..slide
                 }),
+                // A glancing blast can deflect sideways along the table.
+                (push.axis.is_none() && !slide.down && dir.y > 0.4 && dir.x.abs() > 0.02)
+                    .then_some(Fall {
+                        skid: Vec2::X * dir.x.signum() * (0.06 + 0.21 * speed * dir.x.abs().sqrt()),
+                        ..slide
+                    }),
             ];
             let Some(chosen) = options.into_iter().flatten().find(|&k| {
                 (1..=8).all(|i| {
@@ -305,16 +383,27 @@ impl Game {
                 continue;
             };
             reserved.extend(c.boxes(c.upright * chosen.pose(c.parts[0], 1.)));
+            tipped |= !slide.down && chosen.edge.is_some();
             self.set_fall(c, chosen);
             self.hotel.chairs.moving.push(c);
         }
-        !reserved.is_empty()
+        (!reserved.is_empty()).then_some(if tipped {
+            "The chair tips over."
+        } else {
+            "The chair slides."
+        })
     }
 
     fn set_fall(&mut self, c: Chair, fall: Fall) {
-        let f = &mut self.hotel.fixtures.all[c.owner];
-        self.mood.fixes.entry(f.id.clone()).or_default().fall = Some(fall);
-        f.patch.fall = Some(fall);
+        match c.owner {
+            SurfaceOwner::Fixture(i) => {
+                let f = &mut self.hotel.fixtures.all[i];
+                self.mood.fixes.entry(f.id.clone()).or_default().fall = Some(fall);
+                f.patch.fall = Some(fall);
+            }
+            SurfaceOwner::Prop(i) => self.mood.props[i].finish.fall = Some(fall),
+            SurfaceOwner::Room => unreachable!(),
+        }
     }
 
     pub(crate) fn step_chairs(&mut self) {
@@ -324,10 +413,13 @@ impl Game {
         let now = self.step_no;
         let mut solids = self.nav.solids.clone();
         let mut next = Vec::new();
+        let mut moved = Vec::new();
         for i in 0..self.hotel.chairs.moving.len() {
             let c = self.hotel.chairs.moving[i];
-            let f = &self.hotel.fixtures.all[c.owner];
-            let mut fall = f.patch.fall.unwrap();
+            let mut fall = c
+                .patch(&self.hotel.fixtures, &self.mood.props)
+                .fall
+                .unwrap();
             if now == fall.start {
                 continue;
             }
@@ -341,6 +433,8 @@ impl Game {
             }
             for (p, m) in c.places() {
                 solids[p.solid..p.solid + 2].copy_from_slice(&c.boxes(m * pose));
+                moved.push(p.solid);
+                moved.push(p.solid + 1);
             }
             next.push((c, pose));
         }
@@ -348,9 +442,16 @@ impl Game {
             return;
         }
         let h = &mut self.hotel;
-        let Ok(nav) = Routes::linked(solids, &self.world.fire.hot, h.bounds, &h.portals) else {
-            return;
-        };
+        if self.world.fire.hot.is_empty() && !self.nav.has_danger() {
+            if self.nav.update_solids(solids, &moved).is_err() {
+                return;
+            }
+        } else {
+            let Ok(nav) = Routes::linked(solids, &self.world.fire.hot, h.bounds, &h.portals) else {
+                return;
+            };
+            self.nav = nav;
+        }
         for (c, pose) in next {
             c.set(h, pose);
             for (p, _) in c.places() {
@@ -359,14 +460,21 @@ impl Game {
                 }
             }
         }
-        h.chairs
-            .moving
-            .retain(|c| h.fixtures.all[c.owner].patch.fall.unwrap().phase(now) < 1.);
+        h.chairs.moving.retain(|c| {
+            c.patch(&h.fixtures, &self.mood.props)
+                .fall
+                .unwrap()
+                .phase(now)
+                < 1.
+        });
         h.instances_changed();
         if h.chairs.moving.is_empty() {
-            self.install_routes(nav);
-        } else {
-            self.nav = nav;
+            for a in &mut self.people {
+                if let Some(goal) = a.route.first().copied() {
+                    a.route = self.nav.route(a.pos, goal).unwrap_or_default();
+                }
+            }
+            self.next_heat_route = self.time() + 0.72;
         }
     }
 }

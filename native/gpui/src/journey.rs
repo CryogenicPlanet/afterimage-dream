@@ -388,6 +388,18 @@ fn portrait_lens(marks: Framing) -> Vec3 {
     xz(Vec2::from(marks.camera) + portrait_axis(marks) * 0.31, 1.54)
 }
 
+fn shot_front(marks: Framing, p: Vec2, pad: f32) -> bool {
+    let lens = Vec2::from(marks.camera);
+    let first = Vec2::from(marks.subject);
+    let towards = portrait_axis(marks);
+    let right = towards.perp();
+    let distance = (first - lens).dot(towards);
+    let z = (p - lens).dot(towards);
+    let away = (p - lens).dot(right).abs();
+    let slope = if marks.mirror.is_some() { 0.44 } else { 0.28 };
+    z > -0.21 - pad && z < distance + 0.45 + pad && away < 0.51 + pad + z.max(0.) * slope
+}
+
 impl Game {
     /// Decorative parts of the object being inspected may extend past its
     /// interaction point. Everything else, including an Architect wall, blocks it.
@@ -467,6 +479,9 @@ impl Game {
         nearest
     }
     pub fn use_fixture(&mut self) -> bool {
+        if self.use_mechanism() {
+            return true;
+        }
         let Some((id, label)) = self.fixture() else {
             return false;
         };
@@ -760,31 +775,86 @@ impl Game {
         }
         None
     }
+    fn in_shot(&self, marks: Framing, p: Vec2) -> bool {
+        let lens = Vec2::from(marks.camera);
+        let first = Vec2::from(marks.subject);
+        let towards = portrait_axis(marks);
+        let right = towards.perp();
+        let distance = (first - lens).dot(towards);
+        let z = (p - lens).dot(towards);
+        let away = (p - lens).dot(right).abs();
+        if z >= distance + 2.46 {
+            // Beyond the subjects, spare a narrow line of sight through
+            // the ballroom arch. A distant passerby never delays the shot.
+            return self.set.depth == Depth::Hotel
+                && z < distance + 12.
+                && away < 0.21 + 0.08 * z
+                // This is only a background placement heuristic. Don't
+                // trace moving meshes for every possible spectator mark.
+                && self.clear_of_props(xz(first, 1.43), xz(p, 1.43));
+        }
+        z > -0.21 && away < 0.51 + z.max(0.) * if marks.mirror.is_some() { 0.44 } else { 0.28 }
+    }
+    pub(crate) fn shot_clear(&self, p: Vec2) -> bool {
+        self.set
+            .shoot
+            .as_ref()
+            .is_none_or(|s| !self.in_shot(s.marks, p) && !shot_front(s.marks, p, 0.35))
+    }
+    pub(crate) fn shot_obstacle(&self, id: usize, at: Vec2) -> Option<(Vec2, f32)> {
+        let shoot = self.set.shoot.as_ref()?;
+        if self.set.working(id) || self.mood.fire || self.people[id].hunter.is_some() {
+            return None;
+        }
+        let marks = shoot.marks;
+        if shot_front(marks, at, 0.02) {
+            return None;
+        }
+        let lens = Vec2::from(marks.camera);
+        let first = Vec2::from(marks.subject);
+        let towards = portrait_axis(marks);
+        let distance = (first - lens).dot(towards);
+        let z = (at - lens).dot(towards).clamp(0., distance + 0.35);
+        let slope = if marks.mirror.is_some() { 0.44 } else { 0.28 };
+        Some((lens + towards * z, 0.54 + z * slope))
+    }
+    pub(crate) fn shot_avoid(&self, id: usize, at: Vec2, dest: Vec2, avoid: &mut Vec<(Vec2, f32)>) {
+        let Some(shoot) = &self.set.shoot else {
+            return;
+        };
+        if self.set.working(id) || self.mood.fire || self.people[id].hunter.is_some() {
+            return;
+        }
+        let marks = shoot.marks;
+        if shot_front(marks, at, 0.05) || shot_front(marks, dest, 0.05) {
+            return;
+        }
+        let lens = Vec2::from(marks.camera);
+        let first = Vec2::from(marks.subject);
+        let towards = portrait_axis(marks);
+        let distance = (first - lens).dot(towards);
+        let slope = if marks.mirror.is_some() { 0.44 } else { 0.28 };
+        for t in [0., 0.5, 1.] {
+            let z = t * (distance + 0.35);
+            let center = lens + towards * z;
+            let radius = (0.56 + z * slope)
+                .min(center.distance(at) - 0.05)
+                .min(center.distance(dest) - 0.05);
+            if radius > 0.25 {
+                avoid.push((center, radius));
+            }
+        }
+    }
     /// Keep a pocket of space behind the subjects as well as in front.
     /// Side-step idle onlookers who are about to walk between a face and the
     /// lens. A player can still call a guest back or rearrange this space.
-    fn clear_shot(&mut self, marks: Framing, retry: bool) -> bool {
+    fn clear_shot(&mut self, marks: Framing, sweep: bool) -> bool {
         let lens = Vec2::from(marks.camera);
         let first = Vec2::from(marks.subject);
         let towards = portrait_axis(marks);
         let right = towards.perp();
         let distance = (first - lens).dot(towards);
         let offset = |p: Vec2| (p - lens).dot(right);
-        let inside = |g: &Game, p: Vec2| {
-            let z = (p - lens).dot(towards);
-            let away = offset(p).abs();
-            if z >= distance + 2.46 {
-                // Beyond the subjects, spare a narrow line of sight through
-                // the ballroom arch. A distant passerby never delays the shot.
-                return g.set.depth == Depth::Hotel
-                    && z < distance + 12.
-                    && away < 0.21 + 0.08 * z
-                    // This is only a background placement heuristic. Don't
-                    // trace moving meshes for every possible spectator mark.
-                    && g.clear_of_props(xz(first, 1.43), xz(p, 1.43));
-            }
-            z > -0.21 && away < 0.51 + z.max(0.) * if marks.mirror.is_some() { 0.44 } else { 0.28 }
-        };
         let mut unobstructed = true;
         for i in 0..CAST {
             if !self.alive(i)
@@ -796,39 +866,79 @@ impl Game {
             }
             let a = &self.people[i];
             let p = a.pos;
-            let in_view = inside(self, p);
+            let in_view = self.in_shot(marks, p);
             if in_view && (p - lens).dot(towards) < distance + 0.45 {
                 unobstructed = false;
             }
-            if !retry
-                || self.at_chat(i)
-                || a.hunter.is_some()
-                || (!in_view
-                    && !a
-                        .route
-                        .last()
-                        .is_some_and(|q| inside(self, p.lerp(*q, 0.45))))
-            {
+            if !sweep || self.at_chat(i) || a.hunter.is_some() {
                 continue;
             }
-            if a.route.first().is_some_and(|&target| !inside(self, target))
+            let approaching = !in_view && {
+                let mut from = p;
+                let mut left = 2.6_f32;
+                let mut crosses = false;
+                for &to in a.route.iter().rev() {
+                    let len = from.distance(to);
+                    if len > 1e-4 {
+                        let span = len.min(left);
+                        let steps = (span / 0.42).ceil().max(1.) as usize;
+                        for s in 1..=steps {
+                            let q = from.lerp(to, (span * s as f32 / steps as f32) / len);
+                            if self.in_shot(marks, q) || shot_front(marks, q, 0.12) {
+                                crosses = true;
+                                break;
+                            }
+                        }
+                        if crosses {
+                            break;
+                        }
+                        left -= span;
+                        if left <= 0. {
+                            break;
+                        }
+                    }
+                    from = to;
+                }
+                crosses
+            };
+            if !in_view && !approaching {
+                continue;
+            }
+            if in_view
+                && a.route
+                    .first()
+                    .is_some_and(|&target| !self.in_shot(marks, target))
                 && a.directed > self.time()
             {
                 continue;
             }
+            let now = self.time();
+            if approaching && !shot_front(marks, p, 0.18) && self.nav.clear(p) {
+                let following = self.people[i].follow;
+                let a = &mut self.people[i];
+                a.direct(Vec::new(), "Stepping out of the picture", now + 8.);
+                a.follow = following;
+                a.intent.watch(first);
+                a.directed = now + 4.;
+                self.set.stepped_aside[i] = true;
+                continue;
+            }
             let side = if offset(p) < 0. { -1. } else { 1. };
+            let signs: &[f32] = if in_view { &[side, -side] } else { &[side] };
             let mut destination = None;
-            for sign in [side, -side] {
+            for &sign in signs {
                 let base = p + right * (sign * 2.32 - offset(p));
                 if let Some(q) = self.landing_where(i, base, 1.97, |q| {
-                    !inside(self, q) && (q - p).length() < 3.77
+                    !self.in_shot(marks, q)
+                        && !shot_front(marks, q, 0.12)
+                        && (in_view || offset(q) * side > 0.)
+                        && (q - p).length() < 3.77
                 }) {
                     destination = Some(q);
                     break;
                 }
             }
             if let Some(q) = destination {
-                let now = self.time();
                 let following = self.people[i].follow;
                 if self.go(i, q, "Stepping out of the picture", 8.) {
                     self.set.stepped_aside[i] = true;
@@ -837,6 +947,14 @@ impl Game {
                     a.intent.watch(first);
                     a.directed = now + 4.;
                 }
+            } else if approaching {
+                let following = self.people[i].follow;
+                let a = &mut self.people[i];
+                a.direct(Vec::new(), "Stepping out of the picture", now + 8.);
+                a.follow = following;
+                a.intent.watch(first);
+                a.directed = now + 4.;
+                self.set.stepped_aside[i] = true;
             }
         }
         unobstructed
@@ -881,7 +999,7 @@ impl Game {
             (keeper, Some(marks.keeper)),
             (slot(&SCRIPT.helper), marks.helper),
         ];
-        let mut framed = !alarm && self.clear_shot(marks, retry);
+        let mut framed = !alarm && self.clear_shot(marks, retry || self.step_no.is_multiple_of(15));
         let mut remaining = 0.;
         for (id, target) in cast {
             let Some(q) = target.map(Vec2::from_array) else {

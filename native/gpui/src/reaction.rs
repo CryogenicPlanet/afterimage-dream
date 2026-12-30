@@ -164,6 +164,41 @@ impl Game {
         self.startle_witnesses(at, loud, None);
     }
 
+    // A physical nudge can come from behind. Flinch on contact and take a
+    // short recovery step only if the current task and floor allow it.
+    pub(crate) fn catch_balance(&mut self, i: usize, source: Vec3, push: Vec3) -> bool {
+        let p = &self.people[i];
+        if p.reaction
+            .is_some_and(|r| r.loud || r.witnessed || r.guard > 0.)
+        {
+            return false;
+        }
+        let now = self.time();
+        let from = p.pos;
+        let stride = (push.xz() * 0.44).clamp_length_max(0.85);
+        if stride.length() > 0.13
+            && !self.occupied(i)
+            && let Some(goal) = self.landing_where(i, from + stride, 0.12, |q| {
+                (q - from).dot(stride) > 0.
+                    && self.nav.straight(from, q)
+                    && !self.fleet.blocked(q, p.floor)
+            })
+        {
+            self.people[i].direct(vec![goal], "Regaining balance", now + 0.85);
+        }
+        let p = &mut self.people[i];
+        p.reaction = Some(Reaction {
+            at: source,
+            start: now,
+            jolt: now,
+            level: push.length().min(1.),
+            hold: 0.56,
+            route_epoch: p.epoch,
+            ..Default::default()
+        });
+        true
+    }
+
     pub(crate) fn startle_guest(&mut self, who: usize) {
         self.people[who].reaction = None;
         self.startle_witnesses(self.people[who].cloth(), false, Some(who));

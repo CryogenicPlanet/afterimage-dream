@@ -139,7 +139,7 @@ impl Stand {
 pub struct Loose {
     id: i32,
     prop: Prop,
-    size: Vec3,
+    pub(crate) size: Vec3,
     pub pose: Mat4,
     persistent: bool,
 }

@@ -5,6 +5,9 @@ use super::{CAST, Camera, DT, Game, Hunter, NAMES, heading, xz};
 use crate::vigilance::{CHALLENGE, HUNT, WATCH};
 use glam::Vec2;
 
+const SHOVE: f32 = 0.28;
+const GUARD_SPACE: f32 = 0.81;
+
 #[derive(Clone, Copy)]
 struct Gaze {
     who: usize,
@@ -77,8 +80,13 @@ impl Unrest {
             return Vec2::ZERO;
         };
         let time = now - c.time;
-        let distance = if c.violent { 0.78 } else { 0.63 };
-        let falloff = |t: f32| 1. - (1. - t / 0.235).clamp(0., 1.).powi(3);
+        let distance = 0.74;
+        let falloff = |t: f32| {
+            let t = (t / 0.235).clamp(0., 1.);
+            // A shove builds pressure against the chest before release.
+            let load = if c.violent { 1. } else { 1. + 2. * t };
+            1. - (1. - t).powi(3) * load
+        };
         c.direction * (distance * (falloff(time) - falloff(time - DT)))
     }
     pub(super) fn cross(&mut self, link: crate::portal::Link) {
@@ -98,7 +106,7 @@ impl Unrest {
         let side = forward.perp_dot(c.direction);
         let rise = smooth(age / 0.065) * (1. - smooth((age - 0.067) / 0.32));
         let spring = smooth((age - 0.18) / 0.14) * (1. - smooth((age - 0.32) / 0.26));
-        let weight = (rise - 0.25 * spring) * if c.violent { 1. } else { 0.49 };
+        let weight = (rise - 0.25 * spring) * if c.violent { 1. } else { 0.68 };
         camera.pitch += weight * (0.021 - 0.079 * c.direction.dot(forward));
         camera.yaw += 0.091 * weight * side;
         camera.roll += (0.065 * side + 0.018) * weight;
@@ -113,7 +121,7 @@ impl Game {
     /// distance can always separate along a clear path.
     pub(crate) fn personal_space(&self, i: usize) -> f32 {
         if self.people[i].hunter.is_some() {
-            0.81
+            GUARD_SPACE
         } else if self.unrest.intercepted(i) {
             0.74
         } else {
@@ -325,8 +333,8 @@ impl Game {
                 }
             }
             Intent::Push(start) => {
-                shove = smooth((now - start) / 0.19);
-                if now >= start + 0.19 {
+                shove = ((now - start) / SHOVE).min(1.);
+                if now >= start + SHOVE {
                     if close && facing {
                         self.player_contact(i, false);
                         self.record("Subconscious", &format!("Guest {i} pushed you back."));
@@ -337,7 +345,7 @@ impl Game {
                 }
             }
             Intent::Hold(start) => {
-                shove = 1. - smooth((now - start) / 0.32);
+                shove = 1. - ((now - start - 0.04) / 0.33).clamp(0., 1.);
                 if d > 2.24 || now > start + 4.6 {
                     self.end_watch();
                     return;
@@ -554,6 +562,62 @@ impl Game {
             .or_else(|| self.nav.approach(at, self.sighting))
             .unwrap_or_default()
     }
+    // Give both guards elbow room. Walk the short correction through the
+    // normal crowd and portal solver, leaving a committed striker planted.
+    fn guard_step(&self, i: usize, away: Vec2) -> Option<Vec2> {
+        let at = self.people[i].pos;
+        let outward = away.normalize_or(-heading(self.people[i].yaw));
+        let tangent = outward.perp();
+        let mut shift = 0.;
+        for (j, p) in self.people.iter().enumerate() {
+            if i == j
+                || p.hunter.is_none()
+                || !self.alive(j)
+                || (p.floor - self.people[i].floor).abs() > 0.68
+            {
+                continue;
+            }
+            let gap = at - p.pos;
+            if gap.length_squared() < 0.85_f32.powi(2) {
+                shift += (0.85 - gap.length()).copysign(gap.dot(tangent)) * 0.62;
+            }
+        }
+        let range = away.length().clamp(GUARD_SPACE, 0.88);
+        let q = self.camera.p + (away + tangent * shift).normalize_or(outward) * range;
+        (at.distance_squared(q) > 0.024_f32.powi(2) && self.nav.straight(at, q)).then_some(q)
+    }
+
+    // A running burst splits the front rank to either side of the muzzle.
+    // Use the side they're already on so nobody crosses the line to get out.
+    fn flank(&self, i: usize, slot: usize) -> Option<Vec2> {
+        let device = self.equipment.device.as_ref()?;
+        let (_, age, shot) = self.equipment.report.releases().next_back()?;
+        if !self.equipment.automatic()
+            || shot.owner != device.id
+            || age >= 0.68
+            || shot.exhaust != crate::hand::report::Exhaust::Powder
+        {
+            return None;
+        }
+        let from = self.people[i].pos - self.camera.p;
+        let forward = -heading(self.camera.yaw);
+        let depth = from.dot(forward);
+        if depth < -0.1 || !self.sight_of_player(i) {
+            return None;
+        }
+        let across = from.dot(forward.perp());
+        let side = if across.abs() > 0.15 {
+            across.signum()
+        } else if slot.is_multiple_of(2) {
+            1.
+        } else {
+            -1.
+        };
+        let wide = 1.69 + (slot / 2) as f32 * 0.37;
+        let along = (depth - 1.4).max(0.38 + (slot % 3) as f32 * 0.52);
+        Some(self.camera.p + forward.perp() * side * wide + forward * along)
+    }
+
     pub(super) fn pursue(&mut self, i: usize) {
         // A flame can arrive during the tick, after roster selection.
         if self.people[i].burning() {
@@ -571,9 +635,26 @@ impl Game {
             && self.sight_of_player(i)
             && (self.feet - self.people[i].floor).abs() < 0.68;
         let facing = heading(self.people[i].yaw).dot(unit) > 0.78;
+        // Let the front rank stay braced through the recoil. Otherwise they
+        // start running after the player before the fist has even retracted.
+        let recover = self
+            .unrest
+            .force
+            .is_some_and(|c| c.violent && now - c.time < 0.44)
+            && self.people[i].route.is_empty()
+            && at.distance_squared(self.sighting) < 1.9_f32.powi(2);
+        let flank = self.flank(i, h.slot);
+        let step = if close && h.swing.is_none() && flank.is_none() && !recover {
+            self.guard_step(i, -d)
+        } else {
+            None
+        };
         // Reserve the approach as the fist goes back. Other pursuers stay
         // braced. Never home a committed strike onto an evading player.
         if close
+            && d.length_squared() > 0.68_f32.powi(2)
+            && step.is_none()
+            && flank.is_none()
             && facing
             && h.swing.is_none()
             && now >= h.ready
@@ -616,21 +697,37 @@ impl Game {
                     }
                 }
             }
+            // Trace the first half of the rig's wind-up curve out and back.
+            // Jumping from -0.30 to zero replays the whole coil in one
+            // interpolated frame. Full extension still lands at 0.48 s.
             self.people[i].swing = if t < 0.30 {
-                -t
+                -0.30 * smooth(t.min(0.30 - t) / 0.30)
             } else {
-                ((t - 0.30) / 0.16).min(1.)
+                ((t - 0.30) / 0.18).min(1.)
             };
         } else {
-            if close {
+            if let Some(q) = flank {
+                if at.distance(q) < 0.22 {
+                    self.people[i].route.clear();
+                } else if now >= h.next
+                    || self.people[i]
+                        .route
+                        .first()
+                        .is_some_and(|p| p.distance(self.sighting) < 1.4)
+                {
+                    self.people[i].route = self.nav.approach(at, q).unwrap_or_default();
+                    h.next = now + 0.22;
+                }
+            } else if close || recover {
                 self.people[i].route.clear();
+                self.people[i].route.extend(step);
             } else if now >= h.next {
                 self.people[i].route = self.pursuit_path(at, h.slot);
                 h.next = now + 0.26 + (i % 5) as f32 * 0.031;
             }
             self.people[i].swing = h
                 .release
-                .map_or(0., |start| 1. - smooth((now - start) / 0.25));
+                .map_or(0., |start| 1. - smooth((now - start - 0.035) / 0.25));
         }
         self.people[i].hunter = Some(h);
     }

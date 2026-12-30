@@ -316,6 +316,13 @@ fn illuminate(v:Varying,n_in:vec3f,base:vec3f)->vec3f{
         rgb+=day*grain*(base*(.087+.16*saturate(over-.43*side))+
             (edge+fillSky)*optic*polished);
     }
+    if MADE_LIGHTS && !(style==100u && v.params.z>0.) {
+        rgb+=practical_light(p,n,view,base,rough,metal);
+    }
+    if f.contact.z>0. && (style<=5u || style==107u || style==108u) &&
+       abs(p.y)<.048 && n.y>.85 && textureDimensions(silhouettes).x==3072u {
+        rgb*=ground_contact(p);
+    }
     let fog=1.-exp(-(.013+.009*station+.008*studio)*max(length(p-eye)-3.2,0.)*f.air.y);
     return mix(rgb,vec3f(.065,.052,.124)*day*f.sky_tint.rgb+f.air.x*vec3f(.35,.47,.62),fog);
 }

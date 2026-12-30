@@ -336,6 +336,10 @@ pub struct Prop {
     // keeps recipe equality and serialization independent of runtime identity.
     #[serde(skip)]
     pub(crate) instance: Arc<()>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mechanism: Option<crate::mechanism::Mechanism>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parked: Vec<crate::transit::Spec>,
     #[serde(
         default,
         skip_serializing_if = "crate::scenery_edit::Alteration::empty"
@@ -355,6 +359,8 @@ impl Prop {
     pub fn new(asset: &str, x: f32, z: f32) -> Self {
         Self {
             instance: Arc::new(()),
+            mechanism: None,
+            parked: Vec::new(),
             asset: asset.into(),
             breaches: Vec::new(),
             finish: Default::default(),
@@ -364,9 +370,30 @@ impl Prop {
             design: None,
         }
     }
+    /// Recipe equality omits runtime identity. Only the original object
+    /// and handler may receive an already queued contact.
+    pub(crate) fn same_contact(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.instance, &other.instance)
+            && match (&self.mechanism, &other.mechanism) {
+                (Some(a), Some(b)) => Arc::ptr_eq(&a.binding, &b.binding),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    pub(crate) fn same_contacts(a: &[Self], b: &[Self]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.same_contact(q))
+    }
+
     /// Reuse physical state only for the same instance with unchanged geometry.
     pub(crate) fn same_body(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.instance, &other.instance) && self == other
+        Arc::ptr_eq(&self.instance, &other.instance)
+            && self.asset == other.asset
+            && self.house == other.house
+            && self.at() == other.at()
+            && self.finish == other.finish
+            && self.breaches == other.breaches
+            && self.design == other.design
     }
     pub fn name(&self) -> &str {
         self.design.as_ref().map_or(&self.asset, |d| &d.name)
@@ -565,6 +592,9 @@ pub enum Edit {
     Blast {
         wave: crate::flight::Wave,
     },
+    Impulse {
+        push: crate::flight::Impulse,
+    },
     Fracture {
         x: f32,
         y: f32,
@@ -703,7 +733,7 @@ impl Change {
         // realm with only the requested groups. No JS callbacks leave the realm.
         let evaluate = |lots: &str| {
             native::evaluate(format!(
-                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow}},finiteNumber)"
+                "{pre}\n{craft}\nfunction resetEnvironment(){{w.environment={origin};}}\nconst lotSurvey={lots};\nconst dream={dream};\n{controls}\n(()=>{{{code}\n}})();mounts.finish();JSON.stringify(lotRequests.size?[[...lotRequests],w.environment.landscape]:{{change:{{w,moves,edits,direction,train,picture,lamp,deferred}},origins:propOrigins(),castSnow}},finiteNumber)"
             ))
         };
         let mut bytes = evaluate("null")?;
@@ -744,7 +774,7 @@ impl Change {
         #[derive(Deserialize)]
         struct Evaluated {
             change: Change,
-            origins: Vec<Option<usize>>,
+            origins: Vec<(Option<usize>, bool)>,
             #[serde(rename = "castSnow")]
             cast_snow: bool,
         }
@@ -757,19 +787,31 @@ impl Change {
         // A rule may insert the same JS reference twice. Only one resulting
         // prop can inherit the original instance.
         let mut before: Vec<_> = old.props.iter().chain(&old.removed).map(Some).collect();
-        for (p, slot) in v.w.props.iter_mut().chain(&mut v.w.removed).zip(origins) {
+        for (p, (slot, bound)) in v.w.props.iter_mut().chain(&mut v.w.removed).zip(origins) {
             let original = slot.and_then(|i| before.get_mut(i)).and_then(Option::take);
-            let spill = original
-                .filter(|old| old.asset == p.asset)
-                .and_then(|old| old.finish.spill.as_ref());
+            let same = original.filter(|old| old.asset == p.asset);
+            let fall = same.and_then(|old| old.finish.fall);
+            ensure!(
+                p.finish.fall.is_none() || p.finish.fall == fall,
+                "Use impulse or blast to move a seat."
+            );
+            // Explicit relocation sets the new floor pivot, without a
+            // second translation by the earlier skid.
+            p.finish.fall = fall.filter(|_| same.is_some_and(|old| old.at() == p.at()));
+            let spill = same.and_then(|old| old.finish.spill.as_ref());
             ensure!(
                 p.finish.spill.is_none() || p.finish.spill.as_ref() == spill,
-                "Only a blast can scatter a table."
+                "Use impulse or blast to scatter a table."
             );
             // Clearing a prop's finish doesn't replace its physical contents.
             p.finish.spill = spill.cloned();
-            if let Some(original) = original {
+            if let Some(original) = same {
                 p.instance = original.instance.clone();
+                if bound
+                    && let (Some(next), Some(previous)) = (&mut p.mechanism, &original.mechanism)
+                {
+                    next.inherit_binding(previous);
+                }
             }
         }
         if let Some(recipe) = expected {
@@ -787,12 +829,12 @@ impl Change {
         for (id, patch) in &v.w.fixes {
             ensure!(
                 patch.fall.is_none() || patch.fall == old.fixes.get(id).and_then(|p| p.fall),
-                "Only a blast can topple a chair."
+                "Use impulse or blast to move a seat."
             );
             ensure!(
                 patch.spill.is_none()
                     || patch.spill.as_ref() == old.fixes.get(id).and_then(|p| p.spill.as_ref()),
-                "Only a blast can scatter a table."
+                "Use impulse or blast to scatter a table."
             );
         }
         v.w.origin = old.origin;
@@ -846,8 +888,28 @@ impl Change {
             "Invalid cut in the garage partition"
         );
         let inside = |x: f32, z: f32| x.abs() < 24. && z.abs() < 17.;
+        crate::mechanism::validate(old, w)?;
+        ensure!(
+            w.props.iter().all(|p| p.parked.is_empty()),
+            "Active props cannot contain parked motion."
+        );
+        if w.removed.iter().any(|p| !p.parked.is_empty()) {
+            // Parked meshes still enter the JS snapshot on every edit.
+            let mut bytes = serde_json::to_vec(&w.environment.motion)?.len();
+            for p in w.removed.iter().filter(|p| !p.parked.is_empty()) {
+                crate::transit::validate(&p.parked).map_err(anyhow::Error::msg)?;
+                bytes += serde_json::to_vec(&p.parked)?.len();
+                ensure!(
+                    bytes <= crate::transit::MOTION_BYTES,
+                    "Active and removed moving designs together exceed 384 KiB. Simplify the geometry."
+                );
+            }
+        }
+        for m in &w.environment.motion {
+            m.validate_mount(&w.props)?;
+        }
         let mut designed = 0;
-        for p in w.props.iter().chain(&w.removed) {
+        for (slot, p) in w.props.iter().chain(&w.removed).enumerate() {
             ensure!(inside(p.x, p.z), "Place objects inside the scene");
             p.finish
                 .validate_prop(&p.asset)
@@ -859,12 +921,14 @@ impl Change {
                         designed <= 4,
                         "Four custom designs fit in one layer, including removed items. Clear an old design first."
                     );
-                    ensure!(
-                        serde_json::to_vec(spec)?.len() <= 24576,
-                        "Design exceeds 24 KiB"
-                    );
-                    spec.generate(dream_scenery::Detail::Near)
-                        .map_err(anyhow::Error::msg)?;
+                    spec.validate_craft().map_err(|reason| {
+                        let (list, index) = if slot < w.props.len() {
+                            ("props", slot)
+                        } else {
+                            ("removed", slot - w.props.len())
+                        };
+                        anyhow::anyhow!("w.{list}[{index}].design — {reason}")
+                    })?;
                 }
                 (asset, None) if ASSETS.contains(&asset) => {}
                 _ => anyhow::bail!("Use create for a catalog item or craft for a new design"),
@@ -917,6 +981,10 @@ impl Change {
                         true
                     }
                     Edit::Blast { ref wave } => wave.valid(),
+                    Edit::Impulse { ref push } => {
+                        push.check()?;
+                        true
+                    }
                     Edit::Fracture { x, y, z, radius } =>
                         x.abs() <= 32.
                             && z.abs() <= 25.
@@ -959,26 +1027,33 @@ impl Change {
         }
         // Reordering props or adding an identity transform is invisible.
         // Neither should alter the removal stack or displace a real undo.
-        if w.props != old.props && w.props.len() == old.props.len() {
-            let mut remaining: Vec<_> = old.props.iter().collect();
-            for p in &w.props {
-                if let Some(i) = remaining.iter().position(|q| {
-                    q.asset == p.asset
-                        && q.house == p.house
-                        && q.breaches == p.breaches
-                        && q.design == p.design
-                        && q.at() == p.at()
-                        && q.finish.same_prop_style(&p.finish)
-                }) {
-                    remaining.swap_remove(i);
+        // Canonicalize only the original instances. A replacement with
+        // identical geometry must not inherit contacts from the old one.
+        if w.props.len() == old.props.len() {
+            let slots = w
+                .props
+                .iter()
+                .map(|p| {
+                    old.props.iter().position(|q| {
+                        q.same_contact(p)
+                            && q.asset == p.asset
+                            && q.house == p.house
+                            && q.breaches == p.breaches
+                            && q.design == p.design
+                            && q.at() == p.at()
+                            && q.mechanism == p.mechanism
+                            && q.finish.same_prop_style(&p.finish)
+                    })
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(slots) = slots {
+                // The JS mount indices refer to the submitted ordering.
+                for m in &mut v.w.environment.motion {
+                    m.remap_mount(&slots);
                 }
-            }
-            if remaining.is_empty() {
                 v.w.props.clone_from(&old.props);
+                v.w.removed.clone_from(&old.removed);
             }
-        }
-        if v.w.removed != old.removed && v.w.props == old.props {
-            v.w.removed.clone_from(&old.removed);
         }
         if v.deferred.is_some() {
             ensure!(!preparing, "A queued effect cannot schedule another rule.");
@@ -1005,6 +1080,8 @@ impl Change {
 
     pub(crate) fn changes(&self, old: &Mood) -> bool {
         &self.w != old
+            || !Prop::same_contacts(&self.w.props, &old.props)
+            || !Prop::same_contacts(&self.w.removed, &old.removed)
             || !self.edits.is_empty()
             || !self.moves.is_empty()
             || self.direction.is_some()
@@ -1017,6 +1094,33 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn craft_rejections_identify_flattened_parts_without_echoing_the_rule() {
+        let w = Mood::new(&Dream::new(42));
+        let err = Change::parse(
+            &w,
+            "craft('private label',0,0,[box('wood',[0,0.5,0],[1,1,1]),[box('ink',[0,0,0],[1,1,1],0)]])",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&format!("w.props[{}].design", w.props.len())),
+            "{err}"
+        );
+        assert!(
+            err.contains("parts[1] box") && err.contains("min Y -0.5000 m"),
+            "{err}"
+        );
+        assert!(!err.contains("private label") && !err.contains("craft("));
+        let err = Change::parse(
+            &w,
+            "craft('dense',0,0,Array(4).fill(sheet('wood',grid(24,24,(u,v)=>[u,v,0]))))",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("bytes (limit 24576)"), "{err}");
+    }
+
     #[test]
     fn real_rules_and_seed() {
         let d = Dream::new(42);

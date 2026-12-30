@@ -58,6 +58,8 @@ pub struct Hotel {
     pub uncovered: Option<[f32; 4]>,
     pub traces: Vec<crate::evidence::Trace>,
     pub fabrics: Vec<(Vec3, f32, f32)>,
+    // Cloth from a placed prop travels with its owner across room rebuilds.
+    pub(crate) fabric_props: std::collections::BTreeMap<usize, std::sync::Arc<()>>,
     pub room: Batch,
     pub fixtures: Registry,
     pub(crate) chairs: chairs::Chairs,
@@ -92,8 +94,10 @@ impl Hotel {
         })
     }
     fn instances_changed(&mut self) {
-        self.layout.get_or_insert(self.revision);
+        let old = self.revision;
+        self.layout.get_or_insert(old);
         self.revision = REV.fetch_add(1, Ordering::Relaxed);
+        self.advance_surface_revision(old, self.revision);
         if self.chairs.still() && self.service.still() {
             self.layout = None;
         }
@@ -148,7 +152,7 @@ impl Hotel {
         self.solids
             .push(Self::placed_box(self.collision_root * local, center, size));
     }
-    fn placed_box(m: Mat4, center: Vec3, size: Vec3) -> Solid {
+    pub(crate) fn placed_box(m: Mat4, center: Vec3, size: Vec3) -> Solid {
         let extent = m.x_axis.truncate().abs() * size.x
             + m.y_axis.truncate().abs() * size.y
             + m.z_axis.truncate().abs() * size.z;
@@ -1006,6 +1010,13 @@ impl Hotel {
         h.solids
     }
     fn prop(&mut self, p: &Prop) {
+        // Glow drives a design's own light sources and spares its body.
+        if let Some(design) = p.finish.glow.and_then(|g| p.design.as_ref()?.powered(g)) {
+            let mut p = p.clone();
+            p.design = Some(design);
+            p.finish.glow = None;
+            return self.prop(&p);
+        }
         let start = self.solids.len();
         self.transformed(
             xz(p.at(), 0.),
@@ -1013,12 +1024,23 @@ impl Hotel {
             SurfaceOwner::Prop(self.prop_solids.len()),
             |h| h.draw_prop(p),
         );
+        if p.asset == "chair" {
+            self.bind_chair(
+                SurfaceOwner::Prop(self.prop_solids.len()),
+                p.variant(self.seed) % 12,
+                at(xz(p.at(), 0.), 0.),
+                start,
+                p.finish.fall,
+            );
+        }
         self.prop_solids.push(start..self.solids.len());
     }
     fn draw_prop(&mut self, p: &Prop) {
         if matches!(p.asset.as_str(), "table" | "rug") {
             let f = dream_scenery::form(&p.asset, 0).unwrap();
             let y = if p.asset == "table" { 0.79 } else { 0.024 };
+            self.fabric_props
+                .insert(self.fabrics.len(), p.instance.clone());
             self.fabrics.push((xz(p.at(), y), f.width, f.depth));
         }
         if let Some(design) = &p.design {
@@ -1031,7 +1053,9 @@ impl Hotel {
                     self.solids.push(Solid::new(vec3(x, y, z), vec3(w, h, d)));
                 }
             }
-            self.room.authored(std::rc::Rc::new(mesh), root);
+            let shape = self.room.authored(std::rc::Rc::new(mesh), root);
+            self.room.mark_design(shape);
+            self.register_glass(self.prop_solids.len(), shape);
             return;
         }
         let key = ASSETS

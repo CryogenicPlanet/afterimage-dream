@@ -1,6 +1,8 @@
 //! Fire bound to scene surfaces. A contact is sampled once in local space.
 //! A rebuilt room must still have a face at that point on the same object.
 use super::Fire;
+#[path = "setting.rs"]
+mod setting;
 #[path = "singe.rs"]
 mod singe;
 use crate::{
@@ -8,93 +10,121 @@ use crate::{
     data::xz,
     dynamics::BodyAnchor,
     game::Game,
-    geometry::Batch,
+    geometry::{Batch, Shape},
     hotel::{SurfaceHit, SurfaceOwner},
     stage::Camera,
     transit::sight::FleetAnchor,
     wardrobe::CAST,
 };
 use dream_scenery::vista::ExteriorAnchor;
-use glam::{Mat3, Vec2, Vec3, Vec3Swizzles};
+use glam::{Mat3, Vec3, Vec3Swizzles};
+use std::sync::Arc;
 
 const LIMIT: usize = 40;
 const EXCHANGE: f32 = 0.1;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Support {
     Building,
     Fixture(String),
-    Prop {
-        name: String,
-        pos: Vec2,
-        unique: bool,
-    },
+    Prop(Arc<()>),
 }
 
-#[derive(Debug)]
+impl Support {
+    fn capture(g: &Game, owner: SurfaceOwner) -> Option<(Self, bool)> {
+        Some(match owner {
+            SurfaceOwner::Room => (Self::Building, false),
+            SurfaceOwner::Prop(i) => {
+                let p = g.mood.props.get(i)?;
+                (Self::Prop(p.instance.clone()), combustible(&p.asset))
+            }
+            SurfaceOwner::Fixture(i) => {
+                let f = g.hotel.fixtures.all.get(i)?;
+                (Self::Fixture(f.id.clone()), combustible(f.kind))
+            }
+        })
+    }
+
+    fn owner(&self, g: &Game) -> Option<SurfaceOwner> {
+        Some(match self {
+            Self::Building => SurfaceOwner::Room,
+            Self::Fixture(id) => SurfaceOwner::Fixture(
+                g.hotel
+                    .fixtures
+                    .all
+                    .iter()
+                    .position(|f| f.id == *id && !f.hidden())?,
+            ),
+            Self::Prop(id) => SurfaceOwner::Prop(
+                g.mood
+                    .props
+                    .iter()
+                    .position(|p| Arc::ptr_eq(&p.instance, id))?,
+            ),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
 enum Attachment {
     Room {
         support: Support,
         pose: SurfaceHit,
         revision: u64,
     },
-    Loose(BodyAnchor),
+    Setting(setting::Setting),
+    Loose(BodyAnchor, Option<Arc<()>>),
     Vehicle(FleetAnchor),
     Exterior(ExteriorAnchor),
 }
 
 impl Attachment {
+    fn room(g: &Game, pose: SurfaceHit) -> Option<(Self, bool)> {
+        if matches!(pose.draw.0, Shape::Setting(..) | Shape::Recipe("table", ..))
+            && let Some((piece, feeds)) = setting::Setting::capture(g, pose)
+        {
+            return Some((Self::Setting(piece), feeds));
+        }
+        let (support, feeds) = Support::capture(g, pose.owner)?;
+        Some((
+            Self::Room {
+                support,
+                pose,
+                revision: g.hotel.revision,
+            },
+            feeds,
+        ))
+    }
+
     fn locate(&mut self, g: &Game) -> Option<(Vec3, Vec3)> {
         match self {
-            Self::Loose(b) => g.world.surface_at(b),
+            Self::Loose(b, id) => g.world.surface_on(b, id.as_ref()),
             Self::Vehicle(f) => g.fleet.surface_at(f),
             Self::Exterior(e) => g.exterior_at(e),
+            Self::Setting(piece) => piece.locate(g),
             Self::Room {
                 support,
                 pose,
                 revision,
             } => {
-                if *revision != g.hotel.revision {
-                    let owner = match support {
-                        Support::Building => SurfaceOwner::Room,
-                        Support::Fixture(id) => SurfaceOwner::Fixture(
-                            g.hotel
-                                .fixtures
-                                .all
-                                .iter()
-                                .position(|f| f.id == *id && !f.hidden())?,
-                        ),
-                        Support::Prop { name, pos, unique } => {
-                            // A move is identifiable only if there was one such
-                            // design on both sides. Don't jump to a surviving twin.
-                            let mut candidates = g
-                                .mood
-                                .props
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, p)| p.name() == name);
-                            let first = candidates.next()?;
-                            let only = candidates.clone().next().is_none();
-                            let (i, p) = if only && *unique {
-                                first
-                            } else {
-                                std::iter::once(first)
-                                    .chain(candidates)
-                                    .find(|(_, p)| p.at() == *pos)?
-                            };
-                            *pos = p.at();
-                            *unique = only;
-                            SurfaceOwner::Prop(i)
-                        }
-                    };
+                // Equal recipes can replace a prop without a geometry rebuild.
+                let owner = support.owner(g)?;
+                if *revision != g.hotel.revision || owner != pose.owner {
                     let frame = g.hotel.surface_frame(owner)?;
                     let at = frame.transform_point3(pose.local);
                     let n = (Mat3::from_mat4(frame).inverse().transpose() * pose.local_normal)
                         .try_normalize()?;
                     // A breach can delete only the struck triangle. Reject the
-                    // empty hole even when the receiver's name survived.
-                    let h = g.hotel.surface_hit(at + n * 0.012, -n, 0.026)?;
-                    if h.owner != owner || h.point.distance_squared(at) > 0.000081 {
+                    // empty hole even when the receiver itself survived.
+                    let eye = at + n * 0.012;
+                    let h = if matches!(pose.draw.0, Shape::Craft(_, true)) {
+                        g.hotel
+                            .glass_where(eye, -n, 0.026, |slot| SurfaceOwner::Prop(slot) == owner)
+                    } else {
+                        g.hotel
+                            .surface_where(eye, -n, 0.026, |candidate, _| candidate == owner)
+                    }?;
+                    if h.point.distance_squared(at) > 0.000081 {
                         return None;
                     }
                     *pose = h;
@@ -133,6 +163,48 @@ fn combustible(material: &str) -> bool {
     )
 }
 
+// Freeze the receiver before any callback can change the scene. Heat,
+// fuel and spread start only when the rule actually requests ignition.
+#[derive(Clone)]
+pub(crate) struct Ignition {
+    support: Attachment,
+    at: Vec3,
+    normal: Vec3,
+    feeds: bool,
+}
+
+impl Ignition {
+    pub(crate) fn capture(g: &Game, hit: &Sight) -> Option<Self> {
+        let (support, feeds) = match &hit.contact {
+            Hit::Body(b) => {
+                let prop = g.world.body_prop(b);
+                (
+                    Attachment::Loose(*b, prop.map(|p| p.instance.clone())),
+                    prop.is_some_and(|p| combustible(&p.asset)),
+                )
+            }
+            Hit::Surface(Surface::Vehicle(f)) => (Attachment::Vehicle(*f), false),
+            Hit::Surface(Surface::Outside(a)) => {
+                let natural = a.parcel().is_some_and(|(kind, _)| combustible(kind));
+                (Attachment::Exterior(a.clone()), natural)
+            }
+            Hit::Surface(Surface::Room(pose)) => Attachment::room(g, *pose)?,
+            Hit::Guest(_) | Hit::Air | Hit::Surface(Surface::Barrier) => return None,
+        };
+        Some(Self {
+            support,
+            at: hit.at,
+            normal: hit.normal,
+            feeds,
+        })
+    }
+
+    fn current(mut self, g: &Game) -> Option<Self> {
+        (self.at, self.normal) = self.support.locate(g)?;
+        Some(self)
+    }
+}
+
 pub(super) struct Mark {
     support: Attachment,
     pub(super) at: Vec3,
@@ -149,55 +221,14 @@ pub(super) struct Mark {
 }
 
 impl Mark {
-    fn new(g: &Game, hit: Sight, hops: u8) -> Option<Self> {
-        let (support, feeds) = match hit.contact {
-            Hit::Body(b) => (
-                Attachment::Loose(b),
-                g.world.body_prop(&b).is_some_and(|p| combustible(&p.asset)),
-            ),
-            Hit::Surface(Surface::Vehicle(f)) => (Attachment::Vehicle(f), false),
-            Hit::Surface(Surface::Outside(a)) => {
-                let natural = a.parcel().is_some_and(|(kind, _)| combustible(kind));
-                (Attachment::Exterior(a), natural)
-            }
-            Hit::Surface(Surface::Room(pose)) => {
-                let (support, feeds) = match pose.owner {
-                    SurfaceOwner::Room => (Support::Building, false),
-                    SurfaceOwner::Prop(i) => {
-                        let p = g.mood.props.get(i)?;
-                        let unique =
-                            g.mood.props.iter().filter(|q| q.name() == p.name()).count() == 1;
-                        (
-                            Support::Prop {
-                                name: p.name().into(),
-                                pos: p.at(),
-                                unique,
-                            },
-                            combustible(&p.asset),
-                        )
-                    }
-                    SurfaceOwner::Fixture(i) => {
-                        let f = g.hotel.fixtures.all.get(i)?;
-                        (Support::Fixture(f.id.clone()), combustible(f.kind))
-                    }
-                };
-                (
-                    Attachment::Room {
-                        support,
-                        pose,
-                        revision: g.hotel.revision,
-                    },
-                    feeds,
-                )
-            }
-            Hit::Guest(_) | Hit::Air | Hit::Surface(Surface::Barrier) => return None,
-        };
+    fn new(g: &Game, hit: Ignition, hops: u8) -> Self {
+        let Ignition { support, feeds, .. } = hit;
         let seed = g.step_no
             ^ hit.at.x.to_bits().rotate_right(17)
             ^ hit.at.z.to_bits().rotate_right(9)
             ^ hit.at.y.to_bits().rotate_left(5);
         let size = crate::geometry::hash(seed as usize);
-        Some(Self {
+        Self {
             support,
             at: hit.at,
             normal: hit.normal,
@@ -217,7 +248,7 @@ impl Mark {
             } else {
                 0.19 + 0.09 * size
             },
-        })
+        }
     }
     pub(super) fn lit(&self) -> bool {
         self.age < self.duration && self.wet <= 0.
@@ -319,17 +350,35 @@ impl Game {
         {
             return lit;
         }
-        let Some(hit) = self.receiver(p, normal) else {
+        // A callback names the face it actually struck. It may have moved
+        // or vanished by the time this edit runs. Never retarget a stale hit.
+        let target = match self.world.fire.ignition.as_ref() {
+            Some(hit) if hit.at == p && normal == Some(hit.normal.to_array()) => {
+                hit.clone().current(self)
+            }
+            _ => self
+                .receiver(p, normal)
+                .and_then(|hit| Ignition::capture(self, &hit)),
+        };
+        let Some(target) = target else {
             return false;
         };
-        if hit.normal.y > 0.86
-            && let Some(lit) = self.world.fire.ignite_cloth(hit.at)
+        if let Attachment::Room { support, .. } = &target.support
+            && target.normal.y > 0.86
         {
-            return lit;
+            let prop = match support {
+                Support::Prop(id) => Some(id),
+                _ => None,
+            };
+            if let Some(lit) = self
+                .world
+                .fire
+                .ignite_cloth_where(target.at, |f| f.belongs_to(prop))
+            {
+                return lit;
+            }
         }
-        let Some(m) = Mark::new(self, hit, 0) else {
-            return false;
-        };
+        let m = Mark::new(self, target, 0);
         if self.world.fire.add(m) {
             self.world.fire.refresh();
             return true;
@@ -389,6 +438,16 @@ impl Game {
             .filter(|(i, p)| self.set.present[*i] && p.burning())
             .map(|(_, p)| p.cloth())
             .collect();
+        let hot_bounds = self.world.fire.hot.first().map(|&first| {
+            let (lo, hi) = self
+                .world
+                .fire
+                .hot
+                .iter()
+                .fold((first, first), |(lo, hi), &q| (lo.min(q), hi.max(q)));
+            let pad = Vec3::splat(0.33 + 1e-4);
+            (lo - pad, hi + pad)
+        });
         let clear = |a: Vec3, b: Vec3| {
             let d = b - a;
             let len = d.length();
@@ -417,7 +476,11 @@ impl Game {
                 };
                 q.distance_squared(close) < 0.33 * 0.33 && clear(q, close)
             };
-            let hot = self.world.fire.hot.iter().copied().any(near)
+            let in_hot_box = hot_bounds.is_some_and(|(lo, hi)| {
+                (cloth.cmpge(lo).all() && cloth.cmple(hi).all())
+                    || (feet.cmpge(lo).all() && feet.cmple(hi).all())
+            });
+            let hot = (in_hot_box && self.world.fire.hot.iter().copied().any(near))
                 || sources
                     .iter()
                     .copied()
@@ -459,11 +522,11 @@ impl Game {
                     let to = anchor + dir * m.radius * 0.95;
                     if self.raycast(anchor, dir, m.radius * 0.96, false).is_none()
                         && let Some(hit) = self.raycast(to, -m.normal, 0.16, false)
-                        && let Some(next) = Mark::new(self, hit, m.hops + 1)
+                        && let Some(next) = Ignition::capture(self, &hit)
                         && next.feeds
                         && next.at.distance_squared(m.at) < 0.34 * 0.34
                     {
-                        spread.push(next);
+                        spread.push(Mark::new(self, next, m.hops + 1));
                     }
                 }
             }
@@ -491,3 +554,7 @@ impl Game {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "anchors_test.rs"]
+mod tests;

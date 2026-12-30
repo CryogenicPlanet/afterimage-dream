@@ -312,6 +312,7 @@ impl Game {
                 };
                 let goal = p + Vec2::Y * STAND_Z;
                 if dry(goal)
+                    && self.shot_clear(goal)
                     && self.landing(id, goal, 0.).is_some()
                     && self.go(
                         id,
@@ -332,7 +333,9 @@ impl Game {
             if !dry(p) {
                 continue;
             }
-            let Some(q) = self.landing_where(id, p, if id < 8 { 1.65 } else { 2.9 }, dry) else {
+            let Some(q) = self.landing_where(id, p, if id < 8 { 1.65 } else { 2.9 }, |q| {
+                dry(q) && self.shot_clear(q)
+            }) else {
                 continue;
             };
             let duration = 10. + self.rng(14) as f32 + self.people[id].pos.distance(q) / 1.45;
@@ -531,9 +534,25 @@ impl Game {
 #[derive(Default, Copy, Clone)]
 struct Neighbour {
     pos: Vec2,
-    velocity: Vec2,
+    to: Vec2,
+    lead: Vec2,
     radius: f32,
+    eff_radius: f32,
+    eff_radius_sq: f32,
 }
+
+static STEER_ROTATIONS: LazyLock<[Vec2; 19]> = LazyLock::new(|| {
+    std::array::from_fn(|idx| {
+        let k = idx as i32;
+        if k == 0 {
+            Vec2::X
+        } else {
+            let sign = if k % 2 == 1 { 1 } else { -1 };
+            let angle = (sign * ((k + 1) / 2)) as f32 * 0.236;
+            Vec2::from_angle(angle)
+        }
+    })
+});
 
 fn separation(i: usize, j: usize) -> f32 {
     if i == 0 || j == 0 { 0.735 } else { 0.57 }
@@ -570,15 +589,23 @@ impl Game {
                 1.55
             };
         let max = distance.min(step);
+        let preview = distance.min(0.57);
+        let lookahead_dt = preview * DT / step;
         let dest = a.route[0];
-        let mut near = [Neighbour::default(); CAST + 1];
+        let mut near = [Neighbour::default(); CAST + 3];
         let mut count = 0;
         let mut add = |pos: Vec2, radius: f32, velocity: Vec2| {
-            if (radius + 1.1).powi(2) > pos.distance_squared(at) {
+            let to = pos - at;
+            let d2 = to.length_squared();
+            if (radius + 1.1).powi(2) > d2 {
+                let eff_radius = radius.min(d2.sqrt());
                 near[count] = Neighbour {
                     pos,
+                    to,
+                    lead: velocity * lookahead_dt,
                     radius,
-                    velocity,
+                    eff_radius,
+                    eff_radius_sq: eff_radius * eff_radius,
                 };
                 count += 1;
             }
@@ -590,6 +617,9 @@ impl Game {
             && r.marks[0].is_some()
         {
             add(r.center, 1.73, Vec2::ZERO);
+        }
+        if let Some((center, radius)) = self.shot_obstacle(i, at) {
+            add(center, radius, Vec2::ZERO);
         }
         for (j, b) in self.people.iter().enumerate() {
             if i != j && self.alive(j) {
@@ -611,17 +641,16 @@ impl Game {
         let mut best = at;
         let mut winning = f32::NEG_INFINITY;
         let mut bias = 0;
-        let preview = distance.min(0.57);
+        let rotations = &*STEER_ROTATIONS;
         for k in 0_i32..=18 {
             // Each passes to their right on a head-on approach. Hold the side
             // while blocked to avoid frame-to-frame steering oscillations.
             let sign = if k % 2 == 1 { 1 } else { -1 };
             let side = if k == 0 { 0 } else { sign as i8 };
-            let angle = (sign * ((k + 1) / 2)) as f32 * 0.236;
             let v = if k == 0 {
                 direction
             } else {
-                Vec2::from_angle(angle).rotate(direction)
+                rotations[k as usize].rotate(direction)
             };
             let q = at + v * max;
             if !(self.nav.clear(q) || (inside && self.nav.player(q, 0.))) {
@@ -635,16 +664,14 @@ impl Game {
                 score -= 0.63;
             }
             for b in near {
-                let to = b.pos - at;
-                let radius = b.radius.min(to.length());
-                if q.distance_squared(b.pos) + 1e-7 < radius * radius {
+                if q.distance_squared(b.pos) + 1e-7 < b.eff_radius_sq {
                     score = f32::NEG_INFINITY;
                     break;
                 }
-                let ahead = v * preview - b.velocity * (preview * DT / step);
-                let closest =
-                    to - ahead * (to.dot(ahead) / ahead.length_squared().max(1e-6)).clamp(0., 1.);
-                score -= (radius + 0.055 - closest.length()).clamp(0., 0.45) * 4.;
+                let ahead = v * preview - b.lead;
+                let closest = b.to
+                    - ahead * (b.to.dot(ahead) / ahead.length_squared().max(1e-6)).clamp(0., 1.);
+                score -= (b.eff_radius + 0.055 - closest.length()).clamp(0., 0.45) * 4.;
             }
             if score > winning {
                 best = q;
@@ -730,6 +757,7 @@ impl Game {
                 avoid.push((b.pos, separation(i, j) + 0.04));
             }
         }
+        self.shot_avoid(i, at, dest, &mut avoid);
         let path = self
             .nav
             .around(at, dest, &avoid)
@@ -807,6 +835,7 @@ impl Game {
                     let q = pos + offset;
                     if q.distance(end) < separation(i, j) + 0.12
                         || q.distance(self.camera.p) < clearance(j) + 0.12
+                        || !self.shot_clear(q)
                         || !self.nav.straight(pos, q)
                         || self.people.iter().enumerate().any(|(k, a)| {
                             self.alive(k)

@@ -9,9 +9,10 @@ use crate::{
     stage::LightPoint,
 };
 use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 mod contact;
+pub(crate) use contact::Ignition;
 
 const PITCH: f32 = 0.125;
 const DT: f32 = 0.05;
@@ -32,6 +33,7 @@ impl Cell {
     }
 }
 struct Fabric {
+    prop: Option<Arc<()>>,
     center: Vec3,
     low: Vec2,
     w: usize,
@@ -40,6 +42,7 @@ struct Fabric {
     cells: Vec<Cell>,
     next: Vec<Cell>,
     active: bool,
+    touched: bool,
 }
 impl Fabric {
     fn new(center: Vec3, w: usize, h: usize, circle: bool) -> Self {
@@ -64,6 +67,7 @@ impl Fabric {
             })
             .collect();
         Self {
+            prop: None,
             center,
             low,
             w,
@@ -72,6 +76,14 @@ impl Fabric {
             next: cells.clone(),
             cells,
             active: false,
+            touched: false,
+        }
+    }
+    fn belongs_to(&self, prop: Option<&Arc<()>>) -> bool {
+        match (self.prop.as_ref(), prop) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
         }
     }
     fn pos(&self, i: usize) -> Vec3 {
@@ -95,6 +107,7 @@ impl Fabric {
         }
         c.heat = (c.heat + amount).min(1.5);
         self.active = true;
+        self.touched = true;
         true
     }
     fn advance(&mut self, t: f32) {
@@ -104,43 +117,57 @@ impl Fabric {
         self.active = false;
         let wind = wind(self.center.xz(), t) * 0.32;
         let w = self.w;
-        for i in 0..self.cells.len() {
-            if !self.valid[i] {
-                continue;
-            }
-            let mut c = self.cells[i];
-            if c.wet > 0. {
-                c.wet = (c.wet - 0.001).max(0.);
-            } else if c.power() > 0. {
-                c.fuel = (c.fuel - DT / (3.9 + 3.7 * hash(i))).max(0.);
-                c.heat = (c.heat + 0.095).min(1.5);
-            } else if c.fuel > 0. {
-                let mut transfer = 0.;
-                for x in -1isize..=1 {
-                    if (x < 0 && i % w == 0) || (x > 0 && i % w + 1 == w) {
-                        continue;
-                    }
-                    for y in -1isize..=1 {
-                        if x == 0 && y == 0 {
-                            continue;
-                        }
-                        let j = (i as isize + x + y * w as isize) as usize;
-                        if let Some(n) = self.cells.get(j) {
-                            let bias = if x * y != 0 {
-                                0.32
-                            } else {
-                                1. - x as f32 * wind
-                            };
-                            transfer += n.power() * bias;
-                        }
-                    }
+        let h = self.h;
+        let cells = self.cells.as_slice();
+        let valid = self.valid.as_slice();
+        let next = self.next.as_mut_slice();
+        for row in 0..h {
+            let base = row * w;
+            let y_lo: isize = if row == 0 { 0 } else { -1 };
+            let y_hi: isize = if row + 1 == h { 0 } else { 1 };
+            for col in 0..w {
+                let i = base + col;
+                if !valid[i] {
+                    continue;
                 }
-                c.heat = (c.heat * 0.98 - 0.004 + transfer * (0.04 + 0.055 * hash(i))).max(0.);
-            } else {
-                c.heat = 0.;
+                let mut c = cells[i];
+                if c.wet > 0. {
+                    c.wet = (c.wet - 0.001).max(0.);
+                } else if c.power() > 0. {
+                    c.fuel = (c.fuel - DT / (3.9 + 3.7 * hash(i))).max(0.);
+                    c.heat = (c.heat + 0.095).min(1.5);
+                } else if c.fuel > 0. {
+                    let mut transfer = 0.;
+                    let x_lo: isize = if col == 0 { 0 } else { -1 };
+                    let x_hi: isize = if col + 1 == w { 0 } else { 1 };
+                    for x in x_lo..=x_hi {
+                        let col_n = (col as isize + x) as usize;
+                        for y in y_lo..=y_hi {
+                            if x == 0 && y == 0 {
+                                continue;
+                            }
+                            let j = ((row as isize + y) as usize) * w + col_n;
+                            let n = cells[j];
+                            if n.heat >= 1. && n.fuel > 0. && n.wet <= 0. {
+                                let bias = if x * y != 0 {
+                                    0.32
+                                } else {
+                                    1. - x as f32 * wind
+                                };
+                                transfer += n.power() * bias;
+                            }
+                        }
+                    }
+                    if c.heat > 0. || transfer > 0. {
+                        c.heat =
+                            (c.heat * 0.98 - 0.004 + transfer * (0.04 + 0.055 * hash(i))).max(0.);
+                    }
+                } else {
+                    c.heat = 0.;
+                }
+                next[i] = c;
+                self.active |= c.heat > 0. || c.wet > 0.;
             }
-            self.next[i] = c;
-            self.active |= c.heat > 0. || c.wet > 0.;
         }
         std::mem::swap(&mut self.cells, &mut self.next);
     }
@@ -148,6 +175,8 @@ impl Fabric {
 
 pub struct Fire {
     marks: Vec<contact::Mark>,
+    // Scoped to one physical click or projectile callback.
+    pub(crate) ignition: Option<Ignition>,
     touch: contact::Touch,
     fabric: Vec<Fabric>,
     acc: f32,
@@ -163,6 +192,7 @@ impl Fire {
         Self {
             fabric,
             marks: vec![],
+            ignition: None,
             touch: Default::default(),
             acc: 0.,
             hot: vec![],
@@ -177,19 +207,23 @@ impl Fire {
     pub fn surfaces(&mut self, hotel: &crate::hotel::Hotel) {
         // Carry heat and moisture on unchanged cloth across a rebuild.
         let mut old = std::mem::take(&mut self.fabric);
-        let mut keep = |pos: Vec3, w: usize, h: usize, circle| {
-            if let Some(i) = old
-                .iter()
-                .position(|f| f.center == pos && f.w == w && f.h == h)
-            {
-                self.fabric.push(old.swap_remove(i));
+        let mut keep = |pos: Vec3, w: usize, h: usize, circle, prop: Option<&Arc<()>>| {
+            if let Some(i) = old.iter().position(|f| {
+                f.w == w && f.h == h && f.belongs_to(prop) && (prop.is_some() || f.center == pos)
+            }) {
+                let mut f = old.swap_remove(i);
+                f.low += pos.xz() - f.center.xz();
+                f.center = pos;
+                self.fabric.push(f);
             } else {
-                self.fabric.push(Fabric::new(pos, w, h, circle));
+                let mut f = Fabric::new(pos, w, h, circle);
+                f.prop = prop.cloned();
+                self.fabric.push(f);
             }
         };
         if hotel.bounds.is_none() {
             if hotel.fixtures.get("runner.1").is_some_and(|f| !f.hidden()) {
-                keep(vec3(0., 0.026, 0.5), 38, 136, false);
+                keep(vec3(0., 0.026, 0.5), 38, 136, false, None);
             }
             for table in hotel
                 .fixtures
@@ -199,15 +233,16 @@ impl Fire {
             {
                 let scale = table.patch.scale.unwrap_or(1.);
                 let side = (19. * scale).ceil() as usize;
-                keep(table.pos + Vec3::Y * 0.791 * scale, side, side, true);
+                keep(table.pos + Vec3::Y * 0.791 * scale, side, side, true, None);
             }
         }
-        for &(p, w, d) in &hotel.fabrics {
+        for (i, &(p, w, d)) in hotel.fabrics.iter().enumerate() {
             keep(
                 p,
                 (w / PITCH).ceil() as usize,
                 (d / PITCH).ceil() as usize,
                 p.y > 0.5,
+                hotel.fabric_props.get(&i),
             );
         }
         self.refresh();
@@ -232,8 +267,12 @@ impl Fire {
         }
     }
     fn ignite_cloth(&mut self, p: Vec3) -> Option<bool> {
+        self.ignite_cloth_where(p, |_| true)
+    }
+    fn ignite_cloth_where(&mut self, p: Vec3, accepts: impl Fn(&Fabric) -> bool) -> Option<bool> {
         for s in &mut self.fabric {
-            if (s.center.y - p.y).abs() < 0.165
+            if accepts(s)
+                && (s.center.y - p.y).abs() < 0.165
                 && let Some(i) = s.index(p.xz())
             {
                 if !s.heat(i, 1.5) {
@@ -262,6 +301,7 @@ impl Fire {
                     s.cells[i].heat = 0.;
                     s.cells[i].wet = 1.;
                     s.active = true;
+                    s.touched = true;
                     touched = true;
                 }
             }
@@ -271,6 +311,9 @@ impl Fire {
     }
     pub fn extinguish(&mut self) {
         for s in &mut self.fabric {
+            if !s.touched {
+                continue;
+            }
             for c in &mut s.cells {
                 c.heat = 0.;
             }
@@ -286,6 +329,9 @@ impl Fire {
         self.plumes.clear();
         let mut plumes = BTreeMap::new();
         for s in &self.fabric {
+            if !s.touched {
+                continue;
+            }
             for (i, c) in s.cells.iter().enumerate() {
                 if c.power() > 0. {
                     let p = s.pos(i);

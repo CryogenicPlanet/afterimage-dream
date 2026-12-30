@@ -77,12 +77,10 @@ impl Game {
         let center = w.point();
         let n = w.normal.map_or(Vec3::ZERO, Point::p).normalize_or_zero();
         let source = center + n * 0.036;
-        let pressure = |p: Vec3| w.force * (1. - source.distance(p) / w.radius).clamp(0., 1.);
+        let field = Push::radial(source, w.radius, w.force);
         let moved = self
             .world
-            .push_loose(source, w.radius, 136. * w.force, |at| {
-                self.pressure_path(source, at)
-            });
+            .push_loose(field, 136., |at| self.pressure_path(source, at));
         let tips: Vec<_> = self
             .world
             .stands
@@ -90,7 +88,7 @@ impl Game {
             .filter(|s| s.upright)
             .filter_map(|s| {
                 let p = xz(s.prop.at(), 0.95);
-                (pressure(p) > 0.09 && self.pressure_path(source, p)).then_some(s.prop.at())
+                (field.strength(p) > 0.09 && self.pressure_path(source, p)).then_some(s.prop.at())
             })
             .collect();
         let mut tipped = false;
@@ -104,7 +102,7 @@ impl Game {
         if tipped {
             self.replan();
         }
-        let chairs = self.scatter_chairs(source, pressure);
+        let chairs = self.scatter_chairs(field).is_some();
         let service = self.scatter_service(source, w.radius, w.force);
         let burst = Burst {
             id: self.world.flight.serial.wrapping_add(1),
@@ -139,7 +137,7 @@ impl Game {
                 continue;
             }
             let at = self.people[i].cloth();
-            let power = pressure(at);
+            let power = field.strength(at);
             if power <= 0.21 || !self.pressure_path(source, at) {
                 continue;
             }

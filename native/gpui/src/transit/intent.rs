@@ -74,7 +74,12 @@ pub(crate) fn guide(words: &str) -> String {
 /// The one-point shorthand erases speed, adding a 2 cm stub to orient a
 /// stationary model. Recover movement only for an explicit aisle shuttle.
 pub(super) fn fit_shuttle(s: &mut Spec, request: &str) -> bool {
-    if !shuttle(request) || s.travel == Travel::Loop || s.speed != 0. || s.lift <= 1.8 {
+    if s.mount.is_some()
+        || !shuttle(request)
+        || s.travel == Travel::Loop
+        || s.speed != 0.
+        || s.lift <= 1.8
+    {
         return false;
     }
     let Route::Points(points) = &s.route else {
@@ -87,6 +92,7 @@ pub(super) fn fit_shuttle(s: &mut Spec, request: &str) -> bool {
         return false;
     }
     s.lift = s.lift.max(a[1]);
+    s.pinned = false;
     s.route = Route::Guide(Guide::Aisle);
     s.speed = if request.contains("slow") { 0.45 } else { 1.25 };
     s.travel = Travel::Shuttle;
@@ -94,7 +100,7 @@ pub(super) fn fit_shuttle(s: &mut Spec, request: &str) -> bool {
 }
 
 /// Check only concrete promises about newly added motion. A bad first
-/// attempt gets the same one repair opportunity as a malformed recipe.
+/// attempt gets the same repair opportunities as a malformed recipe.
 pub(crate) fn validate_motion(before: &[Spec], after: &[Spec], request: &str) -> Result<()> {
     let added: Vec<_> = after
         .iter()

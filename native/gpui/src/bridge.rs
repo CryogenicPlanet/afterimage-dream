@@ -41,6 +41,8 @@ impl RequestContext {
     }
 }
 
+const MAX_DRAFTS: u8 = 3;
+
 struct Turn {
     sent: Instant,
     first_ms: Option<u64>,
@@ -55,6 +57,7 @@ struct Turn {
     epoch: u32,
     auto: bool,
     used: bool,
+    drafts: u8,
     rejection: Option<String>,
     observing: Option<String>,
 }
@@ -269,6 +272,7 @@ impl Session {
             receipt: None,
             auto,
             used: false,
+            drafts: 0,
             rejection: None,
             epoch,
             observing,
@@ -320,9 +324,15 @@ impl Session {
             if let Some(action) = msg["action"].as_str() {
                 let prior = (who == Channel::Architect && turn.plan.is_none())
                     .then(|| g.mood.environment.clone());
+                let exhausted = who == Channel::Architect && turn.drafts >= MAX_DRAFTS;
                 let result = if stale || turn.used {
                     Err(anyhow::anyhow!("This turn has expired or already acted."))
+                } else if exhausted {
+                    Err(anyhow::anyhow!("No attempts left. Stop editing this turn."))
                 } else {
+                    if who == Channel::Architect {
+                        turn.drafts += 1;
+                    }
                     perform(g, who, turn, action, &msg)
                 };
                 let ok = result.is_ok();
@@ -360,8 +370,8 @@ impl Session {
                         }
                     }
                 }
-                if !ok && !stale {
-                    let first = turn.rejection.is_none();
+                if !ok && !stale && !turn.used && !exhausted {
+                    let repeated = turn.rejection.as_ref() == Some(&answer);
                     turn.rejection = Some(answer.clone());
                     g.record(&format!("Rejected {}", who.name()), &answer);
                     if who == Channel::Architect
@@ -374,10 +384,16 @@ impl Session {
                                 .take(crate::data::RULE_BYTES)
                                 .collect::<String>(),
                         );
-                        if first && !turn.used {
-                            answer.push_str(
-                                " Nothing changed. Fix this and retry the entire rule once now.",
-                            );
+                        if turn.drafts < MAX_DRAFTS {
+                            if repeated {
+                                answer.push_str(" The same problem remains. Try a different construction, simplify the affected parts or move the assembly.");
+                            }
+                            answer.push_str(&format!(
+                                " Nothing changed. Repair the entire rule now. {} more attempt(s).",
+                                MAX_DRAFTS - turn.drafts
+                            ));
+                        } else {
+                            answer.push_str(" No changes made. Stop here.");
                         }
                     }
                 }
@@ -1975,6 +1991,44 @@ mod dialogue_tests {
         c.poll(g);
         let receipt = sent.try_recv().expect("tool result");
         assert_eq!(receipt["ok"], true, "{receipt}");
+    }
+
+    #[test]
+    fn repairs_revalidate_the_whole_plan_and_only_one_can_commit() {
+        for succeeds in [true, false] {
+            let mut g = Game::new(613998).unwrap();
+            g.start();
+            let who = Channel::Architect;
+            let mut c = Company::new(&Resources::locate().unwrap(), false);
+            let (session, sent, reply) = pipe();
+            c.sessions.insert((0, who), session);
+            c.ask(&mut g, who, "Make the snow hang in the air", false);
+            let _ = sent.try_recv().unwrap();
+            for try_no in 1..=4 {
+                let valid = try_no == 4 || (try_no == 3 && succeeds);
+                let code = if valid {
+                    "w.snow=0.75;timeScale(.5)"
+                } else {
+                    "w.snow=0.75; timeScale(12)"
+                };
+                reply.send(json!({"action":"rewrite","code":code})).unwrap();
+                c.poll(&mut g);
+                let receipt = sent.try_recv().unwrap();
+                assert_eq!(receipt["ok"], try_no == 3 && succeeds, "{receipt}");
+                if try_no == 2 {
+                    assert!(
+                        receipt["result"]
+                            .as_str()
+                            .unwrap()
+                            .contains("different construction")
+                    );
+                }
+                if try_no < 3 || !succeeds {
+                    assert_eq!(g.mood.snow, 0.);
+                }
+            }
+            assert_eq!(g.mood.time_scale, if succeeds { 0.5 } else { 1. });
+        }
     }
 
     #[test]

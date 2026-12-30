@@ -300,15 +300,24 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn nested_on_foot() -> Result<()> {
-        let mut g = Game::new(SEED)?;
+    fn play_nested(seed: u32, settle: bool) -> Result<()> {
+        let mut g = Game::new(seed)?;
         g.enable_frame();
         g.start();
         face_actor(&mut g, 0)?;
         g.enter_dream()?;
+        if settle {
+            for _ in 0..66 {
+                g.tick();
+            }
+        }
         face_actor(&mut g, 2)?;
         g.enter_dream()?;
+        if settle {
+            for _ in 0..66 {
+                g.tick();
+            }
+        }
         for key in ["caption", "sheet"] {
             face_fixture(&mut g, key)?;
             ensure!(g.use_fixture());
@@ -320,13 +329,33 @@ mod tests {
         walk_to(&mut g, vec2(-1., 7.))?;
         g.advance(18.);
         ensure!(
-            g.contract().unwrap().idea().is_some(),
-            "missed the shutter: {}",
+            g.contract().unwrap().idea().is_some() && g.set.exposure.is_some(),
+            "seed {seed} (settle={settle}) missed the shutter: {}",
             g.speech
         );
         g.wake()?;
         g.advance(25.);
-        ensure!(g.r.outcome == 1, "missed the wedding: {}", g.speech);
+        ensure!(
+            g.r.outcome == 1 && g.set.exposure.is_some(),
+            "seed {seed} (settle={settle}) missed the wedding: {}",
+            g.speech
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn nested_on_foot() -> Result<()> {
+        play_nested(SEED, false)
+    }
+
+    #[test]
+    fn nested_hotel_portrait_clears_bystanders() -> Result<()> {
+        play_nested(2061001, false)?;
+        for seed in [
+            2061001, 1987000, 2002838, 3277797, 3499529, 100000, 1234567, 2500000, 3999999,
+        ] {
+            play_nested(seed, true)?;
+        }
         Ok(())
     }
 }

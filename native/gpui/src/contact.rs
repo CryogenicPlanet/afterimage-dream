@@ -48,7 +48,15 @@ impl Sight {
 
     pub(crate) fn prop<'a>(&self, g: &'a Game) -> Option<&'a Prop> {
         match &self.contact {
-            Hit::Body(b) => g.world.body_prop(b),
+            Hit::Body(b) => {
+                // A live control can change state without replacing its Jolt body.
+                let body = g.world.body_prop(b)?;
+                g.mood
+                    .props
+                    .iter()
+                    .find(|p| std::sync::Arc::ptr_eq(&p.instance, &body.instance))
+            }
+            Hit::Surface(Surface::Vehicle(a)) => g.mood.props.get(g.fleet.parent_slot(a)?),
             Hit::Surface(Surface::Room(SurfaceHit {
                 owner: SurfaceOwner::Prop(i),
                 ..
@@ -251,6 +259,11 @@ impl Game {
         let mut contact = Hit::Air;
         let mut normal = -unit;
         if let Some(h) = self.hotel.surface_hit(eye, unit, dist) {
+            dist = h.distance;
+            normal = h.normal;
+            contact = Hit::Surface(Surface::Room(h));
+        }
+        if let Some(h) = self.hotel.control_glass(&self.mood.props, eye, unit, dist) {
             dist = h.distance;
             normal = h.normal;
             contact = Hit::Surface(Surface::Room(h));

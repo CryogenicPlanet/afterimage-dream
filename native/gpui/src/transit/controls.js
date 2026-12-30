@@ -15,7 +15,81 @@ function motionBody(source){
   const all=source.flat(5)
   return {body:all.filter(p=>!p.articulation),joints:all.filter(p=>p.articulation).map(p=>p.articulation)}
 }
+// During an edit keep the actual JS parent, even if another prop is moved,
+// removed or given the same name. Persist only its slot in this snapshot.
+// A parked assembly travels with undoRemoval, outside the active fleet.
+const mounts = (() => {
+  const links=new Map()
+  const before=new Set([...w.props,...w.removed])
+  const prior=new Set(w.environment.motion??[])
+  const start=new WeakMap()
+  const lifted=new WeakSet()
+  function remember(p) {
+    if(!before.has(p)&&!start.has(p))
+      start.set(p,{p,x:p.x,z:p.z,...settings(p)})
+  }
+  // Preserve the old pivot even if the restoring edit also moves the prop.
+  for(const p of w.removed) for(const m of p.parked??[])
+    links.set(m,{p,x:p.x,z:p.z,...settings(p)})
+  function link(m,p) {
+    if(!w.props.includes(p) || p.asset!=="custom" || !m.pinned)
+      throw Error("Mount a single-point motion on a craft prop.")
+    if(links.get(m)?.p===p)return
+    links.set(m,{p,x:p.x,z:p.z,...settings(p)})
+  }
+  function unlink(m) { links.delete(m) }
+  function markLift(m) { lifted.add(m) }
+  function settings(p) {
+    return {yaw:p.finish?.yaw??0,scale:p.finish?.scale??1,lift:p.finish?.lift??0}
+  }
+  for(const m of w.environment.motion??[]) if(m.mount!=null) link(m,w.props[m.mount])
+  function finish() {
+    if(!w.environment.motion)return
+    w.environment.motion=w.environment.motion.filter(m=>{
+      let parent=links.get(m)
+      if(!parent&&!prior.has(m)&&m.pinned&&m.attach!==false) {
+        // A second, non-colliding assembly authored exactly at a fresh
+        // craft's pivot belongs to that craft, even when created first.
+        const [x,,z]=m.route[0]
+        const same=w.props.filter(p=>!before.has(p)&&p.asset==="custom"&&(
+          (p.x===x&&p.z===z)||(start.get(p)?.x===x&&start.get(p)?.z===z)))
+        if(same.length===1&&m.solid===false){
+          const p=same[0], origin=start.get(p)
+          parent=origin?.x===x&&origin?.z===z ? origin : {p,x,z,...settings(p)}
+        }
+      }
+      delete m.attach
+      delete m.mount
+      if(!m.pinned||!parent)return true
+      const {p}=parent
+      const end=settings(p), scale=end.scale/parent.scale
+      const yaw=end.yaw-parent.yaw, angle=yaw*Math.PI/180
+      if(p.x!==parent.x||p.z!==parent.z||yaw!==0||scale!==1||end.lift!==parent.lift){
+        const [x,y,z]=m.route[0], dx=x-parent.x, dz=z-parent.z
+        const u=p.x+scale*(Math.cos(angle)*dx+Math.sin(angle)*dz)
+        const v=p.z+scale*(Math.cos(angle)*dz-Math.sin(angle)*dx)
+        const h=end.lift+(y-parent.lift)*scale
+        m.route=[[u,h,v],[u,h,v+.02]]
+        m.scale=(m.scale??1)*scale
+        m.yaw=(m.yaw??0)+yaw
+        if(scale!==1&&m.lift){
+          m.lift*=scale
+          if(!lifted.has(m))delete m.seconds
+        }
+      }
+      const slot=w.props.indexOf(p)
+      if(slot<0){
+        if(w.removed.includes(p))(p.parked??=[]).push(m)
+        return false
+      }
+      m.mount=slot
+      return true
+    })
+  }
+  return {link,unlink,markLift,remember,finish}
+})()
 function motionRoute(route,options) {
+  options.pinned=false
   if(typeof route==="string"){
     route=route.toLowerCase()
     if(!["street","aisle","bridge"].includes(route))throw Error("Use street, bridge, aisle or an array of points.")
@@ -30,6 +104,7 @@ function motionRoute(route,options) {
   if(path.length===1){
     const [x,y,z]=path[0]
     path.push([x,y,z+.02])
+    options.pinned=true
     options.speed=0
   }
   return path
@@ -60,6 +135,9 @@ function animate(name,source,route="aisle",options={}){
     speed:outside?trainBody?7:4:1.25,travel:outside||route==="aisle"?"shuttle":"once",
     rails:track,...settings,...parts,name:name.trim(),route
   }
+  if(settings.mount===false) next.attach=false
+  else if(settings.mount!=null) mounts.link(next,settings.mount)
+  delete next.mount
   if(!w.environment.motion)w.environment.motion=[]
   w.environment.motion[i<0?w.environment.motion.length:i]=next
   if(see&&!edits.some(e=>e.kind==="roam"))watch(name)
@@ -72,10 +150,31 @@ function retime(name,patch) {
   checkWireSolid(update.parts??update.body??m.body,update)
   const see=update.watch
   delete update.watch
+  const hasMount=Object.hasOwn(update,"mount")
+  const mount=update.mount
+  delete update.mount
   if(update.route!==undefined)update.route=motionRoute(update.route,update)
+  if(m.pinned&&update.route===undefined&&update.lift!==undefined){
+    update.seconds??=Math.min(1.5,Math.max(.16,Math.abs(update.lift-(m.lift??0))*.38))
+  }
+  if(m.pinned&&update.route===undefined&&update.speed!==undefined) {
+    update.rate=update.speed
+    delete update.speed
+  }
   if(update.parts!==undefined){Object.assign(update,motionBody(update.parts));delete update.parts}
   if(update.name!==undefined)throw Error("Keep the same motion name.")
+  if(update.lift!==undefined||update.seconds!==undefined)mounts.markLift(m)
   Object.assign(m,update)
+  if(update.route!==undefined&&!m.pinned)mounts.unlink(m)
+  if(hasMount){
+    if(mount===false||mount===null){
+      mounts.unlink(m)
+      m.attach=false
+    }else if(mount!==undefined){
+      mounts.link(m,mount)
+      delete m.attach
+    }
+  }
   if(see)watch(name)
 }
 function reshapeMotion(name,fn){
@@ -152,6 +251,11 @@ function tesseract({center=[0,1.65,0],scale=.51,radius=.019,distance=3.5,
     for(const m of [1,2,4,8]) if(i&m)edges.push([i^m,i,rgb(colors[m===8?2:i&8?1:0])])
   }
   return hyperwire(vertices,edges,planes,center,scale,radius,distance)
+}
+
+// Both sides share +X. With +Z forward the tread moves back at the floor.
+function rollingWheel(finish,pivot,r,{axis=[1,0,0],solid=true,mounted=true,...style}={}) {
+    return joint(wheel(finish,pivot,r,{...style,axis}),{pivot,axis,roll:r,solid,mounted});
 }
 
 // Shared module, one tooth facing a gap, equal and opposite pitch-line

@@ -11,6 +11,11 @@ use anyhow::{Result, ensure};
 
 const LIMIT: usize = 12;
 
+// Value equality alone cannot tell a replacement from the object it replaced.
+fn same_props(a: &[Prop], b: &[Prop]) -> bool {
+    a == b && Prop::same_contacts(a, b)
+}
+
 #[derive(Default)]
 pub(crate) struct History {
     undo: Vec<Step>,
@@ -25,6 +30,7 @@ struct Step {
     paid: i32,
     mixed: bool,
     attached: crate::queue::Attached,
+    poses: Vec<crate::transit::ActuatorPose>,
 }
 
 #[derive(Clone)]
@@ -42,21 +48,27 @@ enum Field {
 }
 
 impl Step {
-    fn capture(old: &Mood, c: &Change) -> Self {
+    fn capture(old: &Mood, fleet: &crate::transit::Fleet, c: &Change) -> Self {
         let next = &c.w;
         let mut fields = Vec::new();
+        let poses = if old.environment.motion != next.environment.motion {
+            fleet.capture_actuators(&old.environment.motion, &next.environment.motion)
+        } else {
+            Vec::new()
+        };
         if old.environment != next.environment {
             fields.push(Field::Environment(Box::new(old.environment.clone())));
         }
-        // Pressure can move fixtures only after the wall opening commits.
-        let blast = c
-            .edits
-            .iter()
-            .any(|e| matches!(e, crate::data::Edit::Blast { .. }));
-        if old.fixes != next.fixes || blast {
+        // Motion can change seats and table settings after staging. The
+        // commit discards unchanged fields and never replays the force.
+        let moves_objects = c.edits.iter().any(|e| e.force_point().is_some());
+        if old.fixes != next.fixes || moves_objects {
             fields.push(Field::Fixtures(old.fixes.clone()));
         }
-        if old.props != next.props || blast {
+        if !same_props(&old.props, &next.props)
+            || !same_props(&old.removed, &next.removed)
+            || moves_objects
+        {
             fields.push(Field::Props(old.props.clone(), old.removed.clone()));
         }
         if old.cuts != next.cuts {
@@ -94,6 +106,7 @@ impl Step {
             mixed,
             paid: 0,
             attached: Default::default(),
+            poses,
         }
     }
 
@@ -175,18 +188,21 @@ pub(crate) struct Replay {
     pub redo: bool,
     pub prefix: &'static str,
     pub mixed: bool,
+    pub poses: Vec<crate::transit::ActuatorPose>,
 }
 
 impl Game {
     pub fn apply_change(&mut self, mut change: Change, weight: usize) -> Result<(Stage, String)> {
         self.prepare_fractures(&mut change)?;
-        let mut step = Step::capture(&self.mood, &change);
+        let mut step = Step::capture(&self.mood, &self.fleet, &change);
         step.attached.prepare(self, &change.w)?;
         let (stage, line, refundable) = self.apply_recipe(change, weight, None)?;
         step.paid = refundable;
         step.fields.retain(|f| match f {
             Field::Fixtures(before) => before != &self.mood.fixes,
-            Field::Props(before, _) => before != &self.mood.props,
+            Field::Props(before, removed) => {
+                !same_props(before, &self.mood.props) || !same_props(removed, &self.mood.removed)
+            }
             _ => true,
         });
         if matches!(stage, Stage::Applied | Stage::Partial) {
@@ -234,6 +250,7 @@ impl Game {
         }
         .validated(&self.mood, false)?;
         step.attached.prepare(self, &change.w)?;
+        let next_poses = self.fleet.capture_matching(&step.poses);
         let replay = Replay {
             redo,
             prefix: match (redo, step.mixed) {
@@ -243,9 +260,11 @@ impl Game {
                 (true, true) => "Redid only the scenery. Other actions were left alone. ",
             },
             mixed: step.mixed,
+            poses: step.poses.clone(),
         };
         let before = self.r.tension;
         let (_, line, refundable) = self.apply_recipe(change, 0, Some(replay))?;
+        step.poses = next_poses;
         step.attached.exchange(self);
         if redo {
             step.paid = refundable;

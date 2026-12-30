@@ -80,10 +80,14 @@ impl Segment {
             }
             Some(Key::X) => g.equipment.toggle(),
             Some(Key::Q) => ensure!(g.operate(), "Q had no target"),
-            Some(Key::E) => ensure!(
-                g.return_inside() || g.use_fixture(),
-                "E had no scenery target"
-            ),
+            Some(Key::E) => {
+                ensure!(
+                    g.return_inside() || g.use_fixture(),
+                    "E had no scenery target; looking at {}",
+                    g.sightline(2.65).brief(g, 0)
+                );
+                println!("Interact   {}", g.speech);
+            }
             None => (),
         }
         g.input = Input {

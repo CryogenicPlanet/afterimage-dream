@@ -262,7 +262,7 @@ def codex():
                     baseInstructions=persona,
                     developerInstructions=GROUNDING
                     if role != "architect"
-                    else "For a dream request, immediately call rewrite_world without preamble. On success end silently. The game reports the actual effect. If rejected repair once. Answer questions about the simulation concisely.",
+                    else "For a dream request, immediately call rewrite_world without preamble. On success end silently. The game reports the actual effect. On rejection use the diagnostic to correct the entire proposal. Up to 2 repairs. Stop after the first acceptance. Answer questions about the simulation concisely.",
                     dynamicTools=[dict(type="function", **spec)],
                 ),
             )

@@ -40,12 +40,13 @@ function equip(tool){
   edits.push({kind:"equip",tool:tool.trim().toLowerCase()})
 }
 function firearm(options={}) { return {round:{rate:0,impulse:1,...options}} }
-function wield(name,parts,onUse,hold){
+// As in craft, suspend a deliberately floating assembly explicitly.
+function wield(name,parts,onUse,hold,suspended=false){
   if(onUse?.round) hold??={}
   else if (typeof onUse !== "string" || !onUse.trim())throw Error("Pass firearm() or a JavaScript action body as the third argument to wield.")
   // Keep one design budget. Each joint owns the run of pieces before
   // the next joint and turns in its parent's original model coordinates.
-  const design={name,parts:[],suspended:true}, joints=[]
+  const design={name,parts:[],suspended}, joints=[]
   function collect(source,parent){
     const group=motionBody(source)
     if(!Array.isArray(group.body)||!group.body.length)
@@ -66,11 +67,21 @@ function wield(name,parts,onUse,hold){
 // reaches something, even if its creator has put the tool away.
 function launch(options,onImpact) {
   if(typeof onImpact!=="string" || !onImpact.trim()) throw Error("Use launch(options, 'JS on contact').")
-  const point=p=>p==null?undefined:{x:p.x,y:p.y,z:p.z}
+  const point=p=>{
+    if (p==null)return undefined
+    if(Array.isArray(p)){
+      if(p.length!==3)throw Error("Launch points need [x,y,z].")
+      return {x:p[0],y:p[1],z:p[2]}
+    }
+    return {x:p.x,y:p.y,z:p.z}
+  }
   edits.push({kind:"launch",payload:{speed:18,gravity:0.08,life:4,bounces:0,radius:0.055,color:0xffad57,trail:"orb",...options,from:point(options?.from),to:point(options?.to),onImpact}})
 }
 function blast({x,y,z,normal},radius=3,force=1){
   edits.push({kind:"blast",wave:{x,y,z,normal,radius,force}})
+}
+function impulse({x,y,z,normal,direction},force=1,radius=1,axis=direction) {
+  edits.push({kind:"impulse",push:{at:{x,y,z},normal,direction:axis,force,radius}})
 }
 function fracture({x,y,z},radius=1.55){ edits.push({kind:"fracture",x,y,z,radius}) }
 function unequip(){ edits.push({kind:"equip",tool:null}) }
@@ -374,27 +385,76 @@ function restoreFixture(id){
 // Match objects by reference across one rule. A newly created or relocated
 // twin can have the same name and coordinates as a removed prop.
 const propOrigins = (() => {
-  const before = new Map([...w.props,...w.removed].map((p,i)=>[p,i]))
-  return () => [...w.props,...w.removed].map(p=>before.get(p))
+  const before = new Map([...w.props,...w.removed].map((p,i)=>[p,{i,control:p.mechanism}]))
+  return () => [...w.props,...w.removed].map(p=>{
+    const old=before.get(p)
+    return [old?.i??null,old?.control===p.mechanism]
+  })
 })()
+// A label and callbacks travel with the same JS prop across edits. Only
+// serializable data crosses ticks. Each use runs in a fresh bounded realm.
+function interact(prop,options) {
+  if(!w.props.includes(prop))throw Error("Bind a control to craft(), create() or nearestProp().")
+  if(options===null)delete prop.mechanism
+  else {
+    if(typeof options!=="object"||Array.isArray(options))throw Error("Expected interaction settings.")
+    prop.mechanism={state:0,...options}
+  }
+  return prop
+}
+function controlAt(slot) {
+  const prop=w.props[slot]
+  const current=()=>{
+    if(!prop.mechanism)throw Error("This prop no longer has a control.")
+    return prop.mechanism
+  }
+  return Object.freeze({
+    get name(){return prop.design?.name??prop.asset},
+    get x(){return prop.x},get z(){return prop.z},
+    get state(){return current().state},set state(v){
+      const m=current()
+      if(!Number.isInteger(v)||v<0||v>65535)throw Error("Control state must be an integer from 0 to 65535.")
+      m.state=v
+    },
+    get label(){return current().label},set label(v){current().label=v}
+  })
+}
 function bindImpactProp(hit,binding) {
   if(!binding)return
   const {x,z}=hit, target={...hit.aimedProp}, struck=w.props[binding.slot]
+  const origin=struck?[struck.x,struck.z]:null
+  const prior=new Map(w.props.map(p=>[p,[p.x,p.z]]))
   const remove=removeProp, nearest=nearestProp
+  const matches=(p,name)=>p.asset===name||p.design?.name===name
+  // Respect a different prop explicitly created or moved onto the exact
+  // coordinates during this rule once the struck prop has left them.
+  const replacement=(name,u,v)=>{
+    if(struck&&w.props.includes(struck)&&matches(struck,name)&&struck.x===origin[0]&&struck.z===origin[1])return null
+    return w.props.find(p=>{
+      if(p===struck||!matches(p,name)||p.x!==u||p.z!==v)return false
+      const was=prior.get(p)
+      return !was||was[0]!==u||was[1]!==v
+    })??null
+  }
   // Keep the old address in nearest searches, including rounded coordinates.
   // An edit aimed more closely at another prop still selects that prop.
   const aimed=(name,u,v)=>(name===target.name || name===binding.asset)
     && Number.isFinite(+u) && Number.isFinite(+v)
     && ((+u===x && +v===z) || nearest(name,u,v,target)===target)
-  removeProp=(asset,u,v)=>{
-    if(!aimed(asset,u,v))return remove(asset,u,v)
-    const i=w.props.indexOf(struck)
+  const drop=p=>{
+    const i=p?w.props.indexOf(p):-1
     if(i<0)return
     w.removed.push(w.props.splice(i,1)[0])
     if(w.removed.length>60)w.removed.shift()
   }
+  removeProp=(asset,u,v)=>{
+    if(!aimed(asset,u,v))return remove(asset,u,v)
+    drop(replacement(asset,+u,+v)??struck)
+  }
   nearestProp=(asset,u,v)=>{
     if(!aimed(asset,u,v))return nearest(asset,u,v)
+    const rep=replacement(asset,+u,+v)
+    if(rep)return rep
     if(!w.props.includes(struck))throw Error("The struck prop is gone.")
     return struck
   }
@@ -410,11 +470,13 @@ function nearestProp(name,x,z,best=null) {
 }
 function moveProp(name,x,z,toX,toZ){
   const p=nearestProp(name,x,z)
+  mounts.remember(p)
   p.x=toX
   p.z=toZ
 }
 function styleProp(name,x,z,patch){
   const p=nearestProp(name,x,z)
+  mounts.remember(p)
   if(patch===null){delete p.finish;return}
   const finish={...p.finish,...patch}
   if(finish.color!==undefined)finish.color=rgb(finish.color)

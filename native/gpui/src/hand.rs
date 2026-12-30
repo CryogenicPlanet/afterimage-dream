@@ -6,7 +6,7 @@ mod brace;
 mod extinguisher;
 mod fittings;
 mod form;
-pub(crate) use fittings::fit as finish_design;
+pub(crate) use fittings::{fit as finish_design, socket};
 mod glove;
 mod hammer;
 mod lantern;

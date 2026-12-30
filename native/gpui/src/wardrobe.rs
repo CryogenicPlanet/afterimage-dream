@@ -205,6 +205,10 @@ struct Rig<'a> {
     base: Mat4,
 }
 
+fn carries_flute(id: usize) -> bool {
+    id >= 8 && id % 4 == 3
+}
+
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -580,7 +584,7 @@ impl Wardrobe {
         } else {
             0.087 + 0.015 * weight
         };
-        let lid = if m.gesture == Pose {
+        let lid = if m.gesture == Pose || m.alarm {
             rest_lid
         } else {
             rest_lid + (1. - rest_lid) * (1. - (blink - 0.102).abs() / 0.101).max(0.).powf(1.16)
@@ -646,9 +650,7 @@ impl Wardrobe {
             .filter(|r| responsive && (r.look > 0. || sit > 0.))
             .or_else(|| (responsive && m.swing != 0.).then(|| flinch::fight(m.swing)));
         let grief = flinch::Grief::sample(reaction, time, sit);
-        if let Some(r) = reaction {
-            rig.flinch(id, m, r, grief);
-        }
+        let reflex = reaction.map(|r| rig.flinch(id, m, r, grief, time));
         let mut targets = [None, None];
         let mut held = None;
         let mut grip = |item: Held, q: Vec3, offsets: [Option<Vec3>; 2], tilt: f32| {
@@ -658,6 +660,8 @@ impl Wardrobe {
             ));
             targets = offsets.map(|o| o.map(|v| body.transform_point3(q + v)));
         };
+        let flute = vec3(0.114, 1.097 + sway, 0.255);
+        let flute_grip = vec3(0.019, 0., 0.);
         match m.gesture {
             Duet => {
                 let dir = heading(show.yaw);
@@ -688,7 +692,7 @@ impl Wardrobe {
                     [
                         (m.gesture == Toast)
                             .then(|| vec3(-0.24 + 0.08 * weight, 1.031 + sway, 0.244) - q),
-                        Some(vec3(0.019, 0., 0.)),
+                        Some(flute_grip),
                     ],
                     0.,
                 );
@@ -754,19 +758,13 @@ impl Wardrobe {
                 ],
                 0.43,
             ),
-            _ if id >= 8
-                && id % 4 == 3
+            _ if carries_flute(id)
                 && !m.alarm
                 && m.gait < 0.05
                 && m.dance < 0.01
                 && m.gesture != Pose =>
             {
-                grip(
-                    Held::Flute,
-                    vec3(0.114, 1.097 + sway, 0.255),
-                    [None, Some(vec3(0.019, 0., 0.))],
-                    0.,
-                )
+                grip(Held::Flute, flute, [None, Some(flute_grip)], 0.)
             }
             _ => {}
         }
@@ -822,8 +820,11 @@ impl Wardrobe {
         if let Some(b) = boundary {
             rig.palms_out(b, m);
         }
-        if let Some(r) = reaction.filter(|_| m.gesture != Piano) {
-            rig.cover_face(id, r, prop, grief, m);
+        if let Some(flinch) = reflex.filter(|_| m.gesture != Piano) {
+            rig.cover_face(flinch, prop, grief, m);
+            if carries_flute(id) && prop.is_none() && sit == 0. {
+                rig.release_flute(flinch, m, time, body.transform_point3(flute + flute_grip));
+            }
         }
         let skirt = actor.parts.iter().any(|p| p.kind == "dress");
         if m.burning() || m.collapse > 0. || impact.is_some() {

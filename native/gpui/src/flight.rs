@@ -13,15 +13,24 @@ use crate::{
 use anyhow::{Result, ensure};
 use glam::{EulerRot, Quat, Vec3, Vec3Swizzles, vec3};
 use serde::Deserialize;
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
 mod blast;
 mod brass;
+mod impulse;
+#[cfg(test)]
+mod impulse_tests;
 mod streak;
 pub(crate) use blast::{Burst, Wave};
+pub(crate) use impulse::{Impulse, Push};
 pub(crate) use streak::crystallize;
 
 const LIMIT: usize = 12;
+// Physical contacts are sampled immediately. Dispatch unusually dense
+// ricochets in deterministic order without evaluating dozens of JS rules
+// in a single physics step. One ordinary volley resolves in the same step.
+const IMPACTS_PER_STEP: usize = 4;
+type Impacts = VecDeque<(Option<String>, Collision)>;
 const TRACE: usize = 24;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -107,14 +116,27 @@ struct Collision {
     hit: Sight,
     point: serde_json::Value,
     prop: Option<(Arc<()>, String)>,
+    response: Option<Arc<()>>,
+    ignition: Option<crate::fire::Ignition>,
 }
 
 impl Collision {
     fn capture(g: &Game, hit: Sight, uses: u32, age: f32) -> Self {
         let mut point = hit.brief(g, uses);
         point["seconds"] = age.into();
-        let prop = hit.prop(g).map(|p| (p.instance.clone(), p.asset.clone()));
-        Self { hit, point, prop }
+        let receiver = hit.prop(g);
+        let prop = receiver.map(|p| (p.instance.clone(), p.asset.clone()));
+        let response = receiver
+            .and_then(|p| p.mechanism.as_ref()?.impact_binding())
+            .cloned();
+        let ignition = crate::fire::Ignition::capture(g, &hit);
+        Self {
+            hit,
+            point,
+            prop,
+            response,
+            ignition,
+        }
     }
 }
 
@@ -134,6 +156,7 @@ struct Moving {
 #[derive(Default)]
 pub(crate) struct Flight {
     moving: Vec<Moving>,
+    pending: Impacts,
     pub(crate) brass: brass::Brass,
     launches: u64,
     pub bursts: Vec<Burst>,
@@ -272,6 +295,7 @@ impl Game {
         self.world.flight.contact = at;
         let result = run(self);
         self.world.flight.contact = None;
+        self.world.fire.ignition = None;
         self.world.flight.physical = false;
         result
     }
@@ -284,7 +308,7 @@ impl Game {
     ) -> Result<()> {
         if !edits
             .iter()
-            .any(|e| matches!(e, Edit::Launch { .. } | Edit::Blast { .. }))
+            .any(|e| matches!(e, Edit::Launch { .. }) || e.force_point().is_some())
         {
             return Ok(());
         }
@@ -317,16 +341,13 @@ impl Game {
                         |p| p.p().xz(),
                     )
                 }
-                Edit::Blast { wave } => {
-                    if !detaching
-                        && setup.is_none()
-                        && self.world.flight.contact == Some(wave.point())
-                    {
+                _ => {
+                    let Some(p) = e.force_point() else { continue };
+                    if !detaching && setup.is_none() && self.world.flight.contact == Some(p) {
                         continue;
                     }
-                    wave.point().xz()
+                    p.xz()
                 }
-                _ => continue,
             };
             ensure!(
                 !detaching && view.is_none_or(|trip| !trip.detached()),
@@ -338,7 +359,8 @@ impl Game {
         }
         ensure!(
             n == 0
-                || (n <= 4
+                || (n <= IMPACTS_PER_STEP
+                    && self.world.flight.pending.is_empty()
                     && self
                         .world
                         .flight
@@ -427,20 +449,32 @@ impl Game {
         }
     }
 
-    fn land(&mut self, code: &str, collision: Collision) -> Result<String> {
-        let Collision { hit, point, prop } = collision;
+    fn land(&mut self, code: &str, collision: &Collision) -> Result<String> {
+        let Collision {
+            hit,
+            point,
+            prop,
+            ignition,
+            ..
+        } = collision;
+        self.world.fire.ignition = ignition.clone();
         let binding = prop
+            .as_ref()
             .map(|(id, asset)| {
                 let slot = self
                     .mood
                     .props
                     .iter()
-                    .position(|p| Arc::ptr_eq(&p.instance, &id));
+                    .position(|p| Arc::ptr_eq(&p.instance, id));
                 serde_json::json!({ "slot": slot, "asset": asset })
             })
             .unwrap_or_default();
         let action = format!("const hit={point};\nbindImpactProp(hit,{binding});\n{code}");
-        let (change, frost) = Change::at_contact(self, &action, !matches!(hit.contact, Hit::Air))?;
+        self.resolve_contact(&action, hit)
+    }
+
+    pub(crate) fn resolve_contact(&mut self, action: &str, hit: &Sight) -> Result<String> {
+        let (change, frost) = Change::at_contact(self, action, !matches!(hit.contact, Hit::Air))?;
         ensure!(
             change.deferred.is_none()
                 && !change
@@ -477,25 +511,25 @@ impl Game {
             b.age += DT;
         }
         f.bursts.retain(|b| b.age < 2.25);
-        if f.moving.is_empty() {
+        if f.moving.is_empty() && f.pending.is_empty() {
             return;
         }
         let mut moving = std::mem::take(&mut f.moving);
         // Resolve a tick against one consistent pre-impact scene. A hole
         // opened by a simultaneous impact is traversable next tick.
-        let mut pending = Vec::new();
+        let mut pending = std::mem::take(&mut f.pending);
         for p in &mut moving {
             if p.tail_age > 0. {
                 p.tail_age += DT;
                 continue;
             }
             let contact = p.blocked.take().or_else(|| {
-                p.advance(self)
+                p.advance(self, &mut pending)
                     .map(|hit| Collision::capture(self, hit, p.spec.uses(), p.age))
             });
             if let Some(contact) = contact {
                 p.tail_age = 0.0001;
-                pending.push((std::mem::take(&mut p.spec.on_impact), contact));
+                pending.push_back((Some(std::mem::take(&mut p.spec.on_impact)), contact));
             }
         }
         // Budget lingering visuals independently of anything still in flight.
@@ -518,7 +552,11 @@ impl Game {
             true
         });
         self.world.flight.moving = moving;
-        for (rule, collision) in pending {
+        self.world.flight.pending = pending;
+        for _ in 0..IMPACTS_PER_STEP {
+            let Some((rule, collision)) = self.world.flight.pending.pop_front() else {
+                break;
+            };
             let hit = &collision.hit;
             // An airburst belongs to this layer only inside its bounds.
             let at = hit.surface_point().or_else(|| {
@@ -527,8 +565,39 @@ impl Game {
                     .is_none_or(|room| room.contains(hit.at.xz().into()))
                     .then_some(hit.at)
             });
-            let result = self.contact_rule(at, |game| game.land(&rule, collision));
-            let line = result.unwrap_or_else(|e| format!("Contact · {e}"));
+            let mut line = match rule {
+                Some(rule) => self
+                    .contact_rule(at, |game| game.land(&rule, &collision))
+                    .unwrap_or_else(|e| format!("Contact · {e}")),
+                None => String::new(), // A rebound still strikes a switch.
+            };
+            // An earlier callback can move the receiver or change its state.
+            // A newly installed handler must wait for its own first contact.
+            if let (Some((id, asset)), Some(binding)) = (collision.prop, collision.response)
+                && self.mood.props.iter().any(|p| {
+                    Arc::ptr_eq(&id, &p.instance)
+                        && p.asset == asset
+                        && p.mechanism
+                            .as_ref()
+                            .and_then(|m| m.impact_binding())
+                            .is_some_and(|live| Arc::ptr_eq(live, &binding))
+                })
+                && let Some(text) = self.activate_prop_at(
+                    &id,
+                    hit,
+                    collision.point,
+                    crate::mechanism::Action::Projectile,
+                    collision.ignition,
+                )
+            {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(&text);
+            }
+            if line.is_empty() {
+                continue;
+            }
             self.record("Impact", &line);
             self.say(line, 2.);
         }
@@ -550,7 +619,7 @@ impl Moving {
         }
         self.path.push(p);
     }
-    fn advance(&mut self, g: &Game) -> Option<Sight> {
+    fn advance(&mut self, g: &Game, pending: &mut Impacts) -> Option<Sight> {
         let dt = DT.min(self.spec.life - self.age);
         self.age += dt;
         let mut a = *self.path.last()?;
@@ -572,6 +641,16 @@ impl Moving {
                     || hit.normal == Vec3::ZERO
                 {
                     return Some(hit);
+                }
+                if hit
+                    .prop(g)
+                    .and_then(|p| p.mechanism.as_ref())
+                    .is_some_and(|m| m.reacts_to_impact())
+                {
+                    pending.push_back((
+                        None,
+                        Collision::capture(g, hit.clone(), self.spec.uses(), self.age),
+                    ));
                 }
                 self.spec.bounces -= 1;
                 self.velocity = self.velocity.reflect(hit.normal) * 0.73;

@@ -3,7 +3,9 @@
 function craft(name,x,z,parts,suspended=false) {
     const pieces=parts.flat(3);
     if (!suspended && pieces.length<=48) fitStands(pieces);
-    w.props.push({asset:"custom",x,z,design:{name,parts:pieces,suspended}});
+    const p={asset:"custom",x,z,design:{name,parts:pieces,suspended}};
+    w.props.push(p);
+    return p;
 }
 // Preserve the common axis of turned pieces only while composing a recipe.
 // No JS metadata is retained by the renderer.
@@ -93,6 +95,15 @@ function piece(finish,at,form,angles) {
     const material=({iron:"metal",rubber:"ink",ivory:"porcelain"})[type]||type;
     return {finish:material,color,at,form,angles};
 }
+// Name the parts that shine. styleProp's glow then powers them alone, in
+// their own colour. At 0 they keep the finish they were made with.
+function lit(parts,glow=0) {
+    for(const p of [parts].flat(4)) {
+        if(!p?.form)throw Error("Wrap the parts that shine, e.g. lit(oval('glass#FFD9A0',[0,1.2,0],[.1,.1,.1])).")
+        p.glow=glow;
+    }
+    return parts;
+}
 function box(finish,at,size,bevel=0.01,angles) {
     return piece(finish,at,{kind:"box",size,bevel},angles);
 }
@@ -146,6 +157,31 @@ function grid(uSteps,vSteps,fn) {
 }
 function sheet(finish,rows,thickness=.006,at=[0,0,0],angles) {
     return piece(finish,at,{kind:"sheet",rows,thickness},angles);
+}
+// Periodic samples omit the duplicate endpoint. Return ordinary XY arrays
+// so a contour can be reused as another piece's outline or opening.
+function contour(n,fn) {
+    if(!Number.isInteger(n)||n<3||n>192)throw Error("Use 3–192 contour points.");
+    return Array.from({length:n},(_,i)=>{
+        const p=fn(2*Math.PI*i/n,i);
+        if(!projectionPoint(p,2))throw Error("Return an [x,y] point for every contour angle.");
+        return p.map(v=>Math.round(v*1e5)/1e5);
+    });
+}
+function extrude(finish,outline,options={}) {
+    if(!options||typeof options!=="object"||Array.isArray(options)||
+        Object.keys(options).some(k=>!["holes","thickness","bevel","at","angles"].includes(k)))
+        throw Error("Use extrude(finish,outline,{holes,thickness,bevel,at,angles}).");
+    const {holes=[],thickness=.04,bevel=0,at=[0,0,0],angles}=options;
+    if(!Array.isArray(holes)||holes.length>16||![outline,...holes].every(r=>
+        Array.isArray(r)&&r.length>=3&&r.length<=192&&[...r].every(p=>projectionPoint(p,2)))||
+        holes.reduce((sum,r)=>sum+r.length,outline.length)>192)
+        throw Error("Use XY loops of at least 3 points, up to 16 holes and 192 points total.");
+    if(!Number.isFinite(thickness)||thickness<.002||thickness>6||!Number.isFinite(bevel)||bevel<0||bevel>1)
+        throw Error("Use extrusion thickness .002–6 and bevel 0–1 metres.");
+    if(!projectionPoint(at,3)||(angles!==undefined&&!projectionPoint(angles,3)))
+        throw Error("Pass at and angles as [x,y,z] triples.");
+    return piece(finish,at,{kind:"extrude",outline,holes,thickness,bevel},angles);
 }
 function radial(repeat,orbit,part) {
     if(Array.isArray(part))return part.map(p=>radial(repeat,orbit,p));
@@ -214,6 +250,97 @@ function loft(finish,rows,{ribs=0,trim=finish,thickness=.006,radius=Math.max(.00
     for(const path of [rows[0],rows[h],column(0),column(w)])parts.push(rod(trim,path,edge));
     for(const y of [0,h])for(const x of [0,w])parts.push(oval(trim,rows[y][x],[d,d,d]));
     for(let j=1;j<=ribs;j++)parts.push(rod(trim,column(Math.round(j*w/(ribs+1))),radius));
+    return parts;
+}
+
+// A pair of half loops puts both joins on straight chords. Their midpoints
+// give matching sheet normals and tube end planes, even on a leaning hull.
+function vessel(finish,profile,{thickness=.02,inside=finish,trim=finish,ribs=0,through=false,at=[0,0,0],angles}={}) {
+    if(!Array.isArray(profile)||profile.length<2||profile.length>8||
+       !Number.isFinite(thickness)||thickness<.004||thickness>.15||typeof through!=="boolean"||
+       ![finish,inside,trim].every(s=>typeof s==="string"&&s.trim())||
+       !projectionPoint(at,3)||at.some(v=>Math.abs(v)>7)||
+       angles!==undefined&&(!projectionPoint(angles,3)||angles.some(v=>Math.abs(v)>360)))
+        throw Error("Use 2–8 vessel rows, thickness .004–.15, finish names, XYZ placement and angles within ±360.");
+    if(!Number.isInteger(ribs)||ribs<0||ribs>12||ribs%2)
+        throw Error("Use an even number of ribs from 0 to 12.");
+    const lip=.68*thickness,last=profile.length-1,lined=inside!==finish;
+    const round=v=>Math.round(v*1e4)/1e4;
+    const rows=Array.from(profile,(row,i)=>{
+        if(!Array.isArray(row)||row.length<3||row.length>6||!projectionPoint(row,row.length))
+            throw Error("Use [y,halfX,halfZ,roundness=1,offsetX=0,offsetZ=0].");
+        const [y,w,d,p=1,x=0,z=0]=row;
+        if(Math.abs(y)>7||Math.min(w,d)<2*thickness||Math.max(w,d)>5||
+           Math.abs(x)+w>7||Math.abs(z)+d>7||p<.2||p>1||
+           i&&y-profile[i-1][0]<.004+(i===1?lip:0)+(i===last?lip:0)-1e-9)
+            throw Error("Use rising y, room for both lips, radii ≥ twice the thickness and roundness .2–1.");
+        return [y+(i===0?lip:i===last?-lip:0),w,d,p,x,z];
+    });
+    // Split long diagonal spans to reduce how far the sheet's
+    // axis-aligned collision boxes reach into the opening.
+    const tilted=angles&&(angles[0]%180||angles[2]%180)&&angles.some(a=>a%90);
+    // Don't spend the sampling budget on redundant straight sections.
+    if(tilted)for(let i=rows.length-2;i>0;i--)
+        if(rows[i].every((v,k)=>!k||v===rows[i-1][k]&&v===rows[i+1][k]))rows.splice(i,1);
+    const span=(a,b)=>Math.hypot(tilted?b[0]-a[0]:0,b[4]-a[4],b[5]-a[5])/
+        Math.min(a[1]+b[1],a[2]+b[2]);
+    while(rows.length<(lined?9:17)){
+        const gaps=rows.slice(1).map((b,i)=>span(rows[i],b));
+        const i=gaps.indexOf(Math.max(...gaps));
+        if(gaps[i]<=.72)break;
+        rows.splice(i+1,0,rows[i].map((v,k)=>(v+rows[i+1][k])/2));
+    }
+    // Each sheet gets 32 boxes. Share a straight chord every three spans
+    // on long bores. An odd arc count places the centre on a cell boundary.
+    const cuts=span(rows[0],rows.at(-1))>2.5?Math.floor((rows.length-3)/3):0;
+    const cost=rows.length+2*cuts+(lined&&!through?1:0);
+    const n=2*Math.min(10,Math.floor((lined?64:112)/cost))-1;
+    const delta=(a,b)=>a.map((v,k)=>v-b[k]);
+    const parts=[],base=[];
+    const panel=(paint,surface,t)=>{
+        for(let i=0;i<cuts;i++){
+            const seam=surface[4].map((q,j)=>q.map((v,k)=>round(v+surface[3][j][k])/2));
+            parts.push(sheet(paint,[...surface.slice(0,4),seam],t,at,angles));
+            surface=[seam,...surface.slice(4)];
+        }
+        parts.push(sheet(paint,surface,t,at,angles));
+    };
+    const rail=(path,r)=>parts.push({...rod(trim,path,r),at,angles});
+    for(const side of [1,-1]){
+        const wall=rows.map(([y,w,d,p,x,z])=>{
+            const power=v=>Math.sign(v)*Math.abs(v)**p, width=w/Math.cos(Math.PI/(2*n))**p;
+            const arc=Array.from({length:n},(_,j)=>{
+                const a=(j-(n-1)/2)*Math.PI/n;
+                return [x+width*power(Math.sin(a)),y,z+side*d*power(Math.cos(a))];
+            });
+            return [[x-w,y,z],...arc,[x+w,y,z]].map(q=>q.map(round));
+        });
+        if(!lined)panel(finish,wall,thickness);
+        // Split the wall on its midsurface. Follow the sheet's actual
+        // normals, so the lining stays inside even at a steep flare.
+        else for(const sign of [1,-1]){
+            const skin=wall.map((row,i)=>row.map((q,j)=>{
+                // Keep the joining chords straight after offsetting each layer.
+                const k=j===1?0:j===n?n+1:j;
+                const [u,,v]=delta(row[k+1]??row[k],row[k-1]??row[k]);
+                const [a,b,c]=delta(wall[i+1]?.[k]??row[k],wall[i-1]?.[k]??row[k]);
+                const normal=[-v*b,v*a-u*c,u*b],scale=side*sign*thickness/(4*Math.hypot(...normal));
+                return q.map((x,k)=>round(x+scale*normal[k]));
+            }));
+            panel(sign>0?finish:inside,skin,thickness/2);
+        }
+        // The 10- and 5-sided horizontal tubes reach cos(π/10) of their radius in Y.
+        for(const i of [0,rows.length-1])rail(wall[i],lip/Math.cos(Math.PI/10));
+        for(let i=1;i<ribs;i+=2){
+            const t=.5+n*i/ribs,j=Math.floor(t);
+            rail(wall.map(row=>row[j].map((v,k)=>round(v+(t-j)*(row[j+1][k]-v)))),.63*thickness);
+        }
+        base.push(wall[0].slice(1,-1));
+    }
+    if(!through)for(const sign of lined?[1,-1]:[0]){
+        const face=base.map(row=>row.map(([x,y,z])=>[x,y-sign*thickness/4,z]));
+        parts.push(sheet(sign<0?inside:finish,face,lined?thickness/2:thickness,at,angles));
+    }
     return parts;
 }
 
@@ -501,6 +628,50 @@ function dialSweep(finish,rows,at,angles) {
     const [a,b]=rows,dx=b[0]-a[0],dy=b[1]-a[1];
     const flip=Math.abs(dx)>.95*Math.hypot(dx,dy);
     return sweep(finish,flip?rows.map(([x,y,z,w,d])=>[x,y,z,d,w]):rows,at,angles);
+}
+
+// Mirror the tread, inset rim and stepped hub across the same axle centre.
+function wheel(finish,at,r,{width,axis=[1,0,0],spokes=5,rim,trim="brass"}={}) {
+    const material=typeof finish==="string"&&finish.split("#")[0];
+    const wood=material==="wood",rubber=["rubber","ink","leather"].includes(material);
+    if(width===undefined)width=Math.max(.02,(wood ? .26 : .62)*r);
+    if(rim===undefined)rim=wood ? "brass" : "metal";
+    if(!projectionPoint(at,3)||!Number.isFinite(r)||r<.04||r>4||
+        !Number.isFinite(width)||width<.02||width>6||
+        !Number.isInteger(spokes)||(spokes!==0&&(spokes<3||spokes>16)))
+        throw Error("Use a wheel centre, radius .04–4 m, width .02–6 m and 0 or 3–16 spokes.");
+    const {angles}=gearPlane(axis),face=[angles[0]-90,angles[1],0],h=width/2;
+    const round=v=>Math.round(v*1e6)/1e6;
+    const band=(paint,side)=>{
+        const rows=side.map(([d,z])=>[round(d*r),round(-z*h)]);
+        rows.push(...rows.slice().reverse().map(([d,z])=>[d,-z]));
+        if(rows[0][0])rows.push(rows[0]);
+        return turn(paint,rows,at,angles);
+    };
+    // A narrow metal tyre binds a wooden felloe. Rubber has a rounded
+    // shoulder and drainage grooves. A hard roller has a flat bearing face.
+    const tread=wood ? [[.68,.5],[.72,.8],[.77,.84],[.82,.76],[.9,.76],[.945,.7]] :
+        rubber ? [[.66,.81],[.7,.95],[.79,1],[.87,.98],[.96,.85],[.995,.7],
+            [1,.54],[.969,.5],[1,.46],[1,.2],[.969,.16],[1,.12]] :
+        [[.66,.82],[.7,.9],[.85,.9],[.88,.98],[.96,.98],[1,.87],[1,.78],[.976,.75],[1,.72]];
+    const parts=[
+        band(finish==="rubber" ? "ink#25252B" : finish,tread),
+        band(rim,wood ? [[.9,.69],[.93,.89],[.97,.9],[1,.77]] :
+            [[.56,.61],[.59,.88],[.63,.96],[.69,.95],[.71,.88],[.68,.75]]),
+        band(rim,[[0,.93],[.13,.93],[.16,.87],[.17,.64],[.215,.5],[.22,.32]]),
+        band(trim,[[0,.988],[.078,.98],[.112,.95],[.116,.89]]),
+        box("ink",at,[.12*r,Math.max(.002,.029*r),width],.001,face)
+    ];
+    const reach=wood ? .71 : .59,web=wood ? finish : rim;
+    if(!spokes)parts.push(band(web,[[.18,.49],[.29,.33],[.46,.32],[reach,.57]]));
+    for(let i=0;i<spokes;i++) {
+        const a=2*Math.PI*i/spokes,curve=wood ? 0 : .19;
+        const row=(d,b,w,z)=>[d*r*Math.cos(a+b),d*r*Math.sin(a+b),0,
+            Math.max(.002,w*r*Math.min(1,8/spokes)),Math.max(.002,z*h)].map(round);
+        parts.push(dialSweep(web,[row(.16,0,.078,.41),row(.65*reach,.74*curve,.048,.25),
+            row(reach,curve,.082,.42)],at,face));
+    }
+    return parts;
 }
 
 // Short 20 degree involute teeth. Give each flank .004 modules of

@@ -55,9 +55,12 @@ pub(super) struct Moving {
 impl Blueprint {
     // Detail only the final mechanical surfaces. Keep section fitting and
     // validation independent of the decorative triangle allowance.
-    pub(super) fn finish_details(&self, body: &mut Asset, groups: &mut [Moving]) {
+    pub(super) fn finish_details(&self, body: &mut Asset, groups: &mut [Moving], reserve: usize) {
         let total = body.triangles() + groups.iter().map(|j| j.mesh.triangles()).sum::<usize>();
-        let mut budget = 105_000usize.saturating_sub(total).min(33_000);
+        let mut budget = 105_000usize
+            .saturating_sub(total)
+            .min(33_000)
+            .saturating_sub(reserve);
         let parts = &self.design.parts;
         let boundary = |i| self.joints.get(i).map_or(parts.len(), |j: &Joint| j.first);
         for (i, group) in groups.iter_mut().enumerate() {

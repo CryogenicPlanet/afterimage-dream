@@ -7,6 +7,7 @@ struct Traffic { base:vec3f, slope:f32, along:vec2f, half:vec2f, lamp:vec4f }
 // All space and lighting calculations use metres and linear radiance.
 struct Satellite { direction:vec4f, tint:vec4f }
 struct Front { point:vec4f, normal:vec4f, detour:array<vec4u,256> }
+struct Practical { center:vec4f, power:vec4f }
 struct Frame {
     vp: mat4x4f,
     inv: mat4x4f,
@@ -45,4 +46,6 @@ struct Frame {
     boulevard:array<vec4f,16>,
     burning: array<vec4f,10>, // seconds of fuel per principal, four per vector
     tears: array<mat3x4f,40>, // bind point and two tangents per principal
+    practicals:array<Practical,4>, // position and reach, linear intensity and source radius
+    contact:vec4f, // centre and occupied half extents of the ground map
 }

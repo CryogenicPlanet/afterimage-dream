@@ -203,21 +203,44 @@ impl Blueprint {
                 .as_ref()
                 .map_or_else(|| crown(&mesh, low, high), |b| b.muzzle),
         );
-        let mut action = None;
-        if matches!(
+        let detailed = matches!(
             &self.hold,
             Some(Hold::Braced {
                 detail: None | Some(true),
                 ..
             })
-        ) {
+        );
+        // Fit the fixed support after the hands and muzzle. Leave animated
+        // clearances and working actions to their own fitters.
+        let support = if !self.design.suspended
+            && joints.is_empty()
+            && matches!(self.on_use, Use::Script(_))
+            && (self.hold.is_none() || detailed)
+        {
+            crate::hand::socket::fit(
+                &self.design.parts,
+                fit.inverse().transform_point3(Vec3::ZERO),
+                span,
+                detailed,
+            )?
+        } else {
+            Asset::default()
+        };
+        ensure!(
+            mesh.triangles() + support.triangles() <= 105_000,
+            "Leave room in the triangle budget for the handle joint."
+        );
+        let mut action = None;
+        if detailed {
             if let Use::Firearm { round } = self.on_use
                 && round.eject.unwrap_or(round.rate > 0.)
             {
                 action = crate::hand::Action::fit(&mesh, fit, tip);
             }
-            self.finish_details(&mut mesh, &mut joints);
+            self.finish_details(&mut mesh, &mut joints, support.triangles());
         }
+        mesh.parts.extend(support.parts);
+        mesh.boxes.extend(support.boxes);
         Ok(Device {
             action,
             tip,
@@ -488,6 +511,7 @@ impl Game {
                 let (name, body) = (device.name.clone(), body.clone());
                 let hit = sight.brief(self, uses);
                 let code = format!("const hit={hit};\n{body}");
+                self.world.fire.ignition = crate::fire::Ignition::capture(self, &sight);
                 let result = self.contact_rule(sight.surface_point(), |game| {
                     game.execute_with_trigger(&code, 1, None, None, Some(trigger))
                         .map(|(line, _)| line)
@@ -503,6 +527,7 @@ impl Game {
                 return;
             }
         }
+        let mut impact = None;
         match tool {
             Some(Tool::Lantern) => {
                 self.equipment.active = !self.equipment.active;
@@ -536,6 +561,22 @@ impl Game {
             }
             Some(Tool::Pistol | Tool::Hammer) | None => {
                 let shot = trigger.is_some();
+                if let Some(prop) = sight.prop(self)
+                    && prop
+                        .mechanism
+                        .as_ref()
+                        .is_some_and(|m| m.reacts_to_impact())
+                {
+                    impact = Some((
+                        prop.instance.clone(),
+                        sight.brief(self, 0),
+                        if shot {
+                            crate::mechanism::Action::Shot
+                        } else {
+                            crate::mechanism::Action::Hammer
+                        },
+                    ));
+                }
                 let impulse = trigger.map_or(1., |(p, _)| p.impulse);
                 if let Some((pulse, nozzle)) = trigger {
                     if let Some(d) = &self.equipment.device
@@ -601,6 +642,9 @@ impl Game {
                     {
                         facts.at(at.xz(), 0.2, "The impact knocks it aside.".into());
                     }
+                    _ if !shot && impact.is_some() => {
+                        facts.at(at.xz(), 0.2, "The hammer strikes the control.".into());
+                    }
                     _ if !shot && sight.prop(self).is_some() => {
                         let p = sight.prop(self).unwrap();
                         let source = format!(
@@ -622,7 +666,9 @@ impl Game {
         }
         let line = self.observe(facts, true, true).0;
         self.record("In hand", &line);
-        self.say(line, 2.);
+        let response =
+            impact.and_then(|(id, point, action)| self.activate_prop(&id, &sight, point, action));
+        self.say(response.unwrap_or(line), 2.);
         self.save_frame();
     }
 }

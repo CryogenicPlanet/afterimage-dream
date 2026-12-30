@@ -372,7 +372,13 @@ impl Game {
         self.mood.gravity != w.gravity
             || self.mood.environment.mezzanine != w.environment.mezzanine
             || self.mood.environment.portals != w.environment.portals
-            || self.mood.props != w.props
+            || self.mood.props.len() != w.props.len()
+            || self
+                .mood
+                .props
+                .iter()
+                .zip(&w.props)
+                .any(|(p, q)| !p.same_body(q))
             || self.mood.fixes != w.fixes
             || self.mood.balcony != w.balcony
             || self.mood.cuts != w.cuts
@@ -380,7 +386,7 @@ impl Game {
     }
     pub(crate) fn staged_hotel(&self, w: &Mood) -> Hotel {
         let mut h = Hotel::stage(&self.dream, w, &self.set);
-        h.resume_chairs(self.step_no);
+        h.resume_chairs(self.step_no, &w.props);
         h.resume_service(self.step_no);
         for d in &mut h.dragons {
             d.fit(
@@ -405,7 +411,7 @@ impl Game {
         );
         Ok(())
     }
-    fn candidate(&self, w: &Mood) -> Result<Hotel> {
+    fn candidate(&self, w: &Mood) -> Result<(Hotel, Routes)> {
         crate::portal::validate(&w.environment.portals, self.hotel.bounds)
             .map_err(anyhow::Error::msg)?;
         let h = self.staged_hotel(w);
@@ -467,7 +473,7 @@ impl Game {
                 "Someone is standing there. Choose a clear spot."
             );
         }
-        Ok(h)
+        Ok((h, nav))
     }
     /// The room keeps moving while the Architect composes an object.
     /// Only an independent new item can slide around an occupant. Preserve
@@ -482,7 +488,12 @@ impl Game {
             || old.cuts != w.cuts
             || old.breaches != w.breaches
             || old.balcony != w.balcony
-            || change.edits.iter().any(|e| !matches!(e, Edit::Roam { .. }))
+            || change.edits.iter().any(|e| {
+                !matches!(
+                    e,
+                    Edit::Roam { .. } | Edit::Wield { .. } | Edit::Equip { .. }
+                )
+            })
         {
             return Ok(None);
         }
@@ -505,13 +516,14 @@ impl Game {
             return Ok(None);
         }
         let origin = p.at();
-        if !self.nav.clear(origin) {
+        let craft = p.design.is_some();
+        let movable = self.nav.clear(origin);
+        if !movable && !craft {
             return Ok(None);
         }
         let blocks = self.hotel.footprint(p);
-        // A collection of thin panels can form a hollow cage. Body clearance
-        // against the panels alone accepts the space *inside* the cage.
-        // Reserve the full walking-height footprint for one new object.
+        // For a craft, the walking-height bounds locate people who need
+        // a way out. Only actual posts, panels, etc. occupy the floor.
         let mut lo = glam::Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
         for b in &blocks {
@@ -524,16 +536,17 @@ impl Game {
             return Ok(None);
         }
         let hull = Solid::new((lo + hi) * 0.5, hi - lo);
+        let touches = |at: Vec2, feet: f32, radius: f32| {
+            (hull.hits(at, 0., radius) && (!craft || blocks.iter().any(|b| b.hits(at, 0., radius))))
+                || (feet != 0. && blocks.iter().any(|b| b.hits(at, feet, radius)))
+        };
         let occupied = |d: Vec2| {
-            hull.hits(self.camera.p - d, 0., 0.27)
-                || blocks
-                    .iter()
-                    .any(|b| b.hits(self.camera.p - d, self.feet, 0.27))
+            touches(self.camera.p - d, self.feet, 0.27)
                 || self
                     .people
                     .iter()
                     .enumerate()
-                    .any(|(i, a)| self.set.present[i] && hull.hits(a.pos - d, 0., 0.38))
+                    .any(|(i, a)| self.set.present[i] && touches(a.pos - d, a.floor, 0.38))
         };
         let seals_exit = |d: Vec2| {
             self.nav.seals_player_in(self.camera.p, |q| {
@@ -542,30 +555,60 @@ impl Game {
                         || !blocks.iter().any(|b| b.blocks_player(q - d, 0.)))
             })
         };
-        if !occupied(Vec2::ZERO) && !seals_exit(Vec2::ZERO) {
+        let can_leave = |from: Vec2, d: Vec2, player: bool| {
+            let radius = if player { 0.27 } else { 0.38 };
+            if !hull.hits(from - d, 0., if player { radius } else { 1.42 }) {
+                return true;
+            }
+            // Follow bends around the actual pieces and existing scenery.
+            // A metre of clear floor alone can still lie inside a large cage.
+            // A start can be 1.42 m outside one face. The far edge is
+            // clear of the opposite face by more than a body's radius.
+            const STEP: f32 = 0.1;
+            let edge = ((hull.size.x.max(hull.size.z) + 2.) / STEP).ceil() as usize;
+            let n = 2 * edge + 1;
+            let mut seen = vec![false; n * n];
+            let mut stack = vec![n * n / 2];
+            seen[n * n / 2] = true;
+            while let Some(i) = stack.pop() {
+                let delta =
+                    (vec2((i % n) as f32, (i / n) as f32) - Vec2::splat(edge as f32)) * STEP;
+                let q = from + delta;
+                let clear = if player {
+                    self.nav.player(q, 0.)
+                } else {
+                    self.nav.clear(q)
+                };
+                if !clear || !self.doorway_clear(q, 0.) || touches(q - d, 0., radius) {
+                    continue;
+                }
+                if !hull.hits(q - d, 0., radius) && (player || delta.length_squared() >= 1.) {
+                    return true;
+                }
+                for next in [i - 1, i + 1, i - n, i + n] {
+                    if !seen[next] {
+                        seen[next] = true;
+                        stack.push(next);
+                    }
+                }
+            }
+            false
+        };
+        if !craft && !occupied(Vec2::ZERO) && !seals_exit(Vec2::ZERO) {
             return Ok(None);
         }
-        let guest_has_exit = |pos: Vec2, d: Vec2| {
-            // Make sure moving the prop into an alcove does not seal the
-            // last way out between its footprint and existing scenery.
-            !hull.hits(pos - d, 0., 1.42)
-                || (0..16).any(|i| {
-                    let step = heading(i as f32 * std::f32::consts::TAU / 16.) * 0.125;
-                    (1..=8).all(|k| {
-                        let at = pos + step * k as f32;
-                        self.nav.clear(at) && !hull.hits(at - d, 0., 0.38)
-                    })
-                })
-        };
         // Radial order favours the smallest change. An unbroken segment of
         // walkable floor prevents fitting through a wall into another room.
-        for ring in 1..=12 {
+        // An occupied pivot can still lie in the open centre of a frame.
+        // Validate it in place, but never slide from an obstructed anchor.
+        let rings = if movable { 12 } else { 0 };
+        for ring in 0..=rings {
             let radius = ring as f32 * 0.15;
-            let count = 8 + 4 * ring;
+            let count = if ring == 0 { 1 } else { 8 + 4 * ring };
             for i in 0..count {
                 let d = heading(i as f32 * std::f32::consts::TAU / count as f32) * radius;
                 let q = origin + d;
-                if !self.nav.straight(origin, q) || occupied(d) {
+                if (ring > 0 && !self.nav.straight(origin, q)) || occupied(d) {
                     continue;
                 }
                 let offset = xz(d, 0.);
@@ -581,16 +624,23 @@ impl Game {
                     continue;
                 }
                 if seals_exit(d)
+                    || !can_leave(self.camera.p, d, true)
                     || self
                         .people
                         .iter()
                         .enumerate()
-                        .any(|(i, a)| self.set.present[i] && !guest_has_exit(a.pos, d))
+                        .any(|(i, a)| self.set.present[i] && !can_leave(a.pos, d, false))
                 {
                     continue;
                 }
+                if ring == 0 {
+                    return Ok(None);
+                }
                 p.x = q.x;
                 p.z = q.y;
+                for m in &mut w.environment.motion {
+                    m.shift_mount(old.props.len(), q - origin);
+                }
                 return Ok(Some(format!(
                     "Placed the {} at x={:.2}, z={:.2} to leave room to walk.",
                     p.name(),
@@ -670,7 +720,7 @@ impl Game {
         ensure!(self.r.outcome == 0, "The dream is over.");
         self.check_layer_rule(&change)?;
         let Change {
-            w,
+            mut w,
             edits,
             moves,
             direction,
@@ -680,8 +730,12 @@ impl Game {
             deferred,
         } = change;
         ensure!(deferred.is_none(), "Schedule this through the Architect.");
+        if replay.is_some() {
+            self.restore_service_flights(&mut w);
+        }
         let stage = self.restage(&w).then(|| self.candidate(&w)).transpose()?;
-        let fleet = self.prepare_fleet(&w, stage.as_ref())?;
+        let poses = replay.as_ref().map_or(&[][..], |r| &r.poses);
+        let fleet = self.prepare_fleet_with(&w, stage.as_ref().map(|s| &s.0), poses)?;
         let final_fleet = fleet.as_ref().unwrap_or(&self.fleet);
         let mut landing = self.prepare_excursion(&edits, &w, final_fleet)?;
         self.check_flight(&edits, landing.as_ref(), None)?;
@@ -700,6 +754,10 @@ impl Game {
         }
         if let Some(next) = &fleet {
             self.check_fleet(next, &edits, landing.as_ref())?;
+        }
+        if final_fleet.active() && (stage.is_some() || fleet.is_some()) {
+            let room = stage.as_ref().map_or(&self.nav, |s| &s.1);
+            self.check_exits(final_fleet, room)?;
         }
         if w.environment.landscape != self.mood.environment.landscape {
             self.check_landscape(&w)?;
@@ -758,7 +816,7 @@ impl Game {
         let mut facts = crate::perception::Changes::default();
         let mut skipped = Vec::new();
 
-        if let Some(h) = stage {
+        if let Some((h, _)) = stage {
             if self.mood.fixes != w.fixes {
                 self.hotel
                     .fixtures
@@ -1009,8 +1067,15 @@ impl Game {
         let mut removed = old.props;
         let mut added = Vec::new();
         for p in &self.mood.props {
-            if let Some(i) = removed.iter().position(|q| p == q) {
-                removed.swap_remove(i);
+            if let Some(i) = removed.iter().position(|q| p.same_body(q)) {
+                let before = removed.swap_remove(i);
+                if before.mechanism != p.mechanism || !before.same_contact(p) {
+                    let line = match (&before.mechanism, &p.mechanism) {
+                        (_, Some(m)) => format!("{} · {}", p.name(), m.label),
+                        (_, None) => format!("{} no longer responds.", p.name()),
+                    };
+                    facts.private(line);
+                }
             } else {
                 added.push(p);
             }
@@ -1050,12 +1115,18 @@ impl Game {
                 facts.impact(Impact::Odd);
             }
         }
+        self.rebase_service();
         for edit in edits {
             match edit {
                 // Damage is projected in panel space before recording history.
                 Edit::Fracture { .. } => {}
                 Edit::Launch { payload } => self.launch(*payload, &mut facts),
                 Edit::Blast { wave } => self.detonate(wave, &mut facts),
+                Edit::Impulse { push } => {
+                    if !self.apply_impulse(push, &mut facts) {
+                        skipped.push("Nothing here can move that way.");
+                    }
+                }
                 Edit::Wield { blueprint } => {
                     facts.private(
                         self.equipment

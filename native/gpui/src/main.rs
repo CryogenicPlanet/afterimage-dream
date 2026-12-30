@@ -35,6 +35,7 @@ mod interaction;
 mod journal;
 mod journey;
 mod life;
+mod mechanism;
 mod mezzanine;
 mod mobius;
 mod native;

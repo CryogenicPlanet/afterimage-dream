@@ -434,7 +434,7 @@ impl Host {
             "q" if !e.is_held => {
                 g.operate();
             }
-            "e" => {
+            "e" if !e.is_held => {
                 if g.return_inside() {
                     self.held.clear();
                     g.release_trigger();

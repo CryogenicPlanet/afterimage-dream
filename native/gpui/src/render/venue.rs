@@ -96,6 +96,15 @@ impl Frustum {
         b.intersects(&self.planes)
     }
 
+    // The source has already followed its instance and the scenery fold.
+    pub fn sees_light(&self, light: Vec4) -> bool {
+        Bounds {
+            center: light.truncate(),
+            extent: Vec3::splat(light.w),
+        }
+        .intersects(&self.planes)
+    }
+
     // person() uses the posed palette directly, without the scenery fold.
     pub fn sees_skin(&self, posed: Option<Bounds>) -> bool {
         posed.is_none_or(|b| b.intersects(&self.planes[..6]))
@@ -145,6 +154,7 @@ impl Pieces {
     }
 }
 
+#[derive(Clone)]
 struct Span {
     indices: Range<u32>,
     rows: Range<u32>,
@@ -243,6 +253,36 @@ impl Groups {
 }
 
 impl Instances {
+    // Discard distant venue spans once per light. Reuse the remaining
+    // ordered ranges for all six faces, including the regular frustum test.
+    pub(super) fn near_lamp(&self, lamp: Vec4, bend: Bend) -> Self {
+        let mut filtered = Self::scene();
+        let source = self.groups.as_ref().unwrap();
+        let target = filtered.groups.as_mut().unwrap();
+        filtered.buffer = self.buffer.clone();
+        for (index, draw) in self.draws[..self.alpha_start].iter().enumerate() {
+            let start = target.spans.len();
+            for span in &source.spans[source.draws[index].clone()] {
+                if let Some(mut b) = span.bounds {
+                    if bend.bend[2] != 0. {
+                        (b.center, b.extent) = bend.bounds(b.center, b.extent);
+                    }
+                    let closest = ((b.center - lamp.truncate()).abs() - b.extent).max(Vec3::ZERO);
+                    if closest.length_squared() > (lamp.w + 0.08).powi(2) {
+                        continue;
+                    }
+                }
+                target.spans.push(span.clone());
+            }
+            if start < target.spans.len() {
+                target.draws.push(start..target.spans.len());
+                filtered.draws.push(draw.clone());
+            }
+        }
+        filtered.alpha_start = filtered.draws.len();
+        filtered
+    }
+
     pub(super) fn colour(
         &self,
         r: &mut gpu::RenderPass,
