@@ -7,7 +7,11 @@
     return vec4f(tap((p+.5)/size),sqrt(saturate(1.-z)));
 }
 fn spectral(t:f32)->vec3f {
-    let c=.5+.5*cos(6.283185*(t+vec3f(0.,-.333333,.333333)));
+    let a=6.283185*t;
+    let ca=cos(a);
+    let sa=sin(a)*0.4330127;
+    let hm=.5-.25*ca;
+    let c=vec3f(.5+.5*ca,hm+sa,hm-sa);
     return c*c*c;
 }
 fn vortex(p:vec3f, t:f32)->f32 {
@@ -107,9 +111,8 @@ struct Trace {
 // The light is diffracted in bands that move across the actual depth field.
 // Bright surfaces leave coloured caustics on nearby silhouettes. Keep black
 // areas unlit between the waves and the middle of the field easier to read.
-fn refraction(image:vec3f,uv:vec2f,glow:vec3f,bloom:vec3f)->vec3f {
+fn refraction(image:vec3f,uv:vec2f,p:vec3f,glow:vec3f,bloom:vec3f)->vec3f {
     let cue=camera.flux;
-    let p=point(uv);
     let t=cue.z+cue.w*11.;
     let ray=p-camera.eye_time.xyz;
     let dist=length(ray);
@@ -128,23 +131,41 @@ fn refraction(image:vec3f,uv:vec2f,glow:vec3f,bloom:vec3f)->vec3f {
     let lens=uv+normal*(.004+.014*phase)*wobble*scale*f+pull*(freq-.5)*.085;
     var prismatic=vec3f(0.);
     var rays=vec3f(0.);
+    let a0=(.22+.56*freq)*.1;
+    var u=2.*a0-1.;
+    let ang0=6.283185*(.773*a0-.035);
+    var ca=cos(ang0);
+    var sa=sin(ang0);
+    let step_u=pull*.2;
+    let step_split=step_u*2.1;
+    var pos=lens+pull*u;
+    var pos_split=lens+pull*(u*2.1);
     for (var j=0;j<10;j++){
-        let a=(f32(j)+.22+.56*freq)*.1;
-        let u=2.*a-1.;
-        let hue=pow(spectral(.773*a-.035),vec3f(2.));
-        let colour=tap(lens+pull*u);
+        let hm=.5-.25*ca;
+        let sb=sa*0.4330127;
+        let sc=vec3f(.5+.5*ca,hm+sb,hm-sb);
+        let sc2=sc*sc;
+        let hue=sc2*sc2*sc2;
+        let colour=tap(pos);
         let b=max(colour.r,max(colour.g,colour.b));
         prismatic+=hue*(colour*.55+.58*b);
-        let split=lens+pull*u*2.1;
-        let hot=textureSampleLevel(halo,bilinear,split,0.).rgb;
+        let hot=textureSampleLevel(halo,bilinear,pos_split,0.).rgb;
         let e=energy(colour);
         rays+=hue*(hot*2.6+e)*(.32+abs(u));
+        let next_ca=ca*0.8843530-sa*0.4668189;
+        sa=sa*0.8843530+ca*0.4668189;
+        ca=next_ca;
+        u+=.2;
+        pos+=step_u;
+        pos_split+=step_split;
     }
     let strength=saturate(power*1.48);
     let shadows=1.-smoothstep(.04,.5,max(image.x,max(image.y,image.z)));
     let refracted=mix(image,prismatic*.35,strength*mix(.69,.42,shadows));
     let scattered=(rays*.44+glow*.13+bloom*.025)*power*(.64+1.69*phase);
     let filmDye=spectral(wobble+.027*at.x+.17*t);
-    let glisten=pow(freq,8.)*filmDye*strength*(.088+.79*luma(image));
+    let f2=freq*freq;
+    let f4=f2*f2;
+    let glisten=f4*f4*filmDye*strength*(.088+.79*luma(image));
     return max(vec3f(0.),refracted*(1.-strength*(.48+.38*shadows))+scattered+glisten);
 }

@@ -22,6 +22,10 @@ fn energy(c:vec3f)->vec3f {
     return c*smoothstep(.27,1.6,b)*.93/(1.+.05*b);
 }
 fn luma(c:vec3f)->f32{return dot(c,vec3f(.2126,.7152,.0722));}
+fn luma_energy(c:vec3f)->f32 {
+    let b=max(c.r,max(c.g,c.b));
+    return luma(c)*(smoothstep(.27,1.6,b)*.93/(1.+.05*b));
+}
 fn noise(p:vec2f)->f32 {
     return fract(52.982*.9997*fract(dot(p,vec2f(.06711056,.00583715))));
 }
@@ -68,87 +72,133 @@ fn point(uv:vec2f)->vec3f {
     let h=camera.inv*vec4f((pixel+.5)/sz*vec2f(2.,-2.)+vec2f(-1.,1.),z,1.);
     return h.xyz/h.w;
 }
+fn grain_tap(frac:vec2f,o:vec2f,seed:u32,neg15k:f32,tw:f32)->vec3f {
+    let f=scatter(seed);
+    let g=scatter(seed+1u);
+    let q=frac-o+.91*vec2f(f,g);
+    let shine=exp2(neg15k*dot(q,q))*(.49+3.21*g*g*g)*(1.+.64*cos(tw+f*123.));
+    return shine*(.51+1.53*spectral(f));
+}
 // One moving grain per cell. Sample its neighbours too, so the tails of
 // their glints cross cell edges without clipping as the viewer moves.
-fn prism_grains(tile:vec2f,layer:u32,depth:f32,incidence:f32)->vec3f {
+fn prism_grains(tile:vec2f,layer:u32,depth:f32,incidence:f32,inv_scale:f32,tw:f32)->vec3f {
     // Integrate the increasingly subpixel grains as the camera recedes.
-    let footprint=61.*depth/(camera.screen.y*camera.screen.z*incidence);
+    let footprint=inv_scale*depth/incidence;
     let k=max(.64,1./(1.+1.96*footprint*footprint));
     let focus=settings.exposure.z;
     let blur=select(0.,smoothstep(focus+.35,focus+1.2,depth),focus>0.);
     let diffuse_fraction=max(blur,smoothstep(.63,1.72,footprint));
     if diffuse_fraction>=1. {return vec3f(.39);}
-    var dust=vec3f(.106);
-    for(var j=0u;j<4u;j++) {
-        let o=vec2u(j&1u,j>>1u);
-        let id=vec2u(vec2i(floor(tile)))+o;
-        let seed=id.x*193751u+id.y*9151u+layer*22147u;
-        let f=scatter(seed);
-        let g=scatter(seed+1u);
-        let q=fract(tile)-vec2f(o)+.91*(vec2f(f,g)-.5);
-        let shine=k*exp2(-15.*k*dot(q,q))*(.49+3.21*g*g*g)*(1.+.64*cos(camera.eye_time.w*.92+f*123.));
-        dust+=shine*(.51+1.53*spectral(f));
-    }
+    let fl=floor(tile);
+    let cell=vec2u(vec2i(fl));
+    let frac=(tile-fl)-.455;
+    let base_seed=cell.x*193751u+cell.y*9151u+layer*22147u;
+    let neg15k=-15.*k;
+    let acc=grain_tap(frac,vec2f(0.,0.),base_seed,neg15k,tw)
+        +grain_tap(frac,vec2f(1.,0.),base_seed+193751u,neg15k,tw)
+        +grain_tap(frac,vec2f(0.,1.),base_seed+9151u,neg15k,tw)
+        +grain_tap(frac,vec2f(1.,1.),base_seed+202902u,neg15k,tw);
+    let dust=vec3f(.106)+k*acc;
     return mix(dust,vec3f(.39),diffuse_fraction);
+}
+
+fn crystal_gain()->f32 {
+    if camera.scene.x!=0. {return 0.;}
+    let eye=camera.eye_time.xyz;
+    let room=max(max(abs(eye.x),abs(eye.z-.5)),abs(eye.y-5.9));
+    return min(1.85,settings.optics.x)*camera.weather.x*(1.-smoothstep(10.,16.,room));
 }
 
 // The east clerestory casts a diverging fan across the reception. Sample
 // suspended grains on slanted sections of the shaft, in room metres.
-fn crystal_air(uv:vec2f)->vec3f {
+fn crystal_air_at(surface_p:vec3f,gain:f32)->vec3f {
     let eye=camera.eye_time.xyz;
-    let room=max(max(abs(eye.x),abs(eye.z-.5)),abs(eye.y-5.9));
-    let gain=min(1.85,settings.optics.x)*camera.weather.x*(1.-smoothstep(10.,16.,room));
-    if gain<=0. || camera.scene.x!=0. {return vec3f(0.);}
     let high=camera.fabric.w>0.;
-    let ray=point(uv)-eye;
+    let ray=surface_p-eye;
     let wall=length(ray);
-    let direction=ray/max(.001,wall);
+    if wall<=.42 {return vec3f(0.);}
+    let direction=ray/wall;
+    // Conservative bounding box enclosing all 6 slanted slices where fade > 0.
+    let bmin=vec3f(.1,1.4,select(-4.12,-4.71,high));
+    let bmax=vec3f(9.92,select(7.48,12.84,high),select(2.11,2.70,high));
+    let safe_dir=select(direction,vec3f(1e-9),abs(direction)<vec3f(1e-9));
+    let inv_dir=1./safe_dir;
+    let t0=(bmin-eye)*inv_dir;
+    let t1=(bmax-eye)*inv_dir;
+    let tmin=min(t0,t1);
+    let tmax=max(t0,t1);
+    let t_enter=max(.42,max(tmin.x,max(tmin.y,tmin.z)));
+    let t_exit=min(wall,min(tmax.x,min(tmax.y,tmax.z)));
+    if t_enter>=t_exit {return vec3f(0.);}
     let time=camera.eye_time.w;
     let slope=select(.292,.448,high);
     let origin=select(2.03,3.64,high);
-    let spread=select(.58,1.08,high);
+    let inv_spread=select(1./.58,1./1.08,high);
+    let en0=-2.24-(eye.z-.33*eye.x);
+    let en1=1.08-(.085*eye.x-.11*eye.y);
+    let dn0=direction.z-.33*direction.x;
+    let dn1=.085*direction.x-.11*direction.y;
+    let time_caustic=.016*sin(time*.33);
+    let inv_grain_scale=61./(camera.screen.y*camera.screen.z);
+    let tw=time*.92;
+    let scale_gain=gain*select(.51,.99,high);
     var light=vec3f(0.);
     for(var i=0;i<6;i++) {
         let s=(f32(i)-2.5)*.4;
-        let normal=vec3f(-.33+.085*s,-.11*s,1.);
-        let den=dot(direction,normal);
-        if abs(den)<.065 {continue;}
-        let d=(-2.24+1.08*s-dot(eye,normal))/den;
-        if d<.42 || d>=wall {continue;}
+        let den=dn0+s*dn1;
+        let abs_den=abs(den);
+        if abs_den<.065 {continue;}
+        let d=(en0+s*en1)/den;
+        if d<t_enter || d>=t_exit {continue;}
         let p=eye+direction*d;
         // A linked camera sits behind its own exit plane. Only integrate
         // the part of the shaft between that plane and this room's wall.
-        if dot(camera.clip,vec4f(p,1.))<.002 {continue;}
+        if p.y<=1.4 || dot(camera.clip,vec4f(p,1.))<.002 {continue;}
         let x=p.x;
-        let y=(p.y-origin-x*slope)/spread;
-        if x<.1 || x>9.92 || abs(y)>4.4 {continue;}
+        let y=(p.y-origin-x*slope)*inv_spread;
+        if x<=.1 || x>=9.92 || abs(y)>=4.4 {continue;}
         let h=y/(.43+.144*x);
         if abs(h)>3. {continue;}
         let fade=smoothstep(.1,3.82,x)*(1.-smoothstep(8.4,9.92,x))
-                *smoothstep(.42,3.8,d)*smoothstep(.065,.34,abs(den))*smoothstep(0.,.43,wall-d)
+                *smoothstep(.42,3.8,d)*smoothstep(.065,.34,abs_den)*smoothstep(0.,.43,wall-d)
                 *(1.-smoothstep(3.4,4.4,abs(y)))*smoothstep(1.4,2.4,p.y);
-        let wind=vec2f(sin(.36*time+p.y*1.2+s),cos(.6*time+p.x*.52+s))*.049;
-        let tile=(vec2f(x+.27*p.y,y)+wind)*vec2f(31.+6.*s,37.+12.*s);
-        let dust=prism_grains(tile,u32(i),d,abs(den));
+        let slice_w=fade*(1.-.59*s*s);
         let along=x+.036*y+.26*s+.043*sin(2.8*y+s+.21*time);
         // Foreshortening broadens the two caustics at a grazing angle.
-        let acuity=.32+.68*smoothstep(.59,.97,abs(den));
+        let acuity=.32+.68*smoothstep(.59,.97,abs_den);
         let focus=vec2f(along-7.64,along-5.19-.22*y);
         let streak=acuity*exp2(-vec2f(11.5,8.6)*acuity*acuity*focus*focus);
         let split=streak.x;
         let gleam=streak.y;
         let facet=.56+.44*sin(2.25*x+1.51*y+1.2*s);
         let hue=spectral(.688-.36*h+.077*facet+.112*s);
-        let caustic=spectral(.616-.39*h+.038*s+.016*sin(time*.33)-.28*gleam);
         let core=exp2(-1.83*h*h);
         let edge=exp2(-2.17*(h+.06)*(h+.06));
-        let plume=exp2(-1.19*(h+.27)*(h+.27));
         let shafts=(.18+1.16*facet)*core*hue+edge*.083;
         let haze=(.198+1.11*split+.27*gleam)*edge*vec3f(.64,.97,.85);
-        let glass=(split+.58*gleam)*plume*(.018+caustic*vec3f(1.64,1.14,.76));
-        light+=fade*(1.-.59*s*s)*(dust*(shafts*.26+haze*.21+glass*.42)+.53*glass+.14*haze);
+        var glass=vec3f(0.);
+        let sg=split+.58*gleam;
+        if sg>1e-6 {
+            let caustic=spectral(.616-.39*h+.038*s+time_caustic-.28*gleam);
+            let plume=exp2(-1.19*(h+.27)*(h+.27));
+            glass=sg*plume*(.018+caustic*vec3f(1.64,1.14,.76));
+        }
+        let dw=shafts*.26+haze*.21+glass*.42;
+        var dust=vec3f(.39);
+        if slice_w*scale_gain*max(dw.r,max(dw.g,dw.b))>2e-6 {
+            let wind=vec2f(sin(.36*time+p.y*1.2+s),cos(.6*time+p.x*.52+s))*.049;
+            let tile=(vec2f(x+.27*p.y,y)+wind)*vec2f(31.+6.*s,37.+12.*s);
+            dust=prism_grains(tile,u32(i),d,abs_den,inv_grain_scale,tw);
+        }
+        light+=slice_w*(dust*dw+.53*glass+.14*haze);
     }
-    return light*gain*select(.51,.99,high);
+    return light*scale_gain;
+}
+
+fn crystal_air(uv:vec2f)->vec3f {
+    let gain=crystal_gain();
+    if gain<=0. {return vec3f(0.);}
+    return crystal_air_at(point(uv),gain);
 }
 
 @fragment fn linked_air(v:Vertex)->@location(0) vec4f {
@@ -190,38 +240,46 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
     let dist=length(ray);
     let seed=noise(v.clip.xy);
     let shade=contact(uv,p,dist,seed);
+    if camera.weather.x<=0. {return vec4f(0.,0.,0.,shade);}
     let depth=min(dist,21.);
     let step_len=depth*.0833333;
     let size=vec3f(textureDimensions(field));
     let ruler=1./(size*.32);
     let start=(camera.eye_time.xyz+vec3f(25.6,1.,17.92))*ruler;
-    let delta=normalize(ray)*ruler*step_len;
+    let delta=(ray/max(1e-6,dist))*ruler*step_len;
+    var loc=start+delta*seed;
+    var atten=exp(-.035*step_len*seed);
+    let atten_step=exp(-.035*step_len);
     var fog=vec3f(0.);
     for(var j=0u;j<12u;j++){
-        let k=f32(j)+seed;
-        let loc=start+delta*k;
         let density=textureSampleLevel(field,bilinear,loc,0.);
         let e=density.rgb/max(vec3f(.092),1.-density.rgb);
-        let strength=(1.-density.a*.91)*exp(-.035*step_len*k);
+        let strength=(1.-density.a*.91)*atten;
         fog+=e*strength;
+        loc+=delta;
+        atten*=atten_step;
     }
     let haze=select(.0045,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
     return vec4f(fog*haze*step_len*camera.weather.x,shade);
 }
-fn diffuse(source:texture_2d<f32>,uv:vec2f,size:vec2f)->vec3f{
-    var total=textureSampleLevel(source,bilinear,uv,0.).rgb*.20;
+const DIFFUSE_OFFSET=array<vec2f,8>(
+    vec2f(0.5916080,0.0000000),vec2f(-0.8567427,0.7848516),vec2f(0.1340112,-1.5271022),
+    vec2f(1.1136400,1.4525171),vec2f(-2.0537875,-0.3632587),vec2f(1.9515916,-1.2414871),
+    vec2f(-0.6541351,2.4335380),vec2f(-1.2496141,-2.4059228));
+fn diffuse_with_center(source:texture_2d<f32>,uv:vec2f,size:vec2f,center:vec3f)->vec3f{
+    var ring=vec3f(0.);
     for(var j=0u;j<8u;j++){
-        let phi=f32(j)*2.39996;
-        let delta=vec2f(cos(phi),sin(phi))*size*sqrt(f32(j)+.35);
-        total+=textureSampleLevel(source,bilinear,uv+delta,0.).rgb*.10;
+        ring+=textureSampleLevel(source,bilinear,uv+DIFFUSE_OFFSET[j]*size,0.).rgb;
     }
-    return total;
+    return center*.20+ring*.10;
+}
+fn diffuse(source:texture_2d<f32>,uv:vec2f,size:vec2f)->vec3f{
+    return diffuse_with_center(source,uv,size,textureSampleLevel(source,bilinear,uv,0.).rgb);
 }
 // Only the shuttered camera has a wide aperture. Gather the linear
 // radiance of a finite disk of rays. A foreground sitter can never be
 // borrowed by the background, even along a narrow silhouette.
-fn circle_of_confusion(uv:vec2f, centre:vec3f, distance:f32)->vec3f {
-    let p=point(uv);
+fn circle_of_confusion(uv:vec2f, p:vec3f, centre:vec3f, distance:f32)->vec3f {
     let depth=(camera.vp*vec4f(p,1.)).w;
     let blur=saturate(1.-(distance+.35)/max(.1,depth));
     if blur<.012 {return centre;}
@@ -244,9 +302,10 @@ fn print_film(c:vec3f)->vec3f {
     let t=max(vec3f(0.),c-.0023);
     let x=t*(1.12*t+.137)/(t*(1.055*t+.604)+.125);
     // A restrained blue toe and warm shoulder.
-    let toe=1.-smoothstep(.008,.34,luma(x));
+    let lx=luma(x);
+    let toe=1.-smoothstep(.008,.34,lx);
     let shade=vec3f(.0,.00074,.0023)*toe;
-    return mix(vec3f(luma(x)),x,1.028)+shade;
+    return mix(vec3f(lx),x,1.028)+shade;
 }
 @fragment fn film(v:Vertex)->@location(0) vec4f{
     let exposure=settings.exposure;
@@ -254,7 +313,7 @@ fn print_film(c:vec3f)->vec3f {
     let o=v.uv-.5;
     let radial=dot(o,o);
     let edge=camera.scene.w;
-    let uv=v.uv-o*edge*edge*(.126+.073*radial);
+    let uv=select(v.uv,v.uv-o*edge*edge*(.126+.073*radial),edge!=0.);
     let center=textureSampleLevel(hdr,bilinear,uv,0.);
     let c=center.rgb;
     let a=tap(uv+d*vec2f(.57,.57));let b=tap(uv+d*vec2f(-.57,.57));
@@ -282,20 +341,31 @@ fn print_film(c:vec3f)->vec3f {
         let front=vec3f(tap(uv+split).r,falloff.g,tap(uv-split).b);
         image=mix(image,mix(falloff,front,.43),face*.84);
     }
-    if exposure.z>0. {image=circle_of_confusion(uv,image,exposure.z);}
+    let air_gain=crystal_gain();
+    let need_flux=camera.flux.x>.0 && exposure.z<=0.;
+    let need_coc=exposure.z>0.;
+    var world_p=vec3f(0.);
+    if air_gain>0. || need_flux || need_coc {
+        world_p=point(uv);
+    }
+    if need_coc {image=circle_of_confusion(uv,world_p,image,exposure.z);}
     let atmosphere=textureSampleLevel(room_air,bilinear,uv,0.);
-    image=image*atmosphere.a+atmosphere.rgb+crystal_air(uv);
-    let glow=diffuse(local_glow,uv,d*3.45);
+    image=image*atmosphere.a+atmosphere.rgb;
+    if air_gain>0. {image+=crystal_air_at(world_p,air_gain);}
+    let glow_center=textureSampleLevel(local_glow,bilinear,uv,0.).rgb;
+    let glow=diffuse_with_center(local_glow,uv,d*3.45,glow_center);
     let bloom=diffuse(halo,uv,d*14.5);
-    var x=emulsion(image,uv,glow,bloom,o,radial,edge,c,d,face);
-    if camera.flux.x>.0 && exposure.z<=0. {
-        x=refraction(x,uv,glow,bloom);
+    var x=emulsion(image,uv,glow,glow_center,bloom,o,radial,edge,c,d,face,lens);
+    if need_flux {
+        x=refraction(x,uv,world_p,glow,bloom);
     }
     x*=.75-1.03*radial;
     x=print_film(response(x));
-    x=mix(x,vec3f(.944,.807,.962),edge*edge*.94);
-    let salt=noise(v.clip.xy)-.5;
-    x+=salt*.016*exposure.w*(.11+sqrt(max(0.,luma(x))));
+    if edge!=0. {x=mix(x,vec3f(.944,.807,.962),edge*edge*.94);}
+    if exposure.w>0. {
+        let salt=noise(v.clip.xy)-.5;
+        x+=salt*.016*exposure.w*(.11+sqrt(max(0.,luma(x))));
+    }
     if exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
     return vec4f(x,1.);
 }
