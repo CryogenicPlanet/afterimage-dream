@@ -142,7 +142,7 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,twilight:f32,solar:f32,
     let field=deck.x+.072*(wisp-.49);
     let density=smoothstep(.579-cover*.30,.754-cover*.30,field)*smoothstep(0.,.32,cover);
     let tangent=dot(vec2f(-d.z,d.x),f.moon.xz);
-    let edge=saturate(.26+2.25*(deck.y+deck.z*tangent));
+    let edge=saturate(.26+2.25*((deck.y-.5)+(deck.z-.5)*tangent));
     let powder=.08+.32*(1.-density)+1.32*edge+.16*smoothstep(.4,.70,wisp);
     let shadow=mix(vec3f(.020,.015,.048),vec3f(.09,.169,.311),day);
     let bright=mix(vec3f(.082,.055,.11),vec3f(1.05,1.04,1.09),day);
@@ -181,7 +181,8 @@ fn dome(d:vec3f)->vec3f {
     var col=lower*(.27+day*.32);
     if ridge_mask<1. && ridges>0. {
         // Uncover the terrain data at bilinearly filtered silhouette texels.
-        let rock=ridge.rgb/max(.001,1.-ridge.w);
+        let packed=ridge.rgb/max(.001,1.-ridge.w);
+        let rock=vec3f(packed.x*2.-1.,packed.y*4.-2.,packed.z);
         col=mix(col,ridge_light(d,site,rock,twilight,solar,lower),ridges);
     }
     if ridge_mask>0. {

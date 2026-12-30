@@ -508,7 +508,7 @@ impl Horizon {
                         d,
                         self.shadow_size,
                         self.shadow_size,
-                        pipeline::DEPTH,
+                        pipeline::VALLEY_DEPTH,
                         Tex::COPY_SRC,
                     )
                     .create_view(&Default::default()),
@@ -526,7 +526,7 @@ impl Horizon {
         self.sun = None;
         if self.sun_cache.is_some() {
             self.sun_cache = Some(
-                target(d, size, size, pipeline::DEPTH, Tex::COPY_SRC)
+                target(d, size, size, pipeline::VALLEY_DEPTH, Tex::COPY_SRC)
                     .create_view(&Default::default()),
             );
         }

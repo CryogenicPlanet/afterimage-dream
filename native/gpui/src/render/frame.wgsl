@@ -37,7 +37,6 @@ struct Frame {
     eye_time: vec4f,
     screen: vec4f,      // viewport, projection scale, gravity-scaled time
     weather: vec4f,     // room power, snow, gravity, camera flash
-    frost: array<Front,2>, // impact, surface normal, seconds and path detours in metres
     fire: vec4f,
     handheld: vec4f,
     hand_color: vec4f, // RGB discharge light, W live optical power

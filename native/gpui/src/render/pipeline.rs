@@ -6,7 +6,16 @@ use crate::{
 use wgpu::*;
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+pub const VALLEY_DEPTH: TextureFormat = TextureFormat::Depth16Unorm;
 pub const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
+
+pub fn hdr_rgb(d: &Device) -> TextureFormat {
+    if d.features().contains(Features::RG11B10UFLOAT_RENDERABLE) {
+        TextureFormat::Rg11b10Ufloat
+    } else {
+        HDR
+    }
+}
 
 pub struct Pipelines {
     pub occlusion: BindGroupLayout,
@@ -171,6 +180,7 @@ impl Pipelines {
                 volume,
                 sampled,
                 (ShaderStages::FRAGMENT, storage.1),
+                uniform,
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);
@@ -324,7 +334,13 @@ impl Pipelines {
                     module: if lamps { &with_lamps } else { module },
                     entry_point: Some(fs),
                     targets: &[Some(ColorTargetState {
-                        format: if finish { output } else { HDR },
+                        format: if finish {
+                            output
+                        } else if matches!(fs, "wide" | "diffraction" | "starPixel") {
+                            hdr_rgb(d)
+                        } else {
+                            HDR
+                        },
                         blend,
                         write_mask: if matches!(fs, "roomDepth" | "clothDepth") {
                             ColorWrites::empty()
@@ -477,7 +493,10 @@ impl Pipelines {
         let beam_haze = new("screen", "beam_haze", &haze, &[], additive, false);
         let motes = new("mote", "motePixel", &[Some(&common)], &[], additive, false);
         let post = new("screen", "film", &[Some(&film)], &[], None, false);
-        let silhouettes = |vs: &str, buffers: &[Option<VertexBufferLayout>], local: bool| {
+        let silhouettes = |vs: &str,
+                           buffers: &[Option<VertexBufferLayout>],
+                           local: bool,
+                           depth_format: TextureFormat| {
             let groups = [Some(&occlusion), Some(&projection)];
             let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some(vs),
@@ -495,7 +514,7 @@ impl Pipelines {
                 },
                 primitive: PrimitiveState::default(),
                 depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
+                    format: depth_format,
                     depth_write_enabled: Some(true),
                     depth_compare: Some(CompareFunction::LessEqual),
                     stencil: Default::default(),
@@ -511,9 +530,9 @@ impl Pipelines {
                 cache: None,
             })
         };
-        let cast_shadow = silhouettes("castShadow", &actors, true);
-        let object_shadow = silhouettes("objectShadow", &buildings, true);
-        let valley_shadow = silhouettes("valleyShadow", &buildings, false);
+        let cast_shadow = silhouettes("castShadow", &actors, true, DEPTH);
+        let object_shadow = silhouettes("objectShadow", &buildings, true, DEPTH);
+        let valley_shadow = silhouettes("valleyShadow", &buildings, false, VALLEY_DEPTH);
         Self {
             common,
             glass,

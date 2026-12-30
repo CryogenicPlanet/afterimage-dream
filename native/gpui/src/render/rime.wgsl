@@ -4,7 +4,7 @@
 fn pathCost(front:u32,q:vec2i)->vec2f {
     if any(q<vec2i(0)) || any(q>=vec2i(64)) {return vec2f(0.);}
     let i=u32(q.x+64*q.y);
-    let lane=f.frost[front].detour[i/16u][(i/4u)%4u];
+    let lane=frost[front].detour[i/16u][(i/4u)%4u];
     let cost=(lane>>((i%4u)*8u))&255u;
     return select(vec2f(f32(cost)/16.,1.),vec2f(0.),cost==255u);
 }
@@ -68,7 +68,7 @@ fn sprig(p:vec2f,aa:f32)->vec2f {
 // x = coverage, y = clear reflective edges, z = granular relief. Also
 // used by the pavement and the rippled marble, which keep their own BSDF.
 fn snowOn(point:vec3f,normal:vec3f,pixel:f32,joint:f32,deposit:f32)->vec3f {
-    if f.frost[0].point.w<0. && deposit<=.0001 {return vec3f(0.);}
+    if frost[0].point.w<0. && deposit<=.0001 {return vec3f(0.);}
     let plane=select(select(point.zy,point.xy,abs(normal.z)>abs(normal.x)),point.xz,abs(normal.y)>.65);
     let axis=mat2x2f(.707,.707,-.707,.707);
     let cap=vec2f(fibres(plane*1.88),fibres(axis*plane*3.5+.31))-.5;
@@ -76,7 +76,7 @@ fn snowOn(point:vec3f,normal:vec3f,pixel:f32,joint:f32,deposit:f32)->vec3f {
     let crystal=mix(fibres(axis*plane*124.),.5,smoothstep(.004,.017,pixel));
     let fluff=.28*joint+.27*wide+.06*crystal;
     var coverage=smoothstep(.36,.87,deposit*.71+fluff)*smoothstep(0.,.17,deposit);
-    if f.frost[0].point.w<0. {return vec3f(coverage,0.,wide*.7+crystal*.3);}
+    if frost[0].point.w<0. {return vec3f(coverage,0.,wide*.7+crystal*.3);}
 
     let turn=mat2x2f(.925,.38,-.38,.925);
     let leaf=sprig(turn*plane*1.71+cap*.36,pixel*1.71);
@@ -92,7 +92,7 @@ fn snowOn(point:vec3f,normal:vec3f,pixel:f32,joint:f32,deposit:f32)->vec3f {
         *(1.-smoothstep(.002,.010,pixel));
     var shine=0.;
     for(var i=0u;i<2u;i++){
-        let impact=f.frost[i].point;
+        let impact=frost[i].point;
         let t=impact.w;
         if t<0. {break;}
         let q=point-impact.xyz;
@@ -101,7 +101,7 @@ fn snowOn(point:vec3f,normal:vec3f,pixel:f32,joint:f32,deposit:f32)->vec3f {
         if r>radius*1.19+1. {continue;}
         // Adjacent faces are allowed to gather a low fringe. A vertical
         // strike spreads along the face it hit before reaching the floor.
-        let n=f.frost[i].normal;
+        let n=frost[i].normal;
         let planeDistance=dot(n.xyz,q);
         // Coplanarity alone is never evidence of a path across
         // the ground. Floors on the far side of a partition share Y.
@@ -135,10 +135,10 @@ fn driftCover(p:vec3f,pixel:f32,joint:f32,deposit:f32)->vec3f {
 // after the wave reaches its base, then join the live clock during thaw.
 fn fountainClock(style:u32,anchor:vec3f)->f32 {
     let clock=phase_time(style);
-    if style<115u || style>117u || f.frost[0].point.w<0. {return clock;}
+    if style<115u || style>117u || frost[0].point.w<0. {return clock;}
     var lag=0.;
     for(var i=0u;i<2u;i++){
-        let impact=f.frost[i].point;
+        let impact=frost[i].point;
         if impact.w<0. {break;}
         let q=anchor-impact.xyz;
         if length(q)>12.2 {continue;}
@@ -153,7 +153,7 @@ fn fountainClock(style:u32,anchor:vec3f)->f32 {
 }
 
 fn glaze(v:Varying,sample:vec4f,pixel:f32)->vec4f {
-    if f.frost[0].point.w<0. || v.satin==HELD || sample.a<.08 {return sample;}
+    if frost[0].point.w<0. || v.satin==HELD || sample.a<.08 {return sample;}
     let style=u32(round(v.params.w));
     let n=normalize(v.n);
     if style==1u && abs(v.p.y)<.016 && n.y>.99 {return sample;}
@@ -161,8 +161,8 @@ fn glaze(v:Varying,sample:vec4f,pixel:f32)->vec4f {
     // remain transparent. Only actual solids, glass, and water can frost.
     if !((style<=6u && style!=4u) || style==34u || style>=62u && style<=92u ||
           style>=100u && style<=129u && style!=118u && style!=119u) {return sample;}
-    let near=distance(f.frost[0].point.xyz,v.p);
-    if near>14. && (f.frost[1].point.w<0. || distance(f.frost[1].point.xyz,v.p)>14.) {return sample;}
+    let near=distance(frost[0].point.xyz,v.p);
+    if near>14. && (frost[1].point.w<0. || distance(frost[1].point.xyz,v.p)>14.) {return sample;}
     let deposit=snowOn(v.p,n,pixel,0.,0.);
     if deposit.x+deposit.y<.004 {return sample;}
     let head=normalize(f.eye_time.xyz-v.p);

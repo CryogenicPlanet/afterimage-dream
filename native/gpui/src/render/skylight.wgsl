@@ -92,7 +92,7 @@ fn cloud_deck(across:vec2f,h:f32)->vec4f {
     let up=cloud_mass(p*.927);
     let side=cloud_mass(p+vec2f(-across.y,across.x)*.104);
     let cirrus=fbm(p*vec2f(4.5,9.8)+vec2f(-17.,3.07));
-    return vec4f(mass,mass-up,mass-side,cirrus);
+    return vec4f(saturate(mass),saturate(mass-up+.5),saturate(mass-side+.5),saturate(cirrus));
 }
 fn foothills(site:vec2f,t:f32,peak:vec2f)->f32 {
     let range=peak.x*t*(.36+.64*t);
@@ -114,7 +114,7 @@ fn relief_map(across:vec2f,uv:vec2f,pixel:vec2f)->vec4f {
         let forest=-.049+.093*fbm(across*5.6)+.013*noise(across*417.);
         if y<forest {
             let needles=noise(across*380.+y*7.);
-            return vec4f(0.,0.,.02+.05*needles*smoothstep(-.08,.0,y),0.);
+            return vec4f(.5,.5,.02+.05*needles*smoothstep(-.08,.0,y),0.);
         }
     }
     // Separate the broad slope from the rock face. The same two
@@ -174,7 +174,12 @@ fn relief_map(across:vec2f,uv:vec2f,pixel:vec2f)->vec4f {
         let fields=fbm(across*8.4+vec2f(1.,y*21.));
         let lights=smoothstep(.993,1.,rand(pixel))*smoothstep(.37,.62,fields)
             *valley*(1.-smoothstep(.05,.095,y));
-        return vec4f(face.x,albedo-1.95*lights,saturate(air),0.);
+        return vec4f(
+            saturate(face.x*.5+.5),
+            saturate((albedo-1.95*lights+2.)*.25),
+            saturate(air),
+            0.,
+        );
     }
     return clear;
 }

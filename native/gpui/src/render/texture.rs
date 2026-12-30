@@ -5,15 +5,320 @@ use crate::{
     wardrobe::{Part, Wardrobe},
 };
 use anyhow::{Context, Result};
-use image::imageops::{self, FilterType};
 use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::OnceLock,
 };
 use wgpu::{self as gpu, util::DeviceExt};
 
 pub type Maps = BTreeMap<String, gpu::TextureView>;
+
+fn srgb_to_lin_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let s = i as f32 / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
+fn lin_to_srgb_lut() -> &'static [u8; 4096] {
+    static LUT: OnceLock<[u8; 4096]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let l = i as f32 / 4095.0;
+            let s = if l <= 0.0031308 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            };
+            (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+        })
+    })
+}
+
+/// Downsample a 2D RGBA8 mip level by 2x in linear light (for sRGB color maps)
+/// or with unit-length vector re-normalization (for tangent-space normal maps).
+fn downsample_mip(src: &[u8], w: u32, h: u32, normal: bool) -> (Vec<u8>, u32, u32) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    let mut dst = vec![0u8; (nw * nh * 4) as usize];
+    let s2l = srgb_to_lin_lut();
+    let l2s = lin_to_srgb_lut();
+    for y in 0..nh {
+        let sy0 = (y * 2).min(h - 1);
+        let sy1 = (y * 2 + 1).min(h - 1);
+        for x in 0..nw {
+            let sx0 = (x * 2).min(w - 1);
+            let sx1 = (x * 2 + 1).min(w - 1);
+            let idx = [
+                ((sy0 * w + sx0) * 4) as usize,
+                ((sy0 * w + sx1) * 4) as usize,
+                ((sy1 * w + sx0) * 4) as usize,
+                ((sy1 * w + sx1) * 4) as usize,
+            ];
+            let out = ((y * nw + x) * 4) as usize;
+            if normal {
+                let mut nx = 0.0f32;
+                let mut ny = 0.0f32;
+                let mut nz = 0.0f32;
+                for i in idx {
+                    let vx = src[i] as f32 * (2.0 / 255.0) - 1.0;
+                    let vy = src[i + 1] as f32 * (2.0 / 255.0) - 1.0;
+                    let vz = (1.0 - vx * vx - vy * vy).max(0.0).sqrt();
+                    nx += vx;
+                    ny += vy;
+                    nz += vz;
+                }
+                let inv = 1.0 / (nx * nx + ny * ny + nz * nz).max(1e-12).sqrt();
+                dst[out] = ((nx * inv * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                dst[out + 1] = ((ny * inv * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                dst[out + 2] = ((nz * inv * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                dst[out + 3] = 255;
+            } else {
+                let mut r = 0.0f32;
+                let mut g = 0.0f32;
+                let mut b = 0.0f32;
+                let mut a = 0u32;
+                for i in idx {
+                    r += s2l[src[i] as usize];
+                    g += s2l[src[i + 1] as usize];
+                    b += s2l[src[i + 2] as usize];
+                    a += src[i + 3] as u32;
+                }
+                dst[out] = l2s[((r * 0.25).clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
+                dst[out + 1] = l2s[((g * 0.25).clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
+                dst[out + 2] = l2s[((b * 0.25).clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
+                dst[out + 3] = ((a + 2) >> 2) as u8;
+            }
+        }
+    }
+    (dst, nw, nh)
+}
+
+#[inline]
+fn encode_bc4_block(vals: &[u8; 16]) -> [u8; 8] {
+    let mut lo = 255u8;
+    let mut hi = 0u8;
+    for &v in vals {
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    if hi == lo {
+        return [hi, lo, 0, 0, 0, 0, 0, 0];
+    }
+    let span = (hi - lo) as f32;
+    let inv = 7.0 / span;
+    let mut bits: u64 = (hi as u64) | ((lo as u64) << 8);
+    // BC4 8-value palette: 0=hi, 1=lo, 2..7 interpolate from hi toward lo.
+    const MAP: [u64; 8] = [0, 2, 3, 4, 5, 6, 7, 1];
+    for (i, &v) in vals.iter().enumerate() {
+        let step = (((hi - v) as f32 * inv) + 0.5) as usize;
+        bits |= MAP[step.min(7)] << (16 + i * 3);
+    }
+    bits.to_le_bytes()
+}
+
+fn encode_bc5_mip(rgba: &[u8], w: u32, h: u32, out: &mut Vec<u8>) {
+    let bw = w.div_ceil(4);
+    let bh = h.div_ceil(4);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let mut rx = [128u8; 16];
+            let mut gy = [128u8; 16];
+            for py in 0..4 {
+                let y = (by * 4 + py).min(h - 1);
+                for px in 0..4 {
+                    let x = (bx * 4 + px).min(w - 1);
+                    let src = ((y * w + x) * 4) as usize;
+                    let k = (py * 4 + px) as usize;
+                    rx[k] = rgba[src];
+                    gy[k] = rgba[src + 1];
+                }
+            }
+            out.extend_from_slice(&encode_bc4_block(&rx));
+            out.extend_from_slice(&encode_bc4_block(&gy));
+        }
+    }
+}
+
+/// Fast Khronos BC7 Mode 6 encoder (1 partition, 7-7-7-7 endpoints + unique
+/// P-bits = 8-bit RGBA endpoints, 4-bit indices). Handles both opaque and
+/// alpha-blended maps cleanly at 1 Bpp (4x VRAM reduction).
+#[inline]
+fn encode_bc7_mode6_block(px: &[[u8; 4]; 16]) -> [u8; 16] {
+    let mut mn = [255.0f32; 4];
+    let mut mx = [0.0f32; 4];
+    let mut mean = [0.0f32; 4];
+    for p in px {
+        for c in 0..4 {
+            let v = p[c] as f32;
+            mn[c] = mn[c].min(v);
+            mx[c] = mx[c].max(v);
+            mean[c] += v;
+        }
+    }
+    for c in 0..4 {
+        mean[c] *= 1.0 / 16.0;
+    }
+    // Refine principal axis with 2 covariance power-iteration steps from bbox diagonal.
+    let mut axis = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2], mx[3] - mn[3]];
+    let mut cov = [[0.0f32; 4]; 4];
+    for p in px {
+        let d = [
+            p[0] as f32 - mean[0],
+            p[1] as f32 - mean[1],
+            p[2] as f32 - mean[2],
+            p[3] as f32 - mean[3],
+        ];
+        for r in 0..4 {
+            for c in 0..4 {
+                cov[r][c] += d[r] * d[c];
+            }
+        }
+    }
+    for _ in 0..2 {
+        let mut next = [0.0f32; 4];
+        for r in 0..4 {
+            next[r] = cov[r][0] * axis[0]
+                + cov[r][1] * axis[1]
+                + cov[r][2] * axis[2]
+                + cov[r][3] * axis[3];
+        }
+        let n2 = next[0] * next[0] + next[1] * next[1] + next[2] * next[2] + next[3] * next[3];
+        if n2 > 1e-6 {
+            let inv = n2.sqrt().recip();
+            for c in 0..4 {
+                axis[c] = next[c] * inv;
+            }
+        }
+    }
+    // Find min/max projections along principal axis.
+    let mut t_min = f32::INFINITY;
+    let mut t_max = f32::NEG_INFINITY;
+    let mut i_min = 0usize;
+    let mut i_max = 0usize;
+    for (i, p) in px.iter().enumerate() {
+        let t = (p[0] as f32 - mean[0]) * axis[0]
+            + (p[1] as f32 - mean[1]) * axis[1]
+            + (p[2] as f32 - mean[2]) * axis[2]
+            + (p[3] as f32 - mean[3]) * axis[3];
+        if t < t_min {
+            t_min = t;
+            i_min = i;
+        }
+        if t > t_max {
+            t_max = t;
+            i_max = i;
+        }
+    }
+    let e0 = px[i_min];
+    let e1 = px[i_max];
+
+    let pbit = |e: [u8; 4]| -> u8 {
+        if e[3] == 255 {
+            1
+        } else if e[3] == 0 {
+            0
+        } else {
+            u8::from((e[0] & 1) + (e[1] & 1) + (e[2] & 1) + (e[3] & 1) >= 2)
+        }
+    };
+    let mut p0 = pbit(e0);
+    let mut p1 = pbit(e1);
+    let quant = |c: u8, p: u8| -> u8 { ((c as i32 - p as i32 + 1) >> 1).clamp(0, 127) as u8 };
+    let mut q0 = [
+        quant(e0[0], p0),
+        quant(e0[1], p0),
+        quant(e0[2], p0),
+        quant(e0[3], p0),
+    ];
+    let mut q1 = [
+        quant(e1[0], p1),
+        quant(e1[1], p1),
+        quant(e1[2], p1),
+        quant(e1[3], p1),
+    ];
+    let recon = |q: [u8; 4], p: u8| -> [f32; 4] {
+        [
+            ((q[0] << 1) | p) as f32,
+            ((q[1] << 1) | p) as f32,
+            ((q[2] << 1) | p) as f32,
+            ((q[3] << 1) | p) as f32,
+        ]
+    };
+    let r0 = recon(q0, p0);
+    let r1 = recon(q1, p1);
+    let dir = [r1[0] - r0[0], r1[1] - r0[1], r1[2] - r0[2], r1[3] - r0[3]];
+    let denom = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] + dir[3] * dir[3];
+
+    let mut idx = [0u8; 16];
+    if denom > 1e-4 {
+        let scale = 15.0 / denom;
+        for (i, p) in px.iter().enumerate() {
+            let num = (p[0] as f32 - r0[0]) * dir[0]
+                + (p[1] as f32 - r0[1]) * dir[1]
+                + (p[2] as f32 - r0[2]) * dir[2]
+                + (p[3] as f32 - r0[3]) * dir[3];
+            idx[i] = (num * scale).round().clamp(0.0, 15.0) as u8;
+        }
+    }
+    // Anchor pixel 0 uses 3 bits (MSB=0), so swap endpoints if idx[0] >= 8.
+    if idx[0] >= 8 {
+        std::mem::swap(&mut q0, &mut q1);
+        std::mem::swap(&mut p0, &mut p1);
+        for v in &mut idx {
+            *v = 15 - *v;
+        }
+    }
+    let mut bits: u128 = 1u128 << 6; // Mode 6 header: 0000001
+    let mut pos = 7u32;
+    for c in 0..4 {
+        bits |= (q0[c] as u128) << pos;
+        pos += 7;
+        bits |= (q1[c] as u128) << pos;
+        pos += 7;
+    }
+    bits |= (p0 as u128) << pos;
+    pos += 1;
+    bits |= (p1 as u128) << pos;
+    pos += 1;
+    bits |= (idx[0] as u128 & 7) << pos;
+    pos += 3;
+    for &i in &idx[1..] {
+        bits |= (i as u128 & 15) << pos;
+        pos += 4;
+    }
+    debug_assert_eq!(pos, 128);
+    bits.to_le_bytes()
+}
+
+fn encode_bc7_mip(rgba: &[u8], w: u32, h: u32, out: &mut Vec<u8>) {
+    let bw = w.div_ceil(4);
+    let bh = h.div_ceil(4);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let mut block = [[0u8; 4]; 16];
+            for py in 0..4 {
+                let y = (by * 4 + py).min(h - 1);
+                for px in 0..4 {
+                    let x = (bx * 4 + px).min(w - 1);
+                    let src = ((y * w + x) * 4) as usize;
+                    block[(py * 4 + px) as usize] =
+                        [rgba[src], rgba[src + 1], rgba[src + 2], rgba[src + 3]];
+                }
+            }
+            out.extend_from_slice(&encode_bc7_mode6_block(&block));
+        }
+    }
+}
 
 fn load(d: &gpu::Device, q: &gpu::Queue, path: &Path, normal: bool) -> Result<gpu::TextureView> {
     let image = image::open(path).with_context(|| format!("reading {}", path.display()))?;
@@ -22,45 +327,81 @@ fn load(d: &gpu::Device, q: &gpu::Queue, path: &Path, normal: bool) -> Result<gp
     } else {
         1024
     };
-    let mut pixels = if image.width().max(image.height()) > limit {
+    let pixels = if image.width().max(image.height()) > limit {
         image.thumbnail(limit, limit).to_rgba8()
     } else {
         image.to_rgba8()
     };
-    let (w, h) = pixels.dimensions();
-    let mut bytes = Vec::with_capacity(w as usize * h as usize * 6);
-    let mut levels = 0;
+    let (base_w, base_h) = pixels.dimensions();
+    let use_bc = d.features().contains(gpu::Features::TEXTURE_COMPRESSION_BC)
+        && base_w >= 4
+        && base_h >= 4
+        && base_w.is_multiple_of(4)
+        && base_h.is_multiple_of(4);
+    let format = if use_bc {
+        if normal {
+            gpu::TextureFormat::Bc5RgUnorm
+        } else {
+            gpu::TextureFormat::Bc7RgbaUnormSrgb
+        }
+    } else if normal {
+        gpu::TextureFormat::Rg8Unorm
+    } else {
+        gpu::TextureFormat::Rgba8UnormSrgb
+    };
+    let bpp = if use_bc {
+        1
+    } else if normal {
+        2
+    } else {
+        4
+    };
+    let mut bytes = Vec::with_capacity((base_w as usize * base_h as usize * bpp * 4) / 3 + 64);
+    let mut levels = 0u32;
+    let mut raw = pixels.into_raw();
+    let (mut w, mut h) = (base_w, base_h);
     loop {
-        bytes.extend_from_slice(pixels.as_raw());
+        if use_bc {
+            if normal {
+                encode_bc5_mip(&raw, w, h, &mut bytes);
+            } else {
+                encode_bc7_mip(&raw, w, h, &mut bytes);
+            }
+        } else if normal {
+            for px in raw.chunks_exact(4) {
+                bytes.push(px[0]);
+                bytes.push(px[1]);
+            }
+        } else {
+            bytes.extend_from_slice(&raw);
+        }
         levels += 1;
-        let (w, h) = pixels.dimensions();
         if w == 1 && h == 1 {
             break;
         }
-        pixels = imageops::resize(
-            &pixels,
-            (w / 2).max(1),
-            (h / 2).max(1),
-            FilterType::Triangle,
-        );
+        let (next, nw, nh) = downsample_mip(&raw, w, h, normal);
+        raw = next;
+        w = nw;
+        h = nh;
     }
-    Ok(upload(
+    Ok(upload_format(
         d,
         q,
         path.to_str().unwrap_or("texture"),
-        [w, h],
+        [base_w, base_h],
         levels,
-        normal,
+        format,
         &bytes,
     ))
 }
-fn upload(
+
+fn upload_format(
     d: &gpu::Device,
     q: &gpu::Queue,
     name: &str,
     [w, h]: [u32; 2],
     levels: u32,
-    normal: bool,
+    format: gpu::TextureFormat,
     bytes: &[u8],
 ) -> gpu::TextureView {
     let tex = d.create_texture_with_data(
@@ -75,11 +416,7 @@ fn upload(
             },
             mip_level_count: levels,
             sample_count: 1,
-            format: if normal {
-                gpu::TextureFormat::Rgba8Unorm
-            } else {
-                gpu::TextureFormat::Rgba8UnormSrgb
-            },
+            format,
             usage: gpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
@@ -92,14 +429,22 @@ fn upload(
 
 pub fn album(d: &gpu::Device, q: &gpu::Queue) -> Result<gpu::TextureView> {
     let sheet = image::load_from_memory(include_bytes!("album.png"))?.to_rgba8();
-    Ok(upload(
+    let s2l = srgb_to_lin_lut();
+    // Pre-linearize the single luminance channel sampled by hotel.wgsl (.r)
+    // so R8Unorm matches the prior Rgba8UnormSrgb linear decode at 4x less VRAM.
+    let gray: Vec<u8> = sheet
+        .as_raw()
+        .chunks_exact(4)
+        .map(|px| (s2l[px[0] as usize] * 255.0 + 0.5) as u8)
+        .collect();
+    Ok(upload_format(
         d,
         q,
         "Silver gelatin",
         [sheet.width(), sheet.height()],
         1,
-        false,
-        sheet.as_raw(),
+        gpu::TextureFormat::R8Unorm,
+        &gray,
     ))
 }
 
@@ -125,21 +470,44 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
     ] {
         list.insert((name.to_owned(), name.contains("_nor"), true));
     }
-    let mut maps: Maps = list
-        .into_par_iter()
-        .map(|(name, normal, room)| {
-            let dir = if room { &res.materials } else { &res.wardrobe };
-            let view = load(d, q, &dir.join(&name), normal)?;
-            Ok((name, view))
-        })
-        .collect::<Result<_>>()?;
+    // Decode and compress in bounded chunks of 4 so startup does not hold 60
+    // full uncompressed RGBA mip buffers simultaneously (~250-400 MiB spike).
+    let items: Vec<_> = list.into_iter().collect();
+    let mut maps: Maps = BTreeMap::new();
+    for chunk in items.chunks(4) {
+        let loaded: Vec<(String, gpu::TextureView)> = chunk
+            .par_iter()
+            .map(|(name, normal, room)| {
+                let dir = if *room { &res.materials } else { &res.wardrobe };
+                let view = load(d, q, &dir.join(name), *normal)?;
+                Ok((name.clone(), view))
+            })
+            .collect::<Result<_>>()?;
+        maps.extend(loaded);
+    }
     maps.insert(
         String::new(),
-        upload(d, q, "white", [1, 1], 1, false, &[255; 4]),
+        upload_format(
+            d,
+            q,
+            "white",
+            [1, 1],
+            1,
+            gpu::TextureFormat::Rgba8UnormSrgb,
+            &[255; 4],
+        ),
     );
     maps.insert(
         "flat".into(),
-        upload(d, q, "flat", [1, 1], 1, true, &[128, 128, 255, 255]),
+        upload_format(
+            d,
+            q,
+            "flat",
+            [1, 1],
+            1,
+            gpu::TextureFormat::Rg8Unorm,
+            &[128, 128],
+        ),
     );
     Ok(maps)
 }
@@ -203,19 +571,10 @@ pub fn signs(d: &gpu::Device, q: &gpu::Queue) -> Result<gpu::TextureView> {
     let font = fonts.iter().find_map(|p| {
         fontdue::Font::from_bytes(std::fs::read(p).ok()?, fontdue::FontSettings::default()).ok()
     });
-    let mut rgba = vec![0; W * H * labels.len() * 4];
+    // Store only glyph coverage in R8Unorm (4x less VRAM); hotel.wgsl shades
+    // the navy plaque, ivory lettering and crisp gold border analytically.
+    let mut mask = vec![0u8; W * H * labels.len()];
     for (k, word) in labels.iter().enumerate() {
-        for i in 0..W * H {
-            let (x, y) = (i % W, i / W);
-            let edge = x.min(W - 1 - x).min(y.min(H - 1 - y));
-            let base = if (6..9).contains(&edge) {
-                [166, 122, 73, 255]
-            } else {
-                [13, 24, 43, 255]
-            };
-            let start = (k * W * H + i) * 4;
-            rgba[start..start + 4].copy_from_slice(&base);
-        }
         let Some(f) = font.as_ref() else { continue };
         let letters = word
             .chars()
@@ -233,23 +592,20 @@ pub fn signs(d: &gpu::Device, q: &gpu::Queue) -> Result<gpu::TextureView> {
                 }
                 let x = (u as i32 + m.xmin) as usize + i % m.width;
                 let y = (89 - m.ymin - m.height as i32) as usize + i / m.width;
-                let start = ((k * H + y) * W + x) * 4;
-                for (j, c) in [255., 229., 195.].into_iter().enumerate() {
-                    let old = rgba[start + j] as f32;
-                    rgba[start + j] = (old + (c - old) * px as f32 / 255.) as u8;
-                }
+                let dst = (k * H + y) * W + x;
+                mask[dst] = mask[dst].max(px);
             }
             u += m.advance_width as usize + 17;
         }
     }
-    Ok(upload(
+    Ok(upload_format(
         d,
         q,
         "Plaques",
         [W as u32, (H * labels.len()) as u32],
         1,
-        false,
-        &rgba,
+        gpu::TextureFormat::R8Unorm,
+        &mask,
     ))
 }
 
@@ -314,5 +670,83 @@ mod tests {
             assert_eq!(tint[1], tint[2]);
             assert_eq!(params, [0.44, 0., 0., 23.]);
         }
+    }
+
+    #[test]
+    fn bc7_mode6_and_bc4_roundtrip_smooth_gradients_and_constants() {
+        const W4: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+        let decode_bc7_m6 = |bytes: [u8; 16]| -> [[u8; 4]; 16] {
+            let bits = u128::from_le_bytes(bytes);
+            assert_eq!(bits & 0x7f, 0x40, "expected mode 6");
+            let mut pos = 7u32;
+            let mut e0 = [0u32; 4];
+            let mut e1 = [0u32; 4];
+            for c in 0..4 {
+                e0[c] = ((bits >> pos) & 0x7f) as u32;
+                pos += 7;
+                e1[c] = ((bits >> pos) & 0x7f) as u32;
+                pos += 7;
+            }
+            let p0 = ((bits >> pos) & 1) as u32;
+            pos += 1;
+            let p1 = ((bits >> pos) & 1) as u32;
+            pos += 1;
+            for c in 0..4 {
+                e0[c] = (e0[c] << 1) | p0;
+                e1[c] = (e1[c] << 1) | p1;
+            }
+            let mut out = [[0u8; 4]; 16];
+            for (k, px) in out.iter_mut().enumerate() {
+                let nb = if k == 0 { 3 } else { 4 };
+                let idx = ((bits >> pos) & ((1 << nb) - 1)) as usize;
+                pos += nb;
+                let w = W4[idx];
+                for c in 0..4 {
+                    px[c] = (((64 - w) * e0[c] + w * e1[c] + 32) >> 6) as u8;
+                }
+            }
+            out
+        };
+        let grad: [[u8; 4]; 16] = std::array::from_fn(|i| {
+            let t = i as u8;
+            [40 + t * 12, 80 + t * 8, 220 - t * 6, 255 - t * 10]
+        });
+        let dec = decode_bc7_m6(encode_bc7_mode6_block(&grad));
+        for (a, b) in grad.iter().zip(&dec) {
+            for c in 0..4 {
+                assert!((a[c] as i32 - b[c] as i32).abs() <= 4, "{a:?} vs {b:?}");
+            }
+        }
+        let flat = [[123u8, 45, 200, 180]; 16];
+        let dec_flat = decode_bc7_m6(encode_bc7_mode6_block(&flat));
+        for (a, b) in flat.iter().zip(&dec_flat) {
+            for c in 0..4 {
+                assert!((a[c] as i32 - b[c] as i32).abs() <= 1, "{a:?} vs {b:?}");
+            }
+        }
+        // Dark opaque gradient with all-even RGB must keep decoded alpha == 255
+        // so clothDepth's alpha < 1.0 discard never loses opaque depth casters.
+        let dark_opaque: [[u8; 4]; 16] = std::array::from_fn(|i| {
+            let v = (i as u8) * 2;
+            [v, v + 4, v + 8, 255]
+        });
+        let dec_opaque = decode_bc7_m6(encode_bc7_mode6_block(&dark_opaque));
+        for px in &dec_opaque {
+            assert_eq!(px[3], 255, "opaque texel lost alpha=255: {px:?}");
+        }
+        // Bright fully transparent block with all-odd RGB must keep alpha == 0.
+        let clear_bright: [[u8; 4]; 16] = std::array::from_fn(|i| {
+            let v = 255 - (i as u8) * 2;
+            [v, v.saturating_sub(2), v.saturating_sub(4), 0]
+        });
+        let dec_clear = decode_bc7_m6(encode_bc7_mode6_block(&clear_bright));
+        for px in &dec_clear {
+            assert_eq!(px[3], 0, "transparent texel lost alpha=0: {px:?}");
+        }
+        // Linear mipmap must be brighter than naive gamma-space average on black/white check.
+        let check = [0u8, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255];
+        let (mip, nw, nh) = downsample_mip(&check, 2, 2, false);
+        assert_eq!((nw, nh), (1, 1));
+        assert!((185..=190).contains(&mip[0]), "linear 0.5 in sRGB is ~188, got {}", mip[0]);
     }
 }

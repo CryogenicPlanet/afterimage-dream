@@ -49,7 +49,6 @@ struct Frame {
     eye_time: Vec4,
     screen: [f32; 4],
     weather: [f32; 4],
-    frost: [crate::precipitation::reach::Front; 2],
     fire: Vec4,
     handheld: Vec4,
     hand_color: Vec4,
@@ -661,10 +660,11 @@ fn reflection_targets(
 ) {
     let (rw, rh) = reflection_size(w, h, reflections);
     let reflection = std::array::from_fn(|i| {
-        if i == 0 && reflections == 0 {
-            fallback.clone()
-        } else {
+        if i == 0 && reflections > 0 {
             target(d, rw, rh, pipeline::HDR, Tex::TEXTURE_BINDING).create_view(&Default::default())
+        } else {
+            // Slots 1 (mirror) and 2 (estuary) allocate lazily when first needed.
+            fallback.clone()
         }
     });
     let reflection_depth =
@@ -712,12 +712,19 @@ impl Targets {
         );
         let (rw, rh, reflection, reflection_depth, glass) =
             reflection_targets(d, p, w, h, reflections, &sampler, &fallback);
-        let diffusion = [4, 16, 2, 2].map(|scale| {
+        let hdr_rgb = pipeline::hdr_rgb(d);
+        let diffusion = [
+            (4, pipeline::HDR),
+            (16, hdr_rgb),
+            (2, pipeline::HDR),
+            (2, hdr_rgb),
+        ]
+        .map(|(scale, fmt)| {
             target(
                 d,
                 (w / scale).max(1),
                 (h / scale).max(1),
-                pipeline::HDR,
+                fmt,
                 Tex::TEXTURE_BINDING,
             )
             .create_view(&Default::default())
@@ -831,6 +838,29 @@ impl Targets {
         self.reflection_depth = reflection_depth;
         self.glass = glass;
     }
+    fn ensure_reflection(&mut self, d: &gpu::Device, p: &Pipelines, slot: usize) {
+        if self.reflection[slot].texture().width() == 1 {
+            self.reflection[slot] = target(
+                d,
+                self.rw,
+                self.rh,
+                pipeline::HDR,
+                Tex::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default());
+            self.glass = pipeline::group_from(
+                d,
+                &p.glass,
+                &[
+                    TV(&self.reflection[0]),
+                    TV(&self.reflection[1]),
+                    S(&self.clamp_linear),
+                    TV(&self.reflection[2]),
+                ],
+                3,
+            );
+        }
+    }
 }
 
 struct LightingViews {
@@ -856,6 +886,7 @@ impl LightingViews {
         frame: &[gpu::Buffer; VIEWS],
         skin: &gpu::Buffer,
         river_columns: &gpu::Buffer,
+        frost: &gpu::Buffer,
         (shadow, ripples): (&gpu::TextureView, &gpu::TextureView),
     ) -> [gpu::BindGroup; VIEWS] {
         frame.each_ref().map(|frame| {
@@ -881,6 +912,7 @@ impl LightingViews {
                     TV(&self.fields[1]),
                     TV(&self.sky),
                     river_columns.as_entire_binding(),
+                    frost.as_entire_binding(),
                 ],
             )
         })
@@ -925,6 +957,8 @@ pub struct Renderer {
     depth_bindings: gpu::BindGroup,
     common: [gpu::BindGroup; VIEWS],
     frame: [gpu::Buffer; VIEWS],
+    frost: gpu::Buffer,
+    frost_state: Option<[crate::precipitation::reach::Front; 2]>,
     skin: gpu::Buffer,
     exposure: gpu::Buffer,
     targets: Targets,
@@ -943,8 +977,7 @@ pub struct Renderer {
     wardrobe: Wardrobe,
     cast: Vec<Model>,
     tears: [Tear; CAST],
-    lights: gpu::Buffer,
-    light_field: venue::LightField,
+    lights: [Option<(gpu::Buffer, venue::LightField)>; 3],
     echoes: crate::effects::Echoes,
     sparks: gpu::Buffer,
     pub description: String,
@@ -989,7 +1022,10 @@ impl Renderer {
         };
         let (d, q) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some(crate::GAME_TITLE),
-            required_features: gpu_profile::features(&adapter),
+            required_features: gpu_profile::features(&adapter)
+                | (adapter.features()
+                    & (gpu::Features::TEXTURE_COMPRESSION_BC
+                        | gpu::Features::RG11B10UFLOAT_RENDERABLE)),
             ..Default::default()
         }))?;
         let sky = skydome(&d, &q);
@@ -998,6 +1034,12 @@ impl Renderer {
         let maps = texture::maps(&d, &q, res, &wardrobe)?;
         let frame =
             std::array::from_fn(|_| storage(&d, "Camera", Use::UNIFORM, size_of::<Frame>() as u64));
+        let frost = storage(
+            &d,
+            "Frost fronts",
+            Use::UNIFORM,
+            size_of::<[crate::precipitation::reach::Front; 2]>() as u64,
+        );
         let skin = storage(
             &d,
             "Pose palette",
@@ -1063,7 +1105,7 @@ impl Renderer {
             &d,
             valley_size,
             valley_size,
-            pipeline::DEPTH,
+            pipeline::VALLEY_DEPTH,
             Tex::TEXTURE_BINDING | Tex::COPY_DST,
         )
         .create_view(&Default::default());
@@ -1090,6 +1132,7 @@ impl Renderer {
             &frame,
             &skin,
             &river_columns,
+            &frost,
             (&light_depth, &lighting.basin),
         );
         let valley = lighting.groups(
@@ -1098,6 +1141,7 @@ impl Renderer {
             &frame,
             &skin,
             &river_columns,
+            &frost,
             (&valley_depth, &spectrum.view),
         );
         let mut cast = vec![];
@@ -1155,14 +1199,6 @@ impl Renderer {
             &fields.textures()[0],
             reflections,
         );
-        let mut field = crate::effects::field();
-        let hotel = field.len() as u32;
-        crate::effects::spectrum(&mut field, false);
-        let terminal = field.len() as u32;
-        crate::effects::spectrum(&mut field, true);
-        let light_spans = [0..hotel, hotel..terminal, terminal..field.len() as u32];
-        let light_field = venue::LightField::build(&mut field, light_spans);
-        let lights = init(&d, "Prism", Use::VERTEX, cast_slice(&field));
         let sparks = storage(
             &d,
             "Afterglow",
@@ -1196,6 +1232,8 @@ impl Renderer {
             depth_bindings,
             common,
             frame,
+            frost,
+            frost_state: None,
             skin,
             exposure,
             targets,
@@ -1214,8 +1252,7 @@ impl Renderer {
             wardrobe,
             cast,
             tears: [Tear::default(); CAST],
-            lights,
-            light_field,
+            lights: [const { None }; 3],
             echoes: Default::default(),
             sparks,
             description,
@@ -1250,7 +1287,7 @@ impl Renderer {
             &self.device,
             valley,
             valley,
-            pipeline::DEPTH,
+            pipeline::VALLEY_DEPTH,
             Tex::TEXTURE_BINDING | Tex::COPY_DST,
         )
         .create_view(&Default::default());
@@ -1260,6 +1297,7 @@ impl Renderer {
             &self.frame,
             &self.skin,
             &self.river_columns,
+            &self.frost,
             (&self.light_depth, &self.lighting.basin),
         );
         self.valley = self.lighting.groups(
@@ -1268,6 +1306,7 @@ impl Renderer {
             &self.frame,
             &self.skin,
             &self.river_columns,
+            &self.frost,
             (&self.valley_depth, &self.spectrum.view),
         );
         self.horizon.resize_shadow(&self.device, valley);
@@ -1540,7 +1579,6 @@ impl Renderer {
                 v.zoom / (29.5_f32.to_radians()).tan(),
                 v.flow,
             ],
-            frost: v.frost,
             weather: [if v.dark { 0. } else { 1. }, v.snow, v.gravity, v.flash],
             handheld,
             hand_color: v
@@ -1564,6 +1602,18 @@ impl Renderer {
             ],
         };
         let sun_changed = self.horizon.sun_changed(flags.sky, v.bend);
+        let frost_active = v.frost[0].point.w >= 0. || v.frost[1].point.w >= 0.;
+        let frost_changed = match &self.frost_state {
+            None => true,
+            Some(prev) => {
+                let prev_active = prev[0].point.w >= 0. || prev[1].point.w >= 0.;
+                (frost_active || prev_active) && bytes_of(prev) != bytes_of(&v.frost)
+            }
+        };
+        if frost_changed {
+            q.write_buffer(&self.frost, 0, bytes_of(&v.frost));
+            self.frost_state = Some(v.frost);
+        }
         let mut views = [flags; VIEWS];
         if self.reflections > 0 {
             // Use the floor reflection pass on the visited terrace.
@@ -1579,7 +1629,7 @@ impl Renderer {
             .prepare(d, q, &self.pipelines, &v.environment.portals, &mut views);
         // Children must finish before their parent samples them. Keep the
         // primary camera at STAGE for the shadow atlas, print and flux history.
-        let passes = [0, 1, 2, DEEP, 4, 5, STAGE]
+        let passes: Vec<usize> = [0, 1, 2, DEEP, 4, 5, STAGE]
             .into_iter()
             .filter(|&i| match i {
                 0 => self.reflections > 0,
@@ -1587,10 +1637,12 @@ impl Renderer {
                 2 => self.horizon.sea.is_some(),
                 STAGE => true,
                 _ => t.portals.cut(i).is_some(),
-            });
+            })
+            .collect();
         let shafts = practicals::standing(&v, |bounds| {
             passes
-                .clone()
+                .iter()
+                .copied()
                 .any(|i| i != 2 && venue::Frustum::new(&views[i], None).sees_beam(bounds))
         });
         for view in &mut views {
@@ -1637,7 +1689,7 @@ impl Renderer {
             }
             let m = v.cast[id];
             centers[id] = xz(m.pos, m.floor + 1.);
-            let in_frame = passes.clone().any(|i| {
+            let in_frame = passes.iter().copied().any(|i| {
                 if i == 2 {
                     return false;
                 }
@@ -1664,7 +1716,7 @@ impl Renderer {
             }
             let center = visitor.frame.transform_point3(xz(m.pos, m.floor + 1.));
             centers[id] = center;
-            if !passes.clone().any(|i| {
+            if !passes.iter().copied().any(|i| {
                 if i == 2 {
                     return false;
                 }
@@ -1831,11 +1883,12 @@ impl Renderer {
             },
             |source| {
                 passes
-                    .clone()
+                    .iter()
+                    .copied()
                     .any(|i| i != 2 && venue::Frustum::new(&views[i], None).sees_light(source))
             },
         );
-        for i in passes.clone() {
+        for &i in &passes {
             views[i].practicals = lights;
             views[i].contact = contact;
             q.write_buffer(&self.frame[i], 0, bytes_of(&views[i]));
@@ -1949,11 +2002,44 @@ impl Renderer {
             r.set_bind_group(1, &shade, &[]);
             r.draw(0..3, 0..1);
         };
+        let light_shell = if !v.dark && flags.fabric[3] == 0. {
+            use dream_layers::SceneStyle;
+            match v.room_style {
+                None => Some(0usize),
+                Some(SceneStyle::Rail) => Some(1),
+                Some(SceneStyle::Conservatory) => Some(2),
+                Some(SceneStyle::Pavilion) => None,
+            }
+        } else {
+            None
+        };
+        if let Some(shell) = light_shell
+            && self.lights[shell].is_none()
+        {
+            let mut field = match shell {
+                0 => crate::effects::field(),
+                1 => {
+                    let mut pts = Vec::with_capacity(135_000);
+                    crate::effects::spectrum(&mut pts, false);
+                    pts
+                }
+                _ => {
+                    let mut pts = Vec::with_capacity(100_000);
+                    crate::effects::spectrum(&mut pts, true);
+                    pts
+                }
+            };
+            let n = field.len() as u32;
+            let spans = [0..n, 0..0, 0..0];
+            let lf = venue::LightField::build(&mut field, spans);
+            let buf = init(d, "Prism", Use::VERTEX, cast_slice(&field));
+            self.lights[shell] = Some((buf, lf));
+        }
         // Actor poses, shadows, afterimages and light selection above must still
         // see every camera, even when no pixel will read its colour target.
         let receivers =
             [&self.room, &self.foreground].map(|i| &i.groups.as_ref().unwrap().receivers);
-        for pass in passes {
+        for &pass in &passes {
             // Project receivers with the stage camera, then clip in texels
             // of this pass. Reduced quality tiers have smaller targets.
             let view = &views[pass];
@@ -1964,10 +2050,19 @@ impl Renderer {
                     None => continue,
                 },
                 1 => match venue::mirror(&flags, [t.rw, t.rh], &self.room, &self.foreground) {
-                    Some(cut) => Some(cut),
+                    Some(cut) => {
+                        t.ensure_reflection(d, &self.pipelines, 1);
+                        Some(cut)
+                    }
                     None => continue,
                 },
-                2 if !reflections::water(&flags, receivers, &self.horizon.river) => continue,
+                2 => {
+                    if !reflections::water(&flags, receivers, &self.horizon.river) {
+                        continue;
+                    }
+                    t.ensure_reflection(d, &self.pipelines, 2);
+                    None
+                }
                 p if p > STAGE => t.portals.cut(p),
                 _ => None,
             };
@@ -2178,21 +2273,11 @@ impl Renderer {
                 }
             }
             r.set_pipeline(&self.pipelines.particles);
-            if !v.dark && flags.fabric[3] == 0. {
-                r.set_vertex_buffer(0, self.lights.slice(..));
-                // These static glints trace the architecture of three specific
-                // shells. An owner's position on the dream stack is unrelated.
-                use dream_layers::SceneStyle;
-                let field = match v.room_style {
-                    None => Some(0),
-                    Some(SceneStyle::Rail) => Some(1),
-                    Some(SceneStyle::Conservatory) => Some(2),
-                    Some(SceneStyle::Pavilion) => None,
-                };
-                if let Some(field) = field {
-                    self.light_field
-                        .visible(field, &frustum, |span| r.draw(0..6, span));
-                }
+            if let Some(shell) = light_shell
+                && let Some((ref buf, ref lf)) = self.lights[shell]
+            {
+                r.set_vertex_buffer(0, buf.slice(..));
+                lf.visible(0, &frustum, |span| r.draw(0..6, span));
             }
             if !v.points.is_empty() {
                 r.set_vertex_buffer(0, self.sparks.slice(..));
@@ -2320,8 +2405,14 @@ impl Renderer {
 }
 
 fn skydome(d: &gpu::Device, q: &gpu::Queue) -> gpu::TextureView {
-    let sky =
-        target(d, 4096, 1024, pipeline::HDR, Tex::TEXTURE_BINDING).create_view(&Default::default());
+    let sky = target(
+        d,
+        4096,
+        1024,
+        gpu::TextureFormat::Rgba8Unorm,
+        Tex::TEXTURE_BINDING,
+    )
+    .create_view(&Default::default());
     let shader = d.create_shader_module(gpu::include_wgsl!("skylight.wgsl"));
     let p = d.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some("Mountain light"),
@@ -2339,7 +2430,7 @@ fn skydome(d: &gpu::Device, q: &gpu::Queue) -> gpu::TextureView {
             module: &shader,
             entry_point: Some("expose"),
             targets: &[Some(gpu::ColorTargetState {
-                format: pipeline::HDR,
+                format: gpu::TextureFormat::Rgba8Unorm,
                 blend: None,
                 write_mask: gpu::ColorWrites::ALL,
             })],

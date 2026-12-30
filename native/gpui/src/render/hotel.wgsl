@@ -13,6 +13,7 @@ struct Material { tint:vec4f, params:vec4f, seams:array<vec4f,8> }
 @group(0) @binding(11) var compare:sampler_comparison;
 @group(0) @binding(12) var waves:texture_2d_array<f32>;
 @group(0) @binding(13) var album:texture_2d<f32>;
+@group(0) @binding(18) var<uniform> frost: array<Front,2>;
 @group(1) @binding(3) var pavement:texture_2d<f32>;
 @group(1) @binding(4) var silver:texture_2d<f32>;
 @group(1) @binding(5) var clamp_linear:sampler;
@@ -400,8 +401,9 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
     let x=cross(dq,n); let y=cross(n,dp);
     let t=x*du.x+y*dv.x;let b=x*du.y+y*dv.y;
     let m=inverseSqrt(max(1e-11,max(dot(t,t),dot(b,b))));
-    let s=sample_n*2.-1.;
-    return normalize(n*max(.4,s.z)+strength*m*(s.x*t+s.y*b));
+    let xy=sample_n.xy*2.-1.;
+    let sz=sqrt(max(.16,1.-dot(xy,xy)));
+    return normalize(n*sz+strength*m*(xy.x*t+xy.y*b));
 }
 // Pores and lip creases are in the photograph. Raise them where a pixel is
 // finer than they are, or they would shimmer.
@@ -838,7 +840,7 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let wear=.49*cloud+.31*mottling+.20*(tooth.x+.5);
     let rain=select(0.,f.fabric.y,outside);
     var cover=vec3f(0.);
-    if outside || f.frost[0].point.w>=0. {cover=driftCover(v.p,pixel,joint,select(0.,f.weather.y,outside));}
+    if outside || frost[0].point.w>=0. {cover=driftCover(v.p,pixel,joint,select(0.,f.weather.y,outside));}
     let snow=cover.x;
     let hollow=wear+.065*max(bevel.x,bevel.y)+.04*(seed.x-.5);
     let film=rain*(.22+.78*smoothstep(.455,.54,hollow));
@@ -1126,7 +1128,14 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
         }
         if style>=40u && style<60u {
             let labels=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./f32(textureDimensions(signs).y));
-            return vec4f(textureSampleLevel(signs,tiles,labels,0.).rgb*(.09+f.weather.x*.95),1.);
+            let glyph=textureSampleLevel(signs,tiles,labels,0.).r;
+            let px=vec2f(v.uv.x*768.,(1.-v.uv.y)*128.);
+            let edge=min(min(px.x,768.-px.x),min(px.y,128.-px.y));
+            let border=step(6.,edge)*(1.-step(9.,edge));
+            // Exact linear equivalents of the sRGB navy [13,24,43], gold [166,122,73], ivory [255,229,195].
+            let bg=mix(vec3f(.0040,.0091,.0242),vec3f(.3813,.1946,.0666),border);
+            let ink=vec3f(1.,.7835,.5457);
+            return vec4f(mix(bg,ink,glyph)*(.09+f.weather.x*.95),1.);
         }
         if style==6u {
             let d=2.*v.uv-1.;
@@ -1208,7 +1217,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
         }else{base=surface_tint(id,v.local,v.uv,base);}
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
     }
-    if outside && v.p.y<.15 && n.y>.9 && f.frost[0].point.w<0. {
+    if outside && v.p.y<.15 && n.y>.9 && frost[0].point.w<0. {
         let powder=driftCover(v.p,max(length(dp),length(dq)),0.,f.weather.y);
         base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
     }
