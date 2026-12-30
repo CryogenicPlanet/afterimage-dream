@@ -113,15 +113,27 @@ impl Hotel {
                 if *key != owner {
                     continue;
                 }
-                let Some(mesh) = self.room.source(shape) else {
-                    continue;
-                };
                 let Some(draws) = self
                     .room
                     .opaque
                     .get(&shape)
                     .and_then(|draws| draws.get(range.clone()))
                 else {
+                    continue;
+                };
+                let Some(mesh) = self.room.source(shape) else {
+                    // A backrest or rail may consist of procedural primitives
+                    // with no authored asset and no separate walk collider.
+                    let primitive = Mesh::make(shape, &self.room);
+                    for draw in draws {
+                        for tri in primitive.indices.as_chunks::<3>().0 {
+                            f(tri.map(|i| {
+                                draw.transform.transform_point3(Vec3::from(
+                                    primitive.vertices[i as usize].position,
+                                ))
+                            }));
+                        }
+                    }
                     continue;
                 };
                 for draw in draws {

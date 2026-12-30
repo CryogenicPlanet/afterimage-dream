@@ -45,6 +45,9 @@ pub(crate) struct Support {
     owner: Parent,
     // Vertical offset of the lowest load-bearing face from the prop pivot.
     bottom: f32,
+    // Last verified contact in the host's local space. A parked item can
+    // return after a rigid turn, but not blindly after the table shrank.
+    parked_fit: Option<Mat4>,
 }
 impl PartialEq for Parent {
     fn eq(&self, other: &Self) -> bool {
@@ -393,6 +396,15 @@ pub(crate) fn carry_supported(
         } else {
             &mut world.removed[i - world.props.len()]
         };
+        if !active
+            && base
+                .props
+                .iter()
+                .any(|o| Arc::ptr_eq(&p.instance, &o.instance))
+        {
+            p.support.as_mut().unwrap().parked_fit =
+                frames.map(|(a, _)| a.inverse() * prop_frame(old));
+        }
         if old.finish.lift != p.finish.lift {
             // An explicit new height wins. The script already moved the drives.
             p.support = None;
@@ -464,7 +476,11 @@ pub(crate) fn carry_supported(
             }
             SurfaceOwner::Room => unreachable!(),
         };
-        let binding = Support { owner, bottom };
+        let binding = Support {
+            owner,
+            bottom,
+            parked_fit: None,
+        };
         if !new_support {
             ensure!(
                 binding
@@ -476,6 +492,62 @@ pub(crate) fn carry_supported(
         world.props[slot].support = Some(binding);
     }
     Ok(())
+}
+
+impl Support {
+    // A rigid turn preserves the actual footprint, even when the corners
+    // of its new axis-aligned bounds would hang off the table. Reuse the
+    // proven local contact only, and still check the rest of the room.
+    fn same_fit(&self, game: &Game, world: &Mood, i: usize) -> bool {
+        let p = &world.props[i];
+        let before = &game.mood;
+        let Some((j, old)) = before
+            .props
+            .iter()
+            .chain(&before.removed)
+            .enumerate()
+            .find(|(_, q)| Arc::ptr_eq(&q.instance, &p.instance))
+        else {
+            return false;
+        };
+        if old.support.as_ref() != Some(self)
+            || old.design != p.design
+            || old.breaches != p.breaches
+            || old.finish.fall != p.finish.fall
+        {
+            return false;
+        }
+        let Some((a, Some(b))) = self.frames(game, before, world) else {
+            return false;
+        };
+        let transform = b * a.inverse();
+        if (transform.y_axis.y - 1.).abs() > 0.00001
+            || !(transform * prop_frame(old)).abs_diff_eq(prop_frame(p), 0.00002)
+        {
+            return false;
+        }
+        if j >= before.props.len()
+            && !self
+                .parked_fit
+                .is_some_and(|f| f.abs_diff_eq(b.inverse() * prop_frame(p), 0.00002))
+        {
+            return false;
+        }
+        let mounts = &before.environment.motion;
+        let next = &world.environment.motion;
+        // Decorative joints never reserve a volume. A resized or newly
+        // attached solid drive, however, needs a new clearance test.
+        let mut after = next.iter().filter(|s| s.occupies_mount(i));
+        for s in mounts.iter().filter(|s| s.occupies_mount(j)) {
+            let Some(t) = after.next() else {
+                return false;
+            };
+            if s != t || !a.abs_diff_eq(b, 0.00001) {
+                return false;
+            }
+        }
+        after.next().is_none()
+    }
 }
 
 /// The placement search checks translated geometry in the original room.
@@ -506,6 +578,7 @@ pub(crate) fn check_supports(game: &Game, h: &Hotel, world: &Mood) -> Result<()>
                 (Prop(n), h.prop_solids[n].clone())
             }
         };
+        let fitted = binding.same_fit(game, world, i);
         let slots = h.prop_solids[i].clone();
         let solids = &h.solids[slots.clone()];
         let top = p.finish.lift.unwrap_or(0.) + binding.bottom - 0.001;
@@ -534,6 +607,7 @@ pub(crate) fn check_supports(game: &Game, h: &Hotel, world: &Mood) -> Result<()>
                 && b.z <= front
                 && !h.solids.iter().enumerate().any(|(k, other)| {
                     !slots.contains(&k)
+                        && !(fitted && range.contains(&k))
                         && (s.center - other.center)
                             .abs()
                             .cmplt((s.size + other.size) * 0.5 - 0.0001)
@@ -543,9 +617,15 @@ pub(crate) fn check_supports(game: &Game, h: &Hotel, world: &Mood) -> Result<()>
         ensure!(
             clear
                 && !feet.is_empty()
-                && patch.is_some_and(|&face| Cover::above(h, owner, face, (hi.y - top).max(0.05))
+                && (fitted
+                    || (patch.is_some_and(|&face| Cover::above(
+                        h,
+                        owner,
+                        face,
+                        (hi.y - top).max(0.05)
+                    )
                     .clear(&blocks, Vec2::ZERO))
-                && supports(h, owner, &feet, Vec2::ZERO, top),
+                        && supports(h, owner, &feet, Vec2::ZERO, top))),
             "Leave a clear, level patch under {}. Move the object off its support first if necessary.",
             p.name()
         );

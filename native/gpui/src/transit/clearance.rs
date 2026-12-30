@@ -10,7 +10,7 @@ use crate::{
 use glam::vec2;
 
 impl Spec {
-    fn occupies_mount(&self, slot: usize) -> bool {
+    pub(crate) fn occupies_mount(&self, slot: usize) -> bool {
         self.mount == Some(slot)
             && self.solid
             && (!matches!(&self.body, Body::Built(parts) if parts.is_empty())

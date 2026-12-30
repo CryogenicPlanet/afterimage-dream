@@ -683,6 +683,11 @@ impl Game {
             self.restore_service_flights(&mut w);
         }
         let stage = self.restage(&w).then(|| self.candidate(&w)).transpose()?;
+        // A motion edit can enlarge the swept volume on a table without
+        // rebuilding any static geometry.
+        if stage.is_none() && self.mood.environment.motion != w.environment.motion {
+            sites::check_supports(self, &self.hotel, &w)?;
+        }
         let poses = replay.as_ref().map_or(&[][..], |r| &r.poses);
         let fleet = self.prepare_fleet_with(&w, stage.as_ref().map(|s| &s.0), poses)?;
         let final_fleet = fleet.as_ref().unwrap_or(&self.fleet);

@@ -531,7 +531,18 @@ fn tabletop_clear_patch_follows_a_set_table_and_its_moving_parts() {
     assert!(spot.distance(prop(&g)) < 0.001);
     g.replay_edit(true, true).unwrap();
     assert!(next.distance(prop(&g)) < 0.001);
+    edit(&mut g, "removeProp('Motor',0,0)");
+    edit(&mut g, "alter('table.2',{yaw:45,lift:.35})");
+    edit(&mut g, "undoRemoval()");
+    let carried = original_table
+        + Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4).transform_vector3(local)
+        + Vec3::Y * 0.35;
+    assert!(carried.distance(prop(&g)) < 0.001);
+    assert!(carried.distance(rotor(&g).w_axis.truncate()) < 0.001);
+    edit(&mut g, "removeProp('Motor',0,0)");
     edit(&mut g, "alter('table.2',{hidden:true})");
+    edit(&mut g, "undoRemoval()");
+    assert!(g.mood.props.last().unwrap().support.is_none());
     assert!(prop(&g).y.abs() < 0.001 && rotor(&g).w_axis.y.abs() < 0.001);
 }
 
@@ -696,4 +707,46 @@ fn tabletop_rejects_removed_or_duplicated_js_references() {
         assert!(g.rule(rule, 0).is_err(), "{rule}");
         assert_eq!(g.mood.props.len(), n);
     }
+}
+
+#[test]
+fn tabletop_turning_a_narrow_stand_preserves_the_actual_contact() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        "let s=buildHere('Stand',box('wood',[0,.35,0],[1.5,.7,.45]));buildHere('Bar',box('gold',[0,.15,0],[1.2,.3,.2]),{on:s})",
+    );
+    edit(&mut g, "styleProp('Stand',0,0,{yaw:45})");
+    assert!((g.mood.props.last().unwrap().finish.yaw.unwrap() - 45.).abs() < 0.001);
+    edit(&mut g, "create('chair',3,3)");
+    assert!(g.rule("styleProp('Bar',0,0,{scale:3})", 0).is_err());
+}
+
+#[test]
+fn tabletop_rechecks_drives_even_without_a_room_rebuild() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        "let p=buildHere('Motor',box('wood',[0,.15,0],[.16,.3,.16]),{on:'table.2'}); animate('Arm',box('brass',[0,.25,0],[.1,.1,.1]),[p.x,0,p.z],{mount:p,solid:true})",
+    );
+    let before = g.mood.environment.motion.clone();
+    let why = g
+        .rule("retime('Arm',{parts:box('brass',[0,.09,0],[2,.16,2])})", 0)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("level patch"), "{why}");
+    assert_eq!(g.mood.environment.motion, before);
+    edit(&mut g, "create('chair',3,3)");
+}
+
+#[test]
+fn tabletop_does_not_restore_a_parked_object_after_its_support_shrinks() {
+    let mut g = hall();
+    edit(
+        &mut g,
+        "let s=buildHere('Stand',box('wood',[0,.35,0],[1.5,.7,.45]));buildHere('Bar',box('gold',[0,.15,0],[1.2,.3,.2]),{on:s})",
+    );
+    edit(&mut g, "removeProp('Bar',0,0)");
+    edit(&mut g, "styleProp('Stand',0,0,{scale:.25})");
+    assert!(g.rule("undoRemoval()", 0).is_err());
 }

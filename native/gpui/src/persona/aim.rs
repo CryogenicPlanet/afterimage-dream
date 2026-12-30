@@ -367,7 +367,7 @@ impl Aim {
                 .mood
                 .props
                 .iter()
-                .position(|q| q.same_contact(p))
+                .position(|q| std::sync::Arc::ptr_eq(&q.instance, &p.instance))
                 .map(SurfaceOwner::Prop),
             _ => None,
         }

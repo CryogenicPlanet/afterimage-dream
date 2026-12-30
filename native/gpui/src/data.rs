@@ -1158,7 +1158,18 @@ impl Change {
                     m.remap_mount(&slots);
                 }
                 v.w.props.clone_from(&old.props);
+                // Restoring the removal order must not undo a fixture
+                // carrying its stored children (including parked drives).
+                // The fixture can move with no change to the active list.
+                let mut submitted = std::mem::take(&mut v.w.removed);
                 v.w.removed.clone_from(&old.removed);
+                for p in &mut v.w.removed {
+                    if p.support.is_some()
+                        && let Some(q) = submitted.iter_mut().find(|q| p.same_contact(q))
+                    {
+                        std::mem::swap(p, q);
+                    }
+                }
             }
         }
         if v.deferred.is_some() {
