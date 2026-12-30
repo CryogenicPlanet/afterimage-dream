@@ -11,12 +11,15 @@ use std::{fs, path::Path};
 
 mod fall;
 mod flinch;
+mod gaze;
 mod palms;
 mod strike;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};
 pub mod satin;
 pub const BONES: usize = 39;
-pub const PALETTE: usize = BONES + 1;
+/// The skirt and each eyeball follow the skeleton on joints of their own.
+pub const PALETTE: usize = BONES + 3;
+const EYES: usize = BONES + 1;
 pub const CAST: usize = 40;
 pub fn model_id(id: usize) -> usize {
     if id < 8 { id } else { 8 + id % 8 }
@@ -73,7 +76,7 @@ impl Actor {
             "invalid mesh size {}",
             self.file
         );
-        let vertices: Vec<SkinVertex> = bytemuck::pod_collect_to_vec(&bytes[..n]);
+        let mut vertices: Vec<SkinVertex> = bytemuck::pod_collect_to_vec(&bytes[..n]);
         let elements: Vec<u16> = bytemuck::pod_collect_to_vec(&bytes[n..]);
         ensure!(
             vertices
@@ -88,6 +91,11 @@ impl Actor {
             "bad index {}",
             self.file
         );
+        for i in self.eye_elements(&elements) {
+            let v = &mut vertices[i];
+            v.weights = [1., 0., 0., 0.];
+            v.joints = [(EYES + usize::from(v.pos[0] < 0.)) as u16, 0, 0, 0];
+        }
         Ok((vertices, elements))
     }
 }
@@ -125,6 +133,8 @@ pub struct Wardrobe {
     clips: Vec<Vec<Clip>>,
     values: Vec<Vec4>,
     channels: Vec<usize>,
+    /// Centre of each actor's two eyeballs in the bind pose.
+    eyes: Vec<[Vec3; 2]>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stasis {
@@ -452,11 +462,17 @@ impl Wardrobe {
                     .context("unknown joint")
             })
             .collect::<Result<_>>()?;
+        let eyes = index
+            .actors
+            .iter()
+            .map(|a| a.eyes(dir))
+            .collect::<Result<_>>()?;
         Ok(Self {
             index,
             clips,
             values,
             channels,
+            eyes,
         })
     }
     pub fn actors(&self) -> &[Actor] {
@@ -887,6 +903,17 @@ impl Wardrobe {
             }
             rig.forward(0, BONES);
         }
+        // Track after the entire body has reacted. The upper lid follows a
+        // glance on an open eye, without undoing a squint or a closed lid.
+        let eyes = &self.eyes[model_id(id)];
+        let skull = rig.world[26] * Mat4::from_translation(-actor.joints[26]);
+        let look = gaze::sample(&skull, eyes, m, time, ph);
+        for (joint, sign) in [(33, 1.), (34, -1.)] {
+            let shut = (-rig.offset[joint].y / 0.0186).clamp(0., 1.);
+            let follow = (0.60 * look[0].y * (1. - shut)).max(-lid.min(shut) * (1. - shut));
+            rig.offset[joint] += vec3(0., -0.0186, sign * 0.0075) * follow;
+        }
+        rig.forward(33, 35);
         let palms = [18, 8].map(|wrist| {
             rig.world[wrist].transform_point3((rig.rest[wrist + 1] - rig.rest[wrist]) * 0.73)
         });
@@ -894,6 +921,9 @@ impl Wardrobe {
         for (i, bone) in bones[..BONES].iter_mut().enumerate() {
             *bone = rig.world[i] * Mat4::from_translation(-actor.joints[i]);
         }
+        let [left, right] = gaze::pose(bones[26], eyes, look);
+        bones[EYES] = left;
+        bones[EYES + 1] = right;
         if let Some(r) = reaction
             .filter(|r| r.guard > 0. && r.cover > 0. && prop.is_none() && m.gesture != Piano)
         {

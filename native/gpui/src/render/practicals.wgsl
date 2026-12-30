@@ -78,7 +78,7 @@ fn bulb_visibility(index:u32, lamp:Practical, ray:vec3f, n:vec3f)->f32 {
 
 // A tool projects from its physical tip. Its own small shadow camera
 // occupies the last square before the contact map while the beam is on.
-fn lens_light(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,rough:f32,metal:f32)->vec3f {
+fn lens_light(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,rough:f32,metal:f32,cornea:bool,spread:f32)->vec3f {
     let delta=p-f.spot.origin.xyz;
     let axis=f.spot.axis.xyz;
     let z=dot(delta,axis);
@@ -112,7 +112,8 @@ fn lens_light(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,rough:f32,metal:f32)->vec3f {
     }
     let fade=1.-smoothstep(.72,1.,z/f.spot.origin.w);
     let spec=pow(saturate(dot(reflect(-eye,n),dir)),mix(110.,6.,rough));
-    let sheen=mix(vec3f(.09),base,metal)*(.24+1.22*(1.-rough))*spec;
+    var sheen=mix(vec3f(.09),base,metal)*(.24+1.22*(1.-rough))*spec;
+    if cornea {sheen=vec3f(.56*tear_glint(reflect(-eye,n),dir,.088,spread));}
     return visible*lamp*fade*f.spot.colour.rgb*(base*((.16+.91*facing)*(1.-.60*metal))+sheen)*(4.9/(5.6+z*z*.116));
 }
 

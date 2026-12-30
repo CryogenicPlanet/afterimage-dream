@@ -132,7 +132,7 @@ fn caught_satin(actor:u32,joint:u32,pos:vec3f,uv:vec2f)->vec3f {
     return pos+vec3f(.010+side*.031,.008+side*.026,.011+movement)*flap;
 }
 @vertex fn castShadow(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u)->@builtin(position) vec4f{
-    let j=ids+vec4u(actor*40u);
+    let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     let p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
     if shadow_camera.mode.x!=0u {return shadow_camera.vp*p;}
@@ -347,7 +347,7 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
 
 @vertex fn person(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
       @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u)->Varying {
-    let j=ids+vec4u(actor*40u);
+    let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     var p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
     // The fitted train belongs to the pelvis. Resolve its edge against the
@@ -378,7 +378,9 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
             fabric.y=tear[0].w*smoothstep(-.46,.29,dot(normal,cross(tear[1].xyz,tear[2].xyz)));
         }
     }
-    return Varying(f.vp*p,p.xyz,normalize((m*vec4f(normal,0.)).xyz),uv,vec4f(tone,cloth.tint.a),cloth.params,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),fabric);
+    // An eye carries its optical axis. The pixel stage rounds the cornea.
+    let facing=select(normal,vec3f(0.,0.,1.),material==21.);
+    return Varying(f.vp*p,p.xyz,normalize((m*vec4f(facing,0.)).xyz),uv,vec4f(tone,cloth.tint.a),cloth.params,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),fabric);
 }
 
 fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f32)->vec3f{
@@ -388,6 +390,63 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
     let s=sample_n*2.-1.;
     return normalize(n*max(.4,s.z)+strength*m*(s.x*t+s.y*b));
 }
+struct Eyeball { normal:vec3f, color:vec3f, blur:f32 }
+// The atlas is an orthographic front view of both globes on one diagonal, so
+// a UV offset is a direction on the sphere. Its v axis points down.
+fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
+    const GLOBE=.272;   // UV per globe radius
+    const IRIS=.42;     // limbus, as the sine of its angle from the axis
+    let centre=select(vec2f(.293,.707),vec2f(.707,.297),v.uv.x>v.uv.y);
+    let q=(v.uv-centre)/GLOBE;
+    let r=min(length(q),.98);
+    let ray=q/max(length(q),.0001);
+    let axis=normalize(v.n);
+    // World directions of +u and +v across the iris plane. The determinant
+    // keeps them outward in mirrors, which reverse the screen derivatives.
+    let x=cross(dq,axis); let y=cross(axis,dp);
+    let side=select(-1.,1.,dot(dp,x)>0.);
+    let across=side*(x*du.x+y*dv.x);
+    let down=side*(x*du.y+y*dv.y);
+    let right=across*inverseSqrt(max(1e-20,dot(across,across)));
+    let below=down*inverseSqrt(max(1e-20,dot(down,down)));
+    // The cornea has two thirds of the globe's radius of curvature.
+    let steep=min(r*mix(1.54,1.,smoothstep(IRIS*.86,IRIS*1.12,r)),.98);
+    let n=normalize((right*ray.x+below*ray.y)*steep+axis*sqrt(1.-steep*steep));
+    // Look through the cornea to an iris that sits behind it.
+    let view=normalize(f.eye_time.xyz-v.p);
+    let slant=vec2f(dot(view,right),dot(view,below))/max(.42,dot(view,axis));
+    let inside=1.-smoothstep(IRIS*.80,IRIS,r);
+    let seen=q-slant*.105*inside*(1.-r*r/(IRIS*IRIS));
+    let depth=length(seen);
+    let pixel=max(length(du),length(dv))/GLOBE;
+    var color=textureSampleGrad(albedo,tiles,centre+seen*GLOBE,du,dv).rgb;
+    let value=dot(color,vec3f(.29,.59,.12));
+    let iris=1.-smoothstep(IRIS-.022-pixel*.5,IRIS+.022+pixel*.5,r);
+    // Off-white with a little warmth, shaded toward the lids and corners.
+    let white=mix(vec3f(value),color,.55)*vec3f(1.,.94,.90)*(1.-.62*smoothstep(.40,.94,r));
+    // Fibres run out from the pupil to a paler collarette and a dark limbus.
+    let t=depth/IRIS;
+    let angle=atan2(seen.y,seen.x);
+    let fine=1.-smoothstep(.012,.05,pixel);
+    let fibre=(sin(angle*37.+5.*sin(angle*5.)+t*3.)*.6+sin(angle*61.-t*7.)*.4)*fine;
+    let ruff=exp(-pow((t-.53)/.10,2.));
+    // The brown plate is nearly pure red. Bring only that hue back to umber,
+    // with a little amber at the ruff of every iris.
+    let hue=vec3f(color.r,max(color.g,color.r*.47),max(color.b,color.r*.21));
+    let pigment=mix(vec3f(value),hue,.74)*(1.42+.24*fibre+.46*ruff)
+        +vec3f(.034,.0185,.0085)*(.45+.25*fibre+ruff);
+    var stroma=pigment*(1.-.72*smoothstep(.74,1.02,t));
+    let open=.335+.05*(1.-f.weather.x);
+    let pupil=1.-smoothstep(open-.035-pixel*.8,open+.035+pixel*.8,t);
+    stroma=mix(stroma,vec3f(.0035,.003,.004),pupil);
+    color=mix(white,stroma,iris);
+    // The upper lid and lashes shade the top of the globe.
+    color*=1.-.40*smoothstep(.02,.52,-q.y);
+    // A pupil is a few pixels wide. Hold most of it out of the soft focus and
+    // colour split that the film pass gives a face, until it is far enough
+    // away for a sharp dark dot to look like a hole.
+    return Eyeball(n,color,mix(.16,.72,smoothstep(.09,.30,pixel)));
+}
 // Seed depth only for fully opaque texels. Leave the entire fringe and
 // its strand-dependent coverage to the original colour pass below.
 @fragment fn clothDepth(v:Varying)->@location(0) vec4f{
@@ -395,10 +454,21 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
     if alpha<1. || clipped(v.p) {discard;}
     return vec4f(0.);
 }
-@fragment fn clothPixel(v:Varying)->@location(0) vec4f{
-    let tex=textureSample(albedo,tiles,v.uv);
+@fragment fn clothPixel(skinned:Varying)->@location(0) vec4f{
+    var v=skinned;
+    var tex=textureSample(albedo,tiles,v.uv);
     let bump=textureSample(detail,tiles,v.uv).xyz;
-    let n=perturb(normalize(v.n),dpdx(v.p),dpdy(v.p),dpdx(v.uv),dpdy(v.uv),bump,.61);
+    let ocular=v.params.w==21.;
+    let dp=dpdx(v.p); let dq=dpdy(v.p);
+    let du=dpdx(v.uv); let dv=dpdy(v.uv);
+    var soften=.94;
+    if ocular {
+        let eye=eyeball(v,dp,dq,du,dv);
+        v.n=eye.normal;
+        tex=vec4f(eye.color,1.);
+        soften=eye.blur;
+    }
+    let n=select(perturb(normalize(v.n),dp,dq,du,dv,bump,.61),v.n,ocular);
     let hair=v.params.w==22.;
     let cosmetic=v.params.w==26. || v.params.w==27.;
     let lock=v.local.x*546.+v.local.y*94.+v.local.z*310.;
@@ -424,10 +494,6 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
         let soft=vec3f(.174,.078,.049);
         color=mix(soft,color,select(.65,.76,v.params.w==27.)*tex.a);
     }
-    if v.params.w==21. {
-        let value=dot(color,vec3f(.29,.59,.12));
-        color=mix(vec3f(value)*vec3f(1.04,.95,.87),color,.48);
-    }
     if v.satin>0. && v.local.x>.13 && abs(v.uv.x-.094)<.04 && v.uv.y>.82 {
         // A torn outer layer, a darker folded lining and short frayed
         // threads. Keep the underskirt opaque even as the dancer turns.
@@ -447,19 +513,7 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
     // The alpha channel is an in-focus holdout in the film pass. Restrict
     // diffraction to the animated head; leave clothing and the room intact.
     var light=illuminate(v,n,color);
-    if v.params.w==21. {
-        // A pair of lamps reflected in the tear film of each eye. Both
-        // hemispheres occupy the same diagonal in the MakeHuman iris atlas.
-        let centre=select(vec2f(.293,.704),vec2f(.704,.295),v.uv.x>.5);
-        let look=normalize(f.eye_time.xyz-v.p);
-        let iris=v.uv-centre-look.xy*.024;
-        let key=length((iris+vec2f(.048,.029))*vec2f(1.23,1.));
-        let fill=length(iris-vec2f(.054,-.018));
-        let anti=max(.004,min(.026,fwidth(iris.x)));
-        let sparkle=(1.-smoothstep(.014-anti,.014+anti,key))+.53*(1.-smoothstep(.011-anti,.011+anti,fill));
-        light+=vec3f(1.04,.93,.81)*sparkle*f.weather.x;
-    }
-    if f.flux.x>0. && f.weather.x>0. && v.local.y>1.20 && !cosmetic && v.params.w!=21. {
+    if f.flux.x>0. && f.weather.x>0. && v.local.y>1.20 && !cosmetic && !ocular {
         let edge=1.-smoothstep(.02,select(.56,.82,hair),abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
         let phase=fibrePhase(v.local);
         let hue=fibreSpectrum(v.local,phase,0.);
@@ -484,7 +538,7 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
         light=memory+iridescence*((.08+.65*rim)*rim+sweep*(.1+.5*rim));
     }
     if v.intrinsic.x>0. {light=scorch(v,light,wearerTime(actor));}
-    return vec4f(light,1.-portrait*.94);
+    return vec4f(light,1.-portrait*soften);
 }
 // Use the swept chart for the nap and lamp pools, so the weave, the
 // light and the shadow register as gravity turns through 90 degrees.
@@ -1251,7 +1305,7 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
    @location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) seed:vec2f,
    @location(3) weight:vec4f, @location(4) ids:vec4u)->Spark{
     let actor=vertex/6u;
-    let j=ids+vec4u(actor*40u);
+    let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     let n=normalize((m*vec4f(normal,0.)).xyz);
     let surface=(m*vec4f(pos,1.)).xyz;

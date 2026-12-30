@@ -4,7 +4,7 @@
 use super::{Frame, Geometry, Instances, LightPoint, Mesh, Shape, gpu};
 use crate::{
     geometry::Instance,
-    wardrobe::{PALETTE, SkinVertex},
+    wardrobe::{BONES, PALETTE, SkinVertex},
 };
 use dream_scenery::vista::Bend;
 use glam::{Mat4, Vec2, Vec3, Vec4, Vec4Swizzles};
@@ -543,7 +543,7 @@ impl Joints {
     pub fn posed_bride(&self, bones: &[Mat4; PALETTE], caught_satin: bool) -> Option<Bounds> {
         let mut b = self.posed(bones)?;
         if caught_satin {
-            let m = bones[PALETTE - 1];
+            let m = bones[BONES];
             let shift = m.x_axis.truncate().abs() * 0.042
                 + m.y_axis.truncate().abs() * 0.035
                 + m.z_axis.truncate().abs() * 0.015;

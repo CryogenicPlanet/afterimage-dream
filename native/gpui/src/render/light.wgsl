@@ -14,6 +14,14 @@ fn energy(lookup:vec3f)->vec4f {
     return vec4f(c.rgb/max(vec3f(.065),1.-c.rgb),c.a);
 }
 
+// Soft-edged disc in reflection. Once it is smaller than a pixel, keep its
+// energy instead of its brightness so that a far eye stays dark.
+fn tear_glint(ray:vec3f,toward:vec3f,size:f32,spread:f32)->f32 {
+    let off=length(ray-toward);
+    let edge=max(size*.30,spread*.75);
+    let covered=size/(size+spread*.5);
+    return (1.-smoothstep(size-edge,size+edge,off))*covered*covered;
+}
 fn pointLight(p:vec3f,n:vec3f,source:vec3f,strength:f32)->f32{
     let d=source-p;
     return strength*(.17+.83*saturate(dot(n,normalize(d))))/(.53+dot(d,d));
@@ -139,6 +147,9 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
     irradiance+=red*(pointLight(p,n,vec3f(-3.96,1.62,-2.2),5.6)+pointLight(p,n,vec3f(0.,1.45,-1.66),3.1));
 
     let reflect_dir=reflect(-view,n);
+    let cornea=person && style==21u;
+    var eye_spread=.0005;
+    if person {eye_spread=max(length(fwidth(reflect_dir)),eye_spread);}
     let fresnel=mix(vec3f(.035),base,metal);
     let spec_power=mix(280.,6.,rough*rough);
     let spec=pow(saturate(dot(n,normalize(key+view))),spec_power);
@@ -170,7 +181,11 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
         rgb+=wrap_light*select(diffuse+strip,.68*diffuse,worked);
     }
     let coat=(1.-rough)*(1.-rough);
-    rgb+=handLight*fresnel*(.3+coat)*pow(saturate(dot(reflect_dir,handDir)),spec_power*.3);
+    if cornea {
+        rgb+=handLight*tear_glint(reflect_dir,handDir,.098,eye_spread)*.67;
+    }else{
+        rgb+=handLight*fresnel*(.3+coat)*pow(saturate(dot(reflect_dir,handDir)),spec_power*.3);
+    }
     // Broad amber reflection of the gas jet on the near side of the glove
     // and receiver. The ordinary point-light glint is subpixel on these.
     let jet=max(f.handheld.w-4.,0.)*(1.-smoothstep(.042,.193,distance2));
@@ -253,13 +268,21 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
             rgb=.013*rgb+light_fibre(v.local,v.uv,base,dot(lateral,normalize(v.n)),f.eye_time.w);
         }
         if style>=140u && style<=142u {rgb+=boulevard_glint(v,n,base);}
-        if style==21u {
-            // The translucent cornea faces outward even when the captured
-            // iris mesh uses a separate inward-facing disc.
-            let cornea=faceForward(normalize(v.n),-view,normalize(v.n));
-            let catchlight=pow(saturate(dot(cornea,normalize(view+vec3f(-.139,.16,.02)))),189.);
-            let glimmer=pow(saturate(dot(cornea,normalize(view+vec3f(.156,.11,.04)))),641.);
-            rgb=rgb*1.75+day*base*.38+vec3f(1.,.94,.82)*(catchlight*1.68+.86*glimmer)*power;
+        if cornea {
+            // Tears mirror the room's lamps as one small window, with a weaker
+            // return from the far side. Lean both toward the observer, since a
+            // lamp behind the head would leave the eye without any life. They
+            // follow the lamp and not the iris, which turns underneath them.
+            let up=vec3f(0.,1.,0.);
+            let source=normalize(view+to_lamp*vec3f(.50,.20,.50)+up*.11);
+            let returned_light=normalize(view-to_lamp*.36-up*.10);
+            let spread=eye_spread;
+            let window=tear_glint(reflect_dir,source,.155,spread);
+            let low=tear_glint(reflect_dir,returned_light,.10,spread);
+            let tint=normalize(lamp.rgb+vec3f(.30))*1.73;
+            let wet=pow(1.-facing,4.);
+            rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*.10
+                +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10);
         }else if skin_tone {
             rgb+=day*(vec3f(.106,.054,.024)*rim+vec3f(.062,.047,.031)*spec);
         } else if style==23u {
@@ -358,7 +381,7 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
         if f.spot.origin.w>0. && v.satin!=HELD {
             // Keep the eye catchlights, folds and skin values readable at
             // arm's length while letting polished surfaces catch the beam.
-            let lit=lens_light(p,n,view,base,rough,metal);
+            let lit=lens_light(p,n,view,base,rough,metal,cornea,eye_spread);
             let peak=max(lit.r,max(lit.g,lit.b));
             rgb+=lit/(1.+peak*select(.19,1.31,human));
             // The largest patch of return light lies just in front of the
