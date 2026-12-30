@@ -64,7 +64,10 @@ fn illuminate(v:Varying,n:vec3f,base:vec3f)->vec3f {
 }
 // Pass person=false as a constant where no skin, hair or clothing can
 // appear, so the compiler can drop those finishes.
-fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
+fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
+    // Clear vessels are thinner than .12 and their contents are opaque.
+    let cast_body=worked && casting.opacity>0. && v.tint.a>=.12 && v.tint.a<.99;
+    let base=select(pigment,casting.body,cast_body);
     let style=u32(round(v.params.w));
     let human=person && style>=20u && style<30u;
     let skin_tone=person && style==20u;
@@ -405,6 +408,7 @@ fn radiance(v:Varying,n_in:vec3f,base:vec3f,person:bool,worked:bool)->vec3f{
         let bar=1.-smoothstep(.27,1.75,abs(p.x));
         rgb+=power*(base*vec3(.6,.16,.13)+vec3(.31,.055,.035)*bar*max(.0,-n.y));
     }
+    if cast_body {rgb+=casting.shine*day*occlusion;}
     if style==4u || style==119u {rgb=rgb*power;}
     rgb+=base*v.params.z*select(1.,power,style==4u || style==119u);
     if v.satin==HELD {

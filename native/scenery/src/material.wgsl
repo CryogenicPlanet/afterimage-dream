@@ -245,6 +245,55 @@ struct Coating {
     // Share of the room's local lamplight a matte body scatters back.
     soft:f32,
 }
+// Tinted glass as a solid casting. Blending has one opacity for all three
+// channels, so hide what the most absorbed channel loses and return the
+// colour of the others as body light. Opacity stays 0 for any other finish.
+struct Casting { body:vec3f, opacity:f32, shine:vec3f }
+var<private> casting:Casting;
+
+// A soft-cornered lamp in a given direction. Once it is smaller than a pixel
+// it widens and dims, so a far bead keeps a steady glint.
+fn casement(ray:vec3f,toward:vec3f,size:f32,cone:f32)->f32 {
+    let across=normalize(vec3f(toward.z,0.,-toward.x));
+    let q=vec2f(dot(ray,across),1.4*dot(ray,cross(toward,across)));
+    let q2=q*q;
+    let blur=.35*size+cone;
+    let lamp=1.-smoothstep(size-.5*blur,size+blur,sqrt(sqrt(dot(q2,q2))));
+    return step(0.,dot(ray,toward))*lamp*size/(size+.5*cone);
+}
+fn cast_glass(base:vec3f,n:vec3f,view:vec3f,cone:f32,bend:f32,front:bool)->Casting {
+    let facing=saturate(dot(n,view));
+    // Follow the ray through a ball of this curvature and out the far side.
+    let inside=refract(-view,n,.667);
+    let chord=-dot(n,inside);
+    let leave=refract(inside,-(n+2.*chord*inside),1.5);
+    // Flat sheets and wide domes are thin. Small round pieces are solid.
+    let solid=smoothstep(1.,11.,bend);
+    let hue=max(base/max(.004,max(base.r,max(base.g,base.b))),vec3f(.02));
+    let through=pow(hue,vec3f(mix(.19,1.15,solid)*chord));
+    let least=min(through.r,min(through.g,through.b));
+    let fresnel=.04+.96*pow(1.-facing,5.);
+    // Rays near the rim bend too far to reach the scene behind. The dark band
+    // they leave gives even colourless crystal an outline and some weight.
+    let band=solid*(1.-smoothstep(.42,.74,facing))*smoothstep(.02,.30,facing);
+    let opacity=max(clamp(1.-least,mix(.30,.16,solid),.89),.52*band);
+    // The far side shows the lit table where the ray leaves downwards and
+    // the dark room elsewhere. This turns the picture upside down.
+    let scene=mix(.45,.46+.56*smoothstep(-.35,.80,-leave.y),solid)*(1.-.50*band);
+    let key=normalize(vec3f(-.46,.78,.42));
+    let warm=normalize(vec3f(.74,.47,-.48));
+    let low=normalize(vec3f(.36,.30,.88));
+    let ray=reflect(-view,n);
+    let mirror=vec3f(.86,.94,1.)*casement(ray,key,.17,cone)
+        +vec3f(1.,.74,.46)*.8*casement(ray,warm,.13,cone)
+        +vec3f(.92,.93,1.)*.5*casement(ray,low,.10,cone);
+    // The same lamps gathered by the body, in its own colour.
+    let focus=casement(leave,key,.27,cone)+.8*casement(leave,warm,.24,cone);
+    let glow=through*focus*solid;
+    let shine=(mirror*(2.4+9.*fresnel)+glow)/opacity;
+    if !front {return Casting(through*scene*.8,.34*opacity,shine*.12);}
+    return Casting((through-least*.8)/opacity*scene,opacity,shine);
+}
 fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,rm:vec2f,beam:f32,time:f32)->Coating {
     let dx=dpdx(p);
     let dy=dpdy(p);
@@ -276,11 +325,15 @@ fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f
         let caustic=pane_light(back,.11,cone);
         let bend=.61*back.x-.72*back.y+.11*back.z+.047*(wash-.5);
         let width=.013+.38*cone;
-        let fire=.013/width*exp2(-bend*bend/(width*width));
+        // A dense tint swallows the dispersed line inside it.
+        let pale=min(base.r,min(base.g,base.b))/max(.001,max(base.r,max(base.g,base.b)));
+        let fire=.013/width*exp2(-bend*bend/(width*width))*smoothstep(.06,.42,pale);
         let band=spectral_order(.5+5.1*bend);
         let ripple=.5+.5*sin(73.*local.y+11.*wash+3.*back.x);
         let tint=base*(1.59-1.17*facing);
         let inner=tint*(.112+.09*ripple+1.07*caustic+fire*(1.8+1.53*band));
+        let curve=max(length(dpdx(normal))/max(1.e-7,length(dx)),length(dpdy(normal))/max(1.e-7,length(dy)));
+        casting=cast_glass(base,n,view,cone,curve,side>0.);
         let reflection=pane_light(ray,.098,cone)+.64*gallery_light(ray,.133);
         let iridescence=spectral_order(.5+.87*ray.y+.32*wash);
         let flash=(.136+.54*rim)*reflection*(1.+.52*iridescence);
@@ -640,6 +693,9 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
             let reflection=smoothstep(.48,2.,max(lit.r,max(lit.g,lit.b)));
             let opacity=mix(lit.a+.21*reflection,.89,edge*sqrt(edge));
             return vec4f(lit.rgb,opacity*select(.28,1.,dot(view,n)>0.));
+        }
+        if casting.opacity>0. && lit.a<.99 {
+            return vec4f(lit.rgb,mix(casting.opacity,.94,edge*edge*edge));
         }
         let alpha=mix(lit.a,.94,edge);
         return vec4f(lit.rgb,alpha*select(.59,1.,dot(view,n)>0.));
