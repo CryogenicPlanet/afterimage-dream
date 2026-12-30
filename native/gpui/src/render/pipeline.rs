@@ -29,12 +29,17 @@ pub struct Pipelines {
     pub film: BindGroupLayout,
     pub opaque: [RenderPipeline; 2],
     pub covered: [RenderPipeline; 2],
+    pub core_covered: [RenderPipeline; 2],
+    pub core_wall: [RenderPipeline; 2],
     pub room_depth: RenderPipeline,
     pub skin_depth: RenderPipeline,
     pub clipped: [RenderPipeline; 2],
+    pub core_clipped: [RenderPipeline; 2],
+    pub core_clipped_wall: [RenderPipeline; 2],
     pub threshold: RenderPipeline,
     pub skin: [RenderPipeline; 2],
     pub alpha: [RenderPipeline; 2],
+    pub core_alpha: [RenderPipeline; 2],
     pub spillway: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
@@ -209,11 +214,15 @@ impl Pipelines {
         // Specialize the lit fragment shaders so ordinary rooms and the
         // distant valley keep their original register pressure. The valley
         // also binds a different depth texture in the same slot.
-        let world = |lamps: bool| ShaderModuleDescriptor {
-            label: Some("The Grand Hotel"),
+        let world = |lamps: bool, core: bool| ShaderModuleDescriptor {
+            label: Some(if core {
+                "The Grand Hotel (core)"
+            } else {
+                "The Grand Hotel"
+            }),
             source: ShaderSource::Wgsl(
                 format!(
-                    "const MADE_LIGHTS:bool={lamps};\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    "const MADE_LIGHTS:bool={lamps};\nconst CORE_ONLY:bool={core};\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                     dream_scenery::vista::FOLD,
                     dream_scenery::MATERIALS,
                     dream_scenery::vista::FINISH,
@@ -251,8 +260,20 @@ impl Pipelines {
                 .into(),
             ),
         };
-        let shader = d.create_shader_module(world(false));
-        let with_lamps = d.create_shader_module(world(true));
+        let ((shader, with_lamps), (core_shader, core_with_lamps)) = rayon::join(
+            || {
+                rayon::join(
+                    || d.create_shader_module(world(false, false)),
+                    || d.create_shader_module(world(true, false)),
+                )
+            },
+            || {
+                rayon::join(
+                    || d.create_shader_module(world(false, true)),
+                    || d.create_shader_module(world(true, true)),
+                )
+            },
+        );
         let grading = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("Optics and memory"),
             source: ShaderSource::Wgsl(
@@ -271,7 +292,13 @@ impl Pipelines {
             ),
         });
         if let Some(e) = pollster::block_on(scope.pop()) {
-            for module in [&shader, &with_lamps, &grading] {
+            for module in [
+                &shader,
+                &with_lamps,
+                &core_shader,
+                &core_with_lamps,
+                &grading,
+            ] {
                 for m in pollster::block_on(module.get_compilation_info()).messages {
                     eprintln!("{}", m.message);
                 }
@@ -284,7 +311,8 @@ impl Pipelines {
                      buffers: &[Option<VertexBufferLayout>],
                      blend: Option<BlendState>,
                      writes: bool,
-                     lamps: bool| {
+                     lamps: bool,
+                     core: bool| {
             let finish = fs == "film";
             let fullscreen = matches!(
                 fs,
@@ -300,6 +328,17 @@ impl Pipelines {
             );
             let module = if fullscreen || vs == "ghost" {
                 &grading
+            } else if core {
+                &core_shader
+            } else {
+                &shader
+            };
+            let frag_module = if fullscreen || vs == "ghost" {
+                &grading
+            } else if core {
+                if lamps { &core_with_lamps } else { &core_shader }
+            } else if lamps {
+                &with_lamps
             } else {
                 &shader
             };
@@ -331,7 +370,7 @@ impl Pipelines {
                 }),
                 multisample: MultisampleState::default(),
                 fragment: Some(FragmentState {
-                    module: if lamps { &with_lamps } else { module },
+                    module: frag_module,
                     entry_point: Some(fs),
                     targets: &[Some(ColorTargetState {
                         format: if finish {
@@ -360,16 +399,31 @@ impl Pipelines {
              bindings: &[Option<&BindGroupLayout>],
              buffers: &[Option<VertexBufferLayout>],
              blend,
-             writes| { build(vs, fs, bindings, buffers, blend, writes, false) };
+             writes| { build(vs, fs, bindings, buffers, blend, writes, false, false) };
+        let lit_mode = |vs,
+                        fs,
+                        bindings: &[Option<&BindGroupLayout>],
+                        buffers: &[Option<VertexBufferLayout>],
+                        blend,
+                        writes,
+                        core| {
+            let variant = |lamps| build(vs, fs, bindings, buffers, blend, writes, lamps, core);
+            let (off, on) = rayon::join(|| variant(false), || variant(true));
+            [off, on]
+        };
         let lit = |vs,
                    fs,
                    bindings: &[Option<&BindGroupLayout>],
                    buffers: &[Option<VertexBufferLayout>],
                    blend,
-                   writes| {
-            let variant = |lamps| build(vs, fs, bindings, buffers, blend, writes, lamps);
-            let (off, on) = rayon::join(|| variant(false), || variant(true));
-            [off, on]
+                   writes| { lit_mode(vs, fs, bindings, buffers, blend, writes, false) };
+        let lit_core = |vs,
+                        fs,
+                        bindings: &[Option<&BindGroupLayout>],
+                        buffers: &[Option<VertexBufferLayout>],
+                        blend,
+                        writes| {
+            lit_mode(vs, fs, bindings, buffers, blend, writes, true)
         };
         let buildings = [
             Some(VertexBufferLayout {
@@ -403,25 +457,57 @@ impl Pipelines {
         // Metal can compile the expensive fragment variants concurrently.
         // These closures share only immutable layouts and shader modules.
         let room = |fs| lit("building", fs, &walls, &buildings, None, true);
+        let core_room = |fs| lit_core("building", fs, &walls, &buildings, None, true);
         let rooms = || {
             rayon::join(
-                || room("roomPixel"),
-                || rayon::join(|| room("coveredPixel"), || room("clippedPixel")),
+                || {
+                    rayon::join(
+                        || room("roomPixel"),
+                        || rayon::join(|| room("coveredPixel"), || room("clippedPixel")),
+                    )
+                },
+                || {
+                    rayon::join(
+                        || rayon::join(|| core_room("coveredPixel"), || core_room("coreWallPixel")),
+                        || {
+                            rayon::join(
+                                || core_room("clippedPixel"),
+                                || core_room("coreClippedPixel"),
+                            )
+                        },
+                    )
+                },
             )
         };
         let translucent = || {
-            lit(
-                "building",
-                "roomPixel",
-                &walls,
-                &buildings,
-                Some(BlendState::ALPHA_BLENDING),
-                false,
+            rayon::join(
+                || {
+                    lit(
+                        "building",
+                        "roomPixel",
+                        &walls,
+                        &buildings,
+                        Some(BlendState::ALPHA_BLENDING),
+                        false,
+                    )
+                },
+                || {
+                    lit_core(
+                        "building",
+                        "coreAlphaPixel",
+                        &walls,
+                        &buildings,
+                        Some(BlendState::ALPHA_BLENDING),
+                        false,
+                    )
+                },
             )
         };
-        let costumes = || lit("person", "clothPixel", &wardrobe, &actors, None, true);
-        let ((opaque, (covered, clipped)), (alpha, skin)) =
-            rayon::join(rooms, || rayon::join(translucent, costumes));
+        let costumes = || lit_core("person", "clothPixel", &wardrobe, &actors, None, true);
+        let (
+            ((opaque, (covered, clipped)), ((core_covered, core_wall), (core_clipped, core_clipped_wall))),
+            ((alpha, core_alpha), skin),
+        ) = rayon::join(rooms, || rayon::join(translucent, costumes));
         let room_depth = new("building", "roomDepth", &walls, &buildings, None, true);
         let threshold = new(
             "threshold",
@@ -540,11 +626,16 @@ impl Pipelines {
             film,
             opaque,
             covered,
+            core_covered,
+            core_wall,
             room_depth,
             skin_depth,
             clipped,
+            core_clipped,
+            core_clipped_wall,
             threshold,
             alpha,
+            core_alpha,
             spillway,
             skin,
             sky,

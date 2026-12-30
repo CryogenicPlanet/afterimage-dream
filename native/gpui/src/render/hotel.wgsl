@@ -177,14 +177,14 @@ fn incident(p:vec3f,n:vec3f)->f32{
             +key_tap(KEY_SPIRAL[3],grade,slope,step,max_v));
     } else {
         let step=texel*.85;
-        visible=.125*(key_tap(KEY_SPIRAL[0],grade,slope,step,2.)
-            +key_tap(KEY_SPIRAL[1],grade,slope,step,2.)
-            +key_tap(KEY_SPIRAL[2],grade,slope,step,2.)
-            +key_tap(KEY_SPIRAL[3],grade,slope,step,2.)
-            +key_tap(KEY_SPIRAL[4],grade,slope,step,2.)
-            +key_tap(KEY_SPIRAL[5],grade,slope,step,2.)
-            +key_tap(KEY_SPIRAL[6],grade,slope,step,2.)
-            +key_tap(KEY_SPIRAL[7],grade,slope,step,2.));
+        visible=.125*(key_tap(KEY_SPIRAL[0],grade,slope,step,max_v)
+            +key_tap(KEY_SPIRAL[1],grade,slope,step,max_v)
+            +key_tap(KEY_SPIRAL[2],grade,slope,step,max_v)
+            +key_tap(KEY_SPIRAL[3],grade,slope,step,max_v)
+            +key_tap(KEY_SPIRAL[4],grade,slope,step,max_v)
+            +key_tap(KEY_SPIRAL[5],grade,slope,step,max_v)
+            +key_tap(KEY_SPIRAL[6],grade,slope,step,max_v)
+            +key_tap(KEY_SPIRAL[7],grade,slope,step,max_v));
     }
     return mix(.58,visible,smoothstep(-.17,.18,to_key));
 }
@@ -834,9 +834,14 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let axis=mat2x2f(.8,.6,-.6,.8);
     let fine=1.-smoothstep(.004,.014,pixel);
     let cloud=fibres(axis*p*1.71);
-    let mottling=mix(fibres(p*7.3+cloud),.5,smoothstep(.034,.089,pixel));
-    let tooth=(vec2f(fibres(p*34.1),fibres(axis*p*54.1))-.5)*fine;
-    let brush=(fibres(axis*p*flip*vec2f(16.,171.))-.5)*(1.-smoothstep(.001,.004,pixel));
+    let mottle_fade=smoothstep(.034,.089,pixel);
+    var mottling=.5;
+    if mottle_fade<1. {mottling=mix(fibres(p*7.3+cloud),.5,mottle_fade);}
+    var tooth=vec2f(0.);
+    if fine>0. {tooth=(vec2f(fibres(p*34.1),fibres(axis*p*54.1))-.5)*fine;}
+    let brush_w=1.-smoothstep(.001,.004,pixel);
+    var brush=0.;
+    if brush_w>0. {brush=(fibres(axis*p*flip*vec2f(16.,171.))-.5)*brush_w;}
     let wear=.49*cloud+.31*mottling+.20*(tooth.x+.5);
     let rain=select(0.,f.fabric.y,outside);
     var cover=vec3f(0.);
@@ -929,7 +934,7 @@ fn window_glass(surface:Varying,n:vec3f,view:vec3f,base:vec3f,room:vec3f)->vec4f
 
 @fragment fn roomPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return glaze(v,roomRadiance(v,false,true),pixel);
+    return glaze(v,roomRadiance(v,false,true,true),pixel);
 }
 // Only fully covered room materials use the prepass. The same building
 // vertex shader and clipping plane apply in the colour and depth draws.
@@ -942,208 +947,222 @@ fn clipped(p:vec3f)->bool {
 }
 @fragment fn coveredPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return glaze(v,roomRadiance(v,true,false),pixel);
+    return glaze(v,roomRadiance(v,true,false,true),pixel);
 }
 @fragment fn clippedPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return glaze(v,roomRadiance(v,true,true),pixel);
+    return glaze(v,roomRadiance(v,true,true,true),pixel);
+}
+@fragment fn coreWallPixel(v:Varying)->@location(0) vec4f{
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    return glaze(v,roomRadiance(v,true,false,false),pixel);
+}
+@fragment fn coreClippedPixel(v:Varying)->@location(0) vec4f{
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    return glaze(v,roomRadiance(v,true,true,false),pixel);
+}
+@fragment fn coreAlphaPixel(v:Varying)->@location(0) vec4f{
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    return glaze(v,roomRadiance(v,false,true,false),pixel);
 }
 
 // Constant arguments specialize each entry point. A finish that
-// covered_finish() excludes is dead code there, as are its registers.
-fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
+// covered_finish() or CORE_ONLY excludes is dead code there, as are its registers.
+fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     let style=u32(round(v.params.w));
     var n=normalize(v.n);
     let plane=select(select(v.p.zy,v.p.xy,abs(n.z)>abs(n.x)),v.p.xz,abs(n.y)>.65);
     let uv=plane*.475;
     let dp=dpdx(v.p);let dq=dpdy(v.p);let du=dpdx(uv);let dv=dpdy(uv);
-    let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
-    let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
-    if clip && (clipped(v.p) || (style==36u && f.scene.z==3.)) {discard;}
-    if !covered && style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
-    if !covered && style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
+    if clip && (clipped(v.p) || (!CORE_ONLY && style==36u && f.scene.z==3.)) {discard;}
     var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
-    let screen_uv=v.clip.xy/f.screen.xy;
-    if !covered && style==49u {return garmentFire(v);}
-    // Ordinary walls, floors and furniture skip both chains of rare
-    // finishes with one comparison each. Keep new IDs inside these ranges.
-    if style>=34u && (style<100u || style>=300u) {
-        if style>=300u {
-            return waterloop_pixel(v,style-300u,base,max(length(dp),length(dq)));
+    if !CORE_ONLY {
+        let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
+        let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
+        if !covered && style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
+        if !covered && style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
+        let screen_uv=v.clip.xy/f.screen.xy;
+        if !covered && style==49u {return garmentFire(v);}
+        // Ordinary walls, floors and furniture skip both chains of rare
+        // finishes with one comparison each. Keep new IDs inside these ranges.
+        if style>=34u && (style<100u || style>=300u) {
+            if style>=300u {
+                return waterloop_pixel(v,style-300u,base,max(length(dp),length(dq)));
+            }
+            if style>=76u && style<=79u {
+                let pixel=max(length(dp),length(dq));
+                if style==76u {return vec4f(stairWeave(v,base,pixel),1.);}
+                if style==77u {return vec4f(stairGallery(v,base,pixel),1.);}
+                if style==78u {return vec4f(stairGlass(v,base,pixel),1.);}
+                return vec4f(stairCasework(v,base,pixel),1.);
+            }
+            if style==72u {
+                let across=normalize(dp*chart_v.y-dq*chart_u.y)*sign(chart_u.x*chart_v.y-chart_u.y*chart_v.x);
+                return vec4f(ribbon_enamel(v,base,max(length(dp),length(dq)),across),1.);
+            }
+            if style==73u {return vec4f(ribbon_alloy(v,base,n),1.);}
+            if style==74u || style==75u {
+                let axis=dp*chart_v.x-dq*chart_u.x;
+                return vec4f(lantern_glass(v,base,n,cross(dp,dq),axis,style==75u),1.);
+            }
+            if style>=89u && style<=92u {
+                return vec4f(palais(v,base,n,max(length(dp),length(dq)),style),1.);
+            }
+            if style>=62u && style<=65u {
+                return vec4f(strataTextiles(v,base,max(length(dp),length(dq)),style),1.);
+            }
+            if style==86u {return vec4f(looking_glass(v,n,base,max(length(dp),length(dq))),1.);}
+            if style==34u {
+                let wood_uv=v.p.xy*vec2f(1.6,.41);
+                let oak_color=textureSampleGrad(oak,tiles,wood_uv,dp.xy*vec2f(1.6,.41),dq.xy*vec2f(1.6,.41)).rgb;
+                var panel=v;
+                panel.params=vec4f(.58,.066,0.,0.);
+                if abs(n.z)<.5 {
+                    let edge=abs(v.p.z-v.params.y);
+                    let bead=smoothstep(.174,.197,edge)+.69*(1.-smoothstep(.004,.011,abs(edge-.14)));
+                    let band=.5+.5*cos(vec3f(0.,2.1,4.19)+v.p.y*3.6+v.p.x*4.+edge*14.);
+                    let patina=vec3f(.69,.44,.22)*(.64+band*band*.66);
+                    panel.params=vec4f(.27,.36+bead*.41,(.011+bead*.42)*f.weather.x,0.);
+                    return vec4f(radiance(panel,n,mix(base*(.46+oak_color),patina,bead),false,false),1.);
+                }
+                let surface=marquetry(vec2f(v.p.x-v.params.x,v.p.y),v.params.z,oak_color,
+                  clamp(.46*max(length(dp),length(dq)),.00048,.024));
+                panel.params=vec4f(surface.roughness,surface.metal,surface.glint*f.weather.x,0.);
+                n=normalize(n+vec3f(surface.normal_xy,0.));
+                return vec4f(radiance(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19)),false,false),1.);
+            }
         }
-        if style>=76u && style<=79u {
+        if !covered && style>=83u && style<=85u {
+            return vec4f(street_trim(v,n,base,max(length(dp),length(dq)),style),1.);
+        }
+        if !covered && (style==33u || (style>=35u && style<=39u) || style==60u || style==61u || style==95u) {
             let pixel=max(length(dp),length(dq));
-            if style==76u {return vec4f(stairWeave(v,base,pixel),1.);}
-            if style==77u {return vec4f(stairGallery(v,base,pixel),1.);}
-            if style==78u {return vec4f(stairGlass(v,base,pixel),1.);}
-            return vec4f(stairCasework(v,base,pixel),1.);
-        }
-        if style==72u {
-            let across=normalize(dp*chart_v.y-dq*chart_u.y)*sign(chart_u.x*chart_v.y-chart_u.y*chart_v.x);
-            return vec4f(ribbon_enamel(v,base,max(length(dp),length(dq)),across),1.);
-        }
-        if style==73u {return vec4f(ribbon_alloy(v,base,n),1.);}
-        if style==74u || style==75u {
-            let axis=dp*chart_v.x-dq*chart_u.x;
-            return vec4f(lantern_glass(v,base,n,cross(dp,dq),axis,style==75u),1.);
-        }
-        if style>=89u && style<=92u {
-            return vec4f(palais(v,base,n,max(length(dp),length(dq)),style),1.);
-        }
-        if style>=62u && style<=65u {
-            return vec4f(strataTextiles(v,base,max(length(dp),length(dq)),style),1.);
-        }
-        if style==86u {return vec4f(looking_glass(v,n,base,max(length(dp),length(dq))),1.);}
-        if style==34u {
-            let wood_uv=v.p.xy*vec2f(1.6,.41);
-            let oak_color=textureSampleGrad(oak,tiles,wood_uv,dp.xy*vec2f(1.6,.41),dq.xy*vec2f(1.6,.41)).rgb;
-            var panel=v;
-            panel.params=vec4f(.58,.066,0.,0.);
-            if abs(n.z)<.5 {
-                let edge=abs(v.p.z-v.params.y);
-                let bead=smoothstep(.174,.197,edge)+.69*(1.-smoothstep(.004,.011,abs(edge-.14)));
-                let band=.5+.5*cos(vec3f(0.,2.1,4.19)+v.p.y*3.6+v.p.x*4.+edge*14.);
-                let patina=vec3f(.69,.44,.22)*(.64+band*band*.66);
-                panel.params=vec4f(.27,.36+bead*.41,(.011+bead*.42)*f.weather.x,0.);
-                return vec4f(radiance(panel,n,mix(base*(.46+oak_color),patina,bead),false,false),1.);
+            if style==35u && f.streets[0].end>0. {
+                let road=street_material(v,n,pixel);
+                if road.x>=0. {return vec4f(road,1.);}
             }
-            let surface=marquetry(vec2f(v.p.x-v.params.x,v.p.y),v.params.z,oak_color,
-              clamp(.46*max(length(dp),length(dq)),.00048,.024));
-            panel.params=vec4f(surface.roughness,surface.metal,surface.glint*f.weather.x,0.);
-            n=normalize(n+vec3f(surface.normal_xy,0.));
-            return vec4f(radiance(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19)),false,false),1.);
-        }
-    }
-    if !covered && style>=83u && style<=85u {
-        return vec4f(street_trim(v,n,base,max(length(dp),length(dq)),style),1.);
-    }
-    if !covered && (style==33u || (style>=35u && style<=39u) || style==60u || style==61u || style==95u) {
-        let pixel=max(length(dp),length(dq));
-        if style==35u && f.streets[0].end>0. {
-            let road=street_material(v,n,pixel);
-            if road.x>=0. {return vec4f(road,1.);}
-        }
-        var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
-        if f.boulevard[0].w>0. && (style==33u || style==35u || style==37u || style==38u || style==61u) {
-            light+=boulevard_glint(v,n,base);
-        }
-        return vec4f(light,1.);
-    }
-    if !covered && style==31u {
-        let eye=f.eye_time.xyz-v.p;
-        if dot(n,eye)<=0.{discard;}
-        let dims=v.params.xyx;
-        let local_scale=vec3f(1.6,1.7,1.6);
-        let towards=eye*local_scale/dims;
-        let front=(v.local+vec3f(0.,.5,0.))*local_scale;
-        let phase=v.params.z*vec3f(3.6,8.1,12.33);
-        let count=select(10,17,f.scene.z<.5 && length(eye)<5.8);
-        let fire=march_flame(front,towards,f.eye_time.w,phase,count);
-        return vec4f(fire.rgb*v.tint.rgb,fire.a);
-    }
-    if !covered && style==176u {
-        let q=2.*v.uv-1.;
-        let t=v.params.x;
-        let u=q*3.4+vec2f(v.params.y*31.,-t*11.);
-        let warp=fibres(u)*.57+fibres(u*2.69)*.29+fibres(u*7.7)*.14;
-        if v.params.z>2.5 {
-            // An emissive gas discharge has a blue-white throat and a
-            // translucent expanding shell, tinted by the emitted charge.
-            let side=v.params.z>3.5;
-            let axis=select(length(q),abs(q.y)*1.51+abs(q.x+.44)*.87,side);
-            let r=axis+.24*(warp-.47);
-            let core=1.-smoothstep(.04,.48,r);
-            let ring=exp(-abs(r-.52-4.*t)*19.);
-            let edge=1.-smoothstep(.73,.99,axis);
-            return vec4f(v.tint.rgb*(1.2+2.2*ring+4.4*core)+vec3f(1.8*core*core),
-              edge*(.13+core*.71+ring*.6)*v.tint.a);
-        }
-        if v.params.z>1.5 {
-            let along=v.uv.x;
-            let taper=smoothstep(.0,.36,along)*(1.-smoothstep(.29,1.,along));
-            let cut=abs(q.y+.29*(warp-.5)*along);
-            let r=cut/(.14+.74*taper)+along*.57;
-            let hot=1.-smoothstep(.01,.97,r+(warp-.5)*.9);
-            let a=(1.-smoothstep(.15,.92,r+(warp-.54)*.7))*(1.-smoothstep(.72,1.,along));
-            return vec4f(mix(vec3f(2.74,.24,.018),vec3f(11.,7.,3.8),hot)*v.tint.rgb,a*v.tint.a);
-        }
-        let a=atan2(q.y,q.x+.00001);
-        let edge=fibres(u*1.71+q*2.+v.params.y);
-        let lobe=pow(saturate(.5+.5*cos(a*5.+warp*4.7+edge*3.1+v.params.y*12.)),5.);
-        let r=length(q);
-        let heat=1.-smoothstep(.04,.56,r+.31*(warp-.5)+.11*(edge-.5)-lobe*.11);
-        let hot=heat*heat;
-        let centre=1.-smoothstep(.0,.24,r);
-        let veil=exp(-r*r*5.6);
-        let alpha=(1.-smoothstep(.69,.98,r))*saturate(heat*1.6+.41*veil);
-        let glow=mix(vec3f(1.84,.139,.019),vec3f(6.7,2.62,.31),hot);
-        let colour=mix(glow,vec3f(12.,9.7,5.6),centre+hot*(1.-centre)*.38);
-        return vec4f(colour*v.tint.rgb,alpha*v.tint.a);
-    }
-    if !covered && style==177u {
-        let q=2.*v.uv-1.;
-        let seed=v.params.y;
-        let t=v.params.x;
-        let u=q*1.83+vec2f(seed*173.,t*1.8);
-        let flow=vec2f(fibres(u),fibres(u+22.3))-.5;
-        let drift=u+flow*1.9;
-        let curl=fibres(drift*1.91)+.46*fibres(drift*5.1)+.21*fibres(drift*12.2);
-        let edge=length(q+flow*.33);
-        let density=smoothstep(.32,1.18,curl)*(1.-smoothstep(.11,.94,edge));
-        let rim=.28+.71*smoothstep(.51,1.28,curl);
-        return vec4f(v.tint.rgb*rim,density*v.tint.a);
-    }
-    if !covered && style==178u {
-        let q=2.*v.uv-1.;
-        let crossfall=1.-smoothstep(.02,.93,abs(q.y));
-        let alpha=crossfall*(1.-smoothstep(.21,1.,abs(q.x)));
-        return vec4f(v.tint.rgb*(.54+crossfall*.74),alpha*v.tint.a);
-    }
-    if !covered && style==32u {
-        let ash=1.-smoothstep(.24,.98,length(2.*v.uv-1.)+grain(floor(v.p.xz*120.))*.096);
-        return vec4f(base+f.weather.x*.001,ash*v.tint.a);
-    }
-    if style>=6u && (style<60u || style>=123u) {
-        if style==123u && f.scene.z<.5 && abs(dot(f.silver,vec4f(v.p,1.)))<.008 {
-            let image=textureSampleLevel(silver,clamp_linear,screen_uv,0.).rgb;
-            let reflection=image*vec3f(.90,.96,.98);
-            let edge=smoothstep(.76,.94,length((v.local.xy-vec2f(0.,1.19))*vec2f(2.,.93)));
-            return vec4f(reflection*(1.-edge*.25)+vec3f(.006,.012,.016)*f.weather.x,1.);
-        }
-        if style==124u || style==125u {
-            let developed=style==124u;
-            let cell=select(vec2f(step(0.,v.local.x), step(1.22,v.local.y)),vec2f(0.,2.),developed);
-            let uv_print=mix(vec2f(.006),vec2f(.994),vec2f(v.uv.x,1.-v.uv.y));
-            let at=(cell+uv_print)/vec2f(2.,3.);
-            let density=textureSampleLevel(album,clamp_linear,at,0.).r;
-            let scratches=grain(floor(at*vec2f(960.,960.)));
-            let paper=vec3f(1.,.84,.64)*(.025+1.4*density)*(.93+.14*scratches);
-            let oblique=pow(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz))),4.);
-            if developed {
-                let latent=vec3f(.028,.061,.086)*(.76-.73*sqrt(density));
-                let red=vec3f(1.16,.275,.12);
-                return vec4f(mix(latent,red*(paper+.008),f.scene.y)+oblique*.064*f.weather.x,1.);
+            var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
+            if f.boulevard[0].w>0. && (style==33u || style==35u || style==37u || style==38u || style==61u) {
+                light+=boulevard_glint(v,n,base);
             }
-            return vec4f(paper*(.038+f.weather.x*.87)+.044*oblique,1.);
+            return vec4f(light,1.);
         }
-        if style>=40u && style<60u {
-            let labels=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./f32(textureDimensions(signs).y));
-            let glyph=textureSampleLevel(signs,tiles,labels,0.).r;
-            let px=vec2f(v.uv.x*768.,(1.-v.uv.y)*128.);
-            let edge=min(min(px.x,768.-px.x),min(px.y,128.-px.y));
-            let border=step(6.,edge)*(1.-step(9.,edge));
-            // Exact linear equivalents of the sRGB navy [13,24,43], gold [166,122,73], ivory [255,229,195].
-            let bg=mix(vec3f(.0040,.0091,.0242),vec3f(.3813,.1946,.0666),border);
-            let ink=vec3f(1.,.7835,.5457);
-            return vec4f(mix(bg,ink,glyph)*(.09+f.weather.x*.95),1.);
+        if !covered && style==31u {
+            let eye=f.eye_time.xyz-v.p;
+            if dot(n,eye)<=0.{discard;}
+            let dims=v.params.xyx;
+            let local_scale=vec3f(1.6,1.7,1.6);
+            let towards=eye*local_scale/dims;
+            let front=(v.local+vec3f(0.,.5,0.))*local_scale;
+            let phase=v.params.z*vec3f(3.6,8.1,12.33);
+            let count=select(10,17,f.scene.z<.5 && length(eye)<5.8);
+            let fire=march_flame(front,towards,f.eye_time.w,phase,count);
+            return vec4f(fire.rgb*v.tint.rgb,fire.a);
         }
-        if style==6u {
-            let d=2.*v.uv-1.;
-            return vec4f(0.006,0.003,0.012,v.tint.a*(1.-smoothstep(.033,.97,dot(d,d))));
+        if !covered && style==176u {
+            let q=2.*v.uv-1.;
+            let t=v.params.x;
+            let u=q*3.4+vec2f(v.params.y*31.,-t*11.);
+            let warp=fibres(u)*.57+fibres(u*2.69)*.29+fibres(u*7.7)*.14;
+            if v.params.z>2.5 {
+                // An emissive gas discharge has a blue-white throat and a
+                // translucent expanding shell, tinted by the emitted charge.
+                let side=v.params.z>3.5;
+                let axis=select(length(q),abs(q.y)*1.51+abs(q.x+.44)*.87,side);
+                let r=axis+.24*(warp-.47);
+                let core=1.-smoothstep(.04,.48,r);
+                let ring=exp(-abs(r-.52-4.*t)*19.);
+                let edge=1.-smoothstep(.73,.99,axis);
+                return vec4f(v.tint.rgb*(1.2+2.2*ring+4.4*core)+vec3f(1.8*core*core),
+                  edge*(.13+core*.71+ring*.6)*v.tint.a);
+            }
+            if v.params.z>1.5 {
+                let along=v.uv.x;
+                let taper=smoothstep(.0,.36,along)*(1.-smoothstep(.29,1.,along));
+                let cut=abs(q.y+.29*(warp-.5)*along);
+                let r=cut/(.14+.74*taper)+along*.57;
+                let hot=1.-smoothstep(.01,.97,r+(warp-.5)*.9);
+                let a=(1.-smoothstep(.15,.92,r+(warp-.54)*.7))*(1.-smoothstep(.72,1.,along));
+                return vec4f(mix(vec3f(2.74,.24,.018),vec3f(11.,7.,3.8),hot)*v.tint.rgb,a*v.tint.a);
+            }
+            let a=atan2(q.y,q.x+.00001);
+            let edge=fibres(u*1.71+q*2.+v.params.y);
+            let lobe=pow(saturate(.5+.5*cos(a*5.+warp*4.7+edge*3.1+v.params.y*12.)),5.);
+            let r=length(q);
+            let heat=1.-smoothstep(.04,.56,r+.31*(warp-.5)+.11*(edge-.5)-lobe*.11);
+            let hot=heat*heat;
+            let centre=1.-smoothstep(.0,.24,r);
+            let veil=exp(-r*r*5.6);
+            let alpha=(1.-smoothstep(.69,.98,r))*saturate(heat*1.6+.41*veil);
+            let glow=mix(vec3f(1.84,.139,.019),vec3f(6.7,2.62,.31),hot);
+            let colour=mix(glow,vec3f(12.,9.7,5.6),centre+hot*(1.-centre)*.38);
+            return vec4f(colour*v.tint.rgb,alpha*v.tint.a);
         }
+        if !covered && style==177u {
+            let q=2.*v.uv-1.;
+            let seed=v.params.y;
+            let t=v.params.x;
+            let u=q*1.83+vec2f(seed*173.,t*1.8);
+            let flow=vec2f(fibres(u),fibres(u+22.3))-.5;
+            let drift=u+flow*1.9;
+            let curl=fibres(drift*1.91)+.46*fibres(drift*5.1)+.21*fibres(drift*12.2);
+            let edge=length(q+flow*.33);
+            let density=smoothstep(.32,1.18,curl)*(1.-smoothstep(.11,.94,edge));
+            let rim=.28+.71*smoothstep(.51,1.28,curl);
+            return vec4f(v.tint.rgb*rim,density*v.tint.a);
+        }
+        if !covered && style==178u {
+            let q=2.*v.uv-1.;
+            let crossfall=1.-smoothstep(.02,.93,abs(q.y));
+            let alpha=crossfall*(1.-smoothstep(.21,1.,abs(q.x)));
+            return vec4f(v.tint.rgb*(.54+crossfall*.74),alpha*v.tint.a);
+        }
+        if !covered && style==32u {
+            let ash=1.-smoothstep(.24,.98,length(2.*v.uv-1.)+grain(floor(v.p.xz*120.))*.096);
+            return vec4f(base+f.weather.x*.001,ash*v.tint.a);
+        }
+        if style>=123u && style<=125u {
+            if style==123u && f.scene.z<.5 && abs(dot(f.silver,vec4f(v.p,1.)))<.008 {
+                let image=textureSampleLevel(silver,clamp_linear,screen_uv,0.).rgb;
+                let reflection=image*vec3f(.90,.96,.98);
+                let edge=smoothstep(.76,.94,length((v.local.xy-vec2f(0.,1.19))*vec2f(2.,.93)));
+                return vec4f(reflection*(1.-edge*.25)+vec3f(.006,.012,.016)*f.weather.x,1.);
+            }
+            if style==124u || style==125u {
+                let developed=style==124u;
+                let cell=select(vec2f(step(0.,v.local.x), step(1.22,v.local.y)),vec2f(0.,2.),developed);
+                let uv_print=mix(vec2f(.006),vec2f(.994),vec2f(v.uv.x,1.-v.uv.y));
+                let at=(cell+uv_print)/vec2f(2.,3.);
+                let density=textureSampleLevel(album,clamp_linear,at,0.).r;
+                let scratches=grain(floor(at*vec2f(960.,960.)));
+                let paper=vec3f(1.,.84,.64)*(.025+1.4*density)*(.93+.14*scratches);
+                let oblique=pow(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz))),4.);
+                if developed {
+                    let latent=vec3f(.028,.061,.086)*(.76-.73*sqrt(density));
+                    let red=vec3f(1.16,.275,.12);
+                    return vec4f(mix(latent,red*(paper+.008),f.scene.y)+oblique*.064*f.weather.x,1.);
+                }
+                return vec4f(paper*(.038+f.weather.x*.87)+.044*oblique,1.);
+            }
+        }
+    }
+    if style>=40u && style<60u {
+        let labels=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./f32(textureDimensions(signs).y));
+        let glyph=textureSampleLevel(signs,tiles,labels,0.).r;
+        let px=vec2f(v.uv.x*768.,(1.-v.uv.y)*128.);
+        let edge=min(min(px.x,768.-px.x),min(px.y,128.-px.y));
+        let border=step(6.,edge)*(1.-step(9.,edge));
+        // Exact linear equivalents of the sRGB navy [13,24,43], gold [166,122,73], ivory [255,229,195].
+        let bg=mix(vec3f(.0040,.0091,.0242),vec3f(.3813,.1946,.0666),border);
+        let ink=vec3f(1.,.7835,.5457);
+        return vec4f(mix(bg,ink,glyph)*(.09+f.weather.x*.95),1.);
+    }
+    if style==6u {
+        let d=2.*v.uv-1.;
+        return vec4f(0.006,0.003,0.012,v.tint.a*(1.-smoothstep(.033,.97,dot(d,d))));
     }
     let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
-    if style==1u && abs(v.p.y)<.016 && n.y>.99 {
+    if has_floor && style==1u && abs(v.p.y)<.016 && n.y>.99 {
         return marble_floor(v,base,dp.xz,dq.xz,outside);
     }
     if style==1u || style==2u || style==5u {
@@ -1163,20 +1182,29 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
     }
     // The rectangular waterfall pool ends at y=.267. Above that surface
     // each fountain tier uses its own reflecting, gravity-driven wave field.
-    if style==116u && v.local.y>.276 {
+    if !CORE_ONLY && style==116u && v.local.y>.276 {
         let tier=step(.63,v.local.y)+step(1.3,v.local.y);
         let radius=select(select(1.064,.704,tier>.5),.373,tier>1.5);
         let p=clamp(.5+.5*v.local.xz/radius,vec2f(.012),vec2f(.988));
         let slopes=textureSampleLevel(waves,tiles,vec2f(p.x,(p.y+tier)/3.),0,0.).xy-.502;
         n=normalize(n+vec3f(slopes.x,0.,slopes.y)*1.38);
     }
-    if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
+    if style==3u {
+        if CORE_ONLY {
+            let xz=v.p.xz+vec2f(v.p.y*.34,v.p.y*.79);
+            let ng=grain(floor(xz*811.));
+            let wv=sin((xz.x+xz.y)*999.)*sin((xz.x-xz.y)*1040.);
+            base=base*(.9+.14*ng+.034*wv+.07*fibres(xz*44.));
+        } else {
+            base=surface_tint(2u,v.p,v.uv,base);
+        }
+    }
     var surface=v;
     var sheen=vec3f(0.);
     var worked=false;
     var clarity=0.;
     var window=vec4f(0.);
-    if style>=100u {
+    if !CORE_ONLY && style>=100u {
         let id=style-100u;
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
@@ -1222,7 +1250,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool)->vec4f {
         base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
     }
     let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,v.tint.a);
-    if style>=100u {
+    if !CORE_ONLY && style>=100u {
         let view=normalize(f.eye_time.xyz-v.p);
         let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);
         if clarity<=0. {return solid;}

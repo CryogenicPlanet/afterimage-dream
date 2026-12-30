@@ -157,13 +157,66 @@ fn covered_instance([kind, _, _, style]: [f32; 4]) -> bool {
     }
 }
 
+fn core_finish(style: f32) -> bool {
+    style >= 0.
+        && style.fract() == 0.
+        && matches!(style as u32, 0..=8 | 10 | 12 | 40..=48 | 50..=59)
+}
+
+fn core_instance([kind, _, _, style]: [f32; 4], motion: [f32; 4]) -> bool {
+    if motion[3] == -1. || motion[3] == -7. {
+        return false;
+    }
+    if kind < 0. {
+        style != 35. && style != 60. && style != 72. && style != 86.
+    } else {
+        core_finish(style)
+    }
+}
+
+fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bool {
+    if kind < 0. {
+        mesh_has_floor
+    } else {
+        style == 1.
+    }
+}
+
 // params.w is interpolated. Two valid endpoint IDs could interpolate
 // through a cutout ID, so require one mesh finish per triangle.
-fn covered_mesh(mesh: &Mesh) -> bool {
-    mesh.indices.as_chunks::<3>().0.iter().all(|tri| {
+// Classify covered/core/has_floor in one pass, short-circuiting as soon as a
+// triangle leaves covered_finish (avoiding full scans of large non-core meshes).
+fn classify_mesh(mesh: &Mesh) -> (bool, bool, bool) {
+    let mut core = true;
+    let mut has_floor = false;
+    for tri in mesh.indices.as_chunks::<3>().0 {
         let [a, b, c] = tri.map(|i| mesh.vertices[i as usize].params[3]);
-        a == b && a == c && covered_finish(a)
-    })
+        if a != b || a != c || !covered_finish(a) {
+            return (false, false, false);
+        }
+        if core {
+            if core_finish(a) {
+                if a == 1. {
+                    has_floor = true;
+                }
+            } else {
+                core = false;
+                has_floor = false;
+            }
+        }
+    }
+    (true, core, has_floor)
+}
+
+#[cfg(test)]
+fn covered_mesh(mesh: &Mesh) -> bool {
+    classify_mesh(mesh).0
+}
+
+#[cfg(test)]
+fn core_mesh(mesh: &Mesh) -> (bool, bool) {
+    let (_, core, has_floor) = classify_mesh(mesh);
+    (core, has_floor)
 }
 
 #[test]
@@ -190,8 +243,61 @@ fn depth_coverage_requires_known_solid_finishes() {
     assert!(!covered_mesh(&mesh));
 }
 
+#[test]
+fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides() {
+    let neutral = [0.; 4];
+    for style in [0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 12., 40., 48., 50., 59.] {
+        assert!(core_finish(style), "expected core finish {style}");
+        assert!(core_instance([0.4, 0., 0., style], neutral));
+    }
+    // Special, crafted, cutout, and non-integer styles must stay off the core shader.
+    for style in [-1., f32::NAN, 1.5, 9., 11., 31., 34., 35., 49., 60., 62., 72., 86., 91., 100., 123., 140., 300.] {
+        assert!(!core_finish(style), "unexpected core finish {style}");
+        assert!(!core_instance([0.4, 0., 0., style], neutral));
+    }
+    // Inherited-finish instances (params.x < 0) stay core unless overridden by special styles.
+    assert!(core_instance([-2., 0., 0., -1.], neutral));
+    assert!(core_instance([-3., 0.5, 0., 0.2], neutral));
+    for special in [35., 60., 72., 86.] {
+        assert!(!core_instance([-2., 0., 0., special], neutral));
+    }
+    // Motion overrides: strata/palais (-1) and held tools (-7) must use full shader.
+    assert!(!core_instance([0.4, 0., 0., 0.], [1., 1., 62., -1.]));
+    assert!(!core_instance([0.4, 0., 0., 0.], [1., 0., 91., -1.]));
+    assert!(!core_instance([0.4, 0., 0., 0.], [0., 0., 0., -7.]));
+    // Floor detection respects both vertex and instance style=1 overrides.
+    assert!(instance_may_floor([0.2, 0., 0., 1.], false));
+    assert!(!instance_may_floor([0.2, 0., 0., 2.], true));
+    assert!(instance_may_floor([-2., 0., 0., -1.], true));
+    assert!(!instance_may_floor([-2., 0., 0., -1.], false));
+    // Mixed triangle vertex styles fail core_mesh to prevent interpolation across styles.
+    let mut mesh = Mesh {
+        vertices: vec![geometry::Vertex::zeroed(); 3],
+        indices: vec![0, 1, 2],
+    };
+    assert_eq!(core_mesh(&mesh), (true, false));
+    for v in &mut mesh.vertices {
+        v.params[3] = 1.;
+    }
+    assert_eq!(core_mesh(&mesh), (true, true));
+    mesh.vertices[2].params[3] = 2.;
+    assert_eq!(core_mesh(&mesh), (false, false));
+    // Non-core covered style (e.g. style 100 craft) stays covered=true, core=false, has_floor=false.
+    for v in &mut mesh.vertices {
+        v.params[3] = 100.;
+    }
+    assert_eq!(classify_mesh(&mesh), (true, false, false));
+    // Uncovered cutout style (e.g. style 60 foliage) short-circuits immediately.
+    for v in &mut mesh.vertices {
+        v.params[3] = 60.;
+    }
+    assert_eq!(classify_mesh(&mesh), (false, false, false));
+}
+
 struct PreparedGeometry {
     covered: bool,
+    core: bool,
+    has_floor: bool,
     mesh: Mesh,
     pieces: venue::Pieces,
     design: Option<Box<practicals::Design>>,
@@ -211,8 +317,15 @@ impl PreparedGeometry {
         if trace_transfer {
             horizon::transfer::trace(&mut mesh.vertices);
         }
+        let (covered, core, has_floor) = if scene {
+            classify_mesh(&mesh)
+        } else {
+            (false, false, false)
+        };
         Self {
-            covered: scene && covered_mesh(&mesh),
+            covered,
+            core,
+            has_floor,
             design: if is_design {
                 Some(Box::new(practicals::Design::from_asset(
                     source.expect("design source"),
@@ -232,6 +345,8 @@ impl PreparedGeometry {
     fn upload(self, d: &gpu::Device) -> Geometry {
         Geometry {
             covered: self.covered,
+            core: self.core,
+            has_floor: self.has_floor,
             v: init(d, "Geometry", Use::VERTEX, cast_slice(&self.mesh.vertices)),
             i: init(d, "Elements", Use::INDEX, cast_slice(&self.mesh.indices)),
             n: self.mesh.indices.len() as u32,
@@ -243,6 +358,8 @@ impl PreparedGeometry {
 
 struct Geometry {
     covered: bool,
+    core: bool,
+    has_floor: bool,
     v: gpu::Buffer,
     i: gpu::Buffer,
     n: u32,
@@ -279,6 +396,8 @@ impl Geometry {
         debug_assert!(self.design.is_none());
         Self {
             covered: self.covered,
+            core: self.core,
+            has_floor: self.has_floor,
             v: self.v.clone(),
             i: self.i.clone(),
             n: self.n,
@@ -324,12 +443,22 @@ fn retain_movers<T>(meshes: &mut BTreeMap<Shape, T>, foreground: &Batch, lens_fo
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DrawTier {
+    Fallback,
+    Covered,
+    CoreFloor,
+    CoreWall,
+}
+
 #[derive(Default)]
 struct Instances {
     buffer: Option<gpu::Buffer>,
     scratch: Vec<geometry::Instance>,
     draws: Vec<(Shape, Range<u32>)>,
     draw_covered: Vec<bool>,
+    draw_tier: Vec<DrawTier>,
+    alpha_core: Vec<bool>,
     alpha_start: usize,
     covered: bool,
     any_covered: bool,
@@ -356,6 +485,8 @@ impl Instances {
         self.scratch.clear();
         self.draws.clear();
         self.draw_covered.clear();
+        self.draw_tier.clear();
+        self.alpha_core.clear();
         if let Some(groups) = &mut self.groups {
             groups.clear();
         }
@@ -448,7 +579,6 @@ impl Instances {
                 if start == end {
                     continue;
                 }
-                let live = &self.scratch[start as usize..end as usize];
                 let cache_key = mesh_key(key);
                 let mesh = meshes
                     .entry(cache_key)
@@ -458,15 +588,59 @@ impl Instances {
                 }
                 if let Some(groups) = &mut self.groups {
                     if opaque {
-                        let is_cov =
-                            mesh.covered && live.iter().all(|i| covered_instance(i.params));
-                        self.covered &= is_cov;
-                        self.any_covered |= is_cov;
-                        self.draw_covered.push(is_cov);
+                        let tier_of = |i: &geometry::Instance| {
+                            if !(mesh.covered && covered_instance(i.params)) {
+                                DrawTier::Fallback
+                            } else if !(mesh.core && core_instance(i.params, i.motion)) {
+                                DrawTier::Covered
+                            } else if instance_may_floor(i.params, mesh.has_floor) {
+                                DrawTier::CoreFloor
+                            } else {
+                                DrawTier::CoreWall
+                            }
+                        };
+                        // Preserve exact authored draw order (required for LessEqual coplanar ties)
+                        // with zero allocations by splitting mixed shapes into contiguous tier runs.
+                        let mut cur = start as usize;
+                        while cur < end as usize {
+                            let tier = tier_of(&self.scratch[cur]);
+                            let mut next = cur + 1;
+                            while next < end as usize && tier_of(&self.scratch[next]) == tier {
+                                next += 1;
+                            }
+                            let is_cov = tier != DrawTier::Fallback;
+                            self.covered &= is_cov;
+                            self.any_covered |= is_cov;
+                            self.draw_covered.push(is_cov);
+                            self.draw_tier.push(tier);
+                            groups.add(key, mesh, &self.scratch[cur..next], cur as u32, true);
+                            self.draws.push((cache_key, cur as u32..next as u32));
+                            cur = next;
+                        }
+                    } else {
+                        // Preserve exact alpha submission order by splitting only into contiguous runs.
+                        let is_core_of = |i: &geometry::Instance| {
+                            mesh.core
+                                && core_instance(i.params, i.motion)
+                                && !instance_may_floor(i.params, mesh.has_floor)
+                        };
+                        let mut cur = start as usize;
+                        while cur < end as usize {
+                            let is_core = is_core_of(&self.scratch[cur]);
+                            let mut next = cur + 1;
+                            while next < end as usize && is_core_of(&self.scratch[next]) == is_core
+                            {
+                                next += 1;
+                            }
+                            self.alpha_core.push(is_core);
+                            groups.add(key, mesh, &self.scratch[cur..next], cur as u32, false);
+                            self.draws.push((cache_key, cur as u32..next as u32));
+                            cur = next;
+                        }
                     }
-                    groups.add(key, mesh, live, start, opaque);
+                } else {
+                    self.draws.push((cache_key, start..end));
                 }
-                self.draws.push((cache_key, start..end));
             }
             if opaque {
                 self.alpha_start = self.draws.len();
@@ -2185,14 +2359,32 @@ impl Renderer {
                 draw_cast(&mut r, &self.pipelines.skin_depth);
                 r.set_bind_group(1, glass, &[]);
             }
-            let fast = if view.clip != Vec4::W {
-                &self.pipelines.clipped[lit]
-            } else {
-                &self.pipelines.covered[lit]
-            };
-            let fallback = &self.pipelines.opaque[lit];
+            let clipped_view = view.clip != Vec4::W;
+            let floor_only = pass == 0;
+            let tier_pipes = [
+                &self.pipelines.opaque[lit],
+                if clipped_view {
+                    &self.pipelines.clipped[lit]
+                } else {
+                    &self.pipelines.covered[lit]
+                },
+                if clipped_view {
+                    if floor_only {
+                        &self.pipelines.core_clipped_wall[lit]
+                    } else {
+                        &self.pipelines.core_clipped[lit]
+                    }
+                } else {
+                    &self.pipelines.core_covered[lit]
+                },
+                if clipped_view {
+                    &self.pipelines.core_clipped_wall[lit]
+                } else {
+                    &self.pipelines.core_wall[lit]
+                },
+            ];
             for batch in [&self.room, &self.foreground] {
-                batch.colour_opaque(&mut r, &self.meshes, &frustum, fast, fallback);
+                batch.colour_opaque(&mut r, &self.meshes, &frustum, tier_pipes);
             }
             r.set_pipeline(&self.pipelines.opaque[0]);
             r.set_bind_group(0, &self.valley[pass], &[]);
@@ -2212,11 +2404,22 @@ impl Renderer {
                 &self.pipelines.spillway,
                 &self.valley[pass],
             );
-            r.set_pipeline(&self.pipelines.alpha[lit]);
             r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
-            self.room.colour(&mut r, &self.meshes, true, &frustum);
-            self.foreground.colour(&mut r, &self.meshes, true, &frustum);
+            self.room.colour_alpha(
+                &mut r,
+                &self.meshes,
+                &frustum,
+                &self.pipelines.core_alpha[lit],
+                &self.pipelines.alpha[lit],
+            );
+            self.foreground.colour_alpha(
+                &mut r,
+                &self.meshes,
+                &frustum,
+                &self.pipelines.core_alpha[lit],
+                &self.pipelines.alpha[lit],
+            );
             // No CPU copy of the current silhouette. Six vertices identify the
             // actor and every instance looks up that actor's current bone palette.
             if !v.dark {

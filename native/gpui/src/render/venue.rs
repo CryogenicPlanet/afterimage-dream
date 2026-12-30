@@ -1,7 +1,7 @@
 //! Per-camera visibility for venue, foreground and costume geometry.
 //! Only omit complete, consecutive index or instance ranges. Equal-depth
 //! detail and translucent surfaces keep their original submission order.
-use super::{Frame, Geometry, Instances, LightPoint, Mesh, Shape, gpu};
+use super::{DrawTier, Frame, Geometry, Instances, LightPoint, Mesh, Shape, gpu};
 use crate::{
     geometry::Instance,
     wardrobe::{BONES, PALETTE, SkinVertex},
@@ -492,33 +492,56 @@ impl Instances {
         r: &mut gpu::RenderPass,
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
-        covered_pipe: &gpu::RenderPipeline,
-        fallback_pipe: &gpu::RenderPipeline,
+        pipes: [&gpu::RenderPipeline; 4],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start == 0 {
             return;
         }
-        if self.covered {
-            r.set_pipeline(covered_pipe);
-            self.colour(r, meshes, false, view);
-            return;
+        let groups = self.groups.as_ref().unwrap();
+        r.set_vertex_buffer(1, buffer.slice(..));
+        let mut active: Option<DrawTier> = None;
+        for index in 0..self.alpha_start {
+            let tier = self.draw_tier[index];
+            let mut bound = false;
+            groups.visible(index, view, |indices, rows| {
+                if active != Some(tier) {
+                    r.set_pipeline(pipes[tier as usize]);
+                    active = Some(tier);
+                }
+                if !bound {
+                    let m = &meshes[&self.draws[index].0];
+                    r.set_vertex_buffer(0, m.v.slice(..));
+                    r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
+                    bound = true;
+                }
+                r.draw_indexed(indices, 0, rows);
+            });
         }
-        if !self.any_covered {
-            r.set_pipeline(fallback_pipe);
-            self.colour(r, meshes, false, view);
+    }
+
+    pub(super) fn colour_alpha(
+        &self,
+        r: &mut gpu::RenderPass,
+        meshes: &BTreeMap<Shape, Geometry>,
+        view: &Frustum,
+        core_pipe: &gpu::RenderPipeline,
+        full_pipe: &gpu::RenderPipeline,
+    ) {
+        let Some(buffer) = &self.buffer else { return };
+        if self.alpha_start >= self.draws.len() {
             return;
         }
         let groups = self.groups.as_ref().unwrap();
         r.set_vertex_buffer(1, buffer.slice(..));
         let mut active: Option<bool> = None;
-        for index in 0..self.alpha_start {
-            let is_cov = self.draw_covered[index];
+        for index in self.alpha_start..self.draws.len() {
+            let is_core = self.alpha_core[index - self.alpha_start];
             let mut bound = false;
             groups.visible(index, view, |indices, rows| {
-                if active != Some(is_cov) {
-                    r.set_pipeline(if is_cov { covered_pipe } else { fallback_pipe });
-                    active = Some(is_cov);
+                if active != Some(is_core) {
+                    r.set_pipeline(if is_core { core_pipe } else { full_pipe });
+                    active = Some(is_core);
                 }
                 if !bound {
                     let m = &meshes[&self.draws[index].0];
