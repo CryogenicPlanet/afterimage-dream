@@ -1086,6 +1086,20 @@ int32_t vows_world_velocity(VowsWorld *world, int32_t handle, float *out6) {
     return 1;
 }
 
+int32_t vows_world_nudge(VowsWorld *world, int32_t handle, const float *delta6) {
+    using namespace JPH;
+    if (!world || !finiteArray(delta6, 6)) return 0;
+    auto entry = world->boxes.find(handle);
+    if (entry == world->boxes.end()) return 0;
+    auto &bodies = world->physics.GetBodyInterface();
+    if (bodies.GetMotionType(entry->second) != EMotionType::Dynamic) return 0;
+    Vec3 dv(delta6[0], delta6[1], delta6[2]);
+    Vec3 dw(delta6[3], delta6[4], delta6[5]);
+    if (dv.LengthSq() > 32.f * 32.f || dw.LengthSq() > 80.f * 80.f) return 0;
+    bodies.AddLinearAndAngularVelocity(entry->second, dv, dw);
+    return 1;
+}
+
 int32_t vows_world_teleport(VowsWorld *world, int32_t handle, const float *pose7, const float *vel6) {
     using namespace JPH;
     if (!world || !finiteArray(vel6, 6)) return 0;

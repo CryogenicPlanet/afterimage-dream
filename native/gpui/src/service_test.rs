@@ -1287,7 +1287,7 @@ fn unrelated_undo_preserves_natural_spills_for_both_fixtures_and_props() {
     g.replay_edit(false, true).unwrap();
     assert_eq!(spill(&g), &saved_spill);
     g.replay_edit(false, true).unwrap();
-    assert!(g.mood.fixes.get("table.1").is_none());
+    assert!(!g.mood.fixes.contains_key("table.1"));
     assert_eq!(spill(&g), &saved_spill);
     // Redo table.1 recolor: table.3 spill still survives.
     g.replay_edit(true, true).unwrap();
@@ -1299,11 +1299,11 @@ fn unrelated_undo_preserves_natural_spills_for_both_fixtures_and_props() {
 
     // Explicit restoreFixture after natural spill still undoes and redoes cleanly.
     g.rule("restoreFixture('table.3')", 0).unwrap();
-    assert!(g.mood.fixes.get("table.3").is_none());
+    assert!(!g.mood.fixes.contains_key("table.3"));
     g.replay_edit(false, true).unwrap();
     assert_eq!(spill(&g), &saved_spill);
     g.replay_edit(true, true).unwrap();
-    assert!(g.mood.fixes.get("table.3").is_none());
+    assert!(!g.mood.fixes.contains_key("table.3"));
 
     // 2. Placed table prop keeps its natural spill when the puck's own rule is undone.
     let mut g2 = game();
@@ -1509,11 +1509,17 @@ fn portal_crossing_hits_exit_glass_without_tunneling_or_phantom_wall_chords() {
     );
     g3.rule(&s3_rule, 0).unwrap();
     let before_z = g3.world.bodies.last().unwrap().pose.w_axis.z;
+    let bounce_id = g3.world.bodies.last().unwrap().id;
     g3.tick();
     let after_z = g3.world.bodies.last().unwrap().pose.w_axis.z;
+    let (bounce_vel, _) = g3.world.body_velocity(bounce_id);
     assert!(
         (after_z - before_z).abs() < 1e-4,
         "blocked lintel should bounce body back to prev_pose on crossing tick: {before_z} -> {after_z}"
+    );
+    assert!(
+        bounce_vel.z <= 0.05 && -bounce_vel.z <= 0.16 * 9.0 + 0.05,
+        "blocked entry dish hit must not accelerate reflected body away from portal: vel={bounce_vel:?}"
     );
     let bounce_spill = g3
         .mood
@@ -1974,5 +1980,315 @@ fn tight_table_bounds_glass_startle_fixture_limit_and_multi_tick_on_plate() {
     assert_eq!(
         live_poses, rebuilt_poses,
         "in-place multi-tick on_plate updates must match rebuild() identically"
+    );
+}
+
+#[test]
+fn bounced_portal_entry_plate_hit_never_accelerates_rebound_while_traversal_preserves_drag() {
+    // 1. Blocked portal entry hitting a heavy plate must not accelerate the reflected body away.
+    let mut g = game();
+    g.rule(
+        "w.gravity=0;create('table',18,1.5);styleProp('table',18,1.5,{lift:2.0})",
+        0,
+    )
+    .unwrap();
+    let t = g.hotel.service.tables.last().unwrap();
+    let (plate_idx, plate) = table_items(t.seed)
+        .into_iter()
+        .enumerate()
+        .find(|(_, it)| it.part == Part::Plate)
+        .unwrap();
+    let pw = t.frame.transform_point3(plate.at);
+    // Entry portal 0.12m before plate center (past the plate's -Z rim at -0.172m),
+    // with height=2.7 so slug at y=pw.y+0.034 (~2.79m) hits the plate rim then the lintel on tick 1.
+    let p_rule = format!(
+        "portal([{:.4},{:.4},0],[12,1.5,0],{{width:1.4,height:2.7}});",
+        pw.x,
+        pw.z - 0.12
+    );
+    g.rule(&p_rule, 0).unwrap();
+    let s_rule = format!(
+        "const s=craft('PlateBounce',{:.4},{:.4},[oval('brass',[0,0.032,0],[0.064,0.064,0.064])]);
+         styleProp('PlateBounce',{:.4},{:.4},{{lift:{:.4}}});
+         loose(s,{{collider:'sphere',mass:0.55,restitution:0.35,linearDamping:0,velocity:[0,0,9.0]}});",
+        pw.x,
+        pw.z - 0.23,
+        pw.x,
+        pw.z - 0.23,
+        pw.y + 0.002
+    );
+    g.rule(&s_rule, 0).unwrap();
+    let id = g.world.bodies.last().unwrap().id;
+    let start_z = g.world.bodies.last().unwrap().pose.w_axis.z;
+    g.tick();
+    let (vel, _) = g.world.body_velocity(id);
+    let pure_bounce_speed = 0.35 * 9.0;
+    let plate_spill = g
+        .mood
+        .props
+        .iter()
+        .find(|p| p.asset == "table")
+        .unwrap()
+        .finish
+        .spill
+        .as_deref()
+        .expect("blocked entry leg must hit the plate before the portal");
+    assert!(
+        plate_spill.kicks.iter().any(|k| k.index as usize == plate_idx),
+        "plate {plate_idx} before blocked portal must be kicked"
+    );
+    assert!(
+        vel.z <= 0.05,
+        "bounced body must not reverse back into blocked portal: vel={vel:?}"
+    );
+    assert!(
+        -vel.z < pure_bounce_speed - 0.15,
+        "plate collision before blocked portal must slow rebound instead of accelerating it away: rebound={} vs pure={pure_bounce_speed}",
+        -vel.z
+    );
+    advance(&mut g, 3);
+    let later_z = g.world.bodies.last().unwrap().pose.w_axis.z;
+    assert!(
+        later_z <= start_z + 0.02,
+        "bounced body must stay on entry side after rebound: start={start_z} later={later_z}"
+    );
+
+    // 2. Successful portal traversal hitting the same plate on the entry leg preserves transformed drag.
+    let run_traversal = |with_table: bool| -> (Vec3, bool) {
+        let mut gt = game();
+        if with_table {
+            gt.rule(
+                "w.gravity=0;create('table',18,1.5);styleProp('table',18,1.5,{lift:2.0})",
+                0,
+            )
+            .unwrap();
+        } else {
+            gt.rule("w.gravity=0", 0).unwrap();
+        }
+        // Entry at (pw.x, pw.z - 0.12, yaw 0°) -> Exit at (12, 1.5, yaw 90°): +Z maps to -X.
+        let pr = format!(
+            "portal([{:.4},{:.4},0],[12,1.5,90],{{width:1.4,height:3.6}});",
+            pw.x,
+            pw.z - 0.12
+        );
+        gt.rule(&pr, 0).unwrap();
+        let sr = format!(
+            "const s=craft('PlatePass',{:.4},{:.4},[oval('brass',[0,0.032,0],[0.064,0.064,0.064])]);
+             styleProp('PlatePass',{:.4},{:.4},{{lift:{:.4}}});
+             loose(s,{{collider:'sphere',mass:0.55,restitution:0.35,linearDamping:0,velocity:[0,0,9.0]}});",
+            pw.x,
+            pw.z - 0.23,
+            pw.x,
+            pw.z - 0.23,
+            pw.y + 0.002
+        );
+        gt.rule(&sr, 0).unwrap();
+        let bid = gt.world.bodies.last().unwrap().id;
+        gt.tick();
+        let pos = gt.world.bodies.last().unwrap().pose.w_axis.truncate();
+        assert!(pos.x < 13.5, "body must cross to exit portal: pos={pos:?}");
+        let (v, _) = gt.world.body_velocity(bid);
+        let hit_plate = gt
+            .mood
+            .props
+            .iter()
+            .find(|p| p.asset == "table")
+            .and_then(|p| p.finish.spill.as_deref())
+            .is_some_and(|s| s.kicks.iter().any(|k| k.index as usize == plate_idx));
+        (v, hit_plate)
+    };
+    let (v_clear, _) = run_traversal(false);
+    let (v_plate, hit_plate) = run_traversal(true);
+    assert!(hit_plate, "entry leg on open traversal must hit plate");
+    let exit_dir = v_clear.normalize();
+    let clear_speed = v_clear.dot(exit_dir);
+    let plate_speed = v_plate.dot(exit_dir);
+    assert!(
+        plate_speed > 0.5 && plate_speed < clear_speed - 0.5,
+        "transformed plate drag must slow traversal along exit direction: plate={plate_speed:.2} clear={clear_speed:.2} (v_plate={v_plate:?}, v_clear={v_clear:?})"
+    );
+}
+
+#[test]
+fn added_table_candle_extinguish_skips_empty_lamp_rebake() {
+    let mut g = game();
+    g.rule("create('table',18,1.5)", 0).unwrap();
+    let t = g.hotel.service.tables.last().unwrap();
+    assert!(
+        t.lamps.is_empty(),
+        "added prop table should have an empty lamps range"
+    );
+    let form = dream_scenery::form("table", t.seed).unwrap();
+    let tc = t.frame.transform_point3(Vec3::Y * form.height);
+    let (candle_idx, candle) = table_items(t.seed)
+        .into_iter()
+        .enumerate()
+        .find(|(_, it)| matches!(it.part, Part::Candle(_, true)))
+        .unwrap();
+    let cw = t.frame.transform_point3(candle.at);
+    let radial_dir = (cw - tc).xz().normalize();
+    let tangent = vec2(-radial_dir.y, radial_dir.x);
+    let start_xz = cw.xz() - tangent * 0.11;
+    let vel_xz = tangent * 8.0;
+    let rule = format!(
+        "const b=craft('Snuffer',{:.4},{:.4},[oval('brass',[0,0.032,0],[0.064,0.064,0.064])]);
+         styleProp('Snuffer',{:.4},{:.4},{{lift:{:.4}}});
+         loose(b,{{collider:'sphere',mass:0.55,linearDamping:0,velocity:[{:.4},0,{:.4}]}});",
+        start_xz.x,
+        start_xz.y,
+        start_xz.x,
+        start_xz.y,
+        form.height + 0.09,
+        vel_xz.x,
+        vel_xz.y
+    );
+    g.rule(&rule, 0).unwrap();
+    let lamps_before = g.hotel.lamps_revision;
+    let lit_before = g.hotel.service.tables.last().unwrap().lit_candles;
+    advance(&mut g, 3);
+    let after = g.hotel.service.tables.last().unwrap();
+    assert!(
+        after.lit_candles < lit_before,
+        "candle {candle_idx} on added table must extinguish"
+    );
+    assert_eq!(
+        g.hotel.lamps_revision, lamps_before,
+        "extinguishing a candle on an added table with empty lamps range must not bump lamps_revision"
+    );
+}
+
+#[test]
+fn settled_fork_restores_to_cloth_when_underlying_plate_moves_later() {
+    let mut g = game();
+    g.enable_frame();
+    g.rule("mezzanine(true)", 0).unwrap();
+    let table_idx = g
+        .hotel
+        .service
+        .tables
+        .iter()
+        .position(|t| matches!(t.owner, SurfaceOwner::Fixture(i) if g.hotel.fixtures.all[i].id == "table.3"))
+        .unwrap();
+    let seed = g.hotel.service.tables[table_idx].seed;
+    let owner = g.hotel.service.tables[table_idx].owner;
+    let SurfaceOwner::Fixture(fix_i) = owner else {
+        unreachable!()
+    };
+    let fix_id = g.hotel.fixtures.all[fix_i].id.clone();
+    let t_items = table_items(seed);
+    let plate_idx = t_items.iter().position(|it| it.part == Part::Plate).unwrap();
+    let silver_idx = plate_idx + 1;
+    assert!(matches!(t_items[silver_idx].part, Part::Silver(_)));
+    let to_plate = (t_items[plate_idx].at - t_items[silver_idx].at).xz();
+
+    // 1. Kick the fork onto the stationary plate and let it completely settle.
+    let fork_kick = Kick {
+        index: silver_idx as u8,
+        tick: g.step_no,
+        velocity: xz(to_plate * 5.0, 0.9),
+        gravity: 9.81,
+        travel: 1.5,
+        spin: 0.4,
+        broken: false,
+        start: None,
+        wine: None,
+    };
+    {
+        let target = g.mood.fixes.entry(fix_id.clone()).or_default();
+        record_kicks(target, seed, &[fork_kick]);
+    }
+    let sp1 = (**g.mood.fixes[&fix_id].spill.as_ref().unwrap()).clone();
+    g.hotel.fixtures.set_spill(fix_i, sp1.clone());
+    let pt1 = g.hotel.fixtures.all[fix_i].patch.clone();
+    g.hotel
+        .apply_service_kicks(table_idx, &[fork_kick], &sp1, &pt1, g.step_no);
+    advance(&mut g, 120);
+    assert!(
+        g.hotel.service.still(),
+        "fork must be completely settled before plate moves"
+    );
+    let fork_row = g.hotel.service.tables[table_idx].rows[silver_idx];
+    let y_on_plate = g.hotel.room.opaque[&fork_row.shape][fork_row.slot]
+        .transform
+        .w_axis
+        .y;
+    let upper_y_on_plate = g.hotel.room.opaque[&fork_row.shape][fork_row.upper.unwrap().0]
+        .transform
+        .w_axis
+        .y;
+
+    // 2. Later kick the underlying plate away while the fork is settled (not in `moving`).
+    let plate_kick = Kick {
+        index: plate_idx as u8,
+        tick: g.step_no,
+        velocity: vec3(2.8, 0.9, 0.),
+        gravity: 9.81,
+        travel: 2.5,
+        spin: 0.5,
+        broken: false,
+        start: None,
+        wine: None,
+    };
+    {
+        let target = g.mood.fixes.entry(fix_id.clone()).or_default();
+        record_kicks(target, seed, &[plate_kick]);
+    }
+    let sp2 = (**g.mood.fixes[&fix_id].spill.as_ref().unwrap()).clone();
+    g.hotel.fixtures.set_spill(fix_i, sp2.clone());
+    let pt2 = g.hotel.fixtures.all[fix_i].patch.clone();
+    g.hotel
+        .apply_service_kicks(table_idx, &[plate_kick], &sp2, &pt2, g.step_no);
+
+    let y_on_cloth = g.hotel.room.opaque[&fork_row.shape][fork_row.slot]
+        .transform
+        .w_axis
+        .y;
+    let upper_y_on_cloth = g.hotel.room.opaque[&fork_row.shape][fork_row.upper.unwrap().0]
+        .transform
+        .w_axis
+        .y;
+    assert!(
+        (y_on_plate - y_on_cloth - 0.032).abs() < 1e-3,
+        "settled fork must drop 0.032m from plate back onto cloth: before={y_on_plate:.4} after={y_on_cloth:.4}"
+    );
+    assert!(
+        (upper_y_on_cloth - upper_y_on_plate - 0.032).abs() < 1e-3,
+        "mirrored upper settled fork must drop in lockstep: before={upper_y_on_plate:.4} after={upper_y_on_cloth:.4}"
+    );
+
+    // 3. Let the plate settle, then verify every lower and upper draw matches rebuild() identically.
+    advance(&mut g, 120);
+    assert!(g.hotel.service.still());
+    let live_poses: Vec<(Mat4, Mat4)> = g.hotel.service.tables[table_idx]
+        .rows
+        .iter()
+        .map(|r| {
+            (
+                g.hotel.room.opaque[&r.shape][r.slot].transform,
+                g.hotel.room.opaque[&r.shape][r.upper.unwrap().0].transform,
+            )
+        })
+        .collect();
+    g.rebuild();
+    let rebuilt_idx = g
+        .hotel
+        .service
+        .tables
+        .iter()
+        .position(|t| matches!(t.owner, SurfaceOwner::Fixture(i) if g.hotel.fixtures.all[i].id == "table.3"))
+        .unwrap();
+    let rebuilt_poses: Vec<(Mat4, Mat4)> = g.hotel.service.tables[rebuilt_idx]
+        .rows
+        .iter()
+        .map(|r| {
+            (
+                g.hotel.room.opaque[&r.shape][r.slot].transform,
+                g.hotel.room.opaque[&r.shape][r.upper.unwrap().0].transform,
+            )
+        })
+        .collect();
+    assert_eq!(
+        live_poses, rebuilt_poses,
+        "settled fork restoration after later plate kick must match rebuild() identically"
     );
 }

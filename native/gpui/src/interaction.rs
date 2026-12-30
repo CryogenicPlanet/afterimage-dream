@@ -628,6 +628,15 @@ impl Game {
             ..
         } = change;
         self.check_spot_cast(w)?;
+        for edit in edits {
+            if let Edit::Grip { slot } = *edit {
+                ensure!(
+                    !edits.iter().any(|e| matches!(e, Edit::Roam { .. })),
+                    "Pick up the item after arriving."
+                );
+                ensure!(w.props.get(slot).is_some_and(|p| p.loose.is_some()), "That object is gone.");
+            }
+        }
         ensure!(
             lamp.is_none() || self.set.depth == Depth::Archive,
             "There is no safelight in this room."
@@ -701,6 +710,13 @@ impl Game {
     ) -> Result<(Stage, String, i32)> {
         ensure!(self.r.outcome == 0, "The dream is over.");
         self.check_layer_rule(&change)?;
+        // At release the player can be in another place and facing another
+        // way. Only test reach and line of sight against that live scene.
+        for edit in &change.edits {
+            if let Edit::Grip { slot } = *edit {
+                self.check_grip(&change.w, slot)?;
+            }
+        }
         let Change {
             mut w,
             edits,
@@ -1120,20 +1136,11 @@ impl Game {
                 if p.asset == "dragon" {
                     alarms.push(p.at());
                 }
-                let message =
-                    if let Some(parent) = p.support.as_ref().and_then(|s| s.name(&self.mood)) {
-                        let surface = parent
-                            .rsplit_once('.')
-                            .filter(|(_, id)| count(id).is_some())
-                            .map_or(parent, |(kind, _)| kind);
-                        format!("A {} appears on the {surface}.", p.name())
-                    } else {
-                        format!("A {} appears.", p.name())
-                    };
-                facts.at(
+                facts.appeared(
                     self.world.location(p).map_or(p.at(), |v| v.xz()),
                     p.extent(),
-                    message,
+                    p.name(),
+                    p.support.as_ref().and_then(|s| s.name(&self.mood)),
                 );
                 facts.impact(if p.asset == "dragon" {
                     Impact::Impossible
@@ -1162,13 +1169,22 @@ impl Game {
                         skipped.push("Nothing here can move that way.");
                     }
                 }
+                Edit::Grip { slot } => {
+                    if self.grip_new_body(slot) {
+                        facts.private("Q drops it. Click or V to throw.".into());
+                    } else {
+                        skipped.push("Couldn't pick it up.");
+                    }
+                }
                 Edit::Wield { blueprint } => {
+                    self.release_grip();
                     facts.private(
                         self.equipment
                             .wield(blueprint.prepared.expect("validated handheld")),
                     );
                 }
                 Edit::Equip { tool } => {
+                    self.release_grip();
                     if let Some(receipt) = self.equipment.equip(tool) {
                         facts.private(receipt);
                     } else {
@@ -1195,6 +1211,7 @@ impl Game {
                             skipped.push("You’re already inside.");
                         }
                     } else if let Some(trip) = landing.take() {
+                        self.release_grip();
                         self.excursion = Some(trip);
                         let label = match target.as_str() {
                             t if t.starts_with("watch/") => {

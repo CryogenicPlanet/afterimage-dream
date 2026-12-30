@@ -185,6 +185,7 @@ unsafe extern "C" {
         player_teleport: i32,
     );
     fn vows_world_pose(world: *mut VowsWorld, handle: i32, out: *mut f32) -> i32;
+    fn vows_world_nudge(world: *mut VowsWorld, handle: i32, delta6: *const f32) -> i32;
     fn vows_world_velocity(world: *mut VowsWorld, handle: i32, out6: *mut f32) -> i32;
     fn vows_world_teleport(
         world: *mut VowsWorld,
@@ -711,6 +712,10 @@ impl Physics {
             Quat::from_xyzw(p[3], p[4], p[5], p[6]),
             Vec3::from_slice(&p[..3]),
         )
+    }
+    pub(crate) fn nudge(&self, id: i32, linear: Vec3, angular: Vec3) -> bool {
+        let delta = [linear.x, linear.y, linear.z, angular.x, angular.y, angular.z];
+        unsafe { vows_world_nudge(self.active().0.as_ptr(), id, delta.as_ptr()) == 1 }
     }
     pub fn velocity(&self, id: i32) -> (Vec3, Vec3) {
         let mut v = [0.; 6];

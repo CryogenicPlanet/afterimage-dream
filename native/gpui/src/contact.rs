@@ -291,6 +291,17 @@ impl Game {
         length: f32,
         people: bool,
     ) -> Option<Sight> {
+        self.raycast_except_body(eye, unit, length, people, None)
+    }
+
+    pub(crate) fn raycast_except_body(
+        &self,
+        eye: Vec3,
+        unit: Vec3,
+        length: f32,
+        people: bool,
+        removed: Option<i32>,
+    ) -> Option<Sight> {
         if !length.is_finite() || length <= 0. || !eye.is_finite() || !unit.is_normalized() {
             return None;
         }
@@ -307,7 +318,7 @@ impl Game {
             normal = h.normal;
             contact = Hit::Surface(Surface::Room(h));
         }
-        if let Some((d, n, a)) = self.world.surface_hit(eye, unit, dist) {
+        if let Some((d, n, a)) = self.world.surface_hit_except(eye, unit, dist, removed) {
             dist = d;
             normal = n;
             contact = Hit::Body(a);

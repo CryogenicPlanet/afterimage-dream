@@ -1,5 +1,8 @@
 //! Jolt owns all falling objects. Rebuilding an opening or deleting a prop
 //! cannot reset the position or velocity of an unrelated loose body.
+mod carry;
+#[cfg(test)]
+mod carry_tests;
 mod characters;
 mod doorway;
 pub(crate) mod facets;
@@ -24,6 +27,69 @@ use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 
 const TAPER_RADIUS: f32 = 0.031;
 const IMPACT_CAP: usize = 32;
+const SERVICE_CONTACT_CAP: usize = 8;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ServiceContact {
+    pub(crate) serial: u64,
+    pub(crate) time: f32,
+    // Hand tools make contact without a Jolt body. An invalidated record is
+    // instead removed from the ring so we can still advance the cursor.
+    body_id: Option<i32>,
+    pub(crate) pos: Vec3,
+    pub(crate) shatter: bool,
+}
+
+#[derive(Default)]
+struct ServiceContactLog {
+    ring: [Option<ServiceContact>; SERVICE_CONTACT_CAP],
+    write: usize,
+    len: usize,
+    serial: u64,
+}
+
+impl ServiceContactLog {
+    fn push(&mut self, time: f32, body_id: Option<i32>, pos: Vec3, shatter: bool) {
+        if !pos.is_finite() {
+            return;
+        }
+        self.serial = self.serial.wrapping_add(1);
+        self.ring[self.write] = Some(ServiceContact {
+            serial: self.serial,
+            time,
+            body_id,
+            pos,
+            shatter,
+        });
+        self.write = (self.write + 1) % SERVICE_CONTACT_CAP;
+        self.len = (self.len + 1).min(SERVICE_CONTACT_CAP);
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn invalidate_body(&mut self, body_id: i32) {
+        let start = (self.write + SERVICE_CONTACT_CAP - self.len) % SERVICE_CONTACT_CAP;
+        for i in 0..self.len {
+            let slot = &mut self.ring[(start + i) % SERVICE_CONTACT_CAP];
+            if slot.is_some_and(|c| c.body_id == Some(body_id)) {
+                *slot = None;
+            }
+        }
+    }
+
+    fn since(&self, cursor: u64) -> impl Iterator<Item = ServiceContact> + '_ {
+        let unread = self.serial.wrapping_sub(cursor);
+        let count = if unread == 0 || unread > u64::MAX / 2 || self.len == 0 {
+            0
+        } else {
+            unread.min(self.len as u64) as usize
+        };
+        let start = (self.write + SERVICE_CONTACT_CAP - count) % SERVICE_CONTACT_CAP;
+        (0..count).filter_map(move |i| self.ring[(start + i) % SERVICE_CONTACT_CAP])
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct LooseImpact {
@@ -248,7 +314,11 @@ impl Loose {
         }
     }
     pub(crate) fn center(&self) -> Vec3 {
-        self.pose.transform_point3(self.custom.as_ref().map_or(Vec3::ZERO, loose::CustomBody::local_center))
+        self.pose.transform_point3(
+            self.custom
+                .as_ref()
+                .map_or(Vec3::ZERO, loose::CustomBody::local_center),
+        )
     }
     pub(crate) fn reservation_solid(&self) -> Solid {
         let (lo, hi) = match &self.custom {
@@ -268,7 +338,10 @@ impl Loose {
         if min.y <= Solid::FLOOR_COVER && max.y <= Solid::FLOOR_COVER {
             max.y = Solid::FLOOR_COVER + 0.005;
         }
-        Solid::new((min + max) * 0.5, max - min)
+        Solid {
+            movable: true,
+            ..Solid::new((min + max) * 0.5, max - min)
+        }
     }
     fn hit_fraction(&self, start: Vec3, end: Vec3, sight: bool) -> Option<f32> {
         if let Some(custom) = &self.custom {
@@ -312,10 +385,12 @@ pub struct Dynamics {
     engine: Physics,
     fixed: Vec<i32>,
     characters: characters::CharacterProxies,
+    grip: Option<carry::Grip>,
     pub stands: Vec<Stand>,
     pub bodies: Vec<Loose>,
     custom_loose: usize,
     impacts: ImpactLog,
+    service_contacts: ServiceContactLog,
     pub fire: Fire,
     pub flight: crate::flight::Flight,
     pub snow: crate::precipitation::Snowpack,
@@ -340,10 +415,12 @@ impl Dynamics {
             engine,
             fixed: vec![],
             characters: Default::default(),
+            grip: None,
             stands: vec![],
             bodies,
             custom_loose: 0,
             impacts: Default::default(),
+            service_contacts: Default::default(),
             fire: Fire::new(),
             flight: Default::default(),
             snow: Default::default(),
@@ -406,7 +483,10 @@ impl Dynamics {
             } else if let Some(i) = pending.iter().position(|p| p.same_rigid_body(&body.prop)) {
                 let p = pending.swap_remove(i);
                 let paint = if p.finish != body.prop.finish {
-                    body.custom.as_ref().map(|c| c.repaint(&body.prop, p)).transpose()?
+                    body.custom
+                        .as_ref()
+                        .map(|c| c.repaint(&body.prop, p))
+                        .transpose()?
                 } else {
                     None
                 };
@@ -444,6 +524,7 @@ impl Dynamics {
             stand.remove(engine);
         }
         let impacts = &mut self.impacts;
+        let service_contacts = &mut self.service_contacts;
         let mut slots = keep.into_iter();
         self.bodies.retain_mut(|body| {
             let next = slots.next().unwrap();
@@ -454,6 +535,7 @@ impl Dynamics {
                 if body.custom.is_some() {
                     impacts.invalidate_handle(body.id);
                 }
+                service_contacts.invalidate_body(body.id);
                 engine.remove(body.id);
                 return false;
             };
@@ -464,6 +546,12 @@ impl Dynamics {
             true
         });
         self.bodies.extend(new_bodies);
+        if self
+            .grip
+            .is_some_and(|grip| !self.bodies.iter().any(|b| b.id == grip.id))
+        {
+            self.grip = None;
+        }
         self.custom_loose = self.bodies.iter().filter(|b| b.custom.is_some()).count();
         self.engine.clear_contacts();
         Ok(())
@@ -477,7 +565,8 @@ impl Dynamics {
     }
     /// Live center of an editable body. The permanent gifts have no recipe.
     pub(crate) fn location(&self, prop: &Prop) -> Option<Vec3> {
-        self.bodies.iter()
+        self.bodies
+            .iter()
             .find(|b| !b.persistent && b.prop.same_rigid_body(prop))
             .map(Loose::center)
     }
@@ -570,8 +659,27 @@ impl Dynamics {
         if changed {
             self.engine.clear_contacts();
             self.impacts.clear();
+            self.service_contacts.clear();
         }
         changed
+    }
+    pub(crate) fn push_service_contact(
+        &mut self,
+        time: f32,
+        body_id: Option<i32>,
+        pos: Vec3,
+        shatter: bool,
+    ) {
+        self.service_contacts.push(time, body_id, pos, shatter);
+    }
+    pub(crate) fn service_contact_serial(&self) -> u64 {
+        self.service_contacts.serial
+    }
+    pub(crate) fn service_contacts_since(
+        &self,
+        cursor: u64,
+    ) -> impl Iterator<Item = ServiceContact> + '_ {
+        self.service_contacts.since(cursor)
     }
     pub(crate) fn impact_serial(&self) -> u64 {
         self.impacts.serial
@@ -609,7 +717,11 @@ impl Dynamics {
                     (a.mass * b.mass) / (a.mass + b.mass).max(1e-4),
                 )
             } else {
-                (a.acoustic, a.damped || c.kind_b == CONTACT_KIND_ACTOR, a.mass)
+                (
+                    a.acoustic,
+                    a.damped || c.kind_b == CONTACT_KIND_ACTOR,
+                    a.mass,
+                )
             };
             let pos = Vec3::from(c.pos);
             if !pos.is_finite() || !c.normal_speed.is_finite() || !c.impulse.is_finite() {
@@ -643,6 +755,10 @@ impl Dynamics {
         changed
     }
     #[cfg(test)]
+    pub(crate) fn body_velocity(&self, id: i32) -> (Vec3, Vec3) {
+        self.engine.velocity(id)
+    }
+    #[cfg(test)]
     pub fn step(&mut self, p: Vec2, feet: f32, dt: f32, time: f32) {
         self.step_with_player(p, feet, 1.78, false, dt, time);
     }
@@ -655,7 +771,8 @@ impl Dynamics {
         dt: f32,
         time: f32,
     ) {
-        self.engine.step_ex(dt, p, feet, player_height, player_teleport);
+        self.engine
+            .step_ex(dt, p, feet, player_height, player_teleport);
         for b in &mut self.bodies {
             b.pose = self.engine.pose(b.id);
         }

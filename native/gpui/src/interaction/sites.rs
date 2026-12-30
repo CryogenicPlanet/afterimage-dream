@@ -9,6 +9,8 @@ mod support;
 pub(crate) use support::{Plot, Support, carry_supported, check_supports};
 use support::{Site, SupportingScene};
 
+type SiteSurvey = (Vec<Site>, Vec<(usize, dream_scenery::design::CraftMetrics)>);
+
 /// A layout is surveyed as a single footprint, with separate static
 /// supports, movement clearances and post-placement object identities.
 #[derive(Default)]
@@ -142,7 +144,12 @@ fn reserve_loose_solid(s: Solid) -> Solid {
     if min.y <= Solid::FLOOR_COVER && max.y <= Solid::FLOOR_COVER {
         max.y = Solid::FLOOR_COVER + 0.005;
     }
-    Solid::new((min + max) * 0.5, max - min)
+    // A newly planned body must reserve spawn space, but can be
+    // pushed out of a walkway just like an already simulated one.
+    Solid {
+        movable: true,
+        ..Solid::new((min + max) * 0.5, max - min)
+    }
 }
 
 fn bounds(blocks: &[Solid]) -> (Vec3, Vec3) {
@@ -367,7 +374,9 @@ impl Game {
             hull.is_some_and(|hull| {
                 self.nav.seals_player_in(self.camera.p, |q| {
                     self.nav.player(q, 0.)
-                        && !reserved.iter().any(|s| s.blocks_player(q, 0.))
+                        && !reserved
+                            .iter()
+                            .any(|s| !s.movable && s.blocks_player(q, 0.))
                         && (!hull.blocks_player(q - d, 0.)
                             || !blocks.iter().any(|b| b.blocks_player(q - d, 0.)))
                 })
@@ -384,6 +393,8 @@ impl Game {
                 return true;
             }
             // Follow bends around the actual pieces and existing scenery.
+            // A loose body can already touch its pusher. It blocks placement
+            // at its current pose but cannot permanently seal a passage.
             // A metre of clear floor alone can still lie inside a large cage.
             // A start can be 1.42 m outside one face. The far edge is
             // clear of the opposite face by more than a body's radius.
@@ -406,7 +417,7 @@ impl Game {
                 };
                 if !clear
                     || !self.doorway_clear(q, 0.)
-                    || reserved.iter().any(|s| s.hits(q, 0., radius))
+                    || reserved.iter().any(|s| !s.movable && s.hits(q, 0., radius))
                     || touches(q - d, 0., radius)
                 {
                     continue;
@@ -463,7 +474,9 @@ impl Game {
                 let form = dream_scenery::form("suitcase", p.variant(1) % 6).unwrap();
                 vec3(form.width, form.solid_height, form.depth)
             };
-            out.push(Solid::base(p.x, p.z, size.x, size.y, size.z));
+            out.push(reserve_loose_solid(Solid::base(
+                p.x, p.z, size.x, size.y, size.z,
+            )));
             return Ok(None);
         }
         if let Some(design) = &p.design {
@@ -509,7 +522,7 @@ impl Game {
         plots: &[Plot],
         origins: &[(Option<usize>, bool)],
         preparing: bool,
-    ) -> Result<(Vec<Site>, Vec<(usize, dream_scenery::design::CraftMetrics)>)> {
+    ) -> Result<SiteSurvey> {
         let props = &world.props;
         let slots: Vec<_> = plots.iter().map(|b| b.slot).collect();
         ensure!(
@@ -627,17 +640,18 @@ impl Game {
                     .filter(|b| b.persistent)
                     .map(crate::dynamics::Loose::reservation_solid),
             );
-            let mut survey_non_plot = |i: usize, p: &Prop, grounded: bool, r: &mut Vec<Solid>| -> Result<()> {
-                if let Some(metrics) = self.planned_prop_solids(p, grounded, r)?
-                    && p.asset == "custom"
-                    && !budgeted[i]
-                {
-                    plot_budget.add(metrics, p.loose.is_some())?;
-                    budgeted[i] = true;
-                    surveyed_metrics.push((i, metrics));
-                }
-                Ok(())
-            };
+            let mut survey_non_plot =
+                |i: usize, p: &Prop, grounded: bool, r: &mut Vec<Solid>| -> Result<()> {
+                    if let Some(metrics) = self.planned_prop_solids(p, grounded, r)?
+                        && p.asset == "custom"
+                        && !budgeted[i]
+                    {
+                        plot_budget.add(metrics, p.loose.is_some())?;
+                        budgeted[i] = true;
+                        surveyed_metrics.push((i, metrics));
+                    }
+                    Ok(())
+                };
             for (i, p) in props.iter().enumerate() {
                 if slots.contains(&i) {
                     continue;

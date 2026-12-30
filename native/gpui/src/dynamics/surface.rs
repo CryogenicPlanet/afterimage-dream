@@ -214,7 +214,16 @@ impl Dynamics {
         &self,
         eye: Vec3,
         unit: Vec3,
+        limit: f32,
+    ) -> Option<(f32, Vec3, BodyAnchor)> {
+        self.surface_hit_except(eye, unit, limit, None)
+    }
+    pub(crate) fn surface_hit_except(
+        &self,
+        eye: Vec3,
+        unit: Vec3,
         mut limit: f32,
+        removed: Option<i32>,
     ) -> Option<(f32, Vec3, BodyAnchor)> {
         if !eye.is_finite() || !limit.is_finite() || limit <= 0. {
             return None;
@@ -238,7 +247,7 @@ impl Dynamics {
             }
         };
         for body in &self.bodies {
-            if body.custom.is_none() {
+            if Some(body.id) != removed && body.custom.is_none() {
                 cast(body.pose, body.id, None, RigidShape::Box(body.size));
             }
         }
@@ -252,7 +261,7 @@ impl Dynamics {
         }
         drop(cast);
         for body in &self.bodies {
-            if let Some(c) = &body.custom
+            if Some(body.id) != removed && let Some(c) = &body.custom
                 && let Some((distance, world_normal, local_point, local_normal)) =
                     c.surface_hit(body.pose, eye, unit, limit)
             {

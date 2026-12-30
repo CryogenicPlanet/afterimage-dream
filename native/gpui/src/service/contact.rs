@@ -6,6 +6,12 @@ use super::*;
 const MIN_CONTACT_SPEED: f32 = 0.15;
 const MAX_SWEEP_STEP: f32 = 1.0;
 
+#[derive(Clone, Copy)]
+pub(crate) enum ImpulseMap {
+    Portal(Mat4, Quat),
+    Blocked { outward: Vec3, restitution: f32 },
+}
+
 /// One physical sub-tick sweep segment for a loose body. Portal crossings emit
 /// separate entry and exit legs with exact Jolt velocities rather than sweeping
 /// a chord across walls between linked doors.
@@ -14,7 +20,7 @@ pub(crate) struct SweepLeg {
     pub prev_pose: Mat4,
     pub curr_pose: Mat4,
     pub velocity: Option<(Vec3, Vec3)>,
-    pub impulse_map: Option<(Mat4, Quat)>,
+    pub impulse_map: Option<ImpulseMap>,
 }
 
 #[derive(Clone, Copy)]
@@ -124,34 +130,9 @@ impl Game {
         }
 
         for (table_idx, added) in batch.pending {
-            if added.is_empty() {
-                continue;
+            if self.commit_service_kicks(table_idx, &added) {
+                batch.response.changed = true;
             }
-            let owner = self.hotel.service.tables[table_idx].owner;
-            let seed = self.hotel.service.tables[table_idx].seed;
-            let (spill_snapshot, patch_snapshot) = match owner {
-                SurfaceOwner::Fixture(i) => {
-                    let id = self.hotel.fixtures.all[i].id.clone();
-                    let target = self.mood.fixes.entry(id.clone()).or_default();
-                    record_kicks(target, seed, &added);
-                    let spill_copy = (**target.spill.as_ref().unwrap()).clone();
-                    self.hotel.fixtures.set_spill(i, spill_copy.clone());
-                    self.history.service_contact(ContactTarget::Fixture(&id), seed, &added);
-                    (spill_copy, self.hotel.fixtures.all[i].patch.clone())
-                }
-                SurfaceOwner::Prop(i) => {
-                    let instance = self.mood.props[i].instance.clone();
-                    let target = &mut self.mood.props[i].finish;
-                    record_kicks(target, seed, &added);
-                    let spill_copy = (**target.spill.as_ref().unwrap()).clone();
-                    let patch_copy = target.clone();
-                    self.history.service_contact(ContactTarget::Prop(&instance), seed, &added);
-                    (spill_copy, patch_copy)
-                }
-                SurfaceOwner::Room => unreachable!(),
-            };
-            self.hotel.apply_service_kicks(table_idx, &added, &spill_snapshot, &patch_snapshot, self.step_no);
-            batch.response.changed = true;
         }
 
         if let Some(at) = batch.response.glass {
@@ -166,7 +147,7 @@ impl Game {
         prev_pose: Mat4,
         curr_pose: Mat4,
         explicit_vel: Option<(Vec3, Vec3)>,
-        impulse_map: Option<(Mat4, Quat)>,
+        impulse_map: Option<ImpulseMap>,
         batch: &mut ContactBatch,
     ) {
         let (local_c, half, sphere, body_mass) = body.geometry();
@@ -366,12 +347,21 @@ impl Game {
                     let sv = shard(velocity, j).1.xz().normalize_or(dir);
                     travel = travel.min(self.service_travel(hit.anchor_world, hit.frame, sv, hit.scale, extent));
                 }
-                batch.response.glass.get_or_insert(hit.anchor_world);
+                if batch.response.glass.is_none() {
+                    batch.response.glass = Some(hit.anchor_world);
+                    batch.response.glass_body = Some(body.id);
+                }
             }
-            batch.response.clatter |= matches!(
+            if matches!(
                 hit.item.part,
                 Part::Plate | Part::Silver(_) | Part::Glass(_) | Part::Candle(..)
-            );
+            ) {
+                batch.response.clatter = true;
+                if !broken && batch.response.clatter_at.is_none() {
+                    batch.response.clatter_at = Some(hit.anchor_world);
+                    batch.response.clatter_body = Some(body.id);
+                }
+            }
             let spin = (sep.perp_dot(v_horiz.normalize_or_zero()) * 4.5
                 + (hash(hit.index * 11 + hit.seed as usize) - 0.5) * 3.2)
                 .clamp(-6.5, 6.5);
@@ -446,16 +436,29 @@ impl Game {
         if weight_sum > 1e-6 && impulse_total.length() > 1e-5 && impulse_total.is_finite() {
             let mut contact_w = weighted_point / weight_sum;
             let mut impulse = impulse_total;
-            if let Some((map, rot)) = impulse_map {
-                contact_w = map.transform_point3(contact_w);
-                impulse = rot * impulse;
+            match impulse_map {
+                Some(ImpulseMap::Portal(map, rot)) => {
+                    contact_w = map.transform_point3(contact_w);
+                    impulse = rot * impulse;
+                }
+                Some(ImpulseMap::Blocked { outward, restitution }) => {
+                    let j_out = impulse.dot(outward);
+                    if j_out > 0. {
+                        let approach = (-v_linear.dot(outward)).max(0.);
+                        let absorb = (restitution * j_out).min(body_mass * restitution * approach);
+                        impulse -= outward * (j_out + absorb);
+                    }
+                }
+                None => {}
             }
-            let local_pt = body.pose.inverse().transform_point3(contact_w);
-            let clamped = match &body.custom {
-                Some(c) => c.closest_local_point(local_pt),
-                None => local_pt.clamp(-half, half),
-            };
-            batch.impulses.push((body.id, body.pose.transform_point3(clamped), impulse));
+            if impulse.length() > 1e-5 && impulse.is_finite() {
+                let local_pt = body.pose.inverse().transform_point3(contact_w);
+                let clamped = match &body.custom {
+                    Some(c) => c.closest_local_point(local_pt),
+                    None => local_pt.clamp(-half, half),
+                };
+                batch.impulses.push((body.id, body.pose.transform_point3(clamped), impulse));
+            }
         }
     }
 }

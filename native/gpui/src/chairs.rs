@@ -261,27 +261,166 @@ impl Game {
         true
     }
 
+    fn chair_movable(&self, c: Chair) -> bool {
+        !self
+            .hotel
+            .chairs
+            .moving
+            .iter()
+            .any(|active| active.owner == c.owner)
+            && c.upright.w_axis.y <= 0.001
+            && !matches!(c.owner, SurfaceOwner::Fixture(j)
+                if self.mood.fixes.len() >= crate::data::FIXTURE_LIMIT
+                    && !self.mood.fixes.contains_key(&self.hotel.fixtures.all[j].id))
+            && !self.hotel.solids[c.place.solid..c.place.solid + 2]
+                .iter()
+                .any(|&b| self.chair_occupied(b))
+    }
+
+    fn nudge_chair(
+        &mut self,
+        c: Chair,
+        push: crate::flight::Push,
+        power: f32,
+        reserved: &mut Vec<Solid>,
+        live: bool,
+    ) -> Option<bool> {
+        let patch = c.patch(&self.hotel.fixtures, &self.mood.props);
+        let old = patch.fall;
+        let axis = push
+            .axis
+            .unwrap_or_else(|| c.root(&self.hotel) - push.source);
+        let local = c.upright.inverse().transform_vector3(axis).xz();
+        let dir = local.normalize_or(Vec2::NEG_Y);
+        let lateral = push.axis.map_or(1., |v| v.xz().length());
+        let speed = (power * lateral / patch.scale.unwrap_or(1.)).min(2.);
+        if push.axis.is_some() && speed < 0.1 {
+            return None;
+        }
+        let edge = old.and_then(|k| k.edge);
+        let slide = Fall {
+            offset: old.map_or(Vec2::ZERO, |k| k.offset + k.skid),
+            skid: dir * (0.06 + 0.28 * speed),
+            edge,
+            down: edge.is_some(),
+            start: self.step_no,
+            duration: (0.49 - 0.14 * speed) / self.mood.gravity.max(0.25).sqrt(),
+        };
+        let primary = if dir.x.abs() > dir.y.abs() {
+            Vec2::X * dir.x.signum()
+        } else {
+            Vec2::Y * dir.y.signum()
+        };
+        let tip = Fall {
+            edge: Some(primary),
+            skid: primary * (0.08 + 0.31 * speed),
+            ..slide
+        };
+        // For a directed push, test the moment about the leading
+        // feet. A low kick slides the seat. A high, horizontal push
+        // can tip it, and a downward push on the rear resists tipping.
+        let torque = push.axis.map(|_| {
+            let inv = c.upright.inverse();
+            let axis = inv.transform_vector3(axis);
+            let axis = axis.normalize_or_zero();
+            let edge = xz(primary, 0.);
+            let pivot = xz(slide.offset, 0.) + edge * (0.5 * c.parts[0].size.dot(edge.abs()));
+            let hit = inv.transform_point3(push.source);
+            let arm = hit - pivot;
+            let moment = arm.y * axis.dot(edge) - arm.dot(edge) * axis.y;
+            // A broad gust cannot put its lever arm above the backrest.
+            let height = c.parts[1].center.y + c.parts[1].size.y * 0.5;
+            power * moment.min(height) / patch.scale.unwrap_or(1.)
+        });
+        let can_tip = !slide.down
+            && speed > 0.22
+            && self.mood.gravity > 0.
+            && torque.is_none_or(|v| v > 1.52 * self.mood.gravity.sqrt());
+        let options = [
+            can_tip.then_some(tip),
+            can_tip.then_some(Fall {
+                skid: Vec2::ZERO,
+                ..tip
+            }),
+            Some(slide),
+            push.axis.is_some().then_some(Fall {
+                skid: slide.skid * 0.5,
+                ..slide
+            }),
+            // A glancing blast can deflect sideways along the table.
+            (push.axis.is_none() && !slide.down && dir.y > 0.4 && dir.x.abs() > 0.02).then_some(
+                Fall {
+                    skid: Vec2::X * dir.x.signum() * (0.06 + 0.21 * speed * dir.x.abs().sqrt()),
+                    ..slide
+                },
+            ),
+        ];
+        let chosen = options.into_iter().flatten().find(|&k| {
+            (1..=8).all(|i| {
+                let pose = c.upright * k.pose(c.parts[0], i as f32 / 8.);
+                self.chair_clear(c, pose, &self.nav.solids, reserved)
+            })
+        })?;
+        reserved.extend(c.boxes(c.upright * chosen.pose(c.parts[0], 1.)));
+        let tipped = !slide.down && chosen.edge.is_some();
+        self.set_fall(c, chosen);
+        if live {
+            self.record_chair_contact(c, old, chosen);
+        }
+        self.hotel.chairs.moving.push(c);
+        Some(tipped)
+    }
+
+    pub(crate) fn strike_chair(
+        &mut self,
+        draw: (Shape, usize),
+        at: Vec3,
+        axis: Vec3,
+        power: f32,
+    ) -> Option<&'static str> {
+        let (c, upper) = self.hotel.chairs.all.iter().copied().find_map(|c| {
+            if c.shape != draw.0 {
+                return None;
+            }
+            if c.place.slot == draw.1 {
+                Some((c, false))
+            } else if c.upper.is_some_and(|u| u.slot == draw.1) {
+                Some((c, true))
+            } else {
+                None
+            }
+        })?;
+        if !self.chair_movable(c) {
+            return None;
+        }
+        let (source, dir) = if upper {
+            let m = crate::mezzanine::reflect();
+            (m.transform_point3(at), m.transform_vector3(axis))
+        } else {
+            (at, axis)
+        };
+        let push = crate::flight::Push {
+            source,
+            ray_start: source,
+            radius: 1.,
+            force: power,
+            axis: Some(dir),
+        };
+        let mut reserved = Vec::new();
+        let tipped = self.nudge_chair(c, push, power, &mut reserved, true)?;
+        Some(if tipped {
+            "The chair tips over."
+        } else {
+            "The chair slides."
+        })
+    }
+
     pub(crate) fn scatter_chairs(&mut self, push: crate::flight::Push) -> Option<&'static str> {
         let mut tipped = false;
         let mut reserved = Vec::new();
         for i in 0..self.hotel.chairs.all.len() {
             let c = self.hotel.chairs.all[i];
-            let patch = c.patch(&self.hotel.fixtures, &self.mood.props);
-            let old = patch.fall;
-            if self
-                .hotel
-                .chairs
-                .moving
-                .iter()
-                .any(|active| active.owner == c.owner)
-                || c.upright.w_axis.y > 0.001
-                || matches!(c.owner, SurfaceOwner::Fixture(j) if self.mood.fixes.len() >= crate::data::FIXTURE_LIMIT
-                    && !self.mood.fixes.contains_key(&self.hotel.fixtures.all[j].id))
-            {
-                continue;
-            }
-            let solids = &self.hotel.solids[c.place.solid..c.place.solid + 2];
-            if solids.iter().any(|&b| self.chair_occupied(b)) {
+            if !self.chair_movable(c) {
                 continue;
             }
             let power = c
@@ -307,85 +446,9 @@ impl Game {
             if power == 0. {
                 continue;
             }
-            let axis = push
-                .axis
-                .unwrap_or_else(|| c.root(&self.hotel) - push.source);
-            let local = c.upright.inverse().transform_vector3(axis).xz();
-            let dir = local.normalize_or(Vec2::NEG_Y);
-            let lateral = push.axis.map_or(1., |v| v.xz().length());
-            let speed = (power * lateral / patch.scale.unwrap_or(1.)).min(2.);
-            if push.axis.is_some() && speed < 0.1 {
-                continue;
+            if let Some(did_tip) = self.nudge_chair(c, push, power, &mut reserved, false) {
+                tipped |= did_tip;
             }
-            let edge = old.and_then(|k| k.edge);
-            let slide = Fall {
-                offset: old.map_or(Vec2::ZERO, |k| k.offset + k.skid),
-                skid: dir * (0.06 + 0.28 * speed),
-                edge,
-                down: edge.is_some(),
-                start: self.step_no,
-                duration: (0.49 - 0.14 * speed) / self.mood.gravity.max(0.25).sqrt(),
-            };
-            let primary = if dir.x.abs() > dir.y.abs() {
-                Vec2::X * dir.x.signum()
-            } else {
-                Vec2::Y * dir.y.signum()
-            };
-            let tip = Fall {
-                edge: Some(primary),
-                skid: primary * (0.08 + 0.31 * speed),
-                ..slide
-            };
-            // For a directed push, test the moment about the leading
-            // feet. A low kick slides the seat. A high, horizontal push
-            // can tip it, and a downward push on the rear resists tipping.
-            let torque = push.axis.map(|_| {
-                let inv = c.upright.inverse();
-                let axis = inv.transform_vector3(axis);
-                let axis = axis.normalize_or_zero();
-                let edge = xz(primary, 0.);
-                let pivot = edge * (0.5 * c.parts[0].size.dot(edge.abs()));
-                let hit = inv.transform_point3(push.source);
-                let arm = hit - pivot;
-                let moment = arm.y * axis.dot(edge) - arm.dot(edge) * axis.y;
-                // A broad gust cannot put its lever arm above the backrest.
-                let height = c.parts[1].center.y + c.parts[1].size.y * 0.5;
-                power * moment.min(height) / patch.scale.unwrap_or(1.)
-            });
-            let can_tip = !slide.down
-                && speed > 0.22
-                && self.mood.gravity > 0.
-                && torque.is_none_or(|v| v > 1.52 * self.mood.gravity.sqrt());
-            let options = [
-                can_tip.then_some(tip),
-                can_tip.then_some(Fall {
-                    skid: Vec2::ZERO,
-                    ..tip
-                }),
-                Some(slide),
-                push.axis.is_some().then_some(Fall {
-                    skid: slide.skid * 0.5,
-                    ..slide
-                }),
-                // A glancing blast can deflect sideways along the table.
-                (push.axis.is_none() && !slide.down && dir.y > 0.4 && dir.x.abs() > 0.02)
-                    .then_some(Fall {
-                        skid: Vec2::X * dir.x.signum() * (0.06 + 0.21 * speed * dir.x.abs().sqrt()),
-                        ..slide
-                    }),
-            ];
-            let Some(chosen) = options.into_iter().flatten().find(|&k| {
-                (1..=8).all(|i| {
-                    let pose = c.upright * k.pose(c.parts[0], i as f32 / 8.);
-                    self.chair_clear(c, pose, &self.nav.solids, &reserved)
-                })
-            }) else {
-                continue;
-            };
-            reserved.extend(c.boxes(c.upright * chosen.pose(c.parts[0], 1.)));
-            tipped |= !slide.down && chosen.edge.is_some();
-            self.set_fall(c, chosen);
-            self.hotel.chairs.moving.push(c);
         }
         (!reserved.is_empty()).then_some(if tipped {
             "The chair tips over."
@@ -397,11 +460,33 @@ impl Game {
     fn set_fall(&mut self, c: Chair, fall: Fall) {
         match c.owner {
             SurfaceOwner::Fixture(i) => {
-                let f = &mut self.hotel.fixtures.all[i];
-                self.mood.fixes.entry(f.id.clone()).or_default().fall = Some(fall);
-                f.patch.fall = Some(fall);
+                let id = self.hotel.fixtures.all[i].id.clone();
+                self.mood.fixes.entry(id).or_default().fall = Some(fall);
+                self.hotel.fixtures.set_fall(i, fall);
             }
             SurfaceOwner::Prop(i) => self.mood.props[i].finish.fall = Some(fall),
+            SurfaceOwner::Room => unreachable!(),
+        }
+    }
+
+    fn record_chair_contact(&mut self, c: Chair, previous: Option<Fall>, fall: Fall) {
+        match c.owner {
+            SurfaceOwner::Fixture(i) => {
+                let id = self.hotel.fixtures.all[i].id.clone();
+                self.history.chair_contact(
+                    crate::hotel::service::ContactTarget::Fixture(&id),
+                    previous,
+                    fall,
+                );
+            }
+            SurfaceOwner::Prop(i) => {
+                let instance = self.mood.props[i].instance.clone();
+                self.history.chair_contact(
+                    crate::hotel::service::ContactTarget::Prop(&instance),
+                    previous,
+                    fall,
+                );
+            }
             SurfaceOwner::Room => unreachable!(),
         }
     }
@@ -427,8 +512,10 @@ impl Game {
             // A guest, another seat, or a fresh edit may enter the sweep
             // after impact. Resume from this angle when the way clears.
             if !self.chair_clear(c, pose, &solids, &[]) {
+                let previous = fall;
                 fall.start += 1;
                 self.set_fall(c, fall);
+                self.record_chair_contact(c, Some(previous), fall);
                 continue;
             }
             for (p, m) in c.places() {

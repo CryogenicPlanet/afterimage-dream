@@ -67,8 +67,8 @@ fn loose_validates_limits_and_rejects_unsafe_combos() {
         "const scaled=craft('Scaled',2,2,[box('wood',[0,0.2,0],[0.4,0.4,0.4])]); styleProp('Scaled',2,2,{scale:2.2}); loose(scaled);",
         // Reject paper-thin 2D sheet for convex hull (< 0.012 m thickness).
         "const thin=craft('Card',2,2,[box('wood',[0,0.1,0],[0.25,0.2,0.004],0)]); loose(thin);",
-        // Reject excessive lift (> 4 m).
-        "const hi=craft('High',2,2,[box('wood',[0,0.1,0],[0.2,0.2,0.2])]); styleProp('High',2,2,{lift:5}); loose(hi);",
+        // Reject starting above the tallest deck plus hand clearance.
+        "const hi=craft('High',2,2,[box('wood',[0,0.1,0],[0.2,0.2,0.2])]); styleProp('High',2,2,{lift:9.1}); loose(hi);",
         // Reject too many parts (> 24).
         "const many=craft('Many',2,2,Array.from({length:25},(_,i)=>box('wood',[0,0.02+i*0.02,0],[0.15,0.02,0.15],0))); loose(many);",
         // Reject invalid LooseSpec fields & bounds.

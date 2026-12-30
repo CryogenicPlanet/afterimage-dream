@@ -234,7 +234,7 @@ impl Host {
             && g.mode == Mode::Play
             && g.started
             && g.r.outcome == 0
-            && g.equipment.ready()
+            && g.trigger_ready()
         {
             self.trigger_down(LEFT_MOUSE);
             cx.notify();
@@ -501,10 +501,14 @@ impl Host {
                     self.last = Instant::now();
                 }
             }
-            "q" if !e.is_held => {
-                g.operate();
+            "q" => {
+                if g.operate() && g.excursion.is_none() {
+                    self.held.remove("v");
+                    self.held.remove(LEFT_MOUSE);
+                    g.release_trigger();
+                }
             }
-            "e" if !e.is_held => {
+            "e" => {
                 if g.return_inside() {
                     self.held.clear();
                     g.release_trigger();
@@ -529,9 +533,9 @@ impl Host {
                 self.held.remove("v");
                 self.held.remove(LEFT_MOUSE);
                 g.release_trigger();
-                g.equipment.toggle();
+                g.toggle_item();
             }
-            "v" if g.equipment.ready() => self.trigger_down("v"),
+            "v" if g.trigger_ready() => self.trigger_down("v"),
             "space" => g.jump(),
             "w" | "a" | "s" | "d" | "c" | "up" | "down" | "left" | "right" => {
                 self.held.insert(key);
@@ -1701,6 +1705,65 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     ensure!(
         handle.read(cx)?.game.as_ref().unwrap().r.outcome == 1,
         "The invitation never happened"
+    );
+    // Drop a real object, recover it by sight, then throw it. A repeated
+    // V event from the previous tool must not count as a fresh press.
+    handle.update(cx, |s, _, _| -> Result<()> {
+        s.restart(613998);
+        let g = s.game.as_mut().context("Failed to restart for pickup")?;
+        g.start();
+        g.automatic=false;
+        g.set.present.fill(false);
+        g.camera.p=Vec2::new(0.,5.6);
+        g.camera.yaw=0.;
+        g.camera.pitch=0.;
+        g.cut_camera();
+        g.rule("holdHere('Bean',oval('glass#33cca0',[0,.12,0],[.24,.24,.24]),{mass:.55,collider:'sphere'})",0)?;
+        ensure!(g.carrying(),"Architect did not put the new object in hand");
+        Ok(())
+    })??;
+    key(cx, "q")?;
+    handle.update(cx, |s, _, _| -> Result<()> {
+        let g = s.game.as_mut().unwrap();
+        ensure!(!g.carrying(), "Q did not drop the object");
+        let at = g
+            .world
+            .bodies
+            .iter()
+            .find(|b| b.prop.name() == "Bean")
+            .context("Dropped body vanished")?
+            .center();
+        let d = at - crate::data::xz(g.camera.p, g.camera.eye);
+        g.camera.yaw = crate::data::bearing(Vec2::new(-d.x, -d.z));
+        g.camera.pitch = (d.y / d.length()).asin();
+        g.cut_camera();
+        Ok(())
+    })??;
+    key(cx, "q")?;
+    any.update(cx, |_, w, cx| {
+        let k = Keystroke {
+            key: "v".into(),
+            key_char: Some("v".into()),
+            ..Default::default()
+        };
+        w.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: k.clone(),
+                is_held: true,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: k }), cx);
+    })?;
+    ensure!(
+        handle.read(cx)?.game.as_ref().unwrap().carrying(),
+        "Pickup failed or key repeat threw it"
+    );
+    key(cx, "v")?;
+    ensure!(
+        !handle.read(cx)?.game.as_ref().unwrap().carrying(),
+        "V did not throw the object"
     );
     // Exercise Q through GPUI on both sides of the car gate. Approach the
     // bell by walking one circuit, then check the arrival event on foot.

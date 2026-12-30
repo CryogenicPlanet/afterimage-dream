@@ -152,7 +152,13 @@ fn find_builds_reserves_same_rule_craft_moved_reverted_and_restored_loose_props(
     probe
         .rule(&format!("loose(buildHere('Probe',[{BLOCK}]))"), 0)
         .unwrap();
-    let target = find_prop(&probe, "Probe").at();
+    let prop = find_prop(&probe, "Probe");
+    let target = prop.at();
+    let mut reserved = Vec::new();
+    probe
+        .planned_prop_solids(prop, false, &mut reserved)
+        .unwrap();
+    assert!(!reserved.is_empty() && reserved.iter().all(|b| b.movable));
 
     // 1. Same-rule craft() + loose() + buildHere() must not overlap.
     let mut g = hall();

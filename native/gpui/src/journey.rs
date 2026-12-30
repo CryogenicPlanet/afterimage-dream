@@ -258,6 +258,7 @@ impl Game {
             incoming.set.invite_after = incoming.time() + 1.95;
         }
         self.mode(Mode::Play);
+        self.release_grip();
         std::mem::swap(self, incoming.as_mut());
         trip.saved[leaving as usize] = Some(incoming);
         self.frame = Some(trip);

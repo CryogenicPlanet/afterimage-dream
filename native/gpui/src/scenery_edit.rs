@@ -273,6 +273,11 @@ impl Registry {
         self.all[i].patch.spill = Some(Box::new(spill.clone()));
         self.edits.entry(id).or_default().spill = Some(Box::new(spill));
     }
+    pub(crate) fn set_fall(&mut self, i: usize, fall: crate::hotel::chairs::Fall) {
+        let id = self.all[i].id.clone();
+        self.all[i].patch.fall = Some(fall);
+        self.edits.entry(id).or_default().fall = Some(fall);
+    }
     pub fn validate(&self) -> anyhow::Result<()> {
         if let Some(issue) = &self.problem {
             anyhow::bail!("{issue}");

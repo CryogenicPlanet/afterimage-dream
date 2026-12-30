@@ -174,7 +174,13 @@ impl Game {
     fn stroke_sight(&self, d: &Device) -> (Sight, f32) {
         let (sight, target) = self.aimed_contact(d.reach());
         let eye = self.player_camera().lens().w_axis.truncate();
-        (sight, target.distance(eye).min(d.reach()))
+        let mut depth = target.distance(eye).min(d.reach());
+        if d.stroke().is_some_and(|s| s.action.is_none())
+            && let Some(apparent) = self.translucent_strike_apparent(d.reach())
+        {
+            depth = apparent.distance(eye).min(d.reach());
+        }
+        (sight, depth)
     }
 
     pub(super) fn advance_swing(&mut self) {

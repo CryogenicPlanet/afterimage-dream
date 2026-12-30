@@ -136,6 +136,7 @@ fn find_crossing(
 
 impl Game {
     pub(crate) fn step_dynamics(&mut self) {
+        self.pull_grip();
         let player_height = self.player_height();
         let player_teleport = self.world.sync_characters(
             &self.people,
@@ -146,8 +147,7 @@ impl Game {
             self.time(),
         );
         let need_before = !self.world.bodies.is_empty()
-            && (!self.mood.environment.portals.is_empty()
-                || !self.hotel.service.tables.is_empty());
+            && (!self.mood.environment.portals.is_empty() || !self.hotel.service.tables.is_empty());
         let before: Vec<(i32, Mat4)> = if need_before {
             self.world.bodies.iter().map(|b| (b.id, b.pose)).collect()
         } else {
@@ -167,11 +167,23 @@ impl Game {
             Vec::new()
         };
         if !self.hotel.service.tables.is_empty() && !before.is_empty() {
-            self.contact_service(&before, &portal_legs);
+            let time = self.time();
+            let service = self.contact_service(&before, &portal_legs);
+            if let Some(at) = service.glass {
+                self.world
+                    .push_service_contact(time, service.glass_body, at, true);
+            }
+            if let Some(at) = service.clatter_at {
+                self.world
+                    .push_service_contact(time, service.clatter_body, at, false);
+            }
         }
     }
 
-    fn carry_loose_portals(&mut self, before: &[(i32, Mat4)]) -> Vec<crate::hotel::service::SweepLeg> {
+    fn carry_loose_portals(
+        &mut self,
+        before: &[(i32, Mat4)],
+    ) -> Vec<crate::hotel::service::SweepLeg> {
         let portals = self.mood.environment.portals.clone();
         let mut legs = Vec::new();
         if portals.is_empty() {
@@ -194,7 +206,8 @@ impl Game {
                 continue;
             }
             let (vel, spin) = self.world.engine.velocity(id);
-            let Some(hit) = find_crossing(&portals, &self.world.bodies[idx], prev_pose, curr_pose, vel)
+            let Some(hit) =
+                find_crossing(&portals, &self.world.bodies[idx], prev_pose, curr_pose, vel)
             else {
                 continue;
             };
@@ -229,12 +242,17 @@ impl Game {
                         xz(hit.link.exit.normal(), 0.) * ((EXIT_CLEARANCE - exit_dist) * exit_side);
                 }
 
-                if let Some(adjusted_pos) =
-                    self.portal_exit_clear(idx, &hit, new_pos, new_rot)
-                    && self.world.engine.teleport(id, adjusted_pos, new_rot, new_vel, new_spin)
+                if let Some(adjusted_pos) = self.portal_exit_clear(idx, &hit, new_pos, new_rot)
+                    && self
+                        .world
+                        .engine
+                        .teleport(id, adjusted_pos, new_rot, new_vel, new_spin)
                 {
                     let exit_end_pose = Mat4::from_rotation_translation(new_rot, adjusted_pos);
                     self.world.bodies[idx].pose = exit_end_pose;
+                    if self.world.grip.is_some_and(|grip| grip.id == id) {
+                        self.release_grip();
+                    }
                     let exit_start_pose = Mat4::from_rotation_translation(
                         (rot_delta * entry_rot).normalize(),
                         hit.link.map.transform_point3(entry_pos),
@@ -244,7 +262,10 @@ impl Game {
                         prev_pose,
                         curr_pose: entry_pose,
                         velocity: Some((vel, spin)),
-                        impulse_map: Some((hit.link.map, rot_delta)),
+                        impulse_map: Some(crate::hotel::service::ImpulseMap::Portal(
+                            hit.link.map,
+                            rot_delta,
+                        )),
                     });
                     legs.push(crate::hotel::service::SweepLeg {
                         body_idx: idx,
@@ -255,26 +276,50 @@ impl Game {
                     });
                     continue;
                 }
-                self.bounce_at_portal_entry(idx, hit.link.entry, hit.prev_side, prev_pose, vel, spin);
+                let blocked = self.bounce_at_portal_entry(
+                    idx,
+                    hit.link.entry,
+                    hit.prev_side,
+                    prev_pose,
+                    vel,
+                    spin,
+                );
                 legs.push(crate::hotel::service::SweepLeg {
                     body_idx: idx,
                     prev_pose,
                     curr_pose: entry_pose,
                     velocity: Some((vel, spin)),
-                    impulse_map: None,
+                    impulse_map: blocked.map(|(outward, restitution)| {
+                        crate::hotel::service::ImpulseMap::Blocked {
+                            outward,
+                            restitution,
+                        }
+                    }),
                 });
             } else if hit.local_x.abs() < entry.width * 0.5 + 0.02
                 && hit.at.y - hit.half_h < entry.height + LINTEL
             {
                 // Center crossed inside the aperture/lintel without fitting cleanly:
                 // keep the body on the entry side instead of leaking behind the door.
-                self.bounce_at_portal_entry(idx, hit.link.entry, hit.prev_side, prev_pose, vel, spin);
+                let blocked = self.bounce_at_portal_entry(
+                    idx,
+                    hit.link.entry,
+                    hit.prev_side,
+                    prev_pose,
+                    vel,
+                    spin,
+                );
                 legs.push(crate::hotel::service::SweepLeg {
                     body_idx: idx,
                     prev_pose,
                     curr_pose: entry_pose,
                     velocity: Some((vel, spin)),
-                    impulse_map: None,
+                    impulse_map: blocked.map(|(outward, restitution)| {
+                        crate::hotel::service::ImpulseMap::Blocked {
+                            outward,
+                            restitution,
+                        }
+                    }),
                 });
             }
         }
@@ -289,7 +334,7 @@ impl Game {
         prev_pose: Mat4,
         vel: Vec3,
         spin: Vec3,
-    ) {
+    ) -> Option<(Vec3, f32)> {
         let b = &mut self.world.bodies[idx];
         let outward = xz(entry.normal(), 0.) * prev_side;
         let vn = vel.dot(outward);
@@ -307,7 +352,9 @@ impl Game {
             .teleport(b.id, prev_pos, prev_rot, next_vel, spin * 0.85)
         {
             b.pose = prev_pose;
+            return Some((outward, restitution));
         }
+        None
     }
 
     fn portal_exit_clear(
@@ -569,7 +616,10 @@ mod tests {
                 on_b = now_b;
             }
         }
-        assert_eq!(switches, 1, "expected exactly one unambiguous portal crossing");
+        assert_eq!(
+            switches, 1,
+            "expected exactly one unambiguous portal crossing"
+        );
         let end = find_body(&g, "Orb").pose.w_axis.truncate();
         assert!(end.x > 14. && end.z < 1.8, "end={end:?}");
     }
@@ -687,11 +737,8 @@ mod tests {
         tick(&mut g, 30);
         let behind_i0 = find_body(&g, "BehindA").pose.w_axis.truncate();
         let conn_i0 = find_body(&g, "AtExitB").pose.w_axis.truncate();
-        g.rule(
-            "impulse({x:0,y:0.25,z:2.02},2.0,4.5,[0,0,-1])",
-            0,
-        )
-        .unwrap();
+        g.rule("impulse({x:0,y:0.25,z:2.02},2.0,4.5,[0,0,-1])", 0)
+            .unwrap();
         tick(&mut g, 15);
         let behind_i1 = find_body(&g, "BehindA").pose.w_axis.truncate();
         let conn_i1 = find_body(&g, "AtExitB").pose.w_axis.truncate();

@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[path = "service/contact.rs"]
 mod contact;
-pub(crate) use contact::SweepLeg;
+pub(crate) use contact::{ImpulseMap, SweepLeg};
 
 // A full service has 72 pieces. Bound both the retained motion records and
 // the extra draws across a room full of user-placed tables. No Jolt slots.
@@ -81,6 +81,12 @@ pub(crate) struct Spill {
     flights: BTreeMap<usize, Flight>,
 }
 
+impl Spill {
+    pub(crate) fn same_kicks(&self, other: &Self) -> bool {
+        self.seed == other.seed && self.kicks == other.kicks
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Flight {
@@ -118,7 +124,10 @@ pub(crate) struct Kick {
 pub(crate) struct Response {
     pub changed: bool,
     pub clatter: bool,
+    pub clatter_at: Option<Vec3>,
+    pub clatter_body: Option<i32>,
     pub glass: Option<Vec3>,
+    pub glass_body: Option<i32>,
 }
 
 #[derive(Default, Clone)]
@@ -184,8 +193,8 @@ impl Service {
 #[derive(Clone)]
 pub(crate) struct Table {
     owner: SurfaceOwner,
-    seed: u32,
-    frame: Mat4,
+    pub(crate) seed: u32,
+    pub(crate) frame: Mat4,
     inv_frame: Mat4,
     items: Arc<[TableItem]>,
     bounds: [Vec3; 2],
@@ -194,6 +203,28 @@ pub(crate) struct Table {
     shards: Vec<(Socket, Row)>,
     lamps: std::ops::Range<usize>,
     lit_candles: u8,
+}
+
+impl Table {
+    pub(crate) fn owner(&self) -> SurfaceOwner {
+        self.owner
+    }
+
+    pub(crate) fn inv_frame(&self) -> Mat4 {
+        self.inv_frame
+    }
+
+    pub(crate) fn items(&self) -> &[TableItem] {
+        &self.items
+    }
+
+    pub(crate) fn bounds(&self) -> [Vec3; 2] {
+        self.bounds
+    }
+
+    pub(crate) fn mirrored(&self) -> bool {
+        self.rows.first().is_some_and(|r| r.upper.is_some())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -341,13 +372,16 @@ impl Hotel {
         table.rows = rows;
         table.shards = shards;
         table.lit_candles = lit;
-        for lamp in &mut self.lamps[first_lamp..] {
-            lamp.intensity *= lit as f32 / candles as f32;
+        if candles > 0 {
+            for lamp in &mut self.lamps[first_lamp..] {
+                lamp.intensity *= lit as f32 / candles as f32;
+            }
         }
         let table_idx = self.service.tables.len();
         self.service.tables.push(table);
         let base_inv = base.inverse();
-        self.mark_on_plate(table_idx, base, base_inv, None);
+        let mut refit = Vec::new();
+        self.mark_on_plate(table_idx, base, base_inv, None, None, &mut refit);
         self.refresh_table_bounds(table_idx, base_inv);
     }
 
@@ -369,7 +403,7 @@ impl Hotel {
                 lit += u8::from(kick.is_none());
             }
             if let Some(&k) = kick {
-                let row = self.launch_kicked(ctx, i, item, k, spill, true, &mut shards);
+                let row = self.launch_kicked(ctx, item, k, spill, true, &mut shards);
                 rows.push(row);
             } else {
                 let pose = transform(item.at, Vec3::splat(item.scale), item.rotation);
@@ -382,13 +416,13 @@ impl Hotel {
     fn launch_kicked(
         &mut self,
         ctx: PlaceCtx<'_>,
-        i: usize,
         item: TableItem,
         k: Kick,
         spill: &Spill,
         emit_wine: bool,
         shards_out: &mut Vec<(Socket, Row)>,
     ) -> Row {
+        let i = k.index as usize;
         if emit_wine
             && matches!(item.part, Part::Glass(_))
             && let Some(wine) = k.wine
@@ -433,8 +467,16 @@ impl Hotel {
     }
 
     // A fork or napkin that lands on a plate rests on the porcelain.
-    // Re-evaluate all moving pieces on this table so multi-tick plate kicks match rebuild().
-    fn mark_on_plate(&mut self, table_idx: usize, draw_base: Mat4, draw_base_inv: Mat4, now: Option<u32>) {
+    // Re-evaluate moving and settled kicked pieces so later plate kicks match rebuild().
+    fn mark_on_plate(
+        &mut self,
+        table_idx: usize,
+        draw_base: Mat4,
+        draw_base_inv: Mat4,
+        now: Option<u32>,
+        spill: Option<&Spill>,
+        refit: &mut Vec<(Shape, usize)>,
+    ) {
         let owner = self.service.tables[table_idx].owner;
         let plates: Vec<Vec3> = self.service.tables[table_idx]
             .rows
@@ -452,18 +494,86 @@ impl Hotel {
                     )
             })
             .collect();
+        let sits_on = |p: Vec3| {
+            plates
+                .iter()
+                .any(|q| (q.y - p.y).abs() < 0.13 && q.xz().distance(p.xz()) < 0.165)
+        };
         for m in &mut self.service.moving {
             if m.owner != owner || m.path.item.part == Part::Plate || m.path.flight.gravity == 0. {
                 continue;
             }
             let p = m.path.pose(m.path.end).w_axis.truncate();
-            let on = plates
-                .iter()
-                .any(|q| (q.y - p.y).abs() < 0.13 && q.xz().distance(p.xz()) < 0.165);
+            let on = sits_on(p);
             if m.path.on_plate != on {
                 m.path.on_plate = on;
                 let t = now.map_or(m.path.end, |tick| m.path.age(tick).min(m.path.end));
                 m.row.set(&mut self.room, draw_base * m.path.pose(t));
+                for (slot, _, _) in m.row.places() {
+                    refit.push((m.row.shape, slot));
+                }
+            }
+        }
+        let Some(spill) = spill else {
+            return;
+        };
+        let table = &self.service.tables[table_idx];
+        if table.rows.len() <= 1 {
+            return;
+        }
+        let frame = table.frame;
+        let items = table.items.clone();
+        let rows = table.rows.clone();
+        let shards = table.shards.clone();
+        let mut sync_settled = |piece: usize, row: Row, placed: TableItem, kick: Kick| {
+            if self.service.moving.iter().any(|m| m.owner == owner && m.piece == piece) {
+                return;
+            }
+            let Some(mesh) = self.room.source(row.shape) else {
+                return;
+            };
+            let mut path = Path::new(placed, kick, frame, &mesh, spill.flights.get(&piece).copied());
+            if path.flight.gravity == 0. {
+                return;
+            }
+            let p = path.pose(path.end).w_axis.truncate();
+            path.on_plate = sits_on(p);
+            let target = draw_base * path.pose(path.end);
+            let current = self.room.opaque[&row.shape][row.slot].transform;
+            if (current.w_axis - target.w_axis).length_squared() > 1e-10 {
+                row.set(&mut self.room, target);
+                for (slot, _, _) in row.places() {
+                    refit.push((row.shape, slot));
+                }
+            }
+        };
+        for &k in &spill.kicks {
+            let i = k.index as usize;
+            let Some(&item) = items.get(i) else {
+                continue;
+            };
+            if item.part == Part::Plate {
+                continue;
+            }
+            let (at, rotation) = k.start.unwrap_or((item.at, item.rotation));
+            let placed = TableItem { part: kicked_part(item.part, k.broken), at, rotation, ..item };
+            let piece = i * STRIDE;
+            sync_settled(piece, rows[i], placed, k);
+            if k.broken {
+                for j in 0..SHARDS {
+                    let key = Socket(piece + 1 + j);
+                    let Some(&(_, srow)) = shards.iter().find(|(s, _)| *s == key) else {
+                        continue;
+                    };
+                    let (angle, velocity) = shard(k.velocity, j);
+                    let sh = TableItem {
+                        part: Part::Shard,
+                        at: at + rotation * Vec3::Y * 0.098,
+                        rotation: rotation * Quat::from_rotation_y(angle),
+                        scale: 1.,
+                    };
+                    sync_settled(key.0, srow, sh, Kick { velocity, spin: k.spin + angle, ..k });
+                }
             }
         }
     }
@@ -611,7 +721,7 @@ impl Hotel {
                     let emit_wine = old_row.shape == Shape::Setting(Part::Glass(true), false);
                     old_row.hide(&mut self.room);
                     let mut new_shards = Vec::new();
-                    let row = self.launch_kicked(ctx, i, item, k, spill, emit_wine, &mut new_shards);
+                    let row = self.launch_kicked(ctx, item, k, spill, emit_wine, &mut new_shards);
                     self.service.tables[table_idx].rows[i] = row;
                     self.service.tables[table_idx].shards.extend(new_shards);
                 }
@@ -619,10 +729,20 @@ impl Hotel {
             old_lit.saturating_sub(extinguished)
         };
 
-        self.mark_on_plate(table_idx, frame, inv_frame, Some(now));
+        let plate_moved = added
+            .iter()
+            .any(|k| items.get(k.index as usize).is_some_and(|it| it.part == Part::Plate));
+        self.mark_on_plate(
+            table_idx,
+            frame,
+            inv_frame,
+            Some(now),
+            plate_moved.then_some(spill),
+            &mut refit,
+        );
         self.refresh_table_bounds(table_idx, inv_frame);
 
-        if old_lit > 0 && new_lit != old_lit {
+        if old_lit > 0 && new_lit != old_lit && !lamps.is_empty() {
             for lamp in &mut self.lamps[lamps] {
                 lamp.intensity *= new_lit as f32 / old_lit as f32;
             }
@@ -1185,6 +1305,256 @@ impl Game {
             .filter_map(|p| p.spill.as_deref())
             .map(|s| s.kicks.len())
             .sum()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ServiceSettingInfo {
+    pub part: Part,
+    pub world_pose: Mat4,
+    pub start: Option<(Vec3, Quat)>,
+    pub previous_wine: Option<Vec2>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ServiceStrikeKick {
+    pub index: usize,
+    pub velocity: Vec3,
+    pub spin: f32,
+    pub broken: bool,
+    pub start: Option<(Vec3, Quat)>,
+    pub wine: Option<Vec2>,
+    pub extent: f32,
+    pub anchor_height: f32,
+}
+
+impl Game {
+    pub(crate) fn service_table_index(&self, owner: SurfaceOwner) -> Option<usize> {
+        self.hotel.service.tables.iter().position(|t| t.owner == owner)
+    }
+
+    pub(crate) fn service_setting_state(
+        &self,
+        table_idx: usize,
+        index: usize,
+        upper: bool,
+        item: TableItem,
+    ) -> Option<ServiceSettingInfo> {
+        let table = self.hotel.service.tables.get(table_idx)?;
+        let patch = match table.owner {
+            SurfaceOwner::Fixture(i) => {
+                let f = &self.hotel.fixtures.all[i];
+                if self.mood.fixes.len() >= crate::data::FIXTURE_LIMIT
+                    && !self.mood.fixes.contains_key(&f.id)
+                {
+                    return None;
+                }
+                &f.patch
+            }
+            SurfaceOwner::Prop(i) => &self.mood.props[i].finish,
+            SurfaceOwner::Room => return None,
+        };
+        let previous = patch
+            .spill
+            .as_ref()
+            .and_then(|s| s.kicks.iter().find(|k| k.index as usize == index));
+        if let Some(old) = previous {
+            if old.broken
+                || self
+                    .hotel
+                    .service
+                    .moving
+                    .iter()
+                    .any(|m| m.owner == table.owner && m.piece == index * STRIDE)
+            {
+                return None;
+            }
+            let row = table.rows.get(index)?;
+            let lower_pose = self.hotel.room.opaque.get(&row.shape)?.get(row.slot)?.transform;
+            let world_pose = if upper {
+                let (u_slot, _) = row.upper?;
+                self.hotel.room.opaque.get(&row.shape)?.get(u_slot)?.transform
+            } else {
+                lower_pose
+            };
+            let (_, rot, pos) = (table.frame.inverse() * lower_pose).to_scale_rotation_translation();
+            let part = if matches!(item.part, Part::Glass(true)) {
+                Part::Glass(false)
+            } else {
+                item.part
+            };
+            Some(ServiceSettingInfo {
+                part,
+                world_pose,
+                start: Some((pos, rot)),
+                previous_wine: old.wine,
+            })
+        } else {
+            if self.service_kicks_used() >= LIMIT {
+                return None;
+            }
+            let world_pose = if table.rows.len() > 1 {
+                let row = table.rows.get(index)?;
+                if upper {
+                    let (u_slot, _) = row.upper?;
+                    self.hotel.room.opaque.get(&row.shape)?.get(u_slot)?.transform
+                } else {
+                    self.hotel.room.opaque.get(&row.shape)?.get(row.slot)?.transform
+                }
+            } else {
+                if upper && table.rows.first().is_none_or(|r| r.upper.is_none()) {
+                    return None;
+                }
+                let frame = if upper {
+                    crate::mezzanine::reflect() * table.frame
+                } else {
+                    table.frame
+                };
+                frame * transform(item.at, Vec3::splat(item.scale), item.rotation)
+            };
+            Some(ServiceSettingInfo {
+                part: item.part,
+                world_pose,
+                start: None,
+                previous_wine: None,
+            })
+        }
+    }
+
+    pub(super) fn commit_service_kicks(&mut self, table_idx: usize, added: &[Kick]) -> bool {
+        if added.is_empty() {
+            return false;
+        }
+        let Some(table) = self.hotel.service.tables.get(table_idx) else {
+            return false;
+        };
+        let owner = table.owner;
+        let seed = table.seed;
+        let (spill_snapshot, patch_snapshot) = match owner {
+            SurfaceOwner::Fixture(i) => {
+                let id = self.hotel.fixtures.all[i].id.clone();
+                let previous = self.mood.fixes.get(&id).and_then(|a| a.spill.clone());
+                let target = self.mood.fixes.entry(id.clone()).or_default();
+                record_kicks(target, seed, added);
+                let spill_copy = (**target.spill.as_ref().unwrap()).clone();
+                self.hotel.fixtures.set_spill(i, spill_copy.clone());
+                self.history.service_contact(
+                    ContactTarget::Fixture(&id),
+                    previous.as_deref(),
+                    seed,
+                    added,
+                );
+                (spill_copy, self.hotel.fixtures.all[i].patch.clone())
+            }
+            SurfaceOwner::Prop(i) => {
+                let instance = self.mood.props[i].instance.clone();
+                let previous = self.mood.props[i].finish.spill.clone();
+                let target = &mut self.mood.props[i].finish;
+                record_kicks(target, seed, added);
+                let spill_copy = (**target.spill.as_ref().unwrap()).clone();
+                let patch_copy = target.clone();
+                self.history.service_contact(
+                    ContactTarget::Prop(&instance),
+                    previous.as_deref(),
+                    seed,
+                    added,
+                );
+                (spill_copy, patch_copy)
+            }
+            SurfaceOwner::Room => return false,
+        };
+        self.hotel.apply_service_kicks(
+            table_idx,
+            added,
+            &spill_snapshot,
+            &patch_snapshot,
+            self.step_no,
+        );
+        true
+    }
+
+    pub(crate) fn commit_service_strike(
+        &mut self,
+        table_idx: usize,
+        upper: bool,
+        kicks: &[ServiceStrikeKick],
+    ) -> bool {
+        let Some(table) = self.hotel.service.tables.get(table_idx) else {
+            return false;
+        };
+        if kicks.is_empty() {
+            return false;
+        }
+        let owner = table.owner;
+        let table_frame = table.frame;
+        let items = table.items.clone();
+        if let SurfaceOwner::Fixture(i) = owner {
+            let id = &self.hotel.fixtures.all[i].id;
+            if self.mood.fixes.len() >= crate::data::FIXTURE_LIMIT
+                && !self.mood.fixes.contains_key(id)
+            {
+                return false;
+            }
+        }
+        let scale = table_frame.x_axis.truncate().length();
+        if scale <= 1e-5 {
+            return false;
+        }
+        let effective_frame = if upper {
+            crate::mezzanine::reflect() * table_frame
+        } else {
+            table_frame
+        };
+        let mut used = self.service_kicks_used();
+        let mut added = Vec::with_capacity(kicks.len());
+        let mut glass_at = None;
+        for k in kicks {
+            if k.start.is_none() && used >= LIMIT {
+                continue;
+            }
+            let Some(&item) = items.get(k.index) else {
+                continue;
+            };
+            let anchor_local = k.start.map_or(
+                item.at + Vec3::Y * k.anchor_height,
+                |(p, r)| p + r * Vec3::Y * k.anchor_height,
+            );
+            let at_world = effective_frame.transform_point3(anchor_local);
+            let dir = k.velocity.xz().normalize_or(Vec2::Y);
+            let mut travel = self.service_travel(at_world, effective_frame, dir, scale, k.extent);
+            if k.broken {
+                for j in 0..SHARDS {
+                    let sv = shard(k.velocity, j).1.xz().normalize_or(dir);
+                    travel = travel.min(self.service_travel(
+                        at_world,
+                        effective_frame,
+                        sv,
+                        scale,
+                        k.extent,
+                    ));
+                }
+                glass_at.get_or_insert(at_world);
+            }
+            added.push(Kick {
+                index: k.index as u8,
+                tick: self.step_no,
+                velocity: k.velocity,
+                gravity: acceleration(self.mood.gravity, scale),
+                travel,
+                spin: k.spin,
+                broken: k.broken,
+                start: k.start,
+                wine: k.wine,
+            });
+            used += usize::from(k.start.is_none());
+        }
+        if !self.commit_service_kicks(table_idx, &added) {
+            return false;
+        }
+        if let Some(at) = glass_at {
+            self.startle_at(at, false);
+        }
+        true
     }
 }
 

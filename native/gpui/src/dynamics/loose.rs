@@ -27,7 +27,8 @@ const MAX_SPHERE_RADIUS: f32 = 0.45;
 pub(crate) const MAX_PARTS: usize = 24;
 pub(crate) const MAX_TRIANGLES: usize = 8_000;
 const MAX_HULL_POINTS: usize = 192;
-pub(crate) const MAX_LIFT: f32 = 4.0;
+// The hand can be up to two metres above a seven-metre deck.
+pub(crate) const MAX_LIFT: f32 = 9.0;
 const MIN_MASS: f32 = 0.05;
 const MAX_MASS: f32 = 25.0;
 const DEFAULT_MASS_MIN: f32 = 0.12;

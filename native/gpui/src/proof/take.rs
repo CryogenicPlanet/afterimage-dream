@@ -73,6 +73,10 @@ impl Segment {
             println!("Architect   {result}");
         }
         match self.press {
+            Some(Key::V) if g.carrying() => {
+                ensure!(g.throw_carried(),"V could not throw this object");
+                println!("Throw");
+            }
             Some(Key::V) => {
                 let before = g.equipment.activations;
                 g.use_equipment();
@@ -83,7 +87,7 @@ impl Segment {
                     println!("Trigger   {}", g.speech);
                 }
             }
-            Some(Key::X) => g.equipment.toggle(),
+            Some(Key::X) => g.toggle_item(),
             Some(Key::Q) => ensure!(g.operate(), "Q had no target"),
             Some(Key::E) => {
                 ensure!(
@@ -137,7 +141,7 @@ fn play(
         }
         s.start(g).with_context(|| format!("At frame {index}"))?;
         if !held && s.hold.is_some() {
-            ensure!(g.equipment.ready(), "At frame {index}: V had no ready item");
+            ensure!(g.trigger_ready(), "At frame {index}: V had no ready item");
             g.press_trigger();
             held = true;
         }

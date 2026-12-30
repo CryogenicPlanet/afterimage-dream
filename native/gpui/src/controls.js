@@ -665,6 +665,36 @@ function loose(prop,options={}) {
   prop.loose=next
   return prop
 }
+// Create one real, recoverable object at the current hand, even when
+// the player walked between speaking and the Architect answering.
+function holdHere(name,parts,options={}) {
+  if (!player?.hand) throw Error("A loose handheld needs a live room.")
+  if(!options||typeof options!=="object"||Array.isArray(options)) throw Error("Pass an options object to holdHere(name,parts,options).")
+  const {x,y,z}=player.hand
+  const p=loose(craft(name,x,z,Array.isArray(parts)?parts:[parts]),options)
+  p.finish={lift:y}
+  edits.push({kind:"grip",get slot(){return w.props.indexOf(p)}})
+  return p
+}
+
+// Give the first body enough forward momentum to rotate around its
+// ground contact. The requested direction is resolved in world space
+// even in the initial placement pass where p.x and p.z are placeholders.
+function tipToward(p,next,speed=1) {
+  if (!w.props.includes(p)||!p.loose||!w.props.includes(next)||p===next)
+    throw Error("tipToward requires a loose solid and a second object.")
+  const first=localBuilds.find(b=>b.prop===p), second=localBuilds.find(b=>b.prop===next)
+  const a=first?.layout,b=second?.layout
+  if((first||second)&&!(a&&b&&a[0]===b[0]))
+    throw Error("For tipToward with automatic placement use one buildGroup for both objects.")
+  const from=positionOf(p),to=positionOf(next)
+  const dx=a?b[1][0]-a[1][0]:to.x-from.x, dz=a?b[1][1]-a[1][1]:to.z-from.z
+  const len=Math.hypot(dx,dz)
+  if (len<.001||!Number.isFinite(speed)||speed<.05||speed>6)
+    throw Error("Give two distinct positions in one group and speed .05 to 6.")
+  const x=dx/len*speed,z=dz/len*speed
+  return loose(p,{...p.loose,velocity:[x,0,z],spin:[8*z,0,-8*x]})
+}
 function controlAt(slot) {
   const prop=w.props[slot]
   const current=()=>{

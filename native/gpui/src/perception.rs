@@ -4,6 +4,9 @@ use crate::vigilance::Impact;
 use crate::{data::*, game::Game, wardrobe::CAST};
 use glam::Vec2;
 
+mod report;
+use report::{Line, report};
+
 enum Witnesses {
     Everyone,
     Exterior(Option<Vec2>),
@@ -14,30 +17,47 @@ enum Witnesses {
 }
 
 #[derive(Default)]
-pub struct Changes(Vec<(String, Witnesses, Impact)>, Vec<usize>);
+pub struct Changes(Vec<(Line, Witnesses, Impact)>, Vec<usize>);
 impl Changes {
     pub fn push(&mut self, text: String) {
-        self.0.push((text, Witnesses::Everyone, Impact::Ordinary));
+        self.0
+            .push((Line::Text(text), Witnesses::Everyone, Impact::Ordinary));
     }
     pub fn at(&mut self, at: Vec2, extent: f32, text: String) {
-        self.0
-            .push((text, Witnesses::Nearby(at, extent), Impact::Ordinary));
+        self.0.push((
+            Line::Text(text),
+            Witnesses::Nearby(at, extent),
+            Impact::Ordinary,
+        ));
+    }
+    pub fn appeared(&mut self, at: Vec2, extent: f32, name: &str, on: Option<&str>) {
+        self.0.push((
+            Line::Arrival {
+                name: name.to_owned(),
+                on: on.map(str::to_owned),
+            },
+            Witnesses::Nearby(at, extent),
+            Impact::Ordinary,
+        ));
     }
     pub fn group(&mut self, points: Vec<Vec2>, text: String) {
         self.0
-            .push((text, Witnesses::Group(points), Impact::Ordinary));
+            .push((Line::Text(text), Witnesses::Group(points), Impact::Ordinary));
     }
     pub fn exterior(&mut self, at: Option<Vec2>, text: String) {
         self.0
-            .push((text, Witnesses::Exterior(at), Impact::Ordinary));
+            .push((Line::Text(text), Witnesses::Exterior(at), Impact::Ordinary));
     }
     pub fn private_at(&mut self, at: Vec2, text: String) {
-        self.0
-            .push((text, Witnesses::Private(Some(at)), Impact::Ordinary));
+        self.0.push((
+            Line::Text(text),
+            Witnesses::Private(Some(at)),
+            Impact::Ordinary,
+        ));
     }
     pub fn private(&mut self, text: String) {
         self.0
-            .push((text, Witnesses::Private(None), Impact::Ordinary));
+            .push((Line::Text(text), Witnesses::Private(None), Impact::Ordinary));
     }
     /// Mark this consequence only. Never let the audience for a public
     /// announcement stand in for witnesses to something in another room.
@@ -126,12 +146,7 @@ impl Game {
         let mut combined = 0;
         let mut counts = vec![0; facts.0.len()];
         let now = self.time();
-        let event = facts
-            .0
-            .iter()
-            .map(|(s, _, _)| s.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let event = report(&facts.0.iter().map(|(line, _, _)| line).collect::<Vec<_>>());
         self.latest.clone_from(&event);
         let mut react = Vec::new();
         for id in 0..CAST {
@@ -167,7 +182,7 @@ impl Game {
                 if *impact == Impact::Impossible {
                     impossible += 1;
                 }
-                heard.push(line.as_str());
+                heard.push(line);
             }
             if impossible >= 2 {
                 combined += 1;
@@ -184,7 +199,7 @@ impl Game {
             if id >= NAMES.len() {
                 continue;
             }
-            let notice = heard.join(" ");
+            let notice = report(&heard);
             a.observation = Some(notice);
             a.notice.observed_at = now;
             if changed
@@ -221,11 +236,7 @@ impl Game {
             let cost = |i, n| crate::vigilance::react(i, n, before, roll);
             // A catastrophe needs witnesses who observed both impossibilities.
             // Two disconnected groups don't pool their knowledge.
-            let mut strongest = (
-                cost(Impact::Catastrophic, combined),
-                combined,
-                "Several impossible changes coincide.",
-            );
+            let mut strongest = (cost(Impact::Catastrophic, combined), combined, None);
             let mut lasting = 0;
             for (idx, (&n, (cause, _, impact))) in counts.iter().zip(&facts.0).enumerate() {
                 let delta = cost(*impact, n);
@@ -233,10 +244,19 @@ impl Game {
                     lasting = lasting.max(delta);
                 }
                 if delta > strongest.0 {
-                    strongest = (delta, n, cause.as_str());
+                    strongest = (delta, n, Some(cause));
                 }
             }
-            self.raise_alarm(strongest.0, strongest.1, strongest.2);
+            if strongest.0 > 0 {
+                let cause = strongest.2.map(|line| report(&[line]));
+                self.raise_alarm(
+                    strongest.0,
+                    strongest.1,
+                    cause
+                        .as_deref()
+                        .unwrap_or("Several impossible changes coincide."),
+                );
+            }
             refundable = (self.r.tension - before - lasting).max(0);
         }
         (event, refundable)

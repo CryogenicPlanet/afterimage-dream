@@ -13,6 +13,8 @@ pub struct Solid {
     pub center: Vec3,
     pub size: Vec3,
     pub step: bool,
+    // A live rigid body reserves placement space but can be pushed aside on foot.
+    pub movable: bool,
     pub radius: f32,
 }
 /// Foot stance radius used to sample low step-over floor details underfoot.
@@ -31,6 +33,7 @@ impl Solid {
             center,
             size,
             step: false,
+            movable: false,
             radius: 0.,
         }
     }
@@ -39,6 +42,7 @@ impl Solid {
             center: vec3(x, height * 0.5, z),
             size: vec3(width, height, depth),
             step: false,
+            movable: false,
             radius: 0.,
         }
     }

@@ -103,6 +103,8 @@ void vows_world_step_ex(
 int32_t vows_world_pose(VowsWorld *world, int32_t handle, float *out7);
 // Writes linear velocity xyz followed by angular velocity xyz. Returns 0 for stale handles.
 int32_t vows_world_velocity(VowsWorld *world, int32_t handle, float *out6);
+// Wake a dynamic prop and change its linear/angular velocities without moving it through contacts.
+int32_t vows_world_nudge(VowsWorld *world, int32_t handle, const float *delta6);
 // Moves a dynamic body to pose7 (px,py,pz,qx,qy,qz,qw) with vel6 (vx,vy,vz,wx,wy,wz) and wakes it.
 int32_t vows_world_teleport(VowsWorld *world, int32_t handle, const float *pose7, const float *vel6);
 

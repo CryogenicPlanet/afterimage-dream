@@ -260,10 +260,12 @@ fn the_settled_gift_wins_over_the_obelisk_behind_it() {
     assert_eq!(now["aimedProp"]["name"], "obelisk");
     reply.send(json!({"done":true})).unwrap();
     c.poll(&mut g);
-    assert_eq!(
-        prompt(&sent).1["aimedProp"],
-        json!({"name":"gift","x":0,"z":0})
-    );
+    // Resolve the original aim to the real resting position, including the
+    // small horizontal drift that happens while a rigid body settles.
+    let target = &prompt(&sent).1["aimedProp"];
+    assert_eq!(target["name"], "gift");
+    assert_eq!(target["x"].as_f64().unwrap() as f32, center.x);
+    assert_eq!(target["z"].as_f64().unwrap() as f32, center.z);
 }
 
 #[test]

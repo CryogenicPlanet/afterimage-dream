@@ -687,7 +687,7 @@ impl Game {
     /// The same Q press in the window and in offscreen movement checks.
     pub fn operate(&mut self) -> bool {
         let Some(excursion) = &mut self.excursion else {
-            return false;
+            return self.toggle_grip();
         };
         if excursion.by_waterwheel() {
             return match self.rule("reverseWater()", 0) {

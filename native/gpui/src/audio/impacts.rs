@@ -1,7 +1,7 @@
 //! Material-driven diegetic impact transients for custom loose Jolt bodies.
 //! All clips are procedurally baked once into immutable PCM on the game thread;
 //! the output thread only mixes plain Voice values without locks or allocations.
-use super::{Clip, Game, Mix, shot::band, spatial, tools::noise};
+use super::{CLATTER, Clip, Game, Mix, shot::band, spatial, tools::noise};
 use crate::{
     dynamics::loose::AcousticMaterial,
     geometry::hash,
@@ -16,6 +16,8 @@ const MAX_EMIT_PER_TICK: usize = 4;
 const PAIR_COOLDOWN: f32 = 0.095;
 const PERSISTED_PAIR_COOLDOWN: f32 = 0.145;
 const BODY_COOLDOWN: f32 = 0.045;
+const SERVICE_CLATTER_COOLDOWN: f32 = 0.14;
+const SERVICE_SHATTER_COOLDOWN: f32 = 0.10;
 const MIN_AUDIBLE_GAIN: f32 = 0.008;
 
 // Delay transient onset past Voice::sample's 62-sample (~2.58 ms) fade-in.
@@ -98,6 +100,32 @@ fn bake_metal(seed: u32, pitch: f32) -> Vec<u8> {
     })
 }
 
+fn bake_shatter(seed: u32) -> Vec<u8> {
+    let mut snap = band(3200., 10400.);
+    let mut tinkles = band(4200., 11200.);
+    noise(seed, 0.46, |t, hi, lo| {
+        let s = t - ONSET;
+        if s <= 0. {
+            return 0.;
+        }
+        let crack = snap(hi + 0.3 * lo) * 2.8 * (-s * 240.).exp();
+        let ring = 0.46 * mode(s, 3620., 18.)
+            + 0.38 * mode(s, 4910., 22.)
+            + 0.32 * mode(s, 6340., 27.)
+            + 0.24 * mode(s, 7890., 34.);
+        let burst1 = (-((s - 0.045) / 0.018).powi(2)).exp();
+        let burst2 = (-((s - 0.115) / 0.028).powi(2)).exp();
+        let burst3 = (-((s - 0.205) / 0.042).powi(2)).exp();
+        let shards = tinkles(hi) * (1.5 * (-s * 12.).exp() + 1.2 * burst1 + 0.9 * burst2 + 0.6 * burst3)
+            + if s >= 0.042 { 0.30 * mode(s - 0.042, 5420., 32.) } else { 0. }
+            + if s >= 0.108 { 0.24 * mode(s - 0.108, 6780., 36.) } else { 0. }
+            + if s >= 0.190 { 0.18 * mode(s - 0.190, 4860., 28.) } else { 0. };
+        crack + ring + shards * 0.65
+    })
+}
+
+static SHATTER: LazyLock<Vec<u8>> = LazyLock::new(|| bake_shatter(0x54a7_7e71));
+
 static GLASS: [LazyLock<Vec<u8>>; 2] = [
     LazyLock::new(|| bake_glass(0x61a5_1001, 1.0)),
     LazyLock::new(|| bake_glass(0x61a5_2002, 1.09)),
@@ -155,6 +183,9 @@ struct BodyStamp {
 #[derive(Clone, Copy)]
 pub(super) struct Impacts {
     serial: u64,
+    service_serial: u64,
+    service_clatter_at: f32,
+    service_shatter_at: f32,
     ready: bool,
     pairs: [PairStamp; PAIR_SLOTS],
     pair_next: usize,
@@ -166,6 +197,9 @@ impl Default for Impacts {
     fn default() -> Self {
         Self {
             serial: 0,
+            service_serial: 0,
+            service_clatter_at: -1.,
+            service_shatter_at: -1.,
             ready: false,
             pairs: [PairStamp::default(); PAIR_SLOTS],
             pair_next: 0,
@@ -193,8 +227,11 @@ impl Impacts {
         self.ready = false;
     }
 
-    fn clear_stamps(&mut self, serial: u64) {
+    fn clear_stamps(&mut self, serial: u64, service_serial: u64) {
         self.serial = serial;
+        self.service_serial = service_serial;
+        self.service_clatter_at = -1.;
+        self.service_shatter_at = -1.;
         self.ready = true;
         self.pairs = [PairStamp::default(); PAIR_SLOTS];
         self.pair_next = 0;
@@ -266,15 +303,21 @@ impl Impacts {
 
     pub(super) fn hear(&mut self, g: &Game, mix: &mut Mix, entering: bool) {
         let current = g.world.impact_serial();
+        let service_current = g.world.service_contact_serial();
         if entering || !self.ready {
-            self.clear_stamps(current);
+            self.clear_stamps(current, service_current);
             return;
         }
+        self.hear_loose(g, mix, current);
+        self.hear_service(g, mix, service_current);
+    }
+
+    fn hear_loose(&mut self, g: &Game, mix: &mut Mix, current: u64) {
         if current == self.serial {
             return;
         }
         if current.wrapping_sub(self.serial) > u64::MAX / 2 {
-            self.clear_stamps(current);
+            self.clear_stamps(current, g.world.service_contact_serial());
             return;
         }
         let cursor = self.serial;
@@ -287,7 +330,8 @@ impl Impacts {
             if !impact.pos.is_finite()
                 || !impact.normal_speed.is_finite()
                 || !impact.impulse.is_finite()
-                || !(impact.effective_mass > 0.)
+                || !impact.effective_mass.is_finite()
+                || impact.effective_mass <= 0.
             {
                 continue;
             }
@@ -426,6 +470,70 @@ impl Impacts {
             mix.emit(entry.clip, entry.gain, entry.speed);
         }
     }
+
+    fn hear_service(&mut self, g: &Game, mix: &mut Mix, current: u64) {
+        if current == self.service_serial {
+            return;
+        }
+        if current.wrapping_sub(self.service_serial) > u64::MAX / 2 {
+            self.service_serial = current;
+            self.service_clatter_at = -1.;
+            self.service_shatter_at = -1.;
+            return;
+        }
+        let cursor = self.service_serial;
+        self.service_serial = current;
+
+        let has_clatter = mix.effects.iter().any(|v| v.clip == CLATTER);
+        let mut best_shatter: Option<(Vec2, f32, f64, f32)> = None;
+        let mut best_clatter: Option<(Vec2, f32, f64, f32)> = None;
+
+        for c in g.world.service_contacts_since(cursor) {
+            if !c.pos.is_finite() {
+                continue;
+            }
+            if c.shatter {
+                if c.time >= self.service_shatter_at
+                    && c.time - self.service_shatter_at < SERVICE_SHATTER_COOLDOWN
+                {
+                    continue;
+                }
+                let gain = spatial(g, c.pos, 0.44, 8.5);
+                let strength = gain.length_squared();
+                if gain.max_element() < MIN_AUDIBLE_GAIN || !strength.is_finite() {
+                    continue;
+                }
+                if best_shatter.is_none_or(|(_, s, _, _)| strength > s) {
+                    let speed = (0.95 + 0.12 * hash(c.serial as usize)) as f64;
+                    best_shatter = Some((gain, strength, speed, c.time));
+                }
+            } else if !has_clatter {
+                if c.time >= self.service_clatter_at
+                    && c.time - self.service_clatter_at < SERVICE_CLATTER_COOLDOWN
+                {
+                    continue;
+                }
+                let gain = spatial(g, c.pos, 0.34, 7.5);
+                let strength = gain.length_squared();
+                if gain.max_element() < MIN_AUDIBLE_GAIN || !strength.is_finite() {
+                    continue;
+                }
+                if best_clatter.is_none_or(|(_, s, _, _)| strength > s) {
+                    let speed = (0.96 + 0.12 * hash(c.serial as usize)) as f64;
+                    best_clatter = Some((gain, strength, speed, c.time));
+                }
+            }
+        }
+
+        if let Some((gain, _, speed, time)) = best_shatter {
+            self.service_shatter_at = time;
+            mix.emit(&SHATTER, gain, speed);
+        }
+        if let Some((gain, _, speed, time)) = best_clatter {
+            self.service_clatter_at = time;
+            mix.emit(CLATTER, gain, speed);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -433,7 +541,7 @@ mod tests {
     use super::super::{Audio, Clip, Game, Listener, Mixer, Output, Voice};
     use super::*;
     use crate::{data::bearing, game::Mode};
-    use glam::{Vec2, Vec3Swizzles, vec2, vec3};
+    use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
     use std::sync::{Arc, atomic::AtomicBool, mpsc};
 
     fn room() -> Game {
@@ -1377,5 +1485,242 @@ mod tests {
             heard += impact_voices(&mut ear, &fresh).len();
         }
         assert!(heard >= 1, "subsequent drop after world reset must play normally");
+    }
+
+    #[test]
+    fn service_contact_emits_spatial_clatter_and_shatter_once_without_layer_replay_or_blast_double() {
+        // Shatter PCM has crisp transient peak and brighter ZCR than wood.
+        let (sp, sz, _) = pcm_stats(&SHATTER);
+        let (_, wz, _) = pcm_stats(clip_for(AcousticMaterial::Wood, 0));
+        assert!(sp > 0.25 && sp <= 1.0 && sz > wz, "shatter peak={sp} zcr={sz} wood_zcr={wz}");
+
+        let service_voices = |ear: &mut Listener, g: &Game| -> (Vec<Voice>, Vec<Voice>) {
+            let mix = ear.hear(g);
+            let clatters = mix
+                .effects
+                .into_iter()
+                .filter(|v| v.clip == CLATTER)
+                .collect();
+            let shatters = mix
+                .effects
+                .into_iter()
+                .filter(|v| v.clip == SHATTER.as_slice())
+                .collect();
+            (clatters, shatters)
+        };
+
+        // 1. Mid-air loose sphere shattering a wineglass (no Jolt impact at all): emits spatial SHATTER once.
+        let hit_glass = |table_x: f32, wall: bool| -> (Game, Listener, Voice) {
+            let mut g = room();
+            g.camera.p = vec2(15.0, 4.2);
+            g.camera.yaw = 0.;
+            g.cut_camera();
+            g.rule(
+                &format!("w.gravity=0;create('table',{table_x:.2},1.5)"),
+                0,
+            )
+            .unwrap();
+            let t = g.hotel.service.tables.last().unwrap();
+            let form = dream_scenery::form("table", t.seed).unwrap();
+            let tc = t.frame.transform_point3(Vec3::Y * form.height);
+            let glass = dream_scenery::table_items(t.seed)
+                .into_iter()
+                .find(|it| matches!(it.part, dream_scenery::TablePart::Glass(true)))
+                .unwrap();
+            let gw = t.frame.transform_point3(glass.at);
+            let radial = (gw - tc).xz().normalize();
+            let tan = vec2(-radial.y, radial.x);
+            let start = gw.xz() - tan * 0.085;
+            let vel = tan * 10.5;
+            g.rule(
+                &format!(
+                    "const s=craft('GlassSlug',{:.4},{:.4},[oval('brass',[0,0.032,0],[0.064,0.064,0.064])]);
+                     styleProp('GlassSlug',{:.4},{:.4},{{lift:{:.4}}});
+                     loose(s,{{collider:'sphere',mass:0.55,linearDamping:0,velocity:[{:.4},0,{:.4}]}});",
+                    start.x, start.y, start.x, start.y, form.height + 0.085, vel.x, vel.y
+                ),
+                0,
+            )
+            .unwrap();
+            g.nav.solids.clear();
+            if wall {
+                g.nav
+                    .solids
+                    .push(crate::navigation::Solid::base(table_x, 3.0, 6.0, 3.0, 0.14));
+            }
+            let mut ear = Listener::default();
+            ear.hear(&g);
+            let jolt_before = g.world.impact_serial();
+            g.tick();
+            assert_eq!(
+                g.world.impact_serial(),
+                jolt_before,
+                "mid-air glass strike has no Jolt contact"
+            );
+            let (clatters, shatters) = service_voices(&mut ear, &g);
+            assert_eq!(
+                shatters.len(),
+                1,
+                "shattered wineglass must emit one spatial shatter voice"
+            );
+            assert!(
+                clatters.is_empty(),
+                "lone shattered glass must not double-emit generic clatter"
+            );
+            // Calling hear() again without stepping must emit nothing (edge-triggered).
+            let (c2, s2) = service_voices(&mut ear, &g);
+            assert!(c2.is_empty() && s2.is_empty(), "repeat hear must stay silent");
+            // Fresh listener must prime silently without replaying.
+            let (c3, s3) = service_voices(&mut Listener::default(), &g);
+            assert!(c3.is_empty() && s3.is_empty(), "fresh listener must not replay");
+            (g, ear, shatters[0])
+        };
+
+        let (_, _, left_shatter) = hit_glass(13.2, false);
+        let (_, _, right_shatter) = hit_glass(16.8, false);
+        let (_, _, clear_shatter) = hit_glass(15.0, false);
+        let (_, _, blocked_shatter) = hit_glass(15.0, true);
+        assert!(
+            left_shatter.gain.x > left_shatter.gain.y && right_shatter.gain.y > right_shatter.gain.x,
+            "shatter stereo pan must follow table side: left={:?} right={:?}",
+            left_shatter.gain,
+            right_shatter.gain
+        );
+        assert!(
+            blocked_shatter.gain.length() < clear_shatter.gain.length() * 0.35,
+            "wall must occlude shatter: blocked={:?} clear={:?}",
+            blocked_shatter.gain,
+            clear_shatter.gain
+        );
+
+        // 2. Non-shattering dish hit (gentle glass tap) emits spatial CLATTER once, no SHATTER.
+        let mut g_dish = room();
+        g_dish.rule("w.gravity=0;create('table',13.4,1.5)", 0).unwrap();
+        let td = g_dish.hotel.service.tables.last().unwrap();
+        let form = dream_scenery::form("table", td.seed).unwrap();
+        let tc = td.frame.transform_point3(Vec3::Y * form.height);
+        let glass = dream_scenery::table_items(td.seed)
+            .into_iter()
+            .find(|it| matches!(it.part, dream_scenery::TablePart::Glass(true)))
+            .unwrap();
+        let gw = td.frame.transform_point3(glass.at);
+        let radial = (gw - tc).xz().normalize();
+        let tan = vec2(-radial.y, radial.x);
+        let start = gw.xz() - tan * 0.075;
+        let vel = tan * 1.8;
+        g_dish
+            .rule(
+                &format!(
+                    "const s=craft('SoftTap',{:.4},{:.4},[oval('brass',[0,0.032,0],[0.064,0.064,0.064])]);
+                     styleProp('SoftTap',{:.4},{:.4},{{lift:{:.4}}});
+                     loose(s,{{collider:'sphere',mass:0.12,linearDamping:0,velocity:[{:.4},0,{:.4}]}});",
+                    start.x, start.y, start.x, start.y, form.height + 0.085, vel.x, vel.y
+                ),
+                0,
+            )
+            .unwrap();
+        g_dish.nav.solids.clear();
+        let mut ear_dish = Listener::default();
+        ear_dish.hear(&g_dish);
+        let mut dish_clatters = Vec::new();
+        let mut dish_shatters = Vec::new();
+        for _ in 0..4 {
+            g_dish.tick();
+            let (c, s) = service_voices(&mut ear_dish, &g_dish);
+            dish_clatters.extend(c);
+            dish_shatters.extend(s);
+        }
+        assert_eq!(dish_clatters.len(), 1, "gentle glass knock must emit one spatial clatter");
+        assert!(dish_shatters.is_empty(), "gentle glass knock must not shatter");
+        assert!(dish_clatters[0].gain.x > dish_clatters[0].gain.y);
+
+        // 3. Undo before audio.tick() silences pending service contact.
+        let mut g_undo = room();
+        g_undo.rule("w.gravity=0;create('table',15.0,1.5)", 0).unwrap();
+        let tu = g_undo.hotel.service.tables.last().unwrap();
+        let tc = tu.frame.transform_point3(Vec3::Y * form.height);
+        let glass = dream_scenery::table_items(tu.seed)
+            .into_iter()
+            .find(|it| matches!(it.part, dream_scenery::TablePart::Glass(true)))
+            .unwrap();
+        let gw = tu.frame.transform_point3(glass.at);
+        let radial = (gw - tc).xz().normalize();
+        let tan = vec2(-radial.y, radial.x);
+        let start = gw.xz() - tan * 0.085;
+        let vel = tan * 10.5;
+        g_undo
+            .rule(
+                &format!(
+                    "const s=craft('UndoSlug',{:.4},{:.4},[oval('brass',[0,0.032,0],[0.064,0.064,0.064])]);
+                     styleProp('UndoSlug',{:.4},{:.4},{{lift:{:.4}}});
+                     loose(s,{{collider:'sphere',mass:0.55,linearDamping:0,velocity:[{:.4},0,{:.4}]}});",
+                    start.x, start.y, start.x, start.y, form.height + 0.085, vel.x, vel.y
+                ),
+                0,
+            )
+            .unwrap();
+        let mut ear_undo = Listener::default();
+        ear_undo.hear(&g_undo);
+        g_undo.tick();
+        assert!(g_undo.world.service_contact_serial() > 0);
+        g_undo.replay_edit(false, true).unwrap();
+        let (cu, su) = service_voices(&mut ear_undo, &g_undo);
+        assert!(cu.is_empty() && su.is_empty(), "undo before hear must silence pending service contact");
+
+        // 4. Layer switch with un-drained service contact must not replay on enter or wake.
+        let mut layered = Game::new(1737324).unwrap();
+        layered.enable_frame();
+        layered.start();
+        layered.automatic = false;
+        layered.rule("w.gravity=0;create('table',15.0,1.5)", 0).unwrap();
+        let tl = layered.hotel.service.tables.last().unwrap();
+        let tc = tl.frame.transform_point3(Vec3::Y * form.height);
+        let glass = dream_scenery::table_items(tl.seed)
+            .into_iter()
+            .find(|it| matches!(it.part, dream_scenery::TablePart::Glass(true)))
+            .unwrap();
+        let gw = tl.frame.transform_point3(glass.at);
+        let radial = (gw - tc).xz().normalize();
+        let tan = vec2(-radial.y, radial.x);
+        let start = gw.xz() - tan * 0.085;
+        let vel = tan * 10.5;
+        layered
+            .rule(
+                &format!(
+                    "const s=craft('LayerSlug',{:.4},{:.4},[oval('brass',[0,0.032,0],[0.064,0.064,0.064])]);
+                     styleProp('LayerSlug',{:.4},{:.4},{{lift:{:.4}}});
+                     loose(s,{{collider:'sphere',mass:0.55,linearDamping:0,velocity:[{:.4},0,{:.4}]}});",
+                    start.x, start.y, start.x, start.y, form.height + 0.085, vel.x, vel.y
+                ),
+                0,
+            )
+            .unwrap();
+        let mut ear_layer = Listener::default();
+        ear_layer.hear(&layered);
+        layered.tick();
+        assert!(layered.world.service_contact_serial() > 0);
+        layered.camera.p = layered.people[0].pos + Vec2::Y * 1.7;
+        layered.camera.yaw = 0.;
+        layered.enter_dream().unwrap();
+        let (ce, se) = service_voices(&mut ear_layer, &layered);
+        assert!(ce.is_empty() && se.is_empty(), "entering layer must not replay service contact");
+        layered.wake().unwrap();
+        let (cw, sw) = service_voices(&mut ear_layer, &layered);
+        assert!(cw.is_empty() && sw.is_empty(), "waking back must not replay stale service contact");
+
+        // 5. Blast scattering a table emits only blast.furniture CLATTER once (no service double-emit).
+        let mut g_blast = room();
+        g_blast.rule("create('table',15.0,1.5)", 0).unwrap();
+        let mut ear_blast = Listener::default();
+        ear_blast.hear(&g_blast);
+        g_blast.rule("blast({x:15,y:1.2,z:1.5},2.5,2.0)", 0).unwrap();
+        assert_eq!(
+            g_blast.world.service_contact_serial(),
+            0,
+            "blast must not push into loose service_contacts"
+        );
+        let (cb, sb) = service_voices(&mut ear_blast, &g_blast);
+        assert_eq!(cb.len(), 1, "blast should emit exactly one clatter");
+        assert!(sb.is_empty(), "blast must not trigger loose service shatter");
     }
 }

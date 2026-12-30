@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 
 mod motion;
+mod strike;
 mod swing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -541,6 +542,10 @@ impl Game {
     }
 
     pub fn press_trigger(&mut self) {
+        if self.carrying() {
+            self.throw_carried();
+            return;
+        }
         if self.equipment.held
             || !self.equipment.ready()
             || !self.started
@@ -766,74 +771,103 @@ impl Game {
                 if let Some((_, axis)) = stroke {
                     direction = axis;
                 }
-                match contact {
-                    Hit::Guest(i) if let Some((power, _)) = stroke => {
-                        if self.catch_balance(*i, at, direction * power) {
-                            facts.at(at.xz(), 0.2, "They stumble back.".into());
+                let swing_spec = stroke.and_then(|_| {
+                    self.equipment
+                        .device
+                        .as_ref()
+                        .and_then(|d| Some((d.stroke()?.clone(), d.reach())))
+                });
+                let swing_target = swing_spec
+                    .as_ref()
+                    .and_then(|(_, reach)| self.trace_strike_target(*reach, false));
+                if let Some((ref s, _)) = swing_spec
+                    && let Some(target) = swing_target.filter(|t| t.is_translucent())
+                    && let Some(hit) = self.execute_strike_target(s, target)
+                {
+                    impact = None;
+                    self.equipment.struck = true;
+                    facts.at(hit.at.xz(), 0.2, hit.message.into());
+                } else {
+                    match contact {
+                        Hit::Guest(i) if let Some((power, _)) = stroke => {
+                            if self.catch_balance(*i, at, direction * power) {
+                                facts.at(at.xz(), 0.2, "They stumble back.".into());
+                            }
                         }
-                    }
-                    Hit::Guest(i) => {
-                        if self.affect(*i, Effect::Kill, &mut facts).is_ok() {
-                            self.strike_person(
-                                *i,
-                                direction,
-                                at,
-                                if shot { impulse } else { 1.25 },
-                            );
+                        Hit::Guest(i) => {
+                            if self.affect(*i, Effect::Kill, &mut facts).is_ok() {
+                                self.strike_person(
+                                    *i,
+                                    direction,
+                                    at,
+                                    if shot { impulse } else { 1.25 },
+                                );
+                            }
                         }
-                    }
-                    Hit::Body(body)
-                        if self.world.stand_at(body).is_some_and(|s| s.upright)
-                            && self.world.tip(
-                                self.world.stand_at(body).unwrap().prop.at(),
-                                Some(direction.xz().normalize_or_zero()),
-                                self.mood.gravity,
+                        Hit::Body(body)
+                            if self.world.stand_at(body).is_some_and(|s| s.upright)
+                                && self.world.tip(
+                                    self.world.stand_at(body).unwrap().prop.at(),
+                                    Some(direction.xz().normalize_or_zero()),
+                                    self.mood.gravity,
+                                ) =>
+                        {
+                            self.replan();
+                            facts.at(at.xz(), 0.2, "The candelabra topples.".into());
+                        }
+                        Hit::Body(body)
+                            if self.world.strike(
+                                body,
+                                direction
+                                    * if shot {
+                                        96. * impulse
+                                    } else if let Some((power, _)) = stroke {
+                                        52. * power
+                                    } else {
+                                        187.
+                                    },
                             ) =>
-                    {
-                        self.replan();
-                        facts.at(at.xz(), 0.2, "The candelabra topples.".into());
-                    }
-                    Hit::Body(body)
-                        if self.world.strike(
-                            body,
-                            direction
-                                * if shot {
-                                    96. * impulse
-                                } else if let Some((power, _)) = stroke {
-                                    52. * power
+                        {
+                            facts.at(at.xz(), 0.2, "The impact knocks it aside.".into());
+                        }
+                        _ if !shot && impact.is_some() => {
+                            facts.at(at.xz(), 0.2, "The control clicks.".into());
+                        }
+                        _ if stroke.is_some() => {
+                            let swing_hit = swing_spec
+                                .as_ref()
+                                .zip(swing_target)
+                                .and_then(|((s, _), target)| self.execute_strike_target(s, target));
+                            if let Some(hit) = swing_hit {
+                                self.equipment.struck = true;
+                                facts.at(hit.at.xz(), 0.2, hit.message.into());
+                            } else {
+                                facts.private(if self.equipment.struck {
+                                    "The blow glances off.".into()
                                 } else {
-                                    187.
-                                },
-                        ) =>
-                    {
-                        facts.at(at.xz(), 0.2, "The impact knocks it aside.".into());
+                                    "Out of reach. Move closer or crouch.".into()
+                                });
+                            }
+                        }
+                        _ if !shot && sight.prop(self).is_some() => {
+                            let p = sight.prop(self).unwrap();
+                            let source = format!(
+                                "removeProp({},{},{})",
+                                serde_json::json!(p.name()),
+                                p.x,
+                                p.z
+                            );
+                            let line = self.rule(&source, 2).unwrap_or_else(|e| e.to_string());
+                            self.say(line, 2.);
+                            return;
+                        }
+                        _ if !shot => {
+                            facts.private(
+                                "Swing closer to furniture, a candelabra or a guest.".into(),
+                            )
+                        }
+                        _ => {}
                     }
-                    _ if !shot && impact.is_some() => {
-                        facts.at(at.xz(), 0.2, "The control clicks.".into());
-                    }
-                    _ if stroke.is_some() => {
-                        facts.private(if self.equipment.struck {
-                            "The blow glances off.".into()
-                        } else {
-                            "Out of reach. Move closer or crouch.".into()
-                        });
-                    }
-                    _ if !shot && sight.prop(self).is_some() => {
-                        let p = sight.prop(self).unwrap();
-                        let source = format!(
-                            "removeProp({},{},{})",
-                            serde_json::json!(p.name()),
-                            p.x,
-                            p.z
-                        );
-                        let line = self.rule(&source, 2).unwrap_or_else(|e| e.to_string());
-                        self.say(line, 2.);
-                        return;
-                    }
-                    _ if !shot => {
-                        facts.private("Swing closer to furniture, a candelabra or a guest.".into())
-                    }
-                    _ => {}
                 }
             }
         }

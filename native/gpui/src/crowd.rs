@@ -597,7 +597,7 @@ impl Game {
         let preview = distance.min(0.57);
         let lookahead_dt = preview * DT / step;
         let dest = a.route[0];
-        let mut near = [Neighbour::default(); CAST + 3];
+        let mut near = [Neighbour::default(); CAST + 4];
         let mut count = 0;
         let mut add = |pos: Vec2, radius: f32, velocity: Vec2| {
             let to = pos - at;
@@ -625,6 +625,34 @@ impl Game {
         }
         if let Some((center, radius)) = self.shot_obstacle(i, at) {
             add(center, radius, Vec2::ZERO);
+        }
+        // Walk around a floating obstruction at chest or head height
+        // before a kinematic shoulder bats it across a weightless room.
+        // Keep the last few steps onto a mark possible. Small loose items
+        // underfoot, panic and deliberate pursuit still resolve by contact.
+        if !hunt && !a.reaction.is_some_and(|r| r.fleeing) && !self.mood.fire {
+            let mut closest = 4.;
+            let mut obstacle = None;
+            for body in &self.world.bodies {
+                let b = body.reservation_solid();
+                if b.top() < a.floor + 0.91 || b.bottom() > a.floor + 1.80 {
+                    continue;
+                }
+                let center = b.center.xz();
+                let gap = at.distance_squared(center);
+                if gap >= closest || delta.dot(center - at) < 0. {
+                    continue;
+                }
+                let radius = 0.285 + 0.5 * b.size.xz().length();
+                if dest.distance_squared(center) <= radius * radius {
+                    continue;
+                }
+                closest = gap;
+                obstacle = Some((center, radius));
+            }
+            if let Some((center, radius)) = obstacle {
+                add(center, radius, Vec2::ZERO);
+            }
         }
         for (j, b) in self.people.iter().enumerate() {
             if i != j && self.alive(j) {

@@ -178,44 +178,91 @@ impl History {
         }
     }
 
-    // Live physics contact on a table outlives earlier unrelated edits across undo/redo.
-    pub(crate) fn service_contact(
+    fn propagate_live_contact(
         &mut self,
         target: crate::hotel::service::ContactTarget<'_>,
-        seed: u32,
-        added: &[crate::hotel::service::Kick],
+        matches_prior: impl Fn(&crate::scenery_edit::Alteration) -> bool,
+        mut apply: impl FnMut(&mut crate::scenery_edit::Alteration),
     ) {
+        let default_patch = crate::scenery_edit::Alteration::default();
         for stack in [&mut self.undo, &mut self.redo] {
-            for step in stack.iter_mut() {
+            'stack: for step in stack.iter_mut().rev() {
                 for field in &mut step.fields {
                     match (field, target) {
                         (
                             Field::Fixtures(fixes),
                             crate::hotel::service::ContactTarget::Fixture(id),
                         ) => {
-                            if fixes.contains_key(id) || fixes.len() < crate::data::FIXTURE_LIMIT {
-                                crate::hotel::service::record_kicks(
-                                    fixes.entry(id.to_owned()).or_default(),
-                                    seed,
-                                    added,
-                                );
+                            let kind = id.split('.').next().unwrap_or(id);
+                            let hidden = fixes
+                                .get(id)
+                                .and_then(|a| a.hidden)
+                                .or_else(|| fixes.get(kind).and_then(|a| a.hidden))
+                                .unwrap_or(false);
+                            if hidden
+                                || !matches_prior(fixes.get(id).unwrap_or(&default_patch))
+                                || (!fixes.contains_key(id)
+                                    && fixes.len() >= crate::data::FIXTURE_LIMIT)
+                            {
+                                break 'stack;
                             }
+                            apply(fixes.entry(id.to_owned()).or_default());
                         }
                         (
-                            Field::Props(props, removed),
+                            Field::Props(props, _),
                             crate::hotel::service::ContactTarget::Prop(instance),
                         ) => {
-                            for p in props.iter_mut().chain(removed.iter_mut()) {
-                                if std::sync::Arc::ptr_eq(&p.instance, instance) {
-                                    crate::hotel::service::record_kicks(&mut p.finish, seed, added);
-                                }
+                            let Some(prop) = props
+                                .iter_mut()
+                                .find(|p| std::sync::Arc::ptr_eq(&p.instance, instance))
+                            else {
+                                break 'stack;
+                            };
+                            if !matches_prior(&prop.finish) {
+                                break 'stack;
                             }
+                            apply(&mut prop.finish);
                         }
                         _ => {}
                     }
                 }
             }
         }
+    }
+
+    // Live physics contact on a table outlives earlier unrelated edits across undo/redo,
+    // stopping at any step that altered this table's spill or visibility.
+    pub(crate) fn service_contact(
+        &mut self,
+        target: crate::hotel::service::ContactTarget<'_>,
+        previous: Option<&crate::hotel::service::Spill>,
+        seed: u32,
+        added: &[crate::hotel::service::Kick],
+    ) {
+        self.propagate_live_contact(
+            target,
+            |patch| match (patch.spill.as_deref(), previous) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same_kicks(b),
+                _ => false,
+            },
+            |patch| crate::hotel::service::record_kicks(patch, seed, added),
+        );
+    }
+
+    // Live physical chair contact outlives earlier unrelated edits across undo/redo,
+    // stopping at any step that altered this chair's fall or visibility.
+    pub(crate) fn chair_contact(
+        &mut self,
+        target: crate::hotel::service::ContactTarget<'_>,
+        previous: Option<crate::hotel::chairs::Fall>,
+        fall: crate::hotel::chairs::Fall,
+    ) {
+        self.propagate_live_contact(
+            target,
+            |patch| patch.fall == previous,
+            |patch| patch.fall = Some(fall),
+        );
     }
 
     // Death supersedes prior stasis toggles for that guest across undo/redo.

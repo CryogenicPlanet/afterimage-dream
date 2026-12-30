@@ -826,6 +826,9 @@ pub enum Edit {
         who: String,
         mode: crate::life::StasisMode,
     },
+    Grip {
+        slot: usize,
+    },
     Wield {
         blueprint: Box<crate::equipment::Blueprint>,
     },
@@ -1124,8 +1127,7 @@ impl<'a> Realm<'a> {
             return Ok(());
         }
         ensure!(
-            w.environment.motion.len() <= 8
-                && w.removed.iter().all(|p| p.parked.len() <= 8),
+            w.environment.motion.len() <= 8 && w.removed.iter().all(|p| p.parked.len() <= 8),
             "Keep at most 8 motions and 24 moving copies in this layer."
         );
         ensure!(w.removed.len() <= 60, "Too many simultaneous changes");
@@ -1655,6 +1657,10 @@ impl Change {
                     Edit::Affect { ref who, .. } | Edit::Stasis { ref who, .. } => {
                         (1..=64).contains(&who.trim().len())
                     }
+                    Edit::Grip { slot } => w
+                        .props
+                        .get(slot)
+                        .is_some_and(|p| p.loose.is_some() && p.design.is_some()),
                     Edit::Wield { .. }
                     | Edit::Equip { .. }
                     | Edit::Tip { x: None, z: None }
@@ -1768,10 +1774,12 @@ impl Change {
         }
         // Never construct native meshes in the deserializer. Validate
         // aggregate limits before spending work on even the first device.
-        let mut hands = v
-            .edits
-            .iter_mut()
-            .filter(|e| matches!(e, Edit::Equip { .. } | Edit::Wield { .. }));
+        let mut hands = v.edits.iter_mut().filter(|e| {
+            matches!(
+                e,
+                Edit::Equip { .. } | Edit::Wield { .. } | Edit::Grip { .. }
+            )
+        });
         if let Some(hand) = hands.next() {
             ensure!(
                 hands.next().is_none(),

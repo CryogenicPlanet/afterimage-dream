@@ -477,7 +477,7 @@ pub fn overlay(
         hud = hud.child(bottom(62.).child(dialogue));
     }
     let stair_hint;
-    let equipment_hint = g.equipment.hint();
+    let equipment_hint = g.grip_hint().or_else(|| g.equipment.hint());
     let hint: &str = if let Some(message) = equipment_hint.as_deref() {
         message
     } else if let Some(e) = &g.excursion

@@ -523,7 +523,7 @@ fn craft_cache_holds_twelve_stationary_designs_across_transform_undo_and_redo() 
     .unwrap();
     let (hits_after_rotate, misses_after_rotate, entries, bytes) = g.hotel.crafts.stats();
     assert!(misses_after_rotate > misses_before_rotate);
-    assert!(entries >= 24 && entries <= CRAFT_CACHE_ENTRIES);
+    assert!((24..=CRAFT_CACHE_ENTRIES).contains(&entries));
     assert!(bytes <= CRAFT_CACHE_BYTES);
 
     // Alternating undo/redo must hit all 12 cached entries every time without thrashing.
