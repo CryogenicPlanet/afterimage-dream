@@ -4,6 +4,7 @@
 use super::*;
 use crate::geometry::{Instance, Paint, rgb};
 use dream_scenery::vista::{self, Landscape, Piece, Site};
+use rayon::prelude::*;
 
 // The fold acts on vertices. A 265 m rail drawn as one box becomes a
 // chord through the world. Quantise segment counts so whole blocks and
@@ -174,7 +175,20 @@ impl Horizon {
             }
         };
         self.key = Some((seed, site, recipe.clone()));
-        water::bake(q, table, &vista);
+        let vista = &*vista;
+        // Overlap panorama extension and water-column baking; both only read
+        // the immutable Vista.
+        let ((land, river, river_bounds), water_cols) = rayon::join(
+            || {
+                let (land, river) = vista.panorama(seed, recipe);
+                let river_bounds = reflections::river_bounds(&river, recipe.waves);
+                (land, river, river_bounds)
+            },
+            || (!vista.water.parts.is_empty()).then(|| water::columns(vista)),
+        );
+        if let Some(cols) = water_cols {
+            water::upload(q, table, &cols);
+        }
         self.sea = vista.water.parts.first().map(|m| m.vertices[0].position[1]);
         // Continue the quay at the centre of the mesh's 82–126 m fade.
         self.channel = [
@@ -200,13 +214,12 @@ impl Horizon {
         });
         let mut objects = Batch::default();
         self.streets.clone_from(&v.foreground.streets);
-        self.spray.prepare(d, &vista, v, &mut objects);
-        crate::thoroughfare::curbs(&vista, &self.streets, v.time, &mut objects);
+        self.spray.prepare(d, vista, v, &mut objects);
+        crate::thoroughfare::curbs(vista, &self.streets, v.time, &mut objects);
         self.lamps =
-            crate::thoroughfare::lamps(&vista, &self.streets, v.time, recipe.lights, &mut objects);
-        crate::thoroughfare::galleries(&vista, &self.streets, site.center, v.time, &mut objects);
-        let (land, river) = vista.panorama(seed, recipe);
-        self.river = reflections::river_bounds(&river, recipe.waves);
+            crate::thoroughfare::lamps(vista, &self.streets, v.time, recipe.lights, &mut objects);
+        crate::thoroughfare::galleries(vista, &self.streets, site.center, v.time, &mut objects);
+        self.river = river_bounds;
         objects.painted(
             land,
             Mat4::IDENTITY,
@@ -336,18 +349,15 @@ impl Horizon {
                 .collect();
             objects.repeated(model, instances);
         }
-        self.meshes.clear();
+        // Drop per-landscape Craft GPU buffers and unused primitives; keep
+        // procedural primitives reused by the incoming scene.
+        self.meshes.retain(|shape, _| {
+            !matches!(shape, Shape::Craft(..))
+                && (*shape == Shape::Block || objects.opaque.contains_key(shape))
+        });
         // The draw order inside one opaque recipe may be chosen once. Static
         // instances stay in front of their moving siblings in the buffer.
-        for (shape, set) in &mut objects.opaque {
-            if matches!(shape, Shape::Block | Shape::Course(_) | Shape::Roof)
-                || set.first().is_some_and(visibility::vegetation)
-            {
-                set.sort_by_key(|i| (visibility::animated(i), visibility::cell(i)));
-            } else if moving {
-                set.sort_by_key(visibility::animated);
-            }
-        }
+        sort_buckets(&mut objects.opaque, moving);
         self.draws.upload(d, q, &mut self.meshes, &objects);
         self.meshes
             .entry(Shape::Block)
@@ -488,6 +498,33 @@ impl Horizon {
     }
 }
 
+fn sort_buckets(opaque: &mut BTreeMap<Shape, Vec<Instance>>, moving: bool) {
+    let mut buckets: Vec<_> = opaque
+        .iter_mut()
+        .filter_map(|(&shape, set)| {
+            let by_cell = matches!(shape, Shape::Block | Shape::Course(_) | Shape::Roof)
+                || set.first().is_some_and(visibility::vegetation);
+            (set.len() > 1 && (by_cell || moving)).then_some((by_cell, set))
+        })
+        .collect();
+    let sort_bucket = |(by_cell, set): &mut (bool, &mut Vec<Instance>)| {
+        if *by_cell {
+            if set.len() >= 2048 {
+                set.par_sort_by_key(|i| (visibility::animated(i), visibility::cell(i)));
+            } else {
+                set.sort_by_key(|i| (visibility::animated(i), visibility::cell(i)));
+            }
+        } else {
+            set.sort_by_key(visibility::animated);
+        }
+    };
+    if buckets.iter().map(|(_, s)| s.len()).sum::<usize>() >= 1024 {
+        buckets.par_iter_mut().for_each(sort_bucket);
+    } else {
+        buckets.iter_mut().for_each(sort_bucket);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +550,146 @@ mod tests {
                 let i = j as f32;
                 let chord = (point(i) + point(i + 1.)) * 0.5;
                 assert!(chord.distance(point(i + 0.5)) < 0.009);
+            }
+        }
+    }
+
+    #[test]
+    fn horizon_prepare_matches_baseline_and_retains_reused_primitives() {
+        use crate::game::Game;
+
+        let instance = gpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .unwrap();
+        let (d, q) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+            label: Some("landfirst"),
+            ..Default::default()
+        }))
+        .unwrap();
+        let table = water::buffer(&d);
+
+        let mut hotel = Game::new(613998).unwrap();
+        hotel.start();
+        let mut rail = Game::new(613998).unwrap();
+        rail.start();
+        rail.mood.environment = crate::environment::Environment::profile("rail").clone();
+        let mut cons = Game::new(613998).unwrap();
+        cons.start();
+        cons.mood.environment = crate::environment::Environment::profile("conservatory").clone();
+        let mut edited = Game::new(613998).unwrap();
+        edited.start();
+        edited.rule("sculpt(0,-50,14,4)", 0).unwrap();
+
+        let (v_hotel, v_rail, v_cons, v_ed) =
+            (hotel.view(), rail.view(), cons.view(), edited.view());
+
+        let mut hor = Horizon::default();
+        hor.prepare(&d, &q, &table, &v_hotel);
+        let hotel_draws = hor.draws.draws.clone();
+        let hotel_bytes = bytemuck::cast_slice::<_, u8>(&hor.draws.scratch).to_vec();
+        let hotel_sea = hor.sea;
+        let hotel_channel = hor.channel;
+        let hotel_extent = hor.extent;
+        let hotel_lamps = hor.lamps.clone();
+        let block_buf = hor.meshes[&Shape::Block].v.clone();
+        let hotel_craft_bufs: Vec<_> = hor
+            .meshes
+            .iter()
+            .filter(|(k, _)| matches!(k, Shape::Craft(..)))
+            .map(|(_, g)| g.v.clone())
+            .collect();
+        assert!(!hotel_craft_bufs.is_empty());
+
+        // Switching layers retains shared primitive buffers (e.g. Shape::Block)
+        // and replaces every per-landscape Craft buffer without keeping unused primitives.
+        hor.prepare(&d, &q, &table, &v_rail);
+        assert_eq!(hor.meshes[&Shape::Block].v, block_buf);
+        for (k, g) in &hor.meshes {
+            if matches!(k, Shape::Craft(..)) {
+                assert!(!hotel_craft_bufs.contains(&g.v));
+            }
+            assert!(
+                *k == Shape::Block || hor.draws.draws.iter().any(|(shape, _)| shape == k),
+                "stale unused mesh retained: {k:?}"
+            );
+        }
+
+        // Switching through conservatory and an edited landscape and back to hotel
+        // must reproduce identical draws, instance bytes and scalar metadata.
+        hor.prepare(&d, &q, &table, &v_cons);
+        assert_eq!(hor.meshes[&Shape::Block].v, block_buf);
+        hor.prepare(&d, &q, &table, &v_ed);
+        assert_ne!(
+            bytemuck::cast_slice::<_, u8>(&hor.draws.scratch),
+            hotel_bytes.as_slice()
+        );
+        hor.prepare(&d, &q, &table, &v_hotel);
+        assert_eq!(hor.meshes[&Shape::Block].v, block_buf);
+        assert_eq!(hor.draws.draws, hotel_draws);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&hor.draws.scratch),
+            hotel_bytes.as_slice()
+        );
+        assert_eq!(hor.sea, hotel_sea);
+        assert_eq!(hor.channel, hotel_channel);
+        assert_eq!(hor.extent, hotel_extent);
+        assert_eq!(hor.lamps, hotel_lamps);
+    }
+
+    #[test]
+    fn parallel_bucket_sort_matches_sequential_order() {
+        let make = |n: usize, style: f32| -> Vec<Instance> {
+            (0..n)
+                .map(|i| {
+                    let x = ((i * 37) % 19) as f32 * 18. - 160.;
+                    let z = ((i * 53) % 17) as f32 * 18. - 150.;
+                    let spin = if i % 7 == 0 { 1. } else { 0. };
+                    Instance {
+                        transform: Mat4::from_translation(vec3(x, i as f32, z)),
+                        tint: [1.; 4],
+                        params: [0., 0., i as f32, style],
+                        motion: [x, z, spin, 0.],
+                    }
+                })
+                .collect()
+        };
+        let sequential = |opaque: &mut BTreeMap<Shape, Vec<Instance>>, moving: bool| {
+            for (shape, set) in opaque {
+                if matches!(shape, Shape::Block | Shape::Course(_) | Shape::Roof)
+                    || set.first().is_some_and(visibility::vegetation)
+                {
+                    set.sort_by_key(|i| (visibility::animated(i), visibility::cell(i)));
+                } else if moving {
+                    set.sort_by_key(visibility::animated);
+                }
+            }
+        };
+        for (counts, moving) in [
+            // Exercises parallel outer + par_sort_by_key inner (>= 2048) and moving non-spatial bucket.
+            ((2400, 64, 32), true),
+            // Exercises sequential threshold (< 1024) with static and moving scenes.
+            ((64, 32, 16), true),
+            ((64, 32, 16), false),
+        ] {
+            let mut got = BTreeMap::from([
+                (Shape::Block, make(counts.0, 33.)),
+                (Shape::Craft(0, false), make(counts.1, 37.)),
+                (Shape::Cylinder, make(counts.2, 33.)),
+            ]);
+            let mut want = got.clone();
+            sort_buckets(&mut got, moving);
+            sequential(&mut want, moving);
+            for (k, g) in &got {
+                assert_eq!(
+                    bytemuck::cast_slice::<_, u8>(g),
+                    bytemuck::cast_slice::<_, u8>(&want[k]),
+                    "mismatch for {k:?} (moving={moving})"
+                );
             }
         }
     }
