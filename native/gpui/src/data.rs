@@ -341,6 +341,8 @@ pub struct Prop {
     pub(crate) support: Option<crate::interaction::Support>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) mechanism: Option<crate::mechanism::Mechanism>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spotlight: Option<crate::spotlight::Rig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) parked: Vec<crate::transit::Spec>,
     #[serde(
@@ -366,6 +368,7 @@ impl Prop {
             instance: Arc::new(()),
             support: None,
             mechanism: None,
+            spotlight: None,
             parked: Vec::new(),
             asset: asset.into(),
             breaches: Vec::new(),
@@ -539,6 +542,8 @@ pub struct Mood {
     pub time_scale: f64,
     pub snow: f32,
     pub dark: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) spots: Vec<crate::spotlight::Cue>,
     pub balcony: bool,
     pub fire: bool,
     pub fire_site: Option<FireSite>,
@@ -567,6 +572,7 @@ impl Mood {
             time_scale: 1.,
             snow: d.snow,
             dark: false,
+            spots: Vec::new(),
             balcony: false,
             fire: false,
             fire_site: None,
@@ -1027,6 +1033,7 @@ impl Change {
             "Invalid cut in the garage partition"
         );
         let inside = |x: f32, z: f32| x.abs() < 24. && z.abs() < 17.;
+        crate::spotlight::validate(w)?;
         crate::mechanism::validate(old, w)?;
         ensure!(
             w.props.iter().all(|p| p.parked.is_empty()),
@@ -1206,6 +1213,7 @@ impl Change {
                             && q.loose == p.loose
                             && q.at() == p.at()
                             && q.mechanism == p.mechanism
+                            && q.spotlight == p.spotlight
                             && q.support == p.support
                             && q.finish.same_prop_style(&p.finish)
                     })

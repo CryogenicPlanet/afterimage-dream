@@ -58,13 +58,27 @@ pub struct Blueprint {
 
 /// Optics belong to the same tip as a projected action. The switch can
 /// fire any valid rule, or fire rounds while the sight remains illuminated.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Beam {
     pub color: u32,
     pub angle: f32,
     pub range: f32,
     pub power: f32,
+}
+
+impl Beam {
+    pub(crate) fn check(&self) -> Result<()> {
+        ensure!(
+            self.color > 0
+                && self.color <= 0xffffff
+                && (1.0..=24.).contains(&self.angle)
+                && (1.0..=45.).contains(&self.range)
+                && (0.05..=4.).contains(&self.power),
+            "Use a visible RGB beam color, angle 1–24°, range 1–45 m, power .05–4."
+        );
+        Ok(())
+    }
 }
 
 /// In the original model frame (+Y up, -Z forward). Only length is in fitted metres.
@@ -159,14 +173,7 @@ impl Blueprint {
 
     pub(crate) fn build(&self) -> Result<Device> {
         if let Some(beam) = self.beam {
-            ensure!(
-                beam.color > 0
-                    && beam.color <= 0xffffff
-                    && (1.0..=24.).contains(&beam.angle)
-                    && (1.0..=45.).contains(&beam.range)
-                    && (0.05..=4.).contains(&beam.power),
-                "Use a visible RGB beam color, angle 1–24°, range 1–45 m, power .05–4."
-            );
+            beam.check()?;
         }
         if let Some(action) = self.script() {
             ensure!(

@@ -98,6 +98,7 @@ pub struct View<'a> {
     pub foreground: Batch,
     /// Apparent optical endpoint and whether the beam found a surface.
     pub beam_target: Option<(Vec3, bool)>,
+    pub(crate) shafts: [Option<(Vec3, Vec3, crate::equipment::Beam)>; 2],
     pub hand: Option<(&'a crate::equipment::Equipment, f32, f32)>,
     pub cast: [Motion; CAST],
     pub visitors: Vec<Visitor>,

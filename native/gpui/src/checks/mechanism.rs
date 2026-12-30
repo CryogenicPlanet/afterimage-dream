@@ -70,6 +70,45 @@ fn a_rehearsal_detects_missing_prop_bindings_without_moving_the_switch() {
 }
 
 #[test]
+fn switch_remembers_its_local_lens_even_after_move_and_history() {
+    let mut g = hall();
+    let code = format!(
+        r#"{KNOB}spotlight(p,{{from:[0,1.3,.18],to:[0,.6,3],power:3,mounted:true}});
+        interact(p,{{label:"Switch",onUse:"self.state=self.light()?1:0"}})"#
+    );
+    edit(&mut g, &code);
+    let (from, to, lens) = g.scene_lights()[0].unwrap();
+    assert!(g.use_fixture());
+    assert!(g.scene_lights()[0].is_none());
+    g.quick_effect("undo").unwrap().unwrap();
+    assert_eq!(g.scene_lights()[0], Some((from, to, lens)));
+    assert!(g.use_fixture());
+    assert!(g.scene_lights()[0].is_none());
+    edit(&mut g, "moveProp('Switch',0,3.3,1,3.3)");
+    focus(&mut g, 1., 1.2, 3.3);
+    assert!(g.use_fixture());
+    let (moved, aim, light) = g.scene_lights()[0].unwrap();
+    assert_eq!(state(&g), 1);
+    assert_eq!(light, lens);
+    assert!(moved.distance(from + glam::Vec3::X) < 0.01);
+    assert!(aim.distance(to + glam::Vec3::X) < 0.01);
+    assert!(g.scene_lights()[1].is_none());
+}
+
+#[test]
+fn mismatched_light_anchor_fails_rehearsal() {
+    let mut g = hall();
+    let code = format!(
+        r#"{KNOB}spotlight(p);interact(p,{{label:"Off",onUse:"spotlight([self.x,0,self.z],false)"}})"#
+    );
+    let error = g
+        .execute_rule(&code, 1, Some("give me a working switch"))
+        .unwrap_err();
+    assert!(error.to_string().contains("No such spotlight"), "{error}");
+    assert!(g.scene_lights()[0].is_none());
+}
+
+#[test]
 fn state_lives_on_the_object_and_undo_does_not_run_the_callback_again() {
     let mut g = hall();
     edit(

@@ -1478,6 +1478,7 @@ impl Game {
         }
         View {
             beam_target: self.beam_target(),
+            shafts: self.scene_lights(),
             hand: (self.started && self.equipment.ready() && self.r.outcome == 0).then_some((
                 &self.equipment,
                 self.stride,

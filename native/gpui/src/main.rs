@@ -60,6 +60,7 @@ mod reaction;
 mod render;
 mod scenery_edit;
 mod sparks;
+mod spotlight;
 mod stage;
 mod strata;
 mod studies;

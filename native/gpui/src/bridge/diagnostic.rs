@@ -268,6 +268,7 @@ fn architect_probe() -> Result<()> {
     ensure!(!line.trim().is_empty(), "Empty playtest");
     let (mut c, mut g) = playtest()?;
     let before = g.mood.props.len();
+    let before_lights = g.scene_lights();
     println!("View {:?}, yaw {:.3}  ·  {line}", g.camera.p, g.camera.yaw);
     turn(&mut c, &mut g, Channel::Architect, &line)?;
     println!("Reply  ·  {}", g.dialogue.context(Channel::Architect));
@@ -287,12 +288,17 @@ fn architect_probe() -> Result<()> {
             person.pos
         );
     }
+    let lights = g.scene_lights();
+    for (from, to, lens) in lights.iter().flatten() {
+        println!("Light  ·  {from:?} → {to:?}  {lens:?}");
+    }
     ensure!(
-        g.mood.props.iter().skip(before).any(|p| p.design.is_some())
+        lights != before_lights
+            || g.mood.props.iter().skip(before).any(|p| p.design.is_some())
             || g.fleet.active()
             || g.equipment.ready()
             || g.people.iter().any(|p| p.frozen()),
-        "No new object or stopped person in the scene"
+        "No new design, tool, vehicle, light change or stopped person in the scene"
     );
     Ok(())
 }

@@ -42,6 +42,7 @@ enum Field {
     Breaches(Vec<crate::hotel::breach::Breach>),
     Balcony(bool),
     Dark(bool),
+    Spots(Vec<crate::spotlight::Cue>),
     Snow(f32),
     Gravity(f32),
     TimeScale(f64),
@@ -80,6 +81,9 @@ impl Step {
         }
         if old.balcony != next.balcony {
             fields.push(Field::Balcony(old.balcony));
+        }
+        if old.spots != next.spots {
+            fields.push(Field::Spots(old.spots.clone()));
         }
         if old.dark != next.dark {
             fields.push(Field::Dark(old.dark));
@@ -130,6 +134,7 @@ impl Step {
                 Field::Breaches(v) => swap(&mut w.breaches, v),
                 Field::Balcony(v) => swap(&mut w.balcony, v),
                 Field::Dark(v) => swap(&mut w.dark, v),
+                Field::Spots(cues) => swap(&mut w.spots, cues),
                 Field::Snow(v) => swap(&mut w.snow, v),
                 Field::Gravity(v) => swap(&mut w.gravity, v),
                 Field::TimeScale(v) => swap(&mut w.time_scale, v),

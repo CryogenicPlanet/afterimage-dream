@@ -281,6 +281,46 @@ function finiteNumber(key,value) {
 }
 
 // Re-evaluated on release for queued edits. Patch this layer only.
+// Actual light, never a solid cone. An attachment lives on the selected
+// prop so renaming it or reordering w.props cannot send the light elsewhere.
+const switches = new WeakMap()
+function spotlight(target,options=true) {
+  target=switches.get(target)??target
+  if(!dream)throw Error("A spotlight needs a running dream.")
+  const point=p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite)
+  const prop=w.props.includes(target)
+  const anchor=point(target)
+  const person=prop||anchor?null:guest(typeof target==="string"?target:target?.name)
+  const mark=prop?null:anchor?{point:[...target]}:{guest:person.name}
+  const at=prop?-1:(w.spots??[]).findIndex(s=>anchor
+    ?s.mark.point?.every((x,i)=>Math.fround(x)===Math.fround(target[i]))
+    :s.mark.guest===person.name)
+  // A prop can switch its own lamp back on in a new realm. Keep all
+  // optical settings and local offsets on the rig, never an XYZ lookup.
+  if(prop&&target.spotlight&&(typeof options==="boolean"||options==="toggle")) {
+    target.spotlight.off=options==="toggle"?!target.spotlight.off:!options
+    return target
+  }
+  if(options===false||options===null||options==="toggle") {
+    if(prop&&options===null)delete target.spotlight
+    else if(at>=0&&options!=="toggle")w.spots.splice(at,1)
+    else throw new ReferenceError('No such spotlight. For a lamp on this prop, use self.light("toggle") in its control.')
+    return target
+  }
+  if(options!==true&&(!options||typeof options!=="object"||Array.isArray(options)))
+    throw Error("Give spotlight a prop, guest or XYZ point and a set of light options.")
+  const prior=prop?target.spotlight:w.spots?.[at]?.rig
+  const {from=prior?.from??[-.45,3.85,.36],to=prior?.to??[0,person?1.14:prop ? .38 : 0,0],
+    mounted=prior?.mounted??false,...beam}=options
+  if(!point(from)||!point(to))throw Error("from and to must be XYZ offsets from the target.")
+  const rig={from:[...from],to:[...to],mounted,beam:{color:0xffdea3,angle:12,range:7,power:2.2,...prior?.beam,...beam}}
+  rig.beam.color=rgb(rig.beam.color)
+  if(prop)target.spotlight=rig
+  else if(at>=0)w.spots[at]={mark,rig}
+  else (w.spots??=[]).push({mark,rig})
+  return target
+}
+
 function rgb(value) {
   if (typeof value === "string" && /^#[a-f0-9]{6}$/i.test(value)) return parseInt(value.slice(1),16)
   return value
@@ -595,7 +635,8 @@ function controlAt(slot) {
     if(!prop.mechanism)throw Error("This prop no longer has a control.")
     return prop.mechanism
   }
-  return Object.freeze({
+  const control=Object.freeze({
+    light(mode="toggle"){spotlight(prop,mode);return !!prop.spotlight&&!prop.spotlight.off},
     get name(){return prop.design?.name??prop.asset},
     get x(){return positionOf(prop).x},get y(){return positionOf(prop).y},get z(){return positionOf(prop).z},
     get state(){return current().state},set state(v){
@@ -605,6 +646,8 @@ function controlAt(slot) {
     },
     get label(){return current().label},set label(v){current().label=v}
   })
+  switches.set(control,prop)
+  return control
 }
 function bindImpactProp(hit,binding) {
   if(!binding)return

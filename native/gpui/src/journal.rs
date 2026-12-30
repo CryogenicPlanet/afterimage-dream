@@ -244,6 +244,8 @@ struct SampleRow<'a> {
     weather: f32,
     precipitation: crate::environment::Shower,
     dark: bool,
+    #[serde(skip_serializing_if = "<[crate::spotlight::Cue]>::is_empty")]
+    spots: &'a [crate::spotlight::Cue],
     fire: Option<&'a crate::data::FireSite>,
     burned: f32,
     controls: Controls<'a>,
@@ -513,6 +515,7 @@ impl Journal {
             weather: g.mood.weather().snow(),
             precipitation: g.mood.weather(),
             dark: g.mood.dark,
+            spots: &g.mood.spots,
             fire: g.mood.fire_site.as_ref(),
             burned: g.world.fire.damaged(),
             // Control state is independent of the geometry revision.

@@ -627,6 +627,7 @@ impl Game {
             moves,
             ..
         } = change;
+        self.check_spot_cast(w)?;
         ensure!(
             lamp.is_none() || self.set.depth == Depth::Archive,
             "There is no safelight in this room."
@@ -1026,6 +1027,13 @@ impl Game {
         }
         if old.gravity != self.mood.gravity {
             facts.push(format!("Gravity is now {:.1}%.", self.mood.gravity * 100.));
+        }
+        if crate::spotlight::changed(&old, &self.mood) {
+            facts.push(if self.scene_lights()[0].is_none() {
+                "The spotlight fades.".into()
+            } else {
+                "The stage lighting changes.".into()
+            });
         }
         if old.dark != self.mood.dark {
             facts.push(
