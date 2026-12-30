@@ -91,6 +91,8 @@ pub struct View<'a> {
     pub transition: f32,
     pub camera: Camera,
     pub zoom: f32,
+    /// Actual optical magnification, independent of camera and print framing.
+    pub lens_power: f32,
     pub preferred_mirror: Option<Vec2>,
     pub lens_focus: f32,
     pub time: f32,
@@ -127,6 +129,7 @@ impl View<'_> {
         View {
             flux: Default::default(),
             hand: None,
+            lens_power: 1.,
             beam_target: None,
             venue: Cow::Owned(self.venue.into_owned()),
             environment: Cow::Owned(self.environment.into_owned()),

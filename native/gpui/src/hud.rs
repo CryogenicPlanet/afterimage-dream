@@ -446,7 +446,15 @@ pub fn overlay(
     if captured {
         hud = hud.child(centered().child(div().size(px(4.)).bg(rgba(0xfff4dfcf)).rounded_full()));
     }
-    if g.excursion.is_none()
+    if g.optical_power() > 1. {
+        let action = g.mechanism_label().map_or_else(
+            || "E    Lower lens".to_string(),
+            |label| format!("E    {label}     Esc    Lower lens"),
+        );
+        hud = hud.child(
+            bottom(165.).child(panel().child(caption(format!("{}     {action}", g.lens_label())))),
+        );
+    } else if g.excursion.is_none()
         && let Some(label) = g
             .mechanism_label()
             .or_else(|| g.fixture().map(|(_, label)| label))

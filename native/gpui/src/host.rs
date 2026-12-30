@@ -454,7 +454,9 @@ impl Host {
             return;
         }
         if k == "escape" {
-            if g.mode == Mode::Paused {
+            if g.mode == Mode::Play && g.lower_optics() {
+                cx.notify();
+            } else if g.mode == Mode::Paused {
                 self.resume(window);
                 cx.notify();
             } else if g.started {
@@ -509,6 +511,10 @@ impl Host {
                 }
             }
             "e" => {
+                if g.use_lens_control() {
+                    cx.notify();
+                    return;
+                }
                 if g.return_inside() {
                     self.held.clear();
                     g.release_trigger();

@@ -435,6 +435,16 @@ fn clear_edges(uv:vec2f)->vec3f {
         let salt=noise(v.clip.xy)-.5;
         x+=salt*.016*exposure.w*(.11+sqrt(max(0.,luma(x))));
     }
+    // Pupil falloff in the live view only. Keep prints and the separate
+    // HUD clean even when the player takes a photograph through a lens.
+    if camera.hand_color.w>1. && !need_coc {
+        let aperture=smoothstep(1.,2.7,camera.hand_color.w);
+        let q=(uv-.5)*vec2f(min(1.58,camera.screen.x/camera.screen.y),1.);
+        let r=length(q);
+        let rim=exp2(-1350.*(r-.606)*(r-.606));
+        x=x*(1.-aperture*.86*smoothstep(.48,.76,r))
+            +aperture*rim*vec3f(.005,.012,.017);
+    }
     if exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
     return vec4f(x,1.);
 }

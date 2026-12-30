@@ -40,7 +40,7 @@ struct Frame {
     frost: array<Front,2>, // impact, surface normal, seconds and path detours in metres
     fire: vec4f,
     handheld: vec4f,
-    hand_color: vec4f,
+    hand_color: vec4f, // RGB discharge light, W live optical power
     impulse: vec4f,
     impulse_color: vec4f,
     focus: vec4f,       // duet centre, intensity, tension

@@ -710,6 +710,7 @@ impl Game {
     ) -> Result<(Stage, String, i32)> {
         ensure!(self.r.outcome == 0, "The dream is over.");
         self.check_layer_rule(&change)?;
+        self.check_optics(&change.edits, None)?;
         // At release the player can be in another place and facing another
         // way. Only test reach and line of sight against that live scene.
         for edit in &change.edits {
@@ -933,6 +934,7 @@ impl Game {
                 let note = if new.mezzanine {
                     if self.excursion.is_none()
                         && crate::mezzanine::inside(self.camera.p)
+                        && self.optical_power() == 1.
                         && self.camera.pitch.abs() < 0.16
                     {
                         self.camera.pitch = 0.289;
@@ -1176,6 +1178,23 @@ impl Game {
                         skipped.push("Couldn't pick it up.");
                     }
                 }
+                Edit::Magnify { power, who, point } => {
+                    let target = if let Some(name) = who {
+                        Some(self.lens_target(self.guest_id(&name)?))
+                    } else {
+                        point.map(glam::Vec3::from)
+                    };
+                    if target.is_none() && power == self.optical_power() {
+                        skipped.push("The lens is already at that setting.");
+                    } else {
+                        self.adjust_optics(power, target);
+                        facts.private(if power > 1. {
+                            format!("{} view. Esc to lower.", self.lens_label())
+                        } else {
+                            "Lens lowered.".into()
+                        });
+                    }
+                }
                 Edit::Wield { blueprint } => {
                     self.release_grip();
                     facts.private(
@@ -1213,6 +1232,7 @@ impl Game {
                     } else if let Some(trip) = landing.take() {
                         self.release_grip();
                         self.excursion = Some(trip);
+                        self.cut_camera();
                         let label = match target.as_str() {
                             t if t.starts_with("watch/") => {
                                 format!("You’re beside {}. E returns you to your body.", &t[6..])

@@ -1234,12 +1234,17 @@ impl Renderer {
                 * Mat4::from_translation(-mapped);
             eye = mapped;
         }
+        // Bring the eyepiece out of the sightline before the projection
+        // tightens. The camera origin, tool actions and aim stay in world space.
+        let lower = ((v.lens_power - 1.) / 0.36).clamp(0., 1.);
         let handheld = if let Some((held, stride, pace)) = v.hand
             && v.lens_focus <= 0.
+            && lower < 1.
         {
             held.draw(
                 &mut v.foreground,
-                Mat4::from_rotation_translation(grip, eye),
+                Mat4::from_rotation_translation(grip, eye)
+                    * Mat4::from_translation(-Vec3::Y * (lower * lower * 0.72)),
                 v.time,
                 stride,
                 pace,
@@ -1380,11 +1385,12 @@ impl Renderer {
             frost: v.frost,
             weather: [if v.dark { 0. } else { 1. }, v.snow, v.gravity, v.flash],
             handheld,
-            hand_color: v.hand.map_or(Vec4::ZERO, |(h, _, _)| {
-                h.report
-                    .spectrum(h.device.as_ref().map_or(0, |d| d.id))
-                    .extend(0.)
-            }),
+            hand_color: v
+                .hand
+                .map_or(Vec3::ZERO, |(h, _, _)| {
+                    h.report.spectrum(h.device.as_ref().map_or(0, |d| d.id))
+                })
+                .extend(v.lens_power),
             impulse: v.radiance.0,
             impulse_color: v.radiance.1.extend(0.),
             fire: v.fire.map_or(Vec4::ZERO, |p| p.extend(1.)),

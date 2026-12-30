@@ -91,7 +91,7 @@ impl Segment {
             Some(Key::Q) => ensure!(g.operate(), "Q had no target"),
             Some(Key::E) => {
                 ensure!(
-                    g.return_inside() || g.use_fixture(),
+                    g.use_lens_control() || g.return_inside() || g.use_fixture(),
                     "E had no scenery target; looking at {}",
                     g.sightline(2.65).brief(g, 0)
                 );

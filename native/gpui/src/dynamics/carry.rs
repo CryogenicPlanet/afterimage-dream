@@ -39,6 +39,9 @@ impl Game {
             return;
         }
         self.release_grip();
+        if self.equipment.ready() {
+            self.lower_optics();
+        }
         self.equipment.toggle();
     }
     pub(crate) fn release_grip(&mut self) {

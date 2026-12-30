@@ -309,6 +309,28 @@ function inSeconds(seconds, code,caption){ schedule({seconds},code,caption) }
 function afterSeconds(seconds, code){ inSeconds(seconds, code) }
 function timeScale(rate){ w.timeScale=rate }
 
+// Magnification changes the live projection. Aim once at the requested
+// subject when the action fires. Manual look is always available.
+function magnify(power=3,target=null) {
+  if (!Number.isFinite(power)||power<1||power>8)
+    throw Error("Use magnify(1..8, optional guest name or XYZ).")
+  const edit={kind:"magnify",power}
+  if (target!=null) {
+    if (power===1) throw Error("Use magnify(1) by itself to lower the lens.")
+    const prop=switches.get(target)??(w.props.includes(target)?target:null)
+    if (!prop && (typeof target==="string" || target.who || dream.guests.includes(target)))
+      edit.who=guest(typeof target==="string"?target:target.who||target.name).name
+    else {
+      const at=prop?positionOf(prop):target
+      const p=Array.isArray(at)?at:[at.x,at.y,at.z]
+      if (p.length!==3 || ![...p].every(Number.isFinite))
+        throw Error("Frame a guest, a hit or a point [x,y,z].")
+      edit.point=[...p]
+    }
+  }
+  edits.push(edit)
+}
+
 // JSON would silently turn NaN and Infinity into null. In a patch this
 // would clear an optional setting while committing the rest of the order.
 function finiteNumber(key,value) {

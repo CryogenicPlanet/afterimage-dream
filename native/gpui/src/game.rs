@@ -23,6 +23,7 @@ use std::{
 };
 
 mod footsteps;
+mod optics;
 mod poses;
 mod unrest;
 pub(crate) use footsteps::{Footsteps, Stance};
@@ -248,6 +249,7 @@ pub struct Game {
     pub people: [Person; CAST],
     pub camera: Camera,
     pub equipment: crate::equipment::Equipment,
+    optics: optics::Optics,
     pub excursion: Option<crate::outdoors::Excursion>,
     pub input: Input,
     pub feet: f32,
@@ -392,6 +394,7 @@ impl Game {
             construction: Default::default(),
             camera,
             equipment: Default::default(),
+            optics: Default::default(),
             excursion: None,
             input: Input::default(),
             mode: Mode::Play,
@@ -601,8 +604,12 @@ impl Game {
             .excursion
             .as_mut()
             .map_or(&mut self.camera, |e| &mut e.camera);
-        camera.yaw -= dx * Self::MOUSE_SCALE;
-        camera.pitch = (camera.pitch - dy * Self::MOUSE_SCALE).clamp(-1.35, 1.35);
+        if dx != 0. || dy != 0. {
+            self.optics.steer();
+        }
+        let scale = Self::MOUSE_SCALE / self.optics.power();
+        camera.yaw -= dx * scale;
+        camera.pitch = (camera.pitch - dy * scale).clamp(-1.35, 1.35);
     }
     pub fn answer(&mut self, i: usize) {
         if self.frame.is_some() {
@@ -669,6 +676,7 @@ impl Game {
         self.feet = feet;
         self.lift = lift;
         self.camera.p = c.end.xz();
+        self.optics.steer();
         self.camera.yaw += link.yaw;
         self.velocity = link.vector(self.velocity);
         self.unrest.cross(link);
@@ -1259,7 +1267,9 @@ impl Game {
             .excursion
             .as_mut()
             .map_or(&mut self.camera, |e| &mut e.camera);
-        camera.yaw += self.input.turn * DT * 2.2 * ticks as f32;
+        self.optics
+            .advance(camera, DT * ticks as f32, self.input.turn != 0.);
+        camera.yaw += self.input.turn * DT * 2.2 * ticks as f32 / self.optics.power();
     }
     pub fn advance(&mut self, dt: f64) {
         if !self.started
@@ -1503,11 +1513,13 @@ impl Game {
             lamp: self.set.lamp,
             transition: ((self.set.transition - self.ui_time()) / 0.85).clamp(0., 1.),
             camera,
-            zoom: if self.set.depth == Depth::Hotel && self.mood.environment.mezzanine {
-                1. - 0.23 * crate::mezzanine::optics(self.viewpoint())
-            } else {
-                1.
-            },
+            lens_power: self.optics.power(),
+            zoom: self.optics.power()
+                * if self.set.depth == Depth::Hotel && self.mood.environment.mezzanine {
+                    1. - 0.23 * crate::mezzanine::optics(self.viewpoint())
+                } else {
+                    1.
+                },
             preferred_mirror: self
                 .set
                 .shoot

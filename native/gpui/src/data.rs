@@ -826,6 +826,11 @@ pub enum Edit {
         who: String,
         mode: crate::life::StasisMode,
     },
+    Magnify {
+        power: f32,
+        who: Option<String>,
+        point: Option<[f32; 3]>,
+    },
     Grip {
         slot: usize,
     },
@@ -1657,6 +1662,18 @@ impl Change {
                     Edit::Affect { ref who, .. } | Edit::Stasis { ref who, .. } => {
                         (1..=64).contains(&who.trim().len())
                     }
+                    Edit::Magnify {
+                        power,
+                        ref who,
+                        point,
+                    } =>
+                        (1.0..=8.).contains(&power)
+                            && who
+                                .as_ref()
+                                .is_none_or(|name| (1..=64).contains(&name.trim().len()))
+                            && point.is_none_or(|p| p.iter().all(|v| v.abs() <= 200.))
+                            && (who.is_none() || point.is_none())
+                            && (power > 1. || (who.is_none() && point.is_none())),
                     Edit::Grip { slot } => w
                         .props
                         .get(slot)

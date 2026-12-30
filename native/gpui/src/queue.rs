@@ -911,6 +911,7 @@ impl Game {
     // Apply these restrictions to both the prepared and the actual rule.
     fn validate_trigger(&self, when: &When, change: &Change, setup: Option<&Change>) -> Result<()> {
         self.check_layer_rule(change)?;
+        self.check_optics(&change.edits, setup)?;
         self.check_landscape(&change.w)?;
         crate::portal::validate(&change.w.environment.portals, self.hotel.bounds)
             .map_err(anyhow::Error::msg)?;

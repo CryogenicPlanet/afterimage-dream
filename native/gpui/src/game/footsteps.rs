@@ -120,6 +120,7 @@ impl Footsteps {
 
 impl Game {
     pub(crate) fn cut_camera(&mut self) {
+        self.optics = Default::default();
         self.footsteps = Footsteps::default();
         if let Some(e) = &mut self.excursion {
             e.footsteps = Footsteps::default();

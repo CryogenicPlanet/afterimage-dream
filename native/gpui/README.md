@@ -115,6 +115,12 @@ An action runs later in its own world snapshot. It can use the current scene and
 
 Rules can use loops, functions, arithmetic and the game's scene operations. The engine checks the geometry, occupancy, people and active layer. Rule source is limited to 12 KiB, a handheld design to 24 KiB of serialized geometry instructions, and its click body to 2400 UTF-8 bytes. The script has no filesystem or network APIs. A new engine capability still requires native support.
 
+### Look through a lens
+
+Ask for binoculars or a table telescope. Click or press V to use a handheld instrument. E operates a control in reach, otherwise it lowers the lens. Esc always lowers it during play. Stowing the held tool with X lowers it too.
+
+Bind `magnify(player.zoom > 1 ? 1 : 4)` to a tool or control for a four-power toggle. The live view narrows from the same eye position, so walls still block the view. Use `magnify(4, "the groom")` indoors to frame a guest once, or supply a point `[x, y, z]`. Look around to take over. If you leave the view alone, lowering it turns back to the original angle. Aim by hand outdoors. Power ranges from 1 to 8 and the lens responds in real time even when the dream is slowed.
+
 ### Give a prop a job
 
 A rule can build a switch, connect it to a moving object, and make each
