@@ -690,3 +690,273 @@ fn explicitly_lifted_reversions_reserve_their_true_height_on_a_table() {
         assert!(cube.at().distance(find_prop(&g, "Second").at()) > 0.18);
     }
 }
+
+#[test]
+fn ten_tipping_tabletop_pieces_plus_two_heavy_designs_work_with_undo_redo_and_removal() {
+    let mut g = hall();
+    // 10 simple domino tiles tipping in sequence on a banquet table + 2 larger
+    // heavy custom designs (> 12 parts / > 8,000 tris) placed in the same rule.
+    let rule = r#"
+      buildGroup(Array.from({length:10},(_,i)=>({
+        name:'Domino '+i,
+        at:[(i-4.5)*0.048,0],
+        parts:[box('porcelain',[0,0.045,0],[0.014,0.09,0.042],0.002)],
+        loose:{mass:0.06,friction:0.7,spin:i===0?[0,0,-12]:[0,0,0]}
+      })),{on:'table',yaw:0});
+      buildHere('Heavy Pillar',Array.from({length:14},(_,k)=>box('stone',[0,0.05+k*0.08,0],[0.26,0.09,0.26],0.005)));
+      buildHere('Heavy Urn',[{at:[0,0,0],finish:'opal',form:{kind:'turn',profile:Array.from({length:24},(_,k)=>[k===0||k===23?0:0.18,k*0.04]),flutes:[24,150,0.02]}}]);
+    "#;
+    g.rule(rule, 0).unwrap();
+
+    // Verify all 12 custom designs are registered, cached, and physically separated.
+    let custom: Vec<_> = g.mood.props.iter().filter(|p| p.design.is_some()).collect();
+    assert_eq!(custom.len(), 12);
+    assert!(custom.iter().all(|p| p.craft_metrics.get().is_some()));
+    let pillar = find_prop(&g, "Heavy Pillar");
+    let urn = find_prop(&g, "Heavy Urn");
+    assert!(pillar.at().distance(urn.at()) > 0.35);
+
+    let domino_ids: Vec<_> = (0..10)
+        .map(|i| {
+            let b = find_body(&g, &format!("Domino {i}"));
+            assert!(b.center().y > 0.78, "Domino {i} must start on tabletop");
+            b.id
+        })
+        .collect();
+
+    // Simulate Jolt and verify the chain reaction tips through all 10 pieces.
+    let mut onset = [None; 10];
+    for t in 1..=180 {
+        g.tick();
+        for (i, &id) in domino_ids.iter().enumerate() {
+            let pose = g.world.bodies.iter().find(|b| b.id == id).unwrap().pose;
+            if pose.y_axis.y < 0.94 {
+                onset[i].get_or_insert(t);
+            }
+        }
+    }
+    assert!(
+        onset.iter().all(Option::is_some),
+        "all 10 dominoes should tip: {onset:?}"
+    );
+    assert!(
+        onset[0].unwrap() < onset[4].unwrap() && onset[4].unwrap() < onset[9].unwrap(),
+        "domino chain should propagate sequentially: {onset:?}"
+    );
+
+    // Adding a 13th design (or 3rd heavy design) must fail without mutating state.
+    let snapshot = g.mood.clone();
+    assert!(
+        g.rule(
+            "buildHere('Extra',[box('wood',[0,0.1,0],[0.1,0.2,0.1])])",
+            0
+        )
+        .is_err()
+    );
+    assert_eq!(g.mood, snapshot);
+
+    // Removing one piece keeps it in w.removed (still at 12 custom designs),
+    // undoRemoval restores it, and history undo/redo round-trips cleanly.
+    g.rule("removeProp('Domino 9',0,0)", 0).unwrap();
+    assert!(
+        g.rule(
+            "buildHere('Extra',[box('wood',[0,0.1,0],[0.1,0.2,0.1])])",
+            0
+        )
+        .is_err(),
+        "removed piece must still occupy layer budget"
+    );
+    g.rule("undoRemoval()", 0).unwrap();
+    assert!(g.mood.props.iter().any(|p| p.name() == "Domino 9"));
+
+    // Undo back past undoRemoval -> removeProp -> initial 12-design rule, then redo!
+    g.replay_edit(false, true).unwrap();
+    g.replay_edit(false, true).unwrap();
+    g.replay_edit(false, true).unwrap();
+    assert!(g.mood.props.iter().all(|p| p.design.is_none()));
+    g.replay_edit(true, true).unwrap();
+    assert_eq!(
+        g.mood.props.iter().filter(|p| p.design.is_some()).count(),
+        12
+    );
+
+    // Deferred (queued) 10-piece group + 2 heavy designs validates at queue time and fires cleanly.
+    let mut g_def = hall();
+    g_def
+        .rule(
+            &format!("inSeconds(1,{})", serde_json::to_string(rule).unwrap()),
+            0,
+        )
+        .unwrap();
+    assert!(g_def.mood.props.iter().all(|p| p.design.is_none()));
+    tick(&mut g_def, 61);
+    assert_eq!(
+        g_def
+            .mood
+            .props
+            .iter()
+            .filter(|p| p.design.is_some())
+            .count(),
+        12
+    );
+    assert_eq!(
+        g_def
+            .world
+            .bodies
+            .iter()
+            .filter(|b| b.custom.is_some())
+            .count(),
+        10
+    );
+}
+
+#[test]
+fn twelve_small_group_independent_survey_cap_and_untrusted_plot_tampering() {
+    // 1. A single buildGroup of 12 small designs succeeds; 13 fails; undo/redo round-trips cleanly.
+    let mut g = hall();
+    let group_of = |n: usize| {
+        format!(
+            "buildGroup(Array.from({{length:{n}}},(_,i)=>({{\
+             name:'Pin '+i, at:[(i%4)*0.18-0.27, Math.floor(i/4)*0.18-0.18],\
+             parts:[box('wood',[0,0.06,0],[0.06,0.12,0.06],0.004)],\
+             loose:true}})))"
+        )
+    };
+    assert!(g.rule(&group_of(13), 0).is_err());
+    g.rule(&group_of(12), 0).unwrap();
+    assert_eq!(
+        g.world.bodies.iter().filter(|b| b.custom.is_some()).count(),
+        12
+    );
+    g.replay_edit(false, true).unwrap();
+    assert_eq!(
+        g.world.bodies.iter().filter(|b| b.custom.is_some()).count(),
+        0
+    );
+    g.replay_edit(true, true).unwrap();
+    assert_eq!(
+        g.world.bodies.iter().filter(|b| b.custom.is_some()).count(),
+        12
+    );
+
+    // 2. Independent placement survey cap: 4 buildHere calls succeed, 5th fails.
+    let mut g2 = hall();
+    let five_independent =
+        "for(let i=0;i<5;i++) buildHere('Post '+i,[box('wood',[0,0.2,0],[0.15,0.4,0.15])])";
+    let err = g2.rule(five_independent, 0).unwrap_err().to_string();
+    assert!(
+        err.contains("four independent placements") || err.contains("buildGroup"),
+        "{err}"
+    );
+    g2.rule(
+        "for(let i=0;i<4;i++) buildHere('Post '+i,[box('wood',[0,0.2,0],[0.15,0.4,0.15])])",
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        g2.mood.props.iter().filter(|p| p.design.is_some()).count(),
+        4
+    );
+
+    // 3. Four independent buildGroups (4 x 3 = 12 small designs) occupy disjoint sites.
+    let mut g3 = hall();
+    g3.rule(
+        "for(let g=0;g<4;g++) buildGroup([0,1,2].map(i=>({\
+           name:`G${g}_${i}`, at:[(i-1)*0.18,0],\
+           parts:[box('wood',[0,0.08,0],[0.08,0.16,0.08],0)]})))",
+        0,
+    )
+    .unwrap();
+    let placed: Vec<_> = g3
+        .mood
+        .props
+        .iter()
+        .filter(|p| p.design.is_some())
+        .collect();
+    assert_eq!(placed.len(), 12);
+    for (i, a) in placed.iter().enumerate() {
+        for b in &placed[i + 1..] {
+            assert!(
+                a.at().distance(b.at()) >= 0.08 - 1e-3,
+                "placed group items overlapped: {} at {:?} vs {} at {:?}",
+                a.name(),
+                a.at(),
+                b.name(),
+                b.at()
+            );
+        }
+    }
+
+    // 4. Untrusted JS tampering bypassing controls.js caps must fail natively in find_builds.
+    let mut g4 = hall();
+    let base = g4.mood.clone();
+    for bad in [
+        // Direct push of 5 independent localBuilds bypassing buildHere()
+        "for(let i=0;i<5;i++){const p=craft('T'+i,0,0,[box('wood',[0,0.2,0],[0.1,0.4,0.1])]);localBuilds.push({prop:p,facing:0})}",
+        // Direct push of 13 grouped localBuilds bypassing buildGroup()
+        "for(let i=0;i<13;i++){const p=craft('G'+i,0,0,[box('wood',[0,0.05,0],[0.05,0.1,0.05])]);localBuilds.push({prop:p,facing:0,layout:[0,[i*0.1,0]]})}",
+        // Non-contiguous layout group id
+        "const a=buildHere('A',[box('wood',[0,0.2,0],[0.1,0.4,0.1])]);\
+         const b=buildHere('B',[box('wood',[0,0.2,0],[0.1,0.4,0.1])]);\
+         const c=buildHere('C',[box('wood',[0,0.2,0],[0.1,0.4,0.1])]);\
+         localBuilds[0].layout=[0,[0,0]];localBuilds[2].layout=[0,[0.3,0]];",
+        // Malformed null items in buildGroup
+        "buildGroup([null,null])",
+        // Out-of-range offset tampered directly
+        "const [a,b]=buildGroup([{name:'A',at:[0,0],parts:[box('wood',[0,0.1,0],[0.1,0.2,0.1])]},{name:'B',at:[0.3,0],parts:[box('wood',[0,0.1,0],[0.1,0.2,0.1])]}]);localBuilds[1].layout=[0,[9,0]];",
+        // Adversarial flood of 40 custom crafts + 1 buildHere (early-exit before planned_prop_solids)
+        "for(let i=0;i<40;i++) craft('Flood'+i,(i%8)-4,Math.floor(i/8)-2,[box('wood',[0,0.1,0],[0.1,0.2,0.1])]);\
+         buildHere('Trigger',[box('wood',[0,0.1,0],[0.1,0.2,0.1])]);",
+        // Mutating a novel non-plot craft() prop during the siteSurvey replay pass
+        "const b=buildHere('Site',[box('wood',[0,0.1,0],[0.15,0.2,0.15])]);\
+         const c=craft('Side',0,2,[box('wood',[0,0.1,0],[0.15,0.2,0.15])]);\
+         if(b.x!==0||b.z!==0) c.design.parts[0].at[1]=-2;",
+    ] {
+        assert!(g4.rule(bad, 0).is_err(), "tampered rule should fail: {bad}");
+        assert_eq!(g4.mood, base, "failed tampered rule mutated world: {bad}");
+    }
+
+    // 5. buildGroup is atomic inside try/catch (no dirty w.props or localBuilds on throw)
+    //    and mixed novel craft() + buildHere() caches metrics for both props.
+    let mut g5 = hall();
+    g5.rule(
+        "try { buildGroup([\
+           {name:'Good',at:[0,0],parts:[box('wood',[0,0.1,0],[0.1,0.2,0.1])]},\
+           {name:'Bad',at:[9,0],parts:[box('wood',[0,0.1,0],[0.1,0.2,0.1])]}\
+         ]); } catch (_) {}\
+         try { buildGroup([\
+           {name:'Good2',at:[0,0],parts:[box('wood',[0,0.1,0],[0.1,0.2,0.1])]},\
+           {name:'BadLoose',at:[0.3,0],parts:[box('wood',[0,0.1,0],[0.1,0.2,0.1])],loose:{spin:'bad'}}\
+         ]); } catch (_) {}\
+         craft('Fixed',0,2,[box('wood',[0,0.1,0],[0.15,0.2,0.15])]);\
+         buildHere('Placed',[box('wood',[0,0.1,0],[0.15,0.2,0.15])]);",
+        0,
+    )
+    .unwrap();
+    let custom: Vec<_> = g5
+        .mood
+        .props
+        .iter()
+        .filter(|p| p.design.is_some())
+        .collect();
+    assert_eq!(custom.len(), 2);
+    assert!(custom.iter().all(|p| p.craft_metrics.get().is_some()));
+    assert!(custom.iter().any(|p| p.name() == "Fixed"));
+    assert!(custom.iter().any(|p| p.name() == "Placed"));
+}
+
+#[test]
+fn mixed_catalog_and_handmade_items_never_bypass_the_survey_budget() {
+    let mut g = hall();
+    for bad in [
+        "const p=craft('Mask',0,3,[box('wood',[0,.2,0],[.3,.4,.3])]);p.asset='table'",
+        "w.removed.push({asset:'custom',x:1,z:3})",
+        "for(let i=0;i<61;i++)w.props.push({asset:'gift',x:1,z:1})",
+        "const a=[{name:'A',at:[0,0],parts:[box('wood',[0,.1,0],[.1,.2,.1])]}, ,{name:'B',at:[.4,0],parts:[box('wood',[0,.1,0],[.1,.2,.1])]}];buildGroup(a)",
+    ] {
+        let old = g.mood.clone();
+        let code = format!("{bad};buildHere('C',[box('wood',[0,.1,0],[.1,.2,.1])])");
+        assert!(g.rule(&code, 0).is_err(), "{bad}");
+        assert_eq!(g.mood, old);
+    }
+}

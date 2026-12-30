@@ -154,9 +154,42 @@ pub enum Shape {
         repose: f32,
     },
 }
+pub const MAX_PARTS: usize = 48;
+pub const MAX_COPIES: usize = LIMIT;
+pub const MAX_BYTES: usize = BYTE_LIMIT;
+pub const MAX_TRIANGLES: usize = TRIANGLE_LIMIT;
+
 const LIMIT: usize = 192;
 const BYTE_LIMIT: usize = 24 * 1024;
 const TRIANGLE_LIMIT: usize = 105_000;
+const ENCODED_BYTE_SCAN_CAP: usize = 4 * BYTE_LIMIT;
+
+/// Exact measured cost of a validated craft design (near detail, actual emitted
+/// triangles across all shape variants, repeats, and end rounding).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CraftMetrics {
+    pub bytes: usize,
+    pub parts: usize,
+    pub copies: usize,
+    pub triangles: usize,
+}
+
+struct ByteCounter {
+    bytes: usize,
+    cap: usize,
+}
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes = self.bytes.saturating_add(buf.len());
+        if self.bytes > self.cap {
+            return Err(std::io::Error::other("cap"));
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 const FLOOR_TOLERANCE: f32 = 0.025;
 const JOIN_TOLERANCE: f32 = 0.019;
 const BOUNDS: f32 = 7.;
@@ -951,52 +984,97 @@ impl CraftReport {
 }
 
 impl Design {
+    /// Total repeated copies declared across all parts (before meshing).
+    pub fn copy_count(&self) -> usize {
+        self.parts
+            .iter()
+            .fold(0usize, |acc, p| acc.saturating_add(p.repeat as usize))
+    }
+
+    /// Measure serialized JSON length without heap allocation, stopping once
+    /// `cap` is exceeded. Returns `Ok(None)` when the design exceeds `cap`.
+    pub fn encoded_bytes(&self, cap: usize) -> Result<Option<usize>, &'static str> {
+        let mut counter = ByteCounter { bytes: 0, cap };
+        match serde_json::to_writer(&mut counter, self) {
+            Ok(()) => Ok(Some(counter.bytes)),
+            Err(_) if counter.bytes > cap => Ok(None),
+            Err(_) => Err("Invalid design JSON"),
+        }
+    }
+
     /// Validate a deserialized craft edit in a single near-mesh pass. Keep repair
     /// hints out of ordinary mesh generation, placement and rendering.
     pub fn validate_craft(&self) -> Result<(), String> {
+        self.validate_craft_metrics().map(|_| ())
+    }
+
+    /// Validate a deserialized craft edit and return its exact measured metrics
+    /// (bytes, parts, repeated copies, and actual emitted triangles).
+    pub fn validate_craft_metrics(&self) -> Result<CraftMetrics, String> {
         self.check_craft(None)
     }
 
     /// Survey an untrusted recipe. Derive collision from the same pass that
     /// checks support and geometry, before deciding whether to place it.
     pub fn survey(&self, root: glam::Mat4) -> Result<Vec<[f32; 6]>, String> {
+        self.survey_with_metrics(root).map(|(boxes, _)| boxes)
+    }
+
+    /// Survey an untrusted recipe and return both projected collision boxes and
+    /// exact craft metrics from the same single near-mesh pass.
+    pub fn survey_with_metrics(
+        &self,
+        root: glam::Mat4,
+    ) -> Result<(Vec<[f32; 6]>, CraftMetrics), String> {
         if !root.is_finite() {
             return Err("Invalid transform".into());
         }
         let mut boxes = Vec::new();
-        self.check_craft(Some((root, &mut boxes)))?;
-        Ok(boxes)
+        let metrics = self.check_craft(Some((root, &mut boxes)))?;
+        Ok((boxes, metrics))
     }
 
     fn check_craft(
         &self,
         instance: Option<(glam::Mat4, &mut Vec<[f32; 6]>)>,
-    ) -> Result<(), String> {
-        let bytes = serde_json::to_vec(self)
-            .map_err(|_| "Invalid design JSON")?
-            .len();
-        if bytes > BYTE_LIMIT {
-            return Err(format!(
-                "Design exceeds 24 KiB. {bytes} bytes (limit {BYTE_LIMIT}), {} parts (limit 48). Reduce samples or parts.",
-                self.parts.len()
-            ));
-        }
-        let mut report = CraftReport::default();
-        self.build(
-            Detail::Near,
-            false,
-            false,
-            true,
-            instance,
-            Some(&mut report),
-        )
-        .map(drop)
-        .map_err(|reason| {
-            if report.hint.is_empty() {
-                reason.into()
-            } else {
-                format!("{}. {}", reason.trim_end_matches('.'), report.hint)
+    ) -> Result<CraftMetrics, String> {
+        let bytes = match self.encoded_bytes(ENCODED_BYTE_SCAN_CAP)? {
+            Some(bytes) if bytes <= BYTE_LIMIT => bytes,
+            Some(bytes) => {
+                return Err(format!(
+                    "Design exceeds 24 KiB. {bytes} bytes (limit {BYTE_LIMIT}), {} parts (limit {MAX_PARTS}). Reduce samples or parts.",
+                    self.parts.len()
+                ));
             }
+            None => {
+                return Err(format!(
+                    "Design exceeds 24 KiB. >{ENCODED_BYTE_SCAN_CAP} bytes (limit {BYTE_LIMIT}), {} parts (limit {MAX_PARTS}). Reduce samples or parts.",
+                    self.parts.len()
+                ));
+            }
+        };
+        let mut report = CraftReport::default();
+        let asset = self
+            .build(
+                Detail::Near,
+                false,
+                false,
+                true,
+                instance,
+                Some(&mut report),
+            )
+            .map_err(|reason| {
+                if report.hint.is_empty() {
+                    reason.into()
+                } else {
+                    format!("{}. {}", reason.trim_end_matches('.'), report.hint)
+                }
+            })?;
+        Ok(CraftMetrics {
+            bytes,
+            parts: self.parts.len(),
+            copies: self.copy_count(),
+            triangles: asset.triangles(),
         })
     }
 
@@ -1953,6 +2031,77 @@ mod tests {
         design.parts[0].repeat = 1;
         design.parts[0].at[0] = 4.99;
         assert!(design.generate(Detail::Near).is_err());
+    }
+
+    #[test]
+    fn craft_metrics_matches_actual_triangles_across_variants_and_caps_byte_scan() {
+        let cases = [
+            // Sharp and beveled boxes
+            json!({"name":"sharp-box","parts":[
+                {"finish":"wood","at":[0,0.2,0],"form":{"kind":"box","size":[0.2,0.4,0.2],"bevel":0.0}}
+            ]}),
+            json!({"name":"beveled-box","parts":[
+                {"finish":"porcelain","at":[0,0.045,0],"form":{"kind":"box","size":[0.014,0.09,0.045],"bevel":0.002}}
+            ]}),
+            // Oval, ring, tube
+            json!({"name":"ornament","parts":[
+                {"finish":"brass","at":[0,0.1,0],"form":{"kind":"oval","size":[0.2,0.2,0.2]}},
+                {"finish":"gold","at":[0,0.2,0],"form":{"kind":"ring","radius":0.09,"tube":0.015}},
+                {"finish":"metal","form":{"kind":"tube","path":[[0,0.2,0],[0,0.5,0]],"radius":0.02,"tip":0.01}}
+            ]}),
+            // Fluted turn (high actual triangles from a single part)
+            json!({"name":"fluted-urn","parts":[
+                {"finish":"opal","form":{"kind":"turn","profile":[[0.0,0.0],[0.2,0.02],[0.24,0.3],[0.16,0.55],[0.2,0.7],[0.0,0.72]],"flutes":[16,120.0,0.04]}}
+            ]}),
+            // Rounded sweep + fibre sweep
+            json!({"name":"sweeps","parts":[
+                {"finish":"metal","form":{"kind":"sweep","sections":[[0,0,0,0.04,0.04,0],[0,0.4,0,0.05,0.03,30],[0.1,0.8,0,0.03,0.03,60]]}},
+                {"finish":"fibre","form":{"kind":"sweep","sections":[[0,0.4,0,0.01,0.01,0],[0.12,0.6,0,0.01,0.01,0]]}}
+            ]}),
+            // Sheet
+            json!({"name":"canopy","parts":[
+                {"finish":"canvas","form":{"kind":"sheet","rows":[[[-0.2,0,0],[0.2,0,0]],[[-0.2,0.3,0.05],[0.2,0.3,0.05]]],"thickness":0.01}}
+            ]}),
+            // Extrude with hole and bevel
+            json!({"name":"frame","parts":[
+                {"finish":"leather","form":{"kind":"extrude","outline":[[-0.3,0],[0.3,0],[0.3,0.5],[-0.3,0.5]],"holes":[[[-0.1,0.1],[0.1,0.1],[0.1,0.4],[-0.1,0.4]]],"thickness":0.06,"bevel":0.01}}
+            ]}),
+            // Turned vessel with tilted repeated Fill
+            json!({"name":"filled-cup","parts":[
+                {"finish":"glass","form":{"kind":"turn","profile":[[0.0,0.0],[0.12,0.0],[0.14,0.28],[0.12,0.30],[0.0,0.02]]}},
+                {"finish":"sand","repeat":2,"angles":[10,0,0],"form":{"kind":"fill","profile":[[0.0,0.02],[0.10,0.04],[0.12,0.26]],"level":0.6,"drain":0.0,"repose":25.0}}
+            ]}),
+            // Lit design for powered() check
+            json!({"name":"lamp","parts":[
+                {"finish":"light","at":[0,0.2,0],"glow":2.0,"form":{"kind":"oval","size":[0.2,0.4,0.2]}}
+            ]}),
+        ];
+        let root = glam::Mat4::from_rotation_y(0.7);
+        for case in cases {
+            let design: Design = serde_json::from_value(case).unwrap();
+            let m = design.validate_craft_metrics().unwrap();
+            let (_, sm) = design.survey_with_metrics(root).unwrap();
+            assert_eq!(m, sm, "survey and validate metrics must match for {}", design.name);
+            let near = design.local_mesh(Detail::Near).unwrap();
+            let far = design.local_mesh(Detail::Far).unwrap();
+            assert_eq!(m.triangles, near.triangles(), "{}", design.name);
+            assert!(far.triangles() <= m.triangles, "{}", design.name);
+            assert_eq!(m.bytes, serde_json::to_vec(&design).unwrap().len());
+            assert_eq!(m.parts, design.parts.len());
+            assert_eq!(m.copies, design.copy_count());
+            if let Some(lit) = design.powered(4.0) {
+                assert_eq!(lit.local_mesh(Detail::Near).unwrap().triangles(), m.triangles);
+            }
+        }
+        // Oversized design stops counting cleanly at scan cap without allocating.
+        let mut huge = serde_json::from_value::<Design>(json!({"name":"huge","parts":[
+            {"finish":"wood","at":[0,0.2,0],"form":{"kind":"box","size":[0.2,0.4,0.2]}}
+        ]}))
+        .unwrap();
+        huge.parts = std::iter::repeat_n(huge.parts[0].clone(), 2000).collect();
+        assert_eq!(huge.encoded_bytes(ENCODED_BYTE_SCAN_CAP).unwrap(), None);
+        let err = huge.validate_craft_metrics().unwrap_err();
+        assert!(err.contains("bytes (limit 24576)"), "{err}");
     }
 }
 

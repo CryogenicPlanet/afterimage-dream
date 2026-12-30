@@ -331,6 +331,226 @@ pub static MISSIONS: LazyLock<Vec<Mission>> = LazyLock::new(|| {
     m
 });
 
+/// Cached validated metrics for a custom prop's `Design`. Never serialized or
+/// deserialized from JS, and ignored by `PartialEq` so caching never alters
+/// recipe/history equality checks.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct CachedCraftMetrics(Option<dream_scenery::design::CraftMetrics>);
+
+impl CachedCraftMetrics {
+    pub(crate) fn get(self) -> Option<dream_scenery::design::CraftMetrics> {
+        self.0
+    }
+    pub(crate) fn set(&mut self, metrics: dream_scenery::design::CraftMetrics) {
+        self.0 = Some(metrics);
+    }
+}
+
+impl PartialEq for CachedCraftMetrics {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+// Bounded layer cost policy for custom designs (active + removed together).
+// Preserves the exact aggregate ceiling of 4 full-budget heavy designs while
+// allowing groups of up to 12 small designs (e.g. 10 tipping pieces + 2 heavy).
+pub(crate) const MAX_CUSTOM_DESIGNS: usize = 12;
+pub(crate) const MAX_HEAVY_DESIGNS: usize = 4;
+pub(crate) const MAX_INDEPENDENT_PLACEMENTS: usize = 4;
+pub(crate) const MAX_GROUP_ITEMS: usize = 12;
+pub(crate) const LAYER_DESIGN_BUDGET_UNITS: usize = 24;
+pub(crate) const SMALL_DESIGN_UNITS: usize = 1;
+pub(crate) const HEAVY_DESIGN_UNITS: usize = 6;
+
+// A custom design qualifies as small only when all four actual dimensions stay compact.
+pub(crate) const SMALL_MAX_BYTES: usize = 4 * 1024;
+pub(crate) const SMALL_MAX_PARTS: usize = 12;
+pub(crate) const SMALL_MAX_COPIES: usize = 32;
+pub(crate) const SMALL_MAX_TRIANGLES: usize = 8_000;
+
+// Aggregate ceilings match the old 4-design maximum workload exactly.
+pub(crate) const LAYER_MAX_DESIGN_BYTES: usize = 4 * dream_scenery::design::MAX_BYTES;
+pub(crate) const LAYER_MAX_DESIGN_PARTS: usize = 4 * dream_scenery::design::MAX_PARTS;
+pub(crate) const LAYER_MAX_DESIGN_COPIES: usize = 4 * dream_scenery::design::MAX_COPIES;
+pub(crate) const LAYER_MAX_DESIGN_TRIANGLES: usize = 4 * dream_scenery::design::MAX_TRIANGLES;
+
+// Aggregate loose custom body caps (active + removed) preserve the 4-loose
+// triangle/part workload while supporting up to 12 simple loose Jolt bodies.
+pub(crate) const LAYER_MAX_LOOSE_CUSTOM: usize = 12;
+pub(crate) const LAYER_MAX_LOOSE_PARTS: usize = 4 * crate::dynamics::loose::MAX_PARTS;
+pub(crate) const LAYER_MAX_LOOSE_TRIANGLES: usize = 4 * crate::dynamics::loose::MAX_TRIANGLES;
+
+#[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct LayerDesignBudget {
+    pub count: usize,
+    pub heavy: usize,
+    pub units: usize,
+    pub bytes: usize,
+    pub parts: usize,
+    pub copies: usize,
+    pub triangles: usize,
+    pub loose_count: usize,
+    pub loose_parts: usize,
+    pub loose_triangles: usize,
+}
+
+impl LayerDesignBudget {
+    pub(crate) fn is_small(m: dream_scenery::design::CraftMetrics) -> bool {
+        m.bytes <= SMALL_MAX_BYTES
+            && m.parts <= SMALL_MAX_PARTS
+            && m.copies <= SMALL_MAX_COPIES
+            && m.triangles <= SMALL_MAX_TRIANGLES
+    }
+
+    /// Cheap zero-mesh pre-check across active and removed props to reject
+    /// clearly oversized or untrusted layers before surveying or meshing.
+    pub(crate) fn precheck_mood(w: &Mood) -> Result<()> {
+        ensure!(
+            w.props.len() <= 60 && w.removed.len() <= 60,
+            "Too many simultaneous changes"
+        );
+        let mut count = 0usize;
+        let mut known_heavy = 0usize;
+        let mut parts = 0usize;
+        let mut copies = 0usize;
+        let mut loose_count = 0usize;
+        let mut loose_parts = 0usize;
+        for p in w.props.iter().chain(&w.removed) {
+            // Survey also sees non-plot props. Never let a design hidden
+            // under a catalog name reach the geometry builder uncharged.
+            ensure!(
+                (p.asset == "custom") == p.design.is_some(),
+                "Use create for a catalog item or craft for a new design"
+            );
+            if let Some(spec) = &p.design {
+                count += 1;
+                ensure!(
+                    count <= MAX_CUSTOM_DESIGNS,
+                    "At most {MAX_CUSTOM_DESIGNS} custom designs fit in one layer, including removed items. Clear an old design first."
+                );
+                let p_parts = spec.parts.len();
+                let p_copies = spec.copy_count();
+                parts = parts.saturating_add(p_parts);
+                copies = copies.saturating_add(p_copies);
+                if p_parts > SMALL_MAX_PARTS || p_copies > SMALL_MAX_COPIES {
+                    known_heavy += 1;
+                }
+                if p.loose.is_some() {
+                    loose_count += 1;
+                    loose_parts = loose_parts.saturating_add(p_parts);
+                    ensure!(
+                        loose_count <= LAYER_MAX_LOOSE_CUSTOM,
+                        "At most {LAYER_MAX_LOOSE_CUSTOM} loose custom designs fit in one layer, including removed items."
+                    );
+                }
+            }
+        }
+        if count > 1 {
+            ensure!(
+                known_heavy <= MAX_HEAVY_DESIGNS,
+                "At most {MAX_HEAVY_DESIGNS} heavy custom designs fit in one layer, including removed items. Simplify or clear an old design first."
+            );
+            let min_units =
+                known_heavy * HEAVY_DESIGN_UNITS + (count - known_heavy) * SMALL_DESIGN_UNITS;
+            ensure!(
+                min_units <= LAYER_DESIGN_BUDGET_UNITS,
+                "Custom designs exceed this layer's complexity budget (at most {MAX_HEAVY_DESIGNS} heavy designs, or up to {MAX_CUSTOM_DESIGNS} small designs, including removed items). Simplify or clear an old design first."
+            );
+            ensure!(
+                parts <= LAYER_MAX_DESIGN_PARTS,
+                "Custom designs together exceed {LAYER_MAX_DESIGN_PARTS} parts across this layer, including removed items ({parts} parts). Simplify or clear an old design first."
+            );
+            ensure!(
+                copies <= LAYER_MAX_DESIGN_COPIES,
+                "Custom designs together exceed {LAYER_MAX_DESIGN_COPIES} repeated copies across this layer, including removed items ({copies} copies). Reduce repeats or clear an old design first."
+            );
+            ensure!(
+                loose_parts <= LAYER_MAX_LOOSE_PARTS,
+                "Loose custom designs together exceed {LAYER_MAX_LOOSE_PARTS} parts across this layer, including removed items ({loose_parts} parts). Simplify or clear a loose design first."
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        m: dream_scenery::design::CraftMetrics,
+        loose: bool,
+    ) -> Result<()> {
+        self.count += 1;
+        ensure!(
+            self.count <= MAX_CUSTOM_DESIGNS,
+            "At most {MAX_CUSTOM_DESIGNS} custom designs fit in one layer, including removed items. Clear an old design first."
+        );
+        let heavy = !Self::is_small(m);
+        if heavy {
+            self.heavy += 1;
+            ensure!(
+                self.heavy <= MAX_HEAVY_DESIGNS,
+                "At most {MAX_HEAVY_DESIGNS} heavy custom designs fit in one layer, including removed items. Simplify or clear an old design first."
+            );
+        }
+        self.units += if heavy {
+            HEAVY_DESIGN_UNITS
+        } else {
+            SMALL_DESIGN_UNITS
+        };
+        ensure!(
+            self.units <= LAYER_DESIGN_BUDGET_UNITS,
+            "Custom designs exceed this layer's complexity budget ({}/{} units: {} heavy, {} small, including removed items). Simplify or clear an old design first.",
+            self.units,
+            LAYER_DESIGN_BUDGET_UNITS,
+            self.heavy,
+            self.count - self.heavy
+        );
+        self.bytes = self.bytes.saturating_add(m.bytes);
+        ensure!(
+            self.bytes <= LAYER_MAX_DESIGN_BYTES,
+            "Custom designs together exceed 96 KiB across this layer, including removed items ({} bytes, limit {LAYER_MAX_DESIGN_BYTES}). Simplify or clear an old design first.",
+            self.bytes
+        );
+        self.parts = self.parts.saturating_add(m.parts);
+        ensure!(
+            self.parts <= LAYER_MAX_DESIGN_PARTS,
+            "Custom designs together exceed {LAYER_MAX_DESIGN_PARTS} parts across this layer, including removed items ({} parts). Simplify or clear an old design first.",
+            self.parts
+        );
+        self.copies = self.copies.saturating_add(m.copies);
+        ensure!(
+            self.copies <= LAYER_MAX_DESIGN_COPIES,
+            "Custom designs together exceed {LAYER_MAX_DESIGN_COPIES} repeated copies across this layer, including removed items ({} copies). Reduce repeats or clear an old design first.",
+            self.copies
+        );
+        self.triangles = self.triangles.saturating_add(m.triangles);
+        ensure!(
+            self.triangles <= LAYER_MAX_DESIGN_TRIANGLES,
+            "Custom designs together exceed {LAYER_MAX_DESIGN_TRIANGLES} triangles across this layer, including removed items ({} triangles). Simplify or clear an old design first.",
+            self.triangles
+        );
+        if loose {
+            self.loose_count += 1;
+            ensure!(
+                self.loose_count <= LAYER_MAX_LOOSE_CUSTOM,
+                "At most {LAYER_MAX_LOOSE_CUSTOM} loose custom designs fit in one layer, including removed items."
+            );
+            self.loose_parts = self.loose_parts.saturating_add(m.parts);
+            ensure!(
+                self.loose_parts <= LAYER_MAX_LOOSE_PARTS,
+                "Loose custom designs together exceed {LAYER_MAX_LOOSE_PARTS} parts across this layer, including removed items ({} parts). Simplify or clear a loose design first.",
+                self.loose_parts
+            );
+            self.loose_triangles = self.loose_triangles.saturating_add(m.triangles);
+            ensure!(
+                self.loose_triangles <= LAYER_MAX_LOOSE_TRIANGLES,
+                "Loose custom designs together exceed {LAYER_MAX_LOOSE_TRIANGLES} triangles across this layer, including removed items ({} triangles). Simplify or clear a loose design first.",
+                self.loose_triangles
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Prop {
@@ -341,6 +561,9 @@ pub struct Prop {
     // Inherited by native identity, never writable through a script.
     #[serde(skip)]
     pub(crate) support: Option<crate::interaction::Support>,
+    // Exact craft cost cached once per novel validated design.
+    #[serde(skip)]
+    pub(crate) craft_metrics: CachedCraftMetrics,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) mechanism: Option<crate::mechanism::Mechanism>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -369,6 +592,7 @@ impl Prop {
         Self {
             instance: Arc::new(()),
             support: None,
+            craft_metrics: CachedCraftMetrics::default(),
             mechanism: None,
             spotlight: None,
             parked: Vec::new(),
@@ -1014,9 +1238,8 @@ impl Change {
         // A map function can share a rule with terrain, settlement and landmark
         // changes. Discover the final lots first, then replay once in a fresh
         // realm with only the requested groups. No JS callbacks leave the realm.
-        let evaluate = |lots: &str, sites: &str| {
-            realm.eval(lots, sites, &format!("(()=>{{{code}\n}})()"))
-        };
+        let evaluate =
+            |lots: &str, sites: &str| realm.eval(lots, sites, &format!("(()=>{{{code}\n}})()"));
         let mut lot_data = String::from("null");
         let mut bytes = evaluate(&lot_data, "null")?;
         let mut expected = None;
@@ -1073,12 +1296,13 @@ impl Change {
         };
         let mut result = decode(&bytes)?;
         let mut seats = Vec::new();
+        let mut surveyed_metrics = Vec::new();
         let slots: Vec<_> = result.plots.iter().map(|b| b.slot).collect();
         if !result.plots.is_empty() {
             // Run the same rule with resolved pivots. The first pass is a
             // survey only. Never commit its edits, timers or event handlers.
             let game = scene.context("buildHere needs a live room.")?;
-            let coords = game.find_builds(
+            let (coords, metrics) = game.find_builds(
                 aim,
                 &result.change.w,
                 &result.plots,
@@ -1087,7 +1311,7 @@ impl Change {
             )?;
             let points: Vec<_> = coords.iter().map(|site| site.at.to_array()).collect();
             let sites = js_data(serde_json::to_string(&points)?)?;
-            let next = decode(&evaluate(&lot_data, &sites)?)?;
+            let mut next = decode(&evaluate(&lot_data, &sites)?)?;
             ensure!(
                 game.same_reservations(
                     &result.change.w.environment.motion,
@@ -1118,6 +1342,20 @@ impl Change {
                     }),
                 "Keep each buildHere design, orientation and anchor fixed during placement. Use resolved coordinates only for follow-up actions."
             );
+            // Only carry over surveyed metrics for props whose design stayed
+            // identical on replay, and canonicalize the Design to prevent -0.0
+            // byte inflation between survey and commit.
+            for (slot, m) in metrics {
+                if let (Some(before), Some(after)) = (
+                    result.change.w.props.get(slot),
+                    next.change.w.props.get_mut(slot),
+                ) && after.asset == before.asset
+                    && after.design == before.design
+                {
+                    after.design = before.design.clone();
+                    surveyed_metrics.push((slot, m));
+                }
+            }
             seats = coords;
             result = next;
             result.change.placement = if preparing {
@@ -1157,6 +1395,12 @@ impl Change {
             if let Some(original) = same {
                 p.instance = original.instance.clone();
                 p.support = original.support.clone();
+                if original.design == p.design {
+                    // Canonicalize equal floats so -0.0 mutations cannot inflate
+                    // serialized bytes past budget limits or miss CraftCache.
+                    p.design = original.design.clone();
+                    p.craft_metrics = original.craft_metrics;
+                }
                 if bound
                     && let (Some(next), Some(previous)) = (&mut p.mechanism, &original.mechanism)
                 {
@@ -1193,25 +1437,37 @@ impl Change {
         v.w.origin = old.origin;
         let snow = v.w.weather().snow();
         let frost = solid_impact && snow > 0. && (cast_snow || snow > old.weather().snow());
-        // Immediate placements have already meshed every surveyed recipe and
-        // checked exact design equality against the replay. A queued edit
-        // deliberately skips that survey until release.
-        let checked = if matches!(v.placement, Placement::Fitted) {
-            slots.as_slice()
+        // Both Fitted and Pending placements have already meshed every surveyed
+        // recipe in find_builds and verified exact design equality on replay.
+        let checked = if matches!(v.placement, Placement::Fitted | Placement::Pending(_)) {
+            surveyed_metrics.as_slice()
         } else {
             &[]
         };
         Ok((
-            v.validate_after_survey(old, preparing || frost, checked)?,
+            v.validate_after_survey(old, preparing || frost, checked, false)?,
             frost,
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn validated(self, old: &Mood, preparing: bool) -> Result<Self> {
-        self.validate_after_survey(old, preparing, &[])
+        self.validate_after_survey(old, preparing, &[], false)
     }
 
-    fn validate_after_survey(self, old: &Mood, preparing: bool, checked: &[usize]) -> Result<Self> {
+    /// Revalidate a history undo/redo snapshot whose `Prop::craft_metrics`
+    /// were populated by prior native validation and never mutated since.
+    pub(crate) fn validated_replay(self, old: &Mood) -> Result<Self> {
+        self.validate_after_survey(old, false, &[], true)
+    }
+
+    fn validate_after_survey(
+        self,
+        old: &Mood,
+        preparing: bool,
+        checked: &[(usize, dream_scenery::design::CraftMetrics)],
+        trusted_cache: bool,
+    ) -> Result<Self> {
         let mut v = self;
         let w = &v.w;
         w.environment.validate().map_err(anyhow::Error::msg)?;
@@ -1277,46 +1533,51 @@ impl Change {
         for m in &w.environment.motion {
             m.validate_mount(&w.props)?;
         }
-        let mut designed = 0;
-        for (slot, p) in w.props.iter().chain(&w.removed).enumerate() {
+        LayerDesignBudget::precheck_mood(w)?;
+        let active_len = v.w.props.len();
+        let mut budget = LayerDesignBudget::default();
+        let mut novel_slots = Vec::new();
+        let mut loose_checks = Vec::new();
+        // Pass 1: validate cheap prop fields, reuse already-validated metrics
+        // (surveyed, inherited from old, or trusted history replay), and reject
+        // over-budget layers before meshing any novel design.
+        for (slot, p) in v.w.props.iter_mut().chain(&mut v.w.removed).enumerate() {
             ensure!(inside(p.x, p.z), "Place objects inside the scene");
             p.finish
                 .validate_prop(&p.asset)
                 .map_err(anyhow::Error::msg)?;
-            match (&*p.asset, &p.design) {
-                ("custom", Some(spec)) => {
-                    designed += 1;
-                    ensure!(
-                        designed <= 4,
-                        "Four custom designs fit in one layer, including removed items. Clear an old design first."
-                    );
-                    // Surveyed and committed geometry has already passed every
-                    // craft limit. A finish, movement or undo keeps that proof
-                    // only while this very prop still owns the exact design.
+            match (&*p.asset, p.design.is_some()) {
+                ("custom", true) => {
                     let original = old.props.iter().chain(&old.removed).find(|before| {
                         Arc::ptr_eq(&p.instance, &before.instance)
                             && before.asset == p.asset
-                            && before.design.as_ref() == Some(spec)
+                            && before.design == p.design
                     });
-                    if !checked.contains(&slot) && original.is_none() {
-                        spec.validate_craft().map_err(|reason| {
-                            let (list, index) = if slot < w.props.len() {
-                                ("props", slot)
-                            } else {
-                                ("removed", slot - w.props.len())
-                            };
-                            anyhow::anyhow!("w.{list}[{index}].design — {reason}")
-                        })?;
+                    if let Some(before) = original {
+                        p.design = before.design.clone();
+                    }
+                    let trusted_prop = trusted_cache && p.craft_metrics.get().is_some();
+                    let cached = checked
+                        .iter()
+                        .find_map(|&(s, m)| (s == slot).then_some(m))
+                        .or_else(|| original.and_then(|b| b.craft_metrics.get()))
+                        .or_else(|| trusted_cache.then(|| p.craft_metrics.get()).flatten());
+                    if let Some(m) = cached {
+                        p.craft_metrics.set(m);
+                        budget.add(m, p.loose.is_some())?;
+                    } else {
+                        novel_slots.push(slot);
                     }
                     if p.loose.is_some()
+                        && !trusted_prop
                         && !original.is_some_and(|before| {
                             p.same_body(before) && before.parked.is_empty() == p.parked.is_empty()
                         })
                     {
-                        crate::dynamics::loose::validate_custom_loose(p)?;
+                        loose_checks.push(slot);
                     }
                 }
-                (asset, None) if ASSETS.contains(&asset) => {
+                (asset, false) if ASSETS.contains(&asset) => {
                     ensure!(
                         p.loose.is_none(),
                         "Use loose() only on a craft() or buildHere() prop."
@@ -1325,6 +1586,44 @@ impl Change {
                 _ => anyhow::bail!("Use create for a catalog item or craft for a new design"),
             }
         }
+        // Early exit if already-cached designs leave no unit capacity for novel ones.
+        if !novel_slots.is_empty() {
+            ensure!(
+                budget.units + novel_slots.len() * SMALL_DESIGN_UNITS <= LAYER_DESIGN_BUDGET_UNITS,
+                "Custom designs exceed this layer's complexity budget ({}/{} units already used, including removed items). Simplify or clear an old design first.",
+                budget.units,
+                LAYER_DESIGN_BUDGET_UNITS
+            );
+        }
+        // Pass 2: validate and cache each novel design once, checking aggregate
+        // bytes, parts, copies, actual triangles, heavy count, and cost units.
+        for slot in novel_slots {
+            let (p, list, index) = if slot < active_len {
+                (&mut v.w.props[slot], "props", slot)
+            } else {
+                (
+                    &mut v.w.removed[slot - active_len],
+                    "removed",
+                    slot - active_len,
+                )
+            };
+            let spec = p.design.as_ref().expect("custom design");
+            let metrics = spec
+                .validate_craft_metrics()
+                .map_err(|reason| anyhow::anyhow!("w.{list}[{index}].design — {reason}"))?;
+            p.craft_metrics.set(metrics);
+            budget.add(metrics, p.loose.is_some())?;
+        }
+        // Pass 3: validate novel/changed loose hulls only after layer budgets pass.
+        for slot in loose_checks {
+            let p = if slot < active_len {
+                &v.w.props[slot]
+            } else {
+                &v.w.removed[slot - active_len]
+            };
+            crate::dynamics::loose::validate_custom_loose(p)?;
+        }
+        let w = &v.w;
         let dragons: Vec<_> = w.props.iter().filter(|p| p.asset == "dragon").collect();
         ensure!(
             dragons.len() <= 3
@@ -1560,5 +1859,323 @@ mod tests {
             let d = Dream::new(seed);
             assert!(d.fill(&d.mission().witness).contains(NAMES[d.answer]));
         }
+    }
+
+    #[test]
+    fn custom_design_cost_policy_preserves_old_heavy_four_and_bounds_mixed_layers() {
+        let w = Mood::new(&Dream::new(42));
+        // Heavy by part count (> 12 parts).
+        let heavy_parts =
+            "Array.from({length:13},(_,k)=>box('wood',[0,0.05+k*0.08,0],[0.2,0.1,0.2],0))";
+        // Heavy by actual triangles (> 8,000 tris from a SINGLE fluted turn part!).
+        let heavy_tris = "[{at:[0,0,0],finish:'opal',form:{kind:'turn',profile:Array.from({length:26},(_,k)=>[k===0||k===25?0:0.18,k*0.04]),flutes:[24,180,0.02]}}]";
+        // Heavy by repeated copies (> 32 copies from 1 part).
+        let heavy_copies = "[radial(36,0.2,box('brass',[0,0.1,0],[0.04,0.2,0.04],0))]";
+        // Small compact piece (1 beveled box).
+        let small = "[box('porcelain',[0,0.045,0],[0.014,0.09,0.045],0.002)]";
+
+        // 1. Preserves old cap: 4 heavy designs (mixed heavy causes) succeed.
+        let four_heavy = format!(
+            "craft('H1',-3,0,{heavy_parts});\
+             craft('H2',-1,0,{heavy_tris});\
+             craft('H3',1,0,{heavy_copies});\
+             craft('H4',3,0,{heavy_tris});"
+        );
+        let c4 = Change::parse(&w, &four_heavy).unwrap();
+        let custom4: Vec<_> = c4.w.props.iter().filter(|p| p.design.is_some()).collect();
+        assert_eq!(custom4.len(), 4);
+        assert!(custom4.iter().all(|p| p.craft_metrics.get().is_some()));
+        // Verify the single-part fluted turn actually measured > 8,000 triangles.
+        let h2_tris = custom4[1].craft_metrics.get().unwrap().triangles;
+        assert!(
+            h2_tris > SMALL_MAX_TRIANGLES,
+            "expected > 8k tris, got {h2_tris}"
+        );
+
+        // 2. Never more than 4 heavy assets — even 5 single-part fluted turns fail!
+        let five_heavy_tris = format!("for(let i=0;i<5;i++) craft('Fluted'+i,i-2,0,{heavy_tris});");
+        let err = Change::parse(&w, &five_heavy_tris).unwrap_err().to_string();
+        assert!(err.contains("heavy"), "{err}");
+
+        // 3. 4 heavy + 1 tiny small piece fails (25 > 24 budget units).
+        let err = Change::parse(&w, &format!("{four_heavy} craft('Tiny',5,0,{small});"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("budget") || err.contains("heavy"), "{err}");
+
+        // 4. 3 heavy + 6 small = 24 units succeeds; 3 heavy + 7 small = 25 units fails.
+        let three_heavy = format!(
+            "craft('H1',-3,0,{heavy_parts});craft('H2',-1,0,{heavy_tris});craft('H3',1,0,{heavy_copies});"
+        );
+        assert!(
+            Change::parse(
+                &w,
+                &format!("{three_heavy} for(let i=0;i<6;i++) craft('S'+i,i*0.3,2,{small});")
+            )
+            .is_ok()
+        );
+        assert!(
+            Change::parse(
+                &w,
+                &format!("{three_heavy} for(let i=0;i<7;i++) craft('S'+i,i*0.3,2,{small});")
+            )
+            .is_err()
+        );
+
+        // 5. 2 heavy + 10 small = 22 units, 12 designs succeeds; 13th small fails.
+        let two_heavy_ten_small = format!(
+            "craft('H1',-3,0,{heavy_parts});craft('H2',3,0,{heavy_tris});\
+             for(let i=0;i<10;i++) craft('S'+i,(i-5)*0.2,2,{small});"
+        );
+        assert!(Change::parse(&w, &two_heavy_ten_small).is_ok());
+        assert!(
+            Change::parse(
+                &w,
+                &format!("{two_heavy_ten_small} craft('S10',4,2,{small});")
+            )
+            .is_err()
+        );
+
+        // 6. 12 small designs succeed; 13 small designs fail (including via w.removed!).
+        let twelve_small = format!("for(let i=0;i<12;i++) craft('S'+i,(i-6)*0.2,2,{small});");
+        let c12 = Change::parse(&w, &twelve_small).unwrap();
+        assert!(
+            Change::parse(
+                &c12.w,
+                &format!("removeProp('S0',0,0); craft('S12',4,2,{small});")
+            )
+            .is_err(),
+            "removed custom designs must still count toward layer budget"
+        );
+        // Removing all custom props and clearing removed frees the budget.
+        assert!(
+            Change::parse(
+                &c12.w,
+                &format!("removeProp('S0',0,0); w.removed=[]; craft('S12',4,2,{small});")
+            )
+            .is_ok()
+        );
+
+        // 7. Aggregate part budget (192) blocks 2×48-part heavy + 10×10-part small (196 > 192).
+        let parts48 =
+            "Array.from({length:48},(_,k)=>box('wood',[0,0.02+k*0.03,0],[0.2,0.04,0.2],0))";
+        let parts10 =
+            "Array.from({length:10},(_,k)=>box('wood',[0,0.02+k*0.03,0],[0.1,0.04,0.1],0))";
+        let err = Change::parse(
+            &w,
+            &format!(
+                "craft('Big1',-3,0,{parts48});craft('Big2',3,0,{parts48});\
+                 for(let i=0;i<10;i++) craft('P'+i,(i-5)*0.3,2,{parts10});"
+            ),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("192 parts"), "{err}");
+
+        // 8. Aggregate loose budgets preserve 4×24 loose parts / 32k loose tris
+        //    while blocking 10×10 loose parts (100 > 96) and 10×~4,600 loose tris (> 32,000).
+        let loose_parts24 =
+            "Array.from({length:24},(_,k)=>box('wood',[0,0.015+k*0.02,0],[0.12,0.03,0.12],0))";
+        assert!(
+            Change::parse(
+                &w,
+                &format!("for(let i=0;i<4;i++) loose(craft('L'+i,i-1.5,2,{loose_parts24}));")
+            )
+            .is_ok()
+        );
+        let err = Change::parse(
+            &w,
+            &format!("for(let i=0;i<10;i++) loose(craft('L'+i,(i-5)*0.3,2,{parts10}));"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("96 parts"), "{err}");
+
+        // Each small loose fluted drum (16*8*16*2 = 4,096 tris <= 8,000) is valid singly,
+        // so 4 succeed (~16.4k <= 32k) while 8 fail (~32.8k > 32k).
+        let dense_loose = "[{at:[0,0,0],finish:'porcelain',form:{kind:'turn',profile:Array.from({length:17},(_,k)=>[k===0||k===16?0:0.12,k*0.02]),flutes:[16,90,0.01]}}]";
+        let c_dl4 = Change::parse(
+            &w,
+            &format!("for(let i=0;i<4;i++) loose(craft('DL'+i,i-1.5,2,{dense_loose}));"),
+        )
+        .unwrap();
+        let dl_tris = c_dl4
+            .w
+            .props
+            .last()
+            .unwrap()
+            .craft_metrics
+            .get()
+            .unwrap()
+            .triangles;
+        assert!(
+            (4_000..=SMALL_MAX_TRIANGLES).contains(&dl_tris),
+            "got {dl_tris}"
+        );
+        let err = Change::parse(
+            &w,
+            &format!("for(let i=0;i<8;i++) loose(craft('DL'+i,(i-4)*0.4,2,{dense_loose}));"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("32000 triangles"), "{err}");
+
+        // 9. Unit-level boundary verification for aggregate bytes (96 KiB),
+        //    copies (768), and total triangles (420,000).
+        use dream_scenery::design::CraftMetrics;
+        let max_heavy = CraftMetrics {
+            bytes: dream_scenery::design::MAX_BYTES,
+            parts: dream_scenery::design::MAX_PARTS,
+            copies: dream_scenery::design::MAX_COPIES,
+            triangles: dream_scenery::design::MAX_TRIANGLES,
+        };
+        let mut b4 = LayerDesignBudget::default();
+        for _ in 0..4 {
+            b4.add(max_heavy, false).unwrap();
+        }
+        assert_eq!(b4.bytes, LAYER_MAX_DESIGN_BYTES);
+        assert_eq!(b4.parts, LAYER_MAX_DESIGN_PARTS);
+        assert_eq!(b4.copies, LAYER_MAX_DESIGN_COPIES);
+        assert_eq!(b4.triangles, LAYER_MAX_DESIGN_TRIANGLES);
+        // Any 5th item on top of 4 max heavy fails.
+        assert!(
+            b4.add(
+                CraftMetrics {
+                    bytes: 100,
+                    parts: 1,
+                    copies: 1,
+                    triangles: 12,
+                },
+                false
+            )
+            .is_err()
+        );
+        // Explicit aggregate byte ceiling check (3×24 KiB + 6×4 KiB = 96 KiB exact ok).
+        let mut b_bytes = LayerDesignBudget::default();
+        for _ in 0..3 {
+            b_bytes
+                .add(
+                    CraftMetrics {
+                        bytes: 24 * 1024,
+                        parts: 10,
+                        copies: 10,
+                        triangles: 1000,
+                    },
+                    false,
+                )
+                .unwrap();
+        }
+        for _ in 0..6 {
+            b_bytes
+                .add(
+                    CraftMetrics {
+                        bytes: 4 * 1024,
+                        parts: 1,
+                        copies: 1,
+                        triangles: 100,
+                    },
+                    false,
+                )
+                .unwrap();
+        }
+        assert_eq!(b_bytes.bytes, LAYER_MAX_DESIGN_BYTES);
+        assert_eq!(b_bytes.units, LAYER_DESIGN_BUDGET_UNITS);
+    }
+
+    #[test]
+    fn cached_craft_metrics_survive_unrelated_edits_and_never_bypass_untrusted_mutation() {
+        let w = Mood::new(&Dream::new(42));
+        let c1 = Change::parse(
+            &w,
+            "craft('Piece',0,2,[box('wood',[0,0.1,0],[0.2,0.2,0.2],0)])",
+        )
+        .unwrap();
+        let m1 = c1.w.props.last().unwrap().craft_metrics.get().unwrap();
+        assert_eq!(m1.parts, 1);
+        assert_eq!(m1.triangles, 12);
+
+        // Unrelated edit inherits cached metrics without altering Mood equality.
+        let c2 = Change::parse(&c1.w, "w.dark=true").unwrap();
+        assert_eq!(c2.w.props.last().unwrap().craft_metrics.get(), Some(m1));
+        assert_eq!(c2.w.props, c1.w.props);
+
+        // Mutating 0 to -0 (both via JS and via direct Rust f32 bit flip)
+        // canonicalizes the design back to original so serialized bytes cannot
+        // inflate past cached craft_metrics.bytes.
+        let c_neg0 = Change::parse(
+            &c1.w,
+            "w.dark=true; const p=nearestProp('Piece',0,2); p.design.parts[0].at=[-0,0.1,-0]; p.design.parts[0].angles=[-0,-0,-0];",
+        )
+        .unwrap();
+        let p_neg0 = c_neg0.w.props.last().unwrap();
+        let serialized_len = serde_json::to_vec(p_neg0.design.as_ref().unwrap())
+            .unwrap()
+            .len();
+        assert_eq!(serialized_len, m1.bytes);
+        assert_eq!(p_neg0.craft_metrics.get(), Some(m1));
+        assert!(p_neg0.design.as_ref().unwrap().parts[0].at[0].is_sign_positive());
+
+        let mut rust_neg0 = c1.w.clone();
+        rust_neg0.dark = true;
+        rust_neg0
+            .props
+            .last_mut()
+            .unwrap()
+            .design
+            .as_mut()
+            .unwrap()
+            .parts[0]
+            .at[0] = -0.0;
+        let rust_neg0_raw_bytes =
+            serde_json::to_vec(rust_neg0.props.last().unwrap().design.as_ref().unwrap())
+                .unwrap()
+                .len();
+        assert_eq!(rust_neg0_raw_bytes, m1.bytes + 1);
+        let checked_neg0 = Change {
+            placement: Default::default(),
+            w: rust_neg0,
+            edits: vec![],
+            moves: vec![],
+            direction: None,
+            train: None,
+            picture: None,
+            lamp: None,
+            deferred: None,
+        }
+        .validated(&c1.w, false)
+        .unwrap();
+        let p_rust_neg0 = checked_neg0.w.props.last().unwrap();
+        assert!(p_rust_neg0.design.as_ref().unwrap().parts[0].at[0].is_sign_positive());
+        assert_eq!(
+            serde_json::to_vec(p_rust_neg0.design.as_ref().unwrap())
+                .unwrap()
+                .len(),
+            m1.bytes
+        );
+
+        // Untrusted mutation of a Prop that still holds stale craft_metrics
+        // must NOT bypass validation under Change::validated().
+        let mut tampered = c1.w.clone();
+        tampered
+            .props
+            .last_mut()
+            .unwrap()
+            .design
+            .as_mut()
+            .unwrap()
+            .parts[0]
+            .at[1] = -0.5;
+        let bad = Change {
+            placement: Default::default(),
+            w: tampered,
+            edits: vec![],
+            moves: vec![],
+            direction: None,
+            train: None,
+            picture: None,
+            lamp: None,
+            deferred: None,
+        };
+        assert!(bad.validated(&c1.w, false).is_err());
     }
 }

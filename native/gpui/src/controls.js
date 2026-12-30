@@ -11,12 +11,25 @@ function ahead(distance,right=0) {
 // resolved position to the script, so joints, switches and follow-up
 // actions refer to the position the validated geometry actually occupies.
 const localBuilds=[]
-function buildHere(name,parts,options){
+const MAX_LOCAL_BUILDS=12, MAX_LOCAL_LAYOUTS=4
+function buildLayoutCount() {
+  let count=0, group=-1
+  for(const b of localBuilds) {
+    if(b.layout) {
+      if(b.layout[0]!==group){ count++; group=b.layout[0] }
+    } else {
+      count++; group=-1
+    }
+  }
+  return count
+}
+function addBuild(name,parts,options,layout){
   const {on,yaw}=typeof options==="object"&&options!==null?options:{yaw:options}
   if(on!=null && on!==true && !(typeof on==="string"&&on.trim()) && !w.props.includes(on))
     throw Error("Use {on:'table'}, {on:'aim'}, {on:true} or {on:prop} for a level supporting surface.")
   if(!dream)throw Error("buildHere needs a live room. Use craft for fixed coordinates.")
-  if(localBuilds.length>=4)throw Error("Use up to four new designs in one room.")
+  if(localBuilds.length>=MAX_LOCAL_BUILDS)
+    throw Error("Use up to twelve custom designs per layer (at most four heavy designs).")
   const [x,y,z]=siteSurvey?.[localBuilds.length]??[0,0,0]
   const facing=yaw??buildFacing()
   if(!Number.isFinite(facing)||Math.abs(facing)>720)throw Error("Pass a yaw in degrees or omit it to face the player.")
@@ -25,33 +38,56 @@ function buildHere(name,parts,options){
   // off-centre supports so a later attachment can use the same frame.
   prop.design.keep_origin=true
   mounts.remember(prop)
-  localBuilds.push({prop,facing,on,y})
+  const entry={prop,facing,on,y}
+  if(layout)entry.layout=layout
+  localBuilds.push(entry)
   return prop
+}
+function buildHere(name,parts,options){
+  if(buildLayoutCount()>=MAX_LOCAL_LAYOUTS)
+    throw Error("Use up to four independent placements per rule, or combine related items with buildGroup.")
+  return addBuild(name,parts,options,null)
 }
 // One measured site, separate prop identities. Offsets are in the
 // layout's horizontal frame (+X right, +Z front), in metres.
 function buildGroup(items,{on,yaw}={}) {
   if(!dream)throw Error("buildGroup needs a live room. Use craft for fixed coordinates.")
-  if(!Array.isArray(items)||items.length<2||items.length+localBuilds.length>4)
-    throw Error("Use 2 to 4 items with name, parts and at:[x,z] in one layout.")
-  const first=localBuilds.length
+  if(!Array.isArray(items)||items.length<2||items.length>MAX_LOCAL_BUILDS)
+    throw Error("Use 2 to 12 items with name, parts and at:[x,z] in one layout.")
+  if(buildLayoutCount()>=MAX_LOCAL_LAYOUTS)
+    throw Error("Use up to four independent placements per rule.")
+  if(items.length+localBuilds.length>MAX_LOCAL_BUILDS)
+    throw Error("Use up to twelve custom designs per layer (at most four heavy designs).")
+  if(on!=null && on!==true && !(typeof on==="string"&&on.trim()) && !w.props.includes(on))
+    throw Error("Use {on:'table'}, {on:'aim'}, {on:true} or {on:prop} for a level supporting surface.")
   const facing=yaw??buildFacing()
   if(!Number.isFinite(facing)||Math.abs(facing)>720)throw Error("Give a group yaw in degrees.")
-  return Array.from(items,({name,parts,at,yaw:turn=0,loose:body})=>{
+  const specs=Array.from(items,(item)=>{
+    if(!item||typeof item!=="object")
+      throw Error("Use 2 to 12 items with name, parts and at:[x,z] in one layout.")
+    const {name,parts,at,yaw:turn=0,loose:body}=item
     if(!Array.isArray(at)||at.length!==2||!at.every(Number.isFinite)||Math.hypot(...at)>5||
        !Number.isFinite(turn)||Math.abs(turn)>720)
       throw Error("Use local at:[x,z] within 5 m and optional yaw in degrees for each item.")
-    const p=buildHere(name,parts,{on,yaw:(facing+turn)%360})
+    if(body!=null&&body!==false&&(body!==true&&(typeof body!=="object"||Array.isArray(body))))
+      throw Error("Set loose to true or an object with mass, velocity or spin.")
     const [x,,z]=turnVector([at[0],0,at[1]],facing)
-    localBuilds.at(-1).layout=[first,[x,z]]
-    // Inline launches follow the member's facing as the layout turns.
-    if(body!=null&&body!==false){
-      if(body!==true&&(typeof body!=="object"||Array.isArray(body)))
-        throw Error("Set loose to true or an object with mass, velocity or spin.")
-      loose(p,body===true?{}:{local:true,...body})
-    }
-    return p
+    return {name,parts,turn,body,offset:[x,z]}
   })
+  const first=localBuilds.length, prevProps=w.props.length
+  try {
+    return specs.map(({name,parts,turn,body,offset})=>{
+      const p=addBuild(name,parts,{on,yaw:(facing+turn)%360},[first,offset])
+      // Inline launches follow the member's facing as the layout turns.
+      if(body!=null&&body!==false)
+        loose(p,body===true?{}:{local:true,...body})
+      return p
+    })
+  } catch(e) {
+    localBuilds.length=first
+    w.props.length=prevProps
+    throw e
+  }
 }
 function buildFacing(){
   const {dx,dz}=dream.player

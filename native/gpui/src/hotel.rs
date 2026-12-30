@@ -28,7 +28,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const CRAFT_CACHE_ENTRIES: usize = 16;
+const CRAFT_CACHE_ENTRIES: usize = 48;
 const CRAFT_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 struct SliceEq<'a>(&'a [u8]);

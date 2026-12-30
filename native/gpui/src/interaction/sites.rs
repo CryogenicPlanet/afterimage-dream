@@ -46,7 +46,7 @@ impl Layout {
         motion: &[crate::transit::Spec],
         plot: &Plot,
         p: &Prop,
-    ) -> Result<()> {
+    ) -> Result<dream_scenery::design::CraftMetrics> {
         let design = p.design.as_ref().context("Give buildHere a new design.")?;
         ensure!(!design.suspended, "Use craft to hang a suspended design.");
         p.finish
@@ -61,7 +61,9 @@ impl Layout {
             "Use walkIn for a floor structure. A tabletop object gets its height from the support."
         );
         let root = p.finish.matrix(Vec3::ZERO);
-        let boxes = design.survey(root).map_err(anyhow::Error::msg)?;
+        let (boxes, metrics) = design
+            .survey_with_metrics(root)
+            .map_err(anyhow::Error::msg)?;
         let mut blocks: Vec<_> = crate::hotel::Hotel::design_solids(boxes).collect();
         ensure!(
             !blocks.is_empty(),
@@ -126,7 +128,7 @@ impl Layout {
             12.
         };
         self.pivots.push((delta, max_lift));
-        Ok(())
+        Ok(metrics)
     }
 }
 
@@ -448,7 +450,12 @@ impl Game {
 }
 
 impl Game {
-    fn planned_prop_solids(&self, p: &Prop, grounded: bool, out: &mut Vec<Solid>) -> Result<()> {
+    fn planned_prop_solids(
+        &self,
+        p: &Prop,
+        grounded: bool,
+        out: &mut Vec<Solid>,
+    ) -> Result<Option<dream_scenery::design::CraftMetrics>> {
         if matches!(p.asset.as_str(), "gift" | "case") && p.loose.is_none() {
             let size = if p.asset == "gift" {
                 vec3(0.62, 0.50, 0.58)
@@ -457,7 +464,7 @@ impl Game {
                 vec3(form.width, form.solid_height, form.depth)
             };
             out.push(Solid::base(p.x, p.z, size.x, size.y, size.z));
-            return Ok(());
+            return Ok(None);
         }
         if let Some(design) = &p.design {
             p.finish
@@ -468,7 +475,9 @@ impl Game {
                 finish.lift = None;
             }
             let root = glam::Mat4::from_translation(xz(p.at(), 0.)) * finish.matrix(Vec3::ZERO);
-            let boxes = design.survey(root).map_err(anyhow::Error::msg)?;
+            let (boxes, metrics) = design
+                .survey_with_metrics(root)
+                .map_err(anyhow::Error::msg)?;
             let solids: Vec<_> = crate::hotel::Hotel::design_solids(boxes).collect();
             if !solids.is_empty() {
                 if p.loose.is_some() {
@@ -478,6 +487,7 @@ impl Game {
                     out.extend(solids);
                 }
             }
+            return Ok(Some(metrics));
         } else if ASSETS.contains(&p.asset.as_str()) && p.finish.validate_prop(&p.asset).is_ok() {
             if grounded && p.finish.lift.is_some() {
                 let mut copy = p.clone();
@@ -487,7 +497,7 @@ impl Game {
                 out.extend(self.hotel.footprint(p));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Fit against the real room at the instant of application. Use the
@@ -499,15 +509,113 @@ impl Game {
         plots: &[Plot],
         origins: &[(Option<usize>, bool)],
         preparing: bool,
-    ) -> Result<Vec<Site>> {
+    ) -> Result<(Vec<Site>, Vec<(usize, dream_scenery::design::CraftMetrics)>)> {
         let props = &world.props;
         let slots: Vec<_> = plots.iter().map(|b| b.slot).collect();
-        ensure!(slots.len() <= 4, "Use up to four designs per layer.");
+        ensure!(
+            slots.len() <= crate::data::MAX_CUSTOM_DESIGNS,
+            "At most {} custom designs fit in one layer.",
+            crate::data::MAX_CUSTOM_DESIGNS
+        );
         ensure!(
             preparing || !aim.map_or(self.excursion.is_some(), |a| a.projected),
             "Use an outdoor landmark for the landscape. buildHere places objects inside the room."
         );
+        // Validate plot structure and cheap layer budgets before meshing any
+        // non-plot custom props or running spatial placement surveys.
+        let mut groups = Vec::new();
+        {
+            let mut idx = 0;
+            while idx < plots.len() {
+                let plot = &plots[idx];
+                let count = if let Some((first, _)) = plot.layout {
+                    ensure!(first == idx, "Keep buildGroup items together.");
+                    let count = plots[idx..]
+                        .iter()
+                        .take_while(|p| p.layout.is_some_and(|(id, _)| id == first))
+                        .count();
+                    ensure!(count >= 2, "Use buildHere for a single item.");
+                    ensure!(
+                        count <= crate::data::MAX_GROUP_ITEMS,
+                        "Use 2 to {} items in one buildGroup layout.",
+                        crate::data::MAX_GROUP_ITEMS
+                    );
+                    count
+                } else {
+                    1
+                };
+                groups.push((idx, count));
+                ensure!(
+                    groups.len() <= crate::data::MAX_INDEPENDENT_PLACEMENTS,
+                    "Use up to {} independent placements per rule, or combine related items with buildGroup.",
+                    crate::data::MAX_INDEPENDENT_PLACEMENTS
+                );
+                for (j, part) in plots[idx..idx + count].iter().enumerate() {
+                    ensure!(part.on == plot.on, "Give the group one support.");
+                    let p = props
+                        .get(part.slot)
+                        .context("Keep each buildHere object in the room.")?;
+                    ensure!(
+                        p.asset == "custom"
+                            && !p.house
+                            && p.breaches.is_empty()
+                            && p.finish.spill.is_none()
+                            && !slots[..idx + j].contains(&part.slot)
+                            && p.at() == Vec2::ZERO,
+                        "Keep the original buildHere prop and its anchor, or use craft at fixed coordinates."
+                    );
+                }
+                idx += count;
+            }
+        }
+        crate::data::LayerDesignBudget::precheck_mood(world)?;
+        // Seed the plot budget with already-validated metrics of unchanged
+        // non-plot custom props (active and removed) so over-budget layers exit
+        // before planned_prop_solids, survey_with_metrics, or placement search.
+        let mut plot_budget = crate::data::LayerDesignBudget::default();
+        let mut budgeted = vec![false; props.len()];
+        let mut total_custom = 0usize;
+        let old_len = self.mood.props.len();
+        for (i, p) in world.props.iter().chain(&world.removed).enumerate() {
+            if p.asset != "custom" || p.design.is_none() {
+                continue;
+            }
+            total_custom += 1;
+            if i < props.len() && slots.contains(&i) {
+                continue;
+            }
+            let Some(orig_idx) = origins.get(i).and_then(|x| x.0) else {
+                continue;
+            };
+            if origins[..i].iter().any(|x| x.0 == Some(orig_idx)) {
+                continue;
+            }
+            let old = if orig_idx < old_len {
+                self.mood.props.get(orig_idx)
+            } else {
+                self.mood.removed.get(orig_idx - old_len)
+            };
+            if let Some(old) = old
+                && old.asset == p.asset
+                && old.design == p.design
+                && let Some(m) = old.craft_metrics.get()
+            {
+                plot_budget.add(m, p.loose.is_some())?;
+                if i < props.len() {
+                    budgeted[i] = true;
+                }
+            }
+        }
+        let unbudgeted = total_custom.saturating_sub(plot_budget.count);
+        ensure!(
+            plot_budget.units + unbudgeted * crate::data::SMALL_DESIGN_UNITS
+                <= crate::data::LAYER_DESIGN_BUDGET_UNITS,
+            "Custom designs exceed this layer's complexity budget ({}/{} units already used, including removed items). Simplify or clear an old design first.",
+            plot_budget.units,
+            crate::data::LAYER_DESIGN_BUDGET_UNITS
+        );
         let camera = aim.map_or_else(|| self.viewpoint(), |a| a.camera);
+        let mut surveyed_metrics = Vec::with_capacity(plots.len());
         let mut reserved = if preparing {
             vec![]
         } else {
@@ -519,6 +627,17 @@ impl Game {
                     .filter(|b| b.persistent)
                     .map(crate::dynamics::Loose::reservation_solid),
             );
+            let mut survey_non_plot = |i: usize, p: &Prop, grounded: bool, r: &mut Vec<Solid>| -> Result<()> {
+                if let Some(metrics) = self.planned_prop_solids(p, grounded, r)?
+                    && p.asset == "custom"
+                    && !budgeted[i]
+                {
+                    plot_budget.add(metrics, p.loose.is_some())?;
+                    budgeted[i] = true;
+                    surveyed_metrics.push((i, metrics));
+                }
+                Ok(())
+            };
             for (i, p) in props.iter().enumerate() {
                 if slots.contains(&i) {
                     continue;
@@ -532,15 +651,15 @@ impl Game {
                         {
                             r.push(body.reservation_solid());
                         } else {
-                            self.planned_prop_solids(p, false, &mut r)?;
+                            survey_non_plot(i, p, false, &mut r)?;
                         }
                     } else if is_loose_prop(old) {
-                        self.planned_prop_solids(p, old.finish.lift == p.finish.lift, &mut r)?;
+                        survey_non_plot(i, p, old.finish.lift == p.finish.lift, &mut r)?;
                     } else if !old.same_geometry(p) {
                         let grounded = old.support.is_some()
                             && old.at() != p.at()
                             && old.finish.lift == p.finish.lift;
-                        self.planned_prop_solids(p, grounded, &mut r)?;
+                        survey_non_plot(i, p, grounded, &mut r)?;
                     }
                 } else {
                     let grounded = p.loose.is_none()
@@ -555,43 +674,21 @@ impl Game {
                                     && old.loose.is_some()
                                     && old.finish.lift == p.finish.lift
                             });
-                    self.planned_prop_solids(p, grounded, &mut r)?;
+                    survey_non_plot(i, p, grounded, &mut r)?;
                 }
             }
             r
         };
         let mut lanes = Vec::new();
         let mut sites = Vec::new();
-        while sites.len() < plots.len() {
-            let i = sites.len();
+        for (i, count) in groups {
             let plot = &plots[i];
-            let count = if let Some((first, _)) = plot.layout {
-                ensure!(first == i, "Keep buildGroup items together.");
-                let count = plots[i..]
-                    .iter()
-                    .take_while(|p| p.layout.is_some_and(|(id, _)| id == first))
-                    .count();
-                ensure!(count >= 2, "Use buildHere for a single item.");
-                count
-            } else {
-                1
-            };
             let mut layout = Layout::default();
-            for (j, part) in plots[i..i + count].iter().enumerate() {
-                ensure!(part.on == plot.on, "Give the group one support.");
-                let p = props
-                    .get(part.slot)
-                    .context("Keep each buildHere object in the room.")?;
-                ensure!(
-                    p.asset == "custom"
-                        && !p.house
-                        && p.breaches.is_empty()
-                        && p.finish.spill.is_none()
-                        && !slots[..i + j].contains(&part.slot)
-                        && p.at() == Vec2::ZERO,
-                    "Keep the original buildHere prop and its anchor, or use craft at fixed coordinates."
-                );
-                layout.add(self, &world.environment.motion, part, p)?;
+            for part in &plots[i..i + count] {
+                let p = &props[part.slot];
+                let metrics = layout.add(self, &world.environment.motion, part, p)?;
+                plot_budget.add(metrics, p.loose.is_some())?;
+                surveyed_metrics.push((part.slot, metrics));
             }
             // Validate geometry at queue time. Choose the real support and
             // reserve the complete footprint only when the cue is released.
@@ -634,7 +731,7 @@ impl Game {
                     .map(|(delta, _)| site.offset(delta)),
             );
         }
-        Ok(sites)
+        Ok((sites, surveyed_metrics))
     }
 
     fn visible_site(

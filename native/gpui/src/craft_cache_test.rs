@@ -482,3 +482,65 @@ fn craft_cache_measure_dense_restage_undo_redo() {
         cached_bytes / 1024,
     );
 }
+
+#[test]
+fn craft_cache_holds_twelve_stationary_designs_across_transform_undo_and_redo() {
+    let mut g = Game::new(1).unwrap();
+    // Place a custom supporting bench + 11 stationary pieces on it (12 total).
+    g.rule(
+        r#"
+        const bench = buildHere('Bench', [
+            box('wood', [0, 0.35, 0], [1.4, 0.08, 0.7], 0.005),
+            box('wood', [-0.6, 0.175, -0.25], [0.08, 0.35, 0.08], 0),
+            box('wood', [0.6, 0.175, -0.25], [0.08, 0.35, 0.08], 0),
+            box('wood', [-0.6, 0.175, 0.25], [0.08, 0.35, 0.08], 0),
+            box('wood', [0.6, 0.175, 0.25], [0.08, 0.35, 0.08], 0),
+        ]);
+        buildGroup(Array.from({length: 11}, (_, i) => ({
+            name: 'Statuette ' + i,
+            at: [(i - 5) * 0.11, 0],
+            parts: [box('porcelain', [0, 0.06, 0], [0.05, 0.12, 0.05], 0.004)],
+        })), {on: bench, yaw: 0});
+        "#,
+        0,
+    )
+    .unwrap();
+    assert_eq!(craft_assets(&g.hotel).len(), 12);
+
+    // Rotate the bench by 90°, carrying all 11 supported pieces to new transforms.
+    let bench = g
+        .mood
+        .props
+        .iter()
+        .find(|p| p.name() == "Bench")
+        .unwrap()
+        .at();
+    let (_, misses_before_rotate, _, _) = g.hotel.crafts.stats();
+    g.rule(
+        &format!("styleProp('Bench', {}, {}, {{yaw: 90}})", bench.x, bench.y),
+        0,
+    )
+    .unwrap();
+    let (hits_after_rotate, misses_after_rotate, entries, bytes) = g.hotel.crafts.stats();
+    assert!(misses_after_rotate > misses_before_rotate);
+    assert!(entries >= 24 && entries <= CRAFT_CACHE_ENTRIES);
+    assert!(bytes <= CRAFT_CACHE_BYTES);
+
+    // Alternating undo/redo must hit all 12 cached entries every time without thrashing.
+    for _ in 0..2 {
+        g.quick_effect("undo").unwrap().unwrap();
+        let (_, misses_undo, _, _) = g.hotel.crafts.stats();
+        assert_eq!(
+            misses_undo, misses_after_rotate,
+            "undo of 12-design transform must not evict prior cached entries"
+        );
+        g.quick_effect("redo").unwrap().unwrap();
+        let (_, misses_redo, _, _) = g.hotel.crafts.stats();
+        assert_eq!(
+            misses_redo, misses_after_rotate,
+            "redo of 12-design transform must not evict rotated cached entries"
+        );
+    }
+    let (hits_end, _, _, _) = g.hotel.crafts.stats();
+    assert!(hits_end >= hits_after_rotate + 48);
+}

@@ -369,7 +369,7 @@ impl Game {
             lamp: None,
             deferred: None,
         }
-        .validated(&self.mood, false)?;
+        .validated_replay(&self.mood)?;
         step.attached.prepare(self, &change.w)?;
         let next_poses = self.fleet.capture_matching(&step.poses);
         let replay = Replay {
