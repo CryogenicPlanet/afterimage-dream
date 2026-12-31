@@ -61,8 +61,8 @@ fn spline_slope(t:f32)->vec4f {
     let out=cr0*inverseSqrt(max(1e-12,dot(cr0,cr0)));
     let height=sin(phase)+.32*sin(2.*phase+1.3+4.*at.y);
     let rise=cos(phase)+.64*cos(2.*phase+1.3+4.*at.y);
-    // They stand out from her back.
-    p+=out*depth*(height-1.1);
+    // They stand out from her back, and start in her hair.
+    p+=out*depth*(height-1.1*smoothstep(0.,.15,at.y));
     pu+=out*depth*rise*turn.x;
     pv+=out*depth*rise*turn.y;
     let dw=depth/wave;

@@ -77,7 +77,7 @@ fn is_dress(p: &Part) -> bool {
 }
 
 /// The nearest point of a triangle, as the shares of its corners.
-fn nearest([a, b, c]: [Vec3; 3], p: Vec3) -> Vec3 {
+pub(crate) fn nearest([a, b, c]: [Vec3; 3], p: Vec3) -> Vec3 {
     let (ab, ac, ap) = (b - a, c - a, p - a);
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
     if d1 <= 0. && d2 <= 0. {

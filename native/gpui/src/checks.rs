@@ -3,9 +3,9 @@ use crate::{
     data::*,
     events::Phase,
     game::{Channel, Game, Mode},
-    wardrobe::Wardrobe,
+    wardrobe::{PALETTE, Wardrobe, trim::nearest},
 };
-use glam::{Vec2, vec2};
+use glam::{Mat4, Vec2, Vec3, vec2};
 
 mod equipment;
 mod liquid;
@@ -697,17 +697,44 @@ fn immediate_duet_directions_and_palms() {
     assert_eq!(phase(&g), Phase::Live);
     assert_eq!(g.people[0].gesture, Gesture::Duet);
     assert!(g.mood.balcony);
-    let rack = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
-    let mut gap = 0_f32;
+    let folder = Resources::locate().unwrap().wardrobe;
+    let rack = Wardrobe::load(&folder).unwrap();
+    let (skin, corners) = rack.actors()[0].mesh(&folder).unwrap();
+    // Her back, sides and shoulders, without her arms.
+    let body: Vec<_> = (corners.as_chunks::<3>().0.iter())
+        .map(|t| t.map(|k| &skin[usize::from(k)]))
+        .filter(|t| t.iter().all(|v| matches!(v.joints[0], 2..=5 | 15)))
+        .collect();
+    // How far a point is outside of her.
+    let outside = |p: Vec3, bones: &[Mat4; PALETTE]| {
+        let far = body.iter().map(|t| {
+            let at = t.map(|v| {
+                let held = v.joints.iter().zip(v.weights);
+                held.map(|(&j, w)| bones[usize::from(j)].transform_point3(v.pos.into()) * w)
+                    .sum::<Vec3>()
+            });
+            let share = nearest(at, p);
+            let away = p - (at[0] * share.x + at[1] * share.y + at[2] * share.z);
+            let bone = bones[usize::from(t[0].joints[0])];
+            away.length()
+                .copysign(away.dot(bone.transform_vector3(t[0].normal.into())))
+        });
+        far.min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap()
+    };
+    let (mut gap, mut rest) = (0_f32, [f32::MAX, f32::MIN]);
     for _ in 0..360 {
         g.tick();
         let [a, b] = [0, 1].map(|i| rack.sample(i, &g.people[i], g.time(), g.director.pose()));
         // Her right hand in his left, palm against palm. His right hand is
         // on her back.
         gap = gap.max((a.palms[0].distance(b.palms[1]) - 0.026).abs());
-        let reach = a.chest.w_axis.truncate().distance(b.palms[0]);
-        assert!(reach < 0.27, "his hand is {reach} m from her back");
+        let palm = outside(b.palms[0], &a.bones);
+        rest = [rest[0].min(palm), rest[1].max(palm)];
     }
+    println!("The middle of his hand is {rest:?} m outside of her");
+    // The middle of a hand is 13 mm under its palm. Skin gives a little, and a
+    // palm is hollow by less than a centimetre.
+    assert!(rest[0] > 0.005 && rest[1] < 0.023, "{rest:?}");
     println!("Live duet maximum palm slip {:.3} mm", gap * 1000.);
     assert!(gap < 0.001, "palm slip {:.3} mm", gap * 1000.);
     assert!(!g.decide(4, "invite", "Mira", "Taking a walk", false));

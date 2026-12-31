@@ -162,7 +162,7 @@ impl Tulle {
             // Off her hair it comes in to her nape at a slant, and from her
             // shoulder blades it hangs straight.
             let skin = back(vertices, above.x, above.y - step) - 0.010 * (1 + tier) as f32;
-            let slant = skin.min(above.z + 0.22 * step) - above.z;
+            let slant = skin.min(above.z + 0.65 * step) - above.z;
             let down = (step * step - side * side - slant * slant).max(0.2 * step * step);
             rest[i] = above + vec3(side, -down.sqrt(), slant);
         }
@@ -418,7 +418,9 @@ mod tests {
         turned(&mut veil, 0., 1., |_, _, _| ());
         let (mut off, mut seen) = (0f32, 0);
         for p in &veil.now {
-            if (1.05..1.42).contains(&p.y) && p.x.abs() < 0.11 {
+            // Her neck is narrower than her back.
+            let wide = if p.y < 1.42 { 0.11 } else { 0.05 };
+            if (1.05..1.50).contains(&p.y) && p.x.abs() < wide {
                 off = off.max(back(&vertices, p.x, p.y) - p.z);
                 seen += 1;
             }
