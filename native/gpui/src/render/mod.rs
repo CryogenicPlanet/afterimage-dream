@@ -571,10 +571,16 @@ impl PreparedGeometry {
         }
     }
     fn upload(self, d: &gpu::Device) -> Geometry {
+        let compact = compact_indices(self.mesh.vertices.len(), &self.mesh.indices);
+        let (elements, index_format) = match compact.as_deref() {
+            Some(ids) => (cast_slice(ids), gpu::IndexFormat::Uint16),
+            None => (cast_slice(&self.mesh.indices), gpu::IndexFormat::Uint32),
+        };
         Geometry {
             finish: self.finish,
             v: init(d, "Geometry", Use::VERTEX, cast_slice(&self.mesh.vertices)),
-            i: init(d, "Elements", Use::INDEX, cast_slice(&self.mesh.indices)),
+            i: init(d, "Elements", Use::INDEX, elements),
+            index_format,
             n: self.mesh.indices.len() as u32,
             design: self.design,
             pieces: self.pieces,
@@ -582,10 +588,24 @@ impl PreparedGeometry {
     }
 }
 
+// Triangle lists can use the full u16 range. Draw ranges count indices,
+// so switching formats never changes the offsets used for culling.
+fn compact_indices(vertex_count: usize, indices: &[u32]) -> Option<Vec<u16>> {
+    if vertex_count > usize::from(u16::MAX) + 1 {
+        return None;
+    }
+    let mut compact = Vec::with_capacity(indices.len());
+    for &index in indices {
+        compact.push(u16::try_from(index).ok()?);
+    }
+    Some(compact)
+}
+
 struct Geometry {
     finish: MeshFinish,
     v: gpu::Buffer,
     i: gpu::Buffer,
+    index_format: gpu::IndexFormat,
     n: u32,
     pieces: venue::Pieces,
     design: Option<Box<practicals::Design>>,
@@ -616,12 +636,18 @@ impl Geometry {
         .upload(d)
     }
 
+    fn bind(&self, r: &mut gpu::RenderPass) {
+        r.set_vertex_buffer(0, self.v.slice(..));
+        r.set_index_buffer(self.i.slice(..), self.index_format);
+    }
+
     fn clone_primitive(&self) -> Self {
         debug_assert!(self.design.is_none());
         Self {
             finish: self.finish,
             v: self.v.clone(),
             i: self.i.clone(),
+            index_format: self.index_format,
             n: self.n,
             pieces: Default::default(),
             design: None,
@@ -928,8 +954,7 @@ impl Instances {
             {
                 continue;
             }
-            r.set_vertex_buffer(0, m.v.slice(..));
-            r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
+            m.bind(r);
             r.draw_indexed(0..m.n, 0, range.clone());
         }
     }
@@ -2936,6 +2961,15 @@ fn skydome(d: &gpu::Device, q: &gpu::Queue) -> gpu::TextureView {
 mod tests {
     use super::*;
     use crate::game::Game;
+
+    #[test]
+    fn compact_triangle_indices_keep_the_last_vertex_and_never_wrap() {
+        let ids = [65_535, 0, 1, 1, 2, 65_535];
+        let compact = compact_indices(65_536, &ids).unwrap();
+        assert_eq!(compact.into_iter().map(u32::from).collect::<Vec<_>>(), ids);
+        assert!(compact_indices(65_537, &[0, 1, 65_536]).is_none());
+        assert!(compact_indices(3, &[0, 1, 65_536]).is_none());
+    }
 
     fn test_room(scene: u32) -> RoomKey {
         RoomKey {

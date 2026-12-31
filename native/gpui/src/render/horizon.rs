@@ -653,8 +653,7 @@ impl Horizon {
             strip.visible(planes, bend, moving, detail, |indices, far| {
                 let mesh = if far { simple.unwrap() } else { m };
                 if bound != Some(far) {
-                    r.set_vertex_buffer(0, mesh.v.slice(..));
-                    r.set_index_buffer(mesh.i.slice(..), gpu::IndexFormat::Uint32);
+                    mesh.bind(r);
                     bound = Some(far);
                 }
                 r.draw_indexed(0..mesh.n, 0, indices);

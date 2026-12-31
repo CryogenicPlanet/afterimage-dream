@@ -74,11 +74,9 @@ impl Spillways {
                 r.set_pipeline(pipeline);
                 r.set_bind_group(0, bindings, &[]);
                 r.set_vertex_buffer(1, data.slice(..));
-                r.set_vertex_buffer(0, wash.v.slice(..));
-                r.set_index_buffer(wash.i.slice(..), gpu::IndexFormat::Uint32);
+                wash.bind(r);
                 r.draw_indexed(0..wash.n, 0, 0..1);
-                r.set_vertex_buffer(0, mesh.v.slice(..));
-                r.set_index_buffer(mesh.i.slice(..), gpu::IndexFormat::Uint32);
+                mesh.bind(r);
                 bound = true;
             }
             r.draw_indexed(0..mesh.n, 0, range);

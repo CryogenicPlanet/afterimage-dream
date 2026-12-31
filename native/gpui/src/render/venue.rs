@@ -449,8 +449,7 @@ impl Instances {
             groups.visible(index, view, |indices, rows| {
                 if !bound {
                     let m = &meshes[&self.draws[index].0];
-                    r.set_vertex_buffer(0, m.v.slice(..));
-                    r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
+                    m.bind(r);
                     bound = true;
                 }
                 r.draw_indexed(indices, 0, rows);
@@ -478,8 +477,7 @@ impl Instances {
             groups.visible(index, view, |indices, rows| {
                 if !bound {
                     let m = &meshes[&self.draws[index].0];
-                    r.set_vertex_buffer(0, m.v.slice(..));
-                    r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
+                    m.bind(r);
                     bound = true;
                 }
                 r.draw_indexed(indices, 0, rows);
@@ -511,8 +509,7 @@ impl Instances {
                 }
                 if !bound {
                     let m = &meshes[&self.draws[index].0];
-                    r.set_vertex_buffer(0, m.v.slice(..));
-                    r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
+                    m.bind(r);
                     bound = true;
                 }
                 r.draw_indexed(indices, 0, rows);
@@ -544,8 +541,7 @@ impl Instances {
                 }
                 if !bound {
                     let m = &meshes[&self.draws[index].0];
-                    r.set_vertex_buffer(0, m.v.slice(..));
-                    r.set_index_buffer(m.i.slice(..), gpu::IndexFormat::Uint32);
+                    m.bind(r);
                     bound = true;
                 }
                 r.draw_indexed(indices, 0, rows);
