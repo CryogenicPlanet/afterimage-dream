@@ -368,8 +368,15 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
     if style==118u {p=guttered(p,uv.y,f.eye_time.w);}
     if style==150u {p=sloshed(p,local,m);}
     if style==148u {p=parted(p);}
-    if (style==113u || style==114u) && m[3].y>-.01 && m[3].y<.05 && dot(c0.xyz,c0.xyz)<.004 {
-        p=strewn(p,m[3].xyz,f.eye_time.w);
+    let dropped=m[3].y>-.01 && m[3].y<.05 && dot(c0.xyz,c0.xyz)<.004;
+    var aloft=Adrift(vec3f(0.),vec3f(0.,1.,0.),0.);
+    if (style==113u || style==114u || style==156u) && dropped {
+        let at=m[3].xyz;
+        if style!=113u {aloft=adrift(at);}
+        if style==114u {p=at+aloft.by+spun(p-at,aloft.axis,aloft.angle);}
+        // The shade stays on the floor and spreads as its petal rises.
+        if style==156u {p+=vec3f(aloft.by.x,0.,aloft.by.z)+(p-at)*(6.*aloft.by.y);}
+        p=strewn(p,at,f.eye_time.w);
     }
     if style==105u && m[3].y>3. {p=rattled(p,local,f.eye_time.w);}
     // Tulle lying on the ground.
@@ -393,11 +400,13 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
     let b=cross(c2.xyz,c0.xyz);
     let c=cross(c0.xyz,c1.xyz);
     var n=(a*vertex.n.x+b*vertex.n.y+c*vertex.n.z)*select(1.,-1.,dot(a,c0.xyz)<0.);
+    if style==114u {n=spun(n,aloft.axis,aloft.angle);}
     p=landmarkMotion(p,motion,true);
     n=landmarkMotion(n,motion,false);
     if motion.w==SHUTTLE {p+=motion.xyz*shuttle();}
     if motion.w<=LEGS {p=driven(p,motion);}
     var surface_uv=uv;
+    if style==156u {surface_uv.y/=pow(1.+6.*max(aloft.by.y,0.),.5);}
     if fitted {
         // x follows the longest side, in metres.
         if form>=0. {side=vec3f(length(c0.xyz),length(c1.xyz),length(c2.xyz));}
