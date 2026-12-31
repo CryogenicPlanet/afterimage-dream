@@ -62,11 +62,27 @@ fn known(p:vec3f,n:vec3f)->vec3f {
     let wide=clamp(uvw,1.02/size,1.-1.02/size);
     let back=textureSampleLevel(bounce,tiles,wide,1.).rgb;
     let day=textureSampleLevel(direct,tiles,wide,1.).rgb;
+    if f.air.x>0. {
+        let sun_bounce=day*day*(3.8+2.6*f.air.x)*vec3f(1.06,1.01,.93);
+        return f.weather.x*(near*(.08+.86*facing)+4.6*back*back)+f.air.x*sun_bounce
+            +vec3f(.019,.017,.024);
+    }
     return f.weather.x*(near*(.08+.86*facing)+4.6*back*back)+3.8*f.air.x*day*day
         +vec3f(.019,.017,.024);
 }
 fn dusk(d:vec3f)->vec3f {
     let up=smoothstep(-.06,.62,d.y);
+    if f.air.x>0. {
+        let day=f.air.x;
+        let night=mix(vec3f(.30,.215,.30),vec3f(.075,.088,.205),up)*(1.-day)*(1.-day);
+        let sun=f.moon.xyz;
+        let near=saturate(.5+.5*dot(d,sun));
+        let n4=near*near*near*near;
+        let warm=vec3f(1.15,.82,.48)*n4*(.35+.75*(1.-day))*saturate(f.moon.w*55.);
+        let blue=mix(vec3f(.95,1.08,1.22),vec3f(.20,.46,1.05),up);
+        let sky=night+(blue+warm)*(day*mix(1.10,1.65,day));
+        return sky*mix(vec3f(1.),f.sky_tint.rgb,.7)*smoothstep(-.32,.02,d.y);
+    }
     let sky=mix(vec3f(.30,.215,.30),vec3f(.075,.088,.205),up)+f.air.x*vec3f(.46,.60,.78);
     return sky*mix(vec3f(1.),f.sky_tint.rgb,.7)*smoothstep(-.32,.02,d.y);
 }

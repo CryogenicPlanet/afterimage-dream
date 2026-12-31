@@ -465,6 +465,21 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
 
     // Emissive lamps, glowing cabin windows, and distant train panes.
     if v.satin > 0.01 {
+        if f.air.x > 0. {
+            // Turn vehicle headlamps, boat cabins and train windows off by noon,
+            // leaving reflective glass/chrome lit by the day sky instead of neon glow.
+            let lamp_on = 1. - smoothstep(0.20, 0.78, f.air.x);
+            var glow = base * v.satin * lamp_on;
+            if kind == TL_BOAT && part == 2u {
+                glow *= 0.72 + 0.55 * smoothstep(0.1, 0.85, v.uv.y);
+            }
+            let r_day = reflect(-eye, n);
+            let fres = 0.08 + 0.72 * pow(1. - saturate(abs(dot(n, eye))), 4.0);
+            let unlit = base * 0.14 * town_light(vec3f(0.), n, up, sunlit(v.p, n), 1.0)
+                + roof_sky(r_day, up) * fres * 0.85;
+            let combined = glow + unlit * (1. - lamp_on);
+            return floor_pack(v, vec4f(outdoor_air(v, combined), 1.));
+        }
         var glow = base * v.satin * mix(1.0, 0.25, f.air.x);
         if kind == TL_BOAT && part == 2u {
             // Subtle warm cabin glow with dark interior depth gradient.
@@ -492,11 +507,23 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let lamp_rim = gas_hue() * length(field) * fresnel * 3.8 * night;
         let sky_rim = sky_r * fresnel * select(0.14, 0.55, part == 7u); // wet umbrella sheen
         lit += lamp_rim + sky_rim;
+        if f.air.x > 0. {
+            // Crisp sun edge and sky wrap so townspeople read as solid sunlit
+            // figures in daylight rather than flat black silhouettes.
+            let back_sun = pow(saturate(dot(-eye, f.moon.xyz) * 0.5 + 0.5), 2.5);
+            let sun_rim = key_colour() * fresnel * (0.18 + 0.55 * back_sun) * vis * f.air.x;
+            let day_fill = base * (0.14 + 0.22 * saturate(dot(n, up))) * vec3f(0.45, 0.56, 0.76) * f.air.x;
+            lit += sun_rim + day_fill + sky_r * fresnel * 0.18 * f.air.x;
+        }
     } else if kind == TL_CAR {
         let is_glass = part == 7u;
         let spec_gloss = select(1. - rough, 0.94, is_glass);
         let glints = lamp_glints(v, n, eye, max(0.05, rough), metal);
-        let spec = sky_r * (0.06 + 0.82 * fresnel) * spec_gloss + glints * (0.45 + 0.8 * metal);
+        var spec = sky_r * (0.06 + 0.82 * fresnel) * spec_gloss + glints * (0.45 + 0.8 * metal);
+        if f.air.x > 0. {
+            let h_sun = normalize(eye + f.moon.xyz);
+            spec += key_colour() * pow(saturate(dot(n, h_sun)), mix(180., 28., rough)) * vis * spec_gloss * 0.65 * f.air.x;
+        }
         if is_glass {
             // Dark reflective auto glass with a faint warm interior dash bounce.
             lit = vec3f(0.012, 0.018, 0.028) + spec * 1.15 + vec3f(0.035, 0.020, 0.008) * night;
@@ -508,17 +535,38 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let self_warm = gas_hue() * 0.24 * night * (0.4 + 0.6 * saturate(dot(n, up) + 0.35));
         let glints = lamp_glints(v, n, eye, max(0.12, rough), metal);
         lit += base * self_warm + sky_r * (0.04 + 0.45 * fresnel) * (1. - rough) + glints * 0.5;
+        if f.air.x > 0. {
+            let h_sun = normalize(eye + f.moon.xyz);
+            lit += key_colour() * pow(saturate(dot(n, h_sun)), 48.) * (1. - rough) * vis * 0.45 * f.air.x;
+        }
     } else if kind == TL_BIRD {
         // Dark crisp silhouette against moonlit clouds with a silver moon edge + warm town under-glow.
-        let moon_rim = vec3f(0.45, 0.60, 0.88) * pow(saturate(dot(n, f.moon.xyz)), 2.0) * 0.35;
-        let under_glow = gas_hue() * saturate(-dot(n, up)) * 0.14 * night;
-        lit = base * 0.6 + moon_rim + under_glow;
+        if f.air.x > 0. {
+            let sun_rim = key_colour() * pow(saturate(dot(n, f.moon.xyz)), 1.8) * 0.36;
+            let day_sky = overhead() * (0.55 + 0.65 * saturate(dot(n, up)));
+            let night_bird = base * 0.6 + vec3f(0.45, 0.60, 0.88) * pow(saturate(dot(n, f.moon.xyz)), 2.0) * 0.35
+                + gas_hue() * saturate(-dot(n, up)) * 0.14 * night;
+            lit = mix(night_bird, base * (0.45 + day_sky) + sun_rim, f.air.x);
+        } else {
+            let moon_rim = vec3f(0.45, 0.60, 0.88) * pow(saturate(dot(n, f.moon.xyz)), 2.0) * 0.35;
+            let under_glow = gas_hue() * saturate(-dot(n, up)) * 0.14 * night;
+            lit = base * 0.6 + moon_rim + under_glow;
+        }
     } else if kind == TL_TRAIN {
         // Distant dark coach body catches subtle moon/sky sheen.
-        lit = base * (vec3f(0.04, 0.05, 0.08) + vec3f(0.16, 0.22, 0.34) * saturate(dot(n, f.moon.xyz))) + sky_r * fresnel * 0.16;
+        if f.air.x > 0. {
+            let night_train = base * (vec3f(0.04, 0.05, 0.08) + vec3f(0.16, 0.22, 0.34) * saturate(dot(n, f.moon.xyz))) + sky_r * fresnel * 0.16;
+            let day_train = base * town_light(vec3f(0.), n, up, vis, 1.0) + sky_r * fresnel * 0.30;
+            lit = mix(night_train, day_train, f.air.x);
+        } else {
+            lit = base * (vec3f(0.04, 0.05, 0.08) + vec3f(0.16, 0.22, 0.34) * saturate(dot(n, f.moon.xyz))) + sky_r * fresnel * 0.16;
+        }
     } else {
         // Cyclist: same crisp lamp rim and metallic bike sheen.
         lit += gas_hue() * length(field) * fresnel * 3.0 * night + sky_r * fresnel * (0.12 + 0.5 * metal);
+        if f.air.x > 0. {
+            lit += key_colour() * fresnel * 0.38 * vis * f.air.x;
+        }
     }
 
     lit *= mix(vec3f(1.), f.sky_tint.rgb, 0.73);
@@ -716,7 +764,8 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let r2 = dot(v.local.xy, v.local.xy);
         if r2 >= 1.0 { discard; }
         let soft = pow(1. - smoothstep(0.08, 1.0, r2), 1.45);
-        let alpha = soft * v.tint.a * (1. - 0.35 * f.air.x);
+        let day_boost = select(1. - 0.35 * f.air.x, mix(1., 1.15, f.air.x), f.air.x > 0.);
+        let alpha = min(0.88, soft * v.tint.a * day_boost);
         return vec4f(vec3f(0.004, 0.004, 0.007), alpha);
     }
 

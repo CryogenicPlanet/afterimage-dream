@@ -114,17 +114,24 @@ fn heavens(d:vec3f)->vec3f {
     }
     var light=vec3f(0.);
     if day>0. {
-        let blue=mix(mix(vec3f(.80,1.02,1.26),vec3f(.17,.41,.86),1.-exp(-7.*y)),
-            vec3f(.040,.165,.46),1.-exp(-2.1*y));
+        // Rich azure zenith down to a clean sunlit horizon, warmed toward the
+        // sun by Mie forward scattering (stronger at golden hour and low sun).
+        let blue=mix(mix(vec3f(.86,.98,1.16),vec3f(.15,.42,.92),1.-exp(-6.5*y)),
+            vec3f(.032,.155,.52),1.-exp(-2.1*y));
         // Higher air is lit over a shorter path, so the zenith stays blue.
         let low=1./(max(0.,sun.y)+.045+.12*day);
         let path=low*(1.+2.4*(1.-day)*(1.-day))*mix(1.,.26,1.-exp(-4.5*y))-.9;
-        let passed=exp(-vec3f(.050,.128,.262)*max(0.,path));
+        let passed=exp(-vec3f(.048,.132,.280)*max(0.,path));
         let near=saturate(.5+.5*dot(d,sun));
-        let glow=pow(near,9.)*exp(-4.*y);
-        light=blue*mix(passed,vec3f(dot(passed,vec3f(.3,.5,.2))),.25*(1.-glow))*(.72+.28*near)
-            +vec3f(1.35,1.16,.94)*passed*(.10*pow(near,20.)+.24*pow(near,160.)+.30*glow*(1.-day));
-        light*=day*(1.45-.45*day);
+        let n4=near*near*near*near;
+        let glow=n4*n4*near*exp(-3.6*y);
+        let low_sun=1.-smoothstep(.12,.68,sun.y);
+        let golden=mix(.45,1.35,low_sun)+1.15*(1.-day);
+        let sun_scatter=vec3f(1.55,1.16,.76)*passed*(.16*pow(near,12.)+.34*pow(near,96.)+.42*glow*golden);
+        let warm_belt=vec3f(1.18,.78,.46)*passed*exp(-5.5*y)*n4*(.28*low_sun+.48*(1.-day));
+        light=blue*mix(passed,vec3f(dot(passed,vec3f(.3,.5,.2))),.22*(1.-glow))*(.76+.24*near)
+            +sun_scatter+warm_belt;
+        light*=day*(1.35-.35*day);
     }
     var col=night*(1.-day)*(1.-day)+light;
     let rise=1.-exp(-3.6*y);
@@ -137,10 +144,13 @@ fn heavens(d:vec3f)->vec3f {
 fn overhead()->vec3f {
     let day=f.air.x;
     let night=vec3f(.0093,.0207,.0716)*(1.-day)*(1.-day);
-    let path=(1./(max(0.,f.moon.y)+.045+.12*day))*(1.+2.4*(1.-day)*(1.-day))*.268-.9;
-    let blue=vec3f(.057,.195,.509)*exp(-vec3f(.050,.128,.262)*max(0.,path));
-    return mix(night+blue*(.86+.14*f.moon.y)*day*(1.45-.45*day),
-        pow(f.zenith.rgb,vec3f(2.2)),f.zenith.w*.973);
+    var sky=night;
+    if day>0. {
+        let path=(1./(max(0.,f.moon.y)+.045+.12*day))*(1.+2.4*(1.-day)*(1.-day))*.268-.9;
+        let blue=vec3f(.046,.182,.540)*exp(-vec3f(.048,.132,.280)*max(0.,path));
+        sky+=blue*(.86+.14*f.moon.y)*day*(1.35-.35*day);
+    }
+    return mix(sky,pow(f.zenith.rgb,vec3f(2.2)),f.zenith.w*.973);
 }
 // What a long column of air adds to a view in this direction. By day it has
 // the colour of the horizon behind it. At night the whole vault lights it.
@@ -151,6 +161,11 @@ fn air_light(d:vec3f)->vec3f {
     let source=saturate(f.moon.w*55.);
     let n2=near*near;
     let n4=n2*n2;
+    if day>0. {
+        let low_sun=1.-smoothstep(.15,.70,f.moon.y);
+        let mie=(vec3f(.44,.32,.18)*n4+vec3f(.68,.46,.22)*n4*n4*n2)*source*(.72+.55*low_sun+.45*(1.-day));
+        return mix(overhead()*3.4,heavens(level),.48+.52*day)*mix(.72,.74,day)+mie*day;
+    }
     let warm=mix(vec3f(.10,.092,.105),vec3f(.55,.40,.26),day)*source*n4*n4*n2;
     return mix(overhead()*4.2,heavens(level),.42+.58*day)*mix(.72,.80,day)+warm*(.32+.68*day);
 }
@@ -162,9 +177,13 @@ fn sun_across(ahead:vec2f)->vec3f {
 }
 fn key_colour()->vec3f {
     let day=f.air.x;
+    let src=saturate(f.moon.w*55.);
+    if day<=0. {return vec3f(.185,.225,.34)*src;}
     let path=1./(max(0.,f.moon.y)+.05+.1*day);
-    let sun=vec3f(1.25,1.12,.98)*exp(-vec3f(.045,.115,.235)*(path-.9));
-    return (mix(vec3f(.185,.225,.34),sun,smoothstep(0.,.42,day)))*saturate(f.moon.w*55.);
+    let airmass=max(0.,path-.88)+1.85*(1.-day)*(1.-day);
+    let sun=vec3f(3.35,2.95,2.42)*exp(-vec3f(.055,.150,.330)*airmass);
+    let strength=smoothstep(0.,.18,day)*mix(.62,1.,day);
+    return mix(vec3f(.185,.225,.34),sun,strength)*src;
 }
 fn mountain_light(d:vec3f,u:f32,y:f32,air:vec3f)->vec3f {
     let day=f.air.x;
@@ -192,10 +211,18 @@ fn mountain_light(d:vec3f,u:f32,y:f32,air:vec3f)->vec3f {
     let height=r*max(0.,y);
     let tone=b.y;
     let rock=mix(vec3f(.060,.058,.064),vec3f(.225,.205,.190),tone*tone);
-    let pasture=mix(vec3f(.030,.044,.022),vec3f(.085,.088,.042),tone);
+    var pasture=mix(vec3f(.030,.044,.022),vec3f(.085,.088,.042),tone);
+    var forest=vec3f(.010,.019,.017)*(.6+.9*tone);
+    var powder=mix(vec3f(.80,.86,.94),vec3f(.50,.68,.80),.55*a.w)*(.80+.34*tone);
+    if day>0. {
+        // Under sun, snow is white so sky ambient supplies the blue shadow;
+        // alpine timber warms out of its blue night tint into pine green.
+        pasture=mix(pasture,mix(vec3f(.038,.056,.020),vec3f(.115,.118,.042),tone),day);
+        forest=mix(forest,vec3f(.018,.036,.014)*(.6+.9*tone),day);
+        powder=mix(powder,mix(vec3f(.90,.91,.92),vec3f(.68,.76,.86),.42*a.w)*(.84+.28*tone),day);
+    }
     var ground=mix(pasture,rock,smoothstep(.55,1.05,height+.6*(1.-n.y)));
-    ground=mix(ground,vec3f(.010,.019,.017)*(.6+.9*tone),b.z);
-    let powder=mix(vec3f(.80,.86,.94),vec3f(.50,.68,.80),.55*a.w)*(.80+.34*tone);
+    ground=mix(ground,forest,b.z);
     ground=mix(ground,powder,a.z);
 
     // The sky above, the bright horizon on each side and light returned by
@@ -203,7 +230,7 @@ fn mountain_light(d:vec3f,u:f32,y:f32,air:vec3f)->vec3f {
     let flat=vec3f(ahead.x,0.,ahead.y);
     let world=vec3f(-ahead.y,0.,ahead.x)*n.x+vec3f(0.,n.y,0.)+flat*n.z;
     let ambient=country_sky(world,normalize(d))*open*open;
-    var lit=ground*(ambient+key_colour()*facing*1.25);
+    var lit=ground*(ambient+key_colour()*facing*mix(1.25,1.02,day));
     // Snow is grained: it returns some light towards a low sun behind it.
     lit+=a.z*key_colour()*seen*pow(saturate(dot(normalize(d),f.moon.xyz)),6.)*.10*(1.-n.y);
     let lamps=pow(f.lamps.rgb,vec3f(2.2))*b.w*(1.-day)*(1.-day)*f.foothills.z*3.2;
@@ -213,9 +240,9 @@ fn mountain_light(d:vec3f,u:f32,y:f32,air:vec3f)->vec3f {
     let drift=panorama(u*3.+f.eye_time.w*f.clouds.y*.35,2116.,CLOUD_ROWS,.42+.5*y).x;
     let rise=max(.02,height);
     let haze=f.air.y*(.34+.66*f.air.y);
-    let clear=.17*haze*r*(1.-exp(-rise/1.5))*1.5/rise;
+    let clear=.17*haze*r*(1.-exp(-rise/1.5))*1.5/rise*select(1.,mix(1.,.62,day),day>0.);
     let bank=smoothstep(.34,.0,height-.55*(drift-.45))*smoothstep(3.2,8.,r);
-    let mist=haze*bank*(.10+.028*r);
+    let mist=haze*bank*(.10+.028*r)*select(1.,mix(1.,.65,day),day>0.);
     let through=exp(-vec3f(.80,1.,1.32)*clear-mist);
     return lit*through+lamps*mix(through,vec3f(1.),.3)+air*(1.-through)*(1.+.22*bank);
 }
@@ -331,9 +358,10 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     let forward=pow(saturate(mu),9.);
     let bank=smoothstep(.0,.045,d.y);
     let faint=smoothstep(0.,.10,cover);
+    let ckey=select(key,key*mix(1.,.48,day),day>0.);
 
     let ice=(smoothstep(.36,.95,high.x)*.42+smoothstep(.52,1.,high.y)*.22)*bank*faint*(.45+.8*cover);
-    let silk=air*.55+sky*.9+key*(.16+.75*forward+1.2*pow(saturate(mu),60.));
+    let silk=air*.55+sky*.9+ckey*(.16+.75*forward+1.2*pow(saturate(mu),60.));
     let col=mix(behind,silk,saturate(ice));
 
     // The bake holds the cover at which this ray first meets a cloud.
@@ -350,9 +378,11 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     let lining=(pow(saturate(mu),14.)*1.6+pow(saturate(mu),110.)*6.)*exp(-mass*20.);
     // The last colour of the day still reaches the side turned to the west.
     let west=heavens(normalize(vec3f(-f.moon.x,.12*flat,-f.moon.z)));
+    let belly_sky=select(sky*(.35+1.25*body.y)+air*.20,
+        sky*(.58+1.15*body.y)+air*(.28+.18*day),day>0.);
     let light=weather_cloud_light(d,bearing,mass,body.y,sides,
-        key*(lit*(.85+.9*forward)+lining)
-        +sky*(.35+1.25*body.y)+air*.20
+        ckey*(lit*(.85+.9*forward)+lining*select(1.,1.15,day>0.))
+        +belly_sky
         +west*dot(away,sides)*.55*(1.-day)
         +pow(f.lamps.rgb,vec3f(2.2))*(1.-body.y)*exp(-3.6*d.y)*.055*f.foothills.z*(1.-day)*(1.-day));
     let clear=exp(-.050*f.air.y/(d.y+.035));

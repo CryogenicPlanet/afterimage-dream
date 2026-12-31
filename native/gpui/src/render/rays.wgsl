@@ -103,7 +103,11 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
             let far=length(to);
             let shade=clamp(.72*l.core,.2,.85);
             if far<=shade+near+.02 || clear_way(start,to/far,near,far-shade) {
-                light=harmonic(chosen*(total/weight)*(.90*f.weather.x),toward);
+                var outdoor_dim=1.;
+                if f.air.x>0. && f.scene.x==0. && l.at.z<-8.2 {
+                    outdoor_dim=1.-smoothstep(.22,.82,f.air.x);
+                }
+                light=harmonic(chosen*(total/weight)*(.90*f.weather.x*outdoor_dim),toward);
             }
         }
     }
@@ -157,8 +161,25 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
         open=saturate(hit.distance/.75);
         arriving=hit.colour*known(start+dir*hit.distance,hit.normal);
     }
-    let h=harmonic(min(arriving,vec3f(3.)),dir);
+    let h=harmonic(min(arriving,vec3f(select(3.,5.5,f.air.x>0.))),dir);
     light=Harmonics(light.shape+h.shape,light.tint+h.tint);
+    // Direct sunlight through open windows, garden doors and onto the terrace.
+    if f.air.x>0. && f.moon.w>0. {
+        let day=f.air.x;
+        let sun=f.moon.xyz;
+        let su=chance(vec2f(id.xy),4.);
+        let sr=sqrt(su.x)*.016;
+        let sdir=normalize(sun+basis(sun)*vec3f(sr*cos(6.283185*su.y),sr*sin(6.283185*su.y),0.));
+        let ndl=dot(n,sdir);
+        if ndl>0. && clear_way(start,sdir,near,80.) {
+            let path=1./(max(0.,sun.y)+.05+.1*day);
+            let airmass=max(0.,path-.88)+1.85*(1.-day)*(1.-day);
+            let scol=vec3f(5.2,4.45,3.45)*exp(-vec3f(.055,.150,.330)*airmass)
+                *smoothstep(0.,.18,day)*mix(.55,1.,day)*saturate(f.moon.w*55.);
+            let sh=harmonic(scol*ndl*mix(vec3f(1.),f.sky_tint.rgb,.55),sdir);
+            light=Harmonics(light.shape+sh.shape,light.tint+sh.tint);
+        }
+    }
     let z=(f.vp*vec4f(p,1.)).w;
     textureStore(canvas,id.xy,0,light.shape);
     textureStore(canvas,id.xy,1,vec4f(light.tint,z,open));

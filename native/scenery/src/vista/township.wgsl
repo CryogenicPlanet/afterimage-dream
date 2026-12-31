@@ -108,6 +108,15 @@ fn town_light(field:vec3f,n:vec3f,up:vec3f,visible:f32,open:f32)->vec3f {
     let sky=mix(vec3f(.040,.045,.072),vec3f(.108,.146,.265),lift)+vec3f(.052,.043,.070)*quarter*quarter;
     let night=sky*open+vec3f(.36,.50,.76)*moon*saturate(f.moon.w*55.);
     let lamps=lamp_hue*(saturate(dot(n,field))+.13*length(field))*7.4;
+    if day>0. {
+        // Cool sky shadow fill above, warm sunlit stone bounce from below, and
+        // true solar colour so golden hour and noon both carve crisp relief.
+        let cool_sky=mix(vec3f(.14,.21,.36),vec3f(.26,.42,.72),lift)*open;
+        let street_bounce=vec3f(.26,.22,.17)*(1.-lift)*(.40+.60*open)+vec3f(.18,.15,.11)*quarter*quarter*open;
+        let noon=cool_sky+street_bounce+key_colour()*1.08*moon;
+        let lamp_fade=(1.-day)*(1.-day);
+        return mix(night,noon,day)+lamps*lamp_fade;
+    }
     let noon=mix(vec3f(.17,.18,.19),vec3f(.29,.37,.50),lift)*open+vec3f(1.78,1.60,1.32)*moon;
     return mix(night+lamps,noon,day);
 }
@@ -141,9 +150,15 @@ fn window_sky(r:vec3f)->vec3f {
     let ridge=ridge_sample(vec2f(az,height));
     let glow=exp(-1.9*distance(r,f.moon.xyz))*saturate(f.moon.w*55.);
     let night=mix(vec3f(.165,.108,.190),vec3f(.045,.065,.160),smoothstep(0.,.38,r.y))+vec3f(.30,.24,.32)*glow;
-    let sky=mix(night,vec3f(.52,.72,.96),f.air.x);
     let flat=smoothstep(-.024,.023,r.y);
     let open=mix(flat,ridge.a,smoothstep(0.,.034,f.sky_tint.w));
+    if f.air.x>0. {
+        let day_sky=heavens(normalize(vec3f(r.x,max(.015,r.y),r.z)))*.95+key_colour()*.25*glow;
+        let sky=mix(night,day_sky,f.air.x);
+        let street=mix(vec3f(.030,.029,.052),vec3f(.16,.20,.26),f.air.x);
+        return mix(street,sky,open);
+    }
+    let sky=mix(night,vec3f(.52,.72,.96),f.air.x);
     return mix(mix(vec3f(.030,.029,.052),vec3f(.20,.26,.34),f.air.x),sky,open);
 }
 
@@ -172,7 +187,8 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
     hue*=dye;
     let awake=select(a>.60,kind<5u,shop);
     var level=select(.18+1.05*c*c*c+.42*smoothstep(.93,1.,c),.55+.50*c,shop);
-    level=select(level,.34,screen)*(1.-.93*day);
+    let day_off=select(1.-.93*day,1.-smoothstep(.25,.82,day),day>0.);
+    level=select(level,.34,screen)*day_off;
     let depth=select(3.1+1.3*e,4.6,shop);
     let still=.012+.020*c;
 
@@ -783,7 +799,7 @@ fn glazed_tower(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)-
     let lit_floor=lobby || (office>.52 && unit>.12);
     var room=room_light(p+vec2f((fract(id.x*.34)-.5)*3.*pitch.x,0.),s,1.6*pitch.x,-.5*pitch.y+.1,.5*pitch.y-.35,suite,0u,pixel);
     let cold=mix(vec3f(1.,.66,.40),vec3f(.62,.82,1.),step(.45,grain(suite+4.)));
-    let level=select(.010,.30+.55*unit,lit_floor)*(1.-.93*f.air.x);
+    let level=select(.010,.30+.55*unit,lit_floor)*select(1.-.93*f.air.x,1.-smoothstep(.25,.82,f.air.x),f.air.x>0.);
     let far=(.5*pitch.y-.35-p.y)/select(s.y,.0001,abs(s.y)<.0001);
     let ceiling=p+s*far;
     let strip=select(0.,facade_line((fract(ceiling.x*.62)-.5)*1.6,.07,aa)*step(far,5.),s.y>0.)*fine;
@@ -822,7 +838,7 @@ fn entrance(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Tow
     let h=-.016*sunk-.012*seam+.010*proud(panel+.06,aa);
     let relief=carve(n,dpdx(v.p),dpdy(v.p),dpdx(h),dpdy(h),1.2);
     let timber=base*(.66+.5*fibres(q*vec2f(53.,6.)))*(1.-.6*seam);
-    let hall=vec3f(1.,.62,.30)*pow(max(f.lamps.rgb,vec3f(.02)),vec3f(.3))*(.34+.42*fract(seed*17.))*(1.-.93*f.air.x);
+    let hall=vec3f(1.,.62,.30)*pow(max(f.lamps.rgb,vec3f(.02)),vec3f(.3))*(.34+.42*fract(seed*17.))*select(1.-.93*f.air.x,1.-smoothstep(.25,.82,f.air.x),f.air.x>0.);
     let view=normalize(v.p-f.eye_time.xyz);
     let bars=max(facade_line(fract((q.x+q.y)*7.)-.5,.045,aa*7.),facade_line(fract((q.x-q.y)*7.)-.5,.045,aa*7.))*fine;
     let gleam=window_sky(reflect(view,n))*(.05+.7*pow(1.-saturate(-dot(view,n)),4.));
@@ -838,6 +854,10 @@ fn roof_sky(r:vec3f,up:vec3f)->vec3f {
     let h=saturate(dot(r,up));
     let glow=exp(-1.9*distance(r,f.moon.xyz))*saturate(f.moon.w*55.);
     let night=mix(vec3f(.155,.105,.170),vec3f(.020,.034,.098),smoothstep(0.,.62,h))+vec3f(.42,.42,.52)*glow;
+    if f.air.x>0. {
+        let day_sky=mix(vec3f(.58,.74,.92),vec3f(.16,.38,.82),smoothstep(0.,.62,h))+key_colour()*.22*glow;
+        return mix(night,day_sky,f.air.x);
+    }
     return mix(night,vec3f(.46,.63,.84),f.air.x);
 }
 
@@ -946,7 +966,8 @@ fn roofing(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town
     let moon=(pow(lobe,26.)*.15+pow(lobe,150.)*.8*wet)*gloss*tone*visible*saturate(f.moon.w*55.);
     let open=smoothstep(-.3,.45,dot(n,up));
     var lit=pigment*town_light(field,relief,up,visible,.55+.45*open);
-    lit+=mirror*(1.-.5*f.air.x)+vec3f(.62,.76,1.)*moon*(.4+.6*open);
+    let spec_tint=select(vec3f(.62,.76,1.),mix(vec3f(.62,.76,1.),key_colour()*.68,f.air.x),f.air.x>0.);
+    lit+=mirror*select(1.-.5*f.air.x,mix(1.,.82,f.air.x),f.air.x>0.)+spec_tint*moon*(.4+.6*open);
     let snow=smoothstep(.2,.75,dot(n,up))*f.weather.y;
     return Town(mix(lit,vec3f(.19,.21,.29)*2.,snow*.8),mix(pigment,vec3f(.6),snow*.8),relief);
 }
@@ -1129,7 +1150,8 @@ fn steeple(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town
     let edge=pow(1.-saturate(dot(relief,eye)),4.);
     let lobe=saturate(dot(relief,normalize(eye+f.moon.xyz)));
     var lit=pigment*town_light(field,relief,up,visible,1.)+roof_sky(r,up)*(.05+.6*edge);
-    lit+=vec3f(.62,.76,1.)*(pow(lobe,22.)*.22+pow(lobe,140.)*.8)*visible*saturate(f.moon.w*55.);
+    let spire_tint=select(vec3f(.62,.76,1.),mix(vec3f(.62,.76,1.),key_colour()*.68,f.air.x),f.air.x>0.);
+    lit+=spire_tint*(pow(lobe,22.)*.22+pow(lobe,140.)*.8)*visible*saturate(f.moon.w*55.);
     // The church is floodlit from the gallery at its foot.
     let flood=step(6.,v.satin)*exp(-y*.62)*(.35+.65*abs(dot(flat,east)))*(1.-.97*f.air.x);
     lit+=pigment*gas_hue()*flood*1.15;
@@ -1238,7 +1260,7 @@ fn dial(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
     }
     ink=max(ink,proud(d-.075,aa));
     let rim=proud(.945*r-d,aa);
-    let glow=pow(max(base,vec3f(.02)),vec3f(.62))*(.95-.38*d/r+.08*(fibres(p*9.)-.5))*(1.-.86*f.air.x);
+    let glow=pow(max(base,vec3f(.02)),vec3f(.62))*(.95-.38*d/r+.08*(fibres(p*9.)-.5))*select(1.-.86*f.air.x,1.-smoothstep(.25,.85,f.air.x),f.air.x>0.);
     let light=town_light(field,n,up,visible,1.);
     let face=glow*1.25+vec3f(.55,.53,.48)*light;
     var lit=mix(face,vec3f(.018)*light+glow*.05,ink);
@@ -1265,7 +1287,7 @@ fn louvres(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town
     let pitch=.155;
     let k=fract(p.y/pitch);
     let fine=1.-smoothstep(.04,.13,pixel);
-    let light=gas_hue()*(1.-.94*f.air.x)*(.55+.45*smoothstep(.0,.6*tall,p.y));
+    let light=gas_hue()*select(1.-.94*f.air.x,1.-smoothstep(.25,.82,f.air.x),f.air.x>0.)*(.55+.45*smoothstep(.0,.6*tall,p.y));
     let board=vec3f(.085,.070,.058)*(.7+.6*fibres(vec2f(p.x*3.,floor(p.y/pitch)*7.)))
         *(town_light(field,normalize(n+up*.8),up,visible,.7)+light*.55*(1.-k));
     let gap=mix(.30,1.-smoothstep(.26,.34+aa*4.,k),fine);
@@ -1325,6 +1347,8 @@ fn quay_stone(v:Varying)->vec3f {
 fn paved_ground(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
     let path=paved_share(v,loam(v.intrinsic.xz*.73).x);
     var land=Land(vec3f(0.),vec3f(0.),n);
+    var wall_mask=0.;
+    var wall_lit=vec3f(0.);
     if path<.999 {land=land_light(v,base,n,pixel);}
     if path>0. {
         // Setts on the level, coursed rubble where the bank is walled.
@@ -1337,12 +1361,46 @@ fn paved_ground(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
         if wall>0. {
             let q=vec2f(select(v.intrinsic.x,v.intrinsic.z,abs(dot(n,east))>abs(dot(n,south))),v.intrinsic.y);
             let rubble=vec3f(.27,.245,.215);
-            paved.lit=mix(paved.lit,embankment(v,q,rubble,n,pixel)*(1.-f.air.x),wall);
+            let emb=embankment(v,q,rubble,n,pixel);
+            wall_lit=emb;
+            wall_mask=wall*path;
+            paved.lit=mix(paved.lit,emb*(1.-f.air.x),wall);
             paved.albedo=mix(paved.albedo,rubble,wall);
         }
         land=Land(mix(land.lit,paved.lit,path),mix(land.albedo,paved.albedo,path),normalize(mix(land.normal,paved.normal,path)));
     }
-    return countryside(v,under_sky(v,35u,land.lit,land.albedo,land.normal,n),base,n,pixel);
+    var shaded=under_sky(v,35u,land.lit,land.albedo,land.normal,n);
+    if f.air.x>0. && path>0. {
+        let day=f.air.x;
+        let street_mask=path*(1.-wall_mask/max(path,1e-5));
+        if street_mask>0. {
+            // Wet granite setts and standing rain puddles mirror the daylight sky
+            // and catch crisp solar specular glints (setts() only returns night light).
+            let p=v.intrinsic.xz;
+            let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
+            let eye=normalize(f.eye_time.xyz-v.p);
+            let settle=fibres(p*.41+5.)*.46+fibres(p*1.13+17.)*.36+fibres(p*3.1)*.18;
+            let level=mix(.34,.46,.55+.45*f.fabric.y);
+            let channel=exp(-pow((v.uv.x-2.98)/.13,2.));
+            let puddle=smoothstep(-.004,.025,level-settle+.30*channel-.10*smoothstep(3.25,3.30,v.uv.x))*(1.-f.weather.y);
+            let damp=max(puddle,smoothstep(-.20,0.,level-settle));
+            let film=mix(.45*damp+.18,1.,puddle);
+            let flat=normalize(mix(land.normal,up,.55*(1.-puddle)));
+            let ray=reflect(-eye,flat);
+            let grazing=.028+.88*pow(1.-saturate(dot(flat,eye)),5.);
+            let occluded=1.+.62*clamp(v.uv.y,-1.,0.);
+            let sky_ref=roof_sky(ray,up)*grazing*film*mix(.32,.92,puddle)*occluded;
+            let sun_h=normalize(eye+f.moon.xyz);
+            let sun_spec=key_colour()*pow(saturate(dot(land.normal,sun_h)),mix(28.,220.,puddle))*film*sunlit(v.p,n)*.55;
+            shaded+=(sky_ref+sun_spec)*day*street_mask*mix(vec3f(1.),f.sky_tint.rgb,.73);
+        }
+        if wall_mask>0. {
+            // Keep the carved mossy rubble courses on the quay wall under daylight
+            // instead of overwriting them with flat albedo in under_sky.
+            shaded=mix(shaded,wall_lit,wall_mask*day);
+        }
+    }
+    return countryside(v,shaded,base,n,pixel);
 }
 
 // What every piece of the town starts from.

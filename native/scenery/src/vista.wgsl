@@ -341,7 +341,12 @@ fn river_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,uv:vec2f,metric:mat2x2f)->
     }
     let foam=(1.-smoothstep(.009,.067+pixel*.21,abs(depth-.052-.051*capillary)))*smoothstep(.48,.78,wind);
     let visibility=sunlit(v.p,n);
-    let transmittance=riverBed(v,normal,n,view,base,depth,pixel,visibility,tide);
+    var transmittance=riverBed(v,normal,n,view,base,depth,pixel,visibility,tide);
+    if f.air.x>0. {
+        // Sunlit alpine river scatter: clean emerald-turquoise depth instead of midnight ink.
+        let water_scatter=vec3f(.032,.118,.152)*f.air.x*(.42+.58*visibility)*(1.-.45*shore);
+        transmittance+=water_scatter*mix(vec3f(1.),f.sky_tint.rgb,.5);
+    }
     let nl=dot(normal,f.moon.xyz);
     let lobe=1.-saturate(dot(ray,f.moon.xyz));
     let disk=max(.004,f.moon.w);
@@ -356,15 +361,16 @@ fn river_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,uv:vec2f,metric:mat2x2f)->
     let hot=exp(-lobe/(.002+variance));
     let fragment=abs(cap.w)*.123+abs(swellPeak.w)*.48;
     let facets=smoothstep(.72,1.23,fragment)*clamp(f.flow.y,0.,1.);
-    let auric=vec3f(1.,.69,.49);
+    let auric=select(vec3f(1.,.69,.49),mix(vec3f(1.,.69,.49),key_colour()*.55,f.air.x),f.air.x>0.);
     let sparkle=(auric*spec+vec3f(1.,.91,.83)*hot*facets*(10.+31.*facets))*
         saturate(f.moon.w*52.)*visibility*smoothstep(-.01,.13,nl)*(.13+.87*f.air.x);
-    let lights=pow(f.lamps.rgb,vec3f(2.2))*max(v.uv.y,0.)*.025;
+    let lights=pow(f.lamps.rgb,vec3f(2.2))*max(v.uv.y,0.)*.025*select(1.,1.-f.air.x,f.air.x>0.);
     var lamps=vec3f(0.);
     if f.scene.z<.5 && pixel<.26 {
         lamps=quayLights(v,normal,view,n,pixel)*(1.-smoothstep(.14,.26,pixel));
     }
-    let caustic=vec3f(.42,.58,.66)*(.08*foam+.64*froth+water.z*water.z*.58*smoothstep(.5,1.41,-swellPeak.w))*(.43+capillary);
+    let foam_tint=select(vec3f(.42,.58,.66),mix(vec3f(.42,.58,.66),vec3f(.72,.80,.88)+key_colour()*.18*visibility,f.air.x),f.air.x>0.);
+    let caustic=foam_tint*(.08*foam+.64*froth+water.z*water.z*.58*smoothstep(.5,1.41,-swellPeak.w))*(.43+capillary);
     let sheen=mix(transmittance,image,min(1.,fresnel))*(1.-.42*shore);
     return sheen+lamps+sparkle+lights+caustic;
 }
@@ -418,9 +424,15 @@ fn bridge_light(v:Varying,albedo:vec3f,n:vec3f,pixel:f32)->vec3f {
     let film=smoothstep(.30,.72,wet*.5+.5*fibres(p*vec2f(1.3,.8)+4.));
     let relief=normalize(n+(vec3f(wet,.5,fibres(p*7.7))-.5)*.05*(1.-film)*(1.-smoothstep(.04,.18,pixel)));
     let edge=pow(1.-saturate(dot(eye,relief)),5.);
-    let glints=lamp_glints(v,relief,eye,mix(.13,.02,film),.03)*(.35+.65*film);
+    let glints=lamp_glints(v,relief,eye,mix(.13,.02,film),.03)*(.35+.65*film)*select(1.,1.-f.air.x,f.air.x>0.);
+    var sun_glint=vec3f(0.);
+    if f.air.x>0. {
+        let half_v=normalize(eye+f.moon.xyz);
+        let spec=pow(saturate(dot(relief,half_v)),mix(28.,180.,film));
+        sun_glint=key_colour()*spec*film*sunlit(v.p,n)*.45*f.air.x;
+    }
     return albedo*town_light(lantern_field(v)*1.8,relief,up,sunlit(v.p,n),1.)*(1.-.35*film)
-        +glints+roof_sky(reflect(-eye,relief),up)*(.03+.8*edge)*(.3+.7*film);
+        +glints+sun_glint+roof_sky(reflect(-eye,relief),up)*(.03+.8*edge)*(.3+.7*film);
 }
 
 fn redwood(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
@@ -526,6 +538,17 @@ fn treetops(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
 }
 // Light from the whole sky on a slope, as mountain_light sees it.
 fn country_sky(n:vec3f,view:vec3f)->vec3f {
+    if f.air.x>0. {
+        let day=f.air.x;
+        // Keep sky shadow fill rich cobalt-blue yet well below direct sun so
+        // alpine peaks and valley forests read with real sunlit relief.
+        let above=overhead()*mix(5.4,1.45,day);
+        let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
+        let turned=saturate(.42-.58*dot(n.xz,flat));
+        let back=heavens(normalize(vec3f(-view.x,.10,-view.z)))*turned*(1.-.75*day);
+        let bounce=vec3f(.085,.082,.068)*day*(1.-.45*saturate(n.y));
+        return (above*(.45+.75*n.y)+back*.85)*(1.9-1.05*day)+bounce;
+    }
     let above=overhead()*mix(5.4,3.,f.air.x);
     let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
     let turned=saturate(.42-.58*dot(n.xz,flat));
@@ -572,38 +595,77 @@ fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3
         let right=vec3f(-flat.y,0.,flat.x);
         let toward=vec3f(-flat.x,0.,-flat.y);
         let crown=normalize(-right*tree.x*.85+toward*.55+vec3f(0.,.42,0.));
-        let green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),tree.z)*(.45+1.05*tree.y);
+        var green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),tree.z)*(.45+1.05*tree.y);
+        var lod_green=vec3f(.016,.028,.017);
+        if f.air.x>0. {
+            green=mix(green,mix(vec3f(.020,.042,.015),vec3f(.048,.074,.024),tree.z)*(.45+1.05*tree.y),f.air.x);
+            lod_green=mix(lod_green,vec3f(.024,.046,.016),f.air.x);
+        }
         // Under one pixel the trees become the average of the same stand.
         let lod=smoothstep(.55,1.3,pixel*r/504.);
         let cover=mix(tree.w,.93*wood,lod);
         shade=mix(1.,.34,wood);
-        ground=mix(ground*shade,mix(green,vec3f(.016,.028,.017),lod),cover);
+        ground=mix(ground*shade,mix(green,lod_green,lod),cover);
         normal=normalize(mix(normal,mix(crown,normal,lod),cover));
     }
     // Snow on the highest crests.
     let snow=smoothstep(104.,128.,h+44.*(patchy-.5)-70.*steep+f.weather.y*110.);
-    ground=mix(ground,vec3f(.66,.73,.84),snow);
+    let snow_col=select(vec3f(.66,.73,.84),mix(vec3f(.66,.73,.84),vec3f(.86,.88,.90),f.air.x),f.air.x>0.);
+    ground=mix(ground,snow_col,snow);
 
     let sky=v.params.y;
     let key=key_colour()*min(v.params.z,sunlit(v.p,n))*max(0.,dot(normal,f.moon.xyz));
-    return ground*(country_sky(normal,view)*sky*sky+key*1.25)*f.sky_tint.rgb;
+    return ground*(country_sky(normal,view)*sky*sky+key*select(1.25,mix(1.25,1.02,f.air.x),f.air.x>0.))*f.sky_tint.rgb;
 }
 // The fringe of trees that outskirts.rs plants on each crest, in the light and
 // colours of the forest below it.
 fn spruce_light(v:Varying,n:vec3f,view:vec3f)->vec3f {
-    let green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),v.params.z)*(.45+1.05*v.uv.y);
-    let key=key_colour()*(.35+.65*max(0.,dot(n,f.moon.xyz)));
+    var green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),v.params.z)*(.45+1.05*v.uv.y);
+    var key=key_colour()*(.35+.65*max(0.,dot(n,f.moon.xyz)));
+    if f.air.x>0. {
+        green=mix(green,mix(vec3f(.020,.042,.015),vec3f(.048,.074,.024),v.params.z)*(.45+1.05*v.uv.y),f.air.x);
+        key=key_colour()*mix(.35+.65*max(0.,dot(n,f.moon.xyz)),.16+.88*max(0.,dot(n,f.moon.xyz)),f.air.x);
+    }
     return green*(country_sky(n,view)+key)*f.sky_tint.rgb;
 }
 
 // Moon, sun and the open sky over anything that grows or lies on the land.
 fn under_sky(v:Varying,style:u32,night:vec3f,albedo:vec3f,relief:vec3f,n:vec3f)->vec3f {
     let day=f.air.x;
-    if style==39u {return night*(1.-day*.93);}
+    if style==39u {
+        if day>0. {
+            let off=1.-smoothstep(.25,.82,day);
+            let glass=vec3f(.24,.30,.38)+key_colour()*.18*saturate(dot(n,f.moon.xyz));
+            return night*off+glass*day*.55;
+        }
+        return night*(1.-day*.93);
+    }
     var lit=night;
     let terrain=style==35u;
     let sky=select(1.,v.params.y,terrain);
     let visible=min(sunlit(v.p,n),select(1.,v.params.z,terrain));
+    if day>0. {
+        // Retire the night lighting completely by noon and replace it with
+        // directional sun, cool sky shadow fill and sunlit leaf translucency.
+        if terrain {
+            lit*=mix(vec3f(.21,.29,.46),vec3f(1.),sky*sky);
+        }
+        let neon=smoothstep(.13,.52,max(lit.r,max(lit.g,lit.b)));
+        lit*=mix(.63+.37*visible,1.,neon);
+        lit*=(1.-day)*(1.-.45*day);
+        let sky_fill=mix(vec3f(.13,.17,.24),vec3f(.26,.42,.72),.5+.5*relief.y)*sky*(.55+.45*sky);
+        let bounce_fill=vec3f(.14,.12,.09)*(1.-.5*saturate(relief.y))*sky;
+        let sun_direct=key_colour()*visible*saturate(dot(relief,f.moon.xyz))*1.05;
+        let indirect=select(albedo,albedo*(.44+.78*saturate(v.local.y)),style==37u);
+        var day_lit=indirect*(sky_fill+bounce_fill+sun_direct);
+        if style==37u {
+            // Sunlight filtering through leaves and foliage crowns.
+            let view=normalize(v.p-f.eye_time.xyz);
+            let through=pow(saturate(dot(view,f.moon.xyz)),3.)*visible;
+            day_lit+=indirect*key_colour()*vec3f(.95,1.15,.55)*through*.38;
+        }
+        return (lit+day*day_lit)*mix(vec3f(1.),f.sky_tint.rgb,.73);
+    }
     // Occluded valleys keep a cool skylight fill. Soft local contact
     // from trees and masonry is independent of this long-range pass.
     if terrain {
