@@ -167,6 +167,10 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     // whole it would only crust over her face.
     let clad=held && aims[i].at.y>.95 && look.clock.y>6.5;
     if clad && astray<7. && astray>select(4.,1.6,firm) {return;}
+    // On her head the skin says it all. Drops pressed through it and strands
+    // beside her cheeks would only be lumps on her face.
+    if look.clock.z>0. && look.clock.y>6.5 && distance(centre,look.head.xyz)<.25
+        && (firm || centre.y<look.head.y+.02) {return;}
     let alone=1.-smoothstep(.16,.42,full);
     let n=vec3f(a.x.w,a.y.w,a.z.w);
     let edge=length(n);
@@ -582,6 +586,9 @@ fn froth(p:vec3f,air:f32,pixel:f32)->f32 {
     let turned=max(length(dpdx(r)),length(dpdy(r)));
     if z>=NONE || z>=wall {discard;}
 
+    let low=1.-smoothstep(.15,.75,p.y-look.origin.y);
+    let hers=look.clock.z*max(max(own.w,low),step(distance(p,look.head.xyz),.26));
+    let near_head=1.-smoothstep(.13,.24,distance(p,look.head.xyz));
     var through=vec3f(0.);
     let lod=clamp(log2(max(1.,wide)),0.,5.);
     for(var c=0;c<3;c++) {
@@ -593,14 +600,30 @@ fn froth(p:vec3f,air:f32,pixel:f32)->f32 {
         textureSampleLevel(scene,smoothly,glance,clamp(log2(max(1.,wider)),0.,5.)).rgb,mirrored.sure);
     // Right before the eye a glint is too far out of focus to be bright.
     let focus=smoothstep(.12,1.3,z);
-    let polish=lamplight(mirror)+(strips(r,turned)*19.+flames(p,r,turned)*1100.)*focus;
+    var polish=lamplight(mirror)+(strips(r,turned)*mix(19.,5.,hers)+flames(p,r,turned)*1100.)*focus;
+    // Her hem lies almost flat and would throw a whole window back at once.
+    polish/=1.+hers*mix(.10,1.4,low)*bright(polish);
     through+=flames(q,out,turn)*30.*focus;
 
     let clear=exp(-CLEAR*depth);
     let wine=exp(-vec3f(1.5,30.,24.)*bulk.g);
     // A trace of the room scattered back by a thick body of it.
     let milk=surroundings(n,6.)*vec3f(.07,.24,.30)*(1.-exp(-7.*depth));
-    var light=mix(through*clear*wine+milk,polish,fresnel);
+    var lit=through*clear*wine+milk;
+    // The currents inside her blur what lies behind and scatter some of the
+    // light back. That, and not a mirror, is what shows the shape of a face.
+    let across_view=normalize(cross(i,vec3f(0.,1.,0.)));
+    let key=normalize(.75*cross(across_view,i)-.55*across_view-.60*i);
+    let form=normalize(mix(n,own.xyz,own.w));
+    let facing=saturate(-dot(form,i));
+    let lamp=saturate(dot(form,key));
+    // One bend is enough for a blur, and unlike two it never breaks into facets.
+    let beyond_her=onto(q+within*1.5).xy;
+    let blurred=textureSampleLevel(scene,smoothly,clamp(beyond_her,vec2f(.02),vec2f(.98)),5.).rgb;
+    let room=surroundings(form,6.);
+    let soft=blurred*clear*(.18+.62*facing*facing)+(room*vec3f(.62,.88,1.)+.05)*(.06+mix(.75,1.25,near_head)*lamp*lamp);
+    lit=mix(lit,soft,hers*mix(mix(.34,.72,low),.88,near_head));
+    var light=mix(lit,polish,fresnel);
     // White only where the water is breaking up.
     let pixel=z*distance(ray(v.uv),ray(v.uv+vec2f(0.,1./f.screen.y)));
     let air=smoothstep(.10,.80,saturate(bulk.b*22.));
