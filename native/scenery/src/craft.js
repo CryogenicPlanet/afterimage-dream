@@ -668,56 +668,113 @@ function drape(finish,profile,{gap=0,folds=7,depth=.03,gather=.15,panels=Math.ma
     plan();
     // Millimetres are enough for full-size cloth and keep the design small.
     const grain=widest>.4?1e3:1e4,round=v=>Math.round(v*grain)/grain;
-    const hang=slack=>sections.map(([y,w,d,x,z])=>{
-        const v=(keys[0][0]-y)/height,open=(gaps[0]+(gaps[1]-gaps[0])*v)*Math.PI/180;
-        // Keep every fold wider than it is deep, even where the cloth narrows.
-        const pitch=(flat?2*w:(TAU-open)*Math.sqrt(w*d))/Math.max(1,folds);
-        const amp=slack*Math.min(depth,.27*pitch,.3*height,flat?1:.4*Math.min(w,d));
-        // Only a cut wider than both its ends holds a belly. Cones and canopies stay taut.
-        const [a,b,r]=[keys[0],keys[n],[y,w,d]].map(k=>Math.sqrt(k[1]*k[2]));
-        const belly=puff===undefined&&taut&&panels>2?r*Math.min(.085,.6/panels)*ease(2.5*(1-Math.max(a,b)/r)):0;
-        const warp=s=>(1.1*Math.sin(2*s+1.3)+.5*v*Math.sin(s+.4))/Math.max(4,folds);
-        return Array.from({length:total+1},(_,i)=>{
-            // Vary fold widths by sliding the samples, which stay on the crests.
-            const q=free?i/total:i%total/total,s=TAU*q,p=folds*s;
-            const u=q+(folds?(warp(s)-warp(0))/TAU:0),j=seams.findIndex(k=>k>i),k=seams[j-1];
-            const start=.12+.12*Math.sin(2*s+.8),calm=free?.5+.5*ease(Math.min(q,1-q)*Math.max(1,folds)):1;
-            const wave=folds?(Math.sin(p)+.2*Math.sin(2*p+.6))*(.8+.2*Math.sin(3*s+.5)):0;
-            const amount=amp*calm*(gather+(1-gather)*ease((v-start)/(1-start)))*wave;
-            // No two panels are cut or filled quite alike.
-            const c=j>0?Math.PI*(i-k)/(seams[j]-k):0,lean=.12*Math.sin(3.1*j+6*v)*Math.sin(2*c);
-            const fill=belly*(1+.18*Math.sin(2.4*j+5*v))*(Math.sin(c)**.8+lean)+(puff??0)*Math.sin(Math.PI*v)*Math.sin(c);
-            const out=amount+slack*fill;
-            // A hanging hem may ripple up but the trough must not drive
-            // its binding or the inside layer through a supporting floor.
-            const pad=Math.max(0,(lining?1.5:.9)*thickness-.019);
-            const lift=keys[n][0]===0 && at[1]===0 && !angles
-                ? Math.max(pad-y,.3*amount*v**3) : .3*amount*v**3;
-            if(flat)return [x+w*(2*u-1),y+lift,z+out].map(round);
-            const a=free?open/2+(TAU-open)*u:TAU*u+Math.PI/2;
-            const sin=Math.sin(a),cos=Math.cos(a),scale=out/Math.hypot(d*sin,w*cos);
-            return [x+sin*(w+scale*d),y+lift,z+cos*(d+scale*w)].map(round);
-        });
-    });
-    const sub=(a,b)=>a.map((v,k)=>v-b[k]),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
-    const cross=(a,b)=>a.map((_,k)=>a[(k+1)%3]*b[(k+2)%3]-a[(k+2)%3]*b[(k+1)%3]);
+    const endR=Math.max(Math.sqrt(keys[0][1]*keys[0][2]),Math.sqrt(keys[n][1]*keys[n][2]));
+    const pad=Math.max(0,(lining?1.5:.9)*thickness-.019),floor=keys[n][0]===0 && at[1]===0 && !angles;
+    const puffVal=puff??0,foldSpan=Math.max(1,folds),warpDiv=Math.max(4,folds);
+    const w0a=1.1*Math.sin(1.3),w0b=Math.sin(.4);
+    const hang=slack=>{
+        const grid=new Array(sections.length);
+        for(let rowIdx=0;rowIdx<sections.length;rowIdx++){
+            const [y,w,d,x,z]=sections[rowIdx];
+            const v=(keys[0][0]-y)/height,open=(gaps[0]+(gaps[1]-gaps[0])*v)*Math.PI/180;
+            // Keep every fold wider than it is deep, even where the cloth narrows.
+            const pitch=(flat?2*w:(TAU-open)*Math.sqrt(w*d))/foldSpan;
+            const amp=slack*Math.min(depth,.27*pitch,.3*height,flat?1:.4*Math.min(w,d));
+            // Only a cut wider than both its ends holds a belly. Cones and canopies stay taut.
+            const r=Math.sqrt(w*d);
+            const belly=puff===undefined&&taut&&panels>2?r*Math.min(.085,.6/panels)*ease(2.5*(1-endR/r)):0;
+            const w0=folds?(w0a+.5*v*w0b)/warpDiv:0;
+            const puffRow=puffVal?puffVal*Math.sin(Math.PI*v):0;
+            const v3=v**3,row=new Array(total+1);
+            let seamIdx=0;
+            for(let i=0;i<=total;i++){
+                while(seamIdx<=panels&&seams[seamIdx]<=i)seamIdx++;
+                const j=seamIdx<=panels?seamIdx:-1,k=j>0?seams[j-1]:0;
+                // Vary fold widths by sliding the samples, which stay on the crests.
+                const q=free?i/total:i%total/total,s=TAU*q;
+                let u=q,amount=0;
+                if(folds){
+                    const p=folds*s;
+                    u=q+((1.1*Math.sin(2*s+1.3)+.5*v*Math.sin(s+.4))/warpDiv-w0)/TAU;
+                    const start=.12+.12*Math.sin(2*s+.8),calm=free?.5+.5*ease(Math.min(q,1-q)*foldSpan):1;
+                    const wave=(Math.sin(p)+.2*Math.sin(2*p+.6))*(.8+.2*Math.sin(3*s+.5));
+                    amount=amp*calm*(gather+(1-gather)*ease((v-start)/(1-start)))*wave;
+                }
+                // No two panels are cut or filled quite alike.
+                let fill=0;
+                if(belly||puffRow){
+                    const c=j>0?Math.PI*(i-k)/(seams[j]-k):0,sc=Math.sin(c);
+                    if(belly)fill=belly*(1+.18*Math.sin(2.4*j+5*v))*(sc**.8+.12*Math.sin(3.1*j+6*v)*Math.sin(2*c));
+                    if(puffRow)fill+=puffRow*sc;
+                }
+                const dist=amount+slack*fill;
+                // A hanging hem may ripple up but the trough must not drive
+                // its binding or the inside layer through a supporting floor.
+                const lift=floor?Math.max(pad-y,.3*amount*v3):.3*amount*v3;
+                if(flat){row[i]=[round(x+w*(2*u-1)),round(y+lift),round(z+dist)];continue;}
+                const a=free?open/2+(TAU-open)*u:TAU*u+Math.PI/2;
+                const sin=Math.sin(a),cos=Math.cos(a),scale=dist?dist/Math.hypot(d*sin,w*cos):0;
+                row[i]=[round(x+sin*(w+scale*d)),round(y+lift),round(z+cos*(d+scale*w))];
+            }
+            grid[rowIdx]=row;
+        }
+        return grid;
+    };
     // Offset along the normals the native sheet will use.
-    const skin=(grid,by,loop)=>grid.map((row,j)=>row.map((p,i)=>{
-        const m=row.length-1,wrap=k=>loop?(k+m)%m:Math.min(m,Math.max(0,k));
-        const normal=cross(sub(row[wrap(i+1)],row[wrap(i-1)]),sub((grid[j+1]??row)[i],(grid[j-1]??row)[i]));
-        const scale=by/Math.hypot(...normal);
-        return p.map((v,k)=>v+scale*normal[k]);
-    }));
+    const skin=(grid,by,loop)=>{
+        const R=grid.length,C=grid[0].length,m=C-1,out=new Array(R);
+        for(let j=0;j<R;j++){
+            const row=grid[j],gp=grid[j+1]??row,gm=grid[j-1]??row,dst=new Array(C);
+            for(let i=0;i<C;i++){
+                const p=row[i],rp=row[loop?(i+1)%m:i<m?i+1:m],rm=row[loop?(i+m-1)%m:i>0?i-1:0];
+                const ax=rp[0]-rm[0],ay=rp[1]-rm[1],az=rp[2]-rm[2];
+                const bx=gp[i][0]-gm[i][0],by_=gp[i][1]-gm[i][1],bz=gp[i][2]-gm[i][2];
+                const nx=ay*bz-az*by_,ny=az*bx-ax*bz,nz=ax*by_-ay*bx;
+                const scale=by/Math.hypot(nx,ny,nz);
+                dst[i]=[round(p[0]+scale*nx),round(p[1]+scale*ny),round(p[2]+scale*nz)];
+            }
+            out[j]=dst;
+        }
+        return out;
+    };
     const cut=grid=>seams.slice(1).map((b,j)=>grid.map(row=>row.slice(seams[j],b+1)));
     // The native sheet rejects cloth that turns through itself.
     const sound=grid=>{
-        const sides=[skin(grid,-thickness/2),skin(grid,thickness/2)];
-        const up=grid.map((row,j)=>row.map((_,i)=>sub(sides[1][j][i],sides[0][j][i])));
-        return grid.slice(1).every((row,j)=>row.slice(1).every((_,i)=>
-            [[[j,i],[j,i+1],[j+1,i]],[[j+1,i],[j,i+1],[j+1,i+1]]].every(tri=>sides.every(side=>{
-                const [a,b,c]=tri.map(([y,x])=>side[y][x]),n=cross(sub(b,a),sub(c,a));
-                return tri.every(([y,x])=>dot(n,up[y][x])>.02*thickness*Math.hypot(...n));
-            }))));
+        const R=grid.length,C=grid[0].length,m=C-1,half=thickness/2,lim=.02*thickness;
+        const size=R*C*3,s0=new Float64Array(size),s1=new Float64Array(size),up=new Float64Array(size);
+        for(let j=0,o=0;j<R;j++){
+            const row=grid[j],gp=grid[j+1]??row,gm=grid[j-1]??row;
+            for(let i=0;i<C;i++,o+=3){
+                const p=row[i],rp=row[i<m?i+1:m],rm=row[i>0?i-1:0];
+                const ax=rp[0]-rm[0],ay=rp[1]-rm[1],az=rp[2]-rm[2];
+                const bx=gp[i][0]-gm[i][0],by=gp[i][1]-gm[i][1],bz=gp[i][2]-gm[i][2];
+                const nx=ay*bz-az*by,ny=az*bx-ax*bz,nz=ax*by-ay*bx;
+                const s=half/Math.hypot(nx,ny,nz),dx=s*nx,dy=s*ny,dz=s*nz;
+                const x0=p[0]-dx,y0=p[1]-dy,z0=p[2]-dz,x1=p[0]+dx,y1=p[1]+dy,z1=p[2]+dz;
+                s0[o]=x0;s0[o+1]=y0;s0[o+2]=z0;
+                s1[o]=x1;s1[o+1]=y1;s1[o+2]=z1;
+                up[o]=x1-x0;up[o+1]=y1-y0;up[o+2]=z1-z0;
+            }
+        }
+        const ok=(s,a,b,c)=>{
+            const ax=s[a],ay=s[a+1],az=s[a+2];
+            const e1x=s[b]-ax,e1y=s[b+1]-ay,e1z=s[b+2]-az;
+            const e2x=s[c]-ax,e2y=s[c+1]-ay,e2z=s[c+2]-az;
+            const nx=e1y*e2z-e1z*e2y,ny=e1z*e2x-e1x*e2z,nz=e1x*e2y-e1y*e2x;
+            const t=lim*Math.hypot(nx,ny,nz);
+            return nx*up[a]+ny*up[a+1]+nz*up[a+2]>t &&
+                   nx*up[b]+ny*up[b+1]+nz*up[b+2]>t &&
+                   nx*up[c]+ny*up[c+1]+nz*up[c+2]>t;
+        };
+        const stride=C*3;
+        for(let j=0;j<R-1;j++){
+            for(let i=0,k00=j*stride;i<C-1;i++,k00+=3){
+                const k01=k00+3,k10=k00+stride,k11=k10+3;
+                if(!(ok(s0,k00,k01,k10)&&ok(s1,k00,k01,k10)&&
+                     ok(s0,k10,k01,k11)&&ok(s1,k10,k01,k11)))return false;
+            }
+        }
+        return true;
     };
     // Relax the folds until every panel and its lining hold their shape.
     // A cut too abrupt to stretch keeps its plain, straight-sided form.
@@ -725,8 +782,9 @@ function drape(finish,profile,{gap=0,folds=7,depth=.03,gather=.15,panels=Math.ma
     const fit=slack=>{
         rows=hang(slack);
         outer=cut(rows);
-        inner=lining?cut(skin(rows,thickness,!free).map(row=>row.map(p=>p.map(round)))):[];
-        return outer.every(sound)&&inner.every(sound);
+        if(!outer.every(sound))return false;
+        inner=lining?cut(skin(rows,thickness,!free)):[];
+        return inner.every(sound);
     };
     // If the stretched pattern itself buckles, easing the pressure ten
     // times is expensive and can't repair the underlying cut.

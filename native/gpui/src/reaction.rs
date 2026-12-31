@@ -11,7 +11,7 @@ use glam::{Vec3, Vec3Swizzles};
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Reaction {
     pub(crate) at: Vec3,
-    who: Option<usize>,
+    pub(crate) who: Option<usize>,
     // Last heard origin. A falling guest and a report can be metres apart.
     report: Vec3,
     /// The reflex has its own clock so a volley cannot postpone movement.
@@ -150,12 +150,8 @@ impl Reaction {
             0.939 + 0.048 * breath
         } else if danger {
             let shield = self.level * (0.936 + 0.05 * breath - 0.080 * peek).min(1.);
-            let moving = if self.witnessed {
-                0.45 + 0.32 * self.level
-            } else {
-                shield * 0.84
-            };
-            shield + (moving - shield) * self.run
+            // It takes both arms to run.
+            shield + (0.12 - shield) * self.run
         } else {
             (0.70 + 0.12 * breath) * self.level
         };
@@ -208,11 +204,11 @@ impl Game {
     /// A sharp noise can carry behind an onlooker or through a nearby wall.
     /// A silent fall or ignition needs an unobstructed sight line.
     pub(crate) fn startle_at(&mut self, at: Vec3, loud: bool) {
-        self.startle_witnesses(at, loud, None, 0.);
+        self.startle_witnesses(at, loud, None, 0., 18.);
     }
     /// A blast is dangerous well beyond the people it knocks down.
     pub(crate) fn startle_blast(&mut self, at: Vec3, radius: f32) {
-        self.startle_witnesses(at, true, None, (1.4 * radius).clamp(3., 7.));
+        self.startle_witnesses(at, true, None, (1.4 * radius).clamp(3., 7.), 18.);
     }
 
     // A physical nudge can come from behind. Flinch on contact and take a
@@ -254,7 +250,11 @@ impl Game {
 
     pub(crate) fn startle_guest(&mut self, who: usize) {
         self.people[who].reaction = None;
-        self.startle_witnesses(self.people[who].cloth(), false, Some(who), 0.);
+        self.startle_witnesses(self.people[who].cloth(), false, Some(who), 0., 18.);
+    }
+    /// Somebody takes a knock. Whoever sees it from close enough jumps too.
+    pub(crate) fn startle_beside(&mut self, who: usize, reach: f32) {
+        self.startle_witnesses(self.people[who].cloth(), false, Some(who), 0., reach);
     }
 
     fn reaction_line(&self, eye: Vec3, at: Vec3) -> bool {
@@ -298,7 +298,14 @@ impl Game {
         p.notice.shock = Some((at.xz(), r.start + r.hold));
     }
 
-    fn startle_witnesses(&mut self, at: Vec3, loud: bool, who: Option<usize>, threat: f32) {
+    pub(crate) fn startle_witnesses(
+        &mut self,
+        at: Vec3,
+        loud: bool,
+        who: Option<usize>,
+        threat: f32,
+        reach: f32,
+    ) {
         let now = self.time();
         let range = if loud {
             18.
@@ -307,6 +314,7 @@ impl Game {
         } else {
             11.5
         };
+        let range = reach.min(range);
         for i in 0..CAST {
             let p = &self.people[i];
             if !self.alive(i) || p.frozen() || p.burning() || p.collapse > 0. {
@@ -1067,7 +1075,12 @@ mod tests {
                 } else if matches!(i, 4 | 20) {
                     if m.reaction.is_some_and(|r| r.fleeing) {
                         runs += 1;
-                        assert!(reach < 0.48, "runner {i} frame {frame}: {reach}");
+                        // Both elbows are bent and pump between hip and chin.
+                        let hands = pose.palms.map(|p| head.y - p.y);
+                        assert!(
+                            hands.iter().all(|&down| (0.02..0.8).contains(&down)),
+                            "runner {i} frame {frame}: {hands:?}"
+                        );
                     }
                 } else {
                     let off = wardrobe.sample(

@@ -77,12 +77,152 @@ impl Bounds {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Zone {
+    Shared = 0,
+    Ballroom = 1,
+    Kitchen = 2,
+    Suites = 3,
+    Garage = 4,
+    TerraceLow = 5,
+}
+
+#[derive(Clone, Copy)]
+enum ZoneVis {
+    Open,
+    Hidden,
+    One([Vec4; 5]),
+}
+
+fn zone_of(b: Bounds) -> Zone {
+    let lo = b.center - b.extent;
+    let hi = b.center + b.extent;
+    if lo.y < -0.5 {
+        return Zone::Shared;
+    }
+    if lo.x >= -9.84 && hi.x <= 9.84 && lo.z >= -7.84 && hi.z <= 8.84 && hi.y <= 7.60 {
+        Zone::Ballroom
+    } else if lo.x >= -24.5 && hi.x <= -10.14 && lo.z >= -7.86 && hi.z <= 8.86 && hi.y <= 5.22 {
+        Zone::Kitchen
+    } else if lo.x >= 10.14 && hi.x <= 24.5 && lo.z >= -7.86 && hi.z <= 8.86 && hi.y <= 5.22 {
+        Zone::Suites
+    } else if lo.x >= -24.5 && hi.x <= 24.5 && lo.z >= 9.14 && hi.z <= 17.5 && hi.y <= 5.22 {
+        Zone::Garage
+    } else if lo.x >= -24.5 && hi.x <= 24.5 && lo.z >= -17.5 && hi.z <= -8.14 && hi.y <= 4.35 {
+        Zone::TerraceLow
+    } else {
+        Zone::Shared
+    }
+}
+
+fn eye_zone(eye: Vec3, reflected_floor: bool) -> Option<Zone> {
+    let y = if reflected_floor { eye.y.abs() } else { eye.y };
+    if !(-0.2..4.35).contains(&y) {
+        return None;
+    }
+    if (-9.65..=9.65).contains(&eye.x) && (-7.65..=8.65).contains(&eye.z) {
+        Some(Zone::Ballroom)
+    } else if (-24.5..=-10.35).contains(&eye.x) && (-7.65..=8.65).contains(&eye.z) {
+        Some(Zone::Kitchen)
+    } else if (10.35..=24.5).contains(&eye.x) && (-7.65..=8.65).contains(&eye.z) {
+        Some(Zone::Suites)
+    } else if (-24.5..=24.5).contains(&eye.x) && (9.35..=17.5).contains(&eye.z) {
+        Some(Zone::Garage)
+    } else if (-24.5..=24.5).contains(&eye.x) && (-17.5..=-8.35).contains(&eye.z) {
+        Some(Zone::TerraceLow)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PortalDef {
+    a: Zone,
+    b: Zone,
+    /// Axis-aligned rectangle: `(min_corner, max_corner)` on a constant X or Z wall.
+    lo: Vec3,
+    hi: Vec3,
+}
+
+impl PortalDef {
+    fn other(self, from: Zone) -> Option<Zone> {
+        if self.a == from {
+            Some(self.b)
+        } else if self.b == from {
+            Some(self.a)
+        } else {
+            None
+        }
+    }
+
+    fn bounds(self) -> Bounds {
+        Bounds::new(self.lo, self.hi)
+    }
+
+    /// Build 5 inward-facing planes (4 eye-edge planes + portal wall plane)
+    /// for rays passing from `eye` through this portal rectangle.
+    /// Returns `None` if the portal is not visible inside `parent`.
+    /// Returns `Some(None)` if `eye` is too close to the portal plane to clip safely.
+    fn clip_planes(self, eye: Vec3, parent: &[Vec4]) -> Option<Option<[Vec4; 5]>> {
+        if !self.bounds().intersects(parent) {
+            return None;
+        }
+        let center = (self.lo + self.hi) * 0.5;
+        let x_wall = (self.hi.x - self.lo.x).abs() < 1e-4;
+        let (dist, normal, corners) = if x_wall {
+            let x = self.lo.x;
+            let s = if center.x > eye.x { 1. } else { -1. };
+            let n = Vec3::new(s, 0., 0.);
+            let corners = [
+                Vec3::new(x, self.lo.y, self.lo.z),
+                Vec3::new(x, self.lo.y, self.hi.z),
+                Vec3::new(x, self.hi.y, self.hi.z),
+                Vec3::new(x, self.hi.y, self.lo.z),
+            ];
+            ((x - eye.x).abs(), n, corners)
+        } else {
+            let z = self.lo.z;
+            let s = if center.z > eye.z { 1. } else { -1. };
+            let n = Vec3::new(0., 0., s);
+            let corners = [
+                Vec3::new(self.lo.x, self.lo.y, z),
+                Vec3::new(self.hi.x, self.lo.y, z),
+                Vec3::new(self.hi.x, self.hi.y, z),
+                Vec3::new(self.lo.x, self.hi.y, z),
+            ];
+            ((z - eye.z).abs(), n, corners)
+        };
+        if dist < 0.15 {
+            return Some(None);
+        }
+        let to_center = center - eye;
+        let mut out = [Vec4::ZERO; 5];
+        for i in 0..4 {
+            let a = corners[i] - eye;
+            let b = corners[(i + 1) & 3] - eye;
+            let mut pn = a.cross(b);
+            if pn.dot(to_center) < 0. {
+                pn = -pn;
+            }
+            let len = pn.length();
+            if len < 1e-6 {
+                return Some(None);
+            }
+            let pn = pn / len;
+            out[i] = pn.extend(-pn.dot(eye) + 0.01);
+        }
+        out[4] = normal.extend(-normal.dot(center) + 0.05);
+        Some(Some(out))
+    }
+}
+
 pub(super) struct Frustum {
     pub(super) planes: [Vec4; 7],
     pub(super) bend: Bend,
     w_plane: Vec4,
     focal_pixels: f32,
     ndc_step: Vec2,
+    zones: [ZoneVis; 6],
 }
 impl Frustum {
     pub fn new(view: &Frame, window: Option<[u32; 4]>) -> Self {
@@ -115,6 +255,160 @@ impl Frustum {
             w_plane: w,
             focal_pixels: view.screen[1] * view.screen[2] * 0.5,
             ndc_step: Vec2::new(1. / view.screen[0].max(1.), 1. / view.screen[1].max(1.)),
+            zones: [ZoneVis::Open; 6],
+        }
+    }
+
+    /// Build a frustum augmented with exact hotel doorway portal visibility.
+    /// Objects straddling walls (`Zone::Shared`) or above the north clerestory
+    /// remain unculled; interior rooms hidden behind solid walls are skipped.
+    pub fn with_hotel_portals(
+        view: &Frame,
+        window: Option<[u32; 4]>,
+        partition_closed: bool,
+        reflected_floor: bool,
+    ) -> Self {
+        let mut f = Self::new(view, window);
+        if f.bend.bend[2] != 0. {
+            return f;
+        }
+        let eye = view.eye_time.truncate();
+        let Some(start) = eye_zone(eye, reflected_floor) else {
+            return f;
+        };
+        let y_lo = |h: f32| if reflected_floor { -h } else { -0.15 };
+        let portals = [
+            // Ballroom <-> Kitchen (west arch at x = -10, z in [-2.2, 2.2], h = 3.49)
+            PortalDef {
+                a: Zone::Ballroom,
+                b: Zone::Kitchen,
+                lo: Vec3::new(-10.0, y_lo(3.65), -2.35),
+                hi: Vec3::new(-10.0, 3.65, 2.35),
+            },
+            // Ballroom <-> Suites (east arch at x = +10)
+            PortalDef {
+                a: Zone::Ballroom,
+                b: Zone::Suites,
+                lo: Vec3::new(10.0, y_lo(3.65), -2.35),
+                hi: Vec3::new(10.0, 3.65, 2.35),
+            },
+            // Ballroom <-> TerraceLow (central arch + side windows at z = -8)
+            PortalDef {
+                a: Zone::Ballroom,
+                b: Zone::TerraceLow,
+                lo: Vec3::new(-3.95, y_lo(5.95), -8.0),
+                hi: Vec3::new(3.95, 5.95, -8.0),
+            },
+            // Kitchen <-> TerraceLow (north arch at x = -21, z = -8)
+            PortalDef {
+                a: Zone::Kitchen,
+                b: Zone::TerraceLow,
+                lo: Vec3::new(-23.0, y_lo(3.45), -8.0),
+                hi: Vec3::new(-19.0, 3.45, -8.0),
+            },
+            // Suites <-> TerraceLow (north arch at x = +21, z = -8)
+            PortalDef {
+                a: Zone::Suites,
+                b: Zone::TerraceLow,
+                lo: Vec3::new(19.0, y_lo(3.45), -8.0),
+                hi: Vec3::new(23.0, 3.45, -8.0),
+            },
+            // Kitchen <-> Garage (south arch at x = -21, z = +9)
+            PortalDef {
+                a: Zone::Kitchen,
+                b: Zone::Garage,
+                lo: Vec3::new(-23.0, y_lo(3.45), 9.0),
+                hi: Vec3::new(-19.0, 3.45, 9.0),
+            },
+            // Suites <-> Garage (south arch at x = +21, z = +9)
+            PortalDef {
+                a: Zone::Suites,
+                b: Zone::Garage,
+                lo: Vec3::new(19.0, y_lo(3.45), 9.0),
+                hi: Vec3::new(23.0, 3.45, 9.0),
+            },
+            // Ballroom <-> Garage (lacquer partition at z = +9, open only when cut)
+            PortalDef {
+                a: Zone::Ballroom,
+                b: Zone::Garage,
+                lo: Vec3::new(-3.25, y_lo(3.25), 9.0),
+                hi: Vec3::new(3.25, 3.25, 9.0),
+            },
+        ];
+        let active = if partition_closed {
+            &portals[..7]
+        } else {
+            &portals[..]
+        };
+        let mut vis = [ZoneVis::Hidden; 6];
+        vis[Zone::Shared as usize] = ZoneVis::Open;
+        vis[start as usize] = ZoneVis::Open;
+        // From the terrace, rays looking up through the north clerestory can see
+        // the upper ballroom ceiling and chandeliers, so keep Ballroom open.
+        if start == Zone::TerraceLow {
+            vis[Zone::Ballroom as usize] = ZoneVis::Open;
+        }
+        let merge = |slot: &mut ZoneVis, next: Option<[Vec4; 5]>| {
+            *slot = match (*slot, next) {
+                (ZoneVis::Open, _) | (_, None) => ZoneVis::Open,
+                (ZoneVis::Hidden, Some(p)) => ZoneVis::One(p),
+                (ZoneVis::One(_), Some(_)) => ZoneVis::Open,
+            };
+        };
+        // Use the 6 view-frustum planes (exclude clip plane) when checking
+        // doorway visibility on floor reflections so floor-bounced portals pass.
+        let cam_planes: &[Vec4] = if reflected_floor {
+            &f.planes[..6]
+        } else {
+            &f.planes[..]
+        };
+        // Hop 1: portals adjacent to the eye's room.
+        let mut hop1: Vec<(Zone, Option<[Vec4; 5]>)> = Vec::new();
+        for &p in active {
+            let Some(next) = p.other(start) else {
+                continue;
+            };
+            if let Some(planes) = p.clip_planes(eye, cam_planes) {
+                merge(&mut vis[next as usize], planes);
+                hop1.push((next, planes));
+            }
+        }
+        // If TerraceLow opened Ballroom via clerestory, also check Ballroom's
+        // outgoing portals against the camera frustum.
+        if start == Zone::TerraceLow {
+            hop1.push((Zone::Ballroom, None));
+        }
+        // Hop 2: sightlines straight through an adjacent room (e.g. Terrace -> Kitchen -> Garage).
+        for (mid, mid_planes) in hop1 {
+            let mut combined = [Vec4::ZERO; 11];
+            let parent: &[Vec4] = if let Some(mp) = mid_planes {
+                combined[..6].copy_from_slice(&f.planes[..6]);
+                combined[6..11].copy_from_slice(&mp);
+                &combined[..]
+            } else {
+                cam_planes
+            };
+            for &p in active {
+                let Some(next) = p.other(mid) else {
+                    continue;
+                };
+                if next == start {
+                    continue;
+                }
+                if let Some(planes) = p.clip_planes(eye, parent) {
+                    merge(&mut vis[next as usize], planes);
+                }
+            }
+        }
+        f.zones = vis;
+        f
+    }
+
+    pub(super) fn sees_zone(&self, zone: Zone, b: Bounds) -> bool {
+        match self.zones[zone as usize] {
+            ZoneVis::Open => true,
+            ZoneVis::Hidden => false,
+            ZoneVis::One(ref planes) => b.intersects(planes),
         }
     }
 
@@ -154,6 +448,7 @@ impl Frustum {
             w_plane: w,
             focal_pixels: f32::MAX,
             ndc_step: Vec2::ZERO,
+            zones: [ZoneVis::Open; 6],
         }
     }
 
@@ -162,6 +457,23 @@ impl Frustum {
             (b.center, b.extent) = self.bend.bounds(b.center, b.extent);
         }
         b.intersects(&self.planes)
+    }
+
+    /// Frustum + north-wall portal test for outdoor horizon tiles/chunks.
+    /// Any tile strictly north of the north hotel wall and below the clerestory
+    /// sill (y <= 4.35) can only be seen through the TerraceLow doorway portal.
+    pub(super) fn sees_horizon(&self, b: Bounds) -> bool {
+        if !self.sees(b) {
+            return false;
+        }
+        if self.bend.bend[2] == 0.
+            && b.center.z + b.extent.z <= -8.35
+            && b.center.y + b.extent.y <= 4.35
+            && !self.sees_zone(Zone::TerraceLow, b)
+        {
+            return false;
+        }
+        true
     }
 
     /// True when every point of `b` lies strictly on the kept side of `clip`,
@@ -193,7 +505,7 @@ impl Frustum {
     // person() uses the posed palette directly, without the scenery fold.
     // clothDepth and clothPixel discard all fragments with dot(f.clip, p) < .002.
     pub fn sees_skin(&self, posed: Option<Bounds>) -> bool {
-        posed.is_none_or(|b| b.intersects(&self.planes))
+        posed.is_none_or(|b| b.intersects(&self.planes) && self.sees_zone(zone_of(b), b))
     }
 
     pub fn contains_skin(&self, posed: Option<Bounds>) -> bool {
@@ -213,6 +525,9 @@ impl Frustum {
         if self.planes[6].dot(b.center.extend(1.)) + self.planes[6].truncate().abs().dot(b.extent)
             < 0.002
         {
+            return false;
+        }
+        if !self.sees_zone(zone_of(b), b) {
             return false;
         }
         let w_c = self.w_plane.dot(b.center.extend(1.));
@@ -265,7 +580,10 @@ fn mid_axis(e: Vec3) -> f32 {
 fn emissive_style(params: [f32; 4]) -> bool {
     params[2] > 0.
         || (params[0] >= 0.
-            && matches!(params[3].round_ties_even() as u32, 4 | 10 | 40..=59 | 118 | 119))
+            && matches!(
+                params[3].round_ties_even() as u32,
+                4 | 10 | 40..=59 | 118 | 119
+            ))
 }
 
 #[derive(Default)]
@@ -274,10 +592,15 @@ pub(super) struct Pieces {
     silver: bool,
     other_receiver: bool,
     emissive: bool,
+    animated: bool,
 }
 impl Pieces {
     pub(super) fn is_rigid(&self) -> bool {
-        !self.local.is_empty()
+        !self.local.is_empty() && !self.animated
+    }
+
+    pub(super) fn is_compact_prop(&self) -> bool {
+        self.max_extent() <= 6.0
     }
 
     pub(super) fn max_extent(&self) -> f32 {
@@ -297,32 +620,61 @@ impl Pieces {
         let mut silver = false;
         let mut other_receiver = false;
         let mut emissive = false;
+        let mut animated = false;
         let mut sway = Vec3::ZERO;
-        let mut rigid = true;
         for v in &mesh.vertices {
             emissive |= v.params[2] > 0.
-                || matches!(v.params[3].round_ties_even() as u32, 4 | 10 | 40..=59 | 118 | 119);
+                || matches!(
+                    v.params[3].round_ties_even() as u32,
+                    4 | 10 | 40..=59 | 118 | 119
+                );
             match v.params[3] as u32 {
-                // scenery_motion() wind in local metres. Its Y term scales
-                // with V, which need not be normalized on an authored mesh.
+                // Conservative local displacement bounds matching scenery_motion()
+                // in material.wgsl and candle_flame_motion() in fire.wgsl.
                 112..=114 => sway = sway.max(Vec3::new(0.06, 0.015 * v.uv[1].abs(), 0.02)),
-                115..=118 | 120 => rigid = false,
+                115 => {
+                    animated = true;
+                    sway = sway.max(Vec3::new(0.01, 0.005, 0.01));
+                }
+                116 => {
+                    animated = true;
+                    sway = sway.max(Vec3::new(0.005, 0.015, 0.005));
+                }
+                117 => {
+                    animated = true;
+                    let u = v.uv[1].abs();
+                    sway = sway.max(Vec3::new(0.45 * u, 1.0 * u, 0.56 * u));
+                }
+                118 => {
+                    animated = true;
+                    let u = v.uv[1].abs();
+                    sway = sway.max(Vec3::new(
+                        0.015 * u * u + 0.005,
+                        0.01 * u + 0.005,
+                        0.015 * u * u + 0.005,
+                    ));
+                }
+                120 => {
+                    animated = true;
+                    sway = sway.max(Vec3::splat(0.06 * v.uv[1].abs()));
+                }
+                148 => sway = sway.max(Vec3::splat(0.10 * v.uv[1].abs().powi(2))),
                 123 => silver = true,
                 1 | 36 | 311 => other_receiver = true,
                 _ => {}
             }
         }
         let mut local = Vec::new();
-        if rigid {
-            let stride = Self::stride(mesh.indices.len() as u32);
-            for indices in mesh.indices.chunks(stride as usize) {
-                let mut lo = Vec3::splat(f32::INFINITY);
-                let mut hi = -lo;
-                for &i in indices {
-                    let p = Vec3::from_array(mesh.vertices[i as usize].position);
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                }
+        let stride = Self::stride(mesh.indices.len() as u32);
+        for indices in mesh.indices.chunks(stride as usize) {
+            let mut lo = Vec3::splat(f32::INFINITY);
+            let mut hi = -lo;
+            for &i in indices {
+                let p = Vec3::from_array(mesh.vertices[i as usize].position);
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+            if lo.is_finite() {
                 local.push(Bounds::new(lo - sway, hi + sway));
             }
         }
@@ -331,6 +683,7 @@ impl Pieces {
             silver,
             other_receiver,
             emissive,
+            animated,
         }
     }
 }
@@ -347,6 +700,7 @@ struct Span {
     indices: Range<u32>,
     rows: Range<u32>,
     bounds: Option<Bounds>,
+    zone: Zone,
     mid_extent: f32,
     emissive: bool,
     coarse: Option<Coarse>,
@@ -358,6 +712,7 @@ struct Span {
 struct Coarse {
     at: Vec4,
     whole: Option<Bounds>,
+    zone: Zone,
     levels: std::sync::Arc<[Range<u32>]>,
 }
 impl Span {
@@ -369,17 +724,17 @@ impl Span {
             .coarse
             .as_ref()
             .map_or(0, |c| view.stand_in(c.at, c.whole).min(c.levels.len()));
-        let (indices, bounds) = match &self.coarse {
+        let (indices, bounds, zone) = match &self.coarse {
             Some(c) if level > 0 => {
                 if self.indices.start > 0 {
                     return None;
                 }
-                (&c.levels[level - 1], c.whole)
+                (&c.levels[level - 1], c.whole, c.zone)
             }
-            _ => (&self.indices, self.bounds),
+            _ => (&self.indices, self.bounds, self.zone),
         };
         bounds
-            .is_none_or(|b| view.sees(b))
+            .is_none_or(|b| view.sees_zone(zone, b) && view.sees(b))
             .then(|| (indices.clone(), bounds))
     }
 }
@@ -432,12 +787,14 @@ impl Groups {
             let end = base + chunk.len() as u32;
             let emissive =
                 pieces.emissive || key_emissive || chunk.iter().any(|i| emissive_style(i.params));
-            let coarse = |whole| {
+            let coarse = |whole: Option<Bounds>| {
                 let m = chunk[0].transform;
                 let size = mesh.stand_ins.feature * m.x_axis.truncate().length();
+                let zone = whole.map_or(Zone::Shared, zone_of);
                 levels.clone().map(|levels| Coarse {
                     at: m.w_axis.truncate().extend(size),
                     whole,
+                    zone,
                     levels,
                 })
             };
@@ -456,6 +813,7 @@ impl Groups {
                     indices: 0..n,
                     rows: base..end,
                     bounds: None,
+                    zone: Zone::Shared,
                     mid_extent: f32::INFINITY,
                     emissive,
                     coarse: coarse(None),
@@ -481,6 +839,7 @@ impl Groups {
                         indices: a..(a + stride).min(n),
                         rows: base..end,
                         bounds: Some(bounds),
+                        zone: zone_of(bounds),
                         mid_extent,
                         emissive,
                         coarse: coarse.clone(),
@@ -500,13 +859,15 @@ impl Groups {
         let Some(b) = span.bounds else {
             return false;
         };
-        if !view.sees(b) {
+        if !view.sees_zone(span.zone, b) || !view.sees(b) {
             return true;
         }
         let Some(f) = floor else {
             return false;
         };
-        if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.025 {
+        // Keep floor-level alpha contact shadows (`SHADOW` decals) so reflected
+        // tables/buffets stay grounded; cull opaque flat floor slabs/runners.
+        if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.045 {
             return true;
         }
         if !span.emissive && f.min_px > 0. {
@@ -570,7 +931,7 @@ impl Groups {
     ) -> Option<(Range<u32>, Option<Bounds>)> {
         let (indices, bounds) = span.seen_bounds(view)?;
         if let (Some(f), Some(b)) = (floor, bounds) {
-            if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.025 {
+            if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.045 {
                 return None;
             }
             if !span.emissive && f.min_px > 0. {
@@ -743,9 +1104,14 @@ impl Instances {
                 if (self.draws[index].0 == Shape::Block) != blocks_first {
                     continue;
                 }
+                if floor.is_some() && matches!(self.draws[index].0, Shape::Flora(_)) {
+                    continue;
+                }
                 let m = &meshes[&self.draws[index].0];
                 let mut bound = false;
-                if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+                if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) =
+                    (floor.filter(|_| m.pieces.is_compact_prop()), &m.lod)
+                {
                     groups.visible_instances_lod(index, view, f, |rows, solid| {
                         if active != Some(solid) {
                             r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
@@ -781,8 +1147,8 @@ impl Instances {
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
         floor: Option<FloorFilter>,
-        solid_pipes: [&gpu::RenderPipeline; 4],
-        clipped_pipes: [&gpu::RenderPipeline; 4],
+        solid_pipes: [&gpu::RenderPipeline; 6],
+        clipped_pipes: [&gpu::RenderPipeline; 6],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start == 0 {
@@ -792,10 +1158,15 @@ impl Instances {
         r.set_vertex_buffer(1, buffer.slice(..));
         let mut active: Option<(DrawTier, bool)> = None;
         for index in 0..self.alpha_start {
+            if floor.is_some() && matches!(self.draws[index].0, Shape::Flora(_)) {
+                continue;
+            }
             let tier = self.draw_tier[index];
             let m = &meshes[&self.draws[index].0];
             let mut bound = false;
-            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) =
+                (floor.filter(|_| m.pieces.is_compact_prop()), &m.lod)
+            {
                 groups.visible_instances_lod(index, view, f, |rows, solid| {
                     let key = (tier, solid);
                     if active != Some(key) {
@@ -834,7 +1205,7 @@ impl Instances {
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
         floor: Option<FloorFilter>,
-        pipes: [&gpu::RenderPipeline; 3],
+        pipes: [&gpu::RenderPipeline; 6],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start >= self.draws.len() {
@@ -848,31 +1219,34 @@ impl Instances {
             if floor.is_some()
                 && matches!(
                     shape,
-                    Shape::Flute(_)
-                        | Shape::Recipe("table" | "sconce" | "chandelier", .., true)
+                    Shape::Setting(.., true)
+                        | Shape::Recipe(
+                            "table" | "sconce" | "chandelier" | "candelabra" | "soiree",
+                            ..,
+                            true
+                        )
                 )
             {
                 continue;
             }
             // Keep close fountain water reflections (e.g. on the terrace), skip
             // distant occluded fountain water streams in the ballroom reflection.
-            let span_floor = if floor.is_some()
-                && matches!(shape, Shape::Recipe("fountain", .., true))
-            {
-                let close = groups.spans[groups.draws[index].clone()].iter().any(|s| {
-                    s.bounds.is_none_or(|b| {
-                        view.w_plane.dot(b.center.extend(1.))
-                            - view.w_plane.truncate().abs().dot(b.extent)
-                            < 10.
-                    })
-                });
-                if !close {
-                    continue;
-                }
-                floor
-            } else {
-                floor
-            };
+            let span_floor =
+                if floor.is_some() && matches!(shape, Shape::Recipe("fountain", .., true)) {
+                    let close = groups.spans[groups.draws[index].clone()].iter().any(|s| {
+                        s.bounds.is_none_or(|b| {
+                            view.w_plane.dot(b.center.extend(1.))
+                                - view.w_plane.truncate().abs().dot(b.extent)
+                                < 10.
+                        })
+                    });
+                    if !close {
+                        continue;
+                    }
+                    floor
+                } else {
+                    floor
+                };
             let tier = self.alpha_tier[index - self.alpha_start];
             let mut bound = false;
             groups.visible_filtered(index, view, span_floor, false, |indices, rows| {
@@ -982,6 +1356,13 @@ impl Joints {
             .then(|| Bounds::enclosing(self.0.iter().map(|&(j, b)| b.transformed(bones[j]))))
     }
 
+    /// Whether the wearer's own eyes see any of it. Their head never shows, and
+    /// when they look straight ahead nor does the rest.
+    pub fn in_own_view(&self, bones: &[Mat4; PALETTE], frustum: &Frustum) -> bool {
+        let mut body = self.0.iter().filter(|(j, _)| !matches!(j, 25 | 26) && *j < BONES);
+        self.0.is_empty() || body.any(|&(j, b)| b.transformed(bones[j]).intersects(&frustum.planes))
+    }
+
     // Account for caught_satin() rest-space displacement on joint 39 and the
     // bridal train floor clamp in person().
     pub fn posed_bride(&self, bones: &[Mat4; PALETTE], caught_satin: bool) -> Option<Bounds> {
@@ -1062,6 +1443,7 @@ mod tests {
                 indices: start..start + 3,
                 rows: 0..1,
                 bounds,
+                zone: Zone::Shared,
                 mid_extent: 1.,
                 emissive: false,
                 coarse: None,
@@ -1081,6 +1463,7 @@ mod tests {
             let coarse = Coarse {
                 at: at.extend(0.1),
                 whole: Some(point(at)),
+                zone: Zone::Shared,
                 levels: vec![6..9, 9..10].into(),
             };
             for indices in [0..3, 3..6] {
@@ -1088,6 +1471,7 @@ mod tests {
                     indices,
                     rows: 0..1,
                     bounds: Some(point(at)),
+                    zone: Zone::Shared,
                     mid_extent: 1.,
                     emissive: false,
                     coarse: Some(coarse.clone()),
@@ -1183,6 +1567,66 @@ mod tests {
         assert!(key.sees_skin(Some(point(vec3(0., 1., 0.)))));
         assert!(!key.sees_skin(Some(point(vec3(30., 1., 0.)))));
         assert!(!key.sees_skin(Some(point(vec3(0., 1., 24.)))));
+    }
+
+    #[test]
+    fn hotel_portals_cull_hidden_rooms_and_preserve_doorways_and_clerestories() {
+        let view_at = |eye: Vec3, target: Vec3| {
+            let proj = Mat4::perspective_rh(59_f32.to_radians(), 1.6, 0.05, 160.);
+            Frame {
+                vp: proj * Mat4::look_at_rh(eye, target, Vec3::Y),
+                eye_time: eye.extend(0.),
+                screen: [2263., 1414., 1.77, 0.],
+                clip: Vec4::W,
+                ..Frame::zeroed()
+            }
+        };
+        // 01-arrival: looking north through the ballroom arch.
+        let arrival = view_at(vec3(0., 1.63, 7.5), vec3(0., 1.45, -4.));
+        let f = Frustum::with_hotel_portals(&arrival, None, true, false);
+        assert!(f.sees_zone(Zone::Ballroom, point(vec3(0., 1., 0.))));
+        assert!(!f.sees_zone(Zone::Kitchen, point(vec3(-16., 1., 0.))));
+        assert!(!f.sees_zone(Zone::Suites, point(vec3(16., 1., 0.))));
+        assert!(!f.sees_zone(Zone::Garage, point(vec3(0., 1., 13.))));
+        // Terrace center visible through N_DOOR; far terrace behind north wall culled.
+        assert!(f.sees_zone(Zone::TerraceLow, point(vec3(0., 1., -12.))));
+        assert!(!f.sees_zone(Zone::TerraceLow, point(vec3(-18., 1., -12.))));
+        // Tall trees above clerestory (y > 4.35) are Zone::Shared and stay visible.
+        let tall_tree = Bounds::new(vec3(-12., 0., -12.), vec3(-10., 6.5, -10.));
+        assert_eq!(zone_of(tall_tree), Zone::Shared);
+        assert!(f.sees_zone(zone_of(tall_tree), tall_tree));
+
+        // Floor reflection from 01-arrival: Kitchen/Suites/Garage still culled.
+        let mut refl = arrival;
+        refl.eye_time = vec3(0., -1.63, 7.5).extend(0.);
+        refl.vp = Mat4::perspective_rh(59_f32.to_radians(), 1.6, 0.05, 160.)
+            * Mat4::look_at_rh(vec3(0., -1.63, 7.5), vec3(0., -1.45, -4.), Vec3::Y);
+        refl.clip = Vec4::Y;
+        let fr = Frustum::with_hotel_portals(&refl, None, true, true);
+        assert!(!fr.sees_zone(Zone::Kitchen, point(vec3(-16., 1., 0.))));
+        assert!(!fr.sees_zone(Zone::Suites, point(vec3(16., 1., 0.))));
+        assert!(!fr.sees_zone(Zone::Garage, point(vec3(0., 1., 13.))));
+        assert!(fr.sees_zone(Zone::TerraceLow, point(vec3(0., 1., -12.))));
+
+        // Looking south at closed vs open garage partition.
+        let south = view_at(vec3(0., 1.63, 2.), vec3(0., 1.5, 13.));
+        let f_closed = Frustum::with_hotel_portals(&south, None, true, false);
+        assert!(!f_closed.sees_zone(Zone::Garage, point(vec3(0., 1., 13.))));
+        let f_open = Frustum::with_hotel_portals(&south, None, false, false);
+        assert!(f_open.sees_zone(Zone::Garage, point(vec3(0., 1., 13.))));
+
+        // Standing inside a doorway arch keeps all zones open (no pop).
+        let in_arch = view_at(vec3(-10., 1.63, 0.), vec3(-16., 1.5, 0.));
+        let fa = Frustum::with_hotel_portals(&in_arch, None, true, false);
+        assert!(fa.sees_zone(Zone::Ballroom, point(vec3(0., 1., 0.))));
+        assert!(fa.sees_zone(Zone::Kitchen, point(vec3(-16., 1., 0.))));
+
+        // Two-hop sightline: Terrace looking straight down Kitchen corridor into Garage.
+        let terrace_south = view_at(vec3(-21., 1.63, -12.), vec3(-21., 1.5, 13.));
+        let ft = Frustum::with_hotel_portals(&terrace_south, None, true, false);
+        assert!(ft.sees_zone(Zone::Kitchen, point(vec3(-21., 1., 0.))));
+        assert!(ft.sees_zone(Zone::Garage, point(vec3(-21., 1., 13.))));
+        assert!(ft.sees_zone(Zone::Ballroom, point(vec3(0., 6., 0.))));
     }
 
     #[test]

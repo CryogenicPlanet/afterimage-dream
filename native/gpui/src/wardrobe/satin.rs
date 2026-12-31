@@ -4,6 +4,7 @@
 use super::{BONES, Motion, Part, SkinVertex, smooth};
 use anyhow::{Result, ensure};
 use glam::{Mat4, Vec2, Vec3, vec3};
+use std::collections::BTreeSet;
 use std::f32::consts::TAU;
 
 const SEAMS: usize = 168;
@@ -106,11 +107,24 @@ pub fn fit(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) -> Res
         // On the fitted skirts, the pelvis carries nearly half of the hem.
         // Give those weights a separate joint so the fabric can follow a
         // deep knee bend. Its ordinary pose is exactly the pelvis matrix.
-        for &index in &i[first..last] {
-            for joint in &mut v[index as usize].joints {
-                if *joint == 1 {
-                    *joint = BONES as u8;
-                }
+        // What lies above the hips stays on them.
+        for index in i[first..last].iter().copied().collect::<BTreeSet<_>>() {
+            let v = &mut v[index as usize];
+            let Some(own) = v.joints.iter().position(|j| *j == 1) else {
+                continue;
+            };
+            let least = (0..4)
+                .filter(|k| *k != own)
+                .min_by(|a, b| v.weights[*a].total_cmp(&v.weights[*b]))
+                .unwrap();
+            let low = smooth(0.94, 0.78, v.pos[1]);
+            if low > 0. && low < 1. && v.weights[least] < 0.06 {
+                let hip = v.weights[own] + v.weights[least];
+                v.joints[least] = BONES as u8;
+                v.weights[least] = hip * low;
+                v.weights[own] = hip * (1. - low);
+            } else if low >= 0.5 {
+                v.joints[own] = BONES as u8;
             }
         }
         return Ok(());

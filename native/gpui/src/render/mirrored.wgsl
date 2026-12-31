@@ -15,6 +15,10 @@
 @group(0) @binding(11) var trail:texture_storage_2d<r32uint,write>;
 @group(0) @binding(12) var past:texture_2d<f32>;
 @group(0) @binding(13) var past_trail:texture_2d<u32>;
+// Read-only view of gather's output; reading one cached texel forces Metal to
+// serialize mirrors after rays+gather (avoiding concurrent RT cache thrashing)
+// while allowing smooth[0..3] to execute in parallel with mirrors.
+@group(0) @binding(14) var sync_lit:texture_2d_array<f32>;
 
 // 8-point orthogonal Latin hypercube averaging to zero over 8 active traces;
 // pure ALU switch avoids function-local array spills during ray queries.
@@ -80,10 +84,12 @@ fn recall(p:vec3f,away:vec3f,ndc:vec2f,uv:vec2f,rough:f32,flatness:f32,seen:f32,
     let same=unpack2x16float(textureLoad(past_trail,ref_px,0).r);
     let speed=length(trip_ref*extent);
     // Exact texel read when still avoids recursive bilinear blur across resting frames.
-    let one=select(
-        textureSampleLevel(past,tiles,back,0.),
-        textureLoad(past,ref_px,0),
-        speed<.05);
+    var one:vec4f;
+    if speed<.05 {
+        one=textureLoad(past,ref_px,0);
+    } else {
+        one=textureSampleLevel(past,tiles,back,0.);
+    }
     // Unpolished neighbours are black with no depth, so they thin both alike.
     if one.a<.7*same.x || one.a>1.3*same.x || abs(same.x-was.w)>.12*was.w+.02 {return none;}
     return Memory(one.rgb*(same.x/max(1e-4,one.a)),reach,speed,true);
@@ -95,7 +101,10 @@ fn recall(p:vec3f,away:vec3f,ndc:vec2f,uv:vec2f,rough:f32,flatness:f32,seen:f32,
     let px=vec2i(id.xy);
     // `roomGloss` leaves the polish behind 9, and people stay below 8.
     let surface=textureLoad(stride,px,0);
-    let rough=surface.x-9.;
+    // gather always writes non-negative distance in layer 1 .z (60000 for sky),
+    // so ready is always 0.0 while creating a real GPU read hazard on gather.
+    let ready=select(0.,1.,textureLoad(sync_lit,vec2i(0),1,0).z<-1e6);
+    let rough=surface.x-9.+ready;
     if rough<=0. || rough>=.5 {
         textureStore(canvas,px,vec4f(0.));
         textureStore(trail,px,vec4u(0u));

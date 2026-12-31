@@ -18,7 +18,7 @@ fn rim(t: f32, side: f32) -> V {
     let s = ((t - 0.19) / 0.554).clamp(0., 1.);
     let tail = round((t - 0.67) / 0.33);
     let l = -0.763 + 0.47 * (1. - tail);
-    let r = 0.763 - 0.59 * s * s * (3. - 2. * s) - 0.452 * (1. - tail);
+    let r = 0.763 - 0.59 * s * s * (3. - 2. * s) - 0.466 * (1. - tail);
     v(mix(l, r, side), 0., z)
 }
 
@@ -120,13 +120,34 @@ pub(crate) fn grand(m: &mut Model, seed: u32, f: Form) {
         );
     }
     let lanes = if m.distant { 16 } else { 74 };
+    let bridge_at = |t: f32| {
+        let x = mix(-0.684, 0.671, t);
+        let end = 0.94 - (t - 0.26).max(0.) * 1.47;
+        v(mix(-0.385, x, 0.56), 0., -end)
+    };
+    let bridge = surface("maple", 0x5c3720, 42, 0);
+    // Curved hardwood treble and bass bridges anchoring the string tails to the
+    // soundboard so the brass wires never terminate floating in mid-air.
+    for (t0, t1, h, segs) in [(0.01_f32, 0.24_f32, 0.841_f32, 8), (0.26, 0.99, 0.806, 20)] {
+        for side in [-1., 1.] {
+            m.grid(bridge, segs, 1, false, |u, vy| {
+                let t = mix(t0, t1, if side > 0. { u } else { 1. - u });
+                let q = bridge_at(t);
+                v(q.x, mix(0.706, h, vy), q.z + side * 0.015)
+            });
+        }
+        m.grid(bridge, segs, 1, false, |u, vz| {
+            let q = bridge_at(mix(t0, t1, u));
+            v(q.x, h, q.z + (2. * vz - 1.) * 0.015)
+        });
+        m.tube(GOLD, 6, segs, |u| (bridge_at(mix(t0, t1, u)) + V::Y * (h + 0.001), 0.0035));
+    }
     for j in 0..lanes {
         let t = (j as f32 + 0.5) / lanes as f32;
         let x = mix(-0.684, 0.671, t);
         let h = if j < lanes / 4 { 0.843 } else { 0.808 };
         let p = v(x, h, 0.503);
-        let end = 0.94 - (t - 0.26).max(0.) * 1.47;
-        let b = v(mix(-0.385, x, 0.56), h, -end);
+        let b = bridge_at(t) + V::Y * h;
         m.rod(WIRE, p, b, 0.0015, 0.0015, 4);
         m.disc(STEEL, p, 0.006, 0.029, 6);
     }
@@ -243,6 +264,71 @@ pub(crate) fn grand(m: &mut Model, seed: u32, f: Form) {
                                 0.,
                             );
                         }
+                        if !m.distant {
+                            // Measure bar lines, clef head and beamed waltz notes so
+                            // the open score reads as printed music rather than blank staves.
+                            for bar in 0..5 {
+                                let bx = s * 0.105 - 0.092 + bar as f32 * 0.046;
+                                m.block(
+                                    INK,
+                                    v(bx, h + 0.006, 0.0032),
+                                    v(0.0009, 0.013, 0.0005),
+                                    0.,
+                                );
+                            }
+                            m.block(
+                                INK,
+                                v(s * 0.105 - 0.086, h + 0.0065, 0.0033),
+                                v(0.0034, 0.012, 0.0005),
+                                0.0006,
+                            );
+                            let page_off = if s < 0. { 0usize } else { 19usize };
+                            for m_idx in 0..4 {
+                                let base_x = s * 0.105 - 0.077 + m_idx as f32 * 0.046;
+                                let mut prev_top: Option<V> = None;
+                                for beat in 0..3 {
+                                    let k = y * 13 + m_idx * 5 + beat * 3 + page_off;
+                                    let step = ((k * 7 + (k / 3) * 5) % 9) as f32;
+                                    let nx = base_x + beat as f32 * 0.0115;
+                                    let ny = h + step * 0.0015;
+                                    m.block(
+                                        INK,
+                                        v(nx, ny, 0.0034),
+                                        v(0.0032, 0.0022, 0.0005),
+                                        0.0005,
+                                    );
+                                    let dir = if step > 4. { -1. } else { 1. };
+                                    let stem_x = nx + dir * 0.0013;
+                                    let tip_y = ny + dir * 0.0085;
+                                    m.block(
+                                        INK,
+                                        v(stem_x, (ny + tip_y) * 0.5, 0.0033),
+                                        v(0.0008, 0.0085, 0.0005),
+                                        0.,
+                                    );
+                                    if beat == 1 {
+                                        prev_top = Some(v(stem_x, tip_y, 0.0034));
+                                    } else if beat == 2
+                                        && let Some(a) = prev_top
+                                        && (a.y - tip_y).abs() < 0.008
+                                    {
+                                        m.rod(
+                                            INK,
+                                            a,
+                                            v(stem_x, tip_y, 0.0034),
+                                            0.0009,
+                                            0.0009,
+                                            4,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !m.distant && s < 0. {
+                        // Engraved title & subtitle heading at the top of the left page.
+                        m.block(INK, v(-0.105, 0.236, 0.0033), v(0.098, 0.0038, 0.0005), 0.);
+                        m.block(BRONZE, v(-0.105, 0.227, 0.0033), v(0.064, 0.0016, 0.0005), 0.);
                     }
                 });
             }

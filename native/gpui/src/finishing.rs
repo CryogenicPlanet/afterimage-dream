@@ -5,7 +5,7 @@ use crate::{data::Stationery, evidence::Trace};
 
 const PATINA: Paint = Paint::new(0x233739, 0.29, 0.71, 0., 0.);
 const ALABASTER: Paint = Paint::new(0xffdaa5, 0.35, 0.17, 0.6, 4.);
-const TUBE: Paint = Paint::new(0xfff0dc, 0.35, 0., 0.6, 4.);
+const TUBE: Paint = Paint::new(0xfff0dc, 0.35, 0., 0.18, 4.);
 const ENAMEL: Paint = Paint::new(0xc4caab, 0.27, 0.12, 0., 0.);
 
 impl Hotel {
@@ -178,9 +178,15 @@ impl Hotel {
         let seal = m.transform_point3(vec3(-0.03, 0.017, 0.039));
         self.room
             .shade(m.transform_point3(vec3(0., 0.002, 0.)), 0.68, 0.44);
-        // Enough to find it by, and too little to look like a lamp.
+        // Enough to find it by, and pulled clear of Suite 302's walnut door face
+        // so it never casts a bright blotch onto the lower door panel.
+        let lamp_at = if seal.x > 20. {
+            seal + vec3(-0.24, 0.50, 0.)
+        } else {
+            seal + Vec3::Y * 0.5
+        };
         self.lamp(
-            seal + Vec3::Y * 0.5,
+            lamp_at,
             vec3(0.34, 0.24, 0.14),
             Vec3::NEG_Y,
             0.9,
@@ -242,13 +248,22 @@ impl Hotel {
                 vec3(0.054, 0.042, 0.891),
                 TUBE,
             );
-            let tube = pair + vec3(0.12, 3.12, 0.);
-            self.shine(tube, 1.14, vec3(-0.11, -0.99, 0.), COLD);
+            // Focused downward shelf lamp without overlapping halo sprites that burn out the upper wall.
+            self.lamp(
+                pair + vec3(0.06, 3.08, 0.),
+                COLD * 0.38,
+                vec3(-0.08, -0.99, 0.),
+                2.85,
+                0.38,
+            );
         }
         self.asset("dresser", drinks as u32, Mat4::from_translation(p));
-        // One arrangement was over, and is going home with a cook.
-        let pail = p + vec3(0.13, 1.0025, if drinks { -2. } else { 2. });
-        self.room
-            .flowers(at(pail + Vec3::Y * 0.26, 0.), 0.19, 15, 1);
+        // Only the pastry/dry-stores dresser holds the leftover floral arrangement,
+        // avoiding a mirror-cloned pail right beside the ice chest.
+        if !drinks {
+            let pail = p + vec3(0.13, 1.0025, 2.0);
+            self.room
+                .flowers(at(pail + Vec3::Y * 0.26, 0.), 0.19, 15, 1);
+        }
     }
 }

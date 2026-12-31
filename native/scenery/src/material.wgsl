@@ -90,30 +90,36 @@ fn vein_line(phase:f32,sharp:f32)->f32 {
     return line*(1.-smoothstep(.09,.28,fwidth(phase)));
 }
 fn petal_tissue(uv:vec2f,base:vec3f,outer:bool)->Tissue {
+    // The whole part of U numbers the petal. No two in a flower match.
+    let petal=floor(uv.x);
+    let own=vec3f(grain(vec2f(petal,3.)),grain(vec2f(petal,17.)),grain(vec2f(petal,41.)));
+    let x=(uv.x-petal-.02)/.96;
     let reach=saturate(uv.y);
-    let s=2.*uv.x-1.;
-    // Veins fan from the claw and fork on the way to the lip.
-    let wander=.5*fibres(vec2f(uv.x*9.,uv.y*3.))+.2*fibres(uv*vec2f(31.,9.));
-    let fan=vein_line(uv.x*15.+wander,6.);
-    let fork=vein_line(uv.x*33.+wander*2.,4.)*smoothstep(.3,.75,reach);
-    let vein=max(fan*(1.-.55*reach),.62*fork);
-    let cloud=fibres(uv*vec2f(5.,3.)+base.rg*31.)-.5;
+    let s=2.*x-1.;
+    let at=vec2f(x,uv.y)+own.xy*9.;
+    // Veins are only a trace in the silk. Broad pleats run from claw to lip.
+    let vein=vein_line(x*41.+1.7*fibres(at*vec2f(7.,3.)),3.)*(.2+.8*fibres(at*vec2f(11.,2.)));
+    let pleat=fibres(at*vec2f(5.,1.1))+.45*fibres(at*vec2f(13.,2.3))-.72;
+    let cloud=fibres(at*vec2f(5.,3.))-.5;
     // Pigment gathers toward the heart, where light bounces between petals
     // and comes back warmer and more saturated.
-    let peak=max(base.r,max(base.g,base.b));
-    let hue=base/max(peak,.001);
+    let tone=base*(1.+.18*(own.x-.6))*mix(vec3f(1.),vec3f(1.04,.95,.91),own.y);
+    let peak=max(tone.r,max(tone.g,tone.b));
+    let hue=tone/max(peak,.001);
     let deep=pow(hue,vec3f(2.1))*peak*vec3f(1.02,.80,.70);
     let shelter=smoothstep(0.,.62,reach);
-    var body=mix(deep,base,smoothstep(.12,.86,reach));
-    body*=(.13+.87*shelter)*(1.+.16*cloud);
-    body=mix(body,body*hue*vec3f(.90,.84,.86),.17*vein);
-    // The margin dries first. It is a little paler, then faintly tan.
-    let margin=max(smoothstep(.93,1.,reach),smoothstep(.95,1.,abs(s))*reach);
-    let dry=margin*smoothstep(.54,.78,fibres(uv*vec2f(19.,3.)+base.bg*17.));
-    body=mix(body,mix(vec3f(peak),base,.55),.32*margin);
-    body=mix(body,vec3f(.30,.185,.09)*(.3+peak),.55*dry);
+    var body=mix(deep,tone,smoothstep(.12,.86,reach));
+    // Pale tissue throws the light on, so its heart stays bright.
+    let shade=.13+.87*shelter;
+    body*=shade/(1.-min(tone,vec3f(.88))*(1.-shade))*(1.+.20*cloud);
+    body=mix(body,body*hue*vec3f(.94,.88,.89),.10*vein);
+    // The margin is thinner and paler, and on a few petals it dries first.
+    let margin=max(smoothstep(.80,1.,reach),smoothstep(.84,1.,abs(s))*reach);
+    let dry=smoothstep(.93,1.,margin)*smoothstep(.60,.84,fibres(at*vec2f(19.,3.)))*step(.62,own.z);
+    body=mix(body,mix(vec3f(peak),tone,.5),.30*margin);
+    body=mix(body,vec3f(.30,.185,.09)*(.3+peak),.45*dry);
     if outer {body=mix(body,vec3f(dot(body,vec3f(.3,.59,.11)))*vec3f(1.02,1.05,.92),.22);}
-    return Tissue(body,-.4*vein+.5*cloud,shelter*(1.-.42*vein),.62);
+    return Tissue(body,4.6*pleat-.22*vein,shelter*(1.-.15*vein)*(1.+.4*margin),.56);
 }
 fn leaf_tissue(uv:vec2f,base:vec3f,under:bool)->Tissue {
     let s=abs(2.*uv.x-1.);
@@ -128,14 +134,14 @@ fn leaf_tissue(uv:vec2f,base:vec3f,under:bool)->Tissue {
     var body=base*(.74+.42*cloud);
     // Older tissue turns yellow between the veins and dries at the margin.
     body*=mix(vec3f(.90,1.,1.06),vec3f(1.28,1.09,.72),smoothstep(.45,.85,age));
-    body=mix(body,body*vec3f(1.5,1.42,1.05)+vec3f(.012,.017,.004),max(rib,.42*vein));
+    body=mix(body,body*vec3f(1.42,1.34,1.05)+vec3f(.010,.014,.004),max(.8*rib,.20*vein));
     body*=1.-.12*mesh;
     let margin=smoothstep(.90,1.,s)*smoothstep(.55,.8,fibres(uv.yx*vec2f(21.,3.)));
     body=mix(body,vec3f(.13,.075,.024),.5*margin);
     if under {body=mix(body,vec3f(dot(body,vec3f(.3,.59,.11))),.42)*1.24+vec3f(.007,.010,.006);}
     let puff=.5+.5*cos(6.2831853*phase);
     return Tissue(body,-max(1.3*rib,.8*vein)-.35*puff*(1.-s),
-        1.-max(.88*rib,max(.72*vein,.25*mesh)),select(.33+.2*cloud,.66,under));
+        1.-max(.80*rib,max(.42*vein,.20*mesh)),select(.33+.2*cloud,.66,under));
 }
 struct Worn { pigment:vec3f, height:f32, rough:f32, metal:f32 }
 // Cast stone and terracotta that stood outside for years. p is in metres from
@@ -249,13 +255,60 @@ fn letter_paper(p:vec3f,base:vec3f)->Worn {
     let cloud=fleck(p*24.).w;
     let speck=smoothstep(.36,.42,fleck(p*430.).w);
     let handled=smoothstep(.02,.34,fleck(p*13.+4.).w);
-    let body=base*(1.+.10*fibre+.10*cloud-.35*speck)*mix(vec3f(1.),vec3f(.90,.82,.68),.5*handled);
+    let body=base*(1.+.10*fibre+.10*cloud-.10*speck)*mix(vec3f(1.),vec3f(.90,.82,.68),.3*handled);
     return Worn(body,.00006*fibre+.0004*cloud,.86,0.);
+}
+// Distance to a stroke `half` wide that stands between two heights and ends in
+// thin serifs.
+fn type_stem(p:vec2f,half:f32,low:f32,high:f32)->f32 {
+    let stem=max(abs(p.x)-half,max(low-p.y,p.y-high));
+    let serif=max(abs(p.x)-.095,min(abs(p.y-low-.011),abs(p.y-high+.011))-.011);
+    return min(stem,serif);
+}
+// A page of book type. Letters are put together from a round bowl, stems and a
+// bar the way a punch cutter would. U counts letters, V crosses the line.
+fn print_cover(uv:vec2f,aa:f32)->f32 {
+    let i=floor(uv.x);
+    let p=vec2f((uv.x-i-.5)*.42,uv.y);
+    let pick=grain(vec2f(i,5.3));
+    let kind=u32(pick*10.);
+    const base=.26; const mid=.66; const tall=.96;
+    // Thick at the sides and thin at the top and bottom, like a broad pen.
+    let c=(p-vec2f(0.,.5*(base+mid)))/vec2f(.128,.205);
+    let r=length(c);
+    let bowl=(abs(r-.86)-mix(.09,.20,abs(c.x)/max(r,.01)))*.150;
+    var d=1.;
+    switch kind {
+        case 0u,1u: {d=bowl;}
+        case 2u: {
+            // e
+            d=max(bowl,-max(abs(p.y-.40)-.035,-p.x));
+            d=min(d,max(abs(p.y-.475)-.011,abs(p.x)-.11));
+        }
+        case 3u: {d=type_stem(p,.024,base,select(mid,tall,pick*10.-3.>.4));}
+        case 4u: {d=min(max(bowl,-p.x-.03),type_stem(p-vec2f(-.09,0.),.022,base,tall));}
+        case 5u: {d=min(max(bowl,p.x-.03),type_stem(p-vec2f(.09,0.),.022,base,tall));}
+        case 6u: {d=min(max(bowl,-p.x-.03),type_stem(p-vec2f(-.09,0.),.022,.03,mid));}
+        case 7u,8u: {
+            // n
+            d=min(type_stem(p-vec2f(-.088,0.),.022,base,mid),type_stem(p-vec2f(.088,0.),.022,base,.56));
+            d=min(d,max(bowl,.55-p.y));
+        }
+        default: {
+            // t
+            d=min(type_stem(p,.023,base,.80),max(abs(p.y-.645)-.013,abs(p.x)-.10));
+        }
+    }
+    let ink=1.-smoothstep(-.5*aa,.5*aa,d);
+    return mix(ink,.34*(1.-smoothstep(.20,.32,abs(uv.y-.47))),smoothstep(.10,.34,aa));
 }
 // Joined-up writing. Each letter is one stroke up and down that ends at the
 // height of an m, an l or a g. U counts letters, V crosses the line.
 fn script_cover(uv:vec2f)->f32 {
-    let x=uv.x-.55*(uv.y-.4);
+    let aa=max(length(vec2f(fwidth(uv.x)*.42,fwidth(uv.y))),.004);
+    if uv.x>=1000. {return print_cover(uv,aa);}
+    // No hand spaces its letters evenly.
+    let x=uv.x-.55*(uv.y-.4)+.21*sin(uv.x*2.3)+.12*sin(uv.x*5.1);
     let i=floor(x);
     let pick=grain(vec2f(i,3.7));
     let high=select(select(.56,.95,pick>.74),.50,pick<.2);
@@ -267,25 +320,43 @@ fn script_cover(uv:vec2f)->f32 {
     let y=mid-half*cos(a+bow);
     let steep=half*sin(a+bow)*6.2831853/.42;
     let away=abs(uv.y-y)/sqrt(1.+steep*steep);
-    let aa=max(length(vec2f(fwidth(uv.x)*.42,fwidth(uv.y))),.004);
     let pen=.030+.022*(.5+.5*sin(a));
     let line=(1.-smoothstep(pen-.5*aa,pen+aa,away))*smoothstep(0.,.03,uv.y)*(1.-smoothstep(.97,1.,uv.y));
     return mix(line,.20*(1.-smoothstep(.28,.5,abs(uv.y-.44))),smoothstep(.10,.40,aa));
 }
-// It was pressed in squares. The creases stay in the cloth and run on down the
-// skirt, and the top has moved a little under the plates.
+// Heavy pressed hotel damask tablecloth: fine woven linen threads aligned to
+// the tabletop in XZ and hanging vertically down the draped skirt (seam-free
+// cylindrical-safe triplanar blend so the skirt never smears diagonally), plus
+// one subtle centre cross-fold on the tabletop only (no repeating 42 cm grid).
 fn table_linen(p:vec3f,base:vec3f)->Worn {
-    let stray=.0045*fleck(p*7.).w;
-    let k=(vec3f(p.x,p.z,p.y+.39)+stray)/.42;
-    let line=abs(fract(k)-.5)*.42;
-    let fold=exp(-line*line/.0000075);
-    let broad=exp(-line/.022);
-    // Alternate folds stand up and sink in.
-    let side=select(vec3f(-1.),vec3f(1.),fract(floor(k)*.5)>vec3f(.25));
-    let ripple=fleck(vec3f(p.x*6.+p.z*3.,p.y*2.,p.z*13.-p.x*4.)).w;
-    let height=dot(fold*.00075+broad*.0011,side)+.0021*ripple+.00006*fleck(p*730.).w;
-    let worn=1.-.09*max(fold.x,max(fold.y,fold.z))-.05*fleck(p*3.+8.).w;
-    return Worn(surface_tint(3u,p,vec2f(0.),base)*worn,height,.82,0.);
+    let top=smoothstep(.70,.77,p.y);
+    let r2=max(dot(p.xz,p.xz),1e-6);
+    let rad=sqrt(r2);
+    let w=p.xz*p.xz/r2;
+    let fw=max(length(dpdx(p)),length(dpdy(p)));
+    let fine=1.-smoothstep(.0009,.0034,fw);
+    let mid=1.-smoothstep(.0028,.0115,fw);
+    // Crisp woven linen warp/weft (~3.6 mm damask twill + 1.8 mm thread) and flax slubs.
+    let top_w=(sin(p.x*1750.)*sin(p.z*1750.)+.55*sin(p.x*3400.)*sin(p.z*3400.))*fine;
+    let sk_x=(sin(p.z*1750.)*sin(p.y*1750.)+.55*sin(p.z*3400.)*sin(p.y*3400.))*fine;
+    let sk_z=(sin(p.x*1750.)*sin(p.y*1750.)+.55*sin(p.x*3400.)*sin(p.y*3400.))*fine;
+    let weave_t=mix(sk_x*w.x+sk_z*w.y,top_w,top);
+    let top_slub=(fibres(p.xz*vec2f(175.,36.)+vec2f(1.3,4.7))+fibres(p.xz*vec2f(36.,175.)+vec2f(7.1,2.9))-1.)*mid;
+    let sk_slub_x=(fibres(vec2f(p.z,p.y)*vec2f(175.,36.)+vec2f(2.1,5.3))+fibres(vec2f(p.z,p.y)*vec2f(36.,175.)+vec2f(6.4,1.9))-1.)*mid;
+    let sk_slub_z=(fibres(vec2f(p.x,p.y)*vec2f(175.,36.)+vec2f(4.2,3.1))+fibres(vec2f(p.x,p.y)*vec2f(36.,175.)+vec2f(8.3,2.7))-1.)*mid;
+    let slub=mix(sk_slub_x*w.x+sk_slub_z*w.y,top_slub,top);
+    let drape_var=fleck(p*4.8+vec3f(2.1,0.,5.3)).w;
+    // One faint pressed quarter-fold across the centre of the tabletop only.
+    let stray=.007*fleck(p*6.5).w;
+    let cx=abs(p.x+stray);
+    let cz=abs(p.z+stray);
+    let mask=top*(1.-smoothstep(.48,.82,rad));
+    let fold_x=exp(-cx*cx/.00024)*mask;
+    let fold_z=exp(-cz*cz/.00024)*mask;
+    let ripple=fleck(vec3f(p.x*5.2+p.z*2.7,p.y*2.4,p.z*9.4-p.x*3.6)).w;
+    let height=.00034*(fold_x-fold_z)+.0014*ripple+.000095*weave_t+.00014*slub+.00005*fleck(p*480.).w*fine;
+    let tone=(1.+.032*weave_t+.054*slub+.032*drape_var)*(1.-.016*max(fold_x,fold_z));
+    return Worn(base*tone,height,.84,0.);
 }
 fn grass_tissue(uv:vec2f,base:vec3f)->Tissue {
     let s=abs(2.*uv.x-1.);
@@ -1024,7 +1095,7 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
         let soot=smoothstep(.20,.50,h+.13*(1.-facing));
         let hot=mix(vec3f(3.6,1.72,.38),vec3f(7.4,4.7,1.75),deep*smoothstep(.30,.52,h)*(1.-smoothstep(.62,.95,h)));
         let body=mix(hot,vec3f(2.5,.74,.075),smoothstep(.70,1.,h)*(1.-.5*deep))*soot;
-        let blue=vec3f(.035,.15,.95)*(1.-smoothstep(.10,.34,h))*(1.2-facing);
+        let blue=vec3f(.02,.065,.30)*(1.-smoothstep(.10,.34,h))*(1.2-facing);
         let vapour=vec3f(.55,.17,.035)*(1.-soot)*deep*smoothstep(.06,.2,h);
         let cover=mix(.16+.30*(1.-facing)*(1.-smoothstep(.12,.34,h)),.94,soot*smoothstep(.02,.55,facing));
         return vec4f(body+blue+vapour,cover*smoothstep(0.,.05,h)*(1.-.75*smoothstep(.88,1.,h))*step(0.,dot(view,n)));

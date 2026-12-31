@@ -49,85 +49,196 @@ pub(crate) fn suitcase(m: &mut Model, seed: u32, f: Form) {
     let color = [0x873f28, 0xb9753d, 0x6d2932, 0x284444, 0x372938, 0x394168][seed as usize % 6];
     let hide = surface("leather", color, 42, 5);
     let belt = if seed.is_multiple_of(2) { HARD } else { CALF };
+    let decal_red = surface("paper", 0x9b2c26, 72, 0);
+    let decal_blue = surface("paper", 0x244263, 72, 0);
+    let decal_gold = surface("paper", 0xcfa452, 68, 4);
     m.solid(v(0., hh, 0.), v(w, h, d));
     m.block(hide, v(0., hh, 0.), v(w, h, d), 0.034);
     // Side seam and the deeper rear half of a hinged, leather travel trunk.
     m.block(
         HARD,
         v(0., hh, 0.032),
-        v(w + 0.006, h + 0.006, 0.014),
+        v(w + 0.008, h + 0.008, 0.016),
         0.007,
     );
     m.block(
         GOLD,
         v(0., hh, 0.033),
-        v(w + 0.007, h + 0.007, 0.004),
+        v(w + 0.010, h + 0.010, 0.005),
         0.002,
     );
     for side in [-1., 1.] {
         let z = side * d * 0.50;
         let dz = V::Z * side;
+        // Raised stitched perimeter leather welt framing each broad valise face
+        // plus horizontal brass-studded reinforcing trunk battens.
+        let (pw, ph) = (w - 0.068, h - 0.068);
+        for sy in [-1., 1.] {
+            m.block(
+                belt,
+                v(0., hh + sy * ph * 0.5, z + 0.003 * side),
+                v(pw + 0.022, 0.022, 0.008),
+                0.004,
+            );
+            // Horizontal reinforcing leather batten with brass studs across the hide.
+            let by = hh + sy * h * 0.255;
+            m.block(
+                belt,
+                v(0., by, z + 0.004 * side),
+                v(w - 0.09, 0.020, 0.009),
+                0.003,
+            );
+            for sx in [-0.30, -0.10, 0.10, 0.30] {
+                m.oval(
+                    GOLD,
+                    v(sx * w, by, z + 0.009 * side),
+                    v(0.005, 0.005, 0.003),
+                    6,
+                );
+            }
+        }
+        for sx in [-1., 1.] {
+            m.block(
+                belt,
+                v(sx * pw * 0.5, hh, z + 0.003 * side),
+                v(0.022, ph, 0.008),
+                0.004,
+            );
+        }
+        // Vintage hotel and alpine-rail travel stickers varied by suitcase seed.
+        let flip = if side > 0. { 1. } else { -1. };
+        let tilt_a = (0.24 - 0.15 * (seed % 3) as f32) * flip;
+        let tilt_b = (-0.28 + 0.14 * (seed.wrapping_add(1) % 3) as f32) * flip;
+        m.apply(
+            v(
+                -0.07 * flip,
+                hh + 0.04 * (if seed.is_multiple_of(2) { 1. } else { -0.8 }),
+                z + 0.0045 * side,
+            ),
+            Quat::from_rotation_z(tilt_a),
+            |m| {
+                let bg = if seed.is_multiple_of(2) {
+                    decal_red
+                } else {
+                    decal_blue
+                };
+                m.block(IVORY, V::ZERO, v(0.118, 0.078, 0.002), 0.001);
+                m.block(bg, dz * 0.0012, v(0.104, 0.064, 0.0015), 0.0005);
+                m.block(
+                    decal_gold,
+                    v(0., 0.012, 0.0022 * side),
+                    v(0.076, 0.012, 0.001),
+                    0.,
+                );
+                m.block(
+                    IVORY,
+                    v(0., -0.012, 0.0022 * side),
+                    v(0.064, 0.008, 0.001),
+                    0.,
+                );
+            },
+        );
+        m.apply(
+            v(
+                0.085 * flip,
+                hh - 0.035 * (if seed.is_multiple_of(3) { -1. } else { 1. }),
+                z + 0.0045 * side,
+            ),
+            Quat::from_rotation_z(tilt_b),
+            |m| {
+                let bg = if seed.is_multiple_of(2) {
+                    decal_blue
+                } else {
+                    decal_gold
+                };
+                m.apply(V::ZERO, Quat::from_rotation_x(HALF_PI), |m| {
+                    m.disc(IVORY, V::ZERO, 0.044, 0.002, 18);
+                    m.disc(bg, V::Y * (0.0012 * side), 0.036, 0.0015, 18);
+                });
+                m.block(IVORY, dz * 0.0024, v(0.052, 0.010, 0.001), 0.);
+            },
+        );
         for xsign in [-1., 1.] {
             let x = xsign * 0.218;
-            m.block(belt, v(x, hh, 0.), v(0.043, h + 0.008, d + 0.008), 0.011);
+            m.block(belt, v(x, hh, 0.), v(0.046, h + 0.014, d + 0.014), 0.010);
+            // Raised leather strap keeper loops flanking the buckle line.
+            for dy in [-0.045, 0.145] {
+                m.block(
+                    HARD,
+                    v(x, hh + dy, z + 0.009 * side),
+                    v(0.054, 0.016, 0.008),
+                    0.003,
+                );
+            }
             if !m.distant {
                 for a in [-1., 1.] {
                     for j in 0..30 {
-                        let pt = v(x + 0.017 * a, 0.049 + j as f32 * 0.012, z + 0.0041 * side);
+                        let pt = v(x + 0.018 * a, 0.049 + j as f32 * 0.012, z + 0.0075 * side);
                         m.rod(SEAM, pt, pt + V::Y * 0.006, 0.00065, 0.00065, 4);
                     }
                 }
             }
             for ysign in [-1., 1.] {
                 let off = v(
-                    xsign * (w * 0.5 - 0.045),
-                    hh + ysign * (h * 0.5 - 0.045),
-                    z - 0.023 * side,
+                    xsign * (w * 0.5 - 0.046),
+                    hh + ysign * (h * 0.5 - 0.046),
+                    z - 0.022 * side,
                 );
-                m.block(belt, off, v(0.094, 0.094, 0.059), 0.024);
+                m.block(belt, off, v(0.104, 0.104, 0.062), 0.024);
                 m.block(
                     BRONZE,
-                    off + v(xsign * 0.009, ysign * 0.009, side * 0.003),
-                    v(0.076, 0.076, 0.059),
-                    0.023,
+                    off + v(xsign * 0.009, ysign * 0.009, side * 0.004),
+                    v(0.084, 0.084, 0.062),
+                    0.022,
                 );
                 for p in [
-                    v(-xsign * 0.015, 0.02 * ysign, 0.),
-                    v(0.02 * xsign, -ysign * 0.015, 0.),
+                    v(-xsign * 0.018, 0.022 * ysign, 0.),
+                    v(0.022 * xsign, -ysign * 0.018, 0.),
+                    v(-xsign * 0.018, -ysign * 0.018, 0.),
                 ] {
-                    m.oval(GOLD, off + p + dz * 0.032, V::splat(0.005), 6);
+                    m.oval(GOLD, off + p + dz * 0.034, V::splat(0.0055), 6);
                 }
             }
             if side < 0. {
-                m.block(BRONZE, v(x, hh, z - 0.005), v(0.064, 0.094, 0.012), 0.006);
+                m.block(BRONZE, v(x, hh, z - 0.006), v(0.068, 0.098, 0.014), 0.006);
                 m.rod(
                     GOLD,
-                    v(x - 0.037, hh, z - 0.016),
-                    v(x + 0.037, hh, z - 0.016),
-                    0.01,
-                    0.01,
+                    v(x - 0.040, hh, z - 0.018),
+                    v(x + 0.040, hh, z - 0.018),
+                    0.011,
+                    0.011,
                     10,
                 );
             } else {
-                let c = v(x, hh + 0.068, z + 0.006);
+                let c = v(x, hh + 0.068, z + 0.009);
                 for a in [-1., 1.] {
-                    m.block(GOLD, c + v(0.026 * a, 0., 0.), v(0.006, 0.061, 0.01), 0.003);
-                    m.block(GOLD, c + v(0., 0.028 * a, 0.), v(0.051, 0.006, 0.01), 0.003);
+                    m.block(
+                        GOLD,
+                        c + v(0.028 * a, 0., 0.),
+                        v(0.008, 0.066, 0.012),
+                        0.003,
+                    );
+                    m.block(
+                        GOLD,
+                        c + v(0., 0.030 * a, 0.),
+                        v(0.056, 0.008, 0.012),
+                        0.003,
+                    );
                 }
-                m.block(GOLD, c + v(0., 0., 0.005), v(0.005, 0.038, 0.01), 0.002);
+                m.block(GOLD, c + v(0., 0., 0.006), v(0.006, 0.044, 0.010), 0.002);
                 for j in 0..3 {
                     m.oval(
                         INK,
-                        v(x, hh - j as f32 * 0.024, z + 0.004),
-                        v(0.003, 0.003, 0.002),
+                        v(x, hh - j as f32 * 0.024, z + 0.0075),
+                        v(0.0035, 0.0035, 0.002),
                         7,
                     );
                 }
             }
             m.disc(
-                HARD,
+                GOLD,
                 v(xsign * 0.27, 0.0125, side * 0.062),
-                0.022,
+                0.020,
                 0.025,
                 10,
             );
@@ -342,7 +453,7 @@ pub(crate) fn camera(m: &mut Model, seed: u32, f: Form) {
         );
     }
     let c = o + V::Y * 0.213;
-    let ground_glass = surface("auto glass", 0x6f685a, 38, 14).alpha(84).lit(1);
+    let ground_glass = surface("opal", 0x9aa49c, 34, 6).lit(2);
     let hood = surface("velvet", 0x2c1620, 88, 0);
     m.block(wood, c - V::Z * 0.178, v(0.429, 0.319, 0.077), 0.012);
     // Brass reinforcement corners on the rear mahogany box.
@@ -363,14 +474,33 @@ pub(crate) fn camera(m: &mut Model, seed: u32, f: Form) {
         }
     }
     m.block(INK, c - V::Z * 0.218, v(0.383, 0.275, 0.018), 0.004);
-    // Warm frosted ground-glass focusing screen with brass retainer clips & reticle.
+    // Warm frosted ground-glass focusing screen with etched reticle, brass clips & folding hood flaps.
     m.block(ground_glass, c - V::Z * 0.228, v(0.326, 0.216, 0.008), 0.002);
+    // Rule-of-thirds & center focusing reticle etched cleanly across the ground glass.
+    for gx in [-0.055, 0.055] {
+        m.block(INK, c + v(gx, 0., -0.233), v(0.0025, 0.208, 0.0015), 0.);
+    }
+    for gy in [-0.036, 0.036] {
+        m.block(INK, c + v(0., gy, -0.233), v(0.318, 0.0025, 0.0015), 0.);
+    }
+    m.apply(c - V::Z * 0.233, Quat::from_rotation_x(HALF_PI), |m| {
+        m.ring(INK, V::ZERO, 0.028, 0.0015, 16);
+    });
     m.block(BRONZE, c + v(0., -0.145, -0.225), v(0.36, 0.016, 0.014), 0.003);
     m.block(GOLD, c + v(0., 0.145, -0.225), v(0.074, 0.020, 0.018), 0.003);
+    // Spring-back brass tension straps & thumb latches framing the focusing back.
     for sx in [-1., 1.] {
+        m.block(BRONZE, c + v(sx * 0.184, 0., -0.226), v(0.014, 0.244, 0.010), 0.002);
         for sy in [-1., 1.] {
             m.block(GOLD, c + v(sx * 0.156, sy * 0.102, -0.232), v(0.024, 0.012, 0.006), 0.002);
         }
+    }
+    // Hinged upper leather focusing hood flap propped slightly open to shield the screen.
+    if !m.distant {
+        m.apply(c + v(0., 0.128, -0.228), Quat::from_rotation_x(-0.55), |m| {
+            m.block(BLACK, v(0., 0.006, -0.055), v(0.34, 0.009, 0.11), 0.003);
+            m.block(GOLD, v(0., 0.011, -0.105), v(0.048, 0.004, 0.008), 0.001);
+        });
     }
     // Protruding mahogany double dark-slide plate holder with brass pull ring.
     m.block(wood, c + v(0.04, 0.025, -0.194), v(0.39, 0.26, 0.022), 0.005);
