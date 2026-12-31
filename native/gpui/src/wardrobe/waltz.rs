@@ -323,15 +323,25 @@ impl Wardrobe {
         let his_hand = rest(
             blend(vec3(0.62, 0.15, 0.78), vec3(-0.15, -0.9, 0.4)),
             blend(vec3(-0.12, 1., 0.2), vec3(0.3, 0.3, 1.)),
-            vec3(-1., -0.30, 0.10),
+            // His elbow hangs low enough for her arm to lie on top.
+            vec3(-1., -1.2, 0.10),
             0.12,
         );
         pair[1].arm(0, Some(his_touch), his_hand, 0., 0.);
-        // Her left lies on that arm, below the shoulder.
+        // Her left arm rests on top of that one. The hand lies halfway down to
+        // his elbow and a little round to the outside, so that her forearm
+        // stays below her face.
         let [top, elbow] = [16, 17].map(|j| pair[1].world[j].w_axis.truncate());
         let along = (elbow - top).normalize();
         let out = (turn * vec3(0.55, 0.85, 0.)).reject_from_normalized(along);
-        let sleeve = top.lerp(elbow, 0.20) + out.normalize() * 0.072;
+        let round = Quat::from_axis_angle(along, 0.45);
+        let sleeve = top.lerp(elbow, 0.47) + round * out.normalize() * 0.074;
+        let facing = pair[0].base;
+        let lay = |v| {
+            facing
+                .inverse()
+                .transform_vector3(round * facing.transform_vector3(v))
+        };
         let loose = pair[0]
             .base
             .transform_point3(vec3(0.36, pair[0].rest[27].y + 0.13, 0.10));
@@ -344,9 +354,9 @@ impl Wardrobe {
                 [
                     rest(finger, thumb, vec3(-1., -0.75, -0.15), 0.34),
                     rest(
-                        blend(vec3(-0.10, -0.10, 1.), vec3(0.45, -0.85, 0.35)),
-                        blend(vec3(-0.85, 0.50, -0.05), vec3(-0.2, 0.3, 1.)),
-                        vec3(1., -0.55, -0.1),
+                        blend(lay(vec3(-0.10, -0.10, 1.)), vec3(0.45, -0.85, 0.35)),
+                        blend(lay(vec3(-0.85, 0.50, -0.05)), vec3(-0.2, 0.3, 1.)),
+                        vec3(1., 0.35, -0.6),
                         0.30,
                     ),
                 ],
@@ -431,13 +441,36 @@ fn tread(floor: &Floor, bride: bool, k: usize, rest: &[Vec3]) -> (Vec3, Quat) {
 mod tests {
     use super::*;
     use crate::data::{Gesture, Resources};
-    use crate::wardrobe::{BONES, Motion, satin};
+    use crate::wardrobe::{BONES, Motion, SkinVertex, satin};
 
     #[test]
     fn they_hold_each_other_and_the_gown_stays_outside_his_legs() {
-        let cast = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
+        let dir = Resources::locate().unwrap().wardrobe;
+        let cast = Wardrobe::load(&dir).unwrap();
         let [hers, his] = [0, 1].map(|i| &cast.actors()[i].joints);
+        // How thick each of the two arms is, in fifths of the way to the elbow
+        // and of the way to the wrist.
+        let thick = [(0, 6), (1, 16)].map(|(i, upper)| {
+            let (v, _) = cast.actors()[i].mesh(&dir).unwrap();
+            let rest = &cast.actors()[i].joints;
+            [upper, upper + 1].map(|j| {
+                let (from, to) = (rest[j], rest[j + 1]);
+                let mut fifths = [(); 5].map(|()| vec![]);
+                let held = |p: &&SkinVertex| {
+                    (p.joints.iter().zip(p.weights)).any(|(&k, w)| usize::from(k) == j && w > 0.6)
+                };
+                for p in v.iter().filter(held) {
+                    let off = Vec3::from(p.pos) - from;
+                    let x = off.dot(to - from) / from.distance_squared(to);
+                    if (0. ..1.).contains(&x) {
+                        fifths[(x * 5.) as usize].push(off.distance((to - from) * x));
+                    }
+                }
+                fifths.map(|all| all.iter().sum::<f32>() / all.len() as f32)
+            })
+        });
         let (mut within, mut inside, mut frames) = (0f32, 0, 0);
+        let (mut clear, mut above, mut face) = (f32::MAX, f32::MAX, f32::MAX);
         for tick in 0..1200 {
             let beats = 3. + tick as f32 * 42. / 1200.;
             let hold = Hold::at(beats);
@@ -472,9 +505,27 @@ mod tests {
             let off = (her.palms[1] - top).reject_from_normalized(along).length();
             let down = (her.palms[1] - top).dot(along);
             assert!(
-                (0.05..0.09).contains(&off) && (0.02..0.12).contains(&down),
+                (0.05..0.09).contains(&off) && (0.10..0.16).contains(&down),
                 "{off} {down}"
             );
+            // Her arm lies above his from the middle of the one to the hand.
+            let arm = |bones: &[Mat4], rest: &[Vec3], j: usize| {
+                [j, j + 1, j + 2].map(|j| bones[j].transform_point3(rest[j]))
+            };
+            let (mine, under) = (arm(&her.bones, hers, 6), arm(&him.bones, his, 16));
+            for x in 8..34 {
+                let (a, x) = (x / 20, (x % 20) as f32 / 20.);
+                let p = mine[a].lerp(mine[a + 1], x);
+                for y in 0..40 {
+                    let (b, y) = (y / 20, (y % 20) as f32 / 20.);
+                    let q = under[b].lerp(under[b + 1], y);
+                    let both = thick[0][a][(x * 5.) as usize] + thick[1][b][(y * 5.) as usize];
+                    clear = clear.min(p.distance(q) - both);
+                }
+            }
+            above = above.min(mine[1].y - under[1].y);
+            let lips = her.bones[26].transform_point3(hers[26] + vec3(0., -0.03, 0.09));
+            face = face.min(lips.y - mine[1].y.max(mine[2].y));
             // Their other hands meet level with her eyes.
             let eyes = her.bones[26].transform_point3(hers[26] + vec3(0., 0.04, 0.));
             let high = her.palms[0].y - eyes.y;
@@ -492,6 +543,12 @@ mod tests {
             within = within.max(deep);
             inside += usize::from(deep > 0.02);
         }
+        println!("Her arm clears his by {clear} m, {above} m higher at the elbow");
+        println!("and stays {face} m below her lips");
+        assert!(
+            clear > 0.02 && above > 0.05 && face > 0.02,
+            "{clear} {above} {face}"
+        );
         println!("{inside} of {frames} frames with a shin in the gown, {within} m at most");
         assert!(
             within < 0.05 && inside * 20 < frames,
