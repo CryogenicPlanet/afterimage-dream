@@ -238,6 +238,7 @@ pub enum Gesture {
     Print,
     Recorder,
     Piano,
+    Sit,
 }
 impl Gesture {
     pub fn activity(self) -> &'static str {
@@ -255,6 +256,7 @@ impl Gesture {
             Self::Print => "Examining a photograph",
             Self::Recorder => "Switching off a recorder",
             Self::Piano => "Playing the grand piano",
+            Self::Sit => "Seated at dinner",
         }
     }
 }

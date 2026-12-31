@@ -14,7 +14,20 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     f32::consts::{PI, TAU},
+    sync::atomic::{AtomicU32, Ordering},
 };
+
+/// Monotonic run id shared across every dream layer so suspended layers never
+/// collide on `run` when waking back into a room that also has live water.
+static NEXT_RUN: AtomicU32 = AtomicU32::new(1);
+fn next_run() -> u32 {
+    loop {
+        let run = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
+        if run != 0 {
+            return run;
+        }
+    }
+}
 
 /// Enough to replay a still or a late first frame from the first drop.
 const MEMORY: usize = 1500;
@@ -559,9 +572,8 @@ impl Game {
             );
             let site = xz(p, self.nav.step_floor(p, 0.3));
             let turn = bearing(self.camera.p - p);
-            self.water_runs += 1;
             self.liquid = Some(Box::new(Liquid {
-                run: self.water_runs,
+                run: next_run(),
                 tick: 0,
                 site,
                 springs: self.water_springs(p),
@@ -620,7 +632,7 @@ impl Game {
             } else {
                 (l.since - GATHERED - l.met).rem_euclid(24.) < 1.9
             };
-            let regard = if first && self.set.present[who] {
+            let regard = if first && self.alive(who) {
                 xz(original.pos, original.floor + 1.55)
             } else {
                 eye
@@ -631,27 +643,50 @@ impl Game {
             l.perform(regard, bride);
         }
         let mut bodies = [Vec4::ZERO; BODIES];
-        let mut near: Vec<(f32, Vec4)> = (0..CAST)
-            .filter(|&i| self.set.present[i])
-            .map(|i| {
-                let m = &self.people[i].motion;
+        let mut near = [(f32::INFINITY, Vec4::ZERO); CAST + 1];
+        let mut count = 0;
+        for (present, person) in self.set.present.iter().zip(&self.people) {
+            if *present {
+                let m = &person.motion;
                 let p = xz(m.pos, m.floor) - l.site;
-                (p.length_squared(), p.extend(1. - 0.8 * m.collapse))
-            })
-            .chain([(-1., (xz(self.camera.p, self.feet) - l.site).extend(1.))])
-            .collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (slot, (_, b)) in bodies.iter_mut().zip(near) {
+                near[count] = (p.length_squared(), p.extend(1. - 0.8 * m.collapse));
+                count += 1;
+            }
+        }
+        near[count] = (-1., (xz(self.camera.p, self.feet) - l.site).extend(1.));
+        count += 1;
+        near[..count].sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (slot, &(_, b)) in bodies.iter_mut().zip(&near[..count]) {
             *slot = b;
         }
         let forward = -heading(self.camera.yaw);
         let right = vec2(-forward.y, forward.x);
+        let chest = xz(
+            self.camera.p,
+            (self.camera.eye - 0.36).clamp(self.feet + 0.2, self.camera.eye),
+        );
         let hands = [-1., 1.].map(|s| {
-            xz(
+            let want = xz(
                 self.camera.p + forward * 0.46 + right * (0.19 * s),
                 self.camera.eye - 0.36,
-            ) + vec3(0., 0.4 * self.camera.pitch.sin(), 0.)
-                - l.site
+            ) + vec3(0., 0.4 * self.camera.pitch.sin(), 0.);
+            let clear =
+                |q: Vec3| self.nav.line(chest, q) && self.nav.body_clear(q.xz(), self.feet, 0.085);
+            let at = if clear(want) {
+                want
+            } else {
+                let (mut lo, mut hi) = (0., 1.);
+                for _ in 0..7 {
+                    let mid = 0.5 * (lo + hi);
+                    if clear(chest.lerp(want, mid)) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                chest.lerp(want, lo)
+            };
+            at - l.site
         });
         if l.beats.len() == MEMORY {
             l.beats.pop_front();

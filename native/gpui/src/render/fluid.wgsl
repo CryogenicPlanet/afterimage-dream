@@ -169,8 +169,11 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
     let birth=t.rank*2.5+.35*seed;
     let span=.95+.16*length(origin.xz);
     let up=age-birth;
-    if p.w<=0. {
-        if form==LOOSE || up<0. || up>span+.5 || v.w<0. {return;}
+    // A late replay after the beat buffer wraps (or after a figure swap) has no
+    // early ticks left; seat unborn, undried drops directly into the live shape.
+    let late_born=p.w<=0. && form!=LOOSE && up>span+.5 && v.w>=0.;
+    if p.w<=0. && !late_born {
+        if form==LOOSE || up<0. || v.w<0. {return;}
         let r=origin.w*sqrt(seed2);
         let q=6.2831853*seed3;
         p=vec4f(origin.xyz+vec3f(r*cos(q),.02*seed,r*sin(q)),1.);
@@ -190,11 +193,25 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             home=now+turned(t,unfold(t.normal))*(.0035*swell*(1.-saturate(abs(t.depth)*30.)));
             drift=(now-skinned(t,0u))/s.step.w;
             gate=t.rest;
+            if late_born {
+                p=vec4f(home,1.);
+                v=vec4f(drift,0.);
+                affine[i]=Affine(vec4f(0.),vec4f(0.),vec4f(0.));
+            }
         } else {
             // A few beads keep circling each of the floating bodies.
             let part=f32(i)/f32(s.count.x);
             let which=u32(step(.36,part)+step(.60,part)+step(.78,part)+step(.91,part));
             let c=s.lift[which];
+            if late_born {
+                let zs=2.*seed2-1.;
+                let qs=6.2831853*seed3;
+                let rs=sqrt(max(0.,1.-zs*zs));
+                let os=vec3f(rs*cos(qs),zs,rs*sin(qs));
+                p=vec4f(c.xyz+os*(c.w*.72*pow(max(seed,1e-6),.3333333)),1.);
+                v=vec4f(vec3f(-os.z,0.,os.x)*.10,0.);
+                affine[i]=Affine(vec4f(0.),vec4f(0.),vec4f(0.));
+            }
             let d=p.xyz-c.xyz;
             let d2=dot(d,d);
             let o=select(vec3f(0.,1.,0.),d*inverseSqrt(max(d2,1e-6)),d2>1e-6);

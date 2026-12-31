@@ -258,7 +258,7 @@ fn hand(skin:Skin,uv:vec2f,actor:u32,own:f32,pixel:f32)->Skin {
     let back=(1.-smoothstep(.034,.047,length((h-vec2f(.088,.910))*vec2f(1.,1.1))))*(1.-nail);
     let vein=(1.-smoothstep(.02,.16+20.*pixel,web))*back*(.45+.55*own)*select(.55,1.,man);
     s.color*=mix(vec3f(1.),vec3f(.80,.91,.98),.55*vein);
-    s.color*=mix(vec3f(1.),vec3f(1.05,.80,.76),saturate(.55*bone+.5*quick))*(1.-.22*fold*fine);
+    s.color*=mix(vec3f(1.),vec3f(1.05,.72,.66),saturate(.70*bone+.5*quick))*(1.-.22*fold*fine);
     s.height+=fine*(.00042*cord*select(.6,1.,man)+.00026*vein+.00030*bone-.00016*fold-.00022*quick);
     if nail>0. {
         let paints=array<vec3f,4>(vec3f(.56,.34,.29),vec3f(.62,.36,.33),vec3f(.44,.025,.035),vec3f(.19,.022,.050));
@@ -325,7 +325,7 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let under=spot(q,vec2f(.853,.034),vec2f(.0065,.016));
     let lips=1.-smoothstep(.62,1.,length((q-vec2f(.911,0.))/vec2f(.0165,.0215)));
     let flush=.55+.75*own;
-    var blood=(.72*nose+.55*cheek+.95*ear+.30*chin+.42*hands)*flush*(.45+1.1*patchy)
+    var blood=(1.05*nose+.72*cheek+1.45*ear+.42*chin+.46*hands)*flush*(.45+1.1*patchy)
         +.30*lid+.34*(patchy-.5)+.20*(mottle-.5);
     // The same photograph serves several people. Some spend more time outdoors.
     let sun=select(0.,fract(f32(actor)*.379+.2)-.5,actor>=16u);
@@ -336,7 +336,11 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let raise=select(.42,.95,hands>0.)*(1.-.5*powder);
     var color=max(photo+(photo-soft)*raise,photo*.35);
     color*=mix(vec3f(1.),vec3f(.62,.52,.46),max(0.,sun))*(1.-.36*min(0.,sun));
-    color*=mix(vec3f(1.),vec3f(1.09,.77,.72),clamp(blood,-.35,1.));
+    color*=mix(vec3f(1.),vec3f(1.09,.74,.67),clamp(blood,-.35,1.25));
+    // The forehead is golden, and the jaw cooler than the cheeks above it.
+    let brow=spot(q,vec2f(.792,0.),vec2f(.024,.085));
+    let jowl=smoothstep(.900,.950,uv.x)*(1.-smoothstep(.11,.16,q.y));
+    color*=mix(vec3f(1.),vec3f(1.03,1.,.90),brow)*mix(vec3f(1.),vec3f(.93,.965,.99),jowl*(1.-chin));
     color*=(1.+.15*(broad-.5))*mix(vec3f(1.03,1.,.94),vec3f(.985,1.,1.05),fibres(uv*17.+3.1*own));
     // Tired under the eyes, more on some than on others.
     color*=mix(vec3f(1.),vec3f(.80,.74,.80),under*(.40+.55*twin)*(1.-.5*powder));

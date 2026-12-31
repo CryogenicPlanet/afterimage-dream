@@ -25,7 +25,7 @@ use std::{
 mod body;
 mod optics;
 mod poses;
-mod regard;
+pub(crate) mod regard;
 mod unrest;
 pub(crate) use body::{Body, Footing, Stance, slide};
 
@@ -96,12 +96,12 @@ pub struct Person {
     pub notice: crate::perception::Attention,
     pub intent: crate::crowd::Intent,
     pub errand: Option<crate::errand::Errand>,
-    regard: regard::Regard,
+    pub(crate) regard: regard::Regard,
     /// Too shocked to turn on the player before this.
     pub(crate) shaken: f32,
     /// Turn rate, carried between ticks only while something asks for a turn.
-    spin: f32,
-    turning: bool,
+    pub(crate) spin: f32,
+    pub(crate) turning: bool,
 }
 impl Deref for Person {
     type Target = Motion;
@@ -116,6 +116,10 @@ impl DerefMut for Person {
 }
 impl Person {
     pub fn direct(&mut self, path: Vec<Vec2>, activity: &str, until: f32) {
+        if path.is_empty() {
+            self.speed = 0.;
+            self.push = 0.;
+        }
         self.route = path;
         self.follow = None;
         self.intent.cancel();
@@ -273,6 +277,7 @@ pub struct Game {
     pub world: Dynamics,
     pub nav: Routes,
     pub people: [Person; CAST],
+    pub(crate) party: crate::party::Party,
     pub camera: Camera,
     pub equipment: crate::equipment::Equipment,
     optics: optics::Optics,
@@ -315,7 +320,6 @@ pub struct Game {
     pub requests: Vec<usize>,
     water: crate::basin::Basin,
     pub(crate) liquid: Option<Box<crate::liquid::Liquid>>,
-    pub(crate) water_runs: u32,
     pub(crate) weather_clock: f32,
     rng: u32,
     velocity: Vec2,
@@ -411,7 +415,7 @@ impl Game {
             director.pending.clear();
         }
         let intro = format!("{}\n{}", dream.mission().intro, dream.mission().lead);
-        Ok(Self {
+        let mut game = Self {
             set,
             frame: None,
             dives: Default::default(),
@@ -431,6 +435,7 @@ impl Game {
             world,
             nav,
             people,
+            party: Default::default(),
             r,
             director,
             queue: Default::default(),
@@ -473,12 +478,13 @@ impl Game {
             requests: vec![],
             water: crate::basin::Basin::new(),
             liquid: None,
-            water_runs: 0,
             weather_clock: 0.,
             rng: seed,
             ui_ticks: 0.,
             step_fraction: 0.,
-        })
+        };
+        game.init_party();
+        Ok(game)
     }
     pub fn time(&self) -> f32 {
         self.step_no as f32 * DT
@@ -1202,8 +1208,15 @@ impl Game {
                 return;
             }
             let observing = self.unrest.looks(i, now);
-            if !observing {
+            if !observing && !self.party.is_waiter(i) && !self.party.is_seated_or_claiming(i) {
                 self.choose(i);
+            }
+            if self.party.is_chair_seated(i) {
+                let regard = self.regard(i);
+                if self.step_chair_motion(i, now, regard) {
+                    self.people[i].nod(now);
+                    continue;
+                }
             }
             let listening = i < NAMES.len()
                 && self.dialogue.waiting[i] > self.ui_time()
@@ -1216,10 +1229,10 @@ impl Game {
                 self.people[i].observation = None;
             }
             let before = self.people[i].pos;
-            let facing = self.people[i].yaw;
-            let rapt = self.rapt(i);
-            let telling =
-                !rapt && self.people[i].speaking > now && self.camera.p.distance(before) < 3.5;
+            let mut facing = self.people[i].yaw;
+            let telling = self.people[i].speaking > now
+                && self.camera.p.distance(before) < 3.5
+                && !self.rapt(i);
             let mark = self.director.mark(i);
             let active = self.director.live() && mark.is_some();
             let paired = active && mark.unwrap().action == Gesture::Duet;
@@ -1258,6 +1271,7 @@ impl Game {
                 && mark.is_none()
                 && !self.people[i].solo
                 && self.people[i].hunter.is_none()
+                && self.people[i].collapse == 0.
             {
                 let notice = &self.people[i].notice;
                 if let Some((point, gesture)) = self.people[i]
@@ -1328,7 +1342,7 @@ impl Game {
             let (before, carry) = if paired {
                 (before, carry)
             } else {
-                self.pass_guest(i, before, carry, destination)
+                self.pass_guest(i, before, carry, destination, &mut facing)
             };
             let aware = danger.is_none()
                 && !paired
@@ -1338,10 +1352,12 @@ impl Game {
                 && !self.mood.fire
                 && !self.set.working(i)
                 && !self.people[i].burning()
+                && self.people[i].collapse == 0.
                 && !self.people[i]
                     .reaction
                     .is_some_and(|r| r.loud || r.witnessed);
-            let regard = if aware && !rapt { self.regard(i) } else { None };
+            let regard = if aware { self.regard(i) } else { None };
+            let party_cue = self.party.cues[i];
             let eye_target = if let Some(p) = danger {
                 Some(
                     self.people[i]
@@ -1357,15 +1373,17 @@ impl Game {
                 Some(xz(self.camera.p, self.camera.eye))
             } else if regard.is_some() {
                 regard
+            } else if let Some(job_gaze) = self.people[i].errand.and_then(|job| job.gaze) {
+                Some(job_gaze)
+            } else if !walking && mark.is_none() && party_cue.look.is_some() {
+                party_cue.look
             } else {
-                self.people[i].errand.and_then(|job| job.gaze).or_else(|| {
-                    resting.map(|(p, g)| {
-                        if g == Gesture::Piano {
-                            xz(p + Vec2::Y * 0.63, 1.07)
-                        } else {
-                            xz(p, 1.58)
-                        }
-                    })
+                resting.map(|(p, g)| {
+                    if g == Gesture::Piano {
+                        xz(p + Vec2::Y * 0.63, 1.07)
+                    } else {
+                        xz(p, 1.58)
+                    }
                 })
             };
             let a = &mut self.people[i];
@@ -1392,7 +1410,11 @@ impl Game {
             } else {
                 dist
             };
-            a.nod(now);
+            if a.collapse == 0. {
+                a.nod(now);
+            } else {
+                a.nod = 0.;
+            }
             a.gesture = if active && !walking {
                 mark.unwrap().action
             } else {
@@ -1405,12 +1427,16 @@ impl Game {
                 })
             };
             let social = !watching
+                && !self.party.is_waiter(i)
                 && (a.speaking > now
-                    || (resting.is_some()
-                        && !walking
-                        && resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
+                    || (!walking
                         && !self.mood.fire
-                        && a.gesture == Gesture::Idle));
+                        && a.gesture == Gesture::Idle
+                        && if party_cue.look.is_some() {
+                            party_cue.speaks
+                        } else {
+                            resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
+                        }));
             a.gait += (move_weight - a.gait) * (DT * 13.);
             a.social += ((social as i32) as f32 - a.social) * (DT * 8.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
@@ -1421,6 +1447,7 @@ impl Game {
             if !std::mem::take(&mut a.turning) {
                 a.spin = 0.;
             }
+            self.apply_standing_party(i, walking, watching, danger.is_some(), paired);
         }
     }
     fn present_to(&mut self, target: f64) {
@@ -1499,15 +1526,20 @@ impl Game {
             DT,
         );
         if self.world.snow.cover > 0.08 {
-            let guests: Vec<_> = self
-                .people
-                .iter()
-                .enumerate()
-                .map(|(i, a)| (a.motion.pos, a.motion.yaw, self.set.present[i]))
-                .collect();
-            self.world
-                .snow
-                .record_footprints((self.camera.p, self.camera.yaw), &guests);
+            let player = (self.excursion.is_none() && self.feet <= 0.08)
+                .then_some((self.camera.p, self.camera.yaw));
+            let people = &self.people;
+            let present = &self.set.present;
+            self.world.snow.record_footprints(
+                player,
+                people.iter().enumerate().map(|(i, a)| {
+                    (
+                        a.motion.pos,
+                        a.motion.yaw,
+                        present[i] && !a.fallen && a.motion.floor <= 0.08,
+                    )
+                }),
+            );
         }
         if self.step_no.is_multiple_of(2) && !self.hotel.fountains.is_empty() {
             self.water.tick(self.mood.gravity);
@@ -1545,13 +1577,14 @@ impl Game {
         }
         self.feel_objects();
         self.keep_clear();
+        self.step_party();
         self.move_people();
         self.step_reactions();
         self.step_liquid();
         if !self.people[0].frozen() {
             self.people[0].step_train(DT);
         }
-        for a in self.people.iter_mut().filter(|a| !a.frozen()) {
+        for a in self.people.iter_mut().filter(|a| !a.frozen() && !a.fallen) {
             a.step_ease(DT);
         }
         if self.mood.fire {
@@ -1739,10 +1772,7 @@ impl Game {
             basin: (!self.hotel.fountains.is_empty())
                 .then(|| self.water.sample(self.mood.gravity, basin_phase)),
             flow,
-            liquid: self
-                .liquid
-                .as_deref()
-                .map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
+            liquid: self.liquid.as_deref().map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
             snow: cover,
             frost: self.world.snow.fronts(dt),
             rain: self.world.snow.wetness(),

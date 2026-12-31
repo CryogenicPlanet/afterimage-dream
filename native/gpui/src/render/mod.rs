@@ -2065,6 +2065,7 @@ impl Renderer {
             let (mut v, mut i) = a.mesh(&res.wardrobe)?;
             let mut sections = a.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
+            crate::wardrobe::cloth::drape(&mut v, &i, &sections, &a.joints, id);
             crate::wardrobe::cloth::hem(&mut v, &mut i, &mut sections);
             faces::shade(&mut v, &i, &sections, a.height);
             faces::layers(&mut v, &i, &sections, a.height);
@@ -2432,6 +2433,11 @@ impl Renderer {
         self.device.poll(gpu::PollType::wait_indefinitely())?;
         Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn water_actor(&self) -> Option<usize> {
+        self.water.as_ref().map(fluid::Fluid::actor)
+    }
+
     pub fn readback_aperture(&mut self, view: View) -> Result<image::RgbaImage> {
         self.aperture_subframe = true;
         let result = self.readback(view, false);

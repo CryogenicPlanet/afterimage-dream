@@ -194,63 +194,6 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
     return c;
 }
 
-// Wool pile with metal-wrapped thread along the borders. uv spans the carpet.
-fn pile(v:Varying,dye:vec3f,face:vec3f,aisle:bool,pixel:f32)->Coat {
-    let p=v.p.xz;
-    let brushed=slow(p*.57,pixel*.57);
-    let tuft=slow(p*3.1,pixel*3.1);
-    let view=normalize(f.eye_time.xyz-v.p);
-    // The nap was laid in one direction. Vacuums and shoes push it both ways,
-    // and it looks deep from one side and pale from the other.
-    let turn=2.6*(brushed.g-.5)+.9*(brushed.b-.5);
-    var lay=vec2f(sin(turn),-cos(turn));
-    let side=abs(2.*v.uv.x-1.);
-    if aisle && pixel<.02 {
-        // Two people, one going out and one coming back.
-        for(var i=0;i<2;i++) {
-            let way=f32(1-2*i);
-            let walk=vec2f((p.x-.62*way+.14*sin(p.y*.7+way))*way,p.y*way/.74);
-            let n=floor(walk.y);
-            let foot=n-2.*floor(n*.5);
-            let q=vec2f(walk.x+.11*(2.*foot-1.),(walk.y-n-.5)*.74);
-            let sole=length(q/vec2f(.050,.085)-vec2f(0.,.55));
-            let heel=length(q/vec2f(.034,.040)+vec2f(0.,2.1));
-            let print=1.-smoothstep(.85,1.05,min(sole,heel));
-            lay=mix(lay,vec2f(0.,way),.8*print*step(.3,grain(vec2f(n,f32(i)))));
-        }
-    }
-    let sight=dot(view.xz,lay);
-    let trodden=select(0.,(1.-smoothstep(.10,.70,side))*(.72+.28*brushed.b),aisle);
-    // Each new lot of wool took the dye a little differently.
-    let lot=.93+.14*fibres(vec2f(p.y*3.3,4.7));
-    var c=Coat(dye*lot*(1.+.17*sight)*(.80+.40*tuft.b),face,.93,0.);
-    c.pigment=mix(c.pigment,c.pigment*.80+vec3f(.020,.013,.009),.75*trodden);
-    c.n=normalize(face+vec3f(lay.x,0.,lay.y)*.13);
-    let close=1.-smoothstep(.0009,.0045,pixel);
-    let knot=v.uv*vec2f(select(620.,1240.,aisle),select(930.,4440.,aisle));
-    let id=floor(knot);
-    if close>0. {
-        let yarn=grain(id)-.5;
-        let gap=length(fract(knot)-.5);
-        c.pigment*=1.+close*(.34*yarn-.42*smoothstep(.30,.62,gap));
-        c.n=normalize(c.n+close*vec3f(yarn,0.,grain(id+7.7)-.5)*.42);
-    }
-    // Gold thread shows as warm, bright ink in the woven border.
-    let gilt=smoothstep(.075,.13,dye.g)*smoothstep(.06,.13,dye.r-dye.b);
-    if gilt>0. {
-        let ply=vec2f(grain(id*vec2f(1.,.5)),grain(id+31.))-.5;
-        let strand=normalize(face+vec3f(ply.x,0.,ply.y)*mix(.34,.75,close));
-        let spark=pow(saturate(dot(strand,normalize(view+vec3f(.18,1.05,-.22)))),36.);
-        let dream=saturate(1.4*f.focus.w-.25+6.*abs(f.bend.z));
-        let order=mix(vec3f(1.,.74,.40),.5+.5*cos(6.2832*(v.uv.y*9.+dot(view,vec3f(1.7,.6,.9)))+vec3f(0.,2.1,4.2)),dream);
-        c.pigment=mix(c.pigment,dye*vec3f(1.10,.92,.70),gilt)+gilt*order*spark*(.55+1.5*dream)*f.weather.x*close;
-        c.n=normalize(mix(c.n,strand,gilt*.7));
-        c.rough=mix(c.rough,.42,gilt);
-        c.metal=.66*gilt;
-    }
-    return c;
-}
-
 // Furniture that has been used for years. pigment has the grain or weave of
 // its own finish already. This adds what hands, polish and dust did to it.
 fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,pixel:f32)->Coat {

@@ -141,6 +141,8 @@ impl Body {
         self.velocity = link.vector(self.velocity);
         self.lean = link.vector(self.lean);
         self.hips.x += link.yaw;
+        self.current.hips += link.yaw;
+        self.current.sway = xz(link.vector(self.current.sway.xz()), self.current.sway.y);
     }
 
     /// A vehicle moved the feet after the step.
@@ -461,8 +463,33 @@ impl Game {
             Some(e) if e.detached() => camera,
             _ => self.unrest.hit_view(camera, self.time() + f * DT),
         };
-        self.world
+        let mut camera = self
+            .world
             .flight
-            .aftershock(self.equipment.report.present(camera))
+            .aftershock(self.equipment.report.present(camera));
+        if self.excursion.is_none() {
+            let sim = xz(self.camera.p, self.camera.eye);
+            let want = xz(camera.p, camera.eye);
+            let clear = |q: Vec3| {
+                self.nav.line(sim, q)
+                    && self.nav.body_clear(q.xz(), self.feet, 0.08)
+                    && q.y <= self.headroom(q.xz()) + 1.73
+            };
+            if !clear(want) {
+                let (mut lo, mut hi) = (0., 1.);
+                for _ in 0..7 {
+                    let mid = 0.5 * (lo + hi);
+                    if clear(sim.lerp(want, mid)) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let safe = sim.lerp(want, lo);
+                camera.p = safe.xz();
+                camera.eye = safe.y;
+            }
+        }
+        camera
     }
 }

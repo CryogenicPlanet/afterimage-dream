@@ -3906,7 +3906,7 @@ fn landing(m: &mut Model) {
 fn soiree(m: &mut Model) {
     let mut rng = Random::new(1889);
     // Guest book, open at a page with one name struck out.
-    m.apply(v(5.14, 0., 8.83), yaw(PI), |m| {
+    m.apply(v(5.14, 0., 8.79), yaw(PI), |m| {
         solid(m, v(0., 0.42, 0.22), v(1.24, 0.84, 0.42));
         m.block(
             surface("stone", 0xc9bfae, 19, 0),
@@ -3934,6 +3934,8 @@ fn soiree(m: &mut Model) {
                     ],
                 );
             }
+            // Side tie rails anchor the arched center stretcher to the legs.
+            m.rod(GOLD, v(x, 0.2, 0.06), v(x, 0.2, 0.38), 0.011, 0.011, 10);
         }
         m.arc(
             GOLD,
@@ -4160,12 +4162,19 @@ fn soiree(m: &mut Model) {
                 bottle(m, V::ZERO, 0)
             });
         }
-        m.grid(CLOTH, 14, 10, false, |u, t| {
-            v(
-                -0.10 + 0.26 * (u - 0.5),
-                1.02 - 0.24 * (2. * t - 1.).powi(2) + 0.006 * (u * 20.).sin(),
-                0.10 + 0.05 * (2. * t - 1.),
-            )
+        // Service towel draped over the front lip of the bucket, clear above the shelf.
+        m.grid(CLOTH, 14, 14, false, |u, t| {
+            let a = (0.5 - u) * 1.15;
+            let (sa, ca) = a.sin_cos();
+            let fold = 0.005 * (u * 18.).sin() * (1. - (2. * t - 1.).powi(4));
+            let (r, y) = if t < 0.35 {
+                let s = t / 0.35;
+                (0.112 + 0.018 * s, 0.935 + 0.082 * s)
+            } else {
+                let s = (t - 0.35) / 0.65;
+                (0.130 + 0.009 * s + fold, 1.017 - 0.175 * s)
+            };
+            v(c.x + sa * r, y, c.z + ca * r)
         });
         for i in 0..7 {
             let c = v(
@@ -4206,7 +4215,7 @@ fn soiree(m: &mut Model) {
         }
     });
     // The decorators' ladder never got further than the curtain.
-    m.apply(v(4.92, 0., -7.30), Quat::from_rotation_x(-0.135), |m| {
+    m.apply(v(4.92, 0., -7.345), Quat::from_rotation_x(-0.135), |m| {
         solid(m, v(0., 0.6, 0.), v(0.46, 1.2, 0.10));
         for s in [-1., 1.] {
             m.block(OAK, v(0.20 * s, 1.72, 0.), v(0.028, 3.44, 0.062), 0.006);
@@ -4290,8 +4299,8 @@ fn soiree(m: &mut Model) {
         (-1., -5.42),
         (-1., -3.35),
         (1., -6.32),
-        (1., 3.86),
-        (1., 4.06),
+        (1., 5.25),
+        (1., 5.45),
         (-1., 7.38),
     ]
     .into_iter()
@@ -4318,9 +4327,9 @@ fn soiree(m: &mut Model) {
         let p = bezier(
             [
                 v(7.86, 0.009, 1.16),
-                v(8.9, 0.009, 1.9),
-                v(8.2, 0.009, 3.0),
-                v(9.74, 0.009, 3.92),
+                v(8.9, 0.009, 1.8),
+                v(8.2, 0.009, 2.7),
+                v(9.74, 0.009, 3.25),
             ],
             t,
         );
@@ -4337,14 +4346,14 @@ fn soiree(m: &mut Model) {
             d.x.atan2(d.z) + HALF_PI,
         );
     }
-    m.block(CREAM, v(9.806, 0.40, 3.92), v(0.022, 0.12, 0.08), 0.006);
+    m.block(CREAM, v(9.829, 0.40, 3.25), v(0.022, 0.12, 0.08), 0.006);
     m.arc(
         RUBBER,
         [
-            v(9.74, 0.009, 3.92),
-            v(9.80, 0.02, 3.92),
-            v(9.77, 0.25, 3.92),
-            v(9.80, 0.38, 3.92),
+            v(9.74, 0.009, 3.25),
+            v(9.81, 0.02, 3.25),
+            v(9.78, 0.25, 3.25),
+            v(9.815, 0.38, 3.25),
         ],
         0.0065,
         0.0065,

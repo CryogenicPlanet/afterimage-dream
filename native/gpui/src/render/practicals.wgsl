@@ -363,7 +363,8 @@ fn fitting_crystal(v:Varying,n_in:vec3f,base:vec3f,dp:vec3f,dq:vec3f)->vec4f {
         // The milk glass sits directly behind the rod in local -Z / radial-in.
         let across=fitting_unit(vec3f(-view.z,0.,view.x));
         let side_hit=abs(dot(n_flat,across));
-        let flute_line=exp(-pow((side_hit-.46)*8.5,2.))*power;
+        let sh=(side_hit-.46)*8.5;
+        let flute_line=exp(-(sh*sh))*power;
         let h_rod=saturate(v.uv.y);
         let core_fall=exp(-4.2*(h_rod-.5)*(h_rod-.5));
         let fire=spectral_order(.42+dot(refl,vec3f(2.4,1.3,1.9))+side_hit*1.8)*edge_crease;
@@ -615,7 +616,8 @@ fn fitting_flame_bulb(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
     let energy_keep=wire_r/max(wire_r,soft);
     let filament=(1.-smoothstep(wire_r*.4,wire_r+soft,d_fil))*energy_keep;
     let filament_halo=exp(-d_fil*d_fil/(max(.008,.012+fw*fw*.45)));
-    let bulb_scatter=exp(-pow((t-.45)*3.0,2.)-across*across*3.4);
+    let td=(t-.45)*3.0;
+    let bulb_scatter=exp(-(td*td)-across*across*3.4);
 
     // Clear glass envelope: dark warm-smoky glass around the filament, crisp
     // bright Fresnel rim, tip caustic, and exterior glass specular glint.
@@ -684,7 +686,8 @@ fn fitting_milk_glass(v:Varying,n_in:vec3f,base:vec3f,h_raw:f32,u_around:f32,wit
     if with_caps {
         let cap_edge=min(h,1.-h);
         let is_cap=1.-smoothstep(.125-cap_fw,.135+cap_fw,cap_edge);
-        let rim_bead=exp(-pow((cap_edge-.11)*45.,2.));
+        let ce=(cap_edge-.11)*45.;
+        let rim_bead=exp(-(ce*ce));
         let refl=reflect(-view,n);
         let brass=vec3f(.38,.21,.065)*(.05+fitting_env(refl,.20,power)*1.05+vec3f(.52,.28,.08)*rim_bead*power);
         if is_cap>.99 {return brass;}
@@ -795,7 +798,8 @@ fn fitting_bulb(v:Varying,n_in:vec3f,base:vec3f,dp:vec3f,dq:vec3f)->vec3f {
         // Upper reshaped neck is a dark bakelite socket with a thin brass ring.
         let sock_fw=max(fwidth(v.local.y),.02);
         let is_sock=smoothstep(.42-sock_fw,.48+sock_fw,v.local.y);
-        let brass_lip=exp(-pow((v.local.y-.46)*16.,2.));
+        let ly=(v.local.y-.46)*16.;
+        let brass_lip=exp(-(ly*ly));
         if is_sock>.99 {
             let s_env=fitting_env(reflect(-view,n),.38,power);
             return vec3f(.010,.009,.009)+s_env*.14+vec3f(.42,.22,.06)*brass_lip*power;

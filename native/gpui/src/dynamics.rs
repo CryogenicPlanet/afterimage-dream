@@ -556,6 +556,12 @@ impl Dynamics {
         {
             self.grip = None;
         }
+        if self
+            .thrown
+            .is_some_and(|(id, _)| !self.bodies.iter().any(|b| b.id == id))
+        {
+            self.thrown = None;
+        }
         self.custom_loose = self.bodies.iter().filter(|b| b.custom.is_some()).count();
         self.engine.clear_contacts();
         Ok(())
@@ -774,6 +780,12 @@ impl Dynamics {
             .step_ex(dt, p, feet, player_height, player_teleport);
         for b in &mut self.bodies {
             b.pose = self.engine.pose(b.id);
+        }
+        if self
+            .thrown
+            .is_some_and(|(_, at)| time - at >= crate::game::regard::BLAME)
+        {
+            self.thrown = None;
         }
         if self.custom_loose > 0 || self.thrown.is_some() {
             self.collect_impacts(time);

@@ -185,6 +185,23 @@ try {
         }
     }
 
+    # Bundle DirectX Shader Compiler (DXC) DLLs when available in the Windows SDK
+    # so wgpu's Dx12Compiler::Auto uses Shader Model 6.x DXC instead of slow FXC.
+    $dxcDir = $null
+    if (-not [string]::IsNullOrWhiteSpace($env:WindowsSdkDir) -and
+        -not [string]::IsNullOrWhiteSpace($env:WindowsSDKVersion)) {
+        $verTrim = $env:WindowsSDKVersion.TrimEnd('\', '/')
+        $candidate = Join-Path (Join-Path (Join-Path $env:WindowsSdkDir "bin") $verTrim) "x64"
+        if ((Test-Path -LiteralPath (Join-Path $candidate "dxcompiler.dll") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $candidate "dxil.dll") -PathType Leaf)) {
+            $dxcDir = $candidate
+        }
+    }
+    if ($dxcDir) {
+        Copy-Item -LiteralPath (Join-Path $dxcDir "dxcompiler.dll") -Destination (Join-Path $stagedBin "dxcompiler.dll") -Force
+        Copy-Item -LiteralPath (Join-Path $dxcDir "dxil.dll") -Destination (Join-Path $stagedBin "dxil.dll") -Force
+    }
+
     Copy-Item -LiteralPath (Join-Path $base "..\wedding\anatomy\Wardrobe") -Destination $stagedRes -Recurse -Force
 
     $materialsSrc = Join-Path $base "..\wedding\materials"

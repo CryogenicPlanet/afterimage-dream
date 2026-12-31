@@ -39,6 +39,7 @@ const WORLD_FILES: &[&str] = &[
     "native/gpui/src/render/hotel.wgsl",
     "native/gpui/src/render/stonework.wgsl",
     "native/gpui/src/render/joinery.wgsl",
+    "native/gpui/src/render/textiles.wgsl",
     "native/gpui/src/render/canvases.wgsl",
     "native/gpui/src/render/people.wgsl",
     "native/gpui/src/render/tulle.wgsl",
@@ -823,6 +824,22 @@ fn check_module(
             ));
             return report;
         }
+    };
+    let (module, info) = if !module.overrides.is_empty() {
+        match naga::back::pipeline_constants::process_overrides(
+            &module,
+            &info,
+            None,
+            &naga::back::PipelineConstants::default(),
+        ) {
+            Ok((m, i)) => (m.into_owned(), i.into_owned()),
+            Err(e) => {
+                report.errors.push(format!("process_overrides failed: {e}"));
+                return report;
+            }
+        }
+    } else {
+        (module, info)
     };
 
     report.ep_count = module.entry_points.len();

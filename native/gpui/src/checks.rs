@@ -10,6 +10,7 @@ use glam::{Vec2, vec2};
 mod equipment;
 mod liquid;
 mod mechanism;
+mod playtest_break;
 mod plots;
 mod pressure;
 mod restpose;
