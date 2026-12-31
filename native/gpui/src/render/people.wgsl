@@ -349,6 +349,7 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
     // here, where a face seen through a doorway still has its own distance.
     let portrait=smoothstep(.862,.900,ratio)*(1.-smoothstep(.99,1.03,ratio));
     let softness=saturate(.294*f.screen.z/max(.1,distance(f.eye_time.xyz,v.p)));
+    color=weather_person_coat(v.p,v.local,n,u32(round(v.params.w)),color);
     var light=illuminate(v,n,color);
     if f.flux.x>0. && f.weather.x>0. && v.local.y>1.20 && !cosmetic && !ocular {
         let edge=1.-smoothstep(.02,select(.56,.82,hair),abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));

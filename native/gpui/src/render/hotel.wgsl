@@ -342,6 +342,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         let phase=uv.x*7.+f.eye_time.w*1.93-local.y*2.;
         p+=loose*(c0.xyz*.018*sin(phase)+c2.xyz*.021*cos(phase*1.74));
     }
+    p+=weather_sway(style,p,local,uv,finish,c0.xyz,c2.xyz);
     // Cofactors preserve the normal on banked spans and on non-uniformly
     // stretched local pieces. The sign accounts for mirrored meshes.
     let a=cross(c1.xyz,c2.xyz);
@@ -740,23 +741,25 @@ fn lantern_glass(v:Varying,base:vec3f,n:vec3f,flat:vec3f,axis:vec3f,jewel:bool)-
 fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let aa=.5*(abs(dx)+abs(dy));
     let pixel=max(max(aa.x,aa.y),.0001);
-    // Only rain on the uncovered stone pools.
-    let laid=paving(v,base,dx,dy,select(0.,f.fabric.y,outside));
-    let film=laid.film;
-    let rough=laid.rough;
-    let recess=laid.recess;
+    // Only rain on uncovered stone (or an opened ballroom ceiling) pools.
+    let exposed=weather_exposed(v.p);
+    let laid=paving(v,base,dx,dy,f.fabric.y*exposed);
+    let wet=wet_paving(v.p,pixel,exposed,laid.pigment,laid.slope,laid.rough,laid.film,laid.recess);
+    let film=wet.film;
+    let rough=wet.rough;
+    let recess=wet.recess;
     var cover=vec3f(0.);
-    if outside || frost[0].point.w>=0. {cover=driftCover(v.p,pixel,recess,select(0.,f.weather.y,outside));}
+    if exposed>0. || frost[0].point.w>=0. {cover=driftCover(v.p,pixel,recess,f.weather.y*exposed);}
     let snow=cover.x;
     let polish=1.-smoothstep(.07,.70,rough);
-    let n=normalize(vec3f(laid.slope.x,1.,laid.slope.y));
-    let pigment=laid.pigment;
+    let n=normalize(vec3f(wet.slope.x,1.,wet.slope.y));
+    let pigment=wet.pigment;
     var surface=v;
     surface.params.x=mix(rough,.36+.43*cover.z,snow);
     surface.params.y=laid.metal*(1.-snow);
-    let frostColour=vec3f(.338,.539,.815)*(.12+1.18*cover.z)+.09*pigment;
+    let frostColour=vec3f(.44,.58,.82)*(.26+1.02*cover.z)+.08*pigment;
     let diffuse=mix(pigment*(1.-.45*film),frostColour,snow*.86);
-    let lit=radiance(surface,n,diffuse,false,false)+vec3f(.24,.59,1.08)*cover.y;
+    let lit=radiance(surface,n,diffuse,false,false)+vec3f(.24,.59,1.08)*cover.y+vec3f(.48,.62,.86)*wet.glint*.14*(1.-snow);
     if f.scene.z>=.5 || f.fabric.z!=0. {return vec4f(lit,v.tint.a);}
 
     // Project the perturbed ray through the flat mirror's camera and scale
@@ -841,7 +844,7 @@ fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f
     let screen_uv=v.clip.xy/f.screen.xy;
     if style==35u && f.streets[0].end>0. {
         let road=street_material(v,n,pixel);
-        if road.x>=0. {return vec4f(road,1.);}
+        if road.x>=0. {return vec4f(weather_town_finish(v,n,vec3f(.18),road,pixel),1.);}
     }
     var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
     if f.boulevard[0].w>0. && (style==35u || style==37u || style==38u) {
@@ -879,8 +882,10 @@ fn floor_pack(v:Varying,c:vec4f)->vec4f {
     return town_pack(v,pierced_work(v));
 }
 fn town_pack(v:Varying,town:Town)->vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
     if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
+    lit=weather_town_finish(v,town.normal,town.albedo,lit,pixel);
     return floor_pack(v,vec4f(evening_air(v,lit),1.));
 }
 fn horizonSurface(v:Varying,streets:bool)->vec4f {
@@ -1252,16 +1257,27 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
         }
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
     }
-    if outside && v.p.y<.15 && n.y>.9 && frost[0].point.w<0. {
-        let powder=driftCover(v.p,pixel,0.,f.weather.y);
-        base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
+    let exposed=weather_exposed(v.p);
+    let glass_pane=(style==0u || style==105u) && v.tint.a<.72 && v.params.x<.30 && v.params.y>.15;
+    if exposed>0. && !glass_pane && v.params.z<.5 && (style<115u || style>119u) && style!=4u && style!=6u && style!=7u {
+        let wc=wet_surface(v.p,n,base,surface.params.x,exposed);
+        base=wc.pigment;
+        surface.params.x=wc.rough;
+        if frost[0].point.w<0. {
+            let sc=snow_settle(v.p,n,pixel,exposed,base,surface.params.x);
+            base=sc.pigment;
+            surface.params.x=sc.rough;
+            sheen+=sc.shine;
+        }
     }
-    let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,surface.tint.a);
+    var lit=vec4f(radiance(surface,n,base,false,worked)+sheen,surface.tint.a);
+    let view_w=normalize(f.eye_time.xyz-v.p);
+    if glass_pane {lit=window_rain_glass(v,n,view_w,base,lit,pixel);}
     if style>=100u {
-        let view=normalize(f.eye_time.xyz-v.p);
-        let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);
+        let solid=scenery_finish(style-100u,v.local,v.uv,n,view_w,fountainClock(style,v.intrinsic-v.local),lit);
         if clarity<=0. {return solid;}
-        let blend=mix(vec4f(solid.rgb*solid.a,solid.a),window,clarity);
+        let pane=window_rain_glass(v,n,view_w,base,window,pixel);
+        let blend=mix(vec4f(solid.rgb*solid.a,solid.a),pane,clarity);
         return vec4f(blend.rgb/blend.a,blend.a);
     }
     return lit;
@@ -1302,23 +1318,33 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
     if pos.w>=2. {
         let kind=floor(pos.w);
         let uv=corners[id];
-        let span=clamp(px,1.52,128.);
-        var energy=tint.rgb*smoothstep(.32,1.,clip.w)*min(1.,px/1.52);
         let w=max(.04,clip.w);
+        if kind>=6.5 {
+            return weather_sprite_vertex(kind,pos,tint,uv,clip,px,w);
+        }
+        let is_rain=kind<2.5;
+        let span=select(clamp(px,1.52,128.),clamp(px,1.05,2.55),is_rain);
+        var energy=tint.rgb*smoothstep(.32,1.,clip.w)*min(1.,px/select(1.52,1.05,is_rain));
+        var out_glow=kind;
         if kind<3.5 {
             // Signed 7-bit velocity components. Rain has a short
             // exposure. A meteor leaves a longer trail of hot gas.
             let bits=u32(fract(pos.w)*2097152.);
             let velocity=vec3f(vec3u(bits>>14u,(bits>>7u)&127u,bits&127u))-63.;
-            let axis=velocity*vec3f(1.,sqrt(max(0.,f.weather.z)),1.)*select(.01,.23,kind>2.5);
+            let axis=velocity*vec3f(1.,sqrt(max(0.,f.weather.z)),1.)*select(.011,.23,kind>2.5);
             let d=f.vp*vec4f(bendDirection(axis,pos.xyz),0.);
             let projected=(d.xy-clip.xy*(d.w/w))*(.5*f.screen.xy/w);
             let n=length(projected);
             let along=select(vec2f(0.,-1.),projected/max(n,.0001),n>.0001);
             let across=vec2f(along.y,-along.x);
-            let trail=min(n,420.);
+            let trail=min(n,select(145.,420.,kind>2.5));
             let delta=across*(uv.x*span)+along*(uv.y*max(trail,span)-trail);
             clip+=vec4f(delta*clip.w/f.screen.xy,0.,0.);
+            if is_rain {
+                let lit=weather_sprite_light(pos.xyz,energy,true);
+                energy=lit.rgb;
+                out_glow=2.+lit.a*.98;
+            }
         } else if kind<5.5 {
             // Real rotating planes, so the fold turns edge-on and back.
             let bits=u32(fract(pos.w)*1048576.);
@@ -1331,7 +1357,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
         } else {
             clip+=vec4f(uv*span*clip.w/f.screen.xy,0.,0.);
         }
-        return Spark(clip,uv,energy,kind);
+        return Spark(clip,uv,energy,out_glow);
     }
     if pos.w==.625 {
         // Fine suspended dust retains energy without turning into opaque
@@ -1357,6 +1383,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
     return Spark(clip+vec4f(offset,0.,0.),corners[id],c,select(step(.19,diameter),pos.w,pos.w== -1.));
 }
 @fragment fn sparkPixel(v:Spark)->@location(0) vec4f{
+    if v.glow>=7. || (v.glow>=2. && v.glow<3.) {return weather_sprite_pixel(v);}
     if v.glow>1.5 {
         let x=v.uv.x;
         let y=v.uv.y;

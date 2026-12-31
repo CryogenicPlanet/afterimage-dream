@@ -343,9 +343,10 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     let lining=(pow(saturate(mu),14.)*1.6+pow(saturate(mu),110.)*6.)*exp(-mass*24.);
     // The last colour of the day still reaches the side turned to the west.
     let west=heavens(normalize(vec3f(-f.moon.x,.12*flat,-f.moon.z)));
-    let light=key*(lit*(.85+.9*forward)+lining)
+    let light=weather_cloud_light(d,bearing,mass,body.y,sides,
+        key*(lit*(.85+.9*forward)+lining)
         +sky*(.35+1.25*body.y)+air*.20
-        +west*dot(away,sides)*.55*(1.-day);
+        +west*dot(away,sides)*.55*(1.-day));
     let clear=exp(-.050*f.air.y/(d.y+.035));
     return mix(col,mix(air,light,clear),alpha*bank);
 }
@@ -387,6 +388,7 @@ fn dome(d:vec3f)->vec3f {
         let fog=(f.air.y-1.)*.21*exp(-3.2*max(0.,d.y));
         col=mix(col,air,fog);
     }
+    col=weather_sky_mod(d,col);
     return col*f.sky_tint.rgb;
 }
 

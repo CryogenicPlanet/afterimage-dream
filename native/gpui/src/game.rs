@@ -1493,9 +1493,23 @@ impl Game {
         }
         self.world.snow.refresh(&self.hotel, None);
         self.weather_clock += DT * self.mood.gravity.sqrt();
-        self.world
-            .snow
-            .step(&self.mood.weather(), self.mood.gravity, DT);
+        self.world.snow.step_storm(
+            &self.mood.weather(),
+            self.mood.environment.sky.clouds,
+            self.mood.gravity,
+            DT,
+        );
+        if self.world.snow.cover > 0.08 {
+            let guests: Vec<_> = self
+                .people
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.motion.pos, a.motion.yaw, self.set.present[i]))
+                .collect();
+            self.world
+                .snow
+                .record_footprints((self.camera.p, self.camera.yaw), &guests);
+        }
         if self.step_no.is_multiple_of(2) && !self.hotel.fountains.is_empty() {
             self.water.tick(self.mood.gravity);
         }
@@ -1597,6 +1611,8 @@ impl Game {
                 self.hotel.footprint_site(),
                 self.excursion.as_ref().map(|e| e.surface.as_ref()),
                 self.hotel.uncovered,
+                self.world.snow.shelter(),
+                self.world.snow.wetness(),
             );
         }
         if let Some(stairs) = self.mood.environment.stairs {
@@ -1726,7 +1742,8 @@ impl Game {
             liquid: self.liquid.as_deref().map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
             snow: cover,
             frost: self.world.snow.fronts(dt),
-            rain: self.mood.weather().rain(),
+            rain: self.world.snow.wetness(),
+            storm: self.world.snow.storm_frame(&air, dt),
             disturbance: self
                 .excursion
                 .as_ref()

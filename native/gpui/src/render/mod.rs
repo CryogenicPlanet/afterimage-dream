@@ -86,6 +86,7 @@ struct Frame {
     before: Mat4,
     jitter: Vec4,
     mood: Vec4,
+    storm: crate::precipitation::storm::StormFrame,
 }
 
 fn init(d: &gpu::Device, label: &str, usage: Use, bytes: &[u8]) -> gpu::Buffer {
@@ -2500,6 +2501,7 @@ impl Renderer {
             before: step.before,
             jitter: Vec4::new(0., 0., step.fresh, step.index as f32),
             mood: Vec4::new(unreal, reading, 0., focus),
+            storm: v.storm,
             practicals: Default::default(),
             spots,
             contact: Vec4::ZERO,

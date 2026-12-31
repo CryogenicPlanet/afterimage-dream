@@ -653,6 +653,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         if shadow_size.x!=shadow_size.y {rgb*=ground_contact(p);}
     }
     let fog=1.-exp(-(.013+.009*station+.008*studio)*max(length(p-eye)-3.2,0.)*f.air.y);
+    rgb+=weather_lightning_ground(p,n,base,view,rough,max(outdoors,weather_exposed(p)));
     // Indoors the air pass already adds the lamplight between here and there.
     return mix(rgb,vec3f(.065,.052,.124)*day*f.sky_tint.rgb+f.air.x*vec3f(.35,.47,.62),
         fog*mix(mix(.30,1.,outdoors),1.,guess));
