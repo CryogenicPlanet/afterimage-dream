@@ -66,6 +66,15 @@ fn day_bulb_dim(at:vec3f)->f32 {
     if f.scene.x==1. {return 1.-.88*smoothstep(.30,.90,day);}
     return 1.;
 }
+// The plane of the depth buffer round a pixel, from its nearer neighbours.
+fn facet(px:vec2i,p:vec3f,size:vec2f)->vec3f {
+    let a=point(px+vec2i(1,0),size)-p;
+    let b=p-point(px-vec2i(1,0),size);
+    let c=point(px+vec2i(0,1),size)-p;
+    let d=p-point(px-vec2i(0,1),size);
+    let raw=cross(select(d,c,dot(c,c)<dot(d,d)),select(b,a,dot(a,a)<dot(b,b)));
+    return raw*inverseSqrt(max(1e-19,dot(raw,raw)));
+}
 @compute @workgroup_size(8,8) fn trace(@builtin(global_invocation_id) id:vec3u) {
     let extent=textureDimensions(canvas);
     if any(id.xy>=extent) {return;}
@@ -88,18 +97,16 @@ fn day_bulb_dim(at:vec3f)->f32 {
     if trip.x!=9. {
         n=opened(trip.zw);
     } else {
-        let a=point(px+vec2i(1,0),size)-p;
-        let b=p-point(px-vec2i(1,0),size);
-        let c=point(px+vec2i(0,1),size)-p;
-        let d=p-point(px-vec2i(0,1),size);
-        let raw=cross(select(d,c,dot(c,c)<dot(d,d)),select(b,a,dot(a,a)<dot(b,b)));
-        n=raw*inverseSqrt(max(1e-19,dot(raw,raw)));
+        n=facet(px,p,size);
     }
     let eye=f.eye_time.xyz-p;
     let range=length(eye);
-    // Cloth and hair that curve just out of sight are still lit from outside.
+    // Cloth and hair that curve just out of sight are still lit from outside,
+    // but a petal or a leaf seen from behind is lit on the side that shows.
     let turned_away=dot(n,eye)/range;
-    if turned_away<-.4 {n=-n;} else {n=normalize(n-eye/range*min(0.,turned_away));}
+    var behind=turned_away<-.4;
+    if turned_away<0. && !behind {let plane=facet(px,p,size);behind=dot(n,plane)*dot(plane,eye)<0.;}
+    if behind {n=-n;} else {n=normalize(n-eye/range*min(0.,turned_away));}
     let start=p+n*(.004+.0016*range+select(0.,.03,person));
     // Where two rounded limbs overlap, one would shade the skin of the other.
     let near=select(.002,.13,person);
