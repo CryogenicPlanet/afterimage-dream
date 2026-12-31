@@ -1,7 +1,7 @@
 // Cut glass and wine: things that show little but the light they bend.
 fn clear_finish(id:u32)->bool {return id==54u || id==56u;}
-fn clear_surface(id:u32,v:Varying,normal:vec3f,outside:bool,dp:vec3f,dq:vec3f,chart_u:vec2f,chart_v:vec2f,dlx:vec3f,dly:vec3f)->vec4f {
-    if id==54u {return crystal_surface(v,normal,outside,dp,dq,dlx,dly);}
+fn clear_surface(id:u32,v:Varying,normal:vec3f,outside:bool,dp:vec3f,dq:vec3f,chart_u:vec2f,chart_v:vec2f,dlx:vec3f,dly:vec3f,turn:f32)->vec4f {
+    if id==54u {return crystal_surface(v,normal,outside,dp,dq,dlx,dly,turn);}
     return wine_caustic(v,outside,dp,dq,chart_u,chart_v);
 }
 
@@ -57,7 +57,7 @@ fn flame_images(v:Varying,n:vec3f,view:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec
 // Lead crystal has no colour. Its wall turns dark where one looks along it,
 // since that light comes from the unlit room, with a bright line at the very
 // edge. A lamp leaves one sharp point.
-fn crystal_surface(v:Varying,normal:vec3f,outside:bool,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f)->vec4f {
+fn crystal_surface(v:Varying,normal:vec3f,outside:bool,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,turn:f32)->vec4f {
     let view=normalize(f.eye_time.xyz-v.p);
     let front=dot(normal,view)>=0.;
     let n=select(-normal,normal,front);
@@ -72,8 +72,10 @@ fn crystal_surface(v:Varying,normal:vec3f,outside:bool,dp:vec3f,dq:vec3f,dlx:vec
     let glow=max(shine.r,max(shine.g,shine.b));
     let wall=smoothstep(.50,.80,graze)*(1.-smoothstep(.90,.975,graze));
     let line=smoothstep(.90,.985,graze);
-    let alpha=saturate(max(.02+.62*wall+.34*line,min(.96,1.1*glow)));
-    let body=around*(.012+.045*wall+.26*line);
+    // A stem only a few pixels wide shows its dark sides and bright core at once.
+    let stem=smoothstep(.22,.75,turn);
+    let alpha=saturate(max(max(.02+.62*wall+.34*line,.46*stem),min(.96,1.1*glow)));
+    let body=around*max(.012+.045*wall+.26*line,.15*stem);
     return vec4f((shine+body)/max(alpha,.02),alpha);
 }
 
@@ -97,5 +99,6 @@ fn wine_caustic(v:Varying,outside:bool,dp:vec3f,dq:vec3f,chart_u:vec2f,chart_v:v
     let red=v.tint.g<.5;
     let light=level_light(v,outside)*(select(vec3f(.10,.09,.075),vec3f(1.05,.047,.063),red)*pool
         +select(vec3f(1.5,1.2,.85),vec3f(1.9,.30,.24),red)*line);
-    return vec4f(light/.05,.05);
+    // The patch itself covers a little of the cloth, so its rim has to fade.
+    return vec4f(light/.05,.05*(1.-smoothstep(.08,.168,length(v.uv))));
 }

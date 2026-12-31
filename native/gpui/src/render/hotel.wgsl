@@ -1668,7 +1668,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
     }
     if style>=100u {
         let id=style-100u;
-        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v,dlx,dly);}
+        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v,dlx,dly,length(dnx)+length(dny));}
         if !CORE_ONLY && !optical && water_finish(id) {return water_surface(id,v,n,base,outside,dp,dq,dlx,dly,pixel);}
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
@@ -2067,11 +2067,12 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
             }
             let scale=f.screen.z*f.screen.y*.5/max(.45,clip.w);
             let fine=clamp(scale*.0061,2.45,6.9);
+            let whole=min(1.,scale*.0061/2.45);
             let pulse=.5+.5*sin(s*103.+flow*(5.7+3.*r));
             let flash=pulse*pulse*pulse*pulse;
             let fibre=r<.34 && (seed.y>.5 || pos.y<1.42);
             let hue=fibreSpectrum(pos,phase,run*21.+r*.63+select(0.,uv.x*.86,fibre));
-            let energy=(hue+vec3f(.12*flash)*f.weather.x)*spread*fade*f.flux.x*near*(.75+1.8*flash);
+            let energy=(hue+vec3f(.12*flash)*f.weather.x)*(spread*fade*f.flux.x*near*(.75+1.8*flash)*whole*whole);
             if fibre {
                 // Slope and curvature of the sine above. The integral part of
                 // glow is a stable strand ID, its fractional offset the bend.
@@ -2105,7 +2106,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     // and Retina playback. Integrate subpixel glints over their footprint
     // instead of painting every distant outfit in full-energy stars.
     let pixelPitch=clamp(f.screen.y/840.,.34,2.5);
-    let projected=clamp(f.screen.z*f.screen.y*.5/max(1.,clip.w)*.007,2.10*pixelPitch,5.2*pixelPitch);
+    let projected=min(f.screen.z*f.screen.y*.5/max(1.,clip.w)*.007,5.2*pixelPitch);
     let fine=max(1.55,projected);
     let coverage=projected/fine;
     let star=flare>.5 && r>.69;

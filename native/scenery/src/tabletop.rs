@@ -21,8 +21,33 @@ const CRUMB: Finish = surface("bread", 0xe8cfa0, 95, 0);
 const PAPER: Finish = surface("paper", 0xf6f0e2, 86, 0);
 /// Pen strokes. U counts letters and V crosses the line of writing.
 pub(crate) const INK: Finish = surface("handwriting", 0x33231f, 70, 0).alpha(98);
-/// Letters counted from here on are printed instead.
+/// From here on U is a character in book type instead, one unit for each.
 const PRINTED: f32 = 1000.;
+/// Whose evening it is, and three courses of a dish and its sides.
+const MENU: [&str; 10] = [
+    "mira and julian",
+    "smoked trout from the lake",
+    "horseradish cream",
+    "pickled cucumber, dill",
+    "saddle of venison",
+    "juniper and red wine",
+    "chestnuts, braised cabbage",
+    "alpine cherry parfait",
+    "kirsch and dark chocolate",
+    "coffee for those who wake",
+];
+/// How much of the line's height a character takes along it.
+fn advance(c: char) -> f32 {
+    match c {
+        ',' => 0.14,
+        ' ' => 0.18,
+        'i' | 'l' | 'j' => 0.21,
+        't' | 'f' | 'r' | 's' => 0.245,
+        'o' | 'e' | 'c' | 'v' | 'y' => 0.31,
+        'm' | 'w' => 0.41,
+        _ => 0.365,
+    }
+}
 /// How many letters fill a word this long, on a line this tall.
 pub(crate) fn letters(long: f32, tall: f32) -> f32 {
     (long / (0.42 * tall)).round().max(2.)
@@ -171,8 +196,8 @@ const TULIP: [(f32, f32); 27] = [
 ];
 
 pub(crate) fn flute(m: &mut Model) {
-    // A gilt foot and stem under the crystal, as for a toast at a wedding.
-    thrown(m, GOLD, 24, &TULIP[..12]);
+    // A silver foot and stem under the crystal, as for a toast at a wedding.
+    thrown(m, SALVER, 24, &TULIP[..12]);
     thrown(m, CLEAR, 36, &TULIP[11..]);
     gilt_line(m, 0.0235, 0.1713);
     let fill = [
@@ -642,27 +667,22 @@ pub(crate) fn place(m: &mut Model, rng: &mut Random, used: bool) {
         };
         line(GOLD, 0., 0.955, 0.92, 0.006);
         line(GOLD, 0., 0.04, 0.92, 0.006);
-        line(GOLD, 0., 0.84, 0.1, 0.045);
-        for i in 0..9 {
-            // Three courses, each with its dish set wider than its sides.
-            let y = 0.73 - 0.062 * i as f32 - 0.045 * (i / 3) as f32;
-            let wide = if i % 3 == 0 { 0.7 } else { rng.span(0.34, 0.6) };
-            // Long words and short ones share the line.
-            let words = 2 + i % 3;
-            let sizes: Vec<f32> = (0..words).map(|_| rng.span(0.3, 1.2)).collect();
-            let sum: f32 = sizes.iter().sum();
-            let mut left = -0.5 * wide;
-            for size in sizes {
-                let room = wide * size / sum;
-                let long = room - 0.02;
-                let x = left + 0.5 * room;
-                left += room;
-                let tall = if i % 3 == 0 { 0.052 } else { 0.044 };
-                let from = PRINTED + rng.span(0., 600.).floor();
-                m.mapped(INK, 2, 1, false, |u, t| {
-                    let at = leaf(0.5 + x + (u - 0.5) * long, y + t * tall, spring, 0.0004);
-                    (at, [from + letters(0.086 * long, 0.118 * tall) * u, t])
-                });
+        for (i, text) in MENU.iter().enumerate() {
+            // Each dish is set larger than its sides.
+            let tall = if i % 3 == 1 || i == 0 { 0.056 } else { 0.046 };
+            let y = 0.84 - 0.062 * i as f32 - 0.045 * i.div_ceil(3) as f32;
+            let em = tall * 0.118 / 0.086;
+            let mut x = 0.5 - 0.5 * em * text.chars().map(advance).sum::<f32>();
+            for c in text.chars() {
+                let wide = advance(c);
+                if c != ' ' {
+                    let middle = PRINTED + f32::from(c as u8) + 0.5;
+                    m.mapped(INK, 1, 1, false, |u, t| {
+                        let at = leaf(x + u * wide * em, y + t * tall, spring, 0.0004);
+                        (at, [middle + (u - 0.5) * wide / 0.42, t])
+                    });
+                }
+                x += wide * em;
             }
         }
     });

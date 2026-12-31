@@ -348,10 +348,18 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
                 dye_in=mix(mix(vec3f(.42,.07,.05),vec3f(.06,.17,.24),step(.4,w)),vec3f(.62,.52,.33),step(.75,w))*(.7+.5*r);
                 dye_in=mix(dye_in,vec3f(.75,.66,.46),proud(boxed(vec2f(x,g.y-.17),vec2f(.045,.018)),aa));
             } else if kind==3u {
-                let tier=select(g.y,g.y-.27,g.y>.22);
-                form=(length(vec2f(x/.112,(tier-.045)/.058))-1.)*.058;
-                form=min(form,boxed(vec2f(x,g.y-.235),vec2f(.2,.010)));
-                dye_in=mix(vec3f(.45,.21,.065),vec3f(.62,.38,.15),smoothstep(-.02,.09,tier)*(.5+.5*w));
+                // Round loaves and long ones, slashed, floured and partly sold.
+                let upper=g.y>.22;
+                let tier=select(g.y,g.y-.245,upper);
+                let bake=grain(vec2f(slot,id.x+select(17.,29.,upper)));
+                let lying=vec2f((x-.02*(bake-.5))/mix(.062,.092,bake),(tier-.004)/mix(.115,.066,bake));
+                form=select((length(lying)-1.)*.07,1.,bake>.84 || tier<0.);
+                let slash=facade_line(fract(x*mix(9.,23.,bake)+tier*5.)-.5,.10,aa*20.)*(1.-smoothstep(.35,.75,abs(lying.x)))*step(.35,lying.y);
+                dye_in=mix(vec3f(.20,.075,.022),vec3f(.46,.22,.075),smoothstep(.1,.95,lying.y)*(.45+.55*w));
+                dye_in=mix(dye_in,vec3f(.62,.44,.24),.65*slash)*(.86+.28*fibres(g*83.));
+                let tray=boxed(vec2f(x,g.y-.235),vec2f(.2,.010));
+                dye_in=select(dye_in,vec3f(.17,.13,.09),tray<form);
+                form=min(form,tray);
             } else {
                 let head=length(vec2f(x*.9,g.y-.30-.10*r))-.095-.045*(fibres(g*31.)-.5)*fine;
                 form=min(head,boxed(vec2f(x,g.y-.085),vec2f(.050-.1*(.085-g.y)*.2,.085)));
