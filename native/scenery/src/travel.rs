@@ -108,23 +108,49 @@ pub(crate) fn suitcase(m: &mut Model, seed: u32, f: Form) {
         // Vintage hotel and alpine-rail travel stickers varied by suitcase seed.
         let flip = if side > 0. { 1. } else { -1. };
         let tilt_a = (0.24 - 0.15 * (seed % 3) as f32) * flip;
-        let tilt_b = (-0.28 + 0.14 * ((seed + 1) % 3) as f32) * flip;
+        let tilt_b = (-0.28 + 0.14 * (seed.wrapping_add(1) % 3) as f32) * flip;
         m.apply(
-            v(-0.07 * flip, hh + 0.04 * (if seed.is_multiple_of(2) { 1. } else { -0.8 }), z + 0.0045 * side),
+            v(
+                -0.07 * flip,
+                hh + 0.04 * (if seed.is_multiple_of(2) { 1. } else { -0.8 }),
+                z + 0.0045 * side,
+            ),
             Quat::from_rotation_z(tilt_a),
             |m| {
-                let bg = if seed.is_multiple_of(2) { decal_red } else { decal_blue };
+                let bg = if seed.is_multiple_of(2) {
+                    decal_red
+                } else {
+                    decal_blue
+                };
                 m.block(IVORY, V::ZERO, v(0.118, 0.078, 0.002), 0.001);
                 m.block(bg, dz * 0.0012, v(0.104, 0.064, 0.0015), 0.0005);
-                m.block(decal_gold, v(0., 0.012, 0.0022 * side), v(0.076, 0.012, 0.001), 0.);
-                m.block(IVORY, v(0., -0.012, 0.0022 * side), v(0.064, 0.008, 0.001), 0.);
+                m.block(
+                    decal_gold,
+                    v(0., 0.012, 0.0022 * side),
+                    v(0.076, 0.012, 0.001),
+                    0.,
+                );
+                m.block(
+                    IVORY,
+                    v(0., -0.012, 0.0022 * side),
+                    v(0.064, 0.008, 0.001),
+                    0.,
+                );
             },
         );
         m.apply(
-            v(0.085 * flip, hh - 0.035 * (if seed.is_multiple_of(3) { -1. } else { 1. }), z + 0.0045 * side),
+            v(
+                0.085 * flip,
+                hh - 0.035 * (if seed.is_multiple_of(3) { -1. } else { 1. }),
+                z + 0.0045 * side,
+            ),
             Quat::from_rotation_z(tilt_b),
             |m| {
-                let bg = if seed.is_multiple_of(2) { decal_blue } else { decal_gold };
+                let bg = if seed.is_multiple_of(2) {
+                    decal_blue
+                } else {
+                    decal_gold
+                };
                 m.apply(V::ZERO, Quat::from_rotation_x(HALF_PI), |m| {
                     m.disc(IVORY, V::ZERO, 0.044, 0.002, 18);
                     m.disc(bg, V::Y * (0.0012 * side), 0.036, 0.0015, 18);
@@ -186,8 +212,18 @@ pub(crate) fn suitcase(m: &mut Model, seed: u32, f: Form) {
             } else {
                 let c = v(x, hh + 0.068, z + 0.009);
                 for a in [-1., 1.] {
-                    m.block(GOLD, c + v(0.028 * a, 0., 0.), v(0.008, 0.066, 0.012), 0.003);
-                    m.block(GOLD, c + v(0., 0.030 * a, 0.), v(0.056, 0.008, 0.012), 0.003);
+                    m.block(
+                        GOLD,
+                        c + v(0.028 * a, 0., 0.),
+                        v(0.008, 0.066, 0.012),
+                        0.003,
+                    );
+                    m.block(
+                        GOLD,
+                        c + v(0., 0.030 * a, 0.),
+                        v(0.056, 0.008, 0.012),
+                        0.003,
+                    );
                 }
                 m.block(GOLD, c + v(0., 0., 0.006), v(0.006, 0.044, 0.010), 0.002);
                 for j in 0..3 {
