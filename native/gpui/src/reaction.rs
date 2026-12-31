@@ -1,7 +1,7 @@
 //! Reflexes interrupt a pose. A witness with room to move can then take
 //! a real backward step. A sound never reveals a hidden victim's identity.
 use crate::{
-    data::heading,
+    data::{heading, xz},
     game::{DT, Game},
     geometry::hash,
     wardrobe::CAST,
@@ -37,6 +37,19 @@ pub(crate) struct Reaction {
     pub(crate) look: f32,
     pub(crate) turn: f32,
     pub(crate) pitch: f32,
+    /// How far the danger itself reaches, in metres. Zero for a mere noise.
+    threat: f32,
+    /// When the knees go. A partner reaches the body first.
+    pub(crate) kneel: f32,
+    /// Well clear of it: who is next to them and where to take their arm, and
+    /// how far this guest has got in doing that and pointing the danger out.
+    pub(crate) friend: Option<(usize, Vec3)>,
+    pub(crate) point: f32,
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 fn approach(x: &mut f32, goal: f32, rise: f32, fall: f32) {
@@ -44,12 +57,15 @@ fn approach(x: &mut f32, goal: f32, rise: f32, fall: f32) {
 }
 
 const PURSUIT_FLINCH: f32 = 0.36;
+/// Seconds before someone who saw a blast or a death can turn on the player.
+const SHAKEN: f32 = 4.;
 
 impl Reaction {
     pub(crate) fn thaw(&mut self, frozen_at: f32, now: f32) {
         let elapsed = (now - frozen_at).max(0.);
         self.start += elapsed;
         self.jolt += elapsed;
+        self.kneel += elapsed;
         self.hold = (now - self.start).max(0.);
         self.stepped = true;
         self.decided = true;
@@ -59,6 +75,17 @@ impl Reaction {
             self.loud = false;
             self.witnessed = false;
         }
+    }
+
+    /// How far a surviving partner's legs have given way, and how far both
+    /// knees have got to the floor. The skin and the collision body share it.
+    pub(crate) fn kneeling(&self, now: f32) -> (f32, f32) {
+        if !(self.partner && self.witnessed) {
+            return (0., 0.);
+        }
+        let t = (now - self.kneel).max(0.);
+        let lower = smooth(0.38, 1.03, t) * smooth(0.18, 0.88, self.cover);
+        (lower, lower * smooth(0.55, 1.35, t))
     }
 
     fn flinch(&mut self, now: f32) -> bool {
@@ -114,7 +141,7 @@ impl Reaction {
             0.32 * self.level
         } else if active && danger {
             let depth = 0.50 + 0.47 * hash(key + 4);
-            (depth - 0.22 * peek + 0.075 * breath).min(1.) * self.level.powi(2)
+            (depth - 0.22 * peek + 0.075 * breath).min(1.) * self.level.powi(2) * (1. - self.point)
         } else {
             0.
         };
@@ -138,15 +165,24 @@ impl Reaction {
         };
         approach(
             &mut self.cover,
-            guard,
+            guard * (1. - self.point),
             0.33,
-            if pursuing { 0.27 } else { 0.69 },
+            match (pursuing, self.partner) {
+                (true, _) => 0.27,
+                // It takes a while to get up from the floor.
+                (_, true) => 1.6,
+                _ => 0.69,
+            },
         );
         // Keep the reaction layer live through the turn into a run.
         // Runners look down their path and steal a glance over a shoulder.
         approach(
             &mut self.look,
-            if age < hold + 0.26 { 1. } else { 0. },
+            if age < hold + 0.26 || self.partner && self.cover > 0.05 {
+                1.
+            } else {
+                0.
+            },
             0.25,
             0.56,
         );
@@ -176,7 +212,11 @@ impl Game {
     /// A sharp noise can carry behind an onlooker or through a nearby wall.
     /// A silent fall or ignition needs an unobstructed sight line.
     pub(crate) fn startle_at(&mut self, at: Vec3, loud: bool) {
-        self.startle_witnesses(at, loud, None);
+        self.startle_witnesses(at, loud, None, 0.);
+    }
+    /// A blast is dangerous well beyond the people it knocks down.
+    pub(crate) fn startle_blast(&mut self, at: Vec3, radius: f32) {
+        self.startle_witnesses(at, true, None, (1.4 * radius).clamp(3., 7.));
     }
 
     // A physical nudge can come from behind. Flinch on contact and take a
@@ -218,7 +258,7 @@ impl Game {
 
     pub(crate) fn startle_guest(&mut self, who: usize) {
         self.people[who].reaction = None;
-        self.startle_witnesses(self.people[who].cloth(), false, Some(who));
+        self.startle_witnesses(self.people[who].cloth(), false, Some(who), 0.);
     }
 
     fn reaction_line(&self, eye: Vec3, at: Vec3) -> bool {
@@ -227,7 +267,39 @@ impl Game {
             && self.fleet.clear_ray(eye, at, None)
     }
 
-    fn startle_witnesses(&mut self, at: Vec3, loud: bool, who: Option<usize>) {
+    /// Something frightening that stays: a dragon does not pass like a noise.
+    pub(crate) fn dread(&mut self, i: usize, at: Vec3, threat: f32) {
+        let now = self.time();
+        let key = self.dream.seed as usize + i * 173;
+        let p = &mut self.people[i];
+        let r = p.motion.reaction.unwrap_or_default();
+        if r.guard > 0. || r.partner || r.threat > 0. && now < r.start + r.hold {
+            return;
+        }
+        let start = now + 0.07 + 0.2 * hash(key + 9);
+        p.motion.reaction = Some(Reaction {
+            at,
+            report: at,
+            who: None,
+            start,
+            jolt: start,
+            kneel: start,
+            loud: true,
+            stepped: false,
+            decided: false,
+            fleeing: false,
+            threat,
+            level: (1.15 - 0.2 * p.pos.distance(at.xz()) / threat).clamp(0.45, 1.),
+            hold: 3.4 + 2.2 * hash(key + 83),
+            route_epoch: p.epoch,
+            ..r
+        });
+        // The head comes round at once. The feet take a moment longer.
+        let r = p.motion.reaction.unwrap();
+        p.notice.shock = Some((at.xz(), r.start + r.hold));
+    }
+
+    fn startle_witnesses(&mut self, at: Vec3, loud: bool, who: Option<usize>, threat: f32) {
         let now = self.time();
         let range = if loud {
             18.
@@ -262,6 +334,9 @@ impl Game {
             let strength = (1.19 - 0.76 * d / range).min(1.) * if clear { 1. } else { 0.64 };
             let fatal = who.is_some_and(|j| self.people[j].fallen);
             let p = &mut self.people[i];
+            if fatal || threat > 0. {
+                p.shaken = now + SHAKEN;
+            }
             let r = p.motion.reaction.get_or_insert_default();
             if p.hunter.is_none() && r.guard > 0. {
                 // A new alarm may interrupt the release after pursuit.
@@ -281,6 +356,7 @@ impl Game {
                 r.decided = false;
                 r.fleeing = false;
                 r.loud = false;
+                r.threat = threat;
                 r.level = strength;
                 r.route_epoch = p.epoch;
             } else if pending {
@@ -289,6 +365,9 @@ impl Game {
                 // Seeing a fall after hearing a sound is a new onset for
                 // the gasp and the partner's buckle, even mid-escape.
                 r.start = now + 0.03;
+            }
+            if fresh || (partner && !r.partner) {
+                r.kneel = r.start;
             }
             // Allow the eyes to reopen even under a rapid series of shots.
             if !continuing {
@@ -360,14 +439,17 @@ impl Game {
     // the person they just saw fall or the source of the shot.
     fn scatter(&mut self, i: usize, r: &mut Reaction) {
         let key = self.dream.seed as usize + i * 173;
+        // Inside its reach nobody stays to look.
+        let panic = r.threat > 0.;
         if self.occupied(i)
             || self.people[i].epoch != r.route_epoch
-            || hash(key + 201)
-                > if r.witnessed {
-                    0.72
-                } else {
-                    0.28 + 0.5 * r.level
-                }
+            || !panic
+                && hash(key + 201)
+                    > if r.witnessed {
+                        0.72
+                    } else {
+                        0.28 + 0.5 * r.level
+                    }
         {
             return;
         }
@@ -378,7 +460,7 @@ impl Game {
         if r.loud {
             away = (away + (pos - report).normalize_or_zero() * 0.56).normalize_or_zero();
         }
-        let length = 3.8 + hash(key + 103) * 2.1;
+        let length = 3.8 + hash(key + 103) * 2.1 + 0.6 * r.threat;
         let side = if hash(key + 365) > 0.5 { 1. } else { -1. };
         for bias in [0.39 * side, -0.78 * side, 1.2 * side] {
             let to = pos + (away + away.perp() * bias).normalize_or_zero() * length;
@@ -413,6 +495,89 @@ impl Game {
                 return;
             }
         }
+    }
+
+    /// Up close people run, further off they back away with an arm up, and
+    /// well clear they point it out and take hold of whoever is beside them.
+    fn face_threat(&mut self, i: usize, r: &mut Reaction) {
+        let from = self.people[i].pos;
+        let at = r.at.xz();
+        let distance = from.distance(at);
+        if distance < r.threat {
+            self.scatter(i, r);
+            return;
+        }
+        if self.occupied(i) || self.people[i].epoch != r.route_epoch {
+            return;
+        }
+        let key = self.dream.seed as usize + i * 173;
+        let until = r.start + r.hold;
+        let away = (from - at).normalize_or_zero();
+        if distance < 2. * r.threat {
+            let stride = 1.2 + 1.3 * hash(key + 21);
+            let Some(goal) = self.landing_where(i, from + away * stride, 0.8, |q| {
+                q.distance(at) > distance + 0.5 && self.nav.straight(from, q)
+            }) else {
+                return;
+            };
+            self.people[i].direct(vec![goal], "Backing away", until);
+        } else {
+            let friend = (0..CAST)
+                .filter(|&j| {
+                    i != j && self.alive(j) && !self.people[j].frozen() && !self.occupied(j)
+                })
+                .map(|j| (j, self.people[j].pos))
+                .filter(|&(_, p)| p.distance(from) < 2.8 && self.nav.straight(from, p))
+                .min_by(|a, b| a.1.distance(from).total_cmp(&b.1.distance(from)));
+            let Some((j, beside)) = friend else {
+                return;
+            };
+            // Close the gap from whichever side they are standing.
+            let gap = crate::crowd::separation(i, j) + 0.03;
+            let q = beside + (from - beside).normalize_or(away.perp()) * gap;
+            let free = self.nav.clear(q)
+                && self.nav.straight(from, q)
+                && (0..CAST).all(|k| {
+                    k == i
+                        || !self.alive(k)
+                        || self.people[k].pos.distance(q) > crate::crowd::separation(i, k)
+                });
+            if from.distance(q) > 0.1 && free {
+                self.people[i].direct(vec![q], "Holding on to a friend", until);
+            }
+            r.friend = Some((j, xz(beside, self.people[j].floor + 1.22)));
+            r.hold = r.hold.max(self.time() - r.start + 3.6);
+        }
+        r.route_epoch = self.people[i].epoch;
+    }
+
+    /// Nobody stands and watches their own husband or wife fall. They go down
+    /// beside them, and only then do the knees give way.
+    fn join_fallen(&mut self, i: usize, r: &mut Reaction) -> bool {
+        let from = self.people[i].pos;
+        let body = r.at.xz();
+        let Some(who) = r.who.filter(|_| from.distance(body) < 9. && !self.occupied(i)) else {
+            return false;
+        };
+        // Kneel at their side, never over the face or the feet.
+        let across = heading(self.people[who].yaw).perp();
+        let beside = body + across * (from - body).dot(across).signum() * 0.96;
+        let Some(goal) = self.landing_where(i, beside, 0.3, |q| {
+            (q - body).dot(across).abs() > 0.8 && q.distance(body) < 1.3
+        }) else {
+            return false;
+        };
+        let distance = from.distance(goal);
+        let Some(route) = self.nav.approach(from, goal) else {
+            return false;
+        };
+        let now = self.time();
+        r.hold = now - r.start + distance / 2.2 + 13.;
+        r.fleeing = true;
+        self.people[i].direct(route, "Running to the fallen guest", r.start + r.hold);
+        self.people[i].notice.shock = Some((body, r.start + r.hold));
+        r.route_epoch = self.people[i].epoch;
+        true
     }
 
     fn recoil_step(&mut self, i: usize, r: Reaction) {
@@ -528,18 +693,38 @@ impl Game {
                     }
                 }
             }
+            if r.partner && r.fleeing {
+                // Not until they get there.
+                r.kneel = now;
+            }
+            let mut show = false;
+            if let Some((j, arm)) = &mut r.friend {
+                let (me, them) = (&self.people[i], &self.people[*j]);
+                let apart = me.pos - them.pos;
+                if self.alive(*j) && apart.length() < 0.95 {
+                    show = r.decided && !r.fleeing && age < r.hold.min(4.6);
+                    *arm = xz(them.pos + apart.normalize_or_zero() * 0.2, them.floor + 1.2);
+                }
+            }
+            approach(&mut r.point, if show { 1. } else { 0. }, 0.45, 0.7);
             r.perform(now, i, self.dream.seed, eye, self.people[i].yaw, pursuing);
             if !r.stepped && age > 0.21 + 0.28 * hash(i + 474) {
                 r.stepped = true;
-                if !pursuing && !redirected && (r.loud || r.witnessed) {
+                let shocked = !pursuing && !redirected && (r.loud || r.witnessed);
+                if shocked && !(r.partner && self.join_fallen(i, &mut r)) {
                     self.recoil_step(i, r);
                     r.route_epoch = self.people[i].epoch;
                 }
             }
             if !r.decided && age > 0.71 + 0.59 * hash(i + 194) {
                 r.decided = true;
+                r.friend = None;
                 if age < r.hold && !r.partner && !pursuing && (r.loud || r.witnessed) {
-                    self.scatter(i, &mut r);
+                    if r.threat > 0. {
+                        self.face_threat(i, &mut r);
+                    } else {
+                        self.scatter(i, &mut r);
+                    }
                 }
             }
             if !pursuing
@@ -725,7 +910,14 @@ mod tests {
             g.people[i].yaw = yaw;
             occupied.push(p);
         }
-        open_fire(g)
+        let mut g = open_fire(g);
+        // Three who came running from outside, rather than out of shock.
+        g.stand_down();
+        for p in &mut g.people[8..=10] {
+            p.shaken = 0.;
+        }
+        g.turn_crowd();
+        g
     }
 
     fn open_fire(mut g: Game) -> Game {
@@ -1033,5 +1225,136 @@ mod tests {
             .count();
         assert!(fled >= 3, "{fled} witnesses got clear");
         assert!(g.people.iter().filter(|p| p.reaction.is_some()).count() > 8);
+    }
+
+    /// One guest with room behind them and the danger in front.
+    fn alone(distance: f32) -> Game {
+        let mut g = scene();
+        g.set.present.fill(false);
+        g.set.present[6] = true;
+        g.people[6].pos = vec2(0., distance - 5.);
+        g.people[6].yaw = std::f32::consts::PI;
+        g.people[6].direct(vec![], "Greeting guests", 60.);
+        g
+    }
+
+    #[test]
+    fn fear_falls_off_with_distance() {
+        let at = vec3(0., 1.4, -5.);
+        // Blast radius 3.4 m is dangerous to 4.8 m, frightening to 9.5 m.
+        let run = |distance| {
+            let mut g = alone(distance);
+            g.startle_blast(at, 3.4);
+            let (mut fled, mut back) = (false, false);
+            for _ in 0..150 {
+                g.tick();
+                fled |= g.people[6].reaction.is_some_and(|r| r.fleeing);
+                back |= g.people[6].activity == "Backing away";
+            }
+            (fled, back, g.people[6].pos.distance(at.xz()) - distance)
+        };
+        let (fled, _, moved) = run(3.2);
+        assert!(fled && moved > 2.5, "close: {moved}");
+        let (fled, back, moved) = run(7.);
+        assert!(!fled && back && (0.8..3.8).contains(&moved), "mid: {moved}");
+        let (fled, back, moved) = run(11.);
+        assert!(!fled && !back && moved < 1.6, "far: {moved}");
+    }
+
+    #[test]
+    fn at_a_distance_they_point_it_out_to_whoever_is_beside_them() {
+        let wardrobe = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
+        let at = vec3(0., 1.4, -5.);
+        let mut g = alone(11.);
+        g.set.present[7] = true;
+        g.people[7].pos = vec2(1.6, 6.2);
+        g.people[7].yaw = std::f32::consts::PI;
+        g.people[7].direct(vec![], "Greeting guests", 60.);
+        g.startle_blast(at, 3.4);
+        let mut shown = 0;
+        for _ in 0..240 {
+            g.tick();
+            let p = &g.people[6];
+            let Some(r) = p.reaction.filter(|r| r.point > 0.98) else {
+                continue;
+            };
+            shown += 1;
+            let (_, arm) = r.friend.unwrap();
+            assert!(p.pos.distance(g.people[7].pos) < 0.95);
+            let pose = wardrobe.sample(6, &p.motion, g.time(), Default::default());
+            let near = pose.palms[0].distance(arm).min(pose.palms[1].distance(arm));
+            assert!(near < 0.2, "{near} m from the arm");
+            let chest = xz(p.pos, p.floor + 1.4);
+            let out = pose
+                .palms
+                .iter()
+                .map(|&q| (q - chest).dot((at - chest).normalize()))
+                .fold(0., f32::max);
+            assert!(out > 0.45, "pointing hand only {out} m out");
+        }
+        assert!(shown > 40, "pointed for {shown} ticks");
+    }
+
+    #[test]
+    fn a_death_leaves_nobody_ready_to_hunt_for_four_seconds() {
+        let mut g = open_fire(scene());
+        assert!(g.people[1].fallen);
+        let died = g.time();
+        let saw: Vec<_> = (0..CAST).filter(|&i| g.people[i].shaken > died).collect();
+        assert!(saw.len() > 5);
+        while g.time() < died + SHAKEN - 0.1 {
+            g.tick();
+            assert!(saw.iter().all(|&i| g.people[i].hunter.is_none()));
+        }
+        // With everyone in shock the pursuit still starts, only later.
+        let soon = g.time() + 0.2;
+        for p in &mut g.people {
+            p.shaken = soon;
+        }
+        g.stand_down();
+        g.turn_crowd();
+        assert!(g.people.iter().all(|p| p.hunter.is_none()));
+        g.advance(0.3);
+        assert!(g.people.iter().any(|p| p.hunter.is_some()));
+    }
+
+    #[test]
+    fn the_bride_goes_to_the_groom_and_kneels() {
+        let wardrobe = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
+        let mut g = open_fire(scene());
+        let hips = |g: &Game| {
+            let pose = wardrobe.sample(0, &g.people[0].motion, g.time(), Default::default());
+            pose.bones[1]
+                .transform_point3(wardrobe.actors()[0].joints[1])
+                .y
+        };
+        let standing = hips(&g);
+        g.advance(5.);
+        let body = g.people[1].cloth().xz();
+        let reach = g.people[0].pos.distance(body);
+        assert!(reach < 1.3, "{reach} m from the groom");
+        let down = standing - hips(&g);
+        assert!(down > 0.2, "down {down} m");
+    }
+
+    #[test]
+    fn nobody_stands_under_a_dragon() {
+        let mut g = scene();
+        g.rule("create('dragon',0,1.5)", 0).unwrap();
+        let site = vec2(0., 1.5);
+        g.advance(12.);
+        let mut stood = 0;
+        for _ in 0..300 {
+            g.tick();
+            stood += g
+                .people
+                .iter()
+                .enumerate()
+                .filter(|&(i, p)| {
+                    g.alive(i) && !g.occupied(i) && p.route.is_empty() && p.pos.distance(site) < 3.
+                })
+                .count();
+        }
+        assert!(stood < 60, "{stood} guest ticks spent standing under it");
     }
 }
