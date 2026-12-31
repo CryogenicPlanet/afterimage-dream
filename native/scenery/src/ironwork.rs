@@ -376,20 +376,3 @@ pub(crate) fn pergola(m: &mut Model) {
     m.oval(IRON, V::Y * (BAY.y + 0.91), v(0.075, 0.06, 0.075), 14);
     m.oval(GILDED, V::Y * (BAY.y + 1.02), v(0.034, 0.085, 0.034), 10);
 }
-
-pub(crate) fn form(kind: &str) -> Option<Form> {
-    let (width, height, depth) = match kind {
-        "railing" => (PANEL, RAIL, 0.11),
-        "lantern" => (0.18, 0.353, 0.18),
-        "pergola" => (6.3, 5.1, 5.5),
-        _ => return None,
-    };
-    Some(Form {
-        width,
-        height,
-        depth,
-        solid_height: height,
-        variation: 0.,
-        repeat: 0,
-    })
-}

@@ -203,7 +203,7 @@ impl super::Person {
     /// A small dip of the head for someone who has just walked up.
     pub(super) fn nod(&mut self, now: f32) {
         let t = (now - self.regard.nod) / 0.55;
-        self.motion.nod = if (0.0..1.).contains(&t) {
+        self.motion.nod = if self.regard.nod > 0. && (0.0..1.).contains(&t) {
             0.13 * (PI * t).sin().powi(2)
         } else {
             0.

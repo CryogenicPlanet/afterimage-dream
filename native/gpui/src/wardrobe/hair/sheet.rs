@@ -25,8 +25,8 @@ fn column(lock: Lock) -> Vec<Texel> {
         Lock::Ends => (72, 2.2, 0.42, 0.46, 4.0),
         Lock::Wisp => (15, 2.0, 0.60, 0.15, 6.0),
         Lock::Single => (4, 3.0, 0.30, 0.20, 7.0),
-        Lock::Coil => (95, 2.8, 0.12, 0.05, 3.0),
-        Lock::Frizz => (24, 2.4, 0.45, 0.05, 5.0),
+        Lock::Coil => (48, 2.3, 0.30, 0.05, 3.0),
+        Lock::Frizz => (20, 2.1, 0.50, 0.05, 5.0),
     };
     let coiled = matches!(lock, Lock::Coil | Lock::Frizz);
     let mut r = Rng(lock as usize * 7919 + 13);
@@ -57,12 +57,7 @@ fn column(lock: Lock) -> Vec<Texel> {
         let tone = 0.40 * r.next() + 0.34 * group(9., 7) + 0.26 * group(23., 8);
         let end = 1. - short * r.next().powf(0.8);
         // Hairs leave the skin one by one, not along a line.
-        let start = r.next()
-            * if matches!(lock, Lock::Dense | Lock::Coil) {
-                0.07
-            } else {
-                0.13
-            };
+        let start = 0.14 * r.next();
         let (p0, p1, f0, f1) = (
             r.next() * TAU,
             r.next() * TAU,

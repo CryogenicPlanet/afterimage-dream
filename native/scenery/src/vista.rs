@@ -389,9 +389,7 @@ fn fade(a: f32, b: f32, v: f32) -> f32 {
     let t = ((v - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
-fn blend(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
+use crate::model::mix as blend;
 fn value(p: Vec2, seed: u32) -> f32 {
     let i = p.floor().as_ivec2();
     let f = p - p.floor();

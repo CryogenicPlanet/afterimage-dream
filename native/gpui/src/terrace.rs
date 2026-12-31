@@ -2,6 +2,19 @@
 use super::*;
 use dream_scenery::ironwork::{PANEL, RAIL};
 
+/// Everything here that takes time to grow, forge or drop.
+pub(super) const RECIPES: [(&str, u32); 9] = [
+    ("planter", 0),
+    ("planter", 1),
+    ("planter", 2),
+    ("planter", 3),
+    ("planter", 4),
+    ("railing", 0),
+    ("lantern", 0),
+    ("pergola", 0),
+    ("tulle", 0),
+];
+
 impl Hotel {
     pub(super) fn planters(&mut self) {
         for (j, x) in [-21., -15., -9., -4., 4., 9., 15., 21.]

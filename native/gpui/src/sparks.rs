@@ -115,6 +115,20 @@ impl Sparks {
                 )
             };
             self.count = n.clamp(0, LIMIT as i32) as usize;
+            // Warm Effekseer fire sparks onto a physical black-body palette so they
+            // blend with our rising embers without leaving flat yellow dots.
+            if !hot.is_empty() {
+                for (i, pt) in self.buffer[..self.count].iter_mut().enumerate() {
+                    let h = crate::geometry::hash(i * 31 + 17);
+                    let peak = pt.rgba[0].max(pt.rgba[1]).max(pt.rgba[2]);
+                    if peak > 0.01 {
+                        pt.rgba[0] *= 1.15 + 0.35 * h;
+                        pt.rgba[1] *= 0.62 + 0.38 * h;
+                        pt.rgba[2] *= 0.25 + 0.20 * h;
+                        pt.rgba[3] *= 0.55 + 0.45 * h;
+                    }
+                }
+            }
         }
     }
     pub fn points(&self) -> &[LightPoint] {

@@ -91,6 +91,9 @@ fn fresh_seed() -> u32 {
 const GAME_TITLE: &str = "Borrowed Sleep";
 
 fn main() -> Result<()> {
+    if let Some(status) = bridge::transport::maybe_run_mcp_bridge() {
+        return status;
+    }
     use std::collections::BTreeMap;
     let mut args = std::env::args().skip(1);
     let mut flags = BTreeMap::new();

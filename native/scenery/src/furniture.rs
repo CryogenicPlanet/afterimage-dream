@@ -1,9 +1,7 @@
-use crate::candles::taper;
 use crate::model::*;
+use crate::tabletop::{self, bloom, drink, linen, plate, silver, spill, stem, votive};
 const WOOD: Finish = surface("walnut", 0x734331, 33, 16);
-const NAPERY: Finish = surface("linen", 0xeddcc5, 82, 0);
-const DISH: Finish = surface("porcelain", 0xfff1e6, 17, 3);
-const WINE: Finish = surface("wine", 0x8c132e, 15, 2).alpha(87);
+const NAPERY: Finish = surface("table linen", 0xeddcc5, 82, 0);
 const PIPING: Finish = surface("silk", 0xdcae7b, 47, 12);
 fn velvet(seed: u32) -> Finish {
     surface(
@@ -109,170 +107,6 @@ pub(crate) fn chair(m: &mut Model, seed: u32, shape: Form) {
     }
 }
 
-pub(crate) fn drink(m: &mut Model, c: V, wine: bool, broken: bool) {
-    let profile = [
-        (0., 0.),
-        (0.035, 0.001),
-        (0.035, 0.003),
-        (0.009, 0.006),
-        (0.003, 0.013),
-        (0.003, 0.086),
-        (0.012, 0.098),
-        (0.035, 0.112),
-        (0.041, 0.135),
-        (0.039, 0.155),
-        (0.032, 0.183),
-    ];
-    m.turn(GLASS, c, 15, if broken { &profile[..7] } else { &profile });
-    m.ring(STEEL, c + V::Y * 0.002, 0.033, 0.0014, 13);
-    if broken {
-        return;
-    }
-    m.ring(IVORY, c + V::Y * 0.183, 0.032, 0.0013, 14);
-    if wine {
-        m.turn(
-            WINE,
-            c,
-            14,
-            &[
-                (0., 0.097),
-                (0.031, 0.112),
-                (0.039, 0.133),
-                (0.039, 0.139),
-                (0., 0.139),
-            ],
-        );
-    }
-}
-fn plate(m: &mut Model) {
-    let c = V::ZERO;
-    m.turn(
-        GOLD,
-        c,
-        32,
-        &[
-            (0., 0.001),
-            (0.116, 0.001),
-            (0.173, 0.012),
-            (0.177, 0.019),
-            (0.172, 0.021),
-            (0., 0.006),
-        ],
-    );
-    m.turn(
-        DISH,
-        c,
-        36,
-        &[
-            (0., 0.013),
-            (0.098, 0.013),
-            (0.155, 0.024),
-            (0.155, 0.03),
-            (0.142, 0.033),
-            (0.102, 0.02),
-            (0., 0.02),
-        ],
-    );
-    for r in [0.145, 0.151] {
-        m.ring(GOLD, c + V::Y * 0.032, r, 0.0015, 32);
-    }
-}
-
-fn silver(m: &mut Model, knife: bool) {
-    let cut = V::ZERO;
-    m.block(
-        STEEL,
-        cut + v(0., 0.006, 0.044),
-        v(0.016, 0.012, 0.118),
-        0.004,
-    );
-    m.ring(GOLD, cut + v(0., 0.011, 0.085), 0.005, 0.0014, 8);
-    if knife {
-        m.block(
-            STEEL,
-            cut + v(-0.004, 0.006, -0.058),
-            v(0.021, 0.006, 0.105),
-            0.002,
-        );
-    } else {
-        m.block(
-            STEEL,
-            cut + v(0., 0.007, -0.036),
-            v(0.026, 0.007, 0.05),
-            0.003,
-        );
-        for i in 0..4 {
-            let x = (i as f32 - 1.5) * 0.0073;
-            m.rod(
-                STEEL,
-                cut + v(x, 0.007, -0.057),
-                cut + v(x, 0.013, -0.102),
-                0.0027,
-                0.0008,
-                5,
-            );
-        }
-    }
-}
-
-fn linen(m: &mut Model, red: bool) {
-    for i in 0..3 {
-        m.block(
-            if red { velvet(0) } else { NAPERY },
-            v(0., 0.008 + i as f32 * 0.007, 0.),
-            v(0.085, 0.01, 0.219 - i as f32 * 0.013),
-            0.004,
-        );
-    }
-    m.apply(V::Y * 0.018, Quat::from_rotation_x(HALF_PI), |m| {
-        m.ring(GOLD, V::ZERO, 0.041, 0.005, 14)
-    });
-}
-
-pub(crate) fn flower(m: &mut Model, p: V, size: f32, seed: u32) {
-    let shade = [0xf6c0b7, 0xd68684, 0xffe8cf, 0xbc4258, 0xf6c7b7, 0xffeddc][seed as usize % 6];
-    let petal = surface("petal", shade, 56, 0);
-    for j in 0..12 {
-        if m.distant && j % 2 == 0 {
-            continue;
-        }
-        let f = j as f32 / 12.;
-        let a = j as f32 * 2.39996 + seed as f32;
-        m.grid(petal, 4, 3, false, |u, t| {
-            let s = u * 2. - 1.;
-            let r = (0.16 + 0.84 * f) * (0.27 + t * (0.49 + 0.38 * t) - 0.21 * s * s);
-            let height = t * (1.16 - 0.63 * f) + 0.072 * s * s + 0.032 * (9. * s).cos() * t * t;
-            p + (radial(a + s * (0.74 + 0.34 * t)) * r + V::Y * height) * size
-        });
-    }
-}
-fn votive(m: &mut Model, i: u32, lit: bool) {
-    let p = V::ZERO;
-    m.turn(
-        GOLD,
-        p,
-        17,
-        &[
-            (0., 0.),
-            (0.069, 0.),
-            (0.067, 0.009),
-            (0.048, 0.016),
-            (0.044, 0.026),
-            (0., 0.021),
-        ],
-    );
-    taper(
-        m,
-        p + V::Y * 0.02,
-        0.04,
-        0.155 + 0.023 * (i % 2) as f32,
-        i,
-        lit,
-    );
-    m.turn(GLASS, p, 18, &[(0.055, 0.014), (0.055, 0.226)]);
-    m.ring(GOLD, p + V::Y * 0.226, 0.055, 0.002, 16);
-}
-
 fn base(m: &mut Model, f: Form) {
     let top = f.height;
     let r = f.width / 2.;
@@ -280,10 +114,13 @@ fn base(m: &mut Model, f: Form) {
     let phase = f.variation * TAU;
     let hem = |u: f32, t: f32| {
         let a = TAU * u;
-        let k = a * 28. + phase + (0.31 * (a * 3. + t * 2.).cos());
-        let fold = k.cos() * 0.038 + (2. * k).cos() * 0.013 + 0.017 * (a * 9.).sin();
-        radial(a) * (r - 0.023 + (1. - t).powf(0.7) * (0.032 + fold))
-            + V::Y * mix(0.037 + fold * 0.38, top - 0.014, t)
+        // No two folds are as wide or as deep as each other. They hang from the
+        // edge and stay under it, or a lamp above would pick out every crest.
+        let k = a * 23. + phase + 1.1 * (a * 2. + phase).sin() + 0.8 * (a * 5.).sin();
+        let deep = 0.7 + 0.3 * (a * 7. + 2. * phase).sin();
+        let fold = (k.cos() * 0.038 + (2. * k).cos() * 0.012) * deep + 0.013 * (a * 9.).sin();
+        radial(a) * (r - 0.023 + (1. - t).powf(0.7) * (fold - 0.052))
+            + V::Y * mix(0.037 + fold * 0.3, top - 0.014, t)
     };
     m.grid(NAPERY, 224, 10, true, hem);
     m.turn(
@@ -292,9 +129,9 @@ fn base(m: &mut Model, f: Form) {
         128,
         &[
             (r - 0.023, -0.015),
-            (r - 0.026, -0.005),
-            (r - 0.033, 0.),
-            (r - 0.055, 0.),
+            (r - 0.028, -0.007),
+            (r - 0.044, -0.002),
+            (r - 0.075, 0.),
             (0., 0.),
         ],
     );
@@ -303,33 +140,7 @@ fn base(m: &mut Model, f: Form) {
             hem(u, y + 0.011 * t) + radial(TAU * u) * 0.0015
         });
     }
-    let c = V::Y * top;
-    m.turn(
-        BRONZE,
-        c,
-        26,
-        &[
-            (0., 0.),
-            (0.137, 0.),
-            (0.131, 0.013),
-            (0.06, 0.044),
-            (0.04, 0.115),
-            (0.131, 0.142),
-            (0.162, 0.19),
-            (0.153, 0.23),
-            (0.17, 0.24),
-            (0., 0.219),
-        ],
-    );
-    for y in [0.017, 0.24] {
-        m.ring(
-            GOLD,
-            c + V::Y * y,
-            if y < 0.2 { 0.119 } else { 0.17 },
-            0.006,
-            32,
-        );
-    }
+    tabletop::bowl(m, V::Y * top);
 }
 
 /// Local sockets and reusable meshes for the very same service as the
@@ -354,45 +165,18 @@ impl TablePart {
             Self::Base(seed) => {
                 let f = crate::form("table", seed).unwrap();
                 base(m, f);
+                remains(m, seed, f);
                 layout(seed, f, |item| stems(m, f, item));
             }
             Self::Plate => plate(m),
             Self::Silver(knife) => silver(m, knife),
-            Self::Glass(full) => drink(m, V::ZERO, full, false),
-            Self::Stem => drink(m, V::ZERO, false, true),
-            Self::Shard => {
-                // A fifth of the bowl, with the same curved rim as the glass.
-                let side = |u: f32, t: f32| {
-                    let r = mix(0.012, 0.032, t) + 0.021 * (t * PI).sin();
-                    radial((u - 0.5) * TAU / 5.) * r + V::Y * (0.085 * t)
-                };
-                m.grid(GLASS, 4, 5, false, side);
-                m.tube(IVORY, 4, 5, |u| (side(u, 1.), 0.0013));
-            }
-            Self::Wine => {
-                let edge = |a: f32| {
-                    radial(a)
-                        * v(0.064, 0., 0.116)
-                        * (1. + 0.16 * (5. * a).sin() + 0.08 * (9. * a).cos())
-                };
-                m.grid(WINE.alpha(66), 42, 1, true, |u, t| edge(u * TAU) * t);
-                m.grid(WINE.alpha(32), 42, 1, true, |u, t| {
-                    edge(u * TAU) * (1. + t * 0.12)
-                });
-                for (x, z, r) in [
-                    (0.042, 0.141, 0.012),
-                    (-0.01, 0.163, 0.007),
-                    (-0.05, 0.119, 0.009),
-                    (0.08, 0.057, 0.006),
-                ] {
-                    m.grid(WINE.alpha(62), 9, 1, true, |u, t| {
-                        v(x, 0., z) + radial(u * TAU) * (r * t)
-                    });
-                }
-            }
+            Self::Glass(full) => drink(m, full),
+            Self::Stem => stem(m),
+            Self::Shard => tabletop::shard(m),
+            Self::Wine => spill(m),
             Self::Linen(red) => linen(m, red),
             Self::Candle(i, lit) => votive(m, i, lit),
-            Self::Bloom(seed) => flower(m, V::ZERO, scale, seed),
+            Self::Bloom(seed) => m.dyed(scale, 0xffffff, |m| bloom(m, seed)),
         }
     }
 
@@ -461,31 +245,37 @@ fn layout(seed: u32, f: Form, mut add: impl FnMut(TableItem)) {
             part: Bloom(j + seed % 64),
             at: c + radial(a) * s + V::Y * (0.428 - 2.71 * s * s),
             rotation: Quat::from_rotation_y(a) * Quat::from_rotation_x(s * 4.7),
-            scale: rng.span(0.056, 0.089),
+            scale: rng.span(0.05, 0.078),
         });
     }
 }
 
 fn stems(m: &mut Model, f: Form, item: TableItem) {
-    if matches!(item.part, TablePart::Bloom(_)) {
-        m.rod(
-            surface("leaf", 0x334b2c, 51, 0),
-            V::Y * (f.height + 0.169),
-            item.at,
-            0.014,
-            0.009,
-            6,
-        );
+    if let TablePart::Bloom(pick) = item.part {
+        let bowl = V::Y * (f.height + 0.2);
+        tabletop::stalk(m, bowl, item.at, item.rotation, pick as usize);
     }
+}
+
+/// Everything lying on the cloth that is not a loose piece of the service.
+fn remains(m: &mut Model, seed: u32, f: Form) {
+    let mut rng = Random::new(seed ^ 0x51);
+    for i in 0..f.repeat {
+        let yaw = Quat::from_rotation_y(i as f32 * TAU / f.repeat as f32);
+        let seat = V::Y * f.height + yaw * (V::Z * 0.905);
+        // The same seats that have wine in the glass.
+        let used = seed.wrapping_add(i as u32).is_multiple_of(3);
+        m.apply(seat, yaw, |m| tabletop::place(m, &mut rng, used));
+    }
+    m.apply(V::Y * f.height, Quat::IDENTITY, |m| {
+        tabletop::dropped(m, &mut rng);
+    });
 }
 
 pub(crate) fn table(m: &mut Model, seed: u32, f: Form) {
     base(m, f);
+    remains(m, seed, f);
     layout(seed, f, |item| {
-        use TablePart::*;
-        if m.distant && matches!(item.part, Silver(_) | Glass(_) | Linen(_)) {
-            return;
-        }
         stems(m, f, item);
         m.apply(item.at, item.rotation, |m| item.part.draw(m, item.scale));
     });

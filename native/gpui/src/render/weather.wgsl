@@ -535,7 +535,7 @@ fn weather_street_finish(v:Varying,n:vec3f,albedo:vec3f,lit:vec3f,pixel:f32)->ve
             out+=sky_r*(fres*mix(.42,.85,puddle)*wet*up)+vec3f(.58,.72,.92)*(rip.z*mix(.07,.16,puddle)*up);
             // Warm street-lantern reflections stretched across wet street puddles.
             if f.boulevard[0].w>0. && f.air.x<.95 {
-                let gas=pow(f.lamps.rgb,vec3f(2.2))*(1.-.9*f.air.x);
+                let gas=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-.9*f.air.x);
                 let sp=mix(26.,110.,puddle);
                 for(var i=0u;i<8u;i++) {
                     let bl=f.boulevard[i];
@@ -585,7 +585,7 @@ fn weather_sprite_light(p:vec3f,base:vec3f,is_rain:bool,allow_lamps:bool)->vec4f
 
         // 2. Street lanterns along the town quays and avenues.
         if f.boulevard[0].w>0. && f.air.x<.95 {
-            let gas=pow(f.lamps.rgb,vec3f(2.2))*(1.-.9*f.air.x);
+            let gas=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-.9*f.air.x);
             for(var i=0u;i<16u;i++) {
                 let bl=f.boulevard[i];
                 if bl.w<=0. {break;}
@@ -701,10 +701,12 @@ fn weather_sprite_pixel(v:Spark)->vec4f {
         let u=.5+.5*y;
         // Thin refractive filament: crisp narrow core + delicate double-edge glint.
         let core=exp(-x*x*12.);
-        let meniscus=exp(-pow((abs(x)-.36)/.20,2.))*.52;
+        let mx=(abs(x)-.36)/.20;
+        let meniscus=exp(-mx*mx)*.52;
         let along=smoothstep(-1.,-.32,y)*(1.-smoothstep(.84,1.,y));
         // Raindrop leading head beads brighter; trailing motion tail tapers softly.
-        let head=exp(-pow((u-.15)/.12,2.))*(.68+1.55*frac);
+        let hu=(u-.15)/.12;
+        let head=exp(-hu*hu)*(.68+1.55*frac);
         let tail=.14+.32*(1.-u)*(1.-u);
         let shimmer=.82+.18*sin(u*19.+frac*27.);
         let intensity=(core*(tail+head)+meniscus*(.20+head*.72))*along*shimmer;
