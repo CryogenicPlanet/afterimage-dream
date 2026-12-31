@@ -5,7 +5,6 @@ use crate::{data::Stationery, evidence::Trace};
 
 const PATINA: Paint = Paint::new(0x233739, 0.29, 0.71, 0., 0.);
 const ALABASTER: Paint = Paint::new(0xffdaa5, 0.35, 0.17, 0.6, 4.);
-const CRIMSON: Paint = Paint::new(0x94263a, 0.19, 0.08, 0., 0.);
 const ENAMEL: Paint = Paint::new(0xc4caab, 0.27, 0.12, 0., 0.);
 
 impl Hotel {

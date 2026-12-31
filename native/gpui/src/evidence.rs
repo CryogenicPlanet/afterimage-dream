@@ -79,28 +79,12 @@ impl Game {
             let phase = time * 2.58 + i as f32 * 1.55;
             let strength = phase.sin().max(0.).powi(5);
             let q = t.point + Vec3::Y * (0.079 + 0.023 * phase.cos());
-            points.push(LightPoint::new(
-                q,
-                vec3(1., 0.8, 0.47) * (0.94 + strength * 4.),
-                0.068 + 0.046 * strength,
-            ));
-            for (k, c) in [
-                vec3(0.4, 0.74, 1.),
-                vec3(1., 0.4, 0.8),
-                vec3(1., 0.89, 0.38),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let spin = phase + k as f32 * 2.094;
+            // A glint now and then, as brass or wax gives off under a lamp.
+            if strength > 0.02 {
                 points.push(LightPoint::new(
-                    q + vec3(
-                        0.064 * spin.cos(),
-                        0.095 + spin.cos() * 0.04,
-                        0.067 * spin.sin(),
-                    ),
-                    c * (0.45 + strength),
-                    0.026,
+                    q,
+                    vec3(1., 0.8, 0.47) * (strength * 3.2),
+                    0.03 + 0.035 * strength,
                 ));
             }
         }
