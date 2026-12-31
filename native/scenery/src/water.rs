@@ -14,12 +14,13 @@ fn splash(m: &mut Model, rng: &mut Random, c: V, size: f32, count: usize) {
         let angle = rng.span(0., TAU);
         let d = radial(angle);
         let phase = rng.unit();
-        let r = rng.span(0.002, 0.011);
+        let r = rng.span(0.0022, 0.0068);
         let diameter = rng.span(0.15, 0.94) * size;
         if m.distant && phase > 0.23 {
             continue;
         }
-        let start = c + d * diameter + V::Y * (r * 1.37);
+        let leap = rng.span(0.01, 0.14);
+        let start = c + d * diameter + V::Y * (r * 1.4 + leap);
         let side = d.cross(V::Y);
         m.mapped(FOAM, 4, 2, true, |u, t| {
             let (s, cos) = (u * TAU).sin_cos();
@@ -120,21 +121,8 @@ pub(crate) fn cascade(m: &mut Model, seed: u32, f: Form, gravity: f32) {
         }
     }
     let wide = w - 0.63;
-    m.block(WET, v(0., h * 0.5, -0.59), v(wide, h - 0.012, 0.214), 0.006);
-    for j in 0..18 {
-        let y = 0.34 + j as f32 * 0.128;
-        let count = if j % 2 == 0 { 6 } else { 5 };
-        for i in 0..count {
-            let dx = wide / count as f32;
-            let x = -wide * 0.5 + (i as f32 + 0.5) * dx;
-            m.block(
-                if rng.unit() > 0.26 { SLATE } else { WET },
-                v(x, y, -0.461),
-                v(dx - 0.004, 0.125, rng.span(0.083, 0.152)),
-                0.004,
-            );
-        }
-    }
+    // Leave the waterfall frame open behind the falling sheet so the conservatory
+    // glass wall and pink cherry orchard show and refract through the water curtain.
     for (y, dx, dz, dy, s) in [
         (h - 0.041, w - 0.085, 0.55, 0.082, SLATE),
         (h - 0.094, w - 0.14, 0.51, 0.025, GOLD),
@@ -146,15 +134,16 @@ pub(crate) fn cascade(m: &mut Model, seed: u32, f: Form, gravity: f32) {
     }
     let high = h - 0.211;
     let width = wide - 0.18;
-    // Thin continuous backing sheet of falling water behind the braided streams
-    // so the curtain reads as one living veil rather than gapped vertical ribbons.
+    // Continuous thin refracting water film behind the braided ribbons; negative
+    // uv.x tells fountain.wgsl's curtain_surface to shade it as thin film rather
+    // than thick front threads.
     if gravity >= 0.06 {
         let track = blood::fall(high - pool, 0.42, gravity, 18);
         m.mapped(FLOW, 12, 17, false, |u, t| {
             let [z_f, y_f, travel] = track[(t * 17.).round() as usize];
             let x = (u - 0.5) * width;
             let ripple = 0.008 * (u * 29. + t * 14.).sin() * t;
-            (v(x, high - y_f, -0.218 + z_f + ripple), [u * 7.5, travel])
+            (v(x, high - y_f, -0.218 + z_f + ripple), [-0.5 - u, travel])
         });
     }
     let mut z = 0.;

@@ -1236,31 +1236,14 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         if !covered && style==177u {
             let q=2.*v.uv-1.;
             let seed=v.params.y;
-            let live_steam=v.params.z>.5;
-            let t=select(v.params.x,f.eye_time.w*.34+seed*9.,live_steam);
-            let u=q*select(1.83,1.55,live_steam)+vec2f(seed*173.,select(t*1.8,-t*1.25,live_steam));
+            let t=v.params.x;
+            let u=q*1.83+vec2f(seed*173.,t*1.8);
             let flow=vec2f(fibres(u),fibres(u+22.3))-.5;
-            let drift=u+flow*select(1.9,2.15,live_steam);
+            let drift=u+flow*1.9;
             let curl=fibres(drift*1.91)+.46*fibres(drift*5.1)+.21*fibres(drift*12.2);
             let edge=length(q+flow*.33);
             let density=smoothstep(.32,1.18,curl)*(1.-smoothstep(.11,.94,edge));
             let rim=.28+.71*smoothstep(.51,1.28,curl);
-            if live_steam {
-                // Soft billowing mist drifting from beneath the chassis, cool in shadow
-                // and gently rimmed warm where carriage windows & platform lamps strike it.
-                let soft_u=q*1.15+vec2f(seed*173.,-t*.82);
-                let w_flow=vec2f(fibres(soft_u),fibres(soft_u+19.7))-.5;
-                let w_drift=soft_u+w_flow*.85;
-                let billow=fibres(w_drift*1.45)*.62+fibres(w_drift*3.3)*.27+fibres(w_drift*7.1)*.11;
-                let radial=length(q*vec2f(.92,1.08)+w_flow*.22);
-                let soft_d=smoothstep(.26,.92,billow)*(1.-smoothstep(.08,.96,radial));
-                let lamp_c=energy(volume_uv(v.p+vec3f(-.18,.26,0.))).rgb;
-                let cool=vec3f(.20,.26,.36)*(.48+.52*f.air.x);
-                let warm=vec3f(.86,.62,.38)*(.22+.65*lamp_c);
-                let rise=smoothstep(-1.,-.22,q.y)*(1.-smoothstep(.25,1.,q.y));
-                let steam_c=(cool+warm+lamp_c*.42)*(.55+.60*billow)*(.16+.84*f.weather.x);
-                return vec4f(steam_c,soft_d*rise*v.tint.a);
-            }
             return vec4f(v.tint.rgb*rim,density*v.tint.a);
         }
         if !covered && style==178u {

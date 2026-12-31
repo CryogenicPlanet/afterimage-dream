@@ -247,42 +247,41 @@ fn fireSmoke(v: Varying) -> vec4f {
         let time = f.eye_time.w;
         let lamp_a = energy(volume_uv(ro + rd * t0 + vec3f(-0.22, 0.28, 0.))).rgb * f.weather.x;
         let lamp_b = energy(volume_uv(ro + rd * t1 + vec3f(-0.22, 0.28, 0.))).rgb * f.weather.x;
-        let moon_air = vault(vec3f(-0.35, 0.65, 0.15)) * 0.48 + vec3f(0.08, 0.11, 0.17) * (0.35 + 0.65 * f.air.x);
+        let moon_air = vault(vec3f(-0.35, 0.65, 0.15)) * 0.62 + vec3f(0.14, 0.19, 0.28) * (0.38 + 0.62 * f.air.x);
         var light_acc = vec3f(0.);
         var through = 1.;
         for (var i = 0; i < steps; i++) {
             let frac = (f32(i) + jitter) / f32(steps);
             let t = t0 + frac * (t1 - t0);
             let wp = ro + rd * t;
-            // Confine strictly to the under-coach gap (never plaster the coach flank).
-            if wp.y < -0.28 || wp.y > 0.72 || wp.x < 1.98 || wp.x > 3.16 {
+            // Confine strictly to the dark under-coach trench between coping and wheels.
+            if wp.y < -0.32 || wp.y > 0.36 || wp.x < 2.16 || wp.x > 2.98 {
                 continue;
             }
-            if wp.x < 2.28 && wp.y < 0.015 {
+            if wp.x < 2.30 && wp.y < 0.015 {
                 continue;
             }
             let u = (wp - center) * inv_r;
             let r2 = dot(u, u);
-            if r2 >= 0.92 {
+            if r2 >= 0.90 {
                 continue;
             }
-            let flow = wp * vec3f(2.2, 2.5, 1.35) + vec3f(time * 0.24, -time * 0.52, time * 0.09) + seed * 0.25;
+            let flow = wp * vec3f(4.4, 4.2, 2.6) + vec3f(time * 0.28, -time * 0.58, time * 0.12) + seed * 0.25;
             let n0 = ember_noise(flow);
-            let n1 = ember_noise(FIRE_ROT * (flow * 2.1) + vec3f(n0, 1. - n0, n0 - 0.5) * 1.15);
-            let puff = 0.62 * n0 + 0.38 * n1;
-            let env = 1. - smoothstep(0.10, 0.90, sqrt(r2) - 0.42 * (puff - 0.46));
-            let top_fade = 1. - smoothstep(0.40, 0.70, wp.y);
-            let flank_fade = 1. - smoothstep(2.68, 2.94, wp.x) * smoothstep(0.46, 0.72, wp.y);
-            let d_local = smoothstep(0.32, 0.76, puff) * env * top_fade * flank_fade;
+            let n1 = ember_noise(FIRE_ROT * (flow * 2.15) + vec3f(n0, 1. - n0, n0 - 0.5) * 1.15);
+            let puff = 0.58 * n0 + 0.42 * n1;
+            let env = 1. - smoothstep(0.08, 0.88, sqrt(r2) - 0.36 * (puff - 0.48));
+            let top_fade = 1. - smoothstep(0.14, 0.35, wp.y);
+            let d_local = smoothstep(0.36, 0.78, puff) * env * top_fade;
             let sigma = d_local * dens_scale;
             if sigma <= 0.004 {
                 continue;
             }
             let op = 1. - exp(-sigma * dt);
-            let powder = 0.45 + 0.55 * (1. - exp(-d_local * 2.4));
+            let powder = 0.48 + 0.52 * (1. - exp(-d_local * 2.4));
             let top_lit = saturate(0.38 + 0.42 * u.y + 0.35 * (n1 - n0));
             let room_l = mix(lamp_a, lamp_b, frac);
-            let col = (moon_air * (0.65 + 0.55 * top_lit) + room_l * (0.45 + 0.95 * top_lit) * fire_power) * powder;
+            let col = (moon_air * (0.75 + 0.55 * top_lit) + room_l * (0.28 + 0.52 * top_lit) * fire_power) * powder;
             light_acc += through * op * col;
             through *= (1. - op);
             if through < 0.06 {

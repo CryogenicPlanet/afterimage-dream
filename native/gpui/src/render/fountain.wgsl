@@ -320,10 +320,10 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
         let u1=v.local-vec3f(-.60,.24,.10);
         let u2=v.local-vec3f(.60,.24,.10);
         let basin_up=vec3f(.48,.72,.96)*(.14/(dot(u1,u1)+.12)+.14/(dot(u2,u2)+.12))*f.weather.x;
-        let lit_drop=vec3f(.90,.96,1.)*(level_light(v,outside)*.55+moon_col*.55+room_l*.62+basin_up*.60);
-        let sparkle=smoothstep(.52,.90,fibres(vec2f(v.uv.x*37.+t*4.5,v.local.y*19.-t*7.)));
-        let col=lit_drop*(.72+.44*rim+.55*sparkle);
-        return vec4f(col,saturate(.38+.38*rim+.28*sparkle)*select(.45,1.,front));
+        let lit_drop=vec3f(.92,.97,1.)*(level_light(v,outside)*.68+moon_col*.68+room_l*.75+basin_up*.70);
+        let sparkle=smoothstep(.48,.88,fibres(vec2f(v.uv.x*37.+t*4.5,v.local.y*19.-t*7.)));
+        let col=lit_drop*(.84+.42*rim+.55*sparkle);
+        return vec4f(col,saturate(.22+.26*rim+.22*sparkle)*select(.45,1.,front));
     }
     // Zero-gravity floating water pearls (BEAD, id == 20u).
     if id==20u {
