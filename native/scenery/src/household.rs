@@ -3002,15 +3002,46 @@ fn motor_court(m: &mut Model) {
         m.block(IRON, c + v(0., 0.40, 0.085), v(0.036, 0.020, 0.125), 0.003);
         m.block(IRON, c + v(0., 0.14, 0.105), v(0.036, 0.022, 0.085), 0.003);
         m.ring(IRON, c + v(0., 0.14, 0.), 0.071, 0.008, 20);
-        m.block(RED, c + v(0., 0.86, 0.13), v(0.24, 0.24, 0.012), 0.004);
-        m.block(CREAM, c + v(0., 0.86, 0.122), v(0.055, 0.15, 0.004), 0.002);
+        // Brass-framed vintage enamel fire-point plaque with crisp pictogram border.
+        m.apply(c + v(0., 0.88, 0.142), yaw(PI), |m| {
+            m.block(RED, v(0., 0., 0.006), v(0.26, 0.30, 0.010), 0.003);
+            surround(m, BRONZE, 0.26, 0.30, 0.014, 0.016);
+            surround(m, CREAM, 0.22, 0.26, 0.007, 0.013);
+            // Bold top and bottom title bars plus sculpted white extinguisher silhouette.
+            m.block(CREAM, v(0., 0.095, 0.0125), v(0.16, 0.020, 0.002), 0.);
+            m.block(CREAM, v(0., -0.102, 0.0125), v(0.13, 0.012, 0.002), 0.);
+            m.block(CREAM, v(-0.016, -0.012, 0.0125), v(0.052, 0.115, 0.002), 0.004);
+            m.block(CREAM, v(-0.016, 0.056, 0.0125), v(0.020, 0.022, 0.002), 0.002);
+            m.block(CREAM, v(-0.004, 0.066, 0.0125), v(0.046, 0.009, 0.002), 0.);
+            m.arc(
+                CREAM,
+                [
+                    v(-0.002, 0.056, 0.0125),
+                    v(0.042, 0.050, 0.0125),
+                    v(0.048, -0.012, 0.0125),
+                    v(0.036, -0.048, 0.0125),
+                ],
+                0.0055,
+                0.007,
+                10,
+            );
+        });
     }
     m.apply(v(0., 3.05, 16.83), yaw(PI), |m| dial(m, 0.27));
     m.apply(v(6.85, 1.5, 16.83), yaw(PI), |m| {
         let grey = surface("enamel", 0x5d6a68, 48, 20);
+        let warn = surface("enamel", 0xc79a2c, 55, 6);
         m.block(grey, v(0., 0., 0.07), v(0.52, 0.72, 0.14), 0.012);
         m.apply(v(-0.26, 0., 0.142), yaw(-0.9), |m| {
-            m.block(grey, v(0.26, 0., 0.), v(0.52, 0.72, 0.012), 0.005)
+            m.block(grey, v(0.26, 0., 0.), v(0.52, 0.72, 0.012), 0.005);
+            // Yellow high-voltage diamond warning placard on the outer breaker door.
+            m.apply(v(0.26, 0.06, 0.008), Quat::from_rotation_z(HALF_PI * 0.5), |m| {
+                m.block(warn, V::ZERO, v(0.11, 0.11, 0.003), 0.001);
+                surround(m, IRON, 0.11, 0.11, 0.008, 0.004);
+            });
+            m.rod(IRON, v(0.272, 0.105, 0.010), v(0.246, 0.062, 0.010), 0.005, 0.005, 6);
+            m.rod(IRON, v(0.246, 0.062, 0.010), v(0.276, 0.062, 0.010), 0.005, 0.005, 6);
+            m.rod(IRON, v(0.276, 0.062, 0.010), v(0.248, 0.016, 0.010), 0.005, 0.003, 6);
         });
         for i in 0..10 {
             let c = v(
@@ -3031,8 +3062,14 @@ fn motor_court(m: &mut Model) {
         }
     });
 
+    // Dark-oak framed garage cork noticeboards instead of bare scraps pasted onto plaster.
+    let cork = surface("oak", 0x9b8668, 76, 0);
     for (x, seed) in [(4.7, 71), (-7.15, 29), (13.6, 53)] {
-        m.apply(v(x, 1.95, 16.835), yaw(PI), |m| notices(m, 1.0, 0.7, seed));
+        m.apply(v(x, 1.95, 16.835), yaw(PI), |m| {
+            m.block(cork, v(0., 0., 0.010), v(1.06, 0.76, 0.014), 0.003);
+            surround(m, DARK_OAK, 1.06, 0.76, 0.032, 0.024);
+            m.apply(V::Z * 0.017, Quat::IDENTITY, |m| notices(m, 0.96, 0.66, seed));
+        });
     }
 
     // Keys behind the desk, mounted cleanly above the 1.56 m bottle-glaze dado rail.
@@ -3073,10 +3110,50 @@ fn motor_court(m: &mut Model) {
                 );
             });
         }
-        // The valet's stand, with the ledger open.
+        // The valet's stand, with the ledger open, brass front trim, and a banker's lamp.
         solid(m, v(0., 0.55, 0.42), v(0.62, 1.1, 0.42));
         m.block(DARK_OAK, v(0., 0.52, 0.42), v(0.58, 1.02, 0.38), 0.010);
+        m.apply(v(0., 0.54, 0.614), Quat::IDENTITY, |m| {
+            surround(m, BRONZE, 0.44, 0.68, 0.014, 0.008)
+        });
         m.block(OAK, v(0., 0.05, 0.42), v(0.64, 0.10, 0.44), 0.010);
+        // Slatted oak duckboard mat keeping the valet's shoes off the wet cobbles.
+        for i in 0..7 {
+            m.block(
+                OAK,
+                v(0., 0.022, 0.72 + i as f32 * 0.065),
+                v(0.76, 0.016, 0.048),
+                0.003,
+            );
+        }
+        for sx in [-0.30, 0.30] {
+            m.block(DARK_OAK, v(sx, 0.008, 0.915), v(0.045, 0.016, 0.44), 0.002);
+        }
+        // Classic brass and emerald-glass Art Deco banker's desk lamp on the podium.
+        let shade_green = surface("enamel", 0x1c6943, 20, 12);
+        let bulb_warm = surface("linen", 0xffe4aa, 55, 0).lit(12);
+        m.turn(
+            BRONZE,
+            v(-0.22, 1.10, 0.25),
+            18,
+            &[(0.062, 0.), (0.060, 0.014), (0.022, 0.032), (0.012, 0.045), (0., 0.045)],
+        );
+        m.arc(
+            GOLD,
+            [
+                v(-0.22, 1.14, 0.25),
+                v(-0.23, 1.30, 0.24),
+                v(-0.20, 1.37, 0.32),
+                v(-0.16, 1.34, 0.36),
+            ],
+            0.007,
+            0.006,
+            10,
+        );
+        m.apply(v(-0.16, 1.34, 0.36), Quat::from_rotation_x(0.32) * yaw(-0.28), |m| {
+            m.block(shade_green, v(0., 0.02, 0.), v(0.18, 0.055, 0.095), 0.022);
+            m.oval(bulb_warm, v(0., -0.010, 0.005), v(0.058, 0.018, 0.026), 10);
+        });
         m.apply(v(0., 1.08, 0.42), Quat::from_rotation_x(-0.22), |m| {
             m.block(DARK_OAK, V::ZERO, v(0.68, 0.030, 0.46), 0.008);
             m.block(HIDE, v(-0.06, 0.021, -0.01), v(0.42, 0.014, 0.29), 0.004);
@@ -3105,6 +3182,79 @@ fn motor_court(m: &mut Model) {
             ],
         );
     });
+    // Valet apron service crate, chamois cloth and radiator watering can along the
+    // north brick wall (x = 3.7..4.5, clear of the partition and the z = 10.62 drain).
+    m.apply(v(3.84, 0., 9.56), yaw(0.08), |m| {
+        solid(m, v(0., 0.18, 0.), v(0.62, 0.36, 0.42));
+        for z in [-0.19, 0.19] {
+            for y in [0.06, 0.18, 0.30] {
+                m.block(OAK, v(0., y, z), v(0.60, 0.095, 0.018), 0.004);
+            }
+        }
+        for x in [-0.29, 0.29] {
+            m.block(DARK_OAK, v(x, 0.18, 0.), v(0.022, 0.35, 0.39), 0.004);
+        }
+        m.block(OAK, v(0., 0.014, 0.), v(0.58, 0.022, 0.38), 0.003);
+        can(m, RED, v(-0.15, 0.026, -0.02), 0.22, v(0.15, 0.24, 0.09));
+        can(m, CREAM, v(0.03, 0.026, 0.03), -0.18, v(0.14, 0.22, 0.09));
+        // Tall brass pouring funnel tucked beside the oil tins.
+        m.turn(
+            BRONZE,
+            v(0.19, 0.026, -0.04),
+            20,
+            &[(0.012, 0.), (0.015, 0.12), (0.072, 0.26), (0.076, 0.27), (0.068, 0.27), (0.012, 0.12)],
+        );
+        // Yellow chamois cloth draped casually over the crate's front slat.
+        let chamois = surface("linen", 0xcfa44e, 86, 0);
+        m.grid(chamois, 10, 12, false, |u, t| {
+            let (s, y, z) = if t < 0.35 {
+                let k = t / 0.35;
+                (u - 0.5, 0.355 + 0.012 * (k * PI).sin(), 0.06 + 0.14 * k)
+            } else {
+                let k = (t - 0.35) / 0.65;
+                (u - 0.5, 0.355 - 0.26 * k, 0.205 + 0.015 * (u * 7. + k * 4.).sin())
+            };
+            v(0.11 + s * 0.22 + 0.02 * (t * 5.).sin(), y, z)
+        });
+    });
+    // Galvanized garage radiator watering can beside the service crate.
+    m.apply(v(4.46, 0., 9.66), yaw(-0.55), |m| {
+        m.turn(
+            TIN,
+            V::ZERO,
+            24,
+            &[
+                (0., 0.008),
+                (0.115, 0.),
+                (0.12, 0.015),
+                (0.118, 0.29),
+                (0.11, 0.30),
+                (0.065, 0.30),
+                (0.065, 0.28),
+                (0., 0.28),
+            ],
+        );
+        m.rod(TIN, v(0.10, 0.07, 0.), v(0.34, 0.31, 0.), 0.024, 0.011, 10);
+        m.disc(BRONZE, v(0.35, 0.32, 0.), 0.024, 0.018, 12);
+        m.arc(
+            TIN,
+            [v(-0.11, 0.26, 0.), v(-0.20, 0.28, 0.), v(-0.20, 0.08, 0.), v(-0.11, 0.08, 0.)],
+            0.009,
+            0.009,
+            12,
+        );
+        m.arc(
+            TIN,
+            [v(-0.10, 0.29, 0.), v(-0.04, 0.41, 0.), v(0.08, 0.41, 0.), v(0.11, 0.29, 0.)],
+            0.009,
+            0.009,
+            12,
+        );
+    });
+    // Wet soapy wash water spill radiating beneath the car-wash bucket at (3.55, 12.2).
+    let wash_water = surface("crystal", 0x7a8d92, 8, 10).alpha(40);
+    m.disc(wash_water, v(3.48, 0.0025, 12.15), 0.56, 0.002, 24);
+    m.disc(wash_water, v(3.82, 0.0025, 12.34), 0.34, 0.002, 18);
     // Red sand buckets and a coiled hose on the brick.
     for (i, x) in [-10.3, -8.35, 10.2].into_iter().enumerate() {
         let c = v(x, 1.72, 16.70);
@@ -3202,19 +3352,31 @@ fn motor_court(m: &mut Model) {
             });
         });
     }
-    // Bay plates, numbered in crisp Roman numerals I..VI.
+    // Stamped enamel bay plaques framed in bronze rings with mounting rivets.
     for (i, x) in [-18., -12., -6., 6., 12., 18.].into_iter().enumerate() {
         m.apply(v(x, 2.96, 16.83), yaw(PI), |m| {
-            m.apply(V::Z * 0.008, Quat::from_rotation_x(HALF_PI), |m| {
-                m.disc(CREAM, V::ZERO, 0.21, 0.012, 36)
+            m.apply(V::Z * 0.006, Quat::from_rotation_x(HALF_PI), |m| {
+                m.disc(BRONZE, V::ZERO, 0.232, 0.010, 36);
+                m.disc(CREAM, V::Y * 0.004, 0.210, 0.010, 36);
             });
-            m.apply(V::Z * 0.015, Quat::from_rotation_x(HALF_PI), |m| {
-                m.ring(PRINT, V::ZERO, 0.178, 0.004, 48)
-            });
-            let dot = |[x, y]: [i8; 2]| v(x as f32, y as f32, 0.) * 0.0021 + V::Z * 0.0155;
+            for r in [0.184, 0.170] {
+                m.apply(V::Z * 0.0155, Quat::from_rotation_x(HALF_PI), |m| {
+                    m.ring(PRINT, V::ZERO, r, 0.0035, 48)
+                });
+            }
+            for k in 0..4 {
+                let a = (k as f32 + 0.5) * HALF_PI;
+                m.oval(
+                    GOLD,
+                    v(a.cos() * 0.197, a.sin() * 0.197, 0.016),
+                    v(0.006, 0.006, 0.004),
+                    8,
+                );
+            }
+            let dot = |[x, y]: [i8; 2]| v(x as f32, y as f32, 0.) * 0.0021 + V::Z * 0.016;
             for pair in DIGITS[i].windows(2) {
-                m.rod(PRINT, dot(pair[0]), dot(pair[1]), 0.0105, 0.0105, 8);
-                m.oval(PRINT, dot(pair[1]), V::splat(0.0105), 8);
+                m.rod(PRINT, dot(pair[0]), dot(pair[1]), 0.011, 0.011, 8);
+                m.oval(PRINT, dot(pair[1]), V::splat(0.011), 8);
             }
         });
         // A solid triangular chock wedged cleanly in front of the front tyre (z ~ 11.79).

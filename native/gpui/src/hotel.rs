@@ -1463,12 +1463,33 @@ impl Hotel {
             self.railing(a, b);
         }
         self.pavilion(balcony);
+        // Warm desk banker's lamp on the valet podium and an industrial wall bulkhead lamp
+        // on the north brick apron so the lower-left garage entrance is warmly lit, not a void.
+        self.lamp(
+            vec3(4.92, 1.35, 9.66),
+            vec3(4.2, 2.85, 1.45),
+            vec3(-0.32, -0.86, 0.38),
+            6.4,
+            0.34,
+        );
+        self.room
+            .block(vec3(3.65, 2.52, 9.20), vec3(0.24, 0.16, 0.045), BRONZE);
+        self.room
+            .oval(vec3(3.65, 2.52, 9.25), vec3(0.085, 0.062, 0.055), BULB);
+        self.lamp(
+            vec3(3.65, 2.44, 9.42),
+            vec3(3.6, 2.65, 1.65),
+            vec3(0., -0.55, 0.83),
+            7.4,
+            0.42,
+        );
         for (j, x) in [1.2, 2.05].into_iter().enumerate() {
             self.fixture("suitcase", vec3(x, 0., 13.), Access::Movable, |h| {
+                // Face the buckled front, travel stickers and hotel tag toward the valet and garage aisle.
                 h.asset(
                     "suitcase",
                     j as u32,
-                    at(vec3(x, 0., 13.), if j == 0 { 0.18 } else { -0.32 }),
+                    at(vec3(x, 0., 13.), if j == 0 { PI + 0.22 } else { PI - 0.34 }),
                 );
                 h.room.shade(vec3(x, 0.017, 13.), 0.91, 0.61);
             });
