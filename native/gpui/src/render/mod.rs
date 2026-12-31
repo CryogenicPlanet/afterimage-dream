@@ -204,7 +204,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=157 | 198..=199
+            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=157 | 159 | 160 | 198..=199
         )
 }
 
@@ -632,6 +632,32 @@ fn stock_furniture_keeps_crafted_finishes_and_special_surfaces_on_the_full_shade
         row.params = geometry::WHITE.1;
         row.motion[3] = -1.;
         assert!(!finish.core(key, &row));
+    }
+}
+
+// One finish left out of `covered_finish` takes its whole mesh out of the depth
+// pass, and everything under it loses its traced light.
+#[test]
+fn everything_solid_on_a_laid_table_reaches_the_depth_pass() {
+    use dream_scenery::{Flora, TablePart, table_items};
+    let mut batch = Batch::default();
+    for seed in 0..12 {
+        batch.asset("table", seed, Mat4::IDENTITY).unwrap();
+        batch.setting(TablePart::Base(seed), Mat4::IDENTITY);
+        for item in table_items(seed) {
+            batch.setting(item.part, Mat4::IDENTITY);
+        }
+    }
+    for kind in [Flora::Handle, Flora::Tail(0), Flora::Fallen(0)] {
+        batch.put(Shape::Flora(kind), Mat4::IDENTITY, geometry::WHITE);
+    }
+    assert!(batch.opaque.len() > 30);
+    for &key in batch.opaque.keys() {
+        let mesh = Mesh::make(key, &batch);
+        let left_out = mesh.vertices.iter().map(|v| v.params[3]);
+        let left_out = left_out.filter(|&s| !covered_finish(s)).map(|s| s as u32);
+        let left_out: std::collections::BTreeSet<_> = left_out.collect();
+        assert!(covered_mesh(&mesh), "{key:?} has finishes {left_out:?}");
     }
 }
 

@@ -15,6 +15,9 @@ const RED_GLOW: Finish = surface("caustic", 0xb01020, 90, 0).alpha(5);
 /// Where something stands on the cloth and keeps the light out.
 pub(crate) const CONTACT: Finish = surface("caustic", 0x000000, 90, 0).alpha(5);
 const WINE: Finish = surface("wine", 0x8c132e, 15, 2).alpha(87);
+/// On the skin of a loaf U starts at 2 and V says how brown it baked.
+const CRUST: Finish = surface("bread", 0xa9672f, 55, 0);
+const CRUMB: Finish = surface("bread", 0xe8cfa0, 95, 0);
 const PAPER: Finish = surface("paper", 0xf6f0e2, 86, 0);
 /// Pen strokes. U counts letters and V crosses the line of writing.
 pub(crate) const INK: Finish = surface("handwriting", 0x33231f, 70, 0).alpha(98);
@@ -606,6 +609,41 @@ pub(crate) fn stalk(m: &mut Model, bowl: V, head: V, turn: Quat, pick: usize) {
     m.apply(spot, look, |m| m.dyed(0.115, hex, |m| kind.draw(m, level)));
 }
 
+/// Half a dinner roll on its base, pulled apart along the plane X = 0.
+fn torn(m: &mut Model, size: f32) {
+    // From the middle of the base round the back of the loaf to its crown.
+    let skin = |u: f32, t: f32| {
+        let (b, a) = (PI * (t - 0.5)).sin_cos();
+        let s = 2. * u - 1.;
+        let (z, x) = (s * PI / 2.).sin_cos();
+        let lump = 1. + 0.03 * (3. * z + 5. * b).sin() + 0.025 * (4. * x - 3. * b).cos();
+        let r = 0.035 * round(a.max(0.), 0.8) * lump;
+        let y = if b > 0. {
+            0.0144 + 0.026 * b * lump
+        } else {
+            0.0008 + 0.0136 * (1. + b).powi(2)
+        };
+        // The skin gives way in steps, never along a line.
+        let rip = 0.0022 * (17. * t + 2. * s).sin() + 0.0014 * (41. * t - s).sin();
+        v(rip * s.powi(6) - r * x, y, r * z) * size
+    };
+    let (w, h) = if size > 0.6 { (26, 16) } else { (14, 9) };
+    m.mapped(CRUST, w, h, false, |u, t| {
+        let p = skin(u, t);
+        (p, [2. + u, p.y / (0.0404 * size)])
+    });
+    // The crumb starts on the broken edge and stands out in soft lumps.
+    m.grid(CRUMB, w - 8, h, false, |u, t| {
+        let (a, b) = (skin(1., t), skin(0., t));
+        let p = a.lerp(b, u) / size;
+        let swell = (PI * u).sin().max(0.).sqrt() * (PI * t).sin();
+        let lump = 0.0045
+            + 0.0022 * (p.z * 330. + 1.).sin() * (p.y * 290.).cos()
+            + 0.0013 * (p.z * 700. + p.y * 410.).sin();
+        (p + V::X * swell * lump) * size
+    });
+}
+
 /// What a guest leaves on the cloth. The frame is a seat, +Z toward the chair.
 pub(crate) fn place(m: &mut Model, rng: &mut Random, used: bool) {
     // A folded menu lies behind each plate, sprung a little open. It has to
@@ -652,37 +690,18 @@ pub(crate) fn place(m: &mut Model, rng: &mut Random, used: bool) {
         return;
     }
     // Torn bread, its crumbs and the ring under a glass set down wet.
-    let crust = surface("crust", 0xa9672f, 83, 0);
-    let crumb = surface("crumb", 0xe8cfa0, 95, 0);
     let bread = v(-0.245, 0., 0.045);
     let knob = rng.span(0., TAU);
-    let roll = |u: f32, t: f32| {
-        let (b, a) = (PI * (t - 0.5)).sin_cos();
-        let d = radial(TAU * u) * a + V::Y * b;
-        let lump = 1. + 0.05 * (d.x * 5. + knob).sin() + 0.04 * (d.z * 7.).cos();
-        let mut p = d * v(0.034, 0.024, 0.027) * lump + V::Y * 0.0205;
-        // Torn away on one side, down to the soft middle.
-        let cut = 0.008 + 0.0035 * (p.y * 420.).sin() + 0.003 * (p.z * 390.).sin();
-        p.x = p.x.min(cut);
-        p.with_y(p.y.max(0.0006))
-    };
-    let face_x = roll(0.25, 0.5).x;
-    m.apply(bread, Quat::from_rotation_y(knob), |m| {
-        m.grid(crust, 30, 14, true, roll);
-        m.grid(crumb, 10, 8, false, |u, t| {
-            let (y, z) = ((t - 0.5) * 0.034, (0.5 - u) * 0.040);
-            let rough = 0.0016 * (y * 700.).sin() + 0.0016 * (z * 610.).cos();
-            let round = (1. - (y / 0.0185).powi(2) - (z / 0.0215).powi(2))
-                .max(0.)
-                .sqrt();
-            v(face_x - 0.004 + 0.006 * round + rough, y + 0.0195, z)
-        });
-    });
+    m.apply(bread, Quat::from_rotation_y(knob), |m| torn(m, 1.));
+    // A morsel off it lies on its crust.
+    let morsel = bread + radial(knob + 0.7) * 0.052 + V::Y * 0.0155;
+    let tipped = Quat::from_rotation_y(knob + 0.9) * Quat::from_rotation_z(1.2);
+    m.apply(morsel, tipped, |m| torn(m, 0.45));
     for i in 0..34 {
         let near = if i % 3 == 0 { bread } else { v(-0.1, 0., 0.16) };
         let p = near + radial(rng.span(0., TAU)) * (0.11 * rng.unit() + 0.02);
         let size = rng.span(0.0007, 0.0024);
-        let finish = if i % 4 == 0 { crust } else { crumb };
+        let finish = if i % 4 == 0 { CRUST } else { CRUMB };
         m.oval(finish, p + V::Y * size * 0.6, v(1.2, 0.7, 0.9) * size, 4);
     }
     let stain = WINE.alpha(30);
