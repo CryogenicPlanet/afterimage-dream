@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     graphics::{Graphics, Preset, Quality, RENDER_SCALE_STOPS},
-    hud::{CREAM, GOLD, MUTED, caption, small, title},
+    hud::{self, CREAM, DIM, GOLD, MUTED, caption, link, serif, small, title},
 };
 use gpui::{Div, FontWeight, rgba};
 
@@ -43,7 +43,7 @@ impl Host {
         if self.graphics_menu.open || !self.can_open_graphics() {
             return;
         }
-        self.choosing_provider = false;
+        self.choosing_provider = None;
         self.book.open = false;
         self.graphics_menu.open = true;
         self.graphics_menu.row = ROW_PRESET;
@@ -241,69 +241,9 @@ impl Host {
         true
     }
 
-    pub(super) fn title_graphics_button(&self, cx: &mut Context<Self>) -> Div {
-        let profile = self.graphics.profile_label();
-        let active = self.graphics_menu.open;
-        div().child(
-            div()
-                .id("title-graphics")
-                .cursor_pointer()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(rgba(if active { 0xf6c28caa } else { 0xf6c28c40 }))
-                .bg(rgba(if active { 0x452d36e8 } else { 0x120e1ba8 }))
-                .hover(|s| s.bg(rgba(0x37273cce)).border_color(rgba(0xf6c28c88)))
-                .px(px(11.))
-                .py(px(5.))
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .child(caption("G"))
-                .child(small("Graphics").text_color(rgb(0xefdfd9)))
-                .child(small(format!("·   {profile}")).text_color(rgb(GOLD)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| {
-                        cx.stop_propagation();
-                        if s.graphics_menu.open {
-                            s.close_graphics(w, cx);
-                        } else {
-                            s.open_graphics(w, cx);
-                        }
-                    }),
-                ),
-        )
-    }
-
-    pub(super) fn pause_graphics_button(&self, cx: &mut Context<Self>) -> Div {
-        let profile = self.graphics.profile_label();
-        let scale = self.graphics.render_scale_percent;
-        div().child(
-            div()
-                .id("pause-graphics")
-                .cursor_pointer()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(rgba(0xf6c28c5c))
-                .bg(rgba(0x281e2fee))
-                .hover(|s| s.bg(rgba(0x523438f0)).border_color(rgba(0xf6c28cb0)))
-                .px(px(15.))
-                .py(px(7.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(10.))
-                .child(caption("G"))
-                .child(small("Graphics").text_color(rgb(CREAM)))
-                .child(small(format!("·   {profile}   ·   {scale}%")).text_color(rgb(GOLD)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| {
-                        cx.stop_propagation();
-                        s.open_graphics(w, cx);
-                    }),
-                ),
-        )
+    pub(super) fn title_graphics_button(&self) -> gpui::Stateful<Div> {
+        link("G", "g", "Graphics")
+            .child(small(self.graphics.profile_label()).text_color(rgb(CREAM)))
     }
 
     fn graphics_target(&self) -> String {
@@ -316,10 +256,10 @@ impl Host {
         } else {
             "Portable"
         };
-        format!("{w}×{h}   ·   {backend}")
+        format!("{w}×{h} {backend}")
     }
 
-    pub(super) fn frame_time_overlay(&self, width: f32) -> Option<Div> {
+    pub(super) fn frame_time_overlay(&self) -> Option<Div> {
         if !self.graphics.show_frame_time
             || self.graphics_menu.open
             || !self
@@ -332,150 +272,96 @@ impl Host {
         let sample = self.frame_meter.snapshot();
         let target = self.graphics_target();
         let primary = if sample.samples > 0 {
-            let state = if sample.active { "" } else { "   ·   PAUSED" };
+            let state = if sample.active { "" } else { "     paused" };
             format!(
-                "{:.1} ms   ·   {:.0} fps   ·   p95 {:.1}{state}",
-                sample.avg_ms, sample.fps, sample.p95_ms
+                "{:.0} fps     {:.1} ms     p95 {:.1}{state}",
+                sample.fps, sample.avg_ms, sample.p95_ms
             )
         } else if sample.draw_ms > 0. {
-            format!("Draw {:.1} ms   ·   starting", sample.draw_ms)
+            format!("Draw {:.1} ms, starting", sample.draw_ms)
         } else {
             "Measuring frame time…".into()
         };
         let detail = format!(
-            "{}   ·   {}%   ·   {target}",
+            "{}, {}%, {target}",
             self.graphics.profile_label(),
             self.graphics.render_scale_percent
         );
         Some(
-            div()
-                .absolute()
-                .top(px(if width < 1100. { 102. } else { 20. }))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
+            // A fixed width keeps the panel still as the digits change.
+            hud::glow()
+                .w(px(258.))
+                .text_right()
                 .child(
                     div()
-                        .rounded(px(5.))
-                        .bg(rgba(0x100c1cd6))
-                        .border_1()
-                        .border_color(rgba(0xf6c28c42))
-                        .px(px(12.))
-                        .py(px(6.))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_color(rgb(CREAM))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .child(primary),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(MUTED))
-                                .text_size(px(11.))
-                                .line_height(px(14.))
-                                .child(detail),
-                        ),
+                        .text_color(rgb(CREAM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .child(primary),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .child(detail),
                 ),
         )
     }
 
-    pub(super) fn graphics_modal(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn graphics_modal(
+        &self,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if !self.graphics_menu.open {
             return None;
         }
         let g = self.graphics;
-        let selected_row = self.graphics_menu.row;
-        let panel_w = (width - 44.).clamp(360., 616.);
-        let target = self.graphics_target();
-
-        let row_box = |idx: usize,
-                       name: &'static str,
-                       hint: &'static str,
-                       hint_accent: bool,
-                       control: Div|
-         -> Div {
-            let focused = selected_row == idx;
+        let chosen = self.graphics_menu.row;
+        let line = |at: usize, name: &'static str| {
             div()
+                .relative()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .rounded(px(4.))
-                .px(px(11.))
-                .py(px(8.))
-                .border_l_2()
-                .border_color(if focused {
-                    rgba(0xf7c988ff)
-                } else {
-                    rgba(0x00000000)
-                })
-                .bg(if focused {
-                    rgba(0x2c1f37cc)
-                } else {
-                    rgba(0x1e162866)
-                })
+                .h(px(42.))
+                .when(chosen == at, |d| d.child(hud::mark()))
+                .child(
+                    serif(name, 20.)
+                        .w(px(190.))
+                        .flex_none()
+                        .text_color(rgb(if chosen == at { CREAM } else { DIM })),
+                )
+        };
+        // Every row shares four columns, so the levels line up.
+        let option = |id: (&'static str, usize), label: &'static str, active: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .flex()
+                .py(px(9.))
+                .cursor_pointer()
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .text_color(rgb(if active { GOLD } else { DIM }))
+                .hover(|s| s.text_color(rgb(0xffffff)))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_color(rgb(if focused { CREAM } else { 0xf0e4dc }))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_size(px(13.5))
-                                .line_height(px(17.))
-                                .child(name),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(if hint_accent { GOLD } else { MUTED }))
-                                .text_size(px(11.5))
-                                .line_height(px(15.))
-                                .child(hint),
-                        ),
+                        .border_b_2()
+                        .border_color(rgba(if active { 0xf7c988ff } else { 0 }))
+                        .child(label),
                 )
-                .child(control)
         };
 
-        let pill =
-            |id: (&'static str, usize), label: String, active: bool| -> gpui::Stateful<Div> {
-                div()
-                    .id(id)
-                    .cursor_pointer()
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(rgba(if active { 0xf1be7dff } else { 0xf2b67134 }))
-                    .bg(rgba(if active { 0x6d412eff } else { 0x241b2de0 }))
-                    .hover(|s| {
-                        s.bg(rgba(if active { 0x7e4d37ff } else { 0x3b2b44ee }))
-                            .border_color(rgba(0xf6c28caa))
-                    })
-                    .px(px(10.))
-                    .py(px(4.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(rgb(if active { CREAM } else { MUTED }))
-                    .child(label)
-            };
-
-        // Row 0: Presets
-        let active_preset = g.preset();
-        let mut presets = div().flex().items_center().gap(px(6.));
+        let mut presets = line(ROW_PRESET, "Profile");
         for (i, preset) in Preset::ALL.into_iter().enumerate() {
-            let active = active_preset == Some(preset);
             presets = presets.child(
-                pill(
+                option(
                     ("gfx-preset", i),
-                    format!("{}  {}", i + 1, preset.label()),
-                    active,
+                    preset.label(),
+                    g.preset() == Some(preset),
                 )
                 .on_mouse_down(
                     MouseButton::Left,
@@ -487,34 +373,28 @@ impl Host {
                 ),
             );
         }
-        let preset_hint = match active_preset {
-            Some(Preset::Performance) => "Faster frames",
-            Some(Preset::Balanced) => "Speed and detail",
-            Some(Preset::High) => "Full detail",
-            Some(Preset::Ultra) => "Cinema optics & full Retina",
-            None => "Custom settings",
-        };
 
-        // Row 1: 3D Render Scale
-        let mut bar = div().flex().items_center().gap(px(3.));
+        let mut scale = line(ROW_SCALE, "Render scale");
         for (i, &stop) in RENDER_SCALE_STOPS.iter().enumerate() {
-            let filled = stop <= g.render_scale_percent;
             let current = stop == g.render_scale_percent;
-            bar = bar.child(
+            let filled = stop <= g.render_scale_percent;
+            // The whole height is a target. Only the hairline is drawn.
+            scale = scale.child(
                 div()
                     .id(("gfx-scale-stop", i))
+                    .flex_1()
+                    .h(px(36.))
+                    .flex()
+                    .items_center()
                     .cursor_pointer()
-                    .w(px(8.))
-                    .h(px(if current { 18. } else { 13. }))
-                    .rounded(px(2.))
-                    .bg(if current {
-                        rgba(0xfff1d0ff)
-                    } else if filled {
-                        rgba(0xf2be7acc)
+                    .child(div().flex_1().h(px(2.)).bg(rgba(if filled {
+                        0xf7c988ff
                     } else {
-                        rgba(0xf2b67128)
+                        0xb9a5b050
+                    })))
+                    .when(current, |d| {
+                        d.child(div().w(px(3.)).h(px(18.)).bg(rgb(CREAM)))
                     })
-                    .hover(|s| s.bg(rgba(0xffe6b3ff)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, w, cx| {
@@ -525,55 +405,20 @@ impl Host {
                     ),
             );
         }
-        let scale_ctrl = div()
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .child(
-                pill(("gfx-scale-btn", 0), "−".into(), false)
-                    .px(px(8.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.graphics_menu.row = ROW_SCALE;
-                            s.update_graphics(w, cx, |gfx| gfx.step_render_scale(-1));
-                        }),
-                    ),
-            )
-            .child(bar)
-            .child(
-                pill(("gfx-scale-btn", 1), "+".into(), false)
-                    .px(px(8.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.graphics_menu.row = ROW_SCALE;
-                            s.update_graphics(w, cx, |gfx| gfx.step_render_scale(1));
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(40.))
-                    .text_right()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(CREAM))
-                    .child(format!("{}%", g.render_scale_percent)),
-            );
+        let scale = scale.child(
+            div()
+                .w(px(58.))
+                .text_right()
+                .text_size(px(14.))
+                .text_color(rgb(GOLD))
+                .child(format!("{}%", g.render_scale_percent)),
+        );
 
-        // Row 2: Reflections
-        let mut reflections = div().flex().items_center().gap(px(6.));
+        let mut reflections = line(ROW_REFLECTIONS, "Reflections");
+        let mut shadows = line(ROW_SHADOWS, "Shadows");
         for (i, level) in Quality::ALL.into_iter().enumerate() {
             reflections = reflections.child(
-                pill(
-                    ("gfx-refl", i),
-                    level.label().into(),
-                    g.reflections == level,
-                )
-                .on_mouse_down(
+                option(("gfx-refl", i), level.label(), g.reflections == level).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
@@ -582,13 +427,8 @@ impl Host {
                     }),
                 ),
             );
-        }
-
-        // Row 3: Shadows
-        let mut shadows = div().flex().items_center().gap(px(6.));
-        for (i, level) in Quality::ALL.into_iter().enumerate() {
             shadows = shadows.child(
-                pill(("gfx-shad", i), level.label().into(), g.shadows == level).on_mouse_down(
+                option(("gfx-shad", i), level.label(), g.shadows == level).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
@@ -599,64 +439,27 @@ impl Host {
             );
         }
 
-        // Row 4: Frame-Time Overlay
-        let frame_time = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                pill(("gfx-ft", 0), "Off".into(), !g.show_frame_time).on_mouse_down(
+        let mut meter = line(ROW_FRAME_TIME, "Frame rate");
+        for (i, (label, on)) in [("Hidden", false), ("Shown", true)].into_iter().enumerate() {
+            meter = meter.child(
+                option(("gfx-ft", i), label, g.show_frame_time == on).on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|s, _, w, cx| {
+                    cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
                         s.graphics_menu.row = ROW_FRAME_TIME;
-                        s.update_graphics(w, cx, |gfx| gfx.show_frame_time = false);
-                    }),
-                ),
-            )
-            .child(
-                pill(("gfx-ft", 1), "On".into(), g.show_frame_time).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| {
-                        cx.stop_propagation();
-                        s.graphics_menu.row = ROW_FRAME_TIME;
-                        s.update_graphics(w, cx, |gfx| gfx.show_frame_time = true);
+                        s.update_graphics(w, cx, |gfx| gfx.show_frame_time = on);
                     }),
                 ),
             );
+        }
+        // Two empty columns keep Hidden and Shown under the first two levels.
+        let meter = meter.child(div().flex_1()).child(div().flex_1());
 
-        // Footer: Reset & shortcuts
-        let reset_focused = selected_row == ROW_RESET;
-        let is_default = g.is_default();
-        let reset_button = div()
+        let reset = div()
             .id("gfx-reset")
             .cursor_pointer()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgba(if reset_focused {
-                0xf7c988ff
-            } else if is_default {
-                0xf2b67124
-            } else {
-                0xf2b67158
-            }))
-            .bg(rgba(if reset_focused {
-                0x6d412eff
-            } else if is_default {
-                0x1d162688
-            } else {
-                0x2b1f33ee
-            }))
-            .hover(|s| s.bg(rgba(0x523438ee)).border_color(rgba(0xf6c28caa)))
-            .px(px(11.))
-            .py(px(5.))
-            .text_size(px(12.))
-            .text_color(rgb(if reset_focused || !is_default {
-                CREAM
-            } else {
-                MUTED
-            }))
-            .child("Reset to High")
+            .hover(|s| s.opacity(0.8))
+            .child(line(ROW_RESET, "Reset to High"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, _, w, cx| {
@@ -666,156 +469,56 @@ impl Host {
                 }),
             );
 
-        let close_button = div()
-            .id("gfx-close")
-            .cursor_pointer()
-            .rounded(px(4.))
-            .px(px(8.))
-            .py(px(4.))
-            .hover(|s| s.bg(rgba(0x3a2a42cc)))
-            .child(caption("ESC   CLOSE"))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, w, cx| {
-                    cx.stop_propagation();
-                    s.close_graphics(w, cx);
-                }),
-            );
-
-        let header = div()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(div().w(px(20.)).h(px(1.)).bg(rgb(0xe5ba7f)))
-                            .child(caption("AFTER THE VOWS")),
-                    )
-                    .child(title("Graphics", 23.)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(4.))
-                    .child(close_button)
-                    .child(
-                        div()
-                            .text_color(rgb(MUTED))
-                            .text_size(px(11.5))
-                            .line_height(px(15.))
-                            .child(target),
-                    ),
-            );
-
-        let footer_hint = if width < 820. {
-            "↑↓  ←→  1–4  Esc"
-        } else {
-            "↑↓  Move     ←→  Adjust     1–4  Preset"
+        // One line explains whichever row is current.
+        let explain = match chosen {
+            ROW_PRESET => match g.preset() {
+                Some(Preset::Performance) => "The fastest frames. Keys 1–4 pick a profile.",
+                Some(Preset::Balanced) => "Speed and detail together. Keys 1–4 pick a profile.",
+                Some(Preset::High) => "Full detail. Keys 1–4 pick a profile.",
+                Some(Preset::Ultra) => {
+                    "The sharpest picture, for fast Macs. Keys 1–4 pick a profile."
+                }
+                None => "Your own mix. Keys 1–4 pick a profile.",
+            },
+            ROW_SCALE => "The size of the 3D view. Text stays sharp.",
+            ROW_REFLECTIONS => "Polished floors, mirrors and water.",
+            ROW_SHADOWS => "Shadows from people and scenery.",
+            ROW_FRAME_TIME => "Frame rate and render size in the corner during play.",
+            _ => "Puts every setting back to High.",
         };
-
-        let mut card = div()
-            .w(px(panel_w))
-            .rounded(px(6.))
-            .bg(rgba(0x17101ef4))
-            .border_1()
-            .border_color(rgba(0xf6c28c62))
-            .px(px(22.))
-            .py(px(18.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+        let content = div()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb(px(12.))
+                    .child(title("Graphics", 34.))
+                    .child(link("Esc", "escape", "Close")),
             )
-            .child(header)
-            .child(row_box(
-                ROW_PRESET,
-                "Profile",
-                preset_hint,
-                active_preset.is_none(),
-                presets,
-            ))
-            .child(row_box(
-                ROW_SCALE,
-                "Render scale",
-                "Text stays sharp",
-                false,
-                scale_ctrl,
-            ))
-            .child(row_box(
-                ROW_REFLECTIONS,
-                "Reflections",
-                "Floors, mirrors and water",
-                false,
-                reflections,
-            ))
-            .child(row_box(
-                ROW_SHADOWS,
-                "Shadows",
-                "People and scenery",
-                false,
-                shadows,
-            ))
-            .child(row_box(
-                ROW_FRAME_TIME,
-                "Performance overlay",
-                "Frame rate and render size",
-                false,
-                frame_time,
-            ));
-
-        if let Some(notice) = &self.graphics_menu.notice {
-            card = card.child(small(notice.clone()).text_color(rgb(GOLD)));
-        }
-
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .mt(px(4.))
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(rgba(0xf6c28c32))
-                .child(reset_button)
-                .child(
-                    div()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(11.5))
-                        .line_height(px(15.))
-                        .child(footer_hint),
-                ),
-        );
-
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x07051292))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, w, cx| {
-                        cx.stop_propagation();
-                        s.close_graphics(w, cx);
-                    }),
-                )
-                .child(card),
-        )
+            .child(presets)
+            .child(scale)
+            .child(reflections)
+            .child(shadows)
+            .child(meter)
+            .child(reset)
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .mt(px(14.))
+                    .child(small(explain))
+                    .child(small(self.graphics_target()).text_color(rgb(DIM))),
+            )
+            .when_some(self.graphics_menu.notice.clone(), |c, notice| {
+                c.child(caption(notice).mt(px(8.)))
+            });
+        Some(hud::page([width, height], 640., content).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|s, _, w, cx| {
+                cx.stop_propagation();
+                s.close_graphics(w, cx);
+            }),
+        ))
     }
 }

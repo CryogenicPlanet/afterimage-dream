@@ -2,7 +2,7 @@
 //! The player can submit the words, change them, or go straight back to typing.
 use super::*;
 use crate::studies::{self, Study};
-use gpui::{Div, RenderImage, img, rgba};
+use gpui::{RenderImage, img};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
@@ -83,19 +83,6 @@ impl Host {
         cx.notify();
     }
 
-    fn command(key: &'static str, label: &'static str, cx: &Context<Self>) -> Div {
-        hud::caption(label)
-            .cursor_pointer()
-            .hover(|d| d.text_color(rgb(0xfff6e4)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |host, _, window, cx| {
-                    cx.stop_propagation();
-                    host.browse_key(key, window, cx);
-                }),
-            )
-    }
-
     pub(super) fn composer(
         &mut self,
         width: f32,
@@ -115,13 +102,13 @@ impl Host {
                 .flex()
                 .justify_between()
                 .items_center()
-                .child(hud::small("Enter   Send        Esc   Close"))
+                .child(hud::hints("Enter   Send     Esc   Close"))
                 .when_some(self.draft.script_size(), |d, size| {
                     d.child(hud::small(size))
                 })
                 .when(
                     g.mode == Mode::Chat(Channel::Architect) && self.draft.text().is_empty(),
-                    |d| d.child(Self::command("tab", "Tab   Browse dreams   ›", cx)),
+                    |d| d.child(hud::link("Tab", "tab", "Browse dreams")),
                 );
             return Some(hud::Composer::Text(editor, help));
         }
@@ -136,11 +123,7 @@ impl Host {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .w(px(if compact {
-                panel - 34.
-            } else {
-                panel - 54. - photo
-            }))
+            .w(px(if compact { panel } else { panel - 24. - photo }))
             .min_w_0()
             .child(hud::title(s.title, title_size))
             .child(
@@ -155,26 +138,22 @@ impl Host {
             .flex()
             .items_center()
             .gap(px(12.))
-            .child(Self::command("left", "←   Prev", cx))
-            .child(hud::small(format!(
-                "{:02}   /   {count:02}",
-                self.book.page + 1
-            )))
-            .child(Self::command("right", "Next   →", cx));
+            .child(hud::link("←", "left", "Prev"))
+            .child(hud::small(format!("{} of {count}", self.book.page + 1)))
+            .child(hud::link("→", "right", "Next"));
         let top = div()
             .flex()
             .items_center()
             .justify_between()
-            .child(hud::caption(if compact {
-                s.label(g).to_owned()
-            } else {
-                format!("DREAM BOOK     /     {}", s.label(g))
-            }))
+            .child(hud::caption(format!(
+                "Dream book, {}",
+                s.label(g).to_lowercase()
+            )))
             .child(turn);
         let story = div()
             .flex()
             .items_center()
-            .gap(px(20.))
+            .gap(px(24.))
             .when(!compact, |d| {
                 d.child(
                     img(self.book.photo(s))
@@ -189,35 +168,20 @@ impl Host {
             .flex()
             .justify_between()
             .items_center()
-            .pt(px(9.))
-            .border_t_1()
-            .border_color(rgba(0xf6c28c32))
-            .child(Self::command("escape", "Esc   Back", cx))
+            .child(hud::link("Esc", "escape", "Back"))
             .child(
                 div()
                     .flex()
                     .gap(px(22.))
-                    .child(Self::command(
-                        "space",
-                        if compact {
-                            "Space   Edit"
-                        } else {
-                            "Space   Edit words"
-                        },
-                        cx,
-                    ))
-                    .child(Self::command("enter", "Enter   Build", cx)),
+                    .child(hud::link("Space", "space", "Edit words"))
+                    .child(hud::link("↵", "enter", "Build")),
             );
         let sheet = div()
             .w(px(panel))
             .flex()
             .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .gap(px(13.))
-            .p(px(16.))
-            .rounded(px(6.))
-            .bg(rgba(0x17101ef7))
-            .border_1()
-            .border_color(rgba(0xf6c28c67))
             .child(top)
             .child(story)
             .child(toolbar);

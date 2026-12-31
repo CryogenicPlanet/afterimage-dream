@@ -17,9 +17,9 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size,
 };
 use std::{cell::RefCell, collections::BTreeSet, path::PathBuf, rc::Rc, time::Instant};
 
@@ -42,7 +42,9 @@ pub struct Host {
     display: Option<Display>,
     company: Company,
     allow_providers: bool,
-    choosing_provider: bool,
+    /// The highlighted row while the agent picker is open.
+    choosing_provider: Option<usize>,
+    pause_row: usize,
     audio: crate::audio::Audio,
     focus: FocusHandle,
     pointer: Pointer,
@@ -102,7 +104,8 @@ impl Host {
             display: display.ok(),
             company,
             allow_providers: !config.offline,
-            choosing_provider: false,
+            choosing_provider: None,
+            pause_row: 0,
             audio: crate::audio::Audio::new(),
             focus,
             pointer: Pointer::default(),
@@ -131,7 +134,7 @@ impl Host {
         host
     }
     fn restart(&mut self, seed: u32) {
-        self.choosing_provider = false;
+        self.choosing_provider = None;
         self.audio.reset();
         self.release();
         self.company.stop();
@@ -202,6 +205,7 @@ impl Host {
         if matches!(mode, Mode::Paused | Mode::Notes(_)) {
             self.frame_meter.note_discontinuity();
         }
+        self.pause_row = 0;
         self.restore = self.pointer.captured;
         self.release();
         self.draft = compose::Draft::for_mode(mode);
@@ -231,8 +235,7 @@ impl Host {
             self.close_graphics(window, cx);
             return;
         }
-        if self.choosing_provider {
-            self.choosing_provider = false;
+        if self.choosing_provider.take().is_some() {
             cx.notify();
             return;
         }
@@ -353,10 +356,40 @@ impl Host {
             cx.notify();
             return;
         }
+        // Choosing a pause row stands in for the shortcut printed on it.
+        let mut k = k;
+        if !command
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|g| g.mode == Mode::Paused && g.r.outcome == 0)
+        {
+            let count = hud::PAUSE_KEYS.len();
+            let step = match k {
+                "up" => count - 1,
+                "tab" if e.keystroke.modifiers.shift => count - 1,
+                "down" | "tab" => 1,
+                _ => 0,
+            };
+            if step > 0 {
+                self.pause_row = (self.pause_row + step) % count;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if !e.is_held && matches!(k, "enter" | "return" | "space") {
+                k = hud::PAUSE_KEYS[self.pause_row];
+                cx.stop_propagation();
+                if k == "g" {
+                    self.open_graphics(window, cx);
+                    return;
+                }
+            }
+        }
+        let enter = matches!(k, "enter" | "return");
         let Some(g) = &mut self.game else {
             return;
         };
-        let enter = matches!(k, "enter" | "return");
         if k == "f"
             && !e.is_held
             && !command
@@ -668,13 +701,15 @@ impl Render for Host {
         let height = f32::from(window.viewport_size().height);
         let editor = self.composer(width, height, cx);
         let invitation = self.invitation(width, height, cx);
-        let pause_graphics = self
-            .game
-            .as_ref()
-            .is_some_and(|g| {
-                g.started && g.r.outcome == 0 && g.mode == Mode::Paused && !self.graphics_menu.open
-            })
-            .then(|| self.pause_graphics_button(cx));
+        let meter = self.frame_time_overlay();
+        let pause = (!self.graphics_menu.open).then(|| hud::Pause {
+            row: self.pause_row,
+            graphics: format!(
+                "{}, {}%",
+                self.graphics.profile_label(),
+                self.graphics.render_scale_percent
+            ),
+        });
         let mut root = div()
             .relative()
             .size_full()
@@ -687,6 +722,15 @@ impl Render for Host {
                     s.company.cancel(g, action.0);
                     cx.notify();
                 }
+            }))
+            .on_action(cx.listener(|s, action: &hud::Press, window, cx| {
+                let keystroke = Keystroke::parse(action.0).expect("menu shortcut");
+                let event = KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                s.key_down(&event, window, cx);
             }))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
@@ -767,9 +811,12 @@ impl Render for Host {
                         hud::overlay(
                             g,
                             [width, height],
-                            self.pointer.captured,
-                            editor,
-                            pause_graphics,
+                            hud::Chrome {
+                                captured: self.pointer.captured,
+                                editor,
+                                pause,
+                                meter,
+                            },
                             &display.album,
                             &self.company,
                         )
@@ -780,8 +827,7 @@ impl Render for Host {
             }
         }
         if let Some((room, base)) = scene {
-            let modal = self.graphics_modal(width, cx);
-            let meter = self.frame_time_overlay(width);
+            let modal = self.graphics_modal(width, height, cx);
             root = root.child(room).child(
                 div()
                     .absolute()
@@ -790,8 +836,7 @@ impl Render for Host {
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
                     .on_mouse_move(cx.listener(Self::motion))
                     .child(base)
-                    .when_some(modal, |layer, m| layer.child(m))
-                    .when_some(meter, |layer, m| layer.child(m)),
+                    .when_some(modal, |layer, m| layer.child(m)),
             );
         }
         if let Some(error) = &self.failure {
@@ -879,7 +924,7 @@ pub fn launch(config: Launch) -> Result<()> {
 #[cfg(feature = "ui-checks")]
 fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     use anyhow::ensure;
-    use gpui::{AnyWindowHandle, Keystroke, PlatformInput};
+    use gpui::{AnyWindowHandle, PlatformInput};
     let any: AnyWindowHandle = handle.into();
     let redraw = |cx: &mut App| -> Result<()> {
         any.update(cx, |_, window, cx| {
@@ -1009,7 +1054,7 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         "Frame-time overlay did not toggle on"
     );
     ensure!(
-        handle.read(cx)?.frame_time_overlay(750.).is_none(),
+        handle.read(cx)?.frame_time_overlay().is_none(),
         "Meter obscured the graphics dialog"
     );
     save(cx, "graphics-custom")?;
@@ -1026,7 +1071,7 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     }
     ensure!(
         handle.read(cx)?.graphics_menu.open
-            && !handle.read(cx)?.choosing_provider
+            && handle.read(cx)?.choosing_provider.is_none()
             && handle.read(cx)?.held.is_empty()
             && !handle.read(cx)?.game.as_ref().unwrap().started
             && handle.read(cx)?.game.as_ref().unwrap().frame.is_none(),
@@ -1082,10 +1127,22 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     // Exercise the picker before entry, while the scene and all providers
     // are dormant. Keep the entire playable smoke session local.
     handle.update(cx, |s, _, _| s.allow_providers = true)?;
+    redraw(cx)?;
+    save(cx, "agents-title")?;
     key(cx, "p")?;
     redraw(cx)?;
     save(cx, "agents")?;
-    key(cx, "4")?;
+    // Contract keys stay behind the picker. Arrows move only its own row.
+    key(cx, "f")?;
+    key(cx, "w")?;
+    ensure!(
+        handle.read(cx)?.choosing_provider.is_some()
+            && !handle.read(cx)?.game.as_ref().unwrap().started
+            && handle.read(cx)?.game.as_ref().unwrap().frame.is_none(),
+        "Keys leaked through the open agent picker"
+    );
+    key(cx, "up")?;
+    key(cx, "enter")?;
     ensure!(
         !handle.read(cx)?.config.offline && handle.read(cx)?.company.label().contains("Sonnet"),
         "Provider not selected"
@@ -1146,10 +1203,12 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         handle.read(cx)?.graphics_menu.open && !handle.read(cx)?.game.as_ref().unwrap().started,
         "Mouse click on title Graphics pill did not open Graphics"
     );
-    press(cx, width * 0.5, height * 0.5)?;
+    press(cx, 64. * scale + 10., height * 0.5)?;
     redraw(cx)?;
     ensure!(
-        handle.read(cx)?.graphics_menu.open && !handle.read(cx)?.game.as_ref().unwrap().started,
+        handle.read(cx)?.graphics_menu.open
+            && handle.read(cx)?.graphics == Graphics::default()
+            && !handle.read(cx)?.game.as_ref().unwrap().started,
         "Clicking inside Graphics card should keep it open without starting"
     );
     press(cx, 20., 20.)?;
@@ -1158,6 +1217,19 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         !handle.read(cx)?.graphics_menu.open && !handle.read(cx)?.game.as_ref().unwrap().started,
         "Backdrop click on title Graphics should close without starting"
     );
+    // The agent picker has the same backdrop behaviour as Graphics.
+    handle.update(cx, |s, _, _| s.allow_providers = true)?;
+    key(cx, "p")?;
+    redraw(cx)?;
+    press(cx, 20., 20.)?;
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.choosing_provider.is_none()
+            && !handle.read(cx)?.game.as_ref().unwrap().started,
+        "Backdrop click on the agent picker should close without starting"
+    );
+    handle.update(cx, |s, _, _| s.allow_providers = false)?;
+    redraw(cx)?;
     press(cx, width * 0.62, height - 65. * scale)?;
     redraw(cx)?;
     let picked = handle.read(cx)?.game.as_ref().unwrap();
@@ -1552,11 +1624,27 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     key(cx, "escape")?;
     redraw(cx)?;
     save(cx, "pause")?;
-    key(cx, "g")?;
+    // Click the Graphics row, second in the column.
+    press(
+        cx,
+        hud::margin(width, height) + 20.,
+        (height * 0.15).clamp(44., 170.) + 96.,
+    )?;
     redraw(cx)?;
     ensure!(
         handle.read(cx)?.graphics_menu.open,
-        "G from Pause did not open Graphics"
+        "Clicking the Graphics row in Pause did not open Graphics"
+    );
+    key(cx, "escape")?;
+    redraw(cx)?;
+    // The same row by arrow keys. Movement keys must not reach the walk.
+    key(cx, "down")?;
+    key(cx, "enter")?;
+    ensure!(handle.read(cx)?.held.is_empty(), "Pause menu leaked a key");
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics_menu.open,
+        "Enter on the Graphics row did not open Graphics"
     );
     key(cx, "escape")?;
     redraw(cx)?;
@@ -1628,14 +1716,17 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     }
     key(cx, "enter")?;
     redraw(cx)?;
+    handle.update(cx, |s, _, _| s.graphics.show_frame_time = true)?;
+    redraw(cx)?;
     save(cx, "multiple")?;
+    handle.update(cx, |s, _, _| s.graphics.show_frame_time = false)?;
     key(cx, "tab")?;
     redraw(cx)?;
     save(cx, "orders")?;
     press(
         cx,
         width * 0.5 + (width - 64.).min(680.) * 0.5 - 45.,
-        height - 124.,
+        height - 110.,
     )?;
     redraw(cx)?;
     save(cx, "cancelled")?;
@@ -1679,6 +1770,8 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         handle.read(cx)?.game.as_ref().unwrap().r.outcome == 1,
         "Blood did not accept the answer"
     );
+    redraw(cx)?;
+    save(cx, "ending")?;
     key(cx, "enter")?;
     redraw(cx)?;
     let restarted = handle.read(cx)?.game.as_ref().unwrap();

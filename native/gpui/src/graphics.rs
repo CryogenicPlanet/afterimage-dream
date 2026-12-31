@@ -239,10 +239,6 @@ impl Graphics {
         ) as u8;
     }
 
-    pub fn is_default(self) -> bool {
-        self.sanitized() == Self::default()
-    }
-
     /// Scale an explicit offscreen target size (such as `--bench`) while keeping aspect ratio.
     pub fn scaled_size(self, size: [u32; 2]) -> [u32; 2] {
         let clean = self.sanitized();

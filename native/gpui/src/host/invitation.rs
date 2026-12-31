@@ -2,7 +2,7 @@
 //! through the same scene and cast that control passes to on entry.
 use super::*;
 use crate::{
-    hud::{caption, small, title},
+    hud::{self, CREAM, DIM, GOLD, MUTED, caption, link, mark, page, row, small, title},
     journey::SCRIPT,
     mastery::Sedative,
 };
@@ -66,25 +66,15 @@ impl Host {
         if self.graphics_menu.open {
             return Some(div().absolute().inset_0());
         }
+        if let Some(row) = self.choosing_provider {
+            return Some(self.provider_menu(row, [w, h], cx));
+        }
         let slot = selected(game);
         let scale = (w / 1240.).min(h / 802.).clamp(0.69, 1.28);
-        let margin = 64. * scale;
-        let trim = rgba(0xf8d39866);
-        let layer = if let Some(m) = MISSIONS.get(slot) {
-            (
-                if game.can_dive() {
-                    "LAYERED EXTRACTION"
-                } else {
-                    "EXTRACTION"
-                },
-                m.intro.as_str(),
-            )
-        } else {
-            (
-                "PLANTING     /     HOTEL + TWO DREAMS",
-                SCRIPT.introduction.as_str(),
-            )
-        };
+        let margin = hud::margin(w, h);
+        let intro = MISSIONS
+            .get(slot)
+            .map_or(SCRIPT.introduction.as_str(), |m| m.intro.as_str());
         let layered = game.can_dive() || game.frame.is_some();
         let ready = game.ready_to_start();
         let dosage = game.dives.loadout;
@@ -92,15 +82,15 @@ impl Host {
         let mut sedatives = div()
             .flex()
             .items_center()
-            .gap(px(9. * scale))
+            .gap(px(12. * scale))
             .mt(px(18. * scale))
             .child(
-                caption(if unlocked == Sedative::Light {
-                    "SEDATIVE"
-                } else {
-                    "C    SEDATIVE"
-                })
-                .text_size(px((12. * scale).max(10.))),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .child(small("Sedative"))
+                    .when(unlocked != Sedative::Light, |d| d.child(caption("C"))),
             );
         for dose in [Sedative::Light, Sedative::Sustained, Sedative::Deep] {
             if dose > unlocked {
@@ -140,10 +130,18 @@ impl Host {
             );
         }
         let mut preparation = div().flex().flex_col().gap(px(4.)).child(sedatives);
+        if game.can_dive() {
+            let depth = game.dives.limit();
+            preparation = preparation.child(small(format!(
+                "Holds {depth} guest {} of {} seconds",
+                if depth == 1 { "layer" } else { "layers" },
+                game.dives.seconds()
+            )));
+        }
         if let Some(progress) = self.career.progress() {
             preparation = preparation
                 .child(
-                    small(format!("Next   ·   {progress}"))
+                    small(hud::credit(&format!("Next   ·   {progress}")))
                         .text_size(px((13. * scale).clamp(11., 15.))),
                 )
                 .child(
@@ -152,79 +150,29 @@ impl Host {
                         .text_color(rgb(0xc7b8c0)),
                 );
         }
-        let stamp = div()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .child(div().w(px(32. * scale)).h(px(1.)).bg(rgb(0xe5ba7f)))
-            .child(caption(layer.0).text_size(px(13. * scale.max(0.9))))
-            .when(game.can_dive(), |stamp| {
-                let depth = game.dives.limit();
-                stamp.child(small(format!(
-                    "{} {}   ·   {}s each",
-                    depth,
-                    if depth == 1 {
-                        "guest layer"
-                    } else {
-                        "guest layers"
-                    },
-                    game.dives.seconds()
-                )))
-            });
         let invitation = div()
             .absolute()
             .left(px(margin))
-            .bottom(px(if layered { 136. * scale } else { 204. * scale }))
+            .bottom(px(132. * scale))
             .w(px(w * 0.53))
-            .child(stamp)
+            .child(title(game.title(), (67. * scale).min(w * 0.054)).mb(px(8. * scale)))
             .child(
-                title(game.title(), (67. * scale).min(w * 0.054))
-                    .mt(px(15. * scale))
-                    .mb(px(8. * scale)),
-            )
-            .child(
-                title(layer.1, (23. * scale).max(17.))
-                    .max_w(px(440. * scale))
+                title(intro, (23. * scale).max(17.))
+                    .max_w(px((480. * scale).max(360.)))
                     .text_color(rgb(0xeee1d6)),
             )
             .when(layered, |i| i.child(preparation))
-            .when(!ready, |i| {
-                i.child(
-                    caption(if unlocked == Sedative::Light {
-                        "Locked   ·   Requires Sustained sedation"
-                    } else {
-                        "C   Equip Sustained or Deep to enter"
-                    })
-                    .mt(px(16. * scale))
-                    .text_color(rgb(0xffd398)),
-                )
-            })
-            .when(ready, |i| {
-                i.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .mt(px(if layered { 16. * scale } else { 27. * scale }))
-                        .gap(px(11.))
-                        .child(
-                            div()
-                                .border_1()
-                                .rounded(px(4.))
-                                .border_color(trim)
-                                .px(px(9.))
-                                .py(px(3.))
-                                .child(caption("↵")),
-                        )
-                        .child(title("Enter dream", (22. * scale).max(18.)))
-                        .when(game.can_dive() && w > 950., |row| {
-                            row.child(
-                                small("F   Enter a guest’s dream in play")
-                                    .text_color(rgb(0xeac899))
-                                    .ml(px(10.)),
-                            )
-                        }),
-                )
-            });
+            .child(div().mt(px(20. * scale)).child(if ready {
+                row("↵", "enter", "Enter dream", 27. * scale.max(0.85), true)
+                    .child(mark())
+                    .into_any_element()
+            } else if unlocked == Sedative::Light {
+                title("Earn Sustained sedation to enter", 20.)
+                    .text_color(rgb(DIM))
+                    .into_any_element()
+            } else {
+                row("C", "c", "Take a stronger sedative to enter", 20., true).into_any_element()
+            }));
         let mut stories = div()
             .absolute()
             .bottom(px(42. * scale))
@@ -239,15 +187,7 @@ impl Host {
             .enumerate()
         {
             let active = i == slot;
-            let id = if i == MISSIONS.len() {
-                if unlocked == Sedative::Light && w > 960. {
-                    "LOCKED".into()
-                } else {
-                    "F".into()
-                }
-            } else {
-                format!("{:02}", i + 1)
-            };
+            let locked = i == MISSIONS.len() && unlocked == Sedative::Light;
             let tab = div()
                 .id(("story", i))
                 .flex_1()
@@ -257,15 +197,14 @@ impl Host {
                 .items_center()
                 .pt(px(15. * scale))
                 .pb(px(8. * scale))
-                .border_t(px(if active { 2. } else { 1. }))
+                .border_t(px(2.))
                 .border_color(if active {
-                    rgba(0xfaca91ff)
+                    rgba(0xf7c988ff)
                 } else {
-                    rgba(0xc8acca65)
+                    rgba(0x00000000)
                 })
                 .cursor_pointer()
-                .hover(|t| t.border_color(rgb(0xffe8b9)).bg(rgba(0xe9ba9521)))
-                .child(caption(id).text_color(rgb(if active { 0xffcd8a } else { 0xba9ba0 })))
+                .hover(|t| t.border_color(rgb(CREAM)))
                 .child(
                     title(name, (21. * scale).max(16.)).text_color(rgb(if active {
                         0xffefd3
@@ -273,6 +212,7 @@ impl Host {
                         0xe1cfd3
                     })),
                 )
+                .when(locked, |t| t.child(small("Locked").text_color(rgb(DIM))))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, _, w, cx| {
@@ -287,8 +227,6 @@ impl Host {
                 );
             stories = stories.child(tab);
         }
-        let agents = self.provider_choices(cx);
-        let graphics_button = self.title_graphics_button(cx);
         Some(
             div()
                 .absolute()
@@ -303,35 +241,26 @@ impl Host {
                     stop(rgba(0x0f071300), 0.53),
                     stop(rgba(0x0b0713f7), 1.),
                 )))
-                .when(!self.choosing_provider, |p| p.child(invitation))
+                .child(invitation)
                 .child(stories)
                 .child(
                     div()
                         .absolute()
-                        .left_0()
-                        .right_0()
+                        .left(px(margin))
+                        .right(px(margin))
                         .top(px(34. * scale))
                         .flex()
-                        .justify_center()
                         .items_center()
                         .gap(px(15. * scale))
-                        .child(div().w(px(26. * scale)).h(px(1.)).bg(trim))
+                        .child(div().flex_1().flex().child(self.provider_button()))
                         .child(title(crate::GAME_TITLE, (34. * scale).max(23.)))
-                        .child(div().w(px(26. * scale)).h(px(1.)).bg(trim)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(margin))
-                        .top(px(42. * scale))
-                        .child(agents),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .right(px(margin))
-                        .top(px(42. * scale))
-                        .child(graphics_button),
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .justify_end()
+                                .child(self.title_graphics_button()),
+                        ),
                 ),
         )
     }
@@ -417,19 +346,29 @@ pub(super) fn frame(g: &Game, v: &mut crate::stage::View<'_>, aspect: f32) {
 }
 
 use crate::bridge::{Model, Models};
-const CHOICES: [(&str, Option<Models>); 5] = [
-    ("Terra   ·   Architect and guests", Some(Models::DEFAULT)),
-    ("Luna", Some(Models::all(Model::Luna))),
+const CHOICES: [(&str, &str, Option<Models>); 5] = [
+    ("Terra", "Architect and guests", Some(Models::DEFAULT)),
     (
-        "Luna builds   ·   Terra plays the guests",
+        "Luna",
+        "Architect and guests",
+        Some(Models::all(Model::Luna)),
+    ),
+    (
+        "Luna + Terra",
+        "Luna builds, Terra plays the guests",
         Some(Models::MIXED),
     ),
-    ("Sonnet", Some(Models::all(Model::Sonnet))),
-    ("Offline   ·   Local rules and dialogue", None),
+    (
+        "Sonnet",
+        "Architect and guests",
+        Some(Models::all(Model::Sonnet)),
+    ),
+    ("Offline", "Local rules and dialogue", None),
 ];
+const CHOICE_KEYS: [&str; CHOICES.len()] = ["1", "2", "3", "4", "5"];
 impl Host {
     fn provider(&mut self, selection: Option<Models>) {
-        self.choosing_provider = false;
+        self.choosing_provider = None;
         if !self.allow_providers || self.game.as_ref().is_none_or(|g| g.started) {
             return;
         }
@@ -452,70 +391,74 @@ impl Host {
         {
             return false;
         }
-        if k == "p" {
-            self.choosing_provider = !self.choosing_provider;
-            return true;
-        }
-        if !self.choosing_provider {
-            return false;
-        }
-        if k == "escape" {
-            self.choosing_provider = false;
-        } else if let Ok(i @ 1..=5) = k.parse::<usize>() {
-            self.provider(CHOICES[i - 1].1)
+        let Some(row) = self.choosing_provider else {
+            if k == "p" {
+                self.choosing_provider = Some(self.provider_choice().unwrap_or(0));
+            }
+            return k == "p";
+        };
+        let count = CHOICES.len();
+        match k {
+            "p" | "escape" => self.choosing_provider = None,
+            "up" => self.choosing_provider = Some((row + count - 1) % count),
+            "down" | "tab" => self.choosing_provider = Some((row + 1) % count),
+            "enter" | "return" | "space" => self.provider(CHOICES[row].2),
+            _ => {
+                if let Some(i) = CHOICE_KEYS.iter().position(|key| *key == k) {
+                    self.provider(CHOICES[i].2)
+                }
+            }
         }
         true
     }
-    fn provider_choices(&self, cx: &mut Context<Self>) -> Div {
-        if !self.allow_providers {
-            return small(self.company.label()).text_color(rgba(0xffedddbc));
-        }
-        if !self.choosing_provider {
-            return div().child(
-                div()
-                    .id("provider")
-                    .cursor_pointer()
-                    .hover(|t| t.bg(rgba(0x37273cce)))
-                    .rounded(px(4.))
-                    .px(px(9.))
-                    .py(px(5.))
-                    .bg(rgba(0x120e1ba0))
-                    .child(
-                        small(format!("{}     ▾", self.company.label())).text_color(rgb(0xefdfd9)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, cx| {
-                            s.graphics_menu.open = false;
-                            s.choosing_provider = true;
-                            cx.stop_propagation();
-                            cx.notify()
-                        }),
-                    ),
-            );
-        }
-        let mut menu = div()
-            .bg(rgba(0x15101efc))
-            .rounded(px(6.))
-            .p(px(16.))
-            .border_1()
-            .border_color(rgba(0xf4d79c48))
-            .child(caption("AGENTS                                    ESC      CLOSE").mb(px(7.)));
-        for (i, (label, pair)) in CHOICES.into_iter().enumerate() {
-            let picked = pair == (!self.config.offline).then_some(self.config.models);
+    /// None for a pair assembled on the command line.
+    fn provider_choice(&self) -> Option<usize> {
+        let current = (!self.config.offline).then_some(self.config.models);
+        CHOICES.iter().position(|c| c.2 == current)
+    }
+    fn provider_button(&self) -> Div {
+        let name = self.provider_choice().map_or("Custom", |i| CHOICES[i].0);
+        div().child(if self.allow_providers {
+            link("P", "p", "Agents")
+                .child(small(name).text_color(rgb(CREAM)))
+                .into_any_element()
+        } else {
+            small(format!("Agents  {name}")).into_any_element()
+        })
+    }
+    fn provider_menu(&self, chosen: usize, view: [f32; 2], cx: &mut Context<Self>) -> Div {
+        let current = self.provider_choice();
+        let mut menu = div().child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .mb(px(12.))
+                .child(title("Agents", 34.))
+                .child(link("Esc", "escape", "Close")),
+        );
+        for (i, (name, detail, pair)) in CHOICES.into_iter().enumerate() {
             menu = menu.child(
                 div()
                     .id(("actor-model", i))
+                    .relative()
                     .flex()
                     .items_center()
-                    .gap(px(11.))
-                    .px(px(9.))
-                    .py(px(8.))
+                    .gap(px(12.))
+                    .py(px(6.))
                     .cursor_pointer()
-                    .when(picked, |r| r.bg(rgba(0x79503a8a)))
-                    .hover(|s| s.bg(rgba(0x80695090)))
-                    .child(caption((i + 1).to_string()))
-                    .child(small(label).text_color(rgb(0xfff2db)))
+                    .text_color(rgb(if chosen == i { CREAM } else { DIM }))
+                    .hover(|s| s.text_color(rgb(0xffffff)))
+                    .when(chosen == i, |d| d.child(mark()))
+                    .child(hud::serif(name, 23.))
+                    .child(caption(CHOICE_KEYS[i]))
+                    .child(small(detail).text_color(rgb(MUTED)).ml_auto())
+                    .child(
+                        small(if current == Some(i) { "In use" } else { "" })
+                            .text_color(rgb(GOLD))
+                            .w(px(46.))
+                            .text_right(),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, _, cx| {
@@ -526,6 +469,10 @@ impl Host {
                     ),
             );
         }
-        menu.child(small("Live turns use your signed-in Codex or Claude CLI.").mt(px(9.)))
+        page(
+            view,
+            560.,
+            menu.child(small("Live agents use your signed-in Codex or Claude CLI.").mt(px(16.))),
+        )
     }
 }

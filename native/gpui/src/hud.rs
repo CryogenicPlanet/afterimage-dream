@@ -5,18 +5,28 @@ mod architect;
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(no_json)]
 pub struct CancelEdit(pub crate::construction::Ticket);
+
+/// A menu button was clicked. The host handles it as the key printed on the
+/// button, so mouse and keyboard can never do different things.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(no_json)]
+pub struct Press(pub &'static str);
 use crate::journey::SCRIPT;
 use crate::{
     data::{JOBS, NAMES},
     game::{Channel, Game, Mode},
 };
 use dream_layers::Depth;
-use gpui::{Div, FontWeight, div, prelude::*, px, rgb, rgba};
+use gpui::{
+    App, BoxShadow, Div, FontWeight, MouseButton, MouseDownEvent, Stateful, Window, div,
+    linear_color_stop as stop, linear_gradient as fade, prelude::*, px, relative, rgb, rgba,
+};
 
 pub(crate) const CREAM: u32 = 0xfff5df;
 pub(crate) const GOLD: u32 = 0xf7c988;
 pub(crate) const MUTED: u32 = 0xd4c5ca;
-const PANEL: u32 = 0x100c1cdd;
+/// Choices that are not the current one.
+pub(crate) const DIM: u32 = 0xb9a5b0;
 #[cfg(target_os = "macos")]
 const SERIF: &str = "Baskerville";
 #[cfg(not(target_os = "macos"))]
@@ -25,35 +35,185 @@ const SERIF: &str = "DejaVu Serif";
 pub(crate) fn small(text: impl Into<String>) -> Div {
     div()
         .text_color(rgb(MUTED))
-        .text_size(px(13.))
-        .line_height(px(18.))
+        .text_size(px(14.))
+        .line_height(px(19.))
         .child(text.into())
 }
 pub(crate) fn caption(text: impl Into<String>) -> Div {
-    div()
+    small(text)
         .text_color(rgb(GOLD))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(12.))
-        .line_height(px(17.))
-        .child(text.into())
+        .font_weight(FontWeight::MEDIUM)
 }
-pub(crate) fn title(text: impl Into<String>, size: f32) -> Div {
+/// Story type. The colour is inherited, so a row can light up on hover.
+pub(crate) fn serif(text: impl Into<String>, size: f32) -> Div {
     div()
         .font_family(SERIF)
-        .text_color(rgb(CREAM))
         .text_size(px(size))
         .line_height(px(size * 1.21))
         .child(text.into())
 }
-fn panel() -> Div {
-    div()
-        .rounded(px(5.))
-        .bg(rgba(PANEL))
-        .border_1()
-        .border_color(rgba(0xf6c28c42))
-        .px(px(16.))
-        .py(px(10.))
+pub(crate) fn title(text: impl Into<String>, size: f32) -> Div {
+    serif(text, size).text_color(rgb(CREAM))
 }
+/// Words over the live scene. A soft shadow with no edge keeps them legible
+/// against a white gown without putting a box in front of it.
+pub(crate) fn glow() -> Div {
+    div().rounded(px(14.)).shadow(vec![BoxShadow {
+        color: rgba(0x0d061094).into(),
+        offset: Default::default(),
+        blur_radius: px(15.),
+        spread_radius: px(3.),
+        inset: false,
+    }])
+}
+/// Training progress as a sentence rather than a row of dots.
+pub(crate) fn credit(line: &str) -> String {
+    line.replacen("Next   ·   ", "Next, ", 1)
+        .replacen("   ·   ", ": ", 1)
+        .replace("   ·   ", ", ")
+}
+/// The title screen's left margin, shared by every menu.
+pub(crate) fn margin(w: f32, h: f32) -> f32 {
+    64. * (w / 1240.).min(h / 802.).clamp(0.69, 1.28)
+}
+/// Every menu is one column on the title's margin. The scene darkens
+/// towards the words and stays visible beside them.
+pub(crate) fn page([w, h]: [f32; 2], measure: f32, content: Div) -> Div {
+    let left = margin(w, h);
+    let measure = measure.min(w - left * 2.);
+    // Hold the shade under the whole column when it reaches across the scene.
+    let reach = (left + measure) / w;
+    let far = if reach > 0.7 { 0x0d0610cc } else { 0x0d061066 };
+    div()
+        .absolute()
+        .inset_0()
+        .text_color(rgb(CREAM))
+        .bg(fade(
+            90.,
+            stop(rgba(0x0d0610f4), reach * 0.5),
+            stop(rgba(far), 1.),
+        ))
+        .pl(px(left))
+        .pt(px((h * 0.15).clamp(44., 170.)))
+        .flex()
+        .items_start()
+        .child(
+            content
+                .w(px(measure))
+                .flex()
+                .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+        )
+}
+/// The gold rule that hangs in the margin beside the current row.
+pub(crate) fn mark() -> Div {
+    div()
+        .absolute()
+        .left(px(-32.))
+        .top(relative(0.5))
+        .w(px(20.))
+        .h(px(2.))
+        .bg(rgb(GOLD))
+}
+fn press(key: &'static str) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) {
+    move |_, window, cx| {
+        cx.stop_propagation();
+        if let Some(focus) = window.focused(cx) {
+            focus.dispatch_action(&Press(key), window, cx);
+        }
+    }
+}
+/// One choice in a menu, set in the story's own type.
+pub(crate) fn row(
+    cap: &'static str,
+    key: &'static str,
+    label: &str,
+    size: f32,
+    chosen: bool,
+) -> Stateful<Div> {
+    div()
+        .id(key)
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .py(px(size * 0.17))
+        .cursor_pointer()
+        .text_color(rgb(if chosen { CREAM } else { DIM }))
+        .hover(|d| d.text_color(rgb(0xffffff)))
+        .child(serif(label, size))
+        .child(caption(cap))
+        .on_mouse_down(MouseButton::Left, press(key))
+}
+/// A shortcut with its action, small enough for the end of a line.
+pub(crate) fn link(
+    cap: &'static str,
+    key: &'static str,
+    label: impl Into<String>,
+) -> Stateful<Div> {
+    div()
+        .id(key)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(7.))
+        .cursor_pointer()
+        .text_color(rgb(MUTED))
+        .hover(|d| d.text_color(rgb(0xffffff)))
+        .child(caption(cap))
+        .child(
+            div()
+                .text_size(px(14.))
+                .line_height(px(19.))
+                .child(label.into()),
+        )
+        .on_mouse_down(MouseButton::Left, press(key))
+}
+/// Lay out a "Key   Action     Key   Action" line. Keys read in gold, and
+/// a line too long for the window wraps between actions.
+pub(crate) fn hints(text: &str) -> Div {
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_center()
+        .gap_x(px(20.))
+        .gap_y(px(2.));
+    // The game's own hints also join actions with a spaced dot.
+    let text = text.replace("   ·   ", "     ");
+    for item in text.split("     ").map(str::trim).filter(|s| !s.is_empty()) {
+        row = row.child(match item.split_once("   ") {
+            Some((key, label)) if KEYS.contains(&key) => div()
+                .flex()
+                .gap(px(7.))
+                .child(caption(key))
+                .child(small(label.trim()).text_color(rgb(CREAM))),
+            _ => div().child(small(item).text_color(rgb(CREAM))),
+        });
+    }
+    row
+}
+const KEYS: [&str; 19] = [
+    "WASD",
+    "Shift",
+    "Space",
+    "Click",
+    "Click or V",
+    "Tab",
+    "Enter",
+    "Esc",
+    "C",
+    "E",
+    "F",
+    "G",
+    "M",
+    "N",
+    "Q",
+    "R",
+    "V",
+    "X",
+    "Z / Y",
+];
 fn centered() -> Div {
     div()
         .absolute()
@@ -62,98 +222,112 @@ fn centered() -> Div {
         .items_center()
         .justify_center()
 }
-fn bottom(y: f32) -> Div {
+/// Writing happens at the foot of the frame, over a shadow that rises from it.
+fn dock(content: Div) -> Div {
     div()
         .absolute()
-        .bottom(px(y))
         .left_0()
         .right_0()
+        .bottom_0()
+        .pt(px(76.))
+        .pb(px(34.))
         .flex()
         .justify_center()
+        .bg(fade(
+            180.,
+            stop(rgba(0x0d061000), 0.),
+            stop(rgba(0x0d0610f4), 0.42),
+        ))
+        .child(content)
 }
-fn notes(g: &Game, selection: Option<usize>, width: f32, height: f32) -> Div {
+fn notes(g: &Game, selection: Option<usize>, view: [f32; 2]) -> Div {
+    let height = view[1];
     let book = &g.dialogue;
     if let Some(e) = book.page.checked_sub(1).and_then(|i| book.history.get(i)) {
-        let older = if book.page < book.history.len() {
-            "        →   Earlier"
-        } else {
-            ""
-        };
-        return centered().bg(rgba(0x050414b0)).child(
-            panel()
-                .w(px(568_f32.min(width - 40.)))
-                .p(px(26.))
-                .bg(rgb(0x181322))
-                .flex()
-                .flex_col()
+        return page(
+            view,
+            600.,
+            div()
                 .gap(px(14.))
-                .child(caption(format!(
-                    "CONVERSATIONS     /     {} OF {}      ·      {:02}:{:02}",
-                    book.page,
-                    book.history.len(),
-                    e.time / 60,
-                    e.time % 60
-                )))
+                .child(title(e.who.name(), 34.))
                 .child(if e.question.is_empty() {
                     small("Reported back")
                 } else {
-                    small(format!("You      {}", e.question))
+                    small(format!("You said: {}", e.question))
                 })
-                .child(title(e.who.name(), 23.))
-                .child(title(format!("“{}”", e.said), 22.).mb(px(10.)))
-                .child(caption(format!(
-                    "←   {}{older}         N   Resume",
-                    if book.page == 1 { "Notes" } else { "Later" }
-                ))),
+                .child(
+                    div()
+                        .id(("said", book.page))
+                        .max_h(px((height - 290.).max(88.)))
+                        .overflow_y_scroll()
+                        .child(title(format!("“{}”", e.said), 23.)),
+                )
+                .child(
+                    footer()
+                        .child(link(
+                            "←",
+                            "left",
+                            if book.page == 1 { "Notes" } else { "Later" },
+                        ))
+                        .when(book.page < book.history.len(), |f| {
+                            f.child(link("→", "right", "Earlier"))
+                        })
+                        .child(link("N", "n", "Resume"))
+                        .child(small(format!(
+                            "{} of {}, at {:02}:{:02}",
+                            book.page,
+                            book.history.len(),
+                            e.time / 60,
+                            e.time % 60
+                        ))),
+                ),
         );
     }
-    let ledger = |view: Div| {
-        if book.history.is_empty() {
-            view
-        } else {
-            view.child(caption(format!("→    Conversations   ({})", book.history.len())).mt(px(4.)))
-        }
-    };
-    let mut rows = div().flex().flex_col().gap(px(7.));
+    let mut rows = div().flex().flex_col().gap(px(8.));
     // Keep the answer controls reachable with a long list of keepsakes.
     let evidence = |rows: Div| {
         div()
             .id(("evidence", g.scene_id() as usize))
             .min_h_0()
-            .max_h(px((height - 322.).clamp(88., 470.)))
+            .max_h(px((height - 330.).clamp(88., 470.)))
             .overflow_y_scroll()
-            .child(ledger(rows))
+            .child(rows)
+    };
+    let close = |label: &'static str| {
+        footer()
+            .child(link("N", "n", label))
+            .when(!book.history.is_empty(), |f| {
+                f.child(link(
+                    "→",
+                    "right",
+                    format!("Conversations ({})", book.history.len()),
+                ))
+            })
     };
     if let Some(world) = g.set.memory {
         for note in g.notes.iter().rev() {
-            rows = rows.child(small(format!("•    {note}")).text_color(rgb(CREAM)));
+            rows = rows.child(small(note).text_color(rgb(CREAM)));
         }
         let more = if g.dives.depth() < g.dives.limit() {
             "Face another guest and press F to go deeper."
         } else {
             g.dives.at_limit()
         };
-        return centered().bg(rgba(0x050414a8)).child(
-            panel()
-                .w(px(576_f32.min(width - 40.)))
-                .p(px(23.))
-                .bg(rgb(0x181322))
-                .flex()
-                .flex_col()
+        return page(
+            view,
+            600.,
+            div()
                 .gap(px(12.))
-                .child(caption(format!(
-                    "{}     ·     CLOCKS PAUSED",
-                    g.dives.path_label()
-                )))
-                .child(title(&world.room.title, 28.))
+                .child(caption(g.dives.path_label().replace("  /  ", ", ")))
+                .child(title(&world.room.title, 34.))
                 .child(small(&world.hint))
-                .child(caption(&g.dream.mission().question))
+                .child(title(&g.dream.mission().question, 20.).mt(px(8.)))
                 .child(evidence(rows))
-                .child(small(more))
-                .child(caption(format!(
-                    "N    Resume       ·       R    Wake to {} during play",
+                .child(small(format!(
+                    "{more} In play, R wakes you to {}.",
                     g.dives.parent()
-                ))),
+                )))
+                .child(close("Resume")),
         );
     }
     if let Some(c) = g.contract() {
@@ -163,14 +337,14 @@ fn notes(g: &Game, selection: Option<usize>, width: f32, height: f32) -> Div {
                 "Stay close to Mira. Give her time to find Ada and choose a portrait."
             }
             Depth::Hotel => "Walk up to Mira and press F. You can wake one layer at a time with R.",
-            Depth::Platform if c.idea().is_some() => "R   Return to the wedding",
+            Depth::Platform if c.idea().is_some() => "Press R to return to the wedding.",
             Depth::Platform if c.memory().is_some() => {
                 "Try the timer on the tripod, the silver mirror, or the bell by the benches. Put both of them in a picture before the train leaves."
             }
             Depth::Platform => {
                 "Find Ada beside the camera and press F. The Architect can delay the train."
             }
-            Depth::Archive if c.memory().is_some() => "R   Bring the memory back to Mira",
+            Depth::Archive if c.memory().is_some() => "Press R to bring the memory back to Mira.",
             Depth::Archive => {
                 "Ask Ada about the photographs, follow her to the cabinet, compare the prints or develop the glass plate."
             }
@@ -191,83 +365,81 @@ fn notes(g: &Game, selection: Option<usize>, width: f32, height: f32) -> Div {
         }
         let chapter = match g.set.depth {
             Depth::Memory => unreachable!("personal visits have no portrait contract"),
-            Depth::Hotel => "THE WEDDING",
-            Depth::Platform => "WEDDING     /     MIRA’S PLATFORM",
-            Depth::Archive => "WEDDING     /     MIRA’S PLATFORM     /     ADA’S ARCHIVE",
+            Depth::Hotel => "The wedding",
+            Depth::Platform => "The wedding, Mira’s platform",
+            Depth::Archive => "The wedding, Mira’s platform, Ada’s archive",
         };
-        return centered().bg(rgba(0x050414aa)).child(
-            panel()
-                .w(px(568_f32.min(width - 40.)))
-                .p(px(25.))
-                .bg(rgb(0x181322))
-                .flex()
-                .flex_col()
-                .gap(px(16.))
+        return page(
+            view,
+            600.,
+            div()
+                .gap(px(14.))
                 .child(caption(chapter))
-                .child(title(g.goal(), 27.))
+                .child(title(g.goal(), 34.))
                 .child(small(hint).text_color(rgb(CREAM)))
-                .child(ledger(rows))
-                .child(caption("N    Resume        ·        Clocks paused")),
+                .child(rows)
+                .child(close("Resume")),
         );
     }
     for (id, a) in g.people[..NAMES.len()].iter().enumerate() {
         if let Some(job) = a.errand {
-            rows = rows.child(small(format!(
-                "{}    ·    {}",
-                NAMES[id],
-                job.description()
-            )));
+            rows = rows.child(small(format!("{}: {}", NAMES[id], job.description())));
         }
     }
     if g.notes.is_empty() {
         rows = rows.child(small(&g.dream.mission().lead));
     }
     for note in g.notes.iter().rev() {
-        rows = rows.child(small(format!("•    {note}")).text_color(rgb(CREAM)));
+        rows = rows.child(small(note).text_color(rgb(CREAM)));
     }
-    let mut names = div().flex().gap(px(6.)).w_full();
+    let mut names = div().flex().gap(px(20.)).mt(px(10.));
     for i in 2..6 {
         let chosen = selection == Some(i);
         names = names.child(
             div()
+                .id(("suspect", i))
                 .flex_1()
-                .px(px(10.))
-                .py(px(9.))
-                .rounded(px(3.))
-                .border_1()
-                .border_color(rgba(if chosen { 0xf1be7dff } else { 0xf2b67138 }))
-                .bg(rgba(if chosen { 0x6d412eff } else { 0x281e2fff }))
-                .child(caption(format!("{}    {}", i - 1, NAMES[i])))
+                .pt(px(9.))
+                .border_t(px(2.))
+                .border_color(rgba(if chosen { 0xf7c988ff } else { 0xb9a5b040 }))
+                .text_color(rgb(if chosen { CREAM } else { DIM }))
+                .hover(|d| d.text_color(rgb(0xffffff)).border_color(rgb(CREAM)))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, press(["1", "2", "3", "4"][i - 2]))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .child(serif(NAMES[i], 23.))
+                        .child(caption((i - 1).to_string())),
+                )
                 .child(small(JOBS[i])),
         );
     }
     let wait = g.guess_at - g.time();
-    let hint = if wait > 0. {
-        format!(
-            "Choose again in {:.0} s.  Press N to return to the wedding.",
+    // Always in the same place, so the way out never moves.
+    let answer = if wait > 0. {
+        div().child(small(format!(
+            "You can answer again in {:.0} s.",
             wait.ceil()
-        )
-    } else if selection.is_some() {
-        "Enter   Confirm answer               N   Return to the wedding".into()
-    } else {
-        "1 – 4   Select a guest               N   Return to the wedding".into()
-    };
-    centered().bg(rgba(0x050414a8)).child(
-        panel()
-            .w(px(588_f32.min(width - 40.)))
-            .p(px(23.))
-            .bg(rgb(0x181322))
+        )))
+    } else if let Some(i) = selection {
+        div()
             .flex()
-            .flex_col()
-            .gap(px(15.))
-            .child(caption(format!(
-                "FIELD NOTES     /     CLOCK PAUSED     ·     SEED {}",
-                g.dream.seed
-            )))
-            .child(title(&g.dream.mission().question, 26.))
+            .child(link("↵", "enter", format!("Answer {}", NAMES[i])))
+    } else {
+        div().child(small("Choose a guest to answer."))
+    };
+    page(
+        view,
+        620.,
+        div()
+            .gap(px(12.))
+            .child(title(&g.dream.mission().question, 34.))
             .when(g.can_dive(), |p| {
                 p.child(small(format!(
-                    "F   Enter a dream   ·   {} sedation   ·   {} {}   /   {}s each",
+                    "{} sedation holds {} {} of {} seconds.",
                     g.dives.loadout.selected().name(),
                     g.dives.limit(),
                     if g.dives.limit() == 1 {
@@ -280,8 +452,15 @@ fn notes(g: &Game, selection: Option<usize>, width: f32, height: f32) -> Div {
             })
             .child(evidence(rows))
             .child(names)
-            .child(small(hint)),
+            .child(answer)
+            .child(
+                close("Return to the wedding")
+                    .child(small(format!("Seed {}", g.dream.seed)).ml_auto()),
+            ),
     )
+}
+fn footer() -> Div {
+    div().flex().items_center().gap(px(26.)).mt(px(10.))
 }
 fn print(album: &crate::present::Album, slot: usize, width: f32, caption_text: &str) -> Div {
     let Some(photo) = album[slot].as_ref() else {
@@ -302,103 +481,171 @@ pub enum Composer {
     Book(Div),
 }
 
-pub fn overlay(
+/// Rows of the pause menu in order, by the shortcut each one sends.
+pub(crate) const PAUSE_KEYS: [&str; 4] = ["escape", "g", "r", "f"];
+pub(crate) struct Pause {
+    pub row: usize,
+    pub graphics: String,
+}
+/// What the host contributes around the game's own state.
+pub(crate) struct Chrome {
+    pub captured: bool,
+    pub editor: Option<Composer>,
+    pub pause: Option<Pause>,
+    pub meter: Option<Div>,
+}
+
+const CONTROLS: [(&str, &str); 12] = [
+    ("WASD", "Walk"),
+    ("Shift", "Sprint"),
+    ("Space", "Jump"),
+    ("C", "Duck"),
+    ("E", "Talk or use"),
+    ("Tab", "Architect"),
+    ("N", "Notes"),
+    ("Q", "Pick up"),
+    ("V", "Use item"),
+    ("X", "Stow item"),
+    ("Z / Y", "Undo, redo"),
+    ("M", "Mute"),
+];
+
+fn save_warning() -> Div {
+    small("Run history is not saving. Check disk space.").text_color(rgb(0xffb59f))
+}
+
+fn pause_menu(g: &Game, menu: &Pause, view: [f32; 2], label: String) -> Div {
+    let item = |at: usize, cap, text: &str| {
+        row(cap, PAUSE_KEYS[at], text, 29., menu.row == at)
+            .when(menu.row == at, |d| d.child(mark()))
+    };
+    let mut controls = div().flex().flex_wrap().gap_y(px(7.)).mt(px(26.));
+    for (key, action) in CONTROLS {
+        controls = controls.child(
+            div()
+                .w(relative(0.333))
+                .flex()
+                .child(caption(key).w(px(54.)).flex_none())
+                .child(small(action)),
+        );
+    }
+    page(
+        view,
+        560.,
+        div()
+            .child(small(format!("{}, paused", g.title())).mb(px(10.)))
+            .child(item(0, "Esc", "Resume"))
+            .child(item(1, "G", "Graphics").child(small(&menu.graphics)))
+            .child(item(2, "R", "New extraction").child(small("Leaves this dream")))
+            .child(
+                item(
+                    3,
+                    "F",
+                    if g.frame.is_some() {
+                        "Restart In the Frame"
+                    } else {
+                        "In the Frame"
+                    },
+                )
+                .child(small("Leaves this dream")),
+            )
+            .child(controls)
+            .child(
+                small(label.replace('·', ""))
+                    .text_color(rgb(DIM))
+                    .mt(px(20.)),
+            )
+            .when(g.save_issue, |p| p.child(save_warning().mt(px(6.)))),
+    )
+}
+
+fn ending(g: &Game, [width, height]: [f32; 2], album: &crate::present::Album) -> Div {
+    let printed = g.r.outcome == 1 && g.frame.is_some() && album.iter().all(Option::is_some);
+    let w = (width * 0.39).min((height - 260.) * 1.23).min(525.);
+    centered()
+        .flex_col()
+        .gap(px(14.))
+        .bg(rgba(0x0d0610c4))
+        .text_center()
+        .when(printed, |end| {
+            end.child(
+                div()
+                    .flex()
+                    .gap(px(15.))
+                    .child(print(album, 1, w, "The last train"))
+                    .child(print(album, 0, w, "After the vows")),
+            )
+        })
+        .when(!printed, |end| end.child(small(g.title())))
+        .child(
+            title(
+                g.ending().replace("  /  ", ": "),
+                if printed {
+                    27_f32.min(width * 0.03)
+                } else {
+                    46.
+                },
+            )
+            .max_w(px(width - 80.)),
+        )
+        .when_some(g.dives.reward.as_ref(), |p, line| {
+            p.child(caption(credit(line)))
+        })
+        .child(
+            div()
+                .flex()
+                .gap(px(38.))
+                .mt(px(8.))
+                .child(row("↵", "enter", "Next extraction", 22., true))
+                .child(row("F", "f", "In the Frame", 22., false)),
+        )
+        .when(g.save_issue, |p| p.child(save_warning()))
+}
+
+pub(crate) fn overlay(
     g: &Game,
     [width, height]: [f32; 2],
-    captured: bool,
-    editor: Option<Composer>,
-    pause_graphics: Option<Div>,
+    chrome: Chrome,
     album: &crate::present::Album,
     company: &crate::bridge::Company,
 ) -> Div {
     let mut hud = div().absolute().inset_0().text_color(rgb(CREAM));
-    if g.save_issue {
-        hud = hud.child(
-            div().absolute().left(px(18.)).bottom(px(42.)).child(
-                panel()
-                    .child(caption("Run history incomplete"))
-                    .child(small("Check disk space and permissions.")),
-            ),
-        );
-    }
-    if g.r.outcome == 1 && g.frame.is_some() && album.iter().all(Option::is_some) {
-        let w = (width * 0.39).min((height - 205.) * 1.23).min(525.);
-        return hud.child(
-            centered().bg(rgba(0x090614ca)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(16.))
-                    .child(caption("IN THE FRAME"))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(15.))
-                            .child(print(album, 1, w, "The last train"))
-                            .child(print(album, 0, w, "After the vows")),
-                    )
-                    .child(title(g.ending(), if width < 940. { 23. } else { 29. }))
-                    .when_some(g.dives.reward.as_ref(), |p, line| p.child(caption(line)))
-                    .child(small("Enter   Next extraction        F   In the Frame")),
-            ),
-        );
-    }
     if g.r.outcome != 0 {
-        return hud.child(
-            centered().bg(rgba(0x090614a4)).child(
-                panel()
-                    .text_center()
-                    .p(px(28.))
-                    .child(caption(g.title()))
-                    .child(title(g.ending(), 34.).my(px(12.)))
-                    .when_some(g.dives.reward.as_ref(), |p, line| p.child(caption(line)))
-                    .child(small("Enter   Next extraction        F   In the Frame")),
-            ),
-        );
+        return hud.child(ending(g, [width, height], album));
     }
     if let Mode::Notes(selection) = g.mode {
-        return hud.child(notes(g, selection, width, height));
+        return hud.child(notes(g, selection, [width, height]));
     }
     if g.mode == Mode::Paused {
-        let Some(button) = pause_graphics else {
-            return hud;
+        return match chrome.pause {
+            Some(menu) => hud.child(pause_menu(g, &menu, [width, height], company.label())),
+            None => hud,
         };
-        return hud.child(
-            centered().bg(rgba(0x090614a8)).child(
-                panel()
-                    .text_center()
-                    .p(px(28.))
-                    .child(caption("PAUSED"))
-                    .child(title(g.title(), 34.).my(px(12.)))
-                    .child(small("WASD   Walk       Shift   Sprint       C   Duck       Space   Jump"))
-                    .child(
-                        small("E   Talk      Tab   Architect      N   Notes      M   Mute      Z / Y   Undo / Redo")
-                            .mb(px(14.)),
-                    )
-                    .child(div().flex().justify_center().mb(px(16.)).child(button))
-                    .child(caption("Click to resume      ·      R   New extraction"))
-                    .child(small("F   Start In the Frame   ·   Three layers").mt(px(10.)))
-                    .child(small(company.label()).mt(px(16.))),
-            ),
-        );
     }
     let secs = (g.r.deadline - g.r.ticks + 29).max(0) / 30;
     let danger = g.hunted();
+    // A reading appears once it has something to say.
+    let anxiety = |i: usize| {
+        (g.people[i].anxiety > 0).then(|| format!("{} {}%", NAMES[i], g.people[i].anxiety))
+    };
     let state = if danger {
-        format!("Hits  {}/3", g.hits)
+        Some(format!("Hits {}/3", g.hits))
     } else if let Some(world) = g.set.memory {
-        format!(
-            "{}   ·   Layer {}/{}",
+        Some(format!(
+            "{}, layer {} of {}",
             world.room.host,
             g.dives.depth(),
             g.dives.limit()
-        )
-    } else if g.set.depth == Depth::Archive {
-        format!("Ada  {}%", g.people[2].anxiety)
+        ))
     } else {
-        format!("Mira  {}%", g.people[0].anxiety)
+        anxiety(if g.set.depth == Depth::Archive { 2 } else { 0 })
     };
+    let readings = (g.r.tension > 0)
+        .then(|| format!("Dream {}%", g.r.tension))
+        .into_iter()
+        .chain(state)
+        .collect::<Vec<_>>()
+        .join("     ");
     let alert = if danger || g.mood.fire || g.r.tension >= crate::vigilance::WATCH {
         0xff927d
     } else {
@@ -412,64 +659,104 @@ pub fn overlay(
     } else {
         format!("{:02}:{:02}", secs / 60, secs % 60)
     };
-    let summary = panel()
+    let summary = glow()
+        .debug_selector(|| "summary".into())
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(14.))
-                .child(title(time, 24.))
+                .gap(px(12.))
+                .child(title(time, 26.))
                 .when(g.mood.time_scale != 1., |row| {
                     row.child(caption(format!("{:.2}×", g.mood.time_scale)))
                 })
-                .child(caption(g.status().to_uppercase()).text_color(rgb(alert))),
+                .child(caption(g.status()).text_color(rgb(alert))),
         )
-        .child(small(format!(
-            "Dream  {}%      ·      {state}",
-            g.r.tension
-        )))
+        .when(!readings.is_empty(), |s| {
+            s.child(small(readings).text_color(rgb(if alert == GOLD { CREAM } else { alert })))
+        })
         .when_some(
             g.alarm.as_ref().filter(|(until, _)| *until > g.ui_time()),
-            |panel, (_, reason)| panel.child(small(reason).text_color(rgb(GOLD))),
+            |s, (_, reason)| s.child(caption(reason.replace("   ·   ", ", "))),
         )
-        .when_some(g.pressure_hint(), |panel, hint| {
-            panel.child(small(hint).text_color(rgb(alert)))
-        });
-    let objective = panel()
+        .when_some(g.pressure_hint(), |s, hint| {
+            s.child(small(hint).text_color(rgb(alert)))
+        })
+        .when(g.save_issue, |s| s.child(save_warning()));
+    let objective = glow()
+        .debug_selector(|| "objective".into())
+        .text_right()
         .child(title(g.goal(), 20.))
-        .child(small(if g.set.memory.is_some() {
-            if g.dives.depth() < g.dives.limit() {
-                "F   Dive deeper     R   Wake     N   Notes"
+        .child(
+            hints(if g.set.memory.is_some() {
+                if g.dives.depth() < g.dives.limit() {
+                    "F   Dive deeper     R   Wake     N   Notes"
+                } else {
+                    "R   Wake     N   Notes"
+                }
+            } else if g.can_dive() {
+                "F   Enter a dream     N   Notes"
+            } else if g.frame.is_none() || g.set.depth == Depth::Hotel {
+                "N   Notes"
             } else {
                 "R   Wake     N   Notes"
-            }
-        } else if g.can_dive() {
-            "F   Enter a dream      N   Notes & answer"
-        } else if g.frame.is_none() {
-            "N     Notes & answer"
-        } else if g.set.depth == Depth::Hotel {
-            "N     Notes"
-        } else {
-            "N     Notes       R     Wake"
-        }));
+            })
+            .justify_end(),
+        );
+    let work = company.construction(g);
+    let chatting = matches!(g.mode, Mode::Chat(_));
+    // Everything in the upper corners stacks in one of two columns. A tall
+    // status panel pushes its neighbours down instead of covering them.
+    let column = || {
+        div()
+            .max_w(px(width * 0.5 - 32.))
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+    };
+    let left = column().items_start().child(summary).when_some(
+        (g.mode != Mode::Chat(Channel::Architect))
+            .then(|| architect::progress(g, &work, [width, height]))
+            .flatten(),
+        |c, progress| c.child(progress.debug_selector(|| "progress".into())),
+    );
+    let right = column()
+        .items_end()
+        .child(objective)
+        .when_some(chrome.meter, |c, meter| {
+            c.child(meter.debug_selector(|| "meter".into()))
+        })
+        .when(
+            !chatting
+                && g.set.depth == Depth::Platform
+                && album[1].is_some()
+                && g.contract().is_some_and(|c| c.idea().is_some()),
+            |c| c.child(print(album, 1, (width * 0.17).min(224.), "The last train")),
+        );
+    // The frame falls off a little at its edges, where the words are.
+    let edge = |angle, h: f32, depth: u32| {
+        div().absolute().left_0().right_0().h(px(h)).bg(fade(
+            angle,
+            stop(rgba(0x0d061000 | depth), 0.),
+            stop(rgba(0x0d061000), 1.),
+        ))
+    };
+    hud = hud.child(edge(180., 120., 0x98).top_0());
+    if !chatting {
+        hud = hud.child(edge(0., 190., 0xc8).bottom_0());
+    }
     hud = hud.child(
         div()
             .absolute()
             .top(px(20.))
-            .left(px(24.))
-            .right(px(24.))
+            .left(px(28.))
+            .right(px(28.))
             .flex()
             .justify_between()
             .items_start()
-            .child(summary)
-            .child(objective),
+            .child(left)
+            .child(right),
     );
-    let work = company.construction(g);
-    if g.mode != Mode::Chat(Channel::Architect)
-        && let Some(progress) = architect::progress(g, &work, width)
-    {
-        hud = hud.child(progress);
-    }
     if let Mode::Chat(who) = g.mode {
         let previous = g.dialogue.context(who);
         let editing = who == Channel::Architect;
@@ -477,145 +764,231 @@ pub fn overlay(
         let receipt = previous.starts_with("Queued ")
             || previous.starts_with("Preparing ")
             || previous.starts_with('#');
-        let (editor, help) = match editor {
-            Some(Composer::Book(card)) => return hud.child(bottom(26.).child(card)),
+        let (editor, help) = match chrome.editor {
+            Some(Composer::Book(study)) => return hud.child(dock(study)),
             Some(Composer::Text(editor, help)) => (editor, help),
             None => return hud,
         };
-        return hud.child(
-            bottom(40.).child(
-                panel()
-                    .w(px((width - 64.).min(680.)))
-                    .bg(rgb(0x181322))
-                    .child(caption(if who == Channel::Architect {
-                        "PRIVATE   /   ARCHITECT".into()
-                    } else {
-                        format!("TALK TO {}", who.name().to_uppercase())
-                    }))
-                    .when(active, |p| p.child(architect::orders(g, &work, height)))
-                    .when(!previous.is_empty() && !(editing && receipt), |p| {
-                        p.child(
-                            small(previous)
-                                .line_clamp(if active { 2 } else { 4 })
-                                .mt(px(8.)),
-                        )
-                    })
-                    .child(editor)
-                    .child(help),
-            ),
-        );
+        return hud.child(dock(
+            div()
+                .debug_selector(|| "composer".into())
+                .w(px((width - 64.).min(680.)))
+                .child(caption(if editing {
+                    "Tell the Architect".into()
+                } else {
+                    format!("Talk to {}", who.name())
+                }))
+                .when(active, |p| p.child(architect::orders(g, &work, height)))
+                .when(!previous.is_empty() && !(editing && receipt), |p| {
+                    p.child(
+                        small(previous)
+                            .line_clamp(if active { 2 } else { 4 })
+                            .mt(px(6.)),
+                    )
+                })
+                .child(editor.border_b_1().border_color(rgba(0xf7c98866)))
+                .child(help),
+        ));
     }
-    if g.set.depth == Depth::Platform
-        && album[1].is_some()
-        && g.contract().is_some_and(|c| c.idea().is_some())
-    {
-        hud = hud.child(div().absolute().top(px(103.)).right(px(24.)).child(print(
-            album,
-            1,
-            (width * 0.17).min(224.),
-            "The last train",
-        )));
-    }
-    if captured {
+    if chrome.captured {
         hud = hud.child(centered().child(div().size(px(4.)).bg(rgba(0xfff4dfcf)).rounded_full()));
     }
-    if g.optical_power() > 1. {
+    let prompt = if g.optical_power() > 1. {
         let action = g.mechanism_label().map_or_else(
-            || "E    Lower lens".to_string(),
-            |label| format!("E    {label}     Esc    Lower lens"),
+            || "E   Lower lens".to_string(),
+            |label| format!("E   {label}     Esc   Lower lens"),
         );
-        hud = hud.child(
-            bottom(165.).child(panel().child(caption(format!("{}     {action}", g.lens_label())))),
-        );
+        Some(format!("{}     {action}", g.lens_label()))
     } else if g.excursion.is_none()
         && let Some(label) = g
             .mechanism_label()
             .or_else(|| g.fixture().map(|(_, label)| label))
     {
-        hud = hud.child(bottom(165.).child(panel().child(caption(format!("E     {label}")))));
-    } else if let Some(i) = g.focus() {
-        let hint = g.focus_hint(i);
-        hud = hud.child(
-            bottom(165.).child(
-                div()
-                    .rounded(px(4.))
-                    .bg(rgba(0x100c1cbb))
-                    .px(px(13.))
-                    .py(px(6.))
-                    .child(caption(format!("{}    /    {}{hint}", NAMES[i], g.role(i)))),
-            ),
-        );
-    }
-    if g.ui_time() < g.until && !g.speech.is_empty() {
-        let mut dialogue = panel().max_w(px((width - 70.).min(720.))).text_center();
+        Some(format!("E   {label}"))
+    } else {
+        g.focus()
+            .map(|i| format!("{}, {}{}", NAMES[i], g.role(i), g.focus_hint(i)))
+    };
+    let dialogue = (g.ui_time() < g.until && !g.speech.is_empty()).then(|| {
+        let mut dialogue = glow().max_w(px((width - 70.).min(720.))).text_center();
         for (i, line) in g.speech.lines().enumerate() {
             dialogue = if i == 0 {
-                dialogue.child(title(line, 20.))
+                dialogue.child(title(line, if height < 600. { 18. } else { 23. }))
             } else {
-                dialogue.child(small(line).mt(px(3.)))
+                dialogue.child(small(line).text_color(rgb(CREAM)).mt(px(3.)))
             };
         }
-        hud = hud.child(bottom(62.).child(dialogue));
-    }
-    let stair_hint;
-    let equipment_hint = g.grip_hint().or_else(|| g.equipment.hint());
-    let hint: &str = if let Some(message) = equipment_hint.as_deref() {
-        message
-    } else if let Some(e) = &g.excursion
-        && e.on_stair()
-    {
-        stair_hint = format!(
-            "Endless stair   ·   {:+.1} m      E   Return      Tab   Architect",
-            e.climb
-        );
-        &stair_hint
-    } else if let Some(hint) = g.excursion.as_ref().and_then(|e| e.lift_hint()) {
-        stair_hint = hint + "      E   Return      Tab   Architect";
-        &stair_hint
-    } else if g.excursion.as_ref().is_some_and(|e| e.on_mezzanine()) {
-        "Mirrored ballroom      E   Return      Tab   Architect"
-    } else if g.excursion.as_ref().is_some_and(|e| e.on_strata()) {
-        "Three galleries       E   Return       Tab   Architect"
-    } else if let Some(e) = &g.excursion
-        && e.on_ribbon()
-    {
-        stair_hint = format!(
-            "Möbius walk   ·   {} turns      E   Return      Tab   Architect",
-            e.circuits().abs()
-        );
-        &stair_hint
-    } else if let Some(e) = &g.excursion
-        && e.by_waterwheel()
-    {
-        "Q   Reverse water       E   Return       Tab   Architect"
-    } else if let Some(cue) = g.alignment_camera().and_then(|c| g.queue.sight_hint(c)) {
-        stair_hint = if g.excursion.is_some() {
-            format!("{cue}     E   Return")
-        } else {
-            cue
-        };
-        &stair_hint
-    } else if g.excursion.is_some() {
-        "E   Return       Tab   Architect"
-    } else if captured && g.ui_time() > 11. {
-        return hud;
-    } else if captured && width < 520. {
-        "Shift   Sprint     Space   Jump     Tab   Architect"
-    } else if captured {
-        "WASD   Walk     Shift   Sprint     Space   Jump     Tab   Architect     G   Graphics     Esc   Pause"
-    } else if width >= 820. {
-        "WASD   Walk     Shift   Sprint     Space   Jump     Click   Look     E   Talk     Tab   Architect     N   Notes     G   Graphics     M   Mute"
-    } else {
-        "Click   Look     E   Talk     Tab   Architect     N   Notes     G   Graphics"
-    };
+        dialogue
+    });
+    // Prompt, speech and controls share a column. The reserved heights keep
+    // the prompt still when a short line comes and goes beneath it.
     hud.child(
-        bottom(18.).child(
-            div()
-                .px(px(15.))
-                .py(px(6.))
-                .rounded(px(4.))
-                .bg(rgba(0x100c1cce))
-                .child(small(hint)),
-        ),
+        div()
+            .absolute()
+            .bottom(px(18.))
+            .left(px(24.))
+            .right(px(24.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.))
+            .when_some(prompt, |c, text| {
+                c.child(
+                    glow()
+                        .debug_selector(|| "prompt".into())
+                        .child(hints(&text)),
+                )
+            })
+            .child(
+                div()
+                    .min_h(px(48.))
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .when_some(dialogue, |c, d| {
+                        c.child(d.debug_selector(|| "dialogue".into()))
+                    }),
+            )
+            .child(
+                div()
+                    .min_h(px(18.))
+                    .when_some(controls_hint(g, chrome.captured), |c, text| {
+                        c.child(
+                            glow()
+                                .debug_selector(|| "controls".into())
+                                .child(hints(&text)),
+                        )
+                    }),
+            ),
     )
+}
+
+fn controls_hint(g: &Game, captured: bool) -> Option<String> {
+    const LEAVE: &str = "E   Return     Tab   Architect";
+    if let Some(hint) = g.grip_hint().or_else(|| g.equipment.hint()) {
+        return Some(hint);
+    }
+    let Some(e) = &g.excursion else {
+        let settled = g.ui_time() > 11.;
+        return g
+            .alignment_camera()
+            .and_then(|c| g.queue.sight_hint(c))
+            .or(match (captured, settled) {
+            (true, true) => None,
+            (false, true) => Some("Click   Look     Esc   Pause".into()),
+            (true, false) => Some(
+                "WASD   Walk     Shift   Sprint     E   Talk     Tab   Architect     Esc   Pause"
+                    .into(),
+            ),
+            (false, false) => Some(
+                "Click   Look     WASD   Walk     E   Talk     Tab   Architect     Esc   Pause"
+                    .into(),
+            ),
+        });
+    };
+    Some(if e.on_stair() {
+        format!("Endless stair   ·   {:+.1} m     {LEAVE}", e.climb)
+    } else if let Some(hint) = e.lift_hint() {
+        format!("{hint}     {LEAVE}")
+    } else if e.on_mezzanine() {
+        format!("Mirrored ballroom     {LEAVE}")
+    } else if e.on_strata() {
+        format!("Three galleries     {LEAVE}")
+    } else if e.on_ribbon() {
+        format!("Möbius walk   ·   {} turns     {LEAVE}", e.circuits().abs())
+    } else if e.by_waterwheel() {
+        format!("Q   Reverse water     {LEAVE}")
+    } else if let Some(cue) = g.alignment_camera().and_then(|c| g.queue.sight_hint(c)) {
+        format!("{cue}     E   Return")
+    } else {
+        LEAVE.into()
+    })
+}
+
+// GPUI records element bounds only in debug builds.
+#[cfg(all(test, feature = "ui-checks", debug_assertions))]
+mod tests {
+    use super::*;
+    use crate::bridge::Company;
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, size};
+
+    struct Probe {
+        game: Game,
+        company: Company,
+    }
+    impl Render for Probe {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let view = window.viewport_size();
+            overlay(
+                &self.game,
+                [view.width.into(), view.height.into()],
+                Chrome {
+                    captured: false,
+                    editor: None,
+                    pause: None,
+                    meter: Some(div().w(px(258.)).h(px(32.))),
+                },
+                &[None, None],
+                &self.company,
+            )
+        }
+    }
+
+    // Fill every slot at once: a status panel with an alarm and a warning,
+    // two Architect orders, the frame meter, a guest prompt and long speech.
+    #[gpui::test]
+    fn a_crowded_hud_never_overlaps_itself(cx: &mut TestAppContext) {
+        let mut game = Game::new(613998).unwrap();
+        game.start();
+        crate::playtest::face_actor(&mut game, 0).unwrap();
+        for request in [
+            "in 10 seconds make it snow",
+            "in 40 seconds make it midnight",
+        ] {
+            game.queue_request(request, false).unwrap().unwrap();
+        }
+        game.alarm = Some((f32::MAX, "+40   ·   37 guests saw it".into()));
+        game.r.tension = 60;
+        game.save_issue = true;
+        game.speech = "Mira keeps looking at the door. ".repeat(9) + "\nAsk again later.";
+        game.until = f32::MAX;
+        let company = Company::new(&crate::data::Resources::locate().unwrap(), true);
+        let (_, cx) = cx.add_window_view(|_, _| Probe { game, company });
+        let cx: &mut VisualTestContext = cx;
+        for (w, h) in [
+            (750., 500.),
+            (900., 620.),
+            (1024., 640.),
+            (1280., 800.),
+            (2560., 1080.),
+        ] {
+            cx.simulate_resize(size(px(w), px(h)));
+            cx.run_until_parked();
+            let slots = [
+                "summary",
+                "progress",
+                "objective",
+                "meter",
+                "prompt",
+                "dialogue",
+                "controls",
+            ]
+            .map(|name| (name, cx.debug_bounds(name).expect(name)));
+            for (i, (name, a)) in slots.iter().enumerate() {
+                assert!(
+                    a.left() >= px(0.)
+                        && a.top() >= px(0.)
+                        && a.right() <= px(w)
+                        && a.bottom() <= px(h),
+                    "{name} leaves a {w}×{h} window: {a:?}"
+                );
+                for (other, b) in &slots[i + 1..] {
+                    assert!(
+                        !a.intersects(b),
+                        "{name} covers {other} at {w}×{h}: {a:?} {b:?}"
+                    );
+                }
+            }
+        }
+    }
 }

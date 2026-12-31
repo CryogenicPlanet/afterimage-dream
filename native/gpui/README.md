@@ -4,7 +4,7 @@ Enter a dream, investigate a secret and bring the evidence back. In the first st
 
 **First play.** Press Enter on the invitation, walk up to Mira and press E. Ask her to walk somewhere private, or find the valet and ask about the luggage. You can send someone to investigate on your behalf. Tab opens a separate conversation with the Architect. Try “start the first dance” and watch who leaves the room.
 
-The clock waits on the invitation. Choose a story with the mouse, ← → or 1–4. **P** opens model selection. Start with Enter, a click or movement.
+The clock waits on the invitation. Choose a story with the mouse, ← → or 1–4. **P** opens **Agents**, where you pick the models that play the Architect and the guests. Start with Enter, a click or movement.
 
 | Story | What you’re after |
 | --- | --- |
@@ -27,11 +27,11 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 | E | Talk to a named guest or inspect the object you face. Aim down to inspect near someone. |
 | Tab | Change the world privately. |
 | Enter, Escape | Send or cancel. The text field accepts paste and system text input. |
-| N | Pause for evidence. Use ← → to review conversations. In an extraction, choose 1–4 and Enter to answer. |
+| N | Pause for evidence. Use ← → to review conversations. In an extraction, choose 1–4 and Enter to answer, or click. |
 | F, R | In the later stories, face a nearby guest and press F to enter their dream. R wakes you one layer. |
 | M | Mute or unmute the game. |
 | G, F3 | Open Graphics on the invitation, during play or while paused. The game clock stops until you return. |
-| Escape | Pause or resume. While paused, R selects another extraction, F selects In the Frame. |
+| Escape | Pause or resume. While paused, use ↑ ↓ and Enter or the mouse. R leaves for another extraction, F for In the Frame. |
 | Enter after an ending | Continue with a fresh seed. |
 
 **Dream** measures how much attention the crowd has paid to changes. The second reading belongs to the person in this layer. Someone can trust you while the room turns on you. The first three stories can all be solved without violence.
@@ -70,11 +70,11 @@ Try a different visual treatment through the Architect. Use “print this room a
 
 ## Graphics
 
-Press **G** or select **Graphics** on the invitation or pause screen. Try **2 · Balanced** if the camera feels choppy. **1 · Performance** favours speed and **3 · High** restores full detail. High is the default. Escape returns to where you were, including a paused game. Use the mouse or ↑ ↓ to choose a setting and ← → to adjust it. The app remembers changes on this computer.
+Press **G** or select **Graphics** on the invitation or pause screen. Try **2 · Balanced** if the camera feels choppy. **1 · Performance** favours speed, **3 · High** is the default and **4 · Ultra** sharpens the picture on Retina displays. Escape returns to where you were, including a paused game. Use the mouse or ↑ ↓ to choose a setting and ← → to adjust it. The app remembers changes on this computer.
 
-- **Render scale** changes the width and height of the 3D view. Performance uses 60%, Balanced uses 75%, and High uses 100%. The upper limit includes a 3.2 megapixel budget on the native surface or 1.3 megapixels on the portable path. Text stays at the window's resolution.
+- **Render scale** changes the width and height of the 3D view. Performance uses 60%, Balanced uses 75%, and High uses 100%. The upper limit includes a 3.2 megapixel budget on the native surface or 1.3 megapixels on the portable path. Ultra raises those to 6.4 and 2.4. Text stays at the window's resolution.
 - **Reflections** and **shadows** can be set separately. Low reflections skip the polished-floor pass. Mirrors and water retain a smaller reflection image. Lower shadow settings shrink the maps and take fewer samples.
-- **Performance overlay** shows the actual 3D resolution and recent frame intervals during play. The 95th percentile helps spot hitches. The meter measures application submissions, which can differ from what the monitor shows.
+- **Frame rate** shows the actual 3D resolution and recent frame intervals during play. The 95th percentile helps spot hitches. The meter measures application submissions, which can differ from what the monitor shows.
 
 ## Putting something in your hand
 

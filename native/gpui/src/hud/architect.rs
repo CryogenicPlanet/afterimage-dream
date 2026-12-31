@@ -118,7 +118,7 @@ fn queued(row: &Work<'_>) -> bool {
     matches!(row.stage, Stage::Waiting | Stage::Pending)
 }
 
-pub(super) fn progress(g: &Game, rows: &[Work<'_>], width: f32) -> Option<Div> {
+pub(super) fn progress(g: &Game, rows: &[Work<'_>], [width, height]: [f32; 2]) -> Option<Div> {
     let first = rows.first()?;
     // A fresh result can share the card with a pending request. Avoid
     // filling both slots with old receipts while the player is still waiting.
@@ -130,6 +130,12 @@ pub(super) fn progress(g: &Game, rows: &[Work<'_>], width: f32) -> Option<Div> {
         tail.first()
     };
     let more = tail.iter().filter(|r| queued(r)).count();
+    let compact = height < 600.;
+    let status = if compact && more > 0 {
+        format!("{}  +{more}", label(first, g.ui_tick()))
+    } else {
+        label(first, g.ui_tick())
+    };
     let fade = if next.is_some() { 1. } else { first.opacity };
     let size = (width * 0.34).clamp(266., 348.);
     let mut content = div()
@@ -143,24 +149,24 @@ pub(super) fn progress(g: &Game, rows: &[Work<'_>], width: f32) -> Option<Div> {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(caption("ARCHITECT").flex_none())
-                .child(
-                    caption(label(first, g.ui_tick()))
-                        .text_color(rgb(ink(first.stage)))
-                        .truncate(),
-                ),
+                .child(caption(status).text_color(rgb(ink(first.stage))).truncate()),
         )
         .child(
             small(crate::dialogue::brief(first.action, 120))
                 .text_color(rgb(CREAM))
                 .text_size(px(14.))
                 .line_height(px(19.))
-                .line_clamp(if first.stage == Stage::Partial { 3 } else { 2 }),
+                .map(|d| match first.stage {
+                    _ if compact => d.truncate(),
+                    Stage::Partial => d.line_clamp(3),
+                    _ => d.line_clamp(2),
+                }),
         );
     if !first.hint.is_empty() && first.stage != Stage::Waiting {
         content = content.child(small(first.hint.clone()).truncate());
     }
-    if let Some(other) = next {
+    // A short window shows one order and counts the rest.
+    if let Some(other) = next.filter(|_| !compact) {
         let hidden = more - usize::from(queued(other));
         let extra = if hidden > 0 {
             format!("+{hidden}")
@@ -189,24 +195,14 @@ pub(super) fn progress(g: &Game, rows: &[Work<'_>], width: f32) -> Option<Div> {
         );
     }
     Some(
-        div()
-            .absolute()
-            .left(px(24.))
-            .top(px(100.))
+        glow()
             .opacity(fade)
-            .child(
-                panel()
-                    .w(px(size))
-                    .px(px(13.))
-                    .py(px(9.))
-                    .flex()
-                    .gap(px(10.))
-                    .items_center()
-                    .bg(rgba(0x100c1cea))
-                    .border_color(rgba((ink(first.stage) << 8) | 76))
-                    .child(mark(first.stage, g.ui_time()))
-                    .child(content),
-            ),
+            .w(px(size))
+            .flex()
+            .gap(px(10.))
+            .items_center()
+            .child(mark(first.stage, g.ui_time()))
+            .child(content),
     )
 }
 
@@ -252,9 +248,7 @@ pub(super) fn orders(g: &Game, rows: &[Work<'_>], height: f32) -> impl IntoEleme
                         div()
                             .px(px(8.))
                             .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(rgba(0xffffff0c))
-                            .hover(|s| s.bg(rgba(0xfecec927)))
+                            .hover(|s| s.opacity(0.7))
                             .cursor_pointer()
                             .child(small("Cancel").text_color(rgb(0xffc5b3)))
                             .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
