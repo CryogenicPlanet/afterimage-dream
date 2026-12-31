@@ -434,20 +434,26 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     let w=vec4f(s.x,-s.x,s.z,-s.z)/flat;
     let toward=max(w,vec4f(0.))*max(w,vec4f(0.));
     let away=max(-w,vec4f(0.))*max(-w,vec4f(0.));
-    let lit=mix(dot(toward,sides),body.y,saturate(s.y*s.y*1.2));
+    // The bake is lit for scattered clouds. More cover fills the gaps between
+    // them with vapour that it never saw, and that lets less light through.
+    let shut=.12+.88*exp(-14.*clamp(.42*cover-.19,0.,mass));
+    let above=body.y*shut;
+    let lit=mix(dot(toward,sides)*shut,above,saturate(s.y*s.y*1.2));
     // Thin edges in front of the light glow. Thick ones keep it out.
-    let lining=(pow(saturate(mu),14.)*1.6+pow(saturate(mu),110.)*6.)*exp(-mass*20.);
+    let lining=(pow(saturate(mu),14.)*1.6+pow(saturate(mu),110.)*6.)*exp(-mass*20.)*shut;
     // The last colour of the day still reaches the side turned to the west.
     // One colour for every ray, bluer than heavens() there: white vapour in the
     // full rose light turned the whole deck lilac.
     let west=vec3f(.132,.106,.158)*(1.-day)*(1.-day)+vec3f(.21,.27,.33)*day*(.45+day);
-    let belly_sky=select(sky*(.35+1.25*body.y)+air*.20,
-        sky*(.58+1.15*body.y)+air*(.28+.18*day),day>0.);
+    var belly_sky=select(sky*(.35+1.25*above)+air*.20,
+        sky*(.58+1.15*above)+air*(.28+.18*day),day>0.);
+    // No blue gets through a closed deck, or its thickest parts look like holes.
+    belly_sky=mix(vec3f(dot(belly_sky,vec3f(.3,.5,.2))),belly_sky,.2+.8*shut);
     let light=weather_cloud_light(d,bearing,mass,body.y,sides,
         ckey*(lit*(.85+.9*forward)+lining*select(1.,1.15,day>0.))
         +belly_sky
         +west*dot(away,sides)*.55*(1.-day)
-        +pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-body.y)*exp(-3.6*d.y)*.055*f.foothills.z*(1.-day)*(1.-day));
+        +pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-above)*exp(-3.6*d.y)*.055*f.foothills.z*(1.-day)*(1.-day));
     let clear=exp(-.050*f.air.y/(d.y+.035));
     return mix(col,mix(air,light,clear),alpha*bank);
 }
