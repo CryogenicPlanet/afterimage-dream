@@ -8,6 +8,7 @@ use crate::{
 use glam::{Vec2, vec2};
 
 mod equipment;
+mod liquid;
 mod mechanism;
 mod plots;
 mod pressure;
@@ -699,12 +700,14 @@ fn immediate_duet_directions_and_palms() {
     for _ in 0..360 {
         g.tick();
         let [a, b] = [0, 1].map(|i| rack.sample(i, &g.people[i], g.time(), g.director.pose()));
-        for k in 0..2 {
-            gap = gap.max(a.palms[k].distance(b.palms[1 - k]));
-        }
+        // Her right hand in his left, palm against palm. His right hand is
+        // on her back.
+        gap = gap.max((a.palms[0].distance(b.palms[1]) - 0.026).abs());
+        let reach = a.chest.w_axis.truncate().distance(b.palms[0]);
+        assert!(reach < 0.27, "his hand is {reach} m from her back");
     }
-    println!("Live duet maximum hand gap {:.3} mm", gap * 1000.);
-    assert!(gap < 0.001, "hand gap {:.3} mm", gap * 1000.);
+    println!("Live duet maximum palm slip {:.3} mm", gap * 1000.);
+    assert!(gap < 0.001, "palm slip {:.3} mm", gap * 1000.);
     assert!(!g.decide(4, "invite", "Mira", "Taking a walk", false));
     assert!(!g.decide(0, "visit", "garage", "Leaving", false));
     edit(&mut g, "gather('Mira','garden')");

@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3Swizzles};
 
 const SIDE: usize = 384; // two thirds of a metre per column, centred at the origin
 const BINS: usize = 64; // four metres per local light cluster
-const CAP: usize = 24;
+const CAP: usize = 28;
 const LAMPS: usize = 512;
 const CELLS: usize = SIDE * SIDE;
 const FIRST: usize = CELLS + LAMPS * 2;
@@ -76,7 +76,7 @@ pub(super) fn columns(vista: &vista::Vista) -> Vec<[f32; 4]> {
                     } else {
                         Vec2::new(cx, cz)
                     };
-                    let r = 14. + pivot.distance(p.xz());
+                    let r = 18. + pivot.distance(p.xz());
                     let [xs, zs] = bounds::<BINS>(pivot, Vec2::splat(r));
                     for z in zs {
                         for x in xs.clone() {
@@ -104,8 +104,7 @@ pub(super) fn columns(vista: &vista::Vista) -> Vec<[f32; 4]> {
                     Piece::Pine(_) | Piece::Broadleaf(_) => 4.,
                     _ => continue,
                 };
-                let mut size =
-                    (m.x_axis.abs() + m.y_axis.abs() + m.z_axis.abs()).truncate() * 0.5;
+                let mut size = (m.x_axis.abs() + m.y_axis.abs() + m.z_axis.abs()).truncate() * 0.5;
                 if kind == 4. {
                     p += m.y_axis.truncate() * 0.62;
                     size.y *= 0.66;
@@ -162,8 +161,12 @@ mod tests {
                 data[i + 1] = part.motion;
                 count += 1;
                 let [cx, cz, spin, _] = part.motion;
-                let pivot = if spin == 0. { p.xz() } else { Vec2::new(cx, cz) };
-                let r = 14. + pivot.distance(p.xz());
+                let pivot = if spin == 0. {
+                    p.xz()
+                } else {
+                    Vec2::new(cx, cz)
+                };
+                let r = 18. + pivot.distance(p.xz());
                 let [xs, zs] = bounds::<BINS>(pivot, Vec2::splat(r));
                 for z in zs {
                     for x in xs.clone() {

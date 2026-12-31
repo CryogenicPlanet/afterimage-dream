@@ -4,7 +4,7 @@
 struct Waterfront {
     columns:array<vec4f,147456>, // ground, bottom and top of second layer, material
     lights:array<vec4f,1024>,   // alternating xyz/colour and animation
-    bins:array<vec4f,24576>,
+    bins:array<vec4f,28672>,
     stream:array<vec4f,65536>,
     wakeOrigin:vec4f,
     wake:array<vec4f,9216>,
@@ -105,30 +105,37 @@ fn quayLights(v:Varying,normal:vec3f,view:vec3f,up:vec3f,pixel:f32)->vec3f {
     let p=v.intrinsic.xz;
     if any(abs(p)>vec2f(128.)) || f.air.x>.996 {return vec3f(0.);}
     let q=min(vec2u((p+128.)*.25),vec2u(63u));
-    let tile=(q.y*64u+q.x)*6u;
-    let rough=.018+.027*smoothstep(.017,.19,pixel);
+    let tile=(q.y*64u+q.x)*7u;
+    // Ripples smaller than a pixel widen the lobe and dim its middle.
+    let rough=.021+.060*smoothstep(.012,.17,pixel);
+    let peak=7.45*sqrt(.018/rough);
+    let along=normalize(view-up*dot(view,up)+vec3f(1e-5,0.,0.));
     var total=vec3f(0.);
-    for(var slot=0u;slot<24u;slot++){
+    for(var slot=0u;slot<28u;slot++){
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
         let pos=landmarkMotion(l.xyz,quay.lights[2u*j-1u],true);
         let ds=distance(pos.xz,p);
-        if ds>=13.9 {continue;}
+        if ds>=17.9 {continue;}
         let to=bendPoint(pos)-v.p;
         let dist2=max(.1,dot(to,to));
         let li=to*inverseSqrt(dist2);
         let exposure=dot(up,li);
         if exposure<.017 {continue;}
         let h=normalize(view+li);
-        let u=max(0.,1.-dot(normal,h));
-        let falloff=(1.-smoothstep(8.8,13.9,ds))/(1.+.046*dist2);
+        // The river's waves lie across its banks, so light runs further
+        // along the line of sight than to its sides.
+        let off=h-normal*dot(normal,h);
+        let run=dot(off,along);
+        let u=.5*(dot(off,off)-.80*run*run);
+        let falloff=(1.-smoothstep(9.8,17.9,ds))/(1.+.046*dist2);
         let width=rough+.082*inverseSqrt(dist2);
         let core=1./(1.+2.*u/(width*width));
         let wash=1./(1.+49.*u);
         let color=u32(l.w);
         let light=vec3f(vec3u(color>>16u,color>>8u,color)&vec3u(255u))/255.;
-        let glint=7.45*core*core+.13*wash*wash+.023*exposure;
+        let glint=peak*core*core+.13*wash*wash+.023*exposure;
         total+=(light*light+.37*core)*glint*falloff*smoothstep(.017,.19,exposure);
     }
     return total*(1.-f.air.x)*(1.-f.air.x*.7);

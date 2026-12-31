@@ -229,17 +229,19 @@ impl Uplift {
             self.massif(h, p + Vec2::X * STEP) - height,
             self.massif(h, p + Vec2::Y * STEP) - height,
         ) / STEP;
-        for (i, width) in [96_f32, 43., 19.].into_iter().enumerate() {
+        // The drawn cells grow with distance and lose the finest gullies.
+        let near = 1. - fade(150., 230., p.length());
+        for (i, (width, share)) in [(110_f32, 1.), (48., 1.), (21., near)]
+            .into_iter()
+            .enumerate()
+        {
             let steep = fall.length();
             if steep < 1e-3 {
                 break;
             }
-            let (rib, turn) = rills(
-                p / width,
-                fall / steep,
-                self.seed ^ (0x31c7 * i as u32 + 77),
-            );
-            let depth = width * 0.115 * h.ruggedness * fade(0.02, 0.5, steep);
+            let seed = self.seed ^ (0x31c7 * i as u32 + 77);
+            let (rib, turn) = rills(p / width, fall / steep, seed);
+            let depth = share * width * 0.1 * h.ruggedness * fade(0.1, 0.8, steep);
             height += depth * (rib - 0.2);
             fall += turn * (depth / width);
         }
