@@ -112,8 +112,9 @@ fn relief(n:vec3f,height:f32,dp:vec3f,dq:vec3f)->vec3f {
     return normalize(n-(x*slope.x+y*slope.y)*(area/max(area*area,floor_area*floor_area)));
 }
 // The height of a suit's folds, in metres. A bend squeezes cloth into ridges that run
-// round the limb and meet in its crook. Trousers break over the shoe.
-fn folds(local:vec3f,uv:vec2f,height:f32)->f32 {
+// round the limb and meet in its crook. Trousers break over the shoe. The second
+// value is how much of its sky the bottom of a fold loses.
+fn folds(local:vec3f,uv:vec2f,height:f32)->vec2f {
     let q=uv*1.9;
     let broad=vec2f(fibres(q*vec2f(6.,5.)+3.7),fibres(q*vec2f(5.,7.)+21.3));
     let fine=fibres(q*vec2f(17.,13.)+9.1)-.5;
@@ -122,7 +123,8 @@ fn folds(local:vec3f,uv:vec2f,height:f32)->f32 {
     let phase=cut.along*mix(62.,118.,inner)+(broad.x-.5)*7.+fine*1.1+cut.crook*1.6;
     let ridge=.5+.5*sin(phase);
     let small=.5+.5*sin(phase*2.3+broad.y*9.);
-    let crease=cut.fold*mix(.40,1.,inner)*(ridge*ridge*.0090*smoothstep(.22,.62,broad.y)
+    let bent=cut.fold*mix(.40,1.,inner);
+    let crease=bent*(ridge*ridge*.0090*smoothstep(.22,.62,broad.y)
         +small*small*.0010*smoothstep(.35,.70,broad.x));
     let ankle=smoothstep(.32,.10,local.y)*smoothstep(.02,.07,local.y);
     let stack=.5+.5*sin(local.y*47.+(broad.x-.5)*8.+fine);
@@ -134,11 +136,13 @@ fn folds(local:vec3f,uv:vec2f,height:f32)->f32 {
     let drag_c=.5+.5*cos(atan2(pull.y,abs(pull.x))*8.+broad.x*3.);
     let drag=drag_c*drag_c
         *smoothstep(.02,.07,reach)*(1.-smoothstep(.10,.21,reach))*smoothstep(0.,.05,local.z);
-    return crease+ankle*stack*stack*.0085*smoothstep(.2,.6,broad.y)+hang+drag*.0028;
+    let deep=bent*(1.-ridge)*(1.-ridge)*.85*smoothstep(.22,.62,broad.y)+ankle*(1.-stack)*(1.-stack)*.35;
+    return vec2f(crease+ankle*stack*stack*.0085*smoothstep(.2,.6,broad.y)+hang+drag*.0028,min(.7,deep));
 }
 // Where a coat is sewn together, and how the cloth lies next to it: the height
-// in metres and how dark the join is. `pixel` is how much cloth one covers.
-fn seams(local:vec3f,uv:vec2f,height:f32,sleeve:f32,pixel:f32)->vec2f {
+// in metres, how dark the join is and how much of its sky the cloth beside it
+// loses. `pixel` is how much cloth one covers.
+fn seams(local:vec3f,uv:vec2f,height:f32,sleeve:f32,pixel:f32)->vec3f {
     let x=abs(local.x);
     let y=local.y/height;
     let behind=smoothstep(.0,-.025,local.z)*smoothstep(.45,.47,y);
@@ -164,8 +168,10 @@ fn seams(local:vec3f,uv:vec2f,height:f32,sleeve:f32,pixel:f32)->vec2f {
     let pit=vec2f(x-.150,local.y-.745*height);
     let r=length(pit);
     let drag=fibres(vec2f(atan2(pit.y,pit.x)*3.1+sign(local.x)*3.+uv.x,r*5.+11.))*smoothstep(.015,.06,r)*exp(-r*7.);
-    return vec2f(dot(near,vec4f(.0011,.0011,.0009,.0007))*pucker+.0030*head+.0125*drag
-        -.0013*dot(line,vec4f(1.)),saturate(dot(line,vec4f(1.))));
+    // The sleeve stands out over the armhole and shades the coat beside it.
+    let under=.34*exp(-into*into/.00016)*step(into,0.)*shoulder;
+    return vec3f(dot(near,vec4f(.0011,.0011,.0009,.0007))*pucker+.0030*head+.0125*drag
+        -.0013*dot(line,vec4f(1.)),saturate(dot(line,vec4f(1.))),under);
 }
 // Warp over weft, with threads of uneven thickness. Returns the height of
 // the weave from zero to one and how much of it a pixel can still resolve.
@@ -585,7 +591,9 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
             yarn=yarns(v.uv,du,dv);
             let sewn=seams(v.local,v.uv,v.tint.w,v.satin,max(length(dp),length(dq)));
             joined=near*sewn.y;
-            height=near*(folds(v.local,v.uv,v.tint.w)+sewn.x)+yarn.x*yarn.y*.00009;
+            let fold=folds(v.local,v.uv,v.tint.w);
+            height=near*(fold.x+sewn.x)+yarn.x*yarn.y*.00009;
+            cut.closed=1.-(1.-cut.closed)*(1.-near*fold.y)*(1.-near*sewn.z);
         }
         v.satin=0.;
         n=relief(n,height,dp,dq);
