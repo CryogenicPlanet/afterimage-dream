@@ -687,6 +687,7 @@ struct Pose {
 pub struct Flight {
     pub p: Vec2,
     yaw: f32,
+    turn_yaw: f32,
     size: f32,
     hover_drop: f32,
     born: f32,
@@ -712,6 +713,7 @@ impl Flight {
         Self {
             p,
             yaw: 0.,
+            turn_yaw: 0.,
             size: 1.,
             hover_drop: 0.,
             born: f32::NAN,
@@ -720,7 +722,7 @@ impl Flight {
             body_at: xz(p, 2.45),
             head_at: xz(p, 2.95),
             aim_yaw: 0.,
-            aim_pitch: 0.34,
+            aim_pitch: 0.16,
             target: xz(p + Vec2::Y * 4., 1.5),
             act: Act::Hover,
             act_start: 0.,
@@ -736,6 +738,14 @@ impl Flight {
 
     fn hover_base(&self) -> f32 {
         1.48 + self.size * 0.96 - self.hover_drop
+    }
+
+    fn live_yaw(&self) -> f32 {
+        self.yaw + self.turn_yaw
+    }
+
+    pub(crate) fn facing(&self) -> Vec2 {
+        heading(self.live_yaw())
     }
 
     pub fn fit(&mut self, eye: Vec2, previous: &[Self], solids: &[Solid], outside: bool) {
@@ -845,8 +855,9 @@ impl Flight {
             self.seed = seed
                 ^ self.p.x.to_bits().wrapping_mul(2654435761)
                 ^ self.p.y.to_bits().wrapping_mul(2246822519);
-            // First real act arrives ~3.0..3.8 s after summoning, then every 4..6 s.
-            self.next_act = self.born + ARRIVAL + 1.8 + 0.9 * hash(self.seed as usize + 3);
+            // First real act arrives ~1.5..2.2 s after landing (well inside the first 6 s),
+            // then every 4.0..5.2 s so the dragon stays visibly active.
+            self.next_act = self.born + ARRIVAL + 1.5 + 0.7 * hash(self.seed as usize + 3);
             self.last_flap = ((now * 2.45 + self.p.x * 0.2 - PI * 0.5) / TAU).floor() as i32;
         }
         let age = (now - self.born).max(0.);
@@ -855,12 +866,12 @@ impl Flight {
         if age < ARRIVAL + 0.2 {
             if self.arrival_cue == 0 && age >= 0.04 {
                 self.arrival_cue = 1;
-                cue.sound = Some((SoundKind::Whoosh, xz(self.p, 2.4), 24., 0.92, 0.52));
-                cue.jolt = Some((xz(self.p, 2.4), 25.));
+                cue.sound = Some((SoundKind::Whoosh, xz(self.p, 2.8), 24., 0.92, 0.52));
+                cue.jolt = Some((xz(self.p, 2.8), 25.));
             } else if self.arrival_cue == 1 && age >= 0.88 {
                 self.arrival_cue = 2;
-                cue.sound = Some((SoundKind::Strike, xz(self.p, 2.2), 24., 0.84, 0.54));
-                cue.jolt = Some((xz(self.p, 2.2), 25.));
+                cue.sound = Some((SoundKind::Strike, xz(self.p, 2.8), 24., 0.84, 0.54));
+                cue.jolt = Some((xz(self.p, 2.8), 25.));
             }
         }
 
@@ -873,30 +884,43 @@ impl Flight {
             }
         }
 
-        // Smoothly steer neck yaw and pitch toward the tracked person or player.
-        let fwd = heading(self.yaw);
-        let left = vec2(self.yaw.cos(), -self.yaw.sin());
+        // Turn the chest toward the tracked person or player within wall-safe wing clearance,
+        // and steer the neck smoothly so the head stays clearly presented in front of the torso.
+        let max_turn = if self.size >= 0.95 { 0.62 } else { 0.30 };
+        let to_body = self.target.xz() - self.p;
+        let want_turn = if to_body.length_squared() > 0.25 {
+            let delta = bearing(to_body) - self.yaw;
+            let wrapped = delta.sin().atan2(delta.cos());
+            (wrapped * 0.78).clamp(-max_turn, max_turn)
+        } else {
+            0.
+        };
+        self.turn_yaw += (want_turn - self.turn_yaw) * (dt * 1.9).min(1.);
+
+        let live_yaw = self.live_yaw();
+        let fwd = heading(live_yaw);
+        let left = vec2(live_yaw.cos(), -live_yaw.sin());
         let to_target = self.target - self.head_at;
         let lx = to_target.xz().dot(left);
         let lz = to_target.xz().dot(fwd);
-        let want_yaw = lx.atan2(lz).clamp(-0.95, 0.95);
+        let want_yaw = lx.atan2(lz.max(0.25)).clamp(-0.68, 0.68);
         let want_pitch = (-to_target.y)
-            .atan2(to_target.xz().length().max(0.35))
-            .clamp(-0.18, 0.72);
+            .atan2(to_target.xz().length().max(0.5))
+            .clamp(-0.14, 0.42);
         let slew = if self.act == Act::Hover { 4.2 } else { 8.0 };
         let step_k = (dt * slew).min(1.);
         self.aim_yaw += (want_yaw - self.aim_yaw) * step_k;
         self.aim_pitch += (want_pitch - self.aim_pitch) * step_k;
 
-        // Finish an active act and schedule the next 4 to 6 s later.
+        // Finish an active act and schedule the next 4 to 5.2 s later.
         if self.act != Act::Hover && now >= self.act_start + self.act_duration {
             self.act = Act::Hover;
             self.act_count = self.act_count.wrapping_add(1);
-            let gap = 4.0 + 2.0 * hash(self.seed as usize + self.act_count as usize * 97 + 13);
+            let gap = 4.0 + 1.2 * hash(self.seed as usize + self.act_count as usize * 97 + 13);
             self.next_act = self.act_start + gap.max(self.act_duration + 2.0);
         }
 
-        // Start a deterministic lunge or roar every 4 to 6 s after arrival.
+        // Start a deterministic lunge or roar every 4 to 5.2 s after arrival.
         if age >= ARRIVAL && self.act == Act::Hover && now >= self.next_act {
             let roll = hash(self.seed as usize + self.act_count as usize * 53 + 7);
             let want_lunge = if self.act_count == 0 {
@@ -907,15 +931,15 @@ impl Flight {
             let lunge_site = nearest.and_then(|t| {
                 let delta = t.xz() - self.p;
                 let dist = delta.length();
-                if !(2.1..12.0).contains(&dist) {
+                if !(2.1..13.5).contains(&dist) {
                     return None;
                 }
                 let dir = delta / dist;
-                if dir.dot(fwd) < -0.25 {
+                if dir.dot(fwd) < -0.15 {
                     return None;
                 }
-                // Snap short of the person (leave >= 1.85 m buffer) and clear of walls.
-                let reach = (dist - 1.85).clamp(0.75, 2.5 * self.size);
+                // Snap short of the person (leave >= 1.95 m buffer) and clear of walls.
+                let reach = (dist - 1.95).clamp(0.85, 2.8 * self.size);
                 let end = self.p + dir * reach;
                 let base_y = self.hover_base();
                 let clear = !solids.iter().any(|b| {
@@ -979,7 +1003,7 @@ impl Flight {
 
         let pose = self.pose(now);
         self.body_at = pose.body;
-        let root = crate::geometry::at(pose.body, self.yaw)
+        let root = crate::geometry::at(pose.body, self.live_yaw())
             * Mat4::from_rotation_z(pose.roll)
             * Mat4::from_rotation_x(pose.pitch)
             * Mat4::from_scale(Vec3::splat(pose.scale));
@@ -989,6 +1013,7 @@ impl Flight {
 
     fn pose(&self, t: f32) -> Pose {
         let s = self.size;
+        let live_yaw = self.live_yaw();
         let age = if self.born.is_nan() {
             ARRIVAL + 1.
         } else {
@@ -1004,9 +1029,10 @@ impl Flight {
         let mut pitch = 0.063 + 0.047 * phase.sin();
         let mut roll = -0.046 + 0.039 * (t * 1.43).cos();
         let mut scale = s;
-        let mut neck_shift = Vec3::ZERO;
+        // Carry the head slightly proud and forward so it reads clearly in front of the chest.
+        let mut neck_shift = vec3(0., 0.04, 0.07);
         let mut head_yaw = self.aim_yaw + 0.07 * (t * 1.45).cos();
-        let mut head_pitch = self.aim_pitch + 0.06 * (phase * 0.45).sin();
+        let mut head_pitch = self.aim_pitch + 0.05 * (phase * 0.45).sin();
         let mut head_roll = 0.041 * (t * 2.).cos();
         let mut jaw_open = 0.12 + 0.24 * (0.5 - 0.5 * (t * 1.79).cos()).powi(4);
         let mut throat_glow = (jaw_open - 0.12).max(0.) * 5.0;
@@ -1050,53 +1076,53 @@ impl Flight {
                 Act::Hover => {}
                 Act::Lunge => {
                     let u = ((t - self.act_start) / self.act_duration.max(0.1)).clamp(0., 1.);
-                    let fwd = heading(self.yaw);
+                    let fwd = heading(live_yaw);
                     let lunge_delta = self.lunge_to - self.p;
                     let coil = smoothstep(0.0, 0.22, u) * (1. - smoothstep(0.22, 0.34, u));
                     let strike = smoothstep(0.24, 0.46, u) * (1. - smoothstep(0.48, 0.96, u));
                     let snap = smoothstep(0.40, 0.46, u) * (1. - smoothstep(0.46, 0.62, u));
-                    let shift_xz = -fwd * (0.55 * s * coil) + lunge_delta * strike;
-                    body += xz(shift_xz, 0.32 * s * coil - 0.44 * s * strike);
+                    let shift_xz = -fwd * (0.60 * s * coil) + lunge_delta * strike;
+                    body += xz(shift_xz, 0.34 * s * coil - 0.52 * s * strike);
                     shadow_pos = body.xz();
-                    pitch += -0.20 * coil + 0.24 * strike;
+                    pitch += -0.22 * coil + 0.26 * strike;
                     roll += 0.08 * (strike * PI).sin();
-                    neck_shift = vec3(0., -0.04 * strike, 0.20 * strike - 0.09 * coil);
+                    neck_shift = vec3(0., 0.03 - 0.06 * strike, 0.07 + 0.13 * strike - 0.09 * coil);
                     head_pitch += 0.16 * strike - 0.12 * coil;
                     // Open wide on the strike, then snap shut at u = 0.46.
                     let gape = smoothstep(0.18, 0.42, u) * (1. - smoothstep(0.43, 0.48, u));
                     jaw_open = if (0.44..0.56).contains(&u) {
                         0.05
                     } else {
-                        jaw_open.max(0.58 * gape)
+                        jaw_open.max(0.64 * gape)
                     };
-                    throat_glow = throat_glow.max(4.8 * gape);
-                    eye_glow += 3.5 * (coil + strike).min(1.);
-                    wing_z += 0.34 * coil - 0.30 * strike;
-                    wing_y += 0.28 * strike - 0.18 * coil;
-                    wing_amp = 0.21 + 0.15 * (coil + strike).min(1.);
+                    throat_glow = throat_glow.max(5.5 * gape);
+                    eye_glow += 3.8 * (coil + strike).min(1.);
+                    wing_z += 0.34 * coil - 0.32 * strike;
+                    wing_y += 0.30 * strike - 0.20 * coil;
+                    wing_amp = 0.21 + 0.16 * (coil + strike).min(1.);
                     lunge_snap = snap;
                 }
                 Act::Roar => {
                     let u = ((t - self.act_start) / self.act_duration.max(0.1)).clamp(0., 1.);
-                    let fwd = heading(self.yaw);
+                    let fwd = heading(live_yaw);
                     let inhale = smoothstep(0.0, 0.20, u) * (1. - smoothstep(0.20, 0.34, u));
                     let roar = smoothstep(0.18, 0.32, u) * (1. - smoothstep(0.70, 0.98, u));
                     // Rear back on inhale, then thrust chest and neck forward into the roar.
-                    let thrust = fwd * (0.46 * s * roar - 0.28 * s * inhale);
-                    body += xz(thrust, 0.30 * s * inhale - 0.08 * s * roar);
+                    let thrust = fwd * (0.65 * s * roar - 0.32 * s * inhale);
+                    body += xz(thrust, 0.34 * s * inhale - 0.10 * s * roar);
                     shadow_pos = body.xz();
-                    pitch += -0.24 * inhale + 0.12 * roar;
-                    neck_shift = vec3(0., 0.04 * inhale - 0.03 * roar, 0.20 * roar - 0.08 * inhale);
-                    head_pitch += -0.22 * inhale + 0.06 * roar;
-                    head_roll += 0.045 * roar * (t * 46.).sin();
+                    pitch += -0.26 * inhale + 0.14 * roar;
+                    neck_shift = vec3(0., 0.05 * inhale - 0.02 * roar, 0.07 + 0.13 * roar - 0.08 * inhale);
+                    head_pitch += -0.18 * inhale + 0.04 * roar;
+                    head_roll += 0.05 * roar * (t * 46.).sin();
                     head_yaw += 0.05 * roar * (t * 27.).cos();
-                    jaw_open = jaw_open.max(0.68 * roar + 0.18 * inhale);
-                    throat_glow = throat_glow.max(7.5 * roar);
-                    eye_glow += 4.2 * roar;
-                    wing_z += 0.26 * inhale - 0.12 * roar;
-                    wing_y += -0.26 * (inhale + roar).min(1.);
-                    wing_x += 0.16 * roar * (t * 14.).sin();
-                    wing_amp = 0.21 + 0.14 * roar;
+                    jaw_open = jaw_open.max(0.78 * roar + 0.20 * inhale);
+                    throat_glow = throat_glow.max(9.5 * roar);
+                    eye_glow += 4.8 * roar;
+                    wing_z += 0.28 * inhale - 0.14 * roar;
+                    wing_y += -0.30 * (inhale + roar).min(1.);
+                    wing_x += 0.18 * roar * (t * 14.).sin();
+                    wing_amp = 0.21 + 0.16 * roar;
                     roar_blast = roar;
                 }
             }
@@ -1134,7 +1160,7 @@ impl Flight {
     /// tablecloths and napkins in `hotel.wgsl`.
     pub(crate) fn gust(&self, t: f32) -> [Vec4; 2] {
         let p = self.pose(t);
-        let fwd = heading(self.yaw);
+        let fwd = heading(self.live_yaw());
         let arrival_burst = if p.arrival_u < 1. {
             let sweep = (1. - p.arrival_u) * smoothstep(0.0, 0.18, p.arrival_u);
             let catch = smoothstep(0.70, 0.92, p.arrival_u);
@@ -1170,19 +1196,20 @@ impl Flight {
         use Mat4 as M;
         let pose = self.pose(t);
         let s = pose.scale;
+        let live_yaw = self.live_yaw();
 
         // Grounding / sweeping winged shadow across the ballroom carpet.
         let sw = 2.6 * self.size * pose.shadow_span;
         let sd = 2.1 * self.size * pose.shadow_span;
-        shadow_oval(b, pose.shadow_pos, self.yaw, sw, sd, pose.shadow_alpha);
-        let side_dir = vec2(self.yaw.cos(), -self.yaw.sin());
+        shadow_oval(b, pose.shadow_pos, live_yaw, sw, sd, pose.shadow_alpha);
+        let side_dir = vec2(live_yaw.cos(), -live_yaw.sin());
         for sign in [-1., 1.] {
             let wing_p = pose.shadow_pos + side_dir * (sign * 2.5 * self.size * pose.shadow_span)
-                - heading(self.yaw) * (0.45 * self.size);
+                - heading(live_yaw) * (0.45 * self.size);
             shadow_oval(
                 b,
                 wing_p,
-                self.yaw + sign * 0.22,
+                live_yaw + sign * 0.22,
                 3.6 * self.size * pose.shadow_span,
                 1.65 * self.size * pose.shadow_span,
                 pose.shadow_alpha * 0.72,
@@ -1243,7 +1270,7 @@ impl Flight {
             return;
         }
 
-        let root = crate::geometry::at(pose.body, self.yaw)
+        let root = crate::geometry::at(pose.body, live_yaw)
             * M::from_rotation_z(pose.roll)
             * M::from_rotation_x(pose.pitch)
             * M::from_scale(Vec3::splat(s));
@@ -1274,21 +1301,21 @@ impl Flight {
             let right_axis = head.transform_vector3(Vec3::X).normalize_or(Vec3::X);
             let up_axis = head.transform_vector3(Vec3::Y).normalize_or(Vec3::Y);
             let act_age = (t - self.act_start).max(0.);
-            for i in 0..8usize {
+            for i in 0..12usize {
                 let u = hash(self.seed as usize + i * 23 + self.act_count as usize * 17);
                 let spread_x = (hash(self.seed as usize + i * 41 + 3) - 0.5) * 0.48;
                 let spread_y = (hash(self.seed as usize + i * 59 + 5) - 0.5) * 0.36;
                 let jet_dir = (snout_dir + right_axis * spread_x + up_axis * spread_y).normalize();
-                let reach = (0.7 + 1.8 * u) * self.size * (0.5 + 0.5 * intensity);
+                let reach = (0.8 + 2.1 * u) * self.size * (0.5 + 0.5 * intensity);
                 let start = mouth + jet_dir * (0.12 + 0.25 * u);
                 let end = start + jet_dir * reach;
-                let heat = if pose.roar_blast > 0.1 { 0.48 * pose.roar_blast } else { 0.12 };
+                let heat = if pose.roar_blast > 0.1 { 0.62 * pose.roar_blast } else { 0.14 };
                 streak(
                     b,
                     start,
                     end,
-                    (0.18 + 0.32 * u) * self.size,
-                    Paint([u, heat, 0.55, 0.46 * intensity], [act_age, 0., 0., DUST]),
+                    (0.20 + 0.36 * u) * self.size,
+                    Paint([u, heat, 0.55, 0.52 * intensity], [act_age, 0., 0., DUST]),
                 );
             }
         }
@@ -1331,6 +1358,88 @@ impl Flight {
                 * M::from_rotation_x(pose.wing_x)
                 * M::from_scale(vec3(side, 1., 1.));
             b.put(Shape::Dragon(Section::Wing), wing, WHITE);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+
+    #[test]
+    fn dragon_turns_chest_and_head_toward_player_when_room_empties() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.automatic = false;
+        g.rule("create('dragon',0,-1)", 0).unwrap();
+        // After guests clear the middle of the ballroom (~7..9 s), the dragon
+        // locks onto the player at (0, 1.63, 7.5) with both chest and head.
+        g.advance(8.0);
+        let d = &g.hotel.dragons[0];
+        let to_player = (g.camera.p - d.p).normalize();
+        assert!(
+            d.facing().dot(to_player) > 0.90,
+            "dragon chest turned away from player: facing={:?} to_player={to_player:?}",
+            d.facing()
+        );
+        let mut b = Batch::default();
+        d.draw(&mut b, g.time());
+        let body = b.opaque[&Shape::Dragon(Section::Body)][0].transform;
+        let head = b.opaque[&Shape::Dragon(Section::Head)][0].transform;
+        let head_fwd = head.transform_vector3(Vec3::Z).xz().normalize_or_zero();
+        assert!(
+            head_fwd.dot(to_player) > 0.85,
+            "dragon head turned away from player: head_fwd={head_fwd:?} to_player={to_player:?}"
+        );
+        assert!(
+            head.w_axis.z > body.w_axis.z + 0.9,
+            "dragon head hidden behind body from entrance: head_z={:.2} body_z={:.2}",
+            head.w_axis.z,
+            body.w_axis.z
+        );
+    }
+
+    #[test]
+    fn dragon_performs_real_act_within_six_seconds_of_landing() {
+        for seed in [1737324u32, 613998] {
+            let mut g = Game::new(seed).unwrap();
+            g.start();
+            g.automatic = false;
+            g.rule("create('dragon',0,-1)", 0).unwrap();
+            // Finish the 1.2 s arrival first.
+            g.advance(f64::from(ARRIVAL + 0.1));
+            let mut saw_first = false;
+            let mut max_motion = 0_f32;
+            let mut max_jaw = 0_f32;
+            let anchor = g.hotel.dragons[0].p;
+            for _ in 0..(6 * 30) {
+                g.advance(1. / 30.);
+                let d = &g.hotel.dragons[0];
+                if d.act != Act::Hover {
+                    saw_first = true;
+                }
+                let p = d.pose(g.time());
+                max_motion = max_motion.max(p.body.xz().distance(anchor));
+                max_jaw = max_jaw.max(p.jaw_open);
+            }
+            assert!(
+                saw_first && (max_motion > 0.45 || max_jaw > 0.55),
+                "seed {seed}: no visible real act in first 6 s after landing (saw={saw_first} motion={max_motion:.2} jaw={max_jaw:.2})"
+            );
+            // A second act also fires in the following 6 s window (e.g. 7..10 s).
+            let mut saw_second = false;
+            let before = g.hotel.dragons[0].act_count;
+            for _ in 0..(6 * 30) {
+                g.advance(1. / 30.);
+                if g.hotel.dragons[0].act_count > before || g.hotel.dragons[0].act != Act::Hover {
+                    saw_second = true;
+                }
+            }
+            assert!(
+                saw_second,
+                "seed {seed}: dragon stayed passive during the second 6 s window"
+            );
         }
     }
 }
