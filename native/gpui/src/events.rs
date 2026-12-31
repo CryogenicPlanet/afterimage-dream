@@ -311,6 +311,9 @@ impl Game {
                 || !self.alive(i)
                 || self.people[i].frozen()
                 || self.people[i].hunter.is_some()
+                || self.people[i]
+                    .reaction
+                    .is_some_and(|rx| rx.live || rx.threat > 0.)
             {
                 continue;
             }

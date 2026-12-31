@@ -9,6 +9,6 @@
   {"frames":37},
   {"forward":1,"frames":22},
   {"frames":90},
-  {"forward":-1,"right":0.2,"sprint":true,"frames":19},
-  {"request":"js:restoreWall()","frames":172}
+  {"forward":-1,"right":0.2,"sprint":true,"frames":13},
+  {"request":"js:restoreWall()","frames":178}
 ]
