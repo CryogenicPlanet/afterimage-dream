@@ -4,7 +4,7 @@ use crate::{
     data::{heading, xz},
     game::{DT, Game},
     geometry::hash,
-    wardrobe::CAST,
+    wardrobe::{CAST, smooth},
 };
 use glam::{Vec3, Vec3Swizzles};
 
@@ -45,11 +45,6 @@ pub(crate) struct Reaction {
     /// how far this guest has got in doing that and pointing the danger out.
     pub(crate) friend: Option<(usize, Vec3)>,
     pub(crate) point: f32,
-}
-
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
 }
 
 fn approach(x: &mut f32, goal: f32, rise: f32, fall: f32) {

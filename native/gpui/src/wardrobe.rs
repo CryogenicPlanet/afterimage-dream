@@ -287,7 +287,7 @@ fn carries_flute(id: usize) -> bool {
     id >= 8 && id % 4 == 3
 }
 
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
+pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
