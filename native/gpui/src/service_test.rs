@@ -260,10 +260,8 @@ fn visible_surfaces_follow_the_flight_and_rest_on_a_real_support() {
             let pose = path.pose(t);
             assert!(pose.is_finite());
             let low = mesh
-                .parts
-                .iter()
-                .flat_map(|p| &p.vertices)
-                .map(|v| pose.transform_point3(Vec3::from(v.position)).y)
+                .solid_points()
+                .map(|v| pose.transform_point3(Vec3::from(v)).y)
                 .fold(f32::INFINITY, f32::min);
             let surface = if path.horizontal(t.min(path.hit)).length() <= path.radius {
                 path.top
@@ -409,10 +407,8 @@ fn a_wall_behind_the_receivers_stops_flying_pieces_including_glass() {
         for step in 0..=12 {
             let pose = m.frame * m.path.pose(m.path.end * (step as f32 / 12.));
             let z = mesh
-                .parts
-                .iter()
-                .flat_map(|p| &p.vertices)
-                .map(|v| pose.transform_point3(Vec3::from(v.position)).z)
+                .solid_points()
+                .map(|v| pose.transform_point3(Vec3::from(v)).z)
                 .fold(f32::NEG_INFINITY, f32::max);
             assert!(
                 z <= face + 0.0001,
