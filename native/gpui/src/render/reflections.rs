@@ -216,6 +216,26 @@ pub(super) fn water(view: &Frame, batches: [&Receivers; 2], river: &[Bounds]) ->
         .any(|&b| f.sees(b) && !covered(view, b, batches))
 }
 
+#[derive(Hash, PartialEq, Eq)]
+struct MeshCellKey {
+    pos: [i32; 3],
+    style_emit: u32,
+    tint: [u8; 3],
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct SkinCellKey {
+    joint: u8,
+    pos: [i32; 3],
+    uv: [u8; 2],
+}
+
+struct CellBucket<I> {
+    sum: Vec3,
+    count: u32,
+    members: Vec<I>,
+}
+
 /// Watertight vertex-clustering LOD index buffer for blurred floor reflections.
 /// Preserves topology (no cracks/holes) and references existing vertices.
 pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -> Option<Vec<u32>> {
@@ -239,7 +259,7 @@ pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -
     }
     for &step in &[cell_m, cell_m * 0.5] {
         let inv = 1. / step;
-        let mut cells: HashMap<(i32, i32, i32, u32, [u8; 3]), (Vec3, u32, Vec<u32>)> =
+        let mut cells: HashMap<MeshCellKey, CellBucket<u32>> =
             HashMap::with_capacity(vertices.len() / 4);
         for (vi, v) in vertices.iter().enumerate() {
             if !used[vi] {
@@ -248,24 +268,35 @@ pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -
             let p = Vec3::from_array(v.position);
             let style = v.params[3].round_ties_even() as u32;
             let emit = u32::from(v.params[2] > 0.);
-            let key = (
-                (p.x * inv).floor() as i32,
-                (p.y * inv).floor() as i32,
-                (p.z * inv).floor() as i32,
-                (style << 1) | emit,
-                [
+            let key = MeshCellKey {
+                pos: [
+                    (p.x * inv).floor() as i32,
+                    (p.y * inv).floor() as i32,
+                    (p.z * inv).floor() as i32,
+                ],
+                style_emit: (style << 1) | emit,
+                tint: [
                     (v.tint[0].clamp(0., 1.) * 5.).round() as u8,
                     (v.tint[1].clamp(0., 1.) * 5.).round() as u8,
                     (v.tint[2].clamp(0., 1.) * 5.).round() as u8,
                 ],
-            );
-            let entry = cells.entry(key).or_insert((Vec3::ZERO, 0, Vec::new()));
-            entry.0 += p;
-            entry.1 += 1;
-            entry.2.push(vi as u32);
+            };
+            let entry = cells.entry(key).or_insert(CellBucket {
+                sum: Vec3::ZERO,
+                count: 0,
+                members: Vec::new(),
+            });
+            entry.sum += p;
+            entry.count += 1;
+            entry.members.push(vi as u32);
         }
         let mut remap = vec![0u32; vertices.len()];
-        for (sum, count, members) in cells.into_values() {
+        for CellBucket {
+            sum,
+            count,
+            members,
+        } in cells.into_values()
+        {
             let center = sum / count as f32;
             let rep = members
                 .iter()
@@ -335,7 +366,7 @@ pub(super) fn simplify_skin(
         let uv_bins = 6.;
         let tris = slice.as_chunks::<3>().0;
         seen.fill(false);
-        let mut cells: HashMap<(u8, i32, i32, i32, u8, u8), (Vec3, u32, Vec<u16>)> =
+        let mut cells: HashMap<SkinCellKey, CellBucket<u16>> =
             HashMap::with_capacity(slice.len() / 6);
         for &idx in slice {
             let vi = idx as usize;
@@ -351,20 +382,33 @@ pub(super) fn simplify_skin(
                     dom = k;
                 }
             }
-            let key = (
-                v.joints[dom],
-                (p.x * inv).floor() as i32,
-                (p.y * inv).floor() as i32,
-                (p.z * inv).floor() as i32,
-                (v.uv[0].clamp(0., 1.) * uv_bins).floor() as u8,
-                (v.uv[1].clamp(0., 1.) * uv_bins).floor() as u8,
-            );
-            let entry = cells.entry(key).or_insert((Vec3::ZERO, 0, Vec::new()));
-            entry.0 += p;
-            entry.1 += 1;
-            entry.2.push(idx);
+            let key = SkinCellKey {
+                joint: v.joints[dom],
+                pos: [
+                    (p.x * inv).floor() as i32,
+                    (p.y * inv).floor() as i32,
+                    (p.z * inv).floor() as i32,
+                ],
+                uv: [
+                    (v.uv[0].clamp(0., 1.) * uv_bins).floor() as u8,
+                    (v.uv[1].clamp(0., 1.) * uv_bins).floor() as u8,
+                ],
+            };
+            let entry = cells.entry(key).or_insert(CellBucket {
+                sum: Vec3::ZERO,
+                count: 0,
+                members: Vec::new(),
+            });
+            entry.sum += p;
+            entry.count += 1;
+            entry.members.push(idx);
         }
-        for (sum, count, members) in cells.into_values() {
+        for CellBucket {
+            sum,
+            count,
+            members,
+        } in cells.into_values()
+        {
             let center = sum / count as f32;
             let rep = members
                 .iter()

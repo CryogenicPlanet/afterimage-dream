@@ -135,6 +135,15 @@ fn attachment(view: &gpu::TextureView) -> Option<gpu::RenderPassColorAttachment<
 const SHADOW_SIZE: u32 = 2048;
 /// Every actor's bones. The skin buffer holds the last frame's after these.
 const PALETTES: u64 = ((CAST + VISITORS) * PALETTE * size_of::<Mat4>()) as u64;
+struct CastPart {
+    full: Range<u32>,
+    lod: Range<u32>,
+    material: gpu::BindGroup,
+    joints: venue::Joints,
+    finish: Finish,
+    minor: bool,
+}
+
 struct Model {
     joints: venue::Joints,
     grain_joints: venue::Joints,
@@ -146,7 +155,7 @@ struct Model {
     indices: gpu::Buffer,
     lod_indices: gpu::Buffer,
     lod_count: u32,
-    parts: Vec<(Range<u32>, Range<u32>, gpu::BindGroup, venue::Joints, Finish, bool)>,
+    parts: Vec<CastPart>,
     limbs: Vec<rays::Limb>,
 }
 
@@ -2078,7 +2087,14 @@ impl Renderer {
                 );
                 let part_joints =
                     venue::Joints::for_part(&v, &i[range.start as usize..range.end as usize]);
-                parts.push((range, lod_range, binding, part_joints, finish, minor));
+                parts.push(CastPart {
+                    full: range,
+                    lod: lod_range,
+                    material: binding,
+                    joints: part_joints,
+                    finish,
+                    minor,
+                });
             }
             cast.push(Model {
                 limbs: rays::limbs(&v, &i, &hues),
@@ -3039,7 +3055,7 @@ impl Renderer {
                         r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
                         // Hair is the last part. Shadows are too soft to show
                         // every lock of it.
-                        let hair = &model.parts.last().unwrap().0;
+                        let hair = &model.parts.last().unwrap().full;
                         r.draw_indexed(0..thin(hair, 4.4).end, 0, id as u32..id as u32 + 1);
                     }
                 }
@@ -3128,9 +3144,9 @@ impl Renderer {
                     let model = &self.cast[model_id(id)];
                     r.set_vertex_buffer(0, model.vertices.slice(..));
                     r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
-                    for (range, _, materials, ..) in &model.parts {
-                        r.set_bind_group(1, materials, &[]);
-                        r.draw_indexed(range.clone(), 0, id as u32..id as u32 + 1);
+                    for part in &model.parts {
+                        r.set_bind_group(1, &part.material, &[]);
+                        r.draw_indexed(part.full.clone(), 0, id as u32..id as u32 + 1);
                     }
                 }
                 r.set_pipeline(&p.sky);
@@ -3218,22 +3234,20 @@ impl Renderer {
                     let inside = frustum.contains_skin(bounds);
                     let mut bound = false;
                     let i = id as u32;
-                    for (full_range, lod_range, materials, part_joints, finish, minor) in
-                        &model.parts
-                    {
+                    for part in &model.parts {
                         let skip = if soft { Finish::Solid } else { Finish::Soft };
-                        if (stage && *finish == skip) || (skip_minor && *minor) {
+                        if (stage && part.finish == skip) || (skip_minor && part.minor) {
                             continue;
                         }
-                        let base_range = if use_lod { lod_range } else { full_range };
+                        let base_range = if use_lod { &part.lod } else { &part.full };
                         if base_range.is_empty() {
                             continue;
                         }
                         if !inside {
                             let part_bounds = if id == 0 {
-                                part_joints.posed_bride(&palette[id], caught)
+                                part.joints.posed_bride(&palette[id], caught)
                             } else {
-                                part_joints.posed(&palette[id])
+                                part.joints.posed(&palette[id])
                             };
                             if !frustum.sees_skin(part_bounds) {
                                 continue;
@@ -3249,8 +3263,8 @@ impl Renderer {
                             r.set_index_buffer(idx.slice(..), gpu::IndexFormat::Uint16);
                             bound = true;
                         }
-                        r.set_bind_group(1, materials, &[]);
-                        let range = match finish {
+                        r.set_bind_group(1, &part.material, &[]);
+                        let range = match part.finish {
                             Finish::Frayed if !use_lod => {
                                 let far = view.eye_time.truncate().distance(centers[id]);
                                 thin(base_range, far / view.screen[2])
