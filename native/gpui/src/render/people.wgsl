@@ -78,7 +78,7 @@ fn hair_light(view:vec3f,wi:vec3f,n:vec3f,base:vec3f)->vec3f {
     let t=normalize(strand.along+n*(strand.height-.5)*.30);
     let facing=dot(n,wi);
     let clear=saturate(.34+.66*facing)*mix(.50,1.,strand.open);
-    let lobes=hair_lobes(t,view,wi,base,.30,(strand.tone-.5)*.24,.55*strand.open);
+    let lobes=hair_lobes(t,view,wi,base,.30,(strand.tone-.5)*.42,.55*strand.open);
     let fibre=1.-abs(dot(t,wi));
     let deep=mix(saturate(.5+.5*facing),fibre,.33);
     return lobes*clear*(3.2*strand.gloss)+sqrt(base)*base*deep*.30*mix(.35,1.,strand.open);
@@ -112,8 +112,9 @@ fn relief(n:vec3f,height:f32,dp:vec3f,dq:vec3f)->vec3f {
     return normalize(n-(x*slope.x+y*slope.y)*(area/max(area*area,floor_area*floor_area)));
 }
 // The height of a suit's folds, in metres. A bend squeezes cloth into ridges that run
-// round the limb and meet in its crook. Trousers break over the shoe.
-fn folds(local:vec3f,uv:vec2f,height:f32)->f32 {
+// round the limb and meet in its crook. Trousers break over the shoe. The second
+// value is how much of its sky the bottom of a fold loses.
+fn folds(local:vec3f,uv:vec2f,height:f32)->vec2f {
     let q=uv*1.9;
     let broad=vec2f(fibres(q*vec2f(6.,5.)+3.7),fibres(q*vec2f(5.,7.)+21.3));
     let fine=fibres(q*vec2f(17.,13.)+9.1)-.5;
@@ -122,7 +123,8 @@ fn folds(local:vec3f,uv:vec2f,height:f32)->f32 {
     let phase=cut.along*mix(62.,118.,inner)+(broad.x-.5)*7.+fine*1.1+cut.crook*1.6;
     let ridge=.5+.5*sin(phase);
     let small=.5+.5*sin(phase*2.3+broad.y*9.);
-    let crease=cut.fold*mix(.40,1.,inner)*(ridge*ridge*.0090*smoothstep(.22,.62,broad.y)
+    let bent=cut.fold*mix(.40,1.,inner);
+    let crease=bent*(ridge*ridge*.0090*smoothstep(.22,.62,broad.y)
         +small*small*.0010*smoothstep(.35,.70,broad.x));
     let ankle=smoothstep(.32,.10,local.y)*smoothstep(.02,.07,local.y);
     let stack=.5+.5*sin(local.y*47.+(broad.x-.5)*8.+fine);
@@ -134,11 +136,13 @@ fn folds(local:vec3f,uv:vec2f,height:f32)->f32 {
     let drag_c=.5+.5*cos(atan2(pull.y,abs(pull.x))*8.+broad.x*3.);
     let drag=drag_c*drag_c
         *smoothstep(.02,.07,reach)*(1.-smoothstep(.10,.21,reach))*smoothstep(0.,.05,local.z);
-    return crease+ankle*stack*stack*.0085*smoothstep(.2,.6,broad.y)+hang+drag*.0028;
+    let deep=bent*(1.-ridge)*(1.-ridge)*.85*smoothstep(.22,.62,broad.y)+ankle*(1.-stack)*(1.-stack)*.35;
+    return vec2f(crease+ankle*stack*stack*.0085*smoothstep(.2,.6,broad.y)+hang+drag*.0028,min(.7,deep));
 }
 // Where a coat is sewn together, and how the cloth lies next to it: the height
-// in metres and how dark the join is. `pixel` is how much cloth one covers.
-fn seams(local:vec3f,uv:vec2f,height:f32,sleeve:f32,pixel:f32)->vec2f {
+// in metres, how dark the join is and how much of its sky the cloth beside it
+// loses. `pixel` is how much cloth one covers.
+fn seams(local:vec3f,uv:vec2f,height:f32,sleeve:f32,pixel:f32)->vec3f {
     let x=abs(local.x);
     let y=local.y/height;
     let behind=smoothstep(.0,-.025,local.z)*smoothstep(.45,.47,y);
@@ -164,8 +168,10 @@ fn seams(local:vec3f,uv:vec2f,height:f32,sleeve:f32,pixel:f32)->vec2f {
     let pit=vec2f(x-.150,local.y-.745*height);
     let r=length(pit);
     let drag=fibres(vec2f(atan2(pit.y,pit.x)*3.1+sign(local.x)*3.+uv.x,r*5.+11.))*smoothstep(.015,.06,r)*exp(-r*7.);
-    return vec2f(dot(near,vec4f(.0011,.0011,.0009,.0007))*pucker+.0030*head+.0125*drag
-        -.0013*dot(line,vec4f(1.)),saturate(dot(line,vec4f(1.))));
+    // The sleeve stands out over the armhole and shades the coat beside it.
+    let under=.34*exp(-into*into/.00016)*step(into,0.)*shoulder;
+    return vec3f(dot(near,vec4f(.0011,.0011,.0009,.0007))*pucker+.0030*head+.0125*drag
+        -.0013*dot(line,vec4f(1.)),saturate(dot(line,vec4f(1.))),under);
 }
 // Warp over weft, with threads of uneven thickness. Returns the height of
 // the weave from zero to one and how much of it a pixel can still resolve.
@@ -194,10 +200,11 @@ fn spot(q:vec2f,at:vec2f,size:vec2f)->f32 {
 }
 // The nearest of a scatter of points: how far, and two numbers of its own.
 fn speck(q:vec2f)->vec3f {
-    let cell=floor(q);
+    // Nothing drawn round a point reaches further than half a cell.
+    let cell=floor(q-.5);
     var best=vec3f(9.,0.,0.);
-    for(var i=0;i<9;i++) {
-        let c=cell+vec2f(f32(i%3)-1.,f32(i/3)-1.);
+    for(var i=0;i<4;i++) {
+        let c=cell+vec2f(f32(i&1),f32(i>>1));
         let a=grain(c+.5); let b=grain(c.yx+47.5);
         let d=distance(q,c+.5+.7*vec2f(a-.5,b-.5));
         if d<best.x {best=vec3f(d,fract(a*7.31+b),fract(b*5.77+a));}
@@ -271,15 +278,17 @@ fn hand(skin:Skin,uv:vec2f,actor:u32,own:f32,pixel:f32)->Skin {
     return s;
 }
 // Shoulder to wrist, the arms mirror each other in the atlas as well.
-fn arm(skin:Skin,uv:vec2f,own:f32,pixel:f32)->Skin {
+fn arm(skin:Skin,uv:vec2f,local:vec3f,own:f32,pixel:f32)->Skin {
     let a=vec2f(abs(uv.x-.3805),uv.y);
-    let here=smoothstep(.150,.185,a.x)*(1.-smoothstep(.372,.384,a.x))*step(uv.y,.29);
+    // The back and the nape lie beside the arms in the photograph.
+    let here=smoothstep(.165,.215,abs(local.x))*(1.-smoothstep(.372,.384,a.x))*step(uv.y,.6);
     if here<=0. {return skin;}
     var s=skin;
     // The side that faces the sky has seen more sun than the side that rests
     // against the body, where the veins show.
-    let within=smoothstep(.178,.222,a.y)*(1.-.6*smoothstep(.245,.275,a.y))*here;
-    s.color*=mix(vec3f(.93,.885,.85),vec3f(1.05,1.06,1.07),within)*mix(1.,.93,own);
+    // The photograph is cut along the underside: both ends must agree.
+    let within=max(smoothstep(.178,.222,a.y)*(1.-.6*smoothstep(.245,.275,a.y)),.4-.4*smoothstep(.105,.135,a.y))*here;
+    s.color*=mix(vec3f(1.),mix(vec3f(.93,.885,.85),vec3f(1.05,1.06,1.07),within)*mix(1.,.93,own),here);
     let below=smoothstep(.265,.30,a.x);
     let bend=.010*(vec2f(fibres(uv*52.),fibres(uv*52.+7.))-.5);
     let web=abs(2.*fibres((a+bend)*vec2f(21.,64.)+5.3*own)-1.);
@@ -304,7 +313,13 @@ fn arm(skin:Skin,uv:vec2f,own:f32,pixel:f32)->Skin {
     s.oil*=1.-.8*elbow;
     return s;
 }
-fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
+// The photographs were lit until the pale faces nearly reached white and the
+// dark ones kept only their red. Bring both back to how much light skin returns.
+fn measured(photo:vec3f)->vec3f {
+    return vec3f(.70,.56,.50)*pow(max(photo,vec3f(1e-4)),vec3f(.84,.69,.63));
+}
+fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin {
+    let photo=measured(scan);
     let pixel=max(length(du),length(dv));
     let q=vec2f(uv.x,abs(uv.y-.518));
     let side=sign(uv.y-.518);
@@ -314,9 +329,15 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let head=smoothstep(.735,.775,uv.x)*(1.-smoothstep(.17,.20,q.y));
     let hands=step(.79,uv.y)*step(.35,uv.x)*step(uv.x,.775);
     // Skin is never one colour. Blood gathers where it is thin or cold.
-    let broad=fibres(uv*31.+11.*own);
-    let patchy=fibres(uv*84.+5.3);
-    let mottle=fibres(uv*240.+2.7);
+    // The photograph is cut across the back and arms, and a patch would end
+    // there in a line, so measure below the chin on the body itself.
+    let at=select(1.7*vec2f(local.y+.43*local.z,local.x+.71*local.z),uv,uv.x>.70);
+    let broad=fibres(at*31.+11.*own);
+    let patchy=fibres(at*84.+1.6*broad+5.3);
+    // From across the room the finest of it is narrower than a pixel.
+    let close=1.-smoothstep(.0012,.0028,pixel);
+    var mottle=.5;
+    if close>0. {mottle=mix(.5,fibres(at*240.+2.7),close);}
     let nose=spot(q,vec2f(.873,0.),vec2f(.013,.013));
     let cheek=spot(q,vec2f(.869,.057),vec2f(.019,.026))*(1.+.35*side*(twin-.5));
     let ear=spot(q,vec2f(.852,.146),vec2f(.034,.026));
@@ -332,7 +353,8 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let powder=select(.42*smoothstep(.2,.7,twin),0.,man)*head;
     blood*=1.-.6*powder;
     // Bring out the photograph's own creases, spots and hairs.
-    let soft=textureSampleGrad(albedo,tiles,uv,du*12.,dv*12.).rgb;
+    var soft=photo;
+    if close>0. {soft=mix(photo,measured(textureSampleGrad(albedo,tiles,uv,du*12.,dv*12.).rgb),close);}
     let raise=select(.42,.95,hands>0.)*(1.-.5*powder);
     var color=max(photo+(photo-soft)*raise,photo*.35);
     color*=mix(vec3f(1.),vec3f(.62,.52,.46),max(0.,sun))*(1.-.36*min(0.,sun));
@@ -341,7 +363,7 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let brow=spot(q,vec2f(.792,0.),vec2f(.024,.085));
     let jowl=smoothstep(.900,.950,uv.x)*(1.-smoothstep(.11,.16,q.y));
     color*=mix(vec3f(1.),vec3f(1.03,1.,.90),brow)*mix(vec3f(1.),vec3f(.93,.965,.99),jowl*(1.-chin));
-    color*=(1.+.15*(broad-.5))*mix(vec3f(1.03,1.,.94),vec3f(.985,1.,1.05),fibres(uv*17.+3.1*own));
+    color*=(1.+.15*(broad-.5))*mix(vec3f(1.03,1.,.94),vec3f(.985,1.,1.05),fibres(at*17.+3.1*own));
     // Tired under the eyes, more on some than on others.
     color*=mix(vec3f(1.),vec3f(.80,.74,.80),under*(.40+.55*twin)*(1.-.5*powder));
     var height=0.;
@@ -417,8 +439,10 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let wet=exp(-rw*rw)*smoothstep(.8385,.842,uv.x);
     color=mix(color,color*vec3f(1.10,.72,.70),wet*.6);
     oil+=1.5*wet;
-    if hands>0. {return hand(Skin(color,oil,height),uv,actor,own,pixel);}
-    return arm(Skin(color,oil,height),uv,own,pixel);
+    let skin=Skin(color,oil,height);
+    if pixel>.005 {return skin;}
+    if hands>0. {return hand(skin,uv,actor,own,pixel);}
+    return arm(skin,uv,local,own,pixel);
 }
 // Pores and wrinkles are in the photograph too. Raise them where a pixel is
 // finer than they are, or they would shimmer. `height` adds the drawn relief.
@@ -547,7 +571,7 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
     if cloth.params.w==20. {
         // The opening is shortened where hair grows. Roots stain the skin.
         let roots=smoothstep(.04,.96,2.-2.*length(v.params.xyz));
-        let skin=complexion(tex.rgb,v.uv,actor,du,dv);
+        let skin=complexion(tex.rgb,v.uv,v.local,actor,du,dv);
         flesh=Flesh(normalize(v.params.xyz),max(v.params.w,.8*roots),normalize(v.n),skin.oil*(1.-roots));
         let photo=tex.rgb;
         tex=vec4f(skin.color,1.);
@@ -578,7 +602,9 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
             yarn=yarns(v.uv,du,dv);
             let sewn=seams(v.local,v.uv,v.tint.w,v.satin,max(length(dp),length(dq)));
             joined=near*sewn.y;
-            height=near*(folds(v.local,v.uv,v.tint.w)+sewn.x)+yarn.x*yarn.y*.00009;
+            let fold=folds(v.local,v.uv,v.tint.w);
+            height=near*(fold.x+sewn.x)+yarn.x*yarn.y*.00009;
+            cut.closed=1.-(1.-cut.closed)*(1.-near*fold.y)*(1.-near*sewn.z);
         }
         v.satin=0.;
         n=relief(n,height,dp,dq);
@@ -588,12 +614,15 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         let coiled=v.uv.x-8.*floor(v.uv.x*.125)>=6.;
         strand=Strand(normalize(v.params.xyz),v.params.w,tex.r,tex.g,v.uv.y,select(1.,.13,coiled));
         v.params=cloth.params;
-        // Round the lock, so that it turns from the light at both edges.
-        let across=fract(v.uv.x)-.5;
+        // Round the lock, and each bundle in it, so that they turn from the
+        // light at both edges.
+        let across=(fract(v.uv.x)-.5)*.6+(tex.b-.5)*1.6;
         let side=cross(strand.along,normalize(v.n));
-        var out=normalize(v.n);
-        if dot(out,f.eye_time.xyz-v.p)<0. {out=-out;}
-        n=normalize(out+side*across*.55);
+        // A lock just past the horizon still faces the sky and not the floor.
+        // Turn it as far as the edge of the head, never over.
+        let toward=normalize(f.eye_time.xyz-v.p);
+        let skin=normalize(v.n);
+        n=normalize(skin-toward*min(0.,dot(skin,toward)-.05)+side*across*.55);
     }
     let cosmetic=v.params.w==26. || v.params.w==27.;
     let lock=v.local.x*546.+v.local.y*94.+v.local.z*310.;

@@ -1,6 +1,6 @@
 // Filmed weather: optical rain streaks, swaying far veils, splash crowns,
 // raindrop ripples on puddles & river, glass rivulets, gradual wet darkening,
-// tumbling snowflakes, snow settling + footprints, shared gusts, and lightning.
+// tumbling snowflakes, snow settling, shared gusts, and lightning.
 // Every entry point early-outs on uniform scalars so dry weather costs nothing.
 
 // Bit 0 of f.storm[2].y = ballroom ceiling removed; bit 1 = pavilion canopy unfurled.
@@ -95,8 +95,10 @@ fn weather_sway(style:u32,p:vec3f,local:vec3f,uv:vec2f,finish:vec4f,c0:vec3f,c2:
     // Pergola wisteria leaves & garden foliage on the terrace.
     if (style==113u || style==114u || style==148u) && p.z<-8.0 {
         let flutter=sin(t*4.2+p.x*2.3+p.y*1.9+p.z*2.1);
-        let push=gust*(.009*(.55+.45*flutter));
-        return vec3f(push.x,0.,push.y);
+        // Loose leaves on the paving stay put, but the wind gets under one end.
+        let loose=1.-smoothstep(.03,.09,p.y);
+        let push=gust*(.009*(.55+.45*flutter)*(1.-.85*loose));
+        return vec3f(push.x,loose*uv.y*uv.y*min(.018,.0024*speed)*saturate(flutter),push.y);
     }
     return vec3f(0.);
 }
@@ -191,33 +193,6 @@ fn wet_surface(p:vec3f,n:vec3f,base:vec3f,rough:f32,exposed:f32)->WetCoat {
     let dark=base*mix(vec3f(1.),vec3f(.43,.46,.51),soak*.86);
     let gloss=mix(rough,min(rough,.11+.13*(1.-up)),soak*.88);
     return WetCoat(dark,gloss);
-}
-
-// Snow footprints carved into settled snow: depressed sole/heel oval with a
-// subtle pushed rim around the tread. Zero cost when no footprints exist.
-fn snow_footprint(p:vec2f)->vec2f {
-    if f.prints[0].w<=0. || f.weather.y<=.05 {return vec2f(0.);}
-    var press=0.;
-    var rim=0.;
-    for(var i=0u;i<24u;i++) {
-        let fp=f.prints[i];
-        if fp.w<=0. {break;}
-        let d=p-fp.xy;
-        if dot(d,d)>.12 {continue;}
-        let s=sin(fp.z);
-        let c=cos(fp.z);
-        // Local shoe frame: x across sole, y forward along foot.
-        let q=vec2f(d.x*c-d.y*s,d.x*s+d.y*c);
-        // Forefoot + heel capsule with narrow arch waist.
-        let fore=length((q-vec2f(0.,.055))/vec2f(.054,.082));
-        let heel=length((q-vec2f(0.,-.078))/vec2f(.044,.054));
-        let shoe=min(fore,heel);
-        let dent=(1.-smoothstep(.76,1.04,shoe))*fp.w;
-        let bank=(smoothstep(.88,1.12,shoe)*(1.-smoothstep(1.12,1.52,shoe)))*fp.w;
-        press=max(press,dent);
-        rim=max(rim,bank);
-    }
-    return vec2f(press,rim);
 }
 
 // Settled snow on outdoor ledges, railings, planters, tables, fountain rims,

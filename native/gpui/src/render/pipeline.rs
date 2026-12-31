@@ -450,6 +450,8 @@ fn world_source() -> String {
             "\n",
             include_str!("rime.wgsl"),
             "\n",
+            include_str!("traces.wgsl"),
+            "\n",
             include_str!("singe.wgsl"),
             "\n",
             include_str!("plume.wgsl"),
@@ -876,6 +878,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
             &[
                 ("person", true),
                 ("worked", false),
+                ("human", true),
                 ("cast_body", false),
                 ("designed", false),
                 ("use_ggx", false),
@@ -884,6 +887,9 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 ("car_coat", false),
             ],
         ));
+        // tullePixel always sets lit.params.w = 24. (veil mesh), so hair (22),
+        // satin (23), wool/velvet (25/29) and cut.closed are unreachable.
+        fn_u32s.push(("radiance", &[("style", 24)]));
     } else if is_room {
         if core {
             fn_bools.push((
@@ -1477,7 +1483,7 @@ impl Pipelines {
         );
         // Bindings 3 and 4 pack (marble, loom) and (cleft, scratches) into 2-layer
         // arrays so `[common, glass]` stays within the default 16 fragment textures.
-        // Bindings 7..=20 keep their numbers so downstream shaders need not shift.
+        // Bindings 7..=21 keep their numbers so downstream shaders need not shift.
         let common = layout_indexed(
             d,
             "Stage",
@@ -1511,6 +1517,7 @@ impl Pipelines {
                     ),
                 ),
                 (20, sampled),
+                (21, uniform),
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);

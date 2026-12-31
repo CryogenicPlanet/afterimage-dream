@@ -357,6 +357,7 @@ impl Hotel {
         if w.environment.mezzanine {
             crate::mezzanine::build(&mut h);
         }
+        h.apply_party_chair_pulls();
         h.wings(w.balcony);
         h.dress(d);
         h.partition(&w.cuts);

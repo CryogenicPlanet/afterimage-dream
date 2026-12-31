@@ -51,6 +51,7 @@ fn air(v: &View) -> impl Fn(Vec3) -> Vec3 {
         .zip(&v.present[1..])
         .filter(|(m, here)| **here && m.gait > 0.1 && m.pos.distance(bride) < 3.)
         .map(|(m, _)| (m.pos, 1.3 * m.gait * Vec2::from_angle(-m.yaw).perp()))
+        .chain(v.wearer.map(|w| (w.eye.xz(), 1.3 * w.velocity)))
         .collect();
     let wings: Vec<_> = v.venue.dragons.iter().map(|d| xz(d.p, 2.4)).collect();
     let (blast, time, rain) = (v.radiance.0, v.time, v.rain);

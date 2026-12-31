@@ -478,6 +478,11 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
             }
         }
     }
+    // Where somebody has just walked, the nap lies the way they went.
+    let tread = trodden(v.p, pixel);
+    let fresh = (1. - smoothstep(-.008, .010, tread.edge)) * exp(-tread.age / 45.);
+    lay = mix(lay, tread.toes, .9 * fresh);
+    print_press = max(print_press, fresh);
     lay = lay * inverseSqrt(max(1e-6, dot(lay, lay)));
 
     // 4. Discrete Axminster wool tuft grid (248 warp x 216 weft tufts per metre).
@@ -503,6 +508,7 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
     let luma = dot(col, vec3f(.2126, .7152, .0722));
     let dusty_wool = vec3f(luma) * vec3f(1.10, .92, .90) + vec3f(.0042, .0024, .0026);
     col = mix(col, dusty_wool, .17 * wear);
+    col *= 1. - .48 * wet_print(tread, v.p, pixel);
 
     // 6. Broad silky cut-pile shading (with-nap lighter / against-nap deeper).
     let view_xz = view.xz * inverseSqrt(max(1e-6, dot(view.xz, view.xz)));
@@ -536,6 +542,8 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
     // 8. Macro undulation + thick bound-edge bevel + close-up tufts with real self-shadowing.
     let und = axm_undulation(p, edge_m);
     var n = face + vec3f(und.x, 0., und.y) + vec3f(lay.x, 0., lay.y) * (.13 + .06 * print_press);
+    let dented = dent(tread, .007, pixel).slope * (.22 * exp(-tread.age / 45.));
+    n += vec3f(dented.x, 0., dented.y);
     var shade = 1.;
     var tuft_h = .65;
 

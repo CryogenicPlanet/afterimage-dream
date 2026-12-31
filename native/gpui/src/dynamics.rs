@@ -3,7 +3,7 @@
 mod carry;
 #[cfg(test)]
 mod carry_tests;
-mod characters;
+pub(crate) mod characters;
 mod doorway;
 pub(crate) mod facets;
 pub(crate) mod loose;
@@ -190,6 +190,8 @@ pub struct Stand {
     key: i32,
     handle: i32,
     life: f32,
+    /// A blast blew the candles out.
+    out: bool,
 }
 impl Stand {
     pub fn solid(p: Vec2) -> Solid {
@@ -207,6 +209,7 @@ impl Stand {
             key: handle,
             handle,
             life: 12.,
+            out: false,
         }
     }
     fn remove(self, engine: &Physics) {
@@ -214,6 +217,27 @@ impl Stand {
         for c in self.pieces {
             engine.remove(c.id);
         }
+    }
+    /// The tips of its flames, while it stands and burns.
+    pub(crate) fn flames(&self) -> impl Iterator<Item = Vec3> + '_ {
+        let lit = if self.pieces.is_empty() && !self.out { 5 } else { 0 };
+        (0..lit).map(|j| {
+            let [x, y, z, _] = dream_scenery::wick(j).unwrap();
+            self.pose.transform_point3(vec3(x, y + 0.037, z))
+        })
+    }
+    /// Puts out the flames that `near` accepts, and says where they were.
+    pub(crate) fn blow_out(&mut self, near: impl Fn(&Vec3) -> bool) -> Vec<Vec3> {
+        let mut wicks: Vec<_> = self.flames().collect();
+        if self.life > 0. {
+            let tip = |p: &Piece| p.pose.transform_point3(Vec3::Y * p.height * 0.5);
+            wicks.extend(self.pieces.iter().map(tip));
+        }
+        wicks.retain(near);
+        if !wicks.is_empty() {
+            (self.out, self.life) = (true, 0.);
+        }
+        wicks
     }
     fn mounted_taper(&self, socket: i32) -> (Mat4, f32) {
         let [x, y, z, h] = dream_scenery::wick(socket).unwrap();
@@ -259,9 +283,7 @@ impl Stand {
     fn draw(&self, b: &mut Batch, points: &mut Vec<LightPoint>) {
         if self.pieces.is_empty() {
             b.asset("candelabra", 1, self.pose);
-            for j in 0..5 {
-                let [x, y, z, _] = dream_scenery::wick(j).unwrap();
-                let tip = self.pose.transform_point3(vec3(x, y + 0.037, z));
+            for tip in self.flames() {
                 points.push(LightPoint::new(tip, vec3(0.34, 0.128, 0.055), 0.257));
             }
         } else {

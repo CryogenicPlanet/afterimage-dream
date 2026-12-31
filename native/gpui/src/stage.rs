@@ -110,10 +110,13 @@ pub struct View<'a> {
     pub hand: Option<(&'a crate::equipment::Equipment, f32, f32)>,
     pub cast: [Motion; CAST],
     pub visitors: Vec<Visitor>,
+    /// The body behind the camera.
+    pub wearer: Option<crate::wardrobe::wearer::Wearer>,
     pub show: Performance,
     pub dark: bool,
     pub snow: f32,
     pub frost: [crate::precipitation::reach::Front; 2],
+    pub traces: Option<Box<crate::game::traces::Sheet>>,
     pub rain: f32,
     pub storm: crate::precipitation::storm::StormFrame,
     pub disturbance: Option<Cow<'a, [[f32; 4]]>>,
@@ -139,6 +142,7 @@ impl View<'_> {
             venue: Cow::Borrowed(self.venue.as_ref()),
             environment: Cow::Borrowed(self.environment.as_ref()),
             disturbance: self.disturbance.as_deref().map(Cow::Borrowed),
+            traces: self.traces.clone(),
             basin: self.basin.as_deref().map(Cow::Borrowed),
             liquid: self.liquid.as_ref().map(|(l, f)| (Cow::Borrowed(l.as_ref()), *f)),
             foreground: self.foreground.clone(),
@@ -245,39 +249,7 @@ impl View<'_> {
         };
         let black = Paint::new(0x151321, 0.33, 0.21, 0., 0.);
         match kind {
-            Held::Bouquet => {
-                let green = Paint::plain(0x3f6548);
-                disc(outfit, Vec3::ZERO, 0.028, 0.266, green);
-                for j in 0..12 {
-                    let p = radial(j as f32 * 2.4) * 0.086;
-                    outfit.rod(
-                        base.transform_point3(vec3(0., 0.01, 0.)),
-                        base.transform_point3(p + Vec3::Y * 0.15),
-                        0.004,
-                        green,
-                    );
-                }
-                disc(outfit, Vec3::Y * 0.025, 0.032, 0.12, IVORY);
-                for y in [-0.039, 0.087] {
-                    disc(outfit, Vec3::Y * y, 0.033, 0.009, GOLD);
-                }
-                outfit.flowers(
-                    base * Mat4::from_translation(Vec3::Y * 0.126),
-                    0.137,
-                    49,
-                    21,
-                );
-                // The ties stay on the stem as the wrist turns, but the
-                // two satin tails hang under their knots.
-                let down = base.inverse().transform_vector3(Vec3::NEG_Y).normalize();
-                let hang = Quat::from_rotation_arc(Vec3::NEG_Y, down);
-                let size = vec3(0.022, 0.237, 0.009);
-                for side in [-1., 1.] {
-                    let knot = vec3(side * 0.034, -0.0195, -0.009);
-                    let mid = knot + down * (0.5 * size.y);
-                    outfit.put(Shape::Block, base * transform(mid, size, hang), IVORY);
-                }
-            }
+            Held::Bouquet => outfit.bouquet(base, actor_time),
             Held::Camera => {
                 outfit.asset(
                     "rangefinder",

@@ -48,7 +48,10 @@ fn crown(m: &mut Model, rng: &mut Random, c: V, size: f32, count: usize) {
         let start = c + d * (rng.span(0.1, 0.9) * size) + V::Y * r;
         m.mapped(DROP, 5, 4, true, |u, t| {
             let (b, a) = (PI * (t - 0.5)).sin_cos();
-            (start + (radial(u * TAU) * a + V::Y * (b * 1.3)) * r, [phase, size])
+            (
+                start + (radial(u * TAU) * a + V::Y * (b * 1.3)) * r,
+                [phase, size],
+            )
         });
     }
 }
@@ -92,7 +95,12 @@ fn bowl(m: &mut Model, r: f32, y: f32, lobes: f32) {
     let beads = (r * 74.) as usize;
     for i in 0..if m.distant { 0 } else { beads } {
         let d = radial(TAU * i as f32 / beads as f32);
-        m.oval(WET, d * (r * 0.948) + V::Y * (y - 0.062), V::splat(0.0125), 7);
+        m.oval(
+            WET,
+            d * (r * 0.948) + V::Y * (y - 0.062),
+            V::splat(0.0125),
+            7,
+        );
     }
 }
 
@@ -159,7 +167,9 @@ fn stem(m: &mut Model) {
             let a = u * TAU;
             let (r, y) = turned(profile, t);
             // Leaves wrap the swelling of the baluster.
-            let inside = ((y - carve[0]) / 0.03).min((carve[1] - y) / 0.05).clamp(0., 1.);
+            let inside = ((y - carve[0]) / 0.03)
+                .min((carve[1] - y) / 0.05)
+                .clamp(0., 1.);
             let leaf = (4. * a).sin().abs().sqrt() * 0.022 - 0.006 * (28. * a).cos().abs();
             radial(a) * (r + leaf * inside) + V::Y * y
         });
@@ -233,7 +243,13 @@ fn stem(m: &mut Model) {
         PIPE,
         V::Y * 1.75,
         20,
-        &[(0.044, 0.), (0.044, 0.01), (0.036, 0.016), (0.03, 0.018), (0., 0.014)],
+        &[
+            (0.044, 0.),
+            (0.044, 0.01),
+            (0.036, 0.016),
+            (0.03, 0.018),
+            (0., 0.014),
+        ],
     );
 }
 
@@ -287,7 +303,11 @@ pub(crate) fn fountain(m: &mut Model, seed: u32, f: Form, gravity: f32) {
     m.solid(V::Y * 1.296, v(0.78, 0.84, 0.78));
     basin(m, &mut rng);
     stem(m);
-    let tiers = [(f.width * 0.5 - 0.116, 0.288), (0.704, 0.971), (0.373, 1.57)];
+    let tiers = [
+        (f.width * 0.5 - 0.116, 0.288),
+        (0.704, 0.971),
+        (0.373, 1.57),
+    ];
     let mut impacts = [0.85, 0.529, 0.234];
     for i in 1..3 {
         let (r, y) = tiers[i];
@@ -331,20 +351,19 @@ pub(crate) fn fountain(m: &mut Model, seed: u32, f: Form, gravity: f32) {
             (radial(u * TAU) * x + V::Y * y, [u * r * TAU, x - impact])
         });
     }
-    for j in 0..13 {
+    for j in 0..19 {
         let d = radial(j as f32 * 2.39996);
         let high = rng.span(0.29, 0.59);
         let mouth = d * 0.029 + V::Y * 1.768;
         if gravity < 0.16 {
             let rise = (19.62 * high).sqrt();
-            let path = |t: f32| {
-                mouth + d * (0.5 * t) + V::Y * (rise * t - 4.905 * gravity * t * t)
-            };
+            let path = |t: f32| mouth + d * (0.5 * t) + V::Y * (rise * t - 4.905 * gravity * t * t);
             pearls(m, &mut rng, path, 36);
             continue;
         }
         let reach = rng.span(0.10, 0.261);
-        let p = spout(m, mouth, d, reach, high, 1.57, 0.0085, j as f32, gravity);
+        let thick = rng.span(0.006, 0.0135);
+        let p = spout(m, mouth, d, reach, high, 1.57, thick, j as f32, gravity);
         crown(m, &mut rng, p, 0.045, 9);
     }
     for j in 0..f.repeat {
