@@ -1372,7 +1372,7 @@ impl Hotel {
                 let y = base.y + height * t;
                 let drift = vec3(-0.08 * t, 0., 0.04 * (k as f32 * 1.9).sin() * t);
                 let size = spread * (0.68 + 0.75 * t);
-                let alpha = 0.25 * (1.0 - 0.52 * t);
+                let alpha = 0.19 * (1.0 - 0.50 * t);
                 let yaw = k as f32 * 0.85 + seed_base * 6.0;
                 let q = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(FRAC_PI_2);
                 self.room.put(
@@ -1396,14 +1396,14 @@ impl Hotel {
             h.asset("runner", 0, at(vec3(20.65, 0., 0.4), 0.) * cut);
         });
         // Warm Art Deco alabaster ceiling pendants along the suites gallery so the floor,
-        // runner, benches, luggage and cream ceiling carry genuine warm bounce light.
-        let frosted = Paint::new(0xffe1b0, 0.34, 0.08, 0.9, 4.);
+        // runner, benches, luggage and cream ceiling carry genuine warm night bounce light.
+        let frosted = Paint::new(0xffe1b0, 0.34, 0.08, 0.55, 4.);
         for &(x, z, power) in &[
-            (19.6, -4.1, 6.2_f32),
-            (19.6, 0.5, 6.2_f32),
-            (19.6, 5.1, 6.2_f32),
-            (14.5, -1.8, 4.4_f32),
-            (14.5, 2.8, 4.4_f32),
+            (19.6, -4.1, 3.3_f32),
+            (19.6, 0.5, 3.3_f32),
+            (19.6, 5.1, 3.3_f32),
+            (14.5, -1.8, 2.1_f32),
+            (14.5, 2.8, 2.1_f32),
         ] {
             let drop = 3.92;
             self.room.disc(vec3(x, 4.94, z), 0.11, 0.04, GOLD);
@@ -1420,13 +1420,14 @@ impl Hotel {
                 0.72,
             );
         }
-        // The lamps on the two hall tables light their marble tops, legs and floor below.
+        // The lamps on the two hall tables light their marble tops, legs and floor below
+        // without blowing out the silk damask behind the shade.
         for (p, pull) in [
-            (vec3(12.68, 1.24, 8.63), vec3(0., -0.08, -0.08)),
-            (vec3(23.60, 1.24, -0.13), vec3(-0.10, -0.08, 0.)),
+            (vec3(12.68, 1.24, 8.63), vec3(0., -0.14, -0.14)),
+            (vec3(23.60, 1.24, -0.13), vec3(-0.18, -0.14, 0.)),
         ] {
-            self.light(p, 1.15);
-            self.lamp(p + pull, WARM * 3.1, Vec3::ZERO, 5.4, 0.36);
+            self.light(p, 0.95);
+            self.lamp(p + pull, WARM * 1.25, Vec3::ZERO, 4.6, 0.34);
         }
         // Two cases stand ready by the door of 302, one of them on the bench.
         for (seed, p, turn) in [
@@ -1484,10 +1485,10 @@ impl Hotel {
         // Warm desk banker's lamp on the valet podium and an industrial wall bulkhead lamp
         // on the north brick apron so the lower-left garage entrance is warmly lit, not a void.
         self.lamp(
-            vec3(4.92, 1.35, 9.66),
-            vec3(4.2, 2.85, 1.45),
+            vec3(4.92, 1.35, 9.68),
+            vec3(2.45, 1.72, 0.90),
             vec3(-0.32, -0.86, 0.38),
-            6.4,
+            6.0,
             0.34,
         );
         self.room
@@ -1496,9 +1497,9 @@ impl Hotel {
             .oval(vec3(3.65, 2.52, 9.25), vec3(0.085, 0.062, 0.055), BULB);
         self.lamp(
             vec3(3.65, 2.44, 9.42),
-            vec3(3.6, 2.65, 1.65),
+            vec3(3.2, 2.35, 1.45),
             vec3(0., -0.55, 0.83),
-            7.4,
+            7.2,
             0.42,
         );
         for (j, x) in [1.2, 2.05].into_iter().enumerate() {
