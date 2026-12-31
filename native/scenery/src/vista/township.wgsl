@@ -154,6 +154,15 @@ fn facade_line(d:f32,r:f32,aa:f32)->f32 {
 // One inside the edge, falling to zero across the arris.
 fn proud(d:f32,aa:f32)->f32 {return 1.-smoothstep(-.014-aa,aa,d);}
 fn boxed(q:vec2f,half:vec2f)->f32 {return max(abs(q.x)-half.x,abs(q.y)-half.y);}
+// The grain of stone, plaster and mortar, p in metres. It has two scales and
+// is turned off the courses, or it would show its own grid up close.
+fn gritty(p:vec2f,pixel:f32)->f32 {
+    let far=smoothstep(.010,.040,pixel);
+    if far>=1. {return .5;}
+    let q=mat2x2f(.82,.57,-.57,.82)*p;
+    let near=1.-smoothstep(.003,.010,pixel);
+    return mix(mix(fibres(q*37.),fibres(q.yx*121.),.5*near),.5,far);
+}
 
 // Preserve the original room IDs across edits, reflections and level of detail.
 fn bay_id(v:Varying,cell:vec2f,side:bool)->vec2f {
@@ -308,10 +317,19 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
             let r=grain(vec2f(seat,id.y+4.));
             let top=min(boxed(vec2f(x,g.y-.75),vec2f(.29,.018)),boxed(vec2f(x,g.y-.38),vec2f(.02,.38)));
             let sway=.02*sin(f.eye_time.w*(.5+r)+r*31.);
-            let head=length(vec2f(x-.22+sway,g.y-1.22))-.10;
-            let torso=length(vec2f((x-.23+.6*sway)*1.1,max(0.,abs(g.y-.86)-.10)))-.165;
-            let body=select(1.,min(head,torso),r>.42);
-            colour=mix(colour,vec3f(.030,.022,.019)*(.5+2.*glow),proud(min(top,body),aa)*seen);
+            // Shoulders slope to the neck, one hand is at the glass.
+            let at=vec2f(x-.25+.6*sway,g.y);
+            let coat=.045+(.075+.05*smoothstep(.62,.93,g.y))*(1.-smoothstep(.93,1.07,g.y));
+            let torso=max(abs(at.x)-coat,max(.50-g.y,g.y-1.13));
+            let arm=min(capsule(at,vec2f(-.12,.93),vec2f(-.17,.74),.040),capsule(at,vec2f(-.17,.74),vec2f(-.30,.83),.030));
+            let body=select(1.,min(torso,arm),r>.42);
+            let head=select(1.,length(vec2f(at.x+.4*sway+.015,(g.y-1.21)*.80))-.082,r>.42);
+            let hair=max(head-.010,max(.080-length(vec2f(at.x+.4*sway+.055,(g.y-1.165)*.80)),1.15-g.y));
+            let cloth=mix(vec3f(.026,.021,.022),mix(vec3f(.075,.014,.014),vec3f(.022,.030,.045),step(.72,r)),step(.56,r));
+            colour=mix(colour,cloth*(.5+2.*glow),proud(body,aa)*seen);
+            colour=mix(colour,vec3f(.23,.13,.085)*(.3+1.1*glow),proud(head,aa)*seen);
+            colour=mix(colour,vec3f(.020,.013,.010)*(.5+2.*glow),proud(hair,aa)*seen);
+            colour=mix(colour,vec3f(.030,.022,.019)*(.5+2.*glow),proud(top,aa)*seen);
             let candle=vec2f(x+.08,g.y-.83);
             colour+=seen*vec3f(1.,.52,.17)*exp(-1100.*dot(candle,candle)/(1.+900.*aa*aa))/(1.+900.*aa*aa)*2.4;
         }
@@ -529,7 +547,7 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
 
     // Weather. Rain runs from every ledge, soot gathers where it cannot reach,
     // and damp climbs from the pavement.
-    let grit=mix(.5,fibres(vec2f((v.uv.x-.5)*span,height)*vec2f(37.,41.)+house*3.),1.-smoothstep(.010,.040,pixel));
+    let grit=gritty(vec2f((v.uv.x-.5)*span,height)+house*.08,pixel);
     let cloud=fibres(vec2f((v.uv.x-.5)*span*.9,height*.62)+house*7.7);
     let wash=fibres(vec2f((v.uv.x-.5)*span*7.3+house.x,height*.45));
     let runs=smoothstep(.46,.86,wash)*mix(.5,fibres(vec2f((v.uv.x-.5)*span*19.,height*.8)+house),nearby);
@@ -1127,7 +1145,7 @@ fn moulding(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Tow
     let side=.5*span-abs(q.x);
     var pigment=base;
     var h=0.;
-    let grit=mix(.5,fibres(q*vec2f(43.,39.)+v.params.z*7.),1.-smoothstep(.010,.040,pixel));
+    let grit=gritty(q+v.params.z*.2,pixel);
     let cloud=fibres(vec2f(q.x*1.1,y*1.7)+v.intrinsic.xz*.37+v.params.z*19.);
     let runs=fibres(vec2f(q.x*7.7+v.params.z*61.,y*.9));
     if kind==4. && !flat {
@@ -1665,10 +1683,7 @@ fn embankment(v:Varying,p:vec2f,base:vec3f,n:vec3f,pixel:f32)->vec3f {
     let pillow=smoothstep(0.,.055,margin);
     let tone=grain(id);
     let cloud=fibres(p*1.35+id*.13);
-    // Two scales, turned off the courses, or the grit shows its own grid.
-    let near=1.-smoothstep(.004,.012,pixel);
-    let g=mat2x2f(.82,.57,-.57,.82)*p;
-    let grit=mix(.5,mix(fibres(g*31.),fibres(g.yx*83.),.5*near),1.-smoothstep(.010,.040,pixel));
+    let grit=gritty(p,pixel);
     let runs=fibres(vec2f(p.x*6.7,p.y*.5));
     var pigment=base*(.62+.44*tone+.30*cloud)*(1.+.36*(grit-.5));
     pigment*=1.-.30*smoothstep(.5,.86,runs);
@@ -1764,7 +1779,7 @@ fn setts(v:Varying,n:vec3f,pixel:f32,along:vec2f,bank:f32)->Town {
     let gap=mix(.27,smoothstep(-.02,.05+aa*9.,corner),fine)*(1.-kerb);
     // Wheel ruts, settled trenches and one replaced patch in twenty.
     let settle=fibres(p*.41+5.)*.46+fibres(p*1.13+17.)*.36+fibres(p*3.1)*.18;
-    let grit=mix(.5,fibres(p*61.),1.-smoothstep(.006,.024,pixel));
+    let grit=gritty(p,pixel);
     var pigment=mix(vec3f(.090,.088,.095),vec3f(.205,.180,.155),a*a);
     pigment=mix(pigment,vec3f(.150,.092,.076),step(.88,b));
     pigment=mix(pigment,mix(vec3f(.215,.200,.175),vec3f(.30,.275,.235),a),promenade);
@@ -1774,7 +1789,9 @@ fn setts(v:Varying,n:vec3f,pixel:f32,along:vec2f,bank:f32)->Town {
     var bunch=vec2f(0.);
     if bunched>0. {
         let arc=vec2f(sx*.37,(p.y+sag)/size.y*.67);
-        bunch=(vec2f(fibres(arc),fibres(arc+31.))-.5)*bunched;
+        let few=1.-smoothstep(.45*size.y,1.1*size.y,pixel);
+        bunch=(vec2f(fibres(arc),fibres(arc+31.))-.5)*(1.-.6*few);
+        bunch=(bunch+(vec2f(fibres(arc*2.4+7.),fibres(arc*2.4+53.))-.5)*few)*bunched;
         pigment*=1.+.55*bunch.x;
     }
     // A century of traffic: soot under the walls, spilt oil, chewed gum and a
