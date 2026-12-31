@@ -927,7 +927,7 @@ fn canopy(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
 }
 // Light from the whole sky on a slope, as mountain_light sees it.
 fn country_sky(n:vec3f,view:vec3f)->vec3f {
-    let above=overhead()*3.;
+    let above=overhead()*mix(5.4,3.,f.air.x);
     let turned=saturate(.42-.58*dot(n.xz,normalize(view.xz)));
     let back=heavens(normalize(vec3f(-view.x,.10,-view.z)))*turned*(1.-.75*f.air.x);
     return (above*(.45+.75*n.y)+back*.85)*(1.9-.9*f.air.x);
