@@ -25,7 +25,7 @@ impl Hotel {
             self.fixture("planter", p, Access::Movable, |h| {
                 h.asset("planter", (j % 5) as u32, at(p, x));
                 h.room.planting(at(p + Vec3::Y * 0.66, x), 0.4, j * 5 + 3);
-                h.room.litter(p, 0.42, 0.95, 14, j);
+                h.room.litter(p, 0.42, 1.05, 26, j);
             });
         }
     }
@@ -47,10 +47,14 @@ impl Hotel {
                 self.asset("lantern", 0, at(xz(post, RAIL), 0.));
                 self.light(xz(post, 1.24), 0.85);
             }
-            // The wind sweeps leaves against the bottom bar.
+            // The wind sweeps leaves against the bottom bar. They lie deep in a
+            // few places and leave others bare.
             let inward = vec2(-step.y, step.x).normalize() * 0.13;
-            let drift = xz(post + step * hash(k * 3 + a.x as usize) + inward, 0.);
-            self.room.litter(drift, 0., 0.24, 3, k * 11 + 7);
+            let pick = k * 13 + a.x as usize;
+            for i in 0..1 + (6. * hash(pick).powi(2)) as usize {
+                let drift = xz(post + step * hash(pick + 3 * i + 1) + inward, 0.);
+                self.room.litter(drift, 0., 0.26, 4, (k + 97 * i) * 11 + 7);
+            }
         }
     }
 
