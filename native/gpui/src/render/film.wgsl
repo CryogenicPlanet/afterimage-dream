@@ -2,8 +2,8 @@
 // All optical effects are in linear scene colour and stay behind the GPUI.
 @group(0) @binding(0) var hdr:texture_2d<f32>;
 @group(0) @binding(1) var bilinear:sampler;
-// `finish.x` is the finish as a whole, 0 or 1: the night grade, bloom and colour
-// fringes. Without it the picture is only exposed and printed.
+// `finish.x` is the night grade, 0 or 1. Without the finish `optics` is 0 as well,
+// and the picture is only exposed and printed.
 struct Print { exposure: vec4f, optics: vec4f, stock: vec4f, finish: vec4f }
 @group(0) @binding(2) var<uniform> settings:Print;
 @group(0) @binding(9) var spikes:texture_2d<f32>;
@@ -421,11 +421,6 @@ fn finish_tone(x:vec3f,sat:f32)->vec3f {
     let tint=select(vec3f(.0,.00074,.0023),vec3f(.0,.00074,.0023)*(1.-.85*camera.air.x),camera.air.x>0.);
     return mix(vec3f(lx),x,sat)+tint*toe;
 }
-// How far the finish goes. Slight at the reception, more in every dream below it
-// and while the Architect rewrites the room.
-fn dreaming()->f32 {
-    return settings.finish.x*(1.+.40*min(camera.scene.x,3.)+.55*min(camera.flux.x,1.));
-}
 // A night print. What the lamps don't reach sinks into velvet and turns towards
 // indigo, stone and plaster go with it, lamplight goes to amber, wine red stays
 // wine red and green goes to emerald. Faces and flames keep their brightness.
@@ -593,7 +588,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     let radial=dot(o,o);
     let reading=textureLoad(metered,vec2i(0),0);
     let edge=camera.scene.w;
-    var uv=lens_warp(v.uv,reading.z);
+    var uv=lens_warp(v.uv);
     var crossing=0.;
     if edge>0. {
         // A ripple travels out from the face you approached. It converges

@@ -160,6 +160,8 @@ pub enum ArtStyle {
 #[serde(default, deny_unknown_fields)]
 pub struct Lens {
     pub style: ArtStyle,
+    /// How strongly the glass splits colours. The dream multiplies it, see
+    /// `dispersion` in render/mod.rs.
     pub prism: f32,
     pub stars: f32,
     pub bloom: f32,
@@ -170,8 +172,8 @@ impl Default for Lens {
     fn default() -> Self {
         Self {
             style: ArtStyle::Natural,
-            prism: 0.,
-            stars: 0.,
+            prism: 1.,
+            stars: 1.,
             bloom: 1.,
             contrast: 1.,
             grain: 1.,

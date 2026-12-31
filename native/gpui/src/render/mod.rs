@@ -187,6 +187,14 @@ enum Finish {
     Soft,
 }
 
+/// How far the glass has come loose from reality. 1 on a quiet evening in the
+/// waking world, more with every dream below it, and a surge while the Architect
+/// rewrites the room, on the way down or up, and when the dreamer turns on you.
+fn dispersion(depth: f32, upheaval: f32, tension: f32) -> f32 {
+    let hunted = ((tension - 0.3) / 0.6).clamp(0., 1.);
+    1. + 0.45 * depth + 2. * upheaval.clamp(0., 1.) + 0.9 * hunted * hunted * (3. - 2. * hunted)
+}
+
 /// Triangles to draw for a head of hair at a distance. Its locks are stored in
 /// no order, so the first few cover it evenly. `lock` in people.wgsl widens
 /// those that remain by the same rule.
@@ -3283,10 +3291,10 @@ impl Renderer {
             v.returning,
         );
         let past = trail.past.unwrap_or(current);
-        // An ordinary night is photographed plainly. A dive or a hunt lets the
-        // colours split; mounting a camera lens stays purely optical.
         let lens = if self.raw {
             Lens {
+                prism: 0.,
+                stars: 0.,
                 bloom: 0.,
                 grain: 0.,
                 ..Lens::default()
@@ -3294,10 +3302,14 @@ impl Renderer {
         } else {
             v.environment.lens
         };
-        let Lens { prism, stars, .. } = lens;
+        let loose = dispersion(
+            v.depth as u8 as f32,
+            v.flux.state[0].max(v.transition),
+            v.tension,
+        );
+        let prism = (lens.prism * loose).min(4.5);
+        let stars = lens.stars;
         let unreal = ((v.tension - 0.5) * 0.9).max(v.transition).clamp(0., 1.);
-        let split = if self.raw { 0. } else { unreal };
-        let (prism, stars) = (prism.max(split), stars.max(0.8 * split));
         let elapsed = (v.flux.state[2] - t.read_at).clamp(0., 0.25);
         t.read_at = v.flux.state[2];
         let reading = step.fresh.max(1. - (-2.6 * elapsed).exp());
@@ -4951,7 +4963,7 @@ impl Renderer {
                 // binds both the quarter-size emulsion and the original HDR image.
                 let source = t.diffusion[0].texture();
                 r.set_pipeline(&self.pipelines.starburst);
-                r.draw(0..3, 0..source.width() * source.height());
+                r.draw(0..3, 0..source.width().div_ceil(2) * source.height().div_ceil(2));
             }
         }
         for (label, name, pipe, bg, dst) in [
@@ -5048,6 +5060,17 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::game::Game;
+
+    #[test]
+    fn colours_split_further_in_deeper_dreams_and_when_the_room_is_rewritten() {
+        let depth = [0., 1., 2., 3.].map(|depth| dispersion(depth, 0., 0.));
+        assert_eq!(depth[0], 1.);
+        assert!(depth.is_sorted_by(|a, b| a + 0.4 < *b), "{depth:?}");
+        // A rewrite at the reception outdoes the deepest dream at rest.
+        assert!(dispersion(0., 0.72, 0.) > depth[3]);
+        assert!(dispersion(0., 0., 0.9) > 1.8);
+        assert_eq!(dispersion(0., 0., 0.3), 1.);
+    }
 
     #[test]
     fn compact_triangle_indices_keep_the_last_vertex_and_never_wrap() {

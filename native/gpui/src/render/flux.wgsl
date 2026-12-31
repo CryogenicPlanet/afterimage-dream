@@ -138,9 +138,11 @@ fn refraction(image:vec3f,uv:vec2f,p:vec3f,glow:vec3f,bloom:vec3f)->vec3f {
     // bright highlights only, preserving true blacks and zero rainbow sparkle noise.
     let pull=axis*(.0025+.018*phase*phase+abs(wobble)*.014)*f*scale;
     let lens=uv+normal*(.002+.006*phase)*wobble*scale*f;
-    let r_col=tap(lens+pull*.85).r;
-    let g_col=tap(lens+pull*1.00).g;
-    let b_col=tap(lens+pull*1.15).b;
+    // The air bends in every picture, but only the finish splits its colours.
+    let split=pull*(.15+.35*min(settings.optics.x,1.))*settings.finish.x;
+    let r_col=tap(lens+pull-split).r;
+    let g_col=tap(lens+pull).g;
+    let b_col=tap(lens+pull+split).b;
     let bent=vec3f(r_col,g_col,b_col);
     let hot=textureSampleLevel(halo,bilinear,lens+pull*1.2,0.).rgb;
     let strength=saturate(power*.72);

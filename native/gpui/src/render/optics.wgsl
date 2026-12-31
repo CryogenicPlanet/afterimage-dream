@@ -1,6 +1,7 @@
-// Physical camera glass optics: iris diffraction starbursts, anamorphic streaks,
-// mirrored element ghosts, edge lateral dispersion, focus breathing, coma, and
-// a front-mounted beveled split prism. Zero cost when prism and stars are 0.
+// The glass of the finish: lateral dispersion, rainbows around lamps, a prism at
+// the rim, iris starbursts, anamorphic streaks and mirrored element ghosts.
+// `optics.x` is how strongly it splits colours. `dispersion` in mod.rs sets it from
+// the scene's lens and the state of the dream. Zero cost when prism and stars are 0.
 fn starLens()->f32 {
     if settings.exposure.z>0. || camera.weather.x<=0. || any(camera.screen.xy<vec2f(4.)) {
         return 0.;
@@ -16,50 +17,35 @@ fn lightMass(c:vec4f)->f32 {
     return (excess/(1.+.24*excess))*smoothstep(1.85,4.1,b)*smoothstep(.72,.98,c.a);
 }
 
-// Mild focus breathing tied to the metered focus distance, paired with subtle
-// vintage barrel curvature at the perimeter. Always pulls strictly inward so
-// samples stay inside the frame without border streaking.
-fn lens_warp(uv:vec2f,focus_inv_z:f32)->vec2f {
-    let p=min(settings.optics.x,3.)*.5;
-    if p<=0. {return uv;}
-    let focus_scale=select(1.,.35,settings.exposure.z>0.);
+// The rim of the picture bends inwards, which also leaves room for the colours to
+// spread. The middle keeps its own pixels, so it stays as sharp as it was drawn.
+fn lens_warp(uv:vec2f)->vec2f {
+    if settings.optics.x<=0. {return uv;}
     let o=uv-.5;
-    let aspect=camera.screen.x/max(1.,camera.screen.y);
-    let q=o*vec2f(aspect,1.);
-    let r2=dot(q,q);
-    let breath=clamp(focus_inv_z*.014,0.,.018)*p*focus_scale;
-    let barrel=.018*p*focus_scale;
-    let scale=(1.-breath)*(1.-barrel*r2)/(1.-barrel*.16);
-    return clamp(vec2f(.5)+o*scale,vec2f(.0005),vec2f(.9995));
+    let r=length(o*vec2f(camera.screen.x/max(1.,camera.screen.y),1.));
+    let bend=smoothstep(.22,1.05,r);
+    return vec2f(.5)+o*(1.-.004*min(settings.optics.x,4.)*bend*bend);
 }
 
-// 5-band energy-conserving Cauchy dispersion sample along an optical axis.
-// Weights sum strictly to (1, 1, 1) so flat midtones never shift colour.
-fn cauchy_sample(uv:vec2f,centre:vec3f,step_uv:vec2f)->vec3f {
-    let t0=tap(clamp(uv+step_uv,vec2f(.0005),vec2f(.9995)));
-    let t1=tap(clamp(uv+step_uv*.46,vec2f(.0005),vec2f(.9995)));
-    let t3=tap(clamp(uv-step_uv*.46,vec2f(.0005),vec2f(.9995)));
-    let t4=tap(clamp(uv-step_uv,vec2f(.0005),vec2f(.9995)));
-    return t0*vec3f(.62,.04,0.)
-        +t1*vec3f(.38,.30,.02)
-        +centre*vec3f(0.,.42,.08)
-        +t3*vec3f(0.,.24,.38)
-        +t4*vec3f(0.,0.,.52);
+// Nothing splits in the middle of the picture, where one looks, a few pixels at the
+// shoulders of the room and most at the rim. While the room is rewritten even the
+// middle comes apart for a moment.
+fn rim(r:f32)->f32 {
+    return max(pow(saturate((r-.09)/.93),1.3),.26*min(camera.flux.x,1.)*smoothstep(0.,.10,r));
 }
-
-// 7-band energy-conserving spectral dispersion for the front split prism.
-// Sub-pixel tap spacing keeps point bulbs continuous without discrete beads.
-fn prism_cauchy(uv:vec2f,step_uv:vec2f)->vec3f {
-    let lo=vec2f(.0005); let hi=vec2f(.9995);
-    return tap(clamp(uv+step_uv,lo,hi))*vec3f(.34,0.,0.)
-        +tap(clamp(uv+step_uv*.6667,lo,hi))*vec3f(.36,.08,0.)
-        +tap(clamp(uv+step_uv*.3333,lo,hi))*vec3f(.24,.24,.02)
-        +tap(clamp(uv,lo,hi))*vec3f(.06,.36,.08)
-        +tap(clamp(uv-step_uv*.3333,lo,hi))*vec3f(0.,.24,.24)
-        +tap(clamp(uv-step_uv*.6667,lo,hi))*vec3f(0.,.08,.36)
-        +tap(clamp(uv-step_uv,lo,hi))*vec3f(0.,0.,.30);
+// Green carries the detail of a picture, so it stays where it is and stays sharp.
+// Red and blue leave it on either side, red on the outside, as at the edge of a
+// simple lens. Four taps for each, so the edge of a lamp has no steps.
+fn dispersed(uv:vec2f,shift:vec2f,green:f32)->vec3f {
+    var red=0.; var blue=0.;
+    for(var i=0;i<4;i++) {
+        let at=shift*(.58+.18*f32(i));
+        let w=select(.20,.30,i==1||i==2);
+        red+=w*tap(uv+at).r;
+        blue+=w*tap(uv-at).b;
+    }
+    return vec3f(red,green,blue);
 }
-
 // The quarter-sized emulsion is bound as hdr for this pass; its alpha holds
 // the thresholded emitter mass. Binding 6 (local_glow) is the full-size HDR.
 struct Star {
@@ -75,13 +61,20 @@ struct Star {
     var out=Star(vec4f(-2.,-2.,0.,1.),vec2f(0.),vec3f(0.),1.,0.,0.);
     let star_gain=starLens();
     if star_gain<=0. {return out;}
-    let size=textureDimensions(hdr);
-    let cell=vec2i(vec2u(id%size.x,id/size.x));
-    let mass_raw=textureLoad(hdr,cell,0).a;
+    let lim=vec2i(textureDimensions(hdr))-1;
+    // Two neighbours are never both a peak, so one instance looks after four cells.
+    let across=u32(lim.x)/2u+1u;
+    let block=vec2i(vec2u(id%across,id/across))*2;
+    var cell=block;
+    var mass_raw=0.;
+    for(var k=0;k<4;k++) {
+        let at=min(block+vec2i(k&1,k>>1),lim);
+        let mass=textureLoad(hdr,at,0).a;
+        if mass>mass_raw {cell=at; mass_raw=mass;}
+    }
     if mass_raw<.015 {return out;}
     // Non-maximum suppression across the 3x3 neighbourhood keeps one clean,
     // centroid-locked iris starburst per point emitter instead of overlapping blobs.
-    let lim=vec2i(size)-1;
     let cx0=max(cell.x-1,0); let cx1=min(cell.x+1,lim.x);
     let cy0=max(cell.y-1,0); let cy1=min(cell.y+1,lim.y);
     let n00=textureLoad(hdr,vec2i(cx0,cy0),0).a;
@@ -106,7 +99,14 @@ struct Star {
     // Suppress extended bright sheets (walls, sky, large frosted glass) while
     // passing bulbs, candle flames, fire cores and sharp metallic glints.
     let size_falloff=1./(1.+.00075*sum*sum);
-    let gain=mass*size_falloff;
+    // The edge of a lit panel has a brightest cell every few pixels, and each would
+    // get a star. A lamp has nothing as bright a little way off.
+    var around=0.;
+    for(var k=0;k<8;k++) {
+        let at=vec2f(cell)+3.5*cos(vec2f(f32(k)*.7853982)+vec2f(0.,1.5707963));
+        around+=textureLoad(hdr,clamp(vec2i(round(at)),vec2i(0),lim),0).a;
+    }
+    let gain=mass*size_falloff/(1.+pow(1.6*around/mass_raw,2.));
     if gain<.10 {return out;}
     let base=cell*4;
     let center=vec2f(base)+2.;
@@ -172,7 +172,10 @@ struct Star {
         let line=exp2(-2.05*(perp*perp)/(half_w*half_w));
         let decay=exp(-along*inv_len*vec3f(.87,1.,1.16))/(1.+.050*along);
         let shimmer=1.+.14*disp_wave*cos(along*vec3f(.28,.34,.42)+vec3f(0.,1.3,2.6));
-        rays+=line*decay*mix(vec3f(1.),shimmer,smoothstep(2.5,14.,along));
+        // Towards its tip a ray ends in its own spectrum, violet first and red last.
+        let order=vec3f(.56,.44,.32)-along*s.extent;
+        let tip=exp2(-110.*order*order)*(.34*disp_wave)*exp(-.012*along);
+        rays+=line*(decay*mix(vec3f(1.),shimmer,smoothstep(2.5,14.,along))+tip);
     }
     // Hexagonal aperture core aligned to the 6 straight iris blades whose edges
     // cast the 6 rays perpendicular to them.
@@ -182,9 +185,40 @@ struct Star {
     return vec4f(s.color*energy*fade,0.);
 }
 
-// Cylindrical anamorphic front-element streaks. Runs at half resolution over
-// the quarter-size thresholded emitter map (diffusion[0]) before starPixel adds
-// iris starbursts. Compactness check keeps walls, sky and white fabric clean.
+// Eleven wavelengths from red to violet. Each column adds up to 1.
+const SPECTRUM=array<vec3f,11>(
+    vec3f(.136,0.,0.),vec3f(.277,.003,0.),vec3f(.312,.021,0.),vec3f(.194,.094,0.),
+    vec3f(.067,.228,.001),vec3f(.014,.308,.014),vec3f(.001,.228,.067),
+    vec3f(0.,.094,.194),vec3f(0.,.021,.312),vec3f(0.,.003,.277),vec3f(0.,0.,.136));
+// Spreads lamps, flames and glints over their spectrum. Mostly white light goes in,
+// so a rainbow comes out.
+fn rainbow(uv:vec2f,shift:vec2f)->vec3f {
+    var sum=vec3f(0.);
+    for(var i=0;i<11;i++) {
+        let light=textureSampleLevel(hdr,bilinear,uv+shift*(f32(i)*.2-1.),0.).rgb;
+        sum+=mix(light,vec3f(max(light.r,max(light.g,light.b))),.55)*SPECTRUM[i];
+    }
+    return sum;
+}
+
+// A cut crystal held to the edge of the lens. Its facets repeat the lamps, each a
+// little further along and further apart in colour. Only light is repeated: a
+// second copy of a guest would read as a mistake.
+fn prism_rim(uv:vec2f,q:vec2f,aspect:f32,amount:f32)->vec3f {
+    // The cut is canted 18 degrees off the vertical, like a filter turned by hand.
+    let axis=vec2f(.9510565,-.3090170);
+    let s=dot(q,axis);
+    let mask=smoothstep(.40,.86,abs(s))*min(amount*.5,1.4);
+    if mask<=.001 {return vec3f(0.);}
+    let along=vec2f(axis.x/aspect,axis.y)*sign(s);
+    return (rainbow(uv-along*.085,along*.014)
+        +.6*rainbow(uv-along*.165,along*.026))*mask;
+}
+
+// The light that the glass throws off its lamps: spectra, the crystal at the rim and
+// cylindrical anamorphic streaks. Runs at half resolution over the quarter-size
+// thresholded emitter map (diffusion[0]) before starPixel adds iris starbursts.
+// Compactness check keeps walls, sky and white fabric clean.
 fn streak_tap(q:vec2f,pixel:vec2f,interior:bool)->vec3f {
     let t=textureSampleLevel(hdr,bilinear,q,0.);
     if t.a<.015 {return vec3f(0.);}
@@ -204,8 +238,18 @@ fn streak_tap(q:vec2f,pixel:vec2f,interior:bool)->vec3f {
 }
 
 @fragment fn diffraction(v:Vertex)->@location(0) vec4f {
+    let amount=settings.optics.x;
+    var light=vec3f(0.);
+    if amount>0. {
+        let aspect=camera.screen.x/max(1.,camera.screen.y);
+        let q=(v.uv-.5)*vec2f(aspect,1.);
+        let throw_px=q*inverseSqrt(max(1e-8,dot(q,q)))/camera.screen.xy
+            *(clamp(camera.screen.y/1080.,.55,2.4)*(9.+20.*rim(length(q)))*min(sqrt(amount),1.5));
+        light=rainbow(v.uv,-throw_px)*(.42*min(amount,2.5))+prism_rim(v.uv,q,aspect,amount);
+        light*=select(1.,.32,settings.exposure.z>0.);
+    }
     let strength=starLens();
-    if strength<.001 {return vec4f(0.);}
+    if strength<.001 {return vec4f(light,1.);}
     let pixel=1./vec2f(textureDimensions(hdr));
     let scale=clamp(camera.screen.y/1080.,.55,2.2);
     // Constant 1.35-texel stride stays inside the bilinear footprint of a
@@ -227,7 +271,7 @@ fn streak_tap(q:vec2f,pixel:vec2f,interior:bool)->vec3f {
             streak+=pair*coat_hue*falloff;
         }
     }
-    return vec4f(streak*(.056*min(strength,2.2)),1.);
+    return vec4f(light+streak*(.056*min(strength,2.2)),1.);
 }
 
 // Multi-coated internal element ghosts mirrored cleanly through the optical
@@ -263,45 +307,7 @@ fn lens_ghosts(o:vec2f,strength:f32)->vec3f {
     return (g1+g2+g3+g4)*(.082*strength*barrel_fade);
 }
 
-// Front-mounted optical split prism: keeps the centre of the frame crystal
-// clear while opposing beveled crystal facets at the perimeter refract and
-// repeat a real displaced slice of the frame with continuous glass dispersion.
-fn split_prism(base:vec3f,uv:vec2f,o:vec2f,aspect:f32,strength:f32)->vec3f {
-    if strength<=0. {return base;}
-    let q=o*vec2f(aspect,1.);
-    // Bevel normal canted ~18 degrees off vertical like a rotated matte-box filter.
-    let n_axis=vec2f(.9510565,-.3090170);
-    let t_axis=vec2f(.3090170,.9510565);
-    let s=dot(q,n_axis);
-    let along=dot(q,t_axis);
-    let mask_r=smoothstep(.49,.72,s);
-    let mask_l=smoothstep(.54,.78,-s)*.74;
-    let mask=max(mask_r,mask_l)*strength;
-    if mask<=.001 {return base;}
-    let side=select(-1.,1.,mask_r>=mask_l);
-    let n_uv=vec2f(n_axis.x/aspect,n_axis.y);
-    let t_uv=vec2f(t_axis.x/aspect,t_axis.y);
-    // Refract rays inward across the glass bevel to repeat part of the actual
-    // scene (chandeliers, sconces, candles, arches, windows) inside the facet.
-    let shift_uv=n_uv*(.122*side)+t_uv*(.013*along*side);
-    let uv_rep=clamp(uv-shift_uv,vec2f(.002),vec2f(.998));
-    let disp_uv=n_uv*(.0028*side);
-    let rep_col=prism_cauchy(uv_rep,disp_uv);
-    // Soft internal bloom from emitters repeated through the crystal bevel.
-    let glow_rep=vec3f(
-        textureSampleLevel(glow_blur,bilinear,clamp(uv_rep+disp_uv*1.3,vec2f(.002),vec2f(.998)),0.).r,
-        textureSampleLevel(glow_blur,bilinear,uv_rep,0.).g,
-        textureSampleLevel(glow_blur,bilinear,clamp(uv_rep-disp_uv*1.3,vec2f(.002),vec2f(.998)),0.).b);
-    // Subtle Fresnel glass sheen along the out-of-focus bevel ridge, lit only
-    // by actual scene light (stays dark in unlit shadows).
-    let edge_d=abs(s)-select(.63,.58,mask_r>=mask_l);
-    let ridge=exp2(-48.*edge_d*edge_d)*strength;
-    let sheen=ridge*(glow_rep*.12+rep_col*.03);
-    return max(base*(1.-.28*mask)+rep_col*(.38*mask)+glow_rep*(.14*mask)+sheen,vec3f(0.));
-}
-
-// Combine physical glass aberrations, iris starbursts, anamorphic streaks,
-// mirrored element ghosts, split-prism framing and 35mm emulsion halation.
+// Everything the glass and the film do to light, in the order it passes them.
 fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,haloed:vec3f,o:vec2f,radial:f32,
             edge:f32,c:vec3f,d:vec2f,face:f32,stars_on:f32,blurred:f32)->vec3f {
     let lens=settings.optics;
@@ -310,76 +316,43 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,haloed:vec3f,o:vec2f,radial:f32,
     let aspect=camera.screen.x/max(1.,camera.screen.y);
     let q=o*vec2f(aspect,1.);
     let r=length(q);
-    let r_edge=smoothstep(.16,1.02,r);
-    let res_scale=clamp(camera.screen.y/1080.,.55,2.4);
     var base=max(image,vec3f(0.));
-
-    // 1. Edge-only lateral chromatic dispersion (0 px on-axis, growing smoothly
-    // to a few pixels at the extreme frame corners) plus dream-crossing smear.
-    let fringe=max(min(amount,2.6),min(1.15*dreaming(),2.8));
-    if fringe>0. || edge!=0. {
-        let rad_px=q*inverseSqrt(max(1e-8,dot(q,q)));
-        let tan_px=vec2f(-rad_px.y,rad_px.x);
-        let step_px=d*res_scale;
-        let ca_px=(2.35*fringe+1.1*settings.exposure.y*min(amount,1.5))*r_edge*r_edge;
-        let shift=(rad_px*step_px*ca_px+o*(edge*edge*.029*min(1.,amount)))*focus;
-        if dot(shift,shift)>1e-10 {
-            // The sharp picture's fringes would draw outlines on a blurred one.
-            let dispersed=cauchy_sample(uv,c,shift);
-            let ca_mix=(.92+.08*edge)*(1.-.70*face)*(1.-blurred);
-            base=max(base+(dispersed-c)*ca_mix,vec3f(0.));
-        }
-        // 2. Peripheral coma and mild field-curvature astigmatism near corners.
-        let coma_w=smoothstep(.30,1.05,r)*min(amount*.5,1.25)*focus;
-        if coma_w>.005 {
-            // Subtle tangential field-curvature softening at extreme corners.
-            let t_off=tan_px*step_px*(1.45*coma_w);
-            let soft_tan=(tap(clamp(uv+t_off,vec2f(.0005),vec2f(.9995)))
-                +tap(clamp(uv-t_off,vec2f(.0005),vec2f(.9995))))*.5;
-            let corner_soft=.22*coma_w*r_edge*(1.-.82*face)*(1.-blurred);
-            base=max(base+(soft_tan-c)*corner_soft,vec3f(0.));
-            // Sagittal coma wings on off-axis bright highlights only.
-            let in1=clamp(uv-rad_px*step_px*(2.0*coma_w),vec2f(.0005),vec2f(.9995));
-            let wing_a=clamp(uv-(rad_px*3.8+tan_px*1.5)*step_px*coma_w,vec2f(.0005),vec2f(.9995));
-            let wing_b=clamp(uv-(rad_px*3.8-tan_px*1.5)*step_px*coma_w,vec2f(.0005),vec2f(.9995));
-            let tail=clamp(uv-rad_px*step_px*(6.6*coma_w),vec2f(.0005),vec2f(.9995));
-            let coma_light=energy(tap(in1))*vec3f(1.06,.98,.90)*.48
-                +(energy(tap(wing_a))+energy(tap(wing_b)))*.28
-                +energy(tap(tail))*vec3f(.78,.90,1.12)*.24;
-            base+=coma_light*(.16*coma_w*(1.-.78*face));
-        }
-        // Subtle natural peripheral falloff of a fast cinema lens barrel.
-        base*=1.-.13*min(amount*.5,1.)*r_edge*r_edge;
-    }
-
-    // 3. Front-mounted crystal split prism on spectral lenses (prism > 0.65).
-    let prism_strength=smoothstep(.65,1.85,amount)*focus*(1.-.78*face);
-    if prism_strength>0. {
-        base=split_prism(base,uv,o,aspect,prism_strength);
-    }
-
-    // 4. Real 6-blade iris starbursts and cobalt-coated anamorphic streaks.
     var flare=vec3f(0.);
-    if stars_on>0. {
+
+    // 1. Lateral dispersion.
+    if amount>0. {
+        let away=q*inverseSqrt(max(1e-8,dot(q,q)));
+        let step_px=d*clamp(camera.screen.y/1080.,.55,2.4);
+        let shift=away*step_px*(12.5*pow(amount,.6)*rim(r)*focus)+o*(edge*edge*.029*focus);
+        // The sharp picture's fringes would draw outlines on a blurred one.
+        base=max(base+(dispersed(uv,-shift,c.g)-c)*((1.-.5*face)*(1.-blurred)),vec3f(0.));
+    }
+
+    // 2. Spectra of the lamps, iris starbursts and cobalt-coated anamorphic streaks.
+    if amount>0. || stars_on>0. {
         let direct=textureSampleLevel(spikes,bilinear,uv,0.).rgb;
         let halo_damp=smoothstep(.08,.95,max(glow.r,max(glow.g,glow.b)));
         flare+=direct*(1.-.22*halo_damp)*(1.-.62*face);
     }
 
-    // 5. Faint internal element ghosts mirrored cleanly through the centre.
+    // 3. Faint internal element ghosts mirrored cleanly through the centre.
     let ghost_strength=clamp(amount*.45+stars_on*.28,0.,1.35)*focus*(1.-.68*face);
     if ghost_strength>0. {
         flare+=lens_ghosts(o,ghost_strength);
     }
 
-    // 6. Emulsion bloom and 35mm dual-band crimson-amber halation.
+    // 4. Emulsion bloom and 35mm dual-band crimson-amber halation.
     // The glass spreads red further out than blue, so a lamp far from the middle
     // has a warm rim on one side and a violet one on the other.
     var bloom=haloed;
-    if dreaming()>0. {
-        let spread=o*radial*.055*dreaming();
+    if amount>0. {
+        let spread=o*(.016+.075*radial)*amount;
         bloom.r=textureSampleLevel(halo,bilinear,uv-spread,0.).r;
         bloom.b=textureSampleLevel(halo,bilinear,uv+spread,0.).b;
+        // The glass has a thin coating. Its hue follows the brightness of the glow, so
+        // each lamp stands in faint rings of gold, rose, violet and teal.
+        let film=.5+.5*cos(6.2831853*(.30*log2(luma(bloom)+.004)+.4*r+vec3f(0.,.33,.67)));
+        bloom*=mix(vec3f(1.),2.3*film,min(.32+.16*amount,.85)*(1.-face));
     }
     var red=bloom*vec3f(.35,.231,.278)+glow*vec3f(.24,.215,.248);
     if is_ultra() {

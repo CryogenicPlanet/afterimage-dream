@@ -56,6 +56,22 @@ At the old `6.4 MP` ceiling the ballroom took 21.8 ms on a 3024 × 1964 screen a
 
 Over budget on Ultra: Platform 4, fire, the dragon and the water figure.
 
+### Split colours
+
+The strong lens (`prism` and `stars` at 1 by default) came after that table and costs 0.3 to 0.7 ms on this Mac. `film` went from 0.42 to 0.64 ms and `stars` from 0.01 to 0.23 ms. Same method, medians of 2 to 5 alternating pairs:
+
+| Scene | Preset | Size | Before, median / p95 | Now, median / p95 |
+| --- | --- | --- | ---: | ---: |
+| Ballroom | **Ultra** | 2263 × 1414 | 15.7 / 18.3 ms | 16.3 / 18.9 ms |
+| Ballroom | **Ultra** | 1920 × 1080 | 13.1 / 15.1 ms | 13.4 / 15.8 ms |
+| Ballroom | High | 2263 × 1414 | 13.7 / 15.9 ms | 14.3 / 17.2 ms |
+| Platform 4 | **Ultra** | 2263 × 1414 | 18.6 / 20.8 ms | 18.9 / 21.3 ms |
+| The archive | **Ultra** | 2263 × 1414 | 16.2 / 17.8 ms | 16.7 / 18.4 ms |
+
+On the M1 Pro the ballroom on High went from 49.4 to 52.0 ms.
+
+The rainbows around lamps are drawn in the half-size `stars` pass. In `film`, at full size, they cost 0.4 ms more and looked the same. One star instance looks after four cells, because two neighbours are never both a peak.
+
 ### M1 Pro
 
 Metal answers ray queries on every Apple chip, but the M1 and M2 trace in software, which took 50 ms of a High frame. `rays::features` now asks for them only from the M3 on, so an M1 Pro lights the room from the baked lamp field, as it did before. The small wall mirrors are blank there and fire lights the carpet less. Tests and captures made on an M1 or M2 therefore cover only the untraced path.

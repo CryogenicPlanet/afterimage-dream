@@ -492,7 +492,7 @@ impl Host {
             );
         }
         let mut finish = line(ROW_FINISH, "Finish");
-        for (i, (label, raw)) in [("Dream", false), ("None", true)].into_iter().enumerate() {
+        for (i, (label, raw)) in [("Dream", false), ("Raw", true)].into_iter().enumerate() {
             finish = finish.child(
                 option(("gfx-finish", i), label, g.raw_picture == raw).on_mouse_down(
                     MouseButton::Left,
