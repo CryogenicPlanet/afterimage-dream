@@ -810,9 +810,9 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
 // A flat, pale sheet of guest glass is a window, not a thick casting. Curved
 // ware, rounded rims and stained panes keep the blown-glass finish. Coarse
 // derivatives give a whole quad the same answer, so it can branch safely.
-fn pane_clarity(v:Varying,base:vec3f)->f32 {
-    let bend=max(length(dpdxCoarse(v.n))/max(1.e-7,length(dpdxCoarse(v.p))),
-        length(dpdyCoarse(v.n))/max(1.e-7,length(dpdyCoarse(v.p)))); // radians per metre
+fn pane_clarity(base:vec3f,dpx:vec3f,dpy:vec3f,dnx:vec3f,dny:vec3f)->f32 {
+    let bend=max(length(dnx)/max(1.e-7,length(dpx)),
+        length(dny)/max(1.e-7,length(dpy))); // radians per metre
     let pale=min(base.r,min(base.g,base.b))/max(.001,max(base.r,max(base.g,base.b)));
     return (1.-smoothstep(.8,2.4,bend))*smoothstep(.12,.30,pale);
 }
@@ -863,36 +863,52 @@ fn floor_pack(v:Varying,c:vec4f)->vec4f {
 }
 // The town has a program for each kind of surface. Only the pierced pieces,
 // and a pass with a clipping plane, may discard.
-@fragment fn frontPixel(v:Varying)->@location(0) vec4f {return town_pack(v,house_front(v));}
-@fragment fn frontClipped(v:Varying)->@location(0) vec4f {
-    if clipped(v.p) {discard;}
-    return town_pack(v,house_front(v));
+@fragment fn frontPixel(v:Varying)->@location(0) vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    return town_pack(v,house_front(v,pixel),pixel);
 }
-@fragment fn trimPixel(v:Varying)->@location(0) vec4f {return town_pack(v,house_trim(v));}
-@fragment fn trimClipped(v:Varying)->@location(0) vec4f {
+@fragment fn frontClipped(v:Varying)->@location(0) vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    let out=town_pack(v,house_front(v,pixel),pixel);
     if clipped(v.p) {discard;}
-    return town_pack(v,house_trim(v));
+    return out;
+}
+@fragment fn trimPixel(v:Varying)->@location(0) vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    return town_pack(v,house_trim(v,pixel),pixel);
+}
+@fragment fn trimClipped(v:Varying)->@location(0) vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    let out=town_pack(v,house_trim(v,pixel),pixel);
+    if clipped(v.p) {discard;}
+    return out;
 }
 @fragment fn piercedPixel(v:Varying)->@location(0) vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    let out=town_pack(v,pierced_work(v,pixel),pixel);
     if clipped(v.p) {discard;}
-    return town_pack(v,pierced_work(v));
+    return out;
 }
-@fragment fn quayPixel(v:Varying)->@location(0) vec4f {return quay_pack(v);}
+@fragment fn quayPixel(v:Varying)->@location(0) vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    return quay_pack(v,pixel);
+}
 @fragment fn quayClipped(v:Varying)->@location(0) vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    let out=quay_pack(v,pixel);
     if clipped(v.p) {discard;}
-    return quay_pack(v);
+    return out;
 }
-fn quay_pack(v:Varying)->vec4f {
+fn quay_pack(v:Varying,pixel:f32)->vec4f {
     if v.params.w<36. && f.streets[0].end>0. {
-        let road=street_material(v,normalize(v.n),max(length(dpdx(v.p)),length(dpdy(v.p))));
+        let road=street_material(v,normalize(v.n),pixel);
         if road.x>=0. {return floor_pack(v,vec4f(road,1.));}
     }
-    var lit=quay_stone(v);
+    var lit=quay_stone(v,pixel);
     if f.boulevard[0].w>0. {lit+=boulevard_glint(v,normalize(v.n),pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)));}
     return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
 }
-fn town_pack(v:Varying,town:Town)->vec4f {
-    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+fn town_pack(v:Varying,town:Town,pixel:f32)->vec4f {
     var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
     if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
     lit=weather_town_finish(v,town.normal,town.albedo,lit,pixel);
@@ -971,10 +987,13 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     let uv=plane*.475;
     let dp=dpdx(v.p);let dq=dpdy(v.p);let du=dpdx(uv);let dv=dpdy(uv);
     let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
+    let dlx=dpdx(v.local);let dly=dpdy(v.local);
+    let dpx=dpdxCoarse(v.p);let dpy=dpdyCoarse(v.p);
+    let dnx=dpdxCoarse(v.n);let dny=dpdyCoarse(v.n);
+    let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
     if clip && (clipped(v.p) || (!CORE_ONLY && style==36u && f.scene.z==3.)) {discard;}
     var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     if !CORE_ONLY {
-        let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
         if !covered && style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
         if !covered && style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
         let screen_uv=v.clip.xy/f.screen.xy;
@@ -1155,7 +1174,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         return marble_floor(v,base,dp.xz,dq.xz,outside);
     }
     if style>=13u && style<=19u {
-        let coat=interior(v,style,base,n,dp,dq,plane,on_face(dp,n),on_face(dq,n),coarse(max(length(dp),length(dq))));
+        let coat=interior(v,style,base,n,dp,dq,dlx,dly,plane,on_face(dp,n),on_face(dq,n),coarse(max(length(dp),length(dq))));
         var surface=v;
         surface.params=vec4f(coat.rough,coat.metal,v.params.z,0.);
         return vec4f(radiance(surface,coat.n,coat.pigment,false,false),v.tint.a);
@@ -1182,20 +1201,24 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         n=normalize(n+vec3f(slopes.x,0.,slopes.y)*1.38);
     }
     if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
-    return roomFinish(v,n,base,style,outside,max(length(dp),length(dq)),false);
+    return roomFinish(v,n,base,style,outside,dp,dq,dlx,dly,dpx,dpy,dnx,dny,max(length(dp),length(dq)),false);
 }
 
 // Translucent glass, opal, brass, fibre and prism finishes (126..130).
 // Keep the window and frost paths. Only blown glass can have a worked coat.
 @fragment fn opticalPixel(v:Varying)->@location(0) vec4f {
     let style=u32(round(v.params.w));
-    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    let dp=dpdx(v.p);let dq=dpdy(v.p);
+    let dlx=dpdx(v.local);let dly=dpdy(v.local);
+    let dpx=dpdxCoarse(v.p);let dpy=dpdyCoarse(v.p);
+    let dnx=dpdxCoarse(v.n);let dny=dpdyCoarse(v.n);
+    let pixel=max(length(dp),length(dq));
     if clipped(v.p) {discard;}
     let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
     let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
-    return glaze(v,roomFinish(v,normalize(v.n),base,style,outside,pixel,true),pixel);
+    return glaze(v,roomFinish(v,normalize(v.n),base,style,outside,dp,dq,dlx,dly,dpx,dpy,dnx,dny,pixel,true),pixel);
 }
-fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:f32,optical:bool)->vec4f {
+fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,dpx:vec3f,dpy:vec3f,dnx:vec3f,dny:vec3f,pixel:f32,optical:bool)->vec4f {
     var n=normal;
     var base=pigment;
     var surface=v;
@@ -1218,7 +1241,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             let fill=mix(vec3f(1.),f.sky_tint.rgb,.23+.36*f.air.x);
             let room=air*fill*(.06+.88*f.weather.x+.31*f.air.x);
             if id==26u {
-                clarity=pane_clarity(v,base);
+                clarity=pane_clarity(base,dpx,dpy,dnx,dny);
                 if clarity>0. {
                     surface.params.w=100.;
                     window=window_glass(surface,n,view,base,room);
@@ -1226,7 +1249,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
                 }
             }
             let beam=2.*distance_to_eye/max(1.,f.screen.y*f.screen.z);
-            let coat=worked_surface(select(id,26u,optical),v.local,v.uv,v.p,n,view,base,v.params.xy,beam,f.eye_time.w);
+            let coat=worked_surface(select(id,26u,optical),v.local,v.uv,v.p,n,view,base,v.params.xy,beam,f.eye_time.w,dp,dq,dlx,dly);
             base=coat.pigment;
             n=coat.normal;
             // The new clear coat supplies its own internal reflection. Keep
@@ -1245,7 +1268,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
                 sheen+=coat.pigment*lamp.rgb*(coat.soft*f.weather.x*air*turn*turn*(1.-.68*lamp.w));
             }
         }else if !optical && garden_finish(id) {
-            let living=garden_surface(id,v,n,base,outside);
+            let living=garden_surface(id,v,n,base,outside,dp,dq);
             base=living.pigment;
             n=living.normal;
             surface.params.x=living.rough;
@@ -1263,7 +1286,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
                 surface.params.x=wool.rough;
                 surface.params.y=wool.metal;
             }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
-                let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),coarse(pixel));
+                let used=handled(v,id,base,n,dp,dq,dlx,dly,coarse(pixel));
                 base=used.pigment;
                 n=used.n;
                 surface.params.x=used.rough;

@@ -20,9 +20,8 @@ fn veined(stone_base:vec3f,s:vec4f)->vec3f {
 // The floor blurs what it mirrors, so there a pixel may stand for three.
 fn coarse(pixel:f32)->f32 {return pixel*select(1.,3.,f.scene.z==1.);}
 
-fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,room:vec2f,ru:vec2f,rv:vec2f,pixel:f32)->Coat {
+fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3f,sv:vec3f,room:vec2f,ru:vec2f,rv:vec2f,pixel:f32)->Coat {
     let q=v.local;
-    let su=dpdx(q);let sv=dpdy(q);
     let moulded=v.uv.x<0.;
     // Around the section, y+z changes on every long face of a board.
     let at=vec2f(q.x,q.y+q.z)+vec2f(3.7,1.9)*v.satin;
@@ -254,13 +253,14 @@ fn pile(v:Varying,dye:vec3f,face:vec3f,aisle:bool,pixel:f32)->Coat {
 
 // Furniture that has been used for years. pigment has the grain or weave of
 // its own finish already. This adds what hands, polish and dust did to it.
-fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,pixel:f32)->Coat {
+fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,pixel:f32)->Coat {
     var c=Coat(pigment,face,v.params.x,v.params.y);
     let fade=1.-smoothstep(.002,.008,pixel);
     if fade<=0. && id!=11u {return c;}
     let q=v.local;
     let at=vec2f(q.x+.61*q.z,q.y+.43*q.z);
-    let du=dpdx(at);let dv=dpdy(at);
+    let du=vec2f(dlx.x+.61*dlx.z,dlx.y+.43*dlx.z);
+    let dv=vec2f(dly.x+.61*dly.z,dly.y+.43*dly.z);
     let wear=slow(at*1.9,pixel*1.9);
     let grime=(wear.g-.5)*fade;
     if id==2u {

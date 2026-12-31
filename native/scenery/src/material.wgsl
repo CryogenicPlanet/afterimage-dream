@@ -514,11 +514,7 @@ fn canvas_weave(q:vec2f,fw:vec2f)->vec4f {
     let mid_v=(fibres(q.yx*mid_f+vec2f(2.7,9.5))-.5)*(1.-smoothstep(.30,1.,length(fw.yx*mid_f)));
     return vec4f(weave_tone,slub+.085*(mid_u+mid_v),slope);
 }
-fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,rm:vec2f,beam:f32,time:f32)->Coating {
-    let dx=dpdx(p);
-    let dy=dpdy(p);
-    let du=dpdx(local);
-    let dv=dpdy(local);
+fn worked_surface(id:u32,local:vec3f,chart:vec2f,p:vec3f,normal:vec3f,view:vec3f,base:vec3f,rm:vec2f,beam:f32,time:f32,dx:vec3f,dy:vec3f,du:vec3f,dv:vec3f)->Coating {
     // Fade each octave over its footprint before it can alias at distance.
     let pixel=max(length(du),length(dv));
     let fine=1.-smoothstep(.00055,.00245,pixel);

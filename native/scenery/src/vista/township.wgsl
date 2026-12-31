@@ -1311,9 +1311,8 @@ fn bicycle(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town
 
 // Quays, lots, bridges and embankments. The turf beside the paving stays the
 // same as in land_light, so the two programs meet without a seam.
-fn quay_stone(v:Varying)->vec3f {
+fn quay_stone(v:Varying,pixel:f32)->vec3f {
     let n=normalize(v.n);
-    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     if v.params.w<36. {return paved_ground(v,base,n,pixel);}
     if v.params.y==0. {
@@ -1351,21 +1350,20 @@ fn paved_ground(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
 
 // What every piece of the town starts from.
 struct Ground { base:vec3f, n:vec3f, pixel:f32, visible:f32, field:vec3f }
-fn town_ground(v:Varying)->Ground {
+fn town_ground(v:Varying,pixel:f32)->Ground {
     let n=normalize(v.n);
-    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     return Ground(pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)),n,pixel,sunlit(v.p,n),lantern_field(v));
 }
-fn house_front(v:Varying)->Town {
-    let g=town_ground(v);
+fn house_front(v:Varying,pixel:f32)->Town {
+    let g=town_ground(v,pixel);
     if abs(v.local.y)>=max(abs(v.local.x),abs(v.local.z)) && fract(v.params.y)<.2 {
         return leads(v,g.base,g.n,g.visible,g.field);
     }
     if v.params.w>60. {return glazed_tower(v,g.base,g.n,g.pixel,g.visible,g.field);}
     return facade(v,g.base,g.n,g.pixel,g.visible,g.field);
 }
-fn house_trim(v:Varying)->Town {
-    let g=town_ground(v);
+fn house_trim(v:Varying,pixel:f32)->Town {
+    let g=town_ground(v,pixel);
     let kind=u32(v.params.x);
     if v.params.w>60. {
         if abs(v.local.z)>=abs(v.local.x) {return entrance(v,g.base,g.n,g.pixel,g.visible,g.field);}
@@ -1378,8 +1376,8 @@ fn house_trim(v:Varying)->Town {
     }
     return moulding(v,g.base,g.n,g.pixel,g.visible,g.field);
 }
-fn pierced_work(v:Varying)->Town {
-    let g=town_ground(v);
+fn pierced_work(v:Varying,pixel:f32)->Town {
+    let g=town_ground(v,pixel);
     switch u32(v.params.x) {
         case 6u: {return awning(v,g.base,g.n,g.pixel,g.visible,g.field);}
         case 7u: {return grille(v,g.base,g.n,g.pixel,g.visible,g.field);}
