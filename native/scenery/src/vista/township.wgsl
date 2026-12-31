@@ -165,8 +165,8 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
     let depth=select(3.1+1.3*e,4.6,shop);
     let still=.012+.020*c;
 
-    let ahead=sign(s);
-    let run=(vec2f(ahead.x*half,select(base_y,head_y,s.y>0.))-q)/select(s,ahead*.0001+.00001,abs(s)<vec2f(.0001));
+    let ahead=select(vec2f(-1.),vec2f(1.),s>=vec2f(0.));
+    let run=(vec2f(ahead.x*half,select(base_y,head_y,s.y>0.))-q)/select(s,ahead*.0001,abs(s)<vec2f(.0001));
     let t=min(depth,min(run.x,run.y));
     let hit=q+s*t;
     let across=run.x<min(run.y,depth);
@@ -180,7 +180,7 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
     let r2=dot(to,to);
     let facing=select(select(to.z,-ahead.x*to.x,across)*vec2f(-1.,1.).x*-1.,-ahead.y*to.y,level_face);
     let depth_face=!across && !level_face;
-    let cosine=max(0.,select(facing,-to.z,depth_face))*inverseSqrt(r2);
+    let cosine=max(0.,select(facing,-to.z,depth_face))*inverseSqrt(max(r2,1e-6));
     var glow=.11+1.55*cosine/(.55+r2);
 
     var paper=mix(vec3f(.62,.52,.38),vec3f(.38,.42,.34),smoothstep(.2,.7,e));
