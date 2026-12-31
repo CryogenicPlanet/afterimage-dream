@@ -97,7 +97,9 @@ fn tailored(open:vec4f,actor:u32)->vec4f {
     // The trace of a rotation gives its angle.
     let turned=1.-.5*(dot(a[0].xyz,b[0].xyz)+dot(a[1].xyz,b[1].xyz)+dot(a[2].xyz,b[2].xyz)-1.);
     let strength=(code-15.*k)/14.;
-    return vec4f(open.x*.18,open.y,strength*(.26+1.05*smoothstep(.02,.80,turned)),max(0.,open.w));
+    // A sleeve keeps the creases of every time its elbow has been bent.
+    let kept=select(.26,.46,k<2.);
+    return vec4f(open.x*.18,open.y,strength*(kept+1.05*smoothstep(.02,.80,turned)),max(0.,open.w));
 }
 // Tilt a normal by a height in metres.
 fn relief(n:vec3f,height:f32,dp:vec3f,dq:vec3f)->vec3f {
@@ -132,6 +134,37 @@ fn folds(local:vec3f,uv:vec2f,height:f32)->f32 {
     let drag=pow(.5+.5*cos(atan2(pull.y,abs(pull.x))*8.+broad.x*3.),2.)
         *smoothstep(.02,.07,reach)*(1.-smoothstep(.10,.21,reach))*smoothstep(0.,.05,local.z);
     return crease+ankle*stack*stack*.0085*smoothstep(.2,.6,broad.y)+hang+drag*.0028;
+}
+// Where a coat is sewn together, and how the cloth lies next to it: the height
+// in metres and how dark the join is. `pixel` is how much cloth one covers.
+fn seams(local:vec3f,uv:vec2f,height:f32,sleeve:f32,pixel:f32)->vec2f {
+    let x=abs(local.x);
+    let y=local.y/height;
+    let behind=smoothstep(.0,-.025,local.z)*smoothstep(.45,.47,y);
+    // Down the middle of the back, and from each armhole in to the waist.
+    let t=saturate((y-.48)/.27);
+    let side=.084-.026*sin(3.14159*min(1.,1.25*t))+.075*t*t*t*t;
+    let coat=smoothstep(.5,.35,sleeve)*behind;
+    // Over the shoulder from the collar to the sleeve.
+    let yoke=smoothstep(.5,.35,sleeve)*smoothstep(.80,.815,y)*smoothstep(.05,.07,x);
+    let grade=max(length(vec2f(dpdx(sleeve),dpdy(sleeve))),1e-5);
+    let into=(sleeve-.5)*pixel/grade;
+    let shoulder=smoothstep(.70,.74,y);
+    let off=vec4f(local.x,x-side,local.z+.012,into);
+    let there=vec4f(coat,coat*smoothstep(1.,.96,t),yoke,shoulder);
+    let wide=.0011+.7*pixel;
+    let line=exp(-off*off/(wide*wide))*there*(.0011/wide);
+    // Cloth is drawn up a little on both sides of the stitches.
+    let near=exp(-off*off/.00012)*there;
+    let pucker=fibres(vec2f(local.y*95.,7.*x))-.35;
+    // A set-in sleeve is fuller than the hole it is sewn into.
+    let head=smoothstep(.0,.007,into)*exp(-max(into,0.)*38.)*shoulder*smoothstep(.75,.80,y);
+    // It pulls at the back and chest below the arm.
+    let pit=vec2f(x-.150,local.y-.745*height);
+    let r=length(pit);
+    let drag=fibres(vec2f(atan2(pit.y,pit.x)*3.1+sign(local.x)*3.+uv.x,r*5.+11.))*smoothstep(.015,.06,r)*exp(-r*7.);
+    return vec2f(dot(near,vec4f(.0011,.0011,.0009,.0007))*pucker+.0030*head+.0125*drag
+        -.0013*dot(line,vec4f(1.)),saturate(dot(line,vec4f(1.))));
 }
 // Warp over weft, with threads of uneven thickness. Returns the height of
 // the weave from zero to one and how much of it a pixel can still resolve.
@@ -234,6 +267,40 @@ fn hand(skin:Skin,uv:vec2f,actor:u32,own:f32,pixel:f32)->Skin {
         s.color=mix(s.color,select(paints[which],bare,which==0u),nail*select(.92,.8,which==0u));
         s.oil=mix(s.oil,select(2.6,1.1,which==0u),nail);
     }
+    return s;
+}
+// Shoulder to wrist, the arms mirror each other in the atlas as well.
+fn arm(skin:Skin,uv:vec2f,own:f32,pixel:f32)->Skin {
+    let a=vec2f(abs(uv.x-.3805),uv.y);
+    let here=smoothstep(.150,.185,a.x)*(1.-smoothstep(.372,.384,a.x))*step(uv.y,.29);
+    if here<=0. {return skin;}
+    var s=skin;
+    // The side that faces the sky has seen more sun than the side that rests
+    // against the body, where the veins show.
+    let within=smoothstep(.178,.222,a.y)*(1.-.6*smoothstep(.245,.275,a.y))*here;
+    s.color*=mix(vec3f(.93,.885,.85),vec3f(1.05,1.06,1.07),within)*mix(1.,.93,own);
+    let below=smoothstep(.265,.30,a.x);
+    let bend=.010*(vec2f(fibres(uv*52.),fibres(uv*52.+7.))-.5);
+    let web=abs(2.*fibres((a+bend)*vec2f(21.,64.)+5.3*own)-1.);
+    let vein=(1.-smoothstep(.02,.20+14.*pixel,web))*within*below*(.35+.65*own);
+    s.color*=mix(vec3f(1.),vec3f(.80,.90,.96),.50*vein);
+    // Bone under thin, dry, folded skin at the elbow, and at the wrist.
+    let elbow=spot(a,vec2f(.2765,.1385),vec2f(.0135,.0150));
+    let ulna=spot(a,vec2f(.3610,.1480),vec2f(.0085,.0080));
+    let sides=spot(a,vec2f(.2700,.1590),vec2f(.0080,.0070));
+    s.color*=mix(vec3f(1.),vec3f(1.02,.76,.68),.62*elbow*(.55+.9*fibres(uv*190.)));
+    s.color*=mix(vec3f(1.),vec3f(1.04,.88,.84),.5*ulna);
+    let fine=1.-smoothstep(.0006,.0018,pixel);
+    let wrinkle=fibres(vec2f(a.x*560.+3.*fibres(uv*90.),a.y*110.));
+    s.height+=.0019*elbow+.0014*ulna+.0009*sides+fine*(.00052*elbow*(wrinkle-.5)+.00020*vein);
+    s.color*=1.-.20*elbow*fine*smoothstep(.55,.25,wrinkle);
+    // Two creases cross the inside of the elbow, and two the wrist.
+    let cross=vec4f(a.x)-vec4f(.2660,.2705,.3650,.3690)-.0022*(fibres(vec2f(a.y*85.,own*9.))-.5);
+    let into=vec4f(vec2f(spot(vec2f(a.y,0.),vec2f(.198,0.),vec2f(.017,1.))),vec2f(within));
+    let crease=dot(exp(-cross*cross/(.0000008+.5*pixel*pixel)),into*vec4f(.9,.55,.8,.6))*here*min(1.,.0009/pixel);
+    s.height-=fine*.00030*crease;
+    s.color*=mix(vec3f(1.),vec3f(.86,.72,.66),.55*crease);
+    s.oil*=1.-.8*elbow;
     return s;
 }
 fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
@@ -345,7 +412,7 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     color=mix(color,color*vec3f(1.10,.72,.70),wet*.6);
     oil+=1.5*wet;
     if hands>0. {return hand(Skin(color,oil,height),uv,actor,own,pixel);}
-    return Skin(color,oil,height);
+    return arm(Skin(color,oil,height),uv,own,pixel);
 }
 // Pores and wrinkles are in the photograph too. Raise them where a pixel is
 // finer than they are, or they would shimmer. `height` adds the drawn relief.
@@ -490,6 +557,7 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         v.params=cloth.params;
     }
     var yarn=vec2f(.5,0.);
+    var joined=0.;
     if tailoring {
         // From across the room a fold is narrower than a pixel.
         let near=1.-smoothstep(.004,.009,max(length(dp),length(dq)));
@@ -500,8 +568,11 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         var height=0.;
         if near>0. {
             yarn=yarns(v.uv,du,dv);
-            height=near*folds(v.local,v.uv,v.tint.w)+yarn.x*yarn.y*.00009;
+            let sewn=seams(v.local,v.uv,v.tint.w,v.satin,max(length(dp),length(dq)));
+            joined=near*sewn.y;
+            height=near*(folds(v.local,v.uv,v.tint.w)+sewn.x)+yarn.x*yarn.y*.00009;
         }
+        v.satin=0.;
         n=relief(n,height,dp,dq);
     }
     if hair {
@@ -550,10 +621,10 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         if actor==1u {
             let level=dot(color,vec3f(.3,.59,.11));
             let grey=saturate(1.-6.*(max(color.r,max(color.g,color.b))-min(color.r,min(color.g,color.b))));
-            color=mix(color,vec3f(.72,.665,.60),smoothstep(.34,.55,level)*grey);
+            color=mix(color,vec3f(.62,.565,.495),smoothstep(.34,.55,level)*grey);
         }
         if actor>=8u && v.params.w==25. {color=guest_suit(tex.rgb,actor);}
-        color*=1.+(yarn.x-.5)*.26*yarn.y;
+        color*=(1.+(yarn.x-.5)*.26*yarn.y)*(1.-.30*joined);
     }
     if v.params.w==29. {
         // Ada wears ink wool over a cream blouse. Retain the actual seam

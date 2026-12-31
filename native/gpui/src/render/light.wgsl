@@ -115,9 +115,11 @@ fn skin_gloss(n:vec3f,view:vec3f,to:vec3f,aa_var:f32)->f32 {
     let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
     let ndh=saturate(dot(n,h));
     let f=.028+.972*pow5(saturate(dot(view,h)));
-    let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+aa_var,.16,1.));
+    // Dry skin, on an arm or a shoulder, is chalkier than a face.
+    let dry=1.-smoothstep(.05,.22,flesh.oil);
+    let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+.15*dry+aa_var,.16,1.));
     let oil=ggx_lobe(ndv,ndl,ndh,clamp(.05+aa_var,.05,1.));
-    return f*(1.02*broad+flesh.oil*.40*oil);
+    return f*((1.02-.25*dry)*broad+flesh.oil*.40*oil);
 }
 // Microfiber grazing sheen (Estevez & Kulla Charlie-style falloff) for satin,
 // velvet and wool silhouettes.
