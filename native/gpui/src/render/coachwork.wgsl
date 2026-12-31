@@ -18,8 +18,9 @@ fn is_car_tyre(style:u32, params:vec4f)->bool {
 // and lower bumpers. p is asset-local metres (y=0 at ground, z in -2.22..2.22).
 fn car_panel_dust(local:vec3f, n_y:f32)->f32 {
     let low=1.-smoothstep(.15,.44,local.y);
+    let wz=(abs(local.z)-1.36)*2.1;
     let wheel_zone=max(
-        exp(-pow((abs(local.z)-1.36)*2.1,2.)),
+        exp(-(wz*wz)),
         smoothstep(1.65,2.22,abs(local.z))*.85);
     let splash=.5+fleck(local*vec3f(7.,13.,7.)+vec3f(1.3,0.,2.7)).w;
     let fine=.5+fleck(local*31.+vec3f(4.1,2.2,0.8)).w;
@@ -132,8 +133,10 @@ fn car_paint_radiance(
     let base_l=ggx_spec(n_geo,view,ndv_geo,to_lamp,f0_base,clamp(r_base*1.08,.24,1.),aa_var);
 
     // Micro-flake glitter catching overhead lamps and key light.
-    let h_lamp=normalize(to_lamp+view);
-    let h_key=normalize(key+view);
+    let hlv=to_lamp+view;
+    let h_lamp=hlv*inverseSqrt(max(1e-8,dot(hlv,hlv)));
+    let hkv=key+view;
+    let h_key=hkv*inverseSqrt(max(1e-8,dot(hkv,hkv)));
     let flake_col=mix(sqrt(max(base,vec3f(.004))),vec3f(1.),.38);
     let flakes=(car_metal_flakes(v.local,n_geo,h_lamp,pixel)*lamp_rgb*approach*1.35
         +car_metal_flakes(v.local,n_geo,h_key,pixel)*pin*visibility*.75)*(1.-dust);
@@ -168,7 +171,8 @@ fn car_paint_radiance(
             coat_direct+=lamp_e*vis*ggx_spec(n_coat,view,ndv,wi,vec3f(.04),r_p,aa_var)*.85;
             let r_bp=clamp(sqrt(r_base*r_base+core*core/(.05+d2)),.22,1.);
             base_layer+=lamp_e*vis*(.58*paint*ndl+ggx_spec(n_geo,view,ndv_geo,wi,f0_base,r_bp,aa_var)*.62);
-            let h_p=normalize(wi+view);
+            let hpv=wi+view;
+            let h_p=hpv*inverseSqrt(max(1e-8,dot(hpv,hpv)));
             base_layer+=lamp_e*vis*flake_col*car_metal_flakes(v.local,n_geo,h_p,pixel)*(1.-dust)*.22;
             swirl+=car_swirl_marks(v.local,n_coat,view,wi,pixel)*dot(lamp_e,vec3f(.3,.59,.11))*vis;
         }

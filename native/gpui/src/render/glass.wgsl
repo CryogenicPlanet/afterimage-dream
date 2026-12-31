@@ -51,7 +51,8 @@ fn wine_caustic(v:Varying,outside:bool)->vec4f {
     let s=dot(q,away)/.038+.55;
     let w=abs(q.x*away.y-q.y*away.x)/.038;
     let cusp=max(s,0.)*sqrt(max(s,0.))*.42;
-    let line=exp(-pow((w-cusp)/(.05+.10*max(s,0.)),2.))*smoothstep(-.06,.10,s)*(1.-smoothstep(.75,1.75,s));
+    let wc=(w-cusp)/(.05+.10*max(s,0.));
+    let line=exp(-(wc*wc))*smoothstep(-.06,.10,s)*(1.-smoothstep(.75,1.75,s));
     let pool=exp(-.9*dot(q,q)/(.038*.038));
     let light=level_light(v,outside)*(vec3f(1.,.045,.060)*1.05*pool+vec3f(1.25,.20,.16)*1.5*line);
     return vec4f(light/.05,.05);

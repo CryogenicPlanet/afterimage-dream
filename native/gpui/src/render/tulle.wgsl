@@ -56,19 +56,23 @@ fn spline_slope(t:f32)->vec4f {
         2.7*cos(3.*at.y+9.*at.x+side));
     let wave=wide/12.;
     let depth=min(.318*wave*sqrt(slack-1.),.62*wave)*(.72+.28*sin(4.3*at.x+6.*at.y+side));
-    let out=normalize(cross(pv,pu));
+    let cr0=cross(pv,pu);
+    let out=cr0*inverseSqrt(max(1e-12,dot(cr0,cr0)));
     let height=sin(phase)+.32*sin(2.*phase+1.3+4.*at.y);
     let rise=cos(phase)+.64*cos(2.*phase+1.3+4.*at.y);
     p+=out*depth*(height+.5);
     pu+=out*depth*rise*turn.x;
     pv+=out*depth*rise*turn.y;
-    let taken=1.+4.*pow(depth/wave,2.)*2.4;
+    let dw=depth/wave;
+    let taken=1.+4.*(dw*dw)*2.4;
     let a=2.*at.x-1.;
     let length=select(1.30,.66,tier==1)*(1.-.24*a*a*a*a);
     let axis=(skin[4]*vec4f(0.,1.2,0.,1.)).xyz;
     let head=(skin[26]*vec4f(0.,1.60,0.,1.)).xyz;
-    return Varying(f.vp*vec4f(p,1.),p,normalize(cross(pv,pu)),at,vec4f(1.),vec4f(select(vec3f(axis.x,p.y,axis.z),head,p.y>head.y-.16),0.),
-        vec3f(at.x*CLOTH,pow(at.y,1.35)*length,length),max(1.,slack/taken),vec3f(0.));
+    let cr1=cross(pv,pu);
+    let n_out=cr1*inverseSqrt(max(1e-12,dot(cr1,cr1)));
+    return Varying(f.vp*vec4f(p,1.),p,n_out,at,vec4f(1.),vec4f(select(vec3f(axis.x,p.y,axis.z),head,p.y>head.y-.16),0.),
+        vec3f(at.x*CLOTH,pow(max(at.y,0.),1.35)*length,length),max(1.,slack/taken),vec3f(0.));
 }
 // Rays light the surface under a pixel, and the net itself is not in the depth
 // buffer. Borrow from what it lies on, or from her back where it hangs free.
@@ -77,12 +81,13 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
     let size=vec2f(textureDimensions(traced));
     let z=1./clip.w;
     let under=textureLoad(traced,vec2i(clip.xy*.5),1,0).z;
-    if under>z-.02 && under<z+.35 {return vec4f(clip.xyz,1./under);}
+    if under>z-.02 && under<z+.35 {return vec4f(clip.xyz,1./max(under,1e-4));}
     let q=f.vp*vec4f(back,1.);
-    let place=clamp((q.xy/q.w*vec2f(.5,-.5)+.5)*size,vec2f(1.),size-2.);
+    let qw=select(min(q.w,-1e-4),max(q.w,1e-4),q.w>=0.);
+    let place=clamp((q.xy/qw*vec2f(.5,-.5)+.5)*size,vec2f(1.),size-2.);
     let there=textureLoad(traced,vec2i(place),1,0).z;
-    if abs(there-q.w)<.5 {return vec4f(place*2.,clip.z,1./there);}
-    return vec4f(clip.xyz,1./under);
+    if abs(there-q.w)<.5 {return vec4f(place*2.,clip.z,1./max(there,1e-4));}
+    return vec4f(clip.xyz,1./max(under,1e-4));
 }
 @fragment fn tullePixel(v:Varying)->@location(0) vec4f {
     if clipped(v.p) {discard;}
