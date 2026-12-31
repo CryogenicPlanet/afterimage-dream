@@ -1,11 +1,13 @@
 // Paired with render/horizon/water.rs. Occupancy and real quay lights are
 // baked in the unfurled map. Project a ray back into it, even on the return
 // leg of the fold, instead of clamping to pixels in the current viewport.
+struct WaterRow { cells:array<vec4f,384> }
+struct StreamRow { cells:array<vec4f,256> }
 struct Waterfront {
-    columns:array<vec4f,147456>, // ground, bottom and top of second layer, material
+    columns:array<WaterRow,384>, // ground, bottom and top of second layer, material
     lights:array<vec4f,1024>,   // alternating xyz/colour and animation
     bins:array<vec4f,24576>,
-    stream:array<vec4f,65536>,
+    stream:array<StreamRow,256>,
     wakeOrigin:vec4f,
     wake:array<vec4f,9216>,
 }
@@ -23,9 +25,8 @@ fn streamAt(p:vec2f)->vec4f {
     let q=clamp(p+127.5,vec2f(0.),vec2f(255.));
     let b=min(vec2u(q),vec2u(254u));
     let u=q-vec2f(b);
-    let i=b.x+b.y*256u;
-    return mix(mix(quay.stream[i],quay.stream[i+1u],u.x),
-               mix(quay.stream[i+256u],quay.stream[i+257u],u.x),u.y);
+    return mix(mix(quay.stream[b.y].cells[b.x],quay.stream[b.y].cells[b.x+1u],u.x),
+               mix(quay.stream[b.y+1u].cells[b.x],quay.stream[b.y+1u].cells[b.x+1u],u.x),u.y);
 }
 fn wakeAt(p:vec2f)->vec4f {
     let domain=quay.wakeOrigin;
@@ -39,7 +40,7 @@ fn wakeAt(p:vec2f)->vec4f {
 }
 fn waterCell(p:vec2f)->vec4f {
     let q=vec2u(clamp(floor((p+128.)*1.5),vec2f(0.),vec2f(383.)));
-    return quay.columns[q.x+384u*q.y];
+    return quay.columns[q.y].cells[q.x];
 }
 // Same inverse as Bend::unmap: this probe only needs the compressed height
 // for its interval tests. It can pass through the empty centre of the curl.

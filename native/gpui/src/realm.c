@@ -17,6 +17,9 @@
 
 typedef struct {
     uint64_t elapsed, work;
+#ifdef _WIN32
+    uint64_t min_wall;
+#endif
 } Budget;
 
 #ifdef _WIN32
@@ -57,8 +60,16 @@ static uint64_t thread_cpu_ns(void) {
 static int interrupt(JSContext *ctx, void *opaque) {
     (void) ctx;
     const Budget *budget = opaque;
-    return monotonic_ns() >= budget->elapsed ||
-           thread_cpu_ns() >= budget->work;
+    uint64_t now = monotonic_ns();
+    if (now >= budget->elapsed) return 1;
+#ifdef _WIN32
+    // Windows GetThreadTimes() updates in coarse ~15.625 ms OS clock quanta
+    // (independently for kernel and user time), so a short call straddling a
+    // tick boundary can report +15.6..31.25 ms after <2 ms of real work. A
+    // single thread can never consume more CPU time than elapsed wall time.
+    if (now < budget->min_wall) return 0;
+#endif
+    return thread_cpu_ns() >= budget->work;
 }
 
 enum { EVAL_STRICT = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT };
@@ -224,6 +235,16 @@ int dream_eval(const char *script, size_t length, char *out, size_t capacity,
 #ifdef __APPLE__
         deadline.elapsed = monotonic_ns() + 100000000ull;
         deadline.work = thread_cpu_ns() + 20000000ull;
+#elif defined(_WIN32)
+        // Windows MSVC compiles QuickJS without computed-goto dispatch
+        // (DIRECT_DISPATCH=0) and GetThreadTimes() ticks in ~15.625 ms quanta,
+        // so allow extra CPU/wall headroom while still aborting runaway scripts.
+        uint64_t start_wall = monotonic_ns();
+        const uint64_t work_budget_ns = 80000000ull;
+        const uint64_t wall_budget_ns = 250000000ull;
+        deadline.elapsed = start_wall + wall_budget_ns;
+        deadline.work = thread_cpu_ns() + work_budget_ns;
+        deadline.min_wall = start_wall + work_budget_ns;
 #else
         // Non-Apple x86_64/arm64 hosts span wider single-thread IPC and
         // multi-core turbo variance; keep edits strictly bounded while giving
