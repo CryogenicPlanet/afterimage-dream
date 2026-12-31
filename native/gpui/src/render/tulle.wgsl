@@ -3,6 +3,7 @@
 // there is no room for between two points is taken up in pleats.
 const VEIL=2u*64u*42u;
 const CLOTH=1.55;
+const PLEATS=8.;
 fn knot(tier:i32,row:i32,col:i32)->vec3f {
     let i=u32(tier*192+row*12+col);
     return skin[VEIL+i/4u][i%4u].xyz;
@@ -51,27 +52,27 @@ fn spline_slope(t:f32)->vec4f {
     let slack=max(CLOTH/wide,1.);
     let side=f32(tier);
     let lean=.22*sin(7.1*at.x+2.+4.*side)+.10*sin(19.*at.x+5.*at.y);
-    let phase=6.28318*(12.*at.x+lean)+.9*sin(3.*at.y+9.*at.x+side);
-    let turn=vec2f(6.28318*(12.+1.56*cos(7.1*at.x+2.+4.*side))+8.1*cos(3.*at.y+9.*at.x+side),
+    let phase=6.28318*(PLEATS*at.x+lean)+.9*sin(3.*at.y+9.*at.x+side);
+    let turn=vec2f(6.28318*(PLEATS+1.56*cos(7.1*at.x+2.+4.*side))+8.1*cos(3.*at.y+9.*at.x+side),
         2.7*cos(3.*at.y+9.*at.x+side));
-    let wave=wide/12.;
-    let depth=min(.318*wave*sqrt(slack-1.),.62*wave)*(.72+.28*sin(4.3*at.x+6.*at.y+side));
+    let wave=wide/PLEATS;
+    let depth=min(min(.318*wave*sqrt(slack-1.),.62*wave),.018)*(.72+.28*sin(4.3*at.x+6.*at.y+side));
     let cr0=cross(pv,pu);
     let out=cr0*inverseSqrt(max(1e-12,dot(cr0,cr0)));
     let height=sin(phase)+.32*sin(2.*phase+1.3+4.*at.y);
     let rise=cos(phase)+.64*cos(2.*phase+1.3+4.*at.y);
-    p+=out*depth*(height+.5);
+    // They stand out from her back.
+    p+=out*depth*(height-1.1);
     pu+=out*depth*rise*turn.x;
     pv+=out*depth*rise*turn.y;
     let dw=depth/wave;
     let taken=1.+4.*(dw*dw)*2.4;
     let a=2.*at.x-1.;
     let length=select(1.30,.66,tier==1)*(1.-.24*a*a*a*a);
-    let axis=(skin[4]*vec4f(0.,1.2,0.,1.)).xyz;
-    let head=(skin[26]*vec4f(0.,1.60,0.,1.)).xyz;
+    let axis=(skin[4]*vec4f(0.,1.32,0.,1.)).xyz;
     let cr1=cross(pv,pu);
     let n_out=cr1*inverseSqrt(max(1e-12,dot(cr1,cr1)));
-    return Varying(f.vp*vec4f(p,1.),p,n_out,at,vec4f(1.),vec4f(select(vec3f(axis.x,p.y,axis.z),head,p.y>head.y-.16),0.),
+    return Varying(f.vp*vec4f(p,1.),p,n_out,at,vec4f(1.),vec4f(axis.x,min(p.y,axis.y),axis.z,0.),
         vec3f(at.x*CLOTH,pow(max(at.y,0.),1.35)*length,length),max(1.,slack/taken),vec3f(0.));
 }
 // Rays light the surface under a pixel, and the net itself is not in the depth
@@ -99,7 +100,7 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
     var n=normalize(v.n);
     if dot(n,view)<0. {n=-n;}
     // Light passes a slanted net through more thread.
-    var net=.10*v.satin/max(.13,abs(dot(n,view)));
+    var net=.18*v.satin/max(.13,abs(dot(n,view)));
     // Within arm's length the net itself shows: hexagons two millimetres wide.
     let near=1.-smoothstep(.25,.7,pixel);
     if near>0. {
@@ -109,19 +110,19 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
         net*=mix(1.,3.*(1.-smoothstep(.05,.13+pixel,hole))+.25,near);
     }
     var cover=1.-exp(-net);
-    // The cut edge is overcast with one fine cord.
-    cover=max(cover,.62*(1.-smoothstep(.0012,.0024+rim,edge))*saturate(.004/max(rim,.0001)));
+    // A narrow satin ribbon binds the cut edge.
+    cover=max(cover,.85*(1.-smoothstep(.003,.0045+rim,edge))*saturate(.007/max(rim,.0001)));
     var lit=v;
     lit.clip=beneath(v.clip,v.params.xyz);
     lit.params=vec4f(.72,0.,0.,24.);
-    let pigment=vec3f(.75,.735,.70);
+    let pigment=vec3f(.95,.94,.92);
     // Round threads run every way in a net, so it takes light from all around
     // even where the cloth turns away.
-    n=normalize(n+.8*view);
+    n=normalize(n+.45*view);
     var light=radiance(lit,n,pigment,true,false);
     // A lamp behind it comes through.
     let ray=traced_light(lit.clip);
     let through=select(energy(volume_uv(v.p-.4*view)).rgb*f.weather.x,received(ray.light,-n),ray.share>0.);
-    light=.72*light+.42*pigment*through;
+    light+=.55*pigment*through;
     return vec4f(light,cover);
 }
