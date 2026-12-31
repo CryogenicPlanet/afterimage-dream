@@ -38,6 +38,10 @@ struct Lightning {
     thunder_live: bool,
 }
 
+/// Seconds until a strike has died out. A night exposure still shows its last
+/// two per cent, so a shorter one ends in a visible step.
+const GLOW: f32 = 1.0;
+
 impl Lightning {
     fn strike_direction(id: u32) -> (Vec3, f32) {
         let u = hash(id as usize * 37 + 11);
@@ -57,7 +61,7 @@ impl Lightning {
     /// Two uneven strokes separated by a brief dark trough: a quick leader
     /// stroke followed ~0.16s later by a brighter, longer-decaying restrike.
     fn envelope(age: f32) -> (f32, f32) {
-        if !(0.0..=0.62).contains(&age) {
+        if !(0.0..=GLOW).contains(&age) {
             return (0.0, 0.0);
         }
         let s1 = if age < 0.014 {
@@ -97,7 +101,7 @@ impl Lightning {
         if intensity <= 0.001 {
             if self.active {
                 self.active_age += dt;
-                if self.active_age > 0.65 {
+                if self.active_age > GLOW {
                     self.active = false;
                 }
             }
@@ -114,7 +118,7 @@ impl Lightning {
         self.storm_time += dt;
         if self.active {
             self.active_age += dt;
-            if self.active_age > 0.65 {
+            if self.active_age > GLOW {
                 self.active = false;
             }
         }

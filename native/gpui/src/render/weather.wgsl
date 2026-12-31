@@ -430,8 +430,11 @@ fn weather_sky_mod(d:vec3f,col:vec3f,land:f32)->vec3f {
     if flash>.001 {
         let bolt=f.storm[1].xyz;
         let mu=saturate(dot(d,bolt));
-        let glow=pow(mu,5.)*.75+exp(-abs(d.y)*.8)*.20;
-        out+=vec3f(.56,.70,1.16)*flash*glow;
+        let glow=pow(mu,5.)*.34+exp(-abs(d.y)*.8)*.16;
+        // Lit from inside, the thin parts of the deck shine and the thick stay dark.
+        let light=dot(out,vec3f(.3,.5,.2));
+        let thin=mix(clamp(light/.16,.2,1.4),1.,land);
+        out+=vec3f(.56,.70,1.16)*flash*glow*thin;
     }
     return out;
 }
