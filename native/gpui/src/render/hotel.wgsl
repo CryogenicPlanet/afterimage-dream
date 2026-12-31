@@ -489,7 +489,8 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     let angle=atan2(seen.y,seen.x);
     let fine=1.-smoothstep(.012,.05,pixel);
     let fibre=(sin(angle*37.+5.*sin(angle*5.)+t*3.)*.6+sin(angle*61.-t*7.)*.4)*fine;
-    let ruff=exp(-pow((t-.53)/.10,2.));
+    let ruff_d=(t-.53)/.10;
+    let ruff=exp(-ruff_d*ruff_d);
     // The brown plate is nearly pure red. Bring only that hue back to umber,
     // with a little amber at the ruff of every iris.
     let hue=vec3f(color.r,max(color.g,color.r*.47),max(color.b,color.r*.21));
@@ -502,7 +503,8 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     color=mix(white,stroma,iris);
     // The upper lid and lashes shade the top of the globe.
     color*=1.-.40*smoothstep(.02,.52,-q.y);
-    let meniscus=exp(-pow((q.y-.36)/.045,2.))*(1.-smoothstep(.42,.70,abs(q.x)));
+    let men_d=(q.y-.36)/.045;
+    let meniscus=exp(-men_d*men_d)*(1.-smoothstep(.42,.70,abs(q.x)));
     eye_info=EyeInfo(axis,right,below,seen/IRIS,iris*(1.-pupil),meniscus);
     // A pupil is a few pixels wide. Hold most of it out of the soft focus and
     // colour split that the film pass gives a face, until it is far enough
@@ -1067,11 +1069,11 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     let plane=select(select(v.p.zy,v.p.xy,abs(n.z)>abs(n.x)),v.p.xz,abs(n.y)>.65);
     let uv=plane*.475;
     let dp=dpdx(v.p);let dq=dpdy(v.p);let du=dpdx(uv);let dv=dpdy(uv);
+    let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
+    let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
     if clip && (clipped(v.p) || (!CORE_ONLY && style==36u && f.scene.z==3.)) {discard;}
     var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     if !CORE_ONLY {
-        let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
-        let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
         if !covered && style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
         if !covered && style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
         let screen_uv=v.clip.xy/f.screen.xy;
@@ -1217,7 +1219,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 let density=textureSampleLevel(album,clamp_linear,at,0.).r;
                 let scratches=grain(floor(at*vec2f(960.,960.)));
                 let paper=vec3f(1.,.84,.64)*(.025+1.4*density)*(.93+.14*scratches);
-                let oblique=pow(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz))),4.);
+                let oblique=pow(saturate(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz)))),4.);
                 if developed {
                     let latent=vec3f(.028,.061,.086)*(.76-.73*sqrt(density));
                     let red=vec3f(1.16,.275,.12);
