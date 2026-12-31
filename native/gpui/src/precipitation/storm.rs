@@ -296,7 +296,6 @@ impl WeatherState {
 
     /// Ready audio hook: returns `(elapsed_seconds, intensity)` once a
     /// lightning bolt's speed-of-sound thunder reaches the hotel.
-    #[cfg(test)]
     pub fn thunder_cue(&self) -> Option<(f32, f32)> {
         self.lightning
             .thunder_live

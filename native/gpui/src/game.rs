@@ -1821,7 +1821,7 @@ impl Game {
         crate::effects::construction(&mut points, &self.construction, self.ui_tick());
         self.world.draw(&mut foreground, &mut points, time);
         for dragon in &self.hotel.dragons {
-            dragon.draw(&mut foreground, &mut points, time);
+            dragon.draw(&mut foreground, time);
         }
         let flash = ((self.director.flash_until - time) / 0.14).clamp(0., 1.);
         let mut cast = std::array::from_fn(|i| self.people[i].motion);
