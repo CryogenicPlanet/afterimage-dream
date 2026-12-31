@@ -2432,6 +2432,11 @@ impl Renderer {
         self.device.poll(gpu::PollType::wait_indefinitely())?;
         Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn water_actor(&self) -> Option<usize> {
+        self.water.as_ref().map(fluid::Fluid::actor)
+    }
+
     pub fn readback_aperture(&mut self, view: View) -> Result<image::RgbaImage> {
         self.aperture_subframe = true;
         let result = self.readback(view, false);

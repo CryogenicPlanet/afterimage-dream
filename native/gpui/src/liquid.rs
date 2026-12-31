@@ -14,7 +14,20 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     f32::consts::{PI, TAU},
+    sync::atomic::{AtomicU32, Ordering},
 };
+
+/// Monotonic run id shared across every dream layer so suspended layers never
+/// collide on `run` when waking back into a room that also has live water.
+static NEXT_RUN: AtomicU32 = AtomicU32::new(1);
+fn next_run() -> u32 {
+    loop {
+        let run = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
+        if run != 0 {
+            return run;
+        }
+    }
+}
 
 /// Enough to replay a still or a late first frame from the first drop.
 const MEMORY: usize = 1500;
@@ -421,9 +434,8 @@ impl Game {
             );
             let site = xz(p, self.nav.step_floor(p, 0.3));
             let turn = bearing(self.camera.p - p);
-            self.water_runs += 1;
             self.liquid = Some(Box::new(Liquid {
-                run: self.water_runs,
+                run: next_run(),
                 tick: 0,
                 site,
                 springs: self.water_springs(p),
