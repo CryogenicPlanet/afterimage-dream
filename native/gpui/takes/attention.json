@@ -1,6 +1,6 @@
 [
   {"frames":26},
-  {"request":"js:create('dragon',0,0)","frames":137},
+  {"request":"js:create('dragon',0,-1)","frames":137},
   {"request":"js:carve()","frames":42},
   {"request":"js:restoreWall()","frames":38},
   {"request":"js:carve()","frames":22},
@@ -9,6 +9,6 @@
   {"frames":37},
   {"forward":1,"frames":22},
   {"frames":90},
-  {"forward":-1,"right":0.2,"sprint":true,"frames":23},
-  {"request":"js:restoreWall()","frames":168}
+  {"forward":-1,"right":0.2,"sprint":true,"frames":19},
+  {"request":"js:restoreWall()","frames":172}
 ]

@@ -199,29 +199,24 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
             +key_tap(KEY_SPIRAL[1],grade,slope,step,max_v)
             +key_tap(KEY_SPIRAL[2],grade,slope,step,max_v)
             +key_tap(KEY_SPIRAL[3],grade,slope,step,max_v));
-    } else if dim.x<4000. {
-        // Per-pixel IGN-rotated 4-tap Vogel disk matches the 8-tap penumbra
-        // width without fixed-pattern banding while halving shadow fetches.
-        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
-        let ca=cos(ang); let sa=sin(ang);
-        let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
-        let step=texel*.88;
-        visible=.25*(key_tap(rot*vec2f(.760,0.),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(-.970,.889),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(.150,-1.696),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(1.224,1.596),grade,slope,step,max_v));
     } else {
-        // Ultra 6144x4608 key shadow map: 8-tap IGN-rotated Vogel disk for
-        // razor-sharp close contact shadows and silky noise-free penumbras.
         let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
         let ca=cos(ang); let sa=sin(ang);
         let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
-        let step=texel*1.22;
-        var sum=0.;
-        for(var i=0;i<8;i++) {
-            sum+=key_tap(rot*KEY_SPIRAL[i],grade,slope,step,max_v);
+        if dim.x<4000. {
+            let step=texel*.88;
+            visible=.25*(key_tap(rot*vec2f(.760,0.),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(-.970,.889),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(.150,-1.696),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(1.224,1.596),grade,slope,step,max_v));
+        } else {
+            let step=texel*1.22;
+            var sum=0.;
+            for(var i=0;i<8;i++) {
+                sum+=key_tap(rot*KEY_SPIRAL[i],grade,slope,step,max_v);
+            }
+            visible=sum*.125;
         }
-        visible=sum*.125;
     }
     return mix(.58,visible,smoothstep(-.17,.18,to_key));
 }
@@ -459,12 +454,12 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
 @fragment fn clothStride(v:Stride)->@location(0) vec4f {
     let hair=cloth.params.w==22.;
     if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) {discard;}
-    let trip=(v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5);
+    let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
     return vec4f(trip,folded(v.n));
 }
 // A normal on an octahedron, y up, for the rays to start from.
 fn folded(normal:vec3f)->vec2f {
-    let n=normal/(abs(normal.x)+abs(normal.y)+abs(normal.z));
+    let n=normal/max(1e-8,abs(normal.x)+abs(normal.y)+abs(normal.z));
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
     return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
@@ -890,12 +885,12 @@ fn quay_pack(v:Varying)->vec4f {
     }
     var lit=quay_stone(v);
     if f.boulevard[0].w>0. {lit+=boulevard_glint(v,normalize(v.n),pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)));}
-    return floor_pack(v,vec4f(evening_air(v,lit),1.));
+    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
 }
 fn town_pack(v:Varying,town:Town)->vec4f {
     var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
     if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
-    return floor_pack(v,vec4f(evening_air(v,lit),1.));
+    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
 }
 fn horizonSurface(v:Varying,streets:bool)->vec4f {
     let style=u32(round(v.params.w));
@@ -969,11 +964,11 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     let plane=on_face(v.p,n);
     let uv=plane*.475;
     let dp=dpdx(v.p);let dq=dpdy(v.p);let du=dpdx(uv);let dv=dpdy(uv);
+    let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
     if clip && (clipped(v.p) || (!CORE_ONLY && style==36u && f.scene.z==3.)) {discard;}
     var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     if !CORE_ONLY {
         let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
-        let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
         if !covered && style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
         if !covered && style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
         let screen_uv=v.clip.xy/f.screen.xy;
@@ -1130,15 +1125,18 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         }
     }
     if style>=40u && style<60u {
-        let labels=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./f32(textureDimensions(signs).y));
-        let glyph=textureSampleLevel(signs,tiles,labels,0.).r;
-        let px=vec2f(v.uv.x*768.,(1.-v.uv.y)*128.);
-        let edge=min(min(px.x,768.-px.x),min(px.y,128.-px.y));
-        let border=step(6.,edge)*(1.-step(9.,edge));
-        // Exact linear equivalents of the sRGB navy [13,24,43], gold [166,122,73], ivory [255,229,195].
-        let bg=mix(vec3f(.0040,.0091,.0242),vec3f(.3813,.1946,.0666),border);
-        let ink=vec3f(1.,.7835,.5457);
-        return vec4f(mix(bg,ink,glyph)*(.09+f.weather.x*.95),1.);
+        // Brushed brass, with the name cut into it and filled with black wax.
+        let row=vec2f(textureDimensions(signs));
+        let at=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./row.y);
+        let o=vec2f(1.5)/row;
+        let cut=textureSampleLevel(signs,tiles,at,0.).r;
+        let lean=vec2f(textureSampleLevel(signs,tiles,at+vec2f(o.x,0.),0.).r-textureSampleLevel(signs,tiles,at-vec2f(o.x,0.),0.).r,
+            textureSampleLevel(signs,tiles,at-vec2f(0.,o.y),0.).r-textureSampleLevel(signs,tiles,at+vec2f(0.,o.y),0.).r);
+        let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),chart_u*vec2f(.31,9.),chart_v*vec2f(.31,9.)).r;
+        n=perturb(n,dp,dq,chart_u*vec2f(6.,1.),chart_v*vec2f(6.,1.),vec3f(.5-.5*lean,1.),.8);
+        var plate=v;
+        plate.params=vec4f(mix(.25+.20*brushed,.58,cut),mix(.96,0.,cut),v.params.z,0.);
+        return vec4f(radiance(plate,n,mix(base*(.72+.4*brushed),vec3f(.011,.009,.008),cut),false,false),1.);
     }
     if style==6u {
         // A painted shadow, for where rays do not find the real one.
@@ -1150,7 +1148,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         return marble_floor(v,base,dp.xz,dq.xz,outside);
     }
     if style>=13u && style<=19u {
-        let coat=interior(v,style,base,n,dp,dq,plane,on_face(dp,n),on_face(dq,n),max(length(dp),length(dq)));
+        let coat=interior(v,style,base,n,dp,dq,plane,on_face(dp,n),on_face(dq,n),coarse(max(length(dp),length(dq))));
         var surface=v;
         surface.params=vec4f(coat.rough,coat.metal,v.params.z,0.);
         return vec4f(radiance(surface,coat.n,coat.pigment,false,false),v.tint.a);
@@ -1245,19 +1243,20 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             n=living.normal;
             surface.params.x=living.rough;
             surface.params.y=living.metal;
+            surface.params.z=living.emit;
             sheen=living.through;
             surface.tint.a*=living.cover;
         }else if !optical {
             if id==45u {base=painting(v.uv,pixel);}
             else {base=surface_tint(id,v.local,v.uv,base);}
             if (id==7u || id==8u) && n.y>.6 {
-                let wool=pile(v,base,n,id==8u,pixel);
+                let wool=pile(v,base,n,id==8u,coarse(pixel));
                 base=wool.pigment;
                 n=wool.n;
                 surface.params.x=wool.rough;
                 surface.params.y=wool.metal;
             }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
-                let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),pixel);
+                let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),coarse(pixel));
                 base=used.pigment;
                 n=used.n;
                 surface.params.x=used.rough;
@@ -1430,7 +1429,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     let lamps=max(pow(saturate(dot(out,normalize(vec3f(-.30,1.,.22)))),90.),
         .7*pow(saturate(dot(out,normalize(vec3f(.62,.30,-.72)))),120.));
     let p=vec4f(at+n*.002,1.);
-    let clip=f.vp*p;
+    let clip=steady(f.vp*p);
     if lamps<.02 || dot(f.clip,p)<.003 || clip.w<.23 {return none;}
     // Two millimetres across. Below a pixel it dims instead of shrinking.
     let size=f.screen.z*f.screen.y*.5/clip.w*.0022;

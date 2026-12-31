@@ -67,6 +67,7 @@ struct Target {
     weights: u32,
     normal: u32,
     rank: f32,
+    /// Negative in her hair, which hangs on more loosely than the rest.
     depth: f32,
 }
 
@@ -137,7 +138,7 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
                 // Limbs taper towards their axis. A sheet does not.
                 let taper = if d == 0.036 { 1. } else { 0.55 };
                 sum += (b - a).cross(c - a).length() * 0.5 * d * taper;
-                triangles.push((sum, corners, d, taper));
+                triangles.push((sum, corners, d, taper, p.kind == "hair"));
             }
         }
         offset = end;
@@ -146,7 +147,7 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
         .into_par_iter()
         .map(|i| {
             let at = ((i as f64 * 0.618_033_988_749_894_9 + 0.5).fract() as f32) * sum;
-            let (_, corners, d, taper) = triangles[triangles
+            let (_, corners, d, taper, hair) = triangles[triangles
                 .partition_point(|t| t.0 < at)
                 .min(triangles.len() - 1)];
             let x = hash(4 * i).sqrt();
@@ -172,7 +173,7 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
             let mut v = *owner;
             v.pos = (mix(|v| v.pos) - normal * (inside + 0.003)).into();
             v.normal = normal.into();
-            target(&v, inside)
+            target(&v, if hair { -inside.max(1e-4) } else { inside })
         })
         .collect();
     // Rank by height with a little disorder.
@@ -286,8 +287,10 @@ struct Figure {
 
 pub(super) struct Fluid {
     drops: u32,
+    scene: u32,
     run: u32,
     tick: u32,
+    posed: bool,
     figure: Figure,
     b: Buffers,
     mark: Group,
@@ -349,7 +352,8 @@ impl Fluid {
         let mut offset = 0;
         for p in parts {
             let end = offset + p.indices;
-            if !matches!(p.kind.as_str(), "brow" | "lash" | "shoe") {
+            // Strands are strips with a ragged edge. Her drops make better hair.
+            if !matches!(p.kind.as_str(), "hair" | "brow" | "lash" | "shoe") {
                 kept.extend_from_slice(&indices[offset..end]);
             }
             offset = end;
@@ -479,8 +483,10 @@ impl Fluid {
         let draw = Draw::new(d, frames, &look, &b, drops);
         Self {
             drops,
+            scene: u32::MAX,
             run: 0,
             tick: 0,
+            posed: false,
             figure: Figure {
                 actor,
                 indices: init(d, "Water figure", Use::INDEX, cast_slice(&kept)),
@@ -509,27 +515,35 @@ impl Fluid {
         }
     }
 
-    pub(super) fn fits(&self, l: &Liquid, drops: u32) -> bool {
+    pub(super) fn fits(&self, scene: u32, l: &Liquid, drops: u32) -> bool {
         let same = l.beat(l.tick).is_none_or(|b| match b.form {
             Form::Figure(who) => model_id(who) == self.figure.actor,
             _ => true,
         });
-        self.run == l.run || (same && self.drops == drops)
+        same && (self.drops == drops
+            || ((self.scene, self.run) == (scene, l.run) && l.tick > l.beats.len() as u32))
     }
 
     /// Catch up with the dream. A live view gives up after a few ticks rather
     /// than fall further behind. A still replays everything it remembers.
+    /// Returns true when the solver started over for a new scene or run.
     pub(super) fn advance(
         &mut self,
         d: &gpu::Device,
         q: &gpu::Queue,
         wardrobe: &Wardrobe,
+        scene: u32,
         l: &Liquid,
         live: bool,
-    ) {
-        if self.run != l.run {
+    ) -> bool {
+        let reset = (self.scene, self.run) != (scene, l.run);
+        if reset {
+            self.scene = scene;
             self.run = l.run;
             self.tick = 0;
+            self.posed = false;
+            self.figure.floats = false;
+            self.wet = 0;
             self.site = l.site;
             let mut cmd = d.create_command_encoder(&Default::default());
             let [a, b] = &self.b.pools;
@@ -574,12 +588,13 @@ impl Fluid {
                     .sample(who, &beat.motion, beat.time, beat.show)
                     .bones
                     .map(|m| down * m);
-                self.palette[0] = if self.tick == 1 {
-                    bones
-                } else {
+                self.palette[0] = if self.posed {
                     self.palette[1]
+                } else {
+                    bones
                 };
                 self.palette[1] = bones;
+                self.posed = true;
                 q.write_buffer(&self.b.bones, 0, cast_slice(&self.palette));
             }
             let age = self.tick as f32 * DT;
@@ -626,7 +641,7 @@ impl Fluid {
                 sim.capsules[capsules] = c;
                 capsules += 1;
             };
-            for &p in &beat.bodies {
+            for p in beat.bodies {
                 if p.w <= 0. || p.truncate().length() > 7. {
                     continue;
                 }
@@ -702,6 +717,7 @@ impl Fluid {
             q.submit([cmd.finish()]);
             self.wet = 1 - self.tick as usize % 2;
         }
+        reset
     }
 
     /// Where to photograph the room from. Level with her heart.

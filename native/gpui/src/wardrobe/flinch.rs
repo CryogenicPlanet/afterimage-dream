@@ -374,6 +374,9 @@ impl Rig<'_> {
 
     // An open hand, resting on or stretched towards a point in the world.
     fn lay_hand(&mut self, side: usize, at: Vec3, amount: f32) {
+        if amount <= 0. {
+            return;
+        }
         let upper = [16, 6][side];
         let prior: [_; 9] = std::array::from_fn(|j| self.local[upper + j]);
         self.arm(side, Some(at), None, 0., 0.);

@@ -461,14 +461,13 @@ fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let through=exp(-vec3f(.86,1.,1.24)*depth);
     return lit*through+air_light(ray)*f.sky_tint.rgb*(1.-through);
 }
-// Everything outdoors ends here, the town with it.
-fn evening_air(v:Varying,lit:vec3f)->vec3f {
+// The air between the eye and anything in the valley. The rim of the mesh lies
+// on the valley floor behind the last hills. The tail of a folded map can pass
+// directly over the origin, even when it is beyond the last tile.
+fn outdoor_air(v:Varying,lit:vec3f)->vec3f {
     let delta=v.p-f.eye_time.xyz;
-    let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
     let fogged=valley_air(v,lit,delta,length(delta));
-    // The rim of the mesh lies on the valley floor behind the last hills. The
-    // tail of a folded map can pass directly over the origin, even when it is
-    // beyond the last tile.
+    let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
     let folded=smoothstep(.001,.012,abs(f.bend.z));
     let far=mix(smoothstep(610.,690.,extent),smoothstep(105.,151.,extent),folded);
     if far<=0. {return fogged;}
@@ -527,8 +526,9 @@ fn treetops(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
 }
 // Light from the whole sky on a slope, as mountain_light sees it.
 fn country_sky(n:vec3f,view:vec3f)->vec3f {
-    let above=overhead()*3.;
-    let turned=saturate(.42-.58*dot(n.xz,normalize(view.xz)));
+    let above=overhead()*mix(5.4,3.,f.air.x);
+    let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
+    let turned=saturate(.42-.58*dot(n.xz,flat));
     let back=heavens(normalize(vec3f(-view.x,.10,-view.z)))*turned*(1.-.75*f.air.x);
     return (above*(.45+.75*n.y)+back*.85)*(1.9-.9*f.air.x);
 }
@@ -568,8 +568,9 @@ fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3
     if wood>0. {
         let grade=-n.xz/max(.2,n.y);
         let tree=treetops(p,grade,view,pixel,.86*wood);
-        let right=normalize(vec3f(-view.z,0.,view.x));
-        let toward=normalize(vec3f(-view.x,0.,-view.z));
+        let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
+        let right=vec3f(-flat.y,0.,flat.x);
+        let toward=vec3f(-flat.x,0.,-flat.y);
         let crown=normalize(-right*tree.x*.85+toward*.55+vec3f(0.,.42,0.));
         let green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),tree.z)*(.45+1.05*tree.y);
         // Under one pixel the trees become the average of the same stand.
@@ -807,5 +808,5 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
     }
     if style!=36u {lit=under_sky(v,style,lit,albedo,relief,n);}
     if style==35u {lit=countryside(v,lit,base,n,pixel);}
-    return evening_air(v,lit);
+    return outdoor_air(v,lit);
 }

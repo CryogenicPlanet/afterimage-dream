@@ -152,13 +152,17 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     // `globe` draws the surface of a floating body.
     for(var k=0u;k<5u;k++) {
         let d=centre-look.lift[k].xyz;
-        if dot(d,d)>2.4*look.lift[k].w*look.lift[k].w {continue;}
-        let o=normalize(d);
-        if length(d)<look.lift[k].w*ring(o,k,look.clock.y)*1.24 && filled[k*GLOBE+nearest(o)]>.72 {return;}
+        let r2=dot(d,d);
+        if look.lift[k].w<=0. || r2>2.4*look.lift[k].w*look.lift[k].w {continue;}
+        let o=select(vec3f(0.,1.,0.),d*inverseSqrt(r2),r2>1e-10);
+        if sqrt(r2)<look.lift[k].w*ring(o,k,look.clock.y)*1.24 && filled[k*GLOBE+nearest(o)]>.72 {return;}
     }
+    let held=look.clock.z>0. && aims[i].hold>.99 && aims[i].pull>10.;
+    // Her hair and hem hang on more loosely.
+    let firm=held && aims[i].pull>12.;
+    let astray=distance(p.xyz,aims[i].at)/gap;
     // Deep in her body a drop can be neither seen nor missed.
-    if look.clock.z>0. && full>.62 && aims[i].hold>.99 && aims[i].pull>12.
-        && distance(p.xyz,aims[i].at)<1.6*gap {return;}
+    if firm && full>.62 && astray<1.6 {return;}
     let alone=1.-smoothstep(.16,.42,full);
     let n=vec3f(a.x.w,a.y.w,a.z.w);
     let edge=length(n);
@@ -183,7 +187,7 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     let shear=length(a.x.xyz)+length(a.y.xyz)+length(a.z.xyz);
     let foam=saturate((shear-55.)/160.)*smoothstep(1.2,3.6,fast)*(1.-.6*alone);
     let at=atomicAdd(&tally.drops,1u);
-    chosen[at]=Shown(vec4f(centre,r),vec4f(axis,stretch),vec4f(alone,foam,v.w,0.));
+    chosen[at]=Shown(vec4f(centre,r),vec4f(axis,stretch),vec4f(alone,foam,v.w,f32(held && astray<7. && (firm || astray>1.6))));
 }
 
 struct Drop {
@@ -229,8 +233,9 @@ struct Face { @location(0) z:f32, @location(1) n:vec4f, @builtin(frag_depth) dep
 @fragment fn dropFront(v:Drop)->Face {
     let h=meet(v);
     let d=normalize(v.world-f.eye_time.xyz);
-    // Behind her skin, where there is one. A running bead stays in front.
-    let sunk=look.clock.z*look.origin.w*1.5*(1.-v.shape.x);
+    // Behind her skin, where there is one. Pressure pushes some of what fills
+    // her out through it. A running bead stays in front.
+    let sunk=look.clock.z*look.origin.w*max(1.5*(1.-v.shape.x),6.*v.shape.w);
     let z=depth_of(f.eye_time.xyz+d*(h.near+sunk));
     // Only a loose drop keeps its own normal. The rest are smoothed together.
     return Face(z.y,vec4f(h.n,smoothstep(.55,.9,v.shape.x)),z.x);
@@ -414,7 +419,9 @@ fn near_normal(at:vec2i,z:f32,p:vec3f)->vec3f {
     if max(jump.x,jump.y)>limit {gx=select(p-point_at(at-x,l),point_at(at+x,r)-p,jump.y<jump.x);}
     var gy=point_at(at+y,d)-point_at(at-y,u);
     if max(jump.z,jump.w)>limit {gy=select(p-point_at(at-y,u),point_at(at+y,d)-p,jump.w<jump.z);}
-    return normalize(cross(gy,gx));
+    let c=cross(gy,gx);
+    let c2=dot(c,c);
+    return select(vec3f(0.,1.,0.),c*inverseSqrt(c2),c2>1e-12);
 }
 fn far_point(uv:vec2f)->vec4f {
     // Too fine a depth for the sampler, which only blends half floats.
@@ -454,7 +461,7 @@ fn march(p:vec3f,d:vec3f)->Met {
 }
 // The whole room in every direction, see probe.wgsl.
 fn surroundings(d:vec3f,level:f32)->vec3f {
-    let q=d/(abs(d.x)+abs(d.y)+abs(d.z));
+    let q=d/max(1e-6,abs(d.x)+abs(d.y)+abs(d.z));
     var e=q.xz;
     if q.y<0. {e=(1.-abs(e.yx))*select(vec2f(-1.),vec2f(1.),e>=vec2f(0.));}
     return textureSampleLevel(around,smoothly,e*.5+.5,level).rgb;
@@ -497,11 +504,15 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     let wall=textureLoad(scene_z,at,0).r;
     let eye=f.eye_time.xyz;
     let p=eye+ray(v.uv)*min(z,NONE);
-    let i=normalize(p-eye);
+    let i=normalize(ray(v.uv));
     let own=textureLoad(skin_n,at,0);
     var n=near_normal(at,z,p);
-    n=normalize(mix(n,own.xyz,own.w*.86));
-    if dot(n,i)>0. {n=normalize(n-1.02*dot(n,i)*i);}
+    let blended=mix(n,own.xyz,own.w*.86);
+    n=blended*inverseSqrt(max(1e-12,dot(blended,blended)));
+    if dot(n,i)>0. {
+        let bent=n-1.02*dot(n,i)*i;
+        n=bent*inverseSqrt(max(1e-12,dot(bent,bent)));
+    }
     let bulk=textureSampleLevel(body,smoothly,v.uv,0.);
     let back=far_point(v.uv);
     let across=max(0.,back.w-z);
@@ -567,19 +578,30 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     return vec4f(light,1.);
 }
 // The room behind has settled over many frames. Water never holds still for
-// that, so soften its outline over the neighbouring pixels instead.
+// that, so soften its steps over the neighbouring pixels instead.
 struct Laid { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
+fn bright(c:vec3f)->f32 {return dot(c,vec3f(.21,.72,.07));}
 @fragment fn lay(v:Screen)->Laid {
     let at=vec2i(v.clip.xy);
-    var sum=vec4f(0.);
+    let last=vec2i(textureDimensions(film))-1;
+    var cover=0.; var sum=vec4f(0.);
     for(var y=-1;y<=1;y++) {for(var x=-1;x<=1;x++) {
-        sum+=textureLoad(film,at+vec2i(x,y),0)*f32((2-abs(x))*(2-abs(y)))/16.;
+        let c=textureLoad(film,clamp(at+vec2i(x,y),vec2i(0),last),0);
+        let share=c.a*f32((2-abs(x))*(2-abs(y)))/16.;
+        cover+=share;
+        // One glint must not outshout the eight pixels round it.
+        sum+=vec4f(c.rgb,1.)*share/(1.+bright(c.rgb));
     }}
-    if sum.a<=0. {discard;}
+    if cover<=0. {discard;}
+    var light=sum.rgb/sum.a;
     let own=textureLoad(film,at,0);
-    if sum.a>.999 {sum=own;}
+    if cover>.999 {
+        // Inside, keep what is crisp and melt only hard steps and lone specks.
+        let a=bright(own.rgb); let b=bright(light);
+        light=mix(own.rgb,light,smoothstep(.12,.45,abs(a-b)/max(max(a,b),1e-4)));
+    }
     let z=select(textureLoad(scene_z,at,0).r,load_near(at),own.a>0.);
-    return Laid(vec4f(sum.rgb,1.-sum.a),depth_of(f.eye_time.xyz+ray(v.uv)*z).x);
+    return Laid(vec4f(light*cover,1.-cover),depth_of(f.eye_time.xyz+ray(v.uv)*z).x);
 }
 
 // In the floor she is dim and soft, so one bounce off the map of the room does.

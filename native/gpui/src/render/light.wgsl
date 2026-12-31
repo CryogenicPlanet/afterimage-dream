@@ -229,7 +229,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let guess=1.-ray.share;
     let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess;
     let cool=vec3f(.198,.327,.68)*(1.+.34*station);
-    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(mix(.10,.55,garden),1.,guess);
+    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,1.,guess);
     let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess;
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
@@ -270,7 +270,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         if skin_tone {
             kindness+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
         }
-        stage+=kindness*mix(.58,1.,guess);
+        stage+=kindness*mix(.10,1.,guess);
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
@@ -324,20 +324,24 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         // Cloth and skin are too rough to mirror a window bar.
         environment=.21*light_field;
         if ray.share>0. {environment=.45*received(ray.light,reflect_dir);}
+    } else if !human && ray.share>0. {
+        // The rays know what is over there. The bars are a guess.
+        environment=mix(environment,.8*received(ray.light,reflect_dir),ray.share);
     }
     if !person && metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
     // What is polished mirrors the room itself.
     var polish=0.;
     var mirror=vec3f(0.);
-    if !person && f.mood.z>0. && rough<.5 {
+    if !person && f.mood.z>0. && rough<.5 && textureLoad(mirrors,vec2i(v.clip.xy),0).a>0. {
         polish=1.-smoothstep(.36,.5,rough);
         // The rays of nine neighbours cover the lean of one evenly.
         let z=1./v.clip.w;
         let share=smoothstep(.03,.14,rough);
+        let last=vec2i(textureDimensions(mirrors))-1;
         var seen=vec4f(0.);
         for(var i=0;i<9;i++) {
             let o=vec2i(i%3,i/3)-1;
-            let one=textureLoad(mirrors,vec2i(v.clip.xy)+o,0);
+            let one=textureLoad(mirrors,clamp(vec2i(v.clip.xy)+o,vec2i(0),last),0);
             let weight=select(share,1.,all(o==vec2i(0)))*step(abs(one.a-z),.01*z+.02);
             seen+=vec4f(one.rgb,1.)*weight;
         }
@@ -353,7 +357,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         let distance_fade=1.-smoothstep(3.4,12.,length(eye-p));
         let daylight=.045+.84*power+.43*f.air.x;
         let room=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
-        let wrap_light=room*(distance_fade*daylight*cavity*occlusion*(1.-studio*f.scene.y));
+        let wrap_light=room*(distance_fade*daylight*cavity*occlusion*guess*(1.-studio*f.scene.y));
         let vertical=select(reflect_dir.y,-reflect_dir.y,reflected);
         let across=reflect_dir.x*.90+reflect_dir.z*.436;
         let width=.034+.32*rough*rough;

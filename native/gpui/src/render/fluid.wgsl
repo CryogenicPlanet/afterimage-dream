@@ -21,6 +21,7 @@ struct Sim {
 const LOOSE=0.; const FIGURE=1.; const LIFTED=2.;
 // pos.w is the share of a whole drop, 0 for one that has yet to rise.
 // vel.w is its share of wine.
+// The depth is negative in her hair.
 struct Target { rest:vec3f, joints:u32, weights:u32, normal:u32, rank:f32, depth:f32 }
 struct Aim { at:vec3f, pull:f32, v:vec3f, hold:f32 }
 struct Affine { x:vec4f, y:vec4f, z:vec4f }       // C by rows, surface normal in w
@@ -184,7 +185,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             let now=skinned(t,1u);
             // Slow swells run down the body and never quite repeat.
             let swell=sin(t.rest.y*31.+age*7.3+4.*t.rest.x+3.*sin(t.rest.z*17.+age*1.9));
-            home=now+turned(t,unfold(t.normal))*(.0035*swell*(1.-saturate(t.depth*30.)));
+            home=now+turned(t,unfold(t.normal))*(.0035*swell*(1.-saturate(abs(t.depth)*30.)));
             drift=(now-skinned(t,0u))/s.step.w;
             gate=t.rest;
         } else {
@@ -227,7 +228,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             a.pull=called*select(11.*stray,16.,form==FIGURE);
             a.hold=called;
             // Hair and hem are the loosest of her. They follow a little late.
-            let trail=select(0.,1.,form==FIGURE)*max((1.-smoothstep(.1,.75,t.rest.y)),step(1.5,t.rest.y)*step(t.depth,.0239));
+            let trail=select(0.,1.,form==FIGURE)*max((1.-smoothstep(.1,.75,t.rest.y)),select(0.,1.,t.depth<0.));
             a.v*=1.-.30*trail;
             a.pull*=1.-.35*trail;
             // Fingers, elbows and chin let go of a drop now and then. It is
