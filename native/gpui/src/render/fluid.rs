@@ -310,11 +310,7 @@ pub(super) struct Fluid {
     fill: Group,
     soak: [Group; 2],
     palette: [[Mat4; PALETTE]; 2],
-    /// Pose from the last tick that actually ran the MPM solver (used for drift
-    /// when the grid sleeps between calm standing steps).
-    sim_bones: [Mat4; PALETTE],
-    sim_lag: u32,
-    calm: bool,
+    /// Somebody stands or reaches into the water.
     touched: bool,
     /// Conservative world-space AABB of the active water when tightly bounded.
     bounds: Option<(Vec3, Vec3)>,
@@ -566,9 +562,6 @@ impl Fluid {
             fill,
             soak,
             palette: [[Mat4::IDENTITY; PALETTE]; 2],
-            sim_bones: [Mat4::IDENTITY; PALETTE],
-            sim_lag: 0,
-            calm: false,
             touched: false,
             bounds: None,
             site: Vec3::ZERO,
@@ -612,9 +605,6 @@ impl Fluid {
             self.run = l.run;
             self.tick = replay_start(l, live);
             self.posed = false;
-            self.sim_bones = [Mat4::IDENTITY; PALETTE];
-            self.sim_lag = 0;
-            self.calm = false;
             self.touched = false;
             self.bounds = None;
             self.figure.floats = false;
@@ -664,103 +654,23 @@ impl Fluid {
                     .bones
                     .map(|m| down * m);
                 self.palette[0] = if self.posed { self.palette[1] } else { bones };
-                if !self.posed {
-                    self.sim_bones = bones;
-                }
                 self.palette[1] = bones;
                 self.posed = true;
+                q.write_buffer(&self.b.bones, 0, cast_slice(&self.palette));
             }
             let age = self.tick as f32 * DT;
-            let fig_pos = beat.motion.pos - l.site.xz();
-            let fig_speed = prior.map_or(0., |b| (beat.motion.pos - b.motion.pos).length() / DT);
-            let mut touched = false;
-            let mut capsules_list = [Capsule::zeroed(); 16];
-            let mut capsules = 0;
-            let mut push = |c: Capsule| {
-                capsules_list[capsules] = c;
-                capsules += 1;
-            };
-            for p in beat.bodies {
-                if p.w <= 0. || p.truncate().length() > 7. {
-                    continue;
-                }
-                // The nearest body in the last beat was the same person.
-                let was = prior
-                    .and_then(|b| {
-                        b.bodies
-                            .iter()
-                            .filter(|q| q.w > 0.)
-                            .min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
-                    })
-                    .map_or(p, |q| *q);
-                let v = ((p - was) / DT).truncate().clamp_length_max(4.);
-                let foot = p.truncate();
-                let dist = (foot.xz() - fig_pos).length();
-                if dist < 0.90 && (v.length() > 0.15 || dist < 0.55) {
-                    touched = true;
-                }
-                push(Capsule {
-                    a: (foot + Vec3::Y * 0.12).extend(0.19),
-                    b: (foot + Vec3::Y * (1.52 * p.w).max(0.2)).extend(0.),
-                    v: v.extend(0.),
-                });
-            }
-            for i in 0..2 {
-                let p = beat.hands[i];
-                let v = prior.map_or(Vec3::ZERO, |b| (p - b.hands[i]) / DT);
-                if (p.xz() - fig_pos).length() < 0.90 && p.y < 2.2 {
-                    touched = true;
-                }
-                push(Capsule {
-                    a: p.extend(0.085),
-                    b: (p + Vec3::Y * 0.01).extend(0.),
-                    v: v.clamp_length_max(6.).extend(0.),
-                });
-            }
-            let max_span = l
-                .springs
-                .iter()
-                .map(|s| 0.95 + 0.16 * s.xz().length())
-                .fold(0.95_f32, f32::max);
-            let settled_age = 2.85 + max_span + 0.6;
-            let calm = matches!(beat.form, Form::Figure(_))
-                && beat.since >= GATHERED + 0.5
-                && age >= settled_age
-                && !touched
-                && fig_speed < 0.25;
-            self.touched = touched;
-            let stride = self.sim_lag + 1;
-            // While she simply stands undisturbed, sleep the sparse MPM grid for
-            // three of every four ticks and step at 15 Hz with 2 substeps. Any
-            // forming, motion, touch or collapse immediately wakes full rate.
-            if calm && self.calm && stride < 4 && (live || self.tick < l.tick) {
-                self.sim_lag = stride;
-                continue;
-            }
-            if matches!(beat.form, Form::Figure(_)) {
-                q.write_buffer(
-                    &self.b.bones,
-                    0,
-                    cast_slice(&[self.sim_bones, self.palette[1]]),
-                );
-                self.sim_bones = self.palette[1];
-            }
-            self.sim_lag = 0;
-            self.calm = calm;
-            let step_dt = DT * stride as f32;
             let n: u32 = match beat.form {
                 Form::Loose if beat.since < 2.6 => 6,
                 Form::Loose if beat.since < 6. => 4,
-                Form::Figure(_) if calm => 2,
                 Form::Figure(_) if age < 7. => 4,
                 _ => 3,
             };
-            let dt = step_dt / n as f32;
+            let dt = DT / n as f32;
             // Two and a bit drops along each cell edge.
             let dx = self.figure.spacing * 2.1;
             let speed = (0.62 * dx / dt).min(14.);
             let mut sim = Sim::zeroed();
-            sim.step = [dt, dx, 1. / dx, step_dt];
+            sim.step = [dt, dx, 1. / dx, DT];
             sim.water = [
                 (dx / self.figure.spacing).powi(3),
                 speed * speed,
@@ -787,7 +697,50 @@ impl Fluid {
             for (slot, s) in sim.source.iter_mut().zip(&l.springs) {
                 *slot = *s;
             }
-            sim.capsules = capsules_list;
+            let fig_pos = beat.motion.pos - l.site.xz();
+            self.touched = false;
+            let mut capsules = 0;
+            let mut push = |c: Capsule| {
+                sim.capsules[capsules] = c;
+                capsules += 1;
+            };
+            for p in beat.bodies {
+                if p.w <= 0. || p.truncate().length() > 7. {
+                    continue;
+                }
+                // The nearest body in the last beat was the same person.
+                let was = prior
+                    .and_then(|b| {
+                        b.bodies
+                            .iter()
+                            .filter(|q| q.w > 0.)
+                            .min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+                    })
+                    .map_or(p, |q| *q);
+                let v = ((p - was) / DT).truncate().clamp_length_max(4.);
+                let foot = p.truncate();
+                let dist = (foot.xz() - fig_pos).length();
+                if dist < 0.90 && (v.length() > 0.15 || dist < 0.55) {
+                    self.touched = true;
+                }
+                push(Capsule {
+                    a: (foot + Vec3::Y * 0.12).extend(0.19),
+                    b: (foot + Vec3::Y * (1.52 * p.w).max(0.2)).extend(0.),
+                    v: v.extend(0.),
+                });
+            }
+            for i in 0..2 {
+                let p = beat.hands[i];
+                let v = prior.map_or(Vec3::ZERO, |b| (p - b.hands[i]) / DT);
+                if (p.xz() - fig_pos).length() < 0.90 && p.y < 2.2 {
+                    self.touched = true;
+                }
+                push(Capsule {
+                    a: p.extend(0.085),
+                    b: (p + Vec3::Y * 0.01).extend(0.),
+                    v: v.clamp_length_max(6.).extend(0.),
+                });
+            }
             for (slot, (lo, hi)) in sim.slabs.iter_mut().zip(&l.slabs) {
                 *slot = [lo.extend(0.), hi.extend(0.)];
             }
@@ -826,13 +779,13 @@ impl Fluid {
                     self.gather[k].run(&mut r, groups);
                 }
                 self.fill.run(&mut r, self.figure.points.div_ceil(64));
-                let soak = &self.soak[self.wet];
+                let soak = &self.soak[self.tick as usize % 2];
                 r.set_pipeline(&soak.pipeline);
                 r.set_bind_group(0, &soak.bind, &[]);
                 r.dispatch_workgroups(PUDDLE / 8, PUDDLE / 8, 1);
             }
             q.submit([cmd.finish()]);
-            self.wet = 1 - self.wet;
+            self.wet = 1 - self.tick as usize % 2;
         }
         reset
     }
@@ -888,12 +841,9 @@ impl Fluid {
                 .map(|g| g + (l.site - Vec3::Y * drop).extend(0.));
             head = Vec3::INFINITY;
         }
-        let max_span = l
-            .springs
-            .iter()
-            .map(|s| 0.95 + 0.16 * s.xz().length())
-            .fold(0.95_f32, f32::max);
-        let settled_age = 2.85 + max_span + 0.6;
+        // The last spring has arrived by then, and its splash has settled.
+        let span = l.springs.iter().map(|s| 0.95 + 0.16 * s.xz().length());
+        let settled_age = 3.45 + span.fold(0.95, f32::max);
         self.bounds = match now {
             Some(b)
                 if matches!(b.form, Form::Figure(_))
@@ -938,17 +888,12 @@ impl Fluid {
             }
             _ => None,
         };
-        let trail = if self.sim_lag > 0 {
-            0.
-        } else {
-            (1. - fraction) * DT
-        };
         q.write_buffer(
             &self.look,
             0,
             bytes_of(&Look {
                 origin: l.site.extend(self.figure.spacing),
-                clock: [trail, clock, held, self.drops as f32],
+                clock: [(1. - fraction) * DT, clock, held, self.drops as f32],
                 head: head.extend(soft),
                 lift,
                 flames: std::array::from_fn(|i| l.flames.get(i).copied().unwrap_or(Vec4::ZERO)),
