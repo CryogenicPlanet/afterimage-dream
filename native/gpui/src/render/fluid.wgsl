@@ -194,7 +194,8 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             let which=u32(step(.36,part)+step(.60,part)+step(.78,part)+step(.91,part));
             let c=s.lift[which];
             let d=p.xyz-c.xyz;
-            let o=select(vec3f(0.,1.,0.),normalize(d),dot(d,d)>1e-6);
+            let d2=dot(d,d);
+            let o=select(vec3f(0.,1.,0.),d*inverseSqrt(max(d2,1e-6)),d2>1e-6);
             // Only strays are drawn in. The rest is left to its own pressure.
             let bead=step(.9975,seed);
             let edge=c.w*ring(o,which,age)*mix(1.04,1.5+1.1*seed2,bead);

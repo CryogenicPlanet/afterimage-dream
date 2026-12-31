@@ -18,7 +18,7 @@ fn planet_light(d:vec3f,b:Satellite,behind:vec3f)->vec3f{
         let storm=fibres(q*vec2f(2.4,9.7)+3.2*z);
         let strip=fibres(vec2f(q.x+storm*.25,q.y*39.+1.43*storm));
         let band=.56+.47*storm+.336*strip;
-        let rim=pow(1.-z,2.85);
+        let rim=pow(saturate(1.-z),2.85);
         let globe=tint*(.117+1.5*lit)*band+rim*(tint*1.81+vec3f(.2,.28,.42));
         image=mix(image,globe,1.-smoothstep(1.-fade,1.+fade,lens));
     }
@@ -107,7 +107,8 @@ fn heavens(d:vec3f)->vec3f {
         // round the sides, where the blue comes down to the hills.
         let rose=mix(vec3f(.235,.108,.165),vec3f(.33,.150,.120),warm);
         let across=facing*facing;
-        let belt=exp(-pow((y-.135+.060*warm)/.070,2.))*(.10+.80*across*across);
+        let by=(y-.135+.060*warm)/.070;
+    let belt=exp(-by*by)*(.10+.80*across*across);
         night=mix(zenith,dusk,exp(-2.7*y));
         night=mix(night,slate,exp(-y*y*150.)*.80);
         night=mix(night,rose,belt*.72);
@@ -129,7 +130,7 @@ fn heavens(d:vec3f)->vec3f {
     var col=night*(1.-day)*(1.-day)+light;
     let rise=1.-exp(-3.6*y);
     let own=vec2f(f.horizon.w*(1.-rise),f.zenith.w*rise);
-    col=mix(col,pow(f.horizon.rgb,vec3f(2.2))*(1.-rise)+pow(f.zenith.rgb,vec3f(2.2))*rise,own.x+own.y);
+    col=mix(col,pow(max(f.horizon.rgb,vec3f(0.)),vec3f(2.2))*(1.-rise)+pow(max(f.zenith.rgb,vec3f(0.)),vec3f(2.2))*rise,own.x+own.y);
     return col;
 }
 // heavens() straight up. Everything lit by the sky asks for this one, so it
@@ -140,7 +141,7 @@ fn overhead()->vec3f {
     let path=(1./(max(0.,f.moon.y)+.045+.12*day))*(1.+2.4*(1.-day)*(1.-day))*.268-.9;
     let blue=vec3f(.057,.195,.509)*exp(-vec3f(.050,.128,.262)*max(0.,path));
     return mix(night+blue*(.86+.14*f.moon.y)*day*(1.45-.45*day),
-        pow(f.zenith.rgb,vec3f(2.2)),f.zenith.w*.973);
+        pow(max(f.zenith.rgb,vec3f(0.)),vec3f(2.2)),f.zenith.w*.973);
 }
 // What a long column of air adds to a view in this direction. By day it has
 // the colour of the horizon behind it. At night the whole vault lights it.
@@ -206,7 +207,7 @@ fn mountain_light(d:vec3f,u:f32,y:f32,air:vec3f)->vec3f {
     var lit=ground*(ambient+key_colour()*facing*1.25);
     // Snow is grained: it returns some light towards a low sun behind it.
     lit+=a.z*key_colour()*seen*pow(saturate(dot(normalize(d),f.moon.xyz)),6.)*.10*(1.-n.y);
-    let lamps=pow(f.lamps.rgb,vec3f(2.2))*b.w*(1.-day)*(1.-day)*f.foothills.z*3.2;
+    let lamps=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*b.w*(1.-day)*(1.-day)*f.foothills.z*3.2;
 
     // Air thins with height. Its density at the hotel sets the haze, and
     // banks of mist keep to the valley floors.
@@ -289,7 +290,8 @@ fn moon_face(q:vec2f,fine:f32)->f32 {
         let r=length(v)/craters[i].z;
         let ang=atan2(v.y,v.x);
         let ray=smoothstep(.55,.88,fibres(vec2f(ang*4.3+f32(i)*7.,r*.09)))*exp(-r*.11/craters[i].w)*smoothstep(1.,2.4,r);
-        tone+=craters[i].w*(.34*ray+.36*exp(-r*r*.45))+.10*exp(-pow((r-1.)*3.2,2.))*fine;
+        let cr=(r-1.)*3.2;
+        tone+=craters[i].w*(.34*ray+.36*exp(-r*r*.45))+.10*exp(-cr*cr)*fine;
     }
     return max(.12,tone);
 }
@@ -354,7 +356,7 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
         key*(lit*(.85+.9*forward)+lining)
         +sky*(.35+1.25*body.y)+air*.20
         +west*dot(away,sides)*.55*(1.-day)
-        +pow(f.lamps.rgb,vec3f(2.2))*(1.-body.y)*exp(-3.6*d.y)*.055*f.foothills.z*(1.-day)*(1.-day));
+        +pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-body.y)*exp(-3.6*d.y)*.055*f.foothills.z*(1.-day)*(1.-day));
     let clear=exp(-.050*f.air.y/(d.y+.035));
     return mix(col,mix(air,light,clear),alpha*bank);
 }

@@ -18,7 +18,7 @@ fn lock(m:mat4x4f,at:vec3f,normal:vec3f,uv:vec2f,open:vec4f,tint:vec4f,rest:vec3
     // Far away there are fewer locks. Widen those that are left.
     let share=locks_drawn(at);
     let widen=pow(share,-.62);
-    let rest_half=length(normal);
+    let rest_half=max(length(normal),1e-6);
     let half=rest_half*widen;
     let along=normalize((m*vec4f(open.xyz,0.)).xyz);
     let face=normalize((m*vec4f(normal/rest_half,0.)).xyz);
@@ -65,11 +65,11 @@ fn hair_lobes(t:vec3f,view:vec3f,wi:vec3f,base:vec3f,rough:f32,tilt:f32,through:
     // TT
     let h=half_phi*(1.+bend*(.6-.8*cos_phi));
     let ft=1.-(.0465+.9535*pow5(cos_d*sqrt(saturate(1.-h*h))));
-    let kt=pow(pale,vec3f(.5*sqrt(max(0.,1.-h*h*bend*bend))/cos_d));
+    let kt=pow(max(pale,vec3f(1e-4)),vec3f(.5*sqrt(max(0.,1.-h*h*bend*bend))/cos_d));
     s+=g.y*exp(-3.65*cos_phi-3.98)*ft*ft*through*kt;
     // TRT
     let fb=.0465+.9535*pow5(cos_d*.5);
-    s+=g.z*exp(17.*cos_phi-16.78)*(1.-fb)*(1.-fb)*fb*pow(pale,vec3f(.8/cos_d));
+    s+=g.z*exp(17.*cos_phi-16.78)*(1.-fb)*(1.-fb)*fb*pow(max(pale,vec3f(1e-4)),vec3f(.8/cos_d));
     return s;
 }
 // Light from one side of a whole head of hair. Every lock shades the ones
@@ -129,7 +129,8 @@ fn folds(local:vec3f,uv:vec2f,height:f32)->f32 {
     // The button holds a jacket shut and draws it in from both sides.
     let pull=vec2f(local.x,local.y-.585*height);
     let reach=length(pull*vec2f(1.,1.25));
-    let drag=pow(.5+.5*cos(atan2(pull.y,abs(pull.x))*8.+broad.x*3.),2.)
+    let drag_c=.5+.5*cos(atan2(pull.y,abs(pull.x))*8.+broad.x*3.);
+    let drag=drag_c*drag_c
         *smoothstep(.02,.07,reach)*(1.-smoothstep(.10,.21,reach))*smoothstep(0.,.05,local.z);
     return crease+ankle*stack*stack*.0085*smoothstep(.2,.6,broad.y)+hang+drag*.0028;
 }
@@ -341,7 +342,8 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     }
     // The rim of the lower lid is wet and pink.
     let rim=length((q-vec2f(.8385,.0365))/vec2f(.0075,.0172));
-    let wet=exp(-pow((rim-.92)/.16,2.))*smoothstep(.8385,.842,uv.x);
+    let rw=(rim-.92)/.16;
+    let wet=exp(-rw*rw)*smoothstep(.8385,.842,uv.x);
     color=mix(color,color*vec3f(1.10,.72,.70),wet*.6);
     oil+=1.5*wet;
     if hands>0. {return hand(Skin(color,oil,height),uv,actor,own,pixel);}
@@ -399,7 +401,8 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     let angle=atan2(seen.y,seen.x);
     let fine=1.-smoothstep(.012,.05,pixel);
     let fibre=(sin(angle*37.+5.*sin(angle*5.)+t*3.)*.6+sin(angle*61.-t*7.)*.4)*fine;
-    let ruff=exp(-pow((t-.53)/.10,2.));
+    let rt=(t-.53)/.10;
+    let ruff=exp(-rt*rt);
     // The brown plate is nearly pure red. Bring only that hue back to umber,
     // with a little amber at the ruff of every iris.
     let hue=vec3f(color.r,max(color.g,color.r*.47),max(color.b,color.r*.21));
@@ -413,7 +416,8 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     // The lids stand proud of the globe. The upper one and its lashes shade the
     // top half of it, and both close in at the corners.
     color*=(1.-.74*smoothstep(-.06,.46,-q.y))*(1.-.45*smoothstep(.34,.86,abs(q.x)))*(1.-.25*smoothstep(.30,.60,q.y));
-    let meniscus=exp(-pow((q.y-.36)/.045,2.))*(1.-smoothstep(.42,.70,abs(q.x)));
+    let mt=(q.y-.36)/.045;
+    let meniscus=exp(-mt*mt)*(1.-smoothstep(.42,.70,abs(q.x)));
     eye_info=EyeInfo(axis,right,below,seen/IRIS,iris*(1.-pupil),meniscus);
     // A pupil is a few pixels wide. Hold most of it out of the soft focus and
     // colour split that the film pass gives a face, until it is far enough
@@ -521,7 +525,7 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
     let fibre=sin(lock+2.4*sin(lock*.46)+12.*v.local.y);
     let ratio=v.local.y/v.tint.w;
     if tex.a<select(select(.31,LOCK_CORE,hair),.02,wisp) || (wisp && hair && tex.a>=LOCK_CORE) || dot(f.clip,vec4f(v.p,1.))<.002 {discard;}
-    let dye=pow(v.tint.rgb,vec3f(2.2));
+    let dye=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     var color=tex.rgb*dye;
     if actor>=8u && v.params.w==23. {
         // Recover fabric structure from dark crimson damask (1854), charcoal

@@ -361,6 +361,7 @@ fn clear_lane(vista: &Vista, p: Vec2, across: Vec2, half_w: f32) -> Option<f32> 
 /// Trace smooth continuous polylines along the north quay at a preferred inland
 /// bank distance (in metres from the water edge), nudging smoothly around lamps,
 /// planters, benches and bridge approaches.
+#[allow(clippy::too_many_arguments)]
 fn trace_quay_segments(
     vista: &Vista,
     recipe: &Landscape,
@@ -565,6 +566,7 @@ fn survey(
     plan
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_shadow(
     plan: &mut Plan,
     c0: [f32; 4],

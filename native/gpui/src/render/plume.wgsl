@@ -161,7 +161,7 @@ fn plumeVertex(pos: vec3f, uv: vec2f, m: mat4x4f, tint: vec4f, params: vec4f, mo
             // Its short axis stays aligned to the impact normal.
             let n = m[1].xyz;
             let toCenter = motion.xyz - f.eye_time.xyz;
-            let ray = select(forward, normalize(toCenter), dot(toCenter, toCenter) > 0.000001);
+            let ray = select(forward, toCenter * inverseSqrt(max(dot(toCenter, toCenter), 0.000001)), dot(toCenter, toCenter) > 0.000001);
             let axis = normalize(ray + (1. / aspect - 1.) * n * dot(n, ray));
             let u = normalize(cross(axis, select(up, right, abs(dot(axis, up)) > 0.95)));
             let v = cross(u, axis);
@@ -188,9 +188,9 @@ fn plumeVertex(pos: vec3f, uv: vec2f, m: mat4x4f, tint: vec4f, params: vec4f, mo
     } else {
         let axis = m[0].xyz;
         let offset = f.eye_time.xyz - center;
-        let view = select(-forward, normalize(offset), dot(offset, offset) > 0.000001);
+        let view = select(-forward, offset * inverseSqrt(max(dot(offset, offset), 0.000001)), dot(offset, offset) > 0.000001);
         let across = cross(axis, view);
-        let tangent = select(right, normalize(across), dot(across, across) > 0.00000001);
+        let tangent = select(right, across * inverseSqrt(max(dot(across, across), 0.00000001)), dot(across, across) > 0.00000001);
         let pixels = 2. * max(0.05, dot(center - f.eye_time.xyz, forward)) / (f.screen.y * f.screen.z);
         let width = max(2.6 * pixels, m[2].z);
         let along = axis + cross(view, tangent) * width;
@@ -508,7 +508,7 @@ fn spallStone(v: Varying, n: vec3f, dp: vec3f, dq: vec3f) -> vec4f {
     let gouge = d + 0.112 * rough;
     let mortar = smoothstep(0.77, 0.93, depth + 0.24 * rough);
     var core = mix(exposed, lime, mortar);
-    let skin = pow(v.tint.rgb, vec3f(2.2));
+    let skin = pow(max(v.tint.rgb, vec3f(0.)), vec3f(2.2));
     var coat = skin;
     if v.params.y > 0. {
         let scale = vec2f(1.6, 0.41);
@@ -549,7 +549,7 @@ fn plumePixel(v: Varying, style: u32, dp: vec3f, dq: vec3f) -> vec4f {
             return spallStone(v, n, dp, dq);
         }
         let grit = 0.52 + 0.69 * ember_noise(v.local * 22.);
-        let rock = pow(v.tint.rgb, vec3f(2.2));
+        let rock = pow(max(v.tint.rgb, vec3f(0.)), vec3f(2.2));
         let rim = saturate(dot(n, normalize(v.intrinsic - v.p)));
         let lamp = energy(volume_uv(v.p + 0.079 * n)).rgb;
         let skylight = vec3f(0.32, 0.26, 0.23) * saturate(dot(n, vec3f(-0.36, 0.86, 0.26)));

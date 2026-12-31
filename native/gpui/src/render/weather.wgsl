@@ -528,7 +528,7 @@ fn weather_sprite_light(p:vec3f,base:vec3f,is_rain:bool)->vec4f {
 
     // 2. Street lanterns along the town quays and avenues.
     if f.boulevard[0].w>0. && f.air.x<.95 {
-        let gas=pow(f.lamps.rgb,vec3f(2.2))*(1.-.9*f.air.x);
+        let gas=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-.9*f.air.x);
         for(var i=0u;i<16u;i++) {
             let bl=f.boulevard[i];
             if bl.w<=0. {break;}
@@ -643,10 +643,12 @@ fn weather_sprite_pixel(v:Spark)->vec4f {
         let u=.5+.5*y;
         // Thin refractive filament: crisp narrow core + delicate double-edge glint.
         let core=exp(-x*x*11.);
-        let meniscus=exp(-pow((abs(x)-.38)/.22,2.))*.48;
+        let mx=(abs(x)-.38)/.22;
+        let meniscus=exp(-mx*mx)*.48;
         let along=smoothstep(-1.,-.35,y)*(1.-smoothstep(.84,1.,y));
         // Raindrop leading head beads brighter; trailing motion tail tapers softly.
-        let head=exp(-pow((u-.16)/.14,2.))*(.55+1.35*frac);
+        let hu=(u-.16)/.14;
+        let head=exp(-hu*hu)*(.55+1.35*frac);
         let tail=.11+.28*(1.-u)*(1.-u);
         let shimmer=.82+.18*sin(u*19.+frac*27.);
         let intensity=(core*(tail+head)+meniscus*(.18+head*.65))*along*shimmer;
@@ -670,13 +672,15 @@ fn weather_sprite_pixel(v:Spark)->vec4f {
         // Horizontal impact ring at the base (y ≈ -0.65).
         let ring_d=length(vec2f(x,(y+.65)*3.1));
         let ring_r=.22+.70*life;
-        let ring=exp(-pow((ring_d-ring_r)/.11,2.))*(1.-life*.65);
+        let rd=(ring_d-ring_r)/.11;
+        let ring=exp(-rd*rd)*(1.-life*.65);
         // 5 leaping crown droplets following ballistic arcs upward from center.
         let ang=atan2(y+.72,x);
         let prongs=pow(saturate(.5+.5*cos(ang*5.+life*2.1)),5.);
         let r_arc=length(vec2f(x,y+.72));
         let peak_r=.18+.68*sin(life*2.4);
-        let crown=exp(-pow((r_arc-peak_r)/.14,2.))*prongs*step(-.72,y);
+        let rc=(r_arc-peak_r)/.14;
+        let crown=exp(-rc*rc)*prongs*step(-.72,y);
         let dot_hit=exp(-dot(q-vec2f(0.,-.65),q-vec2f(0.,-.65))*28.)*(1.-smoothstep(.0,.35,life));
         let alpha=(ring*.72+crown*1.15+dot_hit*.9)*(1.-smoothstep(.72,1.,max(abs(x),abs(y))));
         return vec4f(v.color*alpha,1.);
