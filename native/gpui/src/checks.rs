@@ -3339,11 +3339,13 @@ fn queued_performances_take_priority_over_a_late_automatic_photo() {
     assert_eq!(g.director.current.as_ref().unwrap().cue.id, "portrait");
 }
 
+mod body;
 mod consequences;
-mod footsteps;
+mod gait;
 mod history;
 mod landmarks;
 mod outside;
+mod regard;
 mod shelter;
 mod space;
 mod timeflow;

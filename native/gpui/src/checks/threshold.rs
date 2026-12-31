@@ -87,11 +87,12 @@ fn low_floor_details_are_walkable_grounded_interactive_and_bounded() {
     );
     assert!((g.feet - 0.12).abs() < 0.002, "player feet {}", g.feet);
     assert!(
-        g.stride > 0.5,
-        "walking on low surface should keep stride: {}",
-        g.stride
+        g.body.steps() > 0,
+        "walking on a low surface should still take steps"
     );
 
+    // Come to rest first. A running jump would carry past the edge.
+    advance(&mut g, 0.5);
     g.jump();
     for _ in 0..12 {
         g.tick();

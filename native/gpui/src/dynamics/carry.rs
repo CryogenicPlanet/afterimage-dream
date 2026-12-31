@@ -263,6 +263,7 @@ impl Game {
         let turn = sphere.map_or(spin, |r| {
             Vec3::Y.cross(dir) * (speed * 0.28 / r.max(0.07)).min(36.)
         });
+        self.world.thrown = Some((grip.id, self.time()));
         self.world.engine.nudge(
             grip.id,
             (release - v).clamp_length_max(31.),
