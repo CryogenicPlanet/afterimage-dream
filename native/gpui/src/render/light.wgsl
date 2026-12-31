@@ -9,7 +9,7 @@
 // offstage light back into the room.
 fn volume_uv(p:vec3f)->vec3f{
     let size=vec3f(textureDimensions(bounce));
-    return clamp((p+vec3f(25.6,1.,17.92))/.32, vec3f(.51), size-.51)/size;
+    return clamp((p-FIELD_CORNER)/FIELD_CELL, vec3f(.51), size-.51)/size;
 }
 fn energy(lookup:vec3f)->vec4f {
     let c=textureSampleLevel(bounce,tiles,lookup,0.);

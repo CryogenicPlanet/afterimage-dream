@@ -27,6 +27,11 @@ fn beam_air(along:f32,radius:f32,throw_m:f32)->f32 {
 struct Street { center:vec2f, along:vec2f, curb:f32, end:f32, walk:f32, gauge:f32 }
 struct Traffic { base:vec3f, slope:f32, along:vec2f, half:vec2f, lamp:vec4f }
 
+// The baked light fills a box: its lowest corner, and the width of a cell. The
+// same numbers as ORIGIN and SPACING in volume.rs, where a test compares them.
+const FIELD_CORNER=vec3f(-25.6,-1.0,-17.92);
+const FIELD_CELL=0.32;
+
 // All space and lighting calculations use metres and linear radiance.
 struct Satellite { direction:vec4f, tint:vec4f }
 struct Front { point:vec4f, normal:vec4f, detour:array<vec4u,256> }

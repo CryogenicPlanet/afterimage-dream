@@ -82,6 +82,8 @@ fn marked(place:f32)->u32 {
     if place==0. {return 0u;}
     return 4u<<u32(place+select(2.,3.,place<0.));
 }
+// Cells of the lamp lists, each four of the baked field wide.
+const LAMP_GRID=vec3i(40,8,28);
 @compute @workgroup_size(8,8) fn trace(@builtin(global_invocation_id) id:vec3u) {
     let extent=textureDimensions(canvas);
     let size=vec2f(textureDimensions(depth));
@@ -100,8 +102,8 @@ fn marked(place:f32)->u32 {
             let r_px=min(r_out*2,vec2i(size)-1);
             let r_here=textureLoad(depth,r_px,0);
             let r_p=point(r_px,size);
-            let r_cell=vec3i(floor((r_p-CORNER)/1.28));
-            if r_here>=1. || (r_cell.y>=8 && all(r_cell.xz>=vec2i(0)) && all(r_cell.xz<vec2i(40,28))) {
+            let r_cell=vec3i(floor((r_p-FIELD_CORNER)/(4.*FIELD_CELL)));
+            if r_here>=1. || (r_cell.y>=LAMP_GRID.y && all(r_cell.xz>=vec2i(0)) && all(r_cell.xz<LAMP_GRID.xz)) {
                 textureStore(canvas,r_out,0,vec4f(0.));
                 textureStore(canvas,r_out,1,vec4f(0.,0.,60000.,1.));
                 textureStore(canvas,r_out,2,vec4f(0.,1.,0.,0.));
@@ -136,9 +138,9 @@ fn marked(place:f32)->u32 {
     let px=min(out*2,vec2i(size)-1);
     let here=textureLoad(depth,px,0);
     let p=point(px,size);
-    let cell=vec3i(floor((p-CORNER)/1.28));
+    let cell=vec3i(floor((p-FIELD_CORNER)/(4.*FIELD_CELL)));
     // The lamps' grid ends below the hall that hangs overhead. Leave that to the baked field.
-    if here>=1. || (cell.y>=8 && all(cell.xz>=vec2i(0)) && all(cell.xz<vec2i(40,28))) {
+    if here>=1. || (cell.y>=LAMP_GRID.y && all(cell.xz>=vec2i(0)) && all(cell.xz<LAMP_GRID.xz)) {
         textureStore(canvas,out,0,vec4f(0.));
         textureStore(canvas,out,1,vec4f(0.,0.,60000.,1.));
         textureStore(canvas,out,2,vec4f(0.,1.,0.,0.));
@@ -170,8 +172,8 @@ fn marked(place:f32)->u32 {
 
     // Weigh every lamp in reach, and test the shadow of one via bitmask-pruned
     // 1D CDF inversion so 8-frame stratification stays exact without array spills.
-    if all(cell>=vec3i(0)) && all(cell<vec3i(40,8,28)) {
-        let slot=u32((cell.z*8+cell.y)*40+cell.x);
+    if all(cell>=vec3i(0)) && all(cell<LAMP_GRID) {
+        let slot=u32((cell.z*LAMP_GRID.y+cell.y)*LAMP_GRID.x+cell.x);
         var total=0.;
         var hits=0u;
         var mask=0u;

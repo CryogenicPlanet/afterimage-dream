@@ -8,7 +8,7 @@
 //! baked lamp field and screen-space contact light the room as before.
 use super::{
     CAST, Geometry, Instances, S, Shape, TV, Tex, Use, VISITORS, gpu, init, pipeline, storage,
-    target,
+    target, volume,
 };
 use crate::{
     geometry::{Instance, Mesh, Vertex},
@@ -22,9 +22,13 @@ use std::collections::BTreeMap;
 
 const STILL: u32 = 1 << 14;
 const LIVE: u32 = 1 << 12;
-/// Half the width of the bounce volume's cells, and the same corner.
-const GRID: [usize; 3] = [40, 8, 28];
-const CELL: f32 = 1.28;
+/// Lists of lamps fill the box of baked light, in cells four of its own wide.
+const GRID: [usize; 3] = [
+    volume::GRID[0] as usize / 4,
+    volume::GRID[1] as usize / 4,
+    volume::GRID[2] as usize / 4,
+];
+const CELL: f32 = 4. * volume::SPACING;
 const PER_CELL: usize = 16;
 /// Fixed lamps, and after them the fires that burn this moment.
 const BULBS: usize = 4096;
@@ -1258,13 +1262,12 @@ fn fill(
 
 /// The brightest lamps that can reach each cell of air, by index.
 fn reach(lamps: &[Lamp]) -> Vec<u16> {
-    let corner = glam::vec3(-25.6, -1., -17.92);
     let mut near: Vec<Vec<(f32, u16)>> = vec![vec![]; GRID.iter().product()];
     for (index, l) in lamps.iter().enumerate().take(BULBS) {
         if l.radius <= 0. || !l.radius.is_finite() {
             continue;
         }
-        let at = l.at - corner;
+        let at = l.at - volume::ORIGIN;
         let lo = ((at - l.radius) / CELL).floor().max(Vec3::ZERO).as_uvec3();
         let hi = ((at + l.radius) / CELL).floor().max(Vec3::ZERO).as_uvec3();
         for z in lo.z as usize..=(hi.z as usize).min(GRID[2] - 1) {
@@ -1378,7 +1381,7 @@ mod tests {
         };
         let cells = reach(&[lamp(0., 1.), lamp(0.5, 4.), lamp(20., 1.)]);
         let at = |x: f32| {
-            let c = ((glam::vec3(x, 1., 0.) - glam::vec3(-25.6, -1., -17.92)) / CELL).as_uvec3();
+            let c = ((glam::vec3(x, 1., 0.) - volume::ORIGIN) / CELL).as_uvec3();
             let i = (c.z as usize * GRID[1] + c.y as usize) * GRID[0] + c.x as usize;
             &cells[i * PER_CELL..][..3]
         };

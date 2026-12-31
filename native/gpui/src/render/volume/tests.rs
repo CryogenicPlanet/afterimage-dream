@@ -7,6 +7,17 @@ fn project(lamps: &[Lamp], solids: &[Solid], blocks: &[Instance]) -> [Image; 2] 
 }
 
 #[test]
+fn shaders_find_the_box_of_baked_light_where_it_is() {
+    let [x, y, z] = ORIGIN.to_array();
+    let place =
+        format!("const FIELD_CORNER=vec3f({x:?},{y:?},{z:?});\nconst FIELD_CELL={SPACING:?};");
+    assert!(include_str!("../frame.wgsl").contains(&place), "{place}");
+    let [x, y, z] = GRID.map(|n| n / 4);
+    let lists = format!("const LAMP_GRID=vec3i({x},{y},{z});");
+    assert!(include_str!("../rays.wgsl").contains(&lists), "{lists}");
+}
+
+#[test]
 fn static_fields_follow_edits_without_reuploading_untouched_levels() {
     let mut game = crate::game::Game::new(613998).unwrap();
     game.start();

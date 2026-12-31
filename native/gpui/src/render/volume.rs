@@ -15,9 +15,10 @@ use wgpu::{
     TextureFormat, TextureUsages,
 };
 
-const GRID: [u32; 3] = [160, 32, 112];
-const ORIGIN: Vec3 = vec3(-25.6, -1., -17.92);
-const SPACING: f32 = 0.32;
+/// The box of baked light. frame.wgsl repeats its corner and spacing.
+pub(super) const GRID: [u32; 3] = [160, 32, 112];
+pub(super) const ORIGIN: Vec3 = vec3(-25.6, -1., -17.92);
+pub(super) const SPACING: f32 = 0.32;
 const FULL_SLICE: usize = GRID[0] as usize * GRID[1] as usize;
 const CELLS: usize = FULL_SLICE * GRID[2] as usize;
 
