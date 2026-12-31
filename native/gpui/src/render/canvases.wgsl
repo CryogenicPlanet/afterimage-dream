@@ -123,9 +123,17 @@ fn cnv_far_proxy(subject: u32, kind: u32, q: vec2f, lady: bool) -> CanvasFinish 
         let sail = exp(-cnv_sq((q.x - .58) / .18) - cnv_sq((q.y - .54) / .16));
         col = select(vec3f(.035, .058, .062), mix(sky, vec3f(.52, .43, .31), sail * .65), q.y > .37);
     } else if kind == 7u {
-        let cloth = smoothstep(.38, .26, q.y) * smoothstep(.82, .52, q.x);
-        let fruit = exp(-cnv_sq((q.x - .42) / .22) - cnv_sq((q.y - .36) / .12));
-        col = mix(vec3f(.025, .018, .012), vec3f(.24, .19, .14), cloth) + vec3f(.22, .12, .05) * fruit;
+        // Light from the left on umber, a white cloth, and each thing on it as one dab.
+        let p = vec2f(q.x * .839, q.y);
+        let cloth = smoothstep(.36, .31, p.y) * smoothstep(.76, .62, p.x) * smoothstep(0., .30, p.y);
+        col = mix(vec3f(.044, .028, .018) + vec3f(.13, .076, .038) * exp(-2.5 * dot(p - vec2f(.22, .68), p - vec2f(.22, .68))),
+            vec3f(.44, .37, .28), .8 * cloth);
+        col = mix(col, vec3f(.30, .20, .08), smoothstep(.2, .6, cnv_gauss(p, vec2f(.215, .50), vec2f(.052, .10))));
+        col = mix(col, vec3f(.20, .06, .045), smoothstep(.2, .6, cnv_gauss(p, vec2f(.60, .43), vec2f(.085, .14))));
+        col = mix(col, vec3f(.32, .21, .065), smoothstep(.2, .6, cnv_gauss(p, vec2f(.295, .39), vec2f(.07, .12))));
+        col = mix(col, vec3f(.44, .13, .05), smoothstep(.2, .6, cnv_gauss(p, vec2f(.42, .385), vec2f(.08, .08))));
+        col = mix(col, vec3f(.15, .09, .17), smoothstep(.2, .6, cnv_gauss(p, vec2f(.44, .27), vec2f(.085, .075))));
+        col = mix(col, vec3f(.62, .46, .08), smoothstep(.2, .6, cnv_gauss(p, vec2f(.185, .282), vec2f(.075, .055))));
     } else {
         // Portrait proxy: warm brown umber ground with soft halo, lit face & white shirt/lace.
         let halo = exp(-cnv_sq((q.x - .50) / .30) - cnv_sq((q.y - .64) / .26));
@@ -431,8 +439,8 @@ fn cnv_larder(q: vec2f, soft: f32) -> OilSample {
     let L = normalize(vec3f(-.66, .56, .50));
     let H = normalize(L + vec3f(0., 0., 1.));
     let bg_n = cnv_fbm2(p * 7.5 + vec2f(1.4, 3.8));
-    var col = vec3f(.022, .014, .009) * (.70 + .60 * bg_n)
-            + vec3f(.062, .036, .018) * exp(-2.5 * dot(p - vec2f(.22, .68), p - vec2f(.22, .68)));
+    var col = vec3f(.044, .028, .018) * (.70 + .60 * bg_n)
+            + vec3f(.13, .076, .038) * exp(-2.5 * dot(p - vec2f(.22, .68), p - vec2f(.22, .68)));
     var imp = .08 + .06 * bg_n;
     var flow = normalize(vec2f(.72, .68));
 
