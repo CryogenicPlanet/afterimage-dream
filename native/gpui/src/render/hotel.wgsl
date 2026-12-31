@@ -500,21 +500,21 @@ fn folded(normal:vec3f)->vec2f {
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
     return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
+// Hip, knee, ankle and toe, from the shape the rig was made in.
+fn leg_line(person:u32,leg:u32,rest:array<vec3f,4>)->array<vec3f,4> {
+    let side=vec3f(select(-1.,1.,leg==0u),1.,1.);
+    let bone=person*42u+27u+3u*leg;
+    return array<vec3f,4>((skin[bone]*vec4f(rest[0]*side,1.)).xyz,(skin[bone+1u]*vec4f(rest[1]*side,1.)).xyz,
+        (skin[bone+2u]*vec4f(rest[2]*side,1.)).xyz,(skin[bone+2u]*vec4f(rest[3]*side,1.)).xyz);
+}
 // Her partner steps in between the folds of the gown. Let the satin give way
 // in front of his legs instead of closing over them.
 fn pressed(p:vec3f)->vec3f {
-    let him=42u;
-    if all(skin[him+1u][3].xyz==vec3f(0.)) {return p;}
+    if all(skin[43][3].xyz==vec3f(0.)) {return p;}
     var q=p;
     let axis=skin[39][3].xz;
     for(var leg=0u;leg<2u;leg++) {
-        // Hip, knee, ankle and toe, in the shape the rig was made in.
-        let side=select(-1.,1.,leg==0u);
-        let bone=him+27u+3u*leg;
-        let ends=array<vec3f,4>((skin[bone]*vec4f(.116*side,.95,.0,1.)).xyz,
-            (skin[bone+1u]*vec4f(.16*side,.557,.031,1.)).xyz,
-            (skin[bone+2u]*vec4f(.205*side,.09,.0,1.)).xyz,
-            (skin[bone+2u]*vec4f(.225*side,.045,.20,1.)).xyz);
+        let ends=leg_line(1u,leg,array<vec3f,4>(vec3f(.116,.95,0.),vec3f(.16,.557,.031),vec3f(.205,.09,0.),vec3f(.225,.045,.20)));
         for(var part=0;part<3;part++) {
             let a=ends[part]; let b=ends[part+1];
             let along=b-a;
@@ -527,8 +527,24 @@ fn pressed(p:vec3f)->vec3f {
             let ahead=dot(off,d);
             let wide=length(off-d*ahead);
             // A soft shoulder on both sides keeps the dent from reading as a hole.
-            let reach=(.112-.022*f32(part))*(1.-smoothstep(.05,.20,wide));
-            q+=d*max(0.,reach-ahead);
+            // The front of the gown stays a little ahead of the back it is
+            // pressed against, or the two would show through each other.
+            let reach=(.122-.022*f32(part))*(1.-smoothstep(.05,.20,wide));
+            q+=d*max(0.,reach-ahead)*.94;
+        }
+    }
+    // Her own legs are behind it. There the satin comes back the way it went.
+    for(var leg=0u;leg<2u;leg++) {
+        let ends=leg_line(0u,leg,array<vec3f,4>(vec3f(.101,.877,.019),vec3f(.143,.483,.051),vec3f(.175,.08,.032),vec3f(.19,.03,.17)));
+        for(var part=0;part<3;part++) {
+            let back=p-q; let given=length(back);
+            if given<.001 {return q;}
+            let a=ends[part]; let along=ends[part+1]-a;
+            let off=q-a-along*saturate(dot(q-a,along)/dot(along,along));
+            let ahead=dot(off,back/given);
+            let wide=length(off-back*(ahead/given));
+            let room=.085*(1.-smoothstep(.05,.13,wide));
+            if ahead>-.25 {q+=back*saturate((room-ahead)/given);}
         }
     }
     return q;

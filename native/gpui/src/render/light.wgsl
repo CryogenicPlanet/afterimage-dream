@@ -183,7 +183,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // their self-return while preserving floor-to-wall colour.
     let transfer=1.-.81*dot(n*n,axes);
     if reflected {direction.y=-direction.y;}
-    let ray=traced_light(v.clip);
+    var ray=traced_light(v.clip);
+    // The rays meet a solid body where a skirt folds back to show its inside.
+    let lining=person && style==23u && dot(v.n,view)<-.05*length(v.n);
+    if lining {ray.share=0.;}
     if ray.share>0. {
         // Treat what arrives as one lamp in its brightest direction, so gloss
         // and sheen are cut off by the same shadows as the diffuse light.
@@ -205,6 +208,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     var occlusion=select(1.-lamp.w*select(.24+.32*corner,.36+.38*corner,no_rays),mix(.42,1.,ray.open),ray.share>0.);
     // A layer of clothing shades the one beneath it.
     if human && (style==23u || style==25u || style==29u) {occlusion*=1.-.82*cut.closed;}
+    if lining {occlusion*=.4;}
     let key=normalize(vec3f(-.41,1.,.28));
     let fill=normalize(vec3f(.49,.43,-.81));
     let key_dot=dot(nd,key);
@@ -573,6 +577,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             }else if skin_tone {
                 // Peach fuzz catches the light that grazes a cheek.
                 rgb+=behind*rim*nook*vec3f(.115,.078,.054);
+                // At a grazing angle even the darkest skin mirrors the room.
+                if ray.share>0. {
+                    rgb+=received(ray.light,reflect_dir)*nook*(occlusion*unshaded(reflect_dir)*(.022+.19*rim));
+                }
                 // The lit room behind the viewer, from the side of the face fill.
                 let across=normalize(view+vec3f(-.62,.62,.32));
                 // Hold violet lamps to half their tint. On dark skin it looks like ash.

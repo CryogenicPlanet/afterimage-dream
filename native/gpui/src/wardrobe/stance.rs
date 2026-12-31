@@ -21,6 +21,14 @@ pub fn speaks(pos: Vec2, other: Vec2, time: f32) -> bool {
     (pos.x + 0.01 * pos.y < other.x + 0.01 * other.y) == turn.is_multiple_of(2)
 }
 
+/// How far a speaker's mouth is open. The lips meet between most syllables
+/// and stay shut for a breath between phrases.
+pub(super) fn syllable(time: f32) -> f32 {
+    let phrase = smooth(-0.80, -0.45, (time * 1.9).sin() + 0.35 * (time * 3.1).sin());
+    let vowel = 0.30 + 0.42 * (time * 20.8).sin() + 0.30 * (time * 31.5).sin();
+    phrase * vowel.clamp(0., 0.95)
+}
+
 /// A repeating slot of time with its own number, and seconds into it.
 fn slot(id: usize, time: f32, length: f32) -> (usize, f32) {
     let t = time / length + 17. * hash(id * 3 + 5);
@@ -37,13 +45,22 @@ fn weight(id: usize, time: f32) -> f32 {
     held(n + 1) + (held(n + 2) - held(n + 1)) * smooth(0., 1.5, t)
 }
 
+/// How tall a guest is, next to the body they share with others.
+pub(super) fn tall(id: usize) -> f32 {
+    if id < 16 {
+        1.
+    } else {
+        1. + 0.09 * (hash(id * 41 + 1) - 0.5)
+    }
+}
+
 /// The last two dozen guests share eight bodies. Make each of them somebody
 /// else by their height and build. `feet` is where they stand. A fall is
 /// aimed at the body as it was made, so whoever goes down gives this up.
 pub(super) fn stature(id: usize, collapse: f32, feet: Mat4) -> Mat4 {
     let up = 1. - smooth(0., 0.3, collapse);
     let own = |k: usize| (hash(id * 41 + k) - 0.5) * up;
-    let tall = 1. + 0.09 * own(1);
+    let tall = 1. + (tall(id) - 1.) * up;
     let wide = 1. + 0.10 * own(2) + 0.4 * (tall - 1.);
     let deep = wide + 0.07 * own(3);
     feet * Mat4::from_scale(vec3(wide, tall, deep)) * feet.inverse()
@@ -278,7 +295,11 @@ impl Rig<'_> {
                     } else {
                         vec3(-0.52, -0.85, 0.08)
                     },
-                    vec3(-0.35, 0.45, 0.85),
+                    if first {
+                        vec3(-0.42, 0.90, 0.15)
+                    } else {
+                        vec3(-0.85, 0.52, 0.12)
+                    },
                     vec3(0.95, -1., -0.45),
                     if first { 0.62 } else { 0.40 },
                 ),

@@ -2239,7 +2239,11 @@ impl Renderer {
                                                 Use::UNIFORM,
                                                 cast_slice(&fabric),
                                             );
-                                            let albedo = if p.kind == "bridal" {
+                                            // The bride's gown and shoes are plain,
+                                            // whatever was scanned.
+                                            let plain = p.kind == "bridal"
+                                                || (id == 0 && p.kind == "shoe");
+                                            let albedo = if plain {
                                                 String::new()
                                             } else {
                                                 p.albedo.clone()

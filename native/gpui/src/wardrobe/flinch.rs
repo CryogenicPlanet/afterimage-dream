@@ -694,9 +694,9 @@ mod tests {
             }
             assert!(released, "guest {id} kept both ears clamped");
         }
-        let carrying = cast.sample(11, &Motion { alarm: false, ..m }, 0.4, Default::default());
+        let carrying = cast.sample(13, &Motion { alarm: false, ..m }, 0.4, Default::default());
         assert_eq!(carrying.held.unwrap().0, Held::Flute);
-        let start = cast.sample(11, &Motion { gait: 0.217, ..m }, 0.417, Default::default());
+        let start = cast.sample(13, &Motion { gait: 0.217, ..m }, 0.417, Default::default());
         for (a, b) in carrying.palms.into_iter().zip(start.palms) {
             assert!(
                 a.distance(b) < 0.12,
