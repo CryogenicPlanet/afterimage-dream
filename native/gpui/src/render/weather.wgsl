@@ -162,20 +162,20 @@ fn wet_paving(p:vec3f,pixel:f32,exposed:f32,pigment:vec3f,slope:vec2f,rough:f32,
     let hollow=fibres(p.xz*.18+vec2f(3.1,7.4))*.62+fibres(p.xz*.63+11.2)*.38;
     let extra_pool=smoothstep(.44-.22*pool,.36-.22*pool,hollow-.06*recess)*smoothstep(.15,.70,pool);
     let new_film=saturate(max(film,extra_pool));
-    // Wet darkening (saturated porous stone drops ~45-55% in diffuse albedo
-    // while keeping rich tonal contrast, matching wet night photography).
-    let darken=mix(vec3f(1.),vec3f(.50,.53,.58),wet*(.65+.35*new_film));
+    // Wet darkening (saturated porous stone drops ~52-58% in diffuse albedo
+    // while keeping crisp specular lantern contrast, matching wet night film).
+    let darken=mix(vec3f(1.),vec3f(.42,.45,.50),wet*(.68+.32*new_film));
     let new_pigment=pigment*darken;
-    // Sharper wet reflections: damp stone drops to ~0.16-0.24 roughness for
-    // stretched lantern streaks; flat puddles tighten to crisp mirror (~0.025).
-    let wet_rough=mix(rough,min(rough,.17+.09*hollow),wet*.92);
-    let new_rough=mix(wet_rough,.024,new_film);
+    // Sharper wet reflections: damp stone drops to ~0.14-0.22 roughness for
+    // stretched lantern streaks; flat puddles tighten to crisp mirror (~0.022).
+    let wet_rough=mix(rough,min(rough,.14+.08*hollow),wet*.94);
+    let new_rough=mix(wet_rough,.022,new_film);
     // Concentric raindrop ripples perturb puddle mirrors & wet stone film.
     let rip=rain_ripples(p.xz,pixel);
-    let ripple_weight=mix(.09*wet,.32,new_film)*exposed;
-    let new_slope=slope*(1.-.85*new_film)+rip.xy*ripple_weight;
-    let new_recess=recess*(1.-.75*new_film);
-    return WetPaving(new_pigment,new_slope,new_rough,new_film,new_recess,rip.z*mix(.25,1.,new_film));
+    let ripple_weight=mix(.11*wet,.35,new_film)*exposed;
+    let new_slope=slope*(1.-.88*new_film)+rip.xy*ripple_weight;
+    let new_recess=recess*(1.-.78*new_film);
+    return WetPaving(new_pigment,new_slope,new_rough,new_film,new_recess,rip.z*mix(.28,1.,new_film));
 }
 
 // Wet darkening and slick specular sheen on outdoor stone, iron railings,
@@ -187,9 +187,9 @@ fn wet_surface(p:vec3f,n:vec3f,base:vec3f,rough:f32,exposed:f32)->WetCoat {
     // Upward faces soak fastest; vertical faces get wet streaked runoff.
     let up=smoothstep(-.15,.75,n.y);
     let streak=fibres(vec2f(p.x*5.2+p.z*4.7,p.y*1.4-f.eye_time.w*.35*f.storm[0].y));
-    let soak=wet*mix(.42+.36*streak,1.,up);
-    let dark=base*mix(vec3f(1.),vec3f(.46,.49,.54),soak*.82);
-    let gloss=mix(rough,min(rough,.13+.14*(1.-up)),soak*.85);
+    let soak=wet*mix(.44+.38*streak,1.,up);
+    let dark=base*mix(vec3f(1.),vec3f(.43,.46,.51),soak*.86);
+    let gloss=mix(rough,min(rough,.11+.13*(1.-up)),soak*.88);
     return WetCoat(dark,gloss);
 }
 
@@ -228,23 +228,23 @@ fn snow_settle(p:vec3f,n:vec3f,pixel:f32,exposed:f32,base:vec3f,rough:f32)->Snow
     if deposit<=.002 || n.y<.38 {
         return SnowCoat(base,rough,vec3f(0.),0.);
     }
-    let up=smoothstep(.38,.86,n.y);
+    let up=smoothstep(.36,.84,n.y);
     let drift=fibres(p.xz*1.9+p.y*1.3)*.62+fibres(p.xz*8.4-p.y*2.7)*.38;
     // Slight windward pile-up on railings, planter rims and ledges.
-    let ledge_boost=smoothstep(.25,1.15,p.y)*.16;
-    let cover=saturate(smoothstep(.28,.82,deposit*.82+drift*.42+ledge_boost- (1.-up)*.55)*up*smoothstep(0.,.14,deposit));
+    let ledge_boost=smoothstep(.20,1.05,p.y)*.24;
+    let cover=saturate(smoothstep(.20,.72,deposit*.88+drift*.42+ledge_boost-(1.-up)*.48)*up*smoothstep(0.,.12,deposit));
     if cover<=.004 {
         return SnowCoat(base,rough,vec3f(0.),0.);
     }
-    // Fine snow grain and anti-aliased crystalline sparkle under lamps/moon.
-    let crystal=mix(fibres(p.xz*92.+p.y*61.),.5,smoothstep(.003,.015,pixel));
-    let speck=floor(p.xz*140.+p.y*80.);
-    let glint_h=grain(speck);
-    let spark=smoothstep(.92,.995,glint_h)*(1.-smoothstep(.002,.012,pixel))*cover;
-    let snow_albedo=vec3f(.68,.75,.88)*(.74+.36*drift+.18*crystal);
-    let new_base=mix(base,snow_albedo,cover*.92);
+    // Fine snow grain and isotropic circular crystal sparkle (no curved-rim dashes).
+    let crystal=mix(fibres(p.xz*88.+p.y*57.),.5,smoothstep(.003,.015,pixel));
+    let g_uv=p.xz*115.+vec2f(p.y*83.,-p.y*67.);
+    let g_q=fract(g_uv)-.5;
+    let spark=(1.-smoothstep(.002,.038,dot(g_q,g_q)))*smoothstep(.90,.992,grain(floor(g_uv)))*(1.-smoothstep(.002,.010,pixel))*cover;
+    let snow_albedo=vec3f(.72,.78,.91)*(.76+.34*drift+.16*crystal);
+    let new_base=mix(base,snow_albedo,cover*.93);
     let new_rough=mix(rough,.72+.16*crystal,cover);
-    let shine=vec3f(.55,.72,1.05)*spark*.42;
+    let shine=vec3f(.55,.72,1.05)*spark*.35;
     return SnowCoat(new_base,new_rough,shine,cover);
 }
 
@@ -263,11 +263,11 @@ fn weather_person_coat(p:vec3f,local:vec3f,n:vec3f,style:u32,color:vec3f)->vec3f
         let cloth=select(.45,1.,style!=20u);
         out*=mix(vec3f(1.),vec3f(.54,.57,.62),wet*exposed*up*cloth*.75);
     }
-    if snow>.01 && n.y>.46 && local.y>1.08 {
-        let shoulders=smoothstep(1.08,1.38,local.y)*smoothstep(.46,.86,n.y);
+    if snow>.01 && n.y>.42 && local.y>1.05 {
+        let shoulders=smoothstep(1.05,1.34,local.y)*smoothstep(.42,.82,n.y);
         let clump=fibres(local.xz*18.+local.y*12.)*.65+fibres(local.xz*47.)*.35;
-        let dust=smoothstep(.34,.80,snow*.78*exposed+clump*.48-.28)*shoulders;
-        out=mix(out,vec3f(.72,.78,.90)*(.82+.28*clump),dust*.82);
+        let dust=smoothstep(.18,.68,snow*.92*exposed+clump*.46-.10)*shoulders;
+        out=mix(out,vec3f(.76,.82,.94)*(.82+.24*clump),dust*.86);
     }
     return out;
 }
@@ -294,7 +294,7 @@ fn window_rain_glass(v:Varying,n:vec3f,view:vec3f,base:vec3f,lit:vec4f,pixel:f32
     let slant=clamp(gust_u*.032,-.28,.28);
     let gp=vec2f(u-h*slant,h);
 
-    let fine=1.-smoothstep(.008,.065,pixel);
+    let fine=1.-smoothstep(.003,.020,pixel);
     var grad=vec2f(0.);
     var drop_mask=0.;
     var wiped=0.;
@@ -302,7 +302,7 @@ fn window_rain_glass(v:Varying,n:vec3f,view:vec3f,base:vec3f,lit:vec4f,pixel:f32
     // Layer 1: Gravity-sliding rivulets with sinusoidal stick-slip wiggle and
     // trailing micro-beads along each wet track.
     for(var layer=0;layer<2;layer++) {
-        let cell_size=select(vec2f(.115,.34),vec2f(.072,.22),layer==1);
+        let cell_size=select(vec2f(.15,.44),vec2f(.095,.28),layer==1);
         let q=gp/cell_size+vec2f(f32(layer)*7.3,f32(layer)*19.1);
         let speed=(.36+.24*f32(layer))*(.28+.85*min(rate,1.6));
         let col=floor(q.x);
@@ -315,62 +315,69 @@ fn window_rain_glass(v:Varying,n:vec3f,view:vec3f,base:vec3f,lit:vec4f,pixel:f32
         let f_cell=vec2f(fract(q.x),fract(y_shift));
 
         // Sinuous track wobbling horizontally down the glass lane.
-        let wig=.24*sin(gp.y*13.5+col_seed*37.)+.11*sin(gp.y*31.+s0*19.);
+        let wig=.24*sin(gp.y*12.5+col_seed*37.)+.10*sin(gp.y*29.+s0*19.);
         let x_pos=.5+wig*(.5+.5*s0);
         // Leading heavy drop slides smoothly with intermittent pause-and-slip.
         let cycle=fract(s1+t*(.18+.22*s0)*(.2+.8*min(rate,1.5)));
         let head_y=1.-cycle-sin(cycle*6.28318)*.09;
         let to_head=vec2f((f_cell.x-x_pos)*cell_size.x,(f_cell.y-head_y)*cell_size.y);
-        let r_head=length(to_head*vec2f(1.25,.82));
-        let drop_r=(.0055+.0048*s0)*mix(.7,1.25,wet);
-        let live=step(.28-.22*wet,s1);
-        if r_head<drop_r*1.5 && live>.5 {
-            let cap_h=1.-smoothstep(drop_r*.25,drop_r,r_head);
+        let r_head=length(to_head*vec2f(1.22,.78));
+        let drop_r=(.0088+.0065*s0)*mix(.75,1.25,wet);
+        let live=step(.34-.22*wet,s1);
+        if r_head<drop_r*1.55 && live>.5 {
+            let cap_h=1.-smoothstep(drop_r*.22,drop_r,r_head);
             drop_mask=max(drop_mask,cap_h);
-            grad+=to_head*(cap_h/max(drop_r,.001))*1.55;
+            grad+=to_head*(cap_h/max(drop_r,.001))*1.95;
         }
-        // Trail of tiny residual beads left behind above the sliding head.
+        // Sleek wet rivulet trail + sparse residual beads left above the head.
         let behind=smoothstep(head_y,head_y+.05,f_cell.y)*(1.-smoothstep(.88,1.,f_cell.y));
         let track_dx=(f_cell.x-x_pos)*cell_size.x;
-        let track_clear=(1.-smoothstep(.003,.010,abs(track_dx)))*behind*live;
+        let track_clear=(1.-smoothstep(.003,.011,abs(track_dx)))*behind*live;
         wiped=max(wiped,track_clear);
-        if behind>.05 && abs(track_dx)<.009 && live>.5 {
-            let bead_y=(fract(f_cell.y*9.+s0*5.)-.5)*cell_size.y/9.;
+        if behind>.05 && abs(track_dx)<.010 && live>.5 {
+            let stream=(1.-smoothstep(.0015,.0055,abs(track_dx)))*behind*.42;
+            drop_mask=max(drop_mask,stream);
+            grad.x+=sign(track_dx)*stream*.45;
+            let bead_y=(fract(f_cell.y*6.+s0*5.)-.5)*cell_size.y/6.;
             let rb=length(vec2f(track_dx,bead_y));
-            let br=.0026+.0022*s1;
+            let br=.0034+.0026*s1;
             let bd=(1.-smoothstep(br*.2,br,rb))*behind;
-            drop_mask=max(drop_mask,bd*.82);
-            grad+=vec2f(track_dx,bead_y)*(bd/max(br,.001))*1.05;
+            drop_mask=max(drop_mask,bd*.85);
+            grad+=vec2f(track_dx,bead_y)*(bd/max(br,.001))*1.25;
         }
     }
 
-    // Layer 2: Clinging micro-droplets across the unwiped misted pane.
+    // Layer 2: Sparse close-up clinging micro-droplets (fades cleanly at distance
+    // so far clerestory panes look like clear wet glass, never grainy static).
     if fine>.01 {
-        let g2=gp*44.;
+        let g2=gp*28.;
         let c2=floor(g2);
         let f2=fract(g2)-.5;
         let h0=grain(c2+vec2f(3.7,19.1));
         let h1=grain(c2+vec2f(71.3,5.9));
         let off=f2-(vec2f(h0,h1)-.5)*.62;
         let rr=length(off);
-        let rad=(.14+.22*h0)*wet;
-        let bead=(1.-smoothstep(rad*.3,rad,rr))*step(.36-.28*wet,h1)*(1.-.85*wiped)*fine;
-        drop_mask=max(drop_mask,bead*.75);
-        grad+=off*(bead/max(rad,.05))*.75;
+        let rad=(.11+.17*h0)*wet;
+        let bead=(1.-smoothstep(rad*.25,rad,rr))*step(.76-.24*wet,h1)*(1.-.90*wiped)*fine;
+        drop_mask=max(drop_mask,bead*.68);
+        grad+=off*(bead/max(rad,.05))*.85;
     }
 
-    // Refracted & reflected highlights on every water dome on the glass.
-    let drop_n=normalize(n+tx*grad.x*.95+ty*grad.y*.95);
+    // Refracted & reflected lens highlights on every water dome on the glass:
+    // dark upper meniscus rim + bright refracted lower crescent + lamp glint.
+    let drop_n=normalize(n+tx*grad.x*1.1+ty*grad.y*1.1);
     let refl=reflect(-view,drop_n);
-    let room_glint=gallery_light(refl,.045)*(.28+.85*f.weather.x);
-    let sky_glint=dome(refl)*(.55+.65*f.air.x)+vec3f(.72,.84,1.22)*f.storm[1].w*.85;
-    let rim=pow(1.-saturate(abs(dot(drop_n,view))),2.6);
-    let bead_light=(room_glint*1.15+sky_glint*(.48+1.1*rim))*drop_mask;
-    // Faint misty condensation film between wiped rivulet tracks.
-    let mist=wet*(1.-.78*wiped)*.11*(.5+.5*fibres(gp*6.5));
-    let mist_col=mix(vec3f(.10,.13,.19),vec3f(.24,.20,.17),f.weather.x*.45)*mist;
-    let out_rgb=lit.rgb+bead_light+mist_col;
-    let out_a=clamp(lit.a+drop_mask*.34+mist*.55,0.,.92);
+    let room_glint=gallery_light(refl,.04)*(.35+.95*f.weather.x);
+    let sky_glint=dome(refl)*(.65+.75*f.air.x)+vec3f(.78,.88,1.28)*f.storm[1].w*.95;
+    let lower_arc=saturate(-grad.y*1.1+.25);
+    let upper_shade=saturate(grad.y*1.15);
+    let rim=pow(1.-saturate(abs(dot(drop_n,view))),2.4);
+    let bead_light=(room_glint*(.95+1.1*lower_arc)+sky_glint*(.55+1.25*rim+lower_arc*.6))*drop_mask;
+    // Very subtle condensation haze so night glass stays clear & dark.
+    let mist=wet*(1.-.88*wiped)*.038*(.5+.5*fibres(gp*5.2));
+    let mist_col=mix(vec3f(.08,.11,.16),vec3f(.20,.17,.14),f.weather.x*.45)*mist;
+    let out_rgb=lit.rgb*(1.-.42*upper_shade*drop_mask)+bead_light+mist_col;
+    let out_a=clamp(lit.a+drop_mask*.42+mist*.35,0.,.92);
     return vec4f(out_rgb,out_a);
 }
 
@@ -384,22 +391,22 @@ fn weather_cloud_light(d:vec3f,bearing:f32,mass:f32,body_y:f32,sides:vec4f,light
     if dark>.001 {
         // Darken thick cloud bellies into bruised storm slate while preserving
         // subtle moonlit tops so lightning has dramatic contrast.
-        let belly=mix(.36,.78,body_y);
-        out=mix(out,out*belly*vec3f(.78,.84,1.02)+vec3f(.008,.012,.024)*(1.-body_y),dark);
+        let belly=mix(.34,.76,body_y);
+        out=mix(out,out*belly*vec3f(.76,.83,1.02)+vec3f(.008,.012,.024)*(1.-body_y),dark);
     }
     if flash>.001 {
         let bolt=f.storm[1].xyz;
         let ang=distance(d,bolt);
         // Volumetric internal scatter: thin cloud edges and interior creases
-        // glow electric blue-white from inside the anvil.
-        let core=exp(-ang*ang*24.)*1.55+exp(-ang*ang*5.2)*.78;
-        let trans=.32+1.28*exp(-mass*4.4)+.75*body_y;
+        // glow electric blue-white from inside the anvil, with broad bounce.
+        let core=exp(-ang*ang*16.)*2.4+exp(-ang*ang*3.8)*1.15+exp(-ang*ang*1.1)*.28;
+        let trans=.38+1.55*exp(-mass*3.6)+.85*body_y;
         let lateral=dot(sides,vec4f(.25));
-        // Subtle branching fork glimpsed inside the semi-opaque cloud core.
-        let wiggle=fibres(vec2f(bearing*36.,d.y*18.))-.5;
-        let fork=exp(-abs((d.x-bolt.x)+wiggle*.055)*65.)*smoothstep(.04,.22,d.y)*exp(-ang*ang*14.);
-        let bolt_col=vec3f(.66,.80,1.26)*flash;
-        out+=bolt_col*(core*trans*(.65+.55*lateral)+fork*1.65);
+        // Organic branching lightning filament glimpsed deep inside the cloud deck.
+        let wiggle=fibres(vec2f(bearing*34.,d.y*16.))-.5;
+        let fork=exp(-abs((d.x-bolt.x)+wiggle*.055)*58.)*smoothstep(.03,.18,d.y)*exp(-ang*ang*9.);
+        let bolt_col=vec3f(.72,.85,1.35)*flash;
+        out+=bolt_col*(core*trans*(.65+.55*lateral)+fork*2.1);
     }
     return out;
 }
@@ -412,14 +419,14 @@ fn weather_sky_mod(d:vec3f,col:vec3f)->vec3f {
     if dark<=.001 && flash<=.001 {return col;}
     var out=col;
     if dark>.001 {
-        let gloom=mix(vec3f(.016,.022,.038),vec3f(.032,.042,.064),exp(-4.*max(0.,d.y)));
-        out=mix(out,out*.42+gloom,dark*.68);
+        let gloom=mix(vec3f(.015,.021,.036),vec3f(.030,.040,.062),exp(-4.*max(0.,d.y)));
+        out=mix(out,out*.40+gloom,dark*.70);
     }
     if flash>.001 {
         let bolt=f.storm[1].xyz;
         let mu=saturate(dot(d,bolt));
-        let glow=pow(mu,6.)*.52+exp(-abs(d.y)*.8)*.14;
-        out+=vec3f(.52,.66,1.08)*flash*glow;
+        let glow=pow(mu,5.)*.75+exp(-abs(d.y)*.8)*.20;
+        out+=vec3f(.56,.70,1.16)*flash*glow;
     }
     return out;
 }
@@ -433,13 +440,13 @@ fn weather_lightning_ground(p:vec3f,n:vec3f,albedo:vec3f,view:vec3f,rough:f32,ou
     let nl=saturate(dot(n,bolt)*.78+.22);
     let r=reflect(-view,n);
     let spec_p=mix(140.,14.,rough*rough);
-    let spec=pow(saturate(dot(r,bolt)),spec_p)*(1.-rough*.85)*(.12+.88*f.storm[0].x);
-    let rim=pow(1.-saturate(dot(n,view)),3.)*.22;
-    let col=vec3f(.68,.81,1.22)*(flash*outdoor);
-    return col*(albedo*nl*.72+(spec+rim)*.65);
+    let spec=pow(saturate(dot(r,bolt)),spec_p)*(1.-rough*.85)*(.15+.85*f.storm[0].x);
+    let rim=pow(1.-saturate(dot(n,view)),3.)*.26;
+    let col=vec3f(.72,.85,1.28)*(flash*outdoor);
+    return col*(albedo*nl*.95+(spec+rim)*.78);
 }
 
-// Valley air & rain-mist scattering during storms and lightning flashes.
+// Valley air & volumetric wind-sheared rain veils during storms and lightning.
 fn weather_valley_air(lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let rain=f.storm[0].y;
     let flash=f.storm[1].w;
@@ -447,17 +454,24 @@ fn weather_valley_air(lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let ray=delta/max(d,.001);
     var out=lit;
     if rain>.002 {
-        // Distant grey-blue rain mist softens mountain ridges and far roofs.
-        let dist_m=max(0.,d-16.);
-        let veil=1.-exp(-dist_m*(.0022+.0026*min(rain,1.8)));
-        let mist_col=mix(vec3f(.032,.044,.072),vec3f(.14,.18,.24),f.air.x)*f.sky_tint.rgb;
-        out=mix(out,mist_col,veil*.58);
+        // Volumetric swaying grey-blue rain curtains across the valley and town:
+        // wind-sheared sheet bands attenuate distant contrast naturally with no card edges.
+        let dist_m=max(0.,d-14.);
+        let gust=f.storm[0].zw;
+        let az=atan2(ray.x,-ray.z);
+        let shear=clamp((gust.x*.09-gust.y*.04),-.65,.65);
+        let t=f.eye_time.w;
+        let band_u=az*6.5+ray.y*shear*7.5-t*(.38+length(gust)*.055);
+        let curtain=.55+.45*(fibres(vec2f(band_u,d*.012-t*.18))*.65+fibres(vec2f(band_u*2.3+5.1,ray.y*3.2+t*.9))*.35);
+        let veil=1.-exp(-dist_m*(.0024+.0032*min(rain,1.8))*curtain);
+        let mist_col=mix(vec3f(.030,.042,.068),vec3f(.15,.19,.25),f.air.x)*f.sky_tint.rgb*(.82+.36*curtain);
+        out=mix(out,mist_col,veil*.64);
     }
     if flash>.001 {
         let bolt=f.storm[1].xyz;
         let forward=.25+.75*pow(saturate(.5+.5*dot(ray,bolt)),4.);
         let air_depth=1.-exp(-max(0.,d-8.)*.0065);
-        out+=vec3f(.46,.58,.96)*(flash*forward*air_depth*.45);
+        out+=vec3f(.50,.63,1.04)*(flash*forward*air_depth*.55);
     }
     return out;
 }
@@ -469,7 +483,7 @@ fn weather_river_slope(p:vec2f,pixel:f32)->vec2f {
     if rate<=.002 && dot(gust,gust)<.2 {return vec2f(0.);}
     var extra=vec2f(0.);
     if rate>.002 {
-        extra+=rain_ripples(p,pixel).xy*.55;
+        extra+=rain_ripples(p,pixel).xy*.62;
     }
     if dot(gust,gust)>.2 {
         let w=gust*.018;
@@ -479,8 +493,27 @@ fn weather_river_slope(p:vec2f,pixel:f32)->vec2f {
     return extra;
 }
 
-// Town & street wet darkening, puddle ripples, and lightning finish.
-fn weather_town_finish(v:Varying,n:vec3f,albedo:vec3f,lit:vec3f,pixel:f32)->vec3f {
+// Lightweight wet darkening + lightning on vertical town facades and far roofs
+// (avoids compiling heavy puddle/boulevard loops into 5 facade pipelines).
+fn weather_facade_finish(v:Varying,n:vec3f,albedo:vec3f,lit:vec3f)->vec3f {
+    let wet=f.storm[0].x;
+    let flash=f.storm[1].w;
+    if wet<=.001 && flash<=.001 {return lit;}
+    var out=lit;
+    let up=smoothstep(.25,.88,n.y);
+    if wet>.001 {
+        out*=mix(vec3f(1.),vec3f(.52,.56,.62),wet*(.28+.48*up));
+    }
+    if flash>.001 {
+        let view=normalize(f.eye_time.xyz-v.p);
+        out+=weather_lightning_ground(v.p,n,albedo,view,mix(.52,.16,wet*up),1.);
+    }
+    return out;
+}
+
+// Wet cobblestone streets with standing puddles, raindrop ripples, stretched
+// street-lamp reflections, and lightning finish.
+fn weather_street_finish(v:Varying,n:vec3f,albedo:vec3f,lit:vec3f,pixel:f32)->vec3f {
     let wet=f.storm[0].x;
     let flash=f.storm[1].w;
     if wet<=.001 && flash<=.001 {return lit;}
@@ -488,84 +521,109 @@ fn weather_town_finish(v:Varying,n:vec3f,albedo:vec3f,lit:vec3f,pixel:f32)->vec3
     let view=normalize(f.eye_time.xyz-v.p);
     let up=smoothstep(.25,.88,n.y);
     if wet>.001 {
-        // Wet roofs and street cobbles darken and catch sharp sky/lantern glints.
-        out*=mix(vec3f(1.),vec3f(.62,.65,.70),wet*(.28+.48*up));
+        let pool=f.storm[2].x;
+        let hollow=fibres(v.intrinsic.xz*.16+vec2f(4.2,9.1))*.65+fibres(v.intrinsic.xz*.55+3.7)*.35;
+        let puddle=smoothstep(.46-.22*pool,.35-.22*pool,hollow)*smoothstep(.12,.68,pool)*up;
+        // Wet street cobbles darken deeply while puddles hold mirror glints.
+        out*=mix(vec3f(1.),vec3f(.50,.54,.60),wet*(.28+.54*up+.14*puddle));
         if up>.2 {
             let rip=rain_ripples(v.intrinsic.xz,pixel);
-            let wn=normalize(n+vec3f(rip.x,0.,rip.y)*.22);
+            let wn=normalize(n+vec3f(rip.x,0.,rip.y)*mix(.16,.34,puddle));
             let refl=reflect(-view,wn);
-            let fres=pow(1.-saturate(dot(wn,view)),4.);
+            let fres=pow(1.-saturate(dot(wn,view)),mix(4.2,2.8,puddle));
             let sky_r=dome(normalize(vec3f(refl.x,max(.04,refl.y),refl.z)));
-            out+=sky_r*(fres*.42*wet*up)+vec3f(.55,.68,.88)*(rip.z*.08*up);
+            out+=sky_r*(fres*mix(.42,.85,puddle)*wet*up)+vec3f(.58,.72,.92)*(rip.z*mix(.07,.16,puddle)*up);
+            // Warm street-lantern reflections stretched across wet street puddles.
+            if f.boulevard[0].w>0. && f.air.x<.95 {
+                let gas=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-.9*f.air.x);
+                let sp=mix(26.,110.,puddle);
+                for(var i=0u;i<8u;i++) {
+                    let bl=f.boulevard[i];
+                    if bl.w<=0. {break;}
+                    let d=bl.xyz-v.p;
+                    let d2=dot(d,d);
+                    if d2>260. {continue;}
+                    let ldir=d*inverseSqrt(max(d2,.01));
+                    let spec=pow(saturate(dot(refl,ldir)),sp)/(1.+d2*.08);
+                    out+=gas*(spec*mix(.65,2.4,puddle)*wet*up);
+                }
+            }
         }
     }
     if flash>.001 {
-        out+=weather_lightning_ground(v.p,n,albedo,view,mix(.55,.16,wet*up),1.);
+        out+=weather_lightning_ground(v.p,n,albedo,view,mix(.52,.13,wet*up),1.);
     }
     return out;
 }
 
 // Vertex-stage lamp & lightning illumination for raindrops, rain veils,
 // splash crowns, and snowflakes. Uses only VERTEX_FRAGMENT uniform buffers!
-fn weather_sprite_light(p:vec3f,base:vec3f,is_rain:bool)->vec4f {
-    // Cool ambient night sky / moon illumination.
-    var sky_col=mix(vec3f(.20,.28,.44),vec3f(.65,.74,.86),f.air.x);
+fn weather_sprite_light(p:vec3f,base:vec3f,is_rain:bool,allow_lamps:bool)->vec4f {
+    // Cool ambient night sky / moon illumination (snow catches sky light much
+    // more diffusely than transparent water droplets).
+    let sky_col=select(
+        mix(vec3f(.62,.72,.92),vec3f(.96,.98,1.0),f.air.x),
+        mix(vec3f(.22,.30,.46),vec3f(.68,.76,.88),f.air.x),
+        is_rain
+    );
     var warm=vec3f(0.);
     var lamp_catch=0.;
 
-    // 1. Live practical lights (ballroom chandeliers, lamps near eye).
-    for(var i=0u;i<4u;i++) {
-        let lp=f.practicals[i];
-        if lp.center.w<=0. {break;}
-        let d=lp.center.xyz-p;
-        let d2=dot(d,d);
-        let reach=lp.center.w;
-        if d2>reach*reach*1.4 {continue;}
-        let att=1./(.35+d2*.42)*(1.-smoothstep(reach*.55,reach*1.18,sqrt(d2)));
-        warm+=lp.power.rgb*(att*.18);
-        lamp_catch+=att*.55;
-    }
-
-    // 2. Street lanterns along the town quays and avenues.
-    if f.boulevard[0].w>0. && f.air.x<.95 {
-        let gas=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-.9*f.air.x);
-        for(var i=0u;i<16u;i++) {
-            let bl=f.boulevard[i];
-            if bl.w<=0. {break;}
-            let d=bl.xyz-p;
+    if allow_lamps {
+        // 1. Live practical lights (ballroom chandeliers, lamps near eye).
+        for(var i=0u;i<4u;i++) {
+            let lp=f.practicals[i];
+            if lp.center.w<=0. {break;}
+            let d=lp.center.xyz-p;
             let d2=dot(d,d);
-            if d2>95. {continue;}
-            let att=1./(.45+d2*.28)*(1.-smoothstep(5.5,9.7,sqrt(d2)));
-            warm+=gas*(att*.85);
-            lamp_catch+=att*.75;
+            let reach=lp.center.w;
+            if d2>reach*reach*1.4 {continue;}
+            let att=1./(.35+d2*.42)*(1.-smoothstep(reach*.55,reach*1.18,sqrt(d2)));
+            warm+=lp.power.rgb*(att*.18);
+            lamp_catch+=att*.55;
         }
-    }
 
-    // 3. Terrace railing lanterns (every ~4.8m along z = -16.94, y = 1.24)
-    //    and warm ballroom doorway spill at (0, 2.4, -8.0).
-    if f.scene.x==0. && f.weather.x>.1 {
-        let rail_x=clamp(round(p.x/4.78)*4.78,-23.9,23.9);
-        let to_rail=vec3f(rail_x,1.28,-16.94)-p;
-        let rd2=dot(to_rail,to_rail);
-        if rd2<38. {
-            let att=1./(.22+rd2*.45)*(1.-smoothstep(3.2,6.1,sqrt(rd2)));
-            warm+=vec3f(1.35,.82,.38)*(att*1.15);
-            lamp_catch+=att*1.1;
+        // 2. Street lanterns along the town quays and avenues.
+        if f.boulevard[0].w>0. && f.air.x<.95 {
+            let gas=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-.9*f.air.x);
+            for(var i=0u;i<16u;i++) {
+                let bl=f.boulevard[i];
+                if bl.w<=0. {break;}
+                let d=bl.xyz-p;
+                let d2=dot(d,d);
+                if d2>95. {continue;}
+                let att=1./(.45+d2*.28)*(1.-smoothstep(5.5,9.7,sqrt(d2)));
+                warm+=gas*(att*.90);
+                lamp_catch+=att*.78;
+            }
         }
-        let to_arch=vec3f(clamp(p.x,-3.4,3.4),2.4,-7.9)-p;
-        let ad2=dot(to_arch,to_arch);
-        if ad2<64. {
-            let att=1./(.85+ad2*.22)*(1.-smoothstep(4.0,8.0,sqrt(ad2)));
-            warm+=vec3f(1.25,.84,.48)*(att*.62);
-            lamp_catch+=att*.65;
+
+        // 3. Terrace railing lanterns (every ~4.8m along z = -16.94, y = 1.24)
+        //    and warm ballroom doorway spill at (0, 2.4, -8.0).
+        if f.scene.x==0. && f.weather.x>.1 {
+            let rail_x=clamp(round(p.x/4.78)*4.78,-23.9,23.9);
+            let to_rail=vec3f(rail_x,1.28,-16.94)-p;
+            let rd2=dot(to_rail,to_rail);
+            if rd2<38. {
+                let att=1./(.22+rd2*.45)*(1.-smoothstep(3.2,6.1,sqrt(rd2)));
+                warm+=vec3f(1.38,.84,.40)*(att*1.22);
+                lamp_catch+=att*1.15;
+            }
+            let to_arch=vec3f(clamp(p.x,-3.4,3.4),2.4,-7.9)-p;
+            let ad2=dot(to_arch,to_arch);
+            if ad2<64. {
+                let att=1./(.85+ad2*.22)*(1.-smoothstep(4.0,8.0,sqrt(ad2)));
+                warm+=vec3f(1.25,.84,.48)*(att*.65);
+                lamp_catch+=att*.65;
+            }
         }
     }
 
     // 4. Lightning flash makes every rain streak, veil and splash flare silver-blue.
     let flash=f.storm[1].w;
-    let bolt_light=vec3f(.78,.90,1.35)*(flash*select(.95,1.45,is_rain));
-    let lit=base*(sky_col+bolt_light)+warm*mix(vec3f(1.),base,.35)*select(.92,1.25,is_rain);
-    return vec4f(lit,saturate(lamp_catch+flash*.75));
+    let bolt_light=vec3f(.80,.92,1.38)*(flash*select(.95,1.55,is_rain));
+    let lit=base*(sky_col+bolt_light)+warm*mix(vec3f(1.),base,.35)*select(.92,1.32,is_rain);
+    return vec4f(lit,saturate(lamp_catch+flash*.80));
 }
 
 // Vertex placement for weather sprite kinds 7 (far swaying rain veil),
@@ -578,35 +636,35 @@ fn weather_sprite_vertex(kind:f32,pos:vec4f,tint:vec4f,uv:vec2f,clip_in:vec4f,px
     let hi=(bits>>10u)&1023u;
     let base_fade=smoothstep(.28,1.0,clip.w);
 
-    // Kind 7: Far swaying grey-blue rain curtain / sheet.
+    // Kind 7: Far swaying cool-grey rain curtain / sheet sheared along fall slope.
     if kind<7.5 {
         let seed=f32(lo)/1023.;
-        let slant=f32(hi)/511.;
         let width_m=abs(tint.w);
-        let height_m=width_m*1.65;
+        let height_m=width_m*1.45;
         let right=normalize(vec3f(f.vp[0].x,f.vp[1].x,f.vp[2].x));
         let gust=weather_gust(pos.xyz);
-        let shear=vec3f(gust.x,0.,gust.y)*(.16*slant);
-        let world_off=right*(uv.x*width_m*.5)+vec3f(0.,uv.y*height_m*.5,0.)+shear*uv.y;
+        // Shear matches falling rain trajectory (~wind / 9.6 m/s) instead of standing upright.
+        let shear=vec3f(gust.x,0.,gust.y)*(height_m*.052);
+        let world_off=right*(uv.x*width_m*.5)+vec3f(0.,uv.y*height_m*.5,0.)-shear*uv.y;
         clip=steady(f.vp*vec4f(bendPoint(pos.xyz+world_off),1.));
-        let lit=weather_sprite_light(pos.xyz,tint.rgb,true);
+        let lit=weather_sprite_light(pos.xyz,tint.rgb,true,false);
         return Spark(clip,uv,lit.rgb*base_fade,7.+seed*.98);
     }
 
-    // Kind 8: Animated 3D rain splash crown on stone, railing, planter, river.
+    // Kind 8: Delicate ballistic rain splash crown on stone, railing, planter, river.
     if kind<8.5 {
         let life=f32(lo)/1023.;
         let seed=f32(hi)/1023.;
-        let grow=.35+1.15*sqrt(life);
-        let span=clamp(px*grow,2.2,46.);
+        let grow=.42+.95*sqrt(life);
+        let span=clamp(px*grow,1.8,28.);
         let right=normalize(vec3f(f.vp[0].x,f.vp[1].x,f.vp[2].x));
         let up=vec3f(0.,1.,0.);
         let world_s=abs(tint.w)*grow;
         // Anchor bottom of splash crown on the impact surface; droplets leap up.
-        let off=right*(uv.x*world_s)+up*((uv.y*.5+.5)*world_s*.88);
+        let off=right*(uv.x*world_s)+up*((uv.y*.5+.5)*world_s*.95);
         clip=steady(f.vp*vec4f(bendPoint(pos.xyz+off),1.));
-        let lit=weather_sprite_light(pos.xyz,tint.rgb,true);
-        let fade=base_fade*min(1.,span/2.5)*smoothstep(0.,.12,life)*(1.-smoothstep(.62,1.,life));
+        let lit=weather_sprite_light(pos.xyz,tint.rgb,true,true);
+        let fade=base_fade*min(1.,span/2.2)*smoothstep(0.,.10,life)*(1.-smoothstep(.58,1.,life))*.76;
         return Spark(clip,uv,lit.rgb*fade,8.+clamp(life*.95+.02*seed,.01,.99));
     }
 
@@ -622,7 +680,7 @@ fn weather_sprite_vertex(kind:f32,pos:vec4f,tint:vec4f,uv:vec2f,clip_in:vec4f,px
     let rot_uv=vec2f(uv.x*c-uv.y*s*foreshorten,uv.x*s+uv.y*c*foreshorten);
     let shift=rot_uv*span*clip.w/f.screen.xy;
     clip+=vec4f(shift,0.,0.);
-    let lit=weather_sprite_light(pos.xyz,tint.rgb,false);
+    let lit=weather_sprite_light(pos.xyz,tint.rgb,false,true);
     // Keep soft foreground bokeh puffs luminous and airy, never opaque discs.
     let energy=lit.rgb*base_fade*min(1.,px/1.35)*mix(1.,.34,bokeh);
     let q_bokeh=floor(bokeh*3.99);
@@ -642,48 +700,48 @@ fn weather_sprite_pixel(v:Spark)->vec4f {
     if kind<2.5 {
         let u=.5+.5*y;
         // Thin refractive filament: crisp narrow core + delicate double-edge glint.
-        let core=exp(-x*x*11.);
-        let mx=(abs(x)-.38)/.22;
-        let meniscus=exp(-mx*mx)*.48;
-        let along=smoothstep(-1.,-.35,y)*(1.-smoothstep(.84,1.,y));
+        let core=exp(-x*x*12.);
+        let mx=(abs(x)-.36)/.20;
+        let meniscus=exp(-mx*mx)*.52;
+        let along=smoothstep(-1.,-.32,y)*(1.-smoothstep(.84,1.,y));
         // Raindrop leading head beads brighter; trailing motion tail tapers softly.
-        let hu=(u-.16)/.14;
-        let head=exp(-hu*hu)*(.55+1.35*frac);
-        let tail=.11+.28*(1.-u)*(1.-u);
+        let hu=(u-.15)/.12;
+        let head=exp(-hu*hu)*(.68+1.55*frac);
+        let tail=.14+.32*(1.-u)*(1.-u);
         let shimmer=.82+.18*sin(u*19.+frac*27.);
-        let intensity=(core*(tail+head)+meniscus*(.18+head*.65))*along*shimmer;
+        let intensity=(core*(tail+head)+meniscus*(.20+head*.72))*along*shimmer;
         return vec4f(v.color*intensity,1.);
     }
 
-    // Kind 7: Far swaying grey-blue rain curtain / veil.
+    // Kind 7: Far swaying cool-grey rain curtain / veil (soft Gaussian, no edges).
     if kind<7.5 {
-        let edge=(1.-smoothstep(.25,1.,abs(x)))*(1.-smoothstep(.30,1.,abs(y)));
+        let envelope=exp(-x*x*3.4-y*y*2.8);
         let t=f.eye_time.w;
-        let su=vec2f(x*7.5+frac*31.,y*1.35+t*2.6+frac*17.);
-        let streak=fibres(su)*.62+fibres(su*vec2f(2.4,1.6)+9.1)*.38;
-        let curtain=smoothstep(.24,.82,streak)*edge;
+        let su=vec2f(x*6.5+frac*31.,y*1.25+t*2.8+frac*17.);
+        let streak=fibres(su)*.60+fibres(su*vec2f(2.6,1.5)+9.1)*.40;
+        let curtain=smoothstep(.28,.86,streak)*envelope;
         return vec4f(v.color*curtain,1.);
     }
 
-    // Kind 8: Animated 3D rain splash crown (expanding ring + leaping droplet prongs).
+    // Kind 8: Delicate ballistic rain splash crown (pinpoint leaping micro-droplets
+    // + soft contact mist; surface rings live in perspective-correct rain_ripples).
     if kind<8.5 {
         let life=frac;
-        let q=vec2f(x,y);
-        // Horizontal impact ring at the base (y ≈ -0.65).
-        let ring_d=length(vec2f(x,(y+.65)*3.1));
-        let ring_r=.22+.70*life;
-        let rd=(ring_d-ring_r)/.11;
-        let ring=exp(-rd*rd)*(1.-life*.65);
-        // 5 leaping crown droplets following ballistic arcs upward from center.
-        let ang=atan2(y+.72,x);
-        let prongs=pow(saturate(.5+.5*cos(ang*5.+life*2.1)),5.);
-        let r_arc=length(vec2f(x,y+.72));
-        let peak_r=.18+.68*sin(life*2.4);
-        let rc=(r_arc-peak_r)/.14;
-        let crown=exp(-rc*rc)*prongs*step(-.72,y);
-        let dot_hit=exp(-dot(q-vec2f(0.,-.65),q-vec2f(0.,-.65))*28.)*(1.-smoothstep(.0,.35,life));
-        let alpha=(ring*.72+crown*1.15+dot_hit*.9)*(1.-smoothstep(.72,1.,max(abs(x),abs(y))));
-        return vec4f(v.color*alpha,1.);
+        let p_base=vec2f(x,y+.86);
+        var dots=0.;
+        // 5 ballistic micro-droplets ejected on parabolic arcs from impact point.
+        for(var j=0;j<5;j++) {
+            let fj=f32(j)-2.;
+            let spread=fj*.34+.07*sin(fj*3.7);
+            let vy=1.35+.38*(1.-abs(fj)*.32)+.14*cos(fj*5.3);
+            let px_d=spread*life;
+            let py_d=max(0.,vy*life-1.45*life*life)-.86;
+            let d2=dot(vec2f(x-px_d,y-py_d),vec2f(x-px_d,y-py_d));
+            dots+=exp(-d2*95.);
+        }
+        let puff=exp(-dot(p_base*vec2f(1.4,2.6),p_base*vec2f(1.4,2.6))*18.)*(1.-smoothstep(.0,.36,life))*.72;
+        let clip_e=1.-smoothstep(.76,1.,max(abs(x),abs(y)));
+        return vec4f(v.color*(dots*.92+puff)*clip_e,1.);
     }
 
     // Kind 9: Tumbling crystalline/clumped snowflake with near-camera bokeh.
