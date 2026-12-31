@@ -7,7 +7,6 @@ const PATINA: Paint = Paint::new(0x233739, 0.29, 0.71, 0., 0.);
 const ALABASTER: Paint = Paint::new(0xffdaa5, 0.35, 0.17, 0.6, 4.);
 const CRIMSON: Paint = Paint::new(0x94263a, 0.19, 0.08, 0., 0.);
 const ENAMEL: Paint = Paint::new(0xc4caab, 0.27, 0.12, 0., 0.);
-const BOTTLE: Paint = Paint::new(0x124237, 0.11, 0.38, 0., 0.);
 
 impl Hotel {
     pub(super) fn clerestory(&mut self, p: Vec3, yaw: f32, w: f32, h: f32, bays: usize) {
@@ -237,50 +236,6 @@ impl Hotel {
                     GOLD,
                 );
             }
-            if i % 2 == 0 {
-                self.room
-                    .flowers(at(pair + Vec3::Y * 1.282, 0.), 0.215, 15, i);
-                self.room.disc(pair + Vec3::Y * 1.141, 0.118, 0.277, GOLD);
-            } else {
-                for s in [-1., 1.] {
-                    for n in 0..8 {
-                        self.room.disc(
-                            pair + vec3(0.046, 1.018 + n as f32 * 0.026, s * 0.207),
-                            0.166,
-                            0.021,
-                            IVORY,
-                        );
-                    }
-                }
-            }
-            for h in [1.943, 2.555] {
-                for n in 0..5 {
-                    let x = pair + vec3(-0.207, h, (n as f32 - 2.) * 0.171);
-                    if drinks || (i + n) % 3 == 0 {
-                        self.room.disc(x + Vec3::Y * 0.122, 0.062, 0.244, BOTTLE);
-                        self.room
-                            .oval(x + Vec3::Y * 0.242, vec3(0.062, 0.069, 0.062), BOTTLE);
-                        self.room.disc(x + Vec3::Y * 0.319, 0.024, 0.137, BOTTLE);
-                        self.room.disc(
-                            x + Vec3::Y * 0.375,
-                            0.029,
-                            0.045,
-                            if n % 3 == 0 { CRIMSON } else { GOLD },
-                        );
-                        self.room.disc(
-                            x + Vec3::Y * 0.127,
-                            0.063,
-                            0.102,
-                            if (i + n) % 3 == 0 { IVORY } else { SILK },
-                        );
-                    } else {
-                        self.room.disc(x + Vec3::Y * 0.117, 0.074, 0.23, IVORY);
-                        self.room.disc(x + Vec3::Y * 0.227, 0.076, 0.018, BRONZE);
-                        self.room
-                            .oval(x + Vec3::Y * 0.244, vec3(0.064, 0.027, 0.064), ENAMEL);
-                    }
-                }
-            }
             self.room.block(
                 pair + vec3(-0.081, 3.235, 0.),
                 vec3(0.054, 0.042, 0.891),
@@ -288,5 +243,10 @@ impl Hotel {
             );
             self.wash(pair + vec3(0.12, 3.12, 0.), 1.14, vec3(-0.11, -0.99, 0.));
         }
+        self.asset("dresser", drinks as u32, Mat4::from_translation(p));
+        // One arrangement was over, and is going home with a cook.
+        let pail = p + vec3(0.13, 1.0025, if drinks { -2. } else { 2. });
+        self.room
+            .flowers(at(pail + Vec3::Y * 0.26, 0.), 0.19, 15, 1);
     }
 }

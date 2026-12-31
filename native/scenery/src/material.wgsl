@@ -30,30 +30,12 @@ fn weave(uv:vec2f,base:vec3f,aisle:bool)->vec3f{
     let a=abs(q);
     let d=min(1.-a.x,ratio-a.y);
     let braid=select(q.y,q.x,1.-a.x>ratio-a.y);
-    let indigo=vec3f(.009,.022,.038);
-    let gold=vec3f(.72,.46,.197);
-    let copper=vec3f(.454,.181,.068);
-    let ivory=vec3f(.91,.762,.47);
-    let grid=q*vec2f(6.,6.);
-    let vine=abs(sin(3.14159*grid.x)*sin(3.14159*grid.y));
-    let detail=embroidery(vine-.58,.11);
-    let row=round(grid.y*.5);
-    let lobe=fract(grid*.5+vec2f(.5+.5*row,.5))-.5;
-    let flourish=medallion(lobe*3.1);
-    var ink=mix(base,base*.62,flourish.x);
-    ink=mix(ink,copper,flourish.z*.35+.13*detail);
-    let k=select(q.y,fract(q.y*0.7+.5)*1.42857-.714285,aisle);
-    let motif=medallion(vec2f(q.x,k)/select(.68,.63,aisle));
-    ink=mix(ink,indigo,.86*motif.x);
-    ink=mix(ink,base*1.48,motif.y);
-    ink=mix(ink,gold,motif.z*.9);
-    let corner=a-vec2f(.76,ratio-.24);
-    let sprays=medallion(corner*3.37);
-    if !aisle && length(corner)<.32 {
-        ink=mix(ink,indigo,sprays.x);
-        ink=mix(ink,copper,sprays.y);
-        ink=mix(ink,ivory,sprays.z);
-    }
+    // Vegetable dyes a century on. Every colour has sunk towards the wool.
+    let indigo=vec3f(.014,.019,.030);
+    let gold=vec3f(.215,.128,.052);
+    let copper=vec3f(.165,.050,.030);
+    let ivory=vec3f(.245,.180,.105);
+    var ink:vec3f;
     if d<.224 {
         let wave=sin(braid*31.4);
         let stem=embroidery(d-.126-.029*wave,.004);
@@ -61,6 +43,28 @@ fn weave(uv:vec2f,base:vec3f,aisle:bool)->vec3f{
         ink=mix(indigo,base*.66,leaf.x);
         ink=mix(ink,copper,leaf.y);
         ink=mix(ink,ivory,max(stem*.56,leaf.z));
+    }else {
+        let grid=q*vec2f(6.,6.);
+        let vine=abs(sin(3.14159*grid.x)*sin(3.14159*grid.y));
+        let detail=embroidery(vine-.58,.11);
+        let row=round(grid.y*.5);
+        let lobe=fract(grid*.5+vec2f(.5+.5*row,.5))-.5;
+        let flourish=medallion(lobe*3.1);
+        ink=mix(base,base*.62,flourish.x);
+        ink=mix(ink,copper,flourish.z*.35+.13*detail);
+        let k=select(q.y,fract(q.y*0.7+.5)*1.42857-.714285,aisle);
+        let motif=medallion(vec2f(q.x,k)/select(.68,.63,aisle));
+        // Tone on tone down the aisle. The great rosettes only show in passing.
+        ink=mix(ink,select(indigo,base*.40+.25*indigo,aisle),select(.80,.52,aisle)*motif.x);
+        ink=mix(ink,base*1.18,select(.8,.5,aisle)*motif.y);
+        ink=mix(ink,gold,motif.z*select(.72,.20,aisle));
+        let corner=a-vec2f(.76,ratio-.24);
+        if !aisle && length(corner)<.32 {
+            let sprays=medallion(corner*3.37);
+            ink=mix(ink,indigo,sprays.x);
+            ink=mix(ink,copper,sprays.y);
+            ink=mix(ink,ivory,sprays.z);
+        }
     }
     let rails=max(embroidery(d-.214,.006),embroidery(d-.04,.008));
     let knot=max(embroidery(d-.183-.005*sin(braid*168.),.0035),embroidery(d-.064-.005*sin(braid*168.),.0035));
