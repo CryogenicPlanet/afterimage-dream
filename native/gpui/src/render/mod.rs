@@ -1919,16 +1919,21 @@ impl Renderer {
         } else {
             pipeline::OUTPUT
         };
+        let ray_features = rays::features(&adapter);
         let (d, q) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some(crate::GAME_TITLE),
             required_features: gpu_profile::features(&adapter)
-                | rays::features(&adapter)
+                | ray_features
                 | (adapter.features()
                     & (gpu::Features::TEXTURE_COMPRESSION_BC
                         | gpu::Features::RG11B10UFLOAT_RENDERABLE)),
             required_limits: rays::limits(&adapter),
-            // SAFETY: ray queries are the only experimental feature asked for.
-            experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
+            experimental_features: if ray_features.is_empty() {
+                gpu::ExperimentalFeatures::disabled()
+            } else {
+                // SAFETY: ray queries are the only experimental feature asked for.
+                unsafe { gpu::ExperimentalFeatures::enabled() }
+            },
             ..Default::default()
         }))?;
         let sky = skylight::panorama(&d, &q);
