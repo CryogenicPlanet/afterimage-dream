@@ -683,7 +683,7 @@ impl Wardrobe {
         });
         body = rig.base;
         if sit > 0. {
-            rig.apply_seat(id, m, time, beat, step, sit, root);
+            rig.apply_seat(id, m, [time, beat, step], sit, root);
         }
         let lean = if m.gesture == Pose { m.lean } else { 0. };
         if lean.abs() > 0.001 {

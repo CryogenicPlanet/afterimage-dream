@@ -839,13 +839,29 @@ impl Render for Host {
                     .child(base)
                     .when_some(modal, |layer, m| layer.child(m)),
             );
-        }
-        if let Some(error) = &self.failure {
+        } else if let Some(error) = &self.failure {
             root = root
-                .bg(rgb(0x110f1c))
-                .text_color(rgb(0xffd5be))
-                .p(px(36.))
-                .child(error.clone());
+                .bg(rgb(hud::SHADOW))
+                .font_family(hud::SANS)
+                .text_color(rgb(hud::CREAM))
+                .pl(px(hud::margin(width, height)))
+                .pt(px((height * 0.18).clamp(48., 180.)))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(hud::title(crate::GAME_TITLE, 34.))
+                .child(
+                    hud::small(error.clone())
+                        .text_color(rgb(hud::WARN))
+                        .max_w(px(580.)),
+                );
+        } else {
+            root = root
+                .bg(rgb(hud::SHADOW))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(hud::title(crate::GAME_TITLE, 30.).opacity(0.86));
         }
         root
     }
