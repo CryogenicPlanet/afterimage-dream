@@ -323,7 +323,7 @@ fn arm(skin:Skin,uv:vec2f,local:vec3f,own:f32,pixel:f32)->Skin {
 // The photographs were lit until the pale faces nearly reached white and the
 // dark ones kept only their red. Bring both back to how much light skin returns.
 fn measured(photo:vec3f)->vec3f {
-    return vec3f(.70,.56,.50)*pow(max(photo,vec3f(1e-4)),vec3f(.84,.69,.63));
+    return vec3f(.685,.545,.485)*pow(max(photo,vec3f(1e-4)),vec3f(.74,.61,.56));
 }
 fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let photo=measured(scan);

@@ -608,7 +608,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 rgb+=behind*rim*nook*vec3f(.115,.078,.054);
                 // At a grazing angle even the darkest skin mirrors the room.
                 if ray.share>0. {
-                    rgb+=received(ray.light,reflect_dir)*nook*(occlusion*unshaded(reflect_dir)*(.022+.19*rim));
+                    rgb+=received(ray.light,reflect_dir)*nook*(occlusion*unshaded(reflect_dir)*(.034+.33*rim));
                 }
                 // The lit room behind the viewer, from the side of the face fill.
                 let across=normalize(view+vec3f(-.62,.62,.32));
