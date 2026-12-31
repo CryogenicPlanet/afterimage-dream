@@ -41,6 +41,9 @@ pub struct Pipelines {
     pub opaque: [RenderPipeline; 2],
     pub landscape: RenderPipeline,
     pub open_landscape: RenderPipeline,
+    pub town_front: [RenderPipeline; 2],
+    pub town_trim: [RenderPipeline; 2],
+    pub town_pierced: RenderPipeline,
     pub covered: [RenderPipeline; 2],
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
@@ -535,19 +538,20 @@ impl Pipelines {
             )
         };
         let landscape = || {
-            rayon::join(
-                || new("building", "horizonPixel", &walls, &buildings, None, true),
-                || {
-                    new(
-                        "building",
-                        "openHorizonPixel",
-                        &walls,
-                        &buildings,
-                        None,
-                        true,
-                    )
-                },
-            )
+            use rayon::prelude::*;
+            let outdoor: Vec<_> = [
+                "horizonPixel",
+                "openHorizonPixel",
+                "frontPixel",
+                "frontClipped",
+                "trimPixel",
+                "trimClipped",
+                "piercedPixel",
+            ]
+            .into_par_iter()
+            .map(|fs| new("building", fs, &walls, &buildings, None, true))
+            .collect();
+            <[RenderPipeline; 7]>::try_from(outdoor).unwrap()
         };
         let costumes = || lit_core("person", "clothPixel", &wardrobe, &actors, None, true);
         let (
@@ -555,7 +559,21 @@ impl Pipelines {
                 (opaque, (covered, clipped)),
                 ((core_covered, core_wall), (core_clipped, core_clipped_wall)),
             ),
-            ((alpha, (core_alpha, optical_alpha)), (skin, (landscape, open_landscape))),
+            (
+                (alpha, (core_alpha, optical_alpha)),
+                (
+                    skin,
+                    [
+                        landscape,
+                        open_landscape,
+                        front,
+                        front_cut,
+                        trim,
+                        trim_cut,
+                        town_pierced,
+                    ],
+                ),
+            ),
         ) = rayon::join(rooms, || {
             rayon::join(translucent, || rayon::join(costumes, landscape))
         });
@@ -683,6 +701,9 @@ impl Pipelines {
             opaque,
             landscape,
             open_landscape,
+            town_front: [front, front_cut],
+            town_trim: [trim, trim_cut],
+            town_pierced,
             covered,
             core_covered,
             core_wall,
