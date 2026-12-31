@@ -147,7 +147,7 @@ fn a_hand_occupied_by_a_prop_keeps_its_grip() {
     for (id, gesture, grips) in [
         (0, Gesture::Idle, &[0][..]),
         (2, Gesture::Idle, &[0][..]),
-        (11, Gesture::Idle, &[1][..]),
+        (13, Gesture::Idle, &[1][..]),
         (2, Gesture::Camera, &[0, 1][..]),
         (7, Gesture::Tickets, &[0, 1][..]),
     ] {

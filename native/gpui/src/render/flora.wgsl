@@ -108,7 +108,7 @@ fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec
     let bump=relief_normal(normal,dx,dy,vec2f(dpdx(height),dpdy(height)));
     // The flame lights the wall from inside. It reddens as the wax thickens.
     let depth=1.-saturate(v.uv.y);
-    let flame=select(0.,1.,v.params.z>.05)*
+    let flame=select(0.,1.,v.params.z>.05 && !snuffed(v.p))*
         (vec3f(1.45,.66,.21)*exp(-depth*vec3f(7.,9.5,14.))+vec3f(.16,.05,.012)*exp(-depth*2.6));
     let through=wax.pigment*(flame+.42*light_behind(v.p,bump,outside)*vec3f(1.,.82,.60));
     let rough=select(clamp(v.params.x+wax.rough-.46,.08,.98),v.params.x,liquid);

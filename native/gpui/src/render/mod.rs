@@ -29,6 +29,7 @@ use crate::{
     wardrobe::{
         CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id,
         tulle::{self, Tulle},
+        wearer::WEARER,
     },
 };
 use anyhow::{Context, Result};
@@ -89,6 +90,8 @@ struct Frame {
     spots: [practicals::Spot; practicals::SPOTS],
     before: Mat4,
     jitter: Vec4,
+    collar: Vec4,
+    shoulder: Vec4,
     mood: Vec4,
     storm: crate::precipitation::storm::StormFrame,
 }
@@ -1744,6 +1747,7 @@ impl Targets {
 struct LightingResources {
     river_columns: gpu::Buffer,
     frost: gpu::Buffer,
+    traces: gpu::Buffer,
     sampler: gpu::Sampler,
     sampler_ultra: gpu::Sampler,
     shadow_filter: gpu::Sampler,
@@ -1804,6 +1808,7 @@ impl LightingResources {
                     (18, self.frost.as_entire_binding()),
                     (19, TV(light)),
                     (20, TV(mirror)),
+                    (21, self.traces.as_entire_binding()),
                 ],
             )
         })
@@ -1958,8 +1963,10 @@ pub struct Renderer {
     common: [gpu::BindGroup; VIEWS],
     frame: [gpu::Buffer; VIEWS],
     frost_state: Option<[crate::precipitation::reach::Front; 2]>,
+    printed: bool,
     skin: gpu::Buffer,
     last_palette: Vec<[Mat4; PALETTE]>,
+    momentum: crate::wardrobe::momentum::Momentum,
     tulle: Tulle,
     /// The triangles of the veil, and the range of each of its tiers.
     weft: (gpu::Buffer, [Range<u32>; 2]),
@@ -2238,7 +2245,11 @@ impl Renderer {
                                                 Use::UNIFORM,
                                                 cast_slice(&fabric),
                                             );
-                                            let albedo = if p.kind == "bridal" {
+                                            // The bride's gown and shoes are plain,
+                                            // whatever was scanned.
+                                            let plain = p.kind == "bridal"
+                                                || (id == 0 && p.kind == "shoe");
+                                            let albedo = if plain {
                                                 String::new()
                                             } else {
                                                 p.albedo.clone()
@@ -2339,6 +2350,12 @@ impl Renderer {
             Use::UNIFORM,
             size_of::<[crate::precipitation::reach::Front; 2]>() as u64,
         );
+        let traces = storage(
+            &d,
+            "Shoe prints",
+            Use::UNIFORM,
+            size_of::<crate::game::traces::Sheet>() as u64,
+        );
         let skin = storage(
             &d,
             "Pose palette",
@@ -2417,6 +2434,7 @@ impl Renderer {
         let lighting = LightingResources {
             river_columns,
             frost,
+            traces,
             sampler,
             sampler_ultra,
             shadow_filter,
@@ -2558,8 +2576,10 @@ impl Renderer {
             common,
             frame,
             frost_state: None,
+            printed: false,
             skin,
             last_palette: vec![],
+            momentum: Default::default(),
             tulle: tulle.context("Nobody wears the veil")?,
             weft,
             exposure,
@@ -3038,6 +3058,8 @@ impl Renderer {
         let flags = Frame {
             before: step.before,
             jitter: Vec4::new(0., 0., step.fresh, step.index as f32),
+            collar: Vec4::ZERO,
+            shoulder: Vec4::ZERO,
             mood: Vec4::new(unreal, reading, 0., focus),
             storm: v.storm,
             practicals: Default::default(),
@@ -3165,6 +3187,12 @@ impl Renderer {
             q.write_buffer(&self.lighting.frost, 0, bytes_of(&v.frost));
             self.frost_state = Some(v.frost);
         }
+        if let Some(traces) = &v.traces {
+            q.write_buffer(&self.lighting.traces, 0, bytes_of(&**traces));
+        } else if self.printed {
+            q.write_buffer(&self.lighting.traces, 0, bytes_of(&crate::game::traces::NONE));
+        }
+        self.printed = v.traces.is_some();
         let mut views = [flags; VIEWS];
         // Reflections and linked rooms are seen through the moving camera,
         // so only the stage has an offset to undo.
@@ -3236,6 +3264,9 @@ impl Renderer {
                 if self.aperture_subframe { 1. } else { 0. },
             ]),
         );
+        if v.lens_focus <= 0. && (step.fresh >= 1. || self.scene_id != Some(v.scene_id)) {
+            self.momentum.forget();
+        }
         let mut palette = [[Mat4::IDENTITY; PALETTE]; CAST + VISITORS];
         let mut visible = Vec::with_capacity(CAST + v.visitors.len());
         let mut centers = [Vec3::ZERO; CAST + VISITORS];
@@ -3261,7 +3292,11 @@ impl Renderer {
             if !in_frame && !shades(centers[id]) {
                 continue;
             }
-            let pose = self.wardrobe.sample(id, &m, v.time, v.show);
+            let mut pose = self.wardrobe.sample(id, &m, v.time, v.show);
+            if v.lens_focus <= 0. {
+                self.momentum
+                    .carry(&self.wardrobe, id, &m, v.time, &mut pose);
+            }
             *bones = pose.bones;
             v.accessorize(id, &pose, &self.cast[model_id(id)].seams);
             if show_echoes {
@@ -3290,9 +3325,11 @@ impl Renderer {
             {
                 continue;
             }
-            let pose = self
+            let mut pose = self
                 .wardrobe
                 .sample_at(id, &m, v.time, Default::default(), m.floor);
+            self.momentum
+                .carry(&self.wardrobe, id, &m, v.time, &mut pose);
             palette[id] = pose.bones.map(|b| visitor.frame * b);
             v.foreground.moving(
                 Shape::Plane,
@@ -3303,6 +3340,16 @@ impl Renderer {
                 [0., 0., 0., -1.],
             );
             visible.push(id);
+        }
+        if let Some(w) = v.wearer.filter(|_| mezzanine == 0.) {
+            let worn = self.wardrobe.wear(&w, v.time);
+            palette[WEARER] = worn.bones;
+            centers[WEARER] = worn.bones[1].transform_point3(Vec3::Y);
+            if eye.distance(w.eye) < 0.2 {
+                views[STAGE].collar = worn.collar.extend(1.);
+                views[STAGE].shoulder = worn.shoulder.extend(f32::from(u8::from(w.armed)));
+            }
+            visible.push(WEARER);
         }
         let mut posed = [None; CAST + VISITORS];
         let mut grain_posed = [None; CAST + VISITORS];
@@ -3322,7 +3369,7 @@ impl Renderer {
         if show_echoes {
             self.echoes.finish(&mut v, unreal);
         }
-        let people = CAST + v.visitors.len().min(VISITORS);
+        let people = visible.last().map_or(0, |&id| id + 1);
         q.write_buffer(&self.skin, 0, cast_slice(&palette[..people]));
         // Someone who was out of sight, or whose slot changed hands, has no
         // last position to move from. Cuts and photographs discard history.
@@ -3746,6 +3793,10 @@ impl Renderer {
                     .distance_squared(view_eye)
                     .total_cmp(&centers[b].distance_squared(view_eye))
             });
+            let own = &self.cast[model_id(WEARER)].joints;
+            if stage && view.collar.w > 0. && !own.in_own_view(&palette[WEARER], &frustum) {
+                ordered.retain(|&id| id != WEARER);
+            }
             let zoom_norm = 1.7675 / view.screen[2].max(0.1);
             let draw_cast = |r: &mut gpu::RenderPass,
                              pipeline: &gpu::RenderPipeline,
@@ -4212,7 +4263,7 @@ impl Renderer {
                     } else {
                         v.camera.p
                     };
-                    for &id in &visible {
+                    for &id in &ordered {
                         let gbounds = grain_posed[id];
                         if gbounds.is_none()
                             && pass > STAGE

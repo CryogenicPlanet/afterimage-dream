@@ -263,19 +263,14 @@ impl Hotel {
                 .asset("sconce", 0, at(vec3(-6.94, 2.37, z - 2.), FRAC_PI_2));
             self.light(vec3(-6.79, 2.43, z - 2.), 1.72);
             self.light(vec3(0., 8.1, z - 2.), 1.65);
+            // Soft cool skylight through the glass barrel vault, originating at the roof crown
+            // (train window spill lights are aligned individually to lit bays in dress_station).
             self.lamp(
-                vec3(-0.53, 5.24, z),
-                vec3(1.15, 1.65, 2.95),
+                vec3(-0.53, 7.85, z),
+                vec3(0.68, 1.02, 1.85),
                 Vec3::NEG_Y,
-                8.21,
-                1.51,
-            );
-            self.lamp(
-                vec3(2.53, 1.58, z),
-                vec3(1.75, 0.80, 0.24),
-                Vec3::NEG_X,
-                4.7,
-                0.68,
+                10.5,
+                1.6,
             );
         }
         self.windows(vec3(-7.16, 0., 0.), FRAC_PI_2, 2. * end, 4.7, 21);
@@ -399,6 +394,12 @@ impl Hotel {
                 let z = -9.13 + k as f32 * 2.;
                 self.room
                     .block(vec3(4.88 * s, 0.19, z), vec3(0.386, 0.38, 1.94), TIMBER);
+                // Beveled bronze edge trim along the conservatory planter sill so boxes catch rim light.
+                self.room.block(
+                    vec3(4.68 * s, 0.375, z),
+                    vec3(0.032, 0.024, 1.96),
+                    BRONZE,
+                );
                 self.room
                     .flowers(at(vec3(4.88 * s, 0.44, z), z), 0.236, 19, 5 * k);
             }

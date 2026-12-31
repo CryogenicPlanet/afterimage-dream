@@ -96,6 +96,8 @@ pub struct Attention {
     pub next_thought: f32,
     pub glance: Option<Vec2>,
     pub glance_until: f32,
+    /// Seconds since this glance began. The eyes go first and the feet follow.
+    pub glancing: f32,
     pub shock: Option<(Vec2, f32)>,
 }
 impl Attention {

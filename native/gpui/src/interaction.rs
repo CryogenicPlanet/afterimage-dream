@@ -367,7 +367,8 @@ impl Game {
                 }
             }
             if let Some(goal) = a.route.first().copied() {
-                a.route = self.nav.route(pos, goal).unwrap_or_default();
+                let start = self.party.route_origin(i).unwrap_or(pos);
+                a.route = self.nav.route(start, goal).unwrap_or_default();
             }
         }
         self.next_heat_route = self.time() + 0.72;
@@ -446,7 +447,6 @@ impl Game {
     }
     pub(crate) fn staged_hotel(&self, w: &Mood) -> Hotel {
         let mut h = self.hotel.restage(&self.dream, w, &self.set);
-        self.reapply_party_chairs(&mut h);
         h.resume_chairs(self.step_no, &w.props);
         h.resume_service(self.step_no);
         for d in &mut h.dragons {
@@ -472,7 +472,7 @@ impl Game {
         );
         Ok(())
     }
-    fn candidate(&self, w: &Mood) -> Result<(Hotel, Option<Routes>)> {
+    fn candidate(&self, w: &Mood, replay: bool) -> Result<(Hotel, Option<Routes>)> {
         crate::portal::validate(&w.environment.portals, self.hotel.bounds)
             .map_err(anyhow::Error::msg)?;
         let h = self.staged_hotel(w);
@@ -554,11 +554,22 @@ impl Game {
                     .seals_player_in(self.camera.p, |q| nav.player(q, 0.)),
             "Leave a way out around your body before changing this space."
         );
+        let now = self.time();
         for (i, a) in self.people.iter().enumerate() {
             if !self.set.present[i] {
                 continue;
             }
-            if self.party.seated_clear_in(i, &h, &self.nav, nav, a.pos) {
+            if self.party.guest_clear_or_yield(
+                i,
+                &h,
+                nav,
+                &self.mood,
+                w,
+                a.pos,
+                self.camera.p,
+                now,
+                replay,
+            ) {
                 continue;
             }
             let guest_floor = a.floor.max(nav.step_floor(a.pos, foot));
@@ -791,7 +802,10 @@ impl Game {
         if replay.is_some() {
             self.restore_service_flights(&mut w);
         }
-        let stage = self.restage(&w).then(|| self.candidate(&w)).transpose()?;
+        let stage = self
+            .restage(&w)
+            .then(|| self.candidate(&w, replay.is_some()))
+            .transpose()?;
         // A motion edit can enlarge the swept volume on a table without
         // rebuilding any static geometry.
         if stage.is_none() && self.mood.environment.motion != w.environment.motion {
@@ -916,6 +930,7 @@ impl Game {
             self.curvature.retarget(w.environment.fold, self.time());
         }
         let old = std::mem::replace(&mut self.mood, w);
+        self.reconcile_party_after_edit(&old);
         self.track_fire(0.);
         let now = self.time();
         for a in &mut self.people {
