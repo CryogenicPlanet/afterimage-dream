@@ -11,7 +11,7 @@ use crate::{
     native::Reception,
     navigation::Routes,
     stage::{Camera, View},
-    wardrobe::{CAST, Motion},
+    wardrobe::{CAST, Motion, stance},
 };
 use anyhow::{Result, ensure};
 use dream_layers::Depth;
@@ -1342,7 +1342,7 @@ impl Game {
                 && (a.speaking > now
                     || (resting.is_some()
                         && !walking
-                        && i % 3 != 2
+                        && resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
                         && !self.mood.fire
                         && a.gesture == Gesture::Idle));
             a.gait += (move_weight - a.gait) * (DT * 13.);
@@ -1462,6 +1462,9 @@ impl Game {
         self.step_reactions();
         if !self.people[0].frozen() {
             self.people[0].step_train(DT);
+        }
+        for a in self.people.iter_mut().filter(|a| !a.frozen()) {
+            a.step_ease(DT);
         }
         if self.mood.fire {
             self.mood.fire_site = self.flame_site();

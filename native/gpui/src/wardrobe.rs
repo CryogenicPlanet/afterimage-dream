@@ -9,12 +9,13 @@ use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec3};
 use serde::Deserialize;
 use std::{fs, path::Path};
 
+pub mod cloth;
 mod fall;
 mod flinch;
 mod gaze;
-pub mod cloth;
 pub mod hair;
 mod palms;
+pub(crate) mod stance;
 mod strike;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};
 pub mod satin;
@@ -190,6 +191,8 @@ pub struct Motion {
     pub gesture: Gesture,
     pub hem_since: Option<f32>,
     pub(crate) train: Option<satin::Train>,
+    /// How far someone has settled where they stand, with nothing to do.
+    pub(crate) ease: f32,
     pub collapse: f32,
     pub(crate) strike: Option<Strike>,
     pub burn_for: f32,
@@ -254,6 +257,13 @@ enum Grasp {
     Carry(Held, f32),
     Clasp,
     Keys(f32),
+    /// An empty hand, by the way its fingers and thumb point.
+    Rest {
+        finger: Vec3,
+        thumb: Vec3,
+        pole: Vec3,
+        bend: f32,
+    },
 }
 struct Rig<'a> {
     rest: &'a [Vec3],
@@ -337,6 +347,7 @@ impl Rig<'_> {
                 - (self.rest[upper] - self.rest[upper - 1]);
             let pole = match prop {
                 Some(Grasp::Keys(_)) => vec3(sign * 0.22, -1., -0.55),
+                Some(Grasp::Rest { pole, .. }) => pole,
                 // Tuck the elbows under a camera. Reaching the face from
                 // below needs a different elbow plane to carrying luggage.
                 Some(Grasp::Carry(Held::Camera, _)) => {
@@ -363,6 +374,12 @@ impl Rig<'_> {
                         hand_frame(vec3(-sign * 0.19, -0.064, 1.), vec3(-sign, 0., 0.)),
                         0.26 + touch * 0.118,
                     ),
+                    Grasp::Rest {
+                        finger,
+                        thumb,
+                        bend,
+                        ..
+                    } => (hand_frame(finger, thumb), bend),
                     Grasp::Carry(kind, tilt) => {
                         let (inward, pitch, bend) = match kind {
                             Held::Bouquet => (0.61, 0., 0.72),
@@ -559,7 +576,7 @@ impl Wardrobe {
                 sit,
             );
         }
-        let body =
+        let mut body =
             Mat4::from_rotation_translation(Quat::from_rotation_y(m.yaw), xz(m.pos, support))
                 * Mat4::from_rotation_translation(
                     Quat::from_rotation_y(if pair {
@@ -569,6 +586,8 @@ impl Wardrobe {
                     }),
                     root,
                 );
+        let ph = id as f32 * 2.39;
+        let breath = (time * 1.8 + ph).sin();
         let mut rig = Rig {
             rest: &actor.joints,
             parents: &self.index.parents,
@@ -590,6 +609,11 @@ impl Wardrobe {
                     q = q.slerp(walk.q(j), m.gait);
                 }
                 rig.local[channel] = q;
+            }
+            rig.breathe(breath);
+            if m.ease > 0.002 {
+                rig.settle(id, time, m.ease);
+                body = rig.base;
             }
         }
         if sit > 0. {
@@ -629,10 +653,13 @@ impl Wardrobe {
             }
             rig.local[25] *= Quat::from_rotation_z(-0.037 * lean);
         }
-        let ph = id as f32 * 2.39;
-        let breath = (time * 1.8 + ph).sin();
         let sway = 0.008 * breath;
         let weight = 0.48 * (time * 0.89 + ph).sin() + 0.52 * (time * 0.476 + ph).sin();
+        let sip = if carries_flute(id) {
+            stance::sip(id, time) * m.ease * (1. - m.social)
+        } else {
+            0.
+        };
         let (nod, turn) = match m.gesture {
             Duet => (
                 (if first { -0.13 } else { 0.115 }) + 0.024 * breath,
@@ -643,7 +670,10 @@ impl Wardrobe {
             Key | Print | Recorder | Tickets => (0.33 + 0.045 * breath, 0.),
             Toast => (0., 0.44 * (show.clock * 0.93).sin()),
             _ => (
-                0.024 * breath + 0.045 * m.dance * beat.sin(),
+                0.024 * breath
+                    + 0.045 * m.dance * beat.sin()
+                    + stance::nod(id, time) * m.ease * m.attention * (1. - m.social)
+                    - 0.11 * sip,
                 0.14 * weight * (1. - m.gait),
             ),
         };
@@ -733,7 +763,14 @@ impl Wardrobe {
             ));
             targets = offsets.map(|o| o.map(|v| body.transform_point3(q + v)));
         };
-        let flute = vec3(0.114, 1.097 + sway, 0.255);
+        // The near side of the rim meets the lower lip.
+        let mouth = rig.world[26].transform_point3(vec3(0.004, -0.034, 0.111));
+        let tilt = -0.62 * sip;
+        let flute = vec3(0.114, 1.097 + sway, 0.255).lerp(
+            body.inverse().transform_point3(mouth)
+                - Quat::from_rotation_x(tilt) * vec3(0., 0.17, -0.0235),
+            sip,
+        );
         let flute_grip = vec3(0.019, 0., 0.);
         match m.gesture {
             Duet => {
@@ -837,7 +874,7 @@ impl Wardrobe {
                 && m.dance < 0.01
                 && m.gesture != Pose =>
             {
-                grip(Held::Flute, flute, [None, Some(flute_grip)], 0.)
+                grip(Held::Flute, flute, [None, Some(flute_grip)], tilt)
             }
             _ => {}
         }
@@ -854,8 +891,11 @@ impl Wardrobe {
         let rising = ((reaction.is_some() || boundary.is_some()) && sit > 0. && m.gesture != Piano)
             .then_some(rig.local);
         for (s, target) in targets.iter_mut().enumerate() {
-            let mut grasp =
-                held.map(|v| Grasp::Carry(v.0, if v.0 == Held::Bouquet { grief.tilt } else { 0. }));
+            let mut grasp = held.map(|v| match v.0 {
+                Held::Bouquet => Grasp::Carry(v.0, grief.tilt),
+                Held::Flute if m.gesture != Toast => Grasp::Carry(v.0, tilt),
+                _ => Grasp::Carry(v.0, 0.),
+            });
             if lean.abs() > 0.001 && s == usize::from(lean > 0.) {
                 let q = target.unwrap_or_else(|| {
                     body.transform_point3(vec3(lean.signum() * 0.19, 0.91, 0.13))
@@ -882,6 +922,14 @@ impl Wardrobe {
             }
             rig.arm(s, *target, grasp, m.dance, beat);
         }
+        let free = targets.map(|t| {
+            if t.is_none() {
+                m.ease * (1. - m.social) * (1. - sip)
+            } else {
+                0.
+            }
+        });
+        let busy = rig.fidget(id, time, free);
         // Release the keys progressively while rising. Otherwise the
         // reaching hand jumps to the idle clip on the last seated tick.
         if let Some(clip) = rising {
@@ -938,13 +986,18 @@ impl Wardrobe {
         let [left, right] = gaze::pose(bones[26], eyes, look);
         bones[EYES] = left;
         bones[EYES + 1] = right;
-        if let Some(r) = reaction
+        let clenched = reaction
             .filter(|r| r.guard > 0. && r.cover > 0. && prop.is_none() && m.gesture != Piano)
-        {
-            let clenched =
-                r.guard * smooth(0., 0.86, r.cover) * (1. - smooth(0., 0.14, m.collapse));
-            rig.close_fingers(&mut bones, clenched);
-        }
+            .map_or(0., |r| {
+                r.guard * smooth(0., 0.86, r.cover) * (1. - smooth(0., 0.14, m.collapse))
+            });
+        // An empty hand hangs half closed.
+        let idle = targets.map(|t| match t {
+            None => 1. - boundary.map_or(0., |b| b.stop),
+            Some(_) => 0.,
+        });
+        let slack = |s: usize| 0.34 * idle[s] * (1. - 0.7 * busy[s]);
+        rig.close_fingers(&mut bones, [0, 1].map(|s| clenched.max(slack(s))), idle);
         let mut body = rig.base;
         if first {
             let feet = [bones[29], bones[32]];
