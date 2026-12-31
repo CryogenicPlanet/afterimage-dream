@@ -973,8 +973,9 @@ fn clipped(p:vec3f)->bool {
 // For the rays: where a surface faces, and how rough it is behind a 9 that
 // tells it from the stride of a person. The floor has a mirror of its own.
 @fragment fn roomGloss(v:Varying)->@location(0) vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     if clipped(v.p) {discard;}
-    if is_car_paint(u32(round(v.params.w)),v.params) {return car_gloss_coat(v);}
+    if is_car_paint(u32(round(v.params.w)),v.params) {return car_gloss_coat(v,pixel);}
     let floor=abs(v.p.y)<.016 && abs(v.n.y)>.99;
     return vec4f(9.+select(clamp(v.params.x,.05,1.),1.,floor),0.,folded(normalize(v.n)));
 }
@@ -1219,7 +1220,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         n=perturb(n,dp,dq,du,dv,textureSampleGrad(oak_n,tiles,uv,du,dv).rgb,.3);
     }
     if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
-    return roomFinish(v,n,base,style,outside,dp,dq,dlx,dly,dpx,dpy,dnx,dny,max(length(dp),length(dq)),false);
+    return roomFinish(v,n,base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,max(length(dp),length(dq)),false);
 }
 
 // Translucent glass, opal, brass, fibre and prism finishes (126..130).
@@ -1227,6 +1228,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
 @fragment fn opticalPixel(v:Varying)->@location(0) vec4f {
     let style=u32(round(v.params.w));
     let dp=dpdx(v.p);let dq=dpdy(v.p);
+    let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
     let dlx=dpdx(v.local);let dly=dpdy(v.local);
     let dpx=dpdxCoarse(v.p);let dpy=dpdyCoarse(v.p);
     let dnx=dpdxCoarse(v.n);let dny=dpdyCoarse(v.n);
@@ -1234,9 +1236,9 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     if clipped(v.p) {discard;}
     let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
     let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
-    return glaze(v,roomFinish(v,normalize(v.n),base,style,outside,dp,dq,dlx,dly,dpx,dpy,dnx,dny,pixel,true),pixel);
+    return glaze(v,roomFinish(v,normalize(v.n),base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,pixel,true),pixel);
 }
-fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,dpx:vec3f,dpy:vec3f,dnx:vec3f,dny:vec3f,pixel:f32,optical:bool)->vec4f {
+fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec3f,dq:vec3f,chart_u:vec2f,chart_v:vec2f,dlx:vec3f,dly:vec3f,dpx:vec3f,dpy:vec3f,dnx:vec3f,dny:vec3f,pixel:f32,optical:bool)->vec4f {
     var n=normal;
     var base=pigment;
     var surface=v;
@@ -1246,8 +1248,8 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
     var window=vec4f(0.);
     if style>=100u {
         let id=style-100u;
-        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside);}
-        if !CORE_ONLY && !optical && water_finish(id) {return water_surface(id,v,n,base,outside,pixel);}
+        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v);}
+        if !CORE_ONLY && !optical && water_finish(id) {return water_surface(id,v,n,base,outside,dp,dq,dlx,dly,pixel);}
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
         // Stock furnishings keep all normal material effects. The CPU excludes
@@ -1300,12 +1302,12 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
             if id==4u && v.satin>.5 {surface.satin=2.;}
         }else if !optical {
             if !CORE_ONLY && is_car_glass(style,v.params) {
-                return car_glass_pixel(v,n,base);
+                return car_glass_pixel(v,n,base,chart_u,chart_v);
             }
             if id==45u {base=painting(v.uv,pixel);}
             else {base=surface_tint(id,v.local,v.uv,base);}
             if !CORE_ONLY && is_car_tyre(style,v.params) {
-                let rubber=car_tyre_coat(v,base,n,dpdx(v.p),dpdy(v.p),pixel);
+                let rubber=car_tyre_coat(v,base,n,dp,dq,chart_u,chart_v,pixel);
                 base=rubber.pigment;
                 n=rubber.n;
                 surface.params.x=rubber.rough;

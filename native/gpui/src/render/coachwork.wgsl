@@ -44,10 +44,8 @@ fn car_orange_peel(local:vec3f, n:vec3f, pixel:f32)->vec3f {
 // Clear-coat normal and roughness (~0.04) for `roomGloss` so `mirrored.wgsl`
 // traces razor-sharp reflections of the ceiling strip lights bending cleanly
 // across the body lines.
-fn car_gloss_coat(v:Varying)->vec4f {
+fn car_gloss_coat(v:Varying, pixel:f32)->vec4f {
     let n0=normalize(v.n);
-    let dp=dpdx(v.p); let dq=dpdy(v.p);
-    let pixel=max(length(dp),length(dq));
     let n=car_orange_peel(v.local,n0,pixel);
     let dust=car_panel_dust(v.local,n0.y);
     let r=clamp(.038+.14*dust,.038,.28);
@@ -261,7 +259,7 @@ fn car_room_reflection(p:vec3f, ray:vec3f, aa:f32)->vec3f {
 }
 
 // Dark smoked automotive cabin glass (and clear/ruby lamp cover lenses).
-fn car_glass_pixel(v:Varying, n_in:vec3f, base:vec3f)->vec4f {
+fn car_glass_pixel(v:Varying, n_in:vec3f, base:vec3f, chart_u:vec2f, chart_v:vec2f)->vec4f {
     let view=normalize(f.eye_time.xyz-v.p);
     var n=n_in;
     if dot(n,view)<0. {n=-n;}
@@ -316,7 +314,8 @@ fn car_glass_pixel(v:Varying, n_in:vec3f, base:vec3f)->vec4f {
     // Tight dot-matrix transition right along the inner ceramic frit edge.
     let dot_fade=smoothstep(.018,.040,border)*(1.-smoothstep(.040,.058,border));
     let dots=1.-smoothstep(.22,.36,length(fract(v.uv*vec2f(170.,85.))-.5));
-    let mask=saturate(frit+dot_fade*dots*.50*(1.-smoothstep(.0015,.0055,fwidth(v.uv.x))));
+    let fw_ux=abs(chart_u.x)+abs(chart_v.x);
+    let mask=saturate(frit+dot_fade*dots*.50*(1.-smoothstep(.0015,.0055,fw_ux)));
 
     let tint=mix(base*.16,vec3f(.003,.004,.005),mask);
     // Straight-on: dark smoked transparency (~0.52) clearly revealing the
@@ -330,10 +329,13 @@ fn car_glass_pixel(v:Varying, n_in:vec3f, base:vec3f)->vec4f {
 
 // Tyre rubber finish: matte vulcanized rubber grain, dusty tread shoulders,
 // concentric mold ribs, and crisp fwidth-filtered embossed sidewall lettering.
-fn car_tyre_coat(v:Varying, pigment:vec3f, face:vec3f, dp:vec3f, dq:vec3f, pixel:f32)->CarTyre {
+fn car_tyre_coat(v:Varying, pigment:vec3f, face:vec3f, dp:vec3f, dq:vec3f, chart_u:vec2f, chart_v:vec2f, pixel:f32)->CarTyre {
     let fade=1.-smoothstep(.0015,.011,pixel);
     let u=v.uv.x;
     let t=v.uv.y;
+    let fw_u_raw=abs(chart_u.x)+abs(chart_v.x);
+    let fw_s=max((abs(chart_u.y)+abs(chart_v.y))/.21,.001);
+    let fw_u=max(fw_u_raw,.0005);
     // t in [0.24..0.76] is the road tread; t > 0.76 is outer sidewall (0.76 shoulder -> 1.0 bead).
     let tread=smoothstep(.22,.28,t)*(1.-smoothstep(.72,.78,t));
     let sidewall=smoothstep(.76,.82,t)*(1.-smoothstep(.97,1.,t));
@@ -354,8 +356,6 @@ fn car_tyre_coat(v:Varying, pigment:vec3f, face:vec3f, dp:vec3f, dq:vec3f, pixel
     if sidewall>.01 && fade>.01 {
         // Radial parameter s in [0..1] from outer shoulder (0) to rim bead (1).
         let s=saturate((t-.78)/.21);
-        let fw_s=max(fwidth(s),.001);
-        let fw_u=max(fwidth(u),.0005);
 
         // Two concentric molded sidewall ribs framing the lettering band.
         let rib1=1.-smoothstep(.018,.032+fw_s,abs(s-.18));
@@ -394,7 +394,7 @@ fn car_tyre_coat(v:Varying, pigment:vec3f, face:vec3f, dp:vec3f, dq:vec3f, pixel
 
     // Subtle transverse sipes on the tread blocks.
     if tread>.01 && fade>.01 {
-        let sipe=pow(.5+.5*cos(u*301.59+t*14.),12.)*(1.-smoothstep(.003,.012,fwidth(u)*48.));
+        let sipe=pow(.5+.5*cos(u*301.59+t*14.),12.)*(1.-smoothstep(.003,.012,fw_u_raw*48.));
         col*=1.-.26*sipe*tread*fade;
         rough=min(rough+.10*sipe*tread*fade,.96);
     }

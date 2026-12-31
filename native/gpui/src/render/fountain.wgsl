@@ -4,9 +4,9 @@
 const SUNK_LAMP=vec3f(.50,.170,.40);
 
 fn water_finish(id:u32)->bool {return (id>=15u && id<=17u) || id==20u || id==53u;}
-fn water_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,pixel:f32)->vec4f {
-    if id==16u {return pool_surface(v,normal,outside,pixel);}
-    if id==53u {return wet_ground(v,normal);}
+fn water_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,pixel:f32)->vec4f {
+    if id==16u {return pool_surface(v,normal,outside,dp,dq,dlx,dly,pixel);}
+    if id==53u {return wet_ground(v,normal,dlx,dly);}
     return stream_surface(id,v,normal,base,outside);
 }
 // One warm lamp stands on the floor of the basin and points at the surface.
@@ -46,7 +46,7 @@ fn tossed_coin(q:vec2f,aa:f32)->vec4f {
     return vec4f(metal*relief*(.45+.9*grain(cell+31.7)),1.-smoothstep(size-aa,size+aa,d));
 }
 
-fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
+fn pool_surface(v:Varying,normal:vec3f,outside:bool,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,pixel:f32)->vec4f {
     let view=normalize(f.eye_time.xyz-v.p);
     let t=fountainClock(116u,v.intrinsic-v.local);
     let tiered=v.params.z>0.;
@@ -78,7 +78,7 @@ fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
 
     // Follow the bent ray to the stone.
     let bent=refract(-view,n,.7502);
-    let d=laid_over(v.local.xz,v,bent.xz);
+    let d=laid_over(dlx.xz,dly.xz,dp.xz,dq.xz,bent.xz);
     let sink=max(.08,-bent.y);
     var far=.046/sink;
     var wall=vec2f(0.);
@@ -184,10 +184,10 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
 }
 
 // Spray has soaked the ground. V runs from the wet stone to the dry.
-fn wet_ground(v:Varying,normal:vec3f)->vec4f {
+fn wet_ground(v:Varying,normal:vec3f,dlx:vec3f,dly:vec3f)->vec4f {
     let view=normalize(f.eye_time.xyz-v.p);
-    let soil=textureSample(surfaces,tiles,v.local.xz*.43,1);
-    let grime=textureSample(surfaces,tiles,v.local.zx*.13+.37,1);
+    let soil=textureSampleGrad(surfaces,tiles,v.local.xz*.43,1,dlx.xz*.43,dly.xz*.43);
+    let grime=textureSampleGrad(surfaces,tiles,v.local.zx*.13+.37,1,dlx.zx*.13,dly.zx*.13);
     let ragged=v.uv.y+1.3*(soil.g-.5)+.9*(grime.b-.5);
     let damp=1.-smoothstep(.40,.95,ragged);
     let film=1.-smoothstep(-.10,.02,ragged);

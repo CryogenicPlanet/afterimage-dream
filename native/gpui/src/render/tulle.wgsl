@@ -90,6 +90,10 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
     return vec4f(clip.xyz,1./max(under,1e-4));
 }
 @fragment fn tullePixel(v:Varying)->@location(0) vec4f {
+    let q=v.local.xy/.0021;
+    let pixel=max(length(dpdx(q)),length(dpdy(q)));
+    let edge=min(min(v.local.x,CLOTH-v.local.x),v.local.z-v.local.y);
+    let rim=fwidth(edge);
     if clipped(v.p) {discard;}
     let view=normalize(f.eye_time.xyz-v.p);
     var n=normalize(v.n);
@@ -97,8 +101,6 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
     // Light passes a slanted net through more thread.
     var net=.10*v.satin/max(.13,abs(dot(n,view)));
     // Within arm's length the net itself shows: hexagons two millimetres wide.
-    let q=v.local.xy/.0021;
-    let pixel=max(length(dpdx(q)),length(dpdy(q)));
     let near=1.-smoothstep(.25,.7,pixel);
     if near>0. {
         let axes=vec3f(q.x,.5*q.x+.866*q.y,.5*q.x-.866*q.y);
@@ -108,8 +110,6 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
     }
     var cover=1.-exp(-net);
     // The cut edge is overcast with one fine cord.
-    let edge=min(min(v.local.x,CLOTH-v.local.x),v.local.z-v.local.y);
-    let rim=fwidth(edge);
     cover=max(cover,.62*(1.-smoothstep(.0012,.0024+rim,edge))*saturate(.004/max(rim,.0001)));
     var lit=v;
     lit.clip=beneath(v.clip,v.params.xyz);
