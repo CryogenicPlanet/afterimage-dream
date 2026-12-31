@@ -56,8 +56,22 @@ fn plumeVertex(pos:vec3f,uv:vec2f,m:mat4x4f,tint:vec4f,params:vec4f,motion:vec4f
     return Varying(f.vp*vec4f(p,1.),p,forward,uv,tint,params,q,aspect,motion.xyz);
 }
 
-// The dust released by the facing carries the flash out to the perimeter.
-// The uncompressed coordinate follows each lobe as it leaves the wall.
+// Room illumination sampled for airborne dust and pyroclastic smoke so clouds
+// inherit the lamps' warmth, darken on their shadow side, and never float flat.
+fn plume_room_light(p:vec3f,n:vec3f)->vec3f {
+    let power=.05+.95*f.weather.x;
+    let lookup=volume_uv(p);
+    let lamp=energy(lookup).rgb*power;
+    let beam=textureSampleLevel(direct,tiles,lookup,0.).xyz*2.-1.;
+    let to_lamp=normalize(beam+vec3f(0.,.05,0.));
+    let strength=saturate(length(beam)*1.4);
+    let wrap=mix(.45,saturate(.30+.70*dot(n,to_lamp)),strength);
+    let sky_fill=overhead()*(.35+.65*saturate(.5+.5*n.y))*(.12+.88*f.air.x);
+    return lamp*wrap+sky_fill+vec3f(.014,.012,.018)*power;
+}
+
+// The plaster and masonry dust released by the facing takes the room's lamps,
+// darkens inside its dense shadow core, and carries the detonation flash outward.
 fn spallDust(v:Varying,r:f32)->vec4f {
     let t=v.tint.z;
     let a=v.local*4.3+v.tint.x*67.-vec3f(.7,2.8,-.6)*t;
@@ -74,11 +88,17 @@ fn spallDust(v:Varying,r:f32)->vec4f {
     let near=smoothstep(.05,.24,1./v.clip.w);
     let ground=smoothstep(.0,min(.13,v.params.x*.045),v.p.y-min(0.,v.intrinsic.y));
     let opacity=1.-exp(-v.params.z*v.tint.a*density*near*ground);
-    let dust=mix(vec3f(.014,.010,.011),vec3f(.235,.178,.139),saturate(.39+.28*v.local.y-1.35*torn));
-    let distance=length(v.p-v.intrinsic)/v.params.x;
-    let heat=v.tint.y*exp(-t*19.)*(1.-smoothstep(.02,.62,distance+.46*torn));
-    let light=vec3f(1.79,.31,.029)*heat*(.24+roll)+vec3f(2.31,1.13,.42)*heat*heat*heat;
-    return vec4f(dust*(.6+.4*f.weather.x)+light,opacity);
+    // Directional normal across the expanding dust billow for true light/shadow side.
+    let n_raw=v.local+vec3f(cloud-.5,roll-.5,grit-.5)*.95+vec3f(0.,.18,0.);
+    let n=n_raw*inverseSqrt(max(1e-6,dot(n_raw,n_raw)));
+    let room=plume_room_light(v.p,n);
+    let self_ao=saturate(.22+.78*(.45+.55*r-.55*torn));
+    let plaster=mix(vec3f(.14,.12,.11),vec3f(.46,.40,.34),saturate(.38+.30*v.local.y-.95*torn));
+    let dust=plaster*room*self_ao*2.4;
+    let dist=length(v.p-v.intrinsic)/max(.01,v.params.x);
+    let heat=v.tint.y*exp(-t*18.)*(1.-smoothstep(.02,.64,dist+.44*torn));
+    let light=vec3f(2.1,.42,.036)*heat*(.24+roll)+vec3f(3.2,1.65,.55)*heat*heat*heat;
+    return vec4f(dust+light,opacity);
 }
 
 fn plumeGas(v:Varying)->vec4f {
@@ -110,23 +130,32 @@ fn plumeGas(v:Varying)->vec4f {
     let body=.635-r+.93*ripple;
     let edge=1.-smoothstep(.79,.98,r);
     let clump=smoothstep(-.047,.096,body);
-    let density=edge*(clump*7.1+.61*smoothstep(-.21,.0,body));
+    let density=edge*(clump*7.4+.61*smoothstep(-.21,.0,body));
     let vein=.64*roll+.41*turbulent+.18*grain+.13*fray-.68;
     let fuel=.77-.97*r+.55*vein+.37*(spin-.5)+.19*(lobe-.5)+.32*ripple-.015*q.y;
-    let burn=smoothstep(.13,.34,fuel-.63*(1.-heat))*smoothstep(.03,.39,heat);
-    let hot=smoothstep(.19,.72,fuel-.45*(1.-heat));
+    let burn=smoothstep(.15,.36,fuel-.64*(1.-heat))*smoothstep(.03,.39,heat);
+    let hot=smoothstep(.20,.74,fuel-.46*(1.-heat));
     let white=hot*hot*hot*hot*(.76+.24*heat);
-    let light=vec3f(.91,.031,.001)+vec3f(1.69,.365,.012)*hot+vec3f(2.06,2.61,1.08)*white;
-    let scatter=clamp(.62+.43*q.y+.36*spin-.47*roll-.55*vein-.18*clump,0.,1.);
-    let ash=mix(vec3f(.014,.012,.018),vec3f(.235,.197,.161),scatter*scatter)*(.52+.48*f.weather.x);
-    let smoke=ash+vec3f(.41,.072,.011)*heat*heat*smoothstep(-.09,.36,fuel)*(.33+scatter);
+    let light=vec3f(.95,.038,.001)+vec3f(1.95,.46,.018)*hot+vec3f(2.8,2.95,1.25)*white;
+
+    // Dense rolling charcoal-soot folds take real directional room lighting on
+    // their outer crown while catching deep warm fire scatter inside cracks.
+    let n_raw=q+vec3f(lobe-.5,spin-.5,roll-.5)*1.15+vec3f(0.,.22,0.);
+    let n=n_raw*inverseSqrt(max(1e-6,dot(n_raw,n_raw)));
+    let room=plume_room_light(v.p,n);
+    let scatter=clamp(.52+.44*q.y+.34*spin-.48*roll-.52*vein-.22*clump,0.,1.);
+    let soot_albedo=mix(vec3f(.016,.014,.017),vec3f(.24,.20,.17),scatter*scatter);
+    let ash=soot_albedo*(.18+room*2.6);
+    let inner_fire=vec3f(.62,.105,.012)*heat*heat*smoothstep(-.12,.38,fuel)*(.25+scatter);
+    let smoke=ash+inner_fire;
+
     // Resolve partial sections where the ray hits the deck or near plane.
     let span=v.params.x*step;
     let slope=abs((v.p.y-f.eye_time.y)*v.clip.w);
     let ground=smoothstep(.026,.026+span*(.18+1.45*slope),v.p.y-min(0.,v.intrinsic.y));
     let near=smoothstep(.05,.05+span,1./v.clip.w);
     let alpha=1.-exp(-step*density*v.tint.a*near*ground);
-    let exposure=.51+.49*smoothstep(.35,1.08,distance(f.eye_time.xyz,v.intrinsic)/v.params.x);
+    let exposure=.51+.49*smoothstep(.35,1.08,distance(f.eye_time.xyz,v.intrinsic)/max(.01,v.params.x));
     return vec4f(mix(smoke,light*exposure,burn),alpha);
 }
 
@@ -188,43 +217,53 @@ fn plumePixel(v:Varying,style:u32,dp:vec3f,dq:vec3f)->vec4f {
     let salt=v.tint.x;
     let heat=v.tint.y;
     let q=2.*v.uv-1.;
+    // Style 187: Flying rubble shards & plaster chips lit by room lamps + scorch.
     if style==187u {
         let normal=normalize(cross(dq,dp));
         let n=faceForward(normal,v.p-f.eye_time.xyz,normal);
         if v.params.z<0. {return spallStone(v,n,dp,dq);}
-        let grit=.52+.69*ember_noise(v.local*22.);
+        let grit=.54+.64*ember_noise(v.local*22.);
+        let fine=.85+.30*ember_noise(v.local*64.);
         let rock=pow(v.tint.rgb,vec3f(2.2));
-        let rim=saturate(dot(n,normalize(v.intrinsic-v.p)));
-        let lamp=energy(volume_uv(v.p+.079*n)).rgb;
-        let skylight=vec3f(.32,.26,.23)*saturate(dot(n,vec3f(-.36,.86,.26)));
-        let light=vec3f(.12,.083,.107)+skylight+.41*lamp;
-        let glow=vec3f(1.24,.32,.041)*v.params.z*rim;
-        return vec4f((rock*light*(.24+.76*f.weather.x)+glow)*grit,1.);
+        let blast_dir=normalize(v.intrinsic-v.p+vec3f(1e-5));
+        let rim=saturate(dot(n,blast_dir));
+        let room=plume_room_light(v.p,n);
+        let soot_side=mix(1.,.42,rim*smoothstep(.0,.5,v.params.z+.3));
+        let glow=vec3f(1.45,.36,.038)*v.params.z*rim;
+        return vec4f((rock*soot_side*room*1.65+glow)*grit*fine,1.);
     }
+    // Style 188: Incandescent blast sparks & hot shrapnel streaks (pure blackbody,
+    // no cyan/magenta sci-fi streaks).
     if style==188u {
         let x=v.uv.x;
         let y=q.y/(.51+.49*x);
-        let flare=exp2(-7.*y*y);
-        let tail=smoothstep(.0,.74,x)*(1.-smoothstep(.76,1.,x));
-        let ghost=mix(vec3f(.19,.83,1.72),vec3f(1.12,.24,.57),x);
-        let color=mix(vec3f(2.8,.19,.014),vec3f(7.,3.82,1.22),flare*(.27+.73*x)*(.33+.67*heat));
-        return vec4f(mix(color,ghost,v.tint.z),tail*(.71*flare+.29*(1.-smoothstep(.0,1.,abs(y))))*v.tint.a);
+        let flare=exp2(-8.*y*y);
+        let tail=smoothstep(.0,.72,x)*(1.-smoothstep(.76,1.,x));
+        let temp=flare*(.24+.76*x)*(.35+.65*heat);
+        let color=mix(vec3f(2.4,.22,.015),vec3f(8.5,5.0,1.75),temp);
+        let cool_spark=mix(vec3f(1.4,.34,.04),vec3f(4.2,2.1,.55),x);
+        let out_col=mix(color,cool_spark,v.tint.z*.55);
+        return vec4f(out_col,tail*(.72*flare+.24*(1.-smoothstep(.0,1.,abs(y))))*v.tint.a);
     }
+    // Style 189: Physical compressed-air dust & blast-wave condensation front —
+    // warm airborne plaster mist lit by room lamps & blast flash, zero cyan ring.
     if style==189u {
         let r=length(q);
-        if r<.39 || r>.99 {discard;}
+        if r<.38 || r>.99 {discard;}
         let a=q/r;
         let torn=fibres(a*5.4+salt*88.);
         let gust=fibres(q*14.+torn*1.31);
         let spray=fibres(q*43.+gust*2.);
         let d=r-.755-.09*(torn-.5)-.084*(gust-.5)-.037*(spray-.5);
-        let sweep=exp2(-96.*d*d);
-        let line=exp2(-1370.*d*d);
-        let fringe=exp2(-1790.*(d+.038)*(d+.038));
-        let rupture=smoothstep(.76,1.13,torn*.72+gust*.55+spray*.42);
-        let pressure=.21*sweep+.16*line+.116*fringe;
-        return vec4f(vec3f(.52,.29,.17)+vec3f(.04,.47,.73)*fringe+.28*line,pressure*rupture*v.tint.a);
+        let sweep=exp2(-72.*d*d);
+        let shear=exp2(-640.*d*d);
+        let rupture=smoothstep(.68,1.15,torn*.70+gust*.55+spray*.45);
+        let room=plume_room_light(v.p,vec3f(0.,1.,0.));
+        let dust_col=vec3f(.42,.35,.29)*(.35+room*1.6)+vec3f(.95,.46,.16)*shear*heat;
+        let alpha=(.15*sweep+.10*shear)*rupture*v.tint.a;
+        return vec4f(dust_col,alpha);
     }
+    // Style 186: Trailing smoke & plaster ribbons behind flying rubble chunks.
     let p=vec2f(v.uv.x*5.89-age*1.63,q.y*1.87)+salt*156.;
     let drift=fibres(p);
     let flow=p+vec2f(1.2,1.5)*(drift-.5);
@@ -236,7 +275,8 @@ fn plumePixel(v:Varying,style:u32,dp:vec3f,dq:vec3f)->vec4f {
     let taper=(1.-smoothstep(.45,.99,abs(q.x)))*(1.-smoothstep(.74,.99,abs(q.y)));
     let shape=width+.45*q.x*q.x;
     let thickness=smoothstep(-.06,.34,.48-shape+noise*1.32)*taper;
-    let soot=mix(vec3f(.018,.011,.012),vec3f(.33,.26,.191),saturate(.71-noise-width+.26*v.tint.z));
-    let lit=soot+vec3f(.94,.19,.027)*heat*heat*(1.-v.uv.x)*(.13+v.tint.z);
-    return vec4f(lit,thickness*v.tint.a*.69);
+    let room=plume_room_light(v.p,vec3f(0.,1.,0.));
+    let soot_col=mix(vec3f(.025,.020,.022),vec3f(.34,.29,.25),saturate(.68-noise-width+.24*v.tint.z));
+    let lit=soot_col*(.22+room*2.1)+vec3f(1.05,.24,.032)*heat*heat*(1.-v.uv.x)*(.14+v.tint.z);
+    return vec4f(lit,thickness*v.tint.a*.72);
 }

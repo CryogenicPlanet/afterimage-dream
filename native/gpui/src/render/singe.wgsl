@@ -34,52 +34,71 @@ fn singePixel(v:Varying,style:u32,pixel:f32)->vec4f {
     let t=v.tint.y;
     let seed=v.tint.z;
     let offset=seed*vec2f(62.1,25.7);
+
+    // Style 190: Charred contact scorch, powdery ash, and glowing coal fissures.
+    // Obeys actual room lamps and casts a dark soot apron into the surface.
     if style==190u {
-        // Fractures stay put as the heat retreats through them.
         let p=v.uv+offset;
         let soot_radius=length(v.uv);
-        if soot_radius>.97 {return vec4f(0.);}
+        if soot_radius>.98 {return vec4f(0.);}
         let grainy=mix(fibres(p*39.),.5,smoothstep(.021,.064,pixel));
-        let lump=fibres(p*6.);
+        let lump=fibres(p*5.5);
         let crushed=fibres(p*14.3+lump*1.4);
-        let d=soot_radius+.38*(lump-.5)+.23*(crushed-.5)+.16*(grainy-.5);
-        let glow=fibres(p*8.+vec2f(0.,-1.4*t));
-        let soot=1.-smoothstep(.38,.82,d);
-        let live=heat*smoothstep(.31,.91,glow+.25*grainy);
-        let cracks=1.-smoothstep(.005,.066,abs(crushed-.43+.21*(grainy-.5)));
-        let rim=1.-smoothstep(.005,.056,abs(d-.57));
-        let ash=vec3f(.029,.021,.019)*(.22+grainy*crushed*2.4);
-        let spark=smoothstep(.52,.93,grainy*.84+.42*crushed);
-        let coal=live*(.12*soot+.31*rim*grainy+soot*(cracks*.41+.28*glow+1.23*spark));
-        let rgb=ash+vec3f(.74,.034,.001)*coal+vec3f(.42,.19,.005)*coal*coal;
-        let alpha=max(.97*gain,.99*heat)*(.87*soot+.13*(1.-smoothstep(.5,.93,d))+.81*live*rim);
-        return vec4f(rgb,saturate(alpha)*v.satin*(1.-smoothstep(.61,.97,soot_radius)));
+        let d=soot_radius+.44*(lump-.5)+.24*(crushed-.5)+.14*(grainy-.5);
+        let glow=fibres(p*8.+vec2f(0.,-1.2*t));
+        // Irregular soot apron blends softly into the surrounding floor/wood.
+        let apron=1.-smoothstep(.42,.95,d);
+        let char_core=1.-smoothstep(.30,.70,d);
+        let cracks=(1.-smoothstep(.004,.052,abs(crushed-.44+.18*(grainy-.5))))*char_core;
+        let live=heat*smoothstep(.28,.88,glow+.22*grainy);
+        let room=energy(volume_uv(v.p+.06*v.n)).rgb*(.05+.95*f.weather.x)+vec3f(.012,.010,.015);
+        let soot_col=vec3f(.007,.006,.007)*room*2.8;
+        let pale_ash=vec3f(.095,.082,.074)*room*(.45+1.1*grainy*crushed)*smoothstep(.35,.72,d)*(1.-smoothstep(.65,.92,d));
+        let ember_cell=smoothstep(.54,.94,grainy*.82+.44*crushed);
+        let coal=live*char_core*(cracks*1.35+.20*glow+.95*ember_cell*smoothstep(.25,.75,glow));
+        // True blackbody coal ramp: deep cherry-red up to incandescent amber inside cracks.
+        let ember_rgb=vec3f(.82,.038,.001)*coal+vec3f(1.45,.34,.012)*coal*coal;
+        let rgb=soot_col+pale_ash+ember_rgb;
+        let alpha=max(.95*gain,.98*heat)*(.78*char_core+.34*apron+.45*saturate(coal));
+        return vec4f(rgb,saturate(alpha)*v.satin*(1.-smoothstep(.66,.98,soot_radius)));
     }
+
     let fade=gain*smoothstep(.012,.34,heat);
+    // Style 193: Airborne incandescent cinders with shutter-streak motion blur.
+    // Pure blackbody orange-white cooling to cherry-red tail — zero rainbow spectrum.
     if style==193u {
-        let dx=x+.38*(1.-y)*sin(4.2*y+seed*8.);
-        let trail=exp2(-11.*dx*dx)*smoothstep(0.,.83,y)*(1.-smoothstep(.86,1.,y));
-        let gold=vec3f(4.2,.92,.039)+spectral_order(seed+.34*y)*.51;
-        return vec4f(gold,fade*trail);
+        let dx=x+.34*(1.-y)*sin(4.2*y+seed*8.);
+        let trail=exp2(-13.*dx*dx)*smoothstep(0.,.78,y)*(1.-smoothstep(.84,1.,y));
+        let temp=smoothstep(.15,.92,y)*(.65+.35*fract(seed*17.3));
+        let ember=mix(vec3f(1.65,.18,.008),vec3f(6.2,2.65,.42),temp*temp);
+        return vec4f(ember,fade*trail);
     }
+
+    // Style 192: Convective soot and smoke plume lit from underneath by the
+    // fire itself and from above by the actual room chandeliers.
     if style==192u {
-        if y<.12 || v.satin<=0. {return vec4f(0.);}
-        let p=vec2f(x*2.3,y*5.-1.36*t)+offset;
+        if y<.10 || v.satin<=0. {return vec4f(0.);}
+        let p=vec2f(x*2.2,y*4.8-1.32*t)+offset;
         let curl=vec2f(fibres(p),fibres(p.yx+7.))-.5;
-        let q=p+curl*1.43;
+        let q=p+curl*1.45;
         let roll=fibres(q*2.13);
         let wisp=fibres(6.1*q+roll*1.77);
         let edge=fibres(13.*q+wisp*.82);
-        let reach=abs(x+.54*curl.x+.18*(roll-.5));
-        let trace=1.-smoothstep(.04,.3+.68*y,reach);
-        let density=smoothstep(.12,1.02,roll+.42*curl.y+.47*(wisp-.5)+.2*(edge-.5));
-        let air=smoothstep(.12,.37,y)*(1.-smoothstep(.63,1.,y))*(1.-smoothstep(.65,.98,abs(x)));
-        let smoke=mix(vec3f(.19,.063,.018),vec3f(.076,.069,.081)*(.81+.41*wisp),smoothstep(.14,.51,y));
-        return vec4f(smoke,fade*.77*air*trace*density*smoothstep(.0,.21,v.satin));
+        let reach=abs(x+.52*curl.x+.18*(roll-.5));
+        let trace=1.-smoothstep(.04,.28+.66*y,reach);
+        let density=smoothstep(.14,1.02,roll+.40*curl.y+.45*(wisp-.5)+.20*(edge-.5));
+        let air=smoothstep(.10,.34,y)*(1.-smoothstep(.60,1.,y))*(1.-smoothstep(.62,.98,abs(x)));
+        // Sample the actual room light volume so smoke darkens in dark rooms and
+        // takes warm lamp scatter on top billows + fire underglow near the flames.
+        let room=energy(volume_uv(v.p)).rgb*(.06+.94*f.weather.x)+overhead()*.12*f.air.x;
+        let top_lit=.30+.70*saturate(.55+curl.y+.45*(wisp-.5));
+        let soot=vec3f(.016,.014,.016)+room*vec3f(.16,.14,.15)*top_lit*(.65+.55*wisp);
+        let underglow=vec3f(.95,.22,.024)*heat*exp(-3.4*(y-.10))*(.35+.65*(1.-roll));
+        return vec4f(soot+underglow,fade*.82*air*trace*density*smoothstep(.0,.21,v.satin));
     }
 
-    // Advect broad folds and finer rips at different rates. Fresh fuel at
-    // the root stays continuous as the cooling edge tears into filaments.
+    // Style 191: Physical turbulent flame sheet with blackbody temperature ramp,
+    // subtle faint blue pyrolysis foot at the fuel contact, and soot-cooled tips.
     let flow=vec2f(x*1.9,y*3.6-t*2.79)+offset;
     let roll=vec2f(fibres(flow),fibres(flow.yx+14.))-.5;
     let q=vec2f(x,y-t*.87)+roll*vec2f(.22+.68*y,.12);
@@ -98,17 +117,24 @@ fn singePixel(v:Varying,style:u32,pixel:f32)->vec4f {
     let fire=max(core,fuel-y-.38*r-.66*r*r);
     let foot=y-.042-.073*r+.096*roll.y+.085*swirl.x+.075*(lace-.5)+.040*(vein-.5);
     let edge=smoothstep(.0,.039,y)*smoothstep(-.063,.078,foot)
-            *(1.-smoothstep(.77,1.,y))*(1.-smoothstep(.56,.99,abs(x)));
+            *(1.-smoothstep(.76,1.,y))*(1.-smoothstep(.54,.98,abs(x)));
     let hot=smoothstep(-.058,.073,fire);
-    let intensity=smoothstep(.015,.735,fire-.09*y);
+    let temp=smoothstep(.01,.72,fire-.10*y);
     let ribbon=1.-smoothstep(.015,.105,abs(tear-.47+.22*(lace-.5)));
     let thread=(1.-smoothstep(.012,.089,abs(fire-.052)))*smoothstep(.16,.75,vein)*ribbon;
-    let colour=mix(vec3f(.65,.023,.001),vec3f(1.57,.215,.003),intensity)
-              +vec3f(.80,.68,.071)*intensity*intensity*(.48+1.09*ribbon)
-              +vec3f(1.18,.385,.041)*thread;
-    let glow=smoothstep(-.23,.074,fire);
+    // Blackbody flame: dark soot-red licking tips -> rich luminous orange -> white-amber core.
+    let cool_tip=smoothstep(.42,.82,y)*(1.-temp);
+    var colour=mix(vec3f(.52,.018,.001),vec3f(1.85,.28,.006),temp)
+              +vec3f(1.65,1.18,.22)*temp*temp*(.45+.95*ribbon)
+              +vec3f(1.15,.36,.035)*thread;
+    // Subtle hydrocarbon blue-violet pyrolysis base right at the surface contact.
+    let base_zone=(1.-smoothstep(.03,.16,y))*smoothstep(.01,.05,y)*(1.-smoothstep(.12,.38,abs(x)));
+    colour=mix(colour,vec3f(.16,.34,1.15),base_zone*.38);
+    // Cooling soot darkens the ragged top curls into black smoke.
+    colour=mix(colour,vec3f(.035,.018,.012),cool_tip*.62);
+    let glow=smoothstep(-.22,.074,fire);
     let air=smoothstep(.0,.068+.074*lace,v.satin);
-    return vec4f(colour,fade*edge*air*(.6*hot+.18*glow));
+    return vec4f(colour,fade*edge*air*(.66*hot+.16*glow));
 }
 
 // The ray enters at -pull on this axis. The cloth pulls towards the

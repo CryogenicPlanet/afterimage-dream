@@ -554,10 +554,9 @@ fn strataTextiles(v:Varying,base:vec3f,pixel:f32,style:u32)->vec3f{
         let red=base*(roll+1.21*rail+1.39*chandelier)*(1.+nap*.65+rose);
         let thread=vec3f(1.,.38,.092)*(rose*(.041+.14*rail)+.044*seam);
         let line=arch.y+.42*arch.x+.16*arch.x*arch.x;
-        let band=.5+.5*cos(vec3f(.0,2.09,4.19)+line*6.1+3.5);
         let fleck=grain(floor(p*vec2f(113.,98.)));
-        let glint=band*band*(.034+pow(fleck,9.))*exp(-line*line*2.4)*chandelier;
-        return (red+thread+glint*1.38)*power+base*f.weather.w*.6;
+        let sheen=vec3f(.82,.56,.30)*(.022+pow(fleck,12.)*.18)*exp(-line*line*2.4)*chandelier;
+        return (red+thread+sheen)*power+base*f.weather.w*.6;
     }
     if style==64u && v.params.z>1.{
         // Twenty-four gathered folds between two rolled gilt rims.
@@ -584,8 +583,7 @@ fn strataTextiles(v:Varying,base:vec3f,pixel:f32,style:u32)->vec3f{
         let varnish=(mix(.34,.062,metal)+.075*shade+v.params.z*.62+brass)*base;
         let detail=grain(cube.xy+vec2f(11.,7.)*cube.z);
         let flicker=pow(detail,13.)*pow(shade,5.)*metal*metal;
-        let broken=.5+.5*cos(vec3f(.0,2.09,4.19)+r.x*16.+phase*4.7);
-        let gloss=reflection*base*(.34+.79*metal)+broken*broken*flicker*.92;
+        let gloss=reflection*base*(.34+.79*metal)+vec3f(1.,.74,.44)*flicker*.28;
         let grain_leg=.5+.5*cos(8.6*v.p.y+2.5*v.p.z+fibres(v.p.xy*4.3));
         let light=vec3f(.038,.015,.007)*shade*(.38+.62*grain_leg)*(1.-metal);
         return (varnish+gloss+light)*(.91+.18*patina)*power;
@@ -620,9 +618,8 @@ fn stairWeave(v:Varying,base:vec3f,pixel:f32)->vec3f{
     let light=(.32+.78*pool+.31*smoothstep(.72,1.,abs(p.x))+.9*shaft)*face;
     let woven=weave(vec2f(.5+p.x*.5,.5+(fract(p.y*.35+.5)-.5)*.39916),base,true);
     let color=mix(base*.88,woven*.89,select(.23+.77*detail,.44*detail,edge>.25));
-    let shine=.5+.5*cos(vec3f(0.,2.1,4.2)+p.x*4.8+p.y*2.7);
     let fleck=grain(floor(p*vec2f(89.,132.)));
-    let glint=shine*shine*(.017+pow(fleck,13.)*.54)*(.38*crest+.46*shaft)*detail;
+    let glint=vec3f(.85,.58,.32)*(.010+pow(fleck,14.)*.18)*(.34*crest+.40*shaft)*detail;
     let thread=vec3f(1.,.51,.19)*(1.-smoothstep(.003,.01+pixel,abs(edge-.024)));
     return (color*light+.29*thread*face+glint+base*crest*.29)*(.095+.905*f.weather.x);
 }
@@ -703,32 +700,30 @@ fn lantern_glass(v:Varying,base:vec3f,n:vec3f,flat:vec3f,axis:vec3f,jewel:bool)-
     let ray=reflect(-view,normalize(mix(n,cut,select(.15,.87,jewel))));
     let reflection=gallery_light(ray,.145);
     let phase=dot(ray,vec3f(2.21,-1.57,1.33));
-    let fire=spectral_order(.38*phase+.67*v.uv.y);
+    // Cut glass & gilt rods obey room light with warm specular catch — no rainbow fire.
+    let room_l=energy(volume_uv(v.p)).rgb*(.08+.92*f.weather.x);
     if jewel {
-        // Eight cuts around the stone, with a gold girdle at the equator.
         let cell=fract(v.uv*vec2f(8.,5.));
         let split=abs(cell.x+cell.y-1.);
         let plane=step(1.,cell.x+cell.y);
-        let flare=pow(.5+.5*cos(phase*6.7+plane),13.);
-        let iris=spectral_order(.77*phase+.13*plane+.29*split);
-        let light=iris*(.073+.98*pow(1.-split,3.))+.46*reflection;
-        let stone=vec3f(.007,.014,.031)+base*.056+light;
+        let flare=pow(.5+.5*cos(phase*6.7+plane),15.);
+        let light=(room_l*.45+vec3f(.18,.15,.12)*pow(1.-split,3.))+.46*reflection;
+        let stone=vec3f(.007,.012,.024)+base*.18+light;
         let bezel=1.-smoothstep(.019,.055,abs(v.local.y));
         return mix(stone,vec3f(.78,.34,.065)*(.45+reflection),bezel)
-            +(base+.87*fire)*(2.65*flare);
+            +(base+room_l)*(1.15*flare);
     }
-    // Measure the path across the rod even when looking along its axis.
     let across=view-axis*(dot(axis,view)/max(1e-24,dot(axis,axis)));
     let face=saturate(dot(n,across)/max(.036,length(across)));
     let path=v.uv.y*4.;
     let wave=.5+.5*cos(6.283185*path+1.37*phase);
     let rib=pow(wave,7.);
     let glint=exp(-99.*(face-.64)*(face-.64));
-    let glow=.055+pow(face,12.)*(.41+1.34*rib)+glint*(1.84+.65*wave);
+    let glow=.045+pow(face,12.)*(.32+.85*rib)+glint*(1.15+.45*wave);
     let tint=base*base/max(.025,max(base.r,max(base.g,base.b)));
     let lamp=pow(.5-.5*cos(6.283185*path),11.)*pow(face,23.);
-    return mix(base,tint,.68)*glow+reflection*(.041+.14*wave)
-        +fire*(.025+.56*rib+.39*glint)+.093*glint+lamp*(base+.47*fire)*1.47;
+    return mix(base,tint,.55)*glow*(.45+room_l)+reflection*(.08+.22*wave)
+        +vec3f(1.,.82,.56)*(.08*glint+lamp*.75);
 }
 
 // Four marble squares span the existing map. Flip and exchange like-coloured
@@ -1287,6 +1282,20 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
     let view_w=normalize(f.eye_time.xyz-v.p);
     if glass_pane {lit=window_rain_glass(v,n,view_w,base,lit,pixel);}
     if style>=100u {
+        if style==117u && f.weather.z<.85 {
+            // Low-gravity suspended water beads: real clear refractive water
+            // reflecting the dusk sky, moon and warm lamps instead of flat cyan dots.
+            let ndv=saturate(abs(dot(n,view_w)));
+            let fres=.03+.97*pow5(1.-ndv);
+            let r=reflect(-view_w,n);
+            let sky_r=dome(normalize(vec3f(r.x,max(.02,r.y),r.z)));
+            let moon_spec=pow(saturate(dot(r,f.moon.xyz)),96.)*mix(vec3f(.45,.56,.78),vec3f(1.2,1.08,.92),f.air.x)*saturate(f.moon.w*55.+.35);
+            let room_l=energy(volume_uv(v.p)).rgb*(.06+.94*f.weather.x);
+            let warm_catch=room_l*(.25+.75*fres)+vec3f(1.,.72,.38)*pow(saturate(dot(r,normalize(vec3f(0.,.25,1.)))),24.)*f.weather.x*(1.-f.air.x)*.45;
+            let body=vec3f(.012,.028,.038)*(overhead()+room_l*.5);
+            let drop_col=mix(body,sky_r*(.75+.4*f.air.x),fres)+moon_spec*1.8+warm_catch;
+            return vec4f(drop_col,clamp(.14+.72*fres+.50*saturate(moon_spec.r),.14,.86));
+        }
         let solid=scenery_finish(style-100u,v.local,v.uv,n,view_w,fountainClock(style,v.intrinsic-v.local),lit);
         if clarity<=0. {return solid;}
         let pane=window_rain_glass(v,n,view_w,base,window,pixel);
@@ -1436,10 +1445,22 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
 fn fibrePhase(p:vec3f)->f32 {
     return p.y*64.+p.x*9.+2.7*f.flux.z+6.283*f.flux.w;
 }
+// Subtle room-lit dust & warm silk filaments during dream disturbance (no rainbow).
+// Uses only VERTEX_FRAGMENT uniforms so coatGrain never samples fragment-only volumes.
 fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
-    let fold=phase+1.54*sin(p.z*27.+p.x*34.+phase*.48);
-    let hue=.5+.5*cos(vec3f(fold+drift)+vec3f(0.,2.0944,4.1888));
-    return hue*hue+vec3f(.025);
+    let power=.08+.92*f.weather.x;
+    var room=vec3f(.24,.18,.13)*power;
+    for(var i=0u;i<4u;i++) {
+        let lp=f.practicals[i];
+        if lp.center.w<=0. {break;}
+        let d=lp.center.xyz-p;
+        let d2=dot(d,d);
+        if d2<lp.center.w*lp.center.w {
+            room+=lp.power.rgb*(.06/(.35+d2));
+        }
+    }
+    let warm=mix(vec3f(.82,.72,.58),vec3f(1.,.84,.60),.5+.5*sin(phase*.25+drift));
+    return room*warm*.75;
 }
 
 // A sequin is a tiny mirror sewn on at its own angle. It flashes when it
@@ -1497,7 +1518,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     let uv=corners[vertex%6u];
     // Use only ordinary facets for the flowing strands. Keep the glints and
     // split highlights, and the entire unmodified coat below the shoulders.
-    if f.flux.x>0. && pos.y>1.20 && r<.69*min(1.,f.flux.x*12.) && fract(39.78*s)<=.87 {
+    if f.flux.x>0. && pos.y>1.20 && r<.24*min(1.,f.flux.x*8.) && fract(39.78*s)<=.87 {
         // diffraction::cloud tags skin, hair and clothing with .46, .84 and 1.
         let hair=seed.y>.5 && seed.y<.9;
         let axis=vec3f(eye.z,0.,-eye.x);
@@ -1532,7 +1553,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
             let flash=pulse*pulse*pulse*pulse;
             let fibre=r<.34 && (seed.y>.5 || pos.y<1.42);
             let hue=fibreSpectrum(pos,phase,run*21.+r*.63+select(0.,uv.x*.86,fibre));
-            let energy=(hue+vec3f(.22*flash))*spread*fade*f.flux.x*near*(2.13+6.6*flash);
+            let energy=(hue+vec3f(.12*flash)*f.weather.x)*spread*fade*f.flux.x*near*(.75+1.8*flash);
             if fibre {
                 // Slope and curvature of the sine above. The integral part of
                 // glow is a stable strand ID, its fractional offset the bend.
@@ -1550,7 +1571,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
         }
     }
     let bend=dream_bend();
-    if fract(s*577.3)>bend {return sequin(surface,n,eye,seed,actor,uv);}
+    if fract(s*577.3)>bend*.22 {return sequin(surface,n,eye,seed,actor,uv);}
     let wave=sin(phase-t*1.64+1.7*n.y);
     let band=pow(saturate(.5+.5*wave),3.);
     let flare=pow(saturate(sin(s*91.+t*(1.75+r*2.3))),6.);
@@ -1581,11 +1602,11 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
         size=vec2f(fine*(3.+11.*band+14.*memory),fine*.74);
         kind=2.;
     }
-    let palette=vec3f(.5)+.5*cos(vec3f(phase*.79+.63*t+3.*r)+vec3f(0.,2.09,4.19));
-    let prism=.05+palette*palette*1.45;
-    var energy=prism*strength*2.24;
-    if star {energy=(prism+vec3f(.65))*strength*3.25*smoothstep(.50,.81,flare);}
-    if split {energy=vec3f(strength*1.43);}
+    let power=.06+.94*f.weather.x;
+    let warm_glint=mix(vec3f(.95,.84,.68),vec3f(.82,.88,1.),r)*power;
+    var energy=warm_glint*strength*.65;
+    if star {energy=(warm_glint+vec3f(.20)*power)*strength*.95*smoothstep(.55,.85,flare);}
+    if split {energy=warm_glint*strength*.45;}
     if f.scene.x>1.5 {energy=mix(energy,vec3f(1.,.11,.03)*dot(energy,vec3f(.51)),f.scene.y*.85);}
     energy*=coverage*coverage*(1.-smoothstep(12.,18.,clip.w));
     return Spark(clip+vec4f(uv*size*clip.w/f.screen.xy,0.,0.),uv,energy,kind);
