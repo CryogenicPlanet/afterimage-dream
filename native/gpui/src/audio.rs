@@ -529,7 +529,7 @@ impl Listener {
                 .fold((0_u32, Vec2::ZERO), |(n, p), (_, a)| (n + 1, p + a.pos));
             if count >= 3 {
                 let gain =
-                    if dancing { 0.033 } else { 0.081 } * ((count - 2) as f32 * 0.12).min(1.);
+                    if dancing { 0.075 } else { 0.18 } * ((count - 2) as f32 * 0.12).min(1.);
                 mix.room = from(g, center / count as f32, gain, 10.);
             }
         }
