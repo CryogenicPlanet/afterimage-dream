@@ -23,6 +23,7 @@ use std::{
 };
 
 mod body;
+mod bump;
 mod optics;
 mod poses;
 pub(crate) mod regard;
@@ -937,6 +938,10 @@ impl Game {
         } else {
             0.
         };
+        let lost = before + delta - self.camera.p;
+        if passages == self.crossings && lost.length() > 0.35 * delta.length() {
+            self.bump(lost);
+        }
         let ground = self.nav.step_floor(self.camera.p, foot);
         if self.feet < ground {
             self.feet = ground.min(self.headroom(self.camera.p).max(0.));
