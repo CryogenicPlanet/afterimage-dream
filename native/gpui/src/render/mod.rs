@@ -1330,8 +1330,14 @@ const MAX_CACHED_ROOMS: usize = 3;
 const MAX_CACHED_MOVER_SCENES: usize = 3;
 const MAX_RECIPE_MESHES: usize = 64;
 
-struct CachedRoom {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RoomKey {
+    scene: u32,
     revision: u64,
+}
+
+struct CachedRoom {
+    key: RoomKey,
     instance_revision: u64,
     room: Instances,
     crafts: BTreeMap<Shape, Geometry>,
@@ -1339,7 +1345,7 @@ struct CachedRoom {
 
 #[derive(Default)]
 struct RoomCache {
-    revision: Option<u64>,
+    active: Option<RoomKey>,
     instance_revision: u64,
     suspended: VecDeque<CachedRoom>,
 }
@@ -1349,34 +1355,40 @@ impl RoomCache {
     // cache is full and the oldest room is the hotel, still needed two swaps later.
     fn swap(
         &mut self,
-        revision: u64,
+        key: RoomKey,
         instance_revision: u64,
         room: &mut Instances,
         meshes: &mut BTreeMap<Shape, Geometry>,
     ) -> bool {
+        let old_instances = std::mem::replace(&mut self.instance_revision, instance_revision);
+        let Some(old) = self.active.replace(key) else {
+            return false;
+        };
+        // An edit or undo replaces the current layout. Reuse its instance
+        // allocation and retire the local craft slots. Only crossing into a
+        // different scene needs a place in the suspended stack.
+        if old.scene == key.scene {
+            meshes.retain(|shape, _| !matches!(shape, Shape::Craft(..)));
+            return false;
+        }
         let incoming = self
             .suspended
             .iter()
-            .rposition(|c| c.revision == revision)
+            .rposition(|c| c.key.scene == key.scene)
             .and_then(|i| self.suspended.remove(i))
-            .filter(|c| c.instance_revision == instance_revision);
-        if let Some(old) = self.revision {
-            // Craft indices are local to each room.
-            let crafts = meshes
-                .extract_if(.., |key, _| matches!(key, Shape::Craft(..)))
-                .collect();
-            if self.suspended.len() >= MAX_CACHED_ROOMS {
-                self.suspended.pop_front();
-            }
-            self.suspended.push_back(CachedRoom {
-                revision: old,
-                instance_revision: self.instance_revision,
-                room: std::mem::replace(room, Instances::scene()),
-                crafts,
-            });
+            .filter(|c| c.key == key && c.instance_revision == instance_revision);
+        let crafts = meshes
+            .extract_if(.., |shape, _| matches!(shape, Shape::Craft(..)))
+            .collect();
+        if self.suspended.len() >= MAX_CACHED_ROOMS {
+            self.suspended.pop_front();
         }
-        self.revision = Some(revision);
-        self.instance_revision = instance_revision;
+        self.suspended.push_back(CachedRoom {
+            key: old,
+            instance_revision: old_instances,
+            room: std::mem::replace(room, Instances::scene()),
+            crafts,
+        });
         if let Some(hit) = incoming {
             *room = hit.room;
             meshes.extend(hit.crafts);
@@ -1390,18 +1402,19 @@ impl RoomCache {
         &mut self,
         d: &gpu::Device,
         q: &gpu::Queue,
+        key: RoomKey,
         v: &View<'_>,
         room: &mut Instances,
         meshes: &mut BTreeMap<Shape, Geometry>,
     ) {
-        if self.revision == Some(v.revision) {
+        if self.active == Some(key) {
             if self.instance_revision == v.venue.revision {
                 return;
             }
             // A moving fixture only changes bounds and instance transforms.
             self.instance_revision = v.venue.revision;
         } else {
-            if self.swap(v.revision, v.venue.revision, room, meshes) {
+            if self.swap(key, v.venue.revision, room, meshes) {
                 return;
             }
             let recipe_count = meshes
@@ -1913,7 +1926,11 @@ impl Renderer {
     fn prepare_scene(&mut self, v: &View, light_shell: Option<usize>) {
         let d = &self.device;
         let q = &self.queue;
-        let changed = self.room_cache.revision != Some(v.revision);
+        let key = RoomKey {
+            scene: v.scene_id,
+            revision: v.revision,
+        };
+        let changed = self.room_cache.active != Some(key);
         if changed {
             // Samples were gathered against the old world and cast.
             self.echoes = Default::default();
@@ -1926,7 +1943,7 @@ impl Renderer {
         let missing = light_shell.filter(|&i| self.lights[i].is_none());
         let mut room = || {
             self.room_cache
-                .prepare(d, q, v, &mut self.room, &mut self.meshes)
+                .prepare(d, q, key, v, &mut self.room, &mut self.meshes)
         };
         if !relight && missing.is_none() && pending.is_none() {
             room();
@@ -2920,28 +2937,61 @@ mod tests {
     use super::*;
     use crate::game::Game;
 
+    fn test_room(scene: u32) -> RoomKey {
+        RoomKey {
+            scene,
+            revision: u64::from(scene),
+        }
+    }
+
     #[test]
     fn a_full_descent_keeps_the_hotel_until_the_last_wake() {
         let mut cache = RoomCache::default();
         let mut room = Instances::scene();
         let mut meshes = BTreeMap::new();
         for id in 1..=4 {
-            assert!(!cache.swap(id, id, &mut room, &mut meshes));
-            room.draws.push((Shape::Block, 0..id as u32));
+            assert!(!cache.swap(test_room(id), u64::from(id), &mut room, &mut meshes));
+            room.draws.push((Shape::Block, 0..id));
         }
         for id in [3, 2, 1, 2, 3, 4, 3, 2, 1] {
-            assert!(cache.swap(id, id, &mut room, &mut meshes));
-            assert_eq!(room.draws, [(Shape::Block, 0..id as u32)]);
+            assert!(cache.swap(test_room(id), u64::from(id), &mut room, &mut meshes));
+            assert_eq!(room.draws, [(Shape::Block, 0..id)]);
             assert_eq!(cache.suspended.len(), MAX_CACHED_ROOMS);
         }
         // A moved fixture must not reuse stale instance transforms.
-        assert!(!cache.swap(2, 5, &mut room, &mut meshes));
+        assert!(!cache.swap(test_room(2), 5, &mut room, &mut meshes));
         assert!(room.draws.is_empty());
-        assert!(cache.swap(1, 1, &mut room, &mut meshes));
-        assert!(cache.swap(2, 5, &mut room, &mut meshes));
+        assert!(cache.swap(test_room(1), 1, &mut room, &mut meshes));
+        assert!(cache.swap(test_room(2), 5, &mut room, &mut meshes));
         assert!(room.draws.is_empty());
-        assert!(!cache.swap(6, 6, &mut room, &mut meshes));
+        assert!(!cache.swap(test_room(6), 6, &mut room, &mut meshes));
         assert_eq!(cache.suspended.len(), MAX_CACHED_ROOMS);
+    }
+
+    #[test]
+    fn edits_and_undo_inside_the_third_dream_preserve_the_whole_path_home() {
+        let mut cache = RoomCache::default();
+        let mut room = Instances::scene();
+        let mut meshes = BTreeMap::new();
+        for id in 1..=4 {
+            assert!(!cache.swap(test_room(id), u64::from(id), &mut room, &mut meshes));
+            room.draws.push((Shape::Block, 0..id));
+        }
+        for revision in 5..=12 {
+            let edited = RoomKey { scene: 4, revision };
+            assert!(!cache.swap(edited, revision, &mut room, &mut meshes));
+            // A normal upload clears the draws and reuses the same storage.
+            room.draws.clear();
+            room.draws.push((Shape::Block, 0..revision as u32));
+            assert_eq!(cache.suspended.len(), 3);
+        }
+        for id in [3, 2, 1] {
+            assert!(cache.swap(test_room(id), u64::from(id), &mut room, &mut meshes));
+            assert_eq!(room.draws, [(Shape::Block, 0..id)]);
+        }
+        // Re-entering a re-created scene must retire its previous layout.
+        assert!(!cache.swap(test_room(4), 4, &mut room, &mut meshes));
+        assert!(room.draws.is_empty());
     }
 
     fn sync_movers(

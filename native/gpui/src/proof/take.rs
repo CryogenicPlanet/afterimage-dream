@@ -359,6 +359,41 @@ mod tests {
     }
 
     #[test]
+    fn lantern_take_rebuilds_only_the_deepest_room_and_returns_through_every_parent() {
+        let mut g = Game::new(1737325).unwrap();
+        g.dives.loadout = crate::mastery::Loadout::staged(2);
+        g.start();
+        let take = parse(include_bytes!("../../takes/lanterns.json")).unwrap();
+        let mut parents = [None; 3];
+        let mut props = Vec::new();
+        let times = measure(&take, &mut g, |game| {
+            let depth = game.dives.depth();
+            let count = game.mood.props.len();
+            if let Some(slot) = parents.get_mut(depth) {
+                let key = (game.scene_id(), count);
+                assert_eq!(*slot.get_or_insert(key), key);
+            } else if props.last() != Some(&count) {
+                props.push(count);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(times.len(), 403);
+        assert_eq!(props.len(), 9);
+        for (i, count) in props.iter().enumerate() {
+            assert_eq!(*count, props[0] + i % 2);
+        }
+        let wakes: Vec<_> = times
+            .iter()
+            .enumerate()
+            .skip(357)
+            .filter(|(_, t)| t.crossing)
+            .map(|(i, t)| (i, t.depth))
+            .collect();
+        assert_eq!(wakes, [(388, 2), (393, 1), (398, 0)]);
+    }
+
+    #[test]
     fn benchmark_tracks_the_portrait_contract_outside_the_guest_stack() {
         let mut g = Game::new(1737324).unwrap();
         g.enable_frame();
