@@ -53,6 +53,19 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
     while rayQueryProceed(&q) {}
     return rayQueryGetCommittedIntersection(&q).kind==RAY_QUERY_INTERSECTION_NONE;
 }
+fn day_bulb_dim(at:vec3f)->f32 {
+    if f.air.x<=0. {return 1.;}
+    let day=f.air.x;
+    if f.scene.x==0. {
+        // Outdoor terrace lamps turn off by noon; sunlit ballroom lamps dim far below
+        // daylight while windowless rooms (garage, kitchen, suites) stay lit.
+        if at.z<-8.2 {return 1.-smoothstep(.22,.80,day);}
+        if at.z<8.9 && abs(at.x)<10.8 {return 1.-.90*smoothstep(.35,.95,day);}
+        return 1.;
+    }
+    if f.scene.x==1. {return 1.-.88*smoothstep(.30,.90,day);}
+    return 1.;
+}
 @compute @workgroup_size(8,8) fn trace(@builtin(global_invocation_id) id:vec3u) {
     let extent=textureDimensions(canvas);
     if any(id.xy>=extent) {return;}
@@ -109,7 +122,7 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
             let turned=saturate(dot(n,dir)*.94+.06);
             var facing=1.;
             if any(l.axis!=vec3f(0.)) {facing=saturate(-dot(l.axis,dir)*1.32+.59);}
-            let e=l.intensity*(facing*turned*fade*fade/(d2+.16*l.core*l.core));
+            let e=l.intensity*(facing*turned*fade*fade/(d2+.16*l.core*l.core))*day_bulb_dim(l.at);
             let w=dot(e,vec3f(.2126,.7152,.0722));
             if w<=0. {continue;}
             total+=w;
@@ -133,7 +146,7 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
                 let turned=saturate(dot(n,dir)*.94+.06);
                 var facing=1.;
                 if any(l.axis!=vec3f(0.)) {facing=saturate(-dot(l.axis,dir)*1.32+.59);}
-                let e=l.intensity*(facing*turned*fade*fade/(d2+.16*l.core*l.core));
+                let e=l.intensity*(facing*turned*fade*fade/(d2+.16*l.core*l.core))*day_bulb_dim(l.at);
                 let w=dot(e,vec3f(.2126,.7152,.0722));
                 chosen=e; weight=w; toward=dir; bulb=i;
                 acc+=w;
@@ -230,8 +243,25 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
         open=saturate(hit.distance/.75);
         arriving=hit.colour*known(start+dir*hit.distance,hit.normal);
     }
-    let h=harmonic(min(arriving,vec3f(3.)),dir);
+    let h=harmonic(min(arriving,vec3f(select(3.,5.5,f.air.x>0.))),dir);
     light=Harmonics(light.shape+h.shape,light.tint+h.tint);
+    // Direct sunlight through open windows, garden doors and onto the terrace.
+    if f.air.x>0. && f.moon.w>0. {
+        let day=f.air.x;
+        let sun=f.moon.xyz;
+        let su=stratified(vec2f(id.xy),5u);
+        let sr=sqrt(su.x)*mix(.018,.0065,day);
+        let sdir=normalize(sun+basis(sun)*vec3f(sr*cos(6.283185*su.y),sr*sin(6.283185*su.y),0.));
+        let ndl=dot(n,sdir);
+        if ndl>0. && clear_way(start,sdir,near,80.) {
+            let path=1./(max(0.,sun.y)+.05+.1*day);
+            let airmass=max(0.,path-.88)+1.85*(1.-day)*(1.-day);
+            let scol=vec3f(6.8,5.85,4.55)*exp(-vec3f(.055,.150,.330)*airmass)
+                *smoothstep(0.,.18,day)*mix(.50,1.,day)*saturate(f.moon.w*55.);
+            let sh=harmonic(scol*ndl*mix(vec3f(1.),f.sky_tint.rgb,.55),sdir);
+            light=Harmonics(light.shape+sh.shape,light.tint+sh.tint);
+        }
+    }
     let z=(f.vp*vec4f(p,1.)).w;
     textureStore(canvas,out,0,light.shape);
     textureStore(canvas,out,1,vec4f(light.tint,z,open));
