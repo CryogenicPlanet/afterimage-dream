@@ -480,6 +480,9 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         n=bendNormal(n,intrinsic);
         p=bendPoint(intrinsic);
     }
+    if style==31u && f.bend.z==0. && dot(n,f.eye_time.xyz-p)< -1e-4 {
+        return Varying(vec4f(0.,0.,2.,1.),p,n,surface_uv,paint,finish,local,satin,intrinsic);
+    }
     var projected=f.vp*vec4f(p,1.);
     if motion.w==HELD {
         // Keep the grip clear of a wall at arm's length without moving
@@ -1374,6 +1377,45 @@ fn clipped(p:vec3f)->bool {
     if clipped(v.p) {discard;}
     let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     return glaze(v,fitting_crystal(v,normalize(v.n),base,dp,dq),pixel);
+}
+
+// Specialized volumetric flame shader (style 31 alpha only).
+@fragment fn flameAlphaPixel(v:Varying)->@location(0) vec4f{
+    if clipped(v.p) {discard;}
+    let eye=f.eye_time.xyz-v.p;
+    let n=normalize(v.n);
+    if dot(n,eye)<=0. {discard;}
+    let dist=length(eye);
+    let dims=v.params.xyx;
+    let local_scale=vec3f(1.6,1.7,1.6);
+    let towards=eye*local_scale/dims;
+    let front=(v.local+vec3f(0.,.5,0.))*local_scale;
+    let count=select(4,select(5,7,ultra_tier() && dist<7.5),f.scene.z<.5 && dist<15.);
+    let room_lamp=energy(volume_uv(v.p+vec3f(0.,dims.y*.5,0.))).rgb*f.weather.x;
+    let fire=march_flame_ex(front,towards,v.p,-eye/max(.0001,dist),dist,f.eye_time.w,v.params.z,v.clip.xy,f.jitter.w,room_lamp,f.weather.x,count);
+    return vec4f(fire.rgb*v.tint.rgb,fire.a);
+}
+
+// Specialized carpet scorch shader (style 32 alpha only).
+@fragment fn scorchAlphaPixel(v:Varying)->@location(0) vec4f{
+    let dp=dpdx(v.p);let dq=dpdy(v.p);
+    if clipped(v.p) {discard;}
+    return scorchPixel(v,dp,dq);
+}
+
+// Specialized volumetric fire smoke, ceiling blanket, heat shimmer, and steam shader (style 185, mode < -0.5).
+@fragment fn fireSmokePixel(v:Varying)->@location(0) vec4f{
+    if clipped(v.p) {discard;}
+    return fireSmoke(v);
+}
+
+// Specialized surface singe and garment fire shader (styles 49, 190..=193 alpha only).
+@fragment fn surfaceFirePixel(v:Varying)->@location(0) vec4f{
+    let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
+    if clipped(v.p) {discard;}
+    let style=u32(round(v.params.w));
+    if style==49u {return garmentFire(v);}
+    return singePixel(v,style,max(length(chart_u),length(chart_v)));
 }
 
 // World metres in the plane a surface faces.

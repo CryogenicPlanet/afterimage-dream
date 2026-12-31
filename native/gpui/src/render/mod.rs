@@ -353,6 +353,18 @@ impl MeshFinish {
     }
 
     fn alpha(self, key: Shape, i: &geometry::Instance) -> AlphaTier {
+        if matches!(self, Self::Room { .. })
+            && i.params[0] >= 0.
+            && !(i.motion[3] == -1. && matches!(i.motion[2], 62. | 91.))
+        {
+            match i.params[3].round_ties_even() as i32 {
+                31 => return AlphaTier::Flame,
+                32 => return AlphaTier::Scorch,
+                185 if i.motion[3] < -0.5 => return AlphaTier::FireSmoke,
+                49 | 190..=193 => return AlphaTier::SurfaceFire,
+                _ => {}
+            }
+        }
         if self == Self::Optical
             && i.params == geometry::WHITE.1
             && !matches!(i.motion[3], -1. | -2. | -7.)
@@ -1032,6 +1044,10 @@ enum AlphaTier {
     Shadow,
     Pane,
     Crystal,
+    Flame,
+    Scorch,
+    FireSmoke,
+    SurfaceFire,
 }
 
 #[derive(Default)]
@@ -4192,6 +4208,10 @@ impl Renderer {
                         p.shadow_decal.get(),
                         p.pane_alpha[lit].get(),
                         p.crystal_alpha.get(),
+                        p.flame_alpha.get(),
+                        p.scorch_alpha.get(),
+                        p.fire_smoke_alpha.get(),
+                        p.surface_fire_alpha.get(),
                     ];
                     batch.colour_alpha(&mut r, &self.meshes, &frustum, None, pipes);
                 }
@@ -4621,13 +4641,17 @@ impl Renderer {
                 }
             }
             r.set_bind_group(1, glass, &[]);
-            let alpha_pipes: [&gpu::RenderPipeline; 6] = [
+            let alpha_pipes: [&gpu::RenderPipeline; 10] = [
                 &self.pipelines.alpha[lit],
                 &self.pipelines.core_alpha[lit],
                 &self.pipelines.optical_alpha[lit],
                 &self.pipelines.shadow_decal,
                 &self.pipelines.pane_alpha[lit],
                 &self.pipelines.crystal_alpha,
+                &self.pipelines.flame_alpha,
+                &self.pipelines.scorch_alpha,
+                &self.pipelines.fire_smoke_alpha,
+                &self.pipelines.surface_fire_alpha,
             ];
             for batch in [&self.room, &self.foreground] {
                 batch.colour_alpha(&mut r, &self.meshes, &frustum, floor_alpha, alpha_pipes);
