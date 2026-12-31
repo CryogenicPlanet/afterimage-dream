@@ -10,24 +10,6 @@ pub(crate) struct Bed {
     pub r: f32,
 }
 
-/// A profile rounded at every authored point. A repeated point stays crisp.
-/// Radius and height are in units of the rim radius and the full height.
-fn turned(profile: &[(f32, f32)], t: f32) -> (f32, f32) {
-    let last = profile.len() - 1;
-    let x = t * (last - 1) as f32;
-    let i = (x as usize).min(last - 2);
-    let f = x - i as f32;
-    let p = |k: usize| v(profile[k].0, profile[k].1, 0.);
-    let a = if i == 0 { p(0) } else { (p(i) + p(i + 1)) / 2. };
-    let b = if i + 2 == last {
-        p(last)
-    } else {
-        (p(i + 1) + p(i + 2)) / 2.
-    };
-    let q = a.lerp(p(i + 1), f).lerp(p(i + 1).lerp(b, f), f);
-    (q.x, q.y)
-}
-
 /// A festoon hung between rosettes with ribbon tails, pressed from a mould.
 fn swag(a: f32, y: f32, r: f32) -> f32 {
     let lobes = 6.;
@@ -49,6 +31,7 @@ fn swag(a: f32, y: f32, r: f32) -> f32 {
 pub(crate) fn vessel(m: &mut Model, seed: u32, radius: f32, height: f32) -> Bed {
     let mut rng = Random::new(seed.wrapping_mul(977) + 11);
     let style = seed % 3;
+    // Radius and height are in units of the rim radius and the full height.
     let profile: &[(f32, f32)] = match style {
         // Rolled terracotta with a wide band under the collar.
         0 => &[

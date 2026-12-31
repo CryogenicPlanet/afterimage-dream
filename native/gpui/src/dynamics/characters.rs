@@ -54,8 +54,9 @@ fn smooth_range(a: f32, b: f32, x: f32) -> f32 {
 }
 
 /// Analytical head-height drop (m) matching `wardrobe::flinch` when an NPC
-/// ducks, braces, defends, or folds in grief.
-fn duck_drop(p: &Person, now: f32) -> f32 {
+/// ducks, braces, defends, folds in grief or kneels. Also how far down on
+/// both knees they are, because kneeling carries the body forward.
+fn duck_drop(id: usize, p: &Person, now: f32) -> (f32, f32) {
     let burning = p.stasis.map_or(p.burning(), |s| s.burning);
     if burning
         || !matches!(
@@ -68,10 +69,10 @@ fn duck_drop(p: &Person, now: f32) -> f32 {
                 | Gesture::Piano
         )
     {
-        return 0.;
+        return (0., 0.);
     }
     let Some(r) = p.reaction.filter(|r| r.look > 0. || p.seated > 0.) else {
-        return 0.;
+        return (0., 0.);
     };
     let seated = p.seated.clamp(0., 1.);
     let gait = p.gait.clamp(0., 1.);
@@ -79,11 +80,10 @@ fn duck_drop(p: &Person, now: f32) -> f32 {
     let raw_brace = r.brace.clamp(0., 1.);
     let cover = r.cover.clamp(0., 1.);
     let brace = raw_brace * (1. - 0.81 * gait) * (1. - seated);
-    let grief_fold = if r.partner && r.witnessed {
-        let t = (p.stasis.map_or(now, |s| s.time) - r.start).max(0.);
-        let lower = smooth_range(0.38, 1.03, t)
-            * smooth_range(0.18, 0.88, cover)
-            * (1. - smooth01(seated));
+    let time = p.stasis.map_or(now, |s| s.time);
+    let [lower, down] = <[f32; 2]>::from(r.kneeling(time)).map(|x| x * (1. - smooth01(seated)));
+    let grief_fold = if lower > 0. {
+        let t = (time - r.kneel).max(0.);
         let buckle = smooth_range(0.63, 1.08, t) - smooth_range(1.1, 1.72, t);
         let breath = (3.8 * t + 0.9 * (1.71 * t).sin()).sin();
         let sob = (0.5 - 0.5 * breath).powi(3);
@@ -118,7 +118,11 @@ fn duck_drop(p: &Person, now: f32) -> f32 {
     .max(0.);
     let spine =
         0.06 * brace + 0.04 * raw_brace + 0.07 * grief_fold + 0.04 * (curl - 0.36 * raw_brace).max(0.);
-    (pelvis + spine).clamp(0., 0.36)
+    let dip = (pelvis + spine).clamp(0., 0.36);
+    // On the knees, bowed over someone. The bride holds herself more upright.
+    let floor = ACTOR_HEIGHTS[model_id(id)] * if id == 0 { 0.32 } else { 0.418 };
+    let sink = smooth01(down);
+    (dip * (1. - 0.9 * sink) + floor * sink, down)
 }
 
 fn body_frame(up: Vec3, yaw: f32) -> Quat {
@@ -194,13 +198,16 @@ fn build_proxy(id: usize, p: &Person, has_runner: bool, now: f32, teleport: bool
         0.
     };
     let seated = p.seated.clamp(0., 1.);
-    let duck = duck_drop(p, now);
+    let (duck, down) = duck_drop(id, p, now);
     let (part0, part1) = if id == 0 {
         // Bride: flat-bottomed lower cylinder covering both shoes and the inner
         // bridal hem down to the floor, plus a narrower torso/head cylinder.
         let split = support_lift + 0.54;
         let top = (support_lift + h - 0.44 * seated - duck).max(split + 0.25);
-        ([0.32, 0.0, split, -0.02], [0.21, split, top, -0.14 * seated])
+        (
+            [0.32, 0.0, split, -0.02 + 0.2 * down],
+            [0.21, split, top, -0.14 * seated + 0.45 * down],
+        )
     } else {
         // Standing/walking/seated cast: flat-bottomed shoe/ankle base shifted
         // forward (+Z) to enclose both heels and toes cleanly at floor level.
@@ -210,8 +217,8 @@ fn build_proxy(id: usize, p: &Person, has_runner: bool, now: f32, teleport: bool
         let r0 = if broad { 0.30 } else { 0.26 };
         let r1 = if broad { 0.23 } else { 0.21 };
         (
-            [r0, 0.0, split, 0.08 + 0.05 * seated],
-            [r1, split, top, -0.14 * seated],
+            [r0, 0.0, split, 0.08 + 0.05 * seated + 0.12 * down],
+            [r1, split, top, -0.14 * seated + 0.55 * down],
         )
     };
     let rot = Quat::from_rotation_y(p.yaw);
@@ -249,7 +256,8 @@ pub(crate) fn world_aabb(id: usize, p: &Person, has_runner: bool, now: f32) -> (
     } else {
         0.34 + 0.05 * seated
     };
-    let duck = duck_drop(p, now);
+    let (duck, down) = duck_drop(id, p, now);
+    let r = r + 0.55 * down;
     let top = (support + h - 0.44 * seated - duck).max(support + 0.55);
     (
         vec3(p.pos.x - r, p.floor, p.pos.y - r),
@@ -1045,10 +1053,11 @@ mod tests {
             r.look = 1.0;
             r.start = 0.0;
         });
-        let scenarios: [(&str, crate::reaction::Reaction, f32); 3] = [
+        let scenarios: [(&str, crate::reaction::Reaction, f32); 4] = [
             ("witness_brace", witness_brace, 1.5),
             ("pursuer_guard", pursuer_guard, 1.5),
             ("grieving_partner", grieving_partner, 1.0),
+            ("kneeling_partner", grieving_partner, 2.5),
         ];
         for (label, reaction, now) in scenarios {
             for (id, person) in people.iter_mut().enumerate().take(16) {
@@ -1067,7 +1076,7 @@ mod tests {
                 let actual_drop = stand_pose.bones[26].transform_point3(joints[26]).y
                     - duck_pose.bones[26].transform_point3(joints[26]).y;
                 person.motion = duck_motion;
-                let model_drop = duck_drop(person, now);
+                let (model_drop, _) = duck_drop(id, person, now);
                 assert!(
                     model_drop >= actual_drop - 0.055 && model_drop <= actual_drop + 0.025,
                     "{label} actor {id}: duck_drop={model_drop:.3} vs skinned head drop={actual_drop:.3}"

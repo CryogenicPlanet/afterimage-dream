@@ -1,15 +1,21 @@
 // Garden finishes. The scenery library supplies each tissue and patina. This
 // file lights thin tissue from behind and cuts the relief at pixel scale.
-struct Living { pigment:vec3f, normal:vec3f, rough:f32, metal:f32, through:vec3f, cover:f32 }
+struct Living { pigment:vec3f, normal:vec3f, rough:f32, metal:f32, through:vec3f, cover:f32, emit:f32 }
 
-fn garden_finish(id:u32)->bool {return id==13u || id==14u || (id>=46u && id<=49u);}
+fn garden_finish(id:u32)->bool {
+    return id==4u || id==13u || id==14u || (id>=46u && id<=52u);
+}
 fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
     if id==13u || id==14u || id==48u {return living_surface(id,v,normal,base,outside);}
+    if id==4u {return candle_surface(v,normal,base,outside);}
+    if id==50u {return claret_surface(v,normal,base,outside);}
+    if id==51u {return tulle_surface(v,normal,base,outside);}
     let dx=dpdx(v.p); let dy=dpdy(v.p);
     var worn:Worn;
     switch id {
         case 46u: {worn=weathered_stone(v.local,base);}
         case 47u: {worn=planted_earth(v.local,base);}
+        case 52u: {worn=letter_paper(v.local,base);}
         // Panels share one mesh, so their wear follows the place.
         default: {worn=wrought_iron(v.p,normal.y,base);}
     }
@@ -17,11 +23,13 @@ fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living
     let fine=1.-smoothstep(.0015,.006,max(length(dx),length(dy)));
     let height=worn.height*fine;
     let bump=relief_normal(normal,dx,dy,vec2f(dpdx(height),dpdy(height)));
+    // Lamplight behind a single sheet shows through it.
+    let sheet=select(vec3f(0.),.30*worn.pigment*light_behind(v.p,bump,outside),id==52u);
     // A thin deposit on the paving breaks up toward its rim, at V=0.
     let thin=v.tint.a<.999;
     if thin {worn.pigment=base*(1.+.5*fleck(v.local*31.).w);}
     let ragged=smoothstep(.08,.62,v.uv.y+.9*fleck(v.local*11.).w+.3*fleck(v.local*47.).w);
-    return Living(worn.pigment,bump,worn.rough,worn.metal,vec3f(0.),select(1.,ragged,thin));
+    return Living(worn.pigment,bump,worn.rough,worn.metal,sheet,select(1.,ragged,thin),v.params.z);
 }
 
 // Light that lands on the far side of a thin sheet and leaves on this one.
@@ -56,12 +64,47 @@ fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living
     // The body colours light twice on the way through.
     let peak=max(tissue.pigment.r,max(tissue.pigment.g,tissue.pigment.b));
     let hue=tissue.pigment/max(peak,.001);
-    let stain=select(vec3f(1.02,1.24,.24)*hue*sqrt(peak)*.66,hue*hue*sqrt(peak)*.80,petal);
+    let stain=select(vec3f(1.02,1.24,.24)*hue*sqrt(peak)*.66,hue*hue*sqrt(peak)*.60,petal);
     let through=stain*tissue.clear*light_behind(v.p,bump,outside);
     // Papillae on a petal scatter a soft bloom toward grazing views.
     let graze=pow(1.-saturate(dot(bump,view)),3.);
     let nap=select(0.,.20*graze*tissue.clear,petal);
     let place=volume_uv(v.p+.14*n);
     let around=energy(place).rgb*f.weather.x+select(vec3f(.03),vec3f(.09,.11,.17),outside);
-    return Living(tissue.pigment,bump,tissue.rough,0.,through+sqrt(tissue.pigment)*around*nap,1.);
+    return Living(tissue.pigment,bump,tissue.rough,0.,through+sqrt(tissue.pigment)*around*nap,1.,v.params.z);
+}
+
+fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
+    let wax=candle_wax(v.local,v.uv,base);
+    let dx=dpdx(v.p); let dy=dpdy(v.p);
+    let fine=1.-smoothstep(.0004,.002,max(length(dx),length(dy)));
+    let liquid=v.params.x<.3;
+    let height=select(wax.height*fine,0.,liquid);
+    let bump=relief_normal(normal,dx,dy,vec2f(dpdx(height),dpdy(height)));
+    // The flame lights the wall from inside. It reddens as the wax thickens.
+    let depth=1.-saturate(v.uv.y);
+    let flame=select(0.,1.,v.params.z>.05)*
+        (vec3f(1.45,.66,.21)*exp(-depth*vec3f(7.,9.5,14.))+vec3f(.16,.05,.012)*exp(-depth*2.6));
+    let through=wax.pigment*(flame+.42*light_behind(v.p,bump,outside)*vec3f(1.,.82,.60));
+    return Living(wax.pigment*.82,bump,select(wax.rough,.12,liquid),0.,through,1.,0.);
+}
+// Red wine is nearly black in the bowl. V is 1 where it thins to ruby.
+fn claret_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
+    let thick=pow(1.-saturate(v.uv.y),1.6);
+    let ruby=exp(-thick*vec3f(1.5,7.5,6.));
+    let glow=light_behind(v.p,normal,outside)*vec3f(1.25,.16,.20)*ruby;
+    // Drawn unsorted with the glass, so only the near side may show.
+    let near=step(0.,dot(normal,f.eye_time.xyz-v.p));
+    return Living(base*mix(.10,.6,saturate(v.uv.y)),normal,.08,0.,glow,near,0.);
+}
+// Fine net. Seen edge on, a fold stacks many threads into each pixel, which
+// is what draws the bright lines of tulle.
+fn tulle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
+    let view=normalize(f.eye_time.xyz-v.p);
+    let facing=max(.07,abs(dot(normal,view)));
+    let open=1.-tulle_cover(v.uv);
+    let cover=1.-pow(max(open,0.),min(1./facing,9.));
+    let n=select(-normal,normal,dot(normal,view)>=0.);
+    let through=.55*base*light_behind(v.p,n,outside);
+    return Living(base,n,.62,0.,through,cover,0.);
 }

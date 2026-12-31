@@ -192,9 +192,7 @@ impl Wardrobe {
             Quat::from_rotation_z(roll) * Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch)
         };
         rig.local[1] = bend(hips, 0., 0.25 * sway);
-        for joint in 2..=4 {
-            rig.local[joint] = bend(back, lead / 3., 0.25 * sway);
-        }
+        rig.local[2..=4].fill(bend(back, lead / 3., 0.25 * sway));
         rig.breathe(breath);
         rig.forward(0, 6);
         rig.forward(15, 16);

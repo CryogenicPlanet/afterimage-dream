@@ -195,6 +195,61 @@ fn wrought_iron(p:vec3f,up:f32,base:vec3f)->Worn {
     return Worn(max(body,vec3f(.002)),.0013*hammer+.0004*coat-.0005*bare,
         mix(.44+.24*coat,.90,bare),mix(.32,.04,bare));
 }
+// Wax scatters light far inside. The bloom of the surface is left out where
+// it is liquid.
+fn candle_wax(p:vec3f,uv:vec2f,base:vec3f)->Worn {
+    let cloud=fleck(p*63.).w;
+    let grain=fleck(p*310.).w;
+    // Dust and soot settle on the older wax near the foot.
+    let old=(1.-smoothstep(.0,.55,uv.y))*smoothstep(.05,.3,cloud+.2);
+    let body=base*(1.+.10*cloud+.05*grain)*mix(vec3f(1.),vec3f(.80,.72,.60),.4*old);
+    return Worn(body,.00035*cloud+.00007*grain,.46+.2*grain,0.);
+}
+// How much of a pixel the threads of bridal tulle cover, with a lace hem on
+// three sides. uv spans the cloth, V=0 at the comb.
+fn tulle_cover(uv:vec2f)->f32 {
+    let p=uv*vec2f(.741,1.121);
+    let pixel=max(length(fwidth(p)),1.e-6);
+    // Hexagonal holes of two millimetres.
+    let r=vec2f(1.,1.7320508);
+    let q=p/.0021;
+    let a=(fract(q/r)-.5)*r;
+    let b=(fract((q-.5*r)/r)-.5)*r;
+    let g=abs(select(b,a,dot(a,a)<dot(b,b)));
+    let edge=.5-max(g.x,dot(g,vec2f(.5,.8660254)));
+    let blur=pixel/.0021;
+    let thread=1.-smoothstep(.045,.075+blur,edge);
+    let net=mix(thread*.86,.20,smoothstep(.22,.7,blur));
+    // Distance in from the hem, and the way along it.
+    let side=min(p.x,.741-p.x);
+    let foot=1.121-p.y;
+    let d=min(side,foot);
+    let s=select(p.y,p.x,foot<side)/.0262;
+    let cell=fract(s)-.5;
+    let scallop=.0062*(1.-sqrt(max(0.,1.-3.6*cell*cell)));
+    let soft=max(pixel,.0002);
+    let outside=1.-smoothstep(-soft,soft,d-scallop);
+    let cord=1.-smoothstep(.0008,.0008+soft,abs(d-scallop-.0011));
+    // One flower a scallop, joined by a stitched line.
+    let f=vec2f(cell*.0262,d-.0165);
+    let turn=atan2(f.x,f.y);
+    let reach=.0074*(.58+.42*abs(cos(2.5*turn)));
+    let flower=(1.-smoothstep(-soft,soft,length(f)-reach))*smoothstep(-soft,soft,length(f)-.0016);
+    let leaf=vec2f(abs(cell)-.5,1.)*vec2f(.0262,1.);
+    let bud=1.-smoothstep(-soft,soft,length(vec2f(leaf.x,(d-.0135)*.55))-.0036);
+    let line=1.-smoothstep(.0007,.0007+soft,abs(d-.0302-.0012*cos(6.2831853*s)));
+    let lace=max(max(cord,line),max(flower,bud)*.92);
+    return max(net,lace*.95)*(1.-outside);
+}
+// Rag paper: long fibres, a few flecks, handled corners.
+fn letter_paper(p:vec3f,base:vec3f)->Worn {
+    let fibre=fleck(vec3f(p.x*260.,p.y*90.,p.z*1900.)).w+fleck(vec3f(p.x*1500.,p.y*90.,p.z*310.)).w;
+    let cloud=fleck(p*24.).w;
+    let speck=smoothstep(.36,.42,fleck(p*430.).w);
+    let handled=smoothstep(.02,.34,fleck(p*13.+4.).w);
+    let body=base*(1.+.10*fibre+.10*cloud-.35*speck)*mix(vec3f(1.),vec3f(.90,.82,.68),.5*handled);
+    return Worn(body,.00006*fibre+.0004*cloud,.86,0.);
+}
 fn grass_tissue(uv:vec2f,base:vec3f)->Tissue {
     let s=abs(2.*uv.x-1.);
     let ribs=vein_line(uv.x*7.,3.);
@@ -218,7 +273,7 @@ fn surface_tint(id:u32,p:vec3f,uv:vec2f,base:vec3f)->vec3f{
             let weave=sin((xz.x+xz.y)*999.)*sin((xz.x-xz.y)*1040.);
             return base*(.9+.14*n+.034*weave+.07*fibres(xz*44.));
         }
-        case 4u: {return base*(0.92+.08*n);}
+        case 4u: {return candle_wax(p,uv,base).pigment;}
         case 6u: {return base*(0.875+.11*n+.18*fibres(xz*23.));}
         case 7u,8u:{return weave(uv,base,id==8u);}
         case 10u:{return base*(.85+.19*n);}
@@ -236,6 +291,7 @@ fn surface_tint(id:u32,p:vec3f,uv:vec2f,base:vec3f)->vec3f{
         case 46u:{return weathered_stone(p,base).pigment;}
         case 47u:{return planted_earth(p,base).pigment;}
         case 48u:{return grass_tissue(uv,base).pigment;}
+        case 52u:{return letter_paper(p,base).pigment;}
         case 49u:{return wrought_iron(p,0.,base).pigment;}
         case 21u:{
             let pelt=fibres(xz*217.+fibres(xz*52.)*1.4);

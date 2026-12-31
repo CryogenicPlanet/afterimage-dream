@@ -1,8 +1,8 @@
 //! What a hotel leaves lying about. Each room is one asset in hotel
 //! coordinates, so a hundred small things cost a single draw. Only heavy
 //! pieces are solid.
-use crate::furniture::drink;
 use crate::model::*;
+use crate::tabletop::drink;
 
 const IRON: Finish = surface("steel", 0x3b3836, 47, 62);
 const COPPER: Finish = surface("aged bronze", 0xb9653c, 27, 82);
@@ -1256,7 +1256,7 @@ fn galley(m: &mut Model) {
         {
             bottle(m, c + v(x, 0., z), i as u32 + flip as u32);
         }
-        drink(m, c + v(0.17, 0., 0.10), true, false);
+        m.apply(c + v(0.17, 0., 0.10), Quat::IDENTITY, |m| drink(m, true));
         linens(
             m,
             spot(if flip { 3 } else { 2 }),
@@ -3194,7 +3194,7 @@ fn landing(m: &mut Model) {
                     0.06 - 0.2 * (t - 0.5),
                 )
             });
-            drink(m, v(0.18, 0.018, -0.13), i == 0, false);
+            m.apply(v(0.18, 0.018, -0.13), Quat::IDENTITY, |m| drink(m, i == 0));
             if i == 0 {
                 // The cover, set down beside the plate.
                 m.turn(
@@ -3260,7 +3260,7 @@ fn landing(m: &mut Model) {
             );
             m.block(HIDE, v(-0.055, 0.004, 0.), v(0.070, 0.005, 0.030), 0.002);
         });
-        drink(m, v(0.47, 0.845, 0.12), true, false);
+        m.apply(v(0.47, 0.845, 0.12), Quat::IDENTITY, |m| drink(m, true));
     });
     m.apply(v(23.80, 0., 0.25), yaw(-HALF_PI), |m| {
         console(m);
@@ -3847,8 +3847,8 @@ fn soiree(m: &mut Model) {
             let f = [CHINA, SATIN, surface("wax", 0xb9cfa8, 47, 0)][i % 3];
             m.oval(f, p, v(0.011, 0.007, 0.007), 7);
         }
-        drink(m, v(-0.24, top, 0.12), false, false);
-        drink(m, v(-0.17, top, 0.30), true, false);
+        m.apply(v(-0.24, top, 0.12), Quat::IDENTITY, |m| drink(m, false));
+        m.apply(v(-0.17, top, 0.30), Quat::IDENTITY, |m| drink(m, true));
     });
     // Coats of everyone who came in from the cold.
     m.apply(v(-5.14, 0., 8.42), yaw(PI), |m| {
@@ -3983,7 +3983,7 @@ fn soiree(m: &mut Model) {
                 0.81,
                 -0.12 + (i / 4) as f32 * 0.11,
             );
-            drink(m, c, i % 3 == 1, false);
+            m.apply(c, Quat::IDENTITY, |m| drink(m, i % 3 == 1));
         }
         for i in 0..5 {
             m.apply(
@@ -4107,13 +4107,15 @@ fn soiree(m: &mut Model) {
     .into_iter()
     .enumerate()
     {
-        drink(m, v(9.808 * s, 1.0525, z), i % 2 == 0, false);
+        m.apply(v(9.808 * s, 1.0525, z), Quat::IDENTITY, |m| {
+            drink(m, i % 2 == 0)
+        });
     }
-    drink(m, v(-8.42, 0., 3.02), true, false);
+    m.apply(v(-8.42, 0., 3.02), Quat::IDENTITY, |m| drink(m, true));
     m.apply(
         v(4.62, 0.036, -2.60),
         yaw(0.7) * Quat::from_rotation_z(HALF_PI - 0.1),
-        |m| drink(m, V::ZERO, false, false),
+        |m| drink(m, false),
     );
     m.grid(CLOTH, 16, 14, false, |u, t| {
         let h = 0.045 * ((u * 8. + t).sin() * (t * 6.).cos()).abs() * (1. - (2. * u - 1.).powi(4));

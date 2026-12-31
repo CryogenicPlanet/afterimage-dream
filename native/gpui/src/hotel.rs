@@ -671,7 +671,7 @@ impl Hotel {
                     self.room.asset("sconce", 1, at(b + Vec3::Y * 1.80, yaw));
                     self.wash(
                         bulb + orient(0., 0., 0.255 * face),
-                        1.68,
+                        1.45,
                         orient(0., 0., face) * 0.42,
                     );
                 }
@@ -976,7 +976,7 @@ impl Hotel {
                 h.room.disc(vec3(0., 6.73, z), 0.025, 1.56, GOLD);
                 h.lamp(
                     vec3(0., bottom + 0.09, z),
-                    vec3(10.8, 6.63, 3.67),
+                    vec3(15.6, 9.6, 5.3),
                     -Vec3::Y,
                     7.7,
                     1.34,

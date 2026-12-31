@@ -248,7 +248,7 @@ fn streaks(q:vec2f,down:vec2f)->f32 {
         sum+=near*(noise(c*vec2f(.9,.17)+a*31.)-.5+.7*(noise(c*vec2f(2.1,.4)+a*17.+19.)-.5));
         total+=near;
     }
-    return sum/total;
+    return sum/max(total,1e-6);
 }
 fn slope_to(u:f32,v:f32)->f32 {
     let g=terrain(u,v);

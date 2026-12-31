@@ -478,6 +478,12 @@ fn deepen(x:vec3f)->vec3f {
     let y=luma(x);
     return x*((y+.0009)/(y+.0085));
 }
+// Paper is steeper than the negative. A lit face keeps its brightness while the
+// far side of the room falls away, as in any photograph of a room at night. Black
+// cloth keeps its folds.
+fn steepen(x:vec3f)->vec3f {
+    return x*pow(clamp(luma(x),.005,.7)/.11,.28);
+}
 fn print_film(c:vec3f)->vec3f {
     let t=max(vec3f(0.),c-.0023);
     let x=deepen(t*(1.12*t+.137)/(t*(1.055*t+.604)+.125));
@@ -709,7 +715,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     }
     // Meet a dark room most of the way, and leave it darker than a lit one.
     x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,2.3)*(1.-.46*radial));
-    let graded=response(x);
+    let graded=response(steepen(x));
     if ultra {
         x=print_film_ultra(graded);
     } else {
