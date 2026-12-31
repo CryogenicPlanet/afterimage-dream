@@ -1242,8 +1242,7 @@ mod tests {
         let snap = CString::new(";").unwrap();
         // Loop past JS_INTERRUPT_COUNTER_INIT (10_000) after the pause so the
         // interrupt handler runs once wall time exceeds the old 100 ms limit.
-        let script =
-            CString::new("pause(); let s=0; for(let i=0;i<25000;i++) s+=i; 'ok'").unwrap();
+        let script = CString::new("pause(); let s=0; for(let i=0;i<25000;i++) s+=i; 'ok'").unwrap();
         let mut out = vec![0_u8; 64];
         let n = unsafe {
             dream_eval(
