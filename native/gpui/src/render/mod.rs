@@ -2339,7 +2339,11 @@ impl Renderer {
         };
         let tier = usize::from(self.reflections.max(self.shadows).min(3));
         let drops = fluid::DROPS[tier];
-        if self.water.as_ref().is_none_or(|w| !w.fits(l, drops)) {
+        let rebuilt = self
+            .water
+            .as_ref()
+            .is_none_or(|w| !w.fits(v.scene_id, l, drops));
+        if rebuilt {
             let actor = l.model();
             let a = &self.wardrobe.actors()[actor];
             let (mut vertices, mut indices) = a.mesh(&self.costumes)?;
@@ -2354,8 +2358,18 @@ impl Renderer {
             ));
         }
         let water = self.water.as_mut().unwrap();
-        water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
+        let reset = water.advance(
+            &self.device,
+            &self.queue,
+            &self.wardrobe,
+            v.scene_id,
+            l,
+            self.live,
+        );
         water.focus(&self.device, &self.queue, l, *fraction);
+        if (rebuilt || reset) && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         if self.probe.is_none() {
             self.probe = Some(probe::Probe::new(
                 &self.device,
