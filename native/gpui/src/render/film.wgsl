@@ -12,21 +12,24 @@ struct Print { exposure: vec4f, optics: vec4f, stock: vec4f }
 @group(0) @binding(7) var halo:texture_2d<f32>;
 @group(0) @binding(8) var room_air:texture_2d<f32>;
 @group(0) @binding(10) var glow_blur:texture_2d<f32>;
+@group(0) @binding(11) var metered:texture_2d<f32>;
 struct Vertex { @builtin(position) clip:vec4f,@location(0) uv:vec2f }
 @vertex fn screen(@builtin(vertex_index) i:u32)->Vertex{
     let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
     return Vertex(vec4f(p*2.-1.,0.,1.),vec2f(p.x,1.-p.y));
 }
 fn tap(p:vec2f)->vec3f {return textureSampleLevel(hdr,bilinear,p,0.).rgb;}
+// Only something that shines glows. White cloth in a bright room does not.
+const GLOW=vec2f(1.7,5.);
 fn energy(c:vec3f)->vec3f {
     let b=max(c.r,max(c.g,c.b));
-    return c*smoothstep(.27,1.6,b)*.93/(1.+.05*b);
+    return c*smoothstep(GLOW.x,GLOW.y,b)*.93/(1.+.05*b);
 }
 fn luma(c:vec3f)->f32{return dot(c,vec3f(.2126,.7152,.0722));}
 fn is_ultra()->bool {return settings.stock.z>.5;}
 fn luma_energy(c:vec3f)->f32 {
     let b=max(c.r,max(c.g,c.b));
-    return luma(c)*(smoothstep(.27,1.6,b)*.93/(1.+.05*b));
+    return luma(c)*(smoothstep(GLOW.x,GLOW.y,b)*.93/(1.+.05*b));
 }
 fn noise(p:vec2f)->f32 {
     return fract(52.982*.9997*fract(dot(p,vec2f(.06711056,.00583715))));
@@ -44,7 +47,7 @@ fn noise(p:vec2f)->f32 {
     // Preserve subpixel specular sources while reducing the HDR scene.
     let mean=total*.25;
     let hot=max(mean.r,max(mean.g,mean.b));
-    let diffusePeak=smoothstep(.28,1.95,peak)*min(3.,hot*1.64);
+    let diffusePeak=smoothstep(.8,3.,peak)*min(3.,hot*1.64);
     let lens=starLens();
     if lens<=0. {return vec4f(mean,diffusePeak);}
     // Threshold before reduction. A one-pixel reflection disappears if
@@ -56,6 +59,21 @@ fn noise(p:vec2f)->f32 {
         mass+=lightMass(c);
     }
     return vec4f(mean,mix(diffusePeak,mass/16.,lens));
+}
+// Centre-weighted log average, as an eye or a camera would read the room.
+// Blended over the last reading, so walking from a lamp to the dusk adapts.
+@fragment fn meter()->@location(0) vec4f {
+    let size=vec2f(textureDimensions(hdr));
+    let nudge=vec2f(scatter(u32(camera.jitter.w)*2u),scatter(u32(camera.jitter.w)*2u+1u));
+    var total=vec2f(0.);
+    for(var j=0u;j<576u;j++) {
+        let uv=(vec2f(f32(j%32u),f32(j/32u))+nudge)/vec2f(32.,18.);
+        let o=uv-.5;
+        let weight=exp2(-5.*dot(o,o));
+        let y=luma(textureLoad(hdr,vec2i(uv*size),0).rgb);
+        total+=vec2f(log2(clamp(y,.004,1.5)),1.)*weight;
+    }
+    return vec4f(total.x/total.y,0.,0.,camera.mood.y);
 }
 @fragment fn wide(v:Vertex)->@location(0) vec4f{
     let d=1./vec2f(textureDimensions(hdr));
@@ -391,7 +409,7 @@ fn shaft(p:vec3f)->vec3f {
         loc+=delta;
         atten*=atten_step;
     }
-    let haze=select(.0045,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
+    let haze=select(.0032,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
     return vec4f(cone+fog*haze*step_len*camera.weather.x,shade);
 }
 const DIFFUSE_OFFSET=array<vec2f,8>(
@@ -434,9 +452,14 @@ fn circle_of_confusion(uv:vec2f, p:vec3f, centre:vec3f, distance:f32)->vec3f {
     }
     return mix(centre,total.rgb/total.a,smoothstep(.012,.107,blur));
 }
+// The toe of a print. Real shadows in a lit room end in black, not in grey.
+fn deepen(x:vec3f)->vec3f {
+    let y=luma(x);
+    return x*((y+.0009)/(y+.0085));
+}
 fn print_film(c:vec3f)->vec3f {
     let t=max(vec3f(0.),c-.0023);
-    let x=t*(1.12*t+.137)/(t*(1.055*t+.604)+.125);
+    let x=deepen(t*(1.12*t+.137)/(t*(1.055*t+.604)+.125));
     // A restrained blue toe and warm shoulder.
     let lx=luma(x);
     let toe=1.-smoothstep(.008,.34,lx);
@@ -459,7 +482,7 @@ fn print_film_ultra(c:vec3f)->vec3f {
     let base=max(vec3f(0.),c-.0020);
     let t=max(vec3f(0.),AGX_INSET*base);
     let x_in=t*(1.10*t+.137)/(t*(1.032*t+.608)+.125);
-    let x=max(vec3f(0.),AGX_OUTSET*x_in);
+    let x=deepen(max(vec3f(0.),AGX_OUTSET*x_in));
     let lx=luma(x);
     let toe=1.-smoothstep(.008,.34,lx);
     let shade=vec3f(.0,.00074,.0023)*toe;
@@ -595,7 +618,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     let u=tap(uv-d*vec2f(.57,.57));let t=tap(uv+d*vec2f(.57,-.57));
     let avg=(a+b+u+t)*.25;
     let contrast=max(max(length(a-u),length(b-t)),length(c-avg));
-    var image=mix(c,avg,.44*smoothstep(.08,.45,contrast));
+    var image=c;
     // A head holds back .3 of its alpha, and up to 1 as it nears the viewer.
     let hold=1.-center.a;
     let face=smoothstep(0.,.3,hold);
@@ -637,7 +660,8 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     // velvet, wood, marble and skin crevices bounce warm surface pigment.
     let base_peak=max(image.r,max(image.g,image.b));
     let emissive_mask=1.-smoothstep(.55,1.15,base_peak);
-    let ao_vis=mix(1.,atmosphere.a,emissive_mask);
+    // Rays already darken corners and contacts. Keep only their finest part.
+    let ao_vis=mix(1.,atmosphere.a,emissive_mask*(1.-.55*camera.mood.z));
     let ao_albedo=clamp(image,vec3f(0.),vec3f(1.));
     let ao_a=ao_albedo*2.0404-.3324;
     let ao_b=ao_albedo*-4.7951+.6417;
@@ -654,7 +678,9 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     if need_flux {
         x=refraction(x,uv,world_p,glow,bloom);
     }
-    x*=.75-1.03*radial;
+    // Meet a dark room most of the way, and leave it darker than a lit one.
+    let reading=textureLoad(metered,vec2i(0),0).x;
+    x*=clamp(.92*exp2(.50*(-3.5-reading)),.55,2.3)*(1.-.46*radial);
     let graded=response(x);
     if ultra {
         x=print_film_ultra(graded);

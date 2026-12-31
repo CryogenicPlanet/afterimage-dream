@@ -2802,7 +2802,8 @@ mod dialogue_tests {
         assert_eq!(plan_sent.try_recv().unwrap()["ok"], true);
         assert_eq!(g.dialogue.waiting[0], 0.);
         assert!(g.people[0].follow.is_none());
-        for _ in 0..30 {
+        // She turns round before she sets off.
+        for _ in 0..90 {
             g.tick();
         }
         assert!(start.distance(g.people[0].pos) > 0.08);

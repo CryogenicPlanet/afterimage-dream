@@ -2,6 +2,7 @@
 @group(0) @binding(15) var direct: texture_3d<f32>;
 
 @group(0) @binding(16) var sky_map:texture_2d<f32>;
+@group(0) @binding(19) var traced:texture_2d_array<f32>;
 // A metre-space volume, built when the set changes. Trilinear filtering is
 // important for moving silhouettes. Clamp explicitly to avoid wrapping an
 // offstage light back into the room.
@@ -21,6 +22,34 @@ fn tear_glint(ray:vec3f,toward:vec3f,size:f32,spread:f32)->f32 {
     let edge=max(size*.30,spread*.75);
     let covered=size/(size+spread*.5);
     return (1.-smoothstep(size-edge,size+edge,off))*covered*covered;
+}
+struct Traced { light:Harmonics, open:f32, share:f32 }
+// The light rays found on the surface under this pixel, from the half-size
+// samples that lie on it. Glass, and all else outside the depth pass, has none.
+fn traced_light(clip:vec4f)->Traced {
+    let z=1./clip.w;
+    let slack=.010*z+2.5*fwidth(z)+.004;
+    if f.mood.z<=0. {return Traced(Harmonics(vec4f(0.),vec2f(0.)),1.,0.);}
+    let limit=vec2i(textureDimensions(traced))-1;
+    let q=(clip.xy-.5)*.5;
+    let base=floor(q);
+    let t=q-base;
+    var shape=vec4f(0.);
+    var tint=vec3f(0.);
+    var total=0.;
+    for(var i=0;i<4;i++) {
+        let o=vec2i(i&1,i>>1u);
+        let s=min(vec2i(base)+o,limit);
+        let c=textureLoad(traced,s,1,0);
+        let off=abs(c.z-z);
+        if off>slack {continue;}
+        let w=(mix(1.-t.x,t.x,f32(o.x))*mix(1.-t.y,t.y,f32(o.y))+.002)*(1.02-off/slack);
+        shape+=w*textureLoad(traced,s,0,0);
+        tint+=w*c.xyw;
+        total+=w;
+    }
+    if total<=0. {return Traced(Harmonics(vec4f(0.),vec2f(0.)),1.,0.);}
+    return Traced(Harmonics(shape/total,tint.xy/total),tint.z/total,1.);
 }
 fn pointLight(p:vec3f,n:vec3f,source:vec3f,strength:f32)->f32{
     let d=source-p;
@@ -142,7 +171,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         abs(p.x)<10.4 && abs(p.z-.5)<8.95;
     let probe=p+.136*n;
     let lookup=volume_uv(select(probe,vec3f(probe.x,f.fabric.w-probe.y,probe.z),reflected));
-    let lamp=energy(lookup);
+    var lamp=energy(lookup);
     let beam=textureSampleLevel(direct,tiles,lookup,0.);
     var direction=beam.xyz*2.-1.;
     // The two half-resolution levels are independent, prefiltered diffuse
@@ -158,6 +187,15 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // their self-return while preserving floor-to-wall colour.
     let transfer=1.-.81*dot(n*n,axes);
     if reflected {direction.y=-direction.y;}
+    let ray=traced_light(v.clip);
+    if ray.share>0. {
+        // Treat what arrives as one lamp in its brightest direction, so gloss
+        // and sheen are cut off by the same shadows as the diffuse light.
+        let steer=length(ray.light.shape.xyz);
+        direction=ray.light.shape.xyz/max(1e-6,steer);
+        lamp=vec4f(received(ray.light,direction),0.);
+        direction*=.68*saturate(steer/(1.6*ray.light.shape.w+1e-6));
+    }
     let to_lamp=normalize(direction+vec3f(0.,.012,0.));
     let wrap=select(.10,.31,skin_tone);
     let lamp_dot=dot(nd,to_lamp);
@@ -167,7 +205,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // A single plane should not heavily shadow its own face. Keep the
     // original contact weight on floors and between adjoining solids.
     let corner=max(beam.w,abs(n.y));
-    var occlusion=1.-lamp.w*(.24+.32*corner);
+    var occlusion=select(1.-lamp.w*(.24+.32*corner),mix(.42,1.,ray.open),ray.share>0.);
     // A layer of clothing shades the one beneath it.
     if human && (style==23u || style==25u || style==29u) {occlusion*=1.-.82*cut.closed;}
     let key=normalize(vec3f(-.41,1.,.28));
@@ -189,11 +227,17 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         nook=pow(vec3f(max(1.-flesh.closed,.0001)),vec3f(.85,1.15,1.25));
         light_field=lamp.rgb*(.113*nook+.83*mix(vec3f(.53),skin_diffuse(lamp_dot),lamp_strength)*lamp_clear);
     }
-    let ambient=mix(vec3f(.051,.049,.113),vec3f(.131,.159,.335),garden)*(.81+.36*nd.y)*nook;
+    if ray.share>0. {
+        light_field=received(ray.light,nd);
+        if skin_tone {light_field=mix(light_field,received(ray.light,flesh.bare),vec3f(.75,.35,.2))*mix(vec3f(1.),nook,.6);}
+    }
+    // Rays already found the light of the sky, the walls and the floor. What
+    // stands in for it elsewhere would only fill the shadows again.
+    let guess=1.-ray.share;
+    let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess;
     let cool=vec3f(.198,.327,.68)*(1.+.34*station);
-    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden);
-    let spectral=.52+.48*cos(p.z*.61+p.x*.37+vec3f(.2,2.6,4.7));
-    let veil=vec3f(.071,.042,.108)*spectral*(.5+.5*nd.y);
+    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(mix(.10,.55,garden),1.,guess);
+    let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess;
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
     let coverage=(1.-smoothstep(3.60,4.40,p.y))*(1.-smoothstep(.92,1.,max(projected.x,projected.y)));
@@ -206,36 +250,42 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     var behind=vec3f(0.);
     if skin_tone {
         let a_rgb=skin_diffuse(key_dot)*key_clear;
-        stage=(ambient+veil+cool*.46*b+pin*a_rgb*visibility)*occlusion;
+        stage=(ambient+veil+cool*(.46*b*guess)+pin*a_rgb*visibility)*occlusion;
         stage+=vec3f(1.,.73,.52)*spot*(.12+.68*a_rgb)*visibility;
     } else {
-        stage=(ambient+veil+cool*.46*b+pin*a*visibility)*occlusion;
+        stage=(ambient+veil+cool*(.46*b*guess)+pin*a*visibility)*occlusion;
         stage+=vec3f(1.,.73,.52)*spot*(.12+.68*a)*visibility;
     }
     stage+=power*light_field*mix(visibility,vec3f(1.),.55);
     if human {
         let camera=normalize(view+vec3f(-.4,.45,.32));
         let fill_face=.014+.052*saturate(dot(n,camera));
-        stage+=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.07,.020,.021)*(1.-shade)*b;
+        var kindness=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.07,.020,.021)*(1.-shade)*b;
         // Lamps on the far side graze the outline.
-        let around=p-view*1.3+vec3f(0.,.3,0.);
-        behind=power*day*energy(volume_uv(select(around,vec3f(around.x,f.fabric.w-around.y,around.z),reflected))).rgb;
+        if ray.share>0. {
+            behind=received(ray.light,normalize(n-1.4*view));
+        }else{
+            let around=p-view*1.3+vec3f(0.,.3,0.);
+            behind=energy(volume_uv(select(around,vec3f(around.x,f.fabric.w-around.y,around.z),reflected))).rgb;
+        }
+        behind*=power*day;
         behind*=(.55+.45*n.y)*occlusion/(1.+.9*max(behind.r,max(behind.g,behind.b)));
         stage+=behind*rim*1.5;
         // The dream lights both edges of a person while it bends.
         let side=mix(vec3f(.21,.49,1.),vec3f(1.,.174,.32),smoothstep(-.25,.25,dot(n,vec3f(1.,0.,.5))));
         stage+=side*(.24+rim*1.18)*b*dream_bend();
         if skin_tone {
-            stage+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
+            kindness+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
         }
+        stage+=kindness*mix(.58,1.,guess);
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
     var irradiance=stage*day;
     let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x);
     let peak=max(returned.r,max(returned.g,returned.b));
-    irradiance+=returned*nook*occlusion*transfer/(1.+.78*peak);
-    irradiance+=wash*f.air.x*mix(.14,1.07,outdoors)*occlusion;
+    irradiance+=returned*nook*occlusion*transfer*(guess/(1.+.78*peak));
+    irradiance+=wash*f.air.x*mix(.14,1.07,outdoors)*occlusion*guess;
     irradiance*=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
     irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
     // The room probes cannot resolve a millimetre between the layers of
@@ -243,7 +293,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let designed=!CORE_ONLY && !person && style>=100u && v.satin>.5;
     let cavity=select(1.,mix(.42,1.,saturate(v.satin-1.)),designed);
     irradiance*=cavity;
-    let fire=pointLight(p,n,f.fire.xyz+vec3f(0,.46,0),f.fire.w*(3.42+.39*sin(15.*f.eye_time.w)));
+    let fire=pointLight(p,n,f.fire.xyz+vec3f(0,.46,0),f.fire.w*guess*(3.42+.39*sin(15.*f.eye_time.w)));
     irradiance+=vec3f(1.,.23,.029)*fire+vec3f(1.34,1.51,1.9)*f.weather.w;
     if f.impulse.w > .001 {
         let d = f.impulse.xyz - p;
@@ -468,7 +518,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(
                     hair_light(view,key,n,base)*pin*visibility*2.6
                     +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*power*lamp_strength)
-                    +hair_light(view,fill,n,base)*cool*.8)
+                    +hair_light(view,fill,n,base)*cool*(.8*guess))
                     +hair_light(view,handDir,n,base)*handLight*3.
                     +behind*hair_light(view,normalize(vec3f(0.,.35,0.)-view),-n,base)*(1.-facing)*(1.-facing)*5.;
             } else if style==25u || style==29u {
@@ -499,7 +549,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let a=v.local.y*6.+dot(n,vec3f(-.4,.9,.4))*3.6+v.local.z*3.;
                 let oil=.5+.5*cos(a+vec3f(.0,2.1,4.2));
                 let polish=saturate(.62+.38*sin(110.*v.local.y+36.*v.local.z));
-                rgb+=day*(.003+rim*(.062+.26*polish*polish))*oil*oil*oil;
+                rgb+=day*(.003+rim*(.062+.26*polish*polish))*mix(vec3f(.24,.25,.27),oil*oil*oil,f.mood.x);
             }
             if style==12u {
                 let stripe=pow(abs(sin(7.*n.x+3.*n.z+view.x)),28.);
@@ -507,7 +557,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             }
             if style==7u {
                 let threads=cos(p.y*26.+n.x*5.+vec3f(0.,2.1,4.2));
-                rgb+=day*(.8+1.94*rim)*(threads*.21+vec3f(.88,.81,.89));
+                rgb+=day*(.8+1.94*rim)*(threads*.21*f.mood.x+vec3f(.92,.91,.89));
             }
         }
     }
@@ -580,5 +630,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         if shadow_size.x!=shadow_size.y {rgb*=ground_contact(p);}
     }
     let fog=1.-exp(-(.013+.009*station+.008*studio)*max(length(p-eye)-3.2,0.)*f.air.y);
-    return mix(rgb,vec3f(.065,.052,.124)*day*f.sky_tint.rgb+f.air.x*vec3f(.35,.47,.62),fog);
+    // Indoors the air pass already adds the lamplight between here and there.
+    return mix(rgb,vec3f(.065,.052,.124)*day*f.sky_tint.rgb+f.air.x*vec3f(.35,.47,.62),
+        fog*mix(mix(.30,1.,outdoors),1.,guess));
 }

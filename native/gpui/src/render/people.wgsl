@@ -358,7 +358,7 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         let comb=.5+.5*sin(phase*.74+v.local.x*16.+1.7*sin(v.local.x*51.+v.local.z*14.));
         let sheen=select(.33*edge*edge,(edge*edge+.28*comb*comb*smoothstep(1.27,1.60,v.local.y))*(.87+.69*fibre),hair);
         let gain=smoothstep(1.20,1.40,v.local.y)*(1.-smoothstep(5.,11.,1./v.clip.w));
-        light+=f.flux.x*gain*sheen*colour;
+        light+=f.flux.x*upheaval(v.p,f.rewrite,f.scene.w)*gain*sheen*colour;
     }
     if v.intrinsic.y>0. {light=mix(light,snagged(v,light,color),v.intrinsic.y);}
     let captured=wearerClock(actor).y;

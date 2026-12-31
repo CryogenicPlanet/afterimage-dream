@@ -8,13 +8,14 @@ use crate::{
 };
 use gpui::{Div, FontWeight, rgba};
 
-const ROW_COUNT: usize = 6;
+const ROW_COUNT: usize = 7;
 const ROW_PRESET: usize = 0;
 const ROW_SCALE: usize = 1;
 const ROW_REFLECTIONS: usize = 2;
 const ROW_SHADOWS: usize = 3;
 const ROW_FRAME_TIME: usize = 4;
-const ROW_RESET: usize = 5;
+const ROW_MOTION: usize = 5;
+const ROW_RESET: usize = 6;
 
 #[derive(Default)]
 pub(super) struct Menu {
@@ -207,6 +208,9 @@ impl Host {
                     ROW_FRAME_TIME => self.update_graphics(window, cx, |g| {
                         g.show_frame_time = delta > 0;
                     }),
+                    ROW_MOTION => self.update_graphics(window, cx, |g| {
+                        g.steady_camera = delta > 0;
+                    }),
                     _ => {}
                 }
             }
@@ -230,6 +234,9 @@ impl Host {
                 }),
                 ROW_FRAME_TIME => self.update_graphics(window, cx, |g| {
                     g.show_frame_time = !g.show_frame_time;
+                }),
+                ROW_MOTION => self.update_graphics(window, cx, |g| {
+                    g.steady_camera = !g.steady_camera;
                 }),
                 ROW_RESET => self.update_graphics(window, cx, |g| {
                     *g = Graphics::default();
@@ -452,8 +459,22 @@ impl Host {
                 ),
             );
         }
-        // Two empty columns keep Hidden and Shown under the first two levels.
+        let mut motion = line(ROW_MOTION, "Camera motion");
+        for (i, (label, on)) in [("Full", false), ("Reduced", true)].into_iter().enumerate() {
+            motion = motion.child(
+                option(("gfx-motion", i), label, g.steady_camera == on).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.graphics_menu.row = ROW_MOTION;
+                        s.update_graphics(w, cx, |gfx| gfx.steady_camera = on);
+                    }),
+                ),
+            );
+        }
+        // Two empty columns keep both choices under the first two levels.
         let meter = meter.child(div().flex_1()).child(div().flex_1());
+        let motion = motion.child(div().flex_1()).child(div().flex_1());
 
         let reset = div()
             .id("gfx-reset")
@@ -484,6 +505,7 @@ impl Host {
             ROW_REFLECTIONS => "Polished floors, mirrors and water.",
             ROW_SHADOWS => "Shadows from people and scenery.",
             ROW_FRAME_TIME => "Frame rate and render size in the corner during play.",
+            ROW_MOTION => "Reduced keeps the view level when you walk, land and breathe.",
             _ => "Puts every setting back to High.",
         };
         let content = div()
@@ -501,6 +523,7 @@ impl Host {
             .child(reflections)
             .child(shadows)
             .child(meter)
+            .child(motion)
             .child(reset)
             .child(
                 div()

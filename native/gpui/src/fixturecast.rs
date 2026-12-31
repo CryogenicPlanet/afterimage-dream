@@ -665,7 +665,8 @@ mod tests {
         let dream = Dream::new(41);
         let mut mood = Mood::new(&dream);
         let hotel = Hotel::new(&dream, &mood);
-        let ceiling: SurfaceHit = hotel.surface_hit(vec3(2., 6., 0.), Vec3::Y, 2.).unwrap();
+        // Between the boss and the frame of the middle coffer.
+        let ceiling: SurfaceHit = hotel.surface_hit(vec3(0.9, 6., 1.3), Vec3::Y, 2.).unwrap();
         let SurfaceOwner::Fixture(i) = ceiling.owner else {
             panic!("{ceiling:?}")
         };

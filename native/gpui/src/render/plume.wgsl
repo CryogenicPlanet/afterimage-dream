@@ -169,7 +169,7 @@ fn spallStone(v:Varying,n:vec3f,dp:vec3f,dq:vec3f)->vec4f {
         let coord=select(v.p.xy,v.p.zy,end);
         let du=select(dp.xy,dp.zy,end);
         let dv=select(dq.xy,dq.zy,end);
-        coat*=.53+1.2*textureSampleGrad(wall,tiles,coord*.475,du*.475,dv*.475).rgb;
+        coat*=.86+.20*textureSampleGrad(wall,tiles,coord*.475,du*.475,dv*.475).a;
     }
     let ash=mix(vec3f(.009,.007,.009),coat,smoothstep(.28,.56,gouge));
     let broken=1.-smoothstep(.15,.29,gouge+.075*(bed-.5));

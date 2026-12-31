@@ -891,7 +891,7 @@ mod tests {
         )
         .unwrap();
         // Let idle turning settle before checking sleep state.
-        tick(&mut full, 90);
+        tick(&mut full, 180);
         let count = full.world.character_proxy_count();
         assert!(
             (1..12).contains(&count),

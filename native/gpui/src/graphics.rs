@@ -102,24 +102,28 @@ impl Preset {
                 reflections: Quality::Low,
                 shadows: Quality::Low,
                 show_frame_time: false,
+                steady_camera: false,
             },
             Self::Balanced => Graphics {
                 render_scale_percent: 75,
                 reflections: Quality::Medium,
                 shadows: Quality::Medium,
                 show_frame_time: false,
+                steady_camera: false,
             },
             Self::High => Graphics {
                 render_scale_percent: 100,
                 reflections: Quality::High,
                 shadows: Quality::High,
                 show_frame_time: false,
+                steady_camera: false,
             },
             Self::Ultra => Graphics {
                 render_scale_percent: 100,
                 reflections: Quality::Ultra,
                 shadows: Quality::Ultra,
                 show_frame_time: false,
+                steady_camera: false,
             },
         }
     }
@@ -152,6 +156,9 @@ pub struct Graphics {
     pub shadows: Quality,
     #[serde(default)]
     pub show_frame_time: bool,
+    /// Reduced motion. The body still walks, but the lens stays level.
+    #[serde(default)]
+    pub steady_camera: bool,
 }
 
 impl Default for Graphics {
@@ -170,7 +177,7 @@ impl Graphics {
         self
     }
 
-    /// Matches the three named quality profiles independent of the frame-time overlay toggle.
+    /// Matches the named quality profiles. The overlay and camera motion are not quality.
     pub const fn preset(self) -> Option<Preset> {
         let clean = self.sanitized();
         let mut i = 0;
@@ -196,9 +203,11 @@ impl Graphics {
     }
 
     pub fn apply_preset(&mut self, preset: Preset) {
-        let overlay = self.show_frame_time;
-        *self = preset.graphics();
-        self.show_frame_time = overlay;
+        *self = Self {
+            show_frame_time: self.show_frame_time,
+            steady_camera: self.steady_camera,
+            ..preset.graphics()
+        };
     }
 
     pub fn render_scale(self) -> f32 {
@@ -725,10 +734,11 @@ mod tests {
         // Toggling frame-time overlay does not turn a named preset into Custom.
         let mut with_hud = balanced;
         with_hud.show_frame_time = true;
+        with_hud.steady_camera = true;
         assert_eq!(with_hud.preset(), Some(Preset::Balanced));
         with_hud.apply_preset(Preset::Performance);
         assert_eq!(with_hud.preset(), Some(Preset::Performance));
-        assert!(with_hud.show_frame_time);
+        assert!(with_hud.show_frame_time && with_hud.steady_camera);
 
         // Tweaking a quality knob switches profile label to Custom.
         with_hud.shadows = Quality::High;
@@ -830,6 +840,7 @@ mod tests {
             reflections: Quality::Low,
             shadows: Quality::Medium,
             show_frame_time: true,
+            steady_camera: true,
         };
         store.save(custom).unwrap();
         assert!(path.is_file());
