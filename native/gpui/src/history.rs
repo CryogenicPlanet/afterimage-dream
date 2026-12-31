@@ -46,6 +46,7 @@ enum Field {
     Snow(f32),
     Gravity(f32),
     TimeScale(f64),
+    Water(Option<crate::liquid::Wish>),
     Stasis(Vec<(usize, bool)>),
 }
 
@@ -97,6 +98,9 @@ impl Step {
         if old.time_scale != next.time_scale {
             fields.push(Field::TimeScale(old.time_scale));
         }
+        if old.water != next.water {
+            fields.push(Field::Water(old.water.clone()));
+        }
         let mixed = old.news != next.news
             || c.edits.iter().any(|e| {
                 !matches!(
@@ -138,6 +142,7 @@ impl Step {
                 Field::Snow(v) => swap(&mut w.snow, v),
                 Field::Gravity(v) => swap(&mut w.gravity, v),
                 Field::TimeScale(v) => swap(&mut w.time_scale, v),
+                Field::Water(v) => swap(&mut w.water, v),
                 Field::Stasis(_) => {}
             }
         }

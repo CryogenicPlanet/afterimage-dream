@@ -18,6 +18,11 @@ struct Material { tint:vec4f, params:vec4f, seams:array<vec4f,8> }
 @group(1) @binding(4) var silver:texture_2d<f32>;
 @group(1) @binding(5) var clamp_linear:sampler;
 @group(1) @binding(6) var estuary:texture_2d<f32>;
+// Sparkles are drawn over the settled image, so they leave out the camera's
+// sub-pixel offset. It is zero in reflections and linked rooms.
+fn steady(clip:vec4f)->vec4f {
+    return vec4f(clip.xy-f.jitter.xy*clip.w,clip.zw);
+}
 fn phase_time(style:u32)->f32{
     return select(f.eye_time.w,f.screen.w,style>=115u && style<=118u);
 }
@@ -197,7 +202,7 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
     } else if dim.x<4000. {
         // Per-pixel IGN-rotated 4-tap Vogel disk matches the 8-tap penumbra
         // width without fixed-pattern banding while halving shadow fetches.
-        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy),vec2f(.06711056,.00583715))));
+        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
         let ca=cos(ang); let sa=sin(ang);
         let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
         let step=texel*.88;
@@ -208,7 +213,7 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
     } else {
         // Ultra 6144x4608 key shadow map: 8-tap IGN-rotated Vogel disk for
         // razor-sharp close contact shadows and silky noise-free penumbras.
-        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy),vec2f(.06711056,.00583715))));
+        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
         let ca=cos(ang); let sa=sin(ang);
         let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
         let step=texel*1.22;
@@ -222,7 +227,7 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
 }
 
 struct Varying {
-    @builtin(position) clip:vec4f,
+    @builtin(position) @invariant clip:vec4f,
     @location(0) p:vec3f,
     @location(1) n:vec3f,
     @location(2) uv:vec2f,
@@ -237,6 +242,16 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     let lane = index/3u;
     let word = select(first[min(3u,lane)],last[lane%2u],lane>=4u);
     return f32((u32(word)>>((index%3u)*8u))&255u)/255.;
+}
+// Mesh::make() marks the construction of painted shapes in the emission slot.
+const BOARD=-1.;
+const CARVED=-2.;
+// Nothing made by hand has a perfect edge. Draw the corners of each face in
+// by a few millimetres, so the seams between faces open into rounded arrises.
+fn arris(side:vec3f,normal:vec3f)->vec3f {
+    let thin=min(side.x,min(side.y,side.z));
+    let round=min(.3*thin,clamp(.06*thin,.0012,.0075));
+    return mix(1.-2.*round/side,vec3f(1.),abs(normal));
 }
 @vertex fn building(@location(0) pos:vec3f,@location(1) normal:vec3f,@location(2) uv:vec2f,
        @location(3) tint:vec4f,@location(4) props:vec4f,@location(5) c0:vec4f,@location(6) c1:vec4f,
@@ -258,6 +273,9 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
         finish.y=mix(1.,props.z,flat);
         finish.z=mix(1.,smoothstep(-.043,.052,f.moon.y-horizon),flat);
     }
+    // A mesh that is always painted keeps its construction in this slot.
+    let form=props.z;
+    finish.z=select(finish.z,max(finish.z,0.),params.x<0.);
     if params.x == -2. || params.x == -3. {
         if params.x == -2. {
             let level=dot(tint.rgb,vec3f(.2126,.7152,.0722));
@@ -297,6 +315,17 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     } else if style>=100u && motion.w!=FLEX_JOINT {
         local=scenery_motion(style-100u,pos,uv,tick);
     }
+    let fitted=style>=13u && style<=19u;
+    var side=vec3f(1.);
+    if form<0. {
+        side=vec3f(length(c0.xyz),length(c1.xyz),length(c2.xyz));
+        if form==CARVED {
+            // Sticks of a frame meet on the diagonal of their own section.
+            local.x+=sign(pos.x)*pos.y*props.y*side.y/side.x;
+        }else if (style<=5u || fitted) && min(side.x,side.z)<3. {
+            local*=arris(side,normal);
+        }
+    }
     let vertex=flexVertex(local,normal,motion);
     var p=(m*vec4f(vertex.p,1.)).xyz;
     if style==37u && finish.x>.5 && finish.y!=2. {
@@ -323,6 +352,23 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     n=landmarkMotion(n,motion,false);
     if motion.w==SHUTTLE {p+=motion.xyz*shuttle();}
     var surface_uv=uv;
+    if fitted {
+        // x follows the longest side, in metres.
+        if form>=0. {side=vec3f(length(c0.xyz),length(c1.xyz),length(c2.xyz));}
+        local*=side;
+        surface_uv=vec2f(-1.,select(.5,uv.y,form==CARVED));
+        if style==15u || style==16u {
+            let flat=side.y<min(side.x,side.z);
+            let along=side.x>side.z || flat;
+            local=vec3f(select(local.z,local.x,along),select(local.y,local.z,flat),0.);
+            surface_uv=.5*vec2f(select(side.z,side.x,along),select(side.y,side.z,flat));
+        }else if side.y>max(side.x,side.z) {
+            local=local.yxz;side=side.yxz;
+        }else if side.z>side.x {
+            local=local.zyx;side=side.zyx;
+        }
+        if form==BOARD && style!=15u && style!=16u {surface_uv=.5*side.yz;}
+    }
     if waterloop {
         // An aqueduct has its own signed clock. Tag only these scenery
         // IDs for the fragment pass and carry the clock in the satin slot.
@@ -378,11 +424,40 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
         projected.z*=.43;
         if f.scene.z>=.5 {projected=vec4f(0.,0.,2.,1.);}
     }
-    return Varying(projected,p,normalize(n),surface_uv,paint,finish,local,select(select(0.,-tint.a,designed),HELD,motion.w==HELD),intrinsic);
+    let piece=fract(sin(dot(c3.xyz,vec3f(12.9898,78.233,37.719)))*43758.547);
+    let seal=select(select(0.,-tint.a,designed),piece,fitted);
+    return Varying(projected,p,normalize(n),surface_uv,paint,finish,local,select(seal,HELD,motion.w==HELD),intrinsic);
 }
 
 @vertex fn person(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
       @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Varying {
+    return figure(actor,pos,normal,uv,weight,ids,open);
+}
+// The same body with its position one frame ago, from the bones stored after
+// everybody's current ones.
+struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f, @location(1) p:vec3f,
+    @location(2) now:vec3f, @location(3) was:vec3f, @location(4) n:vec3f }
+@vertex fn personStride(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
+      @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Stride {
+    let v=figure(actor,pos,normal,uv,weight,ids,open);
+    let j=ids+vec4u(actor*42u+64u*42u);
+    let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
+    let i=ids+vec4u(actor*42u);
+    let now=skin[i.x]*weight.x+skin[i.y]*weight.y+skin[i.z]*weight.z+skin[i.w]*weight.w;
+    // Whatever else shapes the body this frame shaped it the last one too.
+    let was=f.before*vec4f((m*vec4f(pos,1.)-now*vec4f(pos,1.)).xyz+v.p,1.);
+    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw,v.n);
+}
+@fragment fn clothStride(v:Stride)->@location(0) vec4f {
+    let hair=cloth.params.w==22.;
+    if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) {discard;}
+    let trip=(v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5);
+    // The normal folds onto an octahedron, y up, for the rays to start from.
+    let n=v.n/(abs(v.n.x)+abs(v.n.y)+abs(v.n.z));
+    let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
+    return vec4f(trip,select((1.-abs(n.zx))*side,n.xz,n.y>=0.));
+}
+fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     var p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
@@ -403,13 +478,12 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
             vec3f(.26,.43,.78),vec3f(.74,.34,.52),vec3f(.23,.59,.40),vec3f(.51,.57,.23));
         let slot=(actor-8u)/2u;
         tone*=jewels[(slot+(slot/8u)*2u)%8u];
-    } else if actor>=8u && (material==25. || material==22.) {
+    } else if actor>=8u && material==25. {
         // Reserve white silk for the couple. Dye alternate outfits rather
         // than repeating the same outfit each time a background rig is reused.
         let dyes=array<vec3f,4>(vec3f(.41,.75,.72),vec3f(.72,.67,.81),vec3f(1.,.54,.46),vec3f(.71,.78,.55));
         let dye=dyes[(variant+actor*7u)%4u];
-        tone*=select(dye*1.13,mix(vec3f(.73),dye,.44),material==22.);
-        if material==25. {tone+=vec3f(.08,.04,.06);}
+        tone=tone*dye*1.13+vec3f(.08,.04,.06);
     }
     // Only fabric can carry fuel or a tear. Pass the facing weight and wearer.
     var fabric=vec3f(0.,0.,f32(actor));
@@ -422,11 +496,13 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
             fabric.y=tear[0].w*smoothstep(-.46,.29,dot(normal,cross(tear[1].xyz,tear[2].xyz)));
         }
     }
+    if material==22. {return lock(m,p.xyz,normal,uv,open,vec4f(hair_tone(tone,actor),cloth.tint.a),pos,fabric);}
     // An eye carries its optical axis. The pixel stage rounds the cornea.
     let facing=select(normal,vec3f(0.,0.,1.),material==21.);
     // Skin sends its opening in place of the finish, which clothPixel restores.
     var finish=cloth.params;
     if material==20. {finish=vec4f((m*vec4f(open.xyz,0.)).xyz,open.w);}
+    else if material==23. || material==25. || material==29. {finish=tailored(open,actor);}
     return Varying(f.vp*p,p.xyz,normalize((m*vec4f(facing,0.)).xyz),uv,vec4f(tone,cloth.tint.a),finish,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),fabric);
 }
 
@@ -437,201 +513,6 @@ fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f
     let xy=sample_n.xy*2.-1.;
     let sz=sqrt(max(.16,1.-dot(xy,xy)));
     return normalize(n*sz+strength*m*(xy.x*t+xy.y*b));
-}
-// Pores and lip creases are in the photograph. Raise them where a pixel is
-// finer than they are, or they would shimmer.
-fn pores(n:vec3f,color:vec3f,uv:vec2f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->vec3f {
-    let fine=1.-smoothstep(.0007,.0016,max(length(dp),length(dq)));
-    var height=0.;
-    if fine>0. {
-        let grey=vec3f(.3,.59,.11);
-        let broad=dot(textureSampleGrad(albedo,tiles,uv,du*7.,dv*7.).rgb,grey);
-        height=.0008*fine*clamp(dot(color,grey)/max(broad,.01)-1.,-.5,.5);
-    }
-    // Neighbouring pixels can differ on that branch, so take the slope out here.
-    let slope=vec2f(dpdx(height),dpdy(height));
-    let x=cross(dq,n); let y=cross(n,dp);
-    let area=dot(dp,x);
-    // A crease can turn edge-on within a pixel. Fade through zero
-    // as its projected area vanishes to avoid a flipped specular pin.
-    let floor_area=max(1e-12,.15*length(dp)*length(dq));
-    return normalize(n-(x*slope.x+y*slope.y)*(area/max(area*area,floor_area*floor_area)));
-}
-struct Eyeball { normal:vec3f, color:vec3f, blur:f32 }
-// The atlas is an orthographic front view of both globes on one diagonal, so
-// a UV offset is a direction on the sphere. Its v axis points down.
-fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
-    const GLOBE=.272;   // UV per globe radius
-    const IRIS=.42;     // limbus, as the sine of its angle from the axis
-    let centre=select(vec2f(.293,.707),vec2f(.707,.297),v.uv.x>v.uv.y);
-    let q=(v.uv-centre)/GLOBE;
-    let r=min(length(q),.98);
-    let ray=q/max(length(q),.0001);
-    let axis=normalize(v.n);
-    // World directions of +u and +v across the iris plane. The determinant
-    // keeps them outward in mirrors, which reverse the screen derivatives.
-    let x=cross(dq,axis); let y=cross(axis,dp);
-    let side=select(-1.,1.,dot(dp,x)>0.);
-    let across=side*(x*du.x+y*dv.x);
-    let down=side*(x*du.y+y*dv.y);
-    let right=across*inverseSqrt(max(1e-20,dot(across,across)));
-    let below=down*inverseSqrt(max(1e-20,dot(down,down)));
-    // The cornea has two thirds of the globe's radius of curvature.
-    let steep=min(r*mix(1.54,1.,smoothstep(IRIS*.86,IRIS*1.12,r)),.98);
-    let n=normalize((right*ray.x+below*ray.y)*steep+axis*sqrt(1.-steep*steep));
-    // Look through the cornea to an iris that sits behind it.
-    let view=normalize(f.eye_time.xyz-v.p);
-    let slant=vec2f(dot(view,right),dot(view,below))/max(.42,dot(view,axis));
-    let inside=1.-smoothstep(IRIS*.80,IRIS,r);
-    let seen=q-slant*.105*inside*(1.-r*r/(IRIS*IRIS));
-    let depth=length(seen);
-    let pixel=max(length(du),length(dv))/GLOBE;
-    var color=textureSampleGrad(albedo,tiles,centre+seen*GLOBE,du,dv).rgb;
-    let value=dot(color,vec3f(.29,.59,.12));
-    let iris=1.-smoothstep(IRIS-.022-pixel*.5,IRIS+.022+pixel*.5,r);
-    // Off-white with a little warmth, shaded toward the lids and corners.
-    let white=mix(vec3f(value),color,.55)*vec3f(1.,.94,.90)*(1.-.62*smoothstep(.40,.94,r));
-    // Fibres run out from the pupil to a paler collarette and a dark limbus.
-    let t=depth/IRIS;
-    let angle=atan2(seen.y,seen.x);
-    let fine=1.-smoothstep(.012,.05,pixel);
-    let fibre=(sin(angle*37.+5.*sin(angle*5.)+t*3.)*.6+sin(angle*61.-t*7.)*.4)*fine;
-    let ruff=exp(-pow((t-.53)/.10,2.));
-    // The brown plate is nearly pure red. Bring only that hue back to umber,
-    // with a little amber at the ruff of every iris.
-    let hue=vec3f(color.r,max(color.g,color.r*.47),max(color.b,color.r*.21));
-    let pigment=mix(vec3f(value),hue,.74)*(1.42+.24*fibre+.46*ruff)
-        +vec3f(.034,.0185,.0085)*(.45+.25*fibre+ruff);
-    var stroma=pigment*(1.-.72*smoothstep(.74,1.02,t));
-    let open=.335+.05*(1.-f.weather.x);
-    let pupil=1.-smoothstep(open-.035-pixel*.8,open+.035+pixel*.8,t);
-    stroma=mix(stroma,vec3f(.0035,.003,.004),pupil);
-    color=mix(white,stroma,iris);
-    // The upper lid and lashes shade the top of the globe.
-    color*=1.-.40*smoothstep(.02,.52,-q.y);
-    let meniscus=exp(-pow((q.y-.36)/.045,2.))*(1.-smoothstep(.42,.70,abs(q.x)));
-    eye_info=EyeInfo(axis,right,below,seen/IRIS,iris*(1.-pupil),meniscus);
-    // A pupil is a few pixels wide. Hold most of it out of the soft focus and
-    // colour split that the film pass gives a face, until it is far enough
-    // away for a sharp dark dot to look like a hole.
-    return Eyeball(n,color,smoothstep(.09,.30,pixel));
-}
-// Seed depth only for fully opaque texels. Leave the entire fringe and
-// its strand-dependent coverage to the original colour pass below.
-@fragment fn clothDepth(v:Varying){
-    let alpha=textureSample(albedo,tiles,v.uv).a;
-    if alpha<1. || clipped(v.p) {discard;}
-}
-@fragment fn clothPixel(skinned:Varying)->@location(0) vec4f{
-    var v=skinned;
-    var tex=textureSample(albedo,tiles,v.uv);
-    let bump=textureSample(detail,tiles,v.uv).xyz;
-    let ocular=v.params.w==21.;
-    let dp=dpdx(v.p); let dq=dpdy(v.p);
-    let du=dpdx(v.uv); let dv=dpdy(v.uv);
-    var soften=1.;
-    if ocular {
-        let eye=eyeball(v,dp,dq,du,dv);
-        v.n=eye.normal;
-        tex=vec4f(eye.color,1.);
-        soften=eye.blur;
-    }
-    var n=select(perturb(normalize(v.n),dp,dq,du,dv,bump,.61),v.n,ocular);
-    if cloth.params.w==20. {
-        flesh=Flesh(normalize(v.params.xyz),v.params.w,normalize(v.n),oil_film(v.uv));
-        v.params=cloth.params;
-        if f.scene.z!=1. || ultra_tier() {n=pores(n,tex.rgb,v.uv,dp,dq,du,dv);}
-    }
-    let hair=v.params.w==22.;
-    let cosmetic=v.params.w==26. || v.params.w==27.;
-    let lock=v.local.x*546.+v.local.y*94.+v.local.z*310.;
-    let fibre=sin(lock+2.4*sin(lock*.46)+12.*v.local.y);
-    let ratio=v.local.y/v.tint.w;
-    let fringe=(1.-smoothstep(.949,.971,ratio))*smoothstep(.046,.106,v.local.z);
-    let coverage=select(.31,.329+.034*fibre+.015*fringe,hair);
-    if tex.a<coverage || dot(f.clip,vec4f(v.p,1.))<.002 {discard;}
-    let actor=u32(round(v.intrinsic.z));
-    let dye=pow(v.tint.rgb,vec3f(2.2));
-    var color=tex.rgb*dye;
-    if actor>=8u && v.params.w==23. {
-        // Recover fabric structure from dark crimson damask (1854), charcoal
-        // jacquard (1613) and lighter floral cloth (1730) before dyeing so
-        // non-red jewel tones never cancel against coloured ground fabric.
-        let level=dot(tex.rgb,vec3f(.2126,.7152,.0722));
-        let peak=max(tex.r,max(tex.g,tex.b));
-        let floor_c=min(tex.r,min(tex.g,tex.b));
-        let chroma=(peak-floor_c)/max(peak,.0001);
-        let fabric_v=mix(level,peak,chroma*chroma*chroma);
-        let cloth_v=min(1.,fabric_v*3.6/(1.+1.8*fabric_v));
-        let peak_dye=max(dye.r,max(dye.g,dye.b));
-        let dyed=mix(dye,vec3f(peak_dye),.28*smoothstep(.45,.88,cloth_v));
-        color=cloth_v*dyed;
-    }
-    if hair {
-        let lit_strand=sin(1238.*v.uv.x+8.*v.uv.y+6.1*fibre);
-        color*=.82+.2*lit_strand+.11*fibre;
-        color+=vec3f(.058,.024,.014)*fringe*saturate(1.28-tex.a);
-    }
-    if v.params.w==29. {
-        // Ada wears ink wool over a cream blouse. Retain the actual seam
-        // and button shadows in the suit atlas.
-        let level=dot(tex.rgb,vec3f(.3,.55,.15));
-        let shirt=smoothstep(-.015,.034,tex.g-tex.r)*smoothstep(.042,.18,level);
-        color=level*mix(vec3f(.094,.19,.28),vec3f(1.03,.81,.6),shirt);
-    }
-    if cosmetic {
-        let soft=vec3f(.174,.078,.049);
-        color=mix(soft,color,select(.65,.76,v.params.w==27.)*tex.a);
-    }
-    if v.satin>0. && v.local.x>.13 && abs(v.uv.x-.094)<.04 && v.uv.y>.82 {
-        // A torn outer layer, a darker folded lining and short frayed
-        // threads. Keep the underskirt opaque even as the dancer turns.
-        let h=1.-v.uv.y;
-        let seam=(v.uv.x-.094)*2.7+.071*h+.0027*sin(139.*h)+.00086*sin(915.*h);
-        let span=saturate((.157*v.satin-h)/.157);
-        let gap=span*(.008+.011*span+.003*sin(82.*h));
-        let dist=abs(seam)-gap;
-        let cut=(1.-smoothstep(-.0015,.0015,dist))*smoothstep(.0,.045,span);
-        let thread=pow(.5+.5*cos(1160.*h+seam*44.+sin(h*230.)*2.3),13.);
-        let fray=(1.-smoothstep(.0005,.0035+thread*.004,abs(dist)))*smoothstep(.0,.08,span);
-        let lining=vec3f(.29,.18,.17)*(.28+.48*smoothstep(-.014,.016,seam)+.24*thread);
-        color=mix(color,lining,cut);
-        color=mix(color,vec3f(1.,.89,.73),fray*(.67+.31*thread));
-    }
-    // The alpha channel is an in-focus holdout in the film pass. Restrict
-    // diffraction to the animated head; leave clothing and the room intact.
-    // Its softness spans two millimetres of skin. A fixed number of pixels
-    // wipes the eyes and mouth from everyone past arm's length. Measure it
-    // here, where a face seen through a doorway still has its own distance.
-    let portrait=smoothstep(.862,.900,ratio)*(1.-smoothstep(.99,1.03,ratio));
-    let softness=saturate(.294*f.screen.z/max(.1,distance(f.eye_time.xyz,v.p)));
-    var light=illuminate(v,n,color);
-    if f.flux.x>0. && f.weather.x>0. && v.local.y>1.20 && !cosmetic && !ocular {
-        let edge=1.-smoothstep(.02,select(.56,.82,hair),abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
-        let phase=fibrePhase(v.local);
-        let hue=fibreSpectrum(v.local,phase,0.);
-        let colour=select(hue*2.1+vec3f(.29,.047,.024),vec3f(1.96,.23,.041)+hue*.28,v.params.w==20.);
-        let comb=.5+.5*sin(phase*.74+v.local.x*16.+1.7*sin(v.local.x*51.+v.local.z*14.));
-        let sheen=select(.33*edge*edge,(edge*edge+.28*comb*comb*smoothstep(1.27,1.60,v.local.y))*(.87+.69*fibre),hair);
-        let gain=smoothstep(1.20,1.40,v.local.y)*(1.-smoothstep(5.,11.,1./v.clip.w));
-        light+=f.flux.x*gain*sheen*colour;
-    }
-    if v.intrinsic.y>0. {light=mix(light,snagged(v,light,color),v.intrinsic.y);}
-    let captured=wearerClock(actor).y;
-    if captured>=0. {
-        // A thin, stationary nacre edge. The highlights travel with the
-        // observer while the underlying pose and clothing stay readable.
-        let grazing=1.-saturate(abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
-        let rim=grazing*grazing;
-        let polar=dot(v.local,vec3f(2.8,5.2,1.7))+grazing*3.4+captured*.81;
-        let iridescence=vec3f(.23,.44,.60)+vec3f(.2,.23,.22)*cos(vec3f(0.,-2.1,2.1)+polar);
-        let sweep=1.-smoothstep(.02,.19,abs(v.local.y-(f.eye_time.w-captured)*4.5));
-        let memory=mix(light,dot(light,vec3f(.21,.72,.07))*vec3f(.72,1.06,1.35),.30);
-        light=memory+iridescence*((.08+.65*rim)*rim+sweep*(.1+.5*rim));
-    }
-    if v.intrinsic.x>0. {light=scorch(v,light,wearerTime(actor));}
-    let holdout=1.-portrait*(.3+.7*soften*softness);
-    return vec4f(light,select(holdout,v.clip.w,f.scene.z==1.));
 }
 // Use the swept chart for the nap and lamp pools, so the weave, the
 // light and the shadow register as gravity turns through 90 degrees.
@@ -846,66 +727,22 @@ fn lantern_glass(v:Varying,base:vec3f,n:vec3f,flat:vec3f,axis:vec3f,jewel:bool)-
 // Four marble squares span the existing map. Flip and exchange like-coloured
 // cuts, preserving the joints and the correct mip at a change of tile.
 fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
-    let p=v.p.xz;
-    const scale=.475;
-    let grid=p*(4.*scale);
-    let tile=floor(grid);
-    let q=fract(grid)-.5;
-    let seed=vec2f(grain(tile),grain(tile+37.23));
-    let flip=step(vec2f(.5),seed)*2.-1.;
-    let uv=(tile+.5+q*flip)*.25+.5*floor(fract(seed*2.)*2.);
-    let marble=textureSampleGrad(stone,tiles,uv,dx*scale*flip,dy*scale*flip).rgb;
-    let cut=textureSampleGrad(stone_n,tiles,uv,dx*scale*flip,dy*scale*flip).xy;
-    let aa=max(.5*(abs(dx)+abs(dy)),vec2f(.0001));
-    let pixel=max(aa.x,aa.y);
-    let edge=(.5-abs(q))/(4.*scale);
-    // Pixel coverage of a 6 mm joint on each axis, even in a grazing view.
-    let seam=saturate((min(edge+aa,vec2f(.003))-max(edge-aa,vec2f(-.003)))/(2.*aa));
-    let joint=max(seam.x,seam.y);
-    let bevel=(1.-smoothstep(vec2f(.002),vec2f(.009),edge))*(1.-smoothstep(vec2f(.002),vec2f(.011),aa));
-
-    // A broad worn finish, scattered pores and fine diagonal buffing marks.
-    // The surface is stationary. Only rain on the uncovered stone pools.
-    let axis=mat2x2f(.8,.6,-.6,.8);
-    let fine=1.-smoothstep(.004,.014,pixel);
-    let cloud=fibres(axis*p*1.71);
-    let mottle_fade=smoothstep(.034,.089,pixel);
-    var mottling=.5;
-    if mottle_fade<1. {mottling=mix(fibres(p*7.3+cloud),.5,mottle_fade);}
-    var tooth=vec2f(0.);
-    if fine>0. {tooth=(vec2f(fibres(p*34.1),fibres(axis*p*54.1))-.5)*fine;}
-    let brush_w=1.-smoothstep(.001,.004,pixel);
-    var brush=0.;
-    if brush_w>0. {brush=(fibres(axis*p*flip*vec2f(16.,171.))-.5)*brush_w;}
-    let wear=.49*cloud+.31*mottling+.20*(tooth.x+.5);
-    let rain=select(0.,f.fabric.y,outside);
+    let aa=.5*(abs(dx)+abs(dy));
+    let pixel=max(max(aa.x,aa.y),.0001);
+    // Only rain on the uncovered stone pools.
+    let laid=paving(v,base,dx,dy,select(0.,f.fabric.y,outside));
+    let film=laid.film;
+    let rough=laid.rough;
+    let recess=laid.recess;
     var cover=vec3f(0.);
-    if outside || frost[0].point.w>=0. {cover=driftCover(v.p,pixel,joint,select(0.,f.weather.y,outside));}
+    if outside || frost[0].point.w>=0. {cover=driftCover(v.p,pixel,recess,select(0.,f.weather.y,outside));}
     let snow=cover.x;
-    let hollow=wear+.065*max(bevel.x,bevel.y)+.04*(seed.x-.5);
-    let film=rain*(.22+.78*smoothstep(.455,.54,hollow));
-    let dry=v.params.x+.165*(seed.x-.5)+.56*(wear-.5)+.16*tooth.y+.22*brush;
-    let rough=clamp(mix(dry,.108,film)+.26*joint,.065,1.);
     let polish=1.-smoothstep(.07,.70,rough);
-    let tilt=(cut-.5)*flip*.057+tooth*(.002+.009*rough+.025*rain)+vec2f(.005,-.006)*brush;
-    let slope=tilt+(.0026*(seed-.5)+.027*sign(q)*bevel)*(1.-.75*film);
-    let n=normalize(vec3f(slope.x,1.,slope.y));
-    let setting=smoothstep(.045,.17,v.params.y);
-    let body=mix(.59+.52*marble,.52+.96*marble,setting);
-    let stone_color=base*body*(.71+.23*seed.y+.29*wear+.09*tooth.y+.13*brush);
-
-    // The metal finish picks out the chamfered corners and hairline dividers.
-    let corner=edge.x+edge.y;
-    let width=aa.x+aa.y;
-    let bezel=(1.-smoothstep(.039-width,.039+width,corner))*(1.-smoothstep(.012,.045,width));
-    let dart=1.-smoothstep(.017-width,.017+width,corner);
-    let rim=1.-smoothstep(.002,.004+width,abs(corner-.035));
-    let brass=setting*mix(.82*joint,max(dart,rim),bezel);
-    let recess=max(joint,bezel*setting);
-    let pigment=mix(stone_color*(1.-.72*recess),vec3f(.39,.20,.061)*(.84+.46*brush),brass);
+    let n=normalize(vec3f(laid.slope.x,1.,laid.slope.y));
+    let pigment=laid.pigment;
     var surface=v;
     surface.params.x=mix(rough,.36+.43*cover.z,snow);
-    surface.params.y=mix(v.params.y,.81,brass)*(1.-snow);
+    surface.params.y=laid.metal*(1.-snow);
     let frostColour=vec3f(.338,.539,.815)*(.12+1.18*cover.z)+.09*pigment;
     let diffuse=mix(pigment*(1.-.45*film),frostColour,snow*.86);
     let lit=radiance(surface,n,diffuse,false,false)+vec3f(.24,.59,1.08)*cover.y;
@@ -1066,12 +903,17 @@ fn clipped(p:vec3f)->bool {
     return glaze(v,roomRadiance(v,false,true,false),pixel);
 }
 
+// World metres in the plane a surface faces.
+fn on_face(p:vec3f,n:vec3f)->vec2f {
+    return select(select(p.zy,p.xy,abs(n.z)>abs(n.x)),p.xz,abs(n.y)>.65);
+}
+
 // Constant arguments specialize each entry point. A finish that
 // covered_finish() or CORE_ONLY excludes is dead code there, as are its registers.
 fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     let style=u32(round(v.params.w));
     var n=normalize(v.n);
-    let plane=select(select(v.p.zy,v.p.xy,abs(n.z)>abs(n.x)),v.p.xz,abs(n.y)>.65);
+    let plane=on_face(v.p,n);
     let uv=plane*.475;
     let dp=dpdx(v.p);let dq=dpdy(v.p);let du=dpdx(uv);let dv=dpdy(uv);
     if clip && (clipped(v.p) || (!CORE_ONLY && style==36u && f.scene.z==3.)) {discard;}
@@ -1246,27 +1088,31 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         return vec4f(mix(bg,ink,glyph)*(.09+f.weather.x*.95),1.);
     }
     if style==6u {
+        // A painted shadow, for where rays do not find the real one.
         let d=2.*v.uv-1.;
-        return vec4f(0.006,0.003,0.012,v.tint.a*(1.-smoothstep(.033,.97,dot(d,d))));
+        return vec4f(0.006,0.003,0.012,v.tint.a*(1.-smoothstep(.033,.97,dot(d,d)))*(1.-.7*f.mood.z));
     }
     let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
     if has_floor && style==1u && abs(v.p.y)<.016 && n.y>.99 {
         return marble_floor(v,base,dp.xz,dq.xz,outside);
     }
-    if style==1u || style==2u || style==5u {
-        var tint:vec3f; var normal:vec3f;
-        if style==1u {
-            tint=textureSampleGrad(stone,tiles,uv,du,dv).rgb;
-            normal=textureSampleGrad(stone_n,tiles,uv,du,dv).rgb;
-        }else if style==2u{
-            tint=textureSampleGrad(wall,tiles,uv,du,dv).rgb;
-            normal=textureSampleGrad(wall_n,tiles,uv,du,dv).rgb;
-        }else{
-            tint=textureSampleGrad(oak,tiles,uv,du,dv).rgb;
-            normal=textureSampleGrad(oak_n,tiles,uv,du,dv).rgb;
-        }
-        base*=.53+1.2*tint;
-        n=perturb(n,dp,dq,du,dv,normal,.3);
+    if style>=13u && style<=19u {
+        let coat=interior(v,style,base,n,dp,dq,plane,on_face(dp,n),on_face(dq,n),max(length(dp),length(dq)));
+        var surface=v;
+        surface.params=vec4f(coat.rough,coat.metal,v.params.z,0.);
+        return vec4f(radiance(surface,coat.n,coat.pigment,false,false),v.tint.a);
+    }
+    if style==1u {
+        base=veined(base,textureSampleGrad(stone,tiles,uv,du,dv));
+        n=perturb(n,dp,dq,du,dv,textureSampleGrad(wall_n,tiles,uv*2.1,du*2.1,dv*2.1).rgb,.09);
+    }else if style==2u {
+        // Lime plaster, floated by hand.
+        let trowel=textureSampleGrad(wall,tiles,uv,du,dv);
+        base*=.74+.30*trowel.g+.26*trowel.b;
+        n=perturb(n,dp,dq,du,dv,textureSampleGrad(stone_n,tiles,uv,du,dv).rgb,.09);
+    }else if style==5u {
+        base*=.53+1.2*textureSampleGrad(oak,tiles,uv,du,dv).rgb;
+        n=perturb(n,dp,dq,du,dv,textureSampleGrad(oak_n,tiles,uv,du,dv).rgb,.3);
     }
     // The rectangular waterfall pool ends at y=.267. Above that surface
     // each fountain tier uses its own reflecting, gravity-driven wave field.
@@ -1340,14 +1186,31 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
                 let turn=saturate(.42+.58*dot(n,to_lamp));
                 sheen+=coat.pigment*lamp.rgb*(coat.soft*f.weather.x*air*turn*turn*(1.-.68*lamp.w));
             }
-        }else if !optical {base=surface_tint(id,v.local,v.uv,base);}
+        }else if !optical && garden_finish(id) {
+            let living=garden_surface(id,v,n,base,outside);
+            base=living.pigment;
+            n=living.normal;
+            surface.params.x=living.rough;
+            surface.params.y=living.metal;
+            sheen=living.through;
+            surface.tint.a*=living.cover;
+        }else if !optical {
+            base=surface_tint(id,v.local,v.uv,base);
+            if (id==7u || id==8u) && n.y>.6 {
+                let wool=pile(v,base,n,id==8u,pixel);
+                base=wool.pigment;
+                n=wool.n;
+                surface.params.x=wool.rough;
+                surface.params.y=wool.metal;
+            }
+        }
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
     }
     if outside && v.p.y<.15 && n.y>.9 && frost[0].point.w<0. {
         let powder=driftCover(v.p,pixel,0.,f.weather.y);
         base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
     }
-    let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,v.tint.a);
+    let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,surface.tint.a);
     if style>=100u {
         let view=normalize(f.eye_time.xyz-v.p);
         let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);
@@ -1373,7 +1236,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
     let corners=array<vec2f,6>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
     var p=vec4f(pos.xyz,1.);
     if pos.w==.5 && tint.w<0. {
-        var clip=f.vp*p;
+        var clip=steady(f.vp*p);
         if dot(f.clip,p)<.003 {clip=vec4f(0,0,-1,1);}
         if tint.w<= -8. {return waterloop_spark(clip,corners[id],tint);}
         return ribbon_spark(clip,p.xyz,corners[id],tint);
@@ -1383,7 +1246,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
         p+=vec4f(sin(a),cos(a*1.4),0,0)*.085;
     }
     if pos.w!=.5 && pos.w!=.625 {p=vec4f(bendPoint(p.xyz),1.);}
-    var clip=f.vp*p;
+    var clip=steady(f.vp*p);
     if dot(f.clip,p)<.003 {clip=vec4f(0,0,-1,1);}
     let diameter=abs(tint.w);
     let px=diameter*f.screen.z*f.screen.y*.5/max(clip.w,.04);
@@ -1436,6 +1299,9 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
     }
     let offset=corners[id]*clamp(px,1.,540.)*clip.w/f.screen.xy;
     var c=tint.rgb*smoothstep(.18,.85,clip.w)*min(1.,px*px);
+    if pos.w==1.25 || pos.w< -1.5 {
+        c*=max(f.mood.x,2.2*scaffold(p.xyz,f.rewrite,f.eye_time.xyz,f.flux));
+    }
     if pos.w< -1.5 {
         let glint=sin(pos.w*8.15+.93*f.eye_time.w+p.z*.514+p.x*.324);
         let pulse=pow(saturate(glint),9.);
@@ -1490,6 +1356,31 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
     return hue*hue+vec3f(.025);
 }
 
+// A sequin is a tiny mirror sewn on at its own angle. It flashes when it
+// throws a lamp at the eye, so glints run over a gown as it turns.
+fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
+    let none=Spark(vec4f(0.,0.,-1.,1.),vec2f(0.),vec3f(0.),0.);
+    if seed.y<1.2 || dot(n,eye)<.05 {return none;}
+    let r=fract(seed.x*vec3f(113.7,291.3,857.1));
+    // One gown in three has a few.
+    let share=select(select(0.,.16,actor%3u==1u),.62,seed.y>1.7);
+    if fract(seed.x*1741.9)>share {return none;}
+    let facet=normalize(n+(r-.5)*.95);
+    let out=reflect(-eye,facet);
+    let lamps=max(pow(saturate(dot(out,normalize(vec3f(-.30,1.,.22)))),90.),
+        .7*pow(saturate(dot(out,normalize(vec3f(.62,.30,-.72)))),120.));
+    let p=vec4f(at+n*.002,1.);
+    let clip=f.vp*p;
+    if lamps<.02 || dot(f.clip,p)<.003 || clip.w<.23 {return none;}
+    // Two millimetres across. Below a pixel it dims instead of shrinking.
+    let size=f.screen.z*f.screen.y*.5/clip.w*.0022;
+    let drawn=max(size,1.1);
+    let dim=size/drawn;
+    let warm=mix(vec3f(1.,.86,.68),vec3f(.86,.93,1.),r.x);
+    let power=.05+.95*f.weather.x;
+    return Spark(clip+vec4f(corner*drawn*1.7*clip.w/f.screen.xy,0.,0.),corner,
+        warm*(lamps*power*3.4*max(dim*dim,.10*(1.-smoothstep(4.,9.,clip.w)))),0.);
+}
 // Facets on cloth catch narrow bands of the same spectrum as the vaulted roof.
 // A point stays on its triangle as the rig moves. A small fraction separate
 // from the contour into the air when attention or dream tension increases.
@@ -1503,6 +1394,8 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
     let surface=(m*vec4f(pos,1.)).xyz;
     let eye=normalize(f.eye_time.xyz-surface);
     let t=wearerTime(actor);
+    let near=upheaval(surface,f.rewrite,f.scene.w);
+    let unreal=max(f.mood.x,f.flux.x*near);
     let s=seed.x;
     let contour=1.-smoothstep(.03,.56,abs(dot(n,eye)));
     let memory=.27*max(f.focus.w,f.scene.w);
@@ -1542,7 +1435,7 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
             let crest=.014*sin(phase)*smoothstep(.0,.047,run);
             let away=right*sign(side);
             let p=vec4f(surface+eye*.005+n*(.003+.011*rim)+away*run+vec3f(0.,curl+crest,0.),1.);
-            let clip=f.vp*p;
+            let clip=steady(f.vp*p);
             let fade=smoothstep(0.,.055,age)*(1.-smoothstep(.61,1.,age))*(1.-smoothstep(5.,11.,clip.w));
             if dot(f.clip,p)<.003 || clip.w<.23 || fade<.005 {
                 return Spark(vec4f(0.,0.,-1.,1.),vec2f(0.),vec3f(0.),0.);
@@ -1553,7 +1446,7 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
             let flash=pulse*pulse*pulse*pulse;
             let fibre=r<.34 && (seed.y>.5 || pos.y<1.42);
             let hue=fibreSpectrum(pos,phase,run*21.+r*.63+select(0.,uv.x*.86,fibre));
-            let energy=(hue+vec3f(.22*flash))*spread*fade*f.flux.x*(2.13+6.6*flash);
+            let energy=(hue+vec3f(.22*flash))*spread*fade*f.flux.x*near*(2.13+6.6*flash);
             if fibre {
                 // Slope and curvature of the sine above. The integral part of
                 // glow is a stable strand ID, its fractional offset the bend.
@@ -1570,14 +1463,16 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
             return Spark(clip+vec4f(uv*fine*.72*clip.w/f.screen.xy,0.,0.),uv,energy*1.44,0.);
         }
     }
+    let bend=dream_bend();
+    if fract(s*577.3)>bend {return sequin(surface,n,eye,seed,actor,uv);}
     let wave=sin(phase-t*1.64+1.7*n.y);
     let band=pow(saturate(.5+.5*wave),3.);
     let flare=pow(saturate(sin(s*91.+t*(1.75+r*2.3))),6.);
     let eyes=select(1.,smoothstep(.03,.068,abs(pos.y-1.554)),seed.y<.5 && actor==0u);
-    let strength=eyes*(contour*(.24+.78*band)+.083*band)*(.21+1.67*flare)*amp*seed.y;
+    let strength=eyes*(contour*(.24+.78*band)+.083*band)*(.21+1.67*flare)*amp*min(seed.y,1.)*unreal;
     let lift=(.002+r*r*r*(.013+memory*.032))*contour;
     let p=vec4f(surface+eye*.004+n*lift,1.);
-    var clip=f.vp*p;
+    var clip=steady(f.vp*p);
     if dot(f.clip,p)<.003 || strength<.011 || clip.w<.23 {
         return Spark(vec4f(0.,0.,-1.,1.),vec2f(0.),vec3f(0.),0.);
     }
