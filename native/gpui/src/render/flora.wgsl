@@ -3,19 +3,20 @@
 struct Living { pigment:vec3f, normal:vec3f, rough:f32, metal:f32, through:vec3f, cover:f32, emit:f32 }
 
 fn garden_finish(id:u32)->bool {
-    return id==4u || id==13u || id==14u || (id>=46u && id<=52u);
+    return id==4u || id==13u || id==14u || (id>=46u && id<=52u) || id==55u || id==57u;
 }
-fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
-    if id==13u || id==14u || id==48u {return living_surface(id,v,normal,base,outside);}
-    if id==4u {return candle_surface(v,normal,base,outside);}
+fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
+    if id==13u || id==14u || id==48u {return living_surface(id,v,normal,base,outside,dx,dy);}
+    if id==4u {return candle_surface(v,normal,base,outside,dx,dy);}
     if id==50u {return claret_surface(v,normal,base,outside);}
     if id==51u {return tulle_surface(v,normal,base,outside);}
-    let dx=dpdx(v.p); let dy=dpdy(v.p);
+    if id==57u {return Living(base,normal,.7,0.,vec3f(0.),script_cover(v.uv),0.);}
     var worn:Worn;
     switch id {
         case 46u: {worn=weathered_stone(v.local,base);}
         case 47u: {worn=planted_earth(v.local,base);}
         case 52u: {worn=letter_paper(v.local,base);}
+        case 55u: {worn=table_linen(v.local,base);}
         // Panels share one mesh, so their wear follows the place.
         default: {worn=wrought_iron(v.p,normal.y,base);}
     }
@@ -45,7 +46,7 @@ fn light_behind(p:vec3f,n:vec3f,outside:bool)->vec3f {
     light+=select(vec3f(.11,.08,.07),vec3f(.24,.28,.42),outside)*key*(.045+.955*f.weather.x);
     return light;
 }
-fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
+fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
     let view=normalize(f.eye_time.xyz-v.p);
     // Mesh fronts are the outside of a petal and the upper face of a leaf.
     let front=dot(normal,view)>=0.;
@@ -55,7 +56,6 @@ fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living
     if petal {tissue=petal_tissue(v.uv,base,front);}
     else if id==48u {tissue=grass_tissue(v.uv,base);}
     else {tissue=leaf_tissue(v.uv,base,!front);}
-    let dx=dpdx(v.p); let dy=dpdy(v.p);
     let pixel=max(length(dx),length(dy));
     // Veins stand about a fifth of a millimetre proud.
     let close=1.-smoothstep(.0006,.0022,pixel);
@@ -74,11 +74,10 @@ fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living
     return Living(tissue.pigment,bump,tissue.rough,0.,through+sqrt(tissue.pigment)*around*nap,1.,v.params.z);
 }
 
-fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
+fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
     let wax=candle_wax(v.local,v.uv,base);
-    let dx=dpdx(v.p); let dy=dpdy(v.p);
     let fine=1.-smoothstep(.0004,.002,max(length(dx),length(dy)));
-    let liquid=v.params.x<.3;
+    let liquid=v.params.x<.2;
     let height=select(wax.height*fine,0.,liquid);
     let bump=relief_normal(normal,dx,dy,vec2f(dpdx(height),dpdy(height)));
     // The flame lights the wall from inside. It reddens as the wax thickens.
@@ -86,11 +85,12 @@ fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
     let flame=select(0.,1.,v.params.z>.05)*
         (vec3f(1.45,.66,.21)*exp(-depth*vec3f(7.,9.5,14.))+vec3f(.16,.05,.012)*exp(-depth*2.6));
     let through=wax.pigment*(flame+.42*light_behind(v.p,bump,outside)*vec3f(1.,.82,.60));
-    return Living(wax.pigment*.82,bump,select(wax.rough,.12,liquid),0.,through,1.,0.);
+    let rough=select(clamp(v.params.x+wax.rough-.46,.08,.98),v.params.x,liquid);
+    return Living(wax.pigment*.82,bump,rough,0.,through,1.,0.);
 }
 // Red wine is nearly black in the bowl. V is 1 where it thins to ruby.
 fn claret_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
-    let thick=pow(1.-saturate(v.uv.y),1.6);
+    let thick=pow(max(1.-saturate(v.uv.y),1e-6),1.6);
     let ruby=exp(-thick*vec3f(1.5,7.5,6.));
     let glow=light_behind(v.p,normal,outside)*vec3f(1.25,.16,.20)*ruby;
     // Drawn unsorted with the glass, so only the near side may show.
@@ -101,10 +101,15 @@ fn claret_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
 // is what draws the bright lines of tulle.
 fn tulle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
     let view=normalize(f.eye_time.xyz-v.p);
-    let facing=max(.07,abs(dot(normal,view)));
+    // Creases too fine for the mesh run down the length and lean both ways.
+    let q=v.uv*vec2f(.741,1.121);
+    let height=.0042*fibres(vec2f(q.x*31.+q.y*9.,q.y*6.))+.0034*fibres(vec2f(q.x*38.-q.y*17.,q.y*11.+7.))
+        +.0011*fibres(q*vec2f(120.,41.));
+    let crimped=relief_normal(normal,dpdx(v.p),dpdy(v.p),vec2f(dpdx(height),dpdy(height)));
+    let facing=max(.07,abs(dot(crimped,view)));
     let open=1.-tulle_cover(v.uv);
     let cover=1.-pow(max(open,0.),min(1./facing,9.));
-    let n=select(-normal,normal,dot(normal,view)>=0.);
-    let through=.55*base*light_behind(v.p,n,outside);
+    let n=select(-crimped,crimped,dot(crimped,view)>=0.);
+    let through=.25*base*light_behind(v.p,n,outside);
     return Living(base,n,.62,0.,through,cover,0.);
 }

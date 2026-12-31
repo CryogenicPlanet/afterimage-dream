@@ -1,8 +1,10 @@
-//! Where a suit creases. Each vertex near a bend learns which joint folds it,
-//! how far along the limb it lies and whether it faces the crook. The shader
-//! turns that into folds that deepen as the joint closes.
+//! Where a suit creases, and what its edges are made of. Each vertex near a
+//! bend learns which joint folds it, how far along the limb it lies and whether
+//! it faces the crook. The shader turns that into folds that deepen as the
+//! joint closes.
 use super::{Part, SkinVertex, smooth};
-use glam::Vec3;
+use glam::{Vec3, vec3};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 struct Bend {
     /// The joint, and a bone on either side of it.
@@ -81,6 +83,129 @@ pub fn crease(v: &mut [SkinVertex], indices: &[u16], parts: &[Part], joints: &[V
             v.open[0] = ((x / SPAN).clamp(-1., 1.) * 127.) as i8;
             v.open[1] = (side * 127.) as i8;
             v.open[2] = (k as f32 * (STEPS + 1.) + (strength * STEPS).round()) as i8;
+        }
+    }
+}
+
+/// Give clothes the thickness of folded cloth. The scans are single sheets, so
+/// lapels, cuffs and hems end like paper. Turn every open edge under.
+pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
+    let mut first = 0;
+    for p in parts {
+        let last = first + p.indices;
+        let thick = match p.kind.as_str() {
+            "suit" => 0.0034,
+            "dress" | "bridal" => 0.0020,
+            _ => {
+                first = last;
+                continue;
+            }
+        };
+        let edges = open_edges(v, &i[first..last]);
+        if p.kind == "suit" {
+            close_vents(v, &i[first..last], &edges);
+        }
+        // Which way each corner of an edge faces out of the cloth.
+        let mut out = BTreeMap::new();
+        for e in &edges {
+            let along = Vec3::from(v[e.b as usize].pos) - Vec3::from(v[e.a as usize].pos);
+            for k in [e.a, e.b] {
+                *out.entry(k).or_insert(Vec3::ZERO) += along.cross(v[k as usize].normal.into());
+            }
+        }
+        let under: HashMap<u16, u16> = out
+            .into_iter()
+            .map(|(k, out)| {
+                let own = v[k as usize];
+                let normal = Vec3::from(own.normal);
+                v.push(SkinVertex {
+                    pos: (Vec3::from(own.pos) - normal * thick).into(),
+                    normal: (out.normalize_or(normal) - normal * 0.6).normalize().into(),
+                    ..own
+                });
+                (k, (v.len() - 1) as u16)
+            })
+            .collect();
+        let more: Vec<_> = edges
+            .iter()
+            .flat_map(|e| [e.b, e.a, under[&e.a], e.b, under[&e.a], under[&e.b]])
+            .collect();
+        p.indices += more.len();
+        i.splice(last..last, more);
+        first += p.indices;
+    }
+}
+
+/// A side that only one triangle has, in the direction that triangle runs.
+struct Edge {
+    a: u16,
+    b: u16,
+    /// The corners shared by all vertices in the same place.
+    ends: [usize; 2],
+}
+
+fn open_edges(v: &[SkinVertex], indices: &[u16]) -> Vec<Edge> {
+    let mut places = HashMap::new();
+    let mut place = |k: u16| {
+        let at = v[k as usize].pos.map(|x| (x * 1e5).round() as i32);
+        let next = places.len();
+        *places.entry(at).or_insert(next)
+    };
+    let mut edges = vec![];
+    let mut seen = HashSet::new();
+    for tri in indices.as_chunks::<3>().0 {
+        let at = tri.map(&mut place);
+        for k in 0..3 {
+            let n = (k + 1) % 3;
+            seen.insert([at[k], at[n]]);
+            edges.push(Edge {
+                a: tri[k],
+                b: tri[n],
+                ends: [at[k], at[n]],
+            });
+        }
+    }
+    edges.retain(|e| e.ends[0] != e.ends[1] && !seen.contains(&[e.ends[1], e.ends[0]]));
+    edges
+}
+
+/// A coat at rest hangs shut. Draw the two sides of each vent together until
+/// one laps over the other.
+fn close_vents(v: &mut [SkinVertex], indices: &[u16], edges: &[Edge]) {
+    let at = |k: u16| Vec3::from(v[k as usize].pos);
+    let upright = |e: &&Edge| {
+        let (a, b) = (at(e.a), at(e.b));
+        a.z < -0.03 && (0.8..1.2).contains(&a.y) && (b - a).normalize_or_zero().y.abs() > 0.8
+    };
+    let (rising, falling): (Vec<_>, Vec<_>) = edges
+        .iter()
+        .filter(upright)
+        .partition(|e| at(e.b).y > at(e.a).y);
+    let mut shut = HashMap::new();
+    for (side, other, lift) in [(&rising, &falling, 0.0016), (&falling, &rising, -0.0030)] {
+        for k in side.iter().flat_map(|e| [e.a, e.b]) {
+            let p = at(k);
+            let across = |e: &&Edge| {
+                let (a, b) = (at(e.a), at(e.b));
+                let along = (p.y - a.y) / (b.y - a.y);
+                (a.lerp(b, along.clamp(0., 1.)) - p) * vec3(1., 2.5, 1.)
+            };
+            let near = other.iter().map(across);
+            let Some(gap) = near.min_by(|a, b| a.length().total_cmp(&b.length())) else {
+                continue;
+            };
+            if gap.length() < 0.07 {
+                let gap = gap.with_y(0.);
+                let open = smooth(0., 0.012, gap.length());
+                let lap = gap.normalize_or_zero() * 0.007 + Vec3::from(v[k as usize].normal) * lift;
+                shut.insert(v[k as usize].pos.map(f32::to_bits), gap * 0.5 + lap * open);
+            }
+        }
+    }
+    for k in indices.iter().copied().collect::<HashSet<_>>() {
+        let pos = &mut v[k as usize].pos;
+        if let Some(by) = shut.get(&pos.map(f32::to_bits)) {
+            *pos = (Vec3::from(*pos) + by).into();
         }
     }
 }

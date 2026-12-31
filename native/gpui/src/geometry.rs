@@ -10,9 +10,9 @@ use std::{
     rc::Rc,
 };
 
-pub const GOLD: Paint = Paint::new(0xd7a867, 0.29, 0.84, 0., 18.);
-pub const BRONZE: Paint = Paint::new(0x9f6944, 0.31, 0.7, 0., 18.);
-pub const TIMBER: Paint = Paint::new(0x6b3a2c, 0.40, 0., 0., 13.);
+pub const GOLD: Paint = Paint::new(0xd7a867, 0.25, 0.84, 0., 18.);
+pub const BRONZE: Paint = Paint::new(0x9f6944, 0.28, 0.7, 0., 18.);
+pub const TIMBER: Paint = Paint::new(0x6b3a2c, 0.30, 0., 0., 13.);
 pub const IVORY: Paint = Paint::new(0xffedd2, 0.48, 0., 0., 0.);
 pub const BULB: Paint = Paint::new(0xffc577, 0.21, 0.1, 3.6, 4.);
 pub const FIRE: Paint = Paint::new(0xffae41, 0.21, 0., 4.6, 10.);
@@ -58,7 +58,6 @@ pub enum Shape {
     Flora(dream_scenery::Flora),
     Cone,
     Plane,
-    Veil,
     Velvet,
     Filigree,
     Ferrule,
@@ -707,34 +706,6 @@ impl Mesh {
                 }
                 s.feature = 1.;
             }
-            Shape::Veil => {
-                for layer in [0., 1.] {
-                    let p = |u: f32, v: f32| {
-                        let a = 2. * u - 1.;
-                        let w = 0.069 + 0.17 * (1. - (-v * 6.).exp()) + 0.11 * v;
-                        let wave = (61. * u + (v * 3.).sin() * 2.).sin()
-                            + 0.37 * (107. * u - v * 4.).sin();
-                        vec3(
-                            a * w + (0.004 + 0.01 * v) * (23. * u + v * 5.).sin(),
-                            1.696
-                                - v * (1.32 - 0.64 * layer) * (1. - 0.18 * a.abs().powi(5))
-                                - a * a * 0.039,
-                            -0.031 - 0.16 * (1. - (-6. * v).exp()) - 0.18 * v * v - layer * 0.042
-                                + 0.102 * a * a
-                                + wave * (0.008 + 0.018 * v),
-                        )
-                    };
-                    s.patch(100, 28, |u, v| {
-                        let q = p(u, v);
-                        (
-                            q,
-                            (p(u + 0.001, v) - q)
-                                .cross(p(u, v + 0.001) - q)
-                                .normalize_or_zero(),
-                        )
-                    });
-                }
-            }
             Shape::Setting(_, alpha)
             | Shape::Recipe(_, _, _, alpha)
             | Shape::Craft(_, alpha)
@@ -744,6 +715,7 @@ impl Mesh {
                 // Each entry gives the size of the relief that a far mesh drops.
                 if let Shape::Recipe(kind, seed, g, _) = key
                     && let Some(feature) = match kind {
+                        "car" => Some(0.85),
                         "planter" => Some(0.15),
                         "railing" | "lantern" => Some(0.085),
                         "pergola" => Some(0.12),

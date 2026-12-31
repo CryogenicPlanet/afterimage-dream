@@ -394,6 +394,9 @@ impl Body {
         camera
     }
 
+    pub(crate) fn grounded(&self) -> bool {
+        self.airborne == 0.
+    }
     pub(crate) fn steps(&self) -> u32 {
         self.steps
     }

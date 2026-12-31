@@ -15,19 +15,63 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub fn runs_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("VOWS_RUNS") {
-        return dir.into();
+#[derive(Clone, Copy)]
+enum Platform {
+    Macos,
+    Windows,
+    Other,
+}
+
+impl Platform {
+    const CURRENT: Self = if cfg!(target_os = "macos") {
+        Self::Macos
+    } else if cfg!(target_os = "windows") {
+        Self::Windows
+    } else {
+        Self::Other
+    };
+}
+
+fn resolve_runs_dir(
+    platform: Platform,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    let var = |key| get(key).filter(|v| !v.is_empty());
+    if let Some(dir) = var("VOWS_RUNS") {
+        return PathBuf::from(dir);
     }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join("Library/Application Support/After the Vows GPUI/Runs");
+    match platform {
+        Platform::Macos => {
+            if let Some(home) = var("HOME") {
+                return PathBuf::from(home)
+                    .join("Library/Application Support/After the Vows GPUI/Runs");
+            }
+        }
+        Platform::Windows => {
+            for key in ["LOCALAPPDATA", "APPDATA"] {
+                if let Some(base) = var(key) {
+                    return PathBuf::from(base).join("After the Vows GPUI").join("Runs");
+                }
+            }
+            if let Some(profile) = var("USERPROFILE") {
+                return PathBuf::from(profile)
+                    .join("AppData")
+                    .join("Local")
+                    .join("After the Vows GPUI")
+                    .join("Runs");
+            }
+            return PathBuf::from("Runs");
+        }
+        Platform::Other => {}
     }
-    if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
+    if let Some(state) = var("XDG_STATE_HOME") {
         return PathBuf::from(state).join("after-the-vows/runs");
     }
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-        .join(".local/state/after-the-vows/runs")
+    PathBuf::from(var("HOME").unwrap_or_default()).join(".local/state/after-the-vows/runs")
+}
+
+pub fn runs_dir() -> PathBuf {
+    resolve_runs_dir(Platform::CURRENT, |key| std::env::var_os(key))
 }
 
 /// Match `serde_json::Value`'s `f32 -> f64` numeric representation while
@@ -929,5 +973,77 @@ mod tests {
                 .unwrap();
         assert_eq!(saved.sky.haze, g.mood.environment.sky.haze);
         assert_eq!(saved.landscape.seed, Some(g.hotel.seed));
+    }
+
+    #[test]
+    fn runs_dir_resolves_per_platform_and_respects_override() {
+        fn lookup<'a>(
+            pairs: &'a [(&'a str, &'a str)],
+        ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        }
+
+        assert_eq!(
+            resolve_runs_dir(
+                Platform::Windows,
+                lookup(&[
+                    ("VOWS_RUNS", "/custom/runs"),
+                    ("LOCALAPPDATA", r"C:\Users\Alice\AppData\Local"),
+                ]),
+            ),
+            PathBuf::from("/custom/runs")
+        );
+        assert_eq!(
+            resolve_runs_dir(
+                Platform::Macos,
+                lookup(&[("VOWS_RUNS", ""), ("HOME", "/Users/alice")]),
+            ),
+            PathBuf::from("/Users/alice/Library/Application Support/After the Vows GPUI/Runs")
+        );
+        assert_eq!(
+            resolve_runs_dir(
+                Platform::Other,
+                lookup(&[
+                    ("XDG_STATE_HOME", "/var/lib/alice-state"),
+                    ("HOME", "/home/alice"),
+                ]),
+            ),
+            PathBuf::from("/var/lib/alice-state/after-the-vows/runs")
+        );
+        assert_eq!(
+            resolve_runs_dir(
+                Platform::Other,
+                lookup(&[("XDG_STATE_HOME", ""), ("HOME", "/home/alice")]),
+            ),
+            PathBuf::from("/home/alice/.local/state/after-the-vows/runs")
+        );
+        assert_eq!(
+            resolve_runs_dir(
+                Platform::Windows,
+                lookup(&[
+                    ("LOCALAPPDATA", r"C:\Users\Alice\AppData\Local"),
+                    ("APPDATA", r"C:\Users\Alice\AppData\Roaming"),
+                ]),
+            ),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local")
+                .join("After the Vows GPUI")
+                .join("Runs")
+        );
+        assert_eq!(
+            resolve_runs_dir(
+                Platform::Windows,
+                lookup(&[("LOCALAPPDATA", ""), ("USERPROFILE", r"C:\Users\Alice")]),
+            ),
+            PathBuf::from(r"C:\Users\Alice")
+                .join("AppData")
+                .join("Local")
+                .join("After the Vows GPUI")
+                .join("Runs")
+        );
     }
 }

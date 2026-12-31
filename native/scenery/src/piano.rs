@@ -42,9 +42,9 @@ fn board(m: &mut Model, wood: Finish, y: f32, thick: f32, n: usize) {
 pub(crate) fn grand(m: &mut Model, seed: u32, f: Form) {
     let shell = surface(
         "lacquer",
-        [0x140f1c, 0x291419, 0x0d191d, 0x151622][seed as usize % 4],
-        17,
-        27,
+        [0x0b0a0c, 0x1a0c0c, 0x0a0f11, 0x0d0d12][seed as usize % 4],
+        5,
+        0,
     );
     let plate = surface("cast plate", 0xb77e33, 32, 72);
     let spruce = surface("soundboard", 0xb57542, 63, 2);
