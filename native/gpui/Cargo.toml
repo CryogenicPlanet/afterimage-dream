@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-dream_scenery = { path = "../scenery" }
+dream_scenery = { path = "../scenery", features = ["rayon"] }
 dream_layers = { path = "../layers" }
 rayon = "1.12"
 fontdue = "0.9"

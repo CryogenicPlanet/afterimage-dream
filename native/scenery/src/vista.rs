@@ -588,44 +588,65 @@ struct Grid {
     invalid: Option<&'static str>,
 }
 impl Grid {
+    // Grid and panorama use the same winding. Indexed collection keeps
+    // each vertex in row-major order, even when separate rows are sampled
+    // on different workers. Standalone scenery builds remain serial.
+    fn watershed<const SIDE: usize>(sample: impl Fn(usize, usize) -> Vertex + Sync) -> Part {
+        let mut part = surface("watershed");
+        let vertex = |k: usize| sample(k % SIDE, k / SIDE);
+        #[cfg(feature = "rayon")]
+        {
+            use rayon::prelude::*;
+            part.vertices = (0..SIDE * SIDE)
+                .into_par_iter()
+                .with_min_len(SIDE * 2)
+                .map(vertex)
+                .collect();
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            part.vertices = (0..SIDE * SIDE).map(vertex).collect();
+        }
+        part.indices.reserve(6 * (SIDE - 1) * (SIDE - 1));
+        for j in 1..SIDE {
+            for i in 1..SIDE {
+                let e = (j * SIDE + i) as u32;
+                let a = e - SIDE as u32 - 1;
+                part.indices.extend_from_slice(&[a, e - 1, e, a, e, a + 1]);
+            }
+        }
+        part
+    }
+
     fn build(f: &Field) -> Self {
         // Shared vertices out to the fog line, denser at play distance.
         let axis = &*AXIS;
         let course = axis.map(|x| f.river(x));
-        let mut part = surface("watershed");
-        part.vertices.reserve(N * N);
-        part.indices.reserve(6 * (N - 1) * (N - 1));
-        for (j, &z) in axis.iter().enumerate() {
-            for (i, &x) in axis.iter().enumerate() {
-                let p = vec2(x, z);
-                let bank = Field::setback(z, course[i]);
-                let mut y = f.height(p, bank);
-                // The nonuniform grid gets coarser near the boundary. A
-                // triangle can cross a narrow rail even with all vertices
-                // outside it. Constrain every corner of any touching cell.
-                let left = axis[i.saturating_sub(1)];
-                let right = axis[(i + 1).min(N - 1)];
-                let front = axis[j.saturating_sub(1)];
-                let back = axis[(j + 1).min(N - 1)];
-                let lo = f.site.center - f.site.half;
-                let hi = f.site.center + f.site.half;
-                if right >= lo.x && left <= hi.x && front <= hi.y && back >= lo.y {
-                    y = y.min(-0.31);
-                }
-                if let Some([x, w, bed]) = f.site.corridor
-                    && left <= x + w
-                    && right >= x - w
-                {
-                    y = y.min(bed - 0.22);
-                }
-                part.vertices.push(f.vertex(p, y, bank));
-                if i > 0 && j > 0 {
-                    let e = (j * N + i) as u32;
-                    let a = e - N as u32 - 1;
-                    part.indices.extend_from_slice(&[a, e - 1, e, a, e, a + 1]);
-                }
+        let mut part = Self::watershed::<N>(|i, j| {
+            let (x, z) = (axis[i], axis[j]);
+            let p = vec2(x, z);
+            let bank = Field::setback(z, course[i]);
+            let mut y = f.height(p, bank);
+            // The nonuniform grid gets coarser near the boundary. A
+            // triangle can cross a narrow rail even with all vertices
+            // outside it. Constrain every corner of any touching cell.
+            let left = axis[i.saturating_sub(1)];
+            let right = axis[(i + 1).min(N - 1)];
+            let front = axis[j.saturating_sub(1)];
+            let back = axis[(j + 1).min(N - 1)];
+            let lo = f.site.center - f.site.half;
+            let hi = f.site.center + f.site.half;
+            if right >= lo.x && left <= hi.x && front <= hi.y && back >= lo.y {
+                y = y.min(-0.31);
             }
-        }
+            if let Some([x, w, bed]) = f.site.corridor
+                && left <= x + w
+                && right >= x - w
+            {
+                y = y.min(bed - 0.22);
+            }
+            f.vertex(p, y, bank)
+        });
         for j in 0..N {
             for i in 0..N {
                 let at = |x: usize, y: usize| Vec3::from_array(part.vertices[y * N + x].position);

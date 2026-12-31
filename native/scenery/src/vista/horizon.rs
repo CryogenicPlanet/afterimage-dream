@@ -2,7 +2,7 @@
 //! triangle grid used by navigation, collision and the ray picker. Extend its
 //! axis smoothly at both ends so even a high view has continuous parallax.
 //! Do this only when uploading a scene, never during AI edit preflight.
-use super::{AXIS, Asset, Field, Grid, Landscape, N, RANGE, Vec3, Vista, surface, vec2};
+use super::{AXIS, Asset, Field, Grid, Landscape, N, RANGE, Vec3, Vista, vec2};
 
 const RINGS: usize = 52;
 const SIDE: usize = N + 2 * RINGS;
@@ -32,26 +32,15 @@ impl Vista {
         let axis: [f32; SIDE] = std::array::from_fn(axis);
         let course = axis.map(|x| field.river(x));
         let middle = RINGS..RINGS + N;
-        let mut part = surface("watershed");
-        part.vertices.reserve(SIDE * SIDE);
-        part.indices.reserve((SIDE - 1) * (SIDE - 1) * 6);
-        for (j, &z) in axis.iter().enumerate() {
-            for (i, &x) in axis.iter().enumerate() {
-                let v = if middle.contains(&i) && middle.contains(&j) {
-                    inner.vertices[(j - RINGS) * N + i - RINGS]
-                } else {
-                    let p = vec2(x, z);
-                    let bank = Field::setback(z, course[i]);
-                    field.vertex(p, field.height(p, bank), bank)
-                };
-                part.vertices.push(v);
-                if i != 0 && j != 0 {
-                    let e = (j * SIDE + i) as u32;
-                    let a = e - SIDE as u32 - 1;
-                    part.indices.extend_from_slice(&[a, e - 1, e, a, e, a + 1]);
-                }
+        let mut part = Grid::watershed::<SIDE>(|i, j| {
+            if middle.contains(&i) && middle.contains(&j) {
+                inner.vertices[(j - RINGS) * N + i - RINGS]
+            } else {
+                let p = vec2(axis[i], axis[j]);
+                let bank = Field::setback(p.y, course[i]);
+                field.vertex(p, field.height(p, bank), bank)
             }
-        }
+        });
         // Join normals through the old rim. Keep every interior sample,
         // including the original light bake and triangulation.
         let inside = RINGS + 1..RINGS + N - 1;
