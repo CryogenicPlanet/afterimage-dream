@@ -488,17 +488,28 @@ impl Game {
             return;
         }
         for i in 0..CAST {
+            // Nobody this close turns their back on it while it stands, or
+            // walks on past it.
+            let near = l.form != Form::Loose && self.people[i].pos.distance(center) < 5.;
             let patience = match l.form {
                 Form::Loose => 4.,
-                // Nobody this close turns their back on it while it stands.
-                _ if self.people[i].pos.distance(center) < 5. => f32::INFINITY,
+                _ if near => f32::INFINITY,
                 _ => 10. + 14. * hash(i),
             };
             if l.since < patience && self.can_watch(i, l, 7.5) {
                 let until = now + 0.7 + hash(i + 40);
+                let stops = near
+                    && i != l.who
+                    && !self.occupied(i)
+                    && !self.party.is_waiter(i)
+                    && !self.party.is_seated_or_claiming(i);
                 let p = &mut self.people[i];
                 p.notice.glance = Some(center);
                 p.notice.glance_until = p.notice.glance_until.max(until);
+                if stops && p.notice.startled(now).is_none() && p.reaction.is_none() {
+                    p.route.clear();
+                    p.intent.cancel();
+                }
                 if p.route.is_empty() {
                     p.next = p.next.max(until);
                 }
