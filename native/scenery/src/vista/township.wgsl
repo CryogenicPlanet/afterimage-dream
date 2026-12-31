@@ -1805,7 +1805,7 @@ fn setts(v:Varying,n:vec3f,pixel:f32,along:vec2f,bank:f32)->Town {
         let few=1.-smoothstep(.45*size.y,1.1*size.y,pixel);
         bunch=(vec2f(fibres(arc),fibres(arc+31.))-.5)*(1.-.6*few);
         bunch=(bunch+(vec2f(fibres(arc*2.4+7.),fibres(arc*2.4+53.))-.5)*few)*bunched;
-        pigment*=1.+.55*bunch.x;
+        pigment*=1.+.28*bunch.x;
     }
     // A century of traffic: soot under the walls, spilt oil, chewed gum and a
     // trench or two that somebody closed with tar.
@@ -1887,7 +1887,7 @@ fn setts(v:Varying,n:vec3f,pixel:f32,along:vec2f,bank:f32)->Town {
     let drift=vec2f(fibres(p*7.+f.eye_time.w*.21),fibres(p*7.3-f.eye_time.w*.17+9.))-.5;
     var ripple=drift*.012;
     if rain>.001 && puddle>0. {ripple+=rain_ripples(v.intrinsic.xz,pixel).xy*(.3*rain);}
-    let tilt=mix((dome_n*fine+bunch*.13)*(1.-.8*tar),ripple,puddle);
+    let tilt=mix((dome_n*fine+bunch*.065)*(1.-.8*tar),ripple,puddle);
     let print=bendDirection(vec3f(dented.slope.x,0.,dented.slope.y),v.intrinsic)*(.5*left);
     let relief=normalize(n+east*tilt.x+south*tilt.y+print);
     let occluded=1.+.62*clamp(v.uv.y,-1.,0.);
