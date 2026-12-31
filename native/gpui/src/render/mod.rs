@@ -2297,6 +2297,7 @@ impl Renderer {
                                             id,
                                             a.height,
                                         )?;
+                                        crate::wardrobe::teeth::fit(&mut v, &mut i, &mut sections);
                                         let tulle = (id == 0).then(|| Tulle::new(&v));
                                         let cloud = diffraction::cloud(&v, &i, &sections);
                                         let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
