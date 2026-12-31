@@ -1158,7 +1158,8 @@ impl Instances {
             if floor.is_some()
                 && matches!(
                     shape,
-                    Shape::Flute(_) | Shape::Recipe("table" | "sconce" | "chandelier", .., true)
+                    Shape::Setting(dream_scenery::TablePart::Flute, _)
+                        | Shape::Recipe("table" | "sconce" | "chandelier", .., true)
                 )
             {
                 continue;
@@ -1288,6 +1289,13 @@ impl Joints {
     pub fn posed(&self, bones: &[Mat4; PALETTE]) -> Option<Bounds> {
         (!self.0.is_empty())
             .then(|| Bounds::enclosing(self.0.iter().map(|&(j, b)| b.transformed(bones[j]))))
+    }
+
+    /// Whether the wearer's own eyes see any of it. Their head never shows, and
+    /// when they look straight ahead nor does the rest.
+    pub fn in_own_view(&self, bones: &[Mat4; PALETTE], frustum: &Frustum) -> bool {
+        let mut body = self.0.iter().filter(|(j, _)| !matches!(j, 25 | 26) && *j < BONES);
+        self.0.is_empty() || body.any(|&(j, b)| b.transformed(bones[j]).intersects(&frustum.planes))
     }
 
     // Account for caught_satin() rest-space displacement on joint 39 and the

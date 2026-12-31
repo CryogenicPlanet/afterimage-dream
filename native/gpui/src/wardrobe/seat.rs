@@ -104,6 +104,20 @@ pub(super) fn chair_mood(id: usize, m: &Motion, time: f32) -> ChairMood {
     }
 }
 
+/// Exact stature scale applied to extra guests (`id >= 16`) in `wardrobe.rs`.
+/// Kept in lockstep with `stance::stature` so seated hips, feet, hands and
+/// glasses land accurately on cushions and tablecloths across all builds.
+fn stature_scale(id: usize, collapse: f32) -> Vec3 {
+    if id < 16 {
+        return Vec3::ONE;
+    }
+    let up = 1. - smooth(0., 0.3, collapse);
+    let own = |k: usize| (hash(id * 41 + k) - 0.5) * up;
+    let tall = 1. + (stance::tall(id) - 1.) * up;
+    let wide = 1. + 0.10 * own(2) + 0.4 * (tall - 1.);
+    let deep = wide + 0.07 * own(3);
+    vec3(wide, tall, deep)
+}
 /// Unified seated root translation shared by the piano bench and banquet chairs.
 pub(super) fn seat_root(
     id: usize,
@@ -126,11 +140,12 @@ pub(super) fn seat_root(
         ),
         SeatKind::Chair => {
             let mood = chair_mood(id, m, time);
+            let scale = stature_scale(id, m.collapse);
             let sway = 0.012 * (time * 0.72 + id as f32 * 1.9).sin() + 0.022 * mood.twist;
-            // Divide cushion target by stature Y so tall and short guests both
+            // Divide cushion target by stature so tall/short/deep guests all
             // land squarely on the velvet cushion after `stance::stature` scales bones.
-            let seat_y = (CHAIR_SEAT_Y + 0.086) / stance::tall(id);
-            root.lerp(vec3(sway, seat_y - hip, -0.056), sit)
+            let seat_y = (CHAIR_SEAT_Y + 0.086) / scale.y;
+            root.lerp(vec3(sway / scale.x, seat_y - hip, -0.056 / scale.z), sit)
         }
     }
 }
@@ -207,14 +222,15 @@ impl Rig<'_> {
                 // and well behind the tablecloth skirt.
                 let s0 = hash(id * 37 + 11);
                 let s1 = hash(id * 53 + 7);
+                let scale = stature_scale(id, m.collapse);
                 let short = self.rest[27].y < 0.93;
                 let base_z = if short { 0.295 } else { 0.32 };
                 for (j, upper) in [30, 27].into_iter().enumerate() {
                     let sign = j as f32 * 2. - 1.;
                     let rest = self.rest[upper + 2] - self.rest[upper];
                     let stagger = if (id % 2 == 0) == (j == 0) { -0.042 } else { 0.036 };
-                    let foot_x = sign * (0.112 + 0.034 * s1);
-                    let foot_z = base_z + stagger + 0.026 * (s0 - 0.5);
+                    let foot_x = sign * (0.112 + 0.034 * s1) / scale.x;
+                    let foot_z = (base_z + stagger + 0.026 * (s0 - 0.5)) / scale.z;
                     let delta = vec3(
                         rest.x + (foot_x - self.rest[upper + 2].x - root.x) * sit,
                         rest.y - root.y,
@@ -296,9 +312,9 @@ impl Rig<'_> {
         let ph = id as f32 * 2.13;
         let [shoulder, _hip] = [6, 27].map(|j| self.rest[j]);
         let wide = shoulder.x / 0.164;
-        let inv_y = 1. / stance::tall(id);
-        let table_y = TABLE_Y * inv_y;
-        let seat_y = CHAIR_SEAT_Y * inv_y;
+        let scale = stature_scale(id, m.collapse);
+        let table_y = TABLE_Y / scale.y;
+        let seat_y = CHAIR_SEAT_Y / scale.y;
 
         for side in 0..2 {
             if held_side[side] {
@@ -314,9 +330,9 @@ impl Rig<'_> {
                 let wave = (time * 3.1 + ph).sin();
                 let beat = (time * 5.2 + ph * 1.4).cos();
                 let at = vec3(
-                    out * (0.135 + 0.045 * wave),
-                    table_y + 0.115 + 0.048 * beat.abs(),
-                    0.31 + 0.05 * wave,
+                    out * (0.135 + 0.045 * wave) / scale.x,
+                    table_y + (0.115 + 0.048 * beat.abs()) / scale.y,
+                    (0.31 + 0.05 * wave) / scale.z,
                 );
                 (
                     at,
@@ -330,7 +346,7 @@ impl Rig<'_> {
             } else if mood.mode == 2 && !held_side[0] && !held_side[1] {
                 // Leaning back with loosely folded arms across the midsection.
                 let first = side == mood.lead;
-                let y_mid = seat_y + 0.34 + if first { 0.032 } else { -0.018 };
+                let y_mid = seat_y + (0.34 + if first { 0.032 } else { -0.018 }) / scale.y;
                 let at = vec3(
                     -out * 0.11 * wide,
                     y_mid,
@@ -349,9 +365,9 @@ impl Rig<'_> {
                 // Forearm/hand resting calmly on the white linen with bent elbows.
                 let twist_z = -0.035 * mood.twist * out;
                 let at = vec3(
-                    out * (0.16 + 0.04 * s),
-                    table_y + 0.024,
-                    (0.415 + 0.03 * s + twist_z).clamp(0.39, 0.455),
+                    out * (0.16 + 0.04 * s) / scale.x,
+                    (TABLE_Y + 0.022) / scale.y,
+                    (0.440 + 0.028 * s + twist_z).clamp(0.425, 0.475) / scale.z,
                 );
                 (
                     at,
@@ -514,24 +530,39 @@ impl Rig<'_> {
         let bob = 0.005 * (time * 3.8).sin() * (1. - 0.5 * m.gait);
         let offer = 0.055 * (1. - m.gait);
         let local = vec3(0.245, shoulder_y - 0.205 + bob, 0.295 + offer);
-        let tray_world = stand.transform_point3(local);
-        let tray = Mat4::from_rotation_translation(Quat::from_rotation_y(m.yaw), tray_world);
-        // Place the flat palm cleanly underneath the platter so fingertips stay below the rim.
-        let palm_world = tray_world - Vec3::Y * 0.038;
+        let mut tray_world = stand.transform_point3(local);
+        // Place the flat palm cleanly underneath the platter with fingers
+        // angled slightly downward and uncurled so fingertips stay below the rim.
+        let palm_world = tray_world - Vec3::Y * 0.046;
 
         let grasp = Grasp::Rest {
-            finger: vec3(0.06, 0., 1.),
-            thumb: vec3(1., 0., 0.06),
+            finger: vec3(0.06, -0.18, 0.98),
+            thumb: vec3(1., -0.10, 0.06),
             pole: vec3(0.28, -1., -0.25),
-            bend: 0.0,
+            bend: -0.16,
         };
         self.arm(1, Some(palm_world), Some(grasp), 0., 0.);
+        // Flatten the thumb out from the default opposition curl in `arm()`.
+        self.local[8 + 4] = Quat::IDENTITY;
+        self.local[8 + 5] = Quat::IDENTITY;
+        self.local[8 + 6] = Quat::IDENTITY;
+        self.forward(8, 15);
+        // Guarantee the silver platter clears every left-hand joint plus actual
+        // fingertip and thumbtip extent so no finger can pierce the tray surface.
+        let finger_tip = self.world[11].transform_point3(self.rest[11] - self.rest[10]);
+        let thumb_tip = self.world[14].transform_point3(self.rest[14] - self.rest[13]);
+        let max_hand_y = (8..=14)
+            .map(|j| self.world[j].w_axis.y)
+            .chain([finger_tip.y, thumb_tip.y])
+            .fold(f32::NEG_INFINITY, f32::max);
+        tray_world.y = tray_world.y.max(max_hand_y + 0.022);
+        let tray = Mat4::from_rotation_translation(Quat::from_rotation_y(m.yaw), tray_world);
 
         // When paused beside a table, tuck the free right hand neatly behind the back.
         let rest_back = smooth(0., 1., m.ease);
         if rest_back > 0.05 {
             let hip = self.rest[27];
-            let behind = self.base.transform_point3(vec3(-0.025, hip.y + 0.045, -0.195));
+            let behind = self.base.transform_point3(vec3(0.015, hip.y + 0.035, -0.168));
             let clip: [Quat; 9] = std::array::from_fn(|j| self.local[16 + j]);
             self.arm(
                 0,
@@ -562,8 +593,13 @@ pub(super) fn flute_rest(id: usize, m: &Motion, stand: Mat4, body: Mat4, sway: f
         return standing;
     }
     let s = hash(id * 41 + 17);
+    let scale = stature_scale(id, m.collapse);
     // Held comfortably with a bent elbow just over the table edge.
-    let seated_stand = vec3(0.135 + 0.025 * s, TABLE_Y + 0.112 + sway * 0.5, 0.315 + 0.03 * s);
+    let seated_stand = vec3(
+        (0.135 + 0.025 * s) / scale.x,
+        (TABLE_Y + 0.112 + sway * 0.5) / scale.y,
+        (0.315 + 0.03 * s) / scale.z,
+    );
     let seated_body = body.inverse().transform_point3(stand.transform_point3(seated_stand));
     standing.lerp(seated_body, sit)
 }

@@ -62,7 +62,6 @@ pub enum Shape {
     Filigree,
     Ferrule,
     Baluster,
-    Flute(bool),
     Joinery(crate::moulding::Moulding),
     Dragon(crate::dragon::Section),
     Recipe(&'static str, u32, u32, bool),
@@ -586,42 +585,6 @@ impl Mesh {
                         (0.94, 0.5),
                     ],
                 );
-            }
-            Shape::Flute(liquid) => {
-                // A low foot, stem and tulip cut as a single profile. The
-                // liquid is inset to leave the glass visible at the meniscus.
-                let profile: &[(f32, f32)] = if liquid {
-                    &[
-                        (0., 0.069),
-                        (0.011, 0.071),
-                        (0.02, 0.08),
-                        (0.024, 0.096),
-                        (0.0258, 0.131),
-                        (0.0248, 0.135),
-                        (0.023, 0.1336),
-                        (0., 0.1334),
-                    ]
-                } else {
-                    &[
-                        (0., -0.062),
-                        (0.031, -0.062),
-                        (0.033, -0.061),
-                        (0.032, -0.059),
-                        (0.013, -0.058),
-                        (0.004, -0.053),
-                        (0.0027, -0.04),
-                        (0.0025, 0.045),
-                        (0.004, 0.057),
-                        (0.014, 0.069),
-                        (0.023, 0.079),
-                        (0.026, 0.097),
-                        (0.0276, 0.129),
-                        (0.025, 0.17),
-                        (0.024, 0.171),
-                        (0.0229, 0.17),
-                    ]
-                };
-                s.turn(24, profile);
             }
             Shape::Roof => {
                 // A truncated, four-sided hip roof. A short ridge reads

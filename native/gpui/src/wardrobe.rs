@@ -18,12 +18,13 @@ pub mod hair;
 pub mod momentum;
 mod palms;
 mod pivot;
-mod run;
+pub(crate) mod run;
 mod seat;
 pub(crate) mod stance;
 mod strike;
 pub(crate) mod tulle;
 pub(crate) mod waltz;
+pub mod wearer;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};
 pub mod satin;
 pub const BONES: usize = 39;
@@ -328,7 +329,7 @@ struct Rig<'a> {
 }
 
 fn carries_flute(id: usize) -> bool {
-    id >= 8 && matches!(id % 7, 1 | 3 | 6)
+    id >= 8 && matches!(id % 8, 3 | 5 | 6)
 }
 
 pub(crate) fn seat_carries_flute(id: usize, m: &Motion) -> bool {
@@ -614,7 +615,8 @@ impl Wardrobe {
         let stride = clips[1].travel * actor.height / if id % 2 == 0 { 1.70 } else { 1.83 };
         let timed = |i: usize| clips[i].frame(&self.values, time / clips[i].seconds + phase);
         let idle = timed(0);
-        let walk = clips[1].frame(&self.values, m.travel / stride + phase);
+        let cycle = m.travel / stride + phase;
+        let walk = clips[1].frame(&self.values, cycle);
         let talk = timed(if id > 7 && id % 5 == 1 { 3 } else { 2 });
         let clap = timed(4);
         let pair = m.gesture == Duet;
@@ -665,8 +667,8 @@ impl Wardrobe {
             }
             rig.local[channel] = q;
         }
+        rig.run(id, m, cycle, stride * run::stretch(id, m.speed), root.y);
         rig.breathe(breath);
-        rig.run(id, m, support);
         let burning = m.stasis.map_or(m.burning(), |s| s.burning);
         let ease = if m.collapse == 0. && !burning {
             smooth(0., 1., m.ease)

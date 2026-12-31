@@ -1,15 +1,12 @@
 //! Shared atmospheric state for storms: gradual wetting and drying, gusting
-//! wind waves, two-stroke lightning with speed-of-sound thunder delay, and
-//! snow footprints that persist and gradually refill.
+//! wind waves, and two-stroke lightning with speed-of-sound thunder delay.
 use crate::{
     environment::{Downpour, Shower},
     geometry::hash,
-    precipitation::reach::Shelter,
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, vec2, vec3};
 
-pub(crate) const MAX_PRINTS: usize = 24;
 const SPEED_OF_SOUND: f32 = 343.0;
 
 /// Packed GPU weather uniforms appended at the tail of `Frame`.
@@ -23,15 +20,6 @@ pub struct StormFrame {
     pub bolt: [f32; 4],
     /// [puddle_fill (0..1), roof_flags, storm_dark (0..1), snow_rate (0..2)]
     pub sky: [f32; 4],
-    /// Contiguous active snow footprints: [x, z, yaw_rad, depth (0..1, 0 ends list)]
-    pub prints: [[f32; 4]; MAX_PRINTS],
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Track {
-    last: Vec2,
-    valid: bool,
-    side: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -220,9 +208,6 @@ pub(crate) struct WeatherState {
     pub storm_dark: f32,
     pub clock: f32,
     lightning: Lightning,
-    prints: [[f32; 4]; MAX_PRINTS],
-    print_count: usize,
-    tracks: [Track; 42],
 }
 
 impl Default for WeatherState {
@@ -235,9 +220,6 @@ impl Default for WeatherState {
             storm_dark: 0.0,
             clock: 0.0,
             lightning: Lightning::default(),
-            prints: [[0.0; 4]; MAX_PRINTS],
-            print_count: 0,
-            tracks: [Track::default(); 42],
         }
     }
 }
@@ -310,97 +292,6 @@ impl WeatherState {
         }
 
         self.lightning.step(storm, dt);
-
-        // Refill snow footprints gradually while snow falls or melts.
-        if self.print_count > 0 {
-            let refill = if snow_cover <= 0.04 {
-                1.8
-            } else if frozen {
-                0.0
-            } else {
-                0.014
-                    + active_snow * rate_scale.min(1.8) * 0.038
-                    + active_rain * rate_scale.min(1.8) * 0.22
-            };
-            let mut write = 0;
-            for read in 0..self.print_count {
-                let mut p = self.prints[read];
-                p[3] = (p[3] - refill * dt).min((snow_cover * 1.35).min(1.0));
-                if p[3] > 0.02 {
-                    self.prints[write] = p;
-                    write += 1;
-                }
-            }
-            self.prints[write..self.print_count].fill([0.0; 4]);
-            self.print_count = write;
-        }
-        if snow_cover <= 0.05 {
-            for t in &mut self.tracks {
-                t.valid = false;
-            }
-        }
-    }
-
-    /// Record outdoor footsteps into settled snow for the player (slot 0) and
-    /// walking guests (slots 1..).
-    pub fn record_step(
-        &mut self,
-        slot: usize,
-        pos: Vec2,
-        yaw: f32,
-        snow_cover: f32,
-        shelter: &Shelter,
-    ) {
-        if snow_cover <= 0.08 || slot >= self.tracks.len() || !shelter.floor_exposed(pos) {
-            if slot < self.tracks.len() {
-                self.tracks[slot].valid = false;
-            }
-            return;
-        }
-        let track = &mut self.tracks[slot];
-        if !track.valid {
-            track.last = pos;
-            track.valid = true;
-            if track.side == 0.0 {
-                track.side = 1.0;
-            }
-            return;
-        }
-        let delta = pos - track.last;
-        let d2 = delta.length_squared();
-        if d2 > 2.5 * 2.5 {
-            track.last = pos;
-            return;
-        }
-        if d2 < 0.40 * 0.40 {
-            return;
-        }
-        let heading = delta.normalize();
-        let right = vec2(-heading.y, heading.x);
-        let side = track.side;
-        track.side = -side;
-        track.last = pos;
-        let foot = pos + right * (side * 0.11);
-        let angle = if delta.length_squared() > 1e-4 {
-            heading.x.atan2(heading.y)
-        } else {
-            yaw
-        };
-        let entry = [foot.x, foot.y, angle, (snow_cover * 1.25).clamp(0.25, 1.0)];
-        if self.print_count < MAX_PRINTS {
-            self.prints[self.print_count] = entry;
-            self.print_count += 1;
-        } else {
-            self.prints.copy_within(1..MAX_PRINTS, 0);
-            self.prints[MAX_PRINTS - 1] = entry;
-        }
-    }
-
-    /// Clear tracking for a slot that is airborne, dead, or absent.
-    pub fn reset_track(&mut self, slot: usize) {
-        if slot < self.tracks.len() {
-            self.tracks[slot].valid = false;
-        }
     }
 
     /// Ready audio hook: returns `(elapsed_seconds, intensity)` once a
@@ -425,13 +316,7 @@ impl WeatherState {
         StormFrame {
             state: [self.wetness, self.rain_rate, gust.x, gust.y],
             bolt: self.lightning.sample(dt),
-            sky: [
-                self.puddle_fill,
-                roof_flags,
-                self.storm_dark,
-                self.snow_rate,
-            ],
-            prints: self.prints,
+            sky: [self.puddle_fill, roof_flags, self.storm_dark, self.snow_rate],
         }
     }
 }
@@ -514,35 +399,5 @@ mod tests {
         };
         assert_eq!(s.frame(&dry, 0.0, 0.0), StormFrame::default());
         assert_eq!(gust_vector(&dry, 3.5), Vec2::ZERO);
-    }
-
-    #[test]
-    fn outdoor_snow_footprints_persist_and_gradually_refill() {
-        let mut h = crate::hotel::Hotel::default();
-        h.uncovered = Some([-23.5, -16.8, 23.5, -8.05]);
-        let shelter = Shelter::new(&h);
-        let mut s = WeatherState::default();
-        let snow = Shower {
-            kind: Downpour::Snow,
-            density: 1.0,
-            ..Default::default()
-        };
-        // Indoors produces no footprints; walking outdoors on the terrace does.
-        s.record_step(0, vec2(0.0, 0.0), 0.0, 0.6, &shelter);
-        s.record_step(0, vec2(0.0, 1.0), 0.0, 0.6, &shelter);
-        assert_eq!(s.prints[0][3], 0.0);
-
-        s.record_step(0, vec2(0.0, -12.0), 0.0, 0.6, &shelter);
-        s.record_step(0, vec2(0.0, -12.8), 0.0, 0.6, &shelter);
-        let initial_depth = s.prints[0][3];
-        assert!(
-            initial_depth > 0.5,
-            "expected print depth, got {initial_depth}"
-        );
-
-        for _ in 0..90 {
-            s.step(&snow, 0.4, 0.6, 1.0, 1.0 / 30.0);
-        }
-        assert!(s.prints[0][3] < initial_depth && s.prints[0][3] > 0.1);
     }
 }
