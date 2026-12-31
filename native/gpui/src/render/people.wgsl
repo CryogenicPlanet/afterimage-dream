@@ -152,24 +152,27 @@ fn seams(local:vec3f,uv:vec2f,height:f32,sleeve:f32,pixel:f32)->vec3f {
     let coat=smoothstep(.5,.35,sleeve)*behind;
     // Over the shoulder from the collar to the sleeve.
     let yoke=smoothstep(.5,.35,sleeve)*smoothstep(.80,.815,y)*smoothstep(.05,.07,x);
-    let grade=max(length(vec2f(dpdx(sleeve),dpdy(sleeve))),1e-5);
-    let into=(sleeve-.5)*pixel/grade;
+    // The armhole is cut nearly flat, square to the arm, and a little further
+    // in over the chest and the shoulder blade.
+    let down=.852-y;
+    let scoop=.30*down*exp(-down*down*170.)*height;
+    let into=x-(.1010*height-.13*(local.y-.812*height)-.09*local.z-scoop);
     let shoulder=smoothstep(.70,.74,y);
     let off=vec4f(local.x,x-side,local.z+.012,into);
     let there=vec4f(coat,coat*smoothstep(1.,.96,t),yoke,shoulder);
-    let wide=.0011+.7*pixel;
-    let line=exp(-off*off/(wide*wide))*there*(.0011/wide);
+    let wide=.0009+.7*pixel;
+    let line=exp(-off*off/(wide*wide))*there*(.0009/wide)*vec4f(1.,1.,1.,.6);
     // Cloth is drawn up a little on both sides of the stitches.
     let near=exp(-off*off/.00012)*there;
     let pucker=fibres(vec2f(local.y*95.,7.*x))-.35;
     // A set-in sleeve is fuller than the hole it is sewn into.
-    let head=smoothstep(.0,.007,into)*exp(-max(into,0.)*38.)*shoulder*smoothstep(.75,.80,y);
+    let head=smoothstep(-.002,.012,into)*exp(-max(into,0.)*30.)*shoulder*smoothstep(.75,.80,y);
     // It pulls at the back and chest below the arm.
     let pit=vec2f(x-.150,local.y-.745*height);
     let r=length(pit);
     let drag=fibres(vec2f(atan2(pit.y,pit.x)*3.1+sign(local.x)*3.+uv.x,r*5.+11.))*smoothstep(.015,.06,r)*exp(-r*7.);
     // The sleeve stands out over the armhole and shades the coat beside it.
-    let under=.34*exp(-into*into/.00016)*step(into,0.)*shoulder;
+    let under=.26*exp(-into*into/.00030)*smoothstep(.004,-.004,into)*shoulder;
     return vec3f(dot(near,vec4f(.0011,.0011,.0009,.0007))*pucker+.0030*head+.0125*drag
         -.0013*dot(line,vec4f(1.)),saturate(dot(line,vec4f(1.))),under);
 }

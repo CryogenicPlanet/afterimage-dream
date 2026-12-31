@@ -167,8 +167,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let reflected=f.fabric.w>0. && p.y>f.fabric.w*.5 && p.y<f.fabric.w+.25 &&
         abs(p.x)<10.4 && abs(p.z-.5)<8.95;
     var ray=traced_light(v.clip);
-    // The rays meet a solid body where a skirt folds back to show its inside.
-    let lining=person && style==23u && dot(v.n,view)<-.05*length(v.n);
+    // The rays meet a solid body where a skirt or an armpit shows its inside.
+    let lining=person && (style==23u || style==25u || style==29u) && dot(v.n,view)<-.05*length(v.n);
     if lining {ray.share=0.;}
     var lamp=vec4f(0.);
     var direction=vec3f(0.);
