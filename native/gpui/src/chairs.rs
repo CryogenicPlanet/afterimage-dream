@@ -159,7 +159,9 @@ impl Hotel {
             })
             .collect();
         for (id, base_pos) in chairs {
-            let Some((table, &tpos)) = TABLES
+            let Some((table, &tpos)) = self
+                .spots
+                .tables
                 .iter()
                 .enumerate()
                 .min_by(|(_, a), (_, b)| {

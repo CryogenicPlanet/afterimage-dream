@@ -2,12 +2,15 @@
 //! its own places, and whatever it leaves empty doesn't happen there.
 use crate::{
     data::{KITCHEN, NAMES, SUITES},
+    hotel::TABLES,
     wardrobe::CAST,
 };
 use glam::{Vec2, vec2};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Spots {
+    /// Middles of the dinner tables, where they are built.
+    pub(crate) tables: &'static [Vec2],
     /// Middles of the conversations, for three guests each.
     pub(crate) groups: &'static [Vec2],
     /// Chairs pulled out from the tables, as table and chair around it. The
@@ -34,6 +37,7 @@ pub(crate) struct Spots {
 }
 
 pub(crate) const HOTEL: Spots = Spots {
+    tables: &TABLES,
     groups: &[
         vec2(-3.2, 5.95),
         vec2(3.1, 5.3),

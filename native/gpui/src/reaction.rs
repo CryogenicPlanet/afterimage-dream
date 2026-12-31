@@ -4,7 +4,6 @@ use crate::{
     data::{heading, xz},
     game::{DT, Game},
     geometry::hash,
-    hotel::TABLES,
     wardrobe::{CAST, smooth},
 };
 use glam::{Vec2, Vec3, Vec3Swizzles};
@@ -1122,10 +1121,11 @@ impl Game {
         // Strategy 1: crouch behind the far side of a ballroom banquet table.
         let try_tables = self.set.room().is_none() && (roll < 0.38 || i == 0 || i == 1);
         if try_tables {
-            let mut order = [0usize, 1, 2, 3];
+            let tables = self.hotel.spots.tables;
+            let mut order: Vec<usize> = (0..tables.len()).collect();
             order.sort_by(|&a, &b| {
                 let score = |idx: usize| {
-                    let t = TABLES[idx];
+                    let t = tables[idx];
                     let td = t.distance(at);
                     t.distance(pos) + if td < 5.0 { 12. } else { 0. }
                         - if (t - at).dot(pos - at) > 0. { 2.5 } else { 0. }
@@ -1133,7 +1133,7 @@ impl Game {
                 score(a).total_cmp(&score(b))
             });
             for idx in order {
-                let table = TABLES[idx];
+                let table = tables[idx];
                 if table.distance(at) < 4.2 {
                     continue;
                 }

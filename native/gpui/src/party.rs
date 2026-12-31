@@ -7,7 +7,7 @@ use crate::{
     data::{Gesture, Mood, NAMES, bearing, heading, xz},
     game::{DT, Game, clearance},
     geometry::hash,
-    hotel::{Hotel, TABLES, spots::Spots},
+    hotel::{Hotel, spots::Spots},
     navigation::Routes,
     wardrobe::{CAST, model_id},
 };
@@ -59,6 +59,7 @@ pub(crate) fn initial_chair_pull(
 pub(crate) struct ChairSlot {
     pub(crate) fixture_id: String,
     pub(crate) table: usize,
+    pub(crate) table_pos: Vec2,
     pub(crate) seat_i: usize,
     pub(crate) base_pos: Vec2,
     pub(crate) base_yaw: f32,
@@ -340,7 +341,8 @@ impl Game {
         let mut slots = Vec::with_capacity(raw.len());
         for c in raw {
             // Match each fixture chair to its nearest round table.
-            let Some((table, &tpos)) = TABLES
+            let Some((table, &tpos)) = spots
+                .tables
                 .iter()
                 .enumerate()
                 .min_by(|(_, a), (_, b)| {
@@ -365,6 +367,7 @@ impl Game {
             slots.push(ChairSlot {
                 fixture_id: c.id,
                 table,
+                table_pos: tpos,
                 seat_i,
                 base_pos: c.base_pos,
                 base_yaw: c.base_yaw,
@@ -397,7 +400,7 @@ impl Game {
             })
         });
 
-        let mut table_occupants: [Vec<usize>; 4] = Default::default();
+        let mut table_occupants = vec![Vec::new(); spots.tables.len()];
         let mut claims: [Option<SeatClaim>; CAST] = [None; CAST];
 
         for &(table, seat_i) in spots.seats {
@@ -1083,6 +1086,7 @@ impl Game {
         let slot_seat_pos = self.party.chairs[claim.slot].seat_pos;
         let slot_seat_yaw = self.party.chairs[claim.slot].seat_yaw;
         let slot_table = self.party.chairs[claim.slot].table;
+        let slot_table_pos = self.party.chairs[claim.slot].table_pos;
         let slot_seat_i = self.party.chairs[claim.slot].seat_i;
         let urgent = self.mood.fire
             || self.hunted()
@@ -1107,7 +1111,7 @@ impl Game {
                             j == i || !self.alive(j) || other.pos.distance(q) > 0.58
                         })
                 };
-                let landing = stand_spot_candidates(slot_seat_pos, TABLES[slot_table], side_pref)
+                let landing = stand_spot_candidates(slot_seat_pos, slot_table_pos, side_pref)
                     .into_iter()
                     .find(|&q| unoccupied(q) && self.nav.approach(q, Vec2::ZERO).is_some())
                     .or_else(|| {
@@ -1215,7 +1219,7 @@ impl Game {
         let cue = self.party.cues[i];
         let target = regard
             .or(cue.look)
-            .or_else(|| Some(xz(TABLES[slot_table], 1.18)));
+            .or_else(|| Some(xz(slot_table_pos, 1.18)));
         if let Some(look) = target {
             a.look_at = look;
         }
@@ -1241,7 +1245,7 @@ impl Game {
         let mut assigned = [false; CAST];
 
         // A. Seated table groups (plus any standing guest lingering right by that table).
-        for (table_idx, &tpos) in TABLES.iter().enumerate() {
+        for (table_idx, &tpos) in self.hotel.spots.tables.iter().enumerate() {
             let mut members = Vec::new();
             for i in 0..CAST {
                 if !self.alive(i) || self.people[i].frozen() || self.party.is_waiter(i) {
@@ -1753,7 +1757,7 @@ mod tests {
             .unwrap();
         let seat_pos = g.people[guest].pos;
         let slot = &g.party.chairs[g.party.claims[guest].unwrap().slot];
-        let out = (seat_pos - TABLES[slot.table]).normalize_or(Vec2::Y);
+        let out = (seat_pos - slot.table_pos).normalize_or(Vec2::Y);
         // Raycast targeting from the open side hits the seated guest right on
         // their chair at seated torso height without shooting through the backrest.
         let eye = xz(seat_pos + out.perp() * 1.6, 1.05);
