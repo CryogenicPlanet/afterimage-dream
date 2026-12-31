@@ -302,6 +302,10 @@ pub struct Pipelines {
     pub shadow_decal: ReadyPipeline,
     pub pane_alpha: [ReadyPipeline; 2],
     pub crystal_alpha: ReadyPipeline,
+    pub flame_alpha: ReadyPipeline,
+    pub scorch_alpha: ReadyPipeline,
+    pub fire_smoke_alpha: ReadyPipeline,
+    pub surface_fire_alpha: ReadyPipeline,
     pub spillway: ReadyPipeline,
     pub town_paths: BindGroupLayout,
     pub town_life: ReadyPipeline,
@@ -1112,7 +1116,11 @@ const SKIN_DEPTH_CLIPPED: usize = 70;
 const SKIN_STRIDE_SOLID: usize = 71;
 const SKIN_SOLID_0: usize = 72;
 const SKIN_SOLID_1: usize = 73;
-const RENDER_SPEC_COUNT: usize = 74;
+const FLAME_ALPHA: usize = 74;
+const SCORCH_ALPHA: usize = 75;
+const FIRE_SMOKE_ALPHA: usize = 76;
+const SURFACE_FIRE_ALPHA: usize = 77;
+const RENDER_SPEC_COUNT: usize = 78;
 
 fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize, PipeSpec, bool)> {
     let world_spec = |vs, fs, bindings, vertices, blend, writes, lamps, core| PipeSpec {
@@ -1571,6 +1579,26 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
         (CLIPPED_1, room("clippedPixel", true, false), false),
         (OPAQUE_1, room("opaquePixel", true, false), false),
         (ALPHA_1, alpha_spec("roomPixel", true, false), false),
+        (
+            FLAME_ALPHA,
+            alpha_spec("flameAlphaPixel", false, true),
+            false,
+        ),
+        (
+            SCORCH_ALPHA,
+            alpha_spec("scorchAlphaPixel", false, true),
+            false,
+        ),
+        (
+            FIRE_SMOKE_ALPHA,
+            alpha_spec("fireSmokePixel", false, true),
+            false,
+        ),
+        (
+            SURFACE_FIRE_ALPHA,
+            alpha_spec("surfaceFirePixel", false, true),
+            false,
+        ),
     ]
 }
 
@@ -2109,6 +2137,10 @@ impl Pipelines {
             shadow_decal: take_ready(SHADOW_DECAL),
             pane_alpha: [take_ready(PANE_ALPHA_0), take_ready(PANE_ALPHA_1)],
             crystal_alpha: take_ready(CRYSTAL_ALPHA),
+            flame_alpha: take_ready(FLAME_ALPHA),
+            scorch_alpha: take_ready(SCORCH_ALPHA),
+            fire_smoke_alpha: take_ready(FIRE_SMOKE_ALPHA),
+            surface_fire_alpha: take_ready(SURFACE_FIRE_ALPHA),
             spillway: take_ready(SPILLWAY),
             town_paths,
             town_life: take_ready(TOWN_LIFE),
@@ -2332,6 +2364,27 @@ mod tests {
         assert!(!crystal_alpha.contains("fn radiance("));
         assert!(!crystal_alpha.contains("fn incident("));
         assert!(!crystal_alpha.contains("fn interior("));
+
+        for (name, max_bytes) in [
+            ("flameAlphaPixel", 22000usize),
+            ("scorchAlphaPixel", 18000usize),
+            ("fireSmokePixel", 24000usize),
+            ("surfaceFirePixel", 24000usize),
+        ] {
+            let emitted = emit_world_fragment(&lib, name, false, true);
+            assert!(!emitted.contains("fn radiance("), "{name} pulled radiance");
+            assert!(
+                !emitted.contains("fn roomRadiance("),
+                "{name} pulled roomRadiance"
+            );
+            assert!(!emitted.contains("fn glaze("), "{name} pulled glaze");
+            assert!(!emitted.contains("fn interior("), "{name} pulled interior");
+            assert!(
+                emitted.len() < max_bytes,
+                "{name} too large: {} (limit {max_bytes})",
+                emitted.len()
+            );
+        }
 
         let covered = emit_world_fragment(&lib, "coveredPixel", false, false);
         assert!(!covered.contains("fn vista_light("));

@@ -33,7 +33,10 @@ impl Receivers {
             // Keep the aqueduct (waterloop_floor), nonstandard materials,
             // and any independently animated receivers on the full path.
             let style = i.params[3].round_ties_even();
-            if i.motion[3] == -2. || matches!(style as u32, 36 | 311) {
+            let style_id = style as i32;
+            if matches!(style_id, 36 | 311)
+                || (i.motion[3] == -2. && !matches!(style_id, 32 | 49 | 185..=193))
+            {
                 self.unknown = true;
             }
             if i.params[0] < 0. || style != 1. {
@@ -382,7 +385,10 @@ pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -
 /// (6 mm and 17 mm cells) for heavy rigid scene props without authored coarse
 /// meshes, returning `(feature_radius, levels)` so transitions occur below
 /// ~0.5 px vertex error.
-pub(super) fn simplify_mesh_stand_ins(vertices: &[Vertex], indices: &[u32]) -> (f32, Vec<Vec<u32>>) {
+pub(super) fn simplify_mesh_stand_ins(
+    vertices: &[Vertex],
+    indices: &[u32],
+) -> (f32, Vec<Vec<u32>>) {
     let mut levels = Vec::new();
     if let Some(l1) = simplify_mesh_impl(vertices, indices, 4_500, &[0.006], 0.80, 0.78, true) {
         let l2 = simplify_mesh_impl(vertices, indices, 4_500, &[0.017], 0.72, 0.55, true)
@@ -618,6 +624,24 @@ mod tests {
             floor(&crossing, vec2(1131., 707.), [&room, &other]),
             Some([0, 0, 1131, 707])
         );
+    }
+
+    #[test]
+    fn ceiling_smoke_keeps_tight_floor_and_skips_waterline() {
+        let mut room = Receivers::default();
+        let mut foreground = Receivers::default();
+        let v = view(1.3, 0.);
+        room.add(Shape::Block, &[slab(0.)], true, false);
+        let mut smoke = slab(0.);
+        smoke.params = [4., 0., 0., 185.];
+        smoke.motion = [0., 7.28, 0., -2.];
+        foreground.add(Shape::Plane, &[smoke], false, false);
+        assert_eq!(floor(&v, vec2(1131., 707.), [&room, &foreground]), None);
+        let river = [Bounds {
+            center: vec3(0., -10., -40.),
+            extent: vec3(20., 1., 10.),
+        }];
+        assert!(!water(&v, [&room, &foreground], &river));
     }
 
     #[test]

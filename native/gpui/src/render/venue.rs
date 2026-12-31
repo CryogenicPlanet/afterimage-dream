@@ -1216,7 +1216,7 @@ impl Instances {
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
         floor: Option<FloorFilter>,
-        pipes: [&gpu::RenderPipeline; 6],
+        pipes: [&gpu::RenderPipeline; 10],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start >= self.draws.len() {
@@ -1370,7 +1370,10 @@ impl Joints {
     /// Whether the wearer's own eyes see any of it. Their head never shows, and
     /// when they look straight ahead nor does the rest.
     pub fn in_own_view(&self, bones: &[Mat4; PALETTE], frustum: &Frustum) -> bool {
-        let mut body = self.0.iter().filter(|(j, _)| !matches!(j, 25 | 26) && *j < BONES);
+        let mut body = self
+            .0
+            .iter()
+            .filter(|(j, _)| !matches!(j, 25 | 26) && *j < BONES);
         self.0.is_empty() || body.any(|&(j, b)| b.transformed(bones[j]).intersects(&frustum.planes))
     }
 
