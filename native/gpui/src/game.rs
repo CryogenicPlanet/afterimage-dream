@@ -23,6 +23,7 @@ use std::{
 };
 
 mod body;
+mod bump;
 mod optics;
 mod poses;
 pub(crate) mod regard;
@@ -937,6 +938,10 @@ impl Game {
         } else {
             0.
         };
+        let lost = before + delta - self.camera.p;
+        if passages == self.crossings && lost.length() > 0.35 * delta.length() {
+            self.bump(lost);
+        }
         let ground = self.nav.step_floor(self.camera.p, foot);
         if self.feet < ground {
             self.feet = ground.min(self.headroom(self.camera.p).max(0.));
@@ -1516,6 +1521,7 @@ impl Game {
                             resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
                         }));
             a.gait += (move_weight - a.gait) * (DT * 13.);
+            a.pump_arms(i);
             a.social += ((social as i32) as f32 - a.social) * (DT * 4.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
             a.dance += ((a.solo && !walking) as i32 as f32 - a.dance) * (DT * 9.);

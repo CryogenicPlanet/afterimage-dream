@@ -466,6 +466,9 @@ impl Body {
         })
     }
 
+    pub(crate) fn velocity(&self) -> Vec2 {
+        self.velocity
+    }
     pub(crate) fn grounded(&self) -> bool {
         self.airborne == 0.
     }

@@ -239,6 +239,8 @@ pub struct Motion {
     /// Metres a second over the floor, and the push that is changing it.
     pub speed: f32,
     pub push: f32,
+    /// How far the arms have gone over from a walk to a run.
+    pub pump: f32,
     pub(crate) pivot: pivot::Pivot,
     pub gait: f32,
     pub seated: f32,

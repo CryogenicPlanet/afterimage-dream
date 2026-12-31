@@ -366,6 +366,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         if finish.y==3. || finish.y==4. {p=parted(p);}
     }
     if style==118u {p=guttered(p,uv.y,f.eye_time.w);}
+    if style==150u {p=sloshed(p,local,m);}
     if style==148u {p=parted(p);}
     if (style==113u || style==114u) && m[3].y>-.01 && m[3].y<.05 && dot(c0.xyz,c0.xyz)<.004 {
         p=strewn(p,m[3].xyz,f.eye_time.w);
