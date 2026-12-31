@@ -10,7 +10,7 @@ use crate::{
     bridge::Company,
     data::{MISSIONS, Resources},
     game::{Channel, Game, Input, Mode},
-    graphics::{FrameMeter, Graphics, PrefsStore},
+    graphics::{FrameGovernor, FrameMeter, Graphics, PrefsStore},
     hud,
     journal::{Journal, runs_dir},
     present::{Display, DrawOutcome, Pointer, SceneStamp},
@@ -54,6 +54,8 @@ pub struct Host {
     career: crate::mastery::Career,
     graphics_menu: graphics::Menu,
     frame_meter: FrameMeter,
+    governor: Option<FrameGovernor>,
+    governor_last: Instant,
     restore: bool,
     last: Instant,
     scene_generation: u64,
@@ -112,6 +114,12 @@ impl Host {
             career,
             graphics_menu: graphics::Menu::with_notice(loaded.warning),
             frame_meter: FrameMeter::new(),
+            governor: std::env::var("VOWS_ADAPTIVE_FPS")
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|fps| fps.is_finite() && *fps >= 15.0)
+                .map(|fps| FrameGovernor::new(graphics, 1000.0 / fps.clamp(20.0, 120.0))),
+            governor_last: Instant::now(),
             restore: false,
             last: Instant::now(),
             scene_generation: 0,
@@ -744,6 +752,16 @@ impl Render for Host {
                         let draw_end = Instant::now();
                         let draw_ms = draw_end.duration_since(draw_start).as_secs_f32() * 1000.;
                         self.frame_meter.record(draw_end, draw_ms, running);
+                        let gov_dt = draw_end
+                            .saturating_duration_since(self.governor_last)
+                            .as_secs_f32();
+                        self.governor_last = draw_end;
+                        if let Some(gov) = &mut self.governor
+                            && let Some(adapted) = gov.update(self.frame_meter.snapshot(), gov_dt)
+                        {
+                            display.set_graphics(adapted);
+                            self.frame_meter.reset_cadence();
+                        }
                     }
                     let base = invitation.unwrap_or_else(|| {
                         hud::overlay(

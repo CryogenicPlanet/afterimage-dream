@@ -185,7 +185,11 @@ Measured on the same Apple M1 Pro (Metal) after the initial lighting/material pa
   - Energy-conserving GGX + Hammon height-correlated Smith + roughness-attenuated Schlick Fresnel + coarse normal-derivative geometric specular AA for marble, brass, lacquered wood, and furnishings (`!person && rough < 0.78`, skipped on `floor` reflections).
   - Corneal refractive iris caustics (concave opposite-side stroma glow) and subtle lower-lid tear meniscus catchlight in `eyeball()`/`cornea`.
   - Jimenez colored multi-bounce contact AO with emissive protection in `film()` (prevents grey AO halos on chandeliers/bulbs while bouncing rich surface pigment into velvet, wood, marble, and skin crevices).
-- **Verification:** `rustfmt --edition 2024`, `cargo clippy --locked --all-targets -- -D warnings`, all **1,205 release tests** (`0 failed`), native-res visual inspection (`dance`, `mira`, `reflection`, `archive`, `table`), and strict `codesign`/`plutil` bundle verification passed. Ad-hoc signed executable SHA-256: `7b0361d1dd0ace294197d7f5a0df94c73766ad63135d8901015190874a5028ae`.
+- **Terminus-inspired optics & adaptive governor (`src/render/film.wgsl`, `src/graphics.rs`, `src/host.rs`, `src/host/graphics.rs`):**
+  - Replaced `shaft()`'s 8-step handheld beam raymarch with closed-form `atan` analytical cone scattering (adapted from Terminus `src/fx/atmosphere.ts`).
+  - Upgraded `contact()` to a 6+6 dual-radius contact-grounding pattern and `clear_edges()` from a 9-tap RGB filter to a 4-tap `vec4f` depth-aware cross-bilateral upsample (covering both beam RGB and contact AO alpha across silhouettes at 2.25× fewer taps).
+  - Added opt-in `FrameGovernor` (`VOWS_ADAPTIVE_FPS=<fps>`, adapted from Terminus `src/quality.ts`) with fast <900 ms stutter rescue and exponential backoff recovery, backed by unit tests.
+- **Verification:** `rustfmt --edition 2024`, `cargo clippy --locked --all-targets -- -D warnings`, all **1,206 release tests** (`0 failed`), native-res visual inspection (`dance`, `mira`, `reflection`, `archive`, `table`), and strict `codesign`/`plutil` bundle verification passed. Ad-hoc signed executable SHA-256: `0530544637e4c12f669526aa5d8011b8a6f0f585dee745eff61151436a15dbd3`.
 
 ## FTLC on this Mac
 

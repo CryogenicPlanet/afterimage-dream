@@ -103,6 +103,9 @@ impl Host {
             display.set_graphics(next);
         }
         if render_changed {
+            if let Some(gov) = &mut self.governor {
+                gov.set_ceiling(next);
+            }
             self.frame_meter.reset_cadence();
         }
         self.graphics_menu.notice = match self.prefs.save(next) {

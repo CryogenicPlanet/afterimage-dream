@@ -238,20 +238,38 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
     let radius=clamp(.16*camera.screen.z*camera.screen.y/(dist+.1),4.,53.);
     var dir=vec2f(cos(angle),sin(angle));
     let spiral=mat2x2f(vec2f(-.7373688,.6754903),vec2f(-.6754903,-.7373688));
-    var occlusion=0.;
+    // Dual-radius contact grounding (inspired by Terminus optics.ts):
+    // 6 tightened inner taps ground shoes, tripods and furniture feet crisply;
+    // 6 outer taps provide smooth noise-floored room crevice fill.
+    var inner_occ=0.;
+    var outer_occ=0.;
     for(var j=0;j<12;j++){
-        let r=.074+.925*f32(j)/11.;
-        let o=dir*max(1.7,radius*r*r)*step_xy;
+        let inner=j<6;
+        let t=select(f32(j-6)/5.,f32(j)/5.,inner);
+        let r=select(.46+.54*t,.08+.38*t,inner);
+        let o=dir*max(1.5,radius*r*r)*step_xy;
         let delta=point(uv+o)-p;
         let len=length(delta);
-        let elevation=max(0.,(dot(normal,delta)-.0025)/(len+.001)-.11);
-        occlusion+=elevation*(1.-smoothstep(.083,.36,len));
+        let elevation=max(0.,(dot(normal,delta)-.0022)/(len+.001)-.10);
+        if inner {
+            inner_occ+=elevation*(1.-smoothstep(.045,.20,len));
+        } else {
+            outer_occ+=elevation*(1.-smoothstep(.095,.38,len));
+        }
         dir=spiral*dir;
     }
-    return clamp(1.-occlusion*.166,.36,1.);
+    let occlusion=inner_occ*.62+max(outer_occ-.04,0.)*.46;
+    return clamp(1.-occlusion*.29,.36,1.);
 }
-// Integrate haze only between the two intersections with the lamp's
-// cone. Depth ends a ray at a sleeve or wall before the intended target.
+// Closed-form analytical cone scattering (inspired by Terminus atmosphere.ts):
+// integrates 1/(0.12 + w^2) analytically via atan over two halves of [near, far]
+// weighted by the radial beam profile, eliminating raymarch stepping artifacts.
+fn shaft_profile(m:vec3f,n:vec3f,z:f32,c:f32,s2:f32,t:f32)->f32 {
+    let r=m+t*n;
+    let w=z+t*c;
+    let d2=dot(r,r)/max(.000001,w*w*s2);
+    return (1.-smoothstep(.36,1.,d2))*(.23+.77*exp(-6.*d2));
+}
 fn shaft(p:vec3f)->vec3f {
     let eye=camera.eye_time.xyz;
     let dir=normalize(p-eye);
@@ -278,17 +296,16 @@ fn shaft(p:vec3f)->vec3f {
     let near=t0+u/max(h-b0,1e-7);
     let far=min(limit,select(limit,t0+(h-b0)/max(a,1e-7),a>1e-7));
     if far<=near {return vec3f(0.);}
-    let step=(far-near)/8.;
-    var mass=0.;
-    for(var i=0u;i<8u;i++) {
-        let t=near+step*(f32(i)+.5);
-        let r=m+t*n;
-        let w=z+t*c;
-        let d2=dot(r,r)/max(.000001,w*w*s2);
-        let density=(1.-smoothstep(.36,1.,d2))*(.23+.77*exp(-6.*d2));
-        mass+=density/(.12+w*w);
-    }
-    return camera.spots[0].colour.rgb*(mass*step*.044);
+    let mid=.5*(near+far);
+    // Exact closed-form integral of dt / (0.12 + (z + c*t)^2) over each half.
+    const INV_CORE=2.8867513; // 1 / sqrt(0.12)
+    let a0=atan((z+near*c)*INV_CORE);
+    let a1=atan((z+mid*c)*INV_CORE);
+    let a2=atan((z+far*c)*INV_CORE);
+    let d0=shaft_profile(m,n,z,c,s2,mix(near,mid,.5));
+    let d1=shaft_profile(m,n,z,c,s2,mix(mid,far,.5));
+    let mass=(max(a1-a0,0.)*d0+max(a2-a1,0.)*d1)*(INV_CORE/c);
+    return camera.spots[0].colour.rgb*(mass*.044);
 }
 
 @fragment fn air(v:Vertex)->@location(0) vec4f{
@@ -367,28 +384,31 @@ fn print_film(c:vec3f)->vec3f {
     let shade=vec3f(.0,.00074,.0023)*toe;
     return mix(vec3f(lx),x,1.028)+shade;
 }
-// The air is half size. A bright beam behind a dark shoulder would show
-// its blocks, so gather only neighbours at this pixel's own distance. The
-// same nine texels average the dithered march over its noise pattern.
-fn clear_edges(uv:vec2f)->vec3f {
+// 4-tap depth-aware cross-bilateral upsample of half-size room_air (both
+// volumetric beam RGB and contact AO alpha), preventing dark AO halos and
+// blocky beam edges across foreground silhouettes at 2.25x lower cost.
+fn clear_edges(uv:vec2f)->vec4f {
     let size=vec2f(textureDimensions(room_air));
     let last=vec2i(textureDimensions(room_air))-1;
     let full=vec2i(textureDimensions(surfaces))-1;
-    // The projection's last row alone turns a depth into metres.
     let lens=vec2f(camera.inv[2].w,camera.inv[3].w);
     let here=lens.x*textureLoad(surfaces,clamp(vec2i(uv*camera.screen.xy),vec2i(0),full),0)+lens.y;
     let at=uv*size-.5;
-    let base=vec2i(round(at));
+    let base=vec2i(floor(at));
+    let f=fract(at);
     var total=vec4f(0.);
-    for(var j=0;j<9;j++) {
-        let texel=clamp(base+vec2i(j%3,j/3)-1,vec2i(0),last);
+    var wsum=0.;
+    for(var j=0;j<4;j++) {
+        let off=vec2i(j&1,j>>1);
+        let texel=clamp(base+off,vec2i(0),last);
         let pixel=clamp(vec2i((vec2f(texel)+.5)/size*camera.screen.xy),vec2i(0),full);
         let there=lens.x*textureLoad(surfaces,pixel,0)+lens.y;
-        let o=vec2f(texel)-at;
-        let weight=exp2(-.9*dot(o,o)-30.*abs(1.-here/there))+1e-5;
-        total+=vec4f(textureLoad(room_air,texel,0).rgb*weight,weight);
+        let bil=mix(1.-f.x,f.x,f32(off.x))*mix(1.-f.y,f.y,f32(off.y));
+        let weight=bil*exp2(-28.*abs(1.-here/there))+1e-5;
+        total+=textureLoad(room_air,texel,0)*weight;
+        wsum+=weight;
     }
-    return total.rgb/total.a;
+    return total/wsum;
 }
 // Linear print space. A traveller keeps the same silhouette and animation
 // in every process. The two diagonal pairs are already sampled for AA.
@@ -525,7 +545,7 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
     }
     if need_coc {image=circle_of_confusion(uv,world_p,image,exposure.z);}
     var atmosphere=textureSampleLevel(room_air,bilinear,uv,0.);
-    if camera.spots[1].origin.w>0. {atmosphere=vec4f(clear_edges(uv),atmosphere.a);}
+    if camera.spots[1].origin.w>0. {atmosphere=clear_edges(uv);}
     // Jimenez colored multi-bounce contact AO with emissive protection:
     // keep chandeliers and bright highlights un-darkened while letting
     // velvet, wood, marble and skin crevices bounce warm surface pigment.

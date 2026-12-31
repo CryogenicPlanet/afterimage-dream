@@ -573,6 +573,110 @@ impl FrameMeter {
     }
 }
 
+/// Adaptive frame-time governor (inspired by Terminus's `src/quality.ts`).
+/// Steps down render scale and reflection tier quickly during sustained GPU
+/// spikes (e.g. multiple moving creations) and probes back up with exponential
+/// backoff once headroom returns, without ever exceeding the user's chosen cap.
+#[derive(Clone, Debug)]
+pub struct FrameGovernor {
+    target_ms: f32,
+    ceiling: Graphics,
+    level: u8,
+    over_budget_ms: f32,
+    under_budget_ms: f32,
+    backoff_s: f32,
+}
+
+impl FrameGovernor {
+    pub const MAX_LEVEL: u8 = 4;
+
+    pub const fn new(ceiling: Graphics, target_ms: f32) -> Self {
+        Self {
+            target_ms,
+            ceiling: ceiling.sanitized(),
+            level: 0,
+            over_budget_ms: 0.,
+            under_budget_ms: 0.,
+            backoff_s: 4.0,
+        }
+    }
+
+    #[cfg(test)]
+    pub const fn level(&self) -> u8 {
+        self.level
+    }
+
+    pub fn set_ceiling(&mut self, ceiling: Graphics) {
+        self.ceiling = ceiling.sanitized();
+        self.level = 0;
+        self.over_budget_ms = 0.;
+        self.under_budget_ms = 0.;
+        self.backoff_s = 4.0;
+    }
+
+    /// Effective graphics profile at the current governor level, never rising
+    /// above the user's selected ceiling or dropping below the safe floor.
+    pub fn effective(&self) -> Graphics {
+        let mut g = self.ceiling;
+        match self.level {
+            0 => {}
+            1 => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(10));
+            }
+            2 => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(20));
+                g.reflections = g.reflections.step(-1);
+            }
+            3 => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(30));
+                g.reflections = g.reflections.step(-1);
+                g.shadows = g.shadows.step(-1);
+            }
+            _ => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(40));
+                g.reflections = Quality::Low;
+                g.shadows = Quality::Low;
+            }
+        }
+        g.sanitized()
+    }
+
+    /// Feed a rolling `FrameSample` and elapsed wall-clock step in seconds.
+    /// Returns `Some(new_graphics)` whenever the effective tier changes.
+    pub fn update(&mut self, sample: FrameSample, dt_s: f32) -> Option<Graphics> {
+        if !sample.active || sample.samples < 12 || !dt_s.is_finite() || dt_s <= 0. {
+            return None;
+        }
+        let dt_ms = dt_s * 1000.0;
+        let high_water = self.target_ms * 1.15;
+        let low_water = self.target_ms * 0.78;
+        if sample.p95_ms > high_water || sample.avg_ms > self.target_ms * 1.05 {
+            self.over_budget_ms += dt_ms;
+            self.under_budget_ms = 0.;
+            // Fast stutter rescue (<900 ms) prevents sustained frame drops.
+            if self.over_budget_ms >= 850. && self.level < Self::MAX_LEVEL {
+                self.level += 1;
+                self.over_budget_ms = 0.;
+                self.backoff_s = (self.backoff_s * 1.75).min(30.0);
+                return Some(self.effective());
+            }
+        } else if sample.p95_ms < low_water && sample.avg_ms < low_water {
+            self.under_budget_ms += dt_ms;
+            self.over_budget_ms = 0.;
+            if self.under_budget_ms >= self.backoff_s * 1000.0 && self.level > 0 {
+                self.level -= 1;
+                self.under_budget_ms = 0.;
+                self.backoff_s = (self.backoff_s * 0.85).max(4.0);
+                return Some(self.effective());
+            }
+        } else {
+            self.over_budget_ms = (self.over_budget_ms - dt_ms * 0.5).max(0.);
+            self.under_budget_ms = (self.under_budget_ms - dt_ms * 0.5).max(0.);
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -762,5 +866,59 @@ mod tests {
 
         meter.reset_cadence();
         assert_eq!(meter.snapshot().samples, 0);
+    }
+
+    #[test]
+    fn frame_governor_rescues_stutter_and_recovers_with_backoff() {
+        let mut gov = FrameGovernor::new(Preset::High.graphics(), 33.33);
+        assert_eq!(gov.level(), 0);
+        assert_eq!(gov.effective(), Preset::High.graphics());
+
+        let spike = FrameSample {
+            avg_ms: 48.0,
+            p95_ms: 56.0,
+            fps: 20.8,
+            draw_ms: 46.0,
+            samples: 30,
+            active: true,
+        };
+        // Short blip (<850ms) does not drop quality prematurely.
+        assert!(gov.update(spike, 0.5).is_none());
+        assert_eq!(gov.level(), 0);
+
+        // Sustained spike (>850ms) triggers fast rescue step-down.
+        let rescued = gov.update(spike, 0.4).expect("should step down");
+        assert_eq!(gov.level(), 1);
+        assert_eq!(rescued.render_scale_percent, 90);
+        assert_eq!(rescued.reflections, Quality::High);
+
+        // Continued heavy load steps down reflections and scale further, clamping safely.
+        for _ in 0..8 {
+            let _ = gov.update(spike, 0.9);
+        }
+        assert_eq!(gov.level(), FrameGovernor::MAX_LEVEL);
+        let floor = gov.effective();
+        assert!(floor.render_scale_percent >= MIN_RENDER_SCALE_PERCENT);
+        assert_eq!(floor.reflections, Quality::Low);
+        assert_eq!(floor.shadows, Quality::Low);
+
+        // Headroom returning does not bounce immediately; waits for backoff window.
+        let smooth = FrameSample {
+            avg_ms: 21.0,
+            p95_ms: 23.0,
+            fps: 47.6,
+            draw_ms: 19.0,
+            samples: 30,
+            active: true,
+        };
+        assert!(gov.update(smooth, 2.0).is_none());
+        assert_eq!(gov.level(), FrameGovernor::MAX_LEVEL);
+
+        // Sustained headroom steps back up smoothly and never exceeds ceiling.
+        for _ in 0..10 {
+            let _ = gov.update(smooth, 35.0);
+        }
+        assert_eq!(gov.level(), 0);
+        assert_eq!(gov.effective(), Preset::High.graphics());
     }
 }
