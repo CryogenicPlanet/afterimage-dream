@@ -12,13 +12,15 @@ impl Game {
         let now = self.time();
         let props = self.mood.props.iter().filter(|p| p.asset == "dragon");
         let dragons: Vec<_> = props.map(|p| p.at()).collect();
-        for (i, p) in self.people.iter_mut().enumerate() {
-            if p.frozen() || p.fallen {
+        for i in 0..crate::wardrobe::CAST {
+            if self.people[i].frozen() || self.people[i].fallen {
                 continue;
             }
+            let hunting = self.active_hunter(i);
+            let p = &mut self.people[i];
             // Nobody shows quite as much as the next person.
             let own = 0.8 + 0.2 * hash(i * 37 + 5);
-            let anger = if p.hunter.is_some() {
+            let anger = if hunting {
                 1.
             } else {
                 0.85 * p.warning.max(p.shove)

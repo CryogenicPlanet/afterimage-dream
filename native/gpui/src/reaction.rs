@@ -11,6 +11,8 @@ use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
 
 /// How far away a live threat keeps fear armed for witnesses, in metres.
 pub(crate) const THREAT_RANGE: f32 = 25.;
+/// Distance inside which a live non-player threat outranks warning or hunting.
+pub(crate) const HUNT_THREAT_RANGE: f32 = 15.;
 /// Distance around a dragon where nobody lingers.
 pub(crate) const DRAGON_DANGER: f32 = 6.2;
 
@@ -122,6 +124,9 @@ pub(crate) struct Reaction {
     dragon: bool,
     /// True while a live threat remains within sight or 25 m.
     pub(crate) live: bool,
+    /// True when this fear comes from a non-player living/environmental threat
+    /// (dragon, threatening creature, open fire) that outranks hunting.
+    external_threat: bool,
     /// Guest has taken a table, corner or exit cover position.
     sheltered: bool,
     /// An external instruction took over this guest's route after onset.
@@ -132,6 +137,8 @@ pub(crate) struct Reaction {
     /// how far this guest has got in doing that and pointing the danger out.
     pub(crate) friend: Option<(usize, Vec3)>,
     pub(crate) point: f32,
+    /// Simulation time when this guest first raised an arm to point it out.
+    point_start: f32,
 }
 
 fn approach(x: &mut f32, goal: f32, rise: f32, fall: f32) {
@@ -153,6 +160,7 @@ impl Reaction {
         self.decided = true;
         self.fleeing = false;
         self.live = false;
+        self.external_threat = false;
         self.who = None;
         if !self.partner {
             self.loud = false;
@@ -469,18 +477,64 @@ impl Game {
         (out, n)
     }
 
+    /// Nearest live non-player threat (dragon, threatening creature, open fire)
+    /// within `HUNT_THREAT_RANGE` of guest `i` when visible or already feared.
+    pub(crate) fn hunt_threat(&self, i: usize) -> Option<(Vec3, f32)> {
+        let (threats, n) = self.live_threats();
+        if n == 0 {
+            return None;
+        }
+        let p = &self.people[i];
+        let pos = p.pos;
+        let eye = p.sight_point(1.56);
+        let already = p
+            .reaction
+            .is_some_and(|r| r.guard == 0. && r.live && r.external_threat);
+        let mut best: Option<(f32, Vec3, f32)> = None;
+        for &t in &threats[..n] {
+            if matches!(t.kind, ThreatKind::Gunman) {
+                continue;
+            }
+            let d = pos.distance(t.at.xz());
+            if d > HUNT_THREAT_RANGE {
+                continue;
+            }
+            if (already || self.sees_threat(eye, t)) && best.is_none_or(|(bd, _, _)| d < bd) {
+                best = Some((d, t.at, t.reach));
+            }
+        }
+        best.map(|(_, at, reach)| (at, reach))
+    }
+
+    /// True while a live non-player threat within 15 m or the guest's lingering
+    /// fear of one outranks warning or hunting the player.
+    pub(crate) fn threat_outranks_hunt(&self, i: usize) -> bool {
+        self.people[i]
+            .reaction
+            .is_some_and(|r| r.guard == 0. && r.external_threat)
+            || self.hunt_threat(i).is_some()
+    }
+
+    /// True when guest `i` is actively hunting/boxing rather than paused by fear
+    /// of a nearby living threat.
+    pub(crate) fn active_hunter(&self, i: usize) -> bool {
+        self.people[i].hunter.is_some() && !self.threat_outranks_hunt(i)
+    }
+
     /// Pulse a fresh recoil/flinch across witnesses when a dragon swoops, lunges, or roars.
     pub(crate) fn jolt_witnesses(&mut self, at: Vec3, radius: f32) {
         let now = self.time();
         let r2 = radius * radius;
         for i in 0..CAST {
+            if self.active_hunter(i) {
+                continue;
+            }
             let p = &mut self.people[i];
             if p.fallen
                 || !self.set.present[i]
                 || p.frozen()
                 || p.burning()
                 || p.collapse > 0.
-                || p.hunter.is_some()
                 || self.unrest.intercepted(i)
             {
                 continue;
@@ -524,6 +578,8 @@ impl Game {
             who: None,
             witnessed: false,
             friend: None,
+            point: 0.,
+            point_start: 0.,
             start,
             jolt: start,
             kneel: start,
@@ -534,6 +590,7 @@ impl Game {
             threat,
             dragon: true,
             live: true,
+            external_threat: true,
             sheltered: false,
             redirected: false,
             level: (1.15 - 0.015 * p.pos.distance(at.xz())).clamp(0.55, 1.),
@@ -567,7 +624,7 @@ impl Game {
                 || p.frozen()
                 || p.burning()
                 || p.collapse > 0.
-                || p.hunter.is_some()
+                || self.active_hunter(i)
                 || self.unrest.intercepted(i)
             {
                 continue;
@@ -631,6 +688,7 @@ impl Game {
                     if matches!(t.kind, ThreatKind::Dragon | ThreatKind::Creature | ThreatKind::Fire)
                     {
                         r.threat = r.threat.max(t.reach);
+                        r.external_threat = true;
                         r.loud = true;
                     }
                     r.level = r.level.max((1.15 - 0.015 * d).clamp(0.55, 1.));
@@ -716,6 +774,7 @@ impl Game {
                         fleeing,
                         threat: t.reach,
                         live: true,
+                        external_threat: true,
                         level: (1.1 - 0.02 * pos.distance(t.at.xz())).clamp(0.55, 1.),
                         hold,
                         route_epoch: p.epoch,
@@ -726,6 +785,7 @@ impl Game {
                     self.dread(i, t.at, t.reach);
                     if let Some(r) = &mut self.people[i].motion.reaction {
                         r.dragon = false;
+                        r.external_threat = false;
                     }
                 }
             }
@@ -778,8 +838,10 @@ impl Game {
             if fatal || threat > 0. {
                 p.shaken = now + SHAKEN;
             }
+            let active_hunt = self.active_hunter(i);
+            let p = &mut self.people[i];
             let r = p.motion.reaction.get_or_insert_default();
-            if p.hunter.is_none() && r.guard > 0. {
+            if !active_hunt && r.guard > 0. {
                 // A new alarm may interrupt the release after pursuit.
                 r.guard = 0.;
                 r.loud = false;
@@ -800,10 +862,12 @@ impl Game {
                 r.threat = threat;
                 r.dragon = false;
                 r.live = false;
+                r.external_threat = false;
                 r.sheltered = false;
                 r.redirected = false;
                 r.friend = None;
                 r.point = 0.;
+                r.point_start = 0.;
                 r.level = strength;
                 r.route_epoch = p.epoch;
             } else if pending {
@@ -880,7 +944,7 @@ impl Game {
             || self.at_chat(i)
             || self.set.working(i)
             || self.director.owns(i)
-            || p.hunter.is_some()
+            || self.active_hunter(i)
             || self.unrest.intercepted(i)
             || p.follow.is_some()
             || p.errand.is_some()
@@ -1009,6 +1073,7 @@ impl Game {
                 self.people[i].direct(vec![q], "Holding on to a friend", until);
             }
             r.friend = Some((j, xz(beside, self.people[j].floor + 1.22)));
+            r.point_start = 0.;
             r.hold = r.hold.max(self.time() - r.start + 3.6);
         }
         r.route_epoch = self.people[i].epoch;
@@ -1039,7 +1104,7 @@ impl Game {
                     return false;
                 }
                 let other = &self.people[j];
-                other.hunter.is_none()
+                !self.active_hunter(j)
                     && !self.unrest.intercepted(j)
                     && other.seated == 0.
                     && !other.reaction.is_some_and(|rx| rx.fleeing)
@@ -1074,6 +1139,7 @@ impl Game {
             r.route_epoch = self.people[i].epoch;
         }
         r.friend = Some((j, xz(beside, self.people[j].floor + 1.22)));
+        r.point_start = 0.;
         r.sheltered = true;
         true
     }
@@ -1086,7 +1152,7 @@ impl Game {
         if self.mood.fire
             || self.at_chat(i)
             || self.set.working(i)
-            || p.hunter.is_some()
+            || self.active_hunter(i)
             || self.unrest.intercepted(i)
             || p.follow.is_some()
             || p.errand.is_some()
@@ -1321,7 +1387,7 @@ impl Game {
             if p.frozen() {
                 continue;
             }
-            let pursuing = p.hunter.is_some();
+            let pursuing = self.active_hunter(i);
             let swinging = p.swing.abs() > 0.001;
             let guard_step = pursuing
                 && p.pos.distance_squared(self.camera.p) < 1.01_f32.powi(2)
@@ -1423,13 +1489,22 @@ impl Game {
                 let apart = me.pos - them.pos;
                 if !self.alive(*j) || them.reaction.is_some_and(|rx| rx.fleeing) {
                     r.friend = None;
+                    r.point_start = 0.;
                 } else if apart.length() < 0.95 {
-                    let window = if r.live { r.hold } else { r.hold.min(4.6) };
-                    show = r.decided && !r.fleeing && age < window && now - r.jolt > 0.55;
+                    let ready_to_point = r.decided && !r.fleeing && now - r.jolt > 0.55;
+                    if ready_to_point && r.point_start == 0. {
+                        r.point_start = now.max(0.001);
+                    }
+                    // Point for ~0.85 s after the 0.45 s rise, then drop cleanly
+                    // so nobody holds a straight arm out for seconds.
+                    show = ready_to_point
+                        && r.point_start > 0.
+                        && now - r.point_start < 1.30
+                        && age < r.hold;
                     *arm = xz(them.pos + apart.normalize_or_zero() * 0.2, them.floor + 1.2);
                 }
             }
-            approach(&mut r.point, if show { 1. } else { 0. }, 0.45, 0.7);
+            approach(&mut r.point, if show { 1. } else { 0. }, 0.45, 0.55);
             r.perform(now, i, self.dream.seed, eye, self.people[i].yaw, pursuing);
             if !r.stepped && age > 0.21 + 0.28 * hash(i + 474) {
                 r.stepped = true;
@@ -1445,6 +1520,7 @@ impl Game {
             if !r.decided && can_decide && age > 0.71 + 0.59 * hash(i + 194) {
                 r.decided = true;
                 r.friend = None;
+                r.point_start = 0.;
                 if age < r.hold && !r.partner && !pursuing && (r.loud || r.witnessed) {
                     if r.threat > 0. {
                         self.face_threat(i, &mut r);
@@ -2307,5 +2383,102 @@ mod tests {
                 "guest {i} stayed afraid after gunman disarmed"
             );
         }
+    }
+
+    #[test]
+    fn live_threat_within_15m_outranks_hunt_and_resumes_after_fear_ends() {
+        // 1. Active hunters break off when a non-dragon living threat appears within 15 m,
+        // keep suspicion/hunted rules intact, behave like afraid guests, and resume
+        // once the threat leaves and their fear ends.
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.automatic = false;
+        g.people[8].pos = g.camera.p - Vec2::Y * 1.4;
+        g.people[8].yaw = 0.;
+        g.blood(crate::vigilance::HUNT);
+        g.advance(0.4);
+        assert!(g.hunted() && g.people[8].hunter.is_some());
+        let tension_before = g.r.tension;
+
+        g.rule(
+            "craft('Shadow beast',0,1.5,[oval('stone#1b1420',[0,1.0,0],[1.2,2.0,1.2])])",
+            0,
+        )
+        .unwrap();
+        let mut max_swing = 0_f32;
+        for _ in 0..(4 * 60) {
+            g.tick();
+            for p in &g.people {
+                if p.hunter.is_some() && p.pos.distance(vec2(0., 1.5)) <= 15. {
+                    max_swing = max_swing.max(p.swing.abs());
+                }
+            }
+        }
+        assert!(
+            g.hunted() && g.r.tension >= tension_before,
+            "suspicion and hunted state must stay intact while approach/blows pause"
+        );
+        assert_eq!(g.hits, 0, "hunter struck player despite live threat within 15 m");
+        assert!(
+            max_swing < 0.01,
+            "hunter swung ({max_swing:.2}) despite live threat within 15 m"
+        );
+        let r8 = g.people[8]
+            .reaction
+            .expect("hunter within 15 m of live threat should be afraid");
+        assert!(
+            r8.guard == 0. && r8.live && r8.threat > 0.,
+            "hunter stayed in guard instead of fearing threat: {r8:?}"
+        );
+
+        // Once the threat is gone and fear finishes winding down, the hunt resumes.
+        g.rule("clearProps()", 0).unwrap();
+        g.advance(2.0);
+        if g.people[8].reaction.is_some() {
+            assert_eq!(g.hits, 0, "hunter resumed before fear ended");
+        }
+        let mut resumed_hit = false;
+        for _ in 0..(20 * 60) {
+            g.tick();
+            if g.hits > 0 || g.r.outcome != 0 {
+                resumed_hit = true;
+                break;
+            }
+        }
+        assert!(resumed_hit, "hunt did not resume after threat left and fear ended");
+
+        // 2. While a live dragon stays within 15 m, rising to CHALLENGE never sends
+        // a guest to raise a warning palm with their back to the threat.
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.automatic = false;
+        g.rule("create('dragon',0,-1)", 0).unwrap();
+        g.advance(4.0);
+        g.blood(crate::vigilance::CHALLENGE - g.r.tension);
+        g.advance(5.0);
+        assert!(
+            g.people.iter().all(|p| p.warning == 0. && p.shove == 0.),
+            "a guest raised a warning palm with a live dragon within 15 m"
+        );
+
+        // 3. A pointing gesture lasts ~0.6..1.0 s and drops rather than staying stuck > 2 s.
+        let at = vec3(0., 1.4, -5.);
+        let mut g = alone(11.);
+        g.set.present[7] = true;
+        g.people[7].pos = vec2(1.6, 6.2);
+        g.people[7].yaw = std::f32::consts::PI;
+        g.people[7].direct(vec![], "Greeting guests", 60.);
+        g.startle_blast(at, 3.4);
+        let mut peak_ticks = 0u32;
+        for _ in 0..(5 * 60) {
+            g.tick();
+            if g.people[6].reaction.is_some_and(|r| r.point > 0.9) {
+                peak_ticks += 1;
+            }
+        }
+        assert!(
+            (36..=72).contains(&peak_ticks),
+            "expected point to last ~0.6..1.2 s (36..72 ticks), got {peak_ticks} ticks"
+        );
     }
 }

@@ -122,7 +122,7 @@ impl Game {
     /// body without moving through the eye. Guests already inside this
     /// distance can always separate along a clear path.
     pub(crate) fn personal_space(&self, i: usize) -> f32 {
-        if self.people[i].hunter.is_some() {
+        if self.active_hunter(i) {
             GUARD_SPACE
         } else if self.unrest.intercepted(i) {
             0.74
@@ -217,14 +217,6 @@ impl Game {
     fn available(&self, i: usize) -> bool {
         let a = &self.people[i];
         let now = self.time();
-        let calm = a.notice.startled(now).is_none() && a.reaction.is_none();
-        // After the initial shock window, projections outside a dragon's immediate
-        // reach can still turn as subconscious security when dream pressure rises.
-        let security_ready = self.r.tension >= WATCH
-            && now >= a.shaken
-            && a.reaction
-                .is_none_or(|r| !r.fleeing && !r.partner && !r.witnessed && now >= r.start + 3.0)
-            && !self.hotel.dragons.iter().any(|d| a.pos.distance(d.p) < 5.5);
         self.alive(i)
             && !a.frozen()
             && !a.burning()
@@ -234,7 +226,9 @@ impl Game {
             && a.errand.is_none()
             && !a.solo
             && a.directed <= now
-            && (calm || security_ready)
+            && a.notice.startled(now).is_none()
+            && a.reaction.is_none()
+            && !self.threat_outranks_hunt(i)
             && !self.director.owns(i)
             && !self.set.working(i)
             && self.sight_of_player(i)
@@ -256,11 +250,7 @@ impl Game {
             candidates.push((score, i));
         }
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let limit = if challenge && self.hotel.dragons.is_empty() {
-            4
-        } else {
-            2
-        };
+        let limit = if challenge { 4 } else { 2 };
         for (_, i) in candidates {
             if self.unrest.looks.len() >= limit {
                 break;
@@ -306,8 +296,6 @@ impl Game {
                 continue;
             };
             let a = &mut self.people[i];
-            a.notice.shock = None;
-            a.reaction = None;
             a.direct(path, "Stepping into your path", self.unrest.until);
             self.unrest.boundary = Some(Boundary {
                 who: i,
@@ -567,7 +555,9 @@ impl Game {
                 slot,
                 ..Default::default()
             });
-            self.people[i].direct(vec![], "Pursuing the dreamer", f32::INFINITY);
+            if !self.threat_outranks_hunt(i) {
+                self.people[i].direct(vec![], "Pursuing the dreamer", f32::INFINITY);
+            }
         }
     }
 
@@ -705,10 +695,49 @@ impl Game {
             self.release_hunter(i);
             return;
         }
+        if self.people[i].hunter.is_none() {
+            return;
+        }
+        // Any living threat within 15 m (or ongoing fear of one) outranks the hunt:
+        // pause approach and blows and let this guest react like everyone else.
+        if self.threat_outranks_hunt(i) {
+            if let Some(h) = self.people[i].hunter.as_mut() {
+                h.swing = None;
+                h.release = None;
+                h.next = 0.;
+            }
+            let a = &mut self.people[i];
+            a.swing = 0.;
+            a.offhand = false;
+            if a.activity == "Pursuing the dreamer" {
+                a.route.clear();
+                a.directed = 0.;
+                a.activity = "Looking around".into();
+            }
+            if let Some((at, reach)) = self.hunt_threat(i) {
+                if self.people[i]
+                    .reaction
+                    .is_none_or(|r| r.guard > 0. || !r.live || r.threat == 0.)
+                {
+                    if self.people[i].reaction.is_some_and(|r| r.guard > 0.) {
+                        self.people[i].reaction = None;
+                    }
+                    self.dread(i, at, reach);
+                }
+            } else if self.people[i].reaction.is_some_and(|r| r.guard > 0.) {
+                self.people[i].reaction = None;
+            }
+            return;
+        }
         let Some(mut h) = self.people[i].hunter.take() else {
             return;
         };
         let now = self.time();
+        if self.people[i].activity != "Pursuing the dreamer" {
+            self.people[i].direct(vec![], "Pursuing the dreamer", f32::INFINITY);
+            h.ready = h.ready.max(now + 0.86);
+            h.next = 0.;
+        }
         let at = self.people[i].pos;
         let d = self.camera.p - at;
         let unit = d.normalize_or_zero();

@@ -475,7 +475,39 @@ mod tests {
     }
     #[test]
     fn press_past_a_guard_and_escape_by_rebuilding_the_partition() {
-        let take = parse(include_bytes!("../../takes/attention.json")).unwrap();
+        // A live dragon within 15 m now outranks warning and hunting, so rehearse
+        // the guard-warning -> shove -> 2 hits -> rebuild-partition escape with a
+        // non-threat Impossible edit, and verify the dragon take stays peaceful.
+        let dragon_take = parse(include_bytes!("../../takes/attention.json")).unwrap();
+        let mut dragon_game = Game::new(1737324).unwrap();
+        dragon_game.start();
+        let mut dragon_stop = false;
+        play(
+            &dragon_take,
+            &mut dragon_game,
+            &mut |_| Ok(()),
+            &mut |_, g| {
+                dragon_stop |= g.people.iter().any(|p| p.warning > 0. || p.shove > 0.);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(
+            !dragon_stop && dragon_game.hits == 0,
+            "guests warned or struck the player with a live dragon 8.5 m behind them"
+        );
+
+        let guard_json = include_str!("../../takes/attention.json")
+            .replace("create('dragon',0,-1)", "mezzanine(true)")
+            .replace(
+                r#"{"forward":-1,"right":0.2,"sprint":true,"frames":18}"#,
+                r#"{"forward":-1,"right":0.65,"sprint":true,"frames":22}"#,
+            )
+            .replace(
+                r#"{"request":"js:restoreWall()","frames":173}"#,
+                r#"{"request":"js:restoreWall()","frames":169}"#,
+            );
+        let take = parse(guard_json.as_bytes()).unwrap();
         let mut g = Game::new(1737324).unwrap();
         g.start();
         let (mut looking, mut stop, mut shoves, mut hits, mut hidden) = (false, false, 0, 0, 0.);

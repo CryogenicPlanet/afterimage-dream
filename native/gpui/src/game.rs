@@ -1311,14 +1311,14 @@ impl Game {
             let mark = self.director.mark(i);
             let active = self.director.live() && mark.is_some();
             let paired = active && mark.unwrap().action == Gesture::Duet;
+            let hunting = self.active_hunter(i);
             let watching = observing
-                || (i < NAMES.len() && self.people[i].anxiety >= 60
-                    || self.people[i].hunter.is_some())
+                || (i < NAMES.len() && self.people[i].anxiety >= 60 || hunting)
                     && self.sight_of_player(i);
             let danger = self.people[i].notice.startled(now).filter(|_| {
                 !chat
                     && !self.mood.fire
-                    && self.people[i].hunter.is_none()
+                    && !hunting
                     && self.people[i].follow.is_none()
                     && !self.people[i].reaction.is_some_and(|r| r.fleeing)
                     && !active
