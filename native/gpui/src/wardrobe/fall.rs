@@ -47,20 +47,6 @@ impl Rig<'_> {
         self.local[wrist] = share.inverse() * Quat::IDENTITY.slerp(hand, land);
     }
 
-    /// No wrist folds much past seventy degrees, whatever the arm is asked for,
-    /// and behind a fist that strikes it is almost straight.
-    pub(super) fn limit_wrist(&mut self, wrist: usize, strike: f32) {
-        let limit = 1.22 - 0.80 * strike;
-        let forearm = self.rest[wrist] - self.rest[wrist - 1];
-        let hand = self.local[wrist] * (self.rest[wrist + 1] - self.rest[wrist]);
-        let over = hand.angle_between(forearm) - limit;
-        if over > 0. {
-            let hinge = hand.cross(forearm).normalize_or(Vec3::X);
-            self.local[wrist] = Quat::from_axis_angle(hinge, over) * self.local[wrist];
-            self.forward(wrist, wrist + 7);
-        }
-    }
-
     pub(super) fn panic(&mut self, time: f32, phase: f32, collapse: f32) {
         // Keep the locomotion clip below the waist. Shoulder and wrist
         // reversals lag each other and the hands run at different rates.
