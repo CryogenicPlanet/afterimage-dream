@@ -882,18 +882,16 @@ fn floor_pack(v:Varying,c:vec4f)->vec4f {
     return quay_pack(v);
 }
 fn quay_pack(v:Varying)->vec4f {
-    if v.params.w<36. && f.streets[0].end>0. {
-        let road=street_material(v,normalize(v.n),max(length(dpdx(v.p)),length(dpdy(v.p))));
-        if road.x>=0. {return floor_pack(v,vec4f(road,1.));}
-    }
-    var lit=quay_stone(v);
-    if f.boulevard[0].w>0. {lit+=boulevard_glint(v,normalize(v.n),pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)));}
-    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
+    let n=normalize(v.n);
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    var lit=vec3f(-1.);
+    if v.params.w<36. && f.streets[0].end>0. {lit=street_material(v,n,pixel);}
+    if lit.x<0. {lit=outdoor_air(v,quay_stone(v));}
+    return floor_pack(v,vec4f(weather_town_finish(v,n,vec3f(.18),lit,pixel),1.));
 }
 fn town_pack(v:Varying,town:Town)->vec4f {
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
-    if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
     lit=weather_town_finish(v,town.normal,town.albedo,lit,pixel);
     return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
 }

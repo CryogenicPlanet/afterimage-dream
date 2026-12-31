@@ -495,7 +495,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
     } else if kind == TL_CAR {
         let is_glass = part == 7u;
         let spec_gloss = select(1. - rough, 0.94, is_glass);
-        let glints = lamp_glints(v, n, eye, max(0.05, rough), metal);
+        let glints = street_lamps(v, n, eye, max(0.05, rough), metal, true).shine;
         let spec = sky_r * (0.06 + 0.82 * fresnel) * spec_gloss + glints * (0.45 + 0.8 * metal);
         if is_glass {
             // Dark reflective auto glass with a faint warm interior dash bounce.
@@ -506,7 +506,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
     } else if kind == TL_BOAT {
         // Varnished mahogany hull & brass fittings catch warm bounce from the boat's own lanterns.
         let self_warm = gas_hue() * 0.24 * night * (0.4 + 0.6 * saturate(dot(n, up) + 0.35));
-        let glints = lamp_glints(v, n, eye, max(0.12, rough), metal);
+        let glints = street_lamps(v, n, eye, max(0.12, rough), metal, true).shine;
         lit += base * self_warm + sky_r * (0.04 + 0.45 * fresnel) * (1. - rough) + glints * 0.5;
     } else if kind == TL_BIRD {
         // Dark crisp silhouette against moonlit clouds with a silver moon edge + warm town under-glow.
@@ -681,16 +681,24 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
     return dead;
 }
 
-// Evaluate wet-cobble normal and puddle mask matching township.wgsl setts().
-fn road_wetness(p: vec2f) -> vec4f {
+// The tilt of the stone, its puddle and how much light it returns, coursed like
+// setts() in township.wgsl and faded out as early.
+fn road_wetness(p: vec2f, pixel: f32) -> vec4f {
     let settle = fibres(p * 0.41 + 5.) * 0.46 + fibres(p * 1.13 + 17.) * 0.36 + fibres(p * 3.1) * 0.18;
     let level = mix(0.36, 0.48, 0.55 + 0.45 * f.fabric.y);
     let puddle = smoothstep(-0.02, 0.06, level - settle) * (1. - f.weather.y);
     // Cobble arch grain breaks reflections into shimmering wet streaks.
-    let q = fract(p / vec2f(0.112, 0.108)) - 0.5;
-    let tilt = mix(q * 0.55, vec2f(fibres(p * 7. + f.eye_time.w * 0.2) - 0.5) * 0.03, puddle);
+    let fine = 1. - smoothstep(0.016, 0.05, pixel);
+    let arch = (fract(p.x / 1.46) - 0.5) * 2.;
+    let y = p.y + 0.34 * (1. - arch * arch) + 0.03 * (fibres(p * 1.3) - 0.5);
+    let row = floor(y / 0.108);
+    let x = p.x / 0.112 + 0.5 * fract(row * 0.5) * 2. + 0.35 * grain(vec2f(row, 3.));
+    let q = vec2f(fract(x), fract(y / 0.108)) - 0.5;
+    let tilt = mix(q * 0.55 * fine, vec2f(fibres(p * 7. + f.eye_time.w * 0.2) - 0.5) * 0.03, puddle);
     let joint = smoothstep(0.34, 0.48, max(abs(q.x), abs(q.y)));
-    return vec4f(tilt.x, tilt.y, puddle, joint);
+    let stone = 0.45 + 0.9 * grain(vec2f(floor(x), row));
+    let soil = 1. - 0.5 * smoothstep(0.44, 0.72, fibres(p * 0.31 + 11.) * 0.6 + fibres(p * 1.9) * 0.4);
+    return vec4f(tilt.x, tilt.y, puddle, mix(0.8, stone * (1. - 0.7 * joint), fine) * soil);
 }
 
 fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
@@ -709,6 +717,7 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
 }
 
 @fragment fn townFxPixel(v: Varying) -> @location(0) vec4f {
+    let pixel = max(length(dpdx(v.p)), length(dpdy(v.p)));
     if clipped(v.p) { discard; }
     let fx = u32(round(v.params.x));
 
@@ -803,10 +812,11 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let right = normalize(cross(up, fwd));
         let eye = normalize(f.eye_time.xyz - v.p);
 
-        let wet = road_wetness(v.intrinsic.xz);
+        let wet = road_wetness(v.intrinsic.xz, pixel);
         let n_wet = normalize(up + right * wet.x * 0.24 + fwd * wet.y * 0.24);
         let puddle = wet.z;
-        let cobble = 1. - 0.42 * wet.w * (1. - puddle);
+        // Wet stone gives back a third of the beam at most. The rest is in the streaks.
+        let cobble = 0.34 * mix(wet.w, 0.3, puddle);
         let rough = mix(0.28, 0.075, puddle);
         let film = mix(0.48, 1.0, puddle);
 
@@ -860,7 +870,12 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         // Soft boundary fade at the quad edges so no rectangle ever shows.
         let edge_x = 1. - smoothstep(0.72, 1.0, abs(v.uv.x * 2. - 1.));
         let edge_y = smoothstep(0.0, 0.10, v.uv.y) * (1. - smoothstep(0.88, 1.0, v.uv.y));
-        light *= night * v.tint.a * edge_x * edge_y;
+        // The beam falls on the road only. Past the quay wall the ground drops away.
+        let at = v.intrinsic.xz;
+        let ground = 0.25 * (waterCell(at + vec2f(0.3, 0.3)).x + waterCell(at + vec2f(-0.3, 0.3)).x
+            + waterCell(at + vec2f(0.3, -0.3)).x + waterCell(at - vec2f(0.3, 0.3)).x);
+        let level = 1. - smoothstep(0.12, 0.5, abs(ground - v.intrinsic.y));
+        light *= night * v.tint.a * edge_x * edge_y * level;
         let lum = max(light.r, max(light.g, light.b));
         if lum < 0.004 { discard; }
         let alpha = saturate(lum * 0.92);

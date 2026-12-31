@@ -4,7 +4,7 @@
 struct Waterfront {
     columns:array<vec4f,147456>, // ground, bottom and top of second layer, material
     lights:array<vec4f,1024>,   // alternating xyz/colour and animation
-    bins:array<vec4f,28672>,
+    bins:array<vec4f,32768>,
     stream:array<vec4f,65536>,
     wakeOrigin:vec4f,
     wake:array<vec4f,9216>,
@@ -105,13 +105,13 @@ fn quayLights(v:Varying,normal:vec3f,view:vec3f,up:vec3f,pixel:f32)->vec3f {
     let p=v.intrinsic.xz;
     if any(abs(p)>vec2f(128.)) || f.air.x>.996 {return vec3f(0.);}
     let q=min(vec2u((p+128.)*.25),vec2u(63u));
-    let tile=(q.y*64u+q.x)*7u;
+    let tile=(q.y*64u+q.x)*8u;
     // Ripples smaller than a pixel widen the lobe and dim its middle.
     let rough=.021+.060*smoothstep(.012,.17,pixel);
     let peak=7.45*sqrt(.018/rough);
     let along=normalize(view-up*dot(view,up)+vec3f(1e-5,0.,0.));
     var total=vec3f(0.);
-    for(var slot=0u;slot<28u;slot++){
+    for(var slot=0u;slot<32u;slot++){
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];

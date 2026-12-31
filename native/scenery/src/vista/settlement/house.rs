@@ -22,6 +22,8 @@ pub(super) mod cover {
     pub const BICYCLE: f32 = 15.;
     /// Turned stone. A bare Post is metal.
     pub const STONE: f32 = 16.;
+    pub const NEON: f32 = 17.;
+    pub const BILLS: f32 = 18.;
 }
 
 pub(super) struct Address {
@@ -59,7 +61,7 @@ fn dim(color: u32, k: f32) -> u32 {
 }
 
 /// A caged lantern on a scrolled arm, over a door or on the corner of a lane.
-fn sconce(kit: &mut Kit, p: Vec3, face: f32, lights: u32) {
+pub(super) fn sconce(kit: &mut Kit, p: Vec3, face: f32, lights: u32) {
     let iron = 0x2b2a30;
     let hang = p + Vec3::Z * face * 0.44;
     kit.part(Piece::Lantern, hang, vec3(0.15, 0.27, 0.15), lights);
@@ -89,8 +91,43 @@ fn sconce(kit: &mut Kit, p: Vec3, face: f32, lights: u32) {
     );
 }
 
+/// A hotel, a cinema or a bar spells itself out in gas, square to the street,
+/// and a chemist hangs out a green cross. A lantern inside the box throws the
+/// colour on the wall, the paving and the river.
+fn blade(kit: &mut Kit, foot: Vec3, face: f32) {
+    let word = (kit.seed * 71.3).fract() * 2.999;
+    let arm = |kit: &mut Kit, y: f32| {
+        kit.part(
+            Piece::Iron,
+            foot + vec3(0., y, face * 0.2),
+            vec3(0.03, 0.03, 0.4),
+            0x2b2a30,
+        );
+    };
+    if (kit.seed * 131.).fract() < 0.14 {
+        let p = foot + vec3(0., 0.75, face * 0.62);
+        let green = 0x3cff8a;
+        for size in [vec3(0.07, 0.62, 0.2), vec3(0.072, 0.2, 0.62)] {
+            kit.part(Piece::Light, p, size, green);
+        }
+        kit.part(Piece::Lantern, p, Vec3::splat(0.05), 0x1c8a48);
+        arm(kit, 0.75);
+        return;
+    }
+    let (tall, glass, spill) = [
+        (2.5, 0xff2f55, 0xb02038),
+        (2.9, 0xffb347, 0x9c5a20),
+        (1.5, 0x36d6e8, 0x1c7c8c),
+    ][word as usize];
+    let p = foot + vec3(0., 0.35 + tall * 0.5, face * 0.62);
+    kit.covered(cover::NEON, p, vec3(0.13, tall, 0.52), glass);
+    kit.part(Piece::Lantern, p, vec3(0.05, 0.3, 0.05), spill);
+    arm(kit, 0.6);
+    arm(kit, tall + 0.1);
+}
+
 /// A wrought guard round three sides of a slab.
-fn guard(kit: &mut Kit, base: Vec3, width: f32, reach: f32, face: f32) {
+pub(super) fn guard(kit: &mut Kit, base: Vec3, width: f32, reach: f32, face: f32) {
     let iron = 0x26262b;
     let high = 0.94;
     let y = base + Vec3::Y * (high * 0.5);
@@ -141,11 +178,11 @@ pub(super) fn build(
     let tone = (r(6) * 3.999) as usize;
     let color = f.spec.facade.unwrap_or(
         [
-            [0xd2c6b0, 0xc4b69e, 0xbbb0a0, 0xcdbb9c],
-            [0xcf9d74, 0xc58668, 0xd4b384, 0xb78a74],
-            [0xb8a48c, 0xa79c8e, 0xc8b290, 0xb3967c],
-            [0xcfb795, 0xa6ad9e, 0xc4a28b, 0x9aa5aa],
-            [0xa7b9c6, 0xc8c4b1, 0x9db0a0, 0xb8a887],
+            [0xd8c7a8, 0xb09c80, 0x948a7e, 0xc9b28a],
+            [0xcf8f5c, 0xb96a52, 0xd9b56e, 0x9c6b5a],
+            [0xb09378, 0x8d857d, 0xcdb48c, 0xa8876a],
+            [0xd6b98e, 0x8fa08c, 0xc98f78, 0x7f97a6],
+            [0x7298b8, 0xc9c2a4, 0x72a08a, 0xc49c54],
         ][manner][tone],
     );
     let roof = f
@@ -276,11 +313,31 @@ pub(super) fn build(
                 columns,
                 [wood, brass, trim],
             );
+            // The window spills its light on the pavement. The last kind of
+            // shop in facade() has its shutters down.
+            let kind = ((r(0) * 41.7).fract() * 4.999) as usize;
+            if at.quay && kind < 4 {
+                let glow = [0x9c5f28, 0x8a6a3e, 0x9a7438, 0x6f8052][kind];
+                kit.part(
+                    Piece::Lantern,
+                    front(shop, 1.92, 0.6),
+                    Vec3::splat(0.05),
+                    glow,
+                );
+            }
         }
         // Every street gets light from its own houses, not only the quay.
         if r(85) < if at.quay { 0.34 } else { 0.72 } {
             let x = entry - door_side * bay * 0.5;
             sconce(&mut kit, front(x, 2.46, 0.02), face, lit);
+        }
+        if at.quay && floors > 2 && r(87) < 0.34 {
+            let side = if at.corner == 0. {
+                door_side
+            } else {
+                -at.corner
+            };
+            blade(&mut kit, front(side * (width * 0.5 - 0.3), 2.84, 0.), face);
         }
         if floors > 1 {
             kit.part(
@@ -592,39 +649,58 @@ fn terrace(
     let cafe = (kit.seed * 41.7).fract() * 4.999 < 1.;
     if cafe {
         let tables = (width / 1.7) as u32;
-        for i in 0..tables {
-            let x = (i as f32 + 0.5 - tables as f32 * 0.5) * 1.62 + 0.3 * (r(100 + i) - 0.5);
-            let p = ground(kit, x, 1.0 + 0.35 * r(104 + i));
-            let marble = 0xb8b4ac;
-            for (y, d, height, paint) in [
-                (0.02, 0.4, 0.04, iron),
-                (0.36, 0.05, 0.68, iron),
-                (0.72, 0.62, 0.03, marble),
-            ] {
-                kit.part(Piece::Post, p + Vec3::Y * y, vec3(d, height, d), paint);
-            }
-            for s in [-1., 1.] {
-                let turn = 0.18 * (r(110 + i) - 0.5);
-                let c = p + vec3(s * (0.56 + turn), 0., turn);
-                kit.part(
-                    Piece::Post,
-                    c + Vec3::Y * 0.45,
-                    vec3(0.39, 0.035, 0.39),
-                    0x6b4a2f,
-                );
-                kit.covered(
-                    cover::GRILLE,
-                    c + vec3(s * 0.18, 0.66, 0.),
-                    vec3(0.022, 0.42, 0.36),
-                    iron,
-                );
-                for (dx, dz) in [(-0.13, -0.13), (-0.13, 0.13), (0.13, -0.13), (0.13, 0.13)] {
+        // One row against the glass and a wider one under parasols.
+        for (n, pitch, z, shade) in [(tables, 1.62, 1., false), (tables / 2, 2.6, 2.9, true)] {
+            for i in 0..n {
+                let k = i + if shade { 20 } else { 0 };
+                let x = (i as f32 + 0.5 - n as f32 * 0.5) * pitch + 0.3 * (r(100 + k) - 0.5);
+                let p = ground(kit, x, z + 0.35 * r(104 + k));
+                if shade {
                     kit.part(
-                        Piece::Iron,
-                        c + vec3(dx, 0.22, dz),
-                        vec3(0.02, 0.45, 0.02),
+                        Piece::Post,
+                        p + Vec3::Y * 1.2,
+                        vec3(0.045, 2.4, 0.045),
+                        0x6b4a2f,
+                    );
+                    kit.part(
+                        Piece::Spire,
+                        p + Vec3::Y * 2.4,
+                        vec3(1.05, 0.36, 1.05),
+                        0x7e2f2f,
+                    )
+                    .course[0] = cover::CANVAS;
+                }
+                let marble = 0xb8b4ac;
+                for (y, d, height, paint) in [
+                    (0.02, 0.4, 0.04, iron),
+                    (0.36, 0.05, 0.68, iron),
+                    (0.72, 0.62, 0.03, marble),
+                ] {
+                    kit.part(Piece::Post, p + Vec3::Y * y, vec3(d, height, d), paint);
+                }
+                for s in [-1., 1.] {
+                    let turn = 0.18 * (r(110 + k) - 0.5);
+                    let c = p + vec3(s * (0.56 + turn), 0., turn);
+                    kit.part(
+                        Piece::Post,
+                        c + Vec3::Y * 0.45,
+                        vec3(0.39, 0.035, 0.39),
+                        0x6b4a2f,
+                    );
+                    kit.covered(
+                        cover::GRILLE,
+                        c + vec3(s * 0.18, 0.66, 0.),
+                        vec3(0.022, 0.42, 0.36),
                         iron,
                     );
+                    for (dx, dz) in [(-0.13, -0.13), (-0.13, 0.13), (0.13, -0.13), (0.13, 0.13)] {
+                        kit.part(
+                            Piece::Iron,
+                            c + vec3(dx, 0.22, dz),
+                            vec3(0.02, 0.45, 0.02),
+                            iron,
+                        );
+                    }
                 }
             }
         }

@@ -418,9 +418,9 @@ fn bridge_light(v:Varying,albedo:vec3f,n:vec3f,pixel:f32)->vec3f {
     let film=smoothstep(.30,.72,wet*.5+.5*fibres(p*vec2f(1.3,.8)+4.));
     let relief=normalize(n+(vec3f(wet,.5,fibres(p*7.7))-.5)*.05*(1.-film)*(1.-smoothstep(.04,.18,pixel)));
     let edge=pow(1.-saturate(dot(eye,relief)),5.);
-    let glints=lamp_glints(v,relief,eye,mix(.13,.02,film),.03)*(.35+.65*film);
-    return albedo*town_light(lantern_field(v)*1.8,relief,up,sunlit(v.p,n),1.)*(1.-.35*film)
-        +glints+roof_sky(reflect(-eye,relief),up)*(.03+.8*edge)*(.3+.7*film);
+    let lamps=street_lamps(v,relief,eye,mix(.13,.02,film),.03,true);
+    return albedo*town_light(lamps.field*1.8,relief,up,sunlit(v.p,n),1.)*(1.-.35*film)
+        +lamps.shine*(.35+.65*film)+roof_sky(reflect(-eye,relief),up)*(.03+.8*edge)*(.3+.7*film);
 }
 
 fn redwood(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
@@ -773,6 +773,9 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
                 let scatter=(.18+.67*through)*(.28+.72*edge)*(.29+.71*tips)+.096*(1.-sun)*tips;
                 lit=evening(albedo,n)*(.64+.42*tips+.34*detail)
                     +albedo*vec3f(1.46,1.,.58)*scatter;
+                // The street lamps shine up into a crown and through its leaves.
+                let field=lantern_field(v);
+                lit+=albedo*lamp_hue*(max(0.,dot(n,field))+.40*length(field))*(.5+.8*detail)*7.4;
             }
         }
         case 60u: {

@@ -1,6 +1,6 @@
 //! Roof assemblies share the parcel's eave datum. Each fitting remains an
 //! ordinary instance, including during a fold, a district edit or picking.
-use super::house::cover;
+use super::house::{Kit, cover, guard, sconce};
 use super::*;
 
 // Horizontal end cuts keep collision above the eave on steep sites.
@@ -40,6 +40,14 @@ pub(super) fn build(
     let [w, d] = size.to_array();
     let zinc = [0x7f8a93, 0x8b8a8a, 0x76828a][(r(30) * 2.999) as usize];
     let close = vec2(eaves.x, eaves.z).length_squared() < 52. * 52.;
+    if close && floors > 1 && r(62) < 0.17 {
+        let mut kit = Kit {
+            out,
+            origin: eaves,
+            seed: r(0),
+        };
+        return garden(&mut kit, r, size, face, [zinc, wall, trim]);
+    }
     let attic = r(31) < if floors == 1 { 0.32 } else { 0.77 };
     let rise = if attic { 1.89 + 0.38 * r(32) } else { 0. };
     let pitch = if attic {
@@ -301,5 +309,99 @@ pub(super) fn build(
                 add(Piece::Iron, y, len * 0.5, rod, iron, 0.);
             }
         }
+    }
+}
+
+/// A flat roof somebody lives on: a glazed hut, an iron rail, tubs of green
+/// and a pergola hung with bulbs.
+fn garden(
+    kit: &mut Kit,
+    r: impl Fn(u32) -> f32,
+    size: Vec2,
+    face: f32,
+    [zinc, wall, trim]: [u32; 3],
+) {
+    let [w, d] = size.to_array();
+    let tile = 0x7a6f64;
+    kit.part(
+        Piece::Cornice,
+        Vec3::Y * 0.07,
+        vec3(w + 0.36, 0.14, d + 0.36),
+        tile,
+    );
+    let floor = 0.14;
+    guard(
+        kit,
+        vec3(0., floor, face * (0.1 - d * 0.5)),
+        w - 0.1,
+        d - 0.2,
+        face,
+    );
+    let hut = vec3(w * 0.52, 2.35, d * 0.34);
+    let side = if r(63) < 0.5 { 1. } else { -1. };
+    let back = vec3(side * w * 0.2, floor, -face * d * 0.29);
+    kit.part(
+        Piece::Wall {
+            columns: 3,
+            floors: 1,
+        },
+        back + Vec3::Y * (hut.y * 0.5),
+        hut,
+        wall,
+    );
+    for (y, over, high, paint) in [(0., 0.44, 0.12, trim), (0.1, 0.3, 0.1, zinc)] {
+        kit.part(
+            Piece::Cornice,
+            back + Vec3::Y * (hut.y + y),
+            vec3(hut.x + over, high, hut.z + over),
+            paint,
+        );
+    }
+    let door = back + vec3(hut.x / 6., 1.9, face * hut.z * 0.5);
+    sconce(kit, door, face, 0xffc98a);
+    // The pergola stands towards the street, where its bulbs are seen.
+    let wood = 0x5a3f2b;
+    let half = vec2(w * 0.24, d * 0.15);
+    let yard = vec3(-side * w * 0.2, floor, face * d * 0.24);
+    let head = 2.3;
+    for x in [-half.x, half.x] {
+        for z in [-half.y, half.y] {
+            kit.part(
+                Piece::Cornice,
+                yard + vec3(x, head * 0.5, z),
+                vec3(0.09, head, 0.09),
+                wood,
+            );
+        }
+        kit.part(
+            Piece::Cornice,
+            yard + vec3(x, head, 0.),
+            vec3(0.08, 0.12, half.y * 2. + 0.5),
+            wood,
+        );
+    }
+    for i in 0..5 {
+        let z = (i as f32 * 0.5 - 1.) * half.y;
+        kit.part(
+            Piece::Cornice,
+            yard + vec3(0., head + 0.1, z),
+            vec3(half.x * 2. + 0.6, 0.09, 0.05),
+            wood,
+        );
+    }
+    for z in [-half.y, half.y] {
+        let at = kit.origin + yard + Vec3::Y * (head - 0.02);
+        let [a, b] = [-half.x, half.x].map(|x| at + vec3(x, 0., z));
+        quay::festoon(kit.out, a, b, 0.1);
+    }
+    for k in 0..3 {
+        let long = w * (0.14 + 0.1 * r(64 + k));
+        let x = (k as f32 - 1.) * w * 0.31;
+        kit.covered(
+            cover::LEAVES,
+            vec3(x, floor + 0.42, face * (d * 0.5 - 0.34)),
+            vec3(long, 0.7 + 0.3 * r(67 + k), 0.4),
+            0x35502c,
+        );
     }
 }

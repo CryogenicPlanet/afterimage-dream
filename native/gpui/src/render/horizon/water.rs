@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3Swizzles};
 
 const SIDE: usize = 384; // two thirds of a metre per column, centred at the origin
 const BINS: usize = 64; // four metres per local light cluster
-const CAP: usize = 28;
+const CAP: usize = 32;
 const LAMPS: usize = 512;
 const CELLS: usize = SIDE * SIDE;
 const FIRST: usize = CELLS + LAMPS * 2;

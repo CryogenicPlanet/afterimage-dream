@@ -475,16 +475,10 @@ fn walk(f: &Field, g: &mut Grid, out: &mut Vec<Instance>, lots: &[Lot]) {
                     r,
                 );
                 let variant = (i.unsigned_abs() % 3) as u8;
-                let broad = noise(key ^ 3255) < f.spec.canopy;
-                let species = if broad {
-                    Piece::Broadleaf(variant)
-                } else {
-                    Piece::Pine(variant)
-                };
-                let radius = rad * if broad { 1.45 } else { 1. };
+                let radius = rad * 1.45;
                 place(
                     out,
-                    species,
+                    Piece::Broadleaf(variant),
                     base + Vec3::Y * 0.41,
                     vec3(radius, h, radius),
                     5.8 * r,
@@ -509,6 +503,10 @@ fn walk(f: &Field, g: &mut Grid, out: &mut Vec<Instance>, lots: &[Lot]) {
             } else if r < 0.76 {
                 quay::bench(g, out, p, side, r);
                 g.light(p, 1.18, -0.42);
+                g.group(mark, f, out, "bench", number, p);
+            } else if r < 0.88 {
+                quay::column(g, out, p, f.spec.lights, r);
+                g.light(p, 2.6, 0.6);
                 g.group(mark, f, out, "bench", number, p);
             }
         }
@@ -546,7 +544,9 @@ fn banks(f: &Field, g: &mut Grid, out: &mut Vec<Instance>, lots: &mut Vec<Lot>) 
     }
     quay::facing(f, g, out, &lots[..reserved], &lots[reserved..]);
     for side in [-1., 1.] {
-        for i in -15..=15 {
+        let mut last: Option<Vec3> = None;
+        for i in -15i32..=15 {
+            let from = last.take();
             let x = i as f32 * 6.8 + side * 1.88;
             let (z, w) = f.river(x);
             let p = vec2(x, z + side * (w + 1.24));
@@ -584,6 +584,13 @@ fn banks(f: &Field, g: &mut Grid, out: &mut Vec<Instance>, lots: &mut Vec<Lot>) 
                 k,
             );
             lamp(out, base - Vec3::Y * 0.09, f.spec.lights, k);
+            if i % 3 == 0 {
+                // An enamelled bin strapped to the post, inside the lamp's own lot.
+                for (y, w, h) in [(0.66, 0.25, 0.44), (0.89, 0.28, 0.035), (0.45, 0.27, 0.03)] {
+                    let p = base + vec3(0.18, y, 0.);
+                    place(out, Piece::Post, p, vec3(w, h, w), 0., 0x23392f, k);
+                }
+            }
             g.group(
                 mark,
                 f,
@@ -592,6 +599,14 @@ fn banks(f: &Field, g: &mut Grid, out: &mut Vec<Instance>, lots: &mut Vec<Lot>) 
                 (i + 16) as u32 + if side > 0. { 100 } else { 0 },
                 p,
             );
+            // Bulbs are strung along some stretches of the quay for the wedding.
+            // They belong to no parcel, or a lamp would take up the whole span.
+            let head = base + Vec3::Y * 2.68;
+            let festive = noise(f.seed ^ (i.div_euclid(3) + 40) as u32 * 977) < 0.6;
+            if let Some(from) = from.filter(|_| festive && x.abs() < 60.) {
+                quay::festoon(out, from, head, k);
+            }
+            last = Some(head);
             lots.push(Lot {
                 center: p,
                 half: Vec2::splat(0.33),
