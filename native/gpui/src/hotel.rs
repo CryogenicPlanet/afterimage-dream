@@ -413,6 +413,7 @@ impl Hotel {
             axis,
             radius,
             core,
+            flame: false,
         });
     }
     fn light(&mut self, p: Vec3, scale: f32) {
@@ -871,13 +872,14 @@ impl Hotel {
                 }
                 h.asset("table", j as u32, at(c, 0.));
                 h.room.shade(c + Vec3::Y * 0.014, 3.74, 3.74);
-                h.lamp(
-                    c + Vec3::Y * 1.63,
-                    vec3(1.85, 1.02, 0.55),
-                    Vec3::ZERO,
-                    3.8,
-                    0.75,
-                );
+                h.lamps.push(crate::stage::Lamp {
+                    at: c + Vec3::Y * 1.63,
+                    intensity: vec3(1.85, 1.02, 0.55),
+                    axis: Vec3::ZERO,
+                    radius: 3.8,
+                    core: 0.75,
+                    flame: true,
+                });
             });
             for i in 0..8 {
                 let a = i as f32 * TAU / 8.;

@@ -288,7 +288,10 @@ pub(super) struct Rays {
     smooth: [gpu::ComputePipeline; PASSES],
     canvas: Option<Canvas>,
     room: Option<(u32, u64, u64)>,
-    lamps: Option<(u32, u64)>,
+    lamps: Option<((u32, u64), bool)>,
+    /// Where each standing candelabra burns, and that point on the model.
+    stands: Vec<Vec3>,
+    wicks: Vec3,
     flames: usize,
     turn: usize,
 }
@@ -623,6 +626,11 @@ impl Rays {
             canvas: None,
             room: None,
             lamps: None,
+            stands: vec![],
+            wicks: (0..5)
+                .filter_map(dream_scenery::wick)
+                .map(|[x, y, z, _]| glam::vec3(x, y + 0.05, z) / 5.)
+                .sum(),
             flames: 1,
             turn: 0,
         })
@@ -821,11 +829,48 @@ impl Rays {
         true
     }
 
-    pub fn light(&mut self, q: &gpu::Queue, key: (u32, u64), lamps: &[Lamp]) {
-        if self.lamps == Some(key) {
+    /// The lamps of the room and the candles that stand about in it. A power
+    /// cut leaves what burns, and gives each cell room for all of that.
+    pub fn light(
+        &mut self,
+        q: &gpu::Queue,
+        key: (u32, u64),
+        dark: bool,
+        lamps: &[Lamp],
+        rooms: [&Instances; 2],
+    ) {
+        let stands: Vec<_> = rooms
+            .iter()
+            .flat_map(|room| {
+                room.draws
+                    .iter()
+                    .filter(|(shape, _)| matches!(shape, Shape::Recipe("candelabra", _, _, false)))
+                    .flat_map(|(_, rows)| &room.scratch[rows.start as usize..rows.end as usize])
+            })
+            .filter(|row| super::live_instance(row))
+            .map(|row| row.transform.transform_point3(self.wicks))
+            .collect();
+        let still = self.stands.len() == stands.len()
+            && (self.stands.iter().zip(&stands)).all(|(a, b)| a.distance_squared(*b) < 0.0004);
+        if self.lamps == Some((key, dark)) && still {
             return;
         }
-        self.lamps = Some(key);
+        self.lamps = Some((key, dark));
+        let candles = stands.iter().map(|&at| Lamp {
+            at,
+            intensity: glam::vec3(2.1, 1.06, 0.48),
+            axis: Vec3::ZERO,
+            radius: 4.6,
+            core: 0.5,
+            flame: true,
+        });
+        let lamps: Vec<_> = lamps
+            .iter()
+            .filter(|l| l.flame || !dark)
+            .cloned()
+            .chain(candles)
+            .collect();
+        self.stands = stands;
         let bulbs: Vec<_> = lamps
             .iter()
             .take(BULBS)
@@ -841,10 +886,10 @@ impl Rays {
         if !bulbs.is_empty() {
             q.write_buffer(&self.bulbs, 0, cast_slice(&bulbs));
         }
-        q.write_buffer(&self.cells, 0, cast_slice(&reach(lamps)));
+        q.write_buffer(&self.cells, 0, cast_slice(&reach(&lamps)));
     }
 
-    /// Every fire in the scene lights it. Candles have their own fixed lamps.
+    /// Every fire in the scene lights it. Candles are among the lamps.
     fn burn(&mut self, q: &gpu::Queue, scene: &Instances) {
         let rows = scene.draws[scene.alpha_start..]
             .iter()
@@ -1236,6 +1281,7 @@ mod tests {
             axis: Vec3::ZERO,
             radius: 3.,
             core: 0.5,
+            flame: false,
         };
         let cells = reach(&[lamp(0., 1.), lamp(0.5, 4.), lamp(20., 1.)]);
         let at = |x: f32| {
@@ -1310,6 +1356,7 @@ mod tests {
                 axis: Vec3::ZERO,
                 radius: 0.,
                 core: 0.,
+                flame: false,
             },
             Lamp {
                 at: Vec3::ZERO,
@@ -1317,6 +1364,7 @@ mod tests {
                 axis: Vec3::ZERO,
                 radius: f32::NAN,
                 core: 0.5,
+                flame: false,
             },
         ];
         assert!(reach(&bad).into_iter().all(|id| id == u16::MAX));

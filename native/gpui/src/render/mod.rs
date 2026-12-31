@@ -3458,7 +3458,13 @@ impl Renderer {
             if !drawn {
                 t.temporal.reset();
             }
-            scene.light(q, (v.scene_id, v.venue.lamps_revision), &v.venue.lamps);
+            scene.light(
+                q,
+                (v.scene_id, v.venue.lamps_revision),
+                v.dark,
+                &v.venue.lamps,
+                [&self.room, &self.foreground],
+            );
             if scene.fit(
                 d,
                 &self.frame[STAGE],
