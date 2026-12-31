@@ -916,37 +916,40 @@ impl Game {
         }
         let length = 3.8 + hash(key + 103) * 2.1 + 0.6 * r.threat.min(5.0);
         let side = if hash(key + 365) > 0.5 { 1. } else { -1. };
-        for bias in [0.39 * side, -0.78 * side, 1.2 * side] {
-            let to = pos + (away + away.perp() * bias).normalize_or_zero() * length;
-            let Some(end) = self.landing_where(i, to, 2.65, |q| {
-                q.distance(at) > pos.distance(at) + 1.35
-                    && (!r.loud || q.distance(report) > pos.distance(report))
-            }) else {
-                continue;
-            };
-            let Some(route) = self.nav.approach(pos, end) else {
-                continue;
-            };
-            let mut last = pos;
-            let mut distance = 0.;
-            let safe = route.iter().rev().all(|&next| {
-                let leg = next - last;
-                let clear = |danger: glam::Vec2| {
-                    let t =
-                        ((danger - last).dot(leg) / leg.length_squared().max(1e-6)).clamp(0., 1.);
-                    (last + t * leg).distance(danger) >= 0.86_f32.min(pos.distance(danger)) - 0.01
+        for run in [length, (length * 0.55).max(3.2)] {
+            for bias in [0.39 * side, -0.78 * side, 1.2 * side] {
+                let to = pos + (away + away.perp() * bias).normalize_or_zero() * run;
+                let Some(end) = self.landing_where(i, to, 2.65, |q| {
+                    q.distance(at) > pos.distance(at) + 1.35
+                        && (!r.loud || q.distance(report) > pos.distance(report))
+                }) else {
+                    continue;
                 };
-                let ok = clear(at) && (!r.loud || clear(report));
-                distance += leg.length();
-                last = next;
-                ok
-            });
-            if safe && distance < length * 1.76 {
-                let p = &mut self.people[i];
-                p.direct(route, "Running for cover", r.start + r.hold);
-                r.fleeing = true;
-                r.route_epoch = p.epoch;
-                return;
+                let Some(route) = self.nav.approach(pos, end) else {
+                    continue;
+                };
+                let mut last = pos;
+                let mut distance = 0.;
+                let safe = route.iter().rev().all(|&next| {
+                    let leg = next - last;
+                    let clear = |danger: glam::Vec2| {
+                        let t = ((danger - last).dot(leg) / leg.length_squared().max(1e-6))
+                            .clamp(0., 1.);
+                        (last + t * leg).distance(danger)
+                            >= 0.86_f32.min(pos.distance(danger)) - 0.01
+                    };
+                    let ok = clear(at) && (!r.loud || clear(report));
+                    distance += leg.length();
+                    last = next;
+                    ok
+                });
+                if safe && distance < run * 1.76 {
+                    let p = &mut self.people[i];
+                    p.direct(route, "Running for cover", r.start + r.hold);
+                    r.fleeing = true;
+                    r.route_epoch = p.epoch;
+                    return;
+                }
             }
         }
     }
@@ -1146,7 +1149,14 @@ impl Game {
                 let Some(route) = self.nav.approach(pos, goal) else {
                     continue;
                 };
-                if Self::route_avoids_danger(pos, &route, at, 3.8) {
+                let radial_ok = dist >= 4.0
+                    || route.last().is_some_and(|&w| {
+                        (w - pos)
+                            .normalize_or_zero()
+                            .dot((pos - at).normalize_or_zero())
+                            > 0.25
+                    });
+                if radial_ok && Self::route_avoids_danger(pos, &route, at, 3.8) {
                     let p = &mut self.people[i];
                     p.direct(route, "Crouching behind a table", until);
                     r.fleeing = true;
@@ -1205,7 +1215,14 @@ impl Game {
                 let Some(route) = self.nav.approach(pos, goal) else {
                     continue;
                 };
-                if Self::route_avoids_danger(pos, &route, at, 3.8) {
+                let radial_ok = dist >= 4.0
+                    || route.last().is_some_and(|&w| {
+                        (w - pos)
+                            .normalize_or_zero()
+                            .dot((pos - at).normalize_or_zero())
+                            > 0.25
+                    });
+                if radial_ok && Self::route_avoids_danger(pos, &route, at, 3.8) {
                     let label = if k >= 10 {
                         "Fleeing to an exit"
                     } else {
