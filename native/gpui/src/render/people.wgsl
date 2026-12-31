@@ -373,15 +373,16 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         soften=eye.blur;
     }
     var n=select(perturb(normalize(v.n),dp,dq,du,dv,bump,.61),v.n,ocular);
+    let actor=u32(round(v.intrinsic.z));
     if cloth.params.w==20. {
         // The opening is shortened where hair grows. Roots stain the skin.
         let roots=smoothstep(.04,.96,2.-2.*length(v.params.xyz));
-        let skin=complexion(tex.rgb,v.uv,u32(round(v.intrinsic.z)),du,dv);
+        let skin=complexion(tex.rgb,v.uv,actor,du,dv);
         flesh=Flesh(normalize(v.params.xyz),max(v.params.w,.8*roots),normalize(v.n),skin.oil*(1.-roots));
         let photo=tex.rgb;
         tex=vec4f(skin.color,1.);
         if roots>0. {
-            tex=vec4f(mix(tex.rgb,hair_tone(cloth.seams[0].rgb,u32(round(v.intrinsic.z)))*.5,.88*roots),1.);
+            tex=vec4f(mix(tex.rgb,hair_tone(cloth.seams[0].rgb,actor)*.5,.88*roots),1.);
         }
         v.params=cloth.params;
         if f.scene.z!=1. || ultra_tier() {n=pores(n,photo,v.uv,dp,dq,du,dv,skin.height);}
@@ -419,7 +420,6 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
     let fibre=sin(lock+2.4*sin(lock*.46)+12.*v.local.y);
     let ratio=v.local.y/v.tint.w;
     if tex.a<select(select(.31,LOCK_CORE,hair),.02,wisp) || (wisp && hair && tex.a>=LOCK_CORE) || dot(f.clip,vec4f(v.p,1.))<.002 {discard;}
-    let actor=u32(round(v.intrinsic.z));
     let dye=pow(v.tint.rgb,vec3f(2.2));
     var color=tex.rgb*dye;
     if actor>=8u && v.params.w==23. {
