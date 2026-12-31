@@ -562,7 +562,7 @@ impl Game {
         for (i, a) in self.people.iter().enumerate() {
             if !self.alive(i)
                 || a.frozen()
-                || a.hunter.is_some()
+                || self.active_hunter(i)
                 || self.at_chat(i)
                 || self.set.working(i)
             {
@@ -618,7 +618,7 @@ impl Game {
         let mut moves = vec![];
         for i in 0..CAST {
             let a = &self.people[i];
-            if !self.alive(i) || a.frozen() || a.hunter.is_some() {
+            if !self.alive(i) || a.frozen() || self.active_hunter(i) {
                 continue;
             }
             if !first
@@ -700,7 +700,7 @@ impl Game {
         let at = a.pos;
         let delta = target - at;
         let distance = delta.length();
-        let hunt = a.hunter.is_some();
+        let hunt = self.active_hunter(i);
         let fleeing = self.mood.fire || a.reaction.is_some_and(|r| r.fleeing);
         let pace = if hunt {
             if self.r.tension >= 100 { 4.18 } else { 3.65 }
