@@ -89,6 +89,16 @@ impl Vista {
         self.stream.get_or_init(|| Current::build(self))
     }
 
+    /// Where the glass of each street lantern hangs, and its colour.
+    pub fn lanterns(&self) -> &[(Vec3, u32)] {
+        self.lanterns.get_or_init(|| {
+            let glass = self.instances.iter().filter(|i| i.piece == Piece::Lantern);
+            glass
+                .map(|i| (i.transform.w_axis.truncate(), i.color))
+                .collect()
+        })
+    }
+
     pub fn velocity(&self, p: Vec2) -> Vec2 {
         if !self
             .terrain(p)

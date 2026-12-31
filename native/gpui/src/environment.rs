@@ -237,7 +237,7 @@ pub fn survey(seed: u32, site: Site, recipe: &Landscape) -> Result<Rc<Vista>, &'
 }
 
 impl crate::game::Game {
-    fn exterior_view(&self) -> Option<Rc<Vista>> {
+    pub(crate) fn exterior_view(&self) -> Option<Rc<Vista>> {
         if let Some(trip) = &self.excursion {
             return Some(trip.surface.clone());
         }

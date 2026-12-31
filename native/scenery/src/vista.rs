@@ -377,6 +377,7 @@ pub struct Vista {
     picking: std::sync::OnceLock<district::PickBounds>,
     traversal: std::sync::OnceLock<traverse::WalkMap>,
     stream: std::sync::OnceLock<Current>,
+    lanterns: std::sync::OnceLock<Vec<(Vec3, u32)>>,
     flow_rate: f32,
     wave_scale: f32,
 }
@@ -791,6 +792,7 @@ pub fn generate(seed: u32, site: Site, spec: &Landscape) -> Result<Vista, &'stat
         picking: Default::default(),
         traversal: Default::default(),
         stream: Default::default(),
+        lanterns: Default::default(),
         flow_rate: spec.current,
         wave_scale: spec.waves,
         parcels,
