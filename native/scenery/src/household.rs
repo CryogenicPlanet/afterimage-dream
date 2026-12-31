@@ -1691,7 +1691,7 @@ fn galley(m: &mut Model) {
                 0.868,
                 -0.14 + 0.11 * (i / 3) as f32,
             );
-            drink(m, c, i % 4 == 1, false);
+            m.apply(c, Quat::IDENTITY, |m| drink(m, i % 4 == 1));
         }
         linens(m, v(0., 0.21, 0.), 0.44, 0.36, 7, 41);
     });
