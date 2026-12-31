@@ -126,9 +126,8 @@ fn blade(kit: &mut Kit, foot: Vec3, face: f32) {
     ][word as usize];
     let p = foot + vec3(0., 0.35 + tall * 0.5, face * 0.62);
     kit.covered(cover::NEON, p, vec3(0.13, tall, 0.52), glass);
-    // Low in the box, or the pavement gets none of it.
-    let low = vec3(p.x, foot.y + 0.52, p.z);
-    kit.part(Piece::Lantern, low, vec3(0.05, 0.3, 0.05), spill);
+    // As long as the sign, so that wet stone mirrors all of it.
+    kit.part(Piece::Lantern, p, vec3(0.05, tall - 0.1, 0.05), spill);
     arm(kit, 0.6);
     arm(kit, tall + 0.1);
 }

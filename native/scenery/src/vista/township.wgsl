@@ -37,8 +37,10 @@ fn gas_hue()->vec3f {
 // its own. Set by street_lamps(), read wherever a surface is lit.
 var<private> lamp_hue:vec3f;
 const LAMP_REACH=196.;
+// Half the length of a neon sign, in metres.
+const TUBE=.8;
 fn lamp_colour(packed:f32)->vec3f {
-    let c=vec3f((vec3u(u32(packed))>>vec3u(16u,8u,0u))&vec3u(255u))/255.;
+    let c=vec3f((vec3u(u32(abs(packed)))>>vec3u(16u,8u,0u))&vec3u(255u))/255.;
     return mix(c*c,vec3f(dot(c*c,vec3f(.4,.5,.1))),.18);
 }
 fn brightest(c:vec3f)->f32 {return max(c.r,max(c.g,c.b));}
@@ -63,6 +65,7 @@ fn street_lamps(v:Varying,n:vec3f,eye:vec3f,rough:f32,metal:f32,polished:bool)->
     for(var slot=0u;slot<last;slot++) {
         var at=vec3f(0.);
         var c=lamp_hue;
+        var tube=0.;
         if slot<32u {
             // The near lamps come first. A negative one only reaches the river.
             let j=u32(max(0.,quay.bins[tile+slot/4u][slot%4u]));
@@ -70,12 +73,15 @@ fn street_lamps(v:Varying,n:vec3f,eye:vec3f,rough:f32,metal:f32,polished:bool)->
             let l=quay.lights[2u*j-2u];
             at=landmarkMotion(l.xyz,quay.lights[2u*j-1u],true);
             c=lamp_colour(l.w);
+            tube=select(0.,TUBE,l.w<0.);
         } else {
             let lamp=f.boulevard[slot-32u];
             if lamp.w<=0. {break;}
             at=lamp.xyz;
         }
-        let to=at-p;
+        // A neon sign lights what is near it from its nearest end.
+        let low=clamp(p.y-at.y,-tube,tube);
+        let to=at+vec3f(0.,low,0.)-p;
         let r2=dot(to,to);
         if r2>=LAMP_REACH {continue;}
         let reach=1.-r2/LAMP_REACH;
@@ -83,6 +89,15 @@ fn street_lamps(v:Varying,n:vec3f,eye:vec3f,rough:f32,metal:f32,polished:bool)->
         sum+=to*(brightest(c)*inverseSqrt(max(r2,1e-6)));
         hue+=c;
         if !polished {continue;}
+        // It is mirrored over its whole length: take the point that the
+        // reflected sightline passes closest.
+        if tube>0. {
+            let r=reflect(-eye,n);
+            let d=bendPoint(at)-v.p;
+            let along=bendDirection(vec3f(0.,1.,0.),at);
+            let rise=dot(r,along);
+            at.y+=clamp((rise*dot(d,r)-dot(d,along))/max(.05,1.-rise*rise),-tube,tube);
+        }
         let ray=bendPoint(at)-v.p;
         let d2=max(.02,dot(ray,ray));
         let li=ray*inverseSqrt(d2);

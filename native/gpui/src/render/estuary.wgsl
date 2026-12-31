@@ -135,7 +135,7 @@ fn quayLights(v:Varying,normal:vec3f,view:vec3f,up:vec3f,pixel:f32)->vec3f {
         let width=rough+.082*inverseSqrt(dist2);
         let core=1./(1.+2.*u/(width*width));
         let wash=1./(1.+49.*u);
-        let color=u32(l.w);
+        let color=u32(abs(l.w));
         let light=vec3f(vec3u(color>>16u,color>>8u,color)&vec3u(255u))/255.;
         let glint=peak*core*core+.022*wash*wash;
         // What enters the water comes back green. Red is absorbed first.

@@ -93,7 +93,10 @@ pub(super) fn columns(vista: &vista::Vista) -> Vec<[f32; 4]> {
                 let mut p = m.w_axis.truncate();
                 if part.piece == Piece::Lantern && lamps.len() < LAMPS {
                     let i = CELLS + lamps.len() * 2;
-                    head[i] = [p.x, p.y, p.z, part.color as f32];
+                    // What is taller than a metre is a neon sign. It shines
+                    // along its height, and its colour is negative.
+                    let tube = if m.y_axis.length() > 1. { -1. } else { 1. };
+                    head[i] = [p.x, p.y, p.z, tube * part.color as f32];
                     head[i + 1] = part.motion;
                     let [cx, cz, spin, _] = part.motion;
                     let pivot = if spin == 0. {
@@ -169,7 +172,13 @@ mod tests {
             let mut p = m.w_axis.truncate();
             if part.piece == Piece::Lantern && lamps.len() < LAMPS {
                 let i = CELLS + lamps.len() * 2;
-                data[i] = [p.x, p.y, p.z, part.color as f32];
+                let tube = m.y_axis.length() > 1.;
+                data[i] = [
+                    p.x,
+                    p.y,
+                    p.z,
+                    if tube { -1. } else { 1. } * part.color as f32,
+                ];
                 data[i + 1] = part.motion;
                 let [cx, cz, spin, _] = part.motion;
                 let pivot = if spin == 0. {
