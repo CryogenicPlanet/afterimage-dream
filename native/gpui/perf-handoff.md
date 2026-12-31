@@ -138,11 +138,13 @@ For this separate check, a local sampler read macOS `ri_phys_footprint` for its 
 | Pursuit | 693 | 0.999436 | 0.998247 | `frame-0353` |
 | Lantern edits and undo | 403 | 0.999461 | 0.998867 | `frame-0092` |
 
-The comparison covers 1,811 matched image pairs with mean RGB SSIM 0.999445 and minimum 0.998247. All three gameplay sequences and 40 stills use full-size, HUD-free frames. Two photographs retain their in-game print sizes. FFmpeg measures the three RGB planes directly. Compression, linear mip generation and compact lighting formats change some pixels.
+The comparison covers 1,811 matched image pairs with mean RGB SSIM 0.999445 and minimum 0.998247. All three gameplay sequences and 40 stills use full-size, HUD-free frames. Two photographs retain their in-game print sizes. FFmpeg compares the structure of the three RGB planes. A score near 1 means high similarity, and it can hide small local differences.
+
+The High preset kept its render resolution, triangle counts, texture dimensions and mip levels. The main HDR target stayed RGBA16Float and the output stayed 8-bit sRGB per color channel. Eligible material textures use 16 bytes per complete 4 × 4 block with BC7 (color) or BC5 (surface normals), down from 64 bytes in RGBA8. This storage change is lossy. Texture filtering and the precision of some intermediate lighting buffers also changed. The separate switch to 16-bit mesh indices is lossless.
 
 A full-route check exposed washed-out glass in Ada's archive. The window and sky now share a decoder that accounts for terrain coverage where the filtered skyline meets clear sky. The fixed camera at 2263 × 1414 went from 0.992099 to 0.999779 RGB SSIM against the baseline. In frame 353 of the actual descent the score rose from 0.991920 to 0.999769. The default UI capture now checks two panes. Their green-channel contrast was 92 in the baseline, 45 on the faulty build and 92 after the fix. The regression test failed on the faulty build.
 
-The pursuit also revealed a bright patch in an afterimage. Reinstating the original wardrobe mip filter restored both sampled 32 × 32 regions without changing the effect threshold. Mean RGB on a 0–255 scale, in baseline, intermediate and integrated order, was 169.74 → 215.36 → 169.91 at frame 168 and 28.55 → 100.40 → 28.55 at frame 230.
+The pursuit also revealed a bright patch in an afterimage. Reinstating the original wardrobe mip filter brought both sampled 32 × 32 regions close to the baseline without changing the effect threshold. “Mean RGB” averages the red, green and blue values in a patch on a 0–255 scale. A lower number indicates a darker patch. It says nothing about the amount of spatial detail. In baseline, intermediate and integrated order, the readings were 169.74 → 215.36 → 169.91 at frame 168 and 28.55 → 100.40 → 28.55 at frame 230.
 
 Some individual sparkles differ from the original. In pursuit frame 254 the largest 32 × 32 mean absolute RGB difference was 19.10, at a small gold glint next to a guest. The effect still responds to a hard brightness threshold. The renderer keeps the same threshold and full effect.
 
@@ -161,7 +163,9 @@ Each pair was scanned for differences in 32 × 32 and 128 × 128 regions at nati
 
 ## FTLC on this Mac
 
-Keep Apple Clang for the shipped C objects. FTLC 0.5.8 ran standalone arm64 programs. It did not produce an object that linked into the existing build here. Both the wind and realm objects lacked an exported symbol table. A normal Apple linker invocation with the Clang harness and FTLC object failed on `_vows_wind`. The production C compiler, flags and QuickJS limits stayed in place.
+Keep Apple Clang for the shipped C objects. FTLC 0.5.8 ran the standalone arm64 probes. Its [command-line guide](https://github.com/rysana-os/ftlc/blob/0.5.8/docs/command-line.md) explains that `-c` stores source and build information for FTLC's own linker. Apple's linker therefore could not resolve `_vows_wind` from that file. This is an expected interoperability restriction. The [Apple silicon target](https://github.com/rysana-os/ftlc/blob/0.5.8/docs/targets/a64-macos.md) also excludes mixed-compiler objects. The production C compiler, flags and QuickJS limits stayed in place.
+
+The edit tests matched the game's `-O2` setting. FTLC's documented default is `-O3`. The table measures the runtime of these standalone probes only. The Rust renderer and Metal shaders run outside the tested C code.
 
 | Local workload | Apple Clang 17 -O2 | FTLC | Samples per build |
 | --- | ---: | ---: | ---: |
