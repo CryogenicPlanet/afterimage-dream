@@ -1727,7 +1727,10 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
             if !CORE_ONLY && is_car_glass(style,v.params) {
                 return car_glass_pixel(v,n,base,chart_u,chart_v);
             }
-            if id==45u {base=painting(v.uv,pixel);}
+            if id==45u {
+                let art=painting_surface(v,n,pixel);
+                base=art.pigment; n=art.n; surface.params.x=art.rough; sheen+=art.sheen;
+            }
             else if id!=7u && id!=8u {base=surface_tint(id,v.local,v.uv,base);}
             if !CORE_ONLY && is_car_tyre(style,v.params) {
                 let rubber=car_tyre_coat(v,base,n,dp,dq,chart_u,chart_v,pixel);
@@ -1761,7 +1764,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
                     surface.tint.a=clamp(surface.tint.a+worn.rough*.58,.18,.88);
                 }
             }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
-                let used=handled(v,id,base,n,dp,dq,dlx,dly,coarse(pixel));
+                let used=handled(v,id,base,n,dp,dq,dlx,dly,dpx,dpy,dnx,dny,chart_u,chart_v,coarse(pixel));
                 base=used.pigment;
                 n=used.n;
                 surface.params.x=used.rough;
