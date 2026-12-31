@@ -11,6 +11,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 pub mod cloth;
 mod fall;
+mod fingers;
 mod flinch;
 mod gaze;
 pub mod hair;
@@ -110,6 +111,13 @@ impl Actor {
             self.file
         );
         self.relax_brows(&mut vertices, &elements);
+        let mut first = 0;
+        for p in &self.parts {
+            if p.kind == "skin" {
+                fingers::relax(&mut vertices, &elements[first..first + p.indices]);
+            }
+            first += p.indices;
+        }
         for i in self.eye_elements(&elements) {
             let v = &mut vertices[i];
             v.weights = [1., 0., 0., 0.];
@@ -1039,16 +1047,12 @@ impl Wardrobe {
                 r.guard * smooth(0., 0.86, r.cover) * (1. - smooth(0., 0.14, m.collapse))
             });
         // An empty hand hangs half closed.
-        let idle = targets.map(|t| match t {
-            None => 1. - boundary.map_or(0., |b| b.stop),
-            Some(_) => 0.,
-        });
-        let idle = if pair { [1.; 2] } else { idle };
-        let slack = |s: usize| match &arms {
-            Some(a) => a.curl[s],
-            None => 0.34 * idle[s] * (1. - 0.7 * busy[s]),
+        let slack = |s: usize| match (&arms, targets[s]) {
+            (Some(a), _) => a.curl[s],
+            (None, Some(_)) => 0.,
+            (None, None) => 0.34 * (1. - boundary.map_or(0., |b| b.stop)) * (1. - 0.7 * busy[s]),
         };
-        rig.close_fingers(&mut bones, [0, 1].map(|s| clenched.max(slack(s))), idle);
+        rig.close_fingers(&mut bones, [0, 1].map(|s| clenched.max(slack(s))));
         if first {
             let feet = [bones[29], bones[32]];
             bones[BONES] = if m.collapse > 0. {
