@@ -29,6 +29,7 @@ pub use blood::{Form, KINDS, fall, form, wick};
 pub use cache::{Detail, Library};
 pub use flora::Flora;
 pub use furniture::{TableItem, TablePart, table_items};
+pub use household::PIERS;
 use model::{Model, V};
 
 #[derive(Clone, Debug, Default)]

@@ -10,9 +10,9 @@ use std::{
     rc::Rc,
 };
 
-pub const GOLD: Paint = Paint::new(0xd7a867, 0.29, 0.84, 0., 18.);
-pub const BRONZE: Paint = Paint::new(0x9f6944, 0.31, 0.7, 0., 18.);
-pub const TIMBER: Paint = Paint::new(0x6b3a2c, 0.40, 0., 0., 13.);
+pub const GOLD: Paint = Paint::new(0xd7a867, 0.25, 0.84, 0., 18.);
+pub const BRONZE: Paint = Paint::new(0x9f6944, 0.28, 0.7, 0., 18.);
+pub const TIMBER: Paint = Paint::new(0x6b3a2c, 0.30, 0., 0., 13.);
 pub const IVORY: Paint = Paint::new(0xffedd2, 0.48, 0., 0., 0.);
 pub const BULB: Paint = Paint::new(0xffc577, 0.21, 0.1, 3.6, 4.);
 pub const FIRE: Paint = Paint::new(0xffae41, 0.21, 0., 4.6, 10.);

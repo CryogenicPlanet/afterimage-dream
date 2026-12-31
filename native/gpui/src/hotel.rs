@@ -223,7 +223,7 @@ fn damask(wood: Paint) -> Paint {
     let dye = |c: f32| (grey + (c - grey) * 2.1).clamp(0.08, 1.) * 0.92;
     Paint([dye(r), dye(g), dye(b), a], [0.5, 0., 0., 15.])
 }
-const DISTEMPER: Paint = Paint::new(0x9db3d6, 0.8, 0., 0., 16.);
+const DISTEMPER: Paint = Paint::new(0xcfd6dc, 0.8, 0., 0., 16.);
 const PLASTER: Paint = Paint::new(0xded3bd, 0.8, 0., 0., 16.);
 const SOOTY: Paint = Paint::new(0xa89d87, 0.8, 0., 0., 16.);
 const PORPHYRY: Paint = Paint::new(0x8a4a48, 0.22, 0., 0., 17.);
@@ -771,7 +771,7 @@ impl Hotel {
                 }
                 self.room.put(
                     Shape::Joinery(Moulding::Rosette),
-                    transform(c, Vec3::splat(0.62), Quat::from_rotation_x(FRAC_PI_2)),
+                    transform(c, Vec3::splat(0.86), Quat::from_rotation_x(FRAC_PI_2)),
                     GOLD,
                 );
             }
@@ -785,7 +785,7 @@ impl Hotel {
                 if mirror {
                     Paint::new(0x8a1928, 0.59, 0.03, 0., 3.)
                 } else {
-                    Paint::new(0x322d2f, 0.28, 0., 0., 1.)
+                    Paint::new(0x9c9183, 0.46, 0., 0., 1.)
                 },
             );
         });
@@ -1043,7 +1043,7 @@ impl Hotel {
                 h.room.block(
                     vec3(17. * s, -0.04, 0.5),
                     vec3(14., 0.08, 17.),
-                    Paint::new(if s < 0. { 0x74838a } else { 0x845d5b }, 0.54, 0., 0., 1.),
+                    Paint::new(if s < 0. { 0x74838a } else { 0x7a6047 }, 0.54, 0., 0., 1.),
                 );
             });
             self.room
@@ -1104,23 +1104,38 @@ impl Hotel {
                 self.room
                     .block(vec3(x, 5.11, 13.), vec3(0.17, 0.20, 7.7), BRONZE);
             }
-            self.fixture("rug", vec3(s * 17.5, 0., 0.), Access::Movable, |h| {
-                h.asset(
-                    "rug",
-                    if s > 0. { 3 } else { 1 },
-                    at(vec3(s * 17.5, 0., 0.), FRAC_PI_2),
-                );
-            });
             for z in [-5.4, 5.4] {
                 if s < 0. {
                     self.buffet(z);
                 }
             }
         }
+        for x in dream_scenery::PIERS {
+            for (y, h, wide, deep, paint) in [
+                (0.09, 0.18, 0.60, 0.26, LIMESTONE),
+                (0.82, 1.28, 0.50, 0.20, OXBLOOD),
+                (1.485, 0.05, 0.54, 0.23, LIMESTONE),
+                (3.09, 3.16, 0.48, 0.19, SOOTY),
+                (4.78, 0.22, 0.62, 0.26, LIMESTONE),
+            ] {
+                let at = vec3(x, y, 16.84 - 0.5 * deep);
+                self.room.block(at, vec3(wide, h, deep), paint);
+            }
+        }
         self.asset("galley", 0, Mat4::IDENTITY);
         self.asset("motor court", 0, Mat4::IDENTITY);
         self.asset("landing", 0, Mat4::IDENTITY);
         self.asset("litter", 0, Mat4::IDENTITY);
+        self.fixture("rug", vec3(17.5, 0., 0.), Access::Movable, |h| {
+            h.asset("rug", 3, at(vec3(17.5, 0., 0.), FRAC_PI_2));
+        });
+        // Two cases stand ready by the door of 302, one of them on the bench.
+        for (seed, p, turn) in [
+            (3, vec3(23.44, 0., -2.92), -1.38),
+            (2, vec3(23.42, 0.47, -3.86), -1.62),
+        ] {
+            self.asset("suitcase", seed, at(p, turn));
+        }
         for (j, z) in SUITES.into_iter().enumerate() {
             self.fixture("door", vec3(23.68, 0., z), Access::Removable, |h| {
                 h.asset("door", j as u32, at(vec3(23.68, 0., z), -FRAC_PI_2));
@@ -1438,9 +1453,7 @@ impl Hotel {
             "obelisk" => {
                 self.solid(p.x, p.z, 0.76, 3., 0.76);
                 self.room.asset("obelisk", 0, at(q, 0.));
-                self.room
-                    .oval(q + Vec3::Y * 3.123, Vec3::splat(0.104), BULB);
-                self.light(q + Vec3::Y * 3.123, 1.32);
+                self.light(q + Vec3::Y * 3.04, 1.32);
             }
             "throne" => {
                 self.asset("throne", 0, at(q, 0.));
