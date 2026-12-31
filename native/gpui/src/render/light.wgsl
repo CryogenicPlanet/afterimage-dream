@@ -217,7 +217,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     var approach=mix(.53,cosine,lamp_strength);
     // A single plane should not heavily shadow its own face. Keep the
     // original contact weight on floors and between adjoining solids.
-    let no_rays=f.scene.z<.5 && f.mood.z<=0.;
+    // The doubled ballroom has no ceiling to hang its chandeliers from.
+    let no_rays=f.scene.z<.5 && f.mood.z<=0. && f.fabric.w<=0.;
     let corner=max(beam_w,abs(n.y));
     var occlusion=select(1.-lamp.w*select(.24+.32*corner,.36+.38*corner,no_rays),mix(.42,1.,ray.open),ray.share>0.);
     // A layer of clothing shades the one beneath it.
@@ -725,7 +726,6 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             rgb+=base*vec3(.34,.14,.10)*power*(.52-.48*n.y);
             rgb+=vec3(.06,.024,.014)*power*max(0.,-n.y);
         }
-        if human {rgb*=.5+.48*(1.-smoothstep(1.7,6.,distance(p,eye)));}
     }
     if f.fabric.w>0. && p.y>7.5 && p.z < -8. && abs(p.x)<3.8 {
         let bar=1.-smoothstep(.27,1.75,abs(p.x));
