@@ -181,7 +181,7 @@ fn guests_back_away_from_the_water_and_keep_their_eyes_on_it() {
     let site = g.liquid.as_ref().unwrap().site;
     let site = vec2(site.x, site.z);
     let stood = g.people[who].pos;
-    for tick in 0..360 {
+    for tick in 0..30 * 60 {
         g.tick();
         let facing = faces(&g, site);
         assert!(facing > 0.8, "turned away to {facing} after {tick} ticks");

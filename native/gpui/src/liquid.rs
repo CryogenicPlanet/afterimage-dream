@@ -437,7 +437,9 @@ impl Game {
             && p.hunter.is_none()
             && p.follow.is_none()
             && p.errand.is_none()
-            && p.notice.startled(self.time()).is_none()
+            && p.notice
+                .startled(self.time())
+                .is_none_or(|by| by == l.site.xz())
             && !self.at_chat(i)
             && !self.director.owns(i)
             && !self.set.working(i)
@@ -459,22 +461,23 @@ impl Game {
     }
 
     // Whoever is free and can see it turns to the water, and whoever stands
-    // close steps back from it. The person it copies walks up to it.
+    // close steps back from it. The person it copies takes a long look first
+    // and then walks up to it.
     fn watch_water(&mut self, l: &Liquid) {
         let center = l.site.xz();
         let now = self.time();
         if l.form != Form::Loose && (1.6..1.6 + DT).contains(&l.since) {
-            let meets = matches!(l.form, Form::Figure(_)) && self.can_watch(l.who, l, 9.);
             self.startle_witnesses(l.site + Vec3::Y * 1.3, false, None, 0., 6.);
-            if meets {
-                // Beside the line of sight, so that you see them both in profile.
-                for turn in [-0.5, -0.36, -0.64, 0.5, 0.64, 1.] {
-                    let spot = center + heading(l.turn + turn * PI) * 1.05;
-                    if self.nav.player(spot, 0.)
-                        && self.go(l.who, spot, "Meeting their double", 14.)
-                    {
-                        break;
-                    }
+        }
+        if matches!(l.form, Form::Figure(_))
+            && (3.4..3.4 + DT).contains(&l.since)
+            && self.can_watch(l.who, l, 9.)
+        {
+            // Beside the line of sight, so that you see them both in profile.
+            for turn in [-0.5, -0.36, -0.64, 0.5, 0.64, 1.] {
+                let spot = center + heading(l.turn + turn * PI) * 1.05;
+                if self.nav.player(spot, 0.) && self.go(l.who, spot, "Meeting their double", 14.) {
+                    break;
                 }
             }
         }
@@ -487,6 +490,8 @@ impl Game {
         for i in 0..CAST {
             let patience = match l.form {
                 Form::Loose => 4.,
+                // Nobody this close turns their back on it while it stands.
+                _ if self.people[i].pos.distance(center) < 5. => f32::INFINITY,
                 _ => 10. + 14. * hash(i),
             };
             if l.since < patience && self.can_watch(i, l, 7.5) {
@@ -527,7 +532,7 @@ impl Game {
             l.parted = true;
         }
         let holding = l.meeting() && (0.5..5.3).contains(&l.met);
-        let step = if holding { DT } else { -DT } / 1.1;
+        let step = if holding { DT / 1.7 } else { -DT / 1.1 };
         l.reach = (l.reach + step).clamp(0., 1.);
         let now = self.time();
         let p = &mut self.people[l.who];
@@ -547,7 +552,7 @@ impl Game {
             l.seen.pop_front();
         }
         l.seen.push_back(p.motion);
-        if l.meeting() && (2.2..2.2 + DT).contains(&l.met) {
+        if l.meeting() && (2.7..2.7 + DT).contains(&l.met) {
             self.water_cue(l, SoundKind::Glass, 0.42, 0.4);
         }
     }
