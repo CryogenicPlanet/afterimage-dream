@@ -39,6 +39,9 @@ use std::{
 
 const CRAFT_CACHE_ENTRIES: usize = 48;
 const CRAFT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+/// Ceiling cross-beam Z lines spaced so all three chandeliers (-4.0, 2.1, 7.7)
+/// hang dead-centre from their own gilded coffer rosettes instead of piercing beams.
+const COFFER_ROWS: [f32; 7] = [-7.9, -5.8, -2.2, 0.3, 3.9, 6.4, 9.0];
 
 struct SliceEq<'a>(&'a [u8]);
 impl io::Write for SliceEq<'_> {
@@ -962,20 +965,21 @@ impl Hotel {
     fn coffers(&mut self) {
         self.room
             .block(vec3(0., 7.82, 0.5), vec3(20.7, 0.3, 17.5), DISTEMPER);
-        const ROWS: [f32; 5] = [-7.6, -3.7, 0.2, 4.1, 8.];
         const PITCH: f32 = 3.9;
-        for row in ROWS.windows(2) {
+        for row in COFFER_ROWS.windows(2) {
             let z = (row[0] + row[1]) * 0.5;
+            let span = row[1] - row[0];
             for i in 0..6 {
                 let x = (i as f32 - 2.5) * PITCH;
                 self.room
-                    .block(vec3(x, 7.40, z), vec3(0.30, 0.54, PITCH - 0.34), CREAM);
+                    .block(vec3(x, 7.40, z), vec3(0.30, 0.54, span - 0.34), CREAM);
                 self.room
-                    .block(vec3(x, 7.12, z), vec3(0.15, 0.03, PITCH - 0.34), GOLD);
+                    .block(vec3(x, 7.12, z), vec3(0.15, 0.03, span - 0.34), GOLD);
             }
+            let boss = (span / 3.6).min(1.0) * 0.86;
             for i in 0..5 {
                 let c = vec3((i as f32 - 2.) * PITCH, 7.67, z);
-                let half = vec2(PITCH * 0.5 - 0.15, PITCH * 0.5 - 0.175);
+                let half = vec2(PITCH * 0.5 - 0.15, span * 0.5 - 0.175);
                 for (out, reach, long) in [
                     (Vec3::X, half.x, half.y),
                     (Vec3::NEG_X, half.x, half.y),
@@ -1006,7 +1010,7 @@ impl Hotel {
                 }
                 self.room.put(
                     Shape::Joinery(Moulding::Rosette),
-                    transform(c, Vec3::splat(0.86), Quat::from_rotation_x(FRAC_PI_2)),
+                    transform(c, Vec3::splat(boss), Quat::from_rotation_x(FRAC_PI_2)),
                     GOLD,
                 );
             }
@@ -1095,6 +1099,17 @@ impl Hotel {
             self.arch(10. * s, 0., 2.2, 2.7, 0.79, true);
             self.spandrel(10. * s, 0., 2.2, 2.7, 0.79, 3.57, true, wing);
             self.lintel(vec3(10. * s, 3.57, 0.), 4.4, 1.74, true, wing);
+            // Veined porphyry stone threshold and brass expansion strips bridging
+            // the raw seam between ballroom marble and the kitchen/suites floors.
+            self.room
+                .block(vec3(10. * s, 0.004, 0.), vec3(0.36, 0.008, 4.12), PORPHYRY);
+            for dx in [-0.186, 0.186] {
+                self.room.block(
+                    vec3(10. * s + dx, 0.0045, 0.),
+                    vec3(0.016, 0.009, 4.12),
+                    GOLD,
+                );
+            }
             self.sign(
                 if s < 0. { 1 } else { 2 },
                 vec3(9.79 * s, 3.924, 0.),
@@ -1278,15 +1293,15 @@ impl Hotel {
                 .block(vec3(0., 4.32 + dy, -7.80), vec3(7.28, 0.022, 0.15), GOLD);
         }
         self.sign(0, vec3(0., 4.32, -7.71), 0., 1.2);
-        self.sign(4, vec3(0., 4.78, -8.14), PI, 1.2);
+        self.sign(4, vec3(0., 4.78, -8.165), PI, 1.2);
         if !mirror {
-            for z in [-7.6, -3.7, 0.2, 4.1, 8.] {
+            for z in COFFER_ROWS {
                 self.room
                     .block(vec3(0., 7.3, z), vec3(20.6, 0.66, 0.35), CREAM);
                 self.room
                     .block(vec3(0., 6.96, z), vec3(20.6, 0.054, 0.39), GOLD);
-                // Omit the north-wall string so it does not slice across the arch garland.
-                if z < -7. {
+                // Keep four interior fairy-light strings well clear of the end walls.
+                if !(-6.0..=4.5).contains(&z) {
                     continue;
                 }
                 for i in -25..=25 {
@@ -1318,7 +1333,7 @@ impl Hotel {
                     return;
                 }
                 h.room.asset("chandelier", 0, at(vec3(0., bottom, z), 0.));
-                h.room.disc(vec3(0., 6.73, z), 0.025, 1.56, GOLD);
+                h.room.disc(vec3(0., 6.81, z), 0.025, 1.72, GOLD);
                 h.lamp(
                     vec3(0., bottom + 0.09, z),
                     vec3(11.0, 6.8, 3.8),
