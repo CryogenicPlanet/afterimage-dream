@@ -28,6 +28,7 @@ pub struct Pipelines {
     pub glass: BindGroupLayout,
     pub film: BindGroupLayout,
     pub opaque: [RenderPipeline; 2],
+    pub landscape: RenderPipeline,
     pub covered: [RenderPipeline; 2],
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
@@ -214,51 +215,51 @@ impl Pipelines {
         // Specialize the lit fragment shaders so ordinary rooms and the
         // distant valley keep their original register pressure. The valley
         // also binds a different depth texture in the same slot.
-        let world = |lamps: bool, core: bool| ShaderModuleDescriptor {
-            label: Some(if core {
-                "The Grand Hotel (core)"
-            } else {
-                "The Grand Hotel"
-            }),
-            source: ShaderSource::Wgsl(
-                format!(
-                    "const MADE_LIGHTS:bool={lamps};\nconst CORE_ONLY:bool={core};\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-                    dream_scenery::vista::FOLD,
-                    dream_scenery::MATERIALS,
-                    dream_scenery::vista::FINISH,
-                    dream_scenery::FIRE,
-                    concat!(include_str!("sky.wgsl"), "\n", include_str!("light.wgsl")),
-                    include_str!("thoroughfare.wgsl"),
-                    concat!(
-                        include_str!("frame.wgsl"),
-                        "\n",
-                        include_str!("practicals.wgsl"),
-                        "\n",
-                        include_str!("hotel.wgsl"),
-                        "\n",
-                        include_str!("rime.wgsl"),
-                        "\n",
-                        include_str!("singe.wgsl"),
-                        "\n",
-                        include_str!("plume.wgsl"),
-                        "\n",
-                        include_str!("garment.wgsl"),
-                        "\n",
-                        include_str!("estuary.wgsl"),
-                        "\n",
-                        include_str!("../hyperhotel/palais.wgsl"),
-                        "\n",
-                        include_str!("mobius.wgsl"),
-                        "\n",
-                        include_str!("waterloop.wgsl"),
-                        "\n",
-                        include_str!("portals.wgsl"),
-                        "\n",
-                        include_str!("spillway.wgsl")
-                    )
+        let world = |lamps: bool, core: bool| {
+            let source = format!(
+                "const MADE_LIGHTS:bool={lamps};\nconst CORE_ONLY:bool={core};\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                dream_scenery::vista::FOLD,
+                dream_scenery::MATERIALS,
+                dream_scenery::vista::FINISH,
+                dream_scenery::FIRE,
+                concat!(include_str!("sky.wgsl"), "\n", include_str!("light.wgsl")),
+                include_str!("thoroughfare.wgsl"),
+                concat!(
+                    include_str!("frame.wgsl"),
+                    "\n",
+                    include_str!("practicals.wgsl"),
+                    "\n",
+                    include_str!("hotel.wgsl"),
+                    "\n",
+                    include_str!("rime.wgsl"),
+                    "\n",
+                    include_str!("singe.wgsl"),
+                    "\n",
+                    include_str!("plume.wgsl"),
+                    "\n",
+                    include_str!("garment.wgsl"),
+                    "\n",
+                    include_str!("estuary.wgsl"),
+                    "\n",
+                    include_str!("../hyperhotel/palais.wgsl"),
+                    "\n",
+                    include_str!("mobius.wgsl"),
+                    "\n",
+                    include_str!("waterloop.wgsl"),
+                    "\n",
+                    include_str!("portals.wgsl"),
+                    "\n",
+                    include_str!("spillway.wgsl")
                 )
-                .into(),
-            ),
+            );
+            ShaderModuleDescriptor {
+                label: Some(if core {
+                    "The Grand Hotel (core)"
+                } else {
+                    "The Grand Hotel"
+                }),
+                source: ShaderSource::Wgsl(source.into()),
+            }
         };
         let ((shader, with_lamps), (core_shader, core_with_lamps)) = rayon::join(
             || {
@@ -336,7 +337,11 @@ impl Pipelines {
             let frag_module = if fullscreen || vs == "ghost" {
                 &grading
             } else if core {
-                if lamps { &core_with_lamps } else { &core_shader }
+                if lamps {
+                    &core_with_lamps
+                } else {
+                    &core_shader
+                }
             } else if lamps {
                 &with_lamps
             } else {
@@ -411,20 +416,20 @@ impl Pipelines {
             let (off, on) = rayon::join(|| variant(false), || variant(true));
             [off, on]
         };
-        let lit = |vs,
-                   fs,
-                   bindings: &[Option<&BindGroupLayout>],
-                   buffers: &[Option<VertexBufferLayout>],
-                   blend,
-                   writes| { lit_mode(vs, fs, bindings, buffers, blend, writes, false) };
-        let lit_core = |vs,
-                        fs,
-                        bindings: &[Option<&BindGroupLayout>],
-                        buffers: &[Option<VertexBufferLayout>],
-                        blend,
-                        writes| {
-            lit_mode(vs, fs, bindings, buffers, blend, writes, true)
-        };
+        let lit =
+            |vs,
+             fs,
+             bindings: &[Option<&BindGroupLayout>],
+             buffers: &[Option<VertexBufferLayout>],
+             blend,
+             writes| { lit_mode(vs, fs, bindings, buffers, blend, writes, false) };
+        let lit_core =
+            |vs,
+             fs,
+             bindings: &[Option<&BindGroupLayout>],
+             buffers: &[Option<VertexBufferLayout>],
+             blend,
+             writes| { lit_mode(vs, fs, bindings, buffers, blend, writes, true) };
         let buildings = [
             Some(VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
@@ -503,11 +508,17 @@ impl Pipelines {
                 },
             )
         };
+        let landscape = || new("building", "horizonPixel", &walls, &buildings, None, true);
         let costumes = || lit_core("person", "clothPixel", &wardrobe, &actors, None, true);
         let (
-            ((opaque, (covered, clipped)), ((core_covered, core_wall), (core_clipped, core_clipped_wall))),
-            ((alpha, core_alpha), skin),
-        ) = rayon::join(rooms, || rayon::join(translucent, costumes));
+            (
+                (opaque, (covered, clipped)),
+                ((core_covered, core_wall), (core_clipped, core_clipped_wall)),
+            ),
+            ((alpha, core_alpha), (skin, landscape)),
+        ) = rayon::join(rooms, || {
+            rayon::join(translucent, || rayon::join(costumes, landscape))
+        });
         let room_depth = new("building", "roomDepth", &walls, &buildings, None, true);
         let threshold = new(
             "threshold",
@@ -625,6 +636,7 @@ impl Pipelines {
             cloth,
             film,
             opaque,
+            landscape,
             covered,
             core_covered,
             core_wall,

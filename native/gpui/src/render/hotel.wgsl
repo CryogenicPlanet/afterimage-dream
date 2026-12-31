@@ -932,6 +932,35 @@ fn window_glass(surface:Varying,n:vec3f,view:vec3f,base:vec3f,room:vec3f)->vec4f
     return vec4f(shine+.05*depth*base*room,clamp(max(depth,max(mirror,.6*peak)),0.,.94));
 }
 
+fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f)->vec4f {
+    if style>=83u && style<=85u {
+        return vec4f(street_trim(v,n,base,pixel,style),1.);
+    }
+    let screen_uv=v.clip.xy/f.screen.xy;
+    if style==35u && f.streets[0].end>0. {
+        let road=street_material(v,n,pixel);
+        if road.x>=0. {return vec4f(road,1.);}
+    }
+    var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
+    if f.boulevard[0].w>0. && (style==33u || style==35u || style==37u || style==38u || style==61u) {
+        light+=boulevard_glint(v,n,base);
+    }
+    return vec4f(light,1.);
+}
+
+// The landscape batch has its own depth atlas and never samples indoor material maps.
+@fragment fn horizonPixel(v:Varying)->@location(0) vec4f {
+    let style=u32(round(v.params.w));
+    let n=normalize(v.n);
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
+    if clipped(v.p) || (style==36u && f.scene.z==3.) {discard;}
+    let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    let colour=horizonColour(v,style,n,base,pixel,metric);
+    if style>=83u && style<=85u {return glaze(v,colour,pixel);}
+    return colour;
+}
+
 @fragment fn roomPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     return glaze(v,roomRadiance(v,false,true,true),pixel);
@@ -1032,20 +1061,8 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 return vec4f(radiance(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19)),false,false),1.);
             }
         }
-        if !covered && style>=83u && style<=85u {
-            return vec4f(street_trim(v,n,base,max(length(dp),length(dq)),style),1.);
-        }
-        if !covered && (style==33u || (style>=35u && style<=39u) || style==60u || style==61u || style==95u) {
-            let pixel=max(length(dp),length(dq));
-            if style==35u && f.streets[0].end>0. {
-                let road=street_material(v,n,pixel);
-                if road.x>=0. {return vec4f(road,1.);}
-            }
-            var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
-            if f.boulevard[0].w>0. && (style==33u || style==35u || style==37u || style==38u || style==61u) {
-                light+=boulevard_glint(v,n,base);
-            }
-            return vec4f(light,1.);
+        if !covered && (style==33u || (style>=35u && style<=39u) || style==60u || style==61u || (style>=83u && style<=85u) || style==95u) {
+            return horizonColour(v,style,n,base,max(length(dp),length(dq)),metric);
         }
         if !covered && style==31u {
             let eye=f.eye_time.xyz-v.p;

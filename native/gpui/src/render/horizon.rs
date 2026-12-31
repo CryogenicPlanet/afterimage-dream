@@ -124,6 +124,7 @@ struct CachedHorizon {
     extent: f32,
     channel: [f32; 4],
     moving: bool,
+    landscape_only: bool,
     strips: Vec<Strip>,
     draws: Instances,
     meshes: BTreeMap<Shape, Geometry>,
@@ -142,6 +143,7 @@ pub(super) struct Horizon {
     channel: [f32; 4],
     shadow_size: u32,
     moving: bool,
+    landscape_only: bool,
     sun: Option<(Mat4, vista::Bend)>,
     sun_cache: Option<gpu::TextureView>,
     strips: Vec<Strip>,
@@ -164,6 +166,7 @@ impl Horizon {
             channel: [0.; 4],
             shadow_size,
             moving: false,
+            landscape_only: false,
             sun: None,
             sun_cache: None,
             strips: Vec::new(),
@@ -192,6 +195,7 @@ impl Horizon {
             extent: std::mem::take(&mut self.extent),
             channel: std::mem::take(&mut self.channel),
             moving: self.moving,
+            landscape_only: self.landscape_only,
             strips: std::mem::take(&mut self.strips),
             draws: std::mem::take(&mut self.draws),
             meshes: std::mem::take(&mut self.meshes),
@@ -237,6 +241,7 @@ impl Horizon {
             // valley_depth is shared across layers; always re-render it on swap.
             self.sun = None;
             self.set_moving(d, hit.moving);
+            self.landscape_only = hit.landscape_only;
             self.strips = hit.strips;
             self.draws = hit.draws;
             self.meshes = hit.meshes;
@@ -457,6 +462,7 @@ impl Horizon {
         // instances stay in front of their moving siblings in the buffer.
         sort_buckets(&mut objects.opaque, moving);
         self.draws.upload(d, q, &mut self.meshes, &objects);
+        self.landscape_only = self.draws.scratch.iter().all(landscape_finish);
         self.meshes
             .entry(Shape::Block)
             .or_insert_with(|| Geometry::new(d, Shape::Block, &objects, false));
@@ -568,6 +574,13 @@ impl Horizon {
             render(cmd, out, true);
         }
     }
+    pub(super) fn pipeline<'a>(&self, p: &'a Pipelines) -> &'a gpu::RenderPipeline {
+        if self.landscape_only {
+            &p.landscape
+        } else {
+            &p.opaque[0]
+        }
+    }
     pub(super) fn draw(&self, r: &mut gpu::RenderPass, view: &venue::Frustum) {
         self.draw_selected(r, Some(view), false);
     }
@@ -598,6 +611,17 @@ impl Horizon {
             });
         }
     }
+}
+
+// Match building() and horizonColour(). A painted landmark always forces
+// style 60. Other negative modes inherit a finish from individual vertices.
+fn landscape_finish(i: &Instance) -> bool {
+    let [kind, _, _, style] = i.params;
+    i.motion[3] >= 0.
+        && (style == 60.
+            || (kind >= 0.
+                && style.fract() == 0.
+                && matches!(style as u32, 33 | 35..=39 | 61 | 83..=85 | 95)))
 }
 
 fn sort_buckets(opaque: &mut BTreeMap<Shape, Vec<Instance>>, moving: bool) {
@@ -631,6 +655,31 @@ fn sort_buckets(opaque: &mut BTreeMap<Shape, Vec<Instance>>, moving: bool) {
 mod tests {
     use super::*;
     use glam::{vec2, vec3};
+
+    #[test]
+    fn landscape_pipeline_requires_a_known_outdoor_finish() {
+        let mut row = Instance {
+            transform: Mat4::IDENTITY,
+            tint: [1.; 4],
+            params: [0., 0., 0., 0.],
+            motion: [0.; 4],
+        };
+        for style in [33., 35., 36., 37., 38., 39., 60., 61., 83., 84., 85., 95.] {
+            row.params[3] = style;
+            assert!(landscape_finish(&row));
+        }
+        for style in [1., 31., 34., 36.5, 62., 86., 123., f32::NAN] {
+            row.params[3] = style;
+            assert!(!landscape_finish(&row));
+        }
+        row.params = [-2., 0., 0., 60.];
+        assert!(landscape_finish(&row));
+        row.params[3] = 35.;
+        assert!(!landscape_finish(&row));
+        row.params[0] = 0.;
+        row.motion[3] = -2.;
+        assert!(!landscape_finish(&row));
+    }
 
     #[test]
     fn a_folded_rail_follows_the_same_curve_as_the_carriage() {
@@ -692,6 +741,7 @@ mod tests {
 
         let mut hor = Horizon::new(SHADOW_SIZE);
         hor.prepare(&d, &q, &table, &v_hotel);
+        assert!(hor.landscape_only);
         let hotel_draws = hor.draws.draws.clone();
         let hotel_bytes = bytemuck::cast_slice::<_, u8>(&hor.draws.scratch).to_vec();
         let hotel_sea = hor.sea;
@@ -732,6 +782,7 @@ mod tests {
         );
         hor.prepare(&d, &q, &table, &v_hotel);
         assert_eq!(hor.meshes[&Shape::Block].v, block_buf);
+        assert!(hor.landscape_only);
         assert_eq!(hor.draws.draws, hotel_draws);
         assert_eq!(
             bytemuck::cast_slice::<_, u8>(&hor.draws.scratch),
@@ -756,7 +807,7 @@ mod tests {
         let medium = practicals::Atlas::new(1).valley();
         let mut scene = Horizon::new(medium);
         let check = |h: &Horizon, size| {
-            assert!(h.moving);
+            assert!(h.moving && h.landscape_only);
             let texture = h.sun_cache.as_ref().unwrap().texture();
             assert_eq!(texture.format(), pipeline::VALLEY_DEPTH);
             assert_eq!([texture.width(), texture.height()], [size, size]);

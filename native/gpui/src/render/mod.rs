@@ -164,7 +164,8 @@ fn core_finish(style: f32) -> bool {
 }
 
 fn core_instance([kind, _, _, style]: [f32; 4], motion: [f32; 4]) -> bool {
-    if motion[3] == -1. || motion[3] == -7. {
+    // Sweep and waterwheel motion can replace a finish in building().
+    if matches!(motion[3], -1. | -2. | -7.) {
         return false;
     }
     if kind < 0. {
@@ -285,6 +286,7 @@ fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides()
     // Motion overrides: strata/palais (-1) and held tools (-7) must use full shader.
     assert!(!core_instance([0.4, 0., 0., 0.], [1., 1., 62., -1.]));
     assert!(!core_instance([0.4, 0., 0., 0.], [1., 0., 91., -1.]));
+    assert!(!core_instance([0.4, 0., 0., 0.], [0., 0., 0., -2.]));
     assert!(!core_instance([0.4, 0., 0., 0.], [0., 0., 0., -7.]));
     // Floor detection respects both vertex and instance style=1 overrides.
     assert!(instance_may_floor([0.2, 0., 0., 1.], false));
@@ -2307,7 +2309,7 @@ impl Renderer {
             );
             let frustum = venue::Frustum::new(view, window);
             if pass == 2 {
-                r.set_pipeline(&self.pipelines.opaque[0]);
+                r.set_pipeline(self.horizon.pipeline(&self.pipelines));
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
                 self.horizon.draw(&mut r, &frustum);
@@ -2403,7 +2405,7 @@ impl Renderer {
             for batch in [&self.room, &self.foreground] {
                 batch.colour_opaque(&mut r, &self.meshes, &frustum, tier_pipes);
             }
-            r.set_pipeline(&self.pipelines.opaque[0]);
+            r.set_pipeline(self.horizon.pipeline(&self.pipelines));
             r.set_bind_group(0, &self.valley[pass], &[]);
             self.horizon.draw(&mut r, &frustum);
             r.set_bind_group(0, &self.common[pass], &[]);
