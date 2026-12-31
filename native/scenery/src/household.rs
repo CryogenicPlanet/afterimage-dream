@@ -40,6 +40,7 @@ pub(crate) fn dress(m: &mut Model, kind: &str, seed: u32) -> bool {
         "motor court" => motor_court(m),
         "landing" => landing(m),
         "litter" => litter(m),
+        "pendant" => pendant(m),
         "obelisk" => obelisk(m),
         "throne" => throne(m),
         _ => return false,
@@ -77,37 +78,102 @@ fn page(m: &mut Model, c: V, w: f32, d: f32, turn: f32, lines: usize) {
         }
     });
 }
+/// Claret, burgundy, champagne, hock or something from a decanter, with its
+/// label towards +x.
 fn bottle(m: &mut Model, c: V, seed: u32) {
-    let label = [CREAM, RED, PAPER][seed as usize % 3];
-    m.turn(
-        WINE_GLASS,
-        c,
-        16,
-        &[
-            (0., 0.004),
-            (0.034, 0.),
-            (0.038, 0.006),
-            (0.038, 0.175),
-            (0.034, 0.198),
-            (0.017, 0.228),
-            (0.0145, 0.245),
-            (0.0145, 0.292),
-            (0.017, 0.294),
-            (0.017, 0.305),
-            (0., 0.305),
-        ],
-    );
-    m.turn(label, c, 16, &[(0.0387, 0.062), (0.0387, 0.138)]);
-    if seed.is_multiple_of(2) {
+    let green = WINE_GLASS;
+    let (glass, body, foot, neck, tall): (Finish, f32, f32, f32, f32) = match seed % 5 {
+        0 => (green, 0.038, 0.175, 0.228, 0.300),
+        1 => (
+            surface("porcelain", 0x2c3315, 10, 6),
+            0.042,
+            0.135,
+            0.232,
+            0.296,
+        ),
+        2 => (
+            surface("porcelain", 0x14231a, 9, 6),
+            0.045,
+            0.160,
+            0.250,
+            0.315,
+        ),
+        3 => (
+            surface("porcelain", 0x4a2710, 9, 6),
+            0.036,
+            0.130,
+            0.275,
+            0.345,
+        ),
+        _ => (SMOKE.alpha(46), 0.044, 0.150, 0.178, 0.245),
+    };
+    let level = 0.35 + 0.1 * (seed % 7) as f32;
+    m.grid(glass, 18, 15, true, |u, t| {
+        // A punted base, straight sides, shoulders, a neck and its lip.
+        let (r, y) = match (t * 15.).round() as usize {
+            0 => (0., 0.012),
+            1 => (body * 0.86, 0.),
+            2 => (body, 0.006),
+            k @ 3..=9 => {
+                let k = (k - 3) as f32 / 6.;
+                let ease = k * k * (3. - 2. * k);
+                (mix(body, 0.0145, ease), mix(foot, neck, k))
+            }
+            10 => (0.0142, tall - 0.014),
+            11 => (0.0175, tall - 0.012),
+            12 => (0.0175, tall - 0.002),
+            13 => (0.014, tall),
+            _ => (0., tall),
+        };
+        c + radial(u * TAU) * r + V::Y * y
+    });
+    if seed % 5 == 4 {
+        // Spirits show how much of the evening has gone.
+        let r = body - 0.004;
+        let drink = [0x7a3a0c, 0x9c5a16, 0x3d120a][seed as usize % 3];
+        let top = foot * level;
         m.turn(
-            GOLD,
+            surface("porcelain", drink, 12, 2),
+            c,
+            16,
+            &[(0., 0.012), (r, 0.012), (r, top), (0., top)],
+        );
+    }
+    let face = HALF_PI + 0.30 * ((seed * 5 % 7) as f32 - 3.);
+    let label = [
+        CREAM,
+        PAPER,
+        surface("paper", 0xc9b27c, 82, 0),
+        surface("paper", 0x7b1f22, 70, 0),
+        surface("paper", 0xd9d4c4, 74, 0),
+    ][(seed / 5 % 5) as usize];
+    let (low, high) = [(0.045, 0.118), (0.032, 0.090), (0.052, 0.130)][(seed / 3 % 3) as usize];
+    let paper = |m: &mut Model, f: Finish, wide: f32, low: f32, high: f32, off: f32| {
+        m.grid(f, 9, 1, false, |u, t| {
+            c + radial(face + (u - 0.5) * wide) * (body + off) + V::Y * mix(low, high, t)
+        });
+    };
+    paper(m, label, 2.3, low, high, 0.0006);
+    for (wide, y, thick) in [(1.5, 0.72, 0.010), (1.1, 0.48, 0.004), (1.3, 0.30, 0.004)] {
+        let y = mix(low, high, y);
+        paper(m, PRINT, wide, y, y + thick, 0.0011);
+    }
+    if seed % 5 < 4 && !seed.is_multiple_of(4) {
+        let foil = [GOLD, RED, IRON][(seed / 2 % 3) as usize];
+        let from = if seed % 5 == 2 {
+            neck - 0.03
+        } else {
+            neck + 0.02
+        };
+        m.turn(
+            foil,
             c,
             14,
             &[
-                (0.0155, 0.246),
-                (0.0178, 0.294),
-                (0.0178, 0.307),
-                (0., 0.309),
+                (if seed % 5 == 2 { 0.021 } else { 0.0152 }, from),
+                (0.0182, tall - 0.012),
+                (0.0182, tall + 0.002),
+                (0., tall + 0.004),
             ],
         );
     }
@@ -811,7 +877,7 @@ fn picture(m: &mut Model, seed: u32) {
         }
         // An arched glass, foxed at the edges.
         3 => {
-            let glass = surface("steel", 0xb8c2c4, 9, 97);
+            let glass = surface("looking glass", 0xc6cfce, 5, 97);
             let rim = |a: f32, k: f32| {
                 let (s, c) = a.sin_cos();
                 v(
@@ -888,15 +954,34 @@ fn dresser(m: &mut Model, wine: bool) {
         let mid = bay as f32 - 2.5;
         for (row, y) in [1.9425, 2.5535].into_iter().enumerate() {
             let mut z = mid - 0.43 + rng.span(0., 0.05);
+            // Bought by the case, so neighbours usually match.
+            let mut case = rng.span(0., 97.) as u32;
+            if wine && (bay * 3 + row) % 5 == 1 {
+                // Laid down, corks out.
+                for (level, count) in [5, 4, 2].into_iter().enumerate() {
+                    for k in 0..count {
+                        let up = 0.046 + 0.080 * level as f32;
+                        let along = mid + 0.092 * (k as f32 - 2. + 0.5 * level as f32);
+                        let end = v(-0.375 + rng.span(0., 0.02), y + up, along);
+                        m.apply(end, Quat::from_rotation_z(-HALF_PI), |m| {
+                            bottle(m, V::ZERO, case + 25 * k)
+                        });
+                    }
+                }
+                continue;
+            }
             while z < mid + 0.38 {
                 let c = v(-0.215 + rng.span(-0.03, 0.03), y, z + 0.05);
                 let pick = rng.unit();
                 z += if wine {
-                    // Some of tonight's wine has already gone upstairs.
-                    if pick > 0.17 {
-                        bottle(m, c, (rng.unit() * 97.) as u32);
+                    if pick > 0.72 {
+                        case = rng.span(0., 97.) as u32;
                     }
-                    if pick > 0.88 { 0.17 } else { 0.104 }
+                    // Some of tonight's wine has already gone upstairs.
+                    if pick > 0.20 {
+                        bottle(m, c, case);
+                    }
+                    if pick > 0.90 { 0.21 } else { 0.106 }
                 } else if pick < 0.56 {
                     let r = rng.span(0.052, 0.078);
                     let tall = r * rng.span(2.1, 3.3);
@@ -2446,10 +2531,18 @@ fn motor_court(m: &mut Model) {
         0.004,
         14,
     );
-    for i in 0..26 {
-        let r = 0.11 * rng.unit().sqrt();
-        let p = c + radial(i as f32 * 2.4) * r + V::Y * 0.205;
-        m.oval(CHINA, p, V::splat(rng.span(0.010, 0.026)), 7);
+    let froth = surface("wax", 0xd3d6d0, 62, 0);
+    m.grid(froth, 40, 12, true, |u, t| {
+        let r = 0.134 * t;
+        let p = radial(-u * TAU) * r;
+        let lumps = (p.x * 61. + 1.3 * (p.z * 47.).sin()).sin() * (p.z * 71.).cos();
+        let fine = (p.x * 173.).sin() * (p.z * 191. + p.x * 60.).sin();
+        c + p + V::Y * (0.222 + 0.012 * lumps + 0.004 * fine - 0.030 * t * t * t)
+    });
+    // It has slopped over one side and run down.
+    for i in 0..9 {
+        let p = c + radial(0.9 + 0.09 * i as f32) * 0.152 + V::Y * (0.245 - 0.004 * (i * i) as f32);
+        m.oval(froth, p, v(0.012, rng.span(0.008, 0.022), 0.012), 8);
     }
     m.oval(
         surface("wax", 0xcf9a4c, 91, 0),
@@ -2733,9 +2826,13 @@ fn motor_court(m: &mut Model) {
             m.apply(V::Z * 0.008, Quat::from_rotation_x(HALF_PI), |m| {
                 m.disc(CREAM, V::ZERO, 0.21, 0.012, 36)
             });
-            for k in 0..=i {
-                let x = (k as f32 - i as f32 * 0.5) * 0.042;
-                m.block(PRINT, v(x, 0., 0.0155), v(0.016, 0.19, 0.002), 0.);
+            m.apply(V::Z * 0.015, Quat::from_rotation_x(HALF_PI), |m| {
+                m.ring(PRINT, V::ZERO, 0.178, 0.004, 48)
+            });
+            let dot = |[x, y]: [i8; 2]| v(x as f32, y as f32, 0.) * 0.0021 + V::Z * 0.0155;
+            for pair in DIGITS[i].windows(2) {
+                m.rod(PRINT, dot(pair[0]), dot(pair[1]), 0.0105, 0.0105, 8);
+                m.oval(PRINT, dot(pair[1]), V::splat(0.0105), 8);
             }
         });
         // A chock kicked against one wheel.
@@ -2745,6 +2842,97 @@ fn motor_court(m: &mut Model) {
         });
         m.block(OAK, c + v(0., 0.05, -0.01), v(0.13, 0.10, 0.02), 0.004);
     }
+}
+
+/// One to six, as a signwriter pulls them. Fifty is half the height.
+const DIGITS: [&[[i8; 2]]; 6] = [
+    &[[-14, 30], [6, 50], [6, -50]],
+    &[
+        [-28, 26],
+        [-19, 44],
+        [4, 50],
+        [25, 38],
+        [25, 14],
+        [-28, -50],
+        [30, -50],
+    ],
+    &[
+        [-27, 42],
+        [0, 50],
+        [24, 37],
+        [21, 12],
+        [-4, 4],
+        [23, -8],
+        [28, -31],
+        [2, -50],
+        [-28, -41],
+    ],
+    &[[12, -50], [12, 50], [-30, -20], [30, -20]],
+    &[
+        [25, 50],
+        [-20, 50],
+        [-24, 7],
+        [4, 13],
+        [26, -6],
+        [24, -36],
+        [-2, -50],
+        [-28, -40],
+    ],
+    &[
+        [18, 48],
+        [-9, 40],
+        [-26, 8],
+        [-27, -28],
+        [-4, -50],
+        [23, -38],
+        [27, -14],
+        [6, 4],
+        [-20, -6],
+        [-27, -28],
+    ],
+];
+
+/// A kitchen pendant in green enamel, white inside. The origin is its rim.
+fn pendant(m: &mut Model) {
+    let green = surface("enamel", 0x1f3b33, 24, 4);
+    m.turn(
+        green,
+        V::ZERO,
+        40,
+        &[
+            (0.296, 0.004),
+            (0.302, 0.),
+            (0.305, 0.006),
+            (0.298, 0.022),
+            (0.255, 0.085),
+            (0.160, 0.150),
+            (0.075, 0.185),
+            (0.058, 0.205),
+            (0.058, 0.270),
+            (0.030, 0.290),
+            (0., 0.292),
+        ],
+    );
+    m.turn(
+        surface("enamel", 0xf6f1e6, 26, 2).lit(5),
+        V::ZERO,
+        40,
+        &[
+            (0., 0.176),
+            (0.075, 0.172),
+            (0.155, 0.138),
+            (0.250, 0.074),
+            (0.294, 0.006),
+        ],
+    );
+    m.oval(
+        surface("filament", 0xfff1dc, 25, 0).lit(36),
+        V::Y * 0.075,
+        v(0.052, 0.068, 0.052),
+        20,
+    );
+    m.disc(BRONZE, V::Y * 0.278, 0.062, 0.018, 24);
+    m.rod(IRON, V::Y * 0.28, V::Y * 2.45, 0.007, 0.007, 8);
 }
 
 /// A standing lamp: a lapis needle on four gilt balls, carrying a lantern.
@@ -3321,12 +3509,14 @@ fn landing(m: &mut Model) {
         m.grid(CAMEL, 22, 26, false, |u, t| {
             // Over the back, down the seat and off the front edge.
             let path = [
-                v(0., 0.62, -0.47),
-                v(0., 1.00, -0.40),
-                v(0., 0.80, -0.22),
-                v(0., 0.53, -0.10),
-                v(0., 0.52, 0.22),
-                v(0., 0.30, 0.41),
+                v(0., 0.62, -0.48),
+                v(0., 1.00, -0.42),
+                v(0., 0.82, -0.21),
+                v(0., 0.55, -0.08),
+                v(0., 0.545, 0.16),
+                v(0., 0.535, 0.37),
+                v(0., 0.42, 0.435),
+                v(0., 0.22, 0.44),
             ];
             let s = t * (path.len() - 1) as f32;
             let i = (s as usize).min(path.len() - 2);
@@ -3335,7 +3525,7 @@ fn landing(m: &mut Model) {
             let x = (u - 0.5) * (0.50 - 0.10 * (t - 0.4).abs()) + 0.06 * (t * 5.).sin();
             p + v(
                 x,
-                0.006 * (u * 13. + t * 6.).sin() - 0.05 * (2. * u - 1.).powi(4),
+                0.006 * (u * 13. + t * 6.).sin() - 0.012 * (2. * u - 1.).powi(4),
                 0.010 * (u * 13.).cos(),
             )
         });

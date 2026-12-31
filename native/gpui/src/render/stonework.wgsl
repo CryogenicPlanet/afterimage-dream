@@ -168,7 +168,8 @@ fn terrace_floor(p_in:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32,rain:f32)->Pavin
     // Water gathers where the ground has sunk, and stands higher in rain.
     let bed=.70*land.g+.20*soil.g+.10*s.b+.05*joint-.11*rain;
     let damp=1.-smoothstep(.355,.47,bed+.05*(soil.b-.5));
-    let film=saturate(1.-smoothstep(.335,.350,bed));
+    // The edge of a puddle is a thin skin that breaks up on the grain.
+    let film=1.-smoothstep(.306,.362,bed+.035*(s.a-.5));
     let wet=max(damp,rain*.8);
     c*=mix(vec3f(1.),vec3f(.44,.46,.50),wet);
     let rough=mix(mix(.72+.16*s.a+.08*growth,.40,.75*wet),.07,film);

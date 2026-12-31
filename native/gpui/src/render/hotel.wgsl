@@ -829,7 +829,9 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     }
     let g=1.-facing;
     let fresnel=g*g*g;
-    let coat=(.021+.22*polish*polish+.17*film+fresnel*(.095+select(.35,.42,ultra_tier())*polish))
+    // Stone and oak are dielectric. Head on they give back a few hundredths,
+    // and only a wet or a waxed patch comes near a mirror.
+    let coat=(.018+.075*polish*polish+.17*film+fresnel*(.095+select(.30,.36,ultra_tier())*polish))
             *(1.-.83*recess)*(1.-.93*snow);
     let light=dot(image,vec3f(.24,.64,.12));
     return vec4f(lit*(1.-coat*.84)+image*coat/(1.+light*.066),1.);

@@ -31,7 +31,7 @@ fn weave(uv:vec2f,base:vec3f,aisle:bool)->vec3f{
     let d=min(1.-a.x,ratio-a.y);
     let braid=select(q.y,q.x,1.-a.x>ratio-a.y);
     // Vegetable dyes a century on. Every colour has sunk towards the wool.
-    let indigo=vec3f(.014,.019,.030);
+    let indigo=select(vec3f(.030,.041,.062),vec3f(.014,.019,.030),aisle);
     let gold=vec3f(.215,.128,.052);
     let copper=vec3f(.165,.050,.030);
     let ivory=vec3f(.245,.180,.105);
@@ -54,10 +54,11 @@ fn weave(uv:vec2f,base:vec3f,aisle:bool)->vec3f{
         ink=mix(ink,copper,flourish.z*.35+.13*detail);
         let k=select(q.y,fract(q.y*0.7+.5)*1.42857-.714285,aisle);
         let motif=medallion(vec2f(q.x,k)/select(.68,.63,aisle));
-        // Tone on tone down the aisle. The great rosettes only show in passing.
-        ink=mix(ink,select(indigo,base*.40+.25*indigo,aisle),select(.80,.52,aisle)*motif.x);
-        ink=mix(ink,base*1.18,select(.8,.5,aisle)*motif.y);
-        ink=mix(ink,gold,motif.z*select(.72,.20,aisle));
+        // Down the aisle the rosettes stay close to the ground colour, dark
+        // enough to count from the far door.
+        ink=mix(ink,select(indigo,base*.20+.55*indigo,aisle),select(.80,.66,aisle)*motif.x);
+        ink=mix(ink,base*1.22,select(.8,.58,aisle)*motif.y);
+        ink=mix(ink,gold,motif.z*select(.72,.30,aisle));
         let corner=a-vec2f(.76,ratio-.24);
         if !aisle && length(corner)<.32 {
             let sprays=medallion(corner*3.37);
