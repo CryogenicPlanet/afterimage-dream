@@ -160,7 +160,14 @@ fn terrace_floor(p_in:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32,rain:f32)->Pavin
     c*=1.-.34*smoothstep(.52,.74,land.b*.5+soil.g*.5);
     let shade=smoothstep(-14.6,-16.4,p.y);
     let growth=saturate(smoothstep(.50,.66,.5*land.g+.35*soil.b+.30*shade));
-    let grit=mix(vec3f(.030,.026,.021),vec3f(.052,.079,.022)*(.55+.9*soil.b),growth);
+    // Where three stones meet the gap is wide enough for earth, gravel and
+    // moss, which stand nearly as high as the stones.
+    let deep=smoothstep(0.,-.020,edge-gap)*(1.-smoothstep(.010,.035,aa));
+    let crumb=mix(.5,.55*fibres(p*61.)+.45*fibres(p*149.),1.-smoothstep(.004,.016,aa));
+    let pebble=smoothstep(.60,.74,fibres(p*37.+soil.bg*3.))*deep;
+    let lush=saturate(growth+.62*deep*smoothstep(.34,.52,soil.b+.25*crumb));
+    var grit=mix(vec3f(.062,.050,.036)*(.45+1.2*crumb),vec3f(.052,.086,.021)*(.35+1.3*crumb),lush);
+    grit=mix(grit,vec3f(.19,.175,.15)*(.5+.8*crumb),pebble*(1.-.7*lush));
     let creep=1.-smoothstep(gap,gap+.012+.045*growth*soil.b,edge);
     c=mix(c,grit*1.25,max(joint,.72*creep*growth*smoothstep(.45,.62,s.a+.25*creep)));
     c*=1.-.38*slump*(1.-joint);
@@ -173,8 +180,9 @@ fn terrace_floor(p_in:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32,rain:f32)->Pavin
     let wet=max(damp,rain*.8);
     c*=mix(vec3f(1.),vec3f(.44,.46,.50),wet);
     let rough=mix(mix(.72+.16*s.a+.08*growth,.40,.75*wet),.07,film);
-    let tilt=(cut*.62+out*slump*.52+(seed-.5)*.026)*(1.-film)*(1.-.5*joint);
-    return Paving(c,tilt,rough,0.,film,joint*(1.-film));
+    let loose=vec2f(fibres(p*61.+7.),fibres(p*61.+19.))-.5;
+    let tilt=((cut*.62+out*slump*.52+(seed-.5)*.026)*(1.-.5*joint)+.75*deep*loose)*(1.-film);
+    return Paving(c,tilt,rough,0.,film,joint*(1.-film)*(1.-.75*deep));
 }
 
 // Granite setts in stretcher bond, polished by tyres and black with oil under
