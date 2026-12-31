@@ -6,19 +6,15 @@ struct Look {
     clock:vec4f,    // seconds the picture trails the solver, seconds, share held, drops
     head:vec4f,     // the middle of hers, how far to smooth water that is no figure
     lift:array<vec4f,5>, // floating bodies: centre, radius or 0
+    flames:array<vec4f,32>, // each candle and bulb around: where, how wide
 }
 @group(0) @binding(0) var<uniform> f:Frame;
 @group(0) @binding(1) var<uniform> look:Look;
-@group(0) @binding(2) var<storage,read> drops:array<vec4f>;
-@group(0) @binding(3) var<storage,read> speed:array<vec4f>;
-struct Affine { x:vec4f, y:vec4f, z:vec4f }
-@group(0) @binding(4) var<storage,read> affine:array<Affine>;
-@group(0) @binding(5) var<storage,read> density:array<f32>;
+// Centre and radius, direction and axial over radial, then alone, foam, wine.
+struct Shown { at:vec4f, axis:vec4f, shape:vec4f }
+@group(0) @binding(2) var<storage,read> shown:array<Shown>;
 @group(0) @binding(6) var<storage,read> bones:array<mat4x4f>;
 @group(0) @binding(7) var<storage,read> filled:array<f32>;
-struct Aim { at:vec3f, pull:f32, v:vec3f, hold:f32 }
-@group(0) @binding(8) var<storage,read> aims:array<Aim>;
-
 @group(0) @binding(9) var<storage,read> pool:array<vec4f>;
 
 @group(1) @binding(0) var scene:texture_2d<f32>;
@@ -39,15 +35,21 @@ struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
     let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
     return Screen(vec4f(p*2.-1.,0.,1.),vec2f(p.x,1.-p.y));
 }
+// The room has settled over many frames by the time water is drawn over it, so
+// leave out the sub-pixel offset of this one.
+fn project(p:vec3f)->vec4f {
+    let c=f.vp*vec4f(p,1.);
+    return vec4f(c.xy-f.jitter.xy*c.w,c.zw);
+}
 // The ray through a pixel, scaled to advance one metre of view depth.
 fn ray(uv:vec2f)->vec3f {
-    let far=f.inv*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),1.,1.);
+    let far=f.inv*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.)+f.jitter.xy,1.,1.);
     let p=far.xyz/far.w;
     let w=(f.vp*vec4f(p,1.)).w;
     return (p-f.eye_time.xyz)/w;
 }
 fn onto(p:vec3f)->vec3f {
-    let c=f.vp*vec4f(p,1.);
+    let c=project(p);
     return vec3f(c.xy/c.w*vec2f(.5,-.5)+.5,c.w);
 }
 
@@ -55,6 +57,7 @@ fn onto(p:vec3f)->vec3f {
 @group(2) @binding(0) var room_image:texture_2d<f32>;
 @group(2) @binding(1) var room_depth:texture_depth_2d;
 @group(2) @binding(0) var polished:texture_2d<f32>;
+@group(2) @binding(0) var film:texture_2d<f32>;
 struct Behind { @location(0) light:vec4f, @location(1) z:f32 }
 @fragment fn behind(v:Screen)->Behind {
     let at=vec2i(v.clip.xy);
@@ -88,12 +91,12 @@ fn net(p:vec2f,t:f32)->f32 {
     let b=abs(sin(q.y*1.1+1.2*sin(q.x*.9-t*1.3)));
     let c=abs(sin((q.x+q.y)*.8+1.1*sin(q.x*.7-q.y*.6+t)));
     let line=1.-min(a,min(b,c));
-    return pow(line,14.);
+    return pow(line,16.)+.42*pow(line,5.);
 }
 @vertex fn rug(@builtin(vertex_index) i:u32)->Screen {
     let q=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),vec2f(-1.,1.),vec2f(1.,-1.),vec2f(1.,1.))[i];
     let half=f32(POOL)*POOL_CELL*.5;
-    return Screen(f.vp*vec4f(look.origin.xyz+vec3f(q.x*half,.012,q.y*half),1.),q);
+    return Screen(project(look.origin.xyz+vec3f(q.x*half,.012,q.y*half)),q);
 }
 @fragment fn ground(v:Screen)->@location(0) vec4f {
     let uv=v.clip.xy/f.screen.xy;
@@ -117,38 +120,45 @@ fn net(p:vec2f,t:f32)->f32 {
     let to=onto(p+vec3f(n.x,0.,n.z)*1.6).xy-onto(p).xy;
     let above=textureSampleLevel(polished,smoothly,uv+to,0.).rgb;
     let glint=lamplight(above);
-    let light=net(p.xz,f.eye_time.w)*smoothstep(.10,.75,here.w)*.95;
+    // Her body gathers the light that it takes from her shadow.
+    let light=net(p.xz,f.eye_time.w)*smoothstep(.05,.50,here.w)*3.4+.30*smoothstep(.45,.95,here.w);
     let dark=(1.-.46*here.z*(1.-.25*film))*(1.-.50*here.w)*(1.-mirror);
     return vec4f(glint*mirror,dark*(1.+light));
 }
 
 // --- drops ---------------------------------------------------------------
-struct Drop {
-    @builtin(position) clip:vec4f,
-    @location(0) world:vec3f,
-    @location(1) @interpolate(flat) centre:vec3f,
-    @location(2) @interpolate(flat) axis:vec4f,   // direction, axial over radial
-    @location(3) @interpolate(flat) shape:vec4f,  // radius, alone, foam, wine
-}
-@vertex fn drop(@builtin(vertex_index) corner:u32,@builtin(instance_index) i:u32)->Drop {
+@group(0) @binding(10) var<storage,read> drops:array<vec4f>;
+@group(0) @binding(11) var<storage,read> speed:array<vec4f>;
+struct Affine { x:vec4f, y:vec4f, z:vec4f }
+@group(0) @binding(12) var<storage,read> affine:array<Affine>;
+@group(0) @binding(13) var<storage,read> density:array<f32>;
+struct Aim { at:vec3f, pull:f32, v:vec3f, hold:f32 }
+@group(0) @binding(14) var<storage,read> aims:array<Aim>;
+@group(0) @binding(15) var<storage,read_write> chosen:array<Shown>;
+struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
+@group(0) @binding(16) var<storage,read_write> tally:Tally;
+
+// Most drops are buried under others. Once per picture, pick those that show.
+@compute @workgroup_size(64) fn pick(@builtin(global_invocation_id) id:vec3u) {
+    let i=id.x;
+    if i>=u32(look.clock.w) {return;}
     let p=drops[i];
-    var out:Drop;
-    out.clip=vec4f(0.,0.,2.,1.);
-    if p.w<=.02 {return out;}
+    if p.w<=.02 {return;}
     let v=speed[i];
     let a=affine[i];
+    let gap=look.origin.w;
     let centre=p.xyz+look.origin.xyz-v.xyz*look.clock.x;
     let full=density[i];
-    // Nor can one inside a floating body, whose surface `globe` draws.
+    // `globe` draws the surface of a floating body.
     for(var k=0u;k<5u;k++) {
         let d=centre-look.lift[k].xyz;
         if dot(d,d)>2.4*look.lift[k].w*look.lift[k].w {continue;}
         let o=normalize(d);
-        if length(d)<look.lift[k].w*ring(o,k,look.clock.y)*1.24 && filled[k*GLOBE+nearest(o)]>.72 {return out;}
+        if length(d)<look.lift[k].w*ring(o,k,look.clock.y)*1.24 && filled[k*GLOBE+nearest(o)]>.72 {return;}
     }
     // Deep in her body a drop can be neither seen nor missed.
     if look.clock.z>0. && full>.62 && aims[i].hold>.99 && aims[i].pull>12.
-        && distance(p.xyz,aims[i].at)<1.6*look.origin.w {return out;}
+        && distance(p.xyz,aims[i].at)<1.6*gap {return;}
     let alone=1.-smoothstep(.16,.42,full);
     let n=vec3f(a.x.w,a.y.w,a.z.w);
     let edge=length(n);
@@ -158,8 +168,8 @@ struct Drop {
     // out along its path by the shutter.
     let sheet=smoothstep(.10,.32,edge)*(1.-alone);
     // Once it lies still a drop belongs to the film that `ground` draws.
-    let sunk=(1.-smoothstep(.6,2.2,(p.y)/look.origin.w))*(1.-smoothstep(.25,1.1,fast))*smoothstep(.0,.5,1.-look.clock.z);
-    var r=look.origin.w*size*(1.-.85*sunk)*mix(1.30,.50+.42*fract(f32(i)*.618034),alone);
+    let sunk=(1.-smoothstep(.6,2.2,p.y/gap))*(1.-smoothstep(.25,1.1,fast))*(1.-look.clock.z);
+    var r=gap*size*(1.-.85*sunk)*mix(1.30,.50+.42*fract(f32(i)*.618034),alone);
     var axis=vec3f(0.,1.,0.); var stretch=1.;
     if alone>.5 {
         if fast>.05 {axis=v.xyz/fast;}
@@ -170,31 +180,40 @@ struct Drop {
         stretch=1.-.52*sheet;
         r*=1.+.34*sheet;
     }
-    let reach=r*max(1.,stretch)*1.03;
+    let shear=length(a.x.xyz)+length(a.y.xyz)+length(a.z.xyz);
+    let foam=saturate((shear-55.)/160.)*smoothstep(1.2,3.6,fast)*(1.-.6*alone);
+    let at=atomicAdd(&tally.drops,1u);
+    chosen[at]=Shown(vec4f(centre,r),vec4f(axis,stretch),vec4f(alone,foam,v.w,0.));
+}
+
+struct Drop {
+    @builtin(position) clip:vec4f,
+    @location(0) world:vec3f,
+    @location(1) @interpolate(flat) at:vec4f,
+    @location(2) @interpolate(flat) axis:vec4f,
+    @location(3) @interpolate(flat) shape:vec4f,
+}
+@vertex fn drop(@builtin(vertex_index) corner:u32,@builtin(instance_index) i:u32)->Drop {
+    let d=shown[i];
+    let centre=d.at.xyz;
+    let reach=d.at.w*max(1.,d.axis.w)*1.03;
     let to=normalize(f.eye_time.xyz-centre);
     let side=normalize(cross(to,vec3f(.0123,1.,.0071)));
     let up=cross(side,to);
     let q=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),vec2f(-1.,1.),vec2f(1.,-1.),vec2f(1.,1.))[corner];
     let world=centre+(side*q.x+up*q.y)*reach+to*reach;
-    let shear=length(a.x.xyz)+length(a.y.xyz)+length(a.z.xyz);
-    let foam=saturate((shear-55.)/160.)*smoothstep(1.2,3.6,fast)*(1.-.6*alone);
-    out.clip=f.vp*vec4f(world,1.);
-    out.world=world;
-    out.centre=centre;
-    out.axis=vec4f(axis,stretch);
-    out.shape=vec4f(r,alone,foam,v.w);
-    return out;
+    return Drop(project(world),world,d.at,d.axis,d.shape);
 }
 struct Hit { near:f32, far:f32, n:vec3f }
 // Squash space along the axis until the ellipsoid is a ball.
 fn meet(v:Drop)->Hit {
     let eye=f.eye_time.xyz;
     var d=normalize(v.world-eye);
-    let o=eye-v.centre;
+    let o=eye-v.at.xyz;
     let k=1./v.axis.w-1.;
     let oo=o+k*dot(o,v.axis.xyz)*v.axis.xyz;
     let dd=d+k*dot(d,v.axis.xyz)*v.axis.xyz;
-    let a=dot(dd,dd); let b=dot(oo,dd); let c=dot(oo,oo)-v.shape.x*v.shape.x;
+    let a=dot(dd,dd); let b=dot(oo,dd); let c=dot(oo,oo)-v.at.w*v.at.w;
     let h=b*b-a*c;
     if h<=0. {discard;}
     let q=sqrt(h);
@@ -203,7 +222,7 @@ fn meet(v:Drop)->Hit {
     return Hit(t,(-b+q)/a,normalize(e+k*dot(e,v.axis.xyz)*v.axis.xyz));
 }
 fn depth_of(p:vec3f)->vec2f {
-    let c=f.vp*vec4f(p,1.);
+    let c=project(p);
     return vec2f(c.z/c.w,c.w);
 }
 struct Face { @location(0) z:f32, @location(1) n:vec4f, @builtin(frag_depth) depth:f32 }
@@ -211,10 +230,10 @@ struct Face { @location(0) z:f32, @location(1) n:vec4f, @builtin(frag_depth) dep
     let h=meet(v);
     let d=normalize(v.world-f.eye_time.xyz);
     // Behind her skin, where there is one. A running bead stays in front.
-    let sunk=look.clock.z*look.origin.w*1.5*(1.-v.shape.y);
+    let sunk=look.clock.z*look.origin.w*1.5*(1.-v.shape.x);
     let z=depth_of(f.eye_time.xyz+d*(h.near+sunk));
     // Only a loose drop keeps its own normal. The rest are smoothed together.
-    return Face(z.y,vec4f(h.n,smoothstep(.55,.9,v.shape.y)),z.x);
+    return Face(z.y,vec4f(h.n,smoothstep(.55,.9,v.shape.x)),z.x);
 }
 // The far side is kept negated, so that one filter serves both.
 struct Back { @location(0) z:f32, @builtin(frag_depth) depth:f32 }
@@ -232,18 +251,21 @@ struct Back { @location(0) z:f32, @builtin(frag_depth) depth:f32 }
     if z>wall {discard;}
     // Neighbouring drops overlap by about this much.
     let through=(h.far-h.near)*.30;
-    return vec4f(through,through*v.shape.w,through*v.shape.z,0.);
+    return vec4f(through,through*v.shape.z,through*v.shape.y,0.);
 }
 
 // --- her surface ---------------------------------------------------------
 struct Skin { @builtin(position) clip:vec4f, @location(0) world:vec3f, @location(1) n:vec3f, @location(2) full:f32, @location(3) rest:vec3f }
-fn wash(q:vec3f,t:f32)->vec3f {
+fn wash(q:vec3f,t:f32)->vec4f {
     // Three sheets of capillary ripple sliding down her at different speeds.
     let a=q.y*62.+t*8.1+2.2*sin(q.x*23.+t*1.3)+1.7*sin(q.z*29.-t*.9);
     let b=q.y*31.+t*5.2+2.9*sin(q.z*15.+q.x*11.+t*.7);
     let c=(q.x+q.z*.7)*88.+3.*sin(q.y*21.+t*4.4);
     // Her face stays calm enough to be known.
-    return vec3f(sin(a),sin(b),sin(c))*(1.-.80*smoothstep(1.36,1.50,q.y));
+    // Rivulets run down in narrow threads, and beads run down the threads.
+    let u=q.x*47.+q.z*41.+1.3*sin(q.y*9.+t*1.9)+.5*sin(q.y*23.+t*3.1);
+    let d=pow(.5+.5*cos(u),6.)*(.6+.4*sin(q.y*19.+t*9.+u*.35));
+    return vec4f(sin(a),sin(b),sin(c),d)*(1.-.80*smoothstep(1.36,1.50,q.y));
 }
 @vertex fn figure(@builtin(vertex_index) id:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
     @location(3) weight:vec4f,@location(4) ids:vec4u)->Skin {
@@ -254,7 +276,7 @@ fn wash(q:vec3f,t:f32)->vec3f {
     let loose=(1.-smoothstep(.35,1.05,pos.y));
     let swell=.0030*w.y+.0010*w.x+loose*(.0065*w.y-.011*lace(pos,look.clock.y));
     let p=(m*vec4f(pos,1.)).xyz+n*(.004+swell-.034*(1.-full)*(1.-full));
-    return Skin(f.vp*vec4f(p,1.),p,n,full,pos);
+    return Skin(project(p),p,n,full,pos);
 }
 // Weightless water pulls itself round. The solver says where it is whole.
 @vertex fn globe(@builtin(vertex_index) id:u32,@builtin(instance_index) which:u32)->Skin {
@@ -271,7 +293,7 @@ fn wash(q:vec3f,t:f32)->vec3f {
     let n=normalize(cross(b*ring(b,which,look.clock.y)-p,a*ring(a,which,look.clock.y)-p));
     let full=filled[which*GLOBE+at];
     let world=c.xyz+p*c.w*(1.10-.26*(1.-smoothstep(.25,.80,full)));
-    var out=Skin(f.vp*vec4f(world,1.),world,n*sign(dot(n,o)),full,o*c.w+vec3f(0.,3.+f32(which),0.));
+    var out=Skin(project(world),world,n*sign(dot(n,o)),full,o*c.w+vec3f(0.,3.+f32(which),0.));
     if c.w<=0. {out.clip=vec4f(0.,0.,2.,1.);}
     return out;
 }
@@ -293,7 +315,7 @@ fn skin_normal(v:Skin)->vec3f {
     let dx=wash(v.rest+vec3f(e,0.,0.),look.clock.y)-w;
     let dy=wash(v.rest+vec3f(0.,e,0.),look.clock.y)-w;
     let dz=wash(v.rest+vec3f(0.,0.,e),look.clock.y)-w;
-    let amp=vec3f(.00100,.0022,.00042)/e;
+    let amp=vec4f(.00100,.0022,.00042,.0026)/e;
     let g=vec3f(dot(dx,amp),dot(dy,amp),dot(dz,amp));
     var n=normalize(v.n);
     // Surface tension draws the edge of a tear up into a round bead.
@@ -452,8 +474,24 @@ fn strips(r:vec3f,spread:f32)->vec3f {
     let side=exp(-pow(abs(across-.65)/b,2.))*(1.-smoothstep(.30,.62,abs(r.y-.10)))*(.022/b);
     return (vec3f(.62,.82,1.22)*sky+vec3f(1.40,.80,.42)*side)*f.weather.x;
 }
-struct Water { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
-@fragment fn water(v:Screen)->Water {
+// The map of the room is too coarse to hold a flame, and flames are what make
+// water look wet. So look for each of them along the ray. `spread` is how far
+// the ray turns within one pixel.
+fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
+    var sum=0.;
+    for(var k=0;k<32;k++) {
+        let lamp=look.flames[k];
+        let to=lamp.xyz-p;
+        let along=dot(to,d);
+        if along<=0. || lamp.w<=0. {continue;}
+        let off=dot(to,to)-along*along;
+        let core=lamp.w*lamp.w*.05;
+        let blur=core+spread*spread*along*along*.5;
+        if off<blur*7. {sum+=exp(-off/blur)*core/blur;}
+    }
+    return vec3f(1.,.80,.56)*sum*f.weather.x;
+}
+@fragment fn water(v:Screen)->@location(0) vec4f {
     let at=vec2i(v.clip.xy);
     let z=textureLoad(near_z,at,0).r;
     let wall=textureLoad(scene_z,at,0).r;
@@ -514,25 +552,34 @@ struct Water { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
     through=mix(surroundings(out,clamp(log2(turn*150.),0.,5.)),through,met.sure);
     let mirror=mix(surroundings(r,clamp(log2(turned*150.),0.,5.)),
         textureSampleLevel(scene,smoothly,glance,clamp(log2(max(1.,wider)),0.,5.)).rgb,mirrored.sure);
-    let polish=lamplight(mirror)+strips(r,turned)*19.;
+    let polish=lamplight(mirror)+strips(r,turned)*19.+flames(p,r,turned)*1100.;
+    through+=flames(q,out,turn)*30.;
 
     let clear=exp(-CLEAR*depth);
     let wine=exp(-vec3f(1.5,30.,24.)*bulk.g);
     // A trace of the room scattered back by a thick body of it.
-    let milk=surroundings(n,6.)*vec3f(.05,.13,.15)*(1.-exp(-7.*depth));
+    let milk=surroundings(n,6.)*vec3f(.07,.24,.30)*(1.-exp(-7.*depth));
     var light=mix(through*clear*wine+milk,polish,fresnel);
     // Air beaten into it. White only where the water is breaking up.
     let grain=.5+.5*sin(p.x*410.+3.*sin(p.y*230.))*sin(p.z*390.+3.*sin(p.y*270.));
     let foam=smoothstep(.25,1.,saturate(bulk.b*22.)*(.55+.75*grain));
     light=mix(light,surroundings(vec3f(0.,1.,0.),6.)*1.6+surroundings(n,5.)*1.2+.035,foam*.62);
-    // Ease the outline into the room behind it.
-    var inside=0.;
-    for(var k=0;k<4;k++) {
-        let o=array<vec2i,4>(vec2i(1,0),vec2i(-1,0),vec2i(0,1),vec2i(0,-1))[k];
-        inside+=step(load_near(at+o),min(wall,NONE-1.))*.25;
-    }
-    light=mix(textureLoad(scene,at,0).rgb,light,smoothstep(0.,.9,inside));
-    return Water(vec4f(light,1.),depth_of(p).x);
+    return vec4f(light,1.);
+}
+// The room behind has settled over many frames. Water never holds still for
+// that, so soften its outline over the neighbouring pixels instead.
+struct Laid { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
+@fragment fn lay(v:Screen)->Laid {
+    let at=vec2i(v.clip.xy);
+    var sum=vec4f(0.);
+    for(var y=-1;y<=1;y++) {for(var x=-1;x<=1;x++) {
+        sum+=textureLoad(film,at+vec2i(x,y),0)*f32((2-abs(x))*(2-abs(y)))/16.;
+    }}
+    if sum.a<=0. {discard;}
+    let own=textureLoad(film,at,0);
+    if sum.a>.999 {sum=own;}
+    let z=select(textureLoad(scene_z,at,0).r,load_near(at),own.a>0.);
+    return Laid(vec4f(sum.rgb,1.-sum.a),depth_of(f.eye_time.xyz+ray(v.uv)*z).x);
 }
 
 // In the floor she is dim and soft, so one bounce off the map of the room does.
