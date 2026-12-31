@@ -4,6 +4,8 @@
 struct Look {
     origin:vec4f,   // where the solver's zero lies, drop spacing
     clock:vec4f,    // seconds the picture trails the solver, seconds, share held, drops
+    head:vec4f,     // the middle of hers, how far to smooth water that is no figure
+    lift:array<vec4f,5>, // floating bodies: centre, radius or 0
 }
 @group(0) @binding(0) var<uniform> f:Frame;
 @group(0) @binding(1) var<uniform> look:Look;
@@ -29,6 +31,8 @@ struct Aim { at:vec3f, pull:f32, v:vec3f, hold:f32 }
 @group(1) @binding(7) var around:texture_2d<f32>;
 
 const NONE:f32=1000.;
+// What a metre of it takes from red, green and blue.
+const CLEAR:vec3f=vec3f(2.7,.80,.62);
 
 struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
 @vertex fn whole(@builtin(vertex_index) i:u32)->Screen {
@@ -112,7 +116,7 @@ fn net(p:vec2f,t:f32)->f32 {
     let mirror=film*(.02+.98*pow(1.-facing,5.));
     let to=onto(p+vec3f(n.x,0.,n.z)*1.6).xy-onto(p).xy;
     let above=textureSampleLevel(polished,smoothly,uv+to,0.).rgb;
-    let glint=lamplight(above)+strips(reflect(i,n),.05)*3.;
+    let glint=lamplight(above);
     let light=net(p.xz,f.eye_time.w)*smoothstep(.10,.75,here.w)*.95;
     let dark=(1.-.46*here.z*(1.-.25*film))*(1.-.50*here.w)*(1.-mirror);
     return vec4f(glint*mirror,dark*(1.+light));
@@ -135,6 +139,13 @@ struct Drop {
     let a=affine[i];
     let centre=p.xyz+look.origin.xyz-v.xyz*look.clock.x;
     let full=density[i];
+    // Nor can one inside a floating body, whose surface `globe` draws.
+    for(var k=0u;k<5u;k++) {
+        let d=centre-look.lift[k].xyz;
+        if dot(d,d)>2.4*look.lift[k].w*look.lift[k].w {continue;}
+        let o=normalize(d);
+        if length(d)<look.lift[k].w*ring(o,k,look.clock.y)*1.24 && filled[k*GLOBE+nearest(o)]>.72 {return out;}
+    }
     // Deep in her body a drop can be neither seen nor missed.
     if look.clock.z>0. && full>.62 && aims[i].hold>.99 && aims[i].pull>12.
         && distance(p.xyz,aims[i].at)<1.6*look.origin.w {return out;}
@@ -148,7 +159,7 @@ struct Drop {
     let sheet=smoothstep(.10,.32,edge)*(1.-alone);
     // Once it lies still a drop belongs to the film that `ground` draws.
     let sunk=(1.-smoothstep(.6,2.2,(p.y)/look.origin.w))*(1.-smoothstep(.25,1.1,fast))*smoothstep(.0,.5,1.-look.clock.z);
-    var r=look.origin.w*size*(1.-.85*sunk)*mix(1.12,.50+.42*fract(f32(i)*.618034),alone);
+    var r=look.origin.w*size*(1.-.85*sunk)*mix(1.30,.50+.42*fract(f32(i)*.618034),alone);
     var axis=vec3f(0.,1.,0.); var stretch=1.;
     if alone>.5 {
         if fast>.05 {axis=v.xyz/fast;}
@@ -245,6 +256,25 @@ fn wash(q:vec3f,t:f32)->vec3f {
     let p=(m*vec4f(pos,1.)).xyz+n*(.004+swell-.034*(1.-full)*(1.-full));
     return Skin(f.vp*vec4f(p,1.),p,n,full,pos);
 }
+// Weightless water pulls itself round. The solver says where it is whole.
+@vertex fn globe(@builtin(vertex_index) id:u32,@builtin(instance_index) which:u32)->Skin {
+    let c=look.lift[which];
+    let quad=id/6u;
+    let step=array<vec2u,6>(vec2u(0u,0u),vec2u(1u,0u),vec2u(0u,1u),vec2u(0u,1u),vec2u(1u,0u),vec2u(1u,1u))[id%6u];
+    let at=(quad%ROUND+step.x)%ROUND+(quad/ROUND+step.y)*ROUND;
+    let o=toward(at);
+    let side=normalize(cross(o,vec3f(.31,.21,.93)));
+    let up=cross(side,o);
+    let e=.03;
+    let a=normalize(o+side*e); let b=normalize(o+up*e);
+    let p=o*ring(o,which,look.clock.y);
+    let n=normalize(cross(b*ring(b,which,look.clock.y)-p,a*ring(a,which,look.clock.y)-p));
+    let full=filled[which*GLOBE+at];
+    let world=c.xyz+p*c.w*(1.10-.26*(1.-smoothstep(.25,.80,full)));
+    var out=Skin(f.vp*vec4f(world,1.),world,n*sign(dot(n,o)),full,o*c.w+vec3f(0.,3.+f32(which),0.));
+    if c.w<=0. {out.clip=vec4f(0.,0.,2.,1.);}
+    return out;
+}
 // The gown is a falling sheet. It thins, tears and heals as it runs down.
 fn lace(q:vec3f,t:f32)->f32 {
     let a=sin(q.x*17.+1.9*sin(q.y*6.3+t*1.3))*sin(q.z*15.+1.6*sin(q.y*5.1-t*.9)+q.y*3.);
@@ -257,8 +287,7 @@ fn torn(v:Skin)->bool {
     let w=wash(v.rest*1.7,look.clock.y*.6);
     return v.full<.42+.10*w.x*w.z || lace(v.rest,look.clock.y)>RIP;
 }
-@fragment fn figureFront(v:Skin,@builtin(front_facing) face:bool)->Face {
-    if torn(v) {discard;}
+fn skin_normal(v:Skin)->vec3f {
     let w=wash(v.rest,look.clock.y);
     let e=.0016;
     let dx=wash(v.rest+vec3f(e,0.,0.),look.clock.y)-w;
@@ -277,6 +306,11 @@ fn torn(v:Skin)->bool {
     n=normalize(n-(tilt-n*dot(tilt,n)));
     let to=normalize(f.eye_time.xyz-v.world);
     if dot(n,to)<0. {n=normalize(n-1.02*dot(n,to)*to);}
+    return n;
+}
+@fragment fn figureFront(v:Skin)->Face {
+    if torn(v) {discard;}
+    let n=skin_normal(v);
     let z=depth_of(v.world);
     return Face(z.y,vec4f(n,1.),z.x);
 }
@@ -291,32 +325,51 @@ fn torn(v:Skin)->bool {
 // A narrow-range filter (Truong and Yuksel, 2018). A neighbour far in front is
 // another surface. One far behind is held to the edge of the range, so that a
 // silhouette never curls away.
-fn level(at:vec2i,step:vec2i)->f32 {
-    let z=textureLoad(rough,at,0).r;
-    if z>=NONE {return z;}
+struct Range { px:f32, lo:f32, hi:f32 }
+fn range(at:vec2i,z:f32)->Range {
     let own=textureLoad(skin_n,at,0).w;
     let gap=look.origin.w;
     // Only the gist of the far side comes through.
     let far=select(1.,1.9,z<0.);
-    let px=gap*far*mix(2.6,.55,own)*f32(textureDimensions(rough).y)*f.screen.z*.5/abs(z);
-    let reach=min(px,42.);
-    if reach<1. {return z;}
-    let taps=i32(min(ceil(reach),9.));
-    let stride=reach/f32(taps);
-    let hi=gap*1.1; let lo=gap*3.2;
-    var sum=z; var all=1.;
+    let px=gap*far*mix(look.head.w,.55,own)*f32(textureDimensions(rough).y)*f.screen.z*.5/abs(z);
+    return Range(px,gap*max(3.2,1.1*look.head.w),gap*mix(.55*look.head.w,1.1,own));
+}
+// Both sides weigh alike, or an edge would tilt the plane. The limits ease in,
+// or neighbouring pixels would settle at different depths.
+fn pair(at:vec2i,o:vec2i,z:f32,g:Range)->vec2f {
     let last=vec2i(textureDimensions(rough))-1;
+    let a=textureLoad(rough,clamp(at+o,vec2i(0),last),0).r;
+    let b=textureLoad(rough,clamp(at-o,vec2i(0),last),0).r;
+    let k=1.-smoothstep(.45*g.lo,g.lo,z-min(a,b));
+    return vec2f(k*(min(a,z+g.hi)+min(b,z+g.hi)),2.*k);
+}
+fn level(at:vec2i,step:vec2i)->f32 {
+    let z=textureLoad(rough,at,0).r;
+    if z>=NONE {return z;}
+    let g=range(at,z);
+    let reach=min(g.px,26.);
+    if reach<1. {return z;}
+    let taps=i32(ceil(min(reach,13.)));
+    let stride=reach/f32(taps);
+    var sum=vec2f(z,1.);
     for(var i=1;i<=taps;i++) {
-        let o=step*i32(round(f32(i)*stride));
-        let k=exp(-2.2*f32(i*i)/f32(taps*taps));
-        let a=textureLoad(rough,clamp(at+o,vec2i(0),last),0).r;
-        let b=textureLoad(rough,clamp(at-o,vec2i(0),last),0).r;
-        // Weigh both sides alike, or an edge would tilt the plane.
-        if a<z-lo || b<z-lo {continue;}
-        sum+=k*(min(a,z+hi)+min(b,z+hi));
-        all+=2.*k;
+        sum+=pair(at,step*i32(round(f32(i)*stride)),z,g)*exp(-2.2*f32(i*i)/f32(taps*taps));
     }
-    return sum/all;
+    return sum.x/sum.y;
+}
+// Two passes that each see one line leave streaks. A last small one sees both.
+@fragment fn tidy(v:Screen)->@location(0) f32 {
+    let at=vec2i(v.clip.xy);
+    let z=textureLoad(rough,at,0).r;
+    if z>=NONE {return z;}
+    let g=range(at,z);
+    let wide=clamp(i32(g.px*.25),1,3);
+    var sum=vec2f(z,1.);
+    for(var y=0;y<=2;y++) {for(var x=-2;x<=2;x++) {
+        if y==0 && x<=0 {continue;}
+        sum+=pair(at,vec2i(x,y)*wide,z,g)*exp(-.30*f32(x*x+y*y));
+    }}
+    return sum.x/sum.y;
 }
 @fragment fn across(v:Screen)->@location(0) f32 {return level(vec2i(v.clip.xy),vec2i(1,0));}
 @fragment fn down(v:Screen)->@location(0) f32 {return level(vec2i(v.clip.xy),vec2i(0,1));}
@@ -329,10 +382,16 @@ fn point_at(p:vec2i,z:f32)->vec3f {
     return f.eye_time.xyz+ray((vec2f(p)+.5)/f.screen.xy)*z;
 }
 fn near_normal(at:vec2i,z:f32,p:vec3f)->vec3f {
-    let l=load_near(at-vec2i(1,0)); let r=load_near(at+vec2i(1,0));
-    let u=load_near(at-vec2i(0,1)); let d=load_near(at+vec2i(0,1));
-    let gx=select(p-point_at(at-vec2i(1,0),l),point_at(at+vec2i(1,0),r)-p,abs(r-z)<abs(l-z));
-    let gy=select(p-point_at(at-vec2i(0,1),u),point_at(at+vec2i(0,1),d)-p,abs(d-z)<abs(u-z));
+    // Across the pixel where the surface goes on, to one side of it at an edge.
+    let x=vec2i(2,0); let y=vec2i(0,2);
+    let l=load_near(at-x); let r=load_near(at+x);
+    let u=load_near(at-y); let d=load_near(at+y);
+    let jump=vec4f(vec2f(abs(l-z),abs(r-z)),vec2f(abs(u-z),abs(d-z)));
+    let limit=look.origin.w*2.5;
+    var gx=point_at(at+x,r)-point_at(at-x,l);
+    if max(jump.x,jump.y)>limit {gx=select(p-point_at(at-x,l),point_at(at+x,r)-p,jump.y<jump.x);}
+    var gy=point_at(at+y,d)-point_at(at-y,u);
+    if max(jump.z,jump.w)>limit {gy=select(p-point_at(at-y,u),point_at(at+y,d)-p,jump.w<jump.z);}
     return normalize(cross(gy,gx));
 }
 fn far_point(uv:vec2f)->vec4f {
@@ -425,7 +484,10 @@ struct Water { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
     if dot(m,within)>0. {m=-m;}
     if length(bx)>.25 || length(by)>.25 || b.w>=NONE*.5 {m=-within;}
     // A real back is smoother than its drops. Take the edge off its slope.
-    m=normalize(mix(m,-within,.38));
+    // Through her head it would only be a tangle of hair, so let her face be
+    // the last thing that bends the light.
+    let face=look.clock.z*(1.-smoothstep(.11,.18,distance(p,look.head.xyz)));
+    m=normalize(mix(m,-within,mix(.38,.9,face)));
     var out=refract(within,m,1.333);
     let trapped=dot(out,out)<.5;
     if trapped {out=reflect(within,m);}
@@ -454,7 +516,7 @@ struct Water { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
         textureSampleLevel(scene,smoothly,glance,clamp(log2(max(1.,wider)),0.,5.)).rgb,mirrored.sure);
     let polish=lamplight(mirror)+strips(r,turned)*19.;
 
-    let clear=exp(-vec3f(4.0,1.15,.95)*depth);
+    let clear=exp(-CLEAR*depth);
     let wine=exp(-vec3f(1.5,30.,24.)*bulk.g);
     // A trace of the room scattered back by a thick body of it.
     let milk=surroundings(n,6.)*vec3f(.05,.13,.15)*(1.-exp(-7.*depth));
@@ -471,4 +533,23 @@ struct Water { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
     }
     light=mix(textureLoad(scene,at,0).rgb,light,smoothstep(0.,.9,inside));
     return Water(vec4f(light,1.),depth_of(p).x);
+}
+
+// In the floor she is dim and soft, so one bounce off the map of the room does.
+fn glimpse(p:vec3f,n:vec3f,thick:f32)->vec4f {
+    let i=normalize(p-f.eye_time.xyz);
+    let fresnel=.02+.98*pow(1.-saturate(-dot(n,i)),5.);
+    let r=reflect(i,n);
+    let through=surroundings(refract(i,n,.75),2.)*exp(-CLEAR*thick);
+    return vec4f(mix(through,lamplight(surroundings(r,2.))+strips(r,.03)*19.,fresnel),depth_of(p).y);
+}
+@fragment fn figureGlimpse(v:Skin)->@location(0) vec4f {
+    if torn(v) {discard;}
+    return glimpse(v.world,skin_normal(v),.16);
+}
+struct Glint { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
+@fragment fn dropGlimpse(v:Drop)->Glint {
+    let h=meet(v);
+    let p=f.eye_time.xyz+normalize(v.world-f.eye_time.xyz)*h.near;
+    return Glint(glimpse(p,h.n,.03),depth_of(p).x);
 }

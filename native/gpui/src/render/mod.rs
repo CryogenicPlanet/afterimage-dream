@@ -2187,7 +2187,7 @@ impl Renderer {
                 drops,
                 actor,
                 (&vertices, &indices, &parts),
-                &self.frame[STAGE],
+                [&self.frame[STAGE], &self.frame[0]],
             ));
         }
         let water = self.water.as_mut().unwrap();
@@ -2748,6 +2748,47 @@ impl Renderer {
         let horizon_pipeline = self
             .horizon
             .pipeline(&self.pipelines, !v.foreground.streets.is_empty());
+        if let (Some(water), Some(probe)) = (&mut self.water, &mut self.probe) {
+            let lit = usize::from(lights[0].center.w > 0. || flags.spots[0].lit());
+            let due = probe.due(q, &views[STAGE], water.middle(), self.live);
+            for (face, view) in &due {
+                let frustum = venue::Frustum::new(view, None);
+                let mut r = probe.expose(&mut cmd, *face, &mut times);
+                r.set_bind_group(0, &probe.common[*face], &[]);
+                r.set_bind_group(1, &t.blank, &[]);
+                let p = &self.pipelines;
+                for batch in [&self.room, &self.foreground] {
+                    let pipes = [&p.opaque, &p.covered, &p.core_covered, &p.core_wall];
+                    batch.colour_opaque(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                }
+                r.set_pipeline(horizon_pipeline);
+                r.set_bind_group(0, &probe.valley[*face], &[]);
+                self.horizon.draw(&mut r, &frustum);
+                r.set_bind_group(0, &probe.common[*face], &[]);
+                r.set_pipeline(&p.skin[lit]);
+                for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
+                    let model = &self.cast[model_id(id)];
+                    r.set_vertex_buffer(0, model.vertices.slice(..));
+                    r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
+                    for (range, materials, _) in &model.parts {
+                        r.set_bind_group(1, materials, &[]);
+                        r.draw_indexed(range.clone(), 0, id as u32..id as u32 + 1);
+                    }
+                }
+                r.set_pipeline(&p.sky);
+                r.set_bind_group(1, &t.blank, &[]);
+                r.draw(0..3, 0..1);
+                for batch in [&self.room, &self.foreground] {
+                    let pipes = [&p.alpha, &p.core_alpha, &p.optical_alpha];
+                    batch.colour_alpha(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                }
+            }
+            if !due.is_empty() {
+                probe.develop(&mut cmd, &self.pipelines);
+            }
+            let seen = (&t.hdr, &t.depth, &probe.map, &t.reflection[0]);
+            water.fit(d, &self.pipelines, seen);
+        }
         for &pass in &passes {
             // Project receivers with the stage camera, then clip in texels
             // of this pass. Reduced quality tiers have smaller targets.
@@ -3013,7 +3054,11 @@ impl Renderer {
                         view: if half { &t.reflection_depth } else { &t.depth },
                         depth_ops: Some(gpu::Operations {
                             load: gpu::LoadOp::Load,
-                            store: if !stage && !linked_air && shade.is_none() {
+                            store: if !stage
+                                && !linked_air
+                                && shade.is_none()
+                                && self.water.is_none()
+                            {
                                 gpu::StoreOp::Discard
                             } else {
                                 gpu::StoreOp::Store
@@ -3141,6 +3186,11 @@ impl Renderer {
             } else {
                 drop(r);
             }
+            if pass == 0
+                && let Some(water) = &self.water
+            {
+                water.reflect(&mut cmd, colour, &t.reflection_depth, window, &mut times);
+            }
             if pass == 0 && !t.floor_mips.is_empty() {
                 for (mip_idx, (dst, bg)) in t.floor_mips.iter().enumerate() {
                     let mut mip = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -3160,51 +3210,8 @@ impl Renderer {
                 }
             }
         }
-        if let (Some(water), Some(probe)) = (&mut self.water, &mut self.probe) {
-            let lit = usize::from(lights[0].center.w > 0. || flags.spots[0].lit());
-            let due = probe.due(q, &views[STAGE], water.middle(), self.live);
-            for (face, view) in &due {
-                let frustum = venue::Frustum::new(view, None);
-                let mut r = probe.expose(&mut cmd, *face, &mut times);
-                r.set_bind_group(0, &probe.common[*face], &[]);
-                r.set_bind_group(1, &t.blank, &[]);
-                let p = &self.pipelines;
-                for batch in [&self.room, &self.foreground] {
-                    let pipes = [&p.opaque, &p.covered, &p.core_covered, &p.core_wall];
-                    batch.colour_opaque(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
-                }
-                r.set_pipeline(horizon_pipeline);
-                r.set_bind_group(0, &probe.valley[*face], &[]);
-                self.horizon.draw(&mut r, &frustum);
-                r.set_bind_group(0, &probe.common[*face], &[]);
-                r.set_pipeline(&p.skin[lit]);
-                for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
-                    let model = &self.cast[model_id(id)];
-                    r.set_vertex_buffer(0, model.vertices.slice(..));
-                    r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
-                    for (range, materials, _) in &model.parts {
-                        r.set_bind_group(1, materials, &[]);
-                        r.draw_indexed(range.clone(), 0, id as u32..id as u32 + 1);
-                    }
-                }
-                r.set_pipeline(&p.sky);
-                r.set_bind_group(1, &t.blank, &[]);
-                r.draw(0..3, 0..1);
-                for batch in [&self.room, &self.foreground] {
-                    let pipes = [&p.alpha, &p.core_alpha, &p.optical_alpha];
-                    batch.colour_alpha(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
-                }
-            }
-            if !due.is_empty() {
-                probe.develop(&mut cmd, &self.pipelines);
-            }
-            water.draw(
-                d,
-                &mut cmd,
-                &self.pipelines,
-                (&t.hdr, &t.depth, &probe.map, &t.reflection[0]),
-                &mut times,
-            );
+        if let Some(water) = &mut self.water {
+            water.draw(&mut cmd, &self.pipelines, (&t.hdr, &t.depth), &mut times);
         }
         for (idx, dest) in t.diffusion.iter().enumerate() {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {

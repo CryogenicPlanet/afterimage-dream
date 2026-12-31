@@ -9,7 +9,7 @@ struct Sim {
     step:vec4f,      // substep, cell, 1/cell, tick
     water:vec4f,     // rest density in particles per cell, c^2, viscosity, cohesion
     form:vec4f,      // form, seconds in it, seconds since the first drop, gravity
-    look:vec4f,      // particle spacing, substep count, spring ceiling, rest seconds
+    look:vec4f,      // particle spacing, surface tension, spring ceiling, rest seconds
     lift:array<vec4f,5>,     // floating bodies: centre, radius
     source:array<vec4f,6>,   // springs: centre, radius
     lamp:vec4f,      // where the light comes from, metres of water per drop on one floor cell
@@ -178,7 +178,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
 
     if form!=LOOSE {
         // Where it belongs, how that place moves and the way in from outside.
-        var home:vec3f; var drift:vec3f; var gate:vec3f;
+        var home:vec3f; var drift:vec3f; var gate:vec3f; var stray=1.;
         if form==FIGURE {
             let now=skinned(t,1u);
             // Slow swells run down the body and never quite repeat.
@@ -187,19 +187,18 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             drift=(now-skinned(t,0u))/s.step.w;
             gate=t.rest;
         } else {
-            // Weightless bodies that never stop ringing from having been
-            // poured. A few beads keep circling each of them.
+            // A few beads keep circling each of the floating bodies.
             let part=f32(i)/f32(s.count.x);
             let which=u32(step(.36,part)+step(.60,part)+step(.78,part)+step(.91,part));
             let c=s.lift[which];
             let d=p.xyz-c.xyz;
             let o=select(vec3f(0.,1.,0.),normalize(d),dot(d,d)>1e-6);
-            let beat=f32(which)*1.7;
-            let ring=1.+.17*cos(age*2.3+beat)*(1.5*o.y*o.y-.5)+.13*sin(age*3.1+beat)*o.x*o.z*2.
-                +.05*sin(age*4.7+beat+7.*o.y+5.*o.x);
-            let far=select(pow(seed2,1./3.),1.45+1.1*seed2,seed>.982);
-            home=c.xyz+o*(c.w*ring*far);
-            drift=vec3f(-o.z,0.,o.x)*(.10+.25*step(.982,seed));
+            // Only strays are drawn in. The rest is left to its own pressure.
+            let bead=step(.9975,seed);
+            let edge=c.w*ring(o,which,age)*mix(1.04,1.5+1.1*seed2,bead);
+            stray=max(bead,smoothstep(.86,1.,length(d)/edge));
+            home=c.xyz+o*edge*mix(.72,1.,bead);
+            drift=vec3f(-o.z,0.,o.x)*(.10+.25*bead);
             gate=c.xyz;
         }
         let u=up/span;
@@ -224,7 +223,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             let called=smoothstep(0.,.9,late);
             a.at=home;
             a.v=drift;
-            a.pull=called*select(3.2,16.,form==FIGURE);
+            a.pull=called*select(11.*stray,16.,form==FIGURE);
             a.hold=called;
             // Hair and hem are the loosest of her. They follow a little late.
             let trail=select(0.,1.,form==FIGURE)*max((1.-smoothstep(.1,.75,t.rest.y)),step(1.5,t.rest.y)*step(t.depth,.0239));
@@ -286,12 +285,20 @@ fn drip(at:vec2f,share:u32) {
     pool[at]=vec4f(clamp(h,-.02,.02),clamp(v,-1.,1.),film,floor(stain)+min(shade,.99));
 }
 
-// How much water has gathered around each point of her surface.
+// How much water has gathered around each point of the surface that is drawn.
 @group(0) @binding(14) var<storage,read> surface:array<Target>;
 @compute @workgroup_size(64) fn fill(@builtin(global_invocation_id) id:vec3u) {
-    if id.x>=arrayLength(&surface) {return;}
-    let t=surface[id.x];
-    let p=skinned(t,1u)-turned(t,unfold(t.normal))*.4*t.depth;
+    var p:vec3f;
+    if s.form.x==LIFTED {
+        let which=id.x/GLOBE;
+        if which>=5u {return;}
+        let o=toward(id.x%GLOBE);
+        p=s.lift[which].xyz+o*s.lift[which].w*ring(o,which,s.form.z)*.86;
+    } else {
+        if id.x>=arrayLength(&surface) {return;}
+        let t=surface[id.x];
+        p=skinned(t,1u)-turned(t,unfold(t.normal))*.4*t.depth;
+    }
     let g=p*s.step.z;
     let b=vec3i(floor(g)); let r=g-vec3f(b);
     var rho=0.;
@@ -300,7 +307,7 @@ fn drip(at:vec2f,share:u32) {
         let w=mix(1.-r,r,vec3f(o));
         rho+=w.x*w.y*w.z*mass_at(b+o);
     }
-    let full=smoothstep(.16,.62,rho/s.water.x)*select(0.,1.,s.form.x==FIGURE);
+    let full=smoothstep(.16,.62,rho/s.water.x)*select(0.,1.,s.form.x!=LOOSE);
     let old=filled[id.x];
     filled[id.x]=old+(full-old)*(1.-exp(-s.step.w*select(24.,7.,full>old)));
 }
@@ -458,6 +465,9 @@ fn cell(st:ptr<function,Stencil>,n:vec3i)->u32 {
     let normal=-heavy/max(rho,1e-4);
     affine[i]=Affine(vec4f(bx*g,normal.x),vec4f(by*g,normal.y),vec4f(bz*g,normal.z));
     density[i]=rho/s.water.x;
+
+    // The outermost drops are drawn in, which rounds a body and mends its edge.
+    v-=normal*smoothstep(.04,.30,length(normal))*s.look.y*dt;
 
     let a=aims_in[i];
     if a.pull>0. {
