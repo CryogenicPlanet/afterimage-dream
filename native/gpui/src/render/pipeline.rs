@@ -274,25 +274,34 @@ pub struct Pipelines {
     pub town_pierced: ReadyPipeline,
     pub quay: [ReadyPipeline; 2],
     pub covered: [ReadyPipeline; 2],
-    pub core_covered: [ReadyPipeline; 2],
+    pub core_floor: [ReadyPipeline; 2],
+    pub core_arch: [ReadyPipeline; 2],
+    pub core_carpet: [ReadyPipeline; 2],
     pub core_wall: [ReadyPipeline; 2],
     pub room_depth: RenderPipeline,
     pub room_depth_solid: RenderPipeline,
     pub skin_depth: RenderPipeline,
+    pub skin_depth_solid: RenderPipeline,
+    pub skin_depth_clipped: RenderPipeline,
     pub skin_stride: RenderPipeline,
+    pub skin_stride_solid: RenderPipeline,
     pub gloss: ReadyPipeline,
     pub temporal: BindGroupLayout,
-    pub settle: RenderPipeline,
+    pub settle: ComputePipeline,
     pub clipped: [ReadyPipeline; 2],
     pub core_clipped: [ReadyPipeline; 2],
     pub core_clipped_wall: [ReadyPipeline; 2],
     pub threshold: ReadyPipeline,
     pub skin: [ReadyPipeline; 2],
+    pub skin_solid: [ReadyPipeline; 2],
     pub wisps: [ReadyPipeline; 2],
     pub tulle: [ReadyPipeline; 2],
     pub alpha: [ReadyPipeline; 2],
     pub core_alpha: [ReadyPipeline; 2],
     pub optical_alpha: [ReadyPipeline; 2],
+    pub shadow_decal: ReadyPipeline,
+    pub pane_alpha: [ReadyPipeline; 2],
+    pub crystal_alpha: ReadyPipeline,
     pub spillway: ReadyPipeline,
     pub town_paths: BindGroupLayout,
     pub town_life: ReadyPipeline,
@@ -501,7 +510,6 @@ const RESOLVE_SOURCE: &str = concat!(
 enum Family {
     World,
     Grading,
-    Resolve,
 }
 
 #[derive(Clone, Copy)]
@@ -524,7 +532,6 @@ enum BindingKind {
     Mip,
     AirShade,
     Remember,
-    Temporal,
 }
 
 #[derive(Clone, Copy)]
@@ -567,7 +574,6 @@ impl SharedResources {
         match family {
             Family::World => &self.world,
             Family::Grading => &self.grading,
-            Family::Resolve => &self.resolve,
         }
     }
 
@@ -617,6 +623,30 @@ impl SharedResources {
             })
     }
 
+    fn compute_settle(&self) -> ComputePipeline {
+        let source = emit_compute(&self.resolve, "settle");
+        let module = self.device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("settle"),
+            source: ShaderSource::Wgsl(source.into()),
+        });
+        let layout = self
+            .device
+            .create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("settle"),
+                bind_group_layouts: &[Some(&self.temporal)],
+                immediate_size: 0,
+            });
+        self.device
+            .create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("settle"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("settle"),
+                compilation_options: Default::default(),
+                cache: self.cache.as_ref().map(|c| &c.cache),
+            })
+    }
+
     fn build(&self, spec: PipeSpec) -> RenderPipeline {
         let fullscreen = matches!(
             spec.fs,
@@ -633,12 +663,20 @@ impl SharedResources {
                 | "imprint"
                 | "diffraction"
                 | "starPixel"
-                | "settle"
         );
         let finish = matches!(spec.fs, "film" | "ultra_rcas");
         let prepassed = matches!(
             spec.fs,
-            "coveredPixel" | "clippedPixel" | "coreWallPixel" | "coreClippedPixel"
+            "coveredPixel"
+                | "clippedPixel"
+                | "coreWallPixel"
+                | "coreClippedPixel"
+                | "coreArchPixel"
+                | "coreFloorPixel"
+                | "coreCarpetPixel"
+                | "solidClothPixel"
+                | "solidClothStride"
+                | "roomGloss"
         );
         let vs_mod = self.vertex_module(spec.family, spec.vs);
         let fs_mod = self.fragment_module(spec);
@@ -693,7 +731,6 @@ impl SharedResources {
         let mip_bg = [Some(&self.mip)];
         let air_shade = [Some(&self.air), Some(&self.shade)];
         let remember_bg = [Some(&self.remember)];
-        let temporal_bg = [Some(&self.temporal)];
 
         let bindings: &[Option<&BindGroupLayout>] = match spec.bindings {
             BindingKind::Walls => &walls,
@@ -704,7 +741,6 @@ impl SharedResources {
             BindingKind::Mip => &mip_bg,
             BindingKind::AirShade => &air_shade,
             BindingKind::Remember => &remember_bg,
-            BindingKind::Temporal => &temporal_bg,
         };
 
         let layout = self
@@ -717,7 +753,7 @@ impl SharedResources {
         let color_target = [Some(ColorTargetState {
             format: if finish {
                 self.output
-            } else if matches!(spec.fs, "clothStride" | "roomGloss") {
+            } else if matches!(spec.fs, "clothStride" | "solidClothStride" | "roomGloss") {
                 STRIDE
             } else if matches!(
                 spec.fs,
@@ -742,43 +778,45 @@ impl SharedResources {
                 write_mask: ColorWrites::RED,
             }),
         ];
-        self.device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some(spec.fs),
-            layout: Some(&layout),
-            vertex: VertexState {
-                module: &vs_mod,
-                entry_point: Some(spec.vs),
-                buffers,
-                compilation_options: Default::default(),
-            },
-            primitive: PrimitiveState::default(),
-            depth_stencil: (!fullscreen).then_some(DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(spec.writes && !prepassed),
-                depth_compare: Some(if spec.fs == "sky" || prepassed {
-                    CompareFunction::Equal
-                } else {
-                    CompareFunction::LessEqual
-                }),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            fragment: Some(FragmentState {
-                module: &fs_mod,
-                entry_point: Some(spec.fs),
-                targets: if matches!(spec.fs, "roomDepth" | "clothDepth") {
-                    &[]
-                } else if spec.fs == "air" {
-                    &air_targets
-                } else {
-                    &color_target
+        self.device
+            .create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(spec.fs),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &vs_mod,
+                    entry_point: Some(spec.vs),
+                    buffers,
+                    compilation_options: Default::default(),
                 },
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: self.cache.as_ref().map(|c| &c.cache),
-        })
+                primitive: PrimitiveState::default(),
+                depth_stencil: (!fullscreen).then_some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(spec.writes && !prepassed),
+                    depth_compare: Some(if spec.fs == "sky" || prepassed {
+                        CompareFunction::Equal
+                    } else {
+                        CompareFunction::LessEqual
+                    }),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module: &fs_mod,
+                    entry_point: Some(spec.fs),
+                    targets: if matches!(spec.fs, "roomDepth" | "clothDepth" | "clothDepthClipped")
+                    {
+                        &[]
+                    } else if spec.fs == "air" {
+                        &air_targets
+                    } else {
+                        &color_target
+                    },
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: self.cache.as_ref().map(|c| &c.cache),
+            })
     }
 }
 
@@ -807,7 +845,7 @@ fn emit_compute(lib: &Library, cs: &str) -> String {
 fn emit_fragment(lib: &Library, spec: PipeSpec) -> String {
     match spec.family {
         Family::World => emit_world_fragment(lib, spec.fs, spec.lamps, spec.core),
-        Family::Grading | Family::Resolve => lib.emit(&Spec {
+        Family::Grading => lib.emit(&Spec {
             stage: Stage::Fragment,
             entry_point: spec.fs,
             globals: &[],
@@ -823,19 +861,54 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
     let globals = [("MADE_LIGHTS", lamps), ("CORE_ONLY", core)];
 
     let room_radiance_bools: &[(&str, bool)] = match fs {
-        "opaquePixel" | "roomPixel" => &[("covered", false), ("clip", true), ("has_floor", true)],
-        "coveredPixel" => &[("covered", true), ("clip", false), ("has_floor", true)],
-        "clippedPixel" => &[("covered", true), ("clip", true), ("has_floor", true)],
-        "coreWallPixel" => &[("covered", true), ("clip", false), ("has_floor", false)],
-        "coreClippedPixel" => &[("covered", true), ("clip", true), ("has_floor", false)],
-        "coreAlphaPixel" => &[("covered", false), ("clip", true), ("has_floor", false)],
+        "opaquePixel" | "roomPixel" => &[
+            ("covered", false),
+            ("clip", true),
+            ("has_floor", true),
+            ("carpet", true),
+        ],
+        "coveredPixel" => &[
+            ("covered", true),
+            ("clip", false),
+            ("has_floor", true),
+            ("carpet", true),
+        ],
+        "clippedPixel" => &[
+            ("covered", true),
+            ("clip", true),
+            ("has_floor", true),
+            ("carpet", true),
+        ],
+        "coreWallPixel" => &[
+            ("covered", true),
+            ("clip", false),
+            ("has_floor", false),
+            ("carpet", false),
+        ],
+        "coreClippedPixel" => &[
+            ("covered", true),
+            ("clip", true),
+            ("has_floor", false),
+            ("carpet", false),
+        ],
+        "coreAlphaPixel" => &[
+            ("covered", false),
+            ("clip", true),
+            ("has_floor", false),
+            ("carpet", false),
+        ],
         _ => &[],
     };
 
     let is_costume = matches!(fs, "clothPixel" | "wispPixel");
+    let is_solid_costume = fs == "solidClothPixel";
     let is_tulle = fs == "tullePixel";
     let is_optical = fs == "opticalPixel";
-    let is_room = !room_radiance_bools.is_empty() || is_optical;
+    let is_specialized_core = matches!(
+        fs,
+        "coreArchPixel" | "coreFloorPixel" | "coreCarpetPixel" | "paneAlphaPixel"
+    );
+    let is_room = !room_radiance_bools.is_empty() || is_optical || is_specialized_core;
 
     let mut fn_bools: Vec<(&str, &[(&str, bool)])> = Vec::new();
     let mut fn_u32s: Vec<(&str, &[(&str, u32)])> = Vec::new();
@@ -845,17 +918,41 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
     }
 
     if is_optical {
-        fn_bools.push(("roomFinish", &[("optical", true)]));
+        fn_bools.push(("roomFinish", &[("optical", true), ("carpet", false)]));
         fn_u32s.push(("worked_surface", &[("id", 26)]));
     } else if !room_radiance_bools.is_empty() {
-        if core {
-            fn_bools.push(("roomFinish", &[("optical", false), ("worked", false)]));
-        } else {
-            fn_bools.push(("roomFinish", &[("optical", false)]));
+        let no_carpet = matches!(fs, "coreWallPixel" | "coreClippedPixel" | "coreAlphaPixel");
+        match (core, no_carpet) {
+            (true, true) => {
+                fn_bools.push((
+                    "roomFinish",
+                    &[("optical", false), ("worked", false), ("carpet", false)],
+                ));
+            }
+            (true, false) => {
+                fn_bools.push(("roomFinish", &[("optical", false), ("worked", false)]));
+            }
+            (false, _) => {
+                fn_bools.push(("roomFinish", &[("optical", false)]));
+            }
         }
     }
 
-    if is_costume {
+    if is_solid_costume {
+        fn_bools.push((
+            "radiance",
+            &[
+                ("person", true),
+                ("worked", false),
+                ("cast_body", false),
+                ("designed", false),
+                ("use_ggx", false),
+                ("car_coat", false),
+                ("has_hair", false),
+            ],
+        ));
+        fn_bools.push(("dressed", &[("wisp", false), ("solid", true)]));
+    } else if is_costume {
         fn_bools.push((
             "radiance",
             &[
@@ -868,9 +965,9 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
             ],
         ));
         if fs == "clothPixel" {
-            fn_bools.push(("dressed", &[("wisp", false)]));
+            fn_bools.push(("dressed", &[("wisp", false), ("solid", false)]));
         } else {
-            fn_bools.push(("dressed", &[("wisp", true)]));
+            fn_bools.push(("dressed", &[("wisp", true), ("solid", false)]));
         }
     } else if is_tulle {
         fn_bools.push((
@@ -885,6 +982,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 ("skin_tone", false),
                 ("cornea", false),
                 ("car_coat", false),
+                ("has_hair", false),
             ],
         ));
         // tullePixel always sets lit.params.w = 24. (veil mesh), so hair (22),
@@ -905,6 +1003,11 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                     ("car_coat", false),
                 ],
             ));
+            if fs == "coreFloorPixel" {
+                fn_u32s.push(("radiance", &[("style", 1)]));
+            } else if fs == "paneAlphaPixel" {
+                fn_u32s.push(("radiance", &[("style", 0)]));
+            }
         } else {
             fn_bools.push((
                 "radiance",
@@ -945,8 +1048,8 @@ const CLIPPED_0: usize = 6;
 const CLIPPED_1: usize = 7;
 const OPEN_LANDSCAPE: usize = 8;
 const LANDSCAPE: usize = 9;
-const CORE_COVERED_0: usize = 10;
-const CORE_COVERED_1: usize = 11;
+const CORE_FLOOR_0: usize = 10;
+const CORE_FLOOR_1: usize = 11;
 const CORE_WALL_0: usize = 12;
 const CORE_WALL_1: usize = 13;
 const CORE_CLIPPED_WALL_0: usize = 14;
@@ -978,27 +1081,38 @@ const ROOM_DEPTH: usize = 39;
 const SKIN_DEPTH: usize = 40;
 const SKIN_STRIDE: usize = 41;
 const GLOSS: usize = 42;
-const SETTLE: usize = 43;
-const PARTICLES: usize = 44;
-const OPT_SOFT: usize = 45;
-const OPT_WIDE: usize = 46;
-const OPT_AIR: usize = 47;
-const OPT_DIFFRACTION: usize = 48;
-const DIFFUSE_GLOW: usize = 49;
-const DIFFUSE_HALO: usize = 50;
-const DOWNSAMPLE: usize = 51;
-const POST: usize = 52;
-const POST_HDR: usize = 53;
-const ULTRA_RCAS: usize = 54;
-const THRESHOLD: usize = 55;
-const SPILLWAY: usize = 56;
-const GRAINS: usize = 57;
-const IMPRINT: usize = 58;
-const TRAILS: usize = 59;
-const STARBURST: usize = 60;
-const BEAM_HAZE: usize = 61;
-const MOTES: usize = 62;
-const RENDER_SPEC_COUNT: usize = 63;
+const PARTICLES: usize = 43;
+const OPT_SOFT: usize = 44;
+const OPT_WIDE: usize = 45;
+const OPT_AIR: usize = 46;
+const OPT_DIFFRACTION: usize = 47;
+const DIFFUSE_GLOW: usize = 48;
+const DIFFUSE_HALO: usize = 49;
+const DOWNSAMPLE: usize = 50;
+const POST: usize = 51;
+const POST_HDR: usize = 52;
+const ULTRA_RCAS: usize = 53;
+const THRESHOLD: usize = 54;
+const SPILLWAY: usize = 55;
+const GRAINS: usize = 56;
+const IMPRINT: usize = 57;
+const TRAILS: usize = 58;
+const STARBURST: usize = 59;
+const BEAM_HAZE: usize = 60;
+const MOTES: usize = 61;
+const CORE_ARCH_0: usize = 62;
+const CORE_ARCH_1: usize = 63;
+const CORE_CARPET_0: usize = 64;
+const CORE_CARPET_1: usize = 65;
+const SHADOW_DECAL: usize = 66;
+const PANE_ALPHA_0: usize = 67;
+const PANE_ALPHA_1: usize = 68;
+const CRYSTAL_ALPHA: usize = 69;
+const SKIN_DEPTH_CLIPPED: usize = 70;
+const SKIN_STRIDE_SOLID: usize = 71;
+const SKIN_SOLID_0: usize = 72;
+const SKIN_SOLID_1: usize = 73;
+const RENDER_SPEC_COUNT: usize = 74;
 
 fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize, PipeSpec, bool)> {
     let world_spec = |vs, fs, bindings, vertices, blend, writes, lamps, core| PipeSpec {
@@ -1080,20 +1194,46 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
         (COVERED_0, room("coveredPixel", false, false), true),
         (CLIPPED_0, room("clippedPixel", false, false), has_refl),
         (OPEN_LANDSCAPE, room("openHorizonPixel", false, false), true),
-        (CORE_COVERED_0, room("coveredPixel", false, true), true),
+        (CORE_FLOOR_0, room("coreFloorPixel", false, true), true),
+        (CORE_ARCH_0, room("coreArchPixel", false, true), true),
+        (CORE_CARPET_0, room("coreCarpetPixel", false, true), true),
         (CORE_WALL_0, room("coreWallPixel", false, true), true),
         (
             CORE_CLIPPED_WALL_0,
             room("coreClippedPixel", false, true),
             has_refl,
         ),
-        (CORE_ALPHA_0, alpha_spec("coreAlphaPixel", false, true), true),
+        (
+            CORE_ALPHA_0,
+            alpha_spec("coreAlphaPixel", false, true),
+            true,
+        ),
+        (
+            SHADOW_DECAL,
+            alpha_spec("shadowDecalPixel", false, true),
+            true,
+        ),
+        (
+            PANE_ALPHA_0,
+            alpha_spec("paneAlphaPixel", false, true),
+            true,
+        ),
+        (
+            CRYSTAL_ALPHA,
+            alpha_spec("crystalAlphaPixel", false, true),
+            true,
+        ),
         (
             OPTICAL_ALPHA_0,
             alpha_spec("opticalPixel", false, false),
             true,
         ),
         (SKIN_0, costume("clothPixel", None, true, false), true),
+        (
+            SKIN_SOLID_0,
+            costume("solidClothPixel", None, false, false),
+            true,
+        ),
         (
             WISPS_0,
             costume("wispPixel", Some(ALPHA_KEEP), false, false),
@@ -1207,10 +1347,38 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
             true,
         ),
         (
+            SKIN_DEPTH_CLIPPED,
+            world_spec(
+                "person",
+                "clothDepthClipped",
+                BindingKind::Wardrobe,
+                VertexKind::Actors,
+                None,
+                true,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
             SKIN_STRIDE,
             world_spec(
                 "personStride",
                 "clothStride",
+                BindingKind::Wardrobe,
+                VertexKind::Actors,
+                None,
+                false,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            SKIN_STRIDE_SOLID,
+            world_spec(
+                "personStride",
+                "solidClothStride",
                 BindingKind::Wardrobe,
                 VertexKind::Actors,
                 None,
@@ -1233,21 +1401,6 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
                 false,
             ),
             has_rt,
-        ),
-        (
-            SETTLE,
-            PipeSpec {
-                family: Family::Resolve,
-                vs: "screen",
-                fs: "settle",
-                bindings: BindingKind::Temporal,
-                vertices: VertexKind::None,
-                blend: None,
-                writes: false,
-                lamps: false,
-                core: false,
-            },
-            true,
         ),
         (
             PARTICLES,
@@ -1326,12 +1479,7 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
         ),
         (
             TRAILS,
-            grading_spec(
-                "ghost",
-                "ghostPixel",
-                BindingKind::Remember,
-                Some(ADDITIVE),
-            ),
+            grading_spec("ghost", "ghostPixel", BindingKind::Remember, Some(ADDITIVE)),
             false,
         ),
         (
@@ -1350,12 +1498,7 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
         ),
         (
             BEAM_HAZE,
-            grading_spec(
-                "screen",
-                "beam_haze",
-                BindingKind::AirShade,
-                Some(ADDITIVE),
-            ),
+            grading_spec("screen", "beam_haze", BindingKind::AirShade, Some(ADDITIVE)),
             false,
         ),
         (
@@ -1388,15 +1531,31 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
         ),
         (LANDSCAPE, room("horizonPixel", false, false), false),
         (CORE_WALL_1, room("coreWallPixel", true, true), false),
-        (CORE_COVERED_1, room("coveredPixel", true, true), false),
+        (CORE_FLOOR_1, room("coreFloorPixel", true, true), false),
+        (CORE_ARCH_1, room("coreArchPixel", true, true), false),
+        (CORE_CARPET_1, room("coreCarpetPixel", true, true), false),
         (
             CORE_CLIPPED_WALL_1,
             room("coreClippedPixel", true, true),
             false,
         ),
         (CORE_CLIPPED_1, room("clippedPixel", true, true), false),
-        (CORE_ALPHA_1, alpha_spec("coreAlphaPixel", true, true), false),
+        (
+            CORE_ALPHA_1,
+            alpha_spec("coreAlphaPixel", true, true),
+            false,
+        ),
+        (
+            PANE_ALPHA_1,
+            alpha_spec("paneAlphaPixel", true, true),
+            false,
+        ),
         (SKIN_1, costume("clothPixel", None, true, true), false),
+        (
+            SKIN_SOLID_1,
+            costume("solidClothPixel", None, false, true),
+            false,
+        ),
         (
             WISPS_1,
             costume("wispPixel", Some(ALPHA_KEEP), false, true),
@@ -1530,9 +1689,18 @@ impl Pipelines {
         // The starburst vertex stage reads both the reduced light and its HDR source;
         // the compute light meter reads hdr (binding 0), camera (binding 3) and depth (binding 5).
         let light = (ShaderStages::VERTEX_FRAGMENT, sampled.1);
-        let meter_hdr = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, sampled.1);
-        let meter_cam = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, uniform.1);
-        let film_depth = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, depth.1);
+        let meter_hdr = (
+            ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+            sampled.1,
+        );
+        let meter_cam = (
+            ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+            uniform.1,
+        );
+        let film_depth = (
+            ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+            depth.1,
+        );
         let film = layout(
             d,
             "Negative",
@@ -1567,10 +1735,27 @@ impl Pipelines {
         let mip = layout(d, "Mip downsample", &[sampled, sampler]);
         let air = layout_from(d, "View through haze", &[uniform, volume, depth], 3);
         let shade = layout(d, "Beam shadows", &[depth, comparison]);
+        let hdr_write = (
+            ShaderStages::COMPUTE,
+            BindingType::StorageTexture {
+                access: StorageTextureAccess::WriteOnly,
+                format: HDR,
+                view_dimension: TextureViewDimension::D2,
+            },
+        );
         let temporal = layout(
             d,
             "Temporal history",
-            &[uniform, sampled, sampled, depth, sampled, sampler],
+            &[
+                (ShaderStages::COMPUTE, uniform.1),
+                (ShaderStages::COMPUTE, sampled.1),
+                (ShaderStages::COMPUTE, sampled.1),
+                (ShaderStages::COMPUTE, depth.1),
+                (ShaderStages::COMPUTE, sampled.1),
+                (ShaderStages::COMPUTE, sampler.1),
+                hdr_write,
+                hdr_write,
+            ],
         );
         let remember = layout(
             d,
@@ -1583,7 +1768,12 @@ impl Pipelines {
         let cache = DiskPipelineCache::open(d, cfg.adapter, fingerprint);
         let (world, (grading, resolve)) = rayon::join(
             || Library::parse(&world_src),
-            || rayon::join(|| Library::parse(GRADING_SOURCE), || Library::parse(RESOLVE_SOURCE)),
+            || {
+                rayon::join(
+                    || Library::parse(GRADING_SOURCE),
+                    || Library::parse(RESOLVE_SOURCE),
+                )
+            },
         );
 
         let shared = Arc::new(SharedResources {
@@ -1626,7 +1816,6 @@ impl Pipelines {
             (Family::World, "objectShadow"),
             (Family::World, "valleyShadow"),
             (Family::Grading, "screen"),
-            (Family::Resolve, "screen"),
         ]
         .into_par_iter()
         .for_each(|(fam, vs)| {
@@ -1739,39 +1928,91 @@ impl Pipelines {
             })
         };
 
+        let build_skin_depth_solid = || {
+            let wardrobe = [Some(&common), Some(&cloth)];
+            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("skinDepthSolid"),
+                bind_group_layouts: &wardrobe,
+                immediate_size: 0,
+            });
+            let actors = [Some(VertexBufferLayout {
+                array_stride: size_of::<SkinVertex>() as u64,
+                step_mode: VertexStepMode::Vertex,
+                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Uint8x4,5=>Snorm8x4],
+            })];
+            let vs_mod = shared.vertex_module(Family::World, "person");
+            d.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("skinDepthSolid"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &vs_mod,
+                    entry_point: Some("person"),
+                    buffers: &actors,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: cache.as_ref().map(|c| &c.cache),
+            })
+        };
+
         let scope = d.push_error_scope(ErrorFilter::Validation);
-        let (fg_built, ((cast_shadow, object_shadow), (valley_shadow, (room_depth_solid, meter)))) =
-            rayon::join(
-                || {
-                    fg_specs
-                        .into_par_iter()
-                        .map(|(id, spec)| (id, shared.build(spec)))
-                        .collect::<Vec<_>>()
-                },
-                || {
-                    rayon::join(
-                        || {
-                            rayon::join(
-                                || silhouettes("castShadow", VertexKind::Actors, true, DEPTH),
-                                || silhouettes("objectShadow", VertexKind::Buildings, true, DEPTH),
-                            )
-                        },
-                        || {
-                            rayon::join(
-                                || {
-                                    silhouettes(
-                                        "valleyShadow",
-                                        VertexKind::Buildings,
-                                        false,
-                                        VALLEY_DEPTH,
-                                    )
-                                },
-                                || rayon::join(build_room_depth_solid, || shared.compute_meter()),
-                            )
-                        },
-                    )
-                },
-            );
+        let (
+            fg_built,
+            (
+                (cast_shadow, object_shadow),
+                (valley_shadow, ((room_depth_solid, skin_depth_solid), (meter, settle))),
+            ),
+        ) = rayon::join(
+            || {
+                fg_specs
+                    .into_par_iter()
+                    .map(|(id, spec)| (id, shared.build(spec)))
+                    .collect::<Vec<_>>()
+            },
+            || {
+                rayon::join(
+                    || {
+                        rayon::join(
+                            || silhouettes("castShadow", VertexKind::Actors, true, DEPTH),
+                            || silhouettes("objectShadow", VertexKind::Buildings, true, DEPTH),
+                        )
+                    },
+                    || {
+                        rayon::join(
+                            || {
+                                silhouettes(
+                                    "valleyShadow",
+                                    VertexKind::Buildings,
+                                    false,
+                                    VALLEY_DEPTH,
+                                )
+                            },
+                            || {
+                                rayon::join(
+                                    || rayon::join(build_room_depth_solid, build_skin_depth_solid),
+                                    || {
+                                        rayon::join(
+                                            || shared.compute_meter(),
+                                            || shared.compute_settle(),
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+        );
         if let Some(e) = pollster::block_on(scope.pop()) {
             panic!("Cannot compile the rendering pipeline: {e}");
         }
@@ -1779,8 +2020,7 @@ impl Pipelines {
             c.persist();
         }
 
-        let mut direct: [Option<RenderPipeline>; RENDER_SPEC_COUNT] =
-            std::array::from_fn(|_| None);
+        let mut direct: [Option<RenderPipeline>; RENDER_SPEC_COUNT] = std::array::from_fn(|_| None);
         for (id, pipe) in fg_built {
             direct[id] = Some(pipe);
         }
@@ -1796,8 +2036,13 @@ impl Pipelines {
 
         let room_depth = direct[ROOM_DEPTH].take().expect("foreground pipeline");
         let skin_depth = direct[SKIN_DEPTH].take().expect("foreground pipeline");
+        let skin_depth_clipped = direct[SKIN_DEPTH_CLIPPED]
+            .take()
+            .expect("foreground pipeline");
         let skin_stride = direct[SKIN_STRIDE].take().expect("foreground pipeline");
-        let settle = direct[SETTLE].take().expect("foreground pipeline");
+        let skin_stride_solid = direct[SKIN_STRIDE_SOLID]
+            .take()
+            .expect("foreground pipeline");
         let sky = direct[SKY].take().expect("foreground pipeline");
         let particles = direct[PARTICLES].take().expect("foreground pipeline");
         let optical = [
@@ -1833,12 +2078,17 @@ impl Pipelines {
             town_pierced: take_ready(TOWN_PIERCED),
             quay: [take_ready(QUAY_0), take_ready(QUAY_1)],
             covered: [take_ready(COVERED_0), take_ready(COVERED_1)],
-            core_covered: [take_ready(CORE_COVERED_0), take_ready(CORE_COVERED_1)],
+            core_floor: [take_ready(CORE_FLOOR_0), take_ready(CORE_FLOOR_1)],
+            core_arch: [take_ready(CORE_ARCH_0), take_ready(CORE_ARCH_1)],
+            core_carpet: [take_ready(CORE_CARPET_0), take_ready(CORE_CARPET_1)],
             core_wall: [take_ready(CORE_WALL_0), take_ready(CORE_WALL_1)],
             room_depth,
             room_depth_solid,
             skin_depth,
+            skin_depth_solid,
+            skin_depth_clipped,
             skin_stride,
+            skin_stride_solid,
             gloss: take_ready(GLOSS),
             temporal,
             settle,
@@ -1850,11 +2100,15 @@ impl Pipelines {
             ],
             threshold: take_ready(THRESHOLD),
             skin: [take_ready(SKIN_0), take_ready(SKIN_1)],
+            skin_solid: [take_ready(SKIN_SOLID_0), take_ready(SKIN_SOLID_1)],
             wisps: [take_ready(WISPS_0), take_ready(WISPS_1)],
             tulle: [take_ready(TULLE_0), take_ready(TULLE_1)],
             alpha: [take_ready(ALPHA_0), take_ready(ALPHA_1)],
             core_alpha: [take_ready(CORE_ALPHA_0), take_ready(CORE_ALPHA_1)],
             optical_alpha: [take_ready(OPTICAL_ALPHA_0), take_ready(OPTICAL_ALPHA_1)],
+            shadow_decal: take_ready(SHADOW_DECAL),
+            pane_alpha: [take_ready(PANE_ALPHA_0), take_ready(PANE_ALPHA_1)],
+            crystal_alpha: take_ready(CRYSTAL_ALPHA),
             spillway: take_ready(SPILLWAY),
             town_paths,
             town_life: take_ready(TOWN_LIFE),
@@ -1901,16 +2155,26 @@ mod tests {
     use wgpu::naga;
 
     fn validate_wgsl(label: &str, wgsl: &str, expected_stage: naga::ShaderStage, entry: &str) {
-        let module = naga::front::wgsl::parse_str(wgsl)
-            .unwrap_or_else(|e| panic!("naga WGSL parse failed for {label}:\n{}", e.emit_to_string(wgsl)));
+        let module = naga::front::wgsl::parse_str(wgsl).unwrap_or_else(|e| {
+            panic!(
+                "naga WGSL parse failed for {label}:\n{}",
+                e.emit_to_string(wgsl)
+            )
+        });
         assert_eq!(
             module.entry_points.len(),
             1,
             "{label} should contain exactly 1 entry point, got {}",
             module.entry_points.len()
         );
-        assert_eq!(module.entry_points[0].stage, expected_stage, "{label} stage mismatch");
-        assert_eq!(module.entry_points[0].name, entry, "{label} entry name mismatch");
+        assert_eq!(
+            module.entry_points[0].stage, expected_stage,
+            "{label} stage mismatch"
+        );
+        assert_eq!(
+            module.entry_points[0].name, entry,
+            "{label} entry name mismatch"
+        );
         assert!(
             module.overrides.is_empty(),
             "{label} should have zero pipeline overrides"
@@ -1943,7 +2207,6 @@ mod tests {
         let lib_for = |family| match family {
             Family::World => &world,
             Family::Grading => &grading,
-            Family::Resolve => &resolve,
         };
 
         let catalog = render_spec_catalog(true, true, true);
@@ -1984,9 +2247,16 @@ mod tests {
             );
         }
 
-        // Compute light meter pipeline.
+        // Compute light meter and temporal resolve pipelines.
         let cs_wgsl = emit_compute(&grading, "meter");
         validate_wgsl("CS meter", &cs_wgsl, naga::ShaderStage::Compute, "meter");
+        let settle_wgsl = emit_compute(&resolve, "settle");
+        validate_wgsl(
+            "CS settle",
+            &settle_wgsl,
+            naga::ShaderStage::Compute,
+            "settle",
+        );
     }
 
     #[test]
@@ -2012,6 +2282,56 @@ mod tests {
         assert!(!core_wall.contains("fn car_paint_radiance("));
         assert!(!core_wall.contains("fn clear_surface("));
         assert!(!core_wall.contains("fn water_surface("));
+        assert!(!core_wall.contains("fn axminster_carpet("));
+
+        let core_arch = emit_world_fragment(&lib, "coreArchPixel", false, true);
+        assert!(core_arch.contains("fn interior("));
+        assert!(!core_arch.contains("fn axminster_carpet("));
+        assert!(!core_arch.contains("fn velvet_drapery("));
+        assert!(!core_arch.contains("fn garden_surface("));
+        assert!(!core_arch.contains("fn fitting_crystal("));
+        assert!(!core_arch.contains("fn marble_floor("));
+
+        let core_floor = emit_world_fragment(&lib, "coreFloorPixel", false, true);
+        assert!(core_floor.contains("fn marble_floor("));
+        assert!(!core_floor.contains("fn interior("));
+        assert!(!core_floor.contains("fn axminster_carpet("));
+        assert!(!core_floor.contains("fn garden_surface("));
+
+        let core_carpet = emit_world_fragment(&lib, "coreCarpetPixel", false, true);
+        assert!(core_carpet.contains("fn axminster_carpet("));
+        assert!(!core_carpet.contains("fn marble_floor("));
+        assert!(!core_carpet.contains("fn velvet_drapery("));
+        assert!(!core_carpet.contains("fn garden_surface("));
+        assert!(!core_carpet.contains("fn scenery_finish("));
+        assert!(!core_carpet.contains("fn surface_tint("));
+        assert!(!core_carpet.contains("fn handled("));
+
+        let solid_cloth = emit_world_fragment(&lib, "solidClothPixel", false, true);
+        assert!(!solid_cloth.contains("fn hair_lobes("));
+        assert!(!solid_cloth.contains("fn hair_light("));
+        assert!(!solid_cloth.contains("discard;"));
+
+        let shadow_decal = emit_world_fragment(&lib, "shadowDecalPixel", false, true);
+        assert!(!shadow_decal.contains("fn radiance("));
+        assert!(!shadow_decal.contains("fn incident("));
+        assert!(
+            shadow_decal.len() < 18000,
+            "shadowDecalPixel too large: {}",
+            shadow_decal.len()
+        );
+
+        let pane_alpha = emit_world_fragment(&lib, "paneAlphaPixel", false, true);
+        assert!(pane_alpha.contains("fn window_rain_glass("));
+        assert!(!pane_alpha.contains("fn axminster_carpet("));
+        assert!(!pane_alpha.contains("fn interior("));
+        assert!(!pane_alpha.contains("fn fitting_crystal("));
+
+        let crystal_alpha = emit_world_fragment(&lib, "crystalAlphaPixel", false, true);
+        assert!(crystal_alpha.contains("fn fitting_crystal("));
+        assert!(!crystal_alpha.contains("fn radiance("));
+        assert!(!crystal_alpha.contains("fn incident("));
+        assert!(!crystal_alpha.contains("fn interior("));
 
         let covered = emit_world_fragment(&lib, "coveredPixel", false, false);
         assert!(!covered.contains("fn vista_light("));

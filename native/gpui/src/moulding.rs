@@ -2,7 +2,10 @@
 //! one mesh serves any length and lamps draw a line along each bead.
 use crate::geometry::{Mesh, Vertex, radial};
 use glam::{Vec2, Vec3, vec2, vec3};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::{
+    collections::HashMap,
+    f32::consts::{FRAC_PI_2, PI, TAU},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Moulding {
@@ -24,10 +27,14 @@ pub enum Moulding {
     Rosette,
 }
 
-/// Build one curve of a profile out of short chords.
-fn curve(out: &mut Vec<Vec2>, centre: Vec2, reach: Vec2, from: f32, to: f32) {
-    out.extend((0..=6).map(|i| {
-        let (s, c) = (from + (to - from) * i as f32 / 6.).sin_cos();
+/// Sides of a column. Its outline strays two millimetres from the circle.
+const AROUND: u32 = 32;
+
+/// Build one curve of a profile out of short chords, so many to a radian.
+fn arc(out: &mut Vec<Vec2>, fine: f32, centre: Vec2, reach: Vec2, from: f32, to: f32) {
+    let chords = (1. + fine * (to - from).abs()).round();
+    out.extend((0..=chords as u32).map(|i| {
+        let (s, c) = (from + (to - from) * i as f32 / chords).sin_cos();
         centre + reach * vec2(c, s)
     }));
 }
@@ -37,6 +44,8 @@ impl Moulding {
     fn section(self) -> Vec<Vec2> {
         let mut p = vec![];
         let q = FRAC_PI_2;
+        // Chords share their normals, so a stick shows them only where it is cut.
+        let curve = |p: &mut _, centre, reach, from, to| arc(p, 1., centre, reach, from, to);
         match self {
             Self::Skirting => {
                 p.extend([vec2(-0.5, 0.), vec2(-0.5, 0.72), vec2(0.14, 0.70)]);
@@ -83,6 +92,8 @@ impl Moulding {
     fn turning(self) -> Vec<Vec2> {
         let mut p = vec![];
         let q = FRAC_PI_2;
+        // A turned piece shows its outline all the way round.
+        let curve = |p: &mut _, centre, reach, from, to| arc(p, 2., centre, reach, from, to);
         match self {
             Self::Base => {
                 p.push(vec2(-0.5, 0.90));
@@ -152,7 +163,7 @@ impl Moulding {
             Self::Base | Self::Shaft | Self::Capital => {
                 let p = self.turning();
                 for (a, b, na, nb, da, db) in folds(&p) {
-                    strip(&mut mesh, 48, |u| {
+                    strip(&mut mesh, AROUND, |u| {
                         let d = radial(u * TAU);
                         let at = |p: Vec2| d * p.y + Vec3::Y * p.x;
                         [(at(a), at(na), da), (at(b), at(nb), db)]
@@ -193,8 +204,26 @@ impl Moulding {
             // building() reads the mitre and the construction from here.
             v.params = [0.6, f32::from(self == Self::Frame), -2., 0.];
         }
+        weld(&mut mesh);
         mesh
     }
+}
+
+/// Chords that share a normal share the vertices between them too, which
+/// spares every pass about half of the work.
+fn weld(mesh: &mut Mesh) {
+    let mut kept: HashMap<Vec<u8>, u32> = HashMap::new();
+    let mut vertices = vec![];
+    for i in &mut mesh.indices {
+        let v = mesh.vertices[*i as usize];
+        *i = *kept
+            .entry(bytemuck::bytes_of(&v).to_vec())
+            .or_insert_with(|| {
+                vertices.push(v);
+                vertices.len() as u32 - 1
+            });
+    }
+    mesh.vertices = vertices;
 }
 
 /// Chords of a profile with their normals, and how sheltered each end is from
@@ -263,24 +292,31 @@ fn strip(mesh: &mut Mesh, count: u32, f: impl Fn(f32) -> [(Vec3, Vec3, f32); 2])
     }
 }
 
-/// A lobed leaf along a path, raised into a rib and cupped at its sides.
-fn leaf(mesh: &mut Mesh, out: Vec3, up: Vec3, path: impl Fn(f32) -> (Vec3, f32)) {
-    let side = out.cross(up).normalize();
+/// A lobed leaf along a path, raised into a rib and cupped at its sides. It
+/// starts out `along` one way, `seen` from the other, and may roll over.
+fn leaf(mesh: &mut Mesh, along: Vec3, seen: Vec3, path: impl Fn(f32) -> (Vec3, f32)) {
+    let side = along.cross(seen).normalize();
     let at = |u: f32, v: f32| {
-        let (p, wide) = path(v);
+        // Rows crowd towards the tip, which is round and curls.
+        let t = (v * FRAC_PI_2).sin();
+        let (p, wide) = path(t);
         let s = 2. * u - 1.;
-        let lobes = 0.86 + 0.14 * (v * 5. * PI).cos().abs();
-        let shape = (PI * (0.12 + 0.88 * v)).sin().max(0.).sqrt() * lobes;
-        let (ahead, _) = path(v + 0.01);
-        let face = side.cross(ahead - p).normalize_or(up);
-        p + side * (s * wide * shape) + face * (wide * (0.30 * (1. - s.abs()) - 0.22 * s * s))
+        // A row falls on every lobe and every notch.
+        let lobes = 0.82 + 0.18 * (v * 3. * PI).cos().abs();
+        let shape = (PI * (0.12 + 0.88 * t)).sin().max(0.).sqrt() * lobes;
+        let (ahead, _) = path(t + 0.01);
+        let face = side.cross(ahead - p).normalize_or(seen);
+        let rise = wide * (0.30 * (1. - s.abs()) - 0.22 * s * s);
+        (p + side * (s * wide * shape) + face * rise, face)
     };
     let start = mesh.vertices.len();
-    mesh.patch(6, 8, |u, v| {
-        let p = at(u, v);
-        let n = (at(u, v + 0.01) - p).cross(at(u + 0.01, v) - p);
-        let n = n.normalize_or(up);
-        (p, if n.dot(up + out) < 0. { -n } else { n })
+    mesh.patch(4, 6, |u, v| {
+        // At the very tip the sides meet and no longer span a plane.
+        let near = v.min(0.96);
+        let (p, face) = at(u, near);
+        let n = (at(u, near + 0.01).0 - p).cross(at(u + 0.01, near).0 - p);
+        let n = n.normalize_or(face);
+        (at(u, v).0, if n.dot(face) < 0. { -n } else { n })
     });
     for v in &mut mesh.vertices[start..] {
         // Gold rubs off the rib and the lip and stays dirty at the root.
@@ -293,7 +329,7 @@ fn capital(mesh: &mut Mesh) {
     for (tier, rise, reach) in [(0., 0.44, 0.27), (0.5, 0.74, 0.34)] {
         for i in 0..8 {
             let out = radial((i as f32 + tier) * TAU / 8.);
-            leaf(mesh, out, Vec3::Y, |t| {
+            leaf(mesh, Vec3::Y, out, |t| {
                 // Climb the bell, then roll over at the tip.
                 let roll = ((t - 0.62) / 0.38).max(0.);
                 let y = -0.40 + rise * (t - 0.42 * roll * roll);
@@ -315,7 +351,7 @@ fn capital(mesh: &mut Mesh) {
         (0.42, 0.42, 1., 1.05, Vec3::NEG_Y),
         (0.5, 0.5, 1.05, 0., Vec3::Y),
     ] {
-        strip(mesh, 48, |u| {
+        strip(mesh, AROUND, |u| {
             let d = rim(u);
             let n = if n == Vec3::ZERO { d } else { n };
             [
@@ -342,6 +378,16 @@ fn every_profile_closes_on_the_wall_and_faces_the_room() {
             assert!((-0.001..=1.001).contains(&z), "{part:?} {z}");
             assert!((Vec3::from(v.normal).length() - 1.).abs() < 1e-3);
         }
+        // Only a crease needs two vertices at each end of a stick.
+        let creases = folds(&p)
+            .windows(2)
+            .filter(|pair| pair[0].3 != pair[1].2)
+            .count();
+        assert_eq!(
+            part.mesh().vertices.len(),
+            2 * (folds(&p).len() + 1 + creases),
+            "{part:?}"
+        );
         // More of the face looks into the room than back into the wall.
         let facing: f32 = folds(&p)
             .iter()

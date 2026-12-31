@@ -507,6 +507,11 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
     let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
     return vec4f(trip,folded(v.n));
 }
+// Prepassed zero-discard stride for opaque Finish::Solid actor parts on stage.
+@fragment fn solidClothStride(v:Stride)->@location(0) vec4f {
+    let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
+    return vec4f(trip,folded(v.n));
+}
 // A normal on an octahedron, y up, for the rays to start from.
 fn folded(normal:vec3f)->vec2f {
     let n=normal/max(1e-8,abs(normal.x)+abs(normal.y)+abs(normal.z));
@@ -1062,11 +1067,11 @@ fn horizonSurface(v:Varying,streets:bool)->vec4f {
 
 @fragment fn opaquePixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return floor_pack(v,glaze(v,roomRadiance(v,false,true,true),pixel));
+    return floor_pack(v,glaze(v,roomRadiance(v,false,true,true,true),pixel));
 }
 @fragment fn roomPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return glaze(v,roomRadiance(v,false,true,true),pixel);
+    return glaze(v,roomRadiance(v,false,true,true,true),pixel);
 }
 // Only fully covered room materials use the prepass. The same building
 // vertex shader and clipping plane apply in the colour and depth draws.
@@ -1078,32 +1083,251 @@ fn clipped(p:vec3f)->bool {
 }
 // For the rays: where a surface faces, and how rough it is behind a 9 that
 // tells it from the stride of a person. The floor has a mirror of its own.
+// Runs only on stage (never clipped) with CompareFunction::Equal against stage_z.
 @fragment fn roomGloss(v:Varying)->@location(0) vec4f {
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    if clipped(v.p) {discard;}
     if is_car_paint(u32(round(v.params.w)),v.params) {return car_gloss_coat(v,pixel);}
     let floor=abs(v.p.y)<.016 && abs(v.n.y)>.99;
     return vec4f(9.+select(clamp(v.params.x,.05,1.),1.,floor),0.,folded(normalize(v.n)));
 }
 @fragment fn coveredPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return floor_pack(v,glaze(v,roomRadiance(v,true,false,true),pixel));
+    return floor_pack(v,glaze(v,roomRadiance(v,true,false,true,true),pixel));
 }
 @fragment fn clippedPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return floor_pack(v,glaze(v,roomRadiance(v,true,true,true),pixel));
+    return floor_pack(v,glaze(v,roomRadiance(v,true,true,true,true),pixel));
 }
 @fragment fn coreWallPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return floor_pack(v,glaze(v,roomRadiance(v,true,false,false),pixel));
+    return floor_pack(v,glaze(v,roomRadiance(v,true,false,false,false),pixel));
 }
 @fragment fn coreClippedPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return floor_pack(v,glaze(v,roomRadiance(v,true,true,false),pixel));
+    return floor_pack(v,glaze(v,roomRadiance(v,true,true,false,false),pixel));
 }
 @fragment fn coreAlphaPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return glaze(v,roomRadiance(v,false,true,false),pixel);
+    return glaze(v,roomRadiance(v,false,true,false,false),pixel);
+}
+
+// Specialized prepassed architecture shader (styles 0,2,4,5,7,8,10,12..=19):
+// prunes carpet, velvet, flora, crystal, handled furnishings and signs.
+@fragment fn coreArchPixel(v:Varying)->@location(0) vec4f{
+    let style=u32(round(v.params.w));
+    var n=normalize(v.n);
+    let plane=on_face(v.p,n);
+    let uv=plane*.475;
+    let dp=dpdx(v.p);let dq=dpdy(v.p);let du=dpdx(uv);let dv=dpdy(uv);
+    let dlx=dpdx(v.local);let dly=dpdy(v.local);
+    let pixel=max(length(dp),length(dq));
+    var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    if style>=13u && style<=19u {
+        if style==13u && v.p.y>4.9 && v.p.y<6.95 && v.uv.x>0. && v.uv.x<.013 && v.uv.y>0. && v.uv.y<.013 {
+            return floor_pack(v,glaze(v,vec4f(fitting_cable(v,n,dp,dq),v.tint.a),pixel));
+        }
+        let coat=interior(v,style,base,n,dp,dq,dlx,dly,plane,on_face(dp,n),on_face(dq,n),coarse(pixel));
+        var surface=v;
+        surface.params=vec4f(coat.rough,coat.metal,v.params.z,0.);
+        return floor_pack(v,glaze(v,vec4f(radiance(surface,coat.n,coat.pigment*(1.-soot(v.p,coat.n)),false,false),v.tint.a),pixel));
+    }
+    if style==4u && abs(v.params.y-.1)<.02 {
+        return floor_pack(v,glaze(v,vec4f(fitting_bulb(v,n,base,dp,dq),v.tint.a),pixel));
+    }
+    if style==2u {
+        let trowel=textureSampleGrad(surfaces,tiles,uv,1,du,dv);
+        base*=.74+.30*trowel.g+.26*trowel.b;
+        n=perturb(n,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,uv,0,du,dv).rgb,.09);
+    }else if style==5u {
+        base*=.53+1.2*textureSampleGrad(oak,tiles,uv,du,dv).rgb;
+        n=perturb(n,dp,dq,du,dv,textureSampleGrad(oak_n,tiles,uv,du,dv).rgb,.3);
+    }
+    var surface=v;
+    var sheen=vec3f(0.);
+    let exposed=weather_exposed(v.p);
+    if exposed>0. && v.params.z<.5 && style!=4u && style!=7u {
+        let wc=wet_surface(v.p,n,base,surface.params.x,exposed);
+        base=wc.pigment;
+        surface.params.x=wc.rough;
+        if frost[0].point.w<0. {
+            let sc=snow_settle(v.p,n,pixel,exposed,base,surface.params.x);
+            base=sc.pigment;
+            surface.params.x=sc.rough;
+            sheen+=sc.shine;
+        }
+    }
+    let black=1.-soot(v.p,n);
+    base*=black;
+    sheen*=black;
+    let lit=vec4f(radiance(surface,n,base,false,false)+sheen,surface.tint.a);
+    return floor_pack(v,glaze(v,lit,pixel));
+}
+
+// Specialized prepassed marble floor / veined stone shader (style 1 only).
+@fragment fn coreFloorPixel(v:Varying)->@location(0) vec4f{
+    let n_in=normalize(v.n);
+    let dp=dpdx(v.p);let dq=dpdy(v.p);
+    let pixel=max(length(dp),length(dq));
+    var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
+    if f.scene.z!=1. && abs(v.p.y)<.016 && n_in.y>.99 {
+        return floor_pack(v,glaze(v,marble_floor(v,base,dp.xz,dq.xz,outside),pixel));
+    }
+    var n=n_in;
+    var surface=v;
+    if f.scene.x==1. && v.p.y>.005 && v.p.y<.05 && v.p.x>1.54 && v.p.x<2.24 {
+        let slab=floor(v.p.z/.49);
+        let st=grain(vec2f(slab,19.3));
+        let s0=textureSampleGrad(surfaces,tiles,v.p.xz*1.45+vec2f(st,st*2.1),0,dp.xz*1.45,dq.xz*1.45);
+        let s1=textureSampleGrad(surfaces,tiles,v.p.xz*4.2,1,dp.xz*4.2,dq.xz*4.2);
+        let seam=1.-smoothstep(.008,.034,abs(fract(v.p.z/.49+.5)-.5)*.49);
+        let rail_soot=smoothstep(1.94,2.16,v.p.x)*(.55+.45*s1.b);
+        let damp=smoothstep(.44,.72,s1.g*.6+s0.b*.4);
+        base=base*mix(vec3f(.82,.85,.90),vec3f(1.06,1.02,.96),st)*(.62+.58*s0.b)*(.86+.28*s1.a);
+        base*=mix(vec3f(1.),vec3f(.46,.49,.54),damp*.65)*(1.-.38*rail_soot)*(1.-.58*seam);
+        n=perturb(n,dp,dq,dp.xz*2.6,dq.xz*2.6,textureSampleGrad(reliefs,tiles,v.p.xz*2.6,0,dp.xz*2.6,dq.xz*2.6).rgb,.26);
+        surface.params.x=clamp(mix(.78,.34,damp)+.16*rail_soot,.26,.90);
+    } else {
+        let plane=on_face(v.p,n_in);
+        let uv=plane*.475;
+        let du=dpdx(uv);let dv=dpdy(uv);
+        base=veined(base,textureSampleGrad(surfaces,tiles,uv,0,du,dv));
+        n=perturb(n_in,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,uv*2.1,1,du*2.1,dv*2.1).rgb,.09);
+    }
+    var sheen=vec3f(0.);
+    let exposed=weather_exposed(v.p);
+    if exposed>0. && v.params.z<.5 {
+        let wc=wet_surface(v.p,n,base,surface.params.x,exposed);
+        base=wc.pigment;
+        surface.params.x=wc.rough;
+        if frost[0].point.w<0. {
+            let sc=snow_settle(v.p,n,pixel,exposed,base,surface.params.x);
+            base=sc.pigment;
+            surface.params.x=sc.rough;
+            sheen+=sc.shine;
+        }
+    }
+    let black=1.-soot(v.p,n);
+    base*=black;
+    sheen*=black;
+    let lit=vec4f(radiance(surface,n,base,false,false)+sheen,surface.tint.a);
+    return floor_pack(v,glaze(v,lit,pixel));
+}
+
+// Specialized prepassed Axminster runner & rug shader (styles 102, 107, 108 only).
+// Inlines id==2 weave/handled paths and omits scenery_finish (identity for 2/7/8)
+// so wgsl_prune drops surface_tint, handled, candle_wax, scenery_finish and refraction.
+@fragment fn coreCarpetPixel(v:Varying)->@location(0) vec4f{
+    let style=u32(round(v.params.w));
+    let id=style-100u;
+    var n=normalize(v.n);
+    let dp=dpdx(v.p);let dq=dpdy(v.p);
+    let pixel=max(length(dp),length(dq));
+    var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    var surface=v;
+    var sheen=vec3f(0.);
+    var cavity_shade=1.;
+    if (id==7u || id==8u) && n.y>.6 {
+        let wool=axminster_carpet(v,base,n,id==8u,coarse(pixel));
+        base=wool.pigment;
+        n=wool.n;
+        surface.params.x=wool.rough;
+        surface.params.y=wool.metal;
+        sheen+=wool.sheen;
+        cavity_shade=wool.shade;
+    }else if id==2u {
+        let xz=v.local.xz+vec2f(v.local.y*.34,v.local.y*.79);
+        let gn=grain(floor(xz*811.));
+        let wv=sin((xz.x+xz.y)*999.)*sin((xz.x-xz.y)*1040.);
+        base*=.9+.14*gn+.034*wv+.07*fibres(xz*44.);
+        if v.p.y<.032 && (abs(v.params.x-.71)<.015 || abs(v.params.x-.82)<.015) {
+            let edge_trim=carpet_selvedge(v,base,n,coarse(pixel));
+            base=edge_trim.pigment;
+            n=edge_trim.n;
+            surface.params.x=edge_trim.rough;
+            surface.params.y=edge_trim.metal;
+            sheen+=edge_trim.sheen;
+            cavity_shade=edge_trim.shade;
+        }else{
+            let px=coarse(pixel);
+            let fade=1.-smoothstep(.002,.008,px);
+            if fade>0. {
+                let q=v.local;
+                let at=vec2f(q.x+.61*q.z,q.y+.43*q.z);
+                let wear=slow(at*1.9,px*1.9);
+                let view=normalize(f.eye_time.xyz-v.p);
+                let nap=smoothstep(.34,.66,wear.g)*2.-1.;
+                let edge=1.-saturate(dot(view,n));
+                base*=1.+fade*nap*(.09+.24*edge)+.22*edge*edge;
+                surface.params.x=clamp(surface.params.x+.10*nap*fade,.2,1.);
+            }
+        }
+    }
+    if surface.satin>.5 {sheen*=mix(.34,1.,saturate(surface.satin-1.));}
+    let exposed=weather_exposed(v.p);
+    if exposed>0. && v.params.z<.5 {
+        let wc=wet_surface(v.p,n,base,surface.params.x,exposed);
+        base=wc.pigment;
+        surface.params.x=wc.rough;
+        if frost[0].point.w<0. {
+            let sc=snow_settle(v.p,n,pixel,exposed,base,surface.params.x);
+            base=sc.pigment;
+            surface.params.x=sc.rough;
+            sheen+=sc.shine;
+        }
+    }
+    let black=1.-soot(v.p,n);
+    base*=black;
+    sheen*=black;
+    let lit=vec4f(radiance(surface,n,base,false,false)*cavity_shade+sheen,surface.tint.a);
+    return floor_pack(v,glaze(v,lit,pixel));
+}
+
+// Specialized floor contact shadow decal shader (style 6 only; no radiance).
+@fragment fn shadowDecalPixel(v:Varying)->@location(0) vec4f{
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    if clipped(v.p) {discard;}
+    let d=2.*v.uv-1.;
+    return glaze(v,vec4f(0.006,0.003,0.012,v.tint.a*(1.-smoothstep(.033,.97,dot(d,d)))*(1.-.7*f.mood.z)),pixel);
+}
+
+// Specialized window & clerestory pane shader (style 0 alpha only).
+@fragment fn paneAlphaPixel(v:Varying)->@location(0) vec4f{
+    let dp=dpdx(v.p);let dq=dpdy(v.p);
+    let pixel=max(length(dp),length(dq));
+    if clipped(v.p) {discard;}
+    let n=normalize(v.n);
+    var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    var surface=v;
+    var sheen=vec3f(0.);
+    let exposed=weather_exposed(v.p);
+    let glass_pane=v.tint.a<.72 && v.params.x<.30 && v.params.y>.15;
+    if exposed>0. && !glass_pane && v.params.z<.5 {
+        let wc=wet_surface(v.p,n,base,surface.params.x,exposed);
+        base=wc.pigment;
+        surface.params.x=wc.rough;
+        if frost[0].point.w<0. {
+            let sc=snow_settle(v.p,n,pixel,exposed,base,surface.params.x);
+            base=sc.pigment;
+            surface.params.x=sc.rough;
+            sheen+=sc.shine;
+        }
+    }
+    var lit=vec4f(radiance(surface,n,base,false,false)+sheen,surface.tint.a);
+    if glass_pane {
+        let view_w=normalize(f.eye_time.xyz-v.p);
+        lit=window_rain_glass(v,n,view_w,base,lit,pixel);
+    }
+    return glaze(v,lit,pixel);
+}
+
+// Specialized cut-crystal chandelier & sconce shader (style 122 only; no radiance).
+@fragment fn crystalAlphaPixel(v:Varying)->@location(0) vec4f{
+    let dp=dpdx(v.p);let dq=dpdy(v.p);
+    let pixel=max(length(dp),length(dq));
+    if clipped(v.p) {discard;}
+    let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    return glaze(v,fitting_crystal(v,normalize(v.n),base,dp,dq),pixel);
 }
 
 // World metres in the plane a surface faces.
@@ -1113,7 +1337,7 @@ fn on_face(p:vec3f,n:vec3f)->vec2f {
 
 // Constant arguments specialize each entry point. A finish that
 // covered_finish() or CORE_ONLY excludes is dead code there, as are its registers.
-fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
+fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool,carpet:bool)->vec4f {
     let style=u32(round(v.params.w));
     var n=normalize(v.n);
     let plane=on_face(v.p,n);
@@ -1380,7 +1604,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
             n=perturb(n,dp,dq,dp.xz*2.6,dq.xz*2.6,textureSampleGrad(reliefs,tiles,v.p.xz*2.6,0,dp.xz*2.6,dq.xz*2.6).rgb,.26);
             var coping_v=v;
             coping_v.params.x=clamp(mix(.78,.34,damp)+.16*rail_soot,.26,.90);
-            return roomFinish(coping_v,n,base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,max(length(dp),length(dq)),false,covered);
+            return roomFinish(coping_v,n,base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,max(length(dp),length(dq)),false,covered,carpet);
         }
         base=veined(base,textureSampleGrad(surfaces,tiles,uv,0,du,dv));
         n=perturb(n,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,uv*2.1,1,du*2.1,dv*2.1).rgb,.09);
@@ -1393,7 +1617,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         base*=.53+1.2*textureSampleGrad(oak,tiles,uv,du,dv).rgb;
         n=perturb(n,dp,dq,du,dv,textureSampleGrad(oak_n,tiles,uv,du,dv).rgb,.3);
     }
-    return roomFinish(v,n,base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,max(length(dp),length(dq)),false,covered);
+    return roomFinish(v,n,base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,max(length(dp),length(dq)),false,covered,carpet);
 }
 
 // Translucent glass, opal, brass, fibre and prism finishes (126..130).
@@ -1409,9 +1633,9 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     if clipped(v.p) {discard;}
     let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
     let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
-    return glaze(v,roomFinish(v,normalize(v.n),base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,pixel,true,false),pixel);
+    return glaze(v,roomFinish(v,normalize(v.n),base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,pixel,true,false,false),pixel);
 }
-fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec3f,dq:vec3f,chart_u:vec2f,chart_v:vec2f,dlx:vec3f,dly:vec3f,dpx:vec3f,dpy:vec3f,dnx:vec3f,dny:vec3f,pixel:f32,optical:bool,covered:bool)->vec4f {
+fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec3f,dq:vec3f,chart_u:vec2f,chart_v:vec2f,dlx:vec3f,dly:vec3f,dpx:vec3f,dpy:vec3f,dnx:vec3f,dny:vec3f,pixel:f32,optical:bool,covered:bool,carpet:bool)->vec4f {
     var n=normal;
     var base=pigment;
     var surface=v;
@@ -1500,7 +1724,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
                 base=rubber.pigment;
                 n=rubber.n;
                 surface.params.x=rubber.rough;
-            }else if (id==7u || id==8u) && n.y>.6 {
+            }else if carpet && (id==7u || id==8u) && n.y>.6 {
                 let wool=axminster_carpet(v,base,n,id==8u,coarse(pixel));
                 base=wool.pigment;
                 n=wool.n;
@@ -1508,7 +1732,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
                 surface.params.y=wool.metal;
                 sheen+=wool.sheen;
                 cavity_shade=wool.shade;
-            }else if id==2u && v.p.y<.032 && (abs(v.params.x-.71)<.015 || abs(v.params.x-.82)<.015) {
+            }else if carpet && id==2u && v.p.y<.032 && (abs(v.params.x-.71)<.015 || abs(v.params.x-.82)<.015) {
                 let edge_trim=carpet_selvedge(v,base,n,coarse(pixel));
                 base=edge_trim.pigment;
                 n=edge_trim.n;
