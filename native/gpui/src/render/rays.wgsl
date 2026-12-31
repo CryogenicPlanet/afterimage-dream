@@ -82,15 +82,19 @@ fn day_bulb_dim(at:vec3f)->f32 {
         textureStore(canvas,out,2,vec4f(0.,1.,0.,0.));
         return;
     }
-    let a=point(px+vec2i(1,0),size)-p;
-    let b=p-point(px-vec2i(1,0),size);
-    let c=point(px+vec2i(0,1),size)-p;
-    let d=p-point(px-vec2i(0,1),size);
-    let raw=cross(select(d,c,dot(c,c)<dot(d,d)),select(b,a,dot(a,a)<dot(b,b)));
-    var n=raw*inverseSqrt(max(1e-19,dot(raw,raw)));
     let trip=textureLoad(stride,px,0);
     let person=trip.x<8.;
-    if trip.x!=9. {n=opened(trip.zw);}
+    var n:vec3f;
+    if trip.x!=9. {
+        n=opened(trip.zw);
+    } else {
+        let a=point(px+vec2i(1,0),size)-p;
+        let b=p-point(px-vec2i(1,0),size);
+        let c=point(px+vec2i(0,1),size)-p;
+        let d=p-point(px-vec2i(0,1),size);
+        let raw=cross(select(d,c,dot(c,c)<dot(d,d)),select(b,a,dot(a,a)<dot(b,b)));
+        n=raw*inverseSqrt(max(1e-19,dot(raw,raw)));
+    }
     let eye=f.eye_time.xyz-p;
     let range=length(eye);
     // Cloth and hair that curve just out of sight are still lit from outside.

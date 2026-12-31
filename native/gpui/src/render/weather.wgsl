@@ -386,16 +386,39 @@ fn weather_cloud_light(d:vec3f,bearing:f32,mass:f32,body_y:f32,sides:vec4f,light
     return out;
 }
 
+// Rain falls in sheets that lean and travel with the gusts. How thick they are
+// along one ray, about 1 on average. The noise lies on a circle round the eye
+// and has no seam.
+fn rain_sheets(ray:vec3f,far:f32)->f32 {
+    let gust=f.storm[0].zw;
+    let ahead=ray.xz*inverseSqrt(max(1e-6,dot(ray.xz,ray.xz)));
+    let across=gust.x*-ahead.y+gust.y*ahead.x;
+    let t=f.eye_time.w;
+    let a=clamp(across*.10,-.8,.8)*ray.y-.035*t*sign(across);
+    let c=cos(a);let s=sin(a);
+    let q=mat2x2f(c,-s,s,c)*ahead;
+    return .35+1.3*smoothstep(.22,.78,.62*fibres(q*5.+far*.011+t*.06)+.38*fibres(q*17.+vec2f(far*.02,t*.21)));
+}
+// What the eye sees where rain hides everything behind it.
+fn rain_air()->vec3f {return mix(vec3f(.052,.055,.112),vec3f(.31,.34,.38),f.air.x);}
+
 // Sky dome modulation: deepens overcast dusk into stormy slate and throws an
-// atmospheric horizon flash during lightning strikes.
-fn weather_sky_mod(d:vec3f,col:vec3f)->vec3f {
+// atmospheric horizon flash during lightning strikes. Rain hides the ranges,
+// `land`, and the foot of the sky behind them.
+fn weather_sky_mod(d:vec3f,col:vec3f,land:f32)->vec3f {
     let dark=f.storm[2].z;
     let flash=f.storm[1].w;
-    if dark<=.001 && flash<=.001 {return col;}
+    let rain=f.storm[0].y;
+    if dark<=.001 && flash<=.001 && rain<=.002 {return col;}
     var out=col;
     if dark>.001 {
         let gloom=mix(vec3f(.015,.021,.036),vec3f(.030,.040,.062),exp(-4.*max(0.,d.y)));
         out=mix(out,out*.40+gloom,dark*.70);
+    }
+    if rain>.002 {
+        let sheet=rain_sheets(d,400.);
+        let depth=min(rain,1.8)*sheet*(2.6*land+1.1*exp(-9.*max(0.,d.y)));
+        out=mix(out,rain_air()*(.8+.2*sheet),1.-exp(-depth));
     }
     if flash>.001 {
         let bolt=f.storm[1].xyz;
@@ -429,18 +452,11 @@ fn weather_valley_air(lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let ray=delta/max(d,.001);
     var out=lit;
     if rain>.002 {
-        // Volumetric swaying grey-blue rain curtains across the valley and town:
-        // wind-sheared sheet bands attenuate distant contrast naturally with no card edges.
-        let dist_m=max(0.,d-14.);
-        let gust=f.storm[0].zw;
-        let az=atan2(ray.x,-ray.z);
-        let shear=clamp((gust.x*.09-gust.y*.04),-.65,.65);
-        let t=f.eye_time.w;
-        let band_u=az*6.5+ray.y*shear*7.5-t*(.38+length(gust)*.055);
-        let curtain=.55+.45*(fibres(vec2f(band_u,d*.012-t*.18))*.65+fibres(vec2f(band_u*2.3+5.1,ray.y*3.2+t*.9))*.35);
-        let veil=1.-exp(-dist_m*(.0024+.0032*min(rain,1.8))*curtain);
-        let mist_col=mix(vec3f(.030,.042,.068),vec3f(.15,.19,.25),f.air.x)*f.sky_tint.rgb*(.82+.36*curtain);
-        out=mix(out,mist_col,veil*.64);
+        // The valley is small for the miles it stands for, so rain thickens
+        // faster than distance: the quay stays clear and the hills go.
+        let sheet=rain_sheets(ray,d);
+        let depth=(.0030+.0048*min(rain,1.8))*d*d/(d+160.)*sheet;
+        out=mix(out,rain_air()*(.8+.2*sheet)*f.sky_tint.rgb,1.-exp(-depth));
     }
     if flash>.001 {
         let bolt=f.storm[1].xyz;

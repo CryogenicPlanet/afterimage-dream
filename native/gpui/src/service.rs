@@ -903,8 +903,8 @@ impl Path {
         path.turn =
             Quat::from_rotation_y(k.spin) * Quat::from_axis_angle(axis, tilt) * item.rotation;
         let mut low = f32::INFINITY;
-        for v in asset.parts.iter().flat_map(|p| &p.vertices) {
-            let offset = Vec3::from(v.position) * item.scale - pivot;
+        for v in asset.solid_points() {
+            let offset = Vec3::from(v) * item.scale - pivot;
             low = low.min((path.turn * offset).y);
             let p = item.rotation * offset;
             let extent = vec2(p.y, axis.cross(p).y);

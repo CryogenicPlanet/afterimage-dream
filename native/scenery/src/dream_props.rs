@@ -33,6 +33,7 @@ const COBALT_BOTTLE: Finish = surface("auto glass", 0x162b58, 10, 28).alpha(88);
 const CLEAR_JUG: Finish = surface("auto glass", 0x6b7f86, 8, 36).alpha(54);
 const GLASS_COVER: Finish = surface("auto glass", 0x8fb0c2, 8, 36).alpha(22);
 const WARM_BULB: Finish = surface("opal", 0xffd58e, 24, 4).lit(20);
+const SHADE_WARM: Finish = surface("linen", 0xf2c986, 62, 0).alpha(86).lit(4);
 const WATER_LIGHT: Finish = surface("opal", 0xdceeff, 20, 4).lit(16);
 const DIAL_ENAMEL: Finish = surface("enamel", 0xe5d5b2, 36, 4).lit(1);
 const TERRACOTTA: Finish = surface("stone", 0x9b543a, 72, 0);
@@ -90,12 +91,36 @@ fn platform_clock(m: &mut Model) {
         m.ring(BRONZE_AGED, V::ZERO, r + 0.016, 0.014, 56);
         for s in [-1., 1.] {
             m.ring(BRASS, V::Y * (s * (half_d + 0.008)), r - 0.026, 0.017, 56);
-            m.ring(BRONZE_AGED, V::Y * (s * (half_d - 0.015)), r - 0.044, 0.008, 48);
+            m.ring(
+                BRONZE_AGED,
+                V::Y * (s * (half_d - 0.015)),
+                r - 0.044,
+                0.008,
+                48,
+            );
             // Recessed dial plate set well inside the bezel so depth reads from oblique angles.
-            m.disc(DIAL_ENAMEL, V::Y * (s * (half_d - 0.036)), r - 0.052, 0.008, 56);
+            m.disc(
+                DIAL_ENAMEL,
+                V::Y * (s * (half_d - 0.036)),
+                r - 0.052,
+                0.008,
+                56,
+            );
             // Subtle inner chapter rings.
-            m.ring(BRONZE_AGED, V::Y * (s * (half_d - 0.030)), r - 0.088, 0.0025, 52);
-            m.ring(BRONZE_AGED, V::Y * (s * (half_d - 0.030)), r - 0.225, 0.003, 44);
+            m.ring(
+                BRONZE_AGED,
+                V::Y * (s * (half_d - 0.030)),
+                r - 0.088,
+                0.0025,
+                52,
+            );
+            m.ring(
+                BRONZE_AGED,
+                V::Y * (s * (half_d - 0.030)),
+                r - 0.225,
+                0.003,
+                44,
+            );
             // Convex glass cover dome catching dusk sky & warm lamp reflections.
             m.grid(GLASS_COVER, 32, 6, true, |u, t| {
                 let rad = (r - 0.036) * (1. - t);
@@ -121,7 +146,12 @@ fn platform_clock(m: &mut Model) {
                 let thick = if major { 0.017 } else { 0.005 };
                 let height = if major { 0.056 } else { 0.024 };
                 m.apply(V::ZERO, Quat::from_rotation_z(-angle), |m| {
-                    m.block(INK_PRINT, v(0., r - 0.125, z_dial), v(thick, height, 0.005), 0.001);
+                    m.block(
+                        INK_PRINT,
+                        v(0., r - 0.125, z_dial),
+                        v(thick, height, 0.005),
+                        0.001,
+                    );
                     if !major {
                         return;
                     }
@@ -168,7 +198,12 @@ fn platform_clock(m: &mut Model) {
                         v(width, len + 0.09, 0.008),
                         0.002,
                     );
-                    m.oval(INK_PRINT, v(0., len * 0.72, z), v(width * 1.25, 0.042, 0.006), 8);
+                    m.oval(
+                        INK_PRINT,
+                        v(0., len * 0.72, z),
+                        v(width * 1.25, 0.042, 0.006),
+                        8,
+                    );
                 });
             }
             m.oval(BRASS, V::Z * (z_dial + 0.031), V::splat(0.022), 10);
@@ -176,10 +211,22 @@ fn platform_clock(m: &mut Model) {
     }
     // Ornate wrought-iron scroll brackets and finial collar meeting the hanger rod.
     let top = 1.52;
-    m.rod(BRONZE_AGED, center + V::Y * (r - 0.01), V::Y * (top - 0.05), 0.042, 0.046, 14);
+    m.rod(
+        BRONZE_AGED,
+        center + V::Y * (r - 0.01),
+        V::Y * (top - 0.05),
+        0.042,
+        0.046,
+        14,
+    );
     m.disc(BRASS, V::Y * (top - 0.045), 0.098, 0.054, 22);
     m.disc(IRON, V::Y * (top - 0.01), 0.16, 0.022, 22);
-    m.oval(BRASS, center - V::Y * (r + 0.055), v(0.038, 0.064, 0.038), 10);
+    m.oval(
+        BRASS,
+        center - V::Y * (r + 0.055),
+        v(0.038, 0.064, 0.038),
+        10,
+    );
     for s in [-1., 1.] {
         m.arc(
             IRON,
@@ -193,7 +240,12 @@ fn platform_clock(m: &mut Model) {
             0.014,
             12,
         );
-        m.oval(BRASS, center + v(s * 0.38, r - 0.08, 0.), V::splat(0.024), 8);
+        m.oval(
+            BRASS,
+            center + v(s * 0.38, r - 0.08, 0.),
+            V::splat(0.024),
+            8,
+        );
         // Twin brass gooseneck dial cowl lamps illuminating both clock faces from a visible source.
         m.arc(
             BRASS,
@@ -243,7 +295,12 @@ fn trunk(m: &mut Model, c: V, size: V, hide: Finish, straps: Finish, turn: f32) 
         let (w, h, d) = (size.x, size.y, size.z);
         m.block(hide, V::Y * (h * 0.5), size, 0.024);
         // Hinged brass seam and leather retaining straps.
-        m.block(BRONZE_AGED, V::Y * (h * 0.68), v(w + 0.008, 0.014, d + 0.008), 0.004);
+        m.block(
+            BRONZE_AGED,
+            V::Y * (h * 0.68),
+            v(w + 0.008, 0.014, d + 0.008),
+            0.004,
+        );
         for s in [-1., 1.] {
             m.block(
                 straps,
@@ -262,7 +319,11 @@ fn trunk(m: &mut Model, c: V, size: V, hide: Finish, straps: Finish, turn: f32) 
                 for sy in [-1., 1.] {
                     m.block(
                         BRONZE_AGED,
-                        v(sx * (w * 0.5 - 0.022), h * 0.5 + sy * (h * 0.5 - 0.022), s * (d * 0.5 - 0.022)),
+                        v(
+                            sx * (w * 0.5 - 0.022),
+                            h * 0.5 + sy * (h * 0.5 - 0.022),
+                            s * (d * 0.5 - 0.022),
+                        ),
                         v(0.052, 0.052, 0.052),
                         0.012,
                     );
@@ -282,10 +343,14 @@ fn trunk(m: &mut Model, c: V, size: V, hide: Finish, straps: Finish, turn: f32) 
             0.01,
             8,
         );
-        m.apply(v(0.06, h - 0.04, d * 0.5 + 0.01), Quat::from_rotation_z(-0.22), |m| {
-            m.block(PAPER_AGED, V::ZERO, v(0.055, 0.09, 0.003), 0.001);
-            m.block(ENAMEL_RED, v(0., 0.015, 0.002), v(0.042, 0.014, 0.001), 0.);
-        });
+        m.apply(
+            v(0.06, h - 0.04, d * 0.5 + 0.01),
+            Quat::from_rotation_z(-0.22),
+            |m| {
+                m.block(PAPER_AGED, V::ZERO, v(0.055, 0.09, 0.003), 0.001);
+                m.block(ENAMEL_RED, v(0., 0.015, 0.002), v(0.042, 0.014, 0.001), 0.);
+            },
+        );
     });
 }
 
@@ -295,32 +360,107 @@ fn luggage_trolley(m: &mut Model, c: V, turn: f32, seed: u32) {
         let deck_y = 0.28;
         // Cast-iron frame rails and oak slatted bed.
         for s in [-1., 1.] {
-            m.block(IRON, v(s * 0.36, deck_y - 0.02, 0.), v(0.052, 0.064, 1.38), 0.008);
+            m.block(
+                IRON,
+                v(s * 0.36, deck_y - 0.02, 0.),
+                v(0.052, 0.064, 1.38),
+                0.008,
+            );
             spoked_wheel(m, v(s * 0.41, 0.19, 0.34), 0.19);
             spoked_wheel(m, v(s * 0.38, 0.135, -0.44), 0.135);
         }
-        m.rod(IRON_WORN, v(-0.42, 0.19, 0.34), v(0.42, 0.19, 0.34), 0.018, 0.018, 8);
-        m.rod(IRON_WORN, v(-0.39, 0.135, -0.44), v(0.39, 0.135, -0.44), 0.016, 0.016, 8);
+        m.rod(
+            IRON_WORN,
+            v(-0.42, 0.19, 0.34),
+            v(0.42, 0.19, 0.34),
+            0.018,
+            0.018,
+            8,
+        );
+        m.rod(
+            IRON_WORN,
+            v(-0.39, 0.135, -0.44),
+            v(0.39, 0.135, -0.44),
+            0.016,
+            0.016,
+            8,
+        );
         for i in 0..7 {
             let x = -0.30 + i as f32 * 0.10;
             m.block(OAK, v(x, deck_y + 0.018, 0.), v(0.082, 0.026, 1.34), 0.005);
         }
         // Curved brass-capped push rail & luggage retaining bars at rear end.
         for s in [-1., 1.] {
-            m.rod(IRON, v(s * 0.36, deck_y, -0.66), v(s * 0.36, 1.06, -0.70), 0.02, 0.018, 8);
-            m.rod(IRON, v(s * 0.36, deck_y, -0.42), v(s * 0.36, 0.84, -0.68), 0.013, 0.013, 6);
-            m.rod(IRON, v(s * 0.36, deck_y, 0.64), v(s * 0.36, 0.56, 0.68), 0.016, 0.016, 6);
+            m.rod(
+                IRON,
+                v(s * 0.36, deck_y, -0.66),
+                v(s * 0.36, 1.06, -0.70),
+                0.02,
+                0.018,
+                8,
+            );
+            m.rod(
+                IRON,
+                v(s * 0.36, deck_y, -0.42),
+                v(s * 0.36, 0.84, -0.68),
+                0.013,
+                0.013,
+                6,
+            );
+            m.rod(
+                IRON,
+                v(s * 0.36, deck_y, 0.64),
+                v(s * 0.36, 0.56, 0.68),
+                0.016,
+                0.016,
+                6,
+            );
         }
         for y in [0.56, 0.80] {
-            m.rod(IRON_WORN, v(-0.36, y, -0.68), v(0.36, y, -0.68), 0.012, 0.012, 6);
+            m.rod(
+                IRON_WORN,
+                v(-0.36, y, -0.68),
+                v(0.36, y, -0.68),
+                0.012,
+                0.012,
+                6,
+            );
         }
-        m.rod(BRASS, v(-0.37, 1.06, -0.70), v(0.37, 1.06, -0.70), 0.022, 0.022, 10);
-        m.rod(IRON, v(-0.36, 0.56, 0.68), v(0.36, 0.56, 0.68), 0.014, 0.014, 6);
+        m.rod(
+            BRASS,
+            v(-0.37, 1.06, -0.70),
+            v(0.37, 1.06, -0.70),
+            0.022,
+            0.022,
+            10,
+        );
+        m.rod(
+            IRON,
+            v(-0.36, 0.56, 0.68),
+            v(0.36, 0.56, 0.68),
+            0.014,
+            0.014,
+            6,
+        );
         // Distinct luggage arrangements per trolley so adjacent porters' carts never clone.
         let top = deck_y + 0.031;
         if seed.is_multiple_of(2) {
-            trunk(m, v(-0.02, top, -0.14), v(0.66, 0.34, 0.44), TRUNK_RED, TRUNK_DARK, 0.05);
-            trunk(m, v(0.03, top + 0.34, -0.16), v(0.56, 0.25, 0.36), TRUNK_TAN, TRUNK_DARK, -0.09);
+            trunk(
+                m,
+                v(-0.02, top, -0.14),
+                v(0.66, 0.34, 0.44),
+                TRUNK_RED,
+                TRUNK_DARK,
+                0.05,
+            );
+            trunk(
+                m,
+                v(0.03, top + 0.34, -0.16),
+                v(0.56, 0.25, 0.36),
+                TRUNK_TAN,
+                TRUNK_DARK,
+                -0.09,
+            );
             // Stitched leather hatbox with brass clasp, oval travel crest & crimson satin ribbon.
             let hb = v(-0.04, top, 0.34);
             m.disc(PAPER, hb + V::Y * 0.14, 0.20, 0.28, 22);
@@ -328,8 +468,18 @@ fn luggage_trolley(m: &mut Model, c: V, turn: f32, seed: u32) {
             m.ring(BRASS, hb + V::Y * 0.242, 0.206, 0.004, 22);
             m.ring(RIBBON_RED, hb + V::Y * 0.14, 0.202, 0.014, 22);
             m.block(TRUNK_DARK, hb + V::Y * 0.145, v(0.032, 0.30, 0.43), 0.005);
-            m.block(BRASS, hb + v(0.202, 0.23, 0.), v(0.012, 0.042, 0.034), 0.002);
-            m.oval(ENAMEL_NAVY, hb + v(0.201, 0.12, 0.04), v(0.006, 0.046, 0.068), 10);
+            m.block(
+                BRASS,
+                hb + v(0.202, 0.23, 0.),
+                v(0.012, 0.042, 0.034),
+                0.002,
+            );
+            m.oval(
+                ENAMEL_NAVY,
+                hb + v(0.201, 0.12, 0.04),
+                v(0.006, 0.046, 0.068),
+                10,
+            );
             // Rag-paper parcel with twine wrap, red wax seal & folded wool travel rug.
             m.apply(v(0.06, top + 0.59, -0.14), yaw(0.18), |m| {
                 m.block(PAPER_AGED, V::Y * 0.075, v(0.30, 0.15, 0.22), 0.012);
@@ -342,13 +492,25 @@ fn luggage_trolley(m: &mut Model, c: V, turn: f32, seed: u32) {
             });
         } else {
             // Second trolley: long navy steamer trunk, slatted wine crate & canvas duffel bag.
-            trunk(m, v(-0.01, top, -0.02), v(0.62, 0.30, 0.82), TRUNK_NAVY, TRUNK_TAN, -0.04);
+            trunk(
+                m,
+                v(-0.01, top, -0.02),
+                v(0.62, 0.30, 0.82),
+                TRUNK_NAVY,
+                TRUNK_TAN,
+                -0.04,
+            );
             // Slatted wooden champagne crate resting atop the front half of the trunk.
             m.apply(v(0.02, top + 0.30, 0.20), yaw(0.14), |m| {
                 m.block(OAK, v(0., 0.014, 0.), v(0.42, 0.020, 0.32), 0.004);
                 for sx in [-1., 1.] {
                     for sz in [-1., 1.] {
-                        m.block(WALNUT, v(sx * 0.195, 0.12, sz * 0.145), v(0.026, 0.24, 0.026), 0.004);
+                        m.block(
+                            WALNUT,
+                            v(sx * 0.195, 0.12, sz * 0.145),
+                            v(0.026, 0.24, 0.026),
+                            0.004,
+                        );
                     }
                 }
                 for sy in [0.07, 0.18] {
@@ -359,23 +521,64 @@ fn luggage_trolley(m: &mut Model, c: V, turn: f32, seed: u32) {
                         m.block(OAK, v(sx * 0.202, sy, 0.), v(0.014, 0.052, 0.30), 0.003);
                     }
                 }
-                for (dx, dz) in [(-0.11, -0.06), (0.0, -0.05), (0.11, -0.06), (-0.06, 0.06), (0.07, 0.06)] {
+                for (dx, dz) in [
+                    (-0.11, -0.06),
+                    (0.0, -0.05),
+                    (0.11, -0.06),
+                    (-0.06, 0.06),
+                    (0.07, 0.06),
+                ] {
                     m.disc(AMBER, v(dx, 0.15, dz), 0.036, 0.24, 10);
                     m.disc(BRASS, v(dx, 0.285, dz), 0.015, 0.034, 8);
                 }
             });
             // Cylindrical olive canvas duffel bag with leather end caps & straps.
             m.apply(v(-0.04, top + 0.42, -0.22), yaw(-0.24), |m| {
-                m.rod(CANVAS_OLIVE, v(-0.24, 0., 0.), v(0.24, 0., 0.), 0.118, 0.115, 14);
-                m.rod(TRUNK_DARK, v(-0.26, 0., 0.), v(-0.23, 0., 0.), 0.121, 0.121, 14);
-                m.rod(TRUNK_DARK, v(0.23, 0., 0.), v(0.26, 0., 0.), 0.121, 0.121, 14);
+                m.rod(
+                    CANVAS_OLIVE,
+                    v(-0.24, 0., 0.),
+                    v(0.24, 0., 0.),
+                    0.118,
+                    0.115,
+                    14,
+                );
+                m.rod(
+                    TRUNK_DARK,
+                    v(-0.26, 0., 0.),
+                    v(-0.23, 0., 0.),
+                    0.121,
+                    0.121,
+                    14,
+                );
+                m.rod(
+                    TRUNK_DARK,
+                    v(0.23, 0., 0.),
+                    v(0.26, 0., 0.),
+                    0.121,
+                    0.121,
+                    14,
+                );
                 for sx in [-0.11, 0.11] {
-                    m.rod(TRUNK_TAN, v(sx - 0.016, 0., 0.), v(sx + 0.016, 0., 0.), 0.124, 0.124, 14);
+                    m.rod(
+                        TRUNK_TAN,
+                        v(sx - 0.016, 0., 0.),
+                        v(sx + 0.016, 0., 0.),
+                        0.124,
+                        0.124,
+                        14,
+                    );
                 }
             });
             // Rolled leather folio & umbrella tucked along the front rail.
             m.apply(v(0.02, top + 0.07, 0.50), yaw(0.08), |m| {
-                m.rod(TRUNK_RED, v(-0.28, 0., 0.), v(0.28, 0., 0.), 0.062, 0.062, 12);
+                m.rod(
+                    TRUNK_RED,
+                    v(-0.28, 0., 0.),
+                    v(0.28, 0., 0.),
+                    0.062,
+                    0.062,
+                    12,
+                );
                 m.rod(BRASS, v(-0.14, 0., 0.), v(-0.12, 0., 0.), 0.065, 0.065, 10);
                 m.rod(BRASS, v(0.12, 0., 0.), v(0.14, 0., 0.), 0.065, 0.065, 10);
             });
@@ -396,8 +599,16 @@ fn fedora_hat(m: &mut Model, c: V, turn: f32) {
             let a = TAU * u;
             let r = 0.094 * (1. - 0.18 * t * t);
             let pinch = 0.016 * (a.cos().max(0.)).powi(2) * (t * PI).sin();
-            let crease = if t > 0.85 { -0.018 * (1. - a.sin().abs()) } else { 0. };
-            v(a.sin() * (r - pinch) * 0.86, 0.018 + 0.118 * t + crease, a.cos() * r * 1.05)
+            let crease = if t > 0.85 {
+                -0.018 * (1. - a.sin().abs())
+            } else {
+                0.
+            };
+            v(
+                a.sin() * (r - pinch) * 0.86,
+                0.018 + 0.118 * t + crease,
+                a.cos() * r * 1.05,
+            )
         });
         m.disc(FELT_DARK, V::Y * 0.124, 0.072, 0.008, 18);
         m.turn(RIBBON_RED, V::Y * 0.022, 22, &[(0.096, 0.), (0.096, 0.028)]);
@@ -450,8 +661,22 @@ fn timetable_kiosk(m: &mut Model, c: V, turn: f32) {
                 8,
             );
         }
-        m.rod(ENAMEL_GREEN, v(-0.46, 2.05, 0.32), v(0.46, 2.05, 0.32), 0.036, 0.036, 12);
-        m.rod(WARM_BULB, v(-0.40, 2.02, 0.30), v(0.40, 2.02, 0.30), 0.018, 0.018, 8);
+        m.rod(
+            ENAMEL_GREEN,
+            v(-0.46, 2.05, 0.32),
+            v(0.46, 2.05, 0.32),
+            0.036,
+            0.036,
+            12,
+        );
+        m.rod(
+            WARM_BULB,
+            v(-0.40, 2.02, 0.30),
+            v(0.40, 2.02, 0.30),
+            0.018,
+            0.018,
+            8,
+        );
     });
 }
 
@@ -502,7 +727,14 @@ fn oil_lantern(m: &mut Model, c: V) {
     );
     for j in 0..4 {
         let d = radial(TAU * j as f32 / 4.);
-        m.rod(BRASS, c + d * 0.072 + V::Y * 0.08, c + d * 0.068 + V::Y * 0.26, 0.005, 0.005, 5);
+        m.rod(
+            BRASS,
+            c + d * 0.072 + V::Y * 0.08,
+            c + d * 0.068 + V::Y * 0.26,
+            0.005,
+            0.005,
+            5,
+        );
     }
     m.arc(
         BRASS,
@@ -548,17 +780,261 @@ fn leaf_scatter(m: &mut Model, center: V, count: usize, min_r: f32, max_r: f32, 
     }
 }
 
+/// Vintage brass & dark-iron photographer's tripod modeling lamp with an open
+/// hammered-brass parabolic reflector dish aimed toward the portrait sitter/camera.
+fn studio_stand_lamp(m: &mut Model, c: V, turn: f32) {
+    m.apply(c, yaw(turn), |m| {
+        solid(m, V::Y * 0.90, v(0.46, 1.80, 0.46));
+        // Three folding splayed tripod legs meeting a central brass locking collar.
+        for j in 0..3 {
+            let d = radial(TAU * j as f32 / 3. + 0.35);
+            let foot = d * 0.30 + V::Y * 0.012;
+            let knee = d * 0.055 + V::Y * 0.46;
+            m.rod(WALNUT, foot, knee, 0.013, 0.015, 8);
+            m.disc(RUBBER, d * 0.30 + V::Y * 0.008, 0.017, 0.016, 10);
+            m.rod(IRON, d * 0.16 + V::Y * 0.25, V::Y * 0.27, 0.007, 0.007, 6);
+        }
+        m.disc(BRONZE_AGED, V::Y * 0.46, 0.044, 0.052, 14);
+        m.disc(IRON, V::Y * 0.27, 0.032, 0.026, 12);
+        // Telescoping chrome-and-brass mast with knurled height collar.
+        m.rod(IRON, V::Y * 0.26, V::Y * 1.18, 0.016, 0.015, 12);
+        m.disc(BRASS, V::Y * 1.18, 0.024, 0.034, 14);
+        m.rod(BRASS, V::Y * 1.18, V::Y * 1.72, 0.011, 0.010, 10);
+        // Articulated brass yoke supporting the tilted parabolic reflector dish.
+        m.arc(
+            BRONZE_AGED,
+            [
+                v(-0.15, 1.81, 0.),
+                v(-0.14, 1.67, 0.),
+                v(0.14, 1.67, 0.),
+                v(0.15, 1.81, 0.),
+            ],
+            0.009,
+            0.009,
+            10,
+        );
+        m.apply(v(0., 1.82, 0.), Quat::from_rotation_x(0.18), |m| {
+            // Back ventilated brass housing + flared conical reflector dish opening toward +Z.
+            m.apply(V::ZERO, Quat::from_rotation_x(HALF_PI), |m| {
+                m.turn(
+                    BRONZE_AGED,
+                    V::ZERO,
+                    22,
+                    &[
+                        (0., -0.14),
+                        (0.052, -0.135),
+                        (0.058, -0.06),
+                        (0.088, 0.01),
+                        (0.168, 0.13),
+                        (0.160, 0.132),
+                        (0.076, 0.01),
+                        (0., -0.05),
+                    ],
+                );
+                m.ring(BRASS, V::Y * 0.13, 0.165, 0.006, 22);
+                m.ring(BRASS, V::Y * -0.08, 0.059, 0.005, 16);
+            });
+            // Glowing opal modeling bulb inside the open reflector mouth.
+            m.oval(WARM_BULB, v(0., 0., 0.055), v(0.044, 0.044, 0.056), 12);
+        });
+        if !m.distant {
+            // Coiled dark cloth power cable resting neatly beside the tripod foot.
+            m.arc(
+                RUBBER,
+                [
+                    v(0., 1.70, -0.06),
+                    v(-0.07, 1.15, -0.04),
+                    v(0.06, 0.55, 0.05),
+                    v(-0.12, 0.02, 0.14),
+                ],
+                0.005,
+                0.005,
+                12,
+            );
+            m.ring(RUBBER, v(-0.12, 0.012, 0.14), 0.072, 0.006, 14);
+        }
+    });
+}
+
+/// Slender Victorian cast-iron & brass railway platform standard lantern with a
+/// clear bevelled glass cage so warm light falls directly across nearby faces.
+fn platform_lamp_post(m: &mut Model, c: V) {
+    solid(m, c + V::Y * 1.26, v(0.36, 2.52, 0.36));
+    // Fluted cast-iron base plinth and tapering station column.
+    m.turn(
+        IRON,
+        c,
+        18,
+        &[
+            (0., 0.),
+            (0.165, 0.),
+            (0.172, 0.036),
+            (0.145, 0.09),
+            (0.112, 0.16),
+            (0.092, 0.44),
+            (0.056, 0.54),
+            (0.042, 1.98),
+            (0.068, 2.04),
+            (0.048, 2.08),
+            (0., 2.08),
+        ],
+    );
+    for (y, r) in [(0.16, 0.118), (0.52, 0.064), (1.98, 0.052), (2.06, 0.072)] {
+        m.ring(BRASS, c + V::Y * y, r, 0.009, 18);
+    }
+    // Classic Victorian ladder rest crossbar beneath the lantern frog.
+    m.rod(
+        IRON_WORN,
+        c + v(-0.24, 1.92, 0.),
+        c + v(0.24, 1.92, 0.),
+        0.011,
+        0.011,
+        8,
+    );
+    for s in [-1., 1.] {
+        m.oval(BRASS, c + v(s * 0.25, 1.92, 0.), V::splat(0.018), 8);
+    }
+    // Four slender curved bronze frog arms holding the glass lantern cage.
+    for j in 0..4 {
+        let d = radial(TAU * j as f32 / 4. + HALF_PI * 0.5);
+        m.rod(
+            BRONZE_AGED,
+            c + d * 0.046 + V::Y * 2.05,
+            c + d * 0.125 + V::Y * 2.16,
+            0.008,
+            0.007,
+            6,
+        );
+        m.rod(
+            BRASS,
+            c + d * 0.125 + V::Y * 2.16,
+            c + d * 0.156 + V::Y * 2.40,
+            0.007,
+            0.007,
+            6,
+        );
+    }
+    m.ring(BRONZE_AGED, c + V::Y * 2.16, 0.126, 0.009, 16);
+    m.ring(BRONZE_AGED, c + V::Y * 2.40, 0.158, 0.010, 16);
+    // Clear glass lantern walls (alpha < 1 so raytraced light escapes cleanly).
+    m.turn(
+        GLASS_COVER,
+        c + V::Y * 2.16,
+        12,
+        &[(0.122, 0.), (0.152, 0.24)],
+    );
+    // Glowing warm filament globe inside the glass cage.
+    m.oval(WARM_BULB, c + V::Y * 2.28, v(0.046, 0.062, 0.046), 12);
+    // Stepped cast-iron pagoda cap and brass finial spire.
+    m.turn(
+        IRON,
+        c + V::Y * 2.40,
+        16,
+        &[
+            (0.172, 0.),
+            (0.162, 0.025),
+            (0.095, 0.095),
+            (0.045, 0.125),
+            (0.056, 0.142),
+            (0.022, 0.175),
+            (0., 0.21),
+        ],
+    );
+    m.oval(BRASS, c + V::Y * 2.62, v(0.018, 0.028, 0.018), 8);
+}
+
+/// Tall Art Deco bronze & brass standing conservatory floor lamp with a glowing
+/// translucent pleated cream-amber parchment shade.
+fn conservatory_floor_lamp(m: &mut Model, c: V) {
+    solid(m, c + V::Y * 0.90, v(0.38, 1.80, 0.38));
+    // Weighted stepped bronze & brass plinth base.
+    m.turn(
+        BRONZE_AGED,
+        c,
+        20,
+        &[
+            (0., 0.),
+            (0.182, 0.),
+            (0.186, 0.024),
+            (0.152, 0.054),
+            (0.092, 0.088),
+            (0.036, 0.135),
+            (0.020, 0.175),
+            (0., 0.175),
+        ],
+    );
+    m.ring(BRASS, c + V::Y * 0.054, 0.154, 0.007, 20);
+    // Slender reeded brass stem with turned decorative knops.
+    m.rod(
+        BRONZE_AGED,
+        c + V::Y * 0.16,
+        c + V::Y * 1.54,
+        0.015,
+        0.013,
+        12,
+    );
+    for (y, r) in [(0.34, 0.026), (0.94, 0.024), (1.46, 0.028)] {
+        m.oval(BRASS, c + V::Y * y, v(r, r * 1.15, r), 12);
+    }
+    // Delicate brass harp struts supporting the translucent parchment shade.
+    for j in 0..3 {
+        let d = radial(TAU * j as f32 / 3.);
+        m.rod(
+            BRASS,
+            c + V::Y * 1.48,
+            c + d * 0.14 + V::Y * 1.73,
+            0.005,
+            0.005,
+            6,
+        );
+    }
+    // Glowing translucent pleated cream-amber shade (alpha < 1 -> unobstructed raytraced light).
+    m.turn(
+        SHADE_WARM,
+        c + V::Y * 1.48,
+        24,
+        &[
+            (0.228, 0.),
+            (0.192, 0.13),
+            (0.142, 0.26),
+            (0.136, 0.26),
+            (0.186, 0.13),
+            (0.222, 0.),
+        ],
+    );
+    m.ring(BRASS, c + V::Y * 1.48, 0.228, 0.005, 24);
+    m.ring(BRASS, c + V::Y * 1.74, 0.142, 0.005, 24);
+    // Warm opal bulb visible inside the open shade + turned brass finial above.
+    m.oval(WARM_BULB, c + V::Y * 1.58, v(0.036, 0.048, 0.036), 12);
+    m.rod(BRASS, c + V::Y * 1.73, c + V::Y * 1.79, 0.008, 0.006, 8);
+    m.oval(BRASS, c + V::Y * 1.81, v(0.018, 0.026, 0.018), 8);
+    if !m.distant {
+        m.ring(RUBBER, c + v(0.14, 0.008, -0.10), 0.068, 0.005, 14);
+    }
+}
+
 fn platform_set(m: &mut Model, seed: u32) {
     // Two loaded porter's luggage trolleys parked clear of walking routes.
     luggage_trolley(m, v(-5.85, 0., 2.85), 0.18, seed);
     luggage_trolley(m, v(-5.68, 0., -6.82), -0.14, seed + 1);
+    // Motivated photographer's studio modeling lamp beside Ada & the camera, and a
+    // Victorian platform lamp standard in front-right of the waiting woman by the bench.
+    studio_stand_lamp(m, v(-0.42, 0., 4.65), -2.16);
+    platform_lamp_post(m, v(-4.15, 0., -1.45));
     // Departure timetable kiosk along the west concourse wall between tree & bench.
     timetable_kiosk(m, v(-6.34, 0., -0.82), HALF_PI);
     // Forgotten hat, newspaper & folded scarf on the benches.
     fedora_hat(m, v(-6.12, 0.448, -1.78), 0.42);
     newspaper(m, v(-6.10, 0.448, -2.55), -0.26);
     // Rolled umbrella leaning against the far north bench.
-    m.rod(FELT_DARK, v(-5.86, 0.02, -8.12), v(-5.98, 0.72, -8.28), 0.017, 0.011, 8);
+    m.rod(
+        FELT_DARK,
+        v(-5.86, 0.02, -8.12),
+        v(-5.98, 0.72, -8.28),
+        0.017,
+        0.011,
+        8,
+    );
     m.arc(
         WALNUT,
         [
@@ -583,12 +1059,22 @@ fn platform_set(m: &mut Model, seed: u32) {
     // Recessed cast-iron drainage grating running parallel to the platform coping.
     let grate_x = 1.44;
     for s in [-1., 1.] {
-        m.block(IRON, v(grate_x + s * 0.088, 0.004, 0.), v(0.018, 0.008, 25.4), 0.002);
+        m.block(
+            IRON,
+            v(grate_x + s * 0.088, 0.004, 0.),
+            v(0.018, 0.008, 25.4),
+            0.002,
+        );
     }
     if !m.distant {
         for i in -62..=62 {
             let z = i as f32 * 0.20;
-            m.block(IRON_WORN, v(grate_x, 0.003, z), v(0.16, 0.006, 0.038), 0.001);
+            m.block(
+                IRON_WORN,
+                v(grate_x, 0.003, z),
+                v(0.16, 0.006, 0.038),
+                0.001,
+            );
         }
         // Fallen leaves & dropped tickets around the two platform trees and benches.
         leaf_scatter(m, v(-5.99, 0., -4.71), 16, 0.62, 1.55, seed + 11);
@@ -601,17 +1087,43 @@ fn platform_set(m: &mut Model, seed: u32) {
         ] {
             m.apply(v(x, 0.003, z), yaw(a), |m| {
                 m.block(PAPER_AGED, V::ZERO, v(0.082, 0.002, 0.042), 0.);
-                m.block(ENAMEL_RED, v(-0.025, 0.0012, 0.), v(0.012, 0.001, 0.036), 0.);
+                m.block(
+                    ENAMEL_RED,
+                    v(-0.025, 0.0012, 0.),
+                    v(0.012, 0.001, 0.036),
+                    0.,
+                );
             });
         }
         // Hanging iron brackets for the overhead enamel platform signs along the west piers
         // and the suspended concourse sign facing down the platform.
         for z in [-6.0, -2.0, 2.0] {
-            m.rod(IRON, v(-6.88, 3.68, z - 0.68), v(-6.88, 4.02, z - 0.68), 0.011, 0.011, 6);
-            m.rod(IRON, v(-6.88, 3.68, z + 0.68), v(-6.88, 4.02, z + 0.68), 0.011, 0.011, 6);
+            m.rod(
+                IRON,
+                v(-6.88, 3.68, z - 0.68),
+                v(-6.88, 4.02, z - 0.68),
+                0.011,
+                0.011,
+                6,
+            );
+            m.rod(
+                IRON,
+                v(-6.88, 3.68, z + 0.68),
+                v(-6.88, 4.02, z + 0.68),
+                0.011,
+                0.011,
+                6,
+            );
         }
         for sx in [-0.56, 0.56] {
-            m.rod(IRON, v(-4.25 + sx, 3.74, -2.0), v(-4.25 + sx, 5.18, -2.0), 0.013, 0.013, 6);
+            m.rod(
+                IRON,
+                v(-4.25 + sx, 3.74, -2.0),
+                v(-4.25 + sx, 5.18, -2.0),
+                0.013,
+                0.013,
+                6,
+            );
             m.disc(BRASS, v(-4.25 + sx, 3.76, -2.0), 0.022, 0.016, 10);
         }
     }
@@ -635,25 +1147,36 @@ fn drying_line(m: &mut Model, a: V, b: V, count: usize, seed: u32) {
         let curl = rng.span(0.018, 0.036);
         let w = 0.25;
         let h = 0.19;
-        m.apply(p, yaw(line_yaw + twist) * Quat::from_rotation_z(skew), |m| {
-            // Wooden spring clothespin gripping the wire.
-            m.block(OAK, v(0., 0.004, 0.006), v(0.015, 0.062, 0.014), 0.003);
-            m.block(OAK, v(0., 0.004, -0.006), v(0.015, 0.062, 0.009), 0.002);
-            m.rod(TIN, v(-0.011, 0.005, 0.008), v(0.011, 0.005, 0.008), 0.0035, 0.0035, 5);
-            // Hanging damp photographic print with outward +Z normal and upright UVs.
-            let pt = |s: f32, v_t: f32, off: f32| {
-                let x = (s - 0.5) * w;
-                let drop = 1. - v_t;
-                let y = -0.018 - drop * h;
-                let bow = curl * (drop * drop + 0.3 * (2. * s - 1.).powi(2));
-                v(x, y, bow + off)
-            };
-            m.grid(PAPER, 4, 4, false, |s, t| pt(s, t, 0.));
-            m.grid(PAPER, 4, 4, false, |s, t| pt(1. - s, t, -0.002));
-            m.grid(PRINT, 4, 4, false, |s, t| {
-                pt(0.06 + 0.88 * s, 0.06 + 0.88 * t, 0.0018)
-            });
-        });
+        m.apply(
+            p,
+            yaw(line_yaw + twist) * Quat::from_rotation_z(skew),
+            |m| {
+                // Wooden spring clothespin gripping the wire.
+                m.block(OAK, v(0., 0.004, 0.006), v(0.015, 0.062, 0.014), 0.003);
+                m.block(OAK, v(0., 0.004, -0.006), v(0.015, 0.062, 0.009), 0.002);
+                m.rod(
+                    TIN,
+                    v(-0.011, 0.005, 0.008),
+                    v(0.011, 0.005, 0.008),
+                    0.0035,
+                    0.0035,
+                    5,
+                );
+                // Hanging damp photographic print with outward +Z normal and upright UVs.
+                let pt = |s: f32, v_t: f32, off: f32| {
+                    let x = (s - 0.5) * w;
+                    let drop = 1. - v_t;
+                    let y = -0.018 - drop * h;
+                    let bow = curl * (drop * drop + 0.3 * (2. * s - 1.).powi(2));
+                    v(x, y, bow + off)
+                };
+                m.grid(PAPER, 4, 4, false, |s, t| pt(s, t, 0.));
+                m.grid(PAPER, 4, 4, false, |s, t| pt(1. - s, t, -0.002));
+                m.grid(PRINT, 4, 4, false, |s, t| {
+                    pt(0.06 + 0.88 * s, 0.06 + 0.88 * t, 0.0018)
+                });
+            },
+        );
     }
 }
 
@@ -668,7 +1191,13 @@ fn can_stack(m: &mut Model, c: V, levels: usize, r: f32, seed: u32) {
         let dz = if i == 0 { 0. } else { rng.span(-0.009, 0.009) };
         let p = c + v(dx, y + h * 0.5, dz);
         m.disc(TIN, p, rad, h, 18);
-        m.disc(labels[(seed as usize + i) % labels.len()], p, rad + 0.0007, h * 0.52, 16);
+        m.disc(
+            labels[(seed as usize + i) % labels.len()],
+            p,
+            rad + 0.0007,
+            h * 0.52,
+            16,
+        );
         m.disc(TIN, p + V::Y * (h * 0.45), rad * 1.03, 0.008, 18);
         y += h;
     }
@@ -708,7 +1237,14 @@ fn watering_can(m: &mut Model, c: V, turn: f32) {
             ],
         );
         m.ring(BRASS, V::Y * 0.24, 0.098, 0.006, 16);
-        m.rod(COPPER, v(0.09, 0.04, 0.), v(0.34, 0.25, 0.), 0.022, 0.009, 8);
+        m.rod(
+            COPPER,
+            v(0.09, 0.04, 0.),
+            v(0.34, 0.25, 0.),
+            0.022,
+            0.009,
+            8,
+        );
         m.disc(BRASS, v(0.355, 0.262, 0.), 0.028, 0.018, 12);
         m.arc(
             COPPER,
@@ -732,7 +1268,12 @@ fn wash_bench(m: &mut Model, c: V, turn: f32) {
         // Timber darkroom wash trestle with lower bottle shelf.
         for sx in [-1., 1.] {
             for sz in [-1., 1.] {
-                m.block(WALNUT, v(sx * 0.62, h * 0.5, sz * 0.21), v(0.06, h, 0.06), 0.008);
+                m.block(
+                    WALNUT,
+                    v(sx * 0.62, h * 0.5, sz * 0.21),
+                    v(0.06, h, 0.06),
+                    0.008,
+                );
             }
         }
         m.block(OAK, V::Y * (h - 0.022), v(w, 0.044, d), 0.009);
@@ -741,29 +1282,96 @@ fn wash_bench(m: &mut Model, c: V, turn: f32) {
         for (i, x) in [-0.42, 0.0, 0.42].into_iter().enumerate() {
             let tc = v(x, h + 0.002, 0.02);
             let (tw, td, th) = (0.34, 0.40, 0.052);
-            m.block(ENAMEL_CREAM, tc + V::Y * 0.007, v(tw - 0.01, 0.012, td - 0.01), 0.003);
+            m.block(
+                ENAMEL_CREAM,
+                tc + V::Y * 0.007,
+                v(tw - 0.01, 0.012, td - 0.01),
+                0.003,
+            );
             for s in [-1., 1.] {
-                m.block(ENAMEL_CREAM, tc + v(s * (tw * 0.5 - 0.007), th * 0.5, 0.), v(0.014, th, td), 0.004);
-                m.block(ENAMEL_CREAM, tc + v(0., th * 0.5, s * (td * 0.5 - 0.007)), v(tw, th, 0.014), 0.004);
-                m.rod(ENAMEL_NAVY, tc + v(s * tw * 0.5, th, -td * 0.5), tc + v(s * tw * 0.5, th, td * 0.5), 0.007, 0.007, 6);
-                m.rod(ENAMEL_NAVY, tc + v(-tw * 0.5, th, s * td * 0.5), tc + v(tw * 0.5, th, s * td * 0.5), 0.007, 0.007, 6);
+                m.block(
+                    ENAMEL_CREAM,
+                    tc + v(s * (tw * 0.5 - 0.007), th * 0.5, 0.),
+                    v(0.014, th, td),
+                    0.004,
+                );
+                m.block(
+                    ENAMEL_CREAM,
+                    tc + v(0., th * 0.5, s * (td * 0.5 - 0.007)),
+                    v(tw, th, 0.014),
+                    0.004,
+                );
+                m.rod(
+                    ENAMEL_NAVY,
+                    tc + v(s * tw * 0.5, th, -td * 0.5),
+                    tc + v(s * tw * 0.5, th, td * 0.5),
+                    0.007,
+                    0.007,
+                    6,
+                );
+                m.rod(
+                    ENAMEL_NAVY,
+                    tc + v(-tw * 0.5, th, s * td * 0.5),
+                    tc + v(tw * 0.5, th, s * td * 0.5),
+                    0.007,
+                    0.007,
+                    6,
+                );
             }
             if i == 0 {
                 // Submerged print & wooden developing tongs resting across the first wash tray.
-                m.apply(tc + v(-0.01, 0.018, 0.02), Quat::from_rotation_x(-HALF_PI) * Quat::from_rotation_z(0.14), |m| {
-                    m.block(PAPER, V::ZERO, v(0.21, 0.15, 0.003), 0.001);
-                    m.grid(PRINT, 1, 1, false, |u, t| v((u - 0.5) * 0.19, (t - 0.5) * 0.13, 0.002));
-                });
-                m.rod(OAK, tc + v(-0.11, th + 0.006, 0.06), tc + v(0.11, 0.036, -0.04), 0.006, 0.005, 6);
-                m.rod(OAK, tc + v(-0.11, th + 0.006, 0.06), tc + v(0.11, 0.048, -0.02), 0.006, 0.005, 6);
-                m.oval(ENAMEL_RED, tc + v(0.112, 0.042, -0.03), v(0.012, 0.010, 0.018), 8);
+                m.apply(
+                    tc + v(-0.01, 0.018, 0.02),
+                    Quat::from_rotation_x(-HALF_PI) * Quat::from_rotation_z(0.14),
+                    |m| {
+                        m.block(PAPER, V::ZERO, v(0.21, 0.15, 0.003), 0.001);
+                        m.grid(PRINT, 1, 1, false, |u, t| {
+                            v((u - 0.5) * 0.19, (t - 0.5) * 0.13, 0.002)
+                        });
+                    },
+                );
+                m.rod(
+                    OAK,
+                    tc + v(-0.11, th + 0.006, 0.06),
+                    tc + v(0.11, 0.036, -0.04),
+                    0.006,
+                    0.005,
+                    6,
+                );
+                m.rod(
+                    OAK,
+                    tc + v(-0.11, th + 0.006, 0.06),
+                    tc + v(0.11, 0.048, -0.02),
+                    0.006,
+                    0.005,
+                    6,
+                );
+                m.oval(
+                    ENAMEL_RED,
+                    tc + v(0.112, 0.042, -0.03),
+                    v(0.012, 0.010, 0.018),
+                    8,
+                );
             } else if i == 1 {
-                m.apply(tc + v(0., 0.018, 0.), Quat::from_rotation_x(-HALF_PI), |m| {
-                    m.block(PAPER, V::ZERO, v(0.22, 0.16, 0.003), 0.001);
-                    m.grid(PRINT, 1, 1, false, |u, t| v((u - 0.5) * 0.20, (t - 0.5) * 0.14, 0.002));
-                });
+                m.apply(
+                    tc + v(0., 0.018, 0.),
+                    Quat::from_rotation_x(-HALF_PI),
+                    |m| {
+                        m.block(PAPER, V::ZERO, v(0.22, 0.16, 0.003), 0.001);
+                        m.grid(PRINT, 1, 1, false, |u, t| {
+                            v((u - 0.5) * 0.20, (t - 0.5) * 0.14, 0.002)
+                        });
+                    },
+                );
                 // Glass darkroom thermometer resting against the rear wall of the middle tray.
-                m.rod(GLASS_COVER, tc + v(-0.10, 0.024, -0.15), tc + v(0.12, th + 0.012, -0.17), 0.006, 0.006, 6);
+                m.rod(
+                    GLASS_COVER,
+                    tc + v(-0.10, 0.024, -0.15),
+                    tc + v(0.12, th + 0.012, -0.17),
+                    0.006,
+                    0.006,
+                    6,
+                );
                 m.oval(ENAMEL_RED, tc + v(-0.10, 0.024, -0.15), V::splat(0.009), 8);
             } else {
                 // Coiled black rubber wash siphon hose arching over the rim of the rinse tray.
@@ -780,7 +1388,12 @@ fn wash_bench(m: &mut Model, c: V, turn: f32) {
                     12,
                 );
             }
-            m.block(BATH, tc + V::Y * (th * 0.66), v(tw - 0.032, 0.004, td - 0.032), 0.001);
+            m.block(
+                BATH,
+                tc + V::Y * (th * 0.66),
+                v(tw - 0.032, 0.004, td - 0.032),
+                0.001,
+            );
         }
         // Clamped brass gooseneck darkroom work lamp mounted to the rear edge of the wash trestle.
         m.apply(v(0.06, h, -0.22), Quat::IDENTITY, |m| {
@@ -802,7 +1415,14 @@ fn wash_bench(m: &mut Model, c: V, turn: f32) {
                     ENAMEL_GREEN,
                     V::ZERO,
                     18,
-                    &[(0., 0.062), (0.032, 0.052), (0.11, 0.004), (0.125, -0.038), (0.116, -0.040), (0., 0.036)],
+                    &[
+                        (0., 0.062),
+                        (0.032, 0.052),
+                        (0.11, 0.004),
+                        (0.125, -0.038),
+                        (0.116, -0.040),
+                        (0., 0.036),
+                    ],
                 );
                 m.ring(BRASS, V::Y * -0.038, 0.124, 0.004, 18);
                 m.oval(WARM_BULB, V::Y * -0.008, v(0.030, 0.038, 0.030), 10);
@@ -813,7 +1433,15 @@ fn wash_bench(m: &mut Model, c: V, turn: f32) {
             CLEAR_JUG,
             v(-0.44, 0.256, 0.02),
             14,
-            &[(0., 0.), (0.092, 0.), (0.112, 0.09), (0.105, 0.18), (0.042, 0.25), (0.030, 0.29), (0.036, 0.305)],
+            &[
+                (0., 0.),
+                (0.092, 0.),
+                (0.112, 0.09),
+                (0.105, 0.18),
+                (0.042, 0.25),
+                (0.030, 0.29),
+                (0.036, 0.305),
+            ],
         );
         m.disc(OAK, v(-0.44, 0.568, 0.02), 0.024, 0.032, 10);
         m.disc(AMBER, v(-0.18, 0.256 + 0.145, -0.04), 0.064, 0.29, 14);
@@ -824,11 +1452,29 @@ fn wash_bench(m: &mut Model, c: V, turn: f32) {
         m.disc(IRON, v(0.01, 0.256 + 0.245, 0.05), 0.020, 0.034, 10);
         // Brass chemical pouring funnel resting beside the canisters.
         m.apply(v(0.18, 0.292, -0.03), Quat::from_rotation_z(0.65), |m| {
-            m.turn(BRASS, V::ZERO, 14, &[(0.011, -0.06), (0.014, 0.), (0.062, 0.082), (0.058, 0.084), (0.011, 0.004)]);
+            m.turn(
+                BRASS,
+                V::ZERO,
+                14,
+                &[
+                    (0.011, -0.06),
+                    (0.014, 0.),
+                    (0.062, 0.082),
+                    (0.058, 0.084),
+                    (0.011, 0.004),
+                ],
+            );
         });
         can_stack(m, v(0.39, 0.256, 0.04), 4, 0.075, 41);
         // Hanging linen darkroom towel over a brass rail at one end.
-        m.rod(BRASS, v(0.71, h - 0.06, -0.18), v(0.71, h - 0.06, 0.18), 0.009, 0.009, 6);
+        m.rod(
+            BRASS,
+            v(0.71, h - 0.06, -0.18),
+            v(0.71, h - 0.06, 0.18),
+            0.009,
+            0.009,
+            6,
+        );
         m.grid(PAPER, 6, 8, false, |u, t| {
             let z = (u - 0.5) * 0.30;
             let pleat = 0.012 * (u * TAU * 3.).sin() * t;
@@ -844,12 +1490,42 @@ fn archive_set(m: &mut Model, seed: u32) {
     drying_line(m, v(-4.42, 2.26, 2.95), v(-4.42, 2.26, -1.35), 8, seed + 29);
     // Darkroom wash trestle beside the west wall near the sink mark.
     wash_bench(m, v(-4.26, 0., -6.35), HALF_PI);
+    // Tall brass conservatory floor lamp beside the archive cabinet lighting the man
+    // at the water curtain and casting warm sidelight into the falling mist.
+    conservatory_floor_lamp(m, v(1.06, 0., -5.82));
     // Brass banker's lamp & extra archival cans bridging the tops of the two archive cabinets.
     m.apply(v(2.30, 1.71, -6.48), yaw(0.08), |m| {
-        m.turn(BRONZE_AGED, V::ZERO, 16, &[(0., 0.), (0.082, 0.), (0.072, 0.022), (0.02, 0.045)]);
-        m.arc(BRASS, [v(0., 0.04, 0.), v(0., 0.34, -0.05), v(0., 0.44, 0.09), v(0., 0.38, 0.18)], 0.008, 0.007, 10);
+        m.turn(
+            BRONZE_AGED,
+            V::ZERO,
+            16,
+            &[(0., 0.), (0.082, 0.), (0.072, 0.022), (0.02, 0.045)],
+        );
+        m.arc(
+            BRASS,
+            [
+                v(0., 0.04, 0.),
+                v(0., 0.34, -0.05),
+                v(0., 0.44, 0.09),
+                v(0., 0.38, 0.18),
+            ],
+            0.008,
+            0.007,
+            10,
+        );
         m.apply(v(0., 0.36, 0.18), Quat::from_rotation_x(0.35), |m| {
-            m.turn(ENAMEL_GREEN, V::ZERO, 18, &[(0., 0.055), (0.095, 0.004), (0.11, -0.036), (0.10, -0.036), (0., 0.032)]);
+            m.turn(
+                ENAMEL_GREEN,
+                V::ZERO,
+                18,
+                &[
+                    (0., 0.055),
+                    (0.095, 0.004),
+                    (0.11, -0.036),
+                    (0.10, -0.036),
+                    (0., 0.032),
+                ],
+            );
             m.ring(BRASS, V::Y * -0.035, 0.108, 0.004, 18);
             m.oval(WARM_BULB, V::Y * -0.006, v(0.028, 0.036, 0.028), 10);
         });
@@ -859,7 +1535,12 @@ fn archive_set(m: &mut Model, seed: u32) {
         m.block(OAK, v(0., 0.012, 0.), v(0.36, 0.018, 0.28), 0.004);
         for sx in [-1., 1.] {
             for sz in [-1., 1.] {
-                m.block(WALNUT, v(sx * 0.165, 0.11, sz * 0.125), v(0.026, 0.22, 0.026), 0.004);
+                m.block(
+                    WALNUT,
+                    v(sx * 0.165, 0.11, sz * 0.125),
+                    v(0.026, 0.22, 0.026),
+                    0.004,
+                );
             }
         }
         for sy in [0.068, 0.168] {
@@ -878,7 +1559,13 @@ fn archive_set(m: &mut Model, seed: u32) {
             (0.08, 0.05, 0.19),
         ] {
             m.disc(AMBER, v(dx, 0.022 + bh * 0.5, dz), 0.036, bh, 12);
-            m.disc(PAPER_AGED, v(dx, 0.022 + bh * 0.45, dz), 0.037, bh * 0.34, 12);
+            m.disc(
+                PAPER_AGED,
+                v(dx, 0.022 + bh * 0.45, dz),
+                0.037,
+                bh * 0.34,
+                12,
+            );
             m.disc(IRON, v(dx, 0.022 + bh + 0.014, dz), 0.015, 0.026, 10);
         }
     });
@@ -888,7 +1575,14 @@ fn archive_set(m: &mut Model, seed: u32) {
         BRONZE_AGED,
         v(-0.52, 0., -1.82),
         14,
-        &[(0., 0.), (0.105, 0.), (0.132, 0.28), (0.122, 0.28), (0.095, 0.02), (0., 0.02)],
+        &[
+            (0., 0.),
+            (0.105, 0.),
+            (0.132, 0.28),
+            (0.122, 0.28),
+            (0.095, 0.02),
+            (0., 0.02),
+        ],
     );
     m.ring(BRASS, v(-0.52, 0.28, -1.82), 0.132, 0.006, 16);
     if !m.distant {
@@ -899,11 +1593,17 @@ fn archive_set(m: &mut Model, seed: u32) {
         m.apply(v(3.98, 0.456, 4.18), yaw(-HALF_PI + 0.18), |m| {
             m.block(TRUNK_DARK, V::ZERO, v(0.42, 0.012, 0.30), 0.003);
             m.block(PAPER, v(0., 0.009, 0.), v(0.36, 0.006, 0.25), 0.001);
-            m.grid(PRINT, 1, 1, false, |u, t| v((u - 0.5) * 0.32, 0.014, (t - 0.5) * 0.21));
+            m.grid(PRINT, 1, 1, false, |u, t| {
+                v((u - 0.5) * 0.32, 0.014, (t - 0.5) * 0.21)
+            });
         });
         // Loose film strip & film cans on the west bench.
         m.grid(FILM_DARK, 10, 2, false, |u, t| {
-            v(-4.02 + (0.5 - t) * 0.04, 0.454 + 0.01 * (u * PI * 3.).sin().abs(), 0.84 - u * 0.32)
+            v(
+                -4.02 + (0.5 - t) * 0.04,
+                0.454 + 0.01 * (u * PI * 3.).sin().abs(),
+                0.84 - u * 0.32,
+            )
         });
         // Perimeter sill clutter: terracotta pots, copper watering can, film cans & glass carboys.
         watering_can(m, v(4.84, 0.38, -4.15), -1.2);
@@ -920,13 +1620,35 @@ fn archive_set(m: &mut Model, seed: u32) {
         can_stack(m, v(4.82, 0.38, 2.95), 4, 0.062, seed + 51);
         can_stack(m, v(-4.82, 0.38, -0.45), 3, 0.072, seed + 61);
         // Brass drainage grate along the front edge of the water curtain basin.
-        m.block(BRONZE_AGED, v(-0.85, 0.004, -7.14), v(2.96, 0.008, 0.14), 0.002);
+        m.block(
+            BRONZE_AGED,
+            v(-0.85, 0.004, -7.14),
+            v(2.96, 0.008, 0.14),
+            0.002,
+        );
         for i in -18..=18 {
-            m.block(IRON, v(-0.85 + i as f32 * 0.078, 0.006, -7.14), v(0.024, 0.005, 0.115), 0.);
+            m.block(
+                IRON,
+                v(-0.85 + i as f32 * 0.078, 0.006, -7.14),
+                v(0.024, 0.005, 0.115),
+                0.,
+            );
         }
         // Visible waterfall light sources: bronze cornice weir trough + twin submerged basin uplights.
-        m.block(BRONZE_AGED, v(-0.85, 2.675, -7.77), v(2.68, 0.048, 0.072), 0.008);
-        m.rod(WATER_LIGHT, v(-2.12, 2.648, -7.76), v(0.42, 2.648, -7.76), 0.016, 0.016, 8);
+        m.block(
+            BRONZE_AGED,
+            v(-0.85, 2.675, -7.77),
+            v(2.68, 0.048, 0.072),
+            0.008,
+        );
+        m.rod(
+            WATER_LIGHT,
+            v(-2.12, 2.648, -7.76),
+            v(0.42, 2.648, -7.76),
+            0.016,
+            0.016,
+            8,
+        );
         for sx in [-1.45, -0.25] {
             m.apply(v(sx, 0.21, -7.42), Quat::from_rotation_x(-0.42), |m| {
                 m.disc(BRONZE_AGED, V::ZERO, 0.064, 0.072, 14);

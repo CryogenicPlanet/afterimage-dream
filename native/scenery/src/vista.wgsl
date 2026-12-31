@@ -455,7 +455,7 @@ fn bridge_light(v:Varying,albedo:vec3f,n:vec3f,pixel:f32)->vec3f {
     let film=smoothstep(.30,.72,wet*.5+.5*fibres(p*vec2f(1.3,.8)+4.));
     let relief=normalize(n+(vec3f(wet,.5,fibres(p*7.7))-.5)*.05*(1.-film)*(1.-smoothstep(.04,.18,pixel)));
     let edge=pow(1.-saturate(dot(eye,relief)),5.);
-    let glints=lamp_glints(v,relief,eye,mix(.13,.02,film),.03)*(.35+.65*film)*select(1.,1.-f.air.x,f.air.x>0.);
+    let lamps=street_lamps(v,relief,eye,mix(.13,.02,film),.03,true);
     var sun_glint=vec3f(0.);
     if f.air.x>0. {
         let hv=eye+f.moon.xyz;
@@ -463,8 +463,8 @@ fn bridge_light(v:Varying,albedo:vec3f,n:vec3f,pixel:f32)->vec3f {
         let spec=pow(saturate(dot(relief,half_v)),mix(28.,180.,film));
         sun_glint=key_colour()*spec*film*sunlit(v.p,n)*.45*f.air.x;
     }
-    return albedo*town_light(lantern_field(v)*1.8,relief,up,sunlit(v.p,n),1.)*(1.-.35*film)
-        +glints+sun_glint+roof_sky(reflect(-eye,relief),up)*(.03+.8*edge)*(.3+.7*film);
+    return albedo*town_light(lamps.field*1.8,relief,up,sunlit(v.p,n),1.)*(1.-.35*film)
+        +lamps.shine*(.35+.65*film)*(1.-f.air.x)+sun_glint+roof_sky(reflect(-eye,relief),up)*(.03+.8*edge)*(.3+.7*film);
 }
 
 fn redwood(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
@@ -544,7 +544,7 @@ fn woods(p:vec2f,h:f32)->f32 {
 // Follow the view ray down through a stand of conifers. The plot is the square
 // of the ground plane: angles are kept, and trees shrink with their distance
 // from the hotel, so that a few hundred metres of hillside read as miles.
-// Returns cover, the side of the crown, height on the tree and its own tint.
+// Returns the side of the crown, its light, its own tint and the cover.
 fn treetops(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
     let r=length(p);
     let turn=p/r;
@@ -555,27 +555,46 @@ fn treetops(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
     let e=vec2f(turn.x*back.x-turn.y*back.y,turn.x*back.y+turn.y*back.x);
     let climb=max(.07,-view.y/level-dot(grade,back));
     let aa=clamp(pixel*scale*.6,.02,.6);
-    var s=min(8.,2.3/climb);
+    // Branches fade out before they pass under a pixel.
+    let fine=1.-smoothstep(.05,.20,aa);
+    var s=min(8.,2.5/climb);
     var cell=floor(o+e*s);
     let ahead=-e;
     let inv=1./max(abs(ahead),vec2f(.0001));
     var next=select(o+e*s-cell,1.-(o+e*s)+cell,ahead>=vec2f(0.))*inv;
+    let scrub=stand<.3;
+    let gaps=select(.18,.55,scrub);
     var clear=1.;
     var seen=vec3f(0.);
     for(var i=0;i<11;i++) {
         let seed=grain(cell+.5);
-        if seed<stand {
-            let more=fract(vec3f(seed)*vec3f(317.7,911.3,533.9)/max(stand,.05));
+        // Clearings open and close from one plot to the next.
+        if seed<stand*(1.-gaps+gaps*sin(cell.x*.61+2.*sin(cell.y*.37))) {
+            let more=fract(vec3f(seed)*vec3f(317.7,911.3,533.9));
             let axis=cell+.22+.56*more.xy-o;
             let at=dot(axis,e);
             let off=e.x*axis.y-e.y*axis.x;
-            let tall=1.25+1.05*more.z;
+            // One in six is a beech or a maple with a round, paler crown.
+            // Outside the woods most of what grows is scrub.
+            let bush=scrub && more.x<.85;
+            let leafy=bush || fract(more.x*17.3+more.y*5.1)<.17;
+            let tall=(.9+1.6*more.z)*select(select(1.,.72,leafy),.30,bush);
             let up=climb*at/tall;
-            // Tiers of branches step in towards the leader.
-            let tier=1.-.24*fract(up*5.+seed*9.);
-            let reach=(.52+.12*more.x)*(1.-up)*tier;
+            var tuft=.5;
+            var twig=.5;
+            if fine>0. && abs(off)<.7 && up>-.03 && up<1. {
+                let leaf=vec2f(off,climb*at)+seed*311.;
+                tuft=mix(.5,.5*fibres(leaf*7.)+.5*fibres(leaf*17.),fine);
+                // Branches hang, step in towards the leader, out of turn on
+                // each side, and each tier keeps the light off the one below.
+                twig=mix(.5,fract(up*tall*3.4+abs(off)*1.1+seed*9.+select(0.,.5,off>0.)),fine);
+            }
+            let ball=select(1.9*up-.92,up,bush);
+            let edge=select((1.-up)*(1.13-.42*twig),sqrt(max(0.,1.-ball*ball))*(.55+.70*tuft),leafy);
+            let reach=(.52+.12*more.x)*edge*select(1.,.35+.75*more.z,bush);
             let hit=smoothstep(aa,-aa,abs(off)-reach)*step(-.03,up)*step(up,1.);
-            seen+=clear*hit*vec3f(off/max(reach,.03),up,more.y);
+            let lit=(select(.45,.75,bush)+1.05*up)*select((1.23-.46*twig)*(.65+.7*tuft),1.6*tuft,leafy);
+            seen+=clear*hit*vec3f(off/max(reach,.03),lit,select(.85*more.y,.9+.5*more.y,leafy));
             clear*=1.-hit;
         }
         if clear<.05 || min(next.x,next.y)>s+.6 {break;}
@@ -612,19 +631,12 @@ fn cloud_shade(p:vec2f)->f32 {
     let cloud=.68*fibres(q)+.32*fibres(q*2.9+7.);
     return mix(1.,smoothstep(.62,.40,cloud),saturate(f.clouds.x*1.7));
 }
-// Pasture, forest, rock and lanes beyond the last walkable street.
-fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3f {
+// Pasture, lanes and rock, where the forest leaves them in view.
+fn meadow(v:Varying,base:vec3f,n:vec3f,pixel:f32,size:f32,broad:f32,patchy:f32,steep:f32,lane:f32)->Land {
     let p=v.intrinsic.xz;
-    let h=v.intrinsic.y-f.channel.z;
-    let view=delta/max(d,.001);
     let r=length(p);
-    let size=140./max(140.,r);      // the same perspective as the trees
-    let broad=fibres(p*.021+40.);
-    let patchy=fibres(p*.083/size+3.);
+    let h=v.intrinsic.y-f.channel.z;
     let fine=mix(.5,fibres(p*.61/size),1.-smoothstep(.5,1.6,pixel/size));
-    let steep=1.-n.y;
-    let lane=smoothstep(.016,.006,abs(broad-.5))*smoothstep(.45,.2,steep);
-
     // Hay meadows in strips of different ages, divided by lanes.
     let field=mat2x2f(.88,.47,-.47,.88)*p*vec2f(.030,.052)/size+vec2f(1.5,.9)*broad;
     let strip=grain(floor(field));
@@ -654,30 +666,46 @@ fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3
         ground=mix(ground,stone,crag);
         normal+=(vec3f(-turn.y,0.,turn.x)*rib*2.3+vec3f(0.,(strata-.5)*.5,0.))*crag;
     }
-    normal=normalize(normal);
+    return Land(vec3f(0.),ground,normalize(normal));
+}
+// Pasture, forest, rock and lanes beyond the last walkable street.
+fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3f {
+    let p=v.intrinsic.xz;
+    let h=v.intrinsic.y-f.channel.z;
+    let view=delta/max(d,.001);
+    let r=length(p);
+    let size=140./max(140.,r);      // the same perspective as the trees
+    let steep=1.-n.y;
+    let broad=fibres(p*.021+40.);
+    let patchy=fibres(p*.083/size+3.);
+    let lane=smoothstep(.016,.006,abs(broad-.5))*smoothstep(.45,.2,steep);
 
     var wood=smoothstep(.38,.26,steep)*(1.-lane);
     if wood>0. {wood*=woods(p,h);}
-    var shade=1.;
-    if wood>0. {
+    let stand=max(.95*wood,.20*smoothstep(.46,.36,steep)*(1.-lane)*smoothstep(1.5,3.5,h)*smoothstep(104.,80.,h));
+    var cover=0.;
+    var green=vec3f(0.);
+    var crown=n;
+    if stand>0. {
         // Under one pixel the trees become the average of the same stand.
         let lod=smoothstep(.55,1.3,pixel*r/504.);
-        var tree=vec4f(0.,.5,.5,0.);
-        if lod<1. {tree=treetops(p,-n.xz/max(.2,n.y),view,pixel,.86*wood);}
+        var tree=vec4f(0.);
+        if lod<1. {tree=treetops(p,-n.xz/max(.2,n.y),view,pixel,stand);}
         let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
         let right=vec3f(-flat.y,0.,flat.x);
         let toward=vec3f(-flat.x,0.,-flat.y);
-        let crown=normalize(-right*tree.x*.85+toward*.55+vec3f(0.,.42,0.));
-        var green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),tree.z)*(.45+1.05*tree.y);
-        var lod_green=vec3f(.016,.028,.017);
-        if f.air.x>0. {
-            green=mix(green,mix(vec3f(.020,.042,.015),vec3f(.048,.074,.024),tree.z)*(.45+1.05*tree.y),f.air.x);
-            lod_green=mix(lod_green,vec3f(.024,.046,.016),f.air.x);
-        }
-        let cover=mix(tree.w,.93*wood,lod);
-        shade=mix(1.,.34,wood);
-        ground=mix(ground*shade,mix(green,lod_green,lod),cover);
-        normal=normalize(mix(normal,mix(crown,normal,lod),cover));
+        crown=mix(normalize(-right*tree.x*.85+toward*.55+vec3f(0.,.42,0.)),n,lod);
+        let night=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),tree.z);
+        let noon=mix(vec3f(.020,.042,.015),vec3f(.048,.074,.024),tree.z);
+        green=mix(mix(night,noon,f.air.x)*tree.y,mix(vec3f(.016,.028,.017),vec3f(.024,.046,.016),f.air.x),lod);
+        cover=mix(tree.w,.97*wood,lod);
+    }
+    var ground=green;
+    var normal=crown;
+    if cover<.96 {
+        let open=meadow(v,base,n,pixel,size,broad,patchy,steep,lane);
+        ground=mix(open.albedo*mix(1.,.34,wood),green,cover);
+        normal=normalize(mix(open.normal,crown,cover));
     }
     // Snow on the highest crests.
     let snow=smoothstep(104.,128.,h+44.*(patchy-.5)-70.*steep+f.weather.y*110.);
@@ -693,11 +721,12 @@ fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3
 // The fringe of trees that outskirts.rs plants on each crest, in the light and
 // colours of the forest below it.
 fn spruce_light(v:Varying,n:vec3f,view:vec3f)->vec3f {
-    var green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),v.params.z)*(.45+1.05*v.uv.y);
+    let tier=(.45+1.05*v.uv.y)*(.70+.58*v.uv.x);
+    var green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),v.params.z)*tier;
     let ckey_gain=select(country_key(),mix(country_key(),1.05,f.air.x),f.air.x>0.);
     var key=key_colour()*ckey_gain*cloud_shade(v.intrinsic.xz)*(.25+.75*max(0.,dot(n,f.moon.xyz)));
     if f.air.x>0. {
-        green=mix(green,mix(vec3f(.020,.042,.015),vec3f(.048,.074,.024),v.params.z)*(.45+1.05*v.uv.y),f.air.x);
+        green=mix(green,mix(vec3f(.020,.042,.015),vec3f(.048,.074,.024),v.params.z)*tier,f.air.x);
         key=key_colour()*ckey_gain*cloud_shade(v.intrinsic.xz)*mix(.25+.75*max(0.,dot(n,f.moon.xyz)),.16+.88*max(0.,dot(n,f.moon.xyz)),f.air.x);
     }
     return green*(country_sky(n,view)+key)*f.sky_tint.rgb;
@@ -927,6 +956,9 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
                 let scatter=(.18+.67*through)*(.28+.72*edge)*(.29+.71*tips)+.096*(1.-sun)*tips;
                 lit=evening(albedo,n)*(.64+.42*tips+.34*detail)
                     +albedo*vec3f(1.46,1.,.58)*scatter;
+                // The street lamps shine up into a crown and through its leaves.
+                let field=lantern_field(v);
+                lit+=albedo*lamp_hue*(max(0.,dot(n,field))+.40*length(field))*(.5+.8*detail)*7.4;
             }
         }
         case 60u: {

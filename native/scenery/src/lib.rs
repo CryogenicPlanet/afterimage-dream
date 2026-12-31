@@ -44,6 +44,13 @@ pub struct Asset {
     pub boxes: Vec<[f32; 6]>,
 }
 impl Asset {
+    /// Every vertex but those of the light and shade a piece casts on the cloth,
+    /// which nothing can bump into or rest on.
+    pub fn solid_points(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
+        let solid = self.parts.iter().filter(|p| p.material != "caustic");
+        solid.flat_map(|p| &p.vertices).map(|v| v.position)
+    }
+
     /// Conservative world AABBs for the exact transforms used to instance a
     /// model. Colliders and rendered geometry can share the same placement.
     pub fn placed_boxes(

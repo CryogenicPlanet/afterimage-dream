@@ -453,7 +453,7 @@ pub(crate) fn camera(m: &mut Model, seed: u32, f: Form) {
         );
     }
     let c = o + V::Y * 0.213;
-    let ground_glass = surface("opal", 0x9aa49c, 34, 6).lit(2);
+    let ground_glass = surface("opal", 0x5c6660, 26, 10);
     let hood = surface("velvet", 0x2c1620, 88, 0);
     m.block(wood, c - V::Z * 0.178, v(0.429, 0.319, 0.077), 0.012);
     // Brass reinforcement corners on the rear mahogany box.

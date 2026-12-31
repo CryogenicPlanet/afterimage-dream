@@ -402,6 +402,17 @@ fn moon_disc(d:vec3f,behind:vec3f,pixel:f32)->vec3f {
     return col;
 }
 
+// Torn cloud under a closed deck. It lies on a plane overhead, so the rags
+// crowd together and flatten towards the horizon. The bake has no detail there.
+fn rags(d:vec3f,phase:f32)->f32 {
+    let far=1./(max(0.,d.y)+.06);
+    var q=d.xz*far+vec2f(phase*31.,phase*9.);
+    q+=.9*(vec2f(fibres(q*.8+3.),fibres(q*.8+47.))-.5);
+    // Drop each octave before it passes under a pixel.
+    let keep=1.-smoothstep(vec3f(.25),vec3f(.8),pixel_angle()*far*far*vec3f(.7,1.9,4.7));
+    let n=vec3f(fibres(q*vec2f(.7,.9)),fibres(q*vec2f(1.9,2.3)+7.),fibres(q*vec2f(4.7,5.6)+19.))-.5;
+    return 1.+dot(n*keep,vec3f(.95,.65,.40));
+}
 // Six directions of baked shade make the deck solid under any light. The
 // view through it comes from its own depth, so thin edges near the moon shine.
 fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
@@ -426,7 +437,9 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     let col=mix(behind,silk,saturate(ice));
 
     // The bake holds the cover at which this ray first meets a cloud.
-    let mass=max(0.,body.x-(.660-.42*cover));
+    // The last tenths of cover close the holes that are left between them.
+    let fill=smoothstep(.70,.95,cover);
+    let mass=max(0.,body.x-(.660-.42*cover))+.14*fill;
     // Vapour thins out towards the rim and lets the sky through.
     let alpha=(1.-exp(-mass*(2.+150.*mass)))*faint;
     if alpha<=.002 {return col;}
@@ -435,21 +448,28 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     let w=vec4f(s.x,-s.x,s.z,-s.z)/flat;
     let toward=max(w,vec4f(0.))*max(w,vec4f(0.));
     let away=max(-w,vec4f(0.))*max(-w,vec4f(0.));
-    let lit=mix(dot(toward,sides),body.y,saturate(s.y*s.y*1.2));
+    // The bake is lit for scattered clouds. More cover fills the gaps between
+    // them with vapour that it never saw, and that lets less light through.
+    let shut=.12+.88*exp(-11.*clamp(.42*cover-.19+.14*fill,0.,mass));
+    let above=body.y*shut;
+    let lit=mix(dot(toward,sides)*shut,above,saturate(s.y*s.y*1.2));
     // Thin edges in front of the light glow. Thick ones keep it out.
-    let lining=(pow(saturate(mu),14.)*1.6+pow(saturate(mu),110.)*6.)*exp(-mass*20.);
+    let lining=(pow(saturate(mu),14.)*1.6+pow(saturate(mu),110.)*6.)*exp(-mass*20.)*shut;
     // The last colour of the day still reaches the side turned to the west.
     // One colour for every ray, bluer than heavens() there: white vapour in the
     // full rose light turned the whole deck lilac.
     let west=vec3f(.132,.106,.158)*(1.-day)*(1.-day)+vec3f(.21,.27,.33)*day*(.45+day);
-    let belly_sky=select(sky*(.35+1.25*body.y)+air*.20,
-        sky*(.58+1.15*body.y)+air*(.28+.18*day),day>0.);
+    var belly_sky=select(sky*(.35+1.25*above)+air*.20,
+        sky*(.58+1.15*above)+air*(.28+.18*day),day>0.);
+    // No blue gets through a closed deck, or its thickest parts look like holes.
+    belly_sky=mix(vec3f(dot(belly_sky,vec3f(.3,.5,.2))),belly_sky,.2+.8*shut);
     let light=weather_cloud_light(d,bearing,mass,body.y,sides,
         ckey*(lit*(.85+.9*forward)+lining*select(1.,1.15,day>0.))
         +belly_sky
         +west*dot(away,sides)*.55*(1.-day)
-        +pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-body.y)*exp(-3.6*d.y)*.055*f.foothills.z*(1.-day)*(1.-day));
+        +pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-above)*exp(-3.6*d.y)*.055*f.foothills.z*(1.-day)*(1.-day));
     let clear=exp(-.050*f.air.y/(d.y+.035));
+    if fill>0. {return mix(col,mix(air,light*mix(1.,rags(d,phase),fill),clear),alpha*bank);}
     return mix(col,mix(air,light,clear),alpha*bank);
 }
 fn dome(d:vec3f)->vec3f {
@@ -500,7 +520,7 @@ fn dome(d:vec3f)->vec3f {
         let fog=(f.air.y-1.)*.21*exp(-3.2*max(0.,d.y));
         col=mix(col,air,fog);
     }
-    col=weather_sky_mod(d,col);
+    col=weather_sky_mod(d,col,1.-clear);
     return col*f.sky_tint.rgb;
 }
 

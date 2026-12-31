@@ -141,11 +141,159 @@ fn pool_surface(v:Varying,normal:vec3f,outside:bool,dp:vec3f,dq:vec3f,dlx:vec3f,
     var rgb=radiance(face,n,vec3f(0.),false,false)+(1.-falls)*below*absorb;
     // Air beaten into the water where a jet lands, rising as fine bubbles.
     let bubbles=fibres(q*95.+vec2f(t*2.1,-t*1.7))*fibres(q*210.-t*3.);
+    if !tiered {
+        // Archive cascade basin: churning white splash line where the falling
+        // sheet hits, fading into lacy aerated plumes lit by moon & lamps.
+        let boil_w=fibres(q*22.+vec2f(t*1.1,-t*3.2))*.62+fibres(q*54.-vec2f(t*1.9,t*5.4))*.38;
+        let band=gone/(.085+.065*boil_w);
+        let impact=exp(-(band*band))*(.45+.75*boil_w+.70*bubbles);
+        let drift=exp(-gone*7.5)*smoothstep(.42,.80,boil_w)*.34;
+        let up_a=vec2f(q.x+.60,q.y-.16);
+        let up_b=vec2f(q.x-.60,q.y-.16);
+        let basin_glow=vec3f(.44,.68,.92)*(.11/(dot(up_a,up_a)+.11)+.11/(dot(up_b,up_b)+.11))*f.weather.x;
+        let room_l=energy(volume_uv(v.p+vec3f(0.,.18,0.))).rgb*f.weather.x;
+        let moon_l=key_colour()*(.28+.40*saturate(f.moon.w*20.))+vault(vec3f(0.,.55,-.83))*.38;
+        let foam_c=vec3f(.86,.93,.98)*(level_light(v,outside)*.52+moon_l*.48+room_l*.58+basin_glow*.55);
+        rgb+=basin_glow*(.12+.22*impact);
+        rgb=mix(rgb,foam_c,saturate(.76*impact+drift));
+        return vec4f(rgb,1.);
+    }
     let g40=gone/.040;
     let froth=exp(-(g40*g40))*(.35+1.5*bubbles);
     let foam=.75*level_light(v,outside)+select(vec3f(0.),.35*sunk_lamp(vec3f(q.x,v.local.y,q.y)),tiered);
     rgb=mix(rgb,foam,saturate(.62*froth));
     return vec4f(rgb,1.);
+}
+
+// Falling water curtain in the archive glasshouse: fine braided accelerating
+// threads, thin glossy refracting film between them bending the pink cherry
+// orchard and moonlit sky, lacy white foam where the sheet tears and breaks,
+// and a boiling splash line with delicate rising mist at the foot.
+fn curtain_surface(v:Varying,normal:vec3f,outside:bool)->vec4f {
+    let view=normalize(f.eye_time.xyz-v.p);
+    let t=fountainClock(115u,v.intrinsic-v.local);
+    let front=dot(normal,view)>=0.;
+    let base_n=select(-normal,normal,front);
+    let x=v.local.x;
+    let y=v.local.y;
+    let fall=saturate((2.64-y)/2.38);
+    // Backing thin-film sheet tags uv.x < 0; front 30 braided ribbons have uv.x >= 0.
+    let film_layer=v.uv.x<0.;
+    // v.uv.y is gravitational fall time from the weir, so equal travel steps
+    // naturally stretch vertically as the falling sheet accelerates.
+    let travel=v.uv.y;
+
+    // Fine counter-weaving liquid threads that braid, pinch and speed up as they fall.
+    let sway1=.024*sin(y*3.6-t*3.1+x*5.4)+.013*cos(y*7.9-t*5.8-x*8.6);
+    let sway2=-.022*sin(y*4.3-t*3.7-x*6.1)+.011*sin(y*9.4-t*6.8+x*10.2);
+    let warp1=1.6*(fibres(vec2f(x*4.8,travel*9.5-t*4.4))-.5);
+    let warp2=1.9*(fibres(vec2f(x*8.2+11.,travel*15.5-t*6.4))-.5);
+    let ph1=(x+sway1)*62.+warp1;
+    let ph2=(x+sway2)*104.+warp2;
+    let s1=.5+.5*cos(ph1);
+    let s2=.5+.5*cos(ph2);
+    let fine=fibres(vec2f((x+sway1*.45)*36.,travel*34.-t*12.5))*.62
+        +fibres(vec2f((x-sway2*.40)*74.+13.,travel*68.-t*21.5))*.38;
+    let s1_p=s1*s1*s1;
+    let s2_p=s2*s2*s2*s2;
+    let thread=saturate(.68*s1_p+.56*s2_p+.38*smoothstep(.58,.92,fine));
+    let cross_k=s1*s2;
+    let braid_knot=saturate(cross_k*cross_k*cross_k*2.1);
+
+    // Thin film stretches and tears into elongated vertical gaps between threads.
+    let tear_n=fibres(vec2f((x+sway1*.35)*9.2,travel*13.5-t*5.6))*.62
+        +fibres(vec2f((x-sway2*.42)*19.5+7.,travel*26.-t*9.8))*.38;
+    let tear_open=smoothstep(.12,.72,fall)*smoothstep(.50,.22,tear_n+.38*thread);
+    let tear_rim=smoothstep(.04,.30,tear_open)*(1.-smoothstep(.30,.70,tear_open));
+    let sheet_cover=1.-.86*tear_open;
+
+    // Cylindrical thread curvature + falling capillary ripples bend light strongly.
+    let d_strand=-.54*sin(ph1)-.42*sin(ph2);
+    let rip_x=fibres(vec2f(x*22.,travel*28.-t*10.5))-.5;
+    let rip_y=fibres(vec2f(x*19.+19.,travel*44.-t*16.0))-.5;
+    let weir_roll=exp(-fall*fall*180.)*.55;
+    let n=normalize(base_n+vec3f(d_strand*.74+rip_x*.56,rip_y*.46+weir_roll,0.));
+    let facing=saturate(abs(dot(n,view)));
+    let edge=(1.-facing)*(1.-facing);
+    let fres=.04+.96*pow5(1.-facing);
+
+    // Refracted sightline through the thin film: moonlit sky above and bent pink
+    // cherry-blossom canopies warped across each cylindrical thread.
+    let refr=refract(-view,n,.7502);
+    let sky_refr=vault(refr)*.55;
+    let bend=vec2f(x*.62+refr.x*1.65+n.x*.44,y*.46+refr.y*1.45+n.y*.28);
+    let clus=fibres(bend*vec2f(3.8,3.4))*.58+fibres(bend*vec2f(9.2,8.1)+5.3)*.42;
+    let limb=1.-abs(2.*fibres(bend*vec2f(6.4,2.5)+13.7)-1.);
+    let canopy=smoothstep(.16,.46,bend.y)*(1.-smoothstep(.90,1.22,bend.y));
+    let pink_hi=vec3f(.86,.38,.52);
+    let pink_lo=vec3f(.16,.07,.14);
+    let tree_lit=f.sky_tint.rgb*(.24+.58*f.air.x+.32*saturate(f.moon.w*24.));
+    let blossom=mix(pink_lo,pink_hi,smoothstep(.28,.76,clus))*tree_lit;
+    let branch=smoothstep(.76,.92,limb)*canopy*.62;
+    let orchard_mix=smoothstep(.22,.66,clus)*canopy;
+    let orchard=mix(sky_refr*(.36+.64*smoothstep(.18,.72,y*.42)),blossom,orchard_mix)*(1.-branch);
+    // Dark glossy water absorption in troughs; focused refractive caustic in threads.
+    let lens=.55+.85*thread+.40*braid_knot;
+    let refr_body=orchard*vec3f(.80,.92,1.)*lens;
+
+    // Physical moonlight, conservatory lamps, cornice weir rail & twin basin uplights
+    // calibrated to nocturnal HDR exposure (crisp glints, never blown-out flat white).
+    var face=v;
+    face.params=vec4f(.07,0.,0.,100.);
+    face.satin=0.;
+    let spec_room=.72*radiance(face,n,vec3f(0.),false,false);
+    let refl=reflect(-view,n);
+    let moon_dir=normalize(f.moon.xyz+vec3f(0.,.14,0.));
+    let moon_col=key_colour()*(.28+.40*saturate(f.moon.w*24.))+vault(vec3f(0.,.52,-.85))*.42;
+    let moon_h=saturate(dot(refl,moon_dir));
+    let moon_h2=moon_h*moon_h;
+    let moon_h4=moon_h2*moon_h2;
+    let moon_h16=moon_h4*moon_h4*moon_h4*moon_h4;
+    let dome_h=saturate(dot(refl,normalize(vec3f(-.12,.68,.72))));
+    let moon_spec=moon_col*(1.15*moon_h16+.24*dome_h*dome_h*dome_h*dome_h);
+    let refl_env=vault(refl)*(.16+.46*fres);
+
+    let around=level_light(v,outside);
+    let room_l=energy(volume_uv(v.p+vec3f(0.,0.,.26))).rgb*f.weather.x;
+    let weir_glow=vec3f(.84,.92,1.)*(.58*exp(-3.4*max(0.,2.64-y)))*f.weather.x;
+    let u1=v.local-vec3f(-.60,.24,.10);
+    let u2=v.local-vec3f(.60,.24,.10);
+    let basin_up=vec3f(.44,.68,.92)*(.11/(dot(u1,u1)+.14)+.11/(dot(u2,u2)+.14))*f.weather.x;
+    let spark=smoothstep(.76,.94,fine)*(1.-.5*tear_open)*(.4+.6*thread);
+
+    // Delicate white aerated lace ONLY where threads braid tightly, tear, or break.
+    let weir_lip=exp(-fall*fall*360.)*(.45+.55*s1);
+    let fast_foam=smoothstep(.66,.92,fine)*smoothstep(.24,.84,fall);
+    let white_break=saturate(.52*braid_knot*smoothstep(.10,.65,fall)+.72*tear_rim+.55*fast_foam+.42*weir_lip);
+
+    // Compact boiling white splash line + soft translucent rising mist at the foot.
+    let foot_h=max(0.,y-.25);
+    let boil_n=fibres(vec2f(x*13.5+t*.9,foot_h*20.-t*6.4))*.60
+        +fibres(vec2f(x*31.-t*1.3,foot_h*38.-t*9.8))*.40;
+    let sp_w=.085+.075*boil_n;
+    let sp_t=foot_h/sp_w;
+    let splash_line=exp(-(sp_t*sp_t))*(.62+.52*boil_n);
+    let mist_n=fibres(vec2f(x*3.0+sin(t*.38)*.25,foot_h*3.6-t*.70))*.65
+        +fibres(vec2f(x*6.8-t*.48,foot_h*7.4-t*1.15))*.35;
+    let mist=exp(-foot_h*3.2)*smoothstep(.28,.86,mist_n)*.52;
+
+    let foam_light=vec3f(.88,.94,1.)*(moon_col*.54+around*.46+room_l*.54+weir_glow*.28+basin_up*.55);
+    let spec_total=spec_room+moon_spec+refl_env+(weir_glow+basin_up)*(.18+.52*edge+.44*thread)
+        +spark*(moon_col*.75+room_l*.85);
+    let foam_amt=saturate(white_break*.74+splash_line*.92+mist*.44);
+    let clear_col=refr_body*(.78+.22*(1.-fres))+spec_total;
+    let col=mix(clear_col,foam_light*(.78+.36*boil_n)+spec_total*.24,foam_amt);
+
+    // Thin translucent film on backing layer; crisp liquid threads & lacy foam in front.
+    var alpha:f32;
+    if film_layer {
+        alpha=saturate(max((.34+.22*fres)*sheet_cover,max(.82*splash_line,.38*mist)));
+    } else {
+        let rib_body=(.10+.44*thread*thread+.22*edge)*sheet_cover;
+        alpha=saturate(max(rib_body,max(.78*white_break,max(.84*splash_line,.26*mist))));
+    }
+    alpha*=select(.42,1.,front);
+    return vec4f(col,clamp(alpha,0.,.92));
 }
 
 // A cord of clear water. It shows the light at its edges and little else, and
@@ -157,8 +305,44 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
     // The cascade in water.rs is a curtain of broad ribbons, each many
     // strands across, under a strip of lamps. The fountain throws cords.
     let curtain=sheet && v.params.z<=0.;
+    if curtain {
+        return curtain_surface(v,normal,outside);
+    }
+    // Archive cascade splash flecks (id == 17u, .lit(3) -> params.z > 2.).
+    // Fountain spray drops use .lit(1) and fall through untouched below.
+    if id==17u && v.params.z>2. {
+        let front=dot(normal,view)>=0.;
+        let n=select(-normal,normal,front);
+        let facing=saturate(abs(dot(n,view)));
+        let rim=(1.-facing)*(1.-facing);
+        let moon_col=key_colour()*(.28+.40*saturate(f.moon.w*24.))+vault(vec3f(0.,.55,-.83))*.40;
+        let room_l=energy(volume_uv(v.p+vec3f(0.,.15,.20))).rgb*f.weather.x;
+        let u1=v.local-vec3f(-.60,.24,.10);
+        let u2=v.local-vec3f(.60,.24,.10);
+        let basin_up=vec3f(.48,.72,.96)*(.14/(dot(u1,u1)+.12)+.14/(dot(u2,u2)+.12))*f.weather.x;
+        let lit_drop=vec3f(.92,.97,1.)*(level_light(v,outside)*.68+moon_col*.68+room_l*.75+basin_up*.70);
+        let sparkle=smoothstep(.48,.88,fibres(vec2f(v.uv.x*37.+t*4.5,v.local.y*19.-t*7.)));
+        let col=lit_drop*(.84+.42*rim+.55*sparkle);
+        return vec4f(col,saturate(.22+.26*rim+.22*sparkle)*select(.45,1.,front));
+    }
+    // Zero-gravity floating water pearls (BEAD, id == 20u).
+    if id==20u {
+        let front=dot(normal,view)>=0.;
+        let n=select(-normal,normal,front);
+        let facing=saturate(abs(dot(n,view)));
+        let fres=.06+.94*pow5(1.-facing);
+        let refr=refract(-view,n,.7502);
+        let refl=reflect(-view,n);
+        var face=v;
+        face.params=vec4f(.05,0.,0.,100.);
+        face.satin=0.;
+        let spec=2.4*radiance(face,n,vec3f(0.),false,false)+vault(refl)*(.55+.65*fres);
+        let body=vault(refr)*vec3f(.78,.92,1.)*(.55+.45*facing)+level_light(v,outside)*.22;
+        let col=mix(body,spec,saturate(.30+.70*fres))+spec*.45;
+        return vec4f(col,saturate(.32+.62*fres)*select(.45,1.,front));
+    }
     let ride=v.uv.y-t;
-    let lane=select(v.uv.x*61.7,select(floor(v.uv.x)*3.71,v.uv.x*13.,curtain),sheet);
+    let lane=select(v.uv.x*61.7,floor(v.uv.x)*3.71,sheet);
     // The pattern falls with the water.
     let lump=vec3f(fibres(vec2f(v.uv.x*4.,ride*31.)),fibres(vec2f(v.uv.x*7.+9.,ride*67.)),
         fibres(vec2f(v.uv.x*4.+31.,ride*29.)))-.5;
@@ -180,12 +364,10 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
     face.satin=0.;
     // A rod of water gathers every lamp behind it into one bright line.
     let shine=2.6*radiance(face,n,vec3f(0.),false,false);
-    let strip=vec3f(1.,.76,.48)*(2.1/(1.+.8*max(0.,2.63-v.local.y)))*f.weather.x;
-    let warm=select(select(vec3f(0.),strip,curtain),sunk_lamp(v.local),v.params.z>0.);
-    let spark=select(0.,smoothstep(.62,.84,fibres(vec2f(lane*1.7+3.,ride*58.))),curtain);
+    let warm=select(vec3f(0.),sunk_lamp(v.local),v.params.z>0.);
     let around=level_light(v,outside);
     // Broken water is full of surfaces, so it turns white as it tears.
-    let rgb=shine+(.05+.60*edge+.34*white)*(.50*around+.55*warm)+.85*spark*warm;
+    let rgb=shine+(.05+.60*edge+.34*white)*(.50*around+.55*warm);
     let glow=max(rgb.r,max(rgb.g,rgb.b));
     let alpha=saturate(.05+.46*edge+.24*white+.8*glow)*cover*select(.35,1.,front);
     return vec4f(rgb/max(.25,saturate(.20+.9*edge+.36*white+glow)),alpha*.92);

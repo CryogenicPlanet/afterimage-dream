@@ -701,7 +701,7 @@ fn cluster_opaque_triangles(mesh: &mut Mesh) {
     if tris.len() < 12_000 {
         return;
     }
-    let mut tagged: Vec<((u8, i32, i32, i32), [u32; 3])> = Vec::with_capacity(tris.len());
+    let mut tagged = Vec::with_capacity(tris.len());
     for &tri in tris {
         let p0 = Vec3::from_array(mesh.vertices[tri[0] as usize].position);
         let p1 = Vec3::from_array(mesh.vertices[tri[1] as usize].position);
@@ -2276,6 +2276,11 @@ impl Renderer {
                                         let (mut v, mut i) = a.mesh(&res.wardrobe)?;
                                         let mut sections = a.parts.clone();
                                         crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
+                                        crate::wardrobe::cloth::round(
+                                            &mut v,
+                                            &mut i,
+                                            &mut sections,
+                                        );
                                         crate::wardrobe::cloth::drape(
                                             &mut v, &i, &sections, &a.joints, id,
                                         );
@@ -3718,6 +3723,261 @@ impl Renderer {
             r.set_bind_group(0, &t.optical[0], &[]);
             r.draw(0..3, 0..1);
         }
+        let hotel_portals = v.room_style.is_none()
+            && mezzanine == 0.
+            && v.bend.bend[2] == 0.
+            && v.venue.portals_intact();
+        let draw_cast_for = |r: &mut gpu::RenderPass,
+                             pass: usize,
+                             view: &Frame,
+                             portals: &portals::Portals,
+                             frustum: &venue::Frustum,
+                             ordered: &[usize],
+                             solid_pipe: &gpu::RenderPipeline,
+                             alpha_pipe: &gpu::RenderPipeline,
+                             soft: bool,
+                             skip_minor: bool,
+                             use_lod: bool| {
+            let view_eye = view.eye_time.truncate();
+            let zoom_norm = 1.7675 / view.screen[2].max(0.1);
+            let unified = std::ptr::eq(solid_pipe, alpha_pipe);
+            let mut active_solid: Option<bool> = None;
+            if unified {
+                r.set_pipeline(alpha_pipe);
+            }
+            for &id in ordered {
+                let bounds = posed[id];
+                if bounds.is_none()
+                    && pass > STAGE
+                    && !portals.sees(pass, view, centers[id])
+                {
+                    continue;
+                }
+                if !frustum.sees_skin(bounds) {
+                    continue;
+                }
+                let model = &self.cast[model_id(id)];
+                let inside = frustum.contains_skin(bounds);
+                let far = view_eye.distance(centers[id]);
+                let eff_dist = far * zoom_norm;
+                let mut v_bound = false;
+                let mut active_idx: Option<u8> = None;
+                let i = id as u32;
+                for part in &model.parts {
+                    let skip = if soft { Finish::Solid } else { Finish::Soft };
+                    if part.finish == skip || (skip_minor && part.minor) {
+                        continue;
+                    }
+                    let (idx_slot, base_range) = if use_lod {
+                        if eff_dist > 9.0 {
+                            (3u8, &part.far)
+                        } else {
+                            (2u8, &part.lod)
+                        }
+                    } else if part.finish == Finish::Frayed {
+                        (0u8, &part.full)
+                    } else if eff_dist > 20.0 {
+                        if part.minor {
+                            continue;
+                        }
+                        (3u8, &part.far)
+                    } else if eff_dist > 10.0 {
+                        match part.kind {
+                            reflections::SkinKind::Eye => (1u8, &part.mid),
+                            reflections::SkinKind::Brow | reflections::SkinKind::Lash => {
+                                continue;
+                            }
+                            _ => (2u8, &part.lod),
+                        }
+                    } else if eff_dist > 5.0 {
+                        if part.kind == reflections::SkinKind::Lash {
+                            continue;
+                        }
+                        (1u8, &part.mid)
+                    } else {
+                        (0u8, &part.full)
+                    };
+                    if base_range.is_empty() {
+                        continue;
+                    }
+                    if !inside {
+                        let part_bounds = if id == 0 {
+                            part.joints.posed_bride(&palette[id], caught)
+                        } else {
+                            part.joints.posed(&palette[id])
+                        };
+                        if !frustum.sees_skin(part_bounds) {
+                            continue;
+                        }
+                    }
+                    if !unified && active_solid != Some(part.solid_opaque) {
+                        r.set_pipeline(if part.solid_opaque {
+                            solid_pipe
+                        } else {
+                            alpha_pipe
+                        });
+                        active_solid = Some(part.solid_opaque);
+                    }
+                    if !v_bound {
+                        r.set_vertex_buffer(0, model.vertices.slice(..));
+                        v_bound = true;
+                    }
+                    if active_idx != Some(idx_slot) {
+                        let idx = match idx_slot {
+                            0 => &model.indices,
+                            1 => &model.mid_indices,
+                            2 => &model.lod_indices,
+                            _ => &model.far_indices,
+                        };
+                        r.set_index_buffer(idx.slice(..), gpu::IndexFormat::Uint16);
+                        active_idx = Some(idx_slot);
+                    }
+                    r.set_bind_group(1, &part.material, &[]);
+                    let range = match part.finish {
+                        Finish::Frayed if !use_lod => {
+                            let far_hair = far / view.screen[2].max(0.1);
+                            // Past this a frayed edge is finer than a pixel.
+                            if soft && far_hair > 4.5 {
+                                continue;
+                            }
+                            thin(base_range, far_hair)
+                        }
+                        _ => base_range.clone(),
+                    };
+                    r.draw_indexed(range, 0, i..i + 1);
+                }
+            }
+        };
+        // When ray tracing is active and no portal pass shares `t.depth`, run
+        // stage_z -> stride -> rays.cast() BEFORE shadow and floor reflection
+        // passes so Metal can overlap RT/compute work with shadow/floor raster
+        // (passes 0..STAGE bind `untraced` and use `t.reflection_depth`).
+        let pre_cast_stage = views[STAGE].mood.z > 0. && !passes.iter().any(|&p| p > STAGE);
+        if pre_cast_stage {
+            let view = &views[STAGE];
+            let frustum = if hotel_portals {
+                venue::Frustum::with_hotel_portals(view, None, v.venue.partition_closed, false)
+            } else {
+                venue::Frustum::new(view, None)
+            };
+            let view_eye = view.eye_time.truncate();
+            let mut ordered = visible.clone();
+            ordered.sort_by(|&a, &b| {
+                centers[a]
+                    .distance_squared(view_eye)
+                    .total_cmp(&centers[b].distance_squared(view_eye))
+            });
+            let own = &self.cast[model_id(WEARER)].joints;
+            if view.collar.w > 0. && !own.in_own_view(&palette[WEARER], &frustum) {
+                ordered.retain(|&id| id != WEARER);
+            }
+            {
+                let mut z = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some("Stage depth"),
+                    timestamp_writes: times.render("stage_z"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                        view: &t.depth,
+                        depth_ops: Some(gpu::Operations {
+                            load: gpu::LoadOp::Clear(1.),
+                            store: gpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                z.set_bind_group(0, &self.common[STAGE], &[]);
+                z.set_bind_group(1, &t.blank, &[]);
+                if self.room.any_covered {
+                    self.room.depth_prepass(
+                        &mut z,
+                        &self.meshes,
+                        &frustum,
+                        None,
+                        &self.pipelines.room_depth_solid,
+                        &self.pipelines.room_depth,
+                    );
+                }
+                if self.foreground.any_covered {
+                    self.foreground.depth_prepass(
+                        &mut z,
+                        &self.meshes,
+                        &frustum,
+                        None,
+                        &self.pipelines.room_depth_solid,
+                        &self.pipelines.room_depth,
+                    );
+                }
+                z.set_pipeline(&self.pipelines.room_depth_solid);
+                self.horizon.draw_depth(&mut z, &frustum, false);
+                draw_cast_for(
+                    &mut z,
+                    STAGE,
+                    view,
+                    &t.portals,
+                    &frustum,
+                    &ordered,
+                    &self.pipelines.skin_depth_solid,
+                    &self.pipelines.skin_depth,
+                    false,
+                    false,
+                    false,
+                );
+            }
+            {
+                let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some("Strides since the last frame"),
+                    timestamp_writes: times.render("stride"),
+                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                        view: &t.stride,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: gpu::Operations {
+                            // Out of range: follow the depth buffer instead.
+                            load: gpu::LoadOp::Clear(gpu::Color {
+                                r: 9.,
+                                ..gpu::Color::BLACK
+                            }),
+                            store: gpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                        view: &t.depth,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                r.set_bind_group(0, &self.common[STAGE], &[]);
+                r.set_bind_group(1, &t.blank, &[]);
+                for batch in [&self.room, &self.foreground] {
+                    batch.depth_prepass(
+                        &mut r,
+                        &self.meshes,
+                        &frustum,
+                        None,
+                        &self.pipelines.gloss,
+                        &self.pipelines.gloss,
+                    );
+                }
+                draw_cast_for(
+                    &mut r,
+                    STAGE,
+                    view,
+                    &t.portals,
+                    &frustum,
+                    &ordered,
+                    &self.pipelines.skin_stride_solid,
+                    &self.pipelines.skin_stride,
+                    false,
+                    false,
+                    false,
+                );
+            }
+            if let Some(rays) = rays.as_mut() {
+                rays.cast(&mut cmd, &mut times);
+            }
+        }
         {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Shadow silhouettes"),
@@ -3924,10 +4184,6 @@ impl Renderer {
                 pass != 2 && (lights[0].center.w > 0. || view.spots.iter().any(|s| s.lit())),
             );
             let floor_only = pass == 0;
-            let hotel_portals = v.room_style.is_none()
-                && mezzanine == 0.
-                && v.bend.bend[2] == 0.
-                && v.venue.portals_intact();
             let frustum = if hotel_portals && (stage || floor_only) {
                 venue::Frustum::with_hotel_portals(
                     view,
@@ -3959,127 +4215,23 @@ impl Renderer {
             if stage && view.collar.w > 0. && !own.in_own_view(&palette[WEARER], &frustum) {
                 ordered.retain(|&id| id != WEARER);
             }
-            let zoom_norm = 1.7675 / view.screen[2].max(0.1);
             let draw_cast = |r: &mut gpu::RenderPass,
                              solid_pipe: &gpu::RenderPipeline,
                              alpha_pipe: &gpu::RenderPipeline,
                              soft: bool,
                              skip_minor: bool,
                              use_lod: bool| {
-                let unified = std::ptr::eq(solid_pipe, alpha_pipe);
-                let mut active_solid: Option<bool> = None;
-                if unified {
-                    r.set_pipeline(alpha_pipe);
-                }
-                for &id in &ordered {
-                    let bounds = posed[id];
-                    if bounds.is_none()
-                        && pass > STAGE
-                        && !t.portals.sees(pass, view, centers[id])
-                    {
-                        continue;
-                    }
-                    if !frustum.sees_skin(bounds) {
-                        continue;
-                    }
-                    let model = &self.cast[model_id(id)];
-                    let inside = frustum.contains_skin(bounds);
-                    let far = view_eye.distance(centers[id]);
-                    let eff_dist = far * zoom_norm;
-                    let mut v_bound = false;
-                    let mut active_idx: Option<u8> = None;
-                    let i = id as u32;
-                    for part in &model.parts {
-                        let skip = if soft { Finish::Solid } else { Finish::Soft };
-                        if part.finish == skip || (skip_minor && part.minor) {
-                            continue;
-                        }
-                        let (idx_slot, base_range) = if use_lod {
-                            if eff_dist > 9.0 {
-                                (3u8, &part.far)
-                            } else {
-                                (2u8, &part.lod)
-                            }
-                        } else if part.finish == Finish::Frayed {
-                            (0u8, &part.full)
-                        } else if eff_dist > 20.0 {
-                            if part.minor {
-                                continue;
-                            }
-                            (3u8, &part.far)
-                        } else if eff_dist > 10.0 {
-                            match part.kind {
-                                reflections::SkinKind::Eye => (1u8, &part.mid),
-                                reflections::SkinKind::Brow | reflections::SkinKind::Lash => {
-                                    continue;
-                                }
-                                _ => (2u8, &part.lod),
-                            }
-                        } else if eff_dist > 5.0 {
-                            if part.kind == reflections::SkinKind::Lash {
-                                continue;
-                            }
-                            (1u8, &part.mid)
-                        } else {
-                            (0u8, &part.full)
-                        };
-                        if base_range.is_empty() {
-                            continue;
-                        }
-                        if !inside {
-                            let part_bounds = if id == 0 {
-                                part.joints.posed_bride(&palette[id], caught)
-                            } else {
-                                part.joints.posed(&palette[id])
-                            };
-                            if !frustum.sees_skin(part_bounds) {
-                                continue;
-                            }
-                        }
-                        if !unified && active_solid != Some(part.solid_opaque) {
-                            r.set_pipeline(if part.solid_opaque {
-                                solid_pipe
-                            } else {
-                                alpha_pipe
-                            });
-                            active_solid = Some(part.solid_opaque);
-                        }
-                        if !v_bound {
-                            r.set_vertex_buffer(0, model.vertices.slice(..));
-                            v_bound = true;
-                        }
-                        if active_idx != Some(idx_slot) {
-                            let idx = match idx_slot {
-                                0 => &model.indices,
-                                1 => &model.mid_indices,
-                                2 => &model.lod_indices,
-                                _ => &model.far_indices,
-                            };
-                            r.set_index_buffer(idx.slice(..), gpu::IndexFormat::Uint16);
-                            active_idx = Some(idx_slot);
-                        }
-                        r.set_bind_group(1, &part.material, &[]);
-                        let range = match part.finish {
-                            Finish::Frayed if !use_lod => {
-                                let far_hair = far / view.screen[2].max(0.1);
-                                // Past this a frayed edge is finer than a pixel.
-                                if soft && far_hair > 4.5 {
-                                    continue;
-                                }
-                                thin(base_range, far_hair)
-                            }
-                            _ => base_range.clone(),
-                        };
-                        r.draw_indexed(range, 0, i..i + 1);
-                    }
-                }
+                draw_cast_for(
+                    r, pass, view, &t.portals, &frustum, &ordered, solid_pipe, alpha_pipe, soft,
+                    skip_minor, use_lod,
+                );
             };
             // Run the depth prepass in its own depth-only render pass so TBDR
             // GPUs resolve Early-Z cleanly (and avoid overflowing the tile
             // parameter buffer) before shading opaque walls, cast and particles.
             let has_prepass =
                 pass != 2 && (self.room.any_covered || self.foreground.any_covered || stage);
-            if has_prepass {
+            if has_prepass && !(stage && pre_cast_stage) {
                 let mut z = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                     label: Some(if stage { "Stage depth" } else { "Floor depth" }),
                     timestamp_writes: times.render(match pass {
@@ -4103,7 +4255,7 @@ impl Renderer {
                     z.set_scissor_rect(x, y, w, h);
                 }
                 z.set_bind_group(0, &self.common[pass], &[]);
-                z.set_bind_group(1, glass, &[]);
+                z.set_bind_group(1, &t.blank, &[]);
                 if self.room.any_covered || self.foreground.any_covered {
                     if self.room.any_covered {
                         self.room.depth_prepass(
@@ -4149,7 +4301,7 @@ impl Renderer {
                     );
                 }
             }
-            if stage {
+            if stage && !pre_cast_stage {
                 let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                     label: Some("Strides since the last frame"),
                     timestamp_writes: times.render("stride"),
@@ -4175,7 +4327,7 @@ impl Renderer {
                 });
                 r.set_bind_group(0, &self.common[pass], &[]);
                 if view.mood.z > 0. {
-                    r.set_bind_group(1, glass, &[]);
+                    r.set_bind_group(1, &t.blank, &[]);
                     for batch in [&self.room, &self.foreground] {
                         batch.depth_prepass(
                             &mut r,

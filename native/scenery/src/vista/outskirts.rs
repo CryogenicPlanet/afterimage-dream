@@ -103,27 +103,34 @@ fn woods(p: Vec2, height: f32, forest: f32) -> f32 {
     }
 }
 
-/// Three skirts of branches. At this distance a tree is a few pixels wide.
+/// Four ragged skirts of branches. At this distance a tree is a few pixels
+/// wide, but its outline stands against the sky.
 pub fn spruce() -> Asset {
     const SIDES: u32 = 6;
     let mut part = surface("boughs");
-    for (low, high, wide) in [(0.03, 0.56, 1.), (0.33, 0.80, 0.70), (0.60, 1., 0.42)] {
+    for (low, high, wide) in [
+        (0.03, 0.46, 1.),
+        (0.25, 0.66, 0.78),
+        (0.45, 0.84, 0.54),
+        (0.66, 1., 0.32),
+    ] {
         for i in 0..SIDES {
             let id = part.vertices.len() as u32;
             let ray = |k: u32| {
                 let a = (k as f32 + low * 3.) * TAU / SIDES as f32;
-                vec3(a.sin(), 0., a.cos())
+                // Every other branch is shorter and hangs less.
+                let short = (k % 2) as f32;
+                vec3(a.sin(), 0., a.cos()) * wide * (1. - 0.36 * short)
+                    + Vec3::Y * (low + 0.07 * short)
             };
             let (a, b) = (ray(i), ray(i + 1));
-            for (p, n) in [
-                (a * wide + Vec3::Y * low, a),
-                (b * wide + Vec3::Y * low, b),
-                (Vec3::Y * high, a + b),
-            ] {
+            for (p, n) in [(a, a), (b, b), (Vec3::Y * high, a + b)] {
+                let out = Vec3::new(n.x, 0., n.z).normalize();
                 part.vertices.push(Vertex {
                     position: p.into(),
-                    normal: (n.normalize() + Vec3::Y * 0.55).normalize().into(),
-                    uv: [0., p.y],
+                    normal: (out + Vec3::Y * 0.55).normalize().into(),
+                    // Light falls on the tips, and the next skirt shades the rest.
+                    uv: [(p.x != 0. || p.z != 0.) as u8 as f32, p.y],
                 });
             }
             part.indices.extend([id, id + 1, id + 2]);
@@ -343,8 +350,8 @@ impl Vista {
                         let y = ground.at(q);
                         if r(17 + k) < 0.86 * woods(q, y - sea, recipe.forest) {
                             let tall =
-                                1058. / q.length().max(TRUE_SIZE) * (0.62 + 0.62 * r(21 + k));
-                            let wide = tall * (0.17 + 0.07 * r(25 + k));
+                                1058. / q.length().max(TRUE_SIZE) * (0.44 + 0.92 * r(21 + k));
+                            let wide = tall * (0.17 + 0.10 * r(25 + k));
                             out.spruces.push((
                                 Mat4::from_scale_rotation_translation(
                                     vec3(wide, tall, wide),
