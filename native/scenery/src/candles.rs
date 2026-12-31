@@ -93,12 +93,10 @@ pub(crate) fn taper(m: &mut Model, p: V, r: f32, h: f32, seed: u32, fire: bool) 
         )
     });
     m.oval(EMBER, wick(1.), V::splat(r * 0.045), 6);
-    for (paint, scale) in [(FIRE, 1.), (LIGHT, 0.63)] {
-        m.grid(paint, 9, 8, true, |u, t| {
-            let w = (PI * t).sin().max(0.).powf(0.65) * (0.56 - 0.42 * t);
-            q + (radial(u * TAU) * w + v(0.29 * t * t * t, 0.08 + 1.89 * t, 0.07 * t)) * (r * scale)
-        });
-    }
+    m.grid(FIRE, 14, 12, true, |u, t| {
+        let w = (PI * t).sin().max(0.).powf(0.68) * (0.52 - 0.36 * t);
+        q + (radial(u * TAU) * w + v(0.20 * t * t * t, 0.05 + 1.92 * t, 0.05 * t)) * r
+    });
 }
 
 pub(crate) fn stand(m: &mut Model, seed: u32, f: Form, with_candles: bool) {

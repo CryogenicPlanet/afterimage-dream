@@ -300,6 +300,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
     }
     let style=u32(round(finish.w));
     if style>=185u && style<=189u {return plumeVertex(pos,uv,m,paint,finish,motion);}
+    if style==32u {return scorchVertex(pos,normal,uv,m,paint,finish,motion);}
     if style>=190u && style<=193u {return singeSheet(m,uv,paint,finish);}
     if style==49u {return garmentSheet(c3.xyz,c1.xyz,uv,paint,finish,motion.x);}
     var local=pos;
@@ -1062,13 +1063,14 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         if !covered && style==31u {
             let eye=f.eye_time.xyz-v.p;
             if dot(n,eye)<=0.{discard;}
+            let dist=length(eye);
             let dims=v.params.xyx;
             let local_scale=vec3f(1.6,1.7,1.6);
             let towards=eye*local_scale/dims;
             let front=(v.local+vec3f(0.,.5,0.))*local_scale;
-            let phase=v.params.z*vec3f(3.6,8.1,12.33);
-            let count=select(10,17,f.scene.z<.5 && length(eye)<5.8);
-            let fire=march_flame(front,towards,f.eye_time.w,phase,count);
+            let count=select(4,select(5,7,ultra_tier() && dist<7.5),f.scene.z<.5 && dist<15.);
+            let room_lamp=energy(volume_uv(v.p+vec3f(0.,dims.y*.5,0.))).rgb*f.weather.x;
+            let fire=march_flame_ex(front,towards,v.p,-eye/max(.0001,dist),dist,f.eye_time.w,v.params.z,v.clip.xy,f.jitter.w,room_lamp,f.weather.x,count);
             return vec4f(fire.rgb*v.tint.rgb,fire.a);
         }
         if !covered && style==176u {
@@ -1130,8 +1132,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
             return vec4f(v.tint.rgb*(.54+crossfall*.74),alpha*v.tint.a);
         }
         if !covered && style==32u {
-            let ash=1.-smoothstep(.24,.98,length(2.*v.uv-1.)+grain(floor(v.p.xz*120.))*.096);
-            return vec4f(base+f.weather.x*.001,ash*v.tint.a);
+            return scorchPixel(v,dp,dq);
         }
         if style>=123u && style<=125u {
             if style==123u && f.scene.z<.5 && abs(dot(f.silver,vec4f(v.p,1.)))<.008 {
