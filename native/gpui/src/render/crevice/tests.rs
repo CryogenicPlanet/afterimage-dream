@@ -422,7 +422,11 @@ fn opaque_mesh_for(asset: &Asset) -> crate::geometry::Mesh {
         }
         indices.extend(part.indices.iter().map(|i| i + base));
     }
-    crate::geometry::Mesh { vertices, indices }
+    crate::geometry::Mesh {
+        vertices,
+        indices,
+        ..Default::default()
+    }
 }
 
 fn reset_thread_cache() {

@@ -91,7 +91,7 @@ fn original_pivots_survive_pov_kick_and_dilation_without_remeshing() {
         }
         if ticks == 0 {
             let device = g.equipment.device.as_ref().unwrap();
-            let grip = device.grip(&g.equipment, t, g.stride, g.pace);
+            let grip = device.grip(&g.equipment, t, g.body.swing(), g.body.pace);
             let outlet = device.emitter(lens * grip).w_axis.truncate();
             assert!(outlet.distance(base.transform_point3(vec3(0.13, -0.08, -1.))) < 1e-5);
         }

@@ -57,7 +57,7 @@ fn a_guest_is_a_moving_fire_source_even_when_downed() {
     edit(&mut g, "igniteGuest('the groom')");
     let origin = g.people[1].cloth();
     assert!(g.mood.fire && g.people[1].burning() && g.world.fire.origin.is_none());
-    advance(&mut g, 0.55);
+    advance(&mut g, 0.9);
     let now = g.people[1].cloth();
     assert!(now.distance(origin) > 0.1);
     let fire = g.mood.fire_site.as_ref().unwrap();

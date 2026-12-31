@@ -1,4 +1,5 @@
 //! Load each material map once, with smooth mip transitions at reception distance.
+use super::slabs;
 use crate::{
     data::Resources,
     geometry::{Paint, rgb},
@@ -339,22 +340,47 @@ fn load(
     } else {
         image.to_rgba8()
     };
-    let (base_w, base_h) = pixels.dimensions();
+    let size = [pixels.width(), pixels.height()];
+    let filter = match (normal, room) {
+        (true, _) => Filter::Normal,
+        (_, true) => Filter::Colour,
+        _ => Filter::Portrait,
+    };
+    let name = path.to_str().unwrap_or("texture");
+    Ok(publish(d, q, name, size, pixels.into_raw(), filter))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Filter {
+    Normal,
+    Colour,
+    Portrait,
+    /// Four unrelated measurements, which block compression would mix up.
+    Data,
+}
+
+/// Build the whole mip chain on the CPU, then upload it once.
+fn publish(
+    d: &gpu::Device,
+    q: &gpu::Queue,
+    name: &str,
+    [base_w, base_h]: [u32; 2],
+    mut raw: Vec<u8>,
+    filter: Filter,
+) -> gpu::TextureView {
+    let normal = filter == Filter::Normal;
     let use_bc = d.features().contains(gpu::Features::TEXTURE_COMPRESSION_BC)
+        && filter != Filter::Data
         && base_w >= 4
         && base_h >= 4
         && base_w.is_multiple_of(4)
         && base_h.is_multiple_of(4);
-    let format = if use_bc {
-        if normal {
-            gpu::TextureFormat::Bc5RgUnorm
-        } else {
-            gpu::TextureFormat::Bc7RgbaUnormSrgb
-        }
-    } else if normal {
-        gpu::TextureFormat::Rg8Unorm
-    } else {
-        gpu::TextureFormat::Rgba8UnormSrgb
+    let format = match filter {
+        Filter::Normal if use_bc => gpu::TextureFormat::Bc5RgUnorm,
+        Filter::Normal => gpu::TextureFormat::Rg8Unorm,
+        Filter::Data => gpu::TextureFormat::Rgba8Unorm,
+        _ if use_bc => gpu::TextureFormat::Bc7RgbaUnormSrgb,
+        _ => gpu::TextureFormat::Rgba8UnormSrgb,
     };
     let bpp = if use_bc {
         1
@@ -365,7 +391,6 @@ fn load(
     };
     let mut bytes = Vec::with_capacity((base_w as usize * base_h as usize * bpp * 4) / 3 + 64);
     let mut levels = 0u32;
-    let mut raw = pixels.into_raw();
     let (mut w, mut h) = (base_w, base_h);
     loop {
         if use_bc {
@@ -389,7 +414,7 @@ fn load(
         // Keep the original portrait filter on skin, hair and clothing.
         // Tiny shifts in minified colour can light an extra star in a
         // frozen afterimage. Surface maps retain linear-light filtering.
-        let (next, nw, nh) = if !normal && !room {
+        let (next, nw, nh) = if matches!(filter, Filter::Portrait | Filter::Data) {
             let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
             let source = image::RgbaImage::from_raw(w, h, raw).expect("complete RGBA mip");
             let pixels =
@@ -402,15 +427,37 @@ fn load(
         w = nw;
         h = nh;
     }
-    Ok(upload_format(
-        d,
-        q,
-        path.to_str().unwrap_or("texture"),
-        [base_w, base_h],
-        levels,
-        format,
-        &bytes,
-    ))
+    upload_format(d, q, name, [base_w, base_h], levels, format, &bytes)
+}
+
+/// The hotel's own stone, cloth and wear.
+fn drawn(d: &gpu::Device, q: &gpu::Queue) -> [(String, gpu::TextureView); 4] {
+    let byte = |v: f32| (v.clamp(0., 1.) * 255. + 0.5) as u8;
+    let size = [slabs::SIDE as u32; 2];
+    let ((marble, loom), (cleft, scratches)) = rayon::join(
+        || {
+            rayon::join(
+                || slabs::draw(slabs::marble, byte),
+                || slabs::draw(slabs::loom, byte),
+            )
+        },
+        || {
+            rayon::join(
+                || {
+                    let height = slabs::draw(|u, v| [slabs::cleft(u, v)], |h| h);
+                    slabs::slopes(&height, slabs::SIDE as f32 * 0.012)
+                },
+                || slabs::slopes(&slabs::scratches(), 1.2),
+            )
+        },
+    );
+    [
+        ("marble", marble, Filter::Data),
+        ("cleft", cleft, Filter::Normal),
+        ("loom", loom, Filter::Data),
+        ("scratches", scratches, Filter::Normal),
+    ]
+    .map(|(name, raw, filter)| (name.to_owned(), publish(d, q, name, size, raw, filter)))
 }
 
 fn upload_format(
@@ -472,7 +519,8 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
     let mut list = BTreeSet::new();
     for a in wardrobe.actors() {
         for p in &a.parts {
-            if !p.albedo.is_empty() {
+            // Hair is grown at load, from one sheet of strands.
+            if !p.albedo.is_empty() && p.kind != "hair" {
                 list.insert((p.albedo.clone(), false, false));
             }
             if let Some(n) = &p.normal {
@@ -480,14 +528,7 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
             }
         }
     }
-    for name in [
-        "maker_marble_albedo.png",
-        "maker_marble_normal.png",
-        "maker_stone_wall_albedo.png",
-        "maker_stone_wall_normal.png",
-        "deck_diff.jpg",
-        "deck_nor_gl.jpg",
-    ] {
+    for name in ["deck_diff.jpg", "deck_nor_gl.jpg"] {
         list.insert((name.to_owned(), name.contains("_nor"), true));
     }
     // Stride through the sorted names so large portraits are shared
@@ -508,6 +549,7 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
             Ok((name.clone(), view))
         })
         .collect::<Result<Maps>>()?;
+    maps.extend(drawn(d, q));
     q.submit([]);
     maps.insert(
         String::new(),
@@ -519,6 +561,19 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
             1,
             gpu::TextureFormat::Rgba8UnormSrgb,
             &[255; 4],
+        ),
+    );
+    let (size, levels, strands) = crate::wardrobe::hair::sheet();
+    maps.insert(
+        "strands".into(),
+        upload_format(
+            d,
+            q,
+            "Strands",
+            size,
+            levels,
+            gpu::TextureFormat::Rgba8Unorm,
+            &strands,
         ),
     );
     maps.insert(
@@ -536,12 +591,24 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
     Ok(maps)
 }
 
+/// What a hair fibre lets through, in linear light: black, dark brown,
+/// chestnut, auburn, fair and grey.
+pub fn hair_tint(id: usize) -> [f32; 4] {
+    const BLACK: [f32; 3] = [0.021, 0.016, 0.014];
+    const DARK: [f32; 3] = [0.060, 0.034, 0.021];
+    const CHESTNUT: [f32; 3] = [0.118, 0.056, 0.029];
+    const AUBURN: [f32; 3] = [0.270, 0.088, 0.032];
+    const FAIR: [f32; 3] = [0.420, 0.262, 0.132];
+    const GREY: [f32; 3] = [0.215, 0.180, 0.146];
+    let [r, g, b] = [
+        CHESTNUT, DARK, BLACK, BLACK, AUBURN, BLACK, DARK, GREY, BLACK, GREY, BLACK, BLACK, FAIR,
+        BLACK, CHESTNUT, DARK,
+    ][id];
+    [r, g, b, 1.]
+}
+
 pub fn fabric(p: &Part, id: usize) -> Paint {
     let shade = match p.kind.as_str() {
-        "hair" => [
-            0x522a16, 0x51322a, 0x2c1a21, 0x2c2022, 0x9c552f, 0x241920, 0x462d29, 0x3a272b,
-            0x342326, 0xa99d8c, 0x2f1e22, 0x211a22, 0x9e663e, 0x271924, 0x76512f, 0x653d2b,
-        ][id],
         "bridal" => 0xf2e5d2,
         "dress" if id >= 8 => {
             if p.albedo.starts_with("1730") {
@@ -559,12 +626,11 @@ pub fn fabric(p: &Part, id: usize) -> Paint {
         },
         _ => 0xffffff,
     };
-    let mut tint = rgb(shade);
-    if p.kind == "hair" {
-        for c in &mut tint[..3] {
-            *c = *c * 0.76 + 0.24;
-        }
-    }
+    let tint = if p.kind == "hair" {
+        hair_tint(id)
+    } else {
+        rgb(shade)
+    };
     let (kind, rough) = match p.kind.as_str() {
         "skin" => (20., 0.58),
         "eye" => (21., 0.26),
@@ -672,11 +738,8 @@ mod tests {
         assert_eq!(skin.0, rgb(0xffffff));
         assert_eq!(skin.1, [0.58, 0., 0., 20.]);
 
-        let hair = fabric(&part("hair", "hair-ponytail01.png"), 8);
-        let expected_hair = rgb(0x342326);
-        for c in 0..3 {
-            assert!((hair.0[c] - (expected_hair[c] * 0.76 + 0.24)).abs() < 1e-6);
-        }
+        let hair = fabric(&part("hair", "strands"), 8);
+        assert_eq!(hair.0, hair_tint(8));
         assert_eq!(hair.1, [0.55, 0., 0., 22.]);
     }
 

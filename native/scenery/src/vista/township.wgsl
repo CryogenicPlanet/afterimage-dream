@@ -958,7 +958,7 @@ fn metalwork(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->To
 }
 
 // Moulded stone, painted timber and render, with the arrises rounded over.
-fn dressed(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
+fn moulding(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
     let kind=v.params.x;
     let q=v.uv;
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
@@ -1029,7 +1029,7 @@ fn leads(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
 }
 
 // Canvas over a shop front. The lamps behind it come through the cloth.
-fn canopy(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
+fn awning(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
     let q=v.uv;
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
     let aa=clamp(pixel*.62,.0011,.2);
@@ -1159,7 +1159,7 @@ fn lettering(p:vec2f,word:vec2u,cap:f32,aa:f32)->f32 {
     return ink;
 }
 fn signboard(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
-    let board=dressed(v,base*.8,n,pixel,visible,field);
+    let board=moulding(v,base*.8,n,pixel,visible,field);
     let end=abs(v.local.x)>abs(v.local.z);
     let span=abs(v.tint.a);
     let tall=v.satin;
@@ -1316,17 +1316,17 @@ fn house_trim(v:Varying)->Town {
         if abs(v.local.z)>=abs(v.local.x) {return entrance(v,g.base,g.n,g.pixel,g.visible,g.field);}
     } else if v.params.y<0. {return metalwork(v,g.base,g.n,g.pixel,g.visible,g.field);}
     else if kind>0u && kind<4u {return roofing(v,g.base,g.n,g.pixel,g.visible,g.field);}
-    else if kind==5u {return canopy(v,g.base,g.n,g.pixel,g.visible,g.field);}
+    else if kind==5u {return awning(v,g.base,g.n,g.pixel,g.visible,g.field);}
     else if kind==9u {return signboard(v,g.base,g.n,g.pixel,g.visible,g.field);}
     else if (kind==11u || kind==12u) && abs(v.local.y)<.4999 {
         return steeple(v,g.base,g.n,g.pixel,g.visible,g.field);
     }
-    return dressed(v,g.base,g.n,g.pixel,g.visible,g.field);
+    return moulding(v,g.base,g.n,g.pixel,g.visible,g.field);
 }
 fn pierced_work(v:Varying)->Town {
     let g=town_ground(v);
     switch u32(v.params.x) {
-        case 6u: {return canopy(v,g.base,g.n,g.pixel,g.visible,g.field);}
+        case 6u: {return awning(v,g.base,g.n,g.pixel,g.visible,g.field);}
         case 7u: {return grille(v,g.base,g.n,g.pixel,g.visible,g.field);}
         case 10u: {return trailing(v,g.base,g.n,g.pixel,g.visible,g.field);}
         case 13u: {return dial(v,g.base,g.n,g.pixel,g.visible,g.field);}

@@ -162,8 +162,8 @@ impl Default for Lens {
     fn default() -> Self {
         Self {
             style: ArtStyle::Natural,
-            prism: 1.,
-            stars: 1.,
+            prism: 0.,
+            stars: 0.,
             bloom: 1.,
             contrast: 1.,
             grain: 1.,

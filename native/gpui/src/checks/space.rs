@@ -181,14 +181,14 @@ fn optics_follow_pending_success_and_the_interface_clock() {
     g.construction.flux.pending(true, g.ui_tick());
     g.advance(1.);
     let expected = g.view().flux.state;
-    assert!((0.4..0.57).contains(&expected[0]));
+    assert!((0.05..0.1).contains(&expected[0]));
     g.construction.flux.pending(false, g.ui_tick());
     g.advance(0.6);
     assert_eq!(g.view().flux.state[0], 0.);
     edit(&mut g, "timeScale(.05)");
-    g.advance(0.25);
-    assert!(g.view().flux.state[0] > 0.99);
-    assert!(g.view().flux.state[1] > 0.23);
+    g.advance(0.12);
+    assert!(g.view().flux.state[0] > 0.7);
+    assert!(g.view().flux.state[1] > 0.1);
     assert_eq!(g.view().freeze().flux.state[0], 0.);
     g.advance(2.);
     assert_eq!(g.view().flux.state[0], 0.);

@@ -122,7 +122,7 @@ fn a_waist_passes_grains_after_each_turn_and_bad_vessels_change_nothing() {
     // The same parts still stand in a room or sit in a hand, at rest.
     edit(
         &mut g,
-        "craft('Bottle',4,2,filled('glass','amber',[[.1,0],[.1,.3],[.03,.4],[.03,.5]]));
+        "craft('Bottle',4,1.2,filled('glass','amber',[[.1,0],[.1,.3],[.03,.4],[.03,.5]]));
          wield('Phial',filled('glass','amber',[[.02,0],[.02,.14]]),'timeScale(1)')",
     );
 }
