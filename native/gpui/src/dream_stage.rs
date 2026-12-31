@@ -318,7 +318,15 @@ impl Hotel {
         }
     }
 
-    fn enamel_sign(&mut self, style: f32, variant: u32, p: Vec3, yaw: f32, width: f32, height: f32) {
+    fn enamel_sign(
+        &mut self,
+        style: f32,
+        variant: u32,
+        p: Vec3,
+        yaw: f32,
+        width: f32,
+        height: f32,
+    ) {
         let root = at(p, yaw);
         self.room.put(
             Shape::Block,
@@ -348,12 +356,24 @@ impl Hotel {
     fn contact_shadow(&mut self, p: Vec3, w: f32, d: f32, yaw: f32, alpha: f32) {
         self.room.put(
             Shape::Plane,
-            transform(vec3(p.x, 0.004, p.z), vec3(w, 1., d), Quat::from_rotation_y(yaw)),
+            transform(
+                vec3(p.x, 0.004, p.z),
+                vec3(w, 1., d),
+                Quat::from_rotation_y(yaw),
+            ),
             SHADOW.alpha(alpha),
         );
     }
 
-    fn dust_pool(&mut self, center: Vec3, radius: f32, height: f32, count: usize, tint: Vec3, seed: usize) {
+    fn dust_pool(
+        &mut self,
+        center: Vec3,
+        radius: f32,
+        height: f32,
+        count: usize,
+        tint: Vec3,
+        seed: usize,
+    ) {
         for i in 0..count {
             let k = seed + i * 11;
             let a = hash(k) * TAU;
@@ -393,6 +413,8 @@ impl Hotel {
             (-6.18, 8.10, 1.98, 0.94, FRAC_PI_2, 0.70),
             (-5.99, -9.10, 1.98, 0.94, FRAC_PI_2, 0.70),
             (-2.00, 3.42, 1.25, 1.25, 0., 0.56),
+            (-0.42, 4.65, 0.72, 0.72, 0., 0.58),
+            (-4.15, -1.45, 0.68, 0.68, 0., 0.62),
             (0.99, -1.47, 1.38, 0.72, -1.29, 0.58),
             (0.65, -5.06, 0.92, 0.68, -0.49, 0.64),
             (1.34, -4.84, 0.92, 0.68, -0.84, 0.64),
@@ -458,29 +480,47 @@ impl Hotel {
                 0.52,
             );
         }
-        // Low billowing steam drifting gently from beneath the coach bogies, pipes and steps
-        // without obscuring the carriage door or waist stripes.
-        let steam_plumes = [
-            (vec3(2.64, 0.28, 2.55), 2.15, 0.62, 0.19, 0.12, 0.31),
-            (vec3(2.74, 0.24, 0.45), 2.45, 0.58, 0.16, -0.16, 0.62),
-            (vec3(2.68, 0.26, -1.75), 2.55, 0.60, 0.18, 0.14, 0.77),
-            (vec3(2.72, 0.25, -4.35), 2.55, 0.58, 0.17, -0.18, 0.88),
-            (vec3(2.64, 0.28, -6.95), 2.45, 0.62, 0.17, 0.16, 0.24),
-            (vec3(2.70, 0.26, -9.55), 2.65, 0.62, 0.19, -0.14, 0.53),
-            // Low horizontal steam wisps curling out over the platform coping stones.
-            (vec3(2.40, 0.13, 1.95), 2.10, 1.30, 0.16, 0.0, 0.37),
-            (vec3(2.40, 0.12, -3.45), 2.25, 1.35, 0.15, 0.0, 0.71),
-        ];
-        for (idx, (p, w, h, alpha, yaw_off, seed_f)) in steam_plumes.into_iter().enumerate() {
-            let low = idx >= 6;
-            let q = if low {
-                Quat::from_rotation_y(yaw_off) * Quat::from_rotation_z(0.18)
-            } else {
-                Quat::from_rotation_y(-FRAC_PI_2 + yaw_off) * Quat::from_rotation_x(FRAC_PI_2)
-            };
-            let paint = Paint([0.84, 0.86, 0.92, alpha], [0., seed_f, 1., 177.]);
-            self.room
-                .put(Shape::Plane, transform(p, vec3(w, 1., h), q), paint);
+        // Photographer's brass studio modeling lamp (placed just in front of the open
+        // reflector mouth so raytraced key light hits Ada & camera without blocking anyone).
+        self.lamp(
+            vec3(-0.59, 1.78, 4.54),
+            vec3(2.85, 1.68, 0.82),
+            vec3(-0.78, -0.32, -0.54).normalize(),
+            5.2,
+            0.42,
+        );
+        self.bulbs.push(LightPoint::new(
+            vec3(-0.49, 1.81, 4.60),
+            vec3(1.0, 0.62, 0.24),
+            0.22,
+        ));
+        // Victorian cast-iron platform lamp standard in front-right of the bench woman.
+        self.lamp(
+            vec3(-4.15, 2.28, -1.45),
+            vec3(2.85, 1.62, 0.74),
+            Vec3::ZERO,
+            5.4,
+            0.46,
+        );
+        self.bulbs.push(LightPoint::new(
+            vec3(-4.15, 2.28, -1.45),
+            vec3(1.0, 0.58, 0.22),
+            0.34,
+        ));
+        // Volumetric raymarched steam rising softly from the dark rail trench strictly
+        // beneath the carriage underframe & coping lip (zero smears on the coach flank).
+        for (i, z) in [2.15, -0.55, -3.25, -6.15, -9.05].into_iter().enumerate() {
+            let center = vec3(2.58, 0.04, z);
+            let radii = vec3(0.32, 0.22, 1.15);
+            let mut m = Mat4::from_translation(vec3(2.74, -0.14, z));
+            m.x_axis = radii.extend(0.);
+            let seed_f = 0.19 + 0.17 * i as f32;
+            self.room.moving(
+                Shape::Plane,
+                m,
+                Paint([seed_f, 0.35, 0.82, 0.24], [0., 0., 0., 185.]),
+                center.extend(-4.0).to_array(),
+            );
         }
         // Subtle warm dust motes suspended in the concourse lamp & timetable pools.
         let warm = vec3(1.0, 0.72, 0.38);
@@ -507,6 +547,7 @@ impl Hotel {
             (3.99, 3.91, 1.98, 0.94, -FRAC_PI_2, 0.70),
             (-4.06, 0.79, 1.98, 0.94, FRAC_PI_2, 0.70),
             (-0.85, -7.85, 3.35, 1.48, 0., 0.62),
+            (1.06, -5.82, 0.64, 0.64, 0., 0.62),
             (-3.79, -4.55, 1.65, 1.65, 0., 0.64),
             (3.86, -2.75, 1.65, 1.65, 0., 0.64),
             (3.81, 6.79, 1.65, 1.65, 0., 0.64),
@@ -548,19 +589,34 @@ impl Hotel {
         );
         // Banker's lamp on top of the archive cabinets illuminating the open drawers.
         self.lamp(
-            vec3(2.30, 2.02, -6.28),
+            vec3(2.30, 1.99, -6.27),
             vec3(2.05, 1.02, 0.40),
             vec3(0., -0.78, 0.62).normalize(),
             3.9,
             0.35,
         );
-        // Clamped brass gooseneck work lamp mounted to the west darkroom wash bench.
+        // Standing brass conservatory floor lamp beside the archive cabinet lighting the
+        // man at the water curtain and casting warm sidelight into the falling mist.
         self.lamp(
-            vec3(-4.24, 1.40, -6.41),
-            vec3(1.48, 0.78, 0.32),
-            vec3(0.14, -0.98, 0.08).normalize(),
-            3.0,
+            vec3(1.06, 1.56, -5.82),
+            vec3(2.75, 1.52, 0.68),
+            Vec3::ZERO,
+            5.0,
+            0.44,
+        );
+        self.bulbs.push(LightPoint::new(
+            vec3(1.06, 1.58, -5.82),
+            vec3(1.0, 0.62, 0.24),
             0.30,
+        ));
+        // Clamped brass gooseneck work lamp mounted to the west darkroom wash bench
+        // (positioned below the enamel shade rim so light reaches trays and Ada at sink).
+        self.lamp(
+            vec3(-4.24, 1.34, -6.41),
+            vec3(1.85, 0.98, 0.42),
+            vec3(0.45, -0.82, 0.35).normalize(),
+            4.1,
+            0.34,
         );
         // Bronze cornice weir light rail & twin submerged basin uplights on the water curtain.
         self.lamp(

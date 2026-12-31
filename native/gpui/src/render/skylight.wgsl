@@ -458,7 +458,8 @@ fn cumulus(p:vec2f,z:f32,fine:f32)->f32 {
     let grain=textureSampleLevel(heaps,tiled,(at+torn)/.47+.7,0.).y;
     let carved=body-fine*((.17+.13*rim)*(1.-small)+(.045+.05*rim)*(1.-grain)+.17*rim*rim*(1.-shreds));
     // A head cut loose from the rim has little left in it: a wisp, no ball.
-    return carved-.88*max(0.,carved-CLEAR)*(1.-smoothstep(.04,.22,body-CLEAR));
+    let worn=carved-.88*max(0.,carved-CLEAR)*(1.-smoothstep(.04,.22,body-CLEAR));
+    return mix(body,worn,smoothstep(CLEAR-.06,CLEAR-.02,body));
 }
 fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
     var depth=0.;
@@ -481,25 +482,27 @@ fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
     let out=sqrt((1.-h*h)/(h*h+.011));
     let p=ahead*out;
     // The ray climbs through the layer. Its densest point says at which cover
-    // it first meets a cloud. Light arrives a little below the first surface.
+    // it first meets a cloud. Light arrives at the mean depth that the eye sees
+    // into it: the first surface alone jumps from one cloud to the next, and
+    // cut a jagged line across the deck wherever it did.
     const STEPS=96;
     var mass=0.;
     var seat=0.;
-    var depth=0.;
-    var met=false;
+    var weight=0.;
+    var through=1.;
     let path=sqrt(1.+out*out)*THICK/f32(STEPS);
     // Heads smaller than a step would show the steps.
     let fine=1.-smoothstep(.014,.055,path);
     for(var i=0;i<STEPS;i++) {
         let z=(f32(i)+.5)/f32(STEPS);
         let c=cumulus(p*(1.+z*THICK),z,fine);
-        if c>mass {
-            mass=c;
-            if !met {seat=z;}
-        }
-        depth+=max(0.,c-CLEAR)*path;
-        if !met && depth>.008 {met=true;seat=z;}
+        mass=max(mass,c);
+        let passed=exp(-125.*path*.02*log(1.+exp((c-CLEAR)*50.)));
+        seat+=through*(1.-passed)*z;
+        weight+=through*(1.-passed);
+        through*=passed;
     }
+    seat/=max(weight,1e-6);
     let at=p*(1.+seat*THICK);
     let ways=array<vec2f,4>(aside,-aside,ahead,-ahead);
     var light=vec4f(0.);
