@@ -677,6 +677,7 @@ pub fn hair_tint(id: usize) -> [f32; 4] {
 pub fn fabric(p: &Part, id: usize) -> Paint {
     let shade = match p.kind.as_str() {
         "bridal" => 0xf6f0e6,
+        "shoe" if id == 0 => 0xeae2d4,
         "dress" if id >= 8 => {
             if p.albedo.starts_with("1730") {
                 0xc2c2c2

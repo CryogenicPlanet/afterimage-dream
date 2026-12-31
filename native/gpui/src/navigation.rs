@@ -171,6 +171,7 @@ pub fn point(i: usize) -> Vec2 {
 pub struct Routes {
     bounds: [f32; 4],
     pub solids: Vec<Solid>,
+    indexed_solids: usize,
     player_offsets: Vec<u32>,
     player_solids: Vec<u32>,
     clear_offsets: Vec<u32>,
@@ -350,9 +351,11 @@ impl Routes {
         // Detour neighbours share an edge. Track each connected component
         // so projection never retries the same disconnected patch.
         let island = Self::build_islands(&mask);
+        let indexed_solids = solids.len();
         let mut result = Self {
             bounds,
             solids,
+            indexed_solids,
             player_offsets,
             player_solids,
             clear_offsets,
@@ -510,6 +513,7 @@ impl Routes {
             self.nav = nav;
             self.island = island;
         }
+        self.indexed_solids = solids.len();
         self.solids = solids;
         self.player_offsets = player_offsets;
         self.player_solids = player_solids;
@@ -531,6 +535,9 @@ impl Routes {
         if !Self::inside(self.bounds, p) {
             return false;
         }
+        if self.solids.len() != self.indexed_solids {
+            return !self.solids.iter().any(|s| s.hits(p, feet, radius));
+        }
         let id = index(p);
         let start = self.player_offsets[id] as usize;
         let end = self.player_offsets[id + 1] as usize;
@@ -544,12 +551,19 @@ impl Routes {
         if self.solids.is_empty() || !Self::inside(self.bounds, p) {
             return 0.;
         }
+        if self.solids.len() != self.indexed_solids {
+            return self
+                .solids
+                .iter()
+                .filter_map(|s| s.step_top(p, r))
+                .fold(0_f32, f32::max);
+        }
         let id = index(p);
         let start = self.player_offsets[id] as usize;
         let end = self.player_offsets[id + 1] as usize;
         let mut h = 0_f32;
         for &i in &self.player_solids[start..end] {
-            if let Some(top) = self.solids.get(i as usize).and_then(|s| s.step_top(p, r)) {
+            if let Some(top) = self.solids[i as usize].step_top(p, r) {
                 h = h.max(top);
             }
         }
@@ -1040,5 +1054,28 @@ mod tests {
         assert!(!burning.clear(vec2(-2.9, 0.)));
         assert!(burning.clear_static(vec2(-2.9, 0.)));
         assert!(!burning.clear_static(vec2(0., 0.)));
+    }
+
+    #[test]
+    fn direct_solids_mutation_keeps_body_clear_and_step_floor_sound() {
+        let mut map = Routes::within(
+            vec![
+                Solid::base(0., 0., 1., 3., 1.),
+                Solid::base(2., 0., 1., 0.12, 1.).as_step(),
+            ],
+            &[],
+            Some([-6., -6., 6., 6.]),
+        )
+        .unwrap();
+        assert!(!map.body_clear(Vec2::ZERO, 0., 0.08));
+        assert!((map.step_floor(vec2(2., 0.), 0.1) - 0.12).abs() < 1e-5);
+
+        map.solids.clear();
+        assert!(map.body_clear(Vec2::ZERO, 0., 0.08));
+        assert_eq!(map.step_floor(vec2(2., 0.), 0.1), 0.);
+
+        map.solids.push(Solid::base(0., 2., 1., 3., 1.));
+        assert!(map.body_clear(Vec2::ZERO, 0., 0.08));
+        assert!(!map.body_clear(vec2(0., 2.), 0., 0.08));
     }
 }

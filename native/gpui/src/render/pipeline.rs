@@ -932,6 +932,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
             &[
                 ("person", true),
                 ("worked", false),
+                ("human", true),
                 ("cast_body", false),
                 ("designed", false),
                 ("use_ggx", false),
@@ -940,6 +941,8 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 ("car_coat", false),
             ],
         ));
+        // tullePixel always sets lit.params.w = 24. (veil mesh), so hair (22),
+        // satin (23), wool/velvet (25/29) and cut.closed are unreachable.
         fn_u32s.push(("radiance", &[("style", 24)]));
     } else if is_room {
         if core {

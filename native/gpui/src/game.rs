@@ -1464,11 +1464,8 @@ impl Game {
                 (a.speed / 0.6).min(1.)
             };
             // Use the same captured step in reverse when backing away.
-            a.travel += if danger.is_some() && (a.pos - before).dot(heading(a.yaw)) < 0. {
-                -dist
-            } else {
-                dist
-            };
+            let back = danger.is_some() && (a.pos - before).dot(heading(a.yaw)) < 0.;
+            a.stride_on(i, if back { -dist } else { dist });
             if a.collapse == 0. {
                 a.nod(now);
             } else {
@@ -1497,7 +1494,7 @@ impl Game {
                             resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
                         }));
             a.gait += (move_weight - a.gait) * (DT * 13.);
-            a.social += ((social as i32) as f32 - a.social) * (DT * 8.);
+            a.social += ((social as i32) as f32 - a.social) * (DT * 4.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
             a.dance += ((a.solo && !walking) as i32 as f32 - a.dance) * (DT * 9.);
             a.alarm = self.mood.fire || watching || danger.is_some();

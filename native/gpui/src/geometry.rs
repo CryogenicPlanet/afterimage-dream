@@ -720,7 +720,9 @@ impl Mesh {
                         "planter" => Some(0.15),
                         "railing" | "lantern" => Some(0.085),
                         "pergola" => Some(0.12),
-                        "table" => Some(0.075),
+                        "table" => Some(0.16),
+                        "tree" => Some(0.42),
+                        "fountain" => Some(0.6),
                         _ => None,
                     }
                 {

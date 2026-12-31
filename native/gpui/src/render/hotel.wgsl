@@ -500,21 +500,21 @@ fn folded(normal:vec3f)->vec2f {
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
     return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
+// Hip, knee, ankle and toe, from the shape the rig was made in.
+fn leg_line(person:u32,leg:u32,rest:array<vec3f,4>)->array<vec3f,4> {
+    let side=vec3f(select(-1.,1.,leg==0u),1.,1.);
+    let bone=person*42u+27u+3u*leg;
+    return array<vec3f,4>((skin[bone]*vec4f(rest[0]*side,1.)).xyz,(skin[bone+1u]*vec4f(rest[1]*side,1.)).xyz,
+        (skin[bone+2u]*vec4f(rest[2]*side,1.)).xyz,(skin[bone+2u]*vec4f(rest[3]*side,1.)).xyz);
+}
 // Her partner steps in between the folds of the gown. Let the satin give way
 // in front of his legs instead of closing over them.
 fn pressed(p:vec3f)->vec3f {
-    let him=42u;
-    if all(skin[him+1u][3].xyz==vec3f(0.)) {return p;}
+    if all(skin[43][3].xyz==vec3f(0.)) {return p;}
     var q=p;
     let axis=skin[39][3].xz;
     for(var leg=0u;leg<2u;leg++) {
-        // Hip, knee, ankle and toe, in the shape the rig was made in.
-        let side=select(-1.,1.,leg==0u);
-        let bone=him+27u+3u*leg;
-        let ends=array<vec3f,4>((skin[bone]*vec4f(.116*side,.95,.0,1.)).xyz,
-            (skin[bone+1u]*vec4f(.16*side,.557,.031,1.)).xyz,
-            (skin[bone+2u]*vec4f(.205*side,.09,.0,1.)).xyz,
-            (skin[bone+2u]*vec4f(.225*side,.045,.20,1.)).xyz);
+        let ends=leg_line(1u,leg,array<vec3f,4>(vec3f(.116,.95,0.),vec3f(.16,.557,.031),vec3f(.205,.09,0.),vec3f(.225,.045,.20)));
         for(var part=0;part<3;part++) {
             let a=ends[part]; let b=ends[part+1];
             let along=b-a;
@@ -527,8 +527,24 @@ fn pressed(p:vec3f)->vec3f {
             let ahead=dot(off,d);
             let wide=length(off-d*ahead);
             // A soft shoulder on both sides keeps the dent from reading as a hole.
-            let reach=(.112-.022*f32(part))*(1.-smoothstep(.05,.20,wide));
-            q+=d*max(0.,reach-ahead);
+            // The front of the gown stays a little ahead of the back it is
+            // pressed against, or the two would show through each other.
+            let reach=(.122-.022*f32(part))*(1.-smoothstep(.05,.20,wide));
+            q+=d*max(0.,reach-ahead)*.94;
+        }
+    }
+    // Her own legs are behind it. There the satin comes back the way it went.
+    for(var leg=0u;leg<2u;leg++) {
+        let ends=leg_line(0u,leg,array<vec3f,4>(vec3f(.101,.877,.019),vec3f(.143,.483,.051),vec3f(.175,.08,.032),vec3f(.19,.03,.17)));
+        for(var part=0;part<3;part++) {
+            let back=p-q; let given=length(back);
+            if given<.001 {return q;}
+            let a=ends[part]; let along=ends[part+1]-a;
+            let off=q-a-along*saturate(dot(q-a,along)/dot(along,along));
+            let ahead=dot(off,back/given);
+            let wide=length(off-back*(ahead/given));
+            let room=.085*(1.-smoothstep(.05,.13,wide));
+            if ahead>-.25 {q+=back*saturate((room-ahead)/given);}
         }
     }
     return q;
@@ -1118,12 +1134,27 @@ fn clipped(p:vec3f)->bool {
     if f.scene.z!=1. && abs(v.p.y)<.016 && n_in.y>.99 {
         return floor_pack(v,glaze(v,marble_floor(v,base,dp.xz,dq.xz,outside),pixel));
     }
-    let plane=on_face(v.p,n_in);
-    let uv=plane*.475;
-    let du=dpdx(uv);let dv=dpdy(uv);
-    base=veined(base,textureSampleGrad(surfaces,tiles,uv,0,du,dv));
-    let n=perturb(n_in,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,uv*2.1,1,du*2.1,dv*2.1).rgb,.09);
+    var n=n_in;
     var surface=v;
+    if f.scene.x==1. && v.p.y>.005 && v.p.y<.05 && v.p.x>1.54 && v.p.x<2.24 {
+        let slab=floor(v.p.z/.49);
+        let st=grain(vec2f(slab,19.3));
+        let s0=textureSampleGrad(surfaces,tiles,v.p.xz*1.45+vec2f(st,st*2.1),0,dp.xz*1.45,dq.xz*1.45);
+        let s1=textureSampleGrad(surfaces,tiles,v.p.xz*4.2,1,dp.xz*4.2,dq.xz*4.2);
+        let seam=1.-smoothstep(.008,.034,abs(fract(v.p.z/.49+.5)-.5)*.49);
+        let rail_soot=smoothstep(1.94,2.16,v.p.x)*(.55+.45*s1.b);
+        let damp=smoothstep(.44,.72,s1.g*.6+s0.b*.4);
+        base=base*mix(vec3f(.82,.85,.90),vec3f(1.06,1.02,.96),st)*(.62+.58*s0.b)*(.86+.28*s1.a);
+        base*=mix(vec3f(1.),vec3f(.46,.49,.54),damp*.65)*(1.-.38*rail_soot)*(1.-.58*seam);
+        n=perturb(n,dp,dq,dp.xz*2.6,dq.xz*2.6,textureSampleGrad(reliefs,tiles,v.p.xz*2.6,0,dp.xz*2.6,dq.xz*2.6).rgb,.26);
+        surface.params.x=clamp(mix(.78,.34,damp)+.16*rail_soot,.26,.90);
+    } else {
+        let plane=on_face(v.p,n_in);
+        let uv=plane*.475;
+        let du=dpdx(uv);let dv=dpdy(uv);
+        base=veined(base,textureSampleGrad(surfaces,tiles,uv,0,du,dv));
+        n=perturb(n_in,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,uv*2.1,1,du*2.1,dv*2.1).rgb,.09);
+    }
     var sheen=vec3f(0.);
     let exposed=weather_exposed(v.p);
     if exposed>0. && v.params.z<.5 {
@@ -1422,12 +1453,30 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool,carpet:bool)->ve
             }
             if style==124u || style==125u {
                 let developed=style==124u;
-                let cell=select(vec2f(step(0.,v.local.x), step(1.22,v.local.y)),vec2f(0.,2.),developed);
-                let uv_print=mix(vec2f(.006),vec2f(.994),vec2f(v.uv.x,1.-v.uv.y));
+                var cell=select(vec2f(step(0.,v.local.x), step(1.22,v.local.y)),vec2f(0.,2.),developed);
+                var uv_print=mix(vec2f(.006),vec2f(.994),vec2f(v.uv.x,1.-v.uv.y));
+                var tone=vec3f(1.,.84,.64);
+                var exposure=1.4;
+                if !developed && abs(v.local.x)>1.2 {
+                    // Overhead archive drying lines: vary portrait frame, crop zoom,
+                    // flip and darkroom selenium/silver chemistry per hanging sheet.
+                    let pid=floor(v.p.x*1.15+v.p.z*2.15+37.);
+                    let h0=grain(vec2f(pid,floor(v.p.y*2.)+11.));
+                    let h1=grain(vec2f(pid+19.,7.3));
+                    let h2=grain(vec2f(pid+53.,23.1));
+                    let idx=u32(floor(h0*97.));
+                    cell=vec2f(f32(idx%2u),f32((idx/2u)%3u));
+                    let mirror=select(uv_print.x,1.-uv_print.x,(idx&1u)!=0u);
+                    let zoom=mix(.74,.96,h1);
+                    let pan=(vec2f(h1,h2)-.5)*(1.-zoom)*.7;
+                    uv_print=clamp((vec2f(mirror,uv_print.y)-.5)*zoom+.5+pan,vec2f(.01),vec2f(.99));
+                    tone=mix(vec3f(.82,.86,.90),vec3f(1.06,.82,.56),h2);
+                    exposure=mix(1.05,1.52,h1);
+                }
                 let at=(cell+uv_print)/vec2f(2.,3.);
                 let density=textureSampleLevel(album,clamp_linear,at,0.).r;
                 let scratches=grain(floor(at*vec2f(960.,960.)));
-                let paper=vec3f(1.,.84,.64)*(.025+1.4*density)*(.93+.14*scratches);
+                let paper=tone*(.025+exposure*density)*(.93+.14*scratches);
                 let oblique=pow(saturate(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz)))),4.);
                 if developed {
                     let latent=vec3f(.028,.061,.086)*(.76-.73*sqrt(density));
@@ -1484,6 +1533,23 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool,carpet:bool)->ve
         return vec4f(fitting_bulb(v,n,base,dp,dq),v.tint.a);
     }
     if style==1u {
+        if f.scene.x==1. && v.p.y>.005 && v.p.y<.05 && v.p.x>1.54 && v.p.x<2.24 {
+            // Chiseled weathered granite platform coping slabs: per-slab tone,
+            // rain-darkened mortar joints, rail-edge soot and granular bump.
+            let slab=floor(v.p.z/.49);
+            let st=grain(vec2f(slab,19.3));
+            let s0=textureSampleGrad(surfaces,tiles,v.p.xz*1.45+vec2f(st,st*2.1),0,dp.xz*1.45,dq.xz*1.45);
+            let s1=textureSampleGrad(surfaces,tiles,v.p.xz*4.2,1,dp.xz*4.2,dq.xz*4.2);
+            let seam=1.-smoothstep(.008,.034,abs(fract(v.p.z/.49+.5)-.5)*.49);
+            let rail_soot=smoothstep(1.94,2.16,v.p.x)*(.55+.45*s1.b);
+            let damp=smoothstep(.44,.72,s1.g*.6+s0.b*.4);
+            base=base*mix(vec3f(.82,.85,.90),vec3f(1.06,1.02,.96),st)*(.62+.58*s0.b)*(.86+.28*s1.a);
+            base*=mix(vec3f(1.),vec3f(.46,.49,.54),damp*.65)*(1.-.38*rail_soot)*(1.-.58*seam);
+            n=perturb(n,dp,dq,dp.xz*2.6,dq.xz*2.6,textureSampleGrad(reliefs,tiles,v.p.xz*2.6,0,dp.xz*2.6,dq.xz*2.6).rgb,.26);
+            var coping_v=v;
+            coping_v.params.x=clamp(mix(.78,.34,damp)+.16*rail_soot,.26,.90);
+            return roomFinish(coping_v,n,base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,max(length(dp),length(dq)),false,covered,carpet);
+        }
         base=veined(base,textureSampleGrad(surfaces,tiles,uv,0,du,dv));
         n=perturb(n,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,uv*2.1,1,du*2.1,dv*2.1).rgb,.09);
     }else if style==2u {
@@ -1536,7 +1602,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
     }
     if style>=100u {
         let id=style-100u;
-        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v);}
+        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v,dlx,dly);}
         if !CORE_ONLY && !optical && water_finish(id) {return water_surface(id,v,n,base,outside,dp,dq,dlx,dly,pixel);}
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
@@ -2063,8 +2129,8 @@ fn dream_paving(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,rain:f32)->Paving {
         let basin=.58*broad.g+.26*fine.g+.16*s.b+micro_h-.36*gutter-.14*rain+.18*coping;
         let damp=1.-smoothstep(.35,.52,basin+.06*(fine.b-.5));
         let film=saturate(1.-smoothstep(.295,.326,basin));
-        stone_c*=mix(vec3f(1.),vec3f(.40,.43,.48),damp);
-        let rough=mix(mix(.68+.16*s.a-.10*coping,.36,.75*damp),.05,film);
+        stone_c*=mix(vec3f(1.),vec3f(.38,.41,.46),damp);
+        let rough=mix(mix(.68+.16*s.a-.10*coping,.26,.80*damp),.045,film);
         let tilt=(cut*.55+out*bevel*.44+(seed-.5)*.022)*(1.-.92*film)*(1.-.5*joint);
         return Paving(stone_c,tilt,rough,0.,film,joint*(1.-film));
     }
@@ -2104,8 +2170,8 @@ fn dream_paving(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,rain:f32)->Paving {
     let damp=1.-smoothstep(.31,.50,basin+.06*(fine.b-.5));
     let film=saturate(1.-smoothstep(.248,.282,basin));
     // Darkroom floor stays mostly satin-matte slate in the middle, glossy only in puddles.
-    c*=mix(vec3f(1.),vec3f(.40,.43,.48),damp);
-    let rough=mix(mix(.58+.18*s.a+.08*broad.b,.32,.72*damp),.05,film);
+    c*=mix(vec3f(1.),vec3f(.38,.41,.46),damp);
+    let rough=mix(mix(.58+.18*s.a+.08*broad.b,.24,.76*damp),.045,film);
     let tilt=(cut*.46+out*bevel*.36+(seed-.5)*.018)*(1.-.90*film)*(1.-.5*joint);
     return Paving(c,tilt,rough,0.,film,joint*(1.-film));
 }
@@ -2121,18 +2187,36 @@ fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:ve
     let grime_tex=textureSampleGrad(surfaces,tiles,at*vec2f(.55,1.25),1,du*vec2f(.55,1.25),dv*vec2f(.55,1.25));
     let micro=textureSampleGrad(reliefs,tiles,at*2.8,1,du*2.8,dv*2.8).rgb;
     if id==40u {
-        // Painted steel coach shell: subtle sheet-metal oil-canning & panel seams.
+        // Painted steel coach shell & curved roof: soldered sheet seams, rivets,
+        // roof coal-soot patina, rain-streaked vent grime and boarding wear.
         let on_flank=abs(q.x)>1.35 && q.z<6.3 && q.z>-7.9;
+        let on_roof=q.y>3.26;
         let aa=max(pixel*.5,.0008);
         let bay_z=fract((q.z+5.847)/1.442+.5)-.5;
-        let v_seam=select(0.,1.-smoothstep(.002,.007+aa,abs(bay_z)*1.442),on_flank);
+        let v_seam=select(0.,1.-smoothstep(.002,.007+aa,abs(bay_z)*1.442),on_flank || on_roof);
         // Horizontal rivet lines along cantrail (3.24), belt rail (1.88) and lower skirt (1.04).
         let h_dist=min(min(abs(q.y-3.235),abs(q.y-1.955)),abs(q.y-1.055));
         let riv_cell=vec2f(fract(q.z*13.5)-.5,h_dist*13.5);
         let rivet=select(0.,(1.-smoothstep(.16,.34,length(riv_cell)))*fade,on_flank && h_dist<.05);
         let bay_id=floor((q.z+5.847)/1.442);
-        let sheet_tone=.95+.10*grain(vec2f(bay_id,step(1.9,q.y)));
+        let sheet_tone=.95+.10*grain(vec2f(bay_id,step(1.9,q.y)+step(3.26,q.y)));
         c.pigment*=sheet_tone*(1.-.42*v_seam)+.08*rivet;
+        // Coal soot, oxidized lead-grey paint & rainwater streaks across the curved steel roof.
+        if on_roof {
+            let roof_uv=vec2f(q.z*.65,q.x*.85);
+            let r_du=vec2f(dlx.z*.65,dlx.x*.85);
+            let r_dv=vec2f(dly.z*.65,dly.x*.85);
+            let soot_tex=textureSampleGrad(surfaces,tiles,roof_uv,1,r_du,r_dv);
+            let soot_n=textureSampleGrad(reliefs,tiles,roof_uv*3.2,1,r_du*3.2,r_dv*3.2).rgb;
+            let crown_soot=smoothstep(.4,1.35,1.45-abs(q.x))*(.45+.55*soot_tex.g);
+            let rain_wash=smoothstep(.35,.78,soot_tex.b);
+            c.pigment=mix(c.pigment*(.78+.38*soot_tex.a),vec3f(.055,.058,.066),crown_soot*.62);
+            c.pigment=mix(c.pigment,c.pigment*1.28,rain_wash*.22);
+            c.rough=clamp(mix(.34,.74,crown_soot*.65+.35*soot_tex.g)-.12*rain_wash,.22,.82);
+            c.metal=clamp(c.metal*(1.-.45*crown_soot),.18,.78);
+            c.n=normalize(perturb(face,dp,dq,r_du*3.2,r_dv*3.2,soot_n,.14*fade));
+            return c;
+        }
         // Vertical rain & soot grime streaks dripping directly below the 4 roof vents.
         let vz0=(q.z+5.94)*1.35; let v0=exp(-vz0*vz0);
         let vz1=(q.z+2.104)*1.35; let v1=exp(-vz1*vz1);
@@ -2158,7 +2242,8 @@ fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:ve
         c.rough=clamp(c.rough*(.82+.48*grime_tex.g)+.38*grime+.20*scuff-.07*rivet,.14,.88);
         c.metal=mix(c.metal,.72,scuff*.68)*(1.-.55*grime);
         let oil_can=vec3f(0.,sin(q.y*6.5+bay_id)*.012,cos(q.z*4.4)*.014)*select(0.,1.,on_flank);
-        c.n=normalize(perturb(face,dp,dq,du,dv,micro,.09*fade)+oil_can);
+        let riv_bump=vec3f(0.,riv_cell.y*.16,riv_cell.x*.16)*rivet;
+        c.n=normalize(perturb(face,dp,dq,du,dv,micro,.09*fade)+oil_can+riv_bump);
         return c;
     }
     if id==41u {
@@ -2191,9 +2276,10 @@ fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:ve
     }
     // id == 44u: brocade curtains & tufted velvet seats inside the saloon.
     let jacquard=fibres(at*18.)*.55+fibres(at*54.)*.45;
-    c.pigment*=.82+.34*jacquard;
-    c.rough=clamp(c.rough+.12*(jacquard-.5),.32,.92);
-    c.n=perturb(face,dp,dq,du,dv,micro,.12*fade);
+    let depth_ao=mix(.62,1.,smoothstep(.35,1.28,abs(q.x)));
+    c.pigment*=(.80+.36*jacquard)*depth_ao;
+    c.rough=clamp(c.rough+.14*(jacquard-.5),.34,.92);
+    c.n=perturb(face,dp,dq,du,dv,micro,.14*fade);
     return c;
 }
 
@@ -2204,6 +2290,7 @@ fn sign_glyph(ch:u32,gx:i32,gy:i32)->f32 {
     var r=0u;
     switch ch {
         case 65u: {var a=array<u32,7>(14u,17u,17u,31u,17u,17u,17u); r=a[gy];}
+        case 66u: {var a=array<u32,7>(30u,17u,17u,30u,17u,17u,30u); r=a[gy];}
         case 67u: {var a=array<u32,7>(14u,17u,16u,16u,16u,17u,14u); r=a[gy];}
         case 68u: {var a=array<u32,7>(30u,17u,17u,17u,17u,17u,30u); r=a[gy];}
         case 69u: {var a=array<u32,7>(31u,16u,16u,30u,16u,16u,31u); r=a[gy];}
@@ -2211,6 +2298,7 @@ fn sign_glyph(ch:u32,gx:i32,gy:i32)->f32 {
         case 71u: {var a=array<u32,7>(14u,17u,16u,23u,17u,17u,14u); r=a[gy];}
         case 72u: {var a=array<u32,7>(17u,17u,17u,31u,17u,17u,17u); r=a[gy];}
         case 73u: {var a=array<u32,7>(14u,4u,4u,4u,4u,4u,14u); r=a[gy];}
+        case 75u: {var a=array<u32,7>(17u,18u,20u,24u,20u,18u,17u); r=a[gy];}
         case 76u: {var a=array<u32,7>(16u,16u,16u,16u,16u,16u,31u); r=a[gy];}
         case 77u: {var a=array<u32,7>(17u,27u,21u,21u,17u,17u,17u); r=a[gy];}
         case 78u: {var a=array<u32,7>(17u,25u,21u,19u,17u,17u,17u); r=a[gy];}
@@ -2221,6 +2309,7 @@ fn sign_glyph(ch:u32,gx:i32,gy:i32)->f32 {
         case 84u: {var a=array<u32,7>(31u,4u,4u,4u,4u,4u,4u); r=a[gy];}
         case 85u: {var a=array<u32,7>(17u,17u,17u,17u,17u,17u,14u); r=a[gy];}
         case 86u: {var a=array<u32,7>(17u,17u,17u,17u,17u,10u,4u); r=a[gy];}
+        case 87u: {var a=array<u32,7>(17u,17u,17u,21u,21u,27u,17u); r=a[gy];}
         case 88u: {var a=array<u32,7>(17u,17u,10u,4u,10u,17u,17u); r=a[gy];}
         case 48u: {var a=array<u32,7>(14u,17u,19u,21u,25u,17u,14u); r=a[gy];}
         case 49u: {var a=array<u32,7>(4u,12u,4u,4u,4u,4u,14u); r=a[gy];}
@@ -2234,7 +2323,7 @@ fn sign_glyph(ch:u32,gx:i32,gy:i32)->f32 {
     return f32((r>>u32(4-gx))&1u);
 }
 
-fn sign_text_row(uv:vec2f,row:u32,style:u32)->f32 {
+fn sign_text_row(uv:vec2f,row:u32,style:u32,variant:u32)->f32 {
     let cols=select(13i,16i,style==58u);
     let cell=vec2f(uv.x*f32(cols),uv.y*7.);
     let idx=i32(floor(cell.x));
@@ -2244,11 +2333,29 @@ fn sign_text_row(uv:vec2f,row:u32,style:u32)->f32 {
     if idx<0 || idx>=cols || gx>=5 {return 0.;}
     var ch=32u;
     if style==57u {
-        var s=array<u32,13>(32u,80u,76u,65u,84u,70u,79u,82u,77u,32u,52u,32u,32u);
-        ch=s[idx];
+        if variant==0u {
+            // " PLATFORM 4  "
+            var s=array<u32,13>(32u,80u,76u,65u,84u,70u,79u,82u,77u,32u,52u,32u,32u);
+            ch=s[idx];
+        } else if variant==1u {
+            // " BAGGAGE DESK"
+            var s=array<u32,13>(32u,66u,65u,71u,71u,65u,71u,69u,32u,68u,69u,83u,75u);
+            ch=s[idx];
+        } else {
+            // " WAITING ROOM"
+            var s=array<u32,13>(32u,87u,65u,73u,84u,73u,78u,71u,32u,82u,79u,79u,77u);
+            ch=s[idx];
+        }
     } else if style==59u {
-        var s=array<u32,13>(78u,73u,71u,72u,84u,32u,69u,88u,80u,82u,69u,83u,83u);
-        ch=s[idx];
+        if variant==0u {
+            // "NIGHT EXPRESS"
+            var s=array<u32,13>(78u,73u,71u,72u,84u,32u,69u,88u,80u,82u,69u,83u,83u);
+            ch=s[idx];
+        } else {
+            // " ALPINE LINE "
+            var s=array<u32,13>(32u,65u,76u,80u,73u,78u,69u,32u,76u,73u,78u,69u,32u);
+            ch=s[idx];
+        }
     } else {
         if row==0u {
             var s=array<u32,16>(32u,32u,32u,68u,69u,80u,65u,82u,84u,85u,82u,69u,83u,32u,32u,32u);
@@ -2272,24 +2379,26 @@ fn sign_text_row(uv:vec2f,row:u32,style:u32)->f32 {
 
 fn station_sign(v:Varying,style:u32,n:vec3f)->vec4f {
     let uv=vec2f(v.uv.x,1.-v.uv.y);
+    let variant=select(select(2u,1u,v.tint.r>.25),0u,v.tint.r>.75);
     let edge=min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y));
-    let wear=fibres(uv*19.+vec2f(f32(style)*3.1,1.7));
+    let wear=fibres(uv*19.+vec2f(f32(style)*3.1+f32(variant)*7.3,1.7));
     let rust_chip=(1.-smoothstep(.006,.048,edge))*smoothstep(.52,.78,wear);
     let border=step(.045,edge)*(1.-step(.072,edge));
     let screw=step(length((abs(uv-.5)-vec2f(.44,.38))*vec2f(2.2,1.)),.028);
+    let bevel=smoothstep(.0,.065,edge);
     var bg=vec3f(.010,.022,.050);
     var ink=vec3f(.94,.86,.68);
     var text=0.;
     if style==59u {
-        bg=vec3f(.095,.014,.018);
+        bg=select(vec3f(.014,.056,.038),vec3f(.095,.014,.018),variant==0u);
         let box_uv=(uv-vec2f(.08,.22))/vec2f(.84,.56);
         if all(box_uv>=vec2f(0.)) && all(box_uv<=vec2f(1.)) {
-            text=sign_text_row(box_uv,0u,style);
+            text=sign_text_row(box_uv,0u,style,variant);
         }
     } else if style==57u {
         let box_uv=(uv-vec2f(.07,.22))/vec2f(.86,.56);
         if all(box_uv>=vec2f(0.)) && all(box_uv<=vec2f(1.)) {
-            text=sign_text_row(box_uv,0u,style);
+            text=sign_text_row(box_uv,0u,style,variant);
         }
     } else {
         // Departure timetable board: dark slate enamel, ruled header & 4 train rows.
@@ -2302,7 +2411,7 @@ fn station_sign(v:Varying,style:u32,n:vec3f)->vec4f {
             let r_idx=u32(floor(band));
             let ly=fract(band);
             if uv.x>.07 && uv.x<.93 && ly>.16 && ly<.84 {
-                text=sign_text_row(vec2f((uv.x-.07)/.86,(ly-.16)/.68),r_idx,style);
+                text=sign_text_row(vec2f((uv.x-.07)/.86,(ly-.16)/.68),r_idx,style,variant);
             }
             ink=mix(vec3f(.92,.83,.62),vec3f(.98,.52,.22),step(3.5,f32(r_idx))*step(.65,uv.x));
         }
@@ -2311,8 +2420,8 @@ fn station_sign(v:Varying,style:u32,n:vec3f)->vec4f {
     var col=mix(bg,vec3f(.46,.30,.12),border);
     col=mix(col,ink,text);
     col=mix(col,vec3f(.08,.035,.018),saturate(rust_chip*.75+screw*.85));
-    col*=.86+.20*wear;
+    col*=(.72+.28*bevel)*(.86+.20*wear);
     var s=v;
-    s.params=vec4f(mix(.26,.72,rust_chip),.08+.5*screw,0.,0.);
+    s.params=vec4f(mix(.24,.72,rust_chip),.08+.55*screw,0.,0.);
     return vec4f(radiance(s,n,col,false,false),1.);
 }
