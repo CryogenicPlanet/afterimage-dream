@@ -10,9 +10,9 @@ use std::{
     rc::Rc,
 };
 
-pub const GOLD: Paint = Paint::new(0xd7a867, 0.29, 0.84, 0., 0.);
-pub const BRONZE: Paint = Paint::new(0x9f6944, 0.31, 0.7, 0., 0.);
-pub const TIMBER: Paint = Paint::new(0x482733, 0.52, 0.08, 0., 2.);
+pub const GOLD: Paint = Paint::new(0xd7a867, 0.29, 0.84, 0., 18.);
+pub const BRONZE: Paint = Paint::new(0x9f6944, 0.31, 0.7, 0., 18.);
+pub const TIMBER: Paint = Paint::new(0x6b3a2c, 0.40, 0., 0., 13.);
 pub const IVORY: Paint = Paint::new(0xffedd2, 0.48, 0., 0., 0.);
 pub const BULB: Paint = Paint::new(0xffc577, 0.21, 0.1, 3.6, 4.);
 pub const FIRE: Paint = Paint::new(0xffae41, 0.21, 0., 4.6, 10.);
@@ -55,7 +55,7 @@ pub enum Shape {
     Cylinder,
     Gem,
     Sphere,
-    Rose,
+    Flora(dream_scenery::Flora),
     Cone,
     Plane,
     Veil,
@@ -65,6 +65,7 @@ pub enum Shape {
     Ferrule,
     Baluster,
     Flute(bool),
+    Joinery(crate::moulding::Moulding),
     Dragon(crate::dragon::Section),
     Recipe(&'static str, u32, u32, bool),
     Setting(dream_scenery::TablePart, bool),
@@ -93,6 +94,11 @@ pub struct Vertex {
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// Complete stand-ins for smaller projections, finest first. They share
+    /// the vertex buffer, and the renderer picks one by projected size.
+    pub coarse: Vec<Vec<u32>>,
+    /// Local size of the detail that a stand-in simplifies.
+    pub feature: f32,
 }
 #[derive(Default, Clone)]
 pub struct Batch {
@@ -407,43 +413,6 @@ impl Batch {
             SHADOW,
         );
     }
-    pub fn flowers(&mut self, base: Mat4, r: f32, count: usize, seed: usize) {
-        let shades = [0xf6c9b4, 0x9f2949, 0xfce6bb, 0xdb786e, 0xd29aae, 0xfddec2];
-        for i in 0..count {
-            let a = i as f32 * 2.39996 + seed as f32;
-            let h = 0.08 + 0.86 * (i as f32 / count as f32);
-            let q = (radial(a) * (1. - h * h).sqrt() + Vec3::Y * h) * r;
-            let normal = q.normalize();
-            let rose = Paint::plain(shades[(i + seed) % shades.len()]);
-            let k = r * (0.15 + hash(i + seed) * 0.14);
-            let local =
-                base * Mat4::from_rotation_translation(Quat::from_rotation_arc(Vec3::Y, normal), q);
-            self.put(
-                Shape::Rose,
-                local * Mat4::from_scale(Vec3::splat(k * 1.12)),
-                rose,
-            );
-            self.put(
-                Shape::Gem,
-                local
-                    * Mat4::from_translation(Vec3::Y * k * 0.78)
-                    * Mat4::from_scale(Vec3::splat(k * 0.167)),
-                Paint::plain(0xe9aa70),
-            );
-            if i % 2 == 0 {
-                let leaf = local
-                    * Mat4::from_rotation_translation(
-                        Quat::from_rotation_z(0.7),
-                        vec3(k * 0.65, -k * 0.85, 0.),
-                    );
-                self.put(
-                    Shape::Gem,
-                    leaf * Mat4::from_scale(vec3(k * 0.57, k * 1.8, k * 0.42)),
-                    Paint::plain(0x31544a),
-                );
-            }
-        }
-    }
 }
 
 impl Mesh {
@@ -473,6 +442,40 @@ impl Mesh {
             }
         }
     }
+    /// Join the faces of a box along its edges and corners. These triangles
+    /// have no area until building() draws each face in from its edges.
+    fn arrises(&mut self) {
+        for v in &mut self.vertices {
+            v.params[2] = -1.;
+        }
+        let same = |p: Vec3| {
+            let at = |v: &Vertex| Vec3::from_array(v.position);
+            (0..24u32)
+                .filter(|&i| at(&self.vertices[i as usize]) == p)
+                .collect::<Vec<_>>()
+        };
+        let mut seams = vec![];
+        for i in 0..8 {
+            let sign = |bit: usize| if i >> bit & 1 == 0 { -0.5 } else { 0.5 };
+            let corner = same(vec3(sign(0), sign(1), sign(2)));
+            seams.extend_from_slice(&corner);
+            for axis in 0..3 {
+                let mut end = vec3(sign(0), sign(1), sign(2));
+                if end[axis] > 0. {
+                    continue;
+                }
+                end[axis] = 0.5;
+                let far = same(end);
+                // Vertices at both ends list the faces in the same order.
+                let shared: Vec<_> = (0..3)
+                    .filter(|&k| self.vertices[corner[k] as usize].normal[axis] == 0.)
+                    .collect();
+                let [a, b] = [shared[0], shared[1]];
+                seams.extend_from_slice(&[corner[a], corner[b], far[a], corner[b], far[b], far[a]]);
+            }
+        }
+        self.indices.extend(seams);
+    }
     fn turn(&mut self, sides: u32, profile: &[(f32, f32)]) {
         for pair in profile.windows(2) {
             let [(r, h), (r2, h2)] = [pair[0], pair[1]];
@@ -485,10 +488,34 @@ impl Mesh {
             })
         }
     }
+    fn append(&mut self, asset: &Asset, alpha: bool) {
+        for part in &asset.parts {
+            if translucent(part) != alpha {
+                continue;
+            }
+            let base = self.vertices.len() as u32;
+            let style = 100. + dream_scenery::material_id(&part.material) as f32;
+            self.vertices.extend(part.vertices.iter().map(|v| Vertex {
+                position: v.position,
+                normal: v.normal,
+                uv: v.uv,
+                tint: part.color,
+                params: [part.roughness, part.metal, part.emission, style],
+            }));
+            self.indices.extend(part.indices.iter().map(|i| i + base));
+        }
+    }
+    fn stand_in(&mut self, asset: &Asset, alpha: bool) {
+        let fine = std::mem::take(&mut self.indices);
+        self.append(asset, alpha);
+        let coarse = std::mem::replace(&mut self.indices, fine);
+        self.coarse.push(coarse);
+    }
     pub fn make(key: Shape, batch: &Batch) -> Self {
         let mut s = Self::default();
         match key {
             Shape::Dragon(part) => return crate::dragon::mesh(part),
+            Shape::Joinery(part) => return part.mesh(),
             Shape::Filigree => {
                 // Paired gold wires form four loops on each side of the glass.
                 // The openwork and its cross section are shared by every edge.
@@ -633,6 +660,9 @@ impl Mesh {
                         |x, y| (n * 0.5 + u * (x - 0.5) + v * (y - 0.5), n),
                     );
                 }
+                if key == Shape::Block {
+                    s.arrises();
+                }
             }
             Shape::Cylinder | Shape::Cone => {
                 let k = if key == Shape::Cone { 0.9 } else { 0. };
@@ -670,28 +700,12 @@ impl Mesh {
                     vec3(-0.95 * phi.cos(), 0., 0.37).normalize(),
                 )
             }),
-            Shape::Rose => {
-                for i in 0..13 {
-                    let k = i as f32 / 12.;
-                    let p = |u: f32, v: f32| {
-                        let t = u - 0.5;
-                        let a = i as f32 * 2.4 + t * (1.6 + 0.56 * v);
-                        let r =
-                            (0.22 + 0.81 * k) * (0.22 + v * v * 0.86 + 0.15 * (PI * t).cos() * v);
-                        let h = (0.78 - 0.55 * k) * (2.1 * v).sin() + 0.32 * v - t * t * 0.6
-                            + k * 0.089 * (11. * u).sin();
-                        radial(a) * r + Vec3::Y * h
-                    };
-                    s.patch(4, 3, |u, v| {
-                        let q = p(u, v);
-                        (
-                            q,
-                            (p(u, v + 0.001) - q)
-                                .cross(p(u + 0.001, v) - q)
-                                .normalize_or_zero(),
-                        )
-                    });
+            Shape::Flora(kind) => {
+                s.append(&kind.mesh(0), false);
+                for level in 1..dream_scenery::Flora::LEVELS {
+                    s.stand_in(&kind.mesh(level), false);
                 }
+                s.feature = 1.;
             }
             Shape::Tulle => {
                 let pt = |u: f32, v: f32| {
@@ -748,20 +762,20 @@ impl Mesh {
             | Shape::Craft(_, alpha)
             | Shape::Moving(_, _, alpha) => {
                 let asset = batch.source(key).expect("missing batch mesh");
-                for part in &asset.parts {
-                    if translucent(part) != alpha {
-                        continue;
+                s.append(&asset, alpha);
+                // Each entry gives the size of the relief that a far mesh drops.
+                if let Shape::Recipe(kind, seed, g, _) = key
+                    && let Some(feature) = match kind {
+                        "planter" => Some(0.15),
+                        "railing" | "lantern" => Some(0.085),
+                        "pergola" => Some(0.12),
+                        _ => None,
                     }
-                    let base = s.vertices.len() as u32;
-                    let style = 100. + dream_scenery::material_id(&part.material) as f32;
-                    s.vertices.extend(part.vertices.iter().map(|v| Vertex {
-                        position: v.position,
-                        normal: v.normal,
-                        uv: v.uv,
-                        tint: part.color,
-                        params: [part.roughness, part.metal, part.emission, style],
-                    }));
-                    s.indices.extend(part.indices.iter().map(|i| i + base));
+                {
+                    let far = dream_scenery::Detail::Far;
+                    let far = dream_scenery::build(kind, seed, f32::from_bits(g), far);
+                    s.stand_in(&far.expect("recipe already built"), alpha);
+                    s.feature = feature;
                 }
             }
         }

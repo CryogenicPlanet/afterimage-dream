@@ -19,11 +19,13 @@ mod highlands;
 mod horizon;
 pub use highlands::{Highlands, Ridge};
 mod landmarks;
+mod outskirts;
 pub use landmarks::{Anchor, Assembly, Landmark, Placement};
 mod riparian;
 mod settlement;
 mod sky;
 mod towers;
+pub use outskirts::{Outskirts, bird, farmhouse, gondola, spruce};
 pub use sky::{Body, MAX_BODIES, Sky};
 mod traverse;
 mod trees;
@@ -508,8 +510,12 @@ impl<'a> Field<'a> {
         // cut through them as well. A flat map must stay flat at every LOD.
         let reach = p.length();
         if reach > 96. && self.spec.relief > 0. {
-            let ascent = fade(96., 416., reach) * fade(0., 104., bank.min(d));
-            let summit = self.uplift.massif(h, p) * self.spec.relief.sqrt();
+            // Behind the last crest the ground falls back to the plain, so
+            // the rim of the mesh never shows against the far ranges.
+            let ascent = fade(96., 416., reach)
+                * fade(0., 104., bank.min(d))
+                * (1. - fade(520., 672., p.abs().max_element()));
+            let summit = self.uplift.drained(h, p) * self.spec.relief.sqrt();
             y += ascent * (summit - 0.75 * inland * hill);
         }
         if bank < 1.05 {

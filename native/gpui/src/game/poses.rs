@@ -40,10 +40,14 @@ impl Poses {
             b.floor = mix(a.floor, b.floor);
             b.travel = mix(a.travel, b.travel);
             b.gait = mix(a.gait, b.gait);
+            b.speed = mix(a.speed, b.speed);
+            b.push = mix(a.push, b.push);
+            b.pivot.mix(&a.pivot, fraction);
             b.seated = mix(a.seated, b.seated);
             b.social = mix(a.social, b.social);
             b.attention = mix(a.attention, b.attention);
             b.lean = mix(a.lean, b.lean);
+            b.nod = mix(a.nod, b.nod);
             if a.clasp.distance_squared(b.clasp) < 0.01 {
                 b.clasp = a.clasp + (b.clasp - a.clasp) * fraction;
             }

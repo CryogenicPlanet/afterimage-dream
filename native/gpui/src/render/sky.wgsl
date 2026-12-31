@@ -1,4 +1,4 @@
-// skylight.wgsl bakes the fields once. Lighting and sky controls stay live.
+// skylight.wgsl bakes the country once. Lighting and sky controls stay live.
 fn planet_light(d:vec3f,b:Satellite,behind:vec3f)->vec3f{
     let axis=b.direction.xyz;
     let radius=b.direction.w;
@@ -50,236 +50,336 @@ fn polar_ribbons(d:vec3f)->vec3f {
     return col*smoothstep(.02,.14,d.y)*(1.-smoothstep(.73,.96,d.y));
 }
 
-// Undo the UNORM bias on slope and albedo. Clear sky contributes zero
-// RGB, so only the terrain fraction of a filtered texel carries the bias.
-// Keep RGB weighted by coverage for reflections and silhouette lighting.
+// Rows of the panorama, in the order skylight.wgsl writes them.
+const PANORAMA=3396.;
+const RELIEF_ROWS=704.;
+const SHELTER_ROWS=352.;
+const CLOUD_ROWS=640.;
+fn panorama(u:f32,first:f32,rows:f32,t:f32)->vec4f {
+    return textureSampleLevel(sky_map,tiles,vec2f(u,(first+clamp(t*rows,.5,rows-.5))/PANORAMA),0.);
+}
+fn skyline_tap(k:i32)->f32 {
+    let i=u32(k+32768)%32768u;
+    let c=textureLoad(sky_map,vec2u((i/2u)%8192u,2112u+i/16384u),0);
+    return dot(select(c.xy,c.zw,(i&1u)==1u),vec2f(256.,1.))*(255./131070.);
+}
+// Height of the outline against the sky at one bearing.
+fn skyline(u:f32)->f32 {
+    let x=fract(u)*32768.-.5;
+    let k=i32(floor(x));
+    return mix(skyline_tap(k),skyline_tap(k+1),fract(x));
+}
+fn pixel_angle()->f32 {return 2./(f.screen.y*f.screen.z);}
+// Share of a pixel that lies above the mountains.
+fn open_sky(u:f32,y:f32,pixel:f32)->f32 {
+    let ridge=skyline(u);
+    if abs(ridge-y)>.012+3.*pixel {return step(ridge,y);}
+    let w=max(pixel*.8,.00004);
+    let e=pixel*.159154943;
+    let taps=vec4f(skyline(u-.375*e),skyline(u-.125*e),skyline(u+.125*e),skyline(u+.375*e));
+    return dot(saturate(.5+(vec4f(y)-taps)/w),vec4f(.25));
+}
+// A pane or a distant reflection needs only the mass of the ranges.
 fn ridge_sample(site:vec2f)->vec4f {
-    let raw=textureSampleLevel(sky_map,tiles,site,0.);
-    return vec4f((raw.xy-.5*(1.-raw.w))*vec2f(2.,4.),raw.zw);
+    let y=site.y-.10;
+    let snow=panorama(site.x,0.,RELIEF_ROWS,(y+.04)/.38).z;
+    let clear=smoothstep(-.002,.002,y-skyline(site.x));
+    return vec4f(mix(vec3f(.018,.024,.045),vec3f(.10,.13,.21),snow)*(1.-clear),clear);
 }
 
-// The atlas stores lateral slope, signed albedo and depth. Probe the
-// neighbouring shoulder toward the light for sheltered snow and mist.
-fn ridge_light(d:vec3f,site:vec2f,rock:vec3f,twilight:f32,solar:f32,lower:vec3f)->vec3f {
+// Clear air. By day a blue gradient, reddened by the length of air the sun
+// crosses. By night the full moon stands opposite the sun that has just set:
+// it rises through the rose belt above the slate shadow of the earth, and the
+// last warm light is behind the hotel.
+fn heavens(d:vec3f)->vec3f {
     let day=f.air.x;
-    let across=dot(vec2f(-d.z,d.x),f.moon.xz);
-    let along=dot(d.xz,f.moon.xz);
-    let offset=vec2f(.006*across,min(.499-site.y,.004+.047*f.moon.y));
-    let shoulder=ridge_sample(site+offset);
-    let sun=saturate(f.moon.w*55.);
-    let shadow=sun*smoothstep(.027,.175,rock.z*(1.-shoulder.w)-shoulder.z);
-    let key=saturate(.14+.81*f.moon.y+1.21*rock.x*across-.46*along);
-    let alpine=smoothstep(.146,.24,site.y);
-    let light=key*sun*(1.-.84*shadow)*(.22+.78*alpine);
-    let shade=mix(vec3f(.004,.007,.022),vec3f(.023,.049,.082),day);
-    let fill=mix(vec3f(.043,.071,.166),vec3f(.169,.229,.329),day);
-    let rim=mix(mix(vec3f(.163,.21,.371),vec3f(1.57,1.22,.91),day),vec3f(1.21,.496,.233),twilight);
-    // The bake is shared across worlds. Vary snow cover and valley mist
-    // with the landscape seed while keeping the ridge and its reflection aligned.
-    let seed=fract(f.channel.w*.618034);
-    let snow=max(rock.y,.038*smoothstep(.11,.36,rock.z))*(.89+.21*seed);
-    let edge=shoulder.w*solar*(.22+.39*twilight);
-    let stone=shade+snow*(fill+rim*(light+edge))+rim*(.029*light*day+.055*edge);
-    let towns=f.lamps.rgb*f.lamps.rgb*(2.8*max(0.,-rock.y)*(1.-day)*f.foothills.z);
-
-    // Reuse the seamless wind field to let banks of vapour settle at
-    // different heights. The nearest forest stays darker than the far crags.
-    let uv=vec2f(site.x+seed+f.eye_time.w*f.clouds.y*.24,clamp(.64+.72*d.y,.501,.998));
-    let wind=textureSampleLevel(sky_map,tiles,uv,0.);
-    let bank=wind.x+.34*wind.w;
-    let height=d.y-.021-.092*(bank-.66);
-    let layer=exp(-178.*height*height)*bank;
-    let air=mix(vec3f(.059,.077,.164),vec3f(.38,.483,.614),day);
-    let mist=mix(air,lower,saturate(.15*layer+.28*solar+.54*f.horizon.w));
-    let scatter=mist*(1.-.23*shadow)+lower*solar*solar*(.86*layer+.26*rock.z*twilight);
-    let city=smoothstep(.34,.95,f.foothills.z);
-    let plain=1.-smoothstep(.15,.95,f.sky_tint.w);
-    let depth=max(.054,rock.z)*(.53+1.19*layer)+(.2+.83*city+.94*plain)*layer;
-    let fog=1.-exp(-mix(f.air.y,sqrt(f.air.y),plain*.76)*depth);
-    return mix(stone,scatter,fog)+towns*(1.-.64*fog);
+    let y=max(0.,d.y);
+    let sun=f.moon.xyz;
+    let level=length(d.xz);
+    let facing=dot(d.xz,sun.xz)/max(.02,level*length(sun.xz));
+    var night=vec3f(0.);
+    if day<1. {
+        let warm=.5-.5*facing;
+        let zenith=vec3f(.0170,.0375,.118);
+        let dusk=vec3f(.062,.105,.255);
+        let slate=mix(vec3f(.088,.122,.240),vec3f(.50,.205,.082),warm*warm);
+        let rose=mix(vec3f(.270,.118,.168),vec3f(.33,.150,.120),warm);
+        let belt=exp(-pow((y-.150+.075*warm)/.092,2.))*(.42+.58*abs(facing));
+        night=mix(zenith,dusk,exp(-3.4*y));
+        night=mix(night,slate,exp(-y*y*170.)*.86);
+        night=mix(night,rose,belt*.80);
+    }
+    var light=vec3f(0.);
+    if day>0. {
+        let blue=mix(mix(vec3f(.80,1.02,1.26),vec3f(.17,.41,.86),1.-exp(-7.*y)),
+            vec3f(.040,.165,.46),1.-exp(-2.1*y));
+        // Higher air is lit over a shorter path, so the zenith stays blue.
+        let low=1./(max(0.,sun.y)+.045+.12*day);
+        let path=low*(1.+2.4*(1.-day)*(1.-day))*mix(1.,.26,1.-exp(-4.5*y))-.9;
+        let passed=exp(-vec3f(.050,.128,.262)*max(0.,path));
+        let near=saturate(.5+.5*dot(d,sun));
+        let glow=pow(near,9.)*exp(-4.*y);
+        light=blue*mix(passed,vec3f(dot(passed,vec3f(.3,.5,.2))),.25*(1.-glow))*(.72+.28*near)
+            +vec3f(1.35,1.16,.94)*passed*(.10*pow(near,20.)+.24*pow(near,160.)+.30*glow*(1.-day));
+        light*=day*(1.45-.45*day);
+    }
+    var col=night*(1.-day)*(1.-day)+light;
+    let rise=1.-exp(-3.6*y);
+    let own=vec2f(f.horizon.w*(1.-rise),f.zenith.w*rise);
+    col=mix(col,pow(f.horizon.rgb,vec3f(2.2))*(1.-rise)+pow(f.zenith.rgb,vec3f(2.2))*rise,own.x+own.y);
+    return col;
 }
-
-// Distant districts beyond the near meshes. Intersect the sightline with
-// a cylinder in world metres so the roofs track a moving or reflected eye.
-fn far_district(d:vec3f,behind:vec3f,air:vec3f,radius:f32,lots:f32)->vec3f {
-    let eye=f.eye_time.xz;
-    let ray=normalize(d.xz);
-    let along=dot(eye,ray);
-    let range=sqrt(max(0.,radius*radius+along*along-dot(eye,eye)))-along;
-    let y=f.eye_time.y-f.channel.z+range*d.y/length(d.xz);
-    if range<1. || y<=0. || y>117. {return behind;}
-    let p=eye+ray*range;
-    let seed=f.channel.w+lots;
-    let u=fract(atan2(p.x,-p.y)*.159154943+seed*.00731)*lots;
-    let id=vec2f(floor(u),seed);
-    let rnd=grain(id);
-    let town=f.foothills.z;
-    let width=6.283185*radius/lots;
-    let x=(fract(u)-.5)*width;
-    let tangent=vec2f(-p.y,p.x)/radius;
-    let cluster=smoothstep(.26,.77,fibres((p-tangent*x)*.0048+seed));
-    let roof=(15.+town*(11.+78.*rnd*rnd*rnd))*(.34+.66*cluster);
-    let local=x+width*.16*(grain(id+7.)-.5);
-    let inset=.181+.218*grain(id+23.)-.09*step((.82+.24*grain(id+2.))*roof,y);
-    let aa=1.62*range/(f.screen.y*f.screen.z);
-    let sdf=max(abs(local)-width*inset,y-roof);
-    let cover=(1.-smoothstep(-aa,aa,sdf))*smoothstep(0.,22.,y);
-    let face=smoothstep(-aa,aa,local-width*(grain(id+52.)-.5)*.44);
-    let key=dot(tangent,f.moon.xz)*saturate(f.moon.w*55.);
+// What a long column of air adds to a view in this direction.
+fn air_light(d:vec3f)->vec3f {
     let day=f.air.x;
-    let fog=1.-exp(-.00156*range*sqrt(f.air.y));
-    let shade=mix(vec3f(.008,.011,.03),vec3f(.072,.094,.123),day);
-    let tint=mix(shade,air,fog)*(.78+.33*rnd+.41*key*(face-.5));
-    let panes=vec2f(local*.42,y*.305);
-    let lamps=grain(floor(panes)+id*47.);
-    let window=exp(-19.*dot(fract(panes)-.5,fract(panes)-.5))*smoothstep(.8,1.,lamps);
-    let windows=mix(window,.016,smoothstep(.84,1.83,aa));
-    let glow=f.lamps.rgb*f.lamps.rgb*windows*(1.-day)*(.45-.33*fog);
-    return mix(behind,tint+glow,cover*smoothstep(.32,.8,town));
+    let level=normalize(vec3f(d.x,max(.032,.30*d.y+.028)*max(.05,length(d.xz)),d.z));
+    let near=saturate(.5+.5*dot(level,f.moon.xyz));
+    let source=saturate(f.moon.w*55.);
+    let warm=mix(vec3f(.10,.092,.105),vec3f(.55,.40,.26),day)*source*pow(near,10.);
+    // At night the column is lit by the whole vault, not only by what is
+    // behind it.
+    let vault=heavens(normalize(vec3f(d.x,.55,d.z)))*1.25;
+    return mix(vault,heavens(level),.42+.58*day)*mix(.72,.80,day)+warm*(.32+.68*day);
 }
-// One sample for the low deck and a slower one for cirrus. Both move in
-// front of the celestial bodies, behind the mountain silhouettes.
-fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,twilight:f32,solar:f32,
-               corona:vec3f,lower:vec3f,upper:vec3f)->vec3f {
+
+// Sun or moon in the frame of a viewing direction: right, up and ahead.
+fn sun_across(ahead:vec2f)->vec3f {
+    let s=f.moon.xyz;
+    return vec3f(dot(s.xz,vec2f(-ahead.y,ahead.x)),s.y,dot(s.xz,ahead));
+}
+fn key_colour()->vec3f {
+    let day=f.air.x;
+    let path=1./(max(0.,f.moon.y)+.05+.1*day);
+    let sun=vec3f(1.25,1.12,.98)*exp(-vec3f(.045,.115,.235)*(path-.9));
+    return (mix(vec3f(.185,.225,.34),sun,smoothstep(0.,.42,day)))*saturate(f.moon.w*55.);
+}
+fn mountain_light(d:vec3f,u:f32,y:f32)->vec3f {
+    let day=f.air.x;
+    let t=(y+.04)/.38;
+    let a=panorama(u,0.,RELIEF_ROWS,t);
+    let b=panorama(u,RELIEF_ROWS,RELIEF_ROWS,t);
+    let first=panorama(u,2.*RELIEF_ROWS,SHELTER_ROWS,t);
+    let last=panorama(u,2.*RELIEF_ROWS+SHELTER_ROWS,SHELTER_ROWS,t);
+    let ahead=normalize(d.xz);
+    let s=sun_across(ahead);
+    // Normal to the right, up and ahead. The bake stores the side it turns
+    // towards the hotel.
+    let side=a.xy*2.-1.;
+    let n=vec3f(side.x,sqrt(max(.01,1.-dot(side,side))),-side.y);
+    // Eight horizon angles, clockwise from straight ahead.
+    let turn=fract(atan2(s.x,s.z)*.159154943+1.)*8.;
+    let k=u32(turn)%8u;
+    let ring=array<f32,8>(first.x,first.y,first.z,first.w,last.x,last.y,last.z,last.w);
+    let edge=mix(ring[k],ring[(k+1u)%8u],fract(turn));
+    let open=1.-.125*(dot(first,first)+dot(last,last));
+    let seen=smoothstep(-.035,.045,s.y-edge);
+    let facing=max(0.,dot(n,s))*seen;
+
+    let r=3.*exp(b.x*2.994331);
+    let height=r*max(0.,y);
+    let tone=b.y;
+    let rock=mix(vec3f(.060,.058,.064),vec3f(.225,.205,.190),tone*tone);
+    let pasture=mix(vec3f(.030,.044,.022),vec3f(.085,.088,.042),tone);
+    var ground=mix(pasture,rock,smoothstep(.55,1.05,height+.6*(1.-n.y)));
+    ground=mix(ground,vec3f(.010,.019,.017)*(.6+.9*tone),b.z);
+    let powder=mix(vec3f(.80,.86,.94),vec3f(.50,.68,.80),.55*a.w)*(.80+.34*tone);
+    ground=mix(ground,powder,a.z);
+
+    // The sky above, the bright horizon on each side and light returned by
+    // the snow across the valley.
+    let flat=vec3f(ahead.x,0.,ahead.y);
+    let world=vec3f(-ahead.y,0.,ahead.x)*n.x+vec3f(0.,n.y,0.)+flat*n.z;
+    let ambient=country_sky(world,normalize(d))*open*open;
+    var lit=ground*(ambient+key_colour()*facing*1.25);
+    // Snow is grained: it returns some light towards a low sun behind it.
+    lit+=a.z*key_colour()*seen*pow(saturate(dot(normalize(d),f.moon.xyz)),6.)*.10*(1.-n.y);
+    let lamps=pow(f.lamps.rgb,vec3f(2.2))*b.w*(1.-day)*(1.-day)*f.foothills.z*3.2;
+
+    // Air thins with height. Its density at the hotel sets the haze, and
+    // banks of mist keep to the valley floors.
+    let drift=panorama(u*3.+f.eye_time.w*f.clouds.y*.35,2116.,CLOUD_ROWS,.42+.5*y).x;
+    let rise=max(.02,height);
+    let haze=f.air.y*(.34+.66*f.air.y);
+    let clear=.17*haze*r*(1.-exp(-rise/1.5))*1.5/rise;
+    let bank=smoothstep(.34,.0,height-.55*(drift-.45))*smoothstep(3.2,8.,r);
+    let mist=haze*bank*(.10+.028*r);
+    let through=exp(-vec3f(.80,1.,1.32)*clear-mist);
+    return lit*through+lamps*mix(through,vec3f(1.),.3)+air_light(d)*(1.-through)*(1.+.22*bank);
+}
+
+fn star_colour(t:f32)->vec3f {
+    return mix(mix(vec3f(1.,.72,.50),vec3f(1.,.95,.88),smoothstep(0.,.45,t)),vec3f(.72,.84,1.25),smoothstep(.45,1.,t));
+}
+// The magnitude law gives ten faint stars for every one twice as bright. A
+// star is a point, so its image is as wide as a pixel at any focal length.
+fn starfield(d:vec3f,dark:f32,pixel:f32)->vec3f {
+    // The galaxy leans across the valley, with a dust lane along its middle.
+    let pole=vec3f(.742,.381,-.552);
+    let off=dot(d,pole);
+    let along=d-pole*off;
+    let q=vec2f(atan2(dot(along,vec3f(.597,0.,.802)),along.y)*2.6,off*5.);
+    let cloudy=fibres(q*1.7+8.)*.6+fibres(q*4.6)*.4;
+    let dust=smoothstep(.36,.66,fibres(q*vec2f(2.3,5.)+31.)*.65+fibres(q*vec2f(6.,13.))*.35)
+        *exp(-off*off*150.);
+    let band=exp(-off*off*(24.+16.*cloudy))*(.35+.9*cloudy)*(1.-.78*dust);
+    // Equal-area disc: one field crosses the azimuth seam and keeps the
+    // same density directly overhead.
+    let scale=264.*sqrt(2./(1.+d.y));
+    let cell=d.xz*scale;
+    let home=floor(cell);
+    let lot=grain(home);
+    let share=.0042*(1.+2.2*band);
+    var col=vec3f(.55,.62,.86)*band*.017;
+    if lot>1.-share {
+        let id=(1.-lot)/share;
+        let at=.2+.6*vec2f(grain(home+11.),grain(home+47.));
+        let wide=max(pixel*.62,.00022)*scale;
+        let away=fract(cell)-at;
+        let flux=min(5.,.055*pow(id+.002,-.86));
+        let steady=1.-.22*(1.-d.y)*sin(f.eye_time.w*(5.+4.*id)+lot*9e4);
+        col+=star_colour(grain(home+83.))*flux*steady*exp(-dot(away,away)/(wide*wide));
+    }
+    return col*dark*smoothstep(.02,.34,d.y);
+}
+
+// The near side of the moon. Positions of the seas, rays and larger craters
+// are selenographic, in units of the radius with north up.
+fn sea(q:vec2f,at:vec2f,size:vec2f,lean:f32)->f32 {
+    let c=cos(lean);let s=sin(lean);
+    let v=mat2x2f(c,-s,s,c)*(q-at)/size;
+    return smoothstep(1.25,.62,length(v));
+}
+fn moon_face(q:vec2f,fine:f32)->f32 {
+    let rough=vec2f(fibres(q*5.1+3.),fibres(q*5.1+31.))-.5;
+    let w=q+.12*rough+.05*(vec2f(fibres(q*13.),fibres(q*13.+9.))-.5);
+    var dark=sea(w,vec2f(-.27,.52),vec2f(.32,.27),.1);        // Imbrium
+    dark=max(dark,sea(w,vec2f(.29,.45),vec2f(.18,.16),.0));   // Serenitatis
+    dark=max(dark,sea(w,vec2f(.50,.14),vec2f(.25,.20),-.4));  // Tranquillitatis
+    dark=max(dark,sea(w,vec2f(.83,.29),vec2f(.075,.12),.1));  // Crisium
+    dark=max(dark,.8*sea(w,vec2f(.76,-.10),vec2f(.11,.18),.1)); // Fecunditatis
+    dark=max(dark,.8*sea(w,vec2f(.53,-.25),vec2f(.11,.11),0.)); // Nectaris
+    dark=max(dark,sea(w,vec2f(-.72,.22),vec2f(.22,.50),-.15)); // Procellarum
+    dark=max(dark,.9*sea(w,vec2f(-.60,-.40),vec2f(.13,.12),0.)); // Humorum
+    dark=max(dark,.85*sea(w,vec2f(-.26,-.30),vec2f(.24,.18),.3)); // Nubium
+    dark=max(dark,.75*sea(w,vec2f(-.36,.02),vec2f(.22,.18),0.)); // Insularum
+    dark=max(dark,.6*sea(w,vec2f(.0,.84),vec2f(.55,.06),0.));  // Frigoris
+    var tone=1.-dark*(.44+.16*fibres(q*9.+2.));
+    tone+=.13*(fibres(q*11.)-.5)+.12*(fibres(q*26.)-.5)*fine;
+    // Bright ejecta. Tycho reaches across half of the disc.
+    let craters=array<vec4f,5>(vec4f(-.14,-.68,.052,1.),vec4f(-.33,.17,.045,.42),vec4f(-.61,.14,.026,.3),
+        vec4f(-.68,.40,.026,.36),vec4f(.57,-.63,.022,.16));
+    for(var i=0;i<5;i++) {
+        let v=q-craters[i].xy;
+        let r=length(v)/craters[i].z;
+        let ang=atan2(v.y,v.x);
+        let ray=smoothstep(.55,.88,fibres(vec2f(ang*4.3+f32(i)*7.,r*.09)))*exp(-r*.11/craters[i].w)*smoothstep(1.,2.4,r);
+        tone+=craters[i].w*(.34*ray+.36*exp(-r*r*.45))+.10*exp(-pow((r-1.)*3.2,2.))*fine;
+    }
+    return max(.12,tone);
+}
+fn moon_disc(d:vec3f,behind:vec3f,pixel:f32)->vec3f {
+    let day=f.air.x;
+    let axis=f.moon.xyz;
+    let radius=f.moon.w*.80;
+    let off=distance(axis,d);
+    var col=behind;
+    if off<radius+pixel {
+        let zenith=select(vec3f(0.,1.,0.),vec3f(0.,0.,1.),axis.y>.97);
+        let right=normalize(cross(axis,zenith));
+        let p=vec2f(dot(d,right),dot(d,cross(right,axis)))/radius;
+        // The face tilts as it rises. The full disc has no limb darkening.
+        let q=mat2x2f(.911,.412,-.412,.911)*p;
+        let face=moon_face(q,smoothstep(.10,.02,pixel/radius));
+        let warm=mix(vec3f(1.,.80,.56),vec3f(1.,.95,.87),smoothstep(.04,.42,axis.y));
+        let disc=mix(warm*face*1.55,vec3f(14.,12.4,10.2)*(.6+.4*smoothstep(.0,.4,axis.y)),smoothstep(.25,.6,day));
+        col=mix(col,disc,saturate((radius-off)/max(pixel,.0002)+.5));
+    }
+    return col;
+}
+
+// Six directions of baked shade make the deck solid under any light. The
+// view through it comes from its own depth, so thin edges near the moon shine.
+fn cloud_light(d:vec3f,bearing:f32,behind:vec3f)->vec3f {
     let day=f.air.x;
     let cover=f.clouds.x;
     let phase=f.eye_time.w*f.clouds.y;
-    let h=clamp(.5+asin(clamp(d.y,0.,1.))*.318309886,.5005,.9995);
-    let deck=textureSampleLevel(sky_map,tiles,vec2f(bearing+phase-.30,h),0.);
-    let wisp=textureSampleLevel(sky_map,tiles,vec2f(bearing+phase*.73-.27,h),0.).w;
-    let field=deck.x+.072*(wisp-.49);
-    let density=smoothstep(.579-cover*.30,.754-cover*.30,field)*smoothstep(0.,.32,cover);
-    let tangent=dot(vec2f(-d.z,d.x),f.moon.xz);
-    let edge=saturate(.26+2.25*((deck.y-.5)+(deck.z-.5)*tangent));
-    let powder=.08+.32*(1.-density)+1.32*edge+.16*smoothstep(.4,.70,wisp);
-    let shadow=mix(vec3f(.020,.015,.048),vec3f(.09,.169,.311),day);
-    let bright=mix(vec3f(.082,.055,.11),vec3f(1.05,1.04,1.09),day);
-    let dark=mix(shadow,vec3f(.061,.049,.113),twilight);
-    let lit=mix(bright,mix(vec3f(.212,.235,.319),vec3f(.615,.27,.193),solar),twilight);
-    let body=dark+lit*(powder*.84)+corona*solar*(.14+.57*day)*(.42+.69*powder);
-    let tint=max(f.horizon.w,f.zenith.w);
-    let shade=mix(body,lower*(.18+.32*day)+upper*(.28+.24*day)+body*.36,.65*tint);
-    let bank=smoothstep(.015,.17,d.y);
-    let silk=smoothstep(.495,.74,wisp)*bank*.23*smoothstep(.03,.56,cover);
-    let high=mix(behind,mix(dark+lit*.92,shade,tint),silk);
-    let cloud=mix(high,shade,density*bank*(.79+.2*cover));
-    return cloud+corona*density*(1.-density)*bank*(.29+.79*day)*(.37+solar);
+    let t=sqrt(asin(clamp(d.y,0.,1.))*.636619772);
+    let low=bearing+phase-.30;
+    let a=panorama(low,2116.,CLOUD_ROWS,t);
+    let toward=panorama(low,2116.+CLOUD_ROWS,CLOUD_ROWS,t).x;
+    let high=panorama(bearing+phase*.62-.27,2116.+CLOUD_ROWS,CLOUD_ROWS,t);
+    let s=sun_across(normalize(d.xz+vec2f(1e-5)));
+    let mu=dot(d,f.moon.xyz);
+    let key=key_colour();
+    let glow=heavens(normalize(vec3f(d.x,.10,d.z)));
+    let sky=heavens(vec3f(0.,1.,0.));
+    let forward=pow(saturate(mu),9.);
+    let bank=smoothstep(.0,.055,d.y);
+    let faint=smoothstep(0.,.10,cover);
+
+    let ice=(smoothstep(.36,.95,high.y)*.42+smoothstep(.45,.95,high.z)*.30)*bank*faint*(.45+.8*cover);
+    let silk=glow*.55+sky*.9+key*(.16+.75*forward+1.2*pow(saturate(mu),60.));
+    var col=mix(behind,silk,saturate(ice));
+
+    let mass=max(0.,a.x-(.660-.42*cover));
+    let depth=mass*mass*150./(mass*8.+1.);
+    let alpha=(1.-exp(-depth*1.55))*faint;
+    if alpha<=.002 {return col;}
+    let w=max(vec4f(s.x,-s.x,s.z,-s.z),vec4f(0.));
+    let flat=dot(w,vec4f(1.));
+    let shade=dot(w,vec4f(a.yzw,toward))/max(.05,flat);
+    let above=exp(-depth*1.05);
+    let direct=mix(shade*(.35+.65*above),above,saturate(s.y*s.y*1.3));
+    // Single scatter through the thin rim, over the bounced light inside.
+    let rim=exp(-depth*2.1);
+    let lining=pow(saturate(mu),16.)*2.6+pow(saturate(mu),120.)*7.;
+    let body=key*(direct*(.36+.55*forward)+rim*lining*(.25+.75*shade))
+        +sky*(1.45*above+.80)+glow*(.13+.20*above)
+        +pow(f.lamps.rgb,vec3f(2.2))*(1.-day)*f.foothills.z*.020*exp(-4.*d.y);
+    let air=exp(-.055*f.air.y/(d.y+.035));
+    return mix(col,mix(air_light(d),body,air),alpha*bank);
 }
 fn dome(d:vec3f)->vec3f {
     let bearing=atan2(d.x,select(-d.z,1.,abs(d.y)>=1.))*.159154943+.5;
-    let relief=f.sky_tint.w;
-    let site=vec2f(bearing+f.clouds.z,clamp(d.y/max(.032,relief)+.10,.001,.499));
-    let ridge=ridge_sample(site);
-    let ridges=smoothstep(0.,.04,relief);
-    let ridge_mask=mix(smoothstep(-.12,.004,d.y),ridge.w,ridges);
+    let u=bearing+f.clouds.z;
+    let pixel=pixel_angle();
+    let relief=max(.032,f.sky_tint.w);
+    let y=d.y/relief;
+    let ridges=smoothstep(0.,.04,f.sky_tint.w);
+    let clear=mix(smoothstep(-pixel,pixel,d.y),open_sky(u,y,pixel/relief),ridges);
 
     let day=f.air.x;
-    let twilight=4.*day*(1.-day);
-    let distance_sun=distance(f.moon.xyz,d);
-    let source=saturate(f.moon.w*55.);
-    let solar=exp(-distance_sun*1.87)*source;
-    let night=vec3f(.119,.079,.197)+vec3f(.135,.045,.056)*solar;
-    let sunset=solar*solar*(.37+.63*smoothstep(.01,.18,d.y));
-    let dawn=vec3f(.284,.455,.791)+vec3f(1.23,.32,.034)*sunset;
-    let low=mix(mix(night,vec3f(.8,1.02,1.26),day),dawn,twilight);
-    let high=mix(vec3f(.0032,.0064,.037),vec3f(.044,.198,.53),day);
-    let lower=mix(low,pow(f.horizon.rgb,vec3f(2.2)),f.horizon.w);
-    let upper=mix(mix(high,vec3f(.025,.057,.189),twilight*.98),pow(f.zenith.rgb,vec3f(2.2)),f.zenith.w);
-
-    var col=lower*(.27+day*.32);
-    if ridge_mask<1. && ridges>0. {
-        // Uncover the terrain data at bilinearly filtered silhouette texels.
-        let rock=ridge.rgb/max(.001,1.-ridge.w);
-        col=mix(col,ridge_light(d,site,rock,twilight,solar,lower),ridges);
-    }
-    if ridge_mask>0. {
-        let veil=exp(-4.7*max(0.,d.y));
-        let rise=mix(smoothstep(.004,.524,d.y),1.-veil,.38+.62*day);
-        let layer=d.y-.139;
-        let band=exp(-91.*layer*layer);
-        let afterglow=vec3f(.421,.11,.053)*band*(.108+1.23*solar)*(1.-f.horizon.w);
-        let light=mix(vec3f(.65,.74,1.),vec3f(1.,.875,.72),day);
-        let corona=mix(light,vec3f(1.,.615,.387),twilight);
-        var space=mix(lower,upper,rise)+(1.-day)*afterglow;
-        space+=corona*(.395/(1.+distance_sun*distance_sun*31.))*source;
-        if f.air.w>0. && d.y>.1 && day<1. {
-            // Equal-area disk. A single star field crosses the azimuth seam
-            // and keeps the same density directly overhead.
-            let cell=d.xz*(264.*sqrt(2./(1.+d.y)));
-            let seed=grain(floor(cell));
-            let dv=fract(cell)-vec2f(grain(floor(cell)+1.),grain(floor(cell)+4.))*.72-.14;
-            let star=exp(-23.*dot(dv,dv))*smoothstep(1.-.007*f.air.w,1.,seed);
-            space+=vec3f(.72,.82,1.26)*star*(1.-day)*smoothstep(.112,.41,d.y)*sqrt(f.air.w);
+    var col=vec3f(0.);
+    if clear>0. {
+        let air=heavens(d);
+        let source=saturate(f.moon.w*55.);
+        let off=distance(f.moon.xyz,d);
+        let corona=mix(vec3f(.80,.80,.86),vec3f(1.6,1.32,.98),day)*source;
+        var space=air+corona*(.050/(1.+off*off*260.)+.020/(1.+off*off*14.));
+        if f.air.w>0. && d.y>.02 && day<.6 {
+            let dark=(1.-day/.6)*(1.-smoothstep(.02,.24,dot(space,vec3f(.3,.5,.2))))*sqrt(f.air.w);
+            space+=starfield(d,dark,pixel);
         }
-        if f.moon.w>0. {
-            let radius=f.moon.w;
-            let h=distance_sun/radius;
-            let edge=clamp(.0016/radius,.002,.26);
-            if h<1.+edge {
-                let z=sqrt(saturate(1.-h*h));
-                // Project onto the disk without a pole at high elevation.
-                let axial=(dot(d,f.moon.xyz)+d.y)/(1.+f.moon.y);
-                let uv=(d.xz-axial*f.moon.xz)*(1.34-.34*z)/radius;
-                let rough=.47*fibres(uv*3.3)+.33*fibres(uv*7.1)+.2*fibres(uv*19.);
-                let disk=vec3f(1.,.916,.799)*(.42+.404*z+.83*smoothstep(.23,.78,rough)+day*3.7);
-                space=mix(space,disk,1.-smoothstep(1.-edge,1.+edge,h));
-            }
-            space+=corona*.18/(1.+h*h*.245);
-        }
+        if f.moon.w>0. {space=moon_disc(d,space,pixel);}
         for(var i=0u;i<u32(f.lamps.w);i++){
             space=planet_light(d,f.orbs[i],space);
         }
         if f.air.z>0. && d.y>.02 && d.y<.96 {space+=polar_ribbons(d)*f.air.z;}
-        if f.clouds.x>0. && d.y>0. {
-            space=cloud_light(d,bearing,space,twilight,solar,corona,lower,upper);
-        }
-        col=mix(col,space,ridge_mask);
+        if f.clouds.x>0. && d.y>0. {space=cloud_light(d,bearing,space);}
+        // The lowest degree of sky shines through the most haze.
+        col=mix(space,air_light(d),saturate(.5*f.air.y*exp(-26.*max(0.,d.y))));
     }
-    if f.foothills.z>.32 && d.y>-.025 && d.y<.32 {
-        let air=lower*mix(.57,.22,smoothstep(.17,.95,relief));
-        let far=far_district(d,col,air,934.,368.);
-        let near=far_district(d,far,air,563.,174.);
-        col=mix(col,near,smoothstep(-.025,.012,d.y));
+    if clear<1. {
+        let land=mix(air_light(d)*.62,mountain_light(d,u,y),ridges);
+        col=mix(land,col,clear);
     }
     if f.air.y>1. {
         let fog=(f.air.y-1.)*.21*exp(-3.2*max(0.,d.y));
-        let air=mix(vec3f(.12,.094,.22)+day*vec3f(.58,.61,.64),lower,.64*f.horizon.w);
-        col=mix(col,air,fog);
+        col=mix(col,air_light(d),fog);
     }
     return col*f.sky_tint.rgb;
 }
 
-// Low pitched roofs, lit frontages and lanes. Cast a short ray through
-// each lot to distinguish the sunlit roofs from their shaded walls.
-fn hamlet(p:vec2f,d:vec3f,base:vec3f,population:f32,range:f32)->vec3f {
-    let turn=mat2x2f(.903,.431,-.431,.903);
-    let parcel=turn*p/8.2+1.12*vec2f(fibres(p*.018+15.),fibres(p*.013));
-    let across=turn*d.xz;
-    let id=floor(parcel-.145*across);
-    let rnd=grain(id);
-    let size=vec2f(.16,.19)+.093*vec2f(grain(id+9.),grain(id+12.));
-    let height=.16+.13*rnd;
-    let local=parcel-id-.5-.19*(vec2f(grain(id+31.),grain(id+39.))-.5);
-    let side=select(vec2f(-1.),vec2f(1.),across>=vec2f(0.));
-    let slab=(local*side+size)/max(abs(across),vec2f(.001));
-    let h=max(0.,min(height,min(slab.x,slab.y)));
-    let face=local-across*h;
-    let box=abs(face)-size;
-    let house=step(max(box.x,box.y),.0001)*step(.001,h);
-    let wall=select(0.,1.,h<height);
-    let u=select(face.x,face.y,slab.x<slab.y);
-    let glazing=vec2f(abs(u)-.101,h-.48*height);
-    let windows=wall*exp(-283.*dot(glazing,glazing))*step(.16,grain(id+sign(u)));
-    let sun=.81+.43*step(0.,face.x)*sign(dot(turn[0],f.moon.xz));
-    let roof=mix(vec3f(.09,.069,.108),vec3f(.34,.23,.19),f.air.x)*sun;
-    let building=mix(roof,base*.49,wall);
-    let lamp=f.lamps.rgb*f.lamps.rgb*(1.-f.air.x);
-    let glow=lamp*(.028+.021*rnd)*saturate(1.-length(local));
-    let lot=mix(base*.62+glow,building+windows*lamp*(1.3+rnd),house);
-    let village=population*smoothstep(.22,.62,rnd);
-    let lod=smoothstep(.55,1.74,range/(f.screen.y*f.screen.z));
-    return mix(base,mix(lot,base+glow,lod),village);
-}
 fn beyond(d:vec3f)->vec3f {
     if d.y>=0. || f.water.w==0. {return dome(d);}
     // Continue a flooded basin to the optical horizon with the same sky

@@ -146,9 +146,9 @@ pub fn walk_lift(g: &mut Game, room: u16, goal: Vec2) {
         }
         e.camera.yaw = bearing(-delta);
         g.input.forward = (delta.length() * 0.69).min(1.);
-        let stride = e.stride;
+        let steps = e.body.steps();
         g.tick();
-        assert!(g.excursion.as_ref().unwrap().stride - stride < 0.41);
+        assert!(g.excursion.as_ref().unwrap().body.steps() - steps < 2);
     }
     panic!(
         "missed {room} at {goal:?}, got {:?}",

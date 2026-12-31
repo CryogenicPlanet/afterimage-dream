@@ -64,42 +64,78 @@ fn noise(p:vec2f)->f32 {
 // Centre-weighted log average, as an eye or a camera would read the room.
 // Reduced in parallel across one 16x9 workgroup (4 samples/thread = 32x18 grid)
 // and blended over the last reading, so walking from a lamp to the dusk adapts.
+// It also reads the colour of the light, from candle to clear sky, and how far
+// away the middle of the picture is.
 @group(1) @binding(2) var<storage, read_write> meter_state:vec4f;
 @group(1) @binding(3) var meter_out:texture_storage_2d<rgba16float, write>;
-var<workgroup> meter_acc:array<vec2f,144>;
+var<workgroup> meter_total:array<vec2f,144>;
+var<workgroup> meter_tint:array<vec2f,144>;
+var<workgroup> meter_near:array<vec2f,144>;
 
 @compute @workgroup_size(16, 9, 1)
 fn meter(@builtin(local_invocation_id) lid:vec3u, @builtin(local_invocation_index) idx:u32) {
     let size=vec2f(textureDimensions(hdr));
     let last=vec2i(textureDimensions(hdr))-1;
     let nudge=vec2f(scatter(u32(camera.jitter.w)*2u),scatter(u32(camera.jitter.w)*2u+1u));
+    let lens=vec2f(camera.inv[2].w,camera.inv[3].w);
     let base=vec2u(lid.x*2u,lid.y*2u);
     var total=vec2f(0.);
+    var tint=vec2f(0.);
+    var near=vec2f(0.);
     for(var dy=0u;dy<2u;dy++) {
         for(var dx=0u;dx<2u;dx++) {
             let uv=(vec2f(f32(base.x+dx),f32(base.y+dy))+nudge)/vec2f(32.,18.);
             let o=uv-.5;
             let weight=exp2(-5.*dot(o,o));
-            let y=luma(textureLoad(hdr,clamp(vec2i(uv*size),vec2i(0),last),0).rgb);
+            let p=clamp(vec2i(uv*size),vec2i(0),last);
+            let c=textureLoad(hdr,p,0).rgb;
+            let y=luma(c);
             total+=vec2f(log2(clamp(y,.004,1.5)),1.)*weight;
+            // Something grey lies on the line between those lights. What lies off
+            // it, such as a red carpet, says nothing about them.
+            let hue=log2(max(c,vec3f(.0002)));
+            let off=hue.b-hue.g+1.3*(hue.r-hue.g);
+            let warmth=.5*(hue.r-hue.g)-.38*(hue.b-hue.g);
+            tint+=vec2f(warmth,1.)*weight*exp2(-5.*off*off)*smoothstep(.004,.06,y);
+            let middle=exp2(-420.*dot(o,o));
+            near+=vec2f(lens.x*textureLoad(surfaces,p,0)+lens.y,1.)*middle;
         }
     }
-    meter_acc[idx]=total;
+    meter_total[idx]=total;
+    meter_tint[idx]=tint;
+    meter_near[idx]=near;
     workgroupBarrier();
-    if idx<16u {meter_acc[idx]+=meter_acc[idx+128u];}
+    if idx<16u {
+        meter_total[idx]+=meter_total[idx+128u];
+        meter_tint[idx]+=meter_tint[idx+128u];
+        meter_near[idx]+=meter_near[idx+128u];
+    }
     workgroupBarrier();
     for(var stride=64u;stride>0u;stride>>=1u) {
-        if idx<stride {meter_acc[idx]+=meter_acc[idx+stride];}
+        if idx<stride {
+            meter_total[idx]+=meter_total[idx+stride];
+            meter_tint[idx]+=meter_tint[idx+stride];
+            meter_near[idx]+=meter_near[idx+stride];
+        }
         workgroupBarrier();
     }
     if idx==0u {
-        let cur=meter_acc[0].x/meter_acc[0].y;
-        let prev=meter_state.x;
+        let t0=meter_total[0];
+        let w0=meter_tint[0]+vec2f(0.,.6);
+        let n0=meter_near[0]+vec2f(0.,.0001);
+        let cur=vec3f(t0.x/t0.y,w0.x/w0.y,n0.x/n0.y*camera.mood.w);
         let blend=camera.mood.y;
-        let next=select(mix(prev,cur,blend),cur,blend>=1.);
-        meter_state=vec4f(next,0.,0.,1.);
-        textureStore(meter_out,vec2i(0),vec4f(next,0.,0.,1.));
+        let next=select(mix(meter_state.rgb,cur,blend),cur,blend>=1.);
+        meter_state=vec4f(next,1.);
+        textureStore(meter_out,vec2i(0),vec4f(next,1.));
     }
+}
+// What a camera set between lamplight and dusk makes of the reading. It goes
+// a third of the way, so a warm room still looks warm and white cloth cream.
+fn balance(warmth:f32)->vec3f {
+    let by=select(.20,.36,warmth>0.)*clamp(warmth,-.8,1.);
+    let gain=exp2(by*vec3f(-1.,0.,1.05));
+    return gain/luma(gain);
 }
 @fragment fn wide(v:Vertex)->@location(0) vec4f{
     let d=1./vec2f(textureDimensions(hdr));
@@ -450,7 +486,7 @@ struct AirOut {
         loc+=delta;
         atten*=atten_step;
     }
-    let haze=select(.0045,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
+    let haze=select(.0032,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
     return AirOut(vec4f(cone+fog*haze*step_len*camera.weather.x,shade),inv_w);
 }
 const DIFFUSE_OFFSET=array<vec2f,8>(
@@ -467,35 +503,40 @@ fn diffuse_with_center(source:texture_2d<f32>,uv:vec2f,size:vec2f,center:vec3f)-
 fn diffuse(source:texture_2d<f32>,uv:vec2f,size:vec2f)->vec3f{
     return diffuse_with_center(source,uv,size,textureSampleLevel(source,bilinear,uv,0.).rgb);
 }
-// Only the shuttered camera has a wide aperture. Gather the linear
-// radiance of a finite disk of rays. A foreground sitter can never be
-// borrowed by the background, even along a narrow silhouette.
-fn circle_of_confusion(uv:vec2f, p:vec3f, centre:vec3f, distance:f32)->vec3f {
-    let depth=(camera.vp*vec4f(p,1.)).w;
-    let blur=saturate(1.-(distance+.35)/max(.1,depth));
-    if blur<.012 {return centre;}
-    // During Ultra multi-frame physical aperture accumulation, shrink the
-    // post-DOF kernel so it smoothly bridges between physical lens rays
-    // without double-blurring the optical bokeh.
-    let pupil_scale=select(.0135,.0040,settings.stock.w>.5);
-    let pupil=vec2f(camera.screen.y/camera.screen.x,1.)*pupil_scale*blur;
-    let z_min=distance+.35;
-    let start=noise(floor(uv*camera.screen.xy))*6.283185;
+// Gather the light that a lens spreads over a disk, for what lies beyond the
+// thing in focus. `near` is where the blur begins, in metres. A foreground
+// sitter can never be borrowed by the background, even along a silhouette.
+fn circle_of_confusion(uv:vec2f,centre:vec3f,near:f32,reach:f32,count:u32)->vec3f {
+    let size=vec2f(textureDimensions(surfaces));
+    let lens=vec2f(camera.inv[2].w,camera.inv[3].w);
+    let last=size-1.;
+    let here=saturate(1.-near*(lens.x*textureLoad(surfaces,vec2i(clamp(uv*size,vec2f(0.),last)),0)+lens.y));
+    let radius=reach*here;
+    if radius*size.y<.8 {return centre;}
+    let pupil=vec2f(size.y/size.x,1.)*radius;
+    let start=noise(floor(uv*size))*6.283185;
     var sample=vec2f(cos(start),sin(start));
     let spiral=mat2x2f(vec2f(-.737369,.67549),vec2f(-.67549,-.737369));
     var total=vec4f(centre,1.);
-    for(var i=0u;i<52u;i++){
-        let q=uv+pupil*sample*sqrt((f32(i)+.5)/52.);
-        let z=(camera.vp*vec4f(point(q),1.)).w;
-        let valid=smoothstep(z_min,z_min+.15,z);
+    for(var i=0u;i<count;i++){
+        let out=sqrt((f32(i)+.5)/f32(count));
+        let q=uv+pupil*sample*out;
+        let there=1.-near*(lens.x*textureLoad(surfaces,vec2i(clamp(q*size,vec2f(0.),last)),0)+lens.y);
+        // Only what is itself spread this wide reaches here.
+        let valid=smoothstep(.55*out,out,there/here)*step(.004,there);
         total+=vec4f(tap(q),1.)*valid;
         sample=spiral*sample;
     }
-    return mix(centre,total.rgb/total.a,smoothstep(.012,.107,blur));
+    return mix(centre,total.rgb/total.a,smoothstep(.8,2.4,radius*size.y));
+}
+// The toe of a print. Real shadows in a lit room end in black, not in grey.
+fn deepen(x:vec3f)->vec3f {
+    let y=luma(x);
+    return x*((y+.0009)/(y+.0085));
 }
 fn print_film(c:vec3f)->vec3f {
     let t=max(vec3f(0.),c-.0023);
-    let x=t*(1.12*t+.137)/(t*(1.055*t+.604)+.125);
+    let x=deepen(t*(1.12*t+.137)/(t*(1.055*t+.604)+.125));
     // A restrained blue toe and warm shoulder.
     let lx=luma(x);
     let toe=1.-smoothstep(.008,.34,lx);
@@ -518,7 +559,7 @@ fn print_film_ultra(c:vec3f)->vec3f {
     let base=max(vec3f(0.),c-.0020);
     let t=max(vec3f(0.),AGX_INSET*base);
     let x_in=t*(1.10*t+.137)/(t*(1.032*t+.608)+.125);
-    let x=max(vec3f(0.),AGX_OUTSET*x_in);
+    let x=deepen(max(vec3f(0.),AGX_OUTSET*x_in));
     let lx=luma(x);
     let toe=1.-smoothstep(.008,.34,lx);
     let shade=vec3f(.0,.00074,.0023)*toe;
@@ -693,10 +734,18 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     let need_flux=camera.flux.x>.0 && exposure.z<=0.;
     let need_coc=exposure.z>0.;
     var world_p=vec3f(0.);
-    if air_gain>0. || need_flux || need_coc {
+    if air_gain>0. || need_flux {
         world_p=point(uv);
     }
-    if need_coc {image=circle_of_confusion(uv,world_p,image,exposure.z);}
+    let reading=textureLoad(metered,vec2i(0),0);
+    if need_coc {
+        // The Ultra camera already moves over a real pupil between exposures.
+        image=circle_of_confusion(uv,image,exposure.z+.35,select(.0135,.0040,settings.stock.w>.5),52u);
+    }else if reading.z>0. {
+        // An eye at a wide aperture. It shows up close, and not across a room.
+        let near=1.15/reading.z+.12;
+        image=circle_of_confusion(uv,image,near,min(.017,.0088/near),26u);
+    }
     // room_air is traced at half resolution; upsample with depth-aware
     // cross-bilateral weights so silhouettes stay free of AO halos and haze bleed.
     let atmosphere=clear_edges(uv);
@@ -705,7 +754,8 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     // velvet, wood, marble and skin crevices bounce warm surface pigment.
     let base_peak=max(image.r,max(image.g,image.b));
     let emissive_mask=1.-smoothstep(.55,1.15,base_peak);
-    let ao_vis=mix(1.,atmosphere.a,emissive_mask);
+    // Rays already darken corners and contacts. Keep only their finest part.
+    let ao_vis=mix(1.,atmosphere.a,emissive_mask*(1.-.55*camera.mood.z));
     let ao_albedo=clamp(image,vec3f(0.),vec3f(1.));
     let ao_a=ao_albedo*2.0404-.3324;
     let ao_b=ao_albedo*-4.7951+.6417;
@@ -723,8 +773,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         x=refraction(x,uv,world_p,glow,bloom);
     }
     // Meet a dark room most of the way, and leave it darker than a lit one.
-    let reading=textureLoad(metered,vec2i(0),0).x;
-    x*=clamp(.92*exp2(.50*(-3.5-reading)),.55,2.3)*(1.-.46*radial);
+    x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,2.3)*(1.-.46*radial));
     let graded=response(x);
     if ultra {
         x=print_film_ultra(graded);

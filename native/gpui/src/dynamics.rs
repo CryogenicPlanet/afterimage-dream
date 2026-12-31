@@ -387,6 +387,8 @@ pub struct Dynamics {
     fixed: Vec<i32>,
     characters: characters::CharacterProxies,
     grip: Option<carry::Grip>,
+    /// The last body to leave the player's hands, and when.
+    pub(crate) thrown: Option<(i32, f32)>,
     pub stands: Vec<Stand>,
     pub bodies: Vec<Loose>,
     custom_loose: usize,
@@ -417,6 +419,7 @@ impl Dynamics {
             fixed: vec![],
             characters: Default::default(),
             grip: None,
+            thrown: None,
             stands: vec![],
             bodies,
             custom_loose: 0,
@@ -695,34 +698,29 @@ impl Dynamics {
             return;
         }
         for c in &raw[..n] {
-            let Some(a) = self
-                .bodies
-                .iter()
-                .find(|b| b.id == c.handle_a)
-                .and_then(|b| b.custom.as_ref())
-            else {
+            let Some(body) = self.bodies.iter().find(|b| b.id == c.handle_a) else {
                 continue;
             };
-            let (material, damped, effective_mass) = if c.kind_b == CONTACT_KIND_LOOSE {
-                let Some(b) = self
-                    .bodies
-                    .iter()
-                    .find(|b| b.id == c.handle_b)
-                    .and_then(|b| b.custom.as_ref())
-                else {
-                    continue;
-                };
-                (
-                    a.acoustic.combine(b.acoustic),
-                    a.damped && b.damped,
-                    (a.mass * b.mass) / (a.mass + b.mass).max(1e-4),
-                )
-            } else {
-                (
-                    a.acoustic,
-                    a.damped || c.kind_b == CONTACT_KIND_ACTOR,
-                    a.mass,
-                )
+            let (material, damped, effective_mass) = match (&body.custom, c.kind_b) {
+                (Some(a), CONTACT_KIND_LOOSE) => {
+                    let Some(b) = self
+                        .bodies
+                        .iter()
+                        .find(|b| b.id == c.handle_b)
+                        .and_then(|b| b.custom.as_ref())
+                    else {
+                        continue;
+                    };
+                    (
+                        a.acoustic.combine(b.acoustic),
+                        a.damped && b.damped,
+                        (a.mass * b.mass) / (a.mass + b.mass).max(1e-4),
+                    )
+                }
+                (Some(a), kind) => (a.acoustic, a.damped || kind == CONTACT_KIND_ACTOR, a.mass),
+                // A wrapped gift is heard only by whoever it lands on.
+                (None, CONTACT_KIND_ACTOR) => (Default::default(), true, body.geometry().3),
+                (None, _) => continue,
             };
             let pos = Vec3::from(c.pos);
             if !pos.is_finite() || !c.normal_speed.is_finite() || !c.impulse.is_finite() {
@@ -777,7 +775,7 @@ impl Dynamics {
         for b in &mut self.bodies {
             b.pose = self.engine.pose(b.id);
         }
-        if self.custom_loose > 0 {
+        if self.custom_loose > 0 || self.thrown.is_some() {
             self.collect_impacts(time);
         }
         for s in &mut self.stands {

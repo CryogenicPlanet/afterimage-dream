@@ -397,17 +397,17 @@ impl Horizon {
         self.key = Some((seed, site, recipe.clone()));
         // Overlap panorama extension and water-column baking; both only read
         // the immutable Vista.
-        let (((mut land, land_chunks), river, river_bounds), water_cols) = rayon::join(
+        let (((land, land_chunks), river, river_bounds, outskirts), water_cols) = rayon::join(
             || {
                 let (mut land, river) = vista.panorama(seed, recipe);
+                let outskirts = vista.outskirts(seed, recipe, &land);
                 let chunks = chunk_land(&mut land);
                 let river_bounds = reflections::river_bounds(&river, recipe.waves);
-                ((land, chunks), river, river_bounds)
+                ((land, chunks), river, river_bounds, outskirts)
             },
             || (!vista.water.parts.is_empty()).then(|| water::columns(vista)),
         );
         self.land_chunks = land_chunks;
-        let _ = &mut land;
         self.water_cols = water_cols.map(|cols| {
             water::upload(q, table, &cols);
             cols.into_boxed_slice()
@@ -534,6 +534,7 @@ impl Horizon {
                 i.motion,
             );
         }
+        furnish(&outskirts, recipe, &mut objects);
         self.far_plants.clear();
         for (id, group) in trees.into_iter().enumerate() {
             if group.is_empty() {
@@ -831,7 +832,9 @@ impl Horizon {
                     continue;
                 }
                 let first = self.draws.scratch[range.start as usize];
-                if visibility::vegetation(&first) && first.params[1] >= 2. {
+                if visibility::vegetation(&first)
+                    && matches!(first.params[1].round_ties_even() as u32, 2..=4)
+                {
                     continue;
                 }
             }
@@ -926,11 +929,76 @@ impl LandscapePass {
     }
 }
 
+/// Motion tag for a cabin that shuttles along the other three components.
+/// Matches SHUTTLE in hotel.wgsl.
+const SHUTTLE: f32 = -5.;
+
+/// The far hillsides. Birds and cabins move in the vertex shader and cast no
+/// shadow, so they never make the valley's shadow map a moving one.
+fn furnish(o: &vista::Outskirts, recipe: &Landscape, objects: &mut Batch) {
+    let row = |transform, tint, params, motion| Instance {
+        transform,
+        tint,
+        params,
+        motion,
+    };
+    let solid = [0., 0., 0., 60.];
+    let lamp = [0., 0., 0., 39.];
+    let warm = rgb(recipe.lights);
+    objects.repeated(
+        vista::spruce(),
+        (o.spruces.iter())
+            .map(|&(m, r)| row(m, rgb(recipe.leaves), [0., 5., r, 37.], [0.; 4]))
+            .collect(),
+    );
+    let [body, panes] = vista::farmhouse();
+    let still = |m: &(Mat4, f32), tint, params| row(m.0, tint, params, [0.; 4]);
+    objects.repeated(
+        body,
+        o.houses.iter().map(|h| still(h, [1.; 4], solid)).collect(),
+    );
+    let lit = o.houses.iter().filter(|h| h.1 > 0.);
+    // A pane is dimmer than a bare bulb.
+    let pane = warm.map(|c| c * 0.62);
+    objects.repeated(panes, lit.map(|h| still(h, pane, lamp)).collect());
+    for &(p, size) in &o.lamps {
+        let m = Mat4::from_translation(p) * Mat4::from_scale(glam::Vec3::splat(0.34 * size));
+        objects.moving(Shape::Block, m, Paint(warm, lamp), [0.; 4]);
+    }
+    let iron = rgb(0x1c1a20);
+    for &m in o.pylons.iter().chain(&o.cable) {
+        objects.moving(Shape::Block, m, Paint(iron, solid), [0.; 4]);
+    }
+    let [shell, glow] = vista::gondola();
+    let cabins = |tint, params| {
+        (o.cabins.iter())
+            .map(|c| {
+                let along = c.travel;
+                let m = Mat4::from_scale_rotation_translation(
+                    glam::Vec3::splat(c.size),
+                    glam::Quat::from_rotation_y(along.x.atan2(along.z)),
+                    c.base,
+                );
+                row(m, tint, params, along.extend(SHUTTLE).into())
+            })
+            .collect()
+    };
+    objects.repeated(shell, cabins([1.; 4], solid));
+    objects.repeated(glow, cabins(pane, lamp));
+    objects.repeated(
+        vista::bird(),
+        o.birds
+            .iter()
+            .map(|&(m, motion)| row(m, [1.; 4], solid, motion))
+            .collect(),
+    );
+}
+
 // Match building() and horizonColour(). A painted landmark always forces
 // style 60. Other negative modes inherit a finish from individual vertices.
 fn landscape_finish(i: &Instance) -> bool {
     let [kind, _, _, style] = i.params;
-    i.motion[3] >= 0.
+    (i.motion[3] >= 0. || i.motion[3] == SHUTTLE)
         && (style == 60.
             || (kind >= 0.
                 && style.fract() == 0.

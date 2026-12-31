@@ -6,7 +6,7 @@ use crate::{
 use wgpu::*;
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
-pub const STRIDE: TextureFormat = TextureFormat::Rg16Float;
+pub const STRIDE: TextureFormat = TextureFormat::Rgba16Float;
 pub const VALLEY_DEPTH: TextureFormat = TextureFormat::Depth16Unorm;
 pub const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 
@@ -49,6 +49,7 @@ pub struct Pipelines {
     pub room_depth_solid: RenderPipeline,
     pub skin_depth: RenderPipeline,
     pub skin_stride: RenderPipeline,
+    pub gloss: RenderPipeline,
     pub temporal: BindGroupLayout,
     pub settle: RenderPipeline,
     pub clipped: [RenderPipeline; 2],
@@ -56,6 +57,7 @@ pub struct Pipelines {
     pub core_clipped_wall: [RenderPipeline; 2],
     pub threshold: RenderPipeline,
     pub skin: [RenderPipeline; 2],
+    pub wisps: [RenderPipeline; 2],
     pub alpha: [RenderPipeline; 2],
     pub core_alpha: [RenderPipeline; 2],
     pub optical_alpha: [RenderPipeline; 2],
@@ -83,7 +85,7 @@ pub struct Pipelines {
     pub post_hdr: RenderPipeline,
     pub ultra_rcas: RenderPipeline,
 }
-fn layout(d: &Device, name: &str, bindings: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
+pub fn layout(d: &Device, name: &str, bindings: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
     layout_from(d, name, bindings, 0)
 }
 fn layout_from(
@@ -213,6 +215,15 @@ impl Pipelines {
                 sampled,
                 (ShaderStages::FRAGMENT, storage.1),
                 uniform,
+                (
+                    ShaderStages::FRAGMENT,
+                    BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
+                sampled,
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);
@@ -223,11 +234,11 @@ impl Pipelines {
             3,
         );
         // The starburst vertex stage reads both the reduced light and its HDR source;
-        // the compute light meter reads hdr (binding 0) and camera (binding 3).
+        // the compute light meter reads hdr (binding 0), camera (binding 3) and depth (binding 5).
         let light = (ShaderStages::VERTEX_FRAGMENT, sampled.1);
         let meter_hdr = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, sampled.1);
         let meter_cam = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, uniform.1);
-        let film_depth = (ShaderStages::VERTEX_FRAGMENT, depth.1);
+        let film_depth = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, depth.1);
         let film = layout(
             d,
             "Negative",
@@ -280,9 +291,19 @@ impl Pipelines {
                 concat!(
                     include_str!("frame.wgsl"),
                     "\n",
+                    include_str!("harmonics.wgsl"),
+                    "\n",
                     include_str!("practicals.wgsl"),
                     "\n",
+                    include_str!("flora.wgsl"),
+                    "\n",
                     include_str!("hotel.wgsl"),
+                    "\n",
+                    include_str!("stonework.wgsl"),
+                    "\n",
+                    include_str!("joinery.wgsl"),
+                    "\n",
+                    include_str!("people.wgsl"),
                     "\n",
                     include_str!("rime.wgsl"),
                     "\n",
@@ -430,7 +451,7 @@ impl Pipelines {
             let color_target = [Some(ColorTargetState {
                 format: if finish {
                     output
-                } else if fs == "clothStride" {
+                } else if matches!(fs, "clothStride" | "roomGloss") {
                     STRIDE
                 } else if matches!(
                     fs,
@@ -619,13 +640,27 @@ impl Pipelines {
                 },
             )
         };
-        let costumes = || lit_core("person", "clothPixel", &wardrobe, &actors, None, true);
+        let costumes = || {
+            rayon::join(
+                || lit_core("person", "clothPixel", &wardrobe, &actors, None, true),
+                || {
+                    lit_core(
+                        "person",
+                        "wispPixel",
+                        &wardrobe,
+                        &actors,
+                        Some(ALPHA_KEEP),
+                        false,
+                    )
+                },
+            )
+        };
         let (
             (
                 (opaque, (covered, clipped)),
                 ((core_covered, core_wall), (core_clipped, core_clipped_wall)),
             ),
-            ((alpha, (core_alpha, optical_alpha)), (skin, (landscape, open_landscape))),
+            ((alpha, (core_alpha, optical_alpha)), ((skin, wisps), (landscape, open_landscape))),
         ) = rayon::join(rooms, || {
             rayon::join(translucent, || rayon::join(costumes, landscape))
         });
@@ -680,6 +715,7 @@ impl Pipelines {
             false,
         );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
+        let gloss = new("building", "roomGloss", &walls, &buildings, None, false);
         let skin_stride = new(
             "personStride",
             "clothStride",
@@ -816,6 +852,7 @@ impl Pipelines {
             room_depth_solid,
             skin_depth,
             skin_stride,
+            gloss,
             temporal,
             settle,
             clipped,
@@ -827,6 +864,7 @@ impl Pipelines {
             optical_alpha,
             spillway,
             skin,
+            wisps,
             sky,
             particles,
             grains,

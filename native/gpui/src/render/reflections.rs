@@ -322,9 +322,17 @@ pub(super) fn simplify_skin(
             continue;
         }
         let slice = &indices[range.start as usize..range.end as usize];
-        let step = if is_hair { 0.016_f32 } else { 0.026_f32 };
+        if is_hair {
+            // Procedural hair locks encode strand tangents and widths per vertex
+            // in unordered ribbons; keep a thinned prefix instead of clustering.
+            let keep = ((slice.len() / 3) as f32 * 0.25) as usize * 3;
+            out.extend_from_slice(&slice[..keep]);
+            ranges.push(start..out.len() as u32);
+            continue;
+        }
+        let step = 0.026_f32;
         let inv = 1. / step;
-        let uv_bins = if is_hair { 8. } else { 6. };
+        let uv_bins = 6.;
         let tris = slice.as_chunks::<3>().0;
         seen.fill(false);
         let mut cells: HashMap<(u8, i32, i32, i32, u8, u8), (Vec3, u32, Vec<u16>)> =

@@ -118,6 +118,13 @@ impl Frustum {
         }
     }
 
+    /// Which stand-in replaces detail of this radius (w) at this place.
+    fn stand_in(&self, at: Vec4) -> usize {
+        let depth = self.w_plane.dot(at.truncate().extend(1.)).max(0.01);
+        let pixels = self.focal_pixels * at.w / depth;
+        usize::from(pixels < 42.) + usize::from(pixels < 15.)
+    }
+
     /// Positive beyond the depth at which a face-on feature spans one pixel.
     pub(super) fn detail_plane(&self, metres: f32) -> Vec4 {
         self.w_plane - Vec4::W * (metres * self.focal_pixels)
@@ -334,6 +341,13 @@ impl Pieces {
     }
 }
 
+/// Coarser versions of a whole mesh, stored after it in the index buffer.
+#[derive(Clone, Default)]
+pub(super) struct StandIns {
+    pub feature: f32,
+    pub levels: Vec<Range<u32>>,
+}
+
 #[derive(Clone)]
 struct Span {
     indices: Range<u32>,
@@ -341,6 +355,39 @@ struct Span {
     bounds: Option<Bounds>,
     mid_extent: f32,
     emissive: bool,
+    coarse: Option<Coarse>,
+}
+
+/// Where to judge the size of the detail (w is its radius), the extent of the
+/// complete row and the index ranges that may replace it.
+#[derive(Clone)]
+struct Coarse {
+    at: Vec4,
+    whole: Option<Bounds>,
+    levels: std::sync::Arc<[Range<u32>]>,
+}
+impl Span {
+    /// The visible index range and effective bounds for this view, if any.
+    /// Every stand-in covers all the pieces of a long mesh, so only the first
+    /// piece draws it.
+    fn seen_bounds(&self, view: &Frustum) -> Option<(Range<u32>, Option<Bounds>)> {
+        let level = self
+            .coarse
+            .as_ref()
+            .map_or(0, |c| view.stand_in(c.at).min(c.levels.len()));
+        let (indices, bounds) = match &self.coarse {
+            Some(c) if level > 0 => {
+                if self.indices.start > 0 {
+                    return None;
+                }
+                (&c.levels[level - 1], c.whole)
+            }
+            _ => (&self.indices, self.bounds),
+        };
+        bounds
+            .is_none_or(|b| view.sees(b))
+            .then(|| (indices.clone(), bounds))
+    }
 }
 
 #[derive(Default)]
@@ -373,7 +420,15 @@ impl Groups {
         let first = self.spans.len();
         let stride = Pieces::stride(n);
         // Keep tiny neighboring trims together. Never reorder even duplicates.
-        let group = (3 * 960 / n).clamp(1, 8) as usize;
+        // Rows with stand-ins pick their own, and equal picks merge again.
+        let alone = !mesh.stand_ins.levels.is_empty();
+        let group = if alone {
+            1
+        } else {
+            (3 * 960 / n).clamp(1, 8) as usize
+        };
+        let levels: Option<std::sync::Arc<[_]>> =
+            alone.then(|| mesh.stand_ins.levels.clone().into());
         let mut base = start;
         let key_emissive = matches!(
             key,
@@ -383,6 +438,15 @@ impl Groups {
             let end = base + chunk.len() as u32;
             let emissive =
                 pieces.emissive || key_emissive || chunk.iter().any(|i| emissive_style(i.params));
+            let coarse = |whole| {
+                let m = chunk[0].transform;
+                let size = mesh.stand_ins.feature * m.x_axis.truncate().length();
+                levels.clone().map(|levels| Coarse {
+                    at: m.w_axis.truncate().extend(size),
+                    whole,
+                    levels,
+                })
+            };
             // Leave shader-driven water, articulated motion, spinning pieces,
             // comb-pinned veils, fire and swaying stands unculled.
             if pieces.local.is_empty()
@@ -400,8 +464,13 @@ impl Groups {
                     bounds: None,
                     mid_extent: f32::INFINITY,
                     emissive,
+                    coarse: coarse(None),
                 });
             } else {
+                let placed = |piece: &Bounds| {
+                    Bounds::enclosing(chunk.iter().map(|i| piece.transformed(i.transform)))
+                };
+                let coarse = coarse(Some(Bounds::enclosing(pieces.local.iter().map(placed))));
                 for (j, piece) in pieces.local.iter().enumerate() {
                     let a = j as u32 * stride;
                     let mut mid_extent = 0_f32;
@@ -420,6 +489,7 @@ impl Groups {
                         bounds: Some(bounds),
                         mid_extent,
                         emissive,
+                        coarse: coarse.clone(),
                     });
                 }
             }
@@ -498,6 +568,29 @@ impl Groups {
         }
     }
 
+    fn span_visible(
+        span: &Span,
+        view: &Frustum,
+        floor: Option<FloorFilter>,
+        opaque: bool,
+    ) -> Option<(Range<u32>, Option<Bounds>)> {
+        let (indices, bounds) = span.seen_bounds(view)?;
+        if let (Some(f), Some(b)) = (floor, bounds) {
+            if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.025 {
+                return None;
+            }
+            if !span.emissive && f.min_px > 0. {
+                let min_w = (view.w_plane.dot(b.center.extend(1.))
+                    - view.w_plane.truncate().abs().dot(b.extent))
+                .max(0.1);
+                if 2. * span.mid_extent * view.focal_pixels < f.min_px * min_w {
+                    return None;
+                }
+            }
+        }
+        Some((indices, bounds))
+    }
+
     fn visible_with_clip(
         &self,
         index: usize,
@@ -508,22 +601,22 @@ impl Groups {
         let mut run: Option<(Range<u32>, Range<u32>, bool)> = None;
         let no_clip = view.planes[6] == Vec4::W;
         for span in &self.spans[self.draws[index].clone()] {
-            if Self::span_culled(span, view, floor, true) {
+            let Some((indices, bounds)) = Self::span_visible(span, view, floor, true) else {
                 continue;
-            }
-            let solid = no_clip || span.bounds.is_some_and(|b| view.strictly_inside_clip(b));
+            };
+            let solid = no_clip || bounds.is_some_and(|b| view.strictly_inside_clip(b));
             if let Some((i, rows, s)) = &mut run {
-                if *s == solid && *i == span.indices && rows.end == span.rows.start {
+                if *s == solid && *i == indices && rows.end == span.rows.start {
                     rows.end = span.rows.end;
                     continue;
                 }
-                if *s == solid && *rows == span.rows && i.end == span.indices.start {
-                    i.end = span.indices.end;
+                if *s == solid && *rows == span.rows && i.end == indices.start {
+                    i.end = indices.end;
                     continue;
                 }
                 submit(i.clone(), rows.clone(), *s);
             }
-            run = Some((span.indices.clone(), span.rows.clone(), solid));
+            run = Some((indices, span.rows.clone(), solid));
         }
         if let Some((i, rows, s)) = run {
             submit(i, rows, s);
@@ -540,21 +633,21 @@ impl Groups {
     ) {
         let mut run: Option<(Range<u32>, Range<u32>)> = None;
         for span in &self.spans[self.draws[index].clone()] {
-            if Self::span_culled(span, view, floor, opaque) {
+            let Some((indices, _)) = Self::span_visible(span, view, floor, opaque) else {
                 continue;
-            }
+            };
             if let Some((i, rows)) = &mut run {
-                if *i == span.indices && rows.end == span.rows.start {
+                if *i == indices && rows.end == span.rows.start {
                     rows.end = span.rows.end;
                     continue;
                 }
-                if *rows == span.rows && i.end == span.indices.start {
-                    i.end = span.indices.end;
+                if *rows == span.rows && i.end == indices.start {
+                    i.end = indices.end;
                     continue;
                 }
                 submit(i.clone(), rows.clone());
             }
-            run = Some((span.indices.clone(), span.rows.clone()));
+            run = Some((indices, span.rows.clone()));
         }
         if let Some((i, rows)) = run {
             submit(i, rows)
@@ -1053,12 +1146,42 @@ mod tests {
                 bounds,
                 mid_extent: 1.,
                 emissive: false,
+                coarse: None,
             });
         }
         groups.draws.push(0..5);
         let mut runs = Vec::new();
         groups.visible(0, &Frustum::new(&camera(), None), |i, r| runs.push((i, r)));
         assert_eq!(runs, [(0..6, 0..1), (9..15, 0..1)]);
+    }
+
+    #[test]
+    fn far_rows_draw_one_whole_stand_in_instead_of_their_pieces() {
+        let mut groups = Groups::default();
+        for z in [-1., -30.] {
+            let at = vec3(0., 0., z);
+            let coarse = Coarse {
+                at: at.extend(0.1),
+                whole: Some(point(at)),
+                levels: vec![6..9, 9..10].into(),
+            };
+            for indices in [0..3, 3..6] {
+                groups.spans.push(Span {
+                    indices,
+                    rows: 0..1,
+                    bounds: Some(point(at)),
+                    mid_extent: 1.,
+                    emissive: false,
+                    coarse: Some(coarse.clone()),
+                });
+            }
+        }
+        groups.draws.push(0..4);
+        let mut frame = camera();
+        frame.screen[2] = 1.77;
+        let mut runs = Vec::new();
+        groups.visible(0, &Frustum::new(&frame, None), |i, r| runs.push((i, r)));
+        assert_eq!(runs, [(0..6, 0..1), (9..10, 0..1)]);
     }
 
     #[test]
