@@ -222,6 +222,7 @@ pub fn material_id(name: &str) -> u32 {
         "handwriting" => 57,
         "car shadow" => 58,
         "ribbon" => 59,
+        "bread" => 60,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,

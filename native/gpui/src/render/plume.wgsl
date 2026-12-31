@@ -98,19 +98,23 @@ fn scorchPixel(v: Varying, dp: vec3f, dq: vec3f) -> vec4f {
 
     // 4. Ragged, discontinuous glowing ember thread creeping along the active
     // scorch rim plus sparse smoldering pinholes inside the matte black wool.
-    let t = f.eye_time.w;
-    let draft = fibres(xz * 6.8 - vec2f(t * 0.72, t * 0.44)) * 0.65
-        + fibres(xz * 17.5 + vec2f(t * 0.38, -t * 0.91)) * 0.35;
-    let rim_band = abs(char_v - 0.34 - 0.13 * (m0 - 0.5) - 0.08 * (m1 - 0.5));
-    let rim_coal = (1. - smoothstep(0.006, 0.072, rim_band))
-        * smoothstep(0.05, 0.28, heat)
-        * smoothstep(0.32, 0.78, m2 * 0.64 + draft * 0.56);
-    let bed_specks = smoothstep(0.60, 0.90, m2 * 0.52 + m3 * 0.26 + draft * 0.48)
-        * smoothstep(0.32, 0.78, char_v);
-    let bed_coal = smoothstep(0.26, 0.80, heat) * bed_specks * 0.42;
-    let coal = rim_coal * 1.30 + bed_coal * 0.75;
-    let coal_temp = saturate(0.10 + 0.46 * rim_coal + 0.26 * bed_coal + 0.14 * draft);
-    let ember_emit = fire_blackbody(coal_temp) * coal;
+    var rim_coal = 0.;
+    var ember_emit = vec3f(0.);
+    if heat > 0.045 {
+        let t = f.eye_time.w;
+        let draft = fibres(xz * 6.8 - vec2f(t * 0.72, t * 0.44)) * 0.65
+            + fibres(xz * 17.5 + vec2f(t * 0.38, -t * 0.91)) * 0.35;
+        let rim_band = abs(char_v - 0.34 - 0.13 * (m0 - 0.5) - 0.08 * (m1 - 0.5));
+        rim_coal = (1. - smoothstep(0.006, 0.072, rim_band))
+            * smoothstep(0.05, 0.28, heat)
+            * smoothstep(0.32, 0.78, m2 * 0.64 + draft * 0.56);
+        let bed_specks = smoothstep(0.60, 0.90, m2 * 0.52 + m3 * 0.26 + draft * 0.48)
+            * smoothstep(0.32, 0.78, char_v);
+        let bed_coal = smoothstep(0.26, 0.80, heat) * bed_specks * 0.42;
+        let coal = rim_coal * 1.30 + bed_coal * 0.75;
+        let coal_temp = saturate(0.10 + 0.46 * rim_coal + 0.26 * bed_coal + 0.14 * draft);
+        ember_emit = fire_blackbody(coal_temp) * coal;
+    }
 
     // Soft smoky feather into the unburned carpet pile (no hard puddle border).
     let singe_a = smoothstep(0.04, 0.48, char_v);
@@ -151,12 +155,12 @@ fn plumeVertex(pos: vec3f, uv: vec2f, m: mat4x4f, tint: vec4f, params: vec4f, mo
                 let h_col = max(0., vol_c.y - center.y);
                 let lean = smoke_lean(h_col);
                 vol_c = vec3f(center.x + lean.x, vol_c.y, center.z + lean.y);
-                radii = vec3f(max(0.55, radii.x * 0.92), radii.y * 1.50, max(0.55, radii.z * 0.92));
+                radii = vec3f(max(0.46, radii.x * 0.74), radii.y * 1.24, max(0.46, radii.z * 0.74));
             } else if aspect > -2.5 {
                 // Press the ceiling layer flat against the ballroom coffers (y ≈ 7.66 m).
                 let lean = smoke_lean(max(0., 7.28 - center.y));
-                vol_c = vec3f(center.x + lean.x, 7.24, center.z + lean.y);
-                radii = vec3f(radii.x * 1.65, min(radii.y, 0.62), radii.z * 1.65);
+                vol_c = vec3f(center.x + lean.x, 7.28, center.z + lean.y);
+                radii = vec3f(radii.x * 1.32, min(radii.y, 0.56), radii.z * 1.32);
             }
             let to_c = vol_c - f.eye_time.xyz;
             let dist = length(to_c);
@@ -353,9 +357,23 @@ fn fireSmoke(v: Varying) -> vec4f {
     }
 
     let is_ceiling = mode < -1.5;
+    if is_ceiling {
+        // Analytically clip the ray to the thin ceiling smoke slab [6.72, 7.66] m.
+        if abs(rd.y) > 1e-5 {
+            let ty0 = (6.72 - ro.y) / rd.y;
+            let ty1 = (7.66 - ro.y) / rd.y;
+            t0 = max(t0, min(ty0, ty1));
+            t1 = min(t1, max(ty0, ty1));
+        } else if ro.y < 6.72 || ro.y > 7.66 {
+            discard;
+        }
+        if t1 <= t0 + 0.01 {
+            discard;
+        }
+    }
     let steps = select(
         3,
-        select(4, 5, ultra_tier() && dist < 15.),
+        select(3, 4, !is_ceiling && ultra_tier() && dist < 15.),
         f.scene.z < 0.5,
     );
     let dt = (t1 - t0) / f32(steps);

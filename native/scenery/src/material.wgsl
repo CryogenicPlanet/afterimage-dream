@@ -113,13 +113,15 @@ fn petal_tissue(uv:vec2f,base:vec3f,outer:bool)->Tissue {
     let shade=.13+.87*shelter;
     body*=shade/(1.-min(tone,vec3f(.88))*(1.-shade))*(1.+.20*cloud);
     body=mix(body,body*hue*vec3f(.94,.88,.89),.10*vein);
-    // The margin is thinner and paler, and on a few petals it dries first.
-    let margin=max(smoothstep(.80,1.,reach),smoothstep(.84,1.,abs(s))*reach);
+    // Toward the margin the tissue thins to a cell or two and lets the light
+    // through, unevenly. On a few petals it dries first.
+    let frayed=.16*(fibres(at*vec2f(17.,2.))-.5);
+    let margin=max(smoothstep(.72,1.,reach+frayed),smoothstep(.78,1.,abs(s)+frayed)*reach);
     let dry=smoothstep(.93,1.,margin)*smoothstep(.60,.84,fibres(at*vec2f(19.,3.)))*step(.62,own.z);
-    body=mix(body,mix(vec3f(peak),tone,.5),.30*margin);
+    body=mix(body,mix(vec3f(peak),tone,.7),.16*margin);
     body=mix(body,vec3f(.30,.185,.09)*(.3+peak),.45*dry);
     if outer {body=mix(body,vec3f(dot(body,vec3f(.3,.59,.11)))*vec3f(1.02,1.05,.92),.22);}
-    return Tissue(body,4.6*pleat-.22*vein,shelter*(1.-.15*vein)*(1.+.4*margin),.56);
+    return Tissue(body,4.6*pleat-.22*vein,shelter*(1.-.15*vein)*(1.+1.3*margin),.56);
 }
 fn leaf_tissue(uv:vec2f,base:vec3f,under:bool)->Tissue {
     let s=abs(2.*uv.x-1.);
@@ -257,6 +259,21 @@ fn letter_paper(p:vec3f,base:vec3f)->Worn {
     let handled=smoothstep(.02,.34,fleck(p*13.+4.).w);
     let body=base*(1.+.10*fibre+.10*cloud-.10*speck)*mix(vec3f(1.),vec3f(.90,.82,.68),.3*handled);
     return Worn(body,.00006*fibre+.0004*cloud,.86,0.);
+}
+// U from 2 up is the skin of a loaf, and V how brown it baked. The rest is
+// torn crumb, open where the gas was.
+fn baked_dough(p:vec3f,uv:vec2f,base:vec3f)->Worn {
+    let broad=fleck(p*110.).w;
+    let fine=fleck(p*510.).w;
+    if uv.x>=2. {
+        let bake=saturate(uv.y+.7*broad);
+        let blister=smoothstep(.16,.34,fleck(p*260.+4.).w);
+        let body=base*mix(vec3f(1.65,1.95,2.3),vec3f(.66,.48,.36),bake)*(1.+.30*fine-.25*blister);
+        return Worn(body,.0005*broad+.00016*fine+.00025*blister,mix(.80,.46,bake),0.);
+    }
+    let hole=max(smoothstep(.06,.26,fleck(p*300.+3.*broad).w),.6*smoothstep(.10,.28,fleck(p*730.).w));
+    let body=base*(1.+.22*broad+.16*fine)*mix(vec3f(1.),vec3f(.74,.60,.43),hole);
+    return Worn(body,.0010*broad+.0003*fine-.0010*hole,.95,0.);
 }
 // Distance to a stroke `half` wide that stands between two heights and ends in
 // thin serifs.
@@ -450,6 +467,7 @@ fn surface_tint(id:u32,p:vec3f,uv:vec2f,base:vec3f)->vec3f{
         case 48u:{return grass_tissue(uv,base).pigment;}
         case 52u:{return letter_paper(p,base).pigment;}
         case 49u:{return wrought_iron(p,0.,base).pigment;}
+        case 60u:{return baked_dough(p,uv,base).pigment;}
         case 21u:{
             let pelt=fibres(xz*217.+fibres(xz*52.)*1.4);
             return base*(.69+.21*n+.35*pelt+.12*fibres(xz*12.));

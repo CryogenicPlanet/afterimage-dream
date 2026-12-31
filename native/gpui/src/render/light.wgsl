@@ -151,7 +151,11 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let p=v.p; let eye=f.eye_time.xyz;
     let view=normalize(eye-p);
     var n=n_in;
-    if dot(n,view)<0. && (style==7u || style==9u || style==11u || style==12u || style==22u || style==23u || style>=100u) {n=-n;}
+    // A fold of a dress curves a little past the eye before it shows its inside.
+    // Flipped there, its normal would find no light and draw a black slit.
+    let past=dot(n,view);
+    if past<0. && person && style==23u && dot(v.n,view)>=-.05*length(v.n) {n=normalize(n-past*view);}
+    else if past<0. && (style==7u || style==9u || style==11u || style==12u || style==22u || style==23u || style>=100u) {n=-n;}
     // On skin, diffuse light scatters smoothly beneath the epidermis while
     // pores and fine creases sharpen only the surface oil specular.
     var nd=n;

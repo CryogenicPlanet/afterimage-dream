@@ -121,7 +121,11 @@ impl Petal {
     fn point(&self, rib: &Rib, u: f32, t: f32) -> (V, [f32; 2]) {
         let s = across(u);
         let side = s.abs();
-        let t2 = lip(s, t, self.round, self.notch) * (1. - self.tilt.abs() + self.tilt * s);
+        // No lip is cut clean. It wanders by a hundredth or two of the length.
+        let nibble = 1.5 + (6.1 * s + 2.3 * self.phase).sin() + 0.5 * (11.3 * s - self.phase).sin();
+        let t2 = lip(s, t, self.round, self.notch)
+            * (1. - self.tilt.abs() + self.tilt * s)
+            * (1. - 0.011 * nibble);
         let at = t2 * RIB as f32;
         let i = (at as usize).min(RIB - 1);
         let f = at - i as f32;
@@ -132,15 +136,15 @@ impl Petal {
         let x = s * w;
         let arc = (x / bend).clamp(-2.5, 2.5);
         let lip = ((t2 - 0.45) / 0.55).clamp(0., 1.);
-        // The sides that turn back leave the soft point of a garden rose. All
-        // round the margin the tissue rolls out in a bead that catches light.
+        // The sides that turn back leave the soft point of a garden rose. The
+        // margin itself is too thin for a bead: it only relaxes outward.
         let edge = ((side - 0.45) / 0.55).max(0.);
         let wave = self.ruffle
             * lip
             * ((5.3 * s + self.phase).sin() + 0.6 * (11.7 * s - 2.1 * self.phase).sin());
         let hug = bend * (1. - arc.cos());
-        let rim = ((t.max(side) - 0.82) / 0.18).max(0.);
-        let curl = wave * w - (self.fold * edge * edge * w + 0.028 * rim * rim) * lip;
+        let rim = ((t.max(side) - 0.7) / 0.3).max(0.);
+        let curl = wave * w - (self.fold * edge * edge * w + 0.013 * rim * rim) * lip;
         let d = radial(self.turn);
         let (sin, cos) = lean.sin_cos();
         let p = V::Y.cross(d) * (bend * arc.sin())
@@ -196,7 +200,7 @@ fn rose(m: &mut Model, stage: u8, level: usize) {
             wrap: 1. - 0.28 * spread,
             ruffle: 0.008 + 0.03 * spread * k * rng.span(0.5, 1.4),
             fold: 0.3 * roll * spread * k,
-            round: mix(0.2, 0.42, spread),
+            round: mix(0.3, 0.46, spread),
             notch: 0.03 * spread * rng.unit(),
             tilt: rng.span(-0.05, 0.05),
             phase: rng.span(0., TAU),
@@ -241,8 +245,8 @@ fn peony(m: &mut Model, stage: u8, level: usize) {
             wrap: 0.6,
             ruffle: rng.span(0.03, 0.08),
             fold: 0.12 * roll,
-            round: 0.34,
-            notch: rng.span(-0.03, 0.09).max(0.),
+            round: 0.46,
+            notch: rng.span(-0.03, 0.05).max(0.),
             tilt: rng.span(-0.08, 0.08),
             phase: rng.span(0., TAU),
             hidden: 0.55,
