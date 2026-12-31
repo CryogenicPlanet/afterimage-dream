@@ -477,6 +477,17 @@ impl Body {
         let new = self.steps.saturating_sub(count).min(4);
         (self.steps - new + 1..=self.steps).map(|i| self.trail[i as usize % 4])
     }
+    /// The shoes that came down this tick, with the weight on each. The left
+    /// one's is negative.
+    pub(crate) fn landed(&self) -> impl Iterator<Item = (Shoe, f32)> + '_ {
+        self.tread.into_iter().flat_map(|t| {
+            [-1., 1.]
+                .into_iter()
+                .zip(self.current.shoes)
+                .filter(move |(side, _)| t.landing || t.side == *side)
+                .map(move |(side, shoe)| (shoe, side * t.weight))
+        })
+    }
     /// One half turn a step, shared by the hands.
     pub(crate) fn swing(&self) -> f32 {
         PI * ((self.steps & 1) as f32 + self.phase)

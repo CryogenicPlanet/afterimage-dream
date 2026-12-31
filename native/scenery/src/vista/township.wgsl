@@ -1370,6 +1370,9 @@ fn paved_ground(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
             paved.lit=mix(paved.lit,emb*(1.-f.air.x),wall);
             paved.albedo=mix(paved.albedo,rubble,wall);
         }
+        let soaked=1.-.42*wet_print(trodden(v.intrinsic,pixel),v.intrinsic,pixel);
+        paved.lit*=soaked;
+        paved.albedo*=soaked;
         land=Land(mix(land.lit,paved.lit,path),mix(land.albedo,paved.albedo,path),normalize(mix(land.normal,paved.normal,path)));
     }
     var shaded=under_sky(v,35u,land.lit,land.albedo,land.normal,n);

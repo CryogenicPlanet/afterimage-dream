@@ -1,6 +1,6 @@
 // Filmed weather: optical rain streaks, swaying far veils, splash crowns,
 // raindrop ripples on puddles & river, glass rivulets, gradual wet darkening,
-// tumbling snowflakes, snow settling + footprints, shared gusts, and lightning.
+// tumbling snowflakes, snow settling, shared gusts, and lightning.
 // Every entry point early-outs on uniform scalars so dry weather costs nothing.
 
 // Bit 0 of f.storm[2].y = ballroom ceiling removed; bit 1 = pavilion canopy unfurled.
@@ -191,33 +191,6 @@ fn wet_surface(p:vec3f,n:vec3f,base:vec3f,rough:f32,exposed:f32)->WetCoat {
     let dark=base*mix(vec3f(1.),vec3f(.43,.46,.51),soak*.86);
     let gloss=mix(rough,min(rough,.11+.13*(1.-up)),soak*.88);
     return WetCoat(dark,gloss);
-}
-
-// Snow footprints carved into settled snow: depressed sole/heel oval with a
-// subtle pushed rim around the tread. Zero cost when no footprints exist.
-fn snow_footprint(p:vec2f)->vec2f {
-    if f.prints[0].w<=0. || f.weather.y<=.05 {return vec2f(0.);}
-    var press=0.;
-    var rim=0.;
-    for(var i=0u;i<24u;i++) {
-        let fp=f.prints[i];
-        if fp.w<=0. {break;}
-        let d=p-fp.xy;
-        if dot(d,d)>.12 {continue;}
-        let s=sin(fp.z);
-        let c=cos(fp.z);
-        // Local shoe frame: x across sole, y forward along foot.
-        let q=vec2f(d.x*c-d.y*s,d.x*s+d.y*c);
-        // Forefoot + heel capsule with narrow arch waist.
-        let fore=length((q-vec2f(0.,.055))/vec2f(.054,.082));
-        let heel=length((q-vec2f(0.,-.078))/vec2f(.044,.054));
-        let shoe=min(fore,heel);
-        let dent=(1.-smoothstep(.76,1.04,shoe))*fp.w;
-        let bank=(smoothstep(.88,1.12,shoe)*(1.-smoothstep(1.12,1.52,shoe)))*fp.w;
-        press=max(press,dent);
-        rim=max(rim,bank);
-    }
-    return vec2f(press,rim);
 }
 
 // Settled snow on outdoor ledges, railings, planters, tables, fountain rims,

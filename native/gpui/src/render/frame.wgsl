@@ -78,7 +78,6 @@ struct Frame {
     shoulder:vec4f,     // the same for the arm that holds a tool
     mood:vec4f,         // how far reality has given way, weight of a new light reading, rays traced, lens blur
     storm:array<vec4f,3>, // [wet, rain, gust.xz], [bolt.xyz, flash], [puddle, roof_flags, dark, snow]
-    prints:array<vec4f,24>, // snow footprints [x, z, yaw, depth]
 }
 // How strongly an edit disturbs a point. The change itself stays readable, and
 // the rest of the room stays a photograph. A dive or a global law has no site.

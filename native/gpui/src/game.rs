@@ -26,6 +26,7 @@ mod body;
 mod optics;
 mod poses;
 pub(crate) mod regard;
+pub(crate) mod traces;
 mod unrest;
 pub(crate) use body::{BALL, Body, Footing, Shoe, Stance, slide};
 
@@ -306,6 +307,7 @@ pub struct Game {
     pub guess_at: f32,
     pub hits: u32,
     pub(crate) unrest: unrest::Unrest,
+    pub(crate) traces: traces::Traces,
     // Projections search together, but lose the player behind occluders.
     sighting: Vec2,
     last_seen: f32,
@@ -466,6 +468,7 @@ impl Game {
             guess_at: 0.,
             hits: 0,
             unrest: Default::default(),
+            traces: Default::default(),
             sighting: camera.p,
             last_seen: 0.,
             immune: 0.,
@@ -1602,22 +1605,6 @@ impl Game {
             self.mood.gravity,
             DT,
         );
-        if self.world.snow.cover > 0.08 {
-            let player = (self.excursion.is_none() && self.feet <= 0.08)
-                .then_some((self.camera.p, self.camera.yaw));
-            let people = &self.people;
-            let present = &self.set.present;
-            self.world.snow.record_footprints(
-                player,
-                people.iter().enumerate().map(|(i, a)| {
-                    (
-                        a.motion.pos,
-                        a.motion.yaw,
-                        present[i] && !a.fallen && a.motion.floor <= 0.08,
-                    )
-                }),
-            );
-        }
         if self.step_no.is_multiple_of(2) && !self.hotel.fountains.is_empty() {
             self.water.tick(self.mood.gravity);
         }
@@ -1635,6 +1622,7 @@ impl Game {
         } else {
             self.move_player();
         }
+        self.step_traces();
         if self.step_no.is_multiple_of(4) {
             self.remember_faces();
         }
@@ -1660,6 +1648,7 @@ impl Game {
         self.move_people();
         self.step_reactions();
         self.step_liquid();
+        self.step_guest_prints();
         if !self.people[0].frozen() {
             self.people[0].step_train(DT);
         }
@@ -1753,7 +1742,12 @@ impl Game {
         let mut points = if self.mood.dark {
             vec![]
         } else {
-            self.hotel.bulbs.clone()
+            let out = |b: &crate::stage::LightPoint| {
+                traces::WICK.contains(&b.rgba[3])
+                    && self.traces.snuffed(glam::Vec3::from_slice(&b.pos))
+            };
+            let bulbs = self.hotel.bulbs.iter();
+            bulbs.filter(|b| !out(b)).copied().collect()
         };
         let mut foreground = Batch::default();
         if let (Some(h), Some(v)) = (
@@ -1820,6 +1814,7 @@ impl Game {
             crate::flight::crystallize(&mut foreground, &mut points, camera, frost);
         }
         self.world.fire.draw_marks(&mut foreground, camera);
+        self.draw_aftermath(&mut foreground, dt);
         self.fleet.draw(&mut foreground);
         self.layer_view(&mut foreground, &mut points);
         self.glints(&mut points, time);
@@ -1898,6 +1893,7 @@ impl Game {
             } else {
                 Vec::new()
             },
+            traces: self.traces(dt, wearer.as_ref()),
             wearer,
             show,
             dark: self.mood.dark,

@@ -362,6 +362,19 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         let reach=local.y*local.y;
         p.x+=reach*.053*sin(f.eye_time.w*1.45+p.x*.37+p.z*.72);
         p.z+=reach*.046*sin(f.eye_time.w*1.13+p.z*1.87+p.y*.18);
+        // Low plants. The others are trees.
+        if finish.y==3. || finish.y==4. {p=parted(p);}
+    }
+    if style==118u {p=guttered(p,uv.y,f.eye_time.w);}
+    if style==148u {p=parted(p);}
+    if (style==113u || style==114u) && m[3].y>-.01 && m[3].y<.05 && dot(c0.xyz,c0.xyz)<.004 {
+        p=strewn(p,m[3].xyz,f.eye_time.w);
+    }
+    if style==105u && m[3].y>3. {p=rattled(p,local,f.eye_time.w);}
+    // Tulle lying on the ground.
+    if style==151u {
+        let speed=min(length(draught(p)),5.);
+        p.y+=.012*speed*(.5+.5*sin(7.*f.eye_time.w+9.*local.x+5.*local.z));
     }
     if style==10u {p.x+=.006*sin(11.*f.eye_time.w+p.y*12.+p.z*3.);}
     if style==7u {
@@ -819,12 +832,23 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     } else {
         laid=paving(v,base,dx,dy,f.fabric.y*exposed);
     }
-    let wet=wet_paving(v.p,pixel,exposed,laid.pigment,laid.slope,laid.rough,laid.film,laid.recess);
+    let tread=trodden(v.intrinsic,pixel);
+    let damp=wet_print(tread,v.intrinsic,pixel);
+    laid.film=max(laid.film,damp);
+    laid.rough=mix(laid.rough,.07,damp);
+    var wet=wet_paving(v.p,pixel,exposed,laid.pigment,laid.slope,laid.rough,laid.film,laid.recess);
     let film=wet.film;
     let rough=wet.rough;
     let recess=wet.recess;
     var cover=vec3f(0.);
     if exposed>0. || frost[0].point.w>=0. {cover=driftCover(v.p,pixel,recess,f.weather.y*exposed);}
+    if exposed>0. && cover.x>0. {
+        // Trodden snow is packed, with a rim around it.
+        let pressed=dent(tread,.012,pixel);
+        let left=unfilled(tread);
+        wet.slope+=pressed.slope*(.55*cover.x*left);
+        cover.x*=1.-.58*pressed.floor*left;
+    }
     let snow=cover.x;
     let polish=1.-smoothstep(.07,.70,rough);
     let n=normalize(vec3f(wet.slope.x,1.,wet.slope.y));
@@ -833,7 +857,7 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     surface.params.x=mix(rough,.36+.43*cover.z,snow);
     surface.params.y=laid.metal*(1.-snow);
     let frostColour=vec3f(.44,.58,.82)*(.26+1.02*cover.z)+.08*pigment;
-    let diffuse=mix(pigment*(1.-.45*film),frostColour,snow*.86);
+    let diffuse=mix(pigment*(1.-.45*film),frostColour,snow*.86)*(1.-soot(v.p,n));
     let lit=radiance(surface,n,diffuse,false,false)+vec3f(.24,.59,1.08)*cover.y+vec3f(.48,.62,.86)*wet.glint*.14*(1.-snow);
     if f.scene.z<.5 && f.fabric.z< -1e5 {
         // Without a floor reflection pass (Performance preset), blend an
@@ -1304,7 +1328,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         let coat=interior(v,style,base,n,dp,dq,dlx,dly,plane,on_face(dp,n),on_face(dq,n),coarse(max(length(dp),length(dq))));
         var surface=v;
         surface.params=vec4f(coat.rough,coat.metal,v.params.z,0.);
-        return vec4f(radiance(surface,coat.n,coat.pigment,false,false),v.tint.a);
+        return vec4f(radiance(surface,coat.n,coat.pigment*(1.-soot(v.p,coat.n)),false,false),v.tint.a);
     }
     if style==4u && abs(v.params.y-.1)<.02 {
         return vec4f(fitting_bulb(v,n,base,dp,dq),v.tint.a);
@@ -1495,6 +1519,11 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
             surface.params.x=sc.rough;
             sheen+=sc.shine;
         }
+    }
+    if !optical {
+        let black=1.-soot(v.p,n);
+        base*=black;
+        sheen*=black;
     }
     var lit=vec4f(radiance(surface,n,base,false,worked)*cavity_shade+sheen,surface.tint.a);
     let view_w=normalize(f.eye_time.xyz-v.p);

@@ -370,6 +370,47 @@ pub(crate) fn draw(
     planes.sort_unstable_by(|a, b| depth(b).total_cmp(&depth(a)));
 }
 
+/// The last thread of smoke off a candle that has just gone out.
+pub(crate) fn wisp(b: &mut Batch, wick: Vec3, age: f32, seed: usize) {
+    if !(0.0..6.).contains(&age) {
+        return;
+    }
+    let salt = hash(seed + 71);
+    let wave = vec3(
+        (age * 1.9 + salt * 9.).sin(),
+        0.,
+        (age * 1.3 + salt * 5.).cos(),
+    );
+    for i in 0..2 {
+        let rise = 0.09 + i as f32 * 0.17 + 0.05 * age.min(2.);
+        let from = wick + Vec3::Y * (rise - 0.09) + wave * (0.012 * i as f32);
+        let to = wick + Vec3::Y * (rise + 0.16) + wave * (0.022 + 0.02 * i as f32);
+        let alpha = (0.62 - 0.2 * i as f32) * fade(age, 1.2 + 1.5 * salt, 6.);
+        let width = 0.035 + 0.05 * i as f32 + 0.012 * age;
+        let paint = Paint([salt + i as f32, 0., 1., alpha], [age, 0., 0., DUST]);
+        streak(b, from, to, width, paint);
+    }
+}
+
+/// Dust hangs where a blast went off long after the smoke has risen.
+pub(crate) fn settle(b: &mut Batch, at: Vec3, reach: f32, age: f32) {
+    const HANGS: f32 = 22.;
+    if !(0.6..HANGS).contains(&age) {
+        return;
+    }
+    for i in 0..9 {
+        let u = |j: usize| hash(i * 13 + j + 900);
+        let out = crate::geometry::radial(i as f32 * 2.4 + u(0)) * reach * (0.3 + 0.9 * u(1));
+        let drift = 1. - (-0.35 * age).exp();
+        let height = 0.35 + 1.5 * u(2) * drift - 0.02 * age;
+        let from = (at + out * (0.6 + drift)).with_y(at.y.min(0.6) + height.max(0.1));
+        let along = crate::geometry::radial(u(3) * TAU + 0.05 * age) * reach * 0.8;
+        let alpha = 0.17 * (1. - fade(age, 0.6, 2.)) * fade(age, 5., HANGS);
+        let paint = Paint([u(4), 0., 1., alpha], [0.12 * age, 0., 0., DUST]);
+        streak(b, from, from + along, reach * (0.7 + 0.5 * u(5)), paint);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

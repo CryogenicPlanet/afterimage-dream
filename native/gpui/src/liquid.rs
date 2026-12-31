@@ -147,6 +147,14 @@ impl Liquid {
     pub fn flowing(&self) -> bool {
         self.form != Form::Loose || self.since < SOAKED
     }
+    /// How wet the floor is here, once the water has come down on it.
+    pub fn underfoot(&self, p: Vec2, floor: f32) -> f32 {
+        let near = 1. - (p.distance(self.site.xz()) - 1.7).clamp(0., 1.);
+        if self.form != Form::Loose || self.since < 0.4 || (floor - self.site.y).abs() > 0.3 {
+            return 0.;
+        }
+        near * (1. - (self.since / SOAKED).powi(2)).max(0.)
+    }
     /// The beat that ended on this tick, counting from one.
     pub fn beat(&self, tick: u32) -> Option<&Beat> {
         let behind = self.tick.checked_sub(tick)? as usize;
@@ -302,7 +310,7 @@ impl Game {
             .hotel
             .bulbs
             .iter()
-            .filter(|b| (0.05..0.4).contains(&b.rgba[3]))
+            .filter(|b| crate::game::traces::WICK.contains(&b.rgba[3]))
             .map(|b| Vec4::from(b.pos).truncate().extend(b.rgba[3]))
             .collect();
         flames.sort_by(|a, b| far(a).total_cmp(&far(b)));

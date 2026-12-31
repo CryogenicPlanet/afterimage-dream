@@ -1747,6 +1747,7 @@ impl Targets {
 struct LightingResources {
     river_columns: gpu::Buffer,
     frost: gpu::Buffer,
+    traces: gpu::Buffer,
     sampler: gpu::Sampler,
     sampler_ultra: gpu::Sampler,
     shadow_filter: gpu::Sampler,
@@ -1807,6 +1808,7 @@ impl LightingResources {
                     (18, self.frost.as_entire_binding()),
                     (19, TV(light)),
                     (20, TV(mirror)),
+                    (21, self.traces.as_entire_binding()),
                 ],
             )
         })
@@ -1961,6 +1963,7 @@ pub struct Renderer {
     common: [gpu::BindGroup; VIEWS],
     frame: [gpu::Buffer; VIEWS],
     frost_state: Option<[crate::precipitation::reach::Front; 2]>,
+    printed: bool,
     skin: gpu::Buffer,
     last_palette: Vec<[Mat4; PALETTE]>,
     tulle: Tulle,
@@ -2342,6 +2345,12 @@ impl Renderer {
             Use::UNIFORM,
             size_of::<[crate::precipitation::reach::Front; 2]>() as u64,
         );
+        let traces = storage(
+            &d,
+            "Shoe prints",
+            Use::UNIFORM,
+            size_of::<crate::game::traces::Sheet>() as u64,
+        );
         let skin = storage(
             &d,
             "Pose palette",
@@ -2420,6 +2429,7 @@ impl Renderer {
         let lighting = LightingResources {
             river_columns,
             frost,
+            traces,
             sampler,
             sampler_ultra,
             shadow_filter,
@@ -2561,6 +2571,7 @@ impl Renderer {
             common,
             frame,
             frost_state: None,
+            printed: false,
             skin,
             last_palette: vec![],
             tulle: tulle.context("Nobody wears the veil")?,
@@ -3170,6 +3181,12 @@ impl Renderer {
             q.write_buffer(&self.lighting.frost, 0, bytes_of(&v.frost));
             self.frost_state = Some(v.frost);
         }
+        if let Some(traces) = &v.traces {
+            q.write_buffer(&self.lighting.traces, 0, bytes_of(&**traces));
+        } else if self.printed {
+            q.write_buffer(&self.lighting.traces, 0, bytes_of(&crate::game::traces::NONE));
+        }
+        self.printed = v.traces.is_some();
         let mut views = [flags; VIEWS];
         // Reflections and linked rooms are seen through the moving camera,
         // so only the stage has an offset to undo.

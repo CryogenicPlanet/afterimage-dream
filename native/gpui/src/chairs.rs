@@ -400,7 +400,9 @@ impl Game {
         let local = c.upright.inverse().transform_vector3(axis).xz();
         let dir = local.normalize_or(Vec2::NEG_Y);
         let lateral = push.axis.map_or(1., |v| v.xz().length());
-        let speed = (power * lateral / patch.scale.unwrap_or(1.)).min(2.);
+        // A blast throws a chair further than any shove.
+        let most = if push.axis.is_none() { 3.4 } else { 2. };
+        let speed = (power * lateral / patch.scale.unwrap_or(1.)).min(most);
         if push.axis.is_some() && speed < 0.1 {
             return None;
         }
@@ -411,7 +413,8 @@ impl Game {
             edge,
             down: edge.is_some(),
             start: self.step_no,
-            duration: (0.49 - 0.14 * speed) / self.mood.gravity.max(0.25).sqrt(),
+            duration: (0.49 - 0.14 * speed).max(0.21 + 0.05 * speed)
+                / self.mood.gravity.max(0.25).sqrt(),
         };
         let primary = if dir.x.abs() > dir.y.abs() {
             Vec2::X * dir.x.signum()
@@ -445,6 +448,10 @@ impl Game {
             && torque.is_none_or(|v| v > 1.52 * self.mood.gravity.sqrt());
         let options = [
             can_tip.then_some(tip),
+            can_tip.then_some(Fall {
+                skid: tip.skid * 0.45,
+                ..tip
+            }),
             can_tip.then_some(Fall {
                 skid: Vec2::ZERO,
                 ..tip
