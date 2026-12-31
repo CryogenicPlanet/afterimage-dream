@@ -5,13 +5,12 @@ struct Living { pigment:vec3f, normal:vec3f, rough:f32, metal:f32, through:vec3f
 fn garden_finish(id:u32)->bool {
     return id==4u || id==13u || id==14u || (id>=46u && id<=52u) || id==55u || id==57u;
 }
-fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
-    if id==13u || id==14u || id==48u {return living_surface(id,v,normal,base,outside);}
-    if id==4u {return candle_surface(v,normal,base,outside);}
+fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
+    if id==13u || id==14u || id==48u {return living_surface(id,v,normal,base,outside,dx,dy);}
+    if id==4u {return candle_surface(v,normal,base,outside,dx,dy);}
     if id==50u {return claret_surface(v,normal,base,outside);}
     if id==51u {return tulle_surface(v,normal,base,outside);}
     if id==57u {return Living(base,normal,.7,0.,vec3f(0.),script_cover(v.uv),0.);}
-    let dx=dpdx(v.p); let dy=dpdy(v.p);
     var worn:Worn;
     switch id {
         case 46u: {worn=weathered_stone(v.local,base);}
@@ -47,7 +46,7 @@ fn light_behind(p:vec3f,n:vec3f,outside:bool)->vec3f {
     light+=select(vec3f(.11,.08,.07),vec3f(.24,.28,.42),outside)*key*(.045+.955*f.weather.x);
     return light;
 }
-fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
+fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
     let view=normalize(f.eye_time.xyz-v.p);
     // Mesh fronts are the outside of a petal and the upper face of a leaf.
     let front=dot(normal,view)>=0.;
@@ -57,7 +56,6 @@ fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living
     if petal {tissue=petal_tissue(v.uv,base,front);}
     else if id==48u {tissue=grass_tissue(v.uv,base);}
     else {tissue=leaf_tissue(v.uv,base,!front);}
-    let dx=dpdx(v.p); let dy=dpdy(v.p);
     let pixel=max(length(dx),length(dy));
     // Veins stand about a fifth of a millimetre proud.
     let close=1.-smoothstep(.0006,.0022,pixel);
@@ -76,9 +74,8 @@ fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living
     return Living(tissue.pigment,bump,tissue.rough,0.,through+sqrt(tissue.pigment)*around*nap,1.,v.params.z);
 }
 
-fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
+fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
     let wax=candle_wax(v.local,v.uv,base);
-    let dx=dpdx(v.p); let dy=dpdy(v.p);
     let fine=1.-smoothstep(.0004,.002,max(length(dx),length(dy)));
     let liquid=v.params.x<.2;
     let height=select(wax.height*fine,0.,liquid);

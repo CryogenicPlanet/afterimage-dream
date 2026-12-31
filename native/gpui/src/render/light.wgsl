@@ -378,11 +378,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let coat=(1.-rough)*(1.-rough);
     let ultra=ultra_tier();
     let use_ggx=!person && rough<.78 && (f.scene.z!=1. || ultra);
-    var aa_var=0.;
-    if person || use_ggx {
-        let dndx=dpdxCoarse(n); let dndy=dpdyCoarse(n);
-        aa_var=min(.16,.16*(dot(dndx,dndx)+dot(dndy,dndy)));
-    }
+    let dndx=dpdxCoarse(n); let dndy=dpdyCoarse(n);
+    let aa_var=select(0.,min(.16,.16*(dot(dndx,dndx)+dot(dndy,dndy))),person || use_ggx);
     if cornea {
         rgb+=handLight*tear_glint(reflect_dir,handDir,.098,eye_spread)*.67;
     }else if skin_tone {
@@ -454,11 +451,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     // Fine double lining with a row of peened fasteners along
                     // the lower panels. Integrate it across oblique pixels.
                     let q=vec2f(v.local.z+.8, v.local.y-1.4);
+                    let fq=fwidth(q);
                     if abs(q.x)<5.684 && abs(q.y)<.374 && abs(v.local.x)>1.442 {
-                        let aa=clamp(.62*fwidth(q.y),.001,.10);
+                        let aa=clamp(.62*fq.y,.001,.10);
                         let stripe=inlay_line(abs(q.y)-.296,.009,aa)+inlay_line(abs(q.y)-.257,.003,aa);
                         let cell=abs(fract(q.x/1.442+.5)-.5)*1.442;
-                        let seam=inlay_line(cell,.005,clamp(.55*fwidth(q.x),.001,.10));
+                        let seam=inlay_line(cell,.005,clamp(.55*fq.x,.001,.10));
                         let bolt=length(vec2f(fract(q.x*5.54+.5)-.5,5.54*(abs(q.y)-.331)));
                         let head=inlay_line(bolt,.051,5.54*aa)*(1.-smoothstep(.016,.063,aa));
                         let gilt=vec3f(.49,.26,.091)*(.46+.41*field);
