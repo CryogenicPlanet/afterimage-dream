@@ -2065,6 +2065,7 @@ impl Renderer {
             let (mut v, mut i) = a.mesh(&res.wardrobe)?;
             let mut sections = a.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
+            crate::wardrobe::cloth::drape(&mut v, &i, &sections, &a.joints, id);
             crate::wardrobe::cloth::hem(&mut v, &mut i, &mut sections);
             faces::shade(&mut v, &i, &sections, a.height);
             faces::layers(&mut v, &i, &sections, a.height);
