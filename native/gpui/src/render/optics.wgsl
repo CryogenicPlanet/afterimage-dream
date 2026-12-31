@@ -303,7 +303,7 @@ fn split_prism(base:vec3f,uv:vec2f,o:vec2f,aspect:f32,strength:f32)->vec3f {
 // Combine physical glass aberrations, iris starbursts, anamorphic streaks,
 // mirrored element ghosts, split-prism framing and 35mm emulsion halation.
 fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,haloed:vec3f,o:vec2f,radial:f32,
-            edge:f32,c:vec3f,d:vec2f,face:f32,stars_on:f32)->vec3f {
+            edge:f32,c:vec3f,d:vec2f,face:f32,stars_on:f32,blurred:f32)->vec3f {
     let lens=settings.optics;
     let amount=lens.x;
     let focus=select(1.,.32,settings.exposure.z>0.);
@@ -324,8 +324,9 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,haloed:vec3f,o:vec2f,radial:f32,
         let ca_px=(2.35*fringe+1.1*settings.exposure.y*min(amount,1.5))*r_edge*r_edge;
         let shift=(rad_px*step_px*ca_px+o*(edge*edge*.029*min(1.,amount)))*focus;
         if dot(shift,shift)>1e-10 {
+            // The sharp picture's fringes would draw outlines on a blurred one.
             let dispersed=cauchy_sample(uv,c,shift);
-            let ca_mix=(.92+.08*edge)*(1.-.70*face);
+            let ca_mix=(.92+.08*edge)*(1.-.70*face)*(1.-blurred);
             base=max(base+(dispersed-c)*ca_mix,vec3f(0.));
         }
         // 2. Peripheral coma and mild field-curvature astigmatism near corners.
@@ -335,7 +336,7 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,haloed:vec3f,o:vec2f,radial:f32,
             let t_off=tan_px*step_px*(1.45*coma_w);
             let soft_tan=(tap(clamp(uv+t_off,vec2f(.0005),vec2f(.9995)))
                 +tap(clamp(uv-t_off,vec2f(.0005),vec2f(.9995))))*.5;
-            let corner_soft=.22*coma_w*r_edge*(1.-.82*face);
+            let corner_soft=.22*coma_w*r_edge*(1.-.82*face)*(1.-blurred);
             base=max(base+(soft_tan-c)*corner_soft,vec3f(0.));
             // Sagittal coma wings on off-axis bright highlights only.
             let in1=clamp(uv-rad_px*step_px*(2.0*coma_w),vec2f(.0005),vec2f(.9995));

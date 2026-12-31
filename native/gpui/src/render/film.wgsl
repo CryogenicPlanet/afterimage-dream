@@ -436,7 +436,7 @@ fn nocturne(x:vec3f,amount:f32,face:f32)->vec3f {
     let wine=smoothstep(.50,.86,(x.r-max(x.g,x.b))/peak);
     let warm=smoothstep(.22,.50,(x.r-x.b)/peak)*(1.-.8*wine);
     // Skin holds its light, faces most of all, the way a colourist opens them up.
-    let sunk=x*pow(clamp(y,.022,.34)/.34,mix(mix(.56,.12,warm),.04,face)*amount);
+    let sunk=x*pow(clamp(y,.055,.34)/.34,mix(mix(.28,.12,warm),.04,face)*amount);
     let shade=1.-smoothstep(.01,.30,y);
     let lit=smoothstep(.12,.55,y);
     let cool=mix(vec3f(.90,.86,1.62),vec3f(.98,.90,1.30),warm);
@@ -665,7 +665,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     image=image*multi_ao+atmosphere.rgb;
     let glow=textureSampleLevel(glow_blur,bilinear,uv,0.).rgb;
     let bloom=textureSampleLevel(halo,bilinear,uv,0.).rgb;
-    var x=emulsion(image,uv,glow,bloom,o,radial,edge,c,d,face,lens);
+    var x=emulsion(image,uv,glow,bloom,o,radial,edge,c,d,face,lens,saturate(blurred));
     if need_flux {
         x=refraction(x,uv,world_p,glow,bloom);
     }
@@ -697,7 +697,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     if settings.finish.x>0. {
         // A place that is nearly black already keeps its floor.
         let night=settings.finish.x*(1.-.75*camera.air.x)*(1.-.5*smoothstep(4.6,6.4,-reading.x));
-        x=nocturne(x,night,face)*(1.-night*.42*smoothstep(.10,.50,radial));
+        x=nocturne(x,night,face)*(1.-night*.30*smoothstep(.10,.50,radial));
     }
     if settings.stock.x>0. {
         let a=tap(uv+d*vec2f(.57,.57));let b=tap(uv+d*vec2f(-.57,.57));
