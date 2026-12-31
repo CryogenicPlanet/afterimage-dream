@@ -102,9 +102,6 @@ fn main() {
         "--emit",
         emit_kind,
     ]);
-    if is_windows {
-        blood_cmd.args(["--rt-prefix", "wedding_rt"]);
-    }
     let status = blood_cmd
         .arg("--emit-header")
         .arg(out.join("wedding.h"))

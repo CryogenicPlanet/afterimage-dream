@@ -103,7 +103,7 @@ Push-Location $simOut
 try {
     & $bloodExe test
     if ($LASTEXITCODE -ne 0) { throw "blood test failed with exit code $LASTEXITCODE" }
-    & $bloodExe build . --release --emit cdylib --rt-prefix wedding_rt --emit-header (Join-Path $out "wedding.h") -o (Join-Path $out "wedding.dll")
+    & $bloodExe build . --release --emit cdylib --emit-header (Join-Path $out "wedding.h") -o (Join-Path $out "wedding.dll")
     if ($LASTEXITCODE -ne 0) { throw "blood build failed with exit code $LASTEXITCODE" }
 }
 finally {
