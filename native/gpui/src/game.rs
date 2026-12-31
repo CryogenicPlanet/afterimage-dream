@@ -25,7 +25,7 @@ use std::{
 mod body;
 mod optics;
 mod poses;
-mod regard;
+pub(crate) mod regard;
 mod unrest;
 pub(crate) use body::{Body, Footing, Stance, slide};
 
@@ -96,12 +96,12 @@ pub struct Person {
     pub notice: crate::perception::Attention,
     pub intent: crate::crowd::Intent,
     pub errand: Option<crate::errand::Errand>,
-    regard: regard::Regard,
+    pub(crate) regard: regard::Regard,
     /// Too shocked to turn on the player before this.
     pub(crate) shaken: f32,
     /// Turn rate, carried between ticks only while something asks for a turn.
-    spin: f32,
-    turning: bool,
+    pub(crate) spin: f32,
+    pub(crate) turning: bool,
 }
 impl Deref for Person {
     type Target = Motion;
@@ -1255,6 +1255,7 @@ impl Game {
                 && mark.is_none()
                 && !self.people[i].solo
                 && self.people[i].hunter.is_none()
+                && self.people[i].collapse == 0.
             {
                 let notice = &self.people[i].notice;
                 if let Some((point, gesture)) = self.people[i]
@@ -1338,6 +1339,7 @@ impl Game {
                 && !self.mood.fire
                 && !self.set.working(i)
                 && !self.people[i].burning()
+                && self.people[i].collapse == 0.
                 && !self.people[i]
                     .reaction
                     .is_some_and(|r| r.loud || r.witnessed);
@@ -1396,7 +1398,11 @@ impl Game {
             } else {
                 dist
             };
-            a.nod(now);
+            if a.collapse == 0. {
+                a.nod(now);
+            } else {
+                a.nod = 0.;
+            }
             a.gesture = if active && !walking {
                 mark.unwrap().action
             } else {
@@ -1555,7 +1561,7 @@ impl Game {
         if !self.people[0].frozen() {
             self.people[0].step_train(DT);
         }
-        for a in self.people.iter_mut().filter(|a| !a.frozen()) {
+        for a in self.people.iter_mut().filter(|a| !a.frozen() && !a.fallen) {
             a.step_ease(DT);
         }
         if self.mood.fire {

@@ -612,8 +612,14 @@ impl Wardrobe {
             rig.local[channel] = q;
         }
         rig.breathe(breath);
-        if m.ease > 0.002 {
-            rig.settle(id, time, m.ease);
+        let burning = m.stasis.map_or(m.burning(), |s| s.burning);
+        let ease = if m.collapse == 0. && !burning {
+            m.ease
+        } else {
+            0.
+        };
+        if ease > 0.002 {
+            rig.settle(id, time, ease);
         }
         let arms = pair.then(|| {
             let (hold, arms) = self.waltz(first, &show, stand);
@@ -663,8 +669,8 @@ impl Wardrobe {
         }
         let sway = 0.008 * breath;
         let weight = 0.48 * (time * 0.89 + ph).sin() + 0.52 * (time * 0.476 + ph).sin();
-        let sip = if carries_flute(id) {
-            stance::sip(id, time) * m.ease * (1. - m.social)
+        let sip = if carries_flute(id) && m.strike.is_none() {
+            stance::sip(id, time) * ease * (1. - m.social)
         } else {
             0.
         };
@@ -677,7 +683,7 @@ impl Wardrobe {
             _ => (
                 0.024 * breath
                     + 0.045 * m.dance * beat.sin()
-                    + stance::nod(id, time) * m.ease * m.attention * (1. - m.social)
+                    + stance::nod(id, time) * ease * m.attention * (1. - m.social)
                     - 0.11 * sip,
                 0.14 * weight * (1. - m.gait),
             ),
@@ -737,7 +743,9 @@ impl Wardrobe {
                 rig.local[upper + 2] = lower.inverse() * Quat::from_rotation_y(-s * 0.04);
             }
         }
-        rig.local[26] *= Quat::from_rotation_x(m.nod);
+        if m.collapse == 0. {
+            rig.local[26] *= Quat::from_rotation_x(m.nod);
+        }
         rig.balance(m);
         if m.attention > 0.002 {
             // The captured conversational clip glances away. Correct it in
@@ -766,7 +774,6 @@ impl Wardrobe {
                 * Quat::from_rotation_x(0.6 * pitch * near);
             rig.forward(25, BONES);
         }
-        let burning = m.stasis.map_or(m.burning(), |s| s.burning);
         let responsive = !burning
             && (m.collapse == 0. || impact.is_some_and(|s| !s.recovering))
             && matches!(m.gesture, Idle | Watch | Applause | Toast | Cheers | Piano);
@@ -880,6 +887,8 @@ impl Wardrobe {
             ),
             _ if carries_flute(id)
                 && !m.alarm
+                && m.collapse == 0.
+                && m.strike.is_none()
                 && m.gait < 0.05
                 && m.dance < 0.01
                 && m.gesture != Pose =>
@@ -944,7 +953,7 @@ impl Wardrobe {
         }
         let free = targets.map(|t| {
             if t.is_none() {
-                m.ease * (1. - m.social) * (1. - sip)
+                ease * (1. - m.social) * (1. - sip)
             } else {
                 0.
             }

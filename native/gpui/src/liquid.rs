@@ -463,7 +463,7 @@ impl Game {
         if let Form::Figure(who) = l.form {
             // She turns first to the person who was copied, then to you.
             let original = &self.people[who];
-            let regard = if (l.since - GATHERED).rem_euclid(24.) < 1.9 && self.set.present[who] {
+            let regard = if (l.since - GATHERED).rem_euclid(24.) < 1.9 && self.alive(who) {
                 xz(original.pos, original.floor + 1.55)
             } else {
                 eye

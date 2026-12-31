@@ -192,3 +192,60 @@ fn a_ball_that_rolls_to_rest_beside_a_guest_is_nothing_to_look_at() {
     let ball = g.world.bodies.last().unwrap().center();
     assert!(ball.distance(xz(AT, 0.1)) < 0.9, "{ball}");
 }
+
+#[test]
+fn dead_and_reviving_guests_do_not_nod_drink_or_carry_stale_regard() {
+    let wardrobe = crate::wardrobe::Wardrobe::load(
+        &crate::data::Resources::locate().unwrap().wardrobe,
+    )
+    .unwrap();
+    // Guest 12 (id 11) carries a champagne flute when idle and settled.
+    let who = 11;
+    let mut g = scene(1737324);
+    g.automatic = false;
+    g.set.present.fill(false);
+    g.set.present[who] = true;
+    g.people[who].pos = AT;
+    g.people[who].yaw = std::f32::consts::FRAC_PI_2;
+    g.people[who].route.clear();
+    g.people[who].next = 1e6;
+    g.camera.p = AT + vec2(3.4, 0.);
+    g.camera.yaw = bearing(g.camera.p - AT);
+    g.cut_camera();
+    // Settle into idle ease, then walk up until they greet and are mid-nod.
+    advance(&mut g, 2.5);
+    assert!(g.people[who].ease > 0.9);
+    g.camera.p = AT + vec2(1.6, 0.);
+    g.cut_camera();
+    for _ in 0..90 {
+        g.tick();
+        if g.people[who].nod > 0.05 {
+            break;
+        }
+    }
+    assert!(g.people[who].nod > 0.05, "expected active nod before death");
+
+    // Kill mid-nod: nod, ease and held flute must clear immediately and stay clear.
+    edit(&mut g, "kill('Guest 12')");
+    assert_eq!(g.people[who].nod, 0., "dead guest stayed mid-nod");
+    assert_eq!(g.people[who].ease, 0., "dead guest kept idle ease");
+    let pose = wardrobe.sample(who, &g.people[who].motion, g.time(), Default::default());
+    assert!(pose.held.is_none(), "dead guest still held a flute");
+
+    advance(&mut g, 2.0);
+    assert_eq!(g.people[who].nod, 0., "corpse still nodding after collapse");
+
+    // Revive while the player stands beside them: do not greet or nod while
+    // still lying on the floor (collapse > 0).
+    edit(&mut g, "revive('Guest 12')");
+    assert!(g.people[who].collapse > 0.5);
+    for _ in 0..30 {
+        g.tick();
+        assert!(g.people[who].collapse > 0.);
+        assert_eq!(g.people[who].nod, 0., "reviving guest nodded on the floor");
+        assert!(
+            !g.people[who].regard_object() && g.people[who].attention < 0.1,
+            "reviving guest looked at player while still flat on the floor"
+        );
+    }
+}
