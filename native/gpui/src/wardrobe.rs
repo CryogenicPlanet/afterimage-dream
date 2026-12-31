@@ -24,6 +24,7 @@ mod seat;
 pub(crate) mod stance;
 mod strike;
 pub mod teeth;
+pub mod trim;
 pub(crate) mod tulle;
 pub(crate) mod waltz;
 pub mod wearer;
