@@ -3,7 +3,7 @@
 //! idle hands fold, find a hip or straighten a cuff. All of it follows from
 //! the clock, so a photograph and a reflection agree.
 use super::{Grasp, Motion, Rig, smooth};
-use crate::{data::Gesture, geometry::hash};
+use crate::geometry::hash;
 use glam::{Mat4, Quat, Vec2, Vec3, vec3};
 
 /// Seconds that a pair of speakers give each other.
@@ -39,7 +39,6 @@ fn weight(id: usize, time: f32) -> f32 {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Habit {
-    Hang,
     Hip,
     Folded,
     Chin,
@@ -52,13 +51,15 @@ enum Habit {
 /// What the hands do now, and how far they have got.
 fn habit(id: usize, time: f32) -> (Habit, usize, f32) {
     use Habit::*;
-    let length = 8. + 6. * hash(id * 5 + 2);
+    let length = 11. + 7. * hash(id * 5 + 2);
     let (n, t) = slot(id + 90, time, length);
     let pick = (hash(n * 29 + id * 7) * 8.) as usize;
-    let woman = [Hang, Hip, Folded, Clasped, Hair, Chin, Clasped, Hip];
-    let man = [Hang, Behind, Folded, Clasped, Cuff, Chin, Behind, Hip];
+    let woman = [Folded, Hip, Folded, Clasped, Hair, Chin, Clasped, Hip];
+    let man = [Folded, Behind, Folded, Clasped, Cuff, Chin, Behind, Hip];
     let kind = if id % 2 == 0 { woman } else { man }[pick.min(7)];
-    let held = smooth(0., 1.1, t) * smooth(length, length - 1.1, t);
+    // Short smooth fade to zero at slot boundaries so habits never pop while
+    // keeping hands occupied ~92% of the time.
+    let held = smooth(0., 0.55, t) * smooth(length, length - 0.55, t);
     (kind, usize::from(hash(n * 13 + id) < 0.5), held)
 }
 
@@ -66,18 +67,8 @@ impl Motion {
     /// Advance on simulation ticks, like the train. Settle slowly and leave
     /// at once.
     pub(crate) fn step_ease(&mut self, dt: f32) {
-        let idle = matches!(self.gesture, Gesture::Idle | Gesture::Watch)
-            && !self.alarm
-            && self.gait < 0.04
-            && self.dance < 0.02
-            && self.seated == 0.
-            && self.collapse == 0.
-            && self.lean == 0.
-            && self.reaction.is_none()
-            && [self.swing, self.warning, self.shove]
-                .iter()
-                .all(|x| *x == 0.);
-        let (goal, rate) = if idle { (1., 1.6) } else { (0., 9.) };
+        let idle = super::seat::calm_for_ease(self);
+        let (goal, rate) = if idle { (1., 3.2) } else { (0., 9.) };
         self.ease += (goal - self.ease) * (1. - (-rate * dt).exp());
         if self.ease < 0.002 && !idle {
             self.ease = 0.;
@@ -103,8 +94,8 @@ impl Rig<'_> {
         self.forward(27, 33);
         let feet = [27, 30].map(|upper| self.world[upper + 2]);
         let side = weight(id, time) * calm;
-        self.base *= Mat4::from_translation(vec3(0.045 * side, -0.009 * calm, 0.006 * side.abs()));
-        let roll = 0.082 * side;
+        self.base *= Mat4::from_translation(vec3(0.064 * side, -0.013 * calm, 0.009 * side.abs()));
+        let roll = 0.112 * side;
         let turn = |angle: f32, yaw: f32| Quat::from_rotation_z(angle) * Quat::from_rotation_y(yaw);
         self.local[1] = turn(roll, 0.05 * side) * self.local[1];
         for (joint, share) in [(2, 0.60), (3, 0.50), (4, 0.36), (25, -0.18), (26, -0.16)] {
@@ -165,7 +156,6 @@ impl Rig<'_> {
             };
             let low = vec3(-0.018 * wide, hip.y + 0.01, 0.185);
             let goal = match habit {
-                Habit::Hang => None,
                 Habit::Hip => first
                     .then(|| {
                         hand(
@@ -273,12 +263,6 @@ impl Rig<'_> {
         }
         busy
     }
-}
-
-/// How near the lips a glass is. A sip every ten seconds or so.
-pub(super) fn sip(id: usize, time: f32) -> f32 {
-    let (_, t) = slot(id + 60, time, 8.5 + 5. * hash(id * 7 + 3));
-    smooth(0., 1.1, t) * smooth(3.3, 2.1, t)
 }
 
 /// Small nods of agreement, in clusters.

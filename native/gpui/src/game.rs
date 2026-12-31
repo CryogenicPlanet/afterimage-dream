@@ -270,6 +270,7 @@ pub struct Game {
     pub world: Dynamics,
     pub nav: Routes,
     pub people: [Person; CAST],
+    pub(crate) party: crate::party::Party,
     pub camera: Camera,
     pub equipment: crate::equipment::Equipment,
     optics: optics::Optics,
@@ -408,7 +409,7 @@ impl Game {
             director.pending.clear();
         }
         let intro = format!("{}\n{}", dream.mission().intro, dream.mission().lead);
-        Ok(Self {
+        let mut game = Self {
             set,
             frame: None,
             dives: Default::default(),
@@ -428,6 +429,7 @@ impl Game {
             world,
             nav,
             people,
+            party: Default::default(),
             r,
             director,
             queue: Default::default(),
@@ -475,7 +477,9 @@ impl Game {
             rng: seed,
             ui_ticks: 0.,
             step_fraction: 0.,
-        })
+        };
+        game.init_party();
+        Ok(game)
     }
     pub fn time(&self) -> f32 {
         self.step_no as f32 * DT
@@ -1199,8 +1203,15 @@ impl Game {
                 return;
             }
             let observing = self.unrest.looks(i, now);
-            if !observing {
+            if !observing && !self.party.is_waiter(i) && !self.party.is_seated_or_claiming(i) {
                 self.choose(i);
+            }
+            if self.party.is_chair_seated(i) {
+                let regard = self.regard(i);
+                if self.step_chair_motion(i, now, regard) {
+                    self.people[i].nod(now);
+                    continue;
+                }
             }
             let listening = i < NAMES.len()
                 && self.dialogue.waiting[i] > self.ui_time()
@@ -1339,6 +1350,7 @@ impl Game {
                     .reaction
                     .is_some_and(|r| r.loud || r.witnessed);
             let regard = if aware { self.regard(i) } else { None };
+            let party_cue = self.party.cues[i];
             let eye_target = if let Some(p) = danger {
                 Some(
                     self.people[i]
@@ -1358,15 +1370,17 @@ impl Game {
                 Some(xz(self.camera.p, self.camera.eye))
             } else if regard.is_some() {
                 regard
+            } else if let Some(job_gaze) = self.people[i].errand.and_then(|job| job.gaze) {
+                Some(job_gaze)
+            } else if !walking && mark.is_none() && party_cue.look.is_some() {
+                party_cue.look
             } else {
-                self.people[i].errand.and_then(|job| job.gaze).or_else(|| {
-                    resting.map(|(p, g)| {
-                        if g == Gesture::Piano {
-                            xz(p + Vec2::Y * 0.63, 1.07)
-                        } else {
-                            xz(p, 1.58)
-                        }
-                    })
+                resting.map(|(p, g)| {
+                    if g == Gesture::Piano {
+                        xz(p + Vec2::Y * 0.63, 1.07)
+                    } else {
+                        xz(p, 1.58)
+                    }
                 })
             };
             let a = &mut self.people[i];
@@ -1406,12 +1420,16 @@ impl Game {
                 })
             };
             let social = !watching
+                && !self.party.is_waiter(i)
                 && (a.speaking > now
-                    || (resting.is_some()
-                        && !walking
-                        && resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
+                    || (!walking
                         && !self.mood.fire
-                        && a.gesture == Gesture::Idle));
+                        && a.gesture == Gesture::Idle
+                        && if party_cue.look.is_some() {
+                            party_cue.speaks
+                        } else {
+                            resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
+                        }));
             a.gait += (move_weight - a.gait) * (DT * 13.);
             a.social += ((social as i32) as f32 - a.social) * (DT * 8.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
@@ -1422,6 +1440,7 @@ impl Game {
             if !std::mem::take(&mut a.turning) {
                 a.spin = 0.;
             }
+            self.apply_standing_party(i, walking, watching, danger.is_some(), paired);
         }
     }
     fn present_to(&mut self, target: f64) {
@@ -1531,6 +1550,7 @@ impl Game {
             self.evacuate(false);
         }
         self.feel_objects();
+        self.step_party();
         self.move_people();
         self.step_reactions();
         self.step_liquid();

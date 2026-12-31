@@ -48,6 +48,7 @@ mod native;
 mod navigation;
 mod outdoors;
 mod paradox;
+mod party;
 mod perception;
 mod persona;
 mod photograph;
