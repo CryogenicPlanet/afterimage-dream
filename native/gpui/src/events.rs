@@ -354,6 +354,17 @@ impl Game {
         }
         r.retry = self.r.seconds() + 0.65;
     }
+    /// Release a guest from an active show due to immediate danger without
+    /// setting `p.directed` (which would block their own panic escape).
+    pub(crate) fn scare_from_show(&mut self, i: usize) {
+        if let Some(mark) = self.director.mark(i) {
+            if mark.required {
+                self.hold("The party recoils.");
+            } else if let Some(cur) = self.director.current.as_mut() {
+                cur.marks[i] = None;
+            }
+        }
+    }
     pub fn hold(&mut self, reason: &str) {
         if let Some(mut r) = self.director.current.take() {
             self.pause_show(&mut r, reason);
@@ -720,6 +731,15 @@ impl Game {
         }
         if self.hunted() {
             self.pause_show(r, "The crowd has turned.");
+            return;
+        }
+        if event
+            .parts
+            .iter()
+            .map(|p| role(&p.role))
+            .any(|i| self.people[i].reaction.is_some_and(|rx| rx.live || rx.threat > 0.))
+        {
+            self.pause_show(r, "The party recoils.");
             return;
         }
         if self.mood.dark && event.needs_light {

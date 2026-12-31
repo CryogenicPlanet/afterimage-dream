@@ -196,6 +196,8 @@ impl Game {
             let at = xz(p - v * 0.22, floor + 1.);
             [at.extend(1.5), xz(v, 0.).extend(0.)]
         };
+        let now = self.time() + dt;
+        let dragons = self.hotel.dragons.iter().map(|d| d.gust(now));
         let bursts = self.world.flight.bursts.iter().map(|b| {
             let speed = 11. * b.pressure * (-1.9 * (b.age + dt)).exp();
             [b.at.extend(4. * b.radius), Vec4::W * speed]
@@ -214,6 +216,7 @@ impl Game {
             far(a).total_cmp(&far(b))
         });
         bursts
+            .chain(dragons)
             .chain((self.velocity.length() > 0.6).then_some(player))
             .chain(near)
             .take(GUSTS)

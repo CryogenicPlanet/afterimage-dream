@@ -204,8 +204,14 @@ impl Game {
     /// Where a guest with nothing more pressing to look at looks now.
     pub(super) fn regard(&mut self, i: usize) -> Option<Vec3> {
         let now = self.time();
-        let player = xz(self.camera.p, self.camera.eye);
         let a = &self.people[i];
+        if a.notice.startled(now).is_some()
+            || a.reaction
+                .is_some_and(|r| r.live || r.threat > 0. || r.loud || r.witnessed)
+        {
+            return None;
+        }
+        let player = xz(self.camera.p, self.camera.eye);
         let mut r = a.regard;
         let gap = self.camera.p - a.pos;
         let d = gap.length().max(0.01);

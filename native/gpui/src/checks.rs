@@ -1640,7 +1640,13 @@ fn local_danger_interrupts_the_party_and_leaves_the_room_to_escape() {
     g.rule("w.gravity=0.66", 0).unwrap();
     assert_eq!(pose(flight), pose(g.hotel.dragons[0]));
     advance(&mut g, 6.);
+    // Fear lasts as long as the dragon remains live in the hall.
+    assert!(g.people[0].notice.startled(g.time()).is_some());
+    assert!(g.people[0].reaction.is_some());
+    g.rule("removeProp('dragon',0,1.5)", 0).unwrap();
+    advance(&mut g, 16.5);
     assert!(g.people[0].notice.startled(g.time()).is_none());
+    assert!(g.people[0].reaction.is_none());
 }
 
 #[test]

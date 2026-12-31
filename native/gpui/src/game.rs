@@ -1216,7 +1216,14 @@ impl Game {
             }
             return;
         }
-        if self.director.owns(i) || now < self.people[i].directed || self.mood.fire {
+        if self.director.owns(i)
+            || now < self.people[i].directed
+            || self.mood.fire
+            || self.people[i].notice.startled(now).is_some()
+            || self.people[i]
+                .reaction
+                .is_some_and(|r| r.live || r.threat > 0.)
+        {
             return;
         }
         self.seek_shelter(i);
@@ -1506,6 +1513,8 @@ impl Game {
             };
             let social = !watching
                 && !self.party.is_waiter(i)
+                && danger.is_none()
+                && a.reaction.is_none()
                 && (a.speaking > now
                     || (!walking
                         && !self.mood.fire
@@ -1518,7 +1527,10 @@ impl Game {
             a.gait += (move_weight - a.gait) * (DT * 13.);
             a.social += ((social as i32) as f32 - a.social) * (DT * 4.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
-            a.dance += ((a.solo && !walking) as i32 as f32 - a.dance) * (DT * 9.);
+            a.dance +=
+                (((a.solo && !walking && danger.is_none() && a.reaction.is_none()) as i32) as f32
+                    - a.dance)
+                    * (DT * 9.);
             a.alarm = self.mood.fire || watching || danger.is_some();
             let turned = a.yaw - facing;
             a.shift_weight(turned.sin().atan2(turned.cos()));
@@ -1644,6 +1656,7 @@ impl Game {
         self.step_hands();
         self.feel_objects();
         self.barge();
+        self.step_dragons();
         self.keep_clear();
         self.step_party();
         self.move_people();
@@ -1669,6 +1682,49 @@ impl Game {
         }
         if self.step_no.is_multiple_of(9) && self.r.outcome == 0 {
             self.save_frame();
+        }
+    }
+    fn step_dragons(&mut self) {
+        let count = self.hotel.dragons.len();
+        if count == 0 {
+            return;
+        }
+        let now = self.time();
+        let seed = self.dream.seed;
+        for idx in 0..count {
+            let site = self.hotel.dragons[idx].p;
+            let eye_from = self.hotel.dragons[idx].threat_point();
+            // Pick the nearest visible person or player within 18 m (zero allocation).
+            let mut best: Option<(f32, glam::Vec3)> = None;
+            let player_pt = xz(self.camera.p, self.camera.eye);
+            if self.excursion.as_ref().is_none_or(|e| !e.detached()) {
+                let d2 = site.distance_squared(self.camera.p);
+                if d2 < 18. * 18. && self.nav.line(eye_from, player_pt) {
+                    best = Some((d2, player_pt));
+                }
+            }
+            for i in 0..CAST {
+                let p = &self.people[i];
+                if !self.alive(i) || p.frozen() {
+                    continue;
+                }
+                let d2 = site.distance_squared(p.pos);
+                if d2 >= 18. * 18. || best.is_some_and(|(bd2, _)| d2 >= bd2) {
+                    continue;
+                }
+                let target = p.sight_point(1.48);
+                if self.nav.line(eye_from, target) {
+                    best = Some((d2, target));
+                }
+            }
+            let nearest = best.map(|(_, pt)| pt);
+            let cue = self.hotel.dragons[idx].step(now, DT, seed, nearest, &self.hotel.solids);
+            if let Some((kind, at, range, volume, pitch)) = cue.sound {
+                self.story_sound(kind, at, range, volume, pitch);
+            }
+            if let Some((at, radius)) = cue.jolt {
+                self.jolt_witnesses(at, radius);
+            }
         }
     }
     fn check_clock_warnings(&mut self) {

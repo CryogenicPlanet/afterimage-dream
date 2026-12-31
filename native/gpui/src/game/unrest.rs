@@ -216,6 +216,15 @@ impl Game {
     }
     fn available(&self, i: usize) -> bool {
         let a = &self.people[i];
+        let now = self.time();
+        let calm = a.notice.startled(now).is_none() && a.reaction.is_none();
+        // After the initial shock window, projections outside a dragon's immediate
+        // reach can still turn as subconscious security when dream pressure rises.
+        let security_ready = self.r.tension >= WATCH
+            && now >= a.shaken
+            && a.reaction
+                .is_none_or(|r| !r.fleeing && !r.partner && !r.witnessed && now >= r.start + 3.0)
+            && !self.hotel.dragons.iter().any(|d| a.pos.distance(d.p) < 5.5);
         self.alive(i)
             && !a.frozen()
             && !a.burning()
@@ -224,9 +233,8 @@ impl Game {
             && a.follow.is_none()
             && a.errand.is_none()
             && !a.solo
-            && a.directed <= self.time()
-            && a.notice.startled(self.time()).is_none()
-            && a.reaction.is_none()
+            && a.directed <= now
+            && (calm || security_ready)
             && !self.director.owns(i)
             && !self.set.working(i)
             && self.sight_of_player(i)
@@ -248,8 +256,13 @@ impl Game {
             candidates.push((score, i));
         }
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let limit = if challenge && self.hotel.dragons.is_empty() {
+            4
+        } else {
+            2
+        };
         for (_, i) in candidates {
-            if self.unrest.looks.len() >= if challenge { 4 } else { 2 } {
+            if self.unrest.looks.len() >= limit {
                 break;
             }
             if self.unrest.intercepted(i) || self.unrest.looks.iter().any(|g| g.who == i) {
@@ -293,6 +306,8 @@ impl Game {
                 continue;
             };
             let a = &mut self.people[i];
+            a.notice.shock = None;
+            a.reaction = None;
             a.direct(path, "Stepping into your path", self.unrest.until);
             self.unrest.boundary = Some(Boundary {
                 who: i,
@@ -327,7 +342,10 @@ impl Game {
         let mut shove = 0.;
         match b.intent {
             Intent::Intercept => {
-                if d < 1.22 || a.pos.distance(b.mark) < 0.2 || a.route.is_empty() {
+                if a.pos.distance(b.mark) < 0.35
+                    || (d < 1.22 && (a.pos.x - b.mark.x).abs() < 0.45)
+                    || a.route.is_empty()
+                {
                     if d > 2.15 {
                         self.end_watch();
                         return;
