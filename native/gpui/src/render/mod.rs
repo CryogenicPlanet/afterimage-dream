@@ -220,6 +220,12 @@ fn core_finish(style: f32) -> bool {
         && matches!(style as u32, 0..=8 | 10 | 12..=19 | 40..=48 | 50..=59)
 }
 
+fn arch_finish(style: f32) -> bool {
+    style >= 0.
+        && style.fract() == 0.
+        && matches!(style as u32, 0 | 2 | 4 | 5 | 7 | 8 | 10 | 12..=19)
+}
+
 fn core_instance([kind, _, _, style]: [f32; 4], motion: [f32; 4]) -> bool {
     // Sweep and waterwheel motion can replace a finish in building().
     if matches!(motion[3], -1. | -2. | -7.) {
@@ -278,8 +284,14 @@ fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
 enum MeshFinish {
     Fallback,
     Covered,
-    Room { floor: bool },
+    Room {
+        floor: bool,
+        pure_floor: bool,
+        arch: bool,
+    },
     Furnishing,
+    Carpet,
+    Crystal,
     Optical,
 }
 
@@ -287,7 +299,7 @@ impl MeshFinish {
     fn core(self, key: Shape, i: &geometry::Instance) -> bool {
         match self {
             Self::Room { .. } => core_instance(i.params, i.motion),
-            Self::Furnishing => {
+            Self::Furnishing | Self::Carpet | Self::Crystal => {
                 // Flowers inherit a stock finish and only dye it.
                 matches!(key, Shape::Recipe(..) | Shape::Setting(..) | Shape::Flora(_))
                     && i.params == geometry::WHITE.1
@@ -297,13 +309,63 @@ impl MeshFinish {
         }
     }
 
+    fn opaque_tier(self, key: Shape, i: &geometry::Instance) -> DrawTier {
+        if self == Self::Fallback || !covered_instance(i.params) {
+            return DrawTier::Fallback;
+        }
+        if !self.core(key, i) {
+            return DrawTier::Covered;
+        }
+        match self {
+            Self::Carpet => DrawTier::CoreCarpet,
+            Self::Furnishing | Self::Crystal => DrawTier::CoreWall,
+            Self::Room {
+                floor,
+                pure_floor,
+                arch,
+            } => {
+                if i.params[0] >= 0. {
+                    let s = i.params[3];
+                    if s == 1. {
+                        DrawTier::CoreFloor
+                    } else if arch_finish(s) {
+                        DrawTier::CoreArch
+                    } else {
+                        DrawTier::CoreWall
+                    }
+                } else if pure_floor {
+                    DrawTier::CoreFloor
+                } else if floor {
+                    DrawTier::Covered
+                } else if arch {
+                    DrawTier::CoreArch
+                } else {
+                    DrawTier::CoreWall
+                }
+            }
+            _ => DrawTier::Covered,
+        }
+    }
+
     fn alpha(self, key: Shape, i: &geometry::Instance) -> AlphaTier {
         if self == Self::Optical
             && i.params == geometry::WHITE.1
             && !matches!(i.motion[3], -1. | -2. | -7.)
         {
             AlphaTier::Optical
+        } else if self == Self::Crystal && self.core(key, i) {
+            AlphaTier::Crystal
+        } else if self == Self::Carpet {
+            AlphaTier::Full
         } else if self.core(key, i) && !self.floor(i.params) {
+            if matches!(self, Self::Room { .. }) && i.params[0] >= 0. {
+                if i.params[3] == 6. {
+                    return AlphaTier::Shadow;
+                }
+                if i.params[3] == 0. {
+                    return AlphaTier::Pane;
+                }
+            }
             AlphaTier::Core
         } else {
             AlphaTier::Full
@@ -311,7 +373,7 @@ impl MeshFinish {
     }
 
     fn floor(self, params: [f32; 4]) -> bool {
-        instance_may_floor(params, matches!(self, Self::Room { floor: true }))
+        instance_may_floor(params, matches!(self, Self::Room { floor: true, .. }))
     }
 }
 
@@ -321,7 +383,12 @@ impl MeshFinish {
 fn classify_mesh(mesh: &Mesh) -> MeshFinish {
     let mut core = true;
     let mut floor = false;
+    let mut pure_floor = true;
+    let mut arch = true;
     let mut furnishing = true;
+    let mut any_carpet = false;
+    let mut all_carpet_family = true;
+    let mut all_crystal = true;
     let mut optical = true;
     let mut previous = None;
     for tri in mesh.indices.as_chunks::<3>().0 {
@@ -333,20 +400,42 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
         if core {
             core = core_finish(style);
             floor |= style == 1.;
+            pure_floor &= style == 1.;
+            arch &= arch_finish(style);
         }
         optical &= (126.0..=130.0).contains(&style);
         if furnishing {
             furnishing =
                 style >= 100. && a == b && a == c && (previous == Some(a) || stock_finish(*a));
             previous = Some(a);
+            if furnishing {
+                let s = style as u32;
+                any_carpet |= s == 107 || s == 108;
+                all_carpet_family &= s == 102 || s == 107 || s == 108;
+                all_crystal &= s == 122;
+            }
         }
     }
     if core {
-        MeshFinish::Room { floor }
+        MeshFinish::Room {
+            floor,
+            pure_floor,
+            arch,
+        }
     } else if optical {
         MeshFinish::Optical
     } else if furnishing {
-        MeshFinish::Furnishing
+        if any_carpet {
+            if all_carpet_family {
+                MeshFinish::Carpet
+            } else {
+                MeshFinish::Covered
+            }
+        } else if all_crystal {
+            MeshFinish::Crystal
+        } else {
+            MeshFinish::Furnishing
+        }
     } else {
         MeshFinish::Covered
     }
@@ -360,7 +449,7 @@ fn covered_mesh(mesh: &Mesh) -> bool {
 #[cfg(test)]
 fn core_mesh(mesh: &Mesh) -> (bool, bool) {
     match classify_mesh(mesh) {
-        MeshFinish::Room { floor } => (true, floor),
+        MeshFinish::Room { floor, .. } => (true, floor),
         _ => (false, false),
     }
 }
@@ -888,6 +977,8 @@ pub(super) enum DrawTier {
     Fallback,
     Covered,
     CoreFloor,
+    CoreArch,
+    CoreCarpet,
     CoreWall,
 }
 
@@ -897,6 +988,9 @@ enum AlphaTier {
     Full,
     Core,
     Optical,
+    Shadow,
+    Pane,
+    Crystal,
 }
 
 #[derive(Default)]
@@ -1079,17 +1173,7 @@ impl Instances {
                 }
                 if let Some(groups) = &mut self.groups {
                     if opaque {
-                        let tier_of = |i: &geometry::Instance| {
-                            if mesh.finish == MeshFinish::Fallback || !covered_instance(i.params) {
-                                DrawTier::Fallback
-                            } else if !mesh.finish.core(key, i) {
-                                DrawTier::Covered
-                            } else if mesh.finish.floor(i.params) {
-                                DrawTier::CoreFloor
-                            } else {
-                                DrawTier::CoreWall
-                            }
-                        };
+                        let tier_of = |i: &geometry::Instance| mesh.finish.opaque_tier(key, i);
                         // Preserve exact authored draw order (required for LessEqual coplanar ties)
                         // with zero allocations by splitting mixed shapes into contiguous tier runs.
                         let mut cur = start as usize;
@@ -3688,7 +3772,7 @@ impl Renderer {
                 for batch in [&self.room, &self.foreground] {
                     // The 256x256 water probe runs without a depth prepass, so
                     // draw with depth-writing opaque pipelines.
-                    let pipes = [p.opaque[lit].get(); 4];
+                    let pipes = [p.opaque[lit].get(); 6];
                     batch.colour_opaque(&mut r, &self.meshes, &frustum, None, pipes, pipes);
                 }
                 r.set_pipeline(horizon_pipeline);
@@ -3712,8 +3796,15 @@ impl Renderer {
                 r.set_bind_group(1, &t.blank, &[]);
                 r.draw(0..3, 0..1);
                 for batch in [&self.room, &self.foreground] {
-                    let pipes = [&p.alpha, &p.core_alpha, &p.optical_alpha];
-                    batch.colour_alpha(&mut r, &self.meshes, &frustum, None, pipes.map(|p| p[lit].get()));
+                    let pipes = [
+                        p.alpha[lit].get(),
+                        p.core_alpha[lit].get(),
+                        p.optical_alpha[lit].get(),
+                        p.shadow_decal.get(),
+                        p.pane_alpha[lit].get(),
+                        p.crystal_alpha.get(),
+                    ];
+                    batch.colour_alpha(&mut r, &self.meshes, &frustum, None, pipes);
                 }
             }
             if !due.is_empty() {
@@ -4113,17 +4204,15 @@ impl Renderer {
             }
             r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
-            let solid_pipes: [&gpu::RenderPipeline; 4] = [
+            let solid_pipes: [&gpu::RenderPipeline; 6] = [
                 &self.pipelines.opaque[lit],
                 &self.pipelines.covered[lit],
-                if floor_only {
-                    &self.pipelines.core_wall[lit]
-                } else {
-                    &self.pipelines.core_covered[lit]
-                },
+                &self.pipelines.core_floor[lit],
+                &self.pipelines.core_arch[lit],
+                &self.pipelines.core_carpet[lit],
                 &self.pipelines.core_wall[lit],
             ];
-            let clipped_pipes: [&gpu::RenderPipeline; 4] = [
+            let clipped_pipes: [&gpu::RenderPipeline; 6] = [
                 &self.pipelines.opaque[lit],
                 &self.pipelines.clipped[lit],
                 if floor_only {
@@ -4131,6 +4220,8 @@ impl Renderer {
                 } else {
                     &self.pipelines.core_clipped[lit]
                 },
+                &self.pipelines.core_clipped_wall[lit],
+                &self.pipelines.clipped[lit],
                 &self.pipelines.core_clipped_wall[lit],
             ];
             for batch in [&self.room, &self.foreground] {
@@ -4206,10 +4297,13 @@ impl Renderer {
                 }
             }
             r.set_bind_group(1, glass, &[]);
-            let alpha_pipes: [&gpu::RenderPipeline; 3] = [
+            let alpha_pipes: [&gpu::RenderPipeline; 6] = [
                 &self.pipelines.alpha[lit],
                 &self.pipelines.core_alpha[lit],
                 &self.pipelines.optical_alpha[lit],
+                &self.pipelines.shadow_decal,
+                &self.pipelines.pane_alpha[lit],
+                &self.pipelines.crystal_alpha,
             ];
             for batch in [&self.room, &self.foreground] {
                 batch.colour_alpha(&mut r, &self.meshes, &frustum, floor_alpha, alpha_pipes);

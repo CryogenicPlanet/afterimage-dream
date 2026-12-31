@@ -1147,8 +1147,8 @@ impl Instances {
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
         floor: Option<FloorFilter>,
-        solid_pipes: [&gpu::RenderPipeline; 4],
-        clipped_pipes: [&gpu::RenderPipeline; 4],
+        solid_pipes: [&gpu::RenderPipeline; 6],
+        clipped_pipes: [&gpu::RenderPipeline; 6],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start == 0 {
@@ -1205,7 +1205,7 @@ impl Instances {
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
         floor: Option<FloorFilter>,
-        pipes: [&gpu::RenderPipeline; 3],
+        pipes: [&gpu::RenderPipeline; 6],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start >= self.draws.len() {
