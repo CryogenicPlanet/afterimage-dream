@@ -1368,9 +1368,16 @@ mod tests {
         {
             let mut g = Game::new(1737324 + index as u32).unwrap();
             let name = crate::data::NAMES[g.dream.answer];
-            assert!(g.local_reply(g.dream.witness, topic).contains(name));
+            let reply = g.local_reply(g.dream.witness, topic);
+            assert!(
+                !reply.contains(name),
+                "surface witness leaked {name}: {reply}"
+            );
+            assert!(
+                reply.contains("garage") || reply.contains("strongbox"),
+                "surface witness should point to dream-gated lead: {reply}"
+            );
             assert!(!g.local_reply(0, topic).contains(name));
-            assert!(g.persona(Channel::Guest(g.dream.witness)).contains(name));
             assert!(
                 !g.prompt_for(Channel::Architect, "hello", false)
                     .contains(&g.dream.fill(&g.dream.mission().secret))

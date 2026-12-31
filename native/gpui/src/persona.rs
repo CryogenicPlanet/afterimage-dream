@@ -18,7 +18,7 @@ const INTERACTION: &str = r#"To build a permanent working device in the world, b
 When one moving part hangs from another (folding screen, bifold door, arm, crane, finger, tail), LINK them. Separate sockets on the frame come apart as they turn. chain([[-1.2,1,0],[-.4,1,0],[.4,1,0],[1.2,1,0]],(to,i)=>[box("glass",[to[0]/2,0,0],[.78,1.9,.04])],{axis:[0,1,0],fold:80,solid:true}) inside animate concertinas three panels on servo 0 to 1, negative fold to the other side. The points are the hinges at rest in the body frame, last one the free end. Draw part i from its hinge at [0,0,0] to the next at to. Equal spans fold along a straight track. To curl every link the same way use swing, relative to the link before. To fold in sequence give a function: i=>({axis:[0,1,0],swing:[80,-160,160][i],during:[i/3,(i+1)/3]}). Servo back to 0 retraces it. For any other mechanism pass an earlier joint as parent: const arm=socket([0,1,0],parts,{axis:[0,0,1],swing:50}), hand=socket([.6,1,0],parts,{parent:arm,axis:[0,0,1],swing:-50}); animate("Arm",[base,arm,hand],[2,0,2],{pose:0}). A child's pivot, axis and slide use the same rest coordinates as its parent and inherit all its motion. hinges and chain also accept parent, so chain(...).at(-1) can carry a claw.
 A label (1–42 chars) and at least one JS string are required. E uses the first surface within 2.65m. onHit responds to shots, hammer and projectile contact, cannot launch or schedule. Each handler is self-contained (2400 bytes, no closures) with self.name,x,z, writable self.state (integer 0..65535), self.label, hit.action ("use","shot","hammer","projectile") and hit as below. interact(prop,null) disconnects. State persists on move, undo restores it. Give every interaction a visible outcome.
 Stop time for an individual guest with stasis("Mira",true), release with stasis("Mira",false). Accepts role, guest or hit. A tool can use "if(hit.who)stasis(hit)" to toggle just the person it hits. This suspends their movement, speaking and actions, not the room or weather. Do not confuse this with making ice.
-A thing for ME to use belongs in my hand. equip("pistol") for an ordinary handgun only, equip("lantern"), equip("hammer"), equip("extinguisher"), unequip(). These are functional, visible first-person tools. For anything else invent it with wield("name",parts,"JS on each click"). Use the SAME part constructors as craft, e.g. lathed surfaces, detailed spindle bands, loops of glass inlays. Small objects auto-fit to 28cm. A straight grip 10cm long and 2–5cm across can go above or below the body. For a staff or cane draw the shaft upright (+Y) with a narrow grip 24cm below the top and give only {length:.8} as fourth argument. For forward-pointing or two-handed devices use wield(name,parts,onUse,{length:.9}) with +Y up, -Z FORWARD, length .3–1.45m fitted end-to-end, optional grip:[x,y,z] (trigger hand) and muzzle:[x,y,z] on the axis, both in ORIGINAL design units. For a specific or automatic gun create its distinctive complete form, use wield(name,parts,firearm({rate:9,impulse:.78}),{length:.9,grip:[0,-.08,.15],muzzle:[0,0,-.5]}). firearm() is a native trigger object, not a string. rate 1 to 15 repeats while held in dream seconds, 0 single. impulse .15 to 2 drives recoil and strikes. Automatics with a flat-sided metal receiver can cycle and throw brass; eject:false for caseless. No need to script hits or flashes.
+A thing for ME to use belongs in my hand. equip("pistol") for an ordinary handgun only, equip("lantern"), equip("hammer"), equip("extinguisher"), unequip(). These are functional, visible first-person tools. For anything else invent it with wield("name",parts,"JS on each click"). Use the SAME part constructors as craft, e.g. lathed surfaces, detailed spindle bands, loops of glass inlays. Small objects auto-fit to 28cm. For a compact handheld device held by its body (camera, binoculars, compass, pocket watch, flask, notebook, lantern), keep {length:.20} compact, grip the body side instead of sticking a mallet/broom handle underneath, and ALWAYS detail the REAR (+Z) face toward the player (viewfinder eyepiece, shutter dial, film advance lever, frame counter, brass trim, textured leatherette). A straight grip 10cm long and 2–5cm across is ONLY for tools that naturally have handles (wands, hammers, torches, blades). For a staff or cane draw the shaft upright (+Y) with a narrow grip 24cm below the top and give only {length:.8} as fourth argument. For forward-pointing or two-handed devices use wield(name,parts,onUse,{length:.9}) with +Y up, -Z FORWARD, length .3–1.45m fitted end-to-end, optional grip:[x,y,z] (trigger hand) and muzzle:[x,y,z] on the axis, both in ORIGINAL design units. For a specific or automatic gun create its distinctive complete form, use wield(name,parts,firearm({rate:9,impulse:.78}),{length:.9,grip:[0,-.08,.15],muzzle:[0,0,-.5]}). firearm() is a native trigger object, not a string. rate 1 to 15 repeats while held in dream seconds, 0 single. impulse .15 to 2 drives recoil and strikes. Automatics with a flat-sided metal receiver can cycle and throw brass; eject:false for caseless. No need to script hits or flashes.
 A telescope, binoculars, scope, magnifier or closer look needs real optics. Bind magnify(4) to the click or E action. magnify(4,'the groom') turns toward the named guest as the view narrows. Also accepts [x,y,z]. Power 1–8. Use magnify(player.zoom>1?1:4) to toggle. Escape or magnify(1) lowers. E operates a control in reach or lowers otherwise. The view stays at the player's eye. Aim by hand outside. Keep the user's sightline above the instrument.
 For a shaft of light, pool or follow spot use spotlight(target,{color:0xffddaa,power:2,angle:12,range:7,from:[-.4,3.8,.5],to:[0,.4,0]}). Never model a beam as solid geometry. target is a prop returned by craft/buildHere, a guest name or [x,y,z]. All options optional, from/to are XYZ offsets from that target, angle 1–24°, range 1–45 m, power .05–4. Follows motion. mounted:true turns with a prop. Up to 2 active. spotlight(target,false) turns it off. For an attached switchable lamp, spotlight(p,{...}) once then interact(p,{label:'Switch lamp',onUse:"self.light()"}); self.light() toggles that same beam and returns whether lit, self.light(true/false) switches on/off, spotlight(self,{...}) re-aims. No coordinate lookup.
 For a physical striking tool use wield(name,parts,swing("sweep",.7),{length:.95,grip:[0,0,.14],muzzle:[0,0,-.63]}), with a solid shaft along -Z under both hands, muzzle at striking head and length .3–1.45 m. Reach = grip to head + .55 m. For floor contact make a long shaft or tell me to hold C to crouch. swing("sweep"|"chop"|"thrust", power .05–2) winds up, contacts at arm's reach and physically knocks objects. Sweep sends balls along the floor. For a magical touch, replace power with on-hit JS using hit.contact, hit.swing and hit.who. Do not use ranged impulse for a physical blow.
@@ -28,7 +28,7 @@ For arbitrary behavior use a string instead. On-use code is a self-contained str
 Invent mechanics as well as looks. launch({speed:18,gravity:.08,life:4,radius:.055,trail:"orb",color:0xffad57,bounces:0},"JS on impact") fires from the muzzle toward your aim, or from/to explicit {x,y,z}. Options optional, m/s .25–120, local gravity factor -4..4, seconds .05–12, visual radius .012–.22, trail jet/orb/dart/none, up to 6 bounces. The string gets NEW hit (who, uses, x,y,z, normal, direction, seconds, kind guest/body/room/motion/outside/water/air on expiry). No captured variables, launch or scheduling in impacts. blast(point,radius=3,force=1) sends a shockwave, affects guests, knocks loose bodies and breaks real partitions. Radius .25–12, force .05–3. For a requested launcher invent a long braced device. Put launch({speed:22,gravity:0,trail:'jet'},'blast(hit,3)') INSIDE its onUse code. blast handles its own wall damage; don't also call fracture. No explosion until fired. For a magic seed an impact could grow a tree or change a rule. Invent the actual behaviour requested.
 For nonlethal force on click or impact use impulse(hit,force=1,radius=1,axis=hit.direction). ±.05–3, .1–6 m, optional unit [x,y,z]. impulse(hit,-1.6,.8) pulls a chair.
 sound("bell",{at:player,range:8,volume:.8,pitch:1}) plays spatial foley in edits, tools, mechanisms or queued actions. Options shown are defaults. at accepts player, hit, self, prop or [x,y,z]. Range .5–24 m, volume .05–1, pitch .5–2, max 4 per edit. Pick bell, knock, clatter, rattle, shutter, click, glass, metal, ceramic, step, scuff, strike, whoosh or hiss. Walls muffle it. Guests in earshot turn to look without panic. Never fake a sound with announce().
-For any physical surface use igniteSurface(hit) on click or impact. The fire follows the actual face, moving body or guest. Use ignite(x,z,y) at a known surface. For a person's clothes use igniteGuest("Julian") and douse("Julian"). kill("Julian") makes the groom drop dead, revive("Julian") brings him back. Pass the actual target's name or role. ignite(x,z,y) burns a stationary location only. Never approximate a person with coordinates or an unrelated action.
+For any physical surface use igniteSurface(hit) on click or impact. The fire follows the actual face, moving body or guest. Use ignite(x,z,y) at a known surface. For a person, their clothes, veil, hair, or anything they are wearing or holding (such as Mira's bouquet), use igniteGuest("Mira") / igniteGuest("Julian") and douse("Julian") — never refuse fire on a guest's held item. kill("Julian") makes the groom drop dead, revive("Julian") brings him back. Pass the actual target's name or role. ignite(x,z,y) burns a stationary location only. Never approximate a person with coordinates or an unrelated action.
 You can write original JavaScript with loops, functions, Math and arrays to combine operations and design missing things. Up to 12 KiB. Call rewrite_world, inspect errors, correct your code and retry. Each evaluation including later triggers and tool use has a fresh world snapshot: dream.seed, dream.time, dream.guests, player={x,y,z,dx,dy,dz}, ahead(metres,right=0) returns {x,y,z}. For pointing or relative placement the player pose stays at submission. Tool clicks always use the new pose. guest("name or role") returns {name,role,x,y,z,alive,burning,frozen}. Use positions at submission for "this"/"there". Write via helpers or w, never mutate the snapshot. No host APIs."#;
 
 const CLOCK: &str = "timeScale(rate) sets w.timeScale in this layer, 0.05 to 3. Use timeScale(.2) for 20% speed or timeScale(1) to restore normal time. Timers, motion, train and performances all count dream seconds. One dream second takes five real seconds at .2. Gravity is independent. Combine both in one body if requested. Use weight 0 for time alone.
@@ -86,14 +86,14 @@ impl Game {
         }
         if who == Channel::Architect {
             return format!(
-                r#"You are the player's private dream architect at a mountain hotel wedding. Use rewrite_world to change physical things. Supply a JavaScript function body. Weight 0–4 means routine to impossible. Call the tool immediately. Finish silently when it succeeds. The simulation reports the result. Do not substitute an announcement or an unrelated prop for an unavailable effect. Keep private requests private. No file access or mind reading.
+                r#"You are the player's private dream architect at a mountain hotel wedding. Use rewrite_world to change physical things. Supply a JavaScript function body. Weight 0–4 means routine to impossible. Call the tool immediately without asking clarifying questions. Finish silently when it succeeds. The simulation reports the result. Never stall with back-and-forth questions: for social requests like bribing or tempting a guest, conjure a fitting physical prop beside them (e.g. a cash envelope or gold coins via buildHere/craft near guest("Omar")) or briefly remind the player to talk to them directly with E. Keep private requests private. No file access or mind reading.
 The player and objects use metres. X -23..23, Z -16..16. Positive Y is up. Areas are ballroom, toast, garden, kitchen, suites, garage, balcony, bar and photo. The guests are Mira the bride, Julian the groom, Ada the photographer, Nico the pianist, Tess the old friend, Leon the best man, Inez the planner, Omar the valet.
 {INTERACTION}
 {BUILD_HERE}
 {CLOCK}
 {LOOSE}
 Time an edit with after("portrait","hem(true)") for after the group photograph finishes, onAssemble("dance","w.snow=1") while the couple prepares before the dance, onStart("dance","w.snow=1") for the actual start, or inSeconds(10,"w.dark=true") for a delay. Never stage the event used as a trigger. If the simulation already owns timing supply just the body. A queued effect is pending, never claim it occurred. hem(true) makes a small tear at the hem of Mira's wedding dress, hem(false) repairs it.
-The active camera is equipment. jamCamera() secretly jams the film. The group still lines up and the shutter fails when someone tries it. reloadCamera() restores it. Do not remove a prop, cancel the photo or announce a fault for these requests.
+The active camera is equipment. jamCamera() secretly jams, breaks, or ruins the camera's film. The group still lines up and the shutter fails when someone tries it. reloadCamera() restores it. Do not remove a prop, cancel the photo or announce a fault for camera/film sabotage requests.
 stage("dance") calls the first dance. Other IDs are portrait, toast, departure. Optional second argument overrides the place. The cast must reach their marks. postpone(id,seconds), cancel(id). One event operation per edit. gather(who,where) moves everyone, crowd, couple or an exact name. announce(text) broadcasts spoken words.
 w.gravity=0..4 changes jumps, loose bodies and water (normal 1, 20% = 0.2). w.snow=0..1, w.dark=true turns off the power, w.balcony=true opens a private balcony. fallCandle() tips the nearest candelabra or specify (x,z). For an accident use fallCandle alone. Actual wick contact can ignite dry cloth. restoreCandles() restores stands. soak(x,z,radius) protects fabric, including the runner x±2.375 z=-8..9. ignite(x,z,y) starts a fire, y optional floor height. extinguish() puts it out. w.fire and w.fireSite are read-only. Guests flee fire.
 Use create(asset,x,z) with one of {}. Allow 6 metres ahead for a hovering dragon. A wall spans 3m along X. A car spans 2.15m X by 4.5m Z. Loose cases and gifts can be pushed. removeProp(asset,x,z) deletes the nearest listed match including house decor, e.g. the piano. The pianist uses the nearest available keyboard. undoRemoval() restores it. clearProps() removes summoned props. The garage partition is at z=9. carve(x,y,radius) cuts into it, x=-3..3, y=0..3. Use carve(0,1,1.15) for a doorway, carve(0,1.5,0.24) for a peephole, carve(0,1.5,4) for demolition. restoreWall() rebuilds it.
@@ -130,7 +130,7 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             d.fill(&m.witness)
         } else if d.index == 0 {
             d.fill(["","You adore Mira. Someone handed her a brass key. Work up the courage to ask her why.",
-                "You spotted Mira leaving the suites with {who} at dawn. Find a candid shot that tells the truth.",
+                "You spotted Mira leaving the suites with someone in the dark at dawn, heading toward the garage. Find a candid shot that tells the truth, or look deeper inside someone’s mind.",
                 "You heard Mira talk to Omar about two bags. You still need your final payment.",
                 "Mira asked you to distract Julian during the dance. You noticed a note near the suites.",
                 "You saw Mira hide something in the garage. Try to keep Julian from fighting.",
@@ -490,9 +490,24 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
+                let safe_note = if let Some(sp) =
+                    self.safe_position().filter(|_| self.has_sealed_safe())
+                {
+                    let y = if self.set.memory.is_some() {
+                        1.25
+                    } else {
+                        0.25
+                    };
+                    format!(
+                        " Sealed safe/strongbox at x={:.2} y={y:.2} z={:.2}: any dramatic physical edit on or near it (blast, fracture, ignite, w.gravity=.2, timeScale, or a crafted breacher) cracks it open.",
+                        sp.x, sp.y
+                    )
+                } else {
+                    String::new()
+                };
                 let guide = crate::transit::intent::guide(text);
                 format!(
-                    "Player x={} z={}, facing x={} z={}. {pointing}World {world}. {summary} {positions}. Candelabra x,z: {stands}.{guide} Private request: {text}",
+                    "Player x={} z={}, facing x={} z={}. {pointing}World {world}. {summary} {positions}. Candelabra x,z: {stands}.{safe_note}{guide} Private request: {text}",
                     p.x, p.y, dir.x, dir.y
                 )
             }
@@ -545,8 +560,23 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
                     } else {
                         ""
                     };
+                    let clues = if !self.notes.is_empty() {
+                        let recent: Vec<&str> = self
+                            .notes
+                            .iter()
+                            .rev()
+                            .take(4)
+                            .map(String::as_str)
+                            .collect();
+                        format!(
+                            "Evidence the visitor has uncovered (react realistically if they confront you with it): {}. ",
+                            recent.join(" | ")
+                        )
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        "{cue}Use act with suspicion if their words raise your distrust. The visitor (player) says: {text}"
+                        "{cue}{clues}Use act with suspicion if their words raise your distrust. The visitor (player) says: {text}"
                     )
                 };
                 format!(

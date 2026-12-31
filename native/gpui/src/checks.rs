@@ -1016,6 +1016,12 @@ fn evidence_on_every_route() {
                 trace.room,
                 p
             );
+            if g.has_sealed_safe() && trace.room == "suites" {
+                assert!(g.use_fixture());
+                assert!(!g.opened.contains(trace.room));
+                g.quick_effect("crack the safe").unwrap().unwrap();
+                assert!(!g.has_sealed_safe());
+            }
             assert!(g.use_fixture());
             assert!(g.opened.contains(trace.room));
             let before = g.notes.len();

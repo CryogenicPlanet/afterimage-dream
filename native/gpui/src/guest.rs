@@ -233,7 +233,6 @@ impl Game {
                 return "Come a little closer. I don't want people to hear.".into();
             }
         }
-        let answer = NAMES[self.dream.answer];
         if id == self.dream.witness {
             match self.dream.index {
                 0 if has(&[
@@ -249,9 +248,8 @@ impl Game {
                     "valet",
                 ]) =>
                 {
-                    return format!(
-                        "I saw {answer} load both cases. Mira paid me to keep the engine running."
-                    );
+                    return "Someone loaded a matching case next to Mira’s behind the sealed garage wall. I didn’t catch their name — check behind the garage wall or inside Mira’s mind."
+                        .into();
                 }
                 1 if has(&[
                     "inventory",
@@ -264,7 +262,8 @@ impl Game {
                     "photograph",
                 ]) =>
                 {
-                    return format!("I counted every print. {answer} handled the portrait last.");
+                    return "I counted every print. The receipt is locked in the strongbox outside Suite 302 — I never saw the thief’s face."
+                        .into();
                 }
                 2 if has(&[
                     "mic",
@@ -278,9 +277,8 @@ impl Game {
                     "whistle",
                 ]) =>
                 {
-                    return format!(
-                        "The mic whistled just as {answer} connected a little black box."
-                    );
+                    return "The mic whistled during sound check and someone slipped toward the garage. Check behind the sealed garage wall for the backup tape."
+                        .into();
                 }
                 _ => {}
             }
@@ -305,7 +303,7 @@ impl Game {
                 0=>"You wanted to ask about the last car?".into(),
                 1=>"Someone slipped Mira a brass key. I haven’t found the courage to ask her why.".into(),
                 2 if id==self.dream.answer=>"I’ve been taking pictures. My film’s nearly gone.".into(),
-                2 if has(&["suites","mira","dawn","see","leave","leaving","know","picture"])=>format!("Mira and {answer} came out of the suites together at dawn."),
+                2 if has(&["suites","mira","dawn","see","leave","leaving","know","picture"])=>"Mira slipped out of the suites with someone in the dark at dawn, heading for the garage. You’d have to look inside a dream to know who.".into(),
                 2=>"Half the guests keep looking toward the suites when I raise my camera.".into(),
                 3=>"I overheard Mira asking Omar about two bags.".into(),
                 4=>"Mira asked me to distract Julian during the dance. There’s a note by the suites.".into(),

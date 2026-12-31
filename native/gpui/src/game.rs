@@ -270,6 +270,9 @@ pub struct Game {
     pub notes: Vec<String>,
     pub dialogue: crate::dialogue::Dialogue,
     pub opened: BTreeSet<String>,
+    /// True once the layer's subconscious safe or darkroom strongbox has been
+    /// cracked open using a dream power (Architect edit, blast, tool, or physics bend).
+    pub safe_opened: bool,
     pub guess_at: f32,
     pub hits: u32,
     pub(crate) unrest: unrest::Unrest,
@@ -424,6 +427,7 @@ impl Game {
             notes: vec![],
             dialogue: Default::default(),
             opened: BTreeSet::new(),
+            safe_opened: false,
             guess_at: 0.,
             hits: 0,
             unrest: Default::default(),
@@ -925,6 +929,65 @@ impl Game {
             self.footsteps
                 .step(start, self.camera, eye, travel, airborne, fall);
         }
+    }
+    /// World-space XZ position of this layer's Inception safe/strongbox, if any.
+    pub fn safe_position(&self) -> Option<Vec2> {
+        if let Some(world) = self.set.memory {
+            return Some(world.mark());
+        }
+        if self.set.room().is_none() && self.frame.is_none() && self.dream.index == 1 {
+            return Some(vec2(23.395, -1.75));
+        }
+        None
+    }
+    /// True while a subconscious safe (in a personal dream) or the Level 2
+    /// darkroom strongbox is still sealed and waiting for a dream power to crack it.
+    pub fn has_sealed_safe(&self) -> bool {
+        !self.safe_opened && self.safe_position().is_some()
+    }
+    /// Crack the active layer's safe if a genuine dream-shaping edit or tool hit
+    /// affects it, alerting nearby subconscious projections.
+    pub(crate) fn maybe_breach_safe(
+        &mut self,
+        sites: &[Vec2],
+        global_bend: bool,
+        facts: &mut crate::perception::Changes,
+    ) -> bool {
+        if !self.has_sealed_safe() {
+            return false;
+        }
+        let Some(pos) = self.safe_position() else {
+            return false;
+        };
+        let in_memory = self.set.memory.is_some();
+        let near = in_memory
+            || global_bend
+            || self.camera.p.distance(pos) < 8.5
+            || sites.iter().any(|&s| s.distance(pos) < 6.5);
+        if !near {
+            return false;
+        }
+        self.safe_opened = true;
+        let line = if in_memory {
+            "The subconscious safe breaks open — the memory inside is exposed."
+        } else {
+            "The darkroom strongbox breaks open — the receipt inside is exposed."
+        };
+        facts.at(pos, 0.45, line.into());
+        facts.impact(crate::vigilance::Impact::Odd);
+        self.emit_sound(
+            crate::sound::SoundCue {
+                kind: crate::sound::SoundKind::Metal,
+                at: Some(crate::data::xz(pos, if in_memory { 1.25 } else { 0.25 }).to_array()),
+                slot: None,
+                range: 14.,
+                volume: 0.9,
+                pitch: 0.88,
+            },
+            facts,
+        );
+        self.record("Safe", line);
+        true
     }
     pub fn evidence(&mut self, key: &str, line: String) {
         if self.opened.insert(key.to_owned()) {

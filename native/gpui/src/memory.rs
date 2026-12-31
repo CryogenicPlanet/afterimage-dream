@@ -452,6 +452,14 @@ impl Game {
         self.set.memory.is_some() && self.opened.contains(self.memory_key())
     }
     pub fn read_memory(&mut self, world: &World) {
+        if self.has_sealed_safe() {
+            let line = format!(
+                "Sealed inside {}’s subconscious safe. Press Tab to shape the dream and crack it open (blast, melt, lower gravity, or craft a breacher).",
+                world.room.host
+            );
+            self.say(line, 6.);
+            return;
+        }
         let line = world.finding(&self.dream, self.dives.depth());
         if self.remembered() {
             self.say(line, 6.);
@@ -462,7 +470,9 @@ impl Game {
     }
     pub fn memory_view(&self, world: &World, b: &mut Batch) {
         let t = self.time();
-        let q = xz(world.mark(), 1.36 + 0.031 * (t * 2.2).sin());
+        let mark = world.mark();
+        let q = xz(mark, 1.36 + 0.031 * (t * 2.2).sin());
+        let sealed = self.has_sealed_safe();
         let gain = if self.remembered() { 0.21 } else { 1. };
         let rim = Paint::new(0xffcb7b, 0.18, 0.72, 0.55 * gain, 4.);
         let enamel = Paint::new(world.accent, 0.21, 0.45, 0.22 * gain, 4.);
@@ -470,14 +480,79 @@ impl Game {
             Hall::Tracks | Hall::Gallery | Hall::Meridian | Hall::MotorCourt => mechanical::draw,
             Hall::Chapel | Hall::Recital | Hall::Orchard | Hall::Board => jewel::draw,
         };
-        draw(world.hall, b, q, t, enamel, rim);
+        if !sealed {
+            draw(world.hall, b, q, t, enamel, rim);
+        }
+        // Classic Inception subconscious safe encasing the memory on its stand:
+        // dark forged steel vault with brass trim, combination wheel and bolts.
+        let steel = Paint::new(0x1c212b, 0.36, 0.86, 0., 0.);
+        let iron = Paint::new(0x2a303d, 0.30, 0.82, 0., 0.);
+        let brass = Paint::new(0xdca859, 0.22, 0.88, 0.08, 0.);
+        let seam = Paint::new(world.accent, 0.2, 0.2, if sealed { 2.4 } else { 0.4 }, 4.);
+        let base_y = 0.96;
+        let center = xz(mark, base_y + 0.38);
+        // Back, left, right, top and bottom vault walls (open front faces +Z).
+        b.block(center + vec3(0., 0., -0.27), vec3(0.58, 0.74, 0.055), steel);
+        b.block(center + vec3(-0.27, 0., 0.), vec3(0.055, 0.74, 0.58), steel);
+        b.block(center + vec3(0.27, 0., 0.), vec3(0.055, 0.74, 0.58), steel);
+        b.block(center + vec3(0., 0.355, 0.), vec3(0.60, 0.055, 0.60), iron);
+        b.block(center + vec3(0., -0.355, 0.), vec3(0.60, 0.05, 0.60), iron);
+        // Brass corner framing strips around the front rim.
+        for sx in [-0.285_f32, 0.285] {
+            b.block(
+                center + vec3(sx, 0., 0.285),
+                vec3(0.032, 0.74, 0.032),
+                brass,
+            );
+        }
+        for sy in [-0.365_f32, 0.365] {
+            b.block(
+                center + vec3(0., sy, 0.285),
+                vec3(0.60, 0.032, 0.032),
+                brass,
+            );
+        }
+        // Vault door hinged on the left (-X, +Z) edge: sealed shut or swung 115° open.
+        let hinge = center + vec3(-0.26, 0., 0.275);
+        let door_angle = if sealed { 0. } else { -2.02 };
+        let door_rot = glam::Quat::from_rotation_y(door_angle);
+        let door_m = glam::Mat4::from_rotation_translation(door_rot, hinge);
+        let door_box = |b: &mut Batch, local: Vec3, scale: Vec3, paint: Paint| {
+            b.put(
+                crate::geometry::Shape::Block,
+                door_m * crate::geometry::transform(local, scale, glam::Quat::IDENTITY),
+                paint,
+            );
+        };
+        door_box(b, vec3(0.26, 0., 0.), vec3(0.52, 0.68, 0.048), iron);
+        // Brass locking bolts on the latch edge.
+        for sy in [-0.19_f32, 0.19] {
+            door_box(b, vec3(0.51, sy, 0.), vec3(0.06, 0.036, 0.032), brass);
+        }
+        // Combination dial and 4-spoke brass wheel on the front of the vault door.
+        door_box(b, vec3(0.26, 0., 0.042), vec3(0.14, 0.14, 0.028), brass);
+        door_box(b, vec3(0.26, 0., 0.064), vec3(0.22, 0.024, 0.018), brass);
+        door_box(b, vec3(0.26, 0., 0.064), vec3(0.024, 0.22, 0.018), brass);
+        if sealed {
+            // Luminous amber/accent glow seeping around the locked door seams.
+            b.block(
+                center + vec3(0.245, 0., 0.285),
+                vec3(0.012, 0.64, 0.012),
+                seam,
+            );
+            b.block(
+                center + vec3(0., 0.335, 0.285),
+                vec3(0.50, 0.012, 0.012),
+                seam,
+            );
+        }
         // Tiny travelling highlights lead the eye to an unread memory.
         if !self.remembered() {
             for i in 0..16 {
                 let a = i as f32;
                 let phase = (a * 0.618034 + t * 0.32).fract();
                 let (s, c) = (a * 2.4 + t * 0.79).sin_cos();
-                let radius = 0.24 + 0.041 * (3.8 * a + t).sin();
+                let radius = if sealed { 0.38 } else { 0.24 } + 0.041 * (3.8 * a + t).sin();
                 let r = 0.008 * (phase * std::f32::consts::PI).sin().max(0.035);
                 b.oval(
                     q + vec3(s * radius, (phase - 0.5) * 0.57, c * radius),
@@ -488,7 +563,7 @@ impl Game {
         }
         // The inlay goes dark when this dream has yielded its clue.
         b.disc(
-            xz(world.mark(), 0.955),
+            xz(mark, 0.955),
             0.164,
             0.006,
             Paint::new(world.accent, 0.25, 0.16, 0.52 * gain, 4.),

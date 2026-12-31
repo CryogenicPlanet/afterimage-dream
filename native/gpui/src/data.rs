@@ -1909,7 +1909,12 @@ mod tests {
         assert_eq!(Dream::new(1737325).program().seconds, 270);
         for seed in 0..100 {
             let d = Dream::new(seed);
-            assert!(d.fill(&d.mission().witness).contains(NAMES[d.answer]));
+            let w = d.fill(&d.mission().witness);
+            assert!(!w.contains(NAMES[d.answer]), "witness leaks answer: {w}");
+            assert!(
+                w.contains("garage") || w.contains("strongbox"),
+                "witness should point to dream-gated lead: {w}"
+            );
         }
     }
 

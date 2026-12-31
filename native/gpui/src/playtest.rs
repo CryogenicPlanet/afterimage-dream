@@ -191,13 +191,13 @@ mod tests {
     #[test]
     fn hotel_on_foot() -> Result<()> {
         for (index, clue, goal) in [
-            (0, "garden", vec2(0., -11.68)),
+            (0, "garage", vec2(0., 13.3)),
             (1, "suites", vec2(21.95, -1.6)),
             (2, "garage", vec2(0., 13.3)),
         ] {
             let mut g = Game::new(SEED + index)?;
             g.start();
-            if index == 2 {
+            if clue == "garage" {
                 g.quick_effect("open garage").unwrap()?;
             }
             walk_to(&mut g, goal)?;
@@ -210,6 +210,11 @@ mod tests {
                 .unwrap()
                 .point;
             drive(&mut g, |_| vec2(q.x, q.z), 2.08, -0.64)?;
+            if g.has_sealed_safe() && clue == "suites" {
+                ensure!(g.use_fixture(), "sealed strongbox did not respond");
+                ensure!(!g.opened.contains(clue), "strongbox opened without breach");
+                g.quick_effect("crack the safe").unwrap()?;
+            }
             ensure!(
                 g.use_fixture(),
                 "cannot inspect {} from {:?} (aim {:?})",
@@ -222,10 +227,12 @@ mod tests {
                 "never saw {clue}, at {:?}",
                 g.camera.p
             );
-            let proof = g
-                .notes
-                .iter()
-                .find_map(|line| (2..=5).find(|&i| line.contains(NAMES[i])));
+            let proof = g.notes.iter().find_map(|line| {
+                (2..=5).find(|&i| {
+                    line.contains(NAMES[i])
+                        || (index == 0 && line.contains(&format!("tagged {}", &NAMES[i][..1])))
+                })
+            });
             println!(
                 "{} · {clue} via WASD in {:.2} seconds {:?}",
                 g.title(),

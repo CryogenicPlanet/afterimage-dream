@@ -38,13 +38,25 @@ impl Game {
                 && value < score
                 && t.visible_from(self, eye)
             {
-                picked = Some((t.room, t.label));
+                let label = if t.room == "suites" && self.has_sealed_safe() {
+                    "Darkroom strongbox (locked)"
+                } else {
+                    t.label
+                };
+                picked = Some((t.room, label));
                 score = value;
             }
         }
         picked
     }
     pub fn inspect(&mut self, id: &str) -> bool {
+        if id == "suites" && self.has_sealed_safe() {
+            self.say(
+                "Locked inside a darkroom strongbox. Press Tab to shape the dream and crack it open (blast, melt, lower gravity, or craft a breacher).",
+                6.,
+            );
+            return true;
+        }
         let Some(prose) = self.dream.mission().clues.get(id) else {
             return false;
         };

@@ -84,6 +84,9 @@ impl Changes {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    pub fn is_only_announcement(&self) -> bool {
+        self.0.len() == 1 && matches!(&self.0[0].0, Line::Text(s) if s.starts_with("Announcement"))
+    }
 }
 
 #[derive(Default)]

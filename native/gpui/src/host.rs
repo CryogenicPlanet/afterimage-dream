@@ -1818,8 +1818,21 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
             })??;
             key(cx, "e")?;
             ensure!(
+                !handle.read(cx)?.game.as_ref().unwrap().remembered(),
+                "Sealed subconscious safe must require a dream power first"
+            );
+            handle.update(cx, |s, _, _| -> Result<()> {
+                s.game
+                    .as_mut()
+                    .unwrap()
+                    .quick_effect("crack the safe")
+                    .context("Missing safe breach effect")??;
+                Ok(())
+            })??;
+            key(cx, "e")?;
+            ensure!(
                 handle.read(cx)?.game.as_ref().unwrap().remembered(),
-                "Keepsake wasn't examined"
+                "Keepsake wasn't examined after cracking safe"
             );
             for _ in *path {
                 key(cx, "r")?;
@@ -2114,6 +2127,14 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     }
     handle.update(cx, |s, _, _| {
         face_fixture(s.game.as_mut().unwrap(), "memory")
+    })??;
+    handle.update(cx, |s, _, _| -> Result<()> {
+        s.game
+            .as_mut()
+            .unwrap()
+            .quick_effect("crack the safe")
+            .context("Missing safe breach effect")??;
+        Ok(())
     })??;
     key(cx, "e")?;
     key(cx, "n")?;

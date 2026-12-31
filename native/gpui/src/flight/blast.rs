@@ -97,8 +97,7 @@ impl Game {
                 if hit.borrow().contains(&id) {
                     return false;
                 }
-                let ok =
-                    field.exposed_through_portal(self, link, mapped, at, id);
+                let ok = field.exposed_through_portal(self, link, mapped, at, id);
                 if ok {
                     hit.borrow_mut().push(id);
                 }
@@ -166,6 +165,7 @@ impl Game {
         }
         let chairs = self.scatter_chairs(field).is_some();
         let service = self.scatter_service(source, w.radius, w.force);
+        self.maybe_breach_safe(&[center.xz()], false, facts);
         let burst = Burst {
             id: self.world.flight.serial.wrapping_add(1),
             at: center,

@@ -395,15 +395,42 @@ fn notes(g: &Game, selection: Option<usize>, view: [f32; 2]) -> Div {
         rows = rows.child(small(note).text_color(rgb(CREAM)));
     }
     let mut names = div().flex().gap(px(20.)).mt(px(10.));
+    let clue_matches = |i: usize| -> usize {
+        let name = NAMES[i];
+        let initial = &name[..1];
+        let last = &name[name.len() - 2..];
+        g.notes
+            .iter()
+            .filter(|note| {
+                // Skip the dreamer's own prefix ("Mira  /  ...") when counting suspect matches.
+                let body = note.split_once("  /  ").map_or(note.as_str(), |(_, b)| b);
+                body.contains(name)
+                    || body.contains(&format!("“{initial}”"))
+                    || body.contains(&format!("tagged {initial}."))
+                    || body.contains(&format!("initial {initial}"))
+                    || body.contains(&format!("“{last}”"))
+                    || body.contains(&format!("ending in {last}"))
+            })
+            .count()
+    };
+    let best_match = (2..6).map(clue_matches).max().unwrap_or(0);
     for i in 2..6 {
         let chosen = selection == Some(i);
+        let hits = clue_matches(i);
+        let leading = best_match > 0 && hits == best_match;
         names = names.child(
             div()
                 .id(("suspect", i))
                 .flex_1()
                 .pt(px(9.))
                 .border_t(px(2.))
-                .border_color(rgba(if chosen { 0xf7c988ff } else { 0xb9a5b040 }))
+                .border_color(rgba(if chosen {
+                    0xf7c988ff
+                } else if leading {
+                    0xf7c98878
+                } else {
+                    0xb9a5b040
+                }))
                 .text_color(rgb(if chosen { CREAM } else { DIM }))
                 .hover(|d| d.text_color(rgb(0xffffff)).border_color(rgb(CREAM)))
                 .cursor_pointer()
@@ -416,7 +443,19 @@ fn notes(g: &Game, selection: Option<usize>, view: [f32; 2]) -> Div {
                         .child(serif(NAMES[i], 23.))
                         .child(caption((i - 1).to_string())),
                 )
-                .child(small(JOBS[i])),
+                .child(
+                    small(if hits > 0 {
+                        format!(
+                            "{}  ·  {} {}",
+                            JOBS[i],
+                            hits,
+                            if hits == 1 { "clue" } else { "clues" }
+                        )
+                    } else {
+                        JOBS[i].to_owned()
+                    })
+                    .text_color(rgb(if leading { GOLD } else { MUTED })),
+                ),
         );
     }
     let wait = g.guess_at - g.time();
@@ -726,13 +765,19 @@ pub(crate) fn overlay(
         .child(title(g.goal(), 20.))
         .child(
             hints(if g.set.memory.is_some() {
-                if g.dives.depth() < g.dives.limit() {
+                if g.has_sealed_safe() {
+                    "Tab   Crack safe     R   Wake     N   Notes"
+                } else if g.dives.depth() < g.dives.limit() {
                     "F   Dive deeper     R   Wake     N   Notes"
                 } else {
                     "R   Wake     N   Notes"
                 }
             } else if g.can_dive() {
-                "F   Enter a dream     N   Notes"
+                if g.notes.len() >= 2 {
+                    "F   Enter a dream     N   Extract / Notes"
+                } else {
+                    "F   Enter a dream     N   Notes"
+                }
             } else if g.frame.is_none() || g.set.depth == Depth::Hotel {
                 "N   Notes"
             } else {

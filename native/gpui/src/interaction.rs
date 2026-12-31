@@ -1474,6 +1474,13 @@ impl Game {
         if facts.is_empty() {
             bail!("{}", skipped.first().unwrap_or(&"No visible change."));
         }
+        if !facts.is_only_announcement() && self.has_sealed_safe() {
+            let safe_sites: Vec<Vec2> = facts.sites().map(|(p, _)| p).collect();
+            let global_bend = self.mood.gravity < 0.65
+                || (self.mood.time_scale - 1.).abs() > 0.15
+                || self.mood.dark;
+            self.maybe_breach_safe(&safe_sites, global_bend, &mut facts);
+        }
         self.startle(&alarms);
         let sites: Vec<_> = facts.sites().take(8).collect();
         let (event, refundable) =
@@ -1596,6 +1603,29 @@ impl Game {
             crate::history::command(s).is_some()
         }) {
             return Some(Err(anyhow::anyhow!("Ask to undo or redo on its own.")));
+        }
+        if self.has_sealed_safe()
+            && (full.contains("safe") || full.contains("vault") || full.contains("strongbox"))
+            && [
+                "open", "crack", "break", "blast", "blow", "unlock", "melt", "destroy", "smash",
+                "remove",
+            ]
+            .iter()
+            .any(|v| full.contains(v))
+            && let Some(pos) = self.safe_position()
+        {
+            let y = if self.set.memory.is_some() {
+                1.25
+            } else {
+                0.25
+            };
+            return Some(Ok((
+                format!(
+                    "blast({{x:{:.2},y:{y:.2},z:{:.2}}},1.35,0.20)",
+                    pos.x, pos.y
+                ),
+                2,
+            )));
         }
         if let Some(edit) =
             crate::studies::recipe(self, full).or_else(|| standalone(full, self.set.depth))

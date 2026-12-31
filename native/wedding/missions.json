@@ -1,17 +1,59 @@
 [
   {
     "title": "After the Vows",
+    "memories": {
+      "Mira": {
+        "first": "Two luggage tags hang from the stopped watch chain: {pair}.",
+        "second": "Scratching inside the watch lid spells the final letters of her partner’s name, “{last}”.",
+        "third": "The hands snap to midnight. Inside the lid is a ticket for two: Mira and {who}."
+      },
+      "Julian": {
+        "first": "Two names echo across the empty aisle when the rings touch: {pair}.",
+        "second": "Engraved inside the spare band are the last two letters, “{last}”.",
+        "third": "The rings lock together around a folded departure slip signed by {who}."
+      },
+      "Ada": {
+        "first": "Two silhouettes stand beside Mira’s trunk in the viewfinder: {pair}.",
+        "second": "On the negative’s margin, a monogrammed tag ends in “{last}”.",
+        "third": "The frame clears in the tray. It shows Mira handing the garage key to {who}."
+      },
+      "Nico": {
+        "first": "Two voices whisper behind the piano lid: {pair}.",
+        "second": "Two final notes spell the ending of the getaway partner’s name, “{last}”.",
+        "third": "The strings play back a quiet promise: “Meet me by the last car, {who}.”"
+      },
+      "Tess": {
+        "first": "Two initials glitter on the butterfly’s wings: {pair}.",
+        "second": "Under the wingtip, a torn boarding stub ends in “{last}”.",
+        "third": "The wings open onto a mirror showing Mira waiting in the last car with {who}."
+      },
+      "Leon": {
+        "first": "Only two pieces stand on the escape square beside the bride: {pair}.",
+        "second": "Beneath the knight, a garage claim check ends in “{last}”.",
+        "third": "Tip the knight. Inside lies a brass luggage key engraved “{who}”."
+      },
+      "Inez": {
+        "first": "The sand parts around two seating cards pulled from the head table: {pair}.",
+        "second": "A cancelled place card sinks through the glass; its last letters read “{last}”.",
+        "third": "At the bottom of the glass sits the manifest for the last car: Mira and {who}."
+      },
+      "Omar": {
+        "first": "The steering wheel turns toward two guests who asked about the last car: {pair}.",
+        "second": "Tucked behind the horn is a tipped luggage stub ending in “{last}”.",
+        "third": "In the rearview mirror, {who} loads a matching suitcase beside Mira’s."
+      }
+    },
     "question": "Who is Mira leaving with?",
-    "intro": "Mira plans to leave with a guest. Identify them before the last car goes.",
-    "lead": "Ask Omar about the bags, or watch who slips away during the dance.",
-    "secret": "Mira and {who} are running away together in the last car. They hid matching cases in the garage.",
-    "witness": "You saw {who} load the cases. Mira tipped you to stay quiet. Share your memory if asked about the bags.",
+    "intro": "Mira plans to leave with a guest. Crack the dream or breach the sealed garage to uncover who before the last car goes.",
+    "lead": "Enter a guest’s dream (F) and crack their subconscious safe (Tab), or breach the sealed garage wall.",
+    "secret": "Mira and {who} are running away together in the last car. They hid matching cases behind the sealed garage wall.",
+    "witness": "You saw someone load a matching case next to Mira’s behind the sealed garage wall, and Mira tipped you to stay quiet. You did not catch their name — tell a stranger to look behind the garage wall or inside Mira’s mind if asked about the bags.",
     "alignmentClue": "garage",
     "clues": {
-      "garage": "Two matching bags. One is Mira’s. The second is tagged {initial}.",
-      "suites": "A note under Suite 302 reads “Leave the bouquet. Meet me by the last car.”",
-      "kitchen": "The service book lists an extra car for Mira. Omar signed the order.",
-      "garden": "A place card for {who} lies under Mira’s discarded veil."
+      "garage": "Two matching bags behind the sealed wall. One is Mira’s. The second is tagged {initial}.",
+      "suites": "A note under Suite 302 reads “Leave the bouquet. Keep my name locked in your head — meet me behind the garage wall.”",
+      "kitchen": "The service book lists an extra car for Mira. Omar signed the order behind the garage wall.",
+      "garden": "A torn place card under Mira’s discarded veil bears a brass key stamp for the sealed garage."
     },
     "witnessIndex": 7,
     "gardenItem": "place",
@@ -95,16 +137,16 @@
     },
     "cover": "camera",
     "question": "Who stole the photograph?",
-    "intro": "Someone stole the only photograph of Mira’s mother. Identify the thief before the guests leave.",
-    "lead": "Ask Inez about the prints. Watch the suite doors during the toast.",
+    "intro": "Someone stole the only photograph of Mira’s mother. Crack the darkroom strongbox or enter a guest’s dream to uncover the thief.",
+    "lead": "Shape the dream (Tab) to crack the Suite 302 strongbox, or dive into a guest’s dream (F) and break their subconscious safe.",
     "secret": "{who} took the portrait to save Mira from seeing her estranged mother. Only Mira and the thief know why. Return the print to Suite 302 privately.",
-    "witness": "You counted the prints. {who} was the last to handle the missing portrait. Only admit this when asked about the inventory.",
+    "witness": "You counted the prints and noticed the missing portrait was locked away outside Suite 302 before the toast. You never saw the thief’s face — tell a stranger to check the strongbox or ask Mira in private.",
     "alignmentClue": "garden",
     "clues": {
-      "garage": "The valet found a strip of photographic paper inside a luggage tag.",
-      "garden": "A portrait envelope has a torn signature ending in {last}.",
-      "suites": "A receipt from the photo lab bears the name {who}. One duplicate portrait.",
-      "kitchen": "Someone ordered a dry envelope. The service book says Inez took their name."
+      "garage": "The valet found a strip of photographic paper inside a luggage tag from the darkroom.",
+      "garden": "A torn portrait envelope smells of fixer — the print receipt is locked in a strongbox outside Suite 302.",
+      "suites": "Inside the broken strongbox lies a photo-lab receipt bearing the name {who}. One duplicate portrait.",
+      "kitchen": "Someone ordered a dry envelope for Suite 302. The service book says Inez logged the lockbox."
     },
     "witnessIndex": 6,
     "gardenItem": "print",
@@ -186,17 +228,17 @@
     },
     "cover": "microphone",
     "question": "Who planted the recorder?",
-    "intro": "Someone wired the wedding toast for a live broadcast. Identify the source.",
-    "lead": "Check the microphone. Watch the kitchen during the dance.",
-    "secret": "{who} planted a recorder near the toast to expose a family cover-up. Mira discovered it. The culprit needs the backup tape in the garage.",
-    "witness": "The microphone whistled when {who} connected a small black transmitter. If asked about the sound, tell the stranger what you saw.",
+    "intro": "Someone wired the wedding toast for a live broadcast. Breach the sealed garage or crack a guest’s subconscious safe to expose them.",
+    "lead": "Check the mic, then breach the sealed garage wall (Tab) for the backup tape — or enter a guest’s dream (F) and crack their safe.",
+    "secret": "{who} planted a recorder near the toast to expose a family cover-up. Mira discovered it. The culprit hid the backup tape behind the sealed garage wall.",
+    "witness": "The microphone whistled during sound check when someone tested a small black transmitter and slipped toward the garage. You didn’t catch their face — tell a stranger about the backup tape behind the garage wall.",
     "alignmentClue": "kitchen",
     "clues": {
-      "toast": "The microphone feeds a second transmitter. Julian heard it whistle during sound check.",
-      "kitchen": "A replacement microphone was signed out with the initial {initial}.",
-      "garage": "A cassette in the luggage reads “Backup for {who} — destroy after the toast.”",
-      "garden": "A folded program marks a frequency beside Julian’s name.",
-      "suites": "A handwritten note asks for silence during the toast. A tiny wire leads outside."
+      "toast": "The microphone feeds a second transmitter toward the garage. Julian heard it whistle during sound check.",
+      "kitchen": "A replacement microphone was signed out for the toast — its backup tape was stored behind the sealed garage wall.",
+      "garage": "A cassette behind the sealed wall reads “Backup for {who} — destroy after the toast.”",
+      "garden": "A folded program marks a hidden broadcast frequency beside Julian’s name.",
+      "suites": "A handwritten note asks for silence during the toast. A tiny wire leads toward the garage."
     },
     "witnessIndex": 1,
     "gardenItem": "program",

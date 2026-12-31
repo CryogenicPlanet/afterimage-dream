@@ -679,6 +679,7 @@ mod tests {
             g.enter_dream().unwrap();
             g.advance(1.);
         }
+        g.quick_effect("crack the safe").unwrap().unwrap();
         g.read_memory(g.set.memory.unwrap());
         g.r.ticks = g.r.deadline - 1;
         g.advance(0.25);

@@ -404,6 +404,80 @@ impl Game {
             }
             return;
         }
+        if self.set.room().is_none() && self.frame.is_none() && self.dream.index == 1 {
+            // Level 2 (The Glass Negative): brass-bound darkroom strongbox
+            // sealing the Suite 302 receipt until cracked with a dream power.
+            let suite = crate::geometry::at(vec3(23.395, 0., -1.75), -1.37);
+            let steel = crate::geometry::Paint::new(0x1c212b, 0.36, 0.85, 0., 0.);
+            let brass = crate::geometry::Paint::new(0xdca859, 0.22, 0.88, 0.08, 0.);
+            let box_part = |b: &mut Batch, m: glam::Mat4, pos: Vec3, scale: Vec3, paint| {
+                b.put(
+                    crate::geometry::Shape::Block,
+                    m * crate::geometry::transform(pos, scale, glam::Quat::IDENTITY),
+                    paint,
+                );
+            };
+            box_part(
+                b,
+                suite,
+                vec3(0., 0.13, -0.18),
+                vec3(0.50, 0.26, 0.04),
+                steel,
+            );
+            box_part(
+                b,
+                suite,
+                vec3(0., 0.13, 0.18),
+                vec3(0.50, 0.26, 0.04),
+                steel,
+            );
+            box_part(
+                b,
+                suite,
+                vec3(-0.23, 0.13, 0.),
+                vec3(0.04, 0.26, 0.40),
+                steel,
+            );
+            box_part(
+                b,
+                suite,
+                vec3(0.23, 0.13, 0.),
+                vec3(0.04, 0.26, 0.40),
+                steel,
+            );
+            box_part(
+                b,
+                suite,
+                vec3(0., 0.24, 0.205),
+                vec3(0.11, 0.07, 0.025),
+                brass,
+            );
+            let lid_rot = if self.safe_opened { -1.85 } else { 0. };
+            let lid_m = suite
+                * glam::Mat4::from_translation(vec3(0., 0.26, -0.18))
+                * glam::Mat4::from_rotation_x(lid_rot);
+            box_part(
+                b,
+                lid_m,
+                vec3(0., 0.022, 0.18),
+                vec3(0.52, 0.044, 0.40),
+                steel,
+            );
+            box_part(
+                b,
+                lid_m,
+                vec3(0., 0.046, 0.18),
+                vec3(0.54, 0.018, 0.04),
+                brass,
+            );
+            if !self.safe_opened {
+                points.push(LightPoint::new(
+                    vec3(23.395, 0.34, -1.75),
+                    vec3(0.95, 0.72, 0.36) * 0.85,
+                    0.22,
+                ));
+            }
+        }
         let light = |p, c| LightPoint::new(p, c, 0.75);
         match self.set.depth {
             Depth::Platform => {
@@ -549,6 +623,7 @@ impl Game {
                 let label = match id.as_str() {
                     "lamp" if self.set.lamp => "Switch off the safelight",
                     "cabinet" if self.set.drawer => "See the hidden photograph",
+                    "memory" if self.has_sealed_safe() => "Subconscious safe (locked)",
                     _ => place.label.as_str(),
                 };
                 nearest = Some((id.as_str(), label));

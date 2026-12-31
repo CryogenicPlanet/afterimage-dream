@@ -13,7 +13,7 @@
   {"frames": 35, "press": "f"},
   {"frames": 70, "forward": 1, "look_up": -8.8},
   {"frames": 18},
-  {"frames": 54, "press": "e"},
+  {"frames": 54, "request": "crack the safe", "press": "e"},
   {"frames": 40, "press": "r"},
   {"frames": 40, "press": "r"},
   {"frames": 60, "press": "r"}

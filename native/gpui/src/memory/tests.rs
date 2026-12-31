@@ -28,6 +28,14 @@ fn collect(g: &mut Game) {
         g.camera.yaw = bearing(spot - p);
         g.camera.pitch = -0.29;
         if let Some(("memory", _)) = g.fixture() {
+            if g.has_sealed_safe() {
+                assert!(g.use_fixture());
+                assert!(!g.remembered(), "sealed safe must block keepsake");
+                g.quick_effect("crack the safe")
+                    .expect("safe breach rule")
+                    .expect("safe breach succeeds");
+                assert!(!g.has_sealed_safe());
+            }
             assert!(g.use_fixture());
             assert!(g.remembered());
             return;
@@ -37,7 +45,7 @@ fn collect(g: &mut Game) {
 }
 #[test]
 fn eight_hosts_have_reachable_clues_and_leave_the_reception_in_place() {
-    for index in 1..=2 {
+    for index in 0..=2 {
         let mut g = game(index, 0);
         let start = g.time();
         for (id, name) in NAMES.iter().enumerate() {
@@ -188,12 +196,14 @@ fn a_timeout_wakes_one_layer_and_cannot_be_reset_by_reentry() {
     assert_eq!(g.r.outcome, 0);
 }
 #[test]
-fn tutorial_is_single_layer_and_easy_wins_never_unlock_deep_dives() {
+fn all_extractions_support_diving_and_easy_wins_never_unlock_deep_dives() {
     let mut career = Career::open(None);
     let mut g = game(0, 0);
-    assert!(!g.can_dive());
-    face_guest(&mut g, 2).unwrap();
-    assert!(g.enter_dream().is_err());
+    assert!(g.can_dive());
+    descend(&mut g, 2);
+    assert!(g.has_sealed_safe());
+    collect(&mut g);
+    g.wake().unwrap();
     g.complete_story(&mut career);
     assert_eq!(career.unlocked(), crate::mastery::Sedative::Light);
     for i in [0, 0, 1, 2] {
