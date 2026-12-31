@@ -200,27 +200,36 @@ fn garage_floor(p:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32)->Paving {
     var c=base*mix(vec3f(.96),tint*(.62+.76*seed.y),seen)*(.52+.40*s.b+.50*s.a);
     c=mix(c,vec3f(.022,.020,.019),.9*joint);
 
-    // Bays stand six metres apart, with the engine towards the wall.
-    let bay=p.x-6.*round(p.x/6.);
+    // Bays stand six metres apart; cars sit at z = 13.5 facing -Z (engine near z = 12.2).
+    let bay_id=round(p.x/6.);
+    let bay=p.x-6.*bay_id;
+    let in_bay=step(3.,abs(p.x));
     let track=abs(abs(bay)-.79)+.05*(close.g-.5);
-    let tyre=smoothstep(.16,.07,track)*smoothstep(.30,.62,.5*close.a+.5*soil.b)*(1.-smoothstep(16.2,16.6,p.y))*step(3.,abs(p.x));
+    let tyre=smoothstep(.16,.07,track)*smoothstep(.30,.62,.5*close.a+.5*soil.b)*(1.-smoothstep(16.2,16.6,p.y))*in_bay;
     // Every driver swings in from the aisle the same way, a little differently.
-    let hand=1.-2.*fract(.5*round(p.x/6.))*2.;
+    let hand=1.-2.*fract(.5*bay_id)*2.;
     let swing=abs(abs(length(vec2f(hand*bay-3.2,p.y-12.6))-3.2)-.74)+.09*(soil.g-.5);
-    let skid=smoothstep(.13,.05,swing)*smoothstep(.34,.60,close.a)*smoothstep(12.7,12.4,p.y)*smoothstep(2.9,2.2,abs(bay))*step(3.,abs(p.x));
-    c*=1.-.74*max(tyre,skid);
+    let skid=smoothstep(.13,.05,swing)*smoothstep(.34,.60,close.a)*smoothstep(12.7,12.4,p.y)*smoothstep(2.9,2.2,abs(bay))*in_bay;
+    let rubber=max(tyre,skid);
+    c*=1.-.76*rubber;
     // Washing water leaves its dirt along the gutter.
     let gutter=max(abs(p.y-10.62)-.10,0.);
     let silt=exp(-5.5*gutter)*(.30+.70*smoothstep(.35,.70,.6*soil.b+.4*close.g));
     c*=mix(vec3f(1.),vec3f(.44,.36,.27),silt);
-    let sump=length((vec2f(bay,p.y-14.7+.5*(grain(vec2f(round(p.x/6.),4.))-.5)))*vec2f(1.5,1.))+.62*(soil.g-.5)+.24*(close.g-.5);
-    let oil=smoothstep(.42,.20,sump)*step(3.,abs(p.x));
-    let drip=smoothstep(.62,.74,close.b*.7+.3*soil.b)*smoothstep(.95,.3,sump);
-    let black=max(max(oil,.7*drip),.75*smoothstep(.55,.80,silt)*smoothstep(.42,.62,close.b));
-    c*=1.-.86*black;
-    let rough=clamp(.60+.22*s.a-.22*max(tyre,skid)-.46*black+.2*joint,.10,1.);
-    let tilt=cut*.46*seen*(1.-.7*black)+out*crown*.42+(seed-.5)*.035*seen;
-    return Paving(c,tilt,rough,0.,.8*black*(1.-joint),joint);
+    // Oil spots under the engine sump (z ~ 12.2), rear bay (z ~ 14.7), and beside the front flank.
+    let bay_seed=grain(vec2f(bay_id,4.1));
+    let sump_r=length((vec2f(bay,p.y-14.7+.5*(bay_seed-.5)))*vec2f(1.5,1.))+.62*(soil.g-.5)+.24*(close.g-.5);
+    let sump_f=length((vec2f(bay-.14*(bay_seed-.5),p.y-12.15+.25*(bay_seed-.5)))*vec2f(1.25,1.))+.48*(soil.g-.5)+.20*(close.g-.5);
+    let side_x=bay+sign(p.x)*1.18+.18*(bay_seed-.5);
+    let side_y=p.y-11.55-.35*(grain(vec2f(bay_id,9.7))-.5);
+    let spot_b=length(vec2f(side_x*1.45,side_y*1.25))+.28*(soil.b-.5)+.16*(close.g-.5);
+    let oil=max(smoothstep(.42,.20,sump_r),max(smoothstep(.48,.20,sump_f),smoothstep(.32,.13,spot_b)*.92))*in_bay;
+    let drip=smoothstep(.60,.74,close.b*.68+.32*soil.b)*smoothstep(1.0,.26,min(sump_r,min(sump_f,spot_b)))*in_bay;
+    let black=max(max(oil,.72*drip),.75*smoothstep(.55,.80,silt)*smoothstep(.42,.62,close.b));
+    c*=1.-.88*black;
+    let rough=clamp(.60+.22*s.a-.26*rubber-.50*black+.2*joint,.08,1.);
+    let tilt=cut*.46*seen*(1.-.78*black)+out*crown*.42+(seed-.5)*.035*seen;
+    return Paving(c,tilt,rough,0.,.86*black*(1.-joint),joint);
 }
 
 // White octagons and small black dots, set by hand and scrubbed every night.

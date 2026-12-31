@@ -715,6 +715,7 @@ impl Mesh {
                 // Each entry gives the size of the relief that a far mesh drops.
                 if let Shape::Recipe(kind, seed, g, _) = key
                     && let Some(feature) = match kind {
+                        "car" => Some(0.85),
                         "planter" => Some(0.15),
                         "railing" | "lantern" => Some(0.085),
                         "pergola" => Some(0.12),

@@ -963,6 +963,7 @@ fn clipped(p:vec3f)->bool {
 // tells it from the stride of a person. The floor has a mirror of its own.
 @fragment fn roomGloss(v:Varying)->@location(0) vec4f {
     if clipped(v.p) {discard;}
+    if is_car_paint(u32(round(v.params.w)),v.params) {return car_gloss_coat(v);}
     let floor=abs(v.p.y)<.016 && abs(v.n.y)>.99;
     return vec4f(9.+select(clamp(v.params.x,.05,1.),1.,floor),0.,folded(normalize(v.n)));
 }
@@ -1007,6 +1008,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
         if !covered && style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
         if !covered && style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
+        if !covered && style==158u {return car_shadow_pixel(v);}
         let screen_uv=v.clip.xy/f.screen.xy;
         if !covered && style==49u {return garmentFire(v);}
         // Ordinary walls, floors and furniture skip both chains of rare
@@ -1279,9 +1281,17 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             // Wax hands its own light on into every crevice.
             if id==4u && v.satin>.5 {surface.satin=2.;}
         }else if !optical {
+            if !CORE_ONLY && is_car_glass(style,v.params) {
+                return car_glass_pixel(v,n,base);
+            }
             if id==45u {base=painting(v.uv,pixel);}
             else {base=surface_tint(id,v.local,v.uv,base);}
-            if (id==7u || id==8u) && n.y>.6 {
+            if !CORE_ONLY && is_car_tyre(style,v.params) {
+                let rubber=car_tyre_coat(v,base,n,dpdx(v.p),dpdy(v.p),pixel);
+                base=rubber.pigment;
+                n=rubber.n;
+                surface.params.x=rubber.rough;
+            }else if (id==7u || id==8u) && n.y>.6 {
                 let wool=pile(v,base,n,id==8u,coarse(pixel));
                 base=wool.pigment;
                 n=wool.n;
