@@ -1882,6 +1882,12 @@ impl Game {
                 ("w.dark=false", 1)
             }
             "rain" | "make it rain" | "let it rain" => ("shower('rain')", 2),
+            "storm" | "make a storm" | "thunderstorm" | "make it storm" | "lightning" => {
+                ("storm()", 2)
+            }
+            "fog" | "make it foggy" | "bring in the fog" | "mist" => {
+                ("sky({haze:3.2,clouds:0.85})", 2)
+            }
             "stop rain" | "stop raining" | "stop the rain" | "clear weather"
             | "clear the weather" => ("clearWeather()", 1),
             "make it snow" | "snow" | "snow outside" | "let it snow" => ("w.snow=1", 2),

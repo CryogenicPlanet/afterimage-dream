@@ -4,6 +4,27 @@ const PLANTER: Finish = surface("stone", 0x45605e, 37, 21);
 const SOIL: Finish = surface("soil", 0x271b23, 97, 0);
 const STRING: Finish = surface("aged bronze", 0x644532, 42, 46);
 
+/// The size of pieces that have only one.
+pub(crate) fn form(kind: &str) -> Option<Form> {
+    use crate::ironwork::{PANEL, RAIL};
+    let (width, height, depth) = match kind {
+        "railing" => (PANEL, RAIL, 0.11),
+        "lantern" => (0.18, 0.353, 0.18),
+        "pergola" => (6.3, 5.1, 5.5),
+        "tulle" => (0.76, 0.12, 1.2),
+        "envelope" => (0.42, 0.02, 0.272),
+        _ => return None,
+    };
+    Some(Form {
+        width,
+        height,
+        depth,
+        solid_height: height,
+        variation: 0.,
+        repeat: 0,
+    })
+}
+
 fn urn(m: &mut Model, rng: &mut Random) {
     m.turn(
         PLANTER,

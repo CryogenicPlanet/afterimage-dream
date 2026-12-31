@@ -4,9 +4,7 @@ use super::settlement::Lot;
 use super::*;
 use std::f32::consts::TAU;
 
-pub(super) fn radial(angle: f32) -> Vec3 {
-    vec3(angle.sin(), 0., angle.cos())
-}
+pub(super) use crate::model::radial;
 pub(super) fn vertex(m: &mut Part, p: Vec3, n: Vec3, uv: [f32; 2]) {
     m.vertices.push(Vertex {
         position: p.to_array(),

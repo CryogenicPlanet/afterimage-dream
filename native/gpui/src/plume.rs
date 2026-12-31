@@ -55,6 +55,54 @@ fn flight(origin: Vec3, v: Vec3, floor: f32, age: f32) -> (Vec3, f32, f32) {
     ((origin + v * spin).with_y(y), spin, hit)
 }
 
+/// Dragged spark arc with up to two elastic floor rebounds and slight impact
+/// deflection so embers shower and skip across the carpet like filmed sparks.
+fn spark_pos(
+    origin: Vec3,
+    v: Vec3,
+    floor: f32,
+    drag: f32,
+    restitution: f32,
+    scatter: Vec3,
+    age: f32,
+) -> Vec3 {
+    let y0 = origin.y.max(floor + 0.015);
+    let launch = origin.with_y(y0);
+    // Estimate first floor hit analytically under gravity with light drag.
+    let v_eff_y = v.y * 0.86;
+    let disc = (v_eff_y * v_eff_y + 19.62 * (y0 - floor)).max(0.);
+    let hit1 = ((v_eff_y + disc.sqrt()) / 9.81).max(0.01);
+    let drag_span = |dt: f32, k: f32| (1. - (-k * dt).exp()) / k;
+
+    if age <= hit1 {
+        let s = drag_span(age, drag);
+        let q = launch + v * s - Vec3::Y * (4.905 * age * age);
+        return q.with_y(q.y.max(floor + 0.014));
+    }
+    let s1 = drag_span(hit1, drag);
+    let p1 = (launch + v * s1).with_y(floor + 0.014);
+    let v1_horiz = (v * (-drag * hit1).exp()).with_y(0.);
+    let impact_vy = (v.y * (-drag * hit1).exp() - 9.81 * hit1).abs();
+    let v1 =
+        v1_horiz * 0.64 + scatter * (0.45 + 0.25 * impact_vy) + Vec3::Y * (impact_vy * restitution);
+    let u1 = age - hit1;
+    let hit2 = (2. * v1.y / 9.81).max(0.02);
+
+    if u1 <= hit2 {
+        let s = drag_span(u1, drag * 0.78);
+        let q = p1 + vec3(v1.x * s, v1.y * u1 - 4.905 * u1 * u1, v1.z * s);
+        return q.with_y(q.y.max(floor + 0.014));
+    }
+    let s2 = drag_span(hit2, drag * 0.78);
+    let p2 = (p1 + vec3(v1.x * s2, 0., v1.z * s2)).with_y(floor + 0.014);
+    let v2_horiz = v1.with_y(0.) * (-drag * 0.78 * hit2).exp() * 0.62;
+    let v2_y = v1.y * restitution * 0.65;
+    let u2 = u1 - hit2;
+    let s3 = drag_span(u2, drag * 0.65);
+    let y = floor + 0.014 + (v2_y * u2 - 4.905 * u2 * u2).max(0.);
+    (p2 + vec3(v2_horiz.x * s3, 0., v2_horiz.z * s3)).with_y(y)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
     b: &mut Batch,
@@ -77,8 +125,8 @@ pub(crate) fn draw(
     let forward = camera.matrix(1, 1).row(3).truncate();
     let start = b.alpha.get(&Shape::Plane).map_or(0, Vec::len);
     let blast = 1. - (-age * 17.).exp();
-    let heat = fade(age, 0.032, 0.54);
-    let flow = age + 1.12 * (1. - (-3.7 * age).exp());
+    let heat = fade(age, 0.032, 0.62);
+    let flow = age + 1.15 * (1. - (-3.7 * age).exp());
     let scale = r.sqrt();
     // The room deck is at y=0. Above it a vertical normal also denotes air.
     let airborne = n.y > 0.96 && center.y > 0.12;
@@ -87,14 +135,14 @@ pub(crate) fn draw(
 
     // Sample one continuous field on independently depth-tested sections.
     // Reorient the sections in each reflected view, never the noise field.
-    let extent = r * (0.39 + 0.89 * blast + 0.19 * age);
+    let extent = r * (0.41 + 0.92 * blast + 0.22 * age);
     let origin = center
         + n * r * (0.075 + 0.235 * blast + 0.41 * bias)
-        + Vec3::Y * scale * age * (0.56 + 0.23 * age)
+        + Vec3::Y * scale * age * (0.60 + 0.26 * age)
         + tangent(h(0) * TAU) * (0.13 * age * scale);
     let step = 2. / SLICES as f32;
-    let opacity = fade(age, 0.19, 2.25) * if fractured { 0.97 } else { 0.81 };
-    let fine = fade(age, 0.38, 0.83);
+    let opacity = fade(age, 0.24, 2.25) * if fractured { 0.98 } else { 0.90 };
+    let fine = fade(age, 0.40, 0.88);
     for i in 0..SLICES {
         // Hand alternate sections' optical thickness to their neighbours
         // as the fine filaments cool. Keep the sample locations stable.
@@ -145,23 +193,28 @@ pub(crate) fn draw(
             );
         }
     }
-    // Dust kicks across the deck only where the pressure footprint meets it.
-    let height = center.y - floor;
-    if fractured && height < r && age < 0.72 {
-        let span = (r * r - height * height).sqrt();
-        for i in 0u32..18 {
+
+    // Dust kicks across the carpet/deck whenever the blast wave sweeps near the floor,
+    // whether or not a wall fractured.
+    let height = (center.y - floor).max(0.);
+    if height < r * 1.25 && age < 1.35 {
+        let span = ((r * 1.25).powi(2) - height * height).max(0.25).sqrt();
+        let count = if fractured { 24u32 } else { 20u32 };
+        let boost = if fractured { 0.88 } else { 0.72 };
+        for i in 0u32..count {
             let u = |j: u32| h(310 + 7 * i + j);
-            let direction = crate::geometry::radial(i as f32 * 2.4 + u(0) * 0.45);
-            let root = center.with_y(floor + 0.05) + direction * (span * 0.41 * u(1));
-            let travel = span * (0.42 + u(2) * 0.51 + blast * 0.43);
-            let tip = root + direction * travel + Vec3::Y * (0.048 + age * u(3) * 0.47);
-            let alpha = 0.80 * fade(age, 0.035, 0.35 + 0.37 * u(4));
+            let direction = crate::geometry::radial(i as f32 * 2.39996 + u(0) * 0.42);
+            let root = center.with_y(floor + 0.04) + direction * (span * (0.18 + 0.34 * u(1)));
+            let travel = span * (0.38 + u(2) * 0.56 + blast * 0.54 + age * 0.28);
+            let curl_y = 0.06 + age * (0.28 + 0.52 * u(3));
+            let tip = root + direction * travel + Vec3::Y * curl_y;
+            let alpha = boost * fade(age, 0.04, 0.55 + 0.78 * u(4));
             streak(
                 b,
                 root,
                 tip,
-                span * (0.16 + 0.31 * u(5) + age * 0.32),
-                Paint([u(6), 0.31 * heat, 0.62, alpha], [age, 0., 0., DUST]),
+                span * (0.18 + 0.32 * u(5) + age * 0.36),
+                Paint([u(6), 0.38 * heat, 0.58, alpha], [age, 0., 0., DUST]),
             );
         }
     }
@@ -177,7 +230,7 @@ pub(crate) fn draw(
                 Quat::from_rotation_arc(Vec3::Y, n),
             ),
             Paint(
-                [h(2), heat, 0., 0.77 * fade(age, 0.042, 0.3)],
+                [h(2), heat, 0., 0.72 * fade(age, 0.042, 0.3)],
                 [age, 0., 0., FRONT],
             ),
         );
@@ -185,14 +238,14 @@ pub(crate) fn draw(
 
     // A few fast fingers break out of the body. Their trailing dust
     // broadens as drag brings them to rest, then drifts into the updraft.
-    for i in 0u32..25 {
+    for i in 0u32..26 {
         let u = |j: u32| h(i * 11 + 10 + j);
         let ray = tangent(i as f32 * 2.4 + h(3) * TAU + u(0) * 0.56);
         let dir = (ray + n * (u(1).powi(2) + bias) * 1.86).normalize();
-        let run = r * (0.09 + (0.89 + 1.02 * u(2)) * (1. - (-age * 9.4).exp()));
-        let p = center + n * (0.046 * r) + Vec3::Y * (age * scale * (0.12 + 0.59 * u(3)));
-        let wide = r * (0.052 + 0.42 * u(4).powi(2) + age * 0.58);
-        let alpha = fade(age, 0.081, 0.48 + 1.03 * u(6)) * if fractured { 0.73 } else { 0.48 };
+        let run = r * (0.09 + (0.92 + 1.06 * u(2)) * (1. - (-age * 9.4).exp()));
+        let p = center + n * (0.046 * r) + Vec3::Y * (age * scale * (0.14 + 0.62 * u(3)));
+        let wide = r * (0.056 + 0.44 * u(4).powi(2) + age * 0.60);
+        let alpha = fade(age, 0.081, 0.52 + 1.12 * u(6)) * if fractured { 0.78 } else { 0.58 };
         streak(
             b,
             p + dir * run * (0.07 + 0.4 * u(7)),
@@ -202,25 +255,28 @@ pub(crate) fn draw(
         );
     }
 
-    // Sparks outpace the rubble. Only a fractured surface sheds solid chips.
-    for i in 0u32..if fractured { 190 } else { 83 } {
+    // Blazing bouncing sparks outpace the rubble. Only a fractured surface sheds solid chips.
+    let total = if fractured { 250u32 } else { 172u32 };
+    let spark_limit = if fractured { 170u32 } else { total };
+    for i in 0u32..total {
         let u = |j: u32| h(500 + i * 17 + j);
-        let stone = i >= 110;
+        let stone = i >= spark_limit;
         let spoke = tangent(TAU * u(0));
         // The far facing sheds fragments into the space beyond the wall.
         let far = stone && n.y.abs() < 0.6 && u(15) < 0.39;
         let normal = if far { -n } else { n };
-        let dir = (spoke * (0.24 + u(1)) + normal * (0.07 + 1.12 * u(2) + bias)).normalize();
-        let spread = if stone { 0.84 } else { 0.41 };
+        let dir = (spoke * (0.28 + 0.95 * u(1)) + normal * (0.08 + 1.08 * u(2) + bias)).normalize();
+        let spread = if stone { 0.84 } else { 0.36 };
         let lift = if far { 0.32 } else { 0. };
         let p = center + normal * (lift + r * 0.065) + spoke * (r * spread * u(3));
         let mass = u(4).powi(3);
         let speed = if stone {
             1.1 + 4.1 * u(5)
         } else {
-            4.3 + 15. * u(5)
+            4.8 + 16.5 * u(5)
         };
-        let v = (dir * speed + Vec3::Y * (0.3 + u(6))) * (scale.min(1.8) * (1. - 0.48 * mass));
+        let v =
+            (dir * speed + Vec3::Y * (0.55 + 1.85 * u(6))) * (scale.min(1.8) * (1. - 0.44 * mass));
         if stone {
             let size = (0.022 + 0.162 * mass) * scale;
             let dims = vec3(1., 0.17 + 0.53 * u(8), 0.31 + 0.66 * u(9)) * size;
@@ -239,7 +295,7 @@ pub(crate) fn draw(
                     at + skid * 0.3,
                     at + skid + lift,
                     (0.09 + t * 0.85) * scale,
-                    Paint([u(15), 0., u(16), 0.58 * opacity], [t, 0., 0., DUST]),
+                    Paint([u(15), 0., u(16), 0.64 * opacity], [t, 0., 0., DUST]),
                 );
             }
             let axis = (spoke + Vec3::Y * u(10)).normalize();
@@ -258,38 +314,49 @@ pub(crate) fn draw(
                 center.extend(u(13)).to_array(),
             );
         } else {
-            let life = 0.18 + u(7).powi(2) * if fractured { 1.41 } else { 0.63 };
+            let life = 0.22 + u(7).powi(2) * if fractured { 1.62 } else { 1.25 };
             if age >= life {
                 continue;
             }
-            let at = |t: f32| {
-                let k = 3.7 + u(9) * 2.1;
-                let drift = (1. - (-k * t).exp()) / k;
-                let q = p + v * drift - Vec3::Y * (4.905 * t * t);
-                q.with_y(q.y.max(floor + 0.014))
-            };
+            let drag = 1.85 + u(9) * 1.85;
+            let restitution = 0.38 + 0.30 * u(11);
+            let scatter = tangent(TAU * u(12)) * (0.4 + 0.9 * u(13));
+            let at = |t: f32| spark_pos(p, v, floor, drag, restitution, scatter, t);
             let head = at(age);
-            let shutter = 0.005 + u(8) * 0.012;
+            // Filmic 1/32..1/50 s shutter blur gives sparks crisp fiery streaks.
+            let shutter = (0.017 + u(8) * 0.025) * (1. - 0.32 * (age / life));
             let tail = at((age - shutter).max(0.));
-            let width = scale * (0.006 + 0.016 * mass);
-            let alpha = (0.34 + 0.61 * u(10)) * fade(age, life * 0.31, life);
+            let width = scale * (0.008 + 0.016 * (0.25 + 0.75 * u(14)));
+            let life_frac = (age / life).clamp(0., 1.);
+            let alpha = (0.62 + 0.38 * u(10)) * fade(age, life * 0.38, life);
             streak(
                 b,
                 tail,
                 head,
                 width,
-                Paint([u(9), heat, 0., alpha], [age, 0., 0., EMBER]),
+                Paint([u(9), heat, life_frac, alpha], [age, 0., 0., EMBER]),
             );
-            // A dim second exposure follows the same world-space arc.
-            if i % 5 == 0 && (0.036..0.43).contains(&age) {
-                let past = age - 0.033;
+            // Secondary splash micro-spark kicking off when a cinder bounces off the floor.
+            let y0 = p.y.max(floor + 0.015);
+            let v_eff_y = v.y * 0.86;
+            let hit1 = ((v_eff_y + (v_eff_y * v_eff_y + 19.62 * (y0 - floor)).max(0.).sqrt())
+                / 9.81)
+                .max(0.01);
+            let splash_t = age - hit1;
+            if i % 3 == 0 && (0.002..0.14).contains(&splash_t) {
+                let impact = at(hit1).with_y(floor + 0.014);
+                let sv = tangent(TAU * u(15)) * (1.8 + 2.6 * u(16)) + Vec3::Y * (1.2 + 1.8 * u(11));
+                let s_at = |t: f32| impact + sv * t - Vec3::Y * (4.905 * t * t);
+                let s_head = s_at(splash_t);
+                let s_tail = s_at((splash_t - 0.018).max(0.));
+                let s_alpha = 0.85 * fade(splash_t, 0.03, 0.14);
                 streak(
                     b,
-                    at((past - shutter).max(0.)),
-                    at(past),
-                    width * 1.25,
+                    s_tail,
+                    s_head,
+                    width * 0.78,
                     Paint(
-                        [u(9), heat, 1., 0.33 * alpha * fade(age, 0.18, 0.43)],
+                        [u(15), heat, splash_t / 0.14, s_alpha],
                         [age, 0., 0., EMBER],
                     ),
                 );

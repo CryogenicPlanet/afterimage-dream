@@ -603,9 +603,9 @@ impl FrameMeter {
 }
 
 /// Adaptive frame-time governor (inspired by Terminus's `src/quality.ts`).
-/// Steps down render scale and reflection tier quickly during sustained GPU
-/// spikes (e.g. multiple moving creations) and probes back up with exponential
-/// backoff once headroom returns, without ever exceeding the user's chosen cap.
+/// Steps down render scale in gentle 5% increments and separates reflection
+/// and shadow tier drops onto distinct levels so a slow moment never visibly
+/// pops, then probes back up with exponential backoff once headroom returns.
 #[derive(Clone, Debug)]
 pub struct FrameGovernor {
     target_ms: f32,
@@ -614,10 +614,12 @@ pub struct FrameGovernor {
     over_budget_ms: f32,
     under_budget_ms: f32,
     backoff_s: f32,
+    smooth_avg_ms: Option<f32>,
+    smooth_p95_ms: Option<f32>,
 }
 
 impl FrameGovernor {
-    pub const MAX_LEVEL: u8 = 4;
+    pub const MAX_LEVEL: u8 = 10;
 
     pub const fn new(ceiling: Graphics, target_ms: f32) -> Self {
         Self {
@@ -626,7 +628,9 @@ impl FrameGovernor {
             level: 0,
             over_budget_ms: 0.,
             under_budget_ms: 0.,
-            backoff_s: 4.0,
+            backoff_s: 3.5,
+            smooth_avg_ms: None,
+            smooth_p95_ms: None,
         }
     }
 
@@ -640,25 +644,49 @@ impl FrameGovernor {
         self.level = 0;
         self.over_budget_ms = 0.;
         self.under_budget_ms = 0.;
-        self.backoff_s = 4.0;
+        self.backoff_s = 3.5;
+        self.smooth_avg_ms = None;
+        self.smooth_p95_ms = None;
     }
 
-    /// Effective graphics profile at the current governor level, never rising
-    /// above the user's selected ceiling or dropping below the safe floor.
-    pub fn effective(&self) -> Graphics {
+    fn effective_for(&self, level: u8) -> Graphics {
         let mut g = self.ceiling;
-        match self.level {
+        match level {
             0 => {}
             1 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(10));
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(5));
             }
             2 => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(10));
+            }
+            3 => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(15));
+            }
+            4 => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(15));
+                g.reflections = g.reflections.step(-1);
+            }
+            5 => {
                 g.set_render_scale_percent(g.render_scale_percent.saturating_sub(20));
                 g.reflections = g.reflections.step(-1);
             }
-            3 => {
+            6 => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(25));
+                g.reflections = g.reflections.step(-1);
+            }
+            7 => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(25));
+                g.reflections = g.reflections.step(-1);
+                g.shadows = g.shadows.step(-1);
+            }
+            8 => {
                 g.set_render_scale_percent(g.render_scale_percent.saturating_sub(30));
                 g.reflections = g.reflections.step(-1);
+                g.shadows = g.shadows.step(-1);
+            }
+            9 => {
+                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(35));
+                g.reflections = g.reflections.step(-2);
                 g.shadows = g.shadows.step(-1);
             }
             _ => {
@@ -670,6 +698,33 @@ impl FrameGovernor {
         g.sanitized()
     }
 
+    fn next_distinct_level(&self, dir: i8) -> Option<u8> {
+        let cur = self.effective_for(self.level);
+        let mut next = self.level;
+        loop {
+            if dir > 0 {
+                if next >= Self::MAX_LEVEL {
+                    return None;
+                }
+                next += 1;
+            } else {
+                if next == 0 {
+                    return None;
+                }
+                next -= 1;
+            }
+            if self.effective_for(next) != cur {
+                return Some(next);
+            }
+        }
+    }
+
+    /// Effective graphics profile at the current governor level, never rising
+    /// above the user's selected ceiling or dropping below the safe floor.
+    pub fn effective(&self) -> Graphics {
+        self.effective_for(self.level)
+    }
+
     /// Feed a rolling `FrameSample` and elapsed wall-clock step in seconds.
     /// Returns `Some(new_graphics)` whenever the effective tier changes.
     pub fn update(&mut self, sample: FrameSample, dt_s: f32) -> Option<Graphics> {
@@ -677,29 +732,52 @@ impl FrameGovernor {
             return None;
         }
         let dt_ms = dt_s * 1000.0;
-        let high_water = self.target_ms * 1.15;
-        let low_water = self.target_ms * 0.78;
-        if sample.p95_ms > high_water || sample.avg_ms > self.target_ms * 1.05 {
+        let alpha = (dt_s / (0.45 + dt_s)).clamp(0.05, 0.65);
+        let avg = match self.smooth_avg_ms {
+            Some(prev) => prev + (sample.avg_ms - prev) * alpha,
+            None => sample.avg_ms,
+        };
+        let p95 = match self.smooth_p95_ms {
+            Some(prev) => prev + (sample.p95_ms - prev) * alpha,
+            None => sample.p95_ms,
+        };
+        self.smooth_avg_ms = Some(avg);
+        self.smooth_p95_ms = Some(p95);
+
+        let severe = avg > self.target_ms * 1.32 || p95 > self.target_ms * 1.50;
+        let over = avg > self.target_ms * 1.06 || p95 > self.target_ms * 1.18;
+        let under = avg < self.target_ms * 0.84 && p95 < self.target_ms * 0.92;
+        if over {
             self.over_budget_ms += dt_ms;
             self.under_budget_ms = 0.;
-            // Fast stutter rescue (<900 ms) prevents sustained frame drops.
-            if self.over_budget_ms >= 850. && self.level < Self::MAX_LEVEL {
-                self.level += 1;
+            // Hold off on brief slow moments (~1.2 s) so transient spikes never
+            // pop, while still rescuing severe overload quickly (~0.75 s).
+            let dwell_ms = if severe { 750. } else { 1200. };
+            if self.over_budget_ms >= dwell_ms
+                && let Some(next) = self.next_distinct_level(1)
+            {
+                self.level = next;
                 self.over_budget_ms = 0.;
-                self.backoff_s = (self.backoff_s * 1.75).min(30.0);
+                self.smooth_avg_ms = None;
+                self.smooth_p95_ms = None;
+                self.backoff_s = (self.backoff_s * 1.5).min(24.0);
                 return Some(self.effective());
             }
-        } else if sample.p95_ms < low_water && sample.avg_ms < low_water {
+        } else if under {
             self.under_budget_ms += dt_ms;
             self.over_budget_ms = 0.;
-            if self.under_budget_ms >= self.backoff_s * 1000.0 && self.level > 0 {
-                self.level -= 1;
+            if self.under_budget_ms >= self.backoff_s * 1000.0
+                && let Some(next) = self.next_distinct_level(-1)
+            {
+                self.level = next;
                 self.under_budget_ms = 0.;
-                self.backoff_s = (self.backoff_s * 0.85).max(4.0);
+                self.smooth_avg_ms = None;
+                self.smooth_p95_ms = None;
+                self.backoff_s = (self.backoff_s * 0.85).max(3.5);
                 return Some(self.effective());
             }
         } else {
-            self.over_budget_ms = (self.over_budget_ms - dt_ms * 0.5).max(0.);
+            self.over_budget_ms = (self.over_budget_ms - dt_ms).max(0.);
             self.under_budget_ms = (self.under_budget_ms - dt_ms * 0.5).max(0.);
         }
         None
@@ -921,6 +999,27 @@ mod tests {
         assert_eq!(gov.level(), 0);
         assert_eq!(gov.effective(), Preset::High.graphics());
 
+        let mild_slow = FrameSample {
+            avg_ms: 37.0,
+            p95_ms: 42.0,
+            fps: 27.0,
+            draw_ms: 35.0,
+            samples: 30,
+            active: true,
+        };
+        // Brief slow moment (<1200ms) does not visibly pop.
+        assert!(gov.update(mild_slow, 0.9).is_none());
+        assert_eq!(gov.level(), 0);
+
+        // Sustained mild load trims render scale by a gentle 5% step first.
+        let rescued = gov.update(mild_slow, 0.4).expect("should step down");
+        assert_eq!(gov.level(), 1);
+        assert_eq!(rescued.render_scale_percent, 95);
+        assert_eq!(rescued.reflections, Quality::High);
+        assert_eq!(rescued.shadows, Quality::High);
+
+        // Early steps never drop render scale and reflections/shadows together.
+        let mut prev = rescued;
         let spike = FrameSample {
             avg_ms: 48.0,
             p95_ms: 56.0,
@@ -929,19 +1028,18 @@ mod tests {
             samples: 30,
             active: true,
         };
-        // Short blip (<850ms) does not drop quality prematurely.
-        assert!(gov.update(spike, 0.5).is_none());
-        assert_eq!(gov.level(), 0);
+        for _ in 0..7 {
+            let next = gov.update(spike, 0.8).expect("should step down on spike");
+            let changed = usize::from(next.render_scale_percent != prev.render_scale_percent)
+                + usize::from(next.reflections != prev.reflections)
+                + usize::from(next.shadows != prev.shadows);
+            assert_eq!(changed, 1, "expected single-axis step: {prev:?} -> {next:?}");
+            prev = next;
+        }
 
-        // Sustained spike (>850ms) triggers fast rescue step-down.
-        let rescued = gov.update(spike, 0.4).expect("should step down");
-        assert_eq!(gov.level(), 1);
-        assert_eq!(rescued.render_scale_percent, 90);
-        assert_eq!(rescued.reflections, Quality::High);
-
-        // Continued heavy load steps down reflections and scale further, clamping safely.
-        for _ in 0..8 {
-            let _ = gov.update(spike, 0.9);
+        // Continued heavy load reaches floor safely.
+        for _ in 0..6 {
+            let _ = gov.update(spike, 0.8);
         }
         assert_eq!(gov.level(), FrameGovernor::MAX_LEVEL);
         let floor = gov.effective();
@@ -962,10 +1060,18 @@ mod tests {
         assert_eq!(gov.level(), FrameGovernor::MAX_LEVEL);
 
         // Sustained headroom steps back up smoothly and never exceeds ceiling.
-        for _ in 0..10 {
-            let _ = gov.update(smooth, 35.0);
+        for _ in 0..16 {
+            let _ = gov.update(smooth, 25.0);
         }
         assert_eq!(gov.level(), 0);
         assert_eq!(gov.effective(), Preset::High.graphics());
+
+        // Performance ceiling skips no-op reflection/shadow levels cleanly.
+        let mut perf_gov = FrameGovernor::new(Preset::Performance.graphics(), 33.33);
+        let s1 = perf_gov.update(spike, 0.8).expect("60 -> 55");
+        assert_eq!(s1.render_scale_percent, 55);
+        let s2 = perf_gov.update(spike, 0.8).expect("55 -> 50");
+        assert_eq!(s2.render_scale_percent, 50);
+        assert!(perf_gov.update(spike, 0.8).is_none());
     }
 }
