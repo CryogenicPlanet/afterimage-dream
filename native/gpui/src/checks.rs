@@ -1745,7 +1745,6 @@ fn freeform_stand_fits_feet_and_joins_the_head() {
 #[test]
 #[ignore = "Test the whole family of hotel schedules, memories and camera positions"]
 fn varied_albums() {
-    use dream_layers::Method;
     let n = std::env::var("VOWS_ALBUM_SEEDS")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
@@ -1754,6 +1753,17 @@ fn varied_albums() {
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(0);
+    check_albums(begin, n);
+}
+
+#[test]
+fn spectators_leave_a_path_to_the_wedding_portrait() {
+    // The timer invitation arrives while a crowd is crossing from the right.
+    check_albums(6, 1);
+}
+
+fn check_albums(begin: u32, n: u32) {
+    use dream_layers::Method;
     let mut misses = vec![];
     for run in begin..begin + n {
         let mut g = scene(SEED + run * 3413);

@@ -959,20 +959,35 @@ impl Game {
     /// Keep a pocket of space behind the subjects as well as in front.
     /// Side-step idle onlookers who are about to walk between a face and the
     /// lens. A player can still call a guest back or rearrange this space.
-    fn clear_shot(&mut self, marks: Framing, sweep: bool) -> bool {
+    fn clear_shot(
+        &mut self,
+        marks: Framing,
+        cast: [(usize, Option<[f32; 2]>); 3],
+        sweep: bool,
+    ) -> bool {
         let lens = Vec2::from(marks.camera);
         let first = Vec2::from(marks.subject);
         let towards = portrait_axis(marks);
         let right = towards.perp();
         let distance = (first - lens).dot(towards);
         let offset = |p: Vec2| (p - lens).dot(right);
+        // A clear view can still leave the subjects trapped behind spectators.
+        // Keep the approaches to their marks free when choosing where to stand.
+        let approaches = cast.map(|(id, target)| {
+            target.map(|q| {
+                let from = self.people[id].pos;
+                (from, Vec2::from(q) - from, crate::game::clearance(id))
+            })
+        });
+        let blocks_approach = |q: Vec2| {
+            approaches.iter().flatten().any(|&(from, path, radius)| {
+                let t = ((q - from).dot(path) / path.length_squared().max(1e-6)).clamp(0., 1.);
+                q.distance_squared(from + path * t) < radius * radius
+            })
+        };
         let mut unobstructed = true;
         for i in 0..CAST {
-            if !self.alive(i)
-                || i == slot(&SCRIPT.subject)
-                || i == slot(&SCRIPT.keeper)
-                || (marks.helper.is_some() && i == slot(&SCRIPT.helper))
-            {
+            if !self.alive(i) || cast.iter().any(|&(id, mark)| i == id && mark.is_some()) {
                 continue;
             }
             let a = &self.people[i];
@@ -1024,7 +1039,11 @@ impl Game {
                 continue;
             }
             let now = self.time();
-            if approaching && !shot_front(marks, p, 0.18) && self.nav.clear(p) {
+            if approaching
+                && !blocks_approach(p)
+                && !shot_front(marks, p, 0.18)
+                && self.nav.clear(p)
+            {
                 let following = self.people[i].follow;
                 let a = &mut self.people[i];
                 a.direct(Vec::new(), "Stepping out of the picture", now + 8.);
@@ -1042,6 +1061,7 @@ impl Game {
                 if let Some(q) = self.landing_where(i, base, 1.97, |q| {
                     !self.in_shot(marks, q)
                         && !shot_front(marks, q, 0.12)
+                        && !blocks_approach(q)
                         && (in_view || offset(q) * side > 0.)
                         && (q - p).length() < 3.77
                 }) {
@@ -1110,7 +1130,8 @@ impl Game {
             (keeper, Some(marks.keeper)),
             (slot(&SCRIPT.helper), marks.helper),
         ];
-        let mut framed = !alarm && self.clear_shot(marks, retry || self.step_no.is_multiple_of(15));
+        let mut framed =
+            !alarm && self.clear_shot(marks, cast, retry || self.step_no.is_multiple_of(15));
         let mut remaining = 0.;
         for (id, target) in cast {
             let Some(q) = target.map(Vec2::from_array) else {
