@@ -2284,6 +2284,8 @@ impl Renderer {
                                         crate::wardrobe::cloth::drape(
                                             &mut v, &i, &sections, &a.joints, id,
                                         );
+                                        crate::wardrobe::trim::curve(&mut v, &mut i, &mut sections);
+                                        crate::wardrobe::trim::tuck(&mut v, &i, &sections);
                                         crate::wardrobe::cloth::hem(&mut v, &mut i, &mut sections);
                                         faces::shade(&mut v, &i, &sections, a.height);
                                         faces::layers(&mut v, &i, &sections, a.height);

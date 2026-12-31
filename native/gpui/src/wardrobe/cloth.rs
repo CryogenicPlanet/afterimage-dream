@@ -353,13 +353,28 @@ pub fn round(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
 }
 
 /// Half way from one vertex to another, but in this place.
-fn between(ends: &[SkinVertex; 2], pos: Vec3) -> SkinVertex {
+pub(super) fn between(ends: &[SkinVertex; 2], pos: Vec3) -> SkinVertex {
     let [a, b] = ends;
-    let mut held: Vec<(u8, f32)> = vec![];
-    for (j, w) in ends
+    let held = ends
         .iter()
-        .flat_map(|v| v.joints.into_iter().zip(v.weights))
-    {
+        .flat_map(|v| v.joints.into_iter().zip(v.weights));
+    let (joints, weights) = blend(held);
+    SkinVertex {
+        pos: pos.into(),
+        normal: (Vec3::from(a.normal) + Vec3::from(b.normal))
+            .normalize_or(a.normal.into())
+            .into(),
+        uv: [0, 1].map(|k| (a.uv[k] + b.uv[k]) / 2.),
+        weights,
+        joints,
+        open: a.open,
+    }
+}
+
+/// The four joints that hold a vertex most, and their shares of it.
+pub(super) fn blend(all: impl Iterator<Item = (u8, f32)>) -> ([u8; 4], [f32; 4]) {
+    let mut held: Vec<(u8, f32)> = vec![];
+    for (j, w) in all {
         match held.iter_mut().find(|h| h.0 == j) {
             Some(h) => h.1 += w,
             None => held.push((j, w)),
@@ -368,16 +383,10 @@ fn between(ends: &[SkinVertex; 2], pos: Vec3) -> SkinVertex {
     held.sort_by(|a, b| b.1.total_cmp(&a.1));
     held.resize(4, (0, 0.));
     let all: f32 = held.iter().map(|h| h.1).sum();
-    SkinVertex {
-        pos: pos.into(),
-        normal: (Vec3::from(a.normal) + Vec3::from(b.normal))
-            .normalize_or(a.normal.into())
-            .into(),
-        uv: [0, 1].map(|k| (a.uv[k] + b.uv[k]) / 2.),
-        weights: [0, 1, 2, 3].map(|k| held[k].1 / all),
-        joints: [0, 1, 2, 3].map(|k| held[k].0),
-        open: a.open,
-    }
+    (
+        [0, 1, 2, 3].map(|k| held[k].0),
+        [0, 1, 2, 3].map(|k| held[k].1 / all),
+    )
 }
 
 /// The scanned suits are smooth and full, more like a jersey than a coat. Cut
@@ -488,14 +497,21 @@ pub fn drape(v: &mut [SkinVertex], indices: &[u16], parts: &[Part], joints: &[Ve
 }
 
 /// Give clothes the thickness of folded cloth. The scans are single sheets, so
-/// lapels, cuffs and hems end like paper. Turn every open edge under.
+/// lapels, cuffs and hems end like paper. Turn every open edge under, and roll
+/// that of a dress around a cord of four millimetres that rests on the skin.
 pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
     let mut first = 0;
     for p in parts {
         let last = first + p.indices;
-        let thick = match p.kind.as_str() {
-            "suit" => 0.0034,
-            "dress" | "bridal" => 0.0020,
+        // How far each turn lies under the cloth and out from its edge, and
+        // how much of its normal points back up.
+        let turns: &[[f32; 3]] = match p.kind.as_str() {
+            "suit" => &[[0.0034, 0., -0.6]],
+            "dress" | "bridal" => &[
+                [0.0010, 0.0017, 0.5],
+                [0.0030, 0.0017, -0.5],
+                [0.0040, 0., -4.],
+            ],
             _ => {
                 first = last;
                 continue;
@@ -521,23 +537,29 @@ pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
                 *away += along.cross(e.face);
             }
         }
-        let under: HashMap<u16, u16> = out
-            .into_iter()
-            .map(|(k, (face, out))| {
-                let own = v[k as usize];
-                let normal = face.normalize_or(own.normal.into());
-                v.push(SkinVertex {
-                    pos: (Vec3::from(own.pos) - normal * thick).into(),
-                    normal: (out.normalize_or(normal) - normal * 0.6).normalize().into(),
-                    ..own
-                });
-                (k, (v.len() - 1) as u16)
-            })
-            .collect();
-        let more: Vec<_> = edges
-            .iter()
-            .flat_map(|e| [e.b, e.a, under[&e.a], e.b, under[&e.a], under[&e.b]])
-            .collect();
+        let mut more = vec![];
+        let mut above: HashMap<u16, u16> = out.keys().map(|&k| (k, k)).collect();
+        for [down, wide, up] in turns {
+            let under: HashMap<u16, u16> = out
+                .iter()
+                .map(|(&k, &(face, out))| {
+                    let own = v[k as usize];
+                    let normal = face.normalize_or(own.normal.into());
+                    let out = out.normalize_or(normal);
+                    v.push(SkinVertex {
+                        pos: (Vec3::from(own.pos) - normal * down + out * wide).into(),
+                        normal: (out + normal * up).normalize().into(),
+                        ..own
+                    });
+                    (k, (v.len() - 1) as u16)
+                })
+                .collect();
+            more.extend(edges.iter().flat_map(|e| {
+                let [a, b] = [above[&e.a], above[&e.b]];
+                [b, a, under[&e.a], b, under[&e.a], under[&e.b]]
+            }));
+            above = under;
+        }
         p.indices += more.len();
         i.splice(last..last, more);
         first += p.indices;
@@ -545,16 +567,16 @@ pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
 }
 
 /// A side that only one triangle has, in the direction that triangle runs.
-struct Edge {
-    a: u16,
-    b: u16,
+pub(super) struct Edge {
+    pub a: u16,
+    pub b: u16,
     /// The corners shared by all vertices in the same place.
-    ends: [usize; 2],
+    pub ends: [usize; 2],
     /// The way the triangle faces.
-    face: Vec3,
+    pub face: Vec3,
 }
 
-fn open_edges(v: &[SkinVertex], indices: &[u16]) -> Vec<Edge> {
+pub(super) fn open_edges(v: &[SkinVertex], indices: &[u16]) -> Vec<Edge> {
     let mut places = HashMap::new();
     let mut place = |k: u16| {
         let at = v[k as usize].pos.map(|x| (x * 1e5).round() as i32);
