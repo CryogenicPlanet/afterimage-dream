@@ -29,7 +29,7 @@ const PER_CELL: usize = 16;
 /// Fixed lamps, and after them the fires that burn this moment.
 const BULBS: usize = 4096;
 const FLAMES: usize = 32;
-const FACETS: u64 = 1 << 22;
+const FACETS: u64 = 1 << 23;
 const HELD: f32 = -7.;
 /// Which rays an instance stops. `clear_way` in rays.wgsl uses the second.
 const SEEN: u8 = 1;
@@ -668,13 +668,15 @@ impl Rays {
     }
 
     /// Every solid instance with what it is made of, or false when the facets
-    /// of long-gone meshes fill the list. The next frame starts it over.
+    /// of long-gone meshes fill the list. In a `fresh` list, what does not fit
+    /// stays out, and the rest keeps its traced light.
     fn place(
         &mut self,
         (d, q): (&gpu::Device, &gpu::Queue),
         scene: &Instances,
         meshes: &mut BTreeMap<Shape, Geometry>,
         out: &mut Vec<(gpu::Blas, Instance, [u32; 4])>,
+        fresh: bool,
     ) -> bool {
         out.clear();
         for (key, range) in &scene.draws[..scene.alpha_start] {
@@ -689,12 +691,8 @@ impl Rays {
             let base = match self.enlist(d, q, mesh) {
                 Enlist::Placed(base) => base,
                 Enlist::TooLarge => continue,
-                Enlist::Full => {
-                    self.edition = self.edition.wrapping_add(1).max(1);
-                    self.top = self.ball_facets;
-                    self.room = None;
-                    return false;
-                }
+                Enlist::Full if fresh => continue,
+                Enlist::Full => return false,
             };
             let blas = &mesh.body.as_ref().unwrap().blas;
             for row in slice {
@@ -716,7 +714,7 @@ impl Rays {
         true
     }
 
-    /// Bring both scenes up to date. False if this frame has to do without.
+    /// Bring both scenes up to date.
     #[allow(clippy::too_many_arguments)]
     pub fn build(
         &mut self,
@@ -727,20 +725,28 @@ impl Rays {
         meshes: &mut BTreeMap<Shape, Geometry>,
         people: impl Iterator<Item = (Mat4, Vec3)>,
         time: f32,
-    ) -> bool {
-        let changed = self.room != Some(room_key);
+    ) {
         let mut props = std::mem::take(&mut self.props);
-        if changed {
-            if !self.place((d, q), room, meshes, &mut props) {
-                self.props = props;
-                return false;
+        let mut fixed = vec![];
+        let mut fresh = false;
+        let changed = loop {
+            let changed = fresh || self.room != Some(room_key);
+            if (!changed || self.place((d, q), room, meshes, &mut fixed, fresh))
+                && self.place((d, q), foreground, meshes, &mut props, fresh)
+            {
+                break changed;
             }
+            self.edition = self.edition.wrapping_add(1).max(1);
+            self.top = self.ball_facets;
+            fresh = true;
+        };
+        if changed {
             self.turning.clear();
             let mut placed = std::mem::take(&mut self.placed);
             let mut info = std::mem::take(&mut self.info);
             placed.clear();
             info.clear();
-            for (blas, row, meta) in props.drain(..) {
+            for (blas, row, meta) in fixed {
                 if turns(&row) {
                     self.turning.push((blas, row, meta));
                 } else if placed.len() < self.caps[0] as usize {
@@ -763,10 +769,6 @@ impl Rays {
             self.room = Some(room_key);
         }
         self.burn(q, foreground);
-        if !self.place((d, q), foreground, meshes, &mut props) {
-            self.props = props;
-            return false;
-        }
         let mut placed = std::mem::take(&mut self.placed);
         let mut info = std::mem::take(&mut self.info);
         placed.clear();
@@ -826,7 +828,6 @@ impl Rays {
             &[&self.live]
         };
         cmd.build_acceleration_structures(entries.iter(), scenes.iter().copied());
-        true
     }
 
     /// The lamps of the room and the candles that stand about in it. A power

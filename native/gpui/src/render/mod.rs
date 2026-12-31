@@ -3654,7 +3654,7 @@ impl Renderer {
                 let limbs = self.cast[*model].limbs.iter();
                 limbs.map(move |l| (l.posed(bones).0, Vec3::new(0.62, 0.78, 0.80)))
             });
-            let drawn = scene.build(
+            scene.build(
                 (d, q),
                 &mut cmd,
                 (v.scene_id, v.revision, v.venue.revision),
@@ -3663,9 +3663,6 @@ impl Renderer {
                 visible.iter().flat_map(|&id| limbs(id)).chain(clear),
                 v.time,
             );
-            if !drawn {
-                t.temporal.reset();
-            }
             scene.light(
                 q,
                 (v.scene_id, v.venue.lamps_revision),
@@ -3690,7 +3687,7 @@ impl Renderer {
                     flags.impulse_color.w > 0.5,
                 );
             }
-            views[STAGE].mood.z = f32::from(drawn);
+            views[STAGE].mood.z = 1.;
         }
         for &i in &passes {
             views[i].practicals = lights;
