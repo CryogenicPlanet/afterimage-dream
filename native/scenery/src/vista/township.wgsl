@@ -182,6 +182,7 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
     let hit=q+s*t;
     let across=run.x<min(run.y,depth);
     let level_face=run.y<min(run.x,depth);
+    let depth_face=!across && !level_face;
     // One lamp: a pendant, a standard lamp in a corner or a light by the window.
     let place=select(select(vec3f((b-.5)*1.1*half,head_y-.62,depth*.48),
         vec3f(sign(b-.5)*.62*half,base_y+1.42,depth*.70),e>.42),
@@ -1539,7 +1540,6 @@ fn setts(v:Varying,n:vec3f,pixel:f32)->Town {
     if day>.99 {return Town(lit,pigment,relief);}
 
     let eye=normalize(f.eye_time.xyz-v.p);
-    let slope=max(.02,dot(relief,eye));
     // Unresolved stones widen the lobe instead of flickering.
     let rough=mix(mix(.34,.44,1.-fine),.075,puddle);
     let film=mix(.55*damp+.20,1.,puddle);
