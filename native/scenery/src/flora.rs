@@ -5,8 +5,9 @@
 //!
 //! On a petal V runs from the sheltered heart (0) to the lit lip (1), so a
 //! host can shade the depth of a flower without a separate occlusion channel.
-//! U crosses the petal and carries the fan of veins.
-use crate::{Asset, model::*};
+//! U crosses the petal. Its whole part numbers the petal, so that a host can
+//! tell neighbours apart.
+use crate::{Asset, model::*, ribbon};
 
 const PETAL: Finish = surface("petal", 0xffffff, 56, 0);
 const LEAF: Finish = surface("leaf", 0xffffff, 57, 0);
@@ -41,11 +42,16 @@ pub enum Flora {
     Fallen(u8),
     /// A curled dead leaf. Rests on the plane Y=0.
     DryLeaf(u8),
+    /// The bound stems of a bouquet, with a bow. See `ribbon.rs`.
+    Handle,
+    /// One of the ribbon's ends, hanging down from the origin.
+    Tail(u8),
 }
 
 /// The meridian of a petal, in radius and height about the flower's axis.
 /// The lip beyond it rolls back by `roll` radians.
 struct Petal {
+    id: usize,
     turn: f32,
     rise: [(f32, f32); 4],
     roll: f32,
@@ -56,7 +62,13 @@ struct Petal {
     /// axis lie over each other without crossing.
     wrap: f32,
     ruffle: f32,
+    /// How far each side of the lip turns back beyond the middle.
+    fold: f32,
+    /// Share of its length the outline loses toward the sides.
+    round: f32,
     notch: f32,
+    /// One shoulder of the lip stands higher than the other.
+    tilt: f32,
     phase: f32,
     /// How much of the petal its neighbours hide, from the base up.
     hidden: f32,
@@ -69,9 +81,13 @@ fn across(u: f32) -> f32 {
 }
 
 /// Pull the rows of a petal back to a round outline with a soft centre.
-fn lip(s: f32, t: f32, notch: f32) -> f32 {
-    let round = 1. - (1. - s.abs().min(1.).powf(2.3)).powf(1. / 2.3);
-    t * (1. - 0.44 * round - notch * (-(s * 3.2).powi(2)).exp())
+fn lip(s: f32, t: f32, round: f32, notch: f32) -> f32 {
+    let side = 1. - (1. - s.abs().min(1.).powf(2.3)).powf(1. / 2.3);
+    t * (1. - round * side - notch * (-(s * 3.2).powi(2)).exp())
+}
+
+fn chart(id: usize, s: f32, v: f32) -> [f32; 2] {
+    [id as f32 + 0.5 + 0.48 * s, v]
 }
 
 const RIB: usize = 24;
@@ -103,7 +119,7 @@ impl Petal {
     fn point(&self, rib: &Rib, u: f32, t: f32) -> (V, [f32; 2]) {
         let s = across(u);
         let side = s.abs();
-        let t2 = lip(s, t, self.notch);
+        let t2 = lip(s, t, self.round, self.notch) * (1. - self.tilt.abs() + self.tilt * s);
         let at = t2 * RIB as f32;
         let i = (at as usize).min(RIB - 1);
         let f = at - i as f32;
@@ -114,28 +130,29 @@ impl Petal {
         let x = s * w;
         let arc = (x / bend).clamp(-2.5, 2.5);
         let lip = ((t2 - 0.45) / 0.55).clamp(0., 1.);
-        // Each side of the lip turns back a little further than the middle,
-        // which leaves the soft point of a garden rose.
+        // The sides that turn back leave the soft point of a garden rose. All
+        // round the margin the tissue rolls out in a bead that catches light.
         let edge = ((side - 0.45) / 0.55).max(0.);
         let wave = self.ruffle
             * lip
             * ((5.3 * s + self.phase).sin() + 0.6 * (11.7 * s - 2.1 * self.phase).sin());
         let hug = bend * (1. - arc.cos());
-        let curl = wave * w - 0.34 * self.roll * edge * edge * lip * w;
+        let rim = ((t.max(side) - 0.82) / 0.18).max(0.);
+        let curl = wave * w - (self.fold * edge * edge * w + 0.028 * rim * rim) * lip;
         let d = radial(self.turn);
         let (sin, cos) = lean.sin_cos();
         let p = V::Y.cross(d) * (bend * arc.sin())
             + d * (r - hug * mix(cos, 1., self.wrap) - cos * curl)
             + V::Y * (y + sin * (hug * (1. - 0.8 * self.wrap) + curl));
         let shown = ((t - self.hidden) / (1. - self.hidden)).max(0.);
-        (p, [0.5 + 0.5 * s, 0.12 * t + 0.88 * shown])
+        (p, chart(self.id, s, 0.12 * t + 0.88 * shown))
     }
 
     fn draw(&self, m: &mut Model, w: usize, h: usize) {
         let rib = self.rib();
         m.mapped(PETAL, w, h, false, |u, t| {
             // Spend the rows on the lip, where the outline is.
-            self.point(&rib, u, 1. - (1. - t).powf(1.35))
+            self.point(&rib, u, 1. - (1. - t).powf(1.6))
         });
     }
 }
@@ -147,7 +164,7 @@ fn curve(a: f32, b: f32, k: f32) -> f32 {
 fn rose(m: &mut Model, stage: u8, level: usize) {
     let open = [0.12, 0.52, 0.8, 1.][stage as usize % 4];
     let mut rng = Random::new(stage as u32 * 71 + 9);
-    let count = [21, 33, 37, 34][stage as usize % 4];
+    let count = [18, 28, 32, 30][stage as usize % 4];
     for i in 0..count {
         let k = i as f32 / (count - 1) as f32;
         let jitter = |rng: &mut Random, a: f32| rng.span(-a, a);
@@ -160,7 +177,10 @@ fn rose(m: &mut Model, stage: u8, level: usize) {
         let lip = mix(0.045 + 0.3 * k.powf(0.8), 0.98, spread) * mix(0.9, 1., open);
         let top = mix(0.83 - 0.06 * k, 0.36, spread.powf(1.25)) + jitter(&mut rng, 0.012);
         let belly = mix(0.13 + 0.3 * k, 0.72, spread);
+        let roll =
+            curve(0.15, 2.3, (0.35 * k + 0.75 * spread).min(1.)) + jitter(&mut rng, 0.35) * k;
         let petal = Petal {
+            id: i,
             turn,
             rise: [
                 (0.03 + 0.09 * k, 0.03 * (1. - k)),
@@ -168,19 +188,22 @@ fn rose(m: &mut Model, stage: u8, level: usize) {
                 (belly, mix(0.5, 0.3, spread)),
                 (lip, top),
             ],
-            roll: curve(0.15, 2.3, (0.35 * k + 0.75 * spread).min(1.)) + jitter(&mut rng, 0.35) * k,
+            roll,
             width: mix(0.19, 0.62, k.powf(0.7)) * rng.span(0.9, 1.1),
             cup: rng.span(0.78, 1.15),
             wrap: 1. - 0.28 * spread,
             ruffle: 0.008 + 0.03 * spread * k * rng.span(0.5, 1.4),
+            fold: 0.3 * roll * spread * k,
+            round: mix(0.2, 0.42, spread),
             notch: 0.03 * spread * rng.unit(),
+            tilt: rng.span(-0.05, 0.05),
             phase: rng.span(0., TAU),
             hidden: mix(0.62, 0.2, k),
         };
         let (w, h) = match level {
-            0 => (7 + (k * 5.) as usize, 7),
+            0 => (10 + (k * 9.) as usize, 6 + (k * 2.) as usize),
             // Inner petals show only their lips from a distance.
-            1 if i % 2 == 0 || k > 0.7 => (3, 3),
+            1 if i % 2 == 0 || k > 0.7 => (5, 4),
             2 if k > 0.72 || i % 5 == 0 => (2, 2),
             _ => continue,
         };
@@ -192,34 +215,39 @@ fn peony(m: &mut Model, stage: u8, level: usize) {
     let open = [0.25, 0.65, 1.][stage as usize % 3];
     let mut rng = Random::new(stage as u32 * 131 + 40);
     // A crowded dome of narrow, torn petals inside ten broad guards.
-    let inner = 58;
+    let inner = 40;
     for i in 0..inner {
         let k = (i as f32 + 0.5) / inner as f32;
         let reach = k.sqrt();
-        let lean = reach * mix(0.5, 1.02, open) + rng.span(-0.12, 0.12);
+        let lean = reach * mix(0.5, 1.02, open) + rng.span(-0.05, 0.05);
         let length = mix(0.62, 0.78, reach) * rng.span(0.86, 1.08);
         let (s, c) = lean.sin_cos();
         let foot = 0.26 * reach;
+        let roll = rng.span(-0.5, 0.9);
         let petal = Petal {
-            turn: i as f32 * 2.39996 + rng.span(-0.3, 0.3),
+            id: i,
+            turn: i as f32 * 2.39996 + rng.span(-0.15, 0.15),
             rise: [
                 (foot, 0.05),
                 (foot + 0.12 * s * length, 0.05 + 0.36 * length),
                 (foot + 0.5 * s * length, 0.05 + 0.75 * c.max(0.3) * length),
                 (foot + s * length, 0.05 + c * length),
             ],
-            roll: rng.span(-0.9, 1.1),
-            width: mix(0.17, 0.31, reach) * rng.span(0.8, 1.25),
-            cup: rng.span(0.18, 0.5),
-            wrap: 0.35,
-            ruffle: rng.span(0.03, 0.09),
-            notch: rng.span(0., 0.06),
+            roll,
+            width: mix(0.21, 0.37, reach) * rng.span(0.85, 1.2),
+            cup: rng.span(0.3, 0.6),
+            wrap: 0.6,
+            ruffle: rng.span(0.03, 0.08),
+            fold: 0.12 * roll,
+            round: 0.34,
+            notch: rng.span(-0.03, 0.09).max(0.),
+            tilt: rng.span(-0.08, 0.08),
             phase: rng.span(0., TAU),
             hidden: 0.55,
         };
         let (w, h) = match level {
-            0 => (8, 5),
-            1 if i % 2 == 0 => (3, 2),
+            0 => (11, 6),
+            1 if i % 2 == 0 => (4, 3),
             2 if i % 6 == 0 => (2, 1),
             _ => continue,
         };
@@ -228,24 +256,30 @@ fn peony(m: &mut Model, stage: u8, level: usize) {
     for i in 0..10 {
         let outer = i as f32 / 9.;
         let spread = mix(0.35, 1., open) * mix(0.78, 1., outer);
+        let roll = mix(-0.9, 0.5, spread) + rng.span(-0.4, 0.4);
+        let high = rng.span(-0.12, 0.08);
         let petal = Petal {
+            id: inner + i,
             turn: i as f32 * 2.39996 + 0.4 + rng.span(-0.1, 0.1),
             rise: [
                 (0.09, 0.),
                 (0.42 + 0.1 * spread, -0.04),
                 (0.74 + 0.1 * spread, mix(0.34, 0.12, spread)),
-                (mix(0.66, 0.96, spread), mix(0.72, 0.42, spread)),
+                (mix(0.66, 0.96, spread), mix(0.72, 0.42, spread) + high),
             ],
-            roll: mix(-0.9, 0.5, spread) + rng.span(-0.4, 0.4),
+            roll,
             width: rng.span(0.52, 0.66),
             cup: rng.span(0.6, 0.85),
             wrap: 0.6,
             ruffle: rng.span(0.02, 0.05),
+            fold: 0.2 * roll,
+            round: 0.4,
             notch: rng.span(0., 0.05),
+            tilt: rng.span(-0.05, 0.05),
             phase: rng.span(0., TAU),
             hidden: 0.16,
         };
-        let (w, h) = [(12, 7), (4, 3), (2, 2)][level.min(2)];
+        let (w, h) = [(16, 8), (6, 4), (2, 2)][level.min(2)];
         petal.draw(m, w, h);
     }
 }
@@ -253,13 +287,15 @@ fn peony(m: &mut Model, stage: u8, level: usize) {
 // Tissue-thin petals in close, almost concentric turns around a sunken eye.
 fn ranunculus(m: &mut Model, stage: u8, level: usize) {
     let mut rng = Random::new(stage as u32 * 37 + 5);
-    let count = 64;
+    let count = 50;
     for i in 0..count {
         let k = i as f32 / (count - 1) as f32;
-        let flare = ((k - 0.72) / 0.28).max(0.);
-        let lip = 0.05 + 0.75 * k.powf(0.82) + 0.13 * flare + rng.span(-0.012, 0.012);
-        let top = 0.52 + 0.24 * (k * 2.6).min(1.).powf(0.7) - 0.13 * k.powi(3);
+        // They hood the eye, and open by degrees toward the outside.
+        let flare = ((k - 0.5) / 0.5).max(0.).powf(1.5);
+        let lip = 0.05 + 0.75 * k.powf(0.82) + 0.13 * flare + rng.span(-0.006, 0.006);
+        let top = 0.70 + 0.06 * (k * 2.6).min(1.).powf(0.7) - 0.2 * k.powi(3);
         let petal = Petal {
+            id: i,
             turn: i as f32 * 2.39996 + rng.span(-0.2, 0.2),
             rise: [
                 (0.03 + 0.05 * k, 0.),
@@ -267,18 +303,22 @@ fn ranunculus(m: &mut Model, stage: u8, level: usize) {
                 (lip + 0.05 + 0.03 * k, mix(0.3, 0.2, k)),
                 (lip, top),
             ],
-            roll: -0.18 + 0.75 * flare,
-            width: mix(0.13, 0.7, k.powf(0.7)),
+            roll: mix(-0.5, 0.8, flare),
+            width: mix(0.15, 0.76, k.powf(0.7)),
             cup: 0.9,
             wrap: 1. - 0.15 * flare,
-            ruffle: 0.006 + 0.022 * k,
+            ruffle: 0.004 + 0.021 * flare,
+            fold: 0.1 * flare,
+            // Level lips, or the far wall of the eye turns into a comb.
+            round: mix(0.012, 0.3, flare),
             notch: 0.,
+            tilt: rng.span(-0.04, 0.04) * (0.2 + 0.8 * flare),
             phase: rng.span(0., TAU),
             hidden: 0.74 - 0.3 * flare,
         };
         let (w, h) = match level {
-            0 => (6 + (k * 4.) as usize, 4),
-            1 if i % 2 == 0 || k > 0.8 => (3, 2),
+            0 => (9 + (k * 6.) as usize, 5),
+            1 if i % 2 == 0 || k > 0.8 => (5, 3),
             2 if i % 6 == 0 || k > 0.88 => (2, 1),
             _ => continue,
         };
@@ -315,6 +355,12 @@ impl Blade {
         m.grid(self.finish, w, h, false, |u, t| {
             let s = 2. * u - 1.;
             let row = (t * h as f32).round() as usize;
+            // Smooth outlines turn hardest at both ends.
+            let t = if self.teeth > 0. {
+                t
+            } else {
+                0.5 - 0.5 * (PI * t).cos()
+            };
             let nick = if row % 2 == 1 && s.abs() > 0.99 {
                 self.teeth
             } else {
@@ -502,11 +548,11 @@ fn waxflower(m: &mut Model, level: usize) {
                 let (w, h) = [(6, 5), (2, 2), (1, 1)][level];
                 m.mapped(PETAL, w, h, false, |u, t| {
                     let s = across(u);
-                    let reach = lip(s, t, 0.);
+                    let reach = lip(s, t, 0.44, 0.);
                     let x = s * (0.12 + 0.42 * (reach * 1.9).min(1.).powf(0.8));
                     let r = 0.06 + 0.94 * reach;
                     let p = d * r + across_petal * x + V::Y * (tilt * r * r + 0.55 * x * x);
-                    (p * size, [u, 0.3 + 0.7 * t])
+                    (p * size, chart(j, s, 0.3 + 0.7 * t))
                 });
             }
         });
@@ -681,17 +727,17 @@ fn wisteria(m: &mut Model, level: usize) {
         let steps = [4, 2, 1][level];
         m.mapped(PETAL, steps, [3, 1, 1][level], false, |u, w| {
             let s = across(u);
-            let y = lip(s, w, 0.05);
+            let y = lip(s, w, 0.44, 0.05);
             let back = d * (0.35 * y * y - 0.3 * s * s * y);
             let p = side * (s * (0.35 + 0.5 * y)) + V::Y * (y * 1.1 - 0.35) + back;
-            (at + p * size, [0.5 + 0.5 * s, 0.25 + 0.75 * w * open])
+            (at + p * size, chart(i, s, 0.25 + 0.75 * w * open))
         });
         if level < 2 {
             m.mapped(PETAL, 2, [2, 1][level], false, |u, w| {
                 let s = 2. * u - 1.;
                 let p = d * (0.2 + 0.85 * w) + side * (s * 0.34 * (1. - 0.6 * w));
                 let p = p + V::Y * (0.32 * s * s - 0.25 - 0.2 * w);
-                (at + p * size, [u, 0.55 + 0.45 * w])
+                (at + p * size, chart(i, s, 0.55 + 0.45 * w))
             });
         }
     }
@@ -740,7 +786,7 @@ fn fallen(m: &mut Model, seed: u8, level: usize) {
     let (ruffle, phase, notch) = (rng.span(0.02, 0.06), rng.span(0., TAU), rng.span(0., 0.12));
     let shape = |u: f32, t: f32| {
         let s = across(u);
-        let t2 = lip(s, t, notch);
+        let t2 = lip(s, t, 0.44, notch);
         let w = 0.78 * (0.16 + 0.84 * (t2 * 1.32).min(1.) * (2. - (t2 * 1.32).min(1.)));
         let z = 2. * t2 - 1.;
         let wave = ruffle * t2 * (6. * s + phase).sin();
@@ -752,7 +798,10 @@ fn fallen(m: &mut Model, seed: u8, level: usize) {
     };
     let (w, h) = [(8, 8), (4, 4), (2, 2)][level];
     settle(m, PETAL, w, h, |u, t| {
-        (shape(u, t), [0.5 + 0.5 * across(u), 0.35 + 0.65 * t])
+        (
+            shape(u, t),
+            chart(seed as usize, across(u), 0.35 + 0.65 * t),
+        )
     });
 }
 
@@ -784,6 +833,8 @@ impl Flora {
             Self::Wisteria => wisteria(m, level),
             Self::Fallen(seed) => fallen(m, seed, level),
             Self::DryLeaf(seed) => dry_leaf(m, seed, level),
+            Self::Handle => ribbon::handle(m, level),
+            Self::Tail(seed) => ribbon::tail(m, seed, level),
         }
     }
 }
@@ -804,7 +855,9 @@ mod tests {
             Flora::Ivy,
             Flora::Lavender,
             Flora::Wisteria,
+            Flora::Handle,
         ];
+        kinds.extend((0..2).map(Flora::Tail));
         kinds.extend((0..3).map(Flora::Grass));
         kinds.extend((0..4).map(Flora::DryLeaf));
         kinds.extend((0..4).map(Flora::Rose));

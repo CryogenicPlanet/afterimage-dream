@@ -1013,7 +1013,7 @@ impl Game {
                 0.
             };
             a.gait += (step_gait - a.gait) * (DT * 12.);
-            a.social += (0. - a.social) * (DT * 8.);
+            a.social += (0. - a.social) * (DT * 4.);
             a.laugh += (0. - a.laugh) * (DT * 10.);
             a.partner_blend = 0.;
             a.alarm = urgent;
@@ -1077,7 +1077,7 @@ impl Game {
         }
         a.attention += (1. - a.attention) * (DT * 5.5);
         let speaks = cue.speaks && a.seated > 0.92;
-        a.social += (f32::from(u8::from(speaks)) - a.social) * (DT * 6.5);
+        a.social += (f32::from(u8::from(speaks)) - a.social) * (DT * 4.);
         a.laugh += (cue.laughs * a.seated - a.laugh) * (DT * 7.5);
 
         claim.last_pos = a.pos;

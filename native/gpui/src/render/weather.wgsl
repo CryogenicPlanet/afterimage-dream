@@ -95,8 +95,10 @@ fn weather_sway(style:u32,p:vec3f,local:vec3f,uv:vec2f,finish:vec4f,c0:vec3f,c2:
     // Pergola wisteria leaves & garden foliage on the terrace.
     if (style==113u || style==114u || style==148u) && p.z<-8.0 {
         let flutter=sin(t*4.2+p.x*2.3+p.y*1.9+p.z*2.1);
-        let push=gust*(.009*(.55+.45*flutter));
-        return vec3f(push.x,0.,push.y);
+        // Loose leaves on the paving stay put, but the wind gets under one end.
+        let loose=1.-smoothstep(.03,.09,p.y);
+        let push=gust*(.009*(.55+.45*flutter)*(1.-.85*loose));
+        return vec3f(push.x,loose*uv.y*uv.y*min(.018,.0024*speed)*saturate(flutter),push.y);
     }
     return vec3f(0.);
 }

@@ -31,6 +31,7 @@ mod shot;
 mod surface;
 mod tools;
 mod wav;
+mod world;
 pub(crate) use wav::record;
 const RATE: f64 = 24000.;
 const RELEASE: usize = 650;
@@ -126,6 +127,7 @@ struct Mix {
     score: score::ScoreMix,
     acoustics: acoustics::RoomAcoustics,
     body: body::BodyMix,
+    world: world::WorldMix,
     flow: f64,
     time_scale: f64,
     effects: [Voice; 15],
@@ -220,6 +222,7 @@ struct Listener {
     impacts: impacts::Impacts,
     cues: cues::Cues,
     body: body::BodyTracker,
+    world: world::WorldTracker,
     falls: [(bool, f32); CAST],
     guarding: [(f32, bool); CAST],
 }
@@ -247,6 +250,7 @@ impl Default for Listener {
             impacts: Default::default(),
             cues: Default::default(),
             body: Default::default(),
+            world: Default::default(),
             falls: [(false, 0.); CAST],
             guarding: [(0., false); CAST],
         }
@@ -539,6 +543,7 @@ impl Listener {
         }
         self.impacts.hear(g, &mut mix, entering);
         self.cues.hear(g, &mut mix, entering);
+        mix.world = self.world.sense(g, &mix.acoustics, entering, shocked);
         if mix.flow > 0. {
             let placed = g
                 .mood
@@ -577,6 +582,7 @@ struct Mixer {
     score: score::ScoreBus,
     acoustics: acoustics::AcousticsBus,
     body: body::BodyBus,
+    world: world::WorldBus,
     sample_rate: f32,
     master: f32,
     dt: f64,
@@ -601,6 +607,7 @@ impl Mixer {
             score: score::ScoreBus::new(rate),
             acoustics: acoustics::AcousticsBus::new(rate),
             body: body::BodyBus::new(rate),
+            world: world::WorldBus::new(rate),
             sample_rate: rate.max(8_000) as f32,
             master: 0.,
             dt: RATE / rate as f64,
@@ -613,6 +620,7 @@ impl Mixer {
         self.score.reset_filter();
         self.acoustics.reset();
         self.body.reset();
+        self.world.reset();
     }
     fn update(&mut self, m: Mix) {
         // Pause and resume can both happen before the callback next runs.
@@ -623,6 +631,7 @@ impl Mixer {
         self.score.update(m.score);
         self.acoustics.update(m.acoustics);
         self.body.update(m.body);
+        self.world.update(m.world);
         self.time_scale = m.time_scale;
         self.water.speed = m.flow;
         if m.new_layer {
@@ -637,6 +646,7 @@ impl Mixer {
             }
             self.gunfire.release();
             self.acoustics.reset();
+            self.world.on_layer_change();
         }
         self.gunfire.push(m.rounds);
         for voice in m.effects.into_iter().filter(|v| !v.clip.is_empty()) {
@@ -712,11 +722,14 @@ impl Mixer {
                     }
                 }
                 let shots = self.gunfire.sample(dt);
-                let reverb = self
-                    .acoustics
-                    .process(foley + shots * 0.22, fade, self.time_scale);
+                let (world_dry, world_wet) = self.world.sample(fade, self.time_scale);
+                let reverb = self.acoustics.process(
+                    foley + shots * 0.22 + world_wet,
+                    fade,
+                    self.time_scale,
+                );
                 let embodied = self.body.sample(fade, self.time_scale);
-                sum += foley + shots + reverb + embodied;
+                sum += foley + shots + reverb + embodied + world_dry;
                 sum *= self.master;
             }
             // Overlapping reports and landings can exceed the old hard clip.
@@ -831,6 +844,7 @@ impl Audio {
         self.listener.impacts.reset();
         self.listener.cues.reset();
         self.listener.body.reset();
+        self.listener.world.reset();
         if let Some(out) = &self.output {
             out.live.store(false, Ordering::Relaxed);
         }
@@ -859,6 +873,7 @@ impl Audio {
             self.listener.impacts,
             self.listener.cues,
             self.listener.body,
+            self.listener.world,
         );
         let mut mix = self.listener.hear(g);
         if self.muted {
@@ -878,6 +893,7 @@ impl Audio {
                 self.listener.impacts,
                 self.listener.cues,
                 self.listener.body,
+                self.listener.world,
             ) = previous;
             return;
         }

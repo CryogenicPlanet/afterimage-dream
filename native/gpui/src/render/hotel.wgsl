@@ -500,21 +500,21 @@ fn folded(normal:vec3f)->vec2f {
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
     return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
+// Hip, knee, ankle and toe, from the shape the rig was made in.
+fn leg_line(person:u32,leg:u32,rest:array<vec3f,4>)->array<vec3f,4> {
+    let side=vec3f(select(-1.,1.,leg==0u),1.,1.);
+    let bone=person*42u+27u+3u*leg;
+    return array<vec3f,4>((skin[bone]*vec4f(rest[0]*side,1.)).xyz,(skin[bone+1u]*vec4f(rest[1]*side,1.)).xyz,
+        (skin[bone+2u]*vec4f(rest[2]*side,1.)).xyz,(skin[bone+2u]*vec4f(rest[3]*side,1.)).xyz);
+}
 // Her partner steps in between the folds of the gown. Let the satin give way
 // in front of his legs instead of closing over them.
 fn pressed(p:vec3f)->vec3f {
-    let him=42u;
-    if all(skin[him+1u][3].xyz==vec3f(0.)) {return p;}
+    if all(skin[43][3].xyz==vec3f(0.)) {return p;}
     var q=p;
     let axis=skin[39][3].xz;
     for(var leg=0u;leg<2u;leg++) {
-        // Hip, knee, ankle and toe, in the shape the rig was made in.
-        let side=select(-1.,1.,leg==0u);
-        let bone=him+27u+3u*leg;
-        let ends=array<vec3f,4>((skin[bone]*vec4f(.116*side,.95,.0,1.)).xyz,
-            (skin[bone+1u]*vec4f(.16*side,.557,.031,1.)).xyz,
-            (skin[bone+2u]*vec4f(.205*side,.09,.0,1.)).xyz,
-            (skin[bone+2u]*vec4f(.225*side,.045,.20,1.)).xyz);
+        let ends=leg_line(1u,leg,array<vec3f,4>(vec3f(.116,.95,0.),vec3f(.16,.557,.031),vec3f(.205,.09,0.),vec3f(.225,.045,.20)));
         for(var part=0;part<3;part++) {
             let a=ends[part]; let b=ends[part+1];
             let along=b-a;
@@ -527,8 +527,24 @@ fn pressed(p:vec3f)->vec3f {
             let ahead=dot(off,d);
             let wide=length(off-d*ahead);
             // A soft shoulder on both sides keeps the dent from reading as a hole.
-            let reach=(.112-.022*f32(part))*(1.-smoothstep(.05,.20,wide));
-            q+=d*max(0.,reach-ahead);
+            // The front of the gown stays a little ahead of the back it is
+            // pressed against, or the two would show through each other.
+            let reach=(.122-.022*f32(part))*(1.-smoothstep(.05,.20,wide));
+            q+=d*max(0.,reach-ahead)*.94;
+        }
+    }
+    // Her own legs are behind it. There the satin comes back the way it went.
+    for(var leg=0u;leg<2u;leg++) {
+        let ends=leg_line(0u,leg,array<vec3f,4>(vec3f(.101,.877,.019),vec3f(.143,.483,.051),vec3f(.175,.08,.032),vec3f(.19,.03,.17)));
+        for(var part=0;part<3;part++) {
+            let back=p-q; let given=length(back);
+            if given<.001 {return q;}
+            let a=ends[part]; let along=ends[part+1]-a;
+            let off=q-a-along*saturate(dot(q-a,along)/dot(along,along));
+            let ahead=dot(off,back/given);
+            let wide=length(off-back*(ahead/given));
+            let room=.085*(1.-smoothstep(.05,.13,wide));
+            if ahead>-.25 {q+=back*saturate((room-ahead)/given);}
         }
     }
     return q;
@@ -803,7 +819,12 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let pixel=max(max(aa.x,aa.y),.0001);
     // Only rain on uncovered stone (or an opened ballroom ceiling) pools.
     let exposed=weather_exposed(v.p);
-    let laid=paving(v,base,dx,dy,f.fabric.y*exposed);
+    var laid:Paving;
+    if f.scene.x==1. || f.scene.x==2. {
+        laid=dream_paving(v,base,dx,dy,f.fabric.y);
+    } else {
+        laid=paving(v,base,dx,dy,f.fabric.y*exposed);
+    }
     let wet=wet_paving(v.p,pixel,exposed,laid.pigment,laid.slope,laid.rough,laid.film,laid.recess);
     let film=wet.film;
     let rough=wet.rough;
@@ -1188,14 +1209,31 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         if !covered && style==177u {
             let q=2.*v.uv-1.;
             let seed=v.params.y;
-            let t=v.params.x;
-            let u=q*1.83+vec2f(seed*173.,t*1.8);
+            let live_steam=v.params.z>.5;
+            let t=select(v.params.x,f.eye_time.w*.34+seed*9.,live_steam);
+            let u=q*select(1.83,1.55,live_steam)+vec2f(seed*173.,select(t*1.8,-t*1.25,live_steam));
             let flow=vec2f(fibres(u),fibres(u+22.3))-.5;
-            let drift=u+flow*1.9;
+            let drift=u+flow*select(1.9,2.15,live_steam);
             let curl=fibres(drift*1.91)+.46*fibres(drift*5.1)+.21*fibres(drift*12.2);
             let edge=length(q+flow*.33);
             let density=smoothstep(.32,1.18,curl)*(1.-smoothstep(.11,.94,edge));
             let rim=.28+.71*smoothstep(.51,1.28,curl);
+            if live_steam {
+                // Soft billowing mist drifting from beneath the chassis, cool in shadow
+                // and gently rimmed warm where carriage windows & platform lamps strike it.
+                let soft_u=q*1.15+vec2f(seed*173.,-t*.82);
+                let w_flow=vec2f(fibres(soft_u),fibres(soft_u+19.7))-.5;
+                let w_drift=soft_u+w_flow*.85;
+                let billow=fibres(w_drift*1.45)*.62+fibres(w_drift*3.3)*.27+fibres(w_drift*7.1)*.11;
+                let radial=length(q*vec2f(.92,1.08)+w_flow*.22);
+                let soft_d=smoothstep(.26,.92,billow)*(1.-smoothstep(.08,.96,radial));
+                let lamp_c=energy(volume_uv(v.p+vec3f(-.18,.26,0.))).rgb;
+                let cool=vec3f(.20,.26,.36)*(.48+.52*f.air.x);
+                let warm=vec3f(.86,.62,.38)*(.22+.65*lamp_c);
+                let rise=smoothstep(-1.,-.22,q.y)*(1.-smoothstep(.25,1.,q.y));
+                let steam_c=(cool+warm+lamp_c*.42)*(.55+.60*billow)*(.16+.84*f.weather.x);
+                return vec4f(steam_c,soft_d*rise*v.tint.a);
+            }
             return vec4f(v.tint.rgb*rim,density*v.tint.a);
         }
         if !covered && style==178u {
@@ -1216,12 +1254,30 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
             }
             if style==124u || style==125u {
                 let developed=style==124u;
-                let cell=select(vec2f(step(0.,v.local.x), step(1.22,v.local.y)),vec2f(0.,2.),developed);
-                let uv_print=mix(vec2f(.006),vec2f(.994),vec2f(v.uv.x,1.-v.uv.y));
+                var cell=select(vec2f(step(0.,v.local.x), step(1.22,v.local.y)),vec2f(0.,2.),developed);
+                var uv_print=mix(vec2f(.006),vec2f(.994),vec2f(v.uv.x,1.-v.uv.y));
+                var tone=vec3f(1.,.84,.64);
+                var exposure=1.4;
+                if !developed && abs(v.local.x)>1.2 {
+                    // Overhead archive drying lines: vary portrait frame, crop zoom,
+                    // flip and darkroom selenium/silver chemistry per hanging sheet.
+                    let pid=floor(v.p.x*1.15+v.p.z*2.15+37.);
+                    let h0=grain(vec2f(pid,floor(v.p.y*2.)+11.));
+                    let h1=grain(vec2f(pid+19.,7.3));
+                    let h2=grain(vec2f(pid+53.,23.1));
+                    let idx=u32(floor(h0*97.));
+                    cell=vec2f(f32(idx%2u),f32((idx/2u)%3u));
+                    let mirror=select(uv_print.x,1.-uv_print.x,(idx&1u)!=0u);
+                    let zoom=mix(.74,.96,h1);
+                    let pan=(vec2f(h1,h2)-.5)*(1.-zoom)*.7;
+                    uv_print=clamp((vec2f(mirror,uv_print.y)-.5)*zoom+.5+pan,vec2f(.01),vec2f(.99));
+                    tone=mix(vec3f(.82,.86,.90),vec3f(1.06,.82,.56),h2);
+                    exposure=mix(1.05,1.52,h1);
+                }
                 let at=(cell+uv_print)/vec2f(2.,3.);
                 let density=textureSampleLevel(album,clamp_linear,at,0.).r;
                 let scratches=grain(floor(at*vec2f(960.,960.)));
-                let paper=vec3f(1.,.84,.64)*(.025+1.4*density)*(.93+.14*scratches);
+                let paper=tone*(.025+exposure*density)*(.93+.14*scratches);
                 let oblique=pow(saturate(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz)))),4.);
                 if developed {
                     let latent=vec3f(.028,.061,.086)*(.76-.73*sqrt(density));
@@ -1231,6 +1287,9 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 return vec4f(paper*(.038+f.weather.x*.87)+.044*oblique,1.);
             }
         }
+    }
+    if style>=57u && style<=59u {
+        return station_sign(v,style,n);
     }
     if style>=40u && style<60u {
         // Engraved brass room plates (high metal) and printed paper place cards (low metal).
@@ -1275,6 +1334,23 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         return vec4f(fitting_bulb(v,n,base,dp,dq),v.tint.a);
     }
     if style==1u {
+        if f.scene.x==1. && v.p.y>.005 && v.p.y<.05 && v.p.x>1.54 && v.p.x<2.24 {
+            // Chiseled weathered granite platform coping slabs: per-slab tone,
+            // rain-darkened mortar joints, rail-edge soot and granular bump.
+            let slab=floor(v.p.z/.49);
+            let st=grain(vec2f(slab,19.3));
+            let s0=textureSampleGrad(surfaces,tiles,v.p.xz*1.45+vec2f(st,st*2.1),0,dp.xz*1.45,dq.xz*1.45);
+            let s1=textureSampleGrad(surfaces,tiles,v.p.xz*4.2,1,dp.xz*4.2,dq.xz*4.2);
+            let seam=1.-smoothstep(.008,.034,abs(fract(v.p.z/.49+.5)-.5)*.49);
+            let rail_soot=smoothstep(1.94,2.16,v.p.x)*(.55+.45*s1.b);
+            let damp=smoothstep(.44,.72,s1.g*.6+s0.b*.4);
+            base=base*mix(vec3f(.82,.85,.90),vec3f(1.06,1.02,.96),st)*(.62+.58*s0.b)*(.86+.28*s1.a);
+            base*=mix(vec3f(1.),vec3f(.46,.49,.54),damp*.65)*(1.-.38*rail_soot)*(1.-.58*seam);
+            n=perturb(n,dp,dq,dp.xz*2.6,dq.xz*2.6,textureSampleGrad(reliefs,tiles,v.p.xz*2.6,0,dp.xz*2.6,dq.xz*2.6).rgb,.26);
+            var coping_v=v;
+            coping_v.params.x=clamp(mix(.78,.34,damp)+.16*rail_soot,.26,.90);
+            return roomFinish(coping_v,n,base,style,outside,dp,dq,chart_u,chart_v,dlx,dly,dpx,dpy,dnx,dny,max(length(dp),length(dq)),false,covered);
+        }
         base=veined(base,textureSampleGrad(surfaces,tiles,uv,0,du,dv));
         n=perturb(n,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,uv*2.1,1,du*2.1,dv*2.1).rgb,.09);
     }else if style==2u {
@@ -1327,7 +1403,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
     }
     if style>=100u {
         let id=style-100u;
-        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v);}
+        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v,dlx,dly);}
         if !CORE_ONLY && !optical && water_finish(id) {return water_surface(id,v,n,base,outside,dp,dq,dlx,dly,pixel);}
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
@@ -1409,6 +1485,16 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
                 surface.params.y=edge_trim.metal;
                 sheen+=edge_trim.sheen;
                 cavity_shade=edge_trim.shade;
+            }else if !CORE_ONLY && (id==40u || id==41u || id==42u || id==44u) {
+                let worn=coach_wear(v,id,base,n,dp,dq,dlx,dly,pixel);
+                base=worn.pigment;
+                n=worn.n;
+                surface.params.x=worn.rough;
+                surface.params.y=worn.metal;
+                if id==42u {
+                    // Frost and warm-breath condensation gathered along the cold pane edges.
+                    surface.tint.a=clamp(surface.tint.a+worn.rough*.58,.18,.88);
+                }
             }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
                 let used=handled(v,id,base,n,dp,dq,dlx,dly,coarse(pixel));
                 base=used.pigment;
@@ -1798,4 +1884,345 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
         return vec4f(v.color*energy,1.);
     }
     return vec4f(v.color*exp(-3.1*d),1.);
+}
+
+// Weathered station flagstones with puddles pooled along the drainage channel
+// and conservatory slate with damp splash pools around the water curtain & trees.
+fn dream_paving(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,rain:f32)->Paving {
+    let p=v.p.xz;
+    let aa=max(.5*max(max(abs(dx.x)+abs(dy.x),abs(dx.y)+abs(dy.y)),.0002),.0001);
+    let broad=textureSampleGrad(surfaces,tiles,p*.095,1,dx*.095,dy*.095);
+    let fine=textureSampleGrad(surfaces,tiles,p*.46,1,dx*.46,dy*.46);
+    if f.scene.x==1. {
+        // Railway platform: coursed Yorkstone flagstones and worn granite coping stones.
+        let coping=smoothstep(1.54,1.62,p.x);
+        let cell=select(vec2f(.86,.64),vec2f(.72,.49),coping>.5);
+        let row=floor(p.y/cell.y);
+        let stagger=select(.5*(row-2.*floor(row*.5))+.12*(grain(vec2f(row,3.1))-.5),0.,coping>.5);
+        let g=vec2f(p.x/cell.x+stagger,p.y/cell.y);
+        let id=floor(g);
+        let q=(g-id-.5)*cell;
+        let seed=vec2f(grain(id+.7),grain(id+41.3));
+        let flip=step(vec2f(.5),seed)*2.-1.;
+        let uv=q*flip*.56+seed;
+        let s=textureSampleGrad(surfaces,tiles,uv,0,dx*flip*.56,dy*flip*.56);
+        let cut=(textureSampleGrad(reliefs,tiles,uv,0,dx*flip*.56,dy*flip*.56).xy-.5)*flip;
+        let h=.5*cell-abs(q);
+        let chip=(.05+.05*seed.x)*step(.72,grain(id+sign(q)*.4));
+        let chamfer=(h.x+h.y-chip+.02*(fine.g-.5))*.7071;
+        let edge=min(min(h.x,h.y),chamfer)-.008*(s.a-.5);
+        let joint=within(edge-.0055,max(aa,.0007));
+        let bevel=(1.-smoothstep(.0055,.024,edge))*(1.-smoothstep(.008,.032,aa));
+        let out=select(vec2f(0.,1.),vec2f(1.,0.),h.x<h.y)*sign(q);
+        var stone_c=mix(base*vec3f(.98,1.02,1.08),vec3f(.21,.19,.16),coping);
+        let var_tint=mix(vec3f(.86,.90,.96),vec3f(1.16,1.06,.92),seed.x);
+        stone_c*=var_tint*(.74+.48*seed.y)*(.62+.56*s.b)*(.84+.34*s.a);
+        // Soot and shoe-tread darkening near the track edge and along the boarding path.
+        let soot=smoothstep(1.92,2.30,p.x)*(.45+.55*fine.b);
+        stone_c*=1.-.36*soot-.24*smoothstep(.52,.78,broad.b*.6+fine.g*.4);
+        stone_c=mix(stone_c,vec3f(.024,.022,.020),.88*joint);
+        // Puddles pool specifically along the drainage gutter (x~1.44), the canopy
+        // drip line (x~-4.65), and occasional low depressions—not one uniform mirror.
+        let drain_d=abs(p.x-1.42);
+        let drip_d=abs(p.x+4.68);
+        let gutter=exp(-drain_d*drain_d*1.85)+.72*exp(-drip_d*drip_d*1.35);
+        let micro_h=.20*(s.b-.5)+.12*(s.a-.5)-.09*joint;
+        let basin=.58*broad.g+.26*fine.g+.16*s.b+micro_h-.36*gutter-.14*rain+.18*coping;
+        let damp=1.-smoothstep(.35,.52,basin+.06*(fine.b-.5));
+        let film=saturate(1.-smoothstep(.295,.326,basin));
+        stone_c*=mix(vec3f(1.),vec3f(.38,.41,.46),damp);
+        let rough=mix(mix(.68+.16*s.a-.10*coping,.26,.80*damp),.045,film);
+        let tilt=(cut*.55+out*bevel*.44+(seed-.5)*.022)*(1.-.92*film)*(1.-.5*joint);
+        return Paving(stone_c,tilt,rough,0.,film,joint*(1.-film));
+    }
+    // Archive glasshouse: aged dark conservatory slate with damp splash zones around
+    // the water curtain, tree planters, and dripping print drying lines.
+    const cell=.74;
+    let g=p/cell;
+    let id=floor(g);
+    let q=(g-id-.5)*cell;
+    let seed=vec2f(grain(id+1.3),grain(id+63.7));
+    let flip=step(vec2f(.5),seed)*2.-1.;
+    let uv=q*flip*.52+seed;
+    let s=textureSampleGrad(surfaces,tiles,uv,0,dx*flip*.52,dy*flip*.52);
+    let cut=(textureSampleGrad(reliefs,tiles,uv,0,dx*flip*.52,dy*flip*.52).xy-.5)*flip;
+    let h=.5*cell-abs(q);
+    let edge=min(h.x,h.y)-.006*(s.a-.5);
+    let joint=within(edge-.0045,max(aa,.0006));
+    let bevel=(1.-smoothstep(.0045,.018,edge))*(1.-smoothstep(.008,.028,aa));
+    let out=select(vec2f(0.,1.),vec2f(1.,0.),h.x<h.y)*sign(q);
+    var c=base*mix(vec3f(.84,.94,1.02),vec3f(1.14,1.04,.90),seed.x)*(.72+.48*seed.y)*(.66+.52*s.b);
+    c=mix(c,c*1.45+.015,.22*s.r);
+    // Subtle conservatory moss along outer perimeter joints and near the water curtain.
+    let near_glass=smoothstep(3.3,4.8,abs(p.x))+smoothstep(6.2,8.1,abs(p.y));
+    let moss=saturate(near_glass*(.45+.55*fine.b)*smoothstep(.38,.68,broad.g));
+    c=mix(c,mix(vec3f(.025,.024,.022),vec3f(.042,.075,.028),moss),.86*joint);
+    // Concentrated wet puddles around the waterfall, tree planters, and drip lines.
+    let wf=exp(-dot(p-vec2f(-.85,-7.15),p-vec2f(-.85,-7.15))*.24);
+    let t1=exp(-dot(p-vec2f(-3.79,-4.55),p-vec2f(-3.79,-4.55))*.65);
+    let t2=exp(-dot(p-vec2f(3.86,-2.75),p-vec2f(3.86,-2.75))*.65);
+    let t3=exp(-dot(p-vec2f(3.81,6.79),p-vec2f(3.81,6.79))*.65);
+    let t4=exp(-dot(p-vec2f(-3.76,6.69),p-vec2f(-3.76,6.69))*.65);
+    let ld=p.x-4.42;
+    let line_drip=exp(-ld*ld*3.5)*(1.-smoothstep(1.5,3.3,abs(p.y-.55)));
+    let wet_zone=saturate(wf+.52*(t1+t2+t3+t4)+.42*line_drip);
+    let micro_h=.22*(s.b-.5)+.14*(s.a-.5)-.10*joint;
+    let basin=.60*broad.g+.24*fine.g+.16*s.b+micro_h-.52*wet_zone-.08*rain;
+    let damp=1.-smoothstep(.31,.50,basin+.06*(fine.b-.5));
+    let film=saturate(1.-smoothstep(.248,.282,basin));
+    // Darkroom floor stays mostly satin-matte slate in the middle, glossy only in puddles.
+    c*=mix(vec3f(1.),vec3f(.38,.41,.46),damp);
+    let rough=mix(mix(.58+.18*s.a+.08*broad.b,.24,.76*damp),.045,film);
+    let tilt=(cut*.46+out*bevel*.36+(seed-.5)*.018)*(1.-.90*film)*(1.-.5*joint);
+    return Paving(c,tilt,rough,0.,film,joint*(1.-film));
+}
+
+// Weathered rolling stock: riveted painted steel panels, grime streaks below
+// the roof vents, worn door handles and steps, and frosted/misty coach windows.
+fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,pixel:f32)->Coat {
+    var c=Coat(pigment,face,v.params.x,v.params.y);
+    let q=v.local;
+    let fade=1.-smoothstep(.003,.022,pixel);
+    let at=vec2f(q.z,q.y);
+    let du=dlx.zy; let dv=dly.zy;
+    let grime_tex=textureSampleGrad(surfaces,tiles,at*vec2f(.55,1.25),1,du*vec2f(.55,1.25),dv*vec2f(.55,1.25));
+    let micro=textureSampleGrad(reliefs,tiles,at*2.8,1,du*2.8,dv*2.8).rgb;
+    if id==40u {
+        // Painted steel coach shell & curved roof: soldered sheet seams, rivets,
+        // roof coal-soot patina, rain-streaked vent grime and boarding wear.
+        let on_flank=abs(q.x)>1.35 && q.z<6.3 && q.z>-7.9;
+        let on_roof=q.y>3.26;
+        let aa=max(pixel*.5,.0008);
+        let bay_z=fract((q.z+5.847)/1.442+.5)-.5;
+        let v_seam=select(0.,1.-smoothstep(.002,.007+aa,abs(bay_z)*1.442),on_flank || on_roof);
+        // Horizontal rivet lines along cantrail (3.24), belt rail (1.88) and lower skirt (1.04).
+        let h_dist=min(min(abs(q.y-3.235),abs(q.y-1.955)),abs(q.y-1.055));
+        let riv_cell=vec2f(fract(q.z*13.5)-.5,h_dist*13.5);
+        let rivet=select(0.,(1.-smoothstep(.16,.34,length(riv_cell)))*fade,on_flank && h_dist<.05);
+        let bay_id=floor((q.z+5.847)/1.442);
+        let sheet_tone=.95+.10*grain(vec2f(bay_id,step(1.9,q.y)+step(3.26,q.y)));
+        c.pigment*=sheet_tone*(1.-.42*v_seam)+.08*rivet;
+        // Coal soot, oxidized lead-grey paint & rainwater streaks across the curved steel roof.
+        if on_roof {
+            let roof_uv=vec2f(q.z*.65,q.x*.85);
+            let r_du=vec2f(dlx.z*.65,dlx.x*.85);
+            let r_dv=vec2f(dly.z*.65,dly.x*.85);
+            let soot_tex=textureSampleGrad(surfaces,tiles,roof_uv,1,r_du,r_dv);
+            let soot_n=textureSampleGrad(reliefs,tiles,roof_uv*3.2,1,r_du*3.2,r_dv*3.2).rgb;
+            let crown_soot=smoothstep(.4,1.35,1.45-abs(q.x))*(.45+.55*soot_tex.g);
+            let rain_wash=smoothstep(.35,.78,soot_tex.b);
+            c.pigment=mix(c.pigment*(.78+.38*soot_tex.a),vec3f(.055,.058,.066),crown_soot*.62);
+            c.pigment=mix(c.pigment,c.pigment*1.28,rain_wash*.22);
+            c.rough=clamp(mix(.34,.74,crown_soot*.65+.35*soot_tex.g)-.12*rain_wash,.22,.82);
+            c.metal=clamp(c.metal*(1.-.45*crown_soot),.18,.78);
+            c.n=normalize(perturb(face,dp,dq,r_du*3.2,r_dv*3.2,soot_n,.14*fade));
+            return c;
+        }
+        // Vertical rain & soot grime streaks dripping directly below the 4 roof vents.
+        let vz0=(q.z+5.94)*1.35; let v0=exp(-vz0*vz0);
+        let vz1=(q.z+2.104)*1.35; let v1=exp(-vz1*vz1);
+        let vz2=(q.z-1.18)*1.35; let v2=exp(-vz2*vz2);
+        let vz3=(q.z-4.31)*1.35; let v3=exp(-vz3*vz3);
+        let under_vent=saturate(v0+v1+v2+v3)*smoothstep(1.15,3.45,q.y)*(1.-smoothstep(3.48,3.62,q.y));
+        let streak_n=textureSampleGrad(surfaces,tiles,vec2f(q.z*4.8,q.y*.42),1,du*vec2f(4.8,.42),dv*vec2f(4.8,.42));
+        let drip=under_vent*smoothstep(.34,.74,streak_n.g*.65+grime_tex.b*.35);
+        // Grime streaks beneath the lower window sill corners too.
+        let sill_drop=smoothstep(1.25,1.98,q.y)*(1.-smoothstep(1.99,2.08,q.y))
+            *smoothstep(.26,.48,abs(bay_z))*smoothstep(.42,.74,streak_n.a);
+        // Brake-dust and road-soot spray along the lower skirt.
+        let skirt=(1.-smoothstep(.58,1.22,q.y))*(.45+.55*grime_tex.b);
+        // Rubbed bare steel & chipped lacquer around both boarding doors, handles & steps.
+        let door_d=min(abs(q.z-5.59),abs(q.z+7.22));
+        let hd=(door_d-.36)*4.8; let hy=(q.y-1.92)*4.2;
+        let handle_wear=exp(-hd*hd-hy*hy);
+        let step_wear=(1.-smoothstep(.18,.65,door_d))*(1.-smoothstep(.76,1.42,q.y));
+        let scuff=saturate(handle_wear*1.3+step_wear*.85)*smoothstep(.36,.68,grime_tex.g+.25*grime_tex.b);
+        let grime=saturate(drip*1.12+sill_drop*.68+skirt*.72);
+        c.pigment=mix(c.pigment,c.pigment*vec3f(.28,.26,.22),grime);
+        c.pigment=mix(c.pigment,vec3f(.42,.40,.36),scuff*.68);
+        c.rough=clamp(c.rough*(.82+.48*grime_tex.g)+.38*grime+.20*scuff-.07*rivet,.14,.88);
+        c.metal=mix(c.metal,.72,scuff*.68)*(1.-.55*grime);
+        let oil_can=vec3f(0.,sin(q.y*6.5+bay_id)*.012,cos(q.z*4.4)*.014)*select(0.,1.,on_flank);
+        let riv_bump=vec3f(0.,riv_cell.y*.16,riv_cell.x*.16)*rivet;
+        c.n=normalize(perturb(face,dp,dq,du,dv,micro,.09*fade)+oil_can+riv_bump);
+        return c;
+    }
+    if id==41u {
+        // Coach metal: oil-darkened iron on underframe vs hand-polished brass at doors & steps.
+        let door_d=min(abs(q.z-5.59),abs(q.z+7.22));
+        let hand_zone=(1.-smoothstep(.15,.68,door_d))*smoothstep(.92,1.65,q.y)*(1.-smoothstep(2.35,2.75,q.y));
+        let underframe=1.-smoothstep(.55,1.05,q.y);
+        let tarnish=saturate(.52*underframe+.34*smoothstep(.45,.75,grime_tex.g))*(1.-.80*hand_zone);
+        c.pigment*=mix(vec3f(1.08,1.04,.96),vec3f(.44,.38,.34),tarnish);
+        c.rough=clamp(c.rough*(.85+.40*grime_tex.a)+.26*tarnish-.09*hand_zone,.12,.88);
+        c.metal=clamp(c.metal*(1.-.42*tarnish)+.10*hand_zone,.15,.96);
+        c.n=perturb(face,dp,dq,du,dv,micro,.14*fade);
+        return c;
+    }
+    if id==42u {
+        // Coach glass: clear warm center over the reading lamps, with frost and
+        // breath condensation crystallizing toward the cold pane perimeter and sill.
+        let bay_u=abs(fract((q.z+5.847)/1.442+.5)-.5)*2.;
+        let pane_v=(q.y-2.549)/.52;
+        let sill=1.-smoothstep(-.92,-.18,pane_v);
+        let rim_edge=smoothstep(.46,.98,max(bay_u,abs(pane_v)));
+        let crystal=fibres(at*24.+vec2f(grime_tex.g*2.4,grime_tex.b*2.4));
+        let fine_ice=fibres(at*82.+crystal*3.1);
+        let frost_mask=saturate((rim_edge*.78+sill*.68)*(.45+.85*crystal)-.16);
+        let breath=smoothstep(.26,.78,frost_mask+.24*(fine_ice-.5));
+        c.pigment=mix(c.pigment,vec3f(.62,.74,.84)*(.82+.32*fine_ice),breath*.72);
+        c.rough=clamp(mix(.12,.58,breath),.10,.72);
+        c.n=perturb(face,dp,dq,du,dv,micro,.11*breath*fade);
+        return c;
+    }
+    // id == 44u: brocade curtains & tufted velvet seats inside the saloon.
+    let jacquard=fibres(at*18.)*.55+fibres(at*54.)*.45;
+    let depth_ao=mix(.62,1.,smoothstep(.35,1.28,abs(q.x)));
+    c.pigment*=(.80+.36*jacquard)*depth_ao;
+    c.rough=clamp(c.rough+.14*(jacquard-.5),.34,.92);
+    c.n=perturb(face,dp,dq,du,dv,micro,.14*fade);
+    return c;
+}
+
+// Crisp 5x7 uppercase & digit bitmap font for vintage railway enamel signs and
+// departure timetables.
+fn sign_glyph(ch:u32,gx:i32,gy:i32)->f32 {
+    if gx<0 || gx>=5 || gy<0 || gy>=7 {return 0.;}
+    var r=0u;
+    switch ch {
+        case 65u: {var a=array<u32,7>(14u,17u,17u,31u,17u,17u,17u); r=a[gy];}
+        case 66u: {var a=array<u32,7>(30u,17u,17u,30u,17u,17u,30u); r=a[gy];}
+        case 67u: {var a=array<u32,7>(14u,17u,16u,16u,16u,17u,14u); r=a[gy];}
+        case 68u: {var a=array<u32,7>(30u,17u,17u,17u,17u,17u,30u); r=a[gy];}
+        case 69u: {var a=array<u32,7>(31u,16u,16u,30u,16u,16u,31u); r=a[gy];}
+        case 70u: {var a=array<u32,7>(31u,16u,16u,30u,16u,16u,16u); r=a[gy];}
+        case 71u: {var a=array<u32,7>(14u,17u,16u,23u,17u,17u,14u); r=a[gy];}
+        case 72u: {var a=array<u32,7>(17u,17u,17u,31u,17u,17u,17u); r=a[gy];}
+        case 73u: {var a=array<u32,7>(14u,4u,4u,4u,4u,4u,14u); r=a[gy];}
+        case 75u: {var a=array<u32,7>(17u,18u,20u,24u,20u,18u,17u); r=a[gy];}
+        case 76u: {var a=array<u32,7>(16u,16u,16u,16u,16u,16u,31u); r=a[gy];}
+        case 77u: {var a=array<u32,7>(17u,27u,21u,21u,17u,17u,17u); r=a[gy];}
+        case 78u: {var a=array<u32,7>(17u,25u,21u,19u,17u,17u,17u); r=a[gy];}
+        case 79u: {var a=array<u32,7>(14u,17u,17u,17u,17u,17u,14u); r=a[gy];}
+        case 80u: {var a=array<u32,7>(30u,17u,17u,30u,16u,16u,16u); r=a[gy];}
+        case 82u: {var a=array<u32,7>(30u,17u,17u,30u,20u,18u,17u); r=a[gy];}
+        case 83u: {var a=array<u32,7>(15u,16u,16u,14u,1u,1u,30u); r=a[gy];}
+        case 84u: {var a=array<u32,7>(31u,4u,4u,4u,4u,4u,4u); r=a[gy];}
+        case 85u: {var a=array<u32,7>(17u,17u,17u,17u,17u,17u,14u); r=a[gy];}
+        case 86u: {var a=array<u32,7>(17u,17u,17u,17u,17u,10u,4u); r=a[gy];}
+        case 87u: {var a=array<u32,7>(17u,17u,17u,21u,21u,27u,17u); r=a[gy];}
+        case 88u: {var a=array<u32,7>(17u,17u,10u,4u,10u,17u,17u); r=a[gy];}
+        case 48u: {var a=array<u32,7>(14u,17u,19u,21u,25u,17u,14u); r=a[gy];}
+        case 49u: {var a=array<u32,7>(4u,12u,4u,4u,4u,4u,14u); r=a[gy];}
+        case 50u: {var a=array<u32,7>(14u,17u,1u,6u,8u,16u,31u); r=a[gy];}
+        case 51u: {var a=array<u32,7>(30u,1u,1u,14u,1u,1u,30u); r=a[gy];}
+        case 52u: {var a=array<u32,7>(2u,6u,10u,18u,31u,2u,2u); r=a[gy];}
+        case 53u: {var a=array<u32,7>(31u,16u,30u,1u,1u,17u,14u); r=a[gy];}
+        case 58u: {var a=array<u32,7>(0u,4u,4u,0u,4u,4u,0u); r=a[gy];}
+        default: {return 0.;}
+    }
+    return f32((r>>u32(4-gx))&1u);
+}
+
+fn sign_text_row(uv:vec2f,row:u32,style:u32,variant:u32)->f32 {
+    let cols=select(13i,16i,style==58u);
+    let cell=vec2f(uv.x*f32(cols),uv.y*7.);
+    let idx=i32(floor(cell.x));
+    let sub=fract(cell.x)*6.;
+    let gx=i32(floor(sub));
+    let gy=i32(floor(cell.y));
+    if idx<0 || idx>=cols || gx>=5 {return 0.;}
+    var ch=32u;
+    if style==57u {
+        if variant==0u {
+            // " PLATFORM 4  "
+            var s=array<u32,13>(32u,80u,76u,65u,84u,70u,79u,82u,77u,32u,52u,32u,32u);
+            ch=s[idx];
+        } else if variant==1u {
+            // " BAGGAGE DESK"
+            var s=array<u32,13>(32u,66u,65u,71u,71u,65u,71u,69u,32u,68u,69u,83u,75u);
+            ch=s[idx];
+        } else {
+            // " WAITING ROOM"
+            var s=array<u32,13>(32u,87u,65u,73u,84u,73u,78u,71u,32u,82u,79u,79u,77u);
+            ch=s[idx];
+        }
+    } else if style==59u {
+        if variant==0u {
+            // "NIGHT EXPRESS"
+            var s=array<u32,13>(78u,73u,71u,72u,84u,32u,69u,88u,80u,82u,69u,83u,83u);
+            ch=s[idx];
+        } else {
+            // " ALPINE LINE "
+            var s=array<u32,13>(32u,65u,76u,80u,73u,78u,69u,32u,76u,73u,78u,69u,32u);
+            ch=s[idx];
+        }
+    } else {
+        if row==0u {
+            var s=array<u32,16>(32u,32u,32u,68u,69u,80u,65u,82u,84u,85u,82u,69u,83u,32u,32u,32u);
+            ch=s[idx];
+        } else if row==1u {
+            var s=array<u32,16>(50u,51u,58u,52u,53u,32u,65u,76u,80u,73u,78u,69u,32u,32u,80u,52u);
+            ch=s[idx];
+        } else if row==2u {
+            var s=array<u32,16>(48u,48u,58u,49u,53u,32u,86u,65u,76u,76u,79u,78u,32u,32u,80u,50u);
+            ch=s[idx];
+        } else if row==3u {
+            var s=array<u32,16>(48u,48u,58u,52u,48u,32u,71u,76u,65u,67u,73u,69u,82u,32u,80u,49u);
+            ch=s[idx];
+        } else {
+            var s=array<u32,16>(78u,73u,71u,72u,84u,32u,69u,88u,80u,32u,32u,32u,72u,69u,76u,68u);
+            ch=s[idx];
+        }
+    }
+    return sign_glyph(ch,gx,gy);
+}
+
+fn station_sign(v:Varying,style:u32,n:vec3f)->vec4f {
+    let uv=vec2f(v.uv.x,1.-v.uv.y);
+    let variant=select(select(2u,1u,v.tint.r>.25),0u,v.tint.r>.75);
+    let edge=min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y));
+    let wear=fibres(uv*19.+vec2f(f32(style)*3.1+f32(variant)*7.3,1.7));
+    let rust_chip=(1.-smoothstep(.006,.048,edge))*smoothstep(.52,.78,wear);
+    let border=step(.045,edge)*(1.-step(.072,edge));
+    let screw=step(length((abs(uv-.5)-vec2f(.44,.38))*vec2f(2.2,1.)),.028);
+    let bevel=smoothstep(.0,.065,edge);
+    var bg=vec3f(.010,.022,.050);
+    var ink=vec3f(.94,.86,.68);
+    var text=0.;
+    if style==59u {
+        bg=select(vec3f(.014,.056,.038),vec3f(.095,.014,.018),variant==0u);
+        let box_uv=(uv-vec2f(.08,.22))/vec2f(.84,.56);
+        if all(box_uv>=vec2f(0.)) && all(box_uv<=vec2f(1.)) {
+            text=sign_text_row(box_uv,0u,style,variant);
+        }
+    } else if style==57u {
+        let box_uv=(uv-vec2f(.07,.22))/vec2f(.86,.56);
+        if all(box_uv>=vec2f(0.)) && all(box_uv<=vec2f(1.)) {
+            text=sign_text_row(box_uv,0u,style,variant);
+        }
+    } else {
+        // Departure timetable board: dark slate enamel, ruled header & 4 train rows.
+        bg=vec3f(.015,.019,.028);
+        let rule_h=step(abs(uv.y-.236),.006)+step(abs(uv.y-.414),.0035)+step(abs(uv.y-.593),.0035)+step(abs(uv.y-.771),.0035);
+        let header_bg=1.-smoothstep(.225,.242,uv.y);
+        bg=mix(bg,vec3f(.045,.018,.018),header_bg);
+        let band=uv.y*5.6-.32;
+        if band>=0. && band<5. {
+            let r_idx=u32(floor(band));
+            let ly=fract(band);
+            if uv.x>.07 && uv.x<.93 && ly>.16 && ly<.84 {
+                text=sign_text_row(vec2f((uv.x-.07)/.86,(ly-.16)/.68),r_idx,style,variant);
+            }
+            ink=mix(vec3f(.92,.83,.62),vec3f(.98,.52,.22),step(3.5,f32(r_idx))*step(.65,uv.x));
+        }
+        bg=mix(bg,vec3f(.42,.29,.12),saturate(rule_h)*.75);
+    }
+    var col=mix(bg,vec3f(.46,.30,.12),border);
+    col=mix(col,ink,text);
+    col=mix(col,vec3f(.08,.035,.018),saturate(rust_chip*.75+screw*.85));
+    col*=(.72+.28*bevel)*(.86+.20*wear);
+    var s=v;
+    s.params=vec4f(mix(.24,.72,rust_chip),.08+.55*screw,0.,0.);
+    return vec4f(radiance(s,n,col,false,false),1.);
 }

@@ -183,7 +183,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // their self-return while preserving floor-to-wall colour.
     let transfer=1.-.81*dot(n*n,axes);
     if reflected {direction.y=-direction.y;}
-    let ray=traced_light(v.clip);
+    var ray=traced_light(v.clip);
+    // The rays meet a solid body where a skirt folds back to show its inside.
+    let lining=person && style==23u && dot(v.n,view)<-.05*length(v.n);
+    if lining {ray.share=0.;}
     if ray.share>0. {
         // Treat what arrives as one lamp in its brightest direction, so gloss
         // and sheen are cut off by the same shadows as the diffuse light.
@@ -205,6 +208,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     var occlusion=select(1.-lamp.w*select(.24+.32*corner,.36+.38*corner,no_rays),mix(.42,1.,ray.open),ray.share>0.);
     // A layer of clothing shades the one beneath it.
     if human && (style==23u || style==25u || style==29u) {occlusion*=1.-.82*cut.closed;}
+    if lining {occlusion*=.4;}
     let key=normalize(vec3f(-.41,1.,.28));
     let fill=normalize(vec3f(.49,.43,-.81));
     let key_dot=dot(nd,key);
@@ -238,7 +242,11 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let cool_scale=select(1.,mix(.16,.78,garden),no_rays);
     let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess*fallback;
     let cool=vec3f(.198,.327,.68)*(1.+.34*station)*cool_scale;
-    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,select(1.,mix(.26,.70,garden),no_rays),guess);
+    var pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,select(1.,mix(.26,.70,garden),no_rays),guess);
+    if f.air.x>0. {
+        // Real traced sunlight replaces the fixed night moonlight key on the terrace.
+        pin*=1.-f.air.x*garden*ray.share;
+    }
     let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess*fallback;
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
@@ -258,7 +266,16 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         stage=(ambient+veil+cool*(.46*b*guess)+pin*a*visibility)*occlusion;
         stage+=vec3f(1.,.73,.52)*spot*(.12+.68*a)*visibility;
     }
-    var found=kept*light_field*mix(visibility,vec3f(1.),.55);
+    // Traced light already carries sun and lamp shadows and dimming; only
+    // relax the fixed overhead night shadow map on traced pixels by day, and
+    // apply hall lamp dimming solely to the non-traced fallback.
+    let vis_mix=select(mix(visibility,vec3f(1.),.55),
+        mix(mix(visibility,vec3f(1.),.55),vec3f(1.),f.air.x),f.air.x>0. && ray.share>0.);
+    var hall_lamp_keep=1.;
+    if f.air.x>0. && ((f.scene.x==0. && p.z<8.9 && abs(p.x)<10.8) || f.scene.x==1.) {
+        hall_lamp_keep=1.-.97*smoothstep(.42,.95,f.air.x);
+    }
+    var found=kept*mix(hall_lamp_keep,1.,ray.share)*light_field*vis_mix;
     if human {
         let camera=normalize(view+vec3f(-.4,.45,.32));
         let fill_face=.014+.052*saturate(dot(n,camera));
@@ -289,10 +306,17 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
     var irradiance=stage*day+found;
     let sky_bounce=select(1.,mix(.20,1.,outdoors),no_rays);
-    let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x*sky_bounce);
+    let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power*hall_lamp_keep)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x*sky_bounce);
     let peak=max(returned.r,max(returned.g,returned.b));
     irradiance+=returned*nook*occlusion*transfer*(guess/(1.+.78*peak));
-    irradiance+=wash*f.air.x*mix(.14*sky_bounce,1.07,outdoors)*occlusion*guess;
+    if f.air.x>0. && guess>0. {
+        // Non-traced fallback: warm sun key plus cool sky fill instead of blue wash.
+        let sun_l=key_colour()*saturate(dot(nd,f.moon.xyz))*mix(.18*sky_bounce,1.18,outdoors);
+        let sky_l=mix(vec3f(.16,.22,.32),vec3f(.28,.44,.76),.5+.5*nd.y)*f.air.x*mix(.22*sky_bounce,.82,outdoors);
+        irradiance+=(sun_l+sky_l)*occlusion*guess;
+    } else {
+        irradiance+=wash*f.air.x*mix(.14*sky_bounce,1.07,outdoors)*occlusion*guess;
+    }
     irradiance*=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
     irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
     // The room probes cannot resolve a millimetre between the layers of
@@ -343,6 +367,11 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         environment=mix(environment,.8*received(ray.light,reflect_dir),ray.share);
     }
     if !person && metal>.21 && rough<.57 {environment+=vault(reflect_dir)*(.82+garden*1.5);}
+    if !person && f.air.x>0. && outdoors>0. {
+        // Wet terrace stone, puddles and outdoor fittings mirror the day sky.
+        let sky_env=vault(normalize(vec3f(reflect_dir.x,max(.02,reflect_dir.y),reflect_dir.z)));
+        environment=mix(environment,sky_env*(.85+.45*garden),f.air.x*outdoors*(1.-.45*rough));
+    }
     // What is polished mirrors the room itself.
     var polish=0.;
     var mirror=vec3f(0.);
@@ -453,7 +482,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let trim=1.-smoothstep(.091,.19,pane);
                 let window=trim*trim*exp(-abs(r.y-.16-.033*r.x)*14.);
                 let night=mix(vec3f(.02,.025,.048),vec3f(.129,.224,.36),smoothstep(-.1,.71,r.y));
-                let silver=mix(night+vec3f(.35,.61,.95)*(high+.17*cloud)+vec3f(1.,.52,.214)*window,1.3*mirror,polish);
+                var coat_env=night+vec3f(.35,.61,.95)*(high+.17*cloud)+vec3f(1.,.52,.214)*window;
+                if f.air.x>0. {
+                    let sky_coat=vault(normalize(vec3f(r.x,max(.02,r.y),r.z)))*.72+vec3f(1.,.52,.214)*window*(1.-.85*f.air.x);
+                    coat_env=mix(coat_env,sky_coat,f.air.x);
+                }
+                let silver=mix(coat_env,1.3*mirror,polish);
                 let field=(.35+.65*day)*(silver+.37*glint+.48*lamp.rgb*lamp_sheen);
                 let diffraction=spectral_order(.5+7.8*(r.y-.146-.033*r.x));
                 let gleam=window*window*diffraction*(.27+.73*day);
@@ -543,6 +577,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             }else if skin_tone {
                 // Peach fuzz catches the light that grazes a cheek.
                 rgb+=behind*rim*nook*vec3f(.115,.078,.054);
+                // At a grazing angle even the darkest skin mirrors the room.
+                if ray.share>0. {
+                    rgb+=received(ray.light,reflect_dir)*nook*(occlusion*unshaded(reflect_dir)*(.022+.19*rim));
+                }
                 // The lit room behind the viewer, from the side of the face fill.
                 let across=normalize(view+vec3f(-.62,.62,.32));
                 // Hold violet lamps to half their tint. On dark skin it looks like ash.
@@ -656,7 +694,16 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     if !person {
         if cast_body {rgb+=casting.shine*day*occlusion;}
         if style==4u || style==119u {rgb=rgb*power;}
-        rgb+=base*v.params.z*select(1.,power,style==4u || style==119u);
+        var emit_gain=select(1.,power,style==4u || style==119u);
+        if f.air.x>0. {
+            if garden>.35 {
+                // Outdoor terrace lanterns and pergola bulbs turn off in broad daylight.
+                emit_gain*=mix(1.,1.-.98*smoothstep(.20,.80,f.air.x),garden);
+            } else if style==4u || style==119u {
+                emit_gain*=hall_lamp_keep;
+            }
+        }
+        rgb+=base*v.params.z*emit_gain;
         if !CORE_ONLY && v.satin==HELD {
             // Nearby polished fittings can be almost black if they sample the
             // same low-frequency irradiance as a wall. Add two soft reflected
@@ -683,7 +730,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         }
     }
     if MADE_LIGHTS && (person || !(style==100u && v.params.z>0.)) {
-        if !car_coat {rgb+=practical_light(p,n,nd,view,base,rough,metal,skin_tone,nook,aa_var);}
+        if !car_coat {rgb+=practical_light(p,n,nd,view,base,rough,metal,skin_tone,nook,aa_var)*hall_lamp_keep;}
         var lit=vec3f(0.);
         var fill=vec3f(0.);
         for(var i=0u;i<SPOTS;i++) {
@@ -705,6 +752,14 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let fog=1.-exp(-(.013+.009*station+.008*studio)*max(length(p-eye)-3.2,0.)*f.air.y);
     rgb+=weather_lightning_ground(p,n,base,view,rough,max(outdoors,weather_exposed(p)));
     // Indoors the air pass already adds the lamplight between here and there.
+    if f.air.x>0. {
+        // Keep outdoor sky haze strictly outdoors so enclosed rooms stay deep and crisp.
+        let sky_fog=air_light(normalize(p-eye))*f.sky_tint.rgb;
+        let room_fog=vec3f(.050,.048,.056)*day;
+        let col_fog=mix(room_fog,sky_fog,outdoors);
+        let weight=fog*mix(.12,mix(.55,1.,outdoors),outdoors);
+        return mix(rgb,col_fog,weight);
+    }
     return mix(rgb,vec3f(.065,.052,.124)*day*f.sky_tint.rgb+f.air.x*vec3f(.35,.47,.62),
         fog*mix(mix(.30,1.,outdoors),1.,guess));
 }

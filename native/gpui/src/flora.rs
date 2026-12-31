@@ -1,7 +1,7 @@
 //! Arrangements of cut flowers. The blooms and leaves are shared meshes from
 //! the scenery library, dyed per instance, so a garland costs one draw a kind.
 use crate::geometry::{Batch, Paint, Shape, WHITE, hash, radial, rgb};
-use dream_scenery::Flora;
+use dream_scenery::{BOW, Flora};
 use glam::{Mat4, Quat, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -157,6 +157,31 @@ impl Batch {
                 r * (0.36 + 0.2 * hash(pick(i) + 11)),
                 pick(i) + 13,
             );
+        }
+    }
+
+    /// The bride's flowers. `base` has the stems along +Y and faces +Z.
+    pub fn bouquet(&mut self, base: Mat4, time: f32) {
+        self.flowers(
+            base * Mat4::from_translation(Vec3::Y * 0.126),
+            0.137,
+            49,
+            21,
+        );
+        let size = Vec3::splat(0.2);
+        let bound = base * Mat4::from_scale(size);
+        self.plant(Flora::Handle, bound, 0xffffff, 1.);
+        // The bow turns with the wrist. Its ends keep hanging straight down,
+        // and swing a little in the draught of the hall.
+        let front = base.transform_vector3(Vec3::Z);
+        let yaw = Quat::from_rotation_y(front.x.atan2(front.z));
+        for (i, lean) in [0.07, -0.05].into_iter().enumerate() {
+            let beat = time * 1.7 + 2.3 * i as f32;
+            let swing = Quat::from_rotation_z(lean + 0.035 * beat.sin())
+                * Quat::from_rotation_x(-0.05 + 0.03 * (0.8 * beat).cos());
+            let knot = bound.transform_point3(BOW);
+            let m = Mat4::from_scale_rotation_translation(size, yaw * swing, knot);
+            self.plant(Flora::Tail(i as u8), m, 0xffffff, 1.);
         }
     }
 

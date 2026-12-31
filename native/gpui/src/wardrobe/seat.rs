@@ -1,7 +1,7 @@
 //! Seated posture at both the grand piano and banquet tables, plus party body
 //! language: speaking gestures, shoulder-and-head laughter, sips that reach the
 //! lips, a hand resting on a partner's back, and a waiter carrying a level tray.
-use super::{Actor, Grasp, Held, Motion, Rig, smooth};
+use super::{Actor, Grasp, Held, Motion, Rig, smooth, stance};
 use crate::{data::Gesture, geometry::hash};
 use dream_scenery::piano::{BENCH_Z, SEAT_Y, STAND_Z};
 use glam::{Mat4, Quat, Vec3, Vec3Swizzles, vec3};
@@ -113,12 +113,11 @@ fn stature_scale(id: usize, collapse: f32) -> Vec3 {
     }
     let up = 1. - smooth(0., 0.3, collapse);
     let own = |k: usize| (hash(id * 41 + k) - 0.5) * up;
-    let tall = 1. + 0.09 * own(1);
+    let tall = 1. + (stance::tall(id) - 1.) * up;
     let wide = 1. + 0.10 * own(2) + 0.4 * (tall - 1.);
     let deep = wide + 0.07 * own(3);
     vec3(wide, tall, deep)
 }
-
 /// Unified seated root translation shared by the piano bench and banquet chairs.
 pub(super) fn seat_root(
     id: usize,
@@ -175,7 +174,8 @@ impl Rig<'_> {
         &mut self,
         id: usize,
         m: &Motion,
-        [time, beat, step]: [f32; 3],
+        time: f32,
+        beat: f32,
         sit: f32,
         root: Vec3,
     ) {
@@ -185,7 +185,7 @@ impl Rig<'_> {
         match SeatKind::for_motion(m) {
             SeatKind::Piano => {
                 for joint in &mut self.local[2..=4] {
-                    *joint *= Quat::from_rotation_x(sit * (0.142 + 0.01 * step.sin()));
+                    *joint *= Quat::from_rotation_x(sit * (0.142 - 0.01 * (beat * 0.5).sin()));
                 }
                 self.local[3] *= Quat::from_rotation_z(0.05 * sit * (beat * 0.34).sin());
                 for (j, upper) in [30, 27].into_iter().enumerate() {
@@ -284,11 +284,13 @@ impl Rig<'_> {
         let hip = self.world[1].w_axis.truncate();
         let knees = (self.world[28].w_axis + self.world[31].w_axis).truncate() * 0.5;
         let leg = yaw.inverse() * (knees - hip);
-        let pitch = (-leg.z).atan2((-leg.y).max(0.08)) * 0.78;
+        let pitch = (-leg.z).atan2((-leg.y).max(0.08)) * 0.94;
+        // Sitting pulls the hem up. The cushion presses on the back of the
+        // skirt, so the rest of it lies higher over the thighs.
         let skirt = Mat4::from_scale_rotation_translation(
-            vec3(1.12, 0.94, 1.16),
+            vec3(1.16, 0.88, 0.75),
             yaw * Quat::from_rotation_x(pitch),
-            hip + yaw * vec3(0., 0.015, 0.025),
+            hip + Vec3::Y * 0.055,
         ) * Mat4::from_translation(-self.rest[1]);
         pelvis * (1. - fold) + skirt * fold
     }
@@ -377,17 +379,18 @@ impl Rig<'_> {
                     },
                 )
             } else {
-                // Hand relaxed in the lap on top of the thigh.
+                // Palm down on the thigh, or on the skirt over it.
+                let cloth = if id % 2 == 0 { 0.022 } else { 0. };
                 let at = vec3(
-                    out * (0.095 + 0.03 * s) / scale.x,
-                    (CHAIR_SEAT_Y + 0.145) / scale.y,
-                    (0.215 + 0.035 * s) / scale.z,
+                    out * (0.120 + 0.03 * s),
+                    seat_y + 0.186 + cloth,
+                    0.185 + 0.06 * s,
                 );
                 (
                     at,
                     Grasp::Rest {
-                        finger: flip(vec3(-0.55, -0.22, 0.80)),
-                        thumb: flip(vec3(-0.62, 0.68, 0.38)),
+                        finger: flip(vec3(-0.42, -0.12, 0.90)),
+                        thumb: flip(vec3(-0.90, 0.10, -0.40)),
                         pole: flip(vec3(0.84, -0.78, -0.25)),
                         bend: 0.36,
                     },
@@ -422,21 +425,23 @@ impl Rig<'_> {
             return busy;
         }
         let ph = id as f32 * 1.93;
-        let lead = usize::from(hash(id * 11 + (time / 4.5) as usize) < 0.55);
+        // The other hand takes over every few seconds, and never in one frame.
+        let turn = time / 4.5;
+        let left = |n: usize| f32::from(u8::from(hash(id * 11 + n) < 0.55));
+        let left = left(turn as usize)
+            + (left(turn as usize + 1) - left(turn as usize)) * smooth(0.85, 1., turn.fract());
         let [shoulder, hip] = [6, 27].map(|j| self.rest[j]);
         let base = self.base;
 
         for side in 0..2 {
-            let allow = free[side] * m.social;
+            let allow = free[side] * smooth(0., 1., m.social);
             if allow < 0.05 {
                 continue;
             }
             // Usually gesture with one lead hand; the second hand joins gently on emphasis.
-            let accent = if side == lead {
-                0.88
-            } else {
-                0.45 * smooth(0.25, 0.85, (time * 0.9 + ph).sin().abs())
-            };
+            let lead = if side == 1 { left } else { 1. - left };
+            let second = 0.45 * smooth(0.25, 0.85, (time * 0.9 + ph).sin().abs());
+            let accent = second + (0.88 - second) * lead;
             let share = allow * accent;
             if share < 0.05 {
                 continue;
@@ -554,7 +559,7 @@ impl Rig<'_> {
         let tray = Mat4::from_rotation_translation(Quat::from_rotation_y(m.yaw), tray_world);
 
         // When paused beside a table, tuck the free right hand neatly behind the back.
-        let rest_back = (1. - m.gait * 3.).clamp(0., 1.);
+        let rest_back = smooth(0., 1., m.ease);
         if rest_back > 0.05 {
             let hip = self.rest[27];
             let behind = self.base.transform_point3(vec3(0.015, hip.y + 0.035, -0.168));
@@ -629,7 +634,6 @@ pub(super) fn seated_head_nudge(m: &Motion, sip: f32, sit: f32) -> (f32, f32) {
 pub(crate) fn calm_for_ease(m: &Motion) -> bool {
     matches!(m.gesture, Gesture::Idle | Gesture::Watch | Gesture::Applause)
         && !m.alarm
-        && !m.tray
         && m.gait < 0.04
         && m.dance < 0.02
         && m.seated == 0.

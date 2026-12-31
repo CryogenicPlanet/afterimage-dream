@@ -3,6 +3,8 @@ use crate::tabletop::{self, bloom, drink, linen, plate, silver, spill, stem, vot
 const WOOD: Finish = surface("walnut", 0x734331, 33, 16);
 const NAPERY: Finish = surface("table linen", 0xeddcc5, 82, 0);
 const PIPING: Finish = surface("silk", 0xdcae7b, 47, 12);
+/// Flowers in a centrepiece.
+const HEADS: usize = 22;
 fn velvet(seed: u32) -> Finish {
     surface(
         "velvet",
@@ -238,14 +240,36 @@ fn layout(seed: u32, f: Form, mut add: impl FnMut(TableItem)) {
         });
     }
     let mut rng = Random::new(seed);
-    for j in 0..28 {
-        let a = j as f32 * 2.399963;
-        let s = 0.24 * (j as f32 / 28.).sqrt();
+    let dome = |p: V| p.with_y(0.428 - 2.71 * (p.x * p.x + p.z * p.z).min(0.0625));
+    let mut heads: Vec<(V, f32)> = (0..HEADS)
+        .map(|j| {
+            let s = 0.225 * (j as f32 / HEADS as f32).sqrt();
+            (
+                dome(radial(j as f32 * 2.399963) * s),
+                rng.span(0.052, 0.076),
+            )
+        })
+        .collect();
+    // They crowd against each other and never pass through.
+    for _ in 0..16 {
+        for i in 1..HEADS {
+            for j in 0..i {
+                let gap = heads[i].0 - heads[j].0;
+                let need = 0.82 * (heads[i].1 + heads[j].1);
+                let push = gap.normalize_or_zero() * (0.5 * (need - gap.length()).max(0.));
+                heads[i].0 = dome(heads[i].0 + push);
+                heads[j].0 = dome(heads[j].0 - push);
+            }
+        }
+    }
+    for (j, (at, scale)) in heads.into_iter().enumerate() {
+        let out = at.with_y(0.);
+        let lean = Quat::from_rotation_arc(V::Y, (V::Y + out * 5.4).normalize());
         add(TableItem {
-            part: Bloom(j + seed % 64),
-            at: c + radial(a) * s + V::Y * (0.428 - 2.71 * s * s),
-            rotation: Quat::from_rotation_y(a) * Quat::from_rotation_x(s * 4.7),
-            scale: rng.span(0.05, 0.078),
+            part: Bloom(j as u32 + seed % 64),
+            at: c + at,
+            rotation: lean * Quat::from_rotation_y(j as f32 * 2.399963),
+            scale,
         });
     }
 }

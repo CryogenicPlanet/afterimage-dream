@@ -15,8 +15,10 @@ mod fingers;
 mod flinch;
 mod gaze;
 pub mod hair;
+pub mod momentum;
 mod palms;
 mod pivot;
+mod run;
 mod seat;
 pub(crate) mod stance;
 mod strike;
@@ -653,7 +655,7 @@ impl Wardrobe {
         for (j, &channel) in self.channels.iter().enumerate() {
             let mut q = idle.q(j);
             if m.social > 0.003 {
-                q = q.slerp(talk.q(j), m.social);
+                q = q.slerp(talk.q(j), smooth(0., 1., m.social));
             }
             if m.applause > 0.003 {
                 q = q.slerp(clap.q(j), m.applause);
@@ -664,13 +666,14 @@ impl Wardrobe {
             rig.local[channel] = q;
         }
         rig.breathe(breath);
+        rig.run(id, m, support);
         let burning = m.stasis.map_or(m.burning(), |s| s.burning);
         let ease = if m.collapse == 0. && !burning {
-            m.ease
+            smooth(0., 1., m.ease)
         } else {
             0.
         };
-        if ease > 0.002 {
+        if ease > 0.002 && !m.tray {
             rig.settle(id, time, ease);
         }
         let arms = pair.then(|| {
@@ -683,7 +686,7 @@ impl Wardrobe {
         });
         body = rig.base;
         if sit > 0. {
-            rig.apply_seat(id, m, [time, beat, step], sit, root);
+            rig.apply_seat(id, m, time, beat, sit, root);
         }
         let lean = if m.gesture == Pose { m.lean } else { 0. };
         if lean.abs() > 0.001 {
@@ -744,9 +747,9 @@ impl Wardrobe {
             (temper.smile + 0.09 * breath + 0.72 * m.laugh).min(1.)
         };
         let laugh_jaw = m.laugh * (0.62 + 0.35 * ((time + ph) * 16.5).sin().abs());
-        let vowel = ((0.46 + 0.26 * ((time + ph) * 20.8).sin() + 0.22 * ((time + ph) * 31.5).sin())
+        let vowel = (stance::syllable(time + ph)
             * if m.gesture == Toast { 1. } else { m.social })
-            .max(laugh_jaw);
+        .max(laugh_jaw);
         rig.offset[33] = vec3(0., -0.0186, 0.0075) * lid;
         rig.offset[34] = vec3(0., -0.0186, -0.0075) * lid;
         rig.offset[35].y = if m.alarm {
