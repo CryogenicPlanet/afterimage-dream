@@ -1,15 +1,16 @@
 //! GPUI owns the window, events and HUD. On macOS its native-view primitive
-//! composites a wgpu surface under the UI with no GPU → CPU round trip.
-use crate::{
-    data::Resources,
-    graphics::Graphics,
-    render::{Renderer, SurfaceFrame},
-    stage::View,
-};
+//! composites a wgpu surface under the UI with no GPU → CPU round trip; on
+//! Linux and Windows (or `--portable` on macOS) it presents via a portable
+//! `wgpu` readback into `gpui::RenderImage`.
+#[cfg(target_os = "macos")]
+use crate::render::SurfaceFrame;
+use crate::{data::Resources, graphics::Graphics, render::Renderer, stage::View};
 use anyhow::Result;
+#[cfg(target_os = "macos")]
+use gpui::NativeView;
 use gpui::{
-    AnyElement, App, IntoElement, MouseMoveEvent, NativeView, ObjectFit, RenderImage, Styled,
-    StyledImage, Window, img,
+    AnyElement, App, IntoElement, MouseMoveEvent, ObjectFit, RenderImage, Styled, StyledImage,
+    Window, img,
 };
 use std::sync::Arc;
 
@@ -117,10 +118,12 @@ pub struct Display {
     pub clear_album: bool,
     // Drop order: unconfigure and drop the wgpu surface before both the
     // renderer's device and the NativeView retaining the NSView.
+    #[cfg(target_os = "macos")]
     surface: Option<wgpu::Surface<'static>>,
     renderer: Renderer,
     graphics: Graphics,
     applied_quality: (u8, u8),
+    #[cfg(target_os = "macos")]
     view: Option<NativeView>,
     image: Option<Arc<RenderImage>>,
     pacer: Pacer,
@@ -138,7 +141,10 @@ impl Display {
         cx: &mut App,
     ) -> Result<Self> {
         let graphics = graphics.sanitized();
-        let instance = wgpu::Instance::default();
+        // Respect WGPU_BACKEND / WGPU_VALIDATION / etc. across Metal (macOS),
+        // Vulkan/GL (Linux), and DX12/Vulkan (Windows) while preserving defaults.
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         #[cfg(target_os = "macos")]
         let (surface, view) = if portable {
             (None, None)
@@ -152,34 +158,32 @@ impl Display {
             }
         };
         #[cfg(not(target_os = "macos"))]
-        let (surface, view) = {
-            let _ = (cx, portable);
-            (None::<wgpu::Surface<'static>>, None::<NativeView>)
-        };
-        let [w, h] = dimensions(window, surface.is_some(), graphics);
+        let _ = (cx, portable);
+        #[cfg(target_os = "macos")]
+        let native_surface = surface.as_ref();
+        #[cfg(not(target_os = "macos"))]
+        let native_surface: Option<&wgpu::Surface<'static>> = None;
+        let native = native_surface.is_some();
+        let [w, h] = dimensions(window, native, graphics);
         let applied_quality = graphics.quality_args();
-        let mut renderer = Renderer::with_quality(
-            resources,
-            &instance,
-            surface.as_ref(),
-            w,
-            h,
-            applied_quality,
-        )?;
-        renderer.resize(w, h, surface.as_ref())?;
+        let mut renderer =
+            Renderer::with_quality(resources, &instance, native_surface, w, h, applied_quality)?;
+        renderer.resize(w, h, native_surface)?;
         eprintln!(
             "GPUI presentation via {}",
-            if surface.is_some() {
+            if native {
                 "native surface"
             } else {
                 "portable image"
             }
         );
         Ok(Self {
+            #[cfg(target_os = "macos")]
             surface,
             renderer,
             graphics,
             applied_quality,
+            #[cfg(target_os = "macos")]
             view,
             image: None,
             pacer: Pacer::default(),
@@ -205,7 +209,14 @@ impl Display {
         self.renderer.size()
     }
     pub fn is_native(&self) -> bool {
-        self.surface.is_some()
+        #[cfg(target_os = "macos")]
+        {
+            self.surface.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
     #[cfg(feature = "ui-checks")]
     pub fn applied_quality(&self) -> (u8, u8) {
@@ -241,7 +252,7 @@ impl Display {
         Ok(())
     }
     pub(crate) fn target_size(&self, window: &mut Window) -> [u32; 2] {
-        dimensions(window, self.surface.is_some(), self.graphics)
+        dimensions(window, self.is_native(), self.graphics)
     }
     pub(crate) fn schedule_tick(&mut self, outcome: DrawOutcome, running: bool) -> bool {
         if self.pacer.waiting_for_tick
@@ -259,6 +270,7 @@ impl Display {
         self.pacer.waiting_for_tick
     }
     fn existing_element(&self) -> AnyElement {
+        #[cfg(target_os = "macos")]
         if let Some(view) = &self.view {
             return view.clone().into_any_element();
         }
@@ -279,12 +291,15 @@ impl Display {
         stamp: SceneStamp,
         build_view: impl FnOnce() -> View<'a>,
     ) -> Result<(AnyElement, DrawOutcome)> {
-        let native = self.surface.is_some();
+        let native = self.is_native();
+        #[cfg(target_os = "macos")]
         let has_backing = if native {
             self.view.is_some()
         } else {
             self.image.is_some()
         };
+        #[cfg(not(target_os = "macos"))]
+        let has_backing = self.image.is_some();
         let in_flight = if paced && native {
             self.renderer.in_flight()
         } else {
@@ -307,9 +322,14 @@ impl Display {
         }
         let [w, h] = stamp.size;
         if [w, h] != self.renderer.size() {
-            self.renderer.resize(w, h, self.surface.as_ref())?;
+            #[cfg(target_os = "macos")]
+            let surface = self.surface.as_ref();
+            #[cfg(not(target_os = "macos"))]
+            let surface = None;
+            self.renderer.resize(w, h, surface)?;
         }
         let view = build_view();
+        #[cfg(target_os = "macos")]
         if let Some(surface) = &self.surface {
             let outcome = match self.renderer.present(view, surface)? {
                 SurfaceFrame::Presented => {
@@ -359,6 +379,7 @@ fn dimensions(window: &mut Window, native: bool, graphics: Graphics) -> [u32; 2]
 pub struct Pointer {
     pub captured: bool,
     skip: bool,
+    #[cfg(target_os = "macos")]
     relative: bool,
     last: Option<(f32, f32)>,
     #[cfg(target_os = "macos")]
@@ -379,18 +400,17 @@ impl Pointer {
         self.last = None;
     }
     pub fn release(&mut self) {
-        if self.relative {
-            #[cfg(target_os = "macos")]
-            mac::unlock();
+        #[cfg(target_os = "macos")]
+        {
+            if self.relative {
+                mac::unlock();
+            }
+            self.relative = false;
+            self.last_event = None;
         }
-        self.relative = false;
         self.captured = false;
         self.skip = false;
         self.last = None;
-        #[cfg(target_os = "macos")]
-        {
-            self.last_event = None;
-        }
     }
     pub fn delta(&mut self, e: &MouseMoveEvent) -> Option<(f32, f32)> {
         if !self.captured {
@@ -408,10 +428,10 @@ impl Pointer {
         old.map(|a| (p.0 - a.0, p.1 - a.1))
     }
 }
+#[cfg(target_os = "macos")]
 impl Drop for Pointer {
     fn drop(&mut self) {
         if self.relative {
-            #[cfg(target_os = "macos")]
             mac::unlock();
         }
     }
@@ -801,5 +821,25 @@ mod tests {
             (0x2000, 4.0_f64.to_bits()),
             &mut last
         ));
+    }
+
+    #[test]
+    fn portable_pointer_computes_deltas_after_skip_and_resets_on_release() {
+        let mut pointer = Pointer {
+            captured: true,
+            skip: true,
+            ..Default::default()
+        };
+        let move_to = |x: f32, y: f32| MouseMoveEvent {
+            position: gpui::point(gpui::px(x), gpui::px(y)),
+            ..Default::default()
+        };
+        // First motion after capture seeds position without jumping the camera.
+        assert_eq!(pointer.delta(&move_to(100.0, 200.0)), None);
+        assert_eq!(pointer.delta(&move_to(112.5, 194.0)), Some((12.5, -6.0)));
+        assert_eq!(pointer.delta(&move_to(110.0, 199.0)), Some((-2.5, 5.0)));
+        pointer.release();
+        assert!(!pointer.captured);
+        assert_eq!(pointer.delta(&move_to(120.0, 210.0)), None);
     }
 }

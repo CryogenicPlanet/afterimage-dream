@@ -6,13 +6,13 @@ if [[ -d "$PWD/.scratch/rustup/toolchains" ]]; then
 fi
 source ./blood.sh
 if [[ -z "${VOWS_NATIVE_LIBS:-}" ]]; then
-  if [[ -e .scratch/native/effekseer/Burst.efkefc && -e .scratch/native/wedding.a ]]; then
+  if [[ -e .scratch/native/effekseer/Burst.efkefc && ( -e .scratch/native/wedding.a || -e .scratch/native/wedding.lib ) ]]; then
     export VOWS_NATIVE_LIBS="$PWD/.scratch/native"
-  elif [[ -e ../.scratch/effekseer/Burst.efkefc && -e ../.scratch/wedding.a ]]; then
+  elif [[ -e ../.scratch/effekseer/Burst.efkefc && ( -e ../.scratch/wedding.a || -e ../.scratch/wedding.lib ) ]]; then
     export VOWS_NATIVE_LIBS="$PWD/../.scratch"
   else
-    echo "No Blood/Jolt/Detour/Effekseer build found. Run ./native.sh first." >&2
-    exit 1
+    echo "No Blood/Jolt/Detour/Effekseer build found. Run ./native.sh (Unix) or .\\native.ps1 (Windows) first." >&2
+    return 1 2>/dev/null || exit 1
   fi
 elif [[ "$VOWS_NATIVE_LIBS" != /* ]]; then
   export VOWS_NATIVE_LIBS="$PWD/$VOWS_NATIVE_LIBS"

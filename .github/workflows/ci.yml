@@ -1,0 +1,189 @@
+name: Cross-Platform CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  scripts-syntax:
+    name: Shell & PowerShell Syntax
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check bash script syntax
+        run: |
+          bash -n \
+            native/gpui/native.sh \
+            native/gpui/setup.sh \
+            native/gpui/env.sh \
+            native/gpui/build.sh \
+            native/gpui/check.sh \
+            native/gpui/blood.sh
+
+      - name: Check PowerShell script syntax (native.ps1)
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path native/gpui/native.ps1).Path,
+            [ref]$null,
+            [ref]$errors
+          )
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+          Write-Host "native.ps1 parsed cleanly."
+
+  build-and-test:
+    name: Build, Clippy & Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64 (Metal 4)
+            os: macos-15
+            platform: macos
+          - name: Linux x86_64 (Vulkan / X11 / Wayland)
+            os: ubuntu-24.04
+            platform: linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config curl tar unzip \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            libvulkan-dev libwayland-dev libfontconfig1-dev libfreetype6-dev \
+            mesa-vulkan-drivers xvfb
+
+      - name: Install macOS build tools
+        if: matrix.platform == 'macos'
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Install pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' native/gpui/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+          rustup override set "$channel"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & git index
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ matrix.platform }}-${{ runner.arch }}-${{ hashFiles('native/gpui/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ matrix.platform }}-${{ runner.arch }}-
+
+      - name: Install Blood 0.0.25 (macOS arm64)
+        if: matrix.platform == 'macos'
+        run: |
+          ./native/scenery/get-blood.sh
+          echo "BLOOD=$PWD/native/scenery/.tools/blood" >> "$GITHUB_ENV"
+
+      - name: Resolve Blood 0.0.25 (Linux)
+        if: matrix.platform == 'linux'
+        env:
+          # Configure vars.BLOOD_LINUX_URL in repository settings to point to a
+          # Linux x86_64 Blood 0.0.25 archive (tar.gz containing `blood`).
+          BLOOD_LINUX_URL: ${{ vars.BLOOD_LINUX_URL }}
+          BLOOD_LINUX_SHA256: ${{ vars.BLOOD_LINUX_SHA256 }}
+        run: |
+          if command -v blood >/dev/null 2>&1; then
+            echo "BLOOD=$(command -v blood)" >> "$GITHUB_ENV"
+          elif [[ -n "${BLOOD_LINUX_URL:-}" ]]; then
+            mkdir -p native/.scratch
+            curl --retry 3 -fsSL "$BLOOD_LINUX_URL" -o native/.scratch/blood-linux.tar.gz
+            if [[ -n "${BLOOD_LINUX_SHA256:-}" ]]; then
+              printf '%s  %s\n' "$BLOOD_LINUX_SHA256" native/.scratch/blood-linux.tar.gz | sha256sum -c -
+            fi
+            tar -xzf native/.scratch/blood-linux.tar.gz -C native/.scratch
+            chmod +x native/.scratch/blood
+            echo "BLOOD=$PWD/native/.scratch/blood" >> "$GITHUB_ENV"
+          else
+            echo "::notice::Skipping Linux Rust/Blood build: set repository variable BLOOD_LINUX_URL (and BLOOD_LINUX_SHA256) to a Linux Blood 0.0.25 tarball to enable full Linux CI compilation."
+            echo "HAS_BLOOD=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "HAS_BLOOD=true" >> "$GITHUB_ENV"
+
+      - name: Mark Blood available on macOS
+        if: matrix.platform == 'macos'
+        run: echo "HAS_BLOOD=true" >> "$GITHUB_ENV"
+
+      - name: Cache prebuilt native C/C++ libraries
+        if: env.HAS_BLOOD == 'true'
+        id: native-cache
+        uses: actions/cache@v4
+        with:
+          path: native/gpui/.scratch/native
+          key: native-abi-${{ matrix.platform }}-${{ runner.arch }}-${{ hashFiles('native/gpui/native.sh', 'native/wedding/NavBridge.cpp', 'native/wedding/NavBridge.h') }}
+
+      - name: Build native C/C++/Blood ABI libraries
+        if: env.HAS_BLOOD == 'true' && steps.native-cache.outputs.cache-hit != 'true'
+        working-directory: native/gpui
+        run: ./native.sh
+
+      - name: Run Blood package tests
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          for pkg in ../layers/rules ../scenery/recipes ../wedding/sim; do
+            (cd "$pkg" && "$BLOOD" test)
+          done
+
+      - name: Test supporting Rust crates (dream_layers, dream_scenery)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          cargo test --manifest-path ../layers/Cargo.toml --locked --lib --tests
+          cargo test --manifest-path ../scenery/Cargo.toml --locked --lib --tests
+
+      - name: Clippy (default and ui-checks features, warnings denied)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --features ui-checks --all-targets -- -D warnings
+
+      - name: Release unit & integration tests (offline)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          cargo test --release --locked --bins -- --test-threads=8
+
+      - name: Package shipping artifact (macOS .app / Linux dist/)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: ./build.sh
+
+      - name: Offline GPUI smoke checks (macOS)
+        if: matrix.platform == 'macos' && env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          cargo run --locked --features ui-checks -- --offline --seed 1737324 --smoke .scratch/smoke
+          cargo run --locked --features ui-checks -- --offline --seed 1737324 --smoke-native .scratch/smoke
