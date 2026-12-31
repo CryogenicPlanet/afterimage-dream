@@ -2220,6 +2220,11 @@ impl Renderer {
         self.device.poll(gpu::PollType::wait_indefinitely())?;
         Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn water_actor(&self) -> Option<usize> {
+        self.water.as_ref().map(fluid::Fluid::actor)
+    }
+
     pub fn readback_aperture(&mut self, view: View) -> Result<image::RgbaImage> {
         self.aperture_subframe = true;
         let result = self.readback(view, false);
@@ -2293,6 +2298,9 @@ impl Renderer {
         if changed {
             // Samples were gathered against the old world and cast.
             self.echoes = Default::default();
+            if let Some(probe) = &mut self.probe {
+                probe.reset();
+            }
         }
         let landscape = horizon::LandscapeView::new(v);
         let table = &self.lighting.river_columns;
@@ -2336,6 +2344,7 @@ impl Renderer {
         };
         let tier = usize::from(self.reflections.max(self.shadows).min(3));
         let drops = fluid::DROPS[tier];
+        let mut reset_probe = false;
         if self.water.as_ref().is_none_or(|w| !w.fits(l, drops)) {
             let actor = l.model();
             let a = &self.wardrobe.actors()[actor];
@@ -2349,10 +2358,15 @@ impl Renderer {
                 (&vertices, &indices, &parts),
                 [&self.frame[STAGE], &self.frame[0]],
             ));
+            reset_probe = true;
         }
         let water = self.water.as_mut().unwrap();
+        reset_probe |= water.run() != l.run;
         water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
         water.focus(&self.device, &self.queue, l, *fraction);
+        if reset_probe && let Some(probe) = &mut self.probe {
+            probe.reset();
+        }
         if self.probe.is_none() {
             self.probe = Some(probe::Probe::new(
                 &self.device,
@@ -3544,7 +3558,11 @@ impl Renderer {
         }
         {
             let mut reading = attachment(&t.reading).unwrap();
-            reading.ops.load = gpu::LoadOp::Load;
+            reading.ops.load = if views[STAGE].mood.y >= 1. {
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT)
+            } else {
+                gpu::LoadOp::Load
+            };
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Light meter"),
                 timestamp_writes: times.render("meter"),

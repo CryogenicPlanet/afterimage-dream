@@ -286,6 +286,7 @@ pub(super) struct Fluid {
     drops: u32,
     run: u32,
     tick: u32,
+    had_pose: bool,
     figure: Figure,
     b: Buffers,
     mark: Group,
@@ -479,6 +480,7 @@ impl Fluid {
             drops,
             run: 0,
             tick: 0,
+            had_pose: false,
             figure: Figure {
                 actor,
                 indices: init(d, "Water figure", Use::INDEX, cast_slice(&kept)),
@@ -506,12 +508,17 @@ impl Fluid {
         }
     }
 
+    pub(super) fn run(&self) -> u32 {
+        self.run
+    }
+
+    #[cfg(test)]
+    pub(super) fn actor(&self) -> usize {
+        self.figure.actor
+    }
+
     pub(super) fn fits(&self, l: &Liquid, drops: u32) -> bool {
-        let same = l.beat(l.tick).is_none_or(|b| match b.form {
-            Form::Figure(who) => model_id(who) == self.figure.actor,
-            _ => true,
-        });
-        self.run == l.run || (same && self.drops == drops)
+        fits_spec(l, self.figure.actor, self.run, self.drops, drops)
     }
 
     /// Catch up with the dream. A live view gives up after a few ticks rather
@@ -524,9 +531,11 @@ impl Fluid {
         l: &Liquid,
         live: bool,
     ) {
-        if self.run != l.run {
+        let fresh = self.run != l.run;
+        if fresh {
             self.run = l.run;
-            self.tick = 0;
+            self.tick = replay_start(l, live);
+            self.had_pose = false;
             self.site = l.site;
             let mut cmd = d.create_command_encoder(&Default::default());
             let [a, b] = &self.b.pools;
@@ -546,7 +555,7 @@ impl Fluid {
         let mut done = 0;
         while self.tick < l.tick {
             self.tick += 1;
-            if live && done == 3 {
+            if live && !fresh && done == 3 {
                 self.tick = l.tick;
             }
             let Some(beat) = l.beat(self.tick) else {
@@ -570,7 +579,8 @@ impl Fluid {
                     .sample(who, &beat.motion, beat.time, beat.show)
                     .bones
                     .map(|m| down * m);
-                self.palette[0] = if self.tick == 1 {
+                self.palette[0] = if !self.had_pose {
+                    self.had_pose = true;
                     bones
                 } else {
                     self.palette[1]
@@ -1530,5 +1540,85 @@ impl Draw {
         r.set_bind_group(1, &s.water, &[]);
         r.set_bind_group(2, &s.laid, &[]);
         r.draw(0..3, 0..1);
+    }
+}
+
+fn fits_spec(l: &Liquid, actor: usize, run: u32, cur_drops: u32, next_drops: u32) -> bool {
+    let same = l.beat(l.tick).is_none_or(|b| match b.form {
+        Form::Figure(who) => model_id(who) == actor,
+        _ => true,
+    });
+    same && (run == l.run || cur_drops == next_drops)
+}
+
+/// Once early beats have been evicted (or on a live wake/figure swap), settle
+/// the final half-second via `late_born` drops instead of replaying up to
+/// `MEMORY` ticks on one frame.
+fn replay_start(l: &Liquid, live: bool) -> u32 {
+    if l.beat(1).is_none() || (live && l.tick > 30) {
+        l.tick.saturating_sub(30)
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+
+    fn run_liquid(rule: &str, ticks: usize) -> Game {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.automatic = false;
+        g.rule(rule, 0).unwrap();
+        g.r.tension = 0;
+        for _ in 0..ticks {
+            g.tick();
+        }
+        g
+    }
+
+    #[test]
+    fn fits_rebuilds_on_costume_swap_but_preserves_live_run_across_quality_change() {
+        let mut g = run_liquid("waterFigure('Mira')", 60);
+        let l = g.liquid.as_ref().unwrap();
+        let run = l.run;
+        assert!(fits_spec(l, model_id(0), run, DROPS[2], DROPS[2]));
+        assert!(fits_spec(l, model_id(0), run, DROPS[2], DROPS[3]));
+        assert!(!fits_spec(l, model_id(0), run + 99, DROPS[2], DROPS[3]));
+
+        // Swapping to Julian on the same run must reject Mira's actor mesh.
+        g.rule("waterFigure('Julian')", 0).unwrap();
+        g.r.tension = 0;
+        g.tick();
+        let l = g.liquid.as_ref().unwrap();
+        assert_eq!(l.run, run);
+        assert!(!fits_spec(l, model_id(0), run, DROPS[2], DROPS[2]));
+        assert!(fits_spec(l, model_id(1), run, DROPS[2], DROPS[2]));
+
+        // Lifting water (defaults to Mira's actor) then shaping Julian must also rebuild.
+        let mut g2 = run_liquid("liftWater()", 30);
+        let run2 = g2.liquid.as_ref().unwrap().run;
+        assert_ne!(run, run2);
+        g2.rule("waterFigure('Julian')", 0).unwrap();
+        g2.r.tension = 0;
+        g2.tick();
+        let l2 = g2.liquid.as_ref().unwrap();
+        assert!(!fits_spec(l2, model_id(0), run2, DROPS[2], DROPS[2]));
+    }
+
+    #[test]
+    fn replay_start_preserves_early_stills_and_caps_wrapped_or_live_catchup() {
+        let early = run_liquid("waterFigure('Mira')", 180);
+        let l = early.liquid.as_ref().unwrap();
+        assert_eq!(replay_start(l, false), 0);
+        assert_eq!(replay_start(l, true), 150);
+
+        let wrapped = run_liquid("waterFigure('Mira')", 1600);
+        let l = wrapped.liquid.as_ref().unwrap();
+        assert!(l.beat(1).is_none());
+        assert_eq!(replay_start(l, false), l.tick - 30);
+        assert_eq!(replay_start(l, true), l.tick - 30);
     }
 }

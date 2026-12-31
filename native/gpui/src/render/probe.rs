@@ -165,6 +165,12 @@ impl Probe {
         }
     }
 
+    /// Discard cached faces when the water moves to another room or run.
+    pub(super) fn reset(&mut self) {
+        self.taken = 0;
+        self.waited = 0;
+    }
+
     /// The cameras to expose this time. A still wants all of them at once. In
     /// play the first drops have barely risen when the last face is ready.
     pub(super) fn due(
