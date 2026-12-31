@@ -325,6 +325,20 @@ fn arm(skin:Skin,uv:vec2f,local:vec3f,own:f32,pixel:f32)->Skin {
 fn measured(photo:vec3f)->vec3f {
     return vec3f(.685,.545,.485)*pow(max(photo,vec3f(1e-4)),vec3f(.74,.61,.56));
 }
+// Teeth, along the row from zero to one and from the gum to the edge. The two
+// in the middle are the widest. See teeth.rs.
+fn enamel(q:vec2f)->Skin {
+    let a=abs(2.*q.x-1.);
+    let place=5.9*a-.45*smoothstep(0.,.25,a);
+    let from_gap=.5-abs(fract(place)-.5);
+    let own=fract(floor(place)*.618+.2);
+    let gap=1.-smoothstep(0.,.11,from_gap);
+    let corner=smoothstep(.90,1.04,q.y+.22*pow(1.-2.*from_gap,4.));
+    let gum=1.-smoothstep(.10,.16,q.y-.10*(1.-2.*from_gap));
+    var color=vec3f(.50,.425,.325)*(.93+.10*own)*mix(vec3f(1.),vec3f(.90,.80,.62),.5*a+.4*(1.-q.y));
+    color=mix(color*(1.-.70*gap),vec3f(.30,.085,.075),gum)*(1.-.85*corner);
+    return Skin(color,.55*(1.-corner),0.);
+}
 fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let photo=measured(scan);
     let pixel=max(length(du),length(dv));
@@ -374,10 +388,12 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin
     // Tired under the eyes, more on some than on others.
     color*=mix(vec3f(1.),vec3f(.80,.74,.80),under*(.40+.55*twin)*(1.-.5*powder));
     var height=0.;
-    var oil=.10+.42*(spot(q,vec2f(.790,0.),vec2f(.028,.060))+nose+.6*spot(q,vec2f(.852,0.),vec2f(.020,.007))
-        +.45*chin+.35*spot(q,vec2f(.858,.052),vec2f(.012,.022)));
+    var oil=.10+.42*(spot(q,vec2f(.790,0.),vec2f(.028,.060))+nose+spot(q,vec2f(.852,0.),vec2f(.020,.007))
+        +.45*chin+.85*spot(q,vec2f(.858,.052),vec2f(.012,.022)));
     // Grease lies in patches, which is what breaks up a highlight.
     oil*=(.20+1.6*patchy*mix(1.,.5+mottle,.8))*(1.-.75*powder)*(.7+.6*twin);
+    // On dark skin the highlights are most of what shows its shape.
+    oil*=1.+1.1*(1.-smoothstep(.10,.28,photo.g));
 
     let fine=1.-smoothstep(.0004,.0011,pixel);
     if fine>0. {
@@ -607,7 +623,10 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
     if cloth.params.w==20. {
         // The opening is shortened where hair grows. Roots stain the skin.
         let roots=smoothstep(.04,.96,2.-2.*length(v.params.xyz));
-        let skin=complexion(tex.rgb,v.uv,v.local,actor,du,dv);
+        let teeth=v.uv.x<-.5;
+        var skin:Skin;
+        if teeth {skin=enamel(v.uv+vec2f(2.,0.));}
+        else {skin=complexion(tex.rgb,v.uv,v.local,actor,du,dv);}
         flesh=Flesh(normalize(v.params.xyz),max(v.params.w,.8*roots),normalize(v.n),skin.oil*(1.-roots));
         let photo=tex.rgb;
         tex=vec4f(skin.color,1.);
@@ -617,7 +636,7 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
             tex=vec4f(mix(tex.rgb,hair_tone(cloth.seams[0].rgb,actor)*depth,.88*roots),1.);
         }
         v.params=cloth.params;
-        if f.scene.z!=1. || ultra_tier() {n=pores(n,photo,v.uv,dp,dq,du,dv,skin.height);}
+        if !teeth && (f.scene.z!=1. || ultra_tier()) {n=pores(n,photo,v.uv,dp,dq,du,dv,skin.height);}
     }
     let tailoring=cloth.params.w==25. || cloth.params.w==29.;
     if tailoring || cloth.params.w==23. {
