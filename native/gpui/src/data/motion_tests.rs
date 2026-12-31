@@ -547,8 +547,10 @@ fn lazy_motion_blocks_review_repros_forgery_prototype_pollution_and_toctou() {
     assert_eq!(arr0_b.w.environment.motion, orig_motion);
 
     // Targeted Array.prototype.toJSON trying to forge ONLY keptMotion cannot swap handles.
+    // Exercise the unstripped fallback on `small` (avoids ~130k JS callbacks across 300 KiB
+    // of heavy geometry) and exercise active `keptMotion` stripping on `w`.
     let targeted_tojson = Change::parse(
-        &w,
+        &small,
         "Array.prototype.toJSON=function(k){\
            if(k==='keptMotion')return [[0,-1,0,1,1,1]];\
            return this;\
@@ -556,7 +558,19 @@ fn lazy_motion_blocks_review_repros_forgery_prototype_pollution_and_toctou() {
          w.news='no-forge';",
     )
     .unwrap();
-    assert_eq!(targeted_tojson.w.environment.motion, orig_motion);
+    assert_eq!(targeted_tojson.w.environment.motion, small.environment.motion);
+
+    let targeted_heavy = Change::parse(
+        &w,
+        "Object.defineProperty(w.environment.motion,'toJSON',{value:undefined,configurable:true});\
+         Array.prototype.toJSON=function(k){\
+           if(k==='keptMotion')return [[0,-1,0,1,1,1]];\
+           return this;\
+         };\
+         w.news='no-forge-heavy';",
+    )
+    .unwrap();
+    assert_eq!(targeted_heavy.w.environment.motion, orig_motion);
 
     // Issue 3 Repro A & B: Object.prototype.get / value / writable do not break lazy access or resetEnvironment.
     let proto_get = Change::parse(

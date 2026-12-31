@@ -23,8 +23,10 @@ pub(crate) struct Shelter {
     pub canopy: Option<[f32; 5]>,
     /// Overhead solid roof slabs (`[min_x, min_y, min_z, max_x, max_y, max_z]`).
     roofs: Vec<[f32; 6]>,
-    /// Exposed outdoor splash surfaces (railing bars, planters, fountain, tables).
+    /// Exposed outdoor splash surfaces (railing bars, planters, tables).
     pub ledges: Vec<[f32; 5]>, // [min_x, min_z, max_x, max_z, top_y]
+    /// Exposed outdoor circular fountain centers in XZ.
+    pub fountains: Vec<Vec2>,
 }
 
 impl Default for Shelter {
@@ -37,6 +39,7 @@ impl Default for Shelter {
             canopy: None,
             roofs: Vec::new(),
             ledges: Vec::new(),
+            fountains: Vec::new(),
         }
     }
 }
@@ -53,22 +56,20 @@ impl Shelter {
         // Detect the unfurled silk terrace pavilion (`w.balcony = true`) from
         // its red deck rug block at (8, 0.014, -12) without adding fields to Hotel.
         let canopy = (uncovered.is_some()
-            && h.room
-                .opaque
-                .get(&Shape::Block)
-                .is_some_and(|blocks| {
-                    blocks.iter().any(|i| {
-                        let p = i.transform.w_axis;
-                        (p.x - 8.0).abs() < 0.05
-                            && (p.z + 12.0).abs() < 0.05
-                            && p.y > 0.005
-                            && p.y < 0.04
-                    })
-                }))
+            && h.room.opaque.get(&Shape::Block).is_some_and(|blocks| {
+                blocks.iter().any(|i| {
+                    let p = i.transform.w_axis;
+                    (p.x - 8.0).abs() < 0.05
+                        && (p.z + 12.0).abs() < 0.05
+                        && p.y > 0.005
+                        && p.y < 0.04
+                })
+            }))
         .then_some([5.0, -14.76, 11.0, -9.24, 4.35]);
 
         let mut roofs = Vec::new();
         let mut ledges = Vec::new();
+        let mut fountains = Vec::new();
         for s in &h.solids {
             let half = s.size * 0.5;
             let lo = s.center - half;
@@ -78,15 +79,20 @@ impl Shelter {
                 roofs.push([lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]);
             }
             // Outdoor ledges (railings, planters, tables, benches) catch splash crowns.
+            // Skip square fountain bounding boxes here; fountains are sampled circularly.
+            let near_fountain = h
+                .fountains
+                .iter()
+                .any(|&f| f.distance_squared(s.center.xz()) < 1.6 * 1.6);
             if let Some([x0, z0, x1, z1]) = uncovered {
                 let in_open = hi.x > x0 - 0.6 && lo.x < x1 + 0.6 && hi.z > z0 - 0.4 && lo.z < z1;
-                if in_open && hi.y > 0.25 && hi.y < 2.2 {
+                if in_open && !near_fountain && hi.y > 0.25 && hi.y < 2.2 {
                     ledges.push([lo.x, lo.z, hi.x, hi.z, hi.y]);
                 }
             }
         }
-        // Register the terrace planters, railings and fountain rims explicitly so
-        // rain splashes dance on every handrail, urn rim and basin lip.
+        // Register the terrace planters, railings and circular fountains explicitly so
+        // rain splashes dance on every handrail, urn rim, water basin and lip.
         if let Some([x0, z0, x1, z1]) = uncovered {
             // North, west and east wrought-iron railing top bars (y = 1.09).
             ledges.push([-23.94, -17.0, 23.94, -16.86, 1.09]);
@@ -99,8 +105,7 @@ impl Shelter {
             }
             for &f in &h.fountains {
                 if f.x > x0 && f.x < x1 && f.y > z0 && f.y < z1 {
-                    ledges.push([f.x - 1.35, f.y - 1.35, f.x + 1.35, f.y + 1.35, 0.34]);
-                    ledges.push([f.x - 0.75, f.y - 0.75, f.x + 0.75, f.y + 0.75, 1.05]);
+                    fountains.push(f);
                 }
             }
         }
@@ -113,6 +118,7 @@ impl Shelter {
             canopy,
             roofs,
             ledges,
+            fountains,
         }
     }
 
@@ -251,6 +257,14 @@ impl Shelter {
         for &[x0, z0, x1, z1, top] in &self.ledges {
             if xz.x >= x0 && xz.x <= x1 && xz.y >= z0 && xz.y <= z1 {
                 h = h.max(top);
+            }
+        }
+        for &f in &self.fountains {
+            let r2 = xz.distance_squared(f);
+            if r2 < 0.70 * 0.70 {
+                h = h.max(1.05);
+            } else if r2 < 1.30 * 1.30 {
+                h = h.max(0.32);
             }
         }
         h

@@ -55,13 +55,23 @@ impl Vista {
                 part.vertices[j * SIDE + i].normal = dz.cross(dx).normalize().into();
             }
         }
-        Grid {
+        let (mut land, water) = Grid {
             part,
             lighting: Vec::new(),
             parcels: Vec::new(),
             invalid: None,
         }
-        .finish(field.sea)
+        .finish(field.sea);
+        // From the hotel outwards, so that a ridge is drawn before whatever
+        // it hides, whichever way the camera looks.
+        let mut rings = vec![Vec::new(); SIDE / 2 + 1];
+        let off = |i: usize| i.abs_diff(SIDE / 2);
+        for t in land.parts[0].indices.chunks_exact(3) {
+            let id = t[0] as usize;
+            rings[off(id % SIDE).max(off(id / SIDE))].extend_from_slice(t);
+        }
+        land.parts[0].indices = rings.concat();
+        (land, water)
     }
 }
 

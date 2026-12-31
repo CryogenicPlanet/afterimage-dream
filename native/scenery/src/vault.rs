@@ -1,10 +1,10 @@
 //! One repeat spans +Z by four metres. For a row of bays the springs on
 //! the near side of each repeat support the far end of the preceding one.
 use crate::model::*;
-const IRON: Finish = surface("steel", 0x294446, 36, 63);
-const IRON_DARK: Finish = surface("steel", 0x20232d, 49, 64);
-const FOOT: Finish = surface("stone", 0x665757, 54, 11);
-const SHADE: Finish = surface("opal", 0xf6d596, 31, 9).lit(10);
+const IRON: Finish = surface("wrought", 0x243e40, 42, 60);
+const IRON_DARK: Finish = surface("wrought", 0x1e222c, 48, 62);
+const FOOT: Finish = surface("weathered", 0x625554, 58, 8);
+const SHADE: Finish = surface("opal", 0xffd289, 28, 6).lit(18);
 const ROOF: Finish = surface("crystal", 0x85adbf, 21, 21).alpha(26);
 const LAVENDER: Finish = surface("crystal", 0xa2aff2, 25, 28).alpha(34);
 fn pier(m: &mut Model, c: V, h: f32, finish: Finish) {
@@ -146,6 +146,21 @@ fn span(m: &mut Model, seed: u32, f: Form, rise: f32, finish: Finish, terminal: 
         );
         m.oval(SHADE, p - V::Y * 0.804, v(0.143, 0.16, 0.143), 12);
         m.ring(GOLD, p - V::Y * 0.807, 0.145, 0.012, 16);
+        // Rain downpipe hugging the outer face of each iron pier with bronze straps.
+        if !m.distant {
+            let pipe_x = x + side * 0.24;
+            m.rod(
+                IRON_DARK,
+                v(pipe_x, 0.12, frame),
+                v(pipe_x, h + 0.12, frame),
+                0.036,
+                0.036,
+                10,
+            );
+            for y in [0.92, 2.25, h - 0.72] {
+                m.ring(BRONZE, v(pipe_x, y, frame), 0.043, 0.008, 12);
+            }
+        }
     }
     for (offset, r, mat) in [
         (0., 0.094, finish),

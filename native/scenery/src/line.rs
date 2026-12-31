@@ -325,7 +325,22 @@ fn door_fittings(m: &mut Model) {
         1.02,
         &[(0., 0.075, 0.054), (0.014, 0.061, 0.054)],
     );
+    // Rubber door weather-seal strips along the vertical jambs and bottom sill.
     for s in [-1., 1.] {
+        m.block(GASKET, v(s * 0.565, 0., 0.044), v(0.024, 2.08, 0.028), 0.006);
+        // Heavy cast-bronze butt hinges along the hinged door edge.
+        if s < 0. {
+            for hy in [-0.74, 0.04, 0.72] {
+                m.rod(
+                    COPPER,
+                    v(s * 0.558, hy - 0.055, 0.068),
+                    v(s * 0.558, hy + 0.055, 0.068),
+                    0.014,
+                    0.014,
+                    8,
+                );
+            }
+        }
         let a = v(s * 0.54, -0.73, 0.115);
         m.rod(BRASS, a, a + V::Y * 0.93, 0.021, 0.021, 8);
         for h in [0., 0.93] {
@@ -339,6 +354,8 @@ fn door_fittings(m: &mut Model) {
             );
         }
     }
+    // Scuffed brass kickplate along the lower door panel.
+    m.block(COPPER, v(0., -0.97, 0.055), v(0.94, 0.11, 0.012), 0.003);
     for i in 0..4 {
         let y = -0.766 + i as f32 * 0.078;
         m.block(IRON, v(0., y, 0.056), v(0.636, 0.043, 0.027), 0.);
@@ -364,6 +381,17 @@ fn door_fittings(m: &mut Model) {
             0.017,
         );
         m.block(BRASS, v(0., y, d), v(1.05, 0.041, 0.011), 0.);
+        // Raised anti-slip wear treads worn bright along the middle of each step.
+        if !m.distant {
+            for k in -4..=4 {
+                m.block(
+                    NICKEL,
+                    v(k as f32 * 0.095, y + 0.036, d - 0.045),
+                    v(0.052, 0.006, 0.065),
+                    0.002,
+                );
+            }
+        }
     }
     for s in [-1., 1.] {
         m.block(
