@@ -53,6 +53,8 @@ pub struct Intent {
     best: f32,
     retry: f32,
     sheltering: bool,
+    /// `face` is the middle of a circle of friends, not a thing to look at.
+    circle: bool,
 }
 impl Intent {
     /// Expose a station only for as long as its prop exists. A removed or
@@ -117,6 +119,11 @@ impl Intent {
     pub(crate) fn watch_social(&mut self, point: Vec2) {
         self.face = Some(point);
         self.gesture = Gesture::Idle;
+    }
+    /// Stand in a circle: face its middle rather than whoever is nearest.
+    pub(crate) fn gather_round(&mut self, middle: Vec2) {
+        self.watch_social(middle);
+        self.circle = true;
     }
     pub(crate) fn crossed(&mut self, link: crate::portal::Link) {
         self.velocity = link.vector(self.velocity);
@@ -515,6 +522,11 @@ impl Game {
             || (id < NAMES.len() && a.intent.face.is_none())
         {
             return None;
+        }
+        // Whoever has been moved out of their circle has no use for its middle.
+        let middle = a.intent.face.filter(|p| a.pos.distance(*p) < 1.3);
+        if a.intent.circle {
+            return middle.map(|p| (p, Gesture::Idle));
         }
         let mut nearest = 2.2 * 2.2;
         let mut other = None;
