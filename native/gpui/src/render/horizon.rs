@@ -132,6 +132,29 @@ struct CachedHorizon {
     water_cols: Option<Box<[[f32; 4]]>>,
 }
 
+// A View also owns non-Send room meshes. Only share the immutable
+// landscape inputs while the game thread prepares the room.
+#[derive(Clone, Copy)]
+pub(super) struct LandscapeView<'a> {
+    seed: u32,
+    site: Site,
+    recipe: &'a Landscape,
+    streets: &'a [crate::thoroughfare::Street],
+    time: f32,
+}
+
+impl<'a> LandscapeView<'a> {
+    pub(super) fn new(v: &'a View<'_>) -> Self {
+        Self {
+            seed: v.venue.seed,
+            site: v.venue.footprint_site(),
+            recipe: &v.environment.landscape,
+            streets: &v.foreground.streets,
+            time: v.time,
+        }
+    }
+}
+
 pub(super) struct Horizon {
     key: Option<(u32, Site, Landscape)>,
     streets: Vec<crate::thoroughfare::Street>,
@@ -204,29 +227,39 @@ impl Horizon {
         });
     }
 
-    pub(super) fn prepare(
+    #[cfg(test)]
+    fn prepare(&mut self, d: &gpu::Device, q: &gpu::Queue, table: &gpu::Buffer, v: &View<'_>) {
+        let scene = LandscapeView::new(v);
+        if let Some(vista) = self.resolve(d, q, table, scene) {
+            self.build(d, q, table, scene, &vista);
+        }
+    }
+
+    // Survey misses on the owner of the thread-local terrain cache.
+    pub(super) fn resolve(
         &mut self,
         d: &gpu::Device,
         q: &gpu::Queue,
         table: &gpu::Buffer,
-        v: &View<'_>,
-    ) {
-        let seed = v.venue.seed;
-        let recipe = &v.environment.landscape;
-        let site = v.venue.footprint_site();
+        scene: LandscapeView<'_>,
+    ) -> Option<std::rc::Rc<vista::Vista>> {
+        let LandscapeView {
+            seed,
+            site,
+            recipe,
+            streets,
+            ..
+        } = scene;
         if self
             .key
             .as_ref()
             .is_some_and(|(s, b, l)| *s == seed && *b == site && l == recipe)
-            && self.streets == v.foreground.streets
+            && self.streets == streets
         {
-            return;
+            return None;
         }
         if let Some(pos) = self.cache.iter().rposition(|c| {
-            c.key.0 == seed
-                && c.key.1 == site
-                && c.key.2 == *recipe
-                && c.streets == v.foreground.streets
+            c.key.0 == seed && c.key.1 == site && c.key.2 == *recipe && c.streets == streets
         }) {
             let hit = self.cache.remove(pos).unwrap();
             self.save_active();
@@ -250,15 +283,32 @@ impl Horizon {
             if let Some(cols) = &self.water_cols {
                 water::upload(q, table, cols);
             }
-            return;
+            return None;
         }
-        let vista = match crate::environment::survey(seed, site, recipe) {
-            Ok(view) => view,
+        match crate::environment::survey(seed, site, recipe) {
+            Ok(vista) => Some(vista),
             Err(reason) => {
                 eprintln!("Invalid landscape: {reason}");
-                return;
+                None
             }
-        };
+        }
+    }
+
+    pub(super) fn build(
+        &mut self,
+        d: &gpu::Device,
+        q: &gpu::Queue,
+        table: &gpu::Buffer,
+        scene: LandscapeView<'_>,
+        vista: &vista::Vista,
+    ) {
+        let LandscapeView {
+            seed,
+            site,
+            recipe,
+            streets,
+            time,
+        } = scene;
         let reused: BTreeMap<Shape, Geometry> = self
             .meshes
             .iter()
@@ -270,7 +320,6 @@ impl Horizon {
         self.sun = None;
         let mut moving = false;
         self.key = Some((seed, site, recipe.clone()));
-        let vista = &*vista;
         // Overlap panorama extension and water-column baking; both only read
         // the immutable Vista.
         let ((land, river, river_bounds), water_cols) = rayon::join(
@@ -309,12 +358,12 @@ impl Horizon {
             ((wet as f32 / total.max(1) as f32 - 0.22) * 1.87).clamp(0., 1.)
         });
         let mut objects = Batch::default();
-        self.streets.clone_from(&v.foreground.streets);
-        self.spray.prepare(d, vista, v, &mut objects);
-        crate::thoroughfare::curbs(vista, &self.streets, v.time, &mut objects);
+        streets.clone_into(&mut self.streets);
+        self.spray.prepare(d, vista, scene, &mut objects);
+        crate::thoroughfare::curbs(vista, &self.streets, time, &mut objects);
         self.lamps =
-            crate::thoroughfare::lamps(vista, &self.streets, v.time, recipe.lights, &mut objects);
-        crate::thoroughfare::galleries(vista, &self.streets, site.center, v.time, &mut objects);
+            crate::thoroughfare::lamps(vista, &self.streets, time, recipe.lights, &mut objects);
+        crate::thoroughfare::galleries(vista, &self.streets, site.center, time, &mut objects);
         self.river = river_bounds;
         objects.painted(
             land,

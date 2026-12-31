@@ -33,22 +33,16 @@ impl Spillways {
         &mut self,
         d: &gpu::Device,
         vista: &Vista,
-        v: &View<'_>,
+        scene: LandscapeView<'_>,
         opaque: &mut Batch,
     ) {
-        let jets = survey(
-            vista,
-            &v.environment.landscape,
-            v.venue.footprint_site(),
-            v.venue.seed,
-            &v.foreground.streets,
-        );
+        let jets = survey(vista, scene.recipe, scene.site, scene.seed, scene.streets);
         self.active = None;
         if jets.is_empty() {
             return;
         }
         for jet in &jets {
-            scupper(opaque, jet, v.environment.landscape.lights);
+            scupper(opaque, jet, scene.recipe.lights);
         }
         let upload = |asset| {
             let mut domain = Batch::default();

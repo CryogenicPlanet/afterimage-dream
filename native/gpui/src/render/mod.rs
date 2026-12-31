@@ -1337,6 +1337,93 @@ struct CachedRoom {
     crafts: BTreeMap<Shape, Geometry>,
 }
 
+#[derive(Default)]
+struct RoomCache {
+    revision: Option<u64>,
+    instance_revision: u64,
+    suspended: VecDeque<CachedRoom>,
+}
+
+impl RoomCache {
+    // Take the destination out first. On the way up from a third dream the
+    // cache is full and the oldest room is the hotel, still needed two swaps later.
+    fn swap(
+        &mut self,
+        revision: u64,
+        instance_revision: u64,
+        room: &mut Instances,
+        meshes: &mut BTreeMap<Shape, Geometry>,
+    ) -> bool {
+        let incoming = self
+            .suspended
+            .iter()
+            .rposition(|c| c.revision == revision)
+            .and_then(|i| self.suspended.remove(i))
+            .filter(|c| c.instance_revision == instance_revision);
+        if let Some(old) = self.revision {
+            // Craft indices are local to each room.
+            let crafts = meshes
+                .extract_if(.., |key, _| matches!(key, Shape::Craft(..)))
+                .collect();
+            if self.suspended.len() >= MAX_CACHED_ROOMS {
+                self.suspended.pop_front();
+            }
+            self.suspended.push_back(CachedRoom {
+                revision: old,
+                instance_revision: self.instance_revision,
+                room: std::mem::replace(room, Instances::scene()),
+                crafts,
+            });
+        }
+        self.revision = Some(revision);
+        self.instance_revision = instance_revision;
+        if let Some(hit) = incoming {
+            *room = hit.room;
+            meshes.extend(hit.crafts);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        d: &gpu::Device,
+        q: &gpu::Queue,
+        v: &View<'_>,
+        room: &mut Instances,
+        meshes: &mut BTreeMap<Shape, Geometry>,
+    ) {
+        if self.revision == Some(v.revision) {
+            if self.instance_revision == v.venue.revision {
+                return;
+            }
+            // A moving fixture only changes bounds and instance transforms.
+            self.instance_revision = v.venue.revision;
+        } else {
+            if self.swap(v.revision, v.venue.revision, room, meshes) {
+                return;
+            }
+            let recipe_count = meshes
+                .keys()
+                .filter(|k| matches!(k, Shape::Recipe(..) | Shape::Setting(..)))
+                .count();
+            if recipe_count > MAX_RECIPE_MESHES {
+                meshes.retain(|k, _| {
+                    !matches!(k, Shape::Recipe(..) | Shape::Setting(..))
+                        || v.venue.room.opaque.contains_key(k)
+                        || v.venue.room.alpha.contains_key(k)
+                        || self
+                            .suspended
+                            .iter()
+                            .any(|r| r.room.draws.iter().any(|(dk, _)| dk == k))
+                });
+            }
+        }
+        room.upload(d, q, meshes, &v.venue.room);
+    }
+}
+
 pub struct Renderer {
     gpu_profile: Option<gpu_profile::Profiler>,
     device: gpu::Device,
@@ -1367,11 +1454,9 @@ pub struct Renderer {
     horizon: horizon::Horizon,
     spectrum: spectrum::Spectrum,
     foreground: Instances,
-    revision: Option<u64>,
-    instance_revision: u64,
+    room_cache: RoomCache,
     lamps_revision: u64,
     scene_id: Option<u32>,
-    suspended_rooms: VecDeque<CachedRoom>,
     suspended_movers: VecDeque<(u32, BTreeMap<Shape, Geometry>)>,
     wardrobe: Wardrobe,
     cast: Vec<Model>,
@@ -1640,11 +1725,9 @@ impl Renderer {
             horizon: horizon::Horizon::new(valley_size),
             spectrum,
             foreground: Instances::scene(),
-            revision: None,
-            instance_revision: 0,
+            room_cache: RoomCache::default(),
             lamps_revision: 0,
             scene_id: None,
-            suspended_rooms: VecDeque::new(),
             suspended_movers: VecDeque::new(),
             wardrobe,
             cast,
@@ -1827,27 +1910,40 @@ impl Renderer {
     fn prepare_scene(&mut self, v: &View, light_shell: Option<usize>) {
         let d = &self.device;
         let q = &self.queue;
-        let mut landscape = || self.horizon.prepare(d, q, &self.lighting.river_columns, v);
-        let relight =
-            self.revision != Some(v.revision) || self.lamps_revision != v.venue.lamps_revision;
+        let changed = self.room_cache.revision != Some(v.revision);
+        if changed {
+            // Samples were gathered against the old world and cast.
+            self.echoes = Default::default();
+        }
+        let landscape = horizon::LandscapeView::new(v);
+        let table = &self.lighting.river_columns;
+        let horizon = &mut self.horizon;
+        let pending = horizon.resolve(d, q, table, landscape);
+        let relight = changed || self.lamps_revision != v.venue.lamps_revision;
         let missing = light_shell.filter(|&i| self.lights[i].is_none());
-        if !relight && missing.is_none() {
-            landscape();
+        let mut room = || {
+            self.room_cache
+                .prepare(d, q, v, &mut self.room, &mut self.meshes)
+        };
+        if !relight && missing.is_none() && pending.is_none() {
+            room();
             return;
         }
-
-        // Surveying a landscape uses the calling thread's Rc cache. Bake
-        // independent lighting alongside it and join before drawing this view.
         let bake = relight.then(|| self.fields.prepare(q, &v.venue));
         let lights = &mut self.lights;
+        // Borrow the survey without sending its Rc to another thread. Finish
+        // all independent uploads before flags, shadows or afterimages read them.
         rayon::in_place_scope(|scope| {
+            if let Some(survey) = pending.as_deref() {
+                scope.spawn(move |_| horizon.build(d, q, table, landscape, survey));
+            }
             if let Some(bake) = bake {
                 scope.spawn(move |_| bake());
             }
             if let Some(shell) = missing {
                 scope.spawn(move |_| lights[shell] = Some(Self::prism_field(d, shell)));
             }
-            landscape();
+            room();
         });
         self.lamps_revision = v.venue.lamps_revision;
     }
@@ -2134,10 +2230,6 @@ impl Renderer {
         let mut palette = [[Mat4::IDENTITY; PALETTE]; CAST + VISITORS];
         let mut visible = Vec::with_capacity(CAST + v.visitors.len());
         let mut centers = [Vec3::ZERO; CAST + VISITORS];
-        if self.revision != Some(v.revision) {
-            // Samples were gathered against the old world and cast.
-            self.echoes = Default::default();
-        }
         self.echoes.begin(v.time);
         for (id, bones) in palette[..CAST].iter_mut().enumerate() {
             if !v.present[id] {
@@ -2216,105 +2308,27 @@ impl Renderer {
             0,
             cast_slice(&palette[..CAST + v.visitors.len().min(VISITORS)]),
         );
-        if self.revision != Some(v.revision) {
-            // Craft slots are local to a room revision; stash them with the
-            // outgoing room batch so warm dream swaps reuse GPU buffers.
-            let craft_keys: Vec<_> = self
-                .meshes
-                .keys()
-                .copied()
-                .filter(|k| matches!(k, Shape::Craft(..)))
-                .collect();
-            let mut outgoing_crafts = BTreeMap::new();
-            for key in craft_keys {
-                if let Some(mesh) = self.meshes.remove(&key) {
-                    outgoing_crafts.insert(key, mesh);
-                }
-            }
-            if let Some(old_rev) = self.revision {
-                let outgoing_room = std::mem::replace(&mut self.room, Instances::scene());
-                if self.suspended_rooms.len() >= MAX_CACHED_ROOMS {
-                    self.suspended_rooms.pop_front();
-                }
-                self.suspended_rooms.push_back(CachedRoom {
-                    revision: old_rev,
-                    instance_revision: self.instance_revision,
-                    room: outgoing_room,
-                    crafts: outgoing_crafts,
-                });
-            }
-            if let Some(pos) = self
-                .suspended_rooms
-                .iter()
-                .rposition(|c| c.revision == v.revision && c.instance_revision == v.venue.revision)
-            {
-                let hit = self.suspended_rooms.remove(pos).unwrap();
-                self.room = hit.room;
-                self.meshes.extend(hit.crafts);
-                self.instance_revision = hit.instance_revision;
-                self.revision = Some(v.revision);
-            } else {
-                let recipe_count = self
-                    .meshes
-                    .keys()
-                    .filter(|k| matches!(k, Shape::Recipe(..) | Shape::Setting(..)))
-                    .count();
-                if recipe_count > MAX_RECIPE_MESHES {
-                    let suspended = &self.suspended_rooms;
-                    self.meshes.retain(|k, _| {
-                        !matches!(k, Shape::Recipe(..) | Shape::Setting(..))
-                            || v.venue.room.opaque.contains_key(k)
-                            || v.venue.room.alpha.contains_key(k)
-                            || suspended
-                                .iter()
-                                .any(|r| r.room.draws.iter().any(|(dk, _)| dk == k))
-                    });
-                }
-                self.room.upload(d, q, &mut self.meshes, &v.venue.room);
-                self.instance_revision = v.venue.revision;
-                self.revision = Some(v.revision);
-            }
-        } else if self.instance_revision != v.venue.revision {
-            // A moving fixture changes culling bounds and instance transforms,
-            // without invalidating room meshes, baked lighting or actor trails.
-            self.room.upload(d, q, &mut self.meshes, &v.venue.room);
-            self.instance_revision = v.venue.revision;
-        }
         // Preserve suspended dream layers' moving meshes across layer swaps,
         // while still evicting retired movers in the active scene immediately.
         if v.lens_focus <= 0. && self.scene_id != Some(v.scene_id) {
+            let incoming = self
+                .suspended_movers
+                .iter()
+                .rposition(|(s, _)| *s == v.scene_id)
+                .and_then(|pos| self.suspended_movers.remove(pos));
             if let Some(old_scene) = self.scene_id {
-                let moving_keys: Vec<_> = self
+                let outgoing: BTreeMap<_, _> = self
                     .meshes
-                    .keys()
-                    .copied()
-                    .filter(|k| matches!(k, Shape::Moving(..)))
+                    .extract_if(.., |k, _| matches!(k, Shape::Moving(..)))
                     .collect();
-                let mut outgoing = BTreeMap::new();
-                for key in moving_keys {
-                    if let Some(mesh) = self.meshes.remove(&key) {
-                        outgoing.insert(key, mesh);
-                    }
-                }
                 if !outgoing.is_empty() {
-                    if let Some(pos) = self
-                        .suspended_movers
-                        .iter()
-                        .rposition(|(s, _)| *s == old_scene)
-                    {
-                        self.suspended_movers.remove(pos);
-                    } else if self.suspended_movers.len() >= MAX_CACHED_MOVER_SCENES {
+                    if self.suspended_movers.len() >= MAX_CACHED_MOVER_SCENES {
                         self.suspended_movers.pop_front();
                     }
                     self.suspended_movers.push_back((old_scene, outgoing));
                 }
             }
-            if let Some(pos) = self
-                .suspended_movers
-                .iter()
-                .rposition(|(s, _)| *s == v.scene_id)
-            {
-                let (_, cached) = self.suspended_movers.remove(pos).unwrap();
+            if let Some((_, cached)) = incoming {
                 self.meshes.extend(cached);
             }
             self.scene_id = Some(v.scene_id);
@@ -2902,6 +2916,30 @@ fn skydome(d: &gpu::Device, q: &gpu::Queue) -> gpu::TextureView {
 mod tests {
     use super::*;
     use crate::game::Game;
+
+    #[test]
+    fn a_full_descent_keeps_the_hotel_until_the_last_wake() {
+        let mut cache = RoomCache::default();
+        let mut room = Instances::scene();
+        let mut meshes = BTreeMap::new();
+        for id in 1..=4 {
+            assert!(!cache.swap(id, id, &mut room, &mut meshes));
+            room.draws.push((Shape::Block, 0..id as u32));
+        }
+        for id in [3, 2, 1, 2, 3, 4, 3, 2, 1] {
+            assert!(cache.swap(id, id, &mut room, &mut meshes));
+            assert_eq!(room.draws, [(Shape::Block, 0..id as u32)]);
+            assert_eq!(cache.suspended.len(), MAX_CACHED_ROOMS);
+        }
+        // A moved fixture must not reuse stale instance transforms.
+        assert!(!cache.swap(2, 5, &mut room, &mut meshes));
+        assert!(room.draws.is_empty());
+        assert!(cache.swap(1, 1, &mut room, &mut meshes));
+        assert!(cache.swap(2, 5, &mut room, &mut meshes));
+        assert!(room.draws.is_empty());
+        assert!(!cache.swap(6, 6, &mut room, &mut meshes));
+        assert_eq!(cache.suspended.len(), MAX_CACHED_ROOMS);
+    }
 
     fn sync_movers(
         cache: &mut BTreeMap<Shape, ()>,
