@@ -1217,6 +1217,9 @@ impl Game {
             }
             let before = self.people[i].pos;
             let facing = self.people[i].yaw;
+            let rapt = self.rapt(i);
+            let telling =
+                !rapt && self.people[i].speaking > now && self.camera.p.distance(before) < 3.5;
             let mark = self.director.mark(i);
             let active = self.director.live() && mark.is_some();
             let paired = active && mark.unwrap().action == Gesture::Duet;
@@ -1309,10 +1312,7 @@ impl Game {
             } else if let Some(h) = self.people[i].hunter.as_ref().filter(|h| h.swing.is_some()) {
                 let yaw = bearing(h.direction);
                 self.people[i].turn(yaw, 12.);
-            } else if chat
-                || watching
-                || (self.people[i].speaking > now && self.camera.p.distance(before) < 3.5)
-            {
+            } else if chat || watching || telling {
                 self.people[i].turn(bearing(self.camera.p - before), 10.);
             } else if self.people[i].solo {
                 self.people[i].yaw += DT * 0.7;
@@ -1341,7 +1341,7 @@ impl Game {
                 && !self.people[i]
                     .reaction
                     .is_some_and(|r| r.loud || r.witnessed);
-            let regard = if aware { self.regard(i) } else { None };
+            let regard = if aware && !rapt { self.regard(i) } else { None };
             let eye_target = if let Some(p) = danger {
                 Some(
                     self.people[i]
@@ -1353,11 +1353,7 @@ impl Game {
                 Some(xz(partner, if i == 0 { 1.733 } else { 1.589 }))
             } else if snagged {
                 Some(xz(before + heading(self.people[i].yaw + 0.38) * 0.45, 0.12))
-            } else if !walking
-                && (chat
-                    || (self.people[i].speaking > now && self.camera.p.distance(before) < 3.5)
-                    || watching)
-            {
+            } else if !walking && (chat || telling || watching) {
                 Some(xz(self.camera.p, self.camera.eye))
             } else if regard.is_some() {
                 regard
@@ -1743,7 +1739,10 @@ impl Game {
             basin: (!self.hotel.fountains.is_empty())
                 .then(|| self.water.sample(self.mood.gravity, basin_phase)),
             flow,
-            liquid: self.liquid.as_deref().map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
+            liquid: self
+                .liquid
+                .as_deref()
+                .map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
             snow: cover,
             frost: self.world.snow.fronts(dt),
             rain: self.world.snow.wetness(),

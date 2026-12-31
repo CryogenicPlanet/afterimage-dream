@@ -279,10 +279,19 @@ impl Game {
         None
     }
 
-    // The fountain when it is close by, otherwise the wine and water on the
-    // tables, and always a little straight out of the floor.
+    // The rain when it falls on that spot, then the fountain when it is close
+    // by, otherwise the wine and water on the tables, and always a little
+    // straight out of the floor.
     fn water_springs(&self, site: Vec2) -> Vec<Vec4> {
         let mut springs = vec![Vec4::new(0., 0.02, 0., 0.62)];
+        let open = |s: &crate::precipitation::reach::Shelter| s.floor_exposed(site);
+        if self.mood.weather().rain() > 0.3 && self.world.snow.shelter().is_some_and(open) {
+            springs.extend((1..SPRINGS).map(|k| {
+                let out = heading(k as f32 * 2.399) * 1.3;
+                Vec4::new(out.x, 4.2 + 0.3 * k as f32, out.y, 0.9)
+            }));
+            return springs;
+        }
         if let Some(f) = self
             .hotel
             .fountains
@@ -414,6 +423,16 @@ impl Game {
             && self
                 .nav
                 .line(xz(p.pos, p.floor + 1.5), l.site + Vec3::Y * 1.3)
+    }
+
+    /// Has eyes for nothing but the water, not even for the player.
+    pub(crate) fn rapt(&self, i: usize) -> bool {
+        let n = &self.people[i].notice;
+        self.time() < n.glance_until
+            && self
+                .liquid
+                .as_ref()
+                .is_some_and(|l| n.glance == Some(l.site.xz()))
     }
 
     // Whoever is free and can see it turns to the water, and whoever stands

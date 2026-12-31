@@ -132,6 +132,8 @@ fn unfold(n:u32)->vec3f {
     v.y+=select(t,-t,v.y>=0.);
     return normalize(v);
 }
+// Springs this high are the rain. It falls to her, wide at first.
+fn raining(origin:vec4f)->f32 {return step(3.,origin.y);}
 // A ribbon leaves its spring, clears the heads of the guests and winds into the
 // figure at the height it is about to fill.
 fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
@@ -141,7 +143,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
     let far=length(origin.xz);
     let a=origin.xyz;
     let d=vec3f(to.x,to.y,to.z)*vec3f(.6,1.,.6)+out*.36;
-    let rise=min(1.9,.7+.35*far);
+    let rise=mix(min(1.9,.7+.35*far),-1.7,raining(origin));
     let b=a+vec3f(0.,rise,0.)-vec3f(a.x,0.,a.z)*.10;
     let c=d-side*min(1.7,.6+far*.28)+out*.35+vec3f(0.,.55+.18*far*step(1.,far),0.);
     let t=clamp(u,0.,1.); let q=1.-t;
@@ -172,7 +174,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
         let r=origin.w*sqrt(seed2);
         let q=6.2831853*seed3;
         p=vec4f(origin.xyz+vec3f(r*cos(q),.02*seed,r*sin(q)),1.);
-        v=vec4f((ribbon(origin,k,t.rest,.02)-origin.xyz)/(.02*span)*.35,select(0.,1.,seed<origin.y*.24 && origin.y>.3));
+        v=vec4f((ribbon(origin,k,t.rest,.02)-origin.xyz)/(.02*span)*.35,select(0.,1.,seed<origin.y*.24 && origin.y>.3 && origin.y<3.));
         affine[i]=Affine(vec4f(0.),vec4f(0.),vec4f(0.));
     }
     // Wine is soon lost in that much water.
@@ -207,7 +209,8 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
         let u=up/span;
         if u<1. && up>=0. {
             let q=6.2831853*(seed2+2.2*u);
-            let w=(.018+.045*sqrt(seed3))*(1.-.45*smoothstep(.5,1.,u));
+            let w=(.018+.045*sqrt(seed3))*(1.-.45*smoothstep(.5,1.,u))
+                *(1.+11.*raining(origin)*(1.-smoothstep(0.,.75,u)));
             let c=ribbon(origin,k,gate,u);
             let ahead=ribbon(origin,k,gate,u+.02);
             let axis=normalize(ahead-c+vec3f(0.,1e-5,0.));

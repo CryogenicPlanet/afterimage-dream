@@ -128,6 +128,48 @@ fn undo_drops_the_figure_and_redo_calls_it_back() {
 }
 
 #[test]
+fn she_comes_out_of_the_rain_only_under_the_open_sky() {
+    for outside in [true, false] {
+        let mut g = scene(SEED);
+        if outside {
+            let [left, _, right, edge] = g.hotel.uncovered.unwrap();
+            g.camera.p = g.nav.nearest(vec2((left + right) * 0.5, edge - 2.));
+            g.camera.yaw = 0.;
+        }
+        edit(&mut g, "shower('rain')");
+        advance(&mut g, 0.1);
+        calm(&mut g, "waterFigure()");
+        g.tick();
+        let overhead = g
+            .liquid
+            .as_ref()
+            .unwrap()
+            .springs
+            .iter()
+            .filter(|s| s.y > 3.)
+            .count();
+        assert_eq!(overhead > 0, outside, "{overhead} springs overhead");
+    }
+}
+
+#[test]
+fn whoever_talks_to_the_player_turns_to_the_water_all_the_same() {
+    let mut g = scene(SEED);
+    let beside = g.camera.p + heading(g.camera.yaw + 1.2) * -1.6;
+    g.people[4].pos = g.nav.nearest(beside);
+    g.people[4].next = 60.;
+    g.people[4].speaking = g.time() + 60.;
+    let faces =
+        |g: &Game, p: Vec2| heading(g.people[4].yaw).dot((p - g.people[4].pos).normalize()) > 0.9;
+    advance(&mut g, 1.5);
+    assert!(faces(&g, g.camera.p));
+    edit(&mut g, "waterFigure()");
+    advance(&mut g, 3.);
+    let site = g.liquid.as_ref().unwrap().site;
+    assert!(faces(&g, vec2(site.x, site.z)));
+}
+
+#[test]
 fn the_bride_and_her_double_hold_hands_and_part() {
     let mut g = scene(SEED);
     let crowd: Vec<_> = g.people.iter().map(|p| p.pos).collect();
