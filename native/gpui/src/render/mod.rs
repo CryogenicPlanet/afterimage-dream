@@ -27,7 +27,7 @@ use crate::{
     stage::{LightPoint, VISITORS, View},
     wardrobe::{CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use glam::{Mat4, Vec3, Vec4};
 use pipeline::{Pipelines, group};
@@ -569,6 +569,7 @@ struct PreparedGeometry {
     mesh: Mesh,
     pieces: venue::Pieces,
     design: Option<Box<practicals::Design>>,
+    scene: bool,
 }
 impl PreparedGeometry {
     fn build(
@@ -606,12 +607,19 @@ impl PreparedGeometry {
                 Default::default()
             },
             mesh,
+            scene,
         }
     }
     fn upload(self, d: &gpu::Device) -> Geometry {
         // Stand-ins follow the full mesh, so 0..n is always the whole detail.
         let n = self.mesh.indices.len() as u32;
-        let facets = if rays::input(d).is_empty() {
+        // Horizon meshes never enter the ray-tracing TLAS.
+        let ray_use = if self.scene {
+            rays::input(d)
+        } else {
+            Use::empty()
+        };
+        let facets = if ray_use.is_empty() {
             vec![]
         } else {
             rays::facets(&self.mesh)
@@ -638,10 +646,10 @@ impl PreparedGeometry {
             v: init(
                 d,
                 "Geometry",
-                Use::VERTEX | rays::input(d),
+                Use::VERTEX | ray_use,
                 cast_slice(&self.mesh.vertices),
             ),
-            i: init(d, "Elements", Use::INDEX | rays::input(d), elements),
+            i: init(d, "Elements", Use::INDEX | ray_use, elements),
             index_format,
             n,
             design: self.design,
@@ -683,7 +691,13 @@ impl Geometry {
         let is_design = batch.designs.contains(&key);
         let source = is_design.then(|| batch.source(key)).flatten();
         let design_row = is_design
-            .then(|| batch.opaque.get(&key).and_then(|v| v.first()).copied())
+            .then(|| {
+                batch
+                    .opaque
+                    .get(&key)
+                    .and_then(|v| v.iter().find(|i| live_instance(i)).or_else(|| v.first()))
+                    .copied()
+            })
             .flatten();
         let trace_transfer = matches!(key, Shape::Craft(_, false))
             && batch
@@ -718,7 +732,7 @@ impl Geometry {
             pieces: Default::default(),
             stand_ins: Default::default(),
             design: None,
-            facets: self.facets.clone(),
+            facets: Vec::new(),
             body: None,
         }
     }
@@ -789,7 +803,7 @@ struct Instances {
     any_covered: bool,
     groups: Option<venue::Groups>,
 }
-fn live_instance(inst: &geometry::Instance) -> bool {
+pub(super) fn live_instance(inst: &geometry::Instance) -> bool {
     inst.transform != Mat4::ZERO && inst.transform.determinant() != 0.
 }
 
@@ -856,7 +870,15 @@ impl Instances {
                     assert!(!mesh.indices.is_empty(), "{key:?} has no geometry");
                     let is_design = batch.designs.contains(&key);
                     let design_row = is_design
-                        .then(|| batch.opaque.get(&key).and_then(|v| v.first()).copied())
+                        .then(|| {
+                            batch
+                                .opaque
+                                .get(&key)
+                                .and_then(|v| {
+                                    v.iter().find(|i| live_instance(i)).or_else(|| v.first())
+                                })
+                                .copied()
+                        })
                         .flatten();
                     let trace_transfer = matches!(key, Shape::Craft(_, false))
                         && batch
@@ -1072,6 +1094,7 @@ fn looking_glass(
         .chain(&batch.alpha)
         .filter(|(key, _)| matches!(key, Shape::Recipe("mirror", ..)))
         .flat_map(|(_, rows)| rows.iter())
+        .filter(|row| live_instance(row))
         .filter_map(|row| {
             let m = row.transform;
             let pivot = m.transform_point3(glam::vec3(0., 1.19, 0.));
@@ -1081,7 +1104,10 @@ fn looking_glass(
             }
             let n = m
                 .transform_vector3(glam::vec3(0., 0.053f32.sin(), 0.053f32.cos()))
-                .normalize();
+                .normalize_or_zero();
+            if n == Vec3::ZERO {
+                return None;
+            }
             let plane = n.extend(-pivot.dot(n) - 0.012);
             let signed = plane.dot(eye.extend(1.));
             Some((
@@ -1145,6 +1171,7 @@ struct Targets {
     optical: [gpu::BindGroup; 2],
     optical_halo: gpu::BindGroup,
     linked_air: [gpu::BindGroup; VIEWS - STAGE - 1],
+    air: [gpu::BindGroup; VIEWS],
     diffusion: [gpu::TextureView; 4],
     glow_blur: gpu::TextureView,
     halo_blur: gpu::TextureView,
@@ -1248,6 +1275,20 @@ fn reflection_targets(
         reflection_depth,
         glass,
     }
+}
+fn air_group(
+    d: &gpu::Device,
+    p: &Pipelines,
+    frame: &gpu::Buffer,
+    field: &gpu::TextureView,
+    depth: &gpu::TextureView,
+) -> gpu::BindGroup {
+    pipeline::group_from(
+        d,
+        &p.air,
+        &[frame.as_entire_binding(), TV(field), TV(depth)],
+        3,
+    )
 }
 impl Targets {
     fn new(
@@ -1405,6 +1446,19 @@ impl Targets {
         let linked_air = std::array::from_fn(|i| {
             lens(STAGE + 1 + i, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback)
         });
+        let air = std::array::from_fn(|pass| {
+            air_group(
+                d,
+                p,
+                &frames[pass],
+                &field,
+                if pass < STAGE {
+                    &reflection_depth
+                } else {
+                    &depth
+                },
+            )
+        });
         let post = lens(
             STAGE,
             &hdr,
@@ -1448,6 +1502,7 @@ impl Targets {
             optical,
             optical_halo,
             linked_air,
+            air,
             memory,
             afterimage,
             samples: mw * mh,
@@ -1477,7 +1532,14 @@ impl Targets {
             }
         })
     }
-    fn set_reflections(&mut self, d: &gpu::Device, p: &Pipelines, reflections: u8) {
+    fn set_reflections(
+        &mut self,
+        d: &gpu::Device,
+        p: &Pipelines,
+        frames: &[gpu::Buffer; VIEWS],
+        field: &gpu::TextureView,
+        reflections: u8,
+    ) {
         let ReflectionTargets {
             rw,
             rh,
@@ -1502,9 +1564,12 @@ impl Targets {
         self.floor_mips = floor_mips;
         self.reflection_depth = reflection_depth;
         self.glass = glass;
+        for pass in 0..STAGE {
+            self.air[pass] = air_group(d, p, &frames[pass], field, &self.reflection_depth);
+        }
     }
     fn ensure_reflection(&mut self, d: &gpu::Device, p: &Pipelines, slot: usize) {
-        if self.reflection[slot].texture().width() == 1 {
+        if self.reflection[slot] == self.fallback {
             self.reflection[slot] =
                 target(d, self.rw, self.rh, pipeline::HDR, Tex::TEXTURE_BINDING)
                     .create_view(&Default::default());
@@ -1735,6 +1800,7 @@ pub struct Renderer {
     pipelines: Pipelines,
     lighting: LightingResources,
     light_depth: gpu::TextureView,
+    beam_shade: gpu::BindGroup,
     light_cameras: practicals::Cameras,
     valley_depth: gpu::TextureView,
     valley: [gpu::BindGroup; VIEWS],
@@ -1784,6 +1850,7 @@ impl Renderer {
         h: u32,
         quality: (u8, u8),
     ) -> Result<Self> {
+        let (w, h) = (w.max(1), h.max(1));
         let start = Instant::now();
         let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
             power_preference: gpu::PowerPreference::HighPerformance,
@@ -1804,16 +1871,21 @@ impl Renderer {
         } else {
             pipeline::OUTPUT
         };
+        let ray_features = rays::features(&adapter);
         let (d, q) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some(crate::GAME_TITLE),
             required_features: gpu_profile::features(&adapter)
-                | rays::features(&adapter)
+                | ray_features
                 | (adapter.features()
                     & (gpu::Features::TEXTURE_COMPRESSION_BC
                         | gpu::Features::RG11B10UFLOAT_RENDERABLE)),
             required_limits: rays::limits(&adapter),
             // SAFETY: ray queries are the only experimental feature asked for.
-            experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
+            experimental_features: if ray_features.is_empty() {
+                gpu::ExperimentalFeatures::disabled()
+            } else {
+                unsafe { gpu::ExperimentalFeatures::enabled() }
+            },
             ..Default::default()
         }))?;
         let sky = skylight::panorama(&d, &q);
@@ -1934,6 +2006,11 @@ impl Renderer {
             (&light_depth, &lighting.basin, None),
             ultra,
         );
+        let beam_shade = group(
+            &d,
+            &pipelines.shade,
+            &[TV(&light_depth), S(&lighting.shadow_filter)],
+        );
         let valley = lighting.groups(
             &d,
             &pipelines.common,
@@ -1995,7 +2072,11 @@ impl Renderer {
                 first = end;
             }
             cast.push(Model {
-                limbs: rays::limbs(&v, &i, &hues),
+                limbs: if rays::input(&d).is_empty() {
+                    vec![]
+                } else {
+                    rays::limbs(&v, &i, &hues)
+                },
                 seams,
                 joints: venue::Joints::new(&v),
                 grain_joints: venue::Joints::new(&cloud),
@@ -2051,6 +2132,7 @@ impl Renderer {
             pipelines,
             lighting,
             light_depth,
+            beam_shade,
             light_cameras,
             valley_depth,
             valley,
@@ -2095,6 +2177,9 @@ impl Renderer {
         self.shadows = shadows;
         let now_ultra = self.is_ultra();
         if was_ultra != now_ultra {
+            if let Some(scene) = &mut self.rays {
+                scene.drop_canvas();
+            }
             self.targets = Targets::new(
                 &self.device,
                 &self.pipelines,
@@ -2107,11 +2192,30 @@ impl Renderer {
             self.rebuild_shadows();
         } else {
             if refl_changed {
-                self.targets
-                    .set_reflections(&self.device, &self.pipelines, reflections);
+                self.targets.set_reflections(
+                    &self.device,
+                    &self.pipelines,
+                    &self.frame,
+                    &self.lighting.fields[0],
+                    reflections,
+                );
             }
+            let rays_dropped = self.reflections < 2
+                && self.rays.as_mut().is_some_and(rays::Rays::drop_canvas);
             if shad_changed {
                 self.rebuild_shadows();
+            } else if rays_dropped {
+                self.common = self.lighting.groups(
+                    &self.device,
+                    &self.pipelines.common,
+                    &self.frame,
+                    &self.skin,
+                    (&self.light_depth, &self.lighting.basin, None),
+                    now_ultra,
+                );
+            }
+            if refl_changed || shad_changed {
+                self.targets.temporal.reset();
             }
         }
     }
@@ -2129,6 +2233,11 @@ impl Renderer {
             Tex::TEXTURE_BINDING,
         )
         .create_view(&Default::default());
+        self.beam_shade = group(
+            &self.device,
+            &self.pipelines.shade,
+            &[TV(&self.light_depth), S(&self.lighting.shadow_filter)],
+        );
         self.valley_depth = target(
             &self.device,
             valley,
@@ -2160,8 +2269,21 @@ impl Renderer {
         self.horizon.resize_shadow(&self.device, valley);
     }
     pub fn resize(&mut self, w: u32, h: u32, surface: Option<&gpu::Surface>) -> Result<()> {
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
         let ultra = self.is_ultra();
         if self.targets.w != w || self.targets.h != h || self.targets.ultra != ultra {
+            if self.rays.as_mut().is_some_and(rays::Rays::drop_canvas) {
+                self.common = self.lighting.groups(
+                    &self.device,
+                    &self.pipelines.common,
+                    &self.frame,
+                    &self.skin,
+                    (&self.light_depth, &self.lighting.basin, None),
+                    ultra,
+                );
+            }
             self.targets = Targets::new(
                 &self.device,
                 &self.pipelines,
@@ -2345,7 +2467,7 @@ impl Renderer {
         let rebuilt = self
             .water
             .as_ref()
-            .is_none_or(|w| !w.fits(v.scene_id, l, drops));
+            .is_none_or(|w| !w.fits(v.scene_id, l, drops, self.live));
         if rebuilt {
             let actor = l.model();
             let a = &self.wardrobe.actors()[actor];
@@ -2460,10 +2582,14 @@ impl Renderer {
                 self.basin.size(),
             );
         }
+        let cut_flags = u32::from(v.dark)
+            | (u32::from(mezzanine != 0.) << 1)
+            | (u32::from(v.bend.bend[2] != 0.) << 2);
         let step = t.temporal.advance(
             vp,
             eye,
-            (v.scene_id, v.venue.seed),
+            grip * Vec3::NEG_Z,
+            (v.scene_id, v.venue.seed, cut_flags),
             v.lens_focus <= 0.,
             (t.w, t.h),
         );
@@ -2718,7 +2844,12 @@ impl Renderer {
         let mut palette = [[Mat4::IDENTITY; PALETTE]; CAST + VISITORS];
         let mut visible = Vec::with_capacity(CAST + v.visitors.len());
         let mut centers = [Vec3::ZERO; CAST + VISITORS];
-        self.echoes.begin(v.time);
+        let show_echoes = unreal > 0. && v.lens_focus <= 0.;
+        if show_echoes {
+            self.echoes.begin(v.time);
+        } else if v.lens_focus <= 0. {
+            self.echoes.clear();
+        }
         for (id, bones) in palette[..CAST].iter_mut().enumerate() {
             if !v.present[id] {
                 continue;
@@ -2738,8 +2869,10 @@ impl Renderer {
             let pose = self.wardrobe.sample(id, &m, v.time, v.show);
             *bones = pose.bones;
             v.accessorize(id, &pose, &self.cast[model_id(id)].seams);
-            self.echoes
-                .actor(id, &mut v, &pose, &self.cast[model_id(id)].surface);
+            if show_echoes {
+                self.echoes
+                    .actor(id, &mut v, &pose, &self.cast[model_id(id)].surface);
+            }
             visible.push(id);
         }
         debug_assert!(v.visitors.len() <= VISITORS);
@@ -2779,6 +2912,7 @@ impl Renderer {
         let mut posed = [None; CAST + VISITORS];
         let mut grain_posed = [None; CAST + VISITORS];
         let caught = flags.fabric[0] > 0.;
+        let show_grains = !v.dark && (unreal > 0. || v.flux.state[0] > 0.);
         for &id in &visible {
             let model = &self.cast[model_id(id)];
             posed[id] = if id == 0 {
@@ -2786,30 +2920,40 @@ impl Renderer {
             } else {
                 model.joints.posed(&palette[id])
             };
-            if !v.dark {
+            if show_grains {
                 grain_posed[id] = model.grain_joints.posed(&palette[id]);
             }
         }
-        self.echoes.finish(&mut v, unreal);
+        if show_echoes {
+            self.echoes.finish(&mut v, unreal);
+        }
         let people = CAST + v.visitors.len().min(VISITORS);
         q.write_buffer(&self.skin, 0, cast_slice(&palette[..people]));
         // Someone who was out of sight, or whose slot changed hands, has no
-        // last position to move from.
-        self.last_palette
-            .resize(CAST + VISITORS, [Mat4::ZERO; PALETTE]);
-        for (last, now) in self.last_palette.iter_mut().zip(&palette).take(people) {
-            if last[0].w_axis.distance_squared(now[0].w_axis) > 0.25 {
-                *last = *now;
+        // last position to move from. Cuts and photographs discard history.
+        if step.fresh >= 1. {
+            q.write_buffer(&self.skin, PALETTES, cast_slice(&palette[..people]));
+        } else {
+            self.last_palette
+                .resize(CAST + VISITORS, [Mat4::ZERO; PALETTE]);
+            for (last, now) in self.last_palette.iter_mut().zip(&palette).take(people) {
+                if last[0].w_axis.distance_squared(now[0].w_axis) > 0.25 {
+                    *last = *now;
+                }
             }
+            q.write_buffer(
+                &self.skin,
+                PALETTES,
+                cast_slice(&self.last_palette[..people]),
+            );
         }
-        q.write_buffer(
-            &self.skin,
-            PALETTES,
-            cast_slice(&self.last_palette[..people]),
-        );
-        self.last_palette.fill([Mat4::ZERO; PALETTE]);
-        for &id in &visible {
-            self.last_palette[id] = palette[id];
+        if v.lens_focus <= 0. {
+            self.last_palette
+                .resize(CAST + VISITORS, [Mat4::ZERO; PALETTE]);
+            self.last_palette.fill([Mat4::ZERO; PALETTE]);
+            for &id in &visible {
+                self.last_palette[id] = palette[id];
+            }
         }
         // Preserve suspended dream layers' moving meshes across layer swaps,
         // while still evicting retired movers in the active scene immediately.
@@ -2901,6 +3045,9 @@ impl Renderer {
                 visible.iter().flat_map(|&id| limbs(id)).chain(clear),
                 v.time,
             );
+            if !drawn {
+                t.temporal.reset();
+            }
             scene.light(q, (v.scene_id, v.venue.lamps_revision), &v.venue.lamps);
             if scene.fit(
                 d,
@@ -2926,9 +3073,17 @@ impl Renderer {
             views[i].contact = contact;
             q.write_buffer(&self.frame[i], 0, bytes_of(&views[i]));
         }
-        ensure!(v.points.len() <= 98304, "Particle budget exceeded");
         if !v.points.is_empty() {
-            q.write_buffer(&self.sparks, 0, cast_slice(&v.points));
+            let bytes = cast_slice(&v.points);
+            if bytes.len() as u64 > self.sparks.size() {
+                self.sparks = storage(
+                    d,
+                    "Afterglow",
+                    Use::VERTEX,
+                    bytes.len().next_power_of_two() as u64,
+                );
+            }
+            q.write_buffer(&self.sparks, 0, bytes);
         }
         let mut times = gpu_profile::Passes::new(self.gpu_profile.as_mut(), &mut cmd);
         if self.horizon.sea.is_some() {
@@ -3015,23 +3170,10 @@ impl Renderer {
             &mut times,
         );
         let standing = shafts.iter().filter(|s| s.lit()).count() as u32;
-        let shade = (standing > 0).then(|| {
-            group(
-                d,
-                &self.pipelines.shade,
-                &[TV(&self.light_depth), S(&self.lighting.shadow_filter)],
-            )
-        });
-        let haze = |r: &mut gpu::RenderPass, pass: usize, depth: &gpu::TextureView| {
-            let view = [
-                self.frame[pass].as_entire_binding(),
-                TV(&self.lighting.fields[0]),
-                TV(depth),
-            ];
-            let view = pipeline::group_from(d, &self.pipelines.air, &view, 3);
+        let haze = |r: &mut gpu::RenderPass, air: &gpu::BindGroup| {
             r.set_pipeline(&self.pipelines.beam_haze);
-            r.set_bind_group(0, &view, &[]);
-            r.set_bind_group(1, &shade, &[]);
+            r.set_bind_group(0, air, &[]);
+            r.set_bind_group(1, &self.beam_shade, &[]);
             r.draw(0..3, 0..1);
         };
         // Actor poses, shadows, afterimages and light selection above must still
@@ -3302,7 +3444,7 @@ impl Renderer {
                         } else {
                             gpu::LoadOp::Clear(1.)
                         },
-                        store: if !stage && !linked_air && shade.is_none() && !split_fx {
+                        store: if !stage && !linked_air && standing == 0 && !split_fx {
                             gpu::StoreOp::Discard
                         } else {
                             gpu::StoreOp::Store
@@ -3447,7 +3589,7 @@ impl Renderer {
                             load: gpu::LoadOp::Load,
                             store: if !stage
                                 && !linked_air
-                                && shade.is_none()
+                                && standing == 0
                                 && self.water.is_none()
                             {
                                 gpu::StoreOp::Discard
@@ -3545,7 +3687,7 @@ impl Renderer {
             // the sliver of air on the other side before reusing its depth
             // buffer. Additive blending preserves the film holdout. Beams
             // also hang in front of a looking glass and a polished floor.
-            if linked_air || (shade.is_some() && !stage) {
+            if linked_air || (standing > 0 && !stage) {
                 drop(r);
                 let mut dst = attachment(colour).unwrap();
                 dst.ops.load = gpu::LoadOp::Load;
@@ -3568,12 +3710,8 @@ impl Renderer {
                     air.set_bind_group(0, &t.linked_air[pass - STAGE - 1], &[]);
                     air.draw(0..3, 0..1);
                 }
-                if shade.is_some() {
-                    haze(
-                        &mut air,
-                        pass,
-                        if half { &t.reflection_depth } else { &t.depth },
-                    );
+                if standing > 0 {
+                    haze(&mut air, &t.air[pass]);
                 }
             } else {
                 drop(r);
@@ -3635,8 +3773,8 @@ impl Renderer {
             r.set_pipeline(&self.pipelines.optical[idx]);
             r.set_bind_group(0, &t.optical[idx % 2], &[]);
             r.draw(0..3, 0..1);
-            if idx == 2 && shade.is_some() {
-                haze(&mut r, STAGE, &t.depth);
+            if idx == 2 && standing > 0 {
+                haze(&mut r, &t.air[STAGE]);
             }
             // Match starLens() in optics.wgsl. The cross-screen pass already
             // binds both the quarter-size emulsion and the original HDR image.
@@ -3930,5 +4068,64 @@ mod tests {
             rows.iter().filter(|i| live_instance(i)).count() == 0,
             "hidden intact table instance must be excluded from GPU upload and culling groups"
         );
+    }
+
+    #[test]
+    fn one_by_one_ensure_reflection_allocates_once_and_does_not_leak_per_frame() {
+        let instance = gpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .unwrap();
+        let (d, _) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+            label: Some("tiny_targets"),
+            required_limits: gpu::Limits {
+                max_sampled_textures_per_shader_stage: 18,
+                ..Default::default()
+            },
+            ..Default::default()
+        }))
+        .unwrap();
+        let pipelines = Pipelines::new(&d, pipeline::OUTPUT);
+        let exposure = storage(&d, "Exposure", Use::UNIFORM, 48);
+        let frames =
+            std::array::from_fn(|_| storage(&d, "Camera", Use::UNIFORM, size_of::<Frame>() as u64));
+        let fields = volume::Fields::new(&d);
+        let mut targets = Targets::new(
+            &d,
+            &pipelines,
+            (1, 1),
+            (&exposure, &frames),
+            &fields.textures()[0],
+            2,
+            false,
+        );
+        assert_eq!((targets.rw, targets.rh), (1, 1));
+        assert!(targets.reflection[1] == targets.fallback);
+        targets.ensure_reflection(&d, &pipelines, 1);
+        let first = targets.reflection[1].clone();
+        assert!(first != targets.fallback);
+        // Previously checked width() == 1, which stayed true at rw == 1 and rebuilt every frame.
+        targets.ensure_reflection(&d, &pipelines, 1);
+        assert!(targets.reflection[1] == first);
+        // Changing reflection tier refreshes reflection_depth and air[0..STAGE] cleanly.
+        let field_view = fields.textures()[0].create_view(&Default::default());
+        targets.set_reflections(&d, &pipelines, &frames, &field_view, 1);
+        assert_eq!((targets.rw, targets.rh), (1, 1));
+    }
+
+    #[test]
+    fn hidden_mirror_produces_no_reflection_plane() {
+        let mut batch = Batch::default();
+        batch.put(
+            Shape::Recipe("mirror", 0, 1_f32.to_bits(), false),
+            Mat4::ZERO,
+            geometry::WHITE,
+        );
+        let plane = looking_glass(&batch, glam::vec3(0., 1.6, 5.), Mat4::IDENTITY, None);
+        assert!(plane.is_none(), "expected no plane, got {plane:?}");
     }
 }

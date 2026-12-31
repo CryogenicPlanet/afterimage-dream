@@ -73,13 +73,16 @@ impl Snowpack {
         if self.cover <= 0.08 {
             return;
         }
-        let shelter = self.shelter.clone().unwrap_or_default();
+        let fallback = reach::Shelter::default();
+        let shelter = self.shelter.as_ref().unwrap_or(&fallback);
         self.state
-            .record_step(0, player.0, player.1, self.cover, &shelter);
+            .record_step(0, player.0, player.1, self.cover, shelter);
         for (i, &(pos, yaw, active)) in guests.iter().enumerate() {
             if active {
                 self.state
-                    .record_step(i + 1, pos, yaw, self.cover, &shelter);
+                    .record_step(i + 1, pos, yaw, self.cover, shelter);
+            } else {
+                self.state.clear_track(i + 1);
             }
         }
     }
@@ -424,6 +427,7 @@ pub fn precipitation(
 }
 
 /// Distant swaying grey-blue rain curtains over the terrace, town and valley.
+#[allow(clippy::too_many_arguments)]
 fn emit_rain_veils(
     points: &mut Vec<LightPoint>,
     shower: &Shower,

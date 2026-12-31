@@ -222,7 +222,11 @@ fn gather(samples: &mut [Patch], colour: Vec3, depth: usize, out: &mut Vec<Emitt
 impl Design {
     pub fn new(batch: &Batch, key: Shape) -> Self {
         let asset = batch.source(key).unwrap();
-        let row = &batch.opaque[&key][0];
+        let rows = &batch.opaque[&key];
+        let row = rows
+            .iter()
+            .find(|r| super::live_instance(r))
+            .unwrap_or(&rows[0]);
         Self::from_asset(&asset, row)
     }
 
@@ -324,8 +328,15 @@ pub(super) fn lighting<'a>(
     let mut hi = -lo;
     for batch in [&v.venue.room, &v.foreground] {
         for &key in &batch.designs {
+            let Some(rows) = batch.opaque.get(&key) else {
+                continue;
+            };
+            let mut live = rows.iter().filter(|row| super::live_instance(row)).peekable();
+            if live.peek().is_none() {
+                continue;
+            }
             let model = design(key);
-            for row in &batch.opaque[&key] {
+            for row in live {
                 if let Some((a, b)) = model.footprint(row, v.bend) {
                     lo = lo.min(a);
                     hi = hi.max(b);
@@ -629,6 +640,32 @@ mod tests {
         assert_eq!(sample(&saved).len(), 2);
         g.rule("removeProp('Rail',0,-3)", 0).unwrap();
         assert!(g.view().venue.room.designs.is_empty());
+    }
+
+    #[test]
+    fn hidden_designs_skip_lookup_and_emit_no_lights_or_contact() {
+        let g = scene(
+            "craft('HiddenLamp',0,-3,[box('wood',[0,.1,0],[.45,.2,.45])]);
+            styleProp('HiddenLamp',0,-3,{color:0xFF2400,glow:2})",
+        );
+        let mut v = g.view().freeze();
+        let room = v.venue.to_mut();
+        for &key in &room.room.designs {
+            for row in room.room.opaque.get_mut(&key).unwrap() {
+                row.transform = Mat4::ZERO;
+            }
+        }
+        // Instances::upload skips keys with no live instances, so lighting()
+        // must not look them up in the uploaded mesh table or emit phantom light.
+        let (lights, contact) = lighting(
+            &v,
+            Vec3::ZERO,
+            Atlas::new(2),
+            |key| panic!("looked up hidden design {key:?}"),
+            |_| true,
+        );
+        assert!(lights.iter().all(|l| l.center == Vec4::ZERO));
+        assert_eq!(contact, Vec4::ZERO);
     }
 
     #[test]

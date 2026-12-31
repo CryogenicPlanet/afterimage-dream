@@ -7,7 +7,8 @@ pub const CYCLE: u32 = 16;
 struct Past {
     vp: Mat4,
     eye: Vec3,
-    world: (u32, u32),
+    forward: Vec3,
+    world: (u32, u32, u32),
 }
 #[derive(Default)]
 pub(super) struct Temporal {
@@ -38,29 +39,41 @@ fn halton(mut i: u32, base: u32) -> f32 {
 }
 
 impl Temporal {
-    /// `world` names the room and its seed. A photograph is not `live`, and
-    /// neither reads nor leaves a history.
+    pub fn reset(&mut self) {
+        self.last = None;
+        self.run = 0;
+    }
+
+    /// `world` names the room, its seed, and discrete lighting/geometry cut flags.
+    /// A photograph is not `live`, and neither reads nor leaves a history.
     pub fn advance(
         &mut self,
         vp: Mat4,
         eye: Vec3,
-        world: (u32, u32),
+        forward: Vec3,
+        world: (u32, u32, u32),
         live: bool,
         size: (u32, u32),
     ) -> Sample {
-        let past = self
-            .last
-            .take()
-            .filter(|p| live && p.world == world && p.eye.distance_squared(eye) < 1.);
+        let past = self.last.take().filter(|p| {
+            live && p.world == world
+                && p.eye.distance_squared(eye) < 1.
+                && p.forward.dot(forward) > 0.5
+        });
         self.run = if past.is_some() { self.run + 1 } else { 0 };
         self.index = self.index.wrapping_add(1);
         let i = self.index % CYCLE + 1;
         let jitter = Vec2::new(halton(i, 2) - 0.5, halton(i, 3) - 0.5) * 2.
-            / Vec2::new(size.0 as f32, size.1 as f32);
+            / Vec2::new(size.0.max(1) as f32, size.1.max(1) as f32);
         let travelled = past.as_ref().map_or(0., |p| p.eye.distance(eye));
         let before = past.map_or(vp, |p| p.vp);
         if live {
-            self.last = Some(Past { vp, eye, world });
+            self.last = Some(Past {
+                vp,
+                eye,
+                forward,
+                world,
+            });
         }
         Sample {
             jitter,
@@ -88,24 +101,53 @@ mod tests {
         let mut t = Temporal::default();
         let mut mean = Vec2::ZERO;
         for n in 0..CYCLE {
-            let s = t.advance(Mat4::IDENTITY, Vec3::ZERO, (0, 1), true, (200, 100));
+            let s = t.advance(
+                Mat4::IDENTITY,
+                Vec3::ZERO,
+                Vec3::NEG_Z,
+                (0, 1, 0),
+                true,
+                (200, 100),
+            );
             let px = s.jitter * Vec2::new(100., 50.);
             assert!(px.abs().max_element() <= 0.5);
             assert_eq!(s.fresh, 1. / (n + 1) as f32);
             mean += px / CYCLE as f32;
         }
         assert!(mean.length() < 0.05, "{mean}");
-        for (eye, world, live) in [
-            (Vec3::X * 2., (0, 1), true),
-            (Vec3::X * 2., (3, 1), true),
-            (Vec3::X * 2., (3, 1), false),
-            (Vec3::X * 2., (3, 1), true),
+        for (eye, forward, world, live) in [
+            (Vec3::X * 2., Vec3::NEG_Z, (0, 1, 0), true),
+            (Vec3::X * 2., Vec3::Z, (0, 1, 0), true),
+            (Vec3::X * 2., Vec3::Z, (3, 1, 0), true),
+            (Vec3::X * 2., Vec3::Z, (3, 1, 1), true),
+            (Vec3::X * 2., Vec3::Z, (3, 1, 1), false),
+            (Vec3::X * 2., Vec3::Z, (3, 1, 1), true),
         ] {
-            let s = t.advance(Mat4::IDENTITY, eye, world, live, (200, 100));
+            let s = t.advance(Mat4::IDENTITY, eye, forward, world, live, (200, 100));
             assert_eq!(s.fresh, 1.);
         }
-        let s = t.advance(Mat4::IDENTITY, Vec3::X * 2., (3, 1), true, (200, 100));
+        // Small turn keeps history; explicit reset discards it.
+        let turned = Vec3::new(0.3, 0., 1.).normalize();
+        let s = t.advance(
+            Mat4::IDENTITY,
+            Vec3::X * 2.,
+            turned,
+            (3, 1, 1),
+            true,
+            (200, 100),
+        );
         assert_eq!(s.fresh, 0.5);
+        t.reset();
+        let after_reset = t.advance(
+            Mat4::IDENTITY,
+            Vec3::X * 2.,
+            turned,
+            (3, 1, 1),
+            true,
+            (0, 0),
+        );
+        assert_eq!(after_reset.fresh, 1.);
+        assert!(after_reset.jitter.is_finite());
     }
 
     #[test]

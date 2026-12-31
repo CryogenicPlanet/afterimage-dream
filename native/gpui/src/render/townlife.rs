@@ -361,6 +361,7 @@ fn clear_lane(vista: &Vista, p: Vec2, across: Vec2, half_w: f32) -> Option<f32> 
 /// Trace smooth continuous polylines along the north quay at a preferred inland
 /// bank distance (in metres from the water edge), nudging smoothly around lamps,
 /// planters, benches and bridge approaches.
+#[allow(clippy::too_many_arguments)]
 fn trace_quay_segments(
     vista: &Vista,
     recipe: &Landscape,
@@ -478,7 +479,8 @@ impl<'a> PanoramaGround<'a> {
         let n = self.axis.len();
         let slot = |x: f32| {
             let i = self.axis.partition_point(|&a| a <= x).clamp(1, n - 1) - 1;
-            let t = (x - self.axis[i]) / (self.axis[i + 1] - self.axis[i]);
+            let span = (self.axis[i + 1] - self.axis[i]).max(1e-6);
+            let t = (x - self.axis[i]) / span;
             (i, t.clamp(0.0, 1.0))
         };
         let ((i, x), (j, z)) = (slot(p.x), slot(p.y));
@@ -565,6 +567,7 @@ fn survey(
     plan
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_shadow(
     plan: &mut Plan,
     c0: [f32; 4],
@@ -831,11 +834,12 @@ fn populate_people(
                     // Couple walking side by side
                     let umb_a = rnd(seed, k + 11) < 0.38;
                     let umb_b = !umb_a && rnd(seed, k + 12) < 0.12;
+                    let pad = 0.2_f32.min(span.length * 0.5);
                     spawn_walker(plan, span, s0, -0.32, speed, ping_pong, umb_a, k);
                     spawn_walker(
                         plan,
                         span,
-                        (s0 + 0.14).clamp(0.2, span.length - 0.2),
+                        (s0 + 0.14).clamp(pad, span.length - pad),
                         0.32,
                         speed,
                         ping_pong,
@@ -847,11 +851,12 @@ fn populate_people(
                 } else if r_group < 0.56 && g_idx + 2 < share {
                     // Small lively group of 3 strolling together
                     let umb = rnd(seed, k + 11) < 0.40;
+                    let pad = 0.2_f32.min(span.length * 0.5);
                     spawn_walker(plan, span, s0, -0.34, speed, ping_pong, umb, k);
                     spawn_walker(
                         plan,
                         span,
-                        (s0 + 0.22).clamp(0.2, span.length - 0.2),
+                        (s0 + 0.22).clamp(pad, span.length - pad),
                         0.30,
                         speed,
                         ping_pong,
@@ -861,7 +866,7 @@ fn populate_people(
                     spawn_walker(
                         plan,
                         span,
-                        (s0 - 0.65).clamp(0.2, span.length - 0.2),
+                        (s0 - 0.65).clamp(pad, span.length - pad),
                         0.06,
                         speed,
                         ping_pong,
@@ -894,11 +899,12 @@ fn populate_people(
         // One couple with umbrella + one solo walker strolling across each bridge.
         let s_pair = (0.34 + 0.26 * rnd(seed, k)) * span.length;
         let speed = if rnd(seed, k + 1) > 0.5 { 1.08 } else { -1.08 };
+        let pad = 0.2_f32.min(span.length * 0.5);
         spawn_walker(plan, span, s_pair, -0.34, speed, true, true, k + 2);
         spawn_walker(
             plan,
             span,
-            (s_pair + 0.16).clamp(0.2, span.length - 0.2),
+            (s_pair + 0.16).clamp(pad, span.length - pad),
             0.34,
             speed,
             true,
@@ -1479,5 +1485,20 @@ mod tests {
         let (site, vista, land) = hotel_vista(1737324, &spec);
         let plan = survey(&vista, &land, &spec, site, 1737324);
         assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn duplicate_ground_axis_does_not_produce_nan() {
+        let verts = [1.0, 2.0, 3.0, 4.0].map(|y| dream_scenery::Vertex {
+            position: [0.0, y, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0, 0.0],
+        });
+        let g = PanoramaGround {
+            axis: vec![0.0, 0.0],
+            verts: &verts,
+        };
+        let h = g.at(Vec2::ZERO);
+        assert!(h.is_finite(), "height should be finite, got {h}");
     }
 }

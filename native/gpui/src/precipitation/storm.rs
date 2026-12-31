@@ -333,6 +333,14 @@ impl WeatherState {
         }
     }
 
+    /// Drop a walker's previous snow position when they leave or disappear so
+    /// reappearing elsewhere does not stamp a teleport footprint.
+    pub fn clear_track(&mut self, slot: usize) {
+        if let Some(track) = self.tracks.get_mut(slot) {
+            track.valid = false;
+        }
+    }
+
     /// Record outdoor footsteps into settled snow for the player (slot 0) and
     /// walking guests (slots 1..).
     pub fn record_step(
@@ -484,5 +492,21 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.frame(&dry, 0.0, 0.0), StormFrame::default());
+    }
+
+    #[test]
+    fn removed_guest_clears_snow_track_and_does_not_stamp_on_reentry() {
+        let mut s = WeatherState::default();
+        let mut shelter = Shelter::default();
+        shelter.uncovered = Some([-20.0, -20.0, 20.0, 20.0]);
+        let dry = Shower::default();
+        s.record_step(1, vec2(0.0, -12.0), 0.0, 0.6, &shelter);
+        s.clear_track(1);
+        // Reappearing 6 m away must only re-anchor, never stamp a teleport print.
+        s.record_step(1, vec2(6.0, -12.0), 0.0, 0.6, &shelter);
+        assert_eq!(s.frame(&dry, 0.0, 0.0).prints[0][3], 0.0);
+        // Normal walking from the new anchor stamps as expected.
+        s.record_step(1, vec2(6.6, -12.0), 0.0, 0.6, &shelter);
+        assert!(s.frame(&dry, 0.0, 0.0).prints[0][3] > 0.2);
     }
 }

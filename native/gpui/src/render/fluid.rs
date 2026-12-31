@@ -143,6 +143,9 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
         }
         offset = end;
     }
+    if triangles.is_empty() {
+        return (vec![], 0.);
+    }
     let mut out: Vec<Target> = (0..n as usize)
         .into_par_iter()
         .map(|i| {
@@ -515,13 +518,18 @@ impl Fluid {
         }
     }
 
-    pub(super) fn fits(&self, scene: u32, l: &Liquid, drops: u32) -> bool {
+    pub(super) fn fits(&self, scene: u32, l: &Liquid, drops: u32, live: bool) -> bool {
         let same = l.beat(l.tick).is_none_or(|b| match b.form {
             Form::Figure(who) => model_id(who) == self.figure.actor,
             _ => true,
         });
-        same && (self.drops == drops
-            || ((self.scene, self.run) == (scene, l.run) && l.tick > l.beats.len() as u32))
+        same && keep_run_budget(
+            (self.scene, self.run) == (scene, l.run),
+            self.drops == drops,
+            l.tick,
+            l.beats.len(),
+            live,
+        )
     }
 
     /// Catch up with the dream. A live view gives up after a few ticks rather
@@ -748,12 +756,10 @@ impl Fluid {
     /// Match the picture, which shows people between their last two steps.
     pub(super) fn focus(&self, d: &gpu::Device, q: &gpu::Queue, l: &Liquid, fraction: f32) {
         let up = Mat4::from_translation(l.site);
-        let bones: Vec<Mat4> = (0..PALETTE)
-            .map(|i| {
-                let (a, b) = (self.palette[0][i], self.palette[1][i]);
-                up * (a * (1. - fraction) + b * fraction)
-            })
-            .collect();
+        let bones: [Mat4; PALETTE] = std::array::from_fn(|i| {
+            let (a, b) = (self.palette[0][i], self.palette[1][i]);
+            up * (a * (1. - fraction) + b * fraction)
+        });
         q.write_buffer(&self.draw.pose, 0, cast_slice(&bones));
         let now = l.beat(l.tick);
         let (held, soft) = match now.map(|b| b.form) {
@@ -1468,26 +1474,16 @@ impl Draw {
             r.set_bind_group(0, finer, &[]);
             r.draw(0..3, 0..1);
         }
+        let near = [to(&s.raw, Some(1000.)), to(&s.skin, Some(0.))];
+        let far = [to(&s.far, Some(1000.))];
         for (back, name, colours, buffer, start) in [
-            (
-                0,
-                "water_near",
-                vec![to(&s.raw, Some(1000.)), to(&s.skin, Some(0.))],
-                &s.zbuffer,
-                1.,
-            ),
-            (
-                1,
-                "water_far",
-                vec![to(&s.far, Some(1000.))],
-                &s.far_buffer,
-                0.,
-            ),
+            (0, "water_near", &near[..], &s.zbuffer, 1.),
+            (1, "water_far", &far[..], &s.far_buffer, 0.),
         ] {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some(name),
                 timestamp_writes: times.render(name),
-                color_attachments: &colours,
+                color_attachments: colours,
                 depth_stencil_attachment: z(
                     buffer,
                     gpu::LoadOp::Clear(start),
@@ -1559,5 +1555,56 @@ impl Draw {
         r.set_bind_group(1, &s.water, &[]);
         r.set_bind_group(2, &s.laid, &[]);
         r.draw(0..3, 0..1);
+    }
+}
+
+/// Live play caps catch-up to three ticks, so rebuilding the solver mid-run on
+/// a quality change would skip past every drop's birth window. Keep the active
+/// run in live play and only rebuild when a still can replay from tick zero.
+fn keep_run_budget(
+    same_run: bool,
+    same_drops: bool,
+    tick: u32,
+    remembered: usize,
+    live: bool,
+) -> bool {
+    same_drops || (same_run && (live || tick > remembered as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_costume_places_returns_empty_without_panicking() {
+        let (targets, volume) = places(&[], &[], &[], 64);
+        assert!(targets.is_empty());
+        assert_eq!(volume, 0.);
+
+        let eye_only = [Part {
+            kind: "eye".into(),
+            indices: 3,
+            albedo: String::new(),
+            normal: None,
+        }];
+        let v = SkinVertex {
+            pos: [0.; 3],
+            normal: [0., 1., 0.],
+            uv: [0.; 2],
+            weights: [1., 0., 0., 0.],
+            joints: [0; 4],
+            open: [0; 4],
+        };
+        let (targets, volume) = places(&[v, v, v], &[0, 1, 2], &eye_only, 64);
+        assert!(targets.is_empty());
+        assert_eq!(volume, 0.);
+    }
+
+    #[test]
+    fn live_quality_change_keeps_active_fluid_run_while_offline_still_rebuilds() {
+        assert!(keep_run_budget(true, false, 180, 180, true));
+        assert!(!keep_run_budget(true, false, 180, 180, false));
+        assert!(keep_run_budget(true, false, 1600, 1500, false));
+        assert!(!keep_run_budget(false, false, 180, 180, true));
     }
 }

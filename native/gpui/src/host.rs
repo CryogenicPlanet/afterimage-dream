@@ -775,7 +775,7 @@ impl Render for Host {
             match display.draw(window, paced, live, stamp, || {
                 let mut view = g.view();
                 if show_invitation {
-                    invitation::frame(g, &mut view, width / height);
+                    invitation::frame(g, &mut view, width / height.max(1.));
                 } else {
                     view.camera = cam;
                 }
