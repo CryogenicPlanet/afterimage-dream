@@ -1144,7 +1144,6 @@ struct Targets {
     post: gpu::BindGroup,
     optical: [gpu::BindGroup; 2],
     optical_halo: gpu::BindGroup,
-    linked_air: [gpu::BindGroup; VIEWS - STAGE - 1],
     diffusion: [gpu::TextureView; 4],
     glow_blur: gpu::TextureView,
     halo_blur: gpu::TextureView,
@@ -1402,9 +1401,6 @@ impl Targets {
             &hdr,
             &fallback,
         );
-        let linked_air = std::array::from_fn(|i| {
-            lens(STAGE + 1 + i, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback)
-        });
         let post = lens(
             STAGE,
             &hdr,
@@ -1447,7 +1443,6 @@ impl Targets {
             post,
             optical,
             optical_halo,
-            linked_air,
             memory,
             afterimage,
             samples: mw * mh,
@@ -1759,7 +1754,6 @@ pub struct Renderer {
     cast: Vec<Model>,
     rays: Option<rays::Rays>,
     tears: [Tear; CAST],
-    lights: [Option<(gpu::Buffer, venue::LightField)>; 3],
     echoes: crate::effects::Echoes,
     sparks: gpu::Buffer,
     pub description: String,
@@ -2075,7 +2069,6 @@ impl Renderer {
             cast,
             rays,
             tears: [Tear::default(); CAST],
-            lights: [const { None }; 3],
             echoes: Default::default(),
             sparks,
             description,
@@ -2264,28 +2257,7 @@ impl Renderer {
         image::RgbaImage::from_raw(t.w, t.h, bytes).context("Invalid capture stride")
     }
 
-    fn prism_field(d: &gpu::Device, shell: usize) -> (gpu::Buffer, venue::LightField) {
-        let mut field = match shell {
-            0 => crate::effects::field(),
-            1 => {
-                let mut pts = Vec::with_capacity(135_000);
-                crate::effects::spectrum(&mut pts, false);
-                pts
-            }
-            _ => {
-                let mut pts = Vec::with_capacity(100_000);
-                crate::effects::spectrum(&mut pts, true);
-                pts
-            }
-        };
-        let n = field.len() as u32;
-        let spans = [0..n, 0..0, 0..0];
-        let lf = venue::LightField::build(&mut field, spans);
-        let buf = init(d, "Prism", Use::VERTEX, cast_slice(&field));
-        (buf, lf)
-    }
-
-    fn prepare_scene(&mut self, v: &View, light_shell: Option<usize>) {
+    fn prepare_scene(&mut self, v: &View) {
         let d = &self.device;
         let q = &self.queue;
         let key = RoomKey {
@@ -2305,17 +2277,15 @@ impl Renderer {
         if relight && let Some(probe) = &mut self.probe {
             probe.refresh();
         }
-        let missing = light_shell.filter(|&i| self.lights[i].is_none());
         let mut room = || {
             self.room_cache
                 .prepare(d, q, key, v, &mut self.room, &mut self.meshes)
         };
-        if !relight && missing.is_none() && pending.is_none() {
+        if !relight && pending.is_none() {
             room();
             return;
         }
         let bake = relight.then(|| self.fields.prepare(q, &v.venue));
-        let lights = &mut self.lights;
         // Borrow the survey without sending its Rc to another thread. Finish
         // all independent uploads before flags, shadows or afterimages read them.
         rayon::in_place_scope(|scope| {
@@ -2324,9 +2294,6 @@ impl Renderer {
             }
             if let Some(bake) = bake {
                 scope.spawn(move |_| bake());
-            }
-            if let Some(shell) = missing {
-                scope.spawn(move |_| lights[shell] = Some(Self::prism_field(d, shell)));
             }
             room();
         });
@@ -2395,18 +2362,7 @@ impl Renderer {
         } else {
             0.
         };
-        let light_shell = if !v.dark && mezzanine == 0. {
-            use dream_layers::SceneStyle;
-            match v.room_style {
-                None => Some(0usize),
-                Some(SceneStyle::Rail) => Some(1),
-                Some(SceneStyle::Conservatory) => Some(2),
-                Some(SceneStyle::Pavilion) => None,
-            }
-        } else {
-            None
-        };
-        self.prepare_scene(&v, light_shell);
+        self.prepare_scene(&v);
         self.prepare_water(&v)?;
         let t = &mut self.targets;
         let d = &self.device;
@@ -2492,13 +2448,10 @@ impl Renderer {
             v.returning,
         );
         let past = trail.past.unwrap_or(current);
-        // An ordinary night is photographed plainly. A dive, a hunt or an
-        // authored lens lets the colours split and the scaffolding show.
+        // An ordinary night is photographed plainly. A dive or a hunt lets the
+        // colours split; mounting a camera lens stays purely optical.
         let Lens { prism, stars, .. } = v.environment.lens;
-        let unreal = ((v.tension - 0.5) * 0.9)
-            .max(v.transition)
-            .max(prism - 0.95)
-            .clamp(0., 1.);
+        let unreal = ((v.tension - 0.5) * 0.9).max(v.transition).clamp(0., 1.);
         let (prism, stars) = (prism.max(unreal), stars.max(0.8 * unreal));
         let elapsed = (v.flux.state[2] - t.read_at).clamp(0., 0.25);
         t.read_at = v.flux.state[2];
@@ -3111,7 +3064,6 @@ impl Renderer {
             };
             let stage = pass == STAGE;
             let half = pass < STAGE;
-            let linked_air = pass > STAGE && !v.dark && flags.scene[0] == 0. && prism > 0.;
             let colour = match pass {
                 0 => &t.floor_mip0,
                 1..STAGE => &t.reflection[pass],
@@ -3302,7 +3254,7 @@ impl Renderer {
                         } else {
                             gpu::LoadOp::Clear(1.)
                         },
-                        store: if !stage && !linked_air && shade.is_none() && !split_fx {
+                        store: if !stage && shade.is_none() && !split_fx {
                             gpu::StoreOp::Discard
                         } else {
                             gpu::StoreOp::Store
@@ -3445,11 +3397,7 @@ impl Renderer {
                         view: if half { &t.reflection_depth } else { &t.depth },
                         depth_ops: Some(gpu::Operations {
                             load: gpu::LoadOp::Load,
-                            store: if !stage
-                                && !linked_air
-                                && shade.is_none()
-                                && self.water.is_none()
-                            {
+                            store: if !stage && shade.is_none() && self.water.is_none() {
                                 gpu::StoreOp::Discard
                             } else {
                                 gpu::StoreOp::Store
@@ -3520,15 +3468,8 @@ impl Renderer {
                     }
                 }
             }
-            r.set_pipeline(&self.pipelines.particles);
-            if (unreal > 0. || v.flux.state[0] > 0.)
-                && let Some(shell) = light_shell
-                && let Some((ref buf, ref lf)) = self.lights[shell]
-            {
-                r.set_vertex_buffer(0, buf.slice(..));
-                lf.visible(0, &frustum, |span| r.draw(0..6, span));
-            }
             if !v.points.is_empty() {
+                r.set_pipeline(&self.pipelines.particles);
                 r.set_vertex_buffer(0, self.sparks.slice(..));
                 r.draw(0..6, 0..v.points.len() as u32);
             }
@@ -3541,11 +3482,9 @@ impl Renderer {
                 r.set_bind_group(0, &t.afterimage, &[]);
                 r.draw(0..6, 0..t.samples);
             }
-            // The final emulsion sees only the threshold's depth. Expose
-            // the sliver of air on the other side before reusing its depth
-            // buffer. Additive blending preserves the film holdout. Beams
-            // also hang in front of a looking glass and a polished floor.
-            if linked_air || (shade.is_some() && !stage) {
+            // Beams also hang in front of a looking glass, portal and polished
+            // floor. Expose them before reusing this pass's depth buffer.
+            if shade.is_some() && !stage {
                 drop(r);
                 let mut dst = attachment(colour).unwrap();
                 dst.ops.load = gpu::LoadOp::Load;
@@ -3563,18 +3502,11 @@ impl Renderer {
                 });
                 let [x, y, w, h] = window.unwrap();
                 air.set_scissor_rect(x, y, w, h);
-                if linked_air {
-                    air.set_pipeline(&self.pipelines.linked_air);
-                    air.set_bind_group(0, &t.linked_air[pass - STAGE - 1], &[]);
-                    air.draw(0..3, 0..1);
-                }
-                if shade.is_some() {
-                    haze(
-                        &mut air,
-                        pass,
-                        if half { &t.reflection_depth } else { &t.depth },
-                    );
-                }
+                haze(
+                    &mut air,
+                    pass,
+                    if half { &t.reflection_depth } else { &t.depth },
+                );
             } else {
                 drop(r);
             }
@@ -3638,15 +3570,9 @@ impl Renderer {
             if idx == 2 && shade.is_some() {
                 haze(&mut r, STAGE, &t.depth);
             }
-            // Match starLens() in optics.wgsl. The cross-screen pass already
+            // Match starLens() in optics.wgsl. The diffraction pass already
             // binds both the quarter-size emulsion and the original HDR image.
-            if idx == 3
-                && !v.dark
-                && v.lens_focus <= 0.
-                && stars > 0.
-                && prism > 0.
-                && (prism > 1. || v.bend.bend[3].abs() > 1.)
-            {
+            if idx == 3 && !v.dark && v.lens_focus <= 0. && stars > 0. {
                 let source = t.diffusion[0].texture();
                 r.set_pipeline(&self.pipelines.starburst);
                 r.draw(0..3, 0..source.width() * source.height());
