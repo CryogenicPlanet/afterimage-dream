@@ -800,10 +800,13 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     }
     let g=1.-facing;
     let fresnel=g*g*g;
-    let coat=(.021+.22*polish*polish+.17*film+fresnel*(.095+select(.35,.42,ultra_tier())*polish))
+    var coat=(.021+.22*polish*polish+.17*film+fresnel*(.095+select(.35,.42,ultra_tier())*polish))
             *(1.-.83*recess)*(1.-.93*snow);
+    let edge_shadow=carpet_marble_shadow(v.p,pixel);
+    let floor_lit=lit*edge_shadow.x;
+    coat*=edge_shadow.y;
     let light=dot(image,vec3f(.24,.64,.12));
-    return vec4f(lit*(1.-coat*.84)+image*coat/(1.+light*.066),1.);
+    return vec4f(floor_lit*(1.-coat*.84)+image*coat/(1.+light*.066),1.);
 }
 
 // A flat, pale sheet of guest glass is a window, not a thick casting. Curved
@@ -1179,7 +1182,6 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         let slopes=textureSampleLevel(waves,tiles,vec2f(p.x,(p.y+tier)/3.),0,0.).xy-.502;
         n=normalize(n+vec3f(slopes.x,0.,slopes.y)*1.38);
     }
-    if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
     return roomFinish(v,n,base,style,outside,max(length(dp),length(dq)),false);
 }
 
@@ -1198,9 +1200,19 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
     var base=pigment;
     var surface=v;
     var sheen=vec3f(0.);
+    var cavity_shade=1.;
     var worked=false;
     var clarity=0.;
     var window=vec4f(0.);
+    if style==3u && !optical {
+        let drape=velvet_drapery(v,base,n,coarse(pixel));
+        base=drape.pigment;
+        n=drape.n;
+        surface.params.x=drape.rough;
+        surface.params.y=drape.metal;
+        sheen+=drape.sheen;
+        cavity_shade=drape.shade;
+    }
     if style>=100u {
         let id=style-100u;
         // Keep the grain, wear and room reflections of a crafted piece
@@ -1252,20 +1264,32 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             sheen=living.through;
             surface.tint.a*=living.cover;
         }else if !optical {
-            if id==45u {base=painting(v.uv,pixel);}
-            else {base=surface_tint(id,v.local,v.uv,base);}
             if (id==7u || id==8u) && n.y>.6 {
-                let wool=pile(v,base,n,id==8u,coarse(pixel));
+                let wool=axminster_carpet(v,base,n,id==8u,coarse(pixel));
                 base=wool.pigment;
                 n=wool.n;
                 surface.params.x=wool.rough;
                 surface.params.y=wool.metal;
-            }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
-                let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),coarse(pixel));
-                base=used.pigment;
-                n=used.n;
-                surface.params.x=used.rough;
-                surface.params.y=used.metal;
+                sheen+=wool.sheen;
+                cavity_shade=wool.shade;
+            }else if id==2u && v.p.y<.032 && (abs(v.params.x-.71)<.015 || abs(v.params.x-.82)<.015) {
+                let edge_trim=carpet_selvedge(v,base,n,coarse(pixel));
+                base=edge_trim.pigment;
+                n=edge_trim.n;
+                surface.params.x=edge_trim.rough;
+                surface.params.y=edge_trim.metal;
+                sheen+=edge_trim.sheen;
+                cavity_shade=edge_trim.shade;
+            }else {
+                if id==45u {base=painting(v.uv,pixel);}
+                else {base=surface_tint(id,v.local,v.uv,base);}
+                if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
+                    let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),coarse(pixel));
+                    base=used.pigment;
+                    n=used.n;
+                    surface.params.x=used.rough;
+                    surface.params.y=used.metal;
+                }
             }
         }
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
@@ -1283,7 +1307,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             sheen+=sc.shine;
         }
     }
-    var lit=vec4f(radiance(surface,n,base,false,worked)+sheen,surface.tint.a);
+    var lit=vec4f(radiance(surface,n,base,false,worked)*cavity_shade+sheen,surface.tint.a);
     let view_w=normalize(f.eye_time.xyz-v.p);
     if glass_pane {lit=window_rain_glass(v,n,view_w,base,lit,pixel);}
     if style>=100u {
@@ -1619,3 +1643,4 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     }
     return vec4f(v.color*exp(-3.1*d),1.);
 }
+
