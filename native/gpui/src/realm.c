@@ -18,6 +18,9 @@
 
 #ifdef __APPLE__
 static const uint64_t CPU_BUDGET_NS = 20000000ull;
+#elif defined(_WIN32)
+// MSVC compiles QuickJS without computed-goto dispatch (DIRECT_DISPATCH=0).
+static const uint64_t CPU_BUDGET_NS = 80000000ull;
 #else
 // Other hosts vary more in single-thread speed.
 static const uint64_t CPU_BUDGET_NS = 60000000ull;
@@ -27,6 +30,9 @@ static const uint64_t WALL_CEILING_NS = 5000000000ull;
 typedef struct {
     uint64_t elapsed, work;
     bool has_work;
+#ifdef _WIN32
+    uint64_t min_wall;
+#endif
 } Budget;
 
 #ifdef _WIN32
@@ -65,14 +71,27 @@ static int interrupt(JSContext *ctx, void *opaque) {
     (void) ctx;
     const Budget *budget = opaque;
     uint64_t now;
-    if (budget->has_work &&
-        (!thread_cpu_ns(&now) || now >= budget->work)) {
-        return 1;
-    }
-    if (!monotonic_ns(&now) || now >= budget->elapsed) {
-        return 1;
-    }
-    return 0;
+    if (!monotonic_ns(&now) || now >= budget->elapsed) return 1;
+#ifdef _WIN32
+    // Windows GetThreadTimes() updates in coarse ~15.625 ms OS clock quanta
+    // (independently for kernel and user time), so a short call straddling a
+    // tick boundary can report +15.6..31.25 ms after <2 ms of real work. A
+    // single thread can never consume more CPU time than elapsed wall time.
+    if (now < budget->min_wall) return 0;
+#endif
+    return budget->has_work && (!thread_cpu_ns(&now) || now >= budget->work);
+}
+
+static bool start_rule_budget(Budget *budget) {
+    uint64_t wall_now = 0, cpu_now = 0;
+    if (!monotonic_ns(&wall_now)) return false;
+    budget->has_work = thread_cpu_ns(&cpu_now);
+    budget->work = cpu_now + CPU_BUDGET_NS;
+    budget->elapsed = wall_now + (budget->has_work ? WALL_CEILING_NS : CPU_BUDGET_NS);
+#ifdef _WIN32
+    budget->min_wall = wall_now + CPU_BUDGET_NS;
+#endif
+    return true;
 }
 
 enum { EVAL_STRICT = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT };
@@ -113,6 +132,7 @@ typedef const char *(*VowsMotionLoader)(
 typedef struct {
     VowsMotionLoader loader;
     const void *userdata;
+    Budget *budget;
 } MotionLoader;
 
 static JSValue js_load_motion(JSContext *ctx, JSValueConst this_val,
@@ -127,11 +147,21 @@ static JSValue js_load_motion(JSContext *ctx, JSValueConst this_val,
         return JS_EXCEPTION;
     if (kind != 0 && kind != 1)
         return JS_ThrowRangeError(ctx, "Invalid motion field");
+    // Hydrating already-validated geometry from the snapshot moved here from
+    // Realm::new/snapshot setup so untouched motions stay cheap. Each field
+    // hydrates at most once, so exclude that host setup from the rule's own
+    // 20 ms CPU budget while keeping the wall ceiling and heap limit active.
+    uint64_t cpu_before = 0, cpu_after = 0;
+    bool pause = ml->budget && ml->budget->has_work &&
+                 thread_cpu_ns(&cpu_before);
     size_t len = 0;
     const char *json = ml->loader(ml->userdata, handle, kind, &len);
-    if (!json)
-        return JS_ThrowRangeError(ctx, "Unknown motion handle");
-    return JS_ParseJSON(ctx, json, len, "<motion>");
+    JSValue val = json
+        ? JS_ParseJSON(ctx, json, len, "<motion>")
+        : JS_ThrowRangeError(ctx, "Unknown motion handle");
+    if (pause && thread_cpu_ns(&cpu_after) && cpu_after > cpu_before)
+        ml->budget->work += cpu_after - cpu_before;
+    return val;
 }
 
 static void delete_global(JSContext *ctx, JSValueConst global, const char *name) {
@@ -145,7 +175,7 @@ static void delete_global(JSContext *ctx, JSValueConst global, const char *name)
 static JSValue run(JSContext *ctx, const char *source, size_t len,
                    const uint8_t *library, size_t library_len,
                    const char *snapshot, size_t snapshot_len,
-                   VowsMotionLoader loader, int mode) {
+                   VowsMotionLoader loader, int mode, Budget *budget) {
     JSValue hooks = JS_UNDEFINED;
     if (library) {
         // Read before the snapshot or native bindings intern any names so
@@ -180,6 +210,12 @@ static JSValue run(JSContext *ctx, const char *source, size_t len,
         delete_global(ctx, global, "__vowsOriginSpecs");
         delete_global(ctx, global, "__vowsInit");
         JS_FreeValue(ctx, global);
+    }
+    // Give every rule the same 20 ms thread CPU budget, independent of trusted
+    // VM setup (library bytecode and host snapshot) and OS preemption.
+    if (!start_rule_budget(budget)) {
+        JS_FreeValue(ctx, hooks);
+        return JS_ThrowInternalError(ctx, "Clock unavailable");
     }
     JSValue result = JS_Eval(ctx, source, len, "dream", EVAL_STRICT);
     if (JS_IsException(result) || !library || mode == 0) {
@@ -231,21 +267,18 @@ int dream_eval(const char *script, size_t length, char *out, size_t capacity,
     JSContext *ctx = JS_NewContext(rt);
     int written = -1;
     Budget deadline = {0};
-    MotionLoader ml = { loader, loader_ctx };
+    MotionLoader ml = { loader, loader_ctx, &deadline };
     if (ctx) {
-        // Charge the rule for CPU time on this thread so preemption on a busy
-        // machine cannot abort a fast edit. Keep a multi-second wall-clock
-        // ceiling only to stop a stalled or sleeping execution, and fall back
-        // to the strict wall limit if thread CPU time is unavailable.
-        uint64_t wall_start = 0, cpu_start = 0;
+        // Guard trusted setup with the multi-second wall ceiling, then charge
+        // the rule itself for CPU time on this thread so OS preemption on a
+        // busy machine cannot abort a fast edit.
+        uint64_t wall_start = 0;
         if (monotonic_ns(&wall_start)) {
-            deadline.has_work = thread_cpu_ns(&cpu_start);
-            deadline.work = cpu_start + CPU_BUDGET_NS;
-            deadline.elapsed = wall_start + (deadline.has_work ? WALL_CEILING_NS : CPU_BUDGET_NS);
+            deadline.elapsed = wall_start + WALL_CEILING_NS;
             JS_SetInterruptHandler(rt, interrupt, &deadline);
             JS_SetContextOpaque(ctx, &ml);
             JSValue result = run(ctx, script, length, library, library_len,
-                                 snapshot, snapshot_len, loader, mode);
+                                 snapshot, snapshot_len, loader, mode, &deadline);
             if (JS_IsException(result)) {
                 // Return a short diagnostic to the rule author. Keep the same
                 // interrupt handler and heap limit while converting exceptions.

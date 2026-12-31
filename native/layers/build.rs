@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -8,19 +10,17 @@ fn copy_dll_to_target(dll: &Path, out: &Path) {
     let Some(file_name) = dll.file_name() else {
         return;
     };
-    let Some(profile_dir) = out.parent().and_then(Path::parent).and_then(Path::parent) else {
+    let Some(profile_dir) = out
+        .ancestors()
+        .find(|p| p.file_name() == Some(OsStr::new("build")))
+        .and_then(Path::parent)
+    else {
         return;
     };
     for dir in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
         if dir.is_dir() {
             let dest = dir.join(file_name);
-            fs::copy(dll, &dest).unwrap_or_else(|e| {
-                panic!(
-                    "Failed to copy {} to {}: {e}",
-                    dll.display(),
-                    dest.display()
-                )
-            });
+            let _ = fs::copy(dll, &dest);
         }
     }
 }
@@ -31,7 +31,12 @@ fn find_blood(root: &Path) -> PathBuf {
     }
     let exe = format!("blood{}", env::consts::EXE_SUFFIX);
     for candidate in [
+        root.join("../.scratch/blood-0.0.25-windows-x86_64/bin")
+            .join(&exe),
+        root.join("../.scratch/blood/bin").join(&exe),
+        root.join("../.scratch/bin").join(&exe),
         root.join("../.scratch").join(&exe),
+        root.join("../scenery/.tools/bin").join(&exe),
         root.join("../scenery/.tools").join(&exe),
     ] {
         if candidate.is_file() {

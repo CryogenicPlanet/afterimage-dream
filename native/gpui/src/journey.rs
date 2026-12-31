@@ -50,6 +50,9 @@ pub struct Set {
     pub countdown_started: bool,
     pub stepped_aside: [bool; CAST],
     pub exposure: Option<Box<crate::photograph::Exposure>>,
+    pub closing: Option<(f32, Framing)>,
+    train_warned: u8,
+    busy_warned: bool,
     prompt: Option<Shot>,
     retry: f32,
     obstruction: Option<&'static str>,
@@ -81,6 +84,9 @@ impl Set {
             countdown_started: false,
             stepped_aside: [false; CAST],
             exposure: None,
+            closing: None,
+            train_warned: 0,
+            busy_warned: false,
             prompt: None,
             retry: 0.,
             obstruction: None,
@@ -128,7 +134,8 @@ impl Set {
             id == slot(&SCRIPT.subject)
                 || id == slot(&SCRIPT.keeper)
                 || (s.marks.helper.is_some() && id == slot(&SCRIPT.helper))
-        })
+        }) || (self.closing.is_some()
+            && (id == slot(&SCRIPT.subject) || id == slot(&SCRIPT.keeper)))
     }
 }
 
@@ -254,7 +261,7 @@ impl Game {
     }
     pub fn wake(&mut self) -> Result<()> {
         ensure!(
-            self.r.outcome == 0 && self.mode == Mode::Play,
+            self.r.outcome == 0 && self.mode == Mode::Play && self.set.closing.is_none(),
             "Wait for the current scene to finish."
         );
         if self.set.memory.is_some() {
@@ -517,9 +524,15 @@ impl Game {
                 let q = xz(self.location("negative").unwrap(), 1.05);
                 points.push(LightPoint::new(q, vec3(1.26, 0.055, 0.024), 1.15));
             }
-            Depth::Hotel if self.set.shoot.is_some() => {
-                let p = self.set.shoot.as_ref().unwrap().marks.camera;
-                let center = self.set.shoot.as_ref().unwrap().marks;
+            Depth::Hotel if self.set.shoot.is_some() || self.set.closing.is_some() => {
+                let center = self
+                    .set
+                    .shoot
+                    .as_ref()
+                    .map(|s| s.marks)
+                    .or_else(|| self.set.closing.map(|(_, m)| m))
+                    .unwrap();
+                let p = center.camera;
                 let dir =
                     (Vec2::from(center.subject) + Vec2::from(center.keeper)) * 0.5 - Vec2::from(p);
                 b.asset("camera", 0, at(xz(p.into(), 0.), bearing(dir)));
@@ -660,6 +673,14 @@ impl Game {
         match (self.set.depth, id) {
             (Depth::Archive, "lamp") => {
                 self.set.lamp = !self.set.lamp;
+                let at = xz(self.location("lamp").unwrap_or(self.camera.p), 1.45);
+                self.story_sound(
+                    crate::sound::SoundKind::Click,
+                    at,
+                    10.,
+                    0.75,
+                    if self.set.lamp { 1.12 } else { 0.88 },
+                );
                 if !self.set.lamp {
                     text = "The safelight goes dark.".into();
                 } else if self.mood.dark {
@@ -693,7 +714,13 @@ impl Game {
             }
             _ => {}
         }
-        if perception.is_some() && !self.opened.contains(id) {
+        // Examining the glass plate in the dark is only a hint to switch on
+        // the safelight; do not mark "negative" opened until it develops.
+        let record_note = matches!(
+            perception,
+            Some(p) if !matches!(p, Perception::Negative { light_on: false })
+        );
+        if record_note && !self.opened.contains(id) {
             self.evidence(id, text.clone());
         } else {
             self.say(text, 5.);
@@ -802,6 +829,7 @@ impl Game {
     fn album_tick(&mut self) {
         if self.contract().unwrap().idea().is_none()
             || self.set.shoot.is_some()
+            || self.set.closing.is_some()
             || self.time() < self.set.invite_after
             || self.mood.fire
             || self.hunted()
@@ -820,8 +848,16 @@ impl Game {
             return;
         }
         if self.director.live() && self.director.owns(a) {
+            if !self.set.busy_warned {
+                self.set.busy_warned = true;
+                self.say(
+                    "Mira is still on the floor. Stay close until the gathering finishes.",
+                    5.,
+                );
+            }
             return;
         }
+        self.set.busy_warned = false;
         self.stop_show("Time for a last photograph");
         let delta = self.people[b].pos - self.people[a].pos;
         if delta.length() > 3.35
@@ -863,6 +899,13 @@ impl Game {
             );
             self.record("Invitation", &words);
             self.signal(&words);
+            self.story_sound(
+                crate::sound::SoundKind::Glass,
+                xz(self.people[a].pos, 1.5),
+                18.,
+                0.62,
+                1.08,
+            );
             self.say(words, 6.);
             self.people[a].speaking = self.time() + 3.5;
             self.people[a].turn(bearing(delta), 40.);
@@ -1356,10 +1399,24 @@ impl Game {
                         9.,
                     );
                 }
-                Change::Complete => self.finish_frame(1),
+                Change::Complete => {
+                    // Hold the live scene for a short breath so the player sees
+                    // the flash bloom, hears the shutter click, and watches Mira
+                    // and Ada hold their pose before the ending prints appear.
+                    self.director.flash_until = now + 0.45;
+                    self.story_sound(
+                        crate::sound::SoundKind::Glass,
+                        xz(Vec2::from(marks.camera), 1.55),
+                        18.,
+                        0.68,
+                        1.15,
+                    );
+                    self.set.closing = Some((0., marks));
+                    self.say(&SCRIPT.complete, 8.);
+                }
                 _ => self.say(
-                    "Mira hands back the print. There’s still something missing in Ada’s memory.",
-                    6.,
+                    "Mira hands back the print. There’s still something missing in Ada’s memory.\nFace Ada and press F to enter her dream.",
+                    6.5,
                 ),
             }
         } else {
@@ -1389,6 +1446,20 @@ impl Game {
             } else {
                 "Ada closes the drawer."
             });
+            if drawer {
+                self.story_sound(
+                    crate::sound::SoundKind::Rattle,
+                    xz(q, 1.15),
+                    14.,
+                    0.68,
+                    0.96,
+                );
+                if self.contract().is_some_and(|c| c.memory().is_none())
+                    && (self.ui_time() >= self.until || self.speech.is_empty())
+                {
+                    self.say("Ada slides open the top drawer of the cabinet.", 4.5);
+                }
+            }
         }
         if drawer {
             self.people[keeper].gesture = Gesture::Print;
@@ -1406,8 +1477,41 @@ impl Game {
             }
         }
     }
+    fn hold_closing_pose(&mut self, marks: Framing) {
+        let now = self.time();
+        let subject = slot(&SCRIPT.subject);
+        let keeper = slot(&SCRIPT.keeper);
+        let center = (self.people[subject].pos + self.people[keeper].pos) * 0.5;
+        let toward = (Vec2::from(marks.camera) - center).normalize_or_zero();
+        let hand = xz(center + toward * 0.30, 1.061);
+        for (id, side) in [(subject, -1.), (keeper, 1.)] {
+            let p = &mut self.people[id];
+            p.turn(bearing(Vec2::from(marks.camera) - p.pos), 12.);
+            p.look_at = xz(Vec2::from(marks.camera), 1.54);
+            p.attention = 1.;
+            p.social = 0.;
+            p.route.clear();
+            p.gesture = Gesture::Pose;
+            p.lean = (p.lean + side * 0.027).clamp(-1., 1.);
+            p.clasp = hand + vec3(0., side * 0.019, 0.);
+            p.next = now + 5.;
+        }
+    }
     pub fn story_tick(&mut self) {
         if self.r.outcome != 0 {
+            return;
+        }
+        if let Some((elapsed, marks)) = self.set.closing {
+            self.hold_closing_pose(marks);
+            if self.step_no.is_multiple_of(2) {
+                let next = elapsed + 1. / 30.;
+                if next >= 1.8 {
+                    self.set.closing = None;
+                    self.finish_frame(1);
+                } else {
+                    self.set.closing = Some((next, marks));
+                }
+            }
             return;
         }
         if !self.step_no.is_multiple_of(2) {
@@ -1423,12 +1527,36 @@ impl Game {
                 let c = &mut self.frame.as_mut().unwrap().contract;
                 let missed = c.advance(1) == Change::Missed;
                 let departed = c.status() == Outcome::Departed;
+                let left = c.platform_seconds();
+                let need_photo = c.idea().is_none();
                 if missed {
                     self.record("Railway", "The last train is pulling away.");
                     self.say("The last train pulls away.", 4.);
                     self.set.shoot = None;
                     self.set.countdown_started = false;
                     self.cue_stopped("portrait", false);
+                } else if !departed
+                    && need_photo
+                    && let Some(secs) = left
+                {
+                    let clock = vec3(-1.69, 3.27, -6.04);
+                    if secs <= 20 && self.set.train_warned < 2 {
+                        self.set.train_warned = 2;
+                        self.story_sound(crate::sound::SoundKind::Bell, clock, 24., 0.85, 1.08);
+                        self.say(
+                            "Twenty seconds until the last train pulls away.\nPress Tab and tell the Architect to “hold the train”.",
+                            6.,
+                        );
+                    } else if secs <= 60 && self.set.train_warned < 1 {
+                        self.set.train_warned = 1;
+                        self.story_sound(crate::sound::SoundKind::Bell, clock, 24., 0.72, 0.96);
+                        if self.ui_time() >= self.until || self.speech.is_empty() {
+                            self.say(
+                                "One minute until the last train departs.\nPress Tab if you need the Architect to delay or hold it.",
+                                6.,
+                            );
+                        }
+                    }
                 }
                 if departed {
                     self.set.departure += 1. / 30.;
@@ -1442,5 +1570,149 @@ impl Game {
             Depth::Hotel => self.album_tick(),
         }
         self.shoot_tick();
+    }
+}
+
+#[cfg(test)]
+mod story_tests {
+    use super::*;
+    use crate::sound::SoundKind;
+
+    fn aim_at(g: &mut Game, target: Vec2, offset: Vec2) {
+        g.camera.p = target + offset;
+        g.camera.yaw = bearing(offset);
+        g.camera.pitch = -0.32;
+    }
+
+    #[test]
+    fn archive_dark_plate_stays_unopened_and_drawer_and_train_warn() {
+        let mut g = Game::new(1737324).unwrap();
+        g.select_planting();
+        g.dives.loadout = crate::mastery::Loadout::staged(1);
+        g.start();
+        let mira = g.people[0].pos;
+        aim_at(&mut g, mira, vec2(0., 1.8));
+        g.enter_dream().unwrap();
+        let ada = g.people[2].pos;
+        aim_at(&mut g, ada, vec2(0., 1.8));
+        g.enter_dream().unwrap();
+
+        // Inspecting the glass negative before the safelight is on must not mark
+        // "negative" opened or pollute Notes with the dark-plate hint.
+        let neg = g.location("negative").unwrap();
+        aim_at(&mut g, neg, vec2(0., 1.36));
+        assert!(g.use_fixture());
+        assert!(!g.opened.contains("negative"));
+        assert!(g.notes.is_empty());
+        assert!(g.contract().unwrap().memory().is_none());
+
+        // Switching the safelight on plays a click and lets the negative develop.
+        let lamp = g.location("lamp").unwrap();
+        aim_at(&mut g, lamp, vec2(1.45, 0.));
+        let before_click = g.sound_serial();
+        assert!(g.use_fixture());
+        assert!(g.set.lamp);
+        assert!(
+            g.sounds_since(before_click)
+                .any(|e| e.kind == SoundKind::Click)
+        );
+
+        // Cabinet drawer opening triggers a rattle sound and a gentle player hint.
+        let cabinet = g.location("cabinet").unwrap();
+        g.people[2].pos = cabinet;
+        g.people[2].route.clear();
+        g.speech.clear();
+        let before_rattle = g.sound_serial();
+        g.tick();
+        assert!(g.set.drawer);
+        assert!(
+            g.sounds_since(before_rattle)
+                .any(|e| e.kind == SoundKind::Rattle)
+        );
+        assert!(g.speech.contains("drawer"), "{}", g.speech);
+
+        aim_at(&mut g, neg, vec2(0., 1.36));
+        assert!(g.use_fixture());
+        assert!(g.opened.contains("negative"));
+        assert!(g.contract().unwrap().memory().is_some());
+        assert!(g.notes.iter().any(|n| n.contains("window’s reflection")));
+
+        // Back on the Platform, countdown warnings fire at <=60s and <=20s.
+        g.wake().unwrap();
+        g.quick_effect("release the train in 61 seconds")
+            .unwrap()
+            .unwrap();
+        g.speech.clear();
+        let before_60 = g.sound_serial();
+        g.advance(1.5);
+        assert!(
+            g.sounds_since(before_60).any(|e| e.kind == SoundKind::Bell),
+            "60s train warning should ring station bell"
+        );
+        assert!(g.speech.contains("One minute"), "{}", g.speech);
+
+        g.quick_effect("release the train in 21 seconds")
+            .unwrap()
+            .unwrap();
+        let before_20 = g.sound_serial();
+        g.advance(1.5);
+        assert!(
+            g.sounds_since(before_20).any(|e| e.kind == SoundKind::Bell),
+            "20s train warning should ring station bell"
+        );
+        assert!(g.speech.contains("hold the train"), "{}", g.speech);
+    }
+
+    #[test]
+    fn final_wedding_portrait_holds_flash_and_clasp_before_ending() {
+        let mut g = Game::new(1737324).unwrap();
+        g.select_planting();
+        g.dives.loadout = crate::mastery::Loadout::staged(1);
+        g.start();
+        let mira = g.people[0].pos;
+        aim_at(&mut g, mira, vec2(0., 1.8));
+        g.enter_dream().unwrap();
+        let ada = g.people[2].pos;
+        aim_at(&mut g, ada, vec2(0., 1.8));
+        g.enter_dream().unwrap();
+        assert!(g.perceive(Perception::Confession { by_keeper: true }));
+        g.wake().unwrap();
+        g.request_picture(Method::Timer).unwrap();
+        g.camera.p = vec2(-3.77, 7.9);
+        g.advance(20.);
+        assert!(g.contract().unwrap().idea().is_some());
+        g.wake().unwrap();
+
+        // Step until the final wedding shutter flashes.
+        let mut saw_closing = false;
+        for _ in 0..2400 {
+            g.tick();
+            if g.set.closing.is_some() {
+                saw_closing = true;
+                assert_eq!(
+                    g.r.outcome, 0,
+                    "ending must not cut off the flash on frame 0"
+                );
+                assert!(
+                    g.director.flash_until > g.time(),
+                    "flash should still illuminate the ballroom and trigger shutter audio"
+                );
+                assert!(g.set.exposure.is_some());
+                assert!(g.speech.contains(&SCRIPT.complete), "{}", g.speech);
+                assert!(g.wake().is_err());
+                break;
+            }
+        }
+        assert!(saw_closing, "never reached post-flash closing beat");
+        // Mid-breath: Mira and Ada remain posed and clasping hands.
+        g.advance(0.9);
+        assert_eq!(g.r.outcome, 0);
+        assert_eq!(g.people[0].gesture, Gesture::Pose);
+        assert_eq!(g.people[2].gesture, Gesture::Pose);
+        assert!(g.people[0].clasp.distance(g.people[2].clasp) < 0.04);
+        // After the 1.8s breath, the story completes cleanly.
+        g.advance(1.2);
+        assert!(g.set.closing.is_none());
+        assert_eq!(g.r.outcome, 1);
     }
 }

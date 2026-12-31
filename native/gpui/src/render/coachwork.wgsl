@@ -18,8 +18,9 @@ fn is_car_tyre(style:u32, params:vec4f)->bool {
 // and lower bumpers. p is asset-local metres (y=0 at ground, z in -2.22..2.22).
 fn car_panel_dust(local:vec3f, n_y:f32)->f32 {
     let low=1.-smoothstep(.15,.44,local.y);
+    let wz=(abs(local.z)-1.36)*2.1;
     let wheel_zone=max(
-        exp(-pow((abs(local.z)-1.36)*2.1,2.)),
+        exp(-(wz*wz)),
         smoothstep(1.65,2.22,abs(local.z))*.85);
     let splash=.5+fleck(local*vec3f(7.,13.,7.)+vec3f(1.3,0.,2.7)).w;
     let fine=.5+fleck(local*31.+vec3f(4.1,2.2,0.8)).w;
@@ -43,10 +44,8 @@ fn car_orange_peel(local:vec3f, n:vec3f, pixel:f32)->vec3f {
 // Clear-coat normal and roughness (~0.04) for `roomGloss` so `mirrored.wgsl`
 // traces razor-sharp reflections of the ceiling strip lights bending cleanly
 // across the body lines.
-fn car_gloss_coat(v:Varying)->vec4f {
+fn car_gloss_coat(v:Varying, pixel:f32)->vec4f {
     let n0=normalize(v.n);
-    let dp=dpdx(v.p); let dq=dpdy(v.p);
-    let pixel=max(length(dp),length(dq));
     let n=car_orange_peel(v.local,n0,pixel);
     let dust=car_panel_dust(v.local,n0.y);
     let r=clamp(.038+.14*dust,.038,.28);
@@ -132,8 +131,10 @@ fn car_paint_radiance(
     let base_l=ggx_spec(n_geo,view,ndv_geo,to_lamp,f0_base,clamp(r_base*1.08,.24,1.),aa_var);
 
     // Micro-flake glitter catching overhead lamps and key light.
-    let h_lamp=normalize(to_lamp+view);
-    let h_key=normalize(key+view);
+    let hlv=to_lamp+view;
+    let h_lamp=hlv*inverseSqrt(max(1e-8,dot(hlv,hlv)));
+    let hkv=key+view;
+    let h_key=hkv*inverseSqrt(max(1e-8,dot(hkv,hkv)));
     let flake_col=mix(sqrt(max(base,vec3f(.004))),vec3f(1.),.38);
     let flakes=(car_metal_flakes(v.local,n_geo,h_lamp,pixel)*lamp_rgb*approach*1.35
         +car_metal_flakes(v.local,n_geo,h_key,pixel)*pin*visibility*.75)*(1.-dust);
@@ -168,7 +169,8 @@ fn car_paint_radiance(
             coat_direct+=lamp_e*vis*ggx_spec(n_coat,view,ndv,wi,vec3f(.04),r_p,aa_var)*.85;
             let r_bp=clamp(sqrt(r_base*r_base+core*core/(.05+d2)),.22,1.);
             base_layer+=lamp_e*vis*(.58*paint*ndl+ggx_spec(n_geo,view,ndv_geo,wi,f0_base,r_bp,aa_var)*.62);
-            let h_p=normalize(wi+view);
+            let hpv=wi+view;
+            let h_p=hpv*inverseSqrt(max(1e-8,dot(hpv,hpv)));
             base_layer+=lamp_e*vis*flake_col*car_metal_flakes(v.local,n_geo,h_p,pixel)*(1.-dust)*.22;
             swirl+=car_swirl_marks(v.local,n_coat,view,wi,pixel)*dot(lamp_e,vec3f(.3,.59,.11))*vis;
         }
@@ -257,7 +259,7 @@ fn car_room_reflection(p:vec3f, ray:vec3f, aa:f32)->vec3f {
 }
 
 // Dark smoked automotive cabin glass (and clear/ruby lamp cover lenses).
-fn car_glass_pixel(v:Varying, n_in:vec3f, base:vec3f)->vec4f {
+fn car_glass_pixel(v:Varying, n_in:vec3f, base:vec3f, chart_u:vec2f, chart_v:vec2f)->vec4f {
     let view=normalize(f.eye_time.xyz-v.p);
     var n=n_in;
     if dot(n,view)<0. {n=-n;}
@@ -312,7 +314,8 @@ fn car_glass_pixel(v:Varying, n_in:vec3f, base:vec3f)->vec4f {
     // Tight dot-matrix transition right along the inner ceramic frit edge.
     let dot_fade=smoothstep(.018,.040,border)*(1.-smoothstep(.040,.058,border));
     let dots=1.-smoothstep(.22,.36,length(fract(v.uv*vec2f(170.,85.))-.5));
-    let mask=saturate(frit+dot_fade*dots*.50*(1.-smoothstep(.0015,.0055,fwidth(v.uv.x))));
+    let fw_ux=abs(chart_u.x)+abs(chart_v.x);
+    let mask=saturate(frit+dot_fade*dots*.50*(1.-smoothstep(.0015,.0055,fw_ux)));
 
     let tint=mix(base*.16,vec3f(.003,.004,.005),mask);
     // Straight-on: dark smoked transparency (~0.52) clearly revealing the
@@ -326,10 +329,13 @@ fn car_glass_pixel(v:Varying, n_in:vec3f, base:vec3f)->vec4f {
 
 // Tyre rubber finish: matte vulcanized rubber grain, dusty tread shoulders,
 // concentric mold ribs, and crisp fwidth-filtered embossed sidewall lettering.
-fn car_tyre_coat(v:Varying, pigment:vec3f, face:vec3f, dp:vec3f, dq:vec3f, pixel:f32)->CarTyre {
+fn car_tyre_coat(v:Varying, pigment:vec3f, face:vec3f, dp:vec3f, dq:vec3f, chart_u:vec2f, chart_v:vec2f, pixel:f32)->CarTyre {
     let fade=1.-smoothstep(.0015,.011,pixel);
     let u=v.uv.x;
     let t=v.uv.y;
+    let fw_u_raw=abs(chart_u.x)+abs(chart_v.x);
+    let fw_s=max((abs(chart_u.y)+abs(chart_v.y))/.21,.001);
+    let fw_u=max(fw_u_raw,.0005);
     // t in [0.24..0.76] is the road tread; t > 0.76 is outer sidewall (0.76 shoulder -> 1.0 bead).
     let tread=smoothstep(.22,.28,t)*(1.-smoothstep(.72,.78,t));
     let sidewall=smoothstep(.76,.82,t)*(1.-smoothstep(.97,1.,t));
@@ -350,8 +356,6 @@ fn car_tyre_coat(v:Varying, pigment:vec3f, face:vec3f, dp:vec3f, dq:vec3f, pixel
     if sidewall>.01 && fade>.01 {
         // Radial parameter s in [0..1] from outer shoulder (0) to rim bead (1).
         let s=saturate((t-.78)/.21);
-        let fw_s=max(fwidth(s),.001);
-        let fw_u=max(fwidth(u),.0005);
 
         // Two concentric molded sidewall ribs framing the lettering band.
         let rib1=1.-smoothstep(.018,.032+fw_s,abs(s-.18));
@@ -390,7 +394,7 @@ fn car_tyre_coat(v:Varying, pigment:vec3f, face:vec3f, dp:vec3f, dq:vec3f, pixel
 
     // Subtle transverse sipes on the tread blocks.
     if tread>.01 && fade>.01 {
-        let sipe=pow(.5+.5*cos(u*301.59+t*14.),12.)*(1.-smoothstep(.003,.012,fwidth(u)*48.));
+        let sipe=pow(.5+.5*cos(u*301.59+t*14.),12.)*(1.-smoothstep(.003,.012,fw_u_raw*48.));
         col*=1.-.26*sipe*tread*fade;
         rough=min(rough+.10*sipe*tread*fade,.96);
     }

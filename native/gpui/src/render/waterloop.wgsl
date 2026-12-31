@@ -40,10 +40,10 @@ fn waterloop_lamps(p:vec3f,n:vec3f,view:vec3f,rough:f32,f0:vec3f)->vec3f {
     var sum=vec3f(0.);
     // Warm amber lanterns at the wheel race, upper sluice weir, and railing corners.
     let posts=array<vec4f,4>(
-        vec4f(-.75,2.25,4.15,2.8),
-        vec4f(1.35,1.45,3.50,2.2),
-        vec4f(-2.60,4.75,-3.50,1.9),
-        vec4f(2.60,1.55,-3.50,1.8),
+        vec4f(-.75,2.25,4.15,1.15),
+        vec4f(1.35,1.45,3.50,.95),
+        vec4f(-2.60,4.75,-3.50,.95),
+        vec4f(2.60,1.55,-3.50,.85),
     );
     let warm=vec3f(1.0,.62,.27)*power;
     for(var i=0u;i<4u;i++) {

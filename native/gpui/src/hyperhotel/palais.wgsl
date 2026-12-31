@@ -119,7 +119,7 @@ fn palais(v:Varying,base:vec3f,n:vec3f,pixel:f32,style:u32)->vec3f{
         let wood=mix(burl,1.,metal);
         let paint=base*(.81+.34*scratch)*wood*angle*(bounce*fall+.17);
         let polish=mix(vec3f(.047),base,metal);
-        let clearcoat=pow(1.-rough,2.)*(.83+.71*metal+.38*rim);
+        let clearcoat=(1.-rough)*(1.-rough)*(.83+.71*metal+.38*rim);
         out=occlusion*(paint*(1.-.74*metal)+polish*reflection*clearcoat+base*emit);
         if style==92u{
             let facet=grain(floor(v.uv*vec2f(10.,6.)));

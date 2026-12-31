@@ -9,7 +9,7 @@ override REACH:i32=1;
 @group(0) @binding(4) var past:texture_2d_array<f32>;
 @group(0) @binding(5) var kept:texture_storage_2d_array<rgba16float,write>;
 
-const LONGEST=30.;
+const LONGEST=36.;
 
 @compute @workgroup_size(8,8) fn gather(@builtin(global_invocation_id) id:vec3u) {
     let extent=vec2i(textureDimensions(raw));
@@ -22,15 +22,33 @@ const LONGEST=30.;
         for(var i=0;i<4;i++) {textureStore(kept,px,i,select(vec4f(0.),vec4f(0.,0.,60000.,1.),i==1));}
         return;
     }
-    // A single bright path would leave a firefly for half a second.
-    var mean=0.;
-    var square=0.;
+    // Clamp fireflies against the 8 surrounding neighbours (excluding the centre
+    // pixel itself, which would otherwise inflate its own ceiling) and reuse
+    // their spatial variance to seed young or disoccluded pixels.
+    var sum_same=0.;
+    var sq_same=0.;
+    var n_same=0.;
+    var sum_all=0.;
+    var sq_all=0.;
     for(var i=0;i<9;i++) {
-        let y=textureLoad(raw,clamp(px+vec2i(i%3,i/3)-1,vec2i(0),extent-1),0,0).w;
-        mean+=y/9.;
-        square+=y*y/9.;
+        if i==4 {continue;}
+        let s=clamp(px+vec2i(i%3,i/3)-1,vec2i(0),extent-1);
+        let ly=textureLoad(raw,s,0,0).w;
+        sum_all+=ly;
+        sq_all+=ly*ly;
+        let nf=textureLoad(raw,s,2,0);
+        if nf.w>0. && dot(nf.xyz,face.xyz)>.5 {
+            sum_same+=ly;
+            sq_same+=ly*ly;
+            n_same+=1.;
+        }
     }
-    let ceiling=mean+3.*sqrt(max(0.,square-mean*mean))+1e-4;
+    let use_same=n_same>=2.;
+    let denom=select(8.,n_same,use_same);
+    let n_mean=select(sum_all,sum_same,use_same)/denom;
+    let spatial_var=max(0.,select(sq_all,sq_same,use_same)/denom-n_mean*n_mean);
+    let n_std=sqrt(spatial_var);
+    let ceiling=max(n_mean+3.2*n_std,1.5*n_mean)+.002;
     let scale=min(1.,ceiling/max(1e-6,shape.w));
     shape*=scale;
     let y=shape.w;
@@ -39,12 +57,15 @@ const LONGEST=30.;
     let size=vec2f(textureDimensions(depth));
     let at=min(px*2,vec2i(size)-1);
     let uv=(vec2f(at)+.5)/size;
-    let h=f.inv*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),textureLoad(depth,at,0),1.);
+    let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let h=f.inv*vec4f(ndc,textureLoad(depth,at,0),1.);
     let p=h.xyz/h.w;
     let was=f.before*vec4f(p,1.);
-    var back=was.xy/was.w*vec2f(.5,-.5)+.5;
     let person=face.w>1.5;
-    if person {back=uv-textureLoad(stride,at,0).xy;}
+    // Match the jittered grid when still so history is never recursively blurred.
+    var trip=(ndc-f.jitter.xy-was.xy/max(.001,was.w))*vec2f(.5,-.5);
+    if person {trip=textureLoad(stride,at,0).xy;}
+    let back=uv-trip;
     let q=back*size*.5-.25;
     let base=floor(q);
     let t=q-base;
@@ -60,8 +81,8 @@ const LONGEST=30.;
             if any(s<vec2i(0)) || any(s>=extent) {continue;}
             let there=textureLoad(past,s,1,0);
             let then=textureLoad(past,s,2,0);
-            let slack=select(.022,.06,person)*was.w+.01;
-            if then.w<=0. || abs(there.z-was.w)>slack || dot(then.xyz,face.xyz)<select(.82,.45,person) {continue;}
+            let slack=select(.022,.055,person)*was.w+.01;
+            if then.w<=0. || abs(there.z-was.w)>slack || dot(then.xyz,face.xyz)<select(.82,.50,person) {continue;}
             let w=mix(1.-t.x,t.x,f32(o.x))*mix(1.-t.y,t.y,f32(o.y))+1e-4;
             old_shape+=w*textureLoad(past,s,0,0);
             old_tint+=w*there;
@@ -70,12 +91,17 @@ const LONGEST=30.;
             total+=w;
         }
     }
+    var fresh_n=1.;
     if total>.02 {
         old_shape/=total; old_tint/=total; old_spread/=total; age/=total;
+        // Shorten history when lighting genuinely shifts (e.g. a moving shadow).
+        let shift=abs(old_shape.w-n_mean)/(2.4*n_std+.015);
+        let lag_cap=mix(LONGEST,5.,smoothstep(1.2,3.2,shift));
+        age=min(age,lag_cap);
     } else {
-        // Nothing to remember here yet, so ask the neighbours on this surface.
+        // Nothing to remember here yet, so average fresh neighbours on this surface.
         age=0.; total=0.; old_shape=vec4f(0.); old_tint=vec4f(0.);
-        old_spread=vec4f(mean,square,0.,0.);
+        old_spread=vec4f(n_mean,n_mean*n_mean+spatial_var,spatial_var,0.);
         for(var i=0;i<25;i++) {
             let s=clamp(px+vec2i(i%5,i/5)-2,vec2i(0),extent-1);
             let there=textureLoad(raw,s,2,0);
@@ -85,19 +111,27 @@ const LONGEST=30.;
             let w=min(1.,ceiling/max(1e-6,one.w));
             old_shape+=w*one; old_tint+=vec4f(w*far.xy,far.zw); total+=1.;
         }
-        shape=old_shape/max(1.,total);
-        tint=vec4f(old_tint.xy/max(1.,total),tint.z,old_tint.w/max(1.,total));
+        fresh_n=max(1.,total);
+        shape=old_shape/fresh_n;
+        tint=vec4f(old_tint.xy/fresh_n,tint.z,old_tint.w/fresh_n);
         old_shape=shape; old_tint=tint;
     }
-    let next=min(age+1.,select(LONGEST,14.,person));
+    let speed=length(trip*size);
+    let max_age=select(mix(LONGEST,18.,saturate(speed*.08)),10.,person);
+    let next=min(age+1.,max_age);
     let k=1./next;
     shape=mix(old_shape,shape,k);
     let blended=mix(old_tint,tint,k);
-    let spread=mix(old_spread.xy,vec2f(y,y*y),max(k,.12));
+    let spread=mix(old_spread.xy,vec2f(y,y*y),max(k,.08));
+    let temp_var=max(0.,spread.y-spread.x*spread.x);
+    // Young and disoccluded samples have not measured temporal variance yet;
+    // scale by the fresh neighbour count so smooth_light clears residual seams.
+    let init_var=spatial_var/sqrt(fresh_n);
+    let out_var=mix(init_var,temp_var,smoothstep(1.,5.,next));
     textureStore(kept,px,0,shape);
     textureStore(kept,px,1,vec4f(blended.xy,tint.z,blended.w));
     textureStore(kept,px,2,vec4f(face.xyz,next));
-    textureStore(kept,px,3,vec4f(spread,max(0.,spread.y-spread.x*spread.x),0.));
+    textureStore(kept,px,3,vec4f(spread,out_var,0.));
 }
 
 @group(0) @binding(1) var rough:texture_2d_array<f32>;
@@ -105,7 +139,7 @@ const LONGEST=30.;
 
 fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
     // View-space position up to a common rotation is enough for a plane test.
-    let ndc=(vec2f(px)+.5)/vec2f(extent)*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let ndc=(vec2f(px)+.25)/vec2f(extent)*vec2f(2.,-2.)+vec2f(-1.,1.);
     let far=f.inv*vec4f(ndc,1.,1.);
     let ray=far.xyz/far.w-f.eye_time.xyz;
     let ahead=(f.vp*vec4f(f.eye_time.xyz+ray,1.)).w;
@@ -127,13 +161,23 @@ fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
         return;
     }
     let p=place(px,tint.z,extent);
-    // A young sample has not measured its own noise yet.
-    let doubt=1.+6./(face.w*face.w);
-    let slack=2.2*sqrt(max(0.,spread.z)*doubt)+.02*shape.w+.0008;
-    var sum=shape*.14;
-    var hue=vec3f(tint.xy,tint.w)*.14;
-    var noise=spread.z*.14*.14;
-    var total=.14;
+    // Smooth the local variance estimate so edge-stopping weights do not boil.
+    let last=extent-1;
+    let v_smooth=.40*spread.z+.15*(
+        textureLoad(rough,clamp(px+vec2i(1,0),vec2i(0),last),3,0).z
+        +textureLoad(rough,clamp(px-vec2i(1,0),vec2i(0),last),3,0).z
+        +textureLoad(rough,clamp(px+vec2i(0,1),vec2i(0),last),3,0).z
+        +textureLoad(rough,clamp(px-vec2i(0,1),vec2i(0),last),3,0).z
+    );
+    // Filter more strongly where history is short (disoccluded bands).
+    let young=1.-smoothstep(1.,5.,face.w);
+    let doubt=1.+10./(face.w*face.w);
+    let slack=2.4*sqrt(max(0.,v_smooth)*doubt)+(.02+.06*young)*shape.w+.001;
+    let c_w=mix(.14,.055,young);
+    var sum=shape*c_w;
+    var hue=vec3f(tint.xy,tint.w)*c_w;
+    var noise=spread.z*c_w*c_w;
+    var total=c_w;
     for(var i=0;i<9;i++) {
         if i==4 {continue;}
         let o=vec2i(i%3,i/3)-1;
