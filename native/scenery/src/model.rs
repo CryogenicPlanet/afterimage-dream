@@ -73,7 +73,23 @@ pub(crate) fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-#[derive(Default)]
+/// A profile rounded at every authored point. A repeated point stays crisp.
+pub(crate) fn turned(profile: &[(f32, f32)], t: f32) -> (f32, f32) {
+    let last = profile.len() - 1;
+    let x = t * (last - 1) as f32;
+    let i = (x as usize).min(last - 2);
+    let f = x - i as f32;
+    let p = |k: usize| v(profile[k].0, profile[k].1, 0.);
+    let a = if i == 0 { p(0) } else { (p(i) + p(i + 1)) / 2. };
+    let b = if i + 2 == last {
+        p(last)
+    } else {
+        (p(i + 1) + p(i + 2)) / 2.
+    };
+    let q = a.lerp(p(i + 1), f).lerp(p(i + 1).lerp(b, f), f);
+    (q.x, q.y)
+}
+
 pub(crate) struct Model {
     pub distant: bool,
     parts: Vec<Part>,
@@ -81,11 +97,36 @@ pub(crate) struct Model {
     boxes: Vec<[f32; 6]>,
     pub origin: V,
     pub angle: Quat,
+    scale: f32,
+    /// Replaces the white of a shared finish.
+    dye: u32,
+}
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            distant: false,
+            parts: vec![],
+            slots: HashMap::new(),
+            boxes: vec![],
+            origin: V::ZERO,
+            angle: Quat::IDENTITY,
+            scale: 1.,
+            dye: 0xffffff,
+        }
+    }
 }
 impl Model {
+    /// Build a shared unit mesh at another size and colour.
+    pub fn dyed(&mut self, scale: f32, dye: u32, build: impl FnOnce(&mut Self)) {
+        let saved = (self.scale, self.dye);
+        self.scale *= scale;
+        self.dye = dye;
+        build(self);
+        (self.scale, self.dye) = saved;
+    }
     pub fn apply(&mut self, p: V, q: Quat, build: impl FnOnce(&mut Self)) {
         let saved = (self.origin, self.angle);
-        self.origin += self.angle * p;
+        self.origin += self.angle * p * self.scale;
         self.angle *= q;
         build(self);
         (self.origin, self.angle) = saved;
@@ -99,7 +140,10 @@ impl Model {
     pub fn solid(&mut self, c: V, s: V) {
         self.boxes.push([c.x, c.y, c.z, s.x, s.y, s.z]);
     }
-    fn batch(&mut self, m: Finish) -> &mut Part {
+    fn batch(&mut self, mut m: Finish) -> &mut Part {
+        if m.1 == 0xffffff {
+            m.1 = self.dye;
+        }
         let idx = self.slots.entry(m).or_insert_with(|| {
             let comp = |i: u32| ((m.1 >> i) & 255) as f32 / 255.;
             self.parts.push(Part {
@@ -117,11 +161,11 @@ impl Model {
     }
     /// Triangles with their own normals, placed in the current frame.
     pub fn append(&mut self, m: Finish, vertices: &[Vertex], indices: &[u32]) {
-        let (origin, rot) = (self.origin, self.angle);
+        let (origin, rot, scale) = (self.origin, self.angle, self.scale);
         let mesh = self.batch(m);
         let start = mesh.vertices.len() as u32;
         mesh.vertices.extend(vertices.iter().map(|v| Vertex {
-            position: (origin + rot * V::from(v.position)).into(),
+            position: (origin + rot * V::from(v.position) * scale).into(),
             normal: (rot * V::from(v.normal)).into(),
             uv: v.uv,
         }));
@@ -152,8 +196,7 @@ impl Model {
         } else {
             w
         };
-        let origin = self.origin;
-        let rot = self.angle;
+        let (origin, rot, scale) = (self.origin, self.angle, self.scale);
         let mesh = self.batch(m);
         let start = mesh.vertices.len();
         let pitch = w + 1;
@@ -163,7 +206,7 @@ impl Model {
             for x in 0..=w {
                 let (p, uv) = point(x as f32 / w as f32, y as f32 / h as f32);
                 mesh.vertices.push(Vertex {
-                    position: (origin + rot * p).into(),
+                    position: (origin + rot * p * scale).into(),
                     normal: [0.; 3],
                     uv,
                 });
@@ -183,7 +226,7 @@ impl Model {
                 };
                 let dy = pos(x, (y + 1).min(h)) - pos(x, y.saturating_sub(1));
                 let mut dx = pos(next, y) - pos(prev, y);
-                if dx.length_squared() < 1e-14 {
+                if dx.length_squared() < 1e-14 * scale * scale {
                     let row = if y == 0 { 1 } else { y - 1 };
                     dx = pos(next, row) - pos(prev, row);
                 }

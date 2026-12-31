@@ -208,50 +208,45 @@ fn car_room_reflection(p:vec3f, ray:vec3f, aa:f32)->vec3f {
     var env=bounce_c*.09;
 
     // Inside the hotel garage (z in 9..17, ceiling y = 5.13): intersect the
-    // actual ceiling light strips and rear/front wall sconces from hotel.rs so
-    // the windscreen and side windows mirror the exact overhead fixtures.
+    // actual cool-white fluorescent ceiling tubes from hotel.rs so the
+    // windscreen and side windows mirror the exact overhead fixtures.
     let in_garage=f.scene.x==0. && p.z>8.2 && p.z<17.6 && abs(p.x)<24.5;
     if in_garage {
         if ray.y>.025 {
             let t=(5.13-p.y)/ray.y;
             let hit=p.xz+ray.xz*t;
-            // Six ceiling fluorescent/warm strip tubes: x = s*(6,12,18) - 2.1, z in 9.65..16.35
+            // Six cool-white fluorescent ceiling tubes: x = s*(6,12,18) - 2.1, z in 9.65..16.35
             let in_z=smoothstep(9.50,9.85,hit.y)*(1.-smoothstep(16.15,16.50,hit.y));
             let in_x=step(1.5,abs(hit.x+2.1))*step(abs(hit.x),23.5);
             let shifted=hit.x+2.1;
             let nearest=round(shifted/6.)*6.;
             let dx=abs(shifted-nearest);
-            let width=.080+blur*t*.30;
-            let tube=exp(-dx*dx/(width*width))*in_z*in_x*step(.5,abs(nearest));
-            // Subtle warm soffit halo around each ceiling tube.
-            let halo=exp(-dx*dx/(.48+.22*t))*in_z*in_x*step(.5,abs(nearest));
-            env+=vec3f(1.,.82,.54)*power*(tube*4.4+halo*.22);
+            let width=.058+blur*t*.28;
+            let worn=select(1.,.14,nearest>15.);
+            let tube=exp(-dx*dx/(width*width))*in_z*in_x*step(.5,abs(nearest))*worn;
+            // Subtle cool fluorescent soffit halo around each ceiling tube.
+            let halo=exp(-dx*dx/(.42+.20*t))*in_z*in_x*step(.5,abs(nearest))*worn;
+            env+=vec3f(.88,.97,.95)*power*(tube*4.8+halo*.20);
             // Dark bronze ceiling cross-beams between bays break up the ceiling.
             let beam=1.-smoothstep(.08,.22,abs(fract((hit.x-1.5)/4.5+.5)-.5)*4.5);
             env*=1.-.32*beam*(1.-tube);
         }
-        // Wall sconces along rear garage wall (z ~ 16.9) and front partition (z ~ 9.0).
+        // Subtle red brick lower dado & muted plaster upper garage wall reflection.
         if ray.z>.05 {
             let t=(16.9-p.z)/ray.z;
             if t>0. && t<22. {
                 let hit=p.xy+ray.xy*t;
-                let sconce_x=abs(fract((hit.x-1.86)/6.+.5)-.5)*6.;
-                let sconce_y=abs(hit.y-2.24);
-                let d=length(vec2f(sconce_x*2.4,sconce_y*1.2));
-                let lamp=exp(-d*d/(.055+.035*t))*step(abs(hit.x),23.);
-                env+=vec3f(1.,.78,.46)*power*lamp*2.8;
-                // Red brick lower dado wall vs muted plaster upper wall.
                 let dado=smoothstep(1.42,1.58,hit.y);
-                let wall_c=mix(vec3f(.08,.014,.012),vec3f(.07,.065,.060),dado);
-                env+=wall_c*power*.28;
+                let wall_c=mix(vec3f(.08,.014,.012),vec3f(.065,.068,.062),dado);
+                env+=wall_c*power*.24;
             }
         } else if ray.z< -.05 {
             let t=(9.05-p.z)/ray.z;
             if t>0. && t<22. {
                 let hit=p.xy+ray.xy*t;
                 let dado=smoothstep(1.42,1.58,hit.y);
-                let wall_c=mix(vec3f(.075,.014,.012),vec3f(.065,.060,.055),dado);
-                env+=wall_c*power*.24;
+                let wall_c=mix(vec3f(.075,.014,.012),vec3f(.060,.063,.058),dado);
+                env+=wall_c*power*.20;
             }
         }
     } else {

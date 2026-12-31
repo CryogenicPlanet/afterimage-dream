@@ -71,14 +71,6 @@ fn unshaded(to:vec3f)->f32 {
     let bare=smoothstep(-.34,.34,dot(flesh.bare,to));
     return min(1.,(seen+.04)/(bare+.04));
 }
-// Every head has the same UV layout: the midline is at .518 and the lips are
-// centred on .910.
-fn oil_film(uv:vec2f)->f32 {
-    let q=uv-vec2f(.910,.518);
-    let lips=1.-smoothstep(.6,1.,length(q/vec2f(.0165,.024)));
-    let middle=exp(-q.y*q.y*900.)*smoothstep(.70,.76,uv.x)*(1.-smoothstep(.94,.97,uv.x));
-    return .12+.38*middle+.9*lips;
-}
 fn pow5(x:f32)->f32 {
     let t=1.-x;
     let t2=t*t;
@@ -125,7 +117,7 @@ fn skin_gloss(n:vec3f,view:vec3f,to:vec3f,aa_var:f32)->f32 {
     let f=.028+.972*pow5(saturate(dot(view,h)));
     let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+aa_var,.16,1.));
     let oil=ggx_lobe(ndv,ndl,ndh,clamp(.05+aa_var,.05,1.));
-    return f*(1.12*broad+flesh.oil*.24*oil);
+    return f*(1.02*broad+flesh.oil*.40*oil);
 }
 // Microfiber grazing sheen (Estevez & Kulla Charlie-style falloff) for satin,
 // velvet and wool silhouettes.
@@ -237,7 +229,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let guess=1.-ray.share;
     let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess;
     let cool=vec3f(.198,.327,.68)*(1.+.34*station);
-    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(mix(.10,.55,garden),1.,guess);
+    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,1.,guess);
     let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess;
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
@@ -278,7 +270,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         if skin_tone {
             kindness+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
         }
-        stage+=kindness*mix(.58,1.,guess);
+        stage+=kindness*mix(.10,1.,guess);
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
@@ -328,19 +320,28 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let spec_power=mix(280.,6.,rough*rough);
     let glint=gallery_light(reflect_dir,rough);
     var environment=glint*(.56+b*.23)+.21*light_field;
+    if human && !cornea {
+        // Cloth and skin are too rough to mirror a window bar.
+        environment=.21*light_field;
+        if ray.share>0. {environment=.45*received(ray.light,reflect_dir);}
+    } else if !human && ray.share>0. {
+        // The rays know what is over there. The bars are a guess.
+        environment=mix(environment,.8*received(ray.light,reflect_dir),ray.share);
+    }
     if !person && metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
     // What is polished mirrors the room itself.
     var polish=0.;
     var mirror=vec3f(0.);
-    if !person && f.mood.z>0. && rough<.5 {
+    if !person && f.mood.z>0. && rough<.5 && textureLoad(mirrors,vec2i(v.clip.xy),0).a>0. {
         polish=1.-smoothstep(.36,.5,rough);
         // The rays of nine neighbours cover the lean of one evenly.
         let z=1./v.clip.w;
         let share=smoothstep(.03,.14,rough);
+        let last=vec2i(textureDimensions(mirrors))-1;
         var seen=vec4f(0.);
         for(var i=0;i<9;i++) {
             let o=vec2i(i%3,i/3)-1;
-            let one=textureLoad(mirrors,vec2i(v.clip.xy)+o,0);
+            let one=textureLoad(mirrors,clamp(vec2i(v.clip.xy)+o,vec2i(0),last),0);
             let weight=select(share,1.,all(o==vec2i(0)))*step(abs(one.a-z),.01*z+.02);
             seen+=vec4f(one.rgb,1.)*weight;
         }
@@ -356,7 +357,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         let distance_fade=1.-smoothstep(3.4,12.,length(eye-p));
         let daylight=.045+.84*power+.43*f.air.x;
         let room=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
-        let wrap_light=room*(distance_fade*daylight*cavity*occlusion*(1.-studio*f.scene.y));
+        let wrap_light=room*(distance_fade*daylight*cavity*occlusion*guess*(1.-studio*f.scene.y));
         let vertical=select(reflect_dir.y,-reflect_dir.y,reflected);
         let across=reflect_dir.x*.90+reflect_dir.z*.436;
         let width=.034+.32*rough*rough;
@@ -512,8 +513,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let source=normalize(view+to_lamp*vec3f(.50,.20,.50)+up*.11);
                 let returned_light=normalize(view-to_lamp*.36-up*.10);
                 let spread=eye_spread;
-                let window=tear_glint(reflect_dir,source,.155,spread);
-                let low=tear_glint(reflect_dir,returned_light,.10,spread);
+                let window=tear_glint(reflect_dir,source,.085,spread);
+                let low=tear_glint(reflect_dir,returned_light,.06,spread);
                 let tint=normalize(lamp.rgb+vec3f(.30))*1.73;
                 let wet=pow(1.-facing,4.);
                 // Corneal refraction focuses room light onto the opposite side
@@ -523,7 +524,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let iris_caustic=pow(saturate(dot(concave,to_lamp)),2.2)*lamp.rgb*power
                     +pow(saturate(dot(concave,key)),2.2)*pin*visibility;
                 let tear_line=tint*(select(.22,.28,ultra)*eye_info.meniscus*saturate(dot(eye_info.axis,view)));
-                rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*(.10+iris_caustic*eye_info.iris_mask*select(.60,.74,ultra))
+                rgb+=day*base*(.03+iris_caustic*eye_info.iris_mask*.18)
                     +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10+tear_line);
             }else if skin_tone {
                 // Peach fuzz catches the light that grazes a cheek.
@@ -539,6 +540,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
                 let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.22*sqrt(base)+day*(.16*spec*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
+                // Its floats lie flat enough to mirror the brighter side of the
+                // room, which is what draws the folds.
+                if ray.share>0. {rgb+=power*received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
             } else if style==22u {
                 let deep=mix(.22,1.,strand.open*strand.open);
                 rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(
@@ -656,6 +660,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         if shadow_size.x!=shadow_size.y {rgb*=ground_contact(p);}
     }
     let fog=1.-exp(-(.013+.009*station+.008*studio)*max(length(p-eye)-3.2,0.)*f.air.y);
+    rgb+=weather_lightning_ground(p,n,base,view,rough,max(outdoors,weather_exposed(p)));
     // Indoors the air pass already adds the lamplight between here and there.
     return mix(rgb,vec3f(.065,.052,.124)*day*f.sky_tint.rgb+f.air.x*vec3f(.35,.47,.62),
         fog*mix(mix(.30,1.,outdoors),1.,guess));

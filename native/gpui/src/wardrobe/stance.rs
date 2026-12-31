@@ -37,6 +37,40 @@ fn weight(id: usize, time: f32) -> f32 {
     held(n + 1) + (held(n + 2) - held(n + 1)) * smooth(0., 1.5, t)
 }
 
+/// Guests from the ninth on share eight bodies. Make each of them somebody
+/// else by their height and build. `feet` is where they stand.
+pub(super) fn stature(id: usize, feet: Mat4) -> Mat4 {
+    let own = |k: usize| hash(id * 41 + k) - 0.5;
+    let tall = 1. + 0.12 * own(1);
+    let wide = 1. + 0.10 * own(2) + 0.4 * (tall - 1.);
+    let deep = wide + 0.07 * own(3);
+    feet * Mat4::from_scale(vec3(wide, tall, deep)) * feet.inverse()
+}
+
+/// How a face rests. Nobody holds the scan's level stare for a whole evening.
+pub(super) struct Temper {
+    /// Metres the brows are raised, and how far one is above the other.
+    pub brow: f32,
+    pub slant: f32,
+    pub smile: f32,
+    pub lid: f32,
+}
+pub(super) fn temper(id: usize, time: f32) -> Temper {
+    let own = |k: usize| hash(id * 23 + k);
+    let length = 4. + 5. * own(1);
+    let (n, t) = slot(id + 40, time, length);
+    let passing = smooth(0., 0.45, t) * smooth(length, length - 0.9, t);
+    let look = hash(n * 31 + id * 3);
+    let raised = if look > 0.62 { passing } else { 0. };
+    let amused = if look < 0.4 { passing } else { 0. };
+    Temper {
+        brow: 0.0030 + 0.0020 * own(2) + 0.0026 * raised,
+        slant: 0.09 * (own(3) - 0.5) + 0.05 * raised * (own(4) - 0.5).signum(),
+        smile: 0.08 + 0.34 * own(5) + 0.42 * amused,
+        lid: 0.07 * own(6),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Habit {
     Hang,
@@ -181,12 +215,12 @@ impl Rig<'_> {
                     // One forearm lies over the other.
                     vec3(
                         -0.118 * wide,
-                        shoulder.y - if first { 0.185 } else { 0.232 },
-                        if first { 0.178 } else { 0.150 },
+                        shoulder.y - if first { 0.205 } else { 0.240 },
+                        if first { 0.212 } else { 0.176 },
                     ),
                     vec3(-1., if first { 0.16 } else { 0.02 }, -0.24),
                     vec3(0., 1., 0.25),
-                    vec3(0.55, -1., 0.05),
+                    vec3(0.95, -1., 0.05),
                     0.34,
                 ),
                 Habit::Chin if first => {

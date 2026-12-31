@@ -152,6 +152,19 @@ impl Frustum {
         b.intersects(&self.planes)
     }
 
+    /// True when every point of `b` lies strictly on the kept side of `clip`,
+    /// so the fragment shader never needs to evaluate `clipped(p)` / `discard`.
+    pub(super) fn strictly_inside_clip(&self, mut b: Bounds) -> bool {
+        if self.planes[6] == Vec4::W {
+            return true;
+        }
+        if self.bend.bend[2] != 0. {
+            (b.center, b.extent) = self.bend.bounds(b.center, b.extent);
+        }
+        let p = self.planes[6];
+        p.dot(b.center.extend(1.)) - p.truncate().abs().dot(b.extent) >= 0.004
+    }
+
     // The source has already followed its instance and the scenery fold.
     pub fn sees_light(&self, light: Vec4) -> bool {
         Bounds {
@@ -247,11 +260,38 @@ impl Frustum {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FloorFilter {
+    pub(super) reflection_y: f32,
+    pub(super) min_px: f32,
+}
+
+fn mid_axis(e: Vec3) -> f32 {
+    let mut a = [e.x, e.y, e.z];
+    if a[0] > a[1] {
+        a.swap(0, 1);
+    }
+    if a[1] > a[2] {
+        a.swap(1, 2);
+    }
+    if a[0] > a[1] {
+        a.swap(0, 1);
+    }
+    a[1]
+}
+
+fn emissive_style(params: [f32; 4]) -> bool {
+    params[2] > 0.
+        || (params[0] >= 0.
+            && matches!(params[3].round_ties_even() as u32, 4 | 10 | 40..=59 | 118 | 119))
+}
+
 #[derive(Default)]
 pub(super) struct Pieces {
     local: Vec<Bounds>,
     silver: bool,
     other_receiver: bool,
+    emissive: bool,
 }
 impl Pieces {
     fn stride(n: u32) -> u32 {
@@ -262,9 +302,12 @@ impl Pieces {
     pub fn new(mesh: &Mesh) -> Self {
         let mut silver = false;
         let mut other_receiver = false;
+        let mut emissive = false;
         let mut sway = Vec3::ZERO;
         let mut rigid = true;
         for v in &mesh.vertices {
+            emissive |= v.params[2] > 0.
+                || matches!(v.params[3].round_ties_even() as u32, 4 | 10 | 40..=59 | 118 | 119);
             match v.params[3] as u32 {
                 // scenery_motion() wind in local metres. Its Y term scales
                 // with V, which need not be normalized on an authored mesh.
@@ -293,6 +336,7 @@ impl Pieces {
             local,
             silver,
             other_receiver,
+            emissive,
         }
     }
 }
@@ -309,6 +353,8 @@ struct Span {
     indices: Range<u32>,
     rows: Range<u32>,
     bounds: Option<Bounds>,
+    mid_extent: f32,
+    emissive: bool,
     coarse: Option<Coarse>,
 }
 
@@ -321,9 +367,10 @@ struct Coarse {
     levels: std::sync::Arc<[Range<u32>]>,
 }
 impl Span {
-    /// The visible index range for this view, if any. Every stand-in covers
-    /// all the pieces of a long mesh, so only the first piece draws it.
-    fn seen(&self, view: &Frustum) -> Option<Range<u32>> {
+    /// The visible index range and effective bounds for this view, if any.
+    /// Every stand-in covers all the pieces of a long mesh, so only the first
+    /// piece draws it.
+    fn seen_bounds(&self, view: &Frustum) -> Option<(Range<u32>, Option<Bounds>)> {
         let level = self
             .coarse
             .as_ref()
@@ -337,7 +384,9 @@ impl Span {
             }
             _ => (&self.indices, self.bounds),
         };
-        bounds.is_none_or(|b| view.sees(b)).then(|| indices.clone())
+        bounds
+            .is_none_or(|b| view.sees(b))
+            .then(|| (indices.clone(), bounds))
     }
 }
 
@@ -381,8 +430,14 @@ impl Groups {
         let levels: Option<std::sync::Arc<[_]>> =
             alone.then(|| mesh.stand_ins.levels.clone().into());
         let mut base = start;
+        let key_emissive = matches!(
+            key,
+            Shape::Recipe("chandelier" | "sconce" | "candelabra", ..)
+        );
         for chunk in rows.chunks(group) {
             let end = base + chunk.len() as u32;
+            let emissive =
+                pieces.emissive || key_emissive || chunk.iter().any(|i| emissive_style(i.params));
             let coarse = |whole| {
                 let m = chunk[0].transform;
                 let size = mesh.stand_ins.feature * m.x_axis.truncate().length();
@@ -407,6 +462,8 @@ impl Groups {
                     indices: 0..n,
                     rows: base..end,
                     bounds: None,
+                    mid_extent: f32::INFINITY,
+                    emissive,
                     coarse: coarse(None),
                 });
             } else {
@@ -416,10 +473,22 @@ impl Groups {
                 let coarse = coarse(Some(Bounds::enclosing(pieces.local.iter().map(placed))));
                 for (j, piece) in pieces.local.iter().enumerate() {
                     let a = j as u32 * stride;
+                    let mut mid_extent = 0_f32;
+                    let e = piece.extent;
+                    let bounds = Bounds::enclosing(chunk.iter().map(|i| {
+                        let m = i.transform;
+                        let raw = m.x_axis.truncate().abs() * e.x
+                            + m.y_axis.truncate().abs() * e.y
+                            + m.z_axis.truncate().abs() * e.z;
+                        mid_extent = mid_extent.max(mid_axis(raw));
+                        piece.transformed(m)
+                    }));
                     self.spans.push(Span {
                         indices: a..(a + stride).min(n),
                         rows: base..end,
-                        bounds: Some(placed(piece)),
+                        bounds: Some(bounds),
+                        mid_extent,
+                        emissive,
                         coarse: coarse.clone(),
                     });
                 }
@@ -433,15 +502,138 @@ impl Groups {
         self.draws.push(first..self.spans.len());
     }
 
-    fn visible(
+    fn span_culled(span: &Span, view: &Frustum, floor: Option<FloorFilter>, opaque: bool) -> bool {
+        let Some(b) = span.bounds else {
+            return false;
+        };
+        if !view.sees(b) {
+            return true;
+        }
+        let Some(f) = floor else {
+            return false;
+        };
+        if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.025 {
+            return true;
+        }
+        if !span.emissive && f.min_px > 0. {
+            let min_w = (view.w_plane.dot(b.center.extend(1.))
+                - view.w_plane.truncate().abs().dot(b.extent))
+            .max(0.1);
+            if 2. * span.mid_extent * view.focal_pixels < f.min_px * min_w {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn visible_instances_lod(
         &self,
         index: usize,
         view: &Frustum,
+        floor: FloorFilter,
+        mut submit: impl FnMut(Range<u32>, bool),
+    ) {
+        let slice = &self.spans[self.draws[index].clone()];
+        let no_clip = view.planes[6] == Vec4::W;
+        let mut run: Option<(Range<u32>, bool)> = None;
+        let mut k = 0;
+        while k < slice.len() {
+            let rows = slice[k].rows.clone();
+            let mut any_visible = false;
+            let mut all_solid = true;
+            while k < slice.len() && slice[k].rows == rows {
+                let span = &slice[k];
+                if !Self::span_culled(span, view, Some(floor), true) {
+                    any_visible = true;
+                    if !no_clip && !span.bounds.is_some_and(|b| view.strictly_inside_clip(b)) {
+                        all_solid = false;
+                    }
+                }
+                k += 1;
+            }
+            if !any_visible {
+                continue;
+            }
+            if let Some((r, s)) = &mut run {
+                if *s == all_solid && r.end == rows.start {
+                    r.end = rows.end;
+                    continue;
+                }
+                submit(r.clone(), *s);
+            }
+            run = Some((rows, all_solid));
+        }
+        if let Some((r, s)) = run {
+            submit(r, s);
+        }
+    }
+
+    fn span_visible(
+        span: &Span,
+        view: &Frustum,
+        floor: Option<FloorFilter>,
+        opaque: bool,
+    ) -> Option<(Range<u32>, Option<Bounds>)> {
+        let (indices, bounds) = span.seen_bounds(view)?;
+        if let (Some(f), Some(b)) = (floor, bounds) {
+            if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.025 {
+                return None;
+            }
+            if !span.emissive && f.min_px > 0. {
+                let min_w = (view.w_plane.dot(b.center.extend(1.))
+                    - view.w_plane.truncate().abs().dot(b.extent))
+                .max(0.1);
+                if 2. * span.mid_extent * view.focal_pixels < f.min_px * min_w {
+                    return None;
+                }
+            }
+        }
+        Some((indices, bounds))
+    }
+
+    fn visible_with_clip(
+        &self,
+        index: usize,
+        view: &Frustum,
+        floor: Option<FloorFilter>,
+        mut submit: impl FnMut(Range<u32>, Range<u32>, bool),
+    ) {
+        let mut run: Option<(Range<u32>, Range<u32>, bool)> = None;
+        let no_clip = view.planes[6] == Vec4::W;
+        for span in &self.spans[self.draws[index].clone()] {
+            let Some((indices, bounds)) = Self::span_visible(span, view, floor, true) else {
+                continue;
+            };
+            let solid = no_clip || bounds.is_some_and(|b| view.strictly_inside_clip(b));
+            if let Some((i, rows, s)) = &mut run {
+                if *s == solid && *i == indices && rows.end == span.rows.start {
+                    rows.end = span.rows.end;
+                    continue;
+                }
+                if *s == solid && *rows == span.rows && i.end == indices.start {
+                    i.end = indices.end;
+                    continue;
+                }
+                submit(i.clone(), rows.clone(), *s);
+            }
+            run = Some((indices, span.rows.clone(), solid));
+        }
+        if let Some((i, rows, s)) = run {
+            submit(i, rows, s);
+        }
+    }
+
+    fn visible_filtered(
+        &self,
+        index: usize,
+        view: &Frustum,
+        floor: Option<FloorFilter>,
+        opaque: bool,
         mut submit: impl FnMut(Range<u32>, Range<u32>),
     ) {
         let mut run: Option<(Range<u32>, Range<u32>)> = None;
         for span in &self.spans[self.draws[index].clone()] {
-            let Some(indices) = span.seen(view) else {
+            let Some((indices, _)) = Self::span_visible(span, view, floor, opaque) else {
                 continue;
             };
             if let Some((i, rows)) = &mut run {
@@ -460,6 +652,15 @@ impl Groups {
         if let Some((i, rows)) = run {
             submit(i, rows)
         }
+    }
+
+    pub(super) fn visible(
+        &self,
+        index: usize,
+        view: &Frustum,
+        submit: impl FnMut(Range<u32>, Range<u32>),
+    ) {
+        self.visible_filtered(index, view, None, true, submit);
     }
 }
 
@@ -527,6 +728,9 @@ impl Instances {
         r: &mut gpu::RenderPass,
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
+        floor: Option<FloorFilter>,
+        solid_pipe: &gpu::RenderPipeline,
+        clipped_pipe: &gpu::RenderPipeline,
     ) {
         if !self.any_covered {
             return;
@@ -534,19 +738,39 @@ impl Instances {
         let Some(buffer) = &self.buffer else { return };
         let groups = self.groups.as_ref().unwrap();
         r.set_vertex_buffer(1, buffer.slice(..));
+        let mut active: Option<bool> = None;
         for index in 0..self.alpha_start {
             if !self.draw_covered[index] {
                 continue;
             }
+            let m = &meshes[&self.draws[index].0];
             let mut bound = false;
-            groups.visible(index, view, |indices, rows| {
-                if !bound {
-                    let m = &meshes[&self.draws[index].0];
-                    m.bind(r);
-                    bound = true;
-                }
-                r.draw_indexed(indices, 0, rows);
-            });
+            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+                groups.visible_instances_lod(index, view, f, |rows, solid| {
+                    if active != Some(solid) {
+                        r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
+                        active = Some(solid);
+                    }
+                    if !bound {
+                        r.set_vertex_buffer(0, m.v.slice(..));
+                        r.set_index_buffer(lod_buf.slice(..), *lod_fmt);
+                        bound = true;
+                    }
+                    r.draw_indexed(0..*lod_n, 0, rows);
+                });
+            } else {
+                groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
+                    if active != Some(solid) {
+                        r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
+                        active = Some(solid);
+                    }
+                    if !bound {
+                        m.bind(r);
+                        bound = true;
+                    }
+                    r.draw_indexed(indices, 0, rows);
+                });
+            }
         }
     }
 
@@ -555,7 +779,9 @@ impl Instances {
         r: &mut gpu::RenderPass,
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
-        pipes: [&gpu::RenderPipeline; 4],
+        floor: Option<FloorFilter>,
+        solid_pipes: [&gpu::RenderPipeline; 4],
+        clipped_pipes: [&gpu::RenderPipeline; 4],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start == 0 {
@@ -563,22 +789,41 @@ impl Instances {
         }
         let groups = self.groups.as_ref().unwrap();
         r.set_vertex_buffer(1, buffer.slice(..));
-        let mut active: Option<DrawTier> = None;
+        let mut active: Option<(DrawTier, bool)> = None;
         for index in 0..self.alpha_start {
             let tier = self.draw_tier[index];
+            let m = &meshes[&self.draws[index].0];
             let mut bound = false;
-            groups.visible(index, view, |indices, rows| {
-                if active != Some(tier) {
-                    r.set_pipeline(pipes[tier as usize]);
-                    active = Some(tier);
-                }
-                if !bound {
-                    let m = &meshes[&self.draws[index].0];
-                    m.bind(r);
-                    bound = true;
-                }
-                r.draw_indexed(indices, 0, rows);
-            });
+            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+                groups.visible_instances_lod(index, view, f, |rows, solid| {
+                    let key = (tier, solid);
+                    if active != Some(key) {
+                        let pipes = if solid { solid_pipes } else { clipped_pipes };
+                        r.set_pipeline(pipes[tier as usize]);
+                        active = Some(key);
+                    }
+                    if !bound {
+                        r.set_vertex_buffer(0, m.v.slice(..));
+                        r.set_index_buffer(lod_buf.slice(..), *lod_fmt);
+                        bound = true;
+                    }
+                    r.draw_indexed(0..*lod_n, 0, rows);
+                });
+            } else {
+                groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
+                    let key = (tier, solid);
+                    if active != Some(key) {
+                        let pipes = if solid { solid_pipes } else { clipped_pipes };
+                        r.set_pipeline(pipes[tier as usize]);
+                        active = Some(key);
+                    }
+                    if !bound {
+                        m.bind(r);
+                        bound = true;
+                    }
+                    r.draw_indexed(indices, 0, rows);
+                });
+            }
         }
     }
 
@@ -587,6 +832,7 @@ impl Instances {
         r: &mut gpu::RenderPass,
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
+        floor: Option<FloorFilter>,
         pipes: [&gpu::RenderPipeline; 3],
     ) {
         let Some(buffer) = &self.buffer else { return };
@@ -597,15 +843,44 @@ impl Instances {
         r.set_vertex_buffer(1, buffer.slice(..));
         let mut active = None;
         for index in self.alpha_start..self.draws.len() {
+            let shape = self.draws[index].0;
+            if floor.is_some()
+                && matches!(
+                    shape,
+                    Shape::Flute(_)
+                        | Shape::Recipe("table" | "sconce" | "chandelier", .., true)
+                )
+            {
+                continue;
+            }
+            // Keep close fountain water reflections (e.g. on the terrace), skip
+            // distant occluded fountain water streams in the ballroom reflection.
+            let span_floor = if floor.is_some()
+                && matches!(shape, Shape::Recipe("fountain", .., true))
+            {
+                let close = groups.spans[groups.draws[index].clone()].iter().any(|s| {
+                    s.bounds.is_none_or(|b| {
+                        view.w_plane.dot(b.center.extend(1.))
+                            - view.w_plane.truncate().abs().dot(b.extent)
+                            < 10.
+                    })
+                });
+                if !close {
+                    continue;
+                }
+                floor
+            } else {
+                floor
+            };
             let tier = self.alpha_tier[index - self.alpha_start];
             let mut bound = false;
-            groups.visible(index, view, |indices, rows| {
+            groups.visible_filtered(index, view, span_floor, false, |indices, rows| {
                 if active != Some(tier) {
                     r.set_pipeline(pipes[tier as usize]);
                     active = Some(tier);
                 }
                 if !bound {
-                    let m = &meshes[&self.draws[index].0];
+                    let m = &meshes[&shape];
                     m.bind(r);
                     bound = true;
                 }
@@ -869,6 +1144,8 @@ mod tests {
                 indices: start..start + 3,
                 rows: 0..1,
                 bounds,
+                mid_extent: 1.,
+                emissive: false,
                 coarse: None,
             });
         }
@@ -893,6 +1170,8 @@ mod tests {
                     indices,
                     rows: 0..1,
                     bounds: Some(point(at)),
+                    mid_extent: 1.,
+                    emissive: false,
                     coarse: Some(coarse.clone()),
                 });
             }

@@ -45,10 +45,12 @@ pub struct Pipelines {
     pub town_front: [RenderPipeline; 2],
     pub town_trim: [RenderPipeline; 2],
     pub town_pierced: RenderPipeline,
+    pub quay: [RenderPipeline; 2],
     pub covered: [RenderPipeline; 2],
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
     pub room_depth: RenderPipeline,
+    pub room_depth_solid: RenderPipeline,
     pub skin_depth: RenderPipeline,
     pub skin_stride: RenderPipeline,
     pub gloss: RenderPipeline,
@@ -60,10 +62,14 @@ pub struct Pipelines {
     pub threshold: RenderPipeline,
     pub skin: [RenderPipeline; 2],
     pub wisps: [RenderPipeline; 2],
+    pub tulle: [RenderPipeline; 2],
     pub alpha: [RenderPipeline; 2],
     pub core_alpha: [RenderPipeline; 2],
     pub optical_alpha: [RenderPipeline; 2],
     pub spillway: RenderPipeline,
+    pub town_paths: BindGroupLayout,
+    pub town_life: RenderPipeline,
+    pub town_life_fx: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
     pub grains: RenderPipeline,
@@ -73,7 +79,8 @@ pub struct Pipelines {
     pub mip: BindGroupLayout,
     pub downsample: RenderPipeline,
     pub starburst: RenderPipeline,
-    pub meter: RenderPipeline,
+    pub meter_out: BindGroupLayout,
+    pub meter: ComputePipeline,
     pub linked_air: RenderPipeline,
     pub air: BindGroupLayout,
     pub shade: BindGroupLayout,
@@ -186,6 +193,12 @@ impl Pipelines {
         );
         let occlusion = layout(d, "Silhouette", &[uniform, storage]);
         let projection = layout_from(d, "Shadow camera", &[uniform], 7);
+        let town_paths = layout_from(
+            d,
+            "Town paths",
+            &[(ShaderStages::VERTEX_FRAGMENT, storage.1)],
+            8,
+        );
         let common = layout(
             d,
             "Stage",
@@ -234,16 +247,42 @@ impl Pipelines {
             &[sampled, sampled, sampler, sampled],
             3,
         );
-        // The starburst vertex stage reads both the reduced light and its HDR source.
+        // The starburst vertex stage reads both the reduced light and its HDR source;
+        // the compute light meter reads hdr (binding 0), camera (binding 3) and depth (binding 5).
         let light = (ShaderStages::VERTEX_FRAGMENT, sampled.1);
-        let film_depth = (ShaderStages::VERTEX_FRAGMENT, depth.1);
+        let meter_hdr = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, sampled.1);
+        let meter_cam = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, uniform.1);
+        let film_depth = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, depth.1);
         let film = layout(
             d,
             "Negative",
             &[
-                light, sampler, uniform, uniform, volume, film_depth, light, sampled, sampled,
-                sampled, sampled, sampled,
+                meter_hdr, sampler, uniform, meter_cam, volume, film_depth, light, sampled,
+                sampled, sampled, sampled, sampled, sampled,
             ],
+        );
+        let meter_out = layout_from(
+            d,
+            "Light meter output",
+            &[
+                (
+                    ShaderStages::COMPUTE,
+                    BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                (
+                    ShaderStages::COMPUTE,
+                    BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: HDR,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                ),
+            ],
+            2,
         );
         let mip = layout(d, "Mip downsample", &[sampled, sampler]);
         // The film's camera, field and depth keep their binding numbers, so
@@ -282,6 +321,8 @@ impl Pipelines {
                     "\n",
                     include_str!("people.wgsl"),
                     "\n",
+                    include_str!("tulle.wgsl"),
+                    "\n",
                     include_str!("rime.wgsl"),
                     "\n",
                     include_str!("singe.wgsl"),
@@ -301,6 +342,10 @@ impl Pipelines {
                     include_str!("portals.wgsl"),
                     "\n",
                     include_str!("spillway.wgsl"),
+                    "\n",
+                    include_str!("townlife.wgsl"),
+                    "\n",
+                    include_str!("weather.wgsl"),
                     "\n",
                     include_str!("coachwork.wgsl")
                 )
@@ -387,7 +432,6 @@ impl Pipelines {
                     | "ultra_rcas"
                     | "soft"
                     | "wide"
-                    | "meter"
                     | "diffuse_glow"
                     | "diffuse_halo"
                     | "downsample"
@@ -444,6 +488,22 @@ impl Pipelines {
                 blend,
                 write_mask: ColorWrites::ALL,
             })];
+            let air_targets = [
+                Some(ColorTargetState {
+                    format: HDR,
+                    blend,
+                    write_mask: ColorWrites::ALL,
+                }),
+                Some(ColorTargetState {
+                    format: TextureFormat::R16Float,
+                    blend: None,
+                    write_mask: ColorWrites::RED,
+                }),
+            ];
+            let prepassed = matches!(
+                fs,
+                "coveredPixel" | "clippedPixel" | "coreWallPixel" | "coreClippedPixel"
+            );
             d.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(&layout),
@@ -456,8 +516,8 @@ impl Pipelines {
                 primitive: PrimitiveState::default(),
                 depth_stencil: (!fullscreen).then_some(DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(writes),
-                    depth_compare: Some(if fs == "sky" {
+                    depth_write_enabled: Some(writes && !prepassed),
+                    depth_compare: Some(if fs == "sky" || prepassed {
                         CompareFunction::Equal
                     } else {
                         CompareFunction::LessEqual
@@ -471,6 +531,8 @@ impl Pipelines {
                     entry_point: Some(fs),
                     targets: if matches!(fs, "roomDepth" | "clothDepth") {
                         &[]
+                    } else if fs == "air" {
+                        &air_targets
                     } else {
                         &color_target
                     },
@@ -597,23 +659,22 @@ impl Pipelines {
                 "trimPixel",
                 "trimClipped",
                 "piercedPixel",
+                "quayPixel",
+                "quayClipped",
             ]
             .into_par_iter()
             .map(|fs| new("building", fs, &walls, &buildings, None, true))
             .collect();
-            <[RenderPipeline; 7]>::try_from(outdoor).unwrap()
+            <[RenderPipeline; 9]>::try_from(outdoor).unwrap()
         };
         let costumes = || {
             rayon::join(
                 || lit_core("person", "clothPixel", &wardrobe, &actors, None, true),
                 || {
-                    lit_core(
-                        "person",
-                        "wispPixel",
-                        &wardrobe,
-                        &actors,
-                        Some(ALPHA_KEEP),
-                        false,
+                    let sheer = Some(ALPHA_KEEP);
+                    rayon::join(
+                        || lit_core("person", "wispPixel", &wardrobe, &actors, sheer, false),
+                        || lit_core("tulle", "tullePixel", &wardrobe, &[], sheer, false),
                     )
                 },
             )
@@ -626,7 +687,7 @@ impl Pipelines {
             (
                 (alpha, (core_alpha, optical_alpha)),
                 (
-                    (skin, wisps),
+                    (skin, (wisps, tulle)),
                     [
                         landscape,
                         open_landscape,
@@ -635,6 +696,8 @@ impl Pipelines {
                         trim,
                         trim_cut,
                         town_pierced,
+                        quay,
+                        quay_cut,
                     ],
                 ),
             ),
@@ -642,6 +705,35 @@ impl Pipelines {
             rayon::join(translucent, || rayon::join(costumes, landscape))
         });
         let room_depth = new("building", "roomDepth", &walls, &buildings, None, true);
+        let room_depth_solid = {
+            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("roomDepthSolid"),
+                bind_group_layouts: &walls,
+                immediate_size: 0,
+            });
+            d.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("roomDepthSolid"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &shader,
+                    entry_point: Some("building"),
+                    buffers: &buildings,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let threshold = new(
             "threshold",
             "linkedRoom",
@@ -658,6 +750,22 @@ impl Pipelines {
             "spillVertex",
             "spillPixel",
             &[Some(&common)],
+            &buildings,
+            Some(ALPHA_KEEP),
+            false,
+        );
+        let town_life = new(
+            "townLifeVertex",
+            "townLifePixel",
+            &[Some(&common), Some(&town_paths)],
+            &buildings,
+            None,
+            true,
+        );
+        let town_life_fx = new(
+            "townFxVertex",
+            "townFxPixel",
+            &[Some(&common), Some(&town_paths)],
             &buildings,
             Some(ALPHA_KEEP),
             false,
@@ -724,16 +832,19 @@ impl Pipelines {
         let diffuse_glow = new("screen", "diffuse_glow", &[Some(&film)], &[], None, false);
         let diffuse_halo = new("screen", "diffuse_halo", &[Some(&film)], &[], None, false);
         let downsample = new("screen", "downsample", &[Some(&mip)], &[], None, false);
-        let over = BlendComponent {
-            src_factor: BlendFactor::SrcAlpha,
-            dst_factor: BlendFactor::OneMinusSrcAlpha,
-            operation: BlendOperation::Add,
-        };
-        let meter = Some(BlendState {
-            color: over,
-            alpha: over,
+        let meter_layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("meter"),
+            bind_group_layouts: &[Some(&film), Some(&meter_out)],
+            immediate_size: 0,
         });
-        let meter = new("screen", "meter", &[Some(&film)], &[], meter, false);
+        let meter = d.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("meter"),
+            layout: Some(&meter_layout),
+            module: &grading,
+            entry_point: Some("meter"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
         let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let haze = [Some(&air), Some(&shade)];
@@ -793,10 +904,12 @@ impl Pipelines {
             town_front: [front, front_cut],
             town_trim: [trim, trim_cut],
             town_pierced,
+            quay: [quay, quay_cut],
             covered,
             core_covered,
             core_wall,
             room_depth,
+            room_depth_solid,
             skin_depth,
             skin_stride,
             gloss,
@@ -810,8 +923,12 @@ impl Pipelines {
             core_alpha,
             optical_alpha,
             spillway,
+            town_paths,
+            town_life,
+            town_life_fx,
             skin,
             wisps,
+            tulle,
             sky,
             particles,
             grains,
@@ -827,6 +944,7 @@ impl Pipelines {
             mip,
             downsample,
             starburst,
+            meter_out,
             meter,
             linked_air,
             air,

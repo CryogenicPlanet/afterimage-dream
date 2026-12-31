@@ -10,9 +10,9 @@ use std::{
     rc::Rc,
 };
 
-pub const GOLD: Paint = Paint::new(0xd7a867, 0.29, 0.84, 0., 18.);
-pub const BRONZE: Paint = Paint::new(0x9f6944, 0.31, 0.7, 0., 18.);
-pub const TIMBER: Paint = Paint::new(0x6b3a2c, 0.40, 0., 0., 13.);
+pub const GOLD: Paint = Paint::new(0xd7a867, 0.25, 0.84, 0., 18.);
+pub const BRONZE: Paint = Paint::new(0x9f6944, 0.28, 0.7, 0., 18.);
+pub const TIMBER: Paint = Paint::new(0x6b3a2c, 0.30, 0., 0., 13.);
 pub const IVORY: Paint = Paint::new(0xffedd2, 0.48, 0., 0., 0.);
 pub const BULB: Paint = Paint::new(0xffc577, 0.21, 0.1, 3.6, 4.);
 pub const FIRE: Paint = Paint::new(0xffae41, 0.21, 0., 4.6, 10.);
@@ -58,8 +58,6 @@ pub enum Shape {
     Flora(dream_scenery::Flora),
     Cone,
     Plane,
-    Veil,
-    Tulle,
     Velvet,
     Filigree,
     Ferrule,
@@ -113,8 +111,9 @@ pub struct Batch {
     settings: BTreeMap<dream_scenery::TablePart, Rc<Asset>>,
 }
 // The render pass and the room ray can revisit different recipes each frame.
-// Keep the same budget, evicting the least recently used mesh.
-const RECIPE_CAPACITY: usize = 40;
+// Keep the same budget, evicting the least recently used mesh. The hotel alone
+// fills forty places, and an edit may bring a few more of its own.
+const RECIPE_CAPACITY: usize = 52;
 type RecipeKey = (&'static str, u32, u32);
 type Assets = VecDeque<(RecipeKey, Rc<Asset>)>;
 thread_local! {static ASSETS:RefCell<Assets>=const{RefCell::new(VecDeque::new())};}
@@ -707,56 +706,6 @@ impl Mesh {
                 }
                 s.feature = 1.;
             }
-            Shape::Tulle => {
-                let pt = |u: f32, v: f32| {
-                    let x = (u - 0.5) * (0.53 + 0.174 * (v * PI).sin());
-                    let z = v * 0.78 - 0.35;
-                    let wave = (33. * x + 3. * (v * 6.).cos() + 17. * v).sin() * 0.043;
-                    let hem = (v * PI).sin().max(0.).powf(0.43);
-                    vec3(
-                        x - 0.114,
-                        0.001 + hem * (0.068 + wave + 0.014 * (78. * x + 5. * v).cos()),
-                        -z + 0.041 * (u * 23.).cos(),
-                    )
-                };
-                s.patch(52, 34, |u, v| {
-                    let p = pt(u, v);
-                    (
-                        p,
-                        (pt(u + 0.001, v) - p)
-                            .cross(pt(u, v + 0.001) - p)
-                            .normalize_or_zero(),
-                    )
-                });
-            }
-            Shape::Veil => {
-                for layer in [0., 1.] {
-                    let p = |u: f32, v: f32| {
-                        let a = 2. * u - 1.;
-                        let w = 0.069 + 0.17 * (1. - (-v * 6.).exp()) + 0.11 * v;
-                        let wave = (61. * u + (v * 3.).sin() * 2.).sin()
-                            + 0.37 * (107. * u - v * 4.).sin();
-                        vec3(
-                            a * w + (0.004 + 0.01 * v) * (23. * u + v * 5.).sin(),
-                            1.696
-                                - v * (1.32 - 0.64 * layer) * (1. - 0.18 * a.abs().powi(5))
-                                - a * a * 0.039,
-                            -0.031 - 0.16 * (1. - (-6. * v).exp()) - 0.18 * v * v - layer * 0.042
-                                + 0.102 * a * a
-                                + wave * (0.008 + 0.018 * v),
-                        )
-                    };
-                    s.patch(100, 28, |u, v| {
-                        let q = p(u, v);
-                        (
-                            q,
-                            (p(u + 0.001, v) - q)
-                                .cross(p(u, v + 0.001) - q)
-                                .normalize_or_zero(),
-                        )
-                    });
-                }
-            }
             Shape::Setting(_, alpha)
             | Shape::Recipe(_, _, _, alpha)
             | Shape::Craft(_, alpha)
@@ -770,6 +719,7 @@ impl Mesh {
                         "planter" => Some(0.15),
                         "railing" | "lantern" => Some(0.085),
                         "pergola" => Some(0.12),
+                        "table" => Some(0.075),
                         _ => None,
                     }
                 {
