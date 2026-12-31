@@ -196,7 +196,7 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
 
 // Furniture that has been used for years. pigment has the grain or weave of
 // its own finish already. This adds what hands, polish and dust did to it.
-fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,pixel:f32)->Coat {
+fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,dpx:vec3f,dpy:vec3f,dnx:vec3f,dny:vec3f,chart_u:vec2f,chart_v:vec2f,pixel:f32)->Coat {
     var c=Coat(pigment,face,v.params.x,v.params.y);
     let fade=1.-smoothstep(.002,.008,pixel);
     if fade<=0. && id!=11u {return c;}
@@ -231,16 +231,41 @@ fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f
         c.n=perturb(face,dp,dq,du,dv,mark,.20*fade);
         return c;
     }
+    if id==6u {
+        // Water-gilt frames and brass mouldings: wear follows raised edges, beads
+        // and mitred corners (burnished gold & warm red-ochre bole rub-through),
+        // while antique patina settles strictly in recessed coves and crevices.
+        let kx=dot(dpx,dnx)/max(dot(dpx,dpx),1e-8);
+        let ky=dot(dpy,dny)/max(dot(dpy,dpy),1e-8);
+        let curv=clamp(kx+ky,-120.,120.);
+        let du_p=max(abs(chart_u.x),abs(chart_v.x))/max(pixel,1e-5);
+        let dv_p=max(abs(chart_u.y),abs(chart_v.y))/max(pixel,1e-5);
+        let is_mould=smoothstep(3.2,5.5,dv_p/max(du_p,.2))*smoothstep(3.5,2.2,du_p);
+        let mt=v.uv.y;
+        let corner=is_mould*smoothstep(.16,.0,min(v.uv.x,1.-v.uv.x));
+        let bead_in=exp(-((mt-.167)/.060)*((mt-.167)/.060));
+        let crest_out=exp(-((mt-.70)/.095)*((mt-.70)/.095));
+        let lip_out=exp(-((mt-.917)/.042)*((mt-.917)/.042));
+        let cove_in=exp(-((mt-.34)/.105)*((mt-.34)/.105));
+        let quirk_out=exp(-((mt-.84)/.042)*((mt-.84)/.042));
+        let raised=saturate(max(smoothstep(16.,68.,curv),is_mould*max(bead_in,max(crest_out,.75*lip_out))));
+        let hollow=saturate(max(smoothstep(-12.,-52.,curv),is_mould*max(cove_in,.68*quirk_out)));
+        let fine_n=fibres(at*24.+vec2f(3.1,1.7));
+        // Subtle burnished gleam on raised beads & crests + warm bole rub on sharpest corners/edges.
+        let burnish=raised*fade;
+        let edge_rub=smoothstep(.44,.88,(raised*.62+corner*.68)*(.62+.38*fine_n))*fade*smoothstep(.55,.82,v.params.y);
+        let patina=saturate(hollow*(.56+.34*fine_n)+.42*corner*hollow)*fade;
+        c.pigment*=mix(vec3f(1.),vec3f(1.09,1.06,1.01),burnish);
+        c.pigment=mix(c.pigment,vec3f(.44,.15,.065),.30*edge_rub);
+        c.pigment*=mix(vec3f(1.),vec3f(.56,.46,.34),patina);
+        c.metal=clamp(c.metal*(1.-.32*patina-.36*edge_rub),0.,1.);
+        c.rough=clamp(c.rough-.050*burnish+.22*patina+.16*edge_rub+.03*(fine_n-.5)*fade,.10,.88);
+        c.n=perturb(face,dp,dq,du,dv,mark,.055*fade);
+        return c;
+    }
     let print=smoothstep(.55,.78,wear.b)*fade;
     c.rough=clamp(c.rough*(1.+.9*grime)+.10*print,.08,.95);
-    c.n=perturb(face,dp,dq,du,dv,mark,select(.10,.20,id==6u)*fade);
-    if id==6u {
-        let tarnish=smoothstep(.10,.32,grime+.35*(wear.a-.5));
-        c.pigment*=mix(vec3f(1.04,1.02,1.),vec3f(.58,.50,.40),tarnish);
-        c.metal*=1.-.30*tarnish;
-        c.rough=min(c.rough+.14*tarnish,.95);
-    }else {
-        c.pigment*=1.+.42*grime;
-    }
+    c.n=perturb(face,dp,dq,du,dv,mark,.10*fade);
+    c.pigment*=1.+.42*grime;
     return c;
 }

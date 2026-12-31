@@ -1533,7 +1533,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
                     surface.tint.a=clamp(surface.tint.a+worn.rough*.58,.18,.88);
                 }
             }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
-                let used=handled(v,id,base,n,dp,dq,dlx,dly,coarse(pixel));
+                let used=handled(v,id,base,n,dp,dq,dlx,dly,dpx,dpy,dnx,dny,chart_u,chart_v,coarse(pixel));
                 base=used.pigment;
                 n=used.n;
                 surface.params.x=used.rough;
