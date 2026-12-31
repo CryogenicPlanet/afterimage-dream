@@ -165,8 +165,8 @@ fn encode_bc7_mode6_block(px: &[[u8; 4]; 16]) -> [u8; 16] {
             mean[c] += v;
         }
     }
-    for c in 0..4 {
-        mean[c] *= 1.0 / 16.0;
+    for value in &mut mean {
+        *value *= 1.0 / 16.0;
     }
     // Refine principal axis with 2 covariance power-iteration steps from bbox diagonal.
     let mut axis = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2], mx[3] - mn[3]];
@@ -368,7 +368,7 @@ fn load(d: &gpu::Device, q: &gpu::Queue, path: &Path, normal: bool) -> Result<gp
                 encode_bc7_mip(&raw, w, h, &mut bytes);
             }
         } else if normal {
-            for px in raw.chunks_exact(4) {
+            for px in raw.as_chunks::<4>().0 {
                 bytes.push(px[0]);
                 bytes.push(px[1]);
             }
@@ -434,7 +434,9 @@ pub fn album(d: &gpu::Device, q: &gpu::Queue) -> Result<gpu::TextureView> {
     // so R8Unorm matches the prior Rgba8UnormSrgb linear decode at 4x less VRAM.
     let gray: Vec<u8> = sheet
         .as_raw()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|px| (s2l[px[0] as usize] * 255.0 + 0.5) as u8)
         .collect();
     Ok(upload_format(
@@ -744,9 +746,15 @@ mod tests {
             assert_eq!(px[3], 0, "transparent texel lost alpha=0: {px:?}");
         }
         // Linear mipmap must be brighter than naive gamma-space average on black/white check.
-        let check = [0u8, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255];
+        let check = [
+            0u8, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+        ];
         let (mip, nw, nh) = downsample_mip(&check, 2, 2, false);
         assert_eq!((nw, nh), (1, 1));
-        assert!((185..=190).contains(&mip[0]), "linear 0.5 in sRGB is ~188, got {}", mip[0]);
+        assert!(
+            (185..=190).contains(&mip[0]),
+            "linear 0.5 in sRGB is ~188, got {}",
+            mip[0]
+        );
     }
 }

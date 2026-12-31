@@ -246,12 +246,33 @@ fn depth_coverage_requires_known_solid_finishes() {
 #[test]
 fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides() {
     let neutral = [0.; 4];
-    for style in [0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 12., 40., 48., 50., 59.] {
+    for style in [
+        0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 12., 40., 48., 50., 59.,
+    ] {
         assert!(core_finish(style), "expected core finish {style}");
         assert!(core_instance([0.4, 0., 0., style], neutral));
     }
     // Special, crafted, cutout, and non-integer styles must stay off the core shader.
-    for style in [-1., f32::NAN, 1.5, 9., 11., 31., 34., 35., 49., 60., 62., 72., 86., 91., 100., 123., 140., 300.] {
+    for style in [
+        -1.,
+        f32::NAN,
+        1.5,
+        9.,
+        11.,
+        31.,
+        34.,
+        35.,
+        49.,
+        60.,
+        62.,
+        72.,
+        86.,
+        91.,
+        100.,
+        123.,
+        140.,
+        300.,
+    ] {
         assert!(!core_finish(style), "unexpected core finish {style}");
         assert!(!core_instance([0.4, 0., 0., style], neutral));
     }
@@ -515,7 +536,13 @@ impl Instances {
             // slices across rayon workers for parallel crevice::pack / Design / Pieces.
             let sources: Vec<Option<std::rc::Rc<dream_scenery::Asset>>> = missing
                 .iter()
-                .map(|&(_, key)| batch.designs.contains(&key).then(|| batch.source(key)).flatten())
+                .map(|&(_, key)| {
+                    batch
+                        .designs
+                        .contains(&key)
+                        .then(|| batch.source(key))
+                        .flatten()
+                })
                 .collect();
             let jobs: Vec<_> = missing
                 .iter()
@@ -1014,14 +1041,9 @@ impl Targets {
     }
     fn ensure_reflection(&mut self, d: &gpu::Device, p: &Pipelines, slot: usize) {
         if self.reflection[slot].texture().width() == 1 {
-            self.reflection[slot] = target(
-                d,
-                self.rw,
-                self.rh,
-                pipeline::HDR,
-                Tex::TEXTURE_BINDING,
-            )
-            .create_view(&Default::default());
+            self.reflection[slot] =
+                target(d, self.rw, self.rh, pipeline::HDR, Tex::TEXTURE_BINDING)
+                    .create_view(&Default::default());
             self.glass = pipeline::group_from(
                 d,
                 &p.glass,
@@ -1037,7 +1059,9 @@ impl Targets {
     }
 }
 
-struct LightingViews {
+struct LightingResources {
+    river_columns: gpu::Buffer,
+    frost: gpu::Buffer,
     sampler: gpu::Sampler,
     shadow_filter: gpu::Sampler,
     marble: gpu::TextureView,
@@ -1052,16 +1076,15 @@ struct LightingViews {
     fields: [gpu::TextureView; 2],
     sky: gpu::TextureView,
 }
-impl LightingViews {
+impl LightingResources {
     fn groups(
         &self,
         d: &gpu::Device,
         layout: &gpu::BindGroupLayout,
         frame: &[gpu::Buffer; VIEWS],
         skin: &gpu::Buffer,
-        river_columns: &gpu::Buffer,
-        frost: &gpu::Buffer,
-        (shadow, ripples): (&gpu::TextureView, &gpu::TextureView),
+        shadow: &gpu::TextureView,
+        ripples: &gpu::TextureView,
     ) -> [gpu::BindGroup; VIEWS] {
         frame.each_ref().map(|frame| {
             group(
@@ -1085,8 +1108,8 @@ impl LightingViews {
                     TV(&self.fields[0]),
                     TV(&self.fields[1]),
                     TV(&self.sky),
-                    river_columns.as_entire_binding(),
-                    frost.as_entire_binding(),
+                    self.river_columns.as_entire_binding(),
+                    self.frost.as_entire_binding(),
                 ],
             )
         })
@@ -1123,7 +1146,7 @@ pub struct Renderer {
     basin: gpu::Texture,
     fields: volume::Fields,
     pipelines: Pipelines,
-    lighting: LightingViews,
+    lighting: LightingResources,
     light_depth: gpu::TextureView,
     light_cameras: practicals::Cameras,
     valley_depth: gpu::TextureView,
@@ -1131,7 +1154,6 @@ pub struct Renderer {
     depth_bindings: gpu::BindGroup,
     common: [gpu::BindGroup; VIEWS],
     frame: [gpu::Buffer; VIEWS],
-    frost: gpu::Buffer,
     frost_state: Option<[crate::precipitation::reach::Front; 2]>,
     skin: gpu::Buffer,
     exposure: gpu::Buffer,
@@ -1139,7 +1161,6 @@ pub struct Renderer {
     meshes: BTreeMap<Shape, Geometry>,
     room: Instances,
     horizon: horizon::Horizon,
-    river_columns: gpu::Buffer,
     spectrum: spectrum::Spectrum,
     foreground: Instances,
     revision: Option<u64>,
@@ -1285,7 +1306,9 @@ impl Renderer {
         .create_view(&Default::default());
         let river_columns = horizon::water::buffer(&d);
         let spectrum = spectrum::Spectrum::new(&d);
-        let lighting = LightingViews {
+        let lighting = LightingResources {
+            river_columns,
+            frost,
             sampler,
             shadow_filter,
             marble: maps["maker_marble_albedo.png"].clone(),
@@ -1305,18 +1328,16 @@ impl Renderer {
             &pipelines.common,
             &frame,
             &skin,
-            &river_columns,
-            &frost,
-            (&light_depth, &lighting.basin),
+            &light_depth,
+            &lighting.basin,
         );
         let valley = lighting.groups(
             &d,
             &pipelines.common,
             &frame,
             &skin,
-            &river_columns,
-            &frost,
-            (&valley_depth, &spectrum.view),
+            &valley_depth,
+            &spectrum.view,
         );
         let mut cast = vec![];
         for (id, a) in wardrobe.actors().iter().enumerate() {
@@ -1406,7 +1427,6 @@ impl Renderer {
             depth_bindings,
             common,
             frame,
-            frost,
             frost_state: None,
             skin,
             exposure,
@@ -1414,7 +1434,6 @@ impl Renderer {
             meshes: BTreeMap::new(),
             room: Instances::scene(),
             horizon: Default::default(),
-            river_columns,
             spectrum,
             foreground: Instances::scene(),
             revision: None,
@@ -1470,18 +1489,16 @@ impl Renderer {
             &self.pipelines.common,
             &self.frame,
             &self.skin,
-            &self.river_columns,
-            &self.frost,
-            (&self.light_depth, &self.lighting.basin),
+            &self.light_depth,
+            &self.lighting.basin,
         );
         self.valley = self.lighting.groups(
             &self.device,
             &self.pipelines.common,
             &self.frame,
             &self.skin,
-            &self.river_columns,
-            &self.frost,
-            (&self.valley_depth, &self.spectrum.view),
+            &self.valley_depth,
+            &self.spectrum.view,
         );
         self.horizon.resize_shadow(&self.device, valley);
     }
@@ -1636,8 +1653,8 @@ impl Renderer {
             );
         }
         let plane = looking_glass(&v.venue.room, eye, vp, v.preferred_mirror);
-        self.horizon.prepare(d, q, &self.river_columns, &v);
-        horizon::water::disturbance(q, &self.river_columns, v.disturbance.as_deref());
+        self.horizon.prepare(d, q, &self.lighting.river_columns, &v);
+        horizon::water::disturbance(q, &self.lighting.river_columns, v.disturbance.as_deref());
         // An ordinary edit reprojects the last exposure in its own world.
         // A deliberate threshold can also carry the outgoing colours and
         // depth. Rebase those rays on the arrival camera exactly once. The
@@ -1785,7 +1802,7 @@ impl Renderer {
             }
         };
         if frost_changed {
-            q.write_buffer(&self.frost, 0, bytes_of(&v.frost));
+            q.write_buffer(&self.lighting.frost, 0, bytes_of(&v.frost));
             self.frost_state = Some(v.frost);
         }
         let mut views = [flags; VIEWS];
