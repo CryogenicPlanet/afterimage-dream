@@ -246,14 +246,12 @@ impl Rig<'_> {
             }
         }
         // Squint at a report without losing the sight line during a volley.
-        let squint = 0.04 + kick * (0.31 + 0.14 * reach) * (1. - 0.65 * r.guard);
+        let squint = 0.04 + m.face.lid() + kick * (0.31 + 0.14 * reach) * (1. - 0.65 * r.guard);
         for (lid, sign) in [(33, 1.), (34, -1.)] {
             self.offset[lid] =
                 self.offset[lid].lerp(vec3(0., -0.0186, sign * 0.0075) * squint, look.max(kick));
         }
         self.offset[35].y += look * (0.003 - 0.006 * r.guard) - 0.0015 * ready * (beat + reach);
-        self.offset[36] *= 1. - look;
-        self.offset[37] *= 1. - look;
         let jaw =
             1. - r.guard * (0.94 - 0.45 * drive.max(0.)) + ready * reach * (0.22 + 0.18 * beat);
         self.offset[38] = self.offset[38].lerp(vec3(0., -0.012, -0.007) * jaw, r.cover);

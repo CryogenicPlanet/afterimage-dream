@@ -64,8 +64,6 @@ impl Rig<'_> {
             self.local[clavicle] *= Quat::from_rotation_y(-side * (0.073 * lift + 0.197 * b.drive))
                 * Quat::from_rotation_z(side * (0.047 * lift + 0.081 * b.drive));
         }
-        self.offset[36] *= 1. - b.stop;
-        self.offset[37] *= 1. - b.stop;
         self.forward(0, BONES);
     }
 

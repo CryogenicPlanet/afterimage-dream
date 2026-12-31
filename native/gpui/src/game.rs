@@ -24,6 +24,7 @@ use std::{
 
 mod body;
 mod bump;
+mod faces;
 mod optics;
 mod poses;
 pub(crate) mod regard;
@@ -1654,6 +1655,7 @@ impl Game {
         self.step_party();
         self.move_people();
         self.step_reactions();
+        self.step_faces();
         self.step_liquid();
         self.step_guest_prints();
         if !self.people[0].frozen() {

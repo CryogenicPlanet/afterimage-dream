@@ -3459,6 +3459,7 @@ impl Renderer {
                     .carry(&self.wardrobe, id, &m, v.time, &mut pose);
             }
             *bones = pose.bones;
+            m.send_face(bones);
             v.accessorize(id, &pose, &self.cast[model_id(id)].seams);
             if show_echoes {
                 self.echoes
@@ -3492,6 +3493,7 @@ impl Renderer {
             self.momentum
                 .carry(&self.wardrobe, id, &m, v.time, &mut pose);
             palette[id] = pose.bones.map(|b| visitor.frame * b);
+            m.send_face(&mut palette[id]);
             v.foreground.moving(
                 Shape::Plane,
                 visitor.frame
