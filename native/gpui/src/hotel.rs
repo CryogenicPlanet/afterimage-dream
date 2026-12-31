@@ -24,10 +24,10 @@ mod interiors;
 mod ivories;
 #[path = "meridian.rs"]
 mod meridian;
-#[path = "terrace.rs"]
-mod terrace;
 #[path = "service.rs"]
 pub(crate) mod service;
+#[path = "terrace.rs"]
+mod terrace;
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -282,6 +282,7 @@ pub struct Hotel {
     // Instance motion invalidates aim and culling, not the lamp bake.
     pub(crate) layout: Option<u64>,
     pub(crate) walls: breach::Walls,
+    pub(crate) partition_closed: bool,
     pub solids: Vec<Solid>,
     pub portals: Vec<crate::portal::Pair>,
     // One range per Mood::props entry, including empty ranges for loose bodies.
@@ -326,6 +327,15 @@ impl Hotel {
     pub fn new(d: &Dream, w: &Mood) -> Self {
         Self::new_with(d, w, CraftCache::default())
     }
+    pub(crate) fn portals_intact(&self) -> bool {
+        self.bounds.is_none()
+            && self.uncovered == Some([-23.5, -16.8, 23.5, -8.05])
+            && self.walls.is_intact()
+            && self.fixtures.all.iter().all(|f| {
+                !matches!(f.kind, "wall" | "ceiling" | "facade")
+                    || (!f.hidden() && f.transform.abs_diff_eq(Mat4::IDENTITY, 1e-4))
+            })
+    }
     pub(super) fn new_with(d: &Dream, w: &Mood, crafts: CraftCache) -> Self {
         let mut h = Self {
             seed: d.seed,
@@ -333,6 +343,7 @@ impl Hotel {
             gravity: w.gravity,
             fixtures: Registry::new(&w.fixes),
             walls: breach::Walls::new(&w.breaches),
+            partition_closed: w.cuts.is_empty(),
             crafts,
             revision: REV.fetch_add(1, Ordering::Relaxed),
             ..Self::default()

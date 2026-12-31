@@ -3572,8 +3572,21 @@ impl Renderer {
             let lit = usize::from(
                 pass != 2 && (lights[0].center.w > 0. || view.spots.iter().any(|s| s.lit())),
             );
-            let frustum = venue::Frustum::new(view, window);
             let floor_only = pass == 0;
+            let hotel_portals = v.room_style.is_none()
+                && mezzanine == 0.
+                && v.bend.bend[2] == 0.
+                && v.venue.portals_intact();
+            let frustum = if hotel_portals && (stage || floor_only) {
+                venue::Frustum::with_hotel_portals(
+                    view,
+                    window,
+                    v.venue.partition_closed,
+                    floor_only,
+                )
+            } else {
+                venue::Frustum::new(view, window)
+            };
             let floor_opaque = floor_only.then_some(venue::FloorFilter {
                 reflection_y: v.reflection_y,
                 min_px: 7.,
@@ -3749,8 +3762,14 @@ impl Renderer {
                     });
                     self.horizon.draw_depth(&mut z, &frustum, floor_only);
                 }
-                if stage {
-                    draw_cast(&mut z, &self.pipelines.skin_depth, false, false, false);
+                if stage || floor_only {
+                    draw_cast(
+                        &mut z,
+                        &self.pipelines.skin_depth,
+                        false,
+                        floor_only,
+                        floor_only,
+                    );
                 }
             }
             if stage {
@@ -3916,7 +3935,7 @@ impl Renderer {
                     &frustum,
                     floor_opaque,
                     solid_pipes,
-                    clipped_pipes,
+                    if has_prepass { solid_pipes } else { clipped_pipes },
                 );
             }
             r.set_pipeline(horizon_pipeline);
