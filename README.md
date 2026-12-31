@@ -60,15 +60,13 @@ The repository is 100% native — all legacy web and Swift/SceneKit prototypes h
 ├── README.md                  # Project overview and quickstart (this file)
 ├── AGENTS.md                  # Contributor & AI agent engineering guide
 └── native/
-    ├── bridge.py              # Sandboxed Python 3 transport for live LLM sessions (Codex / Claude Code)
-    ├── test_bridge.py         # Offline unit tests for bridge.py tool boundaries
-    ├── gpui/                  # Main native game crate (Rust + GPUI + wgpu/Metal + cpal audio)
+    ├── gpui/                  # Main native game crate (Rust + GPUI + wgpu/Metal + cpal audio + native LLM transport)
     │   ├── setup.sh           # One-shot dependency bootstrap (Rust toolchain, Blood, native libs, bundle)
     │   ├── native.sh          # Builds Jolt, Recast/Detour, Effekseer, QuickJS-ng, and Blood static libs
     │   ├── env.sh             # Sets CARGO_TARGET_DIR, RUSTUP_HOME, BLOOD, VOWS_NATIVE_LIBS
     │   ├── build.sh           # Builds signed Borrowed Sleep.app (macOS) or dist/ bundle
     │   ├── run.sh             # Release runner forwarding CLI flags
-    │   ├── check.sh           # Full offline QA suite (Blood, Python, Rust, captures, GPUI smoke, bench)
+    │   ├── check.sh           # Full offline QA suite (Blood, Rust, captures, GPUI smoke, bench)
     │   ├── src/               # Game loop, WGSL renderer, physics/nav/FX FFI, QuickJS realm, HUD, tests
     │   ├── audio/             # Compiled PCM audio assets & preparation script
     │   ├── takes/             # Deterministic gameplay rehearsal scripts (descend, lanterns, attention)

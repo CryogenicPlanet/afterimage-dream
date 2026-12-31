@@ -10,11 +10,10 @@ The codebase is a **pure native Rust + GPUI + `wgpu` + Blood + C/C++ FFI** game.
 
 | Path | Role |
 | --- | --- |
-| `native/gpui/` | Main executable crate (`after-the-vows`). Owns the GPUI host/HUD (`src/host*`, `src/hud*`, `src/present.rs`), `wgpu`/WGSL renderer (`src/render/`), procedural/PCM `cpal` audio (`src/audio*`, `audio/`), simulation loop (`src/game.rs`, `src/journey.rs`, `src/memory.rs`), QuickJS sandbox (`src/realm.c`, `src/native.rs`), LLM bridge client (`src/bridge.rs`), and CLI proof/bench harness (`src/proof/`). |
+| `native/gpui/` | Main executable crate (`after-the-vows`). Owns the GPUI host/HUD (`src/host*`, `src/hud*`, `src/present.rs`), `wgpu`/WGSL renderer (`src/render/`), procedural/PCM `cpal` audio (`src/audio*`, `audio/`), simulation loop (`src/game.rs`, `src/journey.rs`, `src/memory.rs`), QuickJS sandbox (`src/realm.c`, `src/native.rs`), pure native Rust LLM provider transport (`src/bridge.rs`, `src/bridge/transport.rs`), and CLI proof/bench harness (`src/proof/`). |
 | `native/scenery/` | Library crate (`dream_scenery`). Procedural 3D meshes, materials (`material.wgsl`, `fire.wgsl`, `vista.wgsl`), custom LLM `Design` compiler (`src/design/`, `src/craft.js`), wall cutout booleans (`src/cutout.rs`), outdoor vistas (`src/vista/`), and Blood recipes (`recipes/`). |
 | `native/layers/` | Library crate (`dream_layers`). Three-layer inception state machine (`in_frame.json`, `rules/*.blood`, `src/`). |
 | `native/wedding/` | Shared simulation data & C/C++ bridges compiled/bundled by `native/gpui`:<br>• `sim/{package,main}.blood` — core reception Blood package<br>• `missions.json`, `situations.json`, `rounds.json`, `world.js` — compiled via `include_str!` into `native/gpui`<br>• `JoltBridge.{cpp,h}`, `FXBridge.{cpp,h}`, `Wind.c`, `vendor/FastNoiseLite.h` — compiled directly by `native/gpui/build.rs`<br>• `NavBridge.{cpp,h}` — compiled into `libNavigation.a` by `native/gpui/native.sh`<br>• `anatomy/Wardrobe/` & `materials/` — runtime character meshes/textures located by `Resources::locate()` (`native/gpui/src/data.rs`) and packaged by `native/gpui/build.sh` |
-| `native/bridge.py` | Sandboxed Python 3 stdio bridge spawning local Codex / Claude Code sessions. Located at runtime by `Resources::locate()`, bundled by `native/gpui/build.sh`, and unit-tested by `native/test_bridge.py`. |
 
 ---
 
@@ -68,11 +67,10 @@ cargo clippy --locked --features ui-checks --all-targets -- -D warnings
 # 2. Full release unit & integration test suite
 cargo test --release --locked --bins -- --test-threads=8
 
-# 3. Supporting crate, Blood, and Python bridge tests (when touching those areas or doing repo-wide changes)
+# 3. Supporting crate and Blood tests (when touching those areas or doing repo-wide changes)
 for pkg in ../layers/rules ../scenery/recipes ../wedding/sim; do
   (cd "$pkg" && "$BLOOD" test)
 done
-(cd .. && python3 -m unittest -q test_bridge)
 cargo test --manifest-path ../layers/Cargo.toml --locked --lib --tests
 cargo test --manifest-path ../scenery/Cargo.toml --locked --lib --tests
 ```
@@ -135,7 +133,7 @@ Always validate rendering changes with paired A/B `--bench` runs on identical se
 
 - **Simulation owns truth:** Blood (`wedding/sim`, `layers/rules`, `scenery/recipes`) and Rust (`game.rs`, `interaction.rs`, `navigation.rs`) own collision, pathfinding, schedules, suspicion, and win/loss conditions.
 - **Bounded QuickJS sandbox (`src/realm.c`):** Every Architect edit runs in a fresh QuickJS runtime with strict memory (12 MiB), stack (192 KiB), CPU (20 ms), wall-clock (100 ms), geometry, and prop count caps — no filesystem or network bindings.
-- **Role-isolated AI sessions (`native/bridge.py`, `src/persona.rs`):** Guests receive only mundane in-world perceptions and validated action tools; they never see developer prompts, raw scene diffs, or other sessions' histories.
+- **Role-isolated AI sessions (`src/bridge/transport.rs`, `src/persona.rs`):** Guests receive only mundane in-world perceptions and validated action tools via the pure native Rust provider bridge (no Python runtime); they never see developer prompts, raw scene diffs, or other sessions' histories.
 
 ---
 

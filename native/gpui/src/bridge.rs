@@ -1,5 +1,6 @@
-//! One persistent Python bridge per speaker. Blocking pipe operations run on
-//! worker threads. Only the game thread owns state and grants tool actions.
+//! One persistent native Rust provider bridge per speaker. Blocking pipe
+//! operations run on worker threads. Only the game thread owns state and
+//! grants tool actions.
 use crate::{
     construction::{Stage, Ticket, Work},
     data::Resources,
@@ -8,19 +9,20 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+#[cfg(any(test, feature = "ui-checks"))]
+use std::sync::mpsc;
 use std::{
     collections::{BTreeMap, VecDeque},
     env,
-    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    sync::mpsc::{Receiver, SyncSender, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
 
 mod backend;
 mod diagnostic;
+pub(crate) mod transport;
 pub use backend::{Model, Models};
 pub use diagnostic::agent_check;
 
@@ -98,99 +100,42 @@ struct Session {
     model: backend::Model,
     completed: Option<bool>,
     last_used: Option<Instant>,
-    child: Option<Child>,
+    _guard: Option<transport::Guard>,
     input: SyncSender<Value>,
     output: Receiver<Value>,
     turn: Option<Turn>,
     queued: VecDeque<Backlog>,
 }
-fn command(path: &Path) -> Command {
-    let mut command = Command::new("python3");
-    command.args(["-I", "-B"]).arg(path);
-    command.env(
-        "PATH",
-        backend::search_path(
-            env::var_os("PATH").as_deref(),
-            env::var_os("HOME").as_deref(),
-        ),
-    );
-    // A launched game must not inherit a tool session or its transport.
-    for (key, _) in env::vars_os() {
-        let name = key.to_string_lossy();
-        if name.starts_with("CODEX_")
-            || name.starts_with("T3_")
-            || name.starts_with("CLAUDECODE")
-            || name.starts_with("CLAUDE_CODE_")
-        {
-            command.env_remove(key);
-        }
-    }
-    command
-}
 impl Session {
-    fn connect(mut cmd: Command, who: Channel, game: &Game, model: backend::Model) -> Result<Self> {
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut stdin = child.stdin.take().context("Bridge stdin")?;
-        let stdout = child.stdout.take().context("Bridge stdout")?;
-        let (input, requests) = mpsc::sync_channel::<Value>(8);
-        let (responses, output) = mpsc::sync_channel::<Value>(80);
-        thread::spawn(move || {
-            for item in requests {
-                if serde_json::to_writer(&mut stdin, &item).is_err()
-                    || stdin.write_all(b"\n").is_err()
-                    || stdin.flush().is_err()
-                {
-                    break;
-                }
-            }
-        });
-        thread::spawn(move || {
-            let mut pipe = BufReader::new(stdout);
-            let mut bytes = Vec::new();
-            loop {
-                bytes.clear();
-                let Ok(n) = pipe.by_ref().take(64 * 1024).read_until(b'\n', &mut bytes) else {
-                    break;
-                };
-                if n == 0 || bytes.last() != Some(&b'\n') {
-                    break;
-                }
-                let Ok(event) = serde_json::from_slice::<Value>(&bytes) else {
-                    break;
-                };
-                if responses.send(event).is_err() {
-                    break;
-                }
-            }
-        });
-        let s = Self {
+    fn connect(who: Channel, game: &Game, model: backend::Model) -> Result<Self> {
+        let (input, output, guard) = transport::spawn(who, game, model)?;
+        Ok(Self {
             model,
             completed: None,
-            child: Some(child),
+            _guard: Some(guard),
             input,
             output,
             turn: None,
             last_used: None,
             queued: VecDeque::new(),
-        };
-        let role = if who == Channel::Architect {
-            "architect"
-        } else {
-            "guest"
-        };
-        let model = model.id();
-        let can_confide = matches!(who,Channel::Guest(i) if game.can_confide(i));
-        let can_photograph = matches!(who, Channel::Guest(i) if game.can_photograph(i));
-        s.send(
-            json!({"role":role, "model":model, "persona":game.persona(who),
-                    "can_inspect":game.sites().next().is_some(),
-                    "can_confide":can_confide, "can_photograph":can_photograph}),
-        )?;
-        Ok(s)
+        })
+    }
+    #[cfg(test)]
+    pub(super) fn from_channels(
+        model: backend::Model,
+        input: SyncSender<Value>,
+        output: Receiver<Value>,
+    ) -> Self {
+        Self {
+            model,
+            completed: None,
+            _guard: None,
+            input,
+            output,
+            turn: None,
+            last_used: None,
+            queued: VecDeque::new(),
+        }
     }
     fn send(&self, v: Value) -> Result<()> {
         self.input
@@ -538,28 +483,6 @@ impl Session {
         Ok(())
     }
 }
-impl Drop for Session {
-    fn drop(&mut self) {
-        if let Some(mut proc) = self.child.take() {
-            // bridge.py owns the provider process group. SIGTERM runs its
-            // finally block, including shutdown of a blocked provider.
-            #[cfg(unix)]
-            if matches!(proc.try_wait(), Ok(None)) {
-                unsafe extern "C" {
-                    fn kill(pid: i32, sig: i32) -> i32;
-                }
-                unsafe {
-                    kill(proc.id() as i32, 15);
-                }
-            }
-            #[cfg(not(unix))]
-            let _ = proc.kill();
-            thread::spawn(move || {
-                let _ = proc.wait();
-            });
-        }
-    }
-}
 /// Some providers end a turn after an accepted action without a spoken
 /// line. Acknowledge only what was committed. Never run the action twice.
 fn receipt(g: &Game, who: Channel, action: &str, msg: &Value, answer: &str) -> String {
@@ -649,7 +572,6 @@ fn perform(
 }
 const WARM_LIMIT: usize = 5;
 pub struct Company {
-    bridge: PathBuf,
     #[cfg(test)]
     reconnect: Option<Session>,
     models: Models,
@@ -658,9 +580,8 @@ pub struct Company {
     sessions: BTreeMap<(i32, Channel), Session>,
 }
 impl Company {
-    pub fn new(res: &Resources, offline: bool) -> Self {
+    pub fn new(_res: &Resources, offline: bool) -> Self {
         Self {
-            bridge: res.bridge.clone(),
             #[cfg(test)]
             reconnect: None,
             models: Models::default(),
@@ -1136,8 +1057,7 @@ impl Company {
                     || (who == Channel::Architect && self.sessions.len() == WARM_LIMIT),
                 "All voices are busy"
             );
-            let connect =
-                || Session::connect(command(&self.bridge), who, g, self.models.for_channel(who));
+            let connect = || Session::connect(who, g, self.models.for_channel(who));
             #[cfg(test)]
             let session = self.reconnect.take().map_or_else(connect, Ok)?;
             #[cfg(not(test))]
@@ -1261,61 +1181,10 @@ impl Company {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::Follow;
-    fn run_turn(session: &mut Session, game: &mut Game, who: Channel) {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while session.turn.is_some() {
-            session.receive(game, who).unwrap();
-            assert!(Instant::now() < deadline, "Fixture did not finish");
-            thread::sleep(Duration::from_millis(4));
-        }
-    }
-    #[test]
-    fn original_bridge_jsonlines_and_stale_observation() {
-        let paths = Resources::locate().unwrap();
-        let mut game = Game::new(1737324).unwrap();
-        let open = |who: Channel| {
-            let mut cmd = command(Path::new("checks/bridge_fixture.py"));
-            cmd.arg(format!(".scratch/bridge-fixture/{}", who.name()))
-                .arg(&paths.bridge);
-            Session::connect(cmd, who, &game, Models::default().for_channel(who)).unwrap()
-        };
-        let guest = Channel::Guest(4);
-        let mut friend = open(guest);
-        let mut architect = open(Channel::Architect);
-        friend
-            .begin(&mut game, guest, "Come with me.", false)
-            .unwrap();
-        run_turn(&mut friend, &mut game, guest);
-        assert_eq!(game.people[4].follow, Some(Follow::Player));
-        assert_eq!(game.people[4].anxiety, 10);
-        assert!(game.speech.contains("I'll follow you"));
-        friend.begin(&mut game, guest, "", true).unwrap();
-        game.people[4].epoch += 1;
-        run_turn(&mut friend, &mut game, guest);
-        assert_eq!(game.people[4].anxiety, 10);
-        architect
-            .begin(
-                &mut game,
-                Channel::Architect,
-                "Make it snow and call the toast.",
-                false,
-            )
-            .unwrap();
-        run_turn(&mut architect, &mut game, Channel::Architect);
-        assert_eq!(game.mood.snow, 0.67);
-        assert_eq!(game.director.current.as_ref().unwrap().cue.id, "toast");
-        assert!(
-            game.dialogue
-                .context(Channel::Architect)
-                .to_lowercase()
-                .contains("snow")
-        );
-        assert_eq!(game.results().next().unwrap().stage, Stage::Applied);
-    }
+
     #[test]
     fn asking_again_during_stale_turn_preserves_fresh_visit() {
         let (input, written) = mpsc::sync_channel(24);
@@ -1324,7 +1193,7 @@ mod tests {
         let mut s = Session {
             model: backend::Model::Terra,
             completed: None,
-            child: None,
+            _guard: None,
             input,
             output,
             turn: None,
@@ -1969,7 +1838,7 @@ fn pipe() -> (Session, Receiver<Value>, mpsc::Sender<Value>) {
     let session = Session {
         model: backend::Model::Terra,
         completed: None,
-        child: None,
+        _guard: None,
         input,
         output,
         last_used: None,
