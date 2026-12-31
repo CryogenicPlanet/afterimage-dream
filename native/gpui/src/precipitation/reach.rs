@@ -3,7 +3,7 @@
 //! opens the building. Both grids rebuild only on a structural edit, never per pixel.
 use crate::{geometry::Shape, hotel::Hotel};
 use dream_scenery::vista::Site;
-use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
 use std::{cmp::Reverse, collections::BinaryHeap};
 const N: usize = 64;
 const MID: i32 = 32;
@@ -133,11 +133,6 @@ impl Shelter {
             bits |= 2;
         }
         bits as f32
-    }
-
-    /// True if horizontal point `xz` on the ground receives open sky.
-    pub fn floor_exposed(&self, xz: Vec2) -> bool {
-        self.exposed(vec3(xz.x, 0.05, xz.y), Vec3::NEG_Y)
     }
 
     fn hits_box(p: Vec3, up: Vec3, b: [f32; 6]) -> bool {
@@ -398,6 +393,7 @@ impl Reach {
 mod tests {
     use super::*;
     use crate::navigation::Solid;
+    use glam::vec3;
     #[test]
     fn ice_cannot_pass_a_sealed_wall_but_can_round_a_corner() {
         let mut h = Hotel::default();

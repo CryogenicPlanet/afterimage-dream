@@ -238,6 +238,63 @@ fn fireSmoke(v: Varying) -> vec4f {
     let opacity_cap = v.tint.a;
     let dist = length(center - ro);
 
+    // Soft volumetric steam rising strictly from beneath the railway coach
+    // between the platform coping and bogie wheels, lit by moonlight and lamps.
+    if mode < -3.5 {
+        let steps = select(3, 4, f.scene.z < 0.5 && ultra_tier() && dist < 16.);
+        let dt = (t1 - t0) / f32(steps);
+        let jitter = fire_ign(v.clip.xy, f.jitter.w);
+        let time = f.eye_time.w;
+        let lamp_a = energy(volume_uv(ro + rd * t0 + vec3f(-0.22, 0.28, 0.))).rgb * f.weather.x;
+        let lamp_b = energy(volume_uv(ro + rd * t1 + vec3f(-0.22, 0.28, 0.))).rgb * f.weather.x;
+        let moon_air = vault(vec3f(-0.35, 0.65, 0.15)) * 0.62 + vec3f(0.14, 0.19, 0.28) * (0.38 + 0.62 * f.air.x);
+        var light_acc = vec3f(0.);
+        var through = 1.;
+        for (var i = 0; i < steps; i++) {
+            let frac = (f32(i) + jitter) / f32(steps);
+            let t = t0 + frac * (t1 - t0);
+            let wp = ro + rd * t;
+            // Confine strictly to the dark under-coach trench between coping and wheels.
+            if wp.y < -0.32 || wp.y > 0.36 || wp.x < 2.16 || wp.x > 2.98 {
+                continue;
+            }
+            if wp.x < 2.30 && wp.y < 0.015 {
+                continue;
+            }
+            let u = (wp - center) * inv_r;
+            let r2 = dot(u, u);
+            if r2 >= 0.90 {
+                continue;
+            }
+            let flow = wp * vec3f(4.4, 4.2, 2.6) + vec3f(time * 0.28, -time * 0.58, time * 0.12) + seed * 0.25;
+            let n0 = ember_noise(flow);
+            let n1 = ember_noise(FIRE_ROT * (flow * 2.15) + vec3f(n0, 1. - n0, n0 - 0.5) * 1.15);
+            let puff = 0.58 * n0 + 0.42 * n1;
+            let env = 1. - smoothstep(0.08, 0.88, sqrt(r2) - 0.36 * (puff - 0.48));
+            let top_fade = 1. - smoothstep(0.14, 0.35, wp.y);
+            let d_local = smoothstep(0.36, 0.78, puff) * env * top_fade;
+            let sigma = d_local * dens_scale;
+            if sigma <= 0.004 {
+                continue;
+            }
+            let op = 1. - exp(-sigma * dt);
+            let powder = 0.48 + 0.52 * (1. - exp(-d_local * 2.4));
+            let top_lit = saturate(0.38 + 0.42 * u.y + 0.35 * (n1 - n0));
+            let room_l = mix(lamp_a, lamp_b, frac);
+            let col = (moon_air * (0.75 + 0.55 * top_lit) + room_l * (0.28 + 0.52 * top_lit) * fire_power) * powder;
+            light_acc += through * op * col;
+            through *= (1. - op);
+            if through < 0.06 {
+                break;
+            }
+        }
+        let a_out = clamp(1. - through, 0., opacity_cap);
+        if a_out < 0.004 {
+            discard;
+        }
+        return vec4f(light_acc / max(0.004, a_out), a_out);
+    }
+
     // Convective heat shimmer wisps above the active flame front.
     if mode < -2.5 {
         let steps = 3;
@@ -558,8 +615,7 @@ fn plumePixel(v: Varying, style: u32, dp: vec3f, dq: vec3f) -> vec4f {
         return vec4f((rock * light * (0.24 + 0.76 * f.weather.x) + glow) * grit, 1.);
     }
     if style == 188u {
-        // Blazing incandescent spark streak: white-hot leading head cooling to
-        // fiery orange-crimson tail along the shutter exposure.
+        // A spark drawn along the shutter exposure, from a hot head to a dull red tail.
         let x = v.uv.x;
         let y = q.y / (0.38 + 0.62 * x);
         let core_line = exp2(-9.5 * y * y);
@@ -567,8 +623,9 @@ fn plumePixel(v: Varying, style: u32, dp: vec3f, dq: vec3f) -> vec4f {
         let tail = smoothstep(0.0, 0.68, x) * (1. - smoothstep(0.84, 1.0, x));
         let head = smoothstep(0.68, 0.96, x) * (1. - smoothstep(0.95, 1.0, x));
         let life_cool = saturate(1. - v.tint.z);
-        let temp = saturate(0.26 + 0.48 * x * life_cool + 0.32 * core_line * (0.4 + 0.6 * heat) + 0.22 * head);
-        let color = fire_blackbody(temp) * (0.95 + 0.65 * core_line + 0.55 * head);
+        // Steel burns yellow-orange. Only the leading tip is hot enough to go white.
+        let temp = saturate(0.24 + 0.34 * x * life_cool + 0.18 * core_line * (0.4 + 0.6 * heat) + 0.24 * head);
+        let color = fire_blackbody(temp) * (1.7 + 1.2 * core_line + 0.9 * head);
         let alpha = tail * (0.78 * core_line + 0.22 * halo) * v.tint.a;
         return vec4f(color, saturate(alpha));
     }

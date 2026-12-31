@@ -344,7 +344,7 @@ impl Game {
                 self.people
                     .iter()
                     .enumerate()
-                    .filter(|(i, _)| self.set.present[*i])
+                    .filter(|(i, _)| self.set.present[*i] && !self.party.is_chair_seated(*i))
                     .map(|(_, a)| body(a.pos, a.floor, 0.33)),
             )
             .collect();

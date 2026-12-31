@@ -22,6 +22,7 @@ mod model;
 pub mod mount;
 pub mod piano;
 mod pottery;
+mod ribbon;
 mod studio_props;
 mod tabletop;
 mod textiles;
@@ -34,6 +35,7 @@ pub use cache::{Detail, Library};
 pub use flora::Flora;
 pub use furniture::{TableItem, TablePart, table_items};
 pub use household::PIERS;
+pub use ribbon::BOW;
 use model::{Model, V};
 
 #[derive(Clone, Debug, Default)]
@@ -42,6 +44,13 @@ pub struct Asset {
     pub boxes: Vec<[f32; 6]>,
 }
 impl Asset {
+    /// Every vertex but those of the light and shade a piece casts on the cloth,
+    /// which nothing can bump into or rest on.
+    pub fn solid_points(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
+        let solid = self.parts.iter().filter(|p| p.material != "caustic");
+        solid.flat_map(|p| &p.vertices).map(|v| v.position)
+    }
+
     /// Conservative world AABBs for the exact transforms used to instance a
     /// model. Colliders and rendered geometry can share the same placement.
     pub fn placed_boxes(
@@ -212,6 +221,7 @@ pub fn material_id(name: &str) -> u32 {
         "caustic" => 56,
         "handwriting" => 57,
         "car shadow" => 58,
+        "ribbon" => 59,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,

@@ -15,13 +15,16 @@ mod fingers;
 mod flinch;
 mod gaze;
 pub mod hair;
+pub mod momentum;
 mod palms;
 mod pivot;
+pub(crate) mod run;
 mod seat;
 pub(crate) mod stance;
 mod strike;
 pub(crate) mod tulle;
 pub(crate) mod waltz;
+pub mod wearer;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};
 pub mod satin;
 pub const BONES: usize = 39;
@@ -326,7 +329,7 @@ struct Rig<'a> {
 }
 
 fn carries_flute(id: usize) -> bool {
-    id >= 8 && matches!(id % 7, 1 | 3 | 6)
+    id >= 8 && matches!(id % 8, 3 | 5 | 6)
 }
 
 pub(crate) fn seat_carries_flute(id: usize, m: &Motion) -> bool {
@@ -612,7 +615,8 @@ impl Wardrobe {
         let stride = clips[1].travel * actor.height / if id % 2 == 0 { 1.70 } else { 1.83 };
         let timed = |i: usize| clips[i].frame(&self.values, time / clips[i].seconds + phase);
         let idle = timed(0);
-        let walk = clips[1].frame(&self.values, m.travel / stride + phase);
+        let cycle = m.travel / stride + phase;
+        let walk = clips[1].frame(&self.values, cycle);
         let talk = timed(if id > 7 && id % 5 == 1 { 3 } else { 2 });
         let clap = timed(4);
         let pair = m.gesture == Duet;
@@ -653,7 +657,7 @@ impl Wardrobe {
         for (j, &channel) in self.channels.iter().enumerate() {
             let mut q = idle.q(j);
             if m.social > 0.003 {
-                q = q.slerp(talk.q(j), m.social);
+                q = q.slerp(talk.q(j), smooth(0., 1., m.social));
             }
             if m.applause > 0.003 {
                 q = q.slerp(clap.q(j), m.applause);
@@ -663,14 +667,15 @@ impl Wardrobe {
             }
             rig.local[channel] = q;
         }
+        rig.run(id, m, cycle, stride * run::stretch(id, m.speed), root.y);
         rig.breathe(breath);
         let burning = m.stasis.map_or(m.burning(), |s| s.burning);
         let ease = if m.collapse == 0. && !burning {
-            m.ease
+            smooth(0., 1., m.ease)
         } else {
             0.
         };
-        if ease > 0.002 {
+        if ease > 0.002 && !m.tray {
             rig.settle(id, time, ease);
         }
         let arms = pair.then(|| {
@@ -683,7 +688,7 @@ impl Wardrobe {
         });
         body = rig.base;
         if sit > 0. {
-            rig.apply_seat(id, m, [time, beat, step], sit, root);
+            rig.apply_seat(id, m, time, beat, sit, root);
         }
         let lean = if m.gesture == Pose { m.lean } else { 0. };
         if lean.abs() > 0.001 {
@@ -744,9 +749,9 @@ impl Wardrobe {
             (temper.smile + 0.09 * breath + 0.72 * m.laugh).min(1.)
         };
         let laugh_jaw = m.laugh * (0.62 + 0.35 * ((time + ph) * 16.5).sin().abs());
-        let vowel = ((0.46 + 0.26 * ((time + ph) * 20.8).sin() + 0.22 * ((time + ph) * 31.5).sin())
+        let vowel = (stance::syllable(time + ph)
             * if m.gesture == Toast { 1. } else { m.social })
-            .max(laugh_jaw);
+        .max(laugh_jaw);
         rig.offset[33] = vec3(0., -0.0186, 0.0075) * lid;
         rig.offset[34] = vec3(0., -0.0186, -0.0075) * lid;
         rig.offset[35].y = if m.alarm {

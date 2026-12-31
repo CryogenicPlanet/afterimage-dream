@@ -5,6 +5,7 @@ use crate::{
     data::{Gesture, NAMES, bearing, heading, xz},
     game::{DT, Game},
     geometry::{Shape, hash},
+    precipitation::reach::Shelter,
     sound::{SoundCue, SoundKind},
     vigilance::Impact,
     wardrobe::{CAST, Motion, Performance},
@@ -166,6 +167,14 @@ impl Liquid {
     pub fn flowing(&self) -> bool {
         self.form != Form::Loose || self.since < SOAKED
     }
+    /// How wet the floor is here, once the water has come down on it.
+    pub fn underfoot(&self, p: Vec2, floor: f32) -> f32 {
+        let near = 1. - (p.distance(self.site.xz()) - 1.7).clamp(0., 1.);
+        if self.form != Form::Loose || self.since < 0.4 || (floor - self.site.y).abs() > 0.3 {
+            return 0.;
+        }
+        near * (1. - (self.since / SOAKED).powi(2)).max(0.)
+    }
     /// The beat that ended on this tick, counting from one.
     pub fn beat(&self, tick: u32) -> Option<&Beat> {
         let behind = self.tick.checked_sub(tick)? as usize;
@@ -297,7 +306,8 @@ impl Game {
     // straight out of the floor.
     fn water_springs(&self, site: Vec2) -> Vec<Vec4> {
         let mut springs = vec![Vec4::new(0., 0.02, 0., 0.62)];
-        let open = |s: &crate::precipitation::reach::Shelter| s.floor_exposed(site);
+        let ground = xz(site, 0.05);
+        let open = |s: &Shelter| s.exposed(ground, Vec3::NEG_Y);
         if self.mood.weather().rain() > 0.3 && self.world.snow.shelter().is_some_and(open) {
             springs.extend((1..SPRINGS).map(|k| {
                 let out = heading(k as f32 * 2.399) * 1.3;
@@ -358,7 +368,7 @@ impl Game {
             .hotel
             .bulbs
             .iter()
-            .filter(|b| (0.05..0.4).contains(&b.rgba[3]))
+            .filter(|b| crate::game::traces::WICK.contains(&b.rgba[3]))
             .map(|b| Vec4::from(b.pos).truncate().extend(b.rgba[3]))
             .collect();
         flames.sort_by(|a, b| far(a).total_cmp(&far(b)));
@@ -453,35 +463,24 @@ impl Game {
     fn watch_water(&mut self, l: &Liquid) {
         let center = l.site.xz();
         let now = self.time();
-        if let Form::Figure(who) = l.form
-            && (1.6..1.6 + DT).contains(&l.since)
-            && self.can_watch(who, l, 9.)
-        {
-            // Beside the line of sight, so that you see them both in profile.
-            for turn in [-0.5, -0.36, -0.64, 0.5, 0.64, 1.] {
-                let spot = center + heading(l.turn + turn * PI) * 1.05;
-                if self.nav.player(spot, 0.) && self.go(who, spot, "Meeting their double", 14.) {
-                    break;
+        if l.form != Form::Loose && (1.6..1.6 + DT).contains(&l.since) {
+            let meets = matches!(l.form, Form::Figure(_)) && self.can_watch(l.who, l, 9.);
+            self.startle_witnesses(l.site + Vec3::Y * 1.3, false, None, 0., 6.);
+            if meets {
+                // Beside the line of sight, so that you see them both in profile.
+                for turn in [-0.5, -0.36, -0.64, 0.5, 0.64, 1.] {
+                    let spot = center + heading(l.turn + turn * PI) * 1.05;
+                    if self.nav.player(spot, 0.)
+                        && self.go(l.who, spot, "Meeting their double", 14.)
+                    {
+                        break;
+                    }
                 }
             }
         }
-        for i in 0..CAST {
-            let away = self.people[i].pos - center;
-            let (start, range) = match l.form {
-                Form::Loose => (0.42, 2.8),
-                _ => (1.0, 4.4),
-            };
-            let start = start + 0.10 * away.length() + 0.55 * hash(i + 60);
-            if (start..start + DT).contains(&l.since)
-                && (l.form == Form::Loose || i != l.who)
-                && self.can_watch(i, l, range)
-            {
-                let push = xz(away.normalize_or_zero() * 1.7, 0.);
-                self.catch_balance(i, l.site + Vec3::Y * 1.3, push);
-                // Backwards, with both eyes on it.
-                self.people[i].notice.shock = Some((center, now + 1.2));
-            }
-        }
+        // It takes this long to fall and reach the nearest shoes.
+        let moved = if l.form == Form::Loose { 0.4 } else { 1.6 };
+        self.step_back_from(l.site, l.since - moved);
         if !self.step_no.is_multiple_of(20) {
             return;
         }

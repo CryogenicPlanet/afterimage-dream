@@ -359,7 +359,7 @@ fn diffuse(source:texture_2d<f32>,uv:vec2f,size:vec2f)->vec3f{
 // Gather the light that a lens spreads over a disk, for what lies beyond the
 // thing in focus. `near` is where the blur begins, in metres. A foreground
 // sitter can never be borrowed by the background, even along a silhouette.
-fn circle_of_confusion(uv:vec2f,centre:vec3f,near:f32,reach:f32,count:u32)->vec3f {
+fn circle_of_confusion(uv:vec2f,centre:vec3f,near:f32,reach:f32,count:u32)->vec4f {
     let size=vec2f(textureDimensions(surfaces));
     let lens=vec2f(camera.inv[2].w,camera.inv[3].w);
     let last_i=vec2i(size)-1;
@@ -378,7 +378,7 @@ fn circle_of_confusion(uv:vec2f,centre:vec3f,near:f32,reach:f32,count:u32)->vec3
     // Never blur a pixel whose footprint touches sharp foreground geometry.
     let here=saturate(min(here_bil,max(0.,here_min)*2.5));
     let radius=reach*here;
-    if radius*size.y<.6 {return centre;}
+    if radius*size.y<.6 {return vec4f(centre,0.);}
     let pupil=vec2f(size.y/size.x,1.)*radius;
     let start=noise(floor(uv*size))*6.283185;
     var sample=vec2f(cos(start),sin(start));
@@ -398,7 +398,8 @@ fn circle_of_confusion(uv:vec2f,centre:vec3f,near:f32,reach:f32,count:u32)->vec3
         total+=vec4f(tap(q),1.)*valid;
         sample=spiral*sample;
     }
-    return mix(centre,total.rgb/total.a,smoothstep(.6,2.8,radius*size.y));
+    let soft=smoothstep(.6,2.8,radius*size.y);
+    return vec4f(mix(centre,total.rgb/total.a,soft),soft);
 }
 // The toe of a print. Real shadows in a lit room end in black, not in grey.
 fn deepen(x:vec3f)->vec3f {
@@ -577,10 +578,6 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     }
     let center=textureSampleLevel(hdr,bilinear,uv,0.);
     let c=center.rgb;
-    let a=tap(uv+d*vec2f(.57,.57));let b=tap(uv+d*vec2f(-.57,.57));
-    let u=tap(uv-d*vec2f(.57,.57));let t=tap(uv+d*vec2f(.57,-.57));
-    let avg=(a+b+u+t)*.25;
-    let contrast=max(max(length(a-u),length(b-t)),length(c-avg));
     var image=c;
     // A head holds back .3 of its alpha, and up to 1 as it nears the viewer.
     let hold=1.-center.a;
@@ -602,14 +599,24 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     if need_flux {
         world_p=point(uv);
     }
+    var soft=vec4f(image,0.);
     if need_coc {
         // The Ultra camera already moves over a real pupil between exposures.
-        image=circle_of_confusion(uv,image,exposure.z+.35,select(.0135,.0040,settings.stock.w>.5),52u);
+        soft=circle_of_confusion(uv,image,exposure.z+.35,select(.0135,.0040,settings.stock.w>.5),52u);
     }else if reading.z>0. {
         // An eye at a wide aperture. It shows up close, and not across a room.
         let near=1.15/reading.z+.12;
-        image=circle_of_confusion(uv,image,near,min(.017,.0088/near),26u);
+        soft=circle_of_confusion(uv,image,near,min(.017,.0088/near),26u);
     }
+    // Four neighbours looked through different parts of the lens. Together they
+    // see four times as much of it.
+    let half_way=.5-fract(floor(v.clip.xy)*.5)*2.;
+    let across=dpdxFine(soft);
+    let pair=soft+half_way.x*across;
+    let down=dpdyFine(pair);
+    let least=min(soft.a,soft.a+2.*half_way.x*across.a);
+    let blurred=min(least,least+2.*half_way.y*dpdyFine(least));
+    image=mix(soft.rgb,(pair+half_way.y*down).rgb,.75*blurred);
     // room_air is traced at half resolution; upsample with depth-aware
     // cross-bilateral weights so silhouettes stay free of AO halos and haze bleed.
     let atmosphere=clear_edges(uv);
@@ -658,6 +665,10 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         x=print_film(graded);
     }
     if settings.stock.x>0. {
+        let a=tap(uv+d*vec2f(.57,.57));let b=tap(uv+d*vec2f(-.57,.57));
+        let u=tap(uv-d*vec2f(.57,.57));let t=tap(uv+d*vec2f(.57,-.57));
+        let avg=(a+b+u+t)*.25;
+        let contrast=max(max(length(a-u),length(b-t)),length(c-avg));
         x=max(vec3f(0.),dream_print(u32(settings.stock.x),x,contrast,avg,v.clip.xy,face));
     }
     if edge>0. {

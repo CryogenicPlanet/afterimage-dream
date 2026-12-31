@@ -78,11 +78,6 @@ fn snowOn(point:vec3f,normal:vec3f,pixel:f32,joint:f32,deposit:f32)->vec3f {
     var coverage=smoothstep(.36,.87,deposit*.71+fluff)*smoothstep(0.,.17,deposit);
     var snow_glint=0.;
     if deposit>.0001 {
-        // Compress snow inside recent outdoor footprints and raise a subtle rim.
-        if abs(point.y)<.16 && normal.y>.82 {
-            let fp=snow_footprint(point.xz);
-            coverage=saturate(coverage*(1.-.82*fp.x)+fp.y*.22*smoothstep(.05,.35,deposit));
-        }
         // Subtle anti-aliased snow-crystal glints under moonlight and lanterns.
         let gl_cell=axis*plane*108.+cap*4.2;
         let gl_h=grain(floor(gl_cell));

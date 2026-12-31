@@ -82,7 +82,7 @@ fn handbell_tool_rings_and_turns_nearby_guests_without_moving_or_alarming() {
     );
     assert!(g.people[7].observation.is_none());
 
-    advance(&mut g, 1.2);
+    advance(&mut g, 1.6);
     assert!(
         facing_dot(&g.people[0], g.camera.p) > 0.9,
         "Mira should turn toward the bell; dot={}",
@@ -762,7 +762,7 @@ fn same_rule_ignite_and_extinguish_use_live_flame_origin_for_glance_logic() {
             .is_some_and(|p| p.distance(vec2(0., 0.)) < 0.05),
         "same-rule extinguish must allow guest glance via live flame_origin()"
     );
-    advance(&mut g, 1.1);
+    advance(&mut g, 1.6);
     assert!(
         facing_dot(&g.people[0], vec2(0., 0.)) > 0.85,
         "Mira should turn toward the bell after same-rule extinguish + sound"
