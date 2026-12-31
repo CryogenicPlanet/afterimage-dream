@@ -10,6 +10,7 @@ pub mod design;
 mod fixtures;
 mod furniture;
 mod garden;
+mod household;
 mod joinery;
 pub mod line;
 mod model;
@@ -84,6 +85,9 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
     }
     let mut m = Model::default();
     m.distant = detail == Detail::Far;
+    if household::dress(&mut m, kind, seed) {
+        return Some(m.finish());
+    }
     let f = form(
         match kind {
             "stand" => "candelabra",
@@ -179,6 +183,7 @@ pub fn material_id(name: &str) -> u32 {
         "coach glass" => 42,
         "fresnel lens" => 43,
         "brocade" => 44,
+        "oil painting" => 45,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,
