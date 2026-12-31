@@ -97,6 +97,8 @@ pub struct Person {
     pub intent: crate::crowd::Intent,
     pub errand: Option<crate::errand::Errand>,
     regard: regard::Regard,
+    /// Too shocked to turn on the player before this.
+    pub(crate) shaken: f32,
     /// Turn rate, carried between ticks only while something asks for a turn.
     spin: f32,
     turning: bool,
@@ -252,6 +254,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
             intent,
             errand: None,
             regard: Default::default(),
+            shaken: 0.,
             spin: 0.,
             turning: false,
         }
@@ -1529,6 +1532,7 @@ impl Game {
             self.evacuate(false);
         }
         self.feel_objects();
+        self.keep_clear();
         self.move_people();
         self.step_reactions();
         if !self.people[0].frozen() {

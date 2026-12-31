@@ -1614,13 +1614,15 @@ fn local_danger_interrupts_the_party_and_leaves_the_room_to_escape() {
     assert!(g.people[0].notice.startled(0.0).is_some());
     let witnesses = g.people.iter().filter(|a| a.notice.shock.is_some()).count();
     assert!((6..g.people.len()).contains(&witnesses));
+    // They flinch, then their feet find somewhere to go.
+    advance(&mut g, 0.6);
     let projected = g
         .people
         .iter()
         .filter(|a| a.notice.shock.is_some() && !a.route.is_empty())
         .count();
     assert!(projected >= 3, "{projected} retreats");
-    advance(&mut g, 1.4);
+    advance(&mut g, 0.8);
     assert!(g.people[0].pos.distance(site) > from.distance(site) + 0.32);
     assert!(g.people[0].look_at.y > 2.5);
     let flight = g.hotel.dragons[0];

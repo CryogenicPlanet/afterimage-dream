@@ -730,6 +730,7 @@ impl Wardrobe {
             .or_else(|| (responsive && m.swing != 0.).then(|| flinch::fight(m.swing)));
         let grief = flinch::Grief::sample(reaction, event_time, sit);
         let reflex = reaction.map(|r| rig.flinch(id, m, r, grief, event_time));
+        rig.kneel(grief, !first);
         let mut targets = [None, None];
         let mut held = None;
         let mut grip = |item: Held, q: Vec3, offsets: [Option<Vec3>; 2], tilt: f32| {
@@ -901,6 +902,7 @@ impl Wardrobe {
         }
         if let Some(flinch) = reflex.filter(|_| m.gesture != Piano) {
             rig.cover_face(flinch, prop, grief, m);
+            rig.point_out(flinch, prop, grief);
             if carries_flute(id) && prop.is_none() && sit == 0. {
                 rig.release_flute(
                     flinch,
@@ -958,7 +960,7 @@ impl Wardrobe {
                 (body, bones[BONES]) = rig.drape(m, support, bones[4], feet);
             } else {
                 bones[BONES] = if let Some(train) = m.train.filter(|_| reaction.is_some()) {
-                    train.drape(body, support, feet, m)
+                    train.drape(body, support, feet, [28, 31].map(|k| rig.world[k].w_axis.truncate()), m)
                 } else {
                     satin::hem(body, support, feet)
                 };

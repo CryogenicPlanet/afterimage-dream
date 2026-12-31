@@ -247,6 +247,9 @@ impl Stop {
     }
 }
 
+/// How close to a dragon nobody will stand.
+const DRAGON_REACH: f32 = 5.;
+
 impl Game {
     /// Prefer a nearby unclaimed spot to standing on a prop or queuing
     /// behind somebody else trying to reach exactly the same point.
@@ -548,45 +551,52 @@ impl Game {
         {
             self.hold("The party recoils.");
         }
-        let now = self.time();
         for (i, p) in witnesses {
-            let free = self.people[i].directed <= now;
             if self.director.mark(i).is_some() {
                 self.release(i);
             }
-            let old = self.people[i].pos;
-            let range = old.distance(p);
-            let end = now + 3.1 + hash(i + 779) * 2.4;
-            let d = if range < 0.15 {
-                heading(hash(i) * std::f32::consts::TAU)
-            } else {
-                (old - p).normalize()
-            };
-            let target = if range <= 5.6 {
-                let stride = (1.87 - 0.21 * range) * (0.74 + hash(i + 88) * 0.44);
-                self.landing_where(i, old + d * stride, 1.33, |q| {
-                    q.distance(p) > range + 0.36
-                        && q.distance(old) < 2.48
-                        && self.nav.straight(old, q)
-                })
-            } else {
-                None
-            };
-            let a = &mut self.people[i];
-            a.notice.shock = Some((p, end));
+            self.dread(i, xz(p, 2.9), DRAGON_REACH);
+        }
+    }
 
-            // Keep explicit instructions and real conversations intact. A
-            // guest following the player should still do so after a scare.
-            if a.follow.is_none() && free {
-                a.direct(
-                    target.into_iter().collect(),
-                    "Recoiling from the dragon",
-                    end,
-                );
-                a.directed = end - 0.35;
+    /// A dragon that is still there is still frightening. Nobody drifts back
+    /// to chat underneath it.
+    pub(crate) fn keep_clear(&mut self) {
+        if !self.step_no.is_multiple_of(12) || self.mood.fire {
+            return;
+        }
+        let dragons = self.mood.props.iter().filter(|p| p.asset == "dragon");
+        let sites: Vec<_> = dragons.map(|p| p.at()).collect();
+        let now = self.time();
+        for p in sites {
+            for i in 0..CAST {
+                let a = &self.people[i];
+                let from = a.pos;
+                let near = |q: Vec2| q.distance(p) < DRAGON_REACH;
+                if !near(from)
+                    || a.reaction.is_some()
+                    || a.route.first().is_some_and(|&q| !near(q))
+                    || !self.alive(i)
+                    || a.frozen()
+                    || self.occupied(i)
+                    || self.unrest.looks(i, now)
+                    || !self.sees(i, p, 0.48)
+                {
+                    continue;
+                }
+                let away = (from - p).normalize_or(heading(a.yaw));
+                let Some(goal) =
+                    self.landing_where(i, p + away * (DRAGON_REACH + 1.2), 3., |q| !near(q))
+                else {
+                    continue;
+                };
+                if let Some(route) = self.nav.approach(from, goal) {
+                    self.people[i].direct(route, "Keeping away from the dragon", now + 6.);
+                }
             }
         }
     }
+
     pub fn evacuate(&mut self, first: bool) {
         let hot = &self.world.fire.hot;
         let threatened = |p: Vec2| hot.iter().any(|q| q.xz().distance_squared(p) < 7.);
@@ -677,7 +687,7 @@ static STEER_ROTATIONS: LazyLock<[Vec2; 19]> = LazyLock::new(|| {
     })
 });
 
-fn separation(i: usize, j: usize) -> f32 {
+pub(crate) fn separation(i: usize, j: usize) -> f32 {
     if i == 0 || j == 0 { 0.735 } else { 0.57 }
 }
 
@@ -693,6 +703,9 @@ impl Game {
         let fleeing = self.mood.fire || a.reaction.is_some_and(|r| r.fleeing);
         let pace = if hunt {
             if self.r.tension >= 100 { 4.18 } else { 3.65 }
+        } else if a.reaction.is_some_and(|r| r.fleeing && r.partner) {
+            // As fast as a gown and shaking knees allow.
+            2.
         } else if fleeing {
             2.7
         } else if self.director.mark(i).is_some_and(|m| {
