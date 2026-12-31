@@ -471,27 +471,51 @@ impl Game {
             l.perform(regard, bride);
         }
         let mut bodies = [Vec4::ZERO; BODIES];
-        let mut near: Vec<(f32, Vec4)> = (0..CAST)
-            .filter(|&i| self.set.present[i])
-            .map(|i| {
-                let m = &self.people[i].motion;
+        let mut near = [(f32::INFINITY, Vec4::ZERO); CAST + 1];
+        let mut count = 0;
+        for (present, person) in self.set.present.iter().zip(&self.people) {
+            if *present {
+                let m = &person.motion;
                 let p = xz(m.pos, m.floor) - l.site;
-                (p.length_squared(), p.extend(1. - 0.8 * m.collapse))
-            })
-            .chain([(-1., (xz(self.camera.p, self.feet) - l.site).extend(1.))])
-            .collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (slot, (_, b)) in bodies.iter_mut().zip(near) {
+                near[count] = (p.length_squared(), p.extend(1. - 0.8 * m.collapse));
+                count += 1;
+            }
+        }
+        near[count] = (-1., (xz(self.camera.p, self.feet) - l.site).extend(1.));
+        count += 1;
+        near[..count].sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (slot, &(_, b)) in bodies.iter_mut().zip(&near[..count]) {
             *slot = b;
         }
         let forward = -heading(self.camera.yaw);
         let right = vec2(-forward.y, forward.x);
+        let chest = xz(
+            self.camera.p,
+            (self.camera.eye - 0.36).clamp(self.feet + 0.2, self.camera.eye),
+        );
         let hands = [-1., 1.].map(|s| {
-            xz(
+            let want = xz(
                 self.camera.p + forward * 0.46 + right * (0.19 * s),
                 self.camera.eye - 0.36,
-            ) + vec3(0., 0.4 * self.camera.pitch.sin(), 0.)
-                - l.site
+            ) + vec3(0., 0.4 * self.camera.pitch.sin(), 0.);
+            let clear = |q: Vec3| {
+                self.nav.line(chest, q) && self.nav.body_clear(q.xz(), self.feet, 0.085)
+            };
+            let at = if clear(want) {
+                want
+            } else {
+                let (mut lo, mut hi) = (0., 1.);
+                for _ in 0..7 {
+                    let mid = 0.5 * (lo + hi);
+                    if clear(chest.lerp(want, mid)) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                chest.lerp(want, lo)
+            };
+            at - l.site
         });
         if l.beats.len() == MEMORY {
             l.beats.pop_front();
