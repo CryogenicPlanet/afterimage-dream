@@ -30,30 +30,12 @@ fn weave(uv:vec2f,base:vec3f,aisle:bool)->vec3f{
     let a=abs(q);
     let d=min(1.-a.x,ratio-a.y);
     let braid=select(q.y,q.x,1.-a.x>ratio-a.y);
-    let indigo=vec3f(.009,.022,.038);
-    let gold=vec3f(.72,.46,.197);
-    let copper=vec3f(.454,.181,.068);
-    let ivory=vec3f(.91,.762,.47);
-    let grid=q*vec2f(6.,6.);
-    let vine=abs(sin(3.14159*grid.x)*sin(3.14159*grid.y));
-    let detail=embroidery(vine-.58,.11);
-    let row=round(grid.y*.5);
-    let lobe=fract(grid*.5+vec2f(.5+.5*row,.5))-.5;
-    let flourish=medallion(lobe*3.1);
-    var ink=mix(base,base*.62,flourish.x);
-    ink=mix(ink,copper,flourish.z*.35+.13*detail);
-    let k=select(q.y,fract(q.y*0.7+.5)*1.42857-.714285,aisle);
-    let motif=medallion(vec2f(q.x,k)/select(.68,.63,aisle));
-    ink=mix(ink,indigo,.86*motif.x);
-    ink=mix(ink,base*1.48,motif.y);
-    ink=mix(ink,gold,motif.z*.9);
-    let corner=a-vec2f(.76,ratio-.24);
-    let sprays=medallion(corner*3.37);
-    if !aisle && length(corner)<.32 {
-        ink=mix(ink,indigo,sprays.x);
-        ink=mix(ink,copper,sprays.y);
-        ink=mix(ink,ivory,sprays.z);
-    }
+    // Vegetable dyes a century on. Every colour has sunk towards the wool.
+    let indigo=vec3f(.014,.019,.030);
+    let gold=vec3f(.215,.128,.052);
+    let copper=vec3f(.165,.050,.030);
+    let ivory=vec3f(.245,.180,.105);
+    var ink:vec3f;
     if d<.224 {
         let wave=sin(braid*31.4);
         let stem=embroidery(d-.126-.029*wave,.004);
@@ -61,6 +43,28 @@ fn weave(uv:vec2f,base:vec3f,aisle:bool)->vec3f{
         ink=mix(indigo,base*.66,leaf.x);
         ink=mix(ink,copper,leaf.y);
         ink=mix(ink,ivory,max(stem*.56,leaf.z));
+    }else {
+        let grid=q*vec2f(6.,6.);
+        let vine=abs(sin(3.14159*grid.x)*sin(3.14159*grid.y));
+        let detail=embroidery(vine-.58,.11);
+        let row=round(grid.y*.5);
+        let lobe=fract(grid*.5+vec2f(.5+.5*row,.5))-.5;
+        let flourish=medallion(lobe*3.1);
+        ink=mix(base,base*.62,flourish.x);
+        ink=mix(ink,copper,flourish.z*.35+.13*detail);
+        let k=select(q.y,fract(q.y*0.7+.5)*1.42857-.714285,aisle);
+        let motif=medallion(vec2f(q.x,k)/select(.68,.63,aisle));
+        // Tone on tone down the aisle. The great rosettes only show in passing.
+        ink=mix(ink,select(indigo,base*.40+.25*indigo,aisle),select(.80,.52,aisle)*motif.x);
+        ink=mix(ink,base*1.18,select(.8,.5,aisle)*motif.y);
+        ink=mix(ink,gold,motif.z*select(.72,.20,aisle));
+        let corner=a-vec2f(.76,ratio-.24);
+        if !aisle && length(corner)<.32 {
+            let sprays=medallion(corner*3.37);
+            ink=mix(ink,indigo,sprays.x);
+            ink=mix(ink,copper,sprays.y);
+            ink=mix(ink,ivory,sprays.z);
+        }
     }
     let rails=max(embroidery(d-.214,.006),embroidery(d-.04,.008));
     let knot=max(embroidery(d-.183-.005*sin(braid*168.),.0035),embroidery(d-.064-.005*sin(braid*168.),.0035));
@@ -154,7 +158,8 @@ fn weathered_stone(p:vec3f,base:vec3f)->Worn {
     // Damp rises unevenly, with a pale tidemark and algae along it.
     let tide=.10+.13*fleck(vec3f(p.x*9.,0.,p.z*9.)).w+.05*mottle;
     let damp=1.-smoothstep(tide-.05,tide+.045,p.y);
-    let mark=exp(-pow((p.y-tide-.05)*46.,2.));
+    let my=(p.y-tide-.05)*46.;
+    let mark=exp(-my*my);
     let algae=smoothstep(-.12,.26,fleck(p*19.+31.).w+.32*fleck(p*67.).w)*damp;
     body=mix(body,vec3f(.52,.50,.44),.22*mark);
     body*=1.-.36*damp;
@@ -191,6 +196,61 @@ fn wrought_iron(p:vec3f,up:f32,base:vec3f)->Worn {
     return Worn(max(body,vec3f(.002)),.0013*hammer+.0004*coat-.0005*bare,
         mix(.44+.24*coat,.90,bare),mix(.32,.04,bare));
 }
+// Wax scatters light far inside. The bloom of the surface is left out where
+// it is liquid.
+fn candle_wax(p:vec3f,uv:vec2f,base:vec3f)->Worn {
+    let cloud=fleck(p*63.).w;
+    let grain=fleck(p*310.).w;
+    // Dust and soot settle on the older wax near the foot.
+    let old=(1.-smoothstep(.0,.55,uv.y))*smoothstep(.05,.3,cloud+.2);
+    let body=base*(1.+.10*cloud+.05*grain)*mix(vec3f(1.),vec3f(.80,.72,.60),.4*old);
+    return Worn(body,.00035*cloud+.00007*grain,.46+.2*grain,0.);
+}
+// How much of a pixel the threads of bridal tulle cover, with a lace hem on
+// three sides. uv spans the cloth, V=0 at the comb.
+fn tulle_cover(uv:vec2f)->f32 {
+    let p=uv*vec2f(.741,1.121);
+    let pixel=max(length(fwidth(p)),1.e-6);
+    // Hexagonal holes of two millimetres.
+    let r=vec2f(1.,1.7320508);
+    let q=p/.0021;
+    let a=(fract(q/r)-.5)*r;
+    let b=(fract((q-.5*r)/r)-.5)*r;
+    let g=abs(select(b,a,dot(a,a)<dot(b,b)));
+    let edge=.5-max(g.x,dot(g,vec2f(.5,.8660254)));
+    let blur=pixel/.0021;
+    let thread=1.-smoothstep(.045,.075+blur,edge);
+    let net=mix(thread*.86,.20,smoothstep(.22,.7,blur));
+    // Distance in from the hem, and the way along it.
+    let side=min(p.x,.741-p.x);
+    let foot=1.121-p.y;
+    let d=min(side,foot);
+    let s=select(p.y,p.x,foot<side)/.0262;
+    let cell=fract(s)-.5;
+    let scallop=.0062*(1.-sqrt(max(0.,1.-3.6*cell*cell)));
+    let soft=max(pixel,.0002);
+    let outside=1.-smoothstep(-soft,soft,d-scallop);
+    let cord=1.-smoothstep(.0008,.0008+soft,abs(d-scallop-.0011));
+    // One flower a scallop, joined by a stitched line.
+    let f=vec2f(cell*.0262,d-.0165);
+    let turn=atan2(f.x,f.y);
+    let reach=.0074*(.58+.42*abs(cos(2.5*turn)));
+    let flower=(1.-smoothstep(-soft,soft,length(f)-reach))*smoothstep(-soft,soft,length(f)-.0016);
+    let leaf=vec2f(abs(cell)-.5,1.)*vec2f(.0262,1.);
+    let bud=1.-smoothstep(-soft,soft,length(vec2f(leaf.x,(d-.0135)*.55))-.0036);
+    let line=1.-smoothstep(.0007,.0007+soft,abs(d-.0302-.0012*cos(6.2831853*s)));
+    let lace=max(max(cord,line),max(flower,bud)*.92);
+    return max(net,lace*.95)*(1.-outside);
+}
+// Rag paper: long fibres, a few flecks, handled corners.
+fn letter_paper(p:vec3f,base:vec3f)->Worn {
+    let fibre=fleck(vec3f(p.x*260.,p.y*90.,p.z*1900.)).w+fleck(vec3f(p.x*1500.,p.y*90.,p.z*310.)).w;
+    let cloud=fleck(p*24.).w;
+    let speck=smoothstep(.36,.42,fleck(p*430.).w);
+    let handled=smoothstep(.02,.34,fleck(p*13.+4.).w);
+    let body=base*(1.+.10*fibre+.10*cloud-.35*speck)*mix(vec3f(1.),vec3f(.90,.82,.68),.5*handled);
+    return Worn(body,.00006*fibre+.0004*cloud,.86,0.);
+}
 fn grass_tissue(uv:vec2f,base:vec3f)->Tissue {
     let s=abs(2.*uv.x-1.);
     let ribs=vein_line(uv.x*7.,3.);
@@ -214,7 +274,7 @@ fn surface_tint(id:u32,p:vec3f,uv:vec2f,base:vec3f)->vec3f{
             let weave=sin((xz.x+xz.y)*999.)*sin((xz.x-xz.y)*1040.);
             return base*(.9+.14*n+.034*weave+.07*fibres(xz*44.));
         }
-        case 4u: {return base*(0.92+.08*n);}
+        case 4u: {return candle_wax(p,uv,base).pigment;}
         case 6u: {return base*(0.875+.11*n+.18*fibres(xz*23.));}
         case 7u,8u:{return weave(uv,base,id==8u);}
         case 10u:{return base*(.85+.19*n);}
@@ -232,6 +292,7 @@ fn surface_tint(id:u32,p:vec3f,uv:vec2f,base:vec3f)->vec3f{
         case 46u:{return weathered_stone(p,base).pigment;}
         case 47u:{return planted_earth(p,base).pigment;}
         case 48u:{return grass_tissue(uv,base).pigment;}
+        case 52u:{return letter_paper(p,base).pigment;}
         case 49u:{return wrought_iron(p,0.,base).pigment;}
         case 21u:{
             let pelt=fibres(xz*217.+fibres(xz*52.)*1.4);
@@ -809,9 +870,7 @@ fn scenery_motion(id:u32,p:vec3f,uv:vec2f,t:f32)->vec3f {
         let give=uv.y*uv.y;
         q+=vec3f(.052*gust,-.014*abs(gust),.028*cos(2.3*t+4.*p.x))*give;
     } else if id==18u {
-        let x=fract(sin(dot(floor(p.xz*3.),vec2f(120.,71.)))*251.)*11.;
-        q.x+=.006*uv.y*uv.y*(sin(12.*t+x)+.46*sin(21.4*t+x-.8));
-        q.y+=.004*uv.y*(cos(17.*t+x)+sin(10.9*t+x*.62));
+        q=candle_flame_motion(p,q,uv,t);
     } else if id==20u {
         let phase=uv.x*6.283;
         q += vec3f(sin(t+phase),cos(.7*t+phase),sin(.88*t-phase))*.05*uv.y;
@@ -819,7 +878,7 @@ fn scenery_motion(id:u32,p:vec3f,uv:vec2f,t:f32)->vec3f {
         let phase=uv.x;
         let wave=fract(phase+t*(2.4+phase*1.63));
         let h=4.*wave*(1.-wave);
-        q.y+=h*uv.y*(.075+.88*pow(phase,3.));
+        q.y+=h*uv.y*(.075+.88*pow(max(phase,0.),3.));
         q.x+=sin(phase*31.52)*uv.y*.42*wave;
         q.z+=cos(phase*31.52)*uv.y*.53*wave;
     } else if id==15u {
@@ -925,11 +984,7 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
         return vec4f(lit.rgb,.03+.83*smoothstep(.015,.56,max(lit.r,max(lit.g,lit.b))));
     }
     if id==18u {
-        let height=uv.y;
-        let core=pow(facing,1.44)*(1.-smoothstep(.2,.91,height));
-        let heat=mix(vec3f(.07,.21,1.05),vec3f(2.19,.29,.022),smoothstep(.01,.26,height));
-        let fire=mix(heat,vec3f(3.91,1.85,.49),core);
-        return vec4f(fire,(.16+.84*facing)*smoothstep(0.,.15,height)*(1.-smoothstep(.84,1.,height)));
+        return candle_flame_shade(p,uv,n,view,facing,t);
     }
     if id==23u {
         let ray=reflect(-view,n);
@@ -959,7 +1014,7 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
         let c=fibres(flow*vec2f(1.71,1.63)+16.);
         let normal=normalize(n+vec3f(a-.5,b-.5,c-.5)*.78);
         let refl=reflect(-view,normal);
-        let glare=pow(1.-abs(dot(normal,view)),3.);
+        let glare=pow(saturate(1.-abs(dot(normal,view))),3.);
         let spark=smoothstep(.63,.89,b*.61+a*.39);
         let rgb=refraction(refl)*(.43+.8*glare)+vec3f(.026,.088,.103);
         let pearl=vec3f(.75,.78,.91)*(spark*2.+.32*glare);
@@ -973,7 +1028,7 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
         let q=vec3f(cos(1.7*p.x+p.z),.07,sin(2.3*p.z-p.x));
         let flex=vec3f(cos(p.x*28.-t*3.4),0.,sin(p.z*29.+t*3.2));
         let surface=normalize(n+q*(rip*.32+(jitter-.5)*.15)+.082*flex);
-        let reflectance=pow(1.-abs(dot(view,surface)),3.);
+        let reflectance=pow(saturate(1.-abs(dot(view,surface))),3.);
         let env=refraction(reflect(-view,surface));
         let bed=vec3f(.013,.048,.062)*(.68+.29*jitter);
         let edge=pow(saturate(.5+.5*rip),9.)*exp(-r*7.);

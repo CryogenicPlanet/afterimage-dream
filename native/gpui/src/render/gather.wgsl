@@ -33,6 +33,7 @@ const LONGEST=30.;
     let ceiling=mean+3.*sqrt(max(0.,square-mean*mean))+1e-4;
     let scale=min(1.,ceiling/max(1e-6,shape.w));
     shape*=scale;
+    let y=shape.w;
     tint=vec4f(tint.xy*scale,tint.zw);
 
     let size=vec2f(textureDimensions(depth));
@@ -71,12 +72,27 @@ const LONGEST=30.;
     }
     if total>.02 {
         old_shape/=total; old_tint/=total; old_spread/=total; age/=total;
-    } else {age=0.; old_shape=shape; old_tint=tint; old_spread=vec4f(shape.w,shape.w*shape.w,0.,0.);}
+    } else {
+        // Nothing to remember here yet, so ask the neighbours on this surface.
+        age=0.; total=0.; old_shape=vec4f(0.); old_tint=vec4f(0.);
+        old_spread=vec4f(mean,square,0.,0.);
+        for(var i=0;i<25;i++) {
+            let s=clamp(px+vec2i(i%5,i/5)-2,vec2i(0),extent-1);
+            let there=textureLoad(raw,s,2,0);
+            let far=textureLoad(raw,s,1,0);
+            if there.w!=face.w || dot(there.xyz,face.xyz)<.8 || abs(far.z-tint.z)>.05*tint.z {continue;}
+            let one=textureLoad(raw,s,0,0);
+            let w=min(1.,ceiling/max(1e-6,one.w));
+            old_shape+=w*one; old_tint+=vec4f(w*far.xy,far.zw); total+=1.;
+        }
+        shape=old_shape/max(1.,total);
+        tint=vec4f(old_tint.xy/max(1.,total),tint.z,old_tint.w/max(1.,total));
+        old_shape=shape; old_tint=tint;
+    }
     let next=min(age+1.,select(LONGEST,14.,person));
     let k=1./next;
     shape=mix(old_shape,shape,k);
     let blended=mix(old_tint,tint,k);
-    let y=textureLoad(raw,px,0,0).w*scale;
     let spread=mix(old_spread.xy,vec2f(y,y*y),max(k,.12));
     textureStore(kept,px,0,shape);
     textureStore(kept,px,1,vec4f(blended.xy,tint.z,blended.w));

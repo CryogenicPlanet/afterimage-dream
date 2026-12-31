@@ -37,7 +37,7 @@ fn shadow(p:vec3f)->f32{
     let shine=i.finish.x;
     let metal=i.finish.y;
     let lamp=i.finish.z;
-    let col=surface_tint(id,i.p,i.uv,pow(i.color.rgb,vec3f(2.2)));
+    let col=surface_tint(id,i.p,i.uv,pow(max(i.color.rgb,vec3f(0.)),vec3f(2.2)));
     let rim=pow(1.-saturate(dot(n,view)),4.);
     let occlusion=shadow(i.p+n*.00013*scene.eye.w);
     let fill=vec3f(.14,.114,.142)+vec3f(.19,.175,.19)*n.y*.5;

@@ -33,13 +33,14 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
 @compute @workgroup_size(8,8) fn trace(@builtin(global_invocation_id) id:vec3u) {
     let extent=textureDimensions(canvas);
     if any(id.xy>=extent) {return;}
+    let out=vec2i(id.xy);
     let size=vec2f(textureDimensions(depth));
-    let px=min(vec2i(id.xy)*2,vec2i(size)-1);
+    let px=min(out*2,vec2i(size)-1);
     let here=textureLoad(depth,px,0);
     if here>=1. {
-        textureStore(canvas,id.xy,0,vec4f(0.));
-        textureStore(canvas,id.xy,1,vec4f(0.,0.,60000.,1.));
-        textureStore(canvas,id.xy,2,vec4f(0.,1.,0.,0.));
+        textureStore(canvas,out,0,vec4f(0.));
+        textureStore(canvas,out,1,vec4f(0.,0.,60000.,1.));
+        textureStore(canvas,out,2,vec4f(0.,1.,0.,0.));
         return;
     }
     let p=point(px,size);
@@ -137,8 +138,9 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
             let o=l.core*vec3f(.5*(v.x-.5),.9*(v.y-.35),.5*fract(7.*v.x)-.25);
             let to=l.at+o-start;
             let far=length(to);
-            if clear_way(start,to/far,near,max(near+.01,far-.5*l.core)) {
-                let h=harmonic(e*(total/weight),to/far);
+            let shade=.5*l.core;
+            if far<=shade+near+.01 || clear_way(start,to/far,near,far-shade) {
+                let h=harmonic(e*(total/weight),to/max(far,1e-5));
                 light=Harmonics(light.shape+h.shape,light.tint+h.tint);
             }
         }
@@ -159,7 +161,7 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
     let h=harmonic(min(arriving,vec3f(3.)),dir);
     light=Harmonics(light.shape+h.shape,light.tint+h.tint);
     let z=(f.vp*vec4f(p,1.)).w;
-    textureStore(canvas,id.xy,0,light.shape);
-    textureStore(canvas,id.xy,1,vec4f(light.tint,z,open));
-    textureStore(canvas,id.xy,2,vec4f(n,select(1.,2.,person)));
+    textureStore(canvas,out,0,light.shape);
+    textureStore(canvas,out,1,vec4f(light.tint,z,open));
+    textureStore(canvas,out,2,vec4f(n,select(1.,2.,person)));
 }
