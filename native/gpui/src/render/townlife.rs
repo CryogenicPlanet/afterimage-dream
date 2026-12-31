@@ -98,18 +98,70 @@ impl SharedMeshes {
 struct Bucket {
     buf: gpu::Buffer,
     count: u32,
+    bounds: venue::Bounds,
 }
 
 impl Bucket {
-    fn upload(d: &gpu::Device, label: &str, rows: &[Instance]) -> Option<Self> {
+    fn upload(
+        d: &gpu::Device,
+        label: &str,
+        rows: &[Instance],
+        bounds: venue::Bounds,
+    ) -> Option<Self> {
         if rows.is_empty() {
             return None;
         }
         Some(Self {
             buf: init(d, label, Use::VERTEX, cast_slice(rows)),
             count: rows.len() as u32,
+            bounds,
         })
     }
+}
+
+fn bucket_bounds(rows: &[Instance], paths: &[[f32; 4]], pad: Vec3) -> venue::Bounds {
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    let mut grow = |p: Vec3| {
+        lo = lo.min(p);
+        hi = hi.max(p);
+    };
+    for row in rows {
+        let kind = row.motion[0];
+        if (kind - KIND_BIRD).abs() < 0.5 {
+            let hub = row.transform.x_axis.truncate();
+            let rx = row.transform.x_axis.w;
+            let rz = row.transform.y_axis.x;
+            let alt = row.transform.y_axis.y;
+            let bob = row.transform.w_axis.x + rx * row.transform.z_axis.z.abs() + 2.0;
+            grow(hub + vec3(-rx, alt - bob, -rz));
+            grow(hub + vec3(rx, alt + bob, rz));
+        } else if (kind - FX_SMOKE).abs() < 0.5 {
+            let pot = row.transform.x_axis.truncate();
+            let rise = row.transform.x_axis.w;
+            let wind = vec2(row.transform.y_axis.x, row.transform.y_axis.y);
+            let life = row.transform.y_axis.z;
+            let r1 = row.transform.z_axis.y + 1.0;
+            let tip = pot + vec3(wind.x * life, rise, wind.y * life);
+            grow(pot.min(tip) - Vec3::splat(r1));
+            grow(pot.max(tip) + Vec3::splat(r1));
+        } else {
+            let count = row.transform.x_axis.y.round() as usize;
+            if count >= 2 {
+                let start = row.transform.x_axis.x.round() as usize;
+                let end = (start + count).min(paths.len());
+                for pt in &paths[start..end] {
+                    grow(vec3(pt[0], pt[1], pt[2]));
+                }
+            } else {
+                grow(row.transform.w_axis.truncate());
+            }
+        }
+    }
+    if !lo.is_finite() {
+        return venue::Bounds::new(Vec3::ZERO, Vec3::ZERO);
+    }
+    venue::Bounds::new(lo - pad, hi + pad)
 }
 
 pub(super) struct ActiveLife {
@@ -122,6 +174,7 @@ pub(super) struct ActiveLife {
     birds: Option<Bucket>,
     train: Option<Bucket>,
     fx_quads: Option<Bucket>,
+    glow_quads: Option<Bucket>,
     wakes: Option<Bucket>,
 }
 
@@ -162,14 +215,60 @@ impl TownLife {
         self.active = Some(ActiveLife {
             paths,
             group: OnceLock::new(),
-            people: Bucket::upload(d, "Town people", &plan.people),
-            cars: Bucket::upload(d, "Town cars", &plan.cars),
-            cyclists: Bucket::upload(d, "Town cyclists", &plan.cyclists),
-            boats: Bucket::upload(d, "Town boats", &plan.boats),
-            birds: Bucket::upload(d, "Town birds", &plan.birds),
-            train: Bucket::upload(d, "Town train", &plan.train),
-            fx_quads: Bucket::upload(d, "Town fx quads", &plan.fx_quads),
-            wakes: Bucket::upload(d, "Town wakes", &plan.wakes),
+            people: Bucket::upload(
+                d,
+                "Town people",
+                &plan.people,
+                bucket_bounds(&plan.people, &path_data, vec3(1.5, 2.5, 1.5)),
+            ),
+            cars: Bucket::upload(
+                d,
+                "Town cars",
+                &plan.cars,
+                bucket_bounds(&plan.cars, &path_data, vec3(3.0, 2.0, 3.0)),
+            ),
+            cyclists: Bucket::upload(
+                d,
+                "Town cyclists",
+                &plan.cyclists,
+                bucket_bounds(&plan.cyclists, &path_data, vec3(1.5, 2.0, 1.5)),
+            ),
+            boats: Bucket::upload(
+                d,
+                "Town boats",
+                &plan.boats,
+                bucket_bounds(&plan.boats, &path_data, vec3(4.5, 2.5, 4.5)),
+            ),
+            birds: Bucket::upload(
+                d,
+                "Town birds",
+                &plan.birds,
+                bucket_bounds(&plan.birds, &path_data, vec3(2.0, 2.0, 2.0)),
+            ),
+            train: Bucket::upload(
+                d,
+                "Town train",
+                &plan.train,
+                bucket_bounds(&plan.train, &path_data, vec3(10.0, 5.0, 10.0)),
+            ),
+            fx_quads: Bucket::upload(
+                d,
+                "Town fx quads",
+                &plan.fx_quads,
+                bucket_bounds(&plan.fx_quads, &path_data, vec3(3.0, 2.5, 3.0)),
+            ),
+            glow_quads: Bucket::upload(
+                d,
+                "Town glow quads",
+                &plan.glow_quads,
+                bucket_bounds(&plan.glow_quads, &path_data, vec3(15.0, 1.5, 15.0)),
+            ),
+            wakes: Bucket::upload(
+                d,
+                "Town wakes",
+                &plan.wakes,
+                bucket_bounds(&plan.wakes, &path_data, vec3(15.0, 1.0, 15.0)),
+            ),
         });
     }
 
@@ -177,6 +276,7 @@ impl TownLife {
         &self,
         d: &gpu::Device,
         r: &mut gpu::RenderPass,
+        view: &venue::Frustum,
         p: &Pipelines,
         valley: &gpu::BindGroup,
     ) {
@@ -189,6 +289,9 @@ impl TownLife {
         let mut bound = false;
         let mut draw_bucket = |mesh: &GpuMesh, bucket: &Option<Bucket>| {
             let Some(b) = bucket else { return };
+            if !view.sees(b.bounds) {
+                return;
+            }
             if !bound {
                 r.set_pipeline(&p.town_life);
                 r.set_bind_group(0, valley, &[]);
@@ -211,6 +314,7 @@ impl TownLife {
         &self,
         d: &gpu::Device,
         r: &mut gpu::RenderPass,
+        view: &venue::Frustum,
         p: &Pipelines,
         valley: &gpu::BindGroup,
     ) {
@@ -223,6 +327,9 @@ impl TownLife {
         let mut bound = false;
         let mut draw_bucket = |mesh: &GpuMesh, bucket: &Option<Bucket>| {
             let Some(b) = bucket else { return };
+            if !view.sees(b.bounds) {
+                return;
+            }
             if !bound {
                 r.set_pipeline(&p.town_life_fx);
                 r.set_bind_group(0, valley, &[]);
@@ -235,6 +342,16 @@ impl TownLife {
         };
         draw_bucket(&meshes.wake, &active.wakes);
         draw_bucket(&meshes.fx_quad, &active.fx_quads);
+        if let Some(b) = &active.glow_quads
+            && view.sees(b.bounds)
+        {
+            r.set_pipeline(&p.town_life_glow);
+            r.set_bind_group(0, valley, &[]);
+            r.set_bind_group(1, path_group, &[]);
+            meshes.fx_quad.bind(r);
+            r.set_vertex_buffer(1, b.buf.slice(..));
+            r.draw_indexed(0..meshes.fx_quad.n, 0, 0..b.count);
+        }
     }
 }
 
@@ -248,6 +365,7 @@ struct Plan {
     birds: Vec<Instance>,
     train: Vec<Instance>,
     fx_quads: Vec<Instance>,
+    glow_quads: Vec<Instance>,
     wakes: Vec<Instance>,
 }
 
@@ -260,6 +378,7 @@ impl Plan {
             && self.birds.is_empty()
             && self.train.is_empty()
             && self.fx_quads.is_empty()
+            && self.glow_quads.is_empty()
             && self.wakes.is_empty()
     }
 
@@ -346,12 +465,47 @@ fn dry_floor(vista: &Vista, p: Vec2) -> Option<f32> {
         .map(|g| g.floor)
 }
 
-fn clear_lane(vista: &Vista, p: Vec2, across: Vec2, half_w: f32) -> Option<f32> {
+fn collect_quay_obstacles(vista: &Vista, sea: f32) -> Vec<(Vec2, f32)> {
+    let mut out = Vec::new();
+    for i in &vista.instances {
+        let p = i.transform.w_axis.truncate();
+        if p.z > -20.0 || p.z < -95.0 || p.x.abs() > 95.0 || p.y > sea + 5.5 {
+            continue;
+        }
+        let rad = match i.piece {
+            // Quay pine/broadleaf planters are 1.48 x 1.48 m boxes (half-width 0.74 m) around the trunk.
+            Piece::Pine(_) | Piece::Broadleaf(_) => 0.84,
+            // Quay benches (0x452e2b seat bearer, 0.60 m deep across quay).
+            Piece::Cornice if i.color == 0x452e2b => 0.52,
+            // Street lamp posts and marble cafe tables (building walls/steps are already tested by vista.ground).
+            Piece::Post => {
+                let r = i.transform.x_axis.length().max(i.transform.z_axis.length()) * 0.5;
+                if r > 0.25 { 0.42 } else { 0.22 }
+            }
+            _ => continue,
+        };
+        out.push((p.xz(), rad));
+    }
+    out
+}
+
+fn clear_lane(
+    vista: &Vista,
+    obstacles: &[(Vec2, f32)],
+    p: Vec2,
+    across: Vec2,
+    half_w: f32,
+) -> Option<f32> {
     let y0 = dry_floor(vista, p)?;
-    for s in [-1.0_f32, 1.0] {
-        let q = p + across * (s * half_w);
+    for frac in [-1.0_f32, -0.5, 0.5, 1.0] {
+        let q = p + across * (frac * half_w);
         let y = dry_floor(vista, q)?;
         if (y - y0).abs() > 0.24 {
+            return None;
+        }
+    }
+    for &(obs, rad) in obstacles {
+        if obs.distance(p) < half_w + rad {
             return None;
         }
     }
@@ -364,6 +518,7 @@ fn clear_lane(vista: &Vista, p: Vec2, across: Vec2, half_w: f32) -> Option<f32> 
 #[allow(clippy::too_many_arguments)]
 fn trace_quay_segments(
     vista: &Vista,
+    obstacles: &[(Vec2, f32)],
     recipe: &Landscape,
     site: Site,
     seed: u32,
@@ -372,6 +527,21 @@ fn trace_quay_segments(
     half_w: f32,
     min_len: f32,
 ) -> Vec<Vec<Vec3>> {
+    let finalize = |raw: &[Vec3]| -> Vec<Vec3> {
+        let mut smoothed = raw.to_vec();
+        smooth_points(&mut smoothed, 2);
+        for (idx, p) in smoothed.iter_mut().enumerate() {
+            let safe = obstacles
+                .iter()
+                .all(|&(obs, rad)| obs.distance(p.xz()) >= half_w + rad - 0.08);
+            if !safe {
+                *p = raw[idx];
+            } else if let Some(y) = dry_floor(vista, p.xz()) {
+                p.y = y;
+            }
+        }
+        smoothed
+    };
     let mut segments = Vec::new();
     let mut current: Vec<Vec3> = Vec::new();
     let mut prev_bank = prefer_bank;
@@ -394,10 +564,8 @@ fn trace_quay_segments(
             if recipe.fields.town_at(p, recipe.town) < 0.10 {
                 continue;
             }
-            if let Some(y) = clear_lane(vista, p, inland, half_w)
-                && current
-                    .last()
-                    .is_none_or(|prev| (y - prev.y).abs() < 0.35)
+            if let Some(y) = clear_lane(vista, obstacles, p, inland, half_w)
+                && current.last().is_none_or(|prev| (y - prev.y).abs() < 0.35)
             {
                 chosen = Some((vec3(p.x, y, p.y), bank));
                 break;
@@ -410,29 +578,16 @@ fn trace_quay_segments(
             if current.len() >= 4
                 && current.first().unwrap().distance(*current.last().unwrap()) >= min_len
             {
-                smooth_points(&mut current, 2);
-                // Re-ground Y onto exact terrain after lateral smoothing.
-                for p in &mut current {
-                    if let Some(y) = dry_floor(vista, p.xz()) {
-                        p.y = y;
-                    }
-                }
-                segments.push(std::mem::take(&mut current));
-            } else {
-                current.clear();
+                segments.push(finalize(&current));
             }
+            current.clear();
             prev_bank = prefer_bank;
         }
         x += step;
     }
-    if current.len() >= 4 && current.first().unwrap().distance(*current.last().unwrap()) >= min_len {
-        smooth_points(&mut current, 2);
-        for p in &mut current {
-            if let Some(y) = dry_floor(vista, p.xz()) {
-                p.y = y;
-            }
-        }
-        segments.push(current);
+    if current.len() >= 4 && current.first().unwrap().distance(*current.last().unwrap()) >= min_len
+    {
+        segments.push(finalize(&current));
     }
     segments
 }
@@ -470,7 +625,10 @@ impl<'a> PanoramaGround<'a> {
             return None;
         }
         Some(Self {
-            axis: part.vertices[..side].iter().map(|v| v.position[0]).collect(),
+            axis: part.vertices[..side]
+                .iter()
+                .map(|v| v.position[0])
+                .collect(),
             verts: &part.vertices,
         })
     }
@@ -495,16 +653,16 @@ impl<'a> PanoramaGround<'a> {
 }
 
 fn coat_palette(u: f32) -> [f32; 4] {
-    // Rich dark evening overcoats: charcoal, midnight navy, burgundy, espresso, dark loden, slate.
+    // Rich tailored wool evening coats (charcoal, navy, burgundy, tweed brown, loden, camel trench, slate, plum).
     const COATS: [u32; 8] = [
-        0x1d2028, 0x202736, 0x3b1f26, 0x29231f, 0x232d28, 0x2b2c34, 0x362a24, 0x1a1e24,
+        0x343844, 0x2c3b54, 0x622b36, 0x524034, 0x35463b, 0x7c6248, 0x4b4c56, 0x42323e,
     ];
     rgb(COATS[(u * COATS.len() as f32).min(7.0) as usize])
 }
 
 fn accent_palette(u: f32) -> [f32; 4] {
-    // Scarves & rain umbrellas: deep wine, dark navy, forest green, warm camel, charcoal, plum.
-    const ACCENTS: [u32; 6] = [0x6e242c, 0x21354a, 0x234236, 0x8a6444, 0x24252c, 0x4b263d];
+    // Scarves & wet rain umbrellas: wine red, maritime navy, hunter green, camel gold, plum, warm grey.
+    const ACCENTS: [u32; 6] = [0x8c2e38, 0x2c4868, 0x2e5846, 0xa87e54, 0x5a344e, 0x6c655c];
     rgb(ACCENTS[(u * ACCENTS.len() as f32).min(5.0) as usize])
 }
 
@@ -549,7 +707,8 @@ fn survey(
     }
 
     // 3. Vintage cars & cyclists along the quay carriageway and inner avenues.
-    populate_traffic(vista, recipe, site, seed, &mut plan);
+    let quay_obstacles = collect_quay_obstacles(vista, sea.unwrap_or(-site.drop));
+    populate_traffic(vista, &quay_obstacles, recipe, site, seed, &mut plan);
 
     // 4. Townspeople: solo walkers, couples, groups, umbrella carriers, bridge
     //    crossers, river-wall leaners, and cafe patrons.
@@ -560,7 +719,14 @@ fn survey(
 
     // 6. Distant valley night express train gliding across the dark foothills.
     if recipe.relief >= 0.15 {
-        populate_train(panorama_land, recipe, site, seed, sea.unwrap_or(-site.drop), &mut plan);
+        populate_train(
+            panorama_land,
+            recipe,
+            site,
+            seed,
+            sea.unwrap_or(-site.drop),
+            &mut plan,
+        );
     }
 
     plan
@@ -571,19 +737,16 @@ fn add_shadow(
     plan: &mut Plan,
     c0: [f32; 4],
     c1: [f32; 4],
-    half_w: f32,
-    half_l: f32,
-    darkness: f32,
-    ping_pong: f32,
+    shape: [f32; 4],
     c3: [f32; 4],
     seed: f32,
 ) {
     plan.fx_quads.push(inst(
         c0,
         c1,
-        [half_w, half_l, darkness, ping_pong],
+        shape,
         c3,
-        [0.02, 0.02, 0.03, darkness],
+        [0.02, 0.02, 0.03, shape[2]],
         [0.0; 4],
         [FX_SHADOW, 0.0, seed, 0.0],
     ));
@@ -591,22 +754,24 @@ fn add_shadow(
 
 fn populate_traffic(
     vista: &Vista,
+    obstacles: &[(Vec2, f32)],
     recipe: &Landscape,
     site: Site,
     seed: u32,
     plan: &mut Plan,
 ) {
-    // Primary quay carriageway: runs smoothly along bank ≈ 3.15..4.15 m between
-    // the riverside planters/benches and the shopfront sidewalk.
+    // Primary quay carriageway: runs cleanly along bank ≈ 3.72 m well clear of
+    // riverside pine planters (bank ≈ 1.93 m) and shopfront awnings.
     let road_segs = trace_quay_segments(
         vista,
+        obstacles,
         recipe,
         site,
         seed,
-        3.25,
-        &[0.0, 0.25, -0.20, 0.50, -0.40, 0.75, 1.0],
-        0.74,
-        24.0,
+        3.72,
+        &[0.0, 0.22, -0.15, 0.44, -0.28, 0.65, 0.85],
+        0.84,
+        18.0,
     );
 
     let mut car_id = 0u32;
@@ -616,13 +781,17 @@ fn populate_traffic(
             continue;
         };
         // One-way flow along the narrow historic quay carriageway prevents head-on overlap.
-        let dir = if seg_idx % 2 == 0 { 1.0_f32 } else { -1.0 };
+        let dir = if seg_idx.is_multiple_of(2) {
+            1.0_f32
+        } else {
+            -1.0
+        };
         let n_cars = ((span.length / 32.0).round() as usize).clamp(1, 5);
         let spacing = span.length / n_cars as f32;
         for i in 0..n_cars {
             let k = 10_000 + car_id * 37;
-            // Stagger car phases so at t = 2.0 at least 1-2 cars are cleanly visible in 09 & 10.
-            let s0 = (i as f32 + 0.18 + 0.36 * rnd(seed, k)) * spacing;
+            // Stagger car phases so at t = 2.0 cars frame cleanly along the quay.
+            let s0 = (i as f32 + 0.14 + 0.32 * rnd(seed, k)) * spacing;
             let speed = dir * (4.8 + 1.4 * rnd(seed, k + 1));
             let color = car_palette(rnd(seed, k + 2));
             let scale = 0.96 + 0.08 * rnd(seed, k + 3);
@@ -643,15 +812,12 @@ fn populate_traffic(
                 plan,
                 c0,
                 c1,
-                0.96 * scale,
-                2.28 * scale,
-                0.78,
-                0.0,
+                [0.96 * scale, 2.28 * scale, 0.76, 0.0],
                 [0.0; 4],
                 rnd(seed, k + 5),
             );
-            // Wet-road headlight cones & ruby-red taillight reflection streaks
-            plan.fx_quads.push(inst(
+            // Additive wet-road headlight cones & ruby-red taillight reflection streaks
+            plan.glow_quads.push(inst(
                 c0,
                 c1,
                 [0.0, 0.78 * scale, 2.02 * scale, 1.0],
@@ -663,15 +829,16 @@ fn populate_traffic(
             car_id += 1;
         }
 
-        // Vintage cyclists gliding smoothly along the inner edge of the quay road.
-        let n_bikes = ((span.length / 28.0).round() as usize).clamp(1, 5);
+        // Vintage cyclists gliding smoothly along the inner edge of the quay road,
+        // staggered well clear of cars.
+        let n_bikes = ((span.length / 32.0).round() as usize).clamp(1, 4);
         let b_space = span.length / n_bikes as f32;
         for i in 0..n_bikes {
             let k = 20_000 + bike_id * 41;
-            let b_dir = if i % 2 == 0 { dir } else { -dir };
-            let s0 = (i as f32 + 0.52 + 0.25 * rnd(seed, k)) * b_space;
-            let speed = b_dir * (3.1 + 0.9 * rnd(seed, k + 1));
-            let lat = if b_dir * dir > 0.0 { 0.56 } else { -0.56 };
+            let b_dir = if i.is_multiple_of(2) { dir } else { -dir };
+            let s0 = (i as f32 + 0.64 + 0.16 * rnd(seed, k)) * b_space;
+            let speed = b_dir * (3.0 + 0.8 * rnd(seed, k + 1));
+            let lat = if b_dir * dir > 0.0 { 0.46 } else { -0.46 };
             let c0 = [span.start as f32, span.count as f32, span.ds, speed];
             let c1 = [s0, lat, 0.0, 0.96 + 0.08 * rnd(seed, k + 2)];
             let c2 = [0.33, 0.24, 0.86, 0.0];
@@ -688,15 +855,12 @@ fn populate_traffic(
                 plan,
                 c0,
                 c1,
-                0.36,
-                0.96,
-                0.62,
-                0.0,
+                [0.36, 0.96, 0.60, 0.0],
                 [0.0; 4],
                 rnd(seed, k + 6),
             );
             // Cyclist dynamo lamp pool & tiny red tail glint on wet cobbles
-            plan.fx_quads.push(inst(
+            plan.glow_quads.push(inst(
                 c0,
                 c1,
                 [1.0, 0.26, 0.86, 0.58],
@@ -713,12 +877,13 @@ fn populate_traffic(
     // glimpsed down cross-streets and from higher vantage points).
     let inner_segs = trace_quay_segments(
         vista,
+        obstacles,
         recipe,
         site,
         seed,
         14.6,
         &[0.0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8],
-        0.78,
+        0.84,
         20.0,
     );
     for pts in inner_segs.iter().take(2) {
@@ -741,7 +906,7 @@ fn populate_traffic(
                 [1.0, 0.84, 0.56, 1.0],
                 [KIND_CAR, 0.0, rnd(seed, k + 3), 1.0],
             ));
-            plan.fx_quads.push(inst(
+            plan.glow_quads.push(inst(
                 c0,
                 c1,
                 [0.0, 0.78, 2.02, 0.95],
@@ -755,22 +920,16 @@ fn populate_traffic(
     }
 }
 
-fn populate_people(
-    vista: &Vista,
-    recipe: &Landscape,
-    site: Site,
-    seed: u32,
-    plan: &mut Plan,
-) {
+fn populate_people(vista: &Vista, recipe: &Landscape, site: Site, seed: u32, plan: &mut Plan) {
     let mut pid = 0u32;
     let spawn_walker = |plan: &mut Plan,
-                            span: PathSpan,
-                            s0: f32,
-                            lat: f32,
-                            speed: f32,
-                            ping_pong: bool,
-                            umbrella: bool,
-                            k: u32| {
+                        span: PathSpan,
+                        s0: f32,
+                        lat: f32,
+                        speed: f32,
+                        ping_pong: bool,
+                        umbrella: bool,
+                        k: u32| {
         let scale = 0.94 + 0.12 * rnd(seed, k);
         let walk_freq = 1.65 + 0.30 * rnd(seed, k + 1);
         let phase = rnd(seed, k + 2) * TAU;
@@ -791,10 +950,7 @@ fn populate_people(
             plan,
             c0,
             c1,
-            0.34 * scale,
-            0.36 * scale,
-            0.58,
-            pp,
+            [0.34 * scale, 0.36 * scale, 0.58, pp],
             [0.0; 4],
             rnd(seed, k + 6),
         );
@@ -802,13 +958,17 @@ fn populate_people(
 
     // 4a. Shopfront sidewalk (bank ≈ 4.35 m) & riverside towpath (bank ≈ 2.25 m).
     for (lane_idx, (prefer, offs, density)) in [
-        (4.35_f32, &[0.0, -0.25, 0.25, -0.50, 0.50, -0.75][..], 14usize),
+        (
+            4.35_f32,
+            &[0.0, -0.25, 0.25, -0.50, 0.50, -0.75][..],
+            14usize,
+        ),
         (2.35_f32, &[0.0, 0.25, -0.25, 0.45, -0.45][..], 12usize),
     ]
     .into_iter()
     .enumerate()
     {
-        let segs = trace_quay_segments(vista, recipe, site, seed, prefer, offs, 0.36, 12.0);
+        let segs = trace_quay_segments(vista, &[], recipe, site, seed, prefer, offs, 0.36, 12.0);
         let total_len: f32 = segs
             .iter()
             .map(|p| p.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>())
@@ -820,7 +980,9 @@ fn populate_people(
             let Some(span) = plan.push_path(pts, 1.35) else {
                 continue;
             };
-            let share = ((span.length / total_len) * density as f32).round().max(1.0) as usize;
+            let share = ((span.length / total_len) * density as f32)
+                .round()
+                .max(1.0) as usize;
             let mut g_idx = 0usize;
             while g_idx < share {
                 let k = 30_000 + pid * 43 + lane_idx as u32 * 500;
@@ -923,39 +1085,32 @@ fn populate_people(
 
     // 4c. Static figures: leaning on the river parapet wall looking over the water!
     let mut placed_static: Vec<Vec2> = Vec::new();
-    let spawn_static = |plan: &mut Plan,
-                            pos: Vec3,
-                            yaw: f32,
-                            activity: f32,
-                            umbrella: bool,
-                            k: u32| {
-        let scale = 0.95 + 0.10 * rnd(seed, k);
-        let phase = rnd(seed, k + 1) * TAU;
-        let c0 = [0.0; 4]; // path_count == 0 -> static pose at c3
-        let c1 = [0.0, 0.0, 0.0, scale];
-        let c2 = [if umbrella { 1.0 } else { 0.0 }, 0.85, phase, 0.0];
-        let c3 = [pos.x, pos.y, pos.z, yaw];
-        plan.people.push(inst(
-            c0,
-            c1,
-            c2,
-            c3,
-            coat_palette(rnd(seed, k + 2)),
-            accent_palette(rnd(seed, k + 3)),
-            [KIND_PERSON, activity, rnd(seed, k + 4), 1.0],
-        ));
-        add_shadow(
-            plan,
-            c0,
-            c1,
-            0.35 * scale,
-            0.35 * scale,
-            0.60,
-            0.0,
-            c3,
-            rnd(seed, k + 5),
-        );
-    };
+    let spawn_static =
+        |plan: &mut Plan, pos: Vec3, yaw: f32, activity: f32, umbrella: bool, k: u32| {
+            let scale = 0.95 + 0.10 * rnd(seed, k);
+            let phase = rnd(seed, k + 1) * TAU;
+            let c0 = [0.0; 4]; // path_count == 0 -> static pose at c3
+            let c1 = [0.0, 0.0, 0.0, scale];
+            let c2 = [if umbrella { 1.0 } else { 0.0 }, 0.85, phase, 0.0];
+            let c3 = [pos.x, pos.y, pos.z, yaw];
+            plan.people.push(inst(
+                c0,
+                c1,
+                c2,
+                c3,
+                coat_palette(rnd(seed, k + 2)),
+                accent_palette(rnd(seed, k + 3)),
+                [KIND_PERSON, activity, rnd(seed, k + 4), 1.0],
+            ));
+            add_shadow(
+                plan,
+                c0,
+                c1,
+                [0.35 * scale, 0.35 * scale, 0.60, 0.0],
+                c3,
+                rnd(seed, k + 5),
+            );
+        };
 
     for slot in -10i32..=10 {
         let k = 55_000 + (slot + 16) as u32 * 53;
@@ -1017,27 +1172,73 @@ fn populate_people(
     cafe_tables.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
 
     let mut cafe_placed = 0usize;
+    let mut cafe_spots: Vec<Vec2> = Vec::new();
     for (idx, &table) in cafe_tables.iter().enumerate() {
         let k = 65_000 + idx as u32 * 47;
-        if rnd(seed, k) > 0.72 || cafe_placed >= 14 {
+        if rnd(seed, k) > 0.68 || cafe_placed >= 12 {
             continue;
         }
         let ground_y = table.y - 0.72;
-        // Seat 1 or 2 people on the cafe chairs placed at dx = ±0.56 m in house.rs!
-        let two = rnd(seed, k + 1) < 0.62;
-        let sides: &[f32] = if two { &[-1.0, 1.0] } else { &[if rnd(seed, k + 2) > 0.5 { 1.0 } else { -1.0 }] };
-        for &s in sides {
-            let seat_p = vec3(table.x + s * 0.58, ground_y, table.z + 0.04 * s);
-            // Face the table center
-            let yaw = (-s * std::f32::consts::FRAC_PI_2) + (rnd(seed, k + 8) - 0.5) * 0.25;
-            let standing_guest = !two && rnd(seed, k + 9) < 0.35;
-            let act = if standing_guest { ACT_STAND } else { ACT_SEATED };
-            let pos = if standing_guest {
-                vec3(table.x + s * 0.82, ground_y, table.z + 0.35)
+        // Seat a pair facing EACH OTHER across one table, or one seated + one standing nearby.
+        // Never seat backs touching between adjacent tables (< 0.92 m).
+        let left_p = vec3(table.x - 0.57, ground_y, table.z - 0.03);
+        let right_p = vec3(table.x + 0.57, ground_y, table.z + 0.03);
+        let left_ok = cafe_spots.iter().all(|q| q.distance(left_p.xz()) > 0.92);
+        let right_ok = cafe_spots.iter().all(|q| q.distance(right_p.xz()) > 0.92);
+        if left_ok && right_ok && rnd(seed, k + 1) < 0.65 {
+            // Pair conversing across the marble table (facing +X and -X respectively).
+            spawn_static(
+                plan,
+                left_p,
+                std::f32::consts::FRAC_PI_2 + (rnd(seed, k + 8) - 0.5) * 0.22,
+                ACT_SEATED,
+                false,
+                k + 13,
+            );
+            spawn_static(
+                plan,
+                right_p,
+                -std::f32::consts::FRAC_PI_2 + (rnd(seed, k + 9) - 0.5) * 0.22,
+                ACT_SEATED,
+                false,
+                k + 29,
+            );
+            cafe_spots.push(left_p.xz());
+            cafe_spots.push(right_p.xz());
+            cafe_placed += 2;
+            pid += 2;
+        } else if left_ok || right_ok {
+            let s = if right_ok && (!left_ok || rnd(seed, k + 2) > 0.5) {
+                1.0
             } else {
-                seat_p
+                -1.0
             };
-            spawn_static(plan, pos, yaw, act, false, k + if s > 0. { 13 } else { 23 });
+            let standing_guest = rnd(seed, k + 9) < 0.45;
+            let pos = if standing_guest {
+                vec3(table.x + s * 0.78, ground_y, table.z + 0.42)
+            } else if s > 0. {
+                right_p
+            } else {
+                left_p
+            };
+            let yaw = if standing_guest {
+                (-s * 0.9) + (rnd(seed, k + 8) - 0.5) * 0.4
+            } else {
+                -s * std::f32::consts::FRAC_PI_2 + (rnd(seed, k + 8) - 0.5) * 0.22
+            };
+            spawn_static(
+                plan,
+                pos,
+                yaw,
+                if standing_guest {
+                    ACT_STAND
+                } else {
+                    ACT_SEATED
+                },
+                false,
+                k + 19,
+            );
+            cafe_spots.push(pos.xz());
             cafe_placed += 1;
             pid += 1;
         }
@@ -1096,11 +1297,13 @@ fn populate_boats(
     sea: f32,
     plan: &mut Plan,
 ) {
-    // Two opposing river lanes safely inside the navigable bridge arches.
+    // Three wooden river launches spaced cleanly across cameras 10, 09, and 11,
+    // staying inside the navigable bridge arches.
     let boat_specs: &[(f32, f32, u32, f32)] = &[
         // (lane_offset_fraction, speed_mps, hull_color, start_fraction)
-        (-0.20, 1.55, 0x3a2018, 0.42), // Closer to town quay, moving east (+X)
-        (0.18, -1.32, 0x1c312c, 0.56), // Closer to hotel bank, moving west (-X)
+        (-0.16, 1.42, 0x4b291e, 0.305), // Whole launch + delicate V-wake framed in 10-street & left 09-city
+        (0.16, -1.24, 0x1e3832, 0.555), // Open right-center river in 09-city
+        (-0.14, 1.34, 0x22324a, 0.745), // Lower-right river in 11-mountains
     ];
 
     for (idx, &(frac, speed, hull_col, s_frac)) in boat_specs.iter().enumerate() {
@@ -1111,17 +1314,12 @@ fn populate_boats(
             let (zr, wr) = recipe.river_at(seed, site, x);
             let off = (wr * frac).clamp(-2.1, 2.1);
             let p = vec2(x, zr + off);
-            if vista
-                .terrain(p)
-                .is_some_and(|(bed, _)| sea - bed > 0.42)
-            {
+            if vista.terrain(p).is_some_and(|(bed, _)| sea - bed > 0.42) {
                 pts.push(vec3(p.x, sea, p.y));
+            } else if pts.len() > best_pts.len() {
+                best_pts = std::mem::take(&mut pts);
             } else {
-                if pts.len() > best_pts.len() {
-                    best_pts = std::mem::take(&mut pts);
-                } else {
-                    pts.clear();
-                }
+                pts.clear();
             }
             x += 2.2;
         }
@@ -1152,11 +1350,11 @@ fn populate_boats(
             rgb(recipe.lights),
             [KIND_BOAT, 0.0, rnd(seed, k + 2), 1.0],
         ));
-        // Paired Kelvin V-wake + warm lantern water reflection ribbon
+        // Paired narrow Kelvin V-wake + warm lantern water reflection ribbon
         plan.wakes.push(inst(
             c0,
             c1,
-            [17.5, 4.6, 3.4, sea],
+            [13.8, 2.55, 3.4, sea],
             [0.0; 4],
             rgb(recipe.lights),
             [1.0, 0.72, 0.36, 1.0],
@@ -1206,22 +1404,22 @@ fn populate_smoke(vista: &Vista, seed: u32, plan: &mut Plan) {
     }
 
     // Gentle night valley breeze (blowing slightly eastward and southward toward the river).
-    let wind_x = 0.72 + 0.25 * (rnd(seed, 99_001) - 0.5);
+    let wind_x = 0.78 + 0.25 * (rnd(seed, 99_001) - 0.5);
     let wind_z = 0.26 + 0.18 * (rnd(seed, 99_002) - 0.5);
-    const PUFFS: usize = 12;
+    const PUFFS: usize = 18;
     for (ci, &top) in chosen.iter().enumerate() {
         let ck = 100_000 + ci as u32 * 97;
-        let rise = 6.2 + 3.8 * rnd(seed, ck);
-        let life = 9.0 + 4.5 * rnd(seed, ck + 1);
-        let density = 0.16 + 0.10 * rnd(seed, ck + 2);
+        let rise = 6.5 + 3.8 * rnd(seed, ck);
+        let life = 9.5 + 4.0 * rnd(seed, ck + 1);
+        let density = 0.17 + 0.09 * rnd(seed, ck + 2);
         for p in 0..PUFFS {
-            let phase = (p as f32 + rnd(seed, ck + 10 + p as u32) * 0.65) / PUFFS as f32;
+            let phase = (p as f32 + rnd(seed, ck + 10 + p as u32) * 0.42) / PUFFS as f32;
             plan.fx_quads.push(inst(
                 [top.x, top.y, top.z, rise],
                 [wind_x, wind_z, life, phase],
-                [0.24, 1.55 + 0.55 * rnd(seed, ck + 3), density, p as f32],
+                [0.26, 1.75 + 0.55 * rnd(seed, ck + 3), density, p as f32],
                 [0.0; 4],
-                [0.72, 0.74, 0.80, density],
+                [0.74, 0.76, 0.82, density],
                 [0.0; 4],
                 [FX_SMOKE, 0.0, rnd(seed, ck + 30 + p as u32), 0.0],
             ));
@@ -1239,7 +1437,12 @@ fn populate_birds(vista: &Vista, seed: u32, plan: &mut Plan) {
                 && (i.course[0] - 11.0).abs() < 0.01
                 && i.transform.y_axis.length() >= 6.0
         })
-        .max_by(|a, b| a.transform.y_axis.length().total_cmp(&b.transform.y_axis.length()))
+        .max_by(|a, b| {
+            a.transform
+                .y_axis
+                .length()
+                .total_cmp(&b.transform.y_axis.length())
+        })
         .map(|i| {
             let p = i.transform.w_axis.truncate();
             vec3(p.x, p.y + i.transform.y_axis.length() * 0.35, p.z)
@@ -1249,7 +1452,9 @@ fn populate_birds(vista: &Vista, seed: u32, plan: &mut Plan) {
         vista
             .instances
             .iter()
-            .filter(|i| matches!(i.piece, Piece::Roof | Piece::Wall { .. }) && i.transform.w_axis.z < -25.0)
+            .filter(|i| {
+                matches!(i.piece, Piece::Roof | Piece::Wall { .. }) && i.transform.w_axis.z < -25.0
+            })
             .max_by(|a, b| a.transform.w_axis.y.total_cmp(&b.transform.w_axis.y))
             .map_or(vec3(18.0, 14.0, -64.0), |i| {
                 i.transform.w_axis.truncate() + Vec3::Y * 8.0
@@ -1272,7 +1477,7 @@ fn populate_birds(vista: &Vista, seed: u32, plan: &mut Plan) {
         } else {
             -6.0 + 9.0 * rnd(seed, k + 2)
         };
-        let dir = if i % 5 == 0 { -1.0 } else { 1.0 };
+        let dir = if i.is_multiple_of(5) { -1.0 } else { 1.0 };
         let speed = dir * (0.24 + 0.24 * rnd(seed, k + 3));
         let phase = rnd(seed, k + 4) * TAU;
         let flap_freq = 4.6 + 2.2 * rnd(seed, k + 5);
@@ -1308,54 +1513,77 @@ fn populate_train(
     let Some(ground) = PanoramaGround::new(panorama_land) else {
         return;
     };
-    // Trace a gentle hillside railway bench across the northern valley slopes
-    // visible above the town rooflines in cameras 09 & 11 (z ≈ -175 .. -305).
+    // Trace a smooth continuous mid-slope railway shelf across the northern foothills —
+    // clearly above the town roofs yet nestled against the dark mountainside below the ridge crest.
     let mut best_pts: Vec<Vec3> = Vec::new();
     let mut best_score = 0.0_f32;
-    for candidate in 0..5 {
-        let target_h = sea + 20.0 + candidate as f32 * 4.5;
-        let mut pts = Vec::new();
-        let mut last_z = -225.0_f32;
-        let mut x = -270.0_f32;
-        while x <= 270.0 {
-            // Find the z where terrain crosses target_h, staying near last_z for gentle curves.
+    for candidate in 0..6 {
+        let target_h = sea + 24.5 + candidate as f32 * 2.2;
+        let mut longest: Vec<Vec3> = Vec::new();
+        let mut run: Vec<Vec3> = Vec::new();
+        let mut last_z: Option<f32> = None;
+        let mut x = -250.0_f32;
+        while x <= 250.0 {
             let mut best_z = None;
             let mut best_err = f32::INFINITY;
-            let mut z = -155.0_f32;
+            let mut z = -165.0_f32;
             while z >= -340.0 {
                 let y = ground.at(vec2(x, z));
-                let err = (y - target_h).abs() + (z - last_z).abs() * 0.08;
-                if err < best_err && (y - target_h).abs() < 8.5 {
-                    best_err = err;
-                    best_z = Some((z, y));
+                let jump = last_z.map_or(0.0, |lz| (z - lz).abs());
+                if jump <= 18.0 && (y - target_h).abs() < 7.0 {
+                    let err = (y - target_h).abs() + jump * 0.14;
+                    if err < best_err {
+                        best_err = err;
+                        best_z = Some((z, y));
+                    }
                 }
-                z -= 4.5;
+                z -= 4.0;
             }
             if let Some((z_hit, y_hit)) = best_z {
-                // Keep slightly proud of the hillside slope so coaches never bury in the mesh.
-                let y_track = y_hit.max(target_h - 1.5) + 0.55;
-                pts.push(vec3(x, y_track, z_hit));
-                last_z = z_hit;
+                run.push(vec3(x, y_hit + 0.65, z_hit));
+                last_z = Some(z_hit);
+            } else {
+                if run.len() > longest.len() {
+                    longest = std::mem::take(&mut run);
+                } else {
+                    run.clear();
+                }
+                last_z = None;
             }
             x += 8.0;
         }
-        if pts.len() >= 24 {
-            smooth_points(&mut pts, 4);
-            // Re-seat Y above the smoothed terrain contour with a smooth low grade.
+        if run.len() > longest.len() {
+            longest = run;
+        }
+        let mut pts = longest;
+        if pts.len() >= 22 {
+            smooth_points(&mut pts, 5);
+            for p in &mut pts {
+                let gy = ground.at(p.xz());
+                p.y = gy + 0.55;
+            }
+            smooth_points(&mut pts, 3);
             for p in &mut pts {
                 let gy = ground.at(p.xz());
                 p.y = p.y.max(gy + 0.45);
             }
-            smooth_points(&mut pts, 2);
-            for p in &mut pts {
-                let gy = ground.at(p.xz());
-                p.y = p.y.max(gy + 0.35);
-            }
-            // Prefer contours clearly visible from the hotel terrace over the town roofs.
+            // Reject steep/kinked mountain paths and prefer a smooth mid-slope shelf.
+            let max_grade = pts
+                .windows(2)
+                .map(|w| (w[1].y - w[0].y).abs() / w[0].xz().distance(w[1].xz()).max(1.0))
+                .fold(0.0_f32, f32::max);
             let eye = vec3(site.center.x, 2.0, site.center.y - site.half.y);
             let mid = pts[pts.len() / 2];
             let elev = (mid.y - eye.y) / mid.xz().distance(eye.xz()).max(1.0);
-            let score = pts.len() as f32 * if (0.02..0.18).contains(&elev) { 2.0 } else { 0.5 };
+            let grade_ok = if max_grade < 0.055 { 2.0 } else { 0.4 };
+            let elev_ok = if (0.072..0.128).contains(&elev) {
+                3.0
+            } else if (0.055..0.16).contains(&elev) {
+                1.2
+            } else {
+                0.2
+            };
+            let score = pts.len() as f32 * grade_ok * elev_ok;
             if score > best_score {
                 best_score = score;
                 best_pts = pts;
@@ -1369,13 +1597,11 @@ fn populate_train(
         return;
     };
 
-    // Scale softly with distance (matching outskirts.rs perspective cues) so the
-    // string of warm glowing windows reads cleanly as a distant valley express.
-    let scale = 0.68_f32;
-    let car_gap = 14.9 * scale;
-    let speed = 10.5_f32; // smooth distant glide
-    // Position the consist in the central valley gap at t = 2.0 (deterministic per seed).
-    let head_s0 = span.length * (0.46 + 0.06 * (rnd(seed, 140_001) - 0.5));
+    // Keep coaches tightly coupled so the valley express reads as one continuous illuminated train.
+    let scale = 0.78_f32;
+    let car_gap = 14.35 * scale;
+    let speed = 11.2_f32;
+    let head_s0 = span.length * (0.50 + 0.04 * (rnd(seed, 140_001) - 0.5));
     let cars = 8usize;
     let lamp = rgb(recipe.lights);
     for i in 0..cars {
@@ -1438,13 +1664,16 @@ mod tests {
                 "missing chimney smoke"
             );
             assert!(
-                a.fx_quads.iter().any(|q| q.motion[0] == FX_CAR_LIGHTS),
+                a.glow_quads.iter().any(|q| q.motion[0] == FX_CAR_LIGHTS),
                 "missing wet-road light streaks"
             );
 
             // Every path sample is finite.
             for p in &a.paths {
-                assert!(p.iter().all(|v| v.is_finite()), "non-finite path point {p:?}");
+                assert!(
+                    p.iter().all(|v| v.is_finite()),
+                    "non-finite path point {p:?}"
+                );
             }
             // Every boat path sample stays inside deep river water.
             let sea = vista.water.parts[0].vertices[0].position[1];
@@ -1454,7 +1683,37 @@ mod tests {
                 assert!(count >= 10);
                 for pt in &a.paths[start..start + count] {
                     let (bed, _) = vista.terrain(vec2(pt[0], pt[2])).unwrap();
-                    assert!(sea - bed > 0.35, "boat grounded at {pt:?} (depth {})", sea - bed);
+                    assert!(
+                        sea - bed > 0.35,
+                        "boat grounded at {pt:?} (depth {})",
+                        sea - bed
+                    );
+                }
+            }
+            // Every car path stays clear of quay trees and planters.
+            let trees: Vec<Vec2> = vista
+                .instances
+                .iter()
+                .filter(|i| {
+                    matches!(i.piece, Piece::Pine(_) | Piece::Broadleaf(_))
+                        && i.transform.w_axis.z < -20.0
+                        && i.transform.w_axis.z > -90.0
+                        && i.transform.w_axis.y < sea + 5.0
+                })
+                .map(|i| i.transform.w_axis.truncate().xz())
+                .collect();
+            for car in &a.cars {
+                let start = car.transform.x_axis.x as usize;
+                let count = car.transform.x_axis.y as usize;
+                for pt in &a.paths[start..start + count] {
+                    let p = vec2(pt[0], pt[2]);
+                    for &tree in &trees {
+                        assert!(
+                            p.distance(tree) > 1.38,
+                            "car path at {p:?} clips quay tree at {tree:?} (dist {})",
+                            p.distance(tree)
+                        );
+                    }
                 }
             }
         }
