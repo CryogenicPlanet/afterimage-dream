@@ -74,7 +74,7 @@ fn spline_slope(t:f32)->vec4f {
     let cr1=cross(pv,pu);
     let n_out=cr1*inverseSqrt(max(1e-12,dot(cr1,cr1)));
     return Varying(f.vp*vec4f(p,1.),p,n_out,at,vec4f(1.),vec4f(axis.x,min(p.y,axis.y),axis.z,0.),
-        vec3f(at.x*CLOTH,pow(max(at.y,0.),1.35)*length,length),max(1.,slack/taken),vec3f(0.));
+        vec3f(at.x*CLOTH,pow(max(at.y,0.),1.35)*length,length),max(1.,slack/taken),out);
 }
 // Rays light the surface under a pixel, and the net itself is not in the depth
 // buffer. Borrow from what it lies on, or from her back where it hangs free.
@@ -100,8 +100,12 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
     let view=normalize(f.eye_time.xyz-v.p);
     var n=normalize(v.n);
     if dot(n,view)<0. {n=-n;}
-    // Light passes a slanted net through more thread.
-    var net=.18*v.satin/max(.13,abs(dot(n,view)));
+    // Light passes a slanted net through more thread. From the side it meets
+    // every pleat in turn, and the net still shows her hair and the room. Only
+    // at the comb is it gathered too close for that.
+    let open=smoothstep(.05,.60,abs(dot(normalize(v.intrinsic),view)));
+    let gathered=1.-smoothstep(.02,.14,v.uv.y);
+    var net=.18*v.satin/max(mix(.45,.13,open),abs(dot(n,view)))*mix(mix(.10,.40,gathered),1.,open);
     // Within arm's length the net itself shows: hexagons two millimetres wide.
     let near=1.-smoothstep(.25,.7,pixel);
     if near>0. {
@@ -116,6 +120,7 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
     var lit=v;
     lit.clip=beneath(v.clip,v.params.xyz);
     lit.params=vec4f(.72,0.,0.,24.);
+    lit.intrinsic=vec3f(0.);
     let pigment=vec3f(.95,.94,.92);
     // Round threads run every way in a net, so it takes light from all around
     // even where the cloth turns away.
