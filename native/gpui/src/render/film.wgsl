@@ -27,7 +27,10 @@ fn energy(c:vec3f)->vec3f {
 }
 fn luma(c:vec3f)->f32{return dot(c,vec3f(.2126,.7152,.0722));}
 fn is_ultra()->bool {return settings.stock.z>.5;}
-fn luma_energy(c:vec3f)->f32 {return luma(energy(c));}
+fn luma_energy(c:vec3f)->f32 {
+    let b=max(c.r,max(c.g,c.b));
+    return luma(c)*(smoothstep(GLOW.x,GLOW.y,b)*.93/(1.+.05*b));
+}
 fn noise(p:vec2f)->f32 {
     return fract(52.982*.9997*fract(dot(p,vec2f(.06711056,.00583715))));
 }
@@ -293,7 +296,8 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32,ultra:bool)->f32 {
     let radius=clamp(.16*camera.screen.z*camera.screen.y/(dist+.1),4.,select(53.,64.,ultra));
     var dir=vec2f(cos(angle),sin(angle));
     let spiral=mat2x2f(vec2f(-.7373688,.6754903),vec2f(-.6754903,-.7373688));
-    // Dual-radius contact grounding: 6+6 taps normally, 8+8 on Ultra.
+    // Dual-radius contact grounding (inspired by Terminus optics.ts):
+    // 6+6 taps on High/Med/Low, 8+8 micro-contact + crevice taps on Ultra.
     let half_taps=select(6,8,ultra);
     let total_taps=half_taps*2;
     let inv_span=1./f32(half_taps-1);
@@ -347,8 +351,9 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32,ultra:bool)->f32 {
     }
     return vis;
 }
-// Closed-form analytical cone scattering: integrates 1/(0.12 + w^2) via atan
-// over two halves of [near, far] weighted by the radial beam profile.
+// Closed-form analytical cone scattering (inspired by Terminus atmosphere.ts):
+// integrates 1/(0.12 + w^2) analytically via atan over two halves of [near, far]
+// weighted by the radial beam profile, eliminating raymarch stepping artifacts.
 fn shaft_profile(m:vec3f,n:vec3f,z:f32,c:f32,s2:f32,t:f32)->f32 {
     let r=m+t*n;
     let w=z+t*c;
@@ -473,18 +478,25 @@ fn deepen(x:vec3f)->vec3f {
     let y=luma(x);
     return x*((y+.0009)/(y+.0085));
 }
-// A restrained blue toe and warm shoulder.
-fn finish_tone(x:vec3f,sat:f32)->vec3f {
-    let lx=luma(x);
-    let toe=1.-smoothstep(.008,.34,lx);
-    return mix(vec3f(lx),x,sat)+vec3f(.0,.00074,.0023)*toe;
+// Paper is steeper than the negative. A lit face keeps its brightness while the
+// far side of the room falls away, as in any photograph of a room at night. Black
+// cloth keeps its folds.
+fn steepen(x:vec3f)->vec3f {
+    return x*pow(clamp(luma(x),.005,.7)/.11,.28);
 }
 fn print_film(c:vec3f)->vec3f {
     let t=max(vec3f(0.),c-.0023);
-    return finish_tone(deepen(t*(1.12*t+.137)/(t*(1.055*t+.604)+.125)),1.028);
+    let x=deepen(t*(1.12*t+.137)/(t*(1.055*t+.604)+.125));
+    // A restrained blue toe and warm shoulder.
+    let lx=luma(x);
+    let toe=1.-smoothstep(.008,.34,lx);
+    let shade=vec3f(.0,.00074,.0023)*toe;
+    return mix(vec3f(lx),x,1.028)+shade;
 }
-// AgX-inspired hue-preserving highlight roll-off (Rec.709 inset/outset)
-// calibrated to Borrowed Sleep's luminance and wine-blue toe.
+// AgX-inspired hue-preserving highlight roll-off (Troy Sobotka Rec.709 inset /
+// outset matrices) calibrated to Borrowed Sleep's luminance and wine-blue toe:
+// keeps candle flames, brass glints, bridal satin and crimson velvet rich and
+// naturally desaturated at the shoulder instead of clipping per channel.
 const AGX_INSET=mat3x3f(
     vec3f(0.84247906,0.04232824,0.04237565),
     vec3f(0.07843360,0.87846864,0.07843360),
@@ -497,7 +509,11 @@ fn print_film_ultra(c:vec3f)->vec3f {
     let base=max(vec3f(0.),c-.0020);
     let t=max(vec3f(0.),AGX_INSET*base);
     let x_in=t*(1.10*t+.137)/(t*(1.032*t+.608)+.125);
-    return clamp(finish_tone(deepen(max(vec3f(0.),AGX_OUTSET*x_in)),1.045),vec3f(0.),vec3f(1.));
+    let x=deepen(max(vec3f(0.),AGX_OUTSET*x_in));
+    let lx=luma(x);
+    let toe=1.-smoothstep(.008,.34,lx);
+    let shade=vec3f(.0,.00074,.0023)*toe;
+    return clamp(mix(vec3f(lx),x,1.045)+shade,vec3f(0.),vec3f(1.));
 }
 // 4-tap depth-aware cross-bilateral upsample of half-size room_air (both
 // volumetric beam RGB and contact AO alpha), preventing dark AO halos and
@@ -698,8 +714,8 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         x=refraction(x,uv,world_p,glow,bloom);
     }
     // Meet a dark room most of the way, and leave it darker than a lit one.
-    x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,2.3)*(1.-.46*radial));
-    let graded=response(x);
+    x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,1.7)*(1.-.46*radial));
+    let graded=response(steepen(x));
     if ultra {
         x=print_film_ultra(graded);
     } else {
@@ -733,16 +749,11 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     if ultra_split {
         return vec4f(max(x,vec3f(0.)),1.);
     }
-    return finish_print(x,v.clip.xy);
-}
-
-fn finish_print(c:vec3f,px:vec2f)->vec4f {
-    var x=c;
-    if settings.exposure.w>0. {
-        let salt=noise(px)-.5;
-        x+=salt*.016*settings.exposure.w*(.11+sqrt(max(0.,luma(x))));
+    if exposure.w>0. {
+        let salt=noise(v.clip.xy)-.5;
+        x+=salt*.016*exposure.w*(.11+sqrt(max(0.,luma(x))));
     }
-    if settings.exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
+    if exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
     return vec4f(x,1.);
 }
 
@@ -754,8 +765,9 @@ fn finish_print(c:vec3f,px:vec2f)->vec4f {
     return film_core(v,true);
 }
 
-// Depth- and dark-guarded RCAS sharpening for Ultra: brings out fine detail
-// without silhouette ringing or shadow noise.
+// Depth- and dark-guarded FidelityFX RCAS micro-sharpening (inspired by
+// Terminus optics.ts): brings out marble veins, lace, hair, eyelashes, brass
+// filigree and distant skyline without silhouette ringing or shadow noise.
 @fragment fn ultra_rcas(v:Vertex)->@location(0) vec4f {
     let dim=vec2i(textureDimensions(hdr));
     let last=dim-1;
@@ -800,5 +812,13 @@ fn finish_print(c:vec3f,px:vec2f)->vec4f {
         let sharp=clamp((pc+k*(pn+ps+pw+pe))/(1.+4.*k),vec3f(0.),vec3f(1.));
         x=sharp*sharp;
     }
-    return finish_print(x,v.clip.xy);
+    if settings.exposure.w>0. {
+        // Silver, new in every frame and finer than the pixels can hold.
+        let t=f32(u32(camera.jitter.w)&1023u);
+        let salt=scatter(u32(v.clip.x)+u32(v.clip.y)*8192u+u32(t)*7919u)
+            -scatter(u32(v.clip.y)+u32(v.clip.x)*8192u+u32(t)*6841u);
+        x+=salt*.0045*settings.exposure.w*(.04+sqrt(max(0.,luma(x))));
+    }
+    if settings.exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
+    return vec4f(x,1.);
 }

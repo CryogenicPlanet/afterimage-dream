@@ -839,7 +839,7 @@ fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f
         if road.x>=0. {return vec4f(road,1.);}
     }
     var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
-    if f.boulevard[0].w>0. && (style==35u || style==37u || style==38u) {
+    if f.boulevard[0].w>0. && (style==35u || style==37u) {
         light+=boulevard_glint(v,n,base);
     }
     return vec4f(light,1.);
@@ -873,10 +873,24 @@ fn floor_pack(v:Varying,c:vec4f)->vec4f {
     if clipped(v.p) {discard;}
     return town_pack(v,pierced_work(v));
 }
+@fragment fn quayPixel(v:Varying)->@location(0) vec4f {return quay_pack(v);}
+@fragment fn quayClipped(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    return quay_pack(v);
+}
+fn quay_pack(v:Varying)->vec4f {
+    if v.params.w<36. && f.streets[0].end>0. {
+        let road=street_material(v,normalize(v.n),max(length(dpdx(v.p)),length(dpdy(v.p))));
+        if road.x>=0. {return floor_pack(v,vec4f(road,1.));}
+    }
+    var lit=quay_stone(v);
+    if f.boulevard[0].w>0. {lit+=boulevard_glint(v,normalize(v.n),pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)));}
+    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
+}
 fn town_pack(v:Varying,town:Town)->vec4f {
     var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
     if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
-    return floor_pack(v,vec4f(evening_air(v,lit),1.));
+    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
 }
 fn horizonSurface(v:Varying,streets:bool)->vec4f {
     let style=u32(round(v.params.w));
@@ -1008,7 +1022,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 return vec4f(radiance(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19)),false,false),1.);
             }
         }
-        if !covered && ((style>=35u && style<=39u) || style==60u || (style>=83u && style<=85u) || style==95u) {
+        if !covered && ((style>=35u && style<=37u) || style==39u || style==60u || (style>=83u && style<=85u) || style==95u) {
             return horizonColour(v,style,n,base,max(length(dp),length(dq)),metric);
         }
         if !covered && style==31u {
@@ -1111,15 +1125,18 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         }
     }
     if style>=40u && style<60u {
-        let labels=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./f32(textureDimensions(signs).y));
-        let glyph=textureSampleLevel(signs,tiles,labels,0.).r;
-        let px=vec2f(v.uv.x*768.,(1.-v.uv.y)*128.);
-        let edge=min(min(px.x,768.-px.x),min(px.y,128.-px.y));
-        let border=step(6.,edge)*(1.-step(9.,edge));
-        // Exact linear equivalents of the sRGB navy [13,24,43], gold [166,122,73], ivory [255,229,195].
-        let bg=mix(vec3f(.0040,.0091,.0242),vec3f(.3813,.1946,.0666),border);
-        let ink=vec3f(1.,.7835,.5457);
-        return vec4f(mix(bg,ink,glyph)*(.09+f.weather.x*.95),1.);
+        // Brushed brass, with the name cut into it and filled with black wax.
+        let row=vec2f(textureDimensions(signs));
+        let at=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./row.y);
+        let o=vec2f(1.5)/row;
+        let cut=textureSampleLevel(signs,tiles,at,0.).r;
+        let lean=vec2f(textureSampleLevel(signs,tiles,at+vec2f(o.x,0.),0.).r-textureSampleLevel(signs,tiles,at-vec2f(o.x,0.),0.).r,
+            textureSampleLevel(signs,tiles,at-vec2f(0.,o.y),0.).r-textureSampleLevel(signs,tiles,at+vec2f(0.,o.y),0.).r);
+        let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),du*vec2f(.31,9.),dv*vec2f(.31,9.)).r;
+        n=perturb(n,dp,dq,du,dv,vec3f(.5-.5*lean,1.),.8);
+        var plate=v;
+        plate.params=vec4f(mix(.25+.20*brushed,.58,cut),mix(.96,0.,cut),v.params.z,0.);
+        return vec4f(radiance(plate,n,mix(base*(.72+.4*brushed),vec3f(.011,.009,.008),cut),false,false),1.);
     }
     if style==6u {
         // A painted shadow, for where rays do not find the real one.
@@ -1131,7 +1148,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         return marble_floor(v,base,dp.xz,dq.xz,outside);
     }
     if style>=13u && style<=19u {
-        let coat=interior(v,style,base,n,dp,dq,plane,on_face(dp,n),on_face(dq,n),max(length(dp),length(dq)));
+        let coat=interior(v,style,base,n,dp,dq,plane,on_face(dp,n),on_face(dq,n),coarse(max(length(dp),length(dq))));
         var surface=v;
         surface.params=vec4f(coat.rough,coat.metal,v.params.z,0.);
         return vec4f(radiance(surface,coat.n,coat.pigment,false,false),v.tint.a);
@@ -1226,19 +1243,20 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             n=living.normal;
             surface.params.x=living.rough;
             surface.params.y=living.metal;
+            surface.params.z=living.emit;
             sheen=living.through;
             surface.tint.a*=living.cover;
         }else if !optical {
             if id==45u {base=painting(v.uv,pixel);}
             else {base=surface_tint(id,v.local,v.uv,base);}
             if (id==7u || id==8u) && n.y>.6 {
-                let wool=pile(v,base,n,id==8u,pixel);
+                let wool=pile(v,base,n,id==8u,coarse(pixel));
                 base=wool.pigment;
                 n=wool.n;
                 surface.params.x=wool.rough;
                 surface.params.y=wool.metal;
             }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
-                let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),pixel);
+                let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),coarse(pixel));
                 base=used.pigment;
                 n=used.n;
                 surface.params.x=used.rough;

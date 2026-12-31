@@ -223,7 +223,7 @@ fn damask(wood: Paint) -> Paint {
     let dye = |c: f32| (grey + (c - grey) * 2.1).clamp(0.08, 1.) * 0.92;
     Paint([dye(r), dye(g), dye(b), a], [0.5, 0., 0., 15.])
 }
-const DISTEMPER: Paint = Paint::new(0x9db3d6, 0.8, 0., 0., 16.);
+const DISTEMPER: Paint = Paint::new(0xcfd6dc, 0.8, 0., 0., 16.);
 const PLASTER: Paint = Paint::new(0xded3bd, 0.8, 0., 0., 16.);
 const SOOTY: Paint = Paint::new(0xa89d87, 0.8, 0., 0., 16.);
 const PORPHYRY: Paint = Paint::new(0x8a4a48, 0.22, 0., 0., 17.);
@@ -419,7 +419,7 @@ impl Hotel {
             Shape::Block,
             root * transform(
                 vec3(0., 0., -0.024),
-                vec3(width + 0.03, width * 0.168 + 0.03, 0.04),
+                vec3(width + 0.012, width * 0.168 + 0.012, 0.04),
                 Quat::IDENTITY,
             ),
             GOLD,
@@ -431,7 +431,7 @@ impl Hotel {
                 vec3(width, 1., width * 0.168),
                 Quat::from_rotation_x(FRAC_PI_2),
             ),
-            Paint::new(0xffffff, 0.42, 0.1, 0., 40. + id as f32),
+            Paint::new(0xc89a56, 0.35, 0.9, 0., 40. + id as f32),
         );
     }
     fn panel(&mut self, x: f32, z: f32, width: f32, h: f32, color: Paint, mount: Mount<'_>) {
@@ -671,7 +671,7 @@ impl Hotel {
                     self.room.asset("sconce", 1, at(b + Vec3::Y * 1.80, yaw));
                     self.wash(
                         bulb + orient(0., 0., 0.255 * face),
-                        1.68,
+                        1.45,
                         orient(0., 0., face) * 0.42,
                     );
                 }
@@ -771,7 +771,7 @@ impl Hotel {
                 }
                 self.room.put(
                     Shape::Joinery(Moulding::Rosette),
-                    transform(c, Vec3::splat(0.62), Quat::from_rotation_x(FRAC_PI_2)),
+                    transform(c, Vec3::splat(0.86), Quat::from_rotation_x(FRAC_PI_2)),
                     GOLD,
                 );
             }
@@ -785,7 +785,7 @@ impl Hotel {
                 if mirror {
                     Paint::new(0x8a1928, 0.59, 0.03, 0., 3.)
                 } else {
-                    Paint::new(0x322d2f, 0.28, 0., 0., 1.)
+                    Paint::new(0x9c9183, 0.46, 0., 0., 1.)
                 },
             );
         });
@@ -849,9 +849,9 @@ impl Hotel {
                 if s < 0. { 1 } else { 2 },
                 vec3(9.79 * s, 3.924, 0.),
                 -s * FRAC_PI_2,
-                2.65,
+                1.2,
             );
-            self.sign(4, vec3(10.22 * s, 3.924, 0.), s * FRAC_PI_2, 2.65);
+            self.sign(4, vec3(10.22 * s, 3.924, 0.), s * FRAC_PI_2, 1.2);
             for z in [-8., -4.1, 4.1, 9.] {
                 self.column(10. * s, z);
             }
@@ -936,8 +936,8 @@ impl Hotel {
             210,
             5,
         );
-        self.sign(0, vec3(0., 4.32, -7.35), 0., 2.39);
-        self.sign(4, vec3(0., 4.78, -8.25), PI, 2.6);
+        self.sign(0, vec3(0., 4.32, -7.35), 0., 1.2);
+        self.sign(4, vec3(0., 4.78, -8.25), PI, 1.2);
         if !mirror {
             for z in [-7.6, -3.7, 0.2, 4.1, 8.] {
                 self.room
@@ -976,7 +976,7 @@ impl Hotel {
                 h.room.disc(vec3(0., 6.73, z), 0.025, 1.56, GOLD);
                 h.lamp(
                     vec3(0., bottom + 0.09, z),
-                    vec3(10.8, 6.63, 3.67),
+                    vec3(15.6, 9.6, 5.3),
                     -Vec3::Y,
                     7.7,
                     1.34,
@@ -988,27 +988,6 @@ impl Hotel {
                     );
                 }
             });
-        }
-        // Party uplighters on the floor, washing the panels from below.
-        let can = Paint::new(0x17181c, 0.46, 0.55, 0., 0.);
-        for side in [-1., 1.] {
-            let (glass, wash) = if side < 0. {
-                (0x7fd0f5, vec3(0.62, 1.5, 2.35))
-            } else {
-                (0xff7ab4, vec3(2.4, 0.62, 1.2))
-            };
-            for z in [-6.9, -3.35, 3.35, 7.9] {
-                let p = vec3(side * 9.58, 0., z);
-                self.room.disc(p + Vec3::Y * 0.012, 0.115, 0.024, can);
-                self.room.disc(p + Vec3::Y * 0.1, 0.082, 0.155, can);
-                self.room.disc(
-                    p + Vec3::Y * 0.176,
-                    0.068,
-                    0.006,
-                    Paint::new(glass, 0.2, 0., 5., 4.),
-                );
-                self.lamp(p + Vec3::Y * 0.2, wash, Vec3::Y, 4.9, 0.4);
-            }
         }
         for i in 0..276 {
             let p = vec3(
@@ -1043,7 +1022,7 @@ impl Hotel {
                 h.room.block(
                     vec3(17. * s, -0.04, 0.5),
                     vec3(14., 0.08, 17.),
-                    Paint::new(if s < 0. { 0x74838a } else { 0x845d5b }, 0.54, 0., 0., 1.),
+                    Paint::new(if s < 0. { 0x74838a } else { 0x7a6047 }, 0.54, 0., 0., 1.),
                 );
             });
             self.room
@@ -1060,13 +1039,13 @@ impl Hotel {
                     if z < 0. { 0 } else { 3 },
                     vec3(21. * s, 3.78, z + sign * 0.22),
                     if z < 0. { 0. } else { PI },
-                    2.53,
+                    1.2,
                 );
                 self.sign(
                     if s < 0. { 1 } else { 2 },
                     vec3(21. * s, 3.78, z - sign * 0.22),
                     if z < 0. { PI } else { 0. },
-                    2.53,
+                    1.2,
                 );
             }
             for j in 0..CARS_PER_SIDE {
@@ -1104,23 +1083,38 @@ impl Hotel {
                 self.room
                     .block(vec3(x, 5.11, 13.), vec3(0.17, 0.20, 7.7), BRONZE);
             }
-            self.fixture("rug", vec3(s * 17.5, 0., 0.), Access::Movable, |h| {
-                h.asset(
-                    "rug",
-                    if s > 0. { 3 } else { 1 },
-                    at(vec3(s * 17.5, 0., 0.), FRAC_PI_2),
-                );
-            });
             for z in [-5.4, 5.4] {
                 if s < 0. {
                     self.buffet(z);
                 }
             }
         }
+        for x in dream_scenery::PIERS {
+            for (y, h, wide, deep, paint) in [
+                (0.09, 0.18, 0.60, 0.26, LIMESTONE),
+                (0.82, 1.28, 0.50, 0.20, OXBLOOD),
+                (1.485, 0.05, 0.54, 0.23, LIMESTONE),
+                (3.09, 3.16, 0.48, 0.19, SOOTY),
+                (4.78, 0.22, 0.62, 0.26, LIMESTONE),
+            ] {
+                let at = vec3(x, y, 16.84 - 0.5 * deep);
+                self.room.block(at, vec3(wide, h, deep), paint);
+            }
+        }
         self.asset("galley", 0, Mat4::IDENTITY);
         self.asset("motor court", 0, Mat4::IDENTITY);
         self.asset("landing", 0, Mat4::IDENTITY);
         self.asset("litter", 0, Mat4::IDENTITY);
+        self.fixture("rug", vec3(17.5, 0., 0.), Access::Movable, |h| {
+            h.asset("rug", 3, at(vec3(17.5, 0., 0.), FRAC_PI_2));
+        });
+        // Two cases stand ready by the door of 302, one of them on the bench.
+        for (seed, p, turn) in [
+            (3, vec3(23.44, 0., -2.92), -1.38),
+            (2, vec3(23.42, 0.47, -3.86), -1.62),
+        ] {
+            self.asset("suitcase", seed, at(p, turn));
+        }
         for (j, z) in SUITES.into_iter().enumerate() {
             self.fixture("door", vec3(23.68, 0., z), Access::Removable, |h| {
                 h.asset("door", j as u32, at(vec3(23.68, 0., z), -FRAC_PI_2));
@@ -1313,8 +1307,8 @@ impl Hotel {
                     .block(vec3(0., y, 9. + side * 0.222), vec3(6.91, h, depth), paint);
             }
         }
-        self.sign(3, vec3(0., 3.51, 8.79), PI, 2.45);
-        self.sign(4, vec3(0., 3.51, 9.21), 0., 2.45);
+        self.sign(3, vec3(0., 3.51, 8.79), PI, 1.2);
+        self.sign(4, vec3(0., 3.51, 9.21), 0., 1.2);
     }
     /// Build a single preview using the same solids as the final scene.
     /// The placement search can translate these boxes without recreating
@@ -1438,9 +1432,7 @@ impl Hotel {
             "obelisk" => {
                 self.solid(p.x, p.z, 0.76, 3., 0.76);
                 self.room.asset("obelisk", 0, at(q, 0.));
-                self.room
-                    .oval(q + Vec3::Y * 3.123, Vec3::splat(0.104), BULB);
-                self.light(q + Vec3::Y * 3.123, 1.32);
+                self.light(q + Vec3::Y * 3.04, 1.32);
             }
             "throne" => {
                 self.asset("throne", 0, at(q, 0.));

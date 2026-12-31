@@ -45,6 +45,7 @@ pub struct Pipelines {
     pub town_front: [RenderPipeline; 2],
     pub town_trim: [RenderPipeline; 2],
     pub town_pierced: RenderPipeline,
+    pub quay: [RenderPipeline; 2],
     pub covered: [RenderPipeline; 2],
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
@@ -595,11 +596,13 @@ impl Pipelines {
                 "trimPixel",
                 "trimClipped",
                 "piercedPixel",
+                "quayPixel",
+                "quayClipped",
             ]
             .into_par_iter()
             .map(|fs| new("building", fs, &walls, &buildings, None, true))
             .collect();
-            <[RenderPipeline; 7]>::try_from(outdoor).unwrap()
+            <[RenderPipeline; 9]>::try_from(outdoor).unwrap()
         };
         let costumes = || {
             rayon::join(
@@ -633,6 +636,8 @@ impl Pipelines {
                         trim,
                         trim_cut,
                         town_pierced,
+                        quay,
+                        quay_cut,
                     ],
                 ),
             ),
@@ -791,6 +796,7 @@ impl Pipelines {
             town_front: [front, front_cut],
             town_trim: [trim, trim_cut],
             town_pierced,
+            quay: [quay, quay_cut],
             covered,
             core_covered,
             core_wall,
