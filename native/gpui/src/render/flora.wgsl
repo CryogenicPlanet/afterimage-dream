@@ -3,13 +3,14 @@
 struct Living { pigment:vec3f, normal:vec3f, rough:f32, metal:f32, through:vec3f, cover:f32, emit:f32 }
 
 fn garden_finish(id:u32)->bool {
-    return id==4u || id==13u || id==14u || (id>=46u && id<=52u) || id==55u || id==57u;
+    return id==4u || id==13u || id==14u || (id>=46u && id<=52u) || id==55u || id==57u || id==59u;
 }
 fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
     if id==13u || id==14u || id==48u {return living_surface(id,v,normal,base,outside,dx,dy);}
     if id==4u {return candle_surface(v,normal,base,outside,dx,dy);}
     if id==50u {return claret_surface(v,normal,base,outside);}
     if id==51u {return tulle_surface(v,normal,base,outside);}
+    if id==59u {return ribbon_surface(v,normal,base,outside,dx,dy);}
     if id==57u {return Living(base,normal,.7,0.,vec3f(0.),script_cover(v.uv),0.);}
     var worn:Worn;
     switch id {
@@ -64,7 +65,7 @@ fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f
     // The body colours light twice on the way through.
     let peak=max(tissue.pigment.r,max(tissue.pigment.g,tissue.pigment.b));
     let hue=tissue.pigment/max(peak,.001);
-    let stain=select(vec3f(1.02,1.24,.24)*hue*sqrt(peak)*.66,hue*hue*sqrt(peak)*.60,petal);
+    let stain=select(vec3f(.98,1.12,.34)*hue*sqrt(peak)*.44,hue*hue*sqrt(peak)*.60,petal);
     let through=stain*tissue.clear*light_behind(v.p,bump,outside);
     // Papillae on a petal scatter a soft bloom toward grazing views.
     let graze=pow(1.-saturate(dot(bump,view)),3.);
@@ -72,6 +73,31 @@ fn living_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f
     let place=volume_uv(v.p+.14*n);
     let around=energy(place).rgb*f.weather.x+select(vec3f(.03),vec3f(.09,.11,.17),outside);
     return Living(tissue.pigment,bump,tissue.rough,0.,through+sqrt(tissue.pigment)*around*nap,1.,v.params.z);
+}
+
+// Double-faced satin. Its threads float along the ribbon, so a lamp draws out
+// into a bar across it, and drawing it tight leaves slack ridges at a slant.
+fn ribbon_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
+    let view=normalize(f.eye_time.xyz-v.p);
+    let n=select(-normal,normal,dot(normal,view)>=0.);
+    let bound=v.uv.x>=1.;
+    let x=(v.uv.x-select(0.,1.,bound))/.98;
+    let s=2.*x-1.;
+    let pixel=max(length(dx),length(dy));
+    let close=1.-smoothstep(.0004,.0016,pixel);
+    let slack=fibres(vec2f(v.uv.y*2.6+2.2*x,x*1.7))+.4*fibres(vec2f(v.uv.y*7.1-3.*x,x*3.+5.));
+    // A corded edge of half a millimetre.
+    let cord=smoothstep(.93,.97,abs(s));
+    let height=.0011*slack+.00022*cord*close;
+    let bump=relief_normal(n,dx,dy,vec2f(dpdx(height),dpdy(height)));
+    let ribs=vein_line(v.uv.y*26.,2.);
+    let shade=1.-.62*smoothstep(-.05,.5,s)*select(0.,1.,bound);
+    let body=base*(1.-.10*cord-.05*ribs)*shade;
+    // Light comes through a loose end, and the floats catch it edge on.
+    let graze=pow(1.-saturate(dot(bump,view)),3.);
+    let around=energy(volume_uv(v.p+.14*n)).rgb*f.weather.x+select(vec3f(.03),vec3f(.09,.11,.17),outside);
+    let lit=.22*base*light_behind(v.p,bump,outside)*select(1.,0.,bound)+base*around*.16*graze;
+    return Living(body,bump,.34+.10*ribs*close,0.,lit*shade,1.,0.);
 }
 
 fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
