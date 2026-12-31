@@ -199,29 +199,24 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
             +key_tap(KEY_SPIRAL[1],grade,slope,step,max_v)
             +key_tap(KEY_SPIRAL[2],grade,slope,step,max_v)
             +key_tap(KEY_SPIRAL[3],grade,slope,step,max_v));
-    } else if dim.x<4000. {
-        // Per-pixel IGN-rotated 4-tap Vogel disk matches the 8-tap penumbra
-        // width without fixed-pattern banding while halving shadow fetches.
-        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
-        let ca=cos(ang); let sa=sin(ang);
-        let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
-        let step=texel*.88;
-        visible=.25*(key_tap(rot*vec2f(.760,0.),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(-.970,.889),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(.150,-1.696),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(1.224,1.596),grade,slope,step,max_v));
     } else {
-        // Ultra 6144x4608 key shadow map: 8-tap IGN-rotated Vogel disk for
-        // razor-sharp close contact shadows and silky noise-free penumbras.
         let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
         let ca=cos(ang); let sa=sin(ang);
         let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
-        let step=texel*1.22;
-        var sum=0.;
-        for(var i=0;i<8;i++) {
-            sum+=key_tap(rot*KEY_SPIRAL[i],grade,slope,step,max_v);
+        if dim.x<4000. {
+            let step=texel*.88;
+            visible=.25*(key_tap(rot*vec2f(.760,0.),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(-.970,.889),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(.150,-1.696),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(1.224,1.596),grade,slope,step,max_v));
+        } else {
+            let step=texel*1.22;
+            var sum=0.;
+            for(var i=0;i<8;i++) {
+                sum+=key_tap(rot*KEY_SPIRAL[i],grade,slope,step,max_v);
+            }
+            visible=sum*.125;
         }
-        visible=sum*.125;
     }
     return mix(.58,visible,smoothstep(-.17,.18,to_key));
 }
