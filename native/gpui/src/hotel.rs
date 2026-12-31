@@ -1199,7 +1199,7 @@ impl Hotel {
         for (j, z) in SUITES.into_iter().enumerate() {
             self.fixture("door", vec3(23.68, 0., z), Access::Removable, |h| {
                 h.asset("door", j as u32, at(vec3(23.68, 0., z), -FRAC_PI_2));
-                h.sign(5 + j, vec3(23.579, 1.821, z), -FRAC_PI_2, 0.566);
+                h.sign(5 + j, vec3(23.579, 1.819, z), -FRAC_PI_2, 0.226);
                 h.room.disc(vec3(23.59, 2.93, z), 0.081, 0.31, BULB);
                 h.light(vec3(23.46, 2.94, z), 1.25);
                 h.lamp(
