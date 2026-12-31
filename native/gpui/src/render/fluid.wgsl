@@ -59,6 +59,9 @@ struct Plan { x:atomic<u32>, y:u32, z:u32, n:atomic<u32> }
 @group(0) @binding(35) var<storage,read> density_in:array<f32>;
 
 const BLOCKS:u32=12288u;
+// The pull on a drop that still falls as rain. It meets no other water, and so
+// many scattered drops would fill every block of the grid.
+const RAIN:f32=8.;
 const FIXED:f32=262144.;
 const PUDDLE:i32=512;
 const PUDDLE_CELL:f32=.02;
@@ -90,7 +93,7 @@ fn weights(fx:vec3f)->array<vec3f,3> {
 @compute @workgroup_size(64) fn mark(@builtin(global_invocation_id) id:vec3u) {
     if id.x>=s.count.x {return;}
     let p=pos_in[id.x];
-    if p.w<=0. {return;}
+    if p.w<=0. || aims_in[id.x].pull==RAIN {return;}
     let run=vel_in[id.x].xyz*s.step.w;
     let pad=1.6*s.step.y;
     let lo=vec3i(floor((p.xyz-pad+min(run,vec3f(0.)))*s.step.z*.25));
@@ -132,6 +135,8 @@ fn unfold(n:u32)->vec3f {
     v.y+=select(t,-t,v.y>=0.);
     return normalize(v);
 }
+// Springs this high are the rain. It falls to her, wide at first.
+fn raining(origin:vec4f)->f32 {return step(3.,origin.y);}
 // A ribbon leaves its spring, clears the heads of the guests and winds into the
 // figure at the height it is about to fill.
 fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
@@ -141,7 +146,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
     let far=length(origin.xz);
     let a=origin.xyz;
     let d=vec3f(to.x,to.y,to.z)*vec3f(.6,1.,.6)+out*.36;
-    let rise=min(1.9,.7+.35*far);
+    let rise=mix(min(1.9,.7+.35*far),-1.7,raining(origin));
     let b=a+vec3f(0.,rise,0.)-vec3f(a.x,0.,a.z)*.10;
     let c=d-side*min(1.7,.6+far*.28)+out*.35+vec3f(0.,.55+.18*far*step(1.,far),0.);
     let t=clamp(u,0.,1.); let q=1.-t;
@@ -175,7 +180,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
         let r=origin.w*sqrt(seed2);
         let q=6.2831853*seed3;
         p=vec4f(origin.xyz+vec3f(r*cos(q),.02*seed,r*sin(q)),1.);
-        v=vec4f((ribbon(origin,k,t.rest,.02)-origin.xyz)/(.02*span)*.35,select(0.,1.,seed<origin.y*.24 && origin.y>.3));
+        v=vec4f((ribbon(origin,k,t.rest,.02)-origin.xyz)/(.02*span)*.35,select(0.,1.,seed<origin.y*.24 && origin.y>.3 && origin.y<3.));
         affine[i]=Affine(vec4f(0.),vec4f(0.),vec4f(0.));
     }
     // Wine is soon lost in that much water.
@@ -224,7 +229,8 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
         let u=up/span;
         if u<1. && up>=0. {
             let q=6.2831853*(seed2+2.2*u);
-            let w=(.018+.045*sqrt(seed3))*(1.-.45*smoothstep(.5,1.,u));
+            let w=(.018+.045*sqrt(seed3))*(1.-.45*smoothstep(.5,1.,u))
+                *(1.+11.*raining(origin)*(1.-smoothstep(0.,.75,u)));
             let c=ribbon(origin,k,gate,u);
             let ahead=ribbon(origin,k,gate,u+.02);
             let axis=normalize(ahead-c+vec3f(0.,1e-5,0.));
@@ -234,7 +240,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             let arrive=smoothstep(.78,1.,u);
             a.at=mix(c+o,home,arrive);
             a.v=(ahead-c)/(.02*span);
-            a.pull=mix(9.,14.,arrive);
+            a.pull=mix(select(9.,RAIN,raining(origin)>0.),14.,arrive);
             a.hold=1.;
         } else {
             // After a fall the water is called back from wherever it lies,
@@ -249,11 +255,11 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             let trail=select(0.,1.,form==FIGURE)*max((1.-smoothstep(.1,.75,t.rest.y)),select(0.,1.,t.depth<0.));
             a.v*=1.-.30*trail;
             a.pull*=1.-.35*trail;
-            // Fingers, elbows and chin let go of a drop now and then. It is
-            // caught again before it is lost.
+            // Fingers and hem let go of a drop now and then, the rest of her
+            // hardly ever. It is caught again before it is lost.
             let j=unpack4xU8(t.joints).x;
             let tips=(j>=8u && j<=14u) || (j>=18u && j<=24u);
-            let loose=select(.030,.16,tips)+.10*(1.-smoothstep(.05,.30,t.rest.y));
+            let loose=select(.004,.16,tips)+.10*(1.-smoothstep(.05,.30,t.rest.y));
             if form==FIGURE && late>1.6 && seed<loose {
                 let beat=fract(age/(2.1+2.4*seed3)+seed2);
                 if beat<.24 {a.pull=0.;a.hold=0.;}
@@ -476,7 +482,7 @@ fn cell(st:ptr<function,Stencil>,n:vec3i)->u32 {
     let w=weights(st.fx);
     let dt=s.step.x; let dx=s.step.y; let inv=s.step.z;
     var v=vec3f(0.); var bx=vec3f(0.); var by=vec3f(0.); var bz=vec3f(0.);
-    var rho=0.; var heavy=vec3f(0.);
+    var rho=0.; var heavy=vec3f(0.); var met=0.;
     for(var z=0;z<3;z++) {for(var y=0;y<3;y++) {
         let wzy=w[z].z*w[y].y;
         for(var x=0;x<3;x++) {
@@ -491,17 +497,28 @@ fn cell(st:ptr<function,Stencil>,n:vec3i)->u32 {
             bx+=kv.x*d; by+=kv.y*d; bz+=kv.z*d;
             rho+=k*c.w;
             heavy+=k*c.w*d;
+            met+=k;
         }
     }}
+    let a=aims_in[i];
+    // Where the grid has no room a drop flies on as it was.
+    if a.pull==RAIN {v=vec3f(0.); bx=v; by=v; bz=v; heavy=v; rho=0.; met=0.;}
+    v+=(1.-met)*vel[i].xyz;
     let g=4.*inv;
     let normal=-heavy/max(rho,1e-4);
     affine[i]=Affine(vec4f(bx*g,normal.x),vec4f(by*g,normal.y),vec4f(bz*g,normal.z));
     density[i]=rho/s.water.x;
 
+    // Threads that thin in the air break into beads. The grid cannot part drops
+    // that share a cell, so each one there goes its own way.
+    if s.form.x==LOOSE && p.y>2.*dx {
+        let lone=1.-smoothstep(.14,.42,rho/s.water.x);
+        let own=vec3f(hash(i*11u+1u),hash(i*11u+2u),hash(i*11u+3u))-.5;
+        v=mix(v,vel[i].xyz+own*9.*dt,lone*.8);
+    }
     // The outermost drops are drawn in, which rounds a body and mends its edge.
     v-=normal*smoothstep(.04,.30,length(normal))*s.look.y*dt;
 
-    let a=aims_in[i];
     if a.pull>0. {
         // Critically damped, taken implicitly so that it never overshoots.
         // The ceiling lets a splash win against the memory of a shape.

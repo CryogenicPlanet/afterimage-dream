@@ -80,10 +80,10 @@ fn hairline(az: f32, recede: f32, sideburn: f32) -> f32 {
         (66., 5.),
         (71., sideburn),
         (79., sideburn),
-        (83., 6.),
-        (97., 7.5),
-        (108., 3.),
-        (114., -17.),
+        (83., -4.),
+        (97., -2.),
+        (108., -7.),
+        (114., -19.),
         (126., -35.),
         (150., -41.),
         (180., -39.),
@@ -482,54 +482,6 @@ impl Head {
         })
     }
 
-    /// Curls left loose in front of the ears.
-    fn tendrils(&self, s: &Style, r: &mut Rng, out: &mut Vec<Strip>) {
-        for k in 0..s.tendrils {
-            let side = if k % 2 == 0 { 1. } else { -1. };
-            let (az, el) = (r.span(62., 70.).to_radians(), r.span(4., 16.).to_radians());
-            let d = vec3(side * az.sin() * el.cos(), el.sin(), az.cos() * el.cos());
-            // Walk in from outside to find the skin.
-            let mut p = self.centre + d * 0.13;
-            for _ in 0..60 {
-                if self.near(p).is_some_and(|(gap, _)| gap < 0.001) {
-                    break;
-                }
-                p -= d * 0.001;
-            }
-            let len = r.span(0.075, 0.135);
-            let turns = r.span(1.3, 2.3);
-            let phase = r.next() * TAU;
-            for lock in 0..3 {
-                let count = 15;
-                let mut q = p + vec3(0., 0.004 * lock as f32, -0.003 * lock as f32);
-                let mut line = vec![q];
-                let mut dir = (d * 0.75 + vec3(0., -0.6, 0.12)).normalize();
-                for i in 1..=count {
-                    let u = i as f32 / count as f32;
-                    dir = (dir * 0.6 + Vec3::NEG_Y * 0.4).normalize_or(dir);
-                    q += dir * len / count as f32;
-                    if let Some((gap, n)) = self.near(q)
-                        && gap < 0.003
-                    {
-                        q += n * (0.003 - gap);
-                    }
-                    let a = phase + side * u * turns * TAU + 0.35 * lock as f32;
-                    let w = 0.0030 * smooth(0.05, 0.6, u);
-                    line.push(q + vec3(a.cos(), 0., a.sin()) * w);
-                }
-                out.push(Strip {
-                    face: faces(self, &line, 0.),
-                    line,
-                    half: 0.0021 - 0.0004 * lock as f32,
-                    spread: 0.05,
-                    lock: if lock == 0 { Lock::Body } else { Lock::Loose },
-                    free: 0.8,
-                    fine: true,
-                });
-            }
-        }
-    }
-
     /// A knot of rolled hair: tubes looped around a centre, wound with ribbons.
     fn knot(&self, s: &Style, r: &mut Rng, out: &mut Vec<Strip>) {
         let Some(knot) = s.knot else { return };
@@ -739,7 +691,6 @@ pub fn grow(
     }
     head.knot(&s, &mut r, &mut strips);
     head.tail(&s, &mut r, &mut strips);
-    head.tendrils(&s, &mut r, &mut strips);
     let solid = strips.len();
     head.strays(&s, &mut r, &mut strips);
     // Any run of the list has to be an even sample of the head.
@@ -860,6 +811,12 @@ fn emit(head: &Head, s: &Strip, depth: &Depth, out: &mut Vec<SkinVertex>) {
         })
         .collect();
     let len: f32 = s.line.windows(2).map(|w| w[0].distance(w[1])).sum();
+    // Short locks point every way. Light finds the round of the head they
+    // stand on, or each would catch a lamp of its own.
+    let short = match s.lock {
+        Lock::Coil | Lock::Frizz => 0.,
+        _ => 0.9 * smooth(0.12, 0.05, len),
+    };
     let mut travel = 0.;
     for k in 0..=last {
         let u = k as f32 / last as f32;
@@ -871,6 +828,8 @@ fn emit(head: &Head, s: &Strip, depth: &Depth, out: &mut Vec<SkinVertex>) {
             (s.line[(k + 1).min(last)] - s.line[k.saturating_sub(1)]).normalize_or(Vec3::NEG_Y);
         let n = s.face[k];
         let side = along.cross(n).normalize_or(along.any_orthonormal_vector());
+        let round = (p - head.centre).normalize_or(n);
+        let shade = n.lerp(round, short).normalize_or(n);
         // A lock is gathered at its root and again where its tips meet.
         let grown = smooth(0., (0.22 * len).min(s.spread), travel);
         let half = s.half * (0.30 + 0.70 * grown) * (1. - 0.62 * smooth(0.45, 1., u));
@@ -885,7 +844,7 @@ fn emit(head: &Head, s: &Strip, depth: &Depth, out: &mut Vec<SkinVertex>) {
             out.push(SkinVertex {
                 pos: (p + side * if s.fine { 0. } else { sign * half }).into(),
                 // Its length is half the width of the ribbon.
-                normal: (n * half).into(),
+                normal: (shade * half).into(),
                 uv: [base + edge, row(travel, len)],
                 weights,
                 joints: [HEAD, NECK, CHEST, 0],

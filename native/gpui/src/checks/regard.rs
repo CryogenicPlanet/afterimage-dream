@@ -277,9 +277,9 @@ fn the_groom_goes_to_the_bride_when_something_hits_her() {
 fn water_over_their_shoes_makes_people_step_back() {
     let mut g = pair(6.);
     let from = g.people[WHO].pos;
-    g.step_back_from(xz(AT + vec2(1.1, 0.), 0.));
     let mut recoil = 0_f32;
-    for _ in 0..70 {
+    for tick in 0..70 {
+        g.step_back_from(xz(AT + vec2(1.1, 0.), 0.), tick as f32 * DT);
         g.tick();
         recoil = recoil.max(g.people[WHO].reaction.map_or(0., |r| r.recoil));
     }

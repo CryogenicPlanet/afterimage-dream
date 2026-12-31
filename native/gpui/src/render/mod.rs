@@ -221,7 +221,7 @@ fn covered_instance([kind, _, _, style]: [f32; 4]) -> bool {
 fn core_finish(style: f32) -> bool {
     style >= 0.
         && style.fract() == 0.
-        && matches!(style as u32, 0..=8 | 10 | 12..=19 | 40..=48 | 50..=59)
+        && matches!(style as u32, 0..=8 | 10 | 12..=19 | 40..=48 | 50..=56)
 }
 
 fn arch_finish(style: f32) -> bool {
@@ -254,7 +254,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152 | 155 | 157) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 146..=152 | 155 | 157) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -296,6 +296,7 @@ enum MeshFinish {
     Furnishing,
     Carpet,
     Crystal,
+    GlassPane,
     Optical,
 }
 
@@ -303,7 +304,7 @@ impl MeshFinish {
     fn core(self, key: Shape, i: &geometry::Instance) -> bool {
         match self {
             Self::Room { .. } => core_instance(i.params, i.motion),
-            Self::Furnishing | Self::Carpet | Self::Crystal => {
+            Self::Furnishing | Self::Carpet | Self::Crystal | Self::GlassPane => {
                 // Flowers inherit a stock finish and only dye it.
                 matches!(key, Shape::Recipe(..) | Shape::Setting(..) | Shape::Flora(_))
                     && i.params == geometry::WHITE.1
@@ -322,7 +323,7 @@ impl MeshFinish {
         }
         match self {
             Self::Carpet => DrawTier::CoreCarpet,
-            Self::Furnishing | Self::Crystal => DrawTier::CoreWall,
+            Self::Furnishing | Self::Crystal | Self::GlassPane => DrawTier::CoreWall,
             Self::Room {
                 floor,
                 pure_floor,
@@ -359,6 +360,8 @@ impl MeshFinish {
             AlphaTier::Optical
         } else if self == Self::Crystal && self.core(key, i) {
             AlphaTier::Crystal
+        } else if self == Self::GlassPane && self.core(key, i) {
+            AlphaTier::Pane
         } else if self == Self::Carpet {
             AlphaTier::Full
         } else if self.core(key, i) && !self.floor(i.params) {
@@ -393,6 +396,7 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
     let mut any_carpet = false;
     let mut all_carpet_family = true;
     let mut all_crystal = true;
+    let mut all_glass_pane = true;
     let mut optical = true;
     let mut previous = None;
     for tri in mesh.indices.as_chunks::<3>().0 {
@@ -417,6 +421,7 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
                 any_carpet |= s == 107 || s == 108;
                 all_carpet_family &= s == 102 || s == 107 || s == 108;
                 all_crystal &= s == 122;
+                all_glass_pane &= s == 105 && a[0] < 0.30 && a[1] > 0.15;
             }
         }
     }
@@ -437,6 +442,8 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
             }
         } else if all_crystal {
             MeshFinish::Crystal
+        } else if all_glass_pane {
+            MeshFinish::GlassPane
         } else {
             MeshFinish::Furnishing
         }
@@ -487,7 +494,7 @@ fn depth_coverage_requires_known_solid_finishes() {
 fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides() {
     let neutral = [0.; 4];
     for style in [
-        0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 12., 13., 19., 40., 48., 50., 59.,
+        0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 12., 13., 19., 40., 48., 50., 56.,
     ] {
         assert!(core_finish(style), "expected core finish {style}");
         assert!(core_instance([0.4, 0., 0., style], neutral));
@@ -503,6 +510,9 @@ fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides()
         34.,
         35.,
         49.,
+        57.,
+        58.,
+        59.,
         60.,
         62.,
         72.,
@@ -511,6 +521,7 @@ fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides()
         100.,
         123.,
         140.,
+        145.,
         300.,
     ] {
         assert!(!core_finish(style), "unexpected core finish {style}");
@@ -1468,7 +1479,7 @@ struct Targets {
 fn reflection_size(w: u32, h: u32, reflections: u8) -> (u32, u32) {
     let div = match reflections {
         0 => 4,
-        1 => 3,
+        1 | 2 => 3,
         _ => 2,
     };
     ((w / div).max(1), (h / div).max(1))
@@ -3485,6 +3496,7 @@ impl Renderer {
                     .carry(&self.wardrobe, id, &m, v.time, &mut pose);
             }
             *bones = pose.bones;
+            m.send_face(bones);
             v.accessorize(id, &pose, &self.cast[model_id(id)].seams);
             if show_echoes {
                 self.echoes
@@ -3518,6 +3530,7 @@ impl Renderer {
             self.momentum
                 .carry(&self.wardrobe, id, &m, v.time, &mut pose);
             palette[id] = pose.bones.map(|b| visitor.frame * b);
+            m.send_face(&mut palette[id]);
             v.foreground.moving(
                 Shape::Plane,
                 visitor.frame
@@ -3671,16 +3684,20 @@ impl Renderer {
             let limbs = |id: usize| {
                 let bones = &palette[id];
                 let limbs = &self.cast[model_id(id)].limbs;
-                limbs.iter().map(move |l| l.posed(bones))
+                limbs.iter().map(move |l| {
+                    let (at, tint) = l.posed(bones);
+                    (at, tint, l.mask(id))
+                })
             };
             // Water passes most light on, but it still stands on the floor.
             let poured = self.water.as_ref().zip(v.liquid.as_ref());
             let poured = poured.and_then(|(w, (l, _))| Some((w.stands(l)?, l.model())));
             let clear = poured.iter().flat_map(|(bones, model)| {
                 let limbs = self.cast[*model].limbs.iter();
-                limbs.map(move |l| (l.posed(bones).0, Vec3::new(0.62, 0.78, 0.80)))
+                let tint = Vec3::new(0.62, 0.78, 0.80);
+                limbs.map(move |l| (l.posed(bones).0, tint, rays::SEEN | rays::SHADES))
             });
-            let drawn = scene.build(
+            scene.build(
                 (d, q),
                 &mut cmd,
                 (v.scene_id, v.revision, v.venue.revision),
@@ -3689,9 +3706,6 @@ impl Renderer {
                 visible.iter().flat_map(|&id| limbs(id)).chain(clear),
                 v.time,
             );
-            if !drawn {
-                t.temporal.reset();
-            }
             scene.light(
                 q,
                 (v.scene_id, v.venue.lamps_revision),
@@ -3716,7 +3730,7 @@ impl Renderer {
                     flags.impulse_color.w > 0.5,
                 );
             }
-            views[STAGE].mood.z = f32::from(drawn);
+            views[STAGE].mood.z = 1.;
         }
         for &i in &passes {
             views[i].practicals = lights;
@@ -3767,6 +3781,7 @@ impl Renderer {
                              use_lod: bool| {
             let view_eye = view.eye_time.truncate();
             let zoom_norm = 1.7675 / view.screen[2].max(0.1);
+            let ultra_lod = view.impulse_color.w > 0.5;
             let unified = std::ptr::eq(solid_pipe, alpha_pipe);
             let mut active_solid: Option<bool> = None;
             if unified {
@@ -3796,7 +3811,7 @@ impl Renderer {
                         continue;
                     }
                     let (idx_slot, base_range) = if use_lod {
-                        if eff_dist > 9.0 {
+                        if eff_dist > if ultra_lod { 9.0 } else { 5.0 } {
                             (3u8, &part.far)
                         } else {
                             (2u8, &part.lod)
@@ -4002,7 +4017,12 @@ impl Renderer {
                 );
             }
             if let Some(rays) = rays.as_mut() {
-                rays.cast(&mut cmd, &mut times);
+                rays.cast(
+                    &mut cmd,
+                    &mut times,
+                    flags.impulse_color.w > 0.5,
+                    views[STAGE].jitter.z >= 1.0,
+                );
             }
         }
         {
@@ -4106,19 +4126,39 @@ impl Renderer {
         let horizon_pipeline = self
             .horizon
             .pipeline(&self.pipelines, !v.foreground.streets.is_empty());
+        // The room behind a depth pass, one shader for each `DrawTier`.
+        let solid_pipes = |lit: usize| {
+            let p = &self.pipelines;
+            [
+                p.opaque[lit].get(),
+                p.covered[lit].get(),
+                p.core_floor[lit].get(),
+                p.core_arch[lit].get(),
+                p.core_carpet[lit].get(),
+                p.core_wall[lit].get(),
+            ]
+        };
         if let (Some(water), Some(probe)) = (&mut self.water, &mut self.probe) {
             let lit = usize::from(lights[0].center.w > 0. || flags.spots[0].lit());
             let due = probe.due(q, &views[STAGE], water.middle(), self.live);
             for (face, view) in &due {
                 let frustum = venue::Frustum::new(view, None);
+                let p = &self.pipelines;
+                // Without depth first the full room shader ran for every layer
+                // of the room, which cost as much as the stage itself.
+                let mut z = probe.measure(&mut cmd, &mut times);
+                z.set_bind_group(0, &probe.common[*face], &[]);
+                z.set_bind_group(1, &t.blank, &[]);
+                for batch in [&self.room, &self.foreground] {
+                    let pipe = &p.room_depth_solid;
+                    batch.depth_prepass(&mut z, &self.meshes, &frustum, None, pipe, pipe);
+                }
+                drop(z);
                 let mut r = probe.expose(&mut cmd, *face, &mut times);
                 r.set_bind_group(0, &probe.common[*face], &[]);
                 r.set_bind_group(1, &t.blank, &[]);
-                let p = &self.pipelines;
                 for batch in [&self.room, &self.foreground] {
-                    // The 256x256 water probe runs without a depth prepass, so
-                    // draw with depth-writing opaque pipelines.
-                    let pipes = [p.opaque[lit].get(); 6];
+                    let pipes = solid_pipes(lit);
                     batch.colour_opaque(&mut r, &self.meshes, &frustum, None, pipes, pipes);
                 }
                 r.set_pipeline(horizon_pipeline);
@@ -4129,13 +4169,13 @@ impl Renderer {
                 for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
                     let model = &self.cast[model_id(id)];
                     r.set_vertex_buffer(0, model.vertices.slice(..));
-                    r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
+                    r.set_index_buffer(model.lod_indices.slice(..), gpu::IndexFormat::Uint16);
                     for part in &model.parts {
-                        if part.finish == Finish::Soft {
+                        if part.finish == Finish::Soft || part.minor {
                             continue;
                         }
                         r.set_bind_group(1, &part.material, &[]);
-                        r.draw_indexed(part.full.clone(), 0, id as u32..id as u32 + 1);
+                        r.draw_indexed(part.lod.clone(), 0, id as u32..id as u32 + 1);
                     }
                 }
                 r.set_pipeline(&p.sky);
@@ -4223,11 +4263,15 @@ impl Renderer {
             };
             let floor_opaque = floor_only.then_some(venue::FloorFilter {
                 reflection_y: v.reflection_y,
-                min_px: 7.,
+                min_px: if flags.impulse_color.w > 0.5 { 7. } else { 13. },
             });
             let floor_alpha = floor_only.then_some(venue::FloorFilter {
                 reflection_y: v.reflection_y,
-                min_px: 10.,
+                min_px: if flags.impulse_color.w > 0.5 {
+                    10.
+                } else {
+                    18.
+                },
             });
             // Order visible actors front-to-back for Early-Z rejection in
             // depth, stride, stage, and reflection passes.
@@ -4376,7 +4420,12 @@ impl Renderer {
                 );
                 drop(r);
                 if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {
-                    rays.cast(&mut cmd, &mut times);
+                    rays.cast(
+                        &mut cmd,
+                        &mut times,
+                        flags.impulse_color.w > 0.5,
+                        view.jitter.z >= 1.0,
+                    );
                 }
             }
             // Split additive particle/glint overlays on stage so TAA settles
@@ -4471,14 +4520,7 @@ impl Renderer {
             }
             r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
-            let solid_pipes: [&gpu::RenderPipeline; 6] = [
-                &self.pipelines.opaque[lit],
-                &self.pipelines.covered[lit],
-                &self.pipelines.core_floor[lit],
-                &self.pipelines.core_arch[lit],
-                &self.pipelines.core_carpet[lit],
-                &self.pipelines.core_wall[lit],
-            ];
+            let solid_pipes = solid_pipes(lit);
             let clipped_pipes: [&gpu::RenderPipeline; 6] = [
                 &self.pipelines.opaque[lit],
                 &self.pipelines.clipped[lit],

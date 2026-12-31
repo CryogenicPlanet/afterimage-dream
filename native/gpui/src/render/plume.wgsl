@@ -72,48 +72,60 @@ fn scorchPixel(v: Varying, dp: vec3f, dq: vec3f) -> vec4f {
 
     // Perturb bilinear burn and heat smoothly using world-space carpet grain
     // so adjacent tiles merge into one organic jagged char and ember line.
-    let warp = 0.26 * (m0 - 0.5) + 0.16 * (m1 - 0.5) + 0.08 * (m2 - 0.5);
+    // Preheated pile (h_raw > 0) chars dark immediately ahead of active flames
+    // while permanent fuel loss (b_raw) keeps the black burn after extinguishment.
+    let warp = 0.28 * (m0 - 0.5) + 0.18 * (m1 - 0.5) + 0.09 * (m2 - 0.5);
     let edge_fade = smoothstep(0.0, 0.16, b_raw) * (1. - 0.45 * smoothstep(0.84, 1.0, b_raw));
     let burn = saturate(b_raw + warp * edge_fade);
-    let heat = saturate(h_raw + (0.20 * (m1 - 0.5) + 0.11 * (m2 - 0.5)) * smoothstep(0.0, 0.14, h_raw));
+    let heat = saturate(h_raw + (0.22 * (m1 - 0.5) + 0.12 * (m2 - 0.5)) * smoothstep(0.0, 0.12, h_raw));
+    let char_raw = max(b_raw, smoothstep(0.04, 0.62, h_raw) * 0.88);
+    let char_fade = smoothstep(0.0, 0.22, char_raw) * (1. - 0.42 * smoothstep(0.82, 1.0, char_raw));
+    let char_v = saturate(char_raw + warp * char_fade);
 
     let room = energy(volume_uv(v.p + vec3f(0., 0.10, 0.))).rgb * f.weather.x
         + vec3f(0.032, 0.028, 0.038);
 
-    // 1. Singed umber-brown wool margin ahead of full carbonization.
-    let toasted = vec3f(0.048, 0.017, 0.007) * (0.45 + 0.55 * room);
-    // 2. Matte carbonized black char with fine cracked nap texture.
-    let char_col = vec3f(0.0055, 0.0045, 0.0052) * (0.32 + 1.05 * m2) * (0.32 + 0.68 * room);
+    // 1. Softly feathered singed umber-soot wool halo ahead of carbonization.
+    let toasted = vec3f(0.036, 0.013, 0.007) * (0.35 + 0.65 * room);
+    // 2. Matte velvety black charred wool with fine carbonized pile grain.
+    let char_col = vec3f(0.0042, 0.0035, 0.0041) * (0.26 + 1.10 * m2 * (0.65 + 0.55 * m3)) * (0.26 + 0.74 * room);
     // 3. Powdery grey ash collecting subtly where fuel is spent and cooling.
     let ash_noise = 0.54 * m1 + 0.34 * m2 + 0.20 * m0;
-    let ash_mask = smoothstep(0.56, 0.92, burn)
-        * smoothstep(0.45, 0.80, ash_noise)
-        * (1. - 0.78 * smoothstep(0.26, 0.78, heat));
-    let ash_col = vec3f(0.165, 0.155, 0.148) * (0.60 + 0.55 * m3) * (0.24 + 0.76 * room);
+    let ash_mask = smoothstep(0.54, 0.92, burn)
+        * smoothstep(0.46, 0.80, ash_noise)
+        * (1. - 0.78 * smoothstep(0.22, 0.74, heat));
+    let ash_col = vec3f(0.155, 0.145, 0.140) * (0.58 + 0.56 * m3) * (0.24 + 0.76 * room);
 
-    // 4. Creeping glowing ember rim and cracked incandescent coal bed.
+    // 4. Ragged, discontinuous glowing ember thread creeping along the active
+    // scorch rim plus sparse smoldering pinholes inside the matte black wool.
     let t = f.eye_time.w;
     let draft = fibres(xz * 6.8 - vec2f(t * 0.72, t * 0.44)) * 0.65
         + fibres(xz * 17.5 + vec2f(t * 0.38, -t * 0.91)) * 0.35;
-    let rim_band = abs(burn - 0.23 - 0.09 * (m1 - 0.5));
-    let rim_coal = (1. - smoothstep(0.014, 0.115, rim_band))
+    let rim_band = abs(char_v - 0.34 - 0.13 * (m0 - 0.5) - 0.08 * (m1 - 0.5));
+    let rim_coal = (1. - smoothstep(0.006, 0.072, rim_band))
         * smoothstep(0.05, 0.28, heat)
-        * smoothstep(0.20, 0.76, m2 + 0.46 * draft);
-    let crack = (1. - smoothstep(0.008, 0.072, abs(m1 - 0.47 + 0.17 * (m2 - 0.5))))
-        * smoothstep(0.20, 0.80, burn);
-    let bed_coal = smoothstep(0.14, 0.72, heat)
-        * (0.20 * smoothstep(0.32, 0.82, m2 + 0.38 * draft)
-            + 0.90 * crack * (0.48 + 0.82 * draft));
-    let coal = rim_coal * 1.18 + bed_coal * 0.78;
-    let coal_temp = saturate(0.14 + 0.46 * rim_coal + 0.34 * bed_coal + 0.18 * draft);
+        * smoothstep(0.32, 0.78, m2 * 0.64 + draft * 0.56);
+    let bed_specks = smoothstep(0.60, 0.90, m2 * 0.52 + m3 * 0.26 + draft * 0.48)
+        * smoothstep(0.32, 0.78, char_v);
+    let bed_coal = smoothstep(0.26, 0.80, heat) * bed_specks * 0.42;
+    let coal = rim_coal * 1.30 + bed_coal * 0.75;
+    let coal_temp = saturate(0.10 + 0.46 * rim_coal + 0.26 * bed_coal + 0.14 * draft);
     let ember_emit = fire_blackbody(coal_temp) * coal;
 
-    let surface_col = mix(mix(toasted, char_col, smoothstep(0.14, 0.40, burn)), ash_col, ash_mask);
-    let alpha = saturate(smoothstep(0.025, 0.32, burn) * 0.98 + rim_coal * 0.84 + bed_coal * 0.42);
+    // Soft smoky feather into the unburned carpet pile (no hard puddle border).
+    let singe_a = smoothstep(0.04, 0.48, char_v);
+    let char_a = smoothstep(0.24, 0.70, char_v);
+    let surface_col = mix(mix(toasted, char_col, char_a), ash_col, ash_mask);
+    let alpha = saturate(singe_a * 0.56 + char_a * 0.43 + rim_coal * 0.72);
     if alpha < 0.004 {
         discard;
     }
     return vec4f(surface_col + ember_emit, alpha);
+}
+
+// Gentle ballroom draught leaning rising smoke toward the open garden archway.
+fn smoke_lean(h: f32) -> vec2f {
+    return vec2f(-0.18, -0.24) * pow(max(1e-4, h), 1.12);
 }
 
 // Slice a world-locked field separately in the primary lens and every mirror.
@@ -130,11 +142,22 @@ fn plumeVertex(pos: vec3f, uv: vec2f, m: mat4x4f, tint: vec4f, params: vec4f, mo
     if style == 185u {
         aspect = motion.w;
         if aspect < -0.5 {
-            // Raymarched fire smoke puff (-1), ceiling smoke blanket (-2),
-            // or convective heat shimmer (-3). Place one tight camera-facing
-            // bounding quad at the near surface of the world ellipsoid.
-            let radii = max(abs(m[0].xyz), vec3f(0.05));
-            let vol_c = motion.xyz;
+            // Raymarched fire smoke column (-1), flat ceiling smoke sheet (-2),
+            // convective heat shimmer (-3), or under-coach steam (-4).
+            var radii = max(abs(m[0].xyz), vec3f(0.05));
+            var vol_c = motion.xyz;
+            if aspect > -1.5 {
+                // Stretch rising puffs into a continuous draught-leaning column.
+                let h_col = max(0., vol_c.y - center.y);
+                let lean = smoke_lean(h_col);
+                vol_c = vec3f(center.x + lean.x, vol_c.y, center.z + lean.y);
+                radii = vec3f(max(0.55, radii.x * 0.92), radii.y * 1.50, max(0.55, radii.z * 0.92));
+            } else if aspect > -2.5 {
+                // Press the ceiling layer flat against the ballroom coffers (y ≈ 7.66 m).
+                let lean = smoke_lean(max(0., 7.28 - center.y));
+                vol_c = vec3f(center.x + lean.x, 7.24, center.z + lean.y);
+                radii = vec3f(radii.x * 1.65, min(radii.y, 0.62), radii.z * 1.65);
+            }
             let to_c = vol_c - f.eye_time.xyz;
             let dist = length(to_c);
             let view_dir = select(forward, to_c / max(dist, 0.0001), dist > 0.0001);
@@ -366,43 +389,68 @@ fn fireSmoke(v: Varying) -> vec4f {
         var billow_bot = 0.5;
         var thin_edge = 0.5;
         if is_ceiling {
-            // Stratified gravity-current smoke spreading horizontally under the ceiling.
-            let radial = length(u.xz);
-            let out_dir = u.xz / max(0.08, radial);
+            // Thin stratified gravity-current smoke spreading flat along the ceiling.
+            let ceil_d = max(0., 7.66 - wp.y);
+            if ceil_d > 0.96 {
+                continue;
+            }
+            let imp_xz = fire_pos.xz + smoke_lean(max(0., 7.28 - fire_pos.y));
+            let rel_xz = wp.xz - imp_xz;
+            let radial = length(rel_xz) / max(1.8, radii.x * 0.94);
+            if radial >= 0.98 {
+                continue;
+            }
+            let out_dir = rel_xz / max(0.08, length(rel_xz));
             let spread_p = vec3f(
-                wp.x * 0.44 - out_dir.x * time * 0.16,
-                wp.y * 0.62 - time * 0.11,
-                wp.z * 0.44 - out_dir.y * time * 0.16,
+                wp.x * 0.78 - out_dir.x * time * 0.28,
+                wp.y * 1.65 - time * 0.14,
+                wp.z * 0.78 - out_dir.y * time * 0.28,
             ) + seed * 0.25;
             let n0 = ember_noise(spread_p);
-            let n1 = ember_noise(FIRE_ROT * (spread_p * 2.25) + vec3f(n0 * 1.4, n0 * 0.8, -n0 * 1.2));
-            let puffs = 0.54 * n0 + 0.30 * n1 + 0.16 * (1. - abs(2. * n1 - 1.));
-            let hang = smoothstep(-0.84, 0.26, u.y + 0.54 * (puffs - 0.48)) * (1. - smoothstep(0.86, 1.0, u.y));
-            let disk = 1. - smoothstep(0.28, 0.95, radial + 0.26 * (n0 - 0.5));
-            d_local = smoothstep(0.30, 0.72, puffs) * hang * disk;
-            billow_top = saturate(0.26 + 0.52 * (n1 - n0) + 0.32 * u.y + 0.22);
-            billow_bot = saturate(0.50 + 0.48 * (n0 - n1) - 0.36 * u.y);
-            thin_edge = 1. - smoothstep(0.12, 0.58, d_local);
+            let n1 = ember_noise(FIRE_ROT * (spread_p * 2.65) + vec3f(n0 * 1.45, n0 * 0.80, -n0 * 1.35));
+            let wisp = fibres(wp.xz * 2.65 - out_dir * time * 0.50 + vec2f(n0, n1) * 1.95);
+            let puffs = 0.40 * n0 + 0.34 * n1 + 0.26 * wisp;
+            let sheet = exp(-ceil_d * 2.35)
+                * smoothstep(0.01, 0.08, ceil_d)
+                * (1. - smoothstep(0.32, 0.92, ceil_d - 0.34 * (puffs - 0.5)));
+            let disk = 1. - smoothstep(0.14, 0.96, radial + 0.42 * (puffs - 0.5));
+            d_local = smoothstep(0.28, 0.68, puffs) * sheet * disk * 1.32;
+            billow_top = saturate(0.24 + 0.52 * (n1 - n0) + 0.32 * (1. - ceil_d) + 0.20 * wisp);
+            billow_bot = saturate(0.46 + 0.48 * (n0 - n1) + 0.24 * ceil_d);
+            thin_edge = 1. - smoothstep(0.10, 0.52, d_local);
         } else {
-            // Buoyant rolling plume with toroidal mushroom curl as hot gas rises.
-            let rad_xz = length(u.xz);
-            let curl_d = vec2f(rad_xz - 0.42, u.y - 0.08);
-            let spin = 0.85 / (1. + 3.4 * dot(curl_d, curl_d));
-            let cs = vec2f(cos(spin), sin(spin));
-            let rot = vec2f(dot(curl_d, cs * vec2f(1., -1.)), dot(curl_d.yx, cs)) - curl_d;
-            let roll_v = vec3f(u.xz * (rot.x / max(0.35, rad_xz)), rot.y).xzy;
+            // Tall continuous turbulent smoke column leaning with the room draught.
+            let h_col = max(0., wp.y - fire_pos.y);
+            let meander = vec2f(
+                sin(h_col * 0.95 - time * 1.25 + seed.x),
+                cos(h_col * 0.80 - time * 1.00 + seed.z),
+            ) * (0.08 + 0.055 * h_col);
+            let axis_xz = fire_pos.xz + smoke_lean(h_col) + meander;
+            let col_r = 0.22 + 0.18 * h_col;
+            let off_xz = wp.xz - axis_xz;
+            if length(off_xz) > col_r * 1.70 {
+                continue;
+            }
 
-            let flow = (wp + roll_v * 0.48) * 1.75 - vec3f(0.12 * time, 1.46 * time, -0.08 * time) + seed * 0.3;
+            let flow = wp * vec3f(2.15, 1.25, 2.15)
+                - vec3f(-0.28 * time, 1.78 * time, -0.36 * time)
+                + seed * 0.3;
             let n0 = ember_noise(flow);
-            let n1 = ember_noise(FIRE_ROT * (flow * 2.25) + vec3f(n0, 1. - n0, n0 - 0.5) * 1.45);
+            let n1 = ember_noise(FIRE_ROT * (flow * 2.75) + vec3f(n0, 1. - n0, n0 - 0.5) * 1.65);
+            let wisp = fibres(vec2f(wp.x * 1.35 + wp.z * 0.95, wp.y * 1.85 - time * 2.55) * 3.4 + vec2f(n0, n1) * 2.35);
             let ridge = 1. - abs(2. * n1 - 1.);
-            let billow = 0.52 * n0 + 0.30 * n1 + 0.18 * ridge;
-            let env = 1. - smoothstep(0.05, 0.80, sqrt(r2) - 0.75 * (billow - 0.48));
-            let base_soft = smoothstep(0.04, 0.28, wp.y - fire_pos.y);
-            d_local = smoothstep(0.36, 0.72, billow) * env * base_soft;
-            billow_top = saturate(0.26 + 0.40 * u.y + 0.58 * (n1 - n0) + 0.24);
-            billow_bot = saturate(0.46 - 0.44 * u.y + 0.54 * (n0 - n1));
-            thin_edge = 1. - smoothstep(0.14, 0.62, d_local);
+            let billow = 0.36 * n0 + 0.28 * n1 + 0.16 * ridge + 0.20 * wisp;
+
+            let radial_col = length(off_xz + vec2f(n0 - 0.5, n1 - 0.5) * (0.28 + 0.18 * h_col)) / col_r;
+            let col_env = 1. - smoothstep(0.14, 1.12, radial_col - 0.66 * (billow - 0.48));
+            let box_fade = (1. - smoothstep(0.58, 0.98, abs(u.y)))
+                * (1. - smoothstep(0.68, 0.98, length(u.xz)));
+            let base_soft = smoothstep(0.28, 0.90, h_col);
+            let ceil_blend = 1. - smoothstep(6.85, 7.62, wp.y);
+            d_local = smoothstep(0.34, 0.70, billow) * col_env * box_fade * base_soft * ceil_blend * 0.85;
+            billow_top = saturate(0.24 + 0.36 * u.y + 0.58 * (n1 - n0) + 0.24 * wisp);
+            billow_bot = saturate(0.44 - 0.38 * u.y + 0.52 * (n0 - n1));
+            thin_edge = 1. - smoothstep(0.10, 0.50, d_local);
         }
 
         let sigma = d_local * dens_scale;
@@ -416,16 +464,16 @@ fn fireSmoke(v: Varying) -> vec4f {
         let to_fire = fire_pos - wp;
         let df2 = dot(to_fire, to_fire);
         let powder = 1. - exp(-d_local * 2.8);
-        let fire_scatter = vec3f(1.15, 0.24, 0.03)
-            * (fire_power * billow_bot * exp(-d_local * 1.30) * (0.40 + 0.60 * powder) / (0.45 + df2 * 0.34));
+        let fire_scatter = vec3f(1.20, 0.22, 0.022)
+            * (fire_power * billow_bot * exp(-d_local * 1.35) * (0.40 + 0.60 * powder) / (0.45 + df2 * 0.42));
 
-        // 2) Chandeliers and sconces illuminate upper & outer smoke folds while
-        // carbon-rich interiors stay deeply dark and cast real darkness.
+        // 2) Chandeliers and sconces illuminate outer curling wisps while
+        // carbon-rich smoke interiors stay deeply dark and cast real darkness.
         let room_l = mix(lamp_a, lamp_b, frac) + dusk_fill;
-        let self_shadow = exp(-d_local * 1.95) * (0.12 + 0.88 * billow_top);
-        let soot_albedo = mix(vec3f(0.009, 0.008, 0.011), vec3f(0.078, 0.072, 0.076), thin_edge);
-        let sample_col = soot_albedo * (room_l * (0.26 + 1.35 * self_shadow) + vec3f(0.007, 0.006, 0.009))
-            + fire_scatter * mix(0.22, 0.68, thin_edge);
+        let self_shadow = exp(-d_local * 2.15) * (0.10 + 0.90 * billow_top);
+        let soot_albedo = mix(vec3f(0.006, 0.0055, 0.007), vec3f(0.056, 0.052, 0.056), thin_edge);
+        let sample_col = soot_albedo * (room_l * (0.22 + 1.25 * self_shadow) + vec3f(0.005, 0.0045, 0.006))
+            + fire_scatter * mix(0.22, 0.66, thin_edge);
 
         light_acc += through * op * sample_col;
         through *= 1. - op;

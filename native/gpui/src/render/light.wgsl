@@ -100,9 +100,9 @@ fn ggx_spec(n:vec3f,view:vec3f,ndv:f32,wi:vec3f,f0:vec3f,rough:f32,aa_var:f32)->
 // terminator than green or blue, keeping facial planes warm and soft without
 // muddying pores, washing out deep skin tones, or spiking red on backlit rims.
 fn skin_diffuse(ndl:f32)->vec3f {
-    let w=vec3f(.36,.28,.22);
+    let w=vec3f(.42,.37,.33);
     let wrapped=saturate((vec3f(ndl)+w)/(1.+w));
-    let band=exp2(-14.*(ndl+.05)*(ndl+.05))*vec3f(.055,.016,.005);
+    let band=exp2(-14.*(ndl+.05)*(ndl+.05))*vec3f(.034,.014,.007);
     return wrapped+band;
 }
 // Skin reflects through a thin film of oil. Dual-lobe GGX with geometric AA:
@@ -234,12 +234,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         approach*=lamp_clear;
         a*=key_clear;
         b*=unshaded(fill);
-        nook=pow(vec3f(max(1.-flesh.closed,.0001)),vec3f(.85,1.15,1.25));
+        nook=pow(vec3f(max(1.-flesh.closed,.0001)),vec3f(.88,1.03,1.09));
         light_field=lamp.rgb*(.113*nook+.83*mix(vec3f(.53),skin_diffuse(lamp_dot),lamp_strength)*lamp_clear);
     }
     if ray.share>0. {
         light_field=received(ray.light,nd);
-        if skin_tone {light_field=mix(light_field,received(ray.light,flesh.bare),vec3f(.75,.35,.2))*mix(vec3f(1.),nook,.6);}
+        if skin_tone {light_field=mix(light_field,received(ray.light,flesh.bare*.70),vec3f(.80,.62,.52))*mix(vec3f(1.),nook,.6);}
     }
     // Rays already found the light of the sky, the walls and the floor. What
     // stands in for it elsewhere would only fill the shadows again.
@@ -627,13 +627,13 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 // room, which is what draws the folds.
                 if ray.share>0. {rgb+=received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
             } else if has_hair {
-                let deep=mix(.22,1.,strand.open*strand.open);
+                let deep=mix(.32,1.,strand.open*sqrt(strand.open));
                 let hb=vec3f(0.,.35,0.)-view;
                 let back_dir=hb*inverseSqrt(max(1e-8,dot(hb,hb)));
                 var hair_direct=hair_light(view,key,n,base)*pin*visibility*2.6
                     +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*lamp_power*lamp_strength);
                 if guess>0. {hair_direct+=hair_light(view,fill,n,base)*cool*(.8*guess);}
-                rgb=(base*.55+mix(.050,.022,strand.gloss))*(stage*day+found)*deep+day*occlusion*hair_direct
+                rgb=(base*.85+mix(.050,.012,strand.gloss))*(stage*day+found)*deep+day*occlusion*hair_direct
                     +behind*hair_light(view,back_dir,-n,base)*(1.-facing)*(1.-facing)*5.;
                 if f.handheld.w>.001 {rgb+=hair_light(view,handDir,n,base)*handLight*3.;}
             } else if style==25u || style==29u {
