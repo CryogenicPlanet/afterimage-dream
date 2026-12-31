@@ -78,12 +78,6 @@ fn oil_film(uv:vec2f)->f32 {
     let middle=exp(-q.y*q.y*900.)*smoothstep(.70,.76,uv.x)*(1.-smoothstep(.94,.97,uv.x));
     return .12+.38*middle+.9*lips;
 }
-// The bright edge of cloth, hair and skin seen at a glancing angle. Rays know
-// what stands behind it. Without them it is the usual evening blue.
-var<private> behind:vec4f;
-fn edge_light(stand_in:vec3f,share:f32)->vec3f {
-    return mix(stand_in,behind.rgb*share,behind.a);
-}
 fn pow5(x:f32)->f32 {
     let t=1.-x;
     let t2=t*t;
@@ -131,19 +125,6 @@ fn skin_gloss(n:vec3f,view:vec3f,to:vec3f,aa_var:f32)->f32 {
     let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+aa_var,.16,1.));
     let oil=ggx_lobe(ndv,ndl,ndh,clamp(.05+aa_var,.05,1.));
     return f*(1.12*broad+flesh.oil*.24*oil);
-}
-// Dual-shifted Kajiya-Kay anisotropic highlight along the hair strand axis.
-fn hair_sheen(n:vec3f,t:vec3f,view:vec3f,wi:vec3f,base:vec3f)->vec3f {
-    let ndl=saturate(dot(n,wi)*.65+.35);
-    let hv=wi+view;
-    let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
-    let t1=normalize(t-.08*n);
-    let t2=normalize(t+.14*n);
-    let s1=sqrt(max(0.,1.-dot(t1,h)*dot(t1,h)));
-    let s2=sqrt(max(0.,1.-dot(t2,h)*dot(t2,h)));
-    let primary=pow(s1,56.)*vec3f(.18,.16,.17);
-    let secondary=pow(s2,18.)*(base*.36+vec3f(.045,.035,.03));
-    return (primary+secondary)*ndl;
 }
 // Microfiber grazing sheen (Estevez & Kulla Charlie-style falloff) for satin,
 // velvet and wool silhouettes.
@@ -216,7 +197,6 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         direction*=.68*saturate(steer/(1.6*ray.light.shape.w+1e-6));
     }
     let to_lamp=normalize(direction+vec3f(0.,.012,0.));
-    behind=vec4f(received(ray.light,normalize(n-1.4*view)),ray.share);
     let wrap=select(.10,.31,skin_tone);
     let lamp_dot=dot(nd,to_lamp);
     let cosine=saturate((lamp_dot+wrap)/(1.+wrap));
@@ -225,7 +205,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // A single plane should not heavily shadow its own face. Keep the
     // original contact weight on floors and between adjoining solids.
     let corner=max(beam.w,abs(n.y));
-    let occlusion=select(1.-lamp.w*(.24+.32*corner),mix(.42,1.,ray.open),ray.share>0.);
+    var occlusion=select(1.-lamp.w*(.24+.32*corner),mix(.42,1.,ray.open),ray.share>0.);
+    // A layer of clothing shades the one beneath it.
+    if human && (style==23u || style==25u || style==29u) {occlusion*=1.-.82*cut.closed;}
     let key=normalize(vec3f(-.41,1.,.28));
     let fill=normalize(vec3f(.49,.43,-.81));
     let key_dot=dot(nd,key);
@@ -265,6 +247,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // Clear edge light on people in front of a cool window. A diffuse wrap
     // and a little back-scattered red soften skin in deep shadow.
     var stage:vec3f;
+    var behind=vec3f(0.);
     if skin_tone {
         let a_rgb=skin_diffuse(key_dot)*key_clear;
         stage=(ambient+veil+cool*(.46*b*guess)+pin*a_rgb*visibility)*occlusion;
@@ -276,12 +259,25 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     stage+=power*light_field*mix(visibility,vec3f(1.),.55);
     if human {
         let camera=normalize(view+vec3f(-.4,.45,.32));
-        let fill_face=.026+.086*saturate(dot(n,camera));
-        var kindness=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.15,.044,.047)*(1.-shade)*b;
-        if skin_tone {
-            kindness+=(vec3f(.12,.043,.024)*(1.-a)+vec3f(.081,.069,.063))*nook;
+        let fill_face=.014+.052*saturate(dot(n,camera));
+        var kindness=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.07,.020,.021)*(1.-shade)*b;
+        // Lamps on the far side graze the outline.
+        if ray.share>0. {
+            behind=received(ray.light,normalize(n-1.4*view));
+        }else{
+            let around=p-view*1.3+vec3f(0.,.3,0.);
+            behind=energy(volume_uv(select(around,vec3f(around.x,f.fabric.w-around.y,around.z),reflected))).rgb;
         }
-        stage+=kindness*mix(.34,1.,guess);
+        behind*=power*day;
+        behind*=(.55+.45*n.y)*occlusion/(1.+.9*max(behind.r,max(behind.g,behind.b)));
+        stage+=behind*rim*1.5;
+        // The dream lights both edges of a person while it bends.
+        let side=mix(vec3f(.21,.49,1.),vec3f(1.,.174,.32),smoothstep(-.25,.25,dot(n,vec3f(1.,0.,.5))));
+        stage+=side*(.24+rim*1.18)*b*dream_bend();
+        if skin_tone {
+            kindness+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
+        }
+        stage+=kindness*mix(.58,1.,guess);
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
@@ -504,11 +500,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*(.10+iris_caustic*eye_info.iris_mask*select(.60,.74,ultra))
                     +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10+tear_line);
             }else if skin_tone {
-                rgb+=day*edge_light(vec3f(.106,.054,.024),.16)*rim*nook;
-                if ultra {
-                    // Subtle warm vellus/peach-fuzz grazing scatter in candlelight.
-                    rgb+=day*edge_light(vec3f(.040,.023,.014),.10)*rim*occlusion*nook;
-                }
+                // Peach fuzz catches the light that grazes a cheek.
+                rgb+=behind*rim*nook*vec3f(.115,.078,.054);
                 // The lit room behind the viewer, from the side of the face fill.
                 let across=normalize(view+vec3f(-.62,.62,.32));
                 // Hold violet lamps to half their tint. On dark skin it looks like ash.
@@ -519,18 +512,19 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             } else if style==23u {
                 // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
                 let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
-                rgb+=day*((edge_light(vec3f(.34),.55)*rim+.16*spec)*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
+                rgb+=behind*rim*.22*sqrt(base)+day*(.16*spec*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
             } else if style==22u {
-                // Dual-lobe anisotropic strand highlight driven by chandeliers, key and fill.
-                let tangent=normalize(vec3f(.0001,1.,.0001) - n*n.y);
-                let strand=(hair_sheen(n,tangent,view,key,base)*pin*visibility
-                    +hair_sheen(n,tangent,view,to_lamp,base)*lamp.rgb*(.45*power+.2)
-                    +hair_sheen(n,tangent,view,fill,base)*cool*(.55*guess))*select(1.,1.15,ultra);
-                rgb+=day*(edge_light(vec3f(.045,.082,.145),.34)*rim+.015*sqrt(base)+strand*occlusion);
+                let deep=mix(.22,1.,strand.open*strand.open);
+                rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(
+                    hair_light(view,key,n,base)*pin*visibility*2.6
+                    +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*power*lamp_strength)
+                    +hair_light(view,fill,n,base)*cool*(.8*guess))
+                    +hair_light(view,handDir,n,base)*handLight*3.
+                    +behind*hair_light(view,normalize(vec3f(0.,.35,0.)-view),-n,base)*(1.-facing)*(1.-facing)*5.;
             } else if style==25u || style==29u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
                 let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
-                rgb+=day*(edge_light(vec3f(.072,.128,.196),.30)*rim+.032*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
+                rgb+=behind*rim*.10+day*(.022*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
             }
         } else {
             if style==8u || (!CORE_ONLY && style>=115u && style<=117u) {
