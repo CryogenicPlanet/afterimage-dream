@@ -347,8 +347,8 @@ fn face(u:f32,v:f32,pixel:vec2f)->Face {
             b+=w*vec4f(h.v,s.tone,s.wood,s.glow);
         }
     }
-    textureStore(atlas,vec2u(id.x,id.y),a);
-    textureStore(atlas,vec2u(id.x,RELIEF+id.y),b);
+    textureStore(atlas,vec2i(id.xy),a);
+    textureStore(atlas,vec2i(i32(id.x),i32(RELIEF+id.y)),b);
 }
 // Sine of the horizon in eight directions around each point, turned with the
 // bearing so that neighbouring columns filter.
@@ -378,8 +378,8 @@ fn face(u:f32,v:f32,pixel:vec2f)->Face {
         }
         open[k]=top/sqrt(1.+top*top);
     }
-    textureStore(atlas,vec2u(id.x,2u*RELIEF+id.y),vec4f(open[0],open[1],open[2],open[3]));
-    textureStore(atlas,vec2u(id.x,2u*RELIEF+SHELTER+id.y),vec4f(open[4],open[5],open[6],open[7]));
+    textureStore(atlas,vec2i(i32(id.x),i32(2u*RELIEF+id.y)),vec4f(open[0],open[1],open[2],open[3]));
+    textureStore(atlas,vec2i(i32(id.x),i32(2u*RELIEF+SHELTER+id.y)),vec4f(open[4],open[5],open[6],open[7]));
 }
 fn split(x:f32)->vec2f {
     let k=round(saturate(x)*65535.);
@@ -399,7 +399,7 @@ fn split(x:f32)->vec2f {
         }
         pair[i]=top/sqrt(1.+top*top);
     }
-    let texel=vec2u(id.x%COLUMNS,2u*(RELIEF+SHELTER)+id.x/COLUMNS);
+    let texel=vec2i(i32(id.x%COLUMNS),i32(2u*(RELIEF+SHELTER)+id.x/COLUMNS));
     textureStore(atlas,texel,vec4f(split(pair.x*2.),split(pair.y*2.)));
 }
 
@@ -433,7 +433,7 @@ fn heads(p:vec3f,cells:f32)->f32 {
     let p=(vec3f(id)+.5)/128.;
     let broad=.68*heads(p,4.)+.24*heads(p,9.)+.08*heads(p,19.);
     let small=.60*heads(p+.37,11.)+.40*heads(p+.61,25.);
-    textureStore(billows,id,vec4f(broad,small,0.,1.));
+    textureStore(billows,vec3i(id),vec4f(broad,small,0.,1.));
 }
 // Fair-weather cumulus in a layer from one to THICK above it, in units of the
 // height of its base. Flat below, heaped above. Cloud is where this passes
@@ -507,6 +507,6 @@ fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
     let veil=smoothstep(-.12,.3,fbm(comb*vec2f(.35,.8)+5.,4));
     let ice=saturate(.5+1.5*fbm(comb*vec2f(.8,6.4),6))*veil;
     let ripple=saturate(.5+fbm(comb*vec2f(4.2,9.6),4)*1.8)*smoothstep(.0,.26,fbm(comb*.6+60.,4));
-    textureStore(atlas,vec2u(id.x,DECK+id.y),vec4f(mass,above,ice,ripple));
-    textureStore(atlas,vec2u(id.x,DECK+CLOUDS+id.y),light);
+    textureStore(atlas,vec2i(i32(id.x),i32(DECK+id.y)),vec4f(mass,above,ice,ripple));
+    textureStore(atlas,vec2i(i32(id.x),i32(DECK+CLOUDS+id.y)),light);
 }
