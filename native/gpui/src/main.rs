@@ -41,6 +41,7 @@ mod mechanism;
 mod memory;
 mod mezzanine;
 mod mobius;
+mod moulding;
 mod native;
 mod navigation;
 mod outdoors;

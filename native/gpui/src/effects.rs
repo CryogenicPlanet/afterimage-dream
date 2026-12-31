@@ -124,19 +124,6 @@ pub fn field() -> Vec<LightPoint> {
                 );
             }
         }
-        for i in 0..450 {
-            let z = 8.9 - i as f32 * 0.038;
-            let c = tint(z * 0.22 + side * 1.4);
-            for k in 0..4 {
-                dot(
-                    side * (2.04 + k as f32 * 0.041),
-                    0.047,
-                    z,
-                    c * (0.23 + rng() * 0.82),
-                    0.024,
-                );
-            }
-        }
     }
     for j in 0..5 {
         let z = j as f32 * 3.9 - 7.6;

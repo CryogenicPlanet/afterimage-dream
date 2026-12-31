@@ -10,6 +10,7 @@ mod pipeline;
 mod portals;
 mod practicals;
 mod reflections;
+mod slabs;
 mod spectrum;
 mod texture;
 mod venue;
@@ -143,7 +144,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=12 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=144 | 198..=199
+            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=144 | 198..=199
         )
 }
 
@@ -160,7 +161,7 @@ fn covered_instance([kind, _, _, style]: [f32; 4]) -> bool {
 fn core_finish(style: f32) -> bool {
     style >= 0.
         && style.fract() == 0.
-        && matches!(style as u32, 0..=8 | 10 | 12 | 40..=48 | 50..=59)
+        && matches!(style as u32, 0..=8 | 10 | 12..=19 | 40..=48 | 50..=59)
 }
 
 fn core_instance([kind, _, _, style]: [f32; 4], motion: [f32; 4]) -> bool {
@@ -310,7 +311,7 @@ fn depth_coverage_requires_known_solid_finishes() {
     assert!(covered_instance([-3., 1., 0., 0.38]));
     assert!(!covered_instance([-2., 1., 0., 60.]));
     assert!(!covered_instance([0., 0., 0., 49.]));
-    for style in [0., 1., 34., 48., 72., 86., 100., 123., 144.] {
+    for style in [0., 1., 13., 19., 34., 48., 72., 86., 100., 123., 144.] {
         assert!(covered_finish(style));
     }
     for style in [-1., f32::NAN, 10.5, 200.] {
@@ -332,7 +333,7 @@ fn depth_coverage_requires_known_solid_finishes() {
 fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides() {
     let neutral = [0.; 4];
     for style in [
-        0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 12., 40., 48., 50., 59.,
+        0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 12., 13., 19., 40., 48., 50., 59.,
     ] {
         assert!(core_finish(style), "expected core finish {style}");
         assert!(core_instance([0.4, 0., 0., style], neutral));
@@ -1769,10 +1770,10 @@ impl Renderer {
             sampler,
             sampler_ultra,
             shadow_filter,
-            marble: maps["maker_marble_albedo.png"].clone(),
-            marble_n: maps["maker_marble_normal.png"].clone(),
-            wall: maps["maker_stone_wall_albedo.png"].clone(),
-            wall_n: maps["maker_stone_wall_normal.png"].clone(),
+            marble: maps["marble"].clone(),
+            marble_n: maps["cleft"].clone(),
+            wall: maps["loom"].clone(),
+            wall_n: maps["scratches"].clone(),
             deck: maps["deck_diff.jpg"].clone(),
             deck_n: maps["deck_nor_gl.jpg"].clone(),
             signs,
