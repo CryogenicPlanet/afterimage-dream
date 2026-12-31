@@ -1,5 +1,6 @@
 use super::*;
 use crate::game::slide;
+use glam::Vec3Swizzles;
 
 const TICK: f64 = 1. / 60.;
 
@@ -272,6 +273,7 @@ fn stairs_lift_the_eye_smoothly() {
                 fall: 0.,
                 travel: 0.,
                 gravity: 1.,
+                ground: &|_| g.feet + rise,
             },
         );
         let y = body.present(eye, 1., 1.).eye - start.eye;
@@ -358,6 +360,57 @@ fn ducking_changes_sight_and_speed_without_moving_the_floor() {
         g.input = Default::default();
         g.advance(1.3);
         assert_eq!(g.viewpoint().eye, start.eye);
+    }
+}
+
+/// Both shoes at the last tick.
+fn shoes(g: &Game) -> [crate::game::Shoe; 2] {
+    let sim = g.viewpoint();
+    body(g).wearer(sim, sim, 1.).unwrap().shoes
+}
+
+#[test]
+fn a_shoe_stays_where_it_lands_until_the_body_has_passed_it() {
+    for (outside, sprint) in [(false, false), (true, false), (true, true)] {
+        let mut g = walk(outside);
+        g.input.sprint = sprint;
+        g.advance(1.);
+        let (mut last, mut down, mut landings) = (shoes(&g), [0; 2], vec![]);
+        let mut steps = body(&g).steps();
+        const TICKS: usize = 60;
+        for _ in 0..TICKS {
+            g.tick();
+            let now = shoes(&g);
+            for k in 0..2 {
+                down[k] += usize::from(now[k].at.xz().distance(last[k].at.xz()) < 0.001);
+            }
+            if body(&g).steps() > steps {
+                steps = body(&g).steps();
+                let k = usize::from(body(&g).since(steps - 1).next().unwrap().side > 0.);
+                landings.push(now[k].at.xz());
+                let ahead = (now[k].at.xz() - g.viewpoint().p).dot(-heading(g.viewpoint().yaw));
+                assert!((0.05..0.45).contains(&ahead), "landed {ahead} m ahead");
+            }
+            last = now;
+        }
+        let share = (down[0] + down[1]) as f32 / TICKS as f32;
+        assert!(
+            (0.3..1.3).contains(&share),
+            "feet down for {share} of the time"
+        );
+        let speed: f32 = if sprint { 5.6 } else { 2.75 };
+        let stride = landings.windows(2).map(|w| w[0].distance(w[1]));
+        for step in stride {
+            let expected = speed / (1.35 * speed.sqrt());
+            assert!((step / expected - 1.).abs() < 0.25, "a step of {step} m");
+        }
+        g.input = Default::default();
+        g.advance(1.5);
+        let rest = shoes(&g);
+        g.advance(1.);
+        assert_eq!(rest, shoes(&g), "shuffled at rest");
+        assert!(rest[0].at.distance(rest[1].at) < 0.5);
+        assert!(rest.iter().all(|s| s.pitch.abs() < 0.12), "{rest:?}");
     }
 }
 

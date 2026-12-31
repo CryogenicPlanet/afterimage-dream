@@ -7,11 +7,17 @@
 @group(0) @binding(3) var depth:texture_depth_2d;
 @group(0) @binding(4) var stride:texture_2d<f32>;
 @group(0) @binding(5) var bilinear:sampler;
-struct Vertex { @builtin(position) clip:vec4f,@location(0) uv:vec2f }
-@vertex fn screen(@builtin(vertex_index) i:u32)->Vertex{
-    let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
-    return Vertex(vec4f(p*2.-1.,0.,1.),vec2f(p.x,1.-p.y));
-}
+@group(0) @binding(6) var out_hdr:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(7) var out_settled:texture_storage_2d<rgba16float,write>;
+
+// 10x10 shared memory tile for an 8x8 workgroup with a 1-pixel halo:
+// cuts fresh/depth texture loads 5.76x and stride loads 3.84x.
+var<workgroup> tile_c:array<vec4f,100>;
+var<workgroup> tile_z:array<f32,100>;
+var<workgroup> tile_s:array<vec2f,100>;
+var<workgroup> wx:array<f32,3>;
+var<workgroup> wy:array<f32,3>;
+
 // Average in a compressed range, so one bright sample cannot outweigh the
 // rest of an edge, and separate brightness from colour for a tighter clip.
 fn squash(c:vec3f)->vec3f {
@@ -46,12 +52,44 @@ fn recall(uv:vec2f,size:vec2f)->vec4f {
         +textureSampleLevel(settled,bilinear,vec2f(b.x,d.y),0.)*k.w;
     return max(sum/(m+k.x+k.y+k.z+k.w),vec4f(0.));
 }
-@fragment fn settle(v:Vertex)->@location(0) vec4f {
-    let size=vec2f(textureDimensions(fresh));
-    let last=vec2i(size)-1;
-    let px=vec2i(v.clip.xy);
-    // Every sample sits this far from its own pixel's centre.
-    let shift=f.jitter.xy*size*vec2f(-.5,.5);
+@compute @workgroup_size(8,8) fn settle(
+    @builtin(global_invocation_id) gid:vec3u,
+    @builtin(local_invocation_id) lid:vec3u,
+    @builtin(workgroup_id) wg:vec3u,
+) {
+    let dims=vec2i(textureDimensions(fresh));
+    let size=vec2f(dims);
+    let last=dims-vec2i(1);
+    let origin=vec2i(wg.xy*8u)-vec2i(1);
+    let li=lid.y*8u+lid.x;
+    for(var idx=li;idx<100u;idx+=64u) {
+        let ty=i32(idx/10u);
+        let tx=i32(idx%10u);
+        let q=clamp(origin+vec2i(tx,ty),vec2i(0),last);
+        let raw=textureLoad(fresh,q,0);
+        tile_c[idx]=vec4f(squash(clamp(raw.rgb,vec3f(0.),vec3f(64.))),raw.a);
+        tile_z[idx]=textureLoad(depth,q,0);
+        tile_s[idx]=textureLoad(stride,q,0).xy;
+    }
+    if li==0u {
+        // Every sample sits this far from its own pixel's centre.
+        let shift=f.jitter.xy*size*vec2f(-.5,.5);
+        for(var k=0;k<3;k++) {
+            let dx=f32(k-1)+shift.x;
+            let dy=f32(k-1)+shift.y;
+            // Tighter reconstruction keeps cutlery, railings and distant masonry crisp
+            // without aliasing thin edges in motion.
+            wx[k]=exp(-2.75*dx*dx);
+            wy[k]=exp(-2.75*dy*dy);
+        }
+    }
+    workgroupBarrier();
+
+    let px=vec2i(gid.xy);
+    if any(px>=dims) {return;}
+
+    let lx=i32(lid.x)+1;
+    let ly=i32(lid.y)+1;
     var sum=vec4f(0.);
     var total=0.;
     var mean_box=vec3f(0.);
@@ -60,43 +98,48 @@ fn recall(uv:vec2f,size:vec2f)->vec4f {
     var sq_cross=vec3f(0.);
     var open=vec2f(1.,0.);
     var front=px;
+    var front_s=vec2f(9.,0.);
     var nearest=2.;
     var farthest=0.;
     var fast_trip=vec2f(0.);
     var fast_len2=-1.;
     var fast_z=2.;
-    for(var i=0;i<9;i++) {
-        let o=vec2i(i%3,i/3)-1;
-        let q=clamp(px+o,vec2i(0),last);
-        let raw=textureLoad(fresh,q,0);
-        let c=squash(clamp(raw.rgb,vec3f(0.),vec3f(64.)));
-        let d=vec2f(o)+shift;
-        // Tighter reconstruction keeps cutlery, railings and distant masonry crisp
-        // without aliasing thin edges in motion.
-        let w=exp(-2.75*dot(d,d));
-        sum+=vec4f(c,raw.a)*w;
-        total+=w;
-        mean_box+=c;
-        sq_box+=c*c;
-        let z=textureLoad(depth,q,0);
-        if z<nearest {nearest=z; front=q;}
-        if z>farthest {farthest=z;}
-        if o.x==0 || o.y==0 {
-            mean_cross+=c;
-            sq_cross+=c*c;
-            // Longest-motion dilation on the 5-tap cross kills trails on hands and hair.
-            let s=textureLoad(stride,q,0).xy;
-            if s.x<4. {
-                let l2=dot(s,s);
-                if l2>fast_len2 {fast_len2=l2; fast_trip=s; fast_z=z;}
+    for(var oy=-1;oy<=1;oy++) {
+        let wy_o=wy[oy+1];
+        let row=(ly+oy)*10;
+        for(var ox=-1;ox<=1;ox++) {
+            let tidx=row+(lx+ox);
+            let tap=tile_c[tidx];
+            let c=tap.rgb;
+            let w=wx[ox+1]*wy_o;
+            sum+=tap*w;
+            total+=w;
+            mean_box+=c;
+            sq_box+=c*c;
+            let z=tile_z[tidx];
+            if z<nearest {
+                nearest=z;
+                front=clamp(px+vec2i(ox,oy),vec2i(0),last);
+                front_s=tile_s[tidx];
             }
+            if z>farthest {farthest=z;}
+            if ox==0 || oy==0 {
+                mean_cross+=c;
+                sq_cross+=c*c;
+                // Longest-motion dilation on the 5-tap cross kills trails on hands and hair.
+                let s=tile_s[tidx];
+                if s.x<4. {
+                    let l2=dot(s,s);
+                    if l2>fast_len2 {fast_len2=l2; fast_trip=s; fast_z=z;}
+                }
+            }
+            open=vec2f(min(open.x,tap.a),max(open.y,tap.a));
         }
-        open=vec2f(min(open.x,raw.a),max(open.y,raw.a));
     }
     let now=sum/total;
     // Follow the nearest surface in the neighbourhood, so an outline moves
     // with the body in front and not with the wall behind it.
-    var trip=textureLoad(stride,front,0).xy;
+    var trip=front_s;
     var dynamic=trip.x<4.;
     if !dynamic {
         let ndc=(vec2f(front)+.5)/size*vec2f(2.,-2.)+vec2f(-1.,1.);
@@ -108,9 +151,13 @@ fn recall(uv:vec2f,size:vec2f)->vec4f {
         trip=fast_trip;
         dynamic=true;
     }
-    let back=v.uv-trip;
+    let uv=(vec2f(px)+.5)/size;
+    let back=uv-trip;
     if f.jitter.z>=1. || any(back<vec2f(0.)) || any(back>vec2f(1.)) {
-        return vec4f(stretch(now.xyz),now.w);
+        let fresh_out=vec4f(stretch(now.xyz),now.w);
+        textureStore(out_hdr,px,fresh_out);
+        textureStore(out_settled,px,fresh_out);
+        return;
     }
     mean_box/=9.;
     mean_cross/=5.;
@@ -122,10 +169,12 @@ fn recall(uv:vec2f,size:vec2f)->vec4f {
     let speed=length(trip*size);
     // Near the border Catmull-Rom taps clamp and ring; fall back to bilinear.
     let border=vec2f(1.5)/size;
-    let old=select(
-        recall(back,size),
-        textureSampleLevel(settled,bilinear,back,0.),
-        any(back<border) || any(back>vec2f(1.)-border));
+    var old:vec4f;
+    if any(back<border) || any(back>vec2f(1.)-border) {
+        old=textureSampleLevel(settled,bilinear,back,0.);
+    } else {
+        old=recall(back,size);
+    }
     let past=squash(old.rgb);
     let lens=vec2f(f.inv[2].w,f.inv[3].w);
     let inv_near=lens.x*nearest+lens.y;
@@ -151,6 +200,8 @@ fn recall(uv:vec2f,size:vec2f)->vec4f {
     let spike=smoothstep(.50,.78,max(now.x,kept.x))*smoothstep(.05,.24,abs(now.x-kept.x))*(1.-reject);
     let base_blend=mix(.022,.11,saturate(speed*.14))*calm*(1.-.55*spike);
     let blend=max(f.jitter.z,mix(base_blend,select(.36,.52,dynamic),reject));
-    return vec4f(stretch(mix(kept,now.xyz,blend)),
+    let settled_out=vec4f(stretch(mix(kept,now.xyz,blend)),
         mix(clamp(old.a,open.x,open.y),now.w,blend));
+    textureStore(out_hdr,px,settled_out);
+    textureStore(out_settled,px,settled_out);
 }

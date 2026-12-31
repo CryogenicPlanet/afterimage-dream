@@ -280,7 +280,7 @@ impl Game {
         accept: impl Fn(Vec2) -> bool,
         prefer: impl Fn(Vec2) -> f32,
     ) -> Option<Vec2> {
-        let start = self.people[id].pos;
+        let start = self.party.route_origin(id).unwrap_or(self.people[id].pos);
         let mut best = None;
         let mut score = -1.;
         for k in 0..42 {
@@ -930,7 +930,7 @@ impl Game {
         if distance < a.intent.best - 0.038 {
             a.intent.best = distance;
             a.intent.stalled = 0.;
-        } else if round > 0.5 {
+        } else if round > 0.5 || bias != 0 || winning == f32::NEG_INFINITY {
             a.intent.stalled += DT;
         }
         if a.intent.stalled < 0.56 || clock < a.intent.retry {
@@ -1027,8 +1027,8 @@ impl Game {
 }
 
 impl Game {
-    /// Passers-by yield to a guest trying to get to the stage. Validate the
-    /// short side step against the room, other guests and their reservations.
+    /// Passers-by yield to a guest trying to get to the stage, and to the
+    /// player walking past.
     pub fn give_way(&mut self) {
         if !self.step_no.is_multiple_of(9) {
             return;
@@ -1053,65 +1053,97 @@ impl Game {
             }
             let from = walker.pos;
             let forward = (waypoint - from).normalize_or_zero();
-            let end = walker.route[0];
-            let dir = forward.perp();
-            for j in 0..CAST {
-                let b = &self.people[j];
-                if i == j
-                    || !self.alive(j)
-                    || b.frozen()
-                    || b.hunter.is_some()
-                    || self.unrest.looks(j, now)
-                    || !b.route.is_empty()
-                    || b.seated > 0.
-                    || self.party.is_waiter(j)
-                    || self.at_chat(j)
-                    || self.director.owns(j)
-                    || self.director.waiting_in_dark(j, now)
-                    || self.set.working(j)
-                    || b.directed > now
-                    || b.follow.is_some()
+            self.clear_the_way(Some(i), from, forward, walker.route[0], 1.61);
+        }
+        let speed = self.velocity.length();
+        if speed > 0.8 && self.excursion.is_none() {
+            let (from, forward) = (self.camera.p, self.velocity / speed);
+            let reach = (0.9 * speed).max(1.6);
+            self.clear_the_way(None, from, forward, from + forward * 4., reach);
+        }
+    }
+
+    /// Whoever stands idle in a walker's path takes a short step aside,
+    /// checked against the room, other guests and their reservations.
+    fn clear_the_way(
+        &mut self,
+        walker: Option<usize>,
+        from: Vec2,
+        forward: Vec2,
+        end: Vec2,
+        reach: f32,
+    ) {
+        let now = self.time();
+        let dir = forward.perp();
+        for j in 0..CAST {
+            let b = &self.people[j];
+            if walker == Some(j)
+                || !self.alive(j)
+                || b.frozen()
+                || b.hunter.is_some()
+                || self.unrest.looks(j, now)
+                || !b.route.is_empty()
+                || b.seated > 0.
+                || (self.party.is_waiter(j) && !walker.is_some_and(|w| self.director.owns(w)))
+                || self.at_chat(j)
+                || self.director.owns(j)
+                || self.director.waiting_in_dark(j, now)
+                || self.set.working(j)
+                || b.directed > now
+                || b.follow.is_some()
+            {
+                continue;
+            }
+            let pos = b.pos;
+            let delta = pos - from;
+            let side = delta.dot(dir);
+            let room = walker.map_or(clearance(j), |i| separation(i, j)) + 0.14;
+            if !(0.04..reach).contains(&delta.dot(forward)) || side.abs() > room {
+                continue;
+            }
+            // Someone the player walks straight up to waits to be spoken to.
+            // Nobody waits for a runner, and nobody moves for what they
+            // cannot see.
+            let step = if walker.is_some() {
+                1.
+            } else if (side.abs() < 0.2 && self.velocity.length() < 3.)
+                || heading(b.yaw).dot(delta) > 0.2
+                || (b.floor - self.feet).abs() > 0.8
+                || !self.sight_of_player(j)
+            {
+                continue;
+            } else {
+                (room - side.abs() + 0.16).max(0.4)
+            };
+            let right = if side < 0. { -dir } else { dir } * step;
+            let destinations = [
+                right,
+                -right,
+                right * 1.3 + forward * 0.5,
+                -right * 1.3 + forward * 0.5,
+                forward * 1.25,
+            ];
+            for offset in destinations {
+                let q = pos + offset;
+                if q.distance(end) < room - 0.02
+                    || q.distance(self.camera.p) < clearance(j) + 0.12
+                    || !self.shot_clear(q)
+                    || !self.nav.straight(pos, q)
+                    || self.people.iter().enumerate().any(|(k, a)| {
+                        self.alive(k)
+                            && k != j
+                            && (a.pos.distance(q) < 0.75
+                                || a.route.first().is_some_and(|p| p.distance(q) < 0.76))
+                    })
                 {
                     continue;
                 }
-                let pos = b.pos;
-                let delta = pos - from;
-                let side = delta.dot(dir);
-                if !(0.04..1.61).contains(&delta.dot(forward))
-                    || side.abs() > separation(i, j) + 0.14
-                {
-                    continue;
-                }
-                let right = if side < 0. { -dir } else { dir };
-                let destinations = [
-                    right,
-                    -right,
-                    right * 1.3 + forward * 0.5,
-                    -right * 1.3 + forward * 0.5,
-                    forward * 1.25,
-                ];
-                for offset in destinations {
-                    let q = pos + offset;
-                    if q.distance(end) < separation(i, j) + 0.12
-                        || q.distance(self.camera.p) < clearance(j) + 0.12
-                        || !self.shot_clear(q)
-                        || !self.nav.straight(pos, q)
-                        || self.people.iter().enumerate().any(|(k, a)| {
-                            self.alive(k)
-                                && k != j
-                                && (a.pos.distance(q) < 0.75
-                                    || a.route.first().is_some_and(|p| p.distance(q) < 0.76))
-                        })
-                    {
-                        continue;
-                    }
-                    let b = &mut self.people[j];
-                    b.route.push(q);
-                    b.next = b.next.max(now + 1.4);
-                    b.intent.cancel();
-                    b.intent.face = Some(from);
-                    break;
-                }
+                let b = &mut self.people[j];
+                b.route.push(q);
+                b.next = b.next.max(now + 1.4);
+                b.intent.cancel();
+                b.intent.face = Some(from);
+                break;
             }
         }
     }

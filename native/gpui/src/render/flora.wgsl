@@ -108,14 +108,41 @@ fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec
     let bump=relief_normal(normal,dx,dy,vec2f(dpdx(height),dpdy(height)));
     // The flame lights the wall from inside. It reddens as the wax thickens.
     let depth=1.-saturate(v.uv.y);
-    let flame=select(0.,1.,v.params.z>.05)*
+    let flame=select(0.,1.,v.params.z>.05 && !snuffed(v.p))*
         (vec3f(1.45,.66,.21)*exp(-depth*vec3f(7.,9.5,14.))+vec3f(.16,.05,.012)*exp(-depth*2.6));
     let through=wax.pigment*(flame+.42*light_behind(v.p,bump,outside)*vec3f(1.,.82,.60));
     let rough=select(clamp(v.params.x+wax.rough-.46,.08,.98),v.params.x,liquid);
     return Living(wax.pigment*.82,bump,rough,0.,through,1.,0.);
 }
+// A full flute is a lens. It turns the room upside down and stains it gold.
+// Strings of beads climb the inside of the glass and grow as they rise.
+fn champagne_surface(v:Varying,normal:vec3f,outside:bool)->Living {
+    let reach=f.eye_time.xyz-v.p;
+    let view=normalize(reach);
+    let n=select(-normal,normal,dot(normal,view)>=0.);
+    let within=refract(-view,n,1./1.34);
+    let beyond=normalize(2.*dot(within,-view)*within+view);
+    let there=energy(volume_uv(v.p+beyond*.9)).rgb+energy(volume_uv(v.p+beyond*2.8)).rgb;
+    let depth=max(-dot(within,n),0.);
+    let gold=exp(-depth*vec3f(.10,.46,1.75))*mix(.38,1.,smoothstep(.62,.97,depth));
+    // Lamps behind the glass gather low in the bowl, where the lens is strongest.
+    let gather=light_behind(v.p,n,outside)*pow(depth,6.)*.22;
+    let lane=v.uv.x*24.;
+    let luck=fract(sin(floor(lane)*vec2f(127.1,311.7))*43758.55);
+    let pitch=.0052+.006*luck.y;
+    let climb=(v.local.y-f.eye_time.w*(.024+.026*luck.x))/pitch+luck.y;
+    let at=vec2f((fract(lane)-.3-.4*luck.x)*.0065,(fract(climb)-.5)*pitch);
+    let size=.00026+.0045*max(v.local.y-.066,0.);
+    let pixel=.0009*length(reach);
+    let bead=(1.-smoothstep(size-.5*pixel,size+.5*pixel,length(at)))*min(1.,size*size/(pixel*pixel*.3))*step(.35,luck.x);
+    // Foam clings in a thin ring where the drink meets the wall.
+    let foam=.35*smoothstep(.8,1.,v.uv.y);
+    let light=(there*.125*f.weather.x+gather)*gold+light_behind(v.p,n,outside)*(.30*bead+foam)*vec3f(1.,.9,.68);
+    return Living(vec3f(.05,.035,.012),normal,.06,0.,light,1.,0.);
+}
 // Red wine is nearly black in the bowl. V is 1 where it thins to ruby.
 fn claret_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
+    if base.g>.3 {return champagne_surface(v,normal,outside);}
     let thick=pow(max(1.-saturate(v.uv.y),1e-6),1.6);
     let ruby=exp(-thick*vec3f(1.5,7.5,6.));
     let glow=light_behind(v.p,normal,outside)*vec3f(1.25,.16,.20)*ruby;

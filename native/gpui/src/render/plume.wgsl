@@ -615,8 +615,7 @@ fn plumePixel(v: Varying, style: u32, dp: vec3f, dq: vec3f) -> vec4f {
         return vec4f((rock * light * (0.24 + 0.76 * f.weather.x) + glow) * grit, 1.);
     }
     if style == 188u {
-        // Blazing incandescent spark streak: white-hot leading head cooling to
-        // fiery orange-crimson tail along the shutter exposure.
+        // A spark drawn along the shutter exposure, from a hot head to a dull red tail.
         let x = v.uv.x;
         let y = q.y / (0.38 + 0.62 * x);
         let core_line = exp2(-9.5 * y * y);
@@ -624,8 +623,9 @@ fn plumePixel(v: Varying, style: u32, dp: vec3f, dq: vec3f) -> vec4f {
         let tail = smoothstep(0.0, 0.68, x) * (1. - smoothstep(0.84, 1.0, x));
         let head = smoothstep(0.68, 0.96, x) * (1. - smoothstep(0.95, 1.0, x));
         let life_cool = saturate(1. - v.tint.z);
-        let temp = saturate(0.26 + 0.48 * x * life_cool + 0.32 * core_line * (0.4 + 0.6 * heat) + 0.22 * head);
-        let color = fire_blackbody(temp) * (0.95 + 0.65 * core_line + 0.55 * head);
+        // Steel burns yellow-orange. Only the leading tip is hot enough to go white.
+        let temp = saturate(0.24 + 0.34 * x * life_cool + 0.18 * core_line * (0.4 + 0.6 * heat) + 0.24 * head);
+        let color = fire_blackbody(temp) * (1.7 + 1.2 * core_line + 0.9 * head);
         let alpha = tail * (0.78 * core_line + 0.22 * halo) * v.tint.a;
         return vec4f(color, saturate(alpha));
     }

@@ -7,7 +7,7 @@ use crate::{
     stage::{Camera, LightPoint},
 };
 use dream_scenery::vista::{Site, Vista};
-use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
+use glam::{Vec3, Vec3Swizzles, vec2, vec3};
 use std::f32::consts::TAU;
 
 // Snowfall rate, settled snow, wetness, gusts, lightning and a cold front are
@@ -63,34 +63,6 @@ impl Snowpack {
             c.age += dt;
             if c.age > 3.8 {
                 self.contact = None
-            }
-        }
-    }
-
-    /// Record outdoor shoe impressions into settled snow for the player and
-    /// living grounded guests. Footprints persist and gradually refill as snow falls.
-    pub fn record_footprints(
-        &mut self,
-        player: Option<(Vec2, f32)>,
-        guests: impl IntoIterator<Item = (Vec2, f32, bool)>,
-    ) {
-        if self.cover <= 0.08 {
-            return;
-        }
-        let Some(shelter) = self.shelter.as_ref() else {
-            return;
-        };
-        if let Some((pos, yaw)) = player {
-            self.state.record_step(0, pos, yaw, self.cover, shelter);
-        } else {
-            self.state.reset_track(0);
-        }
-        for (i, (pos, yaw, active)) in guests.into_iter().enumerate() {
-            if active {
-                self.state
-                    .record_step(i + 1, pos, yaw, self.cover, shelter);
-            } else {
-                self.state.reset_track(i + 1);
             }
         }
     }

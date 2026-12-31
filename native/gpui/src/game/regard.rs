@@ -62,8 +62,8 @@ impl Game {
                 .map(|i| (i, gap(self.people[i].cloth())))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             // The player's own shins report the same way.
-            let Some((i, _)) = nearest
-                .filter(|&(_, d)| d < 0.75 && d < self.camera.p.distance(hit.pos.xz()))
+            let Some((i, _)) =
+                nearest.filter(|&(_, d)| d < 0.75 && d < self.camera.p.distance(hit.pos.xz()))
             else {
                 continue;
             };
@@ -91,6 +91,7 @@ impl Game {
                 continue;
             }
             let shove = (0.35 + 0.06 * hit.impulse).min(1.9);
+            self.turn_to_the_hurt(i, 2.4 + 0.2 * hit.impulse);
             self.catch_balance(i, hit.pos, push * shove);
             if thrown {
                 let what = self
@@ -111,6 +112,90 @@ impl Game {
                 }
                 let line = self.observe(facts, true, true).0;
                 self.record("In hand", &line);
+            }
+        }
+    }
+
+    /// A shoulder at a run moves people, from whichever side it comes, and
+    /// costs the runner most of their speed.
+    pub(super) fn barge(&mut self) {
+        let now = self.time();
+        if self.excursion.is_some() || self.velocity.length() < 1.8 {
+            return;
+        }
+        for i in 0..CAST {
+            let a = &self.people[i];
+            let gap = a.pos - self.camera.p;
+            let d = gap.length().max(0.01);
+            let closing = self.velocity.dot(gap / d) - a.motion.speed * heading(a.yaw).dot(gap / d);
+            if d > self.personal_space(i) + 0.07
+                || closing < 1.8
+                || now < a.regard.numb
+                || !self.alive(i)
+                || a.frozen()
+                || a.hunter.is_some()
+                || (a.floor - self.feet).abs() > 0.8
+            {
+                continue;
+            }
+            let hard = closing > 3.4;
+            let touch = xz(a.pos - gap / d * 0.2, a.floor + 1.3);
+            let r = &mut self.people[i].regard;
+            r.numb = now + 1.1;
+            r.meet = [now + 0.12, now + if hard { 2.6 } else { 1.4 }];
+            r.rested = r.meet[1] + 2.;
+            r.greeted = true;
+            r.crowded = -3.;
+            if hard {
+                self.turn_to_the_hurt(i, 3.6);
+            }
+            self.catch_balance(i, touch, xz(gap / d * (0.3 * closing).min(1.7), 0.));
+            if !self.occupied(i) {
+                let n = &mut self.people[i].notice;
+                n.glance = Some(self.camera.p);
+                n.glance_until = n.glance_until.max(now + if hard { 2.4 } else { 1.2 });
+            }
+            self.velocity -= gap / d * (0.65 * closing);
+        }
+    }
+
+    /// People near a knock jump, and look at whoever took it. A husband or a
+    /// wife goes to them.
+    fn turn_to_the_hurt(&mut self, who: usize, reach: f32) {
+        let now = self.time();
+        self.startle_beside(who, reach);
+        let at = self.people[who].pos;
+        for i in 0..CAST {
+            let d = self.people[i].pos.distance(at);
+            let spouse = who < 2 && i == 1 - who;
+            let noticed = self.people[i].reaction.is_some_and(|r| r.who == Some(who));
+            if i == who || !noticed || self.occupied(i) {
+                continue;
+            }
+            let until = now + 1.1 + 1.6 * hash(self.dream.seed as usize + i * 59);
+            let n = &mut self.people[i].notice;
+            n.glance = Some(at);
+            n.glance_until = n.glance_until.max(until);
+            if spouse && d > 1.15 {
+                let from = self.people[i].pos;
+                let beside = at + (from - at).normalize_or_zero() * 1.02;
+                if let Some(goal) =
+                    self.landing_where(i, beside, 0.12, |q| self.nav.straight(from, q))
+                {
+                    self.people[i].direct(vec![goal], "Making sure they are all right", now + 3.4);
+                }
+            }
+        }
+    }
+
+    /// Water comes down over their shoes, or gets up off the table beside them.
+    pub(crate) fn step_back_from(&mut self, at: Vec3) {
+        for i in 0..CAST {
+            let gap = self.people[i].pos - at.xz();
+            let d = gap.length();
+            if d < 2.4 && (self.people[i].floor - at.y).abs() < 0.5 {
+                let back = gap.normalize_or(-heading(self.people[i].yaw));
+                self.catch_balance(i, at, xz(back * (2.2 - 0.6 * d), 0.));
             }
         }
     }
@@ -154,7 +239,9 @@ impl Game {
                     q.distance(self.camera.p) > d + 0.25 && self.nav.straight(from, q)
                 })
             {
+                // Backwards, without turning their back on you.
                 self.people[i].direct(vec![goal], "Making room", now + 1.6);
+                self.people[i].notice.shock = Some((self.camera.p, now + 1.2));
             }
         }
 

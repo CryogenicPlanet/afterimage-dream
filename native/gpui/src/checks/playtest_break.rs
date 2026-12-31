@@ -332,8 +332,13 @@ fn guests_never_clip_walls_sink_float_or_vibrate_across_seeds() {
                     continue;
                 }
                 let p = g.people[i].pos;
+                let clear = if g.party.is_chair_seated(i) {
+                    g.party.seated_clear_in(i, &g.hotel, &g.nav, p)
+                } else {
+                    g.nav.player(p, 0.)
+                };
                 assert!(
-                    g.nav.player(p, 0.),
+                    clear,
                     "seed {seed} tick {tick}: guest {i} inside wall/solid at {p:?}"
                 );
                 let step = p - before[i];
