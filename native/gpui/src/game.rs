@@ -1516,6 +1516,7 @@ impl Game {
                             resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
                         }));
             a.gait += (move_weight - a.gait) * (DT * 13.);
+            a.pump_arms(i);
             a.social += ((social as i32) as f32 - a.social) * (DT * 4.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
             a.dance += ((a.solo && !walking) as i32 as f32 - a.dance) * (DT * 9.);

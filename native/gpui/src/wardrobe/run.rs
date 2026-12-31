@@ -1,6 +1,7 @@
 //! A run is not a quick walk. The body leans into it, the elbows close, and
 //! both feet leave the ground between one step and the next.
 use super::{Motion, Rig, model_id, smooth};
+use crate::game::DT;
 use glam::{Quat, Vec3, vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -20,8 +21,18 @@ pub(crate) fn stretch(id: usize, speed: f32) -> f32 {
 /// over it at most, in lengths of the leg.
 const CONTACT: f32 = 0.36;
 const REACH: f32 = 0.93;
+/// Shoulder to wrist, on both sides.
+const ARMS: [usize; 6] = [6, 7, 8, 16, 17, 18];
 /// Where in the walk clip the left foot lands, for a woman and for a man.
 const LANDS: [f32; 2] = [0.22, 0.66];
+
+impl Motion {
+    /// People break into a run within a step or two. Their arms take longer.
+    pub(crate) fn pump_arms(&mut self, id: usize) {
+        let run = share(id, self.speed) * self.gait;
+        self.pump += (run - self.pump).clamp(-2.5 * DT, 2.5 * DT);
+    }
+}
 
 impl Rig<'_> {
     /// `cycle` is the phase of the walk clip it takes over from, `length` the
@@ -29,7 +40,7 @@ impl Rig<'_> {
     pub(super) fn run(&mut self, id: usize, m: &Motion, cycle: f32, length: f32, rise: f32) {
         let bank = id % 2;
         let weight = share(id, m.speed) * m.gait;
-        if weight <= 0. {
+        if weight <= 0. && m.pump <= 0. {
             return;
         }
         let walk = self.local;
@@ -80,18 +91,12 @@ impl Rig<'_> {
             let arm = [16, 6][k];
             let out = [-1., 1.][k];
             let swing = (TAU * (u - 0.04)).cos();
-            let forearm = self.rest[arm + 2] - self.rest[arm + 1];
-            self.chain(
-                arm,
-                forearm,
-                vec3(
-                    -0.035 * out * (1. + swing),
-                    -0.20 + 0.10 * swing,
-                    0.17 + 0.17 * swing,
-                ),
-                vec3(0.45 * out, -0.55, -1.),
+            let hand = vec3(
+                -0.035 * out * (1. + swing),
+                -0.20 + 0.10 * swing,
+                0.17 + 0.17 * swing,
             );
-            self.local[arm + 2] = Quat::IDENTITY;
+            self.pump(arm, hand, vec3(0.45 * out, -0.55, -1.), m.pump);
         }
         // Shoulders turn against the hips, and the eyes stay level.
         let twist = 0.13 * (TAU * (cycle - LANDS[bank])).cos();
@@ -99,9 +104,33 @@ impl Rig<'_> {
             *joint *= Quat::from_rotation_y(-twist / 3.) * Quat::from_rotation_x(0.05);
         }
         self.local[25] *= Quat::from_rotation_y(0.7 * twist) * Quat::from_rotation_x(-0.15);
-        for (joint, before) in self.local.iter_mut().zip(walk) {
-            *joint = before.slerp(*joint, weight);
+        for (j, (joint, before)) in self.local.iter_mut().zip(walk).enumerate() {
+            if !ARMS.contains(&j) {
+                *joint = before.slerp(*joint, weight);
+            }
         }
+    }
+
+    /// Bring a hand this much of the way from the walk to `hand`. Each bone
+    /// turns on from where the walk has it. A blend of two whole rotations
+    /// would flip to the other side wherever they lie half a turn apart.
+    fn pump(&mut self, arm: usize, hand: Vec3, elbow: Vec3, weight: f32) {
+        let upper = self.local[arm];
+        let lower = upper * self.local[arm + 1];
+        let first = upper * (self.rest[arm + 1] - self.rest[arm]);
+        let second = lower * (self.rest[arm + 2] - self.rest[arm + 1]);
+        let (a, b) = (first.length(), second.length());
+        let hand = (first + second).lerp(hand, weight);
+        let pole = (first / a).lerp(elbow.normalize(), weight);
+        let (elbow, hand) = Self::bend(a, b, hand, pole);
+        let turn = |from: Vec3, to: Vec3| {
+            Quat::from_rotation_arc(from.normalize(), to.try_normalize().unwrap_or(Vec3::NEG_Y))
+        };
+        let upper = turn(first, elbow) * upper;
+        let lower = turn(second, hand - elbow) * lower;
+        self.local[arm] = upper;
+        self.local[arm + 1] = upper.inverse() * lower;
+        self.local[arm + 2] = self.local[arm + 2].slerp(Quat::IDENTITY, weight);
     }
 }
 
@@ -109,6 +138,40 @@ impl Rig<'_> {
 mod tests {
     use super::*;
     use crate::{data::Resources, wardrobe::Wardrobe};
+
+    #[test]
+    fn arms_take_up_a_run_and_leave_it_without_a_whip() {
+        let cast = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
+        for id in 0..16 {
+            let joints = &cast.actors()[id].joints;
+            let mut m = Motion {
+                speed: 1.2,
+                gait: 1.,
+                ..Default::default()
+            };
+            let mut last: Option<[Vec3; 2]> = None;
+            for tick in 0..150 {
+                // As hard as anybody in the crowd starts, and stops again.
+                m.speed = (m.speed + if tick < 100 { 0.09 } else { -0.18 }).clamp(1.2, 4.);
+                m.pos.y += m.speed * DT;
+                m.travel += m.speed * DT / stretch(id, m.speed);
+                m.pump_arms(id);
+                let pose = cast.sample(id, &m, 1.3, Default::default());
+                let chest = pose.bones[4].inverse();
+                let hands = [8, 18]
+                    .map(|j| chest.transform_point3(pose.bones[j].transform_point3(joints[j])));
+                if let Some(last) = last.replace(hands) {
+                    for (a, b) in hands.iter().zip(last) {
+                        let v = a.distance(b) / DT;
+                        assert!(v < 4.2, "guest {id} at {}: a hand at {v} m/s", m.speed);
+                    }
+                }
+                if tick == 99 {
+                    assert_eq!(m.pump, share(id, 4.), "guest {id}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_runner_leaves_the_ground_and_never_slides_on_it() {
@@ -125,7 +188,7 @@ mod tests {
                 let (mut last, mut aloft, mut low) = (None, 0, f32::MAX);
                 const TICKS: usize = 120;
                 for _ in 0..TICKS {
-                    let step = speed * crate::game::DT;
+                    let step = speed * DT;
                     m.pos.y += step;
                     m.travel += step / stretch(id, speed);
                     let pose = cast.sample(id, &m, 1.3, Default::default());
