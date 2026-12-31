@@ -71,7 +71,7 @@ impl Hotel {
         // Light comes from the high windows, away from the warm pools below.
         self.lamp(
             m.transform_point3(vec3(0., h * 0.53, 0.36)),
-            vec3(2.49, 2.33, 5.65),
+            vec3(0.95, 1.05, 1.75),
             m.transform_vector3(vec3(0., -0.68, 0.73)),
             7.24,
             1.61,

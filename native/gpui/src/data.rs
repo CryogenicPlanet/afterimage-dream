@@ -790,6 +790,8 @@ pub struct Mood {
     pub cuts: Vec<Cut>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub breaches: Vec<crate::hotel::breach::Breach>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water: Option<crate::liquid::Wish>,
 }
 impl Mood {
     pub fn weather(&self) -> crate::environment::Shower {
@@ -823,6 +825,7 @@ impl Mood {
             removed: vec![],
             cuts: vec![],
             breaches: vec![],
+            water: None,
         }
     }
 }
@@ -1517,6 +1520,10 @@ impl Change {
         ensure!(
             w.fire == old.fire && w.fire_site == old.fire_site,
             "Use ignite or extinguish"
+        );
+        ensure!(
+            w.water.as_ref().is_none_or(crate::liquid::Wish::known),
+            "Water can only remember a guest"
         );
         ensure!(
             w.props.len() <= 60

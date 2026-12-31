@@ -289,7 +289,7 @@ fn response(light:vec3f)->vec3f {
     let l=max(l_raw,0.);
     let low=1.-smoothstep(.0,.21,l);
     // Lower the black point without tinting pale satin or blowing out faces.
-    let deep=exp2(-strength*low*(.78+.65*(1.-smoothstep(.005,.058,l))));
+    let deep=exp2(-strength*low*(.20+.16*(1.-smoothstep(.005,.058,l))));
     let high=1.+.24*strength*smoothstep(.10,.78,l);
     let scale=deep*high;
     let tone=light*scale;

@@ -10,9 +10,9 @@ use std::{
     rc::Rc,
 };
 
-pub const GOLD: Paint = Paint::new(0xd7a867, 0.29, 0.84, 0., 0.);
-pub const BRONZE: Paint = Paint::new(0x9f6944, 0.31, 0.7, 0., 0.);
-pub const TIMBER: Paint = Paint::new(0x482733, 0.52, 0.08, 0., 2.);
+pub const GOLD: Paint = Paint::new(0xd7a867, 0.29, 0.84, 0., 18.);
+pub const BRONZE: Paint = Paint::new(0x9f6944, 0.31, 0.7, 0., 18.);
+pub const TIMBER: Paint = Paint::new(0x6b3a2c, 0.40, 0., 0., 13.);
 pub const IVORY: Paint = Paint::new(0xffedd2, 0.48, 0., 0., 0.);
 pub const BULB: Paint = Paint::new(0xffc577, 0.21, 0.1, 3.6, 4.);
 pub const FIRE: Paint = Paint::new(0xffae41, 0.21, 0., 4.6, 10.);
@@ -64,6 +64,7 @@ pub enum Shape {
     Ferrule,
     Baluster,
     Flute(bool),
+    Joinery(crate::moulding::Moulding),
     Dragon(crate::dragon::Section),
     Recipe(&'static str, u32, u32, bool),
     Setting(dream_scenery::TablePart, bool),
@@ -441,6 +442,40 @@ impl Mesh {
             }
         }
     }
+    /// Join the faces of a box along its edges and corners. These triangles
+    /// have no area until building() draws each face in from its edges.
+    fn arrises(&mut self) {
+        for v in &mut self.vertices {
+            v.params[2] = -1.;
+        }
+        let same = |p: Vec3| {
+            let at = |v: &Vertex| Vec3::from_array(v.position);
+            (0..24u32)
+                .filter(|&i| at(&self.vertices[i as usize]) == p)
+                .collect::<Vec<_>>()
+        };
+        let mut seams = vec![];
+        for i in 0..8 {
+            let sign = |bit: usize| if i >> bit & 1 == 0 { -0.5 } else { 0.5 };
+            let corner = same(vec3(sign(0), sign(1), sign(2)));
+            seams.extend_from_slice(&corner);
+            for axis in 0..3 {
+                let mut end = vec3(sign(0), sign(1), sign(2));
+                if end[axis] > 0. {
+                    continue;
+                }
+                end[axis] = 0.5;
+                let far = same(end);
+                // Vertices at both ends list the faces in the same order.
+                let shared: Vec<_> = (0..3)
+                    .filter(|&k| self.vertices[corner[k] as usize].normal[axis] == 0.)
+                    .collect();
+                let [a, b] = [shared[0], shared[1]];
+                seams.extend_from_slice(&[corner[a], corner[b], far[a], corner[b], far[b], far[a]]);
+            }
+        }
+        self.indices.extend(seams);
+    }
     fn turn(&mut self, sides: u32, profile: &[(f32, f32)]) {
         for pair in profile.windows(2) {
             let [(r, h), (r2, h2)] = [pair[0], pair[1]];
@@ -480,6 +515,7 @@ impl Mesh {
         let mut s = Self::default();
         match key {
             Shape::Dragon(part) => return crate::dragon::mesh(part),
+            Shape::Joinery(part) => return part.mesh(),
             Shape::Filigree => {
                 // Paired gold wires form four loops on each side of the glass.
                 // The openwork and its cross section are shared by every edge.
@@ -623,6 +659,9 @@ impl Mesh {
                         grid.dot(v.abs()) as u32,
                         |x, y| (n * 0.5 + u * (x - 0.5) + v * (y - 0.5), n),
                     );
+                }
+                if key == Shape::Block {
+                    s.arrises();
                 }
             }
             Shape::Cylinder | Shape::Cone => {

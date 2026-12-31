@@ -6,6 +6,7 @@ use crate::{
 use wgpu::*;
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+pub const STRIDE: TextureFormat = TextureFormat::Rgba16Float;
 pub const VALLEY_DEPTH: TextureFormat = TextureFormat::Depth16Unorm;
 pub const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 
@@ -41,16 +42,24 @@ pub struct Pipelines {
     pub opaque: [RenderPipeline; 2],
     pub landscape: RenderPipeline,
     pub open_landscape: RenderPipeline,
+    pub town_front: [RenderPipeline; 2],
+    pub town_trim: [RenderPipeline; 2],
+    pub town_pierced: RenderPipeline,
     pub covered: [RenderPipeline; 2],
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
     pub room_depth: RenderPipeline,
     pub skin_depth: RenderPipeline,
+    pub skin_stride: RenderPipeline,
+    pub gloss: RenderPipeline,
+    pub temporal: BindGroupLayout,
+    pub settle: RenderPipeline,
     pub clipped: [RenderPipeline; 2],
     pub core_clipped: [RenderPipeline; 2],
     pub core_clipped_wall: [RenderPipeline; 2],
     pub threshold: RenderPipeline,
     pub skin: [RenderPipeline; 2],
+    pub wisps: [RenderPipeline; 2],
     pub alpha: [RenderPipeline; 2],
     pub core_alpha: [RenderPipeline; 2],
     pub optical_alpha: [RenderPipeline; 2],
@@ -64,6 +73,7 @@ pub struct Pipelines {
     pub mip: BindGroupLayout,
     pub downsample: RenderPipeline,
     pub starburst: RenderPipeline,
+    pub meter: RenderPipeline,
     pub linked_air: RenderPipeline,
     pub air: BindGroupLayout,
     pub shade: BindGroupLayout,
@@ -76,7 +86,7 @@ pub struct Pipelines {
     pub post_hdr: RenderPipeline,
     pub ultra_rcas: RenderPipeline,
 }
-fn layout(d: &Device, name: &str, bindings: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
+pub fn layout(d: &Device, name: &str, bindings: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
     layout_from(d, name, bindings, 0)
 }
 fn layout_from(
@@ -206,6 +216,15 @@ impl Pipelines {
                 sampled,
                 (ShaderStages::FRAGMENT, storage.1),
                 uniform,
+                (
+                    ShaderStages::FRAGMENT,
+                    BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
+                sampled,
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);
@@ -223,7 +242,7 @@ impl Pipelines {
             "Negative",
             &[
                 light, sampler, uniform, uniform, volume, film_depth, light, sampled, sampled,
-                sampled, sampled,
+                sampled, sampled, sampled,
             ],
         );
         let mip = layout(d, "Mip downsample", &[sampled, sampler]);
@@ -247,11 +266,21 @@ impl Pipelines {
                 concat!(
                     include_str!("frame.wgsl"),
                     "\n",
+                    include_str!("harmonics.wgsl"),
+                    "\n",
                     include_str!("practicals.wgsl"),
                     "\n",
                     include_str!("flora.wgsl"),
                     "\n",
                     include_str!("hotel.wgsl"),
+                    "\n",
+                    include_str!("stonework.wgsl"),
+                    "\n",
+                    include_str!("joinery.wgsl"),
+                    "\n",
+                    include_str!("canvases.wgsl"),
+                    "\n",
+                    include_str!("people.wgsl"),
                     "\n",
                     include_str!("rime.wgsl"),
                     "\n",
@@ -314,8 +343,20 @@ impl Pipelines {
                 .into(),
             ),
         });
+        let resolve = d.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Temporal anti-aliasing"),
+            source: ShaderSource::Wgsl(
+                concat!(
+                    include_str!("frame.wgsl"),
+                    "\n",
+                    include_str!("temporal.wgsl")
+                )
+                .into(),
+            ),
+        });
         if let Some(e) = pollster::block_on(scope.pop()) {
             for module in [
+                &resolve,
                 &shader,
                 &with_lamps,
                 &core_shader,
@@ -344,6 +385,7 @@ impl Pipelines {
                     | "ultra_rcas"
                     | "soft"
                     | "wide"
+                    | "meter"
                     | "diffuse_glow"
                     | "diffuse_halo"
                     | "downsample"
@@ -353,15 +395,20 @@ impl Pipelines {
                     | "imprint"
                     | "diffraction"
                     | "starPixel"
+                    | "settle"
             );
-            let module = if fullscreen || vs == "ghost" {
+            let module = if fs == "settle" {
+                &resolve
+            } else if fullscreen || vs == "ghost" {
                 &grading
             } else if core {
                 &core_shader
             } else {
                 &shader
             };
-            let frag_module = if fullscreen || vs == "ghost" {
+            let frag_module = if fs == "settle" {
+                &resolve
+            } else if fullscreen || vs == "ghost" {
                 &grading
             } else if core {
                 if lamps {
@@ -382,6 +429,8 @@ impl Pipelines {
             let color_target = [Some(ColorTargetState {
                 format: if finish {
                     output
+                } else if matches!(fs, "clothStride" | "roomGloss") {
+                    STRIDE
                 } else if matches!(
                     fs,
                     "wide" | "diffuse_glow" | "diffuse_halo" | "diffraction" | "starPixel"
@@ -537,27 +586,56 @@ impl Pipelines {
             )
         };
         let landscape = || {
+            use rayon::prelude::*;
+            let outdoor: Vec<_> = [
+                "horizonPixel",
+                "openHorizonPixel",
+                "frontPixel",
+                "frontClipped",
+                "trimPixel",
+                "trimClipped",
+                "piercedPixel",
+            ]
+            .into_par_iter()
+            .map(|fs| new("building", fs, &walls, &buildings, None, true))
+            .collect();
+            <[RenderPipeline; 7]>::try_from(outdoor).unwrap()
+        };
+        let costumes = || {
             rayon::join(
-                || new("building", "horizonPixel", &walls, &buildings, None, true),
+                || lit_core("person", "clothPixel", &wardrobe, &actors, None, true),
                 || {
-                    new(
-                        "building",
-                        "openHorizonPixel",
-                        &walls,
-                        &buildings,
-                        None,
-                        true,
+                    lit_core(
+                        "person",
+                        "wispPixel",
+                        &wardrobe,
+                        &actors,
+                        Some(ALPHA_KEEP),
+                        false,
                     )
                 },
             )
         };
-        let costumes = || lit_core("person", "clothPixel", &wardrobe, &actors, None, true);
         let (
             (
                 (opaque, (covered, clipped)),
                 ((core_covered, core_wall), (core_clipped, core_clipped_wall)),
             ),
-            ((alpha, (core_alpha, optical_alpha)), (skin, (landscape, open_landscape))),
+            (
+                (alpha, (core_alpha, optical_alpha)),
+                (
+                    (skin, wisps),
+                    [
+                        landscape,
+                        open_landscape,
+                        front,
+                        front_cut,
+                        trim,
+                        trim_cut,
+                        town_pierced,
+                    ],
+                ),
+            ),
         ) = rayon::join(rooms, || {
             rayon::join(translucent, || rayon::join(costumes, landscape))
         });
@@ -583,6 +661,21 @@ impl Pipelines {
             false,
         );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
+        let gloss = new("building", "roomGloss", &walls, &buildings, None, false);
+        let skin_stride = new(
+            "personStride",
+            "clothStride",
+            &wardrobe,
+            &actors,
+            None,
+            false,
+        );
+        let temporal = layout(
+            d,
+            "Temporal history",
+            &[uniform, sampled, sampled, depth, sampled, sampler],
+        );
+        let settle = new("screen", "settle", &[Some(&temporal)], &[], None, false);
         let additive = Some(BlendState {
             color: add,
             alpha: BlendComponent {
@@ -629,6 +722,16 @@ impl Pipelines {
         let diffuse_glow = new("screen", "diffuse_glow", &[Some(&film)], &[], None, false);
         let diffuse_halo = new("screen", "diffuse_halo", &[Some(&film)], &[], None, false);
         let downsample = new("screen", "downsample", &[Some(&mip)], &[], None, false);
+        let over = BlendComponent {
+            src_factor: BlendFactor::SrcAlpha,
+            dst_factor: BlendFactor::OneMinusSrcAlpha,
+            operation: BlendOperation::Add,
+        };
+        let meter = Some(BlendState {
+            color: over,
+            alpha: over,
+        });
+        let meter = new("screen", "meter", &[Some(&film)], &[], meter, false);
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
         let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let haze = [Some(&air), Some(&shade)];
@@ -685,11 +788,18 @@ impl Pipelines {
             opaque,
             landscape,
             open_landscape,
+            town_front: [front, front_cut],
+            town_trim: [trim, trim_cut],
+            town_pierced,
             covered,
             core_covered,
             core_wall,
             room_depth,
             skin_depth,
+            skin_stride,
+            gloss,
+            temporal,
+            settle,
             clipped,
             core_clipped,
             core_clipped_wall,
@@ -699,6 +809,7 @@ impl Pipelines {
             optical_alpha,
             spillway,
             skin,
+            wisps,
             sky,
             particles,
             grains,
@@ -714,6 +825,7 @@ impl Pipelines {
             mip,
             downsample,
             starburst,
+            meter,
             linked_air,
             air,
             shade,

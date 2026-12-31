@@ -1,7 +1,7 @@
 //! Read the fitted MakeHuman wardrobe directly. The authored clips are local
 //! rotations. Navigation drives stride length and the duet shares two goals
 //! in world coordinates, solved in each dancer's shoulder space.
-use crate::data::{Gesture, heading, read_json, xz};
+use crate::data::{Gesture, read_json, xz};
 use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use dream_scenery::piano::{BENCH_Z, KEY_Y, KEY_Z, SEAT_Y, STAND_Z};
@@ -9,11 +9,16 @@ use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec3};
 use serde::Deserialize;
 use std::{fs, path::Path};
 
+pub mod cloth;
 mod fall;
 mod flinch;
 mod gaze;
+pub mod hair;
 mod palms;
+mod pivot;
+pub(crate) mod stance;
 mod strike;
+pub(crate) mod waltz;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};
 pub mod satin;
 pub const BONES: usize = 39;
@@ -167,6 +172,10 @@ pub struct Motion {
     pub fall: f32,
     pub yaw: f32,
     pub travel: f32,
+    /// Metres a second over the floor, and the push that is changing it.
+    pub speed: f32,
+    pub push: f32,
+    pub(crate) pivot: pivot::Pivot,
     pub gait: f32,
     pub seated: f32,
     pub social: f32,
@@ -175,6 +184,8 @@ pub struct Motion {
     pub lean: f32,
     pub clasp: Vec3,
     pub look_at: Vec3,
+    /// Extra downward pitch of the head, in radians.
+    pub nod: f32,
     pub applause: f32,
     pub dance: f32,
     pub alarm: bool,
@@ -188,6 +199,8 @@ pub struct Motion {
     pub gesture: Gesture,
     pub hem_since: Option<f32>,
     pub(crate) train: Option<satin::Train>,
+    /// How far someone has settled where they stand, with nothing to do.
+    pub(crate) ease: f32,
     pub collapse: f32,
     pub(crate) strike: Option<Strike>,
     pub burn_for: f32,
@@ -248,10 +261,18 @@ pub struct Pose {
     pub held: Option<(Held, Mat4)>,
     pub body: Mat4,
 }
+#[derive(Clone, Copy)]
 enum Grasp {
     Carry(Held, f32),
     Clasp,
     Keys(f32),
+    /// An empty hand, by the way its fingers and thumb point.
+    Rest {
+        finger: Vec3,
+        thumb: Vec3,
+        pole: Vec3,
+        bend: f32,
+    },
 }
 struct Rig<'a> {
     rest: &'a [Vec3],
@@ -335,6 +356,7 @@ impl Rig<'_> {
                 - (self.rest[upper] - self.rest[upper - 1]);
             let pole = match prop {
                 Some(Grasp::Keys(_)) => vec3(sign * 0.22, -1., -0.55),
+                Some(Grasp::Rest { pole, .. }) => pole,
                 // Tuck the elbows under a camera. Reaching the face from
                 // below needs a different elbow plane to carrying luggage.
                 Some(Grasp::Carry(Held::Camera, _)) => {
@@ -361,6 +383,12 @@ impl Rig<'_> {
                         hand_frame(vec3(-sign * 0.19, -0.064, 1.), vec3(-sign, 0., 0.)),
                         0.26 + touch * 0.118,
                     ),
+                    Grasp::Rest {
+                        finger,
+                        thumb,
+                        bend,
+                        ..
+                    } => (hand_frame(finger, thumb), bend),
                     Grasp::Carry(kind, tilt) => {
                         let (inward, pitch, bend) = match kind {
                             Held::Bouquet => (0.61, 0., 0.72),
@@ -535,16 +563,8 @@ impl Wardrobe {
             time * 5.35 + id as f32 * 2.39
         };
         let step = beat * 0.5 + if first { 0. } else { std::f32::consts::PI };
-        let mut root = if pair {
-            Vec3::ZERO
-        } else {
-            idle.root().lerp(walk.root(), m.gait)
-        };
-        root.y += if pair {
-            -0.008 + 0.011 * (beat * 2.).cos()
-        } else {
-            0.009 * m.dance * (1. + (beat * 2.).sin())
-        };
+        let mut root = idle.root().lerp(walk.root(), m.gait);
+        root.y += 0.009 * m.dance * (1. + (beat * 2.).sin());
         let sit = m.seated * m.seated * (3. - 2. * m.seated);
         if sit > 0. {
             let hip = (actor.joints[27].y + actor.joints[30].y) * 0.5;
@@ -557,16 +577,19 @@ impl Wardrobe {
                 sit,
             );
         }
-        let body =
-            Mat4::from_rotation_translation(Quat::from_rotation_y(m.yaw), xz(m.pos, support))
-                * Mat4::from_rotation_translation(
-                    Quat::from_rotation_y(if pair {
-                        0.055 * step.sin()
-                    } else {
-                        0.18 * m.dance * beat.cos()
-                    }),
-                    root,
-                );
+        let stand =
+            Mat4::from_rotation_translation(Quat::from_rotation_y(m.yaw), xz(m.pos, support));
+        let mut body = stand
+            * Mat4::from_rotation_translation(
+                Quat::from_rotation_y(0.18 * m.dance * beat.cos()),
+                root,
+            );
+        let ph = id as f32 * 2.39;
+        let breath = if pair {
+            waltz::breath(&show, first)
+        } else {
+            (time * 1.8 + ph).sin()
+        };
         let mut rig = Rig {
             rest: &actor.joints,
             parents: &self.index.parents,
@@ -575,21 +598,32 @@ impl Wardrobe {
             world: [Mat4::IDENTITY; BONES],
             base: body,
         };
-        if !pair {
-            for (j, &channel) in self.channels.iter().enumerate() {
-                let mut q = idle.q(j);
-                if m.social > 0.003 {
-                    q = q.slerp(talk.q(j), m.social);
-                }
-                if m.applause > 0.003 {
-                    q = q.slerp(clap.q(j), m.applause);
-                }
-                if m.gait > 0.002 {
-                    q = q.slerp(walk.q(j), m.gait);
-                }
-                rig.local[channel] = q;
+        for (j, &channel) in self.channels.iter().enumerate() {
+            let mut q = idle.q(j);
+            if m.social > 0.003 {
+                q = q.slerp(talk.q(j), m.social);
             }
+            if m.applause > 0.003 {
+                q = q.slerp(clap.q(j), m.applause);
+            }
+            if m.gait > 0.002 {
+                q = q.slerp(walk.q(j), m.gait);
+            }
+            rig.local[channel] = q;
         }
+        rig.breathe(breath);
+        if m.ease > 0.002 {
+            rig.settle(id, time, m.ease);
+        }
+        let arms = pair.then(|| {
+            let (hold, arms) = self.waltz(first, &show, stand);
+            for (q, to) in rig.local.iter_mut().zip(hold.local) {
+                *q = q.slerp(to, arms.close);
+            }
+            rig.base = rig.base * (1. - arms.close) + hold.base * arms.close;
+            arms
+        });
+        body = rig.base;
         if sit > 0. {
             for joint in &mut rig.local {
                 *joint = joint.slerp(Quat::IDENTITY, sit);
@@ -627,27 +661,31 @@ impl Wardrobe {
             }
             rig.local[25] *= Quat::from_rotation_z(-0.037 * lean);
         }
-        let ph = id as f32 * 2.39;
-        let breath = (time * 1.8 + ph).sin();
         let sway = 0.008 * breath;
         let weight = 0.48 * (time * 0.89 + ph).sin() + 0.52 * (time * 0.476 + ph).sin();
+        let sip = if carries_flute(id) {
+            stance::sip(id, time) * m.ease * (1. - m.social)
+        } else {
+            0.
+        };
         let (nod, turn) = match m.gesture {
-            Duet => (
-                (if first { -0.13 } else { 0.115 }) + 0.024 * breath,
-                0.06 * step.sin(),
-            ),
+            Duet => (0.024 * breath, 0.),
             Camera => (0.42 * show.camera_down, 0.04 * weight),
             Pose => (0.018 * breath, 0.058 * weight),
             Key | Print | Recorder | Tickets => (0.33 + 0.045 * breath, 0.),
             Toast => (0., 0.44 * (show.clock * 0.93).sin()),
             _ => (
-                0.024 * breath + 0.045 * m.dance * beat.sin(),
+                0.024 * breath
+                    + 0.045 * m.dance * beat.sin()
+                    + stance::nod(id, time) * m.ease * m.attention * (1. - m.social)
+                    - 0.11 * sip,
                 0.14 * weight * (1. - m.gait),
             ),
         };
         rig.local[26] *= Quat::from_rotation_y(turn)
             * Quat::from_rotation_x(nod)
             * Quat::from_rotation_z(0.021 * weight);
+        let near = arms.as_ref().map_or(0., |a| a.near);
         let blink = (time + ph * 1.72 + 1.05) % (3.7 + 0.92 * (ph * 7.3).sin());
         let rest_lid = if m.alarm {
             0.04
@@ -659,6 +697,7 @@ impl Wardrobe {
         } else {
             rest_lid + (1. - rest_lid) * (1. - (blink - 0.102).abs() / 0.101).max(0.).powf(1.16)
         };
+        let lid = lid + (0.97 - lid).max(0.) * smooth(0.35, 0.9, near);
         let smile = if m.alarm {
             0.
         } else if matches!(m.gesture, Duet | Pose | Cheers | Applause) {
@@ -678,7 +717,7 @@ impl Wardrobe {
         rig.offset[36] = vec3(0.0061, 0.017, -0.005) * smile;
         rig.offset[37] = vec3(-0.0061, 0.016, -0.005) * smile;
         rig.offset[38] = vec3(0., -0.012, -0.007) * vowel;
-        if pair || m.dance > 0.05 {
+        if !pair && m.dance > 0.05 {
             for (j, upper) in [30, 27].into_iter().enumerate() {
                 let s = j as f32 * 2. - 1.;
                 let rest = rig.rest[upper + 2] - rig.rest[upper];
@@ -698,7 +737,8 @@ impl Wardrobe {
                 rig.local[upper + 2] = lower.inverse() * Quat::from_rotation_y(-s * 0.04);
             }
         }
-        rig.forward(0, BONES);
+        rig.local[26] *= Quat::from_rotation_x(m.nod);
+        rig.balance(m);
         if m.attention > 0.002 {
             // The captured conversational clip glances away. Correct it in
             // head space, preserving the torso, any tilt, and a natural range.
@@ -706,11 +746,25 @@ impl Wardrobe {
                 rig.world[26].inverse().transform_point3(m.look_at) - vec3(0., 0.038, 0.087);
             let yaw = local.x.atan2(local.z).clamp(-0.71, 0.71);
             let pitch = (-local.y).atan2(local.x.hypot(local.z)).clamp(-0.49, 0.46);
-            let contact = m.attention * (0.93 + 0.04 * (time * 2. + ph).sin());
+            // Cheek to cheek, nobody looks.
+            let contact = m.attention * (0.93 + 0.04 * (time * 2. + ph).sin()) * (1. - near);
             rig.local[26] *= Quat::from_rotation_y((yaw + 0.012 * breath) * contact)
                 * Quat::from_rotation_x((pitch + 0.02 * weight) * contact);
             // Face controls parent to the head. Legs are unchanged.
             rig.forward(26, BONES);
+        }
+        if near > 0. {
+            // Each looks over the other's right shoulder and leans in to it.
+            let (pitch, yaw, roll) = if first {
+                (-0.02, 0.36, 0.17)
+            } else {
+                (0.22, 0.30, 0.12)
+            };
+            rig.local[25] *= Quat::from_rotation_x(0.4 * pitch * near);
+            rig.local[26] *= Quat::from_rotation_z(roll * near)
+                * Quat::from_rotation_y(yaw * near)
+                * Quat::from_rotation_x(0.6 * pitch * near);
+            rig.forward(25, BONES);
         }
         let burning = m.stasis.map_or(m.burning(), |s| s.burning);
         let responsive = !burning
@@ -722,6 +776,7 @@ impl Wardrobe {
             .or_else(|| (responsive && m.swing != 0.).then(|| flinch::fight(m.swing)));
         let grief = flinch::Grief::sample(reaction, event_time, sit);
         let reflex = reaction.map(|r| rig.flinch(id, m, r, grief, event_time));
+        rig.kneel(grief, !first);
         let mut targets = [None, None];
         let mut held = None;
         let mut grip = |item: Held, q: Vec3, offsets: [Option<Vec3>; 2], tilt: f32| {
@@ -731,23 +786,17 @@ impl Wardrobe {
             ));
             targets = offsets.map(|o| o.map(|v| body.transform_point3(q + v)));
         };
-        let flute = vec3(0.114, 1.097 + sway, 0.255);
+        // The near side of the rim meets the lower lip.
+        let mouth = rig.world[26].transform_point3(vec3(0.004, -0.034, 0.111));
+        let tilt = -0.62 * sip;
+        let flute = vec3(0.114, 1.097 + sway, 0.255).lerp(
+            body.inverse().transform_point3(mouth)
+                - Quat::from_rotation_x(tilt) * vec3(0., 0.17, -0.0235),
+            sip,
+        );
         let flute_grip = vec3(0.019, 0., 0.);
         match m.gesture {
-            Duet => {
-                let dir = heading(show.yaw);
-                let across = Vec2::new(dir.y, -dir.x);
-                for k in 0..2 {
-                    let s = k as f32 * 2. - 1.;
-                    let p = show.center + across * (s * (0.326 + 0.028 * beat.sin()));
-                    let y = footing(show.center)
-                        + 1.238
-                        + s * 0.089
-                        + 0.037 * (beat * 0.5).sin()
-                        + 0.018 * beat.cos();
-                    targets[if first { k } else { 1 - k }] = Some(xz(p, y));
-                }
-            }
+            Duet => targets = arms.as_ref().unwrap().targets,
             Cheers | Toast => {
                 let delay = if m.gesture == Toast {
                     0.
@@ -835,7 +884,7 @@ impl Wardrobe {
                 && m.dance < 0.01
                 && m.gesture != Pose =>
             {
-                grip(Held::Flute, flute, [None, Some(flute_grip)], 0.)
+                grip(Held::Flute, flute, [None, Some(flute_grip)], tilt)
             }
             _ => {}
         }
@@ -849,11 +898,15 @@ impl Wardrobe {
         if let Some(b) = boundary {
             rig.brace_for_push(b, m);
         }
+        let clip = rig.local;
         let rising = ((reaction.is_some() || boundary.is_some()) && sit > 0. && m.gesture != Piano)
-            .then_some(rig.local);
+            .then_some(clip);
         for (s, target) in targets.iter_mut().enumerate() {
-            let mut grasp =
-                held.map(|v| Grasp::Carry(v.0, if v.0 == Held::Bouquet { grief.tilt } else { 0. }));
+            let mut grasp = held.map(|v| match v.0 {
+                Held::Bouquet => Grasp::Carry(v.0, grief.tilt),
+                Held::Flute if m.gesture != Toast => Grasp::Carry(v.0, tilt),
+                _ => Grasp::Carry(v.0, 0.),
+            });
             if lean.abs() > 0.001 && s == usize::from(lean > 0.) {
                 let q = target.unwrap_or_else(|| {
                     body.transform_point3(vec3(lean.signum() * 0.19, 0.91, 0.13))
@@ -878,8 +931,25 @@ impl Wardrobe {
                 *target = Some(body.transform_point3(relaxed.lerp(keys - root, sit)));
                 grasp = Some(Grasp::Keys(0.5 + 0.5 * touch));
             }
+            if let Some(a) = &arms {
+                grasp = a.grasps[s];
+            }
             rig.arm(s, *target, grasp, m.dance, beat);
         }
+        if let Some(a) = arms.as_ref().filter(|a| a.close < 1.) {
+            for j in (6..15).chain(16..25) {
+                rig.local[j] = clip[j].slerp(rig.local[j], a.close);
+            }
+            rig.forward(6, 25);
+        }
+        let free = targets.map(|t| {
+            if t.is_none() {
+                m.ease * (1. - m.social) * (1. - sip)
+            } else {
+                0.
+            }
+        });
+        let busy = rig.fidget(id, time, free);
         // Release the keys progressively while rising. Otherwise the
         // reaching hand jumps to the idle clip on the last seated tick.
         if let Some(clip) = rising {
@@ -893,6 +963,7 @@ impl Wardrobe {
         }
         if let Some(flinch) = reflex.filter(|_| m.gesture != Piano) {
             rig.cover_face(flinch, prop, grief, m);
+            rig.point_out(flinch, prop, grief);
             if carries_flute(id) && prop.is_none() && sit == 0. {
                 rig.release_flute(
                     flinch,
@@ -936,13 +1007,22 @@ impl Wardrobe {
         let [left, right] = gaze::pose(bones[26], eyes, look);
         bones[EYES] = left;
         bones[EYES + 1] = right;
-        if let Some(r) = reaction
+        let clenched = reaction
             .filter(|r| r.guard > 0. && r.cover > 0. && prop.is_none() && m.gesture != Piano)
-        {
-            let clenched =
-                r.guard * smooth(0., 0.86, r.cover) * (1. - smooth(0., 0.14, m.collapse));
-            rig.close_fingers(&mut bones, clenched);
-        }
+            .map_or(0., |r| {
+                r.guard * smooth(0., 0.86, r.cover) * (1. - smooth(0., 0.14, m.collapse))
+            });
+        // An empty hand hangs half closed.
+        let idle = targets.map(|t| match t {
+            None => 1. - boundary.map_or(0., |b| b.stop),
+            Some(_) => 0.,
+        });
+        let idle = if pair { [1.; 2] } else { idle };
+        let slack = |s: usize| match &arms {
+            Some(a) => a.curl[s],
+            None => 0.34 * idle[s] * (1. - 0.7 * busy[s]),
+        };
+        rig.close_fingers(&mut bones, [0, 1].map(|s| clenched.max(slack(s))), idle);
         let mut body = rig.base;
         if first {
             let feet = [bones[29], bones[32]];
@@ -950,16 +1030,14 @@ impl Wardrobe {
                 (body, bones[BONES]) = rig.drape(m, support, bones[4], feet);
             } else {
                 bones[BONES] = if let Some(train) = m.train.filter(|_| reaction.is_some()) {
-                    train.drape(body, support, feet, m)
+                    train.drape(body, support, feet, [28, 31].map(|k| rig.world[k].w_axis.truncate()), m)
                 } else {
                     satin::hem(body, support, feet)
                 };
-                if let Some(r) = reaction {
-                    // The veil hangs vertically from the comb as the head ducks.
-                    let pin = vec3(0., 1.696, -0.031);
-                    let shift = bones[26].transform_point3(pin) - body.transform_point3(pin);
-                    body.w_axis += (shift * r.look).extend(0.);
-                }
+                // The veil hangs vertically from the comb as the head moves.
+                let pin = vec3(0., 1.696, -0.031);
+                let shift = bones[26].transform_point3(pin) - body.transform_point3(pin);
+                body.w_axis += shift.extend(0.);
             }
         } else if skirt {
             bones[BONES] = rig.skirt(m, bones[1]);
@@ -1052,11 +1130,12 @@ mod tests {
                 center: Vec2::ZERO,
             };
             let pair = [0, 1].map(|i| {
+                let (pos, yaw) = waltz::place(&show, i == 0);
                 cast.sample(
                     i,
                     &Motion {
-                        pos: heading(angle) * (if i == 0 { -0.453 } else { 0.453 }),
-                        yaw: angle + if i == 0 { 0. } else { std::f32::consts::PI },
+                        pos,
+                        yaw,
                         gesture: Gesture::Duet,
                         ..Default::default()
                     },
@@ -1064,12 +1143,14 @@ mod tests {
                     show,
                 )
             });
-            for k in 0..2 {
-                gap = gap.max(pair[0].palms[k].distance(pair[1].palms[1 - k]));
+            // Her right hand lies in his left. Palms touch, not cross.
+            if (2.2..35.).contains(&t) {
+                let palms = pair[0].palms[0].distance(pair[1].palms[1]);
+                assert!((0.02..0.031).contains(&palms), "{palms} at {t}");
+                gap = gap.max(palms);
             }
         }
-        println!("38s maximum duet hand gap: {:.2} mm", gap * 1000.);
-        assert!(gap < 0.025);
+        println!("Widest joined palms in the dance: {:.2} mm", gap * 1000.);
     }
 }
 

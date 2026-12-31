@@ -11,7 +11,7 @@ use crate::{
     native::Reception,
     navigation::Routes,
     stage::{Camera, View},
-    wardrobe::{CAST, Motion},
+    wardrobe::{CAST, Motion, stance, waltz},
 };
 use anyhow::{Result, ensure};
 use dream_layers::Depth;
@@ -22,11 +22,12 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-mod footsteps;
+mod body;
 mod optics;
 mod poses;
+mod regard;
 mod unrest;
-pub(crate) use footsteps::{Footsteps, Stance};
+pub(crate) use body::{Body, Footing, Stance, slide};
 
 pub const DT: f32 = 1. / 60.;
 #[derive(Default, Clone, Copy, Debug)]
@@ -95,6 +96,12 @@ pub struct Person {
     pub notice: crate::perception::Attention,
     pub intent: crate::crowd::Intent,
     pub errand: Option<crate::errand::Errand>,
+    regard: regard::Regard,
+    /// Too shocked to turn on the player before this.
+    pub(crate) shaken: f32,
+    /// Turn rate, carried between ticks only while something asks for a turn.
+    spin: f32,
+    turning: bool,
 }
 impl Deref for Person {
     type Target = Motion;
@@ -121,13 +128,26 @@ impl Person {
     }
     pub fn turn(&mut self, to: f32, rate: f32) {
         let diff = to - self.yaw;
-        let turn = diff.sin().atan2(diff.cos()) * (DT * rate).min(1.);
-        self.yaw += if self.reaction.is_some() {
-            // The head turns first, followed by a weight shift and the feet.
-            turn.clamp(-4.3 * DT, 4.3 * DT)
+        let left = diff.sin().atan2(diff.cos());
+        // A body has to be started round and stopped again. Half a turn takes
+        // three or four steps, or two when something has frightened them.
+        let urgent = self.alarm || self.hunter.is_some() || self.reaction.is_some();
+        let (top, gain) = if urgent { (4.5, 30.) } else { (2.6, 12.) };
+        let pace = (2. * gain * left.abs()).sqrt().min(top);
+        let want = left.signum() * pace.min(rate.min(7.) * left.abs());
+        let grip = if want * self.spin < self.spin * self.spin {
+            3. * gain
         } else {
-            turn
+            gain
         };
+        self.spin += (want - self.spin).clamp(-grip * DT, grip * DT);
+        self.yaw += self.spin * DT;
+        self.turning = true;
+    }
+    pub(crate) fn accelerate(&mut self, speed: f32) {
+        let push = (speed - self.speed) / DT;
+        self.push += (push.clamp(-6., 6.) - self.push) * (DT * 9.);
+        self.speed = speed;
     }
 }
 
@@ -233,6 +253,10 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
             notice: Default::default(),
             intent,
             errand: None,
+            regard: Default::default(),
+            shaken: 0.,
+            spin: 0.,
+            turning: false,
         }
     })
 }
@@ -290,14 +314,18 @@ pub struct Game {
     pub automatic: bool,
     pub requests: Vec<usize>,
     water: crate::basin::Basin,
+    pub(crate) liquid: Option<Box<crate::liquid::Liquid>>,
+    pub(crate) water_runs: u32,
     pub(crate) weather_clock: f32,
     rng: u32,
     velocity: Vec2,
     pub(crate) lift: f32,
-    footsteps: Footsteps,
+    pub(crate) body: Body,
+    /// Last contact that a guest has already felt.
+    felt: u64,
+    /// Keep the lens level: no gait, lean or breath in the picture.
+    pub steady: bool,
     poses: poses::Poses,
-    pub(crate) pace: f32,
-    pub(crate) stride: f32,
     // Both clocks belong to this layer and freeze on pause or descent.
     ui_ticks: f64,
     step_fraction: f64,
@@ -419,11 +447,11 @@ impl Game {
             feet: 0.,
             stance: Stance::default(),
             velocity: Vec2::ZERO,
-            footsteps: Footsteps::default(),
+            body: Body::default(),
+            felt: 0,
+            steady: false,
             poses: Default::default(),
-            pace: 0.,
             lift: 0.,
-            stride: 0.,
             notes: vec![],
             dialogue: Default::default(),
             opened: BTreeSet::new(),
@@ -444,6 +472,8 @@ impl Game {
             automatic: false,
             requests: vec![],
             water: crate::basin::Basin::new(),
+            liquid: None,
+            water_runs: 0,
             weather_clock: 0.,
             rng: seed,
             ui_ticks: 0.,
@@ -612,11 +642,10 @@ impl Game {
         let ground = self
             .nav
             .step_floor(self.camera.p, crate::navigation::FOOT_RADIUS);
-        if (self.feet <= ground + 1e-4 || self.fleet.supported(self.camera.p, self.feet))
-            && self.lift == 0.
-        {
-            self.lift = 3.45;
-        }
+        let footing = (self.feet <= ground + 1e-4
+            || self.fleet.supported(self.camera.p, self.feet))
+            && self.lift == 0.;
+        self.body.jump(footing, &mut self.lift);
     }
     pub const MOUSE_SCALE: f32 = 0.0032;
     pub fn look(&mut self, dx: f32, dy: f32) {
@@ -710,6 +739,7 @@ impl Game {
         self.camera.yaw += link.yaw;
         self.velocity = link.vector(self.velocity);
         self.unrest.cross(link);
+        self.body.cross(link);
         self.crossings = self.crossings.saturating_add(1);
         self.record(
             "Doorway",
@@ -732,10 +762,9 @@ impl Game {
         let mut travel = 0.;
         for _ in 0..count {
             let start = self.camera.p;
-            for axis in 0..2 {
+            slide(step, |part, probe| {
                 let current = self.camera.p;
-                let mut p = current;
-                p[axis] += step[axis];
+                let p = current + part;
                 // A jump can clear a swing, but never leaves the capsule inside
                 // furniture when gravity draws it back to the floor.
                 // Once our feet clear a sill, the landing can be lower.
@@ -746,19 +775,22 @@ impl Game {
                 } else {
                     self.feet.max(floor)
                 };
-                if next_feet <= self.headroom(p)
+                let clear = next_feet <= self.headroom(p)
                     && self.doorway_clear(p, next_feet)
                     && self.nav.player(p, 0.)
                     && self.nav.player(p, next_feet)
                     && self.people.iter().enumerate().all(|(i, a)| {
+                        // Someone barring the way is not a corner to slip around.
                         !self.alive(i)
+                            || probe && (a.hunter.is_some() || self.unrest.intercepted(i))
                             || p.distance(a.pos)
                                 >= self.personal_space(i).min(current.distance(a.pos))
-                    })
-                {
+                    });
+                if clear && !probe {
                     self.camera.p = p;
                 }
-            }
+                clear
+            });
             let end = self.camera.p;
             if start == end {
                 continue;
@@ -821,10 +853,16 @@ impl Game {
         let grounded_floor = self.feet <= prev_ground + 1e-4 && self.lift == 0.;
         let f = heading(self.camera.yaw);
         self.stance.step(self.input.crouch);
-        let target = (vec2(f.y, -f.x) * self.input.right - f * self.input.forward)
-            .clamp_length_max(1.)
-            * self.stance.speed(self.input.sprint);
-        self.velocity += (target - self.velocity) * (1. - (-DT * 18.).exp());
+        let footing = grounded_floor || self.fleet.supported(self.camera.p, self.feet);
+        self.body.push(
+            &mut self.velocity,
+            vec2(f.y, -f.x) * self.input.right - f * self.input.forward,
+            self.stance,
+            self.input.sprint,
+            footing,
+            1.,
+        );
+        self.body.land(footing, &mut self.lift);
         if self.lift != 0. || self.feet > prev_ground {
             let dv = 9.81 * self.mood.gravity * DT;
             self.feet += (self.lift - 0.5 * dv) * DT;
@@ -911,24 +949,34 @@ impl Game {
             }
         }
         let ground = self.nav.step_floor(self.camera.p, foot);
-        let airborne = (self.feet - ground).max(0.);
-        let travel = if airborne > 1e-4 {
+        let air = self.feet - ground;
+        let air = if air < 1e-4 || carried || self.fleet.supported(self.camera.p, self.feet) {
             0.
-        } else if self.crossings != passages {
+        } else {
+            air
+        };
+        // A ride moves the body without a step.
+        let travel = if air > 0. {
+            0.
+        } else if carried || self.crossings != passages {
             walked
         } else {
             before.distance(self.camera.p)
         };
-        self.stride += travel * PI / 0.93;
-        self.pace += ((travel / (DT * 2.75)).min(1.) - self.pace) * (DT * 12.);
-        let eye = self.stance.eye() + self.feet;
-        self.camera.eye = eye + 0.018 * self.pace * (self.stride * 2.).sin();
-        if self.crossings != passages || carried || self.excursion.is_some() {
-            self.footsteps.cut(self.camera, eye);
-        } else {
-            self.footsteps
-                .step(start, self.camera, eye, travel, airborne, fall);
-        }
+        self.camera.eye = self.stance.eye() + self.feet;
+        self.body.step(
+            start,
+            self.camera,
+            self.stance,
+            Footing {
+                soles: self.feet,
+                head: self.stance.eye(),
+                air,
+                fall,
+                travel,
+                gravity: self.mood.gravity,
+            },
+        );
     }
     /// World-space XZ position of this layer's Inception safe/strongbox, if any.
     pub fn safe_position(&self) -> Option<Vec2> {
@@ -1168,6 +1216,7 @@ impl Game {
                 self.people[i].observation = None;
             }
             let before = self.people[i].pos;
+            let facing = self.people[i].yaw;
             let mark = self.director.mark(i);
             let active = self.director.live() && mark.is_some();
             let paired = active && mark.unwrap().action == Gesture::Duet;
@@ -1239,10 +1288,8 @@ impl Game {
                 self.people[i].seated = 0.;
             }
             if paired {
-                let first = i == 0;
                 let a = &mut self.people[i];
-                a.pos = show.center + heading(show.yaw) * if first { -0.453 } else { 0.453 };
-                a.yaw = show.yaw + if first { 0. } else { PI };
+                (a.pos, a.yaw) = waltz::place(&show, i == 0);
             } else if walking {
                 let target = *self.people[i].route.last().unwrap();
                 self.walk_actor(i, target);
@@ -1272,12 +1319,29 @@ impl Game {
             } else if let Some((target, _)) = resting {
                 self.people[i].turn(bearing(target - before), 4.);
             }
+            if paired {
+                self.people[i].accelerate(0.);
+            } else if !walking {
+                self.coast(i);
+            }
             let (dodging, carry) = self.avoid_motion(i, before);
             let (before, carry) = if paired {
                 (before, carry)
             } else {
                 self.pass_guest(i, before, carry, destination)
             };
+            let aware = danger.is_none()
+                && !paired
+                && !chat
+                && !watching
+                && mark.is_none()
+                && !self.mood.fire
+                && !self.set.working(i)
+                && !self.people[i].burning()
+                && !self.people[i]
+                    .reaction
+                    .is_some_and(|r| r.loud || r.witnessed);
+            let regard = if aware { self.regard(i) } else { None };
             let eye_target = if let Some(p) = danger {
                 Some(
                     self.people[i]
@@ -1285,7 +1349,7 @@ impl Game {
                         .map_or_else(|| xz(p, 3.15), |r| r.at),
                 )
             } else if paired {
-                let partner = show.center + heading(show.yaw) * if i == 0 { 0.453 } else { -0.453 };
+                let (partner, _) = waltz::place(&show, i != 0);
                 Some(xz(partner, if i == 0 { 1.733 } else { 1.589 }))
             } else if snagged {
                 Some(xz(before + heading(self.people[i].yaw + 0.38) * 0.45, 0.12))
@@ -1295,6 +1359,8 @@ impl Game {
                     || watching)
             {
                 Some(xz(self.camera.p, self.camera.eye))
+            } else if regard.is_some() {
+                regard
             } else {
                 self.people[i].errand.and_then(|job| job.gaze).or_else(|| {
                     resting.map(|(p, g)| {
@@ -1316,10 +1382,13 @@ impl Game {
                 -a.attention
             }) * (DT * 6.);
             let dist = (before + carry).distance(a.pos);
-            let move_weight = if (dodging || walking && !paired) && dist > 0.00001 {
+            // The stride shortens into a stop, so the feet close as they slow.
+            let move_weight = if paired || dist <= 0.00001 {
+                0.
+            } else if dodging || a.push > -0.4 {
                 1.
             } else {
-                0.
+                (a.speed / 0.6).min(1.)
             };
             // Use the same captured step in reverse when backing away.
             a.travel += if danger.is_some() && (a.pos - before).dot(heading(a.yaw)) < 0. {
@@ -1327,6 +1396,7 @@ impl Game {
             } else {
                 dist
             };
+            a.nod(now);
             a.gesture = if active && !walking {
                 mark.unwrap().action
             } else {
@@ -1342,7 +1412,7 @@ impl Game {
                 && (a.speaking > now
                     || (resting.is_some()
                         && !walking
-                        && i % 3 != 2
+                        && resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
                         && !self.mood.fire
                         && a.gesture == Gesture::Idle));
             a.gait += (move_weight - a.gait) * (DT * 13.);
@@ -1350,6 +1420,11 @@ impl Game {
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
             a.dance += ((a.solo && !walking) as i32 as f32 - a.dance) * (DT * 9.);
             a.alarm = self.mood.fire || watching || danger.is_some();
+            let turned = a.yaw - facing;
+            a.shift_weight(turned.sin().atan2(turned.cos()));
+            if !std::mem::take(&mut a.turning) {
+                a.spin = 0.;
+            }
         }
     }
     fn present_to(&mut self, target: f64) {
@@ -1458,10 +1533,16 @@ impl Game {
             self.replan();
             self.evacuate(false);
         }
+        self.feel_objects();
+        self.keep_clear();
         self.move_people();
         self.step_reactions();
+        self.step_liquid();
         if !self.people[0].frozen() {
             self.people[0].step_train(DT);
+        }
+        for a in self.people.iter_mut().filter(|a| !a.frozen()) {
+            a.step_ease(DT);
         }
         if self.mood.fire {
             self.mood.fire_site = self.flame_site();
@@ -1586,8 +1667,8 @@ impl Game {
             shafts: self.scene_lights(),
             hand: (self.started && self.equipment.ready() && self.r.outcome == 0).then_some((
                 &self.equipment,
-                self.stride,
-                self.pace,
+                self.body.swing(),
+                self.body.pace,
             )),
             bend: self.bend(),
             climbing: self.excursion.as_ref().is_some_and(|e| e.detached()),
@@ -1646,6 +1727,7 @@ impl Game {
             basin: (!self.hotel.fountains.is_empty())
                 .then(|| self.water.sample(self.mood.gravity, basin_phase)),
             flow,
+            liquid: self.liquid.as_deref().map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
             snow: cover,
             frost: self.world.snow.fronts(dt),
             rain: self.mood.weather().rain(),

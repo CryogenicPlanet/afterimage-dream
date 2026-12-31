@@ -12,13 +12,10 @@ use cpal::{
 };
 use dream_layers::{Depth, Method};
 use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
-use std::{
-    f32::consts::PI,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, SyncSender},
 };
 
 type Clip = &'static [u8];
@@ -184,8 +181,7 @@ struct Listener {
     film_stuck: bool,
     porter: bool,
     departed: bool,
-    step: i32,
-    airborne: bool,
+    step: u32,
     projecting: bool,
     breath_after: f32,
     intake_after: f32,
@@ -211,7 +207,6 @@ impl Default for Listener {
             porter: false,
             departed: false,
             step: 0,
-            airborne: false,
             projecting: false,
             breath_after: 0.,
             intake_after: 0.,
@@ -403,39 +398,27 @@ impl Listener {
         }
         self.departed = g.set.departure > 0.;
         let trip = g.excursion.as_ref();
-        let (step, feet) = trip.map_or(
-            (
-                (g.stride / PI + 0.65) as i32,
-                (g.feet - g.nav.step_floor(g.camera.p, crate::navigation::FOOT_RADIUS)).max(0.),
-            ),
-            |e| (e.foot(), e.feet),
-        );
-        if !entering
-            && self.projecting == trip.is_some()
-            && feet == 0.
-            && (step != self.step || self.airborne)
-        {
-            let (level, speed) = if self.airborne {
+        let body = trip.map_or(&g.body, |e| &e.body);
+        if entering || self.projecting != trip.is_some() {
+            self.step = body.steps();
+        }
+        for (step, tread) in (self.step..).zip(body.since(self.step)) {
+            let (level, speed) = if tread.landing {
                 (0.25, 0.78)
-            } else if g.input.sprint {
-                (0.175, 1.08)
             } else {
-                (0.117, 0.96)
+                (0.117 * tread.weight, 0.9 + 0.032 * tread.speed as f64)
             };
+            // Each foot lands on its own side of the head.
+            let level = vec2(1. - 0.1 * tread.side, 1. + 0.1 * tread.side) * level;
             if trip.is_some_and(|e| e.wet()) {
                 // A short, tapered splash sampled at a different offset per foot.
                 let start = (step as usize % 4) * 11288;
-                mix.emit(
-                    &WATER[start..start + 12960],
-                    Vec2::splat(level * 1.83),
-                    speed * 1.24,
-                );
+                mix.emit(&WATER[start..start + 12960], level * 1.83, speed * 1.24);
             } else {
-                mix.emit(STEPS[step as usize % 4], Vec2::splat(level), speed);
+                mix.emit(STEPS[step as usize % 4], level, speed);
             }
         }
-        self.step = step;
-        self.airborne = feet > 0.;
+        self.step = body.steps();
         self.projecting = trip.is_some();
         let pressure = g.pressure_sound();
         let mut hunters = [Voice::default(); 2];

@@ -27,15 +27,6 @@ fn tide(p:vec3f, tick:f32)->f32 {
     return mix(.59+.41*wave*wave,.9,front)/(1.+min(radius*.013,.62));
 }
 
-// Attenuate the old exposure and the spectral convolution together.
-// Keeping this in projected world space avoids a mask stuck to the lens.
-fn revealWeight(ndc:vec2f)->f32 {
-    if camera.rewrite.w>=0. {return 1.;}
-    let subject_at=camera.vp*vec4f(camera.rewrite.xyz,1.);
-    if subject_at.w<=.05 {return 1.;}
-    let delta=(ndc-subject_at.xy/subject_at.w)*vec2f(camera.screen.x/camera.screen.y,1.);
-    return mix(.012,1.,smoothstep(.53,1.33,length(delta)));
-}
 
 fn scatter(seed:u32)->f32 {
     var x=seed*747796405u+2891336453u;
@@ -87,7 +78,8 @@ struct Trace {
         let slide=peel*(.22+.24*r+.25/(1.+.17*dist));
         pos=p+flow*drift-rel*(.045+crossing*slide);
     }
-    let at=camera.vp*vec4f(pos,1.);
+    let seen=camera.vp*vec4f(pos,1.);
+    let at=vec4f(seen.xy-camera.jitter.xy*seen.w,seen.zw);
     if at.w<=0.05 || any(abs(at.xy)>at.ww*1.32) {return out;}
     let corner=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),
         vec2f(-1.,1.),vec2f(1.,-1.),vec2f(1.,1.))[i];
@@ -105,7 +97,7 @@ struct Trace {
     let hue=spectral(.6*wobble+.35*p.y+.08*p.z+cue.w+.29*phase+(.04+.48*delta)*r);
     let color=(hue+vec3f(flash*.27))*(.3+.99*saturate(b)+beam*1.4)+min(sample.rgb,vec3f(2.))*.41;
     let life=smoothstep(0.,.15,phase)*(1.-smoothstep(.76,1.,phase));
-    let energy=life*cue.x*revealWeight(at.xy/at.w)*(.47+1.47*crest)*(.42+1.01*s);
+    let energy=life*cue.x*upheaval(pos,camera.rewrite,camera.scene.w)*(.47+1.47*crest)*(.42+1.01*s);
     out.clip=vec4f(at.xy+corner*span*at.w*2./camera.screen.xy,at.zw);
     out.q=corner;
     out.light=color*energy*(1.+flare*flash*3.8);
@@ -136,7 +128,7 @@ fn refraction(image:vec3f,uv:vec2f,p:vec3f,glow:vec3f,bloom:vec3f)->vec3f {
     let wobble=vortex(at,t);
     let crest=tide(at,t);
     let phase=.52+.45*sin(wobble*4.7+at.y*.84+t*.7);
-    let power=cue.x*(.39+.8*crest)*(.52+.55*phase)*revealWeight(uv*vec2f(2.,-2.)+vec2f(-1.,1.));
+    let power=cue.x*(.39+.8*crest)*(.52+.55*phase)*upheaval(p,camera.rewrite,camera.scene.w);
     let anchor=dot(uv-.5,uv-.5);
     let f=power*(.34+.66*smoothstep(.0,.07,anchor));
     let axis=vec2f(.86+.34*wobble,.19*sin(at.z*1.11+t+at.y)-.22*wobble);

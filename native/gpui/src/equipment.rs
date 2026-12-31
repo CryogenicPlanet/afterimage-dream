@@ -562,13 +562,14 @@ impl Game {
             return Some(crate::hand::pistol_outlet(
                 lens,
                 self.time(),
-                self.stride,
-                self.pace,
+                self.body.swing(),
+                self.body.pace,
                 held,
             ));
         }
         let device = held.device.as_ref()?;
-        Some(device.emitter(lens * device.grip(held, self.time(), self.stride, self.pace)))
+        let grip = device.grip(held, self.time(), self.body.swing(), self.body.pace);
+        Some(device.emitter(lens * grip))
     }
     /// Measure the intended point using the actual sightline. Stop light
     /// at a wall between our eye and the tool, even with the tip through it.

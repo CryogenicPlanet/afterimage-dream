@@ -19,11 +19,13 @@ mod highlands;
 mod horizon;
 pub use highlands::{Highlands, Ridge};
 mod landmarks;
+mod outskirts;
 pub use landmarks::{Anchor, Assembly, Landmark, Placement};
 mod riparian;
 mod settlement;
 mod sky;
 mod towers;
+pub use outskirts::{Outskirts, bird, farmhouse, gondola, spruce};
 pub use sky::{Body, MAX_BODIES, Sky};
 mod traverse;
 mod trees;
@@ -34,11 +36,15 @@ use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 pub use understory::{broadleaf, far_sedge, outcrop, sedge};
 
-pub const FINISH: &str = include_str!("vista.wgsl");
+pub const FINISH: &str = concat!(
+    include_str!("vista.wgsl"),
+    include_str!("vista/township.wgsl")
+);
 pub const RANGE: f32 = 138.;
 const RAIL_HEAD: f32 = 0.275;
 const TRACK_HALF: f32 = crate::line::HALF_GAUGE + 0.11;
 const HALF: usize = 106;
+const PAVED: f32 = 6.6;
 const N: usize = 2 * HALF + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -508,8 +514,12 @@ impl<'a> Field<'a> {
         // cut through them as well. A flat map must stay flat at every LOD.
         let reach = p.length();
         if reach > 96. && self.spec.relief > 0. {
-            let ascent = fade(96., 416., reach) * fade(0., 104., bank.min(d));
-            let summit = self.uplift.massif(h, p) * self.spec.relief.sqrt();
+            // Behind the last crest the ground falls back to the plain, so
+            // the rim of the mesh never shows against the far ranges.
+            let ascent = fade(96., 416., reach)
+                * fade(0., 104., bank.min(d))
+                * (1. - fade(520., 672., p.abs().max_element()));
+            let summit = self.uplift.drained(h, p) * self.spec.relief.sqrt();
             y += ascent * (summit - 0.75 * inland * hill);
         }
         if bank < 1.05 {
@@ -685,6 +695,19 @@ impl Grid {
             }
         }
         (lo, hi)
+    }
+    /// Set a lot in the same stone as the quay. Its distance from the water
+    /// stays past the 6.4 m that reads as an open promenade.
+    fn pave(&mut self, lot: &settlement::Lot) {
+        let [l, r, t, b] = self.rectangle(lot.center, lot.half + 2.4);
+        for j in t..=b {
+            for v in &mut self.part.vertices[j * N + l..=j * N + r] {
+                v.uv[0] = v.uv[0].min(PAVED);
+            }
+        }
+    }
+    fn paved(&self, p: Vec2) -> bool {
+        self.part.vertices[index(p.y) * N + index(p.x)].uv[0] <= PAVED
     }
     fn light(&mut self, p: Vec2, r: f32, energy: f32) {
         self.lighting.push((p, r, energy));

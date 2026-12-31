@@ -247,6 +247,9 @@ impl Stop {
     }
 }
 
+/// How close to a dragon nobody will stand.
+const DRAGON_REACH: f32 = 5.;
+
 impl Game {
     /// Prefer a nearby unclaimed spot to standing on a prop or queuing
     /// behind somebody else trying to reach exactly the same point.
@@ -548,45 +551,52 @@ impl Game {
         {
             self.hold("The party recoils.");
         }
-        let now = self.time();
         for (i, p) in witnesses {
-            let free = self.people[i].directed <= now;
             if self.director.mark(i).is_some() {
                 self.release(i);
             }
-            let old = self.people[i].pos;
-            let range = old.distance(p);
-            let end = now + 3.1 + hash(i + 779) * 2.4;
-            let d = if range < 0.15 {
-                heading(hash(i) * std::f32::consts::TAU)
-            } else {
-                (old - p).normalize()
-            };
-            let target = if range <= 5.6 {
-                let stride = (1.87 - 0.21 * range) * (0.74 + hash(i + 88) * 0.44);
-                self.landing_where(i, old + d * stride, 1.33, |q| {
-                    q.distance(p) > range + 0.36
-                        && q.distance(old) < 2.48
-                        && self.nav.straight(old, q)
-                })
-            } else {
-                None
-            };
-            let a = &mut self.people[i];
-            a.notice.shock = Some((p, end));
+            self.dread(i, xz(p, 2.9), DRAGON_REACH);
+        }
+    }
 
-            // Keep explicit instructions and real conversations intact. A
-            // guest following the player should still do so after a scare.
-            if a.follow.is_none() && free {
-                a.direct(
-                    target.into_iter().collect(),
-                    "Recoiling from the dragon",
-                    end,
-                );
-                a.directed = end - 0.35;
+    /// A dragon that is still there is still frightening. Nobody drifts back
+    /// to chat underneath it.
+    pub(crate) fn keep_clear(&mut self) {
+        if !self.step_no.is_multiple_of(12) || self.mood.fire {
+            return;
+        }
+        let dragons = self.mood.props.iter().filter(|p| p.asset == "dragon");
+        let sites: Vec<_> = dragons.map(|p| p.at()).collect();
+        let now = self.time();
+        for p in sites {
+            for i in 0..CAST {
+                let a = &self.people[i];
+                let from = a.pos;
+                let near = |q: Vec2| q.distance(p) < DRAGON_REACH;
+                if !near(from)
+                    || a.reaction.is_some()
+                    || a.route.first().is_some_and(|&q| !near(q))
+                    || !self.alive(i)
+                    || a.frozen()
+                    || self.occupied(i)
+                    || self.unrest.looks(i, now)
+                    || !self.sees(i, p, 0.48)
+                {
+                    continue;
+                }
+                let away = (from - p).normalize_or(heading(a.yaw));
+                let Some(goal) =
+                    self.landing_where(i, p + away * (DRAGON_REACH + 1.2), 3., |q| !near(q))
+                else {
+                    continue;
+                };
+                if let Some(route) = self.nav.approach(from, goal) {
+                    self.people[i].direct(route, "Keeping away from the dragon", now + 6.);
+                }
             }
         }
     }
+
     pub fn evacuate(&mut self, first: bool) {
         let hot = &self.world.fire.hot;
         let threatened = |p: Vec2| hot.iter().any(|q| q.xz().distance_squared(p) < 7.);
@@ -677,7 +687,7 @@ static STEER_ROTATIONS: LazyLock<[Vec2; 19]> = LazyLock::new(|| {
     })
 });
 
-fn separation(i: usize, j: usize) -> f32 {
+pub(crate) fn separation(i: usize, j: usize) -> f32 {
     if i == 0 || j == 0 { 0.735 } else { 0.57 }
 }
 
@@ -690,30 +700,51 @@ impl Game {
         let delta = target - at;
         let distance = delta.length();
         let hunt = a.hunter.is_some();
-        let step = DT
-            * if hunt {
-                if self.r.tension >= 100 { 4.18 } else { 3.65 }
-            } else if self.mood.fire || a.reaction.is_some_and(|r| r.fleeing) {
-                2.7
-            } else if self.director.mark(i).is_some_and(|m| {
-                m.required
-                    || self
-                        .dream
-                        .mission()
-                        .opportunity
-                        .as_ref()
-                        .is_some_and(|o| self.dream.answer == i && m.action == o.action)
-            }) || self.set.working(i)
-                || a.errand.is_some()
-                || a.intent.sheltering
-            {
-                1.83
-            } else {
-                1.55
-            };
-        let max = distance.min(step);
+        let fleeing = self.mood.fire || a.reaction.is_some_and(|r| r.fleeing);
+        let pace = if hunt {
+            if self.r.tension >= 100 { 4.18 } else { 3.65 }
+        } else if a.reaction.is_some_and(|r| r.fleeing && r.partner) {
+            // As fast as a gown and shaking knees allow.
+            2.
+        } else if fleeing {
+            2.7
+        } else if self.director.mark(i).is_some_and(|m| {
+            m.required
+                || self
+                    .dream
+                    .mission()
+                    .opportunity
+                    .as_ref()
+                    .is_some_and(|o| self.dream.answer == i && m.action == o.action)
+        }) || self.set.working(i)
+            || a.errand.is_some()
+            || a.intent.sheltering
+        {
+            1.83
+        } else {
+            1.55
+        };
+        // Two steps to reach full speed, and one or two to stop.
+        let gain = if hunt || fleeing { 5.5 } else { 2.2 };
+        let left = distance
+            + a.route
+                .windows(2)
+                .map(|leg| leg[0].distance(leg[1]))
+                .sum::<f32>();
+        // Nobody walks off backwards. Come round first, unless guarding or
+        // backing away with both eyes on something.
+        let ahead = delta.normalize_or_zero().dot(heading(a.yaw));
+        let round = if hunt || a.notice.startled(self.time()).is_some() {
+            1.
+        } else {
+            ((ahead + 0.25) / 0.75).clamp(0., 1.)
+        };
+        let brake = (2. * gain * left).sqrt().max(if hunt { 0.9 } else { 0.2 });
+        let goal = (pace * round).min(brake);
+        let speed = a.speed + (goal - a.speed).clamp(-2. * gain * DT, gain * DT);
+        let max = distance.min(speed * DT);
         let preview = distance.min(0.57);
-        let lookahead_dt = preview * DT / step;
+        let lookahead_dt = preview / pace;
         let dest = a.route[0];
         let mut near = [Neighbour::default(); CAST + 4];
         let mut count = 0;
@@ -850,6 +881,12 @@ impl Game {
         let a = &mut self.people[i];
         a.pos = best;
         let motion = best - at;
+        // Someone in the way takes the speed off as well.
+        a.accelerate(if max < distance {
+            speed.min(motion.length() / DT)
+        } else {
+            speed
+        });
         a.intent.velocity += (motion / DT - a.intent.velocity) * 0.24;
         a.intent.detour = bias;
         if let Some(p) = a.notice.startled(clock).filter(|_| {
@@ -860,6 +897,8 @@ impl Game {
             a.turn(bearing(self.camera.p - best), 10.);
         } else if motion.length_squared() > 1e-9 {
             a.turn(bearing(motion), 12.);
+        } else if round < 1. {
+            a.turn(bearing(delta), 12.);
         }
         // Skip a missed intermediate waypoint once the following leg is
         // accessible. Keep the final sub-cell approach exact for interactions.
@@ -884,13 +923,46 @@ impl Game {
         if distance < a.intent.best - 0.038 {
             a.intent.best = distance;
             a.intent.stalled = 0.;
-        } else {
+        } else if round > 0.5 {
             a.intent.stalled += DT;
         }
         if a.intent.stalled < 0.56 || clock < a.intent.retry {
             return;
         }
         self.sidestep(i, dest, near);
+    }
+
+    /// A walk that ends early still takes a step to stop.
+    pub(crate) fn coast(&mut self, i: usize) {
+        let a = &self.people[i];
+        if a.speed == 0. {
+            self.people[i].accelerate(0.);
+            return;
+        }
+        let gain = if a.hunter.is_some() || self.mood.fire {
+            11.
+        } else {
+            4.4
+        };
+        let speed = (a.speed - gain * DT).max(0.);
+        let at = a.pos;
+        let q = at + a.intent.velocity.normalize_or_zero() * (speed * DT);
+        let apart = |p: Vec2, r: f32| q.distance(p) >= r.min(at.distance(p));
+        let clear = self.nav.clear(q)
+            && self.nav.step_floor(q, crate::navigation::FOOT_RADIUS) == 0.
+            && apart(self.camera.p, self.personal_space(i))
+            && self
+                .people
+                .iter()
+                .enumerate()
+                .all(|(j, b)| i == j || !self.alive(j) || apart(b.pos, separation(i, j)));
+        let a = &mut self.people[i];
+        if clear {
+            a.pos = q;
+            a.accelerate(speed);
+        } else {
+            a.accelerate(0.);
+        }
     }
 
     fn sidestep(&mut self, i: usize, dest: Vec2, near: &[Neighbour]) {
@@ -979,6 +1051,7 @@ impl Game {
                     || !b.route.is_empty()
                     || self.at_chat(j)
                     || self.director.owns(j)
+                    || self.director.waiting_in_dark(j, now)
                     || self.set.working(j)
                     || b.directed > now
                     || b.follow.is_some()
