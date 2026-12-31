@@ -196,6 +196,7 @@ const CREAM: Paint = Paint::new(0xc9b48f, 0.52, 0., 0., 14.);
 const LIMESTONE: Paint = Paint::new(0xb3a48c, 0.78, 0., 0., 2.);
 const WHITEWARE: Paint = Paint::new(0xd9d6c6, 0.17, 0., 0., 19.);
 const BOTTLE_GLAZE: Paint = Paint::new(0x1d4438, 0.15, 0., 0., 14.);
+const MAJOLICA: Paint = Paint::new(0x5a9a76, 0.16, 0., 0., 19.);
 const OXBLOOD: Paint = Paint::new(0x6e2620, 0.18, 0., 0., 19.);
 
 /// What the face of a wall looks out on decides how it is finished.
@@ -581,7 +582,14 @@ impl Hotel {
                     );
                 });
             };
-            let look = Room::beyond(base + out * 0.3);
+            // The back of a kitchen screen is what the ballroom sees through the
+            // arch, so it is dressed for the guests.
+            let on_show = crown == Crown::Air && base.x < -10. && out.x > 0.5;
+            let look = if on_show {
+                Room::Service(MAJOLICA, h - 0.25, PLASTER)
+            } else {
+                Room::beyond(base + out * 0.3)
+            };
             let mut run = |part, y: f32, thick: f32, depth, paint| {
                 // Twelve dentils to a stick, so cut the row into bays.
                 let bays = if part == Moulding::Dentils { count } else { 1 };
@@ -803,7 +811,12 @@ impl Hotel {
                         && b.x.abs() < 10.5
                         && [-4.1, 4.1].iter().any(|&z| (z - b.z).abs() < 0.72);
                     let post = !side && (b.z - 9.).abs() < 0.3 && b.x.abs() < 4.3;
-                    let held = opening.is_none_or(|section| section.supports_sconce(u));
+                    let (y, size) = if on_show {
+                        (1.63, vec2(1.31, 1.66))
+                    } else {
+                        (2.09, vec2(0.35, 0.74))
+                    };
+                    let held = opening.is_none_or(|section| section.supports(vec2(u, y), size));
                     if lintel || door || column || post || width < 1.25 || !held {
                         continue;
                     }
@@ -814,7 +827,20 @@ impl Hotel {
                     } else {
                         0.
                     };
-                    if j % 2 == 1 {
+                    if on_show {
+                        self.room.asset("plate rack", j as u32, at(b, yaw));
+                        let tube = b + orient(0., 2.40, 0.30 * face);
+                        self.bulbs
+                            .push(LightPoint::new(tube, 0.47 * WARM.powf(1.7), 0.26));
+                        // Far enough out not to bleach the plates, and to reach the tiles.
+                        self.lamp(
+                            tube + orient(0., -0.06, 0.38 * face),
+                            WARM * 0.90,
+                            orient(0., -0.40, -0.22 * face),
+                            4.6,
+                            0.58,
+                        );
+                    } else if j % 2 == 1 {
                         if matches!(look, Room::Salon) {
                             // No picture hangs twice on one wall, or opposite itself.
                             let hung = (b.x * 0.7 + b.z * 1.9 + 60.) as u32;
