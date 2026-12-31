@@ -103,6 +103,7 @@ impl Preset {
                 shadows: Quality::Low,
                 show_frame_time: false,
                 steady_camera: false,
+                raw_picture: false,
             },
             Self::Balanced => Graphics {
                 render_scale_percent: 75,
@@ -110,6 +111,7 @@ impl Preset {
                 shadows: Quality::Medium,
                 show_frame_time: false,
                 steady_camera: false,
+                raw_picture: false,
             },
             Self::High => Graphics {
                 render_scale_percent: 100,
@@ -117,6 +119,7 @@ impl Preset {
                 shadows: Quality::High,
                 show_frame_time: false,
                 steady_camera: false,
+                raw_picture: false,
             },
             Self::Ultra => Graphics {
                 render_scale_percent: 100,
@@ -124,6 +127,7 @@ impl Preset {
                 shadows: Quality::Ultra,
                 show_frame_time: false,
                 steady_camera: false,
+                raw_picture: false,
             },
         }
     }
@@ -159,6 +163,9 @@ pub struct Graphics {
     /// Reduced motion. The body still walks, but the lens stays level.
     #[serde(default)]
     pub steady_camera: bool,
+    /// The picture without its finish: no night grade, bloom, colour fringes or grain.
+    #[serde(default)]
+    pub raw_picture: bool,
 }
 
 impl Default for Graphics {
@@ -206,6 +213,7 @@ impl Graphics {
         *self = Self {
             show_frame_time: self.show_frame_time,
             steady_camera: self.steady_camera,
+            raw_picture: self.raw_picture,
             ..preset.graphics()
         };
     }
@@ -900,10 +908,11 @@ mod tests {
         let mut with_hud = balanced;
         with_hud.show_frame_time = true;
         with_hud.steady_camera = true;
+        with_hud.raw_picture = true;
         assert_eq!(with_hud.preset(), Some(Preset::Balanced));
         with_hud.apply_preset(Preset::Performance);
         assert_eq!(with_hud.preset(), Some(Preset::Performance));
-        assert!(with_hud.show_frame_time && with_hud.steady_camera);
+        assert!(with_hud.show_frame_time && with_hud.steady_camera && with_hud.raw_picture);
 
         // Tweaking a quality knob switches profile label to Custom.
         with_hud.shadows = Quality::High;
@@ -1006,6 +1015,7 @@ mod tests {
             shadows: Quality::Medium,
             show_frame_time: true,
             steady_camera: true,
+            raw_picture: true,
         };
         store.save(custom).unwrap();
         assert!(path.is_file());

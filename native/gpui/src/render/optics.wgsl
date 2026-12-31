@@ -302,7 +302,7 @@ fn split_prism(base:vec3f,uv:vec2f,o:vec2f,aspect:f32,strength:f32)->vec3f {
 
 // Combine physical glass aberrations, iris starbursts, anamorphic streaks,
 // mirrored element ghosts, split-prism framing and 35mm emulsion halation.
-fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,bloom:vec3f,o:vec2f,radial:f32,
+fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,haloed:vec3f,o:vec2f,radial:f32,
             edge:f32,c:vec3f,d:vec2f,face:f32,stars_on:f32)->vec3f {
     let lens=settings.optics;
     let amount=lens.x;
@@ -316,11 +316,12 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,bloom:vec3f,o:vec2f,radial:f32,
 
     // 1. Edge-only lateral chromatic dispersion (0 px on-axis, growing smoothly
     // to a few pixels at the extreme frame corners) plus dream-crossing smear.
-    if amount>0. || edge!=0. {
+    let fringe=max(min(amount,2.6),min(1.45*dreaming(),2.8));
+    if fringe>0. || edge!=0. {
         let rad_px=q*inverseSqrt(max(1e-8,dot(q,q)));
         let tan_px=vec2f(-rad_px.y,rad_px.x);
         let step_px=d*res_scale;
-        let ca_px=(2.35*min(amount,2.6)+1.1*settings.exposure.y*min(amount,1.5))*r_edge*r_edge;
+        let ca_px=(2.35*fringe+1.1*settings.exposure.y*min(amount,1.5))*r_edge*r_edge;
         let shift=(rad_px*step_px*ca_px+o*(edge*edge*.029*min(1.,amount)))*focus;
         if dot(shift,shift)>1e-10 {
             let dispersed=cauchy_sample(uv,c,shift);
@@ -371,6 +372,14 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,bloom:vec3f,o:vec2f,radial:f32,
     }
 
     // 6. Emulsion bloom and 35mm dual-band crimson-amber halation.
+    // The glass spreads red further out than blue, so a lamp far from the middle
+    // has a warm rim on one side and a violet one on the other.
+    var bloom=haloed;
+    if dreaming()>0. {
+        let spread=o*radial*.055*dreaming();
+        bloom.r=textureSampleLevel(halo,bilinear,uv-spread,0.).r;
+        bloom.b=textureSampleLevel(halo,bilinear,uv+spread,0.).b;
+    }
     var red=bloom*vec3f(.35,.231,.278)+glow*vec3f(.24,.215,.248);
     if is_ultra() {
         let hot_g=max(glow.r,max(glow.g,glow.b));

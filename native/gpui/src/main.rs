@@ -112,6 +112,7 @@ Offline checks
   --album FILE.png
   --shot FILE.png | --bench [--take INPUT.json] | --bench-edits | --rehearse INPUT.json [--path FILE.tsv] | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
     [--quality high|balanced|performance]  Scale --size and set reflection and shadow detail for shots, sequences and benchmarks.
+    [--raw]  Leave out the finish: no night grade, bloom, colour fringes or grain.
     [--observe-from x,y,z --observe-to x,y,z]  Fixed witness camera on a sequence
     [--layer hotel|platform|archive|Mira/Ada/Nico] [--mastery 0|1|2] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--request TEXT] [--before-rule SECONDS] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
   --smoke DIR | --smoke-native DIR   (requires --features ui-checks)"
@@ -154,7 +155,9 @@ Offline checks
                 .next()
                 .filter(|s| !s.starts_with("--"))
                 .with_context(|| format!("Missing value for {key}"))?,
-            "--offline" | "--portable" | "--bench" | "--bench-edits" | "--frame" => String::new(),
+            "--offline" | "--portable" | "--bench" | "--bench-edits" | "--frame" | "--raw" => {
+                String::new()
+            }
             _ => anyhow::bail!("Unknown option {key}. Use --help for options."),
         };
         ensure!(
@@ -285,7 +288,7 @@ Offline checks
             arg("--walk"),
             arg("--pitch"),
         )?
-        .quality(quality)
+        .quality(quality, has("--raw"))
         .mastery(arg("--mastery"))?
         .before_rule(arg("--before-rule"), arg("--request"))?;
         if let Some(input) = arg("--rehearse") {

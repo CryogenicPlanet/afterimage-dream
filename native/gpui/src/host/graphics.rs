@@ -8,14 +8,15 @@ use crate::{
 };
 use gpui::{Div, FontWeight, rgba};
 
-const ROW_COUNT: usize = 7;
+const ROW_COUNT: usize = 8;
 const ROW_PRESET: usize = 0;
 const ROW_SCALE: usize = 1;
 const ROW_REFLECTIONS: usize = 2;
 const ROW_SHADOWS: usize = 3;
 const ROW_FRAME_TIME: usize = 4;
 const ROW_MOTION: usize = 5;
-const ROW_RESET: usize = 6;
+const ROW_FINISH: usize = 6;
+const ROW_RESET: usize = 7;
 
 #[derive(Default)]
 pub(super) struct Menu {
@@ -211,6 +212,9 @@ impl Host {
                     ROW_MOTION => self.update_graphics(window, cx, |g| {
                         g.steady_camera = delta > 0;
                     }),
+                    ROW_FINISH => self.update_graphics(window, cx, |g| {
+                        g.raw_picture = delta > 0;
+                    }),
                     _ => {}
                 }
             }
@@ -237,6 +241,9 @@ impl Host {
                 }),
                 ROW_MOTION => self.update_graphics(window, cx, |g| {
                     g.steady_camera = !g.steady_camera;
+                }),
+                ROW_FINISH => self.update_graphics(window, cx, |g| {
+                    g.raw_picture = !g.raw_picture;
                 }),
                 ROW_RESET => self.update_graphics(window, cx, |g| {
                     *g = Graphics::default();
@@ -484,9 +491,23 @@ impl Host {
                 ),
             );
         }
+        let mut finish = line(ROW_FINISH, "Finish");
+        for (i, (label, raw)) in [("Dream", false), ("None", true)].into_iter().enumerate() {
+            finish = finish.child(
+                option(("gfx-finish", i), label, g.raw_picture == raw).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.graphics_menu.row = ROW_FINISH;
+                        s.update_graphics(w, cx, |gfx| gfx.raw_picture = raw);
+                    }),
+                ),
+            );
+        }
         // Two empty columns keep both choices under the first two levels.
         let meter = meter.child(div().flex_1()).child(div().flex_1());
         let motion = motion.child(div().flex_1()).child(div().flex_1());
+        let finish = finish.child(div().flex_1()).child(div().flex_1());
 
         let reset = div()
             .id("gfx-reset")
@@ -518,6 +539,7 @@ impl Host {
             ROW_SHADOWS => "Shadows from people and scenery.",
             ROW_FRAME_TIME => "Frame rate and render size in the corner during play.",
             ROW_MOTION => "Reduced keeps the view level when you walk, land and breathe.",
+            ROW_FINISH => "Night colours, bloom and colour fringes over the plain picture.",
             _ => "Puts every setting back to High.",
         };
         let content = div()
@@ -536,6 +558,7 @@ impl Host {
             .child(shadows)
             .child(meter)
             .child(motion)
+            .child(finish)
             .child(reset)
             .child(
                 div()
