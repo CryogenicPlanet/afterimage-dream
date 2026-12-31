@@ -1537,7 +1537,7 @@ struct LightingResources {
     album: gpu::TextureView,
     fields: [gpu::TextureView; 2],
     sky: gpu::TextureView,
-    untraced: gpu::TextureView,
+    untraced: [gpu::TextureView; 2],
 }
 impl LightingResources {
     fn groups(
@@ -1549,7 +1549,7 @@ impl LightingResources {
         (shadow, ripples, traced): (
             &gpu::TextureView,
             &gpu::TextureView,
-            Option<&gpu::TextureView>,
+            Option<&[gpu::TextureView; 2]>,
         ),
         ultra: bool,
     ) -> [gpu::BindGroup; VIEWS] {
@@ -1561,7 +1561,7 @@ impl LightingResources {
         std::array::from_fn(|view| {
             let frame = &frame[view];
             // Rays start from what the stage camera sees, so only it can use them.
-            let traced = traced.filter(|_| view == STAGE).unwrap_or(&self.untraced);
+            let [light, mirror] = traced.filter(|_| view == STAGE).unwrap_or(&self.untraced);
             group(
                 d,
                 layout,
@@ -1585,7 +1585,8 @@ impl LightingResources {
                     TV(&self.sky),
                     self.river_columns.as_entire_binding(),
                     self.frost.as_entire_binding(),
-                    TV(traced),
+                    TV(light),
+                    TV(mirror),
                 ],
             )
         })
@@ -3200,6 +3201,13 @@ impl Renderer {
                     ..Default::default()
                 });
                 r.set_bind_group(0, &self.common[pass], &[]);
+                if view.mood.z > 0. {
+                    r.set_bind_group(1, glass, &[]);
+                    r.set_pipeline(&self.pipelines.gloss);
+                    for batch in [&self.room, &self.foreground] {
+                        batch.depth_prepass(&mut r, &self.meshes, &frustum);
+                    }
+                }
                 draw_cast(&mut r, &self.pipelines.skin_stride, false);
                 drop(r);
                 if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {

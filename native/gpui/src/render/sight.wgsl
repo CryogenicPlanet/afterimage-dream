@@ -1,0 +1,72 @@
+// Following a ray through the room, for the compute passes and for whatever is
+// polished. The including module binds `still`, `live`, `facets` and `bodies`,
+// and the baked field in `bounce` and `direct`.
+const CORNER=vec3f(-25.6,-1.,-17.92);
+const LIVE_BODIES=16384u;
+fn gradient_noise(p:vec2f)->f32 {return fract(52.9829189*fract(dot(p,vec2f(.06711056,.00583715))));}
+fn chance(px:vec2f,k:f32)->vec2f {
+    let turn=f32(u32(f.jitter.w)&63u);
+    let p=px+5.588238*turn+vec2f(47.*k,17.*k);
+    return vec2f(gradient_noise(p),gradient_noise(p.yx+vec2f(113.5,71.3)));
+}
+fn basis(n:vec3f)->mat3x3f {
+    let s=select(-1.,1.,n.z>=0.);
+    let a=-1./(s+n.z);
+    let b=n.x*n.y*a;
+    return mat3x3f(vec3f(1.+s*n.x*n.x*a,s*b,-s*n.x),vec3f(b,s+n.y*n.y*a,-n.y),n);
+}
+fn opened(e:vec2f)->vec3f {
+    var n=vec3f(e.x,1.-abs(e.x)-abs(e.y),e.y);
+    if n.y<0. {
+        let s=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
+        let q=(1.-abs(n.zx))*s;
+        n=vec3f(q.x,n.y,q.y);
+    }
+    return normalize(n);
+}
+struct Found { distance:f32, normal:vec3f, colour:vec3f, glow:f32 }
+fn look(start:vec3f,toward:vec3f,near:f32,far:f32)->Found {
+    var q:ray_query;
+    rayQueryInitialize(&q,still,RayDesc(0u,0xffu,.002,far,start,toward));
+    while rayQueryProceed(&q) {}
+    var hit=rayQueryGetCommittedIntersection(&q);
+    var first=0u;
+    let reach=select(far,hit.t,hit.kind!=RAY_QUERY_INTERSECTION_NONE);
+    var r:ray_query;
+    rayQueryInitialize(&r,live,RayDesc(RAY_FLAG_CULL_BACK_FACING,0xffu,min(near,.5*reach),reach,start,toward));
+    while rayQueryProceed(&r) {}
+    let nearer=rayQueryGetCommittedIntersection(&r);
+    if nearer.kind!=RAY_QUERY_INTERSECTION_NONE {hit=nearer; first=LIVE_BODIES;}
+    if hit.kind==RAY_QUERY_INTERSECTION_NONE {return Found(-1.,vec3f(0.),vec3f(0.),0.);}
+    let body=bodies[first+hit.instance_custom_data];
+    let facet=facets[body.x+hit.primitive_index];
+    let own=unpack4x8unorm(facet.y);
+    let dye=unpack4x8unorm(body.y);
+    // The same dyeing as `building` in hotel.wgsl, then out of print space.
+    var paint=own.rgb*dye.rgb;
+    if (body.z&2u)!=0u {paint=dye.rgb*(.78+.38*dot(own.rgb,vec3f(.2126,.7152,.0722)));}
+    let w=hit.world_to_object;
+    var n=normalize(opened(unpack2x16snorm(facet.x))*mat3x3f(w[0],w[1],w[2]));
+    if dot(n,toward)>0. {n=-n;}
+    return Found(hit.t,n,pow(paint,vec3f(2.2)),8.*select(own.a,dye.a,(body.z&1u)!=0u));
+}
+// What the baked field knows about the light arriving at a distant surface.
+fn known(p:vec3f,n:vec3f)->vec3f {
+    let size=vec3f(textureDimensions(bounce));
+    let uvw=clamp((p+.17*n-CORNER)/.32,vec3f(.51),size-.51)/size;
+    let c=textureSampleLevel(bounce,tiles,uvw,0.);
+    let beam=textureSampleLevel(direct,tiles,uvw,0.).xyz*2.-1.;
+    let near=c.rgb/max(vec3f(.065),1.-c.rgb);
+    let steady=saturate(length(beam)*1.47);
+    let facing=mix(.53,saturate(dot(n,normalize(beam+vec3f(0.,.012,0.)))),steady);
+    let wide=clamp(uvw,1.02/size,1.-1.02/size);
+    let back=textureSampleLevel(bounce,tiles,wide,1.).rgb;
+    let day=textureSampleLevel(direct,tiles,wide,1.).rgb;
+    return f.weather.x*(near*(.08+.86*facing)+4.6*back*back)+3.8*f.air.x*day*day
+        +vec3f(.019,.017,.024);
+}
+fn dusk(d:vec3f)->vec3f {
+    let up=smoothstep(-.06,.62,d.y);
+    let sky=mix(vec3f(.30,.215,.30),vec3f(.075,.088,.205),up)+f.air.x*vec3f(.46,.60,.78);
+    return sky*mix(vec3f(1.),f.sky_tint.rgb,.7)*smoothstep(-.32,.02,d.y);
+}

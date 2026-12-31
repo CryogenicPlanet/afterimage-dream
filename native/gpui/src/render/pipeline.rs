@@ -48,6 +48,7 @@ pub struct Pipelines {
     pub room_depth: RenderPipeline,
     pub skin_depth: RenderPipeline,
     pub skin_stride: RenderPipeline,
+    pub gloss: RenderPipeline,
     pub temporal: BindGroupLayout,
     pub settle: RenderPipeline,
     pub clipped: [RenderPipeline; 2],
@@ -220,6 +221,7 @@ impl Pipelines {
                         multisampled: false,
                     },
                 ),
+                sampled,
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);
@@ -422,7 +424,7 @@ impl Pipelines {
             let color_target = [Some(ColorTargetState {
                 format: if finish {
                     output
-                } else if fs == "clothStride" {
+                } else if matches!(fs, "clothStride" | "roomGloss") {
                     STRIDE
                 } else if matches!(
                     fs,
@@ -639,6 +641,7 @@ impl Pipelines {
             false,
         );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
+        let gloss = new("building", "roomGloss", &walls, &buildings, None, false);
         let skin_stride = new(
             "personStride",
             "clothStride",
@@ -771,6 +774,7 @@ impl Pipelines {
             room_depth,
             skin_depth,
             skin_stride,
+            gloss,
             temporal,
             settle,
             clipped,
