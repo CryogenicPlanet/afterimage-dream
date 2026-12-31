@@ -45,6 +45,11 @@ impl Poses {
             b.pivot.mix(&a.pivot, fraction);
             b.seated = mix(a.seated, b.seated);
             b.social = mix(a.social, b.social);
+            b.laugh = mix(a.laugh, b.laugh);
+            b.partner_blend = mix(a.partner_blend, b.partner_blend);
+            if a.partner_back.distance_squared(b.partner_back) < 0.04 {
+                b.partner_back = a.partner_back + (b.partner_back - a.partner_back) * fraction;
+            }
             b.attention = mix(a.attention, b.attention);
             b.lean = mix(a.lean, b.lean);
             b.nod = mix(a.nod, b.nod);

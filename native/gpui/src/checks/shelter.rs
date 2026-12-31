@@ -143,3 +143,39 @@ fn shelter_cannot_cancel_a_search_or_replace_a_fire_escape() {
     assert!(g.mood.fire);
     assert!(g.people[4].activity.starts_with("Escaping"));
 }
+
+#[test]
+fn frozen_weather_halts_wetting_and_lightning_and_clear_weather_returns_to_zero() {
+    let mut g = scene(SEED);
+    edit(&mut g, "storm()");
+    advance(&mut g, 2.5);
+    assert!(g.world.snow.state.wetness > 0.4);
+    assert!(g.world.snow.state.storm_dark > 0.3);
+
+    // Freezing the storm (speed: 0) must not keep wetting, firing new bolts or dripping.
+    edit(
+        &mut g,
+        "shower('rain',{density:1.6,wind:[7,-4],lightning:1,speed:0})",
+    );
+    advance(&mut g, 0.7); // let any in-flight flash finish
+    let wet = g.world.snow.state.wetness;
+    let puddle = g.world.snow.state.puddle_fill;
+    for _ in 0..240 {
+        g.tick();
+        assert_eq!(g.world.snow.state.wetness, wet, "frozen rain kept wetting");
+        assert_eq!(
+            g.world.snow.state.puddle_fill, puddle,
+            "frozen rain kept filling puddles"
+        );
+        let frame = g.world.snow.storm_frame(&g.mood.weather(), 0.0);
+        assert_eq!(frame.bolt[3], 0.0, "frozen storm fired lightning");
+    }
+
+    // Clearing weather must eventually decay storm_dark to exact zero as well.
+    edit(&mut g, "clearWeather()");
+    advance(&mut g, 50.0);
+    let frame = g.world.snow.storm_frame(&g.mood.weather(), 0.0);
+    assert_eq!(frame.state[0], 0.0, "wetness did not dry");
+    assert_eq!(frame.sky[0], 0.0, "puddle did not dry");
+    assert_eq!(frame.sky[2], 0.0, "storm_dark never returned to zero");
+}

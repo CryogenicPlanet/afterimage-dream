@@ -63,9 +63,154 @@ pub(crate) struct Chairs {
     moving: Vec<Chair>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct BanquetChair {
+    pub(crate) id: String,
+    pub(crate) base_pos: Vec2,
+    pub(crate) base_yaw: f32,
+    pub(crate) pos: Vec2,
+    pub(crate) yaw: f32,
+    pub(crate) disturbed: bool,
+}
+
 impl Chairs {
     pub(super) fn still(&self) -> bool {
         self.moving.is_empty()
+    }
+}
+
+impl Hotel {
+    fn chair_by_id(&self, id: &str) -> Option<(Chair, usize)> {
+        self.chairs.all.iter().copied().find_map(|c| {
+            let SurfaceOwner::Fixture(fi) = c.owner else {
+                return None;
+            };
+            (self.fixtures.all.get(fi)?.id == id).then_some((c, fi))
+        })
+    }
+
+    /// Snapshot of all upright banquet fixture chairs for party seating.
+    pub(crate) fn banquet_chairs(&self, props: &[Prop]) -> Vec<BanquetChair> {
+        self.chairs
+            .all
+            .iter()
+            .filter_map(|&c| {
+                let SurfaceOwner::Fixture(fi) = c.owner else {
+                    return None;
+                };
+                let f = self.fixtures.all.get(fi)?;
+                if f.hidden() || f.solids.is_empty() {
+                    return None;
+                }
+                let patch = c.patch(&self.fixtures, props);
+                let disturbed = patch.fall.is_some()
+                    || patch.x.is_some()
+                    || patch.z.is_some()
+                    || patch.yaw.is_some()
+                    || patch.scale.is_some()
+                    || self
+                        .chairs
+                        .moving
+                        .iter()
+                        .any(|m| m.owner == c.owner);
+                let m = self.room.opaque.get(&c.shape)?.get(c.place.slot)?.transform;
+                let base_fwd = c.base.z_axis.truncate().xz();
+                let fwd = m.z_axis.truncate().xz();
+                Some(BanquetChair {
+                    id: f.id.clone(),
+                    base_pos: c.base.w_axis.truncate().xz(),
+                    base_yaw: base_fwd.x.atan2(base_fwd.y),
+                    pos: m.w_axis.truncate().xz(),
+                    yaw: fwd.x.atan2(fwd.y),
+                    disturbed,
+                })
+            })
+            .collect()
+    }
+
+    /// Solid indices owned by a banquet chair (lower and optional mezzanine mirror).
+    pub(crate) fn chair_solids(&self, id: &str) -> Vec<usize> {
+        let Some((c, _)) = self.chair_by_id(id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(4);
+        for (p, _) in c.places() {
+            out.push(p.solid);
+            out.push(p.solid + 1);
+        }
+        out
+    }
+
+    /// Pull the deterministic initial dinner chairs back slightly from their
+    /// round tables inside `Hotel::new_with` so `Hotel::stage`, `restage`,
+    /// undo/redo, and the craft cache all agree bit-for-bit on chair solids.
+    pub(crate) fn apply_party_chair_pulls(&mut self) {
+        let seed = self.seed;
+        let chairs: Vec<(String, Vec2)> = self
+            .chairs
+            .all
+            .iter()
+            .filter_map(|&c| {
+                let SurfaceOwner::Fixture(fi) = c.owner else {
+                    return None;
+                };
+                let f = self.fixtures.all.get(fi)?;
+                Some((f.id.clone(), c.base.w_axis.truncate().xz()))
+            })
+            .collect();
+        for (id, base_pos) in chairs {
+            let Some((table, &tpos)) = TABLES
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    a.distance_squared(base_pos)
+                        .total_cmp(&b.distance_squared(base_pos))
+                })
+                .filter(|(_, p)| p.distance(base_pos) < 2.2)
+            else {
+                continue;
+            };
+            let rel = base_pos - tpos;
+            let angle = rel.x.atan2(rel.y).rem_euclid(TAU);
+            let seat_i = ((angle / (TAU / 8.)).round() as usize) % 8;
+            if let Some((pull, yaw_delta)) = crate::party::initial_chair_pull(seed, table, seat_i) {
+                let _ = self.set_chair_offset(&id, vec2(0., -pull), yaw_delta);
+            }
+        }
+    }
+
+    /// Pull an unaltered banquet chair out from its table by a local offset
+    /// and subtle angle, updating draw, shadow, surface, mirror and solids.
+    pub(crate) fn set_chair_offset(
+        &mut self,
+        id: &str,
+        offset_local: Vec2,
+        yaw_delta: f32,
+    ) -> Option<Vec<usize>> {
+        let (c, fi) = self.chair_by_id(id)?;
+        let f = self.fixtures.all.get(fi)?;
+        if f.hidden()
+            || f.solids.is_empty()
+            || f.patch.fall.is_some()
+            || f.patch.x.is_some()
+            || f.patch.z.is_some()
+            || f.patch.yaw.is_some()
+            || self.chairs.moving.iter().any(|m| m.owner == c.owner)
+        {
+            return None;
+        }
+        let pose = c.upright
+            * Mat4::from_rotation_translation(
+                Quat::from_rotation_y(yaw_delta),
+                xz(offset_local, 0.),
+            );
+        c.set(self, pose);
+        let mut moved = Vec::with_capacity(4);
+        for (p, _) in c.places() {
+            moved.push(p.solid);
+            moved.push(p.solid + 1);
+        }
+        Some(moved)
     }
 }
 
@@ -293,7 +438,9 @@ impl Game {
         let local = c.upright.inverse().transform_vector3(axis).xz();
         let dir = local.normalize_or(Vec2::NEG_Y);
         let lateral = push.axis.map_or(1., |v| v.xz().length());
-        let speed = (power * lateral / patch.scale.unwrap_or(1.)).min(2.);
+        // A blast throws a chair further than any shove.
+        let most = if push.axis.is_none() { 3.4 } else { 2. };
+        let speed = (power * lateral / patch.scale.unwrap_or(1.)).min(most);
         if push.axis.is_some() && speed < 0.1 {
             return None;
         }
@@ -304,7 +451,8 @@ impl Game {
             edge,
             down: edge.is_some(),
             start: self.step_no,
-            duration: (0.49 - 0.14 * speed) / self.mood.gravity.max(0.25).sqrt(),
+            duration: (0.49 - 0.14 * speed).max(0.21 + 0.05 * speed)
+                / self.mood.gravity.max(0.25).sqrt(),
         };
         let primary = if dir.x.abs() > dir.y.abs() {
             Vec2::X * dir.x.signum()
@@ -338,6 +486,10 @@ impl Game {
             && torque.is_none_or(|v| v > 1.52 * self.mood.gravity.sqrt());
         let options = [
             can_tip.then_some(tip),
+            can_tip.then_some(Fall {
+                skid: tip.skid * 0.45,
+                ..tip
+            }),
             can_tip.then_some(Fall {
                 skid: Vec2::ZERO,
                 ..tip

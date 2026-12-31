@@ -1,15 +1,12 @@
 //! Shared atmospheric state for storms: gradual wetting and drying, gusting
-//! wind waves, two-stroke lightning with speed-of-sound thunder delay, and
-//! snow footprints that persist and gradually refill.
+//! wind waves, and two-stroke lightning with speed-of-sound thunder delay.
 use crate::{
     environment::{Downpour, Shower},
     geometry::hash,
-    precipitation::reach::Shelter,
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, vec2, vec3};
 
-pub(crate) const MAX_PRINTS: usize = 24;
 const SPEED_OF_SOUND: f32 = 343.0;
 
 /// Packed GPU weather uniforms appended at the tail of `Frame`.
@@ -23,15 +20,6 @@ pub struct StormFrame {
     pub bolt: [f32; 4],
     /// [puddle_fill (0..1), roof_flags, storm_dark (0..1), snow_rate (0..2)]
     pub sky: [f32; 4],
-    /// Contiguous active snow footprints: [x, z, yaw_rad, depth (0..1, 0 ends list)]
-    pub prints: [[f32; 4]; MAX_PRINTS],
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Track {
-    last: Vec2,
-    valid: bool,
-    side: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -55,10 +43,10 @@ impl Lightning {
         let u = hash(id as usize * 37 + 11);
         let v = hash(id as usize * 53 + 29);
         let d = hash(id as usize * 71 + 43);
-        // Place discharges across the valley sky (-Z) so terrace, street and
-        // ballroom views catch internal cloud illumination and horizon flashes.
-        let azimuth = (u - 0.5) * 1.48;
-        let elevation = 0.24 + v * 0.28;
+        // Place discharges across the valley sky (-Z) inside the main thunderhead
+        // band so terrace, street and ballroom views catch internal cloud illumination.
+        let azimuth = (u - 0.5) * 1.12;
+        let elevation = 0.14 + v * 0.20;
         let (sx, cz) = azimuth.sin_cos();
         let (sy, cl) = elevation.sin_cos();
         let dir = vec3(sx * cl, sy, -cz * cl).normalize();
@@ -69,7 +57,7 @@ impl Lightning {
     /// Two uneven strokes separated by a brief dark trough: a quick leader
     /// stroke followed ~0.16s later by a brighter, longer-decaying restrike.
     fn envelope(age: f32) -> (f32, f32) {
-        if age < 0.0 || age > 0.62 {
+        if !(0.0..=0.62).contains(&age) {
             return (0.0, 0.0);
         }
         let s1 = if age < 0.014 {
@@ -195,7 +183,7 @@ pub(crate) fn gust_vector(shower: &Shower, time: f32) -> Vec2 {
 /// explicit lightning request. Calm rain has low storminess; heavy gusts,
 /// dense clouds or explicit lightning drive thunderheads and strikes.
 pub(crate) fn storm_intensity(shower: &Shower, clouds: f32) -> f32 {
-    if shower.kind != Downpour::Rain || shower.density <= 0.0 {
+    if shower.kind != Downpour::Rain || shower.density <= 0.0 || shower.speed == 0.0 {
         return 0.0;
     }
     let wind = Vec2::from_array(shower.wind).length();
@@ -203,11 +191,13 @@ pub(crate) fn storm_intensity(shower: &Shower, clouds: f32) -> f32 {
     let squall = ((wind - 4.2) / 5.0).clamp(0.0, 1.0);
     let overcast = ((clouds - 0.74) / 0.24).clamp(0.0, 1.0);
     let natural = (heavy * 0.65 + squall * 0.55 + overcast * 0.45).clamp(0.0, 1.2);
-    shower.lightning.max(if heavy > 0.05 || squall > 0.15 || overcast > 0.35 {
-        natural
-    } else {
-        0.0
-    })
+    shower
+        .lightning
+        .max(if heavy > 0.05 || squall > 0.15 || overcast > 0.35 {
+            natural
+        } else {
+            0.0
+        })
 }
 
 pub(crate) struct WeatherState {
@@ -216,12 +206,8 @@ pub(crate) struct WeatherState {
     pub rain_rate: f32,
     pub snow_rate: f32,
     pub storm_dark: f32,
-    pub gust: Vec2,
     pub clock: f32,
     lightning: Lightning,
-    prints: [[f32; 4]; MAX_PRINTS],
-    print_count: usize,
-    tracks: [Track; 42],
 }
 
 impl Default for WeatherState {
@@ -232,25 +218,14 @@ impl Default for WeatherState {
             rain_rate: 0.0,
             snow_rate: 0.0,
             storm_dark: 0.0,
-            gust: Vec2::ZERO,
             clock: 0.0,
             lightning: Lightning::default(),
-            prints: [[0.0; 4]; MAX_PRINTS],
-            print_count: 0,
-            tracks: [Track::default(); 42],
         }
     }
 }
 
 impl WeatherState {
-    pub fn step(
-        &mut self,
-        weather: &Shower,
-        clouds: f32,
-        snow_cover: f32,
-        gravity: f32,
-        dt: f32,
-    ) {
+    pub fn step(&mut self, weather: &Shower, clouds: f32, snow_cover: f32, gravity: f32, dt: f32) {
         self.clock += dt;
         let active_rain = if weather.kind == Downpour::Rain {
             weather.density.max(0.0)
@@ -266,31 +241,42 @@ impl WeatherState {
         let rain_target = active_rain * rate_scale.min(1.8);
         let snow_target = active_snow * rate_scale.min(1.8);
 
-        let rain_rise = if rain_target > self.rain_rate { 3.2 } else { 2.4 };
+        let rain_rise = if rain_target > self.rain_rate {
+            3.2
+        } else {
+            2.4
+        };
         self.rain_rate += (rain_target - self.rain_rate).clamp(-rain_rise * dt, rain_rise * dt);
-        let snow_rise = if snow_target > self.snow_rate { 2.6 } else { 2.2 };
+        let snow_rise = if snow_target > self.snow_rate {
+            2.6
+        } else {
+            2.2
+        };
         self.snow_rate += (snow_target - self.snow_rate).clamp(-snow_rise * dt, snow_rise * dt);
 
         // Wet darkening arrives gradually during rain and dries slowly once
         // the sky clears; puddles swell behind surface dampness and linger longer.
-        if active_rain > 0.0 {
+        let frozen = weather.density > 0.0 && weather.speed == 0.0;
+        let falling_rain = active_rain > 0.0 && rate_scale > 0.0;
+        if falling_rain {
             let target_wet = (0.34 + 0.66 * active_rain.min(1.5) / 1.5).clamp(0.0, 1.0);
             let wet_rate = 0.38 + 0.32 * active_rain.min(1.5);
-            self.wetness = (self.wetness + (target_wet - self.wetness) * (1.0 - (-wet_rate * dt).exp()))
-                .clamp(0.0, 1.0);
+            self.wetness = (self.wetness
+                + (target_wet - self.wetness) * (1.0 - (-wet_rate * dt).exp()))
+            .clamp(0.0, 1.0);
 
             let target_puddle = (0.28 + 0.72 * active_rain.min(1.6) / 1.6).clamp(0.0, 1.0);
             let puddle_rate = 0.22 + 0.22 * active_rain.min(1.6);
             self.puddle_fill = (self.puddle_fill
                 + (target_puddle - self.puddle_fill) * (1.0 - (-puddle_rate * dt).exp()))
-                .clamp(0.0, 1.0);
-        } else {
+            .clamp(0.0, 1.0);
+        } else if active_rain == 0.0 && !frozen {
             let dry = if active_snow > 0.0 { 0.085 } else { 0.044 };
             self.wetness = (self.wetness - dry * dt).max(0.0);
             self.puddle_fill = (self.puddle_fill - dry * 0.58 * dt).max(0.0);
         }
         // Heavy settled snow covers wet stone until it thaws.
-        if snow_cover > 0.7 {
+        if snow_cover > 0.7 && !frozen {
             self.puddle_fill *= (1.0 - 0.5 * dt).max(0.0);
         }
 
@@ -301,91 +287,15 @@ impl WeatherState {
             0.0
         };
         self.storm_dark += (dark_target - self.storm_dark) * (1.0 - (-1.4 * dt).exp());
+        if dark_target == 0.0 && self.storm_dark < 1e-4 {
+            self.storm_dark = 0.0;
+        }
 
-        self.gust = gust_vector(weather, self.clock);
         self.lightning.step(storm, dt);
-
-        // Refill snow footprints gradually while snow falls or melts.
-        if self.print_count > 0 {
-            let refill = if snow_cover <= 0.04 {
-                1.8
-            } else {
-                0.014 + active_snow * 0.038 + active_rain * 0.22
-            };
-            let mut write = 0;
-            for read in 0..self.print_count {
-                let mut p = self.prints[read];
-                p[3] = (p[3] - refill * dt).min((snow_cover * 1.35).min(1.0));
-                if p[3] > 0.02 {
-                    self.prints[write] = p;
-                    write += 1;
-                }
-            }
-            for slot in write..self.print_count {
-                self.prints[slot] = [0.0; 4];
-            }
-            self.print_count = write;
-        }
-        if snow_cover <= 0.05 {
-            for t in &mut self.tracks {
-                t.valid = false;
-            }
-        }
-    }
-
-    /// Record outdoor footsteps into settled snow for the player (slot 0) and
-    /// walking guests (slots 1..).
-    pub fn record_step(
-        &mut self,
-        slot: usize,
-        pos: Vec2,
-        yaw: f32,
-        snow_cover: f32,
-        shelter: &Shelter,
-    ) {
-        if snow_cover <= 0.08 || slot >= self.tracks.len() || !shelter.floor_exposed(pos) {
-            if slot < self.tracks.len() {
-                self.tracks[slot].valid = false;
-            }
-            return;
-        }
-        let track = &mut self.tracks[slot];
-        if !track.valid {
-            track.last = pos;
-            track.valid = true;
-            if track.side == 0.0 {
-                track.side = 1.0;
-            }
-            return;
-        }
-        let delta = pos - track.last;
-        if delta.length_squared() < 0.48 * 0.48 {
-            return;
-        }
-        let heading = delta.normalize();
-        let right = vec2(-heading.y, heading.x);
-        let side = track.side;
-        track.side = -side;
-        track.last = pos;
-        let foot = pos + right * (side * 0.11);
-        let angle = if delta.length_squared() > 1e-4 {
-            heading.x.atan2(heading.y)
-        } else {
-            yaw
-        };
-        let entry = [foot.x, foot.y, angle, (snow_cover * 1.25).clamp(0.25, 1.0)];
-        if self.print_count < MAX_PRINTS {
-            self.prints[self.print_count] = entry;
-            self.print_count += 1;
-        } else {
-            self.prints.copy_within(1..MAX_PRINTS, 0);
-            self.prints[MAX_PRINTS - 1] = entry;
-        }
     }
 
     /// Ready audio hook: returns `(elapsed_seconds, intensity)` once a
     /// lightning bolt's speed-of-sound thunder reaches the hotel.
-    #[allow(dead_code)]
     pub fn thunder_cue(&self) -> Option<(f32, f32)> {
         self.lightning
             .thunder_live
@@ -395,8 +305,10 @@ impl WeatherState {
     /// Distance in metres to the latest lightning strike and its thunder delay.
     #[cfg(test)]
     pub fn last_strike_delay(&self) -> Option<(f32, f32)> {
-        (self.lightning.strike_id > 0)
-            .then_some((self.lightning.distance_m, self.lightning.distance_m / SPEED_OF_SOUND))
+        (self.lightning.strike_id > 0).then_some((
+            self.lightning.distance_m,
+            self.lightning.distance_m / SPEED_OF_SOUND,
+        ))
     }
 
     pub fn frame(&self, weather: &Shower, dt: f32, roof_flags: f32) -> StormFrame {
@@ -405,7 +317,6 @@ impl WeatherState {
             state: [self.wetness, self.rain_rate, gust.x, gust.y],
             bolt: self.lightning.sample(dt),
             sky: [self.puddle_fill, roof_flags, self.storm_dark, self.snow_rate],
-            prints: self.prints,
         }
     }
 }
@@ -470,7 +381,10 @@ mod tests {
             }
         }
         assert!(peaks.len() >= 2, "expected two flashes, got {peaks:?}");
-        assert!((peaks[0] - peaks[1]).abs() > 0.15, "flashes should be uneven: {peaks:?}");
+        assert!(
+            (peaks[0] - peaks[1]).abs() > 0.15,
+            "flashes should be uneven: {peaks:?}"
+        );
         let (dist, delay) = s.last_strike_delay().expect("strike recorded");
         assert!(dist >= 600.0 && delay >= 1.7);
         assert!(thunder_seen, "delayed thunder hook should trigger");
@@ -484,5 +398,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.frame(&dry, 0.0, 0.0), StormFrame::default());
+        assert_eq!(gust_vector(&dry, 3.5), Vec2::ZERO);
     }
 }

@@ -671,6 +671,12 @@ impl Excursion {
                 // Neither a bridge nor a current moves the legs.
                 travel: travel.min(self.velocity.length() * DT),
                 gravity,
+                ground: &|p| {
+                    let reach = soles + STEP_UP;
+                    let over = self.over_water;
+                    let base = self.surface.support_below(p, time, over, reach);
+                    base.map_or(soles, |g| g.floor.max(soles - 0.4))
+                },
             },
         );
         let relative = if base.water && self.feet == 0. && !self.over_water {

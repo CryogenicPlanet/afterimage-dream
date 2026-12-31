@@ -6,12 +6,12 @@ use gpui::{PathBuilder, canvas, point};
 
 fn ink(stage: Stage) -> u32 {
     match stage {
-        Stage::Shaping => 0xb9e8ff,
-        Stage::Retrying | Stage::Partial => 0xffcf91,
-        Stage::Pending | Stage::Waiting => 0xd6c0ff,
-        Stage::Applied => 0x97efd6,
-        Stage::Failed => 0xffac9d,
-        _ => MUTED,
+        Stage::Shaping => GOLD,
+        Stage::Retrying | Stage::Partial => 0xdfb274,
+        Stage::Pending | Stage::Waiting => MUTED,
+        Stage::Applied => CREAM,
+        Stage::Failed => WARN,
+        _ => DIM,
     }
 }
 
@@ -34,55 +34,48 @@ fn mark(stage: Stage, time: f32) -> impl IntoElement {
                 }
             };
             let busy = matches!(stage, Stage::Shaping | Stage::Retrying);
-            let ink = ink(stage) << 8;
-            let pulse = if busy { (time * 3.2).sin() } else { 0. };
-            for i in [-1., 0., 1.] {
-                let offset = i * (3.7 + pulse * 2.4);
-                let radius = 9.5 - offset.abs() * 0.64;
-                let h = 13. - i.abs() * 2.;
-                let color = if i == 0. {
-                    ink | 248
-                } else if i < 0. {
-                    0xff99cbb0
-                } else {
-                    0x90ceffba
-                };
+            let base = ink(stage) << 8;
+            // Slow, quiet breath while shaping; still in every other state.
+            let breath = if busy {
+                0.5 + 0.5 * (time * 0.85).sin()
+            } else {
+                0.7
+            };
+            let outer_a = (150. + 85. * breath) as u32;
+            let inner_a = (75. + 95. * (1. - breath)) as u32;
+            let r = 8.5;
+            let h = 11.5;
+            stroke(
+                &[(0., -h), (r, 0.), (0., h), (-r, 0.), (0., -h)],
+                base | outer_a,
+                1.1,
+            );
+            if busy {
+                let ir = 4.6 + 0.8 * breath;
+                let ih = 6.2 + 1.1 * breath;
                 stroke(
-                    &[
-                        (offset, -h),
-                        (offset + radius, 0.),
-                        (offset, h),
-                        (offset - radius, 0.),
-                        (offset, -h),
-                    ],
-                    color,
-                    1.05,
+                    &[(0., -ih), (ir, 0.), (0., ih), (-ir, 0.), (0., -ih)],
+                    (CREAM << 8) | inner_a,
+                    0.9,
                 );
             }
             match stage {
-                Stage::Applied => stroke(&[(-4., 0.), (-0.8, 3.), (4., -3.)], ink | 255, 1.8),
+                Stage::Applied => stroke(&[(-3.6, 0.2), (-0.7, 3.), (3.8, -2.8)], base | 240, 1.5),
                 Stage::Failed | Stage::Cancelled => {
-                    stroke(&[(-3., -3.), (3., 3.)], ink | 255, 1.6);
-                    stroke(&[(3., -3.), (-3., 3.)], ink | 255, 1.6);
+                    stroke(&[(-2.8, -2.8), (2.8, 2.8)], base | 235, 1.4);
+                    stroke(&[(2.8, -2.8), (-2.8, 2.8)], base | 235, 1.4);
                 }
                 _ => {
-                    let y = 3.6 * pulse;
                     stroke(
-                        &[
-                            (0., y - 1.8),
-                            (1.35, y),
-                            (0., y + 1.8),
-                            (-1.35, y),
-                            (0., y - 1.8),
-                        ],
-                        ink | 255,
-                        1.45,
+                        &[(0., -1.5), (1.15, 0.), (0., 1.5), (-1.15, 0.), (0., -1.5)],
+                        base | outer_a,
+                        1.2,
                     );
                 }
             }
         },
     )
-    .size(px(30.))
+    .size(px(28.))
     .flex_none()
 }
 
@@ -138,32 +131,34 @@ pub(super) fn progress(g: &Game, rows: &[Work<'_>], [width, height]: [f32; 2]) -
     };
     let fade = if next.is_some() { 1. } else { first.opacity };
     let size = (width * 0.34).clamp(266., 348.);
+    let first_action = crate::dialogue::brief(first.action, 120);
     let mut content = div()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .gap(px(2.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(caption(status).text_color(rgb(ink(first.stage))).truncate()),
-        )
-        .child(
-            small(crate::dialogue::brief(first.action, 120))
-                .text_color(rgb(CREAM))
-                .text_size(px(14.))
-                .line_height(px(19.))
-                .map(|d| match first.stage {
-                    _ if compact => d.truncate(),
-                    Stage::Partial => d.line_clamp(3),
-                    _ => d.line_clamp(2),
-                }),
-        );
+        .child(div().flex().items_center().gap(px(10.)).child(shadowed(
+            |c| caption(&status).text_color(rgb(c)).truncate(),
+            ink(first.stage),
+        )))
+        .child(shadowed(
+            |c| {
+                small(&first_action)
+                    .text_color(rgb(c))
+                    .map(|d| match first.stage {
+                        _ if compact => d.truncate(),
+                        Stage::Partial => d.line_clamp(3),
+                        _ => d.line_clamp(2),
+                    })
+            },
+            CREAM,
+        ));
     if !first.hint.is_empty() && first.stage != Stage::Waiting {
-        content = content.child(small(first.hint.clone()).truncate());
+        content = content.child(shadowed(
+            |c| small(first.hint.clone()).text_color(rgb(c)).truncate(),
+            MUTED,
+        ));
     }
     // A short window shows one order and counts the rest.
     if let Some(other) = next.filter(|_| !compact) {
@@ -173,6 +168,8 @@ pub(super) fn progress(g: &Game, rows: &[Work<'_>], [width, height]: [f32; 2]) -
         } else {
             String::new()
         };
+        let other_label = secondary_label(other, g.ui_tick());
+        let other_action = crate::dialogue::brief(other.action, 60);
         content = content.child(
             div()
                 .flex()
@@ -181,17 +178,22 @@ pub(super) fn progress(g: &Game, rows: &[Work<'_>], [width, height]: [f32; 2]) -
                 .mt(px(2.))
                 .opacity(other.opacity)
                 .child(
-                    caption(secondary_label(other, g.ui_tick()))
-                        .text_color(rgb(ink(other.stage)))
-                        .max_w(px(size * 0.42))
-                        .truncate(),
+                    shadowed(
+                        |c| caption(&other_label).text_color(rgb(c)).truncate(),
+                        ink(other.stage),
+                    )
+                    .max_w(px(size * 0.42)),
                 )
                 .child(
-                    small(crate::dialogue::brief(other.action, 60))
-                        .flex_1()
-                        .truncate(),
+                    shadowed(
+                        |c| small(&other_action).text_color(rgb(c)).truncate(),
+                        MUTED,
+                    )
+                    .flex_1(),
                 )
-                .child(caption(extra)),
+                .when(!extra.is_empty(), |d| {
+                    d.child(shadowed(|c| caption(&extra).text_color(rgb(c)), GOLD))
+                }),
         );
     }
     Some(
@@ -248,9 +250,9 @@ pub(super) fn orders(g: &Game, rows: &[Work<'_>], height: f32) -> impl IntoEleme
                         div()
                             .px(px(8.))
                             .py(px(2.))
-                            .hover(|s| s.opacity(0.7))
+                            .hover(|s| s.opacity(0.72))
                             .cursor_pointer()
-                            .child(small("Cancel").text_color(rgb(0xffc5b3)))
+                            .child(small("Cancel").text_color(rgb(WARN)))
                             .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
                                 cx.stop_propagation();
                                 if let Some(focus) = w.focused(cx) {

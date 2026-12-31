@@ -7,7 +7,7 @@ use crate::{
     stage::{Camera, LightPoint},
 };
 use dream_scenery::vista::{Site, Vista};
-use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
+use glam::{Vec3, Vec3Swizzles, vec2, vec3};
 use std::f32::consts::TAU;
 
 // Snowfall rate, settled snow, wetness, gusts, lightning and a cold front are
@@ -63,23 +63,6 @@ impl Snowpack {
             c.age += dt;
             if c.age > 3.8 {
                 self.contact = None
-            }
-        }
-    }
-
-    /// Record outdoor shoe impressions into settled snow for the player and
-    /// present guests. Footprints persist and gradually refill as snow falls.
-    pub fn record_footprints(&mut self, player: (Vec2, f32), guests: &[(Vec2, f32, bool)]) {
-        if self.cover <= 0.08 {
-            return;
-        }
-        let shelter = self.shelter.clone().unwrap_or_default();
-        self.state
-            .record_step(0, player.0, player.1, self.cover, &shelter);
-        for (i, &(pos, yaw, active)) in guests.iter().enumerate() {
-            if active {
-                self.state
-                    .record_step(i + 1, pos, yaw, self.cover, &shelter);
             }
         }
     }
@@ -201,8 +184,8 @@ pub fn precipitation(
     // typical diameter. Rain drops are thin filaments (~2.6 mm) that refract
     // lamp light rather than blunt white sticks.
     let (population, slow, fast, eddy, diameter) = match shower.kind {
-        Snow => (0.94, -0.44, -1.38, 0.36, 0.020),
-        Rain => (1.0, -7.8, -12.6, 0.0, 0.0028),
+        Snow => (0.94, -0.44, -1.38, 0.36, 0.024),
+        Rain => (1.0, -7.8, -12.6, 0.0, 0.0029),
         Petals => (0.27, -0.46, -1.04, 0.47, 0.069),
         Embers => (0.39, 0.51, 1.82, 0.33, 0.087),
         Ash => (0.51, -0.23, -0.74, 0.29, 0.052),
@@ -236,17 +219,17 @@ pub fn precipitation(
         (
             eye + Vec3::Y * 1.8,
             vec3(8.5, 6.2, 8.5),
-            if rain { 2500. } else { 3600. },
+            if rain { 3300. } else { 3600. },
         ),
         (
             eye + Vec3::Y * 4.2,
             vec3(32., 14., 32.),
-            if rain { 4300. } else { 5200. },
+            if rain { 4500. } else { 5200. },
         ),
         (
             deck,
             vec3((x1 - x0) * 0.5, 6.8, (z1 - z0) * 0.5),
-            if rain { 2700. } else { 3600. },
+            if rain { 3400. } else { 3600. },
         ),
         (eye + Vec3::Y * 34., vec3(106., 29., 106.), 50.),
     ];
@@ -331,15 +314,19 @@ pub fn precipitation(
                 continue;
             }
             let xz = vec2(p.x, p.z);
+            let inside = ((xz - site.center).abs() - site.half).max_element() <= 0.;
             let on_deck = p.x > x0 && p.x < x1 && p.z > z0 && p.z < z1;
-            let floor = if on_deck || shelter.is_some_and(|s| s.ballroom_open && p.x.abs() < 10. && p.z < 9. && p.z > -8.05) {
+            let floor = if on_deck
+                || shelter
+                    .is_some_and(|s| s.ballroom_open && p.x.abs() < 10. && p.z < 9. && p.z > -8.05)
+            {
                 shelter.map_or(0.0, |s| s.support_height(xz))
             } else if let Some((land, sea)) = terrain.and_then(|v| v.terrain(xz)) {
                 land.max(sea.unwrap_or(land))
-            } else if terrain.is_none() {
-                0.
-            } else {
+            } else if !inside {
                 -site.drop
+            } else {
+                0.
             };
             let clearance = p.y - floor;
             if clearance <= 0. {
@@ -380,7 +367,8 @@ pub fn precipitation(
                 }
                 Rain => {
                     // Keep rain streaks crisp without excessive smear at high wind.
-                    let streak_vel = velocity * (shower.speed.signum() * shower.speed.abs().min(1.6) * 1.85);
+                    let streak_vel =
+                        velocity * (shower.speed.signum() * shower.speed.abs().min(1.6) * 1.85);
                     trail(2., streak_vel)
                 }
                 Stars => {
@@ -423,7 +411,7 @@ pub fn precipitation(
     }
 }
 
-/// Distant swaying grey-blue rain curtains over the terrace, town and valley.
+/// Distant swaying cool-grey rain curtains drifting over the town and valley.
 #[allow(clippy::too_many_arguments)]
 fn emit_rain_veils(
     points: &mut Vec<LightPoint>,
@@ -435,42 +423,39 @@ fn emit_rain_veils(
     open: Option<[f32; 4]>,
     tint: Option<Vec3>,
 ) {
-    if shower.density <= 0.15 {
+    if shower.density <= 0.2 {
         return;
     }
-    let count = (150.0 * shower.density.clamp(0.2, 2.0)) as usize;
-    let base_col = tint.unwrap_or(vec3(0.32, 0.40, 0.56));
+    let count = (80.0 * shower.density.clamp(0.25, 1.8)) as usize;
+    let base_col = tint.unwrap_or(vec3(0.24, 0.31, 0.44));
     let [x0, z0, x1, z1] = open.unwrap_or_default();
-    let slant_mag = (wind.xz().length() / 11.0).clamp(0.0, 0.85);
+    let slant_mag = (wind.xz().length() / 10.5).clamp(0.0, 1.0);
     let slant_q = (slant_mag * 511.0) as u32;
     for i in 0..count {
         let k = i * 19 + 91003;
         let ang = hash(k) * TAU;
-        let ring = if i % 3 == 0 {
-            15.0 + hash(k + 1) * 32.0
-        } else {
-            38.0 + hash(k + 1) * 88.0
-        };
-        let drift_s = time * shower.speed * 0.45;
+        let ring = 26.0 + hash(k + 1) * 96.0;
+        let drift_s = time * shower.speed * 0.42;
         let raw = vec2(ang.cos(), ang.sin()) * ring;
-        // Drift curtains smoothly with the wind and wrap within their ring band.
-        let p_xz = eye.xz() + raw + vec2(wind.x, wind.z) * ((drift_s * 0.18 + hash(k + 2)).fract() - 0.5) * 4.5;
+        let p_xz = eye.xz()
+            + raw
+            + vec2(wind.x, wind.z) * ((drift_s * 0.16 + hash(k + 2)).fract() - 0.5) * 6.0;
         let inside = ((p_xz - site.center).abs() - site.half).max_element() <= 0.;
         let on_deck = open.is_some() && p_xz.x > x0 && p_xz.x < x1 && p_xz.y > z0 && p_xz.y < z1;
         if inside && !on_deck {
             continue;
         }
         let dist = p_xz.distance(eye.xz());
-        if dist < 11.5 {
+        if dist < 22.0 {
             continue;
         }
-        let y = (eye.y - 4.0 + hash(k + 3) * 18.0).max(-6.0);
+        let y = (eye.y - 3.0 + hash(k + 3) * 19.0).max(-6.0);
         let p = vec3(p_xz.x, y, p_xz.y);
-        let width = (5.5 + hash(k + 4) * 9.5) * (0.75 + 0.012 * dist).min(2.2);
-        let alpha = (0.042 + 0.036 * shower.density.min(1.8))
-            * ((dist - 11.5) / 14.0).clamp(0.0, 1.0)
-            * (1.0 - ((dist - 95.0) / 38.0).clamp(0.0, 1.0));
-        if alpha <= 0.003 {
+        let width = (10.5 + hash(k + 4) * 12.0) * (0.85 + 0.009 * dist).min(2.1);
+        let alpha = (0.017 + 0.016 * shower.density.min(1.8))
+            * ((dist - 22.0) / 18.0).clamp(0.0, 1.0)
+            * (1.0 - ((dist - 102.0) / 34.0).clamp(0.0, 1.0));
+        if alpha <= 0.002 {
             continue;
         }
         let seed_q = (hash(k + 5) * 1023.0) as u32;
@@ -480,8 +465,8 @@ fn emit_rain_veils(
     }
 }
 
-/// Animated splash crowns dancing on exposed stone, railing bars, planters,
-/// tables, fountain rims, street pavement, and river surface.
+/// Delicate ballistic splash crowns dancing on exposed stone, railing bars,
+/// planters, tables, circular fountain basins/rims, street pavement, and river.
 #[allow(clippy::too_many_arguments)]
 fn emit_rain_splashes(
     points: &mut Vec<LightPoint>,
@@ -497,48 +482,64 @@ fn emit_rain_splashes(
     if shower.density <= 0.05 || shower.speed == 0. {
         return;
     }
-    let col = tint.unwrap_or(vec3(0.58, 0.70, 0.88));
+    let col = tint.unwrap_or(vec3(0.54, 0.66, 0.84));
     let rate = shower.speed.abs().clamp(0.2, 2.5);
     let [x0, z0, x1, z1] = open.unwrap_or_default();
-    let count = (340.0 * shower.density.min(2.0)) as usize;
+    let count = (360.0 * shower.density.min(2.0)) as usize;
 
     for i in 0..count {
         let k = i * 17 + 142007;
-        let period = 0.21 + 0.14 * hash(k);
+        let period = 0.19 + 0.13 * hash(k);
         let cycle = (time * rate / period + hash(k + 1)).floor() as usize;
         let life = (time * rate / period + hash(k + 1)).fract();
         let h0 = hash(k + cycle * 31 + 2);
         let h1 = hash(k + cycle * 31 + 3);
         let h2 = hash(k + cycle * 31 + 4);
 
-        let p = if i < count / 3 && shelter.is_some_and(|s| !s.ledges.is_empty()) {
-            // Place a third of splashes directly on railing bars, planter rims,
-            // fountain lips and outdoor tables so rain visibly ricochets off them.
+        let p = if i < count / 8 && shelter.is_some_and(|s| !s.fountains.is_empty()) {
+            // Circular fountain basin water, stone coping rim, and upper tier.
+            let fs = &shelter.unwrap().fountains;
+            let f = fs[(i + cycle * 3) % fs.len()];
+            let ang = h0 * TAU;
+            let (rad, y) = if h2 < 0.55 {
+                (h1.sqrt() * 1.04, 0.28)
+            } else if h2 < 0.82 {
+                (1.13 + h1 * 0.15, 0.36)
+            } else {
+                (h1.sqrt() * 0.68, 1.06)
+            };
+            vec3(f.x + ang.cos() * rad, y, f.y + ang.sin() * rad)
+        } else if i < count * 3 / 8 && shelter.is_some_and(|s| !s.ledges.is_empty()) {
+            // Railing top bars, planter rims, and outdoor tables.
             let ledges = &shelter.unwrap().ledges;
             let idx = (i + cycle * 7) % ledges.len();
             let [lx0, lz0, lx1, lz1, top] = ledges[idx];
-            vec3(lx0 + (lx1 - lx0) * h0, top + 0.025, lz0 + (lz1 - lz0) * h1)
+            vec3(lx0 + (lx1 - lx0) * h0, top + 0.014, lz0 + (lz1 - lz0) * h1)
         } else {
             // Ground, terrace stone, street cobbles and river surface around eye.
-            let radius = 1.1 + h0.sqrt() * 21.0;
+            let radius = 1.0 + h0.sqrt() * 20.0;
             let ang = h1 * TAU;
             let xz = eye.xz() + vec2(ang.cos(), ang.sin()) * radius;
+            let inside = ((xz - site.center).abs() - site.half).max_element() <= 0.;
             let on_deck = open.is_some() && xz.x > x0 && xz.x < x1 && xz.y > z0 && xz.y < z1;
             let y = if on_deck {
-                0.025
+                0.014
             } else if let Some((land, sea)) = terrain.and_then(|v| v.terrain(xz)) {
-                land.max(sea.unwrap_or(land)) + 0.03
-            } else if open.is_some() && ((xz - site.center).abs() - site.half).max_element() > 0. {
-                // Street/river zone below hotel when terrain Vista isn't passed (terrace view).
+                land.max(sea.unwrap_or(land)) + 0.018
+            } else if !inside && eye.y < -2.0 {
+                // Street/river view without a live excursion surface: land splashes on
+                // the waterline/quay elevation instead of culling them above the terrace.
+                -site.drop + 0.04
+            } else if !inside {
                 continue;
             } else {
-                0.025
+                0.014
             };
             vec3(xz.x, y, xz.y)
         };
 
         let dist = p.distance(eye);
-        if dist < 0.7 || dist > 23.0 {
+        if !(0.7..=20.0).contains(&dist) {
             continue;
         }
         if let Some(s) = shelter
@@ -546,8 +547,8 @@ fn emit_rain_splashes(
         {
             continue;
         }
-        let fade = (1.0 - ((dist - 15.0) / 8.0).clamp(0.0, 1.0)) * (0.65 + 0.35 * h2);
-        let size = (0.055 + 0.052 * h2) * shower.scale.clamp(0.6, 1.6);
+        let fade = (1.0 - ((dist - 12.0) / 8.0).clamp(0.0, 1.0)) * (0.55 + 0.45 * h2);
+        let size = (0.028 + 0.026 * h2) * shower.scale.clamp(0.6, 1.5);
         let life_q = (life * 1023.0) as u32;
         let seed_q = (h2 * 1023.0) as u32;
         let mut crown = LightPoint::new(p, col * fade, size);
@@ -572,6 +573,9 @@ fn emit_edge_runoff(
     let Some([x0, z0, x1, _]) = open else {
         return;
     };
+    if shower.speed == 0. {
+        return;
+    }
     let col = tint.unwrap_or(vec3(0.45, 0.58, 0.78));
     let count = (110.0 * wetness).clamp(16.0, 120.0) as usize;
     let speed = shower.speed.abs().clamp(0.25, 2.0);
@@ -596,7 +600,7 @@ fn emit_edge_runoff(
         }
         let p = vec3(x, drop_y, z);
         let dist = p.distance(eye);
-        if dist < 0.6 || dist > 20.0 {
+        if !(0.6..=20.0).contains(&dist) {
             continue;
         }
         if let Some(s) = shelter

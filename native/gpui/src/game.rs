@@ -25,9 +25,10 @@ use std::{
 mod body;
 mod optics;
 mod poses;
-mod regard;
+pub(crate) mod regard;
+pub(crate) mod traces;
 mod unrest;
-pub(crate) use body::{Body, Footing, Stance, slide};
+pub(crate) use body::{BALL, Body, Footing, Shoe, Stance, slide};
 
 pub const DT: f32 = 1. / 60.;
 #[derive(Default, Clone, Copy, Debug)]
@@ -96,12 +97,12 @@ pub struct Person {
     pub notice: crate::perception::Attention,
     pub intent: crate::crowd::Intent,
     pub errand: Option<crate::errand::Errand>,
-    regard: regard::Regard,
+    pub(crate) regard: regard::Regard,
     /// Too shocked to turn on the player before this.
     pub(crate) shaken: f32,
     /// Turn rate, carried between ticks only while something asks for a turn.
-    spin: f32,
-    turning: bool,
+    pub(crate) spin: f32,
+    pub(crate) turning: bool,
 }
 impl Deref for Person {
     type Target = Motion;
@@ -116,6 +117,10 @@ impl DerefMut for Person {
 }
 impl Person {
     pub fn direct(&mut self, path: Vec<Vec2>, activity: &str, until: f32) {
+        if path.is_empty() {
+            self.speed = 0.;
+            self.push = 0.;
+        }
         self.route = path;
         self.follow = None;
         self.intent.cancel();
@@ -273,6 +278,7 @@ pub struct Game {
     pub world: Dynamics,
     pub nav: Routes,
     pub people: [Person; CAST],
+    pub(crate) party: crate::party::Party,
     pub camera: Camera,
     pub equipment: crate::equipment::Equipment,
     optics: optics::Optics,
@@ -297,9 +303,11 @@ pub struct Game {
     /// True once the layer's subconscious safe or darkroom strongbox has been
     /// cracked open using a dream power (Architect edit, blast, tool, or physics bend).
     pub safe_opened: bool,
+    clock_warned: u8,
     pub guess_at: f32,
     pub hits: u32,
     pub(crate) unrest: unrest::Unrest,
+    pub(crate) traces: traces::Traces,
     // Projections search together, but lose the player behind occluders.
     sighting: Vec2,
     last_seen: f32,
@@ -315,10 +323,9 @@ pub struct Game {
     pub requests: Vec<usize>,
     water: crate::basin::Basin,
     pub(crate) liquid: Option<Box<crate::liquid::Liquid>>,
-    pub(crate) water_runs: u32,
     pub(crate) weather_clock: f32,
     rng: u32,
-    velocity: Vec2,
+    pub(crate) velocity: Vec2,
     pub(crate) lift: f32,
     pub(crate) body: Body,
     /// Last contact that a guest has already felt.
@@ -411,7 +418,7 @@ impl Game {
             director.pending.clear();
         }
         let intro = format!("{}\n{}", dream.mission().intro, dream.mission().lead);
-        Ok(Self {
+        let mut game = Self {
             set,
             frame: None,
             dives: Default::default(),
@@ -431,6 +438,7 @@ impl Game {
             world,
             nav,
             people,
+            party: Default::default(),
             r,
             director,
             queue: Default::default(),
@@ -456,9 +464,11 @@ impl Game {
             dialogue: Default::default(),
             opened: BTreeSet::new(),
             safe_opened: false,
+            clock_warned: 0,
             guess_at: 0.,
             hits: 0,
             unrest: Default::default(),
+            traces: Default::default(),
             sighting: camera.p,
             last_seen: 0.,
             immune: 0.,
@@ -473,12 +483,13 @@ impl Game {
             requests: vec![],
             water: crate::basin::Basin::new(),
             liquid: None,
-            water_runs: 0,
             weather_clock: 0.,
             rng: seed,
             ui_ticks: 0.,
             step_fraction: 0.,
-        })
+        };
+        game.init_party();
+        Ok(game)
     }
     pub fn time(&self) -> f32 {
         self.step_no as f32 * DT
@@ -675,6 +686,25 @@ impl Game {
             self.say("Wrong guest. The dream is watching.", 4.);
         }
     }
+    pub(crate) fn story_sound(
+        &mut self,
+        kind: crate::sound::SoundKind,
+        at: glam::Vec3,
+        range: f32,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let cue = crate::sound::SoundCue {
+            kind,
+            at: Some(at.to_array()),
+            slot: None,
+            range,
+            volume,
+            pitch,
+        };
+        let detached = self.excursion.as_ref().is_some_and(|e| e.detached());
+        self.sounds.push(self.time(), cue, at, None, detached);
+    }
     pub fn ending(&self) -> String {
         if self.set.memory.is_some() {
             return "The memory breaks.".into();
@@ -686,6 +716,16 @@ impl Game {
                 3 => crate::journey::SCRIPT.missed.clone(),
                 _ => String::new(),
             };
+        }
+        let endings = &self.dream.mission().endings;
+        let authored = match self.r.outcome {
+            1 => &endings.won,
+            2 => &endings.collapsed,
+            3 => &endings.timeout,
+            _ => return String::new(),
+        };
+        if !authored.is_empty() {
+            return self.dream.fill(authored);
         }
         let tag = match self.r.outcome {
             1 => "Extracted",
@@ -975,6 +1015,9 @@ impl Game {
                 fall,
                 travel,
                 gravity: self.mood.gravity,
+                ground: &|p| {
+                    self.nav.step_floor(p, 0.05).max(crate::wardrobe::footing(p))
+                },
             },
         );
     }
@@ -1048,14 +1091,39 @@ impl Game {
                 },
                 &line,
             );
-            self.say(line, 8.);
+            let at = xz(self.camera.p, self.camera.eye);
+            let (kind, pitch) = if matches!(key, "observed" | "confidence" | "memory" | "idea") {
+                (crate::sound::SoundKind::Bell, 1.16)
+            } else {
+                (crate::sound::SoundKind::Click, 1.06)
+            };
+            self.story_sound(kind, at, 8., 0.52, pitch);
+            let caption = if self.set.memory.is_some() {
+                if self.dives.depth() < self.dives.limit() {
+                    format!(
+                        "{line}\nSaved to Notes (N)   ·   F   Dive deeper   ·   R   Wake to {}",
+                        self.dives.parent()
+                    )
+                } else {
+                    format!(
+                        "{line}\nSaved to Notes (N)   ·   R   Wake to {}",
+                        self.dives.parent()
+                    )
+                }
+            } else if self.frame.is_none() {
+                format!("{line}\nSaved to Notes   ·   Press N to review clues or name the culprit")
+            } else {
+                line
+            };
+            self.say(caption, 8.);
         }
     }
     pub fn go(&mut self, i: usize, target: Vec2, activity: &str, wait: f32) -> bool {
         if !self.alive(i) || self.people[i].frozen() {
             return false;
         }
-        let Some(path) = self.nav.route(self.people[i].pos, target) else {
+        let origin = self.party.route_origin(i).unwrap_or(self.people[i].pos);
+        let Some(path) = self.nav.route(origin, target) else {
             return false;
         };
         let until = self.time() + wait;
@@ -1202,8 +1270,15 @@ impl Game {
                 return;
             }
             let observing = self.unrest.looks(i, now);
-            if !observing {
+            if !observing && !self.party.is_waiter(i) && !self.party.is_seated_or_claiming(i) {
                 self.choose(i);
+            }
+            if self.party.is_chair_seated(i) {
+                let regard = self.regard(i);
+                if self.step_chair_motion(i, now, regard) {
+                    self.people[i].nod(now);
+                    continue;
+                }
             }
             let listening = i < NAMES.len()
                 && self.dialogue.waiting[i] > self.ui_time()
@@ -1216,7 +1291,7 @@ impl Game {
                 self.people[i].observation = None;
             }
             let before = self.people[i].pos;
-            let facing = self.people[i].yaw;
+            let mut facing = self.people[i].yaw;
             let mark = self.director.mark(i);
             let active = self.director.live() && mark.is_some();
             let paired = active && mark.unwrap().action == Gesture::Duet;
@@ -1242,6 +1317,14 @@ impl Game {
                 && mark.is_none()
                 && !self.set.working(i)
                 && self.people[i].hem_since.is_some_and(|at| now - at < 1.65);
+            // Nobody's feet move on the same beat as their neighbour's.
+            let lag = 0.04 + 0.3 * crate::geometry::hash(self.dream.seed as usize + i * 211);
+            let n = &mut self.people[i].notice;
+            n.glancing = if n.glance.is_some() && now < n.glance_until {
+                n.glancing + DT
+            } else {
+                0.
+            };
             let destination = self.people[i].route.first().copied();
             let walking = !self.people[i].route.is_empty()
                 && !chat
@@ -1255,6 +1338,7 @@ impl Game {
                 && mark.is_none()
                 && !self.people[i].solo
                 && self.people[i].hunter.is_none()
+                && self.people[i].collapse == 0.
             {
                 let notice = &self.people[i].notice;
                 if let Some((point, gesture)) = self.people[i]
@@ -1262,7 +1346,7 @@ impl Game {
                     .and_then(|job| job.gaze.map(|p| (vec2(p.x, p.z), job.gesture())))
                 {
                     Some((point, gesture))
-                } else if let Some(p) = notice.glance.filter(|_| now < notice.glance_until) {
+                } else if let Some(p) = notice.glance.filter(|_| notice.glancing > lag) {
                     Some((p, Gesture::Watch))
                 } else {
                     self.resting(i)
@@ -1328,7 +1412,7 @@ impl Game {
             let (before, carry) = if paired {
                 (before, carry)
             } else {
-                self.pass_guest(i, before, carry, destination)
+                self.pass_guest(i, before, carry, destination, &mut facing)
             };
             let aware = danger.is_none()
                 && !paired
@@ -1338,15 +1422,20 @@ impl Game {
                 && !self.mood.fire
                 && !self.set.working(i)
                 && !self.people[i].burning()
+                && self.people[i].collapse == 0.
                 && !self.people[i]
                     .reaction
                     .is_some_and(|r| r.loud || r.witnessed);
             let regard = if aware { self.regard(i) } else { None };
+            let party_cue = self.party.cues[i];
             let eye_target = if let Some(p) = danger {
+                // Whatever has just appeared is tall. The player is not.
+                let near = p.distance(self.camera.p) < 0.8;
+                let above = if near { self.camera.eye } else { 3.15 };
                 Some(
                     self.people[i]
                         .reaction
-                        .map_or_else(|| xz(p, 3.15), |r| r.at),
+                        .map_or_else(|| xz(p, above), |r| r.at),
                 )
             } else if paired {
                 let (partner, _) = waltz::place(&show, i != 0);
@@ -1361,15 +1450,17 @@ impl Game {
                 Some(xz(self.camera.p, self.camera.eye))
             } else if regard.is_some() {
                 regard
+            } else if let Some(job_gaze) = self.people[i].errand.and_then(|job| job.gaze) {
+                Some(job_gaze)
+            } else if !walking && mark.is_none() && party_cue.look.is_some() {
+                party_cue.look
             } else {
-                self.people[i].errand.and_then(|job| job.gaze).or_else(|| {
-                    resting.map(|(p, g)| {
-                        if g == Gesture::Piano {
-                            xz(p + Vec2::Y * 0.63, 1.07)
-                        } else {
-                            xz(p, 1.58)
-                        }
-                    })
+                resting.map(|(p, g)| {
+                    if g == Gesture::Piano {
+                        xz(p + Vec2::Y * 0.63, 1.07)
+                    } else {
+                        xz(p, 1.58)
+                    }
                 })
             };
             let a = &mut self.people[i];
@@ -1391,12 +1482,17 @@ impl Game {
                 (a.speed / 0.6).min(1.)
             };
             // Use the same captured step in reverse when backing away.
+            let dist = dist / crate::wardrobe::run::stretch(i, a.speed);
             a.travel += if danger.is_some() && (a.pos - before).dot(heading(a.yaw)) < 0. {
                 -dist
             } else {
                 dist
             };
-            a.nod(now);
+            if a.collapse == 0. {
+                a.nod(now);
+            } else {
+                a.nod = 0.;
+            }
             a.gesture = if active && !walking {
                 mark.unwrap().action
             } else {
@@ -1409,14 +1505,18 @@ impl Game {
                 })
             };
             let social = !watching
+                && !self.party.is_waiter(i)
                 && (a.speaking > now
-                    || (resting.is_some()
-                        && !walking
-                        && resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
+                    || (!walking
                         && !self.mood.fire
-                        && a.gesture == Gesture::Idle));
+                        && a.gesture == Gesture::Idle
+                        && if party_cue.look.is_some() {
+                            party_cue.speaks
+                        } else {
+                            resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
+                        }));
             a.gait += (move_weight - a.gait) * (DT * 13.);
-            a.social += ((social as i32) as f32 - a.social) * (DT * 8.);
+            a.social += ((social as i32) as f32 - a.social) * (DT * 4.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
             a.dance += ((a.solo && !walking) as i32 as f32 - a.dance) * (DT * 9.);
             a.alarm = self.mood.fire || watching || danger.is_some();
@@ -1425,6 +1525,7 @@ impl Game {
             if !std::mem::take(&mut a.turning) {
                 a.spin = 0.;
             }
+            self.apply_standing_party(i, walking, watching, danger.is_some(), paired);
         }
     }
     fn present_to(&mut self, target: f64) {
@@ -1490,6 +1591,9 @@ impl Game {
         self.step_no += 1;
         if self.step_no.is_multiple_of(2) {
             self.blood(0);
+            if self.r.outcome == 0 {
+                self.check_clock_warnings();
+            }
         }
         if self.r.outcome != 0 {
             return;
@@ -1502,17 +1606,6 @@ impl Game {
             self.mood.gravity,
             DT,
         );
-        if self.world.snow.cover > 0.08 {
-            let guests: Vec<_> = self
-                .people
-                .iter()
-                .enumerate()
-                .map(|(i, a)| (a.motion.pos, a.motion.yaw, self.set.present[i]))
-                .collect();
-            self.world
-                .snow
-                .record_footprints((self.camera.p, self.camera.yaw), &guests);
-        }
         if self.step_no.is_multiple_of(2) && !self.hotel.fountains.is_empty() {
             self.water.tick(self.mood.gravity);
         }
@@ -1530,6 +1623,7 @@ impl Game {
         } else {
             self.move_player();
         }
+        self.step_traces();
         if self.step_no.is_multiple_of(4) {
             self.remember_faces();
         }
@@ -1547,15 +1641,19 @@ impl Game {
             self.replan();
             self.evacuate(false);
         }
+        self.step_hands();
         self.feel_objects();
+        self.barge();
         self.keep_clear();
+        self.step_party();
         self.move_people();
         self.step_reactions();
         self.step_liquid();
+        self.step_guest_prints();
         if !self.people[0].frozen() {
             self.people[0].step_train(DT);
         }
-        for a in self.people.iter_mut().filter(|a| !a.frozen()) {
+        for a in self.people.iter_mut().filter(|a| !a.frozen() && !a.fallen) {
             a.step_ease(DT);
         }
         if self.mood.fire {
@@ -1571,6 +1669,54 @@ impl Game {
         }
         if self.step_no.is_multiple_of(9) && self.r.outcome == 0 {
             self.save_frame();
+        }
+    }
+    fn check_clock_warnings(&mut self) {
+        let left = (self.r.deadline - self.r.ticks).max(0);
+        let at = xz(self.camera.p, self.camera.eye);
+        if self.set.memory.is_some() {
+            if left <= 15 * 30 && left > 0 && self.clock_warned < 1 {
+                self.clock_warned = 1;
+                self.story_sound(crate::sound::SoundKind::Rattle, at, 10., 0.65, 0.92);
+                let tail = if self.remembered() {
+                    format!(
+                        "Press R to wake cleanly to {} and keep your training credit.",
+                        self.dives.parent()
+                    )
+                } else {
+                    "Grab the keepsake or press R to wake before the memory breaks.".into()
+                };
+                self.say(
+                    format!("The memory is destabilising — 15 seconds left.\n{tail}"),
+                    5.5,
+                );
+            }
+            return;
+        }
+        if self.frame.is_some() || self.set.room().is_some() {
+            return;
+        }
+        if left <= 20 * 30 && left > 0 && self.clock_warned < 2 {
+            self.clock_warned = 2;
+            self.story_sound(crate::sound::SoundKind::Bell, at, 16., 0.78, 1.08);
+            self.say(
+                "Twenty seconds left in the dream.\nPress N to open Notes and make your accusation.",
+                6.,
+            );
+        } else if left <= 45 * 30 && left > 0 && self.clock_warned < 1 {
+            self.clock_warned = 1;
+            self.story_sound(crate::sound::SoundKind::Bell, at, 16., 0.64, 0.96);
+            if self.ui_time() >= self.until || self.speech.is_empty() {
+                let lead = match self.dream.index {
+                    0 => "Less than a minute before the last car leaves.",
+                    1 => "Less than a minute before the night ends.",
+                    _ => "Less than a minute before the broadcast goes live.",
+                };
+                self.say(
+                    format!("{lead}\nPress N to open Notes and name the culprit."),
+                    6.,
+                );
+            }
         }
     }
     pub fn view(&self) -> View<'_> {
@@ -1597,7 +1743,12 @@ impl Game {
         let mut points = if self.mood.dark {
             vec![]
         } else {
-            self.hotel.bulbs.clone()
+            let out = |b: &crate::stage::LightPoint| {
+                traces::WICK.contains(&b.rgba[3])
+                    && self.traces.snuffed(glam::Vec3::from_slice(&b.pos))
+            };
+            let bulbs = self.hotel.bulbs.iter();
+            bulbs.filter(|b| !out(b)).copied().collect()
         };
         let mut foreground = Batch::default();
         if let (Some(h), Some(v)) = (
@@ -1664,13 +1815,14 @@ impl Game {
             crate::flight::crystallize(&mut foreground, &mut points, camera, frost);
         }
         self.world.fire.draw_marks(&mut foreground, camera);
+        self.draw_aftermath(&mut foreground, dt);
         self.fleet.draw(&mut foreground);
         self.layer_view(&mut foreground, &mut points);
         self.glints(&mut points, time);
         crate::effects::construction(&mut points, &self.construction, self.ui_tick());
         self.world.draw(&mut foreground, &mut points, time);
         for dragon in &self.hotel.dragons {
-            dragon.draw(&mut foreground, &mut points, time);
+            dragon.draw(&mut foreground, time);
         }
         let flash = ((self.director.flash_until - time) / 0.14).clamp(0., 1.);
         let mut cast = std::array::from_fn(|i| self.people[i].motion);
@@ -1678,6 +1830,10 @@ impl Game {
         if let Some(f) = substep {
             self.poses.sample(&mut cast, &mut show, f);
         }
+        let wearer = self.wearer(match substep {
+            Some(_) => self.player_camera(),
+            None => camera,
+        });
         View {
             beam_target: self.beam_target(),
             shafts: self.scene_lights(),
@@ -1738,6 +1894,8 @@ impl Game {
             } else {
                 Vec::new()
             },
+            traces: self.traces(dt, wearer.as_ref()),
+            wearer,
             show,
             dark: self.mood.dark,
             basin: (!self.hotel.fountains.is_empty())
@@ -1762,5 +1920,82 @@ impl Game {
             tension: self.r.tension as f32 * 0.01,
             points,
         }
+    }
+}
+
+#[cfg(test)]
+mod story_tests {
+    use super::*;
+    use crate::sound::SoundKind;
+
+    #[test]
+    fn extraction_endings_and_clock_warnings_land_with_story_and_cues() {
+        for index in 0..3_u32 {
+            let mut g = Game::new(1737324 + index).unwrap();
+            g.start();
+            let who = NAMES[g.dream.answer];
+            // Evidence emits a cue, keeps Notes clean, and reminds the player to press N.
+            let before_ev = g.sound_serial();
+            g.evidence("test_clue", format!("A note naming {who}."));
+            assert_eq!(g.notes.last().unwrap(), &format!("A note naming {who}."));
+            assert!(g.speech.contains("Press N"), "{}", g.speech);
+            assert!(g.sound_serial() > before_ev);
+
+            // Check all three endings carry authored story payoff and the culprit's name.
+            for (outcome, prefix) in [
+                (1, "Extracted"),
+                (2, "The dream collapsed"),
+                (3, "Time ran out"),
+            ] {
+                g.r.outcome = outcome;
+                let line = g.ending();
+                assert!(line.starts_with(prefix), "{index}/{outcome}: {line}");
+                assert!(line.contains(who), "{index}/{outcome}: {line}");
+                assert!(!line.contains(['{', '}']), "{line}");
+                assert!(
+                    line.len() > prefix.len() + who.len() + 12,
+                    "ending should tell the player what happened: {line}"
+                );
+            }
+        }
+
+        // Hotel 45s and 20s clock warnings emit a bell and tell the player to accuse.
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.automatic = false;
+        g.director.pending.clear();
+        g.speech.clear();
+        g.r.ticks = g.r.deadline - 45 * 30 - 1;
+        let before_45 = g.sound_serial();
+        g.advance(0.2);
+        assert!(g.speech.contains("Less than a minute"), "{}", g.speech);
+        assert!(g.sounds_since(before_45).any(|e| e.kind == SoundKind::Bell));
+
+        g.r.ticks = g.r.deadline - 20 * 30 - 1;
+        let before_20 = g.sound_serial();
+        g.advance(0.2);
+        assert!(g.speech.contains("Twenty seconds"), "{}", g.speech);
+        assert!(g.sounds_since(before_20).any(|e| e.kind == SoundKind::Bell));
+
+        // Personal dream 15s destabilisation warning emits a rattle and reminds R to wake.
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        let mira = g.people[0].pos;
+        g.camera.p = mira + vec2(0., 1.8);
+        g.camera.yaw = 0.;
+        g.enter_dream().unwrap();
+        g.r.ticks = g.r.deadline - 15 * 30 - 1;
+        let before_15 = g.sound_serial();
+        g.advance(0.2);
+        assert!(g.speech.contains("15 seconds"), "{}", g.speech);
+        assert!(
+            g.speech.contains("press R") || g.speech.contains("Press R"),
+            "{}",
+            g.speech
+        );
+        assert!(
+            g.sounds_since(before_15)
+                .any(|e| e.kind == SoundKind::Rattle)
+        );
     }
 }

@@ -35,7 +35,11 @@ impl Motion {
     /// the one that is most twisted.
     pub(crate) fn shift_weight(&mut self, turned: f32) {
         let p = &mut self.pivot;
-        if self.gait > 0.6 || self.seated > 0. {
+        if self.gait > 0.6
+            || self.seated > 0.
+            || self.gesture == Gesture::Duet
+            || self.collapse > 0.
+        {
             // The walk places the feet, already under the hips.
             *p = Pivot::default();
             return;
@@ -78,7 +82,10 @@ impl Rig<'_> {
         // Eyes stay on the horizon.
         self.local[25] *= Quat::from_rotation_x(-0.6 * pitch);
         self.forward(0, BONES);
-        let hold = (1. - m.gait) * (1. - m.seated) * (1. - m.dance);
+        let hold = (1. - m.gait)
+            * (1. - m.seated)
+            * (1. - m.dance)
+            * f32::from(u8::from(m.gesture != Gesture::Duet));
         if hold <= 0. || m.pivot == Pivot::default() {
             return;
         }

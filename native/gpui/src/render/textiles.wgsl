@@ -478,6 +478,11 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
             }
         }
     }
+    // Where somebody has just walked, the nap lies the way they went.
+    let tread = trodden(v.p, pixel);
+    let fresh = (1. - smoothstep(-.008, .010, tread.edge)) * exp(-tread.age / 45.);
+    lay = mix(lay, tread.toes, .9 * fresh);
+    print_press = max(print_press, fresh);
     lay = lay * inverseSqrt(max(1e-6, dot(lay, lay)));
 
     // 4. Discrete Axminster wool tuft grid (248 warp x 216 weft tufts per metre).
@@ -503,6 +508,7 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
     let luma = dot(col, vec3f(.2126, .7152, .0722));
     let dusty_wool = vec3f(luma) * vec3f(1.10, .92, .90) + vec3f(.0042, .0024, .0026);
     col = mix(col, dusty_wool, .17 * wear);
+    col *= 1. - .48 * wet_print(tread, v.p, pixel);
 
     // 6. Broad silky cut-pile shading (with-nap lighter / against-nap deeper).
     let view_xz = view.xz * inverseSqrt(max(1e-6, dot(view.xz, view.xz)));
@@ -536,6 +542,8 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
     // 8. Macro undulation + thick bound-edge bevel + close-up tufts with real self-shadowing.
     let und = axm_undulation(p, edge_m);
     var n = face + vec3f(und.x, 0., und.y) + vec3f(lay.x, 0., lay.y) * (.13 + .06 * print_press);
+    let dented = dent(tread, .007, pixel).slope * (.22 * exp(-tread.age / 45.));
+    n += vec3f(dented.x, 0., dented.y);
     var shade = 1.;
     var tuft_h = .65;
 
@@ -546,7 +554,8 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
             (1. - abs(q.x)) <= (ratio - abs(q.y))
         );
         let roll = 1. - smoothstep(0., .048, edge_m);
-        let tuck = exp(-pow((edge_m - .054) / .012, 2.));
+        let em = (edge_m - .054) / .012;
+        let tuck = exp(-(em * em));
         let along_edge = select(world_m.x, world_m.y, (1. - abs(q.x)) <= (ratio - abs(q.y)));
         let whip = sin(along_edge * 220.) * (1. - smoothstep(.003, .016, pixel)) * roll;
         n += vec3f(out_dir.x, 0., out_dir.y) * (roll * .68 - tuck * .22) + vec3f(out_dir.y, 0., -out_dir.x) * whip * .18;
@@ -669,7 +678,7 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
     let sconce_gain = mix(.58, 1.05, dark_area);
     if ray_s.share > 0. {
         let sconce_in = received(ray_s.light, graze_dir);
-        rake_sheen += sconce_in * wool_tint * graze_band * sconce_gain * power;
+        rake_sheen += sconce_in * wool_tint * graze_band * sconce_gain;
     } else {
         let wall_glint = gallery_light(graze_dir, .55);
         rake_sheen += (vol_lamp.rgb * .70 + wall_glint * .28) * wool_tint * graze_band * (.46 * sconce_gain) * power * shadow_vis;
@@ -879,7 +888,7 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
     let ray_d = traced_light(v.clip);
     if ray_d.share > 0. {
         let rim_in = received(ray_d.light, normalize(mix(n, reflect(-view, n), .65)));
-        velvet_sheen += rim_in * velvet_rim_col * (edge_band * .95 + crest_highlight * .65) * power;
+        velvet_sheen += rim_in * velvet_rim_col * (edge_band * .95 + crest_highlight * .65);
     }
 
     let key_dir = normalize(vec3f(-.41, 1., .28));

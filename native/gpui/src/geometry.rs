@@ -288,14 +288,15 @@ impl Batch {
         let Shape::Craft(slot, _) = key else {
             return None;
         };
+        let asset = self.authored.get(slot)?;
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
-        for v in self.authored[slot].parts.iter().flat_map(|p| &p.vertices) {
+        for v in asset.parts.iter().flat_map(|p| &p.vertices) {
             let p = Vec3::from_array(v.position);
             lo = lo.min(p);
             hi = hi.max(p);
         }
-        Some(((hi + lo) * 0.5, (hi - lo) * 0.5))
+        lo.is_finite().then_some(((hi + lo) * 0.5, (hi - lo) * 0.5))
     }
     /// Register opaque geometry separately so a distance mesh can use the
     /// same instances as the near mesh without submitting a second draw.
@@ -719,7 +720,9 @@ impl Mesh {
                         "planter" => Some(0.15),
                         "railing" | "lantern" => Some(0.085),
                         "pergola" => Some(0.12),
-                        "table" => Some(0.075),
+                        "table" => Some(0.16),
+                        "tree" => Some(0.42),
+                        "fountain" => Some(0.6),
                         _ => None,
                     }
                 {
@@ -790,5 +793,13 @@ mod recipe_tests {
                     );
                 }
             });
+    }
+
+    #[test]
+    fn empty_or_missing_craft_bounds_returns_none() {
+        let mut batch = Batch::default();
+        let empty = batch.register_opaque(Asset::default());
+        assert_eq!(batch.bounds(empty), None);
+        assert_eq!(batch.bounds(Shape::Craft(99, false)), None);
     }
 }

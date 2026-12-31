@@ -4,9 +4,11 @@
 use super::Loose;
 use crate::{
     contact::Hit,
+    data::xz,
     game::{DT, Game, Mode},
+    stage::Camera,
 };
-use glam::{Mat4, Vec3, vec3};
+use glam::{Mat3, Mat4, Quat, Vec3, vec3};
 
 const REACH: f32 = 2.35;
 #[derive(Clone, Copy)]
@@ -26,6 +28,20 @@ impl Loose {
 impl Game {
     fn can_pick(&self) -> bool {
         self.started && self.r.outcome == 0 && self.mode == Mode::Play && self.excursion.is_none()
+    }
+    /// The middle of the carried thing and half its size, from the eyes and
+    /// turned with the look.
+    pub(crate) fn carried(&self, eye: Camera) -> Option<(Vec3, Vec3)> {
+        let grip = self.world.grip?;
+        let body = self.world.bodies.iter().find(|b| b.id == grip.id)?;
+        let look = Quat::from_rotation_y(-eye.yaw);
+        let (_, half, sphere, _) = body.geometry();
+        let axes = Mat3::from_quat(look) * Mat3::from_mat4(body.pose);
+        let half = sphere.map_or_else(
+            || axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z,
+            Vec3::splat,
+        );
+        Some((look * (body.center() - xz(eye.p, eye.eye)), half))
     }
     pub(crate) fn carrying(&self) -> bool {
         self.world.grip.is_some()
@@ -98,10 +114,11 @@ impl Game {
         self.take_body(body.id);
         true
     }
+    /// Where something new appears in the hands. Things are placed by their
+    /// base.
     pub(crate) fn grip_site(&self) -> Vec3 {
-        let lens = self.player_camera().lens();
-        let mut at = lens.transform_point3(vec3(0.24, -0.38, -0.91));
-        at.y = at.y.max(self.feet + 0.06);
+        let mut at = self.arms_reach(0.12);
+        at.y = (at.y - 0.12).max(self.feet + 0.06);
         at
     }
     pub(crate) fn check_grip(&self, next: &crate::data::Mood, slot: usize) -> anyhow::Result<()> {
@@ -181,6 +198,19 @@ impl Game {
                 .raycast(eye, d.normalize(), d.length(), true)
                 .is_none_or(|hit| matches!(hit.contact, Hit::Body(anchor) if anchor.key==grip.id))
     }
+    /// Close enough for both hands, and below the line of sight. A look up or
+    /// down raises or lowers it and never pushes it into the chest.
+    fn arms_reach(&self, radius: f32) -> Vec3 {
+        let camera = self.player_camera();
+        // One palm holds something small off to its own side.
+        let both = ((radius - 0.09) / 0.06).clamp(0., 1.);
+        let at = vec3(
+            0.17 * (1. - both),
+            -0.25 - 0.2 * radius + 0.4 * camera.pitch.sin().max(-0.6),
+            -0.40 - 0.72 * radius,
+        );
+        xz(camera.p, camera.eye) + Quat::from_rotation_y(camera.yaw) * at
+    }
     pub(super) fn pull_grip(&mut self) {
         let Some(mut grip) = self.world.grip.take() else {
             return;
@@ -213,11 +243,7 @@ impl Game {
         let radius = body.grip_radius();
         let (_, _, _, mass) = body.geometry();
         let (v, spin) = self.world.engine.velocity(grip.id);
-        let mut target = lens.transform_point3(vec3(
-            0.19 + 0.30 * radius,
-            -0.18 - 0.34 * radius,
-            -0.69 - 1.15 * radius,
-        ));
+        let mut target = self.arms_reach(radius);
         target.y = target.y.max(self.feet + radius + 0.015);
         // Critically damped acceleration integrated implicitly, with an
         // acceleration limit. A heavy case lags behind a sharp camera turn.
@@ -254,15 +280,22 @@ impl Game {
         }
         let forward = -lens.z_axis.truncate();
         let (_, _, sphere, mass) = body.geometry();
+        let size = body.grip_radius();
         let speed = (14. / (1. + 0.24 * mass.sqrt())).max(6.);
         let (v, spin) = self.world.engine.velocity(grip.id);
-        // Angle inward from the hand. Preserve part of a running start,
-        // and give round bodies a little topspin so they roll on landing.
+        // Angle inward from the hand, and high enough to be back on the line
+        // of sight four metres out. Preserve part of a running start.
         let dir = (eye + forward * 5. - origin).normalize_or(forward);
-        let release = dir * speed + v.clamp_length_max(3.) * 0.48;
-        let turn = sphere.map_or(spin, |r| {
-            Vec3::Y.cross(dir) * (speed * 0.28 / r.max(0.07)).min(36.)
-        });
+        let loft = 2. * 9.81 * self.world.gravity / speed * (1. - dir.y * dir.y);
+        let release = dir * speed + Vec3::Y * loft.clamp(-3., 3.) + v.clamp_length_max(3.) * 0.48;
+        // Round things get a little topspin so they roll on landing. The rest
+        // tumble backwards off the fingers.
+        let (roll, most) = if sphere.is_some() {
+            (0.28, 36.)
+        } else {
+            (-0.22, 7.)
+        };
+        let turn = Vec3::Y.cross(dir) * (speed * roll / size.max(0.07)).clamp(-most, most);
         self.world.thrown = Some((grip.id, self.time()));
         self.world.engine.nudge(
             grip.id,

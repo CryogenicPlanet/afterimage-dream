@@ -16,6 +16,7 @@ const FX_SHADOW: u32 = 10u;
 const FX_CAR_LIGHTS: u32 = 11u;
 const FX_BOAT_WAKE: u32 = 12u;
 const FX_SMOKE: u32 = 13u;
+const FX_TRAIN_BEAM: u32 = 14u;
 
 struct TownPose {
     pos: vec3f,
@@ -58,10 +59,17 @@ fn town_sample_path(c0: vec4f, c1: vec4f, c3: vec4f, ping_pong: f32, extra_s: f3
         s = margin + eased * span;
         if rev { dir_sign = -dir_sign; }
     } else {
+        let cycle = max(total, c3.w);
         let base_raw = c1.x + speed * t;
-        let base_s = base_raw - floor(base_raw / total) * total;
+        let base_s = base_raw - floor(base_raw / cycle) * cycle;
         let raw_off = base_s + extra_s;
-        if ping_pong < -0.5 {
+        if cycle > total + 0.5 {
+            // Scheduled off-stage cycle (e.g. valley train away from view most of the time).
+            s = clamp(raw_off, 0., total);
+            let edge = min(14.0, total * 0.08);
+            let on_track = step(0.01, raw_off) * step(raw_off, total - 0.01);
+            fade = smoothstep(0., edge, s) * smoothstep(0., edge, total - s) * on_track;
+        } else if ping_pong < -0.5 {
             // Clamped mode for trailing boat wakes so they never stretch across the wrap seam.
             s = clamp(raw_off, 0., total);
             let edge = min(5.0, total * 0.10);
@@ -395,13 +403,13 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             if part == 0u {
                 out_color = tint.rgb;
             } else if part == 2u {
-                emissive = 2.05;
-                out_color = mix(inst_params.rgb, vec3f(1.0, 0.72, 0.36), 0.50);
+                emissive = 1.28;
+                out_color = mix(inst_params.rgb, vec3f(1.0, 0.66, 0.28), 0.58);
             } else if part == 3u {
-                emissive = 11.5;
-                out_color = mix(inst_params.rgb, vec3f(1.0, 0.82, 0.48), 0.35);
+                emissive = 9.5;
+                out_color = mix(inst_params.rgb, vec3f(1.0, 0.80, 0.44), 0.38);
             } else if part == 4u {
-                emissive = 7.5;
+                emissive = 5.5;
             }
             // Ride actual river swell with subtle roll and pitch.
             let sw = riverSwell(pose.pos.xz);
@@ -422,17 +430,18 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             if part == 0u {
                 out_color = tint.rgb;
             } else if part == 2u {
-                // Keep locomotive mostly dark except forward cab windows; coaches warmly lit.
-                let pane_seed = grain(vec2f(v_params.w * 11. + c2.y * 7.3, seed * 43.));
-                let lit_pane = select(select(0.55, 1.0, pane_seed > 0.14), select(0.0, 0.90, v_params.w > 0.72), variant == 1u);
-                emissive = 8.8 * lit_pane;
-                out_color = mix(inst_params.rgb, vec3f(1.0, 0.80, 0.42), 0.42);
+                // Encode variant + deterministic coach hash for analytical sub-pixel window integration.
+                let coach_h = fract(c2.y * 0.137 + seed * 0.713) * 0.88 + 0.05;
+                emissive = 1.0 + f32(variant) * 10.0 + coach_h;
+                out_color = mix(inst_params.rgb, vec3f(1.0, 0.68, 0.30), 0.56);
             } else if part == 3u {
-                emissive = 26.0;
-                out_color = vec3f(1.0, 0.90, 0.68);
+                // Single crisp white locomotive headlight.
+                emissive = 6.8;
+                out_color = vec3f(1.0, 0.96, 0.88);
             } else if part == 4u {
-                emissive = 14.0;
-                out_color = vec3f(1.0, 0.12, 0.08);
+                // Faint twin ruby tail markers on the last coach.
+                emissive = 2.0;
+                out_color = vec3f(1.0, 0.14, 0.08);
             }
             lp *= scale;
             world_intrinsic = pose.pos + pose.right * lp.x + pose.up * lp.y + pose.fwd * lp.z;
@@ -461,7 +470,29 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
     );
 }
 
+// Stationary hillside forest screen matching vista.wgsl `woods()`: conifer crowns
+// standing downhill in front of the railway cut hide parts of the passing train.
+fn train_forest_cover(intr: vec3f, local_y: f32) -> f32 {
+    let h = intr.y - f.channel.z;
+    let to_eye = f.eye_time.xz - intr.xz;
+    let to_eye_xz = to_eye * inverseSqrt(max(1e-6, dot(to_eye, to_eye)));
+    let stand = max(
+        woods(intr.xz + to_eye_xz * 6.0, h),
+        woods(intr.xz + to_eye_xz * 2.2, h) * 0.88,
+    );
+    if stand <= 0.02 { return 0.0; }
+    // Anchor individual spruce crowns in world space so carriages glide behind stationary trees
+    // while peeking rhythmically through real forest gaps.
+    let tx = intr.xz.x * 0.23 + intr.xz.y * 0.06;
+    let clump = fibres(intr.xz * 0.048 + vec2f(7.3, 19.1));
+    let crown = 0.54 * fibres(vec2f(tx, 3.7)) + 0.46 * fibres(vec2f(tx * 2.7 + 11.2, 9.1));
+    let density = smoothstep(0.14, 0.72, stand) * (0.18 + 0.42 * clump + 0.64 * crown) - 0.14 * local_y;
+    return saturate(smoothstep(0.28, 0.74, density));
+}
+
 @fragment fn townLifePixel(v: Varying) -> @location(0) vec4f {
+    // Hoist derivatives before any discard or non-uniform branch for strict WGSL portability.
+    let uv_fw = fwidth(v.uv);
     if clipped(v.p) { discard; }
     let kind = u32(round(v.params.w));
     let part = u32(round(v.params.z));
@@ -473,15 +504,96 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
     let eye = normalize(f.eye_time.xyz - v.p);
     let night = 1. - 0.92 * f.air.x;
 
-    // Emissive lamps, glowing cabin windows, and distant train panes.
+    // Distant mountain night train: dark silhouette & roofline, analytical sub-pixel
+    // window integration into a soft faint warm line, crisp white headlight, and real
+    // hillside forest occlusion so the underlying vista forest pixel shows in front.
+    if kind == TL_TRAIN {
+        let local_y = saturate((v.local.y - 0.4) / 3.5);
+        let forest = train_forest_cover(v.intrinsic, local_y);
+        if forest > 0.58 { discard; }
+        let forest_vis = 1. - smoothstep(0.10, 0.58, forest);
+        let delta = v.p - f.eye_time.xyz;
+        let dist = length(delta);
+        let r = reflect(-eye, n);
+        let sky_r = roof_sky(r, up);
+        let ndv = saturate(abs(dot(n, eye)));
+        let fresnel = pow(1. - ndv, 3.6);
+        // Dark soot body & rounded roofline catch only a whisper of moonlight so the dark
+        // silhouette reads cleanly against the lighter moonlit hillside behind it.
+        let moon_catch = saturate(dot(n, f.moon.xyz)) * (0.022 + 0.032 * smoothstep(2.8, 3.9, v.local.y));
+        var col = base * (vec3f(0.018, 0.022, 0.034) + vec3f(0.24, 0.30, 0.44) * moon_catch)
+            + sky_r * fresnel * 0.055;
+        if f.air.x > 0. {
+            let day = base * town_light(vec3f(0.), n, up, sunlit(v.p, n), 1.0) + sky_r * fresnel * 0.30;
+            col = mix(col, day, f.air.x);
+        }
+        if part == 2u {
+            let lamp_on = 1. - smoothstep(0.18, 0.76, f.air.x);
+            let is_loco = v.satin > 8.0 && v.satin < 16.0;
+            let coach_h = fract(v.satin);
+            let bay = floor(v.uv.x);
+            let bu = fract(v.uv.x);
+            let bv = v.uv.y;
+            let b_rnd = grain(vec2f(bay * 13.7 + coach_h * 53.1, coach_h * 97.3));
+            // Realistic sleeping-car variation: some compartments dark/curtained, others softly lit.
+            let bay_lit = select(
+                select(mix(0.55, 0.95, b_rnd), 0.10, b_rnd < 0.24),
+                select(0.0, 0.42, v.local.z > 5.6),
+                is_loco,
+            );
+            let aa_u = max(uv_fw.x, 0.02);
+            let aa_v = max(uv_fw.y, 0.04);
+            // Distinct window panes (~48% of bay width) separated by wide dark steel pillars.
+            let pane_u = smoothstep(0.26 - aa_u, 0.26 + aa_u, bu)
+                * (1. - smoothstep(0.74 - aa_u, 0.74 + aa_u, bu));
+            let pane_v = smoothstep(0.16 - aa_v, 0.16 + aa_v, bv)
+                * (1. - smoothstep(0.84 - aa_v, 0.84 + aa_v, bv));
+            // Preserve dark gaps at mid-valley range and smoothly box-integrate past 1 pixel.
+            let avg_coach = select(0.56, 0.03, is_loco);
+            let sub_u = smoothstep(0.42, 1.30, uv_fw.x);
+            let win_u = mix(pane_u * bay_lit, 0.44 * avg_coach, sub_u);
+            let win_v = mix(pane_v, 0.64, smoothstep(0.40, 1.25, uv_fw.y))
+                * min(1.0, 0.72 / max(0.72, uv_fw.y));
+            let win = win_u * win_v * forest_vis * lamp_on;
+            let frame_col = vec3f(0.004, 0.005, 0.009) + sky_r * fresnel * 0.025;
+            // Warm, dim tungsten amber matching distant hillside farmhouse windows (never white dashes).
+            let glow_col = vec3f(1.0, 0.60, 0.20) * 1.65;
+            col = mix(frame_col, glow_col, saturate(win));
+        } else if part == 3u {
+            let lamp_on = 1. - smoothstep(0.18, 0.76, f.air.x);
+            col = mix(col, base * v.satin * forest_vis, lamp_on);
+        } else if part == 4u {
+            let lamp_on = 1. - smoothstep(0.18, 0.76, f.air.x);
+            col = mix(col, base * v.satin * forest_vis, lamp_on);
+        }
+        return floor_pack(v, vec4f(valley_air(v, col, delta, dist), 1.));
+    }
+
+    // Emissive lamps and warmly shaded riverboat cabin/skylight windows.
     if v.satin > 0.01 {
+        if f.air.x > 0. {
+            // Turn vehicle headlamps and boat cabins off by noon,
+            // leaving reflective glass/chrome lit by the day sky instead of neon glow.
+            let lamp_on = 1. - smoothstep(0.20, 0.78, f.air.x);
+            var glow = base * v.satin * lamp_on;
+            if kind == TL_BOAT && part == 2u {
+                glow *= 0.72 + 0.55 * smoothstep(0.1, 0.85, v.uv.y);
+            }
+            let r_day = reflect(-eye, n);
+            let fres = 0.08 + 0.72 * pow(max(0., 1. - saturate(abs(dot(n, eye)))), 4.0);
+            let unlit = base * 0.14 * town_light(vec3f(0.), n, up, sunlit(v.p, n), 1.0)
+                + roof_sky(r_day, up) * fres * 0.85;
+            let combined = glow + unlit * (1. - lamp_on);
+            return floor_pack(v, vec4f(outdoor_air(v, combined), 1.));
+        }
         var glow = base * v.satin * mix(1.0, 0.25, f.air.x);
         if kind == TL_BOAT && part == 2u {
-            glow *= 0.78 + 0.52 * smoothstep(0.1, 0.85, v.uv.y);
-        }
-        if kind == TL_TRAIN {
-            let delta = v.p - f.eye_time.xyz;
-            return floor_pack(v, vec4f(valley_air(v, glow, delta, length(delta)), 1.));
+            // Deep overhanging eave shadow near window header + warm interior cabin depth.
+            let eave_sh = 1.0 - 0.58 * smoothstep(0.58, 1.0, v.uv.y);
+            let sill_warm = 0.78 + 0.34 * smoothstep(0.0, 0.45, v.uv.y);
+            let interior = 0.74 + 0.26 * sin(v.uv.x * 18.85 + 0.7) * (0.55 + 0.45 * v.uv.y);
+            let glass_tint = mix(vec3f(1.0, 0.74, 0.38), vec3f(0.95, 0.54, 0.20), smoothstep(0.4, 1.0, v.uv.y));
+            glow = glow * glass_tint * eave_sh * sill_warm * interior;
         }
         return floor_pack(v, vec4f(outdoor_air(v, glow), 1.));
     }
@@ -504,11 +616,24 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let lamp_rim = gas_hue() * (0.06 + length(field) * 4.4) * fresnel * night;
         let sky_rim = sky_r * fresnel * select(0.22, 0.68, part == 7u);
         lit += lamp_rim + sky_rim;
+        if f.air.x > 0. {
+            // Crisp sun edge and sky wrap so townspeople read as solid sunlit
+            // figures in daylight rather than flat black silhouettes.
+            let back_sun = pow(saturate(dot(-eye, f.moon.xyz) * 0.5 + 0.5), 2.5);
+            let sun_rim = key_colour() * fresnel * (0.18 + 0.55 * back_sun) * vis * f.air.x;
+            let day_fill = base * (0.14 + 0.22 * saturate(dot(n, up))) * vec3f(0.45, 0.56, 0.76) * f.air.x;
+            lit += sun_rim + day_fill + sky_r * fresnel * 0.18 * f.air.x;
+        }
     } else if kind == TL_CAR {
         let is_glass = part == 7u;
         let spec_gloss = select(1. - rough, 0.94, is_glass);
         let glints = street_lamps(v, n, eye, max(0.05, rough), metal, true).shine;
-        let spec = sky_r * (0.06 + 0.82 * fresnel) * spec_gloss + glints * (0.45 + 0.8 * metal);
+        var spec = sky_r * (0.06 + 0.82 * fresnel) * spec_gloss + glints * (0.45 + 0.8 * metal);
+        if f.air.x > 0. {
+            let hv = eye + f.moon.xyz;
+            let h_sun = hv * inverseSqrt(max(1e-8, dot(hv, hv)));
+            spec += key_colour() * pow(saturate(dot(n, h_sun)), mix(180., 28., rough)) * vis * spec_gloss * 0.65 * f.air.x;
+        }
         if is_glass {
             // Dark reflective auto glass with a faint warm interior dash bounce.
             lit = vec3f(0.012, 0.018, 0.028) + spec * 1.15 + vec3f(0.035, 0.020, 0.008) * night;
@@ -516,28 +641,65 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             lit += spec * mix(vec3f(1.), base * 2.2 + vec3f(0.25), metal);
         }
     } else if kind == TL_BOAT {
-        // Varnished mahogany hull & brass fittings catch warm bounce from the boat's own lanterns.
-        let self_warm = gas_hue() * 0.24 * night * (0.4 + 0.6 * saturate(dot(n, up) + 0.35));
-        let glints = street_lamps(v, n, eye, max(0.12, rough), metal, true).shine;
-        lit += base * self_warm + sky_r * (0.04 + 0.45 * fresnel) * (1. - rough) + glints * 0.5;
+        var b_rough = rough;
+        var b_base = base;
+        if part == 5u {
+            // Cambered coachroof: caulked fore-and-aft timber planking, wood grain,
+            // subtle transverse camber ribs, and rain-damp satin varnish variation.
+            let plank_f = fract(v.local.x * 8.5 + 0.5);
+            let seam = smoothstep(0.05, 0.14, min(plank_f, 1. - plank_f));
+            let rib_f = fract(v.local.z * 1.85 + 0.5);
+            let rib = 1.0 - 0.08 * (1. - smoothstep(0.04, 0.14, min(rib_f, 1. - rib_f)));
+            let grain_w = 0.84 + 0.30 * fibres(vec2f(v.local.x * 16.0, v.local.z * 2.4));
+            let damp = fibres(v.local.xz * 3.1 + 7.4);
+            b_base *= (0.42 + 0.58 * seam) * grain_w * rib;
+            b_rough = mix(0.16, 0.42, damp) * (1.0 + 0.4 * (1. - seam));
+            lit = b_base * direct;
+        } else if part == 6u {
+            // Oiled caulked teak foredeck & side decks.
+            let plank_f = fract(v.local.x * 11.0 + 0.5);
+            let seam = smoothstep(0.06, 0.16, min(plank_f, 1. - plank_f));
+            let grain_w = 0.86 + 0.28 * fibres(vec2f(v.local.x * 20.0, v.local.z * 3.0));
+            b_base *= (0.34 + 0.66 * seam) * grain_w;
+            b_rough = mix(0.24, 0.48, 1. - seam);
+            lit = b_base * direct;
+        } else if part == 0u {
+            // Damp waterline darkening & fine hull plank sheen.
+            let waterline = 0.62 + 0.38 * smoothstep(-0.08, 0.26, v.local.y);
+            lit *= waterline;
+        }
+        // Varnished hull, planked coachroof & brass fittings catch warm lantern bounce + wet sky.
+        let self_warm = gas_hue() * select(0.22, 0.14, part == 5u) * night
+            * (0.35 + 0.65 * saturate(dot(n, up) + 0.30));
+        let glints = street_lamps(v, n, eye, max(0.10, b_rough), metal, true).shine;
+        let roof_sky_w = select(0.45, 0.72, part == 5u);
+        lit += b_base * self_warm
+            + sky_r * (0.04 + roof_sky_w * fresnel) * (1. - b_rough)
+            + glints * select(0.50, 0.78, part == 5u || metal > 0.5);
+        if f.air.x > 0. {
+            let hv = eye + f.moon.xyz;
+            let h_sun = hv * inverseSqrt(max(1e-8, dot(hv, hv)));
+            lit += key_colour() * pow(saturate(dot(n, h_sun)), 48.) * (1. - b_rough) * vis * 0.45 * f.air.x;
+        }
     } else if kind == TL_BIRD {
         // Dark crisp silhouette against moonlit clouds with a silver moon edge + warm town under-glow.
         let moon_rim = vec3f(0.45, 0.60, 0.88) * pow(saturate(dot(n, f.moon.xyz)), 2.0) * 0.35;
         let under_glow = gas_hue() * saturate(-dot(n, up)) * 0.14 * night;
         lit = base * 0.6 + moon_rim + under_glow;
-    } else if kind == TL_TRAIN {
-        // Distant dark coach body catches subtle moon/sky sheen.
-        lit = base * (vec3f(0.04, 0.05, 0.08) + vec3f(0.16, 0.22, 0.34) * saturate(dot(n, f.moon.xyz))) + sky_r * fresnel * 0.16;
+        if f.air.x > 0. {
+            let sun_rim = key_colour() * pow(saturate(dot(n, f.moon.xyz)), 1.8) * 0.36;
+            let day_sky = overhead() * (0.55 + 0.65 * saturate(dot(n, up)));
+            lit = mix(lit, base * (0.45 + day_sky) + sun_rim, f.air.x);
+        }
     } else {
         // Cyclist: same crisp lamp rim and metallic bike sheen.
         lit += gas_hue() * length(field) * fresnel * 3.0 * night + sky_r * fresnel * (0.12 + 0.5 * metal);
+        if f.air.x > 0. {
+            lit += key_colour() * fresnel * 0.38 * vis * f.air.x;
+        }
     }
 
     lit *= mix(vec3f(1.), f.sky_tint.rgb, 0.73);
-    if kind == TL_TRAIN {
-        let delta = v.p - f.eye_time.xyz;
-        return floor_pack(v, vec4f(valley_air(v, lit, delta, length(delta)), 1.));
-    }
     return floor_pack(v, vec4f(outdoor_air(v, lit), 1.));
 }
 
@@ -587,11 +749,17 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let center = bendPoint(center_intr);
         if distance(f.eye_time.xyz, center) > 215. { return dead; }
         let radius = mix(r0, r1, pow(max(age, 0.), 0.70));
-        let right = normalize(f.inv[0].xyz);
-        let up = normalize(f.inv[1].xyz);
+        // True orthonormal camera-facing billboard basis (never f.inv which shears with FOV/pitch).
+        let to_cam_raw = f.eye_time.xyz - center;
+        let to_cam = to_cam_raw * inverseSqrt(max(1e-6, dot(to_cam_raw, to_cam_raw)));
+        let world_up = bendDirection(vec3f(0., 1., 0.), center_intr);
+        let r_raw = cross(world_up, to_cam);
+        let r_len2 = dot(r_raw, r_raw);
+        let right = select(vec3f(1., 0., 0.), r_raw * inverseSqrt(max(1e-6, r_len2)), r_len2 > 1e-5);
+        let up = normalize(cross(to_cam, right));
         let q = uv * 2. - 1.;
         // Stretch slightly along the rising plume axis so adjacent puffs merge seamlessly.
-        let stretch = vec2f(1.0 + 0.28 * age, 1.32);
+        let stretch = vec2f(1.0 + 0.28 * age, 1.26);
         let world = center + (right * q.x * stretch.x + up * q.y * stretch.y) * radius;
         let clip = f.vp * vec4f(world, 1.);
         return Varying(
@@ -616,11 +784,11 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let sea = c2.w;
         let v_aft = uv.y; // 0 = bow/amidships, 1 = far aft wake tail
         let dir_sign = select(-1., 1., c0.w >= 0.);
-        // Curve each row of the wake along the actual river spline behind the boat!
-        let offset_s = (boat_hl * 0.65 - v_aft * wake_len) * dir_sign;
+        // Curve each row of the wake along the actual river spline strictly aft of amidships!
+        let offset_s = (boat_hl * 0.20 - v_aft * wake_len) * dir_sign;
         let pose = town_sample_path(c0, c1, c3, -1., offset_s);
         if pose.fade < 0.01 { return dead; }
-        let spread = mix(1.05, wake_hw, pow(max(v_aft, 0.), 0.78));
+        let spread = mix(0.88, wake_hw, pow(max(v_aft, 0.), 0.75));
         let x_m = pos.x * spread; // pos.x in [-1..1]
         var intr = vec3f(pose.pos.x, sea, pose.pos.z) + pose.right * x_m;
         intr.y += riverSwell(intr.xz).z * 0.9 + 0.025;
@@ -695,6 +863,34 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         );
     }
 
+    if fx == FX_TRAIN_BEAM {
+        let pose = town_sample_path(c0, c1, c3, 0., 0.);
+        if pose.fade < 0.01 || f.air.x > 0.94 { return dead; }
+        let beam_len = c2.x;
+        let beam_hw = c2.y;
+        let loco_hl = c2.z;
+        let power = c2.w;
+        // Short pale white headlight beam hugging the railway cut ahead of the locomotive nose.
+        let z_m = mix(loco_hl * 0.92, loco_hl + beam_len, uv.y);
+        let spread = mix(0.32, 1.0, uv.y);
+        let x_m = (uv.x * 2. - 1.) * beam_hw * spread;
+        let intr = pose.pos + pose.right * x_m + pose.fwd * z_m + vec3f(0., 0.36, 0.);
+        let world = bendPoint(intr);
+        var clip = f.vp * vec4f(world, 1.);
+        clip.z -= 0.0000020 * clip.w;
+        return Varying(
+            clip,
+            world,
+            normalize(bendDirection(pose.fwd, intr)),
+            uv,
+            vec4f(tint.rgb, power * pose.fade),
+            vec4f(f32(fx), beam_len, beam_hw, seed),
+            vec3f(uv.x * 2. - 1., uv.y, 0.),
+            0.,
+            intr,
+        );
+    }
+
     return dead;
 }
 
@@ -702,7 +898,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
 // setts() in township.wgsl and faded out as early.
 fn road_wetness(p: vec2f, pixel: f32) -> vec4f {
     let settle = fibres(p * 0.41 + 5.) * 0.46 + fibres(p * 1.13 + 17.) * 0.36 + fibres(p * 3.1) * 0.18;
-    let level = mix(0.36, 0.48, 0.55 + 0.45 * f.fabric.y);
+    let level = mix(0.36, 0.49, 0.55 + 0.45 * f.fabric.y) + 0.05 * f.storm[0].x;
     let puddle = smoothstep(-0.02, 0.06, level - settle) * (1. - f.weather.y);
     // Cobble arch grain breaks reflections into shimmering wet streaks.
     let fine = 1. - smoothstep(0.016, 0.05, pixel);
@@ -743,7 +939,8 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let r2 = dot(v.local.xy, v.local.xy);
         if r2 >= 1.0 { discard; }
         let soft = pow(max(1. - smoothstep(0.06, 1.0, r2), 0.), 1.35);
-        let alpha = soft * v.tint.a * 1.15 * (1. - 0.35 * f.air.x);
+        let day_keep = select(1. - 0.35 * f.air.x, 1.0, f.air.x > 0.);
+        let alpha = soft * v.tint.a * 1.15 * day_keep;
         return vec4f(vec3f(0.004, 0.004, 0.007), saturate(alpha));
     }
 
@@ -769,10 +966,13 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let height_frac = saturate(v.local.z);
         let town_warm = gas_hue() * (0.32 * exp(-height_frac * 1.7) * (0.55 - 0.45 * q.y)) * night;
         let moon_cool = mix(vec3f(0.055, 0.072, 0.125), vec3f(0.19, 0.23, 0.31), saturate(0.45 + 0.45 * q.y + 0.35 * (wisp - 0.5)));
-        let day_smoke = vec3f(0.42, 0.44, 0.48) * (0.75 + 0.35 * wisp);
+        // In daylight keep smoke faint and warm-neutral sunlit rather than blue smears on hills.
+        let day_smoke = mix(vec3f(0.44, 0.43, 0.41), vec3f(0.64, 0.62, 0.59), wisp) * (0.60 + 0.40 * key_colour());
         let color = mix(moon_cool * (0.65 + 0.55 * wisp) + town_warm, day_smoke, f.air.x);
         let aired = outdoor_air(v, color);
-        return vec4f(aired, alpha * exp(-0.004 * distance(f.eye_time.xyz, v.p)));
+        let day_fade = mix(1.0, 0.28, smoothstep(0.15, 0.85, f.air.x));
+        let dist = distance(f.eye_time.xyz, v.p);
+        return vec4f(aired, alpha * day_fade * exp(-0.007 * max(0., dist - 28.)));
     }
 
     if fx == FX_BOAT_WAKE {
@@ -783,42 +983,50 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let seed = v.params.w;
         let wake_len = v.params.y;
         let dist_aft = v_aft * wake_len;
-        // Delicate Kelvin V-wake arms for a slow canal launch (narrow crisp crests, dark water inside).
-        let arm_x = 0.44 + dist_aft * 0.165;
+        // Smooth boundary fades keep every ripple strictly inside the ribbon (zero hard quad edges).
+        let edge_u = 1. - smoothstep(0.56, 0.96, abs(v.uv.x * 2. - 1.));
+        let edge_v = smoothstep(0.03, 0.15, v_aft) * (1. - smoothstep(0.64, 0.98, v_aft));
+        let env = edge_u * edge_v * v.tint.a;
+        if env < 0.005 { discard; }
+
+        // Delicate narrow Kelvin V-wake arms well inside wake_hw (max arm_x = 2.18 m < 2.85 m).
+        let arm_x = 0.30 + dist_aft * 0.130;
         let d_arm = abs(abs(x_m) - arm_x);
         let p_noise = v.intrinsic.xz * 2.4 - vec2f(t * 0.55, t * 0.22);
         let n1 = fibres(p_noise + seed * 17.);
         let n2 = fibres(p_noise * 3.6 + n1 * 1.7);
         let n3 = fibres(p_noise * 8.5 - n2 * 1.4);
-        let froth_tex = smoothstep(0.36, 0.84, 0.42 * n1 + 0.36 * n2 + 0.22 * n3);
-        let arm_w = 0.075 + dist_aft * 0.022;
+        let froth_tex = smoothstep(0.40, 0.86, 0.42 * n1 + 0.36 * n2 + 0.22 * n3);
+        let arm_w = 0.072 + dist_aft * 0.020;
         let arm_q = d_arm / arm_w;
-        let v_arm = exp(-(arm_q * arm_q)) * smoothstep(0.03, 0.14, v_aft) * (1. - smoothstep(0.58, 1.0, v_aft));
+        let v_arm = exp(-(arm_q * arm_q));
         // Fine feathered ripples trailing slightly inside the V-arms.
         let rip_s = 0.5 + 0.5 * sin(d_arm * 16.0 - dist_aft * 2.4 + n1 * 2.6);
         let ripple = (rip_s * rip_s)
-            * exp(-d_arm * 2.2) * step(abs(x_m), arm_x + 0.15) * (1. - smoothstep(0.45, 0.92, v_aft));
-        // Narrow stern prop froth immediately behind the transom.
-        let stern_d = max(0., dist_aft - boat_hl * 1.05);
-        let boil_q = x_m / (0.20 + stern_d * 0.042);
+            * exp(-d_arm * 2.4) * step(abs(x_m), arm_x + 0.12) * (1. - smoothstep(0.42, 0.90, v_aft));
+        // Compact stern prop wash immediately behind the transom.
+        let stern_d = max(0., dist_aft - boat_hl * 0.72);
+        let boil_q = x_m / (0.18 + stern_d * 0.038);
         let boil = exp(-(boil_q * boil_q))
-            * smoothstep(boat_hl * 0.88, boat_hl * 1.25, dist_aft)
-            * exp(-stern_d * 0.28);
-        let foam = saturate((v_arm * (0.42 + 0.68 * froth_tex) + boil * (0.40 + 0.58 * froth_tex) + ripple * 0.20 * froth_tex)) * v.tint.a;
+            * smoothstep(boat_hl * 0.58, boat_hl * 0.92, dist_aft)
+            * exp(-stern_d * 0.34);
+        let foam = saturate(v_arm * (0.30 + 0.58 * froth_tex) + boil * (0.28 + 0.52 * froth_tex) + ripple * 0.15 * froth_tex) * env;
 
-        // Warm boat lantern & cabin glow dancing along the rippled wake behind the stern.
-        let night = 1. - 0.90 * f.air.x;
-        let glow_q = x_m / 0.92;
-        let glow_env = exp(-(glow_q * glow_q)) * exp(-dist_aft * 0.30) * night;
-        let shimmer = 0.40 + 1.10 * pow(max(0., n2 * 0.6 + n3 * 0.4), 2.6);
-        let warm_glow = v.tint.rgb * glow_env * shimmer * 1.15;
+        // Warm boat lantern & cabin glow dancing along the rippled wake at night only.
+        let night = 1. - smoothstep(0.18, 0.76, f.air.x);
+        let glow_q = x_m / 0.82;
+        let glow_env = exp(-(glow_q * glow_q)) * exp(-dist_aft * 0.34) * env * night;
+        let shimmer = 0.38 + 1.05 * pow(max(0., n2 * 0.6 + n3 * 0.4), 2.6);
 
-        let foam_col = mix(vec3f(0.18, 0.26, 0.36), vec3f(0.68, 0.76, 0.84), f.air.x) * (0.50 + 0.72 * froth_tex)
-            + v.tint.rgb * 0.48 * glow_env;
-        let alpha = saturate(foam * 0.38 + glow_env * shimmer * 0.22);
-        if alpha < 0.005 { discard; }
-        let out_rgb = foam_col * foam + warm_glow;
-        return vec4f(outdoor_air(v, out_rgb / max(0.08, alpha)), alpha);
+        // Straight-alpha water-tinted foam (never divide by alpha, never a white sheet).
+        let night_foam = vec3f(0.14, 0.20, 0.28) * (0.58 + 0.68 * froth_tex);
+        let day_foam = vec3f(0.28, 0.33, 0.38) * (0.65 + 0.35 * key_colour()) * (0.60 + 0.55 * froth_tex);
+        let foam_col = mix(night_foam, day_foam, f.air.x);
+        let warm_mix = saturate(glow_env * shimmer * 1.15);
+        let out_col = mix(foam_col, v.tint.rgb * 0.92, warm_mix) + v.tint.rgb * glow_env * shimmer * 0.34;
+        let alpha = saturate(foam * mix(0.42, 0.24, f.air.x) + glow_env * shimmer * 0.22);
+        if alpha < 0.006 { discard; }
+        return vec4f(outdoor_air(v, out_col), alpha);
     }
 
     if fx == FX_CAR_LIGHTS {
@@ -904,8 +1112,29 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let ground = 0.25 * (waterCell(at + vec2f(0.3, 0.3)).x + waterCell(at + vec2f(-0.3, 0.3)).x
             + waterCell(at + vec2f(0.3, -0.3)).x + waterCell(at - vec2f(0.3, 0.3)).x);
         let level = 1. - smoothstep(0.12, 0.5, abs(ground - v.intrinsic.y));
-        light *= night * v.tint.a * 1.45 * edge_x * edge_y * air_t * level;
+        let fold_calm = 1. - 0.65 * smoothstep(0.01, 0.06, abs(f.bend.z));
+        light *= night * v.tint.a * 1.45 * edge_x * edge_y * air_t * level * fold_calm;
         if max(light.r, max(light.g, light.b)) < 0.003 { discard; }
+        return vec4f(light, 1.0);
+    }
+
+    if fx == FX_TRAIN_BEAM {
+        let night = 1. - smoothstep(0.18, 0.72, f.air.x);
+        if night < 0.02 { discard; }
+        let forest = train_forest_cover(v.intrinsic, 0.15);
+        if forest > 0.68 { discard; }
+        let forest_vis = 1. - smoothstep(0.10, 0.68, forest);
+        let lat = v.local.x; // [-1..1] across cone
+        let along = v.local.y; // [0..1] from nose forward
+        let cone = exp(-(lat * lat) * (2.6 + 1.4 * along))
+            * smoothstep(0.0, 0.08, along)
+            * exp(-along * 2.9)
+            * (1. - smoothstep(0.76, 1.0, along));
+        let ground_tex = 0.70 + 0.30 * fibres(v.intrinsic.xz * 1.2 + 5.1);
+        let dist = distance(f.eye_time.xyz, v.p);
+        let air_t = exp(-0.0018 * max(0., dist - 40.) * (0.4 + f.air.y));
+        let light = v.tint.rgb * cone * ground_tex * forest_vis * night * v.tint.a * 0.82 * air_t;
+        if max(light.r, max(light.g, light.b)) < 0.002 { discard; }
         return vec4f(light, 1.0);
     }
 

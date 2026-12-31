@@ -18,6 +18,9 @@
 
 #ifdef __APPLE__
 static const uint64_t CPU_BUDGET_NS = 20000000ull;
+#elif defined(_WIN32)
+// MSVC compiles QuickJS without computed-goto dispatch (DIRECT_DISPATCH=0).
+static const uint64_t CPU_BUDGET_NS = 80000000ull;
 #else
 // Other hosts vary more in single-thread speed.
 static const uint64_t CPU_BUDGET_NS = 60000000ull;
@@ -27,6 +30,9 @@ static const uint64_t WALL_CEILING_NS = 5000000000ull;
 typedef struct {
     uint64_t elapsed, work;
     bool has_work;
+#ifdef _WIN32
+    uint64_t min_wall;
+#endif
 } Budget;
 
 #ifdef _WIN32
@@ -65,14 +71,15 @@ static int interrupt(JSContext *ctx, void *opaque) {
     (void) ctx;
     const Budget *budget = opaque;
     uint64_t now;
-    if (budget->has_work &&
-        (!thread_cpu_ns(&now) || now >= budget->work)) {
-        return 1;
-    }
-    if (!monotonic_ns(&now) || now >= budget->elapsed) {
-        return 1;
-    }
-    return 0;
+    if (!monotonic_ns(&now) || now >= budget->elapsed) return 1;
+#ifdef _WIN32
+    // Windows GetThreadTimes() updates in coarse ~15.625 ms OS clock quanta
+    // (independently for kernel and user time), so a short call straddling a
+    // tick boundary can report +15.6..31.25 ms after <2 ms of real work. A
+    // single thread can never consume more CPU time than elapsed wall time.
+    if (now < budget->min_wall) return 0;
+#endif
+    return budget->has_work && (!thread_cpu_ns(&now) || now >= budget->work);
 }
 
 static bool start_rule_budget(Budget *budget) {
@@ -81,6 +88,9 @@ static bool start_rule_budget(Budget *budget) {
     budget->has_work = thread_cpu_ns(&cpu_now);
     budget->work = cpu_now + CPU_BUDGET_NS;
     budget->elapsed = wall_now + (budget->has_work ? WALL_CEILING_NS : CPU_BUDGET_NS);
+#ifdef _WIN32
+    budget->min_wall = wall_now + CPU_BUDGET_NS;
+#endif
     return true;
 }
 

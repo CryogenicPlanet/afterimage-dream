@@ -12,7 +12,7 @@ use crate::{
 use glam::{Mat3, Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 
 /// Exact bind heights (m) of the 16 wardrobe actors from index.json.
-const ACTOR_HEIGHTS: [f32; 16] = [
+pub(crate) const ACTOR_HEIGHTS: [f32; 16] = [
     1.70, 1.83, 1.66, 1.79, 1.73, 1.87, 1.69, 1.77,
     1.64, 1.88, 1.77, 1.82, 1.73, 1.75, 1.67, 1.81,
 ];
@@ -60,6 +60,7 @@ fn duck_drop(id: usize, p: &Person, now: f32) -> (f32, f32) {
                 | Gesture::Toast
                 | Gesture::Cheers
                 | Gesture::Piano
+                | Gesture::Sit
         )
     {
         return (0., 0.);

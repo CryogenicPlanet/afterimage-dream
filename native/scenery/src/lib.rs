@@ -7,6 +7,7 @@ mod coach;
 mod crawler;
 pub mod cutout;
 pub mod design;
+mod dream_props;
 mod fixtures;
 mod flora;
 mod fountain;
@@ -21,6 +22,7 @@ mod model;
 pub mod mount;
 pub mod piano;
 mod pottery;
+mod ribbon;
 mod studio_props;
 mod tabletop;
 mod textiles;
@@ -33,6 +35,7 @@ pub use cache::{Detail, Library};
 pub use flora::Flora;
 pub use furniture::{TableItem, TablePart, table_items};
 pub use household::PIERS;
+pub use ribbon::BOW;
 use model::{Model, V};
 
 #[derive(Clone, Debug, Default)]
@@ -93,7 +96,7 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
     }
     let mut m = Model::default();
     m.distant = detail == Detail::Far;
-    if household::dress(&mut m, kind, seed) {
+    if household::dress(&mut m, kind, seed) || dream_props::dress(&mut m, kind, seed) {
         return Some(m.finish());
     }
     let f = form(
@@ -211,6 +214,7 @@ pub fn material_id(name: &str) -> u32 {
         "caustic" => 56,
         "handwriting" => 57,
         "car shadow" => 58,
+        "ribbon" => 59,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,

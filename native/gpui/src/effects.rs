@@ -7,23 +7,9 @@ use crate::{
     wardrobe::{Pose, SkinVertex},
 };
 use glam::{Vec3, vec3};
-use std::{collections::VecDeque, f32::consts::PI};
-const PRISM: [Vec3; 7] = [
-    vec3(1., 0.018, 0.095),
-    vec3(1., 0.15, 0.018),
-    vec3(1., 0.57, 0.055),
-    vec3(0.05, 0.93, 0.41),
-    vec3(0.016, 0.56, 1.),
-    vec3(0.42, 0.034, 1.),
-    vec3(1., 0.014, 0.52),
-];
-fn tint(x: f32) -> Vec3 {
-    let f = x.rem_euclid(7.);
-    let i = f as usize;
-    PRISM[i].lerp(PRISM[(i + 1) % 7], f.fract())
-}
-/// A pair of iridescent contours lifts off each changed surface for one
-/// second. Bound in world space so turning away never pulls it onto the HUD.
+use std::{collections::VecDeque, f32::consts::TAU};
+/// Dust jumps off each changed surface, slows in the air and thins out
+/// within a second. It stays in the world, so turning away leaves it behind.
 pub fn construction(
     points: &mut Vec<LightPoint>,
     edits: &crate::construction::Construction,
@@ -35,27 +21,21 @@ pub fn construction(
             continue;
         }
         let reach = extent.clamp(0.24, 1.5);
-        for i in 0..340 {
-            let u = i as f32 * (std::f32::consts::TAU / 340.);
-            let f = hash(i + 681);
+        for i in 0..260 {
+            let [f, u, r, h] = [681, 211, 97, 53].map(|seed| hash(i * 7 + seed));
             let t = (age - f * 0.15).max(0.) / 0.85;
             if t >= 1. {
                 continue;
             }
-            let wave = u * 2. + t * PI;
-            let r = reach * (1. + 0.32 * t) + (0.17 + 0.12 * t) * wave.sin() + 0.075 * f;
-            let y = 0.055 + t * (0.75 + reach * 0.65) + 0.26 * t * wave.cos();
-            let p = crate::data::xz(site, y) + vec3(r * u.sin(), 0., r * u.cos());
-            let c = tint(1.15 * u + t * 1.8).lerp(vec3(1., 0.89, 0.73), 0.22);
-            let light = (1. - t).powi(2) * (0.5 + 2.6 * f);
-            points.push(LightPoint::new(p, c * light, 0.011 + f * 0.019));
-            if i % 3 == 0 {
-                points.push(LightPoint::new(
-                    p + Vec3::Y * (f - 0.5) * t * 1.7,
-                    c * light,
-                    0.018,
-                ));
-            }
+            let slowed = 1. - (1. - t).powi(3);
+            let r = reach * (0.55 + 0.45 * r) + slowed * (0.10 + 0.33 * f);
+            let y = 0.03 + reach * h * 0.8 + 0.3 * slowed * (f - 0.25);
+            let (x, z) = (u * TAU + 0.35 * slowed).sin_cos();
+            points.push(LightPoint::new(
+                crate::data::xz(site, y.max(0.01)) + vec3(r * x, 0., r * z),
+                vec3(1., 0.86, 0.69) * ((1. - t).powi(2) * (0.05 + 0.5 * f.powi(4))),
+                0.003 + 0.006 * f,
+            ));
         }
     }
 }
@@ -68,6 +48,12 @@ pub struct Echoes {
     next: Vec<Vec3>,
 }
 impl Echoes {
+    pub fn clear(&mut self) {
+        self.prior.clear();
+        self.next.clear();
+        self.last = None;
+        self.collect = false;
+    }
     pub fn begin(&mut self, time: f32) {
         if self
             .last
@@ -111,10 +97,14 @@ impl Echoes {
     }
     pub fn finish(&mut self, v: &mut View<'_>, unreal: f32) {
         if self.collect {
-            if self.prior.len() >= 8 {
-                self.prior.pop_back();
-            }
-            self.prior.push_front(std::mem::take(&mut self.next));
+            let mut recycled = if self.prior.len() >= 8 {
+                self.prior.pop_back().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            recycled.clear();
+            let frame = std::mem::replace(&mut self.next, recycled);
+            self.prior.push_front(frame);
         }
         if unreal <= 0. {
             return;
@@ -127,7 +117,8 @@ impl Echoes {
             };
         let limit = 90000_usize;
         for (i, frame) in self.prior.iter().enumerate() {
-            let color = tint(i as f32 * 0.87) * gain * 0.78_f32.powi(i as i32);
+            let color = vec3(1., 0.84, 0.66).lerp(vec3(0.42, 0.56, 1.), i as f32 / 7.)
+                * (gain * 0.78_f32.powi(i as i32));
             let remaining = limit.saturating_sub(v.points.len());
             v.points.extend(
                 frame
@@ -136,5 +127,29 @@ impl Echoes {
                     .map(|&q| LightPoint::new(q, color, 0.008)),
             );
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn echoes_clear_drops_history_and_recycles_buffers() {
+        let mut g = crate::game::Game::new(613998).unwrap();
+        g.start();
+        let mut e = Echoes::default();
+        for step in 0..12 {
+            e.begin(step as f32 * 0.05);
+            assert!(e.collect);
+            e.next.push(Vec3::X * step as f32);
+            let mut v = g.view();
+            e.finish(&mut v, 0.5);
+            assert!(!v.points.is_empty());
+        }
+        assert_eq!(e.prior.len(), 8);
+        e.clear();
+        assert!(e.prior.is_empty());
+        assert!(e.next.is_empty());
+        assert!(e.last.is_none());
     }
 }

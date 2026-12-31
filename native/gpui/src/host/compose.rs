@@ -363,13 +363,14 @@ impl Host {
         let highlight = region.start.max(first).saturating_sub(first)
             ..region.end.min(last).saturating_sub(first);
         let color = if d.marked.is_some() {
-            0xa66e42a0
+            0xc98a5258
         } else {
-            0x726398d0
+            0xdec08a48
         };
         if text.is_empty() {
             display.push_str(placeholder);
         }
+        let script = d.script_size().is_some();
         let label = StyledText::new(display).with_highlights((!highlight.is_empty()).then(|| {
             (
                 highlight,
@@ -393,8 +394,8 @@ impl Host {
                     && let Some(p) = layout.position_for_index(head - first)
                 {
                     window.paint_quad(fill(
-                        Bounds::new(p + point(px(0.), px(2.)), size(px(1.75), px(LINE - 4.))),
-                        rgb(0xffcd92),
+                        Bounds::new(p + point(px(0.), px(2.)), size(px(1.5), px(LINE - 4.))),
+                        rgb(hud::GOLD),
                     ));
                 }
                 *cached.borrow_mut() = Some((layout, first..last));
@@ -408,10 +409,15 @@ impl Host {
                 .relative()
                 .cursor_text()
                 .w_full()
-                .text_size(px(19.))
+                .font_family(if script { hud::SANS } else { hud::SERIF })
+                .text_size(px(if script { 17.5 } else { 20. }))
                 .line_height(px(LINE))
                 .my(px(10.))
-                .text_color(rgb(if text.is_empty() { 0xafa3b2 } else { 0xfff5df }))
+                .text_color(rgb(if text.is_empty() {
+                    hud::DIM
+                } else {
+                    hud::CREAM
+                }))
                 .child(label)
                 .child(input),
         )

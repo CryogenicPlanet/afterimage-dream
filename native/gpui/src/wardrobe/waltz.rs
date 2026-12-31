@@ -81,7 +81,7 @@ impl Hold {
         }
     }
     fn apart(&self) -> f32 {
-        let hold = 0.455 - 0.070 * self.near + 0.20 * self.under + 0.13 * self.dip;
+        let hold = 0.485 - 0.060 * self.near + 0.20 * self.under + 0.13 * self.dip;
         APART + (hold - APART) * self.close
     }
 }

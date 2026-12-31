@@ -1,5 +1,6 @@
 use super::*;
 use crate::game::slide;
+use glam::Vec3Swizzles;
 
 const TICK: f64 = 1. / 60.;
 
@@ -272,6 +273,7 @@ fn stairs_lift_the_eye_smoothly() {
                 fall: 0.,
                 travel: 0.,
                 gravity: 1.,
+                ground: &|_| g.feet + rise,
             },
         );
         let y = body.present(eye, 1., 1.).eye - start.eye;
@@ -358,5 +360,115 @@ fn ducking_changes_sight_and_speed_without_moving_the_floor() {
         g.input = Default::default();
         g.advance(1.3);
         assert_eq!(g.viewpoint().eye, start.eye);
+    }
+}
+
+/// Both shoes at the last tick.
+fn shoes(g: &Game) -> [crate::game::Shoe; 2] {
+    let sim = g.viewpoint();
+    body(g).wearer(sim, sim, 1.).unwrap().shoes
+}
+
+#[test]
+fn a_shoe_stays_where_it_lands_until_the_body_has_passed_it() {
+    for (outside, sprint) in [(false, false), (true, false), (true, true)] {
+        let mut g = walk(outside);
+        g.input.sprint = sprint;
+        g.advance(1.);
+        let (mut last, mut down, mut landings) = (shoes(&g), [0; 2], vec![]);
+        let mut steps = body(&g).steps();
+        const TICKS: usize = 60;
+        for _ in 0..TICKS {
+            g.tick();
+            let now = shoes(&g);
+            for k in 0..2 {
+                down[k] += usize::from(now[k].at.xz().distance(last[k].at.xz()) < 0.001);
+            }
+            if body(&g).steps() > steps {
+                steps = body(&g).steps();
+                let k = usize::from(body(&g).since(steps - 1).next().unwrap().side > 0.);
+                landings.push(now[k].at.xz());
+                let ahead = (now[k].at.xz() - g.viewpoint().p).dot(-heading(g.viewpoint().yaw));
+                assert!((0.05..0.45).contains(&ahead), "landed {ahead} m ahead");
+            }
+            last = now;
+        }
+        let share = (down[0] + down[1]) as f32 / TICKS as f32;
+        assert!(
+            (0.3..1.3).contains(&share),
+            "feet down for {share} of the time"
+        );
+        let speed: f32 = if sprint { 5.6 } else { 2.75 };
+        let stride = landings.windows(2).map(|w| w[0].distance(w[1]));
+        for step in stride {
+            let expected = speed / (1.35 * speed.sqrt());
+            assert!((step / expected - 1.).abs() < 0.25, "a step of {step} m");
+        }
+        g.input = Default::default();
+        g.advance(1.5);
+        let rest = shoes(&g);
+        g.advance(1.);
+        assert_eq!(rest, shoes(&g), "shuffled at rest");
+        assert!(rest[0].at.distance(rest[1].at) < 0.5);
+        assert!(rest.iter().all(|s| s.pitch.abs() < 0.12), "{rest:?}");
+    }
+}
+
+#[test]
+fn player_body_and_neck_never_push_the_lens_into_a_wall() {
+    let mut g = stand(false);
+    // Back right up against the solid garage partition at z = 9.0, facing -Z (hips = 0).
+    g.camera.p = vec2(0., 8.2);
+    g.camera.yaw = 0.;
+    g.cut_camera();
+    g.input.forward = -1.;
+    g.input.sprint = true;
+    for _ in 0..45 {
+        g.tick();
+    }
+    assert!(g.camera.p.y > 8.5 && g.nav.player(g.camera.p, g.feet));
+    // Whip the head 180 degrees toward +Z (into the wall) and crouch: neck (+11 cm)
+    // plus crouch bow (+5.6 cm) must never cross the near-plane clearance or wall.
+    g.input.forward = 0.;
+    g.input.crouch = true;
+    for step in 0..30 {
+        if step == 2 {
+            g.camera.yaw = std::f32::consts::PI;
+        }
+        g.tick();
+        let sim = xz(g.camera.p, g.camera.eye);
+        let cam = g.player_camera();
+        let eye = xz(cam.p, cam.eye);
+        assert!(
+            g.nav.line(sim, eye) && g.nav.body_clear(cam.p, g.feet, 0.075),
+            "step {step}: lens poked into wall at {eye:?} from {sim:?}"
+        );
+    }
+}
+
+#[test]
+fn rotated_portal_crossing_does_not_whip_neck_or_sway() {
+    let mut g = walk(false);
+    edit(&mut g, "portal([0,5,0],[-3,2,180])");
+    g.mood.time_scale = 0.2;
+    g.camera.p = vec2(0., 5.5);
+    g.cut_camera();
+    for _ in 0..120 {
+        g.advance(TICK);
+        if g.crossings > 0 {
+            break;
+        }
+    }
+    assert_eq!(g.crossings, 1);
+    let mut last = g.player_camera().p;
+    for _ in 0..5 {
+        g.advance(TICK);
+        let now = g.player_camera().p;
+        assert!(
+            now.distance(last) < 0.03,
+            "neck/sway jumped {} m after 180-deg portal",
+            now.distance(last)
+        );
+        last = now;
     }
 }

@@ -156,6 +156,16 @@ pub enum Cover {
     Microphone,
     Pair,
 }
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endings {
+    #[serde(default)]
+    pub won: String,
+    #[serde(default)]
+    pub collapsed: String,
+    #[serde(default)]
+    pub timeout: String,
+}
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Mission {
@@ -167,6 +177,8 @@ pub struct Mission {
     pub memories: Option<std::collections::BTreeMap<String, crate::memory::Clues>>,
     pub intro: String,
     pub lead: String,
+    #[serde(default)]
+    pub endings: Endings,
     pub secret: String,
     pub witness: String,
     pub witness_index: usize,
@@ -238,6 +250,7 @@ pub enum Gesture {
     Print,
     Recorder,
     Piano,
+    Sit,
 }
 impl Gesture {
     pub fn activity(self) -> &'static str {
@@ -255,6 +268,7 @@ impl Gesture {
             Self::Print => "Examining a photograph",
             Self::Recorder => "Switching off a recorder",
             Self::Piano => "Playing the grand piano",
+            Self::Sit => "Seated at dinner",
         }
     }
 }

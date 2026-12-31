@@ -176,7 +176,9 @@ pub(super) fn limbs(
                 let k = (0..4)
                     .max_by(|&a, &b| v.weights[a].total_cmp(&v.weights[b]))
                     .unwrap();
-                let m = &mut mass[usize::from(v.joints[k])];
+                let Some(m) = mass.get_mut(usize::from(v.joints[k])) else {
+                    continue;
+                };
                 let p = Vec3::from(v.pos);
                 m.n += area;
                 m.sum += p * area;
@@ -273,6 +275,10 @@ pub(super) struct Rays {
     pending: Vec<Pending>,
     /// Whatever turns or bobs in the room moves with the live scene.
     turning: Vec<(gpu::Blas, Instance, [u32; 4])>,
+    props: Vec<(gpu::Blas, Instance, [u32; 4])>,
+    placed: Vec<gpu::TlasInstance>,
+    info: Vec<[u32; 4]>,
+    flames_buf: Vec<Bulb>,
     bulbs: gpu::Buffer,
     cells: gpu::Buffer,
     layouts: [gpu::BindGroupLayout; 4],
@@ -282,7 +288,10 @@ pub(super) struct Rays {
     smooth: [gpu::ComputePipeline; PASSES],
     canvas: Option<Canvas>,
     room: Option<(u32, u64, u64)>,
-    lamps: Option<(u32, u64)>,
+    lamps: Option<((u32, u64), bool)>,
+    /// Where each standing candelabra burns, and that point on the model.
+    stands: Vec<Vec3>,
+    wicks: Vec3,
     flames: usize,
     turn: usize,
 }
@@ -303,7 +312,7 @@ impl Pending {
             vertex_format: gpu::VertexFormat::Float32x3,
             vertex_count: (v.size() / size_of::<Vertex>() as u64) as u32,
             index_format: Some(format),
-            index_count: Some(n),
+            index_count: Some(n - n % 3),
             flags: gpu::AccelerationStructureGeometryFlags::OPAQUE,
         };
         let blas = d.create_blas(
@@ -586,6 +595,10 @@ impl Rays {
             ball: first.blas.clone(),
             pending: vec![first],
             turning: vec![],
+            props: vec![],
+            placed: vec![],
+            info: vec![],
+            flames_buf: vec![],
             bulbs: storage(
                 d,
                 "Bulbs",
@@ -613,13 +626,27 @@ impl Rays {
             canvas: None,
             room: None,
             lamps: None,
+            stands: vec![],
+            wicks: (0..5)
+                .filter_map(dream_scenery::wick)
+                .map(|[x, y, z, _]| glam::vec3(x, y + 0.05, z) / 5.)
+                .sum(),
             flames: 1,
             turn: 0,
         })
     }
 
-    /// Where a mesh keeps its facets. None once the list is full.
-    fn enlist(&mut self, d: &gpu::Device, q: &gpu::Queue, mesh: &mut Geometry) -> Option<u32> {
+    /// Where a mesh keeps its facets, or why it did not fit.
+    fn enlist(&mut self, d: &gpu::Device, q: &gpu::Queue, mesh: &mut Geometry) -> Enlist {
+        if let Some(body) = &mesh.body
+            && body.edition == self.edition
+        {
+            return Enlist::Placed(body.base);
+        }
+        let end = match alloc_facets(self.top, mesh.facets.len(), self.ball_facets, FACETS) {
+            Enlist::Placed(end) => end,
+            other => return other,
+        };
         let body = mesh.body.get_or_insert_with(|| {
             let pending = Pending::new(d, &mesh.v, &mesh.i, (mesh.index_format, mesh.n));
             let blas = pending.blas.clone();
@@ -630,44 +657,47 @@ impl Rays {
                 edition: 0,
             }
         });
-        if body.edition != self.edition {
-            let end = self.top + mesh.facets.len() as u32;
-            if u64::from(end) > FACETS {
-                return None;
-            }
-            q.write_buffer(
-                &self.facets,
-                u64::from(self.top) * 8,
-                cast_slice(&mesh.facets),
-            );
-            body.base = std::mem::replace(&mut self.top, end);
-            body.edition = self.edition;
-        }
-        Some(body.base)
+        q.write_buffer(
+            &self.facets,
+            u64::from(self.top) * 8,
+            cast_slice(&mesh.facets),
+        );
+        body.base = std::mem::replace(&mut self.top, end);
+        body.edition = self.edition;
+        Enlist::Placed(body.base)
     }
 
-    /// Every solid instance with what it is made of, or None when the facets
+    /// Every solid instance with what it is made of, or false when the facets
     /// of long-gone meshes fill the list. The next frame starts it over.
     fn place(
         &mut self,
         (d, q): (&gpu::Device, &gpu::Queue),
         scene: &Instances,
         meshes: &mut BTreeMap<Shape, Geometry>,
-    ) -> Option<Vec<(gpu::Blas, Instance, [u32; 4])>> {
-        let mut out = vec![];
+        out: &mut Vec<(gpu::Blas, Instance, [u32; 4])>,
+    ) -> bool {
+        out.clear();
         for (key, range) in &scene.draws[..scene.alpha_start] {
+            let slice = &scene.scratch[range.start as usize..range.end as usize];
+            if !slice.iter().any(solid) {
+                continue;
+            }
             let mesh = meshes.get_mut(key).expect("uploaded geometry");
             if mesh.facets.is_empty() {
                 continue;
             }
-            let Some(base) = self.enlist(d, q, mesh) else {
-                self.edition += 1;
-                self.top = self.ball_facets;
-                self.room = None;
-                return None;
+            let base = match self.enlist(d, q, mesh) {
+                Enlist::Placed(base) => base,
+                Enlist::TooLarge => continue,
+                Enlist::Full => {
+                    self.edition = self.edition.wrapping_add(1).max(1);
+                    self.top = self.ball_facets;
+                    self.room = None;
+                    return false;
+                }
             };
             let blas = &mesh.body.as_ref().unwrap().blas;
-            for row in &scene.scratch[range.start as usize..range.end as usize] {
+            for row in slice {
                 if !solid(row) {
                     continue;
                 }
@@ -683,7 +713,7 @@ impl Rays {
                 out.push((blas.clone(), *row, info));
             }
         }
-        Some(out)
+        true
     }
 
     /// Bring both scenes up to date. False if this frame has to do without.
@@ -699,46 +729,78 @@ impl Rays {
         time: f32,
     ) -> bool {
         let changed = self.room != Some(room_key);
+        let mut props = std::mem::take(&mut self.props);
         if changed {
-            let Some(rows) = self.place((d, q), room, meshes) else {
+            if !self.place((d, q), room, meshes, &mut props) {
+                self.props = props;
                 return false;
-            };
-            let (turning, rows): (Vec<_>, Vec<_>) =
-                rows.into_iter().partition(|(_, row, _)| turns(row));
-            self.turning = turning;
-            let rows = rows.iter().take(self.caps[0] as usize).enumerate();
-            let rows = rows.map(|(i, (blas, row, info))| {
-                (instance(blas, row.transform, i, stops(info)), *info)
-            });
+            }
+            self.turning.clear();
+            let mut placed = std::mem::take(&mut self.placed);
+            let mut info = std::mem::take(&mut self.info);
+            placed.clear();
+            info.clear();
+            for (blas, row, meta) in props.drain(..) {
+                if turns(&row) {
+                    self.turning.push((blas, row, meta));
+                } else if placed.len() < self.caps[0] as usize {
+                    let i = placed.len();
+                    placed.push(instance(&blas, row.transform, i, stops(&meta)));
+                    info.push(meta);
+                }
+            }
             fill(
                 &mut self.still,
                 &mut self.counts[0],
                 q,
                 &self.bodies,
                 0,
-                rows.collect(),
+                &mut placed,
+                &info,
             );
+            self.placed = placed;
+            self.info = info;
             self.room = Some(room_key);
         }
         self.burn(q, foreground);
-        let Some(props) = self.place((d, q), foreground, meshes) else {
+        if !self.place((d, q), foreground, meshes, &mut props) {
+            self.props = props;
             return false;
-        };
-        let props = props
-            .iter()
-            .chain(&self.turning)
-            .map(|(blas, row, info)| (blas, moved(row, time), *info));
-        let people = people.map(|(at, tint)| (&self.ball, at, [0, colour(tint, 0.), 0, 0]));
-        let rows = people.chain(props).take(self.caps[1] as usize).enumerate();
-        let rows = rows.map(|(i, (blas, at, info))| (instance(blas, at, i, stops(&info)), info));
+        }
+        let mut placed = std::mem::take(&mut self.placed);
+        let mut info = std::mem::take(&mut self.info);
+        placed.clear();
+        info.clear();
+        let cap = self.caps[1] as usize;
+        for (at, tint) in people {
+            if placed.len() >= cap {
+                break;
+            }
+            let i = placed.len();
+            let meta = [0, colour(tint, 0.), 0, 0];
+            placed.push(instance(&self.ball, at, i, stops(&meta)));
+            info.push(meta);
+        }
+        for (blas, row, meta) in props.iter().chain(&self.turning) {
+            if placed.len() >= cap {
+                break;
+            }
+            let i = placed.len();
+            placed.push(instance(blas, moved(row, time), i, stops(meta)));
+            info.push(*meta);
+        }
         fill(
             &mut self.live,
             &mut self.counts[1],
             q,
             &self.bodies,
             STILL,
-            rows.collect(),
+            &mut placed,
+            &info,
         );
+        self.placed = placed;
+        self.info = info;
+        self.props = props;
         let pending = std::mem::take(&mut self.pending);
         let entries: Vec<_> = pending
             .iter()
@@ -767,11 +829,49 @@ impl Rays {
         true
     }
 
-    pub fn light(&mut self, q: &gpu::Queue, key: (u32, u64), lamps: &[Lamp]) {
-        if self.lamps == Some(key) {
+    /// The lamps of the room and the candles that stand about in it. A power
+    /// cut leaves what burns, and gives each cell room for all of that.
+    pub fn light(
+        &mut self,
+        q: &gpu::Queue,
+        key: (u32, u64),
+        dark: bool,
+        lamps: &[Lamp],
+        rooms: [&Instances; 2],
+    ) {
+        let stands: Vec<_> = rooms
+            .iter()
+            .flat_map(|room| {
+                room.draws
+                    .iter()
+                    .filter(|(shape, _)| matches!(shape, Shape::Recipe("candelabra", _, _, false)))
+                    .flat_map(|(_, rows)| &room.scratch[rows.start as usize..rows.end as usize])
+            })
+            .filter(|row| super::live_instance(row))
+            .map(|row| row.transform.transform_point3(self.wicks))
+            .collect();
+        let still = self.stands.len() == stands.len()
+            && (self.stands.iter().zip(&stands)).all(|(a, b)| a.distance_squared(*b) < 0.0004);
+        if self.lamps == Some((key, dark)) && still {
             return;
         }
-        self.lamps = Some(key);
+        self.lamps = Some((key, dark));
+        let candles = stands.iter().map(|&at| Lamp {
+            at,
+            intensity: glam::vec3(2.1, 1.06, 0.48),
+            axis: Vec3::ZERO,
+            // With the power out nothing else drowns their far light.
+            radius: if dark { 9. } else { 4.6 },
+            core: 0.5,
+            flame: true,
+        });
+        let lamps: Vec<_> = lamps
+            .iter()
+            .filter(|l| l.flame || !dark)
+            .cloned()
+            .chain(candles)
+            .collect();
+        self.stands = stands;
         let bulbs: Vec<_> = lamps
             .iter()
             .take(BULBS)
@@ -787,38 +887,40 @@ impl Rays {
         if !bulbs.is_empty() {
             q.write_buffer(&self.bulbs, 0, cast_slice(&bulbs));
         }
-        q.write_buffer(&self.cells, 0, cast_slice(&reach(lamps)));
+        q.write_buffer(&self.cells, 0, cast_slice(&reach(&lamps)));
     }
 
-    /// Every fire in the scene lights it. Candles have their own fixed lamps.
+    /// Every fire in the scene lights it. Candles are among the lamps.
     fn burn(&mut self, q: &gpu::Queue, scene: &Instances) {
         let rows = scene.draws[scene.alpha_start..]
             .iter()
             .flat_map(|(_, r)| &scene.scratch[r.start as usize..r.end as usize]);
-        let mut flames: Vec<_> = rows
-            .filter(|row| row.params[3] == 31. && row.params[1] > 0.1)
-            .map(|row| Bulb {
-                at: row.transform.w_axis.truncate(),
-                core: 0.5 * row.params[1],
-                intensity: Vec4::from(row.tint).truncate()
-                    * glam::vec3(1., 0.44, 0.13)
-                    * (6. * row.params[1]),
-                radius: 11.,
-                axis: Vec3::ZERO,
-                pad: 0.,
-            })
-            .collect();
-        flames.sort_by(|a, b| b.intensity.x.total_cmp(&a.intensity.x));
-        flames.truncate(FLAMES);
-        let n = flames.len();
+        self.flames_buf.clear();
+        self.flames_buf.extend(
+            rows.filter(|row| row.params[3] == 31. && row.params[1] > 0.1)
+                .map(|row| Bulb {
+                    at: row.transform.w_axis.truncate(),
+                    core: 0.5 * row.params[1],
+                    intensity: Vec4::from(row.tint).truncate()
+                        * glam::vec3(1., 0.44, 0.13)
+                        * (6. * row.params[1]),
+                    radius: 11.,
+                    axis: Vec3::ZERO,
+                    pad: 0.,
+                }),
+        );
+        self.flames_buf
+            .sort_by(|a, b| b.intensity.x.total_cmp(&a.intensity.x));
+        self.flames_buf.truncate(FLAMES);
+        let n = self.flames_buf.len();
         if n + self.flames == 0 {
             return;
         }
         self.flames = n;
-        flames.resize(n.max(1), Zeroable::zeroed());
-        flames[0].pad = n as f32;
+        self.flames_buf.resize(n.max(1), Zeroable::zeroed());
+        self.flames_buf[0].pad = n as f32;
         let at = (BULBS * size_of::<Bulb>()) as u64;
-        q.write_buffer(&self.bulbs, at, cast_slice(&flames));
+        q.write_buffer(&self.bulbs, at, cast_slice(&self.flames_buf));
     }
 
     /// True when the stage needs a bind group with a new texture.
@@ -841,14 +943,35 @@ impl Rays {
         }
         let usage = Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING;
         let sheet = || layered(d, size, usage);
+        // Mirror history textures are written and copied by compute, never rendered to.
+        let image = |format, usage| {
+            d.create_texture(&gpu::TextureDescriptor {
+                label: Some("Reflections"),
+                size: gpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
         let shown = [Tex::STORAGE_BINDING | Tex::COPY_SRC, Tex::COPY_DST]
-            .map(|u| [pipeline::HDR, TRAIL].map(|f| target(d, w, h, f, Tex::TEXTURE_BINDING | u)));
+            .map(|u| [pipeline::HDR, TRAIL].map(|f| image(f, Tex::TEXTURE_BINDING | u)));
         let [[mirrored, trail], [past_mirrored, past_trail]] = shown
             .each_ref()
             .map(|t| t.each_ref().map(|t| t.create_view(&Default::default())));
-        let raw = sheet();
         let past = [sheet(), sheet()];
         let work = [sheet(), sheet()];
+        // `trace` writes `work[0]`, `gather` reads it into `past[turn]`, and
+        // `smooth[0]` overwrites `work[0]` after `gather` finishes — saving
+        // one full 4-layer HDR history sheet (~25.6 MB at 2263x1414 Ultra).
+        let raw = &work[0];
         let camera = frame.as_entire_binding();
         let common = [
             camera.clone(),
@@ -866,7 +989,7 @@ impl Rays {
         trace_entries.extend([
             self.bulbs.as_entire_binding(),
             self.cells.as_entire_binding(),
-            TV(&raw),
+            TV(raw),
         ]);
         let trace = pipeline::group(d, &self.layouts[0], &trace_entries);
         let mut mirror_entries = common.to_vec();
@@ -885,7 +1008,7 @@ impl Rays {
                     camera.clone(),
                     TV(depth),
                     TV(stride),
-                    TV(&raw),
+                    TV(raw),
                     TV(&past[1 - i]),
                     TV(&past[i]),
                 ],
@@ -1033,25 +1156,42 @@ fn instance(blas: &gpu::Blas, m: Mat4, index: usize, mask: u8) -> gpu::TlasInsta
         gpu::AccelerationStructureInstanceFlags::empty(),
     )
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enlist {
+    Placed(u32),
+    TooLarge,
+    Full,
+}
+
+fn alloc_facets(top: u32, count: usize, ball_facets: u32, cap: u64) -> Enlist {
+    if count as u64 > cap.saturating_sub(u64::from(ball_facets)) {
+        return Enlist::TooLarge;
+    }
+    match u32::try_from(u64::from(top) + count as u64) {
+        Ok(end) if u64::from(end) <= cap => Enlist::Placed(end),
+        _ => Enlist::Full,
+    }
+}
+
 fn fill(
     scene: &mut gpu::Tlas,
     count: &mut usize,
     q: &gpu::Queue,
     bodies: &gpu::Buffer,
     first: u32,
-    rows: Vec<(gpu::TlasInstance, [u32; 4])>,
+    placed: &mut Vec<gpu::TlasInstance>,
+    info: &[[u32; 4]],
 ) {
-    let n = rows.len();
-    let (placed, info): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let n = placed.len();
     if n > 0 {
-        q.write_buffer(bodies, u64::from(first) * 16, cast_slice(&info));
+        q.write_buffer(bodies, u64::from(first) * 16, cast_slice(info));
     }
     let slots = scene
         .get_mut_slice(0..n.max(*count))
         .expect("within the scene's capacity");
     for (slot, new) in slots
         .iter_mut()
-        .zip(placed.into_iter().map(Some).chain(std::iter::repeat(None)))
+        .zip(placed.drain(..).map(Some).chain(std::iter::repeat(None)))
     {
         *slot = new;
     }
@@ -1063,6 +1203,9 @@ fn reach(lamps: &[Lamp]) -> Vec<u16> {
     let corner = glam::vec3(-25.6, -1., -17.92);
     let mut near: Vec<Vec<(f32, u16)>> = vec![vec![]; GRID.iter().product()];
     for (index, l) in lamps.iter().enumerate().take(BULBS) {
+        if l.radius <= 0. || !l.radius.is_finite() {
+            continue;
+        }
         let at = l.at - corner;
         let lo = ((at - l.radius) / CELL).floor().max(Vec3::ZERO).as_uvec3();
         let hi = ((at + l.radius) / CELL).floor().max(Vec3::ZERO).as_uvec3();
@@ -1139,6 +1282,7 @@ mod tests {
             axis: Vec3::ZERO,
             radius: 3.,
             core: 0.5,
+            flame: false,
         };
         let cells = reach(&[lamp(0., 1.), lamp(0.5, 4.), lamp(20., 1.)]);
         let at = |x: f32| {
@@ -1170,12 +1314,60 @@ mod tests {
         }))
         .expect("device with default limits and no ray queries");
         let scope = d.push_error_scope(gpu::ErrorFilter::Validation);
-        let _pipelines = pipeline::Pipelines::new(&d, pipeline::OUTPUT);
+        let _pipelines = pipeline::Pipelines::new(
+            &d,
+            pipeline::StartupConfig {
+                adapter: &adapter,
+                output: pipeline::OUTPUT,
+                reflections: 3,
+                ultra: true,
+                rt_enabled: false,
+            },
+        );
         assert!(input(&d).is_empty());
         assert!(Rays::new(&d, &q).is_none());
         let _fallback = untraced(&d);
         if let Some(err) = pollster::block_on(scope.pop()) {
             panic!("validation error under default limits without ray queries: {err}");
         }
+    }
+
+    #[test]
+    fn facet_allocator_handles_overflow_oversized_meshes_and_bad_lamps() {
+        assert_eq!(alloc_facets(80, 20, 80, 200), Enlist::Placed(100));
+        assert_eq!(alloc_facets(190, 20, 80, 200), Enlist::Full);
+        assert_eq!(alloc_facets(80, 121, 80, 200), Enlist::TooLarge);
+        assert_eq!(alloc_facets(u32::MAX - 5, 10, 80, u64::MAX), Enlist::Full);
+
+        let non_solid = Instance {
+            params: [0., 0., 0., 31.],
+            ..Zeroable::zeroed()
+        };
+        assert!(!solid(&non_solid));
+        let held = Instance {
+            motion: [0., 0., 0., HELD],
+            ..Zeroable::zeroed()
+        };
+        assert!(!solid(&held));
+
+        let bad = [
+            Lamp {
+                at: Vec3::ZERO,
+                intensity: Vec3::ONE,
+                axis: Vec3::ZERO,
+                radius: 0.,
+                core: 0.,
+                flame: false,
+            },
+            Lamp {
+                at: Vec3::ZERO,
+                intensity: Vec3::ONE,
+                axis: Vec3::ZERO,
+                radius: f32::NAN,
+                core: 0.5,
+                flame: false,
+            },
+        ];
+        assert!(reach(&bad).into_iter().all(|id| id == u16::MAX));
     }
 }

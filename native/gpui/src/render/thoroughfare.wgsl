@@ -113,6 +113,6 @@ fn street_material(v:Varying,n:vec3f,pixel:f32)->vec3f{
     }
     if nearest==-100. {return vec3f(-1.);}
     let road=setts(v,n,pixel,along,3.19-nearest);
-    let lit=under_sky(v,35u,road.lit,road.albedo,road.normal,n);
+    let lit=under_sky(v,35u,road.lit,road.albedo,road.normal,n)+wet_daylight(v,road.normal,n,pixel);
     return outdoor_air(v,passing(v,road.normal,lit,road.albedo,puddled));
 }

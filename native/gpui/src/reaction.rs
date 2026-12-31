@@ -11,7 +11,7 @@ use glam::{Vec3, Vec3Swizzles};
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Reaction {
     pub(crate) at: Vec3,
-    who: Option<usize>,
+    pub(crate) who: Option<usize>,
     // Last heard origin. A falling guest and a report can be metres apart.
     report: Vec3,
     /// The reflex has its own clock so a volley cannot postpone movement.
@@ -39,6 +39,7 @@ pub(crate) struct Reaction {
     pub(crate) pitch: f32,
     /// How far the danger itself reaches, in metres. Zero for a mere noise.
     threat: f32,
+    dragon: bool,
     /// When the knees go. A partner reaches the body first.
     pub(crate) kneel: f32,
     /// Well clear of it: who is next to them and where to take their arm, and
@@ -149,12 +150,8 @@ impl Reaction {
             0.939 + 0.048 * breath
         } else if danger {
             let shield = self.level * (0.936 + 0.05 * breath - 0.080 * peek).min(1.);
-            let moving = if self.witnessed {
-                0.45 + 0.32 * self.level
-            } else {
-                shield * 0.84
-            };
-            shield + (moving - shield) * self.run
+            // It takes both arms to run.
+            shield + (0.12 - shield) * self.run
         } else {
             (0.70 + 0.12 * breath) * self.level
         };
@@ -207,11 +204,11 @@ impl Game {
     /// A sharp noise can carry behind an onlooker or through a nearby wall.
     /// A silent fall or ignition needs an unobstructed sight line.
     pub(crate) fn startle_at(&mut self, at: Vec3, loud: bool) {
-        self.startle_witnesses(at, loud, None, 0.);
+        self.startle_witnesses(at, loud, None, 0., 18.);
     }
     /// A blast is dangerous well beyond the people it knocks down.
     pub(crate) fn startle_blast(&mut self, at: Vec3, radius: f32) {
-        self.startle_witnesses(at, true, None, (1.4 * radius).clamp(3., 7.));
+        self.startle_witnesses(at, true, None, (1.4 * radius).clamp(3., 7.), 18.);
     }
 
     // A physical nudge can come from behind. Flinch on contact and take a
@@ -253,7 +250,11 @@ impl Game {
 
     pub(crate) fn startle_guest(&mut self, who: usize) {
         self.people[who].reaction = None;
-        self.startle_witnesses(self.people[who].cloth(), false, Some(who), 0.);
+        self.startle_witnesses(self.people[who].cloth(), false, Some(who), 0., 18.);
+    }
+    /// Somebody takes a knock. Whoever sees it from close enough jumps too.
+    pub(crate) fn startle_beside(&mut self, who: usize, reach: f32) {
+        self.startle_witnesses(self.people[who].cloth(), false, Some(who), 0., reach);
     }
 
     fn reaction_line(&self, eye: Vec3, at: Vec3) -> bool {
@@ -286,6 +287,7 @@ impl Game {
             decided: false,
             fleeing: false,
             threat,
+            dragon: true,
             level: (1.15 - 0.2 * p.pos.distance(at.xz()) / threat).clamp(0.45, 1.),
             hold: 3.4 + 2.2 * hash(key + 83),
             route_epoch: p.epoch,
@@ -296,7 +298,14 @@ impl Game {
         p.notice.shock = Some((at.xz(), r.start + r.hold));
     }
 
-    fn startle_witnesses(&mut self, at: Vec3, loud: bool, who: Option<usize>, threat: f32) {
+    pub(crate) fn startle_witnesses(
+        &mut self,
+        at: Vec3,
+        loud: bool,
+        who: Option<usize>,
+        threat: f32,
+        reach: f32,
+    ) {
         let now = self.time();
         let range = if loud {
             18.
@@ -305,6 +314,7 @@ impl Game {
         } else {
             11.5
         };
+        let range = reach.min(range);
         for i in 0..CAST {
             let p = &self.people[i];
             if !self.alive(i) || p.frozen() || p.burning() || p.collapse > 0. {
@@ -354,6 +364,9 @@ impl Game {
                 r.fleeing = false;
                 r.loud = false;
                 r.threat = threat;
+                r.dragon = false;
+                r.friend = None;
+                r.point = 0.;
                 r.level = strength;
                 r.route_epoch = p.epoch;
             } else if pending {
@@ -459,7 +472,7 @@ impl Game {
         let pos = self.people[i].pos;
         let at = r.at.xz();
         let report = r.report.xz();
-        let mut away = (pos - at).normalize_or_zero();
+        let mut away = (pos - at).normalize_or(-heading(self.people[i].yaw));
         if r.loud {
             away = (away + (pos - report).normalize_or_zero() * 0.56).normalize_or_zero();
         }
@@ -515,7 +528,7 @@ impl Game {
         }
         let key = self.dream.seed as usize + i * 173;
         let until = r.start + r.hold;
-        let away = (from - at).normalize_or_zero();
+        let away = (from - at).normalize_or(-heading(self.people[i].yaw));
         if distance < 2. * r.threat {
             let stride = 1.2 + 1.3 * hash(key + 21);
             let Some(goal) = self.landing_where(i, from + away * stride, 0.8, |q| {
@@ -590,7 +603,7 @@ impl Game {
         let at = r.at.xz();
         let pos = self.people[i].pos;
         let distance = pos.distance(at);
-        let away = (pos - at).normalize_or_zero();
+        let away = (pos - at).normalize_or(-heading(self.people[i].yaw));
         let key = self.dream.seed as usize + i * 173;
         let stride = if r.partner {
             // A half-step before the knees buckle keeps the train grounded.
@@ -659,6 +672,39 @@ impl Game {
             if r.fleeing && (redirected || self.occupied(i) || self.people[i].route.is_empty()) {
                 r.fleeing = false;
             }
+            if r.dragon
+                && !self
+                    .mood
+                    .props
+                    .iter()
+                    .any(|p| p.asset == "dragon" && p.at().distance_squared(r.at.xz()) < 1.)
+            {
+                let end = r.start + r.hold;
+                r.dragon = false;
+                r.threat = 0.;
+                r.loud = false;
+                r.fleeing = false;
+                r.friend = None;
+                let p = &mut self.people[i];
+                if let Some((_, until)) = p.notice.shock
+                    && (until - end).abs() < 0.001
+                {
+                    p.notice.shock = None;
+                }
+                if p.epoch == r.route_epoch
+                    && matches!(
+                        p.activity.as_str(),
+                        "Running for cover" | "Backing away" | "Holding on to a friend"
+                    )
+                {
+                    p.route.clear();
+                }
+                if age < 0. {
+                    p.reaction = None;
+                    continue;
+                }
+                r.hold = r.hold.min(age - 0.26);
+            }
             // Pick up the flinch before the hands drop. Only the striking
             // arm leaves guard. The hit and route still belong to pursue().
             if r.guard > 0. || ready && (swinging || age >= PURSUIT_FLINCH) {
@@ -704,7 +750,9 @@ impl Game {
             if let Some((j, arm)) = &mut r.friend {
                 let (me, them) = (&self.people[i], &self.people[*j]);
                 let apart = me.pos - them.pos;
-                if self.alive(*j) && apart.length() < 0.95 {
+                if !self.alive(*j) {
+                    r.friend = None;
+                } else if apart.length() < 0.95 {
                     show = r.decided && !r.fleeing && age < r.hold.min(4.6);
                     *arm = xz(them.pos + apart.normalize_or_zero() * 0.2, them.floor + 1.2);
                 }
@@ -1027,7 +1075,12 @@ mod tests {
                 } else if matches!(i, 4 | 20) {
                     if m.reaction.is_some_and(|r| r.fleeing) {
                         runs += 1;
-                        assert!(reach < 0.48, "runner {i} frame {frame}: {reach}");
+                        // Both elbows are bent and pump between hip and chin.
+                        let hands = pose.palms.map(|p| head.y - p.y);
+                        assert!(
+                            hands.iter().all(|&down| (0.02..0.8).contains(&down)),
+                            "runner {i} frame {frame}: {hands:?}"
+                        );
                     }
                 } else {
                     let off = wardrobe.sample(
