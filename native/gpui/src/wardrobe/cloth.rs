@@ -2,7 +2,7 @@
 //! bend learns which joint folds it, how far along the limb it lies and whether
 //! it faces the crook. The shader turns that into folds that deepen as the
 //! joint closes.
-use super::{Part, SkinVertex, smooth};
+use super::{PALETTE, Part, SkinVertex, smooth};
 use glam::{Vec3, vec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f32::consts::TAU;
@@ -403,7 +403,8 @@ pub fn drape(v: &mut [SkinVertex], indices: &[u16], parts: &[Part], joints: &[Ve
         if id % 2 == 1 {
             hang(v, own, joints);
         }
-        let own: BTreeSet<u16> = own.iter().copied().collect();
+        let tris = own;
+        let own: BTreeSet<u16> = tris.iter().copied().collect();
         for (k, [up, low, end, hip, knee, sole]) in
             [[6, 7, 8, 27, 28, 29], [16, 17, 18, 30, 31, 32]]
                 .into_iter()
@@ -492,6 +493,69 @@ pub fn drape(v: &mut [SkinVertex], indices: &[u16], parts: &[Part], joints: &[Ve
                 v.pos = (p + lift).into();
                 v.normal = (n - slope.reject_from_normalized(n)).normalize().into();
             }
+        }
+        loosen(v, tris, joints);
+    }
+}
+
+/// Under the arm the scanned suits go from the coat to the sleeve in one step,
+/// and an arm that comes down turns that strip inside out. Let the pull of the
+/// arm fade out over the cloth on both sides of it.
+fn loosen(v: &mut [SkinVertex], tris: &[u16], joints: &[Vec3]) {
+    /// How far from the step the hold may change, in metres.
+    const REACH: f32 = 0.07;
+    const ROUNDS: usize = 32;
+    // Corners in the same place are one.
+    let mut places = HashMap::new();
+    let mut holds: Vec<(Vec3, [f32; PALETTE])> = vec![];
+    let mut corner = HashMap::new();
+    for &k in tris {
+        let v = &v[k as usize];
+        let place = *places.entry(v.pos.map(f32::to_bits)).or_insert_with(|| {
+            let mut hold = [0.; PALETTE];
+            for (j, w) in v.joints.into_iter().zip(v.weights) {
+                hold[j as usize] += w;
+            }
+            holds.push((v.pos.into(), hold));
+            holds.len() - 1
+        });
+        corner.insert(k, place);
+    }
+    let mut beside = vec![BTreeSet::new(); holds.len()];
+    for tri in tris.as_chunks::<3>().0 {
+        let at = tri.map(|k| corner[&k]);
+        for n in 0..3 {
+            beside[at[n]].extend([at[(n + 1) % 3], at[(n + 2) % 3]]);
+        }
+    }
+    let mut free = vec![0f32; holds.len()];
+    for up in [6, 16] {
+        let arm = |k: usize| holds[k].1[up..up + 3].iter().sum::<f32>();
+        let under = |k: usize| holds[k].0.y < joints[up].y - 0.06;
+        let steps: Vec<Vec3> = (beside.iter().enumerate())
+            .flat_map(|(a, all)| all.iter().map(move |&b| (a, b)))
+            .filter(|&(a, b)| under(a) && under(b) && arm(b) - arm(a) > 0.3)
+            .map(|(a, b)| holds[a].0.midpoint(holds[b].0))
+            .collect();
+        for (free, (p, _)) in free.iter_mut().zip(&holds) {
+            let near = steps.iter().map(|q| q.distance(*p)).fold(REACH, f32::min);
+            *free = free.max(smooth(REACH, 0.3 * REACH, near));
+        }
+    }
+    for _ in 0..ROUNDS {
+        let last = holds.clone();
+        for (k, free) in free.iter().enumerate().filter(|(_, free)| **free > 0.) {
+            for (j, hold) in holds[k].1.iter_mut().enumerate() {
+                let all: f32 = beside[k].iter().map(|&n| last[n].1[j]).sum();
+                *hold += (all / beside[k].len() as f32 - *hold) * 0.5 * free;
+            }
+        }
+    }
+    for (k, place) in corner {
+        if free[place] > 0. {
+            let hold = holds[place].1.iter().enumerate();
+            let v = &mut v[k as usize];
+            (v.joints, v.weights) = blend(hold.map(|(j, w)| (j as u8, *w)));
         }
     }
 }
@@ -650,7 +714,11 @@ fn close_vents(v: &mut [SkinVertex], indices: &[u16], edges: &[Edge]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{data::Resources, wardrobe::Wardrobe};
+    use crate::{
+        data::Resources,
+        wardrobe::{Gesture, Motion, Performance, Wardrobe},
+    };
+    use glam::Mat4;
 
     #[test]
     fn a_rounded_suit_is_finer_at_the_shoulder_and_opens_no_seam() {
@@ -681,6 +749,80 @@ mod tests {
                 "suit {id}: {before} m open, then {after}"
             );
             assert_eq!(i.len(), parts.iter().map(|p| p.indices).sum::<usize>());
+        }
+    }
+
+    #[test]
+    fn an_arm_that_comes_down_does_not_turn_the_cloth_under_it_inside_out() {
+        let dir = Resources::locate().unwrap().wardrobe;
+        let cast = Wardrobe::load(&dir).unwrap();
+        let rest = Motion {
+            ease: 1.,
+            ..Default::default()
+        };
+        let duet = Motion {
+            gesture: Gesture::Duet,
+            ..Default::default()
+        };
+        let run = Motion {
+            gait: 1.,
+            speed: 5.,
+            pump: 1.,
+            alarm: true,
+            ..Default::default()
+        };
+        for id in [1, 2, 3, 5, 7, 9, 11, 13, 15] {
+            let actor = &cast.actors()[id];
+            let (mut v, mut i) = actor.mesh(&dir).unwrap();
+            let mut parts = actor.parts.clone();
+            round(&mut v, &mut i, &mut parts);
+            let scan = v.clone();
+            drape(&mut v, &i, &parts, &actor.joints, id);
+            let k = parts.iter().position(|p| p.kind == "suit").unwrap();
+            let first = parts[..k].iter().map(|p| p.indices).sum::<usize>();
+            let own = i[first..first + parts[k].indices].as_chunks::<3>().0;
+            let under = |t: &&[u16; 3]| {
+                [6, 16].map(|j| actor.joints[j]).iter().any(|&up| {
+                    let p = Vec3::from(scan[t[0] as usize].pos);
+                    p.y < up.y - 0.03 && p.distance(up) < 0.20
+                })
+            };
+            let under: Vec<_> = own.iter().filter(under).collect();
+            // The cloth that faces the body, in square metres at the worst moment.
+            let turned = |v: &[SkinVertex], m: &Motion| {
+                let folded = |f: u8| {
+                    let time = f32::from(f) * 0.37;
+                    let (travel, clock) = (time * 2., time);
+                    let show = Performance {
+                        clock,
+                        ..Default::default()
+                    };
+                    let bones = cast.sample(id, &Motion { travel, ..*m }, time, show).bones;
+                    let put = |k: u16| {
+                        let v = &v[k as usize];
+                        let bone = (v.joints.iter().zip(v.weights))
+                            .fold(Mat4::ZERO, |all, (&j, w)| all + bones[j as usize] * w);
+                        let normal = bone.transform_vector3(v.normal.into());
+                        (bone.transform_point3(v.pos.into()), normal)
+                    };
+                    let area = |t: &&[u16; 3]| {
+                        let [a, b, c] = t.map(put);
+                        let face = (b.0 - a.0).cross(c.0 - a.0);
+                        let inside = face.dot(a.1 + b.1 + c.1) < 0.;
+                        if inside { face.length() / 2. } else { 0. }
+                    };
+                    under.iter().map(area).sum::<f32>()
+                };
+                (0..12).map(folded).fold(0., f32::max)
+            };
+            for (name, m) in [("rest", rest), ("duet", duet), ("run", run)] {
+                let (before, after) = (turned(&scan, &m), turned(&v, &m));
+                println!("suit {id}, {name}: {before} of the scan, {after} now");
+                assert!(
+                    after < 0.5 * before,
+                    "suit {id}, {name}: {after} m2 inside out, {before} in the scan"
+                );
+            }
         }
     }
 }
