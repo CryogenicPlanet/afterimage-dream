@@ -17,7 +17,7 @@ const FACES: [(Vec3, Vec3); 6] = [
 const FACE: u32 = 256;
 const FOLDED: u32 = 512;
 /// The room hardly changes. One face now and then keeps up with the lights.
-const REST: u32 = 5;
+const REST: u32 = 10;
 
 pub(super) struct Probe {
     /// One buffer per camera, and a spare as `LightingResources` expects.
@@ -76,14 +76,7 @@ impl Probe {
             )
         });
         let groups = |(shadow, ripples)| {
-            lighting.groups(
-                d,
-                &p.common,
-                &frames,
-                skin,
-                (shadow, ripples, None),
-                ultra,
-            )
+            lighting.groups(d, &p.common, &frames, skin, (shadow, ripples, None), ultra)
         };
         let (common, valley) = (groups(near), groups(far));
         let texture = |label, size, layers, mips| {
@@ -165,6 +158,11 @@ impl Probe {
         }
     }
 
+    pub(super) fn refresh(&mut self) {
+        self.taken = 0;
+        self.waited = 0;
+    }
+
     /// The cameras to expose this time. A still wants all of them at once. In
     /// play the first drops have barely risen when the last face is ready.
     pub(super) fn due(
@@ -199,7 +197,9 @@ impl Probe {
                 view.screen[1] = FACE as f32;
                 view.screen[2] = 1.;
                 view.scene[2] = 4.;
+                view.mood.z = 0.;
                 view.clip = Vec4::W;
+                view.jitter = Vec4::ZERO;
                 q.write_buffer(&self.frames[face], 0, bytemuck::bytes_of(&view));
                 (face, view)
             })

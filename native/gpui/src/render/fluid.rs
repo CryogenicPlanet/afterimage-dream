@@ -67,6 +67,7 @@ struct Target {
     weights: u32,
     normal: u32,
     rank: f32,
+    /// Negative in her hair, which hangs on more loosely than the rest.
     depth: f32,
 }
 
@@ -137,7 +138,7 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
                 // Limbs taper towards their axis. A sheet does not.
                 let taper = if d == 0.036 { 1. } else { 0.55 };
                 sum += (b - a).cross(c - a).length() * 0.5 * d * taper;
-                triangles.push((sum, corners, d, taper));
+                triangles.push((sum, corners, d, taper, p.kind == "hair"));
             }
         }
         offset = end;
@@ -146,7 +147,7 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
         .into_par_iter()
         .map(|i| {
             let at = ((i as f64 * 0.618_033_988_749_894_9 + 0.5).fract() as f32) * sum;
-            let (_, corners, d, taper) = triangles[triangles
+            let (_, corners, d, taper, hair) = triangles[triangles
                 .partition_point(|t| t.0 < at)
                 .min(triangles.len() - 1)];
             let x = hash(4 * i).sqrt();
@@ -172,7 +173,7 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
             let mut v = *owner;
             v.pos = (mix(|v| v.pos) - normal * (inside + 0.003)).into();
             v.normal = normal.into();
-            target(&v, inside)
+            target(&v, if hair { -inside.max(1e-4) } else { inside })
         })
         .collect();
     // Rank by height with a little disorder.
@@ -278,14 +279,18 @@ struct Figure {
     spacing: f32,
     /// The water floats in globes, or did before it fell.
     floats: bool,
+    /// A surface of hers or a globe holds most of the water.
+    held: bool,
     /// Behind her eyes, before she is posed.
     head: Vec3,
 }
 
 pub(super) struct Fluid {
     drops: u32,
+    scene: u32,
     run: u32,
     tick: u32,
+    posed: bool,
     figure: Figure,
     b: Buffers,
     mark: Group,
@@ -347,7 +352,8 @@ impl Fluid {
         let mut offset = 0;
         for p in parts {
             let end = offset + p.indices;
-            if !matches!(p.kind.as_str(), "brow" | "lash" | "shoe") {
+            // Strands are strips with a ragged edge. Her drops make better hair.
+            if !matches!(p.kind.as_str(), "hair" | "brow" | "lash" | "shoe") {
                 kept.extend_from_slice(&indices[offset..end]);
             }
             offset = end;
@@ -477,8 +483,10 @@ impl Fluid {
         let draw = Draw::new(d, frames, &look, &b, drops);
         Self {
             drops,
+            scene: u32::MAX,
             run: 0,
             tick: 0,
+            posed: false,
             figure: Figure {
                 actor,
                 indices: init(d, "Water figure", Use::INDEX, cast_slice(&kept)),
@@ -487,6 +495,7 @@ impl Fluid {
                 points,
                 spacing,
                 floats: false,
+                held: false,
                 head,
             },
             b,
@@ -506,27 +515,35 @@ impl Fluid {
         }
     }
 
-    pub(super) fn fits(&self, l: &Liquid, drops: u32) -> bool {
+    pub(super) fn fits(&self, scene: u32, l: &Liquid, drops: u32) -> bool {
         let same = l.beat(l.tick).is_none_or(|b| match b.form {
             Form::Figure(who) => model_id(who) == self.figure.actor,
             _ => true,
         });
-        self.run == l.run || (same && self.drops == drops)
+        same && (self.drops == drops
+            || ((self.scene, self.run) == (scene, l.run) && l.tick > l.beats.len() as u32))
     }
 
     /// Catch up with the dream. A live view gives up after a few ticks rather
     /// than fall further behind. A still replays everything it remembers.
+    /// Returns true when the solver started over for a new scene or run.
     pub(super) fn advance(
         &mut self,
         d: &gpu::Device,
         q: &gpu::Queue,
         wardrobe: &Wardrobe,
+        scene: u32,
         l: &Liquid,
         live: bool,
-    ) {
-        if self.run != l.run {
+    ) -> bool {
+        let reset = (self.scene, self.run) != (scene, l.run);
+        if reset {
+            self.scene = scene;
             self.run = l.run;
             self.tick = 0;
+            self.posed = false;
+            self.figure.floats = false;
+            self.wet = 0;
             self.site = l.site;
             let mut cmd = d.create_command_encoder(&Default::default());
             let [a, b] = &self.b.pools;
@@ -553,6 +570,7 @@ impl Fluid {
                 continue;
             };
             done += 1;
+            self.figure.held = beat.form != Form::Loose;
             let floats = match beat.form {
                 Form::Loose => self.figure.floats,
                 form => form == Form::Lifted,
@@ -570,12 +588,13 @@ impl Fluid {
                     .sample(who, &beat.motion, beat.time, beat.show)
                     .bones
                     .map(|m| down * m);
-                self.palette[0] = if self.tick == 1 {
-                    bones
-                } else {
+                self.palette[0] = if self.posed {
                     self.palette[1]
+                } else {
+                    bones
                 };
                 self.palette[1] = bones;
+                self.posed = true;
                 q.write_buffer(&self.b.bones, 0, cast_slice(&self.palette));
             }
             let age = self.tick as f32 * DT;
@@ -622,7 +641,7 @@ impl Fluid {
                 sim.capsules[capsules] = c;
                 capsules += 1;
             };
-            for &p in &beat.bodies {
+            for p in beat.bodies {
                 if p.w <= 0. || p.truncate().length() > 7. {
                     continue;
                 }
@@ -698,6 +717,7 @@ impl Fluid {
             q.submit([cmd.finish()]);
             self.wet = 1 - self.tick as usize % 2;
         }
+        reset
     }
 
     /// Where to photograph the room from. Level with her heart.
@@ -817,7 +837,10 @@ impl Fluid {
         let s = self.draw.screen.as_ref().unwrap();
         r.set_bind_group(0, &self.draw.below, &[]);
         r.set_bind_group(1, &s.only_z, &[]);
-        self.draw.bodies(&mut r, &self.draw.glimpse, &self.figure);
+        // Beads that run down her are too fine for the floor to show.
+        let drops = !self.figure.held;
+        self.draw
+            .bodies(&mut r, &self.draw.glimpse, &self.figure, drops);
     }
 
     /// Draw over the finished room.
@@ -1356,6 +1379,7 @@ impl Draw {
         r: &mut gpu::RenderPass,
         [skin, globe, drop]: &[gpu::RenderPipeline; 3],
         figure: &Figure,
+        drops: bool,
     ) {
         if figure.floats {
             r.set_pipeline(globe);
@@ -1366,8 +1390,10 @@ impl Draw {
             r.set_index_buffer(figure.indices.slice(..), gpu::IndexFormat::Uint16);
             r.draw_indexed(0..figure.count, 0, 0..1);
         }
-        r.set_pipeline(drop);
-        r.draw_indirect(&self.tally, 0);
+        if drops {
+            r.set_pipeline(drop);
+            r.draw_indirect(&self.tally, 0);
+        }
     }
 
     fn paint(
@@ -1471,7 +1497,7 @@ impl Draw {
             });
             r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.only_z, &[]);
-            self.bodies(&mut r, &self.faces[back], figure);
+            self.bodies(&mut r, &self.faces[back], figure, true);
         }
         {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -1485,7 +1511,7 @@ impl Draw {
             r.set_pipeline(&self.body);
             r.draw_indirect(&self.tally, 0);
         }
-        for (way, input, from, out) in [
+        let round = [
             (0, &s.level_input, &s.level_first, &s.spare[1]),
             (1, &s.level_input, &s.level[1], &s.spare[0]),
             (0, &s.level_input, &s.level[0], &s.spare[1]),
@@ -1493,7 +1519,10 @@ impl Draw {
             (2, &s.level_input, &s.level[0], &s.spare[1]),
             (0, &s.far_input, &s.far_level[0], &s.far_spare),
             (1, &s.far_input, &s.far_level[1], &s.far),
-        ] {
+        ];
+        // A second round is for water that has no surface but its drops.
+        let second = |i: &usize| figure.held && (2..4).contains(i);
+        for (way, input, from, out) in (0..7).filter(|i| !second(i)).map(|i| round[i]) {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Still the water"),
                 timestamp_writes: times.render("water_level"),

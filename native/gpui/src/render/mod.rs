@@ -25,7 +25,10 @@ use crate::{
     environment::Lens,
     geometry::{self, Batch, Mesh, Shape},
     stage::{LightPoint, VISITORS, View},
-    wardrobe::{CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id},
+    wardrobe::{
+        CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id,
+        tulle::{self, Tulle},
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
@@ -86,6 +89,7 @@ struct Frame {
     before: Mat4,
     jitter: Vec4,
     mood: Vec4,
+    storm: crate::precipitation::storm::StormFrame,
 }
 
 fn init(d: &gpu::Device, label: &str, usage: Use, bytes: &[u8]) -> gpu::Buffer {
@@ -135,6 +139,17 @@ fn attachment(view: &gpu::TextureView) -> Option<gpu::RenderPassColorAttachment<
 const SHADOW_SIZE: u32 = 2048;
 /// Every actor's bones. The skin buffer holds the last frame's after these.
 const PALETTES: u64 = ((CAST + VISITORS) * PALETTE * size_of::<Mat4>()) as u64;
+struct CastPart {
+    full: Range<u32>,
+    lod: Range<u32>,
+    material: gpu::BindGroup,
+    joints: venue::Joints,
+    finish: Finish,
+    minor: bool,
+}
+
+/// Where the points of the bride's veil start in the same buffer.
+const VEIL: u64 = 2 * PALETTES;
 struct Model {
     joints: venue::Joints,
     grain_joints: venue::Joints,
@@ -144,7 +159,9 @@ struct Model {
     surface: Vec<crate::wardrobe::SkinVertex>,
     vertices: gpu::Buffer,
     indices: gpu::Buffer,
-    parts: Vec<(Range<u32>, gpu::BindGroup, venue::Joints, Finish)>,
+    lod_indices: gpu::Buffer,
+    lod_count: u32,
+    parts: Vec<CastPart>,
     limbs: Vec<rays::Limb>,
 }
 
@@ -162,7 +179,7 @@ enum Finish {
 /// no order, so the first few cover it evenly. `lock` in people.wgsl widens
 /// those that remain by the same rule.
 fn thin(hair: &Range<u32>, distance: f32) -> Range<u32> {
-    let share = (2.2 / distance).clamp(0.22, 1.);
+    let share = (1.8 / distance.max(1e-4)).powf(1.25).clamp(0.12, 1.);
     let triangles = hair.len() as f32 / 3. * share;
     hair.start..hair.start + 3 * triangles as u32
 }
@@ -175,7 +192,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=149 | 198..=199
+            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=152 | 198..=199
         )
 }
 
@@ -219,7 +236,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=149) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -566,6 +583,7 @@ fn optical_alpha_requires_a_uniform_material_family_and_inherited_finish() {
 struct PreparedGeometry {
     finish: MeshFinish,
     mesh: Mesh,
+    lod_indices: Option<Vec<u32>>,
     pieces: venue::Pieces,
     design: Option<Box<practicals::Design>>,
 }
@@ -589,6 +607,11 @@ impl PreparedGeometry {
         } else {
             MeshFinish::Fallback
         };
+        let lod_indices = if scene {
+            reflections::simplify_mesh(&mesh.vertices, &mesh.indices, 0.028)
+        } else {
+            None
+        };
         Self {
             finish,
             design: if is_design {
@@ -604,6 +627,7 @@ impl PreparedGeometry {
             } else {
                 Default::default()
             },
+            lod_indices,
             mesh,
         }
     }
@@ -630,6 +654,18 @@ impl PreparedGeometry {
             Some(ids) => (cast_slice(ids), gpu::IndexFormat::Uint16),
             None => (cast_slice(&indices), gpu::IndexFormat::Uint32),
         };
+        let lod = self.lod_indices.map(|ids| {
+            let compact_lod = compact_indices(self.mesh.vertices.len(), &ids);
+            let (bytes, fmt) = match compact_lod.as_deref() {
+                Some(c) => (cast_slice(c), gpu::IndexFormat::Uint16),
+                None => (cast_slice(&ids), gpu::IndexFormat::Uint32),
+            };
+            (
+                init(d, "Reflection LOD elements", Use::INDEX, bytes),
+                fmt,
+                ids.len() as u32,
+            )
+        });
         Geometry {
             finish: self.finish,
             facets,
@@ -643,6 +679,7 @@ impl PreparedGeometry {
             i: init(d, "Elements", Use::INDEX | rays::input(d), elements),
             index_format,
             n,
+            lod,
             design: self.design,
             pieces: self.pieces,
             stand_ins,
@@ -669,6 +706,7 @@ struct Geometry {
     i: gpu::Buffer,
     index_format: gpu::IndexFormat,
     n: u32,
+    lod: Option<(gpu::Buffer, gpu::IndexFormat, u32)>,
     pieces: venue::Pieces,
     stand_ins: venue::StandIns,
     design: Option<Box<practicals::Design>>,
@@ -714,6 +752,7 @@ impl Geometry {
             i: self.i.clone(),
             index_format: self.index_format,
             n: self.n,
+            lod: None,
             pieces: Default::default(),
             stand_ins: Default::default(),
             design: None,
@@ -989,13 +1028,19 @@ impl Instances {
         }
         q.write_buffer(self.buffer.as_ref().unwrap(), 0, data);
     }
-    fn draw(&self, r: &mut gpu::RenderPass, meshes: &BTreeMap<Shape, Geometry>, casters: Casters) {
+    fn draw(
+        &self,
+        r: &mut gpu::RenderPass,
+        meshes: &BTreeMap<Shape, Geometry>,
+        casters: Casters,
+        frustum: Option<&venue::Frustum>,
+    ) {
         let calls = &self.draws[..self.alpha_start];
         if calls.is_empty() {
             return;
         }
         r.set_vertex_buffer(1, self.buffer.as_ref().unwrap().slice(..));
-        for (key, range) in calls {
+        for (index, (key, range)) in calls.iter().enumerate() {
             // Keep architectural roofs and chandeliers out of the direct light.
             let m = &meshes[key];
             if matches!(casters, Casters::Designs) && m.design.is_none() {
@@ -1023,8 +1068,38 @@ impl Instances {
             {
                 continue;
             }
-            m.bind(r);
-            r.draw_indexed(0..m.n, 0, range.clone());
+            if let (Some(groups), Some(view)) = (&self.groups, frustum) {
+                let mut bound = false;
+                // Petals and leaves are finer than a texel of these maps.
+                let stand_in = m.stand_ins.levels.first().cloned();
+                let mut coarse_rows: Option<Range<u32>> = None;
+                groups.visible(index, view, |indices, rows| {
+                    if !bound {
+                        m.bind(r);
+                        bound = true;
+                    }
+                    if let Some(coarse) = &stand_in {
+                        if let Some(prev) = &mut coarse_rows {
+                            if prev.end >= rows.start {
+                                prev.end = prev.end.max(rows.end);
+                                return;
+                            }
+                            r.draw_indexed(coarse.clone(), 0, prev.clone());
+                        }
+                        coarse_rows = Some(rows);
+                    } else {
+                        r.draw_indexed(indices, 0, rows);
+                    }
+                });
+                if let (Some(coarse), Some(rows)) = (stand_in, coarse_rows) {
+                    r.draw_indexed(coarse, 0, rows);
+                }
+            } else {
+                m.bind(r);
+                // Petals and leaves are finer than a texel of these maps.
+                let indices = m.stand_ins.levels.first().cloned().unwrap_or(0..m.n);
+                r.draw_indexed(indices, 0, range.clone());
+            }
         }
     }
 }
@@ -1117,7 +1192,7 @@ struct Targets {
     settled: gpu::Texture,
     stride: gpu::TextureView,
     settle: gpu::BindGroup,
-    reading: gpu::TextureView,
+    meter_out: gpu::BindGroup,
     read_at: f32,
     memory: gpu::TextureView,
     afterimage: gpu::BindGroup,
@@ -1143,6 +1218,7 @@ struct Targets {
     optical_halo: gpu::BindGroup,
     linked_air: [gpu::BindGroup; VIEWS - STAGE - 1],
     diffusion: [gpu::TextureView; 4],
+    air_depth: gpu::TextureView,
     glow_blur: gpu::TextureView,
     halo_blur: gpu::TextureView,
     ultra: bool,
@@ -1299,11 +1375,10 @@ impl Targets {
             glass,
         } = reflection_targets(d, p, w, h, reflections, &sampler, &fallback);
         let hdr_rgb = pipeline::hdr_rgb(d);
-        let air_scale = if ultra { 1 } else { 2 };
         let diffusion = [
             (4, pipeline::HDR),
             (16, hdr_rgb),
-            (air_scale, pipeline::HDR),
+            (2, pipeline::HDR),
             (2, hdr_rgb),
         ]
         .map(|(scale, fmt)| {
@@ -1316,6 +1391,14 @@ impl Targets {
             )
             .create_view(&Default::default())
         });
+        let air_depth = target(
+            d,
+            (w / 2).max(1),
+            (h / 2).max(1),
+            gpu::TextureFormat::R16Float,
+            Tex::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
         let glow_blur = target(
             d,
             (w / 4).max(1),
@@ -1340,7 +1423,8 @@ impl Targets {
                     c: &gpu::TextureView,
                     stars: &gpu::TextureView,
                     glow: &gpu::TextureView,
-                    read: &gpu::TextureView| {
+                    read: &gpu::TextureView,
+                    air_z: &gpu::TextureView| {
             group(
                 d,
                 &p.film,
@@ -1357,11 +1441,25 @@ impl Targets {
                     TV(stars),
                     TV(glow),
                     TV(read),
+                    TV(air_z),
                 ],
             )
         };
-        let reading =
-            target(d, 1, 1, pipeline::HDR, Tex::TEXTURE_BINDING).create_view(&Default::default());
+        let reading = target(
+            d,
+            1,
+            1,
+            pipeline::HDR,
+            Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING,
+        )
+        .create_view(&Default::default());
+        let meter_state = storage(d, "Meter state", Use::STORAGE, 16);
+        let meter_out = pipeline::group_from(
+            d,
+            &p.meter_out,
+            &[meter_state.as_entire_binding(), TV(&reading)],
+            2,
+        );
         let mw = w.clamp(1, 576);
         let mh = ((h * mw) / w.max(1)).clamp(1, 512);
         let memory =
@@ -1377,7 +1475,7 @@ impl Targets {
             ],
         );
         let optical = [
-            lens(STAGE, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback),
+            lens(STAGE, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback, &fallback),
             lens(
                 STAGE,
                 &diffusion[0],
@@ -1386,6 +1484,7 @@ impl Targets {
                 &hdr,
                 &hdr,
                 &hdr,
+                &fallback,
                 &fallback,
             ),
         ];
@@ -1398,9 +1497,20 @@ impl Targets {
             &hdr,
             &hdr,
             &fallback,
+            &fallback,
         );
         let linked_air = std::array::from_fn(|i| {
-            lens(STAGE + 1 + i, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback)
+            lens(
+                STAGE + 1 + i,
+                &hdr,
+                &hdr,
+                &hdr,
+                &hdr,
+                &hdr,
+                &hdr,
+                &fallback,
+                &fallback,
+            )
         });
         let post = lens(
             STAGE,
@@ -1411,11 +1521,12 @@ impl Targets {
             &diffusion[3],
             &glow_blur,
             &reading,
+            &air_depth,
         );
         let ultra_film = ultra.then(|| {
             let view = target(d, w, h, pipeline::HDR, Tex::TEXTURE_BINDING)
                 .create_view(&Default::default());
-            let bg = lens(STAGE, &view, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback);
+            let bg = lens(STAGE, &view, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback, &fallback);
             (view, bg)
         });
         Self {
@@ -1428,7 +1539,7 @@ impl Targets {
             settled,
             stride,
             settle,
-            reading,
+            meter_out,
             read_at: 0.,
             clamp_linear: sampler,
             fallback,
@@ -1450,6 +1561,7 @@ impl Targets {
             samples: mw * mh,
             history: Default::default(),
             diffusion,
+            air_depth,
             glow_blur,
             halo_blur,
             ultra,
@@ -1741,6 +1853,9 @@ pub struct Renderer {
     frost_state: Option<[crate::precipitation::reach::Front; 2]>,
     skin: gpu::Buffer,
     last_palette: Vec<[Mat4; PALETTE]>,
+    tulle: Tulle,
+    /// The triangles of the veil, and the range of each of its tiers.
+    weft: (gpu::Buffer, [Range<u32>; 2]),
     exposure: gpu::Buffer,
     targets: Targets,
     meshes: BTreeMap<Shape, Geometry>,
@@ -1828,7 +1943,12 @@ impl Renderer {
             Use::UNIFORM,
             size_of::<[crate::precipitation::reach::Front; 2]>() as u64,
         );
-        let skin = storage(&d, "Pose palette", Use::STORAGE, 2 * PALETTES);
+        let skin = storage(
+            &d,
+            "Pose palette",
+            Use::STORAGE,
+            VEIL + 16 * tulle::POINTS as u64,
+        );
         let exposure = storage(&d, "Exposure", Use::UNIFORM, 48);
         let sampler = d.create_sampler(&gpu::SamplerDescriptor {
             address_mode_u: gpu::AddressMode::Repeat,
@@ -1940,25 +2060,44 @@ impl Renderer {
             ultra,
         );
         let mut cast = vec![];
+        let mut tulle = None;
+        let weft = tulle::weft();
+        let weft = (init(&d, "Veil", Use::INDEX, cast_slice(&weft.0)), weft.1);
         for (id, a) in wardrobe.actors().iter().enumerate() {
             let (mut v, mut i) = a.mesh(&res.wardrobe)?;
             let mut sections = a.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
+            crate::wardrobe::cloth::hem(&mut v, &mut i, &mut sections);
             faces::shade(&mut v, &i, &sections, a.height);
             faces::layers(&mut v, &i, &sections, a.height);
             crate::wardrobe::cloth::crease(&mut v, &i, &sections, &a.joints);
             crate::wardrobe::hair::grow(&mut v, &mut i, &mut sections, id, a.height)?;
+            if id == 0 {
+                tulle = Some(Tulle::new(&v));
+            }
             let cloud = diffraction::cloud(&v, &i, &sections);
             let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
                 .with_context(|| format!("No clothing surface on {}", a.file))?;
             let marks = seams.marks();
             let mut first = 0u32;
-            let mut parts = vec![];
+            let mut lod_spec = Vec::with_capacity(sections.len());
             let mut hues = vec![];
             for p in &sections {
+                let end = first + p.indices as u32;
+                let is_hair = p.kind == "hair";
+                let minor = matches!(p.kind.as_str(), "eye" | "brow" | "lash");
+                lod_spec.push((first..end, is_hair, minor));
+                first = end;
+            }
+            let (lod_idx, lod_ranges) = reflections::simplify_skin(&v, &i, &lod_spec);
+            let lod_count = lod_idx.len() as u32;
+            let mut parts = vec![];
+            for ((p, (range, _, minor)), lod_range) in
+                sections.iter().zip(lod_spec).zip(lod_ranges)
+            {
                 let geometry::Paint(mut tint, params) = texture::fabric(p, id);
                 hues.push((
-                    first..first + p.indices as u32,
+                    range.clone(),
                     Vec4::from(tint).truncate() * rays::worn(&p.kind),
                 ));
                 tint[3] = a.height;
@@ -1986,10 +2125,16 @@ impl Renderer {
                         material.as_entire_binding(),
                     ],
                 );
-                let end = first + p.indices as u32;
-                let part_joints = venue::Joints::for_part(&v, &i[first as usize..end as usize]);
-                parts.push((first..end, binding, part_joints, finish));
-                first = end;
+                let part_joints =
+                    venue::Joints::for_part(&v, &i[range.start as usize..range.end as usize]);
+                parts.push(CastPart {
+                    full: range,
+                    lod: lod_range,
+                    material: binding,
+                    joints: part_joints,
+                    finish,
+                    minor,
+                });
             }
             cast.push(Model {
                 limbs: rays::limbs(&v, &i, &hues),
@@ -2000,6 +2145,8 @@ impl Renderer {
                 surface: cloud[..256].to_vec(),
                 vertices: init(&d, &a.file, Use::VERTEX, cast_slice(&v)),
                 indices: init(&d, "Skin elements", Use::INDEX, cast_slice(&i)),
+                lod_indices: init(&d, "Skin LOD elements", Use::INDEX, cast_slice(&lod_idx)),
+                lod_count,
                 strike_mesh: StrikeMesh::new(&v, i, &sections),
                 parts,
             });
@@ -2057,6 +2204,8 @@ impl Renderer {
             frost_state: None,
             skin,
             last_palette: vec![],
+            tulle: tulle.context("Nobody wears the veil")?,
+            weft,
             exposure,
             targets,
             meshes: BTreeMap::new(),
@@ -2299,6 +2448,9 @@ impl Renderer {
         let horizon = &mut self.horizon;
         let pending = horizon.resolve(d, q, table, landscape);
         let relight = changed || self.lamps_revision != v.venue.lamps_revision;
+        if relight && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         let missing = light_shell.filter(|&i| self.lights[i].is_none());
         let mut room = || {
             self.room_cache
@@ -2336,7 +2488,11 @@ impl Renderer {
         };
         let tier = usize::from(self.reflections.max(self.shadows).min(3));
         let drops = fluid::DROPS[tier];
-        if self.water.as_ref().is_none_or(|w| !w.fits(l, drops)) {
+        let rebuilt = self
+            .water
+            .as_ref()
+            .is_none_or(|w| !w.fits(v.scene_id, l, drops));
+        if rebuilt {
             let actor = l.model();
             let a = &self.wardrobe.actors()[actor];
             let (mut vertices, mut indices) = a.mesh(&self.costumes)?;
@@ -2351,8 +2507,18 @@ impl Renderer {
             ));
         }
         let water = self.water.as_mut().unwrap();
-        water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
+        let reset = water.advance(
+            &self.device,
+            &self.queue,
+            &self.wardrobe,
+            v.scene_id,
+            l,
+            self.live,
+        );
         water.focus(&self.device, &self.queue, l, *fraction);
+        if (rebuilt || reset) && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         if self.probe.is_none() {
             self.probe = Some(probe::Probe::new(
                 &self.device,
@@ -2500,6 +2666,7 @@ impl Renderer {
             before: step.before,
             jitter: Vec4::new(0., 0., step.fresh, step.index as f32),
             mood: Vec4::new(unreal, reading, 0., focus),
+            storm: v.storm,
             practicals: Default::default(),
             spots,
             contact: Vec4::ZERO,
@@ -2632,7 +2799,9 @@ impl Renderer {
         views[STAGE].jitter.y = step.jitter.y;
         if self.reflections > 0 {
             // Use the floor reflection pass on the visited terrace.
+            // Keep the blurred reflection on the lean shading path even on Ultra.
             views[0] = flags.reflected(Vec4::new(0., 1., 0., -v.reflection_y), 1., t.rw, t.rh);
+            views[0].impulse_color.w = 0.;
         }
         if let Some(y) = self.horizon.sea {
             views[2] = flags.reflected(Vec4::new(0., 1., 0., -y), 3., t.rw, t.rh);
@@ -2790,6 +2959,21 @@ impl Renderer {
         for &id in &visible {
             self.last_palette[id] = palette[id];
         }
+        let veiled = visible.contains(&0);
+        if veiled {
+            let bride = palette[0][0].w_axis;
+            let near = |id: &&usize| palette[**id][0].w_axis.distance(bride) < 1.2;
+            let limbs: Vec<_> = visible
+                .iter()
+                .filter(near)
+                .flat_map(|&id| {
+                    let (limbs, bones) = (&self.cast[model_id(id)].limbs, &palette[id]);
+                    limbs.iter().filter_map(move |l| l.solid(bones))
+                })
+                .collect();
+            let points = self.tulle.follow(&v, &palette[0], &limbs);
+            q.write_buffer(&self.skin, VEIL, cast_slice(&points));
+        }
         // Preserve suspended dream layers' moving meshes across layer swaps,
         // while still evicting retired movers in the active scene immediately.
         if v.lens_focus <= 0. && self.scene_id != Some(v.scene_id) {
@@ -2840,11 +3024,24 @@ impl Renderer {
             label: Some("Hotel"),
         });
         // Rays run straight, and one frame of them is too coarse to print.
-        let straight = v.bend.bend[2] == 0. && mezzanine == 0. && v.lens_focus <= 0.;
+        let rays_enabled = self.reflections >= 2 && v.bend.bend[2] == 0. && mezzanine == 0.;
+        if !rays_enabled
+            && let Some(scene) = &mut self.rays
+            && scene.drop_canvas()
+        {
+            self.common = self.lighting.groups(
+                d,
+                &self.pipelines.common,
+                &self.frame,
+                &self.skin,
+                (&self.light_depth, &self.lighting.basin, None),
+                flags.impulse_color.w > 0.5,
+            );
+        }
         let mut rays = self
             .rays
             .as_mut()
-            .filter(|_| straight && self.reflections >= 2);
+            .filter(|_| rays_enabled && v.lens_focus <= 0.);
         if let Some(scene) = &mut rays {
             let limbs = |id: usize| {
                 let bones = &palette[id];
@@ -2926,12 +3123,18 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            let key_frustum = venue::Frustum::key_shadow();
             self.light_cameras.key(&mut r, atlas);
             r.set_pipeline(&self.pipelines.object_shadow);
             r.set_bind_group(0, &self.depth_bindings, &[]);
-            self.room.draw(&mut r, &self.meshes, Casters::Room);
-            self.foreground
-                .draw(&mut r, &self.meshes, Casters::Foreground);
+            self.room
+                .draw(&mut r, &self.meshes, Casters::Room, Some(&key_frustum));
+            self.foreground.draw(
+                &mut r,
+                &self.meshes,
+                Casters::Foreground,
+                Some(&key_frustum),
+            );
             let actors = |r: &mut gpu::RenderPass, view: Option<&venue::Frustum>| {
                 r.set_pipeline(&self.pipelines.cast_shadow);
                 for &id in &visible {
@@ -2940,14 +3143,18 @@ impl Renderer {
                     }
                     let model = &self.cast[model_id(id)];
                     r.set_vertex_buffer(0, model.vertices.slice(..));
-                    r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
-                    // Hair is the last part. Shadows are too soft to show
-                    // every lock of it.
-                    let hair = &model.parts.last().unwrap().0;
-                    r.draw_indexed(0..thin(hair, 4.4).end, 0, id as u32..id as u32 + 1);
+                    if centers[id].distance_squared(eye) > 25. && model.lod_count > 0 {
+                        r.set_index_buffer(model.lod_indices.slice(..), gpu::IndexFormat::Uint16);
+                        r.draw_indexed(0..model.lod_count, 0, id as u32..id as u32 + 1);
+                    } else {
+                        r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
+                        // Hair is the last part. Shadows are too soft to show
+                        // every lock of it.
+                        let hair = &model.parts.last().unwrap().full;
+                        r.draw_indexed(0..thin(hair, 4.4).end, 0, id as u32..id as u32 + 1);
+                    }
                 }
             };
-            let key_frustum = venue::Frustum::key_shadow();
             actors(&mut r, Some(&key_frustum));
             let nearby = lights[..2]
                 .iter()
@@ -2960,8 +3167,9 @@ impl Renderer {
                     use practicals::ShadowView;
                     let (scene, frustum) = match frustum {
                         ShadowView::Ground => {
-                            self.room.draw(r, &self.meshes, Casters::Designs);
-                            self.foreground.draw(r, &self.meshes, Casters::Designs);
+                            self.room.draw(r, &self.meshes, Casters::Designs, None);
+                            self.foreground
+                                .draw(r, &self.meshes, Casters::Designs, None);
                             return;
                         }
                         ShadowView::Bulb(index, f) => (&nearby[index], f),
@@ -3017,21 +3225,23 @@ impl Renderer {
                 r.set_bind_group(1, &t.blank, &[]);
                 let p = &self.pipelines;
                 for batch in [&self.room, &self.foreground] {
-                    let pipes = [&p.opaque, &p.covered, &p.core_covered, &p.core_wall];
-                    batch.colour_opaque(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                    // The 256x256 water probe runs without a depth prepass, so
+                    // draw with depth-writing opaque pipelines.
+                    let pipes = [&p.opaque[lit]; 4];
+                    batch.colour_opaque(&mut r, &self.meshes, &frustum, None, pipes, pipes);
                 }
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &probe.valley[*face], &[]);
-                self.horizon.draw(&mut r, &frustum, p);
+                self.horizon.draw(&mut r, &frustum, p, false);
                 r.set_bind_group(0, &probe.common[*face], &[]);
                 r.set_pipeline(&p.skin[lit]);
                 for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
                     let model = &self.cast[model_id(id)];
                     r.set_vertex_buffer(0, model.vertices.slice(..));
                     r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
-                    for (range, materials, ..) in &model.parts {
-                        r.set_bind_group(1, materials, &[]);
-                        r.draw_indexed(range.clone(), 0, id as u32..id as u32 + 1);
+                    for part in &model.parts {
+                        r.set_bind_group(1, &part.material, &[]);
+                        r.draw_indexed(part.full.clone(), 0, id as u32..id as u32 + 1);
                     }
                 }
                 r.set_pipeline(&p.sky);
@@ -3039,7 +3249,7 @@ impl Renderer {
                 r.draw(0..3, 0..1);
                 for batch in [&self.room, &self.foreground] {
                     let pipes = [&p.alpha, &p.core_alpha, &p.optical_alpha];
-                    batch.colour_alpha(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                    batch.colour_alpha(&mut r, &self.meshes, &frustum, None, pipes.map(|p| &p[lit]));
                 }
             }
             if !due.is_empty() {
@@ -3089,11 +3299,26 @@ impl Renderer {
                 pass != 2 && (lights[0].center.w > 0. || view.spots.iter().any(|s| s.lit())),
             );
             let frustum = venue::Frustum::new(view, window);
-            let draw_cast = |r: &mut gpu::RenderPass, pipeline: &gpu::RenderPipeline, soft: bool| {
+            let floor_only = pass == 0;
+            let floor_opaque = floor_only.then_some(venue::FloorFilter {
+                reflection_y: v.reflection_y,
+                min_px: 7.,
+            });
+            let floor_alpha = floor_only.then_some(venue::FloorFilter {
+                reflection_y: v.reflection_y,
+                min_px: 10.,
+            });
+            let draw_cast = |r: &mut gpu::RenderPass,
+                             pipeline: &gpu::RenderPipeline,
+                             soft: bool,
+                             skip_minor: bool,
+                             use_lod: bool| {
                 r.set_pipeline(pipeline);
                 for &id in &visible {
                     let bounds = posed[id];
-                    if bounds.is_none() && pass > STAGE && !t.portals.sees(pass, view, centers[id])
+                    if bounds.is_none()
+                        && pass > STAGE
+                        && !t.portals.sees(pass, view, centers[id])
                     {
                         continue;
                     }
@@ -3104,16 +3329,20 @@ impl Renderer {
                     let inside = frustum.contains_skin(bounds);
                     let mut bound = false;
                     let i = id as u32;
-                    for (range, materials, part_joints, finish) in &model.parts {
+                    for part in &model.parts {
                         let skip = if soft { Finish::Solid } else { Finish::Soft };
-                        if stage && *finish == skip {
+                        if (stage && part.finish == skip) || (skip_minor && part.minor) {
+                            continue;
+                        }
+                        let base_range = if use_lod { &part.lod } else { &part.full };
+                        if base_range.is_empty() {
                             continue;
                         }
                         if !inside {
                             let part_bounds = if id == 0 {
-                                part_joints.posed_bride(&palette[id], caught)
+                                part.joints.posed_bride(&palette[id], caught)
                             } else {
-                                part_joints.posed(&palette[id])
+                                part.joints.posed(&palette[id])
                             };
                             if !frustum.sees_skin(part_bounds) {
                                 continue;
@@ -3121,16 +3350,26 @@ impl Renderer {
                         }
                         if !bound {
                             r.set_vertex_buffer(0, model.vertices.slice(..));
-                            r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
+                            let idx = if use_lod {
+                                &model.lod_indices
+                            } else {
+                                &model.indices
+                            };
+                            r.set_index_buffer(idx.slice(..), gpu::IndexFormat::Uint16);
                             bound = true;
                         }
-                        r.set_bind_group(1, materials, &[]);
-                        let range = match finish {
-                            Finish::Frayed => {
-                                let far = view.eye_time.truncate().distance(centers[id]);
-                                thin(range, far / view.screen[2])
+                        r.set_bind_group(1, &part.material, &[]);
+                        let range = match part.finish {
+                            Finish::Frayed if !use_lod => {
+                                let far = view.eye_time.truncate().distance(centers[id])
+                                    / view.screen[2];
+                                // Past this a frayed edge is finer than a pixel.
+                                if soft && far > 4.5 {
+                                    continue;
+                                }
+                                thin(base_range, far)
                             }
-                            _ => range.clone(),
+                            _ => base_range.clone(),
                         };
                         r.draw_indexed(range, 0, i..i + 1);
                     }
@@ -3139,11 +3378,8 @@ impl Renderer {
             // Run the depth prepass in its own depth-only render pass so TBDR
             // GPUs resolve Early-Z cleanly (and avoid overflowing the tile
             // parameter buffer) before shading opaque walls, cast and particles.
-            let prepass_dynamic = stage || pass == 0;
-            let has_prepass = pass != 2
-                && (self.room.any_covered
-                    || (prepass_dynamic && self.foreground.any_covered)
-                    || stage);
+            let has_prepass =
+                pass != 2 && (self.room.any_covered || self.foreground.any_covered || stage);
             if has_prepass {
                 let mut z = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                     label: Some(if stage { "Stage depth" } else { "Floor depth" }),
@@ -3169,18 +3405,38 @@ impl Renderer {
                 }
                 z.set_bind_group(0, &self.common[pass], &[]);
                 z.set_bind_group(1, glass, &[]);
-                if self.room.any_covered || (prepass_dynamic && self.foreground.any_covered) {
-                    z.set_pipeline(&self.pipelines.room_depth);
+                if self.room.any_covered || self.foreground.any_covered {
                     if self.room.any_covered {
-                        self.room.depth_prepass(&mut z, &self.meshes, &frustum);
+                        self.room.depth_prepass(
+                            &mut z,
+                            &self.meshes,
+                            &frustum,
+                            floor_opaque,
+                            &self.pipelines.room_depth_solid,
+                            &self.pipelines.room_depth,
+                        );
                     }
-                    if prepass_dynamic && self.foreground.any_covered {
-                        self.foreground
-                            .depth_prepass(&mut z, &self.meshes, &frustum);
+                    if self.foreground.any_covered {
+                        self.foreground.depth_prepass(
+                            &mut z,
+                            &self.meshes,
+                            &frustum,
+                            floor_opaque,
+                            &self.pipelines.room_depth_solid,
+                            &self.pipelines.room_depth,
+                        );
                     }
                 }
+                if stage || floor_only {
+                    z.set_pipeline(if stage {
+                        &self.pipelines.room_depth_solid
+                    } else {
+                        &self.pipelines.room_depth
+                    });
+                    self.horizon.draw_depth(&mut z, &frustum, floor_only);
+                }
                 if stage {
-                    draw_cast(&mut z, &self.pipelines.skin_depth, false);
+                    draw_cast(&mut z, &self.pipelines.skin_depth, false, false, false);
                 }
             }
             if stage {
@@ -3210,21 +3466,28 @@ impl Renderer {
                 r.set_bind_group(0, &self.common[pass], &[]);
                 if view.mood.z > 0. {
                     r.set_bind_group(1, glass, &[]);
-                    r.set_pipeline(&self.pipelines.gloss);
                     for batch in [&self.room, &self.foreground] {
-                        batch.depth_prepass(&mut r, &self.meshes, &frustum);
+                        batch.depth_prepass(
+                            &mut r,
+                            &self.meshes,
+                            &frustum,
+                            None,
+                            &self.pipelines.gloss,
+                            &self.pipelines.gloss,
+                        );
                     }
                 }
-                draw_cast(&mut r, &self.pipelines.skin_stride, false);
+                draw_cast(&mut r, &self.pipelines.skin_stride, false, false, false);
                 drop(r);
                 if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {
                     rays.cast(&mut cmd, &mut times);
                 }
             }
-            // Split additive particle/glint overlays (coatGrain + 195k prism
-            // field quads + sparks) into their own pass on stage and floor so
-            // neither pass overflows Apple Silicon's tiled vertex buffer.
-            let split_fx = stage || pass == 0;
+            // Split additive particle/glint overlays on stage so TAA settles
+            // opaque/alpha geometry before additive overlays are drawn. On the
+            // blurred floor reflection, micro-particles are skipped so no extra
+            // pass split (tile store/load) is needed.
+            let split_fx = stage;
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 timestamp_writes: times.render(match pass {
                     0 => "floor",
@@ -3263,7 +3526,12 @@ impl Renderer {
                         } else {
                             gpu::LoadOp::Clear(1.)
                         },
-                        store: if !stage && !linked_air && shade.is_none() && !split_fx {
+                        store: if !stage
+                            && !linked_air
+                            && shade.is_none()
+                            && !split_fx
+                            && !(pass == 0 && self.water.is_some())
+                        {
                             gpu::StoreOp::Discard
                         } else {
                             gpu::StoreOp::Store
@@ -3280,7 +3548,13 @@ impl Renderer {
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
-                self.horizon.draw(&mut r, &frustum, &self.pipelines);
+                self.horizon.draw(&mut r, &frustum, &self.pipelines, false);
+                self.horizon.life.draw_opaque(
+                    &self.device,
+                    &mut r,
+                    &self.pipelines,
+                    &self.valley[pass],
+                );
                 r.set_pipeline(&self.pipelines.sky);
                 r.set_bind_group(0, &self.common[pass], &[]);
                 r.draw(0..3, 0..1);
@@ -3290,42 +3564,64 @@ impl Renderer {
                     &self.pipelines.spillway,
                     &self.valley[pass],
                 );
+                self.horizon.life.draw_fx(
+                    &self.device,
+                    &mut r,
+                    &self.pipelines,
+                    &self.valley[pass],
+                );
                 continue;
             }
             r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
-            let clipped_view = view.clip != Vec4::W;
-            let floor_only = pass == 0;
-            let tier_pipes = [
+            let solid_pipes = [
                 &self.pipelines.opaque[lit],
-                if clipped_view {
-                    &self.pipelines.clipped[lit]
-                } else {
-                    &self.pipelines.covered[lit]
-                },
-                if clipped_view {
-                    if floor_only {
-                        &self.pipelines.core_clipped_wall[lit]
-                    } else {
-                        &self.pipelines.core_clipped[lit]
-                    }
+                &self.pipelines.covered[lit],
+                if floor_only {
+                    &self.pipelines.core_wall[lit]
                 } else {
                     &self.pipelines.core_covered[lit]
                 },
-                if clipped_view {
+                &self.pipelines.core_wall[lit],
+            ];
+            let clipped_pipes = [
+                &self.pipelines.opaque[lit],
+                &self.pipelines.clipped[lit],
+                if floor_only {
                     &self.pipelines.core_clipped_wall[lit]
                 } else {
-                    &self.pipelines.core_wall[lit]
+                    &self.pipelines.core_clipped[lit]
                 },
+                &self.pipelines.core_clipped_wall[lit],
             ];
             for batch in [&self.room, &self.foreground] {
-                batch.colour_opaque(&mut r, &self.meshes, &frustum, tier_pipes);
+                batch.colour_opaque(
+                    &mut r,
+                    &self.meshes,
+                    &frustum,
+                    floor_opaque,
+                    solid_pipes,
+                    clipped_pipes,
+                );
             }
             r.set_pipeline(horizon_pipeline);
             r.set_bind_group(0, &self.valley[pass], &[]);
-            self.horizon.draw(&mut r, &frustum, &self.pipelines);
+            self.horizon
+                .draw(&mut r, &frustum, &self.pipelines, floor_only);
+            self.horizon.life.draw_opaque(
+                &self.device,
+                &mut r,
+                &self.pipelines,
+                &self.valley[pass],
+            );
             r.set_bind_group(0, &self.common[pass], &[]);
-            draw_cast(&mut r, &self.pipelines.skin[lit], false);
+            draw_cast(
+                &mut r,
+                &self.pipelines.skin[lit],
+                false,
+                floor_only,
+                floor_only,
+            );
             if pass >= STAGE {
                 t.portals.draw(&mut r, pass, &self.pipelines, &t.blank);
             }
@@ -3333,16 +3629,36 @@ impl Renderer {
             r.set_pipeline(&self.pipelines.sky);
             r.set_bind_group(0, &self.common[pass], &[]);
             r.draw(0..3, 0..1);
-            self.horizon.spray.draw(
+            if !floor_only || self.horizon.sea.is_some_and(|y| y + 3.0 >= v.reflection_y) {
+                self.horizon.spray.draw(
+                    &mut r,
+                    &frustum,
+                    &self.pipelines.spillway,
+                    &self.valley[pass],
+                );
+            }
+            self.horizon.life.draw_fx(
+                &self.device,
                 &mut r,
-                &frustum,
-                &self.pipelines.spillway,
+                &self.pipelines,
                 &self.valley[pass],
             );
             r.set_bind_group(0, &self.common[pass], &[]);
             if pass >= STAGE {
                 // Frayed edges blend over everything opaque behind them.
-                draw_cast(&mut r, &self.pipelines.wisps[lit], true);
+                draw_cast(&mut r, &self.pipelines.wisps[lit], true, false, false);
+            }
+            if veiled {
+                let [lower, upper] = self.weft.1.clone();
+                let back = palette[0][4].transform_vector3(Vec3::NEG_Z);
+                let from = view.eye_time.truncate() - palette[0][4].w_axis.truncate();
+                r.set_pipeline(&self.pipelines.tulle[lit]);
+                r.set_bind_group(1, &self.cast[0].parts[0].material, &[]);
+                r.set_index_buffer(self.weft.0.slice(..), gpu::IndexFormat::Uint16);
+                let behind = back.dot(from) > 0.;
+                for tier in if behind { [lower, upper] } else { [upper, lower] } {
+                    r.draw_indexed(tier, 0, 0..1);
+                }
             }
             r.set_bind_group(1, glass, &[]);
             let alpha_pipes = [
@@ -3351,7 +3667,7 @@ impl Renderer {
                 &self.pipelines.optical_alpha[lit],
             ];
             for batch in [&self.room, &self.foreground] {
-                batch.colour_alpha(&mut r, &self.meshes, &frustum, alpha_pipes);
+                batch.colour_alpha(&mut r, &self.meshes, &frustum, floor_alpha, alpha_pipes);
             }
             if split_fx {
                 drop(r);
@@ -3404,7 +3720,8 @@ impl Renderer {
             }
             // No CPU copy of the current silhouette. Six vertices identify the
             // actor and every instance looks up that actor's current bone palette.
-            if !v.dark && (unreal > 0. || v.flux.state[0] > 0.) {
+            // Skip micro-grain dust and static prism dust in the blurred floor reflection.
+            if !floor_only && !v.dark && (unreal > 0. || v.flux.state[0] > 0.) {
                 let detail = if !half {
                     1.
                 } else {
@@ -3458,7 +3775,8 @@ impl Renderer {
                 }
             }
             r.set_pipeline(&self.pipelines.particles);
-            if (unreal > 0. || v.flux.state[0] > 0.)
+            if !floor_only
+                && (unreal > 0. || v.flux.state[0] > 0.)
                 && let Some(shell) = light_shell
                 && let Some((ref buf, ref lf)) = self.lights[shell]
             {
@@ -3469,7 +3787,7 @@ impl Renderer {
                 r.set_vertex_buffer(0, self.sparks.slice(..));
                 r.draw(0..6, 0..v.points.len() as u32);
             }
-            if standing > 0 {
+            if !floor_only && standing > 0 {
                 r.set_pipeline(&self.pipelines.motes);
                 r.draw(0..6, 0..practicals::MOTES * standing);
             }
@@ -3543,19 +3861,18 @@ impl Renderer {
             water.draw(&mut cmd, &self.pipelines, (&t.hdr, &t.depth), &mut times);
         }
         {
-            let mut reading = attachment(&t.reading).unwrap();
-            reading.ops.load = gpu::LoadOp::Load;
-            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut c = cmd.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("Light meter"),
-                timestamp_writes: times.render("meter"),
-                color_attachments: &[Some(reading)],
-                ..Default::default()
+                timestamp_writes: times.compute("meter"),
             });
-            r.set_pipeline(&self.pipelines.meter);
-            r.set_bind_group(0, &t.optical[0], &[]);
-            r.draw(0..3, 0..1);
+            c.set_pipeline(&self.pipelines.meter);
+            c.set_bind_group(0, &t.optical[0], &[]);
+            c.set_bind_group(1, &t.meter_out, &[]);
+            c.dispatch_workgroups(1, 1, 1);
         }
         for (idx, dest) in t.diffusion.iter().enumerate() {
+            let air_attachments = [attachment(dest), attachment(&t.air_depth)];
+            let one_attachment = [attachment(dest)];
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some(
                     [
@@ -3566,24 +3883,36 @@ impl Renderer {
                     ][idx],
                 ),
                 timestamp_writes: times.render(["emulsion", "halation", "shafts", "stars"][idx]),
-                color_attachments: &[attachment(dest)],
+                color_attachments: if idx == 2 {
+                    &air_attachments
+                } else {
+                    &one_attachment
+                },
                 ..Default::default()
             });
             r.set_pipeline(&self.pipelines.optical[idx]);
             r.set_bind_group(0, &t.optical[idx % 2], &[]);
             r.draw(0..3, 0..1);
             if idx == 2 && shade.is_some() {
-                haze(&mut r, STAGE, &t.depth);
-            }
-            // Match starLens() in optics.wgsl. The cross-screen pass already
-            // binds both the quarter-size emulsion and the original HDR image.
-            if idx == 3
+                drop(r);
+                let mut dst = attachment(dest).unwrap();
+                dst.ops.load = gpu::LoadOp::Load;
+                let mut hr = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some("Standing beam haze"),
+                    timestamp_writes: times.render("beam_haze"),
+                    color_attachments: &[Some(dst)],
+                    ..Default::default()
+                });
+                haze(&mut hr, STAGE, &t.depth);
+            } else if idx == 3
                 && !v.dark
                 && v.lens_focus <= 0.
                 && stars > 0.
                 && prism > 0.
                 && (prism > 1. || v.bend.bend[3].abs() > 1.)
             {
+                // Match starLens() in optics.wgsl. The cross-screen pass already
+                // binds both the quarter-size emulsion and the original HDR image.
                 let source = t.diffusion[0].texture();
                 r.set_pipeline(&self.pipelines.starburst);
                 r.draw(0..3, 0..source.width() * source.height());

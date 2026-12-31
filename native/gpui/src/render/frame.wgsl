@@ -75,6 +75,8 @@ struct Frame {
     before:mat4x4f,     // the last frame's projection
     jitter:vec4f,       // sub-pixel offset in clip units, least weight of a new frame, frame count
     mood:vec4f,         // how far reality has given way, weight of a new light reading, rays traced, lens blur
+    storm:array<vec4f,3>, // [wet, rain, gust.xz], [bolt.xyz, flash], [puddle, roof_flags, dark, snow]
+    prints:array<vec4f,24>, // snow footprints [x, z, yaw, depth]
 }
 // How strongly an edit disturbs a point. The change itself stays readable, and
 // the rest of the room stays a photograph. A dive or a global law has no site.

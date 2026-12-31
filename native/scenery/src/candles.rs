@@ -1,67 +1,98 @@
 use crate::{blood, model::*};
 
-const WAX: Finish = surface("wax", 0xffe3b6, 46, 0);
-const WICK: Finish = surface("char", 0x482421, 90, 1);
+const WAX: Finish = surface("wax", 0xf6e3c0, 46, 0);
+const POOL: Finish = surface("wax", 0xf3d9a8, 13, 0);
+const WICK: Finish = surface("char", 0x1d1512, 90, 1);
+const EMBER: Finish = surface("filament", 0xff5a1e, 60, 0).lit(16);
 const FIRE: Finish = surface("flame", 0xff8e23, 38, 0).lit(32).alpha(72);
 
+/// A burning wax candle. V runs from the foot (0) to the lip (1), where the
+/// flame shines through the wall. An emission on wax marks a lit candle.
 pub(crate) fn taper(m: &mut Model, p: V, r: f32, h: f32, seed: u32, fire: bool) {
-    let q = p + V::Y * h;
-    let top = seed as f32 * 0.73;
-    let melt = |a: f32| (a * 3. + top).sin() * 0.055 + (5. * a - 0.6).sin() * 0.046;
-    // Pool inside a thin uneven lip. The wax coating runs down from that lip.
-    let section = [
-        (0., 0.),
-        (0.95, 0.),
-        (1., 0.012),
-        (0.98, 0.77),
-        (0.97, 0.985),
-        (0.92, 1.),
-        (0.73, 0.996),
-        (0.61, 0.963),
-        (0., 0.956),
-    ];
-    m.grid(WAX, 22, section.len() - 1, true, |u, t| {
-        let i = (t * 8.).round() as usize;
-        let (w, y) = section[i];
-        let a = TAU * u;
-        p + radial(a) * (r * w)
-            + V::Y
-                * (h * y
-                    + if (4..=6).contains(&i) {
-                        melt(a) * r
-                    } else {
-                        0.
-                    })
-    });
     let mut rng = Random::new(seed);
-    for i in 0..if m.distant { 0 } else { 5 } {
-        let a = i as f32 * 1.25 + rng.span(0., 0.72);
-        let len = rng.span(0.038, 0.32) * h;
-        let base = q + V::Y * ((melt(a) - 0.14) * r);
-        m.tube(WAX, 5, 7, |t| {
-            (
-                base + radial(a + 0.032 * (t * 7.).sin()) * (r * 0.95) - V::Y * (t * len),
-                r * (0.117 + 0.055 * (8. * t).cos() + 0.095 * t.powi(4)),
-            )
+    let phase = seed as f32 * 0.73;
+    let [wax, pool] = [WAX, POOL].map(|f| if fire { f.lit(1) } else { f });
+    let q = p + V::Y * h;
+    // Wax spills over the lowest parts of the lip and runs from there.
+    let runs: [(f32, f32, f32); 6] = std::array::from_fn(|i| {
+        let a = phase + i as f32 * 1.05 + rng.span(-0.3, 0.3);
+        let long = [0.86, 0.3, 0.55, 0.16, 0.42, 0.22][i] * rng.span(0.75, 1.1);
+        (a, long, rng.span(0.8, 1.25))
+    });
+    let lip = |a: f32| {
+        let dips: f32 = runs
+            .iter()
+            .map(|&(b, long, _)| (0.05 + 0.1 * long) * (6. * ((a - b).cos() - 1.)).exp())
+            .sum();
+        0.05 * (a * 2. + phase).sin() + 0.03 * (5. * a - 0.6).sin() - dips
+    };
+    let wall = [
+        (0., 0., 0.),
+        (0.96, 0., 0.),
+        (1., 0.008, 0.),
+        (0.995, 0.25, 0.),
+        (0.985, 0.55, 0.),
+        (0.975, 0.84, 0.2),
+        (0.98, 0.95, 0.7),
+        (0.965, 0.992, 1.),
+        (0.93, 1.002, 1.),
+        (0.885, 0.992, 1.),
+        (0.845, 0.962, 0.6),
+        (0.80, 0.93, 0.),
+    ];
+    let last = wall.len() - 1;
+    let sides = if m.distant { 20 } else { 40 };
+    m.mapped(wax, sides, last, true, |u, t| {
+        let (w, y, melt) = wall[(t * last as f32).round() as usize];
+        let a = TAU * u;
+        let sag = 1. + 0.012 * (3. * a + 9. * y).sin();
+        let at = radial(a) * (r * w * sag) + V::Y * (h * y + melt * lip(a) * r);
+        (p + at, [u, y])
+    });
+    // Liquid wax meets the wall and the wick a little higher.
+    let rings = if m.distant { 2 } else { 7 };
+    m.mapped(pool, sides, rings, true, |u, t| {
+        let d = 0.86 * (1. - t);
+        let climb = 0.03 * (-d * 9.).exp() + 0.035 * ((d - 0.86) * 14.).exp();
+        (
+            q + radial(TAU * u) * (r * d) + V::Y * (climb * r - 0.052 * h),
+            [u, 1.],
+        )
+    });
+    for &(a, long, wide) in &runs[..if m.distant { 2 } else { 6 }] {
+        let start = h * 0.985 + lip(a) * r;
+        let (sides, rows) = if m.distant { (6, 5) } else { (10, 16) };
+        m.mapped(wax, sides, rows, true, |u, t| {
+            let (s, c) = (u * TAU).sin_cos();
+            // A thin stream that swells into the bead where it froze.
+            let bead = ((t - 0.86) / 0.14).clamp(-1., 1.);
+            let swell = 0.075 * (1. - bead * bead).max(0.).sqrt();
+            let end = if t > 0.86 {
+                (1. - bead * bead).max(0.).sqrt()
+            } else {
+                1.
+            };
+            let stream = 0.06 + 0.085 * (-14. * t).exp() + 0.014 * (t * 13. + a).sin();
+            let half = (stream * end + swell) * wide * r;
+            let y = start - t * long * h;
+            let path = a + 0.07 * (t * 5. + phase).sin() * t;
+            let out = radial(path);
+            let at = out * (r * 0.972 + c.max(-0.2) * half * 0.72) + V::Y.cross(out) * (s * half);
+            (p + at + V::Y * y, [u, y / h])
         });
-        m.oval(
-            WAX,
-            base + radial(a) * (r * 0.95) - V::Y * len,
-            v(0.17, 0.3, 0.17) * r,
-            6,
-        );
     }
     if !fire {
         return;
     }
-    m.rod(
-        WICK,
-        q - V::Y * (0.05 * h),
-        q + v(0.08, 0.44, 0.) * r,
-        r * 0.06,
-        r * 0.041,
-        6,
-    );
+    // The wick leans out of the hottest part of the flame and glows there.
+    let wick = |t: f32| q + v(0.16 * t * t, 0.5 * t - 0.05, 0.05 * t * t) * r;
+    m.tube(WICK, 6, 5, |t| {
+        (
+            wick(t) - V::Y * (0.04 * h * (1. - t)),
+            r * (0.05 - 0.008 * t),
+        )
+    });
+    m.oval(EMBER, wick(1.), V::splat(r * 0.045), 6);
     m.grid(FIRE, 14, 12, true, |u, t| {
         let w = (PI * t).sin().max(0.).powf(0.68) * (0.52 - 0.36 * t);
         q + (radial(u * TAU) * w + v(0.20 * t * t * t, 0.05 + 1.92 * t, 0.05 * t)) * r
