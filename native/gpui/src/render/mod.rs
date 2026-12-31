@@ -141,10 +141,13 @@ const SHADOW_SIZE: u32 = 2048;
 const PALETTES: u64 = ((CAST + VISITORS) * PALETTE * size_of::<Mat4>()) as u64;
 struct CastPart {
     full: Range<u32>,
+    mid: Range<u32>,
     lod: Range<u32>,
+    far: Range<u32>,
     material: gpu::BindGroup,
     joints: venue::Joints,
     finish: Finish,
+    kind: reflections::SkinKind,
     minor: bool,
 }
 
@@ -159,8 +162,12 @@ struct Model {
     surface: Vec<crate::wardrobe::SkinVertex>,
     vertices: gpu::Buffer,
     indices: gpu::Buffer,
+    mid_indices: gpu::Buffer,
+    mid_count: u32,
     lod_indices: gpu::Buffer,
     lod_count: u32,
+    far_indices: gpu::Buffer,
+    far_count: u32,
     parts: Vec<CastPart>,
     limbs: Vec<rays::Limb>,
 }
@@ -2075,17 +2082,73 @@ impl Renderer {
             let mut hues = vec![];
             for p in &sections {
                 let end = first + p.indices as u32;
-                let is_hair = p.kind == "hair";
-                let minor = matches!(p.kind.as_str(), "eye" | "brow" | "lash");
-                lod_spec.push((first..end, is_hair, minor));
+                let kind = match p.kind.as_str() {
+                    "hair" => reflections::SkinKind::Hair,
+                    "skin" => reflections::SkinKind::Skin,
+                    "eye" => reflections::SkinKind::Eye,
+                    "brow" => reflections::SkinKind::Brow,
+                    "lash" => reflections::SkinKind::Lash,
+                    _ => reflections::SkinKind::Cloth,
+                };
+                lod_spec.push((first..end, kind));
                 first = end;
             }
-            let (lod_idx, lod_ranges) = reflections::simplify_skin(&v, &i, &lod_spec);
+            let (mid_idx, mid_ranges) = reflections::simplify_skin(
+                &v,
+                &i,
+                &lod_spec,
+                reflections::SkinLodSpec {
+                    skin_step: 0.0075,
+                    cloth_step: 0.013,
+                    uv_bins: 14.,
+                    hair_keep: 0.35,
+                    keep_eyes: true,
+                    keep_brows: true,
+                },
+            );
+            let (lod_idx, lod_ranges) = reflections::simplify_skin(
+                &v,
+                &i,
+                &lod_spec,
+                reflections::SkinLodSpec {
+                    skin_step: 0.020,
+                    cloth_step: 0.025,
+                    uv_bins: 8.,
+                    hair_keep: 0.25,
+                    keep_eyes: false,
+                    keep_brows: false,
+                },
+            );
+            let (far_idx, far_ranges) = reflections::simplify_skin(
+                &v,
+                &i,
+                &lod_spec,
+                reflections::SkinLodSpec {
+                    skin_step: 0.042,
+                    cloth_step: 0.048,
+                    uv_bins: 6.,
+                    hair_keep: 0.15,
+                    keep_eyes: false,
+                    keep_brows: false,
+                },
+            );
+            let mid_count = mid_idx.len() as u32;
             let lod_count = lod_idx.len() as u32;
+            let far_count = far_idx.len() as u32;
             let mut parts = vec![];
-            for ((p, (range, _, minor)), lod_range) in
-                sections.iter().zip(lod_spec).zip(lod_ranges)
+            for ((((p, (range, kind)), mid_range), lod_range), far_range) in sections
+                .iter()
+                .zip(lod_spec)
+                .zip(mid_ranges)
+                .zip(lod_ranges)
+                .zip(far_ranges)
             {
+                let minor = matches!(
+                    kind,
+                    reflections::SkinKind::Eye
+                        | reflections::SkinKind::Brow
+                        | reflections::SkinKind::Lash
+                );
                 let geometry::Paint(mut tint, params) = texture::fabric(p, id);
                 hues.push((
                     range.clone(),
@@ -2120,10 +2183,13 @@ impl Renderer {
                     venue::Joints::for_part(&v, &i[range.start as usize..range.end as usize]);
                 parts.push(CastPart {
                     full: range,
+                    mid: mid_range,
                     lod: lod_range,
+                    far: far_range,
                     material: binding,
                     joints: part_joints,
                     finish,
+                    kind,
                     minor,
                 });
             }
@@ -2136,8 +2202,12 @@ impl Renderer {
                 surface: cloud[..256].to_vec(),
                 vertices: init(&d, &a.file, Use::VERTEX, cast_slice(&v)),
                 indices: init(&d, "Skin elements", Use::INDEX, cast_slice(&i)),
+                mid_indices: init(&d, "Skin mid LOD elements", Use::INDEX, cast_slice(&mid_idx)),
+                mid_count,
                 lod_indices: init(&d, "Skin LOD elements", Use::INDEX, cast_slice(&lod_idx)),
                 lod_count,
+                far_indices: init(&d, "Skin far LOD elements", Use::INDEX, cast_slice(&far_idx)),
+                far_count,
                 strike_mesh: StrikeMesh::new(&v, i, &sections),
                 parts,
             });
@@ -3096,9 +3166,16 @@ impl Renderer {
                     }
                     let model = &self.cast[model_id(id)];
                     r.set_vertex_buffer(0, model.vertices.slice(..));
-                    if centers[id].distance_squared(eye) > 25. && model.lod_count > 0 {
+                    let d2 = centers[id].distance_squared(eye);
+                    if d2 > 144. && model.far_count > 0 {
+                        r.set_index_buffer(model.far_indices.slice(..), gpu::IndexFormat::Uint16);
+                        r.draw_indexed(0..model.far_count, 0, id as u32..id as u32 + 1);
+                    } else if d2 > 25. && model.lod_count > 0 {
                         r.set_index_buffer(model.lod_indices.slice(..), gpu::IndexFormat::Uint16);
                         r.draw_indexed(0..model.lod_count, 0, id as u32..id as u32 + 1);
+                    } else if d2 > 6.25 && model.mid_count > 0 {
+                        r.set_index_buffer(model.mid_indices.slice(..), gpu::IndexFormat::Uint16);
+                        r.draw_indexed(0..model.mid_count, 0, id as u32..id as u32 + 1);
                     } else {
                         r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
                         // Hair is the last part. Shadows are too soft to show
@@ -3193,6 +3270,9 @@ impl Renderer {
                     r.set_vertex_buffer(0, model.vertices.slice(..));
                     r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
                     for part in &model.parts {
+                        if part.finish == Finish::Soft {
+                            continue;
+                        }
                         r.set_bind_group(1, &part.material, &[]);
                         r.draw_indexed(part.full.clone(), 0, id as u32..id as u32 + 1);
                     }
@@ -3260,13 +3340,23 @@ impl Renderer {
                 reflection_y: v.reflection_y,
                 min_px: 10.,
             });
+            // Order visible actors front-to-back for Early-Z rejection in
+            // depth, stride, stage, and reflection passes.
+            let view_eye = view.eye_time.truncate();
+            let mut ordered = visible.clone();
+            ordered.sort_by(|&a, &b| {
+                centers[a]
+                    .distance_squared(view_eye)
+                    .total_cmp(&centers[b].distance_squared(view_eye))
+            });
+            let zoom_norm = 1.7675 / view.screen[2].max(0.1);
             let draw_cast = |r: &mut gpu::RenderPass,
                              pipeline: &gpu::RenderPipeline,
                              soft: bool,
                              skip_minor: bool,
                              use_lod: bool| {
                 r.set_pipeline(pipeline);
-                for &id in &visible {
+                for &id in &ordered {
                     let bounds = posed[id];
                     if bounds.is_none()
                         && pass > STAGE
@@ -3279,14 +3369,41 @@ impl Renderer {
                     }
                     let model = &self.cast[model_id(id)];
                     let inside = frustum.contains_skin(bounds);
-                    let mut bound = false;
+                    let far = view_eye.distance(centers[id]);
+                    let eff_dist = far * zoom_norm;
+                    let mut v_bound = false;
+                    let mut active_idx: Option<u8> = None;
                     let i = id as u32;
                     for part in &model.parts {
                         let skip = if soft { Finish::Solid } else { Finish::Soft };
-                        if (stage && part.finish == skip) || (skip_minor && part.minor) {
+                        if part.finish == skip || (skip_minor && part.minor) {
                             continue;
                         }
-                        let base_range = if use_lod { &part.lod } else { &part.full };
+                        let (idx_slot, base_range) = if use_lod {
+                            (2u8, &part.lod)
+                        } else if part.finish == Finish::Frayed {
+                            (0u8, &part.full)
+                        } else if eff_dist > 20.0 {
+                            if part.minor {
+                                continue;
+                            }
+                            (3u8, &part.far)
+                        } else if eff_dist > 10.0 {
+                            match part.kind {
+                                reflections::SkinKind::Eye => (1u8, &part.mid),
+                                reflections::SkinKind::Brow | reflections::SkinKind::Lash => {
+                                    continue;
+                                }
+                                _ => (2u8, &part.lod),
+                            }
+                        } else if eff_dist > 5.0 {
+                            if part.kind == reflections::SkinKind::Lash {
+                                continue;
+                            }
+                            (1u8, &part.mid)
+                        } else {
+                            (0u8, &part.full)
+                        };
                         if base_range.is_empty() {
                             continue;
                         }
@@ -3300,26 +3417,29 @@ impl Renderer {
                                 continue;
                             }
                         }
-                        if !bound {
+                        if !v_bound {
                             r.set_vertex_buffer(0, model.vertices.slice(..));
-                            let idx = if use_lod {
-                                &model.lod_indices
-                            } else {
-                                &model.indices
+                            v_bound = true;
+                        }
+                        if active_idx != Some(idx_slot) {
+                            let idx = match idx_slot {
+                                0 => &model.indices,
+                                1 => &model.mid_indices,
+                                2 => &model.lod_indices,
+                                _ => &model.far_indices,
                             };
                             r.set_index_buffer(idx.slice(..), gpu::IndexFormat::Uint16);
-                            bound = true;
+                            active_idx = Some(idx_slot);
                         }
                         r.set_bind_group(1, &part.material, &[]);
                         let range = match part.finish {
                             Finish::Frayed if !use_lod => {
-                                let far = view.eye_time.truncate().distance(centers[id])
-                                    / view.screen[2];
+                                let far_hair = far / view.screen[2].max(0.1);
                                 // Past this a frayed edge is finer than a pixel.
-                                if soft && far > 4.5 {
+                                if soft && far_hair > 4.5 {
                                     continue;
                                 }
-                                thin(base_range, far)
+                                thin(base_range, far_hair)
                             }
                             _ => base_range.clone(),
                         };
