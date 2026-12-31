@@ -178,6 +178,7 @@ impl Game {
             pressure: w.force,
         };
         self.startle_blast(center, w.radius);
+        self.scorch(center, w.radius, w.force);
         facts.at(
             center.xz(),
             w.radius,

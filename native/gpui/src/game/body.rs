@@ -3,8 +3,13 @@
 //! eye with them. Yaw and pitch pass through untouched, so aim is never late,
 //! and the simulation keeps its own steady camera for sight and rules.
 use super::{Camera, DT, Game, heading, xz};
+use crate::wardrobe::wearer::{Hold, Wearer};
 use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
 use std::f32::consts::{PI, TAU};
+
+mod shoes;
+use shoes::{BACK, Feet, Walk};
+pub(crate) use shoes::{BALL, Shoe};
 
 const WALK: f32 = 2.75;
 const SPRINT: f32 = 5.6;
@@ -52,7 +57,7 @@ pub(crate) struct Tread {
 }
 
 /// What the ground did under the player during one tick.
-pub(crate) struct Footing {
+pub(crate) struct Footing<'a> {
     /// Height of the soles in the world, and above whatever is below them.
     pub soles: f32,
     pub air: f32,
@@ -63,6 +68,8 @@ pub(crate) struct Footing {
     /// Distance walked, which differs from the camera's on a wrapped floor.
     pub travel: f32,
     pub gravity: f32,
+    /// Height of whatever a shoe would stand on here.
+    pub ground: &'a dyn Fn(Vec2) -> f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -88,6 +95,8 @@ struct Frame {
     sway: Vec3,
     roll: f32,
     hips: f32,
+    shoes: [Shoe; 2],
+    soles: f32,
 }
 
 #[derive(Clone, Default)]
@@ -102,7 +111,10 @@ pub(crate) struct Body {
     drive: f32,
     /// Zero as a heel lands, one as the next one does.
     phase: f32,
+    /// Steps a second.
+    cadence: f32,
     steps: u32,
+    feet: Feet,
     /// Between the first step out of a stand and the one that ends in it.
     underway: bool,
     pub(crate) pace: f32,
@@ -119,6 +131,8 @@ pub(crate) struct Body {
     asked: f32,
     /// The sole that landed this tick.
     pub(crate) tread: Option<Tread>,
+    /// What the hands are on, or were a moment ago.
+    pub(crate) hold: Option<Hold>,
     /// A display frame can span several ticks. Keep the last few steps.
     trail: [Tread; 4],
 }
@@ -148,7 +162,10 @@ impl Body {
     /// A vehicle moved the feet after the step.
     pub(crate) fn carry(&mut self, camera: Camera) {
         let eye = xz(camera.p, camera.eye);
-        self.current.at += eye - self.source.replace(eye).unwrap_or(eye);
+        let by = eye - self.source.replace(eye).unwrap_or(eye);
+        self.current.at += by;
+        self.feet.carry(by);
+        self.current.shoes = self.feet.shoes;
     }
 
     /// Weight takes a moment to follow the keys, and longer to reach a sprint.
@@ -254,14 +271,45 @@ impl Body {
         self.airborne = if footing { 0. } else { self.airborne + DT };
         self.leapt &= !footing;
 
+        let walk = Walk {
+            hips: end.p + heading(self.hips.x) * BACK,
+            yaw: self.hips.x,
+            velocity: if ground.travel > 1e-4 || !footing {
+                self.velocity
+            } else {
+                Vec2::ZERO
+            },
+            run: self.run,
+            cadence: self.cadence,
+            phase: self.phase,
+            support: usize::from(self.side() > 0.),
+            soles: ground.soles,
+            footing,
+            ground: ground.ground,
+        };
+        if cut || placed {
+            self.feet.stand(&walk);
+        } else {
+            if ground.travel <= 1e-4 && footing {
+                // A ride takes the feet along with everything else.
+                self.feet.carry(xz(end.p - start.p, 0.));
+            }
+            self.feet.step(&walk);
+        }
+
         let next = Frame {
             at: xz(end.p, ground.soles + ground.head + self.ledge.x),
             hips: self.hips.x,
+            shoes: self.feet.shoes,
+            soles: ground.soles + self.ledge.x,
             ..self.sway(end.yaw, stance)
         };
         self.previous = if cut {
             Frame {
                 at: next.at,
+                shoes: next.shoes,
+                soles: next.soles,
+                hips: next.hips,
                 ..self.current
             }
         } else {
@@ -314,6 +362,7 @@ impl Body {
         if !self.underway {
             cadence *= 1.5;
         }
+        self.cadence = cadence;
         self.phase += cadence * DT;
         if !landing && self.phase < 1. {
             return None;
@@ -396,6 +445,27 @@ impl Body {
         camera
     }
 
+    /// The body under that eye, for everyone's view of it including its own.
+    pub(crate) fn wearer(&self, camera: Camera, eye: Camera, fraction: f32) -> Option<Wearer> {
+        if self.source != Some(xz(camera.p, camera.eye)) {
+            return None;
+        }
+        let (a, b) = (&self.previous, &self.current);
+        Some(Wearer {
+            eye: xz(eye.p, eye.eye),
+            soles: a.soles + (b.soles - a.soles) * fraction,
+            yaw: a.hips + turn(a.hips, b.hips) * fraction,
+            look: [eye.yaw, eye.pitch],
+            shoes: [0, 1].map(|k| a.shoes[k].mix(b.shoes[k], fraction)),
+            velocity: self.velocity,
+            pace: self.pace,
+            run: self.run,
+            breath: self.breath,
+            hold: self.hold,
+            armed: false,
+        })
+    }
+
     pub(crate) fn grounded(&self) -> bool {
         self.airborne == 0.
     }
@@ -406,6 +476,17 @@ impl Body {
     pub(crate) fn since(&self, count: u32) -> impl Iterator<Item = Tread> {
         let new = self.steps.saturating_sub(count).min(4);
         (self.steps - new + 1..=self.steps).map(|i| self.trail[i as usize % 4])
+    }
+    /// The shoes that came down this tick, with the weight on each. The left
+    /// one's is negative.
+    pub(crate) fn landed(&self) -> impl Iterator<Item = (Shoe, f32)> + '_ {
+        self.tread.into_iter().flat_map(|t| {
+            [-1., 1.]
+                .into_iter()
+                .zip(self.current.shoes)
+                .filter(move |(side, _)| t.landing || t.side == *side)
+                .map(move |(side, shoe)| (shoe, side * t.weight))
+        })
     }
     /// One half turn a step, shared by the hands.
     pub(crate) fn swing(&self) -> f32 {
@@ -449,6 +530,40 @@ impl Game {
         self.body = Body::default();
         if let Some(e) = &mut self.excursion {
             e.body = Body::default();
+        }
+    }
+
+    /// Nobody has a body on a wall, a ceiling or a loop yet.
+    pub(crate) fn wearer(&self, eye: Camera) -> Option<Wearer> {
+        let (body, camera) = match &self.excursion {
+            Some(e) if e.detached() => {
+                return None;
+            }
+            Some(e) => (&e.body, e.camera),
+            None => (&self.body, self.camera),
+        };
+        let mut w = body.wearer(camera, eye, self.step_fraction as f32)?;
+        w.armed = self.equipment.ready();
+        if let (Some(hold), Some((at, half))) = (&mut w.hold, self.carried(eye)) {
+            (hold.at, hold.half) = (at, half);
+        }
+        Some(w)
+    }
+
+    /// The hands stay on something for a moment after it leaves them.
+    pub(super) fn step_hands(&mut self) {
+        let carried = self.carried(self.camera);
+        let hold = &mut self.body.hold;
+        let grip = hold.map_or(0., |h| h.grip);
+        if let Some((at, half)) = carried {
+            let grip = (grip + DT / 0.18).min(1.);
+            *hold = Some(Hold { at, half, grip });
+        } else if let Some(h) = hold {
+            h.at.z -= 0.8 * DT;
+            h.grip -= DT / 0.32;
+            if h.grip <= 0. {
+                *hold = None;
+            }
         }
     }
 
