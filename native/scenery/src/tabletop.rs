@@ -649,7 +649,7 @@ pub(crate) fn place(m: &mut Model, rng: &mut Random, used: bool) {
     // A folded menu lies behind each plate, sprung a little open. It has to
     // stay low, because nothing here gives way to what flies over the cloth.
     let turn = Quat::from_rotation_y(rng.span(-0.5, 0.5));
-    let spring = rng.span(0.008, 0.013);
+    let spring = rng.span(0.007, 0.0105);
     m.apply(v(0.055, 0., -0.225), turn, |m| {
         let leaf = |u: f32, t: f32, open: f32, lift: f32| {
             let y = 0.0011 + open * u.powf(1.5) * (1. - 0.25 * t) + lift;
@@ -720,7 +720,7 @@ pub(crate) fn dropped(m: &mut Model, rng: &mut Random) {
         let p = radial(rng.span(0., TAU)) * rng.span(0.2, 0.62) + V::Y * 0.0008;
         let turn = Quat::from_rotation_y(rng.span(0., TAU));
         let hex = [0xf2b9ae, 0xc9606a, 0xfaead2, 0x9c2440][i % 4];
-        let size = rng.span(0.017, 0.026);
+        let size = rng.span(0.017, 0.025);
         m.apply(p, turn, |m| {
             m.dyed(size, hex, |m| Flora::Fallen(i as u8 % 5).draw(m, level));
         });

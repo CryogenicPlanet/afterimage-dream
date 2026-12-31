@@ -333,3 +333,23 @@ fn loose_service_uses_every_part_of_the_intact_table_once() {
         assert_eq!(counts(&split), counts(&[table]));
     }
 }
+
+// `Cover` in the game lets the foot of a new object stand on what lies less
+// than 12 mm high. Paper or a petal above that keeps a clear patch from use.
+#[cfg(test)]
+#[test]
+fn paper_and_petals_lie_low_enough_to_stand_something_on() {
+    for seed in 0..40 {
+        let top = crate::form("table", seed).unwrap().height;
+        let mut seen = 0;
+        for part in TablePart::Base(seed).asset().parts {
+            if matches!(part.material.as_str(), "paper" | "handwriting" | "petal") {
+                seen += 1;
+                let high = part.vertices.iter().map(|v| v.position[1] - top);
+                let high = high.fold(0., f32::max);
+                assert!(high < 0.012, "{} on table {seed}: {high} m", part.material);
+            }
+        }
+        assert!(seen > 2, "table {seed} has nothing lying on it");
+    }
+}
