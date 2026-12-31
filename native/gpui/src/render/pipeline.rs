@@ -82,7 +82,6 @@ pub struct Pipelines {
     pub starburst: RenderPipeline,
     pub meter_out: BindGroupLayout,
     pub meter: ComputePipeline,
-    pub linked_air: RenderPipeline,
     pub air: BindGroupLayout,
     pub shade: BindGroupLayout,
     pub beam_haze: RenderPipeline,
@@ -483,7 +482,6 @@ impl Pipelines {
                     | "diffuse_halo"
                     | "downsample"
                     | "air"
-                    | "linked_air"
                     | "beam_haze"
                     | "imprint"
                     | "diffraction"
@@ -908,7 +906,6 @@ impl Pipelines {
             cache: None,
         });
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
-        let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let haze = [Some(&air), Some(&shade)];
         let beam_haze = new("screen", "beam_haze", &haze, &[], additive, false);
         let motes = new("mote", "motePixel", &[Some(&common)], &[], additive, false);
@@ -1009,7 +1006,6 @@ impl Pipelines {
             starburst,
             meter_out,
             meter,
-            linked_air,
             air,
             shade,
             beam_haze,

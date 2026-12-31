@@ -6,14 +6,6 @@
     let z=textureLoad(surfaces,vec2i(p),0);
     return vec4f(tap((p+.5)/size),sqrt(saturate(1.-z)));
 }
-fn spectral(t:f32)->vec3f {
-    let a=6.283185*t;
-    let ca=cos(a);
-    let sa=sin(a)*0.4330127;
-    let hm=.5-.25*ca;
-    let c=vec3f(.5+.5*ca,hm+sa,hm-sa);
-    return c*c*c;
-}
 fn vortex(p:vec3f, t:f32)->f32 {
     let a=p*.72+vec3f(0.,t*.34,-t*.57);
     return .51*sin(a.x+a.y+sin(1.4*a.z))+.31*sin(1.73*a.z-a.y)+.18*sin(3.7*a.x+a.z);
@@ -96,7 +88,7 @@ struct Trace {
     let flareSize=scale*(4.5+9.*flash+4.*beam)*cue.x;
     let span=mix(vec2f(radius),vec2f(flareSize,.55*flareSize),flare);
     // Motes inherit the real colour of the room surface they drifted off, warmed
-    // slightly by chandelier light — zero rainbow spectral() palette.
+    // slightly by chandelier light.
     let lum=luma(sample.rgb);
     let dust_tint=mix(min(sample.rgb,vec3f(1.8)),vec3f(1.,.82,.56)*lum,.35);
     let color=dust_tint*(.42+.58*saturate(b));

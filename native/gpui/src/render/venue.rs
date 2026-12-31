@@ -1,7 +1,7 @@
 //! Per-camera visibility for venue, foreground and costume geometry.
 //! Only omit complete, consecutive index or instance ranges. Equal-depth
 //! detail and translucent surfaces keep their original submission order.
-use super::{DrawTier, Frame, Geometry, Instances, LightPoint, Mesh, Shape, gpu};
+use super::{DrawTier, Frame, Geometry, Instances, Mesh, Shape, gpu};
 use crate::{
     geometry::Instance,
     wardrobe::{BONES, PALETTE, SkinVertex},
@@ -218,36 +218,6 @@ impl Frustum {
         }
         let mx = (pad_x + 2.) * self.ndc_step.x;
         let my = (pad_y + 2.) * self.ndc_step.y;
-        let padded = [
-            self.planes[0] + self.w_plane * mx,
-            self.planes[1] + self.w_plane * mx,
-            self.planes[2] + self.w_plane * my,
-            self.planes[3] + self.w_plane * my,
-            self.planes[4],
-            self.planes[5],
-        ];
-        b.intersects(&padded)
-    }
-
-    // Match sprites() drift, scenery fold, clip plane, smoothstep(.18,.85,w)
-    // and clamped billboard radius for static prism fields.
-    pub fn sees_light_bucket(&self, mut b: Bounds, radius: f32) -> bool {
-        if self.bend.bend[2] != 0. {
-            (b.center, b.extent) = self.bend.bounds(b.center, b.extent);
-        }
-        if self.planes[6].dot(b.center.extend(1.)) + self.planes[6].truncate().abs().dot(b.extent)
-            < 0.002
-        {
-            return false;
-        }
-        let w_c = self.w_plane.dot(b.center.extend(1.));
-        let w_r = self.w_plane.truncate().abs().dot(b.extent);
-        if w_c + w_r < 0.17 {
-            return false;
-        }
-        let b = b.pad(Vec3::splat(radius));
-        let mx = 2. * self.ndc_step.x;
-        let my = 2. * self.ndc_step.y;
         let padded = [
             self.planes[0] + self.w_plane * mx,
             self.planes[1] + self.w_plane * mx,
@@ -996,89 +966,6 @@ impl Joints {
     }
 }
 
-struct LightBucket {
-    range: Range<u32>,
-    bounds: Bounds,
-    radius: f32,
-}
-
-pub(super) struct LightField {
-    layers: [Vec<LightBucket>; 3],
-}
-
-impl LightField {
-    // Partition additive static prism points into spatial cells once at startup,
-    // separating rare large halos so small glints keep tight bounds.
-    pub fn build(points: &mut [LightPoint], spans: [Range<u32>; 3]) -> Self {
-        let key = |p: &LightPoint| {
-            let large = p.rgba[3].abs() > 0.15;
-            let cell = if large { 8.0 } else { 4.0 };
-            (
-                large,
-                (p.pos[2] / cell).floor() as i32,
-                (p.pos[0] / cell).floor() as i32,
-                (p.pos[1] / cell).floor() as i32,
-            )
-        };
-        let layers = spans.map(|span| {
-            let base = span.start as usize;
-            let slice = &mut points[base..span.end as usize];
-            slice.sort_by_key(key);
-            let mut buckets = Vec::new();
-            let mut i = 0;
-            while i < slice.len() {
-                let k = key(&slice[i]);
-                let start = i;
-                let mut lo = Vec3::splat(f32::INFINITY);
-                let mut hi = -lo;
-                let mut drift = false;
-                let mut max_diam = 0_f32;
-                while i < slice.len() && key(&slice[i]) == k {
-                    let pt = slice[i];
-                    let p = Vec3::from_slice(&pt.pos[..3]);
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                    drift |= pt.rgba[3] < 0.;
-                    max_diam = max_diam.max(pt.rgba[3].abs());
-                    i += 1;
-                }
-                let pad = if drift {
-                    Vec3::new(0.086, 0.086, 0.)
-                } else {
-                    Vec3::ZERO
-                };
-                buckets.push(LightBucket {
-                    range: (base + start) as u32..(base + i) as u32,
-                    bounds: Bounds::new(lo - pad, hi + pad),
-                    radius: max_diam * 0.5 + 0.01,
-                });
-            }
-            buckets
-        });
-        Self { layers }
-    }
-
-    pub fn visible(&self, layer: usize, view: &Frustum, mut submit: impl FnMut(Range<u32>)) {
-        let mut run: Option<Range<u32>> = None;
-        for bucket in &self.layers[layer] {
-            if !view.sees_light_bucket(bucket.bounds, bucket.radius) {
-                continue;
-            }
-            if let Some(r) = &mut run {
-                if r.end == bucket.range.start {
-                    r.end = bucket.range.end;
-                    continue;
-                }
-                submit(r.clone());
-            }
-            run = Some(bucket.range.clone());
-        }
-        if let Some(r) = run {
-            submit(r);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1367,43 +1254,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn light_field_buckets_preserve_all_points_and_keep_halos_and_folds() {
-        let mut pts = vec![
-            LightPoint::new(vec3(0., 1., -5.), Vec3::ONE, 0.03),
-            LightPoint::new(vec3(0., 1., 6.), Vec3::ONE, 0.03),
-            LightPoint::new(vec3(-2.6, 1., -3.), Vec3::ONE, 2.2),
-            LightPoint::new(vec3(0., 1., -70.), Vec3::ONE, -0.02),
-        ];
-        let lf = LightField::build(&mut pts, [0..4, 4..4, 4..4]);
-        let mut frame = camera();
-        let frustum = Frustum::new(&frame, None);
-        let mut seen = Vec::new();
-        lf.visible(0, &frustum, |r| seen.extend(r));
-        assert!(
-            seen.iter()
-                .any(|&i| (pts[i as usize].pos[2] + 5.).abs() < 0.01)
-        );
-        assert!(
-            seen.iter()
-                .any(|&i| (pts[i as usize].rgba[3] - 2.2).abs() < 0.01)
-        );
-        assert!(!seen.iter().any(|&i| pts[i as usize].pos[2] > 5.));
-        // Fold pulls the distant drifting point into view.
-        let fold = Fold::default().bend(Site::new(Vec2::ZERO, Vec2::ONE, 1.), 1.);
-        let q = fold.point(vec3(0., 1., -70.));
-        frame.vp *= Mat4::look_at_rh(q + Vec3::X, q, Vec3::Y);
-        frame.bend = fold.bend;
-        frame.hinge = fold.hinge;
-        let bent = Frustum::new(&frame, None);
-        let mut bent_seen = Vec::new();
-        lf.visible(0, &bent, |r| bent_seen.extend(r));
-        assert!(
-            bent_seen
-                .iter()
-                .any(|&i| (pts[i as usize].pos[2] + 70.).abs() < 0.01)
-        );
     }
 }
