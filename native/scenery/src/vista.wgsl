@@ -120,7 +120,7 @@ fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->Land{
     let layers=1.-.29*smoothstep(.72,.99,face)*(1.-smoothstep(.13,.3,pixel));
     let root=mix(vec3f(.077,.067,.071),vec3f(.209,.187,.172),field)*(.56+detail*.42+veins*.47)*layers;
     let moss=smoothstep(.49,.94,vertical+veins*.17-.074);
-    let path=(1.-smoothstep(6.95,7.55,v.uv.x+.31*turf))*smoothstep(.24,.99,v.uv.x)*smoothstep(0.,.2,v.params.x);
+    let path=paved_share(v,turf);
     let wet=1.-smoothstep(.24,1.1,v.uv.x);
     var slope=.12*keep.x*swell.yz+.13*keep.y*mound.yz+.09*keep.z*clod.yz;
 
@@ -227,21 +227,12 @@ fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->Land{
     let lamp=max(0.,v.uv.y);
     let lamp_light=pow(f.lamps.rgb,vec3f(2.2))*(1.-.96*f.air.x)*lamp*(.13+.093*detail);
     let contact=clamp(v.uv.y,-1.,0.);
-    var land=Land((earth+ground*lamp_light*2.)*(1.+.64*contact)*(1.-wet*.26),ground*(1.+.4*contact),normal);
-    if path>0. {
-        // Setts on the level, coursed rubble where the bank is walled.
-        let wall=max(1.-smoothstep(.62,.80,vertical),1.-smoothstep(.98,1.08,v.uv.x));
-        var paved=Town(vec3f(0.),vec3f(0.),n);
-        if wall<1. {paved=setts(v,n,pixel);}
-        if wall>0. {
-            let q=vec2f(select(xz.x,xz.y,abs(dot(n,east))>abs(dot(n,south))),v.intrinsic.y);
-            let rubble=vec3f(.27,.245,.215);
-            paved.lit=mix(paved.lit,embankment(v,q,rubble,n,pixel)*(1.-f.air.x),wall);
-            paved.albedo=mix(paved.albedo,rubble,wall);
-        }
-        land=Land(mix(land.lit,paved.lit,path),mix(land.albedo,paved.albedo,path),normalize(mix(normal,paved.normal,path)));
-    }
-    return land;
+    return Land((earth+ground*lamp_light*2.)*(1.+.64*contact)*(1.-wet*.26),ground*(1.+.4*contact),normal);
+}
+// How far the paving of the quays and lots covers the ground. horizon.rs draws
+// every triangle this can reach with the program for stone.
+fn paved_share(v:Varying,turf:f32)->f32 {
+    return (1.-smoothstep(6.95,7.55,v.uv.x+.31*turf))*smoothstep(.24,.99,v.uv.x)*smoothstep(0.,.2,v.params.x);
 }
 fn spume(p:vec2f,aa:f32)->f32{
     let c=floor(p);
@@ -470,14 +461,13 @@ fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let through=exp(-vec3f(.86,1.,1.24)*depth);
     return lit*through+air_light(ray)*f.sky_tint.rgb*(1.-through);
 }
-// Everything outdoors ends here, the town with it.
-fn evening_air(v:Varying,lit:vec3f)->vec3f {
+// The air between the eye and anything in the valley. The rim of the mesh lies
+// on the valley floor behind the last hills. The tail of a folded map can pass
+// directly over the origin, even when it is beyond the last tile.
+fn outdoor_air(v:Varying,lit:vec3f)->vec3f {
     let delta=v.p-f.eye_time.xyz;
-    let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
     let fogged=valley_air(v,lit,delta,length(delta));
-    // The rim of the mesh lies on the valley floor behind the last hills. The
-    // tail of a folded map can pass directly over the origin, even when it is
-    // beyond the last tile.
+    let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
     let folded=smoothstep(.001,.012,abs(f.bend.z));
     let far=mix(smoothstep(610.,690.,extent),smoothstep(105.,151.,extent),folded);
     if far<=0. {return fogged;}
@@ -604,6 +594,35 @@ fn spruce_light(v:Varying,n:vec3f,view:vec3f)->vec3f {
     let green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),v.params.z)*(.45+1.05*v.uv.y);
     let key=key_colour()*(.35+.65*max(0.,dot(n,f.moon.xyz)));
     return green*(country_sky(n,view)+key)*f.sky_tint.rgb;
+}
+
+// Moon, sun and the open sky over anything that grows or lies on the land.
+fn under_sky(v:Varying,style:u32,night:vec3f,albedo:vec3f,relief:vec3f,n:vec3f)->vec3f {
+    let day=f.air.x;
+    if style==39u {return night*(1.-day*.93);}
+    var lit=night;
+    let terrain=style==35u;
+    let sky=select(1.,v.params.y,terrain);
+    let visible=min(sunlit(v.p,n),select(1.,v.params.z,terrain));
+    // Occluded valleys keep a cool skylight fill. Soft local contact
+    // from trees and masonry is independent of this long-range pass.
+    if terrain {
+        lit*=mix(vec3f(.21,.29,.46),vec3f(1.),sky*sky);
+        lit+=day*albedo*vec3f(.18,.25,.36)*sky*(1.-visible);
+    }
+    let sun=.105+visible*1.51*saturate(dot(relief,f.moon.xyz));
+    let neon=smoothstep(.13,.52,max(lit.r,max(lit.g,lit.b)));
+    lit*=mix(.63+.37*visible,1.,neon);
+    lit*=1.-day*.45;
+    let indirect=select(albedo,albedo*(.38+.84*saturate(v.local.y)),style==37u);
+    lit+=day*(indirect*sun*vec3f(1.18,1.12,1.)+vec3f(.008,.015,.023));
+    return lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
+}
+fn countryside(v:Varying,near:vec3f,base:vec3f,n:vec3f,pixel:f32)->vec3f {
+    let plain=smoothstep(96.,150.,max(abs(v.intrinsic.x),abs(v.intrinsic.z)));
+    if plain<=0. {return near;}
+    let delta=v.p-f.eye_time.xyz;
+    return mix(near,country_light(v,base,n,pixel,delta,length(delta)),plain);
 }
 
 fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,metric:mat2x2f)->vec3f {
@@ -756,20 +775,6 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
                     +albedo*vec3f(1.46,1.,.58)*scatter;
             }
         }
-        case 38u: {
-            if v.params.y==0. {
-                let q=v.intrinsic;
-                let end=abs(v.local.x)>max(abs(v.local.y),abs(v.local.z));
-                let top=abs(v.local.y)>max(abs(v.local.x),abs(v.local.z));
-                lit=embankment(v,select(select(q.xy,q.zy,end),q.xz,top),base,n,pixel);
-            } else if v.local.y<0. {
-                lit=embankment(v,v.uv,base,n,pixel*abs(v.local.y));
-            } else {
-                let footprint=pixel*v.local.y;
-                albedo=bridge_finish(v,base,footprint);
-                lit=bridge_light(v,albedo,n,footprint);
-            }
-        }
         case 60u: {
             let view=normalize(delta);
             let r=reflect(view,n);
@@ -801,31 +806,7 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
             }
         }
     }
-    let day=f.air.x;
-    // Bridges and quay walls light their own relief, by day as well.
-    if style!=36u && style!=38u {
-        if style==39u {lit*=1.-day*.93;}
-        else {
-            let terrain=style==35u;
-            let sky=select(1.,v.params.y,terrain);
-            let visible=min(sunlit(v.p,n),select(1.,v.params.z,terrain));
-            // Occluded valleys keep a cool skylight fill. Soft local contact
-            // from trees and masonry is independent of this long-range pass.
-            if terrain {
-                lit*=mix(vec3f(.21,.29,.46),vec3f(1.),sky*sky);
-                lit+=day*albedo*vec3f(.18,.25,.36)*sky*(1.-visible);
-            }
-            let sun=.105+visible*1.51*saturate(dot(relief,f.moon.xyz));
-            let neon=smoothstep(.13,.52,max(lit.r,max(lit.g,lit.b)));
-            lit*=mix(.63+.37*visible,1.,neon);
-            lit*=1.-day*.45;
-            let indirect=select(albedo,albedo*(.38+.84*saturate(v.local.y)),style==37u);
-            lit+=day*(indirect*sun*vec3f(1.18,1.12,1.)+vec3f(.008,.015,.023));
-            lit*=mix(vec3f(1.),f.sky_tint.rgb,.73);
-        }
-    }
-    let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
-    let plain=smoothstep(96.,150.,extent);
-    if style==35u && plain>0. {lit=mix(lit,country_light(v,base,n,pixel,delta,d),plain);}
-    return evening_air(v,lit);
+    if style!=36u {lit=under_sky(v,style,lit,albedo,relief,n);}
+    if style==35u {lit=countryside(v,lit,base,n,pixel);}
+    return outdoor_air(v,lit);
 }

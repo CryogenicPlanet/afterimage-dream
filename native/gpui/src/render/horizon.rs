@@ -138,17 +138,40 @@ const LAND: usize = 0;
 const FRONT: usize = 1;
 const TRIM: usize = 2;
 const PIERCED: usize = 3;
-type Layers = [Layer; 4];
+const QUAY: usize = 4;
+type Layers = [Layer; 5];
 
 #[derive(Default)]
 struct Layer {
     strips: Vec<Strip>,
     draws: Instances,
+    // The land is one mesh in two layers: turf first, then every triangle
+    // that the paving can reach.
+    ground: Option<(Shape, Range<u32>)>,
+}
+
+// Matches paved_share() in vista.wgsl. Past the last house the quay is too far off
+// to resolve a stone.
+fn paved(v: &dream_scenery::Vertex) -> bool {
+    let [x, _, z] = v.position;
+    v.uv[0] < 7.6 && x.abs().max(z.abs()) < 150.
+}
+
+// Put the paved triangles behind the turf and return where they start.
+fn sort_ground(land: &mut dream_scenery::Part) -> u32 {
+    let (mut turf, stone): (Vec<[u32; 3]>, Vec<_>) = (land.indices.as_chunks().0.iter())
+        .partition(|t| !t.iter().any(|&i| paved(&land.vertices[i as usize])));
+    let start = 3 * turf.len() as u32;
+    turf.extend(stone);
+    land.indices = turf.into_flattened();
+    start
 }
 
 // The codes in x are those of township.wgsl.
 fn layer([x, y, _, style]: [f32; 4]) -> usize {
-    if x < 0. || (style != 33. && style != 61.) {
+    if style == 38. {
+        QUAY
+    } else if x < 0. || (style != 33. && style != 61.) {
         LAND
     } else if y > 0. && (style == 33. || x >= 1.5) {
         FRONT
@@ -345,7 +368,7 @@ impl Horizon {
         self.key = Some((seed, site, recipe.clone()));
         // Overlap panorama extension and water-column baking; both only read
         // the immutable Vista.
-        let ((land, river, river_bounds, outskirts), water_cols) = rayon::join(
+        let ((mut land, river, river_bounds, outskirts), water_cols) = rayon::join(
             || {
                 let (land, river) = vista.panorama(seed, recipe);
                 let river_bounds = reflections::river_bounds(&river, recipe.waves);
@@ -389,6 +412,8 @@ impl Horizon {
             crate::thoroughfare::lamps(vista, &self.streets, time, recipe.lights, &mut objects);
         crate::thoroughfare::galleries(vista, &self.streets, site.center, time, &mut objects);
         self.river = river_bounds;
+        let turf = sort_ground(&mut land.parts[0]);
+        let ends = turf..land.parts[0].indices.len() as u32;
         objects.painted(
             land,
             Mat4::IDENTITY,
@@ -537,7 +562,7 @@ impl Horizon {
         }
         // Drop per-landscape Craft GPU buffers and unused primitives; keep
         // procedural primitives reused by the incoming scene.
-        let mut batches: [Batch; 4] = Default::default();
+        let mut batches: [Batch; 5] = Default::default();
         for (&shape, rows) in &mut objects.opaque {
             for row in rows.extract_if(.., |row| layer(row.params) != LAND) {
                 let town = &mut batches[layer(row.params)].opaque;
@@ -545,6 +570,14 @@ impl Horizon {
             }
         }
         objects.opaque.retain(|_, rows| !rows.is_empty());
+        let (&shape, row) = (objects.opaque.iter())
+            .find(|(_, rows)| rows[0].params[3] == 35.)
+            .unwrap();
+        self.layers[LAND].ground = Some((shape, 0..ends.start));
+        if !ends.is_empty() {
+            self.layers[QUAY].ground = Some((shape, ends));
+            batches[QUAY].opaque.insert(shape, row.clone());
+        }
         batches[LAND] = objects;
         self.meshes.retain(|shape, _| {
             !matches!(shape, Shape::Craft(..))
@@ -680,6 +713,7 @@ impl Horizon {
                 FRONT => r.set_pipeline(&p.town_front[clipped]),
                 TRIM => r.set_pipeline(&p.town_trim[clipped]),
                 PIERCED => r.set_pipeline(&p.town_pierced),
+                QUAY => r.set_pipeline(&p.quay[clipped]),
                 _ => {}
             }
             self.draw_layer(layer, r, Some(view), false);
@@ -713,7 +747,11 @@ impl Horizon {
                     mesh.bind(r);
                     bound = Some(far);
                 }
-                r.draw_indexed(0..mesh.n, 0, indices);
+                let faces = match &layer.ground {
+                    Some((ground, faces)) if ground == shape => faces.clone(),
+                    _ => 0..mesh.n,
+                };
+                r.draw_indexed(faces, 0, indices);
             });
         }
     }
@@ -822,7 +860,7 @@ fn landscape_finish(i: &Instance) -> bool {
         && (style == 60.
             || (kind >= 0.
                 && style.fract() == 0.
-                && matches!(style as u32, 35..=39 | 83..=85 | 95)))
+                && matches!(style as u32, 35..=37 | 39 | 83..=85 | 95)))
 }
 
 fn by_cell(shape: Shape, set: &[Instance]) -> bool {
@@ -869,11 +907,11 @@ mod tests {
             params: [0., 0., 0., 0.],
             motion: [0.; 4],
         };
-        for style in [35., 36., 37., 38., 39., 60., 83., 84., 85., 95.] {
+        for style in [35., 36., 37., 39., 60., 83., 84., 85., 95.] {
             row.params[3] = style;
             assert!(landscape_finish(&row));
         }
-        for style in [1., 31., 33., 34., 36.5, 61., 62., 86., 123., f32::NAN] {
+        for style in [1., 31., 33., 34., 36.5, 38., 61., 62., 86., 123., f32::NAN] {
             row.params[3] = style;
             assert!(!landscape_finish(&row));
         }
