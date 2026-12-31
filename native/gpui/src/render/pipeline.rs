@@ -50,6 +50,7 @@ pub struct Pipelines {
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
     pub room_depth: RenderPipeline,
+    pub room_depth_solid: RenderPipeline,
     pub skin_depth: RenderPipeline,
     pub skin_stride: RenderPipeline,
     pub gloss: RenderPipeline,
@@ -77,7 +78,8 @@ pub struct Pipelines {
     pub mip: BindGroupLayout,
     pub downsample: RenderPipeline,
     pub starburst: RenderPipeline,
-    pub meter: RenderPipeline,
+    pub meter_out: BindGroupLayout,
+    pub meter: ComputePipeline,
     pub linked_air: RenderPipeline,
     pub air: BindGroupLayout,
     pub shade: BindGroupLayout,
@@ -244,16 +246,42 @@ impl Pipelines {
             &[sampled, sampled, sampler, sampled],
             3,
         );
-        // The starburst vertex stage reads both the reduced light and its HDR source.
+        // The starburst vertex stage reads both the reduced light and its HDR source;
+        // the compute light meter reads hdr (binding 0), camera (binding 3) and depth (binding 5).
         let light = (ShaderStages::VERTEX_FRAGMENT, sampled.1);
-        let film_depth = (ShaderStages::VERTEX_FRAGMENT, depth.1);
+        let meter_hdr = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, sampled.1);
+        let meter_cam = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, uniform.1);
+        let film_depth = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, depth.1);
         let film = layout(
             d,
             "Negative",
             &[
-                light, sampler, uniform, uniform, volume, film_depth, light, sampled, sampled,
-                sampled, sampled, sampled,
+                meter_hdr, sampler, uniform, meter_cam, volume, film_depth, light, sampled,
+                sampled, sampled, sampled, sampled, sampled,
             ],
+        );
+        let meter_out = layout_from(
+            d,
+            "Light meter output",
+            &[
+                (
+                    ShaderStages::COMPUTE,
+                    BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                (
+                    ShaderStages::COMPUTE,
+                    BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: HDR,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                ),
+            ],
+            2,
         );
         let mip = layout(d, "Mip downsample", &[sampled, sampler]);
         // The film's camera, field and depth keep their binding numbers, so
@@ -399,7 +427,6 @@ impl Pipelines {
                     | "ultra_rcas"
                     | "soft"
                     | "wide"
-                    | "meter"
                     | "diffuse_glow"
                     | "diffuse_halo"
                     | "downsample"
@@ -456,6 +483,22 @@ impl Pipelines {
                 blend,
                 write_mask: ColorWrites::ALL,
             })];
+            let air_targets = [
+                Some(ColorTargetState {
+                    format: HDR,
+                    blend,
+                    write_mask: ColorWrites::ALL,
+                }),
+                Some(ColorTargetState {
+                    format: TextureFormat::R16Float,
+                    blend: None,
+                    write_mask: ColorWrites::RED,
+                }),
+            ];
+            let prepassed = matches!(
+                fs,
+                "coveredPixel" | "clippedPixel" | "coreWallPixel" | "coreClippedPixel"
+            );
             d.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(&layout),
@@ -468,8 +511,8 @@ impl Pipelines {
                 primitive: PrimitiveState::default(),
                 depth_stencil: (!fullscreen).then_some(DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(writes),
-                    depth_compare: Some(if fs == "sky" {
+                    depth_write_enabled: Some(writes && !prepassed),
+                    depth_compare: Some(if fs == "sky" || prepassed {
                         CompareFunction::Equal
                     } else {
                         CompareFunction::LessEqual
@@ -483,6 +526,8 @@ impl Pipelines {
                     entry_point: Some(fs),
                     targets: if matches!(fs, "roomDepth" | "clothDepth") {
                         &[]
+                    } else if fs == "air" {
+                        &air_targets
                     } else {
                         &color_target
                     },
@@ -658,6 +703,35 @@ impl Pipelines {
             rayon::join(translucent, || rayon::join(costumes, landscape))
         });
         let room_depth = new("building", "roomDepth", &walls, &buildings, None, true);
+        let room_depth_solid = {
+            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("roomDepthSolid"),
+                bind_group_layouts: &walls,
+                immediate_size: 0,
+            });
+            d.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("roomDepthSolid"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &shader,
+                    entry_point: Some("building"),
+                    buffers: &buildings,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let threshold = new(
             "threshold",
             "linkedRoom",
@@ -756,16 +830,19 @@ impl Pipelines {
         let diffuse_glow = new("screen", "diffuse_glow", &[Some(&film)], &[], None, false);
         let diffuse_halo = new("screen", "diffuse_halo", &[Some(&film)], &[], None, false);
         let downsample = new("screen", "downsample", &[Some(&mip)], &[], None, false);
-        let over = BlendComponent {
-            src_factor: BlendFactor::SrcAlpha,
-            dst_factor: BlendFactor::OneMinusSrcAlpha,
-            operation: BlendOperation::Add,
-        };
-        let meter = Some(BlendState {
-            color: over,
-            alpha: over,
+        let meter_layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("meter"),
+            bind_group_layouts: &[Some(&film), Some(&meter_out)],
+            immediate_size: 0,
         });
-        let meter = new("screen", "meter", &[Some(&film)], &[], meter, false);
+        let meter = d.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("meter"),
+            layout: Some(&meter_layout),
+            module: &grading,
+            entry_point: Some("meter"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
         let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let haze = [Some(&air), Some(&shade)];
@@ -830,6 +907,7 @@ impl Pipelines {
             core_covered,
             core_wall,
             room_depth,
+            room_depth_solid,
             skin_depth,
             skin_stride,
             gloss,
@@ -863,6 +941,7 @@ impl Pipelines {
             mip,
             downsample,
             starburst,
+            meter_out,
             meter,
             linked_air,
             air,
