@@ -192,7 +192,7 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     }
     if clad && firm {r*=.5;}
     let shear=length(a.x.xyz)+length(a.y.xyz)+length(a.z.xyz);
-    let foam=saturate((shear-55.)/160.)*smoothstep(1.2,3.6,fast)*(1.-.6*alone);
+    let foam=saturate((shear-55.)/160.)*smoothstep(1.2,3.6,fast)*smoothstep(.25,.75,full);
     let at=atomicAdd(&tally.drops,1u);
     chosen[at]=Shown(vec4f(centre,r),vec4f(axis,stretch),vec4f(alone,foam,v.w,f32(held && astray<7. && (firm || astray>1.6))));
 }
@@ -506,6 +506,26 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     }
     return vec3f(1.,.80,.56)*sum*f.weather.x;
 }
+// Air beaten into the water, as bubbles of many sizes. More air makes more of
+// them. Where they are finer than a pixel only their sum is left.
+fn froth(p:vec3f,air:f32,pixel:f32)->f32 {
+    let q=p/.0065;
+    let corner=vec3i(floor(q-.5));
+    var white=0.;
+    for(var k=0;k<8;k++) {
+        let cell=corner+vec3i(k&1,(k>>1u)&1,k>>2u);
+        var h=vec3u(cell)*1664525u+1013904223u;
+        h.x+=h.y*h.z; h.y+=h.z*h.x; h.z+=h.x*h.y;
+        h^=h>>vec3u(16u);
+        h.x+=h.y*h.z; h.y+=h.z*h.x; h.z+=h.x*h.y;
+        let place=vec3f(h&vec3u(1023u))/1023.;
+        if f32(h.x>>22u)/1023.>.45*air {continue;}
+        let size=.20+.45*pow(f32(h.y>>22u)/1023.,2.);
+        let off=distance(q,vec3f(cell)+.25+.5*place)/size;
+        white=max(white,(1.-smoothstep(.7,1.,off))*(.40+.60*off));
+    }
+    return mix(white,.22*air,smoothstep(.0015,.0055,pixel));
+}
 @fragment fn water(v:Screen)->@location(0) vec4f {
     let at=vec2i(v.clip.xy);
     let z=textureLoad(near_z,at,0).r;
@@ -581,10 +601,13 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     // A trace of the room scattered back by a thick body of it.
     let milk=surroundings(n,6.)*vec3f(.07,.24,.30)*(1.-exp(-7.*depth));
     var light=mix(through*clear*wine+milk,polish,fresnel);
-    // Air beaten into it. White only where the water is breaking up.
-    let grain=.5+.5*sin(p.x*410.+3.*sin(p.y*230.))*sin(p.z*390.+3.*sin(p.y*270.));
-    let foam=smoothstep(.25,1.,saturate(bulk.b*22.)*(.55+.75*grain));
-    light=mix(light,surroundings(vec3f(0.,1.,0.),6.)*1.6+surroundings(n,5.)*1.2+.035,foam*.62);
+    // White only where the water is breaking up.
+    let pixel=z*distance(ray(v.uv),ray(v.uv+vec2f(0.,1./f.screen.y)));
+    let air=smoothstep(.10,.80,saturate(bulk.b*22.));
+    if air>0. {
+        let white=surroundings(vec3f(0.,1.,0.),6.)*1.2+surroundings(n,5.)*.9+.03;
+        light=mix(light,white,froth(p,air,pixel)*.8);
+    }
     return vec4f(light,1.);
 }
 // The room behind has settled over many frames. Water never holds still for
@@ -620,7 +643,9 @@ fn glimpse(p:vec3f,n:vec3f,thick:f32)->vec4f {
     let fresnel=.02+.98*pow(1.-saturate(-dot(n,i)),5.);
     let r=reflect(i,n);
     let through=surroundings(refract(i,n,.75),2.)*exp(-CLEAR*thick);
-    return vec4f(mix(through,lamplight(surroundings(r,2.))+strips(r,.03)*19.,fresnel),depth_of(p).y);
+    let light=mix(through,lamplight(surroundings(r,2.))+strips(r,.03)*19.,fresnel);
+    // A wet floor makes lamps out of whatever is brighter than the film.
+    return vec4f(light/max(1.,max(light.r,max(light.g,light.b))),depth_of(p).y);
 }
 @fragment fn figureGlimpse(v:Skin)->@location(0) vec4f {
     if torn(v) {discard;}
