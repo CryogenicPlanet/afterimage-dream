@@ -119,8 +119,20 @@ impl Frustum {
     }
 
     /// Which stand-in replaces detail of this radius (w) at this place.
-    fn stand_in(&self, at: Vec4) -> usize {
-        let depth = self.w_plane.dot(at.truncate().extend(1.)).max(0.01);
+    /// For mid-size props (radius <= 4.5 m), measure from the nearest point of
+    /// the bounds so close props never drop detail while you stand beside them.
+    fn stand_in(&self, at: Vec4, whole: Option<Bounds>) -> usize {
+        let depth = match whole.filter(|b| b.extent.max_element() <= 4.5) {
+            Some(mut b) => {
+                if self.bend.bend[2] != 0. {
+                    (b.center, b.extent) = self.bend.bounds(b.center, b.extent);
+                }
+                (self.w_plane.dot(b.center.extend(1.))
+                    - self.w_plane.truncate().abs().dot(b.extent))
+                .max(0.01)
+            }
+            None => self.w_plane.dot(at.truncate().extend(1.)).max(0.01),
+        };
         let pixels = self.focal_pixels * at.w / depth;
         usize::from(pixels < 42.) + usize::from(pixels < 15.)
     }
@@ -294,6 +306,18 @@ pub(super) struct Pieces {
     emissive: bool,
 }
 impl Pieces {
+    pub(super) fn is_rigid(&self) -> bool {
+        !self.local.is_empty()
+    }
+
+    pub(super) fn max_extent(&self) -> f32 {
+        if self.local.is_empty() {
+            return f32::INFINITY;
+        }
+        let whole = Bounds::enclosing(self.local.iter().copied());
+        whole.extent.max_element()
+    }
+
     fn stride(n: u32) -> u32 {
         // A long train may span several bays. Leave small props intact.
         if n >= 3 * 12_000 { 3 * 768 } else { n }
@@ -374,7 +398,7 @@ impl Span {
         let level = self
             .coarse
             .as_ref()
-            .map_or(0, |c| view.stand_in(c.at).min(c.levels.len()));
+            .map_or(0, |c| view.stand_in(c.at, c.whole).min(c.levels.len()));
         let (indices, bounds) = match &self.coarse {
             Some(c) if level > 0 => {
                 if self.indices.start > 0 {
@@ -739,37 +763,44 @@ impl Instances {
         let groups = self.groups.as_ref().unwrap();
         r.set_vertex_buffer(1, buffer.slice(..));
         let mut active: Option<bool> = None;
-        for index in 0..self.alpha_start {
-            if !self.draw_covered[index] {
-                continue;
-            }
-            let m = &meshes[&self.draws[index].0];
-            let mut bound = false;
-            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
-                groups.visible_instances_lod(index, view, f, |rows, solid| {
-                    if active != Some(solid) {
-                        r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
-                        active = Some(solid);
-                    }
-                    if !bound {
-                        r.set_vertex_buffer(0, m.v.slice(..));
-                        r.set_index_buffer(lod_buf.slice(..), *lod_fmt);
-                        bound = true;
-                    }
-                    r.draw_indexed(0..*lod_n, 0, rows);
-                });
-            } else {
-                groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
-                    if active != Some(solid) {
-                        r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
-                        active = Some(solid);
-                    }
-                    if !bound {
-                        m.bind(r);
-                        bound = true;
-                    }
-                    r.draw_indexed(indices, 0, rows);
-                });
+        // Seed depth with structural walls and floors first so Early-Z/Hi-Z
+        // rejects occluded rooms and distant props during the depth prepass.
+        for blocks_first in [true, false] {
+            for index in 0..self.alpha_start {
+                if !self.draw_covered[index] {
+                    continue;
+                }
+                if (self.draws[index].0 == Shape::Block) != blocks_first {
+                    continue;
+                }
+                let m = &meshes[&self.draws[index].0];
+                let mut bound = false;
+                if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+                    groups.visible_instances_lod(index, view, f, |rows, solid| {
+                        if active != Some(solid) {
+                            r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
+                            active = Some(solid);
+                        }
+                        if !bound {
+                            r.set_vertex_buffer(0, m.v.slice(..));
+                            r.set_index_buffer(lod_buf.slice(..), *lod_fmt);
+                            bound = true;
+                        }
+                        r.draw_indexed(0..*lod_n, 0, rows);
+                    });
+                } else {
+                    groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
+                        if active != Some(solid) {
+                            r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
+                            active = Some(solid);
+                        }
+                        if !bound {
+                            m.bind(r);
+                            bound = true;
+                        }
+                        r.draw_indexed(indices, 0, rows);
+                    });
+                }
             }
         }
     }
