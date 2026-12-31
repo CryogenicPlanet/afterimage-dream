@@ -119,6 +119,44 @@ pub fn capture(res: &Resources, seed: u32, dir: &Path, size: [u32; 2]) -> Result
     shot(&g, &mut r, dir, "dragon")?;
     drop(g);
     memory(&mut r, seed, dir)?;
+    #[cfg(feature = "ui-checks")]
+    if size == [1280, 800] {
+        check_window_contrast(&mut r)?;
+    }
+    Ok(())
+}
+
+// Check the actual material and filtered skyline together. Sampling the
+// encoded atlas as colour washes out the shaded pane in Ada's archive.
+#[cfg(feature = "ui-checks")]
+fn check_window_contrast(r: &mut Renderer) -> Result<()> {
+    let g = Still::new(
+        Some("-0.914,1.63,2.687"),
+        Some("-1.745,1.587,2.131"),
+        Some("3.73"),
+        None,
+        Some("Mira/Ada"),
+        None,
+        None,
+    )?
+    .mastery(Some("2"))?
+    .simulate(1737325, false)?;
+    let frame = r.readback(g.view(), false)?;
+    // Average green over two panes to tolerate snow, dithering and MSAA.
+    let pane = |left: u32| {
+        let mut sum = 0u32;
+        for y in 385..413 {
+            for x in left..left + 20 {
+                sum += u32::from(frame.get_pixel(x, y)[1]);
+            }
+        }
+        sum / (20 * 28)
+    };
+    let (shaded, lit) = (pane(385), pane(452));
+    ensure!(
+        shaded + 58 < lit,
+        "Lost skyline contrast in Ada's windows (shaded {shaded}, lit {lit})"
+    );
     Ok(())
 }
 

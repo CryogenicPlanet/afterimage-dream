@@ -50,6 +50,14 @@ fn polar_ribbons(d:vec3f)->vec3f {
     return col*smoothstep(.02,.14,d.y)*(1.-smoothstep(.73,.96,d.y));
 }
 
+// Undo the UNORM bias on slope and albedo. Clear sky contributes zero
+// RGB, so only the terrain fraction of a filtered texel carries the bias.
+// Keep RGB weighted by coverage for reflections and silhouette lighting.
+fn ridge_sample(site:vec2f)->vec4f {
+    let raw=textureSampleLevel(sky_map,tiles,site,0.);
+    return vec4f((raw.xy-.5*(1.-raw.w))*vec2f(2.,4.),raw.zw);
+}
+
 // The atlas stores lateral slope, signed albedo and depth. Probe the
 // neighbouring shoulder toward the light for sheltered snow and mist.
 fn ridge_light(d:vec3f,site:vec2f,rock:vec3f,twilight:f32,solar:f32,lower:vec3f)->vec3f {
@@ -57,7 +65,7 @@ fn ridge_light(d:vec3f,site:vec2f,rock:vec3f,twilight:f32,solar:f32,lower:vec3f)
     let across=dot(vec2f(-d.z,d.x),f.moon.xz);
     let along=dot(d.xz,f.moon.xz);
     let offset=vec2f(.006*across,min(.499-site.y,.004+.047*f.moon.y));
-    let shoulder=textureSampleLevel(sky_map,tiles,site+offset,0.);
+    let shoulder=ridge_sample(site+offset);
     let sun=saturate(f.moon.w*55.);
     let shadow=sun*smoothstep(.027,.175,rock.z*(1.-shoulder.w)-shoulder.z);
     let key=saturate(.14+.81*f.moon.y+1.21*rock.x*across-.46*along);
@@ -161,7 +169,7 @@ fn dome(d:vec3f)->vec3f {
     let bearing=atan2(d.x,select(-d.z,1.,abs(d.y)>=1.))*.159154943+.5;
     let relief=f.sky_tint.w;
     let site=vec2f(bearing+f.clouds.z,clamp(d.y/max(.032,relief)+.10,.001,.499));
-    let ridge=textureSampleLevel(sky_map,tiles,site,0.);
+    let ridge=ridge_sample(site);
     let ridges=smoothstep(0.,.04,relief);
     let ridge_mask=mix(smoothstep(-.12,.004,d.y),ridge.w,ridges);
 
@@ -181,8 +189,7 @@ fn dome(d:vec3f)->vec3f {
     var col=lower*(.27+day*.32);
     if ridge_mask<1. && ridges>0. {
         // Uncover the terrain data at bilinearly filtered silhouette texels.
-        let packed=ridge.rgb/max(.001,1.-ridge.w);
-        let rock=vec3f(packed.x*2.-1.,packed.y*4.-2.,packed.z);
+        let rock=ridge.rgb/max(.001,1.-ridge.w);
         col=mix(col,ridge_light(d,site,rock,twilight,solar,lower),ridges);
     }
     if ridge_mask>0. {

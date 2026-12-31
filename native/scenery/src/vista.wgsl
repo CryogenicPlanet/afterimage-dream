@@ -177,7 +177,7 @@ fn office(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
     }
     let az=atan2(r.x,-r.z)*.159154943+.5+f.clouds.z;
     let height=clamp((elevation/max(.032,f.sky_tint.w)+.32)/1.48,.001,.499);
-    let ridge=textureSampleLevel(sky_map,tiles,vec2f(az,height),0.);
+    let ridge=ridge_sample(vec2f(az,height));
     let sky=mix(vec3f(.19,.054,.135),vec3f(.52,.72,.96),f.air.x);
     let flat=smoothstep(-.024,.023,elevation);
     let open=mix(flat,ridge.a,smoothstep(0.,.034,f.sky_tint.w));
