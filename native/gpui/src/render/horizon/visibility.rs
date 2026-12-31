@@ -147,6 +147,45 @@ impl Strip {
             draw(span, far);
         }
     }
+
+    pub(super) fn visible_in(
+        &self,
+        view: &super::venue::Frustum,
+        moving: bool,
+        detail: Option<Vec4>,
+        mut draw: impl FnMut(Range<u32>, bool),
+    ) {
+        if self.tiles.is_empty() {
+            draw(self.whole.clone(), false);
+            return;
+        }
+        let _ = moving;
+        let mut visible: Option<(Range<u32>, bool)> = None;
+        for tile in &self.tiles {
+            let b = super::venue::Bounds {
+                center: tile.center,
+                extent: tile.extent,
+            };
+            let lod = if view.sees_horizon(b) {
+                tile.visible_lod(&view.planes, view.bend, detail)
+            } else {
+                None
+            };
+            if let Some((span, far)) = &mut visible
+                && lod == Some(*far)
+            {
+                span.end = tile.span.end;
+                continue;
+            }
+            if let Some((span, far)) = visible.take() {
+                draw(span, far);
+            }
+            visible = lod.map(|far| (tile.span.clone(), far));
+        }
+        if let Some((span, far)) = visible {
+            draw(span, far);
+        }
+    }
 }
 
 #[cfg(test)]
