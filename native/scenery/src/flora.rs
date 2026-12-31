@@ -10,6 +10,9 @@ use crate::{Asset, model::*};
 
 const PETAL: Finish = surface("petal", 0xffffff, 56, 0);
 const LEAF: Finish = surface("leaf", 0xffffff, 57, 0);
+const GRASS: Finish = surface("blade", 0xffffff, 58, 0);
+const LAVENDER: Finish = surface("petal", 0x7d6cb4, 58, 0);
+const GREY_LEAF: Finish = surface("leaf", 0x6f8468, 57, 0);
 const STAMEN: Finish = surface("pollen", 0xffffff, 63, 0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -28,8 +31,16 @@ pub enum Flora {
     Eucalyptus,
     Fern,
     Ivy,
+    /// A tuft on the plane Y=0: lawn (0), arching sedge (1), in seed (2).
+    Grass(u8),
+    /// A clump of flower spikes on the plane Y=0.
+    Lavender,
+    /// A flower cluster hanging one unit down from the origin.
+    Wisteria,
     /// One petal that has dropped. Rests on the plane Y=0.
     Fallen(u8),
+    /// A curled dead leaf. Rests on the plane Y=0.
+    DryLeaf(u8),
 }
 
 /// The meridian of a petal, in radius and height about the flower's axis.
@@ -278,6 +289,7 @@ fn ranunculus(m: &mut Model, stage: u8, level: usize) {
 /// A leaf blade. `outline` gives the half-width in units of `half` at each
 /// station, and odd rows are drawn in by `teeth` to serrate the margin.
 struct Blade {
+    finish: Finish,
     base: V,
     along: V,
     up: V,
@@ -300,7 +312,7 @@ impl Blade {
         } else {
             self.droop
         };
-        m.grid(LEAF, w, h, false, |u, t| {
+        m.grid(self.finish, w, h, false, |u, t| {
             let s = 2. * u - 1.;
             let row = (t * h as f32).round() as usize;
             let nick = if row % 2 == 1 && s.abs() > 0.99 {
@@ -347,6 +359,7 @@ fn rose_leaf(m: &mut Model, level: usize) {
             if side == 0. { 1. } else { 0.62 },
         );
         Blade {
+            finish: LEAF,
             base: spine(t),
             along: along.normalize(),
             up: V::Y,
@@ -383,6 +396,7 @@ fn eucalyptus(m: &mut Model, level: usize) {
             let turn = i as f32 * 1.35 + rng.span(-0.2, 0.2);
             let across = v(turn.cos(), turn.sin(), 0.) * side;
             Blade {
+                finish: LEAF,
                 base: spine(t),
                 along: (across + V::Z * rng.span(0.3, 0.8)).normalize(),
                 up: v(-turn.sin(), turn.cos(), 0.3).normalize(),
@@ -411,6 +425,7 @@ fn fern(m: &mut Model, level: usize) {
         let taper = (1. - t).powf(0.75) * (0.55 + 1.6 * t).min(1.);
         for side in [-1., 1.] {
             Blade {
+                finish: LEAF,
                 base: spine(t),
                 along: v(side, rng.span(0., 0.2), 0.38 + 0.4 * t).normalize(),
                 up: V::Y,
@@ -444,6 +459,7 @@ fn ivy(m: &mut Model, level: usize) {
             m.rod(LEAF, spine(t), base, 0.006, 0.006, 3);
         }
         Blade {
+            finish: LEAF,
             base,
             along: v(side * rng.span(0.5, 1.2), rng.span(-0.7, 0.1), 0.7).normalize(),
             up: v(side * 0.2, 1., rng.span(-0.1, 0.5)).normalize(),
@@ -526,6 +542,7 @@ fn calyx(m: &mut Model, level: usize) {
     for i in 0..5 {
         let d = radial(i as f32 * TAU / 5. + rng.span(-0.1, 0.1));
         Blade {
+            finish: LEAF,
             base: d * 0.06 - V::Y * 0.01,
             along: (d + V::Y * rng.span(-0.35, 0.12)).normalize(),
             up: V::Y,
@@ -541,6 +558,180 @@ fn calyx(m: &mut Model, level: usize) {
             (1. - t).powf(0.7) * (0.6 + 2. * t).min(1.)
         });
     }
+}
+
+fn grass(m: &mut Model, seed: u8, level: usize) {
+    let mut rng = Random::new(seed as u32 * 43 + 8);
+    let (count, tall, arch) = [(30, 0.62, 0.8), (22, 1., 1.75), (20, 0.8, 1.)][seed as usize % 3];
+    for i in 0..count {
+        let a = i as f32 * 2.39996 + rng.span(-0.4, 0.4);
+        let reach = (i as f32 / count as f32).sqrt();
+        let foot = radial(a) * (0.2 * reach + rng.span(0., 0.03));
+        let out = radial(a + rng.span(-0.7, 0.7));
+        let side = V::Y.cross(out);
+        let h = tall * rng.span(0.55, 1.1) * (1. - 0.3 * reach);
+        let bend = arch * rng.span(0.35, 1.) * (0.35 + 0.65 * reach);
+        let wide = rng.span(0.013, 0.024) * [1., 1.7, 3.2][level];
+        let twist = rng.span(-0.5, 0.5);
+        if (level == 1 && i % 2 == 1) || (level == 2 && i % 3 != 0) {
+            continue;
+        }
+        // An arc of constant length, so a long blade falls instead of growing.
+        let spine = |t: f32| {
+            let b = bend * t;
+            let k = h / bend;
+            foot + out * (k * (1. - b.cos())) + V::Y * (k * b.sin())
+        };
+        let (w, rows) = [(2, 6), (1, 3), (1, 1)][level];
+        m.grid(GRASS, w, rows, false, |u, t| {
+            let s = 2. * u - 1.;
+            let across = side * (twist * t).cos() + out * (twist * t).sin();
+            let width = wide * (1. - t * t * 0.96) * (0.6 + 1.6 * t).min(1.);
+            spine(t) + across * (s * width) - out * (0.5 * width * (1. - s.abs()))
+        });
+        if seed % 3 == 2 && i % 4 == 0 && level < 2 {
+            let tip = spine(1.);
+            m.rod(GRASS, tip, tip + V::Y * 0.2, 0.004, 0.003, 3);
+            m.oval(STAMEN, tip + V::Y * 0.22, v(0.011, 0.07, 0.011), 4);
+        }
+    }
+}
+
+fn lavender(m: &mut Model, level: usize) {
+    let mut rng = Random::new(57);
+    for i in 0..15 {
+        let a = i as f32 * 2.39996;
+        let k = ((i as f32 + 0.5) / 15.).sqrt();
+        let out = radial(a);
+        let h = rng.span(0.6, 1.) * (1. - 0.18 * k);
+        let sway = rng.span(-0.1, 0.1);
+        let side = V::Y.cross(out);
+        let stalk =
+            |t: f32| out * (0.09 * k + 0.4 * k * t * t) + side * (sway * t * t) + V::Y * (h * t);
+        if level == 2 && i % 2 == 1 {
+            continue;
+        }
+        m.tube(GREY_LEAF, [4, 3, 3][level], [4, 2, 1][level], |t| {
+            (stalk(t), 0.007 - 0.003 * t)
+        });
+        if level > 0 {
+            let whorls = [3, 1][level - 1];
+            for j in 0..whorls {
+                let t = mix(0.7, 1., (j as f32 + 0.5) / whorls as f32);
+                m.oval(
+                    LAVENDER,
+                    stalk(t),
+                    v(0.026, 0.15 * h / whorls as f32, 0.026),
+                    4,
+                );
+            }
+        } else {
+            // Florets open unevenly up a tight spike, over dark sepals.
+            m.oval(LAVENDER, stalk(0.85), v(0.013, 0.15 * h, 0.013), 5);
+            for j in 0..26 {
+                let u = (j as f32 + rng.unit()) / 26.;
+                let t = 0.68 + 0.34 * u;
+                let d = radial(j as f32 * 2.39996 + a);
+                let r = 0.02 * (1.2 - 0.75 * u) * rng.span(0.75, 1.25);
+                let lift = (d + V::Y * rng.span(0.3, 1.2)).normalize();
+                m.oval(LAVENDER, stalk(t) + lift * r, v(0.0095, 0.014, 0.0095), 3);
+            }
+        }
+        // Narrow grey leaves crowd the woody base.
+        if level < 2 {
+            for q in 0..3 {
+                let d = radial(a + 2.1 * q as f32 + 0.6);
+                Blade {
+                    finish: GREY_LEAF,
+                    base: stalk(0.08 + 0.1 * q as f32),
+                    along: (d + V::Y * rng.span(0.6, 1.4)).normalize(),
+                    up: (V::Y - d * 0.4).normalize(),
+                    length: rng.span(0.2, 0.34),
+                    half: 0.016,
+                    fold: 0.3,
+                    droop: rng.span(0.1, 0.8),
+                    twist: 0.,
+                    teeth: 0.,
+                    phase: 0.,
+                }
+                .draw(m, 2, [4, 1][level], |t| (1. - t).sqrt() * (t * 8.).min(1.));
+            }
+        }
+    }
+}
+
+// Pea flowers open from the top down, so the tip is still in tight bud.
+fn wisteria(m: &mut Model, level: usize) {
+    let mut rng = Random::new(101);
+    let spine = |t: f32| v(0.05 * (t * 4.).sin(), -t, 0.03 * (t * 5.).cos() - 0.03);
+    m.tube(LEAF, 3, [8, 3, 1][level], |t| (spine(t), 0.008 - 0.005 * t));
+    let count = [84, 40, 14][level];
+    for i in 0..count {
+        let t = (i as f32 + 0.6) / count as f32;
+        let open = (1.15 - t).min(1.);
+        let d = radial(i as f32 * 2.39996 + rng.span(-0.3, 0.3));
+        let reach = (0.05 + 0.12 * open) * rng.span(0.8, 1.15);
+        let at = spine(t * 0.98) + d * reach - V::Y * 0.02;
+        let size = (0.022 + 0.05 * open) * rng.span(0.85, 1.2) * [1., 1.35, 2.3][level];
+        let side = V::Y.cross(d);
+        if level == 0 && i % 2 == 0 {
+            m.rod(LEAF, spine(t * 0.98), at, 0.003, 0.002, 3);
+        }
+        // The banner stands up behind a folded keel.
+        let steps = [4, 2, 1][level];
+        m.mapped(PETAL, steps, [3, 1, 1][level], false, |u, w| {
+            let s = across(u);
+            let y = lip(s, w, 0.05);
+            let back = d * (0.35 * y * y - 0.3 * s * s * y);
+            let p = side * (s * (0.35 + 0.5 * y)) + V::Y * (y * 1.1 - 0.35) + back;
+            (at + p * size, [0.5 + 0.5 * s, 0.25 + 0.75 * w * open])
+        });
+        if level < 2 {
+            m.mapped(PETAL, 2, [2, 1][level], false, |u, w| {
+                let s = 2. * u - 1.;
+                let p = d * (0.2 + 0.85 * w) + side * (s * 0.34 * (1. - 0.6 * w));
+                let p = p + V::Y * (0.32 * s * s - 0.25 - 0.2 * w);
+                (at + p * size, [u, 0.55 + 0.45 * w])
+            });
+        }
+    }
+}
+
+/// Move a sheet down until it rests on its lowest points.
+fn settle(
+    m: &mut Model,
+    finish: Finish,
+    w: usize,
+    h: usize,
+    shape: impl Fn(f32, f32) -> (V, [f32; 2]),
+) {
+    let mut low = f32::INFINITY;
+    for i in 0..=8 {
+        for j in 0..=8 {
+            low = low.min(shape(i as f32 / 8., j as f32 / 8.).0.y);
+        }
+    }
+    m.mapped(finish, w, h, false, |u, t| {
+        let (p, uv) = shape(u, t);
+        (p - V::Y * low, uv)
+    });
+}
+
+fn dry_leaf(m: &mut Model, seed: u8, level: usize) {
+    let mut rng = Random::new(seed as u32 * 23 + 6);
+    let (curl, fold) = (rng.span(0.7, 2.1), rng.span(0.3, 1.1));
+    let (twist, phase) = (rng.span(-0.8, 0.8), rng.span(0., TAU));
+    let (w, h) = [(6, 12), (4, 5), (2, 2)][level];
+    settle(m, LEAF, w, h, |u, t| {
+        let s = 2. * u - 1.;
+        let a = curl * (t - 0.4);
+        let x = s * 0.42 * ovate(t);
+        let rise = x.abs() * fold + 0.05 * (t * 11. + phase + 3. * s).sin() * s * s;
+        let (ts, tc) = (twist * (t - 0.4)).sin_cos();
+        let p = V::X * (x * tc) + V::Y * (x * ts + rise);
+        let spine = V::Z * (a.sin() / curl * 2.) + V::Y * ((1. - a.cos()) / curl * 2.);
+        (p + spine, [u, t])
+    });
 }
 
 fn fallen(m: &mut Model, seed: u8, level: usize) {
@@ -559,19 +750,9 @@ fn fallen(m: &mut Model, seed: u8, level: usize) {
             z,
         )
     };
-    // It settles on its lowest points.
-    let mut low = f32::INFINITY;
-    for i in 0..=8 {
-        for j in 0..=8 {
-            low = low.min(shape(i as f32 / 8., j as f32 / 8.).y);
-        }
-    }
     let (w, h) = [(8, 8), (4, 4), (2, 2)][level];
-    m.mapped(PETAL, w, h, false, |u, t| {
-        (
-            shape(u, t) - V::Y * low,
-            [0.5 + 0.5 * across(u), 0.35 + 0.65 * t],
-        )
+    settle(m, PETAL, w, h, |u, t| {
+        (shape(u, t), [0.5 + 0.5 * across(u), 0.35 + 0.65 * t])
     });
 }
 
@@ -598,7 +779,11 @@ impl Flora {
             Self::Eucalyptus => eucalyptus(m, level),
             Self::Fern => fern(m, level),
             Self::Ivy => ivy(m, level),
+            Self::Grass(seed) => grass(m, seed, level),
+            Self::Lavender => lavender(m, level),
+            Self::Wisteria => wisteria(m, level),
             Self::Fallen(seed) => fallen(m, seed, level),
+            Self::DryLeaf(seed) => dry_leaf(m, seed, level),
         }
     }
 }
@@ -617,7 +802,11 @@ mod tests {
             Flora::Eucalyptus,
             Flora::Fern,
             Flora::Ivy,
+            Flora::Lavender,
+            Flora::Wisteria,
         ];
+        kinds.extend((0..3).map(Flora::Grass));
+        kinds.extend((0..4).map(Flora::DryLeaf));
         kinds.extend((0..4).map(Flora::Rose));
         kinds.extend((0..3).map(Flora::Peony));
         kinds.extend((0..2).map(Flora::Ranunculus));
@@ -634,8 +823,8 @@ mod tests {
                     let [p, n] = [v.position, v.normal].map(V::from_array);
                     assert!(p.is_finite() && p.length() < 2.1, "{kind:?}: {p}");
                     assert!((n.length() - 1.).abs() < 1e-3, "{kind:?}: {n}");
-                    if matches!(kind, Flora::Fallen(_)) {
-                        assert!(p.y > -0.02, "a dropped petal lies on its surface");
+                    if matches!(kind, Flora::Fallen(_) | Flora::DryLeaf(_)) {
+                        assert!(p.y > -0.02, "a dropped {kind:?} lies on its surface");
                     }
                 }
             }

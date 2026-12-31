@@ -724,6 +724,20 @@ impl Mesh {
             | Shape::Moving(_, _, alpha) => {
                 let asset = batch.source(key).expect("missing batch mesh");
                 s.append(&asset, alpha);
+                // Each entry gives the size of the relief that a far mesh drops.
+                if let Shape::Recipe(kind, seed, g, _) = key
+                    && let Some(feature) = match kind {
+                        "planter" => Some(0.15),
+                        "railing" | "lantern" => Some(0.085),
+                        "pergola" => Some(0.12),
+                        _ => None,
+                    }
+                {
+                    let far = dream_scenery::Detail::Far;
+                    let far = dream_scenery::build(kind, seed, f32::from_bits(g), far);
+                    s.stand_in(&far.expect("recipe already built"), alpha);
+                    s.feature = feature;
+                }
             }
         }
         s

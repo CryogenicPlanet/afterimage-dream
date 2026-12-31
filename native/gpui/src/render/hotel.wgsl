@@ -1333,12 +1333,14 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
                 let turn=saturate(.42+.58*dot(n,to_lamp));
                 sheen+=coat.pigment*lamp.rgb*(coat.soft*f.weather.x*air*turn*turn*(1.-.68*lamp.w));
             }
-        }else if !optical && (id==13u || id==14u) {
-            let living=living_surface(id,v,n,base,outside);
+        }else if !optical && garden_finish(id) {
+            let living=garden_surface(id,v,n,base,outside);
             base=living.pigment;
             n=living.normal;
             surface.params.x=living.rough;
+            surface.params.y=living.metal;
             sheen=living.through;
+            surface.tint.a*=living.cover;
         }else if !optical {base=surface_tint(id,v.local,v.uv,base);}
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
     }
@@ -1346,7 +1348,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
         let powder=driftCover(v.p,pixel,0.,f.weather.y);
         base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
     }
-    let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,v.tint.a);
+    let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,surface.tint.a);
     if style>=100u {
         let view=normalize(f.eye_time.xyz-v.p);
         let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);

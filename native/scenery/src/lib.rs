@@ -11,11 +11,13 @@ mod fixtures;
 mod flora;
 mod furniture;
 mod garden;
+pub mod ironwork;
 mod joinery;
 pub mod line;
 mod model;
 pub mod mount;
 pub mod piano;
+mod pottery;
 mod studio_props;
 mod textiles;
 mod travel;
@@ -104,6 +106,10 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
         "tree" => garden::tree(&mut m, seed, f),
         "car" => coach::vehicle(&mut m, seed, f),
         "tank" => crawler::tank(&mut m, seed, f),
+        "planter" => pottery::planter(&mut m, seed, f),
+        "railing" => ironwork::railing(&mut m),
+        "lantern" => ironwork::lantern(&mut m),
+        "pergola" => ironwork::pergola(&mut m),
         "waterfall" => water::cascade(&mut m, seed, f, gravity),
         "fountain" => water::fountain(&mut m, seed, f, gravity),
         "rug" | "runner" => textiles::carpet(&mut m, f, seed, kind == "runner"),
@@ -181,6 +187,10 @@ pub fn material_id(name: &str) -> u32 {
         "coach glass" => 42,
         "fresnel lens" => 43,
         "brocade" => 44,
+        "weathered" => 46,
+        "earth" => 47,
+        "blade" => 48,
+        "wrought" => 49,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,
