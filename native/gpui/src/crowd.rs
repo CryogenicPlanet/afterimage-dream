@@ -979,6 +979,7 @@ impl Game {
                     || !b.route.is_empty()
                     || self.at_chat(j)
                     || self.director.owns(j)
+                    || (self.mood.dark && self.director.waiting_in_dark(j, now))
                     || self.set.working(j)
                     || b.directed > now
                     || b.follow.is_some()

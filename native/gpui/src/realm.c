@@ -221,8 +221,16 @@ int dream_eval(const char *script, size_t length, char *out, size_t capacity,
         // A busy GPU driver or a background compilation can deschedule the
         // game for a frame. Charge the rule for CPU time on this thread
         // and retain a separate wall-clock ceiling for stalled executions.
+#ifdef __APPLE__
         deadline.elapsed = monotonic_ns() + 100000000ull;
         deadline.work = thread_cpu_ns() + 20000000ull;
+#else
+        // Non-Apple x86_64/arm64 hosts span wider single-thread IPC and
+        // multi-core turbo variance; keep edits strictly bounded while giving
+        // complex built-in drape/motion scripts reliable headroom.
+        deadline.elapsed = monotonic_ns() + 200000000ull;
+        deadline.work = thread_cpu_ns() + 60000000ull;
+#endif
         JS_SetInterruptHandler(rt, interrupt, &deadline);
         JS_SetContextOpaque(ctx, &ml);
         JSValue result = run(ctx, script, length, library, library_len,

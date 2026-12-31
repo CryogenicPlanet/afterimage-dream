@@ -854,11 +854,13 @@ pub fn launch(config: Launch) -> Result<()> {
     let smoke = config.smoke.is_some();
     let result = Rc::new(RefCell::new(None::<Result<()>>));
     let output = result.clone();
-    let mut app = gpui_platform::application().with_quit_mode(gpui::QuitMode::LastWindowClosed);
+    let app = gpui_platform::application().with_quit_mode(gpui::QuitMode::LastWindowClosed);
     #[cfg(target_os = "macos")]
-    if smoke {
-        app = app.with_windowing(gpui::WindowingRequest::Headless);
-    }
+    let app = if smoke {
+        app.with_windowing(gpui::WindowingRequest::Headless)
+    } else {
+        app
+    };
     app.run(move |cx: &mut App| {
         let bounds = Bounds::centered(
             None,

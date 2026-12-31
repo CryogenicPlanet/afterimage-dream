@@ -51,6 +51,13 @@ if [[ "$host_os" == Linux ]]; then
     echo "A C++17 compiler (g++ or clang++) is required on Linux." >&2
     exit 1
   fi
+  if [[ -z "${BLOOD_CC:-}" ]] && ! command -v clang >/dev/null 2>&1; then
+    echo "Clang 16+ and lld are required on Linux by Blood 0.0.25 (or set BLOOD_CC=/path/to/clang)." >&2
+    echo "Ubuntu/Debian: sudo apt-get install -y clang lld" >&2
+    echo "Fedora:        sudo dnf install -y clang lld" >&2
+    echo "Arch:          sudo pacman -S --needed clang lld" >&2
+    exit 1
+  fi
   if command -v pkg-config >/dev/null 2>&1; then
     missing_pkgs=()
     for pkg in alsa xkbcommon vulkan wayland-client xcb; do
@@ -138,7 +145,9 @@ cmake -S "$out/jolt" -B "$out/jolt/build" -G "$cmake_gen" -DCMAKE_BUILD_TYPE=Rel
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DINTERPROCEDURAL_OPTIMIZATION=OFF \
   -DGENERATE_DEBUG_SYMBOLS=OFF -DDEBUG_RENDERER_IN_DEBUG_AND_RELEASE=OFF \
   -DPROFILER_IN_DEBUG_AND_RELEASE=OFF -DENABLE_ALL_WARNINGS=OFF \
-  -DENABLE_INSTALL=OFF -DJPH_USE_MTL=OFF -DJPH_USE_VK=OFF -DJPH_USE_DX12=OFF
+  -DENABLE_INSTALL=OFF -DJPH_USE_MTL=OFF -DJPH_USE_VK=OFF -DJPH_USE_DX12=OFF \
+  -DUSE_SSE4_1=OFF -DUSE_SSE4_2=OFF -DUSE_AVX=OFF -DUSE_AVX2=OFF \
+  -DUSE_F16C=OFF -DUSE_LZCNT=OFF -DUSE_TZCNT=OFF -DUSE_FMADD=OFF
 cmake --build "$out/jolt/build" --target Jolt Navigation --parallel "$jobs"
 
 printf 'Native ABI ready in %s (%s, generator=%s, jobs=%s)\n' "$out" "$host_os" "$cmake_gen" "$jobs"

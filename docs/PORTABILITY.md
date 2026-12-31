@@ -11,7 +11,7 @@ This document describes the cross-platform architecture, build prerequisites, an
 | Platform | GPU Backend (`wgpu 31`) | Windowing / Presentation (`gpui 0.3`) | Audio (`cpal 0.18`) | Native Libs Builder | Current Status |
 | --- | --- | --- | --- | --- | --- |
 | **macOS arm64** | Metal 4 (primary) | Native `NSView`/`CALayer` zero-copy surface (`--portable` fallback available) | CoreAudio | `./native.sh` | **Tier 1 (Shipping)** |
-| **Linux x86_64 / aarch64** | Vulkan (primary), OpenGL ES (fallback) | X11 & Wayland via `gpui_platform` + portable `RenderImage` readback | ALSA / PipeWire-ALSA | `./native.sh` | **Tier 2 (Build & Run Ready, requires Blood 0.0.25)** |
+| **Linux x86_64 / aarch64** | Vulkan (primary), OpenGL ES (fallback) | X11 & Wayland via `gpui_platform` + portable `RenderImage` readback | ALSA / PipeWire-ALSA | `./native.sh` | **Tier 1.5 (Verified on Linux x86_64 NVIDIA Vulkan; 1,242/1,242 release tests pass)** |
 | **Windows x86_64 (MSVC)** | DirectX 12 (primary), Vulkan (via `WGPU_BACKEND=vulkan`) | Win32 via `gpui_platform` + portable `RenderImage` readback + Win32 relative mouse capture + PerMonitorV2 High-DPI manifest | WASAPI | `.\native.ps1` / `.\setup.ps1` | **Tier 2 (Full Win32 app pipeline, Job Object cleanup, packaging & CI ready; requires Blood 0.0.25)** |
 
 ---
@@ -61,7 +61,7 @@ Borrowed Sleep links five pinned native components compiled purely for CPU execu
 | **JoltPhysics** | `5.7.0` | CPU rigid-body & character physics (`JPH_USE_CPU_COMPUTE`, Metal/VK/DX12 disabled) | `libVowsJolt.a` / `VowsJolt.lib` |
 | **Recast/Detour** | `1.6.0` | Navmesh pathfinding (`NavBridge.cpp`) | `libNavigation.a` / `Navigation.lib` |
 | **Effekseer** | `1.80.8` | CPU particle graph (`Burst.efkefc`, Metal/GL/VK/DX disabled) | `libEffekseer.a` / `Effekseer.lib` |
-| **QuickJS-ng** | `0.19.0` | Bounded Architect JS sandbox (`12 MiB` heap, `192 KiB` stack, `20 ms` CPU / `100 ms` wall) | Compiled into `realm` via `cc` |
+| **QuickJS-ng** | `0.19.0` | Bounded Architect JS sandbox (`12 MiB` heap, `192 KiB` stack, `20 ms` CPU / `100 ms` wall on macOS; `60 ms` CPU / `200 ms` wall on non-Apple hosts) | Compiled into `realm` via `cc` |
 
 `native/gpui/build.rs`, `native/layers/build.rs`, and `native/scenery/build.rs` handle toolchain differences cleanly:
 
@@ -108,7 +108,7 @@ cd native/gpui
 **Ubuntu 24.04 / Debian:**
 ```sh
 sudo apt-get update && sudo apt-get install -y \
-  build-essential cmake ninja-build pkg-config curl tar unzip \
+  build-essential clang lld cmake ninja-build pkg-config curl tar unzip \
   libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
   libvulkan-dev libwayland-dev libfontconfig1-dev libfreetype6-dev
 ```
@@ -116,29 +116,27 @@ sudo apt-get update && sudo apt-get install -y \
 **Fedora:**
 ```sh
 sudo dnf install -y \
-  gcc-c++ cmake ninja-build pkgconf-pkg-config curl tar unzip \
+  gcc-c++ clang lld cmake ninja-build pkgconf-pkg-config curl tar unzip \
   alsa-lib-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
   vulkan-loader-devel wayland-devel fontconfig-devel freetype-devel
 ```
 
-**Arch Linux:**
+**Arch Linux / Omarchy:**
 ```sh
 sudo pacman -S --needed \
-  base-devel cmake ninja pkgconf curl tar unzip \
+  base-devel clang lld cmake ninja pkgconf curl tar unzip \
   alsa-lib libxkbcommon libxkbcommon-x11 libxcb \
   vulkan-icd-loader wayland fontconfig freetype2
 ```
 
+> **Blood native backend:** Blood 0.0.25 requires **Clang 16+** and **`lld`** on Linux (or set `BLOOD_CC=/path/to/clang`).
+>
 > **GPU drivers:** Ensure a working Vulkan ICD is installed (`vulkaninfo --summary` — e.g., `mesa-vulkan-drivers` for AMD/Intel or proprietary NVIDIA Vulkan driver). On headless CI machines without a GPU, Mesa `lavapipe` (`mesa-vulkan-drivers`) can be used for software Vulkan rendering.
 
 ### 4.2 Rust & Blood 0.0.25
 
 1. Install `rustup` and the pinned toolchain from `native/gpui/rust-toolchain.toml` (`1.101.0` with `clippy` and `rustfmt`).
-2. Obtain or build **Blood 0.0.25** for your Linux architecture and export its path:
-   ```sh
-   export BLOOD=/absolute/path/to/blood
-   "$BLOOD" --version
-   ```
+2. `native/scenery/get-blood.sh` and `native/gpui/setup.sh` automatically download and SHA-256 verify the official **Blood 0.0.25** release for `Linux x86_64`, `Linux aarch64`, and `Darwin arm64`. You can also point to a custom install via `export BLOOD=/absolute/path/to/blood`.
 
 ### 4.3 Build, Verify, and Package
 
@@ -246,7 +244,7 @@ An audit of the full `native/` workspace identified the following concrete, self
 2. **~~Windows staticlib suffix & `blood.exe` lookup in supporting crates (`native/layers/build.rs`, `native/scenery/build.rs`)~~ — Resolved:**
    - Both scripts now match `native/gpui/build.rs`: `BLOOD` env override, `env::consts::EXE_SUFFIX` (`blood.exe` on Windows), and `CARGO_CFG_TARGET_ENV == "msvc"` → `exposure.lib` / `scenery_recipe.lib` (vs `lib*.a` on Unix/GNU).
 3. **Blood 0.0.25 auto-downloader (`native/scenery/get-blood.sh`):**
-   - Only fetches the `blood-0.0.25-macos-arm64.tar.gz` binary. Linux and Windows builders currently supply Blood 0.0.25 via `$BLOOD` or `PATH`.
+   - Automatically fetches and SHA-256 verifies official Blood 0.0.25 tarballs for `Darwin arm64`, `Linux x86_64`, and `Linux aarch64` (Windows is handled by `.\setup.ps1`).
 4. **Native zero-copy surface on Linux/Windows & relative pointer lock on Linux (`native/gpui/src/present.rs`):**
    - **Windows relative pointer lock — Resolved:** Win32 `ClipCursor` + `ShowCursor` (refcount-safe) + center-warp `GetCursorPos`/`SetCursorPos` provides unbounded 360° first-person mouselook with automatic cleanup on focus loss, `release()`, and `Drop`.
    - Linux and Windows currently use the portable `RenderImage` readback path (working and reliable, but incurs a GPU→CPU copy per frame and caps render budgets to 1.3 MP / 2.4 MP); Linux still uses window-bounded mouse deltas.

@@ -18,6 +18,13 @@ if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1
 fi
 
 if [[ "$host_os" == Linux ]]; then
+  if [[ -z "${BLOOD_CC:-}" ]] && ! command -v clang >/dev/null 2>&1; then
+    echo "Clang 16+ and lld are required on Linux by the Blood 0.0.25 native backend." >&2
+    echo "Ubuntu/Debian: sudo apt-get install -y clang lld" >&2
+    echo "Fedora:        sudo dnf install -y clang lld" >&2
+    echo "Arch:          sudo pacman -S --needed clang lld" >&2
+    exit 1
+  fi
   if ! command -v pkg-config >/dev/null 2>&1; then
     echo "pkg-config is required on Linux." >&2
     exit 1
@@ -30,9 +37,9 @@ if [[ "$host_os" == Linux ]]; then
   done
   if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
     echo "Missing Linux development libraries: ${missing_pkgs[*]}" >&2
-    echo "Ubuntu/Debian: sudo apt-get install -y build-essential cmake ninja-build pkg-config libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev libwayland-dev libfontconfig1-dev libfreetype6-dev" >&2
-    echo "Fedora:        sudo dnf install -y gcc-c++ cmake ninja-build pkgconf-pkg-config alsa-lib-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel vulkan-loader-devel wayland-devel fontconfig-devel freetype-devel" >&2
-    echo "Arch:          sudo pacman -S --needed base-devel cmake ninja pkgconf alsa-lib libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader wayland fontconfig freetype2" >&2
+    echo "Ubuntu/Debian: sudo apt-get install -y build-essential clang lld cmake ninja-build pkg-config libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev libwayland-dev libfontconfig1-dev libfreetype6-dev" >&2
+    echo "Fedora:        sudo dnf install -y gcc-c++ clang lld cmake ninja-build pkgconf-pkg-config alsa-lib-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel vulkan-loader-devel wayland-devel fontconfig-devel freetype-devel" >&2
+    echo "Arch:          sudo pacman -S --needed base-devel clang lld cmake ninja pkgconf alsa-lib libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader wayland fontconfig freetype2" >&2
     exit 1
   fi
 fi
@@ -40,13 +47,16 @@ fi
 mkdir -p .scratch
 source ./blood.sh
 if [[ -z "${BLOOD:-}" ]]; then
-  if [[ "$(uname -sm)" == "Darwin arm64" ]]; then
-    ../scenery/get-blood.sh
-    source ./blood.sh
-  else
-    echo "Blood 0.0.25 is required. Install or build Blood 0.0.25 for $(uname -sm) and re-run with BLOOD=/path/to/blood ./setup.sh (see ../../docs/PORTABILITY.md)." >&2
-    exit 1
-  fi
+  case "$(uname -sm)" in
+    "Darwin arm64"|"Linux x86_64"|"Linux aarch64"|"Linux arm64")
+      ../scenery/get-blood.sh
+      source ./blood.sh
+      ;;
+    *)
+      echo "Blood 0.0.25 is required. Install or build Blood 0.0.25 for $(uname -sm) and re-run with BLOOD=/path/to/blood ./setup.sh (see ../../docs/PORTABILITY.md)." >&2
+      exit 1
+      ;;
+  esac
 fi
 
 if [[ -d "$PWD/.scratch/rustup/toolchains" ]]; then
