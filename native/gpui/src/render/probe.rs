@@ -76,14 +76,7 @@ impl Probe {
             )
         });
         let groups = |(shadow, ripples)| {
-            lighting.groups(
-                d,
-                &p.common,
-                &frames,
-                skin,
-                (shadow, ripples, None),
-                ultra,
-            )
+            lighting.groups(d, &p.common, &frames, skin, (shadow, ripples, None), ultra)
         };
         let (common, valley) = (groups(near), groups(far));
         let texture = |label, size, layers, mips| {
