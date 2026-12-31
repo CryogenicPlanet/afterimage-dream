@@ -574,8 +574,8 @@ impl Horizon {
             .find(|(_, rows)| rows[0].params[3] == 35.)
             .unwrap();
         self.layers[LAND].ground = Some((shape, 0..ends.start));
-        if !ends.is_empty() {
-            self.layers[QUAY].ground = Some((shape, ends));
+        self.layers[QUAY].ground = (!ends.is_empty()).then_some((shape, ends));
+        if self.layers[QUAY].ground.is_some() {
             batches[QUAY].opaque.insert(shape, row.clone());
         }
         batches[LAND] = objects;

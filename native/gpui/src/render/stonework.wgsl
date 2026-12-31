@@ -8,10 +8,6 @@ struct Paving {
     recess:f32,   // joints lie below the mirror plane
 }
 
-// Share of a pixel that lies within `half` of a line at signed distance d.
-fn ruled(d:f32,half:f32,aa:f32)->f32 {
-    return saturate((min(d+aa,half)-max(d-aa,-half))/(2.*aa));
-}
 fn within(d:f32,aa:f32)->f32 {return saturate(.5-d/(2.*aa));}
 // Stains and wear have no edges to keep sharp, so they take one read from a mip
 // chosen here. A directional filter costs up to sixteen. wide is the width of a
@@ -50,7 +46,7 @@ fn ballroom_floor(p:vec2f,base:vec3f,rough:f32,dx:vec2f,dy:vec2f,aa:f32)->Paving
     let corner=edge.x+edge.y;
     let border=within(line-.055,aa);
     let bezel=within(corner-.150,1.42*aa);
-    let fillet=max(ruled(line-.058,.0032,aa)*(1.-bezel),ruled(corner-.150,.0055,1.42*aa));
+    let fillet=max(facade_line(line-.058,.0032,aa)*(1.-bezel),facade_line(corner-.150,.0055,1.42*aa));
     // Blocks alternate between two beds of one quarry. Now and then the masons
     // ran short and sent a green.
     let brown=abs(block.x+block.y-2.*floor(.5*(block.x+block.y)));
@@ -69,7 +65,7 @@ fn ballroom_floor(p:vec2f,base:vec3f,rough:f32,dx:vec2f,dy:vec2f,aa:f32)->Paving
         let pale=veined(vec3f(.40,.335,.25)*(.86+.28*grain(tile+vec2f(step(edge.x,edge.y),19.))),rail);
         c=mix(mix(c,pale,border),veined(vec3f(.115,.022,.020),rail),bezel);
     }
-    let joint=ruled(line,.0017,aa)*(1.-bezel);
+    let joint=facade_line(line,.0017,aa)*(1.-bezel);
     c=mix(c,vec3f(.030,.025,.020),joint);
 
     // Feet take the same way in from every door and circle the tables. The
@@ -98,7 +94,7 @@ fn ballroom_floor(p:vec2f,base:vec3f,rough:f32,dx:vec2f,dy:vec2f,aa:f32)->Paving
     let puddle=length(away)-(.05+.13*pour.y)+.11*(near.g-.5)+.03*(near.b-.5);
     let spilt=step(.76,grain(spot+17.9))*smoothstep(3.1,1.6,ring);
     let wine=spilt*within(puddle,max(aa,.003));
-    let tide=spilt*ruled(puddle,.004,max(aa,.0015));
+    let tide=spilt*facade_line(puddle,.004,max(aa,.0015));
     c*=mix(vec3f(1.),vec3f(.74,.60,.42),.55*wine+.42*tide);
     r=mix(r,.09,.85*wine);
     let settle=(1.-.8*wine)*(1.-smoothstep(.02,.07,aa));
@@ -315,10 +311,10 @@ fn slab_floor(p:vec2f,base:vec3f,rough:f32,setting:f32,dx:vec2f,dy:vec2f,aa:f32)
     let age=slow(p*.23,aa*.46);
     let h=.5*cell-abs(q);
     let edge=min(h.x,h.y);
-    let joint=ruled(edge,.003,aa);
+    let joint=facade_line(edge,.003,aa);
     let corner=h.x+h.y;
     let bezel=within(corner-.039,1.42*aa)*(1.-smoothstep(.024,.09,2.*aa));
-    let rim=ruled(corner-.035,.0025,1.42*aa);
+    let rim=facade_line(corner-.035,.0025,1.42*aa);
     let brass=setting*mix(.82*joint,rim,bezel);
     var c=veined(base*(1.02+.36*(seed.y-.5)),s)*(1.-.62*max(joint,bezel*setting));
     c*=1.-.2*age.g;

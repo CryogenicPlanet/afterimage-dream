@@ -4,7 +4,7 @@ use crate::{
     data::{heading, xz},
     game::{DT, Game},
     geometry::hash,
-    wardrobe::CAST,
+    wardrobe::{CAST, smooth},
 };
 use glam::{Vec3, Vec3Swizzles};
 
@@ -45,11 +45,6 @@ pub(crate) struct Reaction {
     /// how far this guest has got in doing that and pointing the danger out.
     pub(crate) friend: Option<(usize, Vec3)>,
     pub(crate) point: f32,
-}
-
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
 }
 
 fn approach(x: &mut f32, goal: f32, rise: f32, fall: f32) {
@@ -281,6 +276,8 @@ impl Game {
             at,
             report: at,
             who: None,
+            witnessed: false,
+            friend: None,
             start,
             jolt: start,
             kneel: start,
@@ -365,6 +362,12 @@ impl Game {
                 // Seeing a fall after hearing a sound is a new onset for
                 // the gasp and the partner's buckle, even mid-escape.
                 r.start = now + 0.03;
+            }
+            if !fresh && !r.witnessed && !r.partner && threat > r.threat {
+                r.threat = threat;
+                if continuing && !r.fleeing {
+                    r.decided = false;
+                }
             }
             if fresh || (partner && !r.partner) {
                 r.kneel = r.start;

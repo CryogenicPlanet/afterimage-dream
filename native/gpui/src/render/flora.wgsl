@@ -78,7 +78,7 @@ fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
     let wax=candle_wax(v.local,v.uv,base);
     let dx=dpdx(v.p); let dy=dpdy(v.p);
     let fine=1.-smoothstep(.0004,.002,max(length(dx),length(dy)));
-    let liquid=v.params.x<.3;
+    let liquid=v.params.x<.2;
     let height=select(wax.height*fine,0.,liquid);
     let bump=relief_normal(normal,dx,dy,vec2f(dpdx(height),dpdy(height)));
     // The flame lights the wall from inside. It reddens as the wax thickens.
@@ -86,11 +86,12 @@ fn candle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
     let flame=select(0.,1.,v.params.z>.05)*
         (vec3f(1.45,.66,.21)*exp(-depth*vec3f(7.,9.5,14.))+vec3f(.16,.05,.012)*exp(-depth*2.6));
     let through=wax.pigment*(flame+.42*light_behind(v.p,bump,outside)*vec3f(1.,.82,.60));
-    return Living(wax.pigment*.82,bump,select(wax.rough,.12,liquid),0.,through,1.,0.);
+    let rough=select(clamp(v.params.x+wax.rough-.46,.08,.98),v.params.x,liquid);
+    return Living(wax.pigment*.82,bump,rough,0.,through,1.,0.);
 }
 // Red wine is nearly black in the bowl. V is 1 where it thins to ruby.
 fn claret_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
-    let thick=pow(1.-saturate(v.uv.y),1.6);
+    let thick=pow(max(1.-saturate(v.uv.y),1e-6),1.6);
     let ruby=exp(-thick*vec3f(1.5,7.5,6.));
     let glow=light_behind(v.p,normal,outside)*vec3f(1.25,.16,.20)*ruby;
     // Drawn unsorted with the glass, so only the near side may show.

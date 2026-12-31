@@ -199,29 +199,24 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
             +key_tap(KEY_SPIRAL[1],grade,slope,step,max_v)
             +key_tap(KEY_SPIRAL[2],grade,slope,step,max_v)
             +key_tap(KEY_SPIRAL[3],grade,slope,step,max_v));
-    } else if dim.x<4000. {
-        // Per-pixel IGN-rotated 4-tap Vogel disk matches the 8-tap penumbra
-        // width without fixed-pattern banding while halving shadow fetches.
-        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
-        let ca=cos(ang); let sa=sin(ang);
-        let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
-        let step=texel*.88;
-        visible=.25*(key_tap(rot*vec2f(.760,0.),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(-.970,.889),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(.150,-1.696),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(1.224,1.596),grade,slope,step,max_v));
     } else {
-        // Ultra 6144x4608 key shadow map: 8-tap IGN-rotated Vogel disk for
-        // razor-sharp close contact shadows and silky noise-free penumbras.
         let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
         let ca=cos(ang); let sa=sin(ang);
         let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
-        let step=texel*1.22;
-        var sum=0.;
-        for(var i=0;i<8;i++) {
-            sum+=key_tap(rot*KEY_SPIRAL[i],grade,slope,step,max_v);
+        if dim.x<4000. {
+            let step=texel*.88;
+            visible=.25*(key_tap(rot*vec2f(.760,0.),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(-.970,.889),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(.150,-1.696),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(1.224,1.596),grade,slope,step,max_v));
+        } else {
+            let step=texel*1.22;
+            var sum=0.;
+            for(var i=0;i<8;i++) {
+                sum+=key_tap(rot*KEY_SPIRAL[i],grade,slope,step,max_v);
+            }
+            visible=sum*.125;
         }
-        visible=sum*.125;
     }
     return mix(.58,visible,smoothstep(-.17,.18,to_key));
 }
@@ -969,11 +964,11 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     let plane=on_face(v.p,n);
     let uv=plane*.475;
     let dp=dpdx(v.p);let dq=dpdy(v.p);let du=dpdx(uv);let dv=dpdy(uv);
+    let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
     if clip && (clipped(v.p) || (!CORE_ONLY && style==36u && f.scene.z==3.)) {discard;}
     var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     if !CORE_ONLY {
         let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
-        let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
         if !covered && style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
         if !covered && style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
         let screen_uv=v.clip.xy/f.screen.xy;
@@ -1137,8 +1132,8 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         let cut=textureSampleLevel(signs,tiles,at,0.).r;
         let lean=vec2f(textureSampleLevel(signs,tiles,at+vec2f(o.x,0.),0.).r-textureSampleLevel(signs,tiles,at-vec2f(o.x,0.),0.).r,
             textureSampleLevel(signs,tiles,at-vec2f(0.,o.y),0.).r-textureSampleLevel(signs,tiles,at+vec2f(0.,o.y),0.).r);
-        let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),du*vec2f(.31,9.),dv*vec2f(.31,9.)).r;
-        n=perturb(n,dp,dq,du,dv,vec3f(.5-.5*lean,1.),.8);
+        let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),chart_u*vec2f(.31,9.),chart_v*vec2f(.31,9.)).r;
+        n=perturb(n,dp,dq,chart_u*vec2f(6.,1.),chart_v*vec2f(6.,1.),vec3f(.5-.5*lean,1.),.8);
         var plate=v;
         plate.params=vec4f(mix(.25+.20*brushed,.58,cut),mix(.96,0.,cut),v.params.z,0.);
         return vec4f(radiance(plate,n,mix(base*(.72+.4*brushed),vec3f(.011,.009,.008),cut),false,false),1.);
