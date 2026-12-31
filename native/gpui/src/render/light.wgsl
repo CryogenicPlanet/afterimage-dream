@@ -533,6 +533,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
                 let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.22*sqrt(base)+day*(.16*spec*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
+                // Its floats lie flat enough to mirror the brighter side of the
+                // room, which is what draws the folds.
+                if ray.share>0. {rgb+=power*received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
             } else if style==22u {
                 let deep=mix(.22,1.,strand.open*strand.open);
                 rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(

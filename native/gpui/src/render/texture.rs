@@ -609,7 +609,7 @@ pub fn hair_tint(id: usize) -> [f32; 4] {
 
 pub fn fabric(p: &Part, id: usize) -> Paint {
     let shade = match p.kind.as_str() {
-        "bridal" => 0xf2e5d2,
+        "bridal" => 0xf6f0e6,
         "dress" if id >= 8 => {
             if p.albedo.starts_with("1730") {
                 0xc2c2c2
@@ -715,7 +715,7 @@ mod tests {
     #[test]
     fn named_characters_and_non_dress_materials_keep_original_fabric_paint() {
         let mira = fabric(&part("bridal", ""), 0);
-        assert_eq!(mira.0, rgb(0xf2e5d2));
+        assert_eq!(mira.0, rgb(0xf6f0e6));
         assert_eq!(mira.1, [0.29, 0., 0., 23.]);
 
         let tess = fabric(&part("dress", "1730-diffuse.jpg"), 4);
