@@ -63,7 +63,7 @@ pub(crate) fn taper(m: &mut Model, p: V, r: f32, h: f32, seed: u32, fire: bool) 
         let start = h * 0.985 + lip(a) * r;
         let (sides, rows) = if m.distant { (6, 5) } else { (10, 16) };
         m.mapped(wax, sides, rows, true, |u, t| {
-            let (s, c) = (u * TAU).sin_cos();
+            let (s, c) = (-u * TAU).sin_cos();
             // A thin stream that swells into the bead where it froze.
             let bead = ((t - 0.86) / 0.14).clamp(-1., 1.);
             let swell = 0.075 * (1. - bead * bead).max(0.).sqrt();
@@ -85,7 +85,7 @@ pub(crate) fn taper(m: &mut Model, p: V, r: f32, h: f32, seed: u32, fire: bool) 
         return;
     }
     // The wick leans out of the hottest part of the flame and glows there.
-    let wick = |t: f32| q + v(0.16 * t * t, 0.5 * t - 0.05, 0.05 * t * t) * r;
+    let wick = |t: f32| q + v(0.11 * t * t, 0.4 * t - 0.05, 0.04 * t * t) * r;
     m.tube(WICK, 6, 5, |t| {
         (
             wick(t) - V::Y * (0.04 * h * (1. - t)),
@@ -93,9 +93,10 @@ pub(crate) fn taper(m: &mut Model, p: V, r: f32, h: f32, seed: u32, fire: bool) 
         )
     });
     m.oval(EMBER, wick(1.), V::splat(r * 0.045), 6);
-    m.grid(FIRE, 14, 12, true, |u, t| {
-        let w = (PI * t).sin().max(0.).powf(0.68) * (0.52 - 0.36 * t);
-        q + (radial(u * TAU) * w + v(0.20 * t * t * t, 0.05 + 1.92 * t, 0.05 * t)) * r
+    // It is widest just above the wick and draws out to a point.
+    m.grid(FIRE, 14, 14, true, |u, t| {
+        let w = 0.43 * t.powf(0.55) * (1. - t).max(0.).powf(0.85);
+        q + (radial(u * TAU) * w + v(0.13 * t * t * t, 0.09 + 1.45 * t, 0.04 * t)) * r
     });
 }
 
