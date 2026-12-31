@@ -4,7 +4,7 @@
 //! Do this only when uploading a scene, never during AI edit preflight.
 use super::{AXIS, Asset, Field, Grid, Landscape, N, RANGE, Vec3, Vista, vec2};
 
-const RINGS: usize = 52;
+const RINGS: usize = 96;
 const SIDE: usize = N + 2 * RINGS;
 
 fn axis(i: usize) -> f32 {
@@ -14,7 +14,7 @@ fn axis(i: usize) -> f32 {
     }
     let t = i.abs_diff(j) as f32;
     let h = AXIS[N - 1] - AXIS[N - 2];
-    (RANGE + t * (h + t * 0.139)) * if i < j { -1. } else { 1. }
+    (RANGE + t * (h + t * 0.0238)) * if i < j { -1. } else { 1. }
 }
 
 impl Vista {

@@ -24,6 +24,8 @@ mod interiors;
 mod ivories;
 #[path = "meridian.rs"]
 mod meridian;
+#[path = "terrace.rs"]
+mod terrace;
 #[path = "service.rs"]
 pub(crate) mod service;
 use std::{
@@ -401,7 +403,7 @@ impl Hotel {
         self.wash(p, scale, Vec3::ZERO);
     }
     fn wash(&mut self, p: Vec3, scale: f32, axis: Vec3) {
-        let emission = vec3(1., 0.50, 0.23) * (scale * scale * 0.48);
+        let emission = vec3(1., 0.60, 0.33) * (scale * scale * 0.48);
         self.lamp(p, emission, axis, 2.15 + scale * 1.58, 0.58);
         self.bulbs.push(LightPoint::new(
             p,
@@ -820,7 +822,7 @@ impl Hotel {
                 h.room.shade(c + Vec3::Y * 0.014, 3.74, 3.74);
                 h.lamp(
                     c + Vec3::Y * 1.63,
-                    vec3(1.95, 0.89, 0.39),
+                    vec3(1.85, 1.02, 0.55),
                     Vec3::ZERO,
                     3.8,
                     0.75,
@@ -856,14 +858,16 @@ impl Hotel {
             for z in [-7.5, 8.5] {
                 let p = vec3(3.65 * s, 0., z);
                 self.block(p + Vec3::Y * 2.5, vec3(0.28, 5., 0.28), GOLD);
-                for k in 0..6 {
-                    self.room.flowers(
-                        at(p + Vec3::Y * (0.28 + k as f32 * 0.74), k as f32),
-                        0.259,
-                        14,
-                        k,
-                    );
-                }
+                // One rope of flowers winds up each post.
+                self.room.garland(
+                    |t| {
+                        let out = radial(s * (t * 9.4 + z));
+                        (p + out * 0.17 + Vec3::Y * (0.14 + 4.2 * t), out)
+                    },
+                    0.125,
+                    92,
+                    (p.x + p.z * 3.).abs() as usize,
+                );
             }
             let window = vec3(3.18 * s, 0., -7.93);
             self.solid(window.x, window.z, 1.22, 4.3, 0.19);
@@ -919,9 +923,19 @@ impl Hotel {
             let p = vec3(3.64 * a.cos(), 4.24 + 1.57 * a.sin(), -7.5);
             self.room
                 .rod(vec3(0., 4.33, -7.845), p - Vec3::Z * 0.24, 0.012, GOLD);
-            self.room
-                .flowers(at(p, a), 0.203 + 0.055 * (a * 13.).cos(), 13, i);
         }
+        self.room.garland(
+            |t| {
+                let a = t * PI;
+                let out = vec3(a.cos(), a.sin(), 0.);
+                let sag = 0.03 * (a * 11.).sin();
+                let p = vec3(3.64 * a.cos(), 4.24 + 1.57 * a.sin(), -7.46);
+                (p + out * sag, (out * 0.45 + Vec3::Z).normalize())
+            },
+            0.17,
+            210,
+            5,
+        );
         self.sign(0, vec3(0., 4.32, -7.35), 0., 2.39);
         self.sign(4, vec3(0., 4.78, -8.25), PI, 2.6);
         if !mirror {
@@ -950,7 +964,9 @@ impl Hotel {
                 }
             }
         }
-        for z in [-4., 2.1] {
+        // The last one stands behind whoever comes in, and lights the faces
+        // that turn to greet them.
+        for z in [-4., 2.1, 7.7] {
             let bottom = if z < 0. { 4.15 } else { 3.85 };
             self.fixture("chandelier", vec3(0., bottom, z), Access::Removable, |h| {
                 if mirror {
@@ -972,18 +988,26 @@ impl Hotel {
                     );
                 }
             });
-            for side in [-1., 1.] {
-                self.lamp(
-                    vec3(side * 4.78, 2.84, z),
-                    if side < 0. {
-                        vec3(0.61, 1.75, 3.12)
-                    } else {
-                        vec3(2.54, 0.31, 1.53)
-                    },
-                    Vec3::ZERO,
-                    5.84,
-                    1.62,
+        }
+        // Party uplighters on the floor, washing the panels from below.
+        let can = Paint::new(0x17181c, 0.46, 0.55, 0., 0.);
+        for side in [-1., 1.] {
+            let (glass, wash) = if side < 0. {
+                (0x7fd0f5, vec3(0.62, 1.5, 2.35))
+            } else {
+                (0xff7ab4, vec3(2.4, 0.62, 1.2))
+            };
+            for z in [-6.9, -3.35, 3.35, 7.9] {
+                let p = vec3(side * 9.58, 0., z);
+                self.room.disc(p + Vec3::Y * 0.012, 0.115, 0.024, can);
+                self.room.disc(p + Vec3::Y * 0.1, 0.082, 0.155, can);
+                self.room.disc(
+                    p + Vec3::Y * 0.176,
+                    0.068,
+                    0.006,
+                    Paint::new(glass, 0.2, 0., 5., 4.),
                 );
+                self.lamp(p + Vec3::Y * 0.2, wash, Vec3::Y, 4.9, 0.4);
             }
         }
         for i in 0..276 {
@@ -992,15 +1016,7 @@ impl Hotel {
                 0.027,
                 hash(i + 178) * 15.6 - 7.4,
             );
-            self.room.put(
-                Shape::Gem,
-                transform(
-                    p,
-                    vec3(0.016, 0.003, 0.026),
-                    Quat::from_rotation_y(hash(i + 10) * PI) * Quat::from_rotation_z(0.45),
-                ),
-                Paint::plain([0x973545, 0xf5beaf, 0xffdfbc][i % 3]),
-            );
+            self.room.fallen_petal(p - Vec3::Y * 0.01, 0.019, i);
         }
     }
     fn wings(&mut self, balcony: bool) {
@@ -1120,61 +1136,13 @@ impl Hotel {
                 );
             });
         }
-        for x in [-21., -15., -9., -4., 4., 9., 15., 21.] {
-            let p = vec3(x, 0., -15.9);
-            self.fixture("planter", p, Access::Movable, |h| {
-                h.room.disc(p + Vec3::Y * 0.36, 0.45, 0.72, BRONZE);
-                h.room
-                    .flowers(at(p + Vec3::Y * 0.73, x), 0.476, 26, x.abs() as usize);
-                h.solid(x, -15.9, 0.92, 0.94, 0.92);
-            });
-        }
+        self.planters();
         for (a, b) in [
             (vec2(-23.94, -8.), vec2(-23.94, -16.94)),
             (vec2(-23.94, -16.94), vec2(23.94, -16.94)),
             (vec2(23.94, -16.94), vec2(23.94, -8.)),
         ] {
-            let span = (a - b).abs();
-            let mid = (a + b) * 0.5;
-            self.solid(mid.x, mid.y, span.x + 0.14, 1.08, span.y + 0.14);
-            for y in [0.14, 0.86, 1.08] {
-                let width = if y > 1. { 0.129 } else { 0.046 };
-                self.room.block(
-                    xz(mid, y),
-                    vec3(span.x + width, width * 0.72, span.y + width),
-                    if y > 1. { TIMBER } else { GOLD },
-                );
-            }
-            let count = (a.distance(b) / 0.8).ceil() as usize;
-            for k in 0..count * 4 {
-                let q = a.lerp(b, k as f32 / (4 * count) as f32);
-                if k % 4 == 0 {
-                    self.room.block(xz(q, 0.54), vec3(0.075, 1.08, 0.075), GOLD);
-                    // A continuous handrail, with hooded lanterns on the
-                    // newels. Keep the sightline clear between them.
-                    if k % 16 == 0 {
-                        self.room.disc(xz(q, 1.128), 0.062, 0.045, BRONZE);
-                        self.room.disc(xz(q, 1.166), 0.092, 0.041, GOLD);
-                        self.room.disc(xz(q, 1.245), 0.067, 0.128, BULB);
-                        for dx in [-0.05, 0.05] {
-                            for dz in [-0.05, 0.05] {
-                                self.room
-                                    .disc(xz(q + vec2(dx, dz), 1.25), 0.007, 0.151, BRONZE);
-                            }
-                        }
-                        self.room.disc(xz(q, 1.32), 0.098, 0.027, BRONZE);
-                        self.room.put(
-                            Shape::Cone,
-                            transform(xz(q, 1.365), vec3(0.096, 0.082, 0.096), Quat::IDENTITY),
-                            GOLD,
-                        );
-                        self.light(xz(q, 1.24), 0.85);
-                    }
-                } else {
-                    self.room
-                        .block(xz(q, 0.5), vec3(0.023, 0.75, 0.023), BRONZE);
-                }
-            }
+            self.railing(a, b);
         }
         self.pavilion(balcony);
         for (j, x) in [1.2, 2.05].into_iter().enumerate() {
@@ -1192,47 +1160,13 @@ impl Hotel {
     // throughout the party, including when somebody is already on the deck.
     fn pavilion(&mut self, open: bool) {
         let center = vec3(8., 4., -12.);
-        for s in [-1., 1.] {
-            let x = center + Vec3::X * (s * 3.);
-            let z = center + Vec3::Z * (s * 2.6);
-            self.room.block(x, vec3(0.109, 0.16, 5.45), TIMBER);
-            self.room.block(z, vec3(6.26, 0.16, 0.109), TIMBER);
-            for t in [-1., 1.] {
-                let base = x + vec3(0., -4., 2.6 * t);
-                self.solid(base.x, base.z, 0.216, 4., 0.216);
-                self.room.disc(base + Vec3::Y * 1.98, 0.074, 3.96, BRONZE);
-                for (y, r, h) in [
-                    (0.075, 0.133, 0.15),
-                    (0.34, 0.096, 0.35),
-                    (0.54, 0.123, 0.055),
-                    (3.57, 0.119, 0.06),
-                    (3.85, 0.115, 0.227),
-                ] {
-                    self.room.disc(base + Vec3::Y * y, r, h, GOLD);
-                }
-                self.room
-                    .rod(base + Vec3::Y * 3.65, center + Vec3::Y * 0.91, 0.032, GOLD);
-                self.room
-                    .oval(base + Vec3::Y * 4.21, vec3(0.1, 0.177, 0.1), GOLD);
-                for axis in [-Vec3::X * s, -Vec3::Z * t] {
-                    self.room.rod(
-                        base + Vec3::Y * 3.22,
-                        base + Vec3::Y * 3.98 + axis * 0.76,
-                        0.034,
-                        BRONZE,
-                    );
-                }
-            }
-            if !open {
-                self.room.rod(
-                    x - Vec3::Z * 2.6 + Vec3::Y * 0.14,
-                    x + Vec3::Z * 2.6 + Vec3::Y * 0.14,
-                    0.092,
-                    SILK,
-                );
-            }
-        }
+        self.pergola(center - Vec3::Y * 4.);
         if !open {
+            for s in [-1., 1.] {
+                let roll = center + vec3(s * 3., 0.14, 0.);
+                self.room
+                    .rod(roll - Vec3::Z * 2.6, roll + Vec3::Z * 2.6, 0.092, SILK);
+            }
             return;
         }
         self.room.block(

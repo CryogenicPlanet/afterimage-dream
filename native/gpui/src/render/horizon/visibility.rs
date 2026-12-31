@@ -14,10 +14,11 @@ pub(super) fn animated(i: &Instance) -> bool {
 }
 pub(super) fn cell(i: &Instance) -> (i32, i32) {
     let p = i.transform.w_axis;
-    let width = if vegetation(i) && i.params[1] == 3. {
-        12.
-    } else {
-        32.
+    let width = match (vegetation(i), i.params[1]) {
+        (true, 3.) => 12.,
+        // The fringe of trees along the hills is sparse and far away.
+        (true, 5.) => 128.,
+        _ => 32.,
     };
     ((p.x / width).floor() as i32, (p.z / width).floor() as i32)
 }

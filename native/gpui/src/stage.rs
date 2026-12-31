@@ -119,6 +119,8 @@ pub struct View<'a> {
     pub gravity: f32,
     pub basin: Option<Cow<'a, [[u8; 4]]>>,
     pub flow: f32,
+    /// Water at large, with the share of a tick since its last beat.
+    pub liquid: Option<(Cow<'a, crate::liquid::Liquid>, f32)>,
     pub fire: Option<Vec3>,
     pub radiance: (glam::Vec4, Vec3),
     pub flash: f32,
@@ -135,6 +137,7 @@ impl View<'_> {
             environment: Cow::Borrowed(self.environment.as_ref()),
             disturbance: self.disturbance.as_deref().map(Cow::Borrowed),
             basin: self.basin.as_deref().map(Cow::Borrowed),
+            liquid: self.liquid.as_ref().map(|(l, f)| (Cow::Borrowed(l.as_ref()), *f)),
             foreground: self.foreground.clone(),
             visitors: self.visitors.clone(),
             points: self.points.clone(),
@@ -156,6 +159,7 @@ impl View<'_> {
             environment: Cow::Owned(self.environment.into_owned()),
             disturbance: self.disturbance.map(|m| Cow::Owned(m.into_owned())),
             basin: self.basin.map(|m| Cow::Owned(m.into_owned())),
+            liquid: self.liquid.map(|(l, f)| (Cow::Owned(l.into_owned()), f)),
             ..self
         }
     }
@@ -222,7 +226,7 @@ impl View<'_> {
         }
         if id == 1 || id == 5 {
             let pin = pose.bones[4] * at(vec3(0.102, 1.387, 0.145), 0.);
-            outfit.flowers(pin, 0.032, 7, id);
+            outfit.boutonniere(pin, id);
         }
         let Some((kind, base)) = pose.held else {
             return;

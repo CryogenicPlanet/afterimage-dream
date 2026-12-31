@@ -4,7 +4,7 @@
 use crate::{
     data::{Edit, Mood, bearing, heading},
     environment::survey,
-    game::{DT, Footsteps, Game, Input, Stance},
+    game::{Body, DT, Footing, Game, Input, Stance, slide},
     stage::Camera,
 };
 use anyhow::{Result, ensure};
@@ -16,6 +16,7 @@ mod hinge;
 mod wake;
 pub(crate) use wake::SIDE as WAKE_SIDE;
 
+/// Close enough to the player's pace to time a crossing.
 const WALK_SPEED: f32 = 2.75;
 const STEP_UP: f32 = 0.24;
 
@@ -52,8 +53,7 @@ pub struct Excursion {
     ground: Ground,
     velocity: Vec2,
     lift: f32,
-    pub(crate) stride: f32,
-    pub(crate) footsteps: Footsteps,
+    pub(crate) body: Body,
     // World-space x,z, simulation time and strength of the last six contacts.
     wake: wake::Wake,
 
@@ -169,8 +169,7 @@ impl Excursion {
             ground,
             velocity: Vec2::ZERO,
             lift: 0.,
-            stride: 0.,
-            footsteps: Footsteps::default(),
+            body: Body::default(),
             wake: Default::default(),
 
             last_time: time,
@@ -185,11 +184,10 @@ impl Excursion {
         trip
     }
     pub fn jump(&mut self, fleet: &crate::transit::Fleet) {
-        if (self.feet == 0. || fleet.supported(self.camera.p, self.ground.floor + self.feet))
-            && self.lift == 0.
-        {
-            self.lift = 3.45;
-        }
+        let footing = (self.feet == 0.
+            || fleet.supported(self.camera.p, self.ground.floor + self.feet))
+            && self.lift == 0.;
+        self.body.jump(footing, &mut self.lift);
     }
     pub fn stop(&mut self) {
         self.velocity = Vec2::ZERO;
@@ -215,8 +213,15 @@ impl Excursion {
     pub(crate) fn disturbance(&self) -> Option<&[[f32; 4]]> {
         self.wake.get()
     }
-    pub(crate) fn foot(&self) -> i32 {
-        (self.stride / std::f32::consts::PI + 0.65) as i32
+    /// How this floor shows a camera kept in its own flat coordinates.
+    pub(crate) fn world(&self, camera: Camera, bend: dream_scenery::vista::Bend) -> Camera {
+        match self.floor {
+            Floor::Mezzanine(flight) => flight.camera(camera),
+            Floor::Lift(v) => v.world_camera(camera),
+            Floor::Ribbon(m) => m.above(bend).world_camera(camera),
+            Floor::Strata(s) => s.above(bend).world_camera(camera),
+            _ => camera,
+        }
     }
     // Roughly localise the water bed. Use the actual water mask, so raising
     // an island underneath someone also removes the sound of deep water.
@@ -499,7 +504,6 @@ impl Excursion {
         cast: &[crate::game::Person; crate::wardrobe::CAST],
     ) -> bool {
         let start = self.camera;
-        let floor = self.ground.floor;
         let fall = -self.lift;
         if !self.settle(time, None) {
             return false;
@@ -510,24 +514,26 @@ impl Excursion {
         if let Floor::Lift(v) = &mut self.floor {
             v.tick(self.camera.p);
         }
-        let carried = self.camera.p != start.p || self.ground.floor != floor;
-        let last_step = self.foot();
         let landing = self.feet > 0.;
         let was_wet = self.ground.water;
         self.stance.step(input.crouch && !self.wet());
         let c = &mut self.camera;
         let old = c.p;
         let f = heading(c.yaw);
-        let speed = self.stance.speed(input.sprint);
         let water = if self.ground.water && !self.over_water {
             0.6
         } else {
             1.
         };
-        let target = (vec2(f.y, -f.x) * input.right - f * input.forward).clamp_length_max(1.)
-            * speed
-            * water;
-        self.velocity += (target - self.velocity) * (1. - (-DT * 18.).exp());
+        self.body.push(
+            &mut self.velocity,
+            vec2(f.y, -f.x) * input.right - f * input.forward,
+            self.stance,
+            input.sprint,
+            !landing,
+            water,
+        );
+        self.body.land(!landing, &mut self.lift);
         // A wader braces while standing. As the bed drops away let the
         // same local current that drives the surface carry a swimmer.
         let drift = if self.ground.water && !self.over_water && !landing {
@@ -542,17 +548,22 @@ impl Excursion {
         let step = delta / count as f32;
         let mut base = self.ground;
         for _ in 0..count {
-            for axis in 0..2 {
-                if step[axis].abs() < 1e-6 {
-                    continue;
+            slide(step, |part, probe| {
+                let mut p = c.p + part;
+                // These keep their own walls and slide along them already.
+                if probe
+                    && matches!(
+                        self.floor,
+                        Floor::Mezzanine(_) | Floor::Lift(_) | Floor::Strata(_) | Floor::Ribbon(_)
+                    )
+                {
+                    return true;
                 }
-                let mut p = c.p;
-                p[axis] += step[axis];
                 // On a loop, measure the climb on the unwrapped flights. The
                 // surrounding skyline uses a bounded vertical coordinate.
                 let (next, rise) = if let Floor::Stair(s) = self.floor {
                     if !s.contains(p) {
-                        continue;
+                        return false;
                     }
                     (Self::stair_floor(s, p), s.delta_rise(c.p, p))
                 } else if let Floor::Mezzanine(flight) = &mut self.floor {
@@ -570,7 +581,7 @@ impl Excursion {
                 } else if let Floor::Strata(s) = self.floor {
                     p = s.advance(c.p, p - c.p);
                     if !self.party.permits(s, p, self.feet) {
-                        continue;
+                        return false;
                     }
                     (base, 0.)
                 } else if let Floor::Ribbon(m) = self.floor {
@@ -578,7 +589,7 @@ impl Excursion {
                     (base, 0.)
                 } else if let Floor::Aqueduct(w) = self.floor {
                     let Some(y) = w.ground(p) else {
-                        continue;
+                        return false;
                     };
                     (deck(y), y - base.floor)
                 } else {
@@ -588,12 +599,18 @@ impl Excursion {
                         self.over_water,
                         base.floor + self.feet + STEP_UP,
                     ) else {
-                        continue;
+                        return false;
                     };
                     (next, next.floor - base.floor)
                 };
-                if rise > STEP_UP + self.feet || base.floor + self.feet + 1.78 > next.ceiling {
-                    continue;
+                if p == c.p
+                    || rise > STEP_UP + self.feet
+                    || base.floor + self.feet + 1.78 > next.ceiling
+                {
+                    return false;
+                }
+                if probe {
+                    return true;
                 }
                 if self.feet > 0. || rise < -0.17 {
                     self.feet = (self.feet - rise).max(0.);
@@ -603,7 +620,8 @@ impl Excursion {
                 }
                 base = next;
                 c.p = p;
-            }
+                true
+            });
         }
         self.ground = base;
         let dv = 9.81 * gravity * DT;
@@ -627,9 +645,6 @@ impl Excursion {
         } else {
             old.distance(c.p)
         };
-        if self.feet == 0. {
-            self.stride += travel * 4.27;
-        }
         let wave = if base.water && !self.over_water {
             self.surface.swell(c.p, water_clock)
         } else {
@@ -642,24 +657,29 @@ impl Excursion {
         } else {
             self.stance.eye()
         };
-        let eye = base.floor + head + self.feet + wave;
-        c.eye = eye + 0.017 * self.stride.sin() * travel.min(DT * 3.) / (DT * 3.);
-        if matches!(self.floor, Floor::Land) {
-            if carried {
-                // A bridge carried us, or the terrain moved underfoot.
-                self.footsteps.cut(*c, eye);
-            } else {
-                let walked = travel.min(self.velocity.length() * DT);
-                self.footsteps.step(start, *c, eye, walked, self.feet, fall);
-            }
-        }
+        let soles = base.floor + self.feet + wave;
+        c.eye = soles + head;
+        self.body.step(
+            start,
+            *c,
+            self.stance,
+            Footing {
+                soles,
+                head,
+                air: self.feet,
+                fall,
+                // Neither a bridge nor a current moves the legs.
+                travel: travel.min(self.velocity.length() * DT),
+                gravity,
+            },
+        );
         let relative = if base.water && self.feet == 0. && !self.over_water {
             (c.p - old) / DT - self.surface.velocity(c.p) * gravity.sqrt()
         } else {
             Vec2::ZERO
         };
         self.wake.advance(&self.surface, c.p, relative, gravity);
-        if base.water && self.feet == 0. && (landing || !was_wet || last_step != self.foot()) {
+        if base.water && self.feet == 0. && (landing || !was_wet || self.body.tread.is_some()) {
             self.contact(if landing {
                 1.6
             } else if self.over_water {
@@ -676,13 +696,7 @@ impl Game {
     pub fn viewpoint(&self) -> Camera {
         self.excursion
             .as_ref()
-            .map_or(self.camera, |r| match r.floor {
-                Floor::Mezzanine(flight) => flight.camera(r.camera),
-                Floor::Lift(v) => v.world_camera(r.camera),
-                Floor::Ribbon(m) => m.above(self.bend()).world_camera(r.camera),
-                Floor::Strata(s) => s.above(self.bend()).world_camera(r.camera),
-                _ => r.camera,
-            })
+            .map_or(self.camera, |e| e.world(e.camera, self.bend()))
     }
     /// The same Q press in the window and in offscreen movement checks.
     pub fn operate(&mut self) -> bool {
@@ -990,7 +1004,7 @@ impl Game {
                 p.camera.eye += next.y.max(g.floor) - goal.y;
                 p.feet = (next.y - g.floor).max(0.);
                 p.ground = g;
-                p.footsteps.cut(p.camera, p.camera.eye);
+                p.body.carry(p.camera);
             }
         } else if p.circuits() != before && p.circuits().abs() > before.abs() {
             let direction = if p.climb > 0. { "up" } else { "down" };

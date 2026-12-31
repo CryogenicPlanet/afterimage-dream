@@ -55,7 +55,7 @@ pub enum Shape {
     Cylinder,
     Gem,
     Sphere,
-    Rose,
+    Flora(dream_scenery::Flora),
     Cone,
     Plane,
     Veil,
@@ -94,6 +94,11 @@ pub struct Vertex {
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// Complete stand-ins for smaller projections, finest first. They share
+    /// the vertex buffer, and the renderer picks one by projected size.
+    pub coarse: Vec<Vec<u32>>,
+    /// Local size of the detail that a stand-in simplifies.
+    pub feature: f32,
 }
 #[derive(Default, Clone)]
 pub struct Batch {
@@ -408,43 +413,6 @@ impl Batch {
             SHADOW,
         );
     }
-    pub fn flowers(&mut self, base: Mat4, r: f32, count: usize, seed: usize) {
-        let shades = [0xf6c9b4, 0x9f2949, 0xfce6bb, 0xdb786e, 0xd29aae, 0xfddec2];
-        for i in 0..count {
-            let a = i as f32 * 2.39996 + seed as f32;
-            let h = 0.08 + 0.86 * (i as f32 / count as f32);
-            let q = (radial(a) * (1. - h * h).sqrt() + Vec3::Y * h) * r;
-            let normal = q.normalize();
-            let rose = Paint::plain(shades[(i + seed) % shades.len()]);
-            let k = r * (0.15 + hash(i + seed) * 0.14);
-            let local =
-                base * Mat4::from_rotation_translation(Quat::from_rotation_arc(Vec3::Y, normal), q);
-            self.put(
-                Shape::Rose,
-                local * Mat4::from_scale(Vec3::splat(k * 1.12)),
-                rose,
-            );
-            self.put(
-                Shape::Gem,
-                local
-                    * Mat4::from_translation(Vec3::Y * k * 0.78)
-                    * Mat4::from_scale(Vec3::splat(k * 0.167)),
-                Paint::plain(0xe9aa70),
-            );
-            if i % 2 == 0 {
-                let leaf = local
-                    * Mat4::from_rotation_translation(
-                        Quat::from_rotation_z(0.7),
-                        vec3(k * 0.65, -k * 0.85, 0.),
-                    );
-                self.put(
-                    Shape::Gem,
-                    leaf * Mat4::from_scale(vec3(k * 0.57, k * 1.8, k * 0.42)),
-                    Paint::plain(0x31544a),
-                );
-            }
-        }
-    }
 }
 
 impl Mesh {
@@ -519,6 +487,29 @@ impl Mesh {
                 )
             })
         }
+    }
+    fn append(&mut self, asset: &Asset, alpha: bool) {
+        for part in &asset.parts {
+            if translucent(part) != alpha {
+                continue;
+            }
+            let base = self.vertices.len() as u32;
+            let style = 100. + dream_scenery::material_id(&part.material) as f32;
+            self.vertices.extend(part.vertices.iter().map(|v| Vertex {
+                position: v.position,
+                normal: v.normal,
+                uv: v.uv,
+                tint: part.color,
+                params: [part.roughness, part.metal, part.emission, style],
+            }));
+            self.indices.extend(part.indices.iter().map(|i| i + base));
+        }
+    }
+    fn stand_in(&mut self, asset: &Asset, alpha: bool) {
+        let fine = std::mem::take(&mut self.indices);
+        self.append(asset, alpha);
+        let coarse = std::mem::replace(&mut self.indices, fine);
+        self.coarse.push(coarse);
     }
     pub fn make(key: Shape, batch: &Batch) -> Self {
         let mut s = Self::default();
@@ -709,28 +700,12 @@ impl Mesh {
                     vec3(-0.95 * phi.cos(), 0., 0.37).normalize(),
                 )
             }),
-            Shape::Rose => {
-                for i in 0..13 {
-                    let k = i as f32 / 12.;
-                    let p = |u: f32, v: f32| {
-                        let t = u - 0.5;
-                        let a = i as f32 * 2.4 + t * (1.6 + 0.56 * v);
-                        let r =
-                            (0.22 + 0.81 * k) * (0.22 + v * v * 0.86 + 0.15 * (PI * t).cos() * v);
-                        let h = (0.78 - 0.55 * k) * (2.1 * v).sin() + 0.32 * v - t * t * 0.6
-                            + k * 0.089 * (11. * u).sin();
-                        radial(a) * r + Vec3::Y * h
-                    };
-                    s.patch(4, 3, |u, v| {
-                        let q = p(u, v);
-                        (
-                            q,
-                            (p(u, v + 0.001) - q)
-                                .cross(p(u + 0.001, v) - q)
-                                .normalize_or_zero(),
-                        )
-                    });
+            Shape::Flora(kind) => {
+                s.append(&kind.mesh(0), false);
+                for level in 1..dream_scenery::Flora::LEVELS {
+                    s.stand_in(&kind.mesh(level), false);
                 }
+                s.feature = 1.;
             }
             Shape::Tulle => {
                 let pt = |u: f32, v: f32| {
@@ -787,20 +762,20 @@ impl Mesh {
             | Shape::Craft(_, alpha)
             | Shape::Moving(_, _, alpha) => {
                 let asset = batch.source(key).expect("missing batch mesh");
-                for part in &asset.parts {
-                    if translucent(part) != alpha {
-                        continue;
+                s.append(&asset, alpha);
+                // Each entry gives the size of the relief that a far mesh drops.
+                if let Shape::Recipe(kind, seed, g, _) = key
+                    && let Some(feature) = match kind {
+                        "planter" => Some(0.15),
+                        "railing" | "lantern" => Some(0.085),
+                        "pergola" => Some(0.12),
+                        _ => None,
                     }
-                    let base = s.vertices.len() as u32;
-                    let style = 100. + dream_scenery::material_id(&part.material) as f32;
-                    s.vertices.extend(part.vertices.iter().map(|v| Vertex {
-                        position: v.position,
-                        normal: v.normal,
-                        uv: v.uv,
-                        tint: part.color,
-                        params: [part.roughness, part.metal, part.emission, style],
-                    }));
-                    s.indices.extend(part.indices.iter().map(|i| i + base));
+                {
+                    let far = dream_scenery::Detail::Far;
+                    let far = dream_scenery::build(kind, seed, f32::from_bits(g), far);
+                    s.stand_in(&far.expect("recipe already built"), alpha);
+                    s.feature = feature;
                 }
             }
         }

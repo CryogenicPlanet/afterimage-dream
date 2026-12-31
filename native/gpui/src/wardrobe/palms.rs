@@ -6,7 +6,7 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4, vec3, vec4};
 #[derive(Clone, Copy)]
 pub(super) struct Boundary {
     lead: f32,
-    stop: f32,
+    pub(super) stop: f32,
     gather: f32,
     free: f32,
     drive: f32,
@@ -185,7 +185,13 @@ impl Rig<'_> {
     // These three hand-space skin transforms fit the closed knuckles, middle
     // and end segments of the four fingers together. Axes are palm normal,
     // thumb and middle finger. Translations are in metacarpal lengths.
-    pub(super) fn close_fingers(&self, bones: &mut [Mat4; PALETTE], weight: f32) {
+    // `idle` first draws the fan together, as a hand with nothing in it does.
+    pub(super) fn close_fingers(
+        &self,
+        bones: &mut [Mat4; PALETTE],
+        weights: [f32; 2],
+        idle: [f32; 2],
+    ) {
         const FIST: [[Vec4; 3]; 3] = [
             [
                 vec4(0.146, -0.248, 0.882, -0.760),
@@ -203,7 +209,9 @@ impl Rig<'_> {
                 vec4(0.483, 0.203, -0.424, 1.127),
             ],
         ];
-        for (wrist, side) in [(8, 1.), (18, -1.)] {
+        for (wrist, side, weight, idle) in
+            [(8, 1., weights[1], idle[1]), (18, -1., weights[0], idle[0])]
+        {
             let origin = self.rest[wrist];
             let finger = self.rest[wrist + 1] - origin;
             let mut bind = hand_frame(finger, self.rest[wrist + 4] - origin);
@@ -215,6 +223,13 @@ impl Rig<'_> {
                     * Mat4::from_mat3_translation(bind * flex * bind.transpose(), bind * offset)
                     * Mat4::from_translation(-origin);
                 let bone = &mut bones[wrist + i + 1];
+                let across = bind.y_axis;
+                let narrow = across * ([-0.10, -0.20, -0.27][i] * idle);
+                let gather = Mat3::IDENTITY
+                    + Mat3::from_cols(across.x * narrow, across.y * narrow, across.z * narrow);
+                *bone *= Mat4::from_translation(origin)
+                    * Mat4::from_mat3(gather)
+                    * Mat4::from_translation(-origin);
                 *bone = *bone * (1. - weight) + target * weight;
             }
         }
