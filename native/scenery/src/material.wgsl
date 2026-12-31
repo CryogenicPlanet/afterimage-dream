@@ -246,6 +246,41 @@ fn letter_paper(p:vec3f,base:vec3f)->Worn {
     let body=base*(1.+.10*fibre+.10*cloud-.35*speck)*mix(vec3f(1.),vec3f(.90,.82,.68),.5*handled);
     return Worn(body,.00006*fibre+.0004*cloud,.86,0.);
 }
+// Joined-up writing. Each letter is one stroke up and down that ends at the
+// height of an m, an l or a g. U counts letters, V crosses the line.
+fn script_cover(uv:vec2f)->f32 {
+    let x=uv.x-.55*(uv.y-.4);
+    let i=floor(x);
+    let pick=grain(vec2f(i,3.7));
+    let high=select(select(.56,.95,pick>.74),.50,pick<.2);
+    let low=select(.31,.05,grain(vec2f(i,8.1))>.84);
+    let a=6.2831853*(x-i);
+    let mid=.5*(high+low); let half=.5*(high-low);
+    // Doubling the wave closes some letters into loops.
+    let bow=.16*sin(2.*a+6.*pick);
+    let y=mid-half*cos(a+bow);
+    let steep=half*sin(a+bow)*6.2831853/.42;
+    let away=abs(uv.y-y)/sqrt(1.+steep*steep);
+    let aa=max(length(vec2f(fwidth(uv.x)*.42,fwidth(uv.y))),.004);
+    let pen=.030+.022*(.5+.5*sin(a));
+    let line=(1.-smoothstep(pen-.5*aa,pen+aa,away))*smoothstep(0.,.03,uv.y)*(1.-smoothstep(.97,1.,uv.y));
+    return mix(line,.20*(1.-smoothstep(.28,.5,abs(uv.y-.44))),smoothstep(.10,.40,aa));
+}
+// It was pressed in squares. The creases stay in the cloth and run on down the
+// skirt, and the top has moved a little under the plates.
+fn table_linen(p:vec3f,base:vec3f)->Worn {
+    let stray=.0045*fleck(p*7.).w;
+    let k=(vec3f(p.x,p.z,p.y+.39)+stray)/.42;
+    let line=abs(fract(k)-.5)*.42;
+    let fold=exp(-line*line/.0000075);
+    let broad=exp(-line/.022);
+    // Alternate folds stand up and sink in.
+    let side=select(vec3f(-1.),vec3f(1.),fract(floor(k)*.5)>vec3f(.25));
+    let ripple=fleck(vec3f(p.x*6.+p.z*3.,p.y*2.,p.z*13.-p.x*4.)).w;
+    let height=dot(fold*.00075+broad*.0011,side)+.0021*ripple+.00006*fleck(p*730.).w;
+    let worn=1.-.09*max(fold.x,max(fold.y,fold.z))-.05*fleck(p*3.+8.).w;
+    return Worn(surface_tint(3u,p,vec2f(0.),base)*worn,height,.82,0.);
+}
 fn grass_tissue(uv:vec2f,base:vec3f)->Tissue {
     let s=abs(2.*uv.x-1.);
     let ribs=vein_line(uv.x*7.,3.);
@@ -981,11 +1016,18 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
         return vec4f(lit.rgb,.03+.83*smoothstep(.015,.56,max(lit.r,max(lit.g,lit.b))));
     }
     if id==18u {
-        let height=uv.y;
-        let core=pow(facing,1.44)*(1.-smoothstep(.2,.91,height));
-        let heat=mix(vec3f(.07,.21,1.05),vec3f(2.19,.29,.022),smoothstep(.01,.26,height));
-        let fire=mix(heat,vec3f(3.91,1.85,.49),core);
-        return vec4f(fire,(.16+.84*facing)*smoothstep(0.,.15,height)*(1.-smoothstep(.84,1.,height)));
+        // One look through the flame crosses more of it where it faces us.
+        let h=uv.y;
+        let deep=facing*facing;
+        // Wax vapour does not burn yet beside the wick, so it stays dark. Above
+        // it soot glows yellow, and cools to orange where the flame ends.
+        let soot=smoothstep(.20,.50,h+.13*(1.-facing));
+        let hot=mix(vec3f(3.6,1.72,.38),vec3f(7.4,4.7,1.75),deep*smoothstep(.30,.52,h)*(1.-smoothstep(.62,.95,h)));
+        let body=mix(hot,vec3f(2.5,.74,.075),smoothstep(.70,1.,h)*(1.-.5*deep))*soot;
+        let blue=vec3f(.035,.15,.95)*(1.-smoothstep(.10,.34,h))*(1.2-facing);
+        let vapour=vec3f(.55,.17,.035)*(1.-soot)*deep*smoothstep(.06,.2,h);
+        let cover=mix(.16+.30*(1.-facing)*(1.-smoothstep(.12,.34,h)),.94,soot*smoothstep(.02,.55,facing));
+        return vec4f(body+blue+vapour,cover*smoothstep(0.,.05,h)*(1.-.75*smoothstep(.88,1.,h))*step(0.,dot(view,n)));
     }
     if id==23u {
         let ray=reflect(-view,n);

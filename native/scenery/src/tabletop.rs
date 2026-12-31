@@ -5,12 +5,18 @@ use crate::flora::Flora;
 use crate::model::*;
 
 const DISH: Finish = surface("porcelain", 0xf7efe4, 17, 3);
-const CLEAR: Finish = surface("blown glass", 0xf0f6f4, 5, 4).alpha(11);
+const CLEAR: Finish = surface("cut glass", 0xf4f4f2, 5, 0).alpha(11);
 /// Nearly opaque to the eye. To a sweep it must count as glass, not as a wall.
 const CLARET: Finish = surface("claret", 0x5a0a1c, 12, 0).alpha(99);
+const GLOW: Finish = surface("caustic", 0xffffff, 90, 0).alpha(5);
 const WINE: Finish = surface("wine", 0x8c132e, 15, 2).alpha(87);
 const PAPER: Finish = surface("paper", 0xefe4cc, 86, 0);
-const PRINT: Finish = surface("print", 0x5c4a42, 80, 0);
+/// Pen strokes. U counts letters and V crosses the line of writing.
+pub(crate) const INK: Finish = surface("handwriting", 0x33231f, 70, 0).alpha(98);
+/// How many letters fill a word this long, on a line this tall.
+pub(crate) fn letters(long: f32, tall: f32) -> f32 {
+    (long / (0.42 * tall)).round().max(2.)
+}
 
 /// A smooth vessel of revolution about Y.
 fn thrown(m: &mut Model, finish: Finish, sides: usize, profile: &[(f32, f32)]) {
@@ -101,6 +107,10 @@ pub(crate) fn drink(m: &mut Model, wine: bool) {
     m.mapped(CLARET, 32, last, true, |u, t| {
         let (r, y, thin) = fill[(t * last as f32).round() as usize];
         (radial(TAU * u) * r + V::Y * y, [u, thin])
+    });
+    // The bowl is a lens. The host finds where its red light falls.
+    m.grid(GLOW, 32, 5, true, |u, t| {
+        radial(u * TAU) * (0.17 * t) + V::Y * 0.0009
     });
     // Somebody has drunk from this one.
     let print = surface("lipstick", 0xa3324a, 62, 0);
@@ -494,8 +504,13 @@ pub(crate) fn place(m: &mut Model, rng: &mut Random, used: bool) {
             let words = 2 + i % 3;
             for k in 0..words {
                 let x = ((k as f32 + 0.5) / words as f32 - 0.5) * wide;
-                let long = wide / words as f32 * rng.span(0.6, 0.86);
-                line(PRINT, x, y, long, if i % 3 == 0 { 0.013 } else { 0.009 });
+                let long = wide / words as f32 * rng.span(0.7, 0.9);
+                let tall = if i % 3 == 0 { 0.052 } else { 0.044 };
+                let from = rng.span(0., 60.).floor();
+                m.mapped(INK, 2, 1, false, |u, t| {
+                    let at = leaf(0.5 + x + (u - 0.5) * long, y + t * tall, spring, 0.0004);
+                    (at, [from + letters(0.086 * long, 0.118 * tall) * u, t])
+                });
             }
         }
     });

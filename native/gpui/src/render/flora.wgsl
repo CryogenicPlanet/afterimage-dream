@@ -3,19 +3,21 @@
 struct Living { pigment:vec3f, normal:vec3f, rough:f32, metal:f32, through:vec3f, cover:f32, emit:f32 }
 
 fn garden_finish(id:u32)->bool {
-    return id==4u || id==13u || id==14u || (id>=46u && id<=52u);
+    return id==4u || id==13u || id==14u || (id>=46u && id<=52u) || id==55u || id==57u;
 }
 fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
     if id==13u || id==14u || id==48u {return living_surface(id,v,normal,base,outside);}
     if id==4u {return candle_surface(v,normal,base,outside);}
     if id==50u {return claret_surface(v,normal,base,outside);}
     if id==51u {return tulle_surface(v,normal,base,outside);}
+    if id==57u {return Living(base,normal,.7,0.,vec3f(0.),script_cover(v.uv),0.);}
     let dx=dpdx(v.p); let dy=dpdy(v.p);
     var worn:Worn;
     switch id {
         case 46u: {worn=weathered_stone(v.local,base);}
         case 47u: {worn=planted_earth(v.local,base);}
         case 52u: {worn=letter_paper(v.local,base);}
+        case 55u: {worn=table_linen(v.local,base);}
         // Panels share one mesh, so their wear follows the place.
         default: {worn=wrought_iron(v.p,normal.y,base);}
     }
@@ -101,10 +103,15 @@ fn claret_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
 // is what draws the bright lines of tulle.
 fn tulle_surface(v:Varying,normal:vec3f,base:vec3f,outside:bool)->Living {
     let view=normalize(f.eye_time.xyz-v.p);
-    let facing=max(.07,abs(dot(normal,view)));
+    // Creases too fine for the mesh run down the length and lean both ways.
+    let q=v.uv*vec2f(.741,1.121);
+    let height=.0042*fibres(vec2f(q.x*31.+q.y*9.,q.y*6.))+.0034*fibres(vec2f(q.x*38.-q.y*17.,q.y*11.+7.))
+        +.0011*fibres(q*vec2f(120.,41.));
+    let crimped=relief_normal(normal,dpdx(v.p),dpdy(v.p),vec2f(dpdx(height),dpdy(height)));
+    let facing=max(.07,abs(dot(crimped,view)));
     let open=1.-tulle_cover(v.uv);
     let cover=1.-pow(max(open,0.),min(1./facing,9.));
-    let n=select(-normal,normal,dot(normal,view)>=0.);
-    let through=.55*base*light_behind(v.p,n,outside);
+    let n=select(-crimped,crimped,dot(crimped,view)>=0.);
+    let through=.25*base*light_behind(v.p,n,outside);
     return Living(base,n,.62,0.,through,cover,0.);
 }

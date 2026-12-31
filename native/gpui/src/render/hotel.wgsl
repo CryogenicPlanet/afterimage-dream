@@ -1186,6 +1186,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
     var window=vec4f(0.);
     if style>=100u {
         let id=style-100u;
+        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside);}
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
         // Stock furnishings keep all normal material effects. The CPU excludes
@@ -1234,6 +1235,8 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             surface.params.z=living.emit;
             sheen=living.through;
             surface.tint.a*=living.cover;
+            // Wax hands its own light on into every crevice.
+            if id==4u && v.satin>.5 {surface.satin=2.;}
         }else if !optical {
             if id==45u {base=painting(v.uv,pixel);}
             else {base=surface_tint(id,v.local,v.uv,base);}
@@ -1251,7 +1254,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
                 surface.params.y=used.metal;
             }
         }
-        if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
+        if surface.satin>.5 {sheen*=mix(.34,1.,saturate(surface.satin-1.));}
     }
     if outside && v.p.y<.15 && n.y>.9 && frost[0].point.w<0. {
         let powder=driftCover(v.p,pixel,0.,f.weather.y);
