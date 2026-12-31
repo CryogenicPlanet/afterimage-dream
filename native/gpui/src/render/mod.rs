@@ -2482,6 +2482,13 @@ impl Renderer {
         let elapsed = (v.flux.state[2] - t.read_at).clamp(0., 0.25);
         t.read_at = v.flux.state[2];
         let reading = step.fresh.max(1. - (-2.6 * elapsed).exp());
+        // Nobody focuses on one thing while running.
+        let pace = step.travelled / elapsed.max(1e-3);
+        let focus = if self.reflections >= 2 && v.lens_focus <= 0. {
+            1. - ((pace - 2.4) / 1.4).clamp(0., 1.)
+        } else {
+            0.
+        };
         let mut spots = [practicals::Spot::zeroed(); practicals::SPOTS];
         if let Some(tool) =
             practicals::Spot::from_hand(&v, Mat4::from_rotation_translation(grip, eye))
@@ -2491,7 +2498,7 @@ impl Renderer {
         let flags = Frame {
             before: step.before,
             jitter: Vec4::new(0., 0., step.fresh, step.index as f32),
-            mood: Vec4::new(unreal, reading, 0., 0.),
+            mood: Vec4::new(unreal, reading, 0., focus),
             practicals: Default::default(),
             spots,
             contact: Vec4::ZERO,
