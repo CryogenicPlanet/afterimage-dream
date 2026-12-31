@@ -66,7 +66,7 @@ impl Grief {
 
 // pursue() spends 0.30 s winding up, then drives the hand out and back.
 // Both halves cross the guard at zero extension.
-fn punch(swing: f32) -> f32 {
+pub(super) fn punch(swing: f32) -> f32 {
     if swing < 0. {
         -0.36 * ((-swing / 0.30).min(1.) * std::f32::consts::PI).sin()
     } else {
