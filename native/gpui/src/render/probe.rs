@@ -76,14 +76,7 @@ impl Probe {
             )
         });
         let groups = |(shadow, ripples)| {
-            lighting.groups(
-                d,
-                &p.common,
-                &frames,
-                skin,
-                (shadow, ripples, None),
-                ultra,
-            )
+            lighting.groups(d, &p.common, &frames, skin, (shadow, ripples, None), ultra)
         };
         let (common, valley) = (groups(near), groups(far));
         let texture = |label, size, layers, mips| {
@@ -204,8 +197,6 @@ impl Probe {
                 view.screen[1] = FACE as f32;
                 view.screen[2] = 1.;
                 view.scene[2] = 4.;
-                view.jitter.x = 0.;
-                view.jitter.y = 0.;
                 view.mood.z = 0.;
                 view.clip = Vec4::W;
                 view.jitter = Vec4::ZERO;

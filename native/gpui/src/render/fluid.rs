@@ -67,6 +67,7 @@ struct Target {
     weights: u32,
     normal: u32,
     rank: f32,
+    /// Negative in her hair, which hangs on more loosely than the rest.
     depth: f32,
 }
 
@@ -137,7 +138,7 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
                 // Limbs taper towards their axis. A sheet does not.
                 let taper = if d == 0.036 { 1. } else { 0.55 };
                 sum += (b - a).cross(c - a).length() * 0.5 * d * taper;
-                triangles.push((sum, corners, d, taper));
+                triangles.push((sum, corners, d, taper, p.kind == "hair"));
             }
         }
         offset = end;
@@ -146,7 +147,7 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
         .into_par_iter()
         .map(|i| {
             let at = ((i as f64 * 0.618_033_988_749_894_9 + 0.5).fract() as f32) * sum;
-            let (_, corners, d, taper) = triangles[triangles
+            let (_, corners, d, taper, hair) = triangles[triangles
                 .partition_point(|t| t.0 < at)
                 .min(triangles.len() - 1)];
             let x = hash(4 * i).sqrt();
@@ -172,7 +173,7 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
             let mut v = *owner;
             v.pos = (mix(|v| v.pos) - normal * (inside + 0.003)).into();
             v.normal = normal.into();
-            target(&v, inside)
+            target(&v, if hair { -inside.max(1e-4) } else { inside })
         })
         .collect();
     // Rank by height with a little disorder.
@@ -351,7 +352,8 @@ impl Fluid {
         let mut offset = 0;
         for p in parts {
             let end = offset + p.indices;
-            if !matches!(p.kind.as_str(), "brow" | "lash" | "shoe") {
+            // Strands are strips with a ragged edge. Her drops make better hair.
+            if !matches!(p.kind.as_str(), "hair" | "brow" | "lash" | "shoe") {
                 kept.extend_from_slice(&indices[offset..end]);
             }
             offset = end;
@@ -639,7 +641,7 @@ impl Fluid {
                 sim.capsules[capsules] = c;
                 capsules += 1;
             };
-            for &p in &beat.bodies {
+            for p in beat.bodies {
                 if p.w <= 0. || p.truncate().length() > 7. {
                     continue;
                 }

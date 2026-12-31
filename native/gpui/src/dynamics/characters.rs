@@ -44,14 +44,7 @@ impl Default for CharacterProxies {
     }
 }
 
-fn smooth01(x: f32) -> f32 {
-    let t = x.clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
-
-fn smooth_range(a: f32, b: f32, x: f32) -> f32 {
-    smooth01((x - a) / (b - a))
-}
+use crate::wardrobe::smooth;
 
 /// Analytical head-height drop (m) matching `wardrobe::flinch` when an NPC
 /// ducks, braces, defends, folds in grief or kneels. Also how far down on
@@ -76,15 +69,15 @@ fn duck_drop(id: usize, p: &Person, now: f32) -> (f32, f32) {
     };
     let seated = p.seated.clamp(0., 1.);
     let gait = p.gait.clamp(0., 1.);
-    let kick = smooth01(r.recoil);
+    let kick = smooth(0., 1., r.recoil);
     let raw_brace = r.brace.clamp(0., 1.);
     let cover = r.cover.clamp(0., 1.);
     let brace = raw_brace * (1. - 0.81 * gait) * (1. - seated);
     let time = p.stasis.map_or(now, |s| s.time);
-    let [lower, down] = <[f32; 2]>::from(r.kneeling(time)).map(|x| x * (1. - smooth01(seated)));
+    let [lower, down] = <[f32; 2]>::from(r.kneeling(time)).map(|x| x * (1. - smooth(0., 1., seated)));
     let grief_fold = if lower > 0. {
         let t = (time - r.kneel).max(0.);
-        let buckle = smooth_range(0.63, 1.08, t) - smooth_range(1.1, 1.72, t);
+        let buckle = smooth(0.63, 1.08, t) - smooth(1.1, 1.72, t);
         let breath = (3.8 * t + 0.9 * (1.71 * t).sin()).sin();
         let sob = (0.5 - 0.5 * breath).powi(3);
         lower * (0.32 + 0.64 * buckle + (1. - buckle) * 0.41 * sob)
@@ -94,7 +87,7 @@ fn duck_drop(id: usize, p: &Person, now: f32) -> (f32, f32) {
     let drive = if p.swing < 0. {
         -0.36 * ((-p.swing / 0.30).min(1.) * std::f32::consts::PI).sin()
     } else {
-        0.7 * smooth01(p.swing) + 0.30 * p.swing.clamp(0., 1.)
+        0.7 * smooth(0., 1., p.swing) + 0.30 * p.swing.clamp(0., 1.)
     } * r.guard;
     let pelvis = (((if r.loud { 0.091 } else { 0.039 }) * kick
         + 0.025 * cover
@@ -121,7 +114,7 @@ fn duck_drop(id: usize, p: &Person, now: f32) -> (f32, f32) {
     let dip = (pelvis + spine).clamp(0., 0.36);
     // On the knees, bowed over someone. The bride holds herself more upright.
     let floor = ACTOR_HEIGHTS[model_id(id)] * if id == 0 { 0.32 } else { 0.418 };
-    let sink = smooth01(down);
+    let sink = smooth(0., 1., down);
     (dip * (1. - 0.9 * sink) + floor * sink, down)
 }
 

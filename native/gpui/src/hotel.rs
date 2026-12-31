@@ -225,6 +225,10 @@ enum Crown {
     /// Nothing. A screen shows its edges and wears a frame of its own.
     Air,
 }
+/// A fluorescent tube, greenish white, or grey at the end of its life.
+fn tube(power: f32) -> Paint {
+    Paint::new(0xe9f5ee, 0.3, 0., 6. * power, 4.)
+}
 /// Silk a few shades deeper than the woodwork around it.
 fn damask(wood: Paint) -> Paint {
     let [r, g, b, a] = wood.0;
@@ -432,7 +436,7 @@ impl Hotel {
             Shape::Block,
             root * transform(
                 vec3(0., 0., -0.024),
-                vec3(width + 0.03, width * 0.168 + 0.03, 0.04),
+                vec3(width + 0.012, width * 0.168 + 0.012, 0.04),
                 Quat::IDENTITY,
             ),
             GOLD,
@@ -444,7 +448,7 @@ impl Hotel {
                 vec3(width, 1., width * 0.168),
                 Quat::from_rotation_x(FRAC_PI_2),
             ),
-            Paint::new(0xffffff, 0.42, 0.1, 0., 40. + id as f32),
+            Paint::new(0xc89a56, 0.35, 0.9, 0., 40. + id as f32),
         );
     }
     fn panel(&mut self, x: f32, z: f32, width: f32, h: f32, color: Paint, mount: Mount<'_>) {
@@ -691,7 +695,7 @@ impl Hotel {
                 let b = base + orient(u, 0., 0.17 * face);
                 let door = b.x > 23. && SUITES.iter().any(|z| (z - b.z).abs() < 1.3);
                 let held = opening.is_none_or(|section| section.supports_sconce(u));
-                if lintel || door || width < 1.25 || !held || matches!(look, Room::Service(..)) {
+                if lintel || door || width < 1.25 || !held {
                     continue;
                 }
                 let yaw = if side {
@@ -707,7 +711,7 @@ impl Hotel {
                         let hung = (b.x * 0.7 + b.z * 1.9 + 60.) as u32;
                         self.room.asset("picture", hung % 8, at(b, yaw));
                     }
-                } else {
+                } else if !matches!(look, Room::Service(..)) {
                     let bulb = b + orient(0., 2.13, 0.087 * face);
                     self.room.asset("sconce", 1, at(b + Vec3::Y * 1.80, yaw));
                     self.wash(
@@ -890,9 +894,9 @@ impl Hotel {
                 if s < 0. { 1 } else { 2 },
                 vec3(9.79 * s, 3.924, 0.),
                 -s * FRAC_PI_2,
-                2.65,
+                1.2,
             );
-            self.sign(4, vec3(10.22 * s, 3.924, 0.), s * FRAC_PI_2, 2.65);
+            self.sign(4, vec3(10.22 * s, 3.924, 0.), s * FRAC_PI_2, 1.2);
             for z in [-8., -4.1, 4.1, 9.] {
                 self.column(10. * s, z);
             }
@@ -989,8 +993,8 @@ impl Hotel {
             210,
             5,
         );
-        self.sign(0, vec3(0., 4.32, -7.35), 0., 2.39);
-        self.sign(4, vec3(0., 4.78, -8.25), PI, 2.6);
+        self.sign(0, vec3(0., 4.32, -7.35), 0., 1.2);
+        self.sign(4, vec3(0., 4.78, -8.25), PI, 1.2);
         if !mirror {
             for z in [-7.6, -3.7, 0.2, 4.1, 8.] {
                 self.room
@@ -1042,27 +1046,6 @@ impl Hotel {
                 }
             });
         }
-        // Party uplighters on the floor, washing the panels from below.
-        let can = Paint::new(0x17181c, 0.46, 0.55, 0., 0.);
-        for side in [-1., 1.] {
-            let (glass, wash) = if side < 0. {
-                (0x7fd0f5, vec3(0.62, 1.5, 2.35))
-            } else {
-                (0xff7ab4, vec3(2.4, 0.62, 1.2))
-            };
-            for z in [-6.9, -3.35, 3.35, 7.9] {
-                let p = vec3(side * 9.58, 0., z);
-                self.room.disc(p + Vec3::Y * 0.012, 0.115, 0.024, can);
-                self.room.disc(p + Vec3::Y * 0.1, 0.082, 0.155, can);
-                self.room.disc(
-                    p + Vec3::Y * 0.176,
-                    0.068,
-                    0.006,
-                    Paint::new(glass, 0.2, 0., 5., 4.),
-                );
-                self.lamp(p + Vec3::Y * 0.2, wash, Vec3::Y, 4.9, 0.4);
-            }
-        }
         for i in 0..276 {
             let p = vec3(
                 (hash(i * 7) - 0.5) * 7.35,
@@ -1113,13 +1096,13 @@ impl Hotel {
                     if z < 0. { 0 } else { 3 },
                     vec3(21. * s, 3.78, z + sign * 0.22),
                     if z < 0. { 0. } else { PI },
-                    2.53,
+                    1.2,
                 );
                 self.sign(
                     if s < 0. { 1 } else { 2 },
                     vec3(21. * s, 3.78, z - sign * 0.22),
                     if z < 0. { PI } else { 0. },
-                    2.53,
+                    1.2,
                 );
             }
             for j in 0..CARS_PER_SIDE {
@@ -1128,24 +1111,25 @@ impl Hotel {
                 self.fixture("car", vec3(x, 0., 13.5), Access::Movable, |h| {
                     h.car(vec3(x, 0., 13.5), seed);
                 });
-                self.lamp(
-                    vec3(x - 1.78, 4.55, 13.),
-                    vec3(7.23, 7.86, 11.5),
-                    -Vec3::Y,
-                    7.6,
-                    1.5,
-                );
-                self.lamp(
-                    vec3(x + 1.86, 2.24, 15.41),
-                    vec3(2.75, 0.46, 0.27),
-                    Vec3::NEG_Z,
-                    4.81,
-                    1.15,
-                );
+                // Two lamps along each tube, the last one of them failing.
+                let worn = if s > 0. && j + 1 == CARS_PER_SIDE {
+                    0.12
+                } else {
+                    1.
+                };
+                for z in [11.3, 14.7] {
+                    self.lamp(
+                        vec3(x - 2.1, 4.9, z),
+                        vec3(6.6, 7.5, 7.4) * worn,
+                        -Vec3::Y,
+                        8.6,
+                        1.3,
+                    );
+                }
                 self.room
                     .block(vec3(x + 2.34, 0.01, 13.), vec3(0.059, 0.012, 7.), IVORY);
                 self.room
-                    .block(vec3(x - 2.1, 5.13, 13.), vec3(0.154, 0.075, 6.7), BULB);
+                    .block(vec3(x - 2.1, 5.13, 13.), vec3(0.09, 0.075, 6.7), tube(worn));
             }
             for i in 0..7 {
                 let z = 0.5 + (i as f32 - 3.) * 2.3;
@@ -1391,8 +1375,8 @@ impl Hotel {
                     .block(vec3(0., y, 9. + side * 0.222), vec3(6.91, h, depth), paint);
             }
         }
-        self.sign(3, vec3(0., 3.51, 8.79), PI, 2.45);
-        self.sign(4, vec3(0., 3.51, 9.21), 0., 2.45);
+        self.sign(3, vec3(0., 3.51, 8.79), PI, 1.2);
+        self.sign(4, vec3(0., 3.51, 9.21), 0., 1.2);
     }
     /// Build a single preview using the same solids as the final scene.
     /// The placement search can translate these boxes without recreating
