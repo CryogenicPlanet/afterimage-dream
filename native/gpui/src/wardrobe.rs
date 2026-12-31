@@ -292,9 +292,17 @@ pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-fn hand_frame(finger: Vec3, thumb: Vec3) -> Mat3 {
-    let z = finger.normalize();
-    let x = thumb.cross(z).normalize();
+#[cfg(test)]
+pub(crate) fn bend_for_test(a: f32, b: f32, delta: Vec3, pole: Vec3) -> (Vec3, Vec3) {
+    Rig::bend(a, b, delta, pole)
+}
+
+pub(crate) fn hand_frame(finger: Vec3, thumb: Vec3) -> Mat3 {
+    let z = finger.try_normalize().unwrap_or(Vec3::Z);
+    let x = thumb.cross(z).try_normalize().unwrap_or_else(|| {
+        let up = if z.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        up.cross(z).normalize()
+    });
     Mat3::from_cols(x, z.cross(x), z)
 }
 
@@ -315,12 +323,15 @@ impl Rig<'_> {
         }
     }
     fn bend(a: f32, b: f32, delta: Vec3, pole: Vec3) -> (Vec3, Vec3) {
-        let dir = delta.normalize_or_zero();
+        let dir = delta.try_normalize().unwrap_or(Vec3::NEG_Y);
         let d = delta.length().clamp((a - b).abs() + 0.001, a + b - 0.00015);
         let k = (d * d + a * a - b * b) / (2. * d);
         let n = (pole - dir * pole.dot(dir))
             .try_normalize()
-            .unwrap_or(Vec3::Z);
+            .unwrap_or_else(|| {
+                let fallback = if dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+                fallback.reject_from_normalized(dir).normalize()
+            });
         let elbow = dir * k + n * (a * a - k * k).max(0.).sqrt();
         (elbow, dir * d)
     }
@@ -328,8 +339,11 @@ impl Rig<'_> {
         let first = self.rest[upper + 1] - self.rest[upper];
         let (a, b) = (first.length(), end.length());
         let (elbow, end_point) = Self::bend(a, b, delta, pole);
-        let u = Quat::from_rotation_arc(first / a, elbow.normalize());
-        let l = Quat::from_rotation_arc(end / b, (end_point - elbow).normalize());
+        let u = Quat::from_rotation_arc(first / a, elbow.try_normalize().unwrap_or(first / a));
+        let l = Quat::from_rotation_arc(
+            end / b,
+            (end_point - elbow).try_normalize().unwrap_or(end / b),
+        );
         self.local[upper] = u;
         self.local[upper + 1] = u.inverse() * l;
         l

@@ -116,6 +116,10 @@ impl DerefMut for Person {
 }
 impl Person {
     pub fn direct(&mut self, path: Vec<Vec2>, activity: &str, until: f32) {
+        if path.is_empty() {
+            self.speed = 0.;
+            self.push = 0.;
+        }
         self.route = path;
         self.follow = None;
         self.intent.cancel();
@@ -1216,7 +1220,7 @@ impl Game {
                 self.people[i].observation = None;
             }
             let before = self.people[i].pos;
-            let facing = self.people[i].yaw;
+            let mut facing = self.people[i].yaw;
             let mark = self.director.mark(i);
             let active = self.director.live() && mark.is_some();
             let paired = active && mark.unwrap().action == Gesture::Duet;
@@ -1329,7 +1333,7 @@ impl Game {
             let (before, carry) = if paired {
                 (before, carry)
             } else {
-                self.pass_guest(i, before, carry, destination)
+                self.pass_guest(i, before, carry, destination, &mut facing)
             };
             let aware = danger.is_none()
                 && !paired
