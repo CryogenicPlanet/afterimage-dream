@@ -205,9 +205,9 @@ pub(super) fn style(id: usize) -> Style {
         0 => Style {
             gather: Some(vec3(0., 0.66, -0.75).normalize()),
             length: [0.24, 0.24, 0.24],
-            loft: [0.011, 0.008],
+            loft: [0.018, 0.011],
             width: 0.014,
-            rise: 0.35,
+            rise: 0.5,
             wave: (0.0018, 0.05),
             knot: Some(Knot {
                 away: 0.118,
@@ -215,8 +215,7 @@ pub(super) fn style(id: usize) -> Style {
                 radius: 0.044,
                 rolls: 11,
             }),
-            recede: -7.,
-            locks: 620,
+            locks: 700,
             ..woman
         },
         // Julian. A side part with some height at the front.
@@ -362,7 +361,7 @@ pub(super) fn style(id: usize) -> Style {
                 locks: 90,
                 length: 0.27,
             }),
-            locks: 600,
+            locks: 700,
             ..woman
         },
         // A loose crop pushed forward.
@@ -410,7 +409,7 @@ pub(super) fn style(id: usize) -> Style {
                 radius: 0.042,
                 rolls: 10,
             }),
-            locks: 620,
+            locks: 700,
             ..woman
         },
         // Straight, short and textured.
@@ -462,7 +461,7 @@ pub(super) fn style(id: usize) -> Style {
                 radius: 0.044,
                 rolls: 8,
             }),
-            locks: 620,
+            locks: 700,
             ..woman
         },
         _ => base,

@@ -70,8 +70,9 @@ fn bearing(d: Vec3) -> (f32, f32) {
 
 /// Height of the hairline in degrees: across the forehead, in at the temple,
 /// down the sideburn, over the ear and down to the nape.
-fn hairline(az: f32, recede: f32, sideburn: f32) -> f32 {
-    let line = [
+fn hairline(az: f32, s: &Style) -> f32 {
+    let (recede, sideburn) = (s.recede, s.sideburn);
+    let mut line = [
         (0., 25. + 0.35 * recede),
         (16., 26. + 0.6 * recede),
         (34., 26. + recede),
@@ -88,10 +89,25 @@ fn hairline(az: f32, recede: f32, sideburn: f32) -> f32 {
         (150., -41.),
         (180., -39.),
     ];
-    let k = line
+    if s.gather.is_some() {
+        // Nothing falls over the temples of hair that is drawn back, so it has
+        // to grow there itself, and in front of the ears.
+        line[..9].copy_from_slice(&[
+            (0., 24.),
+            (30., 23.),
+            (43., 16.),
+            (53., 7.),
+            (60., -1.),
+            (66., -9.),
+            (72., -15.),
+            (80., -15.),
+            (84., -4.),
+        ]);
+    }
+    let at = line
         .partition_point(|&(a, _)| a < az)
         .clamp(1, line.len() - 1);
-    let ((a, x), (b, y)) = (line[k - 1], line[k]);
+    let ((a, x), (b, y)) = (line[at - 1], line[at]);
     x + (y - x) * smooth(a, b, az)
 }
 
@@ -178,7 +194,7 @@ impl Head {
         let (az, el) = bearing(d);
         // Every hairline wanders a little.
         let stray = 1.4 * (d.x * 310. + 2. * s.seed).sin() + 0.9 * (d.x * 730. + d.y * 280.).sin();
-        let over = el - hairline(az, s.recede, s.sideburn) - stray;
+        let over = el - hairline(az, s) - stray;
         smooth(-2.5, 6., over)
     }
 
@@ -279,7 +295,7 @@ impl Head {
         }
         let (az, el) = bearing(d0);
         // Nothing lies over the skin where the flow begins, so plant it closer.
-        let over = el - hairline(az, s.recede, s.sideburn);
+        let over = el - hairline(az, s);
         // Short hair covers little more than its own root.
         let place = s.place(az, el);
         let fill = 0.55 - 0.33 * smooth(0.04, 0.12, place.length);
@@ -339,7 +355,7 @@ impl Head {
                     break;
                 }
             } else {
-                p = self.clear_face(p, side);
+                p = self.clear_face(s, p, side);
             }
             // Hair rooted further back up the flow lies over what it passes.
             let cover = 0.0018 + place.loft * layer * (1. - (-travel / 0.016).exp());
@@ -404,14 +420,14 @@ impl Head {
     /// Whether a point hangs over the forehead or the eyes.
     fn on_face(&self, s: &Style, p: Vec3) -> bool {
         let (az, el) = bearing(p - self.centre);
-        az < 58. && el < hairline(az, s.recede, s.sideburn) - 3. && el > -50.
+        az < 58. && el < hairline(az, s) - 3. && el > -50.
     }
 
     /// Long hair parts around a face instead of falling over it.
-    fn clear_face(&self, p: Vec3, side: f32) -> Vec3 {
+    fn clear_face(&self, s: &Style, p: Vec3, side: f32) -> Vec3 {
         let d = p - self.centre;
         let (az, el) = bearing(d);
-        let keep = 60. * smooth(23., 8., el);
+        let keep = if s.gather.is_some() { 44. } else { 60. } * smooth(23., 8., el);
         if az >= keep {
             return p;
         }
@@ -592,8 +608,13 @@ impl Head {
             let d = (root - self.centre).normalize_or(Vec3::Y);
             let (az, el) = bearing(d);
             let dens = self.density(s, root);
-            // Loose ends on a bare neck read as scratches.
-            if dens < 0.40 || (s.gather.is_some() && (el < -8. || d.z < -0.3 && el < 15.)) {
+            // Loose ends on a bare neck read as scratches. At the temples they
+            // carry the edge of drawn hair out over the skin.
+            let drawn = s.gather.is_some();
+            let temple = drawn && az < 82.;
+            if dens < if temple { 0.10 } else { 0.40 }
+                || (drawn && !temple && (el < -8. || d.z < -0.3 && el < 15.))
+            {
                 continue;
             }
             // So do fine hairs along the edge of coiled hair.
@@ -639,7 +660,7 @@ impl Head {
                     p += out * (cover - gap).clamp(-0.3 * step, 0.03);
                 }
                 if !edge {
-                    p = self.clear_face(p, d.x.signum());
+                    p = self.clear_face(s, p, d.x.signum());
                 }
                 line.push(p);
             }
@@ -886,6 +907,16 @@ mod test {
                 v.open[3] > 0 && az < 25. && (-50. ..-4.).contains(&el)
             };
             assert_eq!(hair.iter().filter(masked).count(), 0, "hair over face {id}");
+            // Hair that is drawn back grows from the temples and before the ears.
+            let s = style(id);
+            for (az, el) in [(56_f32, 8_f32), (64., 4.), (76., -8.)] {
+                let (az, el) = (az.to_radians(), el.to_radians());
+                for side in [-1., 1.] {
+                    let d = vec3(side * az.sin() * el.cos(), el.sin(), az.cos() * el.cos());
+                    let grown = head.density(&s, head.centre + 0.1 * d);
+                    assert!(s.gather.is_none() || grown > 0.4, "bare temple on {id}");
+                }
+            }
             // Look out from the middle of the skull in every direction.
             let mut seen = [[false; 12]; 24];
             for v in hair {

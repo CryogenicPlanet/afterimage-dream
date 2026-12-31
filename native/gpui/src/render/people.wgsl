@@ -34,6 +34,22 @@ fn lock(m:mat4x4f,at:vec3f,normal:vec3f,uv:vec2f,open:vec4f,tint:vec4f,rest:vec3
     }
     return Varying(f.vp*vec4f(p,1.),p,face,uv,tint,vec4f(along,abs(open.w)),rest,0.,fabric);
 }
+// Along the edge of hair that is drawn back, each short hair ends in its own
+// place. They lie toward the knot, so their number is the angle around it.
+// The mask names the four rigs with such hair: 0, 8, 10 and 14.
+fn short_hairs(roots:f32,at:vec3f,height:f32,actor:u32,pixel:f32)->f32 {
+    let rig=select(actor,8u+actor%8u,actor>=8u);
+    if roots<=0. || roots>=1. || ((0x4501u>>rig)&1u)==0u {return roots;}
+    let up=select(vec3f(0.,1.,0.),vec3f(0.,.75,.66),rig==0u);
+    let d=at-vec3f(0.,.938*height,.03);
+    let around=vec2f(d.x,dot(d,up));
+    let turn=atan2(around.x,around.y)*220.;
+    let seen=1.-smoothstep(.25,.9,220.*pixel/max(length(around),1e-3));
+    let own=grain(vec2f(floor(turn),7.));
+    let across=abs(fract(turn)-.5)*2.;
+    let hair=smoothstep(.0,.16,roots-.75*own)*(1.-smoothstep(.45,.95,across));
+    return mix(roots,max(roots*roots,hair),seen);
+}
 // Guests who share a rig have hair of their own colour.
 fn hair_tone(own:vec3f,actor:u32)->vec3f {
     if actor<16u {return own;}
@@ -661,7 +677,7 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
     let actor=u32(round(v.intrinsic.z));
     if cloth.params.w==20. {
         // The opening is shortened where hair grows. Roots stain the skin.
-        let roots=smoothstep(.04,.96,2.-2.*length(v.params.xyz));
+        let roots=short_hairs(smoothstep(.04,.96,2.-2.*length(v.params.xyz)),v.local,v.tint.w,actor,max(length(dp),length(dq)));
         let teeth=v.uv.x<-.5;
         var skin:Skin;
         if teeth {skin=enamel(v.uv+vec2f(2.,0.));}

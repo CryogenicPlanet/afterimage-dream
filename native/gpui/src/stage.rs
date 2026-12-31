@@ -326,9 +326,9 @@ fn bridal_jewellery(outfit: &mut Batch, pose: &Pose) {
     let arc = |a: f32| {
         head * at(
             vec3(
-                0.089 * a.sin(),
-                1.647 + 0.017 * a.cos(),
-                0.04 + 0.103 * a.cos(),
+                0.091 * a.sin(),
+                1.674 + 0.017 * a.cos(),
+                0.032 + 0.107 * a.cos(),
             ),
             a,
         )
