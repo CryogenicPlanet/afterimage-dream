@@ -334,3 +334,71 @@ fn grief_and_a_loud_reflex_take_priority_over_the_warning() {
         assert_eq!(expected.bones, interrupted.bones);
     }
 }
+
+/// Frightened, covering and striking bodies, from arms down through the gather
+/// to a full swing at someone within reach.
+/// `check` can ask where a bone takes the direction from one joint to the next.
+fn alarmed(mut check: impl FnMut(usize, &Motion, &dyn Fn(usize, usize) -> Vec3)) {
+    let cast = wardrobe();
+    for id in [3, 5, 8, 9, 10, 12, 13, 14, 18, 22] {
+        let j = &cast.actors()[model_id(id)].joints;
+        for n in 0..72 {
+            let part = |k: usize| ((n * k) % 7) as f32 / 6.;
+            let mut r = Reaction::default();
+            r.guard = [0., 1., 1.][n % 3];
+            r.look = 1.;
+            r.cover = part(1);
+            r.brace = 0.36;
+            r.run = part(3) * (1. - r.guard);
+            r.ears = n % 4 == 0;
+            let m = Motion {
+                alarm: true,
+                reaction: Some(r),
+                offhand: n % 2 == 0,
+                swing: [-0.3, 0., 0.3, 0.6, 1.][(n / 7 + id) % 5] * r.guard,
+                gait: part(5) * 0.5,
+                look_at: vec3(0., 1.63, [0.68, 0.9, 1.3][n / 3 % 3]),
+                ..Default::default()
+            };
+            let p = cast.sample(id, &m, 0.31 * n as f32, Default::default());
+            check(id, &m, &|bone, from| {
+                p.bones[bone].transform_vector3(j[from + 1] - j[from])
+            });
+        }
+    }
+}
+
+#[test]
+fn a_strike_is_a_closed_fist() {
+    alarmed(|id, m, turned| {
+        let r = m.reaction.unwrap();
+        for wrist in [8, 18] {
+            // The fingers are a little bent at rest, so follow the hand's own
+            // direction through the middle joint.
+            let [hand, finger] = [wrist, wrist + 2].map(|bone| turned(bone, wrist));
+            let fold = hand.angle_between(finger).to_degrees();
+            let closed = r.guard < 1. || r.cover < 1. || fold > 160.;
+            assert!(closed, "guest {id}: the fingers stop at {fold}");
+        }
+    });
+}
+
+#[test]
+fn no_wrist_folds_back_and_a_striking_one_is_straight() {
+    let mut most = 0_f32;
+    let mut hits = 0;
+    alarmed(|id, m, turned| {
+        let r = m.reaction.unwrap();
+        for wrist in [8, 18] {
+            let [arm, hand] = [wrist - 1, wrist].map(|bone| turned(bone, bone));
+            let bend = arm.angle_between(hand).to_degrees();
+            let strikes = (wrist == 18) == m.offhand && m.swing == 1.;
+            let fist = strikes && r.guard == 1. && r.cover == 1.;
+            hits += usize::from(fist);
+            let limit = if fist { 26. } else { 72. };
+            assert!(bend < limit, "guest {id} bends wrist {wrist} by {bend}");
+            most = most.max(bend);
+        }
+    });
+    assert!(most > 30. && hits > 5, "{most} {hits}");
+}

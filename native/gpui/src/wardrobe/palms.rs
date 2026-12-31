@@ -181,24 +181,26 @@ impl Rig<'_> {
     // All four fingers share three joints in the fitted rig. Rotation alone
     // leaves the little finger bent past its tip.
     // These three hand-space skin transforms fit the closed knuckles, middle
-    // and end segments of the four fingers together. Axes are palm normal,
-    // thumb and middle finger. Translations are in metacarpal lengths.
+    // and end segments of the four fingers together: 86 degrees at the knuckle,
+    // 98 at the second joint and 60 at the last, so the tips press on the palm.
+    // Axes are palm normal, thumb and middle finger. Translations are in
+    // metacarpal lengths.
     pub(super) fn close_fingers(&self, bones: &mut [Mat4; PALETTE], weights: [f32; 2]) {
         const FIST: [[Vec4; 3]; 3] = [
             [
-                vec4(0.146, -0.248, 0.882, -0.760),
-                vec4(0.064, 0.830, 0.093, -0.095),
-                vec4(-0.993, 0.019, 0.192, 0.858),
+                vec4(0.078, -0.150, 0.780, -0.583),
+                vec4(0.008, 0.834, 0.026, -0.030),
+                vec4(-0.983, -0.218, 0.275, 0.697),
             ],
             [
-                vec4(-0.819, -0.118, 0.480, -0.076),
-                vec4(0.048, 0.750, 0.026, -0.035),
-                vec4(-0.531, 0.145, -0.615, 1.724),
+                vec4(-0.893, -0.251, 0.071, 0.500),
+                vec4(0.010, 0.800, 0.031, -0.035),
+                vec4(0.089, 0.391, -0.630, 1.619),
             ],
             [
-                vec4(-0.883, 0.052, -0.360, 1.097),
-                vec4(0.013, 0.740, 0.041, -0.065),
-                vec4(0.483, 0.203, -0.424, 1.127),
+                vec4(-0.367, 0.332, -0.528, 1.207),
+                vec4(0.021, 0.818, 0.032, -0.046),
+                vec4(0.819, 0.646, -0.264, 0.728),
             ],
         ];
         for (wrist, side, weight) in [(8, 1., weights[1]), (18, -1., weights[0])] {
