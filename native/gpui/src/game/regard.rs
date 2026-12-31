@@ -134,6 +134,7 @@ impl Game {
                 || !self.alive(i)
                 || a.frozen()
                 || a.hunter.is_some()
+                || self.unrest.intercepted(i)
                 || (a.floor - self.feet).abs() > 0.8
             {
                 continue;

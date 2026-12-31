@@ -95,14 +95,17 @@ impl Rig<'_> {
             let swing = Mat4::from_translation(axis)
                 * Mat4::from_quat(around)
                 * Mat4::from_translation(-axis);
-            let lift = 0.05 * (PI * m.pivot.step[k]).sin() * hold;
+            let raised = (PI * m.pivot.step[k]).sin() * hold;
+            let lift = 0.05 * raised;
             let ankle = self.world[upper + 2];
             let hip = self.parents[upper] as usize;
             let frame = self.world[hip].inverse();
             let socket = self.rest[upper] - self.rest[hip];
             let to = |p: Vec3| frame.transform_point3(swing.transform_point3(p)) - socket;
             let target = to(ankle.w_axis.truncate()) + frame.transform_vector3(Vec3::Y * lift);
-            let knee = to(self.world[upper + 1].w_axis.truncate());
+            // A leg that was straight has no side to bend to. Its toes do.
+            let toe = frame.transform_vector3(swing.transform_vector3(ankle.z_axis.truncate()));
+            let knee = to(self.world[upper + 1].w_axis.truncate()) + toe * (0.4 * raised);
             let shin = self.rest[upper + 2] - self.rest[upper + 1];
             let lower = self.chain(upper, shin, target, knee);
             self.local[upper + 2] =

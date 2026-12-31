@@ -148,7 +148,10 @@ pub(super) fn grove(f: &Field, g: &mut Grid, lots: &[Lot], out: &mut Vec<Instanc
             if y < f.sea + 0.23 || (f.town(p) > 0. && bank < 4.16 && bank > 0.) {
                 continue;
             }
-            let broad = r(11) < f.spec.canopy;
+            // Streets are planted with planes and limes. Firs keep to the slopes.
+            let street =
+                f.town(p) > 0. && bank.abs() < 15. || lots.iter().any(|l| l.contains(p, 6.));
+            let broad = street || r(11) < f.spec.canopy;
             let h = (2.56 + mass * 4.57 + r(6) * 4.72)
                 * (1. - 0.39 * near)
                 * if broad { 0.79 } else { 1. };

@@ -1010,7 +1010,7 @@ fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f
         if road.x>=0. {return vec4f(weather_street_finish(v,n,vec3f(.18),road,pixel),1.);}
     }
     var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
-    if f.boulevard[0].w>0. && (style==35u || style==37u) {
+    if f.boulevard[0].w>0. && style==35u {
         light+=boulevard_glint(v,n,base);
     }
     return vec4f(light,1.);
@@ -1069,14 +1069,11 @@ fn quay_pack(v:Varying,pixel:f32)->vec4f {
         if road.x>=0. {return floor_pack(v,vec4f(weather_street_finish(v,n,vec3f(.18),road,pixel),1.));}
     }
     let albedo=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
-    var lit=quay_stone(v,pixel);
-    if f.boulevard[0].w>0. {lit+=boulevard_glint(v,n,albedo);}
-    lit=weather_facade_finish(v,n,albedo,lit);
+    let lit=weather_facade_finish(v,n,albedo,quay_stone(v,pixel));
     return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
 }
 fn town_pack(v:Varying,town:Town,pixel:f32)->vec4f {
     var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
-    if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
     lit=weather_facade_finish(v,town.normal,town.albedo,lit);
     return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
 }
@@ -1730,7 +1727,10 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
             if !CORE_ONLY && is_car_glass(style,v.params) {
                 return car_glass_pixel(v,n,base,chart_u,chart_v);
             }
-            if id==45u {base=painting(v.uv,pixel);}
+            if id==45u {
+                let art=painting_surface(v,n,pixel);
+                base=art.pigment; n=art.n; surface.params.x=art.rough; sheen+=art.sheen;
+            }
             else if id!=7u && id!=8u {base=surface_tint(id,v.local,v.uv,base);}
             if !CORE_ONLY && is_car_tyre(style,v.params) {
                 let rubber=car_tyre_coat(v,base,n,dp,dq,chart_u,chart_v,pixel);
@@ -1764,7 +1764,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
                     surface.tint.a=clamp(surface.tint.a+worn.rough*.58,.18,.88);
                 }
             }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
-                let used=handled(v,id,base,n,dp,dq,dlx,dly,coarse(pixel));
+                let used=handled(v,id,base,n,dp,dq,dlx,dly,dpx,dpy,dnx,dny,chart_u,chart_v,coarse(pixel));
                 base=used.pigment;
                 n=used.n;
                 surface.params.x=used.rough;

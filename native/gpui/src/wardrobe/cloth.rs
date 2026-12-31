@@ -288,6 +288,98 @@ fn hang(v: &mut [SkinVertex], own: &[u16], joints: &[Vec3]) {
     }
 }
 
+/// Some of these suits go round a shoulder in a dozen flat steps. Halve the long
+/// sides there and bend the new corners out to where the cloth curves.
+pub fn round(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
+    const LONG: f32 = 0.018;
+    let mut first = 0;
+    for part in parts {
+        let last = first + part.indices;
+        if part.kind != "suit" {
+            first = last;
+            continue;
+        }
+        // Corners in the same place have to agree on where the cloth goes.
+        let place = |v: &SkinVertex| v.pos.map(f32::to_bits);
+        let mut out = HashMap::new();
+        for i in i[first..last].iter().copied().collect::<BTreeSet<_>>() {
+            let v = &v[i as usize];
+            *out.entry(place(v)).or_insert(Vec3::ZERO) += Vec3::from(v.normal);
+        }
+        let mut halves = HashMap::new();
+        let mut half = |v: &mut Vec<SkinVertex>, a: u16, b: u16| -> Option<u16> {
+            *halves.entry([a.min(b), a.max(b)]).or_insert_with(|| {
+                let ends = [v[a as usize], v[b as usize]];
+                let [p, q] = ends.map(|v| Vec3::from(v.pos));
+                let near = |v| held(v, &[5, 6, 7, 8, 15, 16, 17, 18]);
+                if p.distance(q) < LONG || near(&ends[0]).max(near(&ends[1])) < 0.2 {
+                    return None;
+                }
+                let middle = p.midpoint(q);
+                let [m, n] = [&ends[0], &ends[1]].map(|v| out[&place(v)].normalize_or_zero());
+                // Lapels and cuffs are folded sharply. They stay as they are.
+                let bend = smooth(0.4, 0.8, m.dot(n));
+                let lift = m * (p - middle).dot(m) + n * (q - middle).dot(n);
+                v.push(between(&ends, middle + lift * (0.375 * bend)));
+                Some((v.len() - 1) as u16)
+            })
+        };
+        let mut fine = Vec::with_capacity(2 * part.indices);
+        for tri in i[first..last].as_chunks::<3>().0 {
+            let [a, b, c] = *tri;
+            match [half(v, a, b), half(v, b, c), half(v, c, a)] {
+                [None, None, None] => fine.extend(tri),
+                [Some(d), Some(e), Some(f)] => {
+                    fine.extend([a, d, f, d, b, e, f, e, c, d, e, f]);
+                }
+                cut => {
+                    // Turn the triangle so that its first side is cut and its last is not.
+                    let k = (0..3)
+                        .find(|&k| cut[k].is_some() && cut[(k + 2) % 3].is_none())
+                        .unwrap();
+                    let [a, b, c] = [0, 1, 2].map(|n| tri[(k + n) % 3]);
+                    let d = cut[k].unwrap();
+                    match cut[(k + 1) % 3] {
+                        Some(e) => fine.extend([a, d, c, d, e, c, d, b, e]),
+                        None => fine.extend([a, d, c, d, b, c]),
+                    }
+                }
+            }
+        }
+        part.indices = fine.len();
+        i.splice(first..last, fine);
+        first += part.indices;
+    }
+}
+
+/// Half way from one vertex to another, but in this place.
+fn between(ends: &[SkinVertex; 2], pos: Vec3) -> SkinVertex {
+    let [a, b] = ends;
+    let mut held: Vec<(u8, f32)> = vec![];
+    for (j, w) in ends
+        .iter()
+        .flat_map(|v| v.joints.into_iter().zip(v.weights))
+    {
+        match held.iter_mut().find(|h| h.0 == j) {
+            Some(h) => h.1 += w,
+            None => held.push((j, w)),
+        }
+    }
+    held.sort_by(|a, b| b.1.total_cmp(&a.1));
+    held.resize(4, (0, 0.));
+    let all: f32 = held.iter().map(|h| h.1).sum();
+    SkinVertex {
+        pos: pos.into(),
+        normal: (Vec3::from(a.normal) + Vec3::from(b.normal))
+            .normalize_or(a.normal.into())
+            .into(),
+        uv: [0, 1].map(|k| (a.uv[k] + b.uv[k]) / 2.),
+        weights: [0, 1, 2, 3].map(|k| held[k].1 / all),
+        joints: [0, 1, 2, 3].map(|k| held[k].0),
+        open: a.open,
+    }
+}
+
 /// The scanned suits are smooth and full, more like a jersey than a coat. Cut
 /// their sleeves to a tailor's measure and let the wool hang in folds, deep
 /// enough to show in the outline.
@@ -527,6 +619,44 @@ fn close_vents(v: &mut [SkinVertex], indices: &[u16], edges: &[Edge]) {
         let pos = &mut v[k as usize].pos;
         if let Some(by) = shut.get(&pos.map(f32::to_bits)) {
             *pos = (Vec3::from(*pos) + by).into();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{data::Resources, wardrobe::Wardrobe};
+
+    #[test]
+    fn a_rounded_suit_is_finer_at_the_shoulder_and_opens_no_seam() {
+        let dir = Resources::locate().unwrap().wardrobe;
+        let cast = Wardrobe::load(&dir).unwrap();
+        for id in [1, 2, 3, 5, 9] {
+            let actor = &cast.actors()[id];
+            let (mut v, mut i) = actor.mesh(&dir).unwrap();
+            let mut parts = actor.parts.clone();
+            let slits = |v: &[SkinVertex], i: &[u16], parts: &[Part]| {
+                let k = parts.iter().position(|p| p.kind == "suit").unwrap();
+                let first = parts[..k].iter().map(|p| p.indices).sum::<usize>();
+                let edges = open_edges(v, &i[first..first + parts[k].indices]);
+                let at = |k: u16| Vec3::from(v[k as usize].pos);
+                (edges.iter().map(|e| at(e.a).distance(at(e.b)))).sum::<f32>()
+            };
+            let (before, count) = (slits(&v, &i, &parts), v.len());
+            round(&mut v, &mut i, &mut parts);
+            let after = slits(&v, &i, &parts);
+            assert!(v.len() > count + 500, "suit {id} stayed coarse");
+            assert!(
+                v.len() < count + 7000,
+                "suit {id} has {} more",
+                v.len() - count
+            );
+            assert!(
+                (after / before - 1.).abs() < 0.02,
+                "suit {id}: {before} m open, then {after}"
+            );
+            assert_eq!(i.len(), parts.iter().map(|p| p.indices).sum::<usize>());
         }
     }
 }
