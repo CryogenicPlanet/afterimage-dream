@@ -751,6 +751,10 @@ impl Horizon {
         bindings: &gpu::BindGroup,
         times: &mut gpu_profile::Passes,
     ) {
+        let shadow_planes = self.sun.map(|(vp, _)| {
+            let [x, y, z, w] = [vp.row(0), vp.row(1), vp.row(2), vp.row(3)];
+            [w + x, w - x, w + y, w - y, z, w - z, Vec4::W]
+        });
         let mut render = |cmd: &mut gpu::CommandEncoder, target: &gpu::TextureView, moving| {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 timestamp_writes: times.render(if moving {
@@ -780,8 +784,11 @@ impl Horizon {
             });
             r.set_pipeline(pipeline);
             r.set_bind_group(0, bindings, &[]);
-            for layer in &self.layers {
-                self.draw_layer(layer, &mut r, None, moving, false);
+            for (id, layer) in self.layers.iter().enumerate() {
+                if id == TRIM {
+                    continue;
+                }
+                self.draw_layer(layer, &mut r, None, shadow_planes.as_ref(), moving, false);
             }
         };
         let stationary = self.sun_cache.as_ref().filter(|_| self.moving);
@@ -904,7 +911,7 @@ impl Horizon {
                 QUAY => r.set_pipeline(&p.quay[clipped]),
                 _ => {}
             }
-            self.draw_layer(layer, r, Some(view), false, reflection);
+            self.draw_layer(layer, r, Some(view), None, false, reflection);
         }
     }
     fn draw_layer(
@@ -912,6 +919,7 @@ impl Horizon {
         layer: &Layer,
         r: &mut gpu::RenderPass,
         view: Option<&venue::Frustum>,
+        shadow_planes: Option<&[Vec4; 7]>,
         moving: bool,
         reflection: bool,
     ) {
@@ -919,9 +927,12 @@ impl Horizon {
             return;
         };
         r.set_vertex_buffer(1, buffer.slice(..));
-        let planes = view.map(|v| &v.planes);
+        let planes = view.map(|v| &v.planes).or(shadow_planes);
         let bend = view.map_or_else(|| self.sun.map(|(_, b)| b).unwrap_or_default(), |v| v.bend);
         for ((shape, range), strip) in layer.draws.draws.iter().zip(&layer.strips) {
+            if shadow_planes.is_some() && self.river_shape == Some(*shape) {
+                continue;
+            }
             if reflection {
                 // Skip thin distant city lamp posts (Cylinder) and low riverbank
                 // reeds/rocks in the half-res blurred floor reflection.
@@ -971,6 +982,42 @@ impl Horizon {
                     }
                     continue;
                 }
+            } else if let Some(sp) = shadow_planes
+                && layer.ground.as_ref().is_some_and(|(g, _)| g == shape)
+                && !layer.ground_chunks.is_empty()
+            {
+                let m = &self.meshes[shape];
+                let mut bound = false;
+                let mut run: Option<Range<u32>> = None;
+                for chunk in &layer.ground_chunks {
+                    let (center, extent) = bend.bounds(chunk.bounds.center, chunk.bounds.extent);
+                    let c = center.extend(1.);
+                    if sp
+                        .iter()
+                        .any(|p| p.dot(c) + p.truncate().abs().dot(extent) < 0.)
+                    {
+                        continue;
+                    }
+                    if let Some(span) = &mut run {
+                        if span.end == chunk.indices.start {
+                            span.end = chunk.indices.end;
+                            continue;
+                        }
+                        if !bound {
+                            m.bind(r);
+                            bound = true;
+                        }
+                        r.draw_indexed(span.clone(), 0, range.clone());
+                    }
+                    run = Some(chunk.indices.clone());
+                }
+                if let Some(span) = run {
+                    if !bound {
+                        m.bind(r);
+                    }
+                    r.draw_indexed(span, 0, range.clone());
+                }
+                continue;
             }
             let m = if bend.bend[2] == 0. && matches!(shape, Shape::Course(_)) {
                 &self.meshes[&Shape::Block]
@@ -979,7 +1026,7 @@ impl Horizon {
             };
             let simple = self.far_plants.get(shape);
             let detail = simple.and_then(|_| {
-                if reflection {
+                if reflection || shadow_planes.is_some() {
                     Some(Vec4::W)
                 } else {
                     view.map(|v| v.detail_plane(0.021))
@@ -1373,6 +1420,43 @@ mod tests {
         check(&scene, low);
         scene.resize_shadow(&d, SHADOW_SIZE);
         check(&scene, SHADOW_SIZE);
+
+        // Indoor room edits (placing furniture, restyling props) must never
+        // rebuild the horizon or invalidate the cached valley shadow map.
+        let mut room_edit = Game::new(1737324).unwrap();
+        room_edit.start();
+        let mut cached_hor = Horizon::new(SHADOW_SIZE);
+        {
+            let v0 = room_edit.view();
+            cached_hor.prepare(&d, &q, &table, &v0);
+            let sky0 = SkyFrame::new(&v0.environment.sky, &v0.environment.landscape, &cached_hor);
+            assert!(cached_hor.sun_changed(sky0, v0.bend));
+            assert!(!cached_hor.sun_changed(sky0, v0.bend));
+        }
+        room_edit.rule("create('table',0,0)", 0).unwrap();
+        {
+            let v1 = room_edit.view();
+            assert!(
+                cached_hor
+                    .resolve(&d, &q, &table, LandscapeView::new(&v1))
+                    .is_none()
+            );
+            let sky1 = SkyFrame::new(&v1.environment.sky, &v1.environment.landscape, &cached_hor);
+            assert!(!cached_hor.sun_changed(sky1, v1.bend));
+        }
+        room_edit
+            .rule("styleProp('piano',-3,-5,{color:0x2b4c6f})", 0)
+            .unwrap();
+        {
+            let v2 = room_edit.view();
+            assert!(
+                cached_hor
+                    .resolve(&d, &q, &table, LandscapeView::new(&v2))
+                    .is_none()
+            );
+            let sky2 = SkyFrame::new(&v2.environment.sky, &v2.environment.landscape, &cached_hor);
+            assert!(!cached_hor.sun_changed(sky2, v2.bend));
+        }
     }
 
     #[test]
