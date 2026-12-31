@@ -8,13 +8,17 @@ mod crawler;
 pub mod cutout;
 pub mod design;
 mod fixtures;
+mod flora;
 mod furniture;
 mod garden;
+mod household;
+pub mod ironwork;
 mod joinery;
 pub mod line;
 mod model;
 pub mod mount;
 pub mod piano;
+mod pottery;
 mod studio_props;
 mod textiles;
 mod travel;
@@ -23,6 +27,7 @@ pub mod vista;
 mod water;
 pub use blood::{Form, KINDS, fall, form, wick};
 pub use cache::{Detail, Library};
+pub use flora::Flora;
 pub use furniture::{TableItem, TablePart, table_items};
 use model::{Model, V};
 
@@ -84,6 +89,9 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
     }
     let mut m = Model::default();
     m.distant = detail == Detail::Far;
+    if household::dress(&mut m, kind, seed) {
+        return Some(m.finish());
+    }
     let f = form(
         match kind {
             "stand" => "candelabra",
@@ -102,6 +110,10 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
         "tree" => garden::tree(&mut m, seed, f),
         "car" => coach::vehicle(&mut m, seed, f),
         "tank" => crawler::tank(&mut m, seed, f),
+        "planter" => pottery::planter(&mut m, seed, f),
+        "railing" => ironwork::railing(&mut m),
+        "lantern" => ironwork::lantern(&mut m),
+        "pergola" => ironwork::pergola(&mut m),
         "waterfall" => water::cascade(&mut m, seed, f, gravity),
         "fountain" => water::fountain(&mut m, seed, f, gravity),
         "rug" | "runner" => textiles::carpet(&mut m, f, seed, kind == "runner"),
@@ -179,6 +191,11 @@ pub fn material_id(name: &str) -> u32 {
         "coach glass" => 42,
         "fresnel lens" => 43,
         "brocade" => 44,
+        "oil painting" => 45,
+        "weathered" => 46,
+        "earth" => 47,
+        "blade" => 48,
+        "wrought" => 49,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,

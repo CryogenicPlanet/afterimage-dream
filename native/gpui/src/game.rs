@@ -11,7 +11,7 @@ use crate::{
     native::Reception,
     navigation::Routes,
     stage::{Camera, View},
-    wardrobe::{CAST, Motion},
+    wardrobe::{CAST, Motion, stance, waltz},
 };
 use anyhow::{Result, ensure};
 use dream_layers::Depth;
@@ -314,6 +314,8 @@ pub struct Game {
     pub automatic: bool,
     pub requests: Vec<usize>,
     water: crate::basin::Basin,
+    pub(crate) liquid: Option<Box<crate::liquid::Liquid>>,
+    pub(crate) water_runs: u32,
     pub(crate) weather_clock: f32,
     rng: u32,
     velocity: Vec2,
@@ -470,6 +472,8 @@ impl Game {
             automatic: false,
             requests: vec![],
             water: crate::basin::Basin::new(),
+            liquid: None,
+            water_runs: 0,
             weather_clock: 0.,
             rng: seed,
             ui_ticks: 0.,
@@ -1284,10 +1288,8 @@ impl Game {
                 self.people[i].seated = 0.;
             }
             if paired {
-                let first = i == 0;
                 let a = &mut self.people[i];
-                a.pos = show.center + heading(show.yaw) * if first { -0.453 } else { 0.453 };
-                a.yaw = show.yaw + if first { 0. } else { PI };
+                (a.pos, a.yaw) = waltz::place(&show, i == 0);
             } else if walking {
                 let target = *self.people[i].route.last().unwrap();
                 self.walk_actor(i, target);
@@ -1347,7 +1349,7 @@ impl Game {
                         .map_or_else(|| xz(p, 3.15), |r| r.at),
                 )
             } else if paired {
-                let partner = show.center + heading(show.yaw) * if i == 0 { 0.453 } else { -0.453 };
+                let (partner, _) = waltz::place(&show, i != 0);
                 Some(xz(partner, if i == 0 { 1.733 } else { 1.589 }))
             } else if snagged {
                 Some(xz(before + heading(self.people[i].yaw + 0.38) * 0.45, 0.12))
@@ -1410,7 +1412,7 @@ impl Game {
                 && (a.speaking > now
                     || (resting.is_some()
                         && !walking
-                        && i % 3 != 2
+                        && resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
                         && !self.mood.fire
                         && a.gesture == Gesture::Idle));
             a.gait += (move_weight - a.gait) * (DT * 13.);
@@ -1535,8 +1537,12 @@ impl Game {
         self.keep_clear();
         self.move_people();
         self.step_reactions();
+        self.step_liquid();
         if !self.people[0].frozen() {
             self.people[0].step_train(DT);
+        }
+        for a in self.people.iter_mut().filter(|a| !a.frozen()) {
+            a.step_ease(DT);
         }
         if self.mood.fire {
             self.mood.fire_site = self.flame_site();
@@ -1721,6 +1727,7 @@ impl Game {
             basin: (!self.hotel.fountains.is_empty())
                 .then(|| self.water.sample(self.mood.gravity, basin_phase)),
             flow,
+            liquid: self.liquid.as_deref().map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
             snow: cover,
             frost: self.world.snow.fronts(dt),
             rain: self.mood.weather().rain(),

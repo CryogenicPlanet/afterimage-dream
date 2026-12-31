@@ -17,7 +17,7 @@ fn advance(g: &mut Game, seconds: f32) {
 }
 fn shot(g: &Game, r: &mut Renderer, dir: &Path, name: &str) -> Result<()> {
     let path = dir.join(format!("{name}.png"));
-    let frame = r.readback(g.view(), false)?;
+    let frame = still(r, g)?;
     let (min, max) = frame
         .pixels()
         .fold((255, 0), |(l, h), p| (l.min(p[1]), h.max(p[1])));
@@ -25,6 +25,13 @@ fn shot(g: &Game, r: &mut Renderer, dir: &Path, name: &str) -> Result<()> {
     frame.save(&path)?;
     println!("{}   t={:.2} s   {}", path.display(), g.time(), g.status());
     Ok(())
+}
+/// Let the temporal history settle on a fixed instant before saving it.
+fn still(r: &mut Renderer, g: &Game) -> Result<image::RgbaImage> {
+    for _ in 1..Renderer::SETTLE {
+        r.offscreen(g.view())?;
+    }
+    r.readback(g.view(), false)
 }
 fn camera(p: Vec2, focus: Vec2, pitch: f32) -> Camera {
     Camera {
@@ -141,7 +148,7 @@ fn check_window_contrast(r: &mut Renderer) -> Result<()> {
     )?
     .mastery(Some("2"))?
     .simulate(1737325, false)?;
-    let frame = r.readback(g.view(), false)?;
+    let frame = still(r, &g)?;
     // Average green over two panes to tolerate snow, dithering and MSAA.
     let pane = |left: u32| {
         let mut sum = 0u32;
@@ -576,7 +583,7 @@ impl<'a> Still<'a> {
         if let Some(sequence) = sequence {
             sequence.save(path, self, &mut g, &mut renderer)?;
         } else {
-            renderer.readback(g.view(), false)?.save(path)?;
+            self::still(&mut renderer, &g)?.save(path)?;
         }
         if let Some(p) = export {
             g.mood.environment.save(g.hotel.seed, p)?;

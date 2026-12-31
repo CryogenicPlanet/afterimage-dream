@@ -220,7 +220,7 @@ fn mote_hash(id:u32)->vec3f {
     // Fade where one lattice hands over to the next.
     let section=beam_section(dot(across,across)/max(1e-6,r*r))*smoothstep(0.,.12,u)*(1.-smoothstep(.88,1.,u));
     if section<=.002 || along>=throw_m || dot(f.clip,vec4f(p,1.))<.003 {return hidden;}
-    let clip=f.vp*vec4f(p,1.);
+    let clip=steady(f.vp*vec4f(p,1.));
     let px=(.0038+.0060*other.x*other.x)*f.screen.z*f.screen.y*.5/max(clip.w,.04);
     // Below a pixel and a half a mote dims by its width. Its full loss of
     // area would empty any beam across a room.

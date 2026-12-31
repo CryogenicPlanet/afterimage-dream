@@ -3,10 +3,10 @@
 use crate::{
     data::*,
     game::{Game, clearance},
-    wardrobe::{CAST, Performance},
+    wardrobe::{CAST, Performance, waltz},
 };
 use glam::{Vec2, vec2};
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -108,11 +108,9 @@ impl Run {
         if self.phase == Phase::Live && self.duet() {
             let a = self.marks[0].unwrap().point;
             let b = self.marks[1].unwrap().point;
-            let yaw = bearing(b - a) + beat / 16. - 0.042 * beat.sin();
-            let dir = heading(yaw);
-            let center = (a + b) * 0.5
-                + vec2(dir.y, -dir.x) * (0.115 * (beat * 0.5).sin())
-                + dir * (0.032 * beat.sin());
+            let (at, turn) = waltz::path(beat / TAU);
+            let yaw = bearing(b - a) + turn;
+            let center = (a + b) * 0.5 + waltz::turned(yaw, at);
             Performance {
                 center,
                 yaw,

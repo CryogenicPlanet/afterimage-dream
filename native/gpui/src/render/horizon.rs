@@ -125,11 +125,38 @@ struct CachedHorizon {
     channel: [f32; 4],
     moving: bool,
     pass: LandscapePass,
-    strips: Vec<Strip>,
-    draws: Instances,
+    layers: Layers,
     meshes: BTreeMap<Shape, Geometry>,
     far_plants: BTreeMap<Shape, Geometry>,
     water_cols: Option<Box<[[f32; 4]]>>,
+}
+
+// Each layer has its own pipeline. One program for terrain, water and the
+// whole town spills registers on every pixel of the valley. Fronts and trim
+// never discard, so a tiled GPU shades only the walls that end up visible.
+const LAND: usize = 0;
+const FRONT: usize = 1;
+const TRIM: usize = 2;
+const PIERCED: usize = 3;
+type Layers = [Layer; 4];
+
+#[derive(Default)]
+struct Layer {
+    strips: Vec<Strip>,
+    draws: Instances,
+}
+
+// The codes in x are those of township.wgsl.
+fn layer([x, y, _, style]: [f32; 4]) -> usize {
+    if x < 0. || (style != 33. && style != 61.) {
+        LAND
+    } else if y > 0. && (style == 33. || x >= 1.5) {
+        FRONT
+    } else if y == 0. && matches!(x as u32, 6 | 7 | 10 | 13..=15) {
+        PIERCED
+    } else {
+        TRIM
+    }
 }
 
 // A View also owns non-Send room meshes. Only share the immutable
@@ -169,8 +196,7 @@ pub(super) struct Horizon {
     pass: LandscapePass,
     sun: Option<(Mat4, vista::Bend)>,
     sun_cache: Option<gpu::TextureView>,
-    strips: Vec<Strip>,
-    draws: Instances,
+    layers: Layers,
     meshes: BTreeMap<Shape, Geometry>,
     far_plants: BTreeMap<Shape, Geometry>,
     water_cols: Option<Box<[[f32; 4]]>>,
@@ -192,8 +218,7 @@ impl Horizon {
             pass: LandscapePass::General,
             sun: None,
             sun_cache: None,
-            strips: Vec::new(),
-            draws: Default::default(),
+            layers: Default::default(),
             meshes: BTreeMap::new(),
             far_plants: BTreeMap::new(),
             water_cols: None,
@@ -219,8 +244,7 @@ impl Horizon {
             channel: std::mem::take(&mut self.channel),
             moving: self.moving,
             pass: self.pass,
-            strips: std::mem::take(&mut self.strips),
-            draws: std::mem::take(&mut self.draws),
+            layers: std::mem::take(&mut self.layers),
             meshes: std::mem::take(&mut self.meshes),
             far_plants: std::mem::take(&mut self.far_plants),
             water_cols: self.water_cols.take(),
@@ -275,8 +299,7 @@ impl Horizon {
             self.sun = None;
             self.set_moving(d, hit.moving);
             self.pass = hit.pass;
-            self.strips = hit.strips;
-            self.draws = hit.draws;
+            self.layers = hit.layers;
             self.meshes = hit.meshes;
             self.far_plants = hit.far_plants;
             self.water_cols = hit.water_cols;
@@ -322,11 +345,12 @@ impl Horizon {
         self.key = Some((seed, site, recipe.clone()));
         // Overlap panorama extension and water-column baking; both only read
         // the immutable Vista.
-        let ((land, river, river_bounds), water_cols) = rayon::join(
+        let ((land, river, river_bounds, outskirts), water_cols) = rayon::join(
             || {
                 let (land, river) = vista.panorama(seed, recipe);
                 let river_bounds = reflections::river_bounds(&river, recipe.waves);
-                (land, river, river_bounds)
+                let outskirts = vista.outskirts(seed, recipe, &land);
+                (land, river, river_bounds, outskirts)
             },
             || (!vista.water.parts.is_empty()).then(|| water::columns(vista)),
         );
@@ -400,17 +424,26 @@ impl Horizon {
                 Piece::Glass { columns, floors } => {
                     (Shape::Block, columns as f32, floors as f32, 61.)
                 }
-                Piece::Wall { columns, floors } => {
-                    (Shape::Block, columns as f32, floors as f32, 33.)
-                }
+                Piece::Wall { columns, floors } => (
+                    Shape::Block,
+                    columns as f32 + i.course[0],
+                    floors as f32 + i.course[1],
+                    33.,
+                ),
                 Piece::Cedar { .. } => (Shape::Block, i.course[0], i.course[1], 95.),
                 Piece::Deck | Piece::Stone => (Shape::Block, i.course[0], i.course[1], 38.),
                 Piece::Iron => (Shape::Block, i.course[0], -i.course[1].max(1.), 33.),
+                Piece::Post if i.course != [0.; 2] => {
+                    (Shape::Cylinder, i.course[0], i.course[1], 33.)
+                }
                 Piece::Post => (Shape::Cylinder, 0., -1., 33.),
                 Piece::Lantern => (Shape::Block, 1., 0., 39.),
-                Piece::Cornice => (Shape::Block, 0., 0., 33.),
-                Piece::Roof => (Shape::Roof, 1., 0., 33.),
-                Piece::Spire => (Shape::Cone, 0., -1., 33.),
+                Piece::Cornice => (Shape::Block, i.course[0], 0., 33.),
+                Piece::Roof => (Shape::Roof, i.course[0].max(1.), 0., 33.),
+                Piece::Spire => {
+                    let bare = i.course[0] == 0.;
+                    (Shape::Cone, i.course[0], if bare { -1. } else { 0. }, 33.)
+                }
                 Piece::Light => (Shape::Block, 0., 0., 39.),
                 Piece::Pine(id) | Piece::Broadleaf(id) | Piece::Reed(id) | Piece::Rock(id) => {
                     let p = i.transform.w_axis;
@@ -452,6 +485,7 @@ impl Horizon {
                 i.motion,
             );
         }
+        furnish(&outskirts, recipe, &mut objects);
         self.far_plants.clear();
         for (id, group) in trees.into_iter().enumerate() {
             if group.is_empty() {
@@ -503,41 +537,46 @@ impl Horizon {
         }
         // Drop per-landscape Craft GPU buffers and unused primitives; keep
         // procedural primitives reused by the incoming scene.
+        let mut batches: [Batch; 4] = Default::default();
+        for (&shape, rows) in &mut objects.opaque {
+            for row in rows.extract_if(.., |row| layer(row.params) != LAND) {
+                let town = &mut batches[layer(row.params)].opaque;
+                town.entry(shape).or_default().push(row);
+            }
+        }
+        objects.opaque.retain(|_, rows| !rows.is_empty());
+        batches[LAND] = objects;
         self.meshes.retain(|shape, _| {
             !matches!(shape, Shape::Craft(..))
-                && (*shape == Shape::Block || objects.opaque.contains_key(shape))
+                && (*shape == Shape::Block || batches.iter().any(|b| b.opaque.contains_key(shape)))
         });
-        // The draw order inside one opaque recipe may be chosen once. Static
-        // instances stay in front of their moving siblings in the buffer.
-        sort_buckets(&mut objects.opaque, moving);
-        self.draws.upload(d, q, &mut self.meshes, &objects);
-        self.pass = LandscapePass::from_meshes(&self.draws.scratch);
         self.meshes
             .entry(Shape::Block)
-            .or_insert_with(|| Geometry::new(d, Shape::Block, &objects, false));
-        self.strips = self
-            .draws
-            .draws
-            .iter()
-            .map(|(shape, range)| {
-                let group = &objects.opaque[shape];
-                let bounds = group
-                    .first()
-                    .filter(|i| {
-                        matches!(shape, Shape::Block | Shape::Course(_) | Shape::Roof)
-                            || visibility::vegetation(i)
-                    })
-                    .and_then(|_| {
+            .or_insert_with(|| Geometry::new(d, Shape::Block, &batches[LAND], false));
+        for (layer, batch) in self.layers.iter_mut().zip(&mut batches) {
+            // The draw order inside one opaque recipe may be chosen once. Static
+            // instances stay in front of their moving siblings in the buffer.
+            sort_buckets(&mut batch.opaque, moving);
+            layer.draws.upload(d, q, &mut self.meshes, batch);
+            layer.strips = layer
+                .draws
+                .draws
+                .iter()
+                .map(|(shape, range)| {
+                    let group = &batch.opaque[shape];
+                    let bounds = if !by_cell(*shape, group) {
+                        None
+                    } else if self.far_plants.contains_key(shape) {
                         // Include the wider silhouette of the distance mesh.
-                        if self.far_plants.contains_key(shape) {
-                            Some(Piece::Reed(0).size())
-                        } else {
-                            objects.bounds(*shape)
-                        }
-                    });
-                Strip::new(group, range.clone(), bounds)
-            })
-            .collect();
+                        Some(Piece::Reed(0).size())
+                    } else {
+                        batch.bounds(*shape)
+                    };
+                    Strip::new(group, range.clone(), bounds)
+                })
+                .collect();
+        }
+        self.pass = LandscapePass::from_meshes(&self.layers[LAND].draws.scratch);
         self.set_moving(d, moving);
     }
 
@@ -606,7 +645,9 @@ impl Horizon {
             });
             r.set_pipeline(pipeline);
             r.set_bind_group(0, bindings, &[]);
-            self.draw_selected(&mut r, None, moving);
+            for layer in &self.layers {
+                self.draw_layer(layer, &mut r, None, moving);
+            }
         };
         let stationary = self.sun_cache.as_ref().filter(|_| self.moving);
         if changed {
@@ -631,17 +672,33 @@ impl Horizon {
             LandscapePass::Open => &p.open_landscape,
         }
     }
-    pub(super) fn draw(&self, r: &mut gpu::RenderPass, view: &venue::Frustum) {
-        self.draw_selected(r, Some(view), false);
+    // The caller has set the pipeline of the land.
+    pub(super) fn draw(&self, r: &mut gpu::RenderPass, view: &venue::Frustum, p: &Pipelines) {
+        let clipped = usize::from(view.planes[6] != Vec4::W);
+        for (id, layer) in self.layers.iter().enumerate() {
+            match id {
+                FRONT => r.set_pipeline(&p.town_front[clipped]),
+                TRIM => r.set_pipeline(&p.town_trim[clipped]),
+                PIERCED => r.set_pipeline(&p.town_pierced),
+                _ => {}
+            }
+            self.draw_layer(layer, r, Some(view), false);
+        }
     }
-    fn draw_selected(&self, r: &mut gpu::RenderPass, view: Option<&venue::Frustum>, moving: bool) {
-        let Some(buffer) = &self.draws.buffer else {
+    fn draw_layer(
+        &self,
+        layer: &Layer,
+        r: &mut gpu::RenderPass,
+        view: Option<&venue::Frustum>,
+        moving: bool,
+    ) {
+        let Some(buffer) = &layer.draws.buffer else {
             return;
         };
         r.set_vertex_buffer(1, buffer.slice(..));
         let planes = view.map(|v| &v.planes);
         let bend = view.map_or_else(|| self.sun.map(|(_, b)| b).unwrap_or_default(), |v| v.bend);
-        for ((shape, _), strip) in self.draws.draws.iter().zip(&self.strips) {
+        for ((shape, _), strip) in layer.draws.draws.iter().zip(&layer.strips) {
             let m = if bend.bend[2] == 0. && matches!(shape, Shape::Course(_)) {
                 &self.meshes[&Shape::Block]
             } else {
@@ -692,23 +749,92 @@ impl LandscapePass {
     }
 }
 
+/// Motion tag for a cabin that shuttles along the other three components.
+/// Matches SHUTTLE in hotel.wgsl.
+const SHUTTLE: f32 = -5.;
+
+/// The far hillsides. Birds and cabins move in the vertex shader and cast no
+/// shadow, so they never make the valley's shadow map a moving one.
+fn furnish(o: &vista::Outskirts, recipe: &Landscape, objects: &mut Batch) {
+    let row = |transform, tint, params, motion| Instance {
+        transform,
+        tint,
+        params,
+        motion,
+    };
+    let solid = [0., 0., 0., 60.];
+    let lamp = [0., 0., 0., 39.];
+    let warm = rgb(recipe.lights);
+    objects.repeated(
+        vista::spruce(),
+        (o.spruces.iter())
+            .map(|&(m, r)| row(m, rgb(recipe.leaves), [0., 5., r, 37.], [0.; 4]))
+            .collect(),
+    );
+    let [body, panes] = vista::farmhouse();
+    let still = |m: &(Mat4, f32), tint, params| row(m.0, tint, params, [0.; 4]);
+    objects.repeated(
+        body,
+        o.houses.iter().map(|h| still(h, [1.; 4], solid)).collect(),
+    );
+    let lit = o.houses.iter().filter(|h| h.1 > 0.);
+    // A pane is dimmer than a bare bulb.
+    let pane = warm.map(|c| c * 0.62);
+    objects.repeated(panes, lit.map(|h| still(h, pane, lamp)).collect());
+    for &(p, size) in &o.lamps {
+        let m = Mat4::from_translation(p) * Mat4::from_scale(glam::Vec3::splat(0.34 * size));
+        objects.moving(Shape::Block, m, Paint(warm, lamp), [0.; 4]);
+    }
+    let iron = rgb(0x1c1a20);
+    for &m in o.pylons.iter().chain(&o.cable) {
+        objects.moving(Shape::Block, m, Paint(iron, solid), [0.; 4]);
+    }
+    let [shell, glow] = vista::gondola();
+    let cabins = |tint, params| {
+        (o.cabins.iter())
+            .map(|c| {
+                let along = c.travel;
+                let m = Mat4::from_scale_rotation_translation(
+                    glam::Vec3::splat(c.size),
+                    glam::Quat::from_rotation_y(along.x.atan2(along.z)),
+                    c.base,
+                );
+                row(m, tint, params, along.extend(SHUTTLE).into())
+            })
+            .collect()
+    };
+    objects.repeated(shell, cabins([1.; 4], solid));
+    objects.repeated(glow, cabins(pane, lamp));
+    objects.repeated(
+        vista::bird(),
+        o.birds
+            .iter()
+            .map(|&(m, motion)| row(m, [1.; 4], solid, motion))
+            .collect(),
+    );
+}
+
 // Match building() and horizonColour(). A painted landmark always forces
 // style 60. Other negative modes inherit a finish from individual vertices.
 fn landscape_finish(i: &Instance) -> bool {
     let [kind, _, _, style] = i.params;
-    i.motion[3] >= 0.
+    (i.motion[3] >= 0. || i.motion[3] == SHUTTLE)
         && (style == 60.
             || (kind >= 0.
                 && style.fract() == 0.
-                && matches!(style as u32, 33 | 35..=39 | 61 | 83..=85 | 95)))
+                && matches!(style as u32, 35..=39 | 83..=85 | 95)))
+}
+
+fn by_cell(shape: Shape, set: &[Instance]) -> bool {
+    matches!(shape, Shape::Block | Shape::Course(_) | Shape::Roof)
+        || set.first().is_some_and(visibility::vegetation)
 }
 
 fn sort_buckets(opaque: &mut BTreeMap<Shape, Vec<Instance>>, moving: bool) {
     let mut buckets: Vec<_> = opaque
         .iter_mut()
         .filter_map(|(&shape, set)| {
-            let by_cell = matches!(shape, Shape::Block | Shape::Course(_) | Shape::Roof)
-                || set.first().is_some_and(visibility::vegetation);
+            let by_cell = by_cell(shape, set);
             (set.len() > 1 && (by_cell || moving)).then_some((by_cell, set))
         })
         .collect();
@@ -743,11 +869,11 @@ mod tests {
             params: [0., 0., 0., 0.],
             motion: [0.; 4],
         };
-        for style in [33., 35., 36., 37., 38., 39., 60., 61., 83., 84., 85., 95.] {
+        for style in [35., 36., 37., 38., 39., 60., 83., 84., 85., 95.] {
             row.params[3] = style;
             assert!(landscape_finish(&row));
         }
-        for style in [1., 31., 34., 36.5, 62., 86., 123., f32::NAN] {
+        for style in [1., 31., 33., 34., 36.5, 61., 62., 86., 123., f32::NAN] {
             row.params[3] = style;
             assert!(!landscape_finish(&row));
         }
@@ -841,8 +967,8 @@ mod tests {
         let mut hor = Horizon::new(SHADOW_SIZE);
         hor.prepare(&d, &q, &table, &v_hotel);
         assert_eq!(hor.pass, LandscapePass::Open);
-        let hotel_draws = hor.draws.draws.clone();
-        let hotel_bytes = bytemuck::cast_slice::<_, u8>(&hor.draws.scratch).to_vec();
+        let hotel_draws = hor.layers[LAND].draws.draws.clone();
+        let hotel_bytes = bytemuck::cast_slice::<_, u8>(&hor.layers[LAND].draws.scratch).to_vec();
         let hotel_sea = hor.sea;
         let hotel_channel = hor.channel;
         let hotel_extent = hor.extent;
@@ -865,7 +991,12 @@ mod tests {
                 assert!(!hotel_craft_bufs.contains(&g.v));
             }
             assert!(
-                *k == Shape::Block || hor.draws.draws.iter().any(|(shape, _)| shape == k),
+                *k == Shape::Block
+                    || hor
+                        .layers
+                        .iter()
+                        .flat_map(|l| &l.draws.draws)
+                        .any(|(shape, _)| shape == k),
                 "stale unused mesh retained: {k:?}"
             );
         }
@@ -876,15 +1007,15 @@ mod tests {
         assert_eq!(hor.meshes[&Shape::Block].v, block_buf);
         hor.prepare(&d, &q, &table, &v_ed);
         assert_ne!(
-            bytemuck::cast_slice::<_, u8>(&hor.draws.scratch),
+            bytemuck::cast_slice::<_, u8>(&hor.layers[LAND].draws.scratch),
             hotel_bytes.as_slice()
         );
         hor.prepare(&d, &q, &table, &v_hotel);
         assert_eq!(hor.meshes[&Shape::Block].v, block_buf);
         assert_eq!(hor.pass, LandscapePass::Open);
-        assert_eq!(hor.draws.draws, hotel_draws);
+        assert_eq!(hor.layers[LAND].draws.draws, hotel_draws);
         assert_eq!(
-            bytemuck::cast_slice::<_, u8>(&hor.draws.scratch),
+            bytemuck::cast_slice::<_, u8>(&hor.layers[LAND].draws.scratch),
             hotel_bytes.as_slice()
         );
         assert_eq!(hor.sea, hotel_sea);

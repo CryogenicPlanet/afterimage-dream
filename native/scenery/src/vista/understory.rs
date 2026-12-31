@@ -697,7 +697,7 @@ pub(super) fn scatter(f: &Field, g: &mut Grid, lots: &[Lot], out: &mut Vec<Insta
                 continue;
             }
             let bank = f.bank(p);
-            if bank < 7.6 && f.town(p) > 0.12 {
+            if (bank < 7.6 || g.paved(p)) && f.town(p) > 0.12 {
                 continue;
             }
             let y = g.sample(p);

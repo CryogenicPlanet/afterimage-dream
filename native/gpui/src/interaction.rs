@@ -1105,6 +1105,13 @@ impl Game {
         if old.gravity != self.mood.gravity {
             facts.push(format!("Gravity is now {:.1}%.", self.mood.gravity * 100.));
         }
+        // Nothing may flash over the moment the water falls.
+        let fell = old.water.is_some() && self.mood.water.is_none();
+        if old.water != self.mood.water {
+            let (at, line, impact) = self.water_turned(&old.water);
+            facts.at(at, 1.1, line);
+            facts.impact(impact);
+        }
         if crate::spotlight::changed(&old, &self.mood) {
             facts.push(if self.scene_lights()[0].is_none() {
                 "The spotlight fades.".into()
@@ -1499,7 +1506,7 @@ impl Game {
         if let Some(replay) = replay {
             result.insert_str(0, replay.prefix);
         }
-        if !self.world.flight.physical && event != format!("Announcement — {}", self.mood.news) {
+        if !self.world.flight.physical && !fell && event != format!("Announcement — {}", self.mood.news) {
             let now = self.ui_tick();
             self.construction.flux.commit(now, &sites);
             if launches != 0 {
@@ -1508,7 +1515,7 @@ impl Game {
                     .reveal(now, (launch_center / launches as f32).to_array());
             }
         }
-        self.notice_at(stage, &result, sites);
+        self.notice_at(stage, &result, if fell { vec![] } else { sites });
         Ok((stage, result, refundable))
     }
     fn anchor(&self, dragon: bool, camera: Camera) -> Option<Vec2> {
@@ -1582,6 +1589,13 @@ impl Game {
             let line = format!("Gravity is already {:.1}%.", g * 100.);
             self.notice(Stage::Unchanged, &line);
             return Some(Ok(line));
+        }
+        if let Some(wish @ Some(_)) = crate::liquid::Wish::spoken(full)
+            && wish == self.mood.water
+        {
+            let line = "The water already does that.";
+            self.notice(Stage::Unchanged, line);
+            return Some(Ok(line.into()));
         }
         let (code, weight) = match self.local_rule(full, aim)? {
             Ok(rule) => rule,
@@ -1792,6 +1806,12 @@ impl Game {
             && self.location(at).is_some()
         {
             return Some((format!("gather('{name}','{at}')"), 1));
+        }
+        // Without water in the air, `it` is something else that should fall.
+        if let Some(wish) = crate::liquid::Wish::spoken(s)
+            && (wish.is_some() || self.mood.water.is_some())
+        {
+            return Some((crate::liquid::Wish::rule(&wish), 3));
         }
         let (script, weight) = match s {
             "start the first dance"
