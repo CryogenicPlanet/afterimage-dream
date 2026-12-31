@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     graphics::{Graphics, Preset, Quality, RENDER_SCALE_STOPS},
-    hud::{self, CREAM, DIM, GOLD, MUTED, caption, link, serif, small, title},
+    hud::{self, CREAM, DIM, GOLD, MUTED, SANS, caption, link, serif, shadowed, small, title},
 };
 use gpui::{Div, FontWeight, rgba};
 
@@ -249,8 +249,8 @@ impl Host {
     }
 
     pub(super) fn title_graphics_button(&self) -> gpui::Stateful<Div> {
-        link("G", "g", "Graphics")
-            .child(small(self.graphics.profile_label()).text_color(rgb(CREAM)))
+        let profile = self.graphics.profile_label();
+        link("G", "g", "Graphics").child(shadowed(|c| small(profile).text_color(rgb(c)), CREAM))
     }
 
     fn graphics_target(&self) -> String {
@@ -297,23 +297,31 @@ impl Host {
         Some(
             // A fixed width keeps the panel still as the digits change.
             hud::glow()
-                .w(px(258.))
+                .w(px(272.))
                 .text_right()
-                .child(
-                    div()
-                        .text_color(rgb(CREAM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .child(primary),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(11.))
-                        .line_height(px(14.))
-                        .child(detail),
-                ),
+                .child(shadowed(
+                    |c| {
+                        div()
+                            .font_family(SANS)
+                            .text_color(rgb(c))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .child(primary.clone())
+                    },
+                    CREAM,
+                ))
+                .child(shadowed(
+                    |c| {
+                        div()
+                            .font_family(SANS)
+                            .text_color(rgb(c))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .child(detail.clone())
+                    },
+                    MUTED,
+                )),
         )
     }
 
@@ -328,16 +336,17 @@ impl Host {
         }
         let g = self.graphics;
         let chosen = self.graphics_menu.row;
+        let s = (width / 1280.).min(height / 800.).clamp(0.92, 1.18);
         let line = |at: usize, name: &'static str| {
             div()
                 .relative()
                 .flex()
                 .items_center()
-                .h(px(42.))
+                .h(px(46. * s))
                 .when(chosen == at, |d| d.child(hud::mark()))
                 .child(
-                    serif(name, 20.)
-                        .w(px(190.))
+                    serif(name, 21. * s)
+                        .w(px(196. * s))
                         .flex_none()
                         .text_color(rgb(if chosen == at { CREAM } else { DIM })),
                 )
@@ -346,18 +355,20 @@ impl Host {
         let option = |id: (&'static str, usize), label: &'static str, active: bool| {
             div()
                 .id(id)
+                .font_family(SANS)
                 .flex_1()
                 .flex()
-                .py(px(9.))
+                .py(px(8.))
                 .cursor_pointer()
-                .text_size(px(14.))
-                .line_height(px(18.))
+                .text_size(px(14.5 * s))
+                .line_height(px(19. * s))
                 .text_color(rgb(if active { GOLD } else { DIM }))
-                .hover(|s| s.text_color(rgb(0xffffff)))
+                .hover(|d| d.text_color(rgb(0xffffff)))
                 .child(
                     div()
-                        .border_b_2()
-                        .border_color(rgba(if active { 0xf7c988ff } else { 0 }))
+                        .pb(px(3.))
+                        .border_b(px(1.5))
+                        .border_color(rgba(if active { 0xdec08aff } else { 0 }))
                         .child(label),
                 )
         };
@@ -390,17 +401,17 @@ impl Host {
                 div()
                     .id(("gfx-scale-stop", i))
                     .flex_1()
-                    .h(px(36.))
+                    .h(px(36. * s))
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .child(div().flex_1().h(px(2.)).bg(rgba(if filled {
-                        0xf7c988ff
+                    .child(div().flex_1().h(px(1.5)).bg(rgba(if filled {
+                        0xdec08aff
                     } else {
-                        0xb9a5b050
+                        0xf6eedc30
                     })))
                     .when(current, |d| {
-                        d.child(div().w(px(3.)).h(px(18.)).bg(rgb(CREAM)))
+                        d.child(div().w(px(2.)).h(px(16. * s)).bg(rgb(CREAM)))
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -414,9 +425,10 @@ impl Host {
         }
         let scale = scale.child(
             div()
-                .w(px(58.))
+                .font_family(SANS)
+                .w(px(58. * s))
                 .text_right()
-                .text_size(px(14.))
+                .text_size(px(14.5 * s))
                 .text_color(rgb(GOLD))
                 .child(format!("{}%", g.render_scale_percent)),
         );
@@ -536,7 +548,7 @@ impl Host {
             .when_some(self.graphics_menu.notice.clone(), |c, notice| {
                 c.child(caption(notice).mt(px(8.)))
             });
-        Some(hud::page([width, height], 640., content).on_mouse_down(
+        Some(hud::page([width, height], 660. * s, content).on_mouse_down(
             MouseButton::Left,
             cx.listener(|s, _, w, cx| {
                 cx.stop_propagation();
