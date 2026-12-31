@@ -1076,13 +1076,6 @@ impl Wardrobe {
             .map_or(0., |r| {
                 r.guard * smooth(0., 0.86, r.cover) * (1. - smooth(0., 0.14, m.collapse))
             });
-        for (wrist, target) in [18, 8].into_iter().zip(targets) {
-            if target.is_none() {
-                let strikes = (wrist == 18) == m.offhand;
-                let hit = if strikes { flinch::punch(m.swing).max(0.) } else { 0. };
-                rig.limit_wrist(wrist, clenched * hit);
-            }
-        }
         let skirt = actor.parts.iter().any(|p| p.kind == "dress");
         if burning || m.collapse > 0. || impact.is_some() {
             held = None;

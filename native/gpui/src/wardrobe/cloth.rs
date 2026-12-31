@@ -520,12 +520,14 @@ pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
         let mut edges = open_edges(v, &i[first..last]);
         if p.kind == "suit" {
             close_vents(v, &i[first..last], &edges);
+            // The point of a collar is turned under already, and faces the
+            // neck. A strap over the shoulder faces up, and needs all its hem.
+            edges.retain(|e| {
+                let p = Vec3::from(v[e.a as usize].pos);
+                let away = p.with_y(0.).normalize_or_zero();
+                p.x.abs() > 0.16 || p.y < 0.7 || e.face.dot(away) > 0.35
+            });
         }
-        // The point of a collar is turned under already, and faces the neck.
-        edges.retain(|e| {
-            let p = Vec3::from(v[e.a as usize].pos);
-            p.x.abs() > 0.16 || p.y < 0.7 || e.face.dot(p.with_y(0.).normalize_or_zero()) > 0.35
-        });
         // Which way the cloth faces at each corner of an edge, and which way
         // is out of it.
         let mut out = BTreeMap::new();
