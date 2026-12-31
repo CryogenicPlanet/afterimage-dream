@@ -165,7 +165,7 @@ fn caught_satin(actor:u32,joint:u32,pos:vec3f,uv:vec2f)->vec3f {
 @vertex fn castShadow(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u)->@builtin(position) vec4f{
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    let p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
+    let p=vec4f((m*vec4f(caught_satin(actor,ids.x,pos,uv),1.)).xyz,1.);
     if shadow_camera.mode.x!=0u {return shadow_camera.vp*p;}
     return from_light(p.xyz);
 }
@@ -366,9 +366,17 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         if finish.y==3. || finish.y==4. {p=parted(p);}
     }
     if style==118u {p=guttered(p,uv.y,f.eye_time.w);}
+    if style==150u {p=sloshed(p,local,m);}
     if style==148u {p=parted(p);}
-    if (style==113u || style==114u) && m[3].y>-.01 && m[3].y<.05 && dot(c0.xyz,c0.xyz)<.004 {
-        p=strewn(p,m[3].xyz,f.eye_time.w);
+    let dropped=m[3].y>-.01 && m[3].y<.05 && dot(c0.xyz,c0.xyz)<.004;
+    var aloft=Adrift(vec3f(0.),vec3f(0.,1.,0.),0.);
+    if (style==113u || style==114u || style==156u) && dropped {
+        let at=m[3].xyz;
+        if style!=113u {aloft=adrift(at);}
+        if style==114u {p=at+aloft.by+spun(p-at,aloft.axis,aloft.angle);}
+        // The shade stays on the floor and spreads as its petal rises.
+        if style==156u {p+=vec3f(aloft.by.x,0.,aloft.by.z)+(p-at)*(6.*aloft.by.y);}
+        p=strewn(p,at,f.eye_time.w);
     }
     if style==105u && m[3].y>3. {p=rattled(p,local,f.eye_time.w);}
     // Tulle lying on the ground.
@@ -392,11 +400,13 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
     let b=cross(c2.xyz,c0.xyz);
     let c=cross(c0.xyz,c1.xyz);
     var n=(a*vertex.n.x+b*vertex.n.y+c*vertex.n.z)*select(1.,-1.,dot(a,c0.xyz)<0.);
+    if style==114u {n=spun(n,aloft.axis,aloft.angle);}
     p=landmarkMotion(p,motion,true);
     n=landmarkMotion(n,motion,false);
     if motion.w==SHUTTLE {p+=motion.xyz*shuttle();}
     if motion.w<=LEGS {p=driven(p,motion);}
     var surface_uv=uv;
+    if style==156u {surface_uv.y/=pow(1.+6.*max(aloft.by.y,0.),.5);}
     if fitted {
         // x follows the longest side, in metres.
         if form>=0. {side=vec3f(length(c0.xyz),length(c1.xyz),length(c2.xyz));}
@@ -489,7 +499,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
 // The same body with its position one frame ago, from the bones stored after
 // everybody's current ones.
 struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f, @location(1) p:vec3f,
-    @location(2) now:vec3f, @location(3) was:vec3f, @location(4) n:vec3f }
+    @location(2) now:vec3f, @location(3) was:vec3f, @location(4) n:vec3f, @location(5) @interpolate(flat) wearer:f32 }
 @vertex fn personStride(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
       @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Stride {
     let v=figure(actor,pos,normal,uv,weight,ids,open);
@@ -499,18 +509,24 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
     let now=skin[i.x]*weight.x+skin[i.y]*weight.y+skin[i.z]*weight.z+skin[i.w]*weight.w;
     // Whatever else shapes the body this frame shaped it the last one too.
     let was=f.before*vec4f((m*vec4f(pos,1.)-now*vec4f(pos,1.)).xyz+v.p,1.);
-    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw,v.n);
+    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw,v.n,select(0.,wearer_mark(actor),cloth.params.w==23.));
 }
 @fragment fn clothStride(v:Stride)->@location(0) vec4f {
     let hair=cloth.params.w==22.;
     if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) {discard;}
     let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
-    return vec4f(trip,folded(v.n));
+    return vec4f(trip,folded(v.n)+vec2f(v.wearer,0.));
 }
 // Prepassed zero-discard stride for opaque Finish::Solid actor parts on stage.
 @fragment fn solidClothStride(v:Stride)->@location(0) vec4f {
     let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
-    return vec4f(trip,folded(v.n));
+    return vec4f(trip,folded(v.n)+vec2f(v.wearer,0.));
+}
+// A dress tells the rays who wears it by shifting its normal, which spans less
+// than two, to one of seven places. `marked` in rays.wgsl takes it off again.
+fn wearer_mark(actor:u32)->f32 {
+    let i=f32(actor%6u);
+    return 2.1*(i-select(2.,3.,i<3.));
 }
 // A normal on an octahedron, y up, for the rays to start from.
 fn folded(normal:vec3f)->vec2f {
@@ -579,7 +595,8 @@ fn pressed(p:vec3f)->vec3f {
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    var p=m*vec4f(caught_satin(actor,ids.x,pos,uv)+normal*own_bone(actor,uv),1.);
+    let rest=caught_satin(actor,ids.x,pos,uv)+normal*own_bone(actor,uv)+expression(actor,pos,uv);
+    var p=vec4f((m*vec4f(rest,1.)).xyz,1.);
     // The fitted train belongs to the pelvis. Resolve its edge against the
     // actual carpet while the dancer sinks into a step.
     if actor==0u && cloth.params.w==23. {
@@ -618,6 +635,8 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
     if material==20. {finish=vec4f((m*vec4f(open.xyz,0.)).xyz,open.w);}
     else if material==23. || material==25. || material==29. {finish=tailored(open,actor);}
     var worn=select(0.,f.fabric.x,actor==0u && ids.x==39u);
+    // On a face it is how angry it is, or below nothing how frightened.
+    if material==20. && uv.x>.77 {worn=dot(feeling(actor),vec2f(1.,-1.));}
     if material==25. || material==29. {
         // How much of this cloth moves with an arm tells a sleeve from a coat.
         let arms=(ids>=vec4u(6u) & ids<=vec4u(14u)) | (ids>=vec4u(16u) & ids<=vec4u(24u));
@@ -1553,7 +1572,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool,carpet:bool)->ve
             }
         }
     }
-    if style>=57u && style<=59u {
+    if !CORE_ONLY && style>=57u && style<=59u {
         return station_sign(v,style,n);
     }
     if style>=40u && style<60u {
@@ -1668,7 +1687,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
     }
     if style>=100u {
         let id=style-100u;
-        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v,dlx,dly);}
+        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v,dlx,dly,length(dnx)+length(dny));}
         if !CORE_ONLY && !optical && water_finish(id) {return water_surface(id,v,n,base,outside,dp,dq,dlx,dly,pixel);}
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
@@ -1727,7 +1746,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
             if !CORE_ONLY && is_car_glass(style,v.params) {
                 return car_glass_pixel(v,n,base,chart_u,chart_v);
             }
-            if id==45u {
+            if !CORE_ONLY && id==45u {
                 let art=painting_surface(v,n,pixel);
                 base=art.pigment; n=art.n; surface.params.x=art.rough; sheen+=art.sheen;
             }
@@ -1843,7 +1862,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
         if tint.w<= -8. {return waterloop_spark(clip,corners[id],tint);}
         return ribbon_spark(clip,p.xyz,corners[id],tint);
     }
-    if tint.w<0. {
+    if tint.w<0. && floor(pos.w)!=2. {
         let a=f.eye_time.w*.24+p.x*3.7+p.y;
         p+=vec4f(sin(a),cos(a*1.4),0,0)*.085;
     }
@@ -1863,8 +1882,9 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
             return weather_sprite_vertex(kind,pos,tint,uv,clip,px,w);
         }
         let is_rain=kind<2.5;
-        let span=select(clamp(px,1.52,128.),clamp(px,1.02,2.35),is_rain);
-        var energy=tint.rgb*smoothstep(.32,1.,clip.w)*min(1.,px/select(1.52,1.02,is_rain));
+        let span=select(clamp(px,1.52,128.),clamp(1.6*px,2.5,9.),is_rain);
+        let fade=smoothstep(.32,1.,clip.w)*min(1.,px/select(1.52,1.02,is_rain));
+        var energy=tint.rgb*fade;
         var out_glow=kind;
         if kind<3.5 {
             // Signed 7-bit velocity components. Rain has a short
@@ -1881,8 +1901,12 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
             let delta=across*(uv.x*span)+along*(uv.y*max(trail,span)-trail);
             clip+=vec4f(delta*clip.w/f.screen.xy,0.,0.);
             if is_rain {
-                let lit=weather_sprite_light(pos.xyz,energy,true,true);
-                energy=lit.rgb;
+                // A drop close to the lens is a broad smear, not a bright needle.
+                let seen=fade*rain_front(pos.xyz)*.62/(1.+.5*px*px);
+                // Drops beside a street lantern come with its light on them.
+                var lit=vec4f(tint.rgb*(1.-f.air.x),1.);
+                if tint.w>0. {lit=weather_sprite_light(pos.xyz,tint.rgb,true,true);}
+                energy=lit.rgb*seen;
                 out_glow=2.+lit.a*.98;
             }
         } else if kind<5.5 {
@@ -2067,11 +2091,12 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
             }
             let scale=f.screen.z*f.screen.y*.5/max(.45,clip.w);
             let fine=clamp(scale*.0061,2.45,6.9);
+            let whole=min(1.,scale*.0061/2.45);
             let pulse=.5+.5*sin(s*103.+flow*(5.7+3.*r));
             let flash=pulse*pulse*pulse*pulse;
             let fibre=r<.34 && (seed.y>.5 || pos.y<1.42);
             let hue=fibreSpectrum(pos,phase,run*21.+r*.63+select(0.,uv.x*.86,fibre));
-            let energy=(hue+vec3f(.12*flash)*f.weather.x)*spread*fade*f.flux.x*near*(.75+1.8*flash);
+            let energy=(hue+vec3f(.12*flash)*f.weather.x)*(spread*fade*f.flux.x*near*(.75+1.8*flash)*whole*whole);
             if fibre {
                 // Slope and curvature of the sine above. The integral part of
                 // glow is a stable strand ID, its fractional offset the bend.
@@ -2105,7 +2130,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     // and Retina playback. Integrate subpixel glints over their footprint
     // instead of painting every distant outfit in full-energy stars.
     let pixelPitch=clamp(f.screen.y/840.,.34,2.5);
-    let projected=clamp(f.screen.z*f.screen.y*.5/max(1.,clip.w)*.007,2.10*pixelPitch,5.2*pixelPitch);
+    let projected=min(f.screen.z*f.screen.y*.5/max(1.,clip.w)*.007,5.2*pixelPitch);
     let fine=max(1.55,projected);
     let coverage=projected/fine;
     let star=flare>.5 && r>.69;
@@ -2360,42 +2385,43 @@ fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:ve
 }
 
 // Crisp 5x7 uppercase & digit bitmap font for vintage railway enamel signs and
-// departure timetables.
+// departure timetables (bit-packed into pure register ALU; zero local array spills).
 fn sign_glyph(ch:u32,gx:i32,gy:i32)->f32 {
     if gx<0 || gx>=5 || gy<0 || gy>=7 {return 0.;}
-    var r=0u;
+    var g=vec2u(0u,0u);
     switch ch {
-        case 65u: {var a=array<u32,7>(14u,17u,17u,31u,17u,17u,17u); r=a[gy];}
-        case 66u: {var a=array<u32,7>(30u,17u,17u,30u,17u,17u,30u); r=a[gy];}
-        case 67u: {var a=array<u32,7>(14u,17u,16u,16u,16u,17u,14u); r=a[gy];}
-        case 68u: {var a=array<u32,7>(30u,17u,17u,17u,17u,17u,30u); r=a[gy];}
-        case 69u: {var a=array<u32,7>(31u,16u,16u,30u,16u,16u,31u); r=a[gy];}
-        case 70u: {var a=array<u32,7>(31u,16u,16u,30u,16u,16u,16u); r=a[gy];}
-        case 71u: {var a=array<u32,7>(14u,17u,16u,23u,17u,17u,14u); r=a[gy];}
-        case 72u: {var a=array<u32,7>(17u,17u,17u,31u,17u,17u,17u); r=a[gy];}
-        case 73u: {var a=array<u32,7>(14u,4u,4u,4u,4u,4u,14u); r=a[gy];}
-        case 75u: {var a=array<u32,7>(17u,18u,20u,24u,20u,18u,17u); r=a[gy];}
-        case 76u: {var a=array<u32,7>(16u,16u,16u,16u,16u,16u,31u); r=a[gy];}
-        case 77u: {var a=array<u32,7>(17u,27u,21u,21u,17u,17u,17u); r=a[gy];}
-        case 78u: {var a=array<u32,7>(17u,25u,21u,19u,17u,17u,17u); r=a[gy];}
-        case 79u: {var a=array<u32,7>(14u,17u,17u,17u,17u,17u,14u); r=a[gy];}
-        case 80u: {var a=array<u32,7>(30u,17u,17u,30u,16u,16u,16u); r=a[gy];}
-        case 82u: {var a=array<u32,7>(30u,17u,17u,30u,20u,18u,17u); r=a[gy];}
-        case 83u: {var a=array<u32,7>(15u,16u,16u,14u,1u,1u,30u); r=a[gy];}
-        case 84u: {var a=array<u32,7>(31u,4u,4u,4u,4u,4u,4u); r=a[gy];}
-        case 85u: {var a=array<u32,7>(17u,17u,17u,17u,17u,17u,14u); r=a[gy];}
-        case 86u: {var a=array<u32,7>(17u,17u,17u,17u,17u,10u,4u); r=a[gy];}
-        case 87u: {var a=array<u32,7>(17u,17u,17u,21u,21u,27u,17u); r=a[gy];}
-        case 88u: {var a=array<u32,7>(17u,17u,10u,4u,10u,17u,17u); r=a[gy];}
-        case 48u: {var a=array<u32,7>(14u,17u,19u,21u,25u,17u,14u); r=a[gy];}
-        case 49u: {var a=array<u32,7>(4u,12u,4u,4u,4u,4u,14u); r=a[gy];}
-        case 50u: {var a=array<u32,7>(14u,17u,1u,6u,8u,16u,31u); r=a[gy];}
-        case 51u: {var a=array<u32,7>(30u,1u,1u,14u,1u,1u,30u); r=a[gy];}
-        case 52u: {var a=array<u32,7>(2u,6u,10u,18u,31u,2u,2u); r=a[gy];}
-        case 53u: {var a=array<u32,7>(31u,16u,30u,1u,1u,17u,14u); r=a[gy];}
-        case 58u: {var a=array<u32,7>(0u,4u,4u,0u,4u,4u,0u); r=a[gy];}
-        default: {return 0.;}
+        case 65u: { g=vec2u(0xfc62eu,0x4631u); }
+        case 66u: { g=vec2u(0xf463eu,0x7a31u); }
+        case 67u: { g=vec2u(0x8422eu,0x3a30u); }
+        case 68u: { g=vec2u(0x8c63eu,0x7a31u); }
+        case 69u: { g=vec2u(0xf421fu,0x7e10u); }
+        case 70u: { g=vec2u(0xf421fu,0x4210u); }
+        case 71u: { g=vec2u(0xbc22eu,0x3a31u); }
+        case 72u: { g=vec2u(0xfc631u,0x4631u); }
+        case 73u: { g=vec2u(0x2108eu,0x3884u); }
+        case 75u: { g=vec2u(0xc5251u,0x4654u); }
+        case 76u: { g=vec2u(0x84210u,0x7e10u); }
+        case 77u: { g=vec2u(0xad771u,0x4631u); }
+        case 78u: { g=vec2u(0x9d731u,0x4631u); }
+        case 79u: { g=vec2u(0x8c62eu,0x3a31u); }
+        case 80u: { g=vec2u(0xf463eu,0x4210u); }
+        case 82u: { g=vec2u(0xf463eu,0x4654u); }
+        case 83u: { g=vec2u(0x7420fu,0x7821u); }
+        case 84u: { g=vec2u(0x2109fu,0x1084u); }
+        case 85u: { g=vec2u(0x8c631u,0x3a31u); }
+        case 86u: { g=vec2u(0x8c631u,0x1151u); }
+        case 87u: { g=vec2u(0xac631u,0x4775u); }
+        case 88u: { g=vec2u(0x22a31u,0x462au); }
+        case 48u: { g=vec2u(0xace2eu,0x3a39u); }
+        case 49u: { g=vec2u(0x21184u,0x3884u); }
+        case 50u: { g=vec2u(0x3062eu,0x7e08u); }
+        case 51u: { g=vec2u(0x7043eu,0x7821u); }
+        case 52u: { g=vec2u(0x928c2u,0x85fu); }
+        case 53u: { g=vec2u(0xfa1fu,0x3a21u); }
+        case 58u: { g=vec2u(0x1080u,0x84u); }
+        default: { return 0.; }
     }
+    let r=select((g.y>>u32((gy-4)*5))&31u,(g.x>>u32(gy*5))&31u,gy<4);
     return f32((r>>u32(4-gx))&1u);
 }
 
@@ -2407,49 +2433,53 @@ fn sign_text_row(uv:vec2f,row:u32,style:u32,variant:u32)->f32 {
     let gx=i32(floor(sub));
     let gy=i32(floor(cell.y));
     if idx<0 || idx>=cols || gx>=5 {return 0.;}
-    var ch=32u;
+    var pack=vec4u(0x20202020u);
     if style==57u {
         if variant==0u {
             // " PLATFORM 4  "
-            var s=array<u32,13>(32u,80u,76u,65u,84u,70u,79u,82u,77u,32u,52u,32u,32u);
-            ch=s[idx];
+            pack=vec4u(0x414c5020u,0x524f4654u,0x2034204du,0x20202020u);
         } else if variant==1u {
             // " BAGGAGE DESK"
-            var s=array<u32,13>(32u,66u,65u,71u,71u,65u,71u,69u,32u,68u,69u,83u,75u);
-            ch=s[idx];
+            pack=vec4u(0x47414220u,0x45474147u,0x53454420u,0x2020204bu);
         } else {
             // " WAITING ROOM"
-            var s=array<u32,13>(32u,87u,65u,73u,84u,73u,78u,71u,32u,82u,79u,79u,77u);
-            ch=s[idx];
+            pack=vec4u(0x49415720u,0x474e4954u,0x4f4f5220u,0x2020204du);
         }
     } else if style==59u {
         if variant==0u {
             // "NIGHT EXPRESS"
-            var s=array<u32,13>(78u,73u,71u,72u,84u,32u,69u,88u,80u,82u,69u,83u,83u);
-            ch=s[idx];
+            pack=vec4u(0x4847494eu,0x58452054u,0x53455250u,0x20202053u);
         } else {
             // " ALPINE LINE "
-            var s=array<u32,13>(32u,65u,76u,80u,73u,78u,69u,32u,76u,73u,78u,69u,32u);
-            ch=s[idx];
+            pack=vec4u(0x504c4120u,0x20454e49u,0x454e494cu,0x20202020u);
         }
     } else {
         if row==0u {
-            var s=array<u32,16>(32u,32u,32u,68u,69u,80u,65u,82u,84u,85u,82u,69u,83u,32u,32u,32u);
-            ch=s[idx];
+            // "   DEPARTURES   "
+            pack=vec4u(0x44202020u,0x52415045u,0x45525554u,0x20202053u);
         } else if row==1u {
-            var s=array<u32,16>(50u,51u,58u,52u,53u,32u,65u,76u,80u,73u,78u,69u,32u,32u,80u,52u);
-            ch=s[idx];
+            // "23:45 ALPINE  P4"
+            pack=vec4u(0x343a3332u,0x4c412035u,0x454e4950u,0x34502020u);
         } else if row==2u {
-            var s=array<u32,16>(48u,48u,58u,49u,53u,32u,86u,65u,76u,76u,79u,78u,32u,32u,80u,50u);
-            ch=s[idx];
+            // "00:15 VALLON  P2"
+            pack=vec4u(0x313a3030u,0x41562035u,0x4e4f4c4cu,0x32502020u);
         } else if row==3u {
-            var s=array<u32,16>(48u,48u,58u,52u,48u,32u,71u,76u,65u,67u,73u,69u,82u,32u,80u,49u);
-            ch=s[idx];
+            // "00:40 GLACIER P1"
+            pack=vec4u(0x343a3030u,0x4c472030u,0x45494341u,0x31502052u);
         } else {
-            var s=array<u32,16>(78u,73u,71u,72u,84u,32u,69u,88u,80u,32u,32u,32u,72u,69u,76u,68u);
-            ch=s[idx];
+            // "NIGHT EXP   HELD"
+            pack=vec4u(0x4847494eu,0x58452054u,0x20202050u,0x444c4548u);
         }
     }
+    let u=u32(idx);
+    var word=pack.w;
+    switch u>>2u {
+        case 0u: { word=pack.x; }
+        case 1u: { word=pack.y; }
+        case 2u: { word=pack.z; }
+        default: { word=pack.w; }
+    }
+    let ch=(word>>((u&3u)*8u))&255u;
     return sign_glyph(ch,gx,gy);
 }
 

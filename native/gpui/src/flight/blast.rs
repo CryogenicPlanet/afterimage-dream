@@ -163,7 +163,7 @@ impl Game {
         if tipped {
             self.replan();
         }
-        let chairs = self.scatter_chairs(field).is_some();
+        let chairs = self.scatter_chairs(field, false).is_some();
         let service = self.scatter_service(source, w.radius, w.force);
         self.maybe_breach_safe(&[center.xz()], false, facts);
         let burst = Burst {

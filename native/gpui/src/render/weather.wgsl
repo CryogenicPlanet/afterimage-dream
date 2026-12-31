@@ -400,7 +400,14 @@ fn rain_sheets(ray:vec3f,far:f32)->f32 {
     return .35+1.3*smoothstep(.22,.78,.62*fibres(q*5.+far*.011+t*.06)+.38*fibres(q*17.+vec2f(far*.02,t*.21)));
 }
 // What the eye sees where rain hides everything behind it.
-fn rain_air()->vec3f {return mix(vec3f(.052,.055,.112),vec3f(.31,.34,.38),f.air.x);}
+fn rain_air()->vec3f {return mix(vec3f(.052,.055,.112),vec3f(.125,.135,.168),f.air.x);}
+
+// The same sheets where a drop is: hardly any fall between two of them.
+fn rain_front(p:vec3f)->f32 {
+    let gust=f.storm[0].zw;
+    let q=p.xz-gust*(f.eye_time.w-p.y*.1);
+    return .12+1.35*smoothstep(.30,.72,fibres(q*.085)*.7+fibres(q*.27+9.)*.3);
+}
 
 // Sky dome modulation: deepens overcast dusk into stormy slate and throws an
 // atmospheric horizon flash during lightning strikes. Rain hides the ranges,
@@ -554,7 +561,8 @@ fn weather_sprite_light(p:vec3f,base:vec3f,is_rain:bool,allow_lamps:bool)->vec4f
     // more diffusely than transparent water droplets).
     let sky_col=select(
         mix(vec3f(.62,.72,.92),vec3f(.96,.98,1.0),f.air.x),
-        mix(vec3f(.22,.30,.46),vec3f(.68,.76,.88),f.air.x),
+        // A drop only bends light. Away from a lamp there is next to none.
+        mix(vec3f(.045,.060,.090),vec3f(.68,.76,.88),f.air.x),
         is_rain
     );
     var warm=vec3f(0.);
@@ -686,21 +694,18 @@ fn weather_sprite_pixel(v:Spark)->vec4f {
     let x=v.uv.x;
     let y=v.uv.y;
 
-    // Kind 2: Filmed thin optical rain streak — refractive meniscus highlight
-    // near the leading tip and lamp-lit glistening edges, never white chalk!
+    // Kind 2: Filmed thin rain streak, brightest at the leading tip.
     if kind<2.5 {
         let u=.5+.5*y;
-        // Thin refractive filament: crisp narrow core + delicate double-edge glint.
-        let core=exp(-x*x*12.);
-        let mx=(abs(x)-.36)/.20;
-        let meniscus=exp(-mx*mx)*.52;
+        // Wide enough to cover whole pixels, or a slanted streak breaks into dashes.
+        let core=exp(-x*x*4.);
         let along=smoothstep(-1.,-.32,y)*(1.-smoothstep(.84,1.,y));
         // Raindrop leading head beads brighter; trailing motion tail tapers softly.
         let hu=(u-.15)/.12;
-        let head=exp(-hu*hu)*(.68+1.55*frac);
-        let tail=.14+.32*(1.-u)*(1.-u);
+        let head=exp(-hu*hu)*(.50+.75*frac);
+        let tail=.30+.45*(1.-u)*(1.-u);
         let shimmer=.82+.18*sin(u*19.+frac*27.);
-        let intensity=(core*(tail+head)+meniscus*(.20+head*.72))*along*shimmer;
+        let intensity=core*(tail+head)*along*shimmer;
         return vec4f(v.color*intensity,1.);
     }
 

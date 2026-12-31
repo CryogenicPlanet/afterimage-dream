@@ -35,9 +35,9 @@ fn mirror_strata(i:u32)->vec2f {
     }
 }
 fn mirror_sample(px:vec2f)->vec2f {
-    // Each pixel traces on alternating frames (checkerboard), so advance the
-    // stratum by frame >> 1 so every pixel walks all 8 strata cleanly.
-    let turn=u32(f.jitter.w)>>1u;
+    // Ultra traces on alternating frames (1/2 checkerboard); High uses a 2x2
+    // 4-frame cycle at full resolution, advancing strata cleanly per active trace.
+    let turn=u32(f.jitter.w)>>select(2u,1u,f.impulse_color.w>.5);
     let phase=(turn+5u)&7u;
     let cycle=(turn>>3u)&3u;
     let sub=(vec2f(f32(cycle&1u),f32(cycle>>1u))-.5)*.0625;
@@ -95,38 +95,14 @@ fn recall(p:vec3f,away:vec3f,ndc:vec2f,uv:vec2f,rough:f32,flatness:f32,seen:f32,
     return Memory(one.rgb*(same.x/max(1e-4,one.a)),reach,speed,true);
 }
 
-@compute @workgroup_size(8,8) fn mirror(@builtin(global_invocation_id) id:vec3u) {
-    let extent=textureDimensions(canvas);
-    if any(id.xy>=extent) {return;}
-    let px=vec2i(id.xy);
-    // `roomGloss` leaves the polish behind 9, and people stay below 8.
-    let surface=textureLoad(stride,px,0);
-    // gather always writes non-negative distance in layer 1 .z (60000 for sky),
-    // so ready is always 0.0 while creating a real GPU read hazard on gather.
-    let ready=select(0.,1.,textureLoad(sync_lit,vec2i(0),1,0).z<-1e6);
-    let rough=surface.x-9.+ready;
-    if rough<=0. || rough>=.5 {
-        textureStore(canvas,px,vec4f(0.));
-        textureStore(trail,px,vec4u(0u));
-        return;
-    }
-    let size=vec2f(extent);
-    let uv=(vec2f(id.xy)+.5)/size;
+fn trace_mirror(px:vec2i,surface:vec4f,rough:f32,extent:vec2u,size:vec2f) {
+    let uv=(vec2f(px)+.5)/size;
     let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
     let d0=textureLoad(depth,px,0);
     let h=f.inv*vec4f(ndc,d0,1.);
     let p=h.xyz/h.w;
     let away=normalize(p-f.eye_time.xyz);
     let here=(f.vp*vec4f(p,1.)).w;
-    // Every other pixel rests in turn, unless it has nothing to remember.
-    if ((id.x+id.y+u32(f.jitter.w))&1u)==1u {
-        let kept=recall(p,away,ndc,uv,rough,1.,-1.,size);
-        if kept.known {
-            textureStore(canvas,px,vec4f(kept.colour,here));
-            textureStore(trail,px,vec4u(pack2x16float(vec2f(here,kept.reach))));
-            return;
-        }
-    }
     var n=opened(surface.zw);
     if dot(n,away)>0. {n=-n;}
 
@@ -154,13 +130,13 @@ fn recall(p:vec3f,away:vec3f,ndc:vec2f,uv:vec2f,rough:f32,flatness:f32,seen:f32,
 
     let tbn=basis(n);
     let v_local=vec3f(dot(tbn[0],-away),dot(tbn[1],-away),max(.01,dot(n,-away)));
-    let u=mirror_sample(vec2f(id.xy));
+    let u=mirror_sample(vec2f(px));
     let a=max(.004,rough_eff*rough_eff);
     let h_world=tbn*sample_vndf(v_local,a,u);
     var dir=reflect(away,h_world);
     if dot(dir,n)<=.01 {dir=normalize(dir+n*(.02-dot(dir,n)));}
     let start=p+n*.006;
-    let hit=look(start,dir,.02,60.);
+    let hit=look(start,dir,.02,60.,0u);
     var seen=dusk(dir);
     if hit.distance>=0. {seen=hit.colour*(known(start+dir*hit.distance,hit.normal)+hit.glow);}
     let peak=max(seen.r,max(seen.g,seen.b));
@@ -182,4 +158,92 @@ fn recall(p:vec3f,away:vec3f,ndc:vec2f,uv:vec2f,rough:f32,flatness:f32,seen:f32,
     }
     textureStore(canvas,px,vec4f(seen,here));
     textureStore(trail,px,vec4u(pack2x16float(vec2f(here,reach))));
+}
+
+fn rest_mirror(px:vec2i,ready:f32,extent:vec2u,size:vec2f) {
+    let surface=textureLoad(stride,px,0);
+    let rough=surface.x-9.+ready;
+    if rough<=0. || rough>=.5 {
+        textureStore(canvas,px,vec4f(0.));
+        textureStore(trail,px,vec4u(0u));
+        return;
+    }
+    let uv=(vec2f(px)+.5)/size;
+    let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let d0=textureLoad(depth,px,0);
+    let h=f.inv*vec4f(ndc,d0,1.);
+    let p=h.xyz/h.w;
+    let away=normalize(p-f.eye_time.xyz);
+    let here=(f.vp*vec4f(p,1.)).w;
+    let kept=recall(p,away,ndc,uv,rough,1.,-1.,size);
+    if kept.known {
+        textureStore(canvas,px,vec4f(kept.colour,here));
+        textureStore(trail,px,vec4u(pack2x16float(vec2f(here,kept.reach))));
+        return;
+    }
+    trace_mirror(px,surface,rough,extent,size);
+}
+
+// Warp-packed mirror dispatch: Ultra dispatches (w/2 x h) where each thread
+// handles a 2x1 checkerboard pair; High dispatches (w/2 x h/2) where each
+// thread handles a 2x2 quad. Every active lane traces rays in SIMD lockstep
+// with zero checkerboard idle lanes.
+@compute @workgroup_size(8,8) fn mirror(@builtin(global_invocation_id) id:vec3u) {
+    let extent=textureDimensions(canvas);
+    let size=vec2f(extent);
+    let frame=u32(f.jitter.w);
+    // gather always writes non-negative distance in layer 1 .z (60000 for sky),
+    // so ready is always 0.0 while creating a real GPU read hazard on gather.
+    let ready=select(0.,1.,textureLoad(sync_lit,vec2i(0),1,0).z<-1e6);
+    if f.impulse_color.w>.5 {
+        let x0=id.x*2u;
+        let y=id.y;
+        if x0>=extent.x || y>=extent.y {return;}
+        let parity=(y+frame)&1u;
+        let rx=x0+(1u-parity);
+        if rx<extent.x {
+            rest_mirror(vec2i(i32(rx),i32(y)),ready,extent,size);
+        }
+        let ax=x0+parity;
+        if ax<extent.x {
+            let apx=vec2i(i32(ax),i32(y));
+            let surface=textureLoad(stride,apx,0);
+            let rough=surface.x-9.+ready;
+            if rough<=0. || rough>=.5 {
+                textureStore(canvas,apx,vec4f(0.));
+                textureStore(trail,apx,vec4u(0u));
+            } else {
+                trace_mirror(apx,surface,rough,extent,size);
+            }
+        }
+        return;
+    }
+    let x0=id.x*2u;
+    let y0=id.y*2u;
+    if x0>=extent.x || y0>=extent.y {return;}
+    let ax_bit=frame&1u;
+    let ay_bit=(frame>>1u)&1u;
+    for(var dy=0u;dy<2u;dy++) {
+        let py=y0+dy;
+        if py>=extent.y {continue;}
+        for(var dx=0u;dx<2u;dx++) {
+            if dx==ax_bit && dy==ay_bit {continue;}
+            let px=x0+dx;
+            if px>=extent.x {continue;}
+            rest_mirror(vec2i(i32(px),i32(py)),ready,extent,size);
+        }
+    }
+    let ax=x0+ax_bit;
+    let ay=y0+ay_bit;
+    if ax<extent.x && ay<extent.y {
+        let apx=vec2i(i32(ax),i32(ay));
+        let surface=textureLoad(stride,apx,0);
+        let rough=surface.x-9.+ready;
+        if rough<=0. || rough>=.5 {
+            textureStore(canvas,apx,vec4f(0.));
+            textureStore(trail,apx,vec4u(0u));
+        } else {
+            trace_mirror(apx,surface,rough,extent,size);
+        }
+    }
 }

@@ -42,6 +42,7 @@ pub(crate) fn dress(m: &mut Model, kind: &str, seed: u32) -> bool {
         "landing" => landing(m),
         "litter" => litter(m),
         "pendant" => pendant(m),
+        "plate rack" => plate_rack(m, seed),
         "obelisk" => obelisk(m),
         "throne" => throne(m),
         _ => return false,
@@ -2369,7 +2370,7 @@ fn plate(m: &mut Model, c: V, r: f32) {
     m.turn(
         CHINA,
         c,
-        24,
+        (r * 240.).clamp(24., 40.) as usize,
         &[
             (r * 0.55, 0.),
             (r * 0.62, 0.004),
@@ -3601,6 +3602,159 @@ fn pendant(m: &mut Model) {
     );
     m.disc(BRONZE, V::Y * 0.278, 0.062, 0.018, 24);
     m.rod(IRON, V::Y * 0.28, V::Y * 2.45, 0.007, 0.007, 8);
+}
+
+/// The good service, on show to the hall: a marble ledge, two shelves of plates
+/// and a brass lamp over them. It hangs on the wall behind it, at z 0.
+fn plate_rack(m: &mut Model, seed: u32) {
+    let cobalt = surface("porcelain", 0x27427a, 20, 2);
+    let ivy = surface("porcelain", 0x2c6147, 20, 2);
+    let stone = surface("stone", 0xe6dcc8, 22, 0);
+    m.block(OAK, v(0., 1.685, 0.012), v(1.16, 1.25, 0.024), 0.002);
+    for s in [-1., 1.] {
+        m.block(OAK, v(s * 0.58, 1.685, 0.085), v(0.034, 1.25, 0.165), 0.004);
+        let x = s * 0.46;
+        let bracket = [
+            v(x, 0.80, 0.),
+            v(x, 0.82, 0.12),
+            v(x, 0.90, 0.17),
+            v(x, 1.02, 0.18),
+        ];
+        m.arc(BRONZE, bracket, 0.010, 0.008, 12);
+    }
+    m.block(stone, v(0., 1.040, 0.108), v(1.30, 0.044, 0.216), 0.008);
+    for y in [1.470, 1.900] {
+        m.block(OAK, v(0., y, 0.085), v(1.13, 0.024, 0.150), 0.003);
+        m.rod(
+            GOLD,
+            v(-0.565, y + 0.055, 0.150),
+            v(0.565, y + 0.055, 0.150),
+            0.004,
+            0.004,
+            8,
+        );
+    }
+    m.block(OAK, v(0., 2.325, 0.100), v(1.24, 0.044, 0.200), 0.006);
+    m.block(OAK, v(0., 2.360, 0.112), v(1.31, 0.026, 0.226), 0.006);
+
+    let mut stood = |x: f32, y: f32, r: f32, glaze: Finish| {
+        let lean: f32 = 0.20;
+        let up = v(0., lean.cos(), -lean.sin());
+        m.apply(
+            v(x, y, 0.115) + up * r,
+            Quat::from_rotation_x(HALF_PI - lean),
+            |m| {
+                plate(m, V::ZERO, r);
+                // A painted border between fine lines, and a flower in the well.
+                let slope = 0.012 / 0.34;
+                for (f, outer, inner) in [
+                    (GOLD, 0.985, 0.955),
+                    (glaze, 0.925, 0.815),
+                    (glaze, 0.780, 0.765),
+                ] {
+                    let ring = [outer, inner].map(|k| (r * k, 0.0098 + slope * (k - 0.66)));
+                    m.turn(f, V::ZERO, 40, &ring);
+                }
+                for k in 0..7 {
+                    let (f, c, wide) = if k == 6 {
+                        (GOLD, V::ZERO, 0.055)
+                    } else {
+                        (glaze, radial(k as f32 * TAU / 6.) * r * 0.145, 0.070)
+                    };
+                    m.turn(f, c, 10, &[(r * wide, 0.0088), (0., 0.0098)]);
+                }
+            },
+        );
+    };
+    let [near, far] = if seed.is_multiple_of(2) {
+        [cobalt, ivy]
+    } else {
+        [ivy, cobalt]
+    };
+    for i in 0..4 {
+        stood(-0.411 + 0.274 * i as f32, 1.482, 0.133, near);
+    }
+    for i in 0..3 {
+        stood(-0.366 + 0.366 * i as f32, 1.912, 0.170, far);
+    }
+
+    // Cups on hooks, and below them what goes out next.
+    for i in 0..6 {
+        let x = -0.45 + 0.18 * i as f32;
+        m.rod(
+            GOLD,
+            v(x, 1.458, 0.110),
+            v(x, 1.428, 0.110),
+            0.003,
+            0.003,
+            6,
+        );
+        m.apply(v(x, 1.400, 0.110), Quat::from_rotation_z(1.9), |m| {
+            m.turn(
+                CHINA,
+                v(0., -0.030, 0.),
+                16,
+                &[
+                    (0., 0.),
+                    (0.022, 0.),
+                    (0.037, 0.050),
+                    (0.034, 0.050),
+                    (0.018, 0.006),
+                    (0., 0.006),
+                ],
+            );
+        });
+    }
+    let side = if seed.is_multiple_of(2) { 1. } else { -1. };
+    stockpot(m, v(side * 0.40, 1.062, 0.110), 0.078, 0.105, true);
+    for k in 0..6 {
+        plate(m, v(side * -0.41, 1.062 + 0.012 * k as f32, 0.112), 0.098);
+    }
+    m.turn(
+        CHINA,
+        v(0., 1.062, 0.110),
+        28,
+        &[
+            (0., 0.),
+            (0.052, 0.),
+            (0.034, 0.018),
+            (0.088, 0.052),
+            (0.098, 0.090),
+            (0.102, 0.096),
+            (0.086, 0.118),
+            (0.040, 0.136),
+            (0.012, 0.142),
+            (0.017, 0.156),
+            (0., 0.166),
+        ],
+    );
+    m.turn(
+        near,
+        v(0., 1.062, 0.110),
+        28,
+        &[(0.0935, 0.066), (0.0985, 0.086)],
+    );
+
+    for x in [-0.20, 0.20] {
+        let arm = [
+            v(x, 2.37, 0.10),
+            v(x, 2.50, 0.12),
+            v(x, 2.52, 0.28),
+            v(x, 2.450, 0.30),
+        ];
+        m.arc(GOLD, arm, 0.008, 0.006, 12);
+    }
+    // An enamelled shade, open below, between brass caps.
+    let shade = surface("enamel", 0x1f3b33, 24, 4);
+    m.grid(shade, 14, 1, false, |u, t| {
+        let (y, z) = (PI * (1.08 * u - 0.04)).sin_cos();
+        v(mix(0.32, -0.32, t), 2.425 + 0.044 * y, 0.297 + 0.044 * z)
+    });
+    for s in [-1., 1.] {
+        m.oval(GOLD, v(s * 0.322, 2.436, 0.297), v(0.010, 0.030, 0.042), 14);
+    }
+    let lit = surface("filament", 0xffd9a0, 25, 0).lit(30);
+    m.block(lit, v(0., 2.413, 0.297), v(0.58, 0.010, 0.030), 0.003);
 }
 
 /// A standing lamp: a lapis needle on four gilt balls, carrying a lantern.

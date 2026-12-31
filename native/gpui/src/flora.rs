@@ -454,6 +454,14 @@ impl Batch {
         }
     }
 
+    /// The shade under a petal that may lift off the floor. See `adrift` in
+    /// flora.wgsl, which finds the two by their common place.
+    pub fn petal_shade(&mut self, p: Vec3) {
+        let m = Mat4::from_translation(p) * Mat4::from_scale(Vec3::splat(0.034));
+        let paint = Paint([1., 1., 1., 0.99], WHITE.1);
+        self.put(Shape::Flora(Flora::Shade), m, paint);
+    }
+
     /// One dropped petal lying on a surface.
     pub fn fallen_petal(&mut self, p: Vec3, size: f32, pick: usize) {
         let m = Mat4::from_translation(p)

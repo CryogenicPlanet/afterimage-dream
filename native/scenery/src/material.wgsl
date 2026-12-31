@@ -265,39 +265,88 @@ fn type_stem(p:vec2f,half:f32,low:f32,high:f32)->f32 {
     let serif=max(abs(p.x)-.095,min(abs(p.y-low-.011),abs(p.y-high+.011))-.011);
     return min(stem,serif);
 }
-// A page of book type. Letters are put together from a round bowl, stems and a
-// bar the way a punch cutter would. U counts letters, V crosses the line.
+// Distance to a straight stroke.
+fn type_pen(p:vec2f,a:vec2f,b:vec2f,half:f32)->f32 {
+    let q=p-a; let d=b-a;
+    return length(q-d*saturate(dot(q,d)/dot(d,d)))-half;
+}
+// Book type. Letters are put together from a round bowl, stems and a bar the
+// way a punch cutter would. U is the character, V crosses the line.
 fn print_cover(uv:vec2f,aa:f32)->f32 {
     let i=floor(uv.x);
     let p=vec2f((uv.x-i-.5)*.42,uv.y);
-    let pick=grain(vec2f(i,5.3));
-    let kind=u32(pick*10.);
     const base=.26; const mid=.66; const tall=.96;
     // Thick at the sides and thin at the top and bottom, like a broad pen.
     let c=(p-vec2f(0.,.5*(base+mid)))/vec2f(.128,.205);
     let r=length(c);
     let bowl=(abs(r-.86)-mix(.09,.20,abs(c.x)/max(r,.01)))*.150;
+    let arch=max(bowl,.55-p.y);
+    let left=p+vec2f(.09,0.); let right=p-vec2f(.09,0.);
+    // The bowls that lean on a stem at their left or right.
+    let from_left=max(bowl,-p.x-.03); let from_right=max(bowl,p.x-.03);
+    // Two slanted strokes and the serifs they hang from.
+    let slant=min(min(type_pen(p,vec2f(-.115,.64),vec2f(0.,.275),.022),type_pen(p,vec2f(.115,.64),vec2f(0.,.275),.011)),
+        max(abs(abs(p.x)-.112)-.043,abs(p.y-mid+.011)-.011));
     var d=1.;
-    switch kind {
-        case 0u,1u: {d=bowl;}
-        case 2u: {
-            // e
+    switch u32(i)-1000u {
+        case 44u: {d=min(length(p-vec2f(0.,.30))-.034,type_pen(p,vec2f(.018,.29),vec2f(-.022,.19),.011));}
+        case 97u: {d=min(from_right,type_stem(right,.022,base,mid));}
+        case 98u: {d=min(from_left,type_stem(left,.022,base,tall));}
+        case 99u: {d=max(bowl,-max(abs(p.y-.455)-.085,-p.x));}
+        case 100u: {d=min(from_right,type_stem(right,.022,base,tall));}
+        case 101u: {
             d=max(bowl,-max(abs(p.y-.40)-.035,-p.x));
             d=min(d,max(abs(p.y-.475)-.011,abs(p.x)-.11));
         }
-        case 3u: {d=type_stem(p,.024,base,select(mid,tall,pick*10.-3.>.4));}
-        case 4u: {d=min(max(bowl,-p.x-.03),type_stem(p-vec2f(-.09,0.),.022,base,tall));}
-        case 5u: {d=min(max(bowl,p.x-.03),type_stem(p-vec2f(.09,0.),.022,base,tall));}
-        case 6u: {d=min(max(bowl,-p.x-.03),type_stem(p-vec2f(-.09,0.),.022,.03,mid));}
-        case 7u,8u: {
-            // n
-            d=min(type_stem(p-vec2f(-.088,0.),.022,base,mid),type_stem(p-vec2f(.088,0.),.022,base,.56));
-            d=min(d,max(bowl,.55-p.y));
+        case 102u: {
+            d=min(type_pen(p,vec2f(-.025,.28),vec2f(-.025,.84),.023),type_pen(p,vec2f(-.022,.85),vec2f(.075,.925),.019));
+            d=min(d,max(abs(p.y-.645)-.013,abs(p.x)-.10));
         }
-        default: {
-            // t
-            d=min(type_stem(p,.023,base,.80),max(abs(p.y-.645)-.013,abs(p.x)-.10));
+        case 103u: {
+            d=min(from_right,type_pen(p,vec2f(.09,.64),vec2f(.09,.11),.022));
+            d=min(d,type_pen(p,vec2f(.085,.10),vec2f(-.09,.065),.018));
         }
+        case 104u: {d=min(min(type_stem(left,.022,base,tall),type_stem(right,.022,base,.56)),arch);}
+        case 105u: {d=min(type_stem(p,.024,base,mid),length(p-vec2f(0.,.82))-.038);}
+        case 106u: {
+            d=min(type_pen(p,vec2f(.01,.64),vec2f(.01,.12),.022),type_pen(p,vec2f(.008,.11),vec2f(-.075,.065),.018));
+            d=min(d,length(p-vec2f(.01,.82))-.038);
+        }
+        case 107u: {
+            d=min(type_stem(left,.022,base,tall),type_pen(p,vec2f(-.07,.43),vec2f(.12,.64),.012));
+            d=min(d,type_pen(p,vec2f(-.015,.49),vec2f(.14,.28),.022));
+        }
+        case 108u: {d=type_stem(p,.024,base,tall);}
+        case 109u: {
+            d=max(abs(length(vec2f(abs(p.x)-.075,.85*(p.y-.55)))-.078)-.015,.55-p.y);
+            d=min(d,max(min(abs(p.x),abs(abs(p.x)-.15))-.021,abs(p.y-.42)-.16));
+            d=min(d,max(min(abs(p.x),abs(abs(p.x)-.15))-.05,abs(p.y-base-.011)-.011));
+        }
+        case 110u: {d=min(min(type_stem(left,.022,base,mid),type_stem(right,.022,base,.56)),arch);}
+        case 111u: {d=bowl;}
+        case 112u: {d=min(from_left,type_stem(left,.022,.03,mid));}
+        case 114u: {
+            d=type_stem(p+vec2f(.03,0.),.022,base,mid);
+            d=min(d,max(max(abs(length(p-vec2f(.055,.55))-.083)-.015,.55-p.y),p.x-.09));
+            d=min(d,length(p-vec2f(.088,.60))-.030);
+        }
+        case 115u: {
+            d=max(abs(length(p-vec2f(0.,.555))-.086)-.018,-max(-p.x,p.y-.555));
+            d=min(d,max(abs(length(p-vec2f(0.,.37))-.092)-.020,-max(p.x,.37-p.y)));
+        }
+        case 116u: {d=min(type_stem(p,.023,base,.80),max(abs(p.y-.645)-.013,abs(p.x)-.10));}
+        case 117u: {
+            d=min(type_pen(left,vec2f(0.,.38),vec2f(0.,.64),.022),type_stem(right,.022,base,mid));
+            d=min(d,max(bowl,p.y-.37));
+        }
+        case 118u: {d=slant;}
+        case 119u: {
+            let q=vec2f(abs(p.x)-.095,p.y);
+            d=min(type_pen(q,vec2f(.08,.64),vec2f(0.,.275),.018),type_pen(q,vec2f(-.09,.64),vec2f(0.,.275),.013));
+            d=min(d,max(abs(abs(p.x)-.16)-.04,abs(p.y-mid+.011)-.011));
+        }
+        case 121u: {d=min(slant,type_pen(p,vec2f(0.,.275),vec2f(-.07,.08),.013));}
+        default: {}
     }
     let ink=1.-smoothstep(-.5*aa,.5*aa,d);
     return mix(ink,.34*(1.-smoothstep(.20,.32,abs(uv.y-.47))),smoothstep(.10,.34,aa));

@@ -172,6 +172,7 @@ pub fn precipitation(
     clock: f32,
     site: Site,
     terrain: Option<&Vista>,
+    town: Option<&Vista>,
     open: Option<[f32; 4]>,
     shelter: Option<&reach::Shelter>,
     wetness: f32,
@@ -402,11 +403,56 @@ pub fn precipitation(
 
     if rain {
         emit_rain_veils(points, shower, eye, wind, time, site, open, tint);
+        if let Some(town) = town {
+            emit_lantern_rain(points, shower, eye, wind, t, fall, town);
+        }
         emit_rain_splashes(
             points, shower, eye, time, site, terrain, open, shelter, tint,
         );
         if wetness > 0.22 {
             emit_edge_runoff(points, shower, eye, time, open, shelter, wetness, tint);
+        }
+    }
+}
+
+/// At night rain shows only where a lamp lights it, and the wide layers are too
+/// thin to put more than a drop or two there. Each lantern near the eye keeps
+/// its own small box of rain, lit by its own colour.
+fn emit_lantern_rain(
+    points: &mut Vec<LightPoint>,
+    shower: &Shower,
+    eye: Vec3,
+    wind: Vec3,
+    t: f32,
+    fall: f32,
+    town: &Vista,
+) {
+    const REACH: f32 = 46.;
+    let half = vec3(2.9, 2.35, 2.9);
+    for (id, &(lamp, color)) in town.lanterns().iter().enumerate() {
+        let away = lamp.distance(eye);
+        if away > REACH {
+            continue;
+        }
+        // Fewer and wider strands further off, where one is under a pixel.
+        let count = 340. * shower.density * (1. - away / REACH);
+        let glow = Vec3::from_slice(&rgb(color)).powf(2.2);
+        let centre = lamp - Vec3::Y * 0.1;
+        for i in 0..count as usize {
+            let k = (id * 4096 + i) * 7 + 700_001;
+            let velocity = wind - Vec3::Y * (7.8 + 4.8 * hash(k + 3));
+            let start = vec3(hash(k), hash(k + 1), hash(k + 2)) * half * 2.;
+            let track = start + velocity * vec3(t, fall, t);
+            let p = track - ((track - centre) / (half * 2.)).round() * half * 2.;
+            let edge = ((p - centre).abs() / half).max_element();
+            let light = 1.9 / (0.22 + p.distance_squared(lamp))
+                * ((1. - edge) * 6.).clamp(0., 1.)
+                * (count - i as f32).min(1.);
+            let width = 0.0027 * shower.scale * (0.7 + 0.6 * hash(k + 4)) * (1. + away * 0.07);
+            // A negative width tells the shader that the drop is already lit.
+            let mut dot = LightPoint::new(p, glow * light, -width);
+            dot.pos[3] = trail(2., velocity * 1.85 * shower.speed.signum());
+            points.push(dot);
         }
     }
 }
@@ -614,5 +660,41 @@ fn emit_edge_runoff(
         let mut drip = LightPoint::new(p, col * (fade * 0.85), 0.0032);
         drip.pos[3] = trail(2., vec3(0.0, vy, 0.0));
         points.push(drip);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dream_scenery::vista::{Landscape, generate};
+    use glam::Vec2;
+
+    #[test]
+    fn rain_keeps_falling_round_the_lanterns_in_view() {
+        let site = Site::new(Vec2::ZERO, vec2(24., 17.), 11.85);
+        let town = generate(1737324, site, &Landscape::default()).unwrap();
+        let lamp = town.lanterns().first().expect("a lit quay").0;
+        let shower = Shower {
+            kind: Downpour::Rain,
+            density: 1.6,
+            ..Default::default()
+        };
+        let drops = |eye: Vec3, t: f32| {
+            let mut points = Vec::new();
+            emit_lantern_rain(&mut points, &shower, eye, vec3(7., 0., -4.), t, t, &town);
+            points
+        };
+        let near = drops(lamp + Vec3::X * 6., 3.);
+        assert!((200..12_000).contains(&near.len()), "{}", near.len());
+        let round = |p: &LightPoint| {
+            let p = Vec3::from_slice(&p.pos);
+            town.lanterns().iter().any(|l| l.0.distance(p) < 4.8)
+        };
+        assert!(near.iter().all(|p| round(p) && p.rgba[3] < 0.));
+        // One frame later the first drop is lower, or back at the top.
+        let next = drops(lamp + Vec3::X * 6., 3. + 1. / 60.);
+        let fell = near[0].pos[1] - next[0].pos[1];
+        assert!((0.12..0.22).contains(&fell) || fell < -4., "{fell}");
+        assert!(drops(lamp + Vec3::Y * 90., 3.).is_empty());
     }
 }

@@ -505,10 +505,11 @@ impl Section {
             piece(q, s);
         }
     }
-    pub(in crate::hotel) fn supports_sconce(&self, u: f32) -> bool {
+    /// Whether the wall behind a tall thing is whole, so that it can hang there.
+    pub(in crate::hotel) fn supports(&self, at: Vec2, size: Vec2) -> bool {
         let mut held = false;
-        self.trim(vec3(u, 2.09, 0.), vec3(0.35, 0.74, 0.), |_, size| {
-            held |= size.y > 0.739
+        self.trim(at.extend(0.), size.extend(0.), |_, piece| {
+            held |= piece.y > size.y - 0.001
         });
         held
     }

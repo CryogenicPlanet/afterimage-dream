@@ -696,9 +696,10 @@ impl Mesh {
                 }
             }
             Shape::Flora(kind) => {
-                s.append(&kind.mesh(0), false);
+                let alpha = kind == dream_scenery::Flora::Shade;
+                s.append(&kind.mesh(0), alpha);
                 for level in 1..dream_scenery::Flora::LEVELS {
-                    s.stand_in(&kind.mesh(level), false);
+                    s.stand_in(&kind.mesh(level), alpha);
                 }
                 s.feature = 1.;
             }

@@ -190,19 +190,33 @@ impl Game {
     }
 
     /// Water comes down over their shoes, or gets up off the table beside them.
-    pub(crate) fn step_back_from(&mut self, at: Vec3) {
+    /// Each steps back after a moment of their own, so call it on every tick.
+    pub(crate) fn step_back_from(&mut self, at: Vec3, since: f32) {
         for i in 0..CAST {
-            let gap = self.people[i].pos - at.xz();
+            let p = &self.people[i];
+            let gap = p.pos - at.xz();
             let d = gap.length();
-            if d < 2.4 && (self.people[i].floor - at.y).abs() < 0.5 {
-                let back = gap.normalize_or(-heading(self.people[i].yaw));
-                self.catch_balance(i, at, xz(back * (2.2 - 0.6 * d), 0.));
+            let moment = 0.5 * hash(i + 60);
+            if d < 3.8
+                && (moment..moment + DT).contains(&since)
+                && (p.floor - at.y).abs() < 0.5
+                && p.route.is_empty()
+            {
+                let back = gap.normalize_or(-heading(p.yaw));
+                let push = (2.2 - 0.6 * d).max(0.9);
+                if self.catch_balance(i, at, xz(back * push, 0.)) && !self.occupied(i) {
+                    // Backwards, with both eyes on it.
+                    self.people[i].notice.shock = Some((at.xz(), self.time() + 1.2));
+                }
             }
         }
     }
 
     /// Where a guest with nothing more pressing to look at looks now.
     pub(super) fn regard(&mut self, i: usize) -> Option<Vec3> {
+        if self.rapt(i) {
+            return self.people[i].notice.glance.map(|p| xz(p, 1.4));
+        }
         let now = self.time();
         let player = xz(self.camera.p, self.camera.eye);
         let a = &self.people[i];
@@ -267,6 +281,14 @@ impl Game {
             if near && rest < 4. {
                 r.nod = now + 0.3;
             }
+        }
+
+        // The bride looks up as you come in.
+        if i == 0 && r.looks == 0 && now < 1. && d < 6. && front > 0.3 {
+            r.meet = [1.1, 4.4];
+            r.rested = 6.;
+            r.nod = 2.4;
+            r.looks = 1;
         }
 
         if !sees {
