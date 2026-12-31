@@ -230,6 +230,7 @@ struct Canvas {
     gather: [gpu::BindGroup; 2],
     smooth: [[gpu::BindGroup; PASSES]; 2],
     lit: [gpu::TextureView; 2],
+    past_mirror: gpu::Texture,
 }
 
 pub(super) struct Rays {
@@ -453,7 +454,7 @@ impl Rays {
                 "Reflections",
                 &[
                     uniform, depth, screen, volume, volume, sampler, scene, scene, list, list,
-                    picture,
+                    picture, screen,
                 ],
             ),
         ];
@@ -800,7 +801,10 @@ impl Rays {
         }
         let usage = Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING;
         let sheet = || layered(d, size, usage);
-        let mirrored = target(d, w, h, pipeline::HDR, usage).create_view(&Default::default());
+        let mirrored =
+            target(d, w, h, pipeline::HDR, usage | Tex::COPY_SRC).create_view(&Default::default());
+        let past_mirror = target(d, w, h, pipeline::HDR, Tex::TEXTURE_BINDING | Tex::COPY_DST);
+        let past_mirror_view = past_mirror.create_view(&Default::default());
         let raw = sheet();
         let past = [sheet(), sheet()];
         let work = [sheet(), sheet()];
@@ -839,6 +843,7 @@ impl Rays {
                 self.facets.as_entire_binding(),
                 self.bodies.as_entire_binding(),
                 TV(&mirrored),
+                TV(&past_mirror_view),
             ],
         );
         let gather = std::array::from_fn(|i| {
@@ -879,6 +884,7 @@ impl Rays {
             gather,
             smooth,
             lit: [lit, mirrored],
+            past_mirror,
         });
         true
     }
@@ -913,6 +919,11 @@ impl Rays {
         for (pipe, group) in self.smooth.iter().zip(&canvas.smooth[self.turn]) {
             run("smooth", pipe, group, half);
         }
+        cmd.copy_texture_to_texture(
+            canvas.lit[1].texture().as_image_copy(),
+            canvas.past_mirror.as_image_copy(),
+            canvas.past_mirror.size(),
+        );
     }
 }
 
