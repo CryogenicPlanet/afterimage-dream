@@ -144,6 +144,32 @@ fn ribs(q: Vec2, seed: u32) -> f32 {
     0.43 - (a * a + 0.012).sqrt() + 0.41 * (0.36 - (b * b + 0.006).sqrt())
 }
 
+/// Parallel gullies along `fall`, one wave per unit. Returns 1 on a rib and
+/// -1 in a stream bed, with the gradient. Neighbouring cells keep their own
+/// phase, so the beds fork and merge instead of running as stripes.
+fn rills(p: Vec2, fall: Vec2, seed: u32) -> (f32, Vec2) {
+    let across = fall.perp() * std::f32::consts::TAU;
+    let home = p.floor();
+    let mut wave = Vec2::ZERO;
+    for j in -1..=2 {
+        for i in -1..=2 {
+            let cell = home + vec2(i as f32, j as f32);
+            let id = seed
+                .wrapping_add((cell.x as i32 as u32).wrapping_mul(0x27d4eb2d))
+                .wrapping_add((cell.y as i32 as u32).wrapping_mul(0x165667b1));
+            let jitter = vec2(noise(id), noise(id ^ 0x5bd1e995)) - 0.5;
+            let away = p - cell - jitter * 0.8;
+            let near = ((-2. * away.length_squared()).exp() - 0.011).max(0.);
+            wave += Vec2::from(away.dot(across).sin_cos()) * near;
+        }
+    }
+    let size = wave.length().max(1e-4);
+    // Where neighbours disagree the pattern fades to a smooth slope.
+    let crisp = fade(0., 0.45, size);
+    let wave = wave / size * crisp;
+    (wave.y, across * -wave.x)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Uplift {
     seed: u32,
@@ -191,6 +217,33 @@ impl Uplift {
         let ravine = 0.39 * shoulder + 0.18 * cuts;
         let strata = blend(0.68, 0.32 + 0.87 * crest * crest + ravine, h.ruggedness);
         6. + (31. + 83. * mantle) * strata.max(0.08) + 6. * crumple
+    }
+
+    /// The same headwaters after a long time under running water. Gullies
+    /// follow the fall line and join on their way down. Finer generations
+    /// start from the slopes the wider ones leave.
+    pub(super) fn drained(&self, h: &Highlands, p: Vec2) -> f32 {
+        const STEP: f32 = 2.6;
+        let mut height = self.massif(h, p);
+        let mut fall = vec2(
+            self.massif(h, p + Vec2::X * STEP) - height,
+            self.massif(h, p + Vec2::Y * STEP) - height,
+        ) / STEP;
+        for (i, width) in [96_f32, 43., 19.].into_iter().enumerate() {
+            let steep = fall.length();
+            if steep < 1e-3 {
+                break;
+            }
+            let (rib, turn) = rills(
+                p / width,
+                fall / steep,
+                self.seed ^ (0x31c7 * i as u32 + 77),
+            );
+            let depth = width * 0.115 * h.ruggedness * fade(0.02, 0.5, steep);
+            height += depth * (rib - 0.2);
+            fall += turn * (depth / width);
+        }
+        height
     }
 
     pub(super) fn natural(&self, h: &Highlands, p: Vec2, margin: f32, town: f32) -> f32 {

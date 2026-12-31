@@ -37,6 +37,12 @@ fn from_light(p:vec3f)->vec4f{
 // Work before the joint transform so the seam follows any rigid swing or spin.
 const FLEX_JOINT = -3.;
 const HELD = -7.;
+// A cable car. The rest of the motion slot is its journey, there and back.
+const SHUTTLE = -5.;
+fn shuttle()->f32 {
+    let t=fract(f.eye_time.w/210.);
+    return smoothstep(.02,.48,t)-smoothstep(.52,.98,t);
+}
 struct FlexVertex { p:vec3f, n:vec3f }
 fn flexVertex(p:vec3f,n:vec3f,s:vec4f)->FlexVertex {
     if s.w!=FLEX_JOINT {return FlexVertex(p,n);}
@@ -315,6 +321,7 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     var n=(a*vertex.n.x+b*vertex.n.y+c*vertex.n.z)*select(1.,-1.,dot(a,c0.xyz)<0.);
     p=landmarkMotion(p,motion,true);
     n=landmarkMotion(n,motion,false);
+    if motion.w==SHUTTLE {p+=motion.xyz*shuttle();}
     var surface_uv=uv;
     if waterloop {
         // An aqueduct has its own signed clock. Tag only these scenery
