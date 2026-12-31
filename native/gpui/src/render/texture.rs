@@ -359,15 +359,13 @@ enum Filter {
     Data,
 }
 
-/// Build the whole mip chain on the CPU, then upload it once.
-fn publish(
+/// Build the whole mip chain on the CPU for one layer.
+fn pack_mips(
     d: &gpu::Device,
-    q: &gpu::Queue,
-    name: &str,
     [base_w, base_h]: [u32; 2],
     mut raw: Vec<u8>,
     filter: Filter,
-) -> gpu::TextureView {
+) -> (u32, gpu::TextureFormat, Vec<u8>) {
     let normal = filter == Filter::Normal;
     let use_bc = d.features().contains(gpu::Features::TEXTURE_COMPRESSION_BC)
         && filter != Filter::Data
@@ -427,11 +425,67 @@ fn publish(
         w = nw;
         h = nh;
     }
-    upload_format(d, q, name, [base_w, base_h], levels, format, &bytes)
+    (levels, format, bytes)
+}
+
+/// Build the whole mip chain on the CPU, then upload it once.
+fn publish(
+    d: &gpu::Device,
+    q: &gpu::Queue,
+    name: &str,
+    size: [u32; 2],
+    raw: Vec<u8>,
+    filter: Filter,
+) -> gpu::TextureView {
+    let (levels, format, bytes) = pack_mips(d, size, raw, filter);
+    upload_format(d, q, name, size, levels, format, &bytes)
+}
+
+/// Pack two matching maps into a 2-layer 2D array texture so the stage fits
+/// inside the default 16-texture fragment limit.
+fn publish_layers(
+    d: &gpu::Device,
+    q: &gpu::Queue,
+    name: &str,
+    [w, h]: [u32; 2],
+    [first, second]: [Vec<u8>; 2],
+    filter: Filter,
+) -> gpu::TextureView {
+    let ((levels, format, mut bytes), (levels_b, format_b, bytes_b)) = rayon::join(
+        || pack_mips(d, [w, h], first, filter),
+        || pack_mips(d, [w, h], second, filter),
+    );
+    debug_assert_eq!(levels, levels_b);
+    debug_assert_eq!(format, format_b);
+    bytes.extend_from_slice(&bytes_b);
+    let tex = d.create_texture_with_data(
+        q,
+        &gpu::TextureDescriptor {
+            label: Some(name),
+            dimension: gpu::TextureDimension::D2,
+            size: gpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 2,
+            },
+            mip_level_count: levels,
+            sample_count: 1,
+            format,
+            usage: gpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        },
+        gpu::util::TextureDataOrder::LayerMajor,
+        &bytes,
+    );
+    tex.create_view(&gpu::TextureViewDescriptor {
+        dimension: Some(gpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
 }
 
 /// The hotel's own stone, cloth and wear.
-fn drawn(d: &gpu::Device, q: &gpu::Queue) -> [(String, gpu::TextureView); 4] {
+fn drawn(d: &gpu::Device, q: &gpu::Queue) -> [(String, gpu::TextureView); 2] {
     let byte = |v: f32| (v.clamp(0., 1.) * 255. + 0.5) as u8;
     let size = [slabs::SIDE as u32; 2];
     let ((marble, loom), (cleft, scratches)) = rayon::join(
@@ -452,12 +506,15 @@ fn drawn(d: &gpu::Device, q: &gpu::Queue) -> [(String, gpu::TextureView); 4] {
         },
     );
     [
-        ("marble", marble, Filter::Data),
-        ("cleft", cleft, Filter::Normal),
-        ("loom", loom, Filter::Data),
-        ("scratches", scratches, Filter::Normal),
+        (
+            "surfaces".to_owned(),
+            publish_layers(d, q, "surfaces", size, [marble, loom], Filter::Data),
+        ),
+        (
+            "reliefs".to_owned(),
+            publish_layers(d, q, "reliefs", size, [cleft, scratches], Filter::Normal),
+        ),
     ]
-    .map(|(name, raw, filter)| (name.to_owned(), publish(d, q, name, size, raw, filter)))
 }
 
 fn upload_format(

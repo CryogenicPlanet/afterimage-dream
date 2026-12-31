@@ -118,8 +118,45 @@ fn layout_from(
         entries: &entries,
     })
 }
+fn layout_indexed(
+    d: &Device,
+    name: &str,
+    bindings: &[(u32, (ShaderStages, BindingType))],
+) -> BindGroupLayout {
+    let entries = bindings
+        .iter()
+        .map(|&(binding, (visibility, ty))| BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        })
+        .collect::<Vec<_>>();
+    d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some(name),
+        entries: &entries,
+    })
+}
 pub fn group(d: &Device, l: &BindGroupLayout, items: &[BindingResource]) -> BindGroup {
     group_from(d, l, items, 0)
+}
+pub fn group_indexed(
+    d: &Device,
+    l: &BindGroupLayout,
+    items: &[(u32, BindingResource)],
+) -> BindGroup {
+    let entries = items
+        .iter()
+        .map(|(binding, r)| BindGroupEntry {
+            binding: *binding,
+            resource: r.clone(),
+        })
+        .collect::<Vec<_>>();
+    d.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        layout: l,
+        entries: &entries,
+    })
 }
 pub fn group_from(
     d: &Device,
@@ -200,45 +237,50 @@ impl Pipelines {
             &[(ShaderStages::VERTEX_FRAGMENT, storage.1)],
             8,
         );
-        let common = layout(
+        let sampled_array = (
+            ShaderStages::FRAGMENT,
+            BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+        );
+        // Bindings 3 and 4 pack (marble, loom) and (cleft, scratches) into 2-layer
+        // arrays so `[common, glass]` stays within the default 16 fragment textures.
+        // Bindings 7..=20 keep their numbers so downstream shaders need not shift.
+        let common = layout_indexed(
             d,
             "Stage",
             &[
-                uniform,
-                storage,
-                sampler,
-                sampled,
-                sampled,
-                sampled,
-                sampled,
-                sampled,
-                sampled,
-                sampled,
-                depth,
-                comparison,
+                (0, uniform),
+                (1, storage),
+                (2, sampler),
+                (3, sampled_array),
+                (4, sampled_array),
+                (7, sampled),
+                (8, sampled),
+                (9, sampled),
+                (10, depth),
+                (11, comparison),
+                (12, sampled_array),
+                (13, sampled),
+                (14, volume),
+                (15, volume),
+                (16, sampled),
+                (17, (ShaderStages::FRAGMENT, storage.1)),
+                (18, uniform),
                 (
-                    ShaderStages::FRAGMENT,
-                    BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: true },
-                        view_dimension: TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
+                    19,
+                    (
+                        ShaderStages::FRAGMENT,
+                        BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: false },
+                            view_dimension: TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                    ),
                 ),
-                sampled,
-                volume,
-                volume,
-                sampled,
-                (ShaderStages::FRAGMENT, storage.1),
-                uniform,
-                (
-                    ShaderStages::FRAGMENT,
-                    BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                ),
-                sampled,
+                (20, sampled),
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);

@@ -182,8 +182,8 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
 // Spray has soaked the ground. V runs from the wet stone to the dry.
 fn wet_ground(v:Varying,normal:vec3f)->vec4f {
     let view=normalize(f.eye_time.xyz-v.p);
-    let soil=textureSample(wall,tiles,v.local.xz*.43);
-    let grime=textureSample(wall,tiles,v.local.zx*.13+.37);
+    let soil=textureSample(surfaces,tiles,v.local.xz*.43,1);
+    let grime=textureSample(surfaces,tiles,v.local.zx*.13+.37,1);
     let ragged=v.uv.y+1.3*(soil.g-.5)+.9*(grime.b-.5);
     let damp=1.-smoothstep(.40,.95,ragged);
     let film=1.-smoothstep(-.10,.02,ragged);

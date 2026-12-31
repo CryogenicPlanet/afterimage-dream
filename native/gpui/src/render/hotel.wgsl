@@ -2,10 +2,9 @@ struct Material { tint:vec4f, params:vec4f, seams:array<vec4f,8> }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var<storage, read> skin: array<mat4x4f>;
 @group(0) @binding(2) var tiles: sampler;
-@group(0) @binding(3) var stone: texture_2d<f32>;
-@group(0) @binding(4) var stone_n: texture_2d<f32>;
-@group(0) @binding(5) var wall: texture_2d<f32>;
-@group(0) @binding(6) var wall_n: texture_2d<f32>;
+// Layer 0 = marble / cleft, layer 1 = loom / scratches.
+@group(0) @binding(3) var surfaces: texture_2d_array<f32>;
+@group(0) @binding(4) var reliefs: texture_2d_array<f32>;
 @group(0) @binding(7) var oak: texture_2d<f32>;
 @group(0) @binding(8) var oak_n: texture_2d<f32>;
 @group(0) @binding(9) var signs: texture_2d<f32>;
@@ -1186,7 +1185,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         let cut=textureSampleLevel(signs,tiles,at,0.).r;
         let lean=vec2f(textureSampleLevel(signs,tiles,at+vec2f(o.x,0.),0.).r-textureSampleLevel(signs,tiles,at-vec2f(o.x,0.),0.).r,
             textureSampleLevel(signs,tiles,at-vec2f(0.,o.y),0.).r-textureSampleLevel(signs,tiles,at+vec2f(0.,o.y),0.).r);
-        let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),chart_u*vec2f(.31,9.),chart_v*vec2f(.31,9.)).r;
+        let brushed=textureSampleGrad(surfaces,tiles,v.uv*vec2f(.31,9.),0,chart_u*vec2f(.31,9.),chart_v*vec2f(.31,9.)).r;
         n=perturb(n,dp,dq,chart_u*vec2f(6.,1.),chart_v*vec2f(6.,1.),vec3f(.5-.5*lean,1.),.8);
         var plate=v;
         plate.params=vec4f(mix(.25+.20*brushed,.58,cut),mix(.96,0.,cut),v.params.z,0.);
@@ -1208,13 +1207,13 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         return vec4f(radiance(surface,coat.n,coat.pigment,false,false),v.tint.a);
     }
     if style==1u {
-        base=veined(base,textureSampleGrad(stone,tiles,uv,du,dv));
-        n=perturb(n,dp,dq,du,dv,textureSampleGrad(wall_n,tiles,uv*2.1,du*2.1,dv*2.1).rgb,.09);
+        base=veined(base,textureSampleGrad(surfaces,tiles,uv,0,du,dv));
+        n=perturb(n,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,uv*2.1,1,du*2.1,dv*2.1).rgb,.09);
     }else if style==2u {
         // Lime plaster, floated by hand.
-        let trowel=textureSampleGrad(wall,tiles,uv,du,dv);
+        let trowel=textureSampleGrad(surfaces,tiles,uv,1,du,dv);
         base*=.74+.30*trowel.g+.26*trowel.b;
-        n=perturb(n,dp,dq,du,dv,textureSampleGrad(stone_n,tiles,uv,du,dv).rgb,.09);
+        n=perturb(n,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,uv,0,du,dv).rgb,.09);
     }else if style==5u {
         base*=.53+1.2*textureSampleGrad(oak,tiles,uv,du,dv).rgb;
         n=perturb(n,dp,dq,du,dv,textureSampleGrad(oak_n,tiles,uv,du,dv).rgb,.3);

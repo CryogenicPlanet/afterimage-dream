@@ -41,11 +41,7 @@ pub(super) fn features(adapter: &gpu::Adapter) -> gpu::Features {
     adapter.features() & gpu::Features::EXPERIMENTAL_RAY_QUERY
 }
 pub(super) fn limits(adapter: &gpu::Adapter) -> gpu::Limits {
-    let mut limits = gpu::Limits {
-        // The stage reads the traced light and reflections besides its sixteen materials.
-        max_sampled_textures_per_shader_stage: 18,
-        ..Default::default()
-    };
+    let mut limits = gpu::Limits::default();
     if !features(adapter).is_empty() {
         let has = adapter.limits();
         limits.max_blas_primitive_count = has.max_blas_primitive_count;
