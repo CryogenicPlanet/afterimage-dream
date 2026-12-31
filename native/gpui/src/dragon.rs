@@ -1,11 +1,44 @@
 //! An obsidian wyvern. The shoulder, ribs and tattered skin follow one wing.
 use crate::navigation::Solid;
 use crate::{
-    data::{bearing, xz},
-    geometry::{Batch, Mesh, Paint, Shape, WHITE},
+    data::{bearing, heading, xz},
+    geometry::{Batch, Mesh, Paint, Shape, WHITE, hash},
+    sound::SoundKind,
 };
-use glam::{Mat4, Vec2, Vec3, Vec4, vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, Vec4, vec2, vec3};
 use std::f32::consts::{PI, TAU};
+
+/// Duration of the dragon's sweep-in and wing-flare catch arrival, in seconds.
+const ARRIVAL: f32 = 1.2;
+const DUST: f32 = 186.;
+const CHANDELIERS: [f32; 3] = [-4.0, 2.1, 7.7];
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn streak(b: &mut Batch, from: Vec3, to: Vec3, width: f32, paint: Paint) {
+    if paint.0[3] < 0.002 {
+        return;
+    }
+    let mut m = Mat4::from_translation((from + to) * 0.5);
+    m.x_axis = (to - from).extend(0.);
+    m.z_axis.z = width;
+    b.put(Shape::Plane, m, paint);
+}
+
+fn shadow_oval(b: &mut Batch, at: Vec2, yaw: f32, w: f32, d: f32, alpha: f32) {
+    if alpha < 0.01 {
+        return;
+    }
+    let m = Mat4::from_scale_rotation_translation(
+        vec3(w, 1., d),
+        Quat::from_rotation_y(yaw),
+        xz(at, 0.015),
+    );
+    b.put(Shape::Plane, m, Paint([0., 0., 0., alpha], [1., 0., 0., 6.]));
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Section {
@@ -608,6 +641,45 @@ pub fn mesh(section: Section) -> Mesh {
     m
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Hover,
+    Lunge,
+    Roar,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DragonCue {
+    pub(crate) sound: Option<(SoundKind, Vec3, f32, f32, f32)>,
+    pub(crate) jolt: Option<(Vec3, f32)>,
+}
+
+struct Pose {
+    body: Vec3,
+    pitch: f32,
+    roll: f32,
+    scale: f32,
+    neck_shift: Vec3,
+    head_yaw: f32,
+    head_pitch: f32,
+    head_roll: f32,
+    jaw_open: f32,
+    throat_glow: f32,
+    eye_glow: f32,
+    wing_z: f32,
+    wing_y: f32,
+    wing_x: f32,
+    wing_amp: f32,
+    phase: f32,
+    downstroke: f32,
+    shadow_pos: Vec2,
+    shadow_alpha: f32,
+    shadow_span: f32,
+    arrival_u: f32,
+    roar_blast: f32,
+    lunge_snap: f32,
+}
+
 // A birth pose belongs to the conjuration, never to the current viewer.
 // Fit the wing stroke at creation/edits, testing intervening walls rather
 // than just the two endpoints. A corridor admits a smaller silhouette.
@@ -616,6 +688,24 @@ pub struct Flight {
     pub p: Vec2,
     yaw: f32,
     size: f32,
+    hover_drop: f32,
+    born: f32,
+    seed: u32,
+    entry: Vec3,
+    body_at: Vec3,
+    head_at: Vec3,
+    aim_yaw: f32,
+    aim_pitch: f32,
+    target: Vec3,
+    act: Act,
+    act_start: f32,
+    act_duration: f32,
+    next_act: f32,
+    act_count: u32,
+    lunge_to: Vec2,
+    last_flap: i32,
+    arrival_cue: u8,
+    act_cue: u8,
 }
 impl Flight {
     pub fn new(p: Vec2) -> Self {
@@ -623,13 +713,37 @@ impl Flight {
             p,
             yaw: 0.,
             size: 1.,
+            hover_drop: 0.,
+            born: f32::NAN,
+            seed: 0,
+            entry: xz(p, 5.2),
+            body_at: xz(p, 2.45),
+            head_at: xz(p, 2.95),
+            aim_yaw: 0.,
+            aim_pitch: 0.34,
+            target: xz(p + Vec2::Y * 4., 1.5),
+            act: Act::Hover,
+            act_start: 0.,
+            act_duration: 0.,
+            next_act: 0.,
+            act_count: 0,
+            lunge_to: p,
+            last_flap: -1,
+            arrival_cue: 0,
+            act_cue: 0,
         }
     }
+
+    fn hover_base(&self) -> f32 {
+        1.48 + self.size * 0.96 - self.hover_drop
+    }
+
     pub fn fit(&mut self, eye: Vec2, previous: &[Self], solids: &[Solid], outside: bool) {
-        let desired = previous
-            .iter()
-            .find(|d| d.p == self.p)
-            .map_or_else(|| bearing(eye - self.p) + 0.135, |d| d.yaw);
+        if let Some(prev) = previous.iter().find(|d| d.p == self.p) {
+            *self = *prev;
+            return;
+        }
+        let desired = bearing(eye - self.p) + 0.135;
         let ceiling = if outside || self.p.x.abs() > 10.85 || self.p.y > 8.2 {
             0.66
         } else {
@@ -640,12 +754,14 @@ impl Flight {
             .filter(|b| b.center.y + b.size.y * 0.5 > 1.65)
             .map(|b| Solid::new(b.center, b.size + Vec3::splat(0.25)))
             .collect::<Vec<_>>();
-        for size in [1.0, 0.85, 0.69, 0.55, 0.4] {
+        self.yaw = desired;
+        self.size = 0.32;
+        'fit: for size in [1.0, 0.85, 0.69, 0.55, 0.4] {
             if size > ceiling {
                 continue;
             }
             for a in [0., -0.34, 0.34, 0.72, -0.72, 1.5, -1.5] {
-                let root = crate::geometry::at(xz(self.p, 1.92 + 0.97 * size), desired + a);
+                let root = crate::geometry::at(xz(self.p, 1.48 + 0.96 * size), desired + a);
                 if [-1., 1.].iter().all(|s| {
                     let at = |x, z| root.transform_point3(vec3(x * size * s, 0., z * size));
                     [
@@ -661,36 +777,486 @@ impl Flight {
                 }) {
                     self.yaw = desired + a;
                     self.size = size;
-                    return;
+                    break 'fit;
                 }
             }
         }
-        self.yaw = desired;
-        self.size = 0.32;
+        // Keep horns below the ballroom chandeliers (~3.85..4.15 m bottom).
+        let in_ballroom =
+            !outside && self.p.x.abs() < 10.5 && (-8.0..8.8).contains(&self.p.y);
+        self.hover_drop = if in_ballroom
+            && CHANDELIERS
+                .iter()
+                .any(|&cz| self.p.distance(vec2(0., cz)) < 2.4)
+        {
+            0.22
+        } else {
+            0.
+        };
+        let base_y = self.hover_base();
+        let hover_pt = xz(self.p, base_y + 0.15);
+        // Sweep in through the open garden doors when in the ballroom with a clear line;
+        // otherwise drop down from ceiling/sky height without poking through walls.
+        let arch = vec3((self.p.x * 0.35).clamp(-2.0, 2.0), 4.6, -8.5);
+        self.entry = if in_ballroom
+            && self.p.x.abs() < 8.5
+            && !solids.iter().any(|b| b.crosses(arch, hover_pt))
+        {
+            arch
+        } else {
+            let back = xz(self.p - heading(self.yaw) * 1.4, base_y + 2.7);
+            if !solids.iter().any(|b| b.crosses(back, hover_pt)) {
+                back
+            } else {
+                xz(self.p, base_y + 2.5)
+            }
+        };
+        self.body_at = self.entry;
+        self.head_at = self.entry;
+        self.target = xz(self.p + heading(self.yaw) * 5., 1.5);
     }
-}
 
-impl Flight {
+    /// World point guests recoil and flee from: uses the dragon's body center
+    /// (fixed at `self.p` during arrival, shifting forward on lunge/roar) at head
+    /// height so guests look up at it and always flee away from its belly.
+    pub(crate) fn threat_anchor(&self, now: f32) -> Vec3 {
+        let arriving = !self.born.is_nan() && now - self.born < ARRIVAL;
+        let xz_pos = if arriving { self.p } else { self.body_at.xz() };
+        xz(xz_pos, self.head_at.y.clamp(2.6, 3.4))
+    }
+
+    /// Sightline probe kept below the 3.05 m garage partition top so hidden
+    /// dragons behind closed walls cannot trigger ballroom witnesses.
+    pub(crate) fn threat_point(&self) -> Vec3 {
+        xz(self.p, self.body_at.y.clamp(1.6, 2.45))
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        now: f32,
+        dt: f32,
+        seed: u32,
+        nearest: Option<Vec3>,
+        solids: &[Solid],
+    ) -> DragonCue {
+        let mut cue = DragonCue::default();
+        if self.born.is_nan() {
+            self.born = (now - dt).max(0.);
+            self.seed = seed
+                ^ self.p.x.to_bits().wrapping_mul(2654435761)
+                ^ self.p.y.to_bits().wrapping_mul(2246822519);
+            // First real act arrives ~3.0..3.8 s after summoning, then every 4..6 s.
+            self.next_act = self.born + ARRIVAL + 1.8 + 0.9 * hash(self.seed as usize + 3);
+            self.last_flap = ((now * 2.45 + self.p.x * 0.2 - PI * 0.5) / TAU).floor() as i32;
+        }
+        let age = (now - self.born).max(0.);
+
+        // Arrival sound and fear-jolt cues.
+        if age < ARRIVAL + 0.2 {
+            if self.arrival_cue == 0 && age >= 0.04 {
+                self.arrival_cue = 1;
+                cue.sound = Some((SoundKind::Whoosh, xz(self.p, 2.4), 24., 0.92, 0.52));
+                cue.jolt = Some((xz(self.p, 2.4), 25.));
+            } else if self.arrival_cue == 1 && age >= 0.88 {
+                self.arrival_cue = 2;
+                cue.sound = Some((SoundKind::Strike, xz(self.p, 2.2), 24., 0.84, 0.54));
+                cue.jolt = Some((xz(self.p, 2.2), 25.));
+            }
+        }
+
+        // Update tracked target (keep locked during an active lunge).
+        if self.act != Act::Lunge {
+            if let Some(t) = nearest {
+                self.target = t;
+            } else {
+                self.target = xz(self.p + heading(self.yaw) * 5.5, 1.5);
+            }
+        }
+
+        // Smoothly steer neck yaw and pitch toward the tracked person or player.
+        let fwd = heading(self.yaw);
+        let left = vec2(self.yaw.cos(), -self.yaw.sin());
+        let to_target = self.target - self.head_at;
+        let lx = to_target.xz().dot(left);
+        let lz = to_target.xz().dot(fwd);
+        let want_yaw = lx.atan2(lz).clamp(-0.95, 0.95);
+        let want_pitch = (-to_target.y)
+            .atan2(to_target.xz().length().max(0.35))
+            .clamp(-0.18, 0.72);
+        let slew = if self.act == Act::Hover { 4.2 } else { 8.0 };
+        let step_k = (dt * slew).min(1.);
+        self.aim_yaw += (want_yaw - self.aim_yaw) * step_k;
+        self.aim_pitch += (want_pitch - self.aim_pitch) * step_k;
+
+        // Finish an active act and schedule the next 4 to 6 s later.
+        if self.act != Act::Hover && now >= self.act_start + self.act_duration {
+            self.act = Act::Hover;
+            self.act_count = self.act_count.wrapping_add(1);
+            let gap = 4.0 + 2.0 * hash(self.seed as usize + self.act_count as usize * 97 + 13);
+            self.next_act = self.act_start + gap.max(self.act_duration + 2.0);
+        }
+
+        // Start a deterministic lunge or roar every 4 to 6 s after arrival.
+        if age >= ARRIVAL && self.act == Act::Hover && now >= self.next_act {
+            let roll = hash(self.seed as usize + self.act_count as usize * 53 + 7);
+            let want_lunge = if self.act_count == 0 {
+                roll < 0.45
+            } else {
+                !self.act_count.is_multiple_of(2)
+            };
+            let lunge_site = nearest.and_then(|t| {
+                let delta = t.xz() - self.p;
+                let dist = delta.length();
+                if !(2.1..12.0).contains(&dist) {
+                    return None;
+                }
+                let dir = delta / dist;
+                if dir.dot(fwd) < -0.25 {
+                    return None;
+                }
+                // Snap short of the person (leave >= 1.85 m buffer) and clear of walls.
+                let reach = (dist - 1.85).clamp(0.75, 2.5 * self.size);
+                let end = self.p + dir * reach;
+                let base_y = self.hover_base();
+                let clear = !solids.iter().any(|b| {
+                    b.crosses(xz(self.p, base_y), xz(end, base_y - 0.3))
+                        || b.crosses(xz(end, 1.8), xz(end + dir * 1.1, 1.8))
+                });
+                clear.then_some((end, t))
+            });
+            if want_lunge
+                && let Some((end, t)) = lunge_site
+            {
+                self.act = Act::Lunge;
+                self.act_start = now;
+                self.act_duration = 1.55;
+                self.act_cue = 0;
+                self.lunge_to = end;
+                self.target = t;
+            } else {
+                self.act = Act::Roar;
+                self.act_start = now;
+                self.act_duration = 1.85;
+                self.act_cue = 0;
+            }
+        }
+
+        // Act-triggered sounds and witness jolts.
+        match self.act {
+            Act::Lunge => {
+                let u = now - self.act_start;
+                if self.act_cue == 0 && u >= 0.36 {
+                    self.act_cue = 1;
+                    cue.sound = Some((SoundKind::Whoosh, self.head_at, 22., 0.90, 0.62));
+                } else if self.act_cue == 1 && u >= 0.70 {
+                    self.act_cue = 2;
+                    cue.sound = Some((SoundKind::Strike, xz(self.lunge_to, 2.1), 22., 0.88, 0.54));
+                    cue.jolt = Some((xz(self.lunge_to, 2.1), 16.));
+                }
+            }
+            Act::Roar => {
+                let u = now - self.act_start;
+                if self.act_cue == 0 && u >= 0.35 {
+                    self.act_cue = 1;
+                    cue.sound = Some((SoundKind::Hiss, self.head_at, 24., 1.0, 0.50));
+                    cue.jolt = Some((self.head_at, 25.));
+                } else if self.act_cue == 1 && u >= 0.75 {
+                    self.act_cue = 2;
+                    cue.sound = Some((SoundKind::Whoosh, self.head_at, 24., 0.86, 0.50));
+                }
+            }
+            Act::Hover => {}
+        }
+
+        // Periodic wingbeat downstroke whoosh (every second stroke to keep audio clean).
+        let cycle = ((now * 2.45 + self.p.x * 0.2 - PI * 0.5) / TAU).floor() as i32;
+        if cycle > self.last_flap {
+            self.last_flap = cycle;
+            if age >= ARRIVAL && cue.sound.is_none() && (cycle & 1) == 0 {
+                cue.sound = Some((SoundKind::Whoosh, self.body_at, 18., 0.54, 0.58));
+            }
+        }
+
+        let pose = self.pose(now);
+        self.body_at = pose.body;
+        let root = crate::geometry::at(pose.body, self.yaw)
+            * Mat4::from_rotation_z(pose.roll)
+            * Mat4::from_rotation_x(pose.pitch)
+            * Mat4::from_scale(Vec3::splat(pose.scale));
+        self.head_at = root.transform_point3(NECK + pose.neck_shift + Vec3::Z * 0.45);
+        cue
+    }
+
+    fn pose(&self, t: f32) -> Pose {
+        let s = self.size;
+        let age = if self.born.is_nan() {
+            ARRIVAL + 1.
+        } else {
+            (t - self.born).max(0.)
+        };
+        let phase = t * 2.45 + self.p.x * 0.2;
+        let downstroke = (-phase.cos()).max(0.).powf(1.5);
+        let hover_y = self.hover_base() - s * 0.115 * (phase - 0.44).sin();
+        let hover_body = xz(self.p, hover_y);
+
+        let arrival_u = (age / ARRIVAL).clamp(0., 1.);
+        let mut body = hover_body;
+        let mut pitch = 0.063 + 0.047 * phase.sin();
+        let mut roll = -0.046 + 0.039 * (t * 1.43).cos();
+        let mut scale = s;
+        let mut neck_shift = Vec3::ZERO;
+        let mut head_yaw = self.aim_yaw + 0.07 * (t * 1.45).cos();
+        let mut head_pitch = self.aim_pitch + 0.06 * (phase * 0.45).sin();
+        let mut head_roll = 0.041 * (t * 2.).cos();
+        let mut jaw_open = 0.12 + 0.24 * (0.5 - 0.5 * (t * 1.79).cos()).powi(4);
+        let mut throat_glow = (jaw_open - 0.12).max(0.) * 5.0;
+        let mut eye_glow = 6.0;
+        let mut wing_z = 0.047;
+        let mut wing_y = 0.023;
+        let mut wing_x = 0.11 * phase.cos();
+        let mut wing_amp = 0.21;
+        let mut roar_blast = 0.;
+        let mut lunge_snap = 0.;
+
+        let mut shadow_pos = self.p;
+        let mut shadow_alpha = (0.34 + 0.08 * downstroke) * s;
+        let mut shadow_span = 1.0;
+
+        if arrival_u < 1. {
+            // Sweeping floor shadow leads the dragon in from the archway/ceiling.
+            let shadow_u = smoothstep(0.0, 0.78, arrival_u);
+            shadow_pos = self.entry.xz().lerp(self.p, shadow_u);
+            shadow_alpha = (0.14 + 0.32 * smoothstep(0.02, 0.65, arrival_u)) * s;
+            shadow_span = 1.38 - 0.38 * shadow_u;
+
+            // 0..0.10 s: shadow, gust, and mist arrive first; 0.10..1.0 s: swoop and wing-catch.
+            let move_u = smoothstep(0.10, 1.0, arrival_u);
+            let arc = (PI * move_u).sin();
+            body = self.entry.lerp(hover_body, move_u) + Vec3::Y * (0.35 * arc);
+            scale = s * smoothstep(0.05, 0.24, arrival_u);
+
+            // Dive nose-down with wings swept back, then flare upright and throw wings forward/wide to catch itself.
+            let flare = smoothstep(0.68, 0.88, arrival_u) * (1. - smoothstep(0.88, 1.0, arrival_u));
+            let dive = (1. - move_u) * smoothstep(0.08, 0.35, arrival_u);
+            pitch += 0.30 * dive - 0.34 * flare;
+            wing_y += 0.46 * dive - 0.24 * flare;
+            wing_z += 0.36 * dive - 0.42 * flare;
+            wing_amp = 0.21 + 0.18 * flare;
+            jaw_open = jaw_open.max(0.48 * flare);
+            throat_glow = throat_glow.max(3.6 * flare);
+            eye_glow += 2.5 * flare;
+        } else {
+            match self.act {
+                Act::Hover => {}
+                Act::Lunge => {
+                    let u = ((t - self.act_start) / self.act_duration.max(0.1)).clamp(0., 1.);
+                    let fwd = heading(self.yaw);
+                    let lunge_delta = self.lunge_to - self.p;
+                    let coil = smoothstep(0.0, 0.22, u) * (1. - smoothstep(0.22, 0.34, u));
+                    let strike = smoothstep(0.24, 0.46, u) * (1. - smoothstep(0.48, 0.96, u));
+                    let snap = smoothstep(0.40, 0.46, u) * (1. - smoothstep(0.46, 0.62, u));
+                    let shift_xz = -fwd * (0.55 * s * coil) + lunge_delta * strike;
+                    body += xz(shift_xz, 0.32 * s * coil - 0.44 * s * strike);
+                    shadow_pos = body.xz();
+                    pitch += -0.20 * coil + 0.24 * strike;
+                    roll += 0.08 * (strike * PI).sin();
+                    neck_shift = vec3(0., -0.04 * strike, 0.20 * strike - 0.09 * coil);
+                    head_pitch += 0.16 * strike - 0.12 * coil;
+                    // Open wide on the strike, then snap shut at u = 0.46.
+                    let gape = smoothstep(0.18, 0.42, u) * (1. - smoothstep(0.43, 0.48, u));
+                    jaw_open = if (0.44..0.56).contains(&u) {
+                        0.05
+                    } else {
+                        jaw_open.max(0.58 * gape)
+                    };
+                    throat_glow = throat_glow.max(4.8 * gape);
+                    eye_glow += 3.5 * (coil + strike).min(1.);
+                    wing_z += 0.34 * coil - 0.30 * strike;
+                    wing_y += 0.28 * strike - 0.18 * coil;
+                    wing_amp = 0.21 + 0.15 * (coil + strike).min(1.);
+                    lunge_snap = snap;
+                }
+                Act::Roar => {
+                    let u = ((t - self.act_start) / self.act_duration.max(0.1)).clamp(0., 1.);
+                    let fwd = heading(self.yaw);
+                    let inhale = smoothstep(0.0, 0.20, u) * (1. - smoothstep(0.20, 0.34, u));
+                    let roar = smoothstep(0.18, 0.32, u) * (1. - smoothstep(0.70, 0.98, u));
+                    // Rear back on inhale, then thrust chest and neck forward into the roar.
+                    let thrust = fwd * (0.46 * s * roar - 0.28 * s * inhale);
+                    body += xz(thrust, 0.30 * s * inhale - 0.08 * s * roar);
+                    shadow_pos = body.xz();
+                    pitch += -0.24 * inhale + 0.12 * roar;
+                    neck_shift = vec3(0., 0.04 * inhale - 0.03 * roar, 0.20 * roar - 0.08 * inhale);
+                    head_pitch += -0.22 * inhale + 0.06 * roar;
+                    head_roll += 0.045 * roar * (t * 46.).sin();
+                    head_yaw += 0.05 * roar * (t * 27.).cos();
+                    jaw_open = jaw_open.max(0.68 * roar + 0.18 * inhale);
+                    throat_glow = throat_glow.max(7.5 * roar);
+                    eye_glow += 4.2 * roar;
+                    wing_z += 0.26 * inhale - 0.12 * roar;
+                    wing_y += -0.26 * (inhale + roar).min(1.);
+                    wing_x += 0.16 * roar * (t * 14.).sin();
+                    wing_amp = 0.21 + 0.14 * roar;
+                    roar_blast = roar;
+                }
+            }
+        }
+
+        Pose {
+            body,
+            pitch,
+            roll,
+            scale,
+            neck_shift,
+            head_yaw,
+            head_pitch,
+            head_roll,
+            jaw_open,
+            throat_glow,
+            eye_glow,
+            wing_z,
+            wing_y,
+            wing_x,
+            wing_amp,
+            phase,
+            downstroke,
+            shadow_pos,
+            shadow_alpha,
+            shadow_span,
+            arrival_u,
+            roar_blast,
+            lunge_snap,
+        }
+    }
+
+    /// Gust parameters for `traces.rs` (`[origin.xyz + radius, vel.xyz + radial_speed]`).
+    /// Drives candle flames (`guttered`), fallen petals (`strewn`), chandeliers (`rattled`),
+    /// tablecloths and napkins in `hotel.wgsl`.
+    pub(crate) fn gust(&self, t: f32) -> [Vec4; 2] {
+        let p = self.pose(t);
+        let fwd = heading(self.yaw);
+        let arrival_burst = if p.arrival_u < 1. {
+            let sweep = (1. - p.arrival_u) * smoothstep(0.0, 0.18, p.arrival_u);
+            let catch = smoothstep(0.70, 0.92, p.arrival_u);
+            5.5 * sweep + 8.5 * catch
+        } else {
+            0.
+        };
+        let radial = (1.6 + 6.4 * p.downstroke + arrival_burst + 6.5 * p.roar_blast + 5.0 * p.lunge_snap)
+            * self.size;
+        let dir_mag = (1.0 + 3.6 * p.downstroke + 5.0 * p.roar_blast + 6.0 * p.lunge_snap) * self.size;
+        let center = xz(p.shadow_pos, 1.25);
+        let radius = (9.5 * self.size).max(5.5);
+        [
+            center.extend(radius),
+            vec3(fwd.x * dir_mag, -0.8 * p.downstroke, fwd.y * dir_mag).extend(radial),
+        ]
+    }
+
+    /// World-space wind velocity at `point` for the bride's tulle veil (`wardrobe/tulle.rs`).
+    pub(crate) fn wind_at(&self, t: f32, point: Vec3) -> Vec3 {
+        let [at, way] = self.gust(t);
+        let radius = at.w.max(0.1);
+        let d = point - at.truncate();
+        let r2 = d.length_squared() / (radius * radius);
+        if r2 >= 1. {
+            return Vec3::ZERO;
+        }
+        let falloff = (1. - r2) * (1. - r2);
+        (way.truncate() + way.w * d.normalize_or_zero()) * falloff
+    }
+
     pub fn draw(&self, b: &mut Batch, t: f32) {
         use Mat4 as M;
-        let s = self.size;
-        let phase = t * 2.31 + self.p.x * 0.2;
-        let hover = 1.93 + s * (1.0 - 0.117 * (phase - 0.44).sin());
-        let root = crate::geometry::at(xz(self.p, hover), self.yaw)
-            * M::from_rotation_z(-0.046 + 0.039 * (t * 1.43).cos())
-            * M::from_rotation_x(0.063 + 0.047 * phase.sin())
+        let pose = self.pose(t);
+        let s = pose.scale;
+
+        // Grounding / sweeping winged shadow across the ballroom carpet.
+        let sw = 2.6 * self.size * pose.shadow_span;
+        let sd = 2.1 * self.size * pose.shadow_span;
+        shadow_oval(b, pose.shadow_pos, self.yaw, sw, sd, pose.shadow_alpha);
+        let side_dir = vec2(self.yaw.cos(), -self.yaw.sin());
+        for sign in [-1., 1.] {
+            let wing_p = pose.shadow_pos + side_dir * (sign * 2.5 * self.size * pose.shadow_span)
+                - heading(self.yaw) * (0.45 * self.size);
+            shadow_oval(
+                b,
+                wing_p,
+                self.yaw + sign * 0.22,
+                3.6 * self.size * pose.shadow_span,
+                1.65 * self.size * pose.shadow_span,
+                pose.shadow_alpha * 0.72,
+            );
+        }
+
+        // Arrival mist/dust sweeping ahead of the drop and bursting outward on wing-catch.
+        let age = if self.born.is_nan() {
+            ARRIVAL + 1.
+        } else {
+            (t - self.born).max(0.)
+        };
+        if age < 1.65 {
+            let fwd = (self.p - self.entry.xz()).normalize_or(heading(self.yaw));
+            if age < 0.75 {
+                let sweep_a = smoothstep(0.0, 0.14, age) * (1. - smoothstep(0.32, 0.75, age));
+                for i in 0..8usize {
+                    let u = hash(self.seed as usize + i * 19 + 41);
+                    let side = (hash(self.seed as usize + i * 29 + 7) - 0.5) * 4.4 * self.size;
+                    let across = fwd.perp();
+                    let root = xz(
+                        self.entry.xz().lerp(self.p, (0.25 + 0.75 * u) * smoothstep(0., 0.6, age))
+                            + across * side,
+                        0.08 + 0.35 * u,
+                    );
+                    let tip = root + xz(fwd * (1.4 + 1.8 * u) + across * (side * 0.25), 0.25 + 0.6 * age);
+                    streak(
+                        b,
+                        root,
+                        tip,
+                        (0.45 + 0.55 * u + 0.4 * age) * self.size,
+                        Paint([u, 0.04, 0.7, 0.36 * sweep_a], [age, 0., 0., DUST]),
+                    );
+                }
+            }
+            if age > 0.78 {
+                let catch_t = age - 0.78;
+                let burst_a = smoothstep(0.0, 0.14, catch_t) * (1. - smoothstep(0.35, 0.87, catch_t));
+                for i in 0..12usize {
+                    let u = hash(self.seed as usize + i * 31 + 101);
+                    let dir = crate::geometry::radial(i as f32 * TAU / 12. + u * 0.4);
+                    let r0 = (0.6 + 0.9 * u) * self.size;
+                    let travel = (1.6 + 2.4 * u + catch_t * 2.2) * self.size;
+                    let root = xz(self.p, 0.06) + dir * r0;
+                    let tip = root + dir * travel + Vec3::Y * (0.14 + catch_t * (0.45 + 0.5 * u));
+                    streak(
+                        b,
+                        root,
+                        tip,
+                        (0.42 + 0.5 * u + 0.55 * catch_t) * self.size,
+                        Paint([u, 0.06, 0.65, 0.42 * burst_a], [catch_t, 0., 0., DUST]),
+                    );
+                }
+            }
+        }
+
+        if s < 0.01 {
+            return;
+        }
+
+        let root = crate::geometry::at(pose.body, self.yaw)
+            * M::from_rotation_z(pose.roll)
+            * M::from_rotation_x(pose.pitch)
             * M::from_scale(Vec3::splat(s));
         let head = root
-            * M::from_translation(NECK)
-            * M::from_rotation_z(0.041 * (t * 2.).cos())
-            * M::from_rotation_y(-0.26 + 0.184 * (t * 1.45).cos())
-            * M::from_rotation_x(0.349 + 0.128 * (phase * 0.45).sin());
-        let yawn = (0.5 - 0.5 * (t * 1.79).cos()).powi(4);
-        let jaw = head * M::from_translation(HINGE) * M::from_rotation_x(0.136 + 0.439 * yawn);
+            * M::from_translation(NECK + pose.neck_shift)
+            * M::from_rotation_z(pose.head_roll)
+            * M::from_rotation_y(pose.head_yaw)
+            * M::from_rotation_x(pose.head_pitch);
+        let jaw = head * M::from_translation(HINGE) * M::from_rotation_x(pose.jaw_open);
         let tail = root
             * M::from_translation(TAIL)
-            * M::from_rotation_y(0.289 * (t * 1.51).sin())
-            * M::from_rotation_x(0.127 * (phase - 1.).cos());
+            * M::from_rotation_y(0.289 * (t * 1.51).sin() + 0.25 * pose.roar_blast * (t * 9.).sin())
+            * M::from_rotation_x(0.127 * (pose.phase - 1.).cos());
         for (part, bind) in [
             (Section::Body, root),
             (Section::Head, head),
@@ -699,7 +1265,35 @@ impl Flight {
         ] {
             b.put(Shape::Dragon(part), bind, WHITE);
         }
-        let glow = Paint::new(0xff993b, 0.22, 0.18, 6., 0.);
+
+        // Roar breath / lunge snap vapor streaks from the jaws.
+        if pose.roar_blast > 0.08 || pose.lunge_snap > 0.08 {
+            let intensity = pose.roar_blast.max(pose.lunge_snap);
+            let mouth = head.transform_point3(vec3(0., -0.05, 0.72));
+            let snout_dir = head.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
+            let right_axis = head.transform_vector3(Vec3::X).normalize_or(Vec3::X);
+            let up_axis = head.transform_vector3(Vec3::Y).normalize_or(Vec3::Y);
+            let act_age = (t - self.act_start).max(0.);
+            for i in 0..8usize {
+                let u = hash(self.seed as usize + i * 23 + self.act_count as usize * 17);
+                let spread_x = (hash(self.seed as usize + i * 41 + 3) - 0.5) * 0.48;
+                let spread_y = (hash(self.seed as usize + i * 59 + 5) - 0.5) * 0.36;
+                let jet_dir = (snout_dir + right_axis * spread_x + up_axis * spread_y).normalize();
+                let reach = (0.7 + 1.8 * u) * self.size * (0.5 + 0.5 * intensity);
+                let start = mouth + jet_dir * (0.12 + 0.25 * u);
+                let end = start + jet_dir * reach;
+                let heat = if pose.roar_blast > 0.1 { 0.48 * pose.roar_blast } else { 0.12 };
+                streak(
+                    b,
+                    start,
+                    end,
+                    (0.18 + 0.32 * u) * self.size,
+                    Paint([u, heat, 0.55, 0.46 * intensity], [act_age, 0., 0., DUST]),
+                );
+            }
+        }
+
+        let glow = Paint::new(0xff993b, 0.22, 0.18, pose.eye_glow, 0.);
         for side in [-1., 1.] {
             let eye = vec3(0.246 * side, 0.05, 0.372);
             for (p, d, material) in [
@@ -717,7 +1311,7 @@ impl Flight {
                 (
                     vec3(0., -0.054, 0.264),
                     vec3(0.147, 0.039, 0.147),
-                    Paint::new(0xff4815, 0.55, 0., yawn * 3.7, 0.),
+                    Paint::new(0xff4815, 0.55, 0., pose.throat_glow, 0.),
                 ),
             ] {
                 b.put(
@@ -730,9 +1324,11 @@ impl Flight {
             }
             let wing = root
                 * M::from_translation(vec3(0.39 * side, 0.17, 0.226))
-                * M::from_rotation_z(side * (0.047 + 0.174 * (phase + side * 0.085).sin()))
-                * M::from_rotation_y(side * (0.023 + 0.083 * phase.cos()))
-                * M::from_rotation_x(0.11 * phase.cos())
+                * M::from_rotation_z(
+                    side * (pose.wing_z + pose.wing_amp * (pose.phase + side * 0.085).sin()),
+                )
+                * M::from_rotation_y(side * (pose.wing_y + 0.083 * pose.phase.cos()))
+                * M::from_rotation_x(pose.wing_x)
                 * M::from_scale(vec3(side, 1., 1.));
             b.put(Shape::Dragon(Section::Wing), wing, WHITE);
         }

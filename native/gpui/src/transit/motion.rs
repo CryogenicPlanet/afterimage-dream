@@ -1220,6 +1220,16 @@ impl Fleet {
             })
             .collect()
     }
+    pub(crate) fn threatening_creatures(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
+        self.runs.iter().filter_map(|r| {
+            (matches!(r.spec.body, Body::Built(_))
+                && crate::reaction::is_threatening_creature(&r.spec.name))
+            .then(|| {
+                let reach = (r.model.extent.max_element() * r.spec.scale + 3.0).clamp(4.5, 7.0);
+                (r.focus(), reach)
+            })
+        })
+    }
     #[cfg(test)]
     pub(crate) fn has_articulated_design(&self) -> bool {
         self.runs.iter().any(|r| {

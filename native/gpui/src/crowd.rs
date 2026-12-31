@@ -252,7 +252,7 @@ impl Stop {
 }
 
 /// How close to a dragon nobody will stand.
-const DRAGON_REACH: f32 = 5.;
+const DRAGON_REACH: f32 = crate::reaction::DRAGON_DANGER;
 
 impl Game {
     /// Prefer a nearby unclaimed spot to standing on a prop or queuing
@@ -396,6 +396,12 @@ impl Game {
     }
 
     pub fn round(&mut self, id: usize) {
+        if self.people[id]
+            .reaction
+            .is_some_and(|r| r.live || r.threat > 0.)
+        {
+            return;
+        }
         if self.party_next_destination(id) {
             return;
         }
@@ -533,6 +539,11 @@ impl Game {
         if alarms.is_empty() || self.mood.fire {
             return;
         }
+        let range = if self.mood.dark {
+            9.0
+        } else {
+            crate::reaction::THREAT_RANGE
+        };
         let mut witnesses = vec![];
         for (i, a) in self.people.iter().enumerate() {
             if !self.alive(i)
@@ -543,10 +554,11 @@ impl Game {
             {
                 continue;
             }
+            let eye = a.sight_point(1.56);
             let distance = |q: Vec2| a.pos.distance(q);
             if let Some(&at) = alarms
                 .iter()
-                .filter(|&&p| distance(p) < 9. && self.sees(i, p, 0.48))
+                .filter(|&&p| distance(p) < range && self.reaction_line(eye, xz(p, 2.4)))
                 .min_by(|&&x, &&y| distance(x).total_cmp(&distance(y)))
             {
                 witnesses.push((i, at));
@@ -566,42 +578,10 @@ impl Game {
         }
     }
 
-    /// A dragon that is still there is still frightening. Nobody drifts back
-    /// to chat underneath it.
+    /// A live threat stays frightening until it leaves or is far away.
+    /// Delegates to the single unified threat loop in `reaction.rs`.
     pub(crate) fn keep_clear(&mut self) {
-        if !self.step_no.is_multiple_of(12) || self.mood.fire {
-            return;
-        }
-        let dragons = self.mood.props.iter().filter(|p| p.asset == "dragon");
-        let sites: Vec<_> = dragons.map(|p| p.at()).collect();
-        let now = self.time();
-        for p in sites {
-            for i in 0..CAST {
-                let a = &self.people[i];
-                let from = a.pos;
-                let near = |q: Vec2| q.distance(p) < DRAGON_REACH;
-                if !near(from)
-                    || a.reaction.is_some()
-                    || a.route.first().is_some_and(|&q| !near(q))
-                    || !self.alive(i)
-                    || a.frozen()
-                    || self.occupied(i)
-                    || self.unrest.looks(i, now)
-                    || !self.sees(i, p, 0.48)
-                {
-                    continue;
-                }
-                let away = (from - p).normalize_or(heading(a.yaw));
-                let Some(goal) =
-                    self.landing_where(i, p + away * (DRAGON_REACH + 1.2), 3., |q| !near(q))
-                else {
-                    continue;
-                };
-                if let Some(route) = self.nav.approach(from, goal) {
-                    self.people[i].direct(route, "Keeping away from the dragon", now + 6.);
-                }
-            }
-        }
+        self.maintain_fear();
     }
 
     pub fn evacuate(&mut self, first: bool) {
@@ -715,6 +695,8 @@ impl Game {
             2.
         } else if fleeing {
             2.7
+        } else if self.unrest.intercepted(i) {
+            2.6
         } else if self.director.mark(i).is_some_and(|m| {
             m.required
                 || self
@@ -753,7 +735,7 @@ impl Game {
         let preview = distance.min(0.57);
         let lookahead_dt = preview / pace;
         let dest = a.route[0];
-        let mut near = [Neighbour::default(); CAST + 4];
+        let mut near = [Neighbour::default(); CAST + 7];
         let mut count = 0;
         let mut add = |pos: Vec2, radius: f32, velocity: Vec2| {
             let to = pos - at;
@@ -772,6 +754,14 @@ impl Game {
             }
         };
         add(self.camera.p, self.personal_space(i), Vec2::ZERO);
+        if !hunt && !self.mood.fire {
+            let (dragons, dn) = self.active_dragon_sites();
+            for &site in &dragons[..dn] {
+                if at.distance_squared(site) > 3.6_f32.powi(2) {
+                    add(site, 3.6, Vec2::ZERO);
+                }
+            }
+        }
         if let Some(r) = &self.director.current
             && r.duet()
             && !r.marks[i].is_some_and(|m| m.required)
