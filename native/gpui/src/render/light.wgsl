@@ -230,6 +230,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // Rays already found the light of the sky, the walls and the floor. What
     // stands in for it elsewhere would only fill the shadows again.
     let guess=1.-ray.share;
+    // The rays dim each lamp themselves, and what remains in the dark is fire and dusk.
+    let lamp_power=mix(power,1.,ray.share);
+    let kept=mix(power*day,1.,ray.share);
     let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess;
     let cool=vec3f(.198,.327,.68)*(1.+.34*station);
     let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,1.,guess);
@@ -252,7 +255,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         stage=(ambient+veil+cool*(.46*b*guess)+pin*a*visibility)*occlusion;
         stage+=vec3f(1.,.73,.52)*spot*(.12+.68*a)*visibility;
     }
-    stage+=power*light_field*mix(visibility,vec3f(1.),.55);
+    var found=kept*light_field*mix(visibility,vec3f(1.),.55);
     if human {
         let camera=normalize(view+vec3f(-.4,.45,.32));
         let fill_face=.014+.052*saturate(dot(n,camera));
@@ -265,9 +268,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             let around=p-view*1.3+vec3f(0.,.3,0.);
             behind=energy(volume_uv(select(around,vec3f(around.x,f.fabric.w-around.y,around.z),reflected))).rgb;
         }
-        behind*=power*day;
+        behind*=kept;
         behind*=(.55+.45*n.y)*occlusion/(1.+.9*max(behind.r,max(behind.g,behind.b)));
-        stage+=behind*rim*1.5;
+        found+=behind*rim*1.5;
         // Subtle warm-key / cool-shadow rim shift while the dream bends (no neon cyan/pink).
         let bend_w=dream_bend();
         if bend_w>0. {
@@ -281,7 +284,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
-    var irradiance=stage*day;
+    var irradiance=stage*day+found;
     let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x);
     let peak=max(returned.r,max(returned.g,returned.b));
     irradiance+=returned*nook*occlusion*transfer*(guess/(1.+.78*peak));
@@ -528,7 +531,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 // of the concave iris stroma, plus a thin wet tear meniscus.
                 let iris_world=eye_info.right*eye_info.iris_uv.x+eye_info.below*eye_info.iris_uv.y;
                 let concave=normalize(eye_info.axis*.60-iris_world*1.40);
-                let iris_caustic=pow(saturate(dot(concave,to_lamp)),2.2)*lamp.rgb*power
+                let iris_caustic=pow(saturate(dot(concave,to_lamp)),2.2)*lamp.rgb*lamp_power
                     +pow(saturate(dot(concave,key)),2.2)*pin*visibility;
                 let tear_line=tint*(select(.22,.28,ultra)*eye_info.meniscus*saturate(dot(eye_info.axis,view)));
                 rgb+=day*base*(.03+iris_caustic*eye_info.iris_mask*.18)
@@ -545,24 +548,24 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     +(.55*lit+vec3f(.135,.112,.10))*skin_gloss(n,view,across,aa_var)*unshaded(across));
             } else if style==23u {
                 // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
-                let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
+                let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*lamp_power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.22*sqrt(base)+day*(.16*spec*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
                 // Its floats lie flat enough to mirror the brighter side of the
                 // room, which is what draws the folds.
-                if ray.share>0. {rgb+=power*received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
+                if ray.share>0. {rgb+=received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
             } else if style==22u {
                 let deep=mix(.22,1.,strand.open*strand.open);
                 let hb=vec3f(0.,.35,0.)-view;
                 let back_dir=hb*inverseSqrt(max(1e-8,dot(hb,hb)));
-                rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(
+                rgb=(base*.55+mix(.050,.022,strand.gloss))*(stage*day+found)*deep+day*occlusion*(
                     hair_light(view,key,n,base)*pin*visibility*2.6
-                    +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*power*lamp_strength)
+                    +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*lamp_power*lamp_strength)
                     +hair_light(view,fill,n,base)*cool*(.8*guess))
                     +hair_light(view,handDir,n,base)*handLight*3.
                     +behind*hair_light(view,back_dir,-n,base)*(1.-facing)*(1.-facing)*5.;
             } else if style==25u || style==29u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
-                let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
+                let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*lamp_power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.10+day*(.022*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
             }
         } else {
@@ -580,7 +583,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     let stria=sin(58.*v.local.y+2.6*sin(v.local.x*6.)+24.*v.local.z);
                     let micro=fibres(v.local.xy*34.+v.local.z*19.);
                     let vein=pow(saturate(.5+.5*cos(68.*u+sin(16.*v.uv.y)*1.8)),6.);
-                    let backlit=saturate(dot(-n,to_lamp))*lamp.rgb*power+saturate(dot(-n,key))*pin*visibility*day;
+                    let backlit=saturate(dot(-n,to_lamp))*lamp.rgb*lamp_power+saturate(dot(-n,key))*pin*visibility*day;
                     let sss=vec3f(.38,.055,.022)*thin*(1.-.55*vein)*(backlit*1.45+irradiance*.28);
                     let ridge_ao=1.-.42*vein-.20*pow(saturate(u),8.);
                     let leather_spec=day*occlusion*(.03+.18*rim)*(.55+.45*micro)*environment*(.35+.25*stria);
@@ -608,7 +611,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let ridge=fibres(sc_p*2.6+scale_cell*1.4);
                 let crevice=smoothstep(.18,.62,scale_cell*.65+ridge*.35);
                 let ridge_spec=pow(saturate(ridge),3.)*(.12+.88*rim);
-                let lit_rim=(lamp.rgb*power*approach+pin*visibility*day+environment*.45)*ridge_spec*.22;
+                let lit_rim=(lamp.rgb*lamp_power*approach+pin*visibility*day+environment*.45)*ridge_spec*.22;
                 rgb=rgb*(.58+.52*crevice)+lit_rim*(base*.6+vec3f(.16,.15,.18));
             }
             if style==12u {

@@ -121,7 +121,7 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
     var light=radiance(lit,n,pigment,true,false);
     // A lamp behind it comes through.
     let ray=traced_light(lit.clip);
-    let through=select(energy(volume_uv(v.p-.4*view)).rgb,received(ray.light,-n),ray.share>0.);
-    light=.72*light+.42*pigment*through*f.weather.x;
+    let through=select(energy(volume_uv(v.p-.4*view)).rgb*f.weather.x,received(ray.light,-n),ray.share>0.);
+    light=.72*light+.42*pigment*through;
     return vec4f(light,cover);
 }

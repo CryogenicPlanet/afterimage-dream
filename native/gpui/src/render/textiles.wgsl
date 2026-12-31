@@ -670,7 +670,7 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
     let sconce_gain = mix(.58, 1.05, dark_area);
     if ray_s.share > 0. {
         let sconce_in = received(ray_s.light, graze_dir);
-        rake_sheen += sconce_in * wool_tint * graze_band * sconce_gain * power;
+        rake_sheen += sconce_in * wool_tint * graze_band * sconce_gain;
     } else {
         let wall_glint = gallery_light(graze_dir, .55);
         rake_sheen += (vol_lamp.rgb * .70 + wall_glint * .28) * wool_tint * graze_band * (.46 * sconce_gain) * power * shadow_vis;
@@ -880,7 +880,7 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
     let ray_d = traced_light(v.clip);
     if ray_d.share > 0. {
         let rim_in = received(ray_d.light, normalize(mix(n, reflect(-view, n), .65)));
-        velvet_sheen += rim_in * velvet_rim_col * (edge_band * .95 + crest_highlight * .65) * power;
+        velvet_sheen += rim_in * velvet_rim_col * (edge_band * .95 + crest_highlight * .65);
     }
 
     let key_dir = normalize(vec3f(-.41, 1., .28));

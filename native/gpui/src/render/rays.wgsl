@@ -37,13 +37,15 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
     let size=vec2f(textureDimensions(depth));
     let px=min(out*2,vec2i(size)-1);
     let here=textureLoad(depth,px,0);
-    if here>=1. {
+    let p=point(px,size);
+    let cell=vec3i(floor((p-CORNER)/1.28));
+    // The lamps' grid ends below the hall that hangs overhead. Leave that to the baked field.
+    if here>=1. || (cell.y>=8 && all(cell.xz>=vec2i(0)) && all(cell.xz<vec2i(40,28))) {
         textureStore(canvas,out,0,vec4f(0.));
         textureStore(canvas,out,1,vec4f(0.,0.,60000.,1.));
         textureStore(canvas,out,2,vec4f(0.,1.,0.,0.));
         return;
     }
-    let p=point(px,size);
     let a=point(px+vec2i(1,0),size)-p;
     let b=p-point(px-vec2i(1,0),size);
     let c=point(px+vec2i(0,1),size)-p;
@@ -62,7 +64,6 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
     var light=Harmonics(vec4f(0.),vec2f(0.));
 
     // Weigh every lamp in reach, and test the shadow of one.
-    let cell=vec3i(floor((p-CORNER)/1.28));
     if f.weather.x>0. && all(cell>=vec3i(0)) && all(cell<vec3i(40,8,28)) {
         let slot=u32((cell.z*8+cell.y)*40+cell.x);
         let u=chance(vec2f(id.xy),0.);
@@ -103,7 +104,7 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
             let to=l.at+o-start;
             let far=length(to);
             let shade=clamp(.72*l.core,.2,.85);
-            if far<=shade+near+.02 || clear_way(start,to/far,near,far-shade) {
+            if far<=shade+near+.02 || clear_way(start,to/max(far,1e-5),near,far-shade) {
                 light=harmonic(chosen*(total/weight)*(.90*f.weather.x),toward);
             }
         }
@@ -139,7 +140,7 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
             let to=l.at+o-start;
             let far=length(to);
             let shade=.5*l.core;
-            if far<=shade+near+.01 || clear_way(start,to/far,near,far-shade) {
+            if far<=shade+near+.01 || clear_way(start,to/max(far,1e-5),near,far-shade) {
                 let h=harmonic(e*(total/weight),to/max(far,1e-5));
                 light=Harmonics(light.shape+h.shape,light.tint+h.tint);
             }

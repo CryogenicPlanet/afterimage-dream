@@ -16,7 +16,7 @@ fn level_light(v:Varying,outside:bool)->vec3f {
     let ray=traced_light(v.clip);
     let up=vec3f(0.,1.,0.);
     let near=volume_uv(v.p+.15*up);
-    let lamp=select(energy(near).rgb*.55,received(ray.light,up),ray.share>0.)*f.weather.x;
+    let lamp=select(energy(near).rgb*(.55*f.weather.x),received(ray.light,up),ray.share>0.);
     let sky=select(vec3f(.035,.03,.045),vec3f(.10,.125,.23),outside)*(1.-.6*ray.share);
     return lamp+(sky+f.air.x*vec3f(.5,.62,.75))*mix(vec3f(1.),f.sky_tint.rgb,.5);
 }
