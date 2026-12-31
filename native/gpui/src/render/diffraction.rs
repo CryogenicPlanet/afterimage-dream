@@ -22,12 +22,18 @@ pub fn cloud(vertices: &[SkinVertex], indices: &[u16], parts: &[Part]) -> Vec<Sk
             "hair" => 0.84,
             _ => 1.,
         };
+        // Gowns carry sequins, which glitter without any help from the dream.
+        let sewn = match p.kind.as_str() {
+            "bridal" => 2.,
+            "dress" => 1.4,
+            _ => density,
+        };
         for &corners in indices[offset..end].as_chunks::<3>().0 {
             let [a, b, c] = corners.map(|i| Vec3::from(vertices[i as usize].pos));
             let mass = (b - a).cross(c - a).length() * density;
             if mass > 1e-10 {
                 area += mass;
-                triangles.push((area, corners, density));
+                triangles.push((area, corners, sewn));
             }
         }
         offset = end;
@@ -39,7 +45,7 @@ pub fn cloud(vertices: &[SkinVertex], indices: &[u16], parts: &[Part]) -> Vec<Sk
         .map(|i| {
             // Low discrepancy across both the surface and the LOD boundaries.
             let a = ((i as f64 * 0.618_033_988_749_894_9 + 0.5).fract() as f32) * area;
-            let (_, corners, density) = triangles[triangles.partition_point(|tri| tri.0 < a)];
+            let (_, corners, sewn) = triangles[triangles.partition_point(|tri| tri.0 < a)];
             let x = hash(3 * i).sqrt();
             let y = hash(3 * i + 1);
             let bc = [1. - x, x * (1. - y), x * y];
@@ -73,7 +79,7 @@ pub fn cloud(vertices: &[SkinVertex], indices: &[u16], parts: &[Part]) -> Vec<Sk
             SkinVertex {
                 pos: pos.into(),
                 normal: normal.normalize_or(Vec3::Y).into(),
-                uv: [hash(3 * i + 2), density],
+                uv: [hash(3 * i + 2), sewn],
                 weights: weights.map(|w| w / sum),
                 joints,
                 open: [0; 4],

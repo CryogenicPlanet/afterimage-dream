@@ -97,19 +97,6 @@ fn skin_gloss(n:vec3f,view:vec3f,to:vec3f,aa_var:f32)->f32 {
     let oil=ggx_lobe(ndv,ndl,ndh,clamp(.05+aa_var,.05,1.));
     return f*(1.12*broad+flesh.oil*.24*oil);
 }
-// Dual-shifted Kajiya-Kay anisotropic highlight along the hair strand axis.
-fn hair_sheen(n:vec3f,t:vec3f,view:vec3f,wi:vec3f,base:vec3f)->vec3f {
-    let ndl=saturate(dot(n,wi)*.65+.35);
-    let hv=wi+view;
-    let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
-    let t1=normalize(t-.08*n);
-    let t2=normalize(t+.14*n);
-    let s1=sqrt(max(0.,1.-dot(t1,h)*dot(t1,h)));
-    let s2=sqrt(max(0.,1.-dot(t2,h)*dot(t2,h)));
-    let primary=pow(s1,56.)*vec3f(.18,.16,.17);
-    let secondary=pow(s2,18.)*(base*.36+vec3f(.045,.035,.03));
-    return (primary+secondary)*ndl;
-}
 // Microfiber grazing sheen (Estevez & Kulla Charlie-style falloff) for satin,
 // velvet and wool silhouettes.
 fn cloth_sheen(n:vec3f,view:vec3f,wi:vec3f,rough:f32)->f32 {
@@ -227,8 +214,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         let camera=normalize(view+vec3f(-.4,.45,.32));
         let fill_face=.026+.086*saturate(dot(n,camera));
         stage+=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.15,.044,.047)*(1.-shade)*b;
-        let side=select(vec3f(.21,.49,1.),vec3f(1.,.174,.32),dot(n,vec3f(1.,0.,.5))>0.);
-        stage+=side*(.24+rim*1.18)*b;
+        // The dream lights both edges of a person while it bends.
+        let side=mix(vec3f(.21,.49,1.),vec3f(1.,.174,.32),smoothstep(-.25,.25,dot(n,vec3f(1.,0.,.5))));
+        stage+=side*(.24+rim*1.18)*b*dream_bend();
         if skin_tone {
             stage+=(vec3f(.12,.043,.024)*(1.-a)+vec3f(.081,.069,.063))*nook;
         }
@@ -471,12 +459,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
                 rgb+=day*((.34*rim+.16*spec)*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
             } else if style==22u {
-                // Dual-lobe anisotropic strand highlight driven by chandeliers, key and fill.
-                let tangent=normalize(vec3f(.0001,1.,.0001) - n*n.y);
-                let strand=(hair_sheen(n,tangent,view,key,base)*pin*visibility
-                    +hair_sheen(n,tangent,view,to_lamp,base)*lamp.rgb*(.45*power+.2)
-                    +hair_sheen(n,tangent,view,fill,base)*cool*.55)*select(1.,1.15,ultra);
-                rgb+=day*(vec3f(.045,.082,.145)*rim+.015*sqrt(base)+strand*occlusion);
+                let deep=mix(.22,1.,strand.open*strand.open);
+                rgb=(base*.55+.022)*stage*day*deep+day*occlusion*(
+                    hair_light(view,key,n,base)*pin*visibility*2.6
+                    +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*power*lamp_strength)
+                    +hair_light(view,fill,n,base)*cool*.8)
+                    +hair_light(view,handDir,n,base)*handLight*3.;
             } else if style==25u || style==29u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
                 let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach)*select(1.,1.15,ultra);

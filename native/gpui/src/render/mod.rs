@@ -132,7 +132,26 @@ struct Model {
     surface: Vec<crate::wardrobe::SkinVertex>,
     vertices: gpu::Buffer,
     indices: gpu::Buffer,
-    parts: Vec<(Range<u32>, gpu::BindGroup, venue::Joints)>,
+    parts: Vec<(Range<u32>, gpu::BindGroup, venue::Joints, Finish)>,
+}
+
+/// How a part of a person covers what is behind it.
+#[derive(Clone, Copy, PartialEq)]
+enum Finish {
+    Solid,
+    /// Locks have a solid core and edges that blend.
+    Frayed,
+    /// Brows and lashes only blend.
+    Soft,
+}
+
+/// Triangles to draw for a head of hair at a distance. Its locks are stored in
+/// no order, so the first few cover it evenly. `lock` in people.wgsl widens
+/// those that remain by the same rule.
+fn thin(hair: &Range<u32>, distance: f32) -> Range<u32> {
+    let share = (2.2 / distance).clamp(0.22, 1.);
+    let triangles = hair.len() as f32 / 3. * share;
+    hair.start..hair.start + 3 * triangles as u32
 }
 
 // Keep the fast path opt-in. The other shader also supports flame volumes,
@@ -1803,6 +1822,7 @@ impl Renderer {
             let mut sections = a.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
             faces::shade(&mut v, &i, &sections, a.height);
+            crate::wardrobe::hair::grow(&mut v, &mut i, &mut sections, id, a.height)?;
             let cloud = diffraction::cloud(&v, &i, &sections);
             let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
                 .with_context(|| format!("No clothing surface on {}", a.file))?;
@@ -1814,6 +1834,16 @@ impl Renderer {
                 tint[3] = a.height;
                 let mut fabric = vec![tint, params];
                 fabric.extend(marks);
+                let finish = match p.kind.as_str() {
+                    "hair" => Finish::Frayed,
+                    "brow" | "lash" => Finish::Soft,
+                    _ => Finish::Solid,
+                };
+                if p.kind == "skin" || finish == Finish::Soft {
+                    // A face never burns. Its scalp and brows take the colour
+                    // of its hair.
+                    fabric[2] = texture::hair_tint(id);
+                }
                 let material = init(&d, "Fabric", Use::UNIFORM, cast_slice(&fabric));
                 let albedo = if p.kind == "bridal" { "" } else { &p.albedo };
                 let normal = p.normal.as_deref().unwrap_or("flat");
@@ -1828,7 +1858,7 @@ impl Renderer {
                 );
                 let end = first + p.indices as u32;
                 let part_joints = venue::Joints::for_part(&v, &i[first as usize..end as usize]);
-                parts.push((first..end, binding, part_joints));
+                parts.push((first..end, binding, part_joints, finish));
                 first = end;
             }
             cast.push(Model {
@@ -2624,8 +2654,10 @@ impl Renderer {
                     let model = &self.cast[model_id(id)];
                     r.set_vertex_buffer(0, model.vertices.slice(..));
                     r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
-                    let count = model.parts.last().unwrap().0.end;
-                    r.draw_indexed(0..count, 0, id as u32..id as u32 + 1);
+                    // Hair is the last part. Shadows are too soft to show
+                    // every lock of it.
+                    let hair = &model.parts.last().unwrap().0;
+                    r.draw_indexed(0..thin(hair, 4.4).end, 0, id as u32..id as u32 + 1);
                 }
             };
             let key_frustum = venue::Frustum::key_shadow();
@@ -2730,7 +2762,7 @@ impl Renderer {
                 pass != 2 && (lights[0].center.w > 0. || view.spots.iter().any(|s| s.lit())),
             );
             let frustum = venue::Frustum::new(view, window);
-            let draw_cast = |r: &mut gpu::RenderPass, pipeline: &gpu::RenderPipeline| {
+            let draw_cast = |r: &mut gpu::RenderPass, pipeline: &gpu::RenderPipeline, soft: bool| {
                 r.set_pipeline(pipeline);
                 for &id in &visible {
                     let bounds = posed[id];
@@ -2745,7 +2777,11 @@ impl Renderer {
                     let inside = frustum.contains_skin(bounds);
                     let mut bound = false;
                     let i = id as u32;
-                    for (range, materials, part_joints) in &model.parts {
+                    for (range, materials, part_joints, finish) in &model.parts {
+                        let skip = if soft { Finish::Solid } else { Finish::Soft };
+                        if stage && *finish == skip {
+                            continue;
+                        }
                         if !inside {
                             let part_bounds = if id == 0 {
                                 part_joints.posed_bride(&palette[id], caught)
@@ -2762,7 +2798,14 @@ impl Renderer {
                             bound = true;
                         }
                         r.set_bind_group(1, materials, &[]);
-                        r.draw_indexed(range.clone(), 0, i..i + 1);
+                        let range = match finish {
+                            Finish::Frayed => {
+                                let far = view.eye_time.truncate().distance(centers[id]);
+                                thin(range, far / view.screen[2])
+                            }
+                            _ => range.clone(),
+                        };
+                        r.draw_indexed(range, 0, i..i + 1);
                     }
                 }
             };
@@ -2810,7 +2853,7 @@ impl Renderer {
                     }
                 }
                 if stage {
-                    draw_cast(&mut z, &self.pipelines.skin_depth);
+                    draw_cast(&mut z, &self.pipelines.skin_depth, false);
                 }
             }
             // Split additive particle/glint overlays (coatGrain + 195k prism
@@ -2917,7 +2960,7 @@ impl Renderer {
             r.set_bind_group(0, &self.valley[pass], &[]);
             self.horizon.draw(&mut r, &frustum);
             r.set_bind_group(0, &self.common[pass], &[]);
-            draw_cast(&mut r, &self.pipelines.skin[lit]);
+            draw_cast(&mut r, &self.pipelines.skin[lit], false);
             if pass >= STAGE {
                 t.portals.draw(&mut r, pass, &self.pipelines, &t.blank);
             }
@@ -2932,6 +2975,10 @@ impl Renderer {
                 &self.valley[pass],
             );
             r.set_bind_group(0, &self.common[pass], &[]);
+            if pass >= STAGE {
+                // Frayed edges blend over everything opaque behind them.
+                draw_cast(&mut r, &self.pipelines.wisps[lit], true);
+            }
             r.set_bind_group(1, glass, &[]);
             let alpha_pipes = [
                 &self.pipelines.alpha[lit],

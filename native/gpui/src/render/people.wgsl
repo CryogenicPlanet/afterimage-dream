@@ -1,0 +1,310 @@
+// People. Skin, eyes, hair and clothing, and the light that is particular to
+// them. The room's own lamps are gathered in light.wgsl.
+
+// Hair ribbons are drawn from their centre line. The sheet has eight kinds of
+// lock side by side, named by the whole part of the first coordinate.
+struct Strand { along:vec3f, open:f32, tone:f32, height:f32, tip:f32, gloss:f32 }
+var<private> strand:Strand;
+fn lock_uv(uv:vec2f)->vec2f {
+    let id=floor(uv.x);
+    return vec2f((id-8.*floor(id*.125)+uv.x-id)*.125,uv.y);
+}
+fn lock(m:mat4x4f,at:vec3f,normal:vec3f,uv:vec2f,open:vec4f,tint:vec4f,rest:vec3f,fabric:vec3f)->Varying {
+    var p=at;
+    // `thin` in mod.rs draws fewer locks far away. Widen those that are left.
+    let share=clamp(2.2*f.screen.z/distance(f.eye_time.xyz,at),.22,1.);
+    let widen=pow(share,-.62);
+    let rest_half=length(normal);
+    let half=rest_half*widen;
+    let along=normalize((m*vec4f(open.xyz,0.)).xyz);
+    var face=normalize((m*vec4f(normal/rest_half,0.)).xyz);
+    let edge=select(-1.,1.,fract(uv.x)>.5);
+    if open.w<0. {
+        // A fine strand always shows its width.
+        let side=cross(along,f.eye_time.xyz-p);
+        let across=side*inverseSqrt(max(1e-8,dot(side,side)));
+        face=cross(across,along);
+        p+=across*half*edge;
+    } else {
+        p+=cross(along,face)*(half-rest_half)*edge;
+    }
+    return Varying(f.vp*vec4f(p,1.),p,face,uv,tint,vec4f(along,abs(open.w)),rest,0.,fabric);
+}
+// Guests who share a rig have hair of their own colour.
+fn hair_tone(own:vec3f,actor:u32)->vec3f {
+    if actor<16u {return own;}
+    let tones=array<vec3f,7>(vec3f(.021,.016,.014),vec3f(.060,.034,.021),vec3f(.118,.056,.029),
+        vec3f(.034,.022,.016),vec3f(.205,.118,.060),vec3f(.085,.040,.022),vec3f(.235,.080,.031));
+    return tones[(actor*5u+actor/8u)%7u];
+}
+// The scattering of a hair fibre after Marschner, in the closed form of Karis:
+// a pale reflection off the cuticle, light that passes straight through, and a
+// coloured return from the far wall, each tilted by the scales of the cuticle.
+fn hair_lobes(t:vec3f,view:vec3f,wi:vec3f,base:vec3f,rough:f32,tilt:f32,through:f32)->vec3f {
+    let vl=dot(view,wi);
+    let sl=dot(t,wi); let sv=dot(t,view);
+    let cos_d=sqrt(max(.04,.5+.5*sqrt(max(0.,(1.-sl*sl)*(1.-sv*sv)))+.5*sl*sv));
+    let lp=wi-sl*t; let vp=view-sv*t;
+    let cos_phi=dot(lp,vp)*inverseSqrt(dot(lp,lp)*dot(vp,vp)+1e-4);
+    let half_phi=sqrt(saturate(.5+.5*cos_phi));
+    let bend=1./(1.19/cos_d+.36*cos_d);
+    let b=vec3f(1.,.5,2.)*rough*rough;
+    let shift=vec3f(-.07,.035,.14)+tilt;
+    let x=vec3f(sl+sv)-shift;
+    let r_width=b.x*1.414*max(.2,half_phi);
+    let g=vec3f(exp(-.5*x.x*x.x/(r_width*r_width))/(2.507*r_width),
+        exp(-.5*x.y*x.y/(b.y*b.y))/(2.507*b.y),exp(-.5*x.z*x.z/(b.z*b.z))/(2.507*b.z));
+    let pale=max(base,vec3f(.0006));
+    // R
+    let fr=.0465+.9535*pow5(sqrt(saturate(.5+.5*vl)));
+    var s=vec3f(g.x*.17*half_phi*fr);
+    // TT
+    let h=half_phi*(1.+bend*(.6-.8*cos_phi));
+    let ft=1.-(.0465+.9535*pow5(cos_d*sqrt(saturate(1.-h*h))));
+    let kt=pow(pale,vec3f(.5*sqrt(max(0.,1.-h*h*bend*bend))/cos_d));
+    s+=g.y*exp(-3.65*cos_phi-3.98)*ft*ft*through*kt;
+    // TRT
+    let fb=.0465+.9535*pow5(cos_d*.5);
+    s+=g.z*exp(17.*cos_phi-16.78)*(1.-fb)*(1.-fb)*fb*pow(pale,vec3f(.8/cos_d));
+    return s;
+}
+// Light from one side of a whole head of hair. Every lock shades the ones
+// behind it, and light that has crossed a few of them takes their colour.
+fn hair_light(view:vec3f,wi:vec3f,n:vec3f,base:vec3f)->vec3f {
+    let t=normalize(strand.along+n*(strand.height-.5)*.30);
+    let facing=dot(n,wi);
+    let clear=saturate(.34+.66*facing)*mix(.32,1.,strand.open);
+    let lobes=hair_lobes(t,view,wi,base,.30,(strand.tone-.5)*.24,.55*strand.open);
+    let fibre=1.-abs(dot(t,wi));
+    let deep=mix(saturate(.5+.5*facing),fibre,.33);
+    return lobes*clear*(3.2*strand.gloss)+sqrt(base)*base*deep*.30*mix(.35,1.,strand.open);
+}
+// How far the dream has come apart. People are lit by the room alone at rest.
+fn dream_bend()->f32 {
+    return saturate(3.*f.flux.x+smoothstep(.35,1.,f.focus.w));
+}
+// Pores and lip creases are in the photograph. Raise them where a pixel is
+// finer than they are, or they would shimmer.
+fn pores(n:vec3f,color:vec3f,uv:vec2f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->vec3f {
+    let fine=1.-smoothstep(.0007,.0016,max(length(dp),length(dq)));
+    var height=0.;
+    if fine>0. {
+        let grey=vec3f(.3,.59,.11);
+        let broad=dot(textureSampleGrad(albedo,tiles,uv,du*7.,dv*7.).rgb,grey);
+        height=.0008*fine*clamp(dot(color,grey)/max(broad,.01)-1.,-.5,.5);
+    }
+    // Neighbouring pixels can differ on that branch, so take the slope out here.
+    let slope=vec2f(dpdx(height),dpdy(height));
+    let x=cross(dq,n); let y=cross(n,dp);
+    let area=dot(dp,x);
+    // A crease can turn edge-on within a pixel. Fade through zero
+    // as its projected area vanishes to avoid a flipped specular pin.
+    let floor_area=max(1e-12,.15*length(dp)*length(dq));
+    return normalize(n-(x*slope.x+y*slope.y)*(area/max(area*area,floor_area*floor_area)));
+}
+struct Eyeball { normal:vec3f, color:vec3f, blur:f32 }
+// The atlas is an orthographic front view of both globes on one diagonal, so
+// a UV offset is a direction on the sphere. Its v axis points down.
+fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
+    const GLOBE=.272;   // UV per globe radius
+    const IRIS=.42;     // limbus, as the sine of its angle from the axis
+    let centre=select(vec2f(.293,.707),vec2f(.707,.297),v.uv.x>v.uv.y);
+    let q=(v.uv-centre)/GLOBE;
+    let r=min(length(q),.98);
+    let ray=q/max(length(q),.0001);
+    let axis=normalize(v.n);
+    // World directions of +u and +v across the iris plane. The determinant
+    // keeps them outward in mirrors, which reverse the screen derivatives.
+    let x=cross(dq,axis); let y=cross(axis,dp);
+    let side=select(-1.,1.,dot(dp,x)>0.);
+    let across=side*(x*du.x+y*dv.x);
+    let down=side*(x*du.y+y*dv.y);
+    let right=across*inverseSqrt(max(1e-20,dot(across,across)));
+    let below=down*inverseSqrt(max(1e-20,dot(down,down)));
+    // The cornea has two thirds of the globe's radius of curvature.
+    let steep=min(r*mix(1.54,1.,smoothstep(IRIS*.86,IRIS*1.12,r)),.98);
+    let n=normalize((right*ray.x+below*ray.y)*steep+axis*sqrt(1.-steep*steep));
+    // Look through the cornea to an iris that sits behind it.
+    let view=normalize(f.eye_time.xyz-v.p);
+    let slant=vec2f(dot(view,right),dot(view,below))/max(.42,dot(view,axis));
+    let inside=1.-smoothstep(IRIS*.80,IRIS,r);
+    let seen=q-slant*.105*inside*(1.-r*r/(IRIS*IRIS));
+    let depth=length(seen);
+    let pixel=max(length(du),length(dv))/GLOBE;
+    var color=textureSampleGrad(albedo,tiles,centre+seen*GLOBE,du,dv).rgb;
+    let value=dot(color,vec3f(.29,.59,.12));
+    let iris=1.-smoothstep(IRIS-.022-pixel*.5,IRIS+.022+pixel*.5,r);
+    // Off-white with a little warmth, shaded toward the lids and corners.
+    let white=mix(vec3f(value),color,.55)*vec3f(1.,.94,.90)*(1.-.62*smoothstep(.40,.94,r));
+    // Fibres run out from the pupil to a paler collarette and a dark limbus.
+    let t=depth/IRIS;
+    let angle=atan2(seen.y,seen.x);
+    let fine=1.-smoothstep(.012,.05,pixel);
+    let fibre=(sin(angle*37.+5.*sin(angle*5.)+t*3.)*.6+sin(angle*61.-t*7.)*.4)*fine;
+    let ruff=exp(-pow((t-.53)/.10,2.));
+    // The brown plate is nearly pure red. Bring only that hue back to umber,
+    // with a little amber at the ruff of every iris.
+    let hue=vec3f(color.r,max(color.g,color.r*.47),max(color.b,color.r*.21));
+    let pigment=mix(vec3f(value),hue,.74)*(1.42+.24*fibre+.46*ruff)
+        +vec3f(.034,.0185,.0085)*(.45+.25*fibre+ruff);
+    var stroma=pigment*(1.-.72*smoothstep(.74,1.02,t));
+    let open=.335+.05*(1.-f.weather.x);
+    let pupil=1.-smoothstep(open-.035-pixel*.8,open+.035+pixel*.8,t);
+    stroma=mix(stroma,vec3f(.0035,.003,.004),pupil);
+    color=mix(white,stroma,iris);
+    // The upper lid and lashes shade the top of the globe.
+    color*=1.-.40*smoothstep(.02,.52,-q.y);
+    let meniscus=exp(-pow((q.y-.36)/.045,2.))*(1.-smoothstep(.42,.70,abs(q.x)));
+    eye_info=EyeInfo(axis,right,below,seen/IRIS,iris*(1.-pupil),meniscus);
+    // A pupil is a few pixels wide. Hold most of it out of the soft focus and
+    // colour split that the film pass gives a face, until it is far enough
+    // away for a sharp dark dot to look like a hole.
+    return Eyeball(n,color,smoothstep(.09,.30,pixel));
+}
+// Seed depth only for fully opaque texels. Leave the entire fringe and
+// its strand-dependent coverage to the original colour pass below.
+@fragment fn clothDepth(v:Varying){
+    let hair=cloth.params.w==22.;
+    let alpha=textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a;
+    if alpha<select(1.,LOCK_CORE,hair) || clipped(v.p) {discard;}
+}
+// The covered core of a lock is solid and writes depth. Its frayed edges are
+// blended over the finished picture, so they stay soft at any distance.
+const LOCK_CORE=.62;
+@fragment fn clothPixel(v:Varying)->@location(0) vec4f {return dressed(v,false);}
+@fragment fn wispPixel(v:Varying)->@location(0) vec4f {return dressed(v,true);}
+fn dressed(skinned:Varying,wisp:bool)->vec4f {
+    var v=skinned;
+    let hair=cloth.params.w==22.;
+    var tex=textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair));
+    let bump=textureSample(detail,tiles,v.uv).xyz;
+    let ocular=v.params.w==21.;
+    let dp=dpdx(v.p); let dq=dpdy(v.p);
+    let du=dpdx(v.uv); let dv=dpdy(v.uv);
+    var soften=1.;
+    if ocular {
+        let eye=eyeball(v,dp,dq,du,dv);
+        v.n=eye.normal;
+        tex=vec4f(eye.color,1.);
+        soften=eye.blur;
+    }
+    var n=select(perturb(normalize(v.n),dp,dq,du,dv,bump,.61),v.n,ocular);
+    if cloth.params.w==20. {
+        // The opening is shortened where hair grows. Roots stain the skin.
+        let roots=smoothstep(.04,.96,2.-2.*length(v.params.xyz));
+        flesh=Flesh(normalize(v.params.xyz),max(v.params.w,.8*roots),normalize(v.n),oil_film(v.uv)*(1.-roots));
+        if roots>0. {
+            tex=vec4f(mix(tex.rgb,hair_tone(cloth.seams[0].rgb,u32(round(v.intrinsic.z)))*.5,.88*roots),1.);
+        }
+        v.params=cloth.params;
+        if f.scene.z!=1. || ultra_tier() {n=pores(n,tex.rgb,v.uv,dp,dq,du,dv);}
+    }
+    if hair {
+        // Coils turn too tightly to mirror a lamp as one band.
+        let coiled=v.uv.x-8.*floor(v.uv.x*.125)>=6.;
+        strand=Strand(normalize(v.params.xyz),v.params.w,tex.r,tex.g,v.uv.y,select(1.,.35,coiled));
+        v.params=cloth.params;
+        // Round the lock, so that it turns from the light at both edges.
+        let across=fract(v.uv.x)-.5;
+        let side=cross(strand.along,normalize(v.n));
+        var out=normalize(v.n);
+        if dot(out,f.eye_time.xyz-v.p)<0. {out=-out;}
+        n=normalize(out+side*across*.55);
+    }
+    let cosmetic=v.params.w==26. || v.params.w==27.;
+    let lock=v.local.x*546.+v.local.y*94.+v.local.z*310.;
+    let fibre=sin(lock+2.4*sin(lock*.46)+12.*v.local.y);
+    let ratio=v.local.y/v.tint.w;
+    if tex.a<select(select(.31,LOCK_CORE,hair),.02,wisp) || (wisp && hair && tex.a>=LOCK_CORE) || dot(f.clip,vec4f(v.p,1.))<.002 {discard;}
+    let actor=u32(round(v.intrinsic.z));
+    let dye=pow(v.tint.rgb,vec3f(2.2));
+    var color=tex.rgb*dye;
+    if actor>=8u && v.params.w==23. {
+        // Recover fabric structure from dark crimson damask (1854), charcoal
+        // jacquard (1613) and lighter floral cloth (1730) before dyeing so
+        // non-red jewel tones never cancel against coloured ground fabric.
+        let level=dot(tex.rgb,vec3f(.2126,.7152,.0722));
+        let peak=max(tex.r,max(tex.g,tex.b));
+        let floor_c=min(tex.r,min(tex.g,tex.b));
+        let chroma=(peak-floor_c)/max(peak,.0001);
+        let fabric_v=mix(level,peak,chroma*chroma*chroma);
+        let cloth_v=min(1.,fabric_v*3.6/(1.+1.8*fabric_v));
+        let peak_dye=max(dye.r,max(dye.g,dye.b));
+        let dyed=mix(dye,vec3f(peak_dye),.28*smoothstep(.45,.88,cloth_v));
+        color=cloth_v*dyed;
+    }
+    if hair {
+        // Strands differ in melanin, whole locks differ a little more, and
+        // hair is paler where the sun has reached the ends.
+        let own=fract(floor(v.uv.x*.125)*.618);
+        color=pow(max(v.tint.rgb,vec3f(.001)),vec3f(1.10-.14*strand.tip+.10*(own-.5)+.26*(strand.tone-.5)))
+            *(.62+.76*strand.height);
+    }
+    if v.params.w==29. {
+        // Ada wears ink wool over a cream blouse. Retain the actual seam
+        // and button shadows in the suit atlas.
+        let level=dot(tex.rgb,vec3f(.3,.55,.15));
+        let shirt=smoothstep(-.015,.034,tex.g-tex.r)*smoothstep(.042,.18,level);
+        color=level*mix(vec3f(.094,.19,.28),vec3f(1.03,.81,.6),shirt);
+    }
+    if cosmetic {
+        // Brows are a little darker than the hair and lashes darker still.
+        color=hair_tone(cloth.seams[0].rgb,actor)*select(.55,.16,v.params.w==27.)*(.8+.4*tex.g);
+    }
+    if v.satin>0. && v.local.x>.13 && abs(v.uv.x-.094)<.04 && v.uv.y>.82 {
+        // A torn outer layer, a darker folded lining and short frayed
+        // threads. Keep the underskirt opaque even as the dancer turns.
+        let h=1.-v.uv.y;
+        let seam=(v.uv.x-.094)*2.7+.071*h+.0027*sin(139.*h)+.00086*sin(915.*h);
+        let span=saturate((.157*v.satin-h)/.157);
+        let gap=span*(.008+.011*span+.003*sin(82.*h));
+        let dist=abs(seam)-gap;
+        let cut=(1.-smoothstep(-.0015,.0015,dist))*smoothstep(.0,.045,span);
+        let thread=pow(.5+.5*cos(1160.*h+seam*44.+sin(h*230.)*2.3),13.);
+        let fray=(1.-smoothstep(.0005,.0035+thread*.004,abs(dist)))*smoothstep(.0,.08,span);
+        let lining=vec3f(.29,.18,.17)*(.28+.48*smoothstep(-.014,.016,seam)+.24*thread);
+        color=mix(color,lining,cut);
+        color=mix(color,vec3f(1.,.89,.73),fray*(.67+.31*thread));
+    }
+    // The alpha channel is an in-focus holdout in the film pass. Restrict
+    // diffraction to the animated head; leave clothing and the room intact.
+    // Its softness spans two millimetres of skin. A fixed number of pixels
+    // wipes the eyes and mouth from everyone past arm's length. Measure it
+    // here, where a face seen through a doorway still has its own distance.
+    let portrait=smoothstep(.862,.900,ratio)*(1.-smoothstep(.99,1.03,ratio));
+    let softness=saturate(.294*f.screen.z/max(.1,distance(f.eye_time.xyz,v.p)));
+    var light=illuminate(v,n,color);
+    if f.flux.x>0. && f.weather.x>0. && v.local.y>1.20 && !cosmetic && !ocular {
+        let edge=1.-smoothstep(.02,select(.56,.82,hair),abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
+        let phase=fibrePhase(v.local);
+        let hue=fibreSpectrum(v.local,phase,0.);
+        let colour=select(hue*2.1+vec3f(.29,.047,.024),vec3f(1.96,.23,.041)+hue*.28,v.params.w==20.);
+        let comb=.5+.5*sin(phase*.74+v.local.x*16.+1.7*sin(v.local.x*51.+v.local.z*14.));
+        let sheen=select(.33*edge*edge,(edge*edge+.28*comb*comb*smoothstep(1.27,1.60,v.local.y))*(.87+.69*fibre),hair);
+        let gain=smoothstep(1.20,1.40,v.local.y)*(1.-smoothstep(5.,11.,1./v.clip.w));
+        light+=f.flux.x*gain*sheen*colour;
+    }
+    if v.intrinsic.y>0. {light=mix(light,snagged(v,light,color),v.intrinsic.y);}
+    let captured=wearerClock(actor).y;
+    if captured>=0. {
+        // A thin, stationary nacre edge. The highlights travel with the
+        // observer while the underlying pose and clothing stay readable.
+        let grazing=1.-saturate(abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
+        let rim=grazing*grazing;
+        let polar=dot(v.local,vec3f(2.8,5.2,1.7))+grazing*3.4+captured*.81;
+        let iridescence=vec3f(.23,.44,.60)+vec3f(.2,.23,.22)*cos(vec3f(0.,-2.1,2.1)+polar);
+        let sweep=1.-smoothstep(.02,.19,abs(v.local.y-(f.eye_time.w-captured)*4.5));
+        let memory=mix(light,dot(light,vec3f(.21,.72,.07))*vec3f(.72,1.06,1.35),.30);
+        light=memory+iridescence*((.08+.65*rim)*rim+sweep*(.1+.5*rim));
+    }
+    if v.intrinsic.x>0. {light=scorch(v,light,wearerTime(actor));}
+    if wisp {
+        // Skin shows between the hairs of a brow.
+        let cover=select(tex.a*select(.72,.94,v.params.w==27.),min(1.,tex.a/LOCK_CORE),hair);
+        return vec4f(light,cover);
+    }
+    // The film pass melts a head only while the dream itself is bending.
+    let melt=saturate(3.*f.flux.x+2.*f.scene.w)*soften*softness;
+    let holdout=1.-portrait*(.3+.7*melt);
+    return vec4f(light,select(holdout,v.clip.w,f.scene.z==1.));
+}

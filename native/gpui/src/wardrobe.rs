@@ -12,6 +12,7 @@ use std::{fs, path::Path};
 mod fall;
 mod flinch;
 mod gaze;
+pub mod hair;
 mod palms;
 mod strike;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};

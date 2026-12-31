@@ -472,7 +472,8 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
     let mut list = BTreeSet::new();
     for a in wardrobe.actors() {
         for p in &a.parts {
-            if !p.albedo.is_empty() {
+            // Hair is grown at load, from one sheet of strands.
+            if !p.albedo.is_empty() && p.kind != "hair" {
                 list.insert((p.albedo.clone(), false, false));
             }
             if let Some(n) = &p.normal {
@@ -521,6 +522,19 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
             &[255; 4],
         ),
     );
+    let (size, levels, strands) = crate::wardrobe::hair::sheet();
+    maps.insert(
+        "strands".into(),
+        upload_format(
+            d,
+            q,
+            "Strands",
+            size,
+            levels,
+            gpu::TextureFormat::Rgba8Unorm,
+            &strands,
+        ),
+    );
     maps.insert(
         "flat".into(),
         upload_format(
@@ -536,12 +550,24 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
     Ok(maps)
 }
 
+/// What a hair fibre lets through, in linear light: black, dark brown,
+/// chestnut, auburn, fair and grey.
+pub fn hair_tint(id: usize) -> [f32; 4] {
+    const BLACK: [f32; 3] = [0.021, 0.016, 0.014];
+    const DARK: [f32; 3] = [0.060, 0.034, 0.021];
+    const CHESTNUT: [f32; 3] = [0.118, 0.056, 0.029];
+    const AUBURN: [f32; 3] = [0.270, 0.088, 0.032];
+    const FAIR: [f32; 3] = [0.420, 0.262, 0.132];
+    const GREY: [f32; 3] = [0.215, 0.180, 0.146];
+    let [r, g, b] = [
+        CHESTNUT, DARK, BLACK, BLACK, AUBURN, BLACK, DARK, GREY, BLACK, GREY, BLACK, BLACK, FAIR,
+        BLACK, CHESTNUT, DARK,
+    ][id];
+    [r, g, b, 1.]
+}
+
 pub fn fabric(p: &Part, id: usize) -> Paint {
     let shade = match p.kind.as_str() {
-        "hair" => [
-            0x522a16, 0x51322a, 0x2c1a21, 0x2c2022, 0x9c552f, 0x241920, 0x462d29, 0x3a272b,
-            0x342326, 0xa99d8c, 0x2f1e22, 0x211a22, 0x9e663e, 0x271924, 0x76512f, 0x653d2b,
-        ][id],
         "bridal" => 0xf2e5d2,
         "dress" if id >= 8 => {
             if p.albedo.starts_with("1730") {
@@ -559,12 +585,11 @@ pub fn fabric(p: &Part, id: usize) -> Paint {
         },
         _ => 0xffffff,
     };
-    let mut tint = rgb(shade);
-    if p.kind == "hair" {
-        for c in &mut tint[..3] {
-            *c = *c * 0.76 + 0.24;
-        }
-    }
+    let tint = if p.kind == "hair" {
+        hair_tint(id)
+    } else {
+        rgb(shade)
+    };
     let (kind, rough) = match p.kind.as_str() {
         "skin" => (20., 0.58),
         "eye" => (21., 0.26),
@@ -672,11 +697,8 @@ mod tests {
         assert_eq!(skin.0, rgb(0xffffff));
         assert_eq!(skin.1, [0.58, 0., 0., 20.]);
 
-        let hair = fabric(&part("hair", "hair-ponytail01.png"), 8);
-        let expected_hair = rgb(0x342326);
-        for c in 0..3 {
-            assert!((hair.0[c] - (expected_hair[c] * 0.76 + 0.24)).abs() < 1e-6);
-        }
+        let hair = fabric(&part("hair", "strands"), 8);
+        assert_eq!(hair.0, hair_tint(8));
         assert_eq!(hair.1, [0.55, 0., 0., 22.]);
     }
 
