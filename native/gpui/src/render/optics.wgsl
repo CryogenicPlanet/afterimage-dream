@@ -316,7 +316,7 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,haloed:vec3f,o:vec2f,radial:f32,
 
     // 1. Edge-only lateral chromatic dispersion (0 px on-axis, growing smoothly
     // to a few pixels at the extreme frame corners) plus dream-crossing smear.
-    let fringe=max(min(amount,2.6),min(1.45*dreaming(),2.8));
+    let fringe=max(min(amount,2.6),min(1.15*dreaming(),2.8));
     if fringe>0. || edge!=0. {
         let rad_px=q*inverseSqrt(max(1e-8,dot(q,q)));
         let tan_px=vec2f(-rad_px.y,rad_px.x);
