@@ -32,19 +32,20 @@ fn fire_ign(frag_xy: vec2f, frame: f32) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }
 
-// Physically-motivated Planckian combustion colour in linear HDR.
-// Maps 0..1 across ~950 K (deep cherry ember) to ~3500 K (white-hot core).
+// Physically-motivated Planckian combustion colour in linear HDR calibrated for
+// Borrowed Sleep's night film response (steepen + AgX shoulder) so the flame
+// shows deep orange tongues, yellow body, and near-white only in thin hot veins.
 fn fire_blackbody(temp: f32) -> vec3f {
     let t = saturate(temp);
-    let c0 = vec3f(0.52, 0.012, 0.0005);
-    let c1 = vec3f(2.65, 0.175, 0.003);
-    let c2 = vec3f(6.60, 1.32, 0.052);
-    let c3 = vec3f(11.6, 4.95, 0.78);
-    let c4 = vec3f(16.8, 12.2, 5.60);
-    var c = mix(c0, c1, smoothstep(0.0, 0.25, t));
-    c = mix(c, c2, smoothstep(0.21, 0.54, t));
-    c = mix(c, c3, smoothstep(0.49, 0.80, t));
-    c = mix(c, c4, smoothstep(0.76, 1.00, t));
+    let c0 = vec3f(0.24, 0.006, 0.0002);
+    let c1 = vec3f(1.04, 0.088, 0.0020);
+    let c2 = vec3f(2.08, 0.47, 0.017);
+    let c3 = vec3f(3.15, 1.36, 0.13);
+    let c4 = vec3f(4.45, 2.80, 0.92);
+    var c = mix(c0, c1, smoothstep(0.0, 0.28, t));
+    c = mix(c, c2, smoothstep(0.24, 0.58, t));
+    c = mix(c, c3, smoothstep(0.54, 0.84, t));
+    c = mix(c, c4, smoothstep(0.80, 1.00, t));
     return c;
 }
 
@@ -81,7 +82,7 @@ fn march_flame_ex(
     }
 
     // Clip analytically against the tight horizontal cylinder holding the flame.
-    let rad = 0.77;
+    let rad = 0.70;
     let a = dot(ray.xz, ray.xz);
     var t0 = 0.;
     var t1 = box_span;
@@ -108,10 +109,10 @@ fn march_flame_ex(
     let jitter = fire_ign(frag_xy, frame);
     let time = clock * 1.24;
 
-    // Room draft + unsteady buoyant lean that whips flames across neighbouring cells.
+    // Room draft + unsteady buoyant lean aligned with the rising smoke column.
     let gust = vec2f(
-        0.22 * sin(time * 1.95 + world_front.z * 0.82) + 0.11 * sin(time * 4.6 + world_front.x * 1.5),
-        0.18 * cos(time * 1.55 + world_front.x * 0.82) + 0.09 * cos(time * 3.9 - world_front.z * 1.4),
+        -0.14 + 0.20 * sin(time * 1.95 + world_front.z * 0.82) + 0.10 * sin(time * 4.6 + world_front.x * 1.5),
+        -0.18 + 0.16 * cos(time * 1.55 + world_front.x * 0.82) + 0.08 * cos(time * 3.9 - world_front.z * 1.4),
     );
     let soot_light = room_lamp * 0.12 + vec3f(0.012, 0.011, 0.015) * (0.25 + 0.75 * ambient);
 
@@ -121,91 +122,102 @@ fn march_flame_ex(
         let t = t0 + (f32(i) + jitter) * stride;
         let p = front + ray * t;
         let y = p.y;
-        let v_fade = smoothstep(0.0, 0.042, y) * (1. - smoothstep(1.26, 1.66, y));
+        // Soft wispy lift off the carpet pile (no hard white cut-out edge on the floor).
+        let v_fade = smoothstep(0.0, 0.10, y) * (1. - smoothstep(1.20, 1.66, y));
         if v_fade < 0.003 {
             continue;
         }
-        let h = clamp(y / 1.56, 0., 1.);
-        let q = p.xz - gust * (0.22 * h + 0.36 * h * h);
-        let taper = mix(0.74, 0.30, pow(h, 0.85));
+        let h = clamp(y / 1.54, 0., 1.);
+        let q = p.xz - gust * (0.20 * h + 0.34 * h * h);
+        let taper = mix(0.66, 0.25, pow(max(h, 1e-4), 0.80));
         let q_len = length(q);
         // Reject samples outside the tapered flame cone before touching 3D noise.
-        if q_len > taper + 0.24 {
+        if q_len > taper + 0.18 {
             continue;
         }
 
         // World-space vertically stretched 2-octave rotated curl fuses neighbouring
-        // cells into thin licking sheets at half the ALU cost.
+        // cells into distinct licking tongues with real dark gaps between them.
         let wp = world_front + world_ray * (t * local_to_world);
-        let c0 = vec3f(wp.x * 3.4, wp.y * 1.65 - time * 3.45, wp.z * 3.4);
+        let c0 = vec3f(wp.x * 3.8, wp.y * 1.50 - time * 3.45, wp.z * 3.8);
         let n0 = ember_noise(c0);
         let ang = n0 * 6.283185;
-        let warp = vec2f(cos(ang), sin(ang)) * (0.16 + 0.28 * h);
+        let warp = vec2f(cos(ang), sin(ang)) * (0.15 + 0.26 * h);
 
-        let c1 = FIRE_ROT * vec3f(wp.x * 7.2, wp.y * 3.1 - time * 5.7, wp.z * 7.2)
+        let c1 = FIRE_ROT * vec3f(wp.x * 7.8, wp.y * 3.0 - time * 5.7, wp.z * 7.8)
             + vec3f(warp.x * 1.9, (n0 - 0.5) * 1.4, warp.y * 1.9);
         let n1 = ember_noise(c1);
 
         // Sharp folded flame ribbons (reaction sheet peaks along zero-crossings).
         let ridge0 = 1. - abs(2. * n0 - 1.);
         let ridge1 = 1. - abs(2. * n1 - 1.);
-        let silk = 0.68 * ridge1 * ridge1 + 0.32 * ridge0 * ridge0;
+        let silk = 0.72 * ridge1 * ridge1 + 0.28 * ridge0 * ridge0;
 
-        // Heavily noise-broken radial footprint so the carpet root is jagged
-        // ribbons rather than a row of smooth circular bulbs.
-        let radial = length(q + warp * 0.92 + vec2f(n1 - 0.5, n0 - 0.5) * 0.14);
-        let env = 1. - smoothstep(0.05, taper, radial);
+        // Carve genuine gaps between flame tongues all the way down to the carpet
+        // so charred black wool and glowing ember rims show through the base.
+        let tongue_gap = smoothstep(0.24, 0.66, 0.54 * n0 + 0.46 * n1);
+        let radial = length(q + warp * 0.84 + vec2f(n1 - 0.5, n0 - 0.5) * 0.13);
+        let env = 1. - smoothstep(0.04, taper, radial);
 
-        // Jagged licking base + thin rising sheets + detached torn-off tips.
-        let base_break = smoothstep(0.24, 0.72, 0.48 * n0 + 0.32 * n1 + 0.26 * ridge1);
-        let root_ribbon = (1. - smoothstep(0.03, 0.25, h)) * env * base_break;
-        let main_sheet = (0.34 * n1 + 0.58 * silk + 0.20 * n0) * env * (1.16 - 0.94 * h);
-        let torn_tip = smoothstep(0.54, 0.80, 0.48 * n1 + 0.36 * n0 + 0.38 * silk - 0.42 * radial)
-            * smoothstep(0.28, 0.56, h)
+        // Thin broken pile-level ignition + tall folded orange-yellow tongues + torn tips.
+        let root_ribbon = (1. - smoothstep(0.02, 0.24, h))
+            * env
+            * smoothstep(0.28, 0.70, 0.50 * n0 + 0.50 * ridge1)
+            * tongue_gap;
+        let main_sheet = (0.30 * n1 + 0.64 * silk + 0.20 * n0)
+            * env
+            * (1.18 - 0.94 * h)
+            * (0.32 + 0.68 * tongue_gap);
+        let torn_tip = smoothstep(0.50, 0.78, 0.50 * n1 + 0.34 * n0 + 0.40 * silk - 0.42 * radial)
+            * smoothstep(0.26, 0.56, h)
             * (1. - smoothstep(0.72, 0.98, h));
 
-        let fuel = max(root_ribbon * 0.86 + main_sheet, torn_tip * 0.90) - 0.23;
-        let flame_mask = smoothstep(0.01, 0.25, fuel) * v_fade;
+        let fuel = max(root_ribbon * 0.80 + main_sheet, torn_tip * 0.92) - 0.23;
+        let flame_mask = smoothstep(0.01, 0.24, fuel) * v_fade;
 
-        // Temperature: white-hot only in dense interior sheet roots (never pinpoints
-        // on weak dying edge embers), rich orange-gold tongues, deep crimson tips.
-        let root_hot = (1. - smoothstep(0.02, 0.23, h))
-            * smoothstep(0.32, 0.84, silk)
-            * smoothstep(0.12, 0.38, fuel)
+        // Temperature: thin blue-orange pyrolysis at the pile, deep orange tongues,
+        // yellow body, and near-white ONLY along thin folded hot sheets above the root.
+        let hot_vein = pow(max(silk, 1e-4), 3.2)
+            * smoothstep(0.11, 0.24, h)
+            * (1. - smoothstep(0.36, 0.58, h))
+            * smoothstep(0.20, 0.48, fuel)
             * env;
+        let base_cool = smoothstep(0.0, 0.16, h);
         let temp = saturate(
-            0.24
-                + fuel * 0.82
-                + 0.36 * root_hot
-                + 0.26 * silk * (1. - 0.55 * h)
-                - 0.46 * h
+            0.14
+                + fuel * 0.66 * (0.72 + 0.28 * base_cool)
+                + 0.44 * hot_vein
+                + 0.16 * silk * (1. - 0.52 * h)
+                - 0.44 * h
         );
 
-        // Faint blue lean-fuel pyrolysis lip hugging the lowest carpet edge.
-        let blue_lip = (1. - smoothstep(0.012, 0.08, y))
-            * smoothstep(0.02, 0.18, fuel)
-            * (1. - smoothstep(0.32, 0.62, temp));
+        // Clean cerulean-blue pyrolysis lip at the lowest carpet pile: mix (never add
+        // onto orange) so blue + orange stays blue-orange with zero purple cast.
+        let blue_lip = (1. - smoothstep(0.015, 0.13, y))
+            * smoothstep(0.01, 0.16, fuel)
+            * (1. - smoothstep(0.28, 0.58, temp));
 
         // Wispy black carbon soot detaching off the cooling upper tips.
-        let soot_mask = smoothstep(0.40, 0.82, h)
-            * (1. - smoothstep(0.06, mix(0.66, 0.42, h), radial))
-            * smoothstep(0.34, 0.72, 0.50 * n0 + 0.50 * n1)
-            * (1. - smoothstep(0.06, 0.28, flame_mask))
-            * (1. - smoothstep(1.34, 1.66, y));
+        let soot_mask = smoothstep(0.42, 0.84, h)
+            * (1. - smoothstep(0.05, mix(0.56, 0.36, h), radial))
+            * smoothstep(0.36, 0.74, 0.50 * n0 + 0.50 * n1)
+            * (1. - smoothstep(0.05, 0.24, flame_mask))
+            * (1. - smoothstep(1.30, 1.66, y));
 
-        // Translucent glowing gas: thin enough for inner hot sheets to shine through.
-        let flame_sigma = flame_mask * (4.1 + 4.8 * silk);
-        let soot_sigma = soot_mask * 4.4;
+        // Translucent layered gas: rich luminous tongues with open gaps at the pile.
+        let base_thin = mix(0.48, 1.0, smoothstep(0.0, 0.18, y));
+        let flame_sigma = flame_mask * (2.85 + 3.85 * silk) * base_thin;
+        let soot_sigma = soot_mask * 3.8;
         let sigma = flame_sigma + soot_sigma;
         if sigma <= 0.004 {
             continue;
         }
 
         let op = 1. - exp(-sigma * stride);
-        let emit = fire_blackbody(temp) * (0.72 + 0.62 * silk)
-            + vec3f(0.06, 0.22, 1.45) * blue_lip;
-        let under_glow = vec3f(0.85, 0.14, 0.012) * (1. - smoothstep(0.38, 0.92, h)) * (0.30 + 0.70 * n1);
-        let soot_col = vec3f(0.010, 0.009, 0.011) + soot_light * (0.38 + 0.62 * n1) + under_glow * 0.28;
+        let bb = fire_blackbody(temp) * (0.68 + 0.46 * silk);
+        let emit = mix(bb, vec3f(0.07, 0.44, 1.50), blue_lip * 0.64);
+        let under_glow = vec3f(0.52, 0.09, 0.008) * (1. - smoothstep(0.38, 0.92, h)) * (0.30 + 0.70 * n1);
+        let soot_col = vec3f(0.008, 0.007, 0.009) + soot_light * (0.34 + 0.66 * n1) + under_glow * 0.24;
         let col = (flame_sigma * emit + soot_sigma * soot_col) / sigma;
 
         intensity += through * op * col;
