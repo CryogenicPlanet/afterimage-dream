@@ -218,8 +218,14 @@ impl Game {
             return self.people[i].notice.glance.map(|p| xz(p, 1.4));
         }
         let now = self.time();
-        let player = xz(self.camera.p, self.camera.eye);
         let a = &self.people[i];
+        if a.notice.startled(now).is_some()
+            || a.reaction
+                .is_some_and(|r| r.live || r.threat > 0. || r.loud || r.witnessed)
+        {
+            return None;
+        }
+        let player = xz(self.camera.p, self.camera.eye);
         let mut r = a.regard;
         let gap = self.camera.p - a.pos;
         let d = gap.length().max(0.01);

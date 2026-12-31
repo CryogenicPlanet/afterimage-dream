@@ -730,7 +730,8 @@ impl Cover {
     fn above(room: &Hotel, owner: SurfaceOwner, face: Solid, height: f32) -> Self {
         let mut c = Self {
             rows: vec![[0; 128]; 12],
-            floor: face.top() + 0.003,
+            // A foot covers paper, petals and crumbs.
+            floor: face.top() + 0.012,
             density: 12. / height,
             origin: face.center.xz() - face.size.xz() * 0.5,
             inv: 128. / face.size.xz().max(Vec2::splat(0.001)),

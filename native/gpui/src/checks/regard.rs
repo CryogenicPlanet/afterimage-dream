@@ -411,7 +411,8 @@ fn regard_ignores_player_across_walls_and_floors_and_drops_removed_targets() {
     advance(&mut g, 4.2);
     assert!(g.world.thrown.is_none(), "thrown stayed set forever");
 
-    // Undoing a dragon releases guests' dread instead of reacting to empty air.
+    // Removing a dragon lets guests calm down staggered over 5..15 s rather than staying
+    // shocked forever or snapping straight back to casual idle in empty air.
     let mut g = scene(1737324);
     g.automatic = false;
     edit(&mut g, "create('dragon',0,1.5)");
@@ -421,7 +422,12 @@ fn regard_ignores_player_across_walls_and_floors_and_drops_removed_targets() {
         .collect();
     assert!(!dreaded.is_empty());
     g.replay_edit(false, false).unwrap();
-    advance(&mut g, 1.0);
+    advance(&mut g, 2.0);
+    assert!(
+        dreaded.iter().any(|&i| g.people[i].reaction.is_some()),
+        "guests snapped calm immediately instead of calming over 5..15 s"
+    );
+    advance(&mut g, 14.5);
     for i in dreaded {
         assert!(
             g.people[i].notice.shock.is_none(),

@@ -191,6 +191,24 @@ fn guests_back_away_from_the_water_and_keep_their_eyes_on_it() {
 }
 
 #[test]
+fn passers_by_stop_to_look_at_her() {
+    let mut g = scene(SEED);
+    let who = bystander(&mut g, 2.9, -7.);
+    edit(&mut g, "waterFigure()");
+    advance(&mut g, GATHERED);
+    let site = g.liquid.as_ref().unwrap().site;
+    let site = vec2(site.x, site.z);
+    // Straight through her, if nobody minded.
+    let goal = g.nav.nearest(site + (site - g.people[who].pos) * 0.5);
+    assert!(g.go(who, goal, "Crossing the room", 20.));
+    advance(&mut g, 8.);
+    let p = &g.people[who];
+    let gap = p.pos.distance(site);
+    assert!((2.5..5.).contains(&gap), "stopped {gap} m from her");
+    assert!(p.route.is_empty() && heading(p.yaw).dot((site - p.pos) / gap) > 0.9);
+}
+
+#[test]
 fn the_bride_and_her_double_hold_hands_and_part() {
     let mut g = scene(SEED);
     edit(&mut g, "waterFigure('Mira')");

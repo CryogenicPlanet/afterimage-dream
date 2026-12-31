@@ -428,14 +428,19 @@ fn emit_lantern_rain(
     town: &Vista,
 ) {
     const REACH: f32 = 46.;
+    /// However many lanterns stand in reach, they share this many drops.
+    const MOST: f32 = 11_000.;
     let half = vec3(2.9, 2.35, 2.9);
+    let near = |lamp: Vec3| (1. - lamp.distance(eye) / REACH).max(0.);
+    let sum: f32 = town.lanterns().iter().map(|l| near(l.0)).sum();
+    let each = (340. * shower.density).min(MOST / sum.max(1.));
     for (id, &(lamp, color)) in town.lanterns().iter().enumerate() {
         let away = lamp.distance(eye);
         if away > REACH {
             continue;
         }
         // Fewer and wider strands further off, where one is under a pixel.
-        let count = 340. * shower.density * (1. - away / REACH);
+        let count = each * near(lamp);
         let glow = Vec3::from_slice(&rgb(color)).powf(2.2);
         let centre = lamp - Vec3::Y * 0.1;
         for i in 0..count as usize {

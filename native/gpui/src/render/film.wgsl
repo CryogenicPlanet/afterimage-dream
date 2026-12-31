@@ -2,7 +2,9 @@
 // All optical effects are in linear scene colour and stay behind the GPUI.
 @group(0) @binding(0) var hdr:texture_2d<f32>;
 @group(0) @binding(1) var bilinear:sampler;
-struct Print { exposure: vec4f, optics: vec4f, stock: vec4f }
+// `finish.x` is the finish as a whole, 0 or 1: the night grade, bloom and colour
+// fringes. Without it the picture is only exposed and printed.
+struct Print { exposure: vec4f, optics: vec4f, stock: vec4f, finish: vec4f }
 @group(0) @binding(2) var<uniform> settings:Print;
 @group(0) @binding(9) var spikes:texture_2d<f32>;
 @group(0) @binding(3) var<uniform> camera:Frame;
@@ -419,6 +421,34 @@ fn finish_tone(x:vec3f,sat:f32)->vec3f {
     let tint=select(vec3f(.0,.00074,.0023),vec3f(.0,.00074,.0023)*(1.-.85*camera.air.x),camera.air.x>0.);
     return mix(vec3f(lx),x,sat)+tint*toe;
 }
+// How far the finish goes. Slight at the reception, more in every dream below it
+// and while the Architect rewrites the room.
+fn dreaming()->f32 {
+    return settings.finish.x*(1.+.40*min(camera.scene.x,3.)+.55*min(camera.flux.x,1.));
+}
+// A night print. What the lamps don't reach sinks into velvet and turns towards
+// indigo, stone and plaster go with it, lamplight goes to amber, wine red stays
+// wine red and green goes to emerald. Faces and flames keep their brightness.
+fn nocturne(x:vec3f,amount:f32,face:f32)->vec3f {
+    let y=luma(x);
+    let peak=max(max(x.r,max(x.g,x.b)),1e-4);
+    // Skin has two parts of red to one of blue. Velvet and carpet have far more.
+    let wine=smoothstep(.50,.86,(x.r-max(x.g,x.b))/peak);
+    let warm=smoothstep(.22,.50,(x.r-x.b)/peak)*(1.-.8*wine);
+    // Skin holds its light, faces most of all, the way a colourist opens them up.
+    let sunk=x*pow(clamp(y,.022,.34)/.34,mix(mix(.56,.12,warm),.04,face)*amount);
+    let shade=1.-smoothstep(.01,.30,y);
+    let lit=smoothstep(.12,.55,y);
+    let cool=mix(vec3f(.90,.86,1.62),vec3f(.98,.90,1.30),warm);
+    let dye=mix(mix(vec3f(1.),cool,shade),vec3f(1.05,.995,.89),lit);
+    let tinted=sunk*mix(vec3f(1.),dye/luma(dye),amount);
+    let grey=luma(tinted);
+    let leaf=smoothstep(.10,.55,(x.g-max(x.r,x.b))/peak);
+    let rich=mix(vec3f(grey),tinted,1.+amount*(.30-.14*max(lit,warm*(1.-shade*shade))));
+    return max(vec3f(0.),rich
+        *mix(vec3f(1.),vec3f(1.10,.74,1.16),wine*amount)
+        *mix(vec3f(1.),vec3f(.60,.80,1.08),leaf*amount));
+}
 fn print_film(c:vec3f)->vec3f {
     let t=max(vec3f(0.),c-.0023);
     return finish_tone(deepen(t*(1.12*t+.137)/(t*(1.055*t+.604)+.125)),1.028);
@@ -663,6 +693,11 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         x=print_film_ultra(graded);
     } else {
         x=print_film(graded);
+    }
+    if settings.finish.x>0. {
+        // A place that is nearly black already keeps its floor.
+        let night=settings.finish.x*(1.-.75*camera.air.x)*(1.-.5*smoothstep(4.6,6.4,-reading.x));
+        x=nocturne(x,night,face)*(1.-night*.42*smoothstep(.10,.50,radial));
     }
     if settings.stock.x>0. {
         let a=tap(uv+d*vec2f(.57,.57));let b=tap(uv+d*vec2f(-.57,.57));

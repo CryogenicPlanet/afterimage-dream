@@ -111,13 +111,16 @@ impl Game {
     /// receiver are allowed to be endpoints, but a closed door or portal plane
     /// shields anything physically behind it.
     fn pressure_path(&self, a: Vec3, b: Vec3) -> bool {
-        self.pressure_to(a, b, None)
+        self.pressure_to(a, b, None, false)
     }
+    /// A `directed` push stops at a table. A pressure wave goes over and under
+    /// it, and through the flowers.
     pub(crate) fn pressure_to(
         &self,
         a: Vec3,
         b: Vec3,
         receiver: Option<(crate::geometry::Shape, usize)>,
+        directed: bool,
     ) -> bool {
         if !self.nav.direct(a, b)
             || crate::portal::nearest(&self.mood.environment.portals, a, b, 0., 0.).is_some()
@@ -131,7 +134,10 @@ impl Game {
         let u = (b - a) / len;
         let from = a + u * 0.018;
         self.hotel
-            .surface_except(from, u, len - 0.036, receiver)
+            .surface_where(from, u, len - 0.036, |_, draw| {
+                let table = matches!(draw.0, crate::geometry::Shape::Recipe("table", ..));
+                receiver != Some(draw) && (directed || !table)
+            })
             .is_none()
             && self.fleet.surface_hit(from, u, len - 0.036).is_none()
     }

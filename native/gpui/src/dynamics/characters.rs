@@ -206,7 +206,8 @@ fn build_proxy(id: usize, p: &Person, has_runner: bool, now: f32, teleport: bool
         // Standing/walking/seated cast: flat-bottomed shoe/ankle base shifted
         // forward (+Z) to enclose both heels and toes cleanly at floor level.
         let broad = model % 2 == 1;
-        let split = support_lift + 0.30;
+        // As high as the tallest boot.
+        let split = support_lift + 0.34;
         let top = (support_lift + h - 0.44 * seated - duck).max(split + 0.25);
         let r0 = if broad { 0.30 } else { 0.26 };
         let r1 = if broad { 0.23 } else { 0.21 };

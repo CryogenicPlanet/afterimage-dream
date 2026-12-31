@@ -2148,6 +2148,8 @@ pub struct Renderer {
     reflections: u8,
     shadows: u8,
     aperture_subframe: bool,
+    /// Leave out the finish: night grade, bloom, colour fringes and grain.
+    pub raw: bool,
     // The display drops ticks it cannot afford. Captures replay them all.
     live: bool,
     water: Option<fluid::Fluid>,
@@ -2575,7 +2577,7 @@ impl Renderer {
             Use::STORAGE,
             VEIL + 16 * tulle::POINTS as u64,
         );
-        let exposure = storage(&d, "Exposure", Use::UNIFORM, 48);
+        let exposure = storage(&d, "Exposure", Use::UNIFORM, 64);
         let sampler = d.create_sampler(&gpu::SamplerDescriptor {
             address_mode_u: gpu::AddressMode::Repeat,
             address_mode_v: gpu::AddressMode::Repeat,
@@ -2775,6 +2777,7 @@ impl Renderer {
             reflections,
             shadows,
             aperture_subframe: false,
+            raw: false,
             live: false,
             water: None,
             probe: None,
@@ -3253,9 +3256,19 @@ impl Renderer {
         let past = trail.past.unwrap_or(current);
         // An ordinary night is photographed plainly. A dive or a hunt lets the
         // colours split; mounting a camera lens stays purely optical.
-        let Lens { prism, stars, .. } = v.environment.lens;
+        let lens = if self.raw {
+            Lens {
+                bloom: 0.,
+                grain: 0.,
+                ..Lens::default()
+            }
+        } else {
+            v.environment.lens
+        };
+        let Lens { prism, stars, .. } = lens;
         let unreal = ((v.tension - 0.5) * 0.9).max(v.transition).clamp(0., 1.);
-        let (prism, stars) = (prism.max(unreal), stars.max(0.8 * unreal));
+        let split = if self.raw { 0. } else { unreal };
+        let (prism, stars) = (prism.max(split), stars.max(0.8 * split));
         let elapsed = (v.flux.state[2] - t.read_at).clamp(0., 0.25);
         t.read_at = v.flux.state[2];
         let reading = step.fresh.max(1. - (-2.6 * elapsed).exp());
@@ -3466,12 +3479,12 @@ impl Renderer {
                 },
                 v.tension,
                 v.lens_focus,
-                v.environment.lens.grain,
+                lens.grain,
                 prism,
                 stars,
-                v.environment.lens.bloom,
-                v.environment.lens.contrast,
-                v.environment.lens.style as u8 as f32,
+                lens.bloom,
+                lens.contrast,
+                lens.style as u8 as f32,
                 if v.returning { -1. } else { 1. },
                 if self.reflections >= 3 || self.shadows >= 3 {
                     1.
@@ -3479,6 +3492,10 @@ impl Renderer {
                     0.
                 },
                 if self.aperture_subframe { 1. } else { 0. },
+                if self.raw { 0. } else { 1. },
+                0.,
+                0.,
+                0.,
             ]),
         );
         if v.lens_focus <= 0. && (step.fresh >= 1. || self.scene_id != Some(v.scene_id)) {
@@ -5183,7 +5200,7 @@ mod tests {
                 rt_enabled: false,
             },
         );
-        let exposure = storage(&d, "Exposure", Use::UNIFORM, 48);
+        let exposure = storage(&d, "Exposure", Use::UNIFORM, 64);
         let frames =
             std::array::from_fn(|_| storage(&d, "Camera", Use::UNIFORM, size_of::<Frame>() as u64));
         let fields = volume::Fields::new(&d);

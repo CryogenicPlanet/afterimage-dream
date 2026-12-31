@@ -384,6 +384,25 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         let speed=min(length(draught(p)),5.);
         p.y+=.012*speed*(.5+.5*sin(7.*f.eye_time.w+9.*local.x+5.*local.z));
     }
+    // Table napkins and hanging tablecloth skirts lift and ripple in wingbeat gusts.
+    if style==103u && p.y>.72 && p.y<.92 {
+        let push=draught(p);
+        let speed=min(length(push),6.);
+        if speed>.15 {
+            let flutter=smoothstep(.025,.095,abs(local.z));
+            let wave=.5+.5*sin(17.*f.eye_time.w+23.*p.x+19.*p.z);
+            p+=push*(.0022*flutter*wave)+vec3f(0.,.0045*speed*flutter*wave,0.);
+        }
+    }
+    if style==155u && p.y<.74 {
+        let push=draught(p);
+        let speed=min(length(push),6.);
+        if speed>.15 {
+            let hang=saturate((.74-p.y)/.70);
+            let wave=.65+.35*sin(11.*f.eye_time.w+5.*p.x+4.*p.z+6.*p.y);
+            p+=vec3f(push.x,0.,push.z)*(.012*hang*hang*wave);
+        }
+    }
     if style==10u {p.x+=.006*sin(11.*f.eye_time.w+p.y*12.+p.z*3.);}
     if style==7u {
         // The comb follows the skull. The lower folds ride on the torso.

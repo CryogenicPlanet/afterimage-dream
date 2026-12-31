@@ -81,7 +81,7 @@ impl Hold {
         }
     }
     fn apart(&self) -> f32 {
-        let hold = 0.485 - 0.060 * self.near + 0.20 * self.under + 0.13 * self.dip;
+        let hold = 0.545 - 0.045 * self.near + 0.14 * self.under + 0.08 * self.dip;
         APART + (hold - APART) * self.close
     }
 }
@@ -148,6 +148,8 @@ pub(super) struct Arms {
     pub(super) near: f32,
     /// How far the couple have left their marks for the hold.
     pub(super) close: f32,
+    /// His ankles, which her gown goes round.
+    pub(super) shins: [Vec3; 2],
 }
 
 impl Wardrobe {
@@ -201,6 +203,15 @@ impl Wardrobe {
         };
         rig.local[1] = bend(hips, 0., 0.25 * sway);
         rig.local[2..=4].fill(bend(back, lead / 3., 0.25 * sway));
+        // The arm that goes round the other brings its shoulder with it.
+        let round = hold.close * (1. - hold.under);
+        if bride {
+            rig.local[5] *= Quat::from_rotation_y(-0.12 * round);
+        } else {
+            rig.local[15] *= Quat::from_rotation_y(0.38 * round);
+            rig.local[3] *= Quat::from_rotation_y(0.15 * round);
+            rig.local[25] *= Quat::from_rotation_y(-0.15 * round);
+        }
         rig.breathe(breath);
         rig.forward(0, 6);
         rig.forward(15, 16);
@@ -221,7 +232,7 @@ impl Wardrobe {
     pub(super) fn waltz(&self, bride: bool, show: &Performance, own: Mat4) -> (Rig<'_>, Arms) {
         let floor = Floor::new(show);
         let hold = Hold::at(floor.beats);
-        let pair = [true, false].map(|b| self.step(b, &floor, breath(show, b)));
+        let mut pair = [true, false].map(|b| self.step(b, &floor, breath(show, b)));
         let (at, yaw) = floor.stand(bride, floor.beats);
         let place = own * frame(at, yaw).inverse();
         let shoulder = |who: usize, upper: usize| {
@@ -232,13 +243,9 @@ impl Wardrobe {
         let turn = Quat::from_rotation_y(show.yaw);
         let [hers, his] = [shoulder(0, 16), shoulder(1, 6)];
         let crown = pair[0].world[4].transform_point3(pair[0].rest[26] - pair[0].rest[4]);
-        let beside = (hers + his) * 0.5
-            + turn
-                * vec3(
-                    -0.315,
-                    0.035 - 0.10 * hold.dip - 0.10 * (1. - hold.close),
-                    0.02,
-                );
+        // Beside them is as high as her eyes.
+        let beside = ((hers + his) * 0.5).with_y(crown.y)
+            + turn * vec3(-0.29, -0.06 * hold.dip - 0.14 * (1. - hold.close), 0.);
         let over = crown + vec3(0., 0.345, 0.) + turn * vec3(0., 0., 0.11);
         let mut meet = beside.lerp(over, hold.under);
         // Fingers point up and out. While she turns, hers pivot under his.
@@ -290,28 +297,10 @@ impl Wardrobe {
                 meet += short - wrist;
             }
         }
-        let who = usize::from(!bride);
-        let rig = &pair[who];
-        let other = &pair[1 - who];
         let released = hold.under.max(1. - hold.close);
-        // Her left hand rests on his shoulder, his right on her shoulder blade.
-        let blade = pair[0].rest[6];
-        let touch = if bride {
-            let top = other.rest[16];
-            other.world[4].transform_point3(top + vec3(0.012, 0.040, 0.030) - other.rest[4])
-        } else {
-            other.world[4].transform_point3(
-                vec3(0.48 * blade.x, blade.y - 0.105, blade.z - 0.112) - other.rest[4],
-            )
-        };
-        let loose = rig.base.transform_point3(if bride {
-            vec3(0.36, rig.rest[27].y + 0.13, 0.10)
-        } else {
-            vec3(-0.25, rig.rest[27].y + 0.10, 0.17)
-        });
         // Out past her arm on the way, never through it.
         let arc = turn * vec3(0.14, 0., 0.) * (4. * released * (1. - released));
-        let touch = touch.lerp(loose, released) + arc;
+        let blend = |a: Vec3, b: Vec3| a.lerp(b, released).normalize();
         let rest = |finger: Vec3, thumb: Vec3, pole: Vec3, bend: f32| {
             Some(Grasp::Rest {
                 finger,
@@ -320,29 +309,56 @@ impl Wardrobe {
                 bend,
             })
         };
+        // His right hand lies flat below her shoulder blade, as far round her
+        // back as his arm goes.
+        let blade = pair[0].rest[6];
+        let back = vec3(0.96 * blade.x, blade.y - 0.076, blade.z - 0.051) - pair[0].rest[4];
+        let loose = pair[1]
+            .base
+            .transform_point3(vec3(-0.25, pair[1].rest[27].y + 0.10, 0.17));
+        let his_touch = pair[0].world[4]
+            .transform_point3(back)
+            .lerp(loose, released)
+            + arc;
+        let his_hand = rest(
+            blend(vec3(0.62, 0.15, 0.78), vec3(-0.15, -0.9, 0.4)),
+            blend(vec3(-0.12, 1., 0.2), vec3(0.3, 0.3, 1.)),
+            vec3(-1., -0.30, 0.10),
+            0.12,
+        );
+        pair[1].arm(0, Some(his_touch), his_hand, 0., 0.);
+        // Her left lies on that arm, below the shoulder.
+        let [top, elbow] = [16, 17].map(|j| pair[1].world[j].w_axis.truncate());
+        let along = (elbow - top).normalize();
+        let out = (turn * vec3(0.55, 0.85, 0.)).reject_from_normalized(along);
+        let sleeve = top.lerp(elbow, 0.20) + out.normalize() * 0.072;
+        let loose = pair[0]
+            .base
+            .transform_point3(vec3(0.36, pair[0].rest[27].y + 0.13, 0.10));
+        let her_touch = sleeve.lerp(loose, released) + arc;
+        let who = usize::from(!bride);
         let (finger, thumb) = grips[who];
-        let blend = |a: Vec3, b: Vec3| a.lerp(b, released).normalize();
-        let grasps = if bride {
-            [
-                rest(finger, thumb, vec3(-1., -0.75, -0.15), 0.34),
-                rest(
-                    blend(vec3(-0.12, -0.16, 1.), vec3(0.45, -0.85, 0.35)),
-                    blend(vec3(-1., 0.05, -0.1), vec3(-0.2, 0.3, 1.)),
-                    vec3(1., -0.55, -0.1),
-                    0.24,
-                ),
-            ]
+        let (touch, grasps) = if bride {
+            (
+                her_touch,
+                [
+                    rest(finger, thumb, vec3(-1., -0.75, -0.15), 0.34),
+                    rest(
+                        blend(vec3(-0.10, -0.10, 1.), vec3(0.45, -0.85, 0.35)),
+                        blend(vec3(-0.85, 0.50, -0.05), vec3(-0.2, 0.3, 1.)),
+                        vec3(1., -0.55, -0.1),
+                        0.30,
+                    ),
+                ],
+            )
         } else {
-            [
-                rest(
-                    blend(vec3(1., 0.16, -0.10), vec3(-0.15, -0.9, 0.4)),
-                    blend(vec3(0., 1., 0.2), vec3(0.3, 0.3, 1.)),
-                    vec3(-1., -0.30, 0.10),
-                    0.16,
-                ),
-                rest(finger, thumb, vec3(1., -0.65, -0.15), 0.52),
-            ]
+            (
+                his_touch,
+                [his_hand, rest(finger, thumb, vec3(1., -0.65, -0.15), 0.52)],
+            )
         };
+        pair[1].forward(27, 33);
+        let shins = [32, 29].map(|j| place.transform_point3(pair[1].world[j].w_axis.truncate()));
         let gap = palms[who].3;
         let joined = place.transform_point3(meet + gap);
         let touch = place.transform_point3(touch);
@@ -365,6 +381,7 @@ impl Wardrobe {
                 },
                 near: hold.near.max(0.8 * hold.dip),
                 close: hold.close,
+                shins,
             },
         )
     }
@@ -391,7 +408,7 @@ fn tread(floor: &Floor, bride: bool, k: usize, rest: &[Vec3]) -> (Vec3, Quat) {
         } else {
             vec2(0.12 * sign, -0.11 - 0.07 * sign)
         } * hold.dip;
-        let point = at + turned(yaw, vec2(ankle.x * 0.82, ankle.z + ball.z) + brace);
+        let point = at + turned(yaw, vec2(ankle.x * 0.68, ankle.z + ball.z) + brace);
         (point, yaw + 0.10 * sign)
     };
     let (from, yaw) = plant(landed);
@@ -408,4 +425,77 @@ fn tread(floor: &Floor, bride: bool, k: usize, rest: &[Vec3]) -> (Vec3, Quat) {
         xz(point, footing(point) + 0.012 + lift) - facing * ball,
         facing,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::{Gesture, Resources};
+    use crate::wardrobe::{BONES, Motion, satin};
+
+    #[test]
+    fn they_hold_each_other_and_the_gown_stays_outside_his_legs() {
+        let cast = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
+        let [hers, his] = [0, 1].map(|i| &cast.actors()[i].joints);
+        let (mut within, mut inside, mut frames) = (0f32, 0, 0);
+        for tick in 0..1200 {
+            let beats = 3. + tick as f32 * 42. / 1200.;
+            let hold = Hold::at(beats);
+            if hold.under > 0. || hold.close < 1. {
+                continue;
+            }
+            let show = Performance {
+                beat: beats * TAU,
+                clock: beats * 0.7,
+                yaw: 0.4 * beats,
+                ..Default::default()
+            };
+            let [her, him] = [0, 1].map(|i| {
+                let (pos, yaw) = place(&show, i == 0);
+                let m = Motion {
+                    pos,
+                    yaw,
+                    gesture: Gesture::Duet,
+                    ..Default::default()
+                };
+                cast.sample(i, &m, show.clock, show)
+            });
+            // His palm on her back, measured on her.
+            let back = her.bones[4].inverse().transform_point3(him.palms[0]);
+            assert!(
+                back.distance(vec3(0.158, 1.28, -0.028)) < 0.03,
+                "{back} at {beats}"
+            );
+            // Hers on his arm.
+            let [top, elbow] = [16, 17].map(|j| him.bones[j].transform_point3(his[j]));
+            let along = (elbow - top).normalize();
+            let off = (her.palms[1] - top).reject_from_normalized(along).length();
+            let down = (her.palms[1] - top).dot(along);
+            assert!(
+                (0.05..0.09).contains(&off) && (0.02..0.12).contains(&down),
+                "{off} {down}"
+            );
+            // Their other hands meet level with her eyes.
+            let eyes = her.bones[26].transform_point3(hers[26] + vec3(0., 0.04, 0.));
+            let high = her.palms[0].y - eyes.y;
+            assert!(high.abs() < 0.09, "hands {high} above her eyes at {beats}");
+            let gown = her.bones[BONES].inverse();
+            frames += 1;
+            let deep = [29, 32]
+                .map(|j| {
+                    let ankle = him.bones[j].transform_point3(his[j]);
+                    let shin = gown.transform_point3(ankle);
+                    satin::outside(shin, 0.).map_or(0., |out| out.distance(shin))
+                })
+                .into_iter()
+                .fold(0., f32::max);
+            within = within.max(deep);
+            inside += usize::from(deep > 0.02);
+        }
+        println!("{inside} of {frames} frames with a shin in the gown, {within} m at most");
+        assert!(
+            within < 0.05 && inside * 20 < frames,
+            "{inside} of {frames}, {within} m"
+        );
+    }
 }

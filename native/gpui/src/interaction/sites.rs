@@ -451,11 +451,10 @@ impl Game {
                 && supported(d)
                 && !seals_exit(d)
                 && can_leave(self.camera.p, d, true)
-                && self
-                    .people
-                    .iter()
-                    .enumerate()
-                    .all(|(i, a)| !self.set.present[i] || can_leave(a.pos, d, false))
+                && self.people.iter().enumerate().all(|(i, a)| {
+                    !self.set.present[i]
+                        || can_leave(self.party.route_origin(i).unwrap_or(a.pos), d, false)
+                })
         })
     }
 }

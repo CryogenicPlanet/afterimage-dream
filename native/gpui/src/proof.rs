@@ -405,15 +405,18 @@ impl<'a> Still<'a> {
             rule,
         })
     }
-    pub fn quality(mut self, quality: crate::graphics::Preset) -> Self {
+    pub fn quality(mut self, quality: crate::graphics::Preset, raw: bool) -> Self {
         self.graphics = quality.graphics();
+        self.graphics.raw_picture = raw;
         self
     }
     fn renderer(&self, res: &Resources, size: [u32; 2]) -> Result<Renderer> {
         let [w, h] = self.graphics.scaled_size(size);
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Renderer::with_quality(res, &instance, None, w, h, self.graphics.quality_args())
+        let mut r = Renderer::with_quality(res, &instance, None, w, h, self.graphics.quality_args())?;
+        r.raw = self.graphics.raw_picture;
+        Ok(r)
     }
     /// Reproduce the delay until the live rule landed. Occupancy and
     /// sight lines depend on where guests were at the time of the edit.

@@ -168,6 +168,7 @@ impl Display {
         let applied_quality = graphics.quality_args();
         let mut renderer =
             Renderer::with_quality(resources, &instance, native_surface, w, h, applied_quality)?;
+        renderer.raw = graphics.raw_picture;
         renderer.resize(w, h, native_surface)?;
         eprintln!(
             "GPUI presentation via {}",
@@ -198,6 +199,7 @@ impl Display {
     pub fn set_graphics(&mut self, graphics: Graphics) {
         let graphics = graphics.sanitized();
         self.graphics = graphics;
+        self.renderer.raw = graphics.raw_picture;
         let quality = graphics.quality_args();
         if quality != self.applied_quality {
             graphics.apply_to_renderer(&mut self.renderer);

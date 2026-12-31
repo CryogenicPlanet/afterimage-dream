@@ -53,7 +53,7 @@ fn air(v: &View) -> impl Fn(Vec3) -> Vec3 {
         .map(|(m, _)| (m.pos, 1.3 * m.gait * Vec2::from_angle(-m.yaw).perp()))
         .chain(v.wearer.map(|w| (w.eye.xz(), 1.3 * w.velocity)))
         .collect();
-    let wings: Vec<_> = v.venue.dragons.iter().map(|d| xz(d.p, 2.4)).collect();
+    let wings: Vec<_> = v.venue.dragons.clone();
     let (blast, time, rain) = (v.radiance.0, v.time, v.rain);
     let garden = v.depth == Depth::Hotel;
     move |p| {
@@ -67,10 +67,8 @@ fn air(v: &View) -> impl Fn(Vec3) -> Vec3 {
             let near = (-at.distance_squared(p.xz()) / 0.35).exp();
             wind += xz(*speed, 0.) * near;
         }
-        for at in &wings {
-            let away = p - at;
-            let beat = 0.6 + 0.4 * (4.2 * time).sin();
-            wind += away.normalize_or_zero() * 9. * beat / (1. + away.length_squared() / 6.);
+        for dragon in &wings {
+            wind += dragon.wind_at(time, p);
         }
         let away = p - blast.xyz();
         wind + away.normalize_or_zero() * blast.w / (0.4 + away.length_squared())
