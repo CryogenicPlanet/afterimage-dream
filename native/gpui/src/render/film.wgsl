@@ -694,7 +694,8 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         x=print_film(graded);
     }
     if settings.finish.x>0. {
-        let night=settings.finish.x*(1.-.75*camera.air.x);
+        // A place that is nearly black already keeps its floor.
+        let night=settings.finish.x*(1.-.75*camera.air.x)*(1.-.5*smoothstep(4.6,6.4,-reading.x));
         x=nocturne(x,night)*(1.-night*.42*smoothstep(.10,.50,radial));
     }
     if settings.stock.x>0. {
