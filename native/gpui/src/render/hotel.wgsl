@@ -452,10 +452,13 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
     let hair=cloth.params.w==22.;
     if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) {discard;}
     let trip=(v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5);
-    // The normal folds onto an octahedron, y up, for the rays to start from.
-    let n=v.n/(abs(v.n.x)+abs(v.n.y)+abs(v.n.z));
+    return vec4f(trip,folded(v.n));
+}
+// A normal on an octahedron, y up, for the rays to start from.
+fn folded(normal:vec3f)->vec2f {
+    let n=normal/(abs(normal.x)+abs(normal.y)+abs(normal.z));
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
-    return vec4f(trip,select((1.-abs(n.zx))*side,n.xz,n.y>=0.));
+    return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
@@ -881,6 +884,13 @@ fn clipped(p:vec3f)->bool {
 }
 @fragment fn roomDepth(v:Varying){
     if clipped(v.p) {discard;}
+}
+// For the rays: where a surface faces, and how rough it is behind a 9 that
+// tells it from the stride of a person. The floor has a mirror of its own.
+@fragment fn roomGloss(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    let floor=abs(v.p.y)<.016 && abs(v.n.y)>.99;
+    return vec4f(9.+select(clamp(v.params.x,.05,1.),1.,floor),0.,folded(normalize(v.n)));
 }
 @fragment fn coveredPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));

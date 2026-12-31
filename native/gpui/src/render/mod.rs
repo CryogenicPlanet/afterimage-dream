@@ -1537,7 +1537,7 @@ struct LightingResources {
     album: gpu::TextureView,
     fields: [gpu::TextureView; 2],
     sky: gpu::TextureView,
-    untraced: gpu::TextureView,
+    untraced: [gpu::TextureView; 2],
 }
 impl LightingResources {
     fn groups(
@@ -1549,7 +1549,7 @@ impl LightingResources {
         (shadow, ripples, traced): (
             &gpu::TextureView,
             &gpu::TextureView,
-            Option<&gpu::TextureView>,
+            Option<&[gpu::TextureView; 2]>,
         ),
         ultra: bool,
     ) -> [gpu::BindGroup; VIEWS] {
@@ -1561,7 +1561,7 @@ impl LightingResources {
         std::array::from_fn(|view| {
             let frame = &frame[view];
             // Rays start from what the stage camera sees, so only it can use them.
-            let traced = traced.filter(|_| view == STAGE).unwrap_or(&self.untraced);
+            let [light, mirror] = traced.filter(|_| view == STAGE).unwrap_or(&self.untraced);
             group(
                 d,
                 layout,
@@ -1585,7 +1585,8 @@ impl LightingResources {
                     TV(&self.sky),
                     self.river_columns.as_entire_binding(),
                     self.frost.as_entire_binding(),
-                    TV(traced),
+                    TV(light),
+                    TV(mirror),
                 ],
             )
         })
@@ -2482,6 +2483,13 @@ impl Renderer {
         let elapsed = (v.flux.state[2] - t.read_at).clamp(0., 0.25);
         t.read_at = v.flux.state[2];
         let reading = step.fresh.max(1. - (-2.6 * elapsed).exp());
+        // Nobody focuses on one thing while running.
+        let pace = step.travelled / elapsed.max(1e-3);
+        let focus = if self.reflections >= 2 && v.lens_focus <= 0. {
+            1. - ((pace - 2.4) / 1.4).clamp(0., 1.)
+        } else {
+            0.
+        };
         let mut spots = [practicals::Spot::zeroed(); practicals::SPOTS];
         if let Some(tool) =
             practicals::Spot::from_hand(&v, Mat4::from_rotation_translation(grip, eye))
@@ -2491,7 +2499,7 @@ impl Renderer {
         let flags = Frame {
             before: step.before,
             jitter: Vec4::new(0., 0., step.fresh, step.index as f32),
-            mood: Vec4::new(unreal, reading, 0., 0.),
+            mood: Vec4::new(unreal, reading, 0., focus),
             practicals: Default::default(),
             spots,
             contact: Vec4::ZERO,
@@ -3193,6 +3201,13 @@ impl Renderer {
                     ..Default::default()
                 });
                 r.set_bind_group(0, &self.common[pass], &[]);
+                if view.mood.z > 0. {
+                    r.set_bind_group(1, glass, &[]);
+                    r.set_pipeline(&self.pipelines.gloss);
+                    for batch in [&self.room, &self.foreground] {
+                        batch.depth_prepass(&mut r, &self.meshes, &frustum);
+                    }
+                }
                 draw_cast(&mut r, &self.pipelines.skin_stride, false);
                 drop(r);
                 if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {
