@@ -15,6 +15,7 @@ use crate::journey::SCRIPT;
 use crate::{
     data::{JOBS, NAMES},
     game::{Channel, Game, Mode},
+    vigilance::{CHALLENGE, HUNT, WATCH},
 };
 use dream_layers::Depth;
 use gpui::{
@@ -193,7 +194,7 @@ pub(crate) fn hints(text: &str) -> Div {
     }
     row
 }
-const KEYS: [&str; 19] = [
+const KEYS: [&str; 20] = [
     "WASD",
     "Shift",
     "Space",
@@ -212,6 +213,7 @@ const KEYS: [&str; 19] = [
     "R",
     "V",
     "X",
+    "Z",
     "Z / Y",
 ];
 fn centered() -> Div {
@@ -602,6 +604,44 @@ fn ending(g: &Game, [width, height]: [f32; 2], album: &crate::present::Album) ->
         .when(g.save_issue, |p| p.child(save_warning()))
 }
 
+/// The subconscious in words, with their colour and how strongly red closes
+/// in from the edges of the frame.
+fn mood(tension: i32, hunted: bool) -> (&'static str, u32, u32) {
+    match tension {
+        _ if hunted => ("The subconscious is hunting you", 0xffa592, 0xb0),
+        CHALLENGE.. => ("The subconscious is angry", 0xff927d, 0x78),
+        WATCH.. => ("The subconscious is suspicious", 0xffb27d, 0x40),
+        1.. => ("The subconscious is uneasy", GOLD, 0),
+        _ => ("The subconscious is calm", MUTED, 0),
+    }
+}
+/// How close the crowd is to turning. The tick is where pursuit begins.
+fn anger(tension: i32, ink: u32) -> Div {
+    let at = |percent: i32| relative(percent.clamp(0, 100) as f32 / 100.);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .relative()
+                .w(px(180.))
+                .h(px(3.))
+                .bg(rgba(0xfff5df40))
+                .child(div().h_full().w(at(tension)).bg(rgb(ink)))
+                .child(
+                    div()
+                        .absolute()
+                        .left(at(HUNT))
+                        .top(px(-4.))
+                        .w(px(2.))
+                        .h(px(11.))
+                        .bg(rgb(CREAM)),
+                ),
+        )
+        .child(small(format!("{tension}%")).text_color(rgb(ink)))
+}
+
 pub(crate) fn overlay(
     g: &Game,
     [width, height]: [f32; 2],
@@ -624,6 +664,7 @@ pub(crate) fn overlay(
     }
     let secs = (g.r.deadline - g.r.ticks + 29).max(0) / 30;
     let danger = g.hunted();
+    let (feeling, ink, red) = mood(g.r.tension, danger);
     // A reading appears once it has something to say.
     let anxiety = |i: usize| {
         (g.people[i].anxiety > 0).then(|| format!("{} {}%", NAMES[i], g.people[i].anxiety))
@@ -640,13 +681,7 @@ pub(crate) fn overlay(
     } else {
         anxiety(if g.set.depth == Depth::Archive { 2 } else { 0 })
     };
-    let readings = (g.r.tension > 0)
-        .then(|| format!("Dream {}%", g.r.tension))
-        .into_iter()
-        .chain(state)
-        .collect::<Vec<_>>()
-        .join("     ");
-    let alert = if danger || g.mood.fire || g.r.tension >= crate::vigilance::WATCH {
+    let alert = if danger || g.mood.fire || g.r.tension >= WATCH {
         0xff927d
     } else {
         GOLD
@@ -672,15 +707,17 @@ pub(crate) fn overlay(
                 })
                 .child(caption(g.status()).text_color(rgb(alert))),
         )
-        .when(!readings.is_empty(), |s| {
-            s.child(small(readings).text_color(rgb(if alert == GOLD { CREAM } else { alert })))
+        .child(serif(feeling, 18.).text_color(rgb(ink)))
+        .child(anger(g.r.tension, ink))
+        .when_some(state, |s, state| {
+            s.child(small(state).text_color(rgb(if danger { ink } else { CREAM })))
         })
         .when_some(
             g.alarm.as_ref().filter(|(until, _)| *until > g.ui_time()),
             |s, (_, reason)| s.child(caption(reason.replace("   ·   ", ", "))),
         )
         .when_some(g.pressure_hint(), |s, hint| {
-            s.child(small(hint).text_color(rgb(alert)))
+            s.child(hints(hint).justify_start())
         })
         .when(g.save_issue, |s| s.child(save_warning()));
     let objective = glow()
@@ -744,6 +781,20 @@ pub(crate) fn overlay(
     hud = hud.child(edge(180., 120., 0x98).top_0());
     if !chatting {
         hud = hud.child(edge(0., 190., 0xc8).bottom_0());
+    }
+    if red > 0 {
+        let side = |angle| {
+            div().absolute().bg(fade(
+                angle,
+                stop(rgba(0xb0182000 | red), 0.),
+                stop(rgba(0xb0182000), 1.),
+            ))
+        };
+        hud = hud
+            .child(side(180.).top_0().left_0().right_0().h(relative(0.2)))
+            .child(side(0.).bottom_0().left_0().right_0().h(relative(0.2)))
+            .child(side(90.).left_0().top_0().bottom_0().w(relative(0.14)))
+            .child(side(270.).right_0().top_0().bottom_0().w(relative(0.14)));
     }
     hud = hud.child(
         div()
@@ -947,8 +998,10 @@ mod tests {
         ] {
             game.queue_request(request, false).unwrap().unwrap();
         }
+        // Angry enough to be hunted, which fills the most lines.
+        game.raise_alarm(85, 8, "Test");
+        assert!(game.hunted());
         game.alarm = Some((f32::MAX, "+40   ·   37 guests saw it".into()));
-        game.r.tension = 60;
         game.save_issue = true;
         game.speech = "Mira keeps looking at the door. ".repeat(9) + "\nAsk again later.";
         game.until = f32::MAX;

@@ -34,7 +34,7 @@ See [playtest notes](PLAYTEST.md) for experiments, measured results and limits.
 | Escape | Pause or resume. While paused, use ↑ ↓ and Enter or the mouse. R leaves for another extraction, F for In the Frame. |
 | Enter after an ending | Continue with a fresh seed. |
 
-**Dream** measures how much attention the crowd has paid to changes. The second reading belongs to the person in this layer. Someone can trust you while the room turns on you. The first three stories can all be solved without violence.
+The line under the clock says how **the subconscious** feels about you. Its meter fills as the crowd notices changes, and pursuit starts at the tick. Red closes in from the edges as it turns suspicious, angry and then hunts you. A reading beneath it, such as Mira’s, belongs to the person in this layer. Someone can trust you while the room turns on you. The first three stories can all be solved without violence.
 
 Watch nearby guests at 35%. From 55% someone may step into your path and raise a hand. Back off or undo the edit with Z. Walking into them can earn a shove. Forcing your way through again can start a hunt, as can raising pressure to 75%. Hunters try to cut off your retreat. Dodge during the windup, put a wall between you and the crowd and stay out of sight for five dream seconds. Three hits wake you up. A spectacular change in a crowded room can skip the warning.
 
