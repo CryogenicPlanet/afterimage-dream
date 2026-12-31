@@ -32,8 +32,8 @@ const FLAMES: usize = 32;
 const FACETS: u64 = 1 << 22;
 const HELD: f32 = -7.;
 /// Which rays an instance stops. `clear_way` in rays.wgsl uses the second.
-const SEEN: u8 = 1;
-const SHADES: u8 = 2;
+pub(super) const SEEN: u8 = 1;
+pub(super) const SHADES: u8 = 2;
 /// À-trous passes after the temporal one, each reaching twice as far.
 const PASSES: usize = 4;
 
@@ -124,10 +124,21 @@ pub(super) struct Limb {
     joint: usize,
     shape: Mat4,
     tint: Vec3,
+    /// Hidden by a dress, which it must not shade from behind.
+    covered: bool,
 }
 impl Limb {
     pub fn posed(&self, bones: &[Mat4; PALETTE]) -> (Mat4, Vec3) {
         (bones[self.joint] * self.shape, self.tint)
+    }
+    /// The rays that see it. A dress skips what its own wearer has under it.
+    /// Six masks go round, so a dancer still shades the one they hold.
+    pub fn mask(&self, id: usize) -> u8 {
+        if self.covered {
+            4 << (id % 6)
+        } else {
+            SEEN | SHADES
+        }
     }
     /// For cloth to rest on. The ellipsoids sit inside a body so that it does
     /// not shade itself, but a comb stands right on the hair. A whole skirt is
@@ -187,6 +198,8 @@ pub(super) fn limbs(
             }
         }
     }
+    // Only dresses hang from a joint of their own.
+    let dress = mass[BONES].n > 1e-4;
     mass.iter()
         .enumerate()
         .filter(|(_, m)| m.n > 1e-4)
@@ -202,6 +215,7 @@ pub(super) fn limbs(
                     * Mat4::from_mat3(axes)
                     * Mat4::from_scale(half.max(Vec3::splat(0.012))),
                 tint: m.tint / m.n,
+                covered: dress && matches!(joint, 0..=4 | 27..=32 | BONES),
             })
         })
         .collect()
@@ -725,7 +739,7 @@ impl Rays {
         room_key: (u32, u64, u64),
         [room, foreground]: [&Instances; 2],
         meshes: &mut BTreeMap<Shape, Geometry>,
-        people: impl Iterator<Item = (Mat4, Vec3)>,
+        people: impl Iterator<Item = (Mat4, Vec3, u8)>,
         time: f32,
     ) -> bool {
         let changed = self.room != Some(room_key);
@@ -772,13 +786,13 @@ impl Rays {
         placed.clear();
         info.clear();
         let cap = self.caps[1] as usize;
-        for (at, tint) in people {
+        for (at, tint, mask) in people {
             if placed.len() >= cap {
                 break;
             }
             let i = placed.len();
             let meta = [0, colour(tint, 0.), 0, 0];
-            placed.push(instance(&self.ball, at, i, stops(&meta)));
+            placed.push(instance(&self.ball, at, i, mask));
             info.push(meta);
         }
         for (blas, row, meta) in props.iter().chain(&self.turning) {
@@ -1277,6 +1291,40 @@ mod tests {
             .truncate()
             .normalize();
         assert!(long.dot(turn.x_axis).abs() > 0.99);
+    }
+
+    #[test]
+    fn a_dress_is_shaded_by_arms_and_partners_but_not_by_its_own_wearer() {
+        let ball = sphere();
+        let body = |joints: &[usize]| {
+            let (mut vertices, mut indices) = (vec![], vec![]);
+            for &joint in joints {
+                let first = vertices.len() as u16;
+                vertices.extend(ball.vertices.iter().map(|v| SkinVertex {
+                    pos: (Vec3::from(v.position) * 0.1).to_array(),
+                    weights: [1., 0., 0., 0.],
+                    joints: [joint as u8, 0, 0, 0],
+                    ..Zeroable::zeroed()
+                }));
+                indices.extend(ball.indices.iter().map(|&i| first + i as u16));
+            }
+            let n = indices.len() as u32;
+            limbs(&vertices, &indices, &[(0..n, Vec3::ONE)])
+        };
+        // Pelvis, elbow, thigh, and what only a dress has.
+        let bride = body(&[1, 7, 27, BONES]);
+        let groom = body(&[1, 7, 27]);
+        assert_eq!((bride.len(), groom.len()), (4, 3));
+        // As `marked` in rays.wgsl gives them to her cloth.
+        let own = 4u8;
+        for limb in &bride {
+            assert_eq!(limb.mask(0) & !own == 0, limb.joint != 7, "{}", limb.joint);
+        }
+        for limb in &groom {
+            assert_ne!(limb.mask(1) & !own, 0, "his {} is ignored", limb.joint);
+        }
+        // Another dress next to hers shades it too.
+        assert!(bride.iter().all(|l| l.mask(4) & !own != 0));
     }
 
     #[test]
