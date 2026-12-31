@@ -40,9 +40,9 @@ fn lantern_field(v:Varying)->vec3f {
     let p=v.intrinsic;
     if any(abs(p.xz)>vec2f(127.9)) || f.air.x>.99 {return vec3f(0.);}
     let q=vec2u((p.xz+128.)*.25);
-    let tile=(q.y*64u+q.x)*6u;
+    let tile=(q.y*64u+q.x)*7u;
     var sum=vec3f(0.);
-    for(var slot=0u;slot<24u;slot++) {
+    for(var slot=0u;slot<28u;slot++) {
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
@@ -51,7 +51,7 @@ fn lantern_field(v:Varying)->vec3f {
         let reach=saturate(1.-r2/196.);
         if reach<=0. {continue;}
         let power=f32(u32(l.w)>>16u)/255.;
-        sum+=to*(reach*reach*power*power*inverseSqrt(r2)/(.8+r2));
+        sum+=to*(reach*reach*power*power*inverseSqrt(max(r2,1e-6))/(.8+r2));
     }
     return bendDirection(sum,v.intrinsic);
 }
@@ -61,10 +61,10 @@ fn lamp_glints(v:Varying,n:vec3f,eye:vec3f,rough:f32,metal:f32)->vec3f {
     let p=v.intrinsic.xz;
     if any(abs(p)>vec2f(127.9)) || f.air.x>.99 {return vec3f(0.);}
     let q=vec2u((p+128.)*.25);
-    let tile=(q.y*64u+q.x)*6u;
+    let tile=(q.y*64u+q.x)*7u;
     let nv=max(.02,dot(n,eye));
     var sum=0.;
-    for(var slot=0u;slot<24u;slot++) {
+    for(var slot=0u;slot<28u;slot++) {
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
