@@ -162,7 +162,7 @@ enum Finish {
 /// no order, so the first few cover it evenly. `lock` in people.wgsl widens
 /// those that remain by the same rule.
 fn thin(hair: &Range<u32>, distance: f32) -> Range<u32> {
-    let share = (2.2 / distance).clamp(0.22, 1.);
+    let share = (1.8 / distance).powf(1.25).clamp(0.12, 1.);
     let triangles = hair.len() as f32 / 3. * share;
     hair.start..hair.start + 3 * triangles as u32
 }
@@ -3127,8 +3127,13 @@ impl Renderer {
                         r.set_bind_group(1, materials, &[]);
                         let range = match finish {
                             Finish::Frayed => {
-                                let far = view.eye_time.truncate().distance(centers[id]);
-                                thin(range, far / view.screen[2])
+                                let far = view.eye_time.truncate().distance(centers[id])
+                                    / view.screen[2];
+                                // Past this a frayed edge is finer than a pixel.
+                                if soft && far > 4.5 {
+                                    continue;
+                                }
+                                thin(range, far)
                             }
                             _ => range.clone(),
                         };
