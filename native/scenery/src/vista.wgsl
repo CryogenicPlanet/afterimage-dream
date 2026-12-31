@@ -526,7 +526,7 @@ fn treetops(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
 }
 // Light from the whole sky on a slope, as mountain_light sees it.
 fn country_sky(n:vec3f,view:vec3f)->vec3f {
-    let above=overhead()*3.;
+    let above=overhead()*mix(5.4,3.,f.air.x);
     let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
     let turned=saturate(.42-.58*dot(n.xz,flat));
     let back=heavens(normalize(vec3f(-view.x,.10,-view.z)))*turned*(1.-.75*f.air.x);
