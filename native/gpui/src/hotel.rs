@@ -270,6 +270,10 @@ pub const TABLES: [Vec2; 4] = [
 ];
 static REV: AtomicU64 = AtomicU64::new(1);
 
+/// The terrace under the open sky, to the outer edge of its paving: west,
+/// north, east and the wall of the ballroom.
+const DECK: [f32; 4] = [-24., -17., 24., -8.05];
+
 #[derive(Default, Clone)]
 pub struct Hotel {
     pub bounds: Option<[f32; 4]>,
@@ -333,7 +337,7 @@ impl Hotel {
     }
     pub(crate) fn portals_intact(&self) -> bool {
         self.bounds.is_none()
-            && self.uncovered == Some([-23.5, -16.8, 23.5, -8.05])
+            && self.uncovered == Some(DECK)
             && self.walls.is_intact()
             && self.fixtures.all.iter().all(|f| {
                 !matches!(f.kind, "wall" | "ceiling" | "facade")
@@ -343,7 +347,7 @@ impl Hotel {
     pub(super) fn new_with(d: &Dream, w: &Mood, crafts: CraftCache) -> Self {
         let mut h = Self {
             seed: d.seed,
-            uncovered: Some([-23.5, -16.8, 23.5, -8.05]),
+            uncovered: Some(DECK),
             gravity: w.gravity,
             fixtures: Registry::new(&w.fixes),
             walls: breach::Walls::new(&w.breaches),

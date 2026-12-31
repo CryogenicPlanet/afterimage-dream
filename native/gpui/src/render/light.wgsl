@@ -120,7 +120,7 @@ fn skin_gloss(n:vec3f,view:vec3f,to:vec3f,aa_var:f32)->f32 {
     let dry=1.-smoothstep(.05,.22,flesh.oil);
     let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+.15*dry+aa_var,.16,1.));
     let oil=ggx_lobe(ndv,ndl,ndh,clamp(.05+aa_var,.05,1.));
-    return f*((1.02-.25*dry)*broad+flesh.oil*.40*oil);
+    return f*((1.02-.25*dry)*broad+flesh.oil*.60*oil);
 }
 // Microfiber grazing sheen (Estevez & Kulla Charlie-style falloff) for satin,
 // velvet and wool silhouettes.
@@ -167,8 +167,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let reflected=f.fabric.w>0. && p.y>f.fabric.w*.5 && p.y<f.fabric.w+.25 &&
         abs(p.x)<10.4 && abs(p.z-.5)<8.95;
     var ray=traced_light(v.clip);
-    // The rays meet a solid body where a skirt folds back to show its inside.
-    let lining=person && style==23u && dot(v.n,view)<-.05*length(v.n);
+    // The rays meet a solid body where a skirt or an armpit shows its inside.
+    let lining=person && (style==23u || style==25u || style==29u) && dot(v.n,view)<-.05*length(v.n);
     if lining {ray.share=0.;}
     var lamp=vec4f(0.);
     var direction=vec3f(0.);
@@ -610,7 +610,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 rgb+=behind*rim*nook*vec3f(.115,.078,.054);
                 // At a grazing angle even the darkest skin mirrors the room.
                 if ray.share>0. {
-                    rgb+=received(ray.light,reflect_dir)*nook*(occlusion*unshaded(reflect_dir)*(.022+.19*rim));
+                    rgb+=received(ray.light,reflect_dir)*nook*(occlusion*unshaded(reflect_dir)*(.034+.33*rim));
                 }
                 // The lit room behind the viewer, from the side of the face fill.
                 let across=normalize(view+vec3f(-.62,.62,.32));

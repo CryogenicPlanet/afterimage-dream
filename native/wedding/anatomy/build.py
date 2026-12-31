@@ -14,7 +14,7 @@ CAST = [
     (1.70, [0.54, 0.13, 0.33], 0.05, 0.02, 1855, "3542", "green"),
     (1.83, [0.82, 0.10, 0.08], 0.48, 0.08, 1746, "short02", "brown"),
     (1.66, [0.14, 0.78, 0.08], 0.09, 0.01, 1739, "afro01", "brown"),
-    (1.79, [0.28, 0.12, 0.60], 0.06, 0.12, 1733, "short04", "grey"),
+    (1.79, [0.28, 0.12, 0.60], 0.06, 0.12, 1733, "short04", "brown"),
     (1.73, [0.79, 0.06, 0.15], -0.12, 0.02, 1730, "long01", "blue"),
     (1.87, [0.06, 0.88, 0.06], 0.51, 0.04, 1317, "short01", "brown"),
     (1.69, [0.20, 0.08, 0.72], 0.06, 0.36, 1613, "bob01", "brown"),
@@ -109,7 +109,9 @@ def fit_actor(src, dest, mh, number, profile):
     origin[1] = ground
     joints[0] = origin
     fit("eye", "eyes/low-poly", f"eyes/materials/{eyes}_eye.png", 256)
-    brow = f"eyebrows/eyebrow{1 + (number * 7) % 12:03d}"
+    # Some of the set are plucked so thin that they look drawn on.
+    brow = {3: 12, 6: 1, 11: 2}.get(number, 1 + number * 7 % 12)
+    brow = f"eyebrows/eyebrow{brow:03d}"
     fit("brow", brow, brow, 256, alpha=True)
     lashes = "eyelashes/eyelashes0" + ("2" if femme else "1")
     fit("lash", lashes, lashes, 256, alpha=True)

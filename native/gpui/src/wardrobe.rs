@@ -22,6 +22,7 @@ pub(crate) mod run;
 mod seat;
 pub(crate) mod stance;
 mod strike;
+pub mod teeth;
 pub(crate) mod tulle;
 pub(crate) mod waltz;
 pub mod wearer;
@@ -160,6 +161,32 @@ struct Frame<'a> {
     t: f32,
 }
 impl Clip {
+    /// The files hold fifteen poses a second. Lead a smooth curve through them,
+    /// or every limb would change its speed with a jerk at each pose.
+    fn refine(&mut self, values: &[Vec4], out: &mut Vec<Vec4>) {
+        const FINER: usize = 4;
+        let (width, span, from) = (self.bones.len() + 1, self.frames - 1, self.offset);
+        self.offset = out.len();
+        for k in 0..=span * FINER {
+            let t = (k % FINER) as f32 / FINER as f32;
+            for i in 0..width {
+                // Every clip ends where it began.
+                let pose = |ahead: usize| values[from + (k / FINER + ahead) % span * width + i];
+                let b = pose(0);
+                // A rotation and its negative are the same turn.
+                let turn = i + 1 < width;
+                let [a, c, d] = [span - 1, 1, 2]
+                    .map(pose)
+                    .map(|q| if turn && q.dot(b) < 0. { -q } else { q });
+                let curve = b
+                    + (c - a) * (0.5 * t)
+                    + (a * 2. - b * 5. + c * 4. - d) * (0.5 * t * t)
+                    + (b * 3. - a - c * 3. + d) * (0.5 * t * t * t);
+                out.push(if turn { curve.normalize() } else { curve });
+            }
+        }
+        self.frames = span * FINER + 1;
+    }
     fn frame<'a>(&self, values: &'a [Vec4], phase: f32) -> Frame<'a> {
         let span = self.frames - 1;
         let x = phase.rem_euclid(1.) * span as f32;
@@ -507,8 +534,8 @@ pub(crate) fn footing(p: Vec2) -> f32 {
 impl Wardrobe {
     pub fn load(dir: &Path) -> Result<Self> {
         let index: Index = read_json(dir.join("index.json"))?;
-        let clips: Vec<Vec<Clip>> = read_json(dir.join("movement.json"))?;
-        let values: Vec<Vec4> = bytemuck::pod_collect_to_vec(&fs::read(dir.join("movement.bin"))?);
+        let mut clips: Vec<Vec<Clip>> = read_json(dir.join("movement.json"))?;
+        let poses: Vec<Vec4> = bytemuck::pod_collect_to_vec(&fs::read(dir.join("movement.bin"))?);
         ensure!(
             index.version == 1
                 && index.actors.len() >= 16
@@ -550,9 +577,13 @@ impl Wardrobe {
                 ensure!(
                     clip.frames >= 2
                         && clip.bones == clips[0][0].bones
-                        && clip.offset + clip.frames * (clip.bones.len() + 1) <= values.len()
+                        && clip.offset + clip.frames * (clip.bones.len() + 1) <= poses.len()
                 );
             }
+        }
+        let mut values = vec![];
+        for clip in clips.iter_mut().flatten() {
+            clip.refine(&poses, &mut values);
         }
         let channels = clips[0][0]
             .bones

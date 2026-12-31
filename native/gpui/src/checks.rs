@@ -12,6 +12,7 @@ mod liquid;
 mod mechanism;
 mod playtest_break;
 mod plots;
+mod pops;
 mod pressure;
 mod restpose;
 mod servo;

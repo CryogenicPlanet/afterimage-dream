@@ -113,7 +113,8 @@ fn side(f: &Field, g: &mut Grid, out: &mut Vec<Instance>, normal: Vec2, corner: 
                 [sill(floors), sill(0)],
                 0.032,
                 f.spec.facade.unwrap_or(tint),
-                r,
+                // One building: every bay keeps to the first manner of facade().
+                0.19 * r,
             );
             for n in 1..=floors {
                 let y = sill(n);
