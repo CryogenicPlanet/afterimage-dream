@@ -283,19 +283,23 @@ pub(super) fn yielding(body: Mat4, support: f32, feet: [Mat4; 2], shins: [Vec3; 
     base * hem
 }
 
-/// Compute lift from the longer step while keeping the back edge grounded.
+/// Close the gown round both shoes, with its edge on the floor. Heavy satin
+/// opens no further than the step needs.
 pub fn hem(body: Mat4, support: f32, feet: [Mat4; 2]) -> Mat4 {
+    const SLACK: f32 = 0.02;
+    const FULLEST: f32 = 1.65;
     let mut base = body;
     base.w_axis.y = support;
-    let (reach, heel) = shoe_reach(base.inverse(), feet);
-    let travel = (reach - 0.29).clamp(0., 0.46);
-    let drag = (heel - 0.28).clamp(0., 0.34);
-    base * Mat4::from_translation(vec3(0., 0., (travel - drag) * 0.54))
-        * Mat4::from_scale(vec3(
-            1. + (travel + drag) * 0.29,
-            1.,
-            1. + (travel + drag) * 1.91,
-        ))
+    let (front, back) = shoe_reach(base.inverse(), feet);
+    let depth = ((front + back + 2. * SLACK) / (TOE + HEEL)).clamp(1., FULLEST);
+    let shift = 0f32
+        .max(front + SLACK - TOE * depth)
+        .min(HEEL * depth - back - SLACK);
+    let mut hem = Mat4::from_scale(vec3(1. + 0.15 * (depth - 1.), 1., depth));
+    hem.w_axis.z = shift;
+    // Room for a raised heel around the calf, as when she walks.
+    hem.y_axis.z = -0.36 * shift - 0.85 * (back - 0.35).max(0.);
+    base * hem
 }
 #[cfg(test)]
 mod tests {
@@ -329,6 +333,7 @@ mod tests {
             .unwrap();
         // Test the real shoe outline against the draped fabric, including
         // the narrow point where each individual fold turns inward.
+        let mut fullest = 0f32;
         for f in 0..300 {
             let time = f as f32 / 60.;
             let angle = time * 1.2;
@@ -356,6 +361,7 @@ mod tests {
                     ..Default::default()
                 },
             );
+            fullest = fullest.max(pose.bones[BONES].z_axis.length());
             let at = |p: &SkinVertex| -> Vec3 {
                 p.joints
                     .iter()
@@ -392,5 +398,7 @@ mod tests {
                 );
             }
         }
+        println!("Let out to {fullest} of its depth at most");
+        assert!(fullest < 1.7, "it swings out like a bell: {fullest}");
     }
 }
