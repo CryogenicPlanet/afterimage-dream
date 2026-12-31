@@ -964,11 +964,11 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     let plane=on_face(v.p,n);
     let uv=plane*.475;
     let dp=dpdx(v.p);let dq=dpdy(v.p);let du=dpdx(uv);let dv=dpdy(uv);
+    let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
     if clip && (clipped(v.p) || (!CORE_ONLY && style==36u && f.scene.z==3.)) {discard;}
     var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     if !CORE_ONLY {
         let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
-        let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
         if !covered && style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
         if !covered && style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
         let screen_uv=v.clip.xy/f.screen.xy;
@@ -1132,8 +1132,8 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         let cut=textureSampleLevel(signs,tiles,at,0.).r;
         let lean=vec2f(textureSampleLevel(signs,tiles,at+vec2f(o.x,0.),0.).r-textureSampleLevel(signs,tiles,at-vec2f(o.x,0.),0.).r,
             textureSampleLevel(signs,tiles,at-vec2f(0.,o.y),0.).r-textureSampleLevel(signs,tiles,at+vec2f(0.,o.y),0.).r);
-        let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),du*vec2f(.31,9.),dv*vec2f(.31,9.)).r;
-        n=perturb(n,dp,dq,du,dv,vec3f(.5-.5*lean,1.),.8);
+        let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),chart_u*vec2f(.31,9.),chart_v*vec2f(.31,9.)).r;
+        n=perturb(n,dp,dq,chart_u*vec2f(6.,1.),chart_v*vec2f(6.,1.),vec3f(.5-.5*lean,1.),.8);
         var plate=v;
         plate.params=vec4f(mix(.25+.20*brushed,.58,cut),mix(.96,0.,cut),v.params.z,0.);
         return vec4f(radiance(plate,n,mix(base*(.72+.4*brushed),vec3f(.011,.009,.008),cut),false,false),1.);
