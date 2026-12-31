@@ -324,20 +324,39 @@ fn script_cover(uv:vec2f)->f32 {
     let line=(1.-smoothstep(pen-.5*aa,pen+aa,away))*smoothstep(0.,.03,uv.y)*(1.-smoothstep(.97,1.,uv.y));
     return mix(line,.20*(1.-smoothstep(.28,.5,abs(uv.y-.44))),smoothstep(.10,.40,aa));
 }
-// It was pressed in squares. The creases stay in the cloth and run on down the
-// skirt, and the top has moved a little under the plates.
+// Heavy pressed hotel damask tablecloth: fine woven linen threads aligned to
+// the tabletop in XZ and hanging vertically down the draped skirt (seam-free
+// cylindrical-safe triplanar blend so the skirt never smears diagonally), plus
+// one subtle centre cross-fold on the tabletop only (no repeating 42 cm grid).
 fn table_linen(p:vec3f,base:vec3f)->Worn {
-    let stray=.0045*fleck(p*7.).w;
-    let k=(vec3f(p.x,p.z,p.y+.39)+stray)/.42;
-    let line=abs(fract(k)-.5)*.42;
-    let fold=exp(-line*line/.0000075);
-    let broad=exp(-line/.022);
-    // Alternate folds stand up and sink in.
-    let side=select(vec3f(-1.),vec3f(1.),fract(floor(k)*.5)>vec3f(.25));
-    let ripple=fleck(vec3f(p.x*6.+p.z*3.,p.y*2.,p.z*13.-p.x*4.)).w;
-    let height=dot(fold*.00075+broad*.0011,side)+.0021*ripple+.00006*fleck(p*730.).w;
-    let worn=1.-.09*max(fold.x,max(fold.y,fold.z))-.05*fleck(p*3.+8.).w;
-    return Worn(surface_tint(3u,p,vec2f(0.),base)*worn,height,.82,0.);
+    let top=smoothstep(.70,.77,p.y);
+    let r2=max(dot(p.xz,p.xz),1e-6);
+    let rad=sqrt(r2);
+    let w=p.xz*p.xz/r2;
+    let fw=max(length(dpdx(p)),length(dpdy(p)));
+    let fine=1.-smoothstep(.0009,.0034,fw);
+    let mid=1.-smoothstep(.0028,.0115,fw);
+    // Crisp woven linen warp/weft (~3.6 mm damask twill + 1.8 mm thread) and flax slubs.
+    let top_w=(sin(p.x*1750.)*sin(p.z*1750.)+.55*sin(p.x*3400.)*sin(p.z*3400.))*fine;
+    let sk_x=(sin(p.z*1750.)*sin(p.y*1750.)+.55*sin(p.z*3400.)*sin(p.y*3400.))*fine;
+    let sk_z=(sin(p.x*1750.)*sin(p.y*1750.)+.55*sin(p.x*3400.)*sin(p.y*3400.))*fine;
+    let weave_t=mix(sk_x*w.x+sk_z*w.y,top_w,top);
+    let top_slub=(fibres(p.xz*vec2f(175.,36.)+vec2f(1.3,4.7))+fibres(p.xz*vec2f(36.,175.)+vec2f(7.1,2.9))-1.)*mid;
+    let sk_slub_x=(fibres(vec2f(p.z,p.y)*vec2f(175.,36.)+vec2f(2.1,5.3))+fibres(vec2f(p.z,p.y)*vec2f(36.,175.)+vec2f(6.4,1.9))-1.)*mid;
+    let sk_slub_z=(fibres(vec2f(p.x,p.y)*vec2f(175.,36.)+vec2f(4.2,3.1))+fibres(vec2f(p.x,p.y)*vec2f(36.,175.)+vec2f(8.3,2.7))-1.)*mid;
+    let slub=mix(sk_slub_x*w.x+sk_slub_z*w.y,top_slub,top);
+    let drape_var=fleck(p*4.8+vec3f(2.1,0.,5.3)).w;
+    // One faint pressed quarter-fold across the centre of the tabletop only.
+    let stray=.007*fleck(p*6.5).w;
+    let cx=abs(p.x+stray);
+    let cz=abs(p.z+stray);
+    let mask=top*(1.-smoothstep(.48,.82,rad));
+    let fold_x=exp(-cx*cx/.00024)*mask;
+    let fold_z=exp(-cz*cz/.00024)*mask;
+    let ripple=fleck(vec3f(p.x*5.2+p.z*2.7,p.y*2.4,p.z*9.4-p.x*3.6)).w;
+    let height=.00034*(fold_x-fold_z)+.0014*ripple+.000095*weave_t+.00014*slub+.00005*fleck(p*480.).w*fine;
+    let tone=(1.+.032*weave_t+.054*slub+.032*drape_var)*(1.-.016*max(fold_x,fold_z));
+    return Worn(base*tone,height,.84,0.);
 }
 fn grass_tissue(uv:vec2f,base:vec3f)->Tissue {
     let s=abs(2.*uv.x-1.);

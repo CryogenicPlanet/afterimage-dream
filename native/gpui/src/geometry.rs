@@ -655,14 +655,46 @@ impl Mesh {
                 });
             }
             Shape::Plane => s.patch(1, 1, |x, y| (vec3(x - 0.5, 0., 0.5 - y), Vec3::Y)),
-            Shape::Velvet => s.patch(88, 22, |u, v| {
-                let phi = u * 18. * PI + v.sin() * 0.39;
-                let pull = (v - 0.36).abs().powf(1.6);
-                (
-                    vec3((u - 0.5) * (0.38 + 1.45 * pull), v, 0.105 * phi.sin()),
-                    vec3(-0.95 * phi.cos(), 0., 0.37).normalize(),
-                )
-            }),
+            Shape::Velvet => {
+                // Watertight double-sided heavy velvet drapery with closed top,
+                // bottom and vertical hems so viewing from above or below never
+                // reveals an open zigzag edge or black back-face.
+                let fold = |u: f32, v: f32| {
+                    let phi = u * 18. * PI + v.sin() * 0.39;
+                    let pull = (v - 0.36).abs().powf(1.6);
+                    let p = vec3((u - 0.5) * (0.38 + 1.45 * pull), v, 0.105 * phi.sin());
+                    let n = vec3(-0.95 * phi.cos(), 0., 0.37).normalize();
+                    (p, n)
+                };
+                const THICK: f32 = 0.008;
+                // Front face (+normal)
+                s.patch(88, 22, |u, v| {
+                    let (p, n) = fold(u, v);
+                    (p + n * THICK, n)
+                });
+                // Back face (-normal, reversed u for outward winding)
+                s.patch(88, 22, |u, v| {
+                    let (p, n) = fold(1. - u, v);
+                    (p - n * THICK, -n)
+                });
+                // Closed top heading and bottom hem strips
+                s.patch(88, 1, |u, t| {
+                    let (p, n) = fold(u, 1.);
+                    (p + n * ((1. - 2. * t) * THICK), Vec3::Y)
+                });
+                s.patch(88, 1, |u, t| {
+                    let (p, n) = fold(u, 0.);
+                    (p + n * ((2. * t - 1.) * THICK), Vec3::NEG_Y)
+                });
+                // Closed left and right selvedge edges
+                for (u_edge, sign) in [(0., -1.), (1., 1.)] {
+                    s.patch(1, 22, |t, v| {
+                        let (p, n) = fold(u_edge, v);
+                        let off = if sign > 0. { 1. - 2. * t } else { 2. * t - 1. };
+                        (p + n * (off * THICK), Vec3::X * sign)
+                    });
+                }
+            }
             Shape::Flora(kind) => {
                 s.append(&kind.mesh(0), false);
                 for level in 1..dream_scenery::Flora::LEVELS {

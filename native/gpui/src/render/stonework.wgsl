@@ -89,14 +89,17 @@ fn ballroom_floor(p:vec2f,base:vec3f,rough:f32,dx:vec2f,dy:vec2f,aa:f32)->Paving
 
     // Wine left to dry beside the tables. Its rim stains, its middle is tacky.
     let spot=floor(p/1.9);
-    let pour=vec2f(grain(spot+3.7),grain(spot+91.3));
-    let away=(p-(spot+.25+.5*pour)*1.9)*vec2f(1.,.72+.5*pour.y);
-    let puddle=length(away)-(.05+.13*pour.y)+.11*(near.g-.5)+.03*(near.b-.5);
-    let spilt=step(.76,grain(spot+17.9))*smoothstep(3.1,1.6,ring);
-    let wine=spilt*within(puddle,max(aa,.003));
-    let tide=spilt*facade_line(puddle,.004,max(aa,.0015));
-    c*=mix(vec3f(1.),vec3f(.74,.60,.42),.55*wine+.42*tide);
-    r=mix(r,.09,.85*wine);
+    var wine=0.;
+    if ring<3.1 && grain(spot+17.9)>.76 {
+        let pour=vec2f(grain(spot+3.7),grain(spot+91.3));
+        let away=(p-(spot+.25+.5*pour)*1.9)*vec2f(1.,.72+.5*pour.y);
+        let puddle=length(away)-(.05+.13*pour.y)+.11*(near.g-.5)+.03*(near.b-.5);
+        let spilt=smoothstep(3.1,1.6,ring);
+        wine=spilt*within(puddle,max(aa,.003));
+        let tide=spilt*facade_line(puddle,.004,max(aa,.0015));
+        c*=mix(vec3f(1.),vec3f(.74,.60,.42),.55*wine+.42*tide);
+        r=mix(r,.09,.85*wine);
+    }
     let settle=(1.-.8*wine)*(1.-smoothstep(.02,.07,aa));
     let tilt=scratch*(.052+.075*tread)*settle+(leaf-.5)*.0052;
     return Paving(mix(c,vec3f(.42,.235,.085),brass),tilt,r,.86*brass,wine*.55,max(.34*fillet,joint));
@@ -138,6 +141,9 @@ fn terrace_floor(p_in:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32,rain:f32)->Pavin
     let s=textureSampleGrad(surfaces,tiles,uv,0,du,dv);
     var cut=(textureSampleGrad(reliefs,tiles,uv,0,du,dv).xy-.5)*flip;
     cut=select(cut,cut.yx,swap);
+    // Up close the split face has a finer tooth of its own.
+    let tooth=1.-smoothstep(.0012,.0035,aa);
+    if tooth>0. {cut+=tooth*.7*(textureSampleLevel(reliefs,tiles,p_in*2.3+seed,0,log2(max(1.,aa*3200.))).xy-.5);}
 
     // Rounded, broken arrises. A bite is missing from some of the corners.
     let gap=.0065+.007*soil.b;
@@ -163,13 +169,19 @@ fn terrace_floor(p_in:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32,rain:f32)->Pavin
     // Where three stones meet the gap is wide enough for earth, gravel and
     // moss, which stand nearly as high as the stones.
     let deep=smoothstep(0.,-.020,edge-gap)*(1.-smoothstep(.010,.035,aa));
-    let crumb=mix(.5,.55*fibres(p*61.)+.45*fibres(p*149.),1.-smoothstep(.004,.016,aa));
-    let pebble=smoothstep(.60,.74,fibres(p*37.+soil.bg*3.))*deep;
-    let lush=saturate(growth+.62*deep*smoothstep(.34,.52,soil.b+.25*crumb));
-    var grit=mix(vec3f(.062,.050,.036)*(.45+1.2*crumb),vec3f(.052,.086,.021)*(.35+1.3*crumb),lush);
-    grit=mix(grit,vec3f(.19,.175,.15)*(.5+.8*crumb),pebble*(1.-.7*lush));
     let creep=1.-smoothstep(gap,gap+.012+.045*growth*soil.b,edge);
-    c=mix(c,grit*1.25,max(joint,.72*creep*growth*smoothstep(.45,.62,s.a+.25*creep)));
+    var loose=vec2f(0.);
+    if max(joint,creep)>0. {
+        let crumb=mix(.5,.55*fibres(p*61.)+.45*fibres(p*149.),1.-smoothstep(.004,.016,aa));
+        let lush=saturate(growth+.62*deep*smoothstep(.34,.52,soil.b+.25*crumb));
+        var grit=mix(vec3f(.062,.050,.036)*(.45+1.2*crumb),vec3f(.052,.086,.021)*(.35+1.3*crumb),lush);
+        if deep>0. {
+            let pebble=smoothstep(.60,.74,fibres(p*37.+soil.bg*3.))*deep;
+            grit=mix(grit,vec3f(.19,.175,.15)*(.5+.8*crumb),pebble*(1.-.7*lush));
+            loose=vec2f(fibres(p*61.+7.),fibres(p*61.+19.))-.5;
+        }
+        c=mix(c,grit*1.25,max(joint,.72*creep*growth*smoothstep(.45,.62,s.a+.25*creep)));
+    }
     c*=1.-.38*slump*(1.-joint);
 
     // Water gathers where the ground has sunk, and stands higher in rain.
@@ -179,8 +191,7 @@ fn terrace_floor(p_in:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32,rain:f32)->Pavin
     let film=1.-smoothstep(.306,.362,bed+.035*(s.a-.5));
     let wet=max(damp,rain*.8);
     c*=mix(vec3f(1.),vec3f(.44,.46,.50),wet);
-    let rough=mix(mix(.72+.16*s.a+.08*growth,.40,.75*wet),.07,film);
-    let loose=vec2f(fibres(p*61.+7.),fibres(p*61.+19.))-.5;
+    let rough=mix(mix(.79+.12*s.a+.06*growth,.40,.75*wet),.07,film);
     let tilt=((cut*.62+out*slump*.52+(seed-.5)*.026)*(1.-.5*joint)+.75*deep*loose)*(1.-film);
     return Paving(c,tilt,rough,0.,film,joint*(1.-film)*(1.-.75*deep));
 }
@@ -358,9 +369,14 @@ fn slab_floor(p:vec2f,base:vec3f,rough:f32,setting:f32,dx:vec2f,dy:vec2f,aa:f32)
     return Paving(mix(c,vec3f(.39,.20,.061),brass),tilt,mix(r,.34,brass),.81*brass,0.,max(joint,bezel*setting));
 }
 
-fn paving(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,rain:f32)->Paving {
+fn paving(v:Varying,base:vec3f,du:vec2f,dv:vec2f,rain:f32)->Paving {
     let p=v.p.xz;
-    let aa=max(.5*max(max(abs(dx.x)+abs(dy.x),abs(dx.y)+abs(dy.y)),.0002),.0001);
+    // At a low angle the sampler takes up to sixteen reads along the view, for
+    // stone that the film then blurs. Widen the short side to need four.
+    let a=dot(du,du);let b=dot(dv,dv);let short=max(a,b)/16.;
+    let dx=du*sqrt(max(1.,short/max(a,1.e-12)));
+    let dy=dv*sqrt(max(1.,short/max(b,1.e-12)));
+    let aa=max(.5*max(max(abs(du.x)+abs(dv.x),abs(du.y)+abs(dv.y)),.0002),.0001);
     if f.scene.x==0. && abs(p.x)<24.5 && p.y>-17.5 && p.y<17.5 {
         if p.y<-8. {return terrace_floor(p,base,dx,dy,aa,rain);}
         if p.y>9. {return garage_floor(p,base,dx,dy,aa);}

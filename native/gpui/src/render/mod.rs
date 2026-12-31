@@ -153,6 +153,7 @@ struct CastPart {
     finish: Finish,
     kind: reflections::SkinKind,
     minor: bool,
+    solid_opaque: bool,
 }
 
 /// Where the points of the bride's veil start in the same buffer.
@@ -223,6 +224,12 @@ fn core_finish(style: f32) -> bool {
         && matches!(style as u32, 0..=8 | 10 | 12..=19 | 40..=48 | 50..=59)
 }
 
+fn arch_finish(style: f32) -> bool {
+    style >= 0.
+        && style.fract() == 0.
+        && matches!(style as u32, 0 | 2 | 4 | 5 | 7 | 8 | 10 | 12..=19)
+}
+
 fn core_instance([kind, _, _, style]: [f32; 4], motion: [f32; 4]) -> bool {
     // Sweep and waterwheel motion can replace a finish in building().
     if matches!(motion[3], -1. | -2. | -7.) {
@@ -281,8 +288,14 @@ fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
 enum MeshFinish {
     Fallback,
     Covered,
-    Room { floor: bool },
+    Room {
+        floor: bool,
+        pure_floor: bool,
+        arch: bool,
+    },
     Furnishing,
+    Carpet,
+    Crystal,
     Optical,
 }
 
@@ -290,7 +303,7 @@ impl MeshFinish {
     fn core(self, key: Shape, i: &geometry::Instance) -> bool {
         match self {
             Self::Room { .. } => core_instance(i.params, i.motion),
-            Self::Furnishing => {
+            Self::Furnishing | Self::Carpet | Self::Crystal => {
                 // Flowers inherit a stock finish and only dye it.
                 matches!(key, Shape::Recipe(..) | Shape::Setting(..) | Shape::Flora(_))
                     && i.params == geometry::WHITE.1
@@ -300,13 +313,63 @@ impl MeshFinish {
         }
     }
 
+    fn opaque_tier(self, key: Shape, i: &geometry::Instance) -> DrawTier {
+        if self == Self::Fallback || !covered_instance(i.params) {
+            return DrawTier::Fallback;
+        }
+        if !self.core(key, i) {
+            return DrawTier::Covered;
+        }
+        match self {
+            Self::Carpet => DrawTier::CoreCarpet,
+            Self::Furnishing | Self::Crystal => DrawTier::CoreWall,
+            Self::Room {
+                floor,
+                pure_floor,
+                arch,
+            } => {
+                if i.params[0] >= 0. {
+                    let s = i.params[3];
+                    if s == 1. {
+                        DrawTier::CoreFloor
+                    } else if arch_finish(s) {
+                        DrawTier::CoreArch
+                    } else {
+                        DrawTier::CoreWall
+                    }
+                } else if pure_floor {
+                    DrawTier::CoreFloor
+                } else if floor {
+                    DrawTier::Covered
+                } else if arch {
+                    DrawTier::CoreArch
+                } else {
+                    DrawTier::CoreWall
+                }
+            }
+            _ => DrawTier::Covered,
+        }
+    }
+
     fn alpha(self, key: Shape, i: &geometry::Instance) -> AlphaTier {
         if self == Self::Optical
             && i.params == geometry::WHITE.1
             && !matches!(i.motion[3], -1. | -2. | -7.)
         {
             AlphaTier::Optical
+        } else if self == Self::Crystal && self.core(key, i) {
+            AlphaTier::Crystal
+        } else if self == Self::Carpet {
+            AlphaTier::Full
         } else if self.core(key, i) && !self.floor(i.params) {
+            if matches!(self, Self::Room { .. }) && i.params[0] >= 0. {
+                if i.params[3] == 6. {
+                    return AlphaTier::Shadow;
+                }
+                if i.params[3] == 0. {
+                    return AlphaTier::Pane;
+                }
+            }
             AlphaTier::Core
         } else {
             AlphaTier::Full
@@ -314,7 +377,7 @@ impl MeshFinish {
     }
 
     fn floor(self, params: [f32; 4]) -> bool {
-        instance_may_floor(params, matches!(self, Self::Room { floor: true }))
+        instance_may_floor(params, matches!(self, Self::Room { floor: true, .. }))
     }
 }
 
@@ -324,7 +387,12 @@ impl MeshFinish {
 fn classify_mesh(mesh: &Mesh) -> MeshFinish {
     let mut core = true;
     let mut floor = false;
+    let mut pure_floor = true;
+    let mut arch = true;
     let mut furnishing = true;
+    let mut any_carpet = false;
+    let mut all_carpet_family = true;
+    let mut all_crystal = true;
     let mut optical = true;
     let mut previous = None;
     for tri in mesh.indices.as_chunks::<3>().0 {
@@ -336,20 +404,42 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
         if core {
             core = core_finish(style);
             floor |= style == 1.;
+            pure_floor &= style == 1.;
+            arch &= arch_finish(style);
         }
         optical &= (126.0..=130.0).contains(&style);
         if furnishing {
             furnishing =
                 style >= 100. && a == b && a == c && (previous == Some(a) || stock_finish(*a));
             previous = Some(a);
+            if furnishing {
+                let s = style as u32;
+                any_carpet |= s == 107 || s == 108;
+                all_carpet_family &= s == 102 || s == 107 || s == 108;
+                all_crystal &= s == 122;
+            }
         }
     }
     if core {
-        MeshFinish::Room { floor }
+        MeshFinish::Room {
+            floor,
+            pure_floor,
+            arch,
+        }
     } else if optical {
         MeshFinish::Optical
     } else if furnishing {
-        MeshFinish::Furnishing
+        if any_carpet {
+            if all_carpet_family {
+                MeshFinish::Carpet
+            } else {
+                MeshFinish::Covered
+            }
+        } else if all_crystal {
+            MeshFinish::Crystal
+        } else {
+            MeshFinish::Furnishing
+        }
     } else {
         MeshFinish::Covered
     }
@@ -363,7 +453,7 @@ fn covered_mesh(mesh: &Mesh) -> bool {
 #[cfg(test)]
 fn core_mesh(mesh: &Mesh) -> (bool, bool) {
     match classify_mesh(mesh) {
-        MeshFinish::Room { floor } => (true, floor),
+        MeshFinish::Room { floor, .. } => (true, floor),
         _ => (false, false),
     }
 }
@@ -606,6 +696,36 @@ struct PreparedGeometry {
     design: Option<Box<practicals::Design>>,
     scene: bool,
 }
+fn cluster_opaque_triangles(mesh: &mut Mesh) {
+    let tris = mesh.indices.as_chunks::<3>().0;
+    if tris.len() < 12_000 {
+        return;
+    }
+    let mut tagged: Vec<((u8, i32, i32, i32), [u32; 3])> = Vec::with_capacity(tris.len());
+    for &tri in tris {
+        let p0 = Vec3::from_array(mesh.vertices[tri[0] as usize].position);
+        let p1 = Vec3::from_array(mesh.vertices[tri[1] as usize].position);
+        let p2 = Vec3::from_array(mesh.vertices[tri[2] as usize].position);
+        let c = (p0 + p1 + p2) * (1. / 3.);
+        let max_y = p0.y.max(p1.y).max(p2.y);
+        let hi_band = u8::from(max_y > 4.35);
+        tagged.push((
+            (
+                hi_band,
+                (c.x / 2.5).floor() as i32,
+                (c.z / 2.5).floor() as i32,
+                (c.y / 2.5).floor() as i32,
+            ),
+            tri,
+        ));
+    }
+    tagged.sort_by_key(|&(k, _)| k);
+    mesh.indices.clear();
+    for (_, tri) in tagged {
+        mesh.indices.extend_from_slice(&tri);
+    }
+}
+
 impl PreparedGeometry {
     fn build(
         mut mesh: Mesh,
@@ -614,12 +734,16 @@ impl PreparedGeometry {
         design_row: Option<geometry::Instance>,
         trace_transfer: bool,
         scene: bool,
+        alpha: bool,
     ) -> Self {
         if is_design && let Some(asset) = source {
             crevice::pack(asset, &mut mesh);
         }
         if trace_transfer {
             horizon::transfer::trace(&mut mesh.vertices);
+        }
+        if scene && !alpha && mesh.coarse.is_empty() && mesh.indices.len() >= 3 * 12_000 {
+            cluster_opaque_triangles(&mut mesh);
         }
         let finish = if scene {
             classify_mesh(&mesh)
@@ -644,7 +768,7 @@ impl PreparedGeometry {
                 mesh.feature = feature;
             }
         }
-        let lod_indices = if scene {
+        let lod_indices = if scene && pieces.is_rigid() && pieces.is_compact_prop() {
             reflections::simplify_mesh(&mesh.vertices, &mesh.indices, 0.028)
         } else {
             None
@@ -774,6 +898,13 @@ impl Geometry {
                 .get(&key)
                 .and_then(|items| items.first())
                 .is_some_and(|i| i.params[3] == 35.);
+        let is_alpha = matches!(
+            key,
+            Shape::Setting(_, true)
+                | Shape::Recipe(_, _, _, true)
+                | Shape::Craft(_, true)
+                | Shape::Moving(_, _, true)
+        );
         PreparedGeometry::build(
             mesh,
             source.as_deref(),
@@ -781,6 +912,7 @@ impl Geometry {
             design_row,
             trace_transfer,
             scene,
+            is_alpha,
         )
         .upload(d)
     }
@@ -849,6 +981,8 @@ pub(super) enum DrawTier {
     Fallback,
     Covered,
     CoreFloor,
+    CoreArch,
+    CoreCarpet,
     CoreWall,
 }
 
@@ -858,6 +992,9 @@ enum AlphaTier {
     Full,
     Core,
     Optical,
+    Shadow,
+    Pane,
+    Crystal,
 }
 
 #[derive(Default)]
@@ -956,6 +1093,13 @@ impl Instances {
                             .get(&key)
                             .and_then(|items| items.first())
                             .is_some_and(|i| i.params[3] == 35.);
+                    let is_alpha = matches!(
+                        key,
+                        Shape::Setting(_, true)
+                            | Shape::Recipe(_, _, _, true)
+                            | Shape::Craft(_, true)
+                            | Shape::Moving(_, _, true)
+                    );
                     (
                         cache_key,
                         mesh,
@@ -963,13 +1107,22 @@ impl Instances {
                         is_design,
                         design_row,
                         trace_transfer,
+                        is_alpha,
                     )
                 })
                 .collect();
             let built: Vec<(Shape, PreparedGeometry)> = jobs
                 .into_par_iter()
                 .map(
-                    |(cache_key, mesh, source, is_design, design_row, trace_transfer)| {
+                    |(
+                        cache_key,
+                        mesh,
+                        source,
+                        is_design,
+                        design_row,
+                        trace_transfer,
+                        is_alpha,
+                    )| {
                         (
                             cache_key,
                             PreparedGeometry::build(
@@ -979,6 +1132,7 @@ impl Instances {
                                 design_row,
                                 trace_transfer,
                                 scene,
+                                is_alpha,
                             ),
                         )
                     },
@@ -1023,17 +1177,7 @@ impl Instances {
                 }
                 if let Some(groups) = &mut self.groups {
                     if opaque {
-                        let tier_of = |i: &geometry::Instance| {
-                            if mesh.finish == MeshFinish::Fallback || !covered_instance(i.params) {
-                                DrawTier::Fallback
-                            } else if !mesh.finish.core(key, i) {
-                                DrawTier::Covered
-                            } else if mesh.finish.floor(i.params) {
-                                DrawTier::CoreFloor
-                            } else {
-                                DrawTier::CoreWall
-                            }
-                        };
+                        let tier_of = |i: &geometry::Instance| mesh.finish.opaque_tier(key, i);
                         // Preserve exact authored draw order (required for LessEqual coplanar ties)
                         // with zero allocations by splitting mixed shapes into contiguous tier runs.
                         let mut cur = start as usize;
@@ -2500,6 +2644,10 @@ impl Renderer {
                             finish: p.finish,
                             kind: p.kind,
                             minor: p.minor,
+                            solid_opaque: p.finish == Finish::Solid
+                                && (p.albedo.is_empty()
+                                    || p.albedo.ends_with(".jpg")
+                                    || p.albedo.ends_with(".jpeg")),
                         }
                     })
                     .collect();
@@ -3676,7 +3824,7 @@ impl Renderer {
                 for batch in [&self.room, &self.foreground] {
                     // The 256x256 water probe runs without a depth prepass, so
                     // draw with depth-writing opaque pipelines.
-                    let pipes = [p.opaque[lit].get(); 4];
+                    let pipes = [p.opaque[lit].get(); 6];
                     batch.colour_opaque(&mut r, &self.meshes, &frustum, None, pipes, pipes);
                 }
                 r.set_pipeline(horizon_pipeline);
@@ -3700,8 +3848,15 @@ impl Renderer {
                 r.set_bind_group(1, &t.blank, &[]);
                 r.draw(0..3, 0..1);
                 for batch in [&self.room, &self.foreground] {
-                    let pipes = [&p.alpha, &p.core_alpha, &p.optical_alpha];
-                    batch.colour_alpha(&mut r, &self.meshes, &frustum, None, pipes.map(|p| p[lit].get()));
+                    let pipes = [
+                        p.alpha[lit].get(),
+                        p.core_alpha[lit].get(),
+                        p.optical_alpha[lit].get(),
+                        p.shadow_decal.get(),
+                        p.pane_alpha[lit].get(),
+                        p.crystal_alpha.get(),
+                    ];
+                    batch.colour_alpha(&mut r, &self.meshes, &frustum, None, pipes);
                 }
             }
             if !due.is_empty() {
@@ -3799,11 +3954,16 @@ impl Renderer {
             }
             let zoom_norm = 1.7675 / view.screen[2].max(0.1);
             let draw_cast = |r: &mut gpu::RenderPass,
-                             pipeline: &gpu::RenderPipeline,
+                             solid_pipe: &gpu::RenderPipeline,
+                             alpha_pipe: &gpu::RenderPipeline,
                              soft: bool,
                              skip_minor: bool,
                              use_lod: bool| {
-                r.set_pipeline(pipeline);
+                let unified = std::ptr::eq(solid_pipe, alpha_pipe);
+                let mut active_solid: Option<bool> = None;
+                if unified {
+                    r.set_pipeline(alpha_pipe);
+                }
                 for &id in &ordered {
                     let bounds = posed[id];
                     if bounds.is_none()
@@ -3828,7 +3988,11 @@ impl Renderer {
                             continue;
                         }
                         let (idx_slot, base_range) = if use_lod {
-                            (2u8, &part.lod)
+                            if eff_dist > 9.0 {
+                                (3u8, &part.far)
+                            } else {
+                                (2u8, &part.lod)
+                            }
                         } else if part.finish == Finish::Frayed {
                             (0u8, &part.full)
                         } else if eff_dist > 20.0 {
@@ -3864,6 +4028,14 @@ impl Renderer {
                             if !frustum.sees_skin(part_bounds) {
                                 continue;
                             }
+                        }
+                        if !unified && active_solid != Some(part.solid_opaque) {
+                            r.set_pipeline(if part.solid_opaque {
+                                solid_pipe
+                            } else {
+                                alpha_pipe
+                            });
+                            active_solid = Some(part.solid_opaque);
                         }
                         if !v_bound {
                             r.set_vertex_buffer(0, model.vertices.slice(..));
@@ -3958,6 +4130,11 @@ impl Renderer {
                 if stage || floor_only {
                     draw_cast(
                         &mut z,
+                        if stage {
+                            &self.pipelines.skin_depth_solid
+                        } else {
+                            &self.pipelines.skin_depth_clipped
+                        },
                         &self.pipelines.skin_depth,
                         false,
                         floor_only,
@@ -4003,7 +4180,14 @@ impl Renderer {
                         );
                     }
                 }
-                draw_cast(&mut r, &self.pipelines.skin_stride, false, false, false);
+                draw_cast(
+                    &mut r,
+                    &self.pipelines.skin_stride_solid,
+                    &self.pipelines.skin_stride,
+                    false,
+                    false,
+                    false,
+                );
                 drop(r);
                 if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {
                     rays.cast(&mut cmd, &mut times);
@@ -4101,17 +4285,15 @@ impl Renderer {
             }
             r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
-            let solid_pipes: [&gpu::RenderPipeline; 4] = [
+            let solid_pipes: [&gpu::RenderPipeline; 6] = [
                 &self.pipelines.opaque[lit],
                 &self.pipelines.covered[lit],
-                if floor_only {
-                    &self.pipelines.core_wall[lit]
-                } else {
-                    &self.pipelines.core_covered[lit]
-                },
+                &self.pipelines.core_floor[lit],
+                &self.pipelines.core_arch[lit],
+                &self.pipelines.core_carpet[lit],
                 &self.pipelines.core_wall[lit],
             ];
-            let clipped_pipes: [&gpu::RenderPipeline; 4] = [
+            let clipped_pipes: [&gpu::RenderPipeline; 6] = [
                 &self.pipelines.opaque[lit],
                 &self.pipelines.clipped[lit],
                 if floor_only {
@@ -4119,6 +4301,8 @@ impl Renderer {
                 } else {
                     &self.pipelines.core_clipped[lit]
                 },
+                &self.pipelines.core_clipped_wall[lit],
+                &self.pipelines.clipped[lit],
                 &self.pipelines.core_clipped_wall[lit],
             ];
             for batch in [&self.room, &self.foreground] {
@@ -4135,16 +4319,23 @@ impl Renderer {
             r.set_bind_group(0, &self.valley[pass], &[]);
             self.horizon
                 .draw(&mut r, &frustum, &self.pipelines, floor_only);
-            self.horizon.life.draw_opaque(
-                &self.device,
-                &mut r,
-                &frustum,
-                &self.pipelines,
-                &self.valley[pass],
-            );
+            if !floor_only {
+                self.horizon.life.draw_opaque(
+                    &self.device,
+                    &mut r,
+                    &frustum,
+                    &self.pipelines,
+                    &self.valley[pass],
+                );
+            }
             r.set_bind_group(0, &self.common[pass], &[]);
             draw_cast(
                 &mut r,
+                if stage || floor_only {
+                    &self.pipelines.skin_solid[lit]
+                } else {
+                    &self.pipelines.skin[lit]
+                },
                 &self.pipelines.skin[lit],
                 false,
                 floor_only,
@@ -4165,17 +4356,26 @@ impl Renderer {
                     &self.valley[pass],
                 );
             }
-            self.horizon.life.draw_fx(
-                &self.device,
-                &mut r,
-                &frustum,
-                &self.pipelines,
-                &self.valley[pass],
-            );
+            if !floor_only {
+                self.horizon.life.draw_fx(
+                    &self.device,
+                    &mut r,
+                    &frustum,
+                    &self.pipelines,
+                    &self.valley[pass],
+                );
+            }
             r.set_bind_group(0, &self.common[pass], &[]);
             if pass >= STAGE {
                 // Frayed edges blend over everything opaque behind them.
-                draw_cast(&mut r, &self.pipelines.wisps[lit], true, false, false);
+                draw_cast(
+                    &mut r,
+                    &self.pipelines.wisps[lit],
+                    &self.pipelines.wisps[lit],
+                    true,
+                    false,
+                    false,
+                );
             }
             if veiled {
                 let [lower, upper] = self.weft.1.clone();
@@ -4190,10 +4390,13 @@ impl Renderer {
                 }
             }
             r.set_bind_group(1, glass, &[]);
-            let alpha_pipes: [&gpu::RenderPipeline; 3] = [
+            let alpha_pipes: [&gpu::RenderPipeline; 6] = [
                 &self.pipelines.alpha[lit],
                 &self.pipelines.core_alpha[lit],
                 &self.pipelines.optical_alpha[lit],
+                &self.pipelines.shadow_decal,
+                &self.pipelines.pane_alpha[lit],
+                &self.pipelines.crystal_alpha,
             ];
             for batch in [&self.room, &self.foreground] {
                 batch.colour_alpha(&mut r, &self.meshes, &frustum, floor_alpha, alpha_pipes);

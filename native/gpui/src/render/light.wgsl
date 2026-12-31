@@ -145,6 +145,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let style=u32(round(v.params.w));
     let human=person && style>=20u && style<30u;
     let skin_tone=person && style==20u;
+    let has_hair=person && style==22u;
     let rough=clamp(v.params.x,.08,1.);
     let metal=saturate(v.params.y);
     let p=v.p; let eye=f.eye_time.xyz;
@@ -165,28 +166,16 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // The reflected hotel shares the original room's baked lamp field.
     let reflected=f.fabric.w>0. && p.y>f.fabric.w*.5 && p.y<f.fabric.w+.25 &&
         abs(p.x)<10.4 && abs(p.z-.5)<8.95;
-    let probe=p+.136*n;
-    let lookup=volume_uv(select(probe,vec3f(probe.x,f.fabric.w-probe.y,probe.z),reflected));
-    var lamp=energy(lookup);
-    let beam=textureSampleLevel(direct,tiles,lookup,0.);
-    var direction=beam.xyz*2.-1.;
-    // The two half-resolution levels are independent, prefiltered diffuse
-    // returns. Sample on the receiver's air side, never a wrapped texel.
-    let air=p+.60*n;
-    let cell=select(air,vec3f(air.x,f.fabric.w-air.y,air.z),reflected);
-    let border=vec3f(1.02)/vec3f(textureDimensions(bounce));
-    let uvw=clamp(volume_uv(cell),border,1.-border);
-    let lamp_return=textureSampleLevel(bounce,tiles,uvw,1.);
-    let sky_return=textureSampleLevel(direct,tiles,uvw,1.);
-    let axes=vec3f(lamp_return.a,max(0.,1.-lamp_return.a-sky_return.a),sky_return.a);
-    // Two parallel patches near a probe seldom see one another. Suppress
-    // their self-return while preserving floor-to-wall colour.
-    let transfer=1.-.81*dot(n*n,axes);
-    if reflected {direction.y=-direction.y;}
     var ray=traced_light(v.clip);
     // The rays meet a solid body where a skirt folds back to show its inside.
     let lining=person && style==23u && dot(v.n,view)<-.05*length(v.n);
     if lining {ray.share=0.;}
+    var lamp=vec4f(0.);
+    var direction=vec3f(0.);
+    var beam_w=0.;
+    var lamp_return=vec4f(0.);
+    var sky_return=vec4f(0.);
+    var transfer=0.;
     if ray.share>0. {
         // Treat what arrives as one lamp in its brightest direction, so gloss
         // and sheen are cut off by the same shadows as the diffuse light.
@@ -194,6 +183,26 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         direction=ray.light.shape.xyz/max(1e-6,steer);
         lamp=vec4f(received(ray.light,direction),0.);
         direction*=.68*saturate(steer/(1.6*ray.light.shape.w+1e-6));
+    } else {
+        let probe=p+.136*n;
+        let lookup=volume_uv(select(probe,vec3f(probe.x,f.fabric.w-probe.y,probe.z),reflected));
+        lamp=energy(lookup);
+        let beam=textureSampleLevel(direct,tiles,lookup,0.);
+        direction=beam.xyz*2.-1.;
+        beam_w=beam.w;
+        // The two half-resolution levels are independent, prefiltered diffuse
+        // returns. Sample on the receiver's air side, never a wrapped texel.
+        let air=p+.60*n;
+        let cell=select(air,vec3f(air.x,f.fabric.w-air.y,air.z),reflected);
+        let border=vec3f(1.02)/vec3f(textureDimensions(bounce));
+        let uvw=clamp(volume_uv(cell),border,1.-border);
+        lamp_return=textureSampleLevel(bounce,tiles,uvw,1.);
+        sky_return=textureSampleLevel(direct,tiles,uvw,1.);
+        let axes=vec3f(lamp_return.a,max(0.,1.-lamp_return.a-sky_return.a),sky_return.a);
+        // Two parallel patches near a probe seldom see one another. Suppress
+        // their self-return while preserving floor-to-wall colour.
+        transfer=1.-.81*dot(n*n,axes);
+        if reflected {direction.y=-direction.y;}
     }
     let to_lamp=normalize(direction+vec3f(0.,.012,0.));
     let wrap=select(.10,.31,skin_tone);
@@ -204,7 +213,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // A single plane should not heavily shadow its own face. Keep the
     // original contact weight on floors and between adjoining solids.
     let no_rays=f.scene.z<.5 && f.mood.z<=0.;
-    let corner=max(beam.w,abs(n.y));
+    let corner=max(beam_w,abs(n.y));
     var occlusion=select(1.-lamp.w*select(.24+.32*corner,.36+.38*corner,no_rays),mix(.42,1.,ray.open),ray.share>0.);
     // A layer of clothing shades the one beneath it.
     if human && (style==23u || style==25u || style==29u) {occlusion*=1.-.82*cut.closed;}
@@ -248,7 +257,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         pin*=1.-f.air.x*garden*ray.share;
     }
     let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess*fallback;
-    let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
+    var spot=0.;
+    if f.focus.z>0. {spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));}
     let projected=abs(from_light(p).xy);
     let coverage=(1.-smoothstep(3.60,4.40,p.y))*(1.-smoothstep(.92,1.,max(projected.x,projected.y)));
     var shade=1.;
@@ -303,28 +313,32 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         stage+=kindness*mix(.10,1.,guess);
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
-    let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
     var irradiance=stage*day+found;
-    let sky_bounce=select(1.,mix(.20,1.,outdoors),no_rays);
-    let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power*hall_lamp_keep)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x*sky_bounce);
-    let peak=max(returned.r,max(returned.g,returned.b));
-    irradiance+=returned*nook*occlusion*transfer*(guess/(1.+.78*peak));
-    if f.air.x>0. && guess>0. {
-        // Non-traced fallback: warm sun key plus cool sky fill instead of blue wash.
-        let sun_l=key_colour()*saturate(dot(nd,f.moon.xyz))*mix(.18*sky_bounce,1.18,outdoors);
-        let sky_l=mix(vec3f(.16,.22,.32),vec3f(.28,.44,.76),.5+.5*nd.y)*f.air.x*mix(.22*sky_bounce,.82,outdoors);
-        irradiance+=(sun_l+sky_l)*occlusion*guess;
-    } else {
-        irradiance+=wash*f.air.x*mix(.14*sky_bounce,1.07,outdoors)*occlusion*guess;
+    if guess>0. {
+        let sky_bounce=select(1.,mix(.20,1.,outdoors),no_rays);
+        let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power*hall_lamp_keep)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x*sky_bounce);
+        let peak=max(returned.r,max(returned.g,returned.b));
+        irradiance+=returned*nook*occlusion*transfer*(guess/(1.+.78*peak));
+        if f.air.x>0. {
+            // Non-traced fallback: warm sun key plus cool sky fill instead of blue wash.
+            let sun_l=key_colour()*saturate(dot(nd,f.moon.xyz))*mix(.18*sky_bounce,1.18,outdoors);
+            let sky_l=mix(vec3f(.16,.22,.32),vec3f(.28,.44,.76),.5+.5*nd.y)*f.air.x*mix(.22*sky_bounce,.82,outdoors);
+            irradiance+=(sun_l+sky_l)*occlusion*guess;
+        }
     }
     irradiance*=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
-    irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
+    if f.air.z>0. && outdoors>0. {
+        irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
+    }
     // The room probes cannot resolve a millimetre between the layers of
     // a prop. Leave direct flash and fire alone even in deep crevices.
     let designed=!CORE_ONLY && !person && style>=100u && v.satin>.5;
     let cavity=select(1.,mix(.42,1.,saturate(v.satin-1.)),designed);
     irradiance*=cavity;
-    let fire=pointLight(p,n,f.fire.xyz+vec3f(0,.46,0),f.fire.w*guess*(3.42+.39*sin(15.*f.eye_time.w)));
+    var fire=0.;
+    if f.fire.w*guess>.0001 {
+        fire=pointLight(p,n,f.fire.xyz+vec3f(0,.46,0),f.fire.w*guess*(3.42+.39*sin(15.*f.eye_time.w)));
+    }
     irradiance+=vec3f(1.,.23,.029)*fire+vec3f(1.34,1.51,1.9)*f.weather.w;
     if f.impulse.w > .001 {
         let d = f.impulse.xyz - p;
@@ -335,20 +349,27 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         irradiance+=f.impulse_color.rgb * f.impulse.w * (edge + shine * (1.-rough))
             * (1.-smoothstep(18., 63., d2)) / (1.18 + d2);
     }
-    let handDelta=f.handheld.xyz-p;
-    let distance2=dot(handDelta,handDelta);
-    // Compress the near-field peak from an impulse, retaining the
-    // continuous lamp's exposure and the flash grazing the barrel.
-    let handPeak=max(f.handheld.w-7.,0.);
-    let handIntensity=f.handheld.w-handPeak*.59*(1.-smoothstep(1.5,16.,distance2));
-    let handLight=f.hand_color.rgb*handIntensity*(1.-smoothstep(12.,35.,distance2))/(2.34+distance2);
-    let handDir=handDelta*inverseSqrt(max(.00001,distance2));
+    var distance2=0.;
+    var handLight=vec3f(0.);
+    var handDir=vec3f(0.,1.,0.);
     var hand_clear=1.;
-    if skin_tone {hand_clear=unshaded(handDir);}
-    let hand_diff=select(vec3f(saturate(dot(nd,handDir))),skin_diffuse(dot(nd,handDir)),skin_tone);
-    irradiance+=handLight*(.075*nook+.88*hand_clear*hand_diff)*mix(.16,1.,smoothstep(.06,.6,distance2));
-    let red=vec3f(1.,.038,.008)*studio*f.scene.y*power;
-    irradiance+=red*(pointLight(p,n,vec3f(-3.96,1.62,-2.2),5.6)+pointLight(p,n,vec3f(0.,1.45,-1.66),3.1));
+    if f.handheld.w>.001 {
+        let handDelta=f.handheld.xyz-p;
+        distance2=dot(handDelta,handDelta);
+        // Compress the near-field peak from an impulse, retaining the
+        // continuous lamp's exposure and the flash grazing the barrel.
+        let handPeak=max(f.handheld.w-7.,0.);
+        let handIntensity=f.handheld.w-handPeak*.59*(1.-smoothstep(1.5,16.,distance2));
+        handLight=f.hand_color.rgb*handIntensity*(1.-smoothstep(12.,35.,distance2))/(2.34+distance2);
+        handDir=handDelta*inverseSqrt(max(.00001,distance2));
+        if skin_tone {hand_clear=unshaded(handDir);}
+        let hand_diff=select(vec3f(saturate(dot(nd,handDir))),skin_diffuse(dot(nd,handDir)),skin_tone);
+        irradiance+=handLight*(.075*nook+.88*hand_clear*hand_diff)*mix(.16,1.,smoothstep(.06,.6,distance2));
+    }
+    if studio>0. && f.scene.y>0. {
+        let red=vec3f(1.,.038,.008)*studio*f.scene.y*power;
+        irradiance+=red*(pointLight(p,n,vec3f(-3.96,1.62,-2.2),5.6)+pointLight(p,n,vec3f(0.,1.45,-1.66),3.1));
+    }
 
     let reflect_dir=reflect(-view,n);
     let cornea=person && style==21u;
@@ -356,15 +377,19 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     if person {eye_spread=max(length(fwidth(reflect_dir)),eye_spread);}
     let fresnel=mix(vec3f(.035),base,metal);
     let spec_power=mix(280.,6.,rough*rough);
-    let glint=gallery_light(reflect_dir,rough);
-    var environment=glint*(.56+b*.23)+.21*light_field;
+    let need_glint=(ray.share<=0. && !(human && !cornea)) || cornea
+        || (!person && (style==8u || (!CORE_ONLY && (style==126u || style==127u || style==128u || style==130u || (style>=140u && style<=143u)))));
+    var glint=vec3f(0.);
+    if need_glint {glint=gallery_light(reflect_dir,rough);}
+    var environment=.21*light_field;
     if human && !cornea {
         // Cloth and skin are too rough to mirror a window bar.
-        environment=.21*light_field;
         if ray.share>0. {environment=.45*received(ray.light,reflect_dir);}
     } else if !human && ray.share>0. {
         // The rays know what is over there. The bars are a guess.
-        environment=mix(environment,.8*received(ray.light,reflect_dir),ray.share);
+        environment=.8*received(ray.light,reflect_dir);
+    } else {
+        environment=glint*(.56+b*.23)+.21*light_field;
     }
     if !person && metal>.21 && rough<.57 {environment+=vault(reflect_dir)*(.82+garden*1.5);}
     if !person && f.air.x>0. && outdoors>0. {
@@ -421,17 +446,21 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let use_ggx=!person && rough<.78 && (f.scene.z!=1. || ultra);
     let dndx=dpdxCoarse(n); let dndy=dpdyCoarse(n);
     let aa_var=select(0.,min(.16,.16*(dot(dndx,dndx)+dot(dndy,dndy))),person || use_ggx);
-    if cornea {
-        rgb+=handLight*tear_glint(reflect_dir,handDir,.098,eye_spread)*.67;
-    }else if skin_tone {
-        rgb+=handLight*skin_gloss(n,view,handDir,aa_var)*hand_clear;
-    }else{
-        rgb+=handLight*fresnel*(.3+coat)*pow(saturate(dot(reflect_dir,handDir)),spec_power*.3);
+    if f.handheld.w>.001 {
+        if cornea {
+            rgb+=handLight*tear_glint(reflect_dir,handDir,.098,eye_spread)*.67;
+        }else if skin_tone {
+            rgb+=handLight*skin_gloss(n,view,handDir,aa_var)*hand_clear;
+        }else{
+            rgb+=handLight*fresnel*(.3+coat)*pow(saturate(dot(reflect_dir,handDir)),spec_power*.3);
+        }
+        // Broad amber reflection of the gas jet on the near side of the glove
+        // and receiver. The ordinary point-light glint is subpixel on these.
+        if f.handheld.w>4. {
+            let jet=(f.handheld.w-4.)*(1.-smoothstep(.042,.193,distance2));
+            rgb+=jet*f.hand_color.rgb*f.hand_color.rgb*(.026+.11*metal)*(.09+.91*rim+.38*saturate(dot(n,handDir)));
+        }
     }
-    // Broad amber reflection of the gas jet on the near side of the glove
-    // and receiver. The ordinary point-light glint is subpixel on these.
-    let jet=max(f.handheld.w-4.,0.)*(1.-smoothstep(.042,.193,distance2));
-    rgb+=jet*f.hand_color.rgb*f.hand_color.rgb*(.026+.11*metal)*(.09+.91*rim+.38*saturate(dot(n,handDir)));
     var spec=0.;
     var lamp_sheen=0.;
     if !use_ggx || (!CORE_ONLY && (style==126u || style==127u || style==128u || style==130u || (style>=140u && style<=142u))) {
@@ -595,16 +624,16 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 // Its floats lie flat enough to mirror the brighter side of the
                 // room, which is what draws the folds.
                 if ray.share>0. {rgb+=received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
-            } else if style==22u {
+            } else if has_hair {
                 let deep=mix(.22,1.,strand.open*strand.open);
                 let hb=vec3f(0.,.35,0.)-view;
                 let back_dir=hb*inverseSqrt(max(1e-8,dot(hb,hb)));
-                rgb=(base*.55+mix(.050,.022,strand.gloss))*(stage*day+found)*deep+day*occlusion*(
-                    hair_light(view,key,n,base)*pin*visibility*2.6
-                    +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*lamp_power*lamp_strength)
-                    +hair_light(view,fill,n,base)*cool*(.8*guess))
-                    +hair_light(view,handDir,n,base)*handLight*3.
+                var hair_direct=hair_light(view,key,n,base)*pin*visibility*2.6
+                    +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*lamp_power*lamp_strength);
+                if guess>0. {hair_direct+=hair_light(view,fill,n,base)*cool*(.8*guess);}
+                rgb=(base*.55+mix(.050,.022,strand.gloss))*(stage*day+found)*deep+day*occlusion*hair_direct
                     +behind*hair_light(view,back_dir,-n,base)*(1.-facing)*(1.-facing)*5.;
+                if f.handheld.w>.001 {rgb+=hair_light(view,handDir,n,base)*handLight*3.;}
             } else if style==25u || style==29u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
                 let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*lamp_power*approach)*select(1.,1.15,ultra);

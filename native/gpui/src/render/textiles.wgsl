@@ -29,6 +29,7 @@ fn axm_fill(d: f32, aa: f32) -> f32 {
 // Returns (outer_body, mid_petals, inner_heart, outline_gold).
 fn axm_palmette(p: vec2f, aa: f32) -> vec4f {
     let r = length(p);
+    if r > 1.11 + aa { return vec4f(0.); }
     let a = atan2(p.x, select(p.y, 1e-5, abs(p.x) + abs(p.y) < 1e-5));
     let lobes = cos(6. * a) * .11 + cos(12. * a) * .028;
     let crown = .74 + .12 * sin(a) * sin(a) + .08 * cos(a) + lobes;
@@ -50,6 +51,7 @@ fn axm_palmette(p: vec2f, aa: f32) -> vec4f {
 // Returns (outer_petals, inner_core, outline_gold, stamen_ivory).
 fn axm_rosette(p: vec2f, aa: f32) -> vec4f {
     let r = length(p);
+    if r > .85 + aa { return vec4f(0.); }
     let a = atan2(p.x, select(p.y, 1e-5, abs(p.x) + abs(p.y) < 1e-5));
     let w8 = cos(8. * a);
     let outer_d = r - (.68 + .13 * w8);
@@ -279,79 +281,87 @@ fn axm_pattern(
         let mp = vec2f(q.x / .53, cy / .45);
         let m_aa = aa_q * 2.15;
         let mr = length(mp);
-        let ma = atan2(mp.x, select(mp.y, 1e-5, abs(mp.x) + abs(mp.y) < 1e-5));
-        let scallop = .78 + .095 * cos(8. * ma) + .034 * cos(16. * ma) + .065 * cos(2. * ma);
-        let outer_md = mr - scallop;
-        let well_md = mr - (scallop - .062);
-        let star_md = mr - (.47 + .095 * pow(abs(cos(4. * ma)), 2.2) + .03 * cos(8. * ma));
-        let inner_lotus_md = mr - (.31 + .042 * cos(16. * ma));
-        let core_md = mr - (.19 + .028 * cos(8. * ma));
-        let jewel_md = mr - .085;
+        if mr < .98 + m_aa {
+            let ma = atan2(mp.x, select(mp.y, 1e-5, abs(mp.x) + abs(mp.y) < 1e-5));
+            let scallop = .78 + .095 * cos(8. * ma) + .034 * cos(16. * ma) + .065 * cos(2. * ma);
+            let outer_md = mr - scallop;
+            let in_med = axm_fill(outer_md, m_aa);
+            if in_med > .001 {
+                let well_md = mr - (scallop - .062);
+                let star_md = mr - (.47 + .095 * pow(abs(cos(4. * ma)), 2.2) + .03 * cos(8. * ma));
+                let inner_lotus_md = mr - (.31 + .042 * cos(16. * ma));
+                let core_md = mr - (.19 + .028 * cos(8. * ma));
+                let jewel_md = mr - .085;
+                var mcol = mix(col, ink, in_med * .84);
+                let in_well = axm_fill(well_md, m_aa);
+                mcol = mix(mcol, deep_maroon * .96, in_well);
+                // 8 radiating woven arabesque leaves + fine dotted filigree inside the well.
+                let ray_leaf = axm_fill(abs(sin(4. * ma)) * mr - .082 - .048 * sin(mr * 9.), m_aa * 1.4)
+                    * in_well * (1. - axm_fill(star_md, m_aa));
+                let lacy_ring = axm_stroke(mr - (scallop - .135), .012, m_aa)
+                    * (.5 + .5 * cos(24. * ma)) * in_well;
+                mcol = mix(mcol, madder_red * .90, ray_leaf * .80);
+                mcol = mix(mcol, old_gold * .90, lacy_ring * .65);
+                let in_star = axm_fill(star_md, m_aa);
+                mcol = mix(mcol, madder_red, in_star * .94);
+                let petal_rib = axm_stroke(sin(8. * ma) * mr, .014, m_aa) * in_star;
+                mcol = mix(mcol, deep_maroon, petal_rib * .55);
+                mcol = mix(mcol, rose_red, axm_fill(inner_lotus_md, m_aa) * .72);
+                let in_core = axm_fill(core_md, m_aa);
+                mcol = mix(mcol, ink, in_core * .84);
+                mcol = mix(mcol, rose_red, axm_fill(core_md + .032, m_aa) * .92);
+                mcol = mix(mcol, ivory, axm_fill(jewel_md, m_aa) * .78);
 
-        let in_med = axm_fill(outer_md, m_aa);
-        if in_med > .001 {
-            var mcol = mix(col, ink, axm_fill(outer_md, m_aa) * .84);
-            let in_well = axm_fill(well_md, m_aa);
-            mcol = mix(mcol, deep_maroon * .96, in_well);
-            // 8 radiating woven arabesque leaves + fine dotted filigree inside the well.
-            let ray_leaf = axm_fill(abs(sin(4. * ma)) * mr - .082 - .048 * sin(mr * 9.), m_aa * 1.4)
-                * in_well * (1. - axm_fill(star_md, m_aa));
-            let lacy_ring = axm_stroke(mr - (scallop - .135), .012, m_aa)
-                * (.5 + .5 * cos(24. * ma)) * in_well;
-            mcol = mix(mcol, madder_red * .90, ray_leaf * .80);
-            mcol = mix(mcol, old_gold * .90, lacy_ring * .65);
-            let in_star = axm_fill(star_md, m_aa);
-            mcol = mix(mcol, madder_red, in_star * .94);
-            let petal_rib = axm_stroke(sin(8. * ma) * mr, .014, m_aa) * in_star;
-            mcol = mix(mcol, deep_maroon, petal_rib * .55);
-            mcol = mix(mcol, rose_red, axm_fill(inner_lotus_md, m_aa) * .72);
-            let in_core = axm_fill(core_md, m_aa);
-            mcol = mix(mcol, ink, in_core * .84);
-            mcol = mix(mcol, rose_red, axm_fill(core_md + .032, m_aa) * .92);
-            mcol = mix(mcol, ivory, axm_fill(jewel_md, m_aa) * .78);
-
-            // Finer, heirloom-weight woven gold outlines.
-            let med_gold = max(
-                max(axm_stroke(outer_md, .014 * bold, m_aa), axm_stroke(well_md, .013 * bold, m_aa)),
-                max(axm_stroke(star_md, .015 * bold, m_aa), max(axm_stroke(core_md, .015 * bold, m_aa), axm_stroke(jewel_md, .014 * bold, m_aa)))
-            );
-            let med_ivory = axm_stroke(outer_md - .026, .008 * bold, m_aa);
-            mcol = mix(mcol, old_gold, med_gold * select(.94, .80, aisle));
-            mcol = mix(mcol, ivory, med_ivory * .48);
-            col = mix(col, mcol, in_med * motif_contrast);
-            gilt = max(gilt, med_gold * in_med * .72);
+                // Finer, heirloom-weight woven gold outlines.
+                let med_gold = max(
+                    max(axm_stroke(outer_md, .014 * bold, m_aa), axm_stroke(well_md, .013 * bold, m_aa)),
+                    max(axm_stroke(star_md, .015 * bold, m_aa), max(axm_stroke(core_md, .015 * bold, m_aa), axm_stroke(jewel_md, .014 * bold, m_aa)))
+                );
+                let med_ivory = axm_stroke(outer_md - .026, .008 * bold, m_aa);
+                mcol = mix(mcol, old_gold, med_gold * select(.94, .80, aisle));
+                mcol = mix(mcol, ivory, med_ivory * .48);
+                col = mix(col, mcol, in_med * motif_contrast);
+                gilt = max(gilt, med_gold * in_med * .72);
+            }
         }
 
         // Graceful pointed Persian diamond-lotus finial linking successive medallions.
         let pp = vec2f(q.x / .145, (abs(cy) - .468) / .115);
-        let pa = atan2(pp.x, select(pp.y, 1e-5, abs(pp.x) + abs(pp.y) < 1e-5));
-        let pd = abs(pp.x) * 1.12 + abs(pp.y) * .88 - .64 - .055 * cos(4. * pa);
-        let in_pend = axm_fill(pd, aa_q * 7.5);
-        if in_pend > .001 {
-            var pcol = mix(deep_maroon, ink, .48);
-            pcol = mix(pcol, madder_red, axm_fill(pd + .18, aa_q * 7.5) * .90);
-            pcol = mix(pcol, rose_red, axm_fill(pd + .38, aa_q * 7.5) * .85);
-            let pg = max(axm_stroke(pd, .036 * bold, aa_q * 7.5), axm_stroke(pd + .18, .024 * bold, aa_q * 7.5));
-            pcol = mix(pcol, old_gold, pg * .82);
-            col = mix(col, pcol, in_pend * motif_contrast);
-            gilt = max(gilt, pg * in_pend * .62);
+        let pd_base = abs(pp.x) * 1.12 + abs(pp.y) * .88;
+        if pd_base < .70 + aa_q * 7.5 {
+            let pa = atan2(pp.x, select(pp.y, 1e-5, abs(pp.x) + abs(pp.y) < 1e-5));
+            let pd = pd_base - .64 - .055 * cos(4. * pa);
+            let in_pend = axm_fill(pd, aa_q * 7.5);
+            if in_pend > .001 {
+                var pcol = mix(deep_maroon, ink, .48);
+                pcol = mix(pcol, madder_red, axm_fill(pd + .18, aa_q * 7.5) * .90);
+                pcol = mix(pcol, rose_red, axm_fill(pd + .38, aa_q * 7.5) * .85);
+                let pg = max(axm_stroke(pd, .036 * bold, aa_q * 7.5), axm_stroke(pd + .18, .024 * bold, aa_q * 7.5));
+                pcol = mix(pcol, old_gold, pg * .82);
+                col = mix(col, pcol, in_pend * motif_contrast);
+                gilt = max(gilt, pg * in_pend * .62);
+            }
         }
 
         // Side demi-medallion brackets emerging from the inner border between medallions.
-        let cy2 = select(q.y, fract(q.y / repeat_y) * repeat_y - .5 * repeat_y, aisle);
-        let sp_pos = vec2f((.775 - a.x) / .24, cy2 / .34);
-        let sr_len = length(sp_pos);
-        let sa = atan2(sp_pos.x, select(sp_pos.y, 1e-5, abs(sp_pos.x) + abs(sp_pos.y) < 1e-5));
-        let sd = sr_len - (.76 + .10 * cos(8. * sa));
-        let in_side = axm_fill(sd, aa_q * 4.2) * step(0., .775 - a.x);
-        if in_side > .001 {
-            var scol = mix(deep_maroon, ink, .44);
-            scol = mix(scol, madder_red, axm_fill(sd + .22, aa_q * 4.2) * .86);
-            scol = mix(scol, rose_red, axm_fill(sd + .44, aa_q * 4.2) * .84);
-            let sg = max(axm_stroke(sd, .030 * bold, aa_q * 4.2), axm_stroke(sd + .22, .024 * bold, aa_q * 4.2));
-            scol = mix(scol, old_gold, sg * .82);
-            col = mix(col, scol, in_side * motif_contrast);
-            gilt = max(gilt, sg * in_side * .60);
+        if a.x <= .775 {
+            let cy2 = select(q.y, fract(q.y / repeat_y) * repeat_y - .5 * repeat_y, aisle);
+            let sp_pos = vec2f((.775 - a.x) / .24, cy2 / .34);
+            let sr_len = length(sp_pos);
+            if sr_len < .87 + aa_q * 4.2 {
+                let sa = atan2(sp_pos.x, select(sp_pos.y, 1e-5, abs(sp_pos.x) + abs(sp_pos.y) < 1e-5));
+                let sd = sr_len - (.76 + .10 * cos(8. * sa));
+                let in_side = axm_fill(sd, aa_q * 4.2);
+                if in_side > .001 {
+                    var scol = mix(deep_maroon, ink, .44);
+                    scol = mix(scol, madder_red, axm_fill(sd + .22, aa_q * 4.2) * .86);
+                    scol = mix(scol, rose_red, axm_fill(sd + .44, aa_q * 4.2) * .84);
+                    let sg = max(axm_stroke(sd, .030 * bold, aa_q * 4.2), axm_stroke(sd + .22, .024 * bold, aa_q * 4.2));
+                    scol = mix(scol, old_gold, sg * .82);
+                    col = mix(col, scol, in_side * motif_contrast);
+                    gilt = max(gilt, sg * in_side * .60);
+                }
+            }
         }
 
         // Bold wine & old-gold corner spandrels on suite rugs so corners hold at 5 m.
@@ -452,15 +462,18 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
     var print_press = 0.;
 
     // Soft pressed-nap shoe footprints along walked lanes (read via sheen/nap, never ink stamps).
-    if aisle && pixel < .030 {
+    if aisle && pixel < .030 && abs(p.x) < 1.55 {
         let print_fade = 1. - smoothstep(.012, .030, pixel);
         for (var i = 0; i < 4; i++) {
             let fi = f32(i);
             let way = select(-1., 1., (i & 1) == 0);
             let lane_x = select(-.72, .68, i >= 2) * way + .24 * (fi - 1.5);
+            if abs(p.x - lane_x) > .45 { continue; }
             let stride = .68 + .07 * fi;
             let meander = .16 * sin(p.y * (.52 + .11 * fi) + fi * 1.9);
-            let walk = vec2f((p.x - lane_x - meander) * way, (p.y + fi * .37) * way / stride);
+            let walk_x = (p.x - lane_x - meander) * way;
+            if abs(walk_x) > .26 { continue; }
+            let walk = vec2f(walk_x, (p.y + fi * .37) * way / stride);
             let step_n = floor(walk.y);
             let foot = step_n - 2. * floor(step_n * .5);
             let seed_s = grain(vec2f(step_n + 11.3 * fi, fi + 3.1));
@@ -826,17 +839,17 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
         let d_crush = (nap_f - .5) * .20 + (nap_fine - .5) * .10 * (1. - smoothstep(.002, .012, pixel));
         n = normalize(n + tang_u * (d_flute + d_crush) + vec3f(0., (nap_f - .5) * .10, 0.));
 
-        // Deep fold self-occlusion: valleys drop to almost true velvet black (~0.024)
-        // while exposed crests open cleanly to catch grazing light.
-        fold_open = smoothstep(-.82, .80, h);
-        let deep_trough = smoothstep(-.92, .40, h0);
+        // Deep fold self-occlusion: plush crimson-oxblood valleys without harsh
+        // binary black stripe cuts.
+        fold_open = smoothstep(-.85, .82, h);
+        let deep_trough = smoothstep(-.94, .45, h0);
         let hem_ao = smoothstep(0., .075, v.uv.y) * smoothstep(1.02, .91, v.uv.y);
-        valley_ao = mix(.024, 1., pow(max(deep_trough, .0001), 1.65) * (.48 + .52 * fold_open));
-        valley_ao *= mix(1., .62, tie_pinch * (1. - fold_open));
-        valley_ao *= .54 + .46 * hem_ao;
+        valley_ao = mix(.085, 1., pow(max(deep_trough, .0001), 1.35) * (.52 + .48 * fold_open));
+        valley_ao *= mix(1., .68, tie_pinch * (1. - fold_open));
+        valley_ao *= .58 + .42 * hem_ao;
 
-        let crushed = .82 + .36 * nap_f;
-        let pile_grain = 1. + .12 * (nap_fine - .5) * (1. - smoothstep(.001, .008, pixel));
+        let crushed = .84 + .32 * nap_f;
+        let pile_grain = 1. + .11 * (nap_fine - .5) * (1. - smoothstep(.001, .008, pixel));
         col *= crushed * pile_grain;
     } else if vertical {
         // Pelmet / valance above the Garden arch: plush gathered crimson velvet.
@@ -847,7 +860,7 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
         let tang_u = normalize(cross(vec3f(0., 1., 0.), face) + vec3f(1e-5, 0., 0.));
         n = normalize(face + tang_u * (cos(pleat_ph) * .34 * pleat_fade));
         fold_open = smoothstep(-.88, .85, h);
-        valley_ao = mix(.18, 1., fold_open);
+        valley_ao = mix(.22, 1., fold_open);
         let nap_f = fibres(vec2f(across * 1.4, v.p.y * 1.2));
         col *= .84 + .32 * nap_f;
     } else {
@@ -861,12 +874,12 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
         n = normalize(n + view * (.03 - nv_drape));
     }
 
-    // Silk-velvet retro-grazing response: deep dark crimson core straight on,
-    // bright luminous crimson-rose silk sheen along grazing fold shoulders ONLY
-    // on exposed crests (strictly masked by valley_ao so valleys stay near-black).
+    // Silk-velvet retro-grazing response: deep claret core straight on, restrained
+    // Venetian ruby-crimson silk sheen along exposed fold shoulders (never stacked
+    // across both volume and traced light so side views stay plush, not neon-striped).
     let facing = saturate(dot(n, view));
     let graze = 1. - facing;
-    let core_depth = mix(.64, 1., pow(max(graze, .0001), 1.3));
+    let core_depth = mix(.70, 1., pow(max(graze, .0001), 1.3));
     col *= core_depth;
 
     let power = .05 + .95 * f.weather.x;
@@ -875,25 +888,26 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
     let vol_beam = textureSampleLevel(direct, tiles, lookup, 0.);
     let vol_wi = normalize(vol_beam.xyz * 2. - 1. + vec3f(0., .24, 0.));
 
-    // Rose-crimson silk fibre highlight (B > G avoids warm-yellow brown mud).
-    let velvet_rim_col = vec3f(.86, .062, .148) + col * 2.3;
-    let edge_band = pow(max(graze, .0001), 1.85) * smoothstep(.14, .86, fold_open);
-    let crest_highlight = pow(max(graze, .0001), 3.1) * smoothstep(.35, .95, fold_open);
+    // Restrained antique Venetian crimson silk fibre highlight (B > G avoids brown mud).
+    let velvet_rim_col = vec3f(.38, .042, .068) + col * 1.35;
+    let edge_band = pow(max(graze, .0001), 2.15) * smoothstep(.18, .88, fold_open);
+    let crest_highlight = pow(max(graze, .0001), 3.4) * smoothstep(.38, .96, fold_open);
 
-    let lamp_cs = cloth_sheen(n, view, vol_wi, .34) * 2.8;
-    let lamp_wrap = saturate(.35 + .65 * dot(n, vol_wi));
-    var velvet_sheen = vol_lamp.rgb * velvet_rim_col * (edge_band * 1.35 * lamp_wrap + lamp_cs * 1.45) * power;
+    let lamp_cs = cloth_sheen(n, view, vol_wi, .38) * 1.45;
+    let lamp_wrap = saturate(.38 + .62 * dot(n, vol_wi));
+    let vol_sheen = vol_lamp.rgb * velvet_rim_col * (edge_band * .68 * lamp_wrap + lamp_cs * .78) * power;
 
-    // On Ultra, sample the ray-traced directional field on exposed grazing fold rims.
     let ray_d = traced_light(v.clip);
+    var ray_sheen = vec3f(0.);
     if ray_d.share > 0. {
-        let rim_in = received(ray_d.light, normalize(mix(n, reflect(-view, n), .65)));
-        velvet_sheen += rim_in * velvet_rim_col * (edge_band * .95 + crest_highlight * .65);
+        let rim_in = received(ray_d.light, normalize(mix(n, reflect(-view, n), .55)));
+        ray_sheen = rim_in * velvet_rim_col * (edge_band * .62 + crest_highlight * .42);
     }
+    var velvet_sheen = mix(vol_sheen, ray_sheen, ray_d.share);
 
     let key_dir = normalize(vec3f(-.41, 1., .28));
-    let key_cs = cloth_sheen(n, view, key_dir, .36) * 2.0;
-    velvet_sheen += vec3f(.82, .54, .40) * velvet_rim_col * (key_cs + crest_highlight * .68) * power;
+    let key_cs = cloth_sheen(n, view, key_dir, .40) * .85;
+    velvet_sheen += vec3f(.72, .48, .36) * velvet_rim_col * (key_cs + crest_highlight * .26) * power * (1. - .65 * ray_d.share);
 
     for (var i = 0u; i < 4u; i++) {
         let lamp = f.practicals[i];
@@ -905,15 +919,15 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
         let wi = delta * inverseSqrt(max(1e-5, d2));
         let cutoff = 1. - d2 / (reach * reach);
         let atten = cutoff * cutoff / (.08 + d2 + lamp.power.w * lamp.power.w * 2.);
-        let pcs = cloth_sheen(n, view, wi, .32) * 3.2;
-        velvet_sheen += lamp.power.rgb * atten * velvet_rim_col * (pcs + edge_band * .72 * saturate(dot(n, wi) + .25));
+        let pcs = cloth_sheen(n, view, wi, .36) * 1.65;
+        velvet_sheen += lamp.power.rgb * atten * velvet_rim_col * (pcs + edge_band * .38 * saturate(dot(n, wi) + .25));
     }
 
-    // Subtle cool night-sky / moonlight edge catch on curtains framing the open Garden arch.
-    let cool_edge = pow(max(graze, .0001), 2.8) * smoothstep(.32, .92, fold_open) * (.14 + .35 * f.air.x);
-    velvet_sheen += vec3f(.26, .28, .48) * velvet_rim_col * cool_edge;
+    // Subtle cool night-sky edge catch on curtains framing the open Garden arch.
+    let cool_edge = pow(max(graze, .0001), 3.0) * smoothstep(.35, .92, fold_open) * (.10 + .28 * f.air.x);
+    velvet_sheen += vec3f(.24, .26, .44) * velvet_rim_col * cool_edge;
 
-    velvet_sheen *= valley_ao * (1. + .26 * tie_pinch);
+    velvet_sheen *= valley_ao * (1. + .18 * tie_pinch);
 
     return TextileSurface(col, n, .88, 0., velvet_sheen, valley_ao);
 }
