@@ -61,10 +61,10 @@ fn lantern_field(v:Varying)->vec3f {
         if r2>=LAMP_REACH {continue;}
         let reach=1.-r2/LAMP_REACH;
         let c=lamp_colour(l.w)*(reach*reach/(.8+r2));
-        sum+=to*(max(c.r,c.b)*inverseSqrt(max(r2,1e-6)));
+        sum+=to*(max(c.r,max(c.g,c.b))*inverseSqrt(max(r2,1e-6)));
         hue+=c;
     }
-    lamp_hue=hue/max(max(hue.r,hue.b),1.e-6);
+    lamp_hue=hue/max(max(hue.r,max(hue.g,hue.b)),1.e-6);
     return bendDirection(sum,v.intrinsic);
 }
 // The lanterns again, mirrored in a wet or polished surface. A low lamp draws

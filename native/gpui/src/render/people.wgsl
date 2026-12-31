@@ -12,7 +12,7 @@ fn lock_uv(uv:vec2f)->vec2f {
 fn lock(m:mat4x4f,at:vec3f,normal:vec3f,uv:vec2f,open:vec4f,tint:vec4f,rest:vec3f,fabric:vec3f)->Varying {
     var p=at;
     // `thin` in mod.rs draws fewer locks far away. Widen those that are left.
-    let share=clamp(pow(1.8*f.screen.z/distance(f.eye_time.xyz,at),1.25),.12,1.);
+    let share=clamp(pow(1.8*f.screen.z/max(distance(f.eye_time.xyz,at),1e-4),1.25),.12,1.);
     let widen=pow(share,-.62);
     let rest_half=length(normal);
     let half=rest_half*widen;
@@ -255,7 +255,7 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     }
     if lips>0. {
         // Lips are creased from top to bottom. Some are painted.
-        let groove=pow(abs(sin(uv.y*1450.+3.*sin(uv.y*410.)+2.4*fibres(uv*vec2f(120.,300.)))),.7);
+        let groove=pow(max(abs(sin(uv.y*1450.+3.*sin(uv.y*410.)+2.4*fibres(uv*vec2f(120.,300.)))),1e-6),.7);
         let near=1.-smoothstep(.0004,.0010,pixel);
         height+=lips*(groove-.6)*.00016*near;
         color*=1.-lips*(1.-groove)*.30*near;
