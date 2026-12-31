@@ -88,6 +88,8 @@ impl Style {
         if fringe > 0. {
             length += (0.074 - length) * fringe.min(1.);
         }
+        // Clipped hair falls in finer locks, or it would lie like tiles.
+        let cropped = if self.coiled { 0.65 } else { 0.42 };
         Place {
             length,
             // A wave needs enough bends to look round.
@@ -96,7 +98,7 @@ impl Style {
             } else {
                 (self.wave.1 / 5.5).clamp(0.0125, 0.020)
             },
-            width: self.width * (0.65 + 0.35 * top.max(smooth(0.04, 0.12, length))),
+            width: self.width * (cropped + (1. - cropped) * top.max(smooth(0.04, 0.12, length))),
             rise: self.rise * (0.35 + 0.65 * top),
             stiff: 0.45,
             loft: self.loft[1] + (self.loft[0] - self.loft[1]) * top,
@@ -157,7 +159,7 @@ impl Style {
 pub(super) fn style(id: usize) -> Style {
     let base = Style {
         seed: id as f32 * 1.7,
-        locks: 900,
+        locks: 1150,
         strays: 230,
         tendrils: 0,
         recede: 0.,
@@ -339,7 +341,6 @@ pub(super) fn style(id: usize) -> Style {
             },
             part: -0.34,
             recede: 7.,
-            stain: 0.6,
             wave: (0.001, 0.04),
             ..base
         },
@@ -360,23 +361,33 @@ pub(super) fn style(id: usize) -> Style {
             ..woman
         },
         // A loose crop pushed forward.
-        9 | 15 => Style {
-            length: if id == 9 {
-                [0.050, 0.022, 0.018]
-            } else {
-                [0.070, 0.030, 0.026]
-            },
+        9 => Style {
+            length: [0.042, 0.022, 0.018],
             loft: [0.014, 0.006],
             top: Comb {
-                forward: 0.75,
-                aside: 0.45,
+                forward: 0.35,
+                aside: 0.6,
                 fall: 0.3,
                 ..Default::default()
             },
-            part: if id == 9 { 0.3 } else { -0.3 },
-            recede: if id == 9 { 4. } else { 0. },
-            rise: 1.1,
+            part: 0.3,
+            recede: 4.,
+            rise: 1.2,
             wave: (0.0022, 0.034),
+            ..base
+        },
+        // Grown out and pushed over to one side.
+        15 => Style {
+            length: [0.082, 0.030, 0.026],
+            loft: [0.018, 0.006],
+            top: Comb {
+                back: 0.45,
+                aside: 0.9,
+                ..Default::default()
+            },
+            part: -0.3,
+            rise: 1.2,
+            wave: (0.0026, 0.040),
             ..base
         },
         // Twists drawn into a low knot.

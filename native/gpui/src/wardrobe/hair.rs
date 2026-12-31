@@ -670,9 +670,10 @@ impl Head {
                 }
                 line.push(p);
             }
+            // One hair alone across a forehead looks like a scratch.
             let on_face = |p: &Vec3| {
                 let (az, el) = bearing(*p - self.centre);
-                az < 42. && el < 14.
+                az < 66. && el < hairline(az, s.recede, s.sideburn) - 1.
             };
             if !edge && line.iter().any(on_face) {
                 continue;
