@@ -249,8 +249,18 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,glow_center:vec3f,bloom:vec3f,o:vec2
             flare+=split*(.16*dream*diffractionGain)*(1.-.85*face);
         }
     }
-    let red=bloom*vec3f(.35,.231,.278)*(1.-.15*dream)
+    var red=bloom*vec3f(.35,.231,.278)*(1.-.15*dream)
         +glow*vec3f(.24,.215,.248)*(1.+.32*dream);
+    if is_ultra() && dream<.5 {
+        // 35mm dual-band crimson-amber optical halation (inspired by Terminus
+        // optics.ts): tight crimson inner ring + wider warm amber veil around
+        // bright candles, sconces and chandeliers, held off faces and dreams.
+        let hot_g=max(glow.r,max(glow.g,glow.b));
+        let hot_b=max(bloom.r,max(bloom.g,bloom.b));
+        let hal_tight=smoothstep(.42,1.85,hot_g)*glow*vec3f(.24,.044,.013);
+        let hal_wide=smoothstep(.28,1.45,hot_b)*bloom*vec3f(.16,.058,.015);
+        red+=(hal_tight+hal_wide)*(1.-.85*face)*(1.-dream);
+    }
     // Light from the high red windows falls across the two facing carpets.
     // Fade the room grade at the doors and preserve the selected lens.
     if camera.fabric.w>0. {

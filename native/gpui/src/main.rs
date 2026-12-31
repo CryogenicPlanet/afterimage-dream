@@ -220,7 +220,7 @@ Offline checks
         "Use --quality with --bench, --bench-edits, --shot or --sequence. Set live graphics in the menu."
     );
     let quality = graphics::Preset::parse(arg("--quality").unwrap_or("high"))
-        .context("Expected --quality high, balanced or performance")?;
+        .context("Expected --quality ultra, high, balanced or performance")?;
     let observer = proof::vantage(arg("--observe-from"), arg("--observe-to"))?;
     ensure!(
         observer.is_none() || has("--sequence"),

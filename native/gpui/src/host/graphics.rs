@@ -176,6 +176,10 @@ impl Host {
                 self.graphics_menu.row = ROW_PRESET;
                 self.update_graphics(window, cx, |g| g.apply_preset(Preset::High));
             }
+            "4" if !e.is_held => {
+                self.graphics_menu.row = ROW_PRESET;
+                self.update_graphics(window, cx, |g| g.apply_preset(Preset::Ultra));
+            }
             "left" | "right" | "-" | "+" | "=" => {
                 let row = self.graphics_menu.row;
                 if e.is_held && row != ROW_SCALE {
@@ -388,7 +392,7 @@ impl Host {
         }
         let g = self.graphics;
         let selected_row = self.graphics_menu.row;
-        let panel_w = (width - 44.).clamp(360., 548.);
+        let panel_w = (width - 44.).clamp(360., 616.);
         let target = self.graphics_target();
 
         let row_box = |idx: usize,
@@ -487,6 +491,7 @@ impl Host {
             Some(Preset::Performance) => "Faster frames",
             Some(Preset::Balanced) => "Speed and detail",
             Some(Preset::High) => "Full detail",
+            Some(Preset::Ultra) => "Cinema optics & full Retina",
             None => "Custom settings",
         };
 
@@ -714,9 +719,9 @@ impl Host {
             );
 
         let footer_hint = if width < 820. {
-            "↑↓  ←→  1–3  Esc"
+            "↑↓  ←→  1–4  Esc"
         } else {
-            "↑↓  Move     ←→  Adjust     1–3  Preset"
+            "↑↓  Move     ←→  Adjust     1–4  Preset"
         };
 
         let mut card = div()

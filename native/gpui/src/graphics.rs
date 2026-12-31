@@ -26,10 +26,11 @@ pub enum Quality {
     Medium = 1,
     #[default]
     High = 2,
+    Ultra = 3,
 }
 
 impl Quality {
-    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
 
     pub const fn as_u8(self) -> u8 {
         self as u8
@@ -40,15 +41,17 @@ impl Quality {
             Self::Low => "Low",
             Self::Medium => "Medium",
             Self::High => "High",
+            Self::Ultra => "Ultra",
         }
     }
 
     pub const fn step(self, delta: isize) -> Self {
         let next = self as isize + delta;
+        let max = (Self::ALL.len() - 1) as isize;
         let idx = if next < 0 {
             0
-        } else if next > 2 {
-            2
+        } else if next > max {
+            max as usize
         } else {
             next as usize
         };
@@ -67,16 +70,18 @@ pub enum Preset {
     Balanced,
     #[default]
     High,
+    Ultra,
 }
 
 impl Preset {
-    pub const ALL: [Self; 3] = [Self::Performance, Self::Balanced, Self::High];
+    pub const ALL: [Self; 4] = [Self::Performance, Self::Balanced, Self::High, Self::Ultra];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Performance => "Performance",
             Self::Balanced => "Balanced",
             Self::High => "High",
+            Self::Ultra => "Ultra",
         }
     }
 
@@ -85,6 +90,7 @@ impl Preset {
             "performance" | "perf" | "low" => Some(Self::Performance),
             "balanced" | "medium" | "med" => Some(Self::Balanced),
             "high" | "default" => Some(Self::High),
+            "ultra" => Some(Self::Ultra),
             _ => None,
         }
     }
@@ -109,15 +115,22 @@ impl Preset {
                 shadows: Quality::High,
                 show_frame_time: false,
             },
+            Self::Ultra => Graphics {
+                render_scale_percent: 100,
+                reflections: Quality::Ultra,
+                shadows: Quality::Ultra,
+                show_frame_time: false,
+            },
         }
     }
 
     pub const fn step(self, delta: isize) -> Self {
         let next = self as isize + delta;
+        let max = (Self::ALL.len() - 1) as isize;
         let idx = if next < 0 {
             0
-        } else if next > 2 {
-            2
+        } else if next > max {
+            max as usize
         } else {
             next as usize
         };
@@ -243,10 +256,15 @@ impl Graphics {
         ]
     }
 
+    /// True when either quality axis requests the high-headroom Ultra tier.
+    pub const fn is_ultra(self) -> bool {
+        matches!(self.reflections, Quality::Ultra) || matches!(self.shadows, Quality::Ultra)
+    }
+
     /// Compute the 3D framebuffer dimensions for a GPUI viewport.
-    /// At 100% scale this matches the original full-quality budget bit-for-bit;
-    /// lower scales shrink both axes uniformly so Metal and image presentation
-    /// never stretch while the GPUI HUD remains at full window resolution.
+    /// At 100% scale on High this matches the original full-quality budget
+    /// bit-for-bit; Ultra raises the Retina pixel ceiling for high-headroom
+    /// Apple Silicon while lower scales shrink both axes uniformly.
     pub fn scaled_dimensions(
         self,
         viewport_width: f32,
@@ -257,7 +275,13 @@ impl Graphics {
         let w = viewport_width.max(16.);
         let h = viewport_height.max(16.);
         // Leave enough bandwidth to composite the full-resolution GPUI overlay.
-        let pixel_budget = if native { 3_200_000. } else { 1_300_000. };
+        let pixel_budget = if self.is_ultra() {
+            if native { 6_400_000. } else { 2_400_000. }
+        } else if native {
+            3_200_000.
+        } else {
+            1_300_000.
+        };
         let base = scale_factor.min((pixel_budget / (w * h)).sqrt());
         let factor = base * self.render_scale();
         [
@@ -718,7 +742,23 @@ mod tests {
         assert_eq!(Preset::parse("Performance"), Some(Preset::Performance));
         assert_eq!(Preset::parse("med"), Some(Preset::Balanced));
         assert_eq!(Preset::parse("HIGH"), Some(Preset::High));
-        assert_eq!(Preset::parse("ultra"), None);
+        assert_eq!(Preset::parse("ultra"), Some(Preset::Ultra));
+        assert_eq!(Preset::parse("extreme"), None);
+
+        let ultra = Preset::Ultra.graphics();
+        assert_eq!(ultra.render_scale_percent, 100);
+        assert_eq!(ultra.quality_args(), (3, 3));
+        assert!(ultra.is_ultra());
+        assert_eq!(ultra.preset(), Some(Preset::Ultra));
+        assert_eq!(ultra.profile_label(), "Ultra");
+        assert_eq!(
+            ultra.scaled_dimensions(1280., 800., 2.0, true),
+            [2560, 1600]
+        );
+        assert_eq!(
+            ultra.scaled_dimensions(1440., 900., 2.0, true),
+            [2880, 1800]
+        );
     }
 
     #[test]

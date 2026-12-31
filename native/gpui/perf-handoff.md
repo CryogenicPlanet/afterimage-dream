@@ -1,3 +1,34 @@
+# Borrowed Sleep performance & Ultra preset
+
+## Apple M4 Max — Ultra Graphics Mode (December 30, 2026)
+
+Measured on Apple M4 Max (40-core Metal 4 GPU, 48 GiB unified memory) after syncing `0087128`, banking the smooth/grain `crystal_air_at()` split, and adding **`Preset::Ultra` / `Quality::Ultra`**.
+
+| Workload (Apple M4 Max / Metal) | Preset | Resolution | Median | p95 | Approx FPS |
+| --- | --- | --- | ---: | ---: | ---: |
+| Hotel dance (120 synced frames) | Performance | 1358 × 848 | **5.11 ms** | 5.55 ms | ~196 fps |
+| Hotel dance (120 synced frames) | Balanced | 1697 × 1061 | **7.84 ms** | 8.56 ms | ~128 fps |
+| Hotel dance (paired ABBA) | High | 2263 × 1414 | **9.33 ms** | 10.00 ms | ~107 fps |
+| Hotel dance (paired ABBA) | **Ultra** | 2263 × 1414 | **11.90 ms** | 12.76 ms | **~84 fps** |
+| Hotel dance (Full Retina) | **Ultra** | 2880 × 1800 | **14.86 ms** | 15.86 ms | **~67 fps** |
+| Hotel dance (14″ MBP Native 2×) | **Ultra** | 3024 × 1964 | **15.81 ms** | 17.52 ms | **~63 fps** |
+| Descent (`takes/descend.json`, 673 frames) | **Ultra** | 2263 × 1414 | **10.54 ms** | 12.82 ms | **~95 fps** |
+| Pursuit (`takes/attention.json`, 693 frames) | **Ultra** | 2263 × 1414 | **12.92 ms** | 15.00 ms | **~77 fps** |
+| Three moving creations (`steady_moving`) | High | 2263 × 1414 | **14.18 ms** | 15.31 ms | ~71 fps |
+| Three moving creations (`steady_moving`) | **Ultra** | 2263 × 1414 | **17.21 ms** | 18.36 ms | **~58 fps** |
+
+### What landed in Ultra (while keeping Performance / Balanced / High fast)
+
+- **Crystal air smooth/grain split (`src/render/film.wgsl`):** Smooth volumetric shafts, haze, and caustics moved into `air()` (`room_air`), while full-resolution `film()` evaluates only the sparkling `prism_grains` residual and immediately skips distant/grazing/defocused slices where `diffuse_fraction >= 1.0`.
+- **Full Retina budget + full 1:1 reflections + 16× anisotropy (`src/graphics.rs`, `src/render/mod.rs`, `src/render/hotel.wgsl`):** Ultra raises the native Metal pixel budget to `6.4 MP` (1:1 native 2× Retina on 14″/16″ MacBook Pros), renders floor/mirror/estuary reflections at full `1:1` resolution with a 5-mip anisotropic contact-hardening gather (`marble_floor`), retains full GGX PBR + skin pores + filtered shadows inside reflections, and switches material sampling to `anisotropy_clamp: 16`.
+- **2× Shadow Atlas (`6144 × 5120`, valley `4096 × 4096`) with 8-tap IGN Vogel PCF (`src/render/practicals.rs`, `src/render/hotel.wgsl`, `src/render/practicals.wgsl`):** Exact 2× integer scaling preserves all normalized atlas UVs across key, practical cubemap faces (`384 × 384`), spot tiles (`512 × 512`), and foot contact maps (`1536 × 512`).
+- **Full-res 16-tap dual-radius GTAO + screen-space micro-contact shadows + 20-step volumetric fog (`src/render/film.wgsl`, `src/render/mod.rs`):** Runs `room_air` at 1:1 resolution with 1-texel surface normals, 8+8 dual-radius AO, 6-step thickness-guarded screen-space contact shadows along the overhead key light, and 20-step IGN-dithered 3D fog.
+- **AgX highlight roll-off + 35mm dual-band crimson-amber halation + Depth- & Dark-Guarded FidelityFX RCAS (`src/render/film.wgsl`, `src/render/optics.wgsl`, `src/render/pipeline.rs`):** Troy Sobotka Rec.709 AgX inset/outset highlight shoulder preserves candle flame, brass, satin, and velvet hues; 35mm halation adds restrained crimson/amber optical glow off faces and dreams; post-tonemap depth/dark/bright-guarded RCAS sharpens micro-detail (~0.10 ms on M4 Max) while passing through stylized `dream_print` styles and dream transitions untouched.
+- **Multi-frame golden-angle physical aperture darkroom prints (`src/photograph.rs`, `src/stage.rs`, `src/render/mod.rs`):** Ultra accumulates 9 golden-angle entrance-pupil subframes (`32 mm` lens) locked to `lens_focus` in linear light for genuine optical bokeh in Ada's camera prints.
+- **Verification:** `rustfmt --edition 2024`, `cargo clippy --locked --all-targets -- -D warnings`, all **1,206 release tests** (`0 failed`), paired M4 Max benchmarks, visual diff inspection (`mirror`, `table`, `duet`, `dance`, `archive`, `train`), and strict `codesign`/`plutil` bundle checks passed.
+
+---
+
 # Borrowed Sleep performance on cryo-compute-mps
 
 Measured on December 30, 2026, on one Apple M1 Pro with 32 GiB of unified memory and Metal. The baseline is `28ed085` and the integrated game is `b889494`. The older M4 Max notes are archived at the end. The transferred renderer work is integrated. Do not reapply the recovery checkpoint.

@@ -23,6 +23,7 @@ fn energy(c:vec3f)->vec3f {
     return c*smoothstep(.27,1.6,b)*.93/(1.+.05*b);
 }
 fn luma(c:vec3f)->f32{return dot(c,vec3f(.2126,.7152,.0722));}
+fn is_ultra()->bool {return settings.stock.z>.5;}
 fn luma_energy(c:vec3f)->f32 {
     let b=max(c.r,max(c.g,c.b));
     return luma(c)*(smoothstep(.27,1.6,b)*.93/(1.+.05*b));
@@ -126,7 +127,9 @@ fn crystal_gain()->f32 {
 
 // The east clerestory casts a diverging fan across the reception. Sample
 // suspended grains on slanted sections of the shaft, in room metres.
-fn crystal_air_at(surface_p:vec3f,gain:f32)->vec3f {
+// mode 0 = combined (portals), mode 1 = smooth volumetric scatter (room_air),
+// mode 2 = crisp sparkling grain residual (full-res film, skipping diffuse slices).
+fn crystal_air_parts(surface_p:vec3f,gain:f32,mode:u32)->vec3f {
     let eye=camera.eye_time.xyz;
     let high=camera.fabric.w>0.;
     let ray=surface_p-eye;
@@ -156,6 +159,7 @@ fn crystal_air_at(surface_p:vec3f,gain:f32)->vec3f {
     let time_caustic=.016*sin(time*.33);
     let inv_grain_scale=61./(camera.screen.y*camera.screen.z);
     let tw=time*.92;
+    let focus=settings.exposure.z;
     let scale_gain=gain*select(.51,.99,high);
     var light=vec3f(0.);
     for(var i=0;i<6;i++) {
@@ -165,6 +169,13 @@ fn crystal_air_at(surface_p:vec3f,gain:f32)->vec3f {
         if abs_den<.065 {continue;}
         let d=(en0+s*en1)/den;
         if d<t_enter || d>=t_exit {continue;}
+        // For the full-res grain residual pass, skip distant/grazing/defocused
+        // slices immediately where prism_grains() collapses to uniform 0.39.
+        if mode==2u {
+            let footprint=inv_grain_scale*d/abs_den;
+            let blur=select(0.,smoothstep(focus+.35,focus+1.2,d),focus>0.);
+            if max(blur,smoothstep(.63,1.72,footprint))>=1. {continue;}
+        }
         let p=eye+direction*d;
         // A linked camera sits behind its own exit plane. Only integrate
         // the part of the shaft between that plane and this room's wall.
@@ -181,8 +192,8 @@ fn crystal_air_at(surface_p:vec3f,gain:f32)->vec3f {
         let along=x+.036*y+.26*s+.043*sin(2.8*y+s+.21*time);
         // Foreshortening broadens the two caustics at a grazing angle.
         let acuity=.32+.68*smoothstep(.59,.97,abs_den);
-        let focus=vec2f(along-7.64,along-5.19-.22*y);
-        let streak=acuity*exp2(-vec2f(11.5,8.6)*acuity*acuity*focus*focus);
+        let focus_v=vec2f(along-7.64,along-5.19-.22*y);
+        let streak=acuity*exp2(-vec2f(11.5,8.6)*acuity*acuity*focus_v*focus_v);
         let split=streak.x;
         let gleam=streak.y;
         let facet=.56+.44*sin(2.25*x+1.51*y+1.2*s);
@@ -199,13 +210,21 @@ fn crystal_air_at(surface_p:vec3f,gain:f32)->vec3f {
             glass=sg*plume*(.018+caustic*vec3f(1.64,1.14,.76));
         }
         let dw=shafts*.26+haze*.21+glass*.42;
+        if mode==1u {
+            light+=slice_w*(.39*dw+.53*glass+.14*haze);
+            continue;
+        }
         var dust=vec3f(.39);
         if slice_w*scale_gain*max(dw.r,max(dw.g,dw.b))>2e-6 {
             let wind=vec2f(sin(.36*time+p.y*1.2+s),cos(.6*time+p.x*.52+s))*.049;
             let tile=(vec2f(x+.27*p.y,y)+wind)*vec2f(31.+6.*s,37.+12.*s);
             dust=prism_grains(tile,u32(i),d,abs_den,inv_grain_scale,tw);
         }
-        light+=slice_w*(dust*dw+.53*glass+.14*haze);
+        if mode==2u {
+            light+=slice_w*(dust-vec3f(.39))*dw;
+        } else {
+            light+=slice_w*(dust*dw+.53*glass+.14*haze);
+        }
     }
     return light*scale_gain;
 }
@@ -213,21 +232,21 @@ fn crystal_air_at(surface_p:vec3f,gain:f32)->vec3f {
 fn crystal_air(uv:vec2f)->vec3f {
     let gain=crystal_gain();
     if gain<=0. {return vec3f(0.);}
-    return crystal_air_at(point(uv),gain);
+    return crystal_air_parts(point(uv),gain,0u);
 }
 
 @fragment fn linked_air(v:Vertex)->@location(0) vec4f {
     return vec4f(crystal_air(v.uv),0.);
 }
 
-fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
-    if dist>19. {return 1.;}
-    // Air is half size. Its pixel centres fall on the boundaries between
-    // four depth samples. Use full-size texel centres for *all* differences,
-    // or a rounding error selects the same texel twice and forms dark bands.
+fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32,ultra:bool)->f32 {
+    if dist>select(19.,26.,ultra) {return 1.;}
+    // At half-res use 2-texel differences; Ultra runs room_air at full
+    // resolution so 1-texel differences capture cutlery, folds and lashes.
     let step_xy=1./camera.screen.xy;
-    let dx=step_xy*vec2f(2.,0.);
-    let dy=step_xy*vec2f(0.,2.);
+    let diff=select(2.,1.,ultra);
+    let dx=step_xy*vec2f(diff,0.);
+    let dy=step_xy*vec2f(0.,diff);
     let a=point(uv+dx)-p;
     let b=p-point(uv-dx);
     let c=point(uv+dy)-p;
@@ -235,19 +254,21 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
     let n=cross(select(d,c,dot(c,c)<dot(d,d)),select(b,a,dot(a,a)<dot(b,b)));
     let normal=n*inverseSqrt(max(1e-19,dot(n,n)));
     let angle=seed*6.28318;
-    let radius=clamp(.16*camera.screen.z*camera.screen.y/(dist+.1),4.,53.);
+    let radius=clamp(.16*camera.screen.z*camera.screen.y/(dist+.1),4.,select(53.,64.,ultra));
     var dir=vec2f(cos(angle),sin(angle));
     let spiral=mat2x2f(vec2f(-.7373688,.6754903),vec2f(-.6754903,-.7373688));
     // Dual-radius contact grounding (inspired by Terminus optics.ts):
-    // 6 tightened inner taps ground shoes, tripods and furniture feet crisply;
-    // 6 outer taps provide smooth noise-floored room crevice fill.
+    // 6+6 taps on High/Med/Low, 8+8 micro-contact + crevice taps on Ultra.
+    let half_taps=select(6,8,ultra);
+    let total_taps=half_taps*2;
+    let inv_span=1./f32(half_taps-1);
     var inner_occ=0.;
     var outer_occ=0.;
-    for(var j=0;j<12;j++){
-        let inner=j<6;
-        let t=select(f32(j-6)/5.,f32(j)/5.,inner);
-        let r=select(.46+.54*t,.08+.38*t,inner);
-        let o=dir*max(1.5,radius*r*r)*step_xy;
+    for(var j=0;j<total_taps;j++){
+        let inner=j<half_taps;
+        let t=select(f32(j-half_taps)*inv_span,f32(j)*inv_span,inner);
+        let r=select(.46+.54*t,.07+.39*t,inner);
+        let o=dir*max(select(1.5,1.0,ultra),radius*r*r)*step_xy;
         let delta=point(uv+o)-p;
         let len=length(delta);
         let elevation=max(0.,(dot(normal,delta)-.0022)/(len+.001)-.10);
@@ -258,8 +279,38 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32)->f32 {
         }
         dir=spiral*dir;
     }
-    let occlusion=inner_occ*.62+max(outer_occ-.04,0.)*.46;
-    return clamp(1.-occlusion*.29,.36,1.);
+    let norm_scale=6./f32(half_taps);
+    let occ_bal=inner_occ*norm_scale*.62+max(outer_occ*norm_scale-.04,0.)*.46;
+    var vis=clamp(1.-occ_bal*.29,.34,1.);
+    if ultra && dist<14. {
+        // Ultra screen-space micro-contact shadows along the overhead key light:
+        // grounds forks, wine stems, candle drips, folds and shoes at mm scale
+        // with a strict thickness window so silhouettes never cast false halos.
+        let key_dir=normalize(vec3f(-.41,1.,.28));
+        let ndl=dot(normal,key_dir);
+        if ndl>.08 {
+            var hit=0.;
+            let max_d=.22;
+            let stride=max_d/6.;
+            for(var s=0;s<6;s++) {
+                let t=(f32(s)+.35+.65*seed)*stride+.010;
+                let sp=p+key_dir*t;
+                let sc=camera.vp*vec4f(sp,1.);
+                if sc.w<=.05 {break;}
+                let suv=sc.xy/sc.w*vec2f(.5,-.5)+.5;
+                if any(suv<=vec2f(0.)) || any(suv>=vec2f(1.)) {break;}
+                let scene_p=point(suv);
+                let scene_w=(camera.vp*vec4f(scene_p,1.)).w;
+                let thickness=sc.w-scene_w;
+                if thickness>.0045 && thickness<.052 {
+                    hit=max(hit,smoothstep(.0045,.014,thickness)*(1.-smoothstep(.028,.052,thickness)));
+                }
+            }
+            let fade=(1.-smoothstep(9.,14.,dist))*smoothstep(.08,.25,ndl);
+            vis*=mix(1.,.74,hit*fade);
+        }
+    }
+    return vis;
 }
 // Closed-form analytical cone scattering (inspired by Terminus atmosphere.ts):
 // integrates 1/(0.12 + w^2) analytically via atan over two halves of [near, far]
@@ -309,17 +360,21 @@ fn shaft(p:vec3f)->vec3f {
 }
 
 @fragment fn air(v:Vertex)->@location(0) vec4f{
+    let ultra=is_ultra();
     let uv=(floor(v.uv*camera.screen.xy)+.5)/camera.screen.xy;
     let p=point(uv);
     let ray=p-camera.eye_time.xyz;
     let dist=length(ray);
     let seed=noise(v.clip.xy);
-    let shade=contact(uv,p,dist,seed);
+    let shade=contact(uv,p,dist,seed,ultra);
     var cone=vec3f(0.);
     if camera.spots[0].origin.w>0. {cone=shaft(p);}
+    let air_gain=crystal_gain();
+    if air_gain>0. {cone+=crystal_air_parts(p,air_gain,1u);}
     if camera.weather.x<=0. {return vec4f(cone,shade);}
     let depth=min(dist,21.);
-    let step_len=depth*.0833333;
+    let steps=select(12u,20u,ultra);
+    let step_len=depth/f32(steps);
     let size=vec3f(textureDimensions(field));
     let ruler=1./(size*.32);
     let start=(camera.eye_time.xyz+vec3f(25.6,1.,17.92))*ruler;
@@ -328,7 +383,7 @@ fn shaft(p:vec3f)->vec3f {
     var atten=exp(-.035*step_len*seed);
     let atten_step=exp(-.035*step_len);
     var fog=vec3f(0.);
-    for(var j=0u;j<12u;j++){
+    for(var j=0u;j<steps;j++){
         let density=textureSampleLevel(field,bilinear,loc,0.);
         let e=density.rgb/max(vec3f(.092),1.-density.rgb);
         let strength=(1.-density.a*.91)*atten;
@@ -360,7 +415,11 @@ fn circle_of_confusion(uv:vec2f, p:vec3f, centre:vec3f, distance:f32)->vec3f {
     let depth=(camera.vp*vec4f(p,1.)).w;
     let blur=saturate(1.-(distance+.35)/max(.1,depth));
     if blur<.012 {return centre;}
-    let pupil=vec2f(camera.screen.y/camera.screen.x,1.)*.0135*blur;
+    // During Ultra multi-frame physical aperture accumulation, shrink the
+    // post-DOF kernel so it smoothly bridges between physical lens rays
+    // without double-blurring the optical bokeh.
+    let pupil_scale=select(.0135,.0040,settings.stock.w>.5);
+    let pupil=vec2f(camera.screen.y/camera.screen.x,1.)*pupil_scale*blur;
     let z_min=distance+.35;
     let start=noise(floor(uv*camera.screen.xy))*6.283185;
     var sample=vec2f(cos(start),sin(start));
@@ -383,6 +442,28 @@ fn print_film(c:vec3f)->vec3f {
     let toe=1.-smoothstep(.008,.34,lx);
     let shade=vec3f(.0,.00074,.0023)*toe;
     return mix(vec3f(lx),x,1.028)+shade;
+}
+// AgX-inspired hue-preserving highlight roll-off (Troy Sobotka Rec.709 inset /
+// outset matrices) calibrated to Borrowed Sleep's luminance and wine-blue toe:
+// keeps candle flames, brass glints, bridal satin and crimson velvet rich and
+// naturally desaturated at the shoulder instead of clipping per channel.
+const AGX_INSET=mat3x3f(
+    vec3f(0.84247906,0.04232824,0.04237565),
+    vec3f(0.07843360,0.87846864,0.07843360),
+    vec3f(0.07922375,0.07916613,0.87914297));
+const AGX_OUTSET=mat3x3f(
+    vec3f(1.19687901,-0.05289685,-0.05297164),
+    vec3f(-0.09802088,1.15190313,-0.09804345),
+    vec3f(-0.09902974,-0.09896118,1.15107367));
+fn print_film_ultra(c:vec3f)->vec3f {
+    let base=max(vec3f(0.),c-.0020);
+    let t=max(vec3f(0.),AGX_INSET*base);
+    let x_in=t*(1.10*t+.137)/(t*(1.032*t+.608)+.125);
+    let x=max(vec3f(0.),AGX_OUTSET*x_in);
+    let lx=luma(x);
+    let toe=1.-smoothstep(.008,.34,lx);
+    let shade=vec3f(.0,.00074,.0023)*toe;
+    return clamp(mix(vec3f(lx),x,1.045)+shade,vec3f(0.),vec3f(1.));
 }
 // 4-tap depth-aware cross-bilateral upsample of half-size room_air (both
 // volumetric beam RGB and contact AO alpha), preventing dark AO halos and
@@ -488,8 +569,9 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
         default: {return x;}
     }
 }
-@fragment fn film(v:Vertex)->@location(0) vec4f{
+fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     let exposure=settings.exposure;
+    let ultra=is_ultra();
     let d=1./vec2f(textureDimensions(hdr));
     let o=v.uv-.5;
     let radial=dot(o,o);
@@ -545,7 +627,11 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
     }
     if need_coc {image=circle_of_confusion(uv,world_p,image,exposure.z);}
     var atmosphere=textureSampleLevel(room_air,bilinear,uv,0.);
-    if camera.spots[1].origin.w>0. {atmosphere=clear_edges(uv);}
+    // Ultra renders room_air at full 1:1 resolution; lower presets apply
+    // 4-tap depth-aware bilateral upsampling for standing volumetric beams.
+    if !ultra && camera.spots[1].origin.w>0. {
+        atmosphere=clear_edges(uv);
+    }
     // Jimenez colored multi-bounce contact AO with emissive protection:
     // keep chandeliers and bright highlights un-darkened while letting
     // velvet, wood, marble and skin crevices bounce warm surface pigment.
@@ -558,7 +644,9 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
     let ao_c=ao_albedo*2.7552+.6903;
     let multi_ao=min(max(vec3f(ao_vis),((ao_a*ao_vis+ao_b)*ao_vis+ao_c)*ao_vis),vec3f(1.));
     image=image*multi_ao+atmosphere.rgb;
-    if air_gain>0. {image+=crystal_air_at(world_p,air_gain);}
+    // Smooth crystal air is already integrated in room_air; add crisp full-res
+    // sparkling prism_grains residual only for near in-focus slices.
+    if air_gain>0. {image+=crystal_air_parts(world_p,air_gain,2u);}
     let glow_center=textureSampleLevel(local_glow,bilinear,uv,0.).rgb;
     let glow=textureSampleLevel(glow_blur,bilinear,uv,0.).rgb;
     let bloom=textureSampleLevel(halo,bilinear,uv,0.).rgb;
@@ -567,7 +655,12 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
         x=refraction(x,uv,world_p,glow,bloom);
     }
     x*=.75-1.03*radial;
-    x=print_film(response(x));
+    let graded=response(x);
+    if ultra {
+        x=print_film_ultra(graded);
+    } else {
+        x=print_film(graded);
+    }
     if settings.stock.x>0. {
         x=max(vec3f(0.),dream_print(u32(settings.stock.x),x,contrast,avg,v.clip.xy,face));
     }
@@ -583,10 +676,6 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
         let silk=vec3f(.014,.008,.032)+vec3f(.063,.045,.031)*spectrum;
         x=mix(x,silk,.81*edge*edge)+sheen*.38*spectrum;
     }
-    if exposure.w>0. {
-        let salt=noise(v.clip.xy)-.5;
-        x+=salt*.016*exposure.w*(.11+sqrt(max(0.,luma(x))));
-    }
     // Pupil falloff in the live view only. Keep prints and the separate
     // HUD clean even when the player takes a photograph through a lens.
     if camera.hand_color.w>1. && !need_coc {
@@ -597,6 +686,76 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
         x=x*(1.-aperture*.86*smoothstep(.48,.76,r))
             +aperture*rim*vec3f(.005,.012,.017);
     }
+    if ultra_split {
+        return vec4f(max(x,vec3f(0.)),1.);
+    }
+    if exposure.w>0. {
+        let salt=noise(v.clip.xy)-.5;
+        x+=salt*.016*exposure.w*(.11+sqrt(max(0.,luma(x))));
+    }
     if exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
+    return vec4f(x,1.);
+}
+
+@fragment fn film(v:Vertex)->@location(0) vec4f {
+    return film_core(v,false);
+}
+
+@fragment fn film_ultra(v:Vertex)->@location(0) vec4f {
+    return film_core(v,true);
+}
+
+// Depth- and dark-guarded FidelityFX RCAS micro-sharpening (inspired by
+// Terminus optics.ts): brings out marble veins, lace, hair, eyelashes, brass
+// filigree and distant skyline without silhouette ringing or shadow noise.
+@fragment fn ultra_rcas(v:Vertex)->@location(0) vec4f {
+    let dim=vec2i(textureDimensions(hdr));
+    let last=dim-1;
+    let px=clamp(vec2i(v.clip.xy),vec2i(0),last);
+    let c=textureLoad(hdr,px,0).rgb;
+    var x=c;
+    if settings.stock.x<=0. && camera.scene.w<=0. {
+        let lens=vec2f(camera.inv[2].w,camera.inv[3].w);
+        let zc=lens.x*textureLoad(surfaces,px,0)+lens.y;
+        let px_n=clamp(px+vec2i(0,-1),vec2i(0),last);
+        let px_s=clamp(px+vec2i(0,1),vec2i(0),last);
+        let px_w=clamp(px+vec2i(-1,0),vec2i(0),last);
+        let px_e=clamp(px+vec2i(1,0),vec2i(0),last);
+        let n=textureLoad(hdr,px_n,0).rgb;
+        let s=textureLoad(hdr,px_s,0).rgb;
+        let w=textureLoad(hdr,px_w,0).rgb;
+        let e=textureLoad(hdr,px_e,0).rgb;
+        let zn=lens.x*textureLoad(surfaces,px_n,0)+lens.y;
+        let zs=lens.x*textureLoad(surfaces,px_s,0)+lens.y;
+        let zw=lens.x*textureLoad(surfaces,px_w,0)+lens.y;
+        let ze=lens.x*textureLoad(surfaces,px_e,0)+lens.y;
+        let gn=exp2(-42.*abs(1.-zc/zn));
+        let gs=exp2(-42.*abs(1.-zc/zs));
+        let gw=exp2(-42.*abs(1.-zc/zw));
+        let ge=exp2(-42.*abs(1.-zc/ze));
+        let g_all=min(min(gn,gs),min(gw,ge));
+        let pc=sqrt(max(c,vec3f(0.)));
+        let pn=sqrt(max(n,vec3f(0.)));
+        let ps=sqrt(max(s,vec3f(0.)));
+        let pw=sqrt(max(w,vec3f(0.)));
+        let pe=sqrt(max(e,vec3f(0.)));
+        let mn4=min(min(pn,ps),min(pw,pe));
+        let mx4=max(max(pn,ps),max(pw,pe));
+        let hit_min=min(mn4,pc)/max(4.*mx4,vec3f(1e-4));
+        let hit_max=(1.-max(mx4,pc))/max(4.*(1.-mn4),vec3f(1e-4));
+        let lim=min(min(hit_min.r,min(hit_min.g,hit_min.b)),min(hit_max.r,min(hit_max.g,hit_max.b)));
+        let lobe=-min(.1875,max(0.,lim));
+        let lc=luma(pc);
+        let dark_guard=smoothstep(.06,.24,lc);
+        let bright_guard=1.-smoothstep(.84,.99,max(pc.r,max(pc.g,pc.b)));
+        let k=lobe*(.56*g_all*dark_guard*bright_guard);
+        let sharp=clamp((pc+k*(pn+ps+pw+pe))/(1.+4.*k),vec3f(0.),vec3f(1.));
+        x=sharp*sharp;
+    }
+    if settings.exposure.w>0. {
+        let salt=noise(v.clip.xy)-.5;
+        x+=salt*.016*settings.exposure.w*(.11+sqrt(max(0.,luma(x))));
+    }
+    if settings.exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
     return vec4f(x,1.);
 }

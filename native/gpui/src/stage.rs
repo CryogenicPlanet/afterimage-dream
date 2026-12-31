@@ -127,6 +127,21 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
+    /// Lightweight clone for multi-frame darkroom aperture accumulation:
+    /// borrows heavy venue/environment data while cloning only transient lists.
+    pub fn borrow(&self) -> View<'_> {
+        View {
+            venue: Cow::Borrowed(self.venue.as_ref()),
+            environment: Cow::Borrowed(self.environment.as_ref()),
+            disturbance: self.disturbance.as_deref().map(Cow::Borrowed),
+            basin: self.basin.as_deref().map(Cow::Borrowed),
+            foreground: self.foreground.clone(),
+            visitors: self.visitors.clone(),
+            points: self.points.clone(),
+            ..*self
+        }
+    }
+
     /// The display borrows the set every tick. An exposure has to survive
     /// queued changes that can replace the whole set on that same tick.
     pub fn freeze(self) -> View<'static> {

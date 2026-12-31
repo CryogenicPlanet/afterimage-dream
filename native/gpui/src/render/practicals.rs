@@ -364,7 +364,7 @@ pub(super) fn lighting<'a>(
 }
 
 // Reserve a strip below the 3072 × 2304 key for two six-face shadows
-// and a 768 × 256 contact map. All regions scale uniformly by 1, 1/2
+// and a 768 × 256 contact map. All regions scale uniformly by 2, 1, 1/2
 // or 1/4 so normalized atlas UVs remain exact across shadow presets.
 // The lighting pass already uses all 16 sampled texture slots on WebGPU.
 // Mirrors read the same world-space atlas.
@@ -376,32 +376,35 @@ const FACES: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Atlas {
-    divisor: u32,
+    num: u32,
+    den: u32,
 }
 impl Atlas {
     pub const fn new(shadows: u8) -> Self {
-        Self {
-            divisor: match shadows {
-                0 => 4,
-                1 => 2,
-                _ => 1,
-            },
+        match shadows {
+            0 => Self { num: 1, den: 4 },
+            1 => Self { num: 1, den: 2 },
+            2 => Self { num: 1, den: 1 },
+            _ => Self { num: 2, den: 1 },
         }
     }
+    const fn scale(self, value: u32) -> u32 {
+        value * self.num / self.den
+    }
     pub const fn width(self) -> u32 {
-        KEY_W / self.divisor
+        self.scale(KEY_W)
     }
     pub const fn height(self) -> u32 {
-        (KEY_H + STRIP) / self.divisor
+        self.scale(KEY_H + STRIP)
     }
     pub const fn key_width(self) -> u32 {
-        KEY_W / self.divisor
+        self.scale(KEY_W)
     }
     pub const fn key_height(self) -> u32 {
-        KEY_H / self.divisor
+        self.scale(KEY_H)
     }
     pub const fn strip(self) -> u32 {
-        STRIP / self.divisor
+        self.scale(STRIP)
     }
     /// Left edge and face size of one lamp's six shadows. Each spot takes a
     /// square off the right of the strip. Matches lamp_faces() in practicals.wgsl.
@@ -411,19 +414,19 @@ impl Atlas {
             (1, _) => (FACE, FACE * 3 / 4),
             _ => (FACE * 2 / 3, FACE * 2 / 3),
         };
-        (index * 6 * pitch / self.divisor, face / self.divisor)
+        (self.scale(index * 6 * pitch), self.scale(face))
     }
     pub const fn contact_x(self) -> u32 {
-        (FACES as u32 * FACE) / self.divisor
+        self.scale(FACES as u32 * FACE)
     }
     pub const fn contact_w(self) -> u32 {
-        (KEY_W - FACES as u32 * FACE) / self.divisor
+        self.scale(KEY_W - FACES as u32 * FACE)
     }
     pub const fn valley(self) -> u32 {
-        super::SHADOW_SIZE / self.divisor
+        self.scale(super::SHADOW_SIZE)
     }
     pub fn contact_grid(self) -> Vec2 {
-        vec2(64., 32.) / self.divisor as f32
+        vec2(64., 32.) * (self.num as f32 / self.den as f32)
     }
 }
 
@@ -717,7 +720,17 @@ mod tests {
         for angle in [1_f32, 12., 24.] {
             // Through both poles, and level.
             let v = std::f32::consts::FRAC_PI_2;
-            for tilt in [-v - 0.0001, -v, -v + 0.0001, -1.2, 0., 0.7, v - 0.0001, v, v + 0.0001] {
+            for tilt in [
+                -v - 0.0001,
+                -v,
+                -v + 0.0001,
+                -1.2,
+                0.,
+                0.7,
+                v - 0.0001,
+                v,
+                v + 0.0001,
+            ] {
                 let aim = vec3(tilt.cos() * 0.6, tilt.sin(), tilt.cos() * 0.8);
                 let s = Spot::standing(from, from + aim * 4., beam(angle, 9.), Bend::default())
                     .unwrap();
@@ -768,6 +781,7 @@ mod tests {
     #[test]
     fn scaled_shadow_atlas_preserves_exact_subregion_ratios() {
         for (tier, w, h, valley) in [
+            (3, 6144, 5120, 4096),
             (2, 3072, 2560, 2048),
             (1, 1536, 1280, 1024),
             (0, 768, 640, 512),

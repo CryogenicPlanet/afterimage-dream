@@ -73,6 +73,8 @@ pub struct Pipelines {
     pub imprint: RenderPipeline,
     pub trails: RenderPipeline,
     pub post: RenderPipeline,
+    pub post_hdr: RenderPipeline,
+    pub ultra_rcas: RenderPipeline,
 }
 fn layout(d: &Device, name: &str, bindings: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
     layout_from(d, name, bindings, 0)
@@ -332,10 +334,12 @@ impl Pipelines {
                      writes: bool,
                      lamps: bool,
                      core: bool| {
-            let finish = fs == "film";
+            let finish = matches!(fs, "film" | "ultra_rcas");
             let fullscreen = matches!(
                 fs,
                 "film"
+                    | "film_ultra"
+                    | "ultra_rcas"
                     | "soft"
                     | "wide"
                     | "diffuse_glow"
@@ -629,6 +633,8 @@ impl Pipelines {
         let beam_haze = new("screen", "beam_haze", &haze, &[], additive, false);
         let motes = new("mote", "motePixel", &[Some(&common)], &[], additive, false);
         let post = new("screen", "film", &[Some(&film)], &[], None, false);
+        let post_hdr = new("screen", "film_ultra", &[Some(&film)], &[], None, false);
+        let ultra_rcas = new("screen", "ultra_rcas", &[Some(&film)], &[], None, false);
         let silhouettes = |vs: &str,
                            buffers: &[Option<VertexBufferLayout>],
                            local: bool,
@@ -695,6 +701,8 @@ impl Pipelines {
             particles,
             grains,
             post,
+            post_hdr,
+            ultra_rcas,
             remember,
             imprint,
             trails,

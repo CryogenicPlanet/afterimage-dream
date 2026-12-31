@@ -307,7 +307,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         rgb+=wrap_light*select(diffuse+strip,.68*diffuse,worked);
     }
     let coat=(1.-rough)*(1.-rough);
-    let use_ggx=!person && rough<.78 && f.scene.z!=1.;
+    let ultra=ultra_tier();
+    let use_ggx=!person && rough<.78 && (f.scene.z!=1. || ultra);
     var aa_var=0.;
     if person || use_ggx {
         let dndx=dpdxCoarse(n); let dndy=dpdyCoarse(n);
@@ -340,6 +341,14 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         let lamp_ggx=ggx_spec(n,view,ndv,to_lamp,fresnel,clamp(r_eff*1.12,.14,1.),aa_var);
         rgb+=day*occlusion*(f_env*(.07+coat*.82)*environment+key_ggx*visibility*(.55*environment+pin*.72));
         rgb+=day*lamp.rgb*lamp_ggx*(1.35*approach);
+        if ultra && rough<.48 && metal<.35 {
+            // Ultra dual-lobe dielectric clearcoat for lacquered oak, honed
+            // marble, grand pianos and fine furnishings (strictly AA-clamped).
+            let r_coat=clamp(rough*.46,.07,.24);
+            let coat_k=ggx_spec(n,view,ndv,key,vec3f(.04),r_coat,aa_var);
+            let coat_l=ggx_spec(n,view,ndv,to_lamp,vec3f(.04),clamp(r_coat*1.12,.09,.28),aa_var);
+            rgb+=day*occlusion*coat*.22*(coat_k*visibility*(.45*environment+pin*.65)+lamp.rgb*coat_l*approach);
+        }
     } else {
         rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
         rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;
@@ -441,11 +450,15 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let concave=normalize(eye_info.axis*.60-iris_world*1.40);
                 let iris_caustic=pow(saturate(dot(concave,to_lamp)),2.2)*lamp.rgb*power
                     +pow(saturate(dot(concave,key)),2.2)*pin*visibility;
-                let tear_line=tint*(.22*eye_info.meniscus*saturate(dot(eye_info.axis,view)));
-                rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*(.10+iris_caustic*eye_info.iris_mask*.60)
+                let tear_line=tint*(select(.22,.28,ultra)*eye_info.meniscus*saturate(dot(eye_info.axis,view)));
+                rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*(.10+iris_caustic*eye_info.iris_mask*select(.60,.74,ultra))
                     +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10+tear_line);
             }else if skin_tone {
                 rgb+=day*vec3f(.106,.054,.024)*rim*nook;
+                if ultra {
+                    // Subtle warm vellus/peach-fuzz grazing scatter in candlelight.
+                    rgb+=day*vec3f(.040,.023,.014)*rim*occlusion*nook;
+                }
                 // The lit room behind the viewer, from the side of the face fill.
                 let across=normalize(view+vec3f(-.62,.62,.32));
                 // Hold violet lamps to half their tint. On dark skin it looks like ash.
@@ -455,18 +468,18 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     +(.55*lit+vec3f(.135,.112,.10))*skin_gloss(n,view,across,aa_var)*unshaded(across));
             } else if style==23u {
                 // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
-                let fold=cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach;
+                let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
                 rgb+=day*((.34*rim+.16*spec)*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
             } else if style==22u {
                 // Dual-lobe anisotropic strand highlight driven by chandeliers, key and fill.
                 let tangent=normalize(vec3f(.0001,1.,.0001) - n*n.y);
-                let strand=hair_sheen(n,tangent,view,key,base)*pin*visibility
+                let strand=(hair_sheen(n,tangent,view,key,base)*pin*visibility
                     +hair_sheen(n,tangent,view,to_lamp,base)*lamp.rgb*(.45*power+.2)
-                    +hair_sheen(n,tangent,view,fill,base)*cool*.55;
+                    +hair_sheen(n,tangent,view,fill,base)*cool*.55)*select(1.,1.15,ultra);
                 rgb+=day*(vec3f(.045,.082,.145)*rim+.015*sqrt(base)+strand*occlusion);
             } else if style==25u || style==29u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
-                let nap=cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach;
+                let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
                 rgb+=day*(vec3f(.072,.128,.196)*rim+.032*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
             }
         } else {

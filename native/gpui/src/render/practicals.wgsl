@@ -79,7 +79,7 @@ fn bulb_visibility(index:u32, lamp:Practical, ray:vec3f, n:vec3f)->f32 {
     // A slightly rotated cross plus the centre. Each comparison filters
     // four depths in hardware; no dynamically indexed per-pixel arrays.
     let uv=px/vec2f(3072.,2560.);
-    if f.scene.z==1. {
+    if f.scene.z==1. && !ultra_tier() {
         return textureSampleCompareLevel(silhouettes,compare,uv,depth);
     }
     let x=vec2f(.94,.34)*radius;
@@ -100,7 +100,7 @@ fn spot_clear(i:u32,p:vec3f,offset:vec2f,size:vec2f)->f32 {
     // A probe past the end of the throw asks whether the whole throw is clear.
     q.z=min(q.z,1.);
     let uv=spot_uv(i,f.spots[0].origin.w>0.,q.xy,size);
-    if f.scene.z==1. {
+    if f.scene.z==1. && !ultra_tier() {
         return textureSampleCompareLevel(silhouettes,compare,uv,q.z);
     }
     let tap=offset.xy/size;

@@ -1068,13 +1068,16 @@ struct Targets {
     diffusion: [gpu::TextureView; 4],
     glow_blur: gpu::TextureView,
     halo_blur: gpu::TextureView,
+    ultra: bool,
+    ultra_film: Option<(gpu::TextureView, gpu::BindGroup)>,
     capture: Option<Capture>,
 }
 fn reflection_size(w: u32, h: u32, reflections: u8) -> (u32, u32) {
     let div = match reflections {
         0 => 4,
         1 => 3,
-        _ => 2,
+        2 => 2,
+        _ => 1,
     };
     ((w / div).max(1), (h / div).max(1))
 }
@@ -1101,7 +1104,13 @@ fn reflection_targets(
     let mut floor_mips = Vec::new();
     let reflection = std::array::from_fn(|i| {
         if i == 0 && reflections > 0 {
-            let mip_count = if rw >= 16 && rh >= 16 { 4 } else { 1 };
+            let mip_count = if reflections >= 3 && rw >= 32 && rh >= 32 {
+                5
+            } else if rw >= 16 && rh >= 16 {
+                4
+            } else {
+                1
+            };
             let tex = d.create_texture(&gpu::TextureDescriptor {
                 label: Some("Floor reflection"),
                 size: gpu::Extent3d {
@@ -1165,12 +1174,11 @@ impl Targets {
     fn new(
         d: &gpu::Device,
         p: &Pipelines,
-        w: u32,
-        h: u32,
+        (w, h): (u32, u32),
         (exposure, frames): (&gpu::Buffer, &[gpu::Buffer; VIEWS]),
         field: &gpu::Texture,
-
         reflections: u8,
+        ultra: bool,
     ) -> Self {
         let hdr =
             target(d, w, h, pipeline::HDR, Tex::TEXTURE_BINDING).create_view(&Default::default());
@@ -1200,10 +1208,11 @@ impl Targets {
             glass,
         } = reflection_targets(d, p, w, h, reflections, &sampler, &fallback);
         let hdr_rgb = pipeline::hdr_rgb(d);
+        let air_scale = if ultra { 1 } else { 2 };
         let diffusion = [
             (4, pipeline::HDR),
             (16, hdr_rgb),
-            (2, pipeline::HDR),
+            (air_scale, pipeline::HDR),
             (2, hdr_rgb),
         ]
         .map(|(scale, fmt)| {
@@ -1288,6 +1297,12 @@ impl Targets {
             &diffusion[3],
             &glow_blur,
         );
+        let ultra_film = ultra.then(|| {
+            let view = target(d, w, h, pipeline::HDR, Tex::TEXTURE_BINDING)
+                .create_view(&Default::default());
+            let bg = lens(STAGE, &view, &hdr, &hdr, &hdr, &hdr, &hdr);
+            (view, bg)
+        });
         Self {
             w,
             h,
@@ -1315,6 +1330,8 @@ impl Targets {
             diffusion,
             glow_blur,
             halo_blur,
+            ultra,
+            ultra_film,
             capture: None,
         }
     }
@@ -1385,6 +1402,7 @@ struct LightingResources {
     river_columns: gpu::Buffer,
     frost: gpu::Buffer,
     sampler: gpu::Sampler,
+    sampler_ultra: gpu::Sampler,
     shadow_filter: gpu::Sampler,
     marble: gpu::TextureView,
     marble_n: gpu::TextureView,
@@ -1405,9 +1423,14 @@ impl LightingResources {
         layout: &gpu::BindGroupLayout,
         frame: &[gpu::Buffer; VIEWS],
         skin: &gpu::Buffer,
-        shadow: &gpu::TextureView,
-        ripples: &gpu::TextureView,
+        (shadow, ripples): (&gpu::TextureView, &gpu::TextureView),
+        ultra: bool,
     ) -> [gpu::BindGroup; VIEWS] {
+        let sampler = if ultra {
+            &self.sampler_ultra
+        } else {
+            &self.sampler
+        };
         frame.each_ref().map(|frame| {
             group(
                 d,
@@ -1415,7 +1438,7 @@ impl LightingResources {
                 &[
                     frame.as_entire_binding(),
                     skin.as_entire_binding(),
-                    S(&self.sampler),
+                    S(sampler),
                     TV(&self.marble),
                     TV(&self.marble_n),
                     TV(&self.wall),
@@ -1565,6 +1588,7 @@ pub struct Renderer {
     completed: Arc<AtomicU64>,
     reflections: u8,
     shadows: u8,
+    aperture_subframe: bool,
     basin: gpu::Texture,
     fields: volume::Fields,
     pipelines: Pipelines,
@@ -1674,6 +1698,15 @@ impl Renderer {
             anisotropy_clamp: 4,
             ..Default::default()
         });
+        let sampler_ultra = d.create_sampler(&gpu::SamplerDescriptor {
+            address_mode_u: gpu::AddressMode::Repeat,
+            address_mode_v: gpu::AddressMode::Repeat,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            mipmap_filter: gpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
         let signs = texture::signs(&d, &q)?;
         let n = crate::basin::N as u32;
         let basin = target(
@@ -1687,8 +1720,9 @@ impl Renderer {
             dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let reflections = quality.0.min(2);
-        let shadows = quality.1.min(2);
+        let reflections = quality.0.min(3);
+        let shadows = quality.1.min(3);
+        let ultra = reflections >= 3 || shadows >= 3;
         let atlas = practicals::Atlas::new(shadows);
         let light_cameras = practicals::Cameras::new(&d, &pipelines.projection);
         let light_depth = target(
@@ -1733,6 +1767,7 @@ impl Renderer {
             river_columns,
             frost,
             sampler,
+            sampler_ultra,
             shadow_filter,
             marble: maps["maker_marble_albedo.png"].clone(),
             marble_n: maps["maker_marble_normal.png"].clone(),
@@ -1751,16 +1786,16 @@ impl Renderer {
             &pipelines.common,
             &frame,
             &skin,
-            &light_depth,
-            &lighting.basin,
+            (&light_depth, &lighting.basin),
+            ultra,
         );
         let valley = lighting.groups(
             &d,
             &pipelines.common,
             &frame,
             &skin,
-            &valley_depth,
-            &spectrum.view,
+            (&valley_depth, &spectrum.view),
+            ultra,
         );
         let mut cast = vec![];
         for (id, a) in wardrobe.actors().iter().enumerate() {
@@ -1811,11 +1846,11 @@ impl Renderer {
         let targets = Targets::new(
             &d,
             &pipelines,
-            w,
-            h,
+            (w, h),
             (&exposure, &frame),
             &fields.textures()[0],
             reflections,
+            ultra,
         );
         let sparks = storage(
             &d,
@@ -1839,6 +1874,7 @@ impl Renderer {
             completed: Arc::new(AtomicU64::new(0)),
             reflections,
             shadows,
+            aperture_subframe: false,
             basin,
             fields,
             pipelines,
@@ -1872,21 +1908,42 @@ impl Renderer {
             description,
         })
     }
-    /// Set live quality tiers (`0` = Low, `1` = Medium, `2` = High, default).
+    pub fn is_ultra(&self) -> bool {
+        self.reflections >= 3 || self.shadows >= 3
+    }
+    /// Set live quality tiers (`0` = Low, `1` = Medium, `2` = High, `3` = Ultra).
     pub fn set_quality(&mut self, reflections: u8, shadows: u8) {
-        let reflections = reflections.min(2);
-        let shadows = shadows.min(2);
-        if reflections != self.reflections {
-            self.reflections = reflections;
-            self.targets
-                .set_reflections(&self.device, &self.pipelines, reflections);
-        }
-        if shadows != self.shadows {
-            self.shadows = shadows;
+        let reflections = reflections.min(3);
+        let shadows = shadows.min(3);
+        let was_ultra = self.is_ultra();
+        let refl_changed = reflections != self.reflections;
+        let shad_changed = shadows != self.shadows;
+        self.reflections = reflections;
+        self.shadows = shadows;
+        let now_ultra = self.is_ultra();
+        if was_ultra != now_ultra {
+            self.targets = Targets::new(
+                &self.device,
+                &self.pipelines,
+                (self.targets.w, self.targets.h),
+                (&self.exposure, &self.frame),
+                &self.fields.textures()[0],
+                self.reflections,
+                now_ultra,
+            );
             self.rebuild_shadows();
+        } else {
+            if refl_changed {
+                self.targets
+                    .set_reflections(&self.device, &self.pipelines, reflections);
+            }
+            if shad_changed {
+                self.rebuild_shadows();
+            }
         }
     }
     fn rebuild_shadows(&mut self) {
+        let ultra = self.is_ultra();
         let atlas = practicals::Atlas::new(self.shadows);
         let valley = atlas.valley();
         self.light_depth = target(
@@ -1910,29 +1967,30 @@ impl Renderer {
             &self.pipelines.common,
             &self.frame,
             &self.skin,
-            &self.light_depth,
-            &self.lighting.basin,
+            (&self.light_depth, &self.lighting.basin),
+            ultra,
         );
         self.valley = self.lighting.groups(
             &self.device,
             &self.pipelines.common,
             &self.frame,
             &self.skin,
-            &self.valley_depth,
-            &self.spectrum.view,
+            (&self.valley_depth, &self.spectrum.view),
+            ultra,
         );
         self.horizon.resize_shadow(&self.device, valley);
     }
     pub fn resize(&mut self, w: u32, h: u32, surface: Option<&gpu::Surface>) -> Result<()> {
-        if self.targets.w != w || self.targets.h != h {
+        let ultra = self.is_ultra();
+        if self.targets.w != w || self.targets.h != h || self.targets.ultra != ultra {
             self.targets = Targets::new(
                 &self.device,
                 &self.pipelines,
-                w,
-                h,
+                (w, h),
                 (&self.exposure, &self.frame),
                 &self.fields.textures()[0],
                 self.reflections,
+                ultra,
             );
         }
         if let Some(s) = surface {
@@ -1984,6 +2042,12 @@ impl Renderer {
         self.render(view, &output, false)?;
         self.device.poll(gpu::PollType::wait_indefinitely())?;
         Ok(())
+    }
+    pub fn readback_aperture(&mut self, view: View) -> Result<image::RgbaImage> {
+        self.aperture_subframe = true;
+        let result = self.readback(view, false);
+        self.aperture_subframe = false;
+        result
     }
     pub fn readback(&mut self, view: View, bgra: bool) -> Result<image::RgbaImage> {
         let output = self
@@ -2278,7 +2342,14 @@ impl Renderer {
                 })
                 .extend(v.lens_power),
             impulse: v.radiance.0,
-            impulse_color: v.radiance.1.extend(0.),
+            impulse_color: v
+                .radiance
+                .1
+                .extend(if self.reflections >= 3 || self.shadows >= 3 {
+                    1.
+                } else {
+                    0.
+                }),
             fire: v.fire.map_or(Vec4::ZERO, |p| p.extend(1.)),
             focus: [
                 v.show.center.x,
@@ -2361,8 +2432,12 @@ impl Renderer {
                 v.environment.lens.contrast,
                 v.environment.lens.style as u8 as f32,
                 if v.returning { -1. } else { 1. },
-                0.,
-                0.,
+                if self.reflections >= 3 || self.shadows >= 3 {
+                    1.
+                } else {
+                    0.
+                },
+                if self.aperture_subframe { 1. } else { 0. },
             ]),
         );
         let mut palette = [[Mat4::IDENTITY; PALETTE]; CAST + VISITORS];
@@ -3013,7 +3088,8 @@ impl Renderer {
                         timestamp_writes: times.render(match mip_idx {
                             0 => "floor_mip1",
                             1 => "floor_mip2",
-                            _ => "floor_mip3",
+                            2 => "floor_mip3",
+                            _ => "floor_mip4",
                         }),
                         color_attachments: &[attachment(dst)],
                         ..Default::default()
@@ -3085,7 +3161,30 @@ impl Renderer {
             r.set_bind_group(0, bg, &[]);
             r.draw(0..3, 0..1);
         }
-        {
+        if let Some((ref ultra_view, ref rcas_bg)) = t.ultra_film {
+            {
+                let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some("Filmic finish (Ultra)"),
+                    timestamp_writes: times.render("film"),
+                    color_attachments: &[attachment(ultra_view)],
+                    ..Default::default()
+                });
+                r.set_pipeline(&self.pipelines.post_hdr);
+                r.set_bind_group(0, &t.post, &[]);
+                r.draw(0..3, 0..1);
+            }
+            {
+                let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some("Ultra RCAS finish"),
+                    timestamp_writes: times.render("rcas"),
+                    color_attachments: &[attachment(output)],
+                    ..Default::default()
+                });
+                r.set_pipeline(&self.pipelines.ultra_rcas);
+                r.set_bind_group(0, rcas_bg, &[]);
+                r.draw(0..3, 0..1);
+            }
+        } else {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Filmic finish"),
                 timestamp_writes: times.render("film"),
