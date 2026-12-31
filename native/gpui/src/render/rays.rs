@@ -920,9 +920,12 @@ impl Rays {
         let [[mirrored, trail], [past_mirrored, past_trail]] = shown
             .each_ref()
             .map(|t| t.each_ref().map(|t| t.create_view(&Default::default())));
-        let raw = sheet();
         let past = [sheet(), sheet()];
         let work = [sheet(), sheet()];
+        // `trace` writes `work[0]`, `gather` reads it into `past[turn]`, and
+        // `smooth[0]` overwrites `work[0]` after `gather` finishes — saving
+        // one full 4-layer HDR history sheet (~25.6 MB at 2263x1414 Ultra).
+        let raw = &work[0];
         let camera = frame.as_entire_binding();
         let common = [
             camera.clone(),
@@ -940,7 +943,7 @@ impl Rays {
         trace_entries.extend([
             self.bulbs.as_entire_binding(),
             self.cells.as_entire_binding(),
-            TV(&raw),
+            TV(raw),
         ]);
         let trace = pipeline::group(d, &self.layouts[0], &trace_entries);
         let mut mirror_entries = common.to_vec();
@@ -959,7 +962,7 @@ impl Rays {
                     camera.clone(),
                     TV(depth),
                     TV(stride),
-                    TV(&raw),
+                    TV(raw),
                     TV(&past[1 - i]),
                     TV(&past[i]),
                 ],
@@ -1264,7 +1267,16 @@ mod tests {
         }))
         .expect("device with default limits and no ray queries");
         let scope = d.push_error_scope(gpu::ErrorFilter::Validation);
-        let _pipelines = pipeline::Pipelines::new(&d, pipeline::OUTPUT);
+        let _pipelines = pipeline::Pipelines::new(
+            &d,
+            pipeline::StartupConfig {
+                adapter: &adapter,
+                output: pipeline::OUTPUT,
+                reflections: 3,
+                ultra: true,
+                rt_enabled: false,
+            },
+        );
         assert!(input(&d).is_empty());
         assert!(Rays::new(&d, &q).is_none());
         let _fallback = untraced(&d);
