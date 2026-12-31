@@ -5,7 +5,7 @@ use crate::{data::Stationery, evidence::Trace};
 
 const PATINA: Paint = Paint::new(0x233739, 0.29, 0.71, 0., 0.);
 const ALABASTER: Paint = Paint::new(0xffdaa5, 0.35, 0.17, 0.6, 4.);
-const CRIMSON: Paint = Paint::new(0x94263a, 0.19, 0.08, 0., 0.);
+const TUBE: Paint = Paint::new(0xfff0dc, 0.35, 0., 0.6, 4.);
 const ENAMEL: Paint = Paint::new(0xc4caab, 0.27, 0.12, 0., 0.);
 
 impl Hotel {
@@ -239,9 +239,10 @@ impl Hotel {
             self.room.block(
                 pair + vec3(-0.081, 3.235, 0.),
                 vec3(0.054, 0.042, 0.891),
-                ALABASTER,
+                TUBE,
             );
-            self.wash(pair + vec3(0.12, 3.12, 0.), 1.14, vec3(-0.11, -0.99, 0.));
+            let tube = pair + vec3(0.12, 3.12, 0.);
+            self.shine(tube, 1.14, vec3(-0.11, -0.99, 0.), COLD);
         }
         self.asset("dresser", drinks as u32, Mat4::from_translation(p));
         // One arrangement was over, and is going home with a cook.
