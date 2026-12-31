@@ -1252,7 +1252,10 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             sheen=living.through;
             surface.tint.a*=living.cover;
         }else if !optical {
-            if id==45u {base=painting(v.uv,pixel);}
+            if id==45u {
+                let art=painting_surface(v,n,pixel);
+                base=art.pigment; n=art.n; surface.params.x=art.rough; sheen+=art.sheen;
+            }
             else {base=surface_tint(id,v.local,v.uv,base);}
             if (id==7u || id==8u) && n.y>.6 {
                 let wool=pile(v,base,n,id==8u,coarse(pixel));
