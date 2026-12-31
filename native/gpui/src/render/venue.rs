@@ -1158,7 +1158,8 @@ impl Instances {
             if floor.is_some()
                 && matches!(
                     shape,
-                    Shape::Flute(_) | Shape::Recipe("table" | "sconce" | "chandelier", .., true)
+                    Shape::Setting(dream_scenery::TablePart::Flute, _)
+                        | Shape::Recipe("table" | "sconce" | "chandelier", .., true)
                 )
             {
                 continue;
