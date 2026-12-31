@@ -746,9 +746,9 @@ impl Wardrobe {
             (temper.smile + 0.09 * breath + 0.72 * m.laugh).min(1.)
         };
         let laugh_jaw = m.laugh * (0.62 + 0.35 * ((time + ph) * 16.5).sin().abs());
-        let vowel = ((0.46 + 0.26 * ((time + ph) * 20.8).sin() + 0.22 * ((time + ph) * 31.5).sin())
+        let vowel = (stance::syllable(time + ph)
             * if m.gesture == Toast { 1. } else { m.social })
-            .max(laugh_jaw);
+        .max(laugh_jaw);
         rig.offset[33] = vec3(0., -0.0186, 0.0075) * lid;
         rig.offset[34] = vec3(0., -0.0186, -0.0075) * lid;
         rig.offset[35].y = if m.alarm {
