@@ -51,7 +51,7 @@ fn march_flame(front:vec3f,towards_eye:vec3f,clock:f32,identity:vec3f,steps:i32)
         let density=fade*center*(glow*5.6+.58*smoke);
         let opacity=1.-exp(-density*stride);
         let light=mix(vec3f(.82,.018,.002),vec3f(3.84,.376,.011),smoothstep(.02,.71,temperature))+
-            vec3f(1.66,2.61,.741)*pow(temperature,4.);
+            vec3f(1.66,2.61,.741)*pow(max(temperature,0.),4.);
         let blue=(1.-smoothstep(.02,.112,y))*(1.-temperature);
         let color=mix(vec3f(.082,.064,.078),light+vec3f(.04,.11,1.44)*blue,glow);
         intensity+=through*opacity*color;

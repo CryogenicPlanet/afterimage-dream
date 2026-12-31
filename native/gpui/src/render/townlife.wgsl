@@ -565,15 +565,15 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let cycle = floor(t / max(1.0, life) + phase);
         let jitter = vec2f(grain(vec2f(seed * 73., cycle)), grain(vec2f(cycle, seed * 41.))) - 0.5;
         // Buoyancy rises briskly out of the pot, then bends cleanly downwind with curl.
-        let dy = rise * (1. - pow(1. - age, 1.65));
-        let drift = (wind + jitter * 0.14) * life * pow(age, 1.38);
+        let dy = rise * (1. - pow(max(1. - age, 0.), 1.65));
+        let drift = (wind + jitter * 0.14) * life * pow(max(age, 0.), 1.38);
         let curl = vec2f(
             sin(age * 4.8 + seed * 23. + t * 0.38),
             cos(age * 4.2 + seed * 17. - t * 0.31),
         ) * (0.38 * age);
         let center_intr = pot + vec3f(drift.x + curl.x, dy, drift.y + curl.y);
         let center = bendPoint(center_intr);
-        let radius = mix(r0, r1, pow(age, 0.72));
+        let radius = mix(r0, r1, pow(max(age, 0.), 0.72));
         let right = normalize(f.inv[0].xyz);
         let up = normalize(f.inv[1].xyz);
         let q = uv * 2. - 1.;
@@ -605,7 +605,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let offset_s = (boat_hl * 0.65 - v_aft * wake_len) * dir_sign;
         let pose = town_sample_path(c0, c1, c3, -1., offset_s);
         if pose.fade < 0.01 { return dead; }
-        let spread = mix(1.05, wake_hw, pow(v_aft, 0.78));
+        let spread = mix(1.05, wake_hw, pow(max(v_aft, 0.), 0.78));
         let x_m = pos.x * spread; // pos.x in [-1..1]
         var intr = vec3f(pose.pos.x, sea, pose.pos.z) + pose.right * x_m;
         intr.y += riverSwell(intr.xz).z * 0.9 + 0.025;
@@ -698,7 +698,8 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
     let l = to_bulb * inverseSqrt(d2);
     let nl = saturate(dot(n, l));
     if nl <= 0. { return 0.; }
-    let h = normalize(eye + l);
+    let hv = eye + l;
+    let h = hv * inverseSqrt(max(1e-8, dot(hv, hv)));
     let nh = saturate(dot(n, h));
     let a = rough + 0.045 * inverseSqrt(d2);
     let a2 = a * a;
@@ -715,7 +716,7 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
     if fx == FX_SHADOW {
         let r2 = dot(v.local.xy, v.local.xy);
         if r2 >= 1.0 { discard; }
-        let soft = pow(1. - smoothstep(0.08, 1.0, r2), 1.45);
+        let soft = pow(max(1. - smoothstep(0.08, 1.0, r2), 0.), 1.45);
         let alpha = soft * v.tint.a * (1. - 0.35 * f.air.x);
         return vec4f(vec3f(0.004, 0.004, 0.007), alpha);
     }
@@ -734,7 +735,7 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let n3 = fibres(p * 5.2 + n2 * 1.8);
         let wisp = n1 * 0.50 + n2 * 0.32 + n3 * 0.18;
         let mask = (1. - smoothstep(0.18, 0.98, r + 0.36 * (0.5 - wisp))) * smoothstep(0.24, 0.78, wisp + 0.18 * (1. - r));
-        let env = smoothstep(0.0, 0.10, age) * pow(1. - age, 1.18);
+        let env = smoothstep(0.0, 0.10, age) * pow(max(1. - age, 0.), 1.18);
         let alpha = mask * env * v.tint.a;
         if alpha < 0.003 { discard; }
         let night = 1. - 0.88 * f.air.x;
@@ -765,20 +766,24 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let n3 = fibres(p_noise * 7.4 - n2 * 1.5);
         let froth_tex = smoothstep(0.28, 0.78, 0.45 * n1 + 0.35 * n2 + 0.20 * n3);
         let arm_w = 0.28 + dist_aft * 0.065;
-        let v_arm = exp(-pow(d_arm / arm_w, 2.0)) * smoothstep(0.02, 0.14, v_aft) * (1. - smoothstep(0.65, 1.0, v_aft));
+        let u_arm = d_arm / arm_w;
+        let v_arm = exp(-u_arm * u_arm) * smoothstep(0.02, 0.14, v_aft) * (1. - smoothstep(0.65, 1.0, v_aft));
         // Secondary ripple chevrons inside the V.
         let ripple = (0.5 + 0.5 * sin(d_arm * 9.5 - dist_aft * 1.8 + n1 * 3.0)) * step(abs(x_m), arm_x + 0.35);
         // Stern propeller boil centered behind transom.
         let stern_d = max(0., dist_aft - boat_hl * 1.15);
-        let boil = exp(-pow(x_m / (0.48 + stern_d * 0.09), 2.0))
+        let xb = x_m / (0.48 + stern_d * 0.09);
+        let boil = exp(-xb * xb)
             * smoothstep(boat_hl * 0.85, boat_hl * 1.35, dist_aft)
             * exp(-stern_d * 0.14);
         let foam = saturate((v_arm * (0.45 + 0.75 * froth_tex) + boil * (0.55 + 0.65 * froth_tex) + v_arm * ripple * 0.22)) * v.tint.a;
 
         // Warm boat lantern & cabin glow dancing on the rippled wake immediately around & behind the boat!
         let night = 1. - 0.90 * f.air.x;
-        let glow_env = exp(-pow(x_m / 1.85, 2.0)) * exp(-dist_aft * 0.22) * night;
-        let shimmer = 0.55 + 0.85 * pow(n2 * 0.6 + n3 * 0.4, 2.0);
+        let xg = x_m / 1.85;
+        let glow_env = exp(-xg * xg) * exp(-dist_aft * 0.22) * night;
+        let ns = n2 * 0.6 + n3 * 0.4;
+        let shimmer = 0.55 + 0.85 * ns * ns;
         let warm_glow = v.tint.rgb * glow_env * shimmer * 1.15;
 
         let foam_col = mix(vec3f(0.24, 0.32, 0.42), vec3f(0.68, 0.76, 0.84), f.air.x) * (0.55 + 0.75 * froth_tex)
@@ -800,7 +805,8 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
 
         let up = normalize(bendDirection(vec3f(0., 1., 0.), v.intrinsic));
         let fwd = normalize(v.n);
-        let right = normalize(cross(up, fwd));
+        let cr_r = cross(up, fwd);
+        let right = cr_r * inverseSqrt(max(1e-8, dot(cr_r, cr_r)));
         let eye = normalize(f.eye_time.xyz - v.p);
 
         let wet = road_wetness(v.intrinsic.xz);
@@ -818,8 +824,10 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let ahead = z_m - hl;
         if ahead > -0.35 {
             let spread = select(0.42 + 0.27 * max(0., ahead), 0.26 + 0.20 * max(0., ahead), is_bike);
-            let cone_l = exp(-pow((x_m + bulb_x) / spread, 2.0));
-            let cone_r = exp(-pow((x_m - bulb_x) / spread, 2.0));
+            let cl = (x_m + bulb_x) / spread;
+            let cr = (x_m - bulb_x) / spread;
+            let cone_l = exp(-cl * cl);
+            let cone_r = exp(-cr * cr);
             let beam = select(0.55 * (cone_l + cone_r), cone_l, is_bike)
                 * smoothstep(-0.25, 0.55, ahead)
                 * exp(-max(0., ahead) * select(0.18, 0.34, is_bike));
@@ -840,8 +848,10 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let behind = -hl - z_m;
         if behind > -0.35 {
             let spread_r = select(0.36 + 0.22 * max(0., behind), 0.22 + 0.16 * max(0., behind), is_bike);
-            let tail_l = exp(-pow((x_m + bulb_x) / spread_r, 2.0));
-            let tail_r = exp(-pow((x_m - bulb_x) / spread_r, 2.0));
+            let tl = (x_m + bulb_x) / spread_r;
+            let tr = (x_m - bulb_x) / spread_r;
+            let tail_l = exp(-tl * tl);
+            let tail_r = exp(-tr * tr);
             let wash = select(0.55 * (tail_l + tail_r), tail_l, is_bike)
                 * smoothstep(-0.25, 0.35, behind)
                 * exp(-max(0., behind) * select(0.28, 0.48, is_bike))

@@ -158,7 +158,8 @@ fn weathered_stone(p:vec3f,base:vec3f)->Worn {
     // Damp rises unevenly, with a pale tidemark and algae along it.
     let tide=.10+.13*fleck(vec3f(p.x*9.,0.,p.z*9.)).w+.05*mottle;
     let damp=1.-smoothstep(tide-.05,tide+.045,p.y);
-    let mark=exp(-pow((p.y-tide-.05)*46.,2.));
+    let my=(p.y-tide-.05)*46.;
+    let mark=exp(-my*my);
     let algae=smoothstep(-.12,.26,fleck(p*19.+31.).w+.32*fleck(p*67.).w)*damp;
     body=mix(body,vec3f(.52,.50,.44),.22*mark);
     body*=1.-.36*damp;
@@ -879,7 +880,7 @@ fn scenery_motion(id:u32,p:vec3f,uv:vec2f,t:f32)->vec3f {
         let phase=uv.x;
         let wave=fract(phase+t*(2.4+phase*1.63));
         let h=4.*wave*(1.-wave);
-        q.y+=h*uv.y*(.075+.88*pow(phase,3.));
+        q.y+=h*uv.y*(.075+.88*pow(max(phase,0.),3.));
         q.x+=sin(phase*31.52)*uv.y*.42*wave;
         q.z+=cos(phase*31.52)*uv.y*.53*wave;
     } else if id==15u {
@@ -986,7 +987,7 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
     }
     if id==18u {
         let height=uv.y;
-        let core=pow(facing,1.44)*(1.-smoothstep(.2,.91,height));
+        let core=pow(saturate(facing),1.44)*(1.-smoothstep(.2,.91,height));
         let heat=mix(vec3f(.07,.21,1.05),vec3f(2.19,.29,.022),smoothstep(.01,.26,height));
         let fire=mix(heat,vec3f(3.91,1.85,.49),core);
         return vec4f(fire,(.16+.84*facing)*smoothstep(0.,.15,height)*(1.-smoothstep(.84,1.,height)));
@@ -1019,7 +1020,7 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
         let c=fibres(flow*vec2f(1.71,1.63)+16.);
         let normal=normalize(n+vec3f(a-.5,b-.5,c-.5)*.78);
         let refl=reflect(-view,normal);
-        let glare=pow(1.-abs(dot(normal,view)),3.);
+        let glare=pow(saturate(1.-abs(dot(normal,view))),3.);
         let spark=smoothstep(.63,.89,b*.61+a*.39);
         let rgb=refraction(refl)*(.43+.8*glare)+vec3f(.026,.088,.103);
         let pearl=vec3f(.75,.78,.91)*(spark*2.+.32*glare);
@@ -1033,7 +1034,7 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
         let q=vec3f(cos(1.7*p.x+p.z),.07,sin(2.3*p.z-p.x));
         let flex=vec3f(cos(p.x*28.-t*3.4),0.,sin(p.z*29.+t*3.2));
         let surface=normalize(n+q*(rip*.32+(jitter-.5)*.15)+.082*flex);
-        let reflectance=pow(1.-abs(dot(view,surface)),3.);
+        let reflectance=pow(saturate(1.-abs(dot(view,surface))),3.);
         let env=refraction(reflect(-view,surface));
         let bed=vec3f(.013,.048,.062)*(.68+.29*jitter);
         let edge=pow(saturate(.5+.5*rip),9.)*exp(-r*7.);

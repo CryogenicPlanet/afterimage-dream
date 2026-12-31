@@ -616,7 +616,8 @@ fn stairWeave(v:Varying,base:vec3f,pixel:f32)->vec3f{
     let face=select(1.,.25+.4*smoothstep(-.36,.53,v.local.y),front);
     let detail=1.-smoothstep(.002,.014,pixel);
     let pool=.5+.5*cos(1.6*p.y+1.2*p.x);
-    let shaft=exp(-9.*pow(abs(p.y-3.1+.54*p.x),2.));
+    let dy_s=p.y-3.1+.54*p.x;
+    let shaft=exp(-9.*dy_s*dy_s);
     let light=(.32+.78*pool+.31*smoothstep(.72,1.,abs(p.x))+.9*shaft)*face;
     let woven=weave(vec2f(.5+p.x*.5,.5+(fract(p.y*.35+.5)-.5)*.39916),base,true);
     let color=mix(base*.88,woven*.89,select(.23+.77*detail,.44*detail,edge>.25));
@@ -992,7 +993,8 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 return vec4f(stairCasework(v,base,pixel),1.);
             }
             if style==72u {
-                let across=normalize(dp*chart_v.y-dq*chart_u.y)*sign(chart_u.x*chart_v.y-chart_u.y*chart_v.x);
+                let ac=dp*chart_v.y-dq*chart_u.y;
+                let across=ac*inverseSqrt(max(1e-12,dot(ac,ac)))*sign(chart_u.x*chart_v.y-chart_u.y*chart_v.x);
                 return vec4f(ribbon_enamel(v,base,max(length(dp),length(dq)),across),1.);
             }
             if style==73u {return vec4f(ribbon_alloy(v,base,n),1.);}
@@ -1119,7 +1121,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 let density=textureSampleLevel(album,clamp_linear,at,0.).r;
                 let scratches=grain(floor(at*vec2f(960.,960.)));
                 let paper=vec3f(1.,.84,.64)*(.025+1.4*density)*(.93+.14*scratches);
-                let oblique=pow(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz))),4.);
+                let oblique=pow(saturate(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz)))),4.);
                 if developed {
                     let latent=vec3f(.028,.061,.086)*(.76-.73*sqrt(density));
                     let red=vec3f(1.16,.275,.12);
