@@ -106,6 +106,8 @@ impl SkyFrame {
 
 #[path = "spillway.rs"]
 mod spillway;
+#[path = "townlife.rs"]
+mod townlife;
 pub(super) mod transfer;
 mod visibility;
 pub(super) mod water;
@@ -121,6 +123,7 @@ struct CachedHorizon {
     sea: Option<f32>,
     river: Vec<venue::Bounds>,
     spray_active: Option<spillway::Outlets>,
+    life_active: Option<townlife::ActiveLife>,
     extent: f32,
     channel: [f32; 4],
     moving: bool,
@@ -189,6 +192,7 @@ pub(super) struct Horizon {
     pub sea: Option<f32>,
     pub(super) river: Vec<venue::Bounds>,
     pub(super) spray: spillway::Spillways,
+    pub(super) life: townlife::TownLife,
     extent: f32,
     channel: [f32; 4],
     shadow_size: u32,
@@ -211,6 +215,7 @@ impl Horizon {
             sea: None,
             river: Vec::new(),
             spray: Default::default(),
+            life: Default::default(),
             extent: 0.,
             channel: [0.; 4],
             shadow_size,
@@ -240,6 +245,7 @@ impl Horizon {
             sea: self.sea.take(),
             river: std::mem::take(&mut self.river),
             spray_active: self.spray.take_active(),
+            life_active: self.life.take_active(),
             extent: std::mem::take(&mut self.extent),
             channel: std::mem::take(&mut self.channel),
             moving: self.moving,
@@ -293,6 +299,7 @@ impl Horizon {
             self.sea = hit.sea;
             self.river = hit.river;
             self.spray.set_active(hit.spray_active);
+            self.life.set_active(hit.life_active);
             self.extent = hit.extent;
             self.channel = hit.channel;
             // valley_depth is shared across layers; always re-render it on swap.
@@ -384,6 +391,7 @@ impl Horizon {
         let mut objects = Batch::default();
         streets.clone_into(&mut self.streets);
         self.spray.prepare(d, vista, scene, &mut objects);
+        self.life.prepare(d, vista, &land, scene);
         crate::thoroughfare::curbs(vista, &self.streets, time, &mut objects);
         self.lamps =
             crate::thoroughfare::lamps(vista, &self.streets, time, recipe.lights, &mut objects);
