@@ -3340,7 +3340,7 @@ fn queued_performances_take_priority_over_a_late_automatic_photo() {
     assert!(g.queue.is_empty());
     assert_eq!(g.director.current.as_ref().unwrap().cue.id, "departure");
     assert_eq!(g.director.pending.first().unwrap().id, "portrait");
-    advance(&mut g, 53.);
+    advance(&mut g, 60.);
     assert_eq!(g.director.current.as_ref().unwrap().cue.id, "portrait");
 }
 

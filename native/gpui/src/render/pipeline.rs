@@ -340,7 +340,9 @@ impl Pipelines {
                     "\n",
                     include_str!("spillway.wgsl"),
                     "\n",
-                    include_str!("townlife.wgsl")
+                    include_str!("townlife.wgsl"),
+                    "\n",
+                    include_str!("weather.wgsl")
                 )
             );
             ShaderModuleDescriptor {
