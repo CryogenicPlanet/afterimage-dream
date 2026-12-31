@@ -20,14 +20,15 @@ fn opened(e:vec2f)->vec3f {
     return normalize(n);
 }
 struct Found { distance:f32, normal:vec3f, colour:vec3f, glow:f32 }
-fn look(start:vec3f,toward:vec3f,near:f32,far:f32)->Found {
+// `wearer` holds the mask of whoever wears the cloth the ray leaves.
+fn look(start:vec3f,toward:vec3f,near:f32,far:f32,wearer:u32)->Found {
     var q:ray_query;
     rayQueryInitialize(&q,still,RayDesc(0u,0xffu,.002,far,start,toward));
     while rayQueryProceed(&q) {}
     var hit=rayQueryGetCommittedIntersection(&q);
     var first=0u;
     let reach=select(far,hit.t,hit.kind!=RAY_QUERY_INTERSECTION_NONE);
-    rayQueryInitialize(&q,live,RayDesc(RAY_FLAG_CULL_BACK_FACING,0xffu,min(near,.5*reach),reach,start,toward));
+    rayQueryInitialize(&q,live,RayDesc(RAY_FLAG_CULL_BACK_FACING,0xffu&~wearer,min(near,.5*reach),reach,start,toward));
     while rayQueryProceed(&q) {}
     let nearer=rayQueryGetCommittedIntersection(&q);
     if nearer.kind!=RAY_QUERY_INTERSECTION_NONE {hit=nearer; first=LIVE_BODIES;}

@@ -499,7 +499,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
 // The same body with its position one frame ago, from the bones stored after
 // everybody's current ones.
 struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f, @location(1) p:vec3f,
-    @location(2) now:vec3f, @location(3) was:vec3f, @location(4) n:vec3f }
+    @location(2) now:vec3f, @location(3) was:vec3f, @location(4) n:vec3f, @location(5) @interpolate(flat) wearer:f32 }
 @vertex fn personStride(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
       @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Stride {
     let v=figure(actor,pos,normal,uv,weight,ids,open);
@@ -509,18 +509,24 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
     let now=skin[i.x]*weight.x+skin[i.y]*weight.y+skin[i.z]*weight.z+skin[i.w]*weight.w;
     // Whatever else shapes the body this frame shaped it the last one too.
     let was=f.before*vec4f((m*vec4f(pos,1.)-now*vec4f(pos,1.)).xyz+v.p,1.);
-    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw,v.n);
+    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw,v.n,select(0.,wearer_mark(actor),cloth.params.w==23.));
 }
 @fragment fn clothStride(v:Stride)->@location(0) vec4f {
     let hair=cloth.params.w==22.;
     if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) {discard;}
     let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
-    return vec4f(trip,folded(v.n));
+    return vec4f(trip,folded(v.n)+vec2f(v.wearer,0.));
 }
 // Prepassed zero-discard stride for opaque Finish::Solid actor parts on stage.
 @fragment fn solidClothStride(v:Stride)->@location(0) vec4f {
     let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
-    return vec4f(trip,folded(v.n));
+    return vec4f(trip,folded(v.n)+vec2f(v.wearer,0.));
+}
+// A dress tells the rays who wears it by shifting its normal, which spans less
+// than two, to one of seven places. `marked` in rays.wgsl takes it off again.
+fn wearer_mark(actor:u32)->f32 {
+    let i=f32(actor%6u);
+    return 2.1*(i-select(2.,3.,i<3.));
 }
 // A normal on an octahedron, y up, for the rays to start from.
 fn folded(normal:vec3f)->vec2f {
