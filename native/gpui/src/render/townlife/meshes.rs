@@ -1569,8 +1569,8 @@ pub fn train_car_mesh() -> MeshData {
     let mut m = MeshData::new();
     // Deep dark underframe & rail-cut embankment skirt (prevents any floating gap on undulations)
     m.box_part(
-        vec3(0., 0.05, 0.),
-        vec3(1.34, 0.80, 8.95),
+        vec3(0., -1.35, 0.),
+        vec3(1.42, 2.20, 8.95),
         Quat::IDENTITY,
         0x090a0e,
         0.0,
@@ -1656,38 +1656,38 @@ pub fn train_car_mesh() -> MeshData {
             );
         }
     }
-    // Continuous flank window strip (9 bays in uv.x [0..9], height 0.70 m -> sub-pixel at 1 km,
-    // integrated analytically via fwidth in townlife.wgsl so windows form a soft faint warm line).
+    // Continuous flank window strip (6 bays in uv.x [0..6], height 0.70 m -> sub-pixel at 1 km,
+    // integrated analytically via fwidth in townlife.wgsl so warm dim windows keep dark gaps).
     for sx in [-1.0_f32, 1.0] {
         let x = sx * 1.445;
         let n = vec3(sx, 0., 0.);
         let corners = if sx > 0. {
             [
-                vec3(x, 2.02, 7.85),
-                vec3(x, 2.02, -7.85),
-                vec3(x, 2.72, -7.85),
-                vec3(x, 2.72, 7.85),
+                vec3(x, 2.02, 7.65),
+                vec3(x, 2.02, -7.65),
+                vec3(x, 2.72, -7.65),
+                vec3(x, 2.72, 7.65),
             ]
         } else {
             [
-                vec3(x, 2.02, -7.85),
-                vec3(x, 2.02, 7.85),
-                vec3(x, 2.72, 7.85),
-                vec3(x, 2.72, -7.85),
+                vec3(x, 2.02, -7.65),
+                vec3(x, 2.02, 7.65),
+                vec3(x, 2.72, 7.65),
+                vec3(x, 2.72, -7.65),
             ]
         };
         m.quad(
             corners,
             n,
-            [vec2(0., 0.), vec2(9.0, 0.), vec2(9.0, 1.), vec2(0., 1.)],
+            [vec2(0., 0.), vec2(6.0, 0.), vec2(6.0, 1.), vec2(0., 1.)],
             0xffbe68,
             [0.14, 0.0, 2.0, 0.5],
         );
     }
-    // Single crisp white locomotive headlamp at +Z nose (part 3)
+    // Single proud white locomotive headlamp at +Z nose (part 3, visible from broadside angles too)
     m.box_part(
-        vec3(0., 2.38, 9.02),
-        vec3(0.24, 0.24, 0.10),
+        vec3(0., 2.38, 9.08),
+        vec3(0.28, 0.26, 0.24),
         Quat::IDENTITY,
         0xfff8ea,
         0.0,

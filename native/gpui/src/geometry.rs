@@ -62,7 +62,6 @@ pub enum Shape {
     Filigree,
     Ferrule,
     Baluster,
-    Flute(bool),
     Joinery(crate::moulding::Moulding),
     Dragon(crate::dragon::Section),
     Recipe(&'static str, u32, u32, bool),
@@ -587,42 +586,6 @@ impl Mesh {
                     ],
                 );
             }
-            Shape::Flute(liquid) => {
-                // A low foot, stem and tulip cut as a single profile. The
-                // liquid is inset to leave the glass visible at the meniscus.
-                let profile: &[(f32, f32)] = if liquid {
-                    &[
-                        (0., 0.069),
-                        (0.011, 0.071),
-                        (0.02, 0.08),
-                        (0.024, 0.096),
-                        (0.0258, 0.131),
-                        (0.0248, 0.135),
-                        (0.023, 0.1336),
-                        (0., 0.1334),
-                    ]
-                } else {
-                    &[
-                        (0., -0.062),
-                        (0.031, -0.062),
-                        (0.033, -0.061),
-                        (0.032, -0.059),
-                        (0.013, -0.058),
-                        (0.004, -0.053),
-                        (0.0027, -0.04),
-                        (0.0025, 0.045),
-                        (0.004, 0.057),
-                        (0.014, 0.069),
-                        (0.023, 0.079),
-                        (0.026, 0.097),
-                        (0.0276, 0.129),
-                        (0.025, 0.17),
-                        (0.024, 0.171),
-                        (0.0229, 0.17),
-                    ]
-                };
-                s.turn(24, profile);
-            }
             Shape::Roof => {
                 // A truncated, four-sided hip roof. A short ridge reads
                 // distinctly at distance even at a grazing view angle.
@@ -692,14 +655,46 @@ impl Mesh {
                 });
             }
             Shape::Plane => s.patch(1, 1, |x, y| (vec3(x - 0.5, 0., 0.5 - y), Vec3::Y)),
-            Shape::Velvet => s.patch(88, 22, |u, v| {
-                let phi = u * 18. * PI + v.sin() * 0.39;
-                let pull = (v - 0.36).abs().powf(1.6);
-                (
-                    vec3((u - 0.5) * (0.38 + 1.45 * pull), v, 0.105 * phi.sin()),
-                    vec3(-0.95 * phi.cos(), 0., 0.37).normalize(),
-                )
-            }),
+            Shape::Velvet => {
+                // Watertight double-sided heavy velvet drapery with closed top,
+                // bottom and vertical hems so viewing from above or below never
+                // reveals an open zigzag edge or black back-face.
+                let fold = |u: f32, v: f32| {
+                    let phi = u * 18. * PI + v.sin() * 0.39;
+                    let pull = (v - 0.36).abs().powf(1.6);
+                    let p = vec3((u - 0.5) * (0.38 + 1.45 * pull), v, 0.105 * phi.sin());
+                    let n = vec3(-0.95 * phi.cos(), 0., 0.37).normalize();
+                    (p, n)
+                };
+                const THICK: f32 = 0.008;
+                // Front face (+normal)
+                s.patch(88, 22, |u, v| {
+                    let (p, n) = fold(u, v);
+                    (p + n * THICK, n)
+                });
+                // Back face (-normal, reversed u for outward winding)
+                s.patch(88, 22, |u, v| {
+                    let (p, n) = fold(1. - u, v);
+                    (p - n * THICK, -n)
+                });
+                // Closed top heading and bottom hem strips
+                s.patch(88, 1, |u, t| {
+                    let (p, n) = fold(u, 1.);
+                    (p + n * ((1. - 2. * t) * THICK), Vec3::Y)
+                });
+                s.patch(88, 1, |u, t| {
+                    let (p, n) = fold(u, 0.);
+                    (p + n * ((2. * t - 1.) * THICK), Vec3::NEG_Y)
+                });
+                // Closed left and right selvedge edges
+                for (u_edge, sign) in [(0., -1.), (1., 1.)] {
+                    s.patch(1, 22, |t, v| {
+                        let (p, n) = fold(u_edge, v);
+                        let off = if sign > 0. { 1. - 2. * t } else { 2. * t - 1. };
+                        (p + n * (off * THICK), Vec3::X * sign)
+                    });
+                }
+            }
             Shape::Flora(kind) => {
                 s.append(&kind.mesh(0), false);
                 for level in 1..dream_scenery::Flora::LEVELS {

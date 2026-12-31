@@ -19,17 +19,24 @@ fn veined(stone_base:vec3f,s:vec4f)->vec3f {
 
 // The floor blurs what it mirrors, so there a pixel may stand for three.
 fn coarse(pixel:f32)->f32 {return pixel*select(1.,3.,f.scene.z==1.);}
+// The same single read as slow(), from the reliefs and from the marble.
+fn dents(at:vec2f,wide:f32)->vec3f {return textureSampleLevel(reliefs,tiles,at,1,log2(max(1.,wide*700.))).rgb;}
+fn cracks(at:vec2f,wide:f32)->f32 {return textureSampleLevel(surfaces,tiles,at,0,log2(max(1.,wide*700.))).g;}
 
 fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3f,sv:vec3f,room:vec2f,ru:vec2f,rv:vec2f,pixel:f32)->Coat {
     let q=v.local;
     let moulded=v.uv.x<0.;
+    let nook=select(0.,saturate(2.*v.uv.y-1.),moulded);
+    if f.scene.z==1. {
+        // In the floor a finish is only its mean colour.
+        return Coat(paint*select(vec3f(.94),vec3f(1.07,.95,.84),style==13u)*(1.-.6*nook),face,v.params.x,v.params.y);
+    }
     // Around the section, y+z changes on every long face of a board.
     let at=vec2f(q.x,q.y+q.z)+vec2f(3.7,1.9)*v.satin;
     let du=vec2f(su.x,su.y+su.z);let dv=vec2f(sv.x,sv.y+sv.z);
     let height=v.p.y;
     let rim=max(v.uv.x-abs(q.y),v.uv.y-abs(q.z));
     let bare=select(1.-smoothstep(.0,.013,rim),saturate(1.-2.*v.uv.y),moulded);
-    let nook=select(0.,saturate(2.*v.uv.y-1.),moulded);
     // Age belongs to the room. It carries across neighbouring pieces.
     let age=slow(room*.37,pixel*.37);
     let touch=height-1.12;
@@ -40,9 +47,7 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
     var c=Coat(paint,face,v.params.x,v.params.y);
     if style==13u {
         // Growth rings are contours of a slow field drawn out along the board.
-        let scale=vec2f(.45,1.6);
-        var fibre=slow(at*scale,pixel*1.1);
-        if fine>0. {fibre=mix(fibre,textureSampleGrad(surfaces,tiles,at*scale,1,du*scale,dv*scale),fine);}
+        let fibre=slow(at*vec2f(.45,1.6),pixel);
         let ring=.5+.5*cos(6.2832*(fibre.g*3.4+at.y*5.));
         let figure=mix(.5,ring,1.-smoothstep(.004,.022,pixel))*.38+.62*fibre.a;
         let pore=smoothstep(.60,.80,fibre.a)*close;
@@ -52,14 +57,14 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         c.pigment*=1.-.62*nook;
         // French polish is deepest where nobody touches it.
         c.rough=clamp(v.params.x*mix(.58,1.10,age.g)+.10*worn+.20*nook-.05*hands,.14,.9);
-        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,at*1.7,1,du*1.7,dv*1.7).rgb,.16*fine);}
+        if fine>0. {c.n=perturb(face,dp,dq,du,dv,dents(at*1.7,pixel*1.7),.16*fine);}
     }else if style==14u {
         // Brushed oil paint, rubbed back on the arrises with umber left in
         // the quirks. Hands darken and polish it at the height of a rail.
-        let scale=vec2f(.8,2.7);
-        let brush=slow(at*scale,pixel*1.5);
+        let brush=slow(at*vec2f(.8,2.7),pixel*1.5);
+        // Old paint splits along the grain of the board.
         var crackle=0.;
-        if close>0. {crackle=textureSampleGrad(surfaces,tiles,at*1.31,0,du*1.31,dv*1.31).g*close;}
+        if close>0. {crackle=cracks(at*vec2f(1.1,4.7),pixel*3.)*close;}
         c.pigment=paint*(.86+.20*brush.a+.16*(age.g-.5))*(1.-.30*crackle);
         let chip=smoothstep(.62,.70,.52*brush.b+.44*bare+.10*age.g);
         c.pigment=mix(c.pigment,vec3f(.46,.38,.28),.72*chip*bare);
@@ -72,22 +77,20 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         // Lamp smoke settles on the upper wall.
         c.pigment*=1.-.13*smoothstep(2.6,5.2,height)*age.b;
         c.rough=clamp(v.params.x*(.72+.34*brush.a+.26*(age.g-.5))-.12*hands+.24*nook+.2*chip,.16,.9);
-        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,at*1.3,1,du*1.3,dv*1.3).rgb,.13*fine);}
+        if fine>0. {c.n=perturb(face,dp,dq,du,dv,dents(at*1.3,pixel*1.3),.13*fine);}
     }else if style==15u {
         // Silk damask over wadding. uv holds half the panel and local its
         // plane. The satin figure floats warp, the ground is ribbed by weft.
-        let hang=room*vec2f(3.04,-2.026);
-        let hu=ru*vec2f(3.04,-2.026);let hv=rv*vec2f(3.04,-2.026);
-        let cloth_at=textureSampleGrad(surfaces,tiles,hang,1,hu,hv);
+        // Down a long wall a pixel is much wider than tall. Between the two the
+        // figure stays sharp.
+        let figure=slow(room*vec2f(3.04,-2.026),2.5*sqrt(length(ru)*length(rv))).r;
         let slub=slow(room.yx*vec2f(.9,5.3),pixel*3.).a;
-        let figure=cloth_at.r;
         let view=normalize(f.eye_time.xyz-v.p);
-        // Face on, the satin is the paler field. Along the wall it goes dark
-        // and the ribbed ground catches the light instead.
+        // Face on, the satin is the paler field. Along the wall the ribbed
+        // ground catches as much light and the figure sinks into it.
         let across=length(cross(view,face));
-        let turn=mix(1.,-.55,smoothstep(.25,.97,across));
-        let tone=1.+(figure-.42)*.21*turn;
-        c.pigment=paint*tone*(.80+.40*slub)*(.90+.24*(age.g-.5));
+        let tone=1.+(figure-.42)*mix(.24,.09,smoothstep(.35,.97,across));
+        c.pigment=paint*tone*(.86+.28*slub)*(.90+.24*(age.g-.5));
         let thread=cos(6.2832*room*vec2f(710.,620.));
         let seen=1.-smoothstep(.00025,.0009,pixel);
         c.pigment*=1.+.13*seen*mix(thread.y,thread.x,figure);
@@ -98,13 +101,14 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         c.n=normalize(face+(side*roll.x+vec3f(0.,roll.y,0.))*.34+vec3f(0.,(slub-.5)*.09,0.)*(1.-figure));
         c.pigment*=1.-.34*max(abs(roll.x),abs(roll.y));
         c.pigment*=mix(vec3f(1.),vec3f(.82,.76,.70),.5*hands);
-        c.rough=mix(.70,.45,figure)+.10*(slub-.5);
+        // Silk has no varnish, which light.wgsl lays over anything below .48.
+        c.rough=mix(.72,.54,figure)+.10*(slub-.5);
         c.metal=0.;
     }else if style==16u {
         // Distemper on lath and plaster, with settlement cracks and one old leak.
         let trowel=slow(room*.83,pixel*.83);
         var crack=(1.-smoothstep(.006,.024,pixel))*smoothstep(.44,.62,age.g);
-        if crack>0. {crack*=textureSampleGrad(surfaces,tiles,room*.29,0,ru*.29,rv*.29).g;}
+        if crack>0. {crack*=cracks(room*.29,pixel*.29);}
         let stain=abs(age.g-.60);
         c.pigment=paint*(.84+.30*trowel.b*trowel.g+.18*(age.g-.5))*(1.-.42*crack);
         c.pigment*=mix(vec3f(1.),vec3f(.79,.67,.50),.6*smoothstep(.030,.0,stain)*smoothstep(.5,.7,trowel.g));
@@ -114,9 +118,11 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
             // from a few bad joints, and the limewash flakes to the green
             // coat below it.
             let damp=slow(room*.071+.4,pixel*.071).g;
-            let run=slow(room.yx*vec2f(.17,1.3),pixel*.8).a;
             let leak=smoothstep(.50,.64,slow(vec2f(room.x*.19,.37),pixel*.19).g)*smoothstep(1.2,4.6,height+2.*(age.b-.5));
-            c.pigment*=mix(vec3f(1.),vec3f(.50,.43,.35),.75*smoothstep(.48,.80,run)*leak);
+            if leak>0. {
+                let run=slow(room.yx*vec2f(.17,1.3),pixel*.8).a;
+                c.pigment*=mix(vec3f(1.),vec3f(.50,.43,.35),.75*smoothstep(.48,.80,run)*leak);
+            }
             c.pigment*=mix(vec3f(1.),vec3f(.70,.63,.53),smoothstep(2.6,6.4,height+1.6*(age.g-.5)));
             // It starts in one damp corner. The kitchen is repainted each spring.
             let flake=.30*trowel.g+.25*age.b+.85*damp-select(1.06,.95,v.p.z>9.);
@@ -124,14 +130,15 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
             c.pigment=mix(c.pigment,vec3f(.105,.135,.105)*(.7+.6*trowel.b),.85*lost);
             c.pigment*=1.-.45*smoothstep(.016,.0,abs(flake))*(1.-smoothstep(.004,.02,pixel));
         }
-        c.rough=.74+.16*trowel.b;
-        if fine>0. {c.n=perturb(face,dp,dq,ru,rv,textureSampleGrad(reliefs,tiles,room*.61,0,ru*.61,rv*.61).rgb,.075*fine);}
+        // Chalky. Below .78 light.wgsl works out a highlight nobody would see.
+        c.rough=.79+.12*trowel.b;
+        if fine>0. {c.n=perturb(face,dp,dq,ru,rv,textureSampleLevel(reliefs,tiles,room*.61,0,log2(max(1.,pixel*430.))).rgb,.075*fine);}
     }else if style==17u {
         // Polished column stone. The seams climb the shaft at a slant.
         let turn=vec2f(at.y*.34+q.x*.11,q.x*.30);
         let tu=vec2f(du.y*.34+su.x*.11,su.x*.30);let tv=vec2f(dv.y*.34+sv.x*.11,sv.x*.30);
         c.pigment=veined(paint,textureSampleGrad(surfaces,tiles,turn,0,tu,tv))*(1.-.5*nook);
-        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,at*1.1,1,du*1.1,dv*1.1).rgb,.10*fine);}
+        if fine>0. {c.n=perturb(face,dp,dq,du,dv,dents(at*1.1,pixel*1.1),.10*fine);}
         c.rough=clamp(v.params.x*(.75+.5*age.g)+.12*hands,.12,.8);
     }else if style==19u {
         // Glazed brick in stretcher bond, crazed and never quite in plane.
@@ -147,7 +154,7 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         let edge=min(h.x,h.y);
         let joint=mix(.075,saturate((.0022-edge)/(2.*aa)+.5),seen);
         var craze=0.;
-        if close>0. {craze=textureSampleGrad(surfaces,tiles,room*2.7+seed,0,ru*2.7,rv*2.7).g*close;}
+        if close>0. {craze=cracks(room*2.7+seed,pixel*2.7)*close;}
         let grease=smoothstep(.50,.72,.6*age.g+.4*age.b);
         c.pigment=paint*(1.+(.34*(seed.x-.5)+.12*smoothstep(.03,.0,h.y))*seen)*(1.-.35*craze);
         c.pigment*=mix(vec3f(1.),vec3f(.83,.74,.58),.55*grease+.35*hands);
@@ -162,10 +169,10 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
             // Salts climb out of the wet foot of the garage wall, bumpers rub
             // it black, and here and there a face has been knocked off.
             let run=slow(room.yx*vec2f(.31,1.7),pixel).a;
-            let rub=slow(room*vec2f(.23,2.9),pixel*1.6).a;
             let salt=smoothstep(.42,.74,.5*age.b+.5*run)*smoothstep(1.05,.12,height+.5*(age.g-.5));
             let bumper=(height-.52)/.16;
-            let rubber=smoothstep(.52,.70,rub)*smoothstep(.40,.60,age.g)*exp(-bumper*bumper);
+            var rubber=smoothstep(.40,.60,age.g)*exp(-bumper*bumper);
+            if rubber>.01 {rubber*=smoothstep(.52,.70,slow(room*vec2f(.23,2.9),pixel*1.6).a);}
             let gone=step(.955,seed.y)*seen*(1.-joint);
             c.pigment=mix(c.pigment,vec3f(.235,.085,.050)*(.6+.8*run),.9*gone);
             c.pigment=mix(c.pigment,vec3f(.31,.28,.235),.46*salt);
@@ -182,7 +189,7 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         let print=smoothstep(.55,.75,brush.b)*exp(-5.*touch*touch);
         c.rough=clamp(v.params.x*(.72+.44*brush.a)+.30*tarnish+.13*print-.05*bare,.13,.9);
         c.metal=v.params.y*(1.-.48*tarnish);
-        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,at*2.3,1,du*2.3,dv*2.3).rgb,.24*fine);}
+        if fine>0. {c.n=perturb(face,dp,dq,du,dv,dents(at*2.3,pixel*2.3),.24*fine);}
     }
     if moulded {
         // A bead thinner than a pixel is a soft line, never a row of sparks.
@@ -215,7 +222,7 @@ fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f
         c.rough=clamp(c.rough+.10*nap*fade,.2,1.);
         return c;
     }
-    let mark=textureSampleGrad(reliefs,tiles,at*2.9,1,du*2.9,dv*2.9).rgb;
+    let mark=dents(at*2.9,pixel*2.9);
     if id==11u {
         // Cut and polished, so it shows the same veins as the floors.
         c.pigment=veined(pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)),textureSampleGrad(surfaces,tiles,at*.62,0,du*.62,dv*.62));
@@ -225,7 +232,7 @@ fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f
     }
     if id==21u {
         // Creased where it bends and rubbed pale along the creases.
-        let crease=textureSampleGrad(surfaces,tiles,at*2.3,0,du*2.3,dv*2.3).g*fade;
+        let crease=cracks(at*2.3,pixel*2.3)*fade;
         c.pigment*=(1.+.7*grime)*(1.-.45*crease);
         c.rough=clamp(c.rough*(1.+.6*grime)+.16*crease,.12,.95);
         c.n=perturb(face,dp,dq,du,dv,mark,.20*fade);

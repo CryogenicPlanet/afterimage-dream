@@ -100,15 +100,15 @@ fn zone_of(b: Bounds) -> Zone {
     if lo.y < -0.5 {
         return Zone::Shared;
     }
-    if lo.x >= -9.65 && hi.x <= 9.65 && lo.z >= -7.65 && hi.z <= 8.65 && hi.y <= 7.60 {
+    if lo.x >= -9.84 && hi.x <= 9.84 && lo.z >= -7.84 && hi.z <= 8.84 && hi.y <= 7.60 {
         Zone::Ballroom
-    } else if lo.x >= -24.5 && hi.x <= -10.35 && lo.z >= -7.65 && hi.z <= 8.65 && hi.y <= 5.10 {
+    } else if lo.x >= -24.5 && hi.x <= -10.14 && lo.z >= -7.86 && hi.z <= 8.86 && hi.y <= 5.22 {
         Zone::Kitchen
-    } else if lo.x >= 10.35 && hi.x <= 24.5 && lo.z >= -7.65 && hi.z <= 8.65 && hi.y <= 5.10 {
+    } else if lo.x >= 10.14 && hi.x <= 24.5 && lo.z >= -7.86 && hi.z <= 8.86 && hi.y <= 5.22 {
         Zone::Suites
-    } else if lo.x >= -24.5 && hi.x <= 24.5 && lo.z >= 9.35 && hi.z <= 17.5 && hi.y <= 5.10 {
+    } else if lo.x >= -24.5 && hi.x <= 24.5 && lo.z >= 9.14 && hi.z <= 17.5 && hi.y <= 5.22 {
         Zone::Garage
-    } else if lo.x >= -24.5 && hi.x <= 24.5 && lo.z >= -17.5 && hi.z <= -8.35 && hi.y <= 4.35 {
+    } else if lo.x >= -24.5 && hi.x <= 24.5 && lo.z >= -17.5 && hi.z <= -8.14 && hi.y <= 4.35 {
         Zone::TerraceLow
     } else {
         Zone::Shared
@@ -459,6 +459,23 @@ impl Frustum {
         b.intersects(&self.planes)
     }
 
+    /// Frustum + north-wall portal test for outdoor horizon tiles/chunks.
+    /// Any tile strictly north of the north hotel wall and below the clerestory
+    /// sill (y <= 4.35) can only be seen through the TerraceLow doorway portal.
+    pub(super) fn sees_horizon(&self, b: Bounds) -> bool {
+        if !self.sees(b) {
+            return false;
+        }
+        if self.bend.bend[2] == 0.
+            && b.center.z + b.extent.z <= -8.35
+            && b.center.y + b.extent.y <= 4.35
+            && !self.sees_zone(Zone::TerraceLow, b)
+        {
+            return false;
+        }
+        true
+    }
+
     /// True when every point of `b` lies strictly on the kept side of `clip`,
     /// so the fragment shader never needs to evaluate `clipped(p)` / `discard`.
     pub(super) fn strictly_inside_clip(&self, mut b: Bounds) -> bool {
@@ -575,10 +592,15 @@ pub(super) struct Pieces {
     silver: bool,
     other_receiver: bool,
     emissive: bool,
+    animated: bool,
 }
 impl Pieces {
     pub(super) fn is_rigid(&self) -> bool {
-        !self.local.is_empty()
+        !self.local.is_empty() && !self.animated
+    }
+
+    pub(super) fn is_compact_prop(&self) -> bool {
+        self.max_extent() <= 6.0
     }
 
     pub(super) fn max_extent(&self) -> f32 {
@@ -598,8 +620,8 @@ impl Pieces {
         let mut silver = false;
         let mut other_receiver = false;
         let mut emissive = false;
+        let mut animated = false;
         let mut sway = Vec3::ZERO;
-        let mut rigid = true;
         for v in &mesh.vertices {
             emissive |= v.params[2] > 0.
                 || matches!(
@@ -607,26 +629,52 @@ impl Pieces {
                     4 | 10 | 40..=59 | 118 | 119
                 );
             match v.params[3] as u32 {
-                // scenery_motion() wind in local metres. Its Y term scales
-                // with V, which need not be normalized on an authored mesh.
+                // Conservative local displacement bounds matching scenery_motion()
+                // in material.wgsl and candle_flame_motion() in fire.wgsl.
                 112..=114 => sway = sway.max(Vec3::new(0.06, 0.015 * v.uv[1].abs(), 0.02)),
-                115..=118 | 120 => rigid = false,
+                115 => {
+                    animated = true;
+                    sway = sway.max(Vec3::new(0.01, 0.005, 0.01));
+                }
+                116 => {
+                    animated = true;
+                    sway = sway.max(Vec3::new(0.005, 0.015, 0.005));
+                }
+                117 => {
+                    animated = true;
+                    let u = v.uv[1].abs();
+                    sway = sway.max(Vec3::new(0.45 * u, 1.0 * u, 0.56 * u));
+                }
+                118 => {
+                    animated = true;
+                    let u = v.uv[1].abs();
+                    sway = sway.max(Vec3::new(
+                        0.015 * u * u + 0.005,
+                        0.01 * u + 0.005,
+                        0.015 * u * u + 0.005,
+                    ));
+                }
+                120 => {
+                    animated = true;
+                    sway = sway.max(Vec3::splat(0.06 * v.uv[1].abs()));
+                }
+                148 => sway = sway.max(Vec3::splat(0.10 * v.uv[1].abs().powi(2))),
                 123 => silver = true,
                 1 | 36 | 311 => other_receiver = true,
                 _ => {}
             }
         }
         let mut local = Vec::new();
-        if rigid {
-            let stride = Self::stride(mesh.indices.len() as u32);
-            for indices in mesh.indices.chunks(stride as usize) {
-                let mut lo = Vec3::splat(f32::INFINITY);
-                let mut hi = -lo;
-                for &i in indices {
-                    let p = Vec3::from_array(mesh.vertices[i as usize].position);
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                }
+        let stride = Self::stride(mesh.indices.len() as u32);
+        for indices in mesh.indices.chunks(stride as usize) {
+            let mut lo = Vec3::splat(f32::INFINITY);
+            let mut hi = -lo;
+            for &i in indices {
+                let p = Vec3::from_array(mesh.vertices[i as usize].position);
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+            if lo.is_finite() {
                 local.push(Bounds::new(lo - sway, hi + sway));
             }
         }
@@ -635,6 +683,7 @@ impl Pieces {
             silver,
             other_receiver,
             emissive,
+            animated,
         }
     }
 }
@@ -816,7 +865,9 @@ impl Groups {
         let Some(f) = floor else {
             return false;
         };
-        if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.025 {
+        // Keep floor-level alpha contact shadows (`SHADOW` decals) so reflected
+        // tables/buffets stay grounded; cull opaque flat floor slabs/runners.
+        if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.045 {
             return true;
         }
         if !span.emissive && f.min_px > 0. {
@@ -880,7 +931,7 @@ impl Groups {
     ) -> Option<(Range<u32>, Option<Bounds>)> {
         let (indices, bounds) = span.seen_bounds(view)?;
         if let (Some(f), Some(b)) = (floor, bounds) {
-            if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.025 {
+            if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.045 {
                 return None;
             }
             if !span.emissive && f.min_px > 0. {
@@ -1053,9 +1104,14 @@ impl Instances {
                 if (self.draws[index].0 == Shape::Block) != blocks_first {
                     continue;
                 }
+                if floor.is_some() && matches!(self.draws[index].0, Shape::Flora(_)) {
+                    continue;
+                }
                 let m = &meshes[&self.draws[index].0];
                 let mut bound = false;
-                if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+                if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) =
+                    (floor.filter(|_| m.pieces.is_compact_prop()), &m.lod)
+                {
                     groups.visible_instances_lod(index, view, f, |rows, solid| {
                         if active != Some(solid) {
                             r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
@@ -1091,8 +1147,8 @@ impl Instances {
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
         floor: Option<FloorFilter>,
-        solid_pipes: [&gpu::RenderPipeline; 4],
-        clipped_pipes: [&gpu::RenderPipeline; 4],
+        solid_pipes: [&gpu::RenderPipeline; 6],
+        clipped_pipes: [&gpu::RenderPipeline; 6],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start == 0 {
@@ -1102,10 +1158,15 @@ impl Instances {
         r.set_vertex_buffer(1, buffer.slice(..));
         let mut active: Option<(DrawTier, bool)> = None;
         for index in 0..self.alpha_start {
+            if floor.is_some() && matches!(self.draws[index].0, Shape::Flora(_)) {
+                continue;
+            }
             let tier = self.draw_tier[index];
             let m = &meshes[&self.draws[index].0];
             let mut bound = false;
-            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) =
+                (floor.filter(|_| m.pieces.is_compact_prop()), &m.lod)
+            {
                 groups.visible_instances_lod(index, view, f, |rows, solid| {
                     let key = (tier, solid);
                     if active != Some(key) {
@@ -1144,7 +1205,7 @@ impl Instances {
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
         floor: Option<FloorFilter>,
-        pipes: [&gpu::RenderPipeline; 3],
+        pipes: [&gpu::RenderPipeline; 6],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start >= self.draws.len() {
@@ -1158,7 +1219,12 @@ impl Instances {
             if floor.is_some()
                 && matches!(
                     shape,
-                    Shape::Flute(_) | Shape::Recipe("table" | "sconce" | "chandelier", .., true)
+                    Shape::Setting(.., true)
+                        | Shape::Recipe(
+                            "table" | "sconce" | "chandelier" | "candelabra" | "soiree",
+                            ..,
+                            true
+                        )
                 )
             {
                 continue;
