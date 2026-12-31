@@ -323,7 +323,7 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,haloed:vec3f,o:vec2f,radial:f32,
     if amount>0. {
         let away=q*inverseSqrt(max(1e-8,dot(q,q)));
         let step_px=d*clamp(camera.screen.y/1080.,.55,2.4);
-        let shift=away*step_px*(12.5*pow(amount,.6)*rim(r)*focus)+o*(edge*edge*.029*focus);
+        let shift=away*step_px*(5.5*pow(amount,.8)*rim(r)*focus)+o*(edge*edge*.029*focus);
         // The sharp picture's fringes would draw outlines on a blurred one.
         base=max(base+(dispersed(uv,-shift,c.g)-c)*((1.-.5*face)*(1.-blurred)),vec3f(0.));
     }

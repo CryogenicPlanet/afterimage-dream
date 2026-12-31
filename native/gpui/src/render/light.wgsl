@@ -316,7 +316,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         if skin_tone {
             kindness+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
         }
-        stage+=kindness*mix(.10,1.,guess);
+        // A person in a dream is lit for the audience, not by the backdrop.
+        let limelight=f.mood.x*step(.5,f.scene.x)*f.weather.x;
+        kindness+=vec3f(.150,.122,.104)*(limelight*nook*(.22+.78*saturate(dot(n,camera))));
+        stage+=kindness*mix(.10,1.,max(guess,limelight));
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     var irradiance=stage*day+found;
@@ -708,10 +711,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 }
             }
             if style==7u {
-                // Keep resting bridal veil (f.mood.x==0) identical; under dream effects
-                // keep the sheen warm and woven instead of rainbow-striped.
-                let weave_s=(.5+.5*cos(p.y*28.+n.x*5.))*.14*f.mood.x;
-                rgb+=day*(.8+1.94*rim)*(vec3f(.92,.91,.89)+vec3f(.18,.15,.10)*weave_s);
+                // In the dream the threads of a veil split the light like a grating.
+                let threads=cos(p.y*26.+n.x*5.+vec3f(0.,2.1,4.2));
+                rgb+=day*(.8+1.94*rim)*(vec3f(.92,.91,.89)+threads*(.21*f.mood.x));
             }
         }
     }

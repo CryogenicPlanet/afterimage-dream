@@ -52,25 +52,36 @@ Traced light, people, cloth, water and the town cost about 4.5 to 5 ms a frame. 
 | Storm from the terrace | **Ultra** | – | 15.8 / 18.4 ms |
 | `waterFigure('Mira')` | **Ultra** | – | 19.4 / 21.5 ms |
 
-At the old `6.4 MP` ceiling the ballroom took 21.8 ms on a 3024 × 1964 screen and 23.4 ms on a 4K one. Ultra now stops at `3.6 MP`, which takes 16.0 and 16.1 ms there and is hard to tell apart after the temporal pass and RCAS.
+At the old `6.4 MP` ceiling the ballroom took 21.8 ms on a 3024 × 1964 screen and 23.4 ms on a 4K one. Ultra now stops at `3.0 MP`, see [The light show](#the-light-show).
 
 Over budget on Ultra: Platform 4, fire, the dragon and the water figure.
 
 ### Split colours
 
-The strong lens (`prism` and `stars` at 1 by default) came after that table and costs 0.3 to 0.7 ms on this Mac. `film` went from 0.42 to 0.64 ms and `stars` from 0.01 to 0.23 ms. Same method, medians of 2 to 5 alternating pairs:
+The strong lens (`prism` and `stars` at 1 by default) came after that table and costs 0.3 to 0.7 ms on this Mac. `film` went from 0.42 to 0.64 ms and `stars` from 0.01 to 0.23 ms. On the M1 Pro the ballroom on High went from 49.4 to 52.0 ms.
+
+The rainbows around lamps are drawn in the half-size `stars` pass. In `film`, at full size, they cost 0.4 ms more and looked the same. One star instance looks after four cells, because two neighbours are never both a peak.
+
+### The light show
+
+The points, arcs, grains and coloured band of the Dream finish came last. Same method, medians of two alternating pairs:
 
 | Scene | Preset | Size | Before, median / p95 | Now, median / p95 |
 | --- | --- | --- | ---: | ---: |
-| Ballroom | **Ultra** | 2263 × 1414 | 15.7 / 18.3 ms | 16.3 / 18.9 ms |
-| Ballroom | **Ultra** | 1920 × 1080 | 13.1 / 15.1 ms | 13.4 / 15.8 ms |
-| Ballroom | High | 2263 × 1414 | 13.7 / 15.9 ms | 14.3 / 17.2 ms |
-| Platform 4 | **Ultra** | 2263 × 1414 | 18.6 / 20.8 ms | 18.9 / 21.3 ms |
-| The archive | **Ultra** | 2263 × 1414 | 16.2 / 17.8 ms | 16.7 / 18.4 ms |
+| Ballroom | **Ultra** | 2191 × 1369 (the ceiling) | 16.0 / 18.6 ms | 16.7 / 19.7 ms |
+| Ballroom | **Ultra** | 2263 × 1414 | 16.3 / 18.7 ms | 17.0 / 20.1 ms |
+| Ballroom | **Ultra** | 1920 × 1080 | 13.5 / 15.6 ms | 13.9 / 16.8 ms |
+| Ballroom | High | 2263 × 1414 | 14.2 / 17.8 ms | 14.9 / 17.6 ms |
+| Platform 4 | **Ultra** | 2263 × 1414 | 18.9 / 21.2 ms | 19.8 / 22.4 ms |
+| The archive | **Ultra** | 2263 × 1414 | 16.5 / 18.3 ms | 17.5 / 19.1 ms |
+| Nico's dream (ink) | **Ultra** | 2263 × 1414 | 11.9 / 13.1 ms | 12.5 / 13.9 ms |
 
-On the M1 Pro the ballroom on High went from 49.4 to 52.0 ms.
+That is why the ceiling came down from 3.6 to 3.0 MP. On the M1 Pro the ballroom on High went from 52.3 to 54.3 ms, half of it in `film`.
 
-The rainbows around lamps are drawn in the half-size `stars` pass. In `film`, at full size, they cost 0.4 ms more and looked the same. One star instance looks after four cells, because two neighbours are never both a peak.
+- Points and grains cost vertices, not pixels. Each is one triangle, not a square, and grains stop at 13 m, where they had long faded.
+- `coatGrain` as three-vertex instances took 0.13 ms more than the same triangles as plain vertices.
+- The band is drawn in two parts: smooth colour in the `shafts` pass, which is half size below Ultra, and in `film` only the sparkle that needs every pixel, on three of the six slices.
+- Neither shows in the blurred floor, so floors leave them out.
 
 ### M1 Pro
 

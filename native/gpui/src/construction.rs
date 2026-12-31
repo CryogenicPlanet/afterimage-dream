@@ -137,7 +137,7 @@ impl Flux {
     fn working(&self, now: u32) -> f32 {
         let dt = now.saturating_sub(self.since) as f32;
         if self.expecting {
-            self.origin + (0.06 - self.origin) * ramp(dt / 31.)
+            self.origin + (0.24 - self.origin) * ramp(dt / 31.)
         } else {
             self.origin * (1. - ramp(dt / 22.))
         }
@@ -173,13 +173,18 @@ impl Flux {
         let mut anchor = [0.; 4];
         if let Some((then, from, at)) = self.change
             && let Some(elapsed) = now.checked_sub(then)
-            && elapsed < 66
+            && elapsed < if at[3] < 0. { 68 } else { 111 }
         {
             age = elapsed as f32 / 60.;
             anchor = at;
             let crest = from.max(0.32);
-            let rising = crest + (0.72 - crest) * ramp(age / 0.1);
-            intensity = intensity.max(rising * (1. - ramp((age - 0.13) / 0.62)));
+            let (attack, release) = if at[3] < 0. {
+                (0.155, 0.94)
+            } else {
+                (0.24, 1.58)
+            };
+            let rising = crest + (1. - crest) * ramp(age / attack);
+            intensity = intensity.max(rising * (1. - ramp((age - attack - 0.03) / release)));
         }
         Optics {
             state: [

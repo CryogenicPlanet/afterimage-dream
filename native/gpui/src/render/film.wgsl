@@ -251,6 +251,163 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32,ultra:bool)->f32 {
     }
     return vis;
 }
+fn spectral(t:f32)->vec3f {
+    let a=6.283185*t;
+    let ca=cos(a);
+    let sa=sin(a)*0.4330127;
+    let hm=.5-.25*ca;
+    let c=vec3f(.5+.5*ca,hm+sa,hm-sa);
+    return c*c*c;
+}
+fn grain_tap(frac:vec2f,o:vec2f,seed:u32,neg15k:f32,tw:f32)->vec3f {
+    let f=scatter(seed);
+    let g=scatter(seed+1u);
+    let q=frac-o+.91*vec2f(f,g);
+    let shine=exp2(neg15k*dot(q,q))*(.49+3.21*g*g*g)*(1.+.64*cos(tw+f*123.));
+    return shine*(.51+1.53*spectral(f));
+}
+// One moving grain per cell. Sample its neighbours too, so the tails of
+// their glints cross cell edges without clipping as the viewer moves.
+fn prism_grains(tile:vec2f,layer:u32,depth:f32,incidence:f32,inv_scale:f32,tw:f32)->vec3f {
+    // Integrate the increasingly subpixel grains as the camera recedes.
+    let footprint=inv_scale*depth/incidence;
+    let k=max(.64,1./(1.+1.96*footprint*footprint));
+    let focus=settings.exposure.z;
+    let blur=select(0.,smoothstep(focus+.35,focus+1.2,depth),focus>0.);
+    let diffuse_fraction=max(blur,smoothstep(.63,1.72,footprint));
+    if diffuse_fraction>=1. {return vec3f(.39);}
+    let fl=floor(tile);
+    let cell=vec2u(vec2i(fl));
+    let frac=(tile-fl)-.455;
+    let base_seed=cell.x*193751u+cell.y*9151u+layer*22147u;
+    let neg15k=-15.*k;
+    let acc=grain_tap(frac,vec2f(0.,0.),base_seed,neg15k,tw)
+        +grain_tap(frac,vec2f(1.,0.),base_seed+193751u,neg15k,tw)
+        +grain_tap(frac,vec2f(0.,1.),base_seed+9151u,neg15k,tw)
+        +grain_tap(frac,vec2f(1.,1.),base_seed+202902u,neg15k,tw);
+    let dust=vec3f(.106)+k*acc;
+    return mix(dust,vec3f(.39),diffuse_fraction);
+}
+
+// The fan is laid out in the ballroom. Other worlds see it from the other side or
+// further along, and any new one has it without work of its own.
+fn into_fan(p:vec3f)->vec3f {
+    if camera.scene.x==0. {return p;}
+    if camera.scene.x==1. {return vec3f(-p.x,p.y-.6,p.z+2.6);}
+    return vec3f(p.x*1.42,p.y,p.z+1.4);
+}
+// The print bleaches bright colours, so the fan starts out purer than its glass.
+fn vivid(c:vec3f)->vec3f {return max(vec3f(0.),mix(vec3f(luma(c)),c,1.45))*.8;}
+fn crystal_gain()->f32 {
+    // A print of few inks asks for little glass, and still gets its light show.
+    let glass=select(settings.optics.x,sqrt(max(0.,settings.optics.x)),settings.stock.x>0.);
+    let eye=into_fan(camera.eye_time.xyz);
+    let room=max(max(abs(eye.x),abs(eye.z-.5)),abs(eye.y-5.9));
+    return min(1.85,glass)*camera.weather.x*(1.-smoothstep(10.,16.,room));
+}
+
+// The east clerestory casts a diverging fan across the reception. Six slanted
+// sections of the shaft stand in for its volume, in room metres.
+struct Fan {
+    eye:vec3f,
+    wall:f32,
+    ray:vec3f,
+    near:f32,
+    far:f32,
+    high:bool,
+}
+fn fan(surface_p:vec3f)->Fan {
+    let eye=into_fan(camera.eye_time.xyz);
+    let high=camera.fabric.w>0.;
+    let to=into_fan(surface_p)-eye;
+    let wall=max(length(to),1e-4);
+    let ray=to/wall;
+    // Everything the shaft lights is inside this box.
+    let bmin=vec3f(.1,1.4,select(-4.12,-4.71,high));
+    let bmax=vec3f(9.92,select(7.48,12.84,high),select(2.11,2.70,high));
+    let inv_dir=1./select(ray,vec3f(1e-9),abs(ray)<vec3f(1e-9));
+    let t0=(bmin-eye)*inv_dir;
+    let t1=(bmax-eye)*inv_dir;
+    let tmin=min(t0,t1);
+    let tmax=max(t0,t1);
+    let near=max(.42,max(tmin.x,max(tmin.y,tmin.z)));
+    return Fan(eye,wall,ray,near,min(wall,min(tmax.x,min(tmax.y,tmax.z))),high);
+}
+struct Slice {
+    p:vec3f,
+    weight:f32, // 0 where the shaft does not cross this section
+    y:f32,      // up from the axis of the shaft
+    h:f32,      // the same as a share of its width there
+    d:f32,
+    facing:f32,
+}
+fn slice(b:Fan,s:f32)->Slice {
+    var out:Slice;
+    let den=b.ray.z-.33*b.ray.x+s*(.085*b.ray.x-.11*b.ray.y);
+    out.facing=abs(den);
+    if out.facing<.065 {return out;}
+    out.d=(-2.24-(b.eye.z-.33*b.eye.x)+s*(1.08-(.085*b.eye.x-.11*b.eye.y)))/den;
+    if out.d<b.near || out.d>=b.far {return out;}
+    out.p=b.eye+b.ray*out.d;
+    let x=out.p.x;
+    out.y=(out.p.y-select(2.03,3.64,b.high)-x*select(.292,.448,b.high))/select(.58,1.08,b.high);
+    out.h=out.y/(.43+.144*x);
+    if out.p.y<=1.4 || x<=.1 || x>=9.92 || abs(out.y)>=4.4 || abs(out.h)>3. {return out;}
+    out.weight=smoothstep(.1,3.82,x)*(1.-smoothstep(8.4,9.92,x))
+        *smoothstep(.42,3.8,out.d)*smoothstep(.065,.34,out.facing)*smoothstep(0.,.43,b.wall-out.d)
+        *(1.-smoothstep(3.4,4.4,abs(out.y)))*smoothstep(1.4,2.4,out.p.y)*(1.-.59*s*s);
+    return out;
+}
+fn crystal_air(surface_p:vec3f,gain:f32)->vec3f {
+    let b=fan(surface_p);
+    if b.near>=b.far {return vec3f(0.);}
+    let time=camera.eye_time.w;
+    var light=vec3f(0.);
+    for(var i=0;i<6;i++) {
+        let s=(f32(i)-2.5)*.4;
+        let q=slice(b,s);
+        if q.weight<=0. {continue;}
+        let x=q.p.x;
+        let along=x+.036*q.y+.26*s+.043*sin(2.8*q.y+s+.21*time);
+        // Foreshortening broadens the two caustics at a grazing angle.
+        let acuity=.32+.68*smoothstep(.59,.97,q.facing);
+        let focus_v=vec2f(along-7.64,along-5.19-.22*q.y);
+        let streak=acuity*exp2(-vec2f(11.5,8.6)*acuity*acuity*focus_v*focus_v);
+        let split=streak.x;
+        let gleam=streak.y;
+        let facet=.56+.44*sin(2.25*x+1.51*q.y+1.2*s);
+        let hue=spectral(.688-.36*q.h+.077*facet+.112*s);
+        let core=exp2(-1.83*q.h*q.h);
+        let edge=exp2(-2.17*(q.h+.06)*(q.h+.06));
+        let shafts=(.18+1.16*facet)*core*hue+edge*.083;
+        let haze=(.198+1.11*split+.27*gleam)*edge*vec3f(.64,.97,.85);
+        let caustic=spectral(.616-.39*q.h+.038*s+.016*sin(time*.33)-.28*gleam);
+        let plume=exp2(-1.19*(q.h+.27)*(q.h+.27));
+        let glass=(split+.58*gleam)*plume*(.018+caustic*vec3f(1.64,1.14,.76));
+        light+=q.weight*(.101*shafts+.222*haze+.694*glass);
+    }
+    return light*(gain*select(.51,.99,b.high));
+}
+// How much brighter the suspended grains make that light, pixel by pixel.
+fn crystal_dust(surface_p:vec3f)->vec3f {
+    let b=fan(surface_p);
+    if b.near>=b.far {return vec3f(0.);}
+    let time=camera.eye_time.w;
+    let grain_scale=61./(camera.screen.y*camera.screen.z);
+    var dust=vec3f(0.);
+    var total=.12;
+    for(var i=0;i<3;i++) {
+        let s=f32(i)*.8-1.;
+        let q=slice(b,s);
+        if q.weight<=.01 {continue;}
+        total+=q.weight;
+        let wind=vec2f(sin(.36*time+q.p.y*1.2+s),cos(.6*time+q.p.x*.52+s))*.049;
+        let tile=(vec2f(q.p.x+.27*q.p.y,q.y)+wind)*vec2f(31.+6.*s,37.+12.*s);
+        dust+=q.weight*(prism_grains(tile,u32(i),q.d,q.facing,grain_scale,time*.92)-.39);
+    }
+    return dust/total;
+}
+
 // Closed-form analytical cone scattering: integrates 1/(0.12 + w^2) via atan
 // over two halves of [near, far] weighted by the radial beam profile.
 fn shaft_profile(m:vec3f,n:vec3f,z:f32,c:f32,s2:f32,t:f32)->f32 {
@@ -317,6 +474,8 @@ struct AirOut {
     let shade=contact(uv,p,dist,seed,ultra);
     var cone=vec3f(0.);
     if camera.spots[0].origin.w>0. {cone=shaft(p);}
+    let band=crystal_gain();
+    if band>0. {cone+=vivid(crystal_air(p,band));}
     if camera.weather.x<=0. {return AirOut(vec4f(cone,shade),inv_w);}
     let depth=min(dist,21.);
     let steps=select(12u,20u,ultra);
@@ -502,26 +661,99 @@ fn clear_edges(uv:vec2f)->vec4f {
     }
     return select(best_val,total/wsum,wsum>1e-4);
 }
-// Linear print space. A traveller keeps the same silhouette and animation
-// in every process. The two diagonal pairs are already sampled for AA.
-// Normalising the edge by irradiance picks out folds in a dark coat without
-// drawing fat outlines around every lamp. Keep the point of the light bright.
+// Linear print space. A traveller keeps the same silhouette and animation in every
+// process. Tones come from the picture, so nothing swims when the camera moves, and
+// lines and panes are drawn on the world, not on the screen.
 fn pigment(v:f32,n:f32)->f32 {
     let p=v*n;
     return (floor(p)+smoothstep(.19,.81,fract(p)))/n;
 }
-fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec3f {
+// Flat strokes with firm edges: of the four squares that meet in a pixel, the calmest
+// one paints it.
+fn brushed(uv:vec2f,reach:vec2f)->vec3f {
+    var sum=vec3f(0.); var total=0.;
+    for(var k=0;k<4;k++) {
+        let side=vec2f(f32(k&1)*2.-1.,f32(k>>1)*2.-1.)*reach;
+        let a=tap(uv+side*vec2f(.25,.25)); let b=tap(uv+side*vec2f(.95,.30));
+        let c=tap(uv+side*vec2f(.30,.95)); let e=tap(uv+side*vec2f(.85,.85));
+        let tone=sqrt(vec4f(luma(a),luma(b),luma(c),luma(e)));
+        let mean=dot(tone,vec4f(.25));
+        let spread=dot((tone-mean)*(tone-mean),vec4f(.25));
+        let w=1./(1e-5+spread*spread);
+        sum+=w*.25*(a+b+c+e); total+=w;
+    }
+    return sum/total;
+}
+// Water dries unevenly on paper.
+fn mottle(p:vec2f)->f32 {
+    let cell=floor(p); let f=fract(p); let q=f*f*(3.-2.*f);
+    return mix(mix(noise(cell),noise(cell+vec2f(1.,0.)),q.x),
+        mix(noise(cell+vec2f(0.,1.)),noise(cell+1.),q.x),q.y);
+}
+// Lines cut into a plate, always about five pixels apart. They widen with the light.
+fn engraved(p:vec3f,far:f32,tone:f32)->f32 {
+    // On the sky they run level, like the sky of a banknote.
+    let ray=normalize(p-camera.eye_time.xyz);
+    let at=select(dot(p,vec3f(.27,.93,.25)),ray.y*40.,far>300.);
+    let lod=log2(max(1e-6,fwidth(at))*5.);
+    let fine=exp2(-floor(lod));
+    let one=abs(fract(at*fine)-.5)*2.;
+    let two=abs(fract(at*fine*.5)-.5)*2.;
+    let cut=mix(one,two,smoothstep(.35,.9,fract(lod)));
+    return smoothstep(-.16,.16,tone-cut);
+}
+// Panes of coloured glass set in lead, far behind the room. Returns the shade of the
+// pane and how much of the pixel is lead.
+fn leaded(ray:vec3f)->vec2f {
+    let at=vec2f(atan2(ray.x,-ray.z),ray.y*1.15)*7.5;
+    let cell=floor(at); let f=fract(at);
+    var near=9.; var next=9.; var shade=0.;
+    for(var j=-1;j<=1;j++) { for(var i=-1;i<=1;i++) {
+        let o=vec2f(f32(i),f32(j));
+        let id=cell+o+64.;
+        let q=o+.12+.76*vec2f(noise(id),noise(id+37.))-f;
+        let d=dot(q,q);
+        if d<near {next=near; near=d; shade=noise(id+11.);} else if d<next {next=d;}
+    } }
+    let gap=sqrt(next)-sqrt(near);
+    let px=7.5/(camera.screen.y*camera.screen.z);
+    return vec2f(shade,1.-smoothstep(.030,.030+3.*px,gap));
+}
+// Light of any colour, in the inks this print has.
+fn inked(style:u32,light:vec3f)->vec3f {
+    let l=max(light.r,max(light.g,light.b));
+    if l<=1e-5 {return vec3f(0.);}
+    let cool=smoothstep(.22,.78,.5+.5*(light.b-light.r)/l);
+    switch style {
+        case 3u: {return l*mix(vec3f(.86,.97,1.),vec3f(.02,.34,1.05),cool);}
+        case 6u: {return l*mix(vec3f(1.45,.02,.05),vec3f(.74,.86,1.),cool);}
+        case 7u: {return l*mix(vec3f(1.45,.82,.24),vec3f(.03,.66,.62),cool);}
+        case 8u: {return l*mix(vec3f(1.60,.03,.66),vec3f(.03,.95,1.40),cool);}
+        case 5u: {return mix(vec3f(l),light,.80);}
+        default: {return light;}
+    }
+}
+fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32,world:vec3f)->vec3f {
     let y=clamp(luma(x),0.,1.);
     let v=sqrt(y);
+    // Normalising the edge by irradiance picks out folds in a dark coat without
+    // drawing fat outlines around every lamp. Keep the point of the light bright.
     let ink=smoothstep(.24,1.31,contrast/(.076+length(local)))*(1.-smoothstep(.5,.98,v))*(1.-.35*face);
     let white=smoothstep(.63,1.,v);
     let sat=x-y;
+    let gaze=world-camera.eye_time.xyz;
+    let far=length(gaze);
     switch style {
         case 1u: {
-            // Bleached train windows, cool blacks and amber halation.
+            // Bleached train windows, cool blacks and amber halation. Light has got
+            // into the back of the camera, along one side.
             let shade=vec3f(.004,.012,.028)*(1.-v);
             let neg=x*mix(vec3f(.77,1.03,1.22),vec3f(1.39,1.05,.71),smoothstep(.08,.62,v));
-            return shade+mix(neg,vec3f(1.04,.89,.77),white*.56)+.17*sat;
+            let at=p/camera.screen.xy;
+            let edge=at.x-.055*sin(at.y*3.4+camera.eye_time.w*.11)-.02;
+            let leak=.42*exp(-max(0.,edge)*36.)*(.55+.45*sin(at.y*2.3-camera.eye_time.w*.17));
+            return shade+mix(neg,vec3f(1.04,.89,.77),white*.56)+.17*sat
+                +leak*mix(vec3f(.30,.030,.055),vec3f(.40,.17,.03),saturate(1.-edge*14.))*settings.finish.x;
         }
         case 2u: {
             // A small number of luminous bands separated by lead cames.
@@ -529,48 +761,65 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
             let jewel=mix(vec3f(.34,.39,1.36),vec3f(1.56,.75,.32),smoothstep(.04,.54,v));
             let hue=max(vec3f(.04),x/(y+.012));
             let enamel=vec3f(.006,.002,.016)+pow(hue,vec3f(1.25))*jewel*t*t*1.13;
-            return mix(enamel*(1.-.87*ink),x*1.17,.28+.49*white);
+            var glass=mix(enamel*(1.-.87*ink),x*1.17,.28+.49*white);
+            if far>220. {
+                let pane=leaded(gaze/far);
+                let tint=mix(vec3f(1.30,.62,.60),vec3f(1.16,1.16,.72),pane.x);
+                glass=mix(glass*tint*(.66+.62*pane.x),vec3f(.010,.005,.012),pane.y*.94);
+            }
+            return glass;
         }
         case 3u: {
-            // Ferric blue to chalk white on the photographer's contact sheet.
+            // Ferric blue to chalk white on the photographer's contact sheet. The
+            // outlines stay white, as where a drawing lay on the paper.
             let paper=vec3f(.9,.97,1.);
-            let dye=mix(vec3f(.002,.005,.032),vec3f(.011,.22,.5),smoothstep(.04,.61,v));
-            let print=mix(dye,paper,smoothstep(.31,1.,v))*(1.-.39*ink);
+            let u=saturate(v*1.16-.055);
+            let dye=mix(vec3f(.002,.006,.040),vec3f(.008,.20,.52),smoothstep(.04,.60,u));
+            let wash=1.+.10*(mottle(p*.011)-.5);
+            let print=mix(dye*wash,paper,smoothstep(.34,.97,u));
+            let chalk=mix(print,mix(dye*2.+.02,paper,.30),ink*.42);
             let brass=smoothstep(.04,.52,x.r-x.b)*smoothstep(.06,.66,v);
-            return mix(print,x,.38*brass);
+            return mix(chalk,x,.30*brass);
         }
         case 4u: {
-            // A brushed score. Paper fibres live on the sheet, while the
-            // masses and black contours move with the singer or instrument.
+            // A brushed score. Paper fibres live on the sheet, while the masses and
+            // black contours move with the singer or instrument.
             let rough=noise(floor(p*.52))-.5;
-            let tone=clamp(v*1.37+.009*rough,0.,1.);
-            let t=mix(tone,pigment(tone,9.),.48);
-            let wash=mix(vec3f(.007,.006,.011),vec3f(1.,.91,.747),t*(.33+.67*t));
+            let pool=mottle(p*.006+3.)-.5;
+            let tone=clamp(v*1.62-.10+.009*rough+.09*pool*(1.-v),0.,1.);
+            let t=mix(tone,pigment(tone,5.),.72);
+            let sheet=vec3f(1.,.925,.785);
+            // Thinned with water, the ink turns out to be indigo.
+            let wash=mix(mix(vec3f(.005,.005,.010),vec3f(.115,.150,.225),smoothstep(0.,.52,t)),sheet,smoothstep(.40,1.,t));
             let seal=smoothstep(.18,.68,x.r-max(x.g,x.b));
-            let vermilion=vec3f(.91,.087,.033)*t;
-            return mix(wash,vermilion,seal*.79)*(1.-.77*ink)*(1.+.034*rough);
+            let vermilion=vec3f(.91,.087,.033)*max(t,.25);
+            return mix(wash,vermilion,seal*.84)*(1.-.90*ink)*(1.+.040*rough);
         }
         case 5u: {
             // Matte, broken pigments in a high-key spring garden.
             let t=mix(v,pigment(v,7.),.8);
-            let tint=mix(vec3f(.54,.83,1.42),vec3f(1.27,1.04,.81),smoothstep(.19,.77,t));
-            let ground=vec3f(.005,.009,.02)+tint*t*(.44+.53*t);
-            return (ground+sat*1.27)*(1.-.28*ink)+.09*white;
+            let warm=smoothstep(.04,.30,(x.r-x.b)/(y+.05));
+            let tint=mix(mix(vec3f(.54,.83,1.42),vec3f(1.02,.86,.94),warm),vec3f(1.27,1.04,.81),smoothstep(.19,.77,t));
+            let ground=vec3f(.005,.009,.02)+tint*t*(.40+.57*t);
+            let tooth=1.+.07*(noise(floor(p*.5))-.5)*(1.-white);
+            return ((ground+sat*1.42)*(1.-.30*ink)+.09*white)*tooth;
         }
         case 6u: {
             // Hard silver with a red spot plate.
-            let k=max(0.,v*1.15-.044);
-            let paper=vec3f(.003,.003,.005)+k*k*vec3f(.9,.97,1.035);
-            let red=smoothstep(.01,.085,x.r-max(x.g,x.b)*1.55);
-            return mix(paper,x*vec3f(1.19,.44,.44),red)*(1.-.35*ink);
+            let k=max(0.,v*1.22-.075);
+            let paper=vec3f(.002,.002,.004)+k*k*vec3f(.93,.98,1.04);
+            let red=smoothstep(.015,.10,x.r-max(x.g,x.b)*1.55);
+            return mix(paper,x*vec3f(1.32,.24,.27),red)*(1.-.55*ink);
         }
         case 7u: {
-            // An astrolabe etched in brass on peacock enamel.
-            let teal=vec3f(.002,.009,.017)+vec3f(.014,.20,.225)*v;
+            // An astrolabe engraved in brass on peacock enamel.
+            let teal=vec3f(.002,.010,.019)+vec3f(.010,.185,.215)*v;
             let brass=vec3f(1.52,.796,.24)*v;
             let hot=smoothstep(.12,.54,v+clamp(x.r-x.b,-.24,.33)+.16*ink);
-            let gilt=mix(teal,brass,hot);
-            return mix(gilt*(.46+.62*v),vec3f(1.,.936,.68),white);
+            let cut=engraved(world,far,v*1.35-.04);
+            let gilt=mix(teal,brass,hot)*(.46+.62*v);
+            let plate=mix(teal*.8,vec3f(1.30,.70,.22)*(.22+.86*v),cut);
+            return mix(mix(gilt,plate,.30*(1.-white)*(1.-face)),vec3f(1.,.936,.68),white);
         }
         case 8u: {
             let night=x*vec3f(.68,.9,1.3)+vec3f(.008,.004,.024);
@@ -579,6 +828,22 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
         }
         default: {return x;}
     }
+}
+// Prints with one or two inks have no red, green and blue to come apart. Their plates
+// slip instead: the picture is printed again on either side, each in one of the inks.
+fn slipped(style:u32,x:vec3f,uv:vec2f,o:vec2f,here:f32,d:vec2f)->vec3f {
+    if style!=3u && style!=4u && style!=6u && style!=7u {return x;}
+    let q=o*vec2f(camera.screen.x/max(1.,camera.screen.y),1.);
+    let away=q*inverseSqrt(max(1e-6,dot(q,q)));
+    let shift=away*d*clamp(camera.screen.y/1080.,.55,2.4)*(1.2+8.*rim(length(q))+6.*min(1.,camera.flux.x))*select(1.,.6,style==3u);
+    let one=luma(tap(uv-shift)); let two=luma(tap(uv+shift));
+    let a=(one-here)/(one+here+.012); let b=(two-here)/(two+here+.012);
+    if style==4u {
+        return x*mix(vec3f(1.),vec3f(1.,.30,.16),saturate(-a)*.85)*mix(vec3f(1.),vec3f(.24,.36,.95),saturate(-b)*.75);
+    }
+    let warm=select(select(vec3f(1.35,.80,.22),vec3f(1.5,.02,.05),style==6u),vec3f(.70,.92,1.),style==3u);
+    let cool=select(select(vec3f(.02,.62,.58),vec3f(.55,.74,1.),style==6u),vec3f(.0,.30,1.10),style==3u);
+    return x+saturate(a)*warm*.55*sqrt(one/(one+.35))+saturate(b)*cool*.55*sqrt(two/(two+.35));
 }
 fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     let exposure=settings.exposure;
@@ -621,8 +886,14 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     let need_flux=camera.flux.x>.0 && exposure.z<=0.;
     let need_coc=exposure.z>0.;
     var world_p=vec3f(0.);
-    if need_flux {
+    let band=crystal_gain();
+    let style=u32(settings.stock.x);
+    if band>0. || need_flux || style>0u {
         world_p=point(uv);
+    }
+    if style==2u || style==4u || style==5u {
+        let reach=d*clamp(camera.screen.y/1080.,.55,2.4)*select(3.6,2.6,style==2u);
+        image=mix(image,brushed(uv,reach),1.-.55*face);
     }
     var soft=vec4f(image,0.);
     if need_coc {
@@ -657,12 +928,32 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     let ao_b=ao_albedo*-4.7951+.6417;
     let ao_c=ao_albedo*2.7552+.6903;
     let multi_ao=min(max(vec3f(ao_vis),((ao_a*ao_vis+ao_b)*ao_vis+ao_c)*ao_vis),vec3f(1.));
-    image=image*multi_ao+atmosphere.rgb;
+    image*=multi_ao;
+    var show=vec3f(0.);
+    var air=atmosphere.rgb;
+    if band>0. {
+        // Coloured light hides the lit wall behind it, or the band turns to milk there.
+        let plain=min(air.r,min(air.g,air.b));
+        let tinted=max(air.r,max(air.g,air.b))-plain;
+        let share=smoothstep(.015,.36,tinted);
+        // The band itself is in room_air. The grains in it need every pixel.
+        var grains=vec3f(0.);
+        if tinted>.01 {grains=(air-.6*plain)*crystal_dust(world_p)*2.2*smoothstep(.01,.12,tinted);}
+        if style==0u {
+            image=image*exp2(-5.*share)+grains;
+        } else {
+            // A print lays the band on top, in its own inks.
+            image*=1.-.55*share;
+            show=max(vec3f(0.),air*share+grains);
+            air*=1.-share;
+        }
+    }
+    image+=air;
     let glow=textureSampleLevel(glow_blur,bilinear,uv,0.).rgb;
     let bloom=textureSampleLevel(halo,bilinear,uv,0.).rgb;
     var x=emulsion(image,uv,glow,bloom,o,radial,edge,c,d,face,lens,saturate(blurred));
     if need_flux {
-        x=refraction(x,uv,world_p,glow,bloom);
+        x=refraction(x,uv,world_p,glow,bloom,face);
     }
     // Meet a dark room most of the way, and leave it darker than a lit one.
     var graded:vec3f;
@@ -689,17 +980,27 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     } else {
         x=print_film(graded);
     }
-    if settings.finish.x>0. {
+    if settings.finish.x>0. && style==0u {
         // A place that is nearly black already keeps its floor.
         let night=settings.finish.x*(1.-.75*camera.air.x)*(1.-.5*smoothstep(4.6,6.4,-reading.x));
         x=nocturne(x,night,face)*(1.-night*.30*smoothstep(.10,.50,radial));
     }
-    if settings.stock.x>0. {
-        let a=tap(uv+d*vec2f(.57,.57));let b=tap(uv+d*vec2f(-.57,.57));
-        let u=tap(uv-d*vec2f(.57,.57));let t=tap(uv+d*vec2f(.57,-.57));
+    if style>0u {
+        let w=d*.75*clamp(camera.screen.y/1080.,.7,2.);
+        let a=tap(uv+w); let b=tap(uv+w*vec2f(-1.,1.));
+        let u=tap(uv-w); let t=tap(uv+w*vec2f(1.,-1.));
         let avg=(a+b+u+t)*.25;
         let contrast=max(max(length(a-u),length(b-t)),length(c-avg));
-        x=max(vec3f(0.),dream_print(u32(settings.stock.x),x,contrast,avg,v.clip.xy,face));
+        x=max(vec3f(0.),dream_print(style,x,contrast,avg,v.clip.xy,face,world_p));
+        if settings.finish.x>0. {x=slipped(style,x,uv,o,luma(c),d);}
+        let spark=show/(1.+.6*max(show.r,max(show.g,show.b)));
+        if style==4u {
+            // Coloured ink takes light away from the paper.
+            let most=max(spark.r,max(spark.g,spark.b));
+            x*=mix(vec3f(1.),.22+.78*spark/max(most,1e-4),.88*saturate(2.*most));
+        } else {
+            x+=inked(style,spark)*.85;
+        }
     }
     if edge>0. {
         // Let bright edges in the new room pull coloured trails through

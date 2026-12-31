@@ -89,6 +89,12 @@ pub fn cloud(vertices: &[SkinVertex], indices: &[u16], parts: &[Part]) -> Vec<Sk
         .collect()
 }
 
+/// Every sample once for each corner of its triangle. Drawn as three-vertex
+/// instances, they take the GPU nearly twice as long.
+pub fn corners(cloud: &[SkinVertex]) -> Vec<SkinVertex> {
+    cloud.iter().flat_map(|&p| [p; 3]).collect()
+}
+
 #[cfg(test)]
 mod test {
     use super::*;

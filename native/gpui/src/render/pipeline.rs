@@ -521,7 +521,6 @@ enum VertexKind {
     None,
     Buildings,
     Actors,
-    Grains,
     Sparks,
     Threshold,
 }
@@ -702,11 +701,6 @@ impl SharedResources {
             step_mode: VertexStepMode::Vertex,
             attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Uint8x4,5=>Snorm8x4],
         })];
-        let grains = [Some(VertexBufferLayout {
-            array_stride: size_of::<SkinVertex>() as u64,
-            step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Uint8x4,5=>Snorm8x4],
-        })];
         let sparks = [Some(VertexBufferLayout {
             array_stride: size_of::<LightPoint>() as u64,
             step_mode: VertexStepMode::Instance,
@@ -722,7 +716,6 @@ impl SharedResources {
             VertexKind::None => &[],
             VertexKind::Buildings => &buildings,
             VertexKind::Actors => &actors,
-            VertexKind::Grains => &grains,
             VertexKind::Sparks => &sparks,
             VertexKind::Threshold => &threshold_buf,
         };
@@ -1487,7 +1480,7 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
                 "coatGrain",
                 "grainPixel",
                 BindingKind::CommonOnly,
-                VertexKind::Grains,
+                VertexKind::Actors,
                 Some(ADDITIVE),
                 false,
                 false,

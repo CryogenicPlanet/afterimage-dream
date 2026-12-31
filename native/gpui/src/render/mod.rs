@@ -2229,6 +2229,7 @@ pub struct Renderer {
     rays: Option<rays::Rays>,
     tears: [Tear; CAST],
     echoes: crate::effects::Echoes,
+    lights: [Option<(gpu::Buffer, venue::LightField)>; 3],
     sparks: gpu::Buffer,
     pub description: String,
 }
@@ -2537,7 +2538,7 @@ impl Renderer {
                                                 &d,
                                                 "Silver grains",
                                                 Use::VERTEX,
-                                                cast_slice(&cloud),
+                                                cast_slice(&diffraction::corners(&cloud)),
                                             ),
                                             surface: cloud[..256].to_vec(),
                                             vertices: init(&d, &a.file, Use::VERTEX, cast_slice(&v)),
@@ -2855,6 +2856,7 @@ impl Renderer {
             rays,
             tears: [Tear::default(); CAST],
             echoes: Default::default(),
+            lights: [const { None }; 3],
             sparks,
             description,
         })
@@ -3096,7 +3098,16 @@ impl Renderer {
         image::RgbaImage::from_raw(t.w, t.h, bytes).context("Invalid capture stride")
     }
 
-    fn prepare_scene(&mut self, v: &View) {
+    fn prism_field(d: &gpu::Device, shell: usize) -> (gpu::Buffer, venue::LightField) {
+        let mut field = match shell {
+            0 => crate::effects::field(),
+            _ => crate::effects::spectrum(shell == 2),
+        };
+        let lights = venue::LightField::build(&mut field);
+        (init(d, "Prism", Use::VERTEX, cast_slice(&field)), lights)
+    }
+
+    fn prepare_scene(&mut self, v: &View, light_shell: Option<usize>) {
         let d = &self.device;
         let q = &self.queue;
         let key = RoomKey {
@@ -3120,7 +3131,9 @@ impl Renderer {
             self.room_cache
                 .prepare(d, q, key, v, &mut self.room, &mut self.meshes)
         };
-        if !relight && pending.is_none() {
+        let missing = light_shell.filter(|&i| self.lights[i].is_none());
+        let lights = &mut self.lights;
+        if !relight && missing.is_none() && pending.is_none() {
             room();
             return;
         }
@@ -3133,6 +3146,9 @@ impl Renderer {
             }
             if let Some(bake) = bake {
                 scope.spawn(move |_| bake());
+            }
+            if let Some(shell) = missing {
+                scope.spawn(move |_| lights[shell] = Some(Self::prism_field(d, shell)));
             }
             room();
         });
@@ -3201,7 +3217,18 @@ impl Renderer {
         } else {
             0.
         };
-        self.prepare_scene(&v);
+        let light_shell = if !v.dark && mezzanine == 0. {
+            use dream_layers::SceneStyle;
+            match v.room_style {
+                None => Some(0),
+                Some(SceneStyle::Rail) => Some(1),
+                Some(SceneStyle::Conservatory) => Some(2),
+                Some(SceneStyle::Pavilion) => None,
+            }
+        } else {
+            None
+        };
+        self.prepare_scene(&v, light_shell);
         self.prepare_water(&v)?;
         let t = &mut self.targets;
         let d = &self.device;
@@ -3309,7 +3336,9 @@ impl Renderer {
         );
         let prism = (lens.prism * loose).min(4.5);
         let stars = lens.stars;
-        let unreal = ((v.tension - 0.5) * 0.9).max(v.transition).clamp(0., 1.);
+        // People leave traces of light behind once the dream is strained.
+        let strained = ((v.tension - 0.5) * 0.9).max(v.transition).clamp(0., 1.);
+        let unreal = strained.max(lens.prism).min(1.);
         let elapsed = (v.flux.state[2] - t.read_at).clamp(0., 0.25);
         t.read_at = v.flux.state[2];
         let reading = step.fresh.max(1. - (-2.6 * elapsed).exp());
@@ -3555,7 +3584,7 @@ impl Renderer {
         let mut palette = [[Mat4::IDENTITY; PALETTE]; CAST + VISITORS];
         let mut visible = Vec::with_capacity(CAST + v.visitors.len());
         let mut centers = [Vec3::ZERO; CAST + VISITORS];
-        let show_echoes = unreal > 0. && v.lens_focus <= 0.;
+        let show_echoes = strained > 0. && v.lens_focus <= 0.;
         if show_echoes {
             self.echoes.begin(v.time);
         } else if v.lens_focus <= 0. {
@@ -3654,7 +3683,7 @@ impl Renderer {
             }
         }
         if show_echoes {
-            self.echoes.finish(&mut v, unreal);
+            self.echoes.finish(&mut v, strained);
         }
         let people = visible.last().map_or(0, |&id| id + 1);
         q.write_buffer(&self.skin, 0, cast_slice(&palette[..people]));
@@ -4741,6 +4770,10 @@ impl Renderer {
             }
             let has_grains = pass >= STAGE && !v.dark && (unreal > 0. || v.flux.state[0] > 0.);
             let has_points = !v.points.is_empty();
+            // A floor blurs them away, and they would cost as much there as in the room.
+            let lights = light_shell
+                .filter(|_| pass >= STAGE && (unreal > 0. || v.flux.state[0] > 0.))
+                .and_then(|shell| self.lights[shell].as_ref());
             let has_motes = pass >= STAGE && standing > 0;
             let has_trails = stage && trail.past.is_some();
             if let Some(mut r) = if split_fx {
@@ -4755,7 +4788,7 @@ impl Renderer {
                     c.set_bind_group(0, &t.settle[t.settle_turn], &[]);
                     c.dispatch_workgroups(t.w.div_ceil(8), t.h.div_ceil(8), 1);
                 }
-                if has_grains || has_points || has_motes || has_trails {
+                if has_grains || has_points || has_motes || has_trails || lights.is_some() {
                     let mut dst = attachment(if stage { &t.hdr } else { colour }).unwrap();
                     dst.ops.load = gpu::LoadOp::Load;
                     let mut fx = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -4788,8 +4821,8 @@ impl Renderer {
             } else {
                 Some(r)
             } {
-                // No CPU copy of the current silhouette. Six vertices identify the
-                // actor and every instance looks up that actor's current bone palette.
+                // No CPU copy of the current silhouette. The instance is the actor, and
+                // every sample looks up that actor's current bone palette.
                 // Skip micro-grain dust and static prism dust in the blurred floor reflection.
                 if has_grains {
                     let detail = if !half {
@@ -4824,7 +4857,11 @@ impl Renderer {
                             } else {
                                 centers[id].distance(view.eye_time.truncate())
                             };
-                            let scale = (4.0 * v.zoom / distance.max(1.)).min(1.);
+                            // coatGrain fades them out before this.
+                            if distance > 13. {
+                                continue;
+                            }
+                            let scale = (3.0 * v.zoom / distance.max(1.)).min(1.);
                             let filament = if flags.fabric[3] > 0. { 0.25 } else { 1. };
                             // Let the outline disappear with the actor's movement.
                             let life = if id < CAST {
@@ -4838,11 +4875,16 @@ impl Renderer {
                             if count < 256 {
                                 continue;
                             }
-                            let start = id as u32 * 6;
+                            let actor = id as u32;
                             r.set_vertex_buffer(0, self.cast[model_id(id)].samples.slice(..));
-                            r.draw(start..start + 6, 0..count);
+                            r.draw(0..count * 3, actor..actor + 1);
                         }
                     }
+                }
+                if let Some((points, lights)) = lights {
+                    r.set_pipeline(&self.pipelines.particles);
+                    r.set_vertex_buffer(0, points.slice(..));
+                    lights.visible(&frustum, |span| r.draw(6..9, span));
                 }
                 if has_points {
                     r.set_pipeline(&self.pipelines.particles);

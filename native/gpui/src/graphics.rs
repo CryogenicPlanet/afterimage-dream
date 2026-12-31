@@ -276,8 +276,8 @@ impl Graphics {
 
     /// Compute the 3D framebuffer dimensions for a GPUI viewport.
     /// At 100% scale on High this matches the original full-quality budget
-    /// bit-for-bit; Ultra raises the Retina pixel ceiling a little for high-headroom
-    /// Apple Silicon while lower scales shrink both axes uniformly.
+    /// bit-for-bit; Ultra spends more on each of slightly fewer pixels, while lower
+    /// scales shrink both axes uniformly.
     pub fn scaled_dimensions(
         self,
         viewport_width: f32,
@@ -289,8 +289,8 @@ impl Graphics {
         let h = viewport_height.max(16.);
         // Leave enough bandwidth to composite the full-resolution GPUI overlay.
         let pixel_budget = if self.is_ultra() {
-            // The ballroom takes 16 ms at this size on an M4 Max.
-            if native { 3_600_000. } else { 2_400_000. }
+            // The ballroom takes 16.7 ms at this size on an M4 Max.
+            if native { 3_000_000. } else { 2_400_000. }
         } else if native {
             3_200_000.
         } else {
@@ -933,11 +933,11 @@ mod tests {
         assert_eq!(ultra.profile_label(), "Ultra");
         assert_eq!(
             ultra.scaled_dimensions(1440., 900., 2.0, true),
-            [2400, 1500]
+            [2191, 1369]
         );
         assert_eq!(
             ultra.scaled_dimensions(1920., 1080., 2.0, true),
-            [2530, 1423]
+            [2309, 1299]
         );
     }
 

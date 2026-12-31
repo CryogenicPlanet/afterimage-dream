@@ -488,7 +488,8 @@ fn redwood(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
 // Air settles in the valley. A thin even haze reaches every height, a denser
 // layer lies over the water, and banks of mist drift across the river plain.
 fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
-    let haze=(f.air.y*(.30+.70*f.air.y)+.04)*(1.-.45*f.air.x);
+    // A painted backdrop keeps its hills in silhouette.
+    let haze=(f.air.y*(.30+.70*f.air.y)+.04)*(1.-.45*f.air.x)*(1.-.72*painted());
     let here=max(0.,f.eye_time.y-f.channel.z);
     let there=max(0.,v.p.y-f.channel.z);
     let rise=there-here;

@@ -1920,7 +1920,9 @@ struct Quad { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
 }
 struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) color:vec3f,@location(2) glow:f32 }
 @vertex fn sprites(@builtin(vertex_index) id:u32,@location(0) pos:vec4f,@location(1) tint:vec4f)->Spark{
-    let corners=array<vec2f,6>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
+    // A square, then a triangle that holds the same disc for half the work.
+    let corners=array<vec2f,9>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1),
+        vec2f(-1.7320508,-1.),vec2f(1.7320508,-1.),vec2f(0.,2.));
     var p=vec4f(pos.xyz,1.);
     if pos.w==.5 && tint.w<0. {
         var clip=steady(f.vp*p);
@@ -2099,10 +2101,9 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
 // Facets on cloth catch narrow bands of the same spectrum as the vaulted roof.
 // A point stays on its triangle as the rig moves. A small fraction separate
 // from the contour into the air when attention or dream tension increases.
-@vertex fn coatGrain(@builtin(vertex_index) vertex:u32,
+@vertex fn coatGrain(@builtin(vertex_index) vertex:u32,@builtin(instance_index) actor:u32,
    @location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) seed:vec2f,
    @location(3) weight:vec4f, @location(4) ids:vec4u)->Spark{
-    let actor=vertex/6u;
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     let n=normalize((m*vec4f(normal,0.)).xyz);
@@ -2122,8 +2123,8 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     let amp=(subject+memory*.71+couple*.42)*restraint;
     let phase=surface.y*10.4+f32(actor)*1.64;
     let r=fract(81.13*s);
-    let corners=array<vec2f,6>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
-    let uv=corners[vertex%6u];
+    let corners=array<vec2f,3>(vec2f(-1.7320508,-1.),vec2f(1.7320508,-1.),vec2f(0.,2.));
+    let uv=corners[vertex%3u];
     // Use only ordinary facets for the flowing strands. Keep the glints and
     // split highlights, and the entire unmodified coat below the shoulders.
     if f.flux.x>0. && pos.y>1.20 && r<.24*min(1.,f.flux.x*8.) && fract(39.78*s)<=.87 {
@@ -2180,12 +2181,13 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
         }
     }
     let bend=dream_bend();
-    if fract(s*577.3)>bend*.22 {return sequin(surface,n,eye,seed,actor,uv);}
+    if fract(s*577.3)>max(bend*.22,f.mood.x) {return sequin(surface,n,eye,seed,actor,uv);}
     let wave=sin(phase-t*1.64+1.7*n.y);
     let band=pow(saturate(.5+.5*wave),3.);
     let flare=pow(saturate(sin(s*91.+t*(1.75+r*2.3))),6.);
     let eyes=select(1.,smoothstep(.03,.068,abs(pos.y-1.554)),seed.y<.5 && actor==0u);
-    let strength=eyes*(contour*(.24+.78*band)+.083*band)*(.21+1.67*flare)*amp*min(seed.y,1.)*unreal;
+    let strength=eyes*(contour*(.24+.78*band)+.083*band)*(.21+1.67*flare)*amp*min(seed.y,1.)*unreal
+        *select(1.,.12,seed.y>.8 && seed.y<.9); // barely in hair, or it looks strung with lamps
     let lift=(.002+r*r*r*(.013+memory*.032))*contour;
     let p=vec4f(surface+eye*.004+n*lift,1.);
     var clip=steady(f.vp*p);
@@ -2212,12 +2214,13 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
         kind=2.;
     }
     let power=.06+.94*f.weather.x;
-    let warm_glint=mix(vec3f(.95,.84,.68),vec3f(.82,.88,1.),r)*power;
-    var energy=warm_glint*strength*.65;
-    if star {energy=(warm_glint+vec3f(.20)*power)*strength*.95*smoothstep(.55,.85,flare);}
-    if split {energy=warm_glint*strength*.45;}
+    let palette=vec3f(.5)+.5*cos(vec3f(phase*.79+.63*t+3.*r)+vec3f(0.,2.09,4.19));
+    let prism=(.05+palette*palette*1.45)*power;
+    var energy=prism*strength*2.24;
+    if star {energy=(prism+vec3f(.65)*power)*strength*3.25*smoothstep(.50,.81,flare);}
+    if split {energy=vec3f(strength*power*1.43);}
     if f.scene.x>1.5 {energy=mix(energy,vec3f(1.,.11,.03)*dot(energy,vec3f(.51)),f.scene.y*.85);}
-    energy*=coverage*coverage*(1.-smoothstep(12.,18.,clip.w));
+    energy*=coverage*coverage*(1.-smoothstep(9.,13.,clip.w));
     return Spark(clip+vec4f(uv*size*clip.w/f.screen.xy,0.,0.),uv,energy,kind);
 }
 @fragment fn grainPixel(v:Spark)->@location(0) vec4f {
@@ -2234,7 +2237,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
         let knot=vec2f(fract(t)-.5,y-.48*(scatter-.5));
         let dust=exp(-26.*dot(knot,knot));
         let thread=.081*exp(-6.*y*y)+(.31+.24*phase)*exp(-43.*y*y);
-        let taper=1.-x*x;
+        let taper=max(0.,1.-x*x);
         return vec4f(v.color*taper*taper*(thread+3.3*dust*scatter*scatter),1.);
     }
     if v.glow>1.5 {
