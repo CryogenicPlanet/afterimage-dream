@@ -8,8 +8,8 @@ use std::{
 };
 
 use naga::{
-    AddressSpace, BinaryOperator, Expression, Function, Handle, ImageClass, Literal, MathFunction,
-    Module, ScalarKind, ShaderStage, Span, TypeInner, UnaryOperator,
+    AddressSpace, ArraySize, BinaryOperator, Expression, Function, Handle, ImageClass, Literal,
+    MathFunction, Module, ScalarKind, ShaderStage, Span, Type, TypeInner, UnaryOperator,
     back::{glsl, hlsl, msl, spv},
     front::wgsl,
     proc::{BoundsCheckPolicies, BoundsCheckPolicy},
@@ -17,6 +17,9 @@ use naga::{
 };
 
 const MAX_SAMPLED_TEXTURES_PER_STAGE: usize = 16;
+/// DX12 FXC Shader Model 5.0 rejects fixed-size arrays with more than 65,536
+/// elements in uniform/storage buffers (`error X3059`).
+const MAX_FXC_ARRAY_ELEMENTS: u32 = 65_536;
 
 const SPV_VERSIONS: [(u8, u8); 7] = [(1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6)];
 const SPV_RAY_VERSIONS: [(u8, u8); 3] = [(1, 4), (1, 5), (1, 6)];
@@ -690,6 +693,132 @@ fn inspect_function_ir(
     }
 }
 
+fn locate_first(composed: &ComposedModule, spans: &[Span]) -> (String, usize, String) {
+    for &span in spans {
+        if let Some(loc) = composed.locate(span) {
+            return loc;
+        }
+    }
+    let snippet = spans
+        .iter()
+        .map(|&span| composed.snippet(span))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    (composed.name.clone(), 0, snippet)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_fxc_array_type(
+    composed: &ComposedModule,
+    module: &Module,
+    ty_handle: Handle<Type>,
+    space_label: &'static str,
+    path: &str,
+    enclosing_span: Span,
+    gv_span: Span,
+    in_progress: &mut BTreeSet<Handle<Type>>,
+    findings: &mut BTreeSet<FindingKey>,
+) {
+    if !in_progress.insert(ty_handle) {
+        return;
+    }
+
+    let ty = &module.types[ty_handle];
+    let ty_span = module.types.get_span(ty_handle);
+
+    match ty.inner {
+        TypeInner::Struct { ref members, .. } => {
+            let struct_span = if ty_span.is_defined() {
+                ty_span
+            } else {
+                enclosing_span
+            };
+            for (idx, member) in members.iter().enumerate() {
+                let member_name = member
+                    .name
+                    .as_deref()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("field_{idx}"));
+                let member_path = format!("{path}.{member_name}");
+                walk_fxc_array_type(
+                    composed,
+                    module,
+                    member.ty,
+                    space_label,
+                    &member_path,
+                    struct_span,
+                    gv_span,
+                    in_progress,
+                    findings,
+                );
+            }
+        }
+        TypeInner::Array { base, size, .. } => {
+            if let ArraySize::Constant(len) = size
+                && len.get() > MAX_FXC_ARRAY_ELEMENTS
+            {
+                let (file, line, line_text) =
+                    locate_first(composed, &[ty_span, enclosing_span, gv_span]);
+                findings.insert(FindingKey {
+                    kind: "dx12-fxc-x3059",
+                    file,
+                    line,
+                    detail: format!(
+                        "fixed-size array `{path}` in {space_label} buffer has {} elements (> DX12 FXC SM 5.0 limit {MAX_FXC_ARRAY_ELEMENTS}, error X3059); split into nested 2D row struct/arrays — `{line_text}`",
+                        len.get()
+                    ),
+                });
+            }
+            let elem_path = format!("{path}[]");
+            walk_fxc_array_type(
+                composed,
+                module,
+                base,
+                space_label,
+                &elem_path,
+                enclosing_span,
+                gv_span,
+                in_progress,
+                findings,
+            );
+        }
+        _ => {}
+    }
+
+    in_progress.remove(&ty_handle);
+}
+
+/// Detects fixed-size WGSL arrays in uniform/storage globals or structs with
+/// more than `MAX_FXC_ARRAY_ELEMENTS` (65,536) elements, which trigger DX12
+/// FXC Shader Model 5.0 `error X3059`.
+fn inspect_fxc_array_limits(
+    composed: &ComposedModule,
+    module: &Module,
+    findings: &mut BTreeSet<FindingKey>,
+) {
+    let mut in_progress = BTreeSet::new();
+    for (gv_handle, gv) in module.global_variables.iter() {
+        let space_label = match gv.space {
+            AddressSpace::Uniform => "uniform",
+            AddressSpace::Storage { .. } => "storage",
+            _ => continue,
+        };
+        let gv_name = gv.name.as_deref().unwrap_or("<unnamed>");
+        let gv_span = module.global_variables.get_span(gv_handle);
+        walk_fxc_array_type(
+            composed,
+            module,
+            gv.ty,
+            space_label,
+            gv_name,
+            gv_span,
+            gv_span,
+            &mut in_progress,
+            findings,
+        );
+    }
+}
+
 fn count_entry_point_resources(module: &Module, ep_info: &FunctionInfo) -> StageResourceCounts {
     let mut counts = StageResourceCounts::default();
     for (handle, gv) in module.global_variables.iter() {
@@ -844,7 +973,8 @@ fn check_module(
 
     report.ep_count = module.entry_points.len();
 
-    // 3. Semantic IR lints (negative-base pow, unsigned textureLoad coords)
+    // 3. Semantic IR lints (negative-base pow, unsigned textureLoad coords, DX12 FXC X3059)
+    inspect_fxc_array_limits(&composed, &module, &mut report.findings);
     for (fn_handle, func) in module.functions.iter() {
         inspect_function_ir(
             &composed,
@@ -1109,7 +1239,7 @@ fn main() -> ExitCode {
                - HLSL SM 5.1 & SM 6.0 codegen\n\
                - SPIR-V 1.0..1.6 codegen (BoundsCheckPolicy::Restrict and Unchecked) + spirv-val\n\
                - MSL 2.4 codegen\n\
-               - Semantic IR checks: negative-base pow() and unsigned textureLoad() coords\n\
+               - Semantic IR checks: negative-base pow(), unsigned textureLoad() coords, DX12 FXC X3059 (>65,536 array elements)\n\
                - WebGPU max_sampled_textures_per_shader_stage <= {MAX_SAMPLED_TEXTURES_PER_STAGE} headroom\n\
              \n\
              Optional flags:\n\
@@ -1291,7 +1421,7 @@ fn main() -> ExitCode {
     }
 
     println!();
-    println!("=== Semantic Portability Audit (pow / textureLoad) ===");
+    println!("=== Semantic Portability Audit (pow / textureLoad / FXC X3059) ===");
     if semantic_findings.is_empty() {
         println!("  [PASS] 0 semantic portability issues detected.");
     } else {
@@ -1312,5 +1442,109 @@ fn main() -> ExitCode {
     } else {
         eprintln!("RESULT: FAIL ({total_errors} portability issue(s) found).");
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn audit_wgsl_fxc(source: &str) -> BTreeSet<FindingKey> {
+        let composed = ComposedModule {
+            name: "test.wgsl".to_string(),
+            source: source.to_string(),
+            segments: vec![SourceSegment {
+                rel_path: "test.wgsl".to_string(),
+                start: 0,
+                end: source.len(),
+            }],
+        };
+        let module = wgsl::parse_str(source).expect("test WGSL should parse");
+        let mut validator = Validator::new(ValidationFlags::all(), Capabilities::empty());
+        validator
+            .validate(&module)
+            .expect("test WGSL should validate");
+        let mut findings = BTreeSet::new();
+        inspect_fxc_array_limits(&composed, &module, &mut findings);
+        findings
+    }
+
+    #[test]
+    fn fxc_x3059_catches_array_exceeding_65536() {
+        let wgsl = r#"
+struct OversizedStorage {
+    cells: array<vec4f, 65537>,
+}
+@group(0) @binding(0) var<storage, read> buf: OversizedStorage;
+
+@compute @workgroup_size(1)
+fn main() {
+    let _v = buf.cells[0];
+}
+"#;
+        let findings = audit_wgsl_fxc(wgsl);
+        assert_eq!(findings.len(), 1, "expected 1 X3059 finding: {findings:?}");
+        let finding = findings.first().unwrap();
+        assert_eq!(finding.kind, "dx12-fxc-x3059");
+        assert!(
+            finding.detail.contains("65537"),
+            "unexpected finding detail: {}",
+            finding.detail
+        );
+    }
+
+    #[test]
+    fn fxc_x3059_catches_direct_global_and_uniform_and_nested_oversized_arrays() {
+        let wgsl = r#"
+struct BadRow {
+    cells: array<vec4f, 65537>,
+}
+struct NestedStorage {
+    rows: array<BadRow, 2>,
+}
+struct OversizedUniform {
+    entries: array<vec4f, 65537>,
+}
+@group(0) @binding(0) var<storage, read> direct_buf: array<vec4f, 65537>;
+@group(0) @binding(1) var<storage, read> nested_buf: NestedStorage;
+@group(0) @binding(2) var<uniform> big_ubo: OversizedUniform;
+
+@compute @workgroup_size(1)
+fn main() {
+    let _a = direct_buf[0];
+    let _b = nested_buf.rows[0].cells[0];
+    let _c = big_ubo.entries[0];
+}
+"#;
+        let findings = audit_wgsl_fxc(wgsl);
+        assert_eq!(findings.len(), 3, "expected 3 X3059 findings: {findings:?}");
+        assert!(findings.iter().all(|f| f.kind == "dx12-fxc-x3059"));
+    }
+
+    #[test]
+    fn fxc_x3059_allows_split_row_arrays_and_limit_boundary() {
+        let wgsl = r#"
+struct Row {
+    cells: array<vec4f, 384>,
+}
+struct Waterfront {
+    columns: array<Row, 384>,
+    boundary: array<vec4f, 65536>,
+}
+@group(0) @binding(0) var<storage, read> quay: Waterfront;
+@group(0) @binding(1) var<storage, read> runtime_buf: array<vec4f>;
+
+@compute @workgroup_size(1)
+fn main() {
+    let _a = quay.columns[0].cells[0];
+    let _b = quay.boundary[0];
+    let _c = runtime_buf[0];
+}
+"#;
+        let findings = audit_wgsl_fxc(wgsl);
+        assert!(
+            findings.is_empty(),
+            "expected split 384x384 Row array, 65536 boundary, and runtime array to pass, got: {findings:?}"
+        );
     }
 }
