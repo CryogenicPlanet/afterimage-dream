@@ -1183,7 +1183,12 @@ impl Hotel {
         self.asset("landing", 0, Mat4::IDENTITY);
         self.asset("litter", 0, Mat4::IDENTITY);
         self.fixture("rug", vec3(17.5, 0., 0.), Access::Movable, |h| {
-            h.asset("rug", 3, at(vec3(17.5, 0., 0.), FRAC_PI_2));
+            h.asset("rug", 1, at(vec3(17.5, 0., 0.), FRAC_PI_2));
+        });
+        // A strip of the ballroom's carpet, cut down, from arch to arch.
+        self.fixture("runner", vec3(21.2, 0., 0.4), Access::Removable, |h| {
+            let cut = Mat4::from_scale(vec3(0.46, 1., 0.87));
+            h.asset("runner", 0, at(vec3(21.2, 0., 0.4), 0.) * cut);
         });
         // The lamps on the two hall tables.
         for p in [vec3(12.68, 1.24, 8.63), vec3(23.60, 1.24, -0.13)] {

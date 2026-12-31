@@ -221,7 +221,7 @@ fn pile(v:Varying,dye:vec3f,face:vec3f,aisle:bool,pixel:f32)->Coat {
         }
     }
     let sight=dot(view.xz,lay);
-    let trodden=select(0.,(1.-smoothstep(.10,.70,side))*(.45+.55*brushed.b),aisle);
+    let trodden=select(0.,(1.-smoothstep(.10,.70,side))*(.72+.28*brushed.b),aisle);
     // Each new lot of wool took the dye a little differently.
     let lot=.93+.14*fibres(vec2f(p.y*3.3,4.7));
     var c=Coat(dye*lot*(1.+.17*sight)*(.80+.40*tuft.b),face,.93,0.);
