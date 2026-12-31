@@ -507,7 +507,8 @@ fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let through=exp(-vec3f(.86,1.,1.24)*depth);
     let air=air_light(ray);
     let far=lit*through+air*f.sky_tint.rgb*(1.-through);
-    let misty=mix(far,(air*mix(1.35,.8,f.air.x)+key_colour()*mix(.10,.36,f.air.x))*f.sky_tint.rgb,1.-exp(-sheet));
+    let mist_key=select(mix(.10,.36,f.air.x),mix(.10,.14,f.air.x),f.air.x>0.);
+    let misty=mix(far,(air*mix(1.35,.72,f.air.x)+key_colour()*mist_key)*f.sky_tint.rgb,1.-exp(-sheet));
     return weather_valley_air(misty,delta,d);
 }
 // The air between the eye and anything in the valley. The rim of the mesh lies

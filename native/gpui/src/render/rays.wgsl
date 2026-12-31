@@ -60,7 +60,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
         // Outdoor terrace lamps turn off by noon; sunlit ballroom lamps dim far below
         // daylight while windowless rooms (garage, kitchen, suites) stay lit.
         if at.z<-8.2 {return 1.-smoothstep(.22,.80,day);}
-        if at.z<8.9 && abs(at.x)<10.8 {return 1.-.90*smoothstep(.35,.95,day);}
+        if at.z<8.9 && abs(at.x)<10.8 {return 1.-.97*smoothstep(.42,.95,day);}
         return 1.;
     }
     if f.scene.x==1. {return 1.-.88*smoothstep(.30,.90,day);}
@@ -254,7 +254,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
         if ndl>0. && clear_way(start,sdir,near,80.) {
             let path=1./(max(0.,sun.y)+.05+.1*day);
             let airmass=max(0.,path-.88)+1.85*(1.-day)*(1.-day);
-            let scol=vec3f(6.8,5.85,4.55)*exp(-vec3f(.055,.150,.330)*airmass)
+            let scol=vec3f(5.8,5.05,3.95)*exp(-vec3f(.055,.150,.330)*airmass)
                 *smoothstep(0.,.18,day)*mix(.50,1.,day)*saturate(f.moon.w*55.);
             let sh=harmonic(scol*ndl*mix(vec3f(1.),f.sky_tint.rgb,.55),sdir);
             light=Harmonics(light.shape+sh.shape,light.tint+sh.tint);

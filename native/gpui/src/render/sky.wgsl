@@ -223,8 +223,9 @@ fn air_light(d:vec3f)->vec3f {
     let n4=n2*n2;
     if day>0. {
         let low_sun=1.-smoothstep(.15,.70,f.moon.y);
-        let mie=(vec3f(.44,.32,.18)*n4+vec3f(.68,.46,.22)*n4*n4*n2)*source*(.72+.55*low_sun+.45*(1.-day));
-        return mix(overhead()*3.4,heavens(level),.48+.52*day)*mix(.72,.74,day)+mie*day;
+        let noon_clear=mix(1.,.38,smoothstep(.55,1.,day));
+        let mie=(vec3f(.38,.28,.16)*n4+vec3f(.56,.38,.18)*n4*n4*n2)*source*(.65+.50*low_sun+.45*(1.-day))*noon_clear;
+        return mix(overhead()*3.2,heavens(level),.48+.52*day)*mix(.72,.68,day)+mie*day;
     }
     let warm=mix(vec3f(.10,.092,.105),vec3f(.55,.40,.26),day)*source*n4*n4*n2;
     return mix(overhead()*4.2,heavens(level),.42+.58*day)*mix(.72,.80,day)+warm*(.32+.68*day);
@@ -300,9 +301,9 @@ fn mountain_light(d:vec3f,u:f32,y:f32,air:vec3f)->vec3f {
     let drift=panorama(u*3.+f.eye_time.w*f.clouds.y*.35,2116.,CLOUD_ROWS,.42+.5*y).x;
     let rise=max(.02,height);
     let haze=f.air.y*(.34+.66*f.air.y);
-    let clear=.17*haze*r*(1.-exp(-rise/1.5))*1.5/rise*select(1.,mix(1.,.62,day),day>0.);
+    let clear=.17*haze*r*(1.-exp(-rise/1.5))*1.5/rise*select(1.,mix(1.,.50,day),day>0.);
     let bank=smoothstep(.34,.0,height-.55*(drift-.45))*smoothstep(3.2,8.,r);
-    let mist=haze*bank*(.10+.028*r)*select(1.,mix(1.,.65,day),day>0.);
+    let mist=haze*bank*(.10+.028*r)*select(1.,mix(1.,.56,day),day>0.);
     let through=exp(-vec3f(.80,1.,1.32)*clear-mist);
     return lit*through+lamps*mix(through,vec3f(1.),.3)+air*(1.-through)*(1.+.22*bank);
 }

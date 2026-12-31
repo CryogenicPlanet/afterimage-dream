@@ -1388,12 +1388,12 @@ fn paved_ground(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
             let channel=exp(-ch*ch);
             let puddle=smoothstep(-.004,.025,level-settle+.30*channel-.10*smoothstep(3.25,3.30,v.uv.x))*(1.-f.weather.y);
             let damp=max(puddle,smoothstep(-.20,0.,level-settle));
-            let film=mix(.45*damp+.18,1.,puddle);
+            let film=mix(.22*damp+.06,1.,puddle);
             let flat=normalize(mix(land.normal,up,.55*(1.-puddle)));
             let ray=reflect(-eye,flat);
             let grazing=.028+.88*pow(max(0.,1.-saturate(dot(flat,eye))),5.);
             let occluded=1.+.62*clamp(v.uv.y,-1.,0.);
-            let sky_ref=roof_sky(ray,up)*grazing*film*mix(.32,.92,puddle)*occluded;
+            let sky_ref=roof_sky(ray,up)*grazing*film*mix(.22,.95,puddle)*occluded;
             let hv=eye+f.moon.xyz;
             let sun_h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
             let sun_spec=key_colour()*pow(saturate(dot(land.normal,sun_h)),mix(28.,220.,puddle))*film*sunlit(v.p,n)*.55;
