@@ -19,18 +19,29 @@ use naga::{
 const MAX_SAMPLED_TEXTURES_PER_STAGE: usize = 16;
 
 const SPV_VERSIONS: [(u8, u8); 7] = [(1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6)];
+const SPV_RAY_VERSIONS: [(u8, u8); 3] = [(1, 4), (1, 5), (1, 6)];
 
 const WORLD_FILES: &[&str] = &[
     "native/scenery/src/vista/fold.wgsl",
     "native/scenery/src/material.wgsl",
     "native/scenery/src/vista.wgsl",
+    "native/scenery/src/vista/township.wgsl",
     "native/scenery/src/fire.wgsl",
     "native/gpui/src/render/sky.wgsl",
     "native/gpui/src/render/light.wgsl",
     "native/gpui/src/render/thoroughfare.wgsl",
     "native/gpui/src/render/frame.wgsl",
+    "native/gpui/src/render/harmonics.wgsl",
     "native/gpui/src/render/practicals.wgsl",
+    "native/gpui/src/render/flora.wgsl",
+    "native/gpui/src/render/glass.wgsl",
+    "native/gpui/src/render/fountain.wgsl",
     "native/gpui/src/render/hotel.wgsl",
+    "native/gpui/src/render/stonework.wgsl",
+    "native/gpui/src/render/joinery.wgsl",
+    "native/gpui/src/render/canvases.wgsl",
+    "native/gpui/src/render/people.wgsl",
+    "native/gpui/src/render/tulle.wgsl",
     "native/gpui/src/render/rime.wgsl",
     "native/gpui/src/render/singe.wgsl",
     "native/gpui/src/render/plume.wgsl",
@@ -41,6 +52,9 @@ const WORLD_FILES: &[&str] = &[
     "native/gpui/src/render/waterloop.wgsl",
     "native/gpui/src/render/portals.wgsl",
     "native/gpui/src/render/spillway.wgsl",
+    "native/gpui/src/render/townlife.wgsl",
+    "native/gpui/src/render/weather.wgsl",
+    "native/gpui/src/render/coachwork.wgsl",
 ];
 
 const GRADING_FILES: &[&str] = &[
@@ -49,6 +63,41 @@ const GRADING_FILES: &[&str] = &[
     "native/gpui/src/render/optics.wgsl",
     "native/gpui/src/render/flux.wgsl",
     "native/gpui/src/render/haze.wgsl",
+];
+
+const TEMPORAL_FILES: &[&str] = &[
+    "native/gpui/src/render/frame.wgsl",
+    "native/gpui/src/render/temporal.wgsl",
+];
+
+const FLUID_FILES: &[&str] = &[
+    "native/gpui/src/render/globe.wgsl",
+    "native/gpui/src/render/fluid.wgsl",
+];
+
+const LIQUID_FILES: &[&str] = &[
+    "native/gpui/src/render/frame.wgsl",
+    "native/gpui/src/render/globe.wgsl",
+    "native/gpui/src/render/liquid.wgsl",
+];
+
+const GATHER_FILES: &[&str] = &[
+    "native/gpui/src/render/frame.wgsl",
+    "native/gpui/src/render/harmonics.wgsl",
+    "native/gpui/src/render/gather.wgsl",
+];
+
+const RAYS_FILES: &[&str] = &[
+    "native/gpui/src/render/frame.wgsl",
+    "native/gpui/src/render/harmonics.wgsl",
+    "native/gpui/src/render/sight.wgsl",
+    "native/gpui/src/render/rays.wgsl",
+];
+
+const MIRRORED_FILES: &[&str] = &[
+    "native/gpui/src/render/frame.wgsl",
+    "native/gpui/src/render/sight.wgsl",
+    "native/gpui/src/render/mirrored.wgsl",
 ];
 
 const STUDIO_FILES: &[&str] = &[
@@ -722,6 +771,7 @@ fn check_module(
     name: &str,
     preamble: &str,
     files: &[&str],
+    ray_query: bool,
 ) -> ModuleReport {
     let mut report = ModuleReport {
         name: name.to_string(),
@@ -757,8 +807,13 @@ fn check_module(
         }
     };
 
-    // 2. Validate against portable WebGPU baseline capabilities
-    let mut validator = Validator::new(ValidationFlags::all(), Capabilities::empty());
+    // 2. Validate against portable WebGPU baseline capabilities (or RAY_QUERY for optional ray modules)
+    let caps = if ray_query {
+        Capabilities::RAY_QUERY
+    } else {
+        Capabilities::empty()
+    };
+    let mut validator = Validator::new(ValidationFlags::all(), caps);
     let info: ModuleInfo = match validator.validate(&module) {
         Ok(i) => i,
         Err(e) => {
@@ -820,12 +875,17 @@ fn check_module(
         }
     }
 
-    // 5. HLSL SM 5.1 & SM 6.0 codegen
+    // 5. HLSL SM 5.1 & SM 6.0 codegen (SM 6.5 for optional ray-query modules)
     report.hlsl_ok = true;
-    for (sm_label, sm) in [
-        ("SM 5.1", hlsl::ShaderModel::V5_1),
-        ("SM 6.0", hlsl::ShaderModel::V6_0),
-    ] {
+    let sms: &[(&str, hlsl::ShaderModel)] = if ray_query {
+        &[("SM 6.5", hlsl::ShaderModel::V6_5)]
+    } else {
+        &[
+            ("SM 5.1", hlsl::ShaderModel::V5_1),
+            ("SM 6.0", hlsl::ShaderModel::V6_0),
+        ]
+    };
+    for &(sm_label, sm) in sms {
         let opts = hlsl::Options {
             shader_model: sm,
             fake_missing_bindings: true,
@@ -888,7 +948,12 @@ fn check_module(
             image_load: policy,
             binding_array: policy,
         };
-        for ver in SPV_VERSIONS {
+        let spv_versions: &[(u8, u8)] = if ray_query {
+            &SPV_RAY_VERSIONS
+        } else {
+            &SPV_VERSIONS
+        };
+        for &ver in spv_versions {
             let opts = spv::Options {
                 lang_version: ver,
                 fake_missing_bindings: true,
@@ -1057,43 +1122,66 @@ fn main() -> ExitCode {
     );
     println!();
 
-    let specs: Vec<(&str, String, &[&str])> = vec![
+    let specs: Vec<(&str, String, &[&str], bool)> = vec![
         (
             "world(lamps=false,core=false)",
             "const MADE_LIGHTS:bool=false;\nconst CORE_ONLY:bool=false;\n".into(),
             WORLD_FILES,
+            false,
         ),
         (
             "world(lamps=true,core=false)",
             "const MADE_LIGHTS:bool=true;\nconst CORE_ONLY:bool=false;\n".into(),
             WORLD_FILES,
+            false,
         ),
         (
             "world(lamps=false,core=true)",
             "const MADE_LIGHTS:bool=false;\nconst CORE_ONLY:bool=true;\n".into(),
             WORLD_FILES,
+            false,
         ),
         (
             "world(lamps=true,core=true)",
             "const MADE_LIGHTS:bool=true;\nconst CORE_ONLY:bool=true;\n".into(),
             WORLD_FILES,
+            false,
         ),
-        ("grading", String::new(), GRADING_FILES),
+        ("grading", String::new(), GRADING_FILES, false),
+        ("temporal", String::new(), TEMPORAL_FILES, false),
+        ("fluid", String::new(), FLUID_FILES, false),
+        ("liquid", String::new(), LIQUID_FILES, false),
+        (
+            "probe",
+            String::new(),
+            &["native/gpui/src/render/probe.wgsl"],
+            false,
+        ),
         (
             "skylight",
             String::new(),
             &["native/gpui/src/render/skylight.wgsl"],
+            false,
         ),
         (
             "spectrum",
             String::new(),
             &["native/gpui/src/render/spectrum.wgsl"],
+            false,
         ),
-        ("studio", String::new(), STUDIO_FILES),
+        ("gather", String::new(), GATHER_FILES, false),
+        ("rays", "enable wgpu_ray_query;\n".into(), RAYS_FILES, true),
+        (
+            "mirrored",
+            "enable wgpu_ray_query;\n".into(),
+            MIRRORED_FILES,
+            true,
+        ),
+        ("studio", String::new(), STUDIO_FILES, false),
     ];
 
     let mut covered_files: BTreeSet<String> = BTreeSet::new();
-    for (_, _, files) in &specs {
+    for (_, _, files, _) in &specs {
         for &f in *files {
             covered_files.insert(f.to_string());
         }
@@ -1108,15 +1196,17 @@ fn main() -> ExitCode {
         println!();
     }
 
-    // Run all 8 composed modules concurrently while preserving deterministic report order.
+    // Run all composed modules concurrently while preserving deterministic report order.
     let reports: Vec<ModuleReport> = thread::scope(|s| {
         let handles: Vec<_> = specs
             .iter()
-            .map(|(name, preamble, files)| {
+            .map(|(name, preamble, files, ray_query)| {
                 let repo_root = &cli.repo_root;
                 let tools = &tools;
                 let cli = &cli;
-                s.spawn(move || check_module(repo_root, tools, cli, name, preamble, files))
+                s.spawn(move || {
+                    check_module(repo_root, tools, cli, name, preamble, files, *ray_query)
+                })
             })
             .collect();
         handles
@@ -1198,7 +1288,8 @@ fn main() -> ExitCode {
     println!();
     if total_errors == 0 {
         println!(
-            "RESULT: PASS (all 8 shader modules portable across WGSL, HLSL SM 5.1/6.0, SPIR-V 1.0-1.6, MSL 2.4)."
+            "RESULT: PASS (all {} shader modules portable across WGSL, HLSL, SPIR-V, MSL 2.4).",
+            specs.len()
         );
         ExitCode::SUCCESS
     } else {
