@@ -222,6 +222,209 @@ pub fn tuck(v: &mut [SkinVertex], indices: &[u16], parts: &[Part]) {
     }
 }
 
+/// The suits photographed without a shirt under the sleeve, and a spot of white
+/// linen on their collar.
+const BARE_SLEEVES: (&str, [f32; 2]) = ("1317", [0.8669, 0.1449]);
+/// Linen that shows beyond a sleeve, in metres.
+const LINEN: f32 = 0.010;
+
+/// Finish the ends of the sleeves. A centimetre of shirt shows beyond the
+/// jacket, and behind each edge a lining closes in on the wrist, so that nobody
+/// looks up a hollow tube.
+pub fn cuffs(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part], joints: &[Vec3]) {
+    let mut first = 0;
+    let mut skin = BTreeSet::new();
+    for p in parts.iter() {
+        if p.kind == "skin" {
+            skin.extend(i[first..first + p.indices].iter().copied());
+        }
+        first += p.indices;
+    }
+    first = 0;
+    for part in parts {
+        let last = first + part.indices;
+        if part.kind != "suit" {
+            first = last;
+            continue;
+        }
+        let bare = part.albedo.starts_with(BARE_SLEEVES.0);
+        let cloth: BTreeSet<u16> = i[first..last].iter().copied().collect();
+        let mut more = vec![];
+        for wrist in [8, 18] {
+            let hand = joints[wrist];
+            let along = (hand - joints[wrist - 1]).normalize();
+            let reach = move |p: Vec3| (p - hand).dot(along);
+            let out = move |p: Vec3| (p - hand).reject_from_normalized(along);
+            if bare {
+                // These sleeves come down over the heel of the hand.
+                for &k in &cloth {
+                    let p = Vec3::from(v[k as usize].pos);
+                    let s = reach(p);
+                    if out(p).length() < 0.10 && s < 0.06 {
+                        v[k as usize].pos = (p - along * (0.022 * smooth(-0.15, 0.01, s))).into();
+                    }
+                }
+            }
+            let mut mouths = mouths(v, &i[first..last], |p| {
+                (-0.035..0.06).contains(&reach(p)) && out(p).length() < 0.075
+            });
+            let Some((_, jacket, sleeve)) = mouths.last().cloned() else {
+                continue;
+            };
+            if bare {
+                mouths.insert(
+                    0,
+                    shirt(v, &mut more, &skin, &sleeve, (hand, along, reach(jacket))),
+                );
+            }
+            let shirted = mouths.len() > 1;
+            for (n, (_, middle, ring)) in mouths.into_iter().enumerate() {
+                let show = if n == 0 && shirted && !bare {
+                    (reach(jacket) + LINEN - reach(middle)).clamp(0., 0.014)
+                } else {
+                    0.
+                };
+                let mut above = ring;
+                // On over the edge, round it, and back in under the skin.
+                for (narrow, forward, facing) in [
+                    (1., show, 0.2),
+                    (0.95, show + 0.0004, 2.),
+                    (0., show - 0.006, 4.),
+                ] {
+                    if forward == 0. {
+                        continue;
+                    }
+                    let start = v.len() as u16;
+                    for &k in &above {
+                        let own = v[k as usize];
+                        let p = Vec3::from(own.pos) - middle;
+                        let level = p.dot(along);
+                        let out = p.reject_from_normalized(along);
+                        let first = narrow == 1. || show == 0.;
+                        let to = if narrow == 0. {
+                            out.normalize() * 0.012 + along * (forward + 0.3 * level)
+                        } else if first {
+                            p + along * forward
+                        } else {
+                            out * narrow + along * (level + 0.0004)
+                        };
+                        v.push(SkinVertex {
+                            pos: (middle + to).into(),
+                            normal: (out.normalize() + along * facing).normalize().into(),
+                            ..own
+                        });
+                    }
+                    let n = above.len();
+                    for j in 0..n {
+                        let [a, b] = [above[j], above[(j + 1) % n]];
+                        let [c, d] = [start + j as u16, start + ((j + 1) % n) as u16];
+                        more.extend([b, a, c, b, c, d]);
+                    }
+                    above = (start..start + n as u16).collect();
+                }
+            }
+        }
+        part.indices += more.len();
+        i.splice(last..last, more);
+        first += part.indices;
+    }
+}
+
+/// The openings of a garment in one place, the narrowest first: how wide each
+/// is, its middle and its corners in order. Buttons are too small to count.
+fn mouths(
+    v: &[SkinVertex],
+    own: &[u16],
+    near: impl Fn(Vec3) -> bool,
+) -> Vec<(f32, Vec3, Vec<u16>)> {
+    let at = |k: u16| Vec3::from(v[k as usize].pos);
+    let next: HashMap<usize, (u16, usize)> = (open_edges(v, own).iter())
+        .filter(|e| near(at(e.a)) && near(at(e.b)))
+        .map(|e| (e.ends[0], (e.a, e.ends[1])))
+        .collect();
+    let mut left: BTreeSet<usize> = next.keys().copied().collect();
+    let mut found = vec![];
+    while let Some(start) = left.pop_first() {
+        let (mut ring, mut here) = (vec![], start);
+        while let Some(&(k, then)) = next.get(&here) {
+            ring.push(k);
+            here = then;
+            if !left.remove(&then) {
+                break;
+            }
+        }
+        let n = ring.len() as f32;
+        let middle = ring.iter().map(|&k| at(k)).sum::<Vec3>() / n;
+        let wide = ring.iter().map(|&k| at(k).distance(middle)).sum::<f32>() / n;
+        if here == start && wide > 0.018 {
+            found.push((wide, middle, ring));
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found
+}
+
+/// A shirt cuff around the wrist, out to a centimetre beyond the jacket.
+/// Returns its open end.
+fn shirt(
+    v: &mut Vec<SkinVertex>,
+    more: &mut Vec<u16>,
+    skin: &BTreeSet<u16>,
+    sleeve: &[u16],
+    (hand, along, jacket): (Vec3, Vec3, f32),
+) -> (f32, Vec3, Vec<u16>) {
+    const ROUND: u16 = 28;
+    let e1 = along.any_orthonormal_vector();
+    let e2 = along.cross(e1);
+    let end = jacket + LINEN;
+    // The jacket is cut at a slant, and the shirt follows it.
+    let slant = (sleeve.iter().map(|&k| Vec3::from(v[k as usize].pos) - hand))
+        .map(|p| {
+            let level = p.dot(along) - jacket;
+            p.reject_from_normalized(along).normalize() * level
+        })
+        .sum::<Vec3>()
+        * (2. / sleeve.len() as f32);
+    // How far the skin comes out on every side where the cuff ends.
+    let wrist: Vec<Vec3> = (skin.iter().map(|&k| Vec3::from(v[k as usize].pos) - hand))
+        .filter(|p| (jacket - 0.01..end + 0.004).contains(&p.dot(along)) && p.length() < 0.07)
+        .map(|p| p.reject_from_normalized(along))
+        .collect();
+    let bound = |d: Vec3| wrist.iter().map(|p| p.dot(d)).fold(0.020, f32::max);
+    let start = v.len() as u16;
+    for s in [jacket - 0.045, end] {
+        for k in 0..ROUND {
+            let (y, x) = (f32::from(k) * std::f32::consts::TAU / f32::from(ROUND)).sin_cos();
+            let d = e1 * x + e2 * y;
+            // An ellipse through the bounds on four sides.
+            let [a, b] = [bound(e1 * x.signum()), bound(e2 * y.signum())];
+            let p = e1 * (x * a) + e2 * (y * b) + d * 0.004;
+            let p = hand + p + along * (s + slant.dot(d));
+            let own = sleeve
+                .iter()
+                .map(|&k| v[k as usize])
+                .min_by(|a, b| {
+                    let far = |v: &SkinVertex| p.distance_squared(v.pos.into());
+                    far(a).total_cmp(&far(b))
+                })
+                .unwrap();
+            v.push(SkinVertex {
+                pos: p.into(),
+                normal: d.into(),
+                uv: BARE_SLEEVES.1,
+                ..own
+            });
+        }
+    }
+    for k in 0..ROUND {
+        let [a, b] = [start + k, start + (k + 1) % ROUND];
+        more.extend([a, b, a + ROUND, b, b + ROUND, a + ROUND]);
+    }
+    // The way round that the triangles of the shirt leave open.
+    let ring: Vec<u16> = (start + ROUND..start + 2 * ROUND).rev().collect();
+    (0., hand + along * end, ring)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,6 +560,50 @@ mod tests {
                     })
                     .fold(f32::MIN, f32::max);
                 assert!(out < -0.001, "{id}: skin comes to {out} m at frame {f}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_sleeve_closes_on_the_wrist_and_shows_a_centimetre_of_shirt() {
+        let dir = Resources::locate().unwrap().wardrobe;
+        let cast = Wardrobe::load(&dir).unwrap();
+        for id in [1, 2, 3, 5, 7, 9, 11, 13, 15] {
+            let actor = &cast.actors()[id];
+            let (mut v, mut i) = actor.mesh(&dir).unwrap();
+            let mut parts = actor.parts.clone();
+            crate::wardrobe::cloth::hem(&mut v, &mut i, &mut parts);
+            let count = v.len();
+            cuffs(&mut v, &mut i, &mut parts, &actor.joints);
+            assert!(v.len() < count + 700, "{id}: {} more", v.len() - count);
+            assert_eq!(i.len(), parts.iter().map(|p| p.indices).sum::<usize>());
+            let suit = parts.iter().position(|p| p.kind == "suit").unwrap();
+            let first = parts[..suit].iter().map(|p| p.indices).sum::<usize>();
+            let own = &i[first..first + parts[suit].indices];
+            for wrist in [8, 18] {
+                let hand = actor.joints[wrist];
+                let along = (hand - actor.joints[wrist - 1]).normalize();
+                let seen = |k: u16| {
+                    let p = Vec3::from(v[k as usize].pos) - hand;
+                    let out = p.reject_from_normalized(along).length();
+                    (p.dot(along), out)
+                };
+                let end = |p: Vec3| (-0.03..0.06).contains(&(p - hand).dot(along));
+                let end = |p: Vec3| end(p) && p.distance(hand) < 0.09;
+                let hollow = mouths(&v, own, end);
+                assert_eq!(hollow.len(), 0, "{id}: an open sleeve at {wrist}");
+                if parts[suit].albedo.starts_with(BARE_SLEEVES.0) {
+                    let end = |linen: bool| {
+                        own.iter()
+                            .filter(|&&k| (v[k as usize].uv == BARE_SLEEVES.1) == linen)
+                            .map(|&k| seen(k))
+                            .filter(|&(s, out)| s < 0.06 && out < 0.075)
+                            .map(|(s, _)| s)
+                            .fold(f32::MIN, f32::max)
+                    };
+                    let shown = end(true) - end(false);
+                    assert!((0.007..0.012).contains(&shown), "{id}: {shown} of linen");
+                }
             }
         }
     }
