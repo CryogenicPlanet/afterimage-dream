@@ -318,6 +318,7 @@ impl Fire {
             };
             singe::draw(b, camera, m, heat);
         }
+        self.draw_smoke(b, camera);
     }
     pub(crate) fn cool_guest(&mut self, i: usize) {
         self.touch.heat[i] = 0.;

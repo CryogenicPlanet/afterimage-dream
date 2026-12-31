@@ -809,9 +809,7 @@ fn scenery_motion(id:u32,p:vec3f,uv:vec2f,t:f32)->vec3f {
         let give=uv.y*uv.y;
         q+=vec3f(.052*gust,-.014*abs(gust),.028*cos(2.3*t+4.*p.x))*give;
     } else if id==18u {
-        let x=fract(sin(dot(floor(p.xz*3.),vec2f(120.,71.)))*251.)*11.;
-        q.x+=.006*uv.y*uv.y*(sin(12.*t+x)+.46*sin(21.4*t+x-.8));
-        q.y+=.004*uv.y*(cos(17.*t+x)+sin(10.9*t+x*.62));
+        q=candle_flame_motion(p,q,uv,t);
     } else if id==20u {
         let phase=uv.x*6.283;
         q += vec3f(sin(t+phase),cos(.7*t+phase),sin(.88*t-phase))*.05*uv.y;
@@ -925,11 +923,7 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
         return vec4f(lit.rgb,.03+.83*smoothstep(.015,.56,max(lit.r,max(lit.g,lit.b))));
     }
     if id==18u {
-        let height=uv.y;
-        let core=pow(facing,1.44)*(1.-smoothstep(.2,.91,height));
-        let heat=mix(vec3f(.07,.21,1.05),vec3f(2.19,.29,.022),smoothstep(.01,.26,height));
-        let fire=mix(heat,vec3f(3.91,1.85,.49),core);
-        return vec4f(fire,(.16+.84*facing)*smoothstep(0.,.15,height)*(1.-smoothstep(.84,1.,height)));
+        return candle_flame_shade(p,uv,n,view,facing,t);
     }
     if id==23u {
         let ray=reflect(-view,n);
