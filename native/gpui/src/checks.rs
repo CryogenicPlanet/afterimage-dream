@@ -1711,7 +1711,8 @@ fn house_props_and_performer_share_a_stage() {
     assert!(!g.nav.player(piano.at(), 0.));
     assert!(g.mood.props.contains(&piano));
     for i in 0..g.people.len() {
-        let p = g.people[i].pos;
+        // A diner's way out begins beside the chair, where they get up to.
+        let p = g.party.route_origin(i).unwrap_or(g.people[i].pos);
         assert!(
             g.nav.approach(p, Vec2::ZERO).is_some(),
             "{i} starts in a pocket at {p:?}"

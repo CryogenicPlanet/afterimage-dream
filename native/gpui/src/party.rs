@@ -39,29 +39,60 @@ const WAITER_STOPS: [(Vec2, Vec2); 8] = [
 /// Leaves `chair.1`/`chair.2` (Table 0, i=0,1), `chair.19` (Table 2, i=2),
 /// the shielding north chair (Table 2, i=4, near the wall breach at (6.4,-7.84)),
 /// and the `05-table-macro` camera corner (Table 2, i=7) open.
-pub(crate) const INITIAL_SEATS: [(usize, usize); 14] = [
+/// The two far tables come first: the entrance looks at them, and has the near
+/// two behind its shoulders.
+pub(crate) const INITIAL_SEATS: [(usize, usize); 15] = [
     // Table 0 (-6.55, -4.85): visible in 01-arrival, 16-crowd, 19-piano.
     (0, 3),
     (0, 4),
     (0, 5),
     (0, 7),
-    // Table 1 (-6.55, 5.6): front-left ballroom.
-    (1, 1),
-    (1, 3),
-    (1, 5),
     // Table 2 (6.55, -4.85): visible in 01-arrival and 04-table
     // (keep i=1,2,4,7 open for chairs_test, breach passage, and 05-table-macro).
+    (2, 0),
     (2, 3),
     (2, 5),
     (2, 6),
-    // Table 3 (6.55, 5.6): front-right ballroom.
+    // Table 1 (-6.55, 5.6) and table 3 (6.55, 5.6): beside the entrance.
+    (1, 1),
+    (1, 3),
     (3, 1),
     (3, 3),
+    (1, 5),
     (3, 5),
     (3, 7),
 ];
 
-/// Deterministic initial radial pull and slight twist for the 14 party chairs,
+/// How many guests are at dinner on arrival. The other chairs stand pulled out
+/// for whoever sits down next, and leave the floor enough people to look full.
+const DINERS: usize = 10;
+
+/// Conversations on the open floor on arrival, laid out for the first look down
+/// the runner from (0, 7.5): between the diners, the groom and the bride rather
+/// than behind them. Centre, the way its couple faces, and how many stand there.
+/// The last is a spare, for a seed whose scenery takes the place of another.
+const OPENING_GROUPS: [(Vec2, f32, usize); 7] = [
+    (vec2(-4.5, 1.3), 1.4, 3),    // Left of the runner, in front of the far table
+    (vec2(2.95, -2.7), 0.5, 4),   // Right of the runner, beyond the bride
+    (vec2(-3.6, -0.4), -0.35, 3), // Left of the runner, behind the groom
+    (vec2(4.6, 1.75), -0.8, 2),   // Right foreground
+    (vec2(-2.5, -2.5), 3.9, 2),   // With the best man
+    (vec2(2.4, -7.3), 0.3, 2),    // In the garden doorway
+    (vec2(7.0, -1.3), -0.6, 2),   // By the photographs
+];
+
+/// Where a group of two to four stands around its centre. The first two are
+/// shoulder to shoulder facing `yaw`, the others stand opposite.
+fn circle(size: usize, yaw: f32) -> Vec<Vec2> {
+    let ahead = heading(yaw);
+    let side = ahead.perp();
+    let spots = [(-0.29, -0.62), (0.29, -0.55), (0.1, 0.62), (-0.72, 0.36)];
+    let open = [(-0.4, -0.3), (0.4, -0.3)];
+    let spots = if size == 2 { &open[..] } else { &spots[..size] };
+    spots.iter().map(|&(x, z)| side * x + ahead * z).collect()
+}
+
+/// Deterministic initial radial pull and slight twist for the party chairs,
 /// applied inside `Hotel::new_with` so staged, cached, and undone hotels match.
 pub(crate) fn initial_chair_pull(seed: u32, table: usize, seat_i: usize) -> Option<(f32, f32)> {
     if !INITIAL_SEATS.contains(&(table, seat_i)) || reserved_chair(table, seat_i) {
@@ -401,7 +432,7 @@ impl Game {
             return;
         }
 
-        // Choose which unnamed guests sit at the 14 initial pulled chairs,
+        // Choose which unnamed guests sit at the first of the pulled chairs,
         // avoiding duplicate silhouettes at the same table, the waiter, and guest 8.
         // Keep guests already standing in the south entrance foreground standing
         // first so entrance conversations and vigilance witnesses stay intact.
@@ -424,6 +455,9 @@ impl Game {
         let mut claims: [Option<SeatClaim>; CAST] = [None; CAST];
 
         for &(table, seat_i) in &INITIAL_SEATS {
+            if claims.iter().flatten().count() == DINERS {
+                break;
+            }
             let Some(slot_idx) = slots
                 .iter()
                 .position(|s| s.table == table && s.seat_i == seat_i && s.pulled)
@@ -431,10 +465,6 @@ impl Game {
                 continue;
             };
             if reserved_chair(table, seat_i) {
-                continue;
-            }
-            // Ensure the seat's nearest nav cell is connected to the main floor.
-            if self.nav.approach(slots[slot_idx].seat_pos, Vec2::ZERO).is_none() {
                 continue;
             }
             // Pick a guest whose cut/face does not repeat at this table.
@@ -477,47 +507,6 @@ impl Game {
             table_occupants[table].push(guest_id);
         }
 
-        // Place 3 natural standing couples close together in clear ballroom spots
-        // so warm postures (hand on partner's back) read immediately on arrival.
-        let couple_anchors: [(Vec2, f32); 3] = [
-            (vec2(-3.10, 4.30), 0.72),  // Left foreground in 01-arrival
-            (vec2(5.05, 2.65), -0.95),  // Right mid-ground in 01-arrival (clear of (4, 2))
-            (vec2(-3.85, -1.95), 0.95), // Center-left in 16-crowd
-        ];
-        for (k, &(anchor, base_yaw)) in couple_anchors.iter().enumerate() {
-            let mut pair = Vec::new();
-            while let Some(pos_in_pool) = pool.iter().position(|&id| {
-                pair.is_empty()
-                    || (id % 2 != pair[0] % 2 && !same_cut(id, pair[0]))
-            }) {
-                pair.push(pool.remove(pos_in_pool));
-                if pair.len() == 2 {
-                    break;
-                }
-            }
-            if pair.len() < 2 {
-                break;
-            }
-            let (a, b) = (pair[0], pair[1]);
-            let right = heading(base_yaw).perp();
-            let p_a = anchor - right * 0.285;
-            let p_b = anchor + right * 0.285;
-            let clear_of_others = |p: Vec2| {
-                self.nav.clear(p)
-                    && self.people.iter().enumerate().all(|(j, other)| {
-                        j == a || j == b || !self.alive(j) || other.pos.distance(p) > 0.92
-                    })
-            };
-            if clear_of_others(p_a) && clear_of_others(p_b) {
-                self.people[a].pos = p_a;
-                self.people[a].yaw = base_yaw + 0.14;
-                self.people[a].next = 18. + 14. * hash(seed as usize + k * 53);
-                self.people[b].pos = p_b;
-                self.people[b].yaw = base_yaw - 0.14;
-                self.people[b].next = 18. + 14. * hash(seed as usize + k * 53 + 7);
-            }
-        }
-
         // Start stationary standing guests already settled into relaxed weight-on-one-leg
         // stances rather than warming up from symmetric neutral at arrival.
         for p in &mut self.people {
@@ -555,6 +544,8 @@ impl Game {
             });
         }
 
+        self.arrange_opening(pool);
+
         self.party = Party {
             enabled: true,
             chairs: slots,
@@ -567,6 +558,111 @@ impl Game {
         };
         // Populate initial conversation turns immediately so frame 0 has live gaze/speech.
         self.update_party_social();
+    }
+
+    /// Fill the floor in front of the entrance with conversations, and send one
+    /// guest across the runner to join the best man's.
+    fn arrange_opening(&mut self, mut pool: Vec<usize>) {
+        let seed = self.dream.seed as usize;
+        // Two guests stay by the door: the player walks in past somebody.
+        let door = vec2(3.1, 5.3);
+        pool.sort_by(|&a, &b| {
+            let away = |id: usize| self.people[id].pos.distance_squared(door);
+            away(a).total_cmp(&away(b))
+        });
+        pool.drain(..pool.len().min(2));
+
+        let crossing = pool.pop();
+        for (k, &(around, facing, size)) in OPENING_GROUPS.iter().enumerate() {
+            let size = size.min(pool.len());
+            if size < 2 {
+                break;
+            }
+            let ring = circle(size, facing + 0.5 * (hash(seed + k * 61) - 0.5));
+            // Scenery differs from seed to seed. Shift the whole circle until
+            // everybody in it has floor to stand on.
+            let Some(center) = (0..60)
+                .map(|n| around + heading(n as f32 * 2.4) * 0.18 * (n as f32).sqrt())
+                .find(|&c| {
+                    ring.iter().all(|&o| {
+                        let q = c + o;
+                        q.x.abs() > 1.95
+                            && self.nav.clear(q)
+                            && self.nav.straight(c, q)
+                            && self.nav.approach(q, Vec2::ZERO).is_some()
+                            && self.people.iter().enumerate().all(|(j, p)| {
+                                pool.contains(&j)
+                                    || Some(j) == crossing
+                                    || !self.alive(j)
+                                    || p.pos.distance(q) > 0.85
+                            })
+                    })
+                })
+            else {
+                continue;
+            };
+            let mut members: Vec<usize> = Vec::with_capacity(size);
+            for &offset in &ring {
+                let at = center + offset;
+                let suits = |id: usize| {
+                    let twins = self
+                        .people
+                        .iter()
+                        .enumerate()
+                        .filter(|&(j, p)| {
+                            !pool.contains(&j) && same_cut(id, j) && p.pos.distance(at) < 4.
+                        })
+                        .count();
+                    let glass =
+                        !members.iter().any(|&j| self.holds_flute(j)) && self.holds_flute(id);
+                    let couple = members.len() == 1 && id % 2 != members[0] % 2;
+                    hash(seed + id * 131 + k * 17)
+                        + f32::from(u8::from(glass)) * 1.5
+                        + f32::from(u8::from(couple)) * 3.
+                        - twins as f32 * 4.
+                };
+                let pick = (0..pool.len())
+                    .max_by(|&a, &b| suits(pool[a]).total_cmp(&suits(pool[b])))
+                    .expect("a circle is never larger than the pool");
+                let id = pool.remove(pick);
+                members.push(id);
+                let p = &mut self.people[id];
+                p.pos = at;
+                p.yaw = bearing(center - at);
+                p.intent.gather_round(center);
+                // Most of the room stays put while the player takes it in, and
+                // somebody is always on the way to somewhere else.
+                p.next = if members.len() == 3 {
+                    5. + 4. * k as f32
+                } else {
+                    21. + 18. * hash(seed + id * 53)
+                };
+            }
+        }
+        // Anyone left over keeps their place unless a circle has taken it.
+        for id in pool {
+            if let Some(q) = self.landing(id, self.people[id].pos, 1.6) {
+                self.people[id].pos = q;
+            }
+        }
+        if let Some(id) = crossing
+            && let Some(from) = self.landing(id, vec2(3.2, -5.2), 1.2)
+            && let Some(to) = self.landing(id, vec2(-2.6, -3.9), 0.9)
+            && let Some(route) = self.nav.route(from, to)
+        {
+            let p = &mut self.people[id];
+            p.pos = from;
+            p.yaw = bearing(to - from);
+            p.route = route;
+            p.ease = 0.;
+            p.activity = "Joining a conversation".into();
+            p.next = 24.;
+            p.intent.watch_social(vec2(-2.5, -2.5));
+        }
+    }
+
+    fn holds_flute(&self, id: usize) -> bool {
+        crate::wardrobe::seat_carries_flute(id, &self.people[id].motion)
     }
 
     /// Find an unoccupied clear floor spot for a guest stepping clear of an
@@ -1615,6 +1711,49 @@ mod tests {
             assert_eq!(g.people[i].yaw, g2.people[i].yaw);
             assert_eq!(g.people[i].social, g2.people[i].social);
             assert_eq!(g.people[i].laugh, g2.people[i].laugh);
+        }
+    }
+
+    /// The first look down the runner is the wedding's one establishing shot.
+    #[test]
+    fn the_entrance_looks_out_on_a_full_reception() {
+        for seed in [1737324, 42, 7, 613998, 0, 1, 2, 3] {
+            let mut g = Game::new(seed).unwrap();
+            g.start();
+            let eye = g.camera.p;
+            for second in 0..=20 {
+                // In the frame of an 88 degree lens looking straight down the room.
+                let seen: Vec<usize> = (0..CAST)
+                    .filter(|&i| {
+                        let to = g.people[i].pos - eye;
+                        g.alive(i) && to.y < -1. && to.y > -20. && to.x.abs() < -0.96 * to.y
+                    })
+                    .collect();
+                assert!(seen.len() >= 24, "seed {seed}, {second} s: {} in view", seen.len());
+                if second == 0 {
+                    let diners = seen.iter().filter(|&&i| g.party.is_chair_seated(i)).count();
+                    assert!(diners >= 5, "seed {seed}: {diners} diners in view");
+                    for side in [-1., 1.] {
+                        let standing = seen
+                            .iter()
+                            .map(|&i| &g.people[i])
+                            .filter(|p| p.seated == 0. && p.pos.x * side > 1.9 && p.pos.y > -4.)
+                            .count();
+                        assert!(standing >= 6, "seed {seed}, side {side}: {standing} standing");
+                    }
+                    for i in NAMES.len()..CAST {
+                        let p = g.people[i].pos;
+                        assert!(p.x.abs() > 1.9, "seed {seed}: guest {i} is on the runner");
+                        for (j, other) in g.people[..i].iter().enumerate() {
+                            let gap = other.pos.distance(p);
+                            assert!(gap > 0.55, "seed {seed}: {i} and {j} stand {gap:.2} m apart");
+                        }
+                    }
+                }
+                for _ in 0..60 {
+                    g.tick();
+                }
+            }
         }
     }
 

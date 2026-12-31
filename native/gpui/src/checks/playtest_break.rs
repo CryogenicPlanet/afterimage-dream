@@ -332,11 +332,10 @@ fn guests_never_clip_walls_sink_float_or_vibrate_across_seeds() {
                     continue;
                 }
                 let p = g.people[i].pos;
-                let clear = if g.party.is_chair_seated(i) {
-                    g.party.seated_clear_in(i, &g.hotel, &g.nav, p)
-                } else {
-                    g.nav.player(p, 0.)
-                };
+                // Halfway into a chair they are still on open floor.
+                let clear = g.nav.player(p, 0.)
+                    || g.party.is_chair_seated(i)
+                        && g.party.seated_clear_in(i, &g.hotel, &g.nav, p);
                 assert!(
                     clear,
                     "seed {seed} tick {tick}: guest {i} inside wall/solid at {p:?}"
