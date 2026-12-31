@@ -1601,7 +1601,73 @@ impl Renderer {
         image::RgbaImage::from_raw(t.w, t.h, bytes).context("Invalid capture stride")
     }
 
+    fn prism_field(d: &gpu::Device, shell: usize) -> (gpu::Buffer, venue::LightField) {
+        let mut field = match shell {
+            0 => crate::effects::field(),
+            1 => {
+                let mut pts = Vec::with_capacity(135_000);
+                crate::effects::spectrum(&mut pts, false);
+                pts
+            }
+            _ => {
+                let mut pts = Vec::with_capacity(100_000);
+                crate::effects::spectrum(&mut pts, true);
+                pts
+            }
+        };
+        let n = field.len() as u32;
+        let spans = [0..n, 0..0, 0..0];
+        let lf = venue::LightField::build(&mut field, spans);
+        let buf = init(d, "Prism", Use::VERTEX, cast_slice(&field));
+        (buf, lf)
+    }
+
+    fn prepare_scene(&mut self, v: &View, light_shell: Option<usize>) {
+        let d = &self.device;
+        let q = &self.queue;
+        let mut landscape = || self.horizon.prepare(d, q, &self.lighting.river_columns, v);
+        let relight =
+            self.revision != Some(v.revision) || self.lamps_revision != v.venue.lamps_revision;
+        let missing = light_shell.filter(|&i| self.lights[i].is_none());
+        if !relight && missing.is_none() {
+            landscape();
+            return;
+        }
+
+        // Surveying a landscape uses the calling thread's Rc cache. Bake
+        // independent lighting alongside it and join before drawing this view.
+        let bake = relight.then(|| self.fields.prepare(q, &v.venue));
+        let lights = &mut self.lights;
+        rayon::in_place_scope(|scope| {
+            if let Some(bake) = bake {
+                scope.spawn(move |_| bake());
+            }
+            if let Some(shell) = missing {
+                scope.spawn(move |_| lights[shell] = Some(Self::prism_field(d, shell)));
+            }
+            landscape();
+        });
+        self.lamps_revision = v.venue.lamps_revision;
+    }
+
     fn render(&mut self, mut v: View, output: &gpu::TextureView, read: bool) -> Result<()> {
+        let mezzanine = if v.depth == dream_layers::Depth::Hotel && v.environment.mezzanine {
+            crate::mezzanine::HEIGHT
+        } else {
+            0.
+        };
+        let light_shell = if !v.dark && mezzanine == 0. {
+            use dream_layers::SceneStyle;
+            match v.room_style {
+                None => Some(0usize),
+                Some(SceneStyle::Rail) => Some(1),
+                Some(SceneStyle::Conservatory) => Some(2),
+                Some(SceneStyle::Pavilion) => None,
+            }
+        } else {
+            None
+        };
+        self.prepare_scene(&v, light_shell);
         let t = &mut self.targets;
         let d = &self.device;
         let q = &self.queue;
@@ -1655,7 +1721,6 @@ impl Renderer {
             );
         }
         let plane = looking_glass(&v.venue.room, eye, vp, v.preferred_mirror);
-        self.horizon.prepare(d, q, &self.lighting.river_columns, &v);
         horizon::water::disturbance(q, &self.lighting.river_columns, v.disturbance.as_deref());
         // An ordinary edit reprojects the last exposure in its own world.
         // A deliberate threshold can also carry the outgoing colours and
@@ -1757,11 +1822,7 @@ impl Renderer {
                 } else {
                     v.reflection_y
                 },
-                if v.depth == dream_layers::Depth::Hotel && v.environment.mezzanine {
-                    crate::mezzanine::HEIGHT
-                } else {
-                    0.
-                },
+                mezzanine,
             ],
             vp,
             inv: vp.inverse(),
@@ -1953,10 +2014,6 @@ impl Renderer {
             0,
             cast_slice(&palette[..CAST + v.visitors.len().min(VISITORS)]),
         );
-        if self.revision != Some(v.revision) || self.lamps_revision != v.venue.lamps_revision {
-            self.fields.bake(q, &v.venue);
-            self.lamps_revision = v.venue.lamps_revision;
-        }
         if self.revision != Some(v.revision) {
             // Craft slots are local to a room revision; stash them with the
             // outgoing room batch so warm dream swaps reuse GPU buffers.
@@ -2195,39 +2252,6 @@ impl Renderer {
             r.set_bind_group(1, &shade, &[]);
             r.draw(0..3, 0..1);
         };
-        let light_shell = if !v.dark && flags.fabric[3] == 0. {
-            use dream_layers::SceneStyle;
-            match v.room_style {
-                None => Some(0usize),
-                Some(SceneStyle::Rail) => Some(1),
-                Some(SceneStyle::Conservatory) => Some(2),
-                Some(SceneStyle::Pavilion) => None,
-            }
-        } else {
-            None
-        };
-        if let Some(shell) = light_shell
-            && self.lights[shell].is_none()
-        {
-            let mut field = match shell {
-                0 => crate::effects::field(),
-                1 => {
-                    let mut pts = Vec::with_capacity(135_000);
-                    crate::effects::spectrum(&mut pts, false);
-                    pts
-                }
-                _ => {
-                    let mut pts = Vec::with_capacity(100_000);
-                    crate::effects::spectrum(&mut pts, true);
-                    pts
-                }
-            };
-            let n = field.len() as u32;
-            let spans = [0..n, 0..0, 0..0];
-            let lf = venue::LightField::build(&mut field, spans);
-            let buf = init(d, "Prism", Use::VERTEX, cast_slice(&field));
-            self.lights[shell] = Some((buf, lf));
-        }
         // Actor poses, shadows, afterimages and light selection above must still
         // see every camera, even when no pixel will read its colour target.
         let receivers =

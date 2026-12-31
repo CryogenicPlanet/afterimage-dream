@@ -576,7 +576,12 @@ struct Projection {
 }
 
 impl Projection {
-    fn matches(&self, lamps: &[PreparedLamp], solids: &[PreparedSolid], walls: &[Instance]) -> bool {
+    fn matches(
+        &self,
+        lamps: &[PreparedLamp],
+        solids: &[PreparedSolid],
+        walls: &[Instance],
+    ) -> bool {
         !self.direct[0].is_empty()
             && self.lamps == lamps
             && self.solids == solids
@@ -670,14 +675,25 @@ impl Fields {
         &self.textures
     }
 
-    pub(super) fn bake(&mut self, q: &Queue, venue: &Hotel) {
+    // Capture only the plain inputs. The room also owns thread-local assets.
+    pub(super) fn prepare<'a>(
+        &'a mut self,
+        q: &'a Queue,
+        venue: &'a Hotel,
+    ) -> impl FnOnce() + Send + 'a {
+        let lamps = &venue.lamps;
+        let solids = &venue.solids;
         let blocks = venue
             .room
             .opaque
             .get(&Shape::Block)
             .map_or(&[][..], Vec::as_slice);
-        let lamps = prepare_lamps(&venue.lamps);
-        let solids = prepare_solids(&venue.solids);
+        move || self.bake(q, lamps, solids, blocks)
+    }
+
+    fn bake(&mut self, q: &Queue, lamps: &[Lamp], solids: &[Solid], blocks: &[Instance]) {
+        let lamps = prepare_lamps(lamps);
+        let solids = prepare_solids(solids);
         let walls: Vec<_> = blocks
             .iter()
             .filter(|b| qualifies_block(b).is_some())
