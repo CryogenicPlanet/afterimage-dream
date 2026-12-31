@@ -438,7 +438,7 @@ impl Game {
                 .line(xz(p.pos, p.floor + 1.5), l.site + Vec3::Y * 1.3)
     }
 
-    /// Has eyes for nothing but the water, not even for the player.
+    /// Has eyes for nothing but the water, not even for whoever wished for it.
     pub(crate) fn rapt(&self, i: usize) -> bool {
         let n = &self.people[i].notice;
         self.time() < n.glance_until
@@ -478,6 +478,8 @@ impl Game {
             {
                 let push = xz(away.normalize_or_zero() * 1.7, 0.);
                 self.catch_balance(i, l.site + Vec3::Y * 1.3, push);
+                // Backwards, with both eyes on it.
+                self.people[i].notice.shock = Some((center, now + 1.2));
             }
         }
         if !self.step_no.is_multiple_of(20) {

@@ -408,6 +408,7 @@ impl Fluid {
                 (0, &b.sim),
                 (21, &b.pos),
                 (22, &b.vel),
+                (24, &b.aims),
                 (7, &b.claims),
                 (8, &b.blocks),
                 (9, &b.plan),

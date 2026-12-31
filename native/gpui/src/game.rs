@@ -1262,7 +1262,7 @@ impl Game {
             if self.r.outcome != 0 {
                 return;
             }
-            let observing = self.unrest.looks(i, now);
+            let observing = self.unrest.looks(i, now) && !self.rapt(i);
             if !observing && !self.party.is_waiter(i) && !self.party.is_seated_or_claiming(i) {
                 self.choose(i);
             }

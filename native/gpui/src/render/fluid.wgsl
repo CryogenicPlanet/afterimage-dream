@@ -59,6 +59,9 @@ struct Plan { x:atomic<u32>, y:u32, z:u32, n:atomic<u32> }
 @group(0) @binding(35) var<storage,read> density_in:array<f32>;
 
 const BLOCKS:u32=12288u;
+// The pull on a drop that still falls as rain. It meets no other water, and so
+// many scattered drops would fill every block of the grid.
+const RAIN:f32=8.;
 const FIXED:f32=262144.;
 const PUDDLE:i32=512;
 const PUDDLE_CELL:f32=.02;
@@ -90,7 +93,7 @@ fn weights(fx:vec3f)->array<vec3f,3> {
 @compute @workgroup_size(64) fn mark(@builtin(global_invocation_id) id:vec3u) {
     if id.x>=s.count.x {return;}
     let p=pos_in[id.x];
-    if p.w<=0. {return;}
+    if p.w<=0. || aims_in[id.x].pull==RAIN {return;}
     let run=vel_in[id.x].xyz*s.step.w;
     let pad=1.6*s.step.y;
     let lo=vec3i(floor((p.xyz-pad+min(run,vec3f(0.)))*s.step.z*.25));
@@ -237,7 +240,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             let arrive=smoothstep(.78,1.,u);
             a.at=mix(c+o,home,arrive);
             a.v=(ahead-c)/(.02*span);
-            a.pull=mix(9.,14.,arrive);
+            a.pull=mix(select(9.,RAIN,raining(origin)>0.),14.,arrive);
             a.hold=1.;
         } else {
             // After a fall the water is called back from wherever it lies,
@@ -479,7 +482,7 @@ fn cell(st:ptr<function,Stencil>,n:vec3i)->u32 {
     let w=weights(st.fx);
     let dt=s.step.x; let dx=s.step.y; let inv=s.step.z;
     var v=vec3f(0.); var bx=vec3f(0.); var by=vec3f(0.); var bz=vec3f(0.);
-    var rho=0.; var heavy=vec3f(0.);
+    var rho=0.; var heavy=vec3f(0.); var met=0.;
     for(var z=0;z<3;z++) {for(var y=0;y<3;y++) {
         let wzy=w[z].z*w[y].y;
         for(var x=0;x<3;x++) {
@@ -494,8 +497,13 @@ fn cell(st:ptr<function,Stencil>,n:vec3i)->u32 {
             bx+=kv.x*d; by+=kv.y*d; bz+=kv.z*d;
             rho+=k*c.w;
             heavy+=k*c.w*d;
+            met+=k;
         }
     }}
+    let a=aims_in[i];
+    // Where the grid has no room a drop flies on as it was.
+    if a.pull==RAIN {v=vec3f(0.); bx=v; by=v; bz=v; heavy=v; rho=0.; met=0.;}
+    v+=(1.-met)*vel[i].xyz;
     let g=4.*inv;
     let normal=-heavy/max(rho,1e-4);
     affine[i]=Affine(vec4f(bx*g,normal.x),vec4f(by*g,normal.y),vec4f(bz*g,normal.z));
@@ -511,7 +519,6 @@ fn cell(st:ptr<function,Stencil>,n:vec3i)->u32 {
     // The outermost drops are drawn in, which rounds a body and mends its edge.
     v-=normal*smoothstep(.04,.30,length(normal))*s.look.y*dt;
 
-    let a=aims_in[i];
     if a.pull>0. {
         // Critically damped, taken implicitly so that it never overshoots.
         // The ceiling lets a splash win against the memory of a shape.

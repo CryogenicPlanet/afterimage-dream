@@ -1,0 +1,7 @@
+[
+  {"frames": 20},
+  {"request": "make the water remember her", "frames": 60, "forward": -0.05, "look_up": 6},
+  {"frames": 110, "forward": 0.03, "look_up": -8},
+  {"frames": 60, "forward": 0.05, "right": 0.04, "look_right": -2},
+  {"request": "let it fall", "frames": 80, "forward": -0.05, "look_up": -5}
+]

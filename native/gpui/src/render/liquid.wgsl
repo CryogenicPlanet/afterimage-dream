@@ -183,8 +183,8 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     var axis=vec3f(0.,1.,0.); var stretch=1.;
     if alone>.5 {
         if fast>.05 {axis=v.xyz/fast;}
-        stretch=1.+min(1.5,fast*.0042/r)*smoothstep(.5,1.,alone);
-        r/=sqrt(sqrt(stretch));
+        stretch=1.+min(5.,fast*.0075/r)*smoothstep(.5,1.,alone);
+        r/=sqrt(stretch);
     } else if edge>.001 {
         axis=n/edge;
         stretch=1.-.52*sheet;
