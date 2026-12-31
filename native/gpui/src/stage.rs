@@ -4,6 +4,7 @@ use crate::{
     wardrobe::{CAST, Held, Motion, Performance, Pose},
 };
 use bytemuck::{Pod, Zeroable};
+use dream_scenery::TablePart;
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 
 #[derive(Clone, Copy)]
@@ -240,13 +241,6 @@ impl View<'_> {
                 m,
             )
         };
-        let disc = |outfit: &mut Batch, p: Vec3, r: f32, h: f32, m: Paint| {
-            outfit.put(
-                Shape::Cylinder,
-                base * Mat4::from_translation(p) * Mat4::from_scale(vec3(r, h, r)),
-                m,
-            )
-        };
         let black = Paint::new(0x151321, 0.33, 0.21, 0., 0.);
         match kind {
             Held::Bouquet => outfit.bouquet(base, actor_time),
@@ -273,36 +267,7 @@ impl View<'_> {
                     }
                 }
             }
-            Held::Flute => {
-                outfit.put(
-                    Shape::Flute(false),
-                    base,
-                    Paint::new(0xc0d0ee, 0.071, 0.71, 0.02, 12.).alpha(0.41),
-                );
-                outfit.put(
-                    Shape::Flute(true),
-                    base,
-                    Paint::new(0xe89433, 0.16, 0.24, 0.042, 12.).alpha(0.76),
-                );
-                for y in [0.17, -0.061] {
-                    disc(
-                        outfit,
-                        Vec3::Y * y,
-                        if y > 0. { 0.024 } else { 0.031 },
-                        0.0007,
-                        IVORY.alpha(0.48),
-                    );
-                }
-                for j in 0..11 {
-                    let off = radial(j as f32 * 1.6) * 0.016;
-                    let h = 0.084 + 0.049 * (0.114 * actor_time + hash(j)).fract();
-                    outfit.oval(
-                        base.transform_point3(off + Vec3::Y * h),
-                        Vec3::splat(0.00089),
-                        IVORY,
-                    );
-                }
-            }
+            Held::Flute => outfit.setting(TablePart::Flute, base),
             Held::Key => {
                 block(outfit, Vec3::ZERO, vec3(0.132, 0.013, 0.014), GOLD);
                 for x in [-0.059, -0.038] {
@@ -337,24 +302,11 @@ impl View<'_> {
                 );
             }
             Held::Tray => {
-                let silver = Paint::new(0xdedfe4, 0.14, 0.94, 0.02, 0.);
-                let rim = Paint::new(0xd2aa68, 0.18, 0.88, 0.02, 0.);
-                disc(outfit, Vec3::ZERO, 0.23, 0.010, silver);
-                disc(outfit, Vec3::Y * 0.009, 0.214, 0.005, rim);
+                outfit.setting(TablePart::Salver, base);
                 for k in 0..4 {
                     let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.35;
                     let off = radial(a) * 0.095 + Vec3::Y * 0.072;
-                    let flute_mat = base * Mat4::from_translation(off);
-                    outfit.put(
-                        Shape::Flute(false),
-                        flute_mat,
-                        Paint::new(0xc0d0ee, 0.071, 0.71, 0.02, 12.).alpha(0.41),
-                    );
-                    outfit.put(
-                        Shape::Flute(true),
-                        flute_mat,
-                        Paint::new(0xe89433, 0.16, 0.24, 0.042, 12.).alpha(0.76),
-                    );
+                    outfit.setting(TablePart::Flute, base * Mat4::from_translation(off));
                 }
             }
         }

@@ -546,14 +546,19 @@ fn guest_suit(photo:vec3f,actor:u32)->vec3f {
     let alpha=textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a;
     if alpha<select(1.,LOCK_CORE,hair) || clipped(v.p) {discard;}
 }
+// Clip-only depth pass for opaque Finish::Solid actor parts in reflections.
+@fragment fn clothDepthClipped(v:Varying){
+    if clipped(v.p) {discard;}
+}
 // The covered core of a lock is solid and writes depth. Its frayed edges are
 // blended over the finished picture, so they stay soft at any distance.
 const LOCK_CORE=.62;
-@fragment fn clothPixel(v:Varying)->@location(0) vec4f {return dressed(v,false);}
-@fragment fn wispPixel(v:Varying)->@location(0) vec4f {return dressed(v,true);}
-fn dressed(skinned:Varying,wisp:bool)->vec4f {
+@fragment fn solidClothPixel(v:Varying)->@location(0) vec4f {return dressed(v,false,true);}
+@fragment fn clothPixel(v:Varying)->@location(0) vec4f {return dressed(v,false,false);}
+@fragment fn wispPixel(v:Varying)->@location(0) vec4f {return dressed(v,true,false);}
+fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
     var v=skinned;
-    let hair=cloth.params.w==22.;
+    let hair=!solid && cloth.params.w==22.;
     var tex=textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair));
     let bump=textureSample(detail,tiles,v.uv).xyz;
     let ocular=v.params.w==21.;
@@ -624,11 +629,13 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         let skin=normalize(v.n);
         n=normalize(skin-toward*min(0.,dot(skin,toward)-.05)+side*across*.55);
     }
-    let cosmetic=v.params.w==26. || v.params.w==27.;
+    let cosmetic=!solid && (v.params.w==26. || v.params.w==27.);
     let lock=v.local.x*546.+v.local.y*94.+v.local.z*310.;
     let fibre=sin(lock+2.4*sin(lock*.46)+12.*v.local.y);
     let ratio=v.local.y/v.tint.w;
-    if tex.a<select(select(.31,LOCK_CORE,hair),.02,wisp) || (wisp && hair && tex.a>=LOCK_CORE) || dot(f.clip,vec4f(v.p,1.))<.002 {discard;}
+    if !solid {
+        if tex.a<select(select(.31,LOCK_CORE,hair),.02,wisp) || (wisp && hair && tex.a>=LOCK_CORE) || dot(f.clip,vec4f(v.p,1.))<.002 {discard;}
+    }
     let dye=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     var color=tex.rgb*dye;
     if actor>=8u && v.params.w==23. {

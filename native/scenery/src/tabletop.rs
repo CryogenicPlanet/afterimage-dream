@@ -8,6 +8,8 @@ const DISH: Finish = surface("porcelain", 0xf7efe4, 17, 3);
 const CLEAR: Finish = surface("cut glass", 0xf4f4f2, 5, 0).alpha(11);
 /// Nearly opaque to the eye. To a sweep it must count as glass, not as a wall.
 const CLARET: Finish = surface("claret", 0x5a0a1c, 12, 0).alpha(99);
+const CHAMPAGNE: Finish = surface("claret", 0xf0c878, 12, 0);
+const SALVER: Finish = surface("steel", 0xeeeae2, 13, 94);
 const GLOW: Finish = surface("caustic", 0xffffff, 90, 0).alpha(5);
 const RED_GLOW: Finish = surface("caustic", 0xb01020, 90, 0).alpha(5);
 /// Where something stands on the cloth and keeps the light out.
@@ -131,6 +133,88 @@ pub(crate) fn drink(m: &mut Model, wine: bool) {
             let r = 0.0324 + (0.1815 - y) * 0.36 + 0.0002;
             radial(a + s * width) * r + V::Y * y
         });
+    }
+}
+
+/// A tulip flute of champagne, held at the origin by its stem.
+const TULIP: [(f32, f32); 27] = [
+    (0., -0.0612),
+    (0.031, -0.062),
+    (0.0335, -0.0611),
+    (0.033, -0.0597),
+    (0.018, -0.0578),
+    (0.0075, -0.0535),
+    (0.0036, -0.046),
+    (0.0027, -0.03),
+    (0.0026, 0.02),
+    (0.003, 0.045),
+    (0.0055, 0.0575),
+    (0.0115, 0.068),
+    (0.019, 0.082),
+    (0.0245, 0.1),
+    (0.0272, 0.122),
+    (0.027, 0.14),
+    (0.0252, 0.16),
+    (0.024, 0.1705),
+    (0.0234, 0.1715),
+    (0.0228, 0.1706),
+    (0.024, 0.16),
+    (0.0258, 0.14),
+    (0.026, 0.122),
+    (0.0233, 0.1008),
+    (0.0178, 0.0835),
+    (0.0102, 0.0705),
+    (0., 0.0675),
+];
+
+pub(crate) fn flute(m: &mut Model) {
+    // A gilt foot and stem under the crystal, as for a toast at a wedding.
+    thrown(m, GOLD, 24, &TULIP[..12]);
+    thrown(m, CLEAR, 36, &TULIP[11..]);
+    gilt_line(m, 0.0235, 0.1713);
+    let fill = [
+        (0., 0.0682, 0.),
+        (0.0098, 0.0712, 0.),
+        (0.0174, 0.0841, 0.1),
+        (0.0229, 0.1013, 0.15),
+        (0.0255, 0.122, 0.3),
+        (0.0256, 0.1338, 1.),
+        (0.0245, 0.1324, 0.9),
+        (0.022, 0.1317, 0.5),
+        (0.016, 0.1315, 0.2),
+        (0., 0.1315, 0.),
+    ];
+    let last = fill.len() - 1;
+    m.mapped(CHAMPAGNE, 30, last, true, |u, t| {
+        let (r, y, thin) = fill[(t * last as f32).round() as usize];
+        (radial(TAU * u) * r + V::Y * y, [u, thin])
+    });
+}
+
+/// A waiter's silver salver, raised at the rim and chased with two lines.
+pub(crate) fn salver(m: &mut Model) {
+    thrown(
+        m,
+        SALVER,
+        56,
+        &[
+            (0., 0.0104),
+            (0.1, 0.0104),
+            (0.194, 0.0104),
+            (0.206, 0.0118),
+            (0.221, 0.0196),
+            (0.231, 0.0242),
+            (0.2365, 0.0248),
+            (0.2368, 0.0226),
+            (0.226, 0.0165),
+            (0.21, 0.0058),
+            (0.195, 0.002),
+            (0.1, 0.001),
+            (0., 0.001),
+        ],
+    );
+    for (r, y) in [(0.236, 0.0246), (0.186, 0.0106), (0.128, 0.0106)] {
+        m.ring(GOLD, V::Y * y, r, 0.0011, 56);
     }
 }
 

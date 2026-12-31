@@ -15,7 +15,7 @@ const STEMS: [Finish; 3] = [
 const PITH: Finish = surface("leaf", 0xa9b27c, 72, 0);
 
 /// Where the bow is tied, and where both tails hang from.
-pub const BOW: V = v(0.012, -0.12, 0.178);
+pub const BOW: V = v(0.012, -0.12, 0.131);
 
 /// A flat ribbon along `path`, which takes the way along and across. It is
 /// `ratio` times as long as it is wide.
@@ -34,7 +34,7 @@ fn strip(
 pub(crate) fn handle(m: &mut Model, level: usize) {
     let mut rng = Random::new(77);
     // The stems cross under the binding and spread at both ends.
-    let girth = |y: f32| 0.105 + 0.62 * (y - 0.36).max(0.) + 0.5 * (-0.32 - y).max(0.);
+    let girth = |y: f32| 0.070 + 0.62 * (y - 0.36).max(0.) + 0.5 * (-0.32 - y).max(0.);
     for i in 0..[24, 14, 9][level] {
         let a = i as f32 * 2.39996;
         let deep = rng.span(0.35, 1.);
@@ -55,14 +55,14 @@ pub(crate) fn handle(m: &mut Model, level: usize) {
     strip(m, cuts, 40., 1., |t, s| {
         let a = -t * turns * TAU;
         let y = mix(-0.33, 0.37, t) + 0.072 * s + 0.006 * (a * 0.7).sin();
-        let r = 0.142 + 0.05 * (y - 0.02).powi(2) - 0.011 * s + 0.0022 * (a * 3.1).sin();
+        let r = 0.096 + 0.05 * (y - 0.02).powi(2) - 0.011 * s + 0.0022 * (a * 3.1).sin();
         radial(a) * r + V::Y * y
     });
     if level == 0 {
         // Pearl-headed pins hold the end of it down.
         for i in 0..4 {
             let y = 0.31 - 0.075 * i as f32;
-            let p = radial(0.42 + 0.05 * (i % 2) as f32) * 0.152 + V::Y * y;
+            let p = radial(0.42 + 0.05 * (i % 2) as f32) * 0.106 + V::Y * y;
             m.oval(PEARL, p, V::splat(0.0135), 8);
         }
     }
