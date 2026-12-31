@@ -11,6 +11,7 @@ mod portals;
 mod practicals;
 mod rays;
 mod reflections;
+mod skylight;
 mod spectrum;
 mod temporal;
 mod texture;
@@ -1782,7 +1783,7 @@ impl Renderer {
             experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
             ..Default::default()
         }))?;
-        let sky = skydome(&d, &q);
+        let sky = skylight::panorama(&d, &q);
         let wardrobe = Wardrobe::load(&res.wardrobe)?;
         let (pipelines, maps) = rayon::join(
             || Pipelines::new(&d, format),
@@ -3490,55 +3491,6 @@ impl Renderer {
         q.submit([cmd.finish()]);
         Ok(())
     }
-}
-
-fn skydome(d: &gpu::Device, q: &gpu::Queue) -> gpu::TextureView {
-    let sky = target(
-        d,
-        4096,
-        1024,
-        gpu::TextureFormat::Rgba8Unorm,
-        Tex::TEXTURE_BINDING,
-    )
-    .create_view(&Default::default());
-    let shader = d.create_shader_module(gpu::include_wgsl!("skylight.wgsl"));
-    let p = d.create_render_pipeline(&gpu::RenderPipelineDescriptor {
-        label: Some("Mountain light"),
-        layout: None,
-        vertex: gpu::VertexState {
-            module: &shader,
-            entry_point: Some("vault"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(gpu::FragmentState {
-            module: &shader,
-            entry_point: Some("expose"),
-            targets: &[Some(gpu::ColorTargetState {
-                format: gpu::TextureFormat::Rgba8Unorm,
-                blend: None,
-                write_mask: gpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
-    let mut cmd = d.create_command_encoder(&Default::default());
-    {
-        let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
-            label: Some("Alpenglow"),
-            color_attachments: &[attachment(&sky)],
-            ..Default::default()
-        });
-        r.set_pipeline(&p);
-        r.draw(0..3, 0..1);
-    }
-    q.submit([cmd.finish()]);
-    sky
 }
 
 #[cfg(test)]

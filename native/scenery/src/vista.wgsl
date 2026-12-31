@@ -837,9 +837,153 @@ fn redwood(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
     return evening(base,n)*light+luster+reflected*.51;
 }
 
+// Air settles in the valley. A thin even haze reaches every height, a denser
+// layer lies over the water, and banks of mist drift across the river plain.
+fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
+    let haze=(f.air.y*(.30+.70*f.air.y)+.04)*(1.-.45*f.air.x);
+    let here=max(0.,f.eye_time.y-f.channel.z);
+    let there=max(0.,v.p.y-f.channel.z);
+    let rise=there-here;
+    let mean=select((exp(-here/15.)-exp(-there/15.))*15./rise,exp(-here/15.),abs(rise)<.05);
+    let run=max(0.,d-14.);
+    var depth=haze*run*(.00120+.0036*mean);
+    let low=exp(-there*.17)*smoothstep(70.,240.,d);
+    if low>.01 {
+        let at=v.p.xz+f.eye_time.w*vec2f(.55,.12);
+        let bank=fibres(at*.0125)*.62+fibres(at*vec2f(.031,.047)+7.)*.38;
+        depth+=haze*low*smoothstep(.34,.74,bank)*1.15;
+    }
+    let ray=delta/max(d,.001);
+    let through=exp(-vec3f(.86,1.,1.24)*depth);
+    return lit*through+air_light(ray)*f.sky_tint.rgb*(1.-through);
+}
+// Which slopes carry forest. outskirts.rs plants the trees on the skyline by
+// the same rule.
+fn woods(p:vec2f,h:f32)->f32 {
+    let n=.55*fibres(p*.0113+12.)+.30*fibres(p*.034+5.)+.15*fibres(p*.11+71.);
+    let edge=.66-.34*f.foothills.w;
+    let line=h+40.*(fibres(p*.021+33.)-.5);
+    return smoothstep(edge-.018,edge+.018,n)*smoothstep(1.5,3.5,h)*(1.-smoothstep(58.,84.,line));
+}
+// Follow the view ray down through a stand of conifers. The plot is the square
+// of the ground plane: angles are kept, and trees shrink with their distance
+// from the hotel, so that a few hundred metres of hillside read as miles.
+// Returns cover, the side of the crown, height on the tree and its own tint.
+fn canopy(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
+    let r=length(p);
+    let turn=p/r;
+    let scale=r/504.;               // plots in a metre
+    let o=vec2f(p.x*p.x-p.y*p.y,2.*p.x*p.y)/1008.;
+    let level=max(.02,length(view.xz));
+    let back=-view.xz/level;        // from the ground towards the eye
+    let e=vec2f(turn.x*back.x-turn.y*back.y,turn.x*back.y+turn.y*back.x);
+    let climb=max(.07,-view.y/level-dot(grade,back));
+    let aa=clamp(pixel*scale*.6,.02,.6);
+    var s=min(8.,2.3/climb);
+    var cell=floor(o+e*s);
+    let ahead=-e;
+    let inv=1./max(abs(ahead),vec2f(.0001));
+    var next=select(o+e*s-cell,1.-(o+e*s)+cell,ahead>=vec2f(0.))*inv;
+    var clear=1.;
+    var seen=vec3f(0.);
+    for(var i=0;i<11;i++) {
+        let seed=grain(cell+.5);
+        if seed<stand {
+            let more=fract(vec3f(seed)*vec3f(317.7,911.3,533.9)/max(stand,.05));
+            let axis=cell+.22+.56*more.xy-o;
+            let at=dot(axis,e);
+            let off=e.x*axis.y-e.y*axis.x;
+            let tall=1.25+1.05*more.z;
+            let up=climb*at/tall;
+            // Tiers of branches step in towards the leader.
+            let tier=1.-.24*fract(up*5.+seed*9.);
+            let reach=(.52+.12*more.x)*(1.-up)*tier;
+            let hit=smoothstep(aa,-aa,abs(off)-reach)*step(-.03,up)*step(up,1.);
+            seen+=clear*hit*vec3f(off/max(reach,.03),up,more.y);
+            clear*=1.-hit;
+        }
+        if clear<.05 || min(next.x,next.y)>s+.6 {break;}
+        if next.x<next.y {cell.x+=sign(ahead.x);next.x+=inv.x;}
+        else {cell.y+=sign(ahead.y);next.y+=inv.y;}
+    }
+    return vec4f(seen/max(.001,1.-clear),1.-clear);
+}
+// Light from the whole sky on a slope, as mountain_light sees it.
+fn country_sky(n:vec3f,view:vec3f)->vec3f {
+    let above=heavens(vec3f(0.,1.,0.))*2.1+heavens(normalize(vec3f(view.x,.42,view.z)))*.55;
+    let turned=saturate(.42-.58*dot(n.xz,normalize(view.xz)));
+    let back=heavens(normalize(vec3f(-view.x,.10,-view.z)))*turned*(1.-.75*f.air.x);
+    return (above*(.45+.75*n.y)+back*.85)*(1.9-.9*f.air.x);
+}
+// Pasture, forest, rock and lanes beyond the last walkable street.
+fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3f {
+    let p=v.intrinsic.xz;
+    let h=v.intrinsic.y-f.channel.z;
+    let view=delta/max(d,.001);
+    let r=length(p);
+    let size=140./max(140.,r);      // the same perspective as the trees
+    let broad=fibres(p*.021+40.);
+    let patchy=fibres(p*.083/size+3.);
+    let fine=mix(.5,fibres(p*.61/size),1.-smoothstep(.5,1.6,pixel/size));
+    let steep=1.-n.y;
+
+    // Hay meadows in strips of different ages, divided by lanes.
+    let field=mat2x2f(.88,.47,-.47,.88)*p*vec2f(.030,.052)/size+1.3*vec2f(broad,patchy);
+    let strip=grain(floor(field));
+    let hay=mix(vec3f(.040,.064,.019),vec3f(.118,.112,.040),.55*strip+.45*patchy);
+    let pasture=mix(hay,base,.25)*(.62+.5*fine);
+    let lane=smoothstep(.016,.006,abs(broad-.5))*smoothstep(.45,.2,steep);
+    let strata=fibres(vec2f(v.intrinsic.y*.62/size+2.*patchy,.02*(p.x+p.y)));
+    // Ribs and chimneys run down the rock, too fine for the mesh.
+    // Most faces in view fall towards the town, so its bearing runs across them.
+    let turn=p/max(r,1.);
+    let across=140.*atan2(p.x,select(-p.y,1.,r<1.));
+    let rib=(fibres(vec2f(across*.23,v.intrinsic.y*.03/size))-.5)+.6*(fibres(vec2f(across*.61,v.intrinsic.y*.09/size+9.))-.5)
+        *(1.-smoothstep(1.,3.,pixel/size));
+    let stone=mix(vec3f(.070,.066,.070),vec3f(.215,.200,.185),.45*strata+.30*fine+.5*rib+.12);
+    let crag=smoothstep(.20,.36,steep+.16*(strata-.5)+.0016*max(0.,h-46.));
+    var ground=mix(mix(pasture,vec3f(.17,.145,.115),.5*lane),stone,crag);
+    var normal=normalize(n+vec3f(patchy-.5,0.,fine-.5)*.30+vec3f(-turn.y,0.,turn.x)*rib*2.3*crag
+        +vec3f(0.,(strata-.5)*.9*crag,0.));
+
+    let wood=woods(p,h)*smoothstep(.38,.26,steep)*(1.-lane);
+    var shade=1.;
+    if wood>0. {
+        let grade=-n.xz/max(.2,n.y);
+        let tree=canopy(p,grade,view,pixel,.86*wood);
+        let right=normalize(vec3f(-view.z,0.,view.x));
+        let toward=normalize(vec3f(-view.x,0.,-view.z));
+        let crown=normalize(-right*tree.x*.85+toward*.55+vec3f(0.,.42,0.));
+        let green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),tree.z)*(.45+1.05*tree.y);
+        // Under one pixel the trees become the average of the same stand.
+        let lod=smoothstep(.55,1.3,pixel*r/504.);
+        let cover=mix(tree.w,.93*wood,lod);
+        shade=mix(1.,.34,wood);
+        ground=mix(ground*shade,mix(green,vec3f(.016,.028,.017),lod),cover);
+        normal=normalize(mix(normal,mix(crown,normal,lod),cover));
+    }
+    // Snow on the highest crests.
+    let snow=smoothstep(82.,104.,h+34.*(patchy-.5)-60.*steep+f.weather.y*90.);
+    ground=mix(ground,vec3f(.66,.73,.84),snow);
+
+    let sky=v.params.y;
+    let key=key_colour()*min(v.params.z,sunlit(v.p,n))*max(0.,dot(normal,f.moon.xyz));
+    return ground*(country_sky(normal,view)*sky*sky+key*1.25)*f.sky_tint.rgb;
+}
+// The fringe of trees that outskirts.rs plants on each crest, in the light and
+// colours of the forest below it.
+fn spruce_light(v:Varying,n:vec3f,view:vec3f)->vec3f {
+    let green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),v.params.z)*(.45+1.05*v.uv.y);
+    let key=key_colour()*(.35+.65*max(0.,dot(n,f.moon.xyz)));
+    return green*(country_sky(n,view)+key)*f.sky_tint.rgb;
+}
+
 fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,metric:mat2x2f)->vec3f {
     let delta=v.p-f.eye_time.xyz;
     let d=length(delta);
+    if style==37u && v.params.y==5. {
+        return valley_air(v,spruce_light(v,n,delta/max(d,.001)),delta,d);
+    }
     var lit=vec3f(0.);
     var albedo=base;
     var relief=n;
@@ -1054,41 +1198,14 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
         }
     }
     let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
-    let plain=smoothstep(72.,163.,extent);
-    if style==35u && plain>0. {
-        // Ground distant settlements and treelines on the actual mesh.
-        // Both the reflection and the main camera now use this same hit.
-        let p=v.intrinsic.xz;
-        let grove=fibres(p*.036+12.);
-        let brush=fibres(p*.172);
-        let canopy=fibres(p*.47+.81*brush);
-        let height=v.intrinsic.y-f.channel.z;
-        let steep=1.-n.y;
-        let bank=smoothstep(.2,2.,height);
-        let forest=smoothstep(.32,.71,grove+.28*brush+.09*canopy-.19)*bank
-            *(1.-smoothstep(.15,.55,steep))*saturate(1.65*f.foothills.w)*(1.-smoothstep(27.,58.,height));
-        let rock=smoothstep(13.,58.,height+13.*(grove-.44)+37.*steep);
-        let crag=mix(vec3f(.16,.155,.17),vec3f(.27,.253,.234),brush);
-        let frost=smoothstep(56.,93.,height+29.*(brush-.39)-68.*steep);
-        let light=.16*v.params.y+1.12*v.params.z*saturate(dot(f.moon.xyz,n));
-        let mineral=mix(crag,vec3f(.72,.8,.86),frost);
-        let firs=(.22+.33*canopy+.35*brush)*vec3f(.65,.85,.94);
-        lit*=mix(vec3f(1.),firs,forest*plain);
-        lit=mix(lit,mineral*mix(.14,.91,day)*light*vec3f(.97,1.,1.13)*f.sky_tint.rgb,rock*plain);
-        if f.foothills.z>.01 {
-            let field=smoothstep(.29,.75,.94*grove+.51*brush-.052*height);
-            let towns=(field*(1.-.76*forest)+.54*exp(-abs(v.uv.x-11.)*.13))*bank;
-            lit=hamlet(p,normalize(delta),lit,saturate(towns*f.foothills.z*1.5)*plain,d);
-        }
-    }
-    let veil=1.-exp(-.0062*max(0.,d-22.)*(f.air.y+.11));
-    let dusk=vec3f(.038,.031,.106)+vec3f(.057,.029,.066)*exp(-abs(v.p.y)*.15);
-    let mist=mix(dusk,vec3f(.225,.345,.511),day)*f.sky_tint.rgb;
-    // Fade in the source landscape. The tail of a folded map can pass
-    // directly over the origin even when it is beyond the last tile.
+    let plain=smoothstep(96.,150.,extent);
+    if style==35u && plain>0. {lit=mix(lit,country_light(v,base,n,pixel,delta,d),plain);}
+    let fogged=valley_air(v,lit,delta,d);
+    // The rim of the mesh lies on the valley floor behind the last hills. The
+    // tail of a folded map can pass directly over the origin, even when it is
+    // beyond the last tile.
     let folded=smoothstep(.001,.012,abs(f.bend.z));
-    let far=mix(smoothstep(399.,684.,extent),smoothstep(105.,151.,extent),folded);
-    let fogged=mix(lit,mist,veil*.90);
+    let far=mix(smoothstep(610.,690.,extent),smoothstep(105.,151.,extent),folded);
     if far<=0. {return fogged;}
     return mix(fogged,beyond(normalize(delta)),far);
 }
