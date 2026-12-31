@@ -141,20 +141,6 @@ impl Intent {
     }
 }
 
-const GROUPS: [Vec2; 11] = [
-    vec2(-3.2, 5.95),
-    vec2(3.1, 5.3),
-    vec2(-6.9, 0.3),
-    vec2(6.4, -0.6),
-    vec2(-2.75, -5.7),
-    vec2(3.13, -4.8),
-    vec2(-8.5, -2.15),
-    vec2(8.45, 2.58),
-    vec2(-3.72, -0.74),
-    vec2(3.32, -0.57),
-    vec2(3.21, 7.76),
-];
-
 /// Different scans can share a dress or jacket. Keep both the recurring face
 /// and the recurring cut in mind when composing groups of extras.
 pub(crate) fn same_cut(a: usize, b: usize) -> bool {
@@ -169,24 +155,27 @@ pub(crate) fn same_cut(a: usize, b: usize) -> bool {
 // Spread extras across conversations, trading off group size against
 // distance from similar outfits. Build this once when the room is cast.
 // Only the location changes. The simulation keeps its original actor IDs.
-pub(crate) fn seating(seed: u32) -> [usize; CAST] {
-    const { assert!(CAST - NAMES.len() <= GROUPS.len() * 3) };
+pub(crate) fn seating(seed: u32, groups: &[Vec2]) -> [usize; CAST] {
     let mut seats = std::array::from_fn(|i| i);
-    let mut occupancy = [0usize; GROUPS.len()];
+    // Without a place for everybody there is nothing to trade.
+    if groups.len() * 3 < CAST - NAMES.len() {
+        return seats;
+    }
+    let mut occupancy = vec![0usize; groups.len()];
     // Seat the most common silhouettes first while the far tables are free.
     let mut order: [usize; CAST - NAMES.len()] = std::array::from_fn(|i| i + NAMES.len());
     order.sort_by_cached_key(|&i| {
         std::cmp::Reverse((NAMES.len()..CAST).filter(|&j| same_cut(i, j)).count())
     });
     for (index, &id) in order.iter().enumerate() {
-        let mut scores = [0.; GROUPS.len()];
-        for (g, &p) in GROUPS.iter().enumerate() {
+        let mut scores = vec![0.; groups.len()];
+        for (g, &p) in groups.iter().enumerate() {
             scores[g] =
                 hash((seed as usize).wrapping_add(id * 109 + g * 17)) - occupancy[g] as f32 * 2.;
             for &j in &order[..index] {
                 let seat = seats[j];
                 if same_cut(j, id) {
-                    let distance = p.distance_squared(GROUPS[(seat - NAMES.len()) / 3]);
+                    let distance = p.distance_squared(groups[(seat - NAMES.len()) / 3]);
                     let cost = if model_id(j) == model_id(id) {
                         90.
                     } else {
@@ -196,7 +185,7 @@ pub(crate) fn seating(seed: u32) -> [usize; CAST] {
                 }
             }
         }
-        let g = (0..GROUPS.len())
+        let g = (0..groups.len())
             .filter(|&i| occupancy[i] < 3)
             .max_by(|&a, &b| scores[a].total_cmp(&scores[b]))
             .unwrap();
@@ -206,11 +195,21 @@ pub(crate) fn seating(seed: u32) -> [usize; CAST] {
     seats
 }
 
-pub fn table_party(nav: &Routes, occupied: &[Vec2], seed: u32, i: usize) -> (Vec2, f32) {
+/// On a level without groups everybody gathers round the middle of the floor.
+pub fn table_party(
+    nav: &Routes,
+    groups: &[Vec2],
+    occupied: &[Vec2],
+    seed: u32,
+    i: usize,
+) -> (Vec2, f32) {
     // Small conversational groups with a clear aisle and clear kitchen and
     // service doors. Don't put someone inside a seat when the room changes.
     let g = (i - NAMES.len()) / 3;
-    let center = GROUPS[g % GROUPS.len()];
+    let center = groups
+        .get(g % groups.len().max(1))
+        .copied()
+        .unwrap_or_default();
     let angle = hash((seed as usize).wrapping_add(31 * g)) * std::f32::consts::TAU
         + (i % 3) as f32 * std::f32::consts::TAU / 3.;
     let mut distance = -1.;
@@ -1159,15 +1158,16 @@ mod seating_tests {
     fn varied_groups_have_unique_spots_and_reduce_adjacent_lookalikes() {
         let mut old = 0;
         let mut new = 0;
-        let group = |slot: usize| GROUPS[(slot - NAMES.len()) / 3];
+        let groups = crate::hotel::spots::HOTEL.groups;
+        let group = |slot: usize| groups[(slot - NAMES.len()) / 3];
         for seed in (0..128).chain([613998, 1737324, u32::MAX]) {
-            let seats = seating(seed);
-            assert_eq!(seats, seating(seed));
+            let seats = seating(seed, groups);
+            assert_eq!(seats, seating(seed, groups));
             for (i, &seat) in seats.iter().take(NAMES.len()).enumerate() {
                 assert_eq!(seat, i);
             }
             for i in NAMES.len()..CAST {
-                assert!((NAMES.len()..NAMES.len() + GROUPS.len() * 3).contains(&seats[i]));
+                assert!((NAMES.len()..NAMES.len() + groups.len() * 3).contains(&seats[i]));
                 for j in NAMES.len()..i {
                     assert_ne!(seats[i], seats[j]);
                     if same_cut(i, j) {

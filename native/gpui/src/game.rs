@@ -182,7 +182,7 @@ fn headroom(q: Vec2) -> f32 {
         5.4
     }
 }
-fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
+fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood, groups: &[Vec2]) -> [Person; CAST] {
     let starts = [
         vec2(0., 3.3),
         vec2(-1.6, 2.4),
@@ -194,7 +194,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
         vec2(1., 12.),
     ];
     let mut occupied = vec![];
-    let seats = crate::crowd::seating(seed);
+    let seats = crate::crowd::seating(seed, groups);
     std::array::from_fn(|i| {
         let start = set.spawn(i, nav);
         let mut intent = crate::crowd::Intent::new(i, seed);
@@ -211,7 +211,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
             let pos = nav.nearest(at);
             (pos, if i == 0 { 0. } else { bearing(-pos) })
         } else {
-            crate::crowd::table_party(nav, &occupied, seed, seats[i])
+            crate::crowd::table_party(nav, groups, &occupied, seed, seats[i])
         };
         occupied.push(p);
         let delay = crate::geometry::hash(seed as usize + i);
@@ -406,7 +406,7 @@ impl Game {
             }
         }
         ensure!(nav.player(camera.p, 0.), "Blocked entrance.");
-        let people = cast(seed, &nav, &set, &mood);
+        let people = cast(seed, &nav, &set, &mood, hotel.spots.groups);
         let r = Reception::new(
             dream.answer,
             if set.room().is_some() {

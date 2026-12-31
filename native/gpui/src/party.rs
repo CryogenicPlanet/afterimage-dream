@@ -7,7 +7,7 @@ use crate::{
     data::{Gesture, Mood, NAMES, bearing, heading, xz},
     game::{DT, Game, clearance},
     geometry::hash,
-    hotel::{Hotel, TABLES},
+    hotel::{Hotel, TABLES, spots::Spots},
     navigation::Routes,
     wardrobe::{CAST, model_id},
 };
@@ -22,64 +22,9 @@ const WAITER_ID: usize = 15;
 const PULL_MIN: f32 = 0.138;
 const PULL_SPAN: f32 = 0.030;
 
-/// Waypoints for the waiter's ballroom circuit (open aisles, tables & mingling zones).
-const WAITER_STOPS: [(Vec2, Vec2); 8] = [
-    // (stand spot, face toward)
-    (vec2(2.65, 2.15), vec2(4.2, 3.2)),       // East open aisle (visible in 01-arrival)
-    (vec2(4.15, 4.35), vec2(6.55, 5.6)),      // Table 3 (front-right)
-    (vec2(1.15, 4.45), vec2(-2.2, 4.6)),      // Cross south aisle between tables 1 & 3
-    (vec2(-4.10, 4.35), vec2(-6.55, 5.6)),    // Table 1 (front-left)
-    (vec2(-2.55, 0.85), vec2(-4.8, 0.2)),     // West open aisle (visible in 16-crowd)
-    (vec2(-4.15, -3.55), vec2(-6.55, -4.85)), // Table 0 (near piano)
-    (vec2(4.10, -3.55), vec2(6.55, -4.85)),   // Table 2 (back-right)
-    (vec2(-8.6, 0.0), vec2(-10.5, 0.0)),      // Kitchen pass refresh
-];
-
-/// Chair indices (0..8 around each table) preferred for initial seating.
-/// Leaves `chair.1`/`chair.2` (Table 0, i=0,1), `chair.19` (Table 2, i=2),
-/// the shielding north chair (Table 2, i=4, near the wall breach at (6.4,-7.84)),
-/// and the `05-table-macro` camera corner (Table 2, i=7) open.
-/// The two far tables come first: the entrance looks at them, and has the near
-/// two behind its shoulders.
-pub(crate) const INITIAL_SEATS: [(usize, usize); 15] = [
-    // Table 0 (-6.55, -4.85): visible in 01-arrival, 16-crowd, 19-piano.
-    (0, 3),
-    (0, 4),
-    (0, 5),
-    (0, 7),
-    // Table 2 (6.55, -4.85): visible in 01-arrival and 04-table
-    // (keep i=1,2,4,7 open for chairs_test, breach passage, and 05-table-macro).
-    (2, 0),
-    (2, 3),
-    (2, 5),
-    (2, 6),
-    // Table 1 (-6.55, 5.6) and table 3 (6.55, 5.6): beside the entrance.
-    (1, 1),
-    (1, 3),
-    (3, 1),
-    (3, 3),
-    (1, 5),
-    (3, 5),
-    (3, 7),
-];
-
 /// How many guests are at dinner on arrival. The other chairs stand pulled out
 /// for whoever sits down next, and leave the floor enough people to look full.
 const DINERS: usize = 10;
-
-/// Conversations on the open floor on arrival, laid out for the first look down
-/// the runner from (0, 7.5): between the diners, the groom and the bride rather
-/// than behind them. Centre, the way its couple faces, and how many stand there.
-/// The last is a spare, for a seed whose scenery takes the place of another.
-const OPENING_GROUPS: [(Vec2, f32, usize); 7] = [
-    (vec2(-4.5, 1.3), 1.4, 3),    // Left of the runner, in front of the far table
-    (vec2(2.95, -2.7), 0.5, 4),   // Right of the runner, beyond the bride
-    (vec2(-3.6, -0.4), -0.35, 3), // Left of the runner, behind the groom
-    (vec2(4.6, 1.75), -0.8, 2),   // Right foreground
-    (vec2(-2.5, -2.5), 3.9, 2),   // With the best man
-    (vec2(2.4, -7.3), 0.3, 2),    // In the garden doorway
-    (vec2(7.0, -1.3), -0.6, 2),   // By the photographs
-];
 
 /// Where a group of two to four stands around its centre. The first two are
 /// shoulder to shoulder facing `yaw`, the others stand opposite.
@@ -94,20 +39,20 @@ fn circle(size: usize, yaw: f32) -> Vec<Vec2> {
 
 /// Deterministic initial radial pull and slight twist for the party chairs,
 /// applied inside `Hotel::new_with` so staged, cached, and undone hotels match.
-pub(crate) fn initial_chair_pull(seed: u32, table: usize, seat_i: usize) -> Option<(f32, f32)> {
-    if !INITIAL_SEATS.contains(&(table, seat_i)) || reserved_chair(table, seat_i) {
+pub(crate) fn initial_chair_pull(
+    spots: &Spots,
+    seed: u32,
+    table: usize,
+    seat_i: usize,
+) -> Option<(f32, f32)> {
+    let chair = (table, seat_i);
+    if !spots.seats.contains(&chair) || spots.reserved.contains(&chair) {
         return None;
     }
     let h = hash(seed as usize + table * 71 + seat_i * 19);
     let pull = PULL_MIN + PULL_SPAN * h;
     let yaw_delta = (hash(seed as usize + table * 37 + seat_i * 29) - 0.5) * 0.28;
     Some((pull, yaw_delta))
-}
-
-/// Chairs never pulled or pre-assigned so test fixtures and macro camera stay clear.
-fn reserved_chair(table: usize, seat_i: usize) -> bool {
-    (table == 0 && (seat_i == 0 || seat_i == 1))
-        || (table == 2 && (seat_i == 2 || seat_i == 4 || seat_i == 7))
 }
 
 #[derive(Clone, Debug)]
@@ -387,6 +332,7 @@ impl Game {
             return;
         }
         let seed = self.dream.seed;
+        let spots = self.hotel.spots;
         let raw = self.hotel.banquet_chairs(&self.mood.props);
         if raw.is_empty() {
             return;
@@ -408,7 +354,7 @@ impl Game {
             let rel = c.base_pos - tpos;
             let angle = rel.x.atan2(rel.y).rem_euclid(TAU);
             let seat_i = ((angle / (TAU / 8.)).round() as usize) % 8;
-            let pulled = initial_chair_pull(seed, table, seat_i).is_some()
+            let pulled = initial_chair_pull(&spots, seed, table, seat_i).is_some()
                 && c.pos.distance(c.base_pos) > 0.05;
             let seat_pos = if pulled { c.pos } else { c.base_pos };
             let seat_yaw = if pulled { c.yaw } else { c.base_yaw };
@@ -454,7 +400,7 @@ impl Game {
         let mut table_occupants: [Vec<usize>; 4] = Default::default();
         let mut claims: [Option<SeatClaim>; CAST] = [None; CAST];
 
-        for &(table, seat_i) in &INITIAL_SEATS {
+        for &(table, seat_i) in spots.seats {
             if claims.iter().flatten().count() == DINERS {
                 break;
             }
@@ -464,7 +410,7 @@ impl Game {
             else {
                 continue;
             };
-            if reserved_chair(table, seat_i) {
+            if spots.reserved.contains(&(table, seat_i)) {
                 continue;
             }
             // Pick a guest whose cut/face does not repeat at this table.
@@ -519,17 +465,21 @@ impl Game {
         // carrying a gleaming silver champagne tray visible right from arrival.
         let mut waiter = None;
         let mut waiter_last_pos = Vec2::ZERO;
-        if WAITER_ID < CAST && self.alive(WAITER_ID) && claims[WAITER_ID].is_none() {
+        if WAITER_ID < CAST
+            && self.alive(WAITER_ID)
+            && claims[WAITER_ID].is_none()
+            && let Some(&(first, _)) = spots.service.first()
+        {
             let start_spot = self
-                .landing(WAITER_ID, vec2(3.45, -1.35), 1.0)
+                .landing(WAITER_ID, spots.serving, 1.0)
                 .unwrap_or(self.people[WAITER_ID].pos);
             let route = self
-                .landing(WAITER_ID, WAITER_STOPS[0].0, 0.9)
+                .landing(WAITER_ID, first, 0.9)
                 .and_then(|goal| self.nav.route(start_spot, goal))
                 .unwrap_or_default();
             let p = &mut self.people[WAITER_ID];
             p.pos = start_spot;
-            p.yaw = bearing(WAITER_STOPS[0].0 - start_spot);
+            p.yaw = bearing(first - start_spot);
             p.tray = true;
             p.ease = 0.;
             p.activity = "Serving champagne".into();
@@ -563,17 +513,20 @@ impl Game {
     /// Fill the floor in front of the entrance with conversations, and send one
     /// guest across the runner to join the best man's.
     fn arrange_opening(&mut self, mut pool: Vec<usize>) {
+        let spots = self.hotel.spots;
+        if spots.opening.is_empty() {
+            return;
+        }
         let seed = self.dream.seed as usize;
         // Two guests stay by the door: the player walks in past somebody.
-        let door = vec2(3.1, 5.3);
         pool.sort_by(|&a, &b| {
-            let away = |id: usize| self.people[id].pos.distance_squared(door);
+            let away = |id: usize| self.people[id].pos.distance_squared(spots.door);
             away(a).total_cmp(&away(b))
         });
         pool.drain(..pool.len().min(2));
 
-        let crossing = pool.pop();
-        for (k, &(around, facing, size)) in OPENING_GROUPS.iter().enumerate() {
+        let crossing = spots.crossing.and_then(|way| Some((pool.pop()?, way)));
+        for (k, &(around, facing, size)) in spots.opening.iter().enumerate() {
             let size = size.min(pool.len());
             if size < 2 {
                 break;
@@ -592,7 +545,7 @@ impl Game {
                             && self.nav.approach(q, Vec2::ZERO).is_some()
                             && self.people.iter().enumerate().all(|(j, p)| {
                                 pool.contains(&j)
-                                    || Some(j) == crossing
+                                    || crossing.is_some_and(|(id, _)| id == j)
                                     || !self.alive(j)
                                     || p.pos.distance(q) > 0.85
                             })
@@ -645,9 +598,9 @@ impl Game {
                 self.people[id].pos = q;
             }
         }
-        if let Some(id) = crossing
-            && let Some(from) = self.landing(id, vec2(3.2, -5.2), 1.2)
-            && let Some(to) = self.landing(id, vec2(-2.6, -3.9), 0.9)
+        if let Some((id, [from, to, circle])) = crossing
+            && let Some(from) = self.landing(id, from, 1.2)
+            && let Some(to) = self.landing(id, to, 0.9)
             && let Some(route) = self.nav.route(from, to)
         {
             let p = &mut self.people[id];
@@ -657,7 +610,7 @@ impl Game {
             p.ease = 0.;
             p.activity = "Joining a conversation".into();
             p.next = 24.;
-            p.intent.watch_social(vec2(-2.5, -2.5));
+            p.intent.watch_social(circle);
         }
     }
 
@@ -1008,6 +961,7 @@ impl Game {
             return;
         };
         let i = w.id;
+        let stops = self.hotel.spots.service;
         let p = &self.people[i];
         // If an external harness repositioned the waiter, release his service role cleanly.
         if w.active && p.pos.distance(self.party.waiter_last_pos) > 0.35 {
@@ -1052,14 +1006,14 @@ impl Game {
 
         // Keep waiter out of the center runner while the couple dances — route
         // directly to a perimeter stop rather than pausing in the middle of the floor.
-        let on_runner = duet_active
-            && (WAITER_STOPS[w.stop].0.x.abs() < 2.6 || self.people[i].pos.x.abs() < 2.6);
+        let on_runner =
+            duet_active && (stops[w.stop].0.x.abs() < 2.6 || self.people[i].pos.x.abs() < 2.6);
         if on_runner {
-            for _ in 0..WAITER_STOPS.len() {
-                if WAITER_STOPS[w.stop].0.x.abs() >= 2.6 {
+            for _ in 0..stops.len() {
+                if stops[w.stop].0.x.abs() >= 2.6 {
                     break;
                 }
-                w.stop = (w.stop + 1) % WAITER_STOPS.len();
+                w.stop = (w.stop + 1) % stops.len();
             }
             if self.people[i].pos.x.abs() < 2.6 || self.people[i].route.first().is_some_and(|p| p.x.abs() < 2.6) {
                 self.people[i].route.clear();
@@ -1074,16 +1028,16 @@ impl Game {
         }
 
         // Paused at stop: turn gently toward the table or nearby guests, then move on.
-        let face = WAITER_STOPS[w.stop].1;
+        let face = stops[w.stop].1;
         let at = self.people[i].pos;
         self.people[i].turn(bearing(face - at), 4.);
         self.party.cues[i].look = Some(xz(face, 1.32));
         if now >= w.pause_until {
-            w.stop = (w.stop + 1) % WAITER_STOPS.len();
-            if duet_active && WAITER_STOPS[w.stop].0.x.abs() < 2.6 {
-                w.stop = (w.stop + 1) % WAITER_STOPS.len();
+            w.stop = (w.stop + 1) % stops.len();
+            if duet_active && stops[w.stop].0.x.abs() < 2.6 {
+                w.stop = (w.stop + 1) % stops.len();
             }
-            let next_spot = WAITER_STOPS[w.stop].0;
+            let next_spot = stops[w.stop].0;
             if let Some(goal) = self.landing(i, next_spot, 1.1)
                 && let Some(path) = self.nav.route(self.people[i].pos, goal)
             {
@@ -1578,7 +1532,7 @@ impl Game {
                 let slot_stand_pos = self.party.chairs[slot_idx].stand_pos;
                 let slot_fixture_id = self.party.chairs[slot_idx].fixture_id.clone();
                 if !slot_pulled
-                    || reserved_chair(slot_table, slot_seat_i)
+                    || self.hotel.spots.reserved.contains(&(slot_table, slot_seat_i))
                     || self.party.slot_taken(slot_idx, None)
                 {
                     continue;
@@ -1933,6 +1887,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_level_without_spots_has_no_party_and_nowhere_to_hide() {
+        // Whether a dragon in the ballroom sends anybody to a corner or an exit.
+        let hides = |spots: Spots| {
+            let mut g = Game::new(1737324).unwrap();
+            g.start();
+            g.rule("create('dragon',0,1.5)", 0).unwrap();
+            g.hotel.spots = spots;
+            (0..600).any(|_| {
+                g.tick();
+                (g.people.iter())
+                    .any(|p| ["Hiding in the corner", "Fleeing to an exit"].contains(&&*p.activity))
+            })
+        };
+        assert!(hides(crate::hotel::spots::HOTEL));
+        assert!(!hides(Spots::default()));
+
+        let mut g = Game::new(1737324).unwrap();
+        g.hotel.spots = Spots::default();
+        g.party = Party::default();
+        let before: Vec<_> = g.people.iter().map(|p| p.pos).collect();
+        g.init_party();
+        assert!(g.party.waiter.is_none());
+        assert!(g.party.claims.iter().all(Option::is_none));
+        assert!(g.people.iter().zip(before).all(|(p, at)| p.pos == at));
+        assert_eq!(crate::crowd::seating(7, &[]), std::array::from_fn(|i| i));
+        let (p, _) = crate::crowd::table_party(&g.nav, &[], &[], 7, CAST - 1);
+        assert!(g.nav.clear(p));
     }
 
     #[test]
