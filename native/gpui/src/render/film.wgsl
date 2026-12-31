@@ -578,10 +578,6 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     }
     let center=textureSampleLevel(hdr,bilinear,uv,0.);
     let c=center.rgb;
-    let a=tap(uv+d*vec2f(.57,.57));let b=tap(uv+d*vec2f(-.57,.57));
-    let u=tap(uv-d*vec2f(.57,.57));let t=tap(uv+d*vec2f(.57,-.57));
-    let avg=(a+b+u+t)*.25;
-    let contrast=max(max(length(a-u),length(b-t)),length(c-avg));
     var image=c;
     // A head holds back .3 of its alpha, and up to 1 as it nears the viewer.
     let hold=1.-center.a;
@@ -669,6 +665,10 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         x=print_film(graded);
     }
     if settings.stock.x>0. {
+        let a=tap(uv+d*vec2f(.57,.57));let b=tap(uv+d*vec2f(-.57,.57));
+        let u=tap(uv-d*vec2f(.57,.57));let t=tap(uv+d*vec2f(.57,-.57));
+        let avg=(a+b+u+t)*.25;
+        let contrast=max(max(length(a-u),length(b-t)),length(c-avg));
         x=max(vec3f(0.),dream_print(u32(settings.stock.x),x,contrast,avg,v.clip.xy,face));
     }
     if edge>0. {

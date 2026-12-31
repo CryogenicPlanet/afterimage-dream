@@ -287,7 +287,7 @@ pub struct Pipelines {
     pub skin_stride_solid: RenderPipeline,
     pub gloss: ReadyPipeline,
     pub temporal: BindGroupLayout,
-    pub settle: RenderPipeline,
+    pub settle: ComputePipeline,
     pub clipped: [ReadyPipeline; 2],
     pub core_clipped: [ReadyPipeline; 2],
     pub core_clipped_wall: [ReadyPipeline; 2],
@@ -510,7 +510,6 @@ const RESOLVE_SOURCE: &str = concat!(
 enum Family {
     World,
     Grading,
-    Resolve,
 }
 
 #[derive(Clone, Copy)]
@@ -533,7 +532,6 @@ enum BindingKind {
     Mip,
     AirShade,
     Remember,
-    Temporal,
 }
 
 #[derive(Clone, Copy)]
@@ -576,7 +574,6 @@ impl SharedResources {
         match family {
             Family::World => &self.world,
             Family::Grading => &self.grading,
-            Family::Resolve => &self.resolve,
         }
     }
 
@@ -626,6 +623,30 @@ impl SharedResources {
             })
     }
 
+    fn compute_settle(&self) -> ComputePipeline {
+        let source = emit_compute(&self.resolve, "settle");
+        let module = self.device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("settle"),
+            source: ShaderSource::Wgsl(source.into()),
+        });
+        let layout = self
+            .device
+            .create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("settle"),
+                bind_group_layouts: &[Some(&self.temporal)],
+                immediate_size: 0,
+            });
+        self.device
+            .create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("settle"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("settle"),
+                compilation_options: Default::default(),
+                cache: self.cache.as_ref().map(|c| &c.cache),
+            })
+    }
+
     fn build(&self, spec: PipeSpec) -> RenderPipeline {
         let fullscreen = matches!(
             spec.fs,
@@ -642,7 +663,6 @@ impl SharedResources {
                 | "imprint"
                 | "diffraction"
                 | "starPixel"
-                | "settle"
         );
         let finish = matches!(spec.fs, "film" | "ultra_rcas");
         let prepassed = matches!(
@@ -711,7 +731,6 @@ impl SharedResources {
         let mip_bg = [Some(&self.mip)];
         let air_shade = [Some(&self.air), Some(&self.shade)];
         let remember_bg = [Some(&self.remember)];
-        let temporal_bg = [Some(&self.temporal)];
 
         let bindings: &[Option<&BindGroupLayout>] = match spec.bindings {
             BindingKind::Walls => &walls,
@@ -722,7 +741,6 @@ impl SharedResources {
             BindingKind::Mip => &mip_bg,
             BindingKind::AirShade => &air_shade,
             BindingKind::Remember => &remember_bg,
-            BindingKind::Temporal => &temporal_bg,
         };
 
         let layout = self
@@ -827,7 +845,7 @@ fn emit_compute(lib: &Library, cs: &str) -> String {
 fn emit_fragment(lib: &Library, spec: PipeSpec) -> String {
     match spec.family {
         Family::World => emit_world_fragment(lib, spec.fs, spec.lamps, spec.core),
-        Family::Grading | Family::Resolve => lib.emit(&Spec {
+        Family::Grading => lib.emit(&Spec {
             stage: Stage::Fragment,
             entry_point: spec.fs,
             globals: &[],
@@ -1063,39 +1081,38 @@ const ROOM_DEPTH: usize = 39;
 const SKIN_DEPTH: usize = 40;
 const SKIN_STRIDE: usize = 41;
 const GLOSS: usize = 42;
-const SETTLE: usize = 43;
-const PARTICLES: usize = 44;
-const OPT_SOFT: usize = 45;
-const OPT_WIDE: usize = 46;
-const OPT_AIR: usize = 47;
-const OPT_DIFFRACTION: usize = 48;
-const DIFFUSE_GLOW: usize = 49;
-const DIFFUSE_HALO: usize = 50;
-const DOWNSAMPLE: usize = 51;
-const POST: usize = 52;
-const POST_HDR: usize = 53;
-const ULTRA_RCAS: usize = 54;
-const THRESHOLD: usize = 55;
-const SPILLWAY: usize = 56;
-const GRAINS: usize = 57;
-const IMPRINT: usize = 58;
-const TRAILS: usize = 59;
-const STARBURST: usize = 60;
-const BEAM_HAZE: usize = 61;
-const MOTES: usize = 62;
-const CORE_ARCH_0: usize = 63;
-const CORE_ARCH_1: usize = 64;
-const CORE_CARPET_0: usize = 65;
-const CORE_CARPET_1: usize = 66;
-const SHADOW_DECAL: usize = 67;
-const PANE_ALPHA_0: usize = 68;
-const PANE_ALPHA_1: usize = 69;
-const CRYSTAL_ALPHA: usize = 70;
-const SKIN_DEPTH_CLIPPED: usize = 71;
-const SKIN_STRIDE_SOLID: usize = 72;
-const SKIN_SOLID_0: usize = 73;
-const SKIN_SOLID_1: usize = 74;
-const RENDER_SPEC_COUNT: usize = 75;
+const PARTICLES: usize = 43;
+const OPT_SOFT: usize = 44;
+const OPT_WIDE: usize = 45;
+const OPT_AIR: usize = 46;
+const OPT_DIFFRACTION: usize = 47;
+const DIFFUSE_GLOW: usize = 48;
+const DIFFUSE_HALO: usize = 49;
+const DOWNSAMPLE: usize = 50;
+const POST: usize = 51;
+const POST_HDR: usize = 52;
+const ULTRA_RCAS: usize = 53;
+const THRESHOLD: usize = 54;
+const SPILLWAY: usize = 55;
+const GRAINS: usize = 56;
+const IMPRINT: usize = 57;
+const TRAILS: usize = 58;
+const STARBURST: usize = 59;
+const BEAM_HAZE: usize = 60;
+const MOTES: usize = 61;
+const CORE_ARCH_0: usize = 62;
+const CORE_ARCH_1: usize = 63;
+const CORE_CARPET_0: usize = 64;
+const CORE_CARPET_1: usize = 65;
+const SHADOW_DECAL: usize = 66;
+const PANE_ALPHA_0: usize = 67;
+const PANE_ALPHA_1: usize = 68;
+const CRYSTAL_ALPHA: usize = 69;
+const SKIN_DEPTH_CLIPPED: usize = 70;
+const SKIN_STRIDE_SOLID: usize = 71;
+const SKIN_SOLID_0: usize = 72;
+const SKIN_SOLID_1: usize = 73;
+const RENDER_SPEC_COUNT: usize = 74;
 
 fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize, PipeSpec, bool)> {
     let world_spec = |vs, fs, bindings, vertices, blend, writes, lamps, core| PipeSpec {
@@ -1384,21 +1401,6 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
                 false,
             ),
             has_rt,
-        ),
-        (
-            SETTLE,
-            PipeSpec {
-                family: Family::Resolve,
-                vs: "screen",
-                fs: "settle",
-                bindings: BindingKind::Temporal,
-                vertices: VertexKind::None,
-                blend: None,
-                writes: false,
-                lamps: false,
-                core: false,
-            },
-            true,
         ),
         (
             PARTICLES,
@@ -1733,10 +1735,27 @@ impl Pipelines {
         let mip = layout(d, "Mip downsample", &[sampled, sampler]);
         let air = layout_from(d, "View through haze", &[uniform, volume, depth], 3);
         let shade = layout(d, "Beam shadows", &[depth, comparison]);
+        let hdr_write = (
+            ShaderStages::COMPUTE,
+            BindingType::StorageTexture {
+                access: StorageTextureAccess::WriteOnly,
+                format: HDR,
+                view_dimension: TextureViewDimension::D2,
+            },
+        );
         let temporal = layout(
             d,
             "Temporal history",
-            &[uniform, sampled, sampled, depth, sampled, sampler],
+            &[
+                (ShaderStages::COMPUTE, uniform.1),
+                (ShaderStages::COMPUTE, sampled.1),
+                (ShaderStages::COMPUTE, sampled.1),
+                (ShaderStages::COMPUTE, depth.1),
+                (ShaderStages::COMPUTE, sampled.1),
+                (ShaderStages::COMPUTE, sampler.1),
+                hdr_write,
+                hdr_write,
+            ],
         );
         let remember = layout(
             d,
@@ -1797,7 +1816,6 @@ impl Pipelines {
             (Family::World, "objectShadow"),
             (Family::World, "valleyShadow"),
             (Family::Grading, "screen"),
-            (Family::Resolve, "screen"),
         ]
         .into_par_iter()
         .for_each(|(fam, vs)| {
@@ -1952,7 +1970,7 @@ impl Pipelines {
             fg_built,
             (
                 (cast_shadow, object_shadow),
-                (valley_shadow, ((room_depth_solid, skin_depth_solid), meter)),
+                (valley_shadow, ((room_depth_solid, skin_depth_solid), (meter, settle))),
             ),
         ) = rayon::join(
             || {
@@ -1982,7 +2000,12 @@ impl Pipelines {
                             || {
                                 rayon::join(
                                     || rayon::join(build_room_depth_solid, build_skin_depth_solid),
-                                    || shared.compute_meter(),
+                                    || {
+                                        rayon::join(
+                                            || shared.compute_meter(),
+                                            || shared.compute_settle(),
+                                        )
+                                    },
                                 )
                             },
                         )
@@ -2020,7 +2043,6 @@ impl Pipelines {
         let skin_stride_solid = direct[SKIN_STRIDE_SOLID]
             .take()
             .expect("foreground pipeline");
-        let settle = direct[SETTLE].take().expect("foreground pipeline");
         let sky = direct[SKY].take().expect("foreground pipeline");
         let particles = direct[PARTICLES].take().expect("foreground pipeline");
         let optical = [
@@ -2185,7 +2207,6 @@ mod tests {
         let lib_for = |family| match family {
             Family::World => &world,
             Family::Grading => &grading,
-            Family::Resolve => &resolve,
         };
 
         let catalog = render_spec_catalog(true, true, true);
@@ -2226,9 +2247,16 @@ mod tests {
             );
         }
 
-        // Compute light meter pipeline.
+        // Compute light meter and temporal resolve pipelines.
         let cs_wgsl = emit_compute(&grading, "meter");
         validate_wgsl("CS meter", &cs_wgsl, naga::ShaderStage::Compute, "meter");
+        let settle_wgsl = emit_compute(&resolve, "settle");
+        validate_wgsl(
+            "CS settle",
+            &settle_wgsl,
+            naga::ShaderStage::Compute,
+            "settle",
+        );
     }
 
     #[test]

@@ -251,7 +251,7 @@ struct Canvas {
     depth: gpu::TextureView,
     size: [u32; 2],
     trace: gpu::BindGroup,
-    mirror: gpu::BindGroup,
+    mirror: [gpu::BindGroup; 2],
     /// What the polished things showed: colour and distances, now and before.
     shown: [[gpu::Texture; 2]; 2],
     gather: [gpu::BindGroup; 2],
@@ -500,7 +500,7 @@ impl Rays {
                 "Reflections",
                 &[
                     uniform, depth, screen, volume, volume, sampler, scene, scene, list, list,
-                    picture, trail, shown, marks,
+                    picture, trail, shown, marks, layers,
                 ],
             ),
         ];
@@ -992,14 +992,17 @@ impl Rays {
             TV(raw),
         ]);
         let trace = pipeline::group(d, &self.layouts[0], &trace_entries);
-        let mut mirror_entries = common.to_vec();
-        mirror_entries.extend([
-            TV(&mirrored),
-            TV(&trail),
-            TV(&past_mirrored),
-            TV(&past_trail),
-        ]);
-        let mirror = pipeline::group(d, &self.layouts[3], &mirror_entries);
+        let mirror = std::array::from_fn(|i| {
+            let mut entries = common.to_vec();
+            entries.extend([
+                TV(&mirrored),
+                TV(&trail),
+                TV(&past_mirrored),
+                TV(&past_trail),
+                TV(&past[i]),
+            ]);
+            pipeline::group(d, &self.layouts[3], &entries)
+        });
         let gather = std::array::from_fn(|i| {
             pipeline::group(
                 d,
@@ -1067,14 +1070,16 @@ impl Rays {
             c.dispatch_workgroups(w, h, 1);
         };
         run("rays", &self.trace, &canvas.trace, half);
-        // The one pass at full size. Most of it finds nothing polished and stops.
+        run("gather", &self.gather, &canvas.gather[self.turn], half);
+        // Serialize mirrors after rays+gather via sync_lit so two ray-query
+        // passes never thrash the RT cache concurrently, while smooth[0..3]
+        // (pure ALU reading past[turn] read-only) overlaps mirrors in parallel.
         run(
             "mirrors",
             &self.mirror,
-            &canvas.mirror,
+            &canvas.mirror[self.turn],
             canvas.size.map(|x| x.div_ceil(4)),
         );
-        run("gather", &self.gather, &canvas.gather[self.turn], half);
         for (pipe, group) in self.smooth.iter().zip(&canvas.smooth[self.turn]) {
             run("smooth", pipe, group, half);
         }

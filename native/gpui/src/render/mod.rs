@@ -1403,9 +1403,9 @@ struct Targets {
     temporal: temporal::Temporal,
     /// This frame's samples, before the history smooths them into `hdr`.
     fresh: gpu::TextureView,
-    settled: gpu::Texture,
     stride: gpu::TextureView,
-    settle: gpu::BindGroup,
+    settle: [gpu::BindGroup; 2],
+    settle_turn: usize,
     meter_out: gpu::BindGroup,
     read_at: f32,
     memory: gpu::TextureView,
@@ -1562,9 +1562,12 @@ impl Targets {
         ultra: bool,
     ) -> Self {
         let full = |format, usage| target(d, w, h, format, usage | Tex::TEXTURE_BINDING);
-        let hdr = full(pipeline::HDR, Tex::COPY_SRC).create_view(&Default::default());
+        let hdr = full(pipeline::HDR, Tex::STORAGE_BINDING).create_view(&Default::default());
         let fresh = full(pipeline::HDR, Tex::empty()).create_view(&Default::default());
-        let settled = full(pipeline::HDR, Tex::COPY_DST);
+        let settled = [
+            full(pipeline::HDR, Tex::STORAGE_BINDING).create_view(&Default::default()),
+            full(pipeline::HDR, Tex::STORAGE_BINDING).create_view(&Default::default()),
+        ];
         let stride = full(pipeline::STRIDE, Tex::empty()).create_view(&Default::default());
         let depth =
             target(d, w, h, pipeline::DEPTH, Tex::TEXTURE_BINDING).create_view(&Default::default());
@@ -1574,18 +1577,22 @@ impl Targets {
             mipmap_filter: gpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let settle = group(
-            d,
-            &p.temporal,
-            &[
-                frames[STAGE].as_entire_binding(),
-                TV(&fresh),
-                TV(&settled.create_view(&Default::default())),
-                TV(&depth),
-                TV(&stride),
-                S(&sampler),
-            ],
-        );
+        let settle = std::array::from_fn(|i| {
+            group(
+                d,
+                &p.temporal,
+                &[
+                    frames[STAGE].as_entire_binding(),
+                    TV(&fresh),
+                    TV(&settled[1 - i]),
+                    TV(&depth),
+                    TV(&stride),
+                    S(&sampler),
+                    TV(&hdr),
+                    TV(&settled[i]),
+                ],
+            )
+        });
         let fallback =
             target(d, 1, 1, pipeline::HDR, Tex::TEXTURE_BINDING).create_view(&Default::default());
         let blank = pipeline::group_from(
@@ -1765,9 +1772,9 @@ impl Targets {
             rh,
             temporal: Default::default(),
             fresh,
-            settled,
             stride,
             settle,
+            settle_turn: 0,
             meter_out,
             read_at: 0.,
             clamp_linear: sampler,
@@ -4401,125 +4408,130 @@ impl Renderer {
             for batch in [&self.room, &self.foreground] {
                 batch.colour_alpha(&mut r, &self.meshes, &frustum, floor_alpha, alpha_pipes);
             }
-            if split_fx {
+            let has_grains = !floor_only && !v.dark && (unreal > 0. || v.flux.state[0] > 0.);
+            let has_points = !v.points.is_empty();
+            let has_motes = !floor_only && standing > 0;
+            let has_trails = stage && trail.past.is_some();
+            if let Some(mut r) = if split_fx {
                 drop(r);
                 if stage {
-                    let mut settle = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                    t.settle_turn = 1 - t.settle_turn;
+                    let mut c = cmd.begin_compute_pass(&gpu::ComputePassDescriptor {
                         label: Some("Temporal anti-aliasing"),
-                        timestamp_writes: times.render("settle"),
-                        color_attachments: &[attachment(&t.hdr)],
+                        timestamp_writes: times.compute("settle"),
+                    });
+                    c.set_pipeline(&self.pipelines.settle);
+                    c.set_bind_group(0, &t.settle[t.settle_turn], &[]);
+                    c.dispatch_workgroups(t.w.div_ceil(8), t.h.div_ceil(8), 1);
+                }
+                if has_grains || has_points || has_motes || has_trails {
+                    let mut dst = attachment(if stage { &t.hdr } else { colour }).unwrap();
+                    dst.ops.load = gpu::LoadOp::Load;
+                    let mut fx = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                        label: Some(if stage { "Stage fx" } else { "Floor fx" }),
+                        timestamp_writes: times.render(if stage { "stage_fx" } else { "floor_fx" }),
+                        color_attachments: &[Some(dst)],
+                        depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                            view: if half { &t.reflection_depth } else { &t.depth },
+                            depth_ops: Some(gpu::Operations {
+                                load: gpu::LoadOp::Load,
+                                store: if !stage && standing == 0 && self.water.is_none() {
+                                    gpu::StoreOp::Discard
+                                } else {
+                                    gpu::StoreOp::Store
+                                },
+                            }),
+                            stencil_ops: None,
+                        }),
                         ..Default::default()
                     });
-                    settle.set_pipeline(&self.pipelines.settle);
-                    settle.set_bind_group(0, &t.settle, &[]);
-                    settle.draw(0..3, 0..1);
-                    drop(settle);
-                    cmd.copy_texture_to_texture(
-                        t.hdr.texture().as_image_copy(),
-                        t.settled.as_image_copy(),
-                        t.settled.size(),
-                    );
-                }
-                let mut dst = attachment(if stage { &t.hdr } else { colour }).unwrap();
-                dst.ops.load = gpu::LoadOp::Load;
-                r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
-                    label: Some(if stage { "Stage fx" } else { "Floor fx" }),
-                    timestamp_writes: times.render(if stage { "stage_fx" } else { "floor_fx" }),
-                    color_attachments: &[Some(dst)],
-                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                        view: if half { &t.reflection_depth } else { &t.depth },
-                        depth_ops: Some(gpu::Operations {
-                            load: gpu::LoadOp::Load,
-                            store: if !stage && standing == 0 && self.water.is_none() {
-                                gpu::StoreOp::Discard
-                            } else {
-                                gpu::StoreOp::Store
-                            },
-                        }),
-                        stencil_ops: None,
-                    }),
-                    ..Default::default()
-                });
-                if let Some([x, y, w, h]) = window {
-                    r.set_scissor_rect(x, y, w, h);
-                }
-                r.set_bind_group(0, &self.common[pass], &[]);
-                r.set_bind_group(1, glass, &[]);
-            }
-            // No CPU copy of the current silhouette. Six vertices identify the
-            // actor and every instance looks up that actor's current bone palette.
-            // Skip micro-grain dust and static prism dust in the blurred floor reflection.
-            if !floor_only && !v.dark && (unreal > 0. || v.flux.state[0] > 0.) {
-                let detail = if !half {
-                    1.
+                    if let Some([x, y, w, h]) = window {
+                        fx.set_scissor_rect(x, y, w, h);
+                    }
+                    fx.set_bind_group(0, &self.common[pass], &[]);
+                    fx.set_bind_group(1, glass, &[]);
+                    Some(fx)
                 } else {
-                    match self.reflections {
-                        0 => 0.,
-                        1 => 0.16,
-                        _ => 0.32,
-                    }
-                };
-                if detail > 0. {
-                    r.set_pipeline(&self.pipelines.grains);
-                    let observer = if pass > STAGE {
-                        glam::vec2(view.eye_time.x, view.eye_time.z)
+                    None
+                }
+            } else {
+                Some(r)
+            } {
+                // No CPU copy of the current silhouette. Six vertices identify the
+                // actor and every instance looks up that actor's current bone palette.
+                // Skip micro-grain dust and static prism dust in the blurred floor reflection.
+                if has_grains {
+                    let detail = if !half {
+                        1.
                     } else {
-                        v.camera.p
+                        match self.reflections {
+                            0 => 0.,
+                            1 => 0.16,
+                            _ => 0.32,
+                        }
                     };
-                    for &id in &ordered {
-                        let gbounds = grain_posed[id];
-                        if gbounds.is_none()
-                            && pass > STAGE
-                            && !t.portals.sees(pass, view, centers[id])
-                        {
-                            continue;
-                        }
-                        if !frustum.sees_grain(gbounds, view) {
-                            continue;
-                        }
-                        let distance = if id < CAST {
-                            v.cast[id].pos.distance(observer)
+                    if detail > 0. {
+                        r.set_pipeline(&self.pipelines.grains);
+                        let observer = if pass > STAGE {
+                            glam::vec2(view.eye_time.x, view.eye_time.z)
                         } else {
-                            centers[id].distance(view.eye_time.truncate())
+                            v.camera.p
                         };
-                        let scale = (4.0 * v.zoom / distance.max(1.)).min(1.);
-                        let filament = if flags.fabric[3] > 0. { 0.25 } else { 1. };
-                        // Let the outline disappear with the actor's movement.
-                        let life = if id < CAST {
-                            (1. - v.cast[id].collapse * 1.65).clamp(0., 1.)
-                        } else {
-                            1.
-                        };
-                        let count =
-                            (diffraction::N as f32 * life * filament * detail * scale * scale)
-                                as u32;
-                        if count < 256 {
-                            continue;
+                        for &id in &ordered {
+                            let gbounds = grain_posed[id];
+                            if gbounds.is_none()
+                                && pass > STAGE
+                                && !t.portals.sees(pass, view, centers[id])
+                            {
+                                continue;
+                            }
+                            if !frustum.sees_grain(gbounds, view) {
+                                continue;
+                            }
+                            let distance = if id < CAST {
+                                v.cast[id].pos.distance(observer)
+                            } else {
+                                centers[id].distance(view.eye_time.truncate())
+                            };
+                            let scale = (4.0 * v.zoom / distance.max(1.)).min(1.);
+                            let filament = if flags.fabric[3] > 0. { 0.25 } else { 1. };
+                            // Let the outline disappear with the actor's movement.
+                            let life = if id < CAST {
+                                (1. - v.cast[id].collapse * 1.65).clamp(0., 1.)
+                            } else {
+                                1.
+                            };
+                            let count =
+                                (diffraction::N as f32 * life * filament * detail * scale * scale)
+                                    as u32;
+                            if count < 256 {
+                                continue;
+                            }
+                            let start = id as u32 * 6;
+                            r.set_vertex_buffer(0, self.cast[model_id(id)].samples.slice(..));
+                            r.draw(start..start + 6, 0..count);
                         }
-                        let start = id as u32 * 6;
-                        r.set_vertex_buffer(0, self.cast[model_id(id)].samples.slice(..));
-                        r.draw(start..start + 6, 0..count);
                     }
                 }
-            }
-            if !v.points.is_empty() {
-                r.set_pipeline(&self.pipelines.particles);
-                r.set_vertex_buffer(0, self.sparks.slice(..));
-                r.draw(0..6, 0..v.points.len() as u32);
-            }
-            if !floor_only && standing > 0 {
-                r.set_pipeline(&self.pipelines.motes);
-                r.draw(0..6, 0..practicals::MOTES * standing);
-            }
-            if stage && trail.past.is_some() {
-                r.set_pipeline(&self.pipelines.trails);
-                r.set_bind_group(0, &t.afterimage, &[]);
-                r.draw(0..6, 0..t.samples);
+                if has_points {
+                    r.set_pipeline(&self.pipelines.particles);
+                    r.set_vertex_buffer(0, self.sparks.slice(..));
+                    r.draw(0..6, 0..v.points.len() as u32);
+                }
+                if has_motes {
+                    r.set_pipeline(&self.pipelines.motes);
+                    r.draw(0..6, 0..practicals::MOTES * standing);
+                }
+                if has_trails {
+                    r.set_pipeline(&self.pipelines.trails);
+                    r.set_bind_group(0, &t.afterimage, &[]);
+                    r.draw(0..6, 0..t.samples);
+                }
+                drop(r);
             }
             // Beams also hang in front of a looking glass, portal and polished
             // floor. Expose them before reusing this pass's depth buffer.
             if standing > 0 && !stage {
-                drop(r);
                 let mut dst = attachment(colour).unwrap();
                 dst.ops.load = gpu::LoadOp::Load;
                 let mut air = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -4537,8 +4549,6 @@ impl Renderer {
                 let [x, y, w, h] = window.unwrap();
                 air.set_scissor_rect(x, y, w, h);
                 haze(&mut air, &t.air[pass]);
-            } else {
-                drop(r);
             }
             if pass == 0
                 && let Some(water) = &self.water
