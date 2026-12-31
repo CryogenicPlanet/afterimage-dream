@@ -29,11 +29,11 @@ const PER_CELL: usize = 16;
 /// Fixed lamps, and after them the fires that burn this moment.
 const BULBS: usize = 4096;
 const FLAMES: usize = 32;
-const FACETS: u64 = 1 << 22;
+const FACETS: u64 = 1 << 23;
 const HELD: f32 = -7.;
 /// Which rays an instance stops. `clear_way` in rays.wgsl uses the second.
-const SEEN: u8 = 1;
-const SHADES: u8 = 2;
+pub(super) const SEEN: u8 = 1;
+pub(super) const SHADES: u8 = 2;
 /// À-trous passes after the temporal one, each reaching twice as far.
 const PASSES: usize = 4;
 
@@ -124,10 +124,21 @@ pub(super) struct Limb {
     joint: usize,
     shape: Mat4,
     tint: Vec3,
+    /// Hidden by a dress, which it must not shade from behind.
+    covered: bool,
 }
 impl Limb {
     pub fn posed(&self, bones: &[Mat4; PALETTE]) -> (Mat4, Vec3) {
         (bones[self.joint] * self.shape, self.tint)
+    }
+    /// The rays that see it. A dress skips what its own wearer has under it.
+    /// Six masks go round, so a dancer still shades the one they hold.
+    pub fn mask(&self, id: usize) -> u8 {
+        if self.covered {
+            4 << (id % 6)
+        } else {
+            SEEN | SHADES
+        }
     }
     /// For cloth to rest on. The ellipsoids sit inside a body so that it does
     /// not shade itself, but a comb stands right on the hair. A whole skirt is
@@ -187,6 +198,8 @@ pub(super) fn limbs(
             }
         }
     }
+    // Only dresses hang from a joint of their own.
+    let dress = mass[BONES].n > 1e-4;
     mass.iter()
         .enumerate()
         .filter(|(_, m)| m.n > 1e-4)
@@ -202,6 +215,7 @@ pub(super) fn limbs(
                     * Mat4::from_mat3(axes)
                     * Mat4::from_scale(half.max(Vec3::splat(0.012))),
                 tint: m.tint / m.n,
+                covered: dress && matches!(joint, 0..=4 | 27..=32 | BONES),
             })
         })
         .collect()
@@ -250,6 +264,7 @@ struct Canvas {
     /// The size and depth buffer these groups were made for.
     depth: gpu::TextureView,
     size: [u32; 2],
+    full: [u32; 2],
     trace: gpu::BindGroup,
     mirror: [gpu::BindGroup; 2],
     /// What the polished things showed: colour and distances, now and before.
@@ -668,13 +683,15 @@ impl Rays {
     }
 
     /// Every solid instance with what it is made of, or false when the facets
-    /// of long-gone meshes fill the list. The next frame starts it over.
+    /// of long-gone meshes fill the list. In a `fresh` list, what does not fit
+    /// stays out, and the rest keeps its traced light.
     fn place(
         &mut self,
         (d, q): (&gpu::Device, &gpu::Queue),
         scene: &Instances,
         meshes: &mut BTreeMap<Shape, Geometry>,
         out: &mut Vec<(gpu::Blas, Instance, [u32; 4])>,
+        fresh: bool,
     ) -> bool {
         out.clear();
         for (key, range) in &scene.draws[..scene.alpha_start] {
@@ -689,12 +706,8 @@ impl Rays {
             let base = match self.enlist(d, q, mesh) {
                 Enlist::Placed(base) => base,
                 Enlist::TooLarge => continue,
-                Enlist::Full => {
-                    self.edition = self.edition.wrapping_add(1).max(1);
-                    self.top = self.ball_facets;
-                    self.room = None;
-                    return false;
-                }
+                Enlist::Full if fresh => continue,
+                Enlist::Full => return false,
             };
             let blas = &mesh.body.as_ref().unwrap().blas;
             for row in slice {
@@ -716,7 +729,7 @@ impl Rays {
         true
     }
 
-    /// Bring both scenes up to date. False if this frame has to do without.
+    /// Bring both scenes up to date.
     #[allow(clippy::too_many_arguments)]
     pub fn build(
         &mut self,
@@ -725,22 +738,30 @@ impl Rays {
         room_key: (u32, u64, u64),
         [room, foreground]: [&Instances; 2],
         meshes: &mut BTreeMap<Shape, Geometry>,
-        people: impl Iterator<Item = (Mat4, Vec3)>,
+        people: impl Iterator<Item = (Mat4, Vec3, u8)>,
         time: f32,
-    ) -> bool {
-        let changed = self.room != Some(room_key);
+    ) {
         let mut props = std::mem::take(&mut self.props);
-        if changed {
-            if !self.place((d, q), room, meshes, &mut props) {
-                self.props = props;
-                return false;
+        let mut fixed = vec![];
+        let mut fresh = false;
+        let changed = loop {
+            let changed = fresh || self.room != Some(room_key);
+            if (!changed || self.place((d, q), room, meshes, &mut fixed, fresh))
+                && self.place((d, q), foreground, meshes, &mut props, fresh)
+            {
+                break changed;
             }
+            self.edition = self.edition.wrapping_add(1).max(1);
+            self.top = self.ball_facets;
+            fresh = true;
+        };
+        if changed {
             self.turning.clear();
             let mut placed = std::mem::take(&mut self.placed);
             let mut info = std::mem::take(&mut self.info);
             placed.clear();
             info.clear();
-            for (blas, row, meta) in props.drain(..) {
+            for (blas, row, meta) in fixed {
                 if turns(&row) {
                     self.turning.push((blas, row, meta));
                 } else if placed.len() < self.caps[0] as usize {
@@ -763,22 +784,18 @@ impl Rays {
             self.room = Some(room_key);
         }
         self.burn(q, foreground);
-        if !self.place((d, q), foreground, meshes, &mut props) {
-            self.props = props;
-            return false;
-        }
         let mut placed = std::mem::take(&mut self.placed);
         let mut info = std::mem::take(&mut self.info);
         placed.clear();
         info.clear();
         let cap = self.caps[1] as usize;
-        for (at, tint) in people {
+        for (at, tint, mask) in people {
             if placed.len() >= cap {
                 break;
             }
             let i = placed.len();
             let meta = [0, colour(tint, 0.), 0, 0];
-            placed.push(instance(&self.ball, at, i, stops(&meta)));
+            placed.push(instance(&self.ball, at, i, mask));
             info.push(meta);
         }
         for (blas, row, meta) in props.iter().chain(&self.turning) {
@@ -826,7 +843,6 @@ impl Rays {
             &[&self.live]
         };
         cmd.build_acceleration_structures(entries.iter(), scenes.iter().copied());
-        true
     }
 
     /// The lamps of the room and the candles that stand about in it. A power
@@ -937,7 +953,7 @@ impl Rays {
         if self
             .canvas
             .as_ref()
-            .is_some_and(|c| c.size == size && c.depth == *depth)
+            .is_some_and(|c| c.size == size && c.full == [w, h] && c.depth == *depth)
         {
             return false;
         }
@@ -1036,6 +1052,7 @@ impl Rays {
         self.canvas = Some(Canvas {
             depth: depth.clone(),
             size,
+            full: [w, h],
             trace,
             mirror,
             shown,
@@ -1056,9 +1073,29 @@ impl Rays {
         self.canvas.take().is_some()
     }
 
-    pub fn cast(&mut self, cmd: &mut gpu::CommandEncoder, times: &mut super::gpu_profile::Passes) {
+    pub fn cast(
+        &mut self,
+        cmd: &mut gpu::CommandEncoder,
+        times: &mut super::gpu_profile::Passes,
+        ultra: bool,
+        fresh: bool,
+    ) {
         let Some(canvas) = &self.canvas else { return };
         let half = canvas.size.map(|x| x.div_ceil(8));
+        // Warp-packed dispatches: on High steady frames, rays dispatches half
+        // the width (2x1 checkerboard pairs) so every warp traces at 100% SIMD
+        // occupancy; mirrors dispatches (w/2 x h) on Ultra (2x1 pairs) and
+        // (w/2 x h/2) on High (2x2 quads).
+        let trace_groups = if !ultra && !fresh {
+            [canvas.size[0].div_ceil(16), canvas.size[1].div_ceil(8)]
+        } else {
+            half
+        };
+        let mirror_groups = if ultra {
+            [canvas.full[0].div_ceil(16), canvas.full[1].div_ceil(8)]
+        } else {
+            [canvas.full[0].div_ceil(16), canvas.full[1].div_ceil(16)]
+        };
         self.turn = 1 - self.turn;
         let mut run = |name, pipeline, group, [w, h]: [u32; 2]| {
             let mut c = cmd.begin_compute_pass(&gpu::ComputePassDescriptor {
@@ -1069,19 +1106,35 @@ impl Rays {
             c.set_bind_group(0, group, &[]);
             c.dispatch_workgroups(w, h, 1);
         };
-        run("rays", &self.trace, &canvas.trace, half);
+        run("rays", &self.trace, &canvas.trace, trace_groups);
         run("gather", &self.gather, &canvas.gather[self.turn], half);
         // Serialize mirrors after rays+gather via sync_lit so two ray-query
-        // passes never thrash the RT cache concurrently, while smooth[0..3]
-        // (pure ALU reading past[turn] read-only) overlaps mirrors in parallel.
+        // passes never thrash the RT cache concurrently.
         run(
             "mirrors",
             &self.mirror,
             &canvas.mirror[self.turn],
-            canvas.size.map(|x| x.div_ceil(4)),
+            mirror_groups,
         );
-        for (pipe, group) in self.smooth.iter().zip(&canvas.smooth[self.turn]) {
-            run("smooth", pipe, group, half);
+        if ultra {
+            for (pipe, group) in self.smooth.iter().zip(&canvas.smooth[self.turn]) {
+                run("smooth", pipe, group, half);
+            }
+        } else {
+            // High traces half-res GI in a 2-frame checkerboard; 2 bilateral
+            // passes (reach 1 & 4) smooth parity and broad bounce into work[1].
+            run(
+                "smooth",
+                &self.smooth[0],
+                &canvas.smooth[self.turn][0],
+                half,
+            );
+            run(
+                "smooth",
+                &self.smooth[2],
+                &canvas.smooth[self.turn][1],
+                half,
+            );
         }
         let [now, before] = &canvas.shown;
         for (from, to) in now.iter().zip(before) {
@@ -1277,6 +1330,40 @@ mod tests {
             .truncate()
             .normalize();
         assert!(long.dot(turn.x_axis).abs() > 0.99);
+    }
+
+    #[test]
+    fn a_dress_is_shaded_by_arms_and_partners_but_not_by_its_own_wearer() {
+        let ball = sphere();
+        let body = |joints: &[usize]| {
+            let (mut vertices, mut indices) = (vec![], vec![]);
+            for &joint in joints {
+                let first = vertices.len() as u16;
+                vertices.extend(ball.vertices.iter().map(|v| SkinVertex {
+                    pos: (Vec3::from(v.position) * 0.1).to_array(),
+                    weights: [1., 0., 0., 0.],
+                    joints: [joint as u8, 0, 0, 0],
+                    ..Zeroable::zeroed()
+                }));
+                indices.extend(ball.indices.iter().map(|&i| first + i as u16));
+            }
+            let n = indices.len() as u32;
+            limbs(&vertices, &indices, &[(0..n, Vec3::ONE)])
+        };
+        // Pelvis, elbow, thigh, and what only a dress has.
+        let bride = body(&[1, 7, 27, BONES]);
+        let groom = body(&[1, 7, 27]);
+        assert_eq!((bride.len(), groom.len()), (4, 3));
+        // As `marked` in rays.wgsl gives them to her cloth.
+        let own = 4u8;
+        for limb in &bride {
+            assert_eq!(limb.mask(0) & !own == 0, limb.joint != 7, "{}", limb.joint);
+        }
+        for limb in &groom {
+            assert_ne!(limb.mask(1) & !own, 0, "his {} is ignored", limb.joint);
+        }
+        // Another dress next to hers shades it too.
+        assert!(bride.iter().all(|l| l.mask(4) & !own != 0));
     }
 
     #[test]

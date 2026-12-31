@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::{collections::BTreeSet, fs, path::Path};
 
 pub mod cloth;
+pub mod face;
 mod fall;
 mod fingers;
 mod flinch;
@@ -22,6 +23,7 @@ pub(crate) mod run;
 mod seat;
 pub(crate) mod stance;
 mod strike;
+pub mod teeth;
 pub(crate) mod tulle;
 pub(crate) mod waltz;
 pub mod wearer;
@@ -160,6 +162,32 @@ struct Frame<'a> {
     t: f32,
 }
 impl Clip {
+    /// The files hold fifteen poses a second. Lead a smooth curve through them,
+    /// or every limb would change its speed with a jerk at each pose.
+    fn refine(&mut self, values: &[Vec4], out: &mut Vec<Vec4>) {
+        const FINER: usize = 4;
+        let (width, span, from) = (self.bones.len() + 1, self.frames - 1, self.offset);
+        self.offset = out.len();
+        for k in 0..=span * FINER {
+            let t = (k % FINER) as f32 / FINER as f32;
+            for i in 0..width {
+                // Every clip ends where it began.
+                let pose = |ahead: usize| values[from + (k / FINER + ahead) % span * width + i];
+                let b = pose(0);
+                // A rotation and its negative are the same turn.
+                let turn = i + 1 < width;
+                let [a, c, d] = [span - 1, 1, 2]
+                    .map(pose)
+                    .map(|q| if turn && q.dot(b) < 0. { -q } else { q });
+                let curve = b
+                    + (c - a) * (0.5 * t)
+                    + (a * 2. - b * 5. + c * 4. - d) * (0.5 * t * t)
+                    + (b * 3. - a - c * 3. + d) * (0.5 * t * t * t);
+                out.push(if turn { curve.normalize() } else { curve });
+            }
+        }
+        self.frames = span * FINER + 1;
+    }
     fn frame<'a>(&self, values: &'a [Vec4], phase: f32) -> Frame<'a> {
         let span = self.frames - 1;
         let x = phase.rem_euclid(1.) * span as f32;
@@ -212,6 +240,8 @@ pub struct Motion {
     /// Metres a second over the floor, and the push that is changing it.
     pub speed: f32,
     pub push: f32,
+    /// How far the arms have gone over from a walk to a run.
+    pub pump: f32,
     pub(crate) pivot: pivot::Pivot,
     pub gait: f32,
     pub seated: f32,
@@ -240,6 +270,8 @@ pub struct Motion {
     pub(crate) ease: f32,
     /// Shared laughter intensity in [0, 1] (lifts shoulders, tilts head, opens smile).
     pub laugh: f32,
+    /// What the face shows, eased by the game.
+    pub face: face::Face,
     /// World target on a nearby partner's mid-back, signed arm (-1 right, +1 left), and blend.
     pub partner_back: Vec3,
     pub partner_side: i8,
@@ -507,8 +539,8 @@ pub(crate) fn footing(p: Vec2) -> f32 {
 impl Wardrobe {
     pub fn load(dir: &Path) -> Result<Self> {
         let index: Index = read_json(dir.join("index.json"))?;
-        let clips: Vec<Vec<Clip>> = read_json(dir.join("movement.json"))?;
-        let values: Vec<Vec4> = bytemuck::pod_collect_to_vec(&fs::read(dir.join("movement.bin"))?);
+        let mut clips: Vec<Vec<Clip>> = read_json(dir.join("movement.json"))?;
+        let poses: Vec<Vec4> = bytemuck::pod_collect_to_vec(&fs::read(dir.join("movement.bin"))?);
         ensure!(
             index.version == 1
                 && index.actors.len() >= 16
@@ -550,9 +582,13 @@ impl Wardrobe {
                 ensure!(
                     clip.frames >= 2
                         && clip.bones == clips[0][0].bones
-                        && clip.offset + clip.frames * (clip.bones.len() + 1) <= values.len()
+                        && clip.offset + clip.frames * (clip.bones.len() + 1) <= poses.len()
                 );
             }
+        }
+        let mut values = vec![];
+        for clip in clips.iter_mut().flatten() {
+            clip.refine(&poses, &mut values);
         }
         let channels = clips[0][0]
             .bones
@@ -675,8 +711,15 @@ impl Wardrobe {
         } else {
             0.
         };
-        if ease > 0.002 && !m.tray {
-            rig.settle(id, time, ease);
+        let gown = actor
+            .parts
+            .iter()
+            .any(|p| matches!(p.kind.as_str(), "dress" | "bridal"));
+        let upright = m.collapse == 0. || impact.is_some_and(|s| !s.recovering);
+        if upright && !pair && sit == 0. && m.seated == 0. && m.dance < 0.05 && !burning {
+            // A full tray does not sway.
+            let calm = if m.tray { 0.4 } else { 1. } * ease;
+            rig.settle(id, time, stand, calm, m.gait, gown);
         }
         let arms = pair.then(|| {
             let (hold, arms) = self.waltz(first, &show, stand);
@@ -729,11 +772,8 @@ impl Wardrobe {
         let near = arms.as_ref().map_or(0., |a| a.near);
         let blink = (time + ph * 1.72 + 1.05) % (3.7 + 0.92 * (ph * 7.3).sin());
         let temper = stance::temper(id, time);
-        let rest_lid = if m.alarm {
-            0.04
-        } else {
-            0.055 + temper.lid + 0.015 * weight
-        };
+        let calm = m.face.calm();
+        let rest_lid = 0.045 + (0.010 + temper.lid + 0.015 * weight) * calm + m.face.lid();
         let lid = if m.gesture == Pose || m.alarm {
             rest_lid
         } else {
@@ -741,27 +781,16 @@ impl Wardrobe {
         };
         let lid = (lid + 0.18 * m.laugh).min(0.85);
         let lid = lid + (0.97 - lid).max(0.) * smooth(0.35, 0.9, near);
-        let smile = if m.alarm {
-            0.
-        } else if matches!(m.gesture, Duet | Pose | Cheers | Applause) {
-            if m.gesture == Pose { 1.0 } else { 0.72 }
-        } else {
-            (temper.smile + 0.09 * breath + 0.72 * m.laugh).min(1.)
-        };
+        let resting = temper.smile + 0.09 * breath;
+        let smile = (resting + (1. - resting) * m.face.joy) * calm;
         let laugh_jaw = m.laugh * (0.62 + 0.35 * ((time + ph) * 16.5).sin().abs());
         let vowel = (stance::syllable(time + ph)
             * if m.gesture == Toast { 1. } else { m.social })
         .max(laugh_jaw);
         rig.offset[33] = vec3(0., -0.0186, 0.0075) * lid;
         rig.offset[34] = vec3(0., -0.0186, -0.0075) * lid;
-        rig.offset[35].y = if m.alarm {
-            0.0075
-        } else {
-            temper.brow + 0.0017 * vowel + 0.001 * smile
-        };
-        rig.offset[36] = vec3(0.0061, 0.017, -0.005) * smile;
-        rig.offset[37] = vec3(-0.0061, 0.016, -0.005) * smile;
-        rig.offset[38] = vec3(0., -0.012, -0.007) * vowel;
+        rig.offset[35].y = temper.brow * calm + 0.0017 * vowel + 0.001 * smile;
+        rig.show_face(m, smile, vowel);
         if !pair && m.dance > 0.05 {
             for (j, upper) in [30, 27].into_iter().enumerate() {
                 let s = j as f32 * 2. - 1.;

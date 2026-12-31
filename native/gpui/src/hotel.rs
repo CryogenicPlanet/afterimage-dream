@@ -196,6 +196,7 @@ const CREAM: Paint = Paint::new(0xc9b48f, 0.52, 0., 0., 14.);
 const LIMESTONE: Paint = Paint::new(0xb3a48c, 0.78, 0., 0., 2.);
 const WHITEWARE: Paint = Paint::new(0xd9d6c6, 0.17, 0., 0., 19.);
 const BOTTLE_GLAZE: Paint = Paint::new(0x1d4438, 0.15, 0., 0., 14.);
+const MAJOLICA: Paint = Paint::new(0x5a9a76, 0.16, 0., 0., 19.);
 const OXBLOOD: Paint = Paint::new(0x6e2620, 0.18, 0., 0., 19.);
 
 /// What the face of a wall looks out on decides how it is finished.
@@ -269,6 +270,10 @@ pub const TABLES: [Vec2; 4] = [
 ];
 static REV: AtomicU64 = AtomicU64::new(1);
 
+/// The terrace under the open sky, to the outer edge of its paving: west,
+/// north, east and the wall of the ballroom.
+const DECK: [f32; 4] = [-24., -17., 24., -8.05];
+
 #[derive(Default, Clone)]
 pub struct Hotel {
     pub bounds: Option<[f32; 4]>,
@@ -332,7 +337,7 @@ impl Hotel {
     }
     pub(crate) fn portals_intact(&self) -> bool {
         self.bounds.is_none()
-            && self.uncovered == Some([-23.5, -16.8, 23.5, -8.05])
+            && self.uncovered == Some(DECK)
             && self.walls.is_intact()
             && self.fixtures.all.iter().all(|f| {
                 !matches!(f.kind, "wall" | "ceiling" | "facade")
@@ -342,7 +347,7 @@ impl Hotel {
     pub(super) fn new_with(d: &Dream, w: &Mood, crafts: CraftCache) -> Self {
         let mut h = Self {
             seed: d.seed,
-            uncovered: Some([-23.5, -16.8, 23.5, -8.05]),
+            uncovered: Some(DECK),
             gravity: w.gravity,
             fixtures: Registry::new(&w.fixes),
             walls: breach::Walls::new(&w.breaches),
@@ -581,7 +586,14 @@ impl Hotel {
                     );
                 });
             };
-            let look = Room::beyond(base + out * 0.3);
+            // The back of a kitchen screen is what the ballroom sees through the
+            // arch, so it is dressed for the guests.
+            let on_show = crown == Crown::Air && base.x < -10. && out.x > 0.5;
+            let look = if on_show {
+                Room::Service(MAJOLICA, h - 0.25, PLASTER)
+            } else {
+                Room::beyond(base + out * 0.3)
+            };
             let mut run = |part, y: f32, thick: f32, depth, paint| {
                 // Twelve dentils to a stick, so cut the row into bays.
                 let bays = if part == Moulding::Dentils { count } else { 1 };
@@ -803,7 +815,12 @@ impl Hotel {
                         && b.x.abs() < 10.5
                         && [-4.1, 4.1].iter().any(|&z| (z - b.z).abs() < 0.72);
                     let post = !side && (b.z - 9.).abs() < 0.3 && b.x.abs() < 4.3;
-                    let held = opening.is_none_or(|section| section.supports_sconce(u));
+                    let (y, size) = if on_show {
+                        (1.63, vec2(1.31, 1.66))
+                    } else {
+                        (2.09, vec2(0.35, 0.74))
+                    };
+                    let held = opening.is_none_or(|section| section.supports(vec2(u, y), size));
                     if lintel || door || column || post || width < 1.25 || !held {
                         continue;
                     }
@@ -814,7 +831,20 @@ impl Hotel {
                     } else {
                         0.
                     };
-                    if j % 2 == 1 {
+                    if on_show {
+                        self.room.asset("plate rack", j as u32, at(b, yaw));
+                        let tube = b + orient(0., 2.40, 0.30 * face);
+                        self.bulbs
+                            .push(LightPoint::new(tube, 0.47 * WARM.powf(1.7), 0.26));
+                        // Far enough out not to bleach the plates, and to reach the tiles.
+                        self.lamp(
+                            tube + orient(0., -0.06, 0.38 * face),
+                            WARM * 0.90,
+                            orient(0., -0.40, -0.22 * face),
+                            4.6,
+                            0.58,
+                        );
+                    } else if j % 2 == 1 {
                         if matches!(look, Room::Salon) {
                             // No picture hangs twice on one wall, or opposite itself.
                             let hung = (b.x * 0.7 + b.z * 1.9 + 60.) as u32;
@@ -1350,13 +1380,24 @@ impl Hotel {
                 }
             });
         }
-        for i in 0..276 {
-            let p = vec3(
-                (hash(i * 7) - 0.5) * 7.35,
-                0.027,
-                hash(i + 178) * 15.6 - 7.4,
-            );
-            self.room.fallen_petal(p - Vec3::Y * 0.01, 0.019, i);
+        for i in 0..362 {
+            let n = |k: usize| hash(i * 7 + k);
+            let p = match i {
+                0..276 => vec3((n(0) - 0.5) * 7.35, 0., hash(i + 178) * 15.6 - 7.4),
+                // Thickest round the hem of the bride, then along the runner
+                // to the guest. These lift as the evening opens.
+                276..318 => vec3(0., 0., 3.75) + radial(n(1) * TAU) * (0.6 + 1.1 * n(2) * n(3)),
+                _ => vec3((n(1) - 0.5) * 2.7, 0., 4.3 + 3.2 * n(2)),
+            };
+            let p = p.with_y(0.017);
+            // Hers are larger, and pale enough to show against the carpet.
+            let (size, pick) = if i < 276 {
+                (0.019, i)
+            } else {
+                (0.026, 8 * i + [0, 2, 5, 7][i % 4])
+            };
+            self.room.fallen_petal(p, size, pick);
+            self.room.petal_shade(p);
         }
     }
     fn wings(&mut self, balcony: bool) {

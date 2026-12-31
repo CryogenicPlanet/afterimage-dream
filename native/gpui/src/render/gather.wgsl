@@ -18,42 +18,12 @@ const LONGEST=36.;
     var shape=textureLoad(raw,px,0,0);
     var tint=textureLoad(raw,px,1,0);
     let face=textureLoad(raw,px,2,0);
-    if face.w<=0. {
+    if face.w==0. {
         for(var i=0;i<4;i++) {textureStore(kept,px,i,select(vec4f(0.),vec4f(0.,0.,60000.,1.),i==1));}
         return;
     }
-    // Clamp fireflies against the 8 surrounding neighbours (excluding the centre
-    // pixel itself, which would otherwise inflate its own ceiling) and reuse
-    // their spatial variance to seed young or disoccluded pixels.
-    var sum_same=0.;
-    var sq_same=0.;
-    var n_same=0.;
-    var sum_all=0.;
-    var sq_all=0.;
-    for(var i=0;i<9;i++) {
-        if i==4 {continue;}
-        let s=clamp(px+vec2i(i%3,i/3)-1,vec2i(0),extent-1);
-        let ly=textureLoad(raw,s,0,0).w;
-        sum_all+=ly;
-        sq_all+=ly*ly;
-        let nf=textureLoad(raw,s,2,0);
-        if nf.w>0. && dot(nf.xyz,face.xyz)>.5 {
-            sum_same+=ly;
-            sq_same+=ly*ly;
-            n_same+=1.;
-        }
-    }
-    let use_same=n_same>=2.;
-    let denom=select(8.,n_same,use_same);
-    let n_mean=select(sum_all,sum_same,use_same)/denom;
-    let spatial_var=max(0.,select(sq_all,sq_same,use_same)/denom-n_mean*n_mean);
-    let n_std=sqrt(spatial_var);
-    let ceiling=max(n_mean+3.2*n_std,1.5*n_mean)+.002;
-    let scale=min(1.,ceiling/max(1e-6,shape.w));
-    shape*=scale;
-    let y=shape.w;
-    tint=vec4f(tint.xy*scale,tint.zw);
-
+    let rested=face.w<0.;
+    let person=abs(face.w)>1.5;
     let size=vec2f(textureDimensions(depth));
     let at=min(px*2,vec2i(size)-1);
     let uv=(vec2f(at)+.5)/size;
@@ -61,7 +31,6 @@ const LONGEST=36.;
     let h=f.inv*vec4f(ndc,textureLoad(depth,at,0),1.);
     let p=h.xyz/h.w;
     let was=f.before*vec4f(p,1.);
-    let person=face.w>1.5;
     // Match the jittered grid when still so history is never recursively blurred.
     var trip=(ndc-f.jitter.xy-was.xy/max(.001,was.w))*vec2f(.5,-.5);
     if person {trip=textureLoad(stride,at,0).xy;}
@@ -91,6 +60,95 @@ const LONGEST=36.;
             total+=w;
         }
     }
+    if rested {
+        if total>.02 {
+            old_shape/=total; old_tint/=total; old_spread/=total; age/=total;
+            textureStore(kept,px,0,old_shape);
+            textureStore(kept,px,1,vec4f(old_tint.xy,tint.z,old_tint.w));
+            textureStore(kept,px,2,vec4f(face.xyz,age));
+            textureStore(kept,px,3,old_spread);
+            return;
+        }
+        // Newly disoccluded rested pixel: borrow from the 4 orthogonal active neighbours.
+        var sum_sh=vec4f(0.);
+        var sum_ti=vec3f(0.);
+        var sum_y=0.;
+        var sum_y2=0.;
+        var cnt=0.;
+        for(var i=0;i<4;i++) {
+            let o=select(vec2i(0,select(-1,1,i==2)),vec2i(select(-1,1,i==0),0),i<2);
+            let s=clamp(px+o,vec2i(0),extent-1);
+            let nf=textureLoad(raw,s,2,0);
+            let nt=textureLoad(raw,s,1,0);
+            if nf.w<=0. || dot(nf.xyz,face.xyz)<.65 || abs(nt.z-tint.z)>.08*tint.z+.02 {continue;}
+            let ns=textureLoad(raw,s,0,0);
+            sum_sh+=ns;
+            sum_ti+=vec3f(nt.xy,nt.w);
+            sum_y+=ns.w;
+            sum_y2+=ns.w*ns.w;
+            cnt+=1.;
+        }
+        if cnt<=0. {
+            // Relax normal/depth check so a fresh thin edge still gets active GI.
+            for(var i=0;i<4;i++) {
+                let o=select(vec2i(0,select(-1,1,i==2)),vec2i(select(-1,1,i==0),0),i<2);
+                let s=clamp(px+o,vec2i(0),extent-1);
+                let nf=textureLoad(raw,s,2,0);
+                if nf.w<=0. {continue;}
+                let ns=textureLoad(raw,s,0,0);
+                let nt=textureLoad(raw,s,1,0);
+                sum_sh+=ns;
+                sum_ti+=vec3f(nt.xy,nt.w);
+                sum_y+=ns.w;
+                sum_y2+=ns.w*ns.w;
+                cnt+=1.;
+            }
+        }
+        let inv_c=1./max(1.,cnt);
+        let sh=sum_sh*inv_c;
+        let ti=sum_ti*inv_c;
+        let mu=sum_y*inv_c;
+        let sp_var=max(0.,sum_y2*inv_c-mu*mu);
+        textureStore(kept,px,0,sh);
+        textureStore(kept,px,1,vec4f(ti.xy,tint.z,ti.z));
+        textureStore(kept,px,2,vec4f(face.xyz,1.));
+        textureStore(kept,px,3,vec4f(mu,mu*mu+sp_var,sp_var,0.));
+        return;
+    }
+    // Clamp fireflies against surrounding active neighbours (excluding the centre
+    // pixel itself, which would otherwise inflate its own ceiling) and reuse
+    // their spatial variance to seed young or disoccluded pixels.
+    var sum_same=0.;
+    var sq_same=0.;
+    var n_same=0.;
+    var sum_all=0.;
+    var sq_all=0.;
+    var n_all=0.;
+    for(var i=0;i<9;i++) {
+        if i==4 {continue;}
+        let s=clamp(px+vec2i(i%3,i/3)-1,vec2i(0),extent-1);
+        let nf=textureLoad(raw,s,2,0);
+        if nf.w<0. {continue;}
+        let ly=textureLoad(raw,s,0,0).w;
+        sum_all+=ly;
+        sq_all+=ly*ly;
+        n_all+=1.;
+        if nf.w>0. && dot(nf.xyz,face.xyz)>.5 {
+            sum_same+=ly;
+            sq_same+=ly*ly;
+            n_same+=1.;
+        }
+    }
+    let use_same=n_same>=2.;
+    let denom=max(1.,select(n_all,n_same,use_same));
+    let n_mean=select(sum_all,sum_same,use_same)/denom;
+    let spatial_var=max(0.,select(sq_all,sq_same,use_same)/denom-n_mean*n_mean);
+    let n_std=sqrt(spatial_var);
+    let ceiling=max(n_mean+3.2*n_std,1.5*n_mean)+.002;
+    let scale=min(1.,ceiling/max(1e-6,shape.w));
+    shape*=scale;
+    let y=shape.w;
+    tint=vec4f(tint.xy*scale,tint.zw);
     var fresh_n=1.;
     if total>.02 {
         old_shape/=total; old_tint/=total; old_spread/=total; age/=total;
@@ -137,13 +195,11 @@ const LONGEST=36.;
 @group(0) @binding(1) var rough:texture_2d_array<f32>;
 @group(0) @binding(2) var smoothed:texture_storage_2d_array<rgba16float,write>;
 
-fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
-    // View-space position up to a common rotation is enough for a plane test.
-    let ndc=(vec2f(px)+.25)/vec2f(extent)*vec2f(2.,-2.)+vec2f(-1.,1.);
+// World ray per unit view-Z: since inv = vp^-1, far = inv*(ndc,1,1) has
+// ahead = 1/far.w, so ray/ahead = far.xyz - eye*far.w is affine in pixel coords.
+fn ray_unit(ndc:vec2f)->vec3f {
     let far=f.inv*vec4f(ndc,1.,1.);
-    let ray=far.xyz/far.w-f.eye_time.xyz;
-    let ahead=(f.vp*vec4f(f.eye_time.xyz+ray,1.)).w;
-    return ray*(z/max(1e-4,ahead));
+    return far.xyz-f.eye_time.xyz*far.w;
 }
 @compute @workgroup_size(8,8) fn smooth_light(@builtin(global_invocation_id) id:vec3u) {
     let extent=vec2i(textureDimensions(rough));
@@ -160,7 +216,13 @@ fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
         textureStore(smoothed,px,3,spread);
         return;
     }
-    let p=place(px,tint.z,extent);
+    let ext_f=vec2f(extent);
+    let ndc=(vec2f(px)+.25)/ext_f*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let dir_c=ray_unit(ndc);
+    let p=dir_c*tint.z;
+    let step_ndc=vec2f(2.,-2.)*(f32(REACH)/ext_f);
+    let d_dir_x=(f.inv[0].xyz-f.eye_time.xyz*f.inv[0].w)*step_ndc.x;
+    let d_dir_y=(f.inv[1].xyz-f.eye_time.xyz*f.inv[1].w)*step_ndc.y;
     // Smooth the local variance estimate so edge-stopping weights do not boil.
     let last=extent-1;
     let v_smooth=.40*spread.z+.15*(
@@ -173,6 +235,8 @@ fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
     let young=1.-smoothstep(1.,5.,face.w);
     let doubt=1.+10./(face.w*face.w);
     let slack=2.4*sqrt(max(0.,v_smooth)*doubt)+(.02+.06*young)*shape.w+.001;
+    let inv_gap=1./(.006*tint.z+.002);
+    let inv_slack=1./slack;
     let c_w=mix(.14,.055,young);
     var sum=shape*c_w;
     var hue=vec3f(tint.xy,tint.w)*c_w;
@@ -185,12 +249,18 @@ fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
         if any(s<vec2i(0)) || any(s>=extent) {continue;}
         let there=textureLoad(rough,s,2,0);
         if there.w<=0. {continue;}
+        let ndn=dot(there.xyz,face.xyz);
+        if ndn<=.55 {continue;}
         let colour=textureLoad(rough,s,1,0);
         let light=textureLoad(rough,s,0,0);
-        let gap=abs(dot(place(s,colour.z,extent)-p,face.xyz));
-        let level=pow(saturate(dot(there.xyz,face.xyz)),24.);
+        let ps=(dir_c+f32(o.x)*d_dir_x+f32(o.y)*d_dir_y)*colour.z;
+        let gap=abs(dot(ps-p,face.xyz));
+        let n2=ndn*ndn;
+        let n4=n2*n2;
+        let n8=n4*n4;
+        let level=n8*n8*n8;
         let kernel=select(.0751,.1238,o.x==0 || o.y==0);
-        let w=kernel*level*exp(-gap/(.006*tint.z+.002)-abs(light.w-shape.w)/slack);
+        let w=kernel*level*exp(-gap*inv_gap-abs(light.w-shape.w)*inv_slack);
         sum+=light*w;
         hue+=vec3f(colour.xy,colour.w)*w;
         noise+=textureLoad(rough,s,3,0).z*w*w;

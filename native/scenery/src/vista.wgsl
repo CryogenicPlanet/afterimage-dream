@@ -455,7 +455,7 @@ fn bridge_light(v:Varying,albedo:vec3f,n:vec3f,pixel:f32)->vec3f {
     let film=smoothstep(.30,.72,wet*.5+.5*fibres(p*vec2f(1.3,.8)+4.));
     let relief=normalize(n+(vec3f(wet,.5,fibres(p*7.7))-.5)*.05*(1.-film)*(1.-smoothstep(.04,.18,pixel)));
     let edge=pow(1.-saturate(dot(eye,relief)),5.);
-    let glints=lamp_glints(v,relief,eye,mix(.13,.02,film),.03)*(.35+.65*film)*select(1.,1.-f.air.x,f.air.x>0.);
+    let lamps=street_lamps(v,relief,eye,mix(.13,.02,film),.03,true);
     var sun_glint=vec3f(0.);
     if f.air.x>0. {
         let hv=eye+f.moon.xyz;
@@ -463,8 +463,8 @@ fn bridge_light(v:Varying,albedo:vec3f,n:vec3f,pixel:f32)->vec3f {
         let spec=pow(saturate(dot(relief,half_v)),mix(28.,180.,film));
         sun_glint=key_colour()*spec*film*sunlit(v.p,n)*.45*f.air.x;
     }
-    return albedo*town_light(lantern_field(v)*1.8,relief,up,sunlit(v.p,n),1.)*(1.-.35*film)
-        +glints+sun_glint+roof_sky(reflect(-eye,relief),up)*(.03+.8*edge)*(.3+.7*film);
+    return albedo*town_light(lamps.field*1.8,relief,up,sunlit(v.p,n),1.)*(1.-.35*film)
+        +lamps.shine*(.35+.65*film)*(1.-f.air.x)+sun_glint+roof_sky(reflect(-eye,relief),up)*(.03+.8*edge)*(.3+.7*film);
 }
 
 fn redwood(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
@@ -518,7 +518,17 @@ fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let air=air_light(ray);
     let far=lit*through+air*f.sky_tint.rgb*(1.-through);
     let mist_key=select(mix(.10,.36,f.air.x),mix(.10,.14,f.air.x),f.air.x>0.);
-    let misty=mix(far,(air*mix(1.35,.72,f.air.x)+key_colour()*mist_key)*f.sky_tint.rgb,1.-exp(-sheet));
+    var misty=mix(far,(air*mix(1.35,.72,f.air.x)+key_colour()*mist_key)*f.sky_tint.rgb,1.-exp(-sheet));
+    // The mist over the streets holds the light of the lamps and signs below.
+    let town=f.foothills.z*(1.-f.air.x)*smoothstep(38.,95.,d)*(1.-smoothstep(.001,.012,abs(f.bend.z)));
+    if town>0. {
+        let level=max(.05,length(ray.xz));
+        let at=f.eye_time.xyz+ray*min(d,62./level);
+        let low=exp(-max(0.,at.y-f.channel.z-3.)/7.)*smoothstep(24.,46.,length(at.xz));
+        let drift=fibres(at.xz*.055+f.eye_time.w*vec2f(.011,.004));
+        // Little of it on the mountains, because the sky beside them has none.
+        misty+=gas_hue()*haze*town*low*(.35+1.3*drift)*mix(.34,.07,smoothstep(130.,320.,d));
+    }
     return weather_valley_air(misty,delta,d);
 }
 // The air between the eye and anything in the valley. The rim of the mesh lies
@@ -956,6 +966,9 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
                 let scatter=(.18+.67*through)*(.28+.72*edge)*(.29+.71*tips)+.096*(1.-sun)*tips;
                 lit=evening(albedo,n)*(.64+.42*tips+.34*detail)
                     +albedo*vec3f(1.46,1.,.58)*scatter;
+                // The street lamps shine up into a crown and through its leaves.
+                let field=lantern_field(v);
+                lit+=albedo*lamp_hue*(max(0.,dot(n,field))+.40*length(field))*(.5+.8*detail)*7.4;
             }
         }
         case 60u: {

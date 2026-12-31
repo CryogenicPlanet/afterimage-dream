@@ -352,13 +352,16 @@ fn overlap(a: Solid, b: Solid) -> bool {
         .all()
 }
 
+/// As close as a wall lets the player come. See Routes::player.
+const BODY: f32 = 0.22;
+
 impl Game {
     fn chair_occupied(&self, b: Solid) -> bool {
-        b.hits(self.camera.p, self.feet, 0.23)
+        b.hits(self.camera.p, self.feet, BODY)
             || self
                 .excursion
                 .as_ref()
-                .is_some_and(|trip| trip.on_mezzanine() && b.hits(self.viewpoint().p, 0., 0.23))
+                .is_some_and(|trip| trip.on_mezzanine() && b.hits(self.viewpoint().p, 0., BODY))
             || self
                 .people
                 .iter()
@@ -567,7 +570,12 @@ impl Game {
         })
     }
 
-    pub(crate) fn scatter_chairs(&mut self, push: crate::flight::Push) -> Option<&'static str> {
+    /// `live` is a push from a body, which an undo of some edit must not undo.
+    pub(crate) fn scatter_chairs(
+        &mut self,
+        push: crate::flight::Push,
+        live: bool,
+    ) -> Option<&'static str> {
         let mut tipped = false;
         let mut reserved = Vec::new();
         for i in 0..self.hotel.chairs.all.len() {
@@ -598,7 +606,7 @@ impl Game {
             if power == 0. {
                 continue;
             }
-            if let Some(did_tip) = self.nudge_chair(c, push, power, &mut reserved, false) {
+            if let Some(did_tip) = self.nudge_chair(c, push, power, &mut reserved, live) {
                 tipped |= did_tip;
             }
         }

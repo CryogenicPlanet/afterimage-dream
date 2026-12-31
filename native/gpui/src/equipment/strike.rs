@@ -557,7 +557,7 @@ impl Game {
         best.map(|(i, _)| i)
     }
 
-    fn strike_setting(
+    pub(crate) fn strike_setting(
         &mut self,
         table_idx: usize,
         index: usize,

@@ -23,6 +23,8 @@ use std::{
 };
 
 mod body;
+mod bump;
+mod faces;
 mod optics;
 mod poses;
 pub(crate) mod regard;
@@ -937,6 +939,10 @@ impl Game {
         } else {
             0.
         };
+        let lost = before + delta - self.camera.p;
+        if passages == self.crossings && lost.length() > 0.35 * delta.length() {
+            self.bump(lost);
+        }
         let ground = self.nav.step_floor(self.camera.p, foot);
         if self.feet < ground {
             self.feet = ground.min(self.headroom(self.camera.p).max(0.));
@@ -1269,7 +1275,7 @@ impl Game {
             if self.r.outcome != 0 {
                 return;
             }
-            let observing = self.unrest.looks(i, now);
+            let observing = self.unrest.looks(i, now) && !self.rapt(i);
             if !observing && !self.party.is_waiter(i) && !self.party.is_seated_or_claiming(i) {
                 self.choose(i);
             }
@@ -1292,6 +1298,9 @@ impl Game {
             }
             let before = self.people[i].pos;
             let mut facing = self.people[i].yaw;
+            let telling = self.people[i].speaking > now
+                && self.camera.p.distance(before) < 3.5
+                && !self.rapt(i);
             let mark = self.director.mark(i);
             let active = self.director.live() && mark.is_some();
             let paired = active && mark.unwrap().action == Gesture::Duet;
@@ -1393,10 +1402,7 @@ impl Game {
             } else if let Some(h) = self.people[i].hunter.as_ref().filter(|h| h.swing.is_some()) {
                 let yaw = bearing(h.direction);
                 self.people[i].turn(yaw, 12.);
-            } else if chat
-                || watching
-                || (self.people[i].speaking > now && self.camera.p.distance(before) < 3.5)
-            {
+            } else if chat || watching || telling {
                 self.people[i].turn(bearing(self.camera.p - before), 10.);
             } else if self.people[i].solo {
                 self.people[i].yaw += DT * 0.7;
@@ -1442,11 +1448,7 @@ impl Game {
                 Some(xz(partner, if i == 0 { 1.733 } else { 1.589 }))
             } else if snagged {
                 Some(xz(before + heading(self.people[i].yaw + 0.38) * 0.45, 0.12))
-            } else if !walking
-                && (chat
-                    || (self.people[i].speaking > now && self.camera.p.distance(before) < 3.5)
-                    || watching)
-            {
+            } else if !walking && (chat || telling || watching) {
                 Some(xz(self.camera.p, self.camera.eye))
             } else if regard.is_some() {
                 regard
@@ -1516,6 +1518,7 @@ impl Game {
                             resting.is_some_and(|(at, _)| stance::speaks(before, at, now))
                         }));
             a.gait += (move_weight - a.gait) * (DT * 13.);
+            a.pump_arms(i);
             a.social += ((social as i32) as f32 - a.social) * (DT * 4.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
             a.dance += ((a.solo && !walking) as i32 as f32 - a.dance) * (DT * 9.);
@@ -1648,6 +1651,7 @@ impl Game {
         self.step_party();
         self.move_people();
         self.step_reactions();
+        self.step_faces();
         self.step_liquid();
         self.step_guest_prints();
         if !self.people[0].frozen() {

@@ -20,17 +20,17 @@ fn opened(e:vec2f)->vec3f {
     return normalize(n);
 }
 struct Found { distance:f32, normal:vec3f, colour:vec3f, glow:f32 }
-fn look(start:vec3f,toward:vec3f,near:f32,far:f32)->Found {
+// `wearer` holds the mask of whoever wears the cloth the ray leaves.
+fn look(start:vec3f,toward:vec3f,near:f32,far:f32,wearer:u32)->Found {
     var q:ray_query;
     rayQueryInitialize(&q,still,RayDesc(0u,0xffu,.002,far,start,toward));
     while rayQueryProceed(&q) {}
     var hit=rayQueryGetCommittedIntersection(&q);
     var first=0u;
     let reach=select(far,hit.t,hit.kind!=RAY_QUERY_INTERSECTION_NONE);
-    var r:ray_query;
-    rayQueryInitialize(&r,live,RayDesc(RAY_FLAG_CULL_BACK_FACING,0xffu,min(near,.5*reach),reach,start,toward));
-    while rayQueryProceed(&r) {}
-    let nearer=rayQueryGetCommittedIntersection(&r);
+    rayQueryInitialize(&q,live,RayDesc(RAY_FLAG_CULL_BACK_FACING,0xffu&~wearer,min(near,.5*reach),reach,start,toward));
+    while rayQueryProceed(&q) {}
+    let nearer=rayQueryGetCommittedIntersection(&q);
     if nearer.kind!=RAY_QUERY_INTERSECTION_NONE {hit=nearer; first=LIVE_BODIES;}
     if hit.kind==RAY_QUERY_INTERSECTION_NONE {return Found(-1.,vec3f(0.),vec3f(0.),0.);}
     let body=bodies[first+hit.instance_custom_data];
@@ -56,8 +56,8 @@ fn known(p:vec3f,n:vec3f)->vec3f {
     let facing=mix(.53,saturate(dot(n,normalize(beam+vec3f(0.,.012,0.)))),steady);
     let wide=clamp(uvw,1.02/size,1.-1.02/size);
     let back=textureSampleLevel(bounce,tiles,wide,1.).rgb;
-    let day=textureSampleLevel(direct,tiles,wide,1.).rgb;
     if f.air.x>0. {
+        let day=textureSampleLevel(direct,tiles,wide,1.).rgb;
         let daylight=f.air.x;
         let in_hall=(f.scene.x==0. && p.z<8.9 && abs(p.x)<10.8) || f.scene.x==1.;
         let lamp_keep=select(1.,1.-.97*smoothstep(.42,.95,daylight),in_hall);
@@ -66,8 +66,7 @@ fn known(p:vec3f,n:vec3f)->vec3f {
         return f.weather.x*lamp_keep*(near*(.08+.86*facing)+4.6*back*back)+daylight*sun_bounce+hall_sky_fill
             +vec3f(.019,.017,.024);
     }
-    return f.weather.x*(near*(.08+.86*facing)+4.6*back*back)+3.8*f.air.x*day*day
-        +vec3f(.019,.017,.024);
+    return f.weather.x*(near*(.08+.86*facing)+4.6*back*back)+vec3f(.019,.017,.024);
 }
 fn dusk(d:vec3f)->vec3f {
     let up=smoothstep(-.06,.62,d.y);

@@ -42,6 +42,7 @@ impl Poses {
             b.gait = mix(a.gait, b.gait);
             b.speed = mix(a.speed, b.speed);
             b.push = mix(a.push, b.push);
+            b.pump = mix(a.pump, b.pump);
             b.pivot.mix(&a.pivot, fraction);
             b.seated = mix(a.seated, b.seated);
             b.social = mix(a.social, b.social);

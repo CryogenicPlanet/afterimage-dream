@@ -6,7 +6,7 @@ use crate::{
     geometry::Instance,
     wardrobe::{BONES, PALETTE, SkinVertex},
 };
-use dream_scenery::vista::Bend;
+use dream_scenery::{Flora, vista::Bend};
 use glam::{Mat4, Vec2, Vec3, Vec4, Vec4Swizzles};
 use std::{collections::BTreeMap, ops::Range};
 
@@ -783,6 +783,15 @@ impl Groups {
             key,
             Shape::Recipe("chandelier" | "sconce" | "candelabra", ..)
         );
+        // A petal on the floor may lift to waist height. See `adrift` in flora.wgsl.
+        let lifts = matches!(key, Shape::Flora(Flora::Fallen(_) | Flora::Shade));
+        let room_for = |mut b: Bounds| {
+            if lifts {
+                b.center.y += 0.5;
+                b.extent += Vec3::new(0.12, 0.5, 0.12);
+            }
+            b
+        };
         for chunk in rows.chunks(group) {
             let end = base + chunk.len() as u32;
             let emissive =
@@ -822,7 +831,8 @@ impl Groups {
                 let placed = |piece: &Bounds| {
                     Bounds::enclosing(chunk.iter().map(|i| piece.transformed(i.transform)))
                 };
-                let coarse = coarse(Some(Bounds::enclosing(pieces.local.iter().map(placed))));
+                let whole = Bounds::enclosing(pieces.local.iter().map(placed));
+                let coarse = coarse(Some(room_for(whole)));
                 for (j, piece) in pieces.local.iter().enumerate() {
                     let a = j as u32 * stride;
                     let mut mid_extent = 0_f32;
@@ -835,6 +845,7 @@ impl Groups {
                         mid_extent = mid_extent.max(mid_axis(raw));
                         piece.transformed(m)
                     }));
+                    let bounds = room_for(bounds);
                     self.spans.push(Span {
                         indices: a..(a + stride).min(n),
                         rows: base..end,

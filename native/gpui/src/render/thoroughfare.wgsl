@@ -30,22 +30,6 @@ fn street_sparkle(view:vec3f,n:vec3f,d:vec3f)->f32{
     return pow(x,91.)*.25+pow(x,630.)*1.44;
 }
 
-fn boulevard_pool(v:Varying,n:vec3f,base:vec3f,polish:f32)->vec3f{
-    let view=normalize(f.eye_time.xyz-v.p);
-    var bounce=vec3f(0.);
-    for(var i=0u;i<16u;i++) {
-        let lamp=f.boulevard[i];
-        if lamp.w<=0. {break;}
-        let d=bendPoint(lamp.xyz)-v.p;
-        let r2=dot(d,d);
-        if r2>149. {continue;}
-        let pool=19./(3.5+r2)*(.47+.53*smoothstep(.16,.54,length(d.xz)))*(1.-smoothstep(93.,149.,r2));
-        let glint=street_sparkle(view,n,d);
-        bounce+=pool*(base*pool*.72+glint*polish*1.34);
-    }
-    return gaslight()*bounce;
-}
-
 // A short contact penumbra and reflected headlights, locked to the chassis.
 fn passing(v:Varying, n:vec3f, light:vec3f, base:vec3f,polish:f32)->vec3f {
     var shadow=0.;
@@ -83,7 +67,6 @@ fn passing(v:Varying, n:vec3f, light:vec3f, base:vec3f,polish:f32)->vec3f {
 fn street_trim(v:Varying,n:vec3f,base:vec3f,pixel:f32,style:u32)->vec3f{
     let view=normalize(f.eye_time.xyz-v.p);
     let noise=fibres(v.intrinsic.xz*36.);
-    var light=vec3f(0.);
     if style==85u {
         let stripe=(v.local.x+.5)*7.;
         let edge=abs(fract(stripe)-.5);
@@ -99,121 +82,37 @@ fn street_trim(v:Varying,n:vec3f,base:vec3f,pixel:f32,style:u32)->vec3f{
         let shine=vec3f(.38,.24,.15)*(1.-f.air.x);
         return fabric*(shine+sun*f.air.x)+braid*cream*.34+boulevard_glint(v,n,base)*.41;
     }
-    if style==83u {
-        let rail=1.-smoothstep(.36,.5,abs(v.local.x));
-        let sky=mix(vec3f(.21,.23,.36),vec3f(.54,.66,.76),f.air.x);
-        let rim=pow(1.-saturate(dot(n,view)),2.);
-        let steel=base*(.18+.33*noise+.59*rim)*(.46+.46*rail);
-        light=steel*sky*(.49+.51*n.y)+boulevard_pool(v,n,steel,.85);
-        return passing(v,n,light,steel,.86)+sky*rail*.074*saturate(n.y);
-    }
+    let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
+    let rail=style==83u;
+    // Trains keep the rail heads bright. The kerb is worn granite.
     let side=max(abs(v.local.x),abs(v.local.z));
     let lip=smoothstep(.43,.5,side)*smoothstep(.38,.47,v.local.y);
-    let edge=1.-smoothstep(.3,.49,abs(v.local.z));
-    let stone=base*(.59+.33*edge+.26*noise+.49*lip);
-    light=evening(stone,n)+stone*f.air.x*.85;
-    return light+boulevard_pool(v,n,stone,.055);
+    let head=1.-smoothstep(.36,.5,abs(v.local.x));
+    let stone=vec3f(.30,.285,.265)*(.55+.42*fibres(v.intrinsic.xz*5.)+.5*(noise-.5)+.35*lip);
+    let albedo=select(stone,vec3f(.055,.050,.050)*(.6+.8*noise),rail);
+    let lamps=street_lamps(v,n,view,select(.20,.09,rail),select(.03,.62*head,rail),true);
+    var lit=albedo*town_light(lamps.field*1.8,n,up,sunlit(v.p,n),1.)+lamps.shine*select(.5,1.,rail);
+    lit+=roof_sky(reflect(-view,n),up)*select(.03,.45*head,rail)*saturate(dot(n,up));
+    return outdoor_air(v,passing(v,n,lit*mix(vec3f(1.),f.sky_tint.rgb,.73),albedo,select(.2,.9,rail)));
 }
 
+// The road a dream lays through the town is paved like the quay, turned to
+// run along the street and with its kerb and pavement on both sides.
 fn street_material(v:Varying,n:vec3f,pixel:f32)->vec3f{
-    var p=vec2f(0.);
-    var curb=0.;
-    var gauge=0.;
+    var along=vec2f(0.);
     var nearest=-100.;
     for(var i=0u;i<8u;i++){
         let s=f.streets[i];
         if s.end<=0. {break;}
         let d=v.intrinsic.xz-s.center;
-        let q=vec2f(dot(d,vec2f(s.along.y,-s.along.x)),dot(d,s.along));
-        let clear=s.curb-abs(q.x);
-        if abs(q.y)<=s.end && clear> -s.walk && clear>nearest {
+        let clear=s.curb-abs(dot(d,vec2f(s.along.y,-s.along.x)));
+        if abs(dot(d,s.along))<=s.end && clear> -s.walk && clear>nearest {
             nearest=clear;
-            p=q;
-            curb=s.curb;
-            gauge=s.gauge;
+            along=s.along;
         }
     }
-    if curb==0. {return vec3f(-1.);}
-    let aa=clamp(pixel*.38,.001,.035);
-    let fine=1.-smoothstep(.029,.139,pixel);
-    let stone=fibres(p*1.23);
-    let grit=fibres(p*31.3);
-    let mottled=fibres(p*vec2f(6.41,9.73));
-    var base=mix(vec3f(.083,.091,.117),vec3f(.249,.19,.155),stone);
-    var size=vec2f(.241,.146);
-    var chart=p;
-    var coating=.83;
-    if nearest<0. {
-        // Limestone flags with a narrow basalt border and brass inlay.
-        base=mix(vec3f(.234,.207,.199),vec3f(.517,.418,.306),stone);
-        size=vec2f(.714,.431);
-        chart=vec2f(p.y,nearest+.18);
-        let edge=abs(nearest+1.47);
-        base=mix(base,vec3f(.047,.048,.072),1.-smoothstep(.073,.081+aa,edge));
-        base+=vec3f(.52,.32,.122)*(1.-smoothstep(.008,.015+aa,abs(edge-.052)));
-        coating=.52;
-    }else if nearest<.32 {
-        // Wet basalt channel with flanged iron grates and paired slots.
-        size=vec2f(.48,.32);
-        chart=vec2f(p.y,nearest);
-        let slat=vec2f(abs(fract(p.y/6.72)-.5)*6.72,abs(nearest-.16));
-        let iron=max(slat.x-.31,slat.y-.135);
-        let grate=1.-smoothstep(-aa,aa,iron);
-        let border=1.-smoothstep(.006,.012+aa,abs(iron+.026));
-        let hole=max(abs(fract(p.y/.056)-.5)*.056-.015,abs(slat.y-.059)-.039);
-        let slot=(1.-smoothstep(-aa,aa,hole))*step(slat.x,.257);
-        base=vec3f(.043,.046,.057)+grate*vec3f(.14,.093,.057)*(.61+1.43*border-.55*slot);
-        coating=1.1-grate*slot;
-    }else{
-        let edge=1.-smoothstep(.012,.024+aa,abs(nearest-.35));
-        base=mix(base,vec3f(.519,.349,.175),edge*.81);
-        let wear=abs(abs(p.x)-select(curb*.42,gauge,gauge>0.));
-        base*=.65+.35*smoothstep(.01,.37,wear);
-        if gauge>0. {
-            let inset=1.-smoothstep(.09,.17+aa,wear/gauge);
-            base*=1.-.82*inset;
-            coating*=1.-.71*inset;
-        }
-    }
-    // Stagger the bond, radius the arrises and vary each stone's cant.
-    var cell=chart/size;
-    cell.x+=floor(cell.y)*.5;
-    let id=floor(cell);
-    let clinker=grain(id);
-    let q=(fract(cell)-.5)*size;
-    let rim=abs(q)-size*.5+.023;
-    let joint=.023-min(max(rim.x,rim.y),0.)-length(max(vec2f(0.),rim));
-    let coverage=smoothstep(.003-aa,.011+aa,joint);
-    let bevel=coverage*(1.-smoothstep(.011,.024+aa,joint));
-    let bond=mix(.89,.28+.72*coverage+.34*bevel,fine);
-    base*=bond*(1.+(.53*(clinker-.5)+.31*(mottled-.5)+.22*(grit-.5))*fine);
-    base*=.6+.4*smoothstep(.0,.14,abs(nearest));
-    var rime=driftCover(v.p,pixel,1.-bond,f.weather.y);
-    let tread=trodden(v.intrinsic,pixel);
-    let soaked=wet_print(tread,v.intrinsic,pixel);
-    let dented=dent(tread,.012,pixel);
-    let left=rime.x*unfilled(tread);
-    rime.x-=.58*dented.floor*left;
-    base*=1.-.38*soaked;
-    base=mix(base,vec3f(.47,.56,.72)*(.56+.75*rime.z),rime.x*.72)+vec3f(.22,.61,1.12)*rime.y;
-    let slope=vec2f(clinker,grain(id+37.))-.5;
-    let rough=vec2f(grit,mottled)-.5;
-    let tilt=fine*(slope*.048+rough*.068+bevel*q*.49)+dented.slope*(.5*left);
-    let normal=normalize(n+vec3f(tilt.x,0.,tilt.y));
-    let view=normalize(f.eye_time.xyz-v.p);
-    let reflected=reflect(-view,normal);
-    let eye=pow(1.-saturate(dot(view,normal)),2.);
-    let pool=smoothstep(.22,.66,stone*.69+.18*mottled+.13*grit);
-    let wet=coating*max(.15+.86*pool+.54*f.fabric.y,soaked)*(1.-rime.x*.96);
-    let polish=wet*(.30+.70*bond)*(.98+.52*fine*(grit-.5));
-    let sky=mix(vec3f(.095,.124,.217),vec3f(.337,.427,.575),f.air.x);
-    let moon=pow(saturate(dot(reflected,f.moon.xyz)),129.)*saturate(f.moon.w*53.);
-    let visible=sunlit(v.p,n);
-    var light=evening(base,normal)*(.62+.38*visible)*(1.-.53*f.air.x);
-    light+=base*f.air.x*(.15+1.32*visible*saturate(dot(normal,f.moon.xyz)));
-    light*=mix(vec3f(1.),f.sky_tint.rgb,.73)*(1.+.45*clamp(v.uv.y,-1.,0.));
-    light+=gaslight()*max(v.uv.y,0.)*(.17+.38*base);
-    light+=polish*(sky*eye*1.04+vec3f(1.,.71,.42)*moon*.43*visible);
-    light+=boulevard_pool(v,normal,base,polish);
-    return passing(v,normal,light,base,polish);
+    if nearest==-100. {return vec3f(-1.);}
+    let road=setts(v,n,pixel,along,3.19-nearest);
+    let lit=under_sky(v,35u,road.lit,road.albedo,road.normal,n)+wet_daylight(v,road.normal,n,pixel);
+    return outdoor_air(v,passing(v,road.normal,lit,road.albedo,puddled));
 }
