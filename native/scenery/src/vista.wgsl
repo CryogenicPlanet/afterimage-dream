@@ -157,7 +157,10 @@ fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->Land{
     var tone=(.72+.56*detail)*flat;
     var straw=.26*flat;
     let fine=(1.-smoothstep(.012,.055,near))*resolved;
-    let stand=(.66+.44*hummock)*(1.-.5*bare);
+    // A step presses the grass flat, and it is up again within a minute.
+    let tread=trodden(v.intrinsic,pixel);
+    let bent=(1.-smoothstep(-.015,.075,tread.edge))*exp(-tread.age/40.);
+    let stand=(.66+.44*hummock)*(1.-.5*bare)*(1.-.74*bent);
     var litter=.34;
     var gravel_slope=vec2f(0.);
     if fine>0. && path<.99 {
@@ -204,6 +207,8 @@ fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->Land{
         tone+=(.28+1.5*(grass.x+grass.z*.34))*bunches;
         straw+=(grass.y+grass.z*.4)*bunches;
     }
+    // Lying down, it shows its sides to whoever looks along the way it fell.
+    tone*=1.+bent*(.24-.85*dot(gaze,east*tread.toes.x+south*tread.toes.y));
     var green=base*hue*tone;
     green=mix(green,base*vec3f(1.49,1.13,.88)*tone,saturate(straw*(.19+.81*dry)));
     if fine>0. && path<.99 && moss>0. {
@@ -224,11 +229,16 @@ fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->Land{
     }
     // Tufts thin out over the earth instead of ending at a painted edge.
     let open=max(strand,bare*(1.-.75*(blades+bunches)*smoothstep(.7,1.4,tone)));
+    // Falling snow fills a print in. In earth it stays.
+    let dented=dent(tread,.013,pixel);
+    let deep=frost*unfilled(tread);
+    soil*=1.-.42*dented.floor;
     let grass=mix(root,mix(green,soil*(1.-.38*damp*(1.-strand)),open),moss);
-    let ground=mix(grass,vec3f(.54,.52,.68),frost);
+    let ground=mix(grass,vec3f(.54,.52,.68)*(1.-.30*dented.floor*deep),frost)*(1.-soot(v.intrinsic,n));
     // Only displace the visible soil. A horizontal height-field
     // derivative rotates the normal in proportion to its up component.
     slope=(slope+open*moss*gravel_slope)*(1.-.6*frost)*max(0.,vertical);
+    slope-=dented.slope*(.85*deep+.60*open*moss*(1.-frost));
     let normal=normalize(n-(east*slope.x+south*slope.y)*(1.-path));
 
     let earth=evening(mix(ground*1.3,ground,frost),normal);
