@@ -189,12 +189,9 @@ fn stand_spot_candidates(chair_pos: Vec2, table_center: Vec2, side_pref: f32) ->
 }
 
 fn find_stand_spot(nav: &Routes, chair_pos: Vec2, table_center: Vec2, side_pref: f32) -> Option<Vec2> {
-    for q in stand_spot_candidates(chair_pos, table_center, side_pref) {
-        if nav.clear(q) && nav.approach(q, Vec2::ZERO).is_some() {
-            return Some(q);
-        }
-    }
-    None
+    stand_spot_candidates(chair_pos, table_center, side_pref)
+        .into_iter()
+        .find(|&q| nav.clear(q) && nav.approach(q, Vec2::ZERO).is_some())
 }
 
 fn in_mezzanine_stair_zone(p: Vec2) -> bool {

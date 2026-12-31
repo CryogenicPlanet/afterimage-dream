@@ -701,7 +701,7 @@ fn cluster_opaque_triangles(mesh: &mut Mesh) {
     if tris.len() < 12_000 {
         return;
     }
-    let mut tagged: Vec<((u8, i32, i32, i32), [u32; 3])> = Vec::with_capacity(tris.len());
+    let mut tagged = Vec::with_capacity(tris.len());
     for &tri in tris {
         let p0 = Vec3::from_array(mesh.vertices[tri[0] as usize].position);
         let p1 = Vec3::from_array(mesh.vertices[tri[1] as usize].position);
