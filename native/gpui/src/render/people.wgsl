@@ -484,10 +484,13 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,frown:f32,du:vec2f,dv:ve
     }
     if frown*seen>0. {
         // Drawn together, the brows fold the skin between them.
-        let fold=(q.y-.0072-.10*(uv.x-.822))/.0017;
-        let deep=exp(-fold*fold)*smoothstep(.806,.815,uv.x)*(1.-smoothstep(.829,.836,uv.x))*frown*seen;
-        height-=deep*.0005;
-        color*=1.-.27*deep;
+        // No two folds are alike: they wander, and one side runs deeper.
+        let wander=fibres(vec2f(uv.x*170.,uv.y*55.+9.*own))-.5;
+        let fold=(q.y-.0072-.10*(uv.x-.822)-.0018*wander)/(.0021+.0016*smoothstep(.826,.808,uv.x));
+        let deep=exp(-fold*fold)*smoothstep(.803,.819,uv.x)*(1.-smoothstep(.826,.837,uv.x))*frown*seen
+            *(.78+.9*wander)*mix(.62,1.,step(0.,(uv.y-.5)*(own-.5)));
+        height-=deep*.00065;
+        color*=mix(vec3f(1.),vec3f(.93,.88,.87),deep);
     }
     if lips>0. {
         // Lips are creased from top to bottom. Some are painted.

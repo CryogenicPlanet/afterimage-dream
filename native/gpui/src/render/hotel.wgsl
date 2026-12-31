@@ -654,7 +654,11 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
     let facing=select(normal,vec3f(0.,0.,1.),material==21.);
     // Skin sends its opening in place of the finish, which clothPixel restores.
     var finish=cloth.params;
-    if material==20. {finish=vec4f((m*vec4f(open.xyz,0.)).xyz,open.w);}
+    if material==20. {
+        // Its length marks the roots of hair. Two bones at a sharp bend would shorten it.
+        let turned=(m*vec4f(open.xyz,0.)).xyz;
+        finish=vec4f(turned*length(open.xyz)*inverseSqrt(max(1e-8,dot(turned,turned))),open.w);
+    }
     else if material==23. || material==25. || material==29. {finish=tailored(open,actor);}
     var worn=select(0.,f.fabric.x,actor==0u && ids.x==39u);
     // On a face it is how angry it is, or below nothing how frightened.
