@@ -860,7 +860,8 @@ impl Rays {
             at,
             intensity: glam::vec3(2.1, 1.06, 0.48),
             axis: Vec3::ZERO,
-            radius: 4.6,
+            // With the power out nothing else drowns their far light.
+            radius: if dark { 9. } else { 4.6 },
             core: 0.5,
             flame: true,
         });

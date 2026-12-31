@@ -1435,7 +1435,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
                 sheen+=edge_trim.sheen;
                 cavity_shade=edge_trim.shade;
             }else if !CORE_ONLY && (id==40u || id==41u || id==42u || id==44u) {
-                let worn=coach_wear(v,id,base,n,dpdx(v.p),dpdy(v.p),pixel);
+                let worn=coach_wear(v,id,base,n,dp,dq,dlx,dly,pixel);
                 base=worn.pigment;
                 n=worn.n;
                 surface.params.x=worn.rough;
@@ -1912,7 +1912,8 @@ fn dream_paving(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,rain:f32)->Paving {
     let t2=exp(-dot(p-vec2f(3.86,-2.75),p-vec2f(3.86,-2.75))*.65);
     let t3=exp(-dot(p-vec2f(3.81,6.79),p-vec2f(3.81,6.79))*.65);
     let t4=exp(-dot(p-vec2f(-3.76,6.69),p-vec2f(-3.76,6.69))*.65);
-    let line_drip=exp(-pow(abs(p.x-4.42),2.)*3.5)*(1.-smoothstep(1.5,3.3,abs(p.y-.55)));
+    let ld=p.x-4.42;
+    let line_drip=exp(-ld*ld*3.5)*(1.-smoothstep(1.5,3.3,abs(p.y-.55)));
     let wet_zone=saturate(wf+.52*(t1+t2+t3+t4)+.42*line_drip);
     let micro_h=.22*(s.b-.5)+.14*(s.a-.5)-.10*joint;
     let basin=.60*broad.g+.24*fine.g+.16*s.b+micro_h-.52*wet_zone-.08*rain;
@@ -1927,12 +1928,12 @@ fn dream_paving(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,rain:f32)->Paving {
 
 // Weathered rolling stock: riveted painted steel panels, grime streaks below
 // the roof vents, worn door handles and steps, and frosted/misty coach windows.
-fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,pixel:f32)->Coat {
+fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,pixel:f32)->Coat {
     var c=Coat(pigment,face,v.params.x,v.params.y);
     let q=v.local;
     let fade=1.-smoothstep(.003,.022,pixel);
     let at=vec2f(q.z,q.y);
-    let du=dpdx(at); let dv=dpdy(at);
+    let du=dlx.zy; let dv=dly.zy;
     let grime_tex=textureSampleGrad(surfaces,tiles,at*vec2f(.55,1.25),1,du*vec2f(.55,1.25),dv*vec2f(.55,1.25));
     let micro=textureSampleGrad(reliefs,tiles,at*2.8,1,du*2.8,dv*2.8).rgb;
     if id==40u {
@@ -1949,10 +1950,10 @@ fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,pixel:
         let sheet_tone=.95+.10*grain(vec2f(bay_id,step(1.9,q.y)));
         c.pigment*=sheet_tone*(1.-.42*v_seam)+.08*rivet;
         // Vertical rain & soot grime streaks dripping directly below the 4 roof vents.
-        let v0=exp(-pow((q.z+5.94)*1.35,2.));
-        let v1=exp(-pow((q.z+2.104)*1.35,2.));
-        let v2=exp(-pow((q.z-1.18)*1.35,2.));
-        let v3=exp(-pow((q.z-4.31)*1.35,2.));
+        let vz0=(q.z+5.94)*1.35; let v0=exp(-vz0*vz0);
+        let vz1=(q.z+2.104)*1.35; let v1=exp(-vz1*vz1);
+        let vz2=(q.z-1.18)*1.35; let v2=exp(-vz2*vz2);
+        let vz3=(q.z-4.31)*1.35; let v3=exp(-vz3*vz3);
         let under_vent=saturate(v0+v1+v2+v3)*smoothstep(1.15,3.45,q.y)*(1.-smoothstep(3.48,3.62,q.y));
         let streak_n=textureSampleGrad(surfaces,tiles,vec2f(q.z*4.8,q.y*.42),1,du*vec2f(4.8,.42),dv*vec2f(4.8,.42));
         let drip=under_vent*smoothstep(.34,.74,streak_n.g*.65+grime_tex.b*.35);
@@ -1963,7 +1964,8 @@ fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,pixel:
         let skirt=(1.-smoothstep(.58,1.22,q.y))*(.45+.55*grime_tex.b);
         // Rubbed bare steel & chipped lacquer around both boarding doors, handles & steps.
         let door_d=min(abs(q.z-5.59),abs(q.z+7.22));
-        let handle_wear=exp(-pow((door_d-.36)*4.8,2.)-pow((q.y-1.92)*4.2,2.));
+        let hd=(door_d-.36)*4.8; let hy=(q.y-1.92)*4.2;
+        let handle_wear=exp(-hd*hd-hy*hy);
         let step_wear=(1.-smoothstep(.18,.65,door_d))*(1.-smoothstep(.76,1.42,q.y));
         let scuff=saturate(handle_wear*1.3+step_wear*.85)*smoothstep(.36,.68,grime_tex.g+.25*grime_tex.b);
         let grime=saturate(drip*1.12+sill_drop*.68+skirt*.72);

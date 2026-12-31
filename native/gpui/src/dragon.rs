@@ -1,10 +1,8 @@
 //! An obsidian wyvern. The shoulder, ribs and tattered skin follow one wing.
-//! Wing-edge radiance is sampled from the same patch as the membrane.
 use crate::navigation::Solid;
 use crate::{
     data::{bearing, xz},
     geometry::{Batch, Mesh, Paint, Shape, WHITE},
-    stage::LightPoint,
 };
 use glam::{Mat4, Vec2, Vec3, Vec4, vec3};
 use std::f32::consts::{PI, TAU};
@@ -672,31 +670,8 @@ impl Flight {
     }
 }
 
-thread_local! {
-    // Scatter over the span rather than outlining the scallops. Interleave
-    // rubies, gold, green and violet in broken diffraction bands.
-    static SPARKS:Vec<LightPoint>=(0..7120).map(|i|{
-        use crate::geometry::hash;
-        let t=hash(9*i);
-        let k=(i/5)%5;
-        let (p,run,edge)=if i%10<5 {
-            (rib(0,t),3.4*t,true)
-        }else{
-            let v=if i%10<8 {t}else{1.-t*t*0.192};
-            (web(k,hash(9*i+1).powi(2),v),k as f32*0.82+v*2.3,false)
-        };
-        let h=hash(9*i+2);
-        let offset=vec3(h-0.5,hash(9*i+3)-0.5,hash(9*i+4)-0.33)*hash(i*9+5).powi(3)*if edge{0.412}else{0.27};
-        let a=run*3.73+6.7*offset.y;
-        let c=vec3(a.cos(),(a+2.1).cos(),(a+4.2).cos())*0.5+Vec3::splat(0.525);
-        let sparkle=hash(i*9+6).powi(5);
-        let light=if edge {3.78}else{2.64};
-        LightPoint::new(p+offset+Vec3::Z*0.024,c*c*light*(0.32+sparkle*2.12)+Vec3::splat(1.78*sparkle),0.008+h*0.019+sparkle*0.018)
-    }).collect();
-}
-
 impl Flight {
-    pub fn draw(&self, b: &mut Batch, points: &mut Vec<LightPoint>, t: f32) {
+    pub fn draw(&self, b: &mut Batch, t: f32) {
         use Mat4 as M;
         let s = self.size;
         let phase = t * 2.31 + self.p.x * 0.2;
@@ -760,12 +735,6 @@ impl Flight {
                 * M::from_rotation_x(0.11 * phase.cos())
                 * M::from_scale(vec3(side, 1., 1.));
             b.put(Shape::Dragon(Section::Wing), wing, WHITE);
-            SPARKS.with(|sparks| {
-                points.extend(sparks.iter().map(|pt| LightPoint {
-                    pos: (wing * Vec4::from_array(pt.pos)).to_array(),
-                    rgba: [pt.rgba[0], pt.rgba[1], pt.rgba[2], pt.rgba[3] * s],
-                }));
-            });
         }
     }
 }

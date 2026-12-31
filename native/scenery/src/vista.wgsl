@@ -507,7 +507,8 @@ fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let through=exp(-vec3f(.86,1.,1.24)*depth);
     let air=air_light(ray);
     let far=lit*through+air*f.sky_tint.rgb*(1.-through);
-    let misty=mix(far,(air*mix(1.35,.8,f.air.x)+key_colour()*mix(.10,.36,f.air.x))*f.sky_tint.rgb,1.-exp(-sheet));
+    let mist_key=select(mix(.10,.36,f.air.x),mix(.10,.14,f.air.x),f.air.x>0.);
+    let misty=mix(far,(air*mix(1.35,.72,f.air.x)+key_colour()*mist_key)*f.sky_tint.rgb,1.-exp(-sheet));
     return weather_valley_air(misty,delta,d);
 }
 // The air between the eye and anything in the valley. The rim of the mesh lies
@@ -916,7 +917,14 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
             let spec=pow(saturate(dot(r,f.moon.xyz)),mix(120.,12.,v.params.x));
             let metal=v.params.y;
             let glass=vault(r)*mix(vec3f(1.),base,.72*metal);
-            let diffuse=evening(base,n)*(.9+.22*fibres(v.p.xz+v.p.y));
+            // A farmhouse stands in the light of the hills, not of the town.
+            let far=open_country(v);
+            var falling=evening(base,n);
+            if far>0. {
+                let key=key_colour()*country_key()*max(0.,dot(n,f.moon.xyz));
+                falling=mix(falling,base*(country_sky(n,view)+key),far*(1.-f.air.x));
+            }
+            let diffuse=falling*(.9+.22*fibres(v.p.xz+v.p.y));
             lit=diffuse+glass*(.047+.68*metal+.5*sheen)*(1.-.62*v.params.x);
             lit+=vec3f(1.,.8,.64)*spec*(1.-v.params.x)*(1.+metal);
             // Broad horizon and a warm key on polished metals. The sky contains

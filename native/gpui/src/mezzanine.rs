@@ -2,7 +2,7 @@
 //! half an ellipse. Its tread tangent is also the walker's local horizon.
 use crate::{
     game::Person,
-    geometry::{BRONZE, GOLD, Paint, Shape, TIMBER, at, hash},
+    geometry::{BRONZE, GOLD, Paint, Shape, TIMBER, at},
     hotel::Hotel,
     navigation::{Routes, Solid},
     stage::{Camera, Lamp, LightPoint, Visitor},
@@ -364,61 +364,6 @@ fn belt(h: &mut Hotel) {
     }
 }
 
-// Stray drops of dispersed light stay in the high window's shaft and
-// widen into colored patches on both carpets.
-fn glass(h: &mut Hotel) {
-    // A second glimmer picks out the edges of the stair in profile.
-    for i in 0..1820 {
-        let x = if i % 2 == 0 {
-            WIDTH - 0.04
-        } else {
-            -WIDTH + 0.04
-        };
-        let u = hash(i + 812);
-        let c = vec3(0., -2.094, 2.094).map(|a| (0.5 + 0.5 * (a + u * 25.).cos()).powi(2));
-        let y = 0.016 + hash(i + 667) * 0.06;
-        let p = Flight::default()
-            .frame(vec2(x - 0.07 * hash(i + 101) * x.signum(), -RUN * u), y)
-            .w_axis
-            .truncate();
-        h.bulbs
-            .push(LightPoint::new(p, c * (0.16 + hash(i) * 1.58), 0.023));
-    }
-    let phase = vec3(0., -2.094, 2.094);
-    let matrix = reflect();
-    for i in 0..19500 {
-        let u = hash(i * 13);
-        let n = hash(i * 13 + 1) + hash(i * 13 + 2) - 1.;
-        let r = hash(i * 13 + 3);
-        let k = hash(i * 13 + 4);
-        let (p, color, strength, size) = if i < 8200 {
-            let z = 16. * u - 7.6;
-            let x = (if i % 2 == 0 { 0. } else { 5.71 }) - z * 0.62 + n * 1.44;
-            let t = x + 0.62 * z;
-            let p = vec3(x, 0.041 + 0.065 * r.powi(6), z);
-            (p, t * 2.06, 0.2 + 2.3 * k.powi(6), 0.015 + 0.024 * k)
-        } else {
-            let p = vec3(
-                8.95 - u * 5.3 - r * 1.95,
-                1.07 + u * 4.51 + n * 1.83,
-                -0.82 + r * 1.44 + n * 0.72,
-            );
-            (
-                p,
-                n * 3.01 + u * 4.3 + 0.33 * r,
-                0.074 + 0.67 * k.powi(6),
-                0.014 + 0.023 * k,
-            )
-        };
-        let c = (phase + Vec3::splat(color)).map(|a| 0.5 + 0.5 * a.cos());
-        let pos = if i % 3 == 0 {
-            matrix.transform_point3(p)
-        } else {
-            p
-        };
-        h.bulbs.push(LightPoint::new(pos, c * c * strength, size));
-    }
-}
 pub fn build(h: &mut Hotel) {
     h.mirror_chairs();
     h.mirror_service();
@@ -456,7 +401,6 @@ pub fn build(h: &mut Hotel) {
     }
     belt(h);
     ribbon(h);
-    glass(h);
     for z in [-5.8, 1.5, 7.4] {
         for side in [-1., 1.] {
             let p = vec3(side * 3.35, 1.85, z);
