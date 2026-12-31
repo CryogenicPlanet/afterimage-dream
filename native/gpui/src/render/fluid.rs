@@ -8,11 +8,11 @@ use super::{
 use crate::{
     game::DT,
     geometry::hash,
-    liquid::{BODIES, FLAMES, Form, Liquid, SLABS, SOAKS, SPRINGS},
+    liquid::{BODIES, FLAMES, Form, GATHERED, Liquid, SLABS, SOAKS, SPRINGS},
     wardrobe::{PALETTE, Part, SkinVertex, Wardrobe, model_id},
 };
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
-use glam::{Mat4, Vec3, Vec4, vec3};
+use glam::{Mat4, Vec3, Vec3Swizzles, Vec4, vec3};
 use rayon::prelude::*;
 
 /// Drops at each quality tier.
@@ -44,6 +44,7 @@ struct Sim {
     lift: [Vec4; GLOBES],
     source: [Vec4; SPRINGS],
     lamp: Vec4,
+    feet: Vec4,
     count: [u32; 4],
     capsules: [Capsule; 16],
     slabs: [[Vec4; 2]; SLABS],
@@ -657,6 +658,11 @@ impl Fluid {
             }
             let cell = 0.02_f32;
             sim.lamp = l.lamp.extend(self.figure.spacing.powi(3) / (cell * cell));
+            if matches!(beat.form, Form::Figure(_)) {
+                let spread = 1. - (-(beat.since - 3.).max(0.) * 0.22).exp();
+                let p = beat.motion.pos - l.site.xz();
+                sim.feet = Vec4::new(p.x, p.y, 0.42 + 0.80 * spread, 0.0011 * spread.min(0.8));
+            }
             sim.count = [
                 self.drops,
                 capsules as u32,
@@ -710,6 +716,14 @@ impl Fluid {
             let y = 2.08 + 0.36 * (i * 1.9).sin() + 0.06 * (age * 0.8 + i).sin();
             vec3(far * a.cos(), y, far * a.sin()).extend((share * volume / 4.19).cbrt())
         })
+    }
+
+    /// Her pose, once enough of her has gathered to stand in the light.
+    pub(super) fn stands(&self, l: &Liquid) -> Option<[Mat4; PALETTE]> {
+        let now = l.beat(l.tick)?;
+        let whole = matches!(now.form, Form::Figure(_)) && now.since > GATHERED * 0.7;
+        let up = Mat4::from_translation(l.site);
+        whole.then(|| self.palette[1].map(|m| up * m))
     }
 
     /// Match the picture, which shows people between their last two steps.
@@ -851,6 +865,8 @@ struct Screen {
     far_input: gpu::BindGroup,
     only_z: gpu::BindGroup,
     water: gpu::BindGroup,
+    film: gpu::TextureView,
+    laid: gpu::BindGroup,
 }
 
 enum Blend {
@@ -883,6 +899,7 @@ struct Draw {
     body: gpu::RenderPipeline,
     level: [gpu::RenderPipeline; 3],
     water: gpu::RenderPipeline,
+    lay: gpu::RenderPipeline,
     screen: Option<Screen>,
 }
 
@@ -1081,7 +1098,7 @@ impl Draw {
             })
         };
         use Blend::{Add, None as Opaque};
-        use gpu::CompareFunction::{Greater, Less, LessEqual};
+        use gpu::CompareFunction::{Always, Greater, Less, LessEqual};
         let hdr = pipeline::HDR;
         let w = Some(&world_layout);
         let m = Some(&maps);
@@ -1183,7 +1200,15 @@ impl Draw {
                     Opaque,
                 ),
             ],
-            water: build("whole", "water", &[w, m], &[hdr], Some(LessEqual), Opaque),
+            water: build("whole", "water", &[w, m], &[hdr], None, Opaque),
+            lay: build(
+                "whole",
+                "lay",
+                &[w, m, Some(&one)],
+                &[hdr],
+                Some(Always),
+                Blend::Over,
+            ),
             ground: build(
                 "rug",
                 "ground",
@@ -1273,6 +1298,7 @@ impl Draw {
         let far = make(2, ZSURFACE);
         let far_spare = make(2, ZSURFACE);
         let body = make(2, pipeline::HDR);
+        let film = make(1, pipeline::HDR);
         let maps = |scene: &_, scene_z: &_, near: &_, skin: &_, far: &_, body: &_| {
             pipeline::group(
                 d,
@@ -1311,6 +1337,8 @@ impl Draw {
                 &far,
                 &body,
             ),
+            laid: one(&film),
+            film,
             zbuffer: make(1, pipeline::DEPTH),
             far_buffer: make(2, pipeline::DEPTH),
             scene,
@@ -1479,16 +1507,29 @@ impl Draw {
             r.set_bind_group(2, from, &[]);
             r.draw(0..3, 0..1);
         }
+        {
+            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("Water"),
+                timestamp_writes: times.render("water"),
+                color_attachments: &[to(&s.film, Some(0.))],
+                ..Default::default()
+            });
+            r.set_pipeline(&self.water);
+            r.set_bind_group(0, world, &[]);
+            r.set_bind_group(1, &s.water, &[]);
+            r.draw(0..3, 0..1);
+        }
         let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
-            label: Some("Water"),
-            timestamp_writes: times.render("water"),
+            label: Some("Water over the room"),
+            timestamp_writes: times.render("water_lay"),
             color_attachments: &[to(hdr, None)],
             depth_stencil_attachment: z(depth, gpu::LoadOp::Load, gpu::StoreOp::Store),
             ..Default::default()
         });
-        r.set_pipeline(&self.water);
+        r.set_pipeline(&self.lay);
         r.set_bind_group(0, world, &[]);
         r.set_bind_group(1, &s.water, &[]);
+        r.set_bind_group(2, &s.laid, &[]);
         r.draw(0..3, 0..1);
     }
 }

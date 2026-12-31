@@ -13,6 +13,7 @@ struct Sim {
     lift:array<vec4f,5>,     // floating bodies: centre, radius
     source:array<vec4f,6>,   // springs: centre, radius
     lamp:vec4f,      // where the light comes from, metres of water per drop on one floor cell
+    feet:vec4f,      // where she stands on the floor, how far she has seeped, how wet
     count:vec4u,     // particles, capsules, slabs, springs
     capsules:array<Capsule,16>,
     slabs:array<Slab,32>,
@@ -274,8 +275,20 @@ fn drip(at:vec2f,share:u32) {
     let more=min(fallen,.012)-film;
     film+=more*select(0.,min(1.,14.*dt),more>0.);
     film=max(0.,film-film*dt*.11-.00002*dt);
+    // She never stops running, so a puddle spreads round her feet, and drops
+    // fall into it.
+    var struck=0.;
+    if s.feet.w>0. {
+        let q=(vec2f(c)-f32(PUDDLE/2)+.5)*PUDDLE_CELL-s.feet.xy;
+        let a=atan2(q.y,q.x);
+        let rim=s.feet.z*(1.+.13*sin(a*3.+1.)+.08*sin(a*7.+2.6)+.04*sin(a*13.));
+        film=max(film,s.feet.w*(1.-smoothstep(.55*rim,rim,length(q))));
+        let beat=u32(s.form.z*7.);
+        let spot=s.feet.z*.85*sqrt(hash(beat*2u+7u))*vec2f(cos(f32(beat)*2.4),sin(f32(beat)*2.4));
+        struck=exp(-dot(q-spot,q-spot)/.0011)*(1.-smoothstep(0.,.25,fract(s.form.z*7.)));
+    }
     // A quick falling drop starts a ring. The rim of the film sends it back.
-    var v=own.y+dt*(.10/(PUDDLE_CELL*PUDDLE_CELL)*4.*(near.x-own.x)-1.9*own.y)+clamp(more,-.004,.004)*1.1*step(.0001,fallen);
+    var v=own.y+dt*(.10/(PUDDLE_CELL*PUDDLE_CELL)*4.*(near.x-own.x)-1.9*own.y)+clamp(more,-.004,.004)*1.1*step(.0001,fallen)-struck*7.*dt;
     var h=(own.x+v*dt)*smoothstep(.00004,.00030,film);
     if film<.00004 {v=0.;}
     let old=floor(own.w); let around=(floor(l.w)+floor(r.w)+floor(u.w)+floor(d.w))*.25;

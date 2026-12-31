@@ -187,18 +187,23 @@ impl Game {
             .map(|l| l.site.xz())
             .or_else(|| self.water_site())
             .unwrap_or(self.camera.p);
-        match (&self.mood.water, old) {
-            (Some(Wish::Figure { who }), _) => (
-                at,
-                format!("Water gathers in the air and remembers {who}."),
-                Impact::Impossible,
-            ),
-            (Some(Wish::Lifted), _) => (
-                at,
-                "Water rises from every glass and hangs in the air.".into(),
-                Impact::Impossible,
-            ),
-            (None, _) => (at, "The water lets go.".into(), Impact::Odd),
+        // Water that already hangs there may change its shape without alarming
+        // the room a second time.
+        let shock = if old.is_none() {
+            Impact::Impossible
+        } else {
+            Impact::Odd
+        };
+        match &self.mood.water {
+            Some(Wish::Figure { who }) => {
+                let line = format!("Water gathers in the air and remembers {who}.");
+                (at, line, shock)
+            }
+            Some(Wish::Lifted) => {
+                let line = "Water rises from every glass and hangs in the air.";
+                (at, line.into(), shock)
+            }
+            None => (at, "The water lets go.".into(), Impact::Odd),
         }
     }
 

@@ -35,15 +35,21 @@ struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
     let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
     return Screen(vec4f(p*2.-1.,0.,1.),vec2f(p.x,1.-p.y));
 }
+// The room has settled over many frames by the time water is drawn over it, so
+// leave out the sub-pixel offset of this one.
+fn project(p:vec3f)->vec4f {
+    let c=f.vp*vec4f(p,1.);
+    return vec4f(c.xy-f.jitter.xy*c.w,c.zw);
+}
 // The ray through a pixel, scaled to advance one metre of view depth.
 fn ray(uv:vec2f)->vec3f {
-    let far=f.inv*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),1.,1.);
+    let far=f.inv*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.)+f.jitter.xy,1.,1.);
     let p=far.xyz/far.w;
     let w=(f.vp*vec4f(p,1.)).w;
     return (p-f.eye_time.xyz)/w;
 }
 fn onto(p:vec3f)->vec3f {
-    let c=f.vp*vec4f(p,1.);
+    let c=project(p);
     return vec3f(c.xy/c.w*vec2f(.5,-.5)+.5,c.w);
 }
 
@@ -51,6 +57,7 @@ fn onto(p:vec3f)->vec3f {
 @group(2) @binding(0) var room_image:texture_2d<f32>;
 @group(2) @binding(1) var room_depth:texture_depth_2d;
 @group(2) @binding(0) var polished:texture_2d<f32>;
+@group(2) @binding(0) var film:texture_2d<f32>;
 struct Behind { @location(0) light:vec4f, @location(1) z:f32 }
 @fragment fn behind(v:Screen)->Behind {
     let at=vec2i(v.clip.xy);
@@ -84,12 +91,12 @@ fn net(p:vec2f,t:f32)->f32 {
     let b=abs(sin(q.y*1.1+1.2*sin(q.x*.9-t*1.3)));
     let c=abs(sin((q.x+q.y)*.8+1.1*sin(q.x*.7-q.y*.6+t)));
     let line=1.-min(a,min(b,c));
-    return pow(line,14.);
+    return pow(line,16.)+.42*pow(line,5.);
 }
 @vertex fn rug(@builtin(vertex_index) i:u32)->Screen {
     let q=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),vec2f(-1.,1.),vec2f(1.,-1.),vec2f(1.,1.))[i];
     let half=f32(POOL)*POOL_CELL*.5;
-    return Screen(f.vp*vec4f(look.origin.xyz+vec3f(q.x*half,.012,q.y*half),1.),q);
+    return Screen(project(look.origin.xyz+vec3f(q.x*half,.012,q.y*half)),q);
 }
 @fragment fn ground(v:Screen)->@location(0) vec4f {
     let uv=v.clip.xy/f.screen.xy;
@@ -113,7 +120,8 @@ fn net(p:vec2f,t:f32)->f32 {
     let to=onto(p+vec3f(n.x,0.,n.z)*1.6).xy-onto(p).xy;
     let above=textureSampleLevel(polished,smoothly,uv+to,0.).rgb;
     let glint=lamplight(above);
-    let light=net(p.xz,f.eye_time.w)*smoothstep(.10,.75,here.w)*.95;
+    // Her body gathers the light that it takes from her shadow.
+    let light=net(p.xz,f.eye_time.w)*smoothstep(.05,.50,here.w)*3.4+.30*smoothstep(.45,.95,here.w);
     let dark=(1.-.46*here.z*(1.-.25*film))*(1.-.50*here.w)*(1.-mirror);
     return vec4f(glint*mirror,dark*(1.+light));
 }
@@ -194,7 +202,7 @@ struct Drop {
     let up=cross(side,to);
     let q=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),vec2f(-1.,1.),vec2f(1.,-1.),vec2f(1.,1.))[corner];
     let world=centre+(side*q.x+up*q.y)*reach+to*reach;
-    return Drop(f.vp*vec4f(world,1.),world,d.at,d.axis,d.shape);
+    return Drop(project(world),world,d.at,d.axis,d.shape);
 }
 struct Hit { near:f32, far:f32, n:vec3f }
 // Squash space along the axis until the ellipsoid is a ball.
@@ -214,7 +222,7 @@ fn meet(v:Drop)->Hit {
     return Hit(t,(-b+q)/a,normalize(e+k*dot(e,v.axis.xyz)*v.axis.xyz));
 }
 fn depth_of(p:vec3f)->vec2f {
-    let c=f.vp*vec4f(p,1.);
+    let c=project(p);
     return vec2f(c.z/c.w,c.w);
 }
 struct Face { @location(0) z:f32, @location(1) n:vec4f, @builtin(frag_depth) depth:f32 }
@@ -268,7 +276,7 @@ fn wash(q:vec3f,t:f32)->vec4f {
     let loose=(1.-smoothstep(.35,1.05,pos.y));
     let swell=.0030*w.y+.0010*w.x+loose*(.0065*w.y-.011*lace(pos,look.clock.y));
     let p=(m*vec4f(pos,1.)).xyz+n*(.004+swell-.034*(1.-full)*(1.-full));
-    return Skin(f.vp*vec4f(p,1.),p,n,full,pos);
+    return Skin(project(p),p,n,full,pos);
 }
 // Weightless water pulls itself round. The solver says where it is whole.
 @vertex fn globe(@builtin(vertex_index) id:u32,@builtin(instance_index) which:u32)->Skin {
@@ -285,7 +293,7 @@ fn wash(q:vec3f,t:f32)->vec4f {
     let n=normalize(cross(b*ring(b,which,look.clock.y)-p,a*ring(a,which,look.clock.y)-p));
     let full=filled[which*GLOBE+at];
     let world=c.xyz+p*c.w*(1.10-.26*(1.-smoothstep(.25,.80,full)));
-    var out=Skin(f.vp*vec4f(world,1.),world,n*sign(dot(n,o)),full,o*c.w+vec3f(0.,3.+f32(which),0.));
+    var out=Skin(project(world),world,n*sign(dot(n,o)),full,o*c.w+vec3f(0.,3.+f32(which),0.));
     if c.w<=0. {out.clip=vec4f(0.,0.,2.,1.);}
     return out;
 }
@@ -483,8 +491,7 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     }
     return vec3f(1.,.80,.56)*sum*f.weather.x;
 }
-struct Water { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
-@fragment fn water(v:Screen)->Water {
+@fragment fn water(v:Screen)->@location(0) vec4f {
     let at=vec2i(v.clip.xy);
     let z=textureLoad(near_z,at,0).r;
     let wall=textureLoad(scene_z,at,0).r;
@@ -557,14 +564,22 @@ struct Water { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
     let grain=.5+.5*sin(p.x*410.+3.*sin(p.y*230.))*sin(p.z*390.+3.*sin(p.y*270.));
     let foam=smoothstep(.25,1.,saturate(bulk.b*22.)*(.55+.75*grain));
     light=mix(light,surroundings(vec3f(0.,1.,0.),6.)*1.6+surroundings(n,5.)*1.2+.035,foam*.62);
-    // Ease the outline into the room behind it.
-    var inside=0.;
-    for(var k=0;k<4;k++) {
-        let o=array<vec2i,4>(vec2i(1,0),vec2i(-1,0),vec2i(0,1),vec2i(0,-1))[k];
-        inside+=step(load_near(at+o),min(wall,NONE-1.))*.25;
-    }
-    light=mix(textureLoad(scene,at,0).rgb,light,smoothstep(0.,.9,inside));
-    return Water(vec4f(light,1.),depth_of(p).x);
+    return vec4f(light,1.);
+}
+// The room behind has settled over many frames. Water never holds still for
+// that, so soften its outline over the neighbouring pixels instead.
+struct Laid { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
+@fragment fn lay(v:Screen)->Laid {
+    let at=vec2i(v.clip.xy);
+    var sum=vec4f(0.);
+    for(var y=-1;y<=1;y++) {for(var x=-1;x<=1;x++) {
+        sum+=textureLoad(film,at+vec2i(x,y),0)*f32((2-abs(x))*(2-abs(y)))/16.;
+    }}
+    if sum.a<=0. {discard;}
+    let own=textureLoad(film,at,0);
+    if sum.a>.999 {sum=own;}
+    let z=select(textureLoad(scene_z,at,0).r,load_near(at),own.a>0.);
+    return Laid(vec4f(sum.rgb,1.-sum.a),depth_of(f.eye_time.xyz+ray(v.uv)*z).x);
 }
 
 // In the floor she is dim and soft, so one bounce off the map of the room does.
