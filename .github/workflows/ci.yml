@@ -101,6 +101,44 @@ jobs:
           print(f"app.rc, BorrowedSleep.iss, manifest XML, and moongate.ico ({count} icons, {len(data)} bytes) validated.")
           PY
 
+  shader-portability:
+    name: Shader Portability (WGSL / HLSL / SPIR-V / MSL)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install spirv-tools (spirv-val)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends spirv-tools
+
+      - name: Install pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' native/gpui/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+          rustup override set "$channel"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & shader-portability target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            native/gpui/checks/shader-portability/target
+          key: shader-portability-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/gpui/rust-toolchain.toml', 'native/gpui/checks/shader-portability/Cargo.toml', 'native/gpui/checks/shader-portability/Cargo.lock') }}
+          restore-keys: |
+            shader-portability-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Clippy & unit tests (shader-portability)
+        run: |
+          cargo clippy --manifest-path native/gpui/checks/shader-portability/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path native/gpui/checks/shader-portability/Cargo.toml --locked
+
+      - name: Run cross-backend WGSL shader portability gate
+        run: ./native/gpui/checks/check-shaders.sh
+
   build-and-test:
     name: Build, Clippy & Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
