@@ -1285,7 +1285,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
     var clarity=0.;
     var window=vec4f(0.);
     if style==122u {
-        return fitting_crystal(v,n,base,dpdx(v.p),dpdy(v.p));
+        return fitting_crystal(v,n,base,dp,dq);
     }
     if style==3u && !optical {
         let drape=velvet_drapery(v,base,n,coarse(pixel));
