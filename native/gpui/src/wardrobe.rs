@@ -12,6 +12,7 @@ use std::{fs, path::Path};
 mod fall;
 mod flinch;
 mod gaze;
+pub mod cloth;
 pub mod hair;
 mod palms;
 mod strike;

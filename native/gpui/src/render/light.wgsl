@@ -167,7 +167,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // A single plane should not heavily shadow its own face. Keep the
     // original contact weight on floors and between adjoining solids.
     let corner=max(beam.w,abs(n.y));
-    let occlusion=1.-lamp.w*(.24+.32*corner);
+    var occlusion=1.-lamp.w*(.24+.32*corner);
+    // A layer of clothing shades the one beneath it.
+    if human && (style==23u || style==25u || style==29u) {occlusion*=1.-.82*cut.closed;}
     let key=normalize(vec3f(-.41,1.,.28));
     let fill=normalize(vec3f(.49,.43,-.81));
     let key_dot=dot(nd,key);
@@ -201,6 +203,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // Clear edge light on people in front of a cool window. A diffuse wrap
     // and a little back-scattered red soften skin in deep shadow.
     var stage:vec3f;
+    var behind=vec3f(0.);
     if skin_tone {
         let a_rgb=skin_diffuse(key_dot)*key_clear;
         stage=(ambient+veil+cool*.46*b+pin*a_rgb*visibility)*occlusion;
@@ -212,13 +215,18 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     stage+=power*light_field*mix(visibility,vec3f(1.),.55);
     if human {
         let camera=normalize(view+vec3f(-.4,.45,.32));
-        let fill_face=.026+.086*saturate(dot(n,camera));
-        stage+=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.15,.044,.047)*(1.-shade)*b;
+        let fill_face=.014+.052*saturate(dot(n,camera));
+        stage+=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.07,.020,.021)*(1.-shade)*b;
+        // Lamps on the far side graze the outline.
+        let around=p-view*1.3+vec3f(0.,.3,0.);
+        behind=power*day*energy(volume_uv(select(around,vec3f(around.x,f.fabric.w-around.y,around.z),reflected))).rgb;
+        behind*=(.55+.45*n.y)*occlusion/(1.+.9*max(behind.r,max(behind.g,behind.b)));
+        stage+=behind*rim*1.5;
         // The dream lights both edges of a person while it bends.
         let side=mix(vec3f(.21,.49,1.),vec3f(1.,.174,.32),smoothstep(-.25,.25,dot(n,vec3f(1.,0.,.5))));
         stage+=side*(.24+rim*1.18)*b*dream_bend();
         if skin_tone {
-            stage+=(vec3f(.12,.043,.024)*(1.-a)+vec3f(.081,.069,.063))*nook;
+            stage+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
         }
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
@@ -442,11 +450,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*(.10+iris_caustic*eye_info.iris_mask*select(.60,.74,ultra))
                     +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10+tear_line);
             }else if skin_tone {
-                rgb+=day*vec3f(.106,.054,.024)*rim*nook;
-                if ultra {
-                    // Subtle warm vellus/peach-fuzz grazing scatter in candlelight.
-                    rgb+=day*vec3f(.040,.023,.014)*rim*occlusion*nook;
-                }
+                // Peach fuzz catches the light that grazes a cheek.
+                rgb+=behind*rim*nook*vec3f(.115,.078,.054);
                 // The lit room behind the viewer, from the side of the face fill.
                 let across=normalize(view+vec3f(-.62,.62,.32));
                 // Hold violet lamps to half their tint. On dark skin it looks like ash.
@@ -457,18 +462,19 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             } else if style==23u {
                 // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
                 let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
-                rgb+=day*((.34*rim+.16*spec)*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
+                rgb+=behind*rim*.22*sqrt(base)+day*(.16*spec*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
             } else if style==22u {
                 let deep=mix(.22,1.,strand.open*strand.open);
-                rgb=(base*.55+.022)*stage*day*deep+day*occlusion*(
+                rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(
                     hair_light(view,key,n,base)*pin*visibility*2.6
                     +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*power*lamp_strength)
                     +hair_light(view,fill,n,base)*cool*.8)
-                    +hair_light(view,handDir,n,base)*handLight*3.;
+                    +hair_light(view,handDir,n,base)*handLight*3.
+                    +behind*hair_light(view,normalize(vec3f(0.,.35,0.)-view),-n,base)*(1.-facing)*(1.-facing)*5.;
             } else if style==25u || style==29u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
                 let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
-                rgb+=day*(vec3f(.072,.128,.196)*rim+.032*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
+                rgb+=behind*rim*.10+day*(.022*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
             }
         } else {
             if style==8u || (!CORE_ONLY && style>=115u && style<=117u) {

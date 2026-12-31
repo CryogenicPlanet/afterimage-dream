@@ -638,7 +638,7 @@ impl Head {
             } else {
                 (place.length * r.span(0.5, 1.)).min(0.17)
             };
-            let steps = if edge { 4 } else { 7 };
+            let steps = if edge { 4 } else { 9 };
             let step = len / steps as f32;
             let rise = if edge { 0.35 } else { r.span(0.4, 1.4) };
             let mut dir = (n * rise + s.comb(d, az, el, r)).normalize_or(n);
@@ -647,9 +647,9 @@ impl Head {
             let lift = if edge {
                 0.002
             } else {
-                place.loft * r.span(1.0, 1.5) + 0.002
+                place.loft * r.span(1.0, 1.9) + 0.003
             };
-            let bend = vec3(r.span(-1., 1.), r.span(-0.7, 0.6), r.span(-1., 1.)) * 0.16;
+            let bend = vec3(r.span(-1., 1.), r.span(-0.7, 0.6), r.span(-1., 1.)) * 0.15;
             for k in 1..=steps {
                 let d = (p - self.centre).normalize_or(Vec3::Y);
                 let (az, el) = bearing(d);
@@ -667,7 +667,7 @@ impl Head {
             out.push(Strip {
                 face: faces(self, &line, 0.),
                 line,
-                half: if edge { 0.0032 } else { r.span(0.0016, 0.0034) },
+                half: if edge { 0.0032 } else { r.span(0.0010, 0.0026) },
                 lock: if s.coiled {
                     Lock::Frizz
                 } else if edge {

@@ -17,13 +17,13 @@ fn lock(m:mat4x4f,at:vec3f,normal:vec3f,uv:vec2f,open:vec4f,tint:vec4f,rest:vec3
     let rest_half=length(normal);
     let half=rest_half*widen;
     let along=normalize((m*vec4f(open.xyz,0.)).xyz);
-    var face=normalize((m*vec4f(normal/rest_half,0.)).xyz);
+    let face=normalize((m*vec4f(normal/rest_half,0.)).xyz);
     let edge=select(-1.,1.,fract(uv.x)>.5);
     if open.w<0. {
-        // A fine strand always shows its width.
+        // A fine strand always shows its width. It keeps the normal of the
+        // hair beneath, so it only stands out along the edge of the head.
         let side=cross(along,f.eye_time.xyz-p);
         let across=side*inverseSqrt(max(1e-8,dot(side,side)));
-        face=cross(across,along);
         p+=across*half*edge;
     } else {
         p+=cross(along,face)*(half-rest_half)*edge;
@@ -79,6 +79,68 @@ fn hair_light(view:vec3f,wi:vec3f,n:vec3f,base:vec3f)->vec3f {
     let deep=mix(saturate(.5+.5*facing),fibre,.33);
     return lobes*clear*(3.2*strand.gloss)+sqrt(base)*base*deep*.30*mix(.35,1.,strand.open);
 }
+// Cloth learns from `crease` in cloth.rs where it lies on a limb, and from
+// `layers` in faces.rs how much covers it.
+struct Cut { along:f32, crook:f32, fold:f32, closed:f32 }
+var<private> cut:Cut;
+fn tailored(open:vec4f,actor:u32)->vec4f {
+    const bends=array<vec2u,8>(vec2u(6u,7u),vec2u(16u,17u),vec2u(27u,28u),vec2u(30u,31u),
+        vec2u(5u,6u),vec2u(15u,16u),vec2u(1u,27u),vec2u(1u,30u));
+    let code=round(max(open.z,0.)*127.);
+    let k=floor(code/15.);
+    let bones=bends[min(u32(k),7u)]+vec2u(actor*42u);
+    let a=skin[bones.x]; let b=skin[bones.y];
+    // The trace of a rotation gives its angle.
+    let turned=1.-.5*(dot(a[0].xyz,b[0].xyz)+dot(a[1].xyz,b[1].xyz)+dot(a[2].xyz,b[2].xyz)-1.);
+    let strength=(code-15.*k)/14.;
+    return vec4f(open.x*.18,open.y,strength*(.26+1.05*smoothstep(.02,.80,turned)),max(0.,open.w));
+}
+// Tilt a normal by a height in metres.
+fn relief(n:vec3f,height:f32,dp:vec3f,dq:vec3f)->vec3f {
+    let slope=vec2f(dpdx(height),dpdy(height));
+    let x=cross(dq,n); let y=cross(n,dp);
+    let area=dot(dp,x);
+    // A crease can turn edge-on within a pixel. Fade through zero
+    // as its projected area vanishes to avoid a flipped specular pin.
+    let floor_area=max(1e-12,.15*length(dp)*length(dq));
+    return normalize(n-(x*slope.x+y*slope.y)*(area/max(area*area,floor_area*floor_area)));
+}
+// The height of a suit's folds. A bend squeezes cloth into ridges that run
+// round the limb and meet in its crook. Trousers break over the shoe.
+fn folds(local:vec3f,uv:vec2f,height:f32)->f32 {
+    let q=uv*1.9;
+    let broad=vec2f(fibres(q*vec2f(6.,5.)+3.7),fibres(q*vec2f(5.,7.)+21.3));
+    let fine=fibres(q*vec2f(17.,13.)+9.1)-.5;
+    let inner=smoothstep(-.75,.85,cut.crook);
+    // No fold runs all the way round. Each swells, wanders and dies away.
+    let phase=cut.along*mix(62.,118.,inner)+(broad.x-.5)*7.+fine*1.1+cut.crook*1.6;
+    let ridge=.5+.5*sin(phase);
+    let small=.5+.5*sin(phase*2.3+broad.y*9.);
+    let crease=cut.fold*mix(.40,1.,inner)*(ridge*ridge*.0165*smoothstep(.22,.62,broad.y)
+        +small*small*.0016*smoothstep(.35,.70,broad.x));
+    let ankle=smoothstep(.32,.10,local.y)*smoothstep(.02,.07,local.y);
+    let stack=.5+.5*sin(local.y*47.+(broad.x-.5)*8.+fine);
+    // Cloth is never quite flat where it hangs.
+    let hang=broad.x*.0072+fibres(q*vec2f(15.,5.)+4.)*.0019;
+    // The button holds a jacket shut and draws it in from both sides.
+    let pull=vec2f(local.x,local.y-.585*height);
+    let reach=length(pull*vec2f(1.,1.25));
+    let drag=pow(.5+.5*cos(atan2(pull.y,abs(pull.x))*8.+broad.x*3.),3.)
+        *smoothstep(.02,.07,reach)*(1.-smoothstep(.10,.21,reach))*smoothstep(0.,.05,local.z);
+    return crease+ankle*stack*stack*.0085*smoothstep(.2,.6,broad.y)+hang+drag*.0042;
+}
+// Warp over weft, with threads of uneven thickness. Returns the height of
+// the weave from zero to one and how much of it a pixel can still resolve.
+fn yarns(uv:vec2f,threads:f32)->vec2f {
+    let q=uv*threads;
+    let pixel=max(length(dpdx(q)),length(dpdy(q)));
+    let seen=1.-smoothstep(.28,.75,pixel);
+    if seen<=0. {return vec2f(.5,0.);}
+    let over=step(.5,fract((floor(q.x)+floor(q.y))*.5));
+    let warp=sin(3.14159*fract(q.x)); let weft=sin(3.14159*fract(q.y));
+    let slub=vec2f(fibres(vec2f(floor(q.x)*.73,q.y*.09)),fibres(vec2f(q.x*.09,floor(q.y)*.73)));
+    return vec2f(mix(warp*(.45+.75*slub.x),weft*(.45+.75*slub.y),over),seen);
+}
 // How far the dream has come apart. People are lit by the room alone at rest.
 fn dream_bend()->f32 {
     return saturate(3.*f.flux.x+smoothstep(.35,1.,f.focus.w));
@@ -94,13 +156,7 @@ fn pores(n:vec3f,color:vec3f,uv:vec2f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->vec3
         height=.0008*fine*clamp(dot(color,grey)/max(broad,.01)-1.,-.5,.5);
     }
     // Neighbouring pixels can differ on that branch, so take the slope out here.
-    let slope=vec2f(dpdx(height),dpdy(height));
-    let x=cross(dq,n); let y=cross(n,dp);
-    let area=dot(dp,x);
-    // A crease can turn edge-on within a pixel. Fade through zero
-    // as its projected area vanishes to avoid a flipped specular pin.
-    let floor_area=max(1e-12,.15*length(dp)*length(dq));
-    return normalize(n-(x*slope.x+y*slope.y)*(area/max(area*area,floor_area*floor_area)));
+    return relief(n,height,dp,dq);
 }
 struct Eyeball { normal:vec3f, color:vec3f, blur:f32 }
 // The atlas is an orthographic front view of both globes on one diagonal, so
@@ -199,10 +255,20 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         v.params=cloth.params;
         if f.scene.z!=1. || ultra_tier() {n=pores(n,tex.rgb,v.uv,dp,dq,du,dv);}
     }
+    let tailoring=cloth.params.w==25. || cloth.params.w==29.;
+    if tailoring || cloth.params.w==23. {
+        cut=Cut(v.params.x,v.params.y,v.params.z,v.params.w);
+        v.params=cloth.params;
+    }
+    var yarn=vec2f(.5,0.);
+    if tailoring {
+        yarn=yarns(v.uv,2100.);
+        n=relief(n,folds(v.local,v.uv,v.tint.w)+yarn.x*yarn.y*.00009,dp,dq);
+    }
     if hair {
         // Coils turn too tightly to mirror a lamp as one band.
         let coiled=v.uv.x-8.*floor(v.uv.x*.125)>=6.;
-        strand=Strand(normalize(v.params.xyz),v.params.w,tex.r,tex.g,v.uv.y,select(1.,.35,coiled));
+        strand=Strand(normalize(v.params.xyz),v.params.w,tex.r,tex.g,v.uv.y,select(1.,.13,coiled));
         v.params=cloth.params;
         // Round the lock, so that it turns from the light at both edges.
         let across=fract(v.uv.x)-.5;
@@ -239,6 +305,16 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         let own=fract(floor(v.uv.x*.125)*.618);
         color=pow(max(v.tint.rgb,vec3f(.001)),vec3f(1.10-.14*strand.tip+.10*(own-.5)+.26*(strand.tone-.5)))
             *(.62+.76*strand.height);
+    }
+    if tailoring {
+        // The groom's jacket is a scan with blotches in it. Give it the
+        // plain ivory of its cloth and leave the marks to the weave.
+        if actor==1u {
+            let level=dot(color,vec3f(.3,.59,.11));
+            let grey=saturate(1.-6.*(max(color.r,max(color.g,color.b))-min(color.r,min(color.g,color.b))));
+            color=mix(color,vec3f(.72,.665,.60),smoothstep(.34,.55,level)*grey);
+        }
+        color*=1.+(yarn.x-.5)*.26*yarn.y;
     }
     if v.params.w==29. {
         // Ada wears ink wool over a cream blouse. Retain the actual seam

@@ -1822,6 +1822,8 @@ impl Renderer {
             let mut sections = a.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
             faces::shade(&mut v, &i, &sections, a.height);
+            faces::layers(&mut v, &i, &sections, a.height);
+            crate::wardrobe::cloth::crease(&mut v, &i, &sections, &a.joints);
             crate::wardrobe::hair::grow(&mut v, &mut i, &mut sections, id, a.height)?;
             let cloud = diffraction::cloud(&v, &i, &sections);
             let seams = crate::fire::Seams::fit(&cloud, a.joints[3])

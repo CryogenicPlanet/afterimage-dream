@@ -158,7 +158,7 @@ pub(super) fn style(id: usize) -> Style {
     let base = Style {
         seed: id as f32 * 1.7,
         locks: 900,
-        strays: 150,
+        strays: 230,
         tendrils: 0,
         recede: 0.,
         sideburn: -14.,
@@ -189,7 +189,7 @@ pub(super) fn style(id: usize) -> Style {
         recede: -2.5,
         stain: 0.75,
         locks: 760,
-        strays: 190,
+        strays: 330,
         ..base
     };
     match id {

@@ -420,6 +420,7 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
     // Skin sends its opening in place of the finish, which clothPixel restores.
     var finish=cloth.params;
     if material==20. {finish=vec4f((m*vec4f(open.xyz,0.)).xyz,open.w);}
+    else if material==23. || material==25. || material==29. {finish=tailored(open,actor);}
     return Varying(f.vp*p,p.xyz,normalize((m*vec4f(facing,0.)).xyz),uv,vec4f(tone,cloth.tint.a),finish,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),fabric);
 }
 
