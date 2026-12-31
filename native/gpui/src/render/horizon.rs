@@ -451,7 +451,12 @@ impl Horizon {
             water::upload(q, table, &cols);
             cols.into_boxed_slice()
         });
-        self.sea = vista.water.parts.first().map(|m| m.vertices[0].position[1]);
+        self.sea = vista
+            .water
+            .parts
+            .first()
+            .and_then(|m| m.vertices.first())
+            .map(|v| v.position[1]);
         // Continue the quay at the centre of the mesh's 82–126 m fade.
         self.channel = [
             recipe.river_at(seed, site, -104.).0,

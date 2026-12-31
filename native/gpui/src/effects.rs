@@ -68,6 +68,12 @@ pub struct Echoes {
     next: Vec<Vec3>,
 }
 impl Echoes {
+    pub fn clear(&mut self) {
+        self.prior.clear();
+        self.next.clear();
+        self.last = None;
+        self.collect = false;
+    }
     pub fn begin(&mut self, time: f32) {
         if self
             .last
@@ -111,10 +117,14 @@ impl Echoes {
     }
     pub fn finish(&mut self, v: &mut View<'_>, unreal: f32) {
         if self.collect {
-            if self.prior.len() >= 8 {
-                self.prior.pop_back();
-            }
-            self.prior.push_front(std::mem::take(&mut self.next));
+            let mut recycled = if self.prior.len() >= 8 {
+                self.prior.pop_back().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            recycled.clear();
+            let frame = std::mem::replace(&mut self.next, recycled);
+            self.prior.push_front(frame);
         }
         if unreal <= 0. {
             return;
@@ -136,5 +146,29 @@ impl Echoes {
                     .map(|&q| LightPoint::new(q, color, 0.008)),
             );
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn echoes_clear_drops_history_and_recycles_buffers() {
+        let mut g = crate::game::Game::new(613998).unwrap();
+        g.start();
+        let mut e = Echoes::default();
+        for step in 0..12 {
+            e.begin(step as f32 * 0.05);
+            assert!(e.collect);
+            e.next.push(Vec3::X * step as f32);
+            let mut v = g.view();
+            e.finish(&mut v, 0.5);
+            assert!(!v.points.is_empty());
+        }
+        assert_eq!(e.prior.len(), 8);
+        e.clear();
+        assert!(e.prior.is_empty());
+        assert!(e.next.is_empty());
+        assert!(e.last.is_none());
     }
 }
