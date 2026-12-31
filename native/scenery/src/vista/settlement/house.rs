@@ -110,18 +110,25 @@ fn blade(kit: &mut Kit, foot: Vec3, face: f32) {
         for size in [vec3(0.07, 0.62, 0.2), vec3(0.072, 0.2, 0.62)] {
             kit.part(Piece::Light, p, size, green);
         }
-        kit.part(Piece::Lantern, p, Vec3::splat(0.05), 0x1c8a48);
+        kit.part(
+            Piece::Lantern,
+            p - Vec3::Y * 0.2,
+            Vec3::splat(0.05),
+            0x28b85e,
+        );
         arm(kit, 0.75);
         return;
     }
     let (tall, glass, spill) = [
-        (2.5, 0xff2f55, 0xb02038),
-        (2.9, 0xffb347, 0x9c5a20),
-        (1.5, 0x36d6e8, 0x1c7c8c),
+        (2.5, 0xff2f55, 0xe42c4a),
+        (2.9, 0xffb347, 0xc07228),
+        (1.5, 0x36d6e8, 0x249cb0),
     ][word as usize];
     let p = foot + vec3(0., 0.35 + tall * 0.5, face * 0.62);
     kit.covered(cover::NEON, p, vec3(0.13, tall, 0.52), glass);
-    kit.part(Piece::Lantern, p, vec3(0.05, 0.3, 0.05), spill);
+    // Low in the box, or the pavement gets none of it.
+    let low = vec3(p.x, foot.y + 0.52, p.z);
+    kit.part(Piece::Lantern, low, vec3(0.05, 0.3, 0.05), spill);
     arm(kit, 0.6);
     arm(kit, tall + 0.1);
 }
@@ -313,14 +320,15 @@ pub(super) fn build(
                 columns,
                 [wood, brass, trim],
             );
-            // The window spills its light on the pavement. The last kind of
-            // shop in facade() has its shutters down.
+            // The window spills its light on the pavement from behind the
+            // glass, where nobody can walk into the lamp. The last kind of shop
+            // in facade() has its shutters down.
             let kind = ((r(0) * 41.7).fract() * 4.999) as usize;
             if at.quay && kind < 4 {
                 let glow = [0x9c5f28, 0x8a6a3e, 0x9a7438, 0x6f8052][kind];
                 kit.part(
                     Piece::Lantern,
-                    front(shop, 1.92, 0.6),
+                    front(shop, 1.92, -0.2),
                     Vec3::splat(0.05),
                     glow,
                 );
@@ -412,7 +420,7 @@ pub(super) fn build(
                 &r,
                 face,
                 front(shop, 0., 0.),
-                width - bay,
+                [width - bay, f.bank(lot.center) - lot.half.y],
                 iron,
             );
         }
@@ -492,13 +500,13 @@ fn storefront(
         let w = span + 0.1;
         kit.covered(
             cover::VALANCE,
-            front(shop, 2.02, 0.957),
+            front(shop, 2.07, 0.957),
             vec3(w, 0.19, 0.014),
             canvas,
         );
         kit.covered(
             cover::CANVAS,
-            front(shop, 2.24, 0.485),
+            front(shop, 2.29, 0.485),
             vec3(w, 0.022, 0.95),
             canvas,
         )
@@ -508,7 +516,7 @@ fn storefront(
         for s in [-1., 1.] {
             kit.part(
                 Piece::Iron,
-                front(shop + s * w * 0.5, 2.112, 0.485),
+                front(shop + s * w * 0.5, 2.162, 0.485),
                 vec3(0.022, 0.022, 0.95),
                 0x2b2a30,
             );
@@ -637,7 +645,7 @@ fn terrace(
     r: &impl Fn(u32) -> f32,
     face: f32,
     center: Vec3,
-    width: f32,
+    [width, pavement]: [f32; 2],
     iron: u32,
 ) {
     let ground = |kit: &Kit, x: f32, z: f32| {
@@ -649,8 +657,10 @@ fn terrace(
     let cafe = (kit.seed * 41.7).fract() * 4.999 < 1.;
     if cafe {
         let tables = (width / 1.7) as u32;
-        // One row against the glass and a wider one under parasols.
-        for (n, pitch, z, shade) in [(tables, 1.62, 1., false), (tables / 2, 2.6, 2.9, true)] {
+        // One row against the glass. Where the house stands back from the quay
+        // there is room for parasols too, clear of the lane for cars and cycles.
+        let shaded = if pavement > 7.2 { tables / 2 } else { 0 };
+        for (n, pitch, z, shade) in [(tables, 1.62, 0.9, false), (shaded, 2.6, 2.1, true)] {
             for i in 0..n {
                 let k = i + if shade { 20 } else { 0 };
                 let x = (i as f32 + 0.5 - n as f32 * 0.5) * pitch + 0.3 * (r(100 + k) - 0.5);

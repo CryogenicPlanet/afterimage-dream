@@ -424,6 +424,7 @@ pub fn precipitation(
 }
 
 /// Distant swaying grey-blue rain curtains over the terrace, town and valley.
+#[allow(clippy::too_many_arguments)]
 fn emit_rain_veils(
     points: &mut Vec<LightPoint>,
     shower: &Shower,

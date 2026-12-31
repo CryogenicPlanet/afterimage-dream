@@ -293,9 +293,9 @@ fn drain(out: &mut Vec<Instance>, g: &Grid, p: Vec2, along: Vec2, side: f32) {
     }
 }
 
-/// A string of bulbs that sags from one lamp to the next.
+/// A string of bulbs that sags from one lamp to the next, over people's heads.
 pub(super) fn festoon(out: &mut Vec<Instance>, from: Vec3, to: Vec3, r: f32) {
-    let sag = |t: f32| from.lerp(to, t) - Vec3::Y * (0.62 + 0.3 * r) * 4. * t * (1. - t);
+    let sag = |t: f32| from.lerp(to, t) - Vec3::Y * (0.3 + 0.14 * r) * 4. * t * (1. - t);
     let run = to - from;
     for i in 0..5 {
         let [a, b] = [sag(i as f32 * 0.2), sag((i + 1) as f32 * 0.2)];

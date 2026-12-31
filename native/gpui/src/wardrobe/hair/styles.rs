@@ -207,6 +207,7 @@ pub(super) fn style(id: usize) -> Style {
                 radius: 0.044,
                 rolls: 11,
             }),
+            recede: -7.,
             tendrils: 6,
             locks: 620,
             ..woman

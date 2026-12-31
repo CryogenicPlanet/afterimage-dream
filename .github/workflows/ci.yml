@@ -1,0 +1,453 @@
+name: Cross-Platform CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  scripts-syntax:
+    name: Shell & PowerShell Syntax
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check bash script syntax
+        run: |
+          bash -n \
+            native/gpui/native.sh \
+            native/gpui/setup.sh \
+            native/gpui/env.sh \
+            native/gpui/build.sh \
+            native/gpui/check.sh \
+            native/gpui/blood.sh \
+            native/gpui/checks/check-shaders.sh
+
+      - name: Check PowerShell script syntax (native/env/setup/build/run.ps1)
+        shell: pwsh
+        run: |
+          $scripts = @(
+            "native/gpui/native.ps1",
+            "native/gpui/env.ps1",
+            "native/gpui/setup.ps1",
+            "native/gpui/build.ps1",
+            "native/gpui/run.ps1"
+          )
+          foreach ($script in $scripts) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $script).Path,
+              [ref]$null,
+              [ref]$errors
+            )
+            if ($errors -and $errors.Count -gt 0) {
+              Write-Error "Syntax errors in ${script}:"
+              $errors | ForEach-Object { Write-Error $_.ToString() }
+              exit 1
+            }
+            Write-Host "$script parsed cleanly."
+          }
+
+      - name: Validate Windows resources, manifest XML, ICO header, and Inno Setup script
+        run: |
+          python3 - <<'PY'
+          import re, struct, xml.etree.ElementTree as ET
+
+          # Reference manifest XML stays well-formed.
+          ET.parse("native/gpui/ui/BorrowedSleep.manifest")
+
+          # Multi-size ICO header check.
+          with open("native/gpui/ui/moongate.ico", "rb") as f:
+              data = f.read()
+          reserved, kind, count = struct.unpack("<HHH", data[:6])
+          assert (reserved, kind) == (0, 1) and count == 6, (reserved, kind, count)
+
+          # app.rc must embed icon + VERSIONINFO, and must NOT embed RT_MANIFEST (1 24)
+          # because gpui-0.3.0 embeds gpui.manifest.xml as resource ID 1 (avoiding CVT1100).
+          rc_lines = [
+              line.split("//", 1)[0].strip()
+              for line in open("native/gpui/ui/app.rc", encoding="utf-8")
+          ]
+          rc_active = "\n".join(l for l in rc_lines if l)
+          assert '1 ICON "moongate.ico"' in rc_active, "app.rc missing icon entry"
+          assert "1 VERSIONINFO" in rc_active, "app.rc missing VERSIONINFO entry"
+          assert not re.search(r"^\s*1\s+(24|RT_MANIFEST)\b", rc_active, re.M), (
+              "app.rc must not define RT_MANIFEST ID 1 (collides with gpui-0.3.0 gpui.rc -> CVT1100)"
+          )
+
+          # Inno Setup script sanity checks.
+          iss = open("native/gpui/ui/BorrowedSleep.iss", encoding="utf-8").read()
+          for needle in (
+              "ArchitecturesAllowed=x64compatible",
+              "ArchitecturesInstallIn64BitMode=x64compatible",
+              "MinVersion=10.0",
+              "PrivilegesRequired=lowest",
+              "PrivilegesRequiredOverridesAllowed=dialog",
+              "SetupIconFile=moongate.ico",
+              r'bin\after-the-vows.exe',
+              r'bin\*.dll',
+              r'Resources\*',
+              "Borrowed Sleep.bat",
+          ):
+              assert needle in iss, f"BorrowedSleep.iss missing {needle!r}"
+
+          print(f"app.rc, BorrowedSleep.iss, manifest XML, and moongate.ico ({count} icons, {len(data)} bytes) validated.")
+          PY
+
+  build-and-test:
+    name: Build, Clippy & Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64 (Metal 4)
+            os: macos-15
+            platform: macos
+          - name: Linux x86_64 (Vulkan / X11 / Wayland)
+            os: ubuntu-24.04
+            platform: linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld cmake ninja-build pkg-config curl tar unzip \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            libvulkan-dev libwayland-dev libfontconfig1-dev libfreetype6-dev \
+            mesa-vulkan-drivers xvfb
+
+      - name: Install macOS build tools
+        if: matrix.platform == 'macos'
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Install pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' native/gpui/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+          rustup override set "$channel"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & git index
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ matrix.platform }}-${{ runner.arch }}-${{ hashFiles('native/gpui/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ matrix.platform }}-${{ runner.arch }}-
+
+      - name: Install Blood 0.0.25 (macOS arm64)
+        if: matrix.platform == 'macos'
+        run: |
+          ./native/scenery/get-blood.sh
+          echo "BLOOD=$PWD/native/scenery/.tools/blood" >> "$GITHUB_ENV"
+          echo "HAS_BLOOD=true" >> "$GITHUB_ENV"
+
+      - name: Resolve Blood 0.0.25 (Linux x86_64 official archive)
+        if: matrix.platform == 'linux'
+        env:
+          # Defaults to the official Blood 0.0.25 Linux x86_64 release tarball;
+          # override via repository variables BLOOD_LINUX_URL / BLOOD_LINUX_SHA256 if needed.
+          BLOOD_LINUX_URL: ${{ vars.BLOOD_LINUX_URL }}
+          BLOOD_LINUX_SHA256: ${{ vars.BLOOD_LINUX_SHA256 }}
+        run: |
+          if command -v blood >/dev/null 2>&1; then
+            blood_bin="$(command -v blood)"
+          elif [[ -n "${BLOOD_LINUX_URL:-}" ]]; then
+            blood_dir="native/.scratch/blood-0.0.25-linux-x86_64"
+            archive="native/.scratch/blood-0.0.25-linux-x86_64.tar.gz"
+            mkdir -p "$blood_dir"
+            curl --retry 3 -fsSL "$BLOOD_LINUX_URL" -o "$archive"
+            if [[ -n "${BLOOD_LINUX_SHA256:-}" ]]; then
+              printf '%s  %s\n' "$BLOOD_LINUX_SHA256" "$archive" | sha256sum -c -
+            fi
+            tar -xzf "$archive" -C "$blood_dir"
+            blood_bin="$(find "$PWD/$blood_dir" -maxdepth 3 -type f -name blood | head -n 1)"
+            if [[ -z "$blood_bin" ]]; then
+              echo "blood executable was not found after extracting $archive" >&2
+              exit 1
+            fi
+            chmod +x "$blood_bin"
+          else
+            ./native/scenery/get-blood.sh
+            blood_bin="$PWD/native/scenery/.tools/blood"
+          fi
+          "$blood_bin" --version
+          echo "BLOOD=$blood_bin" >> "$GITHUB_ENV"
+          echo "HAS_BLOOD=true" >> "$GITHUB_ENV"
+
+      - name: Cache prebuilt native C/C++ libraries
+        if: env.HAS_BLOOD == 'true'
+        id: native-cache
+        uses: actions/cache@v4
+        with:
+          path: native/gpui/.scratch/native
+          key: native-abi-${{ matrix.platform }}-${{ runner.arch }}-${{ hashFiles('native/gpui/native.sh', 'native/wedding/NavBridge.cpp', 'native/wedding/NavBridge.h') }}
+
+      - name: Build native C/C++/Blood ABI libraries
+        if: env.HAS_BLOOD == 'true' && steps.native-cache.outputs.cache-hit != 'true'
+        working-directory: native/gpui
+        run: ./native.sh
+
+      - name: Run Blood package tests
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          for pkg in ../layers/rules ../scenery/recipes ../wedding/sim; do
+            (cd "$pkg" && "$BLOOD" test)
+          done
+
+      - name: Test supporting Rust crates (dream_layers, dream_scenery)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          cargo test --manifest-path ../layers/Cargo.toml --locked --lib --tests
+          cargo test --manifest-path ../scenery/Cargo.toml --locked --lib --tests
+
+      - name: Clippy (default and ui-checks features, warnings denied)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --features ui-checks --all-targets -- -D warnings
+
+      - name: Release unit & integration tests (offline)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          cargo test --release --locked --bins -- --test-threads=8
+
+      - name: Package shipping artifact (macOS .app / Linux dist/)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: ./build.sh
+
+      - name: Offline GPUI smoke checks (macOS)
+        if: matrix.platform == 'macos' && env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          source ./env.sh
+          cargo run --locked --features ui-checks -- --offline --seed 1737324 --smoke .scratch/smoke
+          cargo run --locked --features ui-checks -- --offline --seed 1737324 --smoke-native .scratch/smoke
+
+  build-windows:
+    name: Build, Clippy & Package (Windows x86_64 MSVC)
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Initialize Visual Studio 2022 x64 environment
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) {
+            throw "Visual Studio 2022 C++ tools not found on runner"
+          }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $existingPath = @{}
+          foreach ($p in ($env:PATH -split ';')) {
+            if ($p) { $existingPath[$p.Trim().TrimEnd('\').ToLowerInvariant()] = $true }
+          }
+          $envDump = cmd /c "`"$vcvars`" >nul && set"
+          foreach ($line in $envDump) {
+            $eq = $line.IndexOf('=')
+            if ($eq -gt 0) {
+              $k = $line.Substring(0, $eq)
+              $v = $line.Substring($eq + 1)
+              if ($k -ieq "PATH") {
+                foreach ($entry in ($v -split ';')) {
+                  $trimmed = $entry.Trim()
+                  if ($trimmed) {
+                    $norm = $trimmed.TrimEnd('\').ToLowerInvariant()
+                    if (-not $existingPath.ContainsKey($norm)) {
+                      Add-Content -Path $env:GITHUB_PATH -Value $trimmed
+                      $existingPath[$norm] = $true
+                    }
+                  }
+                }
+              }
+              elseif ($k -match '^(INCLUDE|LIB|LIBPATH|WindowsSdkDir|WindowsSDKVersion|UniversalCRTSdkDir|UCRTVersion|VCToolsInstallDir)$') {
+                Add-Content -Path $env:GITHUB_ENV -Value "$k=$v"
+              }
+            }
+          }
+
+      - name: Install pinned Rust toolchain (x86_64-pc-windows-msvc)
+        run: |
+          $text = Get-Content -LiteralPath native/gpui/rust-toolchain.toml -Raw
+          $channel = [regex]::Match($text, 'channel\s*=\s*"([^"]+)"').Groups[1].Value
+          rustup toolchain install $channel --target x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
+          rustup override set $channel
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & git index
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-windows-${{ runner.arch }}-${{ hashFiles('native/gpui/Cargo.lock') }}
+          restore-keys: |
+            cargo-windows-${{ runner.arch }}-
+
+      - name: Ensure LLVM clang.exe and lld-link.exe are on PATH
+        run: |
+          $llvmBin = Join-Path $env:ProgramFiles "LLVM\bin"
+          if (Test-Path -LiteralPath (Join-Path $llvmBin "clang.exe") -PathType Leaf) {
+            Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+            $env:PATH = "$llvmBin;$env:PATH"
+          }
+          clang --version
+          lld-link --version
+
+      - name: Resolve Blood 0.0.25 (Windows x86_64 official zip)
+        env:
+          # Defaults to the official Blood 0.0.25 Windows x86_64 release zip;
+          # override via repository variables BLOOD_WINDOWS_URL / BLOOD_WINDOWS_SHA256 if needed.
+          BLOOD_WINDOWS_URL: ${{ vars.BLOOD_WINDOWS_URL }}
+          BLOOD_WINDOWS_SHA256: ${{ vars.BLOOD_WINDOWS_SHA256 }}
+        run: |
+          $url = if (-not [string]::IsNullOrWhiteSpace($env:BLOOD_WINDOWS_URL)) {
+            $env:BLOOD_WINDOWS_URL
+          } else {
+            "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip"
+          }
+          $expectedSha = if (-not [string]::IsNullOrWhiteSpace($env:BLOOD_WINDOWS_SHA256)) {
+            $env:BLOOD_WINDOWS_SHA256
+          } elseif ([string]::IsNullOrWhiteSpace($env:BLOOD_WINDOWS_URL)) {
+            "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+          } else {
+            ""
+          }
+          $scratch = Join-Path (Get-Location).Path "native\.scratch"
+          $bloodDir = Join-Path $scratch "blood-0.0.25-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          $archive = Join-Path $scratch "blood-0.0.25-windows-x86_64.zip"
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+          if (-not [string]::IsNullOrWhiteSpace($expectedSha)) {
+            $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expectedSha.ToLowerInvariant()) {
+              throw "SHA-256 mismatch for blood-0.0.25-windows-x86_64.zip: $actual"
+            }
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bloodDir -Force
+          $bloodExe = Get-ChildItem -Path $bloodDir -Filter "blood.exe" -Recurse | Select-Object -First 1
+          if (-not $bloodExe) {
+            throw "blood.exe was not found after extracting $archive"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "BLOOD=$($bloodExe.FullName)"
+          Add-Content -Path $env:GITHUB_ENV -Value "HAS_BLOOD=true"
+          & $bloodExe.FullName --version
+
+      - name: Cache prebuilt native C/C++ libraries (Windows MSVC)
+        if: env.HAS_BLOOD == 'true'
+        id: native-cache-win
+        uses: actions/cache@v4
+        with:
+          path: native/gpui/.scratch/native
+          key: native-abi-windows-${{ runner.arch }}-${{ hashFiles('native/gpui/native.ps1', 'native/wedding/NavBridge.cpp', 'native/wedding/NavBridge.h') }}
+
+      - name: Build native C/C++/Blood ABI libraries
+        if: env.HAS_BLOOD == 'true' && steps.native-cache-win.outputs.cache-hit != 'true'
+        working-directory: native/gpui
+        run: .\native.ps1
+
+      - name: Run Blood package tests
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          . .\env.ps1
+          foreach ($pkg in @("..\layers\rules", "..\scenery\recipes", "..\wedding\sim")) {
+            Push-Location $pkg
+            try {
+              & $env:BLOOD test
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            finally {
+              Pop-Location
+            }
+          }
+
+      - name: Test supporting Rust crates (dream_layers, dream_scenery)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          . .\env.ps1
+          # Ensure target\debug\deps exists before build.rs stages Blood cdylib DLLs,
+          # and expose target\debug on PATH so Windows resolves exposure.dll / scenery_recipe.dll.
+          New-Item -ItemType Directory -Force -Path `
+            (Join-Path $env:CARGO_TARGET_DIR "debug\deps") | Out-Null
+          $env:PATH = "$env:CARGO_TARGET_DIR\debug;$env:CARGO_TARGET_DIR\debug\deps;$env:PATH"
+          cargo test --manifest-path ..\layers\Cargo.toml --locked --lib --tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path ..\scenery\Cargo.toml --locked --lib --tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Clippy (default and ui-checks features, warnings denied)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          . .\env.ps1
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --features ui-checks --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Release unit & integration tests (offline)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          . .\env.ps1
+          # Ensure target\release\deps exists before build.rs stages Blood cdylib DLLs,
+          # and expose target\release on PATH for wedding.dll / exposure.dll / scenery_recipe.dll.
+          New-Item -ItemType Directory -Force -Path `
+            (Join-Path $env:CARGO_TARGET_DIR "release\deps") | Out-Null
+          $env:PATH = "$env:CARGO_TARGET_DIR\release;$env:CARGO_TARGET_DIR\release\deps;$env:PATH"
+          cargo test --release --locked --bins -- --test-threads=8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows dist-win64 bundle, portable zip, installer, and checksums
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          .\build.ps1 -Zip -Installer
+          foreach ($required in @(
+            "dist-win64\Borrowed Sleep\bin\after-the-vows.exe",
+            "dist-win64\Borrowed Sleep\bin\wedding.dll",
+            "dist-win64\Borrowed Sleep\bin\exposure.dll",
+            "dist-win64\Borrowed Sleep\bin\scenery_recipe.dll",
+            "dist-win64\Borrowed Sleep\Borrowed Sleep.bat",
+            "Borrowed-Sleep-win64.zip",
+            "Borrowed-Sleep-win64.zip.sha256",
+            "Borrowed-Sleep-Setup-x64.exe",
+            "Borrowed-Sleep-Setup-x64.exe.sha256"
+          )) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "Expected packaged artifact missing: $required"
+            }
+          }

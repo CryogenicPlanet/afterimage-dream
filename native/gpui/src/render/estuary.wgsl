@@ -112,7 +112,7 @@ fn quayLights(v:Varying,normal:vec3f,view:vec3f,up:vec3f,pixel:f32)->vec3f {
     let along=normalize(view-up*dot(view,up)+vec3f(1e-5,0.,0.));
     var total=vec3f(0.);
     for(var slot=0u;slot<32u;slot++){
-        let j=u32(quay.bins[tile+slot/4u][slot%4u]);
+        let j=u32(abs(quay.bins[tile+slot/4u][slot%4u]));
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
         let pos=landmarkMotion(l.xyz,quay.lights[2u*j-1u],true);
@@ -123,7 +123,8 @@ fn quayLights(v:Varying,normal:vec3f,view:vec3f,up:vec3f,pixel:f32)->vec3f {
         let li=to*inverseSqrt(dist2);
         let exposure=dot(up,li);
         if exposure<.017 {continue;}
-        let h=normalize(view+li);
+        let hv=view+li;
+        let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
         // The river's waves lie across its banks, so light runs further
         // along the line of sight than to its sides.
         let off=h-normal*dot(normal,h);
@@ -177,7 +178,8 @@ fn riverBed(v:Varying,normal:vec3f,n:vec3f,view:vec3f,base:vec3f,depth:f32,pixel
     let light=f.air.x;
     let water=vec3f(.0016,.003,.007)+base*vec3f(.109,.183,.114)*(.082+.88*light)*(.69+.31*visibility);
     let x=bendDirection(vec3f(1.,0.,0.),v.intrinsic);
-    let z=normalize(cross(x,n));
+    let cz=cross(x,n);
+    let z=cz*inverseSqrt(max(1e-8,dot(cz,cz)));
     let r=refract(-view,normal,.75019);
     let slope=vec2f(dot(r,x),dot(r,z))/max(.33,-dot(n,r));
     // Two corrections against the actual edited bed. A flat constant

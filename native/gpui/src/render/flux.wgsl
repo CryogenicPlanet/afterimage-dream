@@ -6,14 +6,6 @@
     let z=textureLoad(surfaces,vec2i(p),0);
     return vec4f(tap((p+.5)/size),sqrt(saturate(1.-z)));
 }
-fn spectral(t:f32)->vec3f {
-    let a=6.283185*t;
-    let ca=cos(a);
-    let sa=sin(a)*0.4330127;
-    let hm=.5-.25*ca;
-    let c=vec3f(.5+.5*ca,hm+sa,hm-sa);
-    return c*c*c;
-}
 fn vortex(p:vec3f, t:f32)->f32 {
     let a=p*.72+vec3f(0.,t*.34,-t*.57);
     return .51*sin(a.x+a.y+sin(1.4*a.z))+.31*sin(1.73*a.z-a.y)+.18*sin(3.7*a.x+a.z);
@@ -52,7 +44,9 @@ struct Trace {
     let s=scatter(id+871191u);
     let b=max(sample.r,max(sample.g,sample.b));
     var out=Trace(vec4f(-4.,-4.,2.,1.),vec2f(0.),vec3f(0.),0.);
-    if (b<.026 && r>.10) || r>.19+.49*cue.x+saturate(b)*.39 || (sample.a<.0001 && b<.47) {
+    // Only bright surfaces release physical airborne dust & afterimage motes.
+    // Keep shadows clean and dark — never spray rainbow glitter across the room.
+    if b<.16 || r>.055+.16*cue.x+saturate(b)*.14 || sample.a<.0001 {
         return out;
     }
     let h=camera.past*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),1.-sample.a*sample.a,1.);
@@ -87,20 +81,22 @@ struct Trace {
     let flash=pow(max(0.,sin(t*3.4+19.*s+wobble)),7.);
     // Ramp ghost flares continuously across marginal highlights instead of
     // jumping from a 1 px mote straight to a full-size cross at a step edge.
-    let low_flare=select(0.,smoothstep(.24,.38,b),s>.992);
-    let high_flare=select(0.,smoothstep(.71,.92,b),r<.032);
-    let flare=max(low_flare,high_flare);
     let scale=clamp(camera.screen.y/800.,.75,1.8);
-    let radius=(.53+.91*s+beam*.46)*scale;
-    let flareSize=scale*(17.+76.*flash+30.*beam)*cue.x;
-    let span=mix(vec2f(radius),vec2f(flareSize,.43*flareSize),flare);
-    let hue=spectral(.6*wobble+.35*p.y+.08*p.z+cue.w+.29*phase+(.04+.48*delta)*r);
-    let color=(hue+vec3f(flash*.27))*(.3+.99*saturate(b)+beam*1.4)+min(sample.rgb,vec3f(2.))*.41;
-    let life=smoothstep(0.,.15,phase)*(1.-smoothstep(.76,1.,phase));
-    let energy=life*cue.x*upheaval(pos,camera.rewrite,camera.scene.w)*(.47+1.47*crest)*(.42+1.01*s);
+    let radius=(.45+.75*s+beam*.35)*scale;
+    // Soft airborne dust motes & warm emulsion highlights — no giant neon cross stars.
+    let flare=select(0.,smoothstep(.82,1.45,b),r<.008)*0.45;
+    let flareSize=scale*(4.5+9.*flash+4.*beam)*cue.x;
+    let span=mix(vec2f(radius),vec2f(flareSize,.55*flareSize),flare);
+    // Motes inherit the real colour of the room surface they drifted off, warmed
+    // slightly by chandelier light.
+    let lum=luma(sample.rgb);
+    let dust_tint=mix(min(sample.rgb,vec3f(1.8)),vec3f(1.,.82,.56)*lum,.35);
+    let color=dust_tint*(.42+.58*saturate(b));
+    let life=smoothstep(0.,.18,phase)*(1.-smoothstep(.72,1.,phase));
+    let energy=life*cue.x*upheaval(pos,camera.rewrite,camera.scene.w)*(.32+.68*crest)*(.28+.72*s)*.55;
     out.clip=vec4f(at.xy+corner*span*at.w*2./camera.screen.xy,at.zw);
     out.q=corner;
-    out.light=color*energy*(1.+flare*flash*3.8);
+    out.light=color*energy*(1.+flare*flash*1.2);
     out.kind=flare;
     return out;
 }
@@ -134,46 +130,19 @@ fn refraction(image:vec3f,uv:vec2f,p:vec3f,glow:vec3f,bloom:vec3f)->vec3f {
     let axis=vec2f(.86+.34*wobble,.19*sin(at.z*1.11+t+at.y)-.22*wobble);
     let normal=vec2f(-axis.y,axis.x);
     let scale=vec2f(camera.screen.y/camera.screen.x,1.);
-    let freq=noise(floor(uv*camera.screen.xy));
-    let pull=axis*(.006+.067*phase*phase+abs(wobble)*.05)*f*scale;
-    let lens=uv+normal*(.004+.014*phase)*wobble*scale*f+pull*(freq-.5)*.085;
-    var prismatic=vec3f(0.);
-    var rays=vec3f(0.);
-    let a0=(.22+.56*freq)*.1;
-    var u=2.*a0-1.;
-    let ang0=6.283185*(.773*a0-.035);
-    var ca=cos(ang0);
-    var sa=sin(ang0);
-    let step_u=pull*.2;
-    let step_split=step_u*2.1;
-    var pos=lens+pull*u;
-    var pos_split=lens+pull*(u*2.1);
-    for (var j=0;j<10;j++){
-        let hm=.5-.25*ca;
-        let sb=sa*0.4330127;
-        let sc=vec3f(.5+.5*ca,hm+sb,hm-sb);
-        let sc2=sc*sc;
-        let hue=sc2*sc2*sc2;
-        let colour=tap(pos);
-        let b=max(colour.r,max(colour.g,colour.b));
-        prismatic+=hue*(colour*.55+.58*b);
-        let hot=textureSampleLevel(halo,bilinear,pos_split,0.).rgb;
-        let e=energy(colour);
-        rays+=hue*(hot*2.6+e)*(.32+abs(u));
-        let next_ca=ca*0.8843530-sa*0.4668189;
-        sa=sa*0.8843530+ca*0.4668189;
-        ca=next_ca;
-        u+=.2;
-        pos+=step_u;
-        pos_split+=step_split;
-    }
-    let strength=saturate(power*1.48);
-    let shadows=1.-smoothstep(.04,.5,max(image.x,max(image.y,image.z)));
-    let refracted=mix(image,prismatic*.35,strength*mix(.69,.42,shadows));
-    let scattered=(rays*.44+glow*.13+bloom*.025)*power*(.64+1.69*phase);
-    let filmDye=spectral(wobble+.027*at.x+.17*t);
-    let f2=freq*freq;
-    let f4=f2*f2;
-    let glisten=f4*f4*filmDye*strength*(.088+.79*luma(image));
-    return max(vec3f(0.),refracted*(1.-strength*(.48+.38*shadows))+scattered+glisten);
+    // Subtle anamorphic optical glass / air-density wave passing through the room:
+    // distorts the real room image with natural subtle crown-glass dispersion on
+    // bright highlights only, preserving true blacks and zero rainbow sparkle noise.
+    let pull=axis*(.0025+.018*phase*phase+abs(wobble)*.014)*f*scale;
+    let lens=uv+normal*(.002+.006*phase)*wobble*scale*f;
+    let r_col=tap(lens+pull*.85).r;
+    let g_col=tap(lens+pull*1.00).g;
+    let b_col=tap(lens+pull*1.15).b;
+    let bent=vec3f(r_col,g_col,b_col);
+    let hot=textureSampleLevel(halo,bilinear,lens+pull*1.2,0.).rgb;
+    let strength=saturate(power*.72);
+    let shadows=1.-smoothstep(.04,.45,max(image.x,max(image.y,image.z)));
+    let refracted=mix(image,bent,strength*mix(.72,.28,shadows));
+    let scattered=(hot*.18+glow*.06+bloom*.02)*power*(.45+.55*phase);
+    return max(vec3f(0.),refracted+scattered);
 }

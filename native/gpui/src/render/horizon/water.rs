@@ -10,6 +10,8 @@ const SIDE: usize = 384; // two thirds of a metre per column, centred at the ori
 const BINS: usize = 64; // four metres per local light cluster
 const CAP: usize = 32;
 const LAMPS: usize = 512;
+const REACH: f32 = 14.; // of a lantern on walls and paving, the root of LAMP_REACH
+const GLINT: f32 = 18.; // and on the river
 const CELLS: usize = SIDE * SIDE;
 const FIRST: usize = CELLS + LAMPS * 2;
 const STREAM: usize = FIRST + BINS * BINS * (CAP / 4);
@@ -45,6 +47,31 @@ fn bounds<const N: usize>(p: Vec2, e: Vec2) -> [std::ops::Range<usize>; 2] {
     std::array::from_fn(|i| lo[i] as usize..hi[i] as usize)
 }
 
+/// References to the lamps that reach each tile, given where they turn and how
+/// far out. The ones that light its walls and paving come first. The rest only
+/// glint on the river: they are negative, and the town stops at the first.
+fn cluster(lamps: &[(Vec2, f32)], bins: &mut [[f32; 4]]) {
+    let side = 2. * EXTENT / BINS as f32;
+    let mut sizes = vec![0; BINS * BINS];
+    for (from, to, sign) in [(f32::MIN, REACH, 1.), (REACH, GLINT, -1.)] {
+        for (i, &(pivot, orbit)) in lamps.iter().enumerate() {
+            let [xs, zs] = bounds::<BINS>(pivot, Vec2::splat(to + orbit));
+            for z in zs {
+                for x in xs.clone() {
+                    let corner = Vec2::new(x as f32, z as f32) * side - EXTENT;
+                    let gap = pivot.distance(pivot.clamp(corner, corner + side)) - orbit;
+                    let n = &mut sizes[z * BINS + x];
+                    // Zero ends the list.
+                    if (from..to).contains(&gap) && *n < CAP {
+                        bins[(z * BINS + x) * (CAP / 4) + *n / 4][*n % 4] = sign * (i + 1) as f32;
+                        *n += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn columns(vista: &vista::Vista) -> Vec<[f32; 4]> {
     let mut data = vec![[0.; 4]; COUNT];
     let (head, tail) = data.split_at_mut(STREAM);
@@ -60,36 +87,21 @@ pub(super) fn columns(vista: &vista::Vista) -> Vec<[f32; 4]> {
                         cell[0] = vista.terrain(Vec2::new(px, pz)).map_or(-200., |v| v.0);
                     }
                 });
-            let mut count = 0;
-            let mut sizes = vec![0; BINS * BINS];
+            let mut lamps = Vec::new();
             for part in &vista.instances {
                 let m = part.transform;
                 let mut p = m.w_axis.truncate();
-                if part.piece == Piece::Lantern && count < LAMPS {
-                    let i = CELLS + count * 2;
+                if part.piece == Piece::Lantern && lamps.len() < LAMPS {
+                    let i = CELLS + lamps.len() * 2;
                     head[i] = [p.x, p.y, p.z, part.color as f32];
                     head[i + 1] = part.motion;
-                    count += 1;
                     let [cx, cz, spin, _] = part.motion;
                     let pivot = if spin == 0. {
                         p.xz()
                     } else {
                         Vec2::new(cx, cz)
                     };
-                    let r = 18. + pivot.distance(p.xz());
-                    let [xs, zs] = bounds::<BINS>(pivot, Vec2::splat(r));
-                    for z in zs {
-                        for x in xs.clone() {
-                            let tile = z * BINS + x;
-                            let n = sizes[tile];
-                            if n < CAP {
-                                // Zero ends the list. A cluster contains references,
-                                // so an animated lantern need only be stored once.
-                                head[FIRST + tile * (CAP / 4) + n / 4][n % 4] = count as f32;
-                                sizes[tile] += 1;
-                            }
-                        }
-                    }
+                    lamps.push((pivot, pivot.distance(p.xz())));
                     continue;
                 }
                 // An animated bridge may leave its base entirely. Never bake a
@@ -124,6 +136,7 @@ pub(super) fn columns(vista: &vista::Vista) -> Vec<[f32; 4]> {
                     }
                 }
             }
+            cluster(&lamps, &mut head[FIRST..]);
         },
         || {
             if !vista.water.parts.is_empty() {
@@ -150,34 +163,21 @@ mod tests {
             let p = (center + 0.5) * (2. * EXTENT / SIDE as f32) - EXTENT;
             cell[0] = vista.terrain(p).map_or(-200., |v| v.0);
         }
-        let mut count = 0;
-        let mut sizes = vec![0; BINS * BINS];
+        let mut lamps = Vec::new();
         for part in &vista.instances {
             let m = part.transform;
             let mut p = m.w_axis.truncate();
-            if part.piece == Piece::Lantern && count < LAMPS {
-                let i = CELLS + count * 2;
+            if part.piece == Piece::Lantern && lamps.len() < LAMPS {
+                let i = CELLS + lamps.len() * 2;
                 data[i] = [p.x, p.y, p.z, part.color as f32];
                 data[i + 1] = part.motion;
-                count += 1;
                 let [cx, cz, spin, _] = part.motion;
                 let pivot = if spin == 0. {
                     p.xz()
                 } else {
                     Vec2::new(cx, cz)
                 };
-                let r = 18. + pivot.distance(p.xz());
-                let [xs, zs] = bounds::<BINS>(pivot, Vec2::splat(r));
-                for z in zs {
-                    for x in xs.clone() {
-                        let tile = z * BINS + x;
-                        let n = sizes[tile];
-                        if n < CAP {
-                            data[FIRST + tile * (CAP / 4) + n / 4][n % 4] = count as f32;
-                            sizes[tile] += 1;
-                        }
-                    }
-                }
+                lamps.push((pivot, pivot.distance(p.xz())));
                 continue;
             }
             if part.motion[2] != 0. || part.motion[3] != 0. {
@@ -208,6 +208,20 @@ mod tests {
                         c[1] = c[1].min(lo);
                     }
                 }
+            }
+        }
+        for tile in 0..BINS * BINS {
+            let middle = (Vec2::new((tile % BINS) as f32, (tile / BINS) as f32) + 0.5) * 4. - 128.;
+            let gap = |&(pivot, orbit): &(Vec2, f32)| {
+                ((pivot - middle).abs() - 2.).max(Vec2::ZERO).length() - orbit
+            };
+            let near = (1..).zip(&lamps).filter(|(_, l)| gap(l) < 14.);
+            let far = (1..)
+                .zip(&lamps)
+                .filter(|(_, l)| (14. ..18.).contains(&gap(l)));
+            let ids = near.map(|(i, _)| i).chain(far.map(|(i, _)| -i));
+            for (n, id) in ids.take(CAP).enumerate() {
+                data[FIRST + tile * (CAP / 4) + n / 4][n % 4] = id as f32;
             }
         }
         if !vista.water.parts.is_empty() {

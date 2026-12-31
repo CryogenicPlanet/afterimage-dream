@@ -601,7 +601,7 @@ fn banks(f: &Field, g: &mut Grid, out: &mut Vec<Instance>, lots: &mut Vec<Lot>) 
             );
             // Bulbs are strung along some stretches of the quay for the wedding.
             // They belong to no parcel, or a lamp would take up the whole span.
-            let head = base + Vec3::Y * 2.68;
+            let head = base + Vec3::Y * 2.88;
             let festive = noise(f.seed ^ (i.div_euclid(3) + 40) as u32 * 977) < 0.6;
             if let Some(from) = from.filter(|_| festive && x.abs() < 60.) {
                 quay::festoon(out, from, head, k);

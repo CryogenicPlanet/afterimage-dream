@@ -1,10 +1,10 @@
 //! What the bride left on the terrace: her veil, where it fell, and a letter.
 use crate::model::*;
+use crate::tabletop::{INK, letters};
 
-const NET: Finish = surface("tulle", 0xfaf4ea, 62, 0).alpha(90);
+const NET: Finish = surface("tulle", 0xc4bdb0, 62, 0).alpha(90);
 const PEARL: Finish = surface("pearl", 0xf3ead9, 19, 8);
-const PAPER: Finish = surface("paper", 0xeadfc8, 86, 0);
-const PRINT: Finish = surface("print", 0x3f3029, 80, 0);
+const PAPER: Finish = surface("paper", 0xcdbf9f, 86, 0);
 const SEAL: Finish = surface("wax", 0x86141f, 27, 0);
 
 const COLUMNS: usize = 40;
@@ -16,10 +16,10 @@ const PITCH: f32 = 0.019;
 /// Let the veil fall from the hand and settle. It hangs in pleats at a slant,
 /// so the hem lands first and the comb comes down some way behind it.
 fn fallen_cloth(seed: u32) -> Vec<V> {
-    const FOLDS: f32 = 5.;
-    const SLANT: f32 = 0.6;
+    const FOLDS: f32 = 8.;
+    const SLANT: f32 = 0.7;
     /// Stone holds whatever pulls more gently than this in a step.
-    const GRIP: f32 = 0.0014;
+    const GRIP: f32 = 0.02;
     let index = |i: usize, j: usize| j * COLUMNS + i;
     let mut rng = Random::new(seed.wrapping_add(5));
     let sway = rng.span(0., TAU);
@@ -30,7 +30,7 @@ fn fallen_cloth(seed: u32) -> Vec<V> {
                 (k % COLUMNS) as f32 / (COLUMNS - 1) as f32,
                 (k / COLUMNS) as f32 / (ROWS - 1) as f32,
             );
-            let close = mix(0.16, 0.38, t.powf(0.7));
+            let close = mix(0.12, 0.2, t.powf(0.7));
             let wide = COLUMNS as f32 * PITCH * close;
             let deep = wide / FOLDS / PI * (1. / close - 1.).sqrt();
             let a = FOLDS * TAU * u + 2.6 * t + sway + 0.7 * (3. * u + sway).sin();
@@ -58,12 +58,8 @@ fn fallen_cloth(seed: u32) -> Vec<V> {
                 (1, 1, 0.3),
                 (-1, 1, 0.3),
                 // Net is stiff for its weight. These keep its folds open.
-                (2, 0, 0.18),
-                (0, 2, 0.18),
-                (4, 0, 0.008),
-                (0, 4, 0.008),
-                (3, 3, 0.008),
-                (-3, 3, 0.008),
+                (2, 0, 0.1),
+                (0, 2, 0.1),
             ] {
                 let (a, b) = (i as i32 + di, j as i32 + dj);
                 if (0..COLUMNS as i32).contains(&a) && (b as usize) < ROWS {
@@ -85,7 +81,7 @@ fn fallen_cloth(seed: u32) -> Vec<V> {
     };
     let mut heads = vec![NONE; SLOTS];
     let mut next = vec![NONE; p.len()];
-    for _ in 0..240 {
+    for _ in 0..140 {
         for (p, old) in p.iter_mut().zip(&mut old) {
             let step = (*p - *old) * 0.965 - V::Y * 0.001;
             *old = *p;
@@ -307,8 +303,10 @@ fn letter(m: &mut Model) {
             };
             while u < end {
                 let word = rng.span(0.03, 0.095);
-                m.grid(PRINT, 2, 1, false, |a, b| {
-                    page(u + word * a, t + 0.019 * b) + V::Y * 0.0004
+                let from = rng.span(0., 60.).floor();
+                m.mapped(INK, 2, 1, false, |a, b| {
+                    let at = page(u + word * a, t + 0.042 * b) + V::Y * 0.0004;
+                    (at, [from + letters(0.3 * word, 0.042 * 0.205) * a, b])
                 });
                 u += word + 0.018;
             }

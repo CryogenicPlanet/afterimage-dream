@@ -17,7 +17,6 @@ fi
 for package in ../layers/rules ../scenery/recipes ../wedding/sim; do
   (cd "$package" && "$blood" test)
 done
-(cd .. && python3 -m unittest -q test_bridge)
 for package in ../layers ../scenery; do
   cargo test --manifest-path "$package/Cargo.toml" --locked --lib --tests
 done

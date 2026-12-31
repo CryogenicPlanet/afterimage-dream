@@ -1,5 +1,5 @@
 fn gaslight()->vec3f{
-    return pow(f.lamps.rgb,vec3f(2.2))*(1.-.98*f.air.x);
+    return pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-.98*f.air.x);
 }
 
 // Project visible lanterns onto nearby walls, foliage and the coachwork.
@@ -14,7 +14,7 @@ fn boulevard_glint(v:Varying,n:vec3f,base:vec3f)->vec3f{
         let delta=lamp.xyz-v.intrinsic;
         if dot(delta,delta)>56.25 {continue;}
         let d=bendPoint(lamp.xyz)-v.p;
-        let unit=normalize(d);
+        let unit=d*inverseSqrt(max(1e-8,dot(d,d)));
         let falloff=max(0.,1./(.85+dot(d,d))-.0175);
         let gloss=pow(saturate(dot(r,unit)),71.);
         shine+=falloff*(base*6.3*saturate(dot(n,unit))+polish*(.08+17.*gloss));
@@ -25,7 +25,7 @@ fn boulevard_glint(v:Varying,n:vec3f,base:vec3f)->vec3f{
 // A stretched, broken image on the wet setts. The half-vector reduces to
 // the surface normal at the reflection of the real source.
 fn street_sparkle(view:vec3f,n:vec3f,d:vec3f)->f32{
-    let h=view+normalize(d);
+    let h=view+d*inverseSqrt(max(1e-8,dot(d,d)));
     let x=saturate(dot(n,h)*inverseSqrt(max(.00001,dot(h,h))));
     return pow(x,91.)*.25+pow(x,630.)*1.44;
 }
