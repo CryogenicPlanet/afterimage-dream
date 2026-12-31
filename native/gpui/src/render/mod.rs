@@ -254,7 +254,12 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 146..=152 | 155 | 157) {
+    if style.fract() != 0.
+        || !matches!(
+            style as u32,
+            100..=114 | 118..=125 | 140..=144 | 146..=152 | 155 | 157
+        )
+    {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -609,20 +614,11 @@ fn stock_furniture_keeps_crafted_finishes_and_special_surfaces_on_the_full_shade
         ];
         assert!(!stock_finish(params), "{params:?}");
     }
-    for style in [
-        99.,
-        101.5,
-        115.,
-        116.,
-        117.,
-        123.,
-        125.,
-        126.,
-        129.,
-        140.,
-        f32::NAN,
-    ] {
+    for style in [99., 101.5, 115., 116., 117., 126., 129., 145., f32::NAN] {
         assert!(!stock_finish([0.51, 0.05, 0., style]));
+    }
+    for style in [123., 124., 125., 140., 141., 142., 143., 144.] {
+        assert!(stock_finish([0.51, 0.05, 0., style]));
     }
     for rough in [0.3849, 0.395, -0.1, f32::NAN] {
         assert!(!stock_finish([rough, 0.04, 0., 101.]));
@@ -1477,6 +1473,7 @@ struct Targets {
     floor_mips: Vec<(gpu::TextureView, gpu::BindGroup)>,
     portals: portals::Portals,
     reflection_depth: gpu::TextureView,
+    waterline_depth: gpu::TextureView,
     glass: gpu::BindGroup,
     blank: gpu::BindGroup,
     depth: gpu::TextureView,
@@ -1663,6 +1660,8 @@ impl Targets {
             reflection_depth,
             glass,
         } = reflection_targets(d, p, w, h, reflections, &sampler, &fallback);
+        let waterline_depth = target(d, 1, 1, pipeline::DEPTH, Tex::TEXTURE_BINDING)
+            .create_view(&Default::default());
         let hdr_rgb = pipeline::hdr_rgb(d);
         let diffusion = [
             (4, pipeline::HDR),
@@ -1837,6 +1836,7 @@ impl Targets {
             floor_mip0,
             floor_mips,
             reflection_depth,
+            waterline_depth,
             portals: Default::default(),
             glass,
             blank,
@@ -1906,9 +1906,38 @@ impl Targets {
         self.floor_mip0 = floor_mip0;
         self.floor_mips = floor_mips;
         self.reflection_depth = reflection_depth;
+        self.waterline_depth = target(d, 1, 1, pipeline::DEPTH, Tex::TEXTURE_BINDING)
+            .create_view(&Default::default());
         self.glass = glass;
         for pass in 0..STAGE {
             self.air[pass] = air_group(d, p, &frames[pass], field, &self.reflection_depth);
+        }
+    }
+    fn ensure_waterline(&mut self, d: &gpu::Device, p: &Pipelines, w: u32, h: u32) {
+        let (ww, wh) = (w.max(1), h.max(1));
+        if self.waterline_depth.texture().width() != ww
+            || self.waterline_depth.texture().height() != wh
+        {
+            self.waterline_depth = target(d, ww, wh, pipeline::DEPTH, Tex::TEXTURE_BINDING)
+                .create_view(&Default::default());
+        }
+        if self.reflection[2] == self.fallback
+            || self.reflection[2].texture().width() != ww
+            || self.reflection[2].texture().height() != wh
+        {
+            self.reflection[2] = target(d, ww, wh, pipeline::HDR, Tex::TEXTURE_BINDING)
+                .create_view(&Default::default());
+            self.glass = pipeline::group_from(
+                d,
+                &p.glass,
+                &[
+                    TV(&self.reflection[0]),
+                    TV(&self.reflection[1]),
+                    S(&self.clamp_linear),
+                    TV(&self.reflection[2]),
+                ],
+                3,
+            );
         }
     }
     fn ensure_reflection(
@@ -3434,11 +3463,21 @@ impl Renderer {
             views[0] = flags.reflected(Vec4::new(0., 1., 0., -v.reflection_y), 1., t.rw, t.rh);
             views[0].impulse_color.w = 0.;
         }
+        let dream_layer = v.depth != dream_layers::Depth::Hotel;
+        let (ww, wh) = if dream_layer {
+            ((t.rw / 2).max(1), (t.rh / 2).max(1))
+        } else {
+            (t.rw, t.rh)
+        };
         if let Some(y) = self.horizon.sea {
-            views[2] = flags.reflected(Vec4::new(0., 1., 0., -y), 3., t.rw, t.rh);
+            views[2] = flags.reflected(Vec4::new(0., 1., 0., -y), 3., ww, wh);
+            if dream_layer {
+                views[2].impulse_color.w = 0.;
+            }
         }
         if let Some(p) = plane {
             views[1] = flags.reflected(p, 2., t.rw, t.rh);
+            views[1].impulse_color.w = 0.;
         }
         t.portals
             .prepare(d, q, &self.pipelines, &v.environment.portals, &mut views);
@@ -4262,19 +4301,13 @@ impl Renderer {
                     }
                     None => continue,
                 },
-                2 => {
-                    if !reflections::water(&flags, receivers, &self.horizon.river) {
-                        continue;
+                2 => match reflections::water(&flags, extent, receivers, &self.horizon.river) {
+                    Some(cut) => {
+                        t.ensure_waterline(d, &self.pipelines, ww, wh);
+                        Some(cut)
                     }
-                    t.ensure_reflection(
-                        d,
-                        &self.pipelines,
-                        &self.frame,
-                        &self.lighting.fields[0],
-                        2,
-                    );
-                    None
-                }
+                    None => continue,
+                },
                 p if p > STAGE => t.portals.cut(p),
                 _ => None,
             };
@@ -4340,20 +4373,28 @@ impl Renderer {
             // Run the depth prepass in its own depth-only render pass so TBDR
             // GPUs resolve Early-Z cleanly (and avoid overflowing the tile
             // parameter buffer) before shading opaque walls, cast and particles.
+            let depth_view = if pass == 2 {
+                &t.waterline_depth
+            } else if half {
+                &t.reflection_depth
+            } else {
+                &t.depth
+            };
             let has_prepass =
-                pass != 2 && (self.room.any_covered || self.foreground.any_covered || stage);
+                pass == 2 || self.room.any_covered || self.foreground.any_covered || stage;
             if has_prepass && !(stage && pre_cast_stage) {
                 let mut z = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                     label: Some(if stage { "Stage depth" } else { "Floor depth" }),
                     timestamp_writes: times.render(match pass {
                         0 => "floor_z",
                         1 => "mirror_z",
+                        2 => "waterline_z",
                         STAGE => "stage_z",
                         _ => "portal_z",
                     }),
                     color_attachments: &[],
                     depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                        view: if half { &t.reflection_depth } else { &t.depth },
+                        view: depth_view,
                         depth_ops: Some(gpu::Operations {
                             load: gpu::LoadOp::Clear(1.),
                             store: gpu::StoreOp::Store,
@@ -4367,49 +4408,54 @@ impl Renderer {
                 }
                 z.set_bind_group(0, &self.common[pass], &[]);
                 z.set_bind_group(1, &t.blank, &[]);
-                if self.room.any_covered || self.foreground.any_covered {
-                    if self.room.any_covered {
-                        self.room.depth_prepass(
-                            &mut z,
-                            &self.meshes,
-                            &frustum,
-                            floor_opaque,
-                            &self.pipelines.room_depth_solid,
-                            &self.pipelines.room_depth,
-                        );
+                if pass == 2 {
+                    z.set_pipeline(&self.pipelines.room_depth);
+                    self.horizon.draw_depth(&mut z, &frustum, dream_layer);
+                } else {
+                    if self.room.any_covered || self.foreground.any_covered {
+                        if self.room.any_covered {
+                            self.room.depth_prepass(
+                                &mut z,
+                                &self.meshes,
+                                &frustum,
+                                floor_opaque,
+                                &self.pipelines.room_depth_solid,
+                                &self.pipelines.room_depth,
+                            );
+                        }
+                        if self.foreground.any_covered {
+                            self.foreground.depth_prepass(
+                                &mut z,
+                                &self.meshes,
+                                &frustum,
+                                floor_opaque,
+                                &self.pipelines.room_depth_solid,
+                                &self.pipelines.room_depth,
+                            );
+                        }
                     }
-                    if self.foreground.any_covered {
-                        self.foreground.depth_prepass(
-                            &mut z,
-                            &self.meshes,
-                            &frustum,
-                            floor_opaque,
-                            &self.pipelines.room_depth_solid,
-                            &self.pipelines.room_depth,
-                        );
-                    }
-                }
-                if stage || floor_only {
-                    z.set_pipeline(if stage {
-                        &self.pipelines.room_depth_solid
-                    } else {
-                        &self.pipelines.room_depth
-                    });
-                    self.horizon.draw_depth(&mut z, &frustum, floor_only);
-                }
-                if stage || floor_only {
-                    draw_cast(
-                        &mut z,
-                        if stage {
-                            &self.pipelines.skin_depth_solid
+                    if stage || floor_only || pass == 1 {
+                        z.set_pipeline(if stage {
+                            &self.pipelines.room_depth_solid
                         } else {
-                            &self.pipelines.skin_depth_clipped
-                        },
-                        &self.pipelines.skin_depth,
-                        false,
-                        floor_only,
-                        floor_only,
-                    );
+                            &self.pipelines.room_depth
+                        });
+                        self.horizon.draw_depth(&mut z, &frustum, pass < STAGE);
+                    }
+                    if stage || floor_only {
+                        draw_cast(
+                            &mut z,
+                            if stage {
+                                &self.pipelines.skin_depth_solid
+                            } else {
+                                &self.pipelines.skin_depth_clipped
+                            },
+                            &self.pipelines.skin_depth,
+                            false,
+                            floor_only,
+                            floor_only,
+                        );
+                    }
                 }
             }
             if stage && !pre_cast_stage {
@@ -4504,17 +4550,18 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: if half { &t.reflection_depth } else { &t.depth },
+                    view: depth_view,
                     depth_ops: Some(gpu::Operations {
                         load: if has_prepass {
                             gpu::LoadOp::Load
                         } else {
                             gpu::LoadOp::Clear(1.)
                         },
-                        store: if !stage
-                            && standing == 0
-                            && !split_fx
-                            && !(pass == 0 && self.water.is_some())
+                        store: if pass == 2
+                            || (!stage
+                                && standing == 0
+                                && !split_fx
+                                && !(pass == 0 && self.water.is_some()))
                         {
                             gpu::StoreOp::Discard
                         } else {
@@ -4532,30 +4579,35 @@ impl Renderer {
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
-                self.horizon.draw(&mut r, &frustum, &self.pipelines, false);
-                self.horizon.life.draw_opaque(
-                    &self.device,
-                    &mut r,
-                    &frustum,
-                    &self.pipelines,
-                    &self.valley[pass],
-                );
+                self.horizon
+                    .draw(&mut r, &frustum, &self.pipelines, dream_layer);
+                if !dream_layer {
+                    self.horizon.life.draw_opaque(
+                        &self.device,
+                        &mut r,
+                        &frustum,
+                        &self.pipelines,
+                        &self.valley[pass],
+                    );
+                }
                 r.set_pipeline(&self.pipelines.sky);
                 r.set_bind_group(0, &self.common[pass], &[]);
                 r.draw(0..3, 0..1);
-                self.horizon.spray.draw(
-                    &mut r,
-                    &frustum,
-                    &self.pipelines.spillway,
-                    &self.valley[pass],
-                );
-                self.horizon.life.draw_fx(
-                    &self.device,
-                    &mut r,
-                    &frustum,
-                    &self.pipelines,
-                    &self.valley[pass],
-                );
+                if !dream_layer {
+                    self.horizon.spray.draw(
+                        &mut r,
+                        &frustum,
+                        &self.pipelines.spillway,
+                        &self.valley[pass],
+                    );
+                    self.horizon.life.draw_fx(
+                        &self.device,
+                        &mut r,
+                        &frustum,
+                        &self.pipelines,
+                        &self.valley[pass],
+                    );
+                }
                 continue;
             }
             r.set_bind_group(0, &self.common[pass], &[]);
@@ -4586,8 +4638,8 @@ impl Renderer {
             r.set_pipeline(horizon_pipeline);
             r.set_bind_group(0, &self.valley[pass], &[]);
             self.horizon
-                .draw(&mut r, &frustum, &self.pipelines, floor_only);
-            if !floor_only {
+                .draw(&mut r, &frustum, &self.pipelines, pass < STAGE);
+            if pass >= STAGE {
                 self.horizon.life.draw_opaque(
                     &self.device,
                     &mut r,
@@ -4606,8 +4658,8 @@ impl Renderer {
                 },
                 &self.pipelines.skin[lit],
                 false,
-                floor_only,
-                floor_only,
+                pass < STAGE,
+                pass < STAGE,
             );
             if pass >= STAGE {
                 t.portals.draw(&mut r, pass, &self.pipelines, &t.blank);
@@ -4616,7 +4668,9 @@ impl Renderer {
             r.set_pipeline(&self.pipelines.sky);
             r.set_bind_group(0, &self.common[pass], &[]);
             r.draw(0..3, 0..1);
-            if !floor_only || self.horizon.sea.is_some_and(|y| y + 3.0 >= v.reflection_y) {
+            if pass >= STAGE
+                || (floor_only && self.horizon.sea.is_some_and(|y| y + 3.0 >= v.reflection_y))
+            {
                 self.horizon.spray.draw(
                     &mut r,
                     &frustum,
@@ -4624,7 +4678,7 @@ impl Renderer {
                     &self.valley[pass],
                 );
             }
-            if !floor_only {
+            if pass >= STAGE {
                 self.horizon.life.draw_fx(
                     &self.device,
                     &mut r,
@@ -4673,9 +4727,9 @@ impl Renderer {
             for batch in [&self.room, &self.foreground] {
                 batch.colour_alpha(&mut r, &self.meshes, &frustum, floor_alpha, alpha_pipes);
             }
-            let has_grains = !floor_only && !v.dark && (unreal > 0. || v.flux.state[0] > 0.);
+            let has_grains = pass >= STAGE && !v.dark && (unreal > 0. || v.flux.state[0] > 0.);
             let has_points = !v.points.is_empty();
-            let has_motes = !floor_only && standing > 0;
+            let has_motes = pass >= STAGE && standing > 0;
             let has_trails = stage && trail.past.is_some();
             if let Some(mut r) = if split_fx {
                 drop(r);

@@ -1590,47 +1590,48 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool,carpet:bool)->ve
         if !covered && style==32u {
             return scorchPixel(v,dp,dq);
         }
-        if style>=123u && style<=125u {
-            if style==123u && f.scene.z<.5 && abs(dot(f.silver,vec4f(v.p,1.)))<.008 {
-                let image=textureSampleLevel(silver,clamp_linear,screen_uv,0.).rgb;
-                let reflection=image*vec3f(.90,.96,.98);
-                let edge=smoothstep(.76,.94,length((v.local.xy-vec2f(0.,1.19))*vec2f(2.,.93)));
-                return vec4f(reflection*(1.-edge*.25)+vec3f(.006,.012,.016)*f.weather.x,1.);
+    }
+    if style>=123u && style<=125u {
+        if style==123u && f.scene.z<.5 && abs(dot(f.silver,vec4f(v.p,1.)))<.008 {
+            let screen_uv=v.clip.xy/f.screen.xy;
+            let image=textureSampleLevel(silver,clamp_linear,screen_uv,0.).rgb;
+            let reflection=image*vec3f(.90,.96,.98);
+            let edge=smoothstep(.76,.94,length((v.local.xy-vec2f(0.,1.19))*vec2f(2.,.93)));
+            return vec4f(reflection*(1.-edge*.25)+vec3f(.006,.012,.016)*f.weather.x,1.);
+        }
+        if style==124u || style==125u {
+            let developed=style==124u;
+            var cell=select(vec2f(step(0.,v.local.x), step(1.22,v.local.y)),vec2f(0.,2.),developed);
+            var uv_print=mix(vec2f(.006),vec2f(.994),vec2f(v.uv.x,1.-v.uv.y));
+            var tone=vec3f(1.,.84,.64);
+            var exposure=1.4;
+            if !developed && abs(v.local.x)>1.2 {
+                // Overhead archive drying lines: vary portrait frame, crop zoom,
+                // flip and darkroom selenium/silver chemistry per hanging sheet.
+                let pid=floor(v.p.x*1.15+v.p.z*2.15+37.);
+                let h0=grain(vec2f(pid,floor(v.p.y*2.)+11.));
+                let h1=grain(vec2f(pid+19.,7.3));
+                let h2=grain(vec2f(pid+53.,23.1));
+                let idx=u32(floor(h0*97.));
+                cell=vec2f(f32(idx%2u),f32((idx/2u)%3u));
+                let mirror=select(uv_print.x,1.-uv_print.x,(idx&1u)!=0u);
+                let zoom=mix(.74,.96,h1);
+                let pan=(vec2f(h1,h2)-.5)*(1.-zoom)*.7;
+                uv_print=clamp((vec2f(mirror,uv_print.y)-.5)*zoom+.5+pan,vec2f(.01),vec2f(.99));
+                tone=mix(vec3f(.82,.86,.90),vec3f(1.06,.82,.56),h2);
+                exposure=mix(1.05,1.52,h1);
             }
-            if style==124u || style==125u {
-                let developed=style==124u;
-                var cell=select(vec2f(step(0.,v.local.x), step(1.22,v.local.y)),vec2f(0.,2.),developed);
-                var uv_print=mix(vec2f(.006),vec2f(.994),vec2f(v.uv.x,1.-v.uv.y));
-                var tone=vec3f(1.,.84,.64);
-                var exposure=1.4;
-                if !developed && abs(v.local.x)>1.2 {
-                    // Overhead archive drying lines: vary portrait frame, crop zoom,
-                    // flip and darkroom selenium/silver chemistry per hanging sheet.
-                    let pid=floor(v.p.x*1.15+v.p.z*2.15+37.);
-                    let h0=grain(vec2f(pid,floor(v.p.y*2.)+11.));
-                    let h1=grain(vec2f(pid+19.,7.3));
-                    let h2=grain(vec2f(pid+53.,23.1));
-                    let idx=u32(floor(h0*97.));
-                    cell=vec2f(f32(idx%2u),f32((idx/2u)%3u));
-                    let mirror=select(uv_print.x,1.-uv_print.x,(idx&1u)!=0u);
-                    let zoom=mix(.74,.96,h1);
-                    let pan=(vec2f(h1,h2)-.5)*(1.-zoom)*.7;
-                    uv_print=clamp((vec2f(mirror,uv_print.y)-.5)*zoom+.5+pan,vec2f(.01),vec2f(.99));
-                    tone=mix(vec3f(.82,.86,.90),vec3f(1.06,.82,.56),h2);
-                    exposure=mix(1.05,1.52,h1);
-                }
-                let at=(cell+uv_print)/vec2f(2.,3.);
-                let density=textureSampleLevel(album,clamp_linear,at*vec2f(960./1024.,960./2048.),0.).r;
-                let scratches=grain(floor(at*vec2f(960.,960.)));
-                let paper=tone*(.025+exposure*density)*(.93+.14*scratches);
-                let oblique=pow(saturate(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz)))),4.);
-                if developed {
-                    let latent=vec3f(.028,.061,.086)*(.76-.73*sqrt(density));
-                    let red=vec3f(1.16,.275,.12);
-                    return vec4f(mix(latent,red*(paper+.008),f.scene.y)+oblique*.064*f.weather.x,1.);
-                }
-                return vec4f(paper*(.038+f.weather.x*.87)+.044*oblique,1.);
+            let at=(cell+uv_print)/vec2f(2.,3.);
+            let density=textureSampleLevel(album,clamp_linear,at*vec2f(960./1024.,960./2048.),0.).r;
+            let scratches=grain(floor(at*vec2f(960.,960.)));
+            let paper=tone*(.025+exposure*density)*(.93+.14*scratches);
+            let oblique=pow(saturate(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz)))),4.);
+            if developed {
+                let latent=vec3f(.028,.061,.086)*(.76-.73*sqrt(density));
+                let red=vec3f(1.16,.275,.12);
+                return vec4f(mix(latent,red*(paper+.008),f.scene.y)+oblique*.064*f.weather.x,1.);
             }
+            return vec4f(paper*(.038+f.weather.x*.87)+.044*oblique,1.);
         }
     }
     if !CORE_ONLY && style>=57u && style<=59u {
@@ -1833,7 +1834,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
                 surface.params.y=edge_trim.metal;
                 sheen+=edge_trim.sheen;
                 cavity_shade=edge_trim.shade;
-            }else if !CORE_ONLY && (id==40u || id==41u || id==42u || id==44u) {
+            }else if id==40u || id==41u || id==42u || id==44u {
                 let worn=coach_wear(v,id,base,n,dp,dq,dlx,dly,pixel);
                 base=worn.pigment;
                 n=worn.n;

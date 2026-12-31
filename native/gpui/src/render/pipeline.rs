@@ -953,6 +953,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 ("use_ggx", false),
                 ("car_coat", false),
                 ("has_hair", false),
+                ("coach_finish", false),
             ],
         ));
         fn_bools.push(("dressed", &[("wisp", false), ("solid", true)]));
@@ -966,6 +967,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 ("designed", false),
                 ("use_ggx", false),
                 ("car_coat", false),
+                ("coach_finish", false),
             ],
         ));
         if fs == "clothPixel" {
@@ -987,6 +989,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 ("cornea", false),
                 ("car_coat", false),
                 ("has_hair", false),
+                ("coach_finish", false),
             ],
         ));
         // tullePixel always sets lit.params.w = 24. (veil mesh), so hair (22),
@@ -994,19 +997,36 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
         fn_u32s.push(("radiance", &[("style", 24)]));
     } else if is_room {
         if core {
-            fn_bools.push((
-                "radiance",
-                &[
-                    ("person", false),
-                    ("worked", false),
-                    ("human", false),
-                    ("skin_tone", false),
-                    ("cornea", false),
-                    ("cast_body", false),
-                    ("designed", false),
-                    ("car_coat", false),
-                ],
-            ));
+            if is_specialized_core {
+                fn_bools.push((
+                    "radiance",
+                    &[
+                        ("person", false),
+                        ("worked", false),
+                        ("human", false),
+                        ("skin_tone", false),
+                        ("cornea", false),
+                        ("cast_body", false),
+                        ("designed", false),
+                        ("car_coat", false),
+                        ("coach_finish", false),
+                    ],
+                ));
+            } else {
+                fn_bools.push((
+                    "radiance",
+                    &[
+                        ("person", false),
+                        ("worked", false),
+                        ("human", false),
+                        ("skin_tone", false),
+                        ("cornea", false),
+                        ("cast_body", false),
+                        ("designed", false),
+                        ("car_coat", false),
+                    ],
+                ));
+            }
             if fs == "coreFloorPixel" {
                 fn_u32s.push(("radiance", &[("style", 1)]));
             } else if fs == "paneAlphaPixel" {
