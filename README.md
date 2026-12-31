@@ -133,10 +133,10 @@ Open **Graphics** (`G` or `F3`) in-game or pass `--quality performance|balanced|
 
 | Preset | Scale | Notes |
 | --- | --- | --- |
-| **Performance** | 60% | Fastest frame times; lower reflection and shadow budgets |
+| **Performance** | 60% | Fastest frame times (~29 ms on M1 Pro); lower reflection and shadow budgets |
 | **Balanced** | 75% | Mid-range GPU balance |
-| **High** *(default)* | 100% | Up to 3.2 MP native cap (~33 ms on M1 Pro, ~9.3 ms on M4 Max) |
-| **Ultra** | 100% Retina | Up to 6.4 MP native cap, 1:1 floor/mirror reflections, 2× shadow atlas, 16-tap dual-radius GTAO, AgX + 35mm halation + guarded RCAS, 9-subframe bokeh prints (<16.7 ms on M4 Max) |
+| **High** *(default)* | 100% | Up to 3.2 MP native cap (~13 ms on M4 Max, ~54 ms on M1 Pro) |
+| **Ultra** | 100% Retina | Up to 3.6 MP native cap, 1:1 floor/mirror reflections, 2× shadow atlas, 16-tap dual-radius GTAO, AgX + 35mm halation + guarded RCAS, 9-subframe bokeh prints (~15 ms in the ballroom on M4 Max, up to 23 ms in the heaviest scenes) |
 
 ---
 

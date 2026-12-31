@@ -4,8 +4,9 @@
 //! Architect makes is in the scene the moment it is drawn. The result is stored
 //! as first-order harmonics, so that folds and pores still shape it.
 //!
-//! Needs `EXPERIMENTAL_RAY_QUERY`. Without it `Rays::new` returns None, and the
-//! baked lamp field and screen-space contact light the room as before.
+//! Needs `EXPERIMENTAL_RAY_QUERY` and a chip that traces in hardware. Without
+//! them `Rays::new` returns None, and the baked lamp field and screen-space
+//! contact light the room as before.
 use super::{
     CAST, Geometry, Instances, S, Shape, TV, Tex, Use, VISITORS, gpu, init, pipeline, storage,
     target, volume,
@@ -47,10 +48,16 @@ fn ray_limits_supported(l: &gpu::Limits) -> bool {
         && l.max_blas_geometry_count > 0
         && l.max_tlas_instance_count > 0
 }
+/// Metal answers ray queries on every Apple chip, but before the M3 it does so
+/// in software. On an M1 Pro that takes 50 ms a frame.
+fn in_hardware(chip: &str) -> bool {
+    !matches!(chip.split(' ').nth(1), Some("M1" | "M2"))
+}
 pub(super) fn features(adapter: &gpu::Adapter) -> gpu::Features {
-    if adapter
-        .features()
-        .contains(gpu::Features::EXPERIMENTAL_RAY_QUERY)
+    if in_hardware(&adapter.get_info().name)
+        && adapter
+            .features()
+            .contains(gpu::Features::EXPERIMENTAL_RAY_QUERY)
         && ray_limits_supported(&adapter.limits())
     {
         gpu::Features::EXPERIMENTAL_RAY_QUERY
@@ -1388,6 +1395,19 @@ mod tests {
         assert_eq!(at(0.), [1, 0, u16::MAX]);
         assert_eq!(at(20.), [2, u16::MAX, u16::MAX]);
         assert_eq!(at(10.), [u16::MAX; 3]);
+    }
+
+    #[test]
+    fn only_chips_with_ray_hardware_trace() {
+        for (chip, traces) in [
+            ("Apple M1 Pro", false),
+            ("Apple M2", false),
+            ("Apple M3", true),
+            ("Apple M4 Max", true),
+            ("NVIDIA GeForce RTX 4070", true),
+        ] {
+            assert_eq!(in_hardware(chip), traces, "{chip}");
+        }
     }
 
     #[test]

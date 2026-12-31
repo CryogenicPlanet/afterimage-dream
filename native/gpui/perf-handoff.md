@@ -56,6 +56,21 @@ At the old `6.4 MP` ceiling the ballroom took 21.8 ms on a 3024 × 1964 screen a
 
 Over budget on Ultra: Platform 4, fire, the dragon and the water figure.
 
+### M1 Pro
+
+Metal answers ray queries on every Apple chip, but the M1 and M2 trace in software, which took 50 ms of a High frame. `rays::features` now asks for them only from the M3 on, so an M1 Pro lights the room from the baked lamp field, as it did before. The small wall mirrors are blank there and fire lights the carpet less. Tests and captures made on an M1 or M2 therefore cover only the untraced path.
+
+Both builds one after the other on the same M1 Pro, `2263 × 1414` before scaling:
+
+| Preset | Before, median / p95 | Now, median / p95 |
+| --- | ---: | ---: |
+| Performance | 16.4 / 17.9 ms | 28.6 / 30.0 ms |
+| Balanced | – | 41.8 / 43.9 ms |
+| High | 34.1 / 35.2 ms | 54.1 / 56.7 ms |
+| Ultra | – | 59.9 / 62.8 ms |
+
+High misses its 33 ms target. `stage` went from 16.9 to 31.4 ms and the new `settle` pass takes 2.9 ms; the other passes barely moved. No single part explains it: leaving out the town saves 5 ms, all glass and other blended surfaces 5, hair 4, the room's solid surfaces 4, and people's bodies nothing. Coarser meshes for people save 2 ms at most, so the way back is cheaper shading below Ultra.
+
 ## Apple M4 Max — Ultra Graphics Mode (December 30, 2026)
 
 Measured on Apple M4 Max (40-core Metal 4 GPU, 48 GiB unified memory) after syncing `0087128`, banking the smooth/grain `crystal_air_at()` split, and adding **`Preset::Ultra` / `Quality::Ultra`**.
