@@ -5,7 +5,7 @@
 use super::{Camera, DT, Game, heading, xz};
 use crate::wardrobe::wearer::{Hold, Wearer};
 use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 mod shoes;
 use shoes::{BACK, Feet, Walk};
@@ -497,30 +497,50 @@ impl Body {
     }
 }
 
-/// Move by a step, or by the part of it that runs along whatever is in the way,
-/// so a shoulder slides past a table instead of catching on its edge. `go`
+/// Move by a step, up to whatever is in the way and then along it, so a shoulder
+/// slides past a table at an even pace instead of catching on its edge. `go`
 /// tests an offset and takes it. As a probe it only asks what is solid there.
 pub(crate) fn slide(step: Vec2, mut go: impl FnMut(Vec2, bool) -> bool) {
     if go(step, false) {
         return;
     }
+    let mut left = step;
+    for part in [0.5, 0.25, 0.125, 0.0625] {
+        if go(step * part, false) {
+            left -= step * part;
+        }
+    }
+    // Away from the middle of all the directions that something blocks. Their
+    // ends are found closely, or the body would bounce along a flat edge.
     const RAYS: usize = 16;
     let reach = step.length();
-    let away = (0..RAYS)
-        .map(|i| heading(TAU * i as f32 / RAYS as f32) * reach)
-        .filter(|&ray| !go(ray, true))
-        .fold(Vec2::ZERO, |sum, ray| sum - ray)
-        .normalize_or_zero();
-    let along = step - away * step.dot(away).min(0.);
+    let mut blocked = |angle: f32| !go(heading(angle) * reach, true);
+    let rays: [bool; RAYS] = std::array::from_fn(|i| blocked(TAU * i as f32 / RAYS as f32));
+    let mut away = Vec2::ZERO;
+    for (i, &here) in rays.iter().enumerate() {
+        if here == rays[(i + 1) % RAYS] {
+            continue;
+        }
+        let mut end = TAU * i as f32 / RAYS as f32;
+        for halving in 1..=5 {
+            let next = end + TAU / (RAYS << halving) as f32;
+            if blocked(next) == here {
+                end = next;
+            }
+        }
+        away += heading(end - FRAC_PI_2) * if here { -1. } else { 1. };
+    }
+    let away = away.normalize_or_zero();
+    let along = left - away * left.dot(away).min(0.);
     // Straight into a flat wall is a stop, not a slow drift to one side.
-    if away != Vec2::ZERO && along.length_squared() > 0.08 * reach * reach {
-        for clearance in [0., 0.12, 0.3] {
+    if away != Vec2::ZERO && along.length_squared() > 0.08 * left.length_squared() {
+        for clearance in [0., 0.03, 0.12, 0.3] {
             if go(along + away * (reach * clearance), false) {
                 return;
             }
         }
     }
-    for part in [vec2(step.x, 0.), vec2(0., step.y)] {
+    for part in [vec2(left.x, 0.), vec2(0., left.y)] {
         if part != Vec2::ZERO {
             let _ = go(part, false) || go(part * 0.5, false);
         }

@@ -249,6 +249,39 @@ fn obstacles_turn_a_shoulder_and_walls_stop_it() {
 }
 
 #[test]
+fn a_shoulder_slides_at_an_even_pace() {
+    // Metres a second gained or lost from one tick to the next in contact.
+    let jolt = |clear: &dyn Fn(Vec2) -> bool, from: Vec2, step: Vec2| {
+        let (mut p, mut last, mut worst, mut touched) = (from, 0_f32, 0_f32, 0);
+        for _ in 0..110 {
+            let before = p;
+            slide(step, |d, probe| {
+                let free = clear(p + d);
+                if free && !probe {
+                    p += d;
+                }
+                free
+            });
+            let speed = p.distance(before) * 60.;
+            // The touch itself takes speed away, over two ticks.
+            if touched > 2 {
+                worst = worst.max((speed - last).abs());
+            }
+            if touched > 0 || speed < step.length() * 59. {
+                touched += 1;
+            }
+            last = speed;
+        }
+        worst
+    };
+    let wall = |p: Vec2| p.dot(crate::data::heading(1.22)) < 1.;
+    let table = |p: Vec2| p.distance(vec2(2., 0.)) > 1.42;
+    let along = jolt(&wall, Vec2::ZERO, vec2(0., 0.046));
+    let around = jolt(&table, vec2(0., 0.5), vec2(0.046, 0.));
+    assert!(along < 0.1 && around < 0.25, "{along} {around}");
+}
+
+#[test]
 fn stairs_lift_the_eye_smoothly() {
     let mut g = walk(false);
     g.advance(1.);
@@ -359,7 +392,7 @@ fn ducking_changes_sight_and_speed_without_moving_the_floor() {
         assert!((0.47..0.67).contains(&g.viewpoint().p.distance(start.p)));
         g.input = Default::default();
         g.advance(1.3);
-        assert_eq!(g.viewpoint().eye, start.eye);
+        assert!((g.viewpoint().eye - start.eye).abs() < 1e-5);
     }
 }
 
