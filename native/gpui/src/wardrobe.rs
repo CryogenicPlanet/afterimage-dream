@@ -180,6 +180,8 @@ pub struct Motion {
     pub lean: f32,
     pub clasp: Vec3,
     pub look_at: Vec3,
+    /// Extra downward pitch of the head, in radians.
+    pub nod: f32,
     pub applause: f32,
     pub dance: f32,
     pub alarm: bool,
@@ -703,6 +705,7 @@ impl Wardrobe {
                 rig.local[upper + 2] = lower.inverse() * Quat::from_rotation_y(-s * 0.04);
             }
         }
+        rig.local[26] *= Quat::from_rotation_x(m.nod);
         rig.balance(m);
         if m.attention > 0.002 {
             // The captured conversational clip glances away. Correct it in

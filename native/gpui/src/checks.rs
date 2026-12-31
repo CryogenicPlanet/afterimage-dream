@@ -3345,6 +3345,7 @@ mod gait;
 mod history;
 mod landmarks;
 mod outside;
+mod regard;
 mod shelter;
 mod space;
 mod timeflow;

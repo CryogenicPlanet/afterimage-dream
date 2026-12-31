@@ -1,0 +1,193 @@
+//! People notice what touches them and who comes near them.
+use super::*;
+use crate::{
+    data::{bearing, xz},
+    game::DT,
+};
+use glam::{Vec3, vec3};
+
+const WHO: usize = 9;
+/// The middle of a clear stretch of terrace.
+const AT: Vec2 = vec2(-14., -14.6);
+
+/// One guest on the open terrace, facing the player.
+fn pair(gap: f32) -> Game {
+    let mut g = scene(1737324);
+    g.automatic = false;
+    g.set.present.fill(false);
+    g.set.present[WHO] = true;
+    g.camera.p = AT + vec2(gap, 0.);
+    g.camera.yaw = bearing(g.camera.p - AT);
+    g.cut_camera();
+    let a = &mut g.people[WHO];
+    a.pos = AT;
+    a.yaw = std::f32::consts::FRAC_PI_2;
+    a.route.clear();
+    a.next = 1e6;
+    g
+}
+fn eyes_on(g: &Game, at: Vec3) -> bool {
+    let a = &g.people[WHO];
+    a.attention > 0.5 && a.look_at.distance(at) < 0.3
+}
+fn eye(g: &Game) -> Vec3 {
+    xz(g.camera.p, g.camera.eye)
+}
+
+fn look(g: &mut Game, at: Vec3) {
+    let d = at - eye(g);
+    g.camera.pitch = (d.y / d.length()).asin();
+}
+
+/// Throw a ball of this mass at the guest's chest and follow the first hit.
+fn throw(mass: f32) -> (Game, usize) {
+    let mut g = pair(4.);
+    edit(
+        &mut g,
+        &format!(
+            "loose(craft('Bowling ball',-10.9,-14.6,[oval('glass#33cca0',[0,0.11,0],[0.22,0.22,0.22])]),
+             {{mass:{mass},collider:'sphere'}})"
+        ),
+    );
+    look(&mut g, vec3(-10.9, 0.11, -14.6));
+    assert!(g.operate(), "nothing to pick up");
+    let chest = xz(g.people[WHO].pos, 1.35);
+    look(&mut g, chest);
+    advance(&mut g, 0.8);
+    g.press_trigger();
+    assert!(!g.carrying());
+    for tick in 0..60 {
+        g.tick();
+        if g.people[WHO].regard_object() {
+            return (g, tick);
+        }
+    }
+    panic!("missed");
+}
+
+#[test]
+fn a_heavy_ball_staggers_whoever_it_hits_and_they_look_for_the_thrower() {
+    let (mut g, _) = throw(6.);
+    let from = g.people[WHO].pos;
+    let tension = g.r.tension;
+    let ball = g.world.bodies.last().unwrap().id;
+    let (mut saw_ball, mut saw_player, mut recoil) = (false, false, 0_f32);
+    for tick in 0..150 {
+        g.tick();
+        let at = g
+            .world
+            .bodies
+            .iter()
+            .find(|b| b.id == ball)
+            .unwrap()
+            .center();
+        saw_ball |= tick < 70 && g.people[WHO].look_at.distance(at) < 0.3;
+        saw_player |= tick > 50 && eyes_on(&g, eye(&g));
+        recoil = recoil.max(g.people[WHO].reaction.map_or(0., |r| r.recoil));
+    }
+    let moved = g.people[WHO].pos - from;
+    assert!(moved.x < -0.2, "stood there like a post: {moved}");
+    assert!(recoil > 0.5 && saw_ball && saw_player, "{recoil}");
+    assert!(g.latest.contains("Bowling ball hits"), "{}", g.latest);
+    assert!(g.alive(WHO) && g.r.tension >= tension);
+}
+
+#[test]
+fn a_light_knock_only_draws_the_eyes() {
+    let (mut g, _) = throw(0.35);
+    let from = g.people[WHO].pos;
+    advance(&mut g, 0.6);
+    assert!(g.people[WHO].attention > 0.5);
+    assert!(g.people[WHO].reaction.is_none());
+    assert!(g.people[WHO].pos.distance(from) < 0.01);
+}
+
+#[test]
+fn someone_you_walk_up_to_meets_your_eyes_nods_and_looks_away_again() {
+    let mut g = pair(3.4);
+    advance(&mut g, 1.);
+    assert!(!eyes_on(&g, eye(&g)), "stared across the terrace");
+    g.input.forward = 1.;
+    advance(&mut g, 0.6);
+    g.input.forward = 0.;
+    advance(&mut g, 0.35);
+    assert!(g.camera.p.distance(g.people[WHO].pos) < 2.2);
+    assert!(eyes_on(&g, eye(&g)), "looked past the player");
+    let (mut nod, mut looks, mut held, mut was) = (0_f32, 1, 0., true);
+    for _ in 0..(12. / DT) as usize {
+        g.tick();
+        let now = eyes_on(&g, eye(&g));
+        nod = nod.max(g.people[WHO].nod);
+        looks += usize::from(now && !was);
+        held += f32::from(u8::from(now)) * DT;
+        was = now;
+    }
+    assert!(nod > 0.1, "{nod}");
+    assert!(
+        (2..=4).contains(&looks) && held < 6.,
+        "{looks} looks, {held} s"
+    );
+}
+
+#[test]
+fn a_back_is_no_greeting() {
+    let mut g = pair(1.8);
+    g.people[WHO].yaw = -std::f32::consts::FRAC_PI_2;
+    for _ in 0..180 {
+        g.tick();
+        assert!(!eyes_on(&g, eye(&g)));
+    }
+}
+
+#[test]
+fn running_at_someone_makes_them_flinch_back() {
+    let mut g = pair(6.);
+    let from = g.people[WHO].pos;
+    g.input.forward = 1.;
+    g.input.sprint = true;
+    let mut cover = 0_f32;
+    for _ in 0..100 {
+        g.tick();
+        cover = cover.max(g.people[WHO].reaction.map_or(0., |r| r.cover));
+    }
+    let back = from.x - g.people[WHO].pos.x;
+    assert!(cover > 0.4 && back > 0.2, "cover {cover}, back {back}");
+}
+
+#[test]
+fn nose_to_nose_a_guest_makes_room_once() {
+    let mut g = pair(0.8);
+    let from = g.people[WHO].pos;
+    advance(&mut g, 1.7);
+    assert_eq!(g.people[WHO].pos, from, "moved at once");
+    advance(&mut g, 0.6);
+    assert_eq!(g.people[WHO].activity, "Making room");
+    g.people[WHO].next = 1e6;
+    advance(&mut g, 1.5);
+    let room = g.people[WHO].pos.distance(g.camera.p);
+    assert!(room > 1., "{room}");
+    let settled = g.people[WHO].pos;
+    g.camera.p = settled + vec2(0.8, 0.);
+    g.cut_camera();
+    advance(&mut g, 4.);
+    assert!(
+        g.people[WHO].pos.distance(settled) < 0.05,
+        "kept retreating"
+    );
+}
+
+#[test]
+fn a_ball_that_rolls_to_rest_beside_a_guest_is_nothing_to_look_at() {
+    let mut g = pair(6.);
+    edit(
+        &mut g,
+        "loose(craft('Marble',-12.6,-14.6,[oval('glass#33cca0',[0,0.12,0],[0.2,0.2,0.2])]),
+         {mass:0.2,collider:'sphere',velocity:[-1.2,0,0]})",
+    );
+    for _ in 0..180 {
+        g.tick();
+        assert!(g.people[WHO].reaction.is_none());
+    }
+    let ball = g.world.bodies.last().unwrap().center();
+    assert!(ball.distance(xz(AT, 0.1)) < 0.9, "{ball}");
+}

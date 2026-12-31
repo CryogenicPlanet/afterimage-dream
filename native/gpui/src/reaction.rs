@@ -342,7 +342,7 @@ impl Game {
         }
     }
 
-    fn occupied(&self, i: usize) -> bool {
+    pub(crate) fn occupied(&self, i: usize) -> bool {
         let p = &self.people[i];
         self.mood.fire
             || self.at_chat(i)

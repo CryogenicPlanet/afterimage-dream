@@ -25,6 +25,7 @@ use std::{
 mod body;
 mod optics;
 mod poses;
+mod regard;
 mod unrest;
 pub(crate) use body::{Body, Footing, Stance, slide};
 
@@ -95,6 +96,7 @@ pub struct Person {
     pub notice: crate::perception::Attention,
     pub intent: crate::crowd::Intent,
     pub errand: Option<crate::errand::Errand>,
+    regard: regard::Regard,
     /// Turn rate, carried between ticks only while something asks for a turn.
     spin: f32,
     turning: bool,
@@ -249,6 +251,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
             notice: Default::default(),
             intent,
             errand: None,
+            regard: Default::default(),
             spin: 0.,
             turning: false,
         }
@@ -313,6 +316,8 @@ pub struct Game {
     velocity: Vec2,
     pub(crate) lift: f32,
     pub(crate) body: Body,
+    /// Last contact that a guest has already felt.
+    felt: u64,
     /// Keep the lens level: no gait, lean or breath in the picture.
     pub steady: bool,
     poses: poses::Poses,
@@ -438,6 +443,7 @@ impl Game {
             stance: Stance::default(),
             velocity: Vec2::ZERO,
             body: Body::default(),
+            felt: 0,
             steady: false,
             poses: Default::default(),
             lift: 0.,
@@ -1319,6 +1325,18 @@ impl Game {
             } else {
                 self.pass_guest(i, before, carry, destination)
             };
+            let aware = danger.is_none()
+                && !paired
+                && !chat
+                && !watching
+                && mark.is_none()
+                && !self.mood.fire
+                && !self.set.working(i)
+                && !self.people[i].burning()
+                && !self.people[i]
+                    .reaction
+                    .is_some_and(|r| r.loud || r.witnessed);
+            let regard = if aware { self.regard(i) } else { None };
             let eye_target = if let Some(p) = danger {
                 Some(
                     self.people[i]
@@ -1336,6 +1354,8 @@ impl Game {
                     || watching)
             {
                 Some(xz(self.camera.p, self.camera.eye))
+            } else if regard.is_some() {
+                regard
             } else {
                 self.people[i].errand.and_then(|job| job.gaze).or_else(|| {
                     resting.map(|(p, g)| {
@@ -1371,6 +1391,7 @@ impl Game {
             } else {
                 dist
             };
+            a.nod(now);
             a.gesture = if active && !walking {
                 mark.unwrap().action
             } else {
@@ -1507,6 +1528,7 @@ impl Game {
             self.replan();
             self.evacuate(false);
         }
+        self.feel_objects();
         self.move_people();
         self.step_reactions();
         if !self.people[0].frozen() {

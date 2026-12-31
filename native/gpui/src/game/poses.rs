@@ -47,6 +47,7 @@ impl Poses {
             b.social = mix(a.social, b.social);
             b.attention = mix(a.attention, b.attention);
             b.lean = mix(a.lean, b.lean);
+            b.nod = mix(a.nod, b.nod);
             if a.clasp.distance_squared(b.clasp) < 0.01 {
                 b.clasp = a.clasp + (b.clasp - a.clasp) * fraction;
             }
