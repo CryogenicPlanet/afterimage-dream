@@ -526,9 +526,40 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     // away for a sharp dark dot to look like a hole.
     return Eyeball(n,color,smoothstep(.09,.30,pixel));
 }
-// A few suits serve all the guests. Weave each man's in a cloth of his own and
-// change his tie. The dark parts of the atlas are the cloth, and the shirt is
-// the only part both bright and pale.
+// Where the tie lies in the atlas of each suit, and how many metres one unit
+// of it covers there.
+const TIES=array<vec4f,3>(vec4f(.840,.030,.945,.265),vec4f(.470,.180,.570,.310),vec4f(.805,.230,.960,.430));
+const TIE_SIZE=array<f32,3>(1.25,1.65,.61);
+// The scans came with ties of printed cotton, one with a paisley as large as
+// the knot. Weave them again in dark silk with a small figure. The last value
+// is one on the tie.
+fn silk_tie(uv:vec2f,actor:u32,pixel:f32)->vec4f {
+    let suits=array<u32,8>(3u,0u,2u,1u,1u,2u,0u,2u);
+    let suit=suits[(actor&7u)/2u+select(0u,4u,actor>=8u)];
+    if (actor&1u)==0u || suit>2u {return vec4f(0.);}
+    let frame=TIES[suit];
+    if any(uv<frame.xy) || any(uv>frame.zw) {return vec4f(0.);}
+    let dyes=array<vec3f,6>(vec3f(.050,.007,.013),vec3f(.009,.014,.040),vec3f(.007,.025,.017),
+        vec3f(.020,.009,.024),vec3f(.030,.031,.036),vec3f(.052,.026,.010));
+    let dye=dyes[(actor*5u+actor/8u)%6u];
+    // Small lozenges in staggered rows, on the bias like the cloth.
+    let q=(uv-frame.xy)*TIE_SIZE[suit]/.0062;
+    let turned=vec2f(q.x+q.y,q.y-q.x)*.7071;
+    let row=floor(turned.y);
+    let cell=vec2f(fract(turned.x+.5*(row-2.*floor(row*.5))),fract(turned.y))-.5;
+    let edge=.7*pixel/.0062;
+    let figure=1.-smoothstep(.17-edge,.17+edge+.02,abs(cell.x)*1.35+abs(cell.y));
+    let pip=1.-smoothstep(.055-edge,.055+edge+.02,length(cell));
+    let seen=1.-smoothstep(.25,.60,edge);
+    let share=mix(.09,figure-.8*pip,seen);
+    // The ribs of the silk catch the light one after the other.
+    let rib=sin(6.2832*(q.x+.35*q.y)*8.);
+    let twill=.14*rib*(1.-smoothstep(.00025,.0006,pixel));
+    return vec4f(mix(dye,dye*2.6+vec3f(.030,.026,.020),share)*(1.+twill),1.);
+}
+// A few suits serve all the guests. Weave each man's in a cloth of his own. The
+// dark parts of the atlas are the cloth, and the shirt is the only part both
+// bright and pale.
 fn guest_suit(photo:vec3f,actor:u32)->vec3f {
     let cloths=array<vec3f,8>(vec3f(.040,.041,.045),vec3f(.016,.022,.048),vec3f(.013,.012,.013),vec3f(.092,.092,.096),
         vec3f(.062,.040,.026),vec3f(.014,.032,.025),vec3f(.060,.013,.021),vec3f(.215,.185,.140));
@@ -536,15 +567,8 @@ fn guest_suit(photo:vec3f,actor:u32)->vec3f {
     let low=min(photo.r,min(photo.g,photo.b));
     let level=dot(photo,vec3f(.21,.72,.07));
     let own=cloths[(actor*3u+actor/8u)%8u]*(level/.037);
-    var tie=photo;
-    switch (actor/8u+actor)%4u {
-        case 1u: {tie=photo.gbr*.55;}
-        case 2u: {tie=vec3f(1.25*level+.02);}
-        case 3u: {tie=vec3f(.9,.48,.16)*peak*.7;}
-        default: {}
-    }
     let shirt=smoothstep(.26,.42,low);
-    return mix(own,mix(tie,photo*vec3f(1.04,1.,1.02),shirt),smoothstep(.095,.15,peak));
+    return mix(own,photo*mix(vec3f(1.),vec3f(1.04,1.,1.02),shirt),smoothstep(.095,.15,peak));
 }
 // Seed depth only for fully opaque texels. Leave the entire fringe and
 // its strand-dependent coverage to the original colour pass below.
@@ -675,6 +699,8 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
             color=mix(color,vec3f(.62,.565,.495),smoothstep(.34,.55,level)*grey);
         }
         if actor>=8u && v.params.w==25. {color=guest_suit(tex.rgb,actor);}
+        let tie=silk_tie(v.uv,actor,max(length(dp),length(dq)));
+        color=mix(color,tie.rgb,tie.a);
         color*=(1.+(yarn.x-.5)*.26*yarn.y)*(1.-.30*joined);
     }
     if v.params.w==29. {
