@@ -1,13 +1,12 @@
 //! Reflexes interrupt a pose. A witness with room to move can then take
 //! a real backward step. A sound never reveals a hidden victim's identity.
 use crate::{
-    data::{heading, place, xz},
+    data::{heading, xz},
     game::{DT, Game},
     geometry::hash,
-    hotel::TABLES,
     wardrobe::{CAST, smooth},
 };
-use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 
 /// How far away a live threat keeps fear armed for witnesses, in metres.
 pub(crate) const THREAT_RANGE: f32 = 25.;
@@ -1122,10 +1121,11 @@ impl Game {
         // Strategy 1: crouch behind the far side of a ballroom banquet table.
         let try_tables = self.set.room().is_none() && (roll < 0.38 || i == 0 || i == 1);
         if try_tables {
-            let mut order = [0usize, 1, 2, 3];
+            let tables = self.hotel.spots.tables;
+            let mut order: Vec<usize> = (0..tables.len()).collect();
             order.sort_by(|&a, &b| {
                 let score = |idx: usize| {
-                    let t = TABLES[idx];
+                    let t = tables[idx];
                     let td = t.distance(at);
                     t.distance(pos) + if td < 5.0 { 12. } else { 0. }
                         - if (t - at).dot(pos - at) > 0. { 2.5 } else { 0. }
@@ -1133,7 +1133,7 @@ impl Game {
                 score(a).total_cmp(&score(b))
             });
             for idx in order {
-                let table = TABLES[idx];
+                let table = tables[idx];
                 if table.distance(at) < 4.2 {
                     continue;
                 }
@@ -1171,30 +1171,21 @@ impl Game {
         if self.set.room().is_none() {
             // Keep named hosts (Mira, Julian, etc.) inside the ballroom corners/walls
             // so the hero cast stays readable, while extras fan into exits, south walls and corners.
-            let corners: [Vec2; 14] = [
-                vec2(-5.2, 6.2),
-                vec2(5.2, 6.2),
-                vec2(-8.9, 7.6),
-                vec2(8.9, 7.6),
-                vec2(-8.9, -6.8),
-                vec2(8.9, -6.8),
-                vec2(-9.1, 2.5),
-                vec2(9.1, 2.5),
-                vec2(-9.1, -2.5),
-                vec2(9.1, -2.5),
-                place("kitchen").unwrap_or(vec2(-14.5, 0.)),
-                place("suites").unwrap_or(vec2(14.5, 0.)),
-                vec2(-6.5, -11.5),
-                vec2(6.5, -11.5),
-            ];
-            let count = if i < crate::data::NAMES.len() { 10 } else { 14 };
-            let mut order: [usize; 14] = std::array::from_fn(|k| k);
-            order[..count].sort_by(|&a, &b| {
+            let (corners, exits) = (self.hotel.spots.corners, self.hotel.spots.exits);
+            let refuge = |k: usize| *corners.get(k).unwrap_or_else(|| &exits[k - corners.len()]);
+            let named = i < crate::data::NAMES.len();
+            let count = corners.len() + if named { 0 } else { exits.len() };
+            let mut order: Vec<usize> = (0..count).collect();
+            order.sort_by(|&a, &b| {
                 let score = |k: usize| {
-                    let c = corners[k];
+                    let c = refuge(k);
                     let cd = c.distance(at);
                     let same_side = (c - at).dot(pos - at);
-                    let exit_bias = if k >= 10 && roll > 0.55 { -3.2 } else { 0. };
+                    let exit_bias = if k >= corners.len() && roll > 0.55 {
+                        -3.2
+                    } else {
+                        0.
+                    };
                     c.distance(pos)
                         + exit_bias
                         + if cd < r.threat + 1.5 { 16. } else { -0.45 * cd.min(14.) }
@@ -1203,8 +1194,8 @@ impl Game {
                 };
                 score(a).total_cmp(&score(b))
             });
-            for &k in &order[..count] {
-                let anchor = corners[k];
+            for k in order {
+                let anchor = refuge(k);
                 let min_d = (r.threat + 0.8).max(6.2);
                 let Some(goal) = self.landing_where(i, anchor, 2.4, |q| {
                     q.distance(at) >= min_d.min(dist + 2.5)
@@ -1223,7 +1214,7 @@ impl Game {
                             > 0.25
                     });
                 if radial_ok && Self::route_avoids_danger(pos, &route, at, 3.8) {
-                    let label = if k >= 10 {
+                    let label = if k >= corners.len() {
                         "Fleeing to an exit"
                     } else {
                         "Hiding in the corner"
@@ -1640,7 +1631,8 @@ mod tests {
             .map(|p| p.pos)
             .collect();
         for i in crate::data::NAMES.len()..CAST {
-            let (p, yaw) = crate::crowd::table_party(&g.nav, &occupied, 613998, i);
+            let groups = g.hotel.spots.groups;
+            let (p, yaw) = crate::crowd::table_party(&g.nav, groups, &occupied, 613998, i);
             g.people[i].pos = p;
             g.people[i].yaw = yaw;
             occupied.push(p);

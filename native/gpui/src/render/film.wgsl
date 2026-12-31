@@ -322,8 +322,8 @@ struct AirOut {
     let steps=select(12u,20u,ultra);
     let step_len=depth/f32(steps);
     let size=vec3f(textureDimensions(field));
-    let ruler=1./(size*.32);
-    let start=(camera.eye_time.xyz+vec3f(25.6,1.,17.92))*ruler;
+    let ruler=1./(size*FIELD_CELL);
+    let start=(camera.eye_time.xyz-FIELD_CORNER)*ruler;
     let delta=(ray/max(1e-6,dist))*ruler*step_len;
     var loc=start+delta*seed;
     var atten=exp(-.035*step_len*seed);

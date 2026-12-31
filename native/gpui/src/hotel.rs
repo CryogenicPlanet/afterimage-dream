@@ -26,6 +26,8 @@ mod ivories;
 mod meridian;
 #[path = "service.rs"]
 pub(crate) mod service;
+#[path = "spots.rs"]
+pub(crate) mod spots;
 #[path = "terrace.rs"]
 mod terrace;
 use std::{
@@ -287,6 +289,7 @@ pub struct Hotel {
     pub fixtures: Registry,
     pub(crate) chairs: chairs::Chairs,
     pub(crate) service: service::Service,
+    pub(crate) spots: spots::Spots,
     // Instance motion invalidates aim and culling, not the lamp bake.
     pub(crate) layout: Option<u64>,
     pub(crate) walls: breach::Walls,
@@ -348,6 +351,7 @@ impl Hotel {
         let mut h = Self {
             seed: d.seed,
             uncovered: Some(DECK),
+            spots: spots::HOTEL,
             gravity: w.gravity,
             fixtures: Registry::new(&w.fixes),
             walls: breach::Walls::new(&w.breaches),

@@ -1,7 +1,6 @@
 // Following a ray through the room, for the compute passes and for whatever is
 // polished. The including module binds `still`, `live`, `facets` and `bodies`,
 // and the baked field in `bounce` and `direct`.
-const CORNER=vec3f(-25.6,-1.,-17.92);
 const LIVE_BODIES=16384u;
 fn gradient_noise(p:vec2f)->f32 {return fract(52.9829189*fract(dot(p,vec2f(.06711056,.00583715))));}
 fn basis(n:vec3f)->mat3x3f {
@@ -48,7 +47,7 @@ fn look(start:vec3f,toward:vec3f,near:f32,far:f32,wearer:u32)->Found {
 // What the baked field knows about the light arriving at a distant surface.
 fn known(p:vec3f,n:vec3f)->vec3f {
     let size=vec3f(textureDimensions(bounce));
-    let uvw=clamp((p+.17*n-CORNER)/.32,vec3f(.51),size-.51)/size;
+    let uvw=clamp((p+.17*n-FIELD_CORNER)/FIELD_CELL,vec3f(.51),size-.51)/size;
     let c=textureSampleLevel(bounce,tiles,uvw,0.);
     let beam=textureSampleLevel(direct,tiles,uvw,0.).xyz*2.-1.;
     let near=c.rgb/max(vec3f(.065),1.-c.rgb);

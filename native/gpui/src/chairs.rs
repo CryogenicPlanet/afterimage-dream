@@ -159,7 +159,9 @@ impl Hotel {
             })
             .collect();
         for (id, base_pos) in chairs {
-            let Some((table, &tpos)) = TABLES
+            let Some((table, &tpos)) = self
+                .spots
+                .tables
                 .iter()
                 .enumerate()
                 .min_by(|(_, a), (_, b)| {
@@ -173,7 +175,9 @@ impl Hotel {
             let rel = base_pos - tpos;
             let angle = rel.x.atan2(rel.y).rem_euclid(TAU);
             let seat_i = ((angle / (TAU / 8.)).round() as usize) % 8;
-            if let Some((pull, yaw_delta)) = crate::party::initial_chair_pull(seed, table, seat_i) {
+            if let Some((pull, yaw_delta)) =
+                crate::party::initial_chair_pull(&self.spots, seed, table, seat_i)
+            {
                 let _ = self.set_chair_offset(&id, vec2(0., -pull), yaw_delta);
             }
         }

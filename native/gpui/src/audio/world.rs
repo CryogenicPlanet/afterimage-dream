@@ -10,7 +10,6 @@ use super::{Game, Mode, acoustics::RoomAcoustics, from, spatial};
 use crate::{
     data::{heading, xz},
     geometry::hash,
-    hotel::TABLES,
     liquid::{Form, GATHERED, SOAKS},
     memory::Hall,
     precipitation::storm::gust_vector,
@@ -618,7 +617,7 @@ impl WorldTracker {
             let mut best_score = 0.0_f32;
             let mut best_table = None;
             let mut best_act = 0.0_f32;
-            for &tpos in &TABLES {
+            for &tpos in g.hotel.spots.tables {
                 let d2 = tpos.distance_squared(eye.p);
                 if d2 > 13.0 * 13.0 {
                     continue;

@@ -26,12 +26,14 @@ pub const JOBS: [&str; 8] = [
     "Planner",
     "Valet",
 ];
+pub(crate) const KITCHEN: Vec2 = vec2(-17., 0.);
+pub(crate) const SUITES: Vec2 = vec2(17., 0.);
 pub const PLACES: [(&str, Vec2); 9] = [
     ("ballroom", vec2(0., 0.)),
     ("toast", vec2(0., -5.)),
     ("garden", vec2(0., -13.)),
-    ("kitchen", vec2(-17., 0.)),
-    ("suites", vec2(17., 0.)),
+    ("kitchen", KITCHEN),
+    ("suites", SUITES),
     ("garage", vec2(0., 13.)),
     ("balcony", vec2(8., -12.)),
     ("bar", vec2(-7., 0.)),
