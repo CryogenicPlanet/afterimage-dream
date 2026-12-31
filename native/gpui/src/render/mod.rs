@@ -2192,7 +2192,7 @@ impl Renderer {
         }
         let water = self.water.as_mut().unwrap();
         water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
-        water.focus(&self.queue, l, *fraction);
+        water.focus(&self.device, &self.queue, l, *fraction);
         if self.probe.is_none() {
             self.probe = Some(probe::Probe::new(
                 &self.device,

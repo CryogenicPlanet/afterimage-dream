@@ -8,7 +8,7 @@ use super::{
 use crate::{
     game::DT,
     geometry::hash,
-    liquid::{BODIES, Form, Liquid, SLABS, SOAKS, SPRINGS},
+    liquid::{BODIES, FLAMES, Form, Liquid, SLABS, SOAKS, SPRINGS},
     wardrobe::{PALETTE, Part, SkinVertex, Wardrobe, model_id},
 };
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
@@ -55,6 +55,7 @@ struct Look {
     clock: [f32; 4],
     head: Vec4,
     lift: [Vec4; GLOBES],
+    flames: [Vec4; FLAMES],
 }
 /// A drop's place in her, or a vertex of her surface.
 #[repr(C)]
@@ -196,7 +197,43 @@ struct Group {
     pipeline: gpu::ComputePipeline,
     bind: gpu::BindGroup,
 }
+fn group(
+    d: &gpu::Device,
+    name: &str,
+    layout: &gpu::BindGroupLayout,
+    bound: &[(u32, &gpu::Buffer)],
+) -> gpu::BindGroup {
+    let entries: Vec<_> = bound
+        .iter()
+        .map(|(binding, buffer)| gpu::BindGroupEntry {
+            binding: *binding,
+            resource: buffer.as_entire_binding(),
+        })
+        .collect();
+    d.create_bind_group(&gpu::BindGroupDescriptor {
+        label: Some(name),
+        layout,
+        entries: &entries,
+    })
+}
 impl Group {
+    fn new(
+        d: &gpu::Device,
+        shader: &gpu::ShaderModule,
+        name: &str,
+        bound: &[(u32, &gpu::Buffer)],
+    ) -> Self {
+        let pipeline = d.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
+            label: Some(name),
+            layout: None,
+            module: shader,
+            entry_point: Some(name),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let bind = group(d, name, &pipeline.get_bind_group_layout(0), bound);
+        Self { pipeline, bind }
+    }
     fn run(&self, r: &mut gpu::ComputePass, groups: u32) {
         r.set_pipeline(&self.pipeline);
         r.set_bind_group(0, &self.bind, &[]);
@@ -354,29 +391,7 @@ impl Fluid {
             "Water",
             concat!(include_str!("globe.wgsl"), "\n", include_str!("fluid.wgsl")),
         );
-        let build = |name: &str, bound: &[(u32, &gpu::Buffer)]| {
-            let pipeline = d.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &shader,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-            let entries: Vec<_> = bound
-                .iter()
-                .map(|(binding, buffer)| gpu::BindGroupEntry {
-                    binding: *binding,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect();
-            let bind = d.create_bind_group(&gpu::BindGroupDescriptor {
-                label: Some(name),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &entries,
-            });
-            Group { pipeline, bind }
-        };
+        let build = |name: &str, bound: &[(u32, &gpu::Buffer)]| Group::new(d, &shader, name, bound);
         let mark = build(
             "mark",
             &[
@@ -458,7 +473,7 @@ impl Fluid {
             )
         });
         let look = storage(d, "Water's look", Use::UNIFORM, size_of::<Look>() as u64);
-        let draw = Draw::new(d, frames, &look, &b);
+        let draw = Draw::new(d, frames, &look, &b, drops);
         Self {
             drops,
             run: 0,
@@ -698,7 +713,7 @@ impl Fluid {
     }
 
     /// Match the picture, which shows people between their last two steps.
-    pub(super) fn focus(&self, q: &gpu::Queue, l: &Liquid, fraction: f32) {
+    pub(super) fn focus(&self, d: &gpu::Device, q: &gpu::Queue, l: &Liquid, fraction: f32) {
         let up = Mat4::from_translation(l.site);
         let bones: Vec<Mat4> = (0..PALETTE)
             .map(|i| {
@@ -733,8 +748,18 @@ impl Fluid {
                 clock: [(1. - fraction) * DT, clock, held, self.drops as f32],
                 head: head.extend(soft),
                 lift,
+                flames: std::array::from_fn(|i| l.flames.get(i).copied().unwrap_or(Vec4::ZERO)),
             }),
         );
+        let mut cmd = d.create_command_encoder(&gpu::CommandEncoderDescriptor {
+            label: Some("Drops that show"),
+        });
+        cmd.copy_buffer_to_buffer(&self.draw.none, 0, &self.draw.tally, 0, 16);
+        self.draw.pick.run(
+            &mut cmd.begin_compute_pass(&Default::default()),
+            self.drops.div_ceil(64),
+        );
+        q.submit([cmd.finish()]);
     }
 
     pub(super) fn fit(&mut self, d: &gpu::Device, p: &pipeline::Pipelines, seen: Seen) {
@@ -779,8 +804,7 @@ impl Fluid {
         let s = self.draw.screen.as_ref().unwrap();
         r.set_bind_group(0, &self.draw.below, &[]);
         r.set_bind_group(1, &s.only_z, &[]);
-        self.draw
-            .bodies(&mut r, &self.draw.glimpse, &self.figure, self.drops);
+        self.draw.bodies(&mut r, &self.draw.glimpse, &self.figure);
     }
 
     /// Draw over the finished room.
@@ -792,7 +816,7 @@ impl Fluid {
         times: &mut super::gpu_profile::Passes,
     ) {
         self.draw
-            .paint(cmd, p, target, (&self.figure, self.drops, self.wet), times);
+            .paint(cmd, p, target, (&self.figure, self.wet), times);
     }
 }
 
@@ -838,6 +862,10 @@ enum Blend {
 
 struct Draw {
     pose: gpu::Buffer,
+    pick: Group,
+    /// The indirect draw of the drops that show, and an empty one.
+    tally: gpu::Buffer,
+    none: gpu::Buffer,
     world: [gpu::BindGroup; 2],
     /// The same as the floor's own camera sees it.
     below: gpu::BindGroup,
@@ -864,6 +892,7 @@ impl Draw {
         [frame, below]: [&gpu::Buffer; 2],
         look: &gpu::Buffer,
         b: &Buffers,
+        drops: u32,
     ) -> Self {
         use gpu::ShaderStages as At;
         let shader = module(
@@ -908,7 +937,7 @@ impl Draw {
             entry(0, At::VERTEX_FRAGMENT, uniform),
             entry(1, At::VERTEX_FRAGMENT, uniform),
         ];
-        world.extend((2..9).map(|i| entry(i, At::VERTEX, read)));
+        world.extend([2, 6, 7].map(|i| entry(i, At::VERTEX, read)));
         world.push(entry(9, At::FRAGMENT, read));
         let world_layout = layout("Water in the world", &world);
         let maps = layout(
@@ -945,12 +974,35 @@ impl Draw {
             ],
         );
         let pose = storage(d, "Drawn pose", Use::STORAGE, (PALETTE * 64) as u64);
+        let shown = storage(d, "Drops that show", Use::STORAGE, u64::from(drops) * 48);
         let bind = |frame, pool| {
             let bound = [
-                frame, look, &b.pos, &b.vel, &b.affine, &b.density, &pose, &b.filled, &b.aims, pool,
+                (0, frame),
+                (1, look),
+                (2, &shown),
+                (6, &pose),
+                (7, &b.filled),
+                (9, pool),
             ];
-            pipeline::group(d, &world_layout, &bound.map(|b| b.as_entire_binding()))
+            group(d, "Water in the world", &world_layout, &bound)
         };
+        let tally = storage(d, "How many show", Use::STORAGE | Use::INDIRECT, 16);
+        let pick = Group::new(
+            d,
+            &shader,
+            "pick",
+            &[
+                (1, look),
+                (7, &b.filled),
+                (10, &b.pos),
+                (11, &b.vel),
+                (12, &b.affine),
+                (13, &b.density),
+                (14, &b.aims),
+                (15, &shown),
+                (16, &tally),
+            ],
+        );
         let world = b.pools.each_ref().map(|pool| bind(frame, pool));
         let below = bind(below, &b.pools[0]);
         let person = [Some(gpu::VertexBufferLayout {
@@ -1167,6 +1219,9 @@ impl Draw {
                 ),
             ],
             pose,
+            none: init(d, "None show", Use::COPY_SRC, cast_slice(&[6u32, 0, 0, 0])),
+            tally,
+            pick,
             world,
             below,
             maps,
@@ -1274,7 +1329,6 @@ impl Draw {
         r: &mut gpu::RenderPass,
         [skin, globe, drop]: &[gpu::RenderPipeline; 3],
         figure: &Figure,
-        drops: u32,
     ) {
         if figure.floats {
             r.set_pipeline(globe);
@@ -1286,7 +1340,7 @@ impl Draw {
             r.draw_indexed(0..figure.count, 0, 0..1);
         }
         r.set_pipeline(drop);
-        r.draw(0..6, 0..drops);
+        r.draw_indirect(&self.tally, 0);
     }
 
     fn paint(
@@ -1294,7 +1348,7 @@ impl Draw {
         cmd: &mut gpu::CommandEncoder,
         p: &pipeline::Pipelines,
         (hdr, depth): (&gpu::TextureView, &gpu::TextureView),
-        (figure, drops, wet): (&Figure, u32, usize),
+        (figure, wet): (&Figure, usize),
         times: &mut super::gpu_profile::Passes,
     ) {
         let s = self.screen.as_ref().unwrap();
@@ -1390,7 +1444,7 @@ impl Draw {
             });
             r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.only_z, &[]);
-            self.bodies(&mut r, &self.faces[back], figure, drops);
+            self.bodies(&mut r, &self.faces[back], figure);
         }
         {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -1402,7 +1456,7 @@ impl Draw {
             r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.only_z, &[]);
             r.set_pipeline(&self.body);
-            r.draw(0..6, 0..drops);
+            r.draw_indirect(&self.tally, 0);
         }
         for (way, input, from, out) in [
             (0, &s.level_input, &s.level_first, &s.spare[1]),
