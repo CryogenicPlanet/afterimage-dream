@@ -104,7 +104,7 @@ impl Motion {
     /// at once.
     pub(crate) fn step_ease(&mut self, dt: f32) {
         let idle = super::seat::calm_for_ease(self);
-        let (goal, rate) = if idle { (1., 3.2) } else { (0., 9.) };
+        let (goal, rate) = if idle { (1., 3.2) } else { (0., 6.) };
         self.ease += (goal - self.ease) * (1. - (-rate * dt).exp());
         if self.ease < 0.002 && !idle {
             self.ease = 0.;

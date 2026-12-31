@@ -1960,6 +1960,7 @@ pub struct Renderer {
     frost_state: Option<[crate::precipitation::reach::Front; 2]>,
     skin: gpu::Buffer,
     last_palette: Vec<[Mat4; PALETTE]>,
+    momentum: crate::wardrobe::momentum::Momentum,
     tulle: Tulle,
     /// The triangles of the veil, and the range of each of its tiers.
     weft: (gpu::Buffer, [Range<u32>; 2]),
@@ -2560,6 +2561,7 @@ impl Renderer {
             frost_state: None,
             skin,
             last_palette: vec![],
+            momentum: Default::default(),
             tulle: tulle.context("Nobody wears the veil")?,
             weft,
             exposure,
@@ -3236,6 +3238,9 @@ impl Renderer {
                 if self.aperture_subframe { 1. } else { 0. },
             ]),
         );
+        if v.lens_focus <= 0. && (step.fresh >= 1. || self.scene_id != Some(v.scene_id)) {
+            self.momentum.forget();
+        }
         let mut palette = [[Mat4::IDENTITY; PALETTE]; CAST + VISITORS];
         let mut visible = Vec::with_capacity(CAST + v.visitors.len());
         let mut centers = [Vec3::ZERO; CAST + VISITORS];
@@ -3261,7 +3266,11 @@ impl Renderer {
             if !in_frame && !shades(centers[id]) {
                 continue;
             }
-            let pose = self.wardrobe.sample(id, &m, v.time, v.show);
+            let mut pose = self.wardrobe.sample(id, &m, v.time, v.show);
+            if v.lens_focus <= 0. {
+                self.momentum
+                    .carry(&self.wardrobe, id, &m, v.time, &mut pose);
+            }
             *bones = pose.bones;
             v.accessorize(id, &pose, &self.cast[model_id(id)].seams);
             if show_echoes {
@@ -3290,9 +3299,11 @@ impl Renderer {
             {
                 continue;
             }
-            let pose = self
+            let mut pose = self
                 .wardrobe
                 .sample_at(id, &m, v.time, Default::default(), m.floor);
+            self.momentum
+                .carry(&self.wardrobe, id, &m, v.time, &mut pose);
             palette[id] = pose.bones.map(|b| visitor.frame * b);
             v.foreground.moving(
                 Shape::Plane,

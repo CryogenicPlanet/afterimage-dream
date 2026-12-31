@@ -15,6 +15,7 @@ mod fingers;
 mod flinch;
 mod gaze;
 pub mod hair;
+pub mod momentum;
 mod palms;
 mod pivot;
 mod seat;
@@ -653,7 +654,7 @@ impl Wardrobe {
         for (j, &channel) in self.channels.iter().enumerate() {
             let mut q = idle.q(j);
             if m.social > 0.003 {
-                q = q.slerp(talk.q(j), m.social);
+                q = q.slerp(talk.q(j), smooth(0., 1., m.social));
             }
             if m.applause > 0.003 {
                 q = q.slerp(clap.q(j), m.applause);
@@ -666,11 +667,11 @@ impl Wardrobe {
         rig.breathe(breath);
         let burning = m.stasis.map_or(m.burning(), |s| s.burning);
         let ease = if m.collapse == 0. && !burning {
-            m.ease
+            smooth(0., 1., m.ease)
         } else {
             0.
         };
-        if ease > 0.002 {
+        if ease > 0.002 && !m.tray {
             rig.settle(id, time, ease);
         }
         let arms = pair.then(|| {

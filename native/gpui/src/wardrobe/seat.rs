@@ -414,21 +414,23 @@ impl Rig<'_> {
             return busy;
         }
         let ph = id as f32 * 1.93;
-        let lead = usize::from(hash(id * 11 + (time / 4.5) as usize) < 0.55);
+        // The other hand takes over every few seconds, and never in one frame.
+        let turn = time / 4.5;
+        let left = |n: usize| f32::from(u8::from(hash(id * 11 + n) < 0.55));
+        let left = left(turn as usize)
+            + (left(turn as usize + 1) - left(turn as usize)) * smooth(0.85, 1., turn.fract());
         let [shoulder, hip] = [6, 27].map(|j| self.rest[j]);
         let base = self.base;
 
         for side in 0..2 {
-            let allow = free[side] * m.social;
+            let allow = free[side] * smooth(0., 1., m.social);
             if allow < 0.05 {
                 continue;
             }
             // Usually gesture with one lead hand; the second hand joins gently on emphasis.
-            let accent = if side == lead {
-                0.88
-            } else {
-                0.45 * smooth(0.25, 0.85, (time * 0.9 + ph).sin().abs())
-            };
+            let lead = if side == 1 { left } else { 1. - left };
+            let second = 0.45 * smooth(0.25, 0.85, (time * 0.9 + ph).sin().abs());
+            let accent = second + (0.88 - second) * lead;
             let share = allow * accent;
             if share < 0.05 {
                 continue;
@@ -531,7 +533,7 @@ impl Rig<'_> {
         self.arm(1, Some(palm_world), Some(grasp), 0., 0.);
 
         // When paused beside a table, tuck the free right hand neatly behind the back.
-        let rest_back = (1. - m.gait * 3.).clamp(0., 1.);
+        let rest_back = smooth(0., 1., m.ease);
         if rest_back > 0.05 {
             let hip = self.rest[27];
             let behind = self.base.transform_point3(vec3(-0.025, hip.y + 0.045, -0.195));
@@ -601,7 +603,6 @@ pub(super) fn seated_head_nudge(m: &Motion, sip: f32, sit: f32) -> (f32, f32) {
 pub(crate) fn calm_for_ease(m: &Motion) -> bool {
     matches!(m.gesture, Gesture::Idle | Gesture::Watch | Gesture::Applause)
         && !m.alarm
-        && !m.tray
         && m.gait < 0.04
         && m.dance < 0.02
         && m.seated == 0.
