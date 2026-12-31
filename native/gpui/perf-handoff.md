@@ -1,0 +1,265 @@
+# Borrowed Sleep performance on cryo-compute-mps
+
+Measured on December 30, 2026, on one Apple M1 Pro with 32 GiB of unified memory and Metal. The baseline is `28ed085` and the integrated game is `b889494`. The older M4 Max notes are archived at the end. The transferred renderer work is integrated. Do not reapply the recovery checkpoint.
+
+## Gameplay and GPU
+
+High at 2263 × 1414, with the same cameras, seeds and assets on both builds. Lower times are better.
+
+| Time in ms | 28ed085 | b889494 | Change |
+| --- | ---: | ---: | ---: |
+| Hotel dance, median | 84.39 | 36.59 | −56.6% |
+| Hotel dance, p95 | 86.51 | 37.88 | −56.2% |
+| Hotel GPU span, median | 82.04 | 34.47 | −58.0% |
+| Hotel GPU span, p95 | 83.94 | 35.34 | −57.9% |
+| Three moving creations, median | 116.43 | 60.47 | −48.1% |
+| Three moving creations, p95 | 120.17 | 62.00 | −48.4% |
+| Descent, median | 85.59 | 32.74 | −61.8% |
+| Descent, p95 | 102.79 | 41.32 | −59.8% |
+| Pursuit, median | 78.60 | 43.85 | −44.2% |
+| Pursuit, p95 | 89.06 | 50.84 | −42.9% |
+| Lanterns, median | 89.19 | 34.70 | −61.1% |
+| Lanterns, p95 | 103.62 | 43.24 | −58.3% |
+
+The descent took **58.88 → 22.17 s** for 673 synchronized frames. The pursuit took **51.68 → 31.07 s** for 693 and the build-and-undo route took **36.66 → 14.27 s** for 403. Those are the sums of measured frame durations. The scripts advance a fixed number of simulation ticks.
+
+The hotel uses four alternating pairs of 120 measured frames after twelve warm-ups. The three takes and the edit test use two pairs each, reversing the order on the second pair. Each cell is the median of the individual runs' reported statistic. Simulation and synchronized rendering are timed together. PNG readback, startup and file output are outside the timed interval. The moving case pans for 60 measured frames. The built-in hotel test reports the upper middle and 115th sorted frame out of 120. The GPU sample uses the midpoint of the middle two frames and the same 115th rank. The other timed replays use nearest rank for p95.
+
+Two additional pairs measured GPU timestamps separately. The GPU span runs from the first pass start to the last pass end. The floor pass spanned 19.49 → 10.13 ms and the main stage spanned 72.65 → 25.39 ms. These intervals include waits. Passes overlap on Metal, so adding their durations would inflate the result.
+
+### Live scene edits
+
+| Time in ms | 28ed085 | b889494 | Change |
+| --- | ---: | ---: | ---: |
+| Add Medusa | 153.63 | 84.94 | −44.7% |
+| Add Nautilus | 157.97 | 100.29 | −36.5% |
+| Add Eclipse | 160.40 | 112.81 | −29.7% |
+| Recolor prop | 135.65 | 75.75 | −44.2% |
+| Place object | 140.93 | 81.32 | −42.3% |
+| Undo | 128.20 | 69.21 | −46.0% |
+| Change weather | 123.00 | 64.15 | −47.8% |
+| Clear snow | 121.47 | 61.85 | −49.1% |
+
+The edit test measures a local change, the following simulation tick and the first completed render. Each new large creation is added once per run. These times exclude any wait for a model.
+
+## Dream transitions
+
+| Time in ms | 28ed085 | b889494 | Change |
+| --- | ---: | ---: | ---: |
+| Mira | 191.33 | 105.65 | −44.8% |
+| Ada | 185.42 | 103.69 | −44.1% |
+| Nico | 127.17 | 66.04 | −48.1% |
+| Wake to Ada | 94.89 | 37.03 | −61.0% |
+| Wake to Mira | 105.11 | 42.67 | −59.4% |
+| Wake to hotel | 93.42 | 45.05 | −51.8% |
+| All six combined | 797.33 | 400.12 | −49.8% |
+| Repeat entry in the edit test | 106.86 | 56.15 | −47.5% |
+| Repeat wake in the edit test | 129.34 | 62.46 | −51.7% |
+
+The first six rows are the actual F and R crossings at frames 99, 212, 356, 533, 573 and 613 of the descent. They include input, two simulation ticks and the first rendered image of the destination. Each first visit happens once per run. The separate edit test repeats a warm round trip five times per run. First visits can still interrupt motion.
+
+### Building in the deepest dream
+
+The [lantern replay](takes/lanterns.json) places and undoes four lights inside Nico's dream. Each local edit used to take a slot that a sleeping room needed. The editor now replaces the active layout in place, preserving each parent until wake. Re-entering a scene with a different layout still invalidates the old geometry.
+
+| Time in ms | 28ed085 | b889494 | Change |
+| --- | ---: | ---: | ---: |
+| Place light | 94.39 | 42.86 | −54.6% |
+| Undo | 82.13 | 33.77 | −58.9% |
+| Wake in Ada | 94.12 | 35.34 | −62.5% |
+| Wake in Mira | 103.87 | 41.42 | −60.1% |
+| Wake in hotel | 165.46 | 46.21 | −72.1% |
+| All three wakes | 363.45 | 122.98 | −66.2% |
+
+The three returns occur at frames 388, 393 and 398. To isolate the cache change, three extra alternating comparisons with the previous terrain build took the hotel wake from 103.15 to 42.76 ms. Those runs preceded the smaller index buffers and are separate from the release comparison.
+
+### Repeated crossings
+
+A 602-frame stress take made 14 trips through all three dreams and back. The two builds produced identical rehearsal events. Each of two alternating pairs had 84 crossings per run. The table excludes the first descent and return, leaving 78 warm crossings per run.
+
+| Time in ms | 28ed085 | b889494 | Change |
+| --- | ---: | ---: | ---: |
+| Warm crossings, median | 95.76 | 38.23 | −60.1% |
+| Warm crossings, p95 | 108.85 | 41.99 | −61.4% |
+| Warm crossings, worst per run | 110.29 | 43.34 | −60.7% |
+
+## Native presentation
+
+| Preset | Render size | Submissions/s before → after | Deferred per 180 before → after | p95 interval in ms before → after |
+| --- | ---: | ---: | ---: | ---: |
+| High | 2261×1415 | 12.2 → 28.9 | 143.0 → 93.5 | 92.3 → 49.2 |
+| Balanced | 1696×1061 | 17.5 → 37.6 | 127.0 → 67.5 | 67.9 → 36.1 |
+| Performance | 1357×849 | 27.0 → 59.2 | 99.0 → 2.0 | 49.7 → 22.5 |
+
+The native GPUI replay requests 60 updates per second for three seconds per preset. The table reports medians across four runs of each build with the UI harness enabled. The comparison uses matching native render sizes for each preset. A deferred update reuses a prior frame. The harness measures submissions and cannot confirm which frames the display scanned out. Each preset also changes the render size. The Performance preset's median p95 host time was 1.83 → 8.09 ms per requested update. Host time includes waiting inside the presentation call. The new build submitted more of those updates. Performance came closest to the 60 Hz target.
+
+## Memory and startup
+
+| Peak process footprint in MiB | 28ed085 | b889494 | Change |
+| --- | ---: | ---: | ---: |
+| Hotel dance | 1,285.5 | 811.3 | −36.9% |
+| Edits and moving creations | 1,569.0 | 1,276.0 | −18.7% |
+| Descent | 1,299.7 | 1,046.1 | −19.5% |
+| Pursuit | 1,372.2 | 1,099.4 | −19.9% |
+| Lantern edits and undo | 1,562.0 | 1,169.8 | −25.1% |
+
+macOS `/usr/bin/time -l` reports this whole-process high-water mark, including renderer allocations. The hotel maximum resident set size was 1250.18 → 776.25 MiB. The two counters measure different things.
+
+Median hotel renderer setup with a populated shader cache was 0.68 → 0.70 s. A separate observation on the earlier shader revision `a7c4632` showed 28.72 s for the first launch after a shader change and 1.01, 0.97, 1.00 s for the next three launches. Shader creation now overlaps bounded texture uploads. The current archive-window capture took 0.68 s to initialize. None of the warm runs predicts how long a first launch on another Mac will take.
+
+### Does memory keep growing?
+
+| Stress take | Build | Early MiB | Late MiB | Change in MiB | Samples |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 14 full trips | 28ed085 | 1,389.8 | 1,389.7 | -0.1 | 958 |
+| 14 full trips | b889494 | 1,105.5 | 1,105.6 | +0.1 | 364 |
+| 40 edits with undo | 28ed085 | 1,280.2 | 1,280.3 | +0.1 | 952 |
+| 40 edits with undo | b889494 | 1,095.4 | 1,095.4 | +0.0 | 374 |
+
+For this separate check, a local sampler read macOS `ri_phys_footprint` for its own game process about once every 50 ms. Each build ran each route once under observation. The windows use measured frame durations aligned to the first line of benchmark output. The trip windows cover trips 3–6 and 11–14. The edit windows compare equal numbers of edit-and-undo cycles after two initial cycles and at the end of the run. Early and late values are medians. These short runs can reveal a large retained allocation. They cannot rule out a slow leak over hours of play.
+
+## What changed
+
+- Split stock furnishings, glass, people and landscapes into narrower shader paths. Keep authored draw order, coverage, material overrides, special effects and the High preset. Empty countryside skips road shading.
+- Use BC7 and BC5 on supporting devices, smaller lighting targets and single-channel masks. Cache glint fields per room and allocate auxiliary reflection targets when needed. The renderer retains fallback formats. This Mac used the compressed path.
+- Quantize opaque BC7 endpoints along the color axis of each block. Keep the original triangle filter for wardrobe colors, linear-light filtering for building surfaces and normalized mip levels for normal maps.
+- Prepare room geometry, landscape, prism and lighting work concurrently. The owning thread still manages the scene and its survey. The GPUI build generates ordered terrain rows in parallel. The default standalone scenery build stays serial.
+- Keep three sleeping rooms available on the return trip. Remove the destination from the cache before inserting the departing room. Keep edits and undos in the active room.
+- Use 16-bit triangle indices for meshes with up to 65,536 vertices when every index fits. Keep 32-bit indices otherwise. Vertex precision, triangle counts and draw ranges are unchanged.
+- Match cached depth format and size to the current shadow tier. The moving landmark now renders on High, Balanced and Performance. The two lower tiers previously failed a GPU copy. Each preset also completed a 673-frame trip through all three dreams and back with that landmark present.
+- Keep spectators clear of the wedding party's path into the portrait. Give concurrent mastery saves a bounded retry after another writer advances the profile.
+
+## Visual and gameplay checks
+
+| Set | Frames | Mean RGB SSIM | Lowest RGB SSIM | Lowest frame |
+| --- | ---: | ---: | ---: | --- |
+| Stills and prints | 42 | 0.999419 | 0.999122 | `reflection` |
+| Descent | 673 | 0.999447 | 0.998867 | `frame-0092` |
+| Pursuit | 693 | 0.999436 | 0.998247 | `frame-0353` |
+| Lantern edits and undo | 403 | 0.999461 | 0.998867 | `frame-0092` |
+
+The comparison covers 1,811 matched image pairs with mean RGB SSIM 0.999445 and minimum 0.998247. All three gameplay sequences and 40 stills use full-size, HUD-free frames. Two photographs retain their in-game print sizes. FFmpeg measures the three RGB planes directly. Compression, linear mip generation and compact lighting formats change some pixels.
+
+A full-route check exposed washed-out glass in Ada's archive. The window and sky now share a decoder that accounts for terrain coverage where the filtered skyline meets clear sky. The fixed camera at 2263 × 1414 went from 0.992099 to 0.999779 RGB SSIM against the baseline. In frame 353 of the actual descent the score rose from 0.991920 to 0.999769. The default UI capture now checks two panes. Their green-channel contrast was 92 in the baseline, 45 on the faulty build and 92 after the fix. The regression test failed on the faulty build.
+
+The pursuit also revealed a bright patch in an afterimage. Reinstating the original wardrobe mip filter restored both sampled 32 × 32 regions without changing the effect threshold. Mean RGB on a 0–255 scale, in baseline, intermediate and integrated order, was 169.74 → 215.36 → 169.91 at frame 168 and 28.55 → 100.40 → 28.55 at frame 230.
+
+Some individual sparkles differ from the original. In pursuit frame 254 the largest 32 × 32 mean absolute RGB difference was 19.10, at a small gold glint next to a guest. The effect still responds to a hard brightness threshold. The renderer keeps the same threshold and full effect.
+
+In the lantern edit route, the largest localized shift occurred in frame 372 (32 × 32 mean absolute RGB difference 29.71, 128 × 128 mean 6.87, full-frame PSNR 45.48 dB) on the upper vaulted ceiling of Nico's ink-print dream two frames after placing Lantern 1, where rising lantern luminance crosses a quantized ink tone band slightly later than the baseline.
+
+Each pair was scanned for differences in 32 × 32 and 128 × 128 regions at native size. The highest mean absolute difference across complete 128 × 128 blocks was 6.87 on a 0–255 RGB scale. The lowest full-image PSNR was 45.48 dB. Inspection at native size covered the affected windows, hair and skin, clothing, signs, floor and mirror reflections, prints and transitions.
+
+- Ten additional outdoor views, including moving structures and a folded city, scored between 0.999110 and 0.999908 against the original build. The High beacon view scored 0.999331. These checks are separate from the 1,811 image pairs above.
+- Against the same renderer with wide indices, 447 of 447 PNG files were byte-identical. Minimum RGB SSIM was 1.000000. This check covered the 403-frame lantern route, 34 stills and ten outdoor views.
+- With one Rayon worker, 34 of 34 stills scored 1.000000 and the lowest score was 1.000000 against normal scheduling. Across 64 terrain seeds the serial generator and the parallel version using one or eight workers produced identical coordinates, normals, UVs and indices (569,187,496 bytes per run).
+- All three offline rehearsals reproduced the baseline gameplay events byte for byte. The native and portable GPUI checks completed the three-layer mission and personal extraction.
+- A development build hit a QuickJS interrupt once. The signed app completed 192 fresh offline launches across Medusa, nautilus and eclipse, 64 each. Every launch produced the expected edit event and one stable transcript per study. The engine's time limit stayed in place.
+- 1,204 enabled tests passed in each of the UI and release builds. All five additional offline stress tests passed. A separate sweep completed 171 timer portraits, 171 stand-ins and 170 reflections. Schedule 6, previously blocked by onlookers, finished 12.4 seconds after the invitation. Eighteen live-provider tests were left out of the offline run.
+- The offline suite also passed the C ABI check, 126 scenery tests, nine layers tests, five Blood cases and three Python bridge tests. GPUI Clippy passed with warnings denied and the touched Rust files passed rustfmt. The separate scenery suite also passed with Rayon enabled. Its Clippy run flagged a pre-existing comparison in `../scenery/src/design/fill.rs`. A workspace-wide format check still flags 26 untouched files.
+- The local release bundle passed strict deep signature verification and plist validation. It is ad hoc signed. Executable SHA-256 is `09d033c43f9c3b5032db9d7032da94a7d2ef96ff50c02858cf9516a3d4ad4c23`.
+
+## FTLC on this Mac
+
+Keep Apple Clang for the shipped C objects. FTLC 0.5.8 ran standalone arm64 programs. It did not produce an object that linked into the existing build here. Both the wind and realm objects lacked an exported symbol table. A normal Apple linker invocation with the Clang harness and FTLC object failed on `_vows_wind`. The production C compiler, flags and QuickJS limits stayed in place.
+
+| Local workload | Apple Clang 17 -O2 | FTLC | Samples per build |
+| --- | ---: | ---: | ---: |
+| 2 million wind calls | 33.865 ms | 34.355 ms | 30 |
+| Weather edit | 1.1735 ms | 1.1510 ms | 96 |
+| Dragon edit | 1.1345 ms | 1.1185 ms | 96 |
+| Medusa edit | 4.8740 ms | 4.9305 ms | 96 |
+| Nautilus edit | 10.3600 ms | 10.7795 ms | 192 |
+| Eclipse edit | 10.1035 ms | 10.4275 ms | 192 |
+
+These medians come from isolated executables. The five edits ran the real `dream_eval` with the embedded QuickJS source, fixed offline snapshots, and the game's precompiled helper library. Both builds used `-O2 -fwrapv`. Each alternating block measured eight evaluations after warm-up. The three shorter edits used 12 blocks each and the two longest used 24. Weather and dragon produced byte-identical output. Medusa differed in 105 of 6,247 numeric fields, at most 8.33 × 10⁻¹⁶. Nautilus differed in 365 of 14,163 values by up to 1.11 × 10⁻¹⁶. Eclipse differed in 954 of 10,317 by up to 7.11 × 10⁻¹⁵. Conversion to f32 erased every difference. Each build used its own expected bytes after the numerical check.
+
+The wind harness rotated compiler order, discarded the first block, then measured six blocks of five. Clang -O3 took 44.930 ms and the sums differed slightly across compilers. An independent earlier run on this Mac gave 32.760, 43.910 and 34.165 ms for Clang -O2, Clang -O3 and FTLC. None of these measurements supports changing the production compiler.
+
+## Reproduce on the same Mac
+
+Run from `native/gpui` with the game resources installed. For the archived baseline the ordinary hotel and edit tests use the original binary. The three take timings add only the input replay timing harness from `6fbd265` to the baseline. The original binary produced the reference pictures and rehearsal events.
+
+```bash
+./check.sh
+./build.sh
+game="Borrowed Sleep.app/Contents/MacOS/after-the-vows"
+common=(--offline --quality high --size 2263x1414)
+/usr/bin/time -l "$game" "${common[@]}" --bench --seed 1737324
+/usr/bin/time -l "$game" "${common[@]}" --bench-edits --seed 1737324
+"$game" "${common[@]}" --bench --seed 1737325 --mastery 2 --take takes/descend.json
+"$game" "${common[@]}" --bench --seed 1737324 --take takes/attention.json
+"$game" "${common[@]}" --bench --seed 1737325 --mastery 2 --take takes/lanterns.json
+VOWS_GPU_PROFILE=1 "$game" "${common[@]}" --bench --seed 1737324
+```
+
+<details>
+<summary>Earlier M4 Max measurements and original transfer notes</summary>
+
+These historical notes describe the incoming state. Their resume steps and proposed experiments are superseded by the results above.
+
+# Borrowed Sleep — Performance Lab Handoff (`cryo-compute-mps`)
+
+Checkpoint saved cleanly from local Mac M4 Max before moving to `cryo-compute-mps`.
+
+## 1. Committed & Verified — Batch 1 (`28ed085` on `main`, atop `d721263`)
+
+All **1,188 unit tests pass** (`cargo test --release --bins`), `src/render/afterimage.rs` untouched, visual check (`b1-reception.png` vs `base-reception.png`, HUD off) matches cleanly.
+
+**Measured A/B on Apple M4 Max / Metal (`2263×1414` High, seed `1737324`):**
+
+| Metric | Baseline (`d721263`) | Batch 1 (`28ed085`) | Gain |
+|---|---:|---:|---:|
+| Warm `layer_enter` frame p50 | `100.97 ms` | `27.45 ms` | **3.68x (−73.5 ms)** |
+| Warm `layer_wake` frame p50 (max) | `159.87 ms` (`239.30 ms`) | `39.46 ms` (`47.57 ms`) | **4.05x (max 5.0x)** |
+| `steady_moving` (3 movers) p50 (p95) | `49.81 ms` (`57.86 ms`) | `40.26 ms` (`48.55 ms`) | **1.24x (−9.55 ms)** |
+| Base hotel `--bench` median (p95) | `24.72 ms` (`29.52 ms`) | `20.43 ms` (`25.72 ms`) | **1.21x (−4.29 ms)** |
+| Cold `nautilus` `moving_add` frame | `180.11 ms` | `136.98 ms` | **1.31x (−43.1 ms)** |
+| `--bench` peak memory footprint (max RSS) | `2.82 GiB` (`1.22 GiB`) | `2.62 GiB` (`1.16 GiB`) | **−203 MiB** |
+
+**Included in `28ed085`:**
+- 4-slot LRU dream-layer caches: `environment.rs` (`survey`), `render/volume.rs` (`Fields::cached`), `render/horizon.rs` + `spillway.rs` (`CachedHorizon`), `render/mod.rs` (`suspended_rooms`, `suspended_movers`, recipe retention guard).
+- Late `sky` pass (`CompareFunction::Equal`), dead `person=true` lighting stripped from room shaders (`hotel.wgsl`, `plume.wgsl`), per-draw `draw_covered` + foreground Z-prepass (`render/mod.rs`, `venue.rs`), golden-angle `contact()` rotation (`film.wgsl`), mouse `cx.notify()` throttle (`present.rs`, `host.rs`).
+- Parallel `rayon` novel moving-joint `PreparedGeometry::build` (`render/mod.rs`, `practicals.rs`).
+- Shared Jolt `StepScratch` (`TempAllocator` + `JobSystemSingleThreaded`) + `8192/4096` contact cache (`wedding/JoltBridge.cpp`).
+- 30-frame off-screen portal target eviction (`portals.rs`), native capture buffer release after `present()` (`render/mod.rs`), cached `Basin::sample` preview (`basin.rs`), zero-alloc `transit::validate` byte counter (`transit.rs`).
+
+---
+
+## 2. Uncommitted WIP in Working Tree — Batch 2 (VRAM/Bandwidth/Linear Mips)
+
+**9 modified files** ready for release build, unit tests, visual check, and A/B benchmark on `cryo-compute-mps`:
+- `native/gpui/src/render/texture.rs`: Linear-space LUT mipmaps + normal re-normalization, pure-Rust BC7 Mode 6 (`Bc7RgbaUnormSrgb`, 4x) & BC5 (`Bc5RgUnorm`, 4x) block compression gated on `TEXTURE_COMPRESSION_BC` (fallback `Rgba8UnormSrgb` + `Rg8Unorm`), bounded 4-way parallel startup decode, `R8Unorm` for `album` (pre-linearized) & `signs` (glyph mask), plus roundtrip unit test.
+- `native/gpui/src/render/pipeline.rs`: `VALLEY_DEPTH` (`Depth16Unorm`), `hdr_rgb(d)` (`Rg11b10Ufloat` gated on `RG11B10UFLOAT_RENDERABLE` for `wide`/`diffraction`/`starPixel`), `common` binding 18 (`frost` uniform, `VERTEX_FRAGMENT`).
+- `native/gpui/src/render/mod.rs`: Request `TEXTURE_COMPRESSION_BC | RG11B10UFLOAT_RENDERABLE`, `anisotropy_clamp: 16`, `skydome` `Rgba8Unorm`, `valley_depth` `Depth16Unorm`, `diffusion[1,3]` `hdr_rgb`, lazy `reflection[1]` (`silver`) & `reflection[2]` (`estuary`), lazy active-shell `lights`, extracted `frost` uniform uploaded only on change.
+- `native/gpui/src/render/horizon.rs`: `sun_cache` uses `pipeline::VALLEY_DEPTH`.
+- `native/gpui/src/render/frame.wgsl`, `rime.wgsl`, `hotel.wgsl`: Removed `frost` from `Frame` (13.9 → 5.6 KB), moved to `@group(0) @binding(18)`; reconstructed normal Z in `perturb()`; analytical plaque border + linear palette for `R8Unorm` `signs`.
+- `native/gpui/src/render/skylight.wgsl`, `sky.wgsl`: Reversible `Rgba8Unorm` pack/unpack for `skydome` (32 → 16 MiB).
+
+**Immediate resume command on MPS:**
+```bash
+cd afterimage-dream/native/gpui
+cargo test --release --bins -- --test-threads=8
+cargo build --release
+VOWS_GPU_PROFILE=1 /usr/bin/time -l ./target/release/after-the-vows --bench --seed 1737324 --size 2263x1414 --quality high
+/usr/bin/time -l ./target/release/after-the-vows --bench-edits --seed 1737324 --size 2263x1414 --quality high
+./target/release/after-the-vows --shot .scratch/film-check/perf-lab/b2-reception.png --seed 1737324 --size 2263x1414 --quality high
+```
+Note: check `b2-reception.png` carefully for BC7 Mode 6 visual quality on faces/skin/marble and `skydome`/`signs` fidelity before committing Batch 2.
+
+---
+
+## 3. Queued Next Batches (From 3-Axis Audit)
+
+### Batch 3 — GPU FPS Crusher (`stage` 16–19 ms + `floor` 5.5 ms + `steady_moving` 40.3 ms)
+1. **Static `key_cache` shadow map + room key frustum culling + reflection/practical PCF cuts** (`render/mod.rs`, `practicals.rs`, `practicals.wgsl`, `hotel.wgsl`): cache static `room` key depth (blit before dynamic `foreground` + `actors`), 1-tap `incident()` & skip 5-tap `bulb_visibility()` in blurred reflections, fix High-mode `max_v = 2.` atlas-bleed bug at `hotel.wgsl:171-178` + per-pixel IGN PCF rotation.
+2. **Contact-hardening floor mip reflections + simplified `floor` reflection pass** (`render/mod.rs`, `hotel.wgsl`, `venue.rs`): keep `reflection_depth`, generate 3–4 mips on `reflection[0]` (replaces 9 floor taps with 2–3 trilinear taps + exact hit distance `h` fixing foot-slip + Schlick Fresnel), skip `coatGrain`/micro-pores & apply prefix LOD on 195k `effects::field()` glints in `floor`.
+3. **Post pipeline overhaul (`film.wgsl`, `optics.wgsl`, `render/mod.rs`)**: 5-level Karis Dual-Kawase/tent bloom (18→2 full-res taps in `film()` + kills firefly pulsing), move `crystal_air_at()` to half-res `shafts` pass (4x–12x), quarter-res `diffraction()` (4x), gate `clear_edges()` (4-tap cross bilateral), compute-cull + indirect-draw `starburst` (600k verts / 15M `textureLoad`s → ~50–500 peaks).
+4. **In-place cosmetic `styleProp`** (`interaction.rs`) + `SkinVertex` (`56→32 B`) & `river_columns` (`f16`/`u16`) packing + lazy `Model::strike_mesh`.
+
+### Batch 4 — Tier 1 Photorealism Look-Dev (~0.20–0.35 ms total, funded by Batch 3 headroom)
+1. Energy-conserving **GGX + Height-Correlated Smith + Schlick Fresnel + Tokuyoshi-Kaplanyan Specular AA + Karis `envBRDFApprox`** (`light.wgsl`, `practicals.wgsl`).
+2. **Realistic humans**: split smooth diffuse vs `pores()` specular normal + chromatic pre-integrated SSS + dual-lobe GGX oil; separate `cornea_n`/`iris_axis` refractive eye caustics + tear meniscus; dual-lobe Marschner hair + Charlie cloth sheen + anisotropic GGX silk (`hotel.wgsl`, `light.wgsl`).
+3. **AgX hue-preserving tone mapper** (calibrated to Borrowed Sleep's filmic brightness) + **view-space GTAO with unconditional 4-tap depth-aware bilateral upsample & emissive protection** (`film.wgsl`) + **wall-occluded 3D volume lamp bake** (`volume.rs`) + **IGN-dithered volumetrics** (`haze.wgsl`, `vista.wgsl`).
+
+</details>
