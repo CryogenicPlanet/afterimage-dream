@@ -2299,6 +2299,9 @@ impl Renderer {
         let horizon = &mut self.horizon;
         let pending = horizon.resolve(d, q, table, landscape);
         let relight = changed || self.lamps_revision != v.venue.lamps_revision;
+        if relight && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         let missing = light_shell.filter(|&i| self.lights[i].is_none());
         let mut room = || {
             self.room_cache
