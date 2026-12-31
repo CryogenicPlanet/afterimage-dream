@@ -22,7 +22,7 @@ fn abrasion(p:vec2f,dx:vec2f,dy:vec2f)->vec2f {
 }
 
 // Book-matched slabs in a border of pale stone, with a brass fillet and a
-// dark cabochon where the borders cross.
+// red cabochon where the borders cross.
 fn ballroom_floor(p:vec2f,base:vec3f,rough:f32,dx:vec2f,dy:vec2f,aa:f32)->Paving {
     const cell=1.25;
     let grid=(p+vec2f(0.,.5))/cell;
@@ -43,10 +43,20 @@ fn ballroom_floor(p:vec2f,base:vec3f,rough:f32,dx:vec2f,dy:vec2f,aa:f32)->Paving
     let border=within(line-.055,aa);
     let bezel=within(corner-.150,1.42*aa);
     let fillet=max(ruled(line-.058,.0032,aa)*(1.-bezel),ruled(corner-.150,.0055,1.42*aa));
-    let slab=veined(base*(1.42+.36*(leaf.x-.5)),s);
+    // Blocks alternate between the black quarry and the brown one. Now and
+    // then the masons ran short and sent a green.
+    let brown=abs(block.x+block.y-2.*floor(.5*(block.x+block.y)));
+    var body=mix(base,base*vec3f(3.1,2.05,1.55),brown);
+    body=mix(body,base*vec3f(.80,1.75,1.35),step(.86,seed.y));
+    // Broad clouds, then one crisp seam of calcite with iron along its edge.
+    let seam=smoothstep(.30,.78,s.r);
+    let hair=smoothstep(.45,.85,s.g);
+    var slab=body*(.45+1.25*s.b*s.b)*(.82+.36*s.a)*(1.+.7*(leaf.x-.5));
+    slab=mix(slab,vec3f(.30,.155,.062),.62*smoothstep(.12,.42,s.r)*(1.-seam)*smoothstep(.35,.65,s.b));
+    slab=mix(slab,vec3f(.56,.50,.42),saturate(.80*seam*(.35+.65*s.a)+.42*hair*s.b));
     let rail=textureSampleGrad(stone,tiles,p*.53+.31,dx*.53,dy*.53);
-    let pale=veined(vec3f(.47,.40,.31),rail);
-    let dark=veined(vec3f(.020,.034,.030),rail);
+    let pale=veined(vec3f(.40,.335,.25)*(.86+.28*grain(tile+vec2f(step(edge.x,edge.y),19.))),rail);
+    let dark=veined(vec3f(.115,.022,.020),rail);
     var c=mix(mix(slab,pale,border),dark,bezel);
 
     // Feet take the same way in from every door and circle the tables. The
@@ -60,6 +70,13 @@ fn ballroom_floor(p:vec2f,base:vec3f,rough:f32,dx:vec2f,dy:vec2f,aa:f32)->Paving
     var r=clamp(rough*(.60+.56*tread+.34*(near.g-.5)+.16*(leaf.y-.5))+.13*etched*tread,.10,.7);
     r=mix(r,.30+.22*near.b,fillet);
     c*=1.-.17*tread*near.b;
+    // The mop leaves arcs, and dust gathers where it never reaches.
+    let sweep=.5+.5*sin(length(p-(floor(p/3.1)+vec2f(.2,1.1))*3.1)*17.+3.*near.g);
+    r+=.07*sweep*smoothstep(.45,.70,age.b)*(1.-smoothstep(.02,.08,aa));
+    let wall_gap=min(10.-abs(p.x),min(p.y+8.,9.-p.y));
+    let grey=exp(-9.*max(wall_gap-.05,0.))*(.35+.65*near.b);
+    c=mix(c,vec3f(.105,.090,.072),.55*grey);
+    r=mix(r,.78,.75*grey);
 
     // Wine left to dry beside the tables. Its rim stains, its middle is tacky.
     let spot=floor(p/1.9);

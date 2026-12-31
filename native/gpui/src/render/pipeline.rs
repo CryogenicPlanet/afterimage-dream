@@ -275,6 +275,8 @@ impl Pipelines {
                     "\n",
                     include_str!("joinery.wgsl"),
                     "\n",
+                    include_str!("canvases.wgsl"),
+                    "\n",
                     include_str!("people.wgsl"),
                     "\n",
                     include_str!("rime.wgsl"),
