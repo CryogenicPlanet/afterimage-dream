@@ -281,6 +281,8 @@ impl Game {
             at,
             report: at,
             who: None,
+            witnessed: false,
+            friend: None,
             start,
             jolt: start,
             kneel: start,
@@ -365,6 +367,12 @@ impl Game {
                 // Seeing a fall after hearing a sound is a new onset for
                 // the gasp and the partner's buckle, even mid-escape.
                 r.start = now + 0.03;
+            }
+            if !fresh && !r.witnessed && !r.partner && threat > r.threat {
+                r.threat = threat;
+                if continuing && !r.fleeing {
+                    r.decided = false;
+                }
             }
             if fresh || (partner && !r.partner) {
                 r.kneel = r.start;

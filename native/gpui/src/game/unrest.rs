@@ -513,6 +513,7 @@ impl Game {
             }
         }
         if slots[..count].iter().all(|&taken| taken) {
+            self.unrest.rally = None;
             return;
         }
         let now = self.time();
