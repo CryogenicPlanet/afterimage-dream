@@ -17,6 +17,7 @@ mod gaze;
 pub mod hair;
 mod palms;
 mod pivot;
+mod run;
 mod seat;
 pub(crate) mod stance;
 mod strike;
@@ -664,6 +665,7 @@ impl Wardrobe {
             rig.local[channel] = q;
         }
         rig.breathe(breath);
+        rig.run(id, m, support);
         let burning = m.stasis.map_or(m.burning(), |s| s.burning);
         let ease = if m.collapse == 0. && !burning {
             m.ease

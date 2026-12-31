@@ -1409,11 +1409,8 @@ impl Game {
                 (a.speed / 0.6).min(1.)
             };
             // Use the same captured step in reverse when backing away.
-            a.travel += if danger.is_some() && (a.pos - before).dot(heading(a.yaw)) < 0. {
-                -dist
-            } else {
-                dist
-            };
+            let back = danger.is_some() && (a.pos - before).dot(heading(a.yaw)) < 0.;
+            a.stride_on(i, if back { -dist } else { dist });
             if a.collapse == 0. {
                 a.nod(now);
             } else {
