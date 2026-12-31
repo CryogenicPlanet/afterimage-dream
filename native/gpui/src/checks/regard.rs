@@ -136,6 +136,7 @@ fn a_back_is_no_greeting() {
     for _ in 0..180 {
         g.tick();
         assert!(!eyes_on(&g, eye(&g)));
+        assert_eq!(g.people[WHO].nod, 0.);
     }
 }
 
