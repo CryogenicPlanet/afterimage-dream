@@ -29,6 +29,10 @@ pub(super) struct ScoreMix {
     pub outdoors: Vec2,
     pub subconscious: Vec2,
     pub warmth: f32,
+    /// Normalized dream depth (`0.0` hotel, `0.35` L1, `0.68` L2, `1.0` L3) for stereo width & tape feel.
+    pub dream_depth: f32,
+    /// Kick-warning urgency (`0.0..=1.0`) when a dream deadline (< 18 s) or train departure nears.
+    pub kick_warning: f32,
 }
 
 /// Compute the musical score and environmental soundscape targets for the current tick.
@@ -92,6 +96,8 @@ pub(super) fn direct(
             outdoors: Vec2::splat(outdoor_gain),
             subconscious: Vec2::ZERO,
             warmth,
+            dream_depth: 0.0,
+            kick_warning: 0.0,
         };
     }
 
@@ -99,11 +105,12 @@ pub(super) fn direct(
     // Time-dilated brass deepens in pitch and weight with each layer; the Parisian chanson
     // (or custom personal kick track) bleeds downward slowed 2x -> 3x -> 4x, swelling when
     // the dream's kick/deadline approaches.
-    let (dream_base, dream_speed, chanson_speed, bleed_base, sub_base) = match dream_depth {
-        1 => (0.155, 0.96, 0.48, 0.054, 0.088),
-        2 => (0.175, 0.78, 0.34, 0.066, 0.108),
-        _ => (0.195, 0.62, 0.24, 0.078, 0.128),
-    };
+    let (dream_base, dream_speed, chanson_speed, bleed_base, sub_base, depth_norm) =
+        match dream_depth {
+            1 => (0.155, 0.96, 0.48, 0.054, 0.088, 0.35),
+            2 => (0.175, 0.78, 0.34, 0.066, 0.108, 0.68),
+            _ => (0.195, 0.62, 0.24, 0.078, 0.128, 1.0),
+        };
 
     let kick_warning = kick_swell(g);
     // Ease the dream brass slightly when pursuit tension or the kick cue rises to keep clarity.
@@ -126,6 +133,8 @@ pub(super) fn direct(
         outdoors: Vec2::splat(outdoor_gain),
         subconscious: Vec2::splat(sub_gain),
         warmth,
+        dream_depth: depth_norm,
+        kick_warning: kick_warning * chat_duck,
     }
 }
 
@@ -167,8 +176,32 @@ fn kick_swell(g: &Game) -> f32 {
     0.0
 }
 
-/// Audio-thread continuous music & ambience bus with stereo-decorrelated ambiences
-/// and a smooth time-dilation warmth filter.
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-18 { 0.0 } else { x }
+}
+
+/// Advance a critically-damped second-order flywheel (`zeta = 1.0`) for realistic
+/// analog tape transport inertia without overshoot or pitch snaps.
+#[inline]
+fn step_tape_inertia(pos: &mut f64, vel: &mut f64, target: f64, dt_s: f64, omega: f64) {
+    let acc = omega * omega * (target - *pos) - 2.0 * omega * *vel;
+    *vel += acc * dt_s;
+    *pos = (*pos + *vel * dt_s).clamp(0.08, 2.0);
+}
+
+/// Warm analog tape saturation with unity small-signal gain and smooth harmonic compression.
+#[inline]
+fn tape_saturate(x: f32, drive: f32) -> f32 {
+    let k = 1.0 + drive * 1.15;
+    let norm = k.tanh().max(1e-4);
+    let biased = x * k + 0.032 * drive * x * x;
+    biased.tanh() / norm
+}
+
+/// Audio-thread continuous music & ambience bus with analog tape transport inertia,
+/// dream-depth stereo width expansion, kick-warning harmonic swell, warm saturation,
+/// and linked-stereo soft-knee bus limiting.
 pub(super) struct ScoreBus {
     chanson: Voice,
     dream: Voice,
@@ -176,13 +209,33 @@ pub(super) struct ScoreBus {
     outdoors: [Voice; 2],
     subconscious: [Voice; 2],
     target: ScoreMix,
+    chanson_vel: f64,
+    dream_vel: f64,
+    tape_scale: f64,
+    tape_scale_vel: f64,
+    wow_phase: f32,
     warmth: f32,
+    cur_depth: f32,
+    cur_kick: f32,
+    kick_pulse_phase: f32,
+    kick_osc_phase: [f32; 3],
+    kick_lp1: Vec2,
+    kick_lp2: Vec2,
+    spread_buf: Box<[f32]>,
+    spread_pos: usize,
+    spread_lp: f32,
+    spread_hp: f32,
     lp_state: Vec2,
+    dc_in: Vec2,
+    dc_out: Vec2,
+    lim_env: f32,
     sample_rate: f32,
 }
 
 impl ScoreBus {
     pub(super) fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8_000) as f32;
+        let spread_len = ((sr * 0.012).ceil() as usize).max(64);
         let chanson_clip = custom::kick_track().unwrap_or(CHANSON);
         Self {
             chanson: Voice::new(chanson_clip, Vec2::ZERO, 1.0),
@@ -203,9 +256,27 @@ impl ScoreBus {
                 },
             ],
             target: ScoreMix::default(),
+            chanson_vel: 0.0,
+            dream_vel: 0.0,
+            tape_scale: 1.0,
+            tape_scale_vel: 0.0,
+            wow_phase: 0.0,
             warmth: 0.0,
+            cur_depth: 0.0,
+            cur_kick: 0.0,
+            kick_pulse_phase: 0.0,
+            kick_osc_phase: [0.0; 3],
+            kick_lp1: Vec2::ZERO,
+            kick_lp2: Vec2::ZERO,
+            spread_buf: vec![0.0_f32; spread_len].into_boxed_slice(),
+            spread_pos: 0,
+            spread_lp: 0.0,
+            spread_hp: 0.0,
             lp_state: Vec2::ZERO,
-            sample_rate: sample_rate.max(8_000) as f32,
+            dc_in: Vec2::ZERO,
+            dc_out: Vec2::ZERO,
+            lim_env: 0.0,
+            sample_rate: sr,
         }
     }
 
@@ -214,15 +285,38 @@ impl ScoreBus {
     }
 
     pub(super) fn reset_filter(&mut self) {
+        self.chanson_vel = 0.0;
+        self.dream_vel = 0.0;
+        self.tape_scale_vel = 0.0;
+        self.kick_lp1 = Vec2::ZERO;
+        self.kick_lp2 = Vec2::ZERO;
+        self.spread_buf.fill(0.0);
+        self.spread_pos = 0;
+        self.spread_lp = 0.0;
+        self.spread_hp = 0.0;
         self.lp_state = Vec2::ZERO;
+        self.dc_in = Vec2::ZERO;
+        self.dc_out = Vec2::ZERO;
+        self.lim_env = 0.0;
     }
 
     /// Render one stereo frame of music + ambient beds.
     /// `fade` advances on device real-time; `dt` carries `time_scale`.
     pub(super) fn sample(&mut self, fade: f32, dt: f64, time_scale: f64) -> Vec2 {
-        // Music beds follow time_scale smoothly (clamped softly so slow-mo feels rich
-        // rather than stalling completely to DC).
-        let music_dt = dt.max(fade as f64 * 0.12 * time_scale.signum().max(0.0));
+        let dt_s = (fade as f64 / RATE).clamp(1e-6, 0.05);
+        let dt_f = dt_s as f32;
+        let inv_sr = 1.0 / self.sample_rate;
+
+        // Smoothly glide tape transport flywheel speed & dream-layer voice speeds.
+        let target_scale = time_scale.clamp(0.12, 1.5);
+        step_tape_inertia(
+            &mut self.tape_scale,
+            &mut self.tape_scale_vel,
+            target_scale,
+            dt_s,
+            3.6,
+        );
+
         let chanson_speed = if self.target.chanson_speed > 0.0 {
             self.target.chanson_speed
         } else {
@@ -233,14 +327,36 @@ impl ScoreBus {
         } else {
             1.0
         };
-        // Smooth speed glides so layer/time transitions breathe like analog tape.
-        let glide = (fade * 0.00055).min(1.0) as f64;
-        self.chanson.speed += (chanson_speed - self.chanson.speed) * glide;
-        self.dream.speed += (dream_speed - self.dream.speed) * glide;
+        step_tape_inertia(
+            &mut self.chanson.speed,
+            &mut self.chanson_vel,
+            chanson_speed,
+            dt_s,
+            2.8,
+        );
+        step_tape_inertia(
+            &mut self.dream.speed,
+            &mut self.dream_vel,
+            dream_speed,
+            dt_s,
+            2.5,
+        );
 
-        let mut bus = Vec2::ZERO;
+        // Smooth analog warmth, dream depth, and kick-warning urgency.
+        let smooth_slow = (1.0 - (-dt_f / 0.14).exp()).clamp(0.0001, 0.20);
+        self.warmth += (self.target.warmth - self.warmth) * smooth_slow;
+        self.cur_depth += (self.target.dream_depth.clamp(0.0, 1.0) - self.cur_depth) * smooth_slow;
+        self.cur_kick += (self.target.kick_warning.clamp(0.0, 1.0) - self.cur_kick) * smooth_slow;
 
-        // Chanson / personal kick bed
+        // Subtle analog tape wow (0.37 Hz, max +/-0.22% pitch drift inside warm dreams).
+        self.wow_phase = (self.wow_phase + 0.37 * dt_f) % 1.0;
+        let wow_depth = (0.0022 * (self.warmth * 0.55 + self.cur_depth * 0.45)) as f64;
+        let wow = 1.0 + wow_depth * (std::f32::consts::TAU * self.wow_phase).sin() as f64;
+        let music_dt = (fade as f64 * self.tape_scale * wow)
+            .max(fade as f64 * 0.12 * time_scale.signum().max(0.0));
+
+        // 1. Melodic score voices (chanson + Inception brass).
+        let mut melodic = Vec2::ZERO;
         let ch_rate = if self.target.chanson == Vec2::ZERO {
             0.00065
         } else {
@@ -248,10 +364,9 @@ impl ScoreBus {
         };
         self.chanson.gain += (self.target.chanson - self.chanson.gain) * fade * ch_rate;
         if self.chanson.gain.length_squared() > 1e-8 {
-            bus += self.chanson.gain * self.chanson.sample(music_dt, true);
+            melodic += self.chanson.gain * self.chanson.sample(music_dt, true);
         }
 
-        // Inception dream brass score
         let dr_rate = if self.target.dream == Vec2::ZERO {
             0.00055
         } else {
@@ -259,11 +374,29 @@ impl ScoreBus {
         };
         self.dream.gain += (self.target.dream - self.dream.gain) * fade * dr_rate;
         if self.dream.gain.length_squared() > 1e-8 {
-            bus += self.dream.gain * self.dream.sample(music_dt, true);
+            melodic += self.dream.gain * self.dream.sample(music_dt, true);
         }
 
-        // Subconscious pursuit tension ostinato (runs at device time blended with gentle time_scale
-        // response so urgency remains palpable even during slow-mo).
+        // Gentle mono-compatible stereo width expansion as dream depth deepens (L1 -> L2 -> L3).
+        // Complementary +/- side bloom sums identically to zero in mono (zero comb cancellation).
+        let mono_melodic = 0.5 * (melodic.x + melodic.y);
+        let spread_len = self.spread_buf.len();
+        self.spread_buf[self.spread_pos] = flush_denormal(mono_melodic);
+        let delay_samples = ((0.0058 * self.sample_rate) as usize).clamp(8, spread_len - 1);
+        let read_idx = (self.spread_pos + spread_len - delay_samples) % spread_len;
+        let delayed = self.spread_buf[read_idx];
+        self.spread_pos = (self.spread_pos + 1) % spread_len;
+
+        // Band-limit the stereo bloom (220 Hz..4.8 kHz) so sub-bass stays tight and centered.
+        let a_hi = (1.0 - (-std::f32::consts::TAU * 4800.0 * inv_sr).exp()).clamp(0.05, 0.96);
+        let a_lo = (1.0 - (-std::f32::consts::TAU * 220.0 * inv_sr).exp()).clamp(0.005, 0.50);
+        self.spread_lp = flush_denormal(self.spread_lp + (delayed - self.spread_lp) * a_hi);
+        self.spread_hp = flush_denormal(self.spread_hp + (self.spread_lp - self.spread_hp) * a_lo);
+        let spread_band = self.spread_lp - self.spread_hp;
+        let width_amount = (self.cur_depth * 0.44).clamp(0.0, 0.44);
+        let mut bus = melodic + vec2(spread_band, -spread_band) * width_amount;
+
+        // 2. Subconscious pursuit tension ostinato (blended device + time_scale clock).
         let tn_rate = if self.target.tension == Vec2::ZERO {
             0.00085
         } else {
@@ -271,11 +404,59 @@ impl ScoreBus {
         };
         self.tension.gain += (self.target.tension - self.tension.gain) * fade * tn_rate;
         if self.tension.gain.length_squared() > 1e-8 {
-            let tn_dt = fade as f64 * (0.45 + 0.55 * time_scale.clamp(0.15, 1.5));
+            let tn_dt = fade as f64 * (0.45 + 0.55 * self.tape_scale.clamp(0.15, 1.5));
             bus += self.tension.gain * self.tension.sample(tn_dt, true);
         }
 
-        // Stereo-decorrelated Parisian night air (outdoors)
+        // 3. Kick-warning harmonic brass/sub-octave swell & accelerating chronometer pulse
+        //    when a dream deadline (< 18 s) or platform train departure approaches.
+        let mut kick_duck = 1.0_f32;
+        if self.cur_kick > 1e-4 {
+            let pulse_hz = 0.68 + 0.72 * self.cur_kick;
+            self.kick_pulse_phase = (self.kick_pulse_phase + pulse_hz * dt_f) % 1.0;
+            let swell_wave = 0.5 - 0.5 * (std::f32::consts::TAU * self.kick_pulse_phase).cos();
+            let pulse = 0.42 + 0.58 * swell_wave.powf(1.55);
+
+            // Warm low-brass chordal stack: A1 (55 Hz), E2 (82.41 Hz), A2 (110 Hz) with subtle stereo detune.
+            let freqs = [55.0_f32, 82.41_f32, 110.0_f32];
+            for (p, &f) in self.kick_osc_phase.iter_mut().zip(&freqs) {
+                *p = (*p + f * inv_sr) % 1.0;
+            }
+            let p0 = std::f32::consts::TAU * self.kick_osc_phase[0];
+            let p1 = std::f32::consts::TAU * self.kick_osc_phase[1];
+            let p2 = std::f32::consts::TAU * self.kick_osc_phase[2];
+            // Softly detuned stereo ensemble spread for warm orchestral brass swell.
+            let detune = 0.28 * (std::f32::consts::TAU * self.wow_phase).sin();
+            let raw_l =
+                0.52 * p0.sin() + 0.30 * (p1 + detune).sin() + 0.18 * (p2 - detune * 1.4).sin();
+            let raw_r = 0.52 * (p0 + 0.12).sin()
+                + 0.30 * (p1 - detune).sin()
+                + 0.18 * (p2 + detune * 1.4).sin();
+
+            // Two-pole warm low-pass opens slightly as urgency mounts.
+            let kick_cut = 260.0 + 480.0 * self.cur_kick;
+            let ka = (1.0 - (-std::f32::consts::TAU * kick_cut * inv_sr).exp()).clamp(0.008, 0.55);
+            self.kick_lp1 += (vec2(raw_l, raw_r) - self.kick_lp1) * ka;
+            self.kick_lp2 += (self.kick_lp1 - self.kick_lp2) * ka;
+            self.kick_lp1 = vec2(
+                flush_denormal(self.kick_lp1.x),
+                flush_denormal(self.kick_lp1.y),
+            );
+            self.kick_lp2 = vec2(
+                flush_denormal(self.kick_lp2.x),
+                flush_denormal(self.kick_lp2.y),
+            );
+
+            let kick_level = 0.068 * self.cur_kick.powf(1.15) * pulse;
+            bus += self.kick_lp2 * kick_level;
+            kick_duck = 1.0 - 0.24 * self.cur_kick * swell_wave;
+        } else {
+            self.kick_lp1 *= 0.985;
+            self.kick_lp2 *= 0.985;
+        }
+
+        // 4. Stereo-decorrelated Parisian night air (outdoors) & cavernous dream drone.
+        let mut amb = Vec2::ZERO;
         for (voice, pan) in self
             .outdoors
             .iter_mut()
@@ -288,11 +469,9 @@ impl ScoreBus {
             };
             voice.gain += (self.target.outdoors * pan - voice.gain) * fade * rate;
             if voice.gain.length_squared() > 1e-9 {
-                bus += voice.gain * voice.sample(dt, true);
+                amb += voice.gain * voice.sample(dt, true);
             }
         }
-
-        // Stereo-decorrelated cavernous subconscious room drone (dreams)
         for (voice, pan) in self
             .subconscious
             .iter_mut()
@@ -305,22 +484,101 @@ impl ScoreBus {
             };
             voice.gain += (self.target.subconscious * pan - voice.gain) * fade * rate;
             if voice.gain.length_squared() > 1e-9 {
-                bus += voice.gain * voice.sample(music_dt, true);
+                amb += voice.gain * voice.sample(music_dt, true) * kick_duck;
             }
         }
+        // Subtle M/S width expansion on ambient beds as dream layers deepen.
+        if self.cur_depth > 0.01 && amb.length_squared() > 1e-12 {
+            let mid = 0.5 * (amb.x + amb.y);
+            let side = 0.5 * (amb.x - amb.y) * (1.0 + 0.30 * self.cur_depth);
+            amb = vec2(mid + side, mid - side);
+        }
+        bus += amb;
 
-        // Time-dilation & deep-layer analog warmth low-pass filter on the score bus.
-        self.warmth += (self.target.warmth - self.warmth) * (fade * 0.00045).min(1.0);
-        if self.warmth > 0.01 {
+        // Exact-zero silence fast path when completely idle (`ScoreMix::default()`).
+        if bus.length_squared() <= 1e-14
+            && self.lp_state.length_squared() <= 1e-14
+            && self.dc_out.length_squared() <= 1e-14
+        {
+            self.lp_state = Vec2::ZERO;
+            self.dc_in = Vec2::ZERO;
+            self.dc_out = Vec2::ZERO;
+            self.lim_env = 0.0;
+            return Vec2::ZERO;
+        }
+
+        // 5. Time-dilation & deep-layer analog warmth low-pass filter + warm tape saturation.
+        let filtered = if self.warmth > 0.01 {
             // Cutoff smoothly sweeps from ~9.2 kHz (open) down to ~1.7 kHz (warm slowed dream).
             let cutoff = 9200.0 * (1.0 - self.warmth) + 1700.0 * self.warmth;
-            let alpha =
-                (1.0 - (-std::f32::consts::TAU * cutoff / self.sample_rate).exp()).clamp(0.02, 1.0);
+            let alpha = (1.0 - (-std::f32::consts::TAU * cutoff * inv_sr).exp()).clamp(0.02, 1.0);
             self.lp_state += (bus - self.lp_state) * alpha;
+            self.lp_state = vec2(
+                flush_denormal(self.lp_state.x),
+                flush_denormal(self.lp_state.y),
+            );
             self.lp_state
         } else {
             self.lp_state = bus;
             bus
+        };
+
+        let sat_drive = (self.warmth * 0.65 + self.cur_depth * 0.35).clamp(0.0, 1.0);
+        let warm = if sat_drive > 0.01 {
+            vec2(
+                tape_saturate(filtered.x, sat_drive),
+                tape_saturate(filtered.y, sat_drive),
+            )
+        } else {
+            filtered
+        };
+
+        // Gentle 14 Hz stereo DC blocker strips any 2nd-harmonic saturation offset.
+        let dc_r = 1.0 - (std::f32::consts::TAU * 14.0 * inv_sr).clamp(0.0005, 0.02);
+        let centered = warm - self.dc_in + self.dc_out * dc_r;
+        self.dc_in = warm;
+        self.dc_out = vec2(flush_denormal(centered.x), flush_denormal(centered.y));
+
+        // 6. Linked-stereo soft-knee bus limiter for transparent, clip-free headroom.
+        let det = self.dc_out.abs().max_element();
+        let coeff = if det > self.lim_env {
+            1.0 - (-dt_f / 0.0025).exp()
+        } else {
+            1.0 - (-dt_f / 0.110).exp()
+        }
+        .clamp(0.0002, 1.0);
+        self.lim_env = flush_denormal(self.lim_env + (det - self.lim_env) * coeff);
+
+        const KNEE_THRESH: f32 = 0.52;
+        const KNEE_HALF: f32 = 0.14;
+        const INV_RATIO: f32 = 1.0 / 6.0;
+        let env = self.lim_env;
+        let lim_gain = if env <= KNEE_THRESH - KNEE_HALF {
+            1.0
+        } else if env < KNEE_THRESH + KNEE_HALF {
+            let x = env - (KNEE_THRESH - KNEE_HALF);
+            let target = env - (1.0 - INV_RATIO) * x * x / (4.0 * KNEE_HALF);
+            (target / env.max(1e-6)).clamp(0.0, 1.0)
+        } else {
+            let target = KNEE_THRESH + (env - KNEE_THRESH) * INV_RATIO;
+            (target / env.max(1e-6)).clamp(0.0, 1.0)
+        };
+
+        let limited = self.dc_out * lim_gain;
+        // Safety asymptotic ceiling (tends to 0.84) guarantees strict `<= 1.0` on any transient.
+        let peak = limited.abs().max_element();
+        let out = if peak > 0.72 {
+            let over = peak - 0.72;
+            limited * ((0.72 + 0.12 * over / (0.12 + over)) / peak)
+        } else {
+            limited
+        };
+
+        if out.is_finite() {
+            out
+        } else {
+            self.reset_filter();
+            Vec2::ZERO
         }
     }
 }
@@ -463,6 +721,145 @@ mod tests {
             (0.05..0.88).contains(&peak),
             "dream + tension + kick mix peak out of safe range: {peak}"
         );
+    }
+
+    #[test]
+    fn tape_inertia_glides_smoothly_and_stereo_width_expands_with_dream_depth() {
+        let mut bus = ScoreBus::new(48_000);
+        bus.update(ScoreMix {
+            chanson: vec2(0.10, 0.10),
+            chanson_speed: 0.24,
+            dream: vec2(0.16, 0.16),
+            dream_speed: 0.62,
+            warmth: 0.6,
+            dream_depth: 1.0,
+            ..Default::default()
+        });
+        // One sample in: flywheel inertia prevents instant pitch snap.
+        let _ = bus.sample(0.5, 0.125, 0.25);
+        assert!(
+            bus.tape_scale > 0.99 && bus.chanson.speed > 0.99,
+            "expected gradual tape inertia glide, got scale={}, chanson_speed={}",
+            bus.tape_scale,
+            bus.chanson.speed
+        );
+        // After ~2 seconds, tape transport glides smoothly near target speeds.
+        for _ in 0..96_000 {
+            let s = bus.sample(0.5, 0.125, 0.25);
+            assert!(s.is_finite());
+        }
+        assert!(
+            (bus.tape_scale - 0.25).abs() < 0.03 && (bus.chanson.speed - 0.24).abs() < 0.03,
+            "tape inertia did not settle cleanly: scale={}, chanson_speed={}",
+            bus.tape_scale,
+            bus.chanson.speed
+        );
+
+        // Stereo width ratio (side / mid) expands monotonically from Layer 1 -> Layer 2 -> Layer 3.
+        let measure_width = |depth: f32| -> f32 {
+            let mut b = ScoreBus::new(48_000);
+            b.update(ScoreMix {
+                chanson: Vec2::splat(0.12),
+                chanson_speed: 0.5,
+                dream: Vec2::splat(0.16),
+                dream_speed: 0.85,
+                warmth: 0.25,
+                dream_depth: depth,
+                ..Default::default()
+            });
+            let mut mid_e = 0.0_f32;
+            let mut side_e = 0.0_f32;
+            for i in 0..48_000 {
+                let s = b.sample(0.5, 0.5, 1.0);
+                if i >= 24_000 {
+                    let m = 0.5 * (s.x + s.y);
+                    let sd = 0.5 * (s.x - s.y);
+                    mid_e += m * m;
+                    side_e += sd * sd;
+                }
+            }
+            (side_e / mid_e.max(1e-9)).sqrt()
+        };
+        let w1 = measure_width(0.35);
+        let w2 = measure_width(0.68);
+        let w3 = measure_width(1.0);
+        assert!(
+            w1 > 0.03 && w2 > w1 * 1.4 && w3 > w2 * 1.25,
+            "expected stereo width expansion L1 ({w1}) < L2 ({w2}) < L3 ({w3})"
+        );
+    }
+
+    #[test]
+    fn kick_warning_swell_and_soft_knee_limiter_maintain_headroom() {
+        // Silent default stays bit-exact zero.
+        let mut idle = ScoreBus::new(48_000);
+        for _ in 0..4000 {
+            assert_eq!(idle.sample(0.5, 0.5, 1.0), Vec2::ZERO);
+        }
+
+        // Kick-warning harmonic swell emits audible, smooth stereo energy on approaching deadline.
+        let mut g = Game::new(1737324).unwrap();
+        g.enable_frame();
+        g.start();
+        g.camera.p = g.people[0].pos + Vec2::Y * 1.7;
+        g.enter_dream().unwrap();
+        g.r.deadline = g.r.ticks + 180; // 6 seconds remaining (< 18s)
+        let warn_mix = direct(&g, 0.0, false, false);
+        assert!(
+            warn_mix.kick_warning > 0.55,
+            "expected strong kick warning under 18s deadline, got {}",
+            warn_mix.kick_warning
+        );
+
+        let mut kick_bus = ScoreBus::new(48_000);
+        kick_bus.update(ScoreMix {
+            kick_warning: 0.85,
+            warmth: 0.4,
+            dream_depth: 0.68,
+            ..Default::default()
+        });
+        let mut kick_energy = 0.0_f32;
+        for _ in 0..48_000 {
+            let s = kick_bus.sample(0.5, 0.5, 1.0);
+            assert!(s.is_finite() && s.abs().max_element() <= 1.0);
+            kick_energy += s.length_squared();
+        }
+        assert!(
+            kick_energy > 0.05,
+            "expected audible kick-warning harmonic swell, got energy={kick_energy}"
+        );
+
+        // Extreme overlapping score stems stay silky, finite, DC-centered, and strictly <= 1.0.
+        let mut hot = ScoreBus::new(48_000);
+        hot.update(ScoreMix {
+            chanson: Vec2::splat(1.2),
+            chanson_speed: 0.48,
+            dream: Vec2::splat(1.3),
+            dream_speed: 0.72,
+            tension: Vec2::splat(1.1),
+            outdoors: Vec2::splat(0.7),
+            subconscious: Vec2::splat(0.9),
+            warmth: 0.72,
+            dream_depth: 1.0,
+            kick_warning: 1.0,
+        });
+        let mut peak = 0.0_f32;
+        let mut sum = Vec2::ZERO;
+        let n = 72_000;
+        for _ in 0..n {
+            let s = hot.sample(0.5, 0.35, 0.7);
+            assert!(s.is_finite(), "non-finite score limiter output");
+            let a = s.abs().max_element();
+            assert!(a <= 1.0, "score bus exceeded 1.0 headroom: {a}");
+            peak = peak.max(a);
+            sum += s;
+        }
+        let dc = (sum / n as f32).abs().max_element();
+        assert!(
+            peak > 0.45 && peak <= 0.88,
+            "soft-knee limiter peak out of target envelope: {peak}"
+        );
+        assert!(dc < 1e-3, "excessive DC offset on score bus: {dc}");
     }
 
     #[test]

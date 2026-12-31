@@ -132,6 +132,11 @@ fn next_noise(rng: &mut u32) -> f32 {
     (*rng as i32) as f32 / i32::MAX as f32
 }
 
+#[inline]
+fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-18 { 0.0 } else { x }
+}
+
 /// Zero-allocation per-voice DSP filter and procedural micro-texture layer.
 #[derive(Clone, Copy, Default)]
 pub(super) struct SurfaceFilter {
@@ -157,7 +162,8 @@ impl SurfaceFilter {
         }
     }
 
-    /// Shape one footstep sample according to its floor material.
+    /// Shape one footstep sample according to its floor material with subtle
+    /// heel-to-toe micro-texture contours.
     #[inline]
     pub(super) fn process(&mut self, x: f32, sample_rate: f32) -> f32 {
         if self.surface == Surface::None {
@@ -167,137 +173,199 @@ impl SurfaceFilter {
         let t = self.elapsed;
         self.elapsed += 1.0 / sr;
 
-        match self.surface {
+        let shaped = match self.surface {
             Surface::None => x,
             Surface::Carpet => {
-                // Warm, damped low-mid thud: dual-stage low-pass (~460 Hz) strips crisp
-                // heel transients while preserving plush sub-body weight.
-                let a = (1.0 - (-TAU * 460.0 / sr).exp()).clamp(0.015, 0.92);
-                self.lp1 += (x - self.lp1) * a;
-                self.lp2 += (self.lp1 - self.lp2) * a;
-                // Gentle 165 Hz plush body emphasis.
-                let f = (TAU * 165.0 / sr).min(0.45);
-                let high = self.lp2 - self.res_low - 0.85 * self.res_band;
-                self.res_band += f * high;
-                self.res_low += f * self.res_band;
-                (self.lp2 * 0.82 + self.res_band * 0.22).clamp(-1.4, 1.4)
+                // Soft damped velvet/wool low-end thud: dual-stage low-pass (~440 Hz) strips
+                // crisp heel transients while preserving plush sub-body weight, plus a delicate
+                // muted pile-brush contour as the toe rolls off.
+                let a = (1.0 - (-TAU * 440.0 / sr).exp()).clamp(0.015, 0.92);
+                self.lp1 = flush_denormal(self.lp1 + (x - self.lp1) * a);
+                self.lp2 = flush_denormal(self.lp2 + (self.lp1 - self.lp2) * a);
+                // Gentle 152 Hz plush velvet body emphasis.
+                let f = (TAU * 152.0 / sr).min(0.45);
+                let high = self.lp2 - self.res_low - 0.82 * self.res_band;
+                self.res_band = flush_denormal(self.res_band + f * high);
+                self.res_low = flush_denormal(self.res_low + f * self.res_band);
+
+                // Ultra-subtle muffled fiber brush during heel-to-toe transfer (~28..88 ms).
+                let brush = if (0.028..0.092).contains(&t) {
+                    let u = (t - 0.028) / 0.064;
+                    let n = next_noise(&mut self.rng);
+                    let a_hi = (1.0 - (-TAU * 1180.0 / sr).exp()).clamp(0.03, 0.95);
+                    let a_lo = (1.0 - (-TAU * 520.0 / sr).exp()).clamp(0.02, 0.92);
+                    self.tex_lp = flush_denormal(self.tex_lp + (n - self.tex_lp) * a_hi);
+                    self.tex_hp = flush_denormal(self.tex_hp + (self.tex_lp - self.tex_hp) * a_lo);
+                    let env = (u * std::f32::consts::PI).sin().powi(2);
+                    (self.tex_lp - self.tex_hp) * env * 0.055
+                } else {
+                    0.0
+                };
+
+                self.lp2 * 0.82 + self.res_band * 0.24 + brush
             }
             Surface::Marble => {
-                // Crisp high-mid heel click on polished stone: high-pass presence above 1.2 kHz
-                // plus a short damped leather-on-marble modal click transient at onset.
+                // Crisp leather-on-marble attack: high-pass presence above 1.15 kHz,
+                // modal stone ring (~2.6 kHz), crisp heel-strike click, and a lighter
+                // secondary toe-off micro-tap (~42..64 ms).
                 let hp_r = (-TAU * 1150.0 / sr).exp();
-                let hp = hp_r * (self.hp_out + x - self.hp_prev);
+                let hp = flush_denormal(hp_r * (self.hp_out + x - self.hp_prev));
                 self.hp_prev = x;
                 self.hp_out = hp;
 
                 let f = (TAU * 2600.0 / sr).min(0.75);
-                let high = x - self.res_low - 0.50 * self.res_band;
-                self.res_band += f * high;
-                self.res_low += f * self.res_band;
+                let high = x - self.res_low - 0.48 * self.res_band;
+                self.res_band = flush_denormal(self.res_band + f * high);
+                self.res_low = flush_denormal(self.res_low + f * self.res_band);
 
-                // Subtle hard-heel contact transient (peaks at ~4 ms, fades cleanly by ~28 ms).
-                let click = if (0.002..0.032).contains(&t) {
-                    let s = t - 0.002;
+                // Primary hard-heel contact transient (peaks ~3.5 ms, fades cleanly by ~28 ms).
+                let heel_click = if (0.0015..0.030).contains(&t) {
+                    let s = t - 0.0015;
                     let n = next_noise(&mut self.rng);
-                    let a_hi = (1.0 - (-TAU * 2400.0 / sr).exp()).clamp(0.05, 0.95);
-                    self.tex_lp += (n - self.tex_lp) * a_hi;
+                    let a_hi = (1.0 - (-TAU * 2550.0 / sr).exp()).clamp(0.05, 0.95);
+                    self.tex_lp = flush_denormal(self.tex_lp + (n - self.tex_lp) * a_hi);
                     let tap_air = n - self.tex_lp;
-                    let modes = 0.55 * (TAU * 2180.0 * s).sin() * (-s * 175.0).exp()
-                        + 0.40 * (TAU * 3560.0 * s).sin() * (-s * 240.0).exp();
-                    let env = (s * 650.0).min(1.0) * (-s * 145.0).exp();
-                    (modes * 0.55 + tap_air * 0.45) * env * 0.36
+                    let modes = 0.56 * (TAU * 2180.0 * s).sin() * (-s * 175.0).exp()
+                        + 0.42 * (TAU * 3620.0 * s).sin() * (-s * 245.0).exp();
+                    let env = (s * 720.0).min(1.0) * (-s * 150.0).exp();
+                    (modes * 0.58 + tap_air * 0.42) * env * 0.36
                 } else {
                     0.0
                 };
 
-                (x * 0.68 + hp * 0.72 + self.res_band * 0.35 + click).clamp(-1.4, 1.4)
+                // Secondary softer sole/toe contact settle (~40..62 ms).
+                let toe_tap = if (0.040..0.064).contains(&t) {
+                    let s = t - 0.040;
+                    let env = (s * 540.0).min(1.0) * (-s * 185.0).exp();
+                    (0.55 * (TAU * 2880.0 * s).sin() + 0.35 * (TAU * 4280.0 * s).sin()) * env * 0.11
+                } else {
+                    0.0
+                };
+
+                x * 0.66 + hp * 0.74 + self.res_band * 0.36 + heel_click + toe_tap
             }
             Surface::Wood => {
-                // Warm hollow wooden plank resonance (~380 Hz + soft 1.6 kHz tap), brighter
-                // than plush carpet but much warmer than polished marble.
-                let a = (1.0 - (-TAU * 2200.0 / sr).exp()).clamp(0.04, 0.96);
-                self.lp1 += (x - self.lp1) * a;
+                // Warm hollow wooden plank resonance (~365 Hz + 810/1620 Hz heel knock)
+                // and a subtle secondary board settle (~44..72 ms), brighter than plush
+                // carpet yet distinctly warmer than polished marble.
+                let a = (1.0 - (-TAU * 2150.0 / sr).exp()).clamp(0.04, 0.96);
+                self.lp1 = flush_denormal(self.lp1 + (x - self.lp1) * a);
 
-                let f = (TAU * 380.0 / sr).min(0.45);
+                let f = (TAU * 365.0 / sr).min(0.45);
                 let high = self.lp1 - self.res_low - 0.42 * self.res_band;
-                self.res_band += f * high;
-                self.res_low += f * self.res_band;
+                self.res_band = flush_denormal(self.res_band + f * high);
+                self.res_low = flush_denormal(self.res_low + f * self.res_band);
 
                 let knock = if (0.002..0.028).contains(&t) {
                     let s = t - 0.002;
-                    let env = (s * 500.0).min(1.0) * (-s * 135.0).exp();
-                    (0.55 * (TAU * 820.0 * s).sin() + 0.35 * (TAU * 1640.0 * s).sin()) * env * 0.14
+                    let env = (s * 520.0).min(1.0) * (-s * 140.0).exp();
+                    (0.58 * (TAU * 810.0 * s).sin() + 0.34 * (TAU * 1620.0 * s).sin()) * env * 0.14
                 } else {
                     0.0
                 };
 
-                (self.lp1 * 0.74 + self.res_band * 0.48 + knock).clamp(-1.4, 1.4)
+                let board_settle = if (0.044..0.074).contains(&t) {
+                    let s = t - 0.044;
+                    let u = s / 0.030;
+                    let env = (u * std::f32::consts::PI).sin().powi(2);
+                    (0.62 * (TAU * 520.0 * s).sin() + 0.28 * (TAU * 1140.0 * s).sin()) * env * 0.065
+                } else {
+                    0.0
+                };
+
+                self.lp1 * 0.74 + self.res_band * 0.48 + knock + board_settle
             }
             Surface::Stone => {
-                // Dry outdoor stone/cobble: crisp mid-high presence + brief micro-grit attack.
-                let hp_r = (-TAU * 950.0 / sr).exp();
-                let hp = hp_r * (self.hp_out + x - self.hp_prev);
+                // Dry outdoor stone/cobble: crisp mid-high heel strike + brief micro-grit
+                // attack and subtle sole-grain toe release (~42..72 ms).
+                let hp_r = (-TAU * 980.0 / sr).exp();
+                let hp = flush_denormal(hp_r * (self.hp_out + x - self.hp_prev));
                 self.hp_prev = x;
                 self.hp_out = hp;
 
-                let grit = if t < 0.045 {
+                let grit = if t < 0.076 {
                     let n = next_noise(&mut self.rng);
-                    let a_hi = (1.0 - (-TAU * 4200.0 / sr).exp()).clamp(0.05, 0.95);
-                    self.tex_lp += (n - self.tex_lp) * a_hi;
+                    let a_hi = (1.0 - (-TAU * 4100.0 / sr).exp()).clamp(0.05, 0.95);
+                    self.tex_lp = flush_denormal(self.tex_lp + (n - self.tex_lp) * a_hi);
                     let grain = n - self.tex_lp;
-                    let env = (t * 280.0).min(1.0) * (-t * 95.0).exp();
-                    grain * env * 0.16
+                    let heel_env = (t * 320.0).min(1.0) * (-t * 105.0).exp();
+                    let toe_env = if (0.040..0.074).contains(&t) {
+                        let u = (t - 0.040) / 0.034;
+                        0.48 * (u * std::f32::consts::PI).sin().powi(2)
+                    } else {
+                        0.0
+                    };
+                    let bite = 0.65 + 0.35 * (n.abs() * 1.8).min(1.0);
+                    grain * (heel_env + toe_env) * bite * 0.17
                 } else {
                     0.0
                 };
-                (x * 0.82 + hp * 0.34 + grit).clamp(-1.4, 1.4)
+                x * 0.80 + hp * 0.36 + grit
             }
             Surface::Snow => {
-                // Muffled low-end footstep body + unmistakable high-frequency crisp granular
-                // snow crunch (heel compression + toe roll over 0..115 ms).
-                let a = (1.0 - (-TAU * 520.0 / sr).exp()).clamp(0.02, 0.92);
-                self.lp1 += (x - self.lp1) * a;
-                self.lp2 += (self.lp1 - self.lp2) * a;
+                // Muffled low-end footstep body + unmistakable crisp granular snow
+                // double-crunch (distinct heel compression bite + ball/toe squeeze roll).
+                let a = (1.0 - (-TAU * 500.0 / sr).exp()).clamp(0.02, 0.92);
+                self.lp1 = flush_denormal(self.lp1 + (x - self.lp1) * a);
+                self.lp2 = flush_denormal(self.lp2 + (self.lp1 - self.lp2) * a);
 
-                let crunch = if t < 0.13 {
+                let crunch = if t < 0.135 {
                     let n = next_noise(&mut self.rng);
-                    // High-pass above 2.6 kHz and shape crisp granular impulses.
-                    let a_lo = (1.0 - (-TAU * 2600.0 / sr).exp()).clamp(0.05, 0.95);
-                    let a_hi = (1.0 - (-TAU * 7800.0 / sr).exp()).clamp(0.10, 0.98);
-                    self.tex_lp += (n - self.tex_lp) * a_hi;
-                    self.tex_hp += (self.tex_lp - self.tex_hp) * a_lo;
+                    // High-pass above 2.5 kHz and shape crisp granular crystal impulses.
+                    let a_lo = (1.0 - (-TAU * 2550.0 / sr).exp()).clamp(0.05, 0.95);
+                    let a_hi = (1.0 - (-TAU * 8000.0 / sr).exp()).clamp(0.10, 0.98);
+                    self.tex_lp = flush_denormal(self.tex_lp + (n - self.tex_lp) * a_hi);
+                    self.tex_hp = flush_denormal(self.tex_hp + (self.tex_lp - self.tex_hp) * a_lo);
                     let band = self.tex_lp - self.tex_hp;
-                    // Double crunch burst: heel bite (~14ms) + ball/toe squeeze (~52ms).
-                    let heel = (-((t - 0.015) / 0.014).powi(2)).exp();
-                    let toe = 0.78 * (-((t - 0.054) / 0.024).powi(2)).exp();
-                    // Spiky micro-fracture modulation so it sounds crispy, not like white hiss.
-                    let crystal = 0.45 + 0.55 * (n.abs() * 2.2).min(1.0);
-                    band * (heel + toe) * crystal * 0.92
+                    // Distinct double crunch: crisp heel bite (~14 ms) + toe-roll squeeze (~54 ms).
+                    let heel = (-((t - 0.014) / 0.012).powi(2)).exp();
+                    let toe = 0.84 * (-((t - 0.054) / 0.021).powi(2)).exp();
+                    // Spiky micro-fracture modulation + subtle cold-crystal squeak partial.
+                    let crystal = 0.38 + 0.62 * (n.abs() * 2.4).min(1.0);
+                    let squeak = 0.08 * (TAU * 3780.0 * t).sin() * (0.4 + 0.6 * n.abs());
+                    (band * crystal + squeak) * (heel + toe) * 0.94
                 } else {
                     0.0
                 };
-                (self.lp2 * 0.62 + crunch).clamp(-1.4, 1.4)
+                self.lp2 * 0.60 + crunch
             }
             Surface::Wet => {
-                // Dampened step + bright wet splash sheen / droplet spray over 0..150 ms.
-                let a = (1.0 - (-TAU * 1350.0 / sr).exp()).clamp(0.03, 0.95);
-                self.lp1 += (x - self.lp1) * a;
+                // Dampened step + two-stage wet shimmer: initial puddle heel slap followed
+                // by sparkling high-frequency droplet spray & shimmering ripple tail.
+                let a = (1.0 - (-TAU * 1300.0 / sr).exp()).clamp(0.03, 0.95);
+                self.lp1 = flush_denormal(self.lp1 + (x - self.lp1) * a);
 
-                let splash = if t < 0.16 {
+                let splash = if t < 0.165 {
                     let n = next_noise(&mut self.rng);
-                    let a_lo = (1.0 - (-TAU * 1700.0 / sr).exp()).clamp(0.04, 0.95);
-                    let a_hi = (1.0 - (-TAU * 6800.0 / sr).exp()).clamp(0.08, 0.98);
-                    self.tex_lp += (n - self.tex_lp) * a_hi;
-                    self.tex_hp += (self.tex_lp - self.tex_hp) * a_lo;
+                    let a_lo = (1.0 - (-TAU * 1850.0 / sr).exp()).clamp(0.04, 0.95);
+                    let a_hi = (1.0 - (-TAU * 7200.0 / sr).exp()).clamp(0.08, 0.98);
+                    self.tex_lp = flush_denormal(self.tex_lp + (n - self.tex_lp) * a_hi);
+                    self.tex_hp = flush_denormal(self.tex_hp + (self.tex_lp - self.tex_hp) * a_lo);
                     let spray = self.tex_lp - self.tex_hp;
-                    let env = (t * 140.0).min(1.0) * (-t * 21.0).exp();
-                    let shimmer = 0.65 + 0.35 * (TAU * 37.0 * t).sin().abs();
-                    spray * env * shimmer * 0.74
+                    // Quick puddle slap at heel + shimmering droplet release tail.
+                    let slap = (t * 240.0).min(1.0) * (-t * 78.0).exp();
+                    let tail = if t > 0.018 {
+                        let s = t - 0.018;
+                        (s * 90.0).min(1.0) * (-s * 19.0).exp()
+                    } else {
+                        0.0
+                    };
+                    let shimmer = 0.58
+                        + 0.24 * (TAU * 37.0 * t).sin().abs()
+                        + 0.18 * (TAU * 83.0 * t).cos().abs();
+                    let droplets = 0.72 + 0.28 * (n.abs() * 2.0).min(1.0);
+                    spray * (0.55 * slap + 0.72 * tail) * shimmer * droplets * 0.78
                 } else {
                     0.0
                 };
-                (self.lp1 * 0.80 + splash).clamp(-1.4, 1.4)
+                self.lp1 * 0.78 + splash
             }
+        };
+
+        if shaped.is_finite() {
+            shaped.clamp(-1.4, 1.4)
+        } else {
+            0.0
         }
     }
 }
@@ -403,5 +471,42 @@ mod tests {
             "wet splash should add bright splash sheen: ratio={wet_ratio}, hi={wet_hi}"
         );
         assert!(carpet_tot > 0.1, "carpet footstep should remain audible");
+    }
+
+    #[test]
+    fn none_is_bit_exact_bypass_and_snow_exhibits_double_crunch_with_seed_variation() {
+        let mut bypass = SurfaceFilter::default();
+        for x in [-0.75_f32, 0.0, 0.3125, 0.99] {
+            assert_eq!(bypass.process(x, 48_000.0), x);
+        }
+
+        // Verify snow produces distinct heel-bite and toe-squeeze double-crunch bursts
+        // and consecutive step seeds vary micro-granular texture cleanly.
+        let sr = 48_000.0_f32;
+        let mut snow_a = SurfaceFilter::new(Surface::Snow, 1);
+        let mut snow_b = SurfaceFilter::new(Surface::Snow, 2);
+        let mut heel_e = 0.0_f32;
+        let mut toe_e = 0.0_f32;
+        let mut diff_e = 0.0_f32;
+        for i in 0..7200 {
+            let a = snow_a.process(0.0, sr);
+            let b = snow_b.process(0.0, sr);
+            assert!(a.is_finite() && b.is_finite());
+            let ms = i as f32 * 1000.0 / sr;
+            if (5.0..28.0).contains(&ms) {
+                heel_e += a * a;
+            } else if (40.0..74.0).contains(&ms) {
+                toe_e += a * a;
+            }
+            diff_e += (a - b) * (a - b);
+        }
+        assert!(
+            heel_e > 0.05 && toe_e > 0.05,
+            "expected snow double-crunch in heel ({heel_e}) and toe ({toe_e}) windows"
+        );
+        assert!(
+            diff_e > 0.05,
+            "expected distinct granular texture across consecutive step seeds"
+        );
     }
 }

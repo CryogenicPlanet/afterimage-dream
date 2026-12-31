@@ -2,9 +2,10 @@
 //!
 //! Casts four ear-relative horizontal rays (left, right, front, back) against
 //! architectural solids and room bounds on the simulation thread, producing
-//! physically grounded early-reflection tap delays (8–45 ms), room decay,
-//! absorption damping, and dream-layer cavernous resonance that shifts smoothly
-//! with `time_scale`.
+//! physically grounded early-reflection tap delays (8–45 ms), room-radius
+//! pre-delay, stereo cross-ear early reflections, frequency-dependent air and
+//! wall absorption on late reverb tails, and dream-layer cavernous resonance
+//! that shifts smoothly with `time_scale`.
 use super::{Game, heading, xz};
 use dream_layers::Depth;
 use glam::{Vec2, Vec3, vec2, vec3};
@@ -18,6 +19,9 @@ const MIN_REFLECTOR_TOP: f32 = 1.35;
 /// Early reflection delay bounds (ms).
 const MIN_TAP_MS: f32 = 8.0;
 const MAX_TAP_MS: f32 = 45.0;
+/// Late-tail pre-delay bounds (ms), scaled to room radius.
+const MIN_PRE_DELAY_MS: f32 = 2.5;
+const MAX_PRE_DELAY_MS: f32 = 32.0;
 
 /// Base mutually-prime FDN line delays in seconds (before dream cavity stretch).
 const FDN_SECONDS: [f32; 4] = [0.0297, 0.0371, 0.0433, 0.0539];
@@ -46,6 +50,8 @@ pub(super) struct RoomAcoustics {
     pub openness: f32,
     /// Mean horizontal wall distance across the 4 rays (m).
     pub mean_distance: f32,
+    /// Pre-delay before the diffuse late FDN bloom enters (ms), scaled to room radius.
+    pub pre_delay_ms: f32,
 }
 
 /// Ray-AABB slab intersection against the inner perimeter of a rectangular room.
@@ -150,76 +156,91 @@ pub(super) fn sense(g: &Game) -> RoomAcoustics {
     let mean_distance = (dists[0] + dists[1] + dists[2] + dists[3]) * 0.25;
     let hit_ratio = hits.iter().filter(|&&h| h).count() as f32 * 0.25;
 
-    // Classify architectural space profile.
-    let (base_wet, base_decay, base_damping, openness, dream_depth): (f32, f32, f32, f32, f32) =
-        if dream_layer > 0 {
-            // Deep personal dreams (Platform, Archive, Memory): surreal cavernous resonance
-            // that elongates and darkens smoothly as `time_scale` dilates.
-            let depth_norm = (dream_layer as f32 / 3.0).clamp(0.35, 1.0);
-            let slow = (1.0 - g.mood.time_scale.clamp(0.08, 1.5) as f32).clamp(-0.25, 0.92);
-            let is_open_memory = g
-                .set
-                .memory
-                .is_some_and(|w| matches!(w.hall, crate::memory::Hall::Orchard))
-                || g.excursion.is_some();
-            if is_open_memory {
-                let wet = (0.24 + 0.12 * depth_norm + 0.08 * slow.max(0.0)).clamp(0.18, 0.44);
-                let decay = (0.48 + 0.16 * depth_norm + 0.12 * slow).clamp(0.36, 0.78);
-                let damping = (0.42 + 0.26 * slow.max(0.0)).clamp(0.25, 0.80);
-                (wet, decay, damping, 0.65, depth_norm)
-            } else {
-                let space_factor = (mean_distance / 12.0).clamp(0.4, 1.25);
-                let extra_vault = match g.set.depth {
-                    Depth::Memory => 0.10,
-                    Depth::Archive => 0.06,
-                    Depth::Platform => 0.04,
-                    Depth::Hotel => 0.0,
-                };
-                let wet = (0.36 + 0.12 * depth_norm + extra_vault * 0.4 + 0.08 * slow.max(0.0))
-                    .clamp(0.28, 0.54);
-                let decay = (0.64 + 0.10 * depth_norm + 0.08 * space_factor + 0.11 * slow)
-                    .clamp(0.50, 0.85);
-                let damping = (0.36 + 0.14 * depth_norm + 0.30 * slow.max(0.0)).clamp(0.24, 0.84);
-                (wet, decay, damping, 0.12, depth_norm)
-            }
-        } else if g.excursion.is_some() {
-            // Open outdoor riverfront / landscape: minimal wall slapback, subtle far-wall echo.
-            let nearby_reflect = hit_ratio * (1.0 - (mean_distance / MAX_RAY).clamp(0.0, 1.0));
-            let wet = 0.075 + 0.055 * nearby_reflect;
-            let decay = 0.15 + 0.09 * nearby_reflect;
-            let damping = 0.58;
-            (wet, decay, damping, 0.96, 0.0)
-        } else if in_uncovered {
-            // Open garden terrace: open sky above, hotel facade behind.
-            let facade_bounce = hit_ratio * 0.5;
-            let wet = 0.11 + 0.06 * facade_bounce;
-            let decay = 0.21 + 0.08 * facade_bounce;
-            let damping = 0.50;
-            (wet, decay, damping, 0.85, 0.0)
-        } else if eye.p.x.abs() < 10.0 && eye.p.y > -8.05 && eye.p.y < 9.0 {
-            // Grand marble ballroom: 7.8m vaulted ceiling, marble floor, columns, tall clerestory.
-            let space = (mean_distance / 9.5).clamp(0.65, 1.25);
-            let velvet_floor = g.mood.environment.mezzanine;
-            let wet = (0.34 * space).clamp(0.26, 0.44);
-            let decay = (0.58 + 0.08 * (space - 0.8)).clamp(0.50, 0.69);
-            let damping = if velvet_floor { 0.44 } else { 0.28 };
-            (wet, decay, damping, 0.10, 0.0)
-        } else if eye.p.y >= 9.0 {
-            // Enclosed concrete/stone garage bay: brisk bright slapback, moderate decay.
-            let space = (mean_distance / 8.0).clamp(0.5, 1.15);
-            let wet = (0.27 * space).clamp(0.20, 0.34);
-            let decay = (0.45 + 0.07 * (space - 0.7)).clamp(0.38, 0.56);
-            let damping = 0.26;
-            (wet, decay, damping, 0.08, 0.0)
+    // Classify architectural space profile and room-radius pre-delay (ms).
+    let (base_wet, base_decay, base_damping, openness, dream_depth, pre_delay_ms): (
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+        f32,
+    ) = if dream_layer > 0 {
+        // Deep personal dreams (Platform, Archive, Memory): surreal cavernous resonance
+        // that elongates and darkens smoothly as `time_scale` dilates.
+        let depth_norm = (dream_layer as f32 / 3.0).clamp(0.35, 1.0);
+        let slow = (1.0 - g.mood.time_scale.clamp(0.08, 1.5) as f32).clamp(-0.25, 0.92);
+        let is_open_memory = g
+            .set
+            .memory
+            .is_some_and(|w| matches!(w.hall, crate::memory::Hall::Orchard))
+            || g.excursion.is_some();
+        if is_open_memory {
+            let wet = (0.24 + 0.12 * depth_norm + 0.08 * slow.max(0.0)).clamp(0.18, 0.44);
+            let decay = (0.48 + 0.16 * depth_norm + 0.12 * slow).clamp(0.36, 0.78);
+            let damping = (0.42 + 0.26 * slow.max(0.0)).clamp(0.25, 0.80);
+            let pre_delay = (13.0 + mean_distance * 0.45 + depth_norm * 5.5 + slow.max(0.0) * 4.5)
+                .clamp(10.0, MAX_PRE_DELAY_MS);
+            (wet, decay, damping, 0.65, depth_norm, pre_delay)
         } else {
-            // Narrow suites corridor or kitchen wing: 5.3m timber ceiling, tight woody early reflections,
-            // drier decay than the ballroom.
-            let tightness = (mean_distance / 6.5).clamp(0.45, 1.05);
-            let wet = (0.20 + 0.07 * tightness).clamp(0.16, 0.28);
-            let decay = (0.30 + 0.11 * tightness).clamp(0.26, 0.43);
-            let damping = 0.58;
-            (wet, decay, damping, 0.05, 0.0)
-        };
+            let space_factor = (mean_distance / 12.0).clamp(0.4, 1.25);
+            let extra_vault = match g.set.depth {
+                Depth::Memory => 0.10,
+                Depth::Archive => 0.06,
+                Depth::Platform => 0.04,
+                Depth::Hotel => 0.0,
+            };
+            let wet = (0.36 + 0.12 * depth_norm + extra_vault * 0.4 + 0.08 * slow.max(0.0))
+                .clamp(0.28, 0.54);
+            let decay =
+                (0.64 + 0.10 * depth_norm + 0.08 * space_factor + 0.11 * slow).clamp(0.50, 0.85);
+            let damping = (0.36 + 0.14 * depth_norm + 0.30 * slow.max(0.0)).clamp(0.24, 0.84);
+            let pre_delay = (14.5 + mean_distance * 0.65 + depth_norm * 7.0 + slow.max(0.0) * 5.5)
+                .clamp(12.0, MAX_PRE_DELAY_MS);
+            (wet, decay, damping, 0.12, depth_norm, pre_delay)
+        }
+    } else if g.excursion.is_some() {
+        // Open outdoor riverfront / landscape: minimal wall slapback, subtle far-wall echo.
+        let nearby_reflect = hit_ratio * (1.0 - (mean_distance / MAX_RAY).clamp(0.0, 1.0));
+        let wet = 0.075 + 0.055 * nearby_reflect;
+        let decay = 0.15 + 0.09 * nearby_reflect;
+        let damping = 0.58;
+        let pre_delay = (16.0 + mean_distance * 0.38).clamp(15.0, 28.0);
+        (wet, decay, damping, 0.96, 0.0, pre_delay)
+    } else if in_uncovered {
+        // Open garden terrace: open sky above, hotel facade behind.
+        let facade_bounce = hit_ratio * 0.5;
+        let wet = 0.11 + 0.06 * facade_bounce;
+        let decay = 0.21 + 0.08 * facade_bounce;
+        let damping = 0.50;
+        let pre_delay = (11.5 + mean_distance * 0.42).clamp(10.0, 24.0);
+        (wet, decay, damping, 0.85, 0.0, pre_delay)
+    } else if eye.p.x.abs() < 10.0 && eye.p.y > -8.05 && eye.p.y < 9.0 {
+        // Grand marble ballroom: 7.8m vaulted ceiling, marble floor, columns, tall clerestory.
+        let space = (mean_distance / 9.5).clamp(0.65, 1.25);
+        let velvet_floor = g.mood.environment.mezzanine;
+        let wet = (0.34 * space).clamp(0.26, 0.44);
+        let decay = (0.58 + 0.08 * (space - 0.8)).clamp(0.50, 0.69);
+        let damping = if velvet_floor { 0.44 } else { 0.28 };
+        let pre_delay = (mean_distance * 1.65).clamp(12.5, 24.0);
+        (wet, decay, damping, 0.10, 0.0, pre_delay)
+    } else if eye.p.y >= 9.0 {
+        // Enclosed concrete/stone garage bay: brisk bright slapback, moderate decay.
+        let space = (mean_distance / 8.0).clamp(0.5, 1.15);
+        let wet = (0.27 * space).clamp(0.20, 0.34);
+        let decay = (0.45 + 0.07 * (space - 0.7)).clamp(0.38, 0.56);
+        let damping = 0.26;
+        let pre_delay = (mean_distance * 1.15).clamp(6.0, 14.0);
+        (wet, decay, damping, 0.08, 0.0, pre_delay)
+    } else {
+        // Narrow suites corridor or kitchen wing: 5.3m timber ceiling, tight woody early reflections,
+        // immediate slapback and drier decay than the ballroom.
+        let tightness = (mean_distance / 6.5).clamp(0.45, 1.05);
+        let wet = (0.20 + 0.07 * tightness).clamp(0.16, 0.28);
+        let decay = (0.30 + 0.11 * tightness).clamp(0.26, 0.43);
+        let damping = 0.58;
+        let pre_delay = (mean_distance * 0.85).clamp(MIN_PRE_DELAY_MS, 8.5);
+        (wet, decay, damping, 0.05, 0.0, pre_delay)
+    };
 
     // Convert 4 ray distances into physically grounded early-reflection tap delays (8..=45 ms)
     // and distance-attenuated tap gains.
@@ -251,6 +272,7 @@ pub(super) fn sense(g: &Game) -> RoomAcoustics {
         dream_depth,
         openness,
         mean_distance,
+        pre_delay_ms,
     }
 }
 
@@ -272,17 +294,23 @@ fn read_frac(buf: &[f32], write_pos: usize, delay_samples: f32) -> f32 {
     buf[i0] + (buf[i1] - buf[i0]) * frac
 }
 
-/// Zero-allocation stereo 4-tap early-reflection + 4-line Hadamard FDN reverb.
+/// Zero-allocation stereo 4-tap cross-fed early-reflection + room-radius pre-delay
+/// + 4-line Hadamard FDN reverb with frequency-dependent air & wall absorption.
 pub(super) struct AcousticsBus {
     sample_rate: f32,
     er_l: Box<[f32]>,
     er_r: Box<[f32]>,
     er_pos: usize,
     er_lp: Vec2,
+    er_xfeed_lp: Vec2,
+    pre_l: Box<[f32]>,
+    pre_r: Box<[f32]>,
+    pre_pos: usize,
     fdn: [Box<[f32]>; 4],
     fdn_base: [f32; 4],
     fdn_pos: [usize; 4],
     fdn_lp: [f32; 4],
+    fdn_air_lp: [f32; 4],
     dc_in: Vec2,
     dc_out: Vec2,
     target: RoomAcoustics,
@@ -291,6 +319,9 @@ pub(super) struct AcousticsBus {
     cur_wet: f32,
     cur_decay: f32,
     cur_damping: f32,
+    cur_dream_depth: f32,
+    cur_mean_distance: f32,
+    cur_pre_delay_ms: f32,
     cur_stretch: f32,
 }
 
@@ -298,6 +329,7 @@ impl AcousticsBus {
     pub(super) fn new(sample_rate: u32) -> Self {
         let sr = sample_rate.max(8_000) as f32;
         let er_len = ((sr * 0.064).ceil() as usize).max(128);
+        let pre_len = ((sr * 0.048).ceil() as usize).max(128);
         let fdn_base = FDN_SECONDS.map(|s| (s * sr).max(32.0));
         let fdn = fdn_base.map(|base| {
             let len = ((base * MAX_STRETCH).ceil() as usize + 16).max(64);
@@ -309,10 +341,15 @@ impl AcousticsBus {
             er_r: vec![0.0_f32; er_len].into_boxed_slice(),
             er_pos: 0,
             er_lp: Vec2::ZERO,
+            er_xfeed_lp: Vec2::ZERO,
+            pre_l: vec![0.0_f32; pre_len].into_boxed_slice(),
+            pre_r: vec![0.0_f32; pre_len].into_boxed_slice(),
+            pre_pos: 0,
             fdn,
             fdn_base,
             fdn_pos: [0; 4],
             fdn_lp: [0.0; 4],
+            fdn_air_lp: [0.0; 4],
             dc_in: Vec2::ZERO,
             dc_out: Vec2::ZERO,
             target: RoomAcoustics::default(),
@@ -321,6 +358,9 @@ impl AcousticsBus {
             cur_wet: 0.0,
             cur_decay: 0.0,
             cur_damping: 0.4,
+            cur_dream_depth: 0.0,
+            cur_mean_distance: 8.0,
+            cur_pre_delay_ms: 8.0,
             cur_stretch: 1.0,
         }
     }
@@ -335,11 +375,16 @@ impl AcousticsBus {
         self.er_r.fill(0.0);
         self.er_pos = 0;
         self.er_lp = Vec2::ZERO;
+        self.er_xfeed_lp = Vec2::ZERO;
+        self.pre_l.fill(0.0);
+        self.pre_r.fill(0.0);
+        self.pre_pos = 0;
         for line in &mut self.fdn {
             line.fill(0.0);
         }
         self.fdn_pos = [0; 4];
         self.fdn_lp = [0.0; 4];
+        self.fdn_air_lp = [0.0; 4];
         self.dc_in = Vec2::ZERO;
         self.dc_out = Vec2::ZERO;
         self.cur_wet = 0.0;
@@ -348,58 +393,104 @@ impl AcousticsBus {
     /// Process one stereo foley frame and return the wet early-reflection + FDN tail.
     /// Completely zero-allocation and bounded-input bounded-output stable.
     pub(super) fn process(&mut self, input: Vec2, fade: f32, time_scale: f64) -> Vec2 {
-        let smooth = (fade * 0.0012).clamp(0.0001, 0.25);
-        self.cur_wet += (self.target.wet - self.cur_wet) * smooth;
+        // Sample-rate-invariant exponential smoothing guarantees zero zipper noise
+        // across doorway crossings and dream-layer transitions.
+        let dt_s = (fade / 24_000.0).clamp(1e-6, 0.05);
+        let smooth_gain = (1.0 - (-dt_s / 0.030).exp()).clamp(0.0001, 0.25);
+        let smooth_delay = (1.0 - (-dt_s / 0.048).exp()).clamp(0.0001, 0.20);
+
+        self.cur_wet += (self.target.wet - self.cur_wet) * smooth_gain;
         if self.target.wet <= 1e-5 && self.cur_wet <= 1e-5 {
             self.cur_wet = 0.0;
             return Vec2::ZERO;
         }
-        self.cur_decay += (self.target.decay - self.cur_decay) * smooth;
-        self.cur_damping += (self.target.damping - self.cur_damping) * smooth;
+        self.cur_decay += (self.target.decay - self.cur_decay) * smooth_gain;
+        self.cur_damping += (self.target.damping - self.cur_damping) * smooth_gain;
+        self.cur_dream_depth += (self.target.dream_depth - self.cur_dream_depth) * smooth_gain;
+        let target_dist = self.target.mean_distance.clamp(1.5, MAX_RAY);
+        self.cur_mean_distance += (target_dist - self.cur_mean_distance) * smooth_gain;
+        let target_pre = if self.target.pre_delay_ms > 0.0 {
+            self.target.pre_delay_ms
+        } else {
+            (target_dist * 1.1).clamp(MIN_PRE_DELAY_MS, MAX_PRE_DELAY_MS)
+        }
+        .clamp(MIN_PRE_DELAY_MS, MAX_PRE_DELAY_MS);
+        self.cur_pre_delay_ms += (target_pre - self.cur_pre_delay_ms) * smooth_delay;
         for i in 0..4 {
-            self.cur_tap_ms[i] += (self.target.tap_ms[i] - self.cur_tap_ms[i]) * smooth;
-            self.cur_tap_gain[i] += (self.target.tap_gain[i] - self.cur_tap_gain[i]) * smooth;
+            self.cur_tap_ms[i] += (self.target.tap_ms[i] - self.cur_tap_ms[i]) * smooth_delay;
+            self.cur_tap_gain[i] += (self.target.tap_gain[i] - self.cur_tap_gain[i]) * smooth_gain;
         }
 
         // In deep dreams, slow `time_scale` stretches the virtual cavity smoothly.
         let slow = (1.0 - time_scale.clamp(0.12, 1.5) as f32).clamp(-0.2, 0.88);
-        let target_stretch = (1.0 + self.target.dream_depth * 0.34 * slow).clamp(0.92, MAX_STRETCH);
-        self.cur_stretch += (target_stretch - self.cur_stretch) * (smooth * 0.5);
+        let target_stretch = (1.0 + self.cur_dream_depth * 0.34 * slow).clamp(0.92, MAX_STRETCH);
+        self.cur_stretch += (target_stretch - self.cur_stretch) * (smooth_delay * 0.6);
 
         // 1. Write dry foley into stereo early-reflection ring buffer.
         let er_len = self.er_l.len();
         self.er_l[self.er_pos] = flush_denormal(input.x);
         self.er_r[self.er_pos] = flush_denormal(input.y);
 
-        // 2. Read 4 directional early-reflection taps (left, right, front, back).
+        // 2. Read 4 directional early-reflection taps with ipsilateral + contralateral
+        //    stereo cross-feed and subtle head-shadow low-passing.
         let ms_to_samples = self.sample_rate * 0.001;
-        let t_l = read_frac(&self.er_l, self.er_pos, self.cur_tap_ms[0] * ms_to_samples)
-            * self.cur_tap_gain[0];
-        let t_r = read_frac(&self.er_r, self.er_pos, self.cur_tap_ms[1] * ms_to_samples)
-            * self.cur_tap_gain[1];
-        let t_f_l = read_frac(&self.er_l, self.er_pos, self.cur_tap_ms[2] * ms_to_samples);
-        let t_f_r = read_frac(&self.er_r, self.er_pos, self.cur_tap_ms[2] * ms_to_samples);
-        let t_f = 0.5 * (t_f_l + t_f_r) * self.cur_tap_gain[2];
-        let t_b_l = read_frac(&self.er_l, self.er_pos, self.cur_tap_ms[3] * ms_to_samples);
-        let t_b_r = read_frac(&self.er_r, self.er_pos, self.cur_tap_ms[3] * ms_to_samples);
-        let t_b = 0.5 * (t_b_l + t_b_r) * self.cur_tap_gain[3];
+        let itd_samples = 0.48 * ms_to_samples;
+
+        let d_l = self.cur_tap_ms[0] * ms_to_samples;
+        let d_r = self.cur_tap_ms[1] * ms_to_samples;
+        let d_f = self.cur_tap_ms[2] * ms_to_samples;
+        let d_b = self.cur_tap_ms[3] * ms_to_samples;
+
+        let t_ll = read_frac(&self.er_l, self.er_pos, d_l) * self.cur_tap_gain[0];
+        let t_rr = read_frac(&self.er_r, self.er_pos, d_r) * self.cur_tap_gain[1];
+        // Contralateral cross-ear lateral reflections (slightly delayed + head-shadowed).
+        let t_rl = read_frac(&self.er_r, self.er_pos, d_l + itd_samples) * self.cur_tap_gain[0];
+        let t_lr = read_frac(&self.er_l, self.er_pos, d_r + itd_samples) * self.cur_tap_gain[1];
+        let xfeed_alpha =
+            (1.0 - (-std::f32::consts::TAU * 3200.0 / self.sample_rate).exp()).clamp(0.05, 0.95);
+        self.er_xfeed_lp += (vec2(t_rl, t_lr) - self.er_xfeed_lp) * xfeed_alpha;
+        let xfeed = vec2(
+            flush_denormal(self.er_xfeed_lp.x),
+            flush_denormal(self.er_xfeed_lp.y),
+        );
+
+        // Front and rear reflections with gentle interaural micro-offset for 3D spaciousness.
+        let t_f_l = read_frac(&self.er_l, self.er_pos, d_f) * self.cur_tap_gain[2];
+        let t_f_r =
+            read_frac(&self.er_r, self.er_pos, d_f + 0.35 * ms_to_samples) * self.cur_tap_gain[2];
+        let t_b_l = read_frac(&self.er_l, self.er_pos, d_b) * self.cur_tap_gain[3];
+        let t_b_r =
+            read_frac(&self.er_r, self.er_pos, d_b + 0.55 * ms_to_samples) * self.cur_tap_gain[3];
 
         self.er_pos = (self.er_pos + 1) % er_len;
 
-        // Stereo spatialization of the 4 wall reflections.
+        // Stereo spatialization of the 4 wall reflections + cross-ear lateral bounce.
         let er_raw = vec2(
-            0.82 * t_l + 0.22 * t_r + 0.54 * t_f + 0.46 * t_b,
-            0.22 * t_l + 0.82 * t_r + 0.54 * t_f - 0.40 * t_b,
-        ) * 0.52;
+            0.70 * t_ll + 0.24 * xfeed.x + 0.20 * t_rr + 0.48 * t_f_l + 0.42 * t_b_l,
+            0.70 * t_rr + 0.24 * xfeed.y + 0.20 * t_ll + 0.48 * t_f_r - 0.38 * t_b_r,
+        ) * 0.50;
 
         // Wall absorption low-pass filter on early reflections.
-        let er_cut = 7600.0 * (1.0 - self.cur_damping) + 1850.0 * self.cur_damping;
+        let er_cut = 7800.0 * (1.0 - self.cur_damping) + 1750.0 * self.cur_damping;
         let er_alpha =
             (1.0 - (-std::f32::consts::TAU * er_cut / self.sample_rate).exp()).clamp(0.05, 0.98);
         self.er_lp += (er_raw - self.er_lp) * er_alpha;
         let er = vec2(flush_denormal(self.er_lp.x), flush_denormal(self.er_lp.y));
 
-        // 3. 4-line orthogonal Hadamard Feedback Delay Network for late diffuse tail.
+        // 3. Room-radius-scaled pre-delay before the late FDN bloom enters.
+        let pre_len = self.pre_l.len();
+        let pre_feed = input * 0.56 + er * 0.44;
+        self.pre_l[self.pre_pos] = flush_denormal(pre_feed.x);
+        self.pre_r[self.pre_pos] = flush_denormal(pre_feed.y);
+        let pre_samples = self.cur_pre_delay_ms * ms_to_samples;
+        let pre = vec2(
+            read_frac(&self.pre_l, self.pre_pos, pre_samples),
+            read_frac(&self.pre_r, self.pre_pos, pre_samples),
+        );
+        self.pre_pos = (self.pre_pos + 1) % pre_len;
+
+        // 4. 4-line orthogonal Hadamard Feedback Delay Network with two-band
+        //    frequency-dependent air & wall absorption for realistic late decay.
         let mut y = [0.0_f32; 4];
         for i in 0..4 {
             let delay = self.fdn_base[i] * self.cur_stretch;
@@ -413,22 +504,37 @@ impl AcousticsBus {
             0.5 * (y[0] - y[1] - y[2] + y[3]),
         ];
 
-        // One-pole HF damping inside each FDN feedback branch (bright marble vs. warm wood/dream).
-        let fdn_cut = 6200.0 * (1.0 - self.cur_damping) + 1150.0 * self.cur_damping;
+        // Split each feedback branch into low-mid body and upper-band air:
+        // high frequencies decay faster in big halls and darker still in deep slow dreams.
+        let fdn_cut = 5400.0 * (1.0 - self.cur_damping) + 1050.0 * self.cur_damping;
         let fdn_alpha =
             (1.0 - (-std::f32::consts::TAU * fdn_cut / self.sample_rate).exp()).clamp(0.04, 0.95);
-        let feedback = self.cur_decay.clamp(0.0, 0.86);
+        let air_loss = (self.cur_mean_distance / 28.0).clamp(0.0, 0.42)
+            + self.cur_dream_depth * 0.22
+            + slow.max(0.0) * self.cur_dream_depth * 0.24;
+        let hf_decay_ratio = (0.86 - 0.42 * self.cur_damping - 0.40 * air_loss).clamp(0.12, 0.86);
+        let fb_lo = self.cur_decay.clamp(0.0, 0.86);
+        let fb_hi = fb_lo * hf_decay_ratio;
+        let air_cut = (11_500.0 - 6200.0 * air_loss.clamp(0.0, 1.0) - 2400.0 * self.cur_damping)
+            .clamp(1500.0, 11_500.0);
+        let air_alpha =
+            (1.0 - (-std::f32::consts::TAU * air_cut / self.sample_rate).exp()).clamp(0.05, 0.98);
 
         let inject = [
-            0.48 * input.x + 0.34 * er.x,
-            0.48 * input.y + 0.34 * er.y,
-            0.34 * (input.x - input.y) + 0.28 * er.x,
-            0.34 * (input.x + input.y) + 0.28 * er.y,
+            0.56 * pre.x + 0.24 * er.x,
+            0.56 * pre.y + 0.24 * er.y,
+            0.38 * (pre.x - pre.y) + 0.22 * er.x,
+            0.38 * (pre.x + pre.y) + 0.22 * er.y,
         ];
 
         for i in 0..4 {
-            self.fdn_lp[i] += (h[i] - self.fdn_lp[i]) * fdn_alpha;
-            let next = flush_denormal(inject[i] + self.fdn_lp[i] * feedback);
+            self.fdn_lp[i] = flush_denormal(self.fdn_lp[i] + (h[i] - self.fdn_lp[i]) * fdn_alpha);
+            let lo = self.fdn_lp[i];
+            let hi = h[i] - lo;
+            let damped = lo * fb_lo + hi * fb_hi;
+            self.fdn_air_lp[i] =
+                flush_denormal(self.fdn_air_lp[i] + (damped - self.fdn_air_lp[i]) * air_alpha);
+            let next = flush_denormal(inject[i] + self.fdn_air_lp[i]);
             let pos = self.fdn_pos[i];
             self.fdn[i][pos] = next;
             self.fdn_pos[i] = (pos + 1) % self.fdn[i].len();
@@ -437,10 +543,10 @@ impl AcousticsBus {
         let late = vec2(
             0.52 * y[0] - 0.38 * y[2] + 0.30 * y[1] + 0.24 * y[3],
             0.52 * y[1] - 0.38 * y[3] + 0.30 * y[0] - 0.24 * y[2],
-        ) * 0.42;
+        ) * 0.44;
 
         // Combine early reflections + diffuse late tail and remove subsonic DC drift.
-        let combined = (er * 0.65 + late * 0.72) * self.cur_wet;
+        let combined = (er * 0.64 + late * 0.74) * self.cur_wet;
         let dc_r = 1.0 - (110.0 / self.sample_rate).clamp(0.0005, 0.02);
         let out = combined - self.dc_in + self.dc_out * dc_r;
         self.dc_in = combined;
@@ -629,5 +735,146 @@ mod tests {
         dry_mixer.update(Mix::default());
         dry_mixer.render(&mut buf, 2, true);
         assert!(buf.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn doorway_and_layer_transitions_have_zero_zipper_spikes() {
+        let mut g = Game::new(1737324).unwrap();
+        g.enable_frame();
+        g.start();
+
+        g.camera.p = vec2(17.0, 0.0);
+        let corridor = sense(&g);
+        g.camera.p = vec2(0.0, 0.5);
+        let ballroom = sense(&g);
+        g.camera.p = g.people[0].pos + Vec2::Y * 1.7;
+        g.enter_dream().unwrap();
+        g.mood.time_scale = 0.25;
+        let slow_dream = sense(&g);
+
+        let mut bus = AcousticsBus::new(48_000);
+        bus.update(corridor);
+        let profiles = [corridor, ballroom, slow_dream, corridor, ballroom];
+        let mut prev = Vec2::ZERO;
+        let mut max_delta = 0.0_f32;
+        let mut peak = 0.0_f32;
+        for (stage, &profile) in profiles.iter().enumerate() {
+            bus.update(profile);
+            let ts = if stage == 2 { 0.25 } else { 1.0 };
+            for i in 0..4800 {
+                let phase = ((stage * 4800 + i) as f32) * std::f32::consts::TAU * 220.0 / 48_000.0;
+                let dry = vec2(phase.sin() * 0.28, (phase + 0.35).sin() * 0.24);
+                let wet = bus.process(dry, 0.5, ts);
+                assert!(
+                    wet.is_finite(),
+                    "non-finite sample during transition {stage}"
+                );
+                peak = peak.max(wet.abs().max_element());
+                if stage > 0 || i > 0 {
+                    let delta = (wet - prev).abs().max_element();
+                    max_delta = max_delta.max(delta);
+                }
+                prev = wet;
+            }
+        }
+        assert!(peak <= 0.95, "unsafe transition peak {peak}");
+        assert!(
+            max_delta < 0.045,
+            "zipper/discontinuity spike detected on room/layer transition: max_delta={max_delta}"
+        );
+    }
+
+    #[test]
+    fn pre_delay_scales_with_room_radius_and_late_tail_has_stereo_decorrelation_and_hf_air_absorption()
+     {
+        let mut g = Game::new(1737324).unwrap();
+        g.enable_frame();
+        g.start();
+
+        g.camera.p = vec2(17.0, 0.0);
+        let corridor = sense(&g);
+        g.camera.p = vec2(0.0, 0.5);
+        let ballroom = sense(&g);
+        assert!(
+            ballroom.pre_delay_ms > corridor.pre_delay_ms + 5.0,
+            "ballroom pre-delay ({} ms) should significantly exceed tight corridor ({} ms)",
+            ballroom.pre_delay_ms,
+            corridor.pre_delay_ms
+        );
+
+        g.camera.p = g.people[0].pos + Vec2::Y * 1.7;
+        g.enter_dream().unwrap();
+        g.mood.time_scale = 0.25;
+        let slow_dream = sense(&g);
+
+        // Measure stereo decorrelation and frequency-dependent HF air decay on a mono broadband burst.
+        let measure = |profile: RoomAcoustics, time_scale: f64| -> (f32, f32, f32, f32) {
+            let sr = 48_000.0_f32;
+            let mut bus = AcousticsBus::new(48_000);
+            bus.update(profile);
+            for _ in 0..8000 {
+                let _ = bus.process(Vec2::ZERO, 0.5, time_scale);
+            }
+            let alpha = 1.0 - (-std::f32::consts::TAU * 1800.0 / sr).exp();
+            let mut lp = Vec2::ZERO;
+            let mut early_lo = 0.0_f32;
+            let mut early_hi = 0.0_f32;
+            let mut late_lo = 0.0_f32;
+            let mut late_hi = 0.0_f32;
+            let mut sum_ll = 0.0_f32;
+            let mut sum_rr = 0.0_f32;
+            let mut sum_lr = 0.0_f32;
+            let mut side_e = 0.0_f32;
+            let mut rng = 0x1357_9bdf_u32;
+            for i in 0..28_800 {
+                let dry = if i < 96 {
+                    rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let n = ((rng as i32) as f32 / i32::MAX as f32) * 0.65;
+                    Vec2::splat(n)
+                } else {
+                    Vec2::ZERO
+                };
+                let y = bus.process(dry, 0.5, time_scale);
+                assert!(y.is_finite());
+                lp += (y - lp) * alpha;
+                let hi = y - lp;
+                if (480..2880).contains(&i) {
+                    early_lo += lp.length_squared();
+                    early_hi += hi.length_squared();
+                } else if i >= 7200 {
+                    late_lo += lp.length_squared();
+                    late_hi += hi.length_squared();
+                    sum_ll += y.x * y.x;
+                    sum_rr += y.y * y.y;
+                    sum_lr += y.x * y.y;
+                    let side = 0.5 * (y.x - y.y);
+                    side_e += side * side;
+                }
+            }
+            let corr = sum_lr / (sum_ll * sum_rr).sqrt().max(1e-9);
+            let early_hf_ratio = early_hi / early_lo.max(1e-9);
+            let late_hf_ratio = late_hi / late_lo.max(1e-9);
+            (corr, side_e, early_hf_ratio, late_hf_ratio)
+        };
+
+        let (b_corr, b_side, b_early_hf, b_late_hf) = measure(ballroom, 1.0);
+        let (d_corr, d_side, _, d_late_hf) = measure(slow_dream, 0.25);
+
+        assert!(
+            b_corr.abs() < 0.75 && b_side > 1e-4,
+            "ballroom late tail should be genuinely stereo-decorrelated: corr={b_corr}, side={b_side}"
+        );
+        assert!(
+            d_corr.abs() < 0.75 && d_side > 1e-4,
+            "dream late tail should be genuinely stereo-decorrelated: corr={d_corr}, side={d_side}"
+        );
+        assert!(
+            b_late_hf < b_early_hf * 0.75,
+            "air/wall absorption should decay highs faster in late tail: early={b_early_hf}, late={b_late_hf}"
+        );
+        assert!(
+            d_late_hf < b_late_hf * 0.75,
+            "deep slow dream late tail ({d_late_hf}) should absorb highs darker than marble ballroom ({b_late_hf})"
+        );
     }
 }
