@@ -621,7 +621,7 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
     if wisp {
         // Skin shows between the hairs of a brow. Shrinking the texture thins
         // the finest of them, so bring those back up.
-        let fringe=select(saturate(.92*pow(tex.a,.72)),.94*tex.a,v.params.w==27.);
+        let fringe=select(saturate(.92*pow(max(tex.a,0.),.72)),.94*tex.a,v.params.w==27.);
         let cover=select(fringe,min(1.,tex.a/LOCK_CORE),hair);
         return vec4f(light,cover);
     }
