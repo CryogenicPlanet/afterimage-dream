@@ -595,27 +595,27 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
     color=weather_person_coat(v.p,v.local,n,u32(round(v.params.w)),color);
     var light=illuminate(v,n,color);
     if f.flux.x>0. && f.weather.x>0. && v.local.y>1.20 && !cosmetic && !ocular {
-        let edge=1.-smoothstep(.02,select(.56,.82,hair),abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
-        let phase=fibrePhase(v.local);
-        let hue=fibreSpectrum(v.local,phase,0.);
-        let colour=select(hue*2.1+vec3f(.29,.047,.024),vec3f(1.96,.23,.041)+hue*.28,v.params.w==20.);
-        let comb=.5+.5*sin(phase*.74+v.local.x*16.+1.7*sin(v.local.x*51.+v.local.z*14.));
-        let sheen=select(.33*edge*edge,(edge*edge+.28*comb*comb*smoothstep(1.27,1.60,v.local.y))*(.87+.69*fibre),hair);
-        let gain=smoothstep(1.20,1.40,v.local.y)*(1.-smoothstep(5.,11.,1./v.clip.w));
-        light+=f.flux.x*upheaval(v.p,f.rewrite,f.scene.w)*gain*sheen*colour;
+        // Subtle warm room-lit grazing shimmer on shoulders & hair during upheaval
+        // (zero neon rainbow halo).
+        let edge=1.-smoothstep(.04,select(.46,.72,hair),abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
+        let room_catch=energy(volume_uv(v.p)).rgb*f.weather.x;
+        let gain=smoothstep(1.20,1.42,v.local.y)*(1.-smoothstep(5.,11.,1./v.clip.w));
+        light+=f.flux.x*upheaval(v.p,f.rewrite,f.scene.w)*gain*edge*edge*room_catch*.32;
     }
     if v.intrinsic.y>0. {light=mix(light,snagged(v,light,color),v.intrinsic.y);}
     let captured=wearerClock(actor).y;
     if captured>=0. {
-        // A thin, stationary nacre edge. The highlights travel with the
-        // observer while the underlying pose and clothing stay readable.
-        let grazing=1.-saturate(abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));
-        let rim=grazing*grazing;
-        let polar=dot(v.local,vec3f(2.8,5.2,1.7))+grazing*3.4+captured*.81;
-        let iridescence=vec3f(.23,.44,.60)+vec3f(.2,.23,.22)*cos(vec3f(0.,-2.1,2.1)+polar);
-        let sweep=1.-smoothstep(.02,.19,abs(v.local.y-(f.eye_time.w-captured)*4.5));
-        let memory=mix(light,dot(light,vec3f(.21,.72,.07))*vec3f(.72,1.06,1.35),.30);
-        light=memory+iridescence*((.08+.65*rim)*rim+sweep*(.1+.5*rim));
+        // Stasis: cool silver-plate stillness with crisp room-lit frosted-glass
+        // grazing sheen — zero rainbow iridescence or sci-fi scanline.
+        let view_dir=normalize(f.eye_time.xyz-v.p);
+        let grazing=1.-saturate(abs(dot(normalize(v.n),view_dir)));
+        let rim=grazing*grazing*grazing;
+        let luma_val=dot(light,vec3f(.21,.72,.07));
+        let chilled=mix(light,vec3f(luma_val)*vec3f(.78,.86,1.02),.46);
+        let room_lamp=energy(volume_uv(v.p)).rgb*(.08+.92*f.weather.x);
+        let frost_grain=.75+.50*fibres(v.local.xy*58.+v.local.z*41.);
+        let glass_sheen=(room_lamp*.38+vec3f(.08,.11,.16)*f.weather.x)*rim*frost_grain;
+        light=chilled*.92+glass_sheen;
     }
     if v.intrinsic.x>0. {light=scorch(v,light,wearerTime(actor));}
     if wisp {

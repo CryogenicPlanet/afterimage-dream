@@ -266,9 +266,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         behind*=power*day;
         behind*=(.55+.45*n.y)*occlusion/(1.+.9*max(behind.r,max(behind.g,behind.b)));
         stage+=behind*rim*1.5;
-        // The dream lights both edges of a person while it bends.
-        let side=mix(vec3f(.21,.49,1.),vec3f(1.,.174,.32),smoothstep(-.25,.25,dot(n,vec3f(1.,0.,.5))));
-        stage+=side*(.24+rim*1.18)*b*dream_bend();
+        // Subtle warm-key / cool-shadow rim shift while the dream bends (no neon cyan/pink).
+        let bend_w=dream_bend();
+        if bend_w>0. {
+            let side_rim=mix(vec3f(.12,.16,.24),vec3f(.34,.22,.14),smoothstep(-.25,.25,dot(n,vec3f(1.,0.,.5))));
+            stage+=side_rim*(.06+rim*.28)*b*bend_w*power;
+        }
         if skin_tone {
             kindness+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
         }
@@ -566,47 +569,74 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 rgb+=day*glint*(.09+.16*rim+.10*wave*wave)+day*vec3f(.022,.11,.19)*(.5+.5*wave);
             }
             if !CORE_ONLY && style==9u {
-                // A vein running down each finger blooms only along the thin
-                // trailing film. Dispersion depends on the incident direction.
-                let u=abs(2.*v.uv.x-1.);
-                let thin=smoothstep(.865,1.,v.uv.y);
-                let stria=sin(63.*v.local.y+3.*sin(v.local.x*6.)+27.*v.local.z);
-                let phase=v.local.x*4.5+v.local.y*3.1+facing*4.7+stria*.38;
-                let opal=.5+.5*cos(phase+vec3f(0.,2.1,4.2));
-                let scatter=opal*opal*(.36+.31*stria)*(.91+.57*rim);
-                let scar=pow(saturate(u),10.);
-                let vein=pow(saturate(.5+.5*cos(74.*u+sin(18.*v.uv.y)*2.)),5.);
-                let film=vec3f(.172,.017,.025)*(.31+.08*stria)*(1.-u*u);
-                rgb+=film*(.38+vein*.51+rim)+scatter*(thin*thin+.12*vein+.39*scar);
+                if v.params.z<.05 {
+                    // Summoned dragon wing membrane: obeys room light with organic
+                    // leather texture, dark vascular ridges, and warm translucent
+                    // subsurface transmission where lamps shine behind thin webbing.
+                    let u=abs(2.*v.uv.x-1.);
+                    let thin=smoothstep(.15,.92,v.uv.y)*(1.-u*u*.65);
+                    let stria=sin(58.*v.local.y+2.6*sin(v.local.x*6.)+24.*v.local.z);
+                    let micro=fibres(v.local.xy*34.+v.local.z*19.);
+                    let vein=pow(saturate(.5+.5*cos(68.*u+sin(16.*v.uv.y)*1.8)),6.);
+                    let backlit=saturate(dot(-n,to_lamp))*lamp.rgb*power+saturate(dot(-n,key))*pin*visibility*day;
+                    let sss=vec3f(.38,.055,.022)*thin*(1.-.55*vein)*(backlit*1.45+irradiance*.28);
+                    let ridge_ao=1.-.42*vein-.20*pow(saturate(u),8.);
+                    let leather_spec=day*occlusion*(.03+.18*rim)*(.55+.45*micro)*environment*(.35+.25*stria);
+                    rgb=rgb*ridge_ao*(.82+.28*micro)+sss+leather_spec;
+                } else {
+                    // Bridal pearls and cut stones retain their baseline look unchanged.
+                    let u=abs(2.*v.uv.x-1.);
+                    let thin=smoothstep(.865,1.,v.uv.y);
+                    let stria=sin(63.*v.local.y+3.*sin(v.local.x*6.)+27.*v.local.z);
+                    let phase=v.local.x*4.5+v.local.y*3.1+facing*4.7+stria*.38;
+                    let opal=.5+.5*cos(phase+vec3f(0.,2.1,4.2));
+                    let scatter=opal*opal*(.36+.31*stria)*(.91+.57*rim);
+                    let scar=pow(saturate(u),10.);
+                    let vein=pow(saturate(.5+.5*cos(74.*u+sin(18.*v.uv.y)*2.)),5.);
+                    let film=vec3f(.172,.017,.025)*(.31+.08*stria)*(1.-u*u);
+                    rgb+=film*(.38+vein*.51+rim)+scatter*(thin*thin+.12*vein+.39*scar);
+                }
             }
             if !CORE_ONLY && style==11u {
-                let a=v.local.y*6.+dot(n,vec3f(-.4,.9,.4))*3.6+v.local.z*3.;
-                let oil=.5+.5*cos(a+vec3f(.0,2.1,4.2));
-                let polish=saturate(.62+.38*sin(110.*v.local.y+36.*v.local.z));
-                rgb+=day*(.003+rim*(.062+.26*polish*polish))*mix(vec3f(.24,.25,.27),oil*oil*oil,f.mood.x);
+                // Dragon keratin scales, armour plates and horn ridges: dark matte-satin
+                // organic texture with crevice occlusion and directional room-lamp sheen
+                // — zero oil-slick rainbow or unlit uniform rim.
+                let sc_p=v.local.xz*28.+v.local.y*vec2f(19.,-23.);
+                let scale_cell=fibres(sc_p);
+                let ridge=fibres(sc_p*2.6+scale_cell*1.4);
+                let crevice=smoothstep(.18,.62,scale_cell*.65+ridge*.35);
+                let ridge_spec=pow(saturate(ridge),3.)*(.12+.88*rim);
+                let lit_rim=(lamp.rgb*power*approach+pin*visibility*day+environment*.45)*ridge_spec*.22;
+                rgb=rgb*(.58+.52*crevice)+lit_rim*(base*.6+vec3f(.16,.15,.18));
             }
             if style==12u {
-                let stripe=pow(abs(sin(7.*n.x+3.*n.z+view.x)),28.);
-                rgb+=day*(vec3f(.19,.21,.34)*rim+vec3f(1.,.88,.64)*stripe*(.24+.52*rim));
+                if v.params.z>.2 {
+                    // Strata gallery lamps and glass tabletops: real Fresnel catch of
+                    // the gallery lights, no view-locked sine stripe.
+                    rgb+=day*occlusion*(environment*(.12+.36*rim)+lamp.rgb*lamp_sheen*.25);
+                } else {
+                    let stripe=pow(abs(sin(7.*n.x+3.*n.z+view.x)),28.);
+                    rgb+=day*(vec3f(.19,.21,.34)*rim+vec3f(1.,.88,.64)*stripe*(.24+.52*rim));
+                }
             }
             if style==7u {
-                let threads=cos(p.y*26.+n.x*5.+vec3f(0.,2.1,4.2));
-                rgb+=day*(.8+1.94*rim)*(threads*.21*f.mood.x+vec3f(.92,.91,.89));
+                // Keep resting bridal veil (f.mood.x==0) identical; under dream effects
+                // keep the sheen warm and woven instead of rainbow-striped.
+                let weave_s=(.5+.5*cos(p.y*28.+n.x*5.))*.14*f.mood.x;
+                rgb+=day*(.8+1.94*rim)*(vec3f(.92,.91,.89)+vec3f(.18,.15,.10)*weave_s);
             }
         }
     }
     if f.fabric.w>0. && abs(p.x)<10.4 && abs(p.z-.5)<8.75 {
-        // The prism in the high window throws the same ribbon on both rugs.
+        // Warm chandelier spill falls naturally onto both mirrored floors (no rainbow ribbon).
         let high=min(p.y,f.fabric.w-p.y);
-        let across=p.x+.62*p.z-.12*high-.20*sin(f.eye_time.w*.29);
-        let streak=across*.175+high*.028;
-        let prism=.5+.5*cos(streak*6.28318+vec3f(0.,-2.094,2.094));
-        let beam=pow(max(.0,1.-abs(fract(streak+.5)-.5)*2.0),2.1);
-        let grazing=(1.-smoothstep(.07,.43,high))*(1.-smoothstep(2.,7.,abs(p.x)));
-        rgb+=power*prism*prism*beam*grazing*(.24+.24*base);
+        let across=p.x+.62*p.z-.12*high;
+        let shaft=exp(-across*across*.095);
+        let grazing=(1.-smoothstep(.07,.45,high))*(1.-smoothstep(2.,7.,abs(p.x)));
+        rgb+=power*vec3f(.18,.13,.085)*shaft*grazing*(.24+.24*base);
         if reflected {
-            rgb+=base*vec3(.44,.16,.12)*power*(.52-.48*n.y);
-            rgb+=vec3(.08,.026,.015)*power*max(0.,-n.y);
+            rgb+=base*vec3(.34,.14,.10)*power*(.52-.48*n.y);
+            rgb+=vec3(.06,.024,.014)*power*max(0.,-n.y);
         }
         if human {rgb*=.5+.48*(1.-smoothstep(1.7,6.,distance(p,eye)));}
     }
