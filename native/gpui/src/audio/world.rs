@@ -1176,9 +1176,9 @@ impl ThunderVoice {
         let (_, _, sub_r) = self.hp_r.step(b_r, coeffs_hp);
 
         // Soft asymmetric warmth on heavy pressure rumble.
-        let rumble_l = (sub_l * env_l * 2.5).tanh();
-        let rumble_r = (sub_r * env_r * 2.5).tanh();
-        let mut out = vec2(rumble_l, rumble_r) * (0.55 * self.intensity.min(1.3));
+        let rumble_l = (sub_l * env_l * 2.6).tanh();
+        let rumble_r = (sub_r * env_r * 2.6).tanh();
+        let mut out = vec2(rumble_l, rumble_r) * (0.62 * self.intensity.min(1.3));
 
         // Near-strike sharp crack and jagged tearing rip (first ~0.38 s, highs damped indoors).
         if self.nearness > 0.02 && self.age < 0.42 {
@@ -1211,7 +1211,7 @@ impl ThunderVoice {
                 let (_, cr_r, _) = self.crack_bp_r.step(spike_r, coeffs_crack);
                 let wl = (1.0 - pan).max(0.05).sqrt();
                 let wr = (1.0 + pan).max(0.05).sqrt();
-                out += vec2(cr_l * wl, cr_r * wr) * (crack_env * 0.42);
+                out += vec2(cr_l * wl, cr_r * wr) * (crack_env * 0.50);
             }
         }
 
