@@ -1538,7 +1538,6 @@ fn setts(v:Varying,n:vec3f,pixel:f32)->Town {
     if day>.99 {return Town(lit,pigment,relief);}
 
     let eye=normalize(f.eye_time.xyz-v.p);
-    let slope=max(.02,dot(relief,eye));
     // Unresolved stones widen the lobe instead of flickering.
     let rough=mix(mix(.34,.44,1.-fine),.075,puddle);
     let film=mix(.55*damp+.20,1.,puddle);
