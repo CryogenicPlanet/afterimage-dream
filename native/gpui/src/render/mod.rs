@@ -152,7 +152,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=12 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=144 | 198..=199
+            0..=12 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=144 | 146..=149 | 198..=199
         )
 }
 
@@ -196,7 +196,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 146..=149) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -237,7 +237,8 @@ impl MeshFinish {
         match self {
             Self::Room { .. } => core_instance(i.params, i.motion),
             Self::Furnishing => {
-                matches!(key, Shape::Recipe(..) | Shape::Setting(..))
+                // Flowers inherit a stock finish and only dye it.
+                matches!(key, Shape::Recipe(..) | Shape::Setting(..) | Shape::Flora(_))
                     && i.params == geometry::WHITE.1
                     && i.motion == [0.; 4]
             }
@@ -331,6 +332,7 @@ fn depth_coverage_requires_known_solid_finishes() {
     let mut mesh = Mesh {
         vertices: vec![geometry::Vertex::zeroed(); 3],
         indices: vec![0, 1, 2],
+        ..Default::default()
     };
     assert!(covered_mesh(&mesh));
     mesh.vertices[2].params[3] = 40.;
@@ -390,6 +392,7 @@ fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides()
     let mut mesh = Mesh {
         vertices: vec![geometry::Vertex::zeroed(); 3],
         indices: vec![0, 1, 2],
+        ..Default::default()
     };
     assert_eq!(core_mesh(&mesh), (true, false));
     for v in &mut mesh.vertices {
@@ -478,6 +481,7 @@ fn stock_furniture_does_not_interpolate_through_a_crafted_finish() {
     let mut mesh = Mesh {
         vertices: vec![geometry::Vertex::zeroed(); 6],
         indices: (0..6).collect(),
+        ..Default::default()
     };
     for v in &mut mesh.vertices {
         v.params = [0.38, 0.04, 0., 101.];
@@ -497,6 +501,7 @@ fn optical_alpha_requires_a_uniform_material_family_and_inherited_finish() {
     let mut mesh = Mesh {
         vertices: vec![geometry::Vertex::zeroed(); 6],
         indices: (0..6).collect(),
+        ..Default::default()
     };
     let key = Shape::Moving(1, 0, true);
     let mut row = geometry::Instance {
@@ -580,10 +585,22 @@ impl PreparedGeometry {
         }
     }
     fn upload(self, d: &gpu::Device) -> Geometry {
-        let compact = compact_indices(self.mesh.vertices.len(), &self.mesh.indices);
+        // Stand-ins follow the full mesh, so 0..n is always the whole detail.
+        let n = self.mesh.indices.len() as u32;
+        let mut indices = self.mesh.indices;
+        let coarse = self.mesh.coarse.iter().map(|level| {
+            let start = indices.len() as u32;
+            indices.extend(level);
+            start..indices.len() as u32
+        });
+        let stand_ins = venue::StandIns {
+            feature: self.mesh.feature,
+            levels: coarse.collect(),
+        };
+        let compact = compact_indices(self.mesh.vertices.len(), &indices);
         let (elements, index_format) = match compact.as_deref() {
             Some(ids) => (cast_slice(ids), gpu::IndexFormat::Uint16),
-            None => (cast_slice(&self.mesh.indices), gpu::IndexFormat::Uint32),
+            None => (cast_slice(&indices), gpu::IndexFormat::Uint32),
         };
         Geometry {
             finish: self.finish,
@@ -601,9 +618,10 @@ impl PreparedGeometry {
             ),
             i: init(d, "Elements", Use::INDEX | rays::input(d), elements),
             index_format,
-            n: self.mesh.indices.len() as u32,
+            n,
             design: self.design,
             pieces: self.pieces,
+            stand_ins,
         }
     }
 }
@@ -628,6 +646,7 @@ struct Geometry {
     index_format: gpu::IndexFormat,
     n: u32,
     pieces: venue::Pieces,
+    stand_ins: venue::StandIns,
     design: Option<Box<practicals::Design>>,
     facets: Vec<rays::Facet>,
     body: Option<rays::Body>,
@@ -672,6 +691,7 @@ impl Geometry {
             index_format: self.index_format,
             n: self.n,
             pieces: Default::default(),
+            stand_ins: Default::default(),
             design: None,
             facets: self.facets.clone(),
             body: None,
@@ -971,7 +991,8 @@ impl Instances {
                             | "candelabra"
                             | "camera"
                             | "bench"
-                            | "stand",
+                            | "stand"
+                            | "planter",
                         ..
                     ) | Shape::Setting(..)
                 )

@@ -264,6 +264,8 @@ impl Pipelines {
                     "\n",
                     include_str!("practicals.wgsl"),
                     "\n",
+                    include_str!("flora.wgsl"),
+                    "\n",
                     include_str!("hotel.wgsl"),
                     "\n",
                     include_str!("rime.wgsl"),

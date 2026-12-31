@@ -59,11 +59,21 @@ pub const KINDS: &[&str] = &[
     "rangefinder",
     // Rust-only forms follow the numeric Blood recipe IDs.
     "tank",
+    "planter",
+    "railing",
+    "lantern",
+    "pergola",
 ];
 
 pub fn form(kind: &str, seed: u32) -> Option<Form> {
     if kind == "tank" {
         return Some(crate::crawler::form(seed));
+    }
+    if kind == "planter" {
+        return Some(crate::pottery::form(seed));
+    }
+    if let Some(form) = crate::ironwork::form(kind) {
+        return Some(form);
     }
     let i = KINDS.iter().position(|&s| s == kind)?;
     // SAFETY: matches the generated scenery_Form in recipes.h.

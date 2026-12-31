@@ -222,7 +222,7 @@ impl View<'_> {
         }
         if id == 1 || id == 5 {
             let pin = pose.bones[4] * at(vec3(0.102, 1.387, 0.145), 0.);
-            outfit.flowers(pin, 0.032, 7, id);
+            outfit.boutonniere(pin, id);
         }
         let Some((kind, base)) = pose.held else {
             return;

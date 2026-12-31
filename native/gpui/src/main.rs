@@ -20,6 +20,7 @@ mod events;
 mod evidence;
 mod fire;
 mod flight;
+mod flora;
 mod game;
 mod geometry;
 mod graphics;
