@@ -15,7 +15,7 @@ const TOUCH: f32 = 1.;
 const STAGGER: f32 = 5.;
 const BLOW: f32 = 14.;
 /// Seconds after a throw in which its owner can still be blamed.
-const BLAME: f32 = 4.;
+pub(crate) const BLAME: f32 = 4.;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Regard {
@@ -50,16 +50,21 @@ impl Game {
         for hit in hits {
             let gap = |p: Vec3| p.xz().distance(hit.pos.xz());
             let nearest = (0..CAST)
-                .filter(|&i| self.set.present[i])
+                .filter(|&i| {
+                    let height = hit.pos.y - self.people[i].floor;
+                    self.set.present[i]
+                        && if self.people[i].fallen {
+                            (-0.1..0.7).contains(&height)
+                        } else {
+                            (-0.1..2.1).contains(&height)
+                        }
+                })
                 .map(|i| (i, gap(self.people[i].cloth())))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             // The player's own shins report the same way.
-            let Some((i, _)) = nearest.filter(|&(i, d)| {
-                let height = hit.pos.y - self.people[i].floor;
-                d < 0.75
-                    && d < self.camera.p.distance(hit.pos.xz())
-                    && (-0.1..2.1).contains(&height)
-            }) else {
+            let Some((i, _)) = nearest
+                .filter(|&(_, d)| d < 0.75 && d < self.camera.p.distance(hit.pos.xz()))
+            else {
                 continue;
             };
             let thrown = self
@@ -122,10 +127,12 @@ impl Game {
         let speed = self.velocity.length();
         let closing = -self.velocity.dot(gap / d);
         let roll = hash(self.dream.seed as usize + i * 173 + r.looks * 37);
+        let same_level = (self.feet - a.floor).abs() < 0.9;
+        let sees = self.sight_of_player(i);
 
         // Someone running straight at you gets a flinch, two raised hands and
         // half a step, whatever you were doing with your eyes.
-        if d < 2. && closing > 4. && front > -0.1 && r.crowded >= 0. && self.sight_of_player(i) {
+        if same_level && d < 2. && closing > 4. && front > -0.1 && r.crowded >= 0. && sees {
             r.meet = [now, now + 1.1 + 0.6 * roll];
             r.rested = r.meet[1] + 2.;
             r.greeted = true;
@@ -133,7 +140,7 @@ impl Game {
             self.catch_balance(i, player, xz(-gap / d, 0.) * 0.9);
         }
         // Nose to nose for two seconds is long enough.
-        let close = d < clearance(i) + 0.24 && front > 0.5;
+        let close = same_level && d < clearance(i) + 0.24 && front > 0.5 && sees;
         r.crowded = if close || r.crowded < 0. {
             r.crowded + DT
         } else {
@@ -151,12 +158,12 @@ impl Game {
             }
         }
 
-        let near = d < 2.2 && front > 0.64;
-        let running = speed > 4. && d < 7. && front > 0.2;
+        let near = same_level && d < 2.2 && front > 0.64;
+        let running = same_level && speed > 4. && d < 7. && front > 0.2;
         if d > 4. {
             r.greeted = false;
         }
-        if now >= r.rested && (near || running) && self.sight_of_player(i) {
+        if now >= r.rested && (near || running) && sees {
             // The first look holds, then a shorter one checks that they are
             // still there. Someone running past gets a glance from most people.
             let (wait, hold, rest) = match (near, r.greeted) {
@@ -174,20 +181,33 @@ impl Game {
             }
         }
 
-        let mut target = (r.meet[0]..r.meet[1]).contains(&now).then_some(player);
-        if let Some((id, at, until)) = &mut r.object {
-            if let Some(b) = self.world.bodies.iter().find(|b| b.id == *id) {
-                *at = b.center();
+        if !sees {
+            r.meet = [0.; 2];
+            if now < r.nod {
+                r.nod = 0.;
             }
-            if now < *until {
-                target = Some(*at);
+        }
+        let mut target = (r.meet[0]..r.meet[1]).contains(&now).then_some(player);
+        if let Some((id, _, until)) = r.object {
+            if let Some(b) = self.world.bodies.iter().find(|b| b.id == id) {
+                let at = b.center();
+                if now < until {
+                    r.object = Some((id, at, until));
+                    let eye = self.people[i].sight_point(1.56);
+                    if self.nav.line(eye, at) {
+                        target = Some(at);
+                    }
+                } else {
+                    r.object = None;
+                    if std::mem::take(&mut r.blame) && sees {
+                        r.meet = [now, now + 1.8];
+                        r.rested = now + 5.;
+                        target = Some(player);
+                    }
+                }
             } else {
                 r.object = None;
-                if std::mem::take(&mut r.blame) && self.sight_of_player(i) {
-                    r.meet = [now, now + 1.8];
-                    r.rested = now + 5.;
-                    target = Some(player);
-                }
+                r.blame = false;
             }
         }
         self.people[i].regard = r;

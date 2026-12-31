@@ -68,18 +68,29 @@ impl Snowpack {
     }
 
     /// Record outdoor shoe impressions into settled snow for the player and
-    /// present guests. Footprints persist and gradually refill as snow falls.
-    pub fn record_footprints(&mut self, player: (Vec2, f32), guests: &[(Vec2, f32, bool)]) {
+    /// living grounded guests. Footprints persist and gradually refill as snow falls.
+    pub fn record_footprints(
+        &mut self,
+        player: Option<(Vec2, f32)>,
+        guests: impl IntoIterator<Item = (Vec2, f32, bool)>,
+    ) {
         if self.cover <= 0.08 {
             return;
         }
-        let shelter = self.shelter.clone().unwrap_or_default();
-        self.state
-            .record_step(0, player.0, player.1, self.cover, &shelter);
-        for (i, &(pos, yaw, active)) in guests.iter().enumerate() {
+        let Some(shelter) = self.shelter.as_ref() else {
+            return;
+        };
+        if let Some((pos, yaw)) = player {
+            self.state.record_step(0, pos, yaw, self.cover, shelter);
+        } else {
+            self.state.reset_track(0);
+        }
+        for (i, (pos, yaw, active)) in guests.into_iter().enumerate() {
             if active {
                 self.state
-                    .record_step(i + 1, pos, yaw, self.cover, &shelter);
+                    .record_step(i + 1, pos, yaw, self.cover, shelter);
+            } else {
+                self.state.reset_track(i + 1);
             }
         }
     }
@@ -572,6 +583,9 @@ fn emit_edge_runoff(
     let Some([x0, z0, x1, _]) = open else {
         return;
     };
+    if shower.speed == 0. {
+        return;
+    }
     let col = tint.unwrap_or(vec3(0.45, 0.58, 0.78));
     let count = (110.0 * wetness).clamp(16.0, 120.0) as usize;
     let speed = shower.speed.abs().clamp(0.25, 2.0);
