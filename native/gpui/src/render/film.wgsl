@@ -714,7 +714,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         x=refraction(x,uv,world_p,glow,bloom);
     }
     // Meet a dark room most of the way, and leave it darker than a lit one.
-    x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,2.3)*(1.-.46*radial));
+    x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,1.7)*(1.-.46*radial));
     let graded=response(steepen(x));
     if ultra {
         x=print_film_ultra(graded);
@@ -813,8 +813,11 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         x=sharp*sharp;
     }
     if settings.exposure.w>0. {
-        let salt=noise(v.clip.xy)-.5;
-        x+=salt*.016*settings.exposure.w*(.11+sqrt(max(0.,luma(x))));
+        // Silver, new in every frame and finer than the pixels can hold.
+        let t=f32(u32(camera.jitter.w)&1023u);
+        let salt=scatter(u32(v.clip.x)+u32(v.clip.y)*8192u+u32(t)*7919u)
+            -scatter(u32(v.clip.y)+u32(v.clip.x)*8192u+u32(t)*6841u);
+        x+=salt*.0045*settings.exposure.w*(.04+sqrt(max(0.,luma(x))));
     }
     if settings.exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
     return vec4f(x,1.);

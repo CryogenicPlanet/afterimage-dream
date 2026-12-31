@@ -1130,15 +1130,18 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         }
     }
     if style>=40u && style<60u {
-        let labels=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./f32(textureDimensions(signs).y));
-        let glyph=textureSampleLevel(signs,tiles,labels,0.).r;
-        let px=vec2f(v.uv.x*768.,(1.-v.uv.y)*128.);
-        let edge=min(min(px.x,768.-px.x),min(px.y,128.-px.y));
-        let border=step(6.,edge)*(1.-step(9.,edge));
-        // Exact linear equivalents of the sRGB navy [13,24,43], gold [166,122,73], ivory [255,229,195].
-        let bg=mix(vec3f(.0040,.0091,.0242),vec3f(.3813,.1946,.0666),border);
-        let ink=vec3f(1.,.7835,.5457);
-        return vec4f(mix(bg,ink,glyph)*(.09+f.weather.x*.95),1.);
+        // Brushed brass, with the name cut into it and filled with black wax.
+        let row=vec2f(textureDimensions(signs));
+        let at=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./row.y);
+        let o=vec2f(1.5)/row;
+        let cut=textureSampleLevel(signs,tiles,at,0.).r;
+        let lean=vec2f(textureSampleLevel(signs,tiles,at+vec2f(o.x,0.),0.).r-textureSampleLevel(signs,tiles,at-vec2f(o.x,0.),0.).r,
+            textureSampleLevel(signs,tiles,at-vec2f(0.,o.y),0.).r-textureSampleLevel(signs,tiles,at+vec2f(0.,o.y),0.).r);
+        let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),du*vec2f(.31,9.),dv*vec2f(.31,9.)).r;
+        n=perturb(n,dp,dq,du,dv,vec3f(.5-.5*lean,1.),.8);
+        var plate=v;
+        plate.params=vec4f(mix(.25+.20*brushed,.58,cut),mix(.96,0.,cut),v.params.z,0.);
+        return vec4f(radiance(plate,n,mix(base*(.72+.4*brushed),vec3f(.011,.009,.008),cut),false,false),1.);
     }
     if style==6u {
         // A painted shadow, for where rays do not find the real one.

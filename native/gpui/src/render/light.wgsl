@@ -229,7 +229,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let guess=1.-ray.share;
     let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess;
     let cool=vec3f(.198,.327,.68)*(1.+.34*station);
-    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(mix(.10,.55,garden),1.,guess);
+    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,1.,guess);
     let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess;
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
@@ -270,7 +270,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         if skin_tone {
             kindness+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
         }
-        stage+=kindness*mix(.58,1.,guess);
+        stage+=kindness*mix(.10,1.,guess);
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
@@ -329,7 +329,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // What is polished mirrors the room itself.
     var polish=0.;
     var mirror=vec3f(0.);
-    if !person && f.mood.z>0. && rough<.5 {
+    if !person && f.mood.z>0. && rough<.5 && textureLoad(mirrors,vec2i(v.clip.xy),0).a>0. {
         polish=1.-smoothstep(.36,.5,rough);
         // The rays of nine neighbours cover the lean of one evenly.
         let z=1./v.clip.w;
