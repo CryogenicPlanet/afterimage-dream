@@ -233,6 +233,26 @@ fn own_bone(actor:u32,uv:vec2f)->f32 {
         +.0130*b.x*spot(q,vec2f(.944,0.),vec2f(.014,.028))
         +.0052*b.y*spot(q,vec2f(.911,0.),vec2f(.013,.021))*mouth;
 }
+// Anger and fear, from `Motion::send_face`.
+fn feeling(actor:u32)->vec2f {
+    let brow=skin[actor*42u+35u];
+    return vec2f(brow[0].w,brow[1].w);
+}
+// Anger draws the inner ends of the brows down and together, fright lifts
+// them. One joint cannot bend both, and the hairs have to go with the skin.
+fn expression(actor:u32,pos:vec3f,uv:vec2f)->vec3f {
+    let bare=cloth.params.w==20.;
+    if !(bare && uv.x>.77) && cloth.params.w!=26. {return vec3f(0.);}
+    let mood=feeling(actor);
+    if mood.x+mood.y<.001 {return vec3f(0.);}
+    let x=abs(pos.x);
+    var held=1.;
+    if bare {held=smoothstep(.772,.812,uv.x)*(1.-smoothstep(.8265,.8385,uv.x))*(1.-smoothstep(.075,.10,abs(uv.y-.518)));}
+    let inner=1.-smoothstep(.012,.043,x);
+    let lift=mood.x*(.0004-.0048*inner)+mood.y*(.0022+.0056*inner);
+    let pinch=(.0026*mood.x+.0012*mood.y)*inner*smoothstep(.002,.011,x);
+    return vec3f(-sign(pos.x)*pinch,lift,.0012*mood.x*inner)*held;
+}
 // Where each finger's tendon leaves the wrist, its two knuckles and its nail
 // are in the atlas. The two hands mirror each other in it.
 const FINGERS=array<array<vec2f,4>,5>(
@@ -340,7 +360,7 @@ fn enamel(q:vec2f)->Skin {
     color=mix(color*(1.-.70*gap),vec3f(.30,.085,.075),gum)*(1.-.85*corner);
     return Skin(color,.55*(1.-corner),0.);
 }
-fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin {
+fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,frown:f32,du:vec2f,dv:vec2f)->Skin {
     let photo=measured(scan);
     let pixel=max(length(du),length(dv));
     let q=vec2f(uv.x,abs(uv.y-.518));
@@ -434,14 +454,24 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin
         color=mix(color,hair_tone(cloth.seams[0].rgb,actor)*.55+color*.10,cover*.80);
         height+=bristle*bristly*days*resolved*.00005;
         oil*=1.-.7*bristly*days;
-        // Foreheads crease with age.
+    }
+    // Foreheads crease with age, and under raised brows at any age.
+    let aged=select(.25,1.,(actor%8u)==7u || actor==3u || actor==9u || actor==13u);
+    let worn=max(select(0.,aged,man),-1.4*frown)*fine;
+    if worn>0. && head>0. {
         let line=vec3f(.782,.7925,.8035)+.0016*sin(uv.y*vec3f(61.,47.,53.)+vec3f(0.,2.,5.)*own*7.)
             +.0011*(fibres(vec2f(uv.y*52.,own*9.))-.5);
         let gap=(vec3f(uv.x)-line)/.0011;
-        let age=select(.25,1.,(actor%8u)==7u || actor==3u || actor==9u || actor==13u);
-        let furrow=dot(exp(-gap*gap),vec3f(.7,1.,.6))*(1.-smoothstep(.028,.062,q.y))*age*fine;
+        let furrow=dot(exp(-gap*gap),vec3f(.7,1.,.6))*(1.-smoothstep(.028,.062,q.y))*worn;
         height-=furrow*.00034;
         color*=1.-.10*furrow;
+    }
+    if frown*seen>0. {
+        // Drawn together, the brows fold the skin between them.
+        let fold=(q.y-.0072-.10*(uv.x-.822))/.0017;
+        let deep=exp(-fold*fold)*smoothstep(.806,.815,uv.x)*(1.-smoothstep(.829,.836,uv.x))*frown*seen;
+        height-=deep*.0005;
+        color*=1.-.27*deep;
     }
     if lips>0. {
         // Lips are creased from top to bottom. Some are painted.
@@ -543,7 +573,8 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     // top half of it, and both close in at the corners.
     color*=(1.-.74*smoothstep(-.06,.46,-q.y))*(1.-.45*smoothstep(.34,.86,abs(q.x)))*(1.-.25*smoothstep(.30,.60,q.y));
     let mt=(q.y-.36)/.045;
-    let meniscus=exp(-mt*mt)*(1.-smoothstep(.42,.70,abs(q.x)));
+    // Tears stay on the lid when the eye rolls up from it.
+    let meniscus=exp(-mt*mt)*(1.-smoothstep(.42,.70,abs(q.x)))*(1.-smoothstep(.06,.24,axis.y));
     eye_info=EyeInfo(axis,right,below,seen/IRIS,iris*(1.-pupil),meniscus);
     // A pupil is a few pixels wide. Hold most of it out of the soft focus and
     // colour split that the film pass gives a face, until it is far enough
@@ -634,7 +665,7 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
         let teeth=v.uv.x<-.5;
         var skin:Skin;
         if teeth {skin=enamel(v.uv+vec2f(2.,0.));}
-        else {skin=complexion(tex.rgb,v.uv,v.local,actor,du,dv);}
+        else {skin=complexion(tex.rgb,v.uv,v.local,actor,v.satin,du,dv);}
         flesh=Flesh(normalize(v.params.xyz),max(v.params.w,.8*roots),normalize(v.n),skin.oil*(1.-roots));
         let photo=tex.rgb;
         tex=vec4f(skin.color,1.);

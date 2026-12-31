@@ -165,7 +165,7 @@ fn caught_satin(actor:u32,joint:u32,pos:vec3f,uv:vec2f)->vec3f {
 @vertex fn castShadow(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u)->@builtin(position) vec4f{
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    let p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
+    let p=vec4f((m*vec4f(caught_satin(actor,ids.x,pos,uv),1.)).xyz,1.);
     if shadow_camera.mode.x!=0u {return shadow_camera.vp*p;}
     return from_light(p.xyz);
 }
@@ -579,7 +579,8 @@ fn pressed(p:vec3f)->vec3f {
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    var p=m*vec4f(caught_satin(actor,ids.x,pos,uv)+normal*own_bone(actor,uv),1.);
+    let rest=caught_satin(actor,ids.x,pos,uv)+normal*own_bone(actor,uv)+expression(actor,pos,uv);
+    var p=vec4f((m*vec4f(rest,1.)).xyz,1.);
     // The fitted train belongs to the pelvis. Resolve its edge against the
     // actual carpet while the dancer sinks into a step.
     if actor==0u && cloth.params.w==23. {
@@ -618,6 +619,8 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
     if material==20. {finish=vec4f((m*vec4f(open.xyz,0.)).xyz,open.w);}
     else if material==23. || material==25. || material==29. {finish=tailored(open,actor);}
     var worn=select(0.,f.fabric.x,actor==0u && ids.x==39u);
+    // On a face it is how angry it is, or below nothing how frightened.
+    if material==20. && uv.x>.77 {worn=dot(feeling(actor),vec2f(1.,-1.));}
     if material==25. || material==29. {
         // How much of this cloth moves with an arm tells a sleeve from a coat.
         let arms=(ids>=vec4u(6u) & ids<=vec4u(14u)) | (ids>=vec4u(16u) & ids<=vec4u(24u));
