@@ -297,7 +297,7 @@ fn river_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,uv:vec2f,metric:mat2x2f)->
     let slick=smoothstep(.36,.62,.7*fibres(p*vec2f(.041,.060)+tide*vec2f(.021,.013))+.3*fibres(p*vec2f(.17,.23)-tide*.03));
     let breeze=.30+.95*slick;
     let short=breeze*swellPeak.xy*(.59+.87*gust)+cap.xy*(.52+1.21*gust+water.z+.74*f.fabric.y);
-    let slope=fade*(swell.xy+short*f.flow.y*(1.+water.z*.5)/sqrt(w*w+(1.-w)*(1.-w))+.18*ripple);
+    let slope=fade*(swell.xy+short*f.flow.y*(1.+water.z*.5)/sqrt(w*w+(1.-w)*(1.-w))+.18*ripple+weather_river_slope(p,pixel));
     let normal=normalize(bendNormal(vec3f(-slope.x,1.,-slope.y),v.intrinsic));
     let ray=reflect(-view,normal);
     let incident=saturate(dot(normal,view));
@@ -459,7 +459,7 @@ fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
     }
     let ray=delta/max(d,.001);
     let through=exp(-vec3f(.86,1.,1.24)*depth);
-    return lit*through+air_light(ray)*f.sky_tint.rgb*(1.-through);
+    return weather_valley_air(lit*through+air_light(ray)*f.sky_tint.rgb*(1.-through),delta,d);
 }
 // The air between the eye and anything in the valley. The rim of the mesh lies
 // on the valley floor behind the last hills. The tail of a folded map can pass
@@ -808,5 +808,6 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
     }
     if style!=36u {lit=under_sky(v,style,lit,albedo,relief,n);}
     if style==35u {lit=countryside(v,lit,base,n,pixel);}
+    if style!=39u {lit+=weather_lightning_ground(v.p,relief,albedo,-delta/max(d,.001),select(.48,.12,style==36u || f.storm[0].x>.3),1.);}
     return outdoor_air(v,lit);
 }

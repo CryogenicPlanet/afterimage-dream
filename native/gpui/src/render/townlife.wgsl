@@ -470,7 +470,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             // Subtle warm cabin glow with dark interior depth gradient.
             glow *= 0.72 + 0.55 * smoothstep(0.1, 0.85, v.uv.y);
         }
-        return floor_pack(v, vec4f(evening_air(v, glow), 1.));
+        return floor_pack(v, vec4f(outdoor_air(v, glow), 1.));
     }
 
     let field = lantern_field(v);
@@ -526,7 +526,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let delta = v.p - f.eye_time.xyz;
         return floor_pack(v, vec4f(valley_air(v, lit, delta, length(delta)), 1.));
     }
-    return floor_pack(v, vec4f(evening_air(v, lit), 1.));
+    return floor_pack(v, vec4f(outdoor_air(v, lit), 1.));
 }
 
 // Translucent town-life FX: ground contact shadows, wet-cobble headlight cones &
@@ -744,7 +744,7 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let moon_cool = mix(vec3f(0.055, 0.072, 0.125), vec3f(0.19, 0.23, 0.31), saturate(0.45 + 0.45 * q.y + 0.35 * (wisp - 0.5)));
         let day_smoke = vec3f(0.42, 0.44, 0.48) * (0.75 + 0.35 * wisp);
         let color = mix(moon_cool * (0.65 + 0.55 * wisp) + town_warm, day_smoke, f.air.x);
-        let aired = evening_air(v, color);
+        let aired = outdoor_air(v, color);
         return vec4f(aired, alpha * exp(-0.004 * distance(f.eye_time.xyz, v.p)));
     }
 
@@ -786,7 +786,7 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let alpha = saturate(foam * 0.68 + glow_env * shimmer * 0.32);
         if alpha < 0.005 { discard; }
         let out_rgb = foam_col * foam + warm_glow;
-        return vec4f(evening_air(v, out_rgb / max(0.08, alpha)), alpha);
+        return vec4f(outdoor_air(v, out_rgb / max(0.08, alpha)), alpha);
     }
 
     if fx == FX_CAR_LIGHTS {
@@ -864,7 +864,7 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let lum = max(light.r, max(light.g, light.b));
         if lum < 0.004 { discard; }
         let alpha = saturate(lum * 0.92);
-        return vec4f(evening_air(v, light / max(0.08, alpha)), alpha);
+        return vec4f(outdoor_air(v, light / max(0.08, alpha)), alpha);
     }
 
     discard;

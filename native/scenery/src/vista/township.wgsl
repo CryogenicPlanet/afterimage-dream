@@ -215,7 +215,7 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
         let crown=1.-smoothstep(-aa,aa,head_y-.13-hit.y);
         skin=mix(paper*.48,paper*stripe,dado);
         skin=mix(skin,vec3f(.66,.60,.50),max(crown,.7*facade_line(hit.y-base_y-.92,.025,aa)));
-        if depth_face && !shop {
+        if !across && !level_face && !shop {
             // Something hangs or stands against the far wall in every home.
             let side_x=hit.x-(c-.5)*half;
             if b<.38 {
@@ -235,7 +235,7 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
                 let panels=boxed(vec2f(abs(side_x)-.19,abs(hit.y-base_y-1.05)-.46),vec2f(.125,.34));
                 skin=mix(skin,vec3f(.50,.45,.36)*(1.-.35*facade_line(panels,.016,aa)),proud(door,aa));
             }
-        } else if shop && depth_face {
+        } else if shop && !across && !level_face {
             // Shelves the length of the shop, dressed for the trade.
             let row=(hit.y-base_y)*2.7;
             let item=vec2f(floor(hit.x*select(17.,6.5,kind==3u)),floor(row));
