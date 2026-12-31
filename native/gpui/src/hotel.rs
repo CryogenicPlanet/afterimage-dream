@@ -1371,14 +1371,44 @@ impl Hotel {
         self.fixture("rug", vec3(17.5, 0., 0.), Access::Movable, |h| {
             h.asset("rug", 1, at(vec3(17.5, 0., 0.), FRAC_PI_2));
         });
-        // A strip of the ballroom's carpet, cut down, from arch to arch.
-        self.fixture("runner", vec3(21.2, 0., 0.4), Access::Removable, |h| {
-            let cut = Mat4::from_scale(vec3(0.46, 1., 0.87));
-            h.asset("runner", 0, at(vec3(21.2, 0., 0.4), 0.) * cut);
+        // Flat woven gallery runner down the terrace-to-garage axis (4 mm thick so its
+        // binding edge never reads like a raised step), distinct from the ballroom runner.
+        self.fixture("gallery runner", vec3(20.65, 0., 0.4), Access::Removable, |h| {
+            let cut = Mat4::from_scale(vec3(0.42, 0.25, 0.87));
+            h.asset("runner", 0, at(vec3(20.65, 0., 0.4), 0.) * cut);
         });
-        // The lamps on the two hall tables.
-        for p in [vec3(12.68, 1.24, 8.63), vec3(23.60, 1.24, -0.13)] {
+        // Warm Art Deco alabaster ceiling pendants along the suites gallery so the floor,
+        // runner, benches, luggage and cream ceiling carry genuine warm bounce light.
+        let frosted = Paint::new(0xffe1b0, 0.34, 0.08, 0.9, 4.);
+        for &(x, z, power) in &[
+            (19.6, -4.1, 6.2_f32),
+            (19.6, 0.5, 6.2_f32),
+            (19.6, 5.1, 6.2_f32),
+            (14.5, -1.8, 4.4_f32),
+            (14.5, 2.8, 4.4_f32),
+        ] {
+            let drop = 3.92;
+            self.room.disc(vec3(x, 4.94, z), 0.11, 0.04, GOLD);
+            self.room.rod(vec3(x, 4.94, z), vec3(x, drop + 0.18, z), 0.011, BRONZE);
+            self.room.disc(vec3(x, drop + 0.17, z), 0.27, 0.028, GOLD);
+            self.room
+                .oval(vec3(x, drop + 0.07, z), vec3(0.24, 0.14, 0.24), frosted);
+            self.room.oval(vec3(x, drop - 0.08, z), Vec3::splat(0.032), GOLD);
+            self.lamp(
+                vec3(x, drop - 0.14, z),
+                WARM * power,
+                Vec3::ZERO,
+                10.5,
+                0.72,
+            );
+        }
+        // The lamps on the two hall tables light their marble tops, legs and floor below.
+        for (p, pull) in [
+            (vec3(12.68, 1.24, 8.63), vec3(0., -0.08, -0.08)),
+            (vec3(23.60, 1.24, -0.13), vec3(-0.10, -0.08, 0.)),
+        ] {
             self.light(p, 1.15);
+            self.lamp(p + pull, WARM * 3.1, Vec3::ZERO, 5.4, 0.36);
         }
         // Two cases stand ready by the door of 302, one of them on the bench.
         for (seed, p, turn) in [
@@ -1417,10 +1447,10 @@ impl Hotel {
                 h.light(vec3(23.52, 2.94, z), 1.25);
                 h.lamp(
                     vec3(22.81, 2.78, z),
-                    vec3(2.04, 1.42, 0.57),
-                    Vec3::NEG_Y,
-                    4.35,
-                    0.53,
+                    vec3(2.45, 1.70, 0.74),
+                    Vec3::NEG_Y * 0.65,
+                    5.8,
+                    0.62,
                 );
             });
         }

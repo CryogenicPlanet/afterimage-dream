@@ -3715,9 +3715,9 @@ fn console(m: &mut Model) {
 }
 fn landing(m: &mut Model) {
     let mut rng = Random::new(98);
-    // Supper trays put out for collection, each eaten differently.
-    for (i, z) in [-4.72, 3.32].into_iter().enumerate() {
-        m.apply(v(23.12, 0.002, z), yaw(-1.42 + 0.3 * i as f32), |m| {
+    // Supper trays tucked neatly beside the jambs of Suites 301 and 303 for collection.
+    for (i, z) in [-4.95, 3.02].into_iter().enumerate() {
+        m.apply(v(23.34, 0.002, z), yaw(-1.54 + 0.12 * i as f32), |m| {
             m.block(TIN, V::Y * 0.012, v(0.56, 0.012, 0.40), 0.005);
             for s in [-1., 1.] {
                 m.rod(
@@ -3773,10 +3773,10 @@ fn landing(m: &mut Model) {
             });
             glass(m, v(0.18, 0.018, -0.13), i == 0);
             if i == 0 {
-                // The cover, set down beside the plate.
+                // The cover, set down neatly beside the tray.
                 m.turn(
                     TIN,
-                    v(0.52, 0., 0.10),
+                    v(0.41, 0., 0.06),
                     30,
                     &[
                         (0.15, 0.),
@@ -3786,7 +3786,7 @@ fn landing(m: &mut Model) {
                         (0., 0.135),
                     ],
                 );
-                m.oval(BRONZE, v(0.52, 0.15, 0.10), v(0.016, 0.018, 0.016), 12);
+                m.oval(BRONZE, v(0.41, 0.15, 0.06), v(0.016, 0.018, 0.016), 12);
             } else {
                 bottle(m, v(-0.33, 0.018, -0.12), 2);
             }
@@ -4285,7 +4285,8 @@ fn landing(m: &mut Model) {
             10,
         );
     }
-    m.apply(v(22.86, 0.004, 0.62), yaw(0.5), |m| {
+    // Morning paper tucked directly outside Suite 302's south jamb.
+    m.apply(v(23.34, 0.004, -1.08), yaw(0.18), |m| {
         for i in 0..5 {
             m.block(
                 PAPER,
