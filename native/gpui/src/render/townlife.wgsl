@@ -227,7 +227,8 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
 
         if kind == TL_PERSON {
             let has_umb = c2.x > 0.5;
-            if part == 7u && !has_umb {
+            let looks = fract(seed * 7.31);
+            if (part == 7u && !has_umb) || (part == 8u && (looks > 0.42 || has_umb)) || (part == 9u && looks < 0.60) {
                 return Varying(vec4f(0., 0., 2., 1.), vec3f(0.), vec3f(0., 1., 0.), uv, vec4f(0.), vec4f(0.), vec3f(0.), 0., vec3f(0.));
             }
             // Material zones via uv.x: coat, dark trouser/shoe, skin, hair, scarf/umbrella.
@@ -235,7 +236,14 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
                 out_color = tint.rgb;
             } else if uv.x > 0.90 {
                 out_color = inst_params.rgb;
+            } else if uv.x > 0.70 {
+                let h = fract(seed * 17.3);
+                out_color = mix(out_color, mix(vec3f(0.36, 0.23, 0.13), vec3f(0.60, 0.58, 0.55), step(0.80, h)), step(0.48, h));
+            } else if uv.x > 0.50 {
+                out_color = mix(out_color, vec3f(0.42, 0.27, 0.19), 0.9 * step(0.66, fract(seed * 11.9)));
             }
+            // A hat and long hair turn with the head.
+            let part = select(part, 1u, part > 7u);
             if act == 0u {
                 // Real walk cycle driven by accumulated travel distance.
                 let ph = pose.travel * c2.y * 2.18 + c2.z;
@@ -253,16 +261,16 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
                     lp = rot_x(lp, vec3f(hx, 0.86, 0.), hip_a);
                     ln = rot_x_n(ln, hip_a);
                 } else if part == 4u {
-                    // Flowing coat skirt follows leading stride.
-                    let sway = sin(ph) * 0.20 * w * select(1., -1., lp.x > 0.);
-                    lp.z += sway * 0.28 + abs(sin(ph)) * 0.03 * w * sign(lp.z);
+                    // The skirt opens before and behind, or the knees come through it.
+                    let sway = sin(ph) * 0.056 * w * clamp(-lp.x * 12., -1., 1.);
+                    lp.z += sway + abs(sin(ph)) * 0.15 * w * clamp(lp.z * 12., -1., 1.);
                 } else if part == 5u {
                     let arm_a = -sin(ph) * 0.34;
-                    lp = rot_x(lp, vec3f(-0.208, 1.36, 0.), arm_a);
+                    lp = rot_x(lp, vec3f(-0.180, 1.34, 0.), arm_a);
                     ln = rot_x_n(ln, arm_a);
                 } else if part == 6u {
                     let arm_a = select(sin(ph) * 0.34, -0.68 + sin(ph) * 0.04, has_umb);
-                    lp = rot_x(lp, vec3f(0.208, 1.36, 0.), arm_a);
+                    lp = rot_x(lp, vec3f(0.180, 1.34, 0.), arm_a);
                     ln = rot_x_n(ln, arm_a);
                 } else if part == 7u {
                     // Slight breeze tilt and walk bounce on umbrella.
@@ -284,10 +292,10 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
                     lp = rot_x(lp, vec3f(0., 1.44, 0.), 0.06 * talk);
                 } else if part == 5u {
                     let g = -0.25 - 0.18 * max(0., talk);
-                    lp = rot_x(lp, vec3f(-0.208, 1.36, 0.), g);
+                    lp = rot_x(lp, vec3f(-0.180, 1.34, 0.), g);
                     ln = rot_x_n(ln, g);
                 } else if part == 6u && has_umb {
-                    lp = rot_x(lp, vec3f(0.208, 1.36, 0.), -0.66);
+                    lp = rot_x(lp, vec3f(0.180, 1.34, 0.), -0.66);
                     ln = rot_x_n(ln, -0.66);
                 }
                 lp.x += 0.015 * sway * smoothstep(0.4, 1.3, lp.y);
@@ -299,7 +307,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
                     ln = rot_x_n(ln, 0.28);
                 }
                 if part == 5u || part == 6u {
-                    lp = rot_x(lp, vec3f(select(0.208, -0.208, part == 5u), 1.32, 0.12), -0.78);
+                    lp = rot_x(lp, vec3f(select(0.180, -0.180, part == 5u), 1.32, 0.12), -0.78);
                     ln = rot_x_n(ln, -0.78);
                 }
                 if part == 1u {
@@ -335,7 +343,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
                     }
                 } else if part == 5u || part == 6u {
                     let arm_a = -0.68 - 0.10 * select(talk, -talk, part == 5u);
-                    lp = rot_x(lp, vec3f(select(0.208, -0.208, part == 5u), 1.34, 0.), arm_a);
+                    lp = rot_x(lp, vec3f(select(0.180, -0.180, part == 5u), 1.34, 0.), arm_a);
                     ln = rot_x_n(ln, arm_a);
                 }
                 lp.y = max(0.0, lp.y - 0.36);
@@ -496,6 +504,13 @@ fn train_forest_cover(intr: vec3f, local_y: f32) -> f32 {
     if clipped(v.p) { discard; }
     let kind = u32(round(v.params.w));
     let part = u32(round(v.params.z));
+    if kind == TL_CYCLIST && (part == 1u || part == 2u) {
+        // Spokes between the rim and the hub, as long as they are wide enough to see.
+        let q = v.local.yz - vec2f(0.33, select(-0.54, 0.54, part == 1u));
+        let d = length(q);
+        let k = abs(fract(atan2(q.y, q.x) * 3.1831) - 0.5) * d * 0.314;
+        if d < 0.285 && d > 0.035 && (k > 0.004 || length(v.p - f.eye_time.xyz) > 16.) { discard; }
+    }
     let rough = v.params.x;
     let metal = v.params.y;
     let n = normalize(v.n);
@@ -612,7 +627,15 @@ fn train_forest_cover(intr: vec3f, local_y: f32) -> f32 {
     if kind == TL_PERSON {
         // Tailored wool weave variation + warm directional street-lamp rim and cool moon sheen.
         let cloth_tex = 0.84 + 0.32 * fibres(v.local.xy * 18. + v.intrinsic.xz * 2.0);
-        lit *= cloth_tex;
+        lit *= select(cloth_tex, 1., v.uv.x > 0.5 && v.uv.x < 0.7);
+        if part == 1u && v.uv.x < 0.7 && v.local.z > 0.04 && v.local.y > 1.5 {
+            // Eyes under a brow, and a mouth, while they are more than a pixel.
+            let q = vec2f(abs(v.local.x), v.local.y);
+            let close = 1. - smoothstep(9., 24., length(v.p - f.eye_time.xyz));
+            let sockets = 1. - smoothstep(0.004, 0.021, length((q - vec2f(0.030, 1.594)) * vec2f(1., 1.7)));
+            let mouth = (1. - smoothstep(0.002, 0.007, abs(q.y - 1.529))) * (1. - smoothstep(0.016, 0.026, q.x));
+            lit *= mix(vec3f(1.), vec3f(0.22, 0.17, 0.16), sockets * close) * mix(vec3f(1.), vec3f(0.62, 0.36, 0.34), mouth * close);
+        }
         let lamp_rim = gas_hue() * (0.06 + length(field) * 4.4) * fresnel * night;
         let sky_rim = sky_r * fresnel * select(0.22, 0.68, part == 7u);
         lit += lamp_rim + sky_rim;
@@ -635,8 +658,11 @@ fn train_forest_cover(intr: vec3f, local_y: f32) -> f32 {
             spec += key_colour() * pow(saturate(dot(n, h_sun)), mix(180., 28., rough)) * vis * spec_gloss * 0.65 * f.air.x;
         }
         if is_glass {
-            // Dark reflective auto glass with a faint warm interior dash bounce.
-            lit = vec3f(0.012, 0.018, 0.028) + spec * 1.15 + vec3f(0.035, 0.020, 0.008) * night;
+            // The cabin behind the glass is dark. The sky lies on it above a
+            // hard line of roofs.
+            let roofs = 0.10 + 0.07 * fibres(v.intrinsic.xz * 1.7);
+            let above = smoothstep(roofs - 0.02, roofs + 0.02, dot(r, up));
+            lit = vec3f(0.0022, 0.0026, 0.0034) + sky_r * above * (0.04 + 0.26 * fresnel) + glints * 0.6;
         } else {
             lit += spec * mix(vec3f(1.), base * 2.2 + vec3f(0.25), metal);
         }
