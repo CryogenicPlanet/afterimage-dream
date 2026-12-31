@@ -1,7 +1,9 @@
 use super::*;
 
 mod crossing;
+mod house;
 mod roofs;
+mod steeple;
 
 pub(super) struct Lot {
     pub center: Vec2,
@@ -598,370 +600,6 @@ fn banks(f: &Field, g: &mut Grid, out: &mut Vec<Instance>, lots: &mut Vec<Lot>) 
     }
 }
 
-fn house(
-    f: &Field,
-    g: &mut Grid,
-    out: &mut Vec<Instance>,
-    lot: &Lot,
-    n: u32,
-    face: f32,
-    landmark: bool,
-) -> bool {
-    let r = |i: u32| noise(n.wrapping_add(i));
-    let (lo, hi) = g.span(lot.center, lot.half);
-    if lo < f.sea - 0.01 || hi - lo > 5.4 || hi > 19. {
-        return false;
-    }
-    let width = lot.half.x * 2. - 0.56;
-    let depth = lot.half.y * 2. - 0.56;
-    // Set the sill from the landing, not the high corner of a
-    // hillside lot. The back can be cut into the bank by up to a storey.
-    let threshold = g.sample(lot.center + Vec2::Y * (lot.half.y + 0.16) * face);
-    let base = (threshold + 0.24).min(hi + 0.21);
-    if hi - base > 2.12 || base - lo > 3.15 {
-        return false;
-    }
-    let floors = (((if landmark { 5. } else { 1.8 + 2.91 * r(1) }) * f.spec.height).round() as u8)
-        .clamp(1, 18);
-    let h = floors as f32 * 2.84;
-    let color = f.spec.facade.unwrap_or(
-        [
-            0xd6b28e, 0xb8b1a4, 0xad7865, 0xa8a3a1, 0xdcc4a4, 0xaf8c79, 0x889890,
-        ][(r(6) * 6.999) as usize],
-    );
-    let roof = f
-        .spec
-        .roof
-        .unwrap_or([0x544e60, 0x485870, 0x7e5149, 0x59626b, 0x35495d][(r(7) * 4.999) as usize]);
-    let origin = vec3(lot.center.x, base, lot.center.y);
-    let mut part =
-        |piece, p: Vec3, size, color| place(out, piece, origin + p, size, 0., color, r(0));
-    let foundation = base - lo + 0.26;
-    part(
-        Piece::Stone,
-        vec3(0., -0.5 * foundation, 0.),
-        vec3(width + 0.34, foundation, depth + 0.32),
-        0x80717a,
-    );
-    if r(61) < f.spec.modern {
-        towers::tower(f, out, origin, vec2(width, depth), face, n, landmark);
-        g.light(lot.center, lot.half.length() + 2.5, -1.51);
-        g.light(lot.center + Vec2::Y * (lot.half.y + 0.52) * face, 4.4, 1.32);
-        return true;
-    }
-    let columns = ((width / 1.82).round() as u8).max(2);
-    let bay = width / f32::from(columns);
-    let door_side = if r(26) > 0.41 { 1. } else { -1. };
-    let entry = door_side * (width - bay) * 0.5;
-    let shop = -door_side * bay * 0.5;
-    let z = face * depth * 0.5;
-    let front = |x, y, offset: f32| vec3(x, y, z + face * offset);
-    let near = origin.length() < WALK_LIMIT + 3.;
-    part(
-        Piece::Wall { columns, floors },
-        Vec3::Y * (h * 0.5),
-        vec3(width, h, depth),
-        color,
-    );
-    let trim = [0xdeb991, 0xd2b69b, 0xe3ceb1][(r(18) * 2.999) as usize];
-    if near {
-        // Reserve an entire bay for the entrance. Cover the same opening
-        // on narrow four-bay houses and on the wider three-bay frontages.
-        let wood = [0x51303b, 0x26463e, 0x733e2f, 0x253747][(r(16) * 3.999) as usize];
-        let brass = 0xd39a53;
-        for k in 0..3 {
-            let d = k as f32;
-            part(
-                Piece::Stone,
-                front(entry, 0.003 - 0.124 * d, 0.17 + d * 0.26),
-                vec3(1.58 + 0.12 * d, 0.18 + 0.051 * d, 0.46),
-                0xb09683,
-            );
-        }
-        part(
-            Piece::Cornice,
-            front(entry, 1.235, 0.045),
-            vec3(bay * 0.86, 2.32, 0.094),
-            wood,
-        );
-        // A single glazed leaf has a transom and recessed lower panels.
-        part(
-            Piece::Glass {
-                columns: 1,
-                floors: 1,
-            },
-            front(entry, 1.233, 0.086),
-            vec3(1.08, 2.28, 0.078),
-            wood,
-        );
-        part(
-            Piece::Cornice,
-            front(entry, 2.408, 0.12),
-            vec3(1.41, 0.13, 0.28),
-            trim,
-        );
-        part(
-            Piece::Iron,
-            front(entry, 0.168, 0.13),
-            vec3(1.035, 0.087, 0.023),
-            brass,
-        );
-        let pull = entry - door_side * 0.372;
-        part(
-            Piece::Iron,
-            front(pull, 1.084, 0.131),
-            vec3(0.073, 0.315, 0.019),
-            0x745439,
-        );
-        part(
-            Piece::Iron,
-            front(pull, 1.084, 0.184),
-            vec3(0.034, 0.232, 0.036),
-            brass,
-        );
-        for s in [-1., 1.] {
-            part(
-                Piece::Iron,
-                front(pull, 1.084 + s * 0.09, 0.16),
-                vec3(0.044, 0.041, 0.07),
-                brass,
-            );
-            part(
-                Piece::Stone,
-                front(entry + 0.594 * s, 1.21, 0.113),
-                vec3(0.116, 2.31, 0.205),
-                trim,
-            );
-            for c in [-1., 1.] {
-                part(
-                    Piece::Stone,
-                    vec3(s * (width * 0.5 - 0.109), h * 0.5, c * depth * 0.5),
-                    vec3(0.25, h, 0.132),
-                    0xb79279,
-                );
-            }
-        }
-        // Project the wooden surrounds past the glazing. The continuous
-        // transom, drip edge and stone sill stop short of the door steps.
-        let span = width - bay - 0.24;
-        for (piece, y, height, projection, paint) in [
-            (Piece::Stone, 0.404, 0.132, 0.215, trim),
-            (Piece::Iron, 0.487, 0.041, 0.139, brass),
-            (Piece::Cornice, 1.905, 0.053, 0.084, wood),
-            (Piece::Cornice, 2.382, 0.147, 0.142, wood),
-            (Piece::Iron, 2.457, 0.024, 0.154, brass),
-        ] {
-            part(
-                piece,
-                front(shop, y, projection * 0.44),
-                vec3(span, height, projection * 1.12),
-                paint,
-            );
-        }
-        for i in 0..columns - 1 {
-            let center = shop + (f32::from(i) + 1. - f32::from(columns) * 0.5) * bay;
-            for s in [-1., 1.] {
-                part(
-                    Piece::Cornice,
-                    front(center + s * (0.376 * bay + 0.041), 1.408, 0.044),
-                    vec3(0.087, 1.85, 0.13),
-                    wood,
-                );
-            }
-        }
-        for story in 1..floors {
-            let y = story as f32 * 2.84;
-            part(
-                Piece::Cornice,
-                vec3(0., y, 0.),
-                vec3(width + 0.164, 0.132, depth + 0.146),
-                0xe1c3a5,
-            );
-            if story > 1 && story == floors - 1 {
-                part(
-                    Piece::Cornice,
-                    Vec3::Y * (y + 0.532),
-                    vec3(width + 0.31, 0.14, depth + 0.32),
-                    trim,
-                );
-                // A shallow iron guard follows the upper sill. Keep the
-                // lower gallery, awning and walking clearance intact.
-                if r(78) > 0.45 && origin.length() < 58. {
-                    let span = width - 0.49;
-                    let iron = 0x423840;
-                    for (lift, rise) in [(0.71, 0.039), (1.25, 0.061)] {
-                        part(
-                            Piece::Iron,
-                            front(0., y + lift, 0.137),
-                            vec3(span, rise, 0.043),
-                            iron,
-                        );
-                    }
-                    let bars = columns * 3;
-                    for i in 0..=bars {
-                        let x = span * (i as f32 / bars as f32 - 0.5);
-                        part(
-                            Piece::Iron,
-                            front(x, y + 0.918, 0.137),
-                            vec3(0.031, 0.684, 0.038),
-                            iron,
-                        );
-                    }
-                }
-            } else if story % 2 == 1 && r(22) > 0.48 {
-                part(
-                    Piece::Cornice,
-                    front(0., y + 0.562, 0.03),
-                    vec3(width - 0.54, 0.137, 0.37),
-                    trim,
-                );
-            }
-        }
-    }
-    for (y, height, overhang) in [
-        (0.14, 0.28, 0.16),
-        (h - 0.31, 0.11, 0.13),
-        (h - 0.035, 0.153, 0.43),
-    ] {
-        part(
-            Piece::Cornice,
-            Vec3::Y * y,
-            vec3(width + overhang, height, depth + overhang),
-            trim,
-        );
-    }
-    if landmark {
-        let pitch = 1.36;
-        part(
-            Piece::Roof,
-            Vec3::Y * (h + pitch * 0.5),
-            vec3(width + 0.57, pitch, depth + 0.53),
-            roof,
-        );
-        let y = h + pitch;
-        part(
-            Piece::Wall {
-                columns: 2,
-                floors: 1,
-            },
-            Vec3::Y * (y + 1.21),
-            vec3(3.36, 3.71, 3.36),
-            0xddb179,
-        );
-        part(
-            Piece::Cornice,
-            Vec3::Y * (y + 3.),
-            vec3(3.86, 0.3, 3.86),
-            trim,
-        );
-        part(
-            Piece::Spire,
-            Vec3::Y * (y + 6.43),
-            vec3(2.54, 6.75, 2.54),
-            0x287079,
-        );
-        part(
-            Piece::Cornice,
-            Vec3::Y * (y + 10.35),
-            vec3(0.13, 1.82, 0.13),
-            trim,
-        );
-        part(
-            Piece::Light,
-            Vec3::Y * (y + 11.31),
-            Vec3::splat(0.198),
-            f.spec.lights,
-        );
-    } else {
-        if near && floors >= 2 && r(10) > 0.28 {
-            let w = width * 0.77;
-            let iron = 0x392637;
-            part(
-                Piece::Cornice,
-                front(0., 2.86, 0.),
-                vec3(w, 0.144, 1.49),
-                trim,
-            );
-            for (y, thickness) in [(3.071, 0.055), (3.849, 0.065)] {
-                part(
-                    Piece::Iron,
-                    front(0., y, 0.69),
-                    vec3(w + 0.071, thickness, 0.076),
-                    iron,
-                );
-            }
-            for s in [-1., 1.] {
-                part(
-                    Piece::Iron,
-                    front(s * w * 0.5, 3.849, 0.345),
-                    vec3(0.071, 0.069, 0.69),
-                    iron,
-                );
-            }
-            for i in -6..=6 {
-                part(
-                    Piece::Iron,
-                    front(w * i as f32 / 12., 3.389, 0.69),
-                    vec3(if i % 3 == 0 { 0.055 } else { 0.034 }, 0.938, 0.051),
-                    iron,
-                );
-            }
-        }
-        if near && r(17) > 0.28 {
-            // A continuous slope keeps the canopy clear of a walking body
-            // and follows the same transform as its shadow and picking box.
-            let canvas = [0x923b39, 0x245565, 0x465949, 0xad6339][(r(16) * 3.999) as usize];
-            let (x, w) = if r(19) < 0.47 {
-                (shop, width - bay - 0.16)
-            } else {
-                (0., width - 0.32)
-            };
-            for (y, height, depth, tint) in
-                [(2.274, 0.153, 0.059, canvas), (2.201, 0.029, 0.07, trim)]
-            {
-                part(
-                    Piece::Cornice,
-                    front(x, y, 0.937),
-                    vec3(w, height, depth),
-                    tint,
-                );
-            }
-            let bands = if r(20) < 0.44 { 9 } else { 1 };
-            let strip = w / bands as f32;
-            for i in 0..bands {
-                let u = x - w * 0.5 + (i as f32 + 0.5) * strip;
-                let tint = if i % 2 == 0 { canvas } else { 0xc8ad88 };
-                let index = out.len();
-                place(
-                    out,
-                    Piece::Cornice,
-                    origin + front(u, 2.496, 0.469),
-                    vec3(strip, 0.062, 0.982),
-                    0.,
-                    tint,
-                    r(0),
-                );
-                out[index].transform.z_axis.y = -0.306 * face;
-            }
-        }
-        roofs::build(
-            out,
-            origin + Vec3::Y * h,
-            vec2(width, depth),
-            face,
-            floors,
-            n,
-            [roof, trim],
-        );
-    }
-    g.light(lot.center, lot.half.length() + 2.5, -1.6);
-    g.light(
-        lot.center + Vec2::Y * (lot.half.y + 0.52) * face,
-        4.31,
-        1.03 + 0.66 * r(2),
-    );
-    true
-}
 pub(super) fn build(
     f: &Field,
     g: &mut Grid,
@@ -1093,14 +731,28 @@ pub(super) fn build(
                 let local = Field { spec: &style, ..*f };
                 let mut lot = Lot { center: p, half };
                 let mark = g.mark(out);
-                if !house(&local, g, out, &lot, n, -side, landmark) {
+                let door = house::Address {
+                    key: n,
+                    face: -side,
+                    quay: j == 0,
+                    landmark,
+                    corner: if i == first {
+                        -1.
+                    } else if i + 1 == end {
+                        1.
+                    } else {
+                        0.
+                    },
+                };
+                if !house::build(&local, g, out, &lot, &door) {
                     // A terrace may straddle a steep slope. Keep this
                     // address if a smaller house can sit on solid ground.
                     lot.half = half.min(vec2(3.41, 2.92));
-                    if !house(&local, g, out, &lot, n, -side, landmark) {
+                    if !house::build(&local, g, out, &lot, &door) {
                         continue;
                     }
                 }
+                g.pave(&lot);
                 g.group(mark, f, out, "building", address(i) + 1, p);
                 lots.push(lot);
             }

@@ -3022,7 +3022,7 @@ impl Renderer {
                 }
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &probe.valley[*face], &[]);
-                self.horizon.draw(&mut r, &frustum);
+                self.horizon.draw(&mut r, &frustum, p);
                 r.set_bind_group(0, &probe.common[*face], &[]);
                 r.set_pipeline(&p.skin[lit]);
                 for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
@@ -3280,7 +3280,7 @@ impl Renderer {
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
-                self.horizon.draw(&mut r, &frustum);
+                self.horizon.draw(&mut r, &frustum, &self.pipelines);
                 r.set_pipeline(&self.pipelines.sky);
                 r.set_bind_group(0, &self.common[pass], &[]);
                 r.draw(0..3, 0..1);
@@ -3323,7 +3323,7 @@ impl Renderer {
             }
             r.set_pipeline(horizon_pipeline);
             r.set_bind_group(0, &self.valley[pass], &[]);
-            self.horizon.draw(&mut r, &frustum);
+            self.horizon.draw(&mut r, &frustum, &self.pipelines);
             r.set_bind_group(0, &self.common[pass], &[]);
             draw_cast(&mut r, &self.pipelines.skin[lit], false);
             if pass >= STAGE {

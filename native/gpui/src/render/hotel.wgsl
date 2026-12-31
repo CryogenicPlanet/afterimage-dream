@@ -405,6 +405,14 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
             surface_uv=vec2f(dot(eye,across),dot(eye,along))*to_metres*(2.502/max(.25,height));
         }
     }
+    var satin=select(0.,-tint.a,designed);
+    if style==33u || style==61u {
+        // Chart the town in metres before any fold bends it.
+        let chart=town_chart(pos,normal,uv,finish,c0.xyz,c1.xyz,c2.xyz);
+        surface_uv=chart.uv;
+        paint.a=chart.span;
+        satin=chart.tall;
+    }
     if style==36u {
         // The broad swell moves the silhouette. Fine crests stay in the
         // lighting pass. Pin the shore and avoid drawing the reflected
@@ -425,7 +433,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         if f.scene.z>=.5 {projected=vec4f(0.,0.,2.,1.);}
     }
     let piece=fract(sin(dot(c3.xyz,vec3f(12.9898,78.233,37.719)))*43758.547);
-    let seal=select(select(0.,-tint.a,designed),piece,fitted);
+    let seal=select(satin,piece,fitted);
     return Varying(projected,p,normalize(n),surface_uv,paint,finish,local,select(seal,HELD,motion.w==HELD),intrinsic);
 }
 
@@ -836,7 +844,7 @@ fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f
         if road.x>=0. {return vec4f(road,1.);}
     }
     var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
-    if f.boulevard[0].w>0. && (style==33u || style==35u || style==37u || style==38u || style==61u) {
+    if f.boulevard[0].w>0. && (style==35u || style==37u || style==38u) {
         light+=boulevard_glint(v,n,base);
     }
     return vec4f(light,1.);
@@ -853,6 +861,27 @@ fn floor_pack(v:Varying,c:vec4f)->vec4f {
 }
 @fragment fn openHorizonPixel(v:Varying)->@location(0) vec4f {
     return floor_pack(v,horizonSurface(v,false));
+}
+// The town has a program for each kind of surface. Only the pierced pieces,
+// and a pass with a clipping plane, may discard.
+@fragment fn frontPixel(v:Varying)->@location(0) vec4f {return town_pack(v,house_front(v));}
+@fragment fn frontClipped(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    return town_pack(v,house_front(v));
+}
+@fragment fn trimPixel(v:Varying)->@location(0) vec4f {return town_pack(v,house_trim(v));}
+@fragment fn trimClipped(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    return town_pack(v,house_trim(v));
+}
+@fragment fn piercedPixel(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    return town_pack(v,pierced_work(v));
+}
+fn town_pack(v:Varying,town:Town)->vec4f {
+    var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
+    if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
+    return floor_pack(v,vec4f(evening_air(v,lit),1.));
 }
 fn horizonSurface(v:Varying,streets:bool)->vec4f {
     let style=u32(round(v.params.w));
@@ -984,7 +1013,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 return vec4f(radiance(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19)),false,false),1.);
             }
         }
-        if !covered && (style==33u || (style>=35u && style<=39u) || style==60u || style==61u || (style>=83u && style<=85u) || style==95u) {
+        if !covered && ((style>=35u && style<=39u) || style==60u || (style>=83u && style<=85u) || style==95u) {
             return horizonColour(v,style,n,base,max(length(dp),length(dq)),metric);
         }
         if !covered && style==31u {
