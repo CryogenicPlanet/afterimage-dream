@@ -2268,17 +2268,8 @@ fn galley(m: &mut Model) {
             });
         });
     });
-    // Mop and bucket, pushed out of the way for the evening.
-    // Galvanized rinse bucket with damp towel and wet tile water spills around active stations.
-    let spill_water = surface("crystal", 0x8ea8a6, 8, 12).alpha(65);
-    for &(wx, wz, wr) in &[
-        (-18.65, 1.98, 0.52_f32),
-        (-18.30, 2.30, 0.34_f32),
-        (-20.32, 0.92, 0.44_f32),
-        (-15.45, -6.92, 0.56_f32),
-    ] {
-        m.disc(spill_water, v(wx, 0.0025, wz), wr, 0.002, 22);
-    }
+    // Galvanized rinse bucket with damp towel (wet tile spills are shaded natively in stonework.wgsl).
+    let bucket_water = surface("crystal", 0x8ea8a6, 8, 12).alpha(65);
     m.apply(v(-18.88, 0., 2.18), yaw(-0.4), |m| {
         m.turn(
             TIN,
@@ -2294,11 +2285,11 @@ fn galley(m: &mut Model) {
                 (0., 0.21),
             ],
         );
-        m.disc(spill_water, v(0., 0.215, 0.), 0.136, 0.004, 20);
+        m.disc(bucket_water, v(0., 0.215, 0.), 0.136, 0.004, 20);
         // Damp striped cloth slung casually over the rinse bucket rim.
         m.grid(STRIPE, 10, 10, false, |u, t| {
             let a = (u - 0.5) * 0.9;
-            let r = if t < 0.4 { 0.135 + 0.05 * t } else { 0.162 + 0.025 * (t - 0.4) };
+            let r = if t < 0.4 { 0.135 + 0.06 * t } else { 0.172 + 0.018 * (t - 0.4) };
             let y = if t < 0.35 {
                 0.22 + 0.055 * (t / 0.35)
             } else {
@@ -2307,15 +2298,15 @@ fn galley(m: &mut Model) {
             v(a.cos() * r, y, a.sin() * r)
         });
     });
-    // Rumpled chef's cloth draped over the near corner of the foreground south marble buffet.
-    m.apply(v(-19.04, 1.002, 5.18), yaw(0.18), |m| {
+    // Rumpled chef's cloth draped cleanly over the near west edge of the foreground south marble buffet.
+    m.apply(v(-19.05, 1.006, 5.18), yaw(0.08), |m| {
         m.grid(STRIPE, 10, 12, false, |u, t| {
             let (s, x, y) = if t < 0.42 {
                 let k = t / 0.42;
-                (u - 0.5, 0.22 * (1. - k), 0.006 + 0.008 * (u * 9. + k * 4.).sin())
+                (u - 0.5, 0.24 * (1. - k) - 0.02 * k, 0.008 + 0.010 * (u * 9. + k * 4.).sin().abs())
             } else {
                 let k = (t - 0.42) / 0.58;
-                (u - 0.5, -0.015 - 0.014 * (u * 7. + k * 5.).sin(), 0.004 - 0.26 * k)
+                (u - 0.5, -0.025 - 0.012 * (u * 7. + k * 5.).sin().abs(), 0.006 - 0.27 * k)
             };
             v(x, y, s * 0.30 + 0.02 * (t * 6.).sin())
         });
@@ -2457,20 +2448,20 @@ fn pastry(m: &mut Model, top: f32, rng: &mut Random) {
     m.ring(IRON, v(0.56, top + 0.010, 0.02), 0.165, 0.010, 22);
     stockpot(m, v(0.56, top + 0.018, 0.02), 0.175, 0.22, false);
     m.disc(broth, v(0.56, top + 0.205, 0.02), 0.164, 0.008, 22);
-    // Copper lid leaned crooked across the rear rim so steam escapes cleanly.
-    m.apply(v(0.51, top + 0.245, -0.06), Quat::from_rotation_x(0.28) * yaw(0.35), |m| {
+    // Copper lid leaned crooked across the rear rim so steam escapes cleanly, clear of the ladle.
+    m.apply(v(0.50, top + 0.248, -0.07), Quat::from_rotation_x(-0.22) * yaw(0.35), |m| {
         m.disc(COPPER, V::ZERO, 0.175, 0.012, 24);
         m.oval(BRONZE, V::Y * 0.024, v(0.022, 0.016, 0.022), 10);
     });
-    m.rod(TIN, v(0.58, top + 0.17, 0.04), v(0.74, top + 0.37, 0.14), 0.0055, 0.0055, 6);
-    // Rumpled flour-dusted linen dish towel draped casually off the near east corner.
+    m.rod(TIN, v(0.60, top + 0.17, 0.07), v(0.75, top + 0.37, 0.18), 0.0055, 0.0055, 6);
+    // Rumpled flour-dusted linen dish towel draped cleanly outside the 0.94 m oak table edge.
     m.grid(CLOTH, 12, 12, false, |u, t| {
         let (x, y) = if t < 0.45 {
             let k = t / 0.45;
-            (0.68 + 0.27 * k, top + 0.006 + 0.010 * (u * 8. + k * 5.).sin().abs())
+            (0.68 + 0.29 * k, top + 0.008 + 0.012 * (u * 8. + k * 5.).sin().abs())
         } else {
             let k = (t - 0.45) / 0.55;
-            (0.955 + 0.014 * (u * 7. + k * 5.).sin(), top + 0.004 - 0.27 * k)
+            (0.972 + 0.014 * (u * 7. + k * 5.).sin().abs(), top + 0.004 - 0.27 * k)
         };
         v(x, y, -0.20 + (u - 0.5) * 0.32 + 0.02 * (t * 5.).sin())
     });
@@ -2571,15 +2562,13 @@ fn greens(m: &mut Model, top: f32, rng: &mut Random) {
         v(0.12, 0.018, 0.024),
         0.005,
     );
-    // Wide steaming copper braiser on an iron trivet, water pitcher with spill and crumpled dish cloth.
+    // Wide steaming copper braiser on an iron trivet, water pitcher and crumpled dish cloth.
     let jus = surface("wax", 0x5c2610, 12, 0);
-    let spill = surface("crystal", 0x8ea8a6, 8, 12).alpha(65);
     m.ring(IRON, v(0.56, top + 0.008, -0.02), 0.155, 0.008, 20);
     stockpot(m, v(0.56, top + 0.015, -0.02), 0.165, 0.12, false);
     m.disc(jus, v(0.56, top + 0.115, -0.02), 0.155, 0.006, 20);
     m.rod(OAK, v(0.55, top + 0.09, -0.02), v(0.72, top + 0.23, 0.10), 0.007, 0.006, 7);
-    // Stainless water pitcher and spilled water ring on the front-west oak prep planks.
-    m.disc(spill, v(-0.56, top + 0.002, 0.26), 0.14, 0.002, 18);
+    // Stainless water pitcher on the front-west oak prep planks.
     m.turn(
         TIN,
         v(-0.56, top, 0.26),
@@ -2606,14 +2595,14 @@ fn greens(m: &mut Model, top: f32, rng: &mut Random) {
         0.007,
         10,
     );
-    // Crumpled striped chef's cloth hanging casually off the near east corner.
+    // Crumpled striped chef's cloth hanging cleanly outside the 0.94 m oak table edge.
     m.grid(STRIPE, 10, 12, false, |u, t| {
         let (x, y) = if t < 0.44 {
             let k = t / 0.44;
-            (0.72 + 0.23 * k, top + 0.006 + 0.011 * (u * 9. + k * 4.).sin().abs())
+            (0.72 + 0.25 * k, top + 0.008 + 0.011 * (u * 9. + k * 4.).sin().abs())
         } else {
             let k = (t - 0.44) / 0.56;
-            (0.955 + 0.014 * (u * 8. + k * 5.).sin(), top + 0.004 - 0.25 * k)
+            (0.972 + 0.014 * (u * 8. + k * 5.).sin().abs(), top + 0.004 - 0.25 * k)
         };
         v(x, y, 0.16 + (u - 0.5) * 0.28 + 0.02 * (t * 6.).sin())
     });
@@ -3336,15 +3325,15 @@ fn motor_court(m: &mut Model) {
             20,
             &[(0.012, 0.), (0.015, 0.12), (0.072, 0.26), (0.076, 0.27), (0.068, 0.27), (0.012, 0.12)],
         );
-        // Yellow chamois cloth draped casually over the crate's front slat.
+        // Yellow chamois cloth draped cleanly outside the crate's 0.20 m front slat.
         let chamois = surface("linen", 0xcfa44e, 86, 0);
         m.grid(chamois, 10, 12, false, |u, t| {
             let (s, y, z) = if t < 0.35 {
                 let k = t / 0.35;
-                (u - 0.5, 0.355 + 0.012 * (k * PI).sin(), 0.06 + 0.14 * k)
+                (u - 0.5, 0.362 + 0.012 * (k * PI).sin(), 0.06 + 0.162 * k)
             } else {
                 let k = (t - 0.35) / 0.65;
-                (u - 0.5, 0.355 - 0.26 * k, 0.205 + 0.015 * (u * 7. + k * 4.).sin())
+                (u - 0.5, 0.362 - 0.26 * k, 0.222 + 0.014 * (u * 7. + k * 4.).sin().abs())
             };
             v(0.11 + s * 0.22 + 0.02 * (t * 5.).sin(), y, z)
         });
@@ -3383,10 +3372,6 @@ fn motor_court(m: &mut Model) {
             12,
         );
     });
-    // Wet soapy wash water spill radiating beneath the car-wash bucket at (3.55, 12.2).
-    let wash_water = surface("crystal", 0x7a8d92, 8, 10).alpha(40);
-    m.disc(wash_water, v(3.48, 0.0025, 12.15), 0.56, 0.002, 24);
-    m.disc(wash_water, v(3.82, 0.0025, 12.34), 0.34, 0.002, 18);
     // Red sand buckets and a coiled hose on the brick.
     for (i, x) in [-10.3, -8.35, 10.2].into_iter().enumerate() {
         let c = v(x, 1.72, 16.70);
