@@ -405,8 +405,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // What is polished mirrors the room itself.
     var polish=0.;
     var mirror=vec3f(0.);
-    if !person && f.mood.z>0. && rough<.5 && textureLoad(mirrors,vec2i(v.clip.xy),0).a>0. {
-        polish=1.-smoothstep(.36,.5,rough);
+    let dream_mirror=f.scene.x==1. || f.scene.x==2.;
+    let mirror_cut=select(.5,.41,dream_mirror);
+    if !person && f.mood.z>0. && rough<mirror_cut && textureLoad(mirrors,vec2i(v.clip.xy),0).a>0. {
+        polish=1.-smoothstep(.36,mirror_cut,rough);
         // The rays of nine neighbours cover the lean of one evenly.
         let z=1./v.clip.w;
         let share=smoothstep(.055,.15,v.params.x);

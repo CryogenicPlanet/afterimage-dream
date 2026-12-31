@@ -34,10 +34,13 @@ fn mirror_strata(i:u32)->vec2f {
         default: {return vec2f(.5625,.0625);}
     }
 }
+fn dream_mirror()->bool {return f.scene.x==1. || f.scene.x==2.;}
+fn mirror_cut()->f32 {return select(.5,.41,dream_mirror());}
 fn mirror_sample(px:vec2f)->vec2f {
-    // Ultra traces on alternating frames (1/2 checkerboard); High uses a 2x2
-    // 4-frame cycle at full resolution, advancing strata cleanly per active trace.
-    let turn=u32(f.jitter.w)>>select(2u,1u,f.impulse_color.w>.5);
+    // Ultra traces on alternating frames (1/2 checkerboard) in the ballroom;
+    // dream layers and High use a 2x2 4-frame cycle at full resolution,
+    // advancing strata cleanly per active trace.
+    let turn=u32(f.jitter.w)>>select(2u,1u,f.impulse_color.w>.5 && !dream_mirror());
     let phase=(turn+5u)&7u;
     let cycle=(turn>>3u)&3u;
     let sub=(vec2f(f32(cycle&1u),f32(cycle>>1u))-.5)*.0625;
@@ -112,11 +115,12 @@ fn trace_mirror(px:vec2i,surface:vec4f,rough:f32,extent:vec2u,size:vec2f) {
     let last=vec2i(extent)-1;
     let lens=vec2f(f.inv[2].w,f.inv[3].w);
     let inv_z0=lens.x*d0+lens.y;
+    let cut=mirror_cut();
     for(var k=0;k<2;k++) {
         let q=min(px+select(vec2i(0,1),vec2i(1,0),k==0),last);
         let s=textureLoad(stride,q,0);
         let rn=s.x-9.;
-        if rn>0. && rn<.5 {
+        if rn>0. && rn<cut {
             let inv_zn=lens.x*textureLoad(depth,q,0)+lens.y;
             if abs(1.-inv_z0/max(1e-5,inv_zn))<.04 {
                 var nn=opened(s.zw);
@@ -160,10 +164,10 @@ fn trace_mirror(px:vec2i,surface:vec4f,rough:f32,extent:vec2u,size:vec2f) {
     textureStore(trail,px,vec4u(pack2x16float(vec2f(here,reach))));
 }
 
-fn rest_mirror(px:vec2i,ready:f32,extent:vec2u,size:vec2f) {
+fn rest_mirror(px:vec2i,ready:f32,cut:f32,extent:vec2u,size:vec2f) {
     let surface=textureLoad(stride,px,0);
     let rough=surface.x-9.+ready;
-    if rough<=0. || rough>=.5 {
+    if rough<=0. || rough>=cut {
         textureStore(canvas,px,vec4f(0.));
         textureStore(trail,px,vec4u(0u));
         return;
@@ -195,21 +199,22 @@ fn rest_mirror(px:vec2i,ready:f32,extent:vec2u,size:vec2f) {
     // gather always writes non-negative distance in layer 1 .z (60000 for sky),
     // so ready is always 0.0 while creating a real GPU read hazard on gather.
     let ready=select(0.,1.,textureLoad(sync_lit,vec2i(0),1,0).z<-1e6);
-    if f.impulse_color.w>.5 {
+    let cut=mirror_cut();
+    if f.impulse_color.w>.5 && !dream_mirror() {
         let x0=id.x*2u;
         let y=id.y;
         if x0>=extent.x || y>=extent.y {return;}
         let parity=(y+frame)&1u;
         let rx=x0+(1u-parity);
         if rx<extent.x {
-            rest_mirror(vec2i(i32(rx),i32(y)),ready,extent,size);
+            rest_mirror(vec2i(i32(rx),i32(y)),ready,cut,extent,size);
         }
         let ax=x0+parity;
         if ax<extent.x {
             let apx=vec2i(i32(ax),i32(y));
             let surface=textureLoad(stride,apx,0);
             let rough=surface.x-9.+ready;
-            if rough<=0. || rough>=.5 {
+            if rough<=0. || rough>=cut {
                 textureStore(canvas,apx,vec4f(0.));
                 textureStore(trail,apx,vec4u(0u));
             } else {
@@ -230,7 +235,7 @@ fn rest_mirror(px:vec2i,ready:f32,extent:vec2u,size:vec2f) {
             if dx==ax_bit && dy==ay_bit {continue;}
             let px=x0+dx;
             if px>=extent.x {continue;}
-            rest_mirror(vec2i(i32(px),i32(py)),ready,extent,size);
+            rest_mirror(vec2i(i32(px),i32(py)),ready,cut,extent,size);
         }
     }
     let ax=x0+ax_bit;
@@ -239,7 +244,7 @@ fn rest_mirror(px:vec2i,ready:f32,extent:vec2u,size:vec2f) {
         let apx=vec2i(i32(ax),i32(ay));
         let surface=textureLoad(stride,apx,0);
         let rough=surface.x-9.+ready;
-        if rough<=0. || rough>=.5 {
+        if rough<=0. || rough>=cut {
             textureStore(canvas,apx,vec4f(0.));
             textureStore(trail,apx,vec4u(0u));
         } else {
