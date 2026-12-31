@@ -136,7 +136,7 @@ fn trace_mirror(px:vec2i,surface:vec4f,rough:f32,extent:vec2u,size:vec2f) {
     var dir=reflect(away,h_world);
     if dot(dir,n)<=.01 {dir=normalize(dir+n*(.02-dot(dir,n)));}
     let start=p+n*.006;
-    let hit=look(start,dir,.02,60.);
+    let hit=look(start,dir,.02,60.,0u);
     var seen=dusk(dir);
     if hit.distance>=0. {seen=hit.colour*(known(start+dir*hit.distance,hit.normal)+hit.glow);}
     let peak=max(seen.r,max(seen.g,seen.b));

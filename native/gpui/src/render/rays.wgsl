@@ -44,11 +44,11 @@ fn point(px:vec2i,size:vec2f)->vec3f {
     let h=f.inv*vec4f((vec2f(q)+.5)/size*vec2f(2.,-2.)+vec2f(-1.,1.),textureLoad(depth,q,0),1.);
     return h.xyz/h.w;
 }
-fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
+fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32,own:u32)->bool {
     // Rounded bodies may enclose the skin they stand for, so leave through
     // their far side unseen. Everything else is as solid from behind.
     var q:ray_query;
-    rayQueryInitialize(&q,live,RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT|RAY_FLAG_CULL_BACK_FACING,2u,near,far,start,toward));
+    rayQueryInitialize(&q,live,RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT|RAY_FLAG_CULL_BACK_FACING,0xfeu&~own,near,far,start,toward));
     while rayQueryProceed(&q) {}
     if rayQueryGetCommittedIntersection(&q).kind!=RAY_QUERY_INTERSECTION_NONE {return false;}
     rayQueryInitialize(&q,still,RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT,2u,.002,far,start,toward));
@@ -67,6 +67,11 @@ fn day_bulb_dim(at:vec3f)->f32 {
     }
     if f.scene.x==1. {return 1.-.88*smoothstep(.30,.90,day);}
     return 1.;
+}
+// Whose dress this is, from `wearer_mark` in hotel.wgsl, as a mask of `Limb`.
+fn marked(place:f32)->u32 {
+    if place==0. {return 0u;}
+    return 4u<<u32(place+select(2.,3.,place<0.));
 }
 @compute @workgroup_size(8,8) fn trace(@builtin(global_invocation_id) id:vec3u) {
     let extent=textureDimensions(canvas);
@@ -133,8 +138,11 @@ fn day_bulb_dim(at:vec3f)->f32 {
     let trip=textureLoad(stride,px,0);
     let person=trip.x<8.;
     var n:vec3f;
+    var own=0u;
     if trip.x!=9. {
-        n=opened(trip.zw);
+        let place=select(0.,round(trip.z/2.1),person);
+        own=marked(place);
+        n=opened(trip.zw-vec2f(2.1*place,0.));
     } else {
         let a=point(px+vec2i(1,0),size)-p;
         let b=p-point(px-vec2i(1,0),size);
@@ -217,7 +225,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
             let to=l.at+o-start;
             let far=length(to);
             let shade=clamp(.72*l.core,.2,.85);
-            if far<=shade+near+.02 || clear_way(start,to/max(far,1e-5),near,far-shade) {
+            if far<=shade+near+.02 || clear_way(start,to/max(far,1e-5),near,far-shade,own) {
                 light=harmonic(chosen*(total/weight)*.90,toward);
             }
         }
@@ -276,7 +284,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
             let to=l.at+o-start;
             let far=length(to);
             let shade=.5*l.core;
-            if far<=shade+near+.01 || clear_way(start,to/max(far,1e-5),near,far-shade) {
+            if far<=shade+near+.01 || clear_way(start,to/max(far,1e-5),near,far-shade,own) {
                 // Right under a fire all there is to see is flame, and no spot
                 // is lit brighter than that.
                 let h=harmonic(e*(total/weight/(1.+total/16.)),to/max(far,1e-5));
@@ -288,7 +296,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
     let u=stratified(out_f,2u);
     let r=sqrt(u.x);
     let dir=normalize(basis(n)*vec3f(r*cos(6.283185*u.y),r*sin(6.283185*u.y),sqrt(max(.0001,1.-u.x))));
-    let hit=look(start,dir,near,60.);
+    let hit=look(start,dir,near,60.,own);
     var arriving:vec3f;
     var open=1.;
     if hit.distance<0. {
@@ -307,7 +315,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
         let sr=sqrt(su.x)*mix(.018,.0065,day);
         let sdir=normalize(sun+basis(sun)*vec3f(sr*cos(6.283185*su.y),sr*sin(6.283185*su.y),0.));
         let ndl=dot(n,sdir);
-        if ndl>0. && clear_way(start,sdir,near,80.) {
+        if ndl>0. && clear_way(start,sdir,near,80.,own) {
             let path=1./(max(0.,sun.y)+.05+.1*day);
             let airmass=max(0.,path-.88)+1.85*(1.-day)*(1.-day);
             let scol=vec3f(5.8,5.05,3.95)*exp(-vec3f(.055,.150,.330)*airmass)

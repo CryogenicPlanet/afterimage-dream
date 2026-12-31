@@ -5,6 +5,7 @@
 use super::{Grasp, Motion, Rig, smooth};
 use crate::geometry::hash;
 use glam::{Mat4, Quat, Vec2, Vec3, vec3};
+use std::f32::consts::PI;
 
 /// Seconds that a pair of speakers give each other.
 const TURN: f32 = 5.2;
@@ -35,14 +36,87 @@ fn slot(id: usize, time: f32, length: f32) -> (usize, f32) {
     (t as usize, t.fract() * length)
 }
 
-/// Which leg carries the weight, from -1 on the right to 1 on the left.
-fn weight(id: usize, time: f32) -> f32 {
-    let (n, t) = slot(id, time, 6.5 + 5. * hash(id * 11 + 1));
-    let held = |n: usize| {
-        let side = if (n + id) % 2 == 0 { 1. } else { -1. };
-        side * (0.62 + 0.38 * hash(n * 17 + id))
-    };
-    held(n + 1) + (held(n + 2) - held(n + 1)) * smooth(0., 1.5, t)
+/// Seconds for a foot to be lifted and put down again.
+const STEP: f32 = 0.46;
+
+/// Which leg carries the weight in one slot, from -1 on the right to 1 on the
+/// left. Nobody stands on both.
+fn loaded(id: usize, n: usize) -> f32 {
+    let side = if hash(n * 37 + id * 5) < 0.5 { 1. } else { -1. };
+    side * (0.66 + 0.34 * hash(n * 17 + id))
+}
+
+/// Where a foot stands: metres out from the middle, metres ahead, and how far
+/// the toes turn out.
+#[derive(Clone, Copy)]
+struct Print {
+    out: f32,
+    ahead: f32,
+    toes: f32,
+}
+
+impl Print {
+    /// The place that foot `k` was given in slot `n`. A long skirt keeps the
+    /// knees together, and so the feet.
+    fn new(id: usize, k: usize, n: usize, gown: bool) -> Self {
+        let own = |j: usize| hash(n * 53 + id * 23 + k * 7 + j);
+        let [near, room, open] = if gown {
+            [0.089, 0.009, 0.07]
+        } else {
+            [0.100, 0.012, 0.14]
+        };
+        Self {
+            out: near + room * own(0),
+            ahead: 0.080 * (own(1) - 0.5),
+            toes: open + open * own(2),
+        }
+    }
+}
+
+/// Weight and feet at one moment. The left foot comes first.
+struct Poise {
+    /// Which leg carries the weight, from -1 on the right to 1 on the left.
+    side: f32,
+    feet: [Print; 2],
+    /// How far each foot is through a step. Zero stands.
+    step: [f32; 2],
+}
+
+impl Poise {
+    /// Every few seconds the weight settles again, and the leg that is left
+    /// free finds a new place for its foot.
+    fn at(id: usize, time: f32, gown: bool) -> Self {
+        let (n, t) = slot(id, time, 3.2 + 2.6 * hash(id * 11 + 1));
+        // Whoever has only just arrived has stood here before.
+        let n = n + 32;
+        let free = |n: usize| usize::from(loaded(id, n) > 0.);
+        let before = |k: usize, n: usize| (0..n).rev().find(|&n| free(n) == k).unwrap_or(0);
+        let mut step = [0.; 2];
+        let feet = [0, 1].map(|k| {
+            let last = before(k, n + 1);
+            let to = Print::new(id, k, last, gown);
+            // The weight has to be off it first.
+            let x = ((t - 0.7) / STEP).clamp(0., 1.);
+            if last < n || x == 1. {
+                return to;
+            }
+            let from = Print::new(id, k, before(k, last), gown);
+            let go = smooth(0., 1., x);
+            let mix = |a: f32, b: f32| a + (b - a) * go;
+            step[k] = x;
+            Print {
+                out: mix(from.out, to.out),
+                ahead: mix(from.ahead, to.ahead),
+                toes: mix(from.toes, to.toes),
+            }
+        });
+        let [was, is] = [n - 1, n].map(|n| loaded(id, n));
+        Self {
+            side: was + (is - was) * smooth(0., 1., t),
+            feet,
+            step,
+        }
+    }
 }
 
 /// How tall a guest is, next to the body they share with others.
@@ -140,14 +214,51 @@ impl Rig<'_> {
         }
     }
 
-    /// Put the weight over one foot. The free hip drops, the spine curves
-    /// back over the feet, and neither foot moves.
-    pub(super) fn settle(&mut self, id: usize, time: f32, calm: f32) {
+    /// Stand on two feet a hand apart, with the weight over one of them. The
+    /// free hip drops, its knee goes soft, and the spine curves back over the
+    /// feet. `calm` is how much of that they do, and `gait` the walk they come
+    /// from: it sets down one foot and then the other.
+    pub(super) fn settle(
+        &mut self,
+        id: usize,
+        time: f32,
+        stand: Mat4,
+        calm: f32,
+        gait: f32,
+        gown: bool,
+    ) {
+        let hold = [smooth(0.55, 0.22, gait), smooth(0.30, 0.03, gait)];
+        if calm <= 0. && hold[0] <= 0. {
+            return;
+        }
         self.forward(0, 2);
         self.forward(27, 33);
-        let feet = [27, 30].map(|upper| self.world[upper + 2]);
-        let side = weight(id, time) * calm;
-        self.base *= Mat4::from_translation(vec3(0.052 * side, -0.014 * calm, 0.006 * side.abs()));
+        let poise = Poise::at(id, time, gown);
+        let turned = Quat::from_mat4(&stand);
+        let feet = [0, 1].map(|k| {
+            let clip = self.world[29 + 3 * k];
+            let (print, x) = (poise.feet[k], poise.step[k]);
+            let sign = 1. - 2. * k as f32;
+            // The heel leaves the floor first and everything lands together.
+            let raised = (PI * x).sin();
+            let heading = Quat::from_rotation_y(sign * print.toes);
+            let roll = heading * Quat::from_rotation_x(0.34 * raised * (1. - x));
+            let ball = vec3(
+                sign * print.out,
+                0.,
+                print.ahead - if gown { 0.03 } else { 0.02 },
+            ) + heading * vec3(0., 0., 0.13);
+            let sole = roll * vec3(0., self.rest[29].y, -0.13);
+            let lift = 0.030 * raised + 0.045 * (PI * hold[k]).sin();
+            let ankle = stand.transform_point3(ball + sole + Vec3::Y * lift);
+            (
+                clip.w_axis.truncate().lerp(ankle, hold[k]),
+                Quat::from_mat4(&clip).slerp(turned * roll, hold[k]),
+            )
+        });
+        let side = poise.side * calm;
+        let aside = stand.transform_vector3(vec3(0.056 * side, 0., 0.006 * side.abs()));
+        self.base = Mat4::from_translation(aside) * self.base;
         let roll = 0.100 * side;
         let turn = |angle: f32, yaw: f32| Quat::from_rotation_z(angle) * Quat::from_rotation_y(yaw);
         self.local[1] = turn(roll, 0.05 * side) * self.local[1];
@@ -160,30 +271,38 @@ impl Rig<'_> {
             self.local[joint] *= Quat::from_rotation_x(slump * share);
         }
         self.forward(0, 2);
+        // The leg that carries the weight is all but straight, which sets the
+        // height of the hips.
+        let socket =
+            |rig: &Self, upper: usize| rig.world[1].transform_point3(rig.rest[upper] - rig.rest[1]);
+        let height = [0, 1]
+            .map(|k| {
+                let (upper, ankle) = (27 + 3 * k, feet[k].0);
+                let [hip, knee, end] = [0, 1, 2].map(|j| self.rest[upper + j]);
+                let length = 0.995 * (hip.distance(knee) + knee.distance(end));
+                let from = socket(self, upper) - ankle;
+                (length * length - from.with_y(0.).length_squared())
+                    .max(0.)
+                    .sqrt()
+                    - from.y
+            })
+            .into_iter()
+            .fold(f32::MAX, f32::min);
+        let height = height * hold[1];
+        self.base = Mat4::from_translation(Vec3::Y * height) * self.base;
+        self.forward(0, 2);
         let pelvis = self.world[1];
         let inverse = pelvis.inverse();
-        for (k, upper) in [27, 30].into_iter().enumerate() {
-            let sign = 1. - 2. * k as f32;
-            let seed = |n: usize| hash(id * 23 + k * 5 + n);
-            // Everybody places their feet differently, and most of them one
-            // ahead of the other.
-            let out = Quat::from_rotation_y(sign * (0.04 + 0.26 * seed(1)));
-            let ahead = 0.13 * (hash(id * 23 + 3) - 0.5) * sign;
-            let step = vec3(sign * 0.040 * seed(2), 0., ahead + 0.02 * (seed(3) - 0.5));
-            let ankle = feet[k].w_axis.truncate() + self.base.transform_vector3(step);
-            let foot = Quat::from_mat4(&self.base)
-                * out
-                * Quat::from_mat4(&self.base).inverse()
-                * Quat::from_mat4(&feet[k]);
+        let ahead = inverse.transform_vector3(turned * Vec3::Z);
+        for (k, (ankle, foot)) in feet.into_iter().enumerate() {
+            let upper = 27 + 3 * k;
             let delta = inverse.transform_point3(ankle) - (self.rest[upper] - self.rest[1]);
-            let clip = [0, 1, 2].map(|j| self.local[upper + j]);
             let shin = self.rest[upper + 2] - self.rest[upper + 1];
             let toe = inverse.transform_vector3(foot * Vec3::Z);
-            let lower = self.chain(upper, shin, delta, toe);
+            // Inside a skirt the knees point ahead, whatever the toes do.
+            let knee = if gown { toe.lerp(ahead, 0.7) } else { toe };
+            let lower = self.chain(upper, shin, delta, knee);
             self.local[upper + 2] = lower.inverse() * Quat::from_mat4(&pelvis).inverse() * foot;
-            for (j, clip) in clip.into_iter().enumerate() {
-                self.local[upper + j] = clip.slerp(self.local[upper + j], calm);
-            }
         }
     }
 
@@ -344,32 +463,82 @@ mod tests {
     use crate::wardrobe::{Performance, Wardrobe};
     use std::path::Path;
 
-    #[test]
-    fn weight_moves_from_leg_to_leg_over_planted_feet() {
+    /// Everybody standing about for half a minute with nothing to do.
+    fn watch(mut each: impl FnMut(usize, f32, [Vec3; 2], &[Vec3])) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wedding/anatomy/Wardrobe");
         let wardrobe = Wardrobe::load(&dir).unwrap();
-        for id in [1, 5, 9, 12, 14, 19] {
-            let mut m = Motion::default();
-            for _ in 0..600 {
-                m.step_ease(1. / 60.);
-            }
-            assert!(m.ease > 0.99);
-            let actor = &wardrobe.actors()[crate::wardrobe::model_id(id)];
-            let at = |joint: usize, time: f32| {
-                wardrobe.sample(id, &m, time, Performance::default()).bones[joint]
-                    .transform_point3(actor.joints[joint])
+        for id in 0..crate::wardrobe::CAST {
+            let m = Motion {
+                ease: 1.,
+                ..Default::default()
             };
-            let times = || (0..1800).map(|i| i as f32 / 60.);
-            let mut far = 0f32;
-            for t in times().skip(1) {
-                for foot in [29, 32] {
-                    let slip = at(foot, t).distance(at(foot, t - 1. / 60.));
-                    assert!(slip < 0.0012, "{id} slides {slip} at {t}");
-                }
-                let [l, r] = [27, 30].map(|j| at(j + 2, t));
-                far = far.max((at(1, t) - (l + r) * 0.5).with_y(0.).length());
+            let rest = &wardrobe.actors()[crate::wardrobe::model_id(id)].joints;
+            for i in 0..1800 {
+                let time = i as f32 / 60.;
+                let bones = wardrobe.sample(id, &m, time, Performance::default()).bones;
+                let at: Vec<_> = rest
+                    .iter()
+                    .zip(bones)
+                    .map(|(p, b)| b.transform_point3(*p))
+                    .collect();
+                each(id, time, [at[29], at[32]], &at);
             }
-            assert!((0.03..0.15).contains(&far), "{id} sways {far}");
+        }
+    }
+
+    #[test]
+    fn guests_stand_with_their_feet_a_hand_apart_and_their_knees_together() {
+        watch(|id, time, [l, r], at| {
+            // One of them may be passing the other.
+            let apart = (l - r).with_y(0.).length();
+            assert!(
+                (0.17..0.255).contains(&apart),
+                "{id} stands {apart} apart at {time}"
+            );
+            let knees = at[28].x - at[31].x;
+            let hips = at[27].distance(at[30]);
+            assert!(
+                knees < hips + 0.03,
+                "{id} has {knees} between the knees at {time}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_standing_foot_never_slides_and_is_lifted_to_a_new_place_every_few_seconds() {
+        let mut last = None::<(usize, [Vec3; 2])>;
+        let mut landed = [[0f32; 2]; crate::wardrobe::CAST];
+        let mut waits = vec![];
+        let mut far = [0f32; crate::wardrobe::CAST];
+        let mut ground = [[f32::MAX; 2]; crate::wardrobe::CAST];
+        watch(|id, _, feet, _| {
+            for k in 0..2 {
+                ground[id][k] = ground[id][k].min(feet[k].y);
+            }
+        });
+        watch(|id, time, feet, at| {
+            if let Some((_, old)) = last.filter(|(who, _)| *who == id) {
+                for k in 0..2 {
+                    let slip = (feet[k] - old[k]).with_y(0.).length();
+                    let up = feet[k].y.max(old[k].y) - ground[id][k];
+                    assert!(slip < 0.0007 || up > 0.002, "{id} slides {slip} at {time}");
+                    if feet[k].y - ground[id][k] < 0.001 && old[k].y - ground[id][k] >= 0.001 {
+                        waits.push((id, time - landed[id][0].max(landed[id][1])));
+                        landed[id][k] = time;
+                    }
+                }
+            }
+            last = Some((id, feet));
+            let middle = (feet[0] + feet[1]) * 0.5;
+            far[id] = far[id].max((at[1] - middle).with_y(0.).length());
+        });
+        for (id, far) in far.into_iter().enumerate() {
+            let own: Vec<_> = waits.iter().filter(|w| w.0 == id).skip(1).collect();
+            assert!(own.len() > 3, "{id} took {} steps", own.len());
+            for (_, wait) in own {
+                assert!((3. ..6.1).contains(wait), "{id} waited {wait}");
+            }
+            assert!((0.04..0.13).contains(&far), "{id} sways {far}");
         }
     }
 

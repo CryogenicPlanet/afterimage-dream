@@ -711,8 +711,15 @@ impl Wardrobe {
         } else {
             0.
         };
-        if ease > 0.002 && !m.tray {
-            rig.settle(id, time, ease);
+        let gown = actor
+            .parts
+            .iter()
+            .any(|p| matches!(p.kind.as_str(), "dress" | "bridal"));
+        let upright = m.collapse == 0. || impact.is_some_and(|s| !s.recovering);
+        if upright && !pair && sit == 0. && m.seated == 0. && m.dance < 0.05 && !burning {
+            // A full tray does not sway.
+            let calm = if m.tray { 0.4 } else { 1. } * ease;
+            rig.settle(id, time, stand, calm, m.gait, gown);
         }
         let arms = pair.then(|| {
             let (hold, arms) = self.waltz(first, &show, stand);

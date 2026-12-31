@@ -3658,14 +3658,18 @@ impl Renderer {
             let limbs = |id: usize| {
                 let bones = &palette[id];
                 let limbs = &self.cast[model_id(id)].limbs;
-                limbs.iter().map(move |l| l.posed(bones))
+                limbs.iter().map(move |l| {
+                    let (at, tint) = l.posed(bones);
+                    (at, tint, l.mask(id))
+                })
             };
             // Water passes most light on, but it still stands on the floor.
             let poured = self.water.as_ref().zip(v.liquid.as_ref());
             let poured = poured.and_then(|(w, (l, _))| Some((w.stands(l)?, l.model())));
             let clear = poured.iter().flat_map(|(bones, model)| {
                 let limbs = self.cast[*model].limbs.iter();
-                limbs.map(move |l| (l.posed(bones).0, Vec3::new(0.62, 0.78, 0.80)))
+                let tint = Vec3::new(0.62, 0.78, 0.80);
+                limbs.map(move |l| (l.posed(bones).0, tint, rays::SEEN | rays::SHADES))
             });
             scene.build(
                 (d, q),
