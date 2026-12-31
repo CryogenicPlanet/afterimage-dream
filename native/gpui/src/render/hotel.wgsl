@@ -757,6 +757,17 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let frostColour=vec3f(.338,.539,.815)*(.12+1.18*cover.z)+.09*pigment;
     let diffuse=mix(pigment*(1.-.45*film),frostColour,snow*.86);
     let lit=radiance(surface,n,diffuse,false,false)+vec3f(.24,.59,1.08)*cover.y;
+    if f.scene.z<.5 && f.fabric.z< -1e5 {
+        // Without a floor reflection pass (Performance preset), blend an
+        // analytic gallery/sky reflection so wet puddles and marble still read.
+        let eye=normalize(f.eye_time.xyz-v.p);
+        let facing=saturate(dot(eye,n));
+        let ray=reflect(-eye,n);
+        let env=select(gallery_light(ray,rough)*(.55+.45*f.weather.x),dome(ray),outside);
+        let g=1.-facing;
+        let coat=(.021+.22*polish*polish+.17*film+g*g*g*(.095+.35*polish))*(1.-.83*recess)*(1.-.93*snow);
+        return vec4f(lit*(1.-coat*.84)+env*coat/(1.+dot(env,vec3f(.24,.64,.12))*.066),1.);
+    }
     if f.scene.z>=.5 || f.fabric.z!=0. {return vec4f(lit,v.tint.a);}
 
     // Project the perturbed ray through the flat mirror's camera and scale
