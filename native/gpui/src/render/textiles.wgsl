@@ -546,7 +546,8 @@ fn axminster_carpet(v: Varying, raw_base: vec3f, face: vec3f, aisle: bool, pixel
             (1. - abs(q.x)) <= (ratio - abs(q.y))
         );
         let roll = 1. - smoothstep(0., .048, edge_m);
-        let tuck = exp(-pow((edge_m - .054) / .012, 2.));
+        let em = (edge_m - .054) / .012;
+        let tuck = exp(-(em * em));
         let along_edge = select(world_m.x, world_m.y, (1. - abs(q.x)) <= (ratio - abs(q.y)));
         let whip = sin(along_edge * 220.) * (1. - smoothstep(.003, .016, pixel)) * roll;
         n += vec3f(out_dir.x, 0., out_dir.y) * (roll * .68 - tuck * .22) + vec3f(out_dir.y, 0., -out_dir.x) * whip * .18;
