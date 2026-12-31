@@ -47,6 +47,13 @@ fn shuttle()->f32 {
     let t=fract(f.eye_time.w/210.);
     return smoothstep(.02,.48,t)-smoothstep(.52,.98,t);
 }
+// Headlights on the far road. Every leg of the road has its own pair and
+// shows it only while the car is there. The whole part tells which leg.
+const LEGS = -16.;
+fn driven(p:vec3f,s:vec4f)->vec3f {
+    let along=fract(f.eye_time.w/190.)*128.-(LEGS-s.w);
+    return select(vec3f(0.,-900.,0.),p+s.xyz*along,along>=0. && along<1.);
+}
 struct FlexVertex { p:vec3f, n:vec3f }
 fn flexVertex(p:vec3f,n:vec3f,s:vec4f)->FlexVertex {
     if s.w!=FLEX_JOINT {return FlexVertex(p,n);}
@@ -375,6 +382,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
     p=landmarkMotion(p,motion,true);
     n=landmarkMotion(n,motion,false);
     if motion.w==SHUTTLE {p+=motion.xyz*shuttle();}
+    if motion.w<=LEGS {p=driven(p,motion);}
     var surface_uv=uv;
     if fitted {
         // x follows the longest side, in metres.

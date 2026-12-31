@@ -1031,6 +1031,8 @@ impl LandscapePass {
 /// Motion tag for a cabin that shuttles along the other three components.
 /// Matches SHUTTLE in hotel.wgsl.
 const SHUTTLE: f32 = -5.;
+/// Tags from here down number the legs of the far road. Matches hotel.wgsl.
+const LEGS: f32 = -16.;
 
 /// The far hillsides. Birds and cabins move in the vertex shader and cast no
 /// shadow, so they never make the valley's shadow map a moving one.
@@ -1063,6 +1065,31 @@ fn furnish(o: &vista::Outskirts, recipe: &Landscape, objects: &mut Batch) {
     for &(p, size) in &o.lamps {
         let m = Mat4::from_translation(p) * Mat4::from_scale(glam::Vec3::splat(0.34 * size));
         objects.moving(Shape::Block, m, Paint(warm, lamp), [0.; 4]);
+    }
+    // One car climbs the road and another comes down after it.
+    let n = o.road.len().min(60);
+    let up = o.road[..n].iter().map(|&(a, b)| (a, b));
+    let down = o.road[..n].iter().rev().map(|&(a, b)| (b, a));
+    for (first, legs) in [(0, up.collect::<Vec<_>>()), (64, down.collect())] {
+        for (i, (a, b)) in legs.into_iter().enumerate() {
+            let size = 140. / a.length().max(140.);
+            let way = b - a;
+            let turn = glam::Quat::from_rotation_y(way.x.atan2(way.z));
+            let tag = way.extend(LEGS - (first + i) as f32).into();
+            for (x, z, colour) in [
+                (-0.8, 2.2, [2.6, 2.4, 2.0, 1.]),
+                (0.8, 2.2, [2.6, 2.4, 2.0, 1.]),
+                (-0.8, -2.2, [0.9, 0.05, 0.03, 1.]),
+                (0.8, -2.2, [0.9, 0.05, 0.03, 1.]),
+            ] {
+                let m = Mat4::from_scale_rotation_translation(
+                    glam::Vec3::splat(0.55 * size),
+                    turn,
+                    a + turn * glam::vec3(x, 0., z) * size,
+                );
+                objects.moving(Shape::Block, m, Paint(colour, lamp), tag);
+            }
+        }
     }
     let iron = rgb(0x1c1a20);
     for &m in o.pylons.iter().chain(&o.cable) {
@@ -1097,7 +1124,7 @@ fn furnish(o: &vista::Outskirts, recipe: &Landscape, objects: &mut Batch) {
 // style 60. Other negative modes inherit a finish from individual vertices.
 fn landscape_finish(i: &Instance) -> bool {
     let [kind, _, _, style] = i.params;
-    (i.motion[3] >= 0. || i.motion[3] == SHUTTLE)
+    (i.motion[3] >= 0. || i.motion[3] == SHUTTLE || i.motion[3] <= LEGS)
         && (style == 60.
             || (kind >= 0.
                 && style.fract() == 0.

@@ -342,7 +342,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         // The rays know what is over there. The bars are a guess.
         environment=mix(environment,.8*received(ray.light,reflect_dir),ray.share);
     }
-    if !person && metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
+    if !person && metal>.21 && rough<.57 {environment+=vault(reflect_dir)*(.82+garden*1.5);}
     // What is polished mirrors the room itself.
     var polish=0.;
     var mirror=vec3f(0.);
@@ -479,7 +479,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     rgb=rgb*.39+base*(field*1.02+.066+.096*a+.185*roll)+sqrt(base)*(.133*high+.099*rim+.085*spec)+gleam*.19;
                 }else {
                     rgb=rgb*.31+field*(.34+rim*.62)+vec3f(.072,.19,.262)*(.137+.35*rim)
-                        +gleam*.39+(.047+.26*rim)*dome(r);
+                        +gleam*.39+(.047+.26*rim)*vault(r);
                 }
             }else if style==143u {
                 let fletch=pow(.5+.5*cos(v.uv.x*81.6814),6.);
