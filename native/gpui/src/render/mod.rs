@@ -1442,7 +1442,7 @@ struct Targets {
 fn reflection_size(w: u32, h: u32, reflections: u8) -> (u32, u32) {
     let div = match reflections {
         0 => 4,
-        1 => 3,
+        1 | 2 => 3,
         _ => 2,
     };
     ((w / div).max(1), (h / div).max(1))
@@ -3740,6 +3740,7 @@ impl Renderer {
                              use_lod: bool| {
             let view_eye = view.eye_time.truncate();
             let zoom_norm = 1.7675 / view.screen[2].max(0.1);
+            let ultra_lod = view.impulse_color.w > 0.5;
             let unified = std::ptr::eq(solid_pipe, alpha_pipe);
             let mut active_solid: Option<bool> = None;
             if unified {
@@ -3769,7 +3770,7 @@ impl Renderer {
                         continue;
                     }
                     let (idx_slot, base_range) = if use_lod {
-                        if eff_dist > 9.0 {
+                        if eff_dist > if ultra_lod { 9.0 } else { 5.0 } {
                             (3u8, &part.far)
                         } else {
                             (2u8, &part.lod)
@@ -3975,7 +3976,12 @@ impl Renderer {
                 );
             }
             if let Some(rays) = rays.as_mut() {
-                rays.cast(&mut cmd, &mut times);
+                rays.cast(
+                    &mut cmd,
+                    &mut times,
+                    flags.impulse_color.w > 0.5,
+                    views[STAGE].jitter.z >= 1.0,
+                );
             }
         }
         {
@@ -4216,11 +4222,15 @@ impl Renderer {
             };
             let floor_opaque = floor_only.then_some(venue::FloorFilter {
                 reflection_y: v.reflection_y,
-                min_px: 7.,
+                min_px: if flags.impulse_color.w > 0.5 { 7. } else { 13. },
             });
             let floor_alpha = floor_only.then_some(venue::FloorFilter {
                 reflection_y: v.reflection_y,
-                min_px: 10.,
+                min_px: if flags.impulse_color.w > 0.5 {
+                    10.
+                } else {
+                    18.
+                },
             });
             // Order visible actors front-to-back for Early-Z rejection in
             // depth, stride, stage, and reflection passes.
@@ -4369,7 +4379,12 @@ impl Renderer {
                 );
                 drop(r);
                 if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {
-                    rays.cast(&mut cmd, &mut times);
+                    rays.cast(
+                        &mut cmd,
+                        &mut times,
+                        flags.impulse_color.w > 0.5,
+                        view.jitter.z >= 1.0,
+                    );
                 }
             }
             // Split additive particle/glint overlays on stage so TAA settles
