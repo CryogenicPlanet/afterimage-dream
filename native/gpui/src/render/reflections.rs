@@ -691,7 +691,7 @@ mod tests {
             center: vec3(0., -10., -40.),
             extent: vec3(20., 1., 10.),
         }];
-        assert!(!water(&v, [&room, &foreground], &river));
+        assert!(water(&v, vec2(565., 353.), [&room, &foreground], &river).is_none());
     }
 
     #[test]
