@@ -1433,7 +1433,7 @@ impl Renderer {
             targets,
             meshes: BTreeMap::new(),
             room: Instances::scene(),
-            horizon: Default::default(),
+            horizon: horizon::Horizon::new(valley_size),
             spectrum,
             foreground: Instances::scene(),
             revision: None,

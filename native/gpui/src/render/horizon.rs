@@ -123,8 +123,7 @@ struct CachedHorizon {
     spray_active: Option<spillway::Outlets>,
     extent: f32,
     channel: [f32; 4],
-    shadow_size: u32,
-    sun_cache: Option<gpu::TextureView>,
+    moving: bool,
     strips: Vec<Strip>,
     draws: Instances,
     meshes: BTreeMap<Shape, Geometry>,
@@ -142,6 +141,7 @@ pub(super) struct Horizon {
     extent: f32,
     channel: [f32; 4],
     shadow_size: u32,
+    moving: bool,
     sun: Option<(Mat4, vista::Bend)>,
     sun_cache: Option<gpu::TextureView>,
     strips: Vec<Strip>,
@@ -151,8 +151,8 @@ pub(super) struct Horizon {
     water_cols: Option<Box<[[f32; 4]]>>,
     cache: VecDeque<CachedHorizon>,
 }
-impl Default for Horizon {
-    fn default() -> Self {
+impl Horizon {
+    pub(super) fn new(shadow_size: u32) -> Self {
         Self {
             key: None,
             streets: Vec::new(),
@@ -162,7 +162,8 @@ impl Default for Horizon {
             spray: Default::default(),
             extent: 0.,
             channel: [0.; 4],
-            shadow_size: SHADOW_SIZE,
+            shadow_size,
+            moving: false,
             sun: None,
             sun_cache: None,
             strips: Vec::new(),
@@ -173,8 +174,7 @@ impl Default for Horizon {
             cache: VecDeque::new(),
         }
     }
-}
-impl Horizon {
+
     fn save_active(&mut self) {
         let Some(key) = self.key.take() else {
             return;
@@ -191,8 +191,7 @@ impl Horizon {
             spray_active: self.spray.take_active(),
             extent: std::mem::take(&mut self.extent),
             channel: std::mem::take(&mut self.channel),
-            shadow_size: self.shadow_size,
-            sun_cache: self.sun_cache.take(),
+            moving: self.moving,
             strips: std::mem::take(&mut self.strips),
             draws: std::mem::take(&mut self.draws),
             meshes: std::mem::take(&mut self.meshes),
@@ -237,20 +236,7 @@ impl Horizon {
             self.channel = hit.channel;
             // valley_depth is shared across layers; always re-render it on swap.
             self.sun = None;
-            self.sun_cache = if hit.sun_cache.is_some() && hit.shadow_size != self.shadow_size {
-                Some(
-                    target(
-                        d,
-                        self.shadow_size,
-                        self.shadow_size,
-                        pipeline::DEPTH,
-                        Tex::COPY_SRC,
-                    )
-                    .create_view(&Default::default()),
-                )
-            } else {
-                hit.sun_cache
-            };
+            self.set_moving(d, hit.moving);
             self.strips = hit.strips;
             self.draws = hit.draws;
             self.meshes = hit.meshes;
@@ -497,38 +483,30 @@ impl Horizon {
                 Strip::new(group, range.clone(), bounds)
             })
             .collect();
-        if moving {
-            if self
-                .sun_cache
-                .as_ref()
-                .is_none_or(|v| v.texture().width() != self.shadow_size)
-            {
-                self.sun_cache = Some(
-                    target(
-                        d,
-                        self.shadow_size,
-                        self.shadow_size,
-                        pipeline::VALLEY_DEPTH,
-                        Tex::COPY_SRC,
-                    )
-                    .create_view(&Default::default()),
-                );
-            }
-        } else {
-            self.sun_cache = None;
-        }
+        self.set_moving(d, moving);
     }
-    pub(super) fn resize_shadow(&mut self, d: &gpu::Device, size: u32) {
-        if self.shadow_size == size {
-            return;
-        }
-        self.shadow_size = size;
-        self.sun = None;
-        if self.sun_cache.is_some() {
+
+    // A swap always invalidates the sun projection. The static casters of
+    // every animated landscape can therefore reuse one depth texture.
+    fn set_moving(&mut self, d: &gpu::Device, moving: bool) {
+        self.moving = moving;
+        if moving && self.sun_cache.is_none() {
+            let size = self.shadow_size;
             self.sun_cache = Some(
                 target(d, size, size, pipeline::VALLEY_DEPTH, Tex::COPY_SRC)
                     .create_view(&Default::default()),
             );
+        } else if !moving && !self.cache.iter().any(|layer| layer.moving) {
+            self.sun_cache = None;
+        }
+    }
+
+    pub(super) fn resize_shadow(&mut self, d: &gpu::Device, size: u32) {
+        if self.shadow_size != size {
+            self.shadow_size = size;
+            self.sun = None;
+            self.sun_cache = None;
+            self.set_moving(d, self.moving);
         }
     }
     pub(super) fn sun_changed(&mut self, sky: SkyFrame, bend: vista::Bend) -> bool {
@@ -575,10 +553,12 @@ impl Horizon {
             r.set_bind_group(0, bindings, &[]);
             self.draw_selected(&mut r, None, moving);
         };
+        let stationary = self.sun_cache.as_ref().filter(|_| self.moving);
         if changed {
-            render(cmd, self.sun_cache.as_ref().unwrap_or(out), false);
+            render(cmd, stationary.unwrap_or(out), false);
         }
-        if let Some(depth) = &self.sun_cache {
+        if let Some(depth) = stationary {
+            debug_assert_eq!(depth.texture().format(), out.texture().format());
             debug_assert_eq!(depth.texture().size(), out.texture().size());
             cmd.copy_texture_to_texture(
                 depth.texture().as_image_copy(),
@@ -710,7 +690,7 @@ mod tests {
         let (v_hotel, v_rail, v_cons, v_ed) =
             (hotel.view(), rail.view(), cons.view(), edited.view());
 
-        let mut hor = Horizon::default();
+        let mut hor = Horizon::new(SHADOW_SIZE);
         hor.prepare(&d, &q, &table, &v_hotel);
         let hotel_draws = hor.draws.draws.clone();
         let hotel_bytes = bytemuck::cast_slice::<_, u8>(&hor.draws.scratch).to_vec();
@@ -761,6 +741,40 @@ mod tests {
         assert_eq!(hor.channel, hotel_channel);
         assert_eq!(hor.extent, hotel_extent);
         assert_eq!(hor.lamps, hotel_lamps);
+
+        // Start directly in Balanced, leave a moving landmark suspended,
+        // change quality, then wake into it with the same depth format.
+        let mut moving = Game::new(613998).unwrap();
+        moving.start();
+        moving
+            .rule(
+                "landmark('Beacon',-18,-55,2,[box('stone',[0,2.5,0],[1.5,5,.5],0)],{spin:9})",
+                0,
+            )
+            .unwrap();
+        let low = practicals::Atlas::new(0).valley();
+        let medium = practicals::Atlas::new(1).valley();
+        let mut scene = Horizon::new(medium);
+        let check = |h: &Horizon, size| {
+            assert!(h.moving);
+            let texture = h.sun_cache.as_ref().unwrap().texture();
+            assert_eq!(texture.format(), pipeline::VALLEY_DEPTH);
+            assert_eq!([texture.width(), texture.height()], [size, size]);
+        };
+        scene.prepare(&d, &q, &table, &moving.view());
+        check(&scene, medium);
+        let cached = scene.sun_cache.as_ref().unwrap().texture().clone();
+        scene.prepare(&d, &q, &table, &v_hotel);
+        assert!(!scene.moving);
+        scene.prepare(&d, &q, &table, &moving.view());
+        check(&scene, medium);
+        assert_eq!(scene.sun_cache.as_ref().unwrap().texture(), &cached);
+        scene.prepare(&d, &q, &table, &v_hotel);
+        scene.resize_shadow(&d, low);
+        scene.prepare(&d, &q, &table, &moving.view());
+        check(&scene, low);
+        scene.resize_shadow(&d, SHADOW_SIZE);
+        check(&scene, SHADOW_SIZE);
     }
 
     #[test]
