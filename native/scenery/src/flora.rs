@@ -7,7 +7,7 @@
 //! host can shade the depth of a flower without a separate occlusion channel.
 //! U crosses the petal. Its whole part numbers the petal, so that a host can
 //! tell neighbours apart.
-use crate::{Asset, model::*, ribbon};
+use crate::{Asset, model::*, ribbon, tabletop::CONTACT};
 
 const PETAL: Finish = surface("petal", 0xffffff, 56, 0);
 const LEAF: Finish = surface("leaf", 0xffffff, 57, 0);
@@ -40,6 +40,8 @@ pub enum Flora {
     Wisteria,
     /// One petal that has dropped. Rests on the plane Y=0.
     Fallen(u8),
+    /// The shade under one dropped petal, on the plane Y=0.
+    Shade,
     /// A curled dead leaf. Rests on the plane Y=0.
     DryLeaf(u8),
     /// The bound stems of a bouquet, with a bow. See `ribbon.rs`.
@@ -800,7 +802,8 @@ fn fallen(m: &mut Model, seed: u8, level: usize) {
             z,
         )
     };
-    let (w, h) = [(8, 8), (4, 4), (2, 2)][level];
+    // Seen turning in the air too, where a coarse outline shows its corners.
+    let (w, h) = [(8, 8), (6, 6), (4, 3)][level];
     settle(m, PETAL, w, h, |u, t| {
         (
             shape(u, t),
@@ -836,6 +839,9 @@ impl Flora {
             Self::Lavender => lavender(m, level),
             Self::Wisteria => wisteria(m, level),
             Self::Fallen(seed) => fallen(m, seed, level),
+            Self::Shade => m.mapped(CONTACT, [14, 10, 6][level], 1, true, |u, t| {
+                (radial(u * TAU) * t, [0., 1. - t])
+            }),
             Self::DryLeaf(seed) => dry_leaf(m, seed, level),
             Self::Handle => ribbon::handle(m, level),
             Self::Tail(seed) => ribbon::tail(m, seed, level),
@@ -860,6 +866,7 @@ mod tests {
             Flora::Lavender,
             Flora::Wisteria,
             Flora::Handle,
+            Flora::Shade,
         ];
         kinds.extend((0..2).map(Flora::Tail));
         kinds.extend((0..3).map(Flora::Grass));

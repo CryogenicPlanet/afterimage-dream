@@ -35,6 +35,37 @@ fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f
     return Living(worn.pigment,bump,worn.rough,worn.metal,sheet,select(1.,ragged,thin),v.params.z);
 }
 
+// The room holds its breath. As the evening opens, petals on the runner come
+// loose in a wave from the bride to the guest, hang, and lie down again where
+// they lay. Those near a place where the dream is rewritten stir once more.
+struct Adrift { by:vec3f, axis:vec3f, angle:f32 }
+fn adrift(at:vec3f)->Adrift {
+    let t=f.eye_time.w;
+    let seed=vec3f(grain(at.xz*517.),grain(at.xz*331.+7.),grain(at.xz*719.+3.));
+    var free=0.;
+    if f.scene.x==0. && t<9.5 && abs(at.x)<1.9 && at.z>2. {
+        let along=saturate((at.z-3.)/4.5);
+        let rise=1.5+1.1*along+.4*seed.x;
+        let sink=5.7+.5*along+.3*seed.y;
+        free=smoothstep(rise,rise+2.,t)*(1.-smoothstep(sink,sink+2.5,t));
+    }
+    // The age of the change, which is over after 1.1 seconds.
+    if f.flux.x>0. && f.flux.y>0. && f.rewrite.w>0. {
+        let near=1.-smoothstep(.6,3.4,distance(at.xz,f.rewrite.xz)-f.rewrite.w);
+        let stir=sin(3.1415927*saturate(f.flux.y/1.1));
+        free=max(free,.35*near*stir*stir);
+    }
+    let phase=6.2831853*seed;
+    let height=free*mix(.14,.92,seed.z);
+    let sway=vec3f(.12*sin(.8*t+phase.x),.05*sin(1.1*t+phase.y),.12*cos(.7*t+phase.z));
+    return Adrift(vec3f(0.,height,0.)+height*sway,normalize(vec3f(cos(phase.x),.8,sin(phase.x))),
+        free*(1.2+2.2*seed.y+.6*sin(.9*t+phase.z)+.5*(min(t,9.)-4.2)));
+}
+fn spun(v:vec3f,axis:vec3f,angle:f32)->vec3f {
+    let c=cos(angle);
+    return v*c+cross(axis,v)*sin(angle)+axis*(dot(axis,v)*(1.-c));
+}
+
 // Light that lands on the far side of a thin sheet and leaves on this one.
 fn light_behind(p:vec3f,n:vec3f,outside:bool)->vec3f {
     let place=volume_uv(p-.15*n);

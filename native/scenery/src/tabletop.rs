@@ -13,7 +13,7 @@ const SALVER: Finish = surface("steel", 0xeeeae2, 13, 94);
 const GLOW: Finish = surface("caustic", 0xffffff, 90, 0).alpha(5);
 const RED_GLOW: Finish = surface("caustic", 0xb01020, 90, 0).alpha(5);
 /// Where something stands on the cloth and keeps the light out.
-const CONTACT: Finish = surface("caustic", 0x000000, 90, 0).alpha(5);
+pub(crate) const CONTACT: Finish = surface("caustic", 0x000000, 90, 0).alpha(5);
 const WINE: Finish = surface("wine", 0x8c132e, 15, 2).alpha(87);
 /// On the skin of a loaf U starts at 2 and V says how brown it baked.
 const CRUST: Finish = surface("bread", 0xa9672f, 55, 0);

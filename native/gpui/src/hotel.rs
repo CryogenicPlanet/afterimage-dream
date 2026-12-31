@@ -1380,13 +1380,24 @@ impl Hotel {
                 }
             });
         }
-        for i in 0..276 {
-            let p = vec3(
-                (hash(i * 7) - 0.5) * 7.35,
-                0.027,
-                hash(i + 178) * 15.6 - 7.4,
-            );
-            self.room.fallen_petal(p - Vec3::Y * 0.01, 0.019, i);
+        for i in 0..362 {
+            let n = |k: usize| hash(i * 7 + k);
+            let p = match i {
+                0..276 => vec3((n(0) - 0.5) * 7.35, 0., hash(i + 178) * 15.6 - 7.4),
+                // Thickest round the hem of the bride, then along the runner
+                // to the guest. These lift as the evening opens.
+                276..318 => vec3(0., 0., 3.75) + radial(n(1) * TAU) * (0.6 + 1.1 * n(2) * n(3)),
+                _ => vec3((n(1) - 0.5) * 2.7, 0., 4.3 + 3.2 * n(2)),
+            };
+            let p = p.with_y(0.017);
+            // Hers are larger, and pale enough to show against the carpet.
+            let (size, pick) = if i < 276 {
+                (0.019, i)
+            } else {
+                (0.026, 8 * i + [0, 2, 5, 7][i % 4])
+            };
+            self.room.fallen_petal(p, size, pick);
+            self.room.petal_shade(p);
         }
     }
     fn wings(&mut self, balcony: bool) {
