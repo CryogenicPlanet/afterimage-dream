@@ -2169,7 +2169,9 @@ impl Renderer {
                     fabric[2] = texture::hair_tint(id);
                 }
                 let material = init(&d, "Fabric", Use::UNIFORM, cast_slice(&fabric));
-                let albedo = if p.kind == "bridal" { "" } else { &p.albedo };
+                // The bride's gown and shoes are plain, whatever was scanned.
+                let plain = p.kind == "bridal" || (id == 0 && p.kind == "shoe");
+                let albedo = if plain { "" } else { &p.albedo };
                 let normal = p.normal.as_deref().unwrap_or("flat");
                 let binding = group(
                     &d,

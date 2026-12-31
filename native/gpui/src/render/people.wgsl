@@ -194,10 +194,11 @@ fn spot(q:vec2f,at:vec2f,size:vec2f)->f32 {
 }
 // The nearest of a scatter of points: how far, and two numbers of its own.
 fn speck(q:vec2f)->vec3f {
-    let cell=floor(q);
+    // Nothing drawn round a point reaches further than half a cell.
+    let cell=floor(q-.5);
     var best=vec3f(9.,0.,0.);
-    for(var i=0;i<9;i++) {
-        let c=cell+vec2f(f32(i%3)-1.,f32(i/3)-1.);
+    for(var i=0;i<4;i++) {
+        let c=cell+vec2f(f32(i&1),f32(i>>1));
         let a=grain(c+.5); let b=grain(c.yx+47.5);
         let d=distance(q,c+.5+.7*vec2f(a-.5,b-.5));
         if d<best.x {best=vec3f(d,fract(a*7.31+b),fract(b*5.77+a));}
@@ -304,7 +305,13 @@ fn arm(skin:Skin,uv:vec2f,own:f32,pixel:f32)->Skin {
     s.oil*=1.-.8*elbow;
     return s;
 }
-fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
+// The photographs were lit until the pale faces nearly reached white and the
+// dark ones kept only their red. Bring both back to how much light skin returns.
+fn measured(photo:vec3f)->vec3f {
+    return vec3f(.70,.56,.50)*pow(max(photo,vec3f(1e-4)),vec3f(.84,.69,.63));
+}
+fn complexion(scan:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
+    let photo=measured(scan);
     let pixel=max(length(du),length(dv));
     let q=vec2f(uv.x,abs(uv.y-.518));
     let side=sign(uv.y-.518);
@@ -332,7 +339,7 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let powder=select(.42*smoothstep(.2,.7,twin),0.,man)*head;
     blood*=1.-.6*powder;
     // Bring out the photograph's own creases, spots and hairs.
-    let soft=textureSampleGrad(albedo,tiles,uv,du*12.,dv*12.).rgb;
+    let soft=measured(textureSampleGrad(albedo,tiles,uv,du*12.,dv*12.).rgb);
     let raise=select(.42,.95,hands>0.)*(1.-.5*powder);
     var color=max(photo+(photo-soft)*raise,photo*.35);
     color*=mix(vec3f(1.),vec3f(.62,.52,.46),max(0.,sun))*(1.-.36*min(0.,sun));
