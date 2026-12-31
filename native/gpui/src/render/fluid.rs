@@ -1,9 +1,9 @@
 //! Simulates and draws the water directed by `crate::liquid`. Nothing here is
 //! created until a rule first asks for water, and nothing runs once it is dry.
 use super::{
-    Tex, Use, gpu, init, pipeline,
+    Frame, Tex, Use, gpu, init, pipeline,
     probe::{Mips, mips},
-    storage,
+    reflections, storage,
 };
 use crate::{
     game::DT,
@@ -12,7 +12,7 @@ use crate::{
     wardrobe::{PALETTE, Part, SkinVertex, Wardrobe, model_id},
 };
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
-use glam::{Mat4, Vec3, Vec3Swizzles, Vec4, vec3};
+use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles, vec2, vec3};
 use rayon::prelude::*;
 
 /// Drops at each quality tier.
@@ -276,8 +276,10 @@ struct Buffers {
 struct Figure {
     actor: usize,
     indices: gpu::Buffer,
+    lod_indices: gpu::Buffer,
     vertices: gpu::Buffer,
     count: u32,
+    lod_count: u32,
     points: u32,
     spacing: f32,
     /// The water floats in globes, or did before it fell.
@@ -286,6 +288,9 @@ struct Figure {
     held: bool,
     /// Behind her eyes, before she is posed.
     head: Vec3,
+    /// Rest-pose bounding sphere `(center, radius)` for each bone's vertices
+    /// (`radius < 0` when empty), so posed world bounds stay exact in any pose.
+    joint_spheres: [(Vec3, f32); PALETTE],
 }
 
 pub(super) struct Fluid {
@@ -305,6 +310,14 @@ pub(super) struct Fluid {
     fill: Group,
     soak: [Group; 2],
     palette: [[Mat4; PALETTE]; 2],
+    /// Pose from the last tick that actually ran the MPM solver (used for drift
+    /// when the grid sleeps between calm standing steps).
+    sim_bones: [Mat4; PALETTE],
+    sim_lag: u32,
+    calm: bool,
+    touched: bool,
+    /// Conservative world-space AABB of the active water when tightly bounded.
+    bounds: Option<(Vec3, Vec3)>,
     site: Vec3,
     /// Which pool the last tick wrote.
     wet: usize,
@@ -360,6 +373,44 @@ impl Fluid {
                 kept.extend_from_slice(&indices[offset..end]);
             }
             offset = end;
+        }
+        let lod_kept = if kept.is_empty() {
+            Vec::new()
+        } else {
+            let spec = reflections::SkinLodSpec {
+                skin_step: 0.024,
+                cloth_step: 0.024,
+                uv_bins: 1.,
+                hair_keep: 0.,
+                keep_eyes: false,
+                keep_brows: false,
+            };
+            let (lod, _) = reflections::simplify_skin(
+                vertices,
+                &kept,
+                &[(0..kept.len() as u32, reflections::SkinKind::Cloth)],
+                spec,
+            );
+            if lod.is_empty() { kept.clone() } else { lod }
+        };
+        let mut joint_sums = [(Vec3::ZERO, 0u32); PALETTE];
+        for v in vertices {
+            let j = usize::from(v.joints[0]).min(PALETTE - 1);
+            joint_sums[j].0 += Vec3::from(v.pos);
+            joint_sums[j].1 += 1;
+        }
+        let mut joint_spheres = [(Vec3::ZERO, -1.0_f32); PALETTE];
+        for (j, &(sum, n)) in joint_sums.iter().enumerate() {
+            if n > 0 {
+                joint_spheres[j] = (sum / n as f32, 0.0);
+            }
+        }
+        for v in vertices {
+            let j = usize::from(v.joints[0]).min(PALETTE - 1);
+            if joint_spheres[j].1 >= 0.0 {
+                let d = Vec3::from(v.pos).distance(joint_spheres[j].0);
+                joint_spheres[j].1 = joint_spheres[j].1.max(d);
+            }
         }
         let (sum, n) = vertices
             .iter()
@@ -494,13 +545,16 @@ impl Fluid {
             figure: Figure {
                 actor,
                 indices: init(d, "Water figure", Use::INDEX, cast_slice(&kept)),
+                lod_indices: init(d, "Water figure LOD", Use::INDEX, cast_slice(&lod_kept)),
                 vertices: init(d, "Water figure", Use::VERTEX, cast_slice(vertices)),
                 count: kept.len() as u32,
+                lod_count: lod_kept.len() as u32,
                 points,
                 spacing,
                 floats: false,
                 held: false,
                 head,
+                joint_spheres,
             },
             b,
             mark,
@@ -512,6 +566,11 @@ impl Fluid {
             fill,
             soak,
             palette: [[Mat4::IDENTITY; PALETTE]; 2],
+            sim_bones: [Mat4::IDENTITY; PALETTE],
+            sim_lag: 0,
+            calm: false,
+            touched: false,
+            bounds: None,
             site: Vec3::ZERO,
             wet: 0,
             look,
@@ -553,6 +612,11 @@ impl Fluid {
             self.run = l.run;
             self.tick = replay_start(l, live);
             self.posed = false;
+            self.sim_bones = [Mat4::IDENTITY; PALETTE];
+            self.sim_lag = 0;
+            self.calm = false;
+            self.touched = false;
+            self.bounds = None;
             self.figure.floats = false;
             self.wet = 0;
             self.site = l.site;
@@ -600,23 +664,103 @@ impl Fluid {
                     .bones
                     .map(|m| down * m);
                 self.palette[0] = if self.posed { self.palette[1] } else { bones };
+                if !self.posed {
+                    self.sim_bones = bones;
+                }
                 self.palette[1] = bones;
                 self.posed = true;
-                q.write_buffer(&self.b.bones, 0, cast_slice(&self.palette));
             }
             let age = self.tick as f32 * DT;
+            let fig_pos = beat.motion.pos - l.site.xz();
+            let fig_speed = prior.map_or(0., |b| (beat.motion.pos - b.motion.pos).length() / DT);
+            let mut touched = false;
+            let mut capsules_list = [Capsule::zeroed(); 16];
+            let mut capsules = 0;
+            let mut push = |c: Capsule| {
+                capsules_list[capsules] = c;
+                capsules += 1;
+            };
+            for p in beat.bodies {
+                if p.w <= 0. || p.truncate().length() > 7. {
+                    continue;
+                }
+                // The nearest body in the last beat was the same person.
+                let was = prior
+                    .and_then(|b| {
+                        b.bodies
+                            .iter()
+                            .filter(|q| q.w > 0.)
+                            .min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+                    })
+                    .map_or(p, |q| *q);
+                let v = ((p - was) / DT).truncate().clamp_length_max(4.);
+                let foot = p.truncate();
+                let dist = (foot.xz() - fig_pos).length();
+                if dist < 0.90 && (v.length() > 0.15 || dist < 0.55) {
+                    touched = true;
+                }
+                push(Capsule {
+                    a: (foot + Vec3::Y * 0.12).extend(0.19),
+                    b: (foot + Vec3::Y * (1.52 * p.w).max(0.2)).extend(0.),
+                    v: v.extend(0.),
+                });
+            }
+            for i in 0..2 {
+                let p = beat.hands[i];
+                let v = prior.map_or(Vec3::ZERO, |b| (p - b.hands[i]) / DT);
+                if (p.xz() - fig_pos).length() < 0.90 && p.y < 2.2 {
+                    touched = true;
+                }
+                push(Capsule {
+                    a: p.extend(0.085),
+                    b: (p + Vec3::Y * 0.01).extend(0.),
+                    v: v.clamp_length_max(6.).extend(0.),
+                });
+            }
+            let max_span = l
+                .springs
+                .iter()
+                .map(|s| 0.95 + 0.16 * s.xz().length())
+                .fold(0.95_f32, f32::max);
+            let settled_age = 2.85 + max_span + 0.6;
+            let calm = matches!(beat.form, Form::Figure(_))
+                && beat.since >= GATHERED + 0.5
+                && age >= settled_age
+                && !touched
+                && fig_speed < 0.25;
+            self.touched = touched;
+            let stride = self.sim_lag + 1;
+            // While she simply stands undisturbed, sleep the sparse MPM grid for
+            // three of every four ticks and step at 15 Hz with 2 substeps. Any
+            // forming, motion, touch or collapse immediately wakes full rate.
+            if calm && self.calm && stride < 4 && (live || self.tick < l.tick) {
+                self.sim_lag = stride;
+                continue;
+            }
+            if matches!(beat.form, Form::Figure(_)) {
+                q.write_buffer(
+                    &self.b.bones,
+                    0,
+                    cast_slice(&[self.sim_bones, self.palette[1]]),
+                );
+                self.sim_bones = self.palette[1];
+            }
+            self.sim_lag = 0;
+            self.calm = calm;
+            let step_dt = DT * stride as f32;
             let n: u32 = match beat.form {
                 Form::Loose if beat.since < 2.6 => 6,
                 Form::Loose if beat.since < 6. => 4,
+                Form::Figure(_) if calm => 2,
                 Form::Figure(_) if age < 7. => 4,
                 _ => 3,
             };
-            let dt = DT / n as f32;
+            let dt = step_dt / n as f32;
             // Two and a bit drops along each cell edge.
             let dx = self.figure.spacing * 2.1;
             let speed = (0.62 * dx / dt).min(14.);
             let mut sim = Sim::zeroed();
-            sim.step = [dt, dx, 1. / dx, DT];
+            sim.step = [dt, dx, 1. / dx, step_dt];
             sim.water = [
                 (dx / self.figure.spacing).powi(3),
                 speed * speed,
@@ -643,41 +787,7 @@ impl Fluid {
             for (slot, s) in sim.source.iter_mut().zip(&l.springs) {
                 *slot = *s;
             }
-            let mut capsules = 0;
-            let mut push = |c: Capsule| {
-                sim.capsules[capsules] = c;
-                capsules += 1;
-            };
-            for p in beat.bodies {
-                if p.w <= 0. || p.truncate().length() > 7. {
-                    continue;
-                }
-                // The nearest body in the last beat was the same person.
-                let was = prior
-                    .and_then(|b| {
-                        b.bodies
-                            .iter()
-                            .filter(|q| q.w > 0.)
-                            .min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
-                    })
-                    .map_or(p, |q| *q);
-                let v = ((p - was) / DT).truncate().clamp_length_max(4.);
-                let foot = p.truncate();
-                push(Capsule {
-                    a: (foot + Vec3::Y * 0.12).extend(0.19),
-                    b: (foot + Vec3::Y * (1.52 * p.w).max(0.2)).extend(0.),
-                    v: v.extend(0.),
-                });
-            }
-            for i in 0..2 {
-                let p = beat.hands[i];
-                let v = prior.map_or(Vec3::ZERO, |b| (p - b.hands[i]) / DT);
-                push(Capsule {
-                    a: p.extend(0.085),
-                    b: (p + Vec3::Y * 0.01).extend(0.),
-                    v: v.clamp_length_max(6.).extend(0.),
-                });
-            }
+            sim.capsules = capsules_list;
             for (slot, (lo, hi)) in sim.slabs.iter_mut().zip(&l.slabs) {
                 *slot = [lo.extend(0.), hi.extend(0.)];
             }
@@ -716,13 +826,13 @@ impl Fluid {
                     self.gather[k].run(&mut r, groups);
                 }
                 self.fill.run(&mut r, self.figure.points.div_ceil(64));
-                let soak = &self.soak[self.tick as usize % 2];
+                let soak = &self.soak[self.wet];
                 r.set_pipeline(&soak.pipeline);
                 r.set_bind_group(0, &soak.bind, &[]);
                 r.dispatch_workgroups(PUDDLE / 8, PUDDLE / 8, 1);
             }
             q.submit([cmd.finish()]);
-            self.wet = 1 - self.tick as usize % 2;
+            self.wet = 1 - self.wet;
         }
         reset
     }
@@ -753,7 +863,7 @@ impl Fluid {
     }
 
     /// Match the picture, which shows people between their last two steps.
-    pub(super) fn focus(&self, d: &gpu::Device, q: &gpu::Queue, l: &Liquid, fraction: f32) {
+    pub(super) fn focus(&mut self, d: &gpu::Device, q: &gpu::Queue, l: &Liquid, fraction: f32) {
         let up = Mat4::from_translation(l.site);
         let bones: [Mat4; PALETTE] = std::array::from_fn(|i| {
             let (a, b) = (self.palette[0][i], self.palette[1][i]);
@@ -778,12 +888,67 @@ impl Fluid {
                 .map(|g| g + (l.site - Vec3::Y * drop).extend(0.));
             head = Vec3::INFINITY;
         }
+        let max_span = l
+            .springs
+            .iter()
+            .map(|s| 0.95 + 0.16 * s.xz().length())
+            .fold(0.95_f32, f32::max);
+        let settled_age = 2.85 + max_span + 0.6;
+        self.bounds = match now {
+            Some(b)
+                if matches!(b.form, Form::Figure(_))
+                    && b.since >= GATHERED + 0.5
+                    && clock >= settled_age
+                    && !self.touched =>
+            {
+                let mut lo = Vec3::INFINITY;
+                let mut hi = Vec3::NEG_INFINITY;
+                for (m, &(center, radius)) in bones.iter().zip(&self.figure.joint_spheres) {
+                    if radius >= 0. {
+                        let p = m.transform_point3(center);
+                        let r = Vec3::splat(radius);
+                        lo = lo.min(p - r);
+                        hi = hi.max(p + r);
+                    }
+                }
+                if lo.cmple(hi).all() {
+                    lo = vec3(lo.x - 0.35, (l.site.y - 0.05).min(lo.y - 0.10), lo.z - 0.35);
+                    hi = vec3(hi.x + 0.35, hi.y + 0.25, hi.z + 0.35);
+                    Some((lo, hi))
+                } else {
+                    None
+                }
+            }
+            Some(b)
+                if self.figure.floats
+                    && b.form == Form::Lifted
+                    && b.since >= 2.5
+                    && clock >= settled_age =>
+            {
+                let mut lo = Vec3::INFINITY;
+                let mut hi = Vec3::NEG_INFINITY;
+                for g in lift {
+                    if g.w > 0. {
+                        let r = Vec3::splat(g.w * 2.8);
+                        lo = lo.min(g.truncate() - r);
+                        hi = hi.max(g.truncate() + r);
+                    }
+                }
+                lo.cmple(hi).all().then_some((lo, hi))
+            }
+            _ => None,
+        };
+        let trail = if self.sim_lag > 0 {
+            0.
+        } else {
+            (1. - fraction) * DT
+        };
         q.write_buffer(
             &self.look,
             0,
             bytes_of(&Look {
                 origin: l.site.extend(self.figure.spacing),
-                clock: [(1. - fraction) * DT, clock, held, self.drops as f32],
+                clock: [trail, clock, held, self.drops as f32],
                 head: head.extend(soft),
                 lift,
                 flames: std::array::from_fn(|i| l.flames.get(i).copied().unwrap_or(Vec4::ZERO)),
@@ -808,11 +973,26 @@ impl Fluid {
     pub(super) fn reflect(
         &self,
         cmd: &mut gpu::CommandEncoder,
+        view: &Frame,
         floor: &gpu::TextureView,
         depth: &gpu::TextureView,
         window: Option<[u32; 4]>,
         times: &mut super::gpu_profile::Passes,
     ) {
+        let size = floor.texture().size();
+        let Some(mut cut) = project_bounds(view, self.bounds, (size.width, size.height), 8) else {
+            return;
+        };
+        if let Some(w) = window {
+            let x0 = cut[0].max(w[0]);
+            let y0 = cut[1].max(w[1]);
+            let x1 = (cut[0] + cut[2]).min(w[0] + w[2]);
+            let y1 = (cut[1] + cut[3]).min(w[1] + w[3]);
+            if x1 <= x0 || y1 <= y0 {
+                return;
+            }
+            cut = [x0, y0, x1 - x0, y1 - y0];
+        }
         let load = gpu::LoadOp::Load;
         let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
             label: Some("Water in the floor"),
@@ -836,16 +1016,14 @@ impl Fluid {
             }),
             ..Default::default()
         });
-        if let Some([x, y, w, h]) = window {
-            r.set_scissor_rect(x, y, w, h);
-        }
+        r.set_scissor_rect(cut[0], cut[1], cut[2], cut[3]);
         let s = self.draw.screen.as_ref().unwrap();
         r.set_bind_group(0, &self.draw.below, &[]);
         r.set_bind_group(1, &s.only_z, &[]);
         // Beads that run down her are too fine for the floor to show.
         let drops = !self.figure.held;
         self.draw
-            .bodies(&mut r, &self.draw.glimpse, &self.figure, drops);
+            .bodies(&mut r, &self.draw.glimpse, &self.figure, drops, true);
     }
 
     /// Draw over the finished room.
@@ -853,12 +1031,74 @@ impl Fluid {
         &self,
         cmd: &mut gpu::CommandEncoder,
         p: &pipeline::Pipelines,
+        view: &Frame,
         target: (&gpu::TextureView, &gpu::TextureView),
         times: &mut super::gpu_profile::Passes,
     ) {
-        self.draw
-            .paint(cmd, p, target, (&self.figure, self.wet), times);
+        self.draw.paint(
+            cmd,
+            p,
+            (view, self.bounds),
+            target,
+            (&self.figure, self.wet),
+            times,
+        );
     }
+}
+
+/// Project a world AABB to an inclusive pixel scissor rect `[x, y, w, h]`,
+/// padded by `pad` pixels. Returns `None` when completely off-screen, or
+/// `Some(full)` when any corner crosses or sits behind the near plane.
+fn project_bounds(
+    view: &Frame,
+    bounds: Option<(Vec3, Vec3)>,
+    size: (u32, u32),
+    pad: u32,
+) -> Option<[u32; 4]> {
+    let full = [0, 0, size.0, size.1];
+    let Some((lo, hi)) = bounds else {
+        return Some(full);
+    };
+    if view.bend[2] != 0. || view.fabric[2] != 0. {
+        return Some(full);
+    }
+    let mut min_uv = Vec2::INFINITY;
+    let mut max_uv = Vec2::NEG_INFINITY;
+    for i in 0..8 {
+        let p = vec3(
+            if i & 1 != 0 { hi.x } else { lo.x },
+            if i & 2 != 0 { hi.y } else { lo.y },
+            if i & 4 != 0 { hi.z } else { lo.z },
+        );
+        let c = view.vp * p.extend(1.);
+        if !c.is_finite() || c.w <= 0.15 {
+            return Some(full);
+        }
+        let uv = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+        min_uv = min_uv.min(uv);
+        max_uv = max_uv.max(uv);
+    }
+    if max_uv.x <= 0. || max_uv.y <= 0. || min_uv.x >= 1. || min_uv.y >= 1. {
+        return None;
+    }
+    let w = size.0 as f32;
+    let h = size.1 as f32;
+    let p = pad as f32;
+    let x0 = ((min_uv.x * w).floor() - p).clamp(0., w) as u32;
+    let y0 = ((min_uv.y * h).floor() - p).clamp(0., h) as u32;
+    let x1 = ((max_uv.x * w).ceil() + p).clamp(0., w) as u32;
+    let y1 = ((max_uv.y * h).ceil() + p).clamp(0., h) as u32;
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
+fn scale_rect([x, y, w, h]: [u32; 4], div: u32, full: (u32, u32)) -> [u32; 4] {
+    let tw = (full.0 / div).max(1);
+    let th = (full.1 / div).max(1);
+    let x0 = (x / div).min(tw.saturating_sub(1));
+    let y0 = (y / div).min(th.saturating_sub(1));
+    let x1 = (x + w).div_ceil(div).clamp(x0 + 1, tw);
+    let y1 = (y + h).div_ceil(div).clamp(y0 + 1, th);
+    [x0, y0, x1 - x0, y1 - y0]
 }
 
 /// The finished picture, its depth, the room in every direction and the
@@ -871,6 +1111,7 @@ type Seen<'a> = (
 );
 
 struct Screen {
+    size: (u32, u32),
     source: [gpu::TextureView; 3],
     floor: gpu::BindGroup,
     behind: gpu::BindGroup,
@@ -1200,7 +1441,7 @@ impl Draw {
                     ),
                 ],
             ],
-            body: build("drop", "dropBody", &[w, m], &[hdr], None, Add),
+            body: build("dropBodyVert", "dropBody", &[w, m], &[hdr], None, Add),
             level: [
                 build(
                     "whole",
@@ -1324,7 +1565,7 @@ impl Draw {
         let spare = [make(1, ZSURFACE), make(1, ZSURFACE)];
         let far = make(2, ZSURFACE);
         let far_spare = make(2, ZSURFACE);
-        let body = make(2, pipeline::HDR);
+        let body = make(4, pipeline::HDR);
         let film = make(1, pipeline::HDR);
         let maps = |scene: &_, scene_z: &_, near: &_, skin: &_, far: &_, body: &_| {
             pipeline::group(
@@ -1346,6 +1587,7 @@ impl Draw {
         let blank = &self.blank;
         let one = |v: &_| pipeline::group(d, &self.one, &[super::TV(v)]);
         self.screen = Some(Screen {
+            size: (size.width, size.height),
             source,
             floor: pipeline::group(d, &self.room, &[super::TV(polished), super::TV(depth)]),
             blurred,
@@ -1385,6 +1627,7 @@ impl Draw {
         [skin, globe, drop]: &[gpu::RenderPipeline; 3],
         figure: &Figure,
         drops: bool,
+        lod: bool,
     ) {
         if figure.floats {
             r.set_pipeline(globe);
@@ -1392,8 +1635,13 @@ impl Draw {
         } else {
             r.set_pipeline(skin);
             r.set_vertex_buffer(0, figure.vertices.slice(..));
-            r.set_index_buffer(figure.indices.slice(..), gpu::IndexFormat::Uint16);
-            r.draw_indexed(0..figure.count, 0, 0..1);
+            let (indices, count) = if lod {
+                (&figure.lod_indices, figure.lod_count)
+            } else {
+                (&figure.indices, figure.count)
+            };
+            r.set_index_buffer(indices.slice(..), gpu::IndexFormat::Uint16);
+            r.draw_indexed(0..count, 0, 0..1);
         }
         if drops {
             r.set_pipeline(drop);
@@ -1405,6 +1653,7 @@ impl Draw {
         &self,
         cmd: &mut gpu::CommandEncoder,
         p: &pipeline::Pipelines,
+        (view, bounds): (&Frame, Option<(Vec3, Vec3)>),
         (hdr, depth): (&gpu::TextureView, &gpu::TextureView),
         (figure, wet): (&Figure, usize),
         times: &mut super::gpu_profile::Passes,
@@ -1450,6 +1699,11 @@ impl Draw {
             r.set_bind_group(2, &s.floor, &[]);
             r.draw(0..6, 0..1);
         }
+        let Some(rect) = project_bounds(view, bounds, s.size, 36) else {
+            return;
+        };
+        let half_rect = scale_rect(rect, 2, s.size);
+        let body_rect = scale_rect(rect, 4, s.size);
         {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Room behind the water"),
@@ -1475,9 +1729,9 @@ impl Draw {
         }
         let near = [to(&s.raw, Some(1000.)), to(&s.skin, Some(0.))];
         let far = [to(&s.far, Some(1000.))];
-        for (back, name, colours, buffer, start) in [
-            (0, "water_near", &near[..], &s.zbuffer, 1.),
-            (1, "water_far", &far[..], &s.far_buffer, 0.),
+        for (back, name, colours, buffer, start, cut) in [
+            (0, "water_near", &near[..], &s.zbuffer, 1., rect),
+            (1, "water_far", &far[..], &s.far_buffer, 0., half_rect),
         ] {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some(name),
@@ -1490,9 +1744,10 @@ impl Draw {
                 ),
                 ..Default::default()
             });
+            r.set_scissor_rect(cut[0], cut[1], cut[2], cut[3]);
             r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.only_z, &[]);
-            self.bodies(&mut r, &self.faces[back], figure, true);
+            self.bodies(&mut r, &self.faces[back], figure, true, back == 1);
         }
         {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -1501,29 +1756,31 @@ impl Draw {
                 color_attachments: &[to(&s.body, Some(0.))],
                 ..Default::default()
             });
+            r.set_scissor_rect(body_rect[0], body_rect[1], body_rect[2], body_rect[3]);
             r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.only_z, &[]);
             r.set_pipeline(&self.body);
             r.draw_indirect(&self.tally, 0);
         }
         let round = [
-            (0, &s.level_input, &s.level_first, &s.spare[1]),
-            (1, &s.level_input, &s.level[1], &s.spare[0]),
-            (0, &s.level_input, &s.level[0], &s.spare[1]),
-            (1, &s.level_input, &s.level[1], &s.spare[0]),
-            (2, &s.level_input, &s.level[0], &s.spare[1]),
-            (0, &s.far_input, &s.far_level[0], &s.far_spare),
-            (1, &s.far_input, &s.far_level[1], &s.far),
+            (0, &s.level_input, &s.level_first, &s.spare[1], rect),
+            (1, &s.level_input, &s.level[1], &s.spare[0], rect),
+            (0, &s.level_input, &s.level[0], &s.spare[1], rect),
+            (1, &s.level_input, &s.level[1], &s.spare[0], rect),
+            (2, &s.level_input, &s.level[0], &s.spare[1], rect),
+            (0, &s.far_input, &s.far_level[0], &s.far_spare, half_rect),
+            (1, &s.far_input, &s.far_level[1], &s.far, half_rect),
         ];
         // A second round is for water that has no surface but its drops.
         let second = |i: &usize| figure.held && (2..4).contains(i);
-        for (way, input, from, out) in (0..7).filter(|i| !second(i)).map(|i| round[i]) {
+        for (way, input, from, out, cut) in (0..7).filter(|i| !second(i)).map(|i| round[i]) {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Still the water"),
                 timestamp_writes: times.render("water_level"),
                 color_attachments: &[to(out, Some(1000.))],
                 ..Default::default()
             });
+            r.set_scissor_rect(cut[0], cut[1], cut[2], cut[3]);
             r.set_pipeline(&self.level[way]);
             r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, input, &[]);
@@ -1537,6 +1794,7 @@ impl Draw {
                 color_attachments: &[to(&s.film, Some(0.))],
                 ..Default::default()
             });
+            r.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
             r.set_pipeline(&self.water);
             r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.water, &[]);
@@ -1549,6 +1807,7 @@ impl Draw {
             depth_stencil_attachment: z(depth, gpu::LoadOp::Load, gpu::StoreOp::Store),
             ..Default::default()
         });
+        r.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
         r.set_pipeline(&self.lay);
         r.set_bind_group(0, world, &[]);
         r.set_bind_group(1, &s.water, &[]);
@@ -1630,10 +1889,31 @@ mod tests {
         let mut g = run_liquid("waterFigure('Mira')", 60);
         let l = g.liquid.as_ref().unwrap();
         let run = l.run;
-        assert!(fits_spec((0, run), (0, run), l, model_id(0), DROPS[2], DROPS[2]));
+        assert!(fits_spec(
+            (0, run),
+            (0, run),
+            l,
+            model_id(0),
+            DROPS[2],
+            DROPS[2]
+        ));
         // Early run can rebuild cleanly at a new drop tier.
-        assert!(!fits_spec((0, run), (0, run), l, model_id(0), DROPS[2], DROPS[3]));
-        assert!(!fits_spec((0, run + 99), (0, run), l, model_id(0), DROPS[2], DROPS[3]));
+        assert!(!fits_spec(
+            (0, run),
+            (0, run),
+            l,
+            model_id(0),
+            DROPS[2],
+            DROPS[3]
+        ));
+        assert!(!fits_spec(
+            (0, run + 99),
+            (0, run),
+            l,
+            model_id(0),
+            DROPS[2],
+            DROPS[3]
+        ));
 
         // Swapping to Julian on the same run must reject Mira's actor mesh.
         g.rule("waterFigure('Julian')", 0).unwrap();
@@ -1641,8 +1921,22 @@ mod tests {
         g.tick();
         let l = g.liquid.as_ref().unwrap();
         assert_eq!(l.run, run);
-        assert!(!fits_spec((0, run), (0, run), l, model_id(0), DROPS[2], DROPS[2]));
-        assert!(fits_spec((0, run), (0, run), l, model_id(1), DROPS[2], DROPS[2]));
+        assert!(!fits_spec(
+            (0, run),
+            (0, run),
+            l,
+            model_id(0),
+            DROPS[2],
+            DROPS[2]
+        ));
+        assert!(fits_spec(
+            (0, run),
+            (0, run),
+            l,
+            model_id(1),
+            DROPS[2],
+            DROPS[2]
+        ));
 
         // Lifting water (defaults to Mira's actor) then shaping Julian must also rebuild.
         let mut g2 = run_liquid("liftWater()", 30);
@@ -1652,13 +1946,34 @@ mod tests {
         g2.r.tension = 0;
         g2.tick();
         let l2 = g2.liquid.as_ref().unwrap();
-        assert!(!fits_spec((0, run2), (0, run2), l2, model_id(0), DROPS[2], DROPS[2]));
+        assert!(!fits_spec(
+            (0, run2),
+            (0, run2),
+            l2,
+            model_id(0),
+            DROPS[2],
+            DROPS[2]
+        ));
 
         // Once beat memory has wrapped, a quality change keeps the active actor run alive.
         let wrapped = run_liquid("waterFigure('Mira')", 1600);
         let lw = wrapped.liquid.as_ref().unwrap();
-        assert!(fits_spec((0, lw.run), (0, lw.run), lw, model_id(0), DROPS[2], DROPS[3]));
-        assert!(!fits_spec((1, lw.run), (0, lw.run), lw, model_id(0), DROPS[2], DROPS[3]));
+        assert!(fits_spec(
+            (0, lw.run),
+            (0, lw.run),
+            lw,
+            model_id(0),
+            DROPS[2],
+            DROPS[3]
+        ));
+        assert!(!fits_spec(
+            (1, lw.run),
+            (0, lw.run),
+            lw,
+            model_id(0),
+            DROPS[2],
+            DROPS[3]
+        ));
     }
 
     #[test]
@@ -1673,5 +1988,53 @@ mod tests {
         assert!(l.beat(1).is_none());
         assert_eq!(replay_start(l, false), l.tick - 30);
         assert_eq!(replay_start(l, true), l.tick - 30);
+    }
+
+    #[test]
+    fn project_bounds_scissors_visible_box_and_scales_safely() {
+        let mut view = Frame::zeroed();
+        view.vp = Mat4::perspective_rh(60_f32.to_radians(), 16. / 9., 0.1, 100.)
+            * Mat4::look_at_rh(vec3(0., 1.6, 5.), vec3(0., 1.0, 0.), Vec3::Y);
+        let size = (2263, 1414);
+        // Box in front of camera produces a tight scissor strictly inside the frame.
+        let rect = project_bounds(
+            &view,
+            Some((vec3(-0.6, 0., -0.6), vec3(0.6, 1.8, 0.6))),
+            size,
+            36,
+        )
+        .unwrap();
+        assert!(rect[2] > 0 && rect[3] > 0);
+        assert!(rect[0] + rect[2] <= size.0 && rect[1] + rect[3] <= size.1);
+        assert!(
+            rect[2] < size.0 / 2,
+            "expected tight horizontal scissor, got {rect:?}"
+        );
+
+        // Box behind camera returns full screen safely rather than clipping near plane.
+        let near = project_bounds(
+            &view,
+            Some((vec3(-1., 0., 4.5), vec3(1., 2., 5.5))),
+            size,
+            36,
+        );
+        assert_eq!(near, Some([0, 0, size.0, size.1]));
+
+        // Box far to the right outside frustum is culled completely.
+        let off = project_bounds(
+            &view,
+            Some((vec3(40., 0., -1.), vec3(42., 2., 1.))),
+            size,
+            36,
+        );
+        assert_eq!(off, None);
+
+        // Scaled half/quarter rects always stay within floor-divided target extents.
+        for div in [2u32, 4] {
+            let scaled = scale_rect(rect, div, size);
+            assert!(scaled[2] > 0 && scaled[3] > 0);
+            assert!(scaled[0] + scaled[2] <= size.0 / div);
+            assert!(scaled[1] + scaled[3] <= size.1 / div);
+        }
     }
 }

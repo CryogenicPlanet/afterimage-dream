@@ -17,7 +17,7 @@ const FACES: [(Vec3, Vec3); 6] = [
 const FACE: u32 = 256;
 const FOLDED: u32 = 512;
 /// The room hardly changes. One face now and then keeps up with the lights.
-const REST: u32 = 10;
+const REST: u32 = 45;
 
 pub(super) struct Probe {
     /// One buffer per camera, and a spare as `LightingResources` expects.
