@@ -1,6 +1,10 @@
 //! Simulates and draws the water directed by `crate::liquid`. Nothing here is
 //! created until a rule first asks for water, and nothing runs once it is dry.
-use super::{Tex, Use, gpu, init, pipeline, storage};
+use super::{
+    Tex, Use, gpu, init, pipeline,
+    probe::{Mips, mips},
+    storage,
+};
 use crate::{
     game::DT,
     geometry::hash,
@@ -15,7 +19,7 @@ use rayon::prelude::*;
 pub(super) const DROPS: [u32; 4] = [28_000, 52_000, 96_000, 160_000];
 const BLOCKS: u64 = 12_288;
 const CLAIMS: u64 = 128 * 64 * 128;
-pub(super) const PUDDLE: u32 = 512;
+const PUDDLE: u32 = 512;
 const SUBSTEPS: u32 = 8;
 const ZSURFACE: gpu::TextureFormat = gpu::TextureFormat::R32Float;
 
@@ -35,6 +39,7 @@ struct Sim {
     look: [f32; 4],
     lift: [Vec4; 5],
     source: [Vec4; SPRINGS],
+    lamp: Vec4,
     count: [u32; 4],
     capsules: [Capsule; 16],
     slabs: [[Vec4; 2]; SLABS],
@@ -44,8 +49,6 @@ struct Sim {
 struct Look {
     origin: Vec4,
     clock: [f32; 4],
-    room: Vec4,
-    probe: Vec4,
 }
 /// A drop's place in her, or a vertex of her surface.
 #[repr(C)]
@@ -164,14 +167,22 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
             target(&v, inside)
         })
         .collect();
-    // Order by height with a little disorder, then hand the drops out so that
-    // any run of indices is still spread over the whole of her.
+    // Rank by height with a little disorder.
     let mut order: Vec<usize> = (0..out.len()).collect();
     let height = |i: &usize| out[*i].rest.y + 0.11 * (hash(i * 7 + 5) - 0.5);
     order.sort_unstable_by(|a, b| height(a).total_cmp(&height(b)));
     for (rank, &i) in order.iter().enumerate() {
         out[i].rank = rank as f32 / n as f32;
     }
+    // Neighbours in her are neighbours in memory, which halves the solver's work.
+    out.par_sort_by_cached_key(|t| {
+        let q = ((t.rest + Vec3::splat(2.)) / 0.02).as_uvec3();
+        (0..8).fold(0u32, |key, b| {
+            key | (q.x >> b & 1) << (3 * b)
+                | (q.y >> b & 1) << (3 * b + 1)
+                | (q.z >> b & 1) << (3 * b + 2)
+        })
+    });
     (out, sum)
 }
 
@@ -207,6 +218,8 @@ struct Buffers {
     fresh: gpu::Buffer,
     cells: gpu::Buffer,
     puddle: gpu::Buffer,
+    /// The floor before and after the last tick, taking turns.
+    pools: [gpu::Buffer; 2],
     filled: gpu::Buffer,
     surface: gpu::Buffer,
     subs: Vec<gpu::Buffer>,
@@ -234,7 +247,11 @@ pub(super) struct Fluid {
     settle: Group,
     gather: Vec<Group>,
     fill: Group,
+    soak: [Group; 2],
     palette: [[Mat4; PALETTE]; 2],
+    site: Vec3,
+    /// Which pool the last tick wrote.
+    wet: usize,
     look: gpu::Buffer,
     draw: Draw,
 }
@@ -305,6 +322,9 @@ impl Fluid {
             fresh: init(d, "No blocks", Use::COPY_SRC, cast_slice(&[0u32, 1, 1, 0])),
             cells: storage(d, "Water grid", rw, BLOCKS * 64 * 16),
             puddle: storage(d, "Puddles", rw, u64::from(PUDDLE * PUDDLE) * 4),
+            pools: std::array::from_fn(|_| {
+                storage(d, "Wet floor", rw, u64::from(PUDDLE * PUDDLE) * 16)
+            }),
             filled: storage(d, "Filled skin", rw, vertices.len() as u64 * 4),
             surface: init(d, "Her skin", rw, cast_slice(&surface)),
             subs: (0..SUBSTEPS)
@@ -404,6 +424,17 @@ impl Fluid {
                 (12, &b.filled),
             ],
         );
+        let soak = [0, 1].map(|i| {
+            build(
+                "soak",
+                &[
+                    (0, &b.sim),
+                    (11, &b.puddle),
+                    (36, &b.pools[i]),
+                    (16, &b.pools[1 - i]),
+                ],
+            )
+        });
         let look = storage(d, "Water's look", Use::UNIFORM, size_of::<Look>() as u64);
         let draw = Draw::new(d, frame, &look, &b);
         Self {
@@ -426,7 +457,10 @@ impl Fluid {
             settle,
             gather,
             fill,
+            soak,
             palette: [[Mat4::IDENTITY; PALETTE]; 2],
+            site: Vec3::ZERO,
+            wet: 0,
             look,
             draw,
         }
@@ -453,8 +487,18 @@ impl Fluid {
         if self.run != l.run {
             self.run = l.run;
             self.tick = 0;
+            self.site = l.site;
             let mut cmd = d.create_command_encoder(&Default::default());
-            for b in [&self.b.pos, &self.b.vel, &self.b.density, &self.b.filled] {
+            let [a, b] = &self.b.pools;
+            let b = [
+                &self.b.pos,
+                &self.b.vel,
+                &self.b.density,
+                &self.b.filled,
+                a,
+                b,
+            ];
+            for b in b {
                 cmd.clear_buffer(b, 0, None);
             }
             q.submit([cmd.finish()]);
@@ -516,7 +560,7 @@ impl Fluid {
             sim.look = [self.figure.spacing, n as f32, 85., SOAKS];
             for (i, blob) in sim.lift.iter_mut().enumerate() {
                 let share = [0.36, 0.24, 0.18, 0.13, 0.09][i];
-                let r = (0.8 * share * self.volume() / 4.19).cbrt() * 1.55;
+                let r = (share * self.volume() / 4.19).cbrt();
                 let a = i as f32 * 2.399 + age * 0.09;
                 let far = 0.28 + 0.27 * i as f32;
                 *blob = vec3(
@@ -568,6 +612,8 @@ impl Fluid {
             for (slot, (lo, hi)) in sim.slabs.iter_mut().zip(&l.slabs) {
                 *slot = [lo.extend(0.), hi.extend(0.)];
             }
+            let cell = 0.02_f32;
+            sim.lamp = l.lamp.extend(self.figure.spacing.powi(3) / (cell * cell));
             sim.count = [
                 self.drops,
                 capsules as u32,
@@ -596,9 +642,19 @@ impl Fluid {
                     self.gather[k].run(&mut r, groups);
                 }
                 self.fill.run(&mut r, self.figure.points.div_ceil(64));
+                let soak = &self.soak[self.tick as usize % 2];
+                r.set_pipeline(&soak.pipeline);
+                r.set_bind_group(0, &soak.bind, &[]);
+                r.dispatch_workgroups(PUDDLE / 8, PUDDLE / 8, 1);
             }
             q.submit([cmd.finish()]);
+            self.wet = 1 - self.tick as usize % 2;
         }
+    }
+
+    /// Where to photograph the room from. Level with her heart.
+    pub(super) fn middle(&self) -> Vec3 {
+        self.site + Vec3::Y * 1.3
     }
 
     fn volume(&self) -> f32 {
@@ -630,29 +686,44 @@ impl Fluid {
                     held,
                     self.drops as f32,
                 ],
-                room: Vec4::ZERO,
-                probe: Vec4::ZERO,
             }),
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Draw over the finished room. `around` is the same room in every direction.
     pub(super) fn draw(
         &mut self,
         d: &gpu::Device,
         cmd: &mut gpu::CommandEncoder,
-        hdr: &gpu::TextureView,
-        depth: &gpu::TextureView,
+        p: &pipeline::Pipelines,
+        seen @ (hdr, depth, ..): Seen,
         times: &mut super::gpu_profile::Passes,
     ) {
-        self.draw
-            .paint(d, cmd, hdr, depth, &self.figure, self.drops, times);
+        self.draw.fit(d, p, seen);
+        self.draw.paint(
+            cmd,
+            p,
+            (hdr, depth),
+            (&self.figure, self.drops, self.wet),
+            times,
+        );
     }
 }
 
+/// The finished picture, its depth, the room in every direction and the
+/// reflection in the floor.
+type Seen<'a> = (
+    &'a gpu::TextureView,
+    &'a gpu::TextureView,
+    &'a gpu::TextureView,
+    &'a gpu::TextureView,
+);
+
 struct Screen {
-    source: gpu::TextureView,
+    source: [gpu::TextureView; 3],
+    floor: gpu::BindGroup,
     behind: gpu::BindGroup,
+    blurred: Mips,
     scene: gpu::TextureView,
     scene_z: gpu::TextureView,
     raw: gpu::TextureView,
@@ -672,12 +743,20 @@ struct Screen {
     water: gpu::BindGroup,
 }
 
+enum Blend {
+    None,
+    Add,
+    /// Add the colour to what was there, scaled by alpha.
+    Over,
+}
+
 struct Draw {
     pose: gpu::Buffer,
-    world: gpu::BindGroup,
+    world: [gpu::BindGroup; 2],
     maps: gpu::BindGroupLayout,
     one: gpu::BindGroupLayout,
     room: gpu::BindGroupLayout,
+    ground: gpu::RenderPipeline,
     sampler: gpu::Sampler,
     blank: gpu::TextureView,
     behind: gpu::RenderPipeline,
@@ -731,7 +810,8 @@ impl Draw {
             entry(0, At::VERTEX_FRAGMENT, uniform),
             entry(1, At::VERTEX_FRAGMENT, uniform),
         ];
-        world.extend((2..8).map(|i| entry(i, At::VERTEX, read)));
+        world.extend((2..9).map(|i| entry(i, At::VERTEX, read)));
+        world.push(entry(9, At::FRAGMENT, read));
         let world_layout = layout("Water in the world", &world);
         let maps = layout(
             "Water faces",
@@ -747,6 +827,7 @@ impl Draw {
                     At::FRAGMENT,
                     gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
                 ),
+                entry(7, At::FRAGMENT, texture(true)),
             ],
         );
         let one = layout("Rough water", &[entry(0, At::FRAGMENT, texture(false))]);
@@ -766,20 +847,11 @@ impl Draw {
             ],
         );
         let pose = storage(d, "Drawn pose", Use::STORAGE, (PALETTE * 64) as u64);
-        let entries: Vec<_> = [
-            frame, look, &b.pos, &b.vel, &b.affine, &b.density, &pose, &b.filled,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, buffer)| gpu::BindGroupEntry {
-            binding: i as u32,
-            resource: buffer.as_entire_binding(),
-        })
-        .collect();
-        let world = d.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("Water in the world"),
-            layout: &world_layout,
-            entries: &entries,
+        let world = b.pools.each_ref().map(|pool| {
+            let bound = [
+                frame, look, &b.pos, &b.vel, &b.affine, &b.density, &pose, &b.filled, &b.aims, pool,
+            ];
+            pipeline::group(d, &world_layout, &bound.map(|b| b.as_entire_binding()))
         });
         let person = [Some(gpu::VertexBufferLayout {
             array_stride: size_of::<SkinVertex>() as u64,
@@ -791,7 +863,7 @@ impl Draw {
                      groups: &[Option<&gpu::BindGroupLayout>],
                      targets: &[gpu::TextureFormat],
                      depth: Option<gpu::CompareFunction>,
-                     add: bool| {
+                     blend: Blend| {
             let layout = d.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some(fs),
                 bind_group_layouts: groups,
@@ -807,10 +879,23 @@ impl Draw {
                 .map(|&format| {
                     Some(gpu::ColorTargetState {
                         format,
-                        blend: add.then_some(gpu::BlendState {
-                            color: one,
-                            alpha: one,
-                        }),
+                        blend: match blend {
+                            Blend::None => None,
+                            Blend::Add => Some(gpu::BlendState {
+                                color: one,
+                                alpha: one,
+                            }),
+                            Blend::Over => Some(gpu::BlendState {
+                                color: gpu::BlendComponent {
+                                    dst_factor: gpu::BlendFactor::SrcAlpha,
+                                    ..one
+                                },
+                                alpha: gpu::BlendComponent {
+                                    src_factor: gpu::BlendFactor::Zero,
+                                    ..one
+                                },
+                            }),
+                        },
                         write_mask: gpu::ColorWrites::ALL,
                     })
                 })
@@ -843,6 +928,7 @@ impl Draw {
                 cache: None,
             })
         };
+        use Blend::{Add, None as Opaque};
         use gpu::CompareFunction::{Greater, Less, LessEqual};
         let hdr = pipeline::HDR;
         let w = Some(&world_layout);
@@ -850,6 +936,7 @@ impl Draw {
         let sampler = d.create_sampler(&gpu::SamplerDescriptor {
             mag_filter: gpu::FilterMode::Linear,
             min_filter: gpu::FilterMode::Linear,
+            mipmap_filter: gpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let blank =
@@ -861,7 +948,7 @@ impl Draw {
                 &[w, m, Some(&room)],
                 &[hdr, ZSURFACE],
                 None,
-                false,
+                Opaque,
             ),
             drop: [
                 build(
@@ -870,7 +957,7 @@ impl Draw {
                     &[w, m],
                     &[ZSURFACE, hdr],
                     Some(Less),
-                    false,
+                    Opaque,
                 ),
                 build(
                     "drop",
@@ -878,9 +965,9 @@ impl Draw {
                     &[w, m],
                     &[ZSURFACE],
                     Some(Greater),
-                    false,
+                    Opaque,
                 ),
-                build("drop", "dropBody", &[w, m], &[hdr], None, true),
+                build("drop", "dropBody", &[w, m], &[hdr], None, Add),
             ],
             skin: [
                 build(
@@ -889,7 +976,7 @@ impl Draw {
                     &[w, m],
                     &[ZSURFACE, hdr],
                     Some(Less),
-                    false,
+                    Opaque,
                 ),
                 build(
                     "figure",
@@ -897,7 +984,7 @@ impl Draw {
                     &[w, m],
                     &[ZSURFACE],
                     Some(Greater),
-                    false,
+                    Opaque,
                 ),
             ],
             level: [
@@ -907,7 +994,7 @@ impl Draw {
                     &[w, m, Some(&one)],
                     &[ZSURFACE],
                     None,
-                    false,
+                    Opaque,
                 ),
                 build(
                     "whole",
@@ -915,10 +1002,18 @@ impl Draw {
                     &[w, m, Some(&one)],
                     &[ZSURFACE],
                     None,
-                    false,
+                    Opaque,
                 ),
             ],
-            water: build("whole", "water", &[w, m], &[hdr], Some(LessEqual), false),
+            water: build("whole", "water", &[w, m], &[hdr], Some(LessEqual), Opaque),
+            ground: build(
+                "rug",
+                "ground",
+                &[w, m, Some(&room)],
+                &[hdr],
+                None,
+                Blend::Over,
+            ),
             pose,
             world,
             maps,
@@ -930,8 +1025,14 @@ impl Draw {
         }
     }
 
-    fn fit(&mut self, d: &gpu::Device, hdr: &gpu::TextureView, depth: &gpu::TextureView) {
-        if self.screen.as_ref().is_some_and(|s| s.source == *hdr) {
+    fn fit(
+        &mut self,
+        d: &gpu::Device,
+        p: &pipeline::Pipelines,
+        (hdr, depth, around, polished): Seen,
+    ) {
+        let source = [hdr, around, polished].map(Clone::clone);
+        if self.screen.as_ref().is_some_and(|s| s.source == source) {
             return;
         }
         let size = hdr.texture().size();
@@ -945,7 +1046,18 @@ impl Draw {
             )
             .create_view(&Default::default())
         };
-        let scene = make(1, pipeline::HDR);
+        let whole = d.create_texture(&gpu::TextureDescriptor {
+            label: Some("Room behind the water"),
+            size,
+            dimension: gpu::TextureDimension::D2,
+            mip_level_count: size.max_mips(gpu::TextureDimension::D2).min(6),
+            sample_count: 1,
+            format: pipeline::HDR,
+            usage: Tex::TEXTURE_BINDING | Tex::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let (scene, blurred) = mips(d, p, &whole, &self.sampler);
         let scene_z = make(1, ZSURFACE);
         let raw = make(1, ZSURFACE);
         let skin = make(1, pipeline::HDR);
@@ -965,6 +1077,7 @@ impl Draw {
                     super::TV(far),
                     super::TV(body),
                     super::S(&self.sampler),
+                    super::TV(around),
                 ],
             )
         };
@@ -972,7 +1085,9 @@ impl Draw {
         let blank = &self.blank;
         let one = |v: &_| pipeline::group(d, &self.one, &[super::TV(v)]);
         self.screen = Some(Screen {
-            source: hdr.clone(),
+            source,
+            floor: pipeline::group(d, &self.room, &[super::TV(polished), super::TV(depth)]),
+            blurred,
             behind: pipeline::group(d, &self.room, &[super::TV(hdr), super::TV(depth)]),
             only_z: maps(blank, &scene_z, &none, blank, &none, blank),
             level_input: maps(blank, &none, &none, &skin, &none, blank),
@@ -980,7 +1095,14 @@ impl Draw {
             far_level: [one(&far), one(&far_spare)],
             level_first: one(&raw),
             level: [one(&spare[0]), one(&spare[1])],
-            water: maps(&scene, &scene_z, &spare[1], &skin, &far, &body),
+            water: maps(
+                &whole.create_view(&Default::default()),
+                &scene_z,
+                &spare[1],
+                &skin,
+                &far,
+                &body,
+            ),
             zbuffer: make(1, pipeline::DEPTH),
             far_buffer: make(2, pipeline::DEPTH),
             scene,
@@ -994,18 +1116,14 @@ impl Draw {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn paint(
-        &mut self,
-        d: &gpu::Device,
+        &self,
         cmd: &mut gpu::CommandEncoder,
-        hdr: &gpu::TextureView,
-        depth: &gpu::TextureView,
-        figure: &Figure,
-        drops: u32,
+        p: &pipeline::Pipelines,
+        (hdr, depth): (&gpu::TextureView, &gpu::TextureView),
+        (figure, drops, wet): (&Figure, u32, usize),
         times: &mut super::gpu_profile::Passes,
     ) {
-        self.fit(d, hdr, depth);
         let s = self.screen.as_ref().unwrap();
         // Nothing yet drawn is infinitely far, or for the back infinitely near.
         let to = |view, clear: Option<f64>| {
@@ -1033,6 +1151,20 @@ impl Draw {
                 stencil_ops: None,
             })
         };
+        let world = &self.world[wet];
+        {
+            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("Wet floor"),
+                timestamp_writes: times.render("water_floor"),
+                color_attachments: &[to(hdr, None)],
+                ..Default::default()
+            });
+            r.set_pipeline(&self.ground);
+            r.set_bind_group(0, world, &[]);
+            r.set_bind_group(1, &s.only_z, &[]);
+            r.set_bind_group(2, &s.floor, &[]);
+            r.draw(0..6, 0..1);
+        }
         {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Room behind the water"),
@@ -1041,9 +1173,19 @@ impl Draw {
                 ..Default::default()
             });
             r.set_pipeline(&self.behind);
-            r.set_bind_group(0, &self.world, &[]);
+            r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.level_input, &[]);
             r.set_bind_group(2, &s.behind, &[]);
+            r.draw(0..3, 0..1);
+        }
+        for (view, finer) in &s.blurred {
+            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("Room behind the water"),
+                color_attachments: &[to(view, Some(0.))],
+                ..Default::default()
+            });
+            r.set_pipeline(&p.downsample);
+            r.set_bind_group(0, finer, &[]);
             r.draw(0..3, 0..1);
         }
         for (back, name, colours, buffer, start) in [
@@ -1073,7 +1215,7 @@ impl Draw {
                 ),
                 ..Default::default()
             });
-            r.set_bind_group(0, &self.world, &[]);
+            r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.only_z, &[]);
             r.set_pipeline(&self.skin[back]);
             r.set_vertex_buffer(0, figure.vertices.slice(..));
@@ -1089,7 +1231,7 @@ impl Draw {
                 color_attachments: &[to(&s.body, Some(0.))],
                 ..Default::default()
             });
-            r.set_bind_group(0, &self.world, &[]);
+            r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.only_z, &[]);
             r.set_pipeline(&self.drop[2]);
             r.draw(0..6, 0..drops);
@@ -1109,7 +1251,7 @@ impl Draw {
                 ..Default::default()
             });
             r.set_pipeline(&self.level[way]);
-            r.set_bind_group(0, &self.world, &[]);
+            r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, input, &[]);
             r.set_bind_group(2, from, &[]);
             r.draw(0..3, 0..1);
@@ -1122,7 +1264,7 @@ impl Draw {
             ..Default::default()
         });
         r.set_pipeline(&self.water);
-        r.set_bind_group(0, &self.world, &[]);
+        r.set_bind_group(0, world, &[]);
         r.set_bind_group(1, &s.water, &[]);
         r.draw(0..3, 0..1);
     }

@@ -4,8 +4,6 @@
 struct Look {
     origin:vec4f,   // where the solver's zero lies, drop spacing
     clock:vec4f,    // seconds the picture trails the solver, seconds, share held, drops
-    room:vec4f,     // half extents of the room and its centre height, probe strength
-    probe:vec4f,    // where the surroundings were photographed
 }
 @group(0) @binding(0) var<uniform> f:Frame;
 @group(0) @binding(1) var<uniform> look:Look;
@@ -16,6 +14,10 @@ struct Affine { x:vec4f, y:vec4f, z:vec4f }
 @group(0) @binding(5) var<storage,read> density:array<f32>;
 @group(0) @binding(6) var<storage,read> bones:array<mat4x4f>;
 @group(0) @binding(7) var<storage,read> filled:array<f32>;
+struct Aim { at:vec3f, pull:f32, v:vec3f, hold:f32 }
+@group(0) @binding(8) var<storage,read> aims:array<Aim>;
+
+@group(0) @binding(9) var<storage,read> pool:array<vec4f>;
 
 @group(1) @binding(0) var scene:texture_2d<f32>;
 @group(1) @binding(1) var scene_z:texture_2d<f32>;
@@ -24,6 +26,7 @@ struct Affine { x:vec4f, y:vec4f, z:vec4f }
 @group(1) @binding(4) var far_z:texture_2d<f32>;
 @group(1) @binding(5) var body:texture_2d<f32>;
 @group(1) @binding(6) var smoothly:sampler;
+@group(1) @binding(7) var around:texture_2d<f32>;
 
 const NONE:f32=1000.;
 
@@ -47,6 +50,7 @@ fn onto(p:vec3f)->vec3f {
 // --- what lies behind ----------------------------------------------------
 @group(2) @binding(0) var room_image:texture_2d<f32>;
 @group(2) @binding(1) var room_depth:texture_depth_2d;
+@group(2) @binding(0) var polished:texture_2d<f32>;
 struct Behind { @location(0) light:vec4f, @location(1) z:f32 }
 @fragment fn behind(v:Screen)->Behind {
     let at=vec2i(v.clip.xy);
@@ -54,6 +58,64 @@ struct Behind { @location(0) light:vec4f, @location(1) z:f32 }
     let q=f.inv*vec4f(v.uv*vec2f(2.,-2.)+vec2f(-1.,1.),d,1.);
     let w=(f.vp*vec4f(q.xyz/q.w,1.)).w;
     return Behind(textureLoad(room_image,at,0),w);
+}
+
+// --- the floor -----------------------------------------------------------
+const POOL:i32=512;
+const POOL_CELL:f32=.02;
+// What the water left at a spot on the floor: ripple height, thickness of the
+// film in metres, stain and the share of lamplight held back, both 0 to 1.
+fn wetness(p:vec2f)->vec4f {
+    let g=(p-look.origin.xz)/POOL_CELL+f32(POOL/2)-.5;
+    let b=vec2i(floor(g)); let r=g-vec2f(b);
+    if any(b<vec2i(0)) || any(b>=vec2i(POOL-1)) {return vec4f(0.);}
+    var sum=vec4f(0.);
+    for(var k=0;k<4;k++) {
+        let o=vec2i(k&1,k>>1u);
+        let c=pool[b.x+o.x+(b.y+o.y)*POOL];
+        sum+=vec4f(c.x,c.z,floor(c.w)*.001,fract(c.w))*mix(1.-r.x,r.x,f32(o.x))*mix(1.-r.y,r.y,f32(o.y));
+    }
+    return sum;
+}
+// The bright net that a moving surface draws on the floor beneath it.
+fn net(p:vec2f,t:f32)->f32 {
+    let q=p*9.+vec2f(sin(p.y*13.+t*1.7),cos(p.x*11.-t*1.4))*.55;
+    let a=abs(sin(q.x+1.3*sin(q.y*.8+t*1.1)));
+    let b=abs(sin(q.y*1.1+1.2*sin(q.x*.9-t*1.3)));
+    let c=abs(sin((q.x+q.y)*.8+1.1*sin(q.x*.7-q.y*.6+t)));
+    let line=1.-min(a,min(b,c));
+    return pow(line,14.);
+}
+@vertex fn rug(@builtin(vertex_index) i:u32)->Screen {
+    let q=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),vec2f(-1.,1.),vec2f(1.,-1.),vec2f(1.,1.))[i];
+    let half=f32(POOL)*POOL_CELL*.5;
+    return Screen(f.vp*vec4f(look.origin.xyz+vec3f(q.x*half,.012,q.y*half),1.),q);
+}
+@fragment fn ground(v:Screen)->@location(0) vec4f {
+    let uv=v.clip.xy/f.screen.xy;
+    let d=textureLoad(room_depth,vec2i(v.clip.xy),0);
+    let h=f.inv*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),d,1.);
+    let p=h.xyz/h.w;
+    // Only the floor itself. Shoes and hems stand on it.
+    if abs(p.y-look.origin.y-.006)>.022 {discard;}
+    let here=wetness(p.xz);
+    if here.y+here.z+here.w<.004 {discard;}
+    let e=.016;
+    let dx=wetness(p.xz+vec2f(e,0.))-wetness(p.xz-vec2f(e,0.));
+    let dz=wetness(p.xz+vec2f(0.,e))-wetness(p.xz-vec2f(0.,e));
+    // Ripples tilt it, and so does the swollen rim of the film.
+    let film=smoothstep(.00012,.0011,here.y);
+    let slope=(vec2f(dx.x,dz.x)+min(vec2f(.004),abs(vec2f(dx.y,dz.y)))*sign(vec2f(dx.y,dz.y))*1.6)/(2.*e);
+    let n=normalize(vec3f(-slope.x,1.,-slope.y));
+    let i=normalize(p-f.eye_time.xyz);
+    let facing=saturate(-dot(n,i));
+    let mirror=film*(.02+.98*pow(1.-facing,5.));
+    let to=onto(p+vec3f(n.x,0.,n.z)*1.6).xy-onto(p).xy;
+    let above=textureSampleLevel(polished,smoothly,uv+to,0.).rgb;
+    let glint=lamplight(above)+strips(reflect(i,n),.05)*3.;
+    let light=net(p.xz,f.eye_time.w)*smoothstep(.10,.75,here.w)*.95;
+    let dark=(1.-.46*here.z*(1.-.25*film))*(1.-.50*here.w)*(1.-mirror);
+    return vec4f(glint*mirror,dark*(1.+light));
 }
 
 // --- drops ---------------------------------------------------------------
@@ -73,6 +135,9 @@ struct Drop {
     let a=affine[i];
     let centre=p.xyz+look.origin.xyz-v.xyz*look.clock.x;
     let full=density[i];
+    // Deep in her body a drop can be neither seen nor missed.
+    if look.clock.z>0. && full>.62 && aims[i].hold>.99 && aims[i].pull>12.
+        && distance(p.xyz,aims[i].at)<1.6*look.origin.w {return out;}
     let alone=1.-smoothstep(.16,.42,full);
     let n=vec3f(a.x.w,a.y.w,a.z.w);
     let edge=length(n);
@@ -81,7 +146,9 @@ struct Drop {
     // A sheet flattens its drops against the surface. A loose drop is drawn
     // out along its path by the shutter.
     let sheet=smoothstep(.10,.32,edge)*(1.-alone);
-    var r=look.origin.w*size*mix(1.12,.50+.42*fract(f32(i)*.618034),alone);
+    // Once it lies still a drop belongs to the film that `ground` draws.
+    let sunk=(1.-smoothstep(.6,2.2,(p.y)/look.origin.w))*(1.-smoothstep(.25,1.1,fast))*smoothstep(.0,.5,1.-look.clock.z);
+    var r=look.origin.w*size*(1.-.85*sunk)*mix(1.12,.50+.42*fract(f32(i)*.618034),alone);
     var axis=vec3f(0.,1.,0.); var stretch=1.;
     if alone>.5 {
         if fast>.05 {axis=v.xyz/fast;}
@@ -164,7 +231,8 @@ fn wash(q:vec3f,t:f32)->vec3f {
     let a=q.y*62.+t*8.1+2.2*sin(q.x*23.+t*1.3)+1.7*sin(q.z*29.-t*.9);
     let b=q.y*31.+t*5.2+2.9*sin(q.z*15.+q.x*11.+t*.7);
     let c=(q.x+q.z*.7)*88.+3.*sin(q.y*21.+t*4.4);
-    return vec3f(sin(a),sin(b),sin(c));
+    // Her face stays calm enough to be known.
+    return vec3f(sin(a),sin(b),sin(c))*(1.-.80*smoothstep(1.36,1.50,q.y));
 }
 @vertex fn figure(@builtin(vertex_index) id:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
     @location(3) weight:vec4f,@location(4) ids:vec4u)->Skin {
@@ -172,13 +240,22 @@ fn wash(q:vec3f,t:f32)->vec3f {
     let full=filled[id];
     let n=normalize((m*vec4f(normal,0.)).xyz);
     let w=wash(pos,look.clock.y);
-    let swell=.0030*w.y+.0010*w.x;
+    let loose=(1.-smoothstep(.35,1.05,pos.y));
+    let swell=.0030*w.y+.0010*w.x+loose*(.0065*w.y-.011*lace(pos,look.clock.y));
     let p=(m*vec4f(pos,1.)).xyz+n*(.004+swell-.034*(1.-full)*(1.-full));
     return Skin(f.vp*vec4f(p,1.),p,n,full,pos);
 }
+// The gown is a falling sheet. It thins, tears and heals as it runs down.
+fn lace(q:vec3f,t:f32)->f32 {
+    let a=sin(q.x*17.+1.9*sin(q.y*6.3+t*1.3))*sin(q.z*15.+1.6*sin(q.y*5.1-t*.9)+q.y*3.);
+    let b=sin(q.y*11.+t*5.4+3.2*sin(q.x*7.+q.z*8.));
+    let c=sin(q.x*41.-q.z*37.+2.2*sin(q.y*13.+t*3.7));
+    return (a+.55*b+.35*c)/1.9*(1.-smoothstep(.30,1.02,q.y));
+}
+const RIP:f32=.47;
 fn torn(v:Skin)->bool {
     let w=wash(v.rest*1.7,look.clock.y*.6);
-    return v.full<.42+.10*w.x*w.z;
+    return v.full<.42+.10*w.x*w.z || lace(v.rest,look.clock.y)>RIP;
 }
 @fragment fn figureFront(v:Skin,@builtin(front_facing) face:bool)->Face {
     if torn(v) {discard;}
@@ -190,7 +267,14 @@ fn torn(v:Skin)->bool {
     let amp=vec3f(.00100,.0022,.00042)/e;
     let g=vec3f(dot(dx,amp),dot(dy,amp),dot(dz,amp));
     var n=normalize(v.n);
-    n=normalize(n-(g-n*dot(g,n))*.9);
+    // Surface tension draws the edge of a tear up into a round bead.
+    let rip=lace(v.rest,look.clock.y);
+    let k=.004;
+    let edge=vec3f(lace(v.rest+vec3f(k,0.,0.),look.clock.y),lace(v.rest+vec3f(0.,k,0.),look.clock.y),
+        lace(v.rest+vec3f(0.,0.,k),look.clock.y))-rip;
+    let bead=smoothstep(RIP-.13,RIP,rip);
+    let tilt=g*.9-edge/k*(.011*(1.-smoothstep(.35,1.05,v.rest.y))+.0035)+edge/max(length(edge),1e-6)*bead*1.5;
+    n=normalize(n-(tilt-n*dot(tilt,n)));
     let to=normalize(f.eye_time.xyz-v.world);
     if dot(n,to)<0. {n=normalize(n-1.02*dot(n,to)*to);}
     let z=depth_of(v.world);
@@ -212,7 +296,9 @@ fn level(at:vec2i,step:vec2i)->f32 {
     if z>=NONE {return z;}
     let own=textureLoad(skin_n,at,0).w;
     let gap=look.origin.w;
-    let px=gap*mix(2.6,.55,own)*f32(textureDimensions(rough).y)*f.screen.z*.5/abs(z);
+    // Only the gist of the far side comes through.
+    let far=select(1.,1.9,z<0.);
+    let px=gap*far*mix(2.6,.55,own)*f32(textureDimensions(rough).y)*f.screen.z*.5/abs(z);
     let reach=min(px,42.);
     if reach<1. {return z;}
     let taps=i32(min(ceil(reach),9.));
@@ -265,32 +351,55 @@ fn far_point(uv:vec2f)->vec4f {
     let z=sum/all;
     return vec4f(f.eye_time.xyz+ray(uv)*z,z);
 }
-// Light arriving from a direction. Prefer the picture itself, then the room.
-fn arriving(p:vec3f,d:vec3f)->vec3f {
-    let e=f.eye_time.xyz;
-    var best=vec3f(.02,.012,.016);
-    let ahead=dot(d,normalize(ray(vec2f(.5))));
-    var t=.25;
-    var last=0.;
-    for(var i=0;i<10;i++) {
+// Follow a ray through the picture until something stands in its way. The
+// picture knows nothing beyond its edges or behind what it shows.
+struct Met { t:f32, sure:f32 }
+fn march(p:vec3f,d:vec3f)->Met {
+    var t=.10;
+    for(var i=0;i<12;i++) {
         let q=onto(p+d*t);
-        if q.z<.1 || any(q.xy<vec2f(.002)) || any(q.xy>vec2f(.998)) {break;}
-        let z=textureLoad(scene_z,vec2i(q.xy*f.screen.xy),0).r;
-        best=textureSampleLevel(scene,smoothly,q.xy,0.).rgb;
-        if z<q.z {break;}
-        last=t;
-        t+=max(.25,(z-q.z)*.8);
+        if q.z<.1 || any(abs(q.xy-.5)>vec2f(.5)) {return Met(t,0.);}
+        let over=q.z-textureLoad(scene_z,vec2i(q.xy*f.screen.xy),0).r;
+        let stride=clamp(-over*.85,.10,2.6);
+        if over>0. {
+            let rim=min(q.xy,1.-q.xy);
+            return Met(t,smoothstep(0.,.07,min(rim.x,rim.y))*(1.-smoothstep(.5,1.6,over)));
+        }
+        t+=stride;
     }
-    return best;
+    let q=onto(p+d*300.);
+    let rim=min(q.xy,1.-q.xy);
+    return Met(300.,select(0.,smoothstep(0.,.07,min(rim.x,rim.y)),q.z>.1));
+}
+// The whole room in every direction, see probe.wgsl.
+fn surroundings(d:vec3f,level:f32)->vec3f {
+    let q=d/(abs(d.x)+abs(d.y)+abs(d.z));
+    var e=q.xz;
+    if q.y<0. {e=(1.-abs(e.yx))*select(vec2f(-1.),vec2f(1.),e>=vec2f(0.));}
+    return textureSampleLevel(around,smoothly,e*.5+.5,level).rgb;
+}
+// Lamps are painted at the brightness of the film. A mirror that returns one
+// part in fifty needs them as bright as they were.
+fn lamplight(c:vec3f)->vec3f {
+    let over=max(0.,max(c.r,max(c.g,c.b))-.55);
+    return c*(1.+22.*over*over);
+}
+// The tall window and the warm return that every polished thing here shows,
+// see `designed` in light.wgsl. Spread them over the width of the pixel.
+fn strips(r:vec3f,spread:f32)->vec3f {
+    let across=r.x*.90+r.z*.436;
+    let a=.030+spread; let b=.022+spread;
+    let sky=exp(-pow(abs(across+.47)/a,2.))*smoothstep(-.35,.1,r.y)*(1.-smoothstep(.62,.80,r.y))*(.030/a);
+    let side=exp(-pow(abs(across-.65)/b,2.))*(1.-smoothstep(.30,.62,abs(r.y-.10)))*(.022/b);
+    return (vec3f(.62,.82,1.22)*sky+vec3f(1.40,.80,.42)*side)*f.weather.x;
 }
 struct Water { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
 @fragment fn water(v:Screen)->Water {
     let at=vec2i(v.clip.xy);
     let z=textureLoad(near_z,at,0).r;
     let wall=textureLoad(scene_z,at,0).r;
-    if z>=NONE || z>=wall {discard;}
     let eye=f.eye_time.xyz;
-    let p=eye+ray(v.uv)*z;
+    let p=eye+ray(v.uv)*min(z,NONE);
     let i=normalize(p-eye);
     let own=textureLoad(skin_n,at,0);
     var n=near_normal(at,z,p);
@@ -298,33 +407,68 @@ struct Water { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
     if dot(n,i)>0. {n=normalize(n-1.02*dot(n,i)*i);}
     let bulk=textureSampleLevel(body,smoothly,v.uv,0.);
     let back=far_point(v.uv);
-    let depth=clamp(min(bulk.r,max(0.,back.w-z)),.002,.5);
+    let across=max(0.,back.w-z);
+    let depth=clamp(select(min(bulk.r,across),across,own.w>.5 && look.clock.z>0.),.002,.5);
 
+    // In through the near face.
     let cosine=saturate(-dot(n,i));
     let fresnel=.02+.98*pow(1.-cosine,5.);
-    var seen=vec3f(0.);
-    let bend=vec3f(1.322,1.333,1.347);
-    for(var c=0;c<3;c++) {
-        let t=refract(i,n,1./bend[c]);
-        let q=p+t*depth;
-        let uv=onto(q).xy;
-        let e=1.5/f.screen.xy*2.;
-        let b=far_point(uv);
-        let bx=far_point(uv+vec2f(e.x,0.)).xyz-far_point(uv-vec2f(e.x,0.)).xyz;
-        let by=far_point(uv+vec2f(0.,e.y)).xyz-far_point(uv-vec2f(0.,e.y)).xyz;
-        var m=normalize(cross(by,bx)+vec3f(1e-7));
-        if dot(m,t)>0. {m=-m;}
-        if length(bx)>.25 || length(by)>.25 || b.w>=NONE*.5 {m=-t;}
-        var o=refract(t,m,bend[c]);
-        if dot(o,o)<.5 {o=reflect(t,m);}
-        seen[c]=arriving(q,o)[c];
-    }
-    let clear=exp(-vec3f(2.6,.75,.55)*depth);
-    let wine=exp(-vec3f(1.5,30.,24.)*bulk.g);
+    let within=refract(i,n,1./1.333);
+    let q=p+within*depth;
+    // Out through the far one, which bends violet more than red.
+    let uv=onto(q).xy;
+    let e=3./f.screen.xy;
+    let b=far_point(uv);
+    let bx=far_point(uv+vec2f(e.x,0.)).xyz-far_point(uv-vec2f(e.x,0.)).xyz;
+    let by=far_point(uv+vec2f(0.,e.y)).xyz-far_point(uv-vec2f(0.,e.y)).xyz;
+    var m=normalize(cross(by,bx)+vec3f(1e-7));
+    if dot(m,within)>0. {m=-m;}
+    if length(bx)>.25 || length(by)>.25 || b.w>=NONE*.5 {m=-within;}
+    // A real back is smoother than its drops. Take the edge off its slope.
+    m=normalize(mix(m,-within,.38));
+    var out=refract(within,m,1.333);
+    let trapped=dot(out,out)<.5;
+    if trapped {out=reflect(within,m);}
+    let split=select(out-within,vec3f(0.),trapped)*.010;
     let r=reflect(i,n);
-    let mirror=arriving(p,r);
-    var light=mix(seen*clear*wine,mirror,fresnel);
-    let foam=saturate(bulk.b*30.);
-    light=mix(light,vec3f(.55,.5,.5),foam*.5);
+
+    let met=march(q,out);
+    let mirrored=march(p,r);
+    let seen=onto(q+out*met.t).xy;
+    let glance=onto(p+r*mirrored.t).xy;
+    // A steep lens squeezes many pixels of the room into one of its own.
+    let wide=max(length(dpdx(seen)*f.screen.xy),length(dpdy(seen)*f.screen.xy));
+    let wider=max(length(dpdx(glance)*f.screen.xy),length(dpdy(glance)*f.screen.xy));
+    let turn=max(length(dpdx(out)),length(dpdy(out)));
+    let turned=max(length(dpdx(r)),length(dpdy(r)));
+    if z>=NONE || z>=wall {discard;}
+
+    var through=vec3f(0.);
+    let lod=clamp(log2(max(1.,wide)),0.,5.);
+    for(var c=0;c<3;c++) {
+        let o=q+(out+split*f32(c-1))*met.t;
+        through[c]=textureSampleLevel(scene,smoothly,onto(o).xy,lod)[c];
+    }
+    through=mix(surroundings(out,clamp(log2(turn*150.),0.,5.)),through,met.sure);
+    let mirror=mix(surroundings(r,clamp(log2(turned*150.),0.,5.)),
+        textureSampleLevel(scene,smoothly,glance,clamp(log2(max(1.,wider)),0.,5.)).rgb,mirrored.sure);
+    let polish=lamplight(mirror)+strips(r,turned)*19.;
+
+    let clear=exp(-vec3f(4.0,1.15,.95)*depth);
+    let wine=exp(-vec3f(1.5,30.,24.)*bulk.g);
+    // A trace of the room scattered back by a thick body of it.
+    let milk=surroundings(n,6.)*vec3f(.05,.13,.15)*(1.-exp(-7.*depth));
+    var light=mix(through*clear*wine+milk,polish,fresnel);
+    // Air beaten into it. White only where the water is breaking up.
+    let grain=.5+.5*sin(p.x*410.+3.*sin(p.y*230.))*sin(p.z*390.+3.*sin(p.y*270.));
+    let foam=smoothstep(.25,1.,saturate(bulk.b*22.)*(.55+.75*grain));
+    light=mix(light,surroundings(vec3f(0.,1.,0.),6.)*1.6+surroundings(n,5.)*1.2+.035,foam*.62);
+    // Ease the outline into the room behind it.
+    var inside=0.;
+    for(var k=0;k<4;k++) {
+        let o=array<vec2i,4>(vec2i(1,0),vec2i(-1,0),vec2i(0,1),vec2i(0,-1))[k];
+        inside+=step(load_near(at+o),min(wall,NONE-1.))*.25;
+    }
+    light=mix(textureLoad(scene,at,0).rgb,light,smoothstep(0.,.9,inside));
     return Water(vec4f(light,1.),depth_of(p).x);
 }

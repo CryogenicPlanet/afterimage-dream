@@ -68,6 +68,8 @@ pub struct Liquid {
     pub site: Vec3,
     pub springs: Vec<Vec4>,
     pub slabs: Vec<(Vec3, Vec3)>,
+    /// The lamp that throws its shadow, from the same spot.
+    pub lamp: Vec3,
     pub beats: VecDeque<Beat>,
     form: Form,
     since: f32,
@@ -217,6 +219,20 @@ impl Game {
         springs
     }
 
+    fn water_lamp(&self, site: Vec3) -> Vec3 {
+        self.hotel
+            .room
+            .opaque
+            .iter()
+            .chain(&self.hotel.room.alpha)
+            .filter(|(key, _)| matches!(key, Shape::Recipe("chandelier", ..)))
+            .flat_map(|(_, rows)| rows)
+            .map(|row| row.transform.w_axis.truncate() + Vec3::Y * 0.7 - site)
+            .filter(|p| p.y > 2.6 && p.xz().length() < 6.)
+            .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+            .unwrap_or(vec3(0.6, 4.2, -0.9))
+    }
+
     fn water_slabs(&self, site: Vec3) -> Vec<(Vec3, Vec3)> {
         let mut near: Vec<_> = self
             .hotel
@@ -267,6 +283,7 @@ impl Game {
                 site,
                 springs: self.water_springs(p),
                 slabs: self.water_slabs(site),
+                lamp: self.water_lamp(site),
                 beats: VecDeque::new(),
                 form: wish,
                 since: 0.,

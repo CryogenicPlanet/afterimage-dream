@@ -12,6 +12,7 @@ struct Sim {
     look:vec4f,      // particle spacing, substep count, spring ceiling, rest seconds
     lift:array<vec4f,5>,     // floating bodies: centre, radius
     source:array<vec4f,6>,   // springs: centre, radius
+    lamp:vec4f,      // where the light comes from, metres of water per drop on one floor cell
     count:vec4u,     // particles, capsules, slabs, springs
     capsules:array<Capsule,16>,
     slabs:array<Slab,32>,
@@ -35,7 +36,13 @@ struct Plan { x:atomic<u32>, y:u32, z:u32, n:atomic<u32> }
 @group(0) @binding(8) var<storage,read_write> blocks:array<u32>;
 @group(0) @binding(9) var<storage,read_write> plan:Plan;
 @group(0) @binding(10) var<storage,read_write> cells:array<atomic<i32>>;
+// On the floor below: drops that lie there in the low half, drops that stand in
+// the light in the high half.
 @group(0) @binding(11) var<storage,read_write> puddle:array<atomic<u32>>;
+// Ripple height and speed, thickness of the film, then the stain it leaves in
+// thousandths plus the share of light held back.
+@group(0) @binding(16) var<storage,read_write> pool:array<vec4f>;
+@group(0) @binding(36) var<storage,read> pool_in:array<vec4f>;
 @group(0) @binding(12) var<storage,read_write> filled:array<f32>;
 @group(0) @binding(15) var<storage,read_write> density:array<f32>; // over rest
 @group(0) @binding(13) var<uniform> sub:vec4f;    // index and share of the tick left
@@ -51,8 +58,8 @@ struct Plan { x:atomic<u32>, y:u32, z:u32, n:atomic<u32> }
 
 const BLOCKS:u32=12288u;
 const FIXED:f32=262144.;
-const PUDDLE:f32=512.;
-const PUDDLE_SPAN:f32=12.8;
+const PUDDLE:i32=512;
+const PUDDLE_CELL:f32=.02;
 
 fn hash(n:u32)->f32 {
     var x=n*747796405u+2891336453u;
@@ -153,7 +160,7 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
     var a=Aim(p.xyz,0.,vec3f(0.),0.);
 
     // Everything rises once. The lowest part of her fills first.
-    let k=min(i%max(1u,s.count.w),s.count.w-1u);
+    let k=min(u32(hash(i*3u+90001u)*f32(s.count.w)),s.count.w-1u);
     let origin=s.source[k];
     let birth=t.rank*2.5+.35*seed;
     let span=.95+.16*length(origin.xz);
@@ -169,25 +176,44 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
     // Wine is soon lost in that much water.
     v.w=max(0.,v.w-s.step.w*.20);
 
-    if form==FIGURE {
-        let now=skinned(t,1u);
-        let was=skinned(t,0u);
+    if form!=LOOSE {
+        // Where it belongs, how that place moves and the way in from outside.
+        var home:vec3f; var drift:vec3f; var gate:vec3f;
+        if form==FIGURE {
+            let now=skinned(t,1u);
+            // Slow swells run down the body and never quite repeat.
+            let swell=sin(t.rest.y*31.+age*7.3+4.*t.rest.x+3.*sin(t.rest.z*17.+age*1.9));
+            home=now+turned(t,unfold(t.normal))*(.0035*swell*(1.-saturate(t.depth*30.)));
+            drift=(now-skinned(t,0u))/s.step.w;
+            gate=t.rest;
+        } else {
+            // Weightless bodies that never stop ringing from having been
+            // poured. A few beads keep circling each of them.
+            let part=f32(i)/f32(s.count.x);
+            let which=u32(step(.36,part)+step(.60,part)+step(.78,part)+step(.91,part));
+            let c=s.lift[which];
+            let d=p.xyz-c.xyz;
+            let o=select(vec3f(0.,1.,0.),normalize(d),dot(d,d)>1e-6);
+            let beat=f32(which)*1.7;
+            let ring=1.+.17*cos(age*2.3+beat)*(1.5*o.y*o.y-.5)+.13*sin(age*3.1+beat)*o.x*o.z*2.
+                +.05*sin(age*4.7+beat+7.*o.y+5.*o.x);
+            let far=select(pow(seed2,1./3.),1.45+1.1*seed2,seed>.982);
+            home=c.xyz+o*(c.w*ring*far);
+            drift=vec3f(-o.z,0.,o.x)*(.10+.25*step(.982,seed));
+            gate=c.xyz;
+        }
         let u=up/span;
-        let n=turned(t,unfold(t.normal));
-        // Slow swells run down the body and never quite repeat.
-        let swell=sin(t.rest.y*31.+age*7.3+4.*t.rest.x+3.*sin(t.rest.z*17.+age*1.9));
-        let body=now+n*(.0035*swell*(1.-saturate(t.depth*30.)));
         if u<1. && up>=0. {
             let q=6.2831853*(seed2+2.2*u);
             let w=(.018+.045*sqrt(seed3))*(1.-.45*smoothstep(.5,1.,u));
-            let c=ribbon(origin,k,t.rest,u);
-            let ahead=ribbon(origin,k,t.rest,u+.02);
+            let c=ribbon(origin,k,gate,u);
+            let ahead=ribbon(origin,k,gate,u+.02);
             let axis=normalize(ahead-c+vec3f(0.,1e-5,0.));
             let e=normalize(cross(axis,vec3f(.31,.02,.95)));
             let g=cross(axis,e);
             let o=(e*cos(q)+g*sin(q))*w;
             let arrive=smoothstep(.78,1.,u);
-            a.at=mix(c+o,body,arrive);
+            a.at=mix(c+o,home,arrive);
             a.v=(ahead-c)/(.02*span);
             a.pull=mix(9.,14.,arrive);
             a.hold=1.;
@@ -196,43 +222,68 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             // the hem first, and climbs through her own skirts.
             let late=since-t.rank*1.5*step(1.,age-since)-.25*seed;
             let called=smoothstep(0.,.9,late);
-            a.at=body;
-            a.v=(now-was)/s.step.w;
-            a.pull=mix(0.,16.,called);
+            a.at=home;
+            a.v=drift;
+            a.pull=called*select(3.2,16.,form==FIGURE);
             a.hold=called;
+            // Hair and hem are the loosest of her. They follow a little late.
+            let trail=select(0.,1.,form==FIGURE)*max((1.-smoothstep(.1,.75,t.rest.y)),step(1.5,t.rest.y)*step(t.depth,.0239));
+            a.v*=1.-.30*trail;
+            a.pull*=1.-.35*trail;
             // Fingers, elbows and chin let go of a drop now and then. It is
             // caught again before it is lost.
             let j=unpack4xU8(t.joints).x;
             let tips=(j>=8u && j<=14u) || (j>=18u && j<=24u);
-            let loose=select(.018,.16,tips);
-            if late>1.6 && seed<loose {
+            let loose=select(.030,.16,tips)+.10*(1.-smoothstep(.05,.30,t.rest.y));
+            if form==FIGURE && late>1.6 && seed<loose {
                 let beat=fract(age/(2.1+2.4*seed3)+seed2);
                 if beat<.24 {a.pull=0.;a.hold=0.;}
                 else if beat<.5 {a.pull=mix(2.,16.,(beat-.24)/.26);}
             }
         }
-    } else if form==LIFTED {
-        // Weightless. Each body draws in what has strayed outside its own
-        // volume and otherwise leaves the water to its surface tension.
-        let c=s.lift[i%5u];
-        let d=p.xyz-c.xyz;
-        let r=length(d);
-        let rise=smoothstep(0.,1.1,min(since,up)-.6*seed);
-        a.at=c.xyz+d*min(1.,c.w/max(r,.001));
-        a.pull=2.6*rise;
-        a.hold=mix(.55,1.,rise)*step(.0001,rise);
-        a.v=vec3f(-d.z,0.,d.x)*.22*rise;
     } else {
         // Puddles soak away and dry, the thinnest film first.
         let dry=s.look.w+13.*seed;
         if since>dry {p.w=max(0.,p.w-s.step.w*.5);}
         if p.w<=0. {v.w=-1.;}
     }
-    let cell=vec2i(floor((p.xz/PUDDLE_SPAN+.5)*PUDDLE));
-    if p.y<1.1*s.step.y && all(cell>=vec2i(1)) && all(cell<vec2i(i32(PUDDLE)-1)) {
-        atomicAdd(&puddle[u32(cell.x)+u32(cell.y)*u32(PUDDLE)],u32(256.*p.w));
+    if p.y<1.1*s.step.y {drip(p.xz,u32(64.*p.w));}
+    if p.y>.04 && p.y<s.lamp.y-.3 {
+        drip(p.xz+(p.xz-s.lamp.xz)*p.y/(s.lamp.y-p.y),8u<<16u);
     }
     pos[i]=p; vel[i]=v; aims[i]=a;
+}
+
+fn drip(at:vec2f,share:u32) {
+    let cell=vec2i(floor(at/PUDDLE_CELL))+PUDDLE/2;
+    if any(cell<vec2i(1)) || any(cell>=vec2i(PUDDLE-1)) {return;}
+    atomicAdd(&puddle[cell.x+cell.y*PUDDLE],share);
+}
+// The floor remembers. Drops merge into a film that carries ripples, thins,
+// and leaves the stone and the wool dark for a while.
+@compute @workgroup_size(8,8) fn soak(@builtin(global_invocation_id) id:vec3u) {
+    let c=vec2i(id.xy);
+    let at=c.x+c.y*PUDDLE;
+    let got=atomicExchange(&puddle[at],0u);
+    if any(c<vec2i(1)) || any(c>=vec2i(PUDDLE-1)) {return;}
+    let own=pool_in[at];
+    let l=pool_in[at-1]; let r=pool_in[at+1]; let u=pool_in[at-PUDDLE]; let d=pool_in[at+PUDDLE];
+    let near=(l+r+u+d)*.25;
+    let dt=s.step.w;
+    let fallen=f32(got&0xffffu)/64.*s.lamp.w;
+    var film=mix(own.z,near.z,.16);
+    let more=min(fallen,.012)-film;
+    film+=more*select(0.,min(1.,14.*dt),more>0.);
+    film=max(0.,film-film*dt*.11-.00002*dt);
+    // A quick falling drop starts a ring. The rim of the film sends it back.
+    var v=own.y+dt*(.10/(PUDDLE_CELL*PUDDLE_CELL)*4.*(near.x-own.x)-1.9*own.y)+clamp(more,-.004,.004)*1.1*step(.0001,fallen);
+    var h=(own.x+v*dt)*smoothstep(.00004,.00030,film);
+    if film<.00004 {v=0.;}
+    let old=floor(own.w); let around=(floor(l.w)+floor(r.w)+floor(u.w)+floor(d.w))*.25;
+    let stain=clamp(max(mix(old,around,.02)-1000.*dt/75.,1000.*smoothstep(.00003,.0003,film)),0.,1000.);
+    let held=1.-exp(-f32(got>>16u)*.0052);
+    let shade=mix(mix(fract(own.w),fract(near.w),.55),held,.34);
+    pool[at]=vec4f(clamp(h,-.02,.02),clamp(v,-1.,1.),film,floor(stain)+min(shade,.99));
 }
 
 // How much water has gathered around each point of her surface.
@@ -420,6 +471,12 @@ fn cell(st:ptr<function,Stencil>,n:vec3i)->u32 {
         v+=dv;
     }
     v.y-=s.form.w*(1.-a.hold)*dt;
+    if p.y<1.3*dx && a.hold<.5 {
+        // Stone and wool grip the lowest layer, some of it for good.
+        let grip=hash(i*7u+3u);
+        let slow=exp(-dt*mix(.7,17.,grip*grip));
+        v=vec3f(v.x*slow,v.y,v.z*slow);
+    }
     p=vec4f(p.xyz+v*dt,p.w);
     let floor_y=.18*dx;
     if p.y<floor_y {p.y=floor_y;v.y=max(0.,v.y);}

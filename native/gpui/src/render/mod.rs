@@ -5,6 +5,7 @@ mod crevice;
 mod diffraction;
 mod faces;
 mod fluid;
+mod probe;
 mod gpu_profile;
 mod horizon;
 mod pipeline;
@@ -1594,6 +1595,7 @@ pub struct Renderer {
     live: bool,
     water: Option<fluid::Fluid>,
     water_supported: bool,
+    probe: Option<probe::Probe>,
     costumes: std::path::PathBuf,
     basin: gpu::Texture,
     fields: volume::Fields,
@@ -1884,6 +1886,7 @@ impl Renderer {
             aperture_subframe: false,
             live: false,
             water: None,
+            probe: None,
             water_supported,
             costumes: res.wardrobe.clone(),
             basin,
@@ -1954,6 +1957,8 @@ impl Renderer {
         }
     }
     fn rebuild_shadows(&mut self) {
+        // It holds on to the old shadow maps.
+        self.probe = None;
         let ultra = self.is_ultra();
         let atlas = practicals::Atlas::new(self.shadows);
         let valley = atlas.valley();
@@ -2166,6 +2171,7 @@ impl Renderer {
     fn prepare_water(&mut self, v: &View) -> Result<()> {
         let Some((l, fraction)) = v.liquid.as_ref().filter(|_| self.water_supported) else {
             self.water = None;
+            self.probe = None;
             return Ok(());
         };
         let tier = usize::from(self.reflections.max(self.shadows).min(3));
@@ -2187,6 +2193,19 @@ impl Renderer {
         let water = self.water.as_mut().unwrap();
         water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
         water.focus(&self.queue, l, *fraction);
+        if self.probe.is_none() {
+            self.probe = Some(probe::Probe::new(
+                &self.device,
+                &self.pipelines,
+                &self.lighting,
+                &self.skin,
+                [
+                    (&self.light_depth, &self.lighting.basin),
+                    (&self.valley_depth, &self.spectrum.view),
+                ],
+                self.is_ultra(),
+            ));
+        }
         Ok(())
     }
 
@@ -3141,8 +3160,51 @@ impl Renderer {
                 }
             }
         }
-        if let Some(water) = &mut self.water {
-            water.draw(d, &mut cmd, &t.hdr, &t.depth, &mut times);
+        if let (Some(water), Some(probe)) = (&mut self.water, &mut self.probe) {
+            let lit = usize::from(lights[0].center.w > 0. || flags.spots[0].lit());
+            let due = probe.due(q, &views[STAGE], water.middle(), self.live);
+            for (face, view) in &due {
+                let frustum = venue::Frustum::new(view, None);
+                let mut r = probe.expose(&mut cmd, *face, &mut times);
+                r.set_bind_group(0, &probe.common[*face], &[]);
+                r.set_bind_group(1, &t.blank, &[]);
+                let p = &self.pipelines;
+                for batch in [&self.room, &self.foreground] {
+                    let pipes = [&p.opaque, &p.covered, &p.core_covered, &p.core_wall];
+                    batch.colour_opaque(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                }
+                r.set_pipeline(horizon_pipeline);
+                r.set_bind_group(0, &probe.valley[*face], &[]);
+                self.horizon.draw(&mut r, &frustum);
+                r.set_bind_group(0, &probe.common[*face], &[]);
+                r.set_pipeline(&p.skin[lit]);
+                for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
+                    let model = &self.cast[model_id(id)];
+                    r.set_vertex_buffer(0, model.vertices.slice(..));
+                    r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
+                    for (range, materials, _) in &model.parts {
+                        r.set_bind_group(1, materials, &[]);
+                        r.draw_indexed(range.clone(), 0, id as u32..id as u32 + 1);
+                    }
+                }
+                r.set_pipeline(&p.sky);
+                r.set_bind_group(1, &t.blank, &[]);
+                r.draw(0..3, 0..1);
+                for batch in [&self.room, &self.foreground] {
+                    let pipes = [&p.alpha, &p.core_alpha, &p.optical_alpha];
+                    batch.colour_alpha(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                }
+            }
+            if !due.is_empty() {
+                probe.develop(&mut cmd, &self.pipelines);
+            }
+            water.draw(
+                d,
+                &mut cmd,
+                &self.pipelines,
+                (&t.hdr, &t.depth, &probe.map, &t.reflection[0]),
+                &mut times,
+            );
         }
         for (idx, dest) in t.diffusion.iter().enumerate() {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
