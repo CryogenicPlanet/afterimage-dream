@@ -415,8 +415,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     }
     if !person {
         if cast_body {rgb+=casting.shine*day*occlusion;}
-        if style==4u || (!CORE_ONLY && style==119u) {rgb=rgb*power;}
-        rgb+=base*v.params.z*select(1.,power,style==4u || (!CORE_ONLY && style==119u));
+        if style==4u || style==119u {rgb=rgb*power;}
+        rgb+=base*v.params.z*select(1.,power,style==4u || style==119u);
         if !CORE_ONLY && v.satin==HELD {
             // Nearby polished fittings can be almost black if they sample the
             // same low-frequency irradiance as a wall. Add two soft reflected
@@ -442,7 +442,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 (edge+fillSky)*optic*polished);
         }
     }
-    if MADE_LIGHTS && (person || CORE_ONLY || !(style==100u && v.params.z>0.)) {
+    if MADE_LIGHTS && (person || !(style==100u && v.params.z>0.)) {
         rgb+=practical_light(p,n,view,base,rough,metal,skin_tone,nook);
         var lit=vec3f(0.);
         var fill=vec3f(0.);
@@ -457,7 +457,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         let peak=max(lit.r,max(lit.g,lit.b));
         rgb+=lit/(1.+peak*select(.19,1.31,human))+base*nook*fill*(1.-.85*metal);
     }
-    if !person && f.contact.z>0. && (style<=5u || (!CORE_ONLY && (style==107u || style==108u))) &&
+    if !person && f.contact.z>0. && (style<=5u || style==107u || style==108u) &&
        abs(p.y)<.048 && n.y>.85 {
         let shadow_size=textureDimensions(silhouettes);
         if shadow_size.x!=shadow_size.y {rgb*=ground_contact(p);}

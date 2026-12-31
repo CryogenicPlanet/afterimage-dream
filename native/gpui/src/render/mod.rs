@@ -183,41 +183,107 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
     }
 }
 
-// params.w is interpolated. Two valid endpoint IDs could interpolate
-// through a cutout ID, so require one mesh finish per triangle.
-// Classify covered/core/has_floor in one pass, short-circuiting as soon as a
-// triangle leaves covered_finish (avoiding full scans of large non-core meshes).
-fn classify_mesh(mesh: &Mesh) -> (bool, bool, bool) {
-    let mut core = true;
-    let mut has_floor = false;
-    for tri in mesh.indices.as_chunks::<3>().0 {
-        let [a, b, c] = tri.map(|i| mesh.vertices[i as usize].params[3]);
-        if a != b || a != c || !covered_finish(a) {
-            return (false, false, false);
-        }
-        if core {
-            if core_finish(a) {
-                if a == 1. {
-                    has_floor = true;
-                }
-            } else {
-                core = false;
-                has_floor = false;
+// A stock chair and a custom design can both be "wood". Exclude the
+// crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
+// room for rounding. Water, glass optics and vehicle paint keep the full shader.
+fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122) {
+        return false;
+    }
+    let [r, m] = [rough * 100., metal * 100.];
+    if !(r > 0.
+        && r <= 100.
+        && (0. ..=100.).contains(&m)
+        && (r - r.round()).abs() < 0.1
+        && (m - m.round()).abs() < 0.1)
+    {
+        return false;
+    }
+    !matches!(
+        (style as u32, r.round() as u32, m.round() as u32),
+        (100, 22, 0)
+            | (100, 74, 1)
+            | (101, 39, 4)
+            | (102, 68, 0)
+            | (103, 72 | 73, 0)
+            | (106, 25, 81)
+            | (106, 23, 79)
+            | (111, 48, 11)
+            | (113, 61, 0)
+            | (121, 48, 3)
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MeshFinish {
+    Fallback,
+    Covered,
+    Room { floor: bool },
+    Furnishing,
+}
+
+impl MeshFinish {
+    fn core(self, key: Shape, i: &geometry::Instance) -> bool {
+        match self {
+            Self::Room { .. } => core_instance(i.params, i.motion),
+            Self::Furnishing => {
+                matches!(key, Shape::Recipe(..) | Shape::Setting(..))
+                    && i.params == geometry::WHITE.1
+                    && i.motion == [0.; 4]
             }
+            _ => false,
         }
     }
-    (true, core, has_floor)
+
+    fn floor(self, params: [f32; 4]) -> bool {
+        instance_may_floor(params, matches!(self, Self::Room { floor: true }))
+    }
+}
+
+// The finish and its percentages are interpolated. A triangle between two
+// acceptable endpoints could cross a cutout ID or a crafted finish. Check
+// each triangle once, reusing the classification for each flat material.
+fn classify_mesh(mesh: &Mesh) -> MeshFinish {
+    let mut core = true;
+    let mut floor = false;
+    let mut furnishing = true;
+    let mut previous = None;
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = tri.map(|i| &mesh.vertices[i as usize].params);
+        let style = a[3];
+        if style != b[3] || style != c[3] || !covered_finish(style) {
+            return MeshFinish::Fallback;
+        }
+        if core {
+            core = core_finish(style);
+            floor |= style == 1.;
+        }
+        if furnishing {
+            furnishing =
+                style >= 100. && a == b && a == c && (previous == Some(a) || stock_finish(*a));
+            previous = Some(a);
+        }
+    }
+    if core {
+        MeshFinish::Room { floor }
+    } else if furnishing {
+        MeshFinish::Furnishing
+    } else {
+        MeshFinish::Covered
+    }
 }
 
 #[cfg(test)]
 fn covered_mesh(mesh: &Mesh) -> bool {
-    classify_mesh(mesh).0
+    classify_mesh(mesh) != MeshFinish::Fallback
 }
 
 #[cfg(test)]
 fn core_mesh(mesh: &Mesh) -> (bool, bool) {
-    let (_, core, has_floor) = classify_mesh(mesh);
-    (core, has_floor)
+    match classify_mesh(mesh) {
+        MeshFinish::Room { floor } => (true, floor),
+        _ => (false, false),
+    }
 }
 
 #[test]
@@ -309,18 +375,98 @@ fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides()
     for v in &mut mesh.vertices {
         v.params[3] = 100.;
     }
-    assert_eq!(classify_mesh(&mesh), (true, false, false));
+    assert_eq!(classify_mesh(&mesh), MeshFinish::Covered);
     // Uncovered cutout style (e.g. style 60 foliage) short-circuits immediately.
     for v in &mut mesh.vertices {
         v.params[3] = 60.;
     }
-    assert_eq!(classify_mesh(&mesh), (false, false, false));
+    assert_eq!(classify_mesh(&mesh), MeshFinish::Fallback);
+}
+
+#[test]
+fn stock_furniture_keeps_crafted_finishes_and_special_surfaces_on_the_full_shader() {
+    for (id, rough, metal) in [
+        (0, 22, 0),
+        (0, 74, 1),
+        (1, 39, 4),
+        (2, 68, 0),
+        (3, 72, 0),
+        (3, 73, 0),
+        (6, 25, 81),
+        (6, 23, 79),
+        (11, 48, 11),
+        (13, 61, 0),
+        (21, 48, 3),
+        (26, 9, 6),
+        (31, 82, 0),
+    ] {
+        let params = [
+            rough as f32 / 100.,
+            metal as f32 / 100.,
+            0.,
+            (100 + id) as f32,
+        ];
+        assert!(!stock_finish(params), "{params:?}");
+    }
+    for style in [
+        99.,
+        101.5,
+        115.,
+        116.,
+        117.,
+        123.,
+        125.,
+        126.,
+        129.,
+        140.,
+        f32::NAN,
+    ] {
+        assert!(!stock_finish([0.51, 0.05, 0., style]));
+    }
+    for rough in [0.3849, 0.395, -0.1, f32::NAN] {
+        assert!(!stock_finish([rough, 0.04, 0., 101.]));
+    }
+
+    let mut batch = Batch::default();
+    batch.asset("chair", 17, Mat4::IDENTITY).unwrap();
+    batch.setting(dream_scenery::TablePart::Plate, Mat4::IDENTITY);
+    assert_eq!(batch.opaque.len(), 2);
+    for (&key, rows) in &batch.opaque {
+        let mesh = Mesh::make(key, &batch);
+        let finish = classify_mesh(&mesh);
+        let mut row = rows[0];
+        assert!(finish.core(key, &row), "{key:?}");
+        assert!(!finish.core(Shape::Craft(0, false), &row));
+        assert!(!finish.core(Shape::Moving(0, 0, false), &row));
+        row.params = [-2., 0.39, 0.04, -1.];
+        assert!(!finish.core(key, &row));
+        row.params = geometry::WHITE.1;
+        row.motion[3] = -1.;
+        assert!(!finish.core(key, &row));
+    }
+}
+
+#[test]
+fn stock_furniture_does_not_interpolate_through_a_crafted_finish() {
+    let mut mesh = Mesh {
+        vertices: vec![geometry::Vertex::zeroed(); 6],
+        indices: (0..6).collect(),
+    };
+    for v in &mut mesh.vertices {
+        v.params = [0.38, 0.04, 0., 101.];
+    }
+    assert_eq!(classify_mesh(&mesh), MeshFinish::Furnishing);
+    // 38% and 40% are ordinary, but the 39% walnut in between is worked.
+    mesh.vertices[4].params[0] = 0.40;
+    assert_eq!(classify_mesh(&mesh), MeshFinish::Covered);
+    for v in &mut mesh.vertices[3..] {
+        v.params[0] = 0.39;
+    }
+    assert_eq!(classify_mesh(&mesh), MeshFinish::Covered);
 }
 
 struct PreparedGeometry {
-    covered: bool,
-    core: bool,
-    has_floor: bool,
+    finish: MeshFinish,
     mesh: Mesh,
     pieces: venue::Pieces,
     design: Option<Box<practicals::Design>>,
@@ -340,15 +486,13 @@ impl PreparedGeometry {
         if trace_transfer {
             horizon::transfer::trace(&mut mesh.vertices);
         }
-        let (covered, core, has_floor) = if scene {
+        let finish = if scene {
             classify_mesh(&mesh)
         } else {
-            (false, false, false)
+            MeshFinish::Fallback
         };
         Self {
-            covered,
-            core,
-            has_floor,
+            finish,
             design: if is_design {
                 Some(Box::new(practicals::Design::from_asset(
                     source.expect("design source"),
@@ -367,9 +511,7 @@ impl PreparedGeometry {
     }
     fn upload(self, d: &gpu::Device) -> Geometry {
         Geometry {
-            covered: self.covered,
-            core: self.core,
-            has_floor: self.has_floor,
+            finish: self.finish,
             v: init(d, "Geometry", Use::VERTEX, cast_slice(&self.mesh.vertices)),
             i: init(d, "Elements", Use::INDEX, cast_slice(&self.mesh.indices)),
             n: self.mesh.indices.len() as u32,
@@ -380,9 +522,7 @@ impl PreparedGeometry {
 }
 
 struct Geometry {
-    covered: bool,
-    core: bool,
-    has_floor: bool,
+    finish: MeshFinish,
     v: gpu::Buffer,
     i: gpu::Buffer,
     n: u32,
@@ -418,9 +558,7 @@ impl Geometry {
     fn clone_primitive(&self) -> Self {
         debug_assert!(self.design.is_none());
         Self {
-            covered: self.covered,
-            core: self.core,
-            has_floor: self.has_floor,
+            finish: self.finish,
             v: self.v.clone(),
             i: self.i.clone(),
             n: self.n,
@@ -618,11 +756,11 @@ impl Instances {
                 if let Some(groups) = &mut self.groups {
                     if opaque {
                         let tier_of = |i: &geometry::Instance| {
-                            if !(mesh.covered && covered_instance(i.params)) {
+                            if mesh.finish == MeshFinish::Fallback || !covered_instance(i.params) {
                                 DrawTier::Fallback
-                            } else if !(mesh.core && core_instance(i.params, i.motion)) {
+                            } else if !mesh.finish.core(key, i) {
                                 DrawTier::Covered
-                            } else if instance_may_floor(i.params, mesh.has_floor) {
+                            } else if mesh.finish.floor(i.params) {
                                 DrawTier::CoreFloor
                             } else {
                                 DrawTier::CoreWall
@@ -649,9 +787,7 @@ impl Instances {
                     } else {
                         // Preserve exact alpha submission order by splitting only into contiguous runs.
                         let is_core_of = |i: &geometry::Instance| {
-                            mesh.core
-                                && core_instance(i.params, i.motion)
-                                && !instance_may_floor(i.params, mesh.has_floor)
+                            mesh.finish.core(key, i) && !mesh.finish.floor(i.params)
                         };
                         let mut cur = start as usize;
                         while cur < end as usize {

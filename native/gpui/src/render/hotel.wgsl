@@ -1206,26 +1206,19 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         let slopes=textureSampleLevel(waves,tiles,vec2f(p.x,(p.y+tier)/3.),0,0.).xy-.502;
         n=normalize(n+vec3f(slopes.x,0.,slopes.y)*1.38);
     }
-    if style==3u {
-        if CORE_ONLY {
-            let xz=v.p.xz+vec2f(v.p.y*.34,v.p.y*.79);
-            let ng=grain(floor(xz*811.));
-            let wv=sin((xz.x+xz.y)*999.)*sin((xz.x-xz.y)*1040.);
-            base=base*(.9+.14*ng+.034*wv+.07*fibres(xz*44.));
-        } else {
-            base=surface_tint(2u,v.p,v.uv,base);
-        }
-    }
+    if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
     var surface=v;
     var sheen=vec3f(0.);
     var worked=false;
     var clarity=0.;
     var window=vec4f(0.);
-    if !CORE_ONLY && style>=100u {
+    if style>=100u {
         let id=style-100u;
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
-        worked=(v.satin>=0. || (v.satin==HELD && id!=26u)) && crafted_finish(id,v.params.xy);
+        // Stock furnishings keep all normal material effects. The CPU excludes
+        // every crafted_finish match from the core pipeline before drawing.
+        worked=!CORE_ONLY && (v.satin>=0. || (v.satin==HELD && id!=26u)) && crafted_finish(id,v.params.xy);
         if worked {
             let view=normalize(f.eye_time.xyz-v.p);
             let distance_to_eye=length(f.eye_time.xyz-v.p);
@@ -1267,7 +1260,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
     }
     let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,v.tint.a);
-    if !CORE_ONLY && style>=100u {
+    if style>=100u {
         let view=normalize(f.eye_time.xyz-v.p);
         let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);
         if clarity<=0. {return solid;}
