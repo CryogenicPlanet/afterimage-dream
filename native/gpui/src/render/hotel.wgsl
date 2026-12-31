@@ -1414,7 +1414,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
                 return vec4f(fitting_candle_sleeve(v,n,base),surface.tint.a);
             } else if id==3u && v.params.z>.05 {
                 return vec4f(fitting_lampshade(v,n,base),surface.tint.a);
-            } else if id==6u && v.params.y>.60 && base.r>base.b*1.35 {
+            } else if id==6u && v.p.y>3.2 && v.params.y>.60 && base.r>base.b*1.35 {
                 return vec4f(fitting_brass(v,n,base,dp,dq),surface.tint.a);
             }
         }
