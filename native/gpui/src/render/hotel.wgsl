@@ -890,12 +890,12 @@ fn quay_pack(v:Varying)->vec4f {
     }
     var lit=quay_stone(v);
     if f.boulevard[0].w>0. {lit+=boulevard_glint(v,normalize(v.n),pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)));}
-    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
+    return floor_pack(v,vec4f(evening_air(v,lit),1.));
 }
 fn town_pack(v:Varying,town:Town)->vec4f {
     var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
     if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
-    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
+    return floor_pack(v,vec4f(evening_air(v,lit),1.));
 }
 fn horizonSurface(v:Varying,streets:bool)->vec4f {
     let style=u32(round(v.params.w));

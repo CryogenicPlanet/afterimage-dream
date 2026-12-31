@@ -969,7 +969,7 @@ fn metalwork(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->To
 }
 
 // Moulded stone, painted timber and render, with the arrises rounded over.
-fn moulding(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
+fn ashlar(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
     let kind=v.params.x;
     let q=v.uv;
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
@@ -1170,7 +1170,7 @@ fn lettering(p:vec2f,word:vec2u,cap:f32,aa:f32)->f32 {
     return ink;
 }
 fn signboard(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
-    let board=moulding(v,base*.8,n,pixel,visible,field);
+    let board=ashlar(v,base*.8,n,pixel,visible,field);
     let end=abs(v.local.x)>abs(v.local.z);
     let span=abs(v.tint.a);
     let tall=v.satin;
@@ -1372,7 +1372,7 @@ fn house_trim(v:Varying)->Town {
     else if (kind==11u || kind==12u) && abs(v.local.y)<.4999 {
         return steeple(v,g.base,g.n,g.pixel,g.visible,g.field);
     }
-    return moulding(v,g.base,g.n,g.pixel,g.visible,g.field);
+    return ashlar(v,g.base,g.n,g.pixel,g.visible,g.field);
 }
 fn pierced_work(v:Varying)->Town {
     let g=town_ground(v);

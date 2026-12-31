@@ -51,6 +51,8 @@ pub(crate) struct Unrest {
     approach: Vec2,
     mix: f32,
     next_attack: f32,
+    /// When the first guest in shock can join a pursuit that lacks people.
+    rally: Option<f32>,
     // The search can outlive the last witness. A replacement only knows
     // where someone last had sight of the player.
     pub(super) searching: bool,
@@ -513,7 +515,9 @@ impl Game {
         if slots[..count].iter().all(|&taken| taken) {
             return;
         }
+        let now = self.time();
         let mut all = Vec::new();
+        let mut rally = f32::INFINITY;
         for i in NAMES.len()..CAST {
             if self.people[i].hunter.is_some()
                 || !self.alive(i)
@@ -522,13 +526,22 @@ impl Game {
             {
                 continue;
             }
+            // Someone who has just seen a death or a blast needs a moment
+            // before they can turn on whoever did it.
+            let shaken = self.people[i].shaken;
+            if now < shaken {
+                rally = rally.min(shaken);
+                continue;
+            }
             let cost = self.people[i].pos.distance(self.sighting)
                 + if self.sight_of_player(i) { 0. } else { 9. };
             all.push((cost, i));
         }
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
         let warn = if self.excursion.is_some() { 2.45 } else { 0.86 };
-        let ready = self.time() + warn * (self.mood.time_scale as f32).max(1.);
+        let ready = now + warn * (self.mood.time_scale as f32).max(1.);
+        let vacant = slots[..count].iter().filter(|&&taken| !taken).count();
+        self.unrest.rally = (all.len() < vacant && rally.is_finite()).then_some(rally);
         for ((_, i), slot) in all.into_iter().zip((0..count).filter(|&s| !slots[s])) {
             self.people[i].hunter = Some(Hunter {
                 ready,
@@ -544,6 +557,13 @@ impl Game {
             return;
         }
         let now = self.time();
+        if self.unrest.rally.is_some_and(|at| now >= at) {
+            if self.people.iter().all(|p| p.hunter.is_none()) {
+                // The search starts now, not when they were still in shock.
+                self.last_seen = now;
+            }
+            self.turn_crowd();
+        }
         if (0..CAST).any(|i| {
             self.people[i].hunter.is_some() && !self.people[i].frozen() && self.sight_of_player(i)
         }) {
@@ -563,6 +583,7 @@ impl Game {
     pub(crate) fn stand_down(&mut self) {
         self.end_watch();
         self.unrest.searching = false;
+        self.unrest.rally = None;
         self.unrest.next_attack = 0.;
         self.unrest.force = None;
         self.immune = 0.;

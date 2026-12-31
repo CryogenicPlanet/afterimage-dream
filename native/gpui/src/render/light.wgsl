@@ -71,14 +71,6 @@ fn unshaded(to:vec3f)->f32 {
     let bare=smoothstep(-.34,.34,dot(flesh.bare,to));
     return min(1.,(seen+.04)/(bare+.04));
 }
-// Every head has the same UV layout: the midline is at .518 and the lips are
-// centred on .910.
-fn oil_film(uv:vec2f)->f32 {
-    let q=uv-vec2f(.910,.518);
-    let lips=1.-smoothstep(.6,1.,length(q/vec2f(.0165,.024)));
-    let middle=exp(-q.y*q.y*900.)*smoothstep(.70,.76,uv.x)*(1.-smoothstep(.94,.97,uv.x));
-    return .12+.38*middle+.9*lips;
-}
 fn pow5(x:f32)->f32 {
     let t=1.-x;
     let t2=t*t;
@@ -125,7 +117,7 @@ fn skin_gloss(n:vec3f,view:vec3f,to:vec3f,aa_var:f32)->f32 {
     let f=.028+.972*pow5(saturate(dot(view,h)));
     let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+aa_var,.16,1.));
     let oil=ggx_lobe(ndv,ndl,ndh,clamp(.05+aa_var,.05,1.));
-    return f*(1.12*broad+flesh.oil*.24*oil);
+    return f*(1.02*broad+flesh.oil*.40*oil);
 }
 // Microfiber grazing sheen (Estevez & Kulla Charlie-style falloff) for satin,
 // velvet and wool silhouettes.
@@ -328,16 +320,29 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let spec_power=mix(280.,6.,rough*rough);
     let glint=gallery_light(reflect_dir,rough);
     var environment=glint*(.56+b*.23)+.21*light_field;
+    if human && !cornea {
+        // Cloth and skin are too rough to mirror a window bar.
+        environment=.21*light_field;
+        if ray.share>0. {environment=.45*received(ray.light,reflect_dir);}
+    }
     if !person && metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
     // What is polished mirrors the room itself.
     var polish=0.;
     var mirror=vec3f(0.);
     if !person && f.mood.z>0. && rough<.5 {
         polish=1.-smoothstep(.36,.5,rough);
-        let seen=textureLoad(mirrors,vec2i(v.clip.xy),0);
+        // The rays of nine neighbours cover the lean of one evenly.
         let z=1./v.clip.w;
-        if abs(seen.a-z)>.01*z+.02 {polish=0.;}
-        mirror=seen.rgb*polish;
+        let share=smoothstep(.03,.14,rough);
+        var seen=vec4f(0.);
+        for(var i=0;i<9;i++) {
+            let o=vec2i(i%3,i/3)-1;
+            let one=textureLoad(mirrors,vec2i(v.clip.xy)+o,0);
+            let weight=select(share,1.,all(o==vec2i(0)))*step(abs(one.a-z),.01*z+.02);
+            seen+=vec4f(one.rgb,1.)*weight;
+        }
+        if seen.a<=0. {polish=0.;}
+        mirror=seen.rgb/max(seen.a,.001)*polish;
         environment*=1.-polish;
     }
     var rgb=base*irradiance*(1.-.65*metal);

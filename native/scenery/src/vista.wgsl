@@ -461,13 +461,14 @@ fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let through=exp(-vec3f(.86,1.,1.24)*depth);
     return lit*through+air_light(ray)*f.sky_tint.rgb*(1.-through);
 }
-// The air between the eye and anything in the valley. The rim of the mesh lies
-// on the valley floor behind the last hills. The tail of a folded map can pass
-// directly over the origin, even when it is beyond the last tile.
-fn outdoor_air(v:Varying,lit:vec3f)->vec3f {
+// Everything outdoors ends here, the town with it.
+fn evening_air(v:Varying,lit:vec3f)->vec3f {
     let delta=v.p-f.eye_time.xyz;
-    let fogged=valley_air(v,lit,delta,length(delta));
     let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
+    let fogged=valley_air(v,lit,delta,length(delta));
+    // The rim of the mesh lies on the valley floor behind the last hills. The
+    // tail of a folded map can pass directly over the origin, even when it is
+    // beyond the last tile.
     let folded=smoothstep(.001,.012,abs(f.bend.z));
     let far=mix(smoothstep(610.,690.,extent),smoothstep(105.,151.,extent),folded);
     if far<=0. {return fogged;}
@@ -485,7 +486,7 @@ fn woods(p:vec2f,h:f32)->f32 {
 // of the ground plane: angles are kept, and trees shrink with their distance
 // from the hotel, so that a few hundred metres of hillside read as miles.
 // Returns cover, the side of the crown, height on the tree and its own tint.
-fn canopy(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
+fn treetops(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
     let r=length(p);
     let turn=p/r;
     let scale=r/504.;               // plots in a metre
@@ -566,7 +567,7 @@ fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3
     var shade=1.;
     if wood>0. {
         let grade=-n.xz/max(.2,n.y);
-        let tree=canopy(p,grade,view,pixel,.86*wood);
+        let tree=treetops(p,grade,view,pixel,.86*wood);
         let right=normalize(vec3f(-view.z,0.,view.x));
         let toward=normalize(vec3f(-view.x,0.,-view.z));
         let crown=normalize(-right*tree.x*.85+toward*.55+vec3f(0.,.42,0.));
@@ -806,5 +807,5 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
     }
     if style!=36u {lit=under_sky(v,style,lit,albedo,relief,n);}
     if style==35u {lit=countryside(v,lit,base,n,pixel);}
-    return outdoor_air(v,lit);
+    return evening_air(v,lit);
 }

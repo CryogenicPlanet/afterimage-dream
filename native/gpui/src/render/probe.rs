@@ -17,7 +17,7 @@ const FACES: [(Vec3, Vec3); 6] = [
 const FACE: u32 = 256;
 const FOLDED: u32 = 512;
 /// The room hardly changes. One face now and then keeps up with the lights.
-const REST: u32 = 5;
+const REST: u32 = 10;
 
 pub(super) struct Probe {
     /// One buffer per camera, and a spare as `LightingResources` expects.
@@ -200,6 +200,7 @@ impl Probe {
                 view.screen[2] = 1.;
                 view.scene[2] = 4.;
                 view.clip = Vec4::W;
+                view.jitter = Vec4::ZERO;
                 q.write_buffer(&self.frames[face], 0, bytemuck::bytes_of(&view));
                 (face, view)
             })
