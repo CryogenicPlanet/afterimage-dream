@@ -693,7 +693,7 @@ fn fitting_milk_glass_body(v:Varying,n:vec3f,view:vec3f,base:vec3f,h:f32,u_aroun
         let sun_l=key_colour()*.26*saturate(dot(n,f.moon.xyz));
         let sky_l=mix(vec3f(.18,.24,.34),vec3f(.30,.44,.68),.5+.5*n.y);
         let day_glass=base*(sky_l+sun_l)*cap_shadow*(.45+.55*facing);
-        let sky_spec=dome(normalize(vec3f(refl.x,max(.02,refl.y),refl.z)))*fresnel*.55;
+        let sky_spec=vault(normalize(vec3f(refl.x,max(.02,refl.y),refl.z)))*fresnel*.55;
         col+=(day_glass+sky_spec)*f.air.x*(1.-power);
     }
     return col;
@@ -860,7 +860,7 @@ fn fitting_bulb(v:Varying,n_in:vec3f,base:vec3f,dp:vec3f,dq:vec3f)->vec3f {
         var bulb_col=glass+emit+vec3f(.95,.85,.70)*spec*(.2+.8*power);
         if f.air.x>0. {
             let r_day=reflect(-view,n);
-            bulb_col+=dome(normalize(vec3f(r_day.x,max(.02,r_day.y),r_day.z)))*(.10+.45*rim)*f.air.x*(1.-power);
+            bulb_col+=vault(normalize(vec3f(r_day.x,max(.02,r_day.y),r_day.z)))*(.10+.45*rim)*f.air.x*(1.-power);
         }
         let sock_col=vec3f(.008,.007,.007)+vec3f(.42,.22,.06)*brass_lip*power;
         return mix(bulb_col,sock_col,is_sock);

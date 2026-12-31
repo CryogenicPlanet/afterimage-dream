@@ -362,10 +362,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         // The rays know what is over there. The bars are a guess.
         environment=mix(environment,.8*received(ray.light,reflect_dir),ray.share);
     }
-    if !person && metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
+    if !person && metal>.21 && rough<.57 {environment+=vault(reflect_dir)*(.82+garden*1.5);}
     if !person && f.air.x>0. && outdoors>0. {
         // Wet terrace stone, puddles and outdoor fittings mirror the day sky.
-        let sky_env=dome(normalize(vec3f(reflect_dir.x,max(.02,reflect_dir.y),reflect_dir.z)));
+        let sky_env=vault(normalize(vec3f(reflect_dir.x,max(.02,reflect_dir.y),reflect_dir.z)));
         environment=mix(environment,sky_env*(.85+.45*garden),f.air.x*outdoors*(1.-.45*rough));
     }
     // What is polished mirrors the room itself.
@@ -480,7 +480,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let night=mix(vec3f(.02,.025,.048),vec3f(.129,.224,.36),smoothstep(-.1,.71,r.y));
                 var coat_env=night+vec3f(.35,.61,.95)*(high+.17*cloud)+vec3f(1.,.52,.214)*window;
                 if f.air.x>0. {
-                    let sky_coat=dome(normalize(vec3f(r.x,max(.02,r.y),r.z)))*.72+vec3f(1.,.52,.214)*window*(1.-.85*f.air.x);
+                    let sky_coat=vault(normalize(vec3f(r.x,max(.02,r.y),r.z)))*.72+vec3f(1.,.52,.214)*window*(1.-.85*f.air.x);
                     coat_env=mix(coat_env,sky_coat,f.air.x);
                 }
                 let silver=mix(coat_env,1.3*mirror,polish);
@@ -509,7 +509,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     rgb=rgb*.39+base*(field*1.02+.066+.096*a+.185*roll)+sqrt(base)*(.133*high+.099*rim+.085*spec)+gleam*.19;
                 }else {
                     rgb=rgb*.31+field*(.34+rim*.62)+vec3f(.072,.19,.262)*(.137+.35*rim)
-                        +gleam*.39+(.047+.26*rim)*dome(r);
+                        +gleam*.39+(.047+.26*rim)*vault(r);
                 }
             }else if style==143u {
                 let fletch=pow(.5+.5*cos(v.uv.x*81.6814),6.);

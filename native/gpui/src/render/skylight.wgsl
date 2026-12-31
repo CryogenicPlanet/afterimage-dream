@@ -451,10 +451,14 @@ fn cumulus(p:vec2f,z:f32,fine:f32)->f32 {
     // scatter loose puffs around every cloud.
     let rim=saturate(1.-(body-CLEAR)/.17);
     if body<CLEAR-.06 {return body;}
-    let small=textureSampleLevel(heaps,tiled,at/1.25+.4,0.).y;
-    let shreds=textureSampleLevel(heaps,tiled,at*vec3f(1.,.62,1.4)/.71+.2,0.).y;
-    let grain=textureSampleLevel(heaps,tiled,at/.47+.7,0.).y;
-    return body-fine*((.17+.13*rim)*(1.-small)+(.045+.05*rim)*(1.-grain)+.17*rim*rim*(1.-shreds));
+    // The wind shears the finer heads into strands, most of all at the rim.
+    let torn=.12*(.25+rim)*vec3f(fbm(q*11.+3.,4),fbm(q*11.+19.,4),fbm(q*11.+37.+4.*z,4));
+    let small=textureSampleLevel(heaps,tiled,(at+torn)/1.25+.4,0.).y;
+    let shreds=textureSampleLevel(heaps,tiled,(at+torn)*vec3f(1.,.62,1.4)/.71+.2,0.).y;
+    let grain=textureSampleLevel(heaps,tiled,(at+torn)/.47+.7,0.).y;
+    let carved=body-fine*((.17+.13*rim)*(1.-small)+(.045+.05*rim)*(1.-grain)+.17*rim*rim*(1.-shreds));
+    // A head cut loose from the rim has little left in it: a wisp, no ball.
+    return carved-.88*max(0.,carved-CLEAR)*(1.-smoothstep(.04,.22,body-CLEAR));
 }
 fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
     var depth=0.;

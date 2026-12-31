@@ -2,7 +2,9 @@
 //! through the same scene and cast that control passes to on entry.
 use super::*;
 use crate::{
-    hud::{self, CREAM, DIM, GOLD, MUTED, caption, link, mark, page, row, small, title},
+    hud::{
+        self, CREAM, DIM, GOLD, MUTED, SANS, caption, link, mark, page, row, shadowed, small, title,
+    },
     journey::SCRIPT,
     mastery::Sedative,
 };
@@ -97,24 +99,21 @@ impl Host {
                 continue;
             }
             let active = dose == dosage.selected();
+            let selectable = unlocked != Sedative::Light;
             sedatives = sedatives.child(
                 div()
                     .id(("sedative", dose.layers()))
-                    .cursor_pointer()
-                    .border_b_1()
-                    .border_color(if active {
-                        rgba(0xffd695dd)
+                    .when(selectable, |d| d.cursor_pointer())
+                    .border_b(px(1.5))
+                    .border_color(if active && selectable {
+                        rgba(0xdec08ae0)
                     } else {
                         rgba(0x00000000)
                     })
-                    .px(px(5. * scale))
-                    .py(px(2.))
-                    .hover(|d| d.bg(rgba(0xffd6951e)))
-                    .child(small(dose.name()).text_color(rgb(if active {
-                        0xffe3b3
-                    } else {
-                        0xd3bfc6
-                    })))
+                    .px(px(3. * scale))
+                    .pb(px(3.))
+                    .when(selectable, |d| d.hover(|h| h.text_color(rgb(0xffffff))))
+                    .child(small(dose.name()).text_color(rgb(if active { CREAM } else { DIM })))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, _, cx| {
@@ -129,7 +128,7 @@ impl Host {
                     ),
             );
         }
-        let mut preparation = div().flex().flex_col().gap(px(4.)).child(sedatives);
+        let mut preparation = div().flex().flex_col().gap(px(5.)).child(sedatives);
         if game.can_dive() {
             let depth = game.dives.limit();
             preparation = preparation.child(small(format!(
@@ -139,30 +138,46 @@ impl Host {
             )));
         }
         if let Some(progress) = self.career.progress() {
+            let meta = (13.5 * scale).clamp(13., 15.5);
             preparation = preparation
                 .child(
                     small(hud::credit(&format!("Next   ·   {progress}")))
-                        .text_size(px((13. * scale).clamp(11., 15.))),
+                        .text_size(px(meta))
+                        .line_height(px(meta * 1.4)),
                 )
                 .child(
                     small("Bring a keepsake back and solve the case to earn credit.")
-                        .text_size(px((13. * scale).clamp(11., 15.)))
-                        .text_color(rgb(0xc7b8c0)),
+                        .text_size(px(meta))
+                        .line_height(px(meta * 1.4))
+                        .text_color(rgb(DIM)),
                 );
         }
+        let story_title = game.title().to_owned();
         let invitation = div()
             .absolute()
             .left(px(margin))
             .bottom(px(132. * scale))
             .w(px(w * 0.53))
-            .child(title(game.title(), (67. * scale).min(w * 0.054)).mb(px(8. * scale)))
             .child(
-                title(intro, (23. * scale).max(17.))
-                    .max_w(px((480. * scale).max(360.)))
-                    .text_color(rgb(0xeee1d6)),
+                shadowed(
+                    |c| title(&story_title, (66. * scale).min(w * 0.054)).text_color(rgb(c)),
+                    CREAM,
+                )
+                .mb(px(10. * scale)),
+            )
+            .child(
+                shadowed(
+                    |c| {
+                        title(intro, (23. * scale).max(17.))
+                            .line_height(px((23. * scale).max(17.) * 1.32))
+                            .text_color(rgb(c))
+                    },
+                    0xf0e6d5,
+                )
+                .max_w(px((490. * scale).max(360.))),
             )
             .when(layered, |i| i.child(preparation))
-            .child(div().mt(px(20. * scale)).child(if ready {
+            .child(div().mt(px(22. * scale)).child(if ready {
                 row("↵", "enter", "Enter dream", 27. * scale.max(0.85), true)
                     .child(mark())
                     .into_any_element()
@@ -179,7 +194,7 @@ impl Host {
             .left(px(margin))
             .right(px(margin))
             .flex()
-            .gap(px(15. * scale));
+            .gap(px(18. * scale));
         for (i, name) in MISSIONS
             .iter()
             .map(|m| m.title.as_str())
@@ -194,25 +209,24 @@ impl Host {
                 .min_w_0()
                 .flex()
                 .gap(px(12. * scale))
-                .items_center()
-                .pt(px(15. * scale))
+                .items_baseline()
+                .pt(px(14. * scale))
                 .pb(px(8. * scale))
-                .border_t(px(2.))
+                .border_t(px(if active { 1.5 } else { 1. }))
                 .border_color(if active {
-                    rgba(0xf7c988ff)
+                    rgba(0xdec08aff)
                 } else {
-                    rgba(0x00000000)
+                    rgba(0xf6eedc24)
                 })
                 .cursor_pointer()
                 .hover(|t| t.border_color(rgb(CREAM)))
-                .child(
-                    title(name, (21. * scale).max(16.)).text_color(rgb(if active {
-                        0xffefd3
-                    } else {
-                        0xe1cfd3
-                    })),
-                )
-                .when(locked, |t| t.child(small("Locked").text_color(rgb(DIM))))
+                .child(shadowed(
+                    |c| title(name, (21. * scale).max(16.)).text_color(rgb(c)),
+                    if active { CREAM } else { MUTED },
+                ))
+                .when(locked, |t| {
+                    t.child(shadowed(|c| small("Locked").text_color(rgb(c)), DIM))
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, _, w, cx| {
@@ -231,16 +245,30 @@ impl Host {
             div()
                 .absolute()
                 .inset_0()
+                .font_family(SANS)
                 .bg(fade(
                     90.,
-                    stop(rgba(0x090510e0), 0.),
-                    stop(rgba(0x170f1600), 0.68),
+                    stop(rgba(0x0a0807dc), 0.),
+                    stop(rgba(0x0a080700), 0.62),
                 ))
                 .child(div().absolute().inset_0().bg(fade(
                     180.,
-                    stop(rgba(0x0f071300), 0.53),
-                    stop(rgba(0x0b0713f7), 1.),
+                    stop(rgba(0x0a080700), 0.56),
+                    stop(rgba(0x0a0807ec), 1.),
                 )))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(92. * scale))
+                        .bg(fade(
+                            180.,
+                            stop(rgba(0x0a080768), 0.),
+                            stop(rgba(0x0a080700), 1.),
+                        )),
+                )
                 .child(invitation)
                 .child(stories)
                 .child(
@@ -253,7 +281,10 @@ impl Host {
                         .items_center()
                         .gap(px(15. * scale))
                         .child(div().flex_1().flex().child(self.provider_button()))
-                        .child(title(crate::GAME_TITLE, (34. * scale).max(23.)))
+                        .child(shadowed(
+                            |c| title(crate::GAME_TITLE, (32. * scale).max(22.)).text_color(rgb(c)),
+                            CREAM,
+                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -420,10 +451,14 @@ impl Host {
         let name = self.provider_choice().map_or("Custom", |i| CHOICES[i].0);
         div().child(if self.allow_providers {
             link("P", "p", "Agents")
-                .child(small(name).text_color(rgb(CREAM)))
+                .child(shadowed(|c| small(name).text_color(rgb(c)), CREAM))
                 .into_any_element()
         } else {
-            small(format!("Agents  {name}")).into_any_element()
+            shadowed(
+                |c| small(format!("Agents  {name}")).text_color(rgb(c)),
+                MUTED,
+            )
+            .into_any_element()
         })
     }
     fn provider_menu(&self, chosen: usize, view: [f32; 2], cx: &mut Context<Self>) -> Div {
@@ -443,20 +478,28 @@ impl Host {
                     .id(("actor-model", i))
                     .relative()
                     .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .py(px(6.))
+                    .items_baseline()
+                    .gap(px(14.))
+                    .py(px(8.))
                     .cursor_pointer()
                     .text_color(rgb(if chosen == i { CREAM } else { DIM }))
                     .hover(|s| s.text_color(rgb(0xffffff)))
                     .when(chosen == i, |d| d.child(mark()))
-                    .child(hud::serif(name, 23.))
-                    .child(caption(CHOICE_KEYS[i]))
-                    .child(small(detail).text_color(rgb(MUTED)).ml_auto())
+                    .child(
+                        div()
+                            .w(px(176.))
+                            .flex_none()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(10.))
+                            .child(hud::serif(name, 23.))
+                            .child(caption(CHOICE_KEYS[i])),
+                    )
+                    .child(small(detail).text_color(rgb(MUTED)).flex_1())
                     .child(
                         small(if current == Some(i) { "In use" } else { "" })
                             .text_color(rgb(GOLD))
-                            .w(px(46.))
+                            .w(px(56.))
                             .text_right(),
                     )
                     .on_mouse_down(

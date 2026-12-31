@@ -167,7 +167,7 @@ fn heavens(d:vec3f)->vec3f {
         let rose=mix(vec3f(.235,.108,.165),vec3f(.33,.150,.120),warm);
         let across=facing*facing;
         let by=(y-.135+.060*warm)/.070;
-    let belt=exp(-by*by)*(.10+.80*across*across);
+        let belt=exp(-by*by)*(.10+.80*across*across);
         night=mix(zenith,dusk,exp(-2.7*y));
         night=mix(night,slate,exp(-y*y*150.)*.80);
         night=mix(night,rose,belt*.72);
@@ -410,7 +410,6 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     let t=sqrt(asin(clamp(d.y,0.,1.))*.636619772);
     let low=bearing+phase-.30;
     let body=panorama(low,2116.,CLOUD_ROWS,t);
-    let sides=panorama(low,2116.+CLOUD_ROWS,CLOUD_ROWS,t);
     let high=panorama(bearing+phase*.62-.27,2116.,CLOUD_ROWS,t).zw;
     let s=sun_across(normalize(d.xz+vec2f(1e-5)));
     let mu=dot(d,f.moon.xyz);
@@ -430,6 +429,7 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     // Vapour thins out towards the rim and lets the sky through.
     let alpha=(1.-exp(-mass*(2.+150.*mass)))*faint;
     if alpha<=.002 {return col;}
+    let sides=panorama(low,2116.+CLOUD_ROWS,CLOUD_ROWS,t);
     let flat=max(.05,length(s.xz));
     let w=vec4f(s.x,-s.x,s.z,-s.z)/flat;
     let toward=max(w,vec4f(0.))*max(w,vec4f(0.));
@@ -438,7 +438,9 @@ fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     // Thin edges in front of the light glow. Thick ones keep it out.
     let lining=(pow(saturate(mu),14.)*1.6+pow(saturate(mu),110.)*6.)*exp(-mass*20.);
     // The last colour of the day still reaches the side turned to the west.
-    let west=heavens(normalize(vec3f(-f.moon.x,.12*flat,-f.moon.z)));
+    // One colour for every ray, bluer than heavens() there: white vapour in the
+    // full rose light turned the whole deck lilac.
+    let west=vec3f(.132,.106,.158)*(1.-day)*(1.-day)+vec3f(.21,.27,.33)*day*(.45+day);
     let belly_sky=select(sky*(.35+1.25*body.y)+air*.20,
         sky*(.58+1.15*body.y)+air*(.28+.18*day),day>0.);
     let light=weather_cloud_light(d,bearing,mass,body.y,sides,
@@ -499,6 +501,15 @@ fn dome(d:vec3f)->vec3f {
     }
     col=weather_sky_mod(d,col);
     return col*f.sky_tint.rgb;
+}
+
+// What metal and cloth see of the sky: its colour, with neither stars nor an
+// outline of the mountains. A full dome() in every polished surface indoors
+// cost more than the view from the terrace.
+fn vault(d:vec3f)->vec3f {
+    let high=overhead();
+    let sky=mix(heavens(d),high*1.6+key_colour()*.12,.35*f.clouds.x);
+    return mix(high*.5,sky,smoothstep(-.04,.12,d.y))*f.sky_tint.rgb;
 }
 
 fn beyond(d:vec3f)->vec3f {

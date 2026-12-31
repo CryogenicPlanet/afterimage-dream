@@ -23,6 +23,8 @@ pub struct Outskirts {
     pub houses: Vec<(Mat4, f32)>,
     /// Position and size of each road lamp.
     pub lamps: Vec<(Vec3, f32)>,
+    /// The road in short legs from the bottom to the top.
+    pub road: Vec<(Vec3, Vec3)>,
     pub cabins: Vec<Cabin>,
     pub pylons: Vec<Mat4>,
     pub cable: Vec<Mat4>,
@@ -87,12 +89,18 @@ fn fibres(p: Vec2) -> f32 {
         t.y,
     )
 }
-fn woods(p: Vec2, height: f32, forest: f32) -> bool {
+/// Share of the ground under trees. Stands thin out towards the tree line.
+fn woods(p: Vec2, height: f32, forest: f32) -> f32 {
     let n = 0.55 * fibres(p * 0.0113 + 12.)
         + 0.30 * fibres(p * 0.034 + 5.)
         + 0.15 * fibres(p * 0.11 + 71.);
     let line = height + 40. * (fibres(p * 0.021 + 33.) - 0.5);
-    forest > 0. && n > 0.66 - 0.34 * forest && height > 2.5 && line < 71.
+    let edge = 0.66 - 0.34 * forest;
+    if forest > 0. {
+        fade(edge - 0.018, edge + 0.018, n) * fade(1.5, 3.5, height) * (1. - fade(34., 88., line))
+    } else {
+        0.
+    }
 }
 
 /// Three skirts of branches. At this distance a tree is a few pixels wide.
@@ -165,8 +173,8 @@ fn finish(color: u32, roughness: f32) -> Part {
 }
 /// A farmhouse about nine metres wide, and the panes that are lit in it.
 pub fn farmhouse() -> [Asset; 2] {
-    let mut plaster = finish(0x7d7268, 0.9);
-    let mut timber = finish(0x4d3427, 0.9);
+    let mut plaster = finish(0x70766c, 0.9);
+    let mut timber = finish(0x3e3329, 0.9);
     let mut slate = finish(0x4a4a52, 0.75);
     let mut panes = surface("");
     walls(&mut plaster, vec3(0., -0.4, 0.), vec3(4.4, 3., 5.4));
@@ -303,8 +311,18 @@ impl Vista {
             vec2(s, -c)
         };
 
+        // Clear of the roofs, with no hill between it and the terrace.
+        let seen = |p: Vec2, lift: f32| {
+            let way = p - eye.truncate();
+            let slope =
+                |p: Vec2, lift: f32| (ground.at(p) + lift - eye.z) / p.distance(eye.truncate());
+            let aim = slope(p, lift);
+            aim > -0.012
+                && (6..30).all(|k| slope(eye.truncate() + way * (k as f32 / 30.), 0.) < aim)
+        };
+
         // Every hill in front of another has its own fringe of trees.
-        const BEARINGS: u32 = 2600;
+        const BEARINGS: u32 = 1250;
         const STRIDE: f32 = 2.5;
         for i in 0..BEARINGS {
             let r = |k: u32| dice(i * 97 + k);
@@ -318,12 +336,12 @@ impl Vista {
                 let next = p + way * STRIDE;
                 let falls = (ground.at(next) - eye.z) / (run + STRIDE) < slope;
                 if slope > top && falls {
-                    for k in 0..2 {
+                    for k in 0..1 + i % 2 {
                         let q = p
                             + way * (STRIDE - (1.5 + 5. * k as f32) * (0.3 + r(3 + k)))
                             + way.perp() * (r(9 + k) - 0.5) * 1.6;
                         let y = ground.at(q);
-                        if woods(q, y - sea, recipe.forest) && r(17 + k) < 0.86 {
+                        if r(17 + k) < 0.86 * woods(q, y - sea, recipe.forest) {
                             let tall =
                                 1058. / q.length().max(TRUE_SIZE) * (0.62 + 0.62 * r(21 + k));
                             let wide = tall * (0.17 + 0.07 * r(25 + k));
@@ -343,8 +361,36 @@ impl Vista {
             }
         }
 
+        // Single trees and small groups stand about the pastures.
+        for i in 0..1100 {
+            let r = |k: u32| dice(500_000 + i * 61 + k);
+            let p = ray(r(0)) * blend(128., 450., r(1));
+            let height = ground.at(p) - sea;
+            if woods(p, height, recipe.forest) > 0.1
+                || !(2. ..76.).contains(&height)
+                || recipe.forest * 1.7 < r(2)
+                || !seen(p, 3.)
+            {
+                continue;
+            }
+            for k in 0..1 + (6. * r(3) * r(4)) as u32 {
+                let size = size_at(p);
+                let q = p + ray(r(5 + k)) * 5.5 * r(12 + k) * size;
+                let tall = size * (3.2 + 4.6 * r(19 + k));
+                let wide = tall * (0.20 + 0.16 * r(26 + k));
+                out.spruces.push((
+                    Mat4::from_scale_rotation_translation(
+                        vec3(wide, tall, wide),
+                        Quat::from_rotation_y(TAU * r(33 + k)),
+                        vec3(q.x, ground.at(q) - 0.12, q.y),
+                    ),
+                    r(40 + k),
+                ));
+            }
+        }
+
         // A wild valley keeps a few farms. A town spreads up the slopes.
-        let farms = 9 + (46. * recipe.town) as u32;
+        let farms = 12 + (110. * recipe.town) as u32;
         let mut house = |p: Vec2, k: u32, lit: bool| {
             let (y, grade) = (ground.at(p), ground.grade(p));
             if y < sea + 1.6 || grade.length() > 0.42 {
@@ -373,14 +419,17 @@ impl Vista {
                 if lit { 1. } else { 0. },
             ));
         };
-        for i in 0..farms {
+        let mut left = farms;
+        for i in 0..farms * 12 {
             let k = 400_000 + i * 53;
             let turn = dice(k);
             let run = blend(190., 470., dice(k + 1).powf(1.2));
             let p = ray(turn) * run;
-            if woods(p, ground.at(p) - sea, recipe.forest) || ground.at(p) - sea > 66. {
+            let height = ground.at(p) - sea;
+            if left == 0 || height > 66. || woods(p, height, recipe.forest) > 0.4 || !seen(p, 2.) {
                 continue;
             }
+            left -= 1;
             let count = 1 + (dice(k + 2) * dice(k + 3) * 5. * (0.4 + recipe.town)) as u32;
             for j in 0..count {
                 let a = dice(k + 11 + j * 3);
@@ -397,8 +446,8 @@ impl Vista {
         // One road climbs in hairpins to an inn. Take the most open slope of
         // several, so that its lamps can be seen from the terrace.
         let mut best: (f32, Vec<Vec2>) = (0., Vec::new());
-        for i in 0..14 {
-            let start = ray(-0.16 + 0.32 * (i as f32 + dice(700_000 + i)) / 14.) * 150.;
+        for i in 0..42 {
+            let start = ray(-0.16 + 0.32 * (i as f32 + dice(700_000 + i)) / 42.) * 150.;
             let mut path = vec![start];
             let mut p = start;
             let mut side = if dice(700_100 + i) > 0.5 { 1. } else { -1. };
@@ -425,12 +474,13 @@ impl Vista {
                 p += (up * rise + up.perp() * side * (1. - rise * rise).sqrt()) * 4.2 * size;
                 path.push(p);
             }
-            let climb = ground.at(p) - ground.at(start);
-            if climb > best.0 {
-                best = (climb, path);
+            let plain = path.iter().filter(|&&p| seen(p, 2.6)).count() as f32;
+            let score = plain * (ground.at(p) - ground.at(start)).max(0.);
+            if score > best.0 {
+                best = (score, path);
             }
         }
-        if best.0 > 12. && recipe.town > 0.05 {
+        if best.0 > 600. && recipe.town > 0.05 {
             let path = &best.1;
             for (i, &p) in path.iter().enumerate().step_by(3) {
                 let size = size_at(p);
@@ -438,6 +488,12 @@ impl Vista {
                 out.lamps
                     .push((vec3(q.x, ground.at(q) + 2.6 * size, q.y), size));
             }
+            let knots: Vec<_> = path
+                .iter()
+                .step_by(5)
+                .map(|&p| vec3(p.x, ground.at(p) + 0.9 * size_at(p), p.y))
+                .collect();
+            out.road = knots.windows(2).map(|k| (k[0], k[1])).collect();
             for (k, p) in path.iter().rev().step_by(7).take(3).enumerate() {
                 house(
                     *p + vec2(0., -7.) * size_at(*p),
@@ -446,7 +502,7 @@ impl Vista {
                 );
             }
         }
-        self.ropeway(&ground, sea, recipe, &dice, &mut out);
+        self.ropeway(&ground, sea, recipe, &dice, &seen, &mut out);
 
         // A loose flock turning over the roofs, seen against the sky.
         let turn = -0.07 + 0.05 * dice(950_000);
@@ -476,6 +532,7 @@ impl Vista {
         sea: f32,
         recipe: &Landscape,
         dice: &impl Fn(u32) -> f32,
+        seen: &impl Fn(Vec2, f32) -> bool,
         out: &mut Outskirts,
     ) {
         if recipe.town < 0.1 {
@@ -496,7 +553,13 @@ impl Vista {
                 ground.at(foot.lerp(head, t)) - sea + 2. < blend(a, b, t) + 6. - sag
             });
             let rise = b - a;
-            if a > 1.5 && clear && b < 78. && rise > best.0 {
+            if a > 1.5
+                && clear
+                && b < 78.
+                && rise > best.0
+                && seen(head, 5.)
+                && seen(foot.lerp(head, 0.4), 6.)
+            {
                 best = (rise, foot, head);
             }
         }
