@@ -249,3 +249,75 @@ fn dead_and_reviving_guests_do_not_nod_drink_or_carry_stale_regard() {
         );
     }
 }
+
+#[test]
+fn regard_ignores_player_across_walls_and_floors_and_drops_removed_targets() {
+    // Wall between player and guest within crowding range: guest must not back away or look.
+    let mut g = scene(1737324);
+    g.automatic = false;
+    g.set.present.fill(false);
+    g.set.present[0] = true;
+    // Solid garage partition spans z = 8.8..9.2 (x in -3..3).
+    // Bride clearance is 0.95 (crowded threshold 1.19), 1.05 m across the partition.
+    let guest = vec2(0., 8.40);
+    g.people[0].pos = guest;
+    g.people[0].yaw = 0.;
+    g.people[0].route.clear();
+    g.people[0].next = 1e6;
+    g.camera.p = vec2(0., 9.45);
+    g.camera.yaw = 0.;
+    g.cut_camera();
+    assert!(g.nav.clear(guest) && g.nav.player(g.camera.p, g.feet));
+    assert!(g.camera.p.distance(guest) < crate::game::clearance(0) + 0.24);
+    assert!(!g.sight_of_player(0));
+    advance(&mut g, 2.5);
+    assert_eq!(g.people[0].pos, guest, "made room through a solid wall");
+    assert!(g.people[0].attention < 0.1, "stared through a solid wall");
+
+    // Floating three metres overhead in zero-g must not count as nose-to-nose crowding.
+    let mut g = pair(0.75);
+    edit(&mut g, "w.gravity=0");
+    g.r.tension = 0;
+    let from = g.people[WHO].pos;
+    g.feet = 3.0;
+    g.camera.eye = 4.63;
+    g.cut_camera();
+    advance(&mut g, 2.5);
+    assert_eq!(g.people[WHO].pos, from, "crowded by player 3m overhead");
+
+    // Removing a thrown object drops stale regard and Dynamics::thrown.
+    let (mut g, _) = throw(0.35);
+    assert!(g.people[WHO].regard_object() && g.world.thrown.is_some());
+    edit(&mut g, "clearProps()");
+    g.tick();
+    assert!(g.world.thrown.is_none(), "thrown handle survived removal");
+    assert!(!g.people[WHO].regard_object(), "stared at deleted object");
+
+    // Expired throw clears Dynamics::thrown after BLAME seconds.
+    let (mut g, _) = throw(0.35);
+    assert!(g.world.thrown.is_some());
+    advance(&mut g, 4.2);
+    assert!(g.world.thrown.is_none(), "thrown stayed set forever");
+
+    // Undoing a dragon releases guests' dread instead of reacting to empty air.
+    let mut g = scene(1737324);
+    g.automatic = false;
+    edit(&mut g, "create('dragon',0,1.5)");
+    advance(&mut g, 0.5);
+    let dreaded: Vec<usize> = (0..crate::wardrobe::CAST)
+        .filter(|&i| g.people[i].reaction.is_some() && g.people[i].notice.shock.is_some())
+        .collect();
+    assert!(!dreaded.is_empty());
+    g.replay_edit(false, false).unwrap();
+    advance(&mut g, 1.0);
+    for i in dreaded {
+        assert!(
+            g.people[i].notice.shock.is_none(),
+            "guest {i} stayed shocked by removed dragon"
+        );
+        assert!(
+            g.people[i].reaction.is_none(),
+            "guest {i} kept reacting to removed dragon"
+        );
+    }
+}
