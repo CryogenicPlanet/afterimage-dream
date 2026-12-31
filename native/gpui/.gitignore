@@ -4,3 +4,5 @@
 /dist/
 /dist-win64/
 /Borrowed-Sleep-win64.zip
+/Borrowed-Sleep-Setup-*.exe
+/*.sha256

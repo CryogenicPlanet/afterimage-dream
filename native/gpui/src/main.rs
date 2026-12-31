@@ -72,6 +72,8 @@ mod transit;
 mod vigilance;
 mod wardrobe;
 mod waterloop;
+#[cfg(target_os = "windows")]
+mod win32_app;
 use anyhow::{Context, Result, ensure};
 use std::{
     path::PathBuf,
@@ -91,6 +93,23 @@ fn main() -> Result<()> {
     if let Some(status) = bridge::transport::maybe_run_mcp_bridge() {
         return status;
     }
+    #[cfg(target_os = "windows")]
+    {
+        let detached_console = win32_app::detach_console_if_gui_launch(win32_app::has_cli_args());
+        let res = run();
+        if detached_console && let Err(err) = &res {
+            win32_app::show_fatal_error(GAME_TITLE, &format!("{err:#}"));
+            std::process::exit(1);
+        }
+        res
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        run()
+    }
+}
+
+fn run() -> Result<()> {
     use std::collections::BTreeMap;
     let mut args = std::env::args().skip(1);
     let mut flags = BTreeMap::new();
