@@ -300,6 +300,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
     }
     let style=u32(round(finish.w));
     if style>=185u && style<=189u {return plumeVertex(pos,uv,m,paint,finish,motion);}
+    if style==32u {return scorchVertex(pos,normal,uv,m,paint,finish,motion);}
     if style>=190u && style<=193u {return singeSheet(m,uv,paint,finish);}
     if style==49u {return garmentSheet(c3.xyz,c1.xyz,uv,paint,finish,motion.x);}
     var local=pos;
@@ -464,19 +465,52 @@ fn folded(normal:vec3f)->vec2f {
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
     return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
+// Her partner steps in between the folds of the gown. Let the satin give way
+// in front of his legs instead of closing over them.
+fn pressed(p:vec3f)->vec3f {
+    let him=42u;
+    if all(skin[him+1u][3].xyz==vec3f(0.)) {return p;}
+    var q=p;
+    let axis=skin[39][3].xz;
+    for(var leg=0u;leg<2u;leg++) {
+        // Hip, knee, ankle and toe, in the shape the rig was made in.
+        let side=select(-1.,1.,leg==0u);
+        let bone=him+27u+3u*leg;
+        let ends=array<vec3f,4>((skin[bone]*vec4f(.116*side,.95,.0,1.)).xyz,
+            (skin[bone+1u]*vec4f(.16*side,.557,.031,1.)).xyz,
+            (skin[bone+2u]*vec4f(.205*side,.09,.0,1.)).xyz,
+            (skin[bone+2u]*vec4f(.225*side,.045,.20,1.)).xyz);
+        for(var part=0;part<3;part++) {
+            let a=ends[part]; let b=ends[part+1];
+            let along=b-a;
+            let c=a+along*saturate(dot(q-a,along)/dot(along,along));
+            let inward=axis-c.xz;
+            let far=length(inward);
+            if far<.02 || distance(c,q)>.50 {continue;}
+            let d=vec3f(inward/far,0.).xzy;
+            let off=q-c;
+            let ahead=dot(off,d);
+            let wide=length(off-d*ahead);
+            // A soft shoulder on both sides keeps the dent from reading as a hole.
+            let reach=(.112-.022*f32(part))*(1.-smoothstep(.05,.20,wide));
+            q+=d*max(0.,reach-ahead);
+        }
+    }
+    return q;
+}
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    var p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
+    var p=m*vec4f(caught_satin(actor,ids.x,pos,uv)+normal*own_bone(actor,uv),1.);
     // The fitted train belongs to the pelvis. Resolve its edge against the
     // actual carpet while the dancer sinks into a step.
     if actor==0u && cloth.params.w==23. {
         let edge=min(2.375-abs(p.x),8.5-abs(p.z-.5));
         p.y=max(p.y,.003+.017*smoothstep(-.045,.0,edge));
+        p=vec4f(pressed(p.xyz),1.);
     }
     var tone=cloth.tint.rgb;
     let material=cloth.params.w;
-    let variant=actor/8u;
     if actor>=8u && material==23. {
         // Reserve white silk for the couple. Dye background dresses once
         // in a restrained jewel-tone ensemble so repeated rigs stay distinct.
@@ -485,12 +519,6 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
             vec3f(.26,.43,.78),vec3f(.74,.34,.52),vec3f(.23,.59,.40),vec3f(.51,.57,.23));
         let slot=(actor-8u)/2u;
         tone*=jewels[(slot+(slot/8u)*2u)%8u];
-    } else if actor>=8u && material==25. {
-        // Reserve white silk for the couple. Dye alternate outfits rather
-        // than repeating the same outfit each time a background rig is reused.
-        let dyes=array<vec3f,4>(vec3f(.41,.75,.72),vec3f(.72,.67,.81),vec3f(1.,.54,.46),vec3f(.71,.78,.55));
-        let dye=dyes[(variant+actor*7u)%4u];
-        tone=tone*dye*1.13+vec3f(.08,.04,.06);
     }
     // Only fabric can carry fuel or a tear. Pass the facing weight and wearer.
     var fabric=vec3f(0.,0.,f32(actor));
@@ -616,7 +644,8 @@ fn stairWeave(v:Varying,base:vec3f,pixel:f32)->vec3f{
     let face=select(1.,.25+.4*smoothstep(-.36,.53,v.local.y),front);
     let detail=1.-smoothstep(.002,.014,pixel);
     let pool=.5+.5*cos(1.6*p.y+1.2*p.x);
-    let shaft=exp(-9.*pow(abs(p.y-3.1+.54*p.x),2.));
+    let dy_s=p.y-3.1+.54*p.x;
+    let shaft=exp(-9.*dy_s*dy_s);
     let light=(.32+.78*pool+.31*smoothstep(.72,1.,abs(p.x))+.9*shaft)*face;
     let woven=weave(vec2f(.5+p.x*.5,.5+(fract(p.y*.35+.5)-.5)*.39916),base,true);
     let color=mix(base*.88,woven*.89,select(.23+.77*detail,.44*detail,edge>.25));
@@ -994,7 +1023,8 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 return vec4f(stairCasework(v,base,pixel),1.);
             }
             if style==72u {
-                let across=normalize(dp*chart_v.y-dq*chart_u.y)*sign(chart_u.x*chart_v.y-chart_u.y*chart_v.x);
+                let ac=dp*chart_v.y-dq*chart_u.y;
+                let across=ac*inverseSqrt(max(1e-12,dot(ac,ac)))*sign(chart_u.x*chart_v.y-chart_u.y*chart_v.x);
                 return vec4f(ribbon_enamel(v,base,max(length(dp),length(dq)),across),1.);
             }
             if style==73u {return vec4f(ribbon_alloy(v,base,n),1.);}
@@ -1035,13 +1065,14 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         if !covered && style==31u {
             let eye=f.eye_time.xyz-v.p;
             if dot(n,eye)<=0.{discard;}
+            let dist=length(eye);
             let dims=v.params.xyx;
             let local_scale=vec3f(1.6,1.7,1.6);
             let towards=eye*local_scale/dims;
             let front=(v.local+vec3f(0.,.5,0.))*local_scale;
-            let phase=v.params.z*vec3f(3.6,8.1,12.33);
-            let count=select(10,17,f.scene.z<.5 && length(eye)<5.8);
-            let fire=march_flame(front,towards,f.eye_time.w,phase,count);
+            let count=select(4,select(5,7,ultra_tier() && dist<7.5),f.scene.z<.5 && dist<15.);
+            let room_lamp=energy(volume_uv(v.p+vec3f(0.,dims.y*.5,0.))).rgb*f.weather.x;
+            let fire=march_flame_ex(front,towards,v.p,-eye/max(.0001,dist),dist,f.eye_time.w,v.params.z,v.clip.xy,f.jitter.w,room_lamp,f.weather.x,count);
             return vec4f(fire.rgb*v.tint.rgb,fire.a);
         }
         if !covered && style==176u {
@@ -1103,8 +1134,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
             return vec4f(v.tint.rgb*(.54+crossfall*.74),alpha*v.tint.a);
         }
         if !covered && style==32u {
-            let ash=1.-smoothstep(.24,.98,length(2.*v.uv-1.)+grain(floor(v.p.xz*120.))*.096);
-            return vec4f(base+f.weather.x*.001,ash*v.tint.a);
+            return scorchPixel(v,dp,dq);
         }
         if style>=123u && style<=125u {
             if style==123u && f.scene.z<.5 && abs(dot(f.silver,vec4f(v.p,1.)))<.008 {
@@ -1121,7 +1151,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 let density=textureSampleLevel(album,clamp_linear,at,0.).r;
                 let scratches=grain(floor(at*vec2f(960.,960.)));
                 let paper=vec3f(1.,.84,.64)*(.025+1.4*density)*(.93+.14*scratches);
-                let oblique=pow(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz))),4.);
+                let oblique=pow(saturate(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz)))),4.);
                 if developed {
                     let latent=vec3f(.028,.061,.086)*(.76-.73*sqrt(density));
                     let red=vec3f(1.16,.275,.12);
@@ -1172,15 +1202,6 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         base*=.53+1.2*textureSampleGrad(oak,tiles,uv,du,dv).rgb;
         n=perturb(n,dp,dq,du,dv,textureSampleGrad(oak_n,tiles,uv,du,dv).rgb,.3);
     }
-    // The rectangular waterfall pool ends at y=.267. Above that surface
-    // each fountain tier uses its own reflecting, gravity-driven wave field.
-    if !CORE_ONLY && style==116u && v.local.y>.276 {
-        let tier=step(.63,v.local.y)+step(1.3,v.local.y);
-        let radius=select(select(1.064,.704,tier>.5),.373,tier>1.5);
-        let p=clamp(.5+.5*v.local.xz/radius,vec2f(.012),vec2f(.988));
-        let slopes=textureSampleLevel(waves,tiles,vec2f(p.x,(p.y+tier)/3.),0,0.).xy-.502;
-        n=normalize(n+vec3f(slopes.x,0.,slopes.y)*1.38);
-    }
     if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
     return roomFinish(v,n,base,style,outside,max(length(dp),length(dq)),false);
 }
@@ -1205,6 +1226,8 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
     var window=vec4f(0.);
     if style>=100u {
         let id=style-100u;
+        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside);}
+        if !CORE_ONLY && !optical && water_finish(id) {return water_surface(id,v,n,base,outside,pixel);}
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
         // Stock furnishings keep all normal material effects. The CPU excludes
@@ -1253,6 +1276,8 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             surface.params.z=living.emit;
             sheen=living.through;
             surface.tint.a*=living.cover;
+            // Wax hands its own light on into every crevice.
+            if id==4u && v.satin>.5 {surface.satin=2.;}
         }else if !optical {
             if id==45u {base=painting(v.uv,pixel);}
             else {base=surface_tint(id,v.local,v.uv,base);}
@@ -1270,7 +1295,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
                 surface.params.y=used.metal;
             }
         }
-        if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
+        if surface.satin>.5 {sheen*=mix(.34,1.,saturate(surface.satin-1.));}
     }
     let exposed=weather_exposed(v.p);
     let glass_pane=(style==0u || style==105u) && v.tint.a<.72 && v.params.x<.30 && v.params.y>.15;
@@ -1289,7 +1314,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
     let view_w=normalize(f.eye_time.xyz-v.p);
     if glass_pane {lit=window_rain_glass(v,n,view_w,base,lit,pixel);}
     if style>=100u {
-        let solid=scenery_finish(style-100u,v.local,v.uv,n,view_w,fountainClock(style,v.intrinsic-v.local),lit);
+        let solid=scenery_finish(style-100u,v.local,v.uv,n,view_w,phase_time(style),lit);
         if clarity<=0. {return solid;}
         let pane=window_rain_glass(v,n,view_w,base,window,pixel);
         let blend=mix(vec4f(solid.rgb*solid.a,solid.a),pane,clarity);

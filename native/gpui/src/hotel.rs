@@ -1526,6 +1526,14 @@ impl Hotel {
                 }
                 if key == "fountain" {
                     self.fountains.push(p.at());
+                    // Sunk in the basin. It warms the underside of the bowls.
+                    self.lamp(
+                        q + vec3(0.5, 0.36, 0.4),
+                        vec3(1.05, 0.44, 0.13),
+                        Vec3::Y,
+                        2.4,
+                        0.3,
+                    );
                 }
                 if key != "rug"
                     && let Some(f) = dream_scenery::form(key, seed)

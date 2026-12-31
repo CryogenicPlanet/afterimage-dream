@@ -25,7 +25,10 @@ use crate::{
     environment::Lens,
     geometry::{self, Batch, Mesh, Shape},
     stage::{LightPoint, VISITORS, View},
-    wardrobe::{CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id},
+    wardrobe::{
+        CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id,
+        tulle::{self, Tulle},
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
@@ -145,6 +148,8 @@ struct CastPart {
     minor: bool,
 }
 
+/// Where the points of the bride's veil start in the same buffer.
+const VEIL: u64 = 2 * PALETTES;
 struct Model {
     joints: venue::Joints,
     grain_joints: venue::Joints,
@@ -187,7 +192,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=152 | 198..=199
+            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=157 | 198..=199
         )
 }
 
@@ -231,7 +236,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152 | 155 | 157) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -1848,6 +1853,9 @@ pub struct Renderer {
     frost_state: Option<[crate::precipitation::reach::Front; 2]>,
     skin: gpu::Buffer,
     last_palette: Vec<[Mat4; PALETTE]>,
+    tulle: Tulle,
+    /// The triangles of the veil, and the range of each of its tiers.
+    weft: (gpu::Buffer, [Range<u32>; 2]),
     exposure: gpu::Buffer,
     targets: Targets,
     meshes: BTreeMap<Shape, Geometry>,
@@ -1935,7 +1943,12 @@ impl Renderer {
             Use::UNIFORM,
             size_of::<[crate::precipitation::reach::Front; 2]>() as u64,
         );
-        let skin = storage(&d, "Pose palette", Use::STORAGE, 2 * PALETTES);
+        let skin = storage(
+            &d,
+            "Pose palette",
+            Use::STORAGE,
+            VEIL + 16 * tulle::POINTS as u64,
+        );
         let exposure = storage(&d, "Exposure", Use::UNIFORM, 48);
         let sampler = d.create_sampler(&gpu::SamplerDescriptor {
             address_mode_u: gpu::AddressMode::Repeat,
@@ -2047,14 +2060,21 @@ impl Renderer {
             ultra,
         );
         let mut cast = vec![];
+        let mut tulle = None;
+        let weft = tulle::weft();
+        let weft = (init(&d, "Veil", Use::INDEX, cast_slice(&weft.0)), weft.1);
         for (id, a) in wardrobe.actors().iter().enumerate() {
             let (mut v, mut i) = a.mesh(&res.wardrobe)?;
             let mut sections = a.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
+            crate::wardrobe::cloth::hem(&mut v, &mut i, &mut sections);
             faces::shade(&mut v, &i, &sections, a.height);
             faces::layers(&mut v, &i, &sections, a.height);
             crate::wardrobe::cloth::crease(&mut v, &i, &sections, &a.joints);
             crate::wardrobe::hair::grow(&mut v, &mut i, &mut sections, id, a.height)?;
+            if id == 0 {
+                tulle = Some(Tulle::new(&v));
+            }
             let cloud = diffraction::cloud(&v, &i, &sections);
             let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
                 .with_context(|| format!("No clothing surface on {}", a.file))?;
@@ -2184,6 +2204,8 @@ impl Renderer {
             frost_state: None,
             skin,
             last_palette: vec![],
+            tulle: tulle.context("Nobody wears the veil")?,
+            weft,
             exposure,
             targets,
             meshes: BTreeMap::new(),
@@ -2937,6 +2959,21 @@ impl Renderer {
         for &id in &visible {
             self.last_palette[id] = palette[id];
         }
+        let veiled = visible.contains(&0);
+        if veiled {
+            let bride = palette[0][0].w_axis;
+            let near = |id: &&usize| palette[**id][0].w_axis.distance(bride) < 1.2;
+            let limbs: Vec<_> = visible
+                .iter()
+                .filter(near)
+                .flat_map(|&id| {
+                    let (limbs, bones) = (&self.cast[model_id(id)].limbs, &palette[id]);
+                    limbs.iter().filter_map(move |l| l.solid(bones))
+                })
+                .collect();
+            let points = self.tulle.follow(&v, &palette[0], &limbs);
+            q.write_buffer(&self.skin, VEIL, cast_slice(&points));
+        }
         // Preserve suspended dream layers' moving meshes across layer swaps,
         // while still evicting retired movers in the active scene immediately.
         if v.lens_focus <= 0. && self.scene_id != Some(v.scene_id) {
@@ -3515,6 +3552,7 @@ impl Renderer {
                 self.horizon.life.draw_opaque(
                     &self.device,
                     &mut r,
+                    &frustum,
                     &self.pipelines,
                     &self.valley[pass],
                 );
@@ -3530,6 +3568,7 @@ impl Renderer {
                 self.horizon.life.draw_fx(
                     &self.device,
                     &mut r,
+                    &frustum,
                     &self.pipelines,
                     &self.valley[pass],
                 );
@@ -3574,6 +3613,7 @@ impl Renderer {
             self.horizon.life.draw_opaque(
                 &self.device,
                 &mut r,
+                &frustum,
                 &self.pipelines,
                 &self.valley[pass],
             );
@@ -3603,6 +3643,7 @@ impl Renderer {
             self.horizon.life.draw_fx(
                 &self.device,
                 &mut r,
+                &frustum,
                 &self.pipelines,
                 &self.valley[pass],
             );
@@ -3610,6 +3651,18 @@ impl Renderer {
             if pass >= STAGE {
                 // Frayed edges blend over everything opaque behind them.
                 draw_cast(&mut r, &self.pipelines.wisps[lit], true, false, false);
+            }
+            if veiled {
+                let [lower, upper] = self.weft.1.clone();
+                let back = palette[0][4].transform_vector3(Vec3::NEG_Z);
+                let from = view.eye_time.truncate() - palette[0][4].w_axis.truncate();
+                r.set_pipeline(&self.pipelines.tulle[lit]);
+                r.set_bind_group(1, &self.cast[0].parts[0].material, &[]);
+                r.set_index_buffer(self.weft.0.slice(..), gpu::IndexFormat::Uint16);
+                let behind = back.dot(from) > 0.;
+                for tier in if behind { [lower, upper] } else { [upper, lower] } {
+                    r.draw_indexed(tier, 0, 0..1);
+                }
             }
             r.set_bind_group(1, glass, &[]);
             let alpha_pipes = [

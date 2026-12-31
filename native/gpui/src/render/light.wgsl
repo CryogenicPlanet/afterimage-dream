@@ -54,7 +54,8 @@ fn traced_light(clip:vec4f)->Traced {
 }
 fn pointLight(p:vec3f,n:vec3f,source:vec3f,strength:f32)->f32{
     let d=source-p;
-    return strength*(.17+.83*saturate(dot(n,normalize(d))))/(.53+dot(d,d));
+    let dn=d*inverseSqrt(max(1e-8,dot(d,d)));
+    return strength*(.17+.83*saturate(dot(n,dn)))/(.53+dot(d,d));
 }
 
 // Bare skin, set by the wardrobe's pixel stage. The direction in which it is
@@ -256,7 +257,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         var kindness=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.07,.020,.021)*(1.-shade)*b;
         // Lamps on the far side graze the outline.
         if ray.share>0. {
-            behind=received(ray.light,normalize(n-1.4*view));
+            let bv=n-1.4*view;
+            behind=received(ray.light,bv*inverseSqrt(max(1e-8,dot(bv,bv))));
         }else{
             let around=p-view*1.3+vec3f(0.,.3,0.);
             behind=energy(volume_uv(select(around,vec3f(around.x,f.fabric.w-around.y,around.z),reflected))).rgb;
@@ -395,8 +397,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     var spec=0.;
     var lamp_sheen=0.;
     if !use_ggx || (!CORE_ONLY && (style==126u || style==127u || style==128u || style==130u || (style>=140u && style<=142u))) {
-        spec=pow(saturate(dot(n,normalize(key+view))),spec_power);
-        lamp_sheen=pow(saturate(dot(n,normalize(to_lamp+view))),spec_power*.56);
+        let hvk=key+view;
+        let hvl=to_lamp+view;
+        spec=pow(saturate(dot(n,hvk*inverseSqrt(max(1e-8,dot(hvk,hvk))))),spec_power);
+        lamp_sheen=pow(saturate(dot(n,hvl*inverseSqrt(max(1e-8,dot(hvl,hvl))))),spec_power*.56);
     }
     if use_ggx {
         // Energy-conserving GGX + roughness-attenuated Schlick Fresnel + geometric
@@ -510,8 +514,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let source=normalize(view+to_lamp*vec3f(.50,.20,.50)+up*.11);
                 let returned_light=normalize(view-to_lamp*.36-up*.10);
                 let spread=eye_spread;
-                let window=tear_glint(reflect_dir,source,.155,spread);
-                let low=tear_glint(reflect_dir,returned_light,.10,spread);
+                let window=tear_glint(reflect_dir,source,.085,spread);
+                let low=tear_glint(reflect_dir,returned_light,.06,spread);
                 let tint=normalize(lamp.rgb+vec3f(.30))*1.73;
                 let wet=pow(1.-facing,4.);
                 // Corneal refraction focuses room light onto the opposite side
@@ -521,7 +525,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let iris_caustic=pow(saturate(dot(concave,to_lamp)),2.2)*lamp.rgb*power
                     +pow(saturate(dot(concave,key)),2.2)*pin*visibility;
                 let tear_line=tint*(select(.22,.28,ultra)*eye_info.meniscus*saturate(dot(eye_info.axis,view)));
-                rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*(.10+iris_caustic*eye_info.iris_mask*select(.60,.74,ultra))
+                rgb+=day*base*(.03+iris_caustic*eye_info.iris_mask*.18)
                     +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10+tear_line);
             }else if skin_tone {
                 // Peach fuzz catches the light that grazes a cheek.
@@ -537,21 +541,26 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
                 let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.22*sqrt(base)+day*(.16*spec*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
+                // Its floats lie flat enough to mirror the brighter side of the
+                // room, which is what draws the folds.
+                if ray.share>0. {rgb+=power*received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
             } else if style==22u {
                 let deep=mix(.22,1.,strand.open*strand.open);
+                let hb=vec3f(0.,.35,0.)-view;
+                let back_dir=hb*inverseSqrt(max(1e-8,dot(hb,hb)));
                 rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(
                     hair_light(view,key,n,base)*pin*visibility*2.6
                     +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*power*lamp_strength)
                     +hair_light(view,fill,n,base)*cool*(.8*guess))
                     +hair_light(view,handDir,n,base)*handLight*3.
-                    +behind*hair_light(view,normalize(vec3f(0.,.35,0.)-view),-n,base)*(1.-facing)*(1.-facing)*5.;
+                    +behind*hair_light(view,back_dir,-n,base)*(1.-facing)*(1.-facing)*5.;
             } else if style==25u || style==29u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
                 let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.10+day*(.022*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
             }
         } else {
-            if style==8u || (!CORE_ONLY && style>=115u && style<=117u) {
+            if style==8u {
                 let wave=sin(35.*p.x+sin(14.*p.z+f.eye_time.w*3.)+f.eye_time.w*sqrt(f.weather.z+.01)*5.+v.uv.y*22.);
                 rgb+=day*glint*(.09+.16*rim+.10*wave*wave)+day*vec3f(.022,.11,.19)*(.5+.5*wave);
             }

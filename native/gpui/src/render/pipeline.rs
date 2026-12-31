@@ -62,6 +62,7 @@ pub struct Pipelines {
     pub threshold: RenderPipeline,
     pub skin: [RenderPipeline; 2],
     pub wisps: [RenderPipeline; 2],
+    pub tulle: [RenderPipeline; 2],
     pub alpha: [RenderPipeline; 2],
     pub core_alpha: [RenderPipeline; 2],
     pub optical_alpha: [RenderPipeline; 2],
@@ -69,6 +70,7 @@ pub struct Pipelines {
     pub town_paths: BindGroupLayout,
     pub town_life: RenderPipeline,
     pub town_life_fx: RenderPipeline,
+    pub town_life_glow: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
     pub grains: RenderPipeline,
@@ -310,6 +312,10 @@ impl Pipelines {
                     "\n",
                     include_str!("flora.wgsl"),
                     "\n",
+                    include_str!("glass.wgsl"),
+                    "\n",
+                    include_str!("fountain.wgsl"),
+                    "\n",
                     include_str!("hotel.wgsl"),
                     "\n",
                     include_str!("stonework.wgsl"),
@@ -319,6 +325,8 @@ impl Pipelines {
                     include_str!("canvases.wgsl"),
                     "\n",
                     include_str!("people.wgsl"),
+                    "\n",
+                    include_str!("tulle.wgsl"),
                     "\n",
                     include_str!("rime.wgsl"),
                     "\n",
@@ -666,13 +674,10 @@ impl Pipelines {
             rayon::join(
                 || lit_core("person", "clothPixel", &wardrobe, &actors, None, true),
                 || {
-                    lit_core(
-                        "person",
-                        "wispPixel",
-                        &wardrobe,
-                        &actors,
-                        Some(ALPHA_KEEP),
-                        false,
+                    let sheer = Some(ALPHA_KEEP);
+                    rayon::join(
+                        || lit_core("person", "wispPixel", &wardrobe, &actors, sheer, false),
+                        || lit_core("tulle", "tullePixel", &wardrobe, &[], sheer, false),
                     )
                 },
             )
@@ -685,7 +690,7 @@ impl Pipelines {
             (
                 (alpha, (core_alpha, optical_alpha)),
                 (
-                    (skin, wisps),
+                    (skin, (wisps, tulle)),
                     [
                         landscape,
                         open_landscape,
@@ -766,6 +771,21 @@ impl Pipelines {
             &[Some(&common), Some(&town_paths)],
             &buildings,
             Some(ALPHA_KEEP),
+            false,
+        );
+        let town_life_glow = new(
+            "townFxVertex",
+            "townFxPixel",
+            &[Some(&common), Some(&town_paths)],
+            &buildings,
+            Some(BlendState {
+                color: add,
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
             false,
         );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
@@ -924,8 +944,10 @@ impl Pipelines {
             town_paths,
             town_life,
             town_life_fx,
+            town_life_glow,
             skin,
             wisps,
+            tulle,
             sky,
             particles,
             grains,

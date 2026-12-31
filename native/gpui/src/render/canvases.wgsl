@@ -188,7 +188,8 @@ fn larder(q:vec2f,soft:f32)->vec3f {
     c=mix(c,mix(vec3f(.14,.11,.085),vec3f(.62,.54,.43),smoothstep(.30,.72,fold+.25*(.5-q.x))),dab(q.y-cloth,soft+.003));
     // Decanter behind, then fruit from back to front.
     let d=q-vec2f(.72,.30);
-    let wide=select(.085*sqrt(max(0.,1.-pow(d.y/.19-.55,2.))),.020+.012*smoothstep(.36,.42,d.y),d.y>.24);
+    let dw=d.y/.19-.55;
+    let wide=select(.085*sqrt(max(0.,1.-dw*dw)),.020+.012*smoothstep(.36,.42,d.y),d.y>.24);
     let glass=.35+.65*smoothstep(.05,-.06,d.x);
     if d.y>.0 && d.y<.42 {
         c=mix(c,mix(vec3f(.062,.010,.010),vec3f(.10,.075,.055)*glass,smoothstep(.15,.17,d.y)),dab(abs(d.x)-wide,soft));
@@ -231,7 +232,7 @@ fn painting(uv:vec2f,pixel:f32)->vec3f {
         default: {c=larder(q,soft);}
     }
     if subject>=10u {
-        let grey=pow(dot(c,vec3f(.30,.59,.11)),.82);
+        let grey=pow(max(dot(c,vec3f(.30,.59,.11)),0.),.82);
         let fade=.62+.5*smoothstep(0.,.10,min(min(q.x,1.-q.x),min(q.y,1.-q.y)));
         return mix(vec3f(.045,.028,.018),vec3f(.78,.63,.44),saturate(grey*1.35))*fade;
     }

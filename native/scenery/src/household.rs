@@ -1,8 +1,7 @@
 //! What a hotel leaves lying about. Each room is one asset in hotel
 //! coordinates, so a hundred small things cost a single draw. Only heavy
 //! pieces are solid.
-use crate::model::*;
-use crate::tabletop::drink;
+use crate::{model::*, tabletop::drink};
 
 const IRON: Finish = surface("steel", 0x3b3836, 47, 62);
 const COPPER: Finish = surface("aged bronze", 0xb9653c, 27, 82);
@@ -26,6 +25,10 @@ const SMOKE: Finish = surface("crystal", 0xbfcac6, 6, 0);
 const WOOL: Finish = surface("velvet", 0x27303f, 90, 0);
 const CAMEL: Finish = surface("velvet", 0xa8835a, 90, 0);
 const SATIN: Finish = surface("silk", 0xb58f9c, 37, 3);
+
+fn glass(m: &mut Model, at: V, wine: bool) {
+    m.apply(at, Quat::IDENTITY, |m| drink(m, wine));
+}
 
 /// Build one of these by name. False when the kind belongs to another file.
 pub(crate) fn dress(m: &mut Model, kind: &str, seed: u32) -> bool {
@@ -1341,7 +1344,7 @@ fn galley(m: &mut Model) {
         {
             bottle(m, c + v(x, 0., z), i as u32 + flip as u32);
         }
-        m.apply(c + v(0.17, 0., 0.10), Quat::IDENTITY, |m| drink(m, true));
+        glass(m, c + v(0.17, 0., 0.10), true);
         linens(
             m,
             spot(if flip { 3 } else { 2 }),
@@ -1776,7 +1779,7 @@ fn galley(m: &mut Model) {
                 0.868,
                 -0.14 + 0.11 * (i / 3) as f32,
             );
-            m.apply(c, Quat::IDENTITY, |m| drink(m, i % 4 == 1));
+            glass(m, c, i % 4 == 1);
         }
         linens(m, v(0., 0.21, 0.), 0.44, 0.36, 7, 41);
     });
@@ -3379,7 +3382,7 @@ fn landing(m: &mut Model) {
                     0.06 - 0.2 * (t - 0.5),
                 )
             });
-            m.apply(v(0.18, 0.018, -0.13), Quat::IDENTITY, |m| drink(m, i == 0));
+            glass(m, v(0.18, 0.018, -0.13), i == 0);
             if i == 0 {
                 // The cover, set down beside the plate.
                 m.turn(
@@ -3445,7 +3448,7 @@ fn landing(m: &mut Model) {
             );
             m.block(HIDE, v(-0.055, 0.004, 0.), v(0.070, 0.005, 0.030), 0.002);
         });
-        m.apply(v(0.47, 0.845, 0.12), Quat::IDENTITY, |m| drink(m, true));
+        glass(m, v(0.47, 0.845, 0.12), true);
     });
     m.apply(v(23.80, 0., 0.25), yaw(-HALF_PI), |m| {
         console(m);
@@ -4034,8 +4037,8 @@ fn soiree(m: &mut Model) {
             let f = [CHINA, SATIN, surface("wax", 0xb9cfa8, 47, 0)][i % 3];
             m.oval(f, p, v(0.011, 0.007, 0.007), 7);
         }
-        m.apply(v(-0.24, top, 0.12), Quat::IDENTITY, |m| drink(m, false));
-        m.apply(v(-0.17, top, 0.30), Quat::IDENTITY, |m| drink(m, true));
+        glass(m, v(-0.24, top, 0.12), false);
+        glass(m, v(-0.17, top, 0.30), true);
     });
     // Coats of everyone who came in from the cold.
     m.apply(v(-5.14, 0., 8.42), yaw(PI), |m| {
@@ -4170,7 +4173,7 @@ fn soiree(m: &mut Model) {
                 0.81,
                 -0.12 + (i / 4) as f32 * 0.11,
             );
-            m.apply(c, Quat::IDENTITY, |m| drink(m, i % 3 == 1));
+            glass(m, c, i % 3 == 1);
         }
         for i in 0..5 {
             m.apply(
@@ -4294,11 +4297,9 @@ fn soiree(m: &mut Model) {
     .into_iter()
     .enumerate()
     {
-        m.apply(v(9.808 * s, 1.0525, z), Quat::IDENTITY, |m| {
-            drink(m, i % 2 == 0)
-        });
+        glass(m, v(9.808 * s, 1.0525, z), i % 2 == 0);
     }
-    m.apply(v(-8.42, 0., 3.02), Quat::IDENTITY, |m| drink(m, true));
+    glass(m, v(-8.42, 0., 3.02), true);
     m.apply(
         v(4.62, 0.036, -2.60),
         yaw(0.7) * Quat::from_rotation_z(HALF_PI - 0.1),

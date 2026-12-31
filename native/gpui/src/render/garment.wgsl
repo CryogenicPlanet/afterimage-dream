@@ -122,7 +122,7 @@ fn garmentFire(v:Varying)->vec4f {
     let hot=smoothstep(-.106,.109,flame)*fade;
     let glow=smoothstep(-.23,.064,flame)*fade;
     let heat=smoothstep(.0,.45,flame-.09*y);
-    let seam=pow(1.-abs(2.*edge-1.),4.)*smoothstep(.02,.18,flame);
+    let seam=pow(saturate(1.-abs(2.*edge-1.)),4.)*smoothstep(.02,.18,flame);
     // Keep the brightest amber below the bloom of the white dinner jacket.
     let emission=mix(vec3f(.48,.014,.0),vec3f(1.06,.117,.0),smoothstep(.0,.47,heat))
                +vec3f(.24,.235,.0)*(heat*heat+.44*seam);
