@@ -61,6 +61,13 @@ impl Guest {
 #[derive(Default)]
 pub struct Momentum(Vec<Option<Box<Guest>>>);
 
+/// The turn that takes `from` to `to`, the short way round. The same rotation
+/// has two quaternions, and one of them says to go round the other way.
+fn between(from: Quat, to: Quat) -> Vec3 {
+    let q = to * from.inverse();
+    let near = if q.w < 0. { -q } else { q };
+    near.to_scaled_axis()
+}
 fn quick(v: Vec3) -> Vec3 {
     v.clamp_length_max(15.)
 }
@@ -121,7 +128,7 @@ impl Momentum {
             let wild = if m.alarm { 1.5 } else { 1. };
             let mut leap = 0_f32;
             for j in 0..LIMBS {
-                let step = (aim.turn[j] * g.aim.turn[j].inverse()).to_scaled_axis();
+                let step = between(g.aim.turn[j], aim.turn[j]);
                 let sudden = (step - g.speed[j] * dt).length();
                 if sudden > wild * (0.09 + 36. * dt * dt) && !KNUCKLES.contains(&j) {
                     leap = leap.max(sudden);
@@ -152,7 +159,7 @@ impl Momentum {
                 let known = f32::from(u8::from(g.startled));
                 for j in 0..LIMBS {
                     let speed = quick(g.speed[j]) * known;
-                    let far = (last.turn[j] * aim.turn[j].inverse()).to_scaled_axis();
+                    let far = between(aim.turn[j], last.turn[j]);
                     g.turn[j] = Drift(far + speed * dt, g.pace[j] - speed);
                 }
                 let glide = quick(glide) * known;
@@ -183,7 +190,7 @@ impl Momentum {
                 }
             }
             for (j, pace) in g.pace.iter_mut().enumerate() {
-                *pace = quick((g.drawn.turn[j] * last.turn[j].inverse()).to_scaled_axis() / dt);
+                *pace = quick(between(last.turn[j], g.drawn.turn[j]) / dt);
             }
             g.glide = quick((g.drawn.hips - last.hips) / dt);
             (g.time, g.ends, g.aim) = (time, ends, aim);
@@ -239,5 +246,37 @@ impl Momentum {
         for (palm, hand) in pose.palms.iter_mut().zip(hands) {
             *palm = hand.transform_point3(*palm);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{data::Resources, wardrobe::Performance};
+    use std::f32::consts::TAU;
+
+    #[test]
+    fn an_arm_that_turns_slowly_is_never_flung_round_the_other_way() {
+        let rack = Wardrobe::load(&Resources::locate().unwrap().wardrobe).unwrap();
+        let rest = &rack.actors()[model_id(9)].joints;
+        let m = Motion::default();
+        let mut momentum = Momentum::default();
+        let mut off = 0f32;
+        for tick in 0..1200 {
+            let time = tick as f32 / 60.;
+            let mut pose = rack.sample(9, &m, 0., Performance::default());
+            let elbow = pose.bones[7].transform_point3(rest[7]);
+            let turn = Mat4::from_translation(elbow)
+                * Mat4::from_rotation_y(TAU * time / 20.)
+                * Mat4::from_translation(-elbow);
+            for bone in &mut pose.bones[7..15] {
+                *bone = turn * *bone;
+            }
+            let wrist = pose.bones[8].transform_point3(rest[8]);
+            momentum.carry(&rack, 9, &m, time, &mut pose);
+            off = off.max(pose.bones[8].transform_point3(rest[8]).distance(wrist));
+        }
+        println!("The wrist strays {off} m from where it belongs");
+        assert!(off < 0.01, "{off} m");
     }
 }
