@@ -2458,6 +2458,9 @@ impl Renderer {
         // see every camera, even when no pixel will read its colour target.
         let receivers =
             [&self.room, &self.foreground].map(|i| &i.groups.as_ref().unwrap().receivers);
+        let horizon_pipeline = self
+            .horizon
+            .pipeline(&self.pipelines, !v.foreground.streets.is_empty());
         for &pass in &passes {
             // Project receivers with the stage camera, then clip in texels
             // of this pass. Reduced quality tiers have smaller targets.
@@ -2535,7 +2538,7 @@ impl Renderer {
             );
             let frustum = venue::Frustum::new(view, window);
             if pass == 2 {
-                r.set_pipeline(self.horizon.pipeline(&self.pipelines));
+                r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
                 self.horizon.draw(&mut r, &frustum);
@@ -2631,7 +2634,7 @@ impl Renderer {
             for batch in [&self.room, &self.foreground] {
                 batch.colour_opaque(&mut r, &self.meshes, &frustum, tier_pipes);
             }
-            r.set_pipeline(self.horizon.pipeline(&self.pipelines));
+            r.set_pipeline(horizon_pipeline);
             r.set_bind_group(0, &self.valley[pass], &[]);
             self.horizon.draw(&mut r, &frustum);
             r.set_bind_group(0, &self.common[pass], &[]);

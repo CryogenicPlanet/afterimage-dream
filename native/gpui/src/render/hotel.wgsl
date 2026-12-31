@@ -950,12 +950,21 @@ fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f
 
 // The landscape batch has its own depth atlas and never samples indoor material maps.
 @fragment fn horizonPixel(v:Varying)->@location(0) vec4f {
+    return horizonSurface(v,true);
+}
+@fragment fn openHorizonPixel(v:Varying)->@location(0) vec4f {
+    return horizonSurface(v,false);
+}
+fn horizonSurface(v:Varying,streets:bool)->vec4f {
     let style=u32(round(v.params.w));
     let n=normalize(v.n);
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
     if clipped(v.p) || (style==36u && f.scene.z==3.) {discard;}
     let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    if !streets {
+        return vec4f(vista_light(v,style,base,n,pixel,v.clip.xy/f.screen.xy,metric),1.);
+    }
     let colour=horizonColour(v,style,n,base,pixel,metric);
     if style>=83u && style<=85u {return glaze(v,colour,pixel);}
     return colour;

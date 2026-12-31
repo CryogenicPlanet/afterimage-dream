@@ -29,6 +29,7 @@ pub struct Pipelines {
     pub film: BindGroupLayout,
     pub opaque: [RenderPipeline; 2],
     pub landscape: RenderPipeline,
+    pub open_landscape: RenderPipeline,
     pub covered: [RenderPipeline; 2],
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
@@ -515,14 +516,28 @@ impl Pipelines {
                 },
             )
         };
-        let landscape = || new("building", "horizonPixel", &walls, &buildings, None, true);
+        let landscape = || {
+            rayon::join(
+                || new("building", "horizonPixel", &walls, &buildings, None, true),
+                || {
+                    new(
+                        "building",
+                        "openHorizonPixel",
+                        &walls,
+                        &buildings,
+                        None,
+                        true,
+                    )
+                },
+            )
+        };
         let costumes = || lit_core("person", "clothPixel", &wardrobe, &actors, None, true);
         let (
             (
                 (opaque, (covered, clipped)),
                 ((core_covered, core_wall), (core_clipped, core_clipped_wall)),
             ),
-            ((alpha, (core_alpha, optical_alpha)), (skin, landscape)),
+            ((alpha, (core_alpha, optical_alpha)), (skin, (landscape, open_landscape))),
         ) = rayon::join(rooms, || {
             rayon::join(translucent, || rayon::join(costumes, landscape))
         });
@@ -644,6 +659,7 @@ impl Pipelines {
             film,
             opaque,
             landscape,
+            open_landscape,
             covered,
             core_covered,
             core_wall,

@@ -124,7 +124,7 @@ struct CachedHorizon {
     extent: f32,
     channel: [f32; 4],
     moving: bool,
-    landscape_only: bool,
+    pass: LandscapePass,
     strips: Vec<Strip>,
     draws: Instances,
     meshes: BTreeMap<Shape, Geometry>,
@@ -143,7 +143,7 @@ pub(super) struct Horizon {
     channel: [f32; 4],
     shadow_size: u32,
     moving: bool,
-    landscape_only: bool,
+    pass: LandscapePass,
     sun: Option<(Mat4, vista::Bend)>,
     sun_cache: Option<gpu::TextureView>,
     strips: Vec<Strip>,
@@ -166,7 +166,7 @@ impl Horizon {
             channel: [0.; 4],
             shadow_size,
             moving: false,
-            landscape_only: false,
+            pass: LandscapePass::General,
             sun: None,
             sun_cache: None,
             strips: Vec::new(),
@@ -195,7 +195,7 @@ impl Horizon {
             extent: std::mem::take(&mut self.extent),
             channel: std::mem::take(&mut self.channel),
             moving: self.moving,
-            landscape_only: self.landscape_only,
+            pass: self.pass,
             strips: std::mem::take(&mut self.strips),
             draws: std::mem::take(&mut self.draws),
             meshes: std::mem::take(&mut self.meshes),
@@ -241,7 +241,7 @@ impl Horizon {
             // valley_depth is shared across layers; always re-render it on swap.
             self.sun = None;
             self.set_moving(d, hit.moving);
-            self.landscape_only = hit.landscape_only;
+            self.pass = hit.pass;
             self.strips = hit.strips;
             self.draws = hit.draws;
             self.meshes = hit.meshes;
@@ -462,7 +462,7 @@ impl Horizon {
         // instances stay in front of their moving siblings in the buffer.
         sort_buckets(&mut objects.opaque, moving);
         self.draws.upload(d, q, &mut self.meshes, &objects);
-        self.landscape_only = self.draws.scratch.iter().all(landscape_finish);
+        self.pass = LandscapePass::from_meshes(&self.draws.scratch);
         self.meshes
             .entry(Shape::Block)
             .or_insert_with(|| Geometry::new(d, Shape::Block, &objects, false));
@@ -574,11 +574,12 @@ impl Horizon {
             render(cmd, out, true);
         }
     }
-    pub(super) fn pipeline<'a>(&self, p: &'a Pipelines) -> &'a gpu::RenderPipeline {
-        if self.landscape_only {
-            &p.landscape
-        } else {
-            &p.opaque[0]
+    pub(super) fn pipeline<'a>(&self, p: &'a Pipelines, streets: bool) -> &'a gpu::RenderPipeline {
+        // Uniforms are live even when an invalid survey leaves the previous geometry in place.
+        match self.pass.for_view(streets, !self.lamps.is_empty()) {
+            LandscapePass::General => &p.opaque[0],
+            LandscapePass::Street => &p.landscape,
+            LandscapePass::Open => &p.open_landscape,
         }
     }
     pub(super) fn draw(&self, r: &mut gpu::RenderPass, view: &venue::Frustum) {
@@ -609,6 +610,36 @@ impl Horizon {
                 }
                 r.draw_indexed(0..mesh.n, 0, indices);
             });
+        }
+    }
+}
+
+// Pick once for a complete horizon, including receivers that are not in
+// the current camera. The choice follows the draw buffers through the cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LandscapePass {
+    General,
+    Street,
+    Open,
+}
+
+impl LandscapePass {
+    fn from_meshes(rows: &[Instance]) -> Self {
+        let mut streets = false;
+        for row in rows {
+            if !landscape_finish(row) {
+                return Self::General;
+            }
+            streets |= (83.0..=85.0).contains(&row.params[3]);
+        }
+        if streets { Self::Street } else { Self::Open }
+    }
+
+    fn for_view(self, streets: bool, lamps: bool) -> Self {
+        if self == Self::Open && (streets || lamps) {
+            Self::Street
+        } else {
+            self
         }
     }
 }
@@ -682,6 +713,26 @@ mod tests {
     }
 
     #[test]
+    fn bare_landscape_keeps_street_receivers_lamps_and_unknown_finishes_on_their_own_paths() {
+        let row = |style| Instance {
+            transform: Mat4::IDENTITY,
+            tint: [1.; 4],
+            params: [0., 0., 0., style],
+            motion: [0.; 4],
+        };
+        let plain = LandscapePass::from_meshes(&[row(35.), row(36.), row(37.)]);
+        assert_eq!(plain.for_view(false, false), LandscapePass::Open);
+        assert_eq!(plain.for_view(true, false), LandscapePass::Street);
+        assert_eq!(plain.for_view(false, true), LandscapePass::Street);
+        for style in [83., 84., 85.] {
+            let trim = LandscapePass::from_meshes(&[row(35.), row(style)]);
+            assert_eq!(trim.for_view(false, false), LandscapePass::Street);
+        }
+        let unknown = LandscapePass::from_meshes(&[row(83.), row(101.)]);
+        assert_eq!(unknown.for_view(true, true), LandscapePass::General);
+    }
+
+    #[test]
     fn a_folded_rail_follows_the_same_curve_as_the_carriage() {
         let site = Site::new(vec2(0., 0.), vec2(22., 14.), 11.85);
         let m = Mat4::from_scale(vec3(0.112, 0.159, 265.4));
@@ -741,7 +792,7 @@ mod tests {
 
         let mut hor = Horizon::new(SHADOW_SIZE);
         hor.prepare(&d, &q, &table, &v_hotel);
-        assert!(hor.landscape_only);
+        assert_eq!(hor.pass, LandscapePass::Open);
         let hotel_draws = hor.draws.draws.clone();
         let hotel_bytes = bytemuck::cast_slice::<_, u8>(&hor.draws.scratch).to_vec();
         let hotel_sea = hor.sea;
@@ -782,7 +833,7 @@ mod tests {
         );
         hor.prepare(&d, &q, &table, &v_hotel);
         assert_eq!(hor.meshes[&Shape::Block].v, block_buf);
-        assert!(hor.landscape_only);
+        assert_eq!(hor.pass, LandscapePass::Open);
         assert_eq!(hor.draws.draws, hotel_draws);
         assert_eq!(
             bytemuck::cast_slice::<_, u8>(&hor.draws.scratch),
@@ -807,7 +858,7 @@ mod tests {
         let medium = practicals::Atlas::new(1).valley();
         let mut scene = Horizon::new(medium);
         let check = |h: &Horizon, size| {
-            assert!(h.moving && h.landscape_only);
+            assert!(h.moving && h.pass != LandscapePass::General);
             let texture = h.sun_cache.as_ref().unwrap().texture();
             assert_eq!(texture.format(), pipeline::VALLEY_DEPTH);
             assert_eq!([texture.width(), texture.height()], [size, size]);
