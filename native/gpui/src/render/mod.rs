@@ -150,6 +150,7 @@ struct CastPart {
     finish: Finish,
     kind: reflections::SkinKind,
     minor: bool,
+    solid_opaque: bool,
 }
 
 /// Where the points of the bride's veil start in the same buffer.
@@ -2630,6 +2631,10 @@ impl Renderer {
                             finish: p.finish,
                             kind: p.kind,
                             minor: p.minor,
+                            solid_opaque: p.finish == Finish::Solid
+                                && (p.albedo.is_empty()
+                                    || p.albedo.ends_with(".jpg")
+                                    || p.albedo.ends_with(".jpeg")),
                         }
                     })
                     .collect();
@@ -3913,11 +3918,16 @@ impl Renderer {
             });
             let zoom_norm = 1.7675 / view.screen[2].max(0.1);
             let draw_cast = |r: &mut gpu::RenderPass,
-                             pipeline: &gpu::RenderPipeline,
+                             solid_pipe: &gpu::RenderPipeline,
+                             alpha_pipe: &gpu::RenderPipeline,
                              soft: bool,
                              skip_minor: bool,
                              use_lod: bool| {
-                r.set_pipeline(pipeline);
+                let unified = std::ptr::eq(solid_pipe, alpha_pipe);
+                let mut active_solid: Option<bool> = None;
+                if unified {
+                    r.set_pipeline(alpha_pipe);
+                }
                 for &id in &ordered {
                     let bounds = posed[id];
                     if bounds.is_none()
@@ -3982,6 +3992,14 @@ impl Renderer {
                             if !frustum.sees_skin(part_bounds) {
                                 continue;
                             }
+                        }
+                        if !unified && active_solid != Some(part.solid_opaque) {
+                            r.set_pipeline(if part.solid_opaque {
+                                solid_pipe
+                            } else {
+                                alpha_pipe
+                            });
+                            active_solid = Some(part.solid_opaque);
                         }
                         if !v_bound {
                             r.set_vertex_buffer(0, model.vertices.slice(..));
@@ -4076,6 +4094,11 @@ impl Renderer {
                 if stage || floor_only {
                     draw_cast(
                         &mut z,
+                        if stage {
+                            &self.pipelines.skin_depth_solid
+                        } else {
+                            &self.pipelines.skin_depth_clipped
+                        },
                         &self.pipelines.skin_depth,
                         false,
                         floor_only,
@@ -4121,7 +4144,14 @@ impl Renderer {
                         );
                     }
                 }
-                draw_cast(&mut r, &self.pipelines.skin_stride, false, false, false);
+                draw_cast(
+                    &mut r,
+                    &self.pipelines.skin_stride_solid,
+                    &self.pipelines.skin_stride,
+                    false,
+                    false,
+                    false,
+                );
                 drop(r);
                 if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {
                     rays.cast(&mut cmd, &mut times);
@@ -4265,6 +4295,11 @@ impl Renderer {
             r.set_bind_group(0, &self.common[pass], &[]);
             draw_cast(
                 &mut r,
+                if stage || floor_only {
+                    &self.pipelines.skin_solid[lit]
+                } else {
+                    &self.pipelines.skin[lit]
+                },
                 &self.pipelines.skin[lit],
                 false,
                 floor_only,
@@ -4297,7 +4332,14 @@ impl Renderer {
             r.set_bind_group(0, &self.common[pass], &[]);
             if pass >= STAGE {
                 // Frayed edges blend over everything opaque behind them.
-                draw_cast(&mut r, &self.pipelines.wisps[lit], true, false, false);
+                draw_cast(
+                    &mut r,
+                    &self.pipelines.wisps[lit],
+                    &self.pipelines.wisps[lit],
+                    true,
+                    false,
+                    false,
+                );
             }
             if veiled {
                 let [lower, upper] = self.weft.1.clone();

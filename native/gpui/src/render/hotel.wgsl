@@ -494,6 +494,11 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
     let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
     return vec4f(trip,folded(v.n));
 }
+// Prepassed zero-discard stride for opaque Finish::Solid actor parts on stage.
+@fragment fn solidClothStride(v:Stride)->@location(0) vec4f {
+    let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
+    return vec4f(trip,folded(v.n));
+}
 // A normal on an octahedron, y up, for the rays to start from.
 fn folded(normal:vec3f)->vec2f {
     let n=normal/max(1e-8,abs(normal.x)+abs(normal.y)+abs(normal.z));
@@ -1047,9 +1052,9 @@ fn clipped(p:vec3f)->bool {
 }
 // For the rays: where a surface faces, and how rough it is behind a 9 that
 // tells it from the stride of a person. The floor has a mirror of its own.
+// Runs only on stage (never clipped) with CompareFunction::Equal against stage_z.
 @fragment fn roomGloss(v:Varying)->@location(0) vec4f {
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    if clipped(v.p) {discard;}
     if is_car_paint(u32(round(v.params.w)),v.params) {return car_gloss_coat(v,pixel);}
     let floor=abs(v.p.y)<.016 && abs(v.n.y)>.99;
     return vec4f(9.+select(clamp(v.params.x,.05,1.),1.,floor),0.,folded(normalize(v.n)));
@@ -1173,18 +1178,18 @@ fn clipped(p:vec3f)->bool {
 }
 
 // Specialized prepassed Axminster runner & rug shader (styles 102, 107, 108 only).
+// Inlines id==2 weave/handled paths and omits scenery_finish (identity for 2/7/8)
+// so wgsl_prune drops surface_tint, handled, candle_wax, scenery_finish and refraction.
 @fragment fn coreCarpetPixel(v:Varying)->@location(0) vec4f{
     let style=u32(round(v.params.w));
     let id=style-100u;
     var n=normalize(v.n);
     let dp=dpdx(v.p);let dq=dpdy(v.p);
-    let dlx=dpdx(v.local);let dly=dpdy(v.local);
     let pixel=max(length(dp),length(dq));
     var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     var surface=v;
     var sheen=vec3f(0.);
     var cavity_shade=1.;
-    if id!=7u && id!=8u {base=surface_tint(id,v.local,v.uv,base);}
     if (id==7u || id==8u) && n.y>.6 {
         let wool=axminster_carpet(v,base,n,id==8u,coarse(pixel));
         base=wool.pigment;
@@ -1193,20 +1198,33 @@ fn clipped(p:vec3f)->bool {
         surface.params.y=wool.metal;
         sheen+=wool.sheen;
         cavity_shade=wool.shade;
-    }else if id==2u && v.p.y<.032 && (abs(v.params.x-.71)<.015 || abs(v.params.x-.82)<.015) {
-        let edge_trim=carpet_selvedge(v,base,n,coarse(pixel));
-        base=edge_trim.pigment;
-        n=edge_trim.n;
-        surface.params.x=edge_trim.rough;
-        surface.params.y=edge_trim.metal;
-        sheen+=edge_trim.sheen;
-        cavity_shade=edge_trim.shade;
     }else if id==2u {
-        let used=handled(v,id,base,n,dp,dq,dlx,dly,coarse(pixel));
-        base=used.pigment;
-        n=used.n;
-        surface.params.x=used.rough;
-        surface.params.y=used.metal;
+        let xz=v.local.xz+vec2f(v.local.y*.34,v.local.y*.79);
+        let gn=grain(floor(xz*811.));
+        let wv=sin((xz.x+xz.y)*999.)*sin((xz.x-xz.y)*1040.);
+        base*=.9+.14*gn+.034*wv+.07*fibres(xz*44.);
+        if v.p.y<.032 && (abs(v.params.x-.71)<.015 || abs(v.params.x-.82)<.015) {
+            let edge_trim=carpet_selvedge(v,base,n,coarse(pixel));
+            base=edge_trim.pigment;
+            n=edge_trim.n;
+            surface.params.x=edge_trim.rough;
+            surface.params.y=edge_trim.metal;
+            sheen+=edge_trim.sheen;
+            cavity_shade=edge_trim.shade;
+        }else{
+            let px=coarse(pixel);
+            let fade=1.-smoothstep(.002,.008,px);
+            if fade>0. {
+                let q=v.local;
+                let at=vec2f(q.x+.61*q.z,q.y+.43*q.z);
+                let wear=slow(at*1.9,px*1.9);
+                let view=normalize(f.eye_time.xyz-v.p);
+                let nap=smoothstep(.34,.66,wear.g)*2.-1.;
+                let edge=1.-saturate(dot(view,n));
+                base*=1.+fade*nap*(.09+.24*edge)+.22*edge*edge;
+                surface.params.x=clamp(surface.params.x+.10*nap*fade,.2,1.);
+            }
+        }
     }
     if surface.satin>.5 {sheen*=mix(.34,1.,saturate(surface.satin-1.));}
     let exposed=weather_exposed(v.p);
@@ -1222,9 +1240,7 @@ fn clipped(p:vec3f)->bool {
         }
     }
     let lit=vec4f(radiance(surface,n,base,false,false)*cavity_shade+sheen,surface.tint.a);
-    let view_w=normalize(f.eye_time.xyz-v.p);
-    let solid=scenery_finish(id,v.local,v.uv,n,view_w,phase_time(style),lit);
-    return floor_pack(v,glaze(v,solid,pixel));
+    return floor_pack(v,glaze(v,lit,pixel));
 }
 
 // Specialized floor contact shadow decal shader (style 6 only; no radiance).

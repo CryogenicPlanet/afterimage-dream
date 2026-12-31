@@ -281,7 +281,10 @@ pub struct Pipelines {
     pub room_depth: RenderPipeline,
     pub room_depth_solid: RenderPipeline,
     pub skin_depth: RenderPipeline,
+    pub skin_depth_solid: RenderPipeline,
+    pub skin_depth_clipped: RenderPipeline,
     pub skin_stride: RenderPipeline,
+    pub skin_stride_solid: RenderPipeline,
     pub gloss: ReadyPipeline,
     pub temporal: BindGroupLayout,
     pub settle: RenderPipeline,
@@ -290,6 +293,7 @@ pub struct Pipelines {
     pub core_clipped_wall: [ReadyPipeline; 2],
     pub threshold: ReadyPipeline,
     pub skin: [ReadyPipeline; 2],
+    pub skin_solid: [ReadyPipeline; 2],
     pub wisps: [ReadyPipeline; 2],
     pub tulle: [ReadyPipeline; 2],
     pub alpha: [ReadyPipeline; 2],
@@ -648,6 +652,9 @@ impl SharedResources {
                 | "coreArchPixel"
                 | "coreFloorPixel"
                 | "coreCarpetPixel"
+                | "solidClothPixel"
+                | "solidClothStride"
+                | "roomGloss"
         );
         let vs_mod = self.vertex_module(spec.family, spec.vs);
         let fs_mod = self.fragment_module(spec);
@@ -726,7 +733,7 @@ impl SharedResources {
         let color_target = [Some(ColorTargetState {
             format: if finish {
                 self.output
-            } else if matches!(spec.fs, "clothStride" | "roomGloss") {
+            } else if matches!(spec.fs, "clothStride" | "solidClothStride" | "roomGloss") {
                 STRIDE
             } else if matches!(
                 spec.fs,
@@ -777,7 +784,8 @@ impl SharedResources {
                 fragment: Some(FragmentState {
                     module: &fs_mod,
                     entry_point: Some(spec.fs),
-                    targets: if matches!(spec.fs, "roomDepth" | "clothDepth") {
+                    targets: if matches!(spec.fs, "roomDepth" | "clothDepth" | "clothDepthClipped")
+                    {
                         &[]
                     } else if spec.fs == "air" {
                         &air_targets
@@ -873,6 +881,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
     };
 
     let is_costume = matches!(fs, "clothPixel" | "wispPixel");
+    let is_solid_costume = fs == "solidClothPixel";
     let is_tulle = fs == "tullePixel";
     let is_optical = fs == "opticalPixel";
     let is_specialized_core = matches!(
@@ -909,7 +918,21 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
         }
     }
 
-    if is_costume {
+    if is_solid_costume {
+        fn_bools.push((
+            "radiance",
+            &[
+                ("person", true),
+                ("worked", false),
+                ("cast_body", false),
+                ("designed", false),
+                ("use_ggx", false),
+                ("car_coat", false),
+                ("has_hair", false),
+            ],
+        ));
+        fn_bools.push(("dressed", &[("wisp", false), ("solid", true)]));
+    } else if is_costume {
         fn_bools.push((
             "radiance",
             &[
@@ -922,9 +945,9 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
             ],
         ));
         if fs == "clothPixel" {
-            fn_bools.push(("dressed", &[("wisp", false)]));
+            fn_bools.push(("dressed", &[("wisp", false), ("solid", false)]));
         } else {
-            fn_bools.push(("dressed", &[("wisp", true)]));
+            fn_bools.push(("dressed", &[("wisp", true), ("solid", false)]));
         }
     } else if is_tulle {
         fn_bools.push((
@@ -939,6 +962,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 ("skin_tone", false),
                 ("cornea", false),
                 ("car_coat", false),
+                ("has_hair", false),
             ],
         ));
         // tullePixel always sets lit.params.w = 24. (veil mesh), so hair (22),
@@ -959,6 +983,11 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                     ("car_coat", false),
                 ],
             ));
+            if fs == "coreFloorPixel" {
+                fn_u32s.push(("radiance", &[("style", 1)]));
+            } else if fs == "paneAlphaPixel" {
+                fn_u32s.push(("radiance", &[("style", 0)]));
+            }
         } else {
             fn_bools.push((
                 "radiance",
@@ -1060,7 +1089,11 @@ const SHADOW_DECAL: usize = 67;
 const PANE_ALPHA_0: usize = 68;
 const PANE_ALPHA_1: usize = 69;
 const CRYSTAL_ALPHA: usize = 70;
-const RENDER_SPEC_COUNT: usize = 71;
+const SKIN_DEPTH_CLIPPED: usize = 71;
+const SKIN_STRIDE_SOLID: usize = 72;
+const SKIN_SOLID_0: usize = 73;
+const SKIN_SOLID_1: usize = 74;
+const RENDER_SPEC_COUNT: usize = 75;
 
 fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize, PipeSpec, bool)> {
     let world_spec = |vs, fs, bindings, vertices, blend, writes, lamps, core| PipeSpec {
@@ -1178,6 +1211,11 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
         ),
         (SKIN_0, costume("clothPixel", None, true, false), true),
         (
+            SKIN_SOLID_0,
+            costume("solidClothPixel", None, false, false),
+            true,
+        ),
+        (
             WISPS_0,
             costume("wispPixel", Some(ALPHA_KEEP), false, false),
             true,
@@ -1290,10 +1328,38 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
             true,
         ),
         (
+            SKIN_DEPTH_CLIPPED,
+            world_spec(
+                "person",
+                "clothDepthClipped",
+                BindingKind::Wardrobe,
+                VertexKind::Actors,
+                None,
+                true,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
             SKIN_STRIDE,
             world_spec(
                 "personStride",
                 "clothStride",
+                BindingKind::Wardrobe,
+                VertexKind::Actors,
+                None,
+                false,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            SKIN_STRIDE_SOLID,
+            world_spec(
+                "personStride",
+                "solidClothStride",
                 BindingKind::Wardrobe,
                 VertexKind::Actors,
                 None,
@@ -1481,6 +1547,11 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
             false,
         ),
         (SKIN_1, costume("clothPixel", None, true, true), false),
+        (
+            SKIN_SOLID_1,
+            costume("solidClothPixel", None, false, true),
+            false,
+        ),
         (
             WISPS_1,
             costume("wispPixel", Some(ALPHA_KEEP), false, true),
@@ -1836,39 +1907,86 @@ impl Pipelines {
             })
         };
 
+        let build_skin_depth_solid = || {
+            let wardrobe = [Some(&common), Some(&cloth)];
+            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("skinDepthSolid"),
+                bind_group_layouts: &wardrobe,
+                immediate_size: 0,
+            });
+            let actors = [Some(VertexBufferLayout {
+                array_stride: size_of::<SkinVertex>() as u64,
+                step_mode: VertexStepMode::Vertex,
+                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Uint8x4,5=>Snorm8x4],
+            })];
+            let vs_mod = shared.vertex_module(Family::World, "person");
+            d.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("skinDepthSolid"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &vs_mod,
+                    entry_point: Some("person"),
+                    buffers: &actors,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: cache.as_ref().map(|c| &c.cache),
+            })
+        };
+
         let scope = d.push_error_scope(ErrorFilter::Validation);
-        let (fg_built, ((cast_shadow, object_shadow), (valley_shadow, (room_depth_solid, meter)))) =
-            rayon::join(
-                || {
-                    fg_specs
-                        .into_par_iter()
-                        .map(|(id, spec)| (id, shared.build(spec)))
-                        .collect::<Vec<_>>()
-                },
-                || {
-                    rayon::join(
-                        || {
-                            rayon::join(
-                                || silhouettes("castShadow", VertexKind::Actors, true, DEPTH),
-                                || silhouettes("objectShadow", VertexKind::Buildings, true, DEPTH),
-                            )
-                        },
-                        || {
-                            rayon::join(
-                                || {
-                                    silhouettes(
-                                        "valleyShadow",
-                                        VertexKind::Buildings,
-                                        false,
-                                        VALLEY_DEPTH,
-                                    )
-                                },
-                                || rayon::join(build_room_depth_solid, || shared.compute_meter()),
-                            )
-                        },
-                    )
-                },
-            );
+        let (
+            fg_built,
+            (
+                (cast_shadow, object_shadow),
+                (valley_shadow, ((room_depth_solid, skin_depth_solid), meter)),
+            ),
+        ) = rayon::join(
+            || {
+                fg_specs
+                    .into_par_iter()
+                    .map(|(id, spec)| (id, shared.build(spec)))
+                    .collect::<Vec<_>>()
+            },
+            || {
+                rayon::join(
+                    || {
+                        rayon::join(
+                            || silhouettes("castShadow", VertexKind::Actors, true, DEPTH),
+                            || silhouettes("objectShadow", VertexKind::Buildings, true, DEPTH),
+                        )
+                    },
+                    || {
+                        rayon::join(
+                            || {
+                                silhouettes(
+                                    "valleyShadow",
+                                    VertexKind::Buildings,
+                                    false,
+                                    VALLEY_DEPTH,
+                                )
+                            },
+                            || {
+                                rayon::join(
+                                    || rayon::join(build_room_depth_solid, build_skin_depth_solid),
+                                    || shared.compute_meter(),
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+        );
         if let Some(e) = pollster::block_on(scope.pop()) {
             panic!("Cannot compile the rendering pipeline: {e}");
         }
@@ -1892,7 +2010,13 @@ impl Pipelines {
 
         let room_depth = direct[ROOM_DEPTH].take().expect("foreground pipeline");
         let skin_depth = direct[SKIN_DEPTH].take().expect("foreground pipeline");
+        let skin_depth_clipped = direct[SKIN_DEPTH_CLIPPED]
+            .take()
+            .expect("foreground pipeline");
         let skin_stride = direct[SKIN_STRIDE].take().expect("foreground pipeline");
+        let skin_stride_solid = direct[SKIN_STRIDE_SOLID]
+            .take()
+            .expect("foreground pipeline");
         let settle = direct[SETTLE].take().expect("foreground pipeline");
         let sky = direct[SKY].take().expect("foreground pipeline");
         let particles = direct[PARTICLES].take().expect("foreground pipeline");
@@ -1936,7 +2060,10 @@ impl Pipelines {
             room_depth,
             room_depth_solid,
             skin_depth,
+            skin_depth_solid,
+            skin_depth_clipped,
             skin_stride,
+            skin_stride_solid,
             gloss: take_ready(GLOSS),
             temporal,
             settle,
@@ -1948,6 +2075,7 @@ impl Pipelines {
             ],
             threshold: take_ready(THRESHOLD),
             skin: [take_ready(SKIN_0), take_ready(SKIN_1)],
+            skin_solid: [take_ready(SKIN_SOLID_0), take_ready(SKIN_SOLID_1)],
             wisps: [take_ready(WISPS_0), take_ready(WISPS_1)],
             tulle: [take_ready(TULLE_0), take_ready(TULLE_1)],
             alpha: [take_ready(ALPHA_0), take_ready(ALPHA_1)],
@@ -2144,6 +2272,14 @@ mod tests {
         assert!(!core_carpet.contains("fn marble_floor("));
         assert!(!core_carpet.contains("fn velvet_drapery("));
         assert!(!core_carpet.contains("fn garden_surface("));
+        assert!(!core_carpet.contains("fn scenery_finish("));
+        assert!(!core_carpet.contains("fn surface_tint("));
+        assert!(!core_carpet.contains("fn handled("));
+
+        let solid_cloth = emit_world_fragment(&lib, "solidClothPixel", false, true);
+        assert!(!solid_cloth.contains("fn hair_lobes("));
+        assert!(!solid_cloth.contains("fn hair_light("));
+        assert!(!solid_cloth.contains("discard;"));
 
         let shadow_decal = emit_world_fragment(&lib, "shadowDecalPixel", false, true);
         assert!(!shadow_decal.contains("fn radiance("));
