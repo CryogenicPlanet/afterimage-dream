@@ -165,7 +165,7 @@ Each pair was scanned for differences in 32 × 32 and 128 × 128 regions at nati
 
 Keep Apple Clang for the shipped C objects. FTLC 0.5.8 ran the standalone arm64 probes. Its [command-line guide](https://github.com/rysana-os/ftlc/blob/0.5.8/docs/command-line.md) explains that `-c` stores source and build information for FTLC's own linker. Apple's linker therefore could not resolve `_vows_wind` from that file. This is an expected interoperability restriction. The [Apple silicon target](https://github.com/rysana-os/ftlc/blob/0.5.8/docs/targets/a64-macos.md) also excludes mixed-compiler objects. The production C compiler, flags and QuickJS limits stayed in place.
 
-The edit tests matched the game's `-O2` setting. FTLC's documented default is `-O3`. The table measures the runtime of these standalone probes only. The Rust renderer and Metal shaders run outside the tested C code.
+The edit tests used the game's `-O2` flag for both compilers. The [FTLC 0.5.8 Apple silicon binary](https://github.com/rysana-os/ftlc/releases/tag/0.5.8) lists `-O2` as an alias for its full `-O3` optimization in `ftlc help all`. Apple Clang treats those levels separately. These standalone probes measure execution time of the C workloads. They exclude the Rust renderer and Metal shaders.
 
 | Local workload | Apple Clang 17 -O2 | FTLC | Samples per build |
 | --- | ---: | ---: | ---: |
