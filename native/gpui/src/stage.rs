@@ -219,11 +219,6 @@ impl View<'_> {
         );
         if id == 0 {
             bridal_jewellery(outfit, pose);
-            outfit.put(
-                Shape::Veil,
-                pose.body,
-                Paint::new(0xfff0de, 0.23, 0.05, 0.07, 7.).alpha(0.27),
-            );
         }
         if id == 1 || id == 5 {
             let pin = pose.bones[4] * at(vec3(0.102, 1.387, 0.145), 0.);

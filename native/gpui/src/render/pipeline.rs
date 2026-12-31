@@ -62,6 +62,7 @@ pub struct Pipelines {
     pub threshold: RenderPipeline,
     pub skin: [RenderPipeline; 2],
     pub wisps: [RenderPipeline; 2],
+    pub tulle: [RenderPipeline; 2],
     pub alpha: [RenderPipeline; 2],
     pub core_alpha: [RenderPipeline; 2],
     pub optical_alpha: [RenderPipeline; 2],
@@ -319,6 +320,8 @@ impl Pipelines {
                     include_str!("canvases.wgsl"),
                     "\n",
                     include_str!("people.wgsl"),
+                    "\n",
+                    include_str!("tulle.wgsl"),
                     "\n",
                     include_str!("rime.wgsl"),
                     "\n",
@@ -666,13 +669,10 @@ impl Pipelines {
             rayon::join(
                 || lit_core("person", "clothPixel", &wardrobe, &actors, None, true),
                 || {
-                    lit_core(
-                        "person",
-                        "wispPixel",
-                        &wardrobe,
-                        &actors,
-                        Some(ALPHA_KEEP),
-                        false,
+                    let sheer = Some(ALPHA_KEEP);
+                    rayon::join(
+                        || lit_core("person", "wispPixel", &wardrobe, &actors, sheer, false),
+                        || lit_core("tulle", "tullePixel", &wardrobe, &[], sheer, false),
                     )
                 },
             )
@@ -685,7 +685,7 @@ impl Pipelines {
             (
                 (alpha, (core_alpha, optical_alpha)),
                 (
-                    (skin, wisps),
+                    (skin, (wisps, tulle)),
                     [
                         landscape,
                         open_landscape,
@@ -926,6 +926,7 @@ impl Pipelines {
             town_life_fx,
             skin,
             wisps,
+            tulle,
             sky,
             particles,
             grains,

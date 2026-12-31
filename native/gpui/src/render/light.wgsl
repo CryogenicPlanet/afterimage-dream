@@ -510,8 +510,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let source=normalize(view+to_lamp*vec3f(.50,.20,.50)+up*.11);
                 let returned_light=normalize(view-to_lamp*.36-up*.10);
                 let spread=eye_spread;
-                let window=tear_glint(reflect_dir,source,.155,spread);
-                let low=tear_glint(reflect_dir,returned_light,.10,spread);
+                let window=tear_glint(reflect_dir,source,.085,spread);
+                let low=tear_glint(reflect_dir,returned_light,.06,spread);
                 let tint=normalize(lamp.rgb+vec3f(.30))*1.73;
                 let wet=pow(1.-facing,4.);
                 // Corneal refraction focuses room light onto the opposite side
@@ -521,7 +521,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let iris_caustic=pow(saturate(dot(concave,to_lamp)),2.2)*lamp.rgb*power
                     +pow(saturate(dot(concave,key)),2.2)*pin*visibility;
                 let tear_line=tint*(select(.22,.28,ultra)*eye_info.meniscus*saturate(dot(eye_info.axis,view)));
-                rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*(.10+iris_caustic*eye_info.iris_mask*select(.60,.74,ultra))
+                rgb+=day*base*(.03+iris_caustic*eye_info.iris_mask*.18)
                     +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10+tear_line);
             }else if skin_tone {
                 // Peach fuzz catches the light that grazes a cheek.
@@ -537,6 +537,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
                 let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.22*sqrt(base)+day*(.16*spec*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
+                // Its floats lie flat enough to mirror the brighter side of the
+                // room, which is what draws the folds.
+                if ray.share>0. {rgb+=power*received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
             } else if style==22u {
                 let deep=mix(.22,1.,strand.open*strand.open);
                 rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(

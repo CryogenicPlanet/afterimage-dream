@@ -81,7 +81,7 @@ impl Hold {
         }
     }
     fn apart(&self) -> f32 {
-        let hold = 0.41 - 0.045 * self.near + 0.20 * self.under + 0.13 * self.dip;
+        let hold = 0.455 - 0.070 * self.near + 0.20 * self.under + 0.13 * self.dip;
         APART + (hold - APART) * self.close
     }
 }
@@ -183,10 +183,18 @@ impl Wardrobe {
         // The chest leads the turn and the hips follow.
         let lead = path(beats + 0.115).1 - path(beats).1;
         let sway = 0.105 * hold.sway * if bride { 1. } else { -1. };
+        // Their knees share the space between them, so they lean apart above it.
+        let lean = 0.032 * hold.close * (1. - hold.near) * (1. - hold.dip);
         let (hips, back) = if bride {
-            (-0.30 * hold.dip, -0.030 * hold.close - 0.115 * hold.dip)
+            (
+                -0.30 * hold.dip,
+                -0.030 * hold.close - lean - 0.115 * hold.dip,
+            )
         } else {
-            (0.17 * hold.dip, 0.012 * hold.near + 0.075 * hold.dip)
+            (
+                0.17 * hold.dip,
+                0.012 * hold.near - 0.5 * lean + 0.075 * hold.dip,
+            )
         };
         let bend = |pitch: f32, yaw: f32, roll: f32| {
             Quat::from_rotation_z(roll) * Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch)

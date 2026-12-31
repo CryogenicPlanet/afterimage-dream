@@ -464,19 +464,52 @@ fn folded(normal:vec3f)->vec2f {
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
     return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
+// Her partner steps in between the folds of the gown. Let the satin give way
+// in front of his legs instead of closing over them.
+fn pressed(p:vec3f)->vec3f {
+    let him=42u;
+    if all(skin[him+1u][3].xyz==vec3f(0.)) {return p;}
+    var q=p;
+    let axis=skin[39][3].xz;
+    for(var leg=0u;leg<2u;leg++) {
+        // Hip, knee, ankle and toe, in the shape the rig was made in.
+        let side=select(-1.,1.,leg==0u);
+        let bone=him+27u+3u*leg;
+        let ends=array<vec3f,4>((skin[bone]*vec4f(.116*side,.95,.0,1.)).xyz,
+            (skin[bone+1u]*vec4f(.16*side,.557,.031,1.)).xyz,
+            (skin[bone+2u]*vec4f(.205*side,.09,.0,1.)).xyz,
+            (skin[bone+2u]*vec4f(.225*side,.045,.20,1.)).xyz);
+        for(var part=0;part<3;part++) {
+            let a=ends[part]; let b=ends[part+1];
+            let along=b-a;
+            let c=a+along*saturate(dot(q-a,along)/dot(along,along));
+            let inward=axis-c.xz;
+            let far=length(inward);
+            if far<.02 || distance(c,q)>.50 {continue;}
+            let d=vec3f(inward/far,0.).xzy;
+            let off=q-c;
+            let ahead=dot(off,d);
+            let wide=length(off-d*ahead);
+            // A soft shoulder on both sides keeps the dent from reading as a hole.
+            let reach=(.112-.022*f32(part))*(1.-smoothstep(.05,.20,wide));
+            q+=d*max(0.,reach-ahead);
+        }
+    }
+    return q;
+}
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    var p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
+    var p=m*vec4f(caught_satin(actor,ids.x,pos,uv)+normal*own_bone(actor,uv),1.);
     // The fitted train belongs to the pelvis. Resolve its edge against the
     // actual carpet while the dancer sinks into a step.
     if actor==0u && cloth.params.w==23. {
         let edge=min(2.375-abs(p.x),8.5-abs(p.z-.5));
         p.y=max(p.y,.003+.017*smoothstep(-.045,.0,edge));
+        p=vec4f(pressed(p.xyz),1.);
     }
     var tone=cloth.tint.rgb;
     let material=cloth.params.w;
-    let variant=actor/8u;
     if actor>=8u && material==23. {
         // Reserve white silk for the couple. Dye background dresses once
         // in a restrained jewel-tone ensemble so repeated rigs stay distinct.
@@ -485,12 +518,6 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
             vec3f(.26,.43,.78),vec3f(.74,.34,.52),vec3f(.23,.59,.40),vec3f(.51,.57,.23));
         let slot=(actor-8u)/2u;
         tone*=jewels[(slot+(slot/8u)*2u)%8u];
-    } else if actor>=8u && material==25. {
-        // Reserve white silk for the couple. Dye alternate outfits rather
-        // than repeating the same outfit each time a background rig is reused.
-        let dyes=array<vec3f,4>(vec3f(.41,.75,.72),vec3f(.72,.67,.81),vec3f(1.,.54,.46),vec3f(.71,.78,.55));
-        let dye=dyes[(variant+actor*7u)%4u];
-        tone=tone*dye*1.13+vec3f(.08,.04,.06);
     }
     // Only fabric can carry fuel or a tear. Pass the facing weight and wearer.
     var fabric=vec3f(0.,0.,f32(actor));

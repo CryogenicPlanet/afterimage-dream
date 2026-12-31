@@ -13,7 +13,7 @@ use super::{
 use crate::{
     geometry::{Instance, Mesh, Vertex},
     stage::Lamp,
-    wardrobe::{PALETTE, SkinVertex},
+    wardrobe::{BONES, PALETTE, SkinVertex},
 };
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{Mat3, Mat4, Vec3, Vec4};
@@ -116,6 +116,14 @@ pub(super) struct Limb {
 impl Limb {
     pub fn posed(&self, bones: &[Mat4; PALETTE]) -> (Mat4, Vec3) {
         (bones[self.joint] * self.shape, self.tint)
+    }
+    /// For cloth to rest on. The ellipsoids sit inside a body so that it does
+    /// not shade itself, but a comb stands right on the hair. A whole skirt is
+    /// no ellipsoid.
+    pub fn solid(&self, bones: &[Mat4; PALETTE]) -> Option<Mat4> {
+        let size = if self.joint == 26 { 1. } else { 1.18 };
+        let grown = || self.posed(bones).0 * Mat4::from_scale(Vec3::splat(size));
+        (self.joint != BONES).then(grown)
     }
 }
 /// The colour a costume's cloth comes to from across the room.
