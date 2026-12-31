@@ -3284,6 +3284,7 @@ impl Renderer {
                 self.horizon.life.draw_opaque(
                     &self.device,
                     &mut r,
+                    &frustum,
                     &self.pipelines,
                     &self.valley[pass],
                 );
@@ -3299,6 +3300,7 @@ impl Renderer {
                 self.horizon.life.draw_fx(
                     &self.device,
                     &mut r,
+                    &frustum,
                     &self.pipelines,
                     &self.valley[pass],
                 );
@@ -3339,6 +3341,7 @@ impl Renderer {
             self.horizon.life.draw_opaque(
                 &self.device,
                 &mut r,
+                &frustum,
                 &self.pipelines,
                 &self.valley[pass],
             );
@@ -3360,6 +3363,7 @@ impl Renderer {
             self.horizon.life.draw_fx(
                 &self.device,
                 &mut r,
+                &frustum,
                 &self.pipelines,
                 &self.valley[pass],
             );

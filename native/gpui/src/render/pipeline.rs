@@ -67,6 +67,7 @@ pub struct Pipelines {
     pub town_paths: BindGroupLayout,
     pub town_life: RenderPipeline,
     pub town_life_fx: RenderPipeline,
+    pub town_life_glow: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
     pub grains: RenderPipeline,
@@ -687,6 +688,21 @@ impl Pipelines {
             Some(ALPHA_KEEP),
             false,
         );
+        let town_life_glow = new(
+            "townFxVertex",
+            "townFxPixel",
+            &[Some(&common), Some(&town_paths)],
+            &buildings,
+            Some(BlendState {
+                color: add,
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
+            false,
+        );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
         let gloss = new("building", "roomGloss", &walls, &buildings, None, false);
         let skin_stride = new(
@@ -838,6 +854,7 @@ impl Pipelines {
             town_paths,
             town_life,
             town_life_fx,
+            town_life_glow,
             skin,
             wisps,
             sky,
