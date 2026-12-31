@@ -839,17 +839,17 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
         let d_crush = (nap_f - .5) * .20 + (nap_fine - .5) * .10 * (1. - smoothstep(.002, .012, pixel));
         n = normalize(n + tang_u * (d_flute + d_crush) + vec3f(0., (nap_f - .5) * .10, 0.));
 
-        // Deep fold self-occlusion: valleys drop to almost true velvet black (~0.024)
-        // while exposed crests open cleanly to catch grazing light.
-        fold_open = smoothstep(-.82, .80, h);
-        let deep_trough = smoothstep(-.92, .40, h0);
+        // Deep fold self-occlusion: plush crimson-oxblood valleys without harsh
+        // binary black stripe cuts.
+        fold_open = smoothstep(-.85, .82, h);
+        let deep_trough = smoothstep(-.94, .45, h0);
         let hem_ao = smoothstep(0., .075, v.uv.y) * smoothstep(1.02, .91, v.uv.y);
-        valley_ao = mix(.024, 1., pow(max(deep_trough, .0001), 1.65) * (.48 + .52 * fold_open));
-        valley_ao *= mix(1., .62, tie_pinch * (1. - fold_open));
-        valley_ao *= .54 + .46 * hem_ao;
+        valley_ao = mix(.085, 1., pow(max(deep_trough, .0001), 1.35) * (.52 + .48 * fold_open));
+        valley_ao *= mix(1., .68, tie_pinch * (1. - fold_open));
+        valley_ao *= .58 + .42 * hem_ao;
 
-        let crushed = .82 + .36 * nap_f;
-        let pile_grain = 1. + .12 * (nap_fine - .5) * (1. - smoothstep(.001, .008, pixel));
+        let crushed = .84 + .32 * nap_f;
+        let pile_grain = 1. + .11 * (nap_fine - .5) * (1. - smoothstep(.001, .008, pixel));
         col *= crushed * pile_grain;
     } else if vertical {
         // Pelmet / valance above the Garden arch: plush gathered crimson velvet.
@@ -860,7 +860,7 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
         let tang_u = normalize(cross(vec3f(0., 1., 0.), face) + vec3f(1e-5, 0., 0.));
         n = normalize(face + tang_u * (cos(pleat_ph) * .34 * pleat_fade));
         fold_open = smoothstep(-.88, .85, h);
-        valley_ao = mix(.18, 1., fold_open);
+        valley_ao = mix(.22, 1., fold_open);
         let nap_f = fibres(vec2f(across * 1.4, v.p.y * 1.2));
         col *= .84 + .32 * nap_f;
     } else {
@@ -874,12 +874,12 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
         n = normalize(n + view * (.03 - nv_drape));
     }
 
-    // Silk-velvet retro-grazing response: deep dark crimson core straight on,
-    // bright luminous crimson-rose silk sheen along grazing fold shoulders ONLY
-    // on exposed crests (strictly masked by valley_ao so valleys stay near-black).
+    // Silk-velvet retro-grazing response: deep claret core straight on, restrained
+    // Venetian ruby-crimson silk sheen along exposed fold shoulders (never stacked
+    // across both volume and traced light so side views stay plush, not neon-striped).
     let facing = saturate(dot(n, view));
     let graze = 1. - facing;
-    let core_depth = mix(.64, 1., pow(max(graze, .0001), 1.3));
+    let core_depth = mix(.70, 1., pow(max(graze, .0001), 1.3));
     col *= core_depth;
 
     let power = .05 + .95 * f.weather.x;
@@ -888,25 +888,26 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
     let vol_beam = textureSampleLevel(direct, tiles, lookup, 0.);
     let vol_wi = normalize(vol_beam.xyz * 2. - 1. + vec3f(0., .24, 0.));
 
-    // Rose-crimson silk fibre highlight (B > G avoids warm-yellow brown mud).
-    let velvet_rim_col = vec3f(.86, .062, .148) + col * 2.3;
-    let edge_band = pow(max(graze, .0001), 1.85) * smoothstep(.14, .86, fold_open);
-    let crest_highlight = pow(max(graze, .0001), 3.1) * smoothstep(.35, .95, fold_open);
+    // Restrained antique Venetian crimson silk fibre highlight (B > G avoids brown mud).
+    let velvet_rim_col = vec3f(.38, .042, .068) + col * 1.35;
+    let edge_band = pow(max(graze, .0001), 2.15) * smoothstep(.18, .88, fold_open);
+    let crest_highlight = pow(max(graze, .0001), 3.4) * smoothstep(.38, .96, fold_open);
 
-    let lamp_cs = cloth_sheen(n, view, vol_wi, .34) * 2.8;
-    let lamp_wrap = saturate(.35 + .65 * dot(n, vol_wi));
-    var velvet_sheen = vol_lamp.rgb * velvet_rim_col * (edge_band * 1.35 * lamp_wrap + lamp_cs * 1.45) * power;
+    let lamp_cs = cloth_sheen(n, view, vol_wi, .38) * 1.45;
+    let lamp_wrap = saturate(.38 + .62 * dot(n, vol_wi));
+    let vol_sheen = vol_lamp.rgb * velvet_rim_col * (edge_band * .68 * lamp_wrap + lamp_cs * .78) * power;
 
-    // On Ultra, sample the ray-traced directional field on exposed grazing fold rims.
     let ray_d = traced_light(v.clip);
+    var ray_sheen = vec3f(0.);
     if ray_d.share > 0. {
-        let rim_in = received(ray_d.light, normalize(mix(n, reflect(-view, n), .65)));
-        velvet_sheen += rim_in * velvet_rim_col * (edge_band * .95 + crest_highlight * .65);
+        let rim_in = received(ray_d.light, normalize(mix(n, reflect(-view, n), .55)));
+        ray_sheen = rim_in * velvet_rim_col * (edge_band * .62 + crest_highlight * .42);
     }
+    var velvet_sheen = mix(vol_sheen, ray_sheen, ray_d.share);
 
     let key_dir = normalize(vec3f(-.41, 1., .28));
-    let key_cs = cloth_sheen(n, view, key_dir, .36) * 2.0;
-    velvet_sheen += vec3f(.82, .54, .40) * velvet_rim_col * (key_cs + crest_highlight * .68) * power;
+    let key_cs = cloth_sheen(n, view, key_dir, .40) * .85;
+    velvet_sheen += vec3f(.72, .48, .36) * velvet_rim_col * (key_cs + crest_highlight * .26) * power * (1. - .65 * ray_d.share);
 
     for (var i = 0u; i < 4u; i++) {
         let lamp = f.practicals[i];
@@ -918,15 +919,15 @@ fn velvet_drapery(v: Varying, raw_base: vec3f, face: vec3f, pixel: f32) -> Texti
         let wi = delta * inverseSqrt(max(1e-5, d2));
         let cutoff = 1. - d2 / (reach * reach);
         let atten = cutoff * cutoff / (.08 + d2 + lamp.power.w * lamp.power.w * 2.);
-        let pcs = cloth_sheen(n, view, wi, .32) * 3.2;
-        velvet_sheen += lamp.power.rgb * atten * velvet_rim_col * (pcs + edge_band * .72 * saturate(dot(n, wi) + .25));
+        let pcs = cloth_sheen(n, view, wi, .36) * 1.65;
+        velvet_sheen += lamp.power.rgb * atten * velvet_rim_col * (pcs + edge_band * .38 * saturate(dot(n, wi) + .25));
     }
 
-    // Subtle cool night-sky / moonlight edge catch on curtains framing the open Garden arch.
-    let cool_edge = pow(max(graze, .0001), 2.8) * smoothstep(.32, .92, fold_open) * (.14 + .35 * f.air.x);
-    velvet_sheen += vec3f(.26, .28, .48) * velvet_rim_col * cool_edge;
+    // Subtle cool night-sky edge catch on curtains framing the open Garden arch.
+    let cool_edge = pow(max(graze, .0001), 3.0) * smoothstep(.35, .92, fold_open) * (.10 + .28 * f.air.x);
+    velvet_sheen += vec3f(.24, .26, .44) * velvet_rim_col * cool_edge;
 
-    velvet_sheen *= valley_ao * (1. + .26 * tie_pinch);
+    velvet_sheen *= valley_ao * (1. + .18 * tie_pinch);
 
     return TextileSurface(col, n, .88, 0., velvet_sheen, valley_ao);
 }
