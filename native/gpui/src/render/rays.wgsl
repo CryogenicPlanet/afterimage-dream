@@ -29,7 +29,9 @@ fn strata8(i:u32)->vec2f {
     }
 }
 fn stratified(px:vec2f,slot:u32)->vec2f {
-    let frame=u32(f.jitter.w);
+    // High traces GI on alternating checkerboard frames, so advance strata
+    // by frame >> 1 so every pixel walks all 8 strata cleanly.
+    let frame=u32(f.jitter.w)>>select(1u,0u,f.impulse_color.w>.5);
     let phase=(frame+slot*3u)&7u;
     let cycle=(frame>>3u)&3u;
     let sub=(vec2f(f32(cycle&1u),f32(cycle>>1u))-.5)*.0625;
@@ -68,9 +70,55 @@ fn day_bulb_dim(at:vec3f)->f32 {
 }
 @compute @workgroup_size(8,8) fn trace(@builtin(global_invocation_id) id:vec3u) {
     let extent=textureDimensions(canvas);
-    if any(id.xy>=extent) {return;}
-    let out=vec2i(id.xy);
     let size=vec2f(textureDimensions(depth));
+    var out:vec2i;
+    // On High after frame 0, dispatch (extent.x/2 x extent.y): each thread
+    // writes its rested checkerboard neighbour's depth/normal (zero rays) and
+    // traces its active pixel in full SIMD32 lockstep with zero idle lanes.
+    if f.impulse_color.w<=.5 && f.jitter.z<1. {
+        let x0=id.x*2u;
+        let y=id.y;
+        if x0>=extent.x || y>=extent.y {return;}
+        let parity=(y+u32(f.jitter.w))&1u;
+        let rx=x0+(1u-parity);
+        if rx<extent.x {
+            let r_out=vec2i(i32(rx),i32(y));
+            let r_px=min(r_out*2,vec2i(size)-1);
+            let r_here=textureLoad(depth,r_px,0);
+            let r_p=point(r_px,size);
+            let r_cell=vec3i(floor((r_p-CORNER)/1.28));
+            if r_here>=1. || (r_cell.y>=8 && all(r_cell.xz>=vec2i(0)) && all(r_cell.xz<vec2i(40,28))) {
+                textureStore(canvas,r_out,0,vec4f(0.));
+                textureStore(canvas,r_out,1,vec4f(0.,0.,60000.,1.));
+                textureStore(canvas,r_out,2,vec4f(0.,1.,0.,0.));
+            } else {
+                let r_trip=textureLoad(stride,r_px,0);
+                let r_person=r_trip.x<8.;
+                var r_n:vec3f;
+                if r_trip.x!=9. {
+                    r_n=opened(r_trip.zw);
+                } else {
+                    let a=point(r_px+vec2i(1,0),size)-r_p;
+                    let b=r_p-point(r_px-vec2i(1,0),size);
+                    let c=point(r_px+vec2i(0,1),size)-r_p;
+                    let d=r_p-point(r_px-vec2i(0,1),size);
+                    let raw=cross(select(d,c,dot(c,c)<dot(d,d)),select(b,a,dot(a,a)<dot(b,b)));
+                    r_n=raw*inverseSqrt(max(1e-19,dot(raw,raw)));
+                }
+                let r_z=(f.vp*vec4f(r_p,1.)).w;
+                textureStore(canvas,r_out,0,vec4f(0.));
+                textureStore(canvas,r_out,1,vec4f(0.,0.,r_z,1.));
+                textureStore(canvas,r_out,2,vec4f(r_n,select(-1.,-2.,r_person)));
+            }
+        }
+        let ax=x0+parity;
+        if ax>=extent.x {return;}
+        out=vec2i(i32(ax),i32(y));
+    } else {
+        if any(id.xy>=extent) {return;}
+        out=vec2i(id.xy);
+    }
+    let out_f=vec2f(out);
     let px=min(out*2,vec2i(size)-1);
     let here=textureLoad(depth,px,0);
     let p=point(px,size);
@@ -137,7 +185,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
             chosen=e; weight=w; toward=dir; bulb=i;
         }
         if hits>1u {
-            let pick=stratified(vec2f(id.xy),0u).x*total;
+            let pick=stratified(out_f,0u).x*total;
             var acc=0.;
             var rem=mask;
             while rem!=0u {
@@ -162,7 +210,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
         if weight>0. {
             let l=bulbs[bulb];
             // Aim at a point on the lamp, and stop outside its own shade.
-            let v=stratified(vec2f(id.xy),1u);
+            let v=stratified(out_f,1u);
             let z=1.-2.*v.x;
             let r=sqrt(max(0.,1.-z*z));
             let o=vec3f(r*cos(6.283185*v.y),z,r*sin(6.283185*v.y))*(.26*l.core);
@@ -201,7 +249,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
             e=fl; weight=w; bulb=i;
         }
         if hits>1u {
-            let pick=stratified(vec2f(id.xy),3u).x*total;
+            let pick=stratified(out_f,3u).x*total;
             var acc=0.;
             var rem=mask;
             while rem!=0u {
@@ -223,7 +271,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
         }
         if weight>0. {
             let l=bulbs[4096u+bulb];
-            let vf=stratified(vec2f(id.xy),4u);
+            let vf=stratified(out_f,4u);
             let o=l.core*vec3f(.5*(vf.x-.5),.9*(vf.y-.35),.5*fract(7.*vf.x)-.25);
             let to=l.at+o-start;
             let far=length(to);
@@ -237,7 +285,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
         }
     }
     // The rest of the hemisphere, weighted towards the normal.
-    let u=stratified(vec2f(id.xy),2u);
+    let u=stratified(out_f,2u);
     let r=sqrt(u.x);
     let dir=normalize(basis(n)*vec3f(r*cos(6.283185*u.y),r*sin(6.283185*u.y),sqrt(max(.0001,1.-u.x))));
     let hit=look(start,dir,near,60.);
@@ -255,7 +303,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
     if f.air.x>0. && f.moon.w>0. {
         let day=f.air.x;
         let sun=f.moon.xyz;
-        let su=stratified(vec2f(id.xy),5u);
+        let su=stratified(out_f,5u);
         let sr=sqrt(su.x)*mix(.018,.0065,day);
         let sdir=normalize(sun+basis(sun)*vec3f(sr*cos(6.283185*su.y),sr*sin(6.283185*su.y),0.));
         let ndl=dot(n,sdir);
