@@ -488,6 +488,10 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             let unlit = base * 0.14 * town_light(vec3f(0.), n, up, sunlit(v.p, n), 1.0)
                 + roof_sky(r_day, up) * fres * 0.85;
             let combined = glow + unlit * (1. - lamp_on);
+            if kind == TL_TRAIN {
+                let delta = v.p - f.eye_time.xyz;
+                return floor_pack(v, vec4f(valley_air(v, combined, delta, length(delta)), 1.));
+            }
             return floor_pack(v, vec4f(outdoor_air(v, combined), 1.));
         }
         var glow = base * v.satin * mix(1.0, 0.25, f.air.x);
