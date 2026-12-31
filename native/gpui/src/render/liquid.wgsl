@@ -139,6 +139,8 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
 @group(0) @binding(16) var<storage,read_write> tally:Tally;
 
 // Most drops are buried under others. Once per picture, pick those that show.
+// One drop in this many of her hands drips, and this many seconds apart.
+const DRIPS:u32=19u; const PAUSE:f32=2.3;
 @compute @workgroup_size(64) fn pick(@builtin(global_invocation_id) id:vec3u) {
     let i=id.x;
     if i>=u32(look.clock.w) {return;}
@@ -147,7 +149,7 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     let v=speed[i];
     let a=affine[i];
     let gap=look.origin.w;
-    let centre=p.xyz+look.origin.xyz-v.xyz*look.clock.x;
+    var centre=p.xyz+look.origin.xyz-v.xyz*look.clock.x;
     let full=density[i];
     // `globe` draws the surface of a floating body.
     for(var k=0u;k<5u;k++) {
@@ -163,6 +165,25 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     let astray=distance(p.xyz,aims[i].at)/gap;
     // Deep in her body a drop can be neither seen nor missed.
     if firm && full>.62 && astray<1.6 {return;}
+    // Pressure pushes some of what fills her out through her skin. Once she is
+    // whole it would only crust over her face.
+    let clad=held && aims[i].at.y>.95 && look.clock.y>6.5;
+    // Now and then one runs to the end of her fingers, hangs there and falls.
+    if clad && firm && i%DRIPS==0u && aims[i].at.y<1.08 && length(aims[i].at.xz)>.17 {
+        let turn=fract(look.clock.y/PAUSE+fract(f32(i/DRIPS)*.618034))*PAUSE;
+        let fall=max(0.,turn-1.4);
+        centre=aims[i].at+look.origin.xyz-vec3f(0.,.012+4.9*fall*fall,0.);
+        if centre.y<look.origin.y+.004 {return;}
+        let r=.0052*smoothstep(0.,1.2,turn);
+        let slot=atomicAdd(&tally.drops,1u);
+        chosen[slot]=Shown(vec4f(centre,r),vec4f(0.,1.,0.,1.15+min(3.,fall*fall*14.)),vec4f(1.,0.,v.w,0.));
+        return;
+    }
+    if clad && astray<7. && (firm || astray>4.) {return;}
+    // On her head the skin says it all. Drops pressed through it and strands
+    // beside her cheeks would only be lumps on her face.
+    if look.clock.z>0. && look.clock.y>6.5 && distance(centre,look.head.xyz)<.25
+        && (firm || centre.y<look.head.y+.02) {return;}
     let alone=1.-smoothstep(.16,.42,full);
     let n=vec3f(a.x.w,a.y.w,a.z.w);
     let edge=length(n);
@@ -173,19 +194,21 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     let sheet=smoothstep(.10,.32,edge)*(1.-alone);
     // Once it lies still a drop belongs to the film that `ground` draws.
     let sunk=(1.-smoothstep(.6,2.2,p.y/gap))*(1.-smoothstep(.25,1.1,fast))*(1.-look.clock.z);
-    var r=gap*size*(1.-.85*sunk)*mix(1.30,.50+.42*fract(f32(i)*.618034),alone);
+    // Spray is mostly fine, with a few heavy drops in it.
+    let share=fract(f32(i)*.618034);
+    var r=gap*size*(1.-.85*sunk)*mix(1.30,.24+.80*share*share*share,alone);
     var axis=vec3f(0.,1.,0.); var stretch=1.;
     if alone>.5 {
         if fast>.05 {axis=v.xyz/fast;}
-        stretch=1.+min(2.2,fast*.0055/r)*alone;
-        r/=sqrt(sqrt(stretch));
+        stretch=1.+min(5.,fast*.0075/r)*smoothstep(.5,1.,alone);
+        r/=sqrt(stretch);
     } else if edge>.001 {
         axis=n/edge;
         stretch=1.-.52*sheet;
         r*=1.+.34*sheet;
     }
     let shear=length(a.x.xyz)+length(a.y.xyz)+length(a.z.xyz);
-    let foam=saturate((shear-55.)/160.)*smoothstep(1.2,3.6,fast)*(1.-.6*alone);
+    let foam=saturate((shear-55.)/160.)*smoothstep(1.2,3.6,fast)*smoothstep(.25,.75,full);
     let at=atomicAdd(&tally.drops,1u);
     chosen[at]=Shown(vec4f(centre,r),vec4f(axis,stretch),vec4f(alone,foam,v.w,f32(held && astray<7. && (firm || astray>1.6))));
 }
@@ -233,8 +256,7 @@ struct Face { @location(0) z:f32, @location(1) n:vec4f, @builtin(frag_depth) dep
 @fragment fn dropFront(v:Drop)->Face {
     let h=meet(v);
     let d=normalize(v.world-f.eye_time.xyz);
-    // Behind her skin, where there is one. Pressure pushes some of what fills
-    // her out through it. A running bead stays in front.
+    // Behind her skin, where there is one. A running bead stays in front.
     let sunk=look.clock.z*look.origin.w*max(1.5*(1.-v.shape.x),6.*v.shape.w);
     let z=depth_of(f.eye_time.xyz+d*(h.near+sunk));
     // Only a loose drop keeps its own normal. The rest are smoothed together.
@@ -275,7 +297,8 @@ fn wash(q:vec3f,t:f32)->vec4f {
 @vertex fn figure(@builtin(vertex_index) id:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
     @location(3) weight:vec4f,@location(4) ids:vec4u)->Skin {
     let m=bones[ids.x]*weight.x+bones[ids.y]*weight.y+bones[ids.z]*weight.z+bones[ids.w]*weight.w;
-    let full=filled[id];
+    // Fingers are finer than the solver's cells, so it never counts them full.
+    let full=max(filled[id],look.clock.z*smoothstep(5.5,6.5,look.clock.y)*smoothstep(.34,.40,abs(pos.x)));
     let n=normalize((m*vec4f(normal,0.)).xyz);
     let w=wash(pos,look.clock.y);
     let loose=(1.-smoothstep(.35,1.05,pos.y));
@@ -500,6 +523,28 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     }
     return vec3f(1.,.80,.56)*sum*f.weather.x;
 }
+// Air beaten into the water, as bubbles of many sizes. More air makes more of
+// them. Where they are finer than a pixel only their sum is left.
+fn froth(p:vec3f,air:f32,pixel:f32)->f32 {
+    let q=p/.0065;
+    let corner=vec3i(floor(q-.5));
+    var white=0.;
+    for(var k=0;k<8;k++) {
+        let cell=corner+vec3i(k&1,(k>>1u)&1,k>>2u);
+        var h=vec3u(cell)*1664525u+1013904223u;
+        h.x+=h.y*h.z; h.y+=h.z*h.x; h.z+=h.x*h.y;
+        h^=h>>vec3u(16u);
+        h.x+=h.y*h.z; h.y+=h.z*h.x; h.z+=h.x*h.y;
+        let place=vec3f(h&vec3u(1023u))/1023.;
+        if f32(h.x>>22u)/1023.>.45*air {continue;}
+        let size=.20+.45*pow(f32(h.y>>22u)/1023.,2.);
+        let off=distance(q,vec3f(cell)+.25+.5*place)/size;
+        white=max(white,(1.-smoothstep(.7,1.,off))*(.40+.60*off));
+    }
+    return mix(white,.22*air,smoothstep(.0015,.0055,pixel));
+}
+// A candle seen through her glows, but it never burns out her gown.
+fn tamed(c:vec3f,most:f32)->vec3f {return c/(1.+max(0.,bright(c)-.5*most)/most);}
 @fragment fn water(v:Screen)->@location(0) vec4f {
     let at=vec2i(v.clip.xy);
     let z=textureLoad(near_z,at,0).r;
@@ -556,6 +601,9 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     let turned=max(length(dpdx(r)),length(dpdy(r)));
     if z>=NONE || z>=wall {discard;}
 
+    let low=1.-smoothstep(.15,.75,p.y-look.origin.y);
+    let hers=look.clock.z*max(max(own.w,low),step(distance(p,look.head.xyz),.26));
+    let near_head=1.-smoothstep(.13,.24,distance(p,look.head.xyz));
     var through=vec3f(0.);
     let lod=clamp(log2(max(1.,wide)),0.,5.);
     for(var c=0;c<3;c++) {
@@ -565,18 +613,40 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     through=mix(surroundings(out,clamp(log2(max(1.,turn*150.)),0.,5.)),through,met.sure);
     let mirror=mix(surroundings(r,clamp(log2(max(1.,turned*150.)),0.,5.)),
         textureSampleLevel(scene,smoothly,glance,clamp(log2(max(1.,wider)),0.,5.)).rgb,mirrored.sure);
-    let polish=lamplight(mirror)+strips(r,turned)*19.+flames(p,r,turned)*1100.;
-    through+=flames(q,out,turn)*30.;
+    // Right before the eye a glint is too far out of focus to be bright.
+    let focus=smoothstep(.12,1.3,z);
+    var polish=lamplight(mirror)+(strips(r,turned)*mix(19.,5.,hers)+flames(p,r,turned)*1100.)*focus;
+    // Her hem lies almost flat and would throw a whole window back at once.
+    polish/=1.+hers*mix(.10,1.4,low)*bright(polish);
+    through+=flames(q,out,turn)*30.*focus;
+    through=mix(through,tamed(through,.7),hers);
 
     let clear=exp(-CLEAR*depth);
     let wine=exp(-vec3f(1.5,30.,24.)*bulk.g);
     // A trace of the room scattered back by a thick body of it.
     let milk=surroundings(n,6.)*vec3f(.07,.24,.30)*(1.-exp(-7.*depth));
-    var light=mix(through*clear*wine+milk,polish,fresnel);
-    // Air beaten into it. White only where the water is breaking up.
-    let grain=.5+.5*sin(p.x*410.+3.*sin(p.y*230.))*sin(p.z*390.+3.*sin(p.y*270.));
-    let foam=smoothstep(.25,1.,saturate(bulk.b*22.)*(.55+.75*grain));
-    light=mix(light,surroundings(vec3f(0.,1.,0.),6.)*1.6+surroundings(n,5.)*1.2+.035,foam*.62);
+    var lit=through*clear*wine+milk;
+    // The currents inside her blur what lies behind and scatter some of the
+    // light back. That, and not a mirror, is what shows the shape of a face.
+    let across_view=normalize(cross(i,vec3f(0.,1.,0.)));
+    let key=normalize(.75*cross(across_view,i)-.55*across_view-.60*i);
+    let form=normalize(mix(n,own.xyz,own.w));
+    let facing=saturate(-dot(form,i));
+    let lamp=saturate(dot(form,key));
+    // One bend is enough for a blur, and unlike two it never breaks into facets.
+    let beyond_her=onto(q+within*1.5).xy;
+    let blurred=tamed(textureSampleLevel(scene,smoothly,clamp(beyond_her,vec2f(.02),vec2f(.98)),5.).rgb,.16);
+    let room=surroundings(form,6.);
+    let soft=blurred*clear*(.18+.62*facing*facing)+(room*vec3f(.62,.88,1.)+.05)*(.06+mix(.75,1.25,near_head)*lamp*lamp);
+    lit=mix(lit,soft,hers*mix(mix(.34,.72,low),.88,near_head));
+    var light=mix(lit,polish,fresnel);
+    // White only where the water is breaking up.
+    let pixel=z*distance(ray(v.uv),ray(v.uv+vec2f(0.,1./f.screen.y)));
+    let air=smoothstep(.10,.80,saturate(bulk.b*22.));
+    if air>0. {
+        let white=surroundings(vec3f(0.,1.,0.),6.)*1.2+surroundings(n,5.)*.9+.03;
+        light=mix(light,white,froth(p,air,pixel)*.8);
+    }
     return vec4f(light,1.);
 }
 // The room behind has settled over many frames. Water never holds still for
@@ -612,7 +682,10 @@ fn glimpse(p:vec3f,n:vec3f,thick:f32)->vec4f {
     let fresnel=.02+.98*pow(1.-saturate(-dot(n,i)),5.);
     let r=reflect(i,n);
     let through=surroundings(refract(i,n,.75),2.)*exp(-CLEAR*thick);
-    return vec4f(mix(through,lamplight(surroundings(r,2.))+strips(r,.03)*19.,fresnel),depth_of(p).y);
+    let light=mix(through,lamplight(surroundings(r,2.))+strips(r,.03)*19.,fresnel);
+    // A wet floor makes lamps out of anything bright. Stay well below that, or
+    // her hem lies on it in white scraps.
+    return vec4f(light*.3/max(.3,max(light.r,max(light.g,light.b))),depth_of(p).y);
 }
 @fragment fn figureGlimpse(v:Skin)->@location(0) vec4f {
     if torn(v) {discard;}
