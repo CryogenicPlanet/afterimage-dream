@@ -150,7 +150,7 @@ fn key_tap(offset:vec2f,at:vec4f,slope:vec2f,step:vec2f,max_v:f32)->f32 {
     let q=vec2f(at.x+o.x,min(at.y+o.y,max_v));
     return textureSampleCompareLevel(silhouettes,compare,q*vec2f(1.,.9),at.z+shift);
 }
-fn incident(p:vec3f,n:vec3f)->f32{
+fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
     // Project offsets onto the receiver plane. Uncorrected taps on steep
     // surfaces cut horizontal bands through cheeks, hair and fitted clothes.
     let to_key=dot(n,vec3f(-.41,1.,.28));
@@ -166,7 +166,7 @@ fn incident(p:vec3f,n:vec3f)->f32{
     let max_v=1.-.5*texel.y;
     let grade=vec4f(uv,d,reach);
     var visible=0.;
-    if dim.x<1000. {
+    if dim.x<1000. || f.scene.z==1. {
         let q=vec2f(uv.x,min(uv.y,max_v));
         visible=textureSampleCompareLevel(silhouettes,compare,q*vec2f(1.,.9),d);
     } else if dim.x<2000. {
@@ -176,15 +176,16 @@ fn incident(p:vec3f,n:vec3f)->f32{
             +key_tap(KEY_SPIRAL[2],grade,slope,step,max_v)
             +key_tap(KEY_SPIRAL[3],grade,slope,step,max_v));
     } else {
-        let step=texel*.85;
-        visible=.125*(key_tap(KEY_SPIRAL[0],grade,slope,step,max_v)
-            +key_tap(KEY_SPIRAL[1],grade,slope,step,max_v)
-            +key_tap(KEY_SPIRAL[2],grade,slope,step,max_v)
-            +key_tap(KEY_SPIRAL[3],grade,slope,step,max_v)
-            +key_tap(KEY_SPIRAL[4],grade,slope,step,max_v)
-            +key_tap(KEY_SPIRAL[5],grade,slope,step,max_v)
-            +key_tap(KEY_SPIRAL[6],grade,slope,step,max_v)
-            +key_tap(KEY_SPIRAL[7],grade,slope,step,max_v));
+        // Per-pixel IGN-rotated 4-tap Vogel disk matches the 8-tap penumbra
+        // width without fixed-pattern banding while halving shadow fetches.
+        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy),vec2f(.06711056,.00583715))));
+        let ca=cos(ang); let sa=sin(ang);
+        let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
+        let step=texel*.88;
+        visible=.25*(key_tap(rot*vec2f(.760,0.),grade,slope,step,max_v)
+            +key_tap(rot*vec2f(-.970,.889),grade,slope,step,max_v)
+            +key_tap(rot*vec2f(.150,-1.696),grade,slope,step,max_v)
+            +key_tap(rot*vec2f(1.224,1.596),grade,slope,step,max_v));
     }
     return mix(.58,visible,smoothstep(-.17,.18,to_key));
 }
@@ -476,6 +477,8 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     color=mix(white,stroma,iris);
     // The upper lid and lashes shade the top of the globe.
     color*=1.-.40*smoothstep(.02,.52,-q.y);
+    let meniscus=exp(-pow((q.y-.36)/.045,2.))*(1.-smoothstep(.42,.70,abs(q.x)));
+    eye_info=EyeInfo(axis,right,below,seen/IRIS,iris*(1.-pupil),meniscus);
     // A pupil is a few pixels wide. Hold most of it out of the soft focus and
     // colour split that the film pass gives a face, until it is far enough
     // away for a sharp dark dot to look like a hole.
@@ -483,10 +486,9 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
 }
 // Seed depth only for fully opaque texels. Leave the entire fringe and
 // its strand-dependent coverage to the original colour pass below.
-@fragment fn clothDepth(v:Varying)->@location(0) vec4f{
+@fragment fn clothDepth(v:Varying){
     let alpha=textureSample(albedo,tiles,v.uv).a;
     if alpha<1. || clipped(v.p) {discard;}
-    return vec4f(0.);
 }
 @fragment fn clothPixel(skinned:Varying)->@location(0) vec4f{
     var v=skinned;
@@ -506,7 +508,7 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     if cloth.params.w==20. {
         flesh=Flesh(normalize(v.params.xyz),v.params.w,normalize(v.n),oil_film(v.uv));
         v.params=cloth.params;
-        n=pores(n,tex.rgb,v.uv,dp,dq,du,dv);
+        if f.scene.z!=1. {n=pores(n,tex.rgb,v.uv,dp,dq,du,dv);}
     }
     let hair=v.params.w==22.;
     let cosmetic=v.params.w==26. || v.params.w==27.;
@@ -894,19 +896,18 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let at=mix(screen,target_uv,min(.49,hit0*1.08));
     let contact_cone=mix(.06,1.,smoothstep(.005,.42,hit0));
     // Stretch the lobe along projected vertical, including when the view rolls.
+    // Sample prefiltered floor mips for smooth rough-marble reflections while
+    // keeping mip 0 razor-sharp at floor contact (shoes, hems, furniture feet).
     let aspect=f.screen.x/f.screen.y;
     let up=f.vp[1].xy*vec2f(aspect,-1.);
     let along=up*inverseSqrt(max(.04,dot(up,up)));
-    let radius=vec2f(1./aspect,1.)*min(.023,(.0014+.040*rough*rough)*contact_cone);
-    let taps=array<vec2f,4>(vec2f(.43,.18),vec2f(-.23,.54),vec2f(.86,-.50),vec2f(.57,.93));
-    var image=.24*textureSampleLevel(pavement,clamp_linear,at,0.).rgb;
-    for(var i=0u;i<4u;i++) {
-        let tap=taps[i];
-        let delta=radius*(.80*tap+(1.06-.73*facing)*along*dot(along,tap));
-        let pair=textureSampleLevel(pavement,clamp_linear,at+delta,0.).rgb
-                +textureSampleLevel(pavement,clamp_linear,at-delta,0.).rgb;
-        image+=pair*select(.067,.123,i<2u);
-    }
+    let radius_y=min(.023,(.0014+.040*rough*rough)*contact_cone);
+    let blur_px=radius_y*f32(textureDimensions(pavement).y);
+    let lod=clamp(log2(max(1.,blur_px*.92)),0.,3.);
+    let streak=vec2f(1./aspect,1.)*radius_y*along*(.82-.45*facing);
+    let image=.44*textureSampleLevel(pavement,clamp_linear,at,lod).rgb
+        +.28*(textureSampleLevel(pavement,clamp_linear,at+streak,lod).rgb
+             +textureSampleLevel(pavement,clamp_linear,at-streak,lod).rgb);
     let g=1.-facing;
     let fresnel=g*g*g;
     let coat=(.021+.22*polish*polish+.17*film+fresnel*(.095+.35*polish))
@@ -997,9 +998,8 @@ fn horizonSurface(v:Varying,streets:bool)->vec4f {
 fn clipped(p:vec3f)->bool {
     return dot(f.clip,vec4f(p,1.))<.002;
 }
-@fragment fn roomDepth(v:Varying)->@location(0) vec4f{
+@fragment fn roomDepth(v:Varying){
     if clipped(v.p) {discard;}
-    return vec4f(0.);
 }
 @fragment fn coveredPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));

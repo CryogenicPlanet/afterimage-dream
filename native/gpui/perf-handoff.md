@@ -161,6 +161,32 @@ Each pair was scanned for differences in 32 × 32 and 128 × 128 regions at nati
 - The offline suite also passed the C ABI check, 126 scenery tests, nine layers tests, five Blood cases and three Python bridge tests. GPUI Clippy passed with warnings denied and the touched Rust files passed rustfmt. The separate scenery suite also passed with Rayon enabled. Its Clippy run flagged a pre-existing comparison in `../scenery/src/design/fill.rs`. A workspace-wide format check still flags 26 untouched files.
 - The local release bundle passed strict deep signature verification and plist validation. It is ad hoc signed. Executable SHA-256 is `09d033c43f9c3b5032db9d7032da94a7d2ef96ff50c02858cf9516a3d4ad4c23`.
 
+## Follow-up visual & TBDR performance pass
+
+Measured on the same Apple M1 Pro (Metal) after the initial lighting/material pass (`6fa4350` / `8596730`) and the follow-up TBDR pass-split, prefiltered reflections, low-res bloom, PBR materials, eye caustics, and multi-bounce contact AO pass.
+
+| Workload (Apple M1 Pro, Metal) | `b889494` | `8596730` | Current signed app | Change vs `8596730` |
+| --- | ---: | ---: | ---: | ---: |
+| Hotel High (2263 × 1414), median | 36.58 ms | 36.92 ms | **33.19 ms** | **−10.1%** |
+| Hotel High GPU span, median | 34.47 ms | 34.97 ms | **30.82 ms** | **−11.9%** |
+| Hotel Balanced (1697 × 1061), median | 28.26 ms | 28.44 ms | **25.77 ms** | **−9.4%** |
+| Hotel Performance (1358 × 848), median | 17.97 ms | 18.09 ms | **15.98 ms** | **−11.7%** |
+| Three moving creations (`steady_moving`), median / p95 | 60.47 / 62.00 ms | 61.53 / 63.07 ms | **56.03 / 57.03 ms** | **−8.9% / −9.6%** |
+| Descent (673 frames), median / p95 | 32.74 / 41.32 ms | 33.13 / 42.00 ms | **31.15 / 38.18 ms** | **−6.0% / −9.1%** |
+| Pursuit (`attention`, 693 frames), median / p95 | 43.85 / 50.84 ms | 43.71 / 51.15 ms | **40.12 / 45.63 ms** | **−8.2% / −10.8%** |
+| Lanterns (403 frames), median / p95 | 34.70 / 43.24 ms | 35.07 / 43.23 ms | **33.05 / 39.52 ms** | **−5.8% / −8.6%** |
+
+### What changed
+- **Apple Silicon TBDR pass split (`src/render/mod.rs`, `src/render/pipeline.rs`):** Moved `roomDepth`/`clothDepth` into a dedicated depth-only pass (`targets: &[]`) and split additive particle/sequin overlays (`coatGrain` + 195k prism-field quads + sparks) out of `stage` and `floor` into `stage_fx`/`floor_fx` so neither pass overflows the tiled vertex buffer (verified bit-for-bit SHA-256 identical on isolated pass-split captures).
+- **4-mip contact-hardening floor reflections (`src/render/mod.rs`, `src/render/film.wgsl`, `src/render/hotel.wgsl`):** Added a 4-level mip chain on `reflection[0]` (`downsample`, ~0.06 ms) with trilinear filtering and replaced `marble_floor()`'s 9 mip-0 taps with 3 anisotropic trilinear taps, eliminating rough-tile stippling while preserving crisp mip-0 contact at shoes, dress hems, and furniture feet. Switched `floor` (`f.scene.z == 1`) shadows (`incident`, `bulb_visibility`, `spot_clear`) to single-tap hardware bilinear compares and skipped sub-mm skin `pores()` in half-res floor reflections.
+- **Pre-blurred low-res bloom (`src/render/film.wgsl`, `src/render/mod.rs`, `src/render/pipeline.rs`):** Moved the two 9-tap bloom kernels (`diffuse_glow` at 1/4 res and `diffuse_halo` at 1/16 res, ~0.04 ms total) out of the full-resolution `film()` pass (eliminating 16 full-res texture fetches per pixel, cutting `film` delta from 3.69 ms to ~2.17 ms).
+- **4-tap IGN-rotated Vogel key PCF (`src/render/hotel.wgsl`):** Replaced 8 unrotated key-shadow taps on High with 4 per-pixel IGN-rotated Vogel-disk taps of matching penumbra width, halving High key shadow lookups while reducing banding.
+- **Photorealism upgrades (`src/render/light.wgsl`, `src/render/hotel.wgsl`, `src/render/film.wgsl`):**
+  - Energy-conserving GGX + Hammon height-correlated Smith + roughness-attenuated Schlick Fresnel + coarse normal-derivative geometric specular AA for marble, brass, lacquered wood, and furnishings (`!person && rough < 0.78`, skipped on `floor` reflections).
+  - Corneal refractive iris caustics (concave opposite-side stroma glow) and subtle lower-lid tear meniscus catchlight in `eyeball()`/`cornea`.
+  - Jimenez colored multi-bounce contact AO with emissive protection in `film()` (prevents grey AO halos on chandeliers/bulbs while bouncing rich surface pigment into velvet, wood, marble, and skin crevices).
+- **Verification:** `rustfmt --edition 2024`, `cargo clippy --locked --all-targets -- -D warnings`, all **1,205 release tests** (`0 failed`), native-res visual inspection (`dance`, `mira`, `reflection`, `archive`, `table`), and strict `codesign`/`plutil` bundle verification passed. Ad-hoc signed executable SHA-256: `7b0361d1dd0ace294197d7f5a0df94c73766ad63135d8901015190874a5028ae`.
+
 ## FTLC on this Mac
 
 Keep Apple Clang for the shipped C objects. FTLC 0.5.8 ran the standalone arm64 probes. Its [command-line guide](https://github.com/rysana-os/ftlc/blob/0.5.8/docs/command-line.md) explains that `-c` stores source and build information for FTLC's own linker. Apple's linker therefore could not resolve `_vows_wind` from that file. This is an expected interoperability restriction. The [Apple silicon target](https://github.com/rysana-os/ftlc/blob/0.5.8/docs/targets/a64-macos.md) also excludes mixed-compiler objects. The production C compiler, flags and QuickJS limits stayed in place.

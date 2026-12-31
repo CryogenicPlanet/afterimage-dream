@@ -11,6 +11,7 @@ struct Print { exposure: vec4f, optics: vec4f, stock: vec4f }
 @group(0) @binding(6) var local_glow:texture_2d<f32>;
 @group(0) @binding(7) var halo:texture_2d<f32>;
 @group(0) @binding(8) var room_air:texture_2d<f32>;
+@group(0) @binding(10) var glow_blur:texture_2d<f32>;
 struct Vertex { @builtin(position) clip:vec4f,@location(0) uv:vec2f }
 @vertex fn screen(@builtin(vertex_index) i:u32)->Vertex{
     let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
@@ -63,6 +64,20 @@ fn noise(p:vec2f)->f32 {
         total+=tap(v.uv+delta);
     }
     return vec4f(total/16.,1.);
+}
+@fragment fn diffuse_glow(v:Vertex)->@location(0) vec4f{
+    let d=1./camera.screen.xy;
+    return vec4f(diffuse_with_center(hdr,v.uv,d*3.45,tap(v.uv)),1.);
+}
+@fragment fn diffuse_halo(v:Vertex)->@location(0) vec4f{
+    let d=1./camera.screen.xy;
+    return vec4f(diffuse(hdr,v.uv,d*14.5),1.);
+}
+@fragment fn downsample(v:Vertex)->@location(0) vec4f{
+    let d=.5/vec2f(textureDimensions(hdr));
+    let rgb=.25*(tap(v.uv+vec2f(-d.x,-d.y))+tap(v.uv+vec2f(d.x,-d.y))
+        +tap(v.uv+vec2f(-d.x,d.y))+tap(v.uv+vec2f(d.x,d.y)));
+    return vec4f(rgb,1.);
 }
 
 fn point(uv:vec2f)->vec3f {
@@ -511,11 +526,22 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32)->vec
     if need_coc {image=circle_of_confusion(uv,world_p,image,exposure.z);}
     var atmosphere=textureSampleLevel(room_air,bilinear,uv,0.);
     if camera.spots[1].origin.w>0. {atmosphere=vec4f(clear_edges(uv),atmosphere.a);}
-    image=image*atmosphere.a+atmosphere.rgb;
+    // Jimenez colored multi-bounce contact AO with emissive protection:
+    // keep chandeliers and bright highlights un-darkened while letting
+    // velvet, wood, marble and skin crevices bounce warm surface pigment.
+    let base_peak=max(image.r,max(image.g,image.b));
+    let emissive_mask=1.-smoothstep(.55,1.15,base_peak);
+    let ao_vis=mix(1.,atmosphere.a,emissive_mask);
+    let ao_albedo=clamp(image,vec3f(0.),vec3f(1.));
+    let ao_a=ao_albedo*2.0404-.3324;
+    let ao_b=ao_albedo*-4.7951+.6417;
+    let ao_c=ao_albedo*2.7552+.6903;
+    let multi_ao=min(max(vec3f(ao_vis),((ao_a*ao_vis+ao_b)*ao_vis+ao_c)*ao_vis),vec3f(1.));
+    image=image*multi_ao+atmosphere.rgb;
     if air_gain>0. {image+=crystal_air_at(world_p,air_gain);}
     let glow_center=textureSampleLevel(local_glow,bilinear,uv,0.).rgb;
-    let glow=diffuse_with_center(local_glow,uv,d*3.45,glow_center);
-    let bloom=diffuse(halo,uv,d*14.5);
+    let glow=textureSampleLevel(glow_blur,bilinear,uv,0.).rgb;
+    let bloom=textureSampleLevel(halo,bilinear,uv,0.).rgb;
     var x=emulsion(image,uv,glow,glow_center,bloom,o,radial,edge,c,d,face,lens);
     if need_flux {
         x=refraction(x,uv,world_p,glow,bloom);

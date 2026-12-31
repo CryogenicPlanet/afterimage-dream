@@ -1054,6 +1054,8 @@ struct Targets {
     fallback: gpu::TextureView,
     hdr: gpu::TextureView,
     reflection: [gpu::TextureView; 3],
+    floor_mip0: gpu::TextureView,
+    floor_mips: Vec<(gpu::TextureView, gpu::BindGroup)>,
     portals: portals::Portals,
     reflection_depth: gpu::TextureView,
     glass: gpu::BindGroup,
@@ -1061,8 +1063,11 @@ struct Targets {
     depth: gpu::TextureView,
     post: gpu::BindGroup,
     optical: [gpu::BindGroup; 2],
+    optical_halo: gpu::BindGroup,
     linked_air: [gpu::BindGroup; VIEWS - STAGE - 1],
     diffusion: [gpu::TextureView; 4],
+    glow_blur: gpu::TextureView,
+    halo_blur: gpu::TextureView,
     capture: Option<Capture>,
 }
 fn reflection_size(w: u32, h: u32, reflections: u8) -> (u32, u32) {
@@ -1073,6 +1078,15 @@ fn reflection_size(w: u32, h: u32, reflections: u8) -> (u32, u32) {
     };
     ((w / div).max(1), (h / div).max(1))
 }
+struct ReflectionTargets {
+    rw: u32,
+    rh: u32,
+    reflection: [gpu::TextureView; 3],
+    floor_mip0: gpu::TextureView,
+    floor_mips: Vec<(gpu::TextureView, gpu::BindGroup)>,
+    reflection_depth: gpu::TextureView,
+    glass: gpu::BindGroup,
+}
 fn reflection_targets(
     d: &gpu::Device,
     p: &Pipelines,
@@ -1081,17 +1095,44 @@ fn reflection_targets(
     reflections: u8,
     sampler: &gpu::Sampler,
     fallback: &gpu::TextureView,
-) -> (
-    u32,
-    u32,
-    [gpu::TextureView; 3],
-    gpu::TextureView,
-    gpu::BindGroup,
-) {
+) -> ReflectionTargets {
     let (rw, rh) = reflection_size(w, h, reflections);
+    let mut floor_mip0 = fallback.clone();
+    let mut floor_mips = Vec::new();
     let reflection = std::array::from_fn(|i| {
         if i == 0 && reflections > 0 {
-            target(d, rw, rh, pipeline::HDR, Tex::TEXTURE_BINDING).create_view(&Default::default())
+            let mip_count = if rw >= 16 && rh >= 16 { 4 } else { 1 };
+            let tex = d.create_texture(&gpu::TextureDescriptor {
+                label: Some("Floor reflection"),
+                size: gpu::Extent3d {
+                    width: rw,
+                    height: rh,
+                    depth_or_array_layers: 1,
+                },
+                dimension: gpu::TextureDimension::D2,
+                mip_level_count: mip_count,
+                sample_count: 1,
+                format: pipeline::HDR,
+                usage: Tex::TEXTURE_BINDING | Tex::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let mip_view = |level| {
+                tex.create_view(&gpu::TextureViewDescriptor {
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            };
+            floor_mip0 = mip_view(0);
+            let mut prev = floor_mip0.clone();
+            for level in 1..mip_count {
+                let next = mip_view(level);
+                let bg = group(d, &p.mip, &[TV(&prev), S(sampler)]);
+                floor_mips.push((next.clone(), bg));
+                prev = next;
+            }
+            tex.create_view(&Default::default())
         } else {
             // Slots 1 (mirror) and 2 (estuary) allocate lazily when first needed.
             fallback.clone()
@@ -1110,7 +1151,15 @@ fn reflection_targets(
         ],
         3,
     );
-    (rw, rh, reflection, reflection_depth, glass)
+    ReflectionTargets {
+        rw,
+        rh,
+        reflection,
+        floor_mip0,
+        floor_mips,
+        reflection_depth,
+        glass,
+    }
 }
 impl Targets {
     fn new(
@@ -1130,6 +1179,7 @@ impl Targets {
         let sampler = d.create_sampler(&gpu::SamplerDescriptor {
             mag_filter: gpu::FilterMode::Linear,
             min_filter: gpu::FilterMode::Linear,
+            mipmap_filter: gpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let fallback =
@@ -1140,8 +1190,15 @@ impl Targets {
             &[TV(&fallback), TV(&fallback), S(&sampler), TV(&fallback)],
             3,
         );
-        let (rw, rh, reflection, reflection_depth, glass) =
-            reflection_targets(d, p, w, h, reflections, &sampler, &fallback);
+        let ReflectionTargets {
+            rw,
+            rh,
+            reflection,
+            floor_mip0,
+            floor_mips,
+            reflection_depth,
+            glass,
+        } = reflection_targets(d, p, w, h, reflections, &sampler, &fallback);
         let hdr_rgb = pipeline::hdr_rgb(d);
         let diffusion = [
             (4, pipeline::HDR),
@@ -1159,13 +1216,30 @@ impl Targets {
             )
             .create_view(&Default::default())
         });
+        let glow_blur = target(
+            d,
+            (w / 4).max(1),
+            (h / 4).max(1),
+            hdr_rgb,
+            Tex::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
+        let halo_blur = target(
+            d,
+            (w / 16).max(1),
+            (h / 16).max(1),
+            hdr_rgb,
+            Tex::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
         let field = field.create_view(&Default::default());
         let lens = |slot: usize,
                     source: &gpu::TextureView,
                     a: &gpu::TextureView,
                     b: &gpu::TextureView,
                     c: &gpu::TextureView,
-                    stars: &gpu::TextureView| {
+                    stars: &gpu::TextureView,
+                    glow: &gpu::TextureView| {
             group(
                 d,
                 &p.film,
@@ -1180,6 +1254,7 @@ impl Targets {
                     TV(b),
                     TV(c),
                     TV(stars),
+                    TV(glow),
                 ],
             )
         };
@@ -1198,17 +1273,20 @@ impl Targets {
             ],
         );
         let optical = [
-            lens(STAGE, &hdr, &hdr, &hdr, &hdr, &hdr),
-            lens(STAGE, &diffusion[0], &hdr, &hdr, &hdr, &hdr),
+            lens(STAGE, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr),
+            lens(STAGE, &diffusion[0], &hdr, &hdr, &hdr, &hdr, &hdr),
         ];
-        let linked_air = std::array::from_fn(|i| lens(STAGE + 1 + i, &hdr, &hdr, &hdr, &hdr, &hdr));
+        let optical_halo = lens(STAGE, &diffusion[1], &hdr, &hdr, &hdr, &hdr, &hdr);
+        let linked_air =
+            std::array::from_fn(|i| lens(STAGE + 1 + i, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr));
         let post = lens(
             STAGE,
             &hdr,
             &diffusion[0],
-            &diffusion[1],
+            &halo_blur,
             &diffusion[2],
             &diffusion[3],
+            &glow_blur,
         );
         Self {
             w,
@@ -1219,6 +1297,8 @@ impl Targets {
             fallback,
             hdr,
             reflection,
+            floor_mip0,
+            floor_mips,
             reflection_depth,
             portals: Default::default(),
             glass,
@@ -1226,12 +1306,15 @@ impl Targets {
             depth,
             post,
             optical,
+            optical_halo,
             linked_air,
             memory,
             afterimage,
             samples: mw * mh,
             history: Default::default(),
             diffusion,
+            glow_blur,
+            halo_blur,
             capture: None,
         }
     }
@@ -1253,7 +1336,15 @@ impl Targets {
         })
     }
     fn set_reflections(&mut self, d: &gpu::Device, p: &Pipelines, reflections: u8) {
-        let (rw, rh, reflection, reflection_depth, glass) = reflection_targets(
+        let ReflectionTargets {
+            rw,
+            rh,
+            reflection,
+            floor_mip0,
+            floor_mips,
+            reflection_depth,
+            glass,
+        } = reflection_targets(
             d,
             p,
             self.w,
@@ -1265,6 +1356,8 @@ impl Targets {
         self.rw = rw;
         self.rh = rh;
         self.reflection = reflection;
+        self.floor_mip0 = floor_mip0;
+        self.floor_mips = floor_mips;
         self.reflection_depth = reflection_depth;
         self.glass = glass;
     }
@@ -2552,80 +2645,16 @@ impl Renderer {
             let linked_air =
                 pass > STAGE && !v.dark && flags.scene[0] == 0. && v.environment.lens.prism > 0.;
             let colour = match pass {
-                0..STAGE => &t.reflection[pass],
+                0 => &t.floor_mip0,
+                1..STAGE => &t.reflection[pass],
                 STAGE => &t.hdr,
                 _ => t.portals.color(pass),
             };
             let glass = if stage { &t.glass } else { &t.blank };
-            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
-                timestamp_writes: times.render(match pass {
-                    0 => "floor",
-                    1 => "mirror",
-                    2 => "waterline",
-                    STAGE => "stage",
-                    4 => "portal1",
-                    5 => "portal2",
-                    _ => "portal_deep",
-                }),
-                label: Some(match pass {
-                    0 => "Polished stone",
-                    1 => "Looking glass",
-                    2 => "Waterline",
-                    STAGE => "Stage",
-                    _ => "Linked room",
-                }),
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: colour,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(if pass == 0 {
-                            gpu::Color::TRANSPARENT
-                        } else {
-                            gpu::Color::BLACK
-                        }),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                    view: if half { &t.reflection_depth } else { &t.depth },
-                    depth_ops: Some(gpu::Operations {
-                        load: gpu::LoadOp::Clear(1.),
-                        store: if !stage && !linked_air && shade.is_none() {
-                            gpu::StoreOp::Discard
-                        } else {
-                            gpu::StoreOp::Store
-                        },
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            if let Some([x, y, w, h]) = window {
-                r.set_scissor_rect(x, y, w, h);
-            }
             let lit = usize::from(
                 pass != 2 && (lights[0].center.w > 0. || view.spots.iter().any(|s| s.lit())),
             );
             let frustum = venue::Frustum::new(view, window);
-            if pass == 2 {
-                r.set_pipeline(horizon_pipeline);
-                r.set_bind_group(0, &self.valley[pass], &[]);
-                r.set_bind_group(1, glass, &[]);
-                self.horizon.draw(&mut r, &frustum);
-                r.set_pipeline(&self.pipelines.sky);
-                r.set_bind_group(0, &self.common[pass], &[]);
-                r.draw(0..3, 0..1);
-                self.horizon.spray.draw(
-                    &mut r,
-                    &frustum,
-                    &self.pipelines.spillway,
-                    &self.valley[pass],
-                );
-                continue;
-            }
-            r.set_bind_group(0, &self.common[pass], &[]);
-            r.set_bind_group(1, glass, &[]);
             let draw_cast = |r: &mut gpu::RenderPass, pipeline: &gpu::RenderPipeline| {
                 r.set_pipeline(pipeline);
                 for &id in &visible {
@@ -2662,22 +2691,126 @@ impl Renderer {
                     }
                 }
             };
-            // Seed depth in the same render pass. Keep LessEqual and replay
-            // the original colour order so coplanar details still win ties.
-            if self.room.any_covered || (stage && self.foreground.any_covered) {
-                r.set_pipeline(&self.pipelines.room_depth);
-                if self.room.any_covered {
-                    self.room.depth_prepass(&mut r, &self.meshes, &frustum);
+            // Run the depth prepass in its own depth-only render pass so TBDR
+            // GPUs resolve Early-Z cleanly (and avoid overflowing the tile
+            // parameter buffer) before shading opaque walls, cast and particles.
+            let prepass_dynamic = stage || pass == 0;
+            let has_prepass = pass != 2
+                && (self.room.any_covered
+                    || (prepass_dynamic && self.foreground.any_covered)
+                    || stage);
+            if has_prepass {
+                let mut z = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some(if stage { "Stage depth" } else { "Floor depth" }),
+                    timestamp_writes: times.render(match pass {
+                        0 => "floor_z",
+                        1 => "mirror_z",
+                        STAGE => "stage_z",
+                        _ => "portal_z",
+                    }),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                        view: if half { &t.reflection_depth } else { &t.depth },
+                        depth_ops: Some(gpu::Operations {
+                            load: gpu::LoadOp::Clear(1.),
+                            store: gpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                if let Some([x, y, w, h]) = window {
+                    z.set_scissor_rect(x, y, w, h);
                 }
-                if stage && self.foreground.any_covered {
-                    self.foreground
-                        .depth_prepass(&mut r, &self.meshes, &frustum);
+                z.set_bind_group(0, &self.common[pass], &[]);
+                z.set_bind_group(1, glass, &[]);
+                if self.room.any_covered || (prepass_dynamic && self.foreground.any_covered) {
+                    z.set_pipeline(&self.pipelines.room_depth);
+                    if self.room.any_covered {
+                        self.room.depth_prepass(&mut z, &self.meshes, &frustum);
+                    }
+                    if prepass_dynamic && self.foreground.any_covered {
+                        self.foreground
+                            .depth_prepass(&mut z, &self.meshes, &frustum);
+                    }
+                }
+                if stage {
+                    draw_cast(&mut z, &self.pipelines.skin_depth);
                 }
             }
-            if stage {
-                draw_cast(&mut r, &self.pipelines.skin_depth);
+            // Split additive particle/glint overlays (coatGrain + 195k prism
+            // field quads + sparks) into their own pass on stage and floor so
+            // neither pass overflows Apple Silicon's tiled vertex buffer.
+            let split_fx = stage || pass == 0;
+            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                timestamp_writes: times.render(match pass {
+                    0 => "floor",
+                    1 => "mirror",
+                    2 => "waterline",
+                    STAGE => "stage",
+                    4 => "portal1",
+                    5 => "portal2",
+                    _ => "portal_deep",
+                }),
+                label: Some(match pass {
+                    0 => "Polished stone",
+                    1 => "Looking glass",
+                    2 => "Waterline",
+                    STAGE => "Stage",
+                    _ => "Linked room",
+                }),
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view: colour,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(if pass == 0 {
+                            gpu::Color::TRANSPARENT
+                        } else {
+                            gpu::Color::BLACK
+                        }),
+                        store: gpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                    view: if half { &t.reflection_depth } else { &t.depth },
+                    depth_ops: Some(gpu::Operations {
+                        load: if has_prepass {
+                            gpu::LoadOp::Load
+                        } else {
+                            gpu::LoadOp::Clear(1.)
+                        },
+                        store: if !stage && !linked_air && shade.is_none() && !split_fx {
+                            gpu::StoreOp::Discard
+                        } else {
+                            gpu::StoreOp::Store
+                        },
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            if let Some([x, y, w, h]) = window {
+                r.set_scissor_rect(x, y, w, h);
+            }
+            if pass == 2 {
+                r.set_pipeline(horizon_pipeline);
+                r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
+                self.horizon.draw(&mut r, &frustum);
+                r.set_pipeline(&self.pipelines.sky);
+                r.set_bind_group(0, &self.common[pass], &[]);
+                r.draw(0..3, 0..1);
+                self.horizon.spray.draw(
+                    &mut r,
+                    &frustum,
+                    &self.pipelines.spillway,
+                    &self.valley[pass],
+                );
+                continue;
             }
+            r.set_bind_group(0, &self.common[pass], &[]);
+            r.set_bind_group(1, glass, &[]);
             let clipped_view = view.clip != Vec4::W;
             let floor_only = pass == 0;
             let tier_pipes = [
@@ -2732,6 +2865,34 @@ impl Renderer {
             ];
             for batch in [&self.room, &self.foreground] {
                 batch.colour_alpha(&mut r, &self.meshes, &frustum, alpha_pipes);
+            }
+            if split_fx {
+                drop(r);
+                let mut dst = attachment(colour).unwrap();
+                dst.ops.load = gpu::LoadOp::Load;
+                r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some(if stage { "Stage fx" } else { "Floor fx" }),
+                    timestamp_writes: times.render(if stage { "stage_fx" } else { "floor_fx" }),
+                    color_attachments: &[Some(dst)],
+                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                        view: if half { &t.reflection_depth } else { &t.depth },
+                        depth_ops: Some(gpu::Operations {
+                            load: gpu::LoadOp::Load,
+                            store: if !stage && !linked_air && shade.is_none() {
+                                gpu::StoreOp::Discard
+                            } else {
+                                gpu::StoreOp::Store
+                            },
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                if let Some([x, y, w, h]) = window {
+                    r.set_scissor_rect(x, y, w, h);
+                }
+                r.set_bind_group(0, &self.common[pass], &[]);
+                r.set_bind_group(1, glass, &[]);
             }
             // No CPU copy of the current silhouette. Six vertices identify the
             // actor and every instance looks up that actor's current bone palette.
@@ -2842,6 +3003,25 @@ impl Renderer {
                         if half { &t.reflection_depth } else { &t.depth },
                     );
                 }
+            } else {
+                drop(r);
+            }
+            if pass == 0 && !t.floor_mips.is_empty() {
+                for (mip_idx, (dst, bg)) in t.floor_mips.iter().enumerate() {
+                    let mut mip = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                        label: Some("Floor reflection mip"),
+                        timestamp_writes: times.render(match mip_idx {
+                            0 => "floor_mip1",
+                            1 => "floor_mip2",
+                            _ => "floor_mip3",
+                        }),
+                        color_attachments: &[attachment(dst)],
+                        ..Default::default()
+                    });
+                    mip.set_pipeline(&self.pipelines.downsample);
+                    mip.set_bind_group(0, bg, &[]);
+                    mip.draw(0..3, 0..1);
+                }
             }
         }
         for (idx, dest) in t.diffusion.iter().enumerate() {
@@ -2878,6 +3058,32 @@ impl Renderer {
                 r.set_pipeline(&self.pipelines.starburst);
                 r.draw(0..3, 0..source.width() * source.height());
             }
+        }
+        for (label, name, pipe, bg, dst) in [
+            (
+                "Glow blur",
+                "glow_blur",
+                &self.pipelines.diffuse_glow,
+                &t.optical[1],
+                &t.glow_blur,
+            ),
+            (
+                "Halo blur",
+                "halo_blur",
+                &self.pipelines.diffuse_halo,
+                &t.optical_halo,
+                &t.halo_blur,
+            ),
+        ] {
+            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some(label),
+                timestamp_writes: times.render(name),
+                color_attachments: &[attachment(dst)],
+                ..Default::default()
+            });
+            r.set_pipeline(pipe);
+            r.set_bind_group(0, bg, &[]);
+            r.draw(0..3, 0..1);
         }
         {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {

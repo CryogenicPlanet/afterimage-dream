@@ -31,6 +31,8 @@ fn pointLight(p:vec3f,n:vec3f,source:vec3f,strength:f32)->f32{
 // open, the closed share of its sky, its smooth normal and its film of oil.
 struct Flesh { open:vec3f, closed:f32, bare:vec3f, oil:f32 }
 var<private> flesh:Flesh;
+struct EyeInfo { axis:vec3f, right:vec3f, below:vec3f, iris_uv:vec2f, iris_mask:f32, meniscus:f32 }
+var<private> eye_info:EyeInfo;
 // The part of a lamp that clears the brow, nose and chin. Compare the opening
 // with a bare horizon, so that the terminator is not darkened twice.
 fn unshaded(to:vec3f)->f32 {
@@ -207,7 +209,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let projected=abs(from_light(p).xy);
     let coverage=(1.-smoothstep(3.60,4.40,p.y))*(1.-smoothstep(.92,1.,max(projected.x,projected.y)));
     var shade=1.;
-    if coverage>0. {shade=mix(1.,incident(p,normalize(v.n)),coverage);}
+    if coverage>0. {shade=mix(1.,incident(p,normalize(v.n),v.clip.xy),coverage);}
     let visibility=mix(vec3f(.16,.21,.36),vec3f(1.),shade);
     // Clear edge light on people in front of a cool window. A diffuse wrap
     // and a little back-scattered red soften skin in deep shadow.
@@ -277,7 +279,6 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     if person {eye_spread=max(length(fwidth(reflect_dir)),eye_spread);}
     let fresnel=mix(vec3f(.035),base,metal);
     let spec_power=mix(280.,6.,rough*rough);
-    let spec=pow(saturate(dot(n,normalize(key+view))),spec_power);
     let glint=gallery_light(reflect_dir,rough);
     var environment=glint*(.56+b*.23)+.21*light_field;
     if !person && metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
@@ -306,8 +307,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         rgb+=wrap_light*select(diffuse+strip,.68*diffuse,worked);
     }
     let coat=(1.-rough)*(1.-rough);
+    let use_ggx=!person && rough<.78 && f.scene.z!=1.;
     var aa_var=0.;
-    if person {
+    if person || use_ggx {
         let dndx=dpdxCoarse(n); let dndy=dpdyCoarse(n);
         aa_var=min(.16,.16*(dot(dndx,dndx)+dot(dndy,dndy)));
     }
@@ -322,9 +324,26 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // and receiver. The ordinary point-light glint is subpixel on these.
     let jet=max(f.handheld.w-4.,0.)*(1.-smoothstep(.042,.193,distance2));
     rgb+=jet*f.hand_color.rgb*f.hand_color.rgb*(.026+.11*metal)*(.09+.91*rim+.38*saturate(dot(n,handDir)));
-    let lamp_sheen=pow(saturate(dot(n,normalize(to_lamp+view))),spec_power*.56);
-    rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
-    rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;
+    var spec=0.;
+    var lamp_sheen=0.;
+    if !use_ggx || (!CORE_ONLY && (style==126u || style==127u || style==128u || style==130u || (style>=140u && style<=142u))) {
+        spec=pow(saturate(dot(n,normalize(key+view))),spec_power);
+        lamp_sheen=pow(saturate(dot(n,normalize(to_lamp+view))),spec_power*.56);
+    }
+    if use_ggx {
+        // Energy-conserving GGX + roughness-attenuated Schlick Fresnel + geometric
+        // specular AA for marble, brass, lacquered wood and furnishings.
+        let ndv=max(.001,facing);
+        let f_env=fresnel+(max(vec3f(1.-rough),fresnel)-fresnel)*pow5(facing);
+        let r_eff=clamp(rough,.10,1.);
+        let key_ggx=ggx_spec(n,view,ndv,key,fresnel,r_eff,aa_var);
+        let lamp_ggx=ggx_spec(n,view,ndv,to_lamp,fresnel,clamp(r_eff*1.12,.14,1.),aa_var);
+        rgb+=day*occlusion*(f_env*(.07+coat*.82)*environment+key_ggx*visibility*(.55*environment+pin*.72));
+        rgb+=day*lamp.rgb*lamp_ggx*(1.35*approach);
+    } else {
+        rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
+        rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;
+    }
     // People, vehicles, glass, water and the other individual finishes.
     if style>=7u && (style<30u || (!CORE_ONLY && !person && style>=115u)) {
         if !CORE_ONLY && !person {
@@ -416,8 +435,15 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let low=tear_glint(reflect_dir,returned_light,.10,spread);
                 let tint=normalize(lamp.rgb+vec3f(.30))*1.73;
                 let wet=pow(1.-facing,4.);
-                rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*.10
-                    +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10);
+                // Corneal refraction focuses room light onto the opposite side
+                // of the concave iris stroma, plus a thin wet tear meniscus.
+                let iris_world=eye_info.right*eye_info.iris_uv.x+eye_info.below*eye_info.iris_uv.y;
+                let concave=normalize(eye_info.axis*.60-iris_world*1.40);
+                let iris_caustic=pow(saturate(dot(concave,to_lamp)),2.2)*lamp.rgb*power
+                    +pow(saturate(dot(concave,key)),2.2)*pin*visibility;
+                let tear_line=tint*(.22*eye_info.meniscus*saturate(dot(eye_info.axis,view)));
+                rgb=rgb*mix(1.22,1.,saturate(handIntensity*.30))+day*base*(.10+iris_caustic*eye_info.iris_mask*.60)
+                    +power*(tint*1.25*window+vec3f(.46,.62,.94)*.20*low+light_field*wet*.10+tear_line);
             }else if skin_tone {
                 rgb+=day*vec3f(.106,.054,.024)*rim*nook;
                 // The lit room behind the viewer, from the side of the face fill.

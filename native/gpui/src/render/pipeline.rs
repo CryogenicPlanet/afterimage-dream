@@ -59,6 +59,10 @@ pub struct Pipelines {
     pub particles: RenderPipeline,
     pub grains: RenderPipeline,
     pub optical: [RenderPipeline; 4],
+    pub diffuse_glow: RenderPipeline,
+    pub diffuse_halo: RenderPipeline,
+    pub mip: BindGroupLayout,
+    pub downsample: RenderPipeline,
     pub starburst: RenderPipeline,
     pub linked_air: RenderPipeline,
     pub air: BindGroupLayout,
@@ -217,9 +221,10 @@ impl Pipelines {
             "Negative",
             &[
                 light, sampler, uniform, uniform, volume, film_depth, light, sampled, sampled,
-                sampled,
+                sampled, sampled,
             ],
         );
+        let mip = layout(d, "Mip downsample", &[sampled, sampler]);
         // The film's camera, field and depth keep their binding numbers, so
         // any view can lend its own depth without a whole film group.
         let air = layout_from(d, "View through haze", &[uniform, volume, depth], 3);
@@ -333,6 +338,9 @@ impl Pipelines {
                 "film"
                     | "soft"
                     | "wide"
+                    | "diffuse_glow"
+                    | "diffuse_halo"
+                    | "downsample"
                     | "air"
                     | "linked_air"
                     | "beam_haze"
@@ -365,6 +373,20 @@ impl Pipelines {
                 bind_group_layouts: bindings,
                 immediate_size: 0,
             });
+            let color_target = [Some(ColorTargetState {
+                format: if finish {
+                    output
+                } else if matches!(
+                    fs,
+                    "wide" | "diffuse_glow" | "diffuse_halo" | "diffraction" | "starPixel"
+                ) {
+                    hdr_rgb(d)
+                } else {
+                    HDR
+                },
+                blend,
+                write_mask: ColorWrites::ALL,
+            })];
             d.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(&layout),
@@ -390,21 +412,11 @@ impl Pipelines {
                 fragment: Some(FragmentState {
                     module: frag_module,
                     entry_point: Some(fs),
-                    targets: &[Some(ColorTargetState {
-                        format: if finish {
-                            output
-                        } else if matches!(fs, "wide" | "diffraction" | "starPixel") {
-                            hdr_rgb(d)
-                        } else {
-                            HDR
-                        },
-                        blend,
-                        write_mask: if matches!(fs, "roomDepth" | "clothDepth") {
-                            ColorWrites::empty()
-                        } else {
-                            ColorWrites::ALL
-                        },
-                    })],
+                    targets: if matches!(fs, "roomDepth" | "clothDepth") {
+                        &[]
+                    } else {
+                        &color_target
+                    },
                     compilation_options: Default::default(),
                 }),
                 multiview_mask: None,
@@ -608,6 +620,9 @@ impl Pipelines {
         let sky = new("screen", "sky", &[Some(&common)], &[], None, false);
         let optical = ["soft", "wide", "air", "diffraction"]
             .map(|f| new("screen", f, &[Some(&film)], &[], None, false));
+        let diffuse_glow = new("screen", "diffuse_glow", &[Some(&film)], &[], None, false);
+        let diffuse_halo = new("screen", "diffuse_halo", &[Some(&film)], &[], None, false);
+        let downsample = new("screen", "downsample", &[Some(&mip)], &[], None, false);
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
         let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let haze = [Some(&air), Some(&shade)];
@@ -684,6 +699,10 @@ impl Pipelines {
             imprint,
             trails,
             optical,
+            diffuse_glow,
+            diffuse_halo,
+            mip,
+            downsample,
             starburst,
             linked_air,
             air,
