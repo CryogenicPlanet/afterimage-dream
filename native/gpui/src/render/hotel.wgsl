@@ -844,7 +844,7 @@ fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f
         if road.x>=0. {return vec4f(road,1.);}
     }
     var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
-    if f.boulevard[0].w>0. && (style==35u || style==37u || style==38u) {
+    if f.boulevard[0].w>0. && (style==35u || style==37u) {
         light+=boulevard_glint(v,n,base);
     }
     return vec4f(light,1.);
@@ -877,6 +877,20 @@ fn floor_pack(v:Varying,c:vec4f)->vec4f {
 @fragment fn piercedPixel(v:Varying)->@location(0) vec4f {
     if clipped(v.p) {discard;}
     return town_pack(v,pierced_work(v));
+}
+@fragment fn quayPixel(v:Varying)->@location(0) vec4f {return quay_pack(v);}
+@fragment fn quayClipped(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    return quay_pack(v);
+}
+fn quay_pack(v:Varying)->vec4f {
+    if v.params.w<36. && f.streets[0].end>0. {
+        let road=street_material(v,normalize(v.n),max(length(dpdx(v.p)),length(dpdy(v.p))));
+        if road.x>=0. {return floor_pack(v,vec4f(road,1.));}
+    }
+    var lit=quay_stone(v);
+    if f.boulevard[0].w>0. {lit+=boulevard_glint(v,normalize(v.n),pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)));}
+    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
 }
 fn town_pack(v:Varying,town:Town)->vec4f {
     var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
@@ -1013,7 +1027,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 return vec4f(radiance(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19)),false,false),1.);
             }
         }
-        if !covered && ((style>=35u && style<=39u) || style==60u || (style>=83u && style<=85u) || style==95u) {
+        if !covered && ((style>=35u && style<=37u) || style==39u || style==60u || (style>=83u && style<=85u) || style==95u) {
             return horizonColour(v,style,n,base,max(length(dp),length(dq)),metric);
         }
         if !covered && style==31u {

@@ -33,26 +33,38 @@ fn gas_hue()->vec3f {
     let c=pow(f.lamps.rgb,vec3f(2.2));
     return mix(c,vec3f(dot(c,vec3f(.4,.5,.1))),.18);
 }
+// Colour of the lamplight on this fragment: every lantern and shop sign adds
+// its own. Set by the two loops below, read wherever a surface is lit.
+var<private> lamp_hue:vec3f;
+const LAMP_REACH=196.;
+fn lamp_colour(packed:f32)->vec3f {
+    let c=vec3f((vec3u(u32(packed))>>vec3u(16u,8u,0u))&vec3u(255u))/255.;
+    return mix(c*c,vec3f(dot(c*c,vec3f(.4,.5,.1))),.18);
+}
 // The street lanterns within reach, as one irradiance vector. Its length is
 // the light on a surface that faces the source, so a relief normal can be lit
 // from the actual side without visiting the lamps again.
 fn lantern_field(v:Varying)->vec3f {
     let p=v.intrinsic;
+    lamp_hue=gas_hue();
     if any(abs(p.xz)>vec2f(127.9)) || f.air.x>.99 {return vec3f(0.);}
     let q=vec2u((p.xz+128.)*.25);
-    let tile=(q.y*64u+q.x)*6u;
+    let tile=(q.y*64u+q.x)*7u;
     var sum=vec3f(0.);
-    for(var slot=0u;slot<24u;slot++) {
+    var hue=vec3f(0.);
+    for(var slot=0u;slot<28u;slot++) {
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
         let to=landmarkMotion(l.xyz,quay.lights[2u*j-1u],true)-p;
         let r2=dot(to,to);
-        let reach=saturate(1.-r2/196.);
-        if reach<=0. {continue;}
-        let power=f32(u32(l.w)>>16u)/255.;
-        sum+=to*(reach*reach*power*power*inverseSqrt(r2)/(.8+r2));
+        if r2>=LAMP_REACH {continue;}
+        let reach=1.-r2/LAMP_REACH;
+        let c=lamp_colour(l.w)*(reach*reach/(.8+r2));
+        sum+=to*(max(c.r,c.b)*inverseSqrt(r2));
+        hue+=c;
     }
+    lamp_hue=hue/max(max(hue.r,hue.b),1.e-6);
     return bendDirection(sum,v.intrinsic);
 }
 // The lanterns again, mirrored in a wet or polished surface. A low lamp draws
@@ -61,19 +73,19 @@ fn lamp_glints(v:Varying,n:vec3f,eye:vec3f,rough:f32,metal:f32)->vec3f {
     let p=v.intrinsic.xz;
     if any(abs(p)>vec2f(127.9)) || f.air.x>.99 {return vec3f(0.);}
     let q=vec2u((p+128.)*.25);
-    let tile=(q.y*64u+q.x)*6u;
+    let tile=(q.y*64u+q.x)*7u;
     let nv=max(.02,dot(n,eye));
-    var sum=0.;
-    for(var slot=0u;slot<24u;slot++) {
+    var sum=vec3f(0.);
+    for(var slot=0u;slot<28u;slot++) {
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
         let to=bendPoint(landmarkMotion(l.xyz,quay.lights[2u*j-1u],true))-v.p;
         let d2=max(.02,dot(to,to));
-        let reach=saturate(1.-d2/196.);
         let li=to*inverseSqrt(d2);
         let nl=dot(n,li);
-        if reach<=0. || nl<=0. {continue;}
+        if d2>=LAMP_REACH || nl<=0. {continue;}
+        let reach=1.-d2/LAMP_REACH;
         let h=normalize(li+eye);
         // The lantern is a hand wide: spread the lobe by what it subtends.
         let a=rough+.055*inverseSqrt(d2);
@@ -82,10 +94,9 @@ fn lamp_glints(v:Varying,n:vec3f,eye:vec3f,rough:f32,metal:f32)->vec3f {
         let t=nh*nh*(a2-1.)+1.;
         let shade=.5/(nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
         let fresnel=metal+(1.-metal)*pow(1.-saturate(dot(h,li)),5.);
-        let power=f32(u32(l.w)>>16u)/255.;
-        sum+=min(a2/(3.1416*t*t)*shade*fresnel*nl*reach*reach*power*power/(.8+d2)*36.,5.);
+        sum+=lamp_colour(l.w)*min(a2/(3.1416*t*t)*shade*fresnel*nl*reach*reach/(.8+d2)*36.,5.);
     }
-    return gas_hue()*sum;
+    return sum;
 }
 // Light arriving on a unit normal. Sky is deep blue overhead and paler in the
 // quarter of the moon. Streets without a lamp keep only that.
@@ -96,7 +107,7 @@ fn town_light(field:vec3f,n:vec3f,up:vec3f,visible:f32,open:f32)->vec3f {
     let moon=saturate(dot(n,f.moon.xyz))*visible;
     let sky=mix(vec3f(.040,.045,.072),vec3f(.108,.146,.265),lift)+vec3f(.052,.043,.070)*quarter*quarter;
     let night=sky*open+vec3f(.36,.50,.76)*moon*saturate(f.moon.w*55.);
-    let lamps=gas_hue()*(saturate(dot(n,field))+.13*length(field))*7.4;
+    let lamps=lamp_hue*(saturate(dot(n,field))+.13*length(field))*7.4;
     let noon=mix(vec3f(.17,.18,.19),vec3f(.29,.37,.50),lift)*open+vec3f(1.78,1.60,1.32)*moon;
     return mix(night+lamps,noon,day);
 }
@@ -1292,6 +1303,46 @@ fn bicycle(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town
     if min(frame,min(black,steel))>0. {discard; return NOTHING;}
     let paint=select(select(vec3f(.30),vec3f(.016),black<0.),base,frame<0.);
     return metalwork(v,paint,n,pixel,visible,field);
+}
+
+// Quays, lots, bridges and embankments. The turf beside the paving stays the
+// same as in land_light, so the two programs meet without a seam.
+fn quay_stone(v:Varying)->vec3f {
+    let n=normalize(v.n);
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    if v.params.w<36. {return paved_ground(v,base,n,pixel);}
+    if v.params.y==0. {
+        let q=v.intrinsic;
+        let end=abs(v.local.x)>max(abs(v.local.y),abs(v.local.z));
+        let top=abs(v.local.y)>max(abs(v.local.x),abs(v.local.z));
+        return embankment(v,select(select(q.xy,q.zy,end),q.xz,top),base,n,pixel);
+    }
+    if v.local.y<0. {return embankment(v,v.uv,base,n,pixel*abs(v.local.y));}
+    let footprint=pixel*v.local.y;
+    return bridge_light(v,bridge_finish(v,base,footprint),n,footprint);
+}
+fn paved_ground(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
+    let path=paved_share(v,loam(v.intrinsic.xz*.73).x);
+    var land=Land(vec3f(0.),vec3f(0.),n);
+    if path<.999 {land=land_light(v,base,n,pixel);}
+    if path>0. {
+        // Setts on the level, coursed rubble where the bank is walled.
+        let east=bendDirection(vec3f(1.,0.,0.),v.intrinsic);
+        let south=bendDirection(vec3f(0.,0.,1.),v.intrinsic);
+        let vertical=dot(n,bendDirection(vec3f(0.,1.,0.),v.intrinsic));
+        let wall=max(1.-smoothstep(.62,.80,vertical),1.-smoothstep(.98,1.08,v.uv.x));
+        var paved=Town(vec3f(0.),vec3f(0.),n);
+        if wall<1. {paved=setts(v,n,pixel);}
+        if wall>0. {
+            let q=vec2f(select(v.intrinsic.x,v.intrinsic.z,abs(dot(n,east))>abs(dot(n,south))),v.intrinsic.y);
+            let rubble=vec3f(.27,.245,.215);
+            paved.lit=mix(paved.lit,embankment(v,q,rubble,n,pixel)*(1.-f.air.x),wall);
+            paved.albedo=mix(paved.albedo,rubble,wall);
+        }
+        land=Land(mix(land.lit,paved.lit,path),mix(land.albedo,paved.albedo,path),normalize(mix(land.normal,paved.normal,path)));
+    }
+    return countryside(v,under_sky(v,35u,land.lit,land.albedo,land.normal,n),base,n,pixel);
 }
 
 // What every piece of the town starts from.
