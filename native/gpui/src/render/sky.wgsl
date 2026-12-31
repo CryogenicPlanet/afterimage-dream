@@ -60,7 +60,7 @@ fn panorama(u:f32,first:f32,rows:f32,t:f32)->vec4f {
 }
 fn skyline_tap(k:i32)->f32 {
     let i=u32(k+32768)%32768u;
-    let c=textureLoad(sky_map,vec2u((i/2u)%8192u,2112u+i/16384u),0);
+    let c=textureLoad(sky_map,vec2i(i32((i/2u)%8192u),2112+i32(i/16384u)),0);
     return dot(select(c.xy,c.zw,(i&1u)==1u),vec2f(256.,1.))*(255./131070.);
 }
 // Height of the outline against the sky at one bearing.
