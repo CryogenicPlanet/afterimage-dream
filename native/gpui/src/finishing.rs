@@ -177,13 +177,14 @@ impl Hotel {
         let seal = m.transform_point3(vec3(-0.03, 0.017, 0.039));
         self.room
             .shade(m.transform_point3(vec3(0., 0.002, 0.)), 0.68, 0.44);
-        self.lamp(
-            seal + Vec3::Y * 1.2,
-            vec3(1.84, 1.18, 0.59),
-            Vec3::NEG_Y,
-            1.77,
-            0.44,
-        );
+        // Keep the Suite 302 floor-clue pool overhead and clear of the walnut door face
+        // so it does not cast an unmotivated waist-height hotspot onto the door panel.
+        let (lamp_at, intensity) = if seal.x > 20. {
+            (seal + vec3(-0.48, 2.15, 0.), vec3(1.15, 0.74, 0.38))
+        } else {
+            (seal + Vec3::Y * 1.2, vec3(1.84, 1.18, 0.59))
+        };
+        self.lamp(lamp_at, intensity, Vec3::NEG_Y, 1.77, 0.44);
     }
     fn service(&mut self, p: Vec3, drinks: bool) {
         self.block(p + Vec3::Y * 0.467, vec3(0.824, 0.934, 5.98), TIMBER);
@@ -243,9 +244,12 @@ impl Hotel {
             self.wash(pair + vec3(0.12, 3.12, 0.), 1.14, vec3(-0.11, -0.99, 0.));
         }
         self.asset("dresser", drinks as u32, Mat4::from_translation(p));
-        // One arrangement was over, and is going home with a cook.
-        let pail = p + vec3(0.13, 1.0025, if drinks { -2. } else { 2. });
-        self.room
-            .flowers(at(pail + Vec3::Y * 0.26, 0.), 0.19, 15, 1);
+        // Only the pastry/dry-stores dresser holds the leftover floral arrangement,
+        // avoiding a mirror-cloned pail right beside the ice chest.
+        if !drinks {
+            let pail = p + vec3(0.13, 1.0025, 2.0);
+            self.room
+                .flowers(at(pail + Vec3::Y * 0.26, 0.), 0.19, 15, 1);
+        }
     }
 }

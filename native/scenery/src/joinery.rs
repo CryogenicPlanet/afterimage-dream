@@ -187,17 +187,17 @@ pub(crate) fn leaf(m: &mut Model, seed: u32) {
             }
         }
     }
-    // Brass sunray inlay over the number plate.
+    // Brass sunray inlay rising cleanly above the door number plate.
     for i in -11..=11 {
         let a = i as f32 * 0.111;
         let d = v(a.sin(), a.cos(), 0.);
-        let p = v(0., 1.837, 0.0635);
-        let b = p + d * (0.263 - 0.004 * (i as f32).abs() + if i % 2 == 0 { 0.035 } else { 0. });
-        m.rod(INLAY, p + d * 0.057, b, 0.0014, 0.0024, 5);
-        m.oval(INLAY, b, v(0.0032, 0.005, 0.0025), 6);
+        let p = v(0., 1.848, 0.0635);
+        let b = p + d * (0.215 - 0.003 * (i as f32).abs() + if i % 2 == 0 { 0.028 } else { 0. });
+        m.rod(INLAY, p + d * 0.042, b, 0.0014, 0.0022, 5);
+        m.oval(INLAY, b, v(0.0028, 0.0044, 0.0022), 6);
     }
-    m.block(GOLD, v(0., 1.819, 0.076), v(0.62, 0.138, 0.02), 0.008);
-    m.block(GLAZE, v(0., 1.819, 0.086), v(0.598, 0.119, 0.009), 0.003);
+    m.block(GOLD, v(0., 1.775, 0.072), v(0.32, 0.076, 0.016), 0.006);
+    m.block(GLAZE, v(0., 1.775, 0.081), v(0.296, 0.058, 0.007), 0.002);
     m.apply(v(0.488, 1.053, 0.072), Quat::IDENTITY, escutcheon);
     for y in [0.255, 1.22, 2.18] {
         m.turn(

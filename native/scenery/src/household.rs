@@ -4,7 +4,8 @@
 use crate::model::*;
 use crate::tabletop::drink;
 
-const IRON: Finish = surface("steel", 0x3b3836, 47, 62);
+const IRON: Finish = surface("steel", 0x4b4846, 42, 68);
+const TOOL_STEEL: Finish = surface("steel", 0x7c848a, 51, 74);
 const COPPER: Finish = surface("aged bronze", 0xb9653c, 27, 82);
 const TIN: Finish = surface("steel", 0xb9bbb6, 41, 78);
 const OAK: Finish = surface("oak", 0x7d5636, 57, 0);
@@ -112,17 +113,18 @@ fn bottle(m: &mut Model, c: V, seed: u32) {
 /// Hang a pan by the hole in its handle.
 fn pan(m: &mut Model, hook: V, r: f32, deep: f32, turn: f32) {
     m.apply(hook, yaw(turn), |m| {
+        // S-hook seats squarely over the iron rail 4 cm above `hook`.
         m.arc(
             IRON,
             [
-                v(0., 0.05, 0.),
-                v(0.03, 0.06, 0.),
-                v(0.03, -0.02, 0.),
-                v(0., -0.015, 0.),
+                v(0., 0.046, -0.016),
+                v(0., 0.064, 0.0),
+                v(0., 0.046, 0.016),
+                v(0., -0.012, 0.0),
             ],
             0.004,
             0.003,
-            7,
+            8,
         );
         m.block(IRON, v(0., -0.11, 0.), v(0.024, 0.21, 0.007), 0.003);
         m.apply(
@@ -503,6 +505,20 @@ fn dish(m: &mut Model, kind: usize, rng: &mut Random) {
         }
         // Three tiers of small cakes, the best ones gone.
         2 => {
+            // Turned pedestal foot grounds the bottom porcelain tier on the counter.
+            m.turn(
+                GOLD,
+                V::ZERO,
+                24,
+                &[
+                    (0., 0.),
+                    (0.072, 0.),
+                    (0.070, 0.008),
+                    (0.044, 0.016),
+                    (0.018, 0.026),
+                    (0.012, 0.036),
+                ],
+            );
             m.rod(GOLD, V::ZERO, V::Y * 0.52, 0.006, 0.006, 10);
             m.ring(GOLD, V::Y * 0.545, 0.024, 0.004, 18);
             for (i, (r, y)) in [(0.175, 0.035), (0.135, 0.20), (0.095, 0.35)]
@@ -606,12 +622,21 @@ fn dish(m: &mut Model, kind: usize, rng: &mut Random) {
             for i in 0..32 {
                 let (x, z) = ((i % 8) as f32, (i / 8) as f32);
                 if rng.unit() < 0.12 + 0.17 * z {
-                    m.oval(
-                        crumb,
-                        v(0.075 * (x - 3.5), 0.013, 0.08 * (z - 1.5)),
-                        V::splat(0.004),
-                        5,
-                    );
+                    // Only a few vacated spots leave irregular crumbs, never a polka-dot grid.
+                    if rng.unit() < 0.35 {
+                        for _ in 0..2 {
+                            m.oval(
+                                crumb,
+                                v(
+                                    0.075 * (x - 3.5) + rng.span(-0.018, 0.018),
+                                    0.013,
+                                    0.08 * (z - 1.5) + rng.span(-0.018, 0.018),
+                                ),
+                                V::splat(rng.span(0.0022, 0.0042)),
+                                5,
+                            );
+                        }
+                    }
                     continue;
                 }
                 let jog = v(rng.span(-0.007, 0.007), 0., rng.span(-0.007, 0.007));
@@ -643,24 +668,42 @@ fn dish(m: &mut Model, kind: usize, rng: &mut Random) {
                     (0., 0.08),
                 ],
             );
-            for i in 0..74 {
-                let h = i as f32 / 74.;
-                let a = i as f32 * 2.4;
-                if h > 0.55 && (a % TAU) < 1.5 {
-                    continue;
+            // Solid caramel-glazed core keeps adjacent choux nestled without gaps or floating balls.
+            let glaze = food(0xa86424, 24);
+            m.turn(
+                glaze,
+                V::Y * 0.08,
+                22,
+                &[(0.112, 0.), (0.082, 0.09), (0.044, 0.19), (0.012, 0.27), (0., 0.285)],
+            );
+            // Stacked touching rings of choux resting solidly on the y=0.08 stand.
+            let rings: &[(f32, f32, usize)] = &[
+                (0.097, 0.116, 15),
+                (0.130, 0.103, 13),
+                (0.163, 0.089, 12),
+                (0.196, 0.075, 10),
+                (0.229, 0.061, 8),
+                (0.262, 0.047, 7),
+                (0.295, 0.033, 5),
+                (0.328, 0.019, 3),
+                (0.358, 0.000, 1),
+            ];
+            for (tier, &(y, rad, count)) in rings.iter().enumerate() {
+                let phase = tier as f32 * 0.45;
+                for k in 0..count {
+                    let a = phase + k as f32 * TAU / count as f32;
+                    if (5..=7).contains(&tier) && (a % TAU) < 1.15 {
+                        continue;
+                    }
+                    let puff = food([0xc58a3e, 0xbc7e34, 0xce9447][(tier + k) % 3], 38);
+                    let jitter = v(rng.span(-0.003, 0.003), rng.span(-0.002, 0.002), rng.span(-0.003, 0.003));
+                    m.oval(puff, radial(a) * rad + V::Y * y + jitter, v(0.025, 0.021, 0.025), 12);
                 }
-                let r = 0.125 * (1. - h) + 0.012;
-                m.oval(
-                    food(0xc58a3e, 41),
-                    radial(a) * r + V::Y * (0.10 + 0.36 * h),
-                    v(0.024, 0.021, 0.024),
-                    14,
-                );
             }
-            m.tube(food(0xe2ab55, 22), 5, 90, |t| {
+            m.tube(food(0xe2ab55, 20), 5, 84, |t| {
                 (
-                    radial(t * 43.) * (0.150 * (1. - t) + 0.026) + V::Y * (0.10 + 0.38 * t),
-                    0.0011,
+                    radial(t * 39.) * (0.140 * (1. - t) + 0.022) + V::Y * (0.092 + 0.275 * t),
+                    0.0012,
                 )
             });
         }
@@ -889,11 +932,95 @@ fn dresser(m: &mut Model, wine: bool) {
                 let c = v(-0.215 + rng.span(-0.03, 0.03), y, z + 0.05);
                 let pick = rng.unit();
                 z += if wine {
-                    // Some of tonight's wine has already gone upstairs.
-                    if pick > 0.17 {
-                        bottle(m, c, (rng.unit() * 97.) as u32);
+                    // Mix cellar bottles of varied height with laid-down bottles, carafes and
+                    // wine coolers so the shelves never read as identical soldiers in a row.
+                    if pick < 0.16 {
+                        0.15
+                    } else if pick < 0.28 && z < mid + 0.18 {
+                        // A pair of bottles resting horizontally in a timber cradle.
+                        m.block(OAK, c + v(0., 0.012, 0.06), v(0.22, 0.020, 0.17), 0.004);
+                        for dz in [0.01, 0.11] {
+                            m.apply(
+                                c + v(-0.12, 0.058, dz),
+                                Quat::from_rotation_z(-HALF_PI) * yaw(rng.span(-0.06, 0.06)),
+                                |m| bottle(m, V::ZERO, (rng.unit() * 97.) as u32),
+                            );
+                        }
+                        0.23
+                    } else if pick < 0.38 && z < mid + 0.24 {
+                        // A glass decanter or squat spirit bottle.
+                        let squat = surface("porcelain", 0x3b2414, 12, 6);
+                        m.turn(
+                            squat,
+                            c + V::Z * 0.02,
+                            18,
+                            &[
+                                (0., 0.),
+                                (0.056, 0.),
+                                (0.062, 0.02),
+                                (0.060, 0.11),
+                                (0.022, 0.16),
+                                (0.018, 0.21),
+                                (0.024, 0.22),
+                                (0., 0.23),
+                            ],
+                        );
+                        m.block(CREAM, c + v(0.061, 0.07, 0.02), v(0.004, 0.05, 0.06), 0.001);
+                        0.16
+                    } else if pick < 0.46 && row == 0 && z < mid + 0.22 {
+                        // A copper champagne cooler breaking up the bottle line.
+                        m.turn(
+                            COPPER,
+                            c + V::Z * 0.04,
+                            22,
+                            &[
+                                (0., 0.),
+                                (0.068, 0.),
+                                (0.075, 0.02),
+                                (0.095, 0.21),
+                                (0.102, 0.22),
+                                (0.090, 0.21),
+                                (0., 0.04),
+                            ],
+                        );
+                        0.22
+                    } else {
+                        let scale_h: f32 = if pick > 0.86 { 1.14 } else if pick > 0.68 { 0.88 } else { 1.0 };
+                        let r_mul: f32 = if pick > 0.86 { 1.12 } else { 1.0 };
+                        if (scale_h - 1.0).abs() < 0.01 {
+                            bottle(m, c, (rng.unit() * 97.) as u32);
+                        } else {
+                            let label = [CREAM, RED, PAPER][(rng.unit() * 29.) as usize % 3];
+                            m.turn(
+                                WINE_GLASS,
+                                c,
+                                16,
+                                &[
+                                    (0., 0.004),
+                                    (0.034 * r_mul, 0.),
+                                    (0.038 * r_mul, 0.006),
+                                    (0.038 * r_mul, 0.175 * scale_h),
+                                    (0.034 * r_mul, 0.198 * scale_h),
+                                    (0.017 * r_mul, 0.228 * scale_h),
+                                    (0.0145, 0.245 * scale_h),
+                                    (0.0145, 0.292 * scale_h),
+                                    (0.017, 0.294 * scale_h),
+                                    (0.017, 0.305 * scale_h),
+                                    (0., 0.305 * scale_h),
+                                ],
+                            );
+                            m.turn(
+                                label,
+                                c,
+                                16,
+                                &[
+                                    (0.0387 * r_mul, 0.062 * scale_h),
+                                    (0.0387 * r_mul, 0.138 * scale_h),
+                                ],
+                            );
+                        }
+                        if pick > 0.86 { 0.135 } else { 0.108 }
                     }
-                    if pick > 0.88 { 0.17 } else { 0.104 }
                 } else if pick < 0.56 {
                     let r = rng.span(0.052, 0.078);
                     let tall = r * rng.span(2.1, 3.3);
@@ -968,9 +1095,99 @@ fn dresser(m: &mut Model, wine: bool) {
                 };
             }
         }
-        // The counter below.
+        // The counter below: cellar side carries wine crates, buckets and barware so
+        // the two dressers flanking the ice chest never look mirror-cloned.
         let c = v(0.03, 1.003, mid);
-        match (bay + 3 * wine as usize) % 6 {
+        if wine {
+            match bay {
+                0 => {
+                    // Wine delivery crate with upright bottles and corkscrew.
+                    m.block(OAK, c + v(0., 0.09, -0.05), v(0.36, 0.18, 0.46), 0.008);
+                    for a in 0..6 {
+                        bottle(
+                            m,
+                            c + v(
+                                -0.07 + 0.14 * (a % 2) as f32,
+                                0.06,
+                                -0.18 + 0.13 * (a / 2) as f32,
+                            ),
+                            a + 3,
+                        );
+                    }
+                }
+                1 => {
+                    // Copper wine cooler with a chilled bottle + bar cloth.
+                    m.turn(
+                        COPPER,
+                        c + V::Z * -0.14,
+                        24,
+                        &[
+                            (0., 0.),
+                            (0.08, 0.),
+                            (0.09, 0.02),
+                            (0.115, 0.24),
+                            (0.122, 0.25),
+                            (0.108, 0.24),
+                            (0., 0.04),
+                        ],
+                    );
+                    m.apply(c + v(0.02, 0.08, -0.14), Quat::from_rotation_z(-0.22), |m| {
+                        bottle(m, V::ZERO, 4)
+                    });
+                    linens(m, c + V::Z * 0.20, 0.28, 0.24, 5, 19);
+                }
+                2 => {
+                    // Tray of polished stemware ready for the dining room.
+                    m.block(TIN, c + V::Y * 0.008, v(0.38, 0.014, 0.56), 0.004);
+                    for k in 0..10 {
+                        let at = c + v(
+                            -0.09 + 0.18 * (k % 2) as f32,
+                            0.016,
+                            -0.21 + 0.105 * (k / 2) as f32,
+                        );
+                        m.apply(at, Quat::IDENTITY, |m| drink(m, k % 3 == 0));
+                    }
+                }
+                3 => {
+                    // Open decanters and a copper funnel on a slate slab.
+                    m.block(SLATE, c + V::Y * 0.01, v(0.34, 0.018, 0.48), 0.004);
+                    for dz in [-0.12, 0.11] {
+                        m.turn(
+                            SMOKE,
+                            c + v(0., 0.02, dz),
+                            22,
+                            &[
+                                (0., 0.),
+                                (0.075, 0.),
+                                (0.088, 0.05),
+                                (0.072, 0.12),
+                                (0.024, 0.18),
+                                (0.022, 0.25),
+                                (0.032, 0.27),
+                                (0.028, 0.27),
+                                (0., 0.20),
+                            ],
+                        );
+                    }
+                }
+                4 => {
+                    // Stacked linen napkins and a silver salver.
+                    linens(m, c + V::Z * -0.18, 0.30, 0.26, 9, 31);
+                    m.apply(c + V::Z * 0.20, yaw(0.2), |m| salver(m, 0.34, 0.44));
+                }
+                _ => {
+                    // Tall service plate stacks at the far end of the cellar counter.
+                    for (z, n) in [(-0.22, 12), (0.06, 8), (0.30, 5)] {
+                        for k in 0..n {
+                            let slip = v(rng.span(-0.006, 0.006), 0.021 * k as f32, z);
+                            plate(m, c + slip, 0.135);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        match bay % 6 {
             0 => {
                 for (z, n) in [(-0.24, 14), (0.03, 9), (0.28, 3)] {
                     for k in 0..n {
@@ -1137,20 +1354,22 @@ fn dresser(m: &mut Model, wine: bool) {
             }
         }
     }
-    // The pail the last flowers stand in.
-    m.turn(
-        TIN,
-        v(0.13, 1.0025, if wine { -2. } else { 2. }),
-        28,
-        &[
-            (0., 0.),
-            (0.085, 0.),
-            (0.112, 0.235),
-            (0.118, 0.24),
-            (0.106, 0.23),
-            (0., 0.04),
-        ],
-    );
+    // The pail the last flowers stand in (only on the pastry dresser, matching finishing.rs).
+    if !wine {
+        m.turn(
+            TIN,
+            v(0.13, 1.0025, 2.),
+            28,
+            &[
+                (0., 0.),
+                (0.085, 0.),
+                (0.112, 0.235),
+                (0.118, 0.24),
+                (0.106, 0.23),
+                (0., 0.04),
+            ],
+        );
+    }
 }
 fn galley(m: &mut Model) {
     let mut rng = Random::new(811);
@@ -1160,8 +1379,22 @@ fn galley(m: &mut Model) {
             let a = v(-18.7, 2.36, z + 0.44 * s);
             m.rod(IRON, a, a + V::X * 5.4, 0.013, 0.013, 9);
             for x in [0.1, 2.7, 5.3] {
-                m.rod(IRON, a + V::X * x, a + v(x, 2.8, 0.), 0.006, 0.006, 6);
+                m.rod(IRON, a + V::X * x, a + v(x, 2.83, 0.), 0.006, 0.006, 6);
             }
+            let rail_hook = |m: &mut Model, p: V| {
+                m.arc(
+                    IRON,
+                    [
+                        p + v(0., 0.048, -0.015),
+                        p + v(0., 0.062, 0.0),
+                        p + v(0., 0.048, 0.015),
+                        p + v(0., -0.004, 0.0),
+                    ],
+                    0.0035,
+                    0.003,
+                    8,
+                );
+            };
             for i in 0..13 {
                 let hook = a + v(0.32 + i as f32 * 0.405, -0.04, 0.);
                 match (i * 5 + (s > 0.) as usize) % 6 {
@@ -1170,7 +1403,8 @@ fn galley(m: &mut Model) {
                         pan(m, hook, r, r * rng.span(0.45, 0.85), rng.span(-0.5, 0.5));
                     }
                     1 => {
-                        // A ladle.
+                        // A ladle hung on an iron S-hook over the rail.
+                        rail_hook(m, hook);
                         m.rod(TIN, hook, hook - V::Y * 0.31, 0.005, 0.005, 6);
                         m.turn(
                             TIN,
@@ -1187,10 +1421,12 @@ fn galley(m: &mut Model) {
                         );
                     }
                     2 => {
+                        rail_hook(m, hook);
                         m.block(TIN, hook - V::Y * 0.34, v(0.082, 0.12, 0.003), 0.001);
                         m.rod(TIN, hook, hook - V::Y * 0.29, 0.005, 0.004, 6);
                     }
                     _ => {
+                        rail_hook(m, hook);
                         m.rod(OAK, hook, hook - V::Y * 0.12, 0.011, 0.011, 8);
                         for k in 0..6 {
                             let d = radial(k as f32 * PI / 6.);
@@ -1307,13 +1543,20 @@ fn galley(m: &mut Model) {
     // The range stands against the ballroom wall.
     let wall = -10.17;
     m.apply(v(wall, 0., -5.82), yaw(-HALF_PI), |m| {
+        let stove = surface("enamel", 0x2f373c, 34, 24);
         solid(m, v(0., 0.47, 0.39), v(2.2, 0.94, 0.78));
-        m.block(IRON, v(0., 0.49, 0.38), v(2.2, 0.78, 0.72), 0.014);
+        m.block(stove, v(0., 0.49, 0.38), v(2.2, 0.78, 0.72), 0.014);
         m.block(IRON, v(0., 0.05, 0.36), v(2.1, 0.10, 0.60), 0.006);
         m.block(TIN, v(0., 0.905, 0.39), v(2.26, 0.045, 0.80), 0.012);
         for i in 0..3 {
             let x = (i as f32 - 1.) * 0.70;
-            m.block(IRON, v(x, 0.50, 0.755), v(0.62, 0.50, 0.034), 0.016);
+            // Burner grates on the range top.
+            m.block(IRON, v(x, 0.931, 0.39), v(0.56, 0.010, 0.56), 0.003);
+            m.block(stove, v(x, 0.50, 0.755), v(0.62, 0.50, 0.034), 0.016);
+            // Brass frame bead makes each oven door legible against the dark cast iron.
+            m.apply(v(x, 0.50, 0.768), Quat::IDENTITY, |m| {
+                surround(m, BRONZE, 0.56, 0.44, 0.012, 0.008)
+            });
             m.block(CREAM, v(x, 0.60, 0.775), v(0.15, 0.055, 0.006), 0.006);
             m.rod(
                 STEEL,
@@ -1404,22 +1647,42 @@ fn galley(m: &mut Model) {
             });
         }
         m.block(BRONZE, v(0., 2.42, 0.44), v(2.34, 0.05, 0.90), 0.010);
-        m.block(IRON, v(0., 3.9, 0.18), v(0.96, 1.7, 0.32), 0.008);
+        // Recessed grease baffle inside the hood lip, and a flue reaching all the way to the 5.17 m ceiling.
+        m.block(IRON, v(0., 2.455, 0.44), v(2.24, 0.018, 0.82), 0.004);
+        m.block(IRON, v(0., 4.13, 0.18), v(0.96, 2.16, 0.32), 0.008);
+        m.block(BRONZE, v(0., 5.16, 0.18), v(1.04, 0.04, 0.38), 0.006);
     });
     // Chalkboard and the rail of tickets still to go out.
     m.apply(v(wall, 0., -2.9), yaw(-HALF_PI), |m| {
+        let chalk = surface("paper", 0xd6d2c4, 92, 0);
         m.block(SLATE, v(0., 1.86, 0.018), v(0.86, 0.72, 0.012), 0.002);
         m.apply(v(0., 1.86, 0.012), Quat::IDENTITY, |m| {
             surround(m, OAK, 0.86, 0.72, 0.045, 0.028)
         });
-        for i in 0..8 {
-            let long = [0.34, 0.56, 0.62, 0.47, 0.20, 0.58, 0.51, 0.38][i];
-            let y = 2.12 - i as f32 * 0.072;
-            for k in 0..(long / 0.045) as usize {
-                let x = -0.36 + k as f32 * 0.045;
-                let tall = 0.014 + 0.012 * ((i * 5 + k * 3) % 4) as f32 / 3.;
-                m.block(CHINA, v(x, y, 0.0252), v(0.030, tall, 0.0008), 0.);
+        // Small chalk tray under the slate with two stubs of chalk.
+        m.block(OAK, v(0., 1.48, 0.055), v(0.86, 0.020, 0.068), 0.004);
+        m.rod(chalk, v(-0.24, 1.498, 0.062), v(-0.17, 1.498, 0.065), 0.006, 0.006, 7);
+        m.rod(chalk, v(-0.12, 1.498, 0.066), v(-0.07, 1.498, 0.062), 0.006, 0.006, 7);
+        // Slim handwritten chalk menu strokes instead of a blocky pixel grid.
+        m.block(chalk, v(0., 2.14, 0.0252), v(0.32, 0.011, 0.0008), 0.);
+        m.block(chalk, v(0., 2.115, 0.0252), v(0.68, 0.003, 0.0008), 0.);
+        let lines: &[(f32, &[f32], f32)] = &[
+            (2.05, &[0.14, 0.11, 0.09], 0.055),
+            (1.98, &[0.18, 0.08, 0.12], 0.042),
+            (1.91, &[0.11, 0.16, 0.07], 0.058),
+            (1.84, &[0.15, 0.13], 0.048),
+            (1.77, &[0.09, 0.17, 0.10], 0.052),
+            (1.70, &[0.16, 0.09, 0.11], 0.046),
+            (1.63, &[0.12, 0.14], 0.050),
+        ];
+        for (row, &(y, words, tally)) in lines.iter().enumerate() {
+            let mut x = -0.35;
+            for (k, &w) in words.iter().enumerate() {
+                let h = 0.0065 + 0.002 * ((row + k) % 2) as f32;
+                m.block(chalk, v(x + w * 0.5, y, 0.0252), v(w, h, 0.0008), 0.);
+                x += w + 0.024;
             }
+            m.block(chalk, v(0.31 - tally * 0.5, y, 0.0252), v(tally, 0.0065, 0.0008), 0.);
         }
         m.block(STEEL, v(0., 1.36, 0.022), v(1.0, 0.040, 0.020), 0.005);
         for i in 0..7 {
@@ -1440,8 +1703,8 @@ fn galley(m: &mut Model) {
         }
     });
     m.apply(v(wall, 3.05, -2.9), yaw(-HALF_PI), |m| dial(m, 0.24));
-    // Aprons by the door.
-    m.apply(v(wall, 0., -7.72), yaw(-HALF_PI), |m| {
+    // Aprons hung on the clear north tile wall, well clear of the (-10,-8) corner column.
+    m.apply(v(-11.35, 0., -7.83), Quat::IDENTITY, |m| {
         m.block(OAK, v(0., 1.82, 0.016), v(0.42, 0.075, 0.030), 0.005);
         for (x, f) in [(-0.12, CLOTH), (0.12, STRIPE)] {
             m.rod(BRONZE, v(x, 1.81, 0.02), v(x, 1.83, 0.075), 0.007, 0.009, 8);
@@ -1455,8 +1718,8 @@ fn galley(m: &mut Model) {
             });
         }
     });
-    // Steel shelves of trays, glasses and clean linen.
-    m.apply(v(wall, 0., 4.75), yaw(-HALF_PI), |m| {
+    // Steel shelves of trays, glasses and clean linen, clear of the (-10, 4.1) column.
+    m.apply(v(wall, 0., 5.45), yaw(-HALF_PI), |m| {
         solid(m, v(0., 0.95, 0.24), v(1.36, 1.9, 0.46));
         for x in [-0.66, 0.66] {
             for z in [0.03, 0.45] {
@@ -1565,12 +1828,12 @@ fn galley(m: &mut Model) {
             ] {
                 m.block(CHINA, at, size, 0.016);
             }
-            m.disc(
-                surface("wax", 0x9fb0ae, 12, 0),
-                v(x, 0.80, 0.33),
-                0.27,
-                0.004,
-                4,
+            // Rectangular basin water filling the porcelain sink cleanly.
+            m.block(
+                surface("crystal", 0x8ea8a6, 8, 12).alpha(65),
+                v(x, 0.77, 0.33),
+                v(0.99, 0.006, 0.51),
+                0.,
             );
             m.rod(BRONZE, v(x, 1.10, 0.0), v(x, 1.10, 0.10), 0.016, 0.016, 10);
             m.arc(
@@ -1606,13 +1869,13 @@ fn galley(m: &mut Model) {
             }
         }
         for i in 0..9 {
-            let c = v(-0.62 + rng.span(-0.02, 0.02), 0.80 + 0.021 * i as f32, 0.30);
+            let c = v(-0.62 + rng.span(-0.02, 0.02), 0.555 + 0.021 * i as f32, 0.30);
             plate(m, c, 0.125);
         }
         for i in 0..5 {
             let lean = Quat::from_rotation_x(1.25);
             m.apply(
-                v(0.42 + 0.05 * i as f32, 0.90, 0.33),
+                v(0.42 + 0.05 * i as f32, 0.67, 0.33),
                 yaw(HALF_PI) * lean,
                 |m| plate(m, V::ZERO, 0.115),
             );
@@ -1695,15 +1958,16 @@ fn galley(m: &mut Model) {
         }
         linens(m, v(0., 0.21, 0.), 0.44, 0.36, 7, 41);
     });
-    // Sacks and churns by the dresser.
+    // Sacks and churns by the dresser, clear of the south dresser end at z = 7.60.
+    let burlap = surface("linen", 0xb69c72, 86, 0);
     for (x, z, tall) in [
         (-23.2, 8.2, 0.56),
         (-22.72, 8.36, 0.50),
-        (-23.3, 7.68, 0.44),
+        (-23.32, 7.86, 0.44),
     ] {
         let c = v(x, 0., z);
         solid(m, c + V::Y * tall * 0.5, v(0.42, tall, 0.40));
-        m.grid(CORD, 28, 14, true, |u, t| {
+        m.grid(burlap, 28, 14, true, |u, t| {
             let waist = 1. - 0.75 * ((t - 0.80) / 0.20).max(0.).powf(0.7);
             let sag = 0.21 + 0.045 * (t * PI).sin();
             let fold = 1. + 0.05 * (u * TAU * 9. + t * 4.).sin() * t;
@@ -1773,12 +2037,12 @@ fn galley(m: &mut Model) {
             ],
         );
     }
-    // Rotas, suppliers and one apology, by the way out to the garage.
-    m.apply(v(-23.955, 1.72, 7.75), yaw(HALF_PI), |m| {
+    // Rotas, suppliers and one apology, flush on clear wall stretches away from the dresser and arch.
+    m.apply(v(-23.79, 1.72, 8.24), yaw(HALF_PI), |m| {
         notices(m, 0.95, 0.75, 317)
     });
-    m.apply(v(wall, 1.72, 2.35), yaw(-HALF_PI), |m| {
-        notices(m, 1.25, 0.80, 911)
+    m.apply(v(wall, 1.72, 3.00), yaw(-HALF_PI), |m| {
+        notices(m, 1.05, 0.80, 911)
     });
     // Slats keep a cook's feet off the tiles in front of the range.
     for i in 0..9 {
@@ -1881,8 +2145,22 @@ fn galley(m: &mut Model) {
             0.024,
         );
         m.block(CREAM, v(-0.16, 0.880, -0.066), v(0.18, 0.045, 0.016), 0.007);
-        m.apply(v(0.41, 0.70, 0.), yaw(HALF_PI), |m| {
-            m.block(CLOTH, v(0., -0.06, 0.), v(0.22, 0.34, 0.012), 0.004)
+        // Iron side towel bar holding the butcher's apron cloth instead of floating in air.
+        m.rod(IRON, v(0.415, 0.80, -0.17), v(0.415, 0.80, 0.17), 0.007, 0.007, 8);
+        for dz in [-0.15, 0.15] {
+            m.rod(IRON, v(0.375, 0.80, dz), v(0.415, 0.80, dz), 0.006, 0.006, 6);
+        }
+        m.apply(v(0.415, 0.79, 0.), yaw(HALF_PI), |m| {
+            m.grid(CLOTH, 10, 10, false, |u, t| {
+                let y = 0.014 - 0.34 * (2. * t - 1.).abs();
+                let side = if t < 0.5 { 0.012 } else { -0.012 };
+                v(
+                    (u - 0.5) * 0.22,
+                    y,
+                    side * (1. - (1. - (2. * t - 1.).abs() * 6.).max(0.))
+                        + 0.005 * (u * 15.).sin(),
+                )
+            });
         });
     });
     // Mop and bucket, pushed out of the way for the evening.
@@ -2174,6 +2452,19 @@ fn can(m: &mut Model, f: Finish, c: V, turn: f32, size: V) {
             v(size.x * 0.72, size.y * 0.42, 0.003),
             0.001,
         );
+        // Subtle printed band and lettering bars on each tin label.
+        m.block(
+            PRINT,
+            v(0., size.y * 0.58, size.z * 0.5 + 0.002),
+            v(size.x * 0.54, size.y * 0.06, 0.0008),
+            0.,
+        );
+        m.block(
+            PRINT,
+            v(0., size.y * 0.46, size.z * 0.5 + 0.002),
+            v(size.x * 0.42, size.y * 0.035, 0.0008),
+            0.,
+        );
         m.arc(
             IRON,
             [
@@ -2218,7 +2509,15 @@ fn motor_court(m: &mut Model) {
         m.block(OAK, v(0., 0.24, 0.32), v(2.36, 0.035, 0.52), 0.006);
         m.block(DARK_OAK, v(0.62, 0.74, 0.50), v(0.62, 0.17, 0.10), 0.008);
         m.oval(BRONZE, v(0.62, 0.74, 0.565), v(0.020, 0.020, 0.020), 10);
-        m.block(CREAM, v(0., 1.70, 0.018), v(2.3, 0.72, 0.020), 0.004);
+        // Framed workshop pegboard in muted weathered board timber so hung steel tools
+        // read as tools, never as glowing letters on a white signboard.
+        let pegboard = surface("oak", 0x9b8668, 76, 0);
+        m.block(pegboard, v(0., 1.70, 0.018), v(2.3, 0.72, 0.020), 0.004);
+        m.apply(v(0., 1.70, 0.016), Quat::IDENTITY, |m| {
+            surround(m, DARK_OAK, 2.30, 0.72, 0.034, 0.024)
+        });
+        // Horizontal wooden tool cleat and peg rail across the upper board.
+        m.block(DARK_OAK, v(0., 1.94, 0.032), v(2.24, 0.032, 0.016), 0.003);
         // Jars of screws on a shelf under the tools.
         m.block(OAK, v(0., 1.36, 0.075), v(2.3, 0.022, 0.13), 0.004);
         for i in 0..14 {
@@ -2228,7 +2527,7 @@ fn motor_court(m: &mut Model) {
                 0.08,
             );
             let h = rng.span(0.05, 0.085);
-            let fill = [BRONZE, STEEL, HIDE][i % 3];
+            let fill = [BRONZE, TOOL_STEEL, HIDE][i % 3];
             m.turn(
                 fill,
                 c,
@@ -2244,77 +2543,143 @@ fn motor_court(m: &mut Model) {
                 14,
             );
         }
-        for i in 0..11 {
-            let x = -1.02 + i as f32 * 0.205;
-            let top = 1.96 - 0.03 * (i % 3) as f32;
+        // Recognizable garage tools in oiled brushed steel: open-end spanners with U-jaws,
+        // claw hammers, screwdrivers, pliers and a hand saw on the right end.
+        let spanner = |m: &mut Model, f: Finish, x: f32, top: f32, z: f32, long: f32, thick: f32| {
+            m.apply(v(x, top - long * 0.5, z), Quat::from_rotation_z(0.04), |m| {
+                m.block(f, V::ZERO, v(0.016, long, thick), 0.002);
+                for (sy, scale) in [(1., 1.0), (-1., 0.84)] {
+                    let head = v(0., sy * long * 0.5, 0.);
+                    m.apply(head, Quat::from_rotation_z(sy * 0.32), |m| {
+                        m.block(f, v(0., -sy * 0.008 * scale, 0.), v(0.044 * scale, 0.018 * scale, thick), 0.002);
+                        for sx in [-1., 1.] {
+                            m.block(
+                                f,
+                                v(sx * 0.016 * scale, sy * 0.014 * scale, 0.),
+                                v(0.011 * scale, 0.034 * scale, thick),
+                                0.002,
+                            );
+                        }
+                    });
+                }
+            });
+        };
+        for i in 0..10 {
+            let x = -1.00 + i as f32 * 0.195;
+            let top = 1.94 - 0.015 * (i % 3) as f32;
             m.rod(
                 IRON,
-                v(x, top, 0.02),
-                v(x, top + 0.012, 0.06),
+                v(x, top, 0.025),
+                v(x, top + 0.010, 0.062),
                 0.004,
                 0.004,
                 6,
             );
-            let missing = i == 7;
-            let f = if missing { SLATE } else { STEEL };
-            let z = if missing { 0.0295 } else { 0.045 };
-            let thick = if missing { 0.001 } else { 0.012 };
-            match i % 4 {
-                0 => {
-                    let long = 0.20 + 0.03 * i as f32 / 2.;
-                    m.block(f, v(x, top - long * 0.5, z), v(0.018, long, thick), 0.003);
-                    m.block(f, v(x, top - 0.01, z), v(0.046, 0.045, thick), 0.004);
-                    m.block(f, v(x, top - long, z), v(0.040, 0.036, thick), 0.004);
+            let missing = i == 6;
+            let f = if missing { SLATE } else { TOOL_STEEL };
+            let z = if missing { 0.0295 } else { 0.048 };
+            let thick = if missing { 0.0012 } else { 0.009 };
+            match i {
+                0 | 3 | 6 => {
+                    // Open-end spanners of graduated size (slot 6 is the missing painted outline).
+                    let long = 0.21 + 0.028 * (i / 3) as f32;
+                    spanner(m, f, x, top - 0.02, z, long, thick);
                 }
-                1 => {
-                    m.rod(
-                        DARK_OAK,
-                        v(x, top - 0.02, z),
-                        v(x, top - 0.33, z),
-                        0.013,
-                        0.015,
+                1 | 7 => {
+                    // Claw hammer with curved prongs and tapered hardwood handle.
+                    m.rod(OAK, v(x, top - 0.02, z), v(x, top - 0.34, z), 0.011, 0.015, 8);
+                    m.block(IRON, v(x - 0.015, top - 0.02, z), v(0.072, 0.030, 0.028), 0.005);
+                    m.apply(v(x - 0.056, top - 0.02, z), Quat::from_rotation_z(HALF_PI), |m| {
+                        m.disc(TOOL_STEEL, V::ZERO, 0.015, 0.014, 10)
+                    });
+                    m.arc(
+                        IRON,
+                        [
+                            v(x + 0.015, top - 0.012, z),
+                            v(x + 0.046, top - 0.018, z),
+                            v(x + 0.064, top - 0.048, z),
+                            v(x + 0.068, top - 0.074, z),
+                        ],
+                        0.011,
+                        0.004,
                         8,
                     );
-                    m.block(IRON, v(x, top - 0.01, z), v(0.115, 0.034, 0.030), 0.006);
                 }
-                2 => {
-                    m.rod(RED, v(x, top, z), v(x, top - 0.10, z), 0.014, 0.012, 9);
-                    m.rod(
-                        STEEL,
-                        v(x, top - 0.10, z),
-                        v(x, top - 0.26, z),
-                        0.004,
-                        0.004,
-                        6,
-                    );
+                2 | 5 | 8 => {
+                    // Screwdrivers with turned red/hide grips, brass ferrules and slim shafts.
+                    let grip = if i == 5 { HIDE } else { RED };
+                    let long = 0.14 + 0.035 * (i % 3) as f32;
+                    m.rod(grip, v(x, top, z), v(x, top - 0.095, z), 0.014, 0.011, 9);
+                    m.disc(BRONZE, v(x, top - 0.098, z), 0.010, 0.014, 8);
+                    m.rod(TOOL_STEEL, v(x, top - 0.10, z), v(x, top - 0.10 - long, z), 0.0035, 0.0035, 6);
+                }
+                4 => {
+                    // Pliers: crossed pivot with dipped handles and pinched jaws.
+                    for s in [-1., 1.] {
+                        m.rod(
+                            RED,
+                            v(x + s * 0.006, top - 0.07, z),
+                            v(x + s * 0.038, top - 0.24, z),
+                            0.009,
+                            0.008,
+                            7,
+                        );
+                        m.rod(
+                            TOOL_STEEL,
+                            v(x + s * 0.006, top - 0.07, z),
+                            v(x + s * 0.010, top - 0.01, z),
+                            0.007,
+                            0.004,
+                            7,
+                        );
+                    }
+                    m.oval(IRON, v(x, top - 0.07, z + 0.004), V::splat(0.012), 8);
                 }
                 _ => {
-                    m.block(f, v(x, top - 0.18, z), v(0.034, 0.34, thick * 0.6), 0.002);
-                    m.block(f, v(x, top - 0.02, z), v(0.052, 0.06, thick * 0.8), 0.004);
+                    // Hand saw hanging vertically at the right end of the board.
+                    m.apply(v(x + 0.06, top - 0.04, z), Quat::from_rotation_z(-0.08), |m| {
+                        m.block(DARK_OAK, v(0., 0., 0.), v(0.11, 0.085, 0.020), 0.008);
+                        m.grid(TOOL_STEEL, 1, 1, false, |u, t| {
+                            let w = mix(0.11, 0.045, t);
+                            v((u - 0.5) * w, -0.04 - 0.36 * t, 0.)
+                        });
+                    });
                 }
             }
         }
-        // Vice, oil cans, a rag, a lamp left burning and tomorrow's paper.
-        m.block(IRON, v(-0.92, 0.95, 0.50), v(0.12, 0.11, 0.17), 0.010);
+        // Cast-iron vice with connected lead screw, oil cans, crumpled rag and tomorrow's paper.
+        let vice = surface("enamel", 0x35444d, 40, 32);
+        m.block(vice, v(-0.92, 0.95, 0.50), v(0.13, 0.11, 0.17), 0.010);
         for z in [0.56, 0.63] {
-            m.block(IRON, v(-0.92, 1.02, z), v(0.15, 0.055, 0.032), 0.006);
+            m.block(vice, v(-0.92, 1.02, z), v(0.15, 0.055, 0.032), 0.006);
         }
+        m.rod(TOOL_STEEL, v(-0.92, 0.95, 0.50), v(-0.92, 0.95, 0.705), 0.011, 0.011, 8);
+        m.oval(IRON, v(-0.92, 0.95, 0.70), V::splat(0.019), 10);
         m.rod(
-            STEEL,
-            v(-1.02, 0.95, 0.70),
-            v(-0.82, 0.95, 0.70),
+            TOOL_STEEL,
+            v(-1.03, 0.95, 0.70),
+            v(-0.81, 0.95, 0.70),
             0.006,
             0.006,
             7,
         );
+        for sx in [-1.03, -0.81] {
+            m.oval(IRON, v(sx, 0.95, 0.70), V::splat(0.010), 8);
+        }
         can(m, RED, v(-0.46, 0.90, 0.20), 0.3, v(0.15, 0.20, 0.08));
         can(m, TIN, v(-0.27, 0.90, 0.17), -0.4, v(0.12, 0.15, 0.07));
-        m.grid(CLOTH, 10, 10, false, |u, t| {
-            let h = 0.025 * ((u * 9.).sin() * (t * 7.).cos()).abs();
+        // Softly crumpled oil-stained workshop rag rather than a regular corrugated sine grid.
+        let rag = surface("linen", 0xb8af9c, 88, 0);
+        m.grid(rag, 14, 14, false, |u, t| {
+            let (du, dt) = (u - 0.5, t - 0.5);
+            let r2 = du * du + dt * dt;
+            let pouch = 0.034 * (-r2 * 10.).exp();
+            let crease = 0.010 * (u * 5.3 + t * 2.1).sin() * (1. - r2 * 2.2).max(0.);
+            let warp = 0.04 * (t * 4.2 + 0.7).sin();
             v(
-                0.05 + 0.26 * (u - 0.5) + 0.03 * (t * 6.).sin(),
-                0.903 + h,
-                0.36 - 0.22 * (t - 0.5),
+                0.05 + 0.25 * du + warp * (0.5 - dt.abs()),
+                0.902 + (pouch + crease).max(0.),
+                0.35 - 0.20 * dt + 0.03 * (u * 3.7).cos(),
             )
         });
         page(m, v(0.52, 0.90, 0.36), 0.30, 0.40, 0.34, 14);
@@ -2334,13 +2699,15 @@ fn motor_court(m: &mut Model) {
         );
         m.disc(HIDE, v(0.95, 0.968, 0.24), 0.034, 0.002, 16);
         for _ in 0..9 {
-            let c = v(rng.span(-0.2, 1.1), 0.904, rng.span(0.3, 0.58));
+            let x = rng.span(-0.22, 0.30);
+            let c = v(x, 0.904, rng.span(0.28, 0.56));
             m.disc(BRONZE, c, 0.007, 0.007, 6);
         }
+        let olive_tin = surface("enamel", 0x3b4a42, 38, 22);
         for i in 0..3 {
             can(
                 m,
-                [CREAM, RED, IRON][i],
+                [CREAM, RED, olive_tin][i],
                 v(-0.9 + i as f32 * 0.32, 0.26, 0.30),
                 0.2 * i as f32,
                 v(0.17, 0.25, 0.11),
@@ -2348,8 +2715,8 @@ fn motor_court(m: &mut Model) {
         }
         m.block(OAK, v(0.6, 0.36, 0.30), v(0.50, 0.20, 0.32), 0.008);
     });
-    // Spare tyres, one leaning on the others.
-    let c = v(-3.12, 0.10, 16.36);
+    // Spare tyres beside the workbench, clear of Pier 3 at x = -3.10.
+    let c = v(-2.25, 0.10, 16.42);
     solid(m, c + V::Y * 0.20, v(0.7, 0.62, 0.7));
     for i in 0..3 {
         tyre(
@@ -2363,8 +2730,8 @@ fn motor_court(m: &mut Model) {
         Quat::from_rotation_z(1.36),
         |m| tyre(m, V::ZERO, 0.),
     );
-    // Oil drum with a pump, jack, and a bucket still full of suds.
-    let c = v(3.2, 0., 16.36);
+    // Oil drum with a pump clear of Pier 4 at x = 3.10, jack, and a bucket still full of suds.
+    let c = v(2.28, 0., 16.44);
     solid(m, c + V::Y * 0.44, v(0.6, 0.88, 0.6));
     m.turn(
         surface("enamel", 0x23404a, 47, 22),
@@ -2534,6 +2901,11 @@ fn motor_court(m: &mut Model) {
         );
         m.block(IRON, c + v(0., 0.505, -0.02), v(0.022, 0.018, 0.10), 0.004);
         m.block(CREAM, c + v(0., 0.22, -0.067), v(0.07, 0.10, 0.004), 0.002);
+        // Wall mounting bracket and retaining strap anchoring the extinguisher to the brick wall.
+        m.block(IRON, c + v(0., 0.26, 0.142), v(0.045, 0.34, 0.014), 0.003);
+        m.block(IRON, c + v(0., 0.40, 0.085), v(0.036, 0.020, 0.125), 0.003);
+        m.block(IRON, c + v(0., 0.14, 0.105), v(0.036, 0.022, 0.085), 0.003);
+        m.ring(IRON, c + v(0., 0.14, 0.), 0.071, 0.008, 20);
         m.block(RED, c + v(0., 0.86, 0.13), v(0.24, 0.24, 0.012), 0.004);
         m.block(CREAM, c + v(0., 0.86, 0.122), v(0.055, 0.15, 0.004), 0.002);
     }
@@ -2559,29 +2931,29 @@ fn motor_court(m: &mut Model) {
             );
         }
         for x in [-0.14, 0., 0.14] {
-            m.rod(TIN, v(x, 0.36, 0.06), v(x, 3.4, 0.06), 0.013, 0.013, 9);
+            m.rod(TIN, v(x, 0.36, 0.06), v(x, 3.72, 0.06), 0.013, 0.013, 9);
         }
     });
 
-    for (x, seed) in [(4.7, 71), (-8.0, 29), (13.6, 53)] {
+    for (x, seed) in [(4.7, 71), (-7.15, 29), (13.6, 53)] {
         m.apply(v(x, 1.95, 16.835), yaw(PI), |m| notices(m, 1.0, 0.7, seed));
     }
 
-    // Keys behind the desk. Every hook has a tag but one is bare.
+    // Keys behind the desk, mounted cleanly above the 1.56 m bottle-glaze dado rail.
     m.apply(v(5.14, 0., 9.17), Quat::IDENTITY, |m| {
         m.block(
             surface("velvet", 0x3f5a48, 88, 0),
-            v(0., 1.76, 0.016),
+            v(0., 1.98, 0.016),
             v(1.06, 0.66, 0.030),
             0.006,
         );
-        m.apply(v(0., 1.76, 0.022), Quat::IDENTITY, |m| {
+        m.apply(v(0., 1.98, 0.022), Quat::IDENTITY, |m| {
             surround(m, OAK, 1.06, 0.66, 0.040, 0.026)
         });
         for i in 0..24 {
             let p = v(
                 -0.44 + (i % 8) as f32 * 0.125,
-                1.98 - (i / 8) as f32 * 0.20,
+                2.20 - (i / 8) as f32 * 0.20,
                 0.032,
             );
             m.rod(BRONZE, p, p + v(0., 0.008, 0.024), 0.003, 0.004, 6);
@@ -2641,6 +3013,9 @@ fn motor_court(m: &mut Model) {
     for (i, x) in [-10.3, -8.35, 10.2].into_iter().enumerate() {
         let c = v(x, 1.72, 16.70);
         if i == 1 {
+            // Wall-mounted iron hose saddle anchoring the coiled rubber hose to the brick wall.
+            m.block(IRON, c + v(0., 0.16, 0.125), v(0.14, 0.18, 0.016), 0.003);
+            m.block(IRON, c + v(0., 0.19, 0.035), v(0.10, 0.024, 0.175), 0.004);
             for k in 0..5 {
                 m.apply(
                     c + V::Z * (0.03 - 0.028 * k as f32),
@@ -2692,12 +3067,12 @@ fn motor_court(m: &mut Model) {
             );
         }
     }
-    // Pipes and conduit cross the ceiling on hangers.
+    // Pipes and conduit run cleanly underneath the 5.01..5.21 m bronze ceiling beams.
     for (z, y, r, f) in [
-        (10.05, 4.96, 0.055, CREAM),
-        (10.24, 5.02, 0.030, COPPER),
-        (10.36, 5.03, 0.018, TIN),
-        (16.45, 4.92, 0.070, CREAM),
+        (10.05, 4.90, 0.055, CREAM),
+        (10.24, 4.93, 0.030, COPPER),
+        (10.36, 4.95, 0.018, TIN),
+        (16.45, 4.90, 0.070, CREAM),
     ] {
         m.rod(f, v(-23.6, y, z), v(23.6, y, z), r, r, 14);
         for i in 0..12 {
@@ -2709,14 +3084,21 @@ fn motor_court(m: &mut Model) {
         }
     }
     for x in [-14.6, 8.6] {
+        // Floor-to-ceiling copper downpipes with floor flanges and wall brackets.
         m.rod(
             COPPER,
-            v(x, 5.02, 16.72),
-            v(x, 0.1, 16.72),
+            v(x, 5.21, 16.72),
+            v(x, 0.0, 16.72),
             0.024,
             0.024,
             12,
         );
+        m.disc(BRONZE, v(x, 0.014, 16.72), 0.046, 0.028, 16);
+        for by in [1.65, 3.60] {
+            m.ring(BRONZE, v(x, by, 16.72), 0.028, 0.007, 14);
+            m.block(BRONZE, v(x, by, 16.785), v(0.028, 0.022, 0.11), 0.003);
+            m.block(BRONZE, v(x, by, 16.832), v(0.068, 0.044, 0.010), 0.002);
+        }
         m.apply(v(x, 1.05, 16.72), Quat::IDENTITY, |m| {
             m.oval(BRONZE, V::ZERO, V::splat(0.040), 12);
             m.apply(V::Z * -0.05, Quat::from_rotation_x(HALF_PI), |m| {
@@ -2724,23 +3106,59 @@ fn motor_court(m: &mut Model) {
             });
         });
     }
-    // Bay plates, numbered by hand.
+    // Bay plates, numbered in crisp Roman numerals I..VI.
     for (i, x) in [-18., -12., -6., 6., 12., 18.].into_iter().enumerate() {
         m.apply(v(x, 2.96, 16.83), yaw(PI), |m| {
             m.apply(V::Z * 0.008, Quat::from_rotation_x(HALF_PI), |m| {
                 m.disc(CREAM, V::ZERO, 0.21, 0.012, 36)
             });
-            for k in 0..=i {
-                let x = (k as f32 - i as f32 * 0.5) * 0.042;
-                m.block(PRINT, v(x, 0., 0.0155), v(0.016, 0.19, 0.002), 0.);
+            let bar = |m: &mut Model, cx: f32| {
+                m.block(PRINT, v(cx, 0., 0.0155), v(0.018, 0.18, 0.002), 0.);
+            };
+            let vee = |m: &mut Model, cx: f32| {
+                for s in [-1., 1.] {
+                    m.apply(
+                        v(cx + s * 0.032, 0., 0.0155),
+                        Quat::from_rotation_z(-s * 0.34),
+                        |m| m.block(PRINT, V::ZERO, v(0.018, 0.19, 0.002), 0.),
+                    );
+                }
+            };
+            match i {
+                0 => bar(m, 0.),
+                1 => {
+                    bar(m, -0.026);
+                    bar(m, 0.026);
+                }
+                2 => {
+                    bar(m, -0.048);
+                    bar(m, 0.);
+                    bar(m, 0.048);
+                }
+                3 => {
+                    bar(m, -0.068);
+                    vee(m, 0.024);
+                }
+                4 => vee(m, 0.),
+                _ => {
+                    vee(m, -0.024);
+                    bar(m, 0.068);
+                }
             }
         });
-        // A chock kicked against one wheel.
-        let c = v(x + 0.86, 0., 12.1 + 0.2 * (i % 3) as f32);
+        // A solid triangular chock wedged cleanly in front of the front tyre (z ~ 11.79).
+        let c = v(x + 0.80, 0., 11.68 + 0.03 * (i % 3) as f32);
+        // Sloped ramp rising towards +Z (the tyre tread), vertical rear face, and closed side cheeks.
         m.grid(OAK, 1, 1, false, |u, t| {
-            c + v((u - 0.5) * 0.13, 0.10 * t, 0.16 * (1. - t))
+            c + v((u - 0.5) * 0.13, 0.008 + 0.092 * t, 0.16 * t)
         });
-        m.block(OAK, c + v(0., 0.05, -0.01), v(0.13, 0.10, 0.02), 0.004);
+        m.block(OAK, c + v(0., 0.05, 0.165), v(0.13, 0.10, 0.016), 0.003);
+        for side in [-1., 1.] {
+            m.grid(OAK, 1, 1, false, |u, t| {
+                let s = if side > 0. { u } else { 1. - u };
+                c + v(side * 0.065, (0.008 + 0.092 * s) * t, 0.16 * s)
+            });
+        }
     }
 }
 
@@ -3221,10 +3639,16 @@ fn landing(m: &mut Model) {
         shoe(m, f, v(23.30, 0., z), -1.52, heel);
         shoe(m, f, v(23.29, 0., z + 0.115), -1.70, heel);
     }
+    // Do-not-disturb card with a collar hooked cleanly over Suite 302's brass lever handle.
     m.apply(v(23.50, 1.0, -1.42), yaw(-HALF_PI), |m| {
-        m.block(RED, v(0., -0.09, 0.055), v(0.075, 0.20, 0.002), 0.001);
-        m.block(PAPER, v(0., -0.10, 0.0565), v(0.050, 0.012, 0.0008), 0.);
-        m.block(PAPER, v(0., -0.13, 0.0565), v(0.036, 0.008, 0.0008), 0.);
+        m.block(RED, v(0., -0.10, 0.055), v(0.074, 0.175, 0.0024), 0.001);
+        for sx in [-0.024, 0.024] {
+            m.block(RED, v(sx, 0.006, 0.055), v(0.016, 0.044, 0.0024), 0.001);
+        }
+        m.block(RED, v(0., 0.028, 0.055), v(0.064, 0.014, 0.0024), 0.001);
+        m.block(GOLD, v(0., -0.095, 0.0564), v(0.058, 0.004, 0.0006), 0.);
+        m.block(PAPER, v(0., -0.115, 0.0565), v(0.048, 0.007, 0.0006), 0.);
+        m.block(PAPER, v(0., -0.135, 0.0565), v(0.036, 0.006, 0.0006), 0.);
     });
     // Hall table: lamp, a letter nobody finished, the key to 304.
     m.apply(v(12.3, 0., 8.83), yaw(PI), |m| {
@@ -3488,12 +3912,12 @@ fn landing(m: &mut Model) {
             page(m, V::ZERO, 0.21, 0.28, 0., 8)
         });
     });
-    for (x, z) in [(23.25, 8.32), (10.60, -7.45)] {
+    for (x, z) in [(23.25, 8.32), (10.82, -7.32)] {
         solid(m, v(x, 0.3, z), v(0.46, 0.6, 0.46));
         palm(m, v(x, 0., z), 1.25, &mut rng);
     }
-    // The housekeeper's cart, parked outside 301 until the couple goes down.
-    m.apply(v(22.55, 0., -7.42), yaw(0.08), |m| {
+    // The housekeeper's cart, parked cleanly against the north wall clear of the terrace arch.
+    m.apply(v(16.10, 0., -7.42), yaw(0.06), |m| {
         solid(m, v(0., 0.5, 0.), v(1.22, 1.0, 0.54));
         for (x, z) in [(-0.52, 0.2), (0.52, 0.2), (-0.52, -0.2), (0.52, -0.2)] {
             m.apply(v(x, 0.06, z), Quat::from_rotation_x(HALF_PI), |m| {
@@ -3661,8 +4085,8 @@ fn landing(m: &mut Model) {
     for (x, z, turn) in [(11.90, -6.10, 1.35), (13.60, -6.70, -1.7)] {
         m.apply(v(x, 0., z), yaw(turn), armchair);
     }
-    // Umbrellas, and a morning paper outside 302.
-    let c = v(10.44, 0., 8.40);
+    // Umbrellas clear of the (10, 9) corner column, and a morning paper outside 302.
+    let c = v(10.72, 0., 8.36);
     solid(m, c + V::Y * 0.3, v(0.3, 0.6, 0.3));
     m.turn(
         COPPER,
