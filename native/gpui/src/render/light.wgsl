@@ -200,11 +200,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         nook=pow(vec3f(max(1.-flesh.closed,.0001)),vec3f(.85,1.15,1.25));
         light_field=lamp.rgb*(.113*nook+.83*mix(vec3f(.53),skin_diffuse(lamp_dot),lamp_strength)*lamp_clear);
     }
-    let ambient=mix(vec3f(.051,.049,.113),vec3f(.131,.159,.335),garden)*(.81+.36*nd.y)*nook;
+    let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook;
     let cool=vec3f(.198,.327,.68)*(1.+.34*station);
     let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden);
-    let spectral=.52+.48*cos(p.z*.61+p.x*.37+vec3f(.2,2.6,4.7));
-    let veil=vec3f(.071,.042,.108)*spectral*(.5+.5*nd.y);
+    let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y);
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
     let coverage=(1.-smoothstep(3.60,4.40,p.y))*(1.-smoothstep(.92,1.,max(projected.x,projected.y)));
@@ -227,8 +226,6 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         let camera=normalize(view+vec3f(-.4,.45,.32));
         let fill_face=.026+.086*saturate(dot(n,camera));
         stage+=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.15,.044,.047)*(1.-shade)*b;
-        let side=select(vec3f(.21,.49,1.),vec3f(1.,.174,.32),dot(n,vec3f(1.,0.,.5))>0.);
-        stage+=side*(.24+rim*1.18)*b;
         if skin_tone {
             stage+=(vec3f(.12,.043,.024)*(1.-a)+vec3f(.081,.069,.063))*nook;
         }
@@ -505,7 +502,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let a=v.local.y*6.+dot(n,vec3f(-.4,.9,.4))*3.6+v.local.z*3.;
                 let oil=.5+.5*cos(a+vec3f(.0,2.1,4.2));
                 let polish=saturate(.62+.38*sin(110.*v.local.y+36.*v.local.z));
-                rgb+=day*(.003+rim*(.062+.26*polish*polish))*oil*oil*oil;
+                rgb+=day*(.003+rim*(.062+.26*polish*polish))*mix(vec3f(.24,.25,.27),oil*oil*oil,f.mood.x);
             }
             if style==12u {
                 let stripe=pow(abs(sin(7.*n.x+3.*n.z+view.x)),28.);
@@ -513,7 +510,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             }
             if style==7u {
                 let threads=cos(p.y*26.+n.x*5.+vec3f(0.,2.1,4.2));
-                rgb+=day*(.8+1.94*rim)*(threads*.21+vec3f(.88,.81,.89));
+                rgb+=day*(.8+1.94*rim)*(threads*.21*f.mood.x+vec3f(.92,.91,.89));
             }
         }
     }

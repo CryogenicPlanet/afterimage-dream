@@ -18,6 +18,11 @@ struct Material { tint:vec4f, params:vec4f, seams:array<vec4f,8> }
 @group(1) @binding(4) var silver:texture_2d<f32>;
 @group(1) @binding(5) var clamp_linear:sampler;
 @group(1) @binding(6) var estuary:texture_2d<f32>;
+// Sparkles are drawn over the settled image, so they leave out the camera's
+// sub-pixel offset. It is zero in reflections and linked rooms.
+fn steady(clip:vec4f)->vec4f {
+    return vec4f(clip.xy-f.jitter.xy*clip.w,clip.zw);
+}
 fn phase_time(style:u32)->f32{
     return select(f.eye_time.w,f.screen.w,style>=115u && style<=118u);
 }
@@ -191,7 +196,7 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
     } else if dim.x<4000. {
         // Per-pixel IGN-rotated 4-tap Vogel disk matches the 8-tap penumbra
         // width without fixed-pattern banding while halving shadow fetches.
-        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy),vec2f(.06711056,.00583715))));
+        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
         let ca=cos(ang); let sa=sin(ang);
         let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
         let step=texel*.88;
@@ -202,7 +207,7 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
     } else {
         // Ultra 6144x4608 key shadow map: 8-tap IGN-rotated Vogel disk for
         // razor-sharp close contact shadows and silky noise-free penumbras.
-        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy),vec2f(.06711056,.00583715))));
+        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
         let ca=cos(ang); let sa=sin(ang);
         let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
         let step=texel*1.22;
@@ -216,7 +221,7 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
 }
 
 struct Varying {
-    @builtin(position) clip:vec4f,
+    @builtin(position) @invariant clip:vec4f,
     @location(0) p:vec3f,
     @location(1) n:vec3f,
     @location(2) uv:vec2f,
@@ -376,6 +381,25 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
 
 @vertex fn person(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
       @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Varying {
+    return figure(actor,pos,normal,uv,weight,ids,open);
+}
+// The same body with its position one frame ago, from the bones stored after
+// everybody's current ones.
+struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f, @location(1) p:vec3f,
+    @location(2) now:vec3f, @location(3) was:vec3f }
+@vertex fn personStride(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
+      @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Stride {
+    let v=figure(actor,pos,normal,uv,weight,ids,open);
+    let j=ids+vec4u(actor*42u+64u*42u);
+    let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
+    let was=f.before*vec4f((m*vec4f(pos,1.)).xyz,1.);
+    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw);
+}
+@fragment fn clothStride(v:Stride)->@location(0) vec2f {
+    if textureSample(albedo,tiles,v.uv).a<.31 || clipped(v.p) {discard;}
+    return (v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5);
+}
+fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     var p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
@@ -607,7 +631,7 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
         let comb=.5+.5*sin(phase*.74+v.local.x*16.+1.7*sin(v.local.x*51.+v.local.z*14.));
         let sheen=select(.33*edge*edge,(edge*edge+.28*comb*comb*smoothstep(1.27,1.60,v.local.y))*(.87+.69*fibre),hair);
         let gain=smoothstep(1.20,1.40,v.local.y)*(1.-smoothstep(5.,11.,1./v.clip.w));
-        light+=f.flux.x*gain*sheen*colour;
+        light+=f.flux.x*upheaval(v.p,f.rewrite,f.scene.w)*gain*sheen*colour;
     }
     if v.intrinsic.y>0. {light=mix(light,snagged(v,light,color),v.intrinsic.y);}
     let captured=wearerClock(actor).y;
@@ -1366,7 +1390,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
     let corners=array<vec2f,6>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
     var p=vec4f(pos.xyz,1.);
     if pos.w==.5 && tint.w<0. {
-        var clip=f.vp*p;
+        var clip=steady(f.vp*p);
         if dot(f.clip,p)<.003 {clip=vec4f(0,0,-1,1);}
         if tint.w<= -8. {return waterloop_spark(clip,corners[id],tint);}
         return ribbon_spark(clip,p.xyz,corners[id],tint);
@@ -1376,7 +1400,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
         p+=vec4f(sin(a),cos(a*1.4),0,0)*.085;
     }
     if pos.w!=.5 && pos.w!=.625 {p=vec4f(bendPoint(p.xyz),1.);}
-    var clip=f.vp*p;
+    var clip=steady(f.vp*p);
     if dot(f.clip,p)<.003 {clip=vec4f(0,0,-1,1);}
     let diameter=abs(tint.w);
     let px=diameter*f.screen.z*f.screen.y*.5/max(clip.w,.04);
@@ -1429,6 +1453,9 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
     }
     let offset=corners[id]*clamp(px,1.,540.)*clip.w/f.screen.xy;
     var c=tint.rgb*smoothstep(.18,.85,clip.w)*min(1.,px*px);
+    if pos.w==1.25 || pos.w< -1.5 {
+        c*=max(f.mood.x,2.2*scaffold(p.xyz,f.rewrite,f.eye_time.xyz,f.flux));
+    }
     if pos.w< -1.5 {
         let glint=sin(pos.w*8.15+.93*f.eye_time.w+p.z*.514+p.x*.324);
         let pulse=pow(saturate(glint),9.);
@@ -1496,6 +1523,8 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
     let surface=(m*vec4f(pos,1.)).xyz;
     let eye=normalize(f.eye_time.xyz-surface);
     let t=wearerTime(actor);
+    let near=upheaval(surface,f.rewrite,f.scene.w);
+    let unreal=max(f.mood.x,f.flux.x*near);
     let s=seed.x;
     let contour=1.-smoothstep(.03,.56,abs(dot(n,eye)));
     let memory=.27*max(f.focus.w,f.scene.w);
@@ -1535,7 +1564,7 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
             let crest=.014*sin(phase)*smoothstep(.0,.047,run);
             let away=right*sign(side);
             let p=vec4f(surface+eye*.005+n*(.003+.011*rim)+away*run+vec3f(0.,curl+crest,0.),1.);
-            let clip=f.vp*p;
+            let clip=steady(f.vp*p);
             let fade=smoothstep(0.,.055,age)*(1.-smoothstep(.61,1.,age))*(1.-smoothstep(5.,11.,clip.w));
             if dot(f.clip,p)<.003 || clip.w<.23 || fade<.005 {
                 return Spark(vec4f(0.,0.,-1.,1.),vec2f(0.),vec3f(0.),0.);
@@ -1546,7 +1575,7 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
             let flash=pulse*pulse*pulse*pulse;
             let fibre=r<.34 && (seed.y>.5 || pos.y<1.42);
             let hue=fibreSpectrum(pos,phase,run*21.+r*.63+select(0.,uv.x*.86,fibre));
-            let energy=(hue+vec3f(.22*flash))*spread*fade*f.flux.x*(2.13+6.6*flash);
+            let energy=(hue+vec3f(.22*flash))*spread*fade*f.flux.x*near*(2.13+6.6*flash);
             if fibre {
                 // Slope and curvature of the sine above. The integral part of
                 // glow is a stable strand ID, its fractional offset the bend.
@@ -1567,10 +1596,10 @@ fn fibreSpectrum(p:vec3f,phase:f32,drift:f32)->vec3f {
     let band=pow(saturate(.5+.5*wave),3.);
     let flare=pow(saturate(sin(s*91.+t*(1.75+r*2.3))),6.);
     let eyes=select(1.,smoothstep(.03,.068,abs(pos.y-1.554)),seed.y<.5 && actor==0u);
-    let strength=eyes*(contour*(.24+.78*band)+.083*band)*(.21+1.67*flare)*amp*seed.y;
+    let strength=eyes*(contour*(.24+.78*band)+.083*band)*(.21+1.67*flare)*amp*seed.y*unreal;
     let lift=(.002+r*r*r*(.013+memory*.032))*contour;
     let p=vec4f(surface+eye*.004+n*lift,1.);
-    var clip=f.vp*p;
+    var clip=steady(f.vp*p);
     if dot(f.clip,p)<.003 || strength<.011 || clip.w<.23 {
         return Spark(vec4f(0.,0.,-1.,1.),vec2f(0.),vec3f(0.),0.);
     }

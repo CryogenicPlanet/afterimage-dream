@@ -6,6 +6,7 @@ use crate::{
 use wgpu::*;
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+pub const STRIDE: TextureFormat = TextureFormat::Rg16Float;
 pub const VALLEY_DEPTH: TextureFormat = TextureFormat::Depth16Unorm;
 pub const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 
@@ -46,6 +47,9 @@ pub struct Pipelines {
     pub core_wall: [RenderPipeline; 2],
     pub room_depth: RenderPipeline,
     pub skin_depth: RenderPipeline,
+    pub skin_stride: RenderPipeline,
+    pub temporal: BindGroupLayout,
+    pub settle: RenderPipeline,
     pub clipped: [RenderPipeline; 2],
     pub core_clipped: [RenderPipeline; 2],
     pub core_clipped_wall: [RenderPipeline; 2],
@@ -64,6 +68,7 @@ pub struct Pipelines {
     pub mip: BindGroupLayout,
     pub downsample: RenderPipeline,
     pub starburst: RenderPipeline,
+    pub meter: RenderPipeline,
     pub linked_air: RenderPipeline,
     pub air: BindGroupLayout,
     pub shade: BindGroupLayout,
@@ -223,7 +228,7 @@ impl Pipelines {
             "Negative",
             &[
                 light, sampler, uniform, uniform, volume, film_depth, light, sampled, sampled,
-                sampled, sampled,
+                sampled, sampled, sampled,
             ],
         );
         let mip = layout(d, "Mip downsample", &[sampled, sampler]);
@@ -312,8 +317,20 @@ impl Pipelines {
                 .into(),
             ),
         });
+        let resolve = d.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Temporal anti-aliasing"),
+            source: ShaderSource::Wgsl(
+                concat!(
+                    include_str!("frame.wgsl"),
+                    "\n",
+                    include_str!("temporal.wgsl")
+                )
+                .into(),
+            ),
+        });
         if let Some(e) = pollster::block_on(scope.pop()) {
             for module in [
+                &resolve,
                 &shader,
                 &with_lamps,
                 &core_shader,
@@ -342,6 +359,7 @@ impl Pipelines {
                     | "ultra_rcas"
                     | "soft"
                     | "wide"
+                    | "meter"
                     | "diffuse_glow"
                     | "diffuse_halo"
                     | "downsample"
@@ -351,15 +369,20 @@ impl Pipelines {
                     | "imprint"
                     | "diffraction"
                     | "starPixel"
+                    | "settle"
             );
-            let module = if fullscreen || vs == "ghost" {
+            let module = if fs == "settle" {
+                &resolve
+            } else if fullscreen || vs == "ghost" {
                 &grading
             } else if core {
                 &core_shader
             } else {
                 &shader
             };
-            let frag_module = if fullscreen || vs == "ghost" {
+            let frag_module = if fs == "settle" {
+                &resolve
+            } else if fullscreen || vs == "ghost" {
                 &grading
             } else if core {
                 if lamps {
@@ -380,6 +403,8 @@ impl Pipelines {
             let color_target = [Some(ColorTargetState {
                 format: if finish {
                     output
+                } else if fs == "clothStride" {
+                    STRIDE
                 } else if matches!(
                     fs,
                     "wide" | "diffuse_glow" | "diffuse_halo" | "diffraction" | "starPixel"
@@ -581,6 +606,20 @@ impl Pipelines {
             false,
         );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
+        let skin_stride = new(
+            "personStride",
+            "clothStride",
+            &wardrobe,
+            &actors,
+            None,
+            false,
+        );
+        let temporal = layout(
+            d,
+            "Temporal history",
+            &[uniform, sampled, sampled, depth, sampled, sampler],
+        );
+        let settle = new("screen", "settle", &[Some(&temporal)], &[], None, false);
         let additive = Some(BlendState {
             color: add,
             alpha: BlendComponent {
@@ -627,6 +666,16 @@ impl Pipelines {
         let diffuse_glow = new("screen", "diffuse_glow", &[Some(&film)], &[], None, false);
         let diffuse_halo = new("screen", "diffuse_halo", &[Some(&film)], &[], None, false);
         let downsample = new("screen", "downsample", &[Some(&mip)], &[], None, false);
+        let over = BlendComponent {
+            src_factor: BlendFactor::SrcAlpha,
+            dst_factor: BlendFactor::OneMinusSrcAlpha,
+            operation: BlendOperation::Add,
+        };
+        let meter = Some(BlendState {
+            color: over,
+            alpha: over,
+        });
+        let meter = new("screen", "meter", &[Some(&film)], &[], meter, false);
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
         let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let haze = [Some(&air), Some(&shade)];
@@ -688,6 +737,9 @@ impl Pipelines {
             core_wall,
             room_depth,
             skin_depth,
+            skin_stride,
+            temporal,
+            settle,
             clipped,
             core_clipped,
             core_clipped_wall,
@@ -712,6 +764,7 @@ impl Pipelines {
             mip,
             downsample,
             starburst,
+            meter,
             linked_air,
             air,
             shade,

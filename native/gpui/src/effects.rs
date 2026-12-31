@@ -60,6 +60,8 @@ pub fn construction(
     }
 }
 
+/// The scaffolding the dream hangs its rooms on. A `pos.w` of 1.25, or below
+/// -1.5 in `spectrum`, keeps it out of sight until reality gives way.
 pub fn field() -> Vec<LightPoint> {
     let mut points = Vec::with_capacity(195_000);
     let mut state = 7301_u64;
@@ -67,7 +69,11 @@ pub fn field() -> Vec<LightPoint> {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
         (state >> 40) as f32 / 16777216.
     };
-    let mut dot = |x, y, z, c: Vec3, d: f32| points.push(LightPoint::new(vec3(x, y, z), c, d));
+    let mut dot = |x, y, z, c: Vec3, d: f32| {
+        let mut p = LightPoint::new(vec3(x, y, z), c, d);
+        p.pos[3] = 1.25;
+        points.push(p);
+    };
     for j in 0..=38 {
         let z = 8.4 - j as f32 * 0.432;
         let major = j % 9 == 0 || j == 38;
@@ -254,30 +260,23 @@ impl Echoes {
                 q
             }));
         }
-        if a.gesture == Gesture::Duet && id == 0 {
-            let toward = (crate::data::xz(v.camera.p, v.camera.eye) - crate::data::xz(a.pos, 1.))
-                .normalize_or_zero();
-            for q in &pose.palms {
-                v.points.push(LightPoint::new(
-                    *q + toward * 0.035,
-                    vec3(0.31, 0.112, 0.047),
-                    0.119,
-                ));
-            }
-        }
     }
-    pub fn finish(&mut self, v: &mut View<'_>) {
+    pub fn finish(&mut self, v: &mut View<'_>, unreal: f32) {
         if self.collect {
             if self.prior.len() >= 8 {
                 self.prior.pop_back();
             }
             self.prior.push_front(std::mem::take(&mut self.next));
         }
-        let gain = if v.dark {
-            0.047
-        } else {
-            0.34 + 0.44 * v.tension
-        };
+        if unreal <= 0. {
+            return;
+        }
+        let gain = unreal
+            * if v.dark {
+                0.047
+            } else {
+                0.34 + 0.44 * v.tension
+            };
         let limit = 90000_usize;
         for (i, frame) in self.prior.iter().enumerate() {
             let color = tint(i as f32 * 0.87) * gain * 0.78_f32.powi(i as i32);

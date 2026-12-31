@@ -32,7 +32,7 @@ impl Browser {
 pub(super) fn cycle_lens(g: &mut Game) {
     // Detect the actual presets. Several authored rooms have prism > 1.
     let lens = g.mood.environment.lens;
-    let (rule, label) = if lens.prism == 0. && lens.stars == 0. {
+    let (rule, label) = if lens.prism == 0. && lens.stars == 0. && lens.grain == 0. {
         ("lens('dream')", "Dream")
     } else if lens.prism == 2. && lens.stars == 1.75 {
         ("lens('clear')", "Clear")

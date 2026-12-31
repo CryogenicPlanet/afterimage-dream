@@ -1,0 +1,117 @@
+//! Sub-pixel camera movement and the last camera, for temporal anti-aliasing.
+use glam::{Mat4, Vec2, Vec3, vec3};
+
+/// One full cycle of sample positions. A still picture settles within two.
+pub const CYCLE: u32 = 16;
+
+struct Past {
+    vp: Mat4,
+    eye: Vec3,
+    world: (u32, u32),
+}
+#[derive(Default)]
+pub(super) struct Temporal {
+    last: Option<Past>,
+    index: u32,
+    run: u32,
+}
+pub(super) struct Sample {
+    /// Offset of this frame's camera, in clip units.
+    pub jitter: Vec2,
+    /// The last frame's projection, or this one after a cut.
+    pub before: Mat4,
+    /// Least weight of the new frame. One discards the history.
+    pub fresh: f32,
+    pub index: u32,
+}
+
+fn halton(mut i: u32, base: u32) -> f32 {
+    let (mut f, mut r) = (1., 0.);
+    while i > 0 {
+        f /= base as f32;
+        r += f * (i % base) as f32;
+        i /= base;
+    }
+    r
+}
+
+impl Temporal {
+    /// `world` names the room and its seed. A photograph is not `live`, and
+    /// neither reads nor leaves a history.
+    pub fn advance(
+        &mut self,
+        vp: Mat4,
+        eye: Vec3,
+        world: (u32, u32),
+        live: bool,
+        size: (u32, u32),
+    ) -> Sample {
+        let past = self
+            .last
+            .take()
+            .filter(|p| live && p.world == world && p.eye.distance_squared(eye) < 1.);
+        self.run = if past.is_some() { self.run + 1 } else { 0 };
+        self.index = self.index.wrapping_add(1);
+        let i = self.index % CYCLE + 1;
+        let jitter = Vec2::new(halton(i, 2) - 0.5, halton(i, 3) - 0.5) * 2.
+            / Vec2::new(size.0 as f32, size.1 as f32);
+        let before = past.map_or(vp, |p| p.vp);
+        if live {
+            self.last = Some(Past { vp, eye, world });
+        }
+        Sample {
+            jitter,
+            before,
+            fresh: 1. / (self.run + 1) as f32,
+            index: self.index,
+        }
+    }
+}
+
+pub(super) fn shifted(vp: Mat4, by: Vec2) -> Mat4 {
+    // Clip x and y move by a multiple of w, in front of the projection.
+    let mut m = Mat4::IDENTITY;
+    m.w_axis = vec3(by.x, by.y, 0.).extend(1.);
+    m * vp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_cover_the_pixel_evenly_and_a_cut_drops_the_history() {
+        let mut t = Temporal::default();
+        let mut mean = Vec2::ZERO;
+        for n in 0..CYCLE {
+            let s = t.advance(Mat4::IDENTITY, Vec3::ZERO, (0, 1), true, (200, 100));
+            let px = s.jitter * Vec2::new(100., 50.);
+            assert!(px.abs().max_element() <= 0.5);
+            assert_eq!(s.fresh, 1. / (n + 1) as f32);
+            mean += px / CYCLE as f32;
+        }
+        assert!(mean.length() < 0.05, "{mean}");
+        for (eye, world, live) in [
+            (Vec3::X * 2., (0, 1), true),
+            (Vec3::X * 2., (3, 1), true),
+            (Vec3::X * 2., (3, 1), false),
+            (Vec3::X * 2., (3, 1), true),
+        ] {
+            let s = t.advance(Mat4::IDENTITY, eye, world, live, (200, 100));
+            assert_eq!(s.fresh, 1.);
+        }
+        let s = t.advance(Mat4::IDENTITY, Vec3::X * 2., (3, 1), true, (200, 100));
+        assert_eq!(s.fresh, 0.5);
+    }
+
+    #[test]
+    fn a_shift_moves_every_depth_by_the_same_fraction_of_the_screen() {
+        let vp = Mat4::perspective_rh(1., 1.6, 0.05, 90.);
+        let by = Vec2::new(0.01, -0.02);
+        for p in [vec3(0.2, 0.1, -1.), vec3(3., -2., -40.)] {
+            let (a, b) = (vp * p.extend(1.), shifted(vp, by) * p.extend(1.));
+            let moved = (b.truncate() / b.w - a.truncate() / a.w).truncate();
+            assert!((moved - by).length() < 1e-5);
+        }
+    }
+}
