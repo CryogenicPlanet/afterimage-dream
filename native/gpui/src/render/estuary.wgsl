@@ -1,11 +1,13 @@
 // Paired with render/horizon/water.rs. Occupancy and real quay lights are
 // baked in the unfurled map. Project a ray back into it, even on the return
 // leg of the fold, instead of clamping to pixels in the current viewport.
+struct WaterRow { cells:array<vec4f,384> }
+struct StreamRow { cells:array<vec4f,256> }
 struct Waterfront {
-    columns:array<vec4f,147456>, // ground, bottom and top of second layer, material
+    columns:array<WaterRow,384>, // ground, bottom and top of second layer, material
     lights:array<vec4f,1024>,   // alternating xyz/colour and animation
     bins:array<vec4f,28672>,
-    stream:array<vec4f,65536>,
+    stream:array<StreamRow,256>,
     wakeOrigin:vec4f,
     wake:array<vec4f,9216>,
 }
@@ -23,9 +25,8 @@ fn streamAt(p:vec2f)->vec4f {
     let q=clamp(p+127.5,vec2f(0.),vec2f(255.));
     let b=min(vec2u(q),vec2u(254u));
     let u=q-vec2f(b);
-    let i=b.x+b.y*256u;
-    return mix(mix(quay.stream[i],quay.stream[i+1u],u.x),
-               mix(quay.stream[i+256u],quay.stream[i+257u],u.x),u.y);
+    return mix(mix(quay.stream[b.y].cells[b.x],quay.stream[b.y].cells[b.x+1u],u.x),
+               mix(quay.stream[b.y+1u].cells[b.x],quay.stream[b.y+1u].cells[b.x+1u],u.x),u.y);
 }
 fn wakeAt(p:vec2f)->vec4f {
     let domain=quay.wakeOrigin;
@@ -39,7 +40,7 @@ fn wakeAt(p:vec2f)->vec4f {
 }
 fn waterCell(p:vec2f)->vec4f {
     let q=vec2u(clamp(floor((p+128.)*1.5),vec2f(0.),vec2f(383.)));
-    return quay.columns[q.x+384u*q.y];
+    return quay.columns[q.y].cells[q.x];
 }
 // Same inverse as Bend::unmap: this probe only needs the compressed height
 // for its interval tests. It can pass through the empty centre of the curl.
@@ -123,7 +124,8 @@ fn quayLights(v:Varying,normal:vec3f,view:vec3f,up:vec3f,pixel:f32)->vec3f {
         let li=to*inverseSqrt(dist2);
         let exposure=dot(up,li);
         if exposure<.017 {continue;}
-        let h=normalize(view+li);
+        let hv=view+li;
+        let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
         // The river's waves lie across its banks, so light runs further
         // along the line of sight than to its sides.
         let off=h-normal*dot(normal,h);
@@ -177,7 +179,8 @@ fn riverBed(v:Varying,normal:vec3f,n:vec3f,view:vec3f,base:vec3f,depth:f32,pixel
     let light=f.air.x;
     let water=vec3f(.0016,.003,.007)+base*vec3f(.109,.183,.114)*(.082+.88*light)*(.69+.31*visibility);
     let x=bendDirection(vec3f(1.,0.,0.),v.intrinsic);
-    let z=normalize(cross(x,n));
+    let cz=cross(x,n);
+    let z=cz*inverseSqrt(max(1e-8,dot(cz,cz)));
     let r=refract(-view,normal,.75019);
     let slope=vec2f(dot(r,x),dot(r,z))/max(.33,-dot(n,r));
     // Two corrections against the actual edited bed. A flat constant

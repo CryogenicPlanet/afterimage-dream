@@ -14,6 +14,29 @@ struct Bulb { at:vec3f, core:f32, intensity:vec3f, radius:f32, axis:vec3f, pad:f
 @group(0) @binding(11) var<storage,read> cells:array<array<u32,8>>;
 @group(0) @binding(12) var canvas:texture_storage_2d_array<rgba16float,write>;
 
+// 8-point orthogonal Latin hypercube that averages to zero over every 8 frames,
+// pure ALU switch to avoid function-local array spills during ray queries.
+fn strata8(i:u32)->vec2f {
+    switch i {
+        case 0u: {return vec2f(.4375,.4375);}
+        case 1u: {return vec2f(.6875,.8125);}
+        case 2u: {return vec2f(.1875,.6875);}
+        case 3u: {return vec2f(.8125,.1875);}
+        case 4u: {return vec2f(.3125,.9375);}
+        case 5u: {return vec2f(.9375,.5625);}
+        case 6u: {return vec2f(.0625,.3125);}
+        default: {return vec2f(.5625,.0625);}
+    }
+}
+fn stratified(px:vec2f,slot:u32)->vec2f {
+    let frame=u32(f.jitter.w);
+    let phase=(frame+slot*3u)&7u;
+    let cycle=(frame>>3u)&3u;
+    let sub=(vec2f(f32(cycle&1u),f32(cycle>>1u))-.5)*.0625;
+    let p=px+vec2f(47.*f32(slot),17.*f32(slot));
+    let shift=vec2f(gradient_noise(p),gradient_noise(p.yx+vec2f(113.5,71.3)));
+    return fract(strata8(phase)+sub+shift);
+}
 fn point(px:vec2i,size:vec2f)->vec3f {
     let q=clamp(px,vec2i(0),vec2i(size)-1);
     let h=f.inv*vec4f((vec2f(q)+.5)/size*vec2f(2.,-2.)+vec2f(-1.,1.),textureLoad(depth,q,0),1.);
@@ -30,19 +53,35 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
     while rayQueryProceed(&q) {}
     return rayQueryGetCommittedIntersection(&q).kind==RAY_QUERY_INTERSECTION_NONE;
 }
+fn day_bulb_dim(at:vec3f)->f32 {
+    if f.air.x<=0. {return 1.;}
+    let day=f.air.x;
+    if f.scene.x==0. {
+        // Outdoor terrace lamps turn off by noon; sunlit ballroom lamps dim far below
+        // daylight while windowless rooms (garage, kitchen, suites) stay lit.
+        if at.z<-8.2 {return 1.-smoothstep(.22,.80,day);}
+        if at.z<8.9 && abs(at.x)<10.8 {return 1.-.90*smoothstep(.35,.95,day);}
+        return 1.;
+    }
+    if f.scene.x==1. {return 1.-.88*smoothstep(.30,.90,day);}
+    return 1.;
+}
 @compute @workgroup_size(8,8) fn trace(@builtin(global_invocation_id) id:vec3u) {
     let extent=textureDimensions(canvas);
     if any(id.xy>=extent) {return;}
+    let out=vec2i(id.xy);
     let size=vec2f(textureDimensions(depth));
-    let px=min(vec2i(id.xy)*2,vec2i(size)-1);
+    let px=min(out*2,vec2i(size)-1);
     let here=textureLoad(depth,px,0);
-    if here>=1. {
-        textureStore(canvas,id.xy,0,vec4f(0.));
-        textureStore(canvas,id.xy,1,vec4f(0.,0.,60000.,1.));
-        textureStore(canvas,id.xy,2,vec4f(0.,1.,0.,0.));
+    let p=point(px,size);
+    let cell=vec3i(floor((p-CORNER)/1.28));
+    // The lamps' grid ends below the hall that hangs overhead. Leave that to the baked field.
+    if here>=1. || (cell.y>=8 && all(cell.xz>=vec2i(0)) && all(cell.xz<vec2i(40,28))) {
+        textureStore(canvas,out,0,vec4f(0.));
+        textureStore(canvas,out,1,vec4f(0.,0.,60000.,1.));
+        textureStore(canvas,out,2,vec4f(0.,1.,0.,0.));
         return;
     }
-    let p=point(px,size);
     let a=point(px+vec2i(1,0),size)-p;
     let b=p-point(px-vec2i(1,0),size);
     let c=point(px+vec2i(0,1),size)-p;
@@ -60,13 +99,13 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
     let near=select(.002,.13,person);
     var light=Harmonics(vec4f(0.),vec2f(0.));
 
-    // Weigh every lamp in reach, and test the shadow of one.
-    let cell=vec3i(floor((p-CORNER)/1.28));
+    // Weigh every lamp in reach, and test the shadow of one via bitmask-pruned
+    // 1D CDF inversion so 8-frame stratification stays exact without array spills.
     if f.weather.x>0. && all(cell>=vec3i(0)) && all(cell<vec3i(40,8,28)) {
         let slot=u32((cell.z*8+cell.y)*40+cell.x);
-        let u=chance(vec2f(id.xy),0.);
-        var pick=u.x;
         var total=0.;
+        var hits=0u;
+        var mask=0u;
         var chosen=vec3f(0.);
         var weight=0.;
         var toward=vec3f(0.,1.,0.);
@@ -83,73 +122,114 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
             let turned=saturate(dot(n,dir)*.94+.06);
             var facing=1.;
             if any(l.axis!=vec3f(0.)) {facing=saturate(-dot(l.axis,dir)*1.32+.59);}
-            let e=l.intensity*(facing*turned*fade*fade/(d2+.16*l.core*l.core));
+            let e=l.intensity*(facing*turned*fade*fade/(d2+.16*l.core*l.core))*day_bulb_dim(l.at);
             let w=dot(e,vec3f(.2126,.7152,.0722));
             if w<=0. {continue;}
             total+=w;
-            // Reuse one random number for the whole list.
-            let odds=w/total;
-            if pick<odds {pick/=odds; chosen=e; weight=w; toward=dir; bulb=i;}
-            else {pick=(pick-odds)/max(1e-6,1.-odds);}
+            hits+=1u;
+            mask|=1u<<k;
+            chosen=e; weight=w; toward=dir; bulb=i;
+        }
+        if hits>1u {
+            let pick=stratified(vec2f(id.xy),0u).x*total;
+            var acc=0.;
+            var rem=mask;
+            while rem!=0u {
+                let k=countTrailingZeros(rem);
+                rem&=rem-1u;
+                let i=(cells[slot][k/2u]>>(16u*(k&1u)))&0xffffu;
+                let l=bulbs[i];
+                let to=l.at-p;
+                let d2=dot(to,to);
+                let fade=1.-d2/(l.radius*l.radius);
+                let dir=to*inverseSqrt(d2+.008);
+                let turned=saturate(dot(n,dir)*.94+.06);
+                var facing=1.;
+                if any(l.axis!=vec3f(0.)) {facing=saturate(-dot(l.axis,dir)*1.32+.59);}
+                let e=l.intensity*(facing*turned*fade*fade/(d2+.16*l.core*l.core))*day_bulb_dim(l.at);
+                let w=dot(e,vec3f(.2126,.7152,.0722));
+                chosen=e; weight=w; toward=dir; bulb=i;
+                acc+=w;
+                if acc>=pick {break;}
+            }
         }
         if weight>0. {
             let l=bulbs[bulb];
             // Aim at a point on the lamp, and stop outside its own shade.
-            let v=chance(vec2f(id.xy),1.);
+            let v=stratified(vec2f(id.xy),1u);
             let z=1.-2.*v.x;
             let r=sqrt(max(0.,1.-z*z));
             let o=vec3f(r*cos(6.283185*v.y),z,r*sin(6.283185*v.y))*(.26*l.core);
             let to=l.at+o-start;
             let far=length(to);
             let shade=clamp(.72*l.core,.2,.85);
-            if far<=shade+near+.02 || clear_way(start,to/far,near,far-shade) {
-                var outdoor_dim=1.;
-                if f.air.x>0. && f.scene.x==0. && l.at.z<-8.2 {
-                    outdoor_dim=1.-smoothstep(.22,.82,f.air.x);
-                }
-                light=harmonic(chosen*(total/weight)*(.90*f.weather.x*outdoor_dim),toward);
+            if far<=shade+near+.02 || clear_way(start,to/max(far,1e-5),near,far-shade) {
+                light=harmonic(chosen*(total/weight)*(.90*f.weather.x),toward);
             }
         }
     }
     // Every fire lights the room and throws its shadows about.
-    let fires=u32(bulbs[4096].pad);
+    let fires=min(u32(bulbs[4096].pad),32u);
     if fires>0u {
-        let v=chance(vec2f(id.xy),3.);
-        var pick=v.x;
         var total=0.;
-        var weight=0.;
+        var hits=0u;
+        var mask=0u;
         var e=vec3f(0.);
+        var weight=0.;
         var bulb=0u;
         for(var i=0u;i<fires;i++) {
             let l=bulbs[4096u+i];
             let to=l.at-p;
             let d2=dot(to,to);
             let fade=saturate(1.-d2/(l.radius*l.radius));
+            if fade<=0. {continue;}
             let turned=saturate(dot(n,to)*inverseSqrt(d2+.01)*.9+.1);
             let t=f.eye_time.w+7.3*f32(i);
             let flicker=1.+.16*sin(15.*t)+.11*sin(23.7*t+1.3)+.07*sin(41.*t+4.);
-            let light=l.intensity*(flicker*turned*fade*fade/(d2+.4*l.core*l.core));
-            let w=light.x+light.y+light.z;
+            let fl=l.intensity*(flicker*turned*fade*fade/(d2+.4*l.core*l.core));
+            let w=fl.x+fl.y+fl.z;
             if w<=0. {continue;}
             total+=w;
-            let odds=w/total;
-            if pick<odds {pick/=odds; e=light; weight=w; bulb=i;}
-            else {pick=(pick-odds)/max(1e-6,1.-odds);}
+            hits+=1u;
+            mask|=1u<<i;
+            e=fl; weight=w; bulb=i;
+        }
+        if hits>1u {
+            let pick=stratified(vec2f(id.xy),3u).x*total;
+            var acc=0.;
+            var rem=mask;
+            while rem!=0u {
+                let i=countTrailingZeros(rem);
+                rem&=rem-1u;
+                let l=bulbs[4096u+i];
+                let to=l.at-p;
+                let d2=dot(to,to);
+                let fade=saturate(1.-d2/(l.radius*l.radius));
+                let turned=saturate(dot(n,to)*inverseSqrt(d2+.01)*.9+.1);
+                let t=f.eye_time.w+7.3*f32(i);
+                let flicker=1.+.16*sin(15.*t)+.11*sin(23.7*t+1.3)+.07*sin(41.*t+4.);
+                let fl=l.intensity*(flicker*turned*fade*fade/(d2+.4*l.core*l.core));
+                let w=fl.x+fl.y+fl.z;
+                e=fl; weight=w; bulb=i;
+                acc+=w;
+                if acc>=pick {break;}
+            }
         }
         if weight>0. {
             let l=bulbs[4096u+bulb];
-            let o=l.core*vec3f(.5*(v.x-.5),.9*(v.y-.35),.5*fract(7.*v.x)-.25);
+            let vf=stratified(vec2f(id.xy),4u);
+            let o=l.core*vec3f(.5*(vf.x-.5),.9*(vf.y-.35),.5*fract(7.*vf.x)-.25);
             let to=l.at+o-start;
             let far=length(to);
             let shade=.5*l.core;
-            if far<=shade+near+.01 || clear_way(start,to/far,near,far-shade) {
+            if far<=shade+near+.01 || clear_way(start,to/max(far,1e-5),near,far-shade) {
                 let h=harmonic(e*(total/weight),to/max(far,1e-5));
                 light=Harmonics(light.shape+h.shape,light.tint+h.tint);
             }
         }
     }
     // The rest of the hemisphere, weighted towards the normal.
-    let u=chance(vec2f(id.xy),2.);
+    let u=stratified(vec2f(id.xy),2u);
     let r=sqrt(u.x);
     let dir=normalize(basis(n)*vec3f(r*cos(6.283185*u.y),r*sin(6.283185*u.y),sqrt(max(.0001,1.-u.x))));
     let hit=look(start,dir,near,60.);
@@ -167,21 +247,21 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
     if f.air.x>0. && f.moon.w>0. {
         let day=f.air.x;
         let sun=f.moon.xyz;
-        let su=chance(vec2f(id.xy),4.);
-        let sr=sqrt(su.x)*.016;
+        let su=stratified(vec2f(id.xy),5u);
+        let sr=sqrt(su.x)*mix(.018,.0065,day);
         let sdir=normalize(sun+basis(sun)*vec3f(sr*cos(6.283185*su.y),sr*sin(6.283185*su.y),0.));
         let ndl=dot(n,sdir);
         if ndl>0. && clear_way(start,sdir,near,80.) {
             let path=1./(max(0.,sun.y)+.05+.1*day);
             let airmass=max(0.,path-.88)+1.85*(1.-day)*(1.-day);
-            let scol=vec3f(5.2,4.45,3.45)*exp(-vec3f(.055,.150,.330)*airmass)
-                *smoothstep(0.,.18,day)*mix(.55,1.,day)*saturate(f.moon.w*55.);
+            let scol=vec3f(6.8,5.85,4.55)*exp(-vec3f(.055,.150,.330)*airmass)
+                *smoothstep(0.,.18,day)*mix(.50,1.,day)*saturate(f.moon.w*55.);
             let sh=harmonic(scol*ndl*mix(vec3f(1.),f.sky_tint.rgb,.55),sdir);
             light=Harmonics(light.shape+sh.shape,light.tint+sh.tint);
         }
     }
     let z=(f.vp*vec4f(p,1.)).w;
-    textureStore(canvas,id.xy,0,light.shape);
-    textureStore(canvas,id.xy,1,vec4f(light.tint,z,open));
-    textureStore(canvas,id.xy,2,vec4f(n,select(1.,2.,person)));
+    textureStore(canvas,out,0,light.shape);
+    textureStore(canvas,out,1,vec4f(light.tint,z,open));
+    textureStore(canvas,out,2,vec4f(n,select(1.,2.,person)));
 }

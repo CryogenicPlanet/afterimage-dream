@@ -60,6 +60,7 @@ fn duck_drop(id: usize, p: &Person, now: f32) -> (f32, f32) {
                 | Gesture::Toast
                 | Gesture::Cheers
                 | Gesture::Piano
+                | Gesture::Sit
         )
     {
         return (0., 0.);

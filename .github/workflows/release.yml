@@ -1,0 +1,401 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (leave blank to build and upload workflow artifacts without publishing a GitHub Release)"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (Zip + Inno Setup Installer)
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Initialize Visual Studio 2022 x64 environment
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) {
+            throw "Visual Studio 2022 C++ tools not found on runner"
+          }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $existingPath = @{}
+          foreach ($p in ($env:PATH -split ';')) {
+            if ($p) { $existingPath[$p.Trim().TrimEnd('\').ToLowerInvariant()] = $true }
+          }
+          $envDump = cmd /c "`"$vcvars`" >nul && set"
+          foreach ($line in $envDump) {
+            $eq = $line.IndexOf('=')
+            if ($eq -gt 0) {
+              $k = $line.Substring(0, $eq)
+              $v = $line.Substring($eq + 1)
+              if ($k -ieq "PATH") {
+                foreach ($entry in ($v -split ';')) {
+                  $trimmed = $entry.Trim()
+                  if ($trimmed) {
+                    $norm = $trimmed.TrimEnd('\').ToLowerInvariant()
+                    if (-not $existingPath.ContainsKey($norm)) {
+                      Add-Content -Path $env:GITHUB_PATH -Value $trimmed
+                      $existingPath[$norm] = $true
+                    }
+                  }
+                }
+              }
+              elseif ($k -match '^(INCLUDE|LIB|LIBPATH|WindowsSdkDir|WindowsSDKVersion|UniversalCRTSdkDir|UCRTVersion|VCToolsInstallDir)$') {
+                Add-Content -Path $env:GITHUB_ENV -Value "$k=$v"
+              }
+            }
+          }
+
+      - name: Install pinned Rust toolchain (x86_64-pc-windows-msvc)
+        run: |
+          $text = Get-Content -LiteralPath native/gpui/rust-toolchain.toml -Raw
+          $channel = [regex]::Match($text, 'channel\s*=\s*"([^"]+)"').Groups[1].Value
+          rustup toolchain install $channel --target x86_64-pc-windows-msvc --profile minimal
+          rustup override set $channel
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & git index
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-windows-${{ runner.arch }}-${{ hashFiles('native/gpui/Cargo.lock') }}
+          restore-keys: |
+            cargo-windows-${{ runner.arch }}-
+
+      - name: Ensure LLVM clang.exe and lld-link.exe are on PATH
+        run: |
+          $llvmBin = Join-Path $env:ProgramFiles "LLVM\bin"
+          if (Test-Path -LiteralPath (Join-Path $llvmBin "clang.exe") -PathType Leaf) {
+            Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+            $env:PATH = "$llvmBin;$env:PATH"
+          }
+          clang --version
+          lld-link --version
+
+      - name: Resolve Blood 0.0.25 (Windows x86_64 official zip)
+        env:
+          BLOOD_WINDOWS_URL: ${{ vars.BLOOD_WINDOWS_URL }}
+          BLOOD_WINDOWS_SHA256: ${{ vars.BLOOD_WINDOWS_SHA256 }}
+        run: |
+          $url = if (-not [string]::IsNullOrWhiteSpace($env:BLOOD_WINDOWS_URL)) {
+            $env:BLOOD_WINDOWS_URL
+          } else {
+            "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip"
+          }
+          $expectedSha = if (-not [string]::IsNullOrWhiteSpace($env:BLOOD_WINDOWS_SHA256)) {
+            $env:BLOOD_WINDOWS_SHA256
+          } elseif ([string]::IsNullOrWhiteSpace($env:BLOOD_WINDOWS_URL)) {
+            "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+          } else {
+            ""
+          }
+          $scratch = Join-Path (Get-Location).Path "native\.scratch"
+          $bloodDir = Join-Path $scratch "blood-0.0.25-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          $archive = Join-Path $scratch "blood-0.0.25-windows-x86_64.zip"
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+          if (-not [string]::IsNullOrWhiteSpace($expectedSha)) {
+            $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expectedSha.ToLowerInvariant()) {
+              throw "SHA-256 mismatch for blood-0.0.25-windows-x86_64.zip: $actual"
+            }
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bloodDir -Force
+          $bloodExe = Get-ChildItem -Path $bloodDir -Filter "blood.exe" -Recurse | Select-Object -First 1
+          if (-not $bloodExe) {
+            throw "blood.exe was not found after extracting $archive"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "BLOOD=$($bloodExe.FullName)"
+          & $bloodExe.FullName --version
+
+      - name: Cache prebuilt native C/C++ libraries (Windows MSVC)
+        id: native-cache-win
+        uses: actions/cache@v4
+        with:
+          path: native/gpui/.scratch/native
+          key: native-abi-windows-${{ runner.arch }}-${{ hashFiles('native/gpui/native.ps1', 'native/wedding/NavBridge.cpp', 'native/wedding/NavBridge.h') }}
+
+      - name: Build native C/C++/Blood ABI libraries
+        if: steps.native-cache-win.outputs.cache-hit != 'true'
+        working-directory: native/gpui
+        run: .\native.ps1
+
+      - name: Build Windows portable zip and Inno Setup installer
+        working-directory: native/gpui
+        env:
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag }}
+        run: |
+          $buildArgs = @{
+            Zip       = $true
+            Installer = $true
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+            $buildArgs["Version"] = $env:RELEASE_TAG
+          }
+          .\build.ps1 @buildArgs
+          foreach ($required in @(
+            "Borrowed-Sleep-win64.zip",
+            "Borrowed-Sleep-win64.zip.sha256",
+            "Borrowed-Sleep-Setup-x64.exe",
+            "Borrowed-Sleep-Setup-x64.exe.sha256"
+          )) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "Expected release artifact missing: $required"
+            }
+          }
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            native/gpui/Borrowed-Sleep-win64.zip
+            native/gpui/Borrowed-Sleep-Setup-x64.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS arm64 (.app Zip)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install macOS build tools
+        run: command -v ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Install pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' native/gpui/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          rustup override set "$channel"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & git index
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-macos-${{ runner.arch }}-${{ hashFiles('native/gpui/Cargo.lock') }}
+          restore-keys: |
+            cargo-macos-${{ runner.arch }}-
+
+      - name: Install Blood 0.0.25 (macOS arm64)
+        run: |
+          ./native/scenery/get-blood.sh
+          echo "BLOOD=$PWD/native/scenery/.tools/blood" >> "$GITHUB_ENV"
+
+      - name: Cache prebuilt native C/C++ libraries (macOS arm64)
+        id: native-cache-macos
+        uses: actions/cache@v4
+        with:
+          path: native/gpui/.scratch/native
+          key: native-abi-macos-${{ runner.arch }}-${{ hashFiles('native/gpui/native.sh', 'native/wedding/NavBridge.cpp', 'native/wedding/NavBridge.h') }}
+
+      - name: Build native C/C++/Blood ABI libraries
+        if: steps.native-cache-macos.outputs.cache-hit != 'true'
+        working-directory: native/gpui
+        run: ./native.sh
+
+      - name: Build and archive Borrowed Sleep.app
+        working-directory: native/gpui
+        run: |
+          ./build.sh
+          rm -f Borrowed-Sleep-macos-arm64.zip
+          ditto -c -k --sequesterRsrc --keepParent "Borrowed Sleep.app" Borrowed-Sleep-macos-arm64.zip
+          shasum -a 256 Borrowed-Sleep-macos-arm64.zip
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: native/gpui/Borrowed-Sleep-macos-arm64.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux x86_64 (.tar.gz)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld cmake ninja-build pkg-config curl tar unzip \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            libvulkan-dev libwayland-dev libfontconfig1-dev libfreetype6-dev
+
+      - name: Install pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' native/gpui/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          rustup override set "$channel"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & git index
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-linux-${{ runner.arch }}-${{ hashFiles('native/gpui/Cargo.lock') }}
+          restore-keys: |
+            cargo-linux-${{ runner.arch }}-
+
+      - name: Resolve Blood 0.0.25 (Linux x86_64 official archive)
+        env:
+          BLOOD_LINUX_URL: ${{ vars.BLOOD_LINUX_URL }}
+          BLOOD_LINUX_SHA256: ${{ vars.BLOOD_LINUX_SHA256 }}
+        run: |
+          url="${BLOOD_LINUX_URL:-https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz}"
+          if [[ -n "${BLOOD_LINUX_SHA256:-}" ]]; then
+            expected_sha="$BLOOD_LINUX_SHA256"
+          elif [[ -z "${BLOOD_LINUX_URL:-}" ]]; then
+            expected_sha="0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+          else
+            expected_sha=""
+          fi
+          blood_dir="native/.scratch/blood-0.0.25-linux-x86_64"
+          archive="native/.scratch/blood-0.0.25-linux-x86_64.tar.gz"
+          mkdir -p "$blood_dir"
+          curl --retry 3 -fsSL "$url" -o "$archive"
+          if [[ -n "$expected_sha" ]]; then
+            printf '%s  %s\n' "$expected_sha" "$archive" | sha256sum -c -
+          fi
+          tar -xzf "$archive" -C "$blood_dir"
+          blood_bin="$(find "$PWD/$blood_dir" -maxdepth 3 -type f -name blood | head -n 1)"
+          if [[ -z "$blood_bin" ]]; then
+            echo "blood executable was not found after extracting $archive" >&2
+            exit 1
+          fi
+          chmod +x "$blood_bin"
+          "$blood_bin" --version
+          echo "BLOOD=$blood_bin" >> "$GITHUB_ENV"
+
+      - name: Cache prebuilt native C/C++ libraries (Linux x86_64)
+        id: native-cache-linux
+        uses: actions/cache@v4
+        with:
+          path: native/gpui/.scratch/native
+          key: native-abi-linux-${{ runner.arch }}-${{ hashFiles('native/gpui/native.sh', 'native/wedding/NavBridge.cpp', 'native/wedding/NavBridge.h') }}
+
+      - name: Build native C/C++/Blood ABI libraries
+        if: steps.native-cache-linux.outputs.cache-hit != 'true'
+        working-directory: native/gpui
+        run: ./native.sh
+
+      - name: Build and archive Linux x64 dist bundle
+        working-directory: native/gpui
+        run: |
+          ./build.sh
+          stage_tar="$(mktemp -d)"
+          trap 'rm -rf "$stage_tar"' EXIT
+          cp -a dist "$stage_tar/Borrowed-Sleep"
+          tar -C "$stage_tar" -czf Borrowed-Sleep-linux-x64.tar.gz Borrowed-Sleep
+          sha256sum Borrowed-Sleep-linux-x64.tar.gz
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: native/gpui/Borrowed-Sleep-linux-x64.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    name: Checksums & Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs: [build-windows, build-macos, build-linux]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify artifacts and generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          files=(
+            Borrowed-Sleep-Setup-x64.exe
+            Borrowed-Sleep-linux-x64.tar.gz
+            Borrowed-Sleep-macos-arm64.zip
+            Borrowed-Sleep-win64.zip
+          )
+          for f in "${files[@]}"; do
+            if [[ ! -s "$f" ]]; then
+              echo "Missing or empty release asset: $f" >&2
+              exit 1
+            fi
+          done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload consolidated release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          assets=(
+            release-assets/Borrowed-Sleep-win64.zip
+            release-assets/Borrowed-Sleep-Setup-x64.exe
+            release-assets/Borrowed-Sleep-macos-arm64.zip
+            release-assets/Borrowed-Sleep-linux-x64.tar.gz
+            release-assets/SHA256SUMS.txt
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            flags=(--title "Borrowed Sleep $TAG" --generate-notes --target "${GITHUB_SHA}")
+            if [[ "${INPUT_PRERELEASE}" == "true" || "$TAG" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$TAG" "${assets[@]}" "${flags[@]}"
+          fi

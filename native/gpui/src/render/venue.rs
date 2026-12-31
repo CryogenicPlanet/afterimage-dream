@@ -1,7 +1,7 @@
 //! Per-camera visibility for venue, foreground and costume geometry.
 //! Only omit complete, consecutive index or instance ranges. Equal-depth
 //! detail and translucent surfaces keep their original submission order.
-use super::{DrawTier, Frame, Geometry, Instances, LightPoint, Mesh, Shape, gpu};
+use super::{DrawTier, Frame, Geometry, Instances, Mesh, Shape, gpu};
 use crate::{
     geometry::Instance,
     wardrobe::{BONES, PALETTE, SkinVertex},
@@ -152,6 +152,19 @@ impl Frustum {
         b.intersects(&self.planes)
     }
 
+    /// True when every point of `b` lies strictly on the kept side of `clip`,
+    /// so the fragment shader never needs to evaluate `clipped(p)` / `discard`.
+    pub(super) fn strictly_inside_clip(&self, mut b: Bounds) -> bool {
+        if self.planes[6] == Vec4::W {
+            return true;
+        }
+        if self.bend.bend[2] != 0. {
+            (b.center, b.extent) = self.bend.bounds(b.center, b.extent);
+        }
+        let p = self.planes[6];
+        p.dot(b.center.extend(1.)) - p.truncate().abs().dot(b.extent) >= 0.004
+    }
+
     // The source has already followed its instance and the scenery fold.
     pub fn sees_light(&self, light: Vec4) -> bool {
         Bounds {
@@ -215,36 +228,32 @@ impl Frustum {
         ];
         b.intersects(&padded)
     }
+}
 
-    // Match sprites() drift, scenery fold, clip plane, smoothstep(.18,.85,w)
-    // and clamped billboard radius for static prism fields.
-    pub fn sees_light_bucket(&self, mut b: Bounds, radius: f32) -> bool {
-        if self.bend.bend[2] != 0. {
-            (b.center, b.extent) = self.bend.bounds(b.center, b.extent);
-        }
-        if self.planes[6].dot(b.center.extend(1.)) + self.planes[6].truncate().abs().dot(b.extent)
-            < 0.002
-        {
-            return false;
-        }
-        let w_c = self.w_plane.dot(b.center.extend(1.));
-        let w_r = self.w_plane.truncate().abs().dot(b.extent);
-        if w_c + w_r < 0.17 {
-            return false;
-        }
-        let b = b.pad(Vec3::splat(radius));
-        let mx = 2. * self.ndc_step.x;
-        let my = 2. * self.ndc_step.y;
-        let padded = [
-            self.planes[0] + self.w_plane * mx,
-            self.planes[1] + self.w_plane * mx,
-            self.planes[2] + self.w_plane * my,
-            self.planes[3] + self.w_plane * my,
-            self.planes[4],
-            self.planes[5],
-        ];
-        b.intersects(&padded)
+#[derive(Clone, Copy)]
+pub(super) struct FloorFilter {
+    pub(super) reflection_y: f32,
+    pub(super) min_px: f32,
+}
+
+fn mid_axis(e: Vec3) -> f32 {
+    let mut a = [e.x, e.y, e.z];
+    if a[0] > a[1] {
+        a.swap(0, 1);
     }
+    if a[1] > a[2] {
+        a.swap(1, 2);
+    }
+    if a[0] > a[1] {
+        a.swap(0, 1);
+    }
+    a[1]
+}
+
+fn emissive_style(params: [f32; 4]) -> bool {
+    params[2] > 0.
+        || (params[0] >= 0.
+            && matches!(params[3].round_ties_even() as u32, 4 | 10 | 40..=59 | 118 | 119))
 }
 
 #[derive(Default)]
@@ -252,6 +261,7 @@ pub(super) struct Pieces {
     local: Vec<Bounds>,
     silver: bool,
     other_receiver: bool,
+    emissive: bool,
 }
 impl Pieces {
     fn stride(n: u32) -> u32 {
@@ -262,9 +272,12 @@ impl Pieces {
     pub fn new(mesh: &Mesh) -> Self {
         let mut silver = false;
         let mut other_receiver = false;
+        let mut emissive = false;
         let mut sway = Vec3::ZERO;
         let mut rigid = true;
         for v in &mesh.vertices {
+            emissive |= v.params[2] > 0.
+                || matches!(v.params[3].round_ties_even() as u32, 4 | 10 | 40..=59 | 118 | 119);
             match v.params[3] as u32 {
                 // scenery_motion() wind in local metres. Its Y term scales
                 // with V, which need not be normalized on an authored mesh.
@@ -293,6 +306,7 @@ impl Pieces {
             local,
             silver,
             other_receiver,
+            emissive,
         }
     }
 }
@@ -309,6 +323,8 @@ struct Span {
     indices: Range<u32>,
     rows: Range<u32>,
     bounds: Option<Bounds>,
+    mid_extent: f32,
+    emissive: bool,
     coarse: Option<Coarse>,
 }
 
@@ -321,9 +337,10 @@ struct Coarse {
     levels: std::sync::Arc<[Range<u32>]>,
 }
 impl Span {
-    /// The visible index range for this view, if any. Every stand-in covers
-    /// all the pieces of a long mesh, so only the first piece draws it.
-    fn seen(&self, view: &Frustum) -> Option<Range<u32>> {
+    /// The visible index range and effective bounds for this view, if any.
+    /// Every stand-in covers all the pieces of a long mesh, so only the first
+    /// piece draws it.
+    fn seen_bounds(&self, view: &Frustum) -> Option<(Range<u32>, Option<Bounds>)> {
         let level = self
             .coarse
             .as_ref()
@@ -337,7 +354,9 @@ impl Span {
             }
             _ => (&self.indices, self.bounds),
         };
-        bounds.is_none_or(|b| view.sees(b)).then(|| indices.clone())
+        bounds
+            .is_none_or(|b| view.sees(b))
+            .then(|| (indices.clone(), bounds))
     }
 }
 
@@ -381,8 +400,14 @@ impl Groups {
         let levels: Option<std::sync::Arc<[_]>> =
             alone.then(|| mesh.stand_ins.levels.clone().into());
         let mut base = start;
+        let key_emissive = matches!(
+            key,
+            Shape::Recipe("chandelier" | "sconce" | "candelabra", ..)
+        );
         for chunk in rows.chunks(group) {
             let end = base + chunk.len() as u32;
+            let emissive =
+                pieces.emissive || key_emissive || chunk.iter().any(|i| emissive_style(i.params));
             let coarse = |whole| {
                 let m = chunk[0].transform;
                 let size = mesh.stand_ins.feature * m.x_axis.truncate().length();
@@ -407,6 +432,8 @@ impl Groups {
                     indices: 0..n,
                     rows: base..end,
                     bounds: None,
+                    mid_extent: f32::INFINITY,
+                    emissive,
                     coarse: coarse(None),
                 });
             } else {
@@ -416,10 +443,22 @@ impl Groups {
                 let coarse = coarse(Some(Bounds::enclosing(pieces.local.iter().map(placed))));
                 for (j, piece) in pieces.local.iter().enumerate() {
                     let a = j as u32 * stride;
+                    let mut mid_extent = 0_f32;
+                    let e = piece.extent;
+                    let bounds = Bounds::enclosing(chunk.iter().map(|i| {
+                        let m = i.transform;
+                        let raw = m.x_axis.truncate().abs() * e.x
+                            + m.y_axis.truncate().abs() * e.y
+                            + m.z_axis.truncate().abs() * e.z;
+                        mid_extent = mid_extent.max(mid_axis(raw));
+                        piece.transformed(m)
+                    }));
                     self.spans.push(Span {
                         indices: a..(a + stride).min(n),
                         rows: base..end,
-                        bounds: Some(placed(piece)),
+                        bounds: Some(bounds),
+                        mid_extent,
+                        emissive,
                         coarse: coarse.clone(),
                     });
                 }
@@ -433,15 +472,138 @@ impl Groups {
         self.draws.push(first..self.spans.len());
     }
 
-    fn visible(
+    fn span_culled(span: &Span, view: &Frustum, floor: Option<FloorFilter>, opaque: bool) -> bool {
+        let Some(b) = span.bounds else {
+            return false;
+        };
+        if !view.sees(b) {
+            return true;
+        }
+        let Some(f) = floor else {
+            return false;
+        };
+        if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.025 {
+            return true;
+        }
+        if !span.emissive && f.min_px > 0. {
+            let min_w = (view.w_plane.dot(b.center.extend(1.))
+                - view.w_plane.truncate().abs().dot(b.extent))
+            .max(0.1);
+            if 2. * span.mid_extent * view.focal_pixels < f.min_px * min_w {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn visible_instances_lod(
         &self,
         index: usize,
         view: &Frustum,
+        floor: FloorFilter,
+        mut submit: impl FnMut(Range<u32>, bool),
+    ) {
+        let slice = &self.spans[self.draws[index].clone()];
+        let no_clip = view.planes[6] == Vec4::W;
+        let mut run: Option<(Range<u32>, bool)> = None;
+        let mut k = 0;
+        while k < slice.len() {
+            let rows = slice[k].rows.clone();
+            let mut any_visible = false;
+            let mut all_solid = true;
+            while k < slice.len() && slice[k].rows == rows {
+                let span = &slice[k];
+                if !Self::span_culled(span, view, Some(floor), true) {
+                    any_visible = true;
+                    if !no_clip && !span.bounds.is_some_and(|b| view.strictly_inside_clip(b)) {
+                        all_solid = false;
+                    }
+                }
+                k += 1;
+            }
+            if !any_visible {
+                continue;
+            }
+            if let Some((r, s)) = &mut run {
+                if *s == all_solid && r.end == rows.start {
+                    r.end = rows.end;
+                    continue;
+                }
+                submit(r.clone(), *s);
+            }
+            run = Some((rows, all_solid));
+        }
+        if let Some((r, s)) = run {
+            submit(r, s);
+        }
+    }
+
+    fn span_visible(
+        span: &Span,
+        view: &Frustum,
+        floor: Option<FloorFilter>,
+        opaque: bool,
+    ) -> Option<(Range<u32>, Option<Bounds>)> {
+        let (indices, bounds) = span.seen_bounds(view)?;
+        if let (Some(f), Some(b)) = (floor, bounds) {
+            if opaque && b.center.y + b.extent.y <= f.reflection_y + 0.025 {
+                return None;
+            }
+            if !span.emissive && f.min_px > 0. {
+                let min_w = (view.w_plane.dot(b.center.extend(1.))
+                    - view.w_plane.truncate().abs().dot(b.extent))
+                .max(0.1);
+                if 2. * span.mid_extent * view.focal_pixels < f.min_px * min_w {
+                    return None;
+                }
+            }
+        }
+        Some((indices, bounds))
+    }
+
+    fn visible_with_clip(
+        &self,
+        index: usize,
+        view: &Frustum,
+        floor: Option<FloorFilter>,
+        mut submit: impl FnMut(Range<u32>, Range<u32>, bool),
+    ) {
+        let mut run: Option<(Range<u32>, Range<u32>, bool)> = None;
+        let no_clip = view.planes[6] == Vec4::W;
+        for span in &self.spans[self.draws[index].clone()] {
+            let Some((indices, bounds)) = Self::span_visible(span, view, floor, true) else {
+                continue;
+            };
+            let solid = no_clip || bounds.is_some_and(|b| view.strictly_inside_clip(b));
+            if let Some((i, rows, s)) = &mut run {
+                if *s == solid && *i == indices && rows.end == span.rows.start {
+                    rows.end = span.rows.end;
+                    continue;
+                }
+                if *s == solid && *rows == span.rows && i.end == indices.start {
+                    i.end = indices.end;
+                    continue;
+                }
+                submit(i.clone(), rows.clone(), *s);
+            }
+            run = Some((indices, span.rows.clone(), solid));
+        }
+        if let Some((i, rows, s)) = run {
+            submit(i, rows, s);
+        }
+    }
+
+    fn visible_filtered(
+        &self,
+        index: usize,
+        view: &Frustum,
+        floor: Option<FloorFilter>,
+        opaque: bool,
         mut submit: impl FnMut(Range<u32>, Range<u32>),
     ) {
         let mut run: Option<(Range<u32>, Range<u32>)> = None;
         for span in &self.spans[self.draws[index].clone()] {
-            let Some(indices) = span.seen(view) else {
+            let Some((indices, _)) = Self::span_visible(span, view, floor, opaque) else {
                 continue;
             };
             if let Some((i, rows)) = &mut run {
@@ -460,6 +622,15 @@ impl Groups {
         if let Some((i, rows)) = run {
             submit(i, rows)
         }
+    }
+
+    pub(super) fn visible(
+        &self,
+        index: usize,
+        view: &Frustum,
+        submit: impl FnMut(Range<u32>, Range<u32>),
+    ) {
+        self.visible_filtered(index, view, None, true, submit);
     }
 }
 
@@ -527,6 +698,9 @@ impl Instances {
         r: &mut gpu::RenderPass,
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
+        floor: Option<FloorFilter>,
+        solid_pipe: &gpu::RenderPipeline,
+        clipped_pipe: &gpu::RenderPipeline,
     ) {
         if !self.any_covered {
             return;
@@ -534,19 +708,39 @@ impl Instances {
         let Some(buffer) = &self.buffer else { return };
         let groups = self.groups.as_ref().unwrap();
         r.set_vertex_buffer(1, buffer.slice(..));
+        let mut active: Option<bool> = None;
         for index in 0..self.alpha_start {
             if !self.draw_covered[index] {
                 continue;
             }
+            let m = &meshes[&self.draws[index].0];
             let mut bound = false;
-            groups.visible(index, view, |indices, rows| {
-                if !bound {
-                    let m = &meshes[&self.draws[index].0];
-                    m.bind(r);
-                    bound = true;
-                }
-                r.draw_indexed(indices, 0, rows);
-            });
+            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+                groups.visible_instances_lod(index, view, f, |rows, solid| {
+                    if active != Some(solid) {
+                        r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
+                        active = Some(solid);
+                    }
+                    if !bound {
+                        r.set_vertex_buffer(0, m.v.slice(..));
+                        r.set_index_buffer(lod_buf.slice(..), *lod_fmt);
+                        bound = true;
+                    }
+                    r.draw_indexed(0..*lod_n, 0, rows);
+                });
+            } else {
+                groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
+                    if active != Some(solid) {
+                        r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
+                        active = Some(solid);
+                    }
+                    if !bound {
+                        m.bind(r);
+                        bound = true;
+                    }
+                    r.draw_indexed(indices, 0, rows);
+                });
+            }
         }
     }
 
@@ -555,7 +749,9 @@ impl Instances {
         r: &mut gpu::RenderPass,
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
-        pipes: [&gpu::RenderPipeline; 4],
+        floor: Option<FloorFilter>,
+        solid_pipes: [&gpu::RenderPipeline; 4],
+        clipped_pipes: [&gpu::RenderPipeline; 4],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start == 0 {
@@ -563,22 +759,41 @@ impl Instances {
         }
         let groups = self.groups.as_ref().unwrap();
         r.set_vertex_buffer(1, buffer.slice(..));
-        let mut active: Option<DrawTier> = None;
+        let mut active: Option<(DrawTier, bool)> = None;
         for index in 0..self.alpha_start {
             let tier = self.draw_tier[index];
+            let m = &meshes[&self.draws[index].0];
             let mut bound = false;
-            groups.visible(index, view, |indices, rows| {
-                if active != Some(tier) {
-                    r.set_pipeline(pipes[tier as usize]);
-                    active = Some(tier);
-                }
-                if !bound {
-                    let m = &meshes[&self.draws[index].0];
-                    m.bind(r);
-                    bound = true;
-                }
-                r.draw_indexed(indices, 0, rows);
-            });
+            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+                groups.visible_instances_lod(index, view, f, |rows, solid| {
+                    let key = (tier, solid);
+                    if active != Some(key) {
+                        let pipes = if solid { solid_pipes } else { clipped_pipes };
+                        r.set_pipeline(pipes[tier as usize]);
+                        active = Some(key);
+                    }
+                    if !bound {
+                        r.set_vertex_buffer(0, m.v.slice(..));
+                        r.set_index_buffer(lod_buf.slice(..), *lod_fmt);
+                        bound = true;
+                    }
+                    r.draw_indexed(0..*lod_n, 0, rows);
+                });
+            } else {
+                groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
+                    let key = (tier, solid);
+                    if active != Some(key) {
+                        let pipes = if solid { solid_pipes } else { clipped_pipes };
+                        r.set_pipeline(pipes[tier as usize]);
+                        active = Some(key);
+                    }
+                    if !bound {
+                        m.bind(r);
+                        bound = true;
+                    }
+                    r.draw_indexed(indices, 0, rows);
+                });
+            }
         }
     }
 
@@ -587,6 +802,7 @@ impl Instances {
         r: &mut gpu::RenderPass,
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
+        floor: Option<FloorFilter>,
         pipes: [&gpu::RenderPipeline; 3],
     ) {
         let Some(buffer) = &self.buffer else { return };
@@ -597,15 +813,44 @@ impl Instances {
         r.set_vertex_buffer(1, buffer.slice(..));
         let mut active = None;
         for index in self.alpha_start..self.draws.len() {
+            let shape = self.draws[index].0;
+            if floor.is_some()
+                && matches!(
+                    shape,
+                    Shape::Flute(_)
+                        | Shape::Recipe("table" | "sconce" | "chandelier", .., true)
+                )
+            {
+                continue;
+            }
+            // Keep close fountain water reflections (e.g. on the terrace), skip
+            // distant occluded fountain water streams in the ballroom reflection.
+            let span_floor = if floor.is_some()
+                && matches!(shape, Shape::Recipe("fountain", .., true))
+            {
+                let close = groups.spans[groups.draws[index].clone()].iter().any(|s| {
+                    s.bounds.is_none_or(|b| {
+                        view.w_plane.dot(b.center.extend(1.))
+                            - view.w_plane.truncate().abs().dot(b.extent)
+                            < 10.
+                    })
+                });
+                if !close {
+                    continue;
+                }
+                floor
+            } else {
+                floor
+            };
             let tier = self.alpha_tier[index - self.alpha_start];
             let mut bound = false;
-            groups.visible(index, view, |indices, rows| {
+            groups.visible_filtered(index, view, span_floor, false, |indices, rows| {
                 if active != Some(tier) {
                     r.set_pipeline(pipes[tier as usize]);
                     active = Some(tier);
                 }
                 if !bound {
-                    let m = &meshes[&self.draws[index].0];
+                    let m = &meshes[&shape];
                     m.bind(r);
                     bound = true;
                 }
@@ -721,89 +966,6 @@ impl Joints {
     }
 }
 
-struct LightBucket {
-    range: Range<u32>,
-    bounds: Bounds,
-    radius: f32,
-}
-
-pub(super) struct LightField {
-    layers: [Vec<LightBucket>; 3],
-}
-
-impl LightField {
-    // Partition additive static prism points into spatial cells once at startup,
-    // separating rare large halos so small glints keep tight bounds.
-    pub fn build(points: &mut [LightPoint], spans: [Range<u32>; 3]) -> Self {
-        let key = |p: &LightPoint| {
-            let large = p.rgba[3].abs() > 0.15;
-            let cell = if large { 8.0 } else { 4.0 };
-            (
-                large,
-                (p.pos[2] / cell).floor() as i32,
-                (p.pos[0] / cell).floor() as i32,
-                (p.pos[1] / cell).floor() as i32,
-            )
-        };
-        let layers = spans.map(|span| {
-            let base = span.start as usize;
-            let slice = &mut points[base..span.end as usize];
-            slice.sort_by_key(key);
-            let mut buckets = Vec::new();
-            let mut i = 0;
-            while i < slice.len() {
-                let k = key(&slice[i]);
-                let start = i;
-                let mut lo = Vec3::splat(f32::INFINITY);
-                let mut hi = -lo;
-                let mut drift = false;
-                let mut max_diam = 0_f32;
-                while i < slice.len() && key(&slice[i]) == k {
-                    let pt = slice[i];
-                    let p = Vec3::from_slice(&pt.pos[..3]);
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                    drift |= pt.rgba[3] < 0.;
-                    max_diam = max_diam.max(pt.rgba[3].abs());
-                    i += 1;
-                }
-                let pad = if drift {
-                    Vec3::new(0.086, 0.086, 0.)
-                } else {
-                    Vec3::ZERO
-                };
-                buckets.push(LightBucket {
-                    range: (base + start) as u32..(base + i) as u32,
-                    bounds: Bounds::new(lo - pad, hi + pad),
-                    radius: max_diam * 0.5 + 0.01,
-                });
-            }
-            buckets
-        });
-        Self { layers }
-    }
-
-    pub fn visible(&self, layer: usize, view: &Frustum, mut submit: impl FnMut(Range<u32>)) {
-        let mut run: Option<Range<u32>> = None;
-        for bucket in &self.layers[layer] {
-            if !view.sees_light_bucket(bucket.bounds, bucket.radius) {
-                continue;
-            }
-            if let Some(r) = &mut run {
-                if r.end == bucket.range.start {
-                    r.end = bucket.range.end;
-                    continue;
-                }
-                submit(r.clone());
-            }
-            run = Some(bucket.range.clone());
-        }
-        if let Some(r) = run {
-            submit(r);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,6 +1031,8 @@ mod tests {
                 indices: start..start + 3,
                 rows: 0..1,
                 bounds,
+                mid_extent: 1.,
+                emissive: false,
                 coarse: None,
             });
         }
@@ -893,6 +1057,8 @@ mod tests {
                     indices,
                     rows: 0..1,
                     bounds: Some(point(at)),
+                    mid_extent: 1.,
+                    emissive: false,
                     coarse: Some(coarse.clone()),
                 });
             }
@@ -1088,43 +1254,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn light_field_buckets_preserve_all_points_and_keep_halos_and_folds() {
-        let mut pts = vec![
-            LightPoint::new(vec3(0., 1., -5.), Vec3::ONE, 0.03),
-            LightPoint::new(vec3(0., 1., 6.), Vec3::ONE, 0.03),
-            LightPoint::new(vec3(-2.6, 1., -3.), Vec3::ONE, 2.2),
-            LightPoint::new(vec3(0., 1., -70.), Vec3::ONE, -0.02),
-        ];
-        let lf = LightField::build(&mut pts, [0..4, 4..4, 4..4]);
-        let mut frame = camera();
-        let frustum = Frustum::new(&frame, None);
-        let mut seen = Vec::new();
-        lf.visible(0, &frustum, |r| seen.extend(r));
-        assert!(
-            seen.iter()
-                .any(|&i| (pts[i as usize].pos[2] + 5.).abs() < 0.01)
-        );
-        assert!(
-            seen.iter()
-                .any(|&i| (pts[i as usize].rgba[3] - 2.2).abs() < 0.01)
-        );
-        assert!(!seen.iter().any(|&i| pts[i as usize].pos[2] > 5.));
-        // Fold pulls the distant drifting point into view.
-        let fold = Fold::default().bend(Site::new(Vec2::ZERO, Vec2::ONE, 1.), 1.);
-        let q = fold.point(vec3(0., 1., -70.));
-        frame.vp *= Mat4::look_at_rh(q + Vec3::X, q, Vec3::Y);
-        frame.bend = fold.bend;
-        frame.hinge = fold.hinge;
-        let bent = Frustum::new(&frame, None);
-        let mut bent_seen = Vec::new();
-        lf.visible(0, &bent, |r| bent_seen.extend(r));
-        assert!(
-            bent_seen
-                .iter()
-                .any(|&i| (pts[i as usize].pos[2] + 70.).abs() < 0.01)
-        );
     }
 }

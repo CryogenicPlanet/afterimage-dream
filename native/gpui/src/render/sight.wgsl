@@ -4,11 +4,6 @@
 const CORNER=vec3f(-25.6,-1.,-17.92);
 const LIVE_BODIES=16384u;
 fn gradient_noise(p:vec2f)->f32 {return fract(52.9829189*fract(dot(p,vec2f(.06711056,.00583715))));}
-fn chance(px:vec2f,k:f32)->vec2f {
-    let turn=f32(u32(f.jitter.w)&63u);
-    let p=px+5.588238*turn+vec2f(47.*k,17.*k);
-    return vec2f(gradient_noise(p),gradient_noise(p.yx+vec2f(113.5,71.3)));
-}
 fn basis(n:vec3f)->mat3x3f {
     let s=select(-1.,1.,n.z>=0.);
     let a=-1./(s+n.z);
@@ -48,7 +43,7 @@ fn look(start:vec3f,toward:vec3f,near:f32,far:f32)->Found {
     let w=hit.world_to_object;
     var n=normalize(opened(unpack2x16snorm(facet.x))*mat3x3f(w[0],w[1],w[2]));
     if dot(n,toward)>0. {n=-n;}
-    return Found(hit.t,n,pow(paint,vec3f(2.2)),8.*select(own.a,dye.a,(body.z&1u)!=0u));
+    return Found(hit.t,n,pow(max(paint,vec3f(0.)),vec3f(2.2)),8.*select(own.a,dye.a,(body.z&1u)!=0u));
 }
 // What the baked field knows about the light arriving at a distant surface.
 fn known(p:vec3f,n:vec3f)->vec3f {
@@ -63,8 +58,11 @@ fn known(p:vec3f,n:vec3f)->vec3f {
     let back=textureSampleLevel(bounce,tiles,wide,1.).rgb;
     let day=textureSampleLevel(direct,tiles,wide,1.).rgb;
     if f.air.x>0. {
-        let sun_bounce=day*day*(3.8+2.6*f.air.x)*vec3f(1.06,1.01,.93);
-        return f.weather.x*(near*(.08+.86*facing)+4.6*back*back)+f.air.x*sun_bounce
+        let daylight=f.air.x;
+        let in_hall=(f.scene.x==0. && p.z<8.9 && abs(p.x)<10.8) || f.scene.x==1.;
+        let lamp_keep=select(1.,1.-.88*smoothstep(.35,.95,daylight),in_hall);
+        let sun_bounce=day*day*(4.2+2.4*daylight)*vec3f(1.04,1.02,.96);
+        return f.weather.x*lamp_keep*(near*(.08+.86*facing)+4.6*back*back)+daylight*sun_bounce
             +vec3f(.019,.017,.024);
     }
     return f.weather.x*(near*(.08+.86*facing)+4.6*back*back)+3.8*f.air.x*day*day
@@ -78,9 +76,10 @@ fn dusk(d:vec3f)->vec3f {
         let sun=f.moon.xyz;
         let near=saturate(.5+.5*dot(d,sun));
         let n4=near*near*near*near;
-        let warm=vec3f(1.15,.82,.48)*n4*(.35+.75*(1.-day))*saturate(f.moon.w*55.);
-        let blue=mix(vec3f(.95,1.08,1.22),vec3f(.20,.46,1.05),up);
-        let sky=night+(blue+warm)*(day*mix(1.10,1.65,day));
+        let dusk_warm=mix(.16,1.15,(1.-day)*(1.-day));
+        let warm=vec3f(1.28,.76,.38)*n4*dusk_warm*saturate(f.moon.w*55.);
+        let blue=mix(vec3f(.68,.92,1.28),vec3f(.16,.42,1.12),up);
+        let sky=night+(blue+warm)*(day*mix(1.08,1.50,day));
         return sky*mix(vec3f(1.),f.sky_tint.rgb,.7)*smoothstep(-.32,.02,d.y);
     }
     let sky=mix(vec3f(.30,.215,.30),vec3f(.075,.088,.205),up)+f.air.x*vec3f(.46,.60,.78);

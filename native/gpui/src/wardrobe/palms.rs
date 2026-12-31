@@ -181,37 +181,29 @@ impl Rig<'_> {
     }
 
     // All four fingers share three joints in the fitted rig. Rotation alone
-    // leaves the fingers fanned out, with the little finger bent past its tip.
+    // leaves the little finger bent past its tip.
     // These three hand-space skin transforms fit the closed knuckles, middle
     // and end segments of the four fingers together. Axes are palm normal,
     // thumb and middle finger. Translations are in metacarpal lengths.
-    // `idle` first draws the fan together, as a hand with nothing in it does.
-    pub(super) fn close_fingers(
-        &self,
-        bones: &mut [Mat4; PALETTE],
-        weights: [f32; 2],
-        idle: [f32; 2],
-    ) {
+    pub(super) fn close_fingers(&self, bones: &mut [Mat4; PALETTE], weights: [f32; 2]) {
         const FIST: [[Vec4; 3]; 3] = [
             [
                 vec4(0.146, -0.248, 0.882, -0.760),
-                vec4(0.064, 0.757, 0.093, -0.095),
+                vec4(0.064, 0.830, 0.093, -0.095),
                 vec4(-0.993, 0.019, 0.192, 0.858),
             ],
             [
                 vec4(-0.819, -0.118, 0.480, -0.076),
-                vec4(0.048, 0.617, 0.026, -0.035),
+                vec4(0.048, 0.750, 0.026, -0.035),
                 vec4(-0.531, 0.145, -0.615, 1.724),
             ],
             [
                 vec4(-0.883, 0.052, -0.360, 1.097),
-                vec4(0.013, 0.569, 0.041, -0.065),
+                vec4(0.013, 0.740, 0.041, -0.065),
                 vec4(0.483, 0.203, -0.424, 1.127),
             ],
         ];
-        for (wrist, side, weight, idle) in
-            [(8, 1., weights[1], idle[1]), (18, -1., weights[0], idle[0])]
-        {
+        for (wrist, side, weight) in [(8, 1., weights[1]), (18, -1., weights[0])] {
             let origin = self.rest[wrist];
             let finger = self.rest[wrist + 1] - origin;
             let mut bind = hand_frame(finger, self.rest[wrist + 4] - origin);
@@ -223,13 +215,6 @@ impl Rig<'_> {
                     * Mat4::from_mat3_translation(bind * flex * bind.transpose(), bind * offset)
                     * Mat4::from_translation(-origin);
                 let bone = &mut bones[wrist + i + 1];
-                let across = bind.y_axis;
-                let narrow = across * ([-0.10, -0.20, -0.27][i] * idle);
-                let gather = Mat3::IDENTITY
-                    + Mat3::from_cols(across.x * narrow, across.y * narrow, across.z * narrow);
-                *bone *= Mat4::from_translation(origin)
-                    * Mat4::from_mat3(gather)
-                    * Mat4::from_translation(-origin);
                 *bone = *bone * (1. - weight) + target * weight;
             }
         }

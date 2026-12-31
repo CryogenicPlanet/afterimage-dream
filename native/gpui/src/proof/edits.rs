@@ -218,7 +218,7 @@ impl Bench {
 pub fn run(res: &Resources, seed: u32, size: [u32; 2], quality: Preset) -> Result<()> {
     let g = quality.graphics();
     let [w, h] = g.scaled_size(size);
-    let inst = wgpu::Instance::default();
+    let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let mut b = Bench {
         seed,
         r: Renderer::with_quality(res, &inst, None, w, h, g.quality_args())?,

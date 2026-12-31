@@ -225,7 +225,7 @@ fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->Land{
 
     let earth=evening(mix(ground*1.3,ground,frost),normal);
     let lamp=max(0.,v.uv.y);
-    let lamp_light=pow(f.lamps.rgb,vec3f(2.2))*(1.-.96*f.air.x)*lamp*(.13+.093*detail);
+    let lamp_light=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-.96*f.air.x)*lamp*(.13+.093*detail);
     let contact=clamp(v.uv.y,-1.,0.);
     return Land((earth+ground*lamp_light*2.)*(1.+.64*contact)*(1.-wet*.26),ground*(1.+.4*contact),normal);
 }
@@ -301,7 +301,7 @@ fn river_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,uv:vec2f,metric:mat2x2f)->
     let normal=normalize(bendNormal(vec3f(-slope.x,1.,-slope.y),v.intrinsic));
     let ray=reflect(-view,normal);
     let incident=saturate(dot(normal,view));
-    let fresnel=.046+.88*pow(1.-incident,4.02)+min(.067,wakePower*.43);
+    let fresnel=.046+.88*pow(saturate(1.-incident),4.02)+min(.067,wakePower*.43);
     let run=dot(p,f.bend.xy)-f.hinge.x;
     let tilt=abs(f.bend.z)*clamp(run+3.,0.,f.hinge.y);
     let planar=select(0.,1.-smoothstep(.0,.30,tilt),f.scene.z<.5);
@@ -364,7 +364,7 @@ fn river_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,uv:vec2f,metric:mat2x2f)->
     let auric=select(vec3f(1.,.69,.49),mix(vec3f(1.,.69,.49),key_colour()*.55,f.air.x),f.air.x>0.);
     let sparkle=(auric*spec+vec3f(1.,.91,.83)*hot*facets*(10.+31.*facets))*
         saturate(f.moon.w*52.)*visibility*smoothstep(-.01,.13,nl)*(.13+.87*f.air.x);
-    let lights=pow(f.lamps.rgb,vec3f(2.2))*max(v.uv.y,0.)*.025*select(1.,1.-f.air.x,f.air.x>0.);
+    let lights=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*max(v.uv.y,0.)*.025*select(1.,1.-f.air.x,f.air.x>0.);
     var lamps=vec3f(0.);
     if f.scene.z<.5 && pixel<.26 {
         lamps=quayLights(v,normal,view,n,pixel)*(1.-smoothstep(.14,.26,pixel));
@@ -427,7 +427,8 @@ fn bridge_light(v:Varying,albedo:vec3f,n:vec3f,pixel:f32)->vec3f {
     let glints=lamp_glints(v,relief,eye,mix(.13,.02,film),.03)*(.35+.65*film)*select(1.,1.-f.air.x,f.air.x>0.);
     var sun_glint=vec3f(0.);
     if f.air.x>0. {
-        let half_v=normalize(eye+f.moon.xyz);
+        let hv=eye+f.moon.xyz;
+        let half_v=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
         let spec=pow(saturate(dot(relief,half_v)),mix(28.,180.,film));
         sun_glint=key_colour()*spec*film*sunlit(v.p,n)*.45*f.air.x;
     }

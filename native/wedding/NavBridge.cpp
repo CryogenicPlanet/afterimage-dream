@@ -1,9 +1,11 @@
 #include "NavBridge.h"
 #include <DetourNavMeshBuilder.h>
 #include <DetourNavMeshQuery.h>
+#include <cstddef>
+#include <cstdlib>
+#include <initializer_list>
 #include <memory>
 #include <vector>
-#include <cstdlib>
 
 // The venue already supplies a clearance-expanded occupancy map. Emit one
 // Detour tile directly, so editing a doorway needs no geometry rasterization.
@@ -17,7 +19,7 @@ struct VowsNav {
     std::vector<dtPolyRef> corridor;
 
     int index(int x, int z) const {
-        return x>=0 && x<w && z>=0 && z<h ? polygon[z*w+x] : 0xffff;
+        return x>=0 && x<w && z>=0 && z<h ? polygon[static_cast<size_t>(z*w+x)] : 0xffff;
     }
 
     // Follow the centers of traversable cells. The ordinary Detour funnel can
@@ -41,29 +43,33 @@ VowsNav *vows_nav_create(const uint8_t *open, int32_t w, int32_t h) {
     if(!open || w<1 || h<1 || w>256 || h>256 || w*h>16384) return nullptr;
     auto nav=std::make_unique<VowsNav>();
     nav->w=w; nav->h=h;
-    nav->polygon.resize(w*h,0xffff);
+    nav->polygon.resize(static_cast<size_t>(w*h),0xffff);
     for(int i=0;i<w*h;++i) if(open[i]) {
-        nav->polygon[i]=nav->cell.size();
+        nav->polygon[static_cast<size_t>(i)]=static_cast<unsigned short>(nav->cell.size());
         nav->cell.push_back(i);
     }
-    int count=nav->cell.size();
+    int count=static_cast<int>(nav->cell.size());
     if(!count) return nullptr;
-    std::vector<unsigned short> verts, polys, flags(count,1);
-    std::vector<unsigned char> areas(count,0);
+    std::vector<unsigned short> verts, polys, flags(static_cast<size_t>(count),1);
+    std::vector<unsigned char> areas(static_cast<size_t>(count),0);
     for(int z=0;z<=h;z++) for(int x=0;x<=w;x++){
-        verts.push_back(x); verts.push_back(0); verts.push_back(z);
+        verts.push_back(static_cast<unsigned short>(x));
+        verts.push_back(0);
+        verts.push_back(static_cast<unsigned short>(z));
     }
     for(int i : nav->cell) {
         int x=i%w, z=i/w, v=z*(w+1)+x;
         for(int k:{v,v+w+1,v+w+2,v+1,nav->index(x-1,z),nav->index(x,z+1),
-                   nav->index(x+1,z),nav->index(x,z-1)}) polys.push_back(k);
+                   nav->index(x+1,z),nav->index(x,z-1)}) {
+            polys.push_back(static_cast<unsigned short>(k));
+        }
     }
     dtNavMeshCreateParams p{};
-    p.verts=verts.data(); p.vertCount=verts.size()/3;
+    p.verts=verts.data(); p.vertCount=static_cast<int>(verts.size()/3);
     p.polys=polys.data(); p.polyCount=count; p.nvp=4;
     p.polyFlags=flags.data(); p.polyAreas=areas.data();
     p.cs=0.5f; p.ch=0.1f; p.walkableHeight=1.8f; p.walkableRadius=0.22f;
-    p.bmax[0]=w*p.cs; p.bmax[1]=2; p.bmax[2]=h*p.cs;
+    p.bmax[0]=static_cast<float>(w)*p.cs; p.bmax[1]=2.0f; p.bmax[2]=static_cast<float>(h)*p.cs;
     unsigned char *data=nullptr;
     int size=0;
     if(!dtCreateNavMeshData(&p,&data,&size)) return nullptr;
@@ -74,7 +80,7 @@ VowsNav *vows_nav_create(const uint8_t *open, int32_t w, int32_t h) {
     if(dtStatusFailed(nav->query.init(&nav->mesh,count < 16 ? 16 : count))) return nullptr;
     const dtNavMesh &mesh=nav->mesh;
     nav->base=mesh.getPolyRefBase(mesh.getTile(0));
-    nav->corridor.resize(count);
+    nav->corridor.resize(static_cast<size_t>(count));
     return nav.release();
 }
 
@@ -94,7 +100,7 @@ int32_t vows_nav_path(VowsNav *nav,int32_t a,int32_t b,int32_t *path,int32_t cap
     dtQueryFilter filter;
     int n=0;
     auto &route=nav->corridor;
-    dtStatus status=nav->query.findPath(ref(a),ref(b),start,end,&filter,route.data(),&n,route.size());
+    dtStatus status=nav->query.findPath(ref(a),ref(b),start,end,&filter,route.data(),&n,static_cast<int>(route.size()));
     if(dtStatusFailed(status) || n<2 || route[n-1]!=ref(b)) return -1;
     auto at=[&](int i){return nav->cell[nav->mesh.decodePolyIdPoly(route[i])];};
     int used=0;

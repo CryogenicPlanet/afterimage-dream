@@ -30,7 +30,9 @@ pub(crate) const MUTED: u32 = 0xd4c5ca;
 pub(crate) const DIM: u32 = 0xb9a5b0;
 #[cfg(target_os = "macos")]
 const SERIF: &str = "Baskerville";
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+const SERIF: &str = "Georgia";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const SERIF: &str = "DejaVu Serif";
 
 pub(crate) fn small(text: impl Into<String>) -> Div {
