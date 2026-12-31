@@ -690,11 +690,18 @@ fn river_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,uv:vec2f,metric:mat2x2f)->
     let b=p-(other-.5)*speed*2.32558;
     let gust=fibres(p*vec2f(.27,.59)+1.9*wind);
     let swell=riverSwell(p);
-    let swellPeak=mix(textureSampleGrad(waves,tiles,b/9.6,0,metric[0]/9.6,metric[1]/9.6),
+    // The second phase is turned and stretched, so that no crest comes round
+    // again one tile further on.
+    let turned=mat2x2f(.0650,.0489,-.0489,.0650);
+    let cross=textureSampleGrad(waves,tiles,turned*b,0,turned*metric[0],turned*metric[1]);
+    let swellPeak=mix(vec4f((cross.xy*turned)*12.3,cross.zw),
                  textureSampleGrad(waves,tiles,a/9.6,0,metric[0]/9.6,metric[1]/9.6),w);
     let cap=mix(textureSampleGrad(waves,tiles,b/1.12,1,metric[0]/1.12,metric[1]/1.12),
                 textureSampleGrad(waves,tiles,a/1.12,1,metric[0]/1.12,metric[1]/1.12),w);
-    let short=swellPeak.xy*(.59+.87*gust)+cap.xy*(.52+1.21*gust+water.z+.74*f.fabric.y);
+    // Gusts roughen the river in long patches and leave slicks between them.
+    let slick=smoothstep(.36,.62,.7*fibres(p*vec2f(.041,.060)+tide*vec2f(.021,.013))+.3*fibres(p*vec2f(.17,.23)-tide*.03));
+    let breeze=.30+.95*slick;
+    let short=breeze*swellPeak.xy*(.59+.87*gust)+cap.xy*(.52+1.21*gust+water.z+.74*f.fabric.y);
     let slope=fade*(swell.xy+short*f.flow.y*(1.+water.z*.5)/sqrt(w*w+(1.-w)*(1.-w))+.18*ripple);
     let normal=normalize(bendNormal(vec3f(-slope.x,1.,-slope.y),v.intrinsic));
     let ray=reflect(-view,normal);
@@ -710,10 +717,20 @@ fn river_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,uv:vec2f,metric:mat2x2f)->
         let distanceToScene=clamp(4.6/max(ray.y,.108),1.,43.);
         let reflected=f.vp*vec4f(v.p+reflect(ray,vec3f(0.,1.,0.))*distanceToScene,1.);
         let q=clamp(.5+reflected.xy*vec2f(.5,-.5)/max(.01,reflected.w),vec2f(.002),vec2f(.998));
-        let spread=vec2f(.00057,.0014)*(1.+.76*far);
-        image=textureSampleLevel(estuary,clamp_linear,q,0.).rgb*.76
-            +textureSampleLevel(estuary,clamp_linear,q+spread,0.).rgb*.12
-            +textureSampleLevel(estuary,clamp_linear,q-spread,0.).rgb*.12;
+        // Ripples too small to draw still tilt the mirror towards the eye
+        // and away from it, which pulls every light out into a long streak.
+        let tilt=mix(.0012,.030,smoothstep(.006,.11,pixel))*breeze*f.flow.y;
+        let long=vec2f(.0004+.02*tilt,tilt*f.screen.z*2.);
+        let phase=fract(7.13*cap.w+3.7*swellPeak.w)-.5;
+        var total=0.;
+        for(var i=0;i<7;i++) {
+            let k=(f32(i)-3.+phase)/3.;
+            let share=exp(-1.6*k*k);
+            let o=vec2f(long.x*sin(f32(i)*2.4),long.y*k);
+            image+=share*textureSampleLevel(estuary,clamp_linear,clamp(q+o,vec2f(.002),vec2f(.998)),0.).rgb;
+            total+=share;
+        }
+        image/=total;
     }
     if planar<1. {
         // Real world sky through the gap. Broad scattered light fills
@@ -910,7 +927,7 @@ fn canopy(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
 }
 // Light from the whole sky on a slope, as mountain_light sees it.
 fn country_sky(n:vec3f,view:vec3f)->vec3f {
-    let above=heavens(vec3f(0.,1.,0.))*2.1+heavens(normalize(vec3f(view.x,.42,view.z)))*.55;
+    let above=overhead()*3.;
     let turned=saturate(.42-.58*dot(n.xz,normalize(view.xz)));
     let back=heavens(normalize(vec3f(-view.x,.10,-view.z)))*turned*(1.-.75*f.air.x);
     return (above*(.45+.75*n.y)+back*.85)*(1.9-.9*f.air.x);
@@ -963,7 +980,7 @@ fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3
         normal=normalize(mix(normal,mix(crown,normal,lod),cover));
     }
     // Snow on the highest crests.
-    let snow=smoothstep(82.,104.,h+34.*(patchy-.5)-60.*steep+f.weather.y*90.);
+    let snow=smoothstep(104.,128.,h+44.*(patchy-.5)-70.*steep+f.weather.y*110.);
     ground=mix(ground,vec3f(.66,.73,.84),snow);
 
     let sky=v.params.y;
