@@ -452,7 +452,10 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
     let view=normalize(v.p-f.eye_time.xyz);
     let cosine=saturate(-dot(view,n));
     let slope=vec2f(dot(view,tangent),dot(view,rise_axis))/max(.09,cosine);
-    let aa=clamp(pixel*.62,.0011,.28);
+    // Lit panes are far brighter than the wall. A pixel that nears the width of
+    // a bar needs a wider edge, or a slow step turns it on and off.
+    let far=smoothstep(.045,.105,pixel);
+    let aa=clamp(pixel*mix(.62,1.05,far),.0011,.28);
     let nearby=1.-smoothstep(.055,.17,pixel);
 
     let attic=tall<2.2;
@@ -800,6 +803,8 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
         let iron=mix(vec3f(.115,.125,.120),vec3f(.17,.080,.042),.6*rust)*ribs*(.8+.35*cloud);
         pane=iron*town_light(field,normalize(n+rise_axis*(slat-.5)*.9),up,visible,.6);
     }
+    // Too thin to draw, the bars dim the whole pane by the share they cover.
+    bar=mix(bar,select(.27,.12,shop),far);
     let joinery=select(mix(vec3f(.46,.43,.37),vec3f(.16,.17,.16),step(.55,fract(seed*23.))),vec3f(.045,.050,.046),shop || rooflight);
     let timber=joinery*(.8+.3*grit)*town_light(field,n,up,visible,.55);
     pane=mix(pane,timber,bar);

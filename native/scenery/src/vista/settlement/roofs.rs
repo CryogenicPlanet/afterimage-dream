@@ -147,18 +147,20 @@ pub(super) fn build(
                     columns: 1,
                     floors: 1,
                 };
+                // Seen from the ballroom, faces one centimetre apart land on
+                // the same depth and flicker.
                 add(
                     Piece::Cornice,
                     mid,
-                    run * 0.5 + 0.019,
+                    run * 0.5 + 0.069,
                     vec3(width + 0.01, head - sill, run + 0.047),
                     zinc,
                 );
                 add(
                     window,
                     mid,
-                    -0.009,
-                    vec3(width, head - sill, 0.014),
+                    0.016,
+                    vec3(width, head - sill, 0.064),
                     surround,
                 );
                 if front && close {
@@ -240,7 +242,7 @@ pub(super) fn build(
                 (1, 1.29, 2.15)
             };
             let p = pivot + Vec3::X * ((r(59) - 0.5) * shift);
-            let size = vec3(span, 1.58, 0.036);
+            let size = vec3(span, 1.58, 0.10);
             out.push(Instance {
                 piece: Piece::Wall { columns, floors: 1 },
                 transform: Mat4::from_scale_rotation_translation(size, q, p),
