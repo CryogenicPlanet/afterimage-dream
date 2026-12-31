@@ -6,7 +6,7 @@ use crate::{
 use wgpu::*;
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
-pub const STRIDE: TextureFormat = TextureFormat::Rg16Float;
+pub const STRIDE: TextureFormat = TextureFormat::Rgba16Float;
 pub const VALLEY_DEPTH: TextureFormat = TextureFormat::Depth16Unorm;
 pub const OUTPUT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 
@@ -81,7 +81,7 @@ pub struct Pipelines {
     pub post_hdr: RenderPipeline,
     pub ultra_rcas: RenderPipeline,
 }
-fn layout(d: &Device, name: &str, bindings: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
+pub fn layout(d: &Device, name: &str, bindings: &[(ShaderStages, BindingType)]) -> BindGroupLayout {
     layout_from(d, name, bindings, 0)
 }
 fn layout_from(
@@ -211,6 +211,14 @@ impl Pipelines {
                 sampled,
                 (ShaderStages::FRAGMENT, storage.1),
                 uniform,
+                (
+                    ShaderStages::FRAGMENT,
+                    BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                ),
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);
@@ -251,6 +259,8 @@ impl Pipelines {
                 include_str!("thoroughfare.wgsl"),
                 concat!(
                     include_str!("frame.wgsl"),
+                    "\n",
+                    include_str!("harmonics.wgsl"),
                     "\n",
                     include_str!("practicals.wgsl"),
                     "\n",

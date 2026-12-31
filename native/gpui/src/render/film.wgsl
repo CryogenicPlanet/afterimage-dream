@@ -409,7 +409,7 @@ fn shaft(p:vec3f)->vec3f {
         loc+=delta;
         atten*=atten_step;
     }
-    let haze=select(.0045,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
+    let haze=select(.0032,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
     return vec4f(cone+fog*haze*step_len*camera.weather.x,shade);
 }
 const DIFFUSE_OFFSET=array<vec2f,8>(
@@ -452,9 +452,14 @@ fn circle_of_confusion(uv:vec2f, p:vec3f, centre:vec3f, distance:f32)->vec3f {
     }
     return mix(centre,total.rgb/total.a,smoothstep(.012,.107,blur));
 }
+// The toe of a print. Real shadows in a lit room end in black, not in grey.
+fn deepen(x:vec3f)->vec3f {
+    let y=luma(x);
+    return x*((y+.0009)/(y+.0085));
+}
 fn print_film(c:vec3f)->vec3f {
     let t=max(vec3f(0.),c-.0023);
-    let x=t*(1.12*t+.137)/(t*(1.055*t+.604)+.125);
+    let x=deepen(t*(1.12*t+.137)/(t*(1.055*t+.604)+.125));
     // A restrained blue toe and warm shoulder.
     let lx=luma(x);
     let toe=1.-smoothstep(.008,.34,lx);
@@ -477,7 +482,7 @@ fn print_film_ultra(c:vec3f)->vec3f {
     let base=max(vec3f(0.),c-.0020);
     let t=max(vec3f(0.),AGX_INSET*base);
     let x_in=t*(1.10*t+.137)/(t*(1.032*t+.608)+.125);
-    let x=max(vec3f(0.),AGX_OUTSET*x_in);
+    let x=deepen(max(vec3f(0.),AGX_OUTSET*x_in));
     let lx=luma(x);
     let toe=1.-smoothstep(.008,.34,lx);
     let shade=vec3f(.0,.00074,.0023)*toe;
@@ -655,7 +660,8 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     // velvet, wood, marble and skin crevices bounce warm surface pigment.
     let base_peak=max(image.r,max(image.g,image.b));
     let emissive_mask=1.-smoothstep(.55,1.15,base_peak);
-    let ao_vis=mix(1.,atmosphere.a,emissive_mask);
+    // Rays already darken corners and contacts. Keep only their finest part.
+    let ao_vis=mix(1.,atmosphere.a,emissive_mask*(1.-.55*camera.mood.z));
     let ao_albedo=clamp(image,vec3f(0.),vec3f(1.));
     let ao_a=ao_albedo*2.0404-.3324;
     let ao_b=ao_albedo*-4.7951+.6417;

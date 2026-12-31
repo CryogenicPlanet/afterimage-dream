@@ -386,18 +386,22 @@ fn ridge_sine(first:vec4f,last:vec2f,index:u32)->f32 {
 // The same body with its position one frame ago, from the bones stored after
 // everybody's current ones.
 struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f, @location(1) p:vec3f,
-    @location(2) now:vec3f, @location(3) was:vec3f }
+    @location(2) now:vec3f, @location(3) was:vec3f, @location(4) n:vec3f }
 @vertex fn personStride(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
       @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Stride {
     let v=figure(actor,pos,normal,uv,weight,ids,open);
     let j=ids+vec4u(actor*42u+64u*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     let was=f.before*vec4f((m*vec4f(pos,1.)).xyz,1.);
-    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw);
+    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw,v.n);
 }
-@fragment fn clothStride(v:Stride)->@location(0) vec2f {
+@fragment fn clothStride(v:Stride)->@location(0) vec4f {
     if textureSample(albedo,tiles,v.uv).a<.31 || clipped(v.p) {discard;}
-    return (v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5);
+    let trip=(v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5);
+    // The normal folds onto an octahedron, y up, for the rays to start from.
+    let n=v.n/(abs(v.n.x)+abs(v.n.y)+abs(v.n.z));
+    let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
+    return vec4f(trip,select((1.-abs(n.zx))*side,n.xz,n.y>=0.));
 }
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
@@ -1263,8 +1267,9 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         return vec4f(mix(bg,ink,glyph)*(.09+f.weather.x*.95),1.);
     }
     if style==6u {
+        // A painted shadow, for where rays do not find the real one.
         let d=2.*v.uv-1.;
-        return vec4f(0.006,0.003,0.012,v.tint.a*(1.-smoothstep(.033,.97,dot(d,d))));
+        return vec4f(0.006,0.003,0.012,v.tint.a*(1.-smoothstep(.033,.97,dot(d,d)))*(1.-.7*f.mood.z));
     }
     let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
     if has_floor && style==1u && abs(v.p.y)<.016 && n.y>.99 {

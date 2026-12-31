@@ -9,6 +9,7 @@ mod horizon;
 mod pipeline;
 mod portals;
 mod practicals;
+mod rays;
 mod reflections;
 mod spectrum;
 mod temporal;
@@ -140,6 +141,7 @@ struct Model {
     vertices: gpu::Buffer,
     indices: gpu::Buffer,
     parts: Vec<(Range<u32>, gpu::BindGroup, venue::Joints)>,
+    limbs: Vec<rays::Limb>,
 }
 
 // Keep the fast path opt-in. The other shader also supports flame volumes,
@@ -585,8 +587,19 @@ impl PreparedGeometry {
         };
         Geometry {
             finish: self.finish,
-            v: init(d, "Geometry", Use::VERTEX, cast_slice(&self.mesh.vertices)),
-            i: init(d, "Elements", Use::INDEX, elements),
+            facets: if rays::input(d).is_empty() {
+                vec![]
+            } else {
+                rays::facets(&self.mesh)
+            },
+            body: None,
+            v: init(
+                d,
+                "Geometry",
+                Use::VERTEX | rays::input(d),
+                cast_slice(&self.mesh.vertices),
+            ),
+            i: init(d, "Elements", Use::INDEX | rays::input(d), elements),
             index_format,
             n: self.mesh.indices.len() as u32,
             design: self.design,
@@ -616,6 +629,8 @@ struct Geometry {
     n: u32,
     pieces: venue::Pieces,
     design: Option<Box<practicals::Design>>,
+    facets: Vec<rays::Facet>,
+    body: Option<rays::Body>,
 }
 impl Geometry {
     fn new(d: &gpu::Device, key: Shape, batch: &Batch, scene: bool) -> Self {
@@ -658,6 +673,8 @@ impl Geometry {
             n: self.n,
             pieces: Default::default(),
             design: None,
+            facets: self.facets.clone(),
+            body: None,
         }
     }
 }
@@ -1475,6 +1492,7 @@ struct LightingResources {
     album: gpu::TextureView,
     fields: [gpu::TextureView; 2],
     sky: gpu::TextureView,
+    untraced: gpu::TextureView,
 }
 impl LightingResources {
     fn groups(
@@ -1483,7 +1501,11 @@ impl LightingResources {
         layout: &gpu::BindGroupLayout,
         frame: &[gpu::Buffer; VIEWS],
         skin: &gpu::Buffer,
-        (shadow, ripples): (&gpu::TextureView, &gpu::TextureView),
+        (shadow, ripples, traced): (
+            &gpu::TextureView,
+            &gpu::TextureView,
+            Option<&gpu::TextureView>,
+        ),
         ultra: bool,
     ) -> [gpu::BindGroup; VIEWS] {
         let sampler = if ultra {
@@ -1491,7 +1513,10 @@ impl LightingResources {
         } else {
             &self.sampler
         };
-        frame.each_ref().map(|frame| {
+        std::array::from_fn(|view| {
+            let frame = &frame[view];
+            // Rays start from what the stage camera sees, so only it can use them.
+            let traced = traced.filter(|_| view == STAGE).unwrap_or(&self.untraced);
             group(
                 d,
                 layout,
@@ -1515,6 +1540,7 @@ impl LightingResources {
                     TV(&self.sky),
                     self.river_columns.as_entire_binding(),
                     self.frost.as_entire_binding(),
+                    TV(traced),
                 ],
             )
         })
@@ -1676,6 +1702,7 @@ pub struct Renderer {
     suspended_movers: VecDeque<(u32, BTreeMap<Shape, Geometry>)>,
     wardrobe: Wardrobe,
     cast: Vec<Model>,
+    rays: Option<rays::Rays>,
     tears: [Tear; CAST],
     lights: [Option<(gpu::Buffer, venue::LightField)>; 3],
     echoes: crate::effects::Echoes,
@@ -1725,9 +1752,13 @@ impl Renderer {
         let (d, q) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some(crate::GAME_TITLE),
             required_features: gpu_profile::features(&adapter)
+                | rays::features(&adapter)
                 | (adapter.features()
                     & (gpu::Features::TEXTURE_COMPRESSION_BC
                         | gpu::Features::RG11B10UFLOAT_RENDERABLE)),
+            required_limits: rays::limits(&adapter),
+            // SAFETY: ray queries are the only experimental feature asked for.
+            experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
             ..Default::default()
         }))?;
         let sky = skydome(&d, &q);
@@ -1838,13 +1869,14 @@ impl Renderer {
             album,
             fields: field_views,
             sky,
+            untraced: rays::untraced(&d),
         };
         let common = lighting.groups(
             &d,
             &pipelines.common,
             &frame,
             &skin,
-            (&light_depth, &lighting.basin),
+            (&light_depth, &lighting.basin, None),
             ultra,
         );
         let valley = lighting.groups(
@@ -1852,7 +1884,7 @@ impl Renderer {
             &pipelines.common,
             &frame,
             &skin,
-            (&valley_depth, &spectrum.view),
+            (&valley_depth, &spectrum.view, None),
             ultra,
         );
         let mut cast = vec![];
@@ -1867,8 +1899,13 @@ impl Renderer {
             let marks = seams.marks();
             let mut first = 0u32;
             let mut parts = vec![];
+            let mut hues = vec![];
             for p in &sections {
                 let geometry::Paint(mut tint, params) = texture::fabric(p, id);
+                hues.push((
+                    first..first + p.indices as u32,
+                    Vec4::from(tint).truncate() * rays::worn(&p.kind),
+                ));
                 tint[3] = a.height;
                 let mut fabric = vec![tint, params];
                 fabric.extend(marks);
@@ -1890,6 +1927,7 @@ impl Renderer {
                 first = end;
             }
             cast.push(Model {
+                limbs: rays::limbs(&v, &i, &hues),
                 seams,
                 joints: venue::Joints::new(&v),
                 grain_joints: venue::Joints::new(&cloud),
@@ -1910,6 +1948,7 @@ impl Renderer {
             reflections,
             ultra,
         );
+        let rays = rays::Rays::new(&d, &q);
         let sparks = storage(
             &d,
             "Afterglow",
@@ -1960,6 +1999,7 @@ impl Renderer {
             suspended_movers: VecDeque::new(),
             wardrobe,
             cast,
+            rays,
             tears: [Tear::default(); CAST],
             lights: [const { None }; 3],
             echoes: Default::default(),
@@ -2026,7 +2066,11 @@ impl Renderer {
             &self.pipelines.common,
             &self.frame,
             &self.skin,
-            (&self.light_depth, &self.lighting.basin),
+            (
+                &self.light_depth,
+                &self.lighting.basin,
+                self.rays.as_ref().and_then(rays::Rays::lit),
+            ),
             ultra,
         );
         self.valley = self.lighting.groups(
@@ -2034,7 +2078,7 @@ impl Renderer {
             &self.pipelines.common,
             &self.frame,
             &self.skin,
-            (&self.valley_depth, &self.spectrum.view),
+            (&self.valley_depth, &self.spectrum.view, None),
             ultra,
         );
         self.horizon.resize_shadow(&self.device, valley);
@@ -2668,6 +2712,50 @@ impl Renderer {
                     .any(|i| i != 2 && venue::Frustum::new(&views[i], None).sees_light(source))
             },
         );
+        let mut cmd = d.create_command_encoder(&gpu::CommandEncoderDescriptor {
+            label: Some("Hotel"),
+        });
+        // Rays run straight, and one frame of them is too coarse to print.
+        let straight = v.bend.bend[2] == 0. && mezzanine == 0. && v.lens_focus <= 0.;
+        let mut rays = self
+            .rays
+            .as_mut()
+            .filter(|_| straight && self.reflections >= 2);
+        if let Some(scene) = &mut rays {
+            let limbs = |id: usize| {
+                let bones = &palette[id];
+                let limbs = &self.cast[model_id(id)].limbs;
+                limbs.iter().map(move |l| l.posed(bones))
+            };
+            let drawn = scene.build(
+                (d, q),
+                &mut cmd,
+                (v.scene_id, v.revision, v.venue.revision),
+                [&self.room, &self.foreground],
+                &mut self.meshes,
+                visible.iter().flat_map(|&id| limbs(id)),
+                v.time,
+            );
+            scene.light(q, (v.scene_id, v.venue.lamps_revision), &v.venue.lamps);
+            if scene.fit(
+                d,
+                &self.frame[STAGE],
+                &self.lighting.fields,
+                (&t.depth, &t.stride),
+                (t.w, t.h),
+                &self.lighting.sampler,
+            ) {
+                self.common = self.lighting.groups(
+                    d,
+                    &self.pipelines.common,
+                    &self.frame,
+                    &self.skin,
+                    (&self.light_depth, &self.lighting.basin, scene.lit()),
+                    flags.impulse_color.w > 0.5,
+                );
+            }
+            views[STAGE].mood.z = f32::from(drawn);
+        }
         for &i in &passes {
             views[i].practicals = lights;
             views[i].contact = contact;
@@ -2677,9 +2765,6 @@ impl Renderer {
         if !v.points.is_empty() {
             q.write_buffer(&self.sparks, 0, cast_slice(&v.points));
         }
-        let mut cmd = d.create_command_encoder(&gpu::CommandEncoderDescriptor {
-            label: Some("Hotel"),
-        });
         let mut times = gpu_profile::Passes::new(self.gpu_profile.as_mut(), &mut cmd);
         if self.horizon.sea.is_some() {
             self.spectrum.evolve(&mut cmd, q, v.flow, &mut times);
@@ -2939,6 +3024,10 @@ impl Renderer {
                 });
                 r.set_bind_group(0, &self.common[pass], &[]);
                 draw_cast(&mut r, &self.pipelines.skin_stride);
+                drop(r);
+                if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {
+                    rays.cast(&mut cmd, &mut times);
+                }
             }
             // Split additive particle/glint overlays (coatGrain + 195k prism
             // field quads + sparks) into their own pass on stage and floor so

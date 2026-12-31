@@ -359,7 +359,7 @@ impl Hotel {
         self.wash(p, scale, Vec3::ZERO);
     }
     fn wash(&mut self, p: Vec3, scale: f32, axis: Vec3) {
-        let emission = vec3(1., 0.50, 0.23) * (scale * scale * 0.48);
+        let emission = vec3(1., 0.60, 0.33) * (scale * scale * 0.48);
         self.lamp(p, emission, axis, 2.15 + scale * 1.58, 0.58);
         self.bulbs.push(LightPoint::new(
             p,
@@ -605,7 +605,7 @@ impl Hotel {
                 h.room.shade(c + Vec3::Y * 0.014, 3.74, 3.74);
                 h.lamp(
                     c + Vec3::Y * 1.63,
-                    vec3(1.95, 0.89, 0.39),
+                    vec3(1.85, 1.02, 0.55),
                     Vec3::ZERO,
                     3.8,
                     0.75,
@@ -732,7 +732,9 @@ impl Hotel {
                 }
             }
         }
-        for z in [-4., 2.1] {
+        // The last one stands behind whoever comes in, and lights the faces
+        // that turn to greet them.
+        for z in [-4., 2.1, 7.7] {
             let bottom = if z < 0. { 4.15 } else { 3.85 };
             self.fixture("chandelier", vec3(0., bottom, z), Access::Removable, |h| {
                 if mirror {
@@ -754,18 +756,26 @@ impl Hotel {
                     );
                 }
             });
-            for side in [-1., 1.] {
-                self.lamp(
-                    vec3(side * 4.78, 2.84, z),
-                    if side < 0. {
-                        vec3(0.61, 1.75, 3.12)
-                    } else {
-                        vec3(2.54, 0.31, 1.53)
-                    },
-                    Vec3::ZERO,
-                    5.84,
-                    1.62,
+        }
+        // Party uplighters on the floor, washing the panels from below.
+        let can = Paint::new(0x17181c, 0.46, 0.55, 0., 0.);
+        for side in [-1., 1.] {
+            let (glass, wash) = if side < 0. {
+                (0x7fd0f5, vec3(0.62, 1.5, 2.35))
+            } else {
+                (0xff7ab4, vec3(2.4, 0.62, 1.2))
+            };
+            for z in [-6.9, -3.35, 3.35, 7.9] {
+                let p = vec3(side * 9.58, 0., z);
+                self.room.disc(p + Vec3::Y * 0.012, 0.115, 0.024, can);
+                self.room.disc(p + Vec3::Y * 0.1, 0.082, 0.155, can);
+                self.room.disc(
+                    p + Vec3::Y * 0.176,
+                    0.068,
+                    0.006,
+                    Paint::new(glass, 0.2, 0., 5., 4.),
                 );
+                self.lamp(p + Vec3::Y * 0.2, wash, Vec3::Y, 4.9, 0.4);
             }
         }
         for i in 0..276 {
