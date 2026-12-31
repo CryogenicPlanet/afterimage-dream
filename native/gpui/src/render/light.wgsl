@@ -100,9 +100,9 @@ fn ggx_spec(n:vec3f,view:vec3f,ndv:f32,wi:vec3f,f0:vec3f,rough:f32,aa_var:f32)->
 // terminator than green or blue, keeping facial planes warm and soft without
 // muddying pores, washing out deep skin tones, or spiking red on backlit rims.
 fn skin_diffuse(ndl:f32)->vec3f {
-    let w=vec3f(.36,.28,.22);
+    let w=vec3f(.42,.37,.33);
     let wrapped=saturate((vec3f(ndl)+w)/(1.+w));
-    let band=exp2(-14.*(ndl+.05)*(ndl+.05))*vec3f(.055,.016,.005);
+    let band=exp2(-14.*(ndl+.05)*(ndl+.05))*vec3f(.034,.014,.007);
     return wrapped+band;
 }
 // Skin reflects through a thin film of oil. Dual-lobe GGX with geometric AA:
@@ -234,12 +234,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         approach*=lamp_clear;
         a*=key_clear;
         b*=unshaded(fill);
-        nook=pow(vec3f(max(1.-flesh.closed,.0001)),vec3f(.85,1.15,1.25));
+        nook=pow(vec3f(max(1.-flesh.closed,.0001)),vec3f(.88,1.03,1.09));
         light_field=lamp.rgb*(.113*nook+.83*mix(vec3f(.53),skin_diffuse(lamp_dot),lamp_strength)*lamp_clear);
     }
     if ray.share>0. {
         light_field=received(ray.light,nd);
-        if skin_tone {light_field=mix(light_field,received(ray.light,flesh.bare),vec3f(.75,.35,.2))*mix(vec3f(1.),nook,.6);}
+        if skin_tone {light_field=mix(light_field,received(ray.light,flesh.bare*.70),vec3f(.80,.62,.52))*mix(vec3f(1.),nook,.6);}
     }
     // Rays already found the light of the sky, the walls and the floor. What
     // stands in for it elsewhere would only fill the shadows again.
