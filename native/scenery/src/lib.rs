@@ -21,6 +21,7 @@ mod model;
 pub mod mount;
 pub mod piano;
 mod pottery;
+mod ribbon;
 mod studio_props;
 mod tabletop;
 mod textiles;
@@ -33,6 +34,7 @@ pub use cache::{Detail, Library};
 pub use flora::Flora;
 pub use furniture::{TableItem, TablePart, table_items};
 pub use household::PIERS;
+pub use ribbon::BOW;
 use model::{Model, V};
 
 #[derive(Clone, Debug, Default)]
@@ -211,6 +213,7 @@ pub fn material_id(name: &str) -> u32 {
         "caustic" => 56,
         "handwriting" => 57,
         "car shadow" => 58,
+        "ribbon" => 59,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,
