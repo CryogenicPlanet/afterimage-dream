@@ -1590,6 +1590,13 @@ impl Game {
             self.notice(Stage::Unchanged, &line);
             return Some(Ok(line));
         }
+        if let Some(wish @ Some(_)) = crate::liquid::Wish::spoken(full)
+            && wish == self.mood.water
+        {
+            let line = "The water already does that.";
+            self.notice(Stage::Unchanged, line);
+            return Some(Ok(line.into()));
+        }
         let (code, weight) = match self.local_rule(full, aim)? {
             Ok(rule) => rule,
             Err(error) => return Some(Err(error)),
@@ -1799,6 +1806,12 @@ impl Game {
             && self.location(at).is_some()
         {
             return Some((format!("gather('{name}','{at}')"), 1));
+        }
+        // Without water in the air, `it` is something else that should fall.
+        if let Some(wish) = crate::liquid::Wish::spoken(s)
+            && (wish.is_some() || self.mood.water.is_some())
+        {
+            return Some((crate::liquid::Wish::rule(&wish), 3));
         }
         let (script, weight) = match s {
             "start the first dance"

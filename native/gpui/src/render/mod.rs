@@ -173,7 +173,7 @@ enum Finish {
 /// no order, so the first few cover it evenly. `lock` in people.wgsl widens
 /// those that remain by the same rule.
 fn thin(hair: &Range<u32>, distance: f32) -> Range<u32> {
-    let share = (2.2 / distance).clamp(0.22, 1.);
+    let share = (1.8 / distance).powf(1.25).clamp(0.12, 1.);
     let triangles = hair.len() as f32 / 3. * share;
     hair.start..hair.start + 3 * triangles as u32
 }
@@ -186,7 +186,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=144 | 146..=149 | 198..=199
+            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=152 | 198..=199
         )
 }
 
@@ -230,7 +230,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 146..=149) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -1064,16 +1064,35 @@ impl Instances {
             }
             if let (Some(groups), Some(view)) = (&self.groups, frustum) {
                 let mut bound = false;
+                // Petals and leaves are finer than a texel of these maps.
+                let stand_in = m.stand_ins.levels.first().cloned();
+                let mut coarse_rows: Option<Range<u32>> = None;
                 groups.visible(index, view, |indices, rows| {
                     if !bound {
                         m.bind(r);
                         bound = true;
                     }
-                    r.draw_indexed(indices, 0, rows);
+                    if let Some(coarse) = &stand_in {
+                        if let Some(prev) = &mut coarse_rows {
+                            if prev.end >= rows.start {
+                                prev.end = prev.end.max(rows.end);
+                                return;
+                            }
+                            r.draw_indexed(coarse.clone(), 0, prev.clone());
+                        }
+                        coarse_rows = Some(rows);
+                    } else {
+                        r.draw_indexed(indices, 0, rows);
+                    }
                 });
+                if let (Some(coarse), Some(rows)) = (stand_in, coarse_rows) {
+                    r.draw_indexed(coarse, 0, rows);
+                }
             } else {
                 m.bind(r);
-                r.draw_indexed(0..m.n, 0, range.clone());
+                // Petals and leaves are finer than a texel of these maps.
+                let indices = m.stand_ins.levels.first().cloned().unwrap_or(0..m.n);
+                r.draw_indexed(indices, 0, range.clone());
             }
         }
     }
@@ -2406,6 +2425,9 @@ impl Renderer {
         let horizon = &mut self.horizon;
         let pending = horizon.resolve(d, q, table, landscape);
         let relight = changed || self.lamps_revision != v.venue.lamps_revision;
+        if relight && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         let missing = light_shell.filter(|&i| self.lights[i].is_none());
         let mut room = || {
             self.room_cache
@@ -2443,7 +2465,11 @@ impl Renderer {
         };
         let tier = usize::from(self.reflections.max(self.shadows).min(3));
         let drops = fluid::DROPS[tier];
-        if self.water.as_ref().is_none_or(|w| !w.fits(l, drops)) {
+        let rebuilt = self
+            .water
+            .as_ref()
+            .is_none_or(|w| !w.fits(v.scene_id, l, drops));
+        if rebuilt {
             let actor = l.model();
             let a = &self.wardrobe.actors()[actor];
             let (mut vertices, mut indices) = a.mesh(&self.costumes)?;
@@ -2458,8 +2484,18 @@ impl Renderer {
             ));
         }
         let water = self.water.as_mut().unwrap();
-        water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
-        water.focus(&self.queue, l, *fraction);
+        let reset = water.advance(
+            &self.device,
+            &self.queue,
+            &self.wardrobe,
+            v.scene_id,
+            l,
+            self.live,
+        );
+        water.focus(&self.device, &self.queue, l, *fraction);
+        if (rebuilt || reset) && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         if self.probe.is_none() {
             self.probe = Some(probe::Probe::new(
                 &self.device,
@@ -2949,24 +2985,44 @@ impl Renderer {
             label: Some("Hotel"),
         });
         // Rays run straight, and one frame of them is too coarse to print.
-        let straight = v.bend.bend[2] == 0. && mezzanine == 0. && v.lens_focus <= 0.;
+        let rays_enabled = self.reflections >= 2 && v.bend.bend[2] == 0. && mezzanine == 0.;
+        if !rays_enabled
+            && let Some(scene) = &mut self.rays
+            && scene.drop_canvas()
+        {
+            self.common = self.lighting.groups(
+                d,
+                &self.pipelines.common,
+                &self.frame,
+                &self.skin,
+                (&self.light_depth, &self.lighting.basin, None),
+                flags.impulse_color.w > 0.5,
+            );
+        }
         let mut rays = self
             .rays
             .as_mut()
-            .filter(|_| straight && self.reflections >= 2);
+            .filter(|_| rays_enabled && v.lens_focus <= 0.);
         if let Some(scene) = &mut rays {
             let limbs = |id: usize| {
                 let bones = &palette[id];
                 let limbs = &self.cast[model_id(id)].limbs;
                 limbs.iter().map(move |l| l.posed(bones))
             };
+            // Water passes most light on, but it still stands on the floor.
+            let poured = self.water.as_ref().zip(v.liquid.as_ref());
+            let poured = poured.and_then(|(w, (l, _))| Some((w.stands(l)?, l.model())));
+            let clear = poured.iter().flat_map(|(bones, model)| {
+                let limbs = self.cast[*model].limbs.iter();
+                limbs.map(move |l| (l.posed(bones).0, Vec3::new(0.62, 0.78, 0.80)))
+            });
             let drawn = scene.build(
                 (d, q),
                 &mut cmd,
                 (v.scene_id, v.revision, v.venue.revision),
                 [&self.room, &self.foreground],
                 &mut self.meshes,
-                visible.iter().flat_map(|&id| limbs(id)),
+                visible.iter().flat_map(|&id| limbs(id)).chain(clear),
                 v.time,
             );
             scene.light(q, (v.scene_id, v.venue.lamps_revision), &v.venue.lamps);
@@ -3137,7 +3193,7 @@ impl Renderer {
                 }
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &probe.valley[*face], &[]);
-                self.horizon.draw(&mut r, &frustum, false);
+                self.horizon.draw(&mut r, &frustum, p, false);
                 r.set_bind_group(0, &probe.common[*face], &[]);
                 r.set_pipeline(&p.skin[lit]);
                 for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
@@ -3266,8 +3322,13 @@ impl Renderer {
                         r.set_bind_group(1, &part.material, &[]);
                         let range = match part.finish {
                             Finish::Frayed if !use_lod => {
-                                let far = view.eye_time.truncate().distance(centers[id]);
-                                thin(base_range, far / view.screen[2])
+                                let far = view.eye_time.truncate().distance(centers[id])
+                                    / view.screen[2];
+                                // Past this a frayed edge is finer than a pixel.
+                                if soft && far > 4.5 {
+                                    continue;
+                                }
+                                thin(base_range, far)
                             }
                             _ => base_range.clone(),
                         };
@@ -3448,7 +3509,7 @@ impl Renderer {
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
-                self.horizon.draw(&mut r, &frustum, false);
+                self.horizon.draw(&mut r, &frustum, &self.pipelines, false);
                 r.set_pipeline(&self.pipelines.sky);
                 r.set_bind_group(0, &self.common[pass], &[]);
                 r.draw(0..3, 0..1);
@@ -3494,7 +3555,8 @@ impl Renderer {
             }
             r.set_pipeline(horizon_pipeline);
             r.set_bind_group(0, &self.valley[pass], &[]);
-            self.horizon.draw(&mut r, &frustum, floor_only);
+            self.horizon
+                .draw(&mut r, &frustum, &self.pipelines, floor_only);
             r.set_bind_group(0, &self.common[pass], &[]);
             draw_cast(
                 &mut r,

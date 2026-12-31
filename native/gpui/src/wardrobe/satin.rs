@@ -156,7 +156,14 @@ impl Motion {
 }
 
 impl Train {
-    pub(super) fn drape(self, body: Mat4, floor: f32, feet: [Mat4; 2], m: &Motion) -> Mat4 {
+    pub(super) fn drape(
+        self,
+        body: Mat4,
+        floor: f32,
+        feet: [Mat4; 2],
+        knees: [Vec3; 2],
+        m: &Motion,
+    ) -> Mat4 {
         let mut base = body * Mat4::from_rotation_y(0.5 * (self.yaw - m.yaw));
         base.w_axis.y = floor;
         let inv = base.inverse();
@@ -165,9 +172,15 @@ impl Train {
         // stride, then let the floor edge slide within the remaining slack.
         const TOE: f32 = 0.34;
         const HEEL: f32 = 0.40;
-        let (front, back) = shoe_reach(inv, feet);
+        let (mut front, back) = shoe_reach(inv, feet);
+        // On the floor it is the knees that hold the front out.
+        for knee in knees.map(|p| inv.transform_point3(p)) {
+            front = front.max(knee.z + 0.14 - knee.y);
+        }
         let depth = (1. + 0.40 * self.stride).max((front + back) / (TOE + HEEL));
-        let shift = (2. * lag.z * self.stride.powi(2))
+        // Running legs carry the edge along with them. If it trailed behind it
+        // would have to leap to clear the next stride.
+        let shift = ((0.1 + 0.35 * lag.z) * self.stride.powi(2))
             .max(front - TOE * depth)
             .min(HEEL * depth - back);
         let mut hem = Mat4::from_scale(vec3(1. + 0.14 * self.stride, 1., depth));

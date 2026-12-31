@@ -9,6 +9,8 @@ use glam::{Quat, Vec3, vec3};
 #[derive(Clone, Copy, Default)]
 pub(super) struct Grief {
     lower: f32,
+    /// Both knees on the floor at one.
+    down: f32,
     fold: f32,
     sway: f32,
     tremor: f32,
@@ -20,8 +22,8 @@ impl Grief {
         let Some(r) = reaction.filter(|r| r.partner && r.witnessed) else {
             return Self::default();
         };
-        let t = (time - r.start).max(0.);
-        let lower = smooth(0.38, 1.03, t) * smooth(0.18, 0.88, r.cover) * (1. - sit);
+        let t = (time - r.kneel).max(0.);
+        let [lower, down] = <[f32; 2]>::from(r.kneeling(time)).map(|x| x * (1. - sit));
         let buckle = smooth(0.63, 1.08, t) - smooth(1.1, 1.72, t);
         let breath = (3.8 * t + 0.9 * (1.71 * t).sin()).sin();
         let sob = (0.5 - 0.5 * breath).powi(3);
@@ -34,6 +36,7 @@ impl Grief {
             + 0.039 * tremor;
         Self {
             lower,
+            down,
             fold,
             sway,
             tremor,
@@ -281,6 +284,46 @@ impl Rig<'_> {
         }
     }
 
+    /// The toes stay where they were standing. The knees come down in front
+    /// of them and the back bends over whoever is lying there.
+    pub(super) fn kneel(&mut self, grief: Grief, reach: bool) {
+        const KNEE: f32 = 0.065;
+        const BALL: Vec3 = vec3(0., 0.02, 0.13);
+        let down = grief.down;
+        if down <= 0. {
+            return;
+        }
+        let into = self.base.inverse();
+        let sole = [30, 27].map(|upper| into * self.world[upper + 2]);
+        let thigh = self.rest[30].distance(self.rest[31]);
+        let shin = self.rest[31].distance(self.rest[32]);
+        let hip = into.transform_point3(self.world[30].w_axis.truncate()).y;
+        self.offset[1] += vec3(0., KNEE + thigh - hip, 0.93 * shin) * down;
+        let bow = if reach { 0.82 } else { 0.4 } * down;
+        for joint in &mut self.local[2..=4] {
+            *joint *= Quat::from_rotation_x(bow / 3.);
+        }
+        self.local[25] *= Quat::from_rotation_x(-0.3 * bow);
+        self.forward(0, BONES);
+        for (ankle, upper) in sole.into_iter().zip([30, 27]) {
+            // Roll over the ball of the foot as the heel comes up.
+            let at = ankle.w_axis.truncate();
+            let ball = vec3(at.x, 0., at.z) + BALL;
+            let roll = Quat::from_rotation_x(1.12 * down);
+            let frame = (into * self.world[1]).inverse();
+            let to = frame.transform_point3(ball + roll * (at - ball));
+            let lower = self.chain(
+                upper,
+                self.rest[upper + 2] - self.rest[upper + 1],
+                to - (self.rest[upper] - self.rest[1]),
+                frame.transform_vector3(vec3(0., -0.35, 1.)),
+            );
+            self.local[upper + 2] =
+                lower.inverse() * (Quat::from_mat4(&frame) * roll * Quat::from_mat4(&ankle));
+        }
+        self.forward(27, 33);
+    }
+
     // The idle flute vanishes on the first step. Ease out of the grip
     // even if the other hand is already at the ear.
     pub(super) fn release_flute(&mut self, reflex: Reflex, m: &Motion, time: f32, at: Vec3) {
@@ -301,6 +344,46 @@ impl Rig<'_> {
             }
             self.forward(6, 15);
         }
+    }
+
+    /// "Look!" One arm goes out towards it. The other takes hold of whoever
+    /// is standing there.
+    pub(super) fn point_out(&mut self, reflex: Reflex, held: Option<Held>, grief: Grief) {
+        let r = reflex.r;
+        if held.is_none() && r.partner {
+            // The other hand goes to them.
+            self.lay_hand(usize::from(reflex.lead < 0.), r.at, grief.down);
+            return;
+        }
+        let Some((_, friend)) = r.friend.filter(|_| r.point > 0. && held.is_none()) else {
+            return;
+        };
+        let near = usize::from(self.base.inverse().transform_point3(friend).x > 0.);
+        let amount = smooth(0., 1., r.point);
+        for side in 0..2 {
+            let upper = [16, 6][side];
+            let shoulder = self.world[upper].w_axis.truncate();
+            let at = if side == near {
+                friend
+            } else {
+                shoulder + (r.at - shoulder).normalize_or_zero() * 0.7
+            };
+            self.lay_hand(side, at, amount);
+        }
+    }
+
+    // An open hand, resting on or stretched towards a point in the world.
+    fn lay_hand(&mut self, side: usize, at: Vec3, amount: f32) {
+        let upper = [16, 6][side];
+        let prior: [_; 9] = std::array::from_fn(|j| self.local[upper + j]);
+        self.arm(side, Some(at), None, 0., 0.);
+        for q in &mut self.local[upper + 3..upper + 6] {
+            *q = Quat::IDENTITY.slerp(*q, 0.3);
+        }
+        for (q, from) in self.local[upper..upper + 9].iter_mut().zip(prior) {
+            *q = from.slerp(*q, amount);
+        }
+        self.forward(upper, upper + 9);
     }
 
     pub(super) fn cover_face(
@@ -661,7 +744,8 @@ mod tests {
                 lowest = lowest.min(pose.palms[0].y);
             }
         }
-        assert!(depth < 1.55 && jump < 0.16, "depth {depth}, jump {jump}");
+        // She runs to him now. A full captured stride stretches the hem to 1.553.
+        assert!(depth < 1.56 && jump < 0.16, "depth {depth}, jump {jump}");
         assert!(lift - dip > 0.07 && lowest < 0.78, "{lift} {dip} {lowest}");
     }
 }

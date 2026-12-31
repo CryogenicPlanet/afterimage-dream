@@ -11,7 +11,7 @@ use crate::{
     native::Reception,
     navigation::Routes,
     stage::{Camera, View},
-    wardrobe::{CAST, Motion, stance},
+    wardrobe::{CAST, Motion, stance, waltz},
 };
 use anyhow::{Result, ensure};
 use dream_layers::Depth;
@@ -97,6 +97,8 @@ pub struct Person {
     pub intent: crate::crowd::Intent,
     pub errand: Option<crate::errand::Errand>,
     regard: regard::Regard,
+    /// Too shocked to turn on the player before this.
+    pub(crate) shaken: f32,
     /// Turn rate, carried between ticks only while something asks for a turn.
     spin: f32,
     turning: bool,
@@ -252,6 +254,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood) -> [Person; CAST] {
             intent,
             errand: None,
             regard: Default::default(),
+            shaken: 0.,
             spin: 0.,
             turning: false,
         }
@@ -1285,10 +1288,8 @@ impl Game {
                 self.people[i].seated = 0.;
             }
             if paired {
-                let first = i == 0;
                 let a = &mut self.people[i];
-                a.pos = show.center + heading(show.yaw) * if first { -0.453 } else { 0.453 };
-                a.yaw = show.yaw + if first { 0. } else { PI };
+                (a.pos, a.yaw) = waltz::place(&show, i == 0);
             } else if walking {
                 let target = *self.people[i].route.last().unwrap();
                 self.walk_actor(i, target);
@@ -1348,7 +1349,7 @@ impl Game {
                         .map_or_else(|| xz(p, 3.15), |r| r.at),
                 )
             } else if paired {
-                let partner = show.center + heading(show.yaw) * if i == 0 { 0.453 } else { -0.453 };
+                let (partner, _) = waltz::place(&show, i != 0);
                 Some(xz(partner, if i == 0 { 1.733 } else { 1.589 }))
             } else if snagged {
                 Some(xz(before + heading(self.people[i].yaw + 0.38) * 0.45, 0.12))
@@ -1533,6 +1534,7 @@ impl Game {
             self.evacuate(false);
         }
         self.feel_objects();
+        self.keep_clear();
         self.move_people();
         self.step_reactions();
         self.step_liquid();

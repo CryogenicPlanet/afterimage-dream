@@ -1,0 +1,149 @@
+use super::*;
+use crate::liquid::{DRY, Form, GATHERED, SOAKS, Wish};
+
+fn ask(g: &mut Game, words: &str) -> String {
+    g.quick_effect(words)
+        .unwrap_or_else(|| panic!("No offline answer to {words}"))
+        .unwrap_or_else(|e| panic!("{words} failed: {e:#}"))
+}
+fn form(g: &Game) -> Option<Form> {
+    let l = g.liquid.as_ref()?;
+    Some(l.beat(l.tick).unwrap().form)
+}
+/// These tests are about the water, not about the alarm that it raises.
+fn calm(g: &mut Game, rule: &str) {
+    edit(g, rule);
+    g.r.tension = 0;
+}
+fn her() -> Option<Wish> {
+    Some(Wish::Figure { who: "Mira".into() })
+}
+
+#[test]
+fn water_rules_accept_guests_and_reject_everything_else() {
+    let mut g = scene(SEED);
+    for bad in [
+        "waterFigure('Nobody')",
+        "waterFigure('')",
+        "w.water={form:'figure',who:'guest 12'}",
+        "w.water={form:'puddle'}",
+        "releaseWater()",
+    ] {
+        assert!(g.rule(bad, 0).is_err(), "{bad}");
+        assert_eq!(g.mood.water, None, "{bad}");
+    }
+    assert!(g.liquid.is_none());
+    for (rule, wish) in [
+        ("waterFigure()", her()),
+        ("waterFigure('the groom')", Some(Wish::Figure { who: "Julian".into() })),
+        ("waterFigure(guest('Tess'))", Some(Wish::Figure { who: "Tess".into() })),
+        ("liftWater()", Some(Wish::Lifted)),
+        ("releaseWater()", None),
+    ] {
+        calm(&mut g, rule);
+        assert_eq!(g.mood.water, wish, "{rule}");
+        advance(&mut g, 0.1);
+    }
+}
+
+#[test]
+fn plain_words_shape_lift_and_drop_the_water() {
+    let mut g = scene(SEED);
+    // With nothing in the air these words are about something else.
+    assert!(!matches!(g.local_rule("let it fall", None), Some(Ok(_))));
+    ask(&mut g, "Make the water remember her.");
+    assert_eq!(g.mood.water, her());
+    advance(&mut g, 1.);
+    let tick = g.liquid.as_ref().unwrap().tick;
+    ask(&mut g, "make the water remember Mira");
+    advance(&mut g, 0.5);
+    assert!(g.liquid.as_ref().unwrap().tick > tick, "asking twice began again");
+    ask(&mut g, "lift the water");
+    assert_eq!(g.mood.water, Some(Wish::Lifted));
+    ask(&mut g, "Let it fall!");
+    assert_eq!(g.mood.water, None);
+    g.queue_request("make the water remember him in 1 second", true)
+        .unwrap()
+        .unwrap();
+    advance(&mut g, 1.2);
+    assert_eq!(g.mood.water, Some(Wish::Figure { who: "Julian".into() }));
+}
+
+#[test]
+fn water_gathers_falls_soaks_away_and_leaves_nothing() {
+    let mut g = scene(SEED);
+    g.automatic = false;
+    calm(&mut g, "waterFigure('Mira')");
+    advance(&mut g, GATHERED);
+    assert_eq!(form(&g), Some(Form::Figure(0)));
+    let site = g.liquid.as_ref().unwrap().site;
+    let run = g.liquid.as_ref().unwrap().run;
+    assert!(g.nav.clear(vec2(site.x, site.z)));
+    calm(&mut g, "releaseWater()");
+    advance(&mut g, 1.);
+    assert_eq!(form(&g), Some(Form::Loose));
+    // Called back before it has soaked away, the same water rises again.
+    calm(&mut g, "waterFigure('Mira')");
+    advance(&mut g, 1.);
+    assert_eq!(g.liquid.as_ref().unwrap().run, run);
+    calm(&mut g, "releaseWater()");
+    advance(&mut g, SOAKS + 1.);
+    calm(&mut g, "liftWater()");
+    advance(&mut g, 0.1);
+    assert_ne!(g.liquid.as_ref().unwrap().run, run, "a puddle rose again");
+    calm(&mut g, "releaseWater()");
+    advance(&mut g, DRY + 0.2);
+    assert!(g.liquid.is_none(), "a dry floor still costs something");
+}
+
+#[test]
+fn undo_drops_the_figure_and_redo_calls_it_back() {
+    let mut g = scene(SEED);
+    let plain = g.mood.clone();
+    edit(&mut g, "waterFigure('Mira')");
+    advance(&mut g, 1.);
+    ask(&mut g, "undo");
+    assert_eq!(g.mood, plain);
+    advance(&mut g, 0.1);
+    assert_eq!(form(&g), Some(Form::Loose));
+    ask(&mut g, "redo");
+    advance(&mut g, 0.1);
+    assert_eq!(form(&g), Some(Form::Figure(0)));
+}
+
+#[test]
+fn the_bride_walks_up_to_her_double() {
+    let mut g = scene(SEED);
+    edit(&mut g, "waterFigure('Mira')");
+    advance(&mut g, GATHERED + 1.5);
+    let site = g.liquid.as_ref().unwrap().site;
+    let bride = &g.people[0];
+    let to = vec2(site.x, site.z) - bride.pos;
+    assert!((0.9..1.8).contains(&to.length()), "{} m away", to.length());
+    let off = (bearing(to) - bride.yaw).sin().abs();
+    assert!(off < 0.35, "she looks past it by {off}");
+}
+
+#[test]
+fn water_is_the_same_every_time_and_survives_the_other_layers() {
+    let run = || {
+        let mut g = scene(SEED);
+        edit(&mut g, "waterFigure('Mira')");
+        advance(&mut g, 9.);
+        let l = g.liquid.as_ref().unwrap();
+        let b = l.beat(l.tick).unwrap();
+        (l.site, b.motion.pos, b.motion.yaw, b.bodies)
+    };
+    assert_eq!(run(), run());
+    let mut g = Game::new(613998).unwrap();
+    g.enable_frame();
+    g.start();
+    let p = g.people[0].pos;
+    g.camera.p = p + vec2(0., 2.3);
+    g.enter_dream().unwrap();
+    advance(&mut g, 1.);
+    edit(&mut g, "liftWater()");
+    advance(&mut g, 1.);
+    edit(&mut g, "releaseWater()");
+    advance(&mut g, 1.);
+}

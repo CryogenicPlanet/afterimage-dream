@@ -119,52 +119,53 @@ struct LandChunk {
     bounds: venue::Bounds,
 }
 
-fn chunk_land(asset: &mut dream_scenery::Asset) -> Vec<LandChunk> {
+fn chunk_indices(part: &mut dream_scenery::Part, range: Range<usize>) -> Vec<LandChunk> {
     let mut chunks = Vec::new();
-    let mut index_offset = 0u32;
-    for part in &mut asset.parts {
-        let tris = part.indices.as_chunks::<3>().0;
-        let mut tagged: Vec<((bool, i32, i32), [u32; 3])> = Vec::with_capacity(tris.len());
-        for &tri in tris {
-            let p0 = Vec3::from_array(part.vertices[tri[0] as usize].position);
-            let p1 = Vec3::from_array(part.vertices[tri[1] as usize].position);
-            let p2 = Vec3::from_array(part.vertices[tri[2] as usize].position);
-            let c = (p0 + p1 + p2) * (1. / 3.);
-            let max_y = p0.y.max(p1.y).max(p2.y);
-            let key = (
-                max_y >= -0.5,
-                (c.x / 40.).floor() as i32,
-                (c.z / 40.).floor() as i32,
-            );
-            tagged.push((key, tri));
-        }
-        tagged.sort_by_key(|&(k, _)| k);
-        part.indices.clear();
-        let mut start = 0usize;
-        while start < tagged.len() {
-            let key = tagged[start].0;
-            let mut end = start;
-            let mut lo = Vec3::splat(f32::INFINITY);
-            let mut hi = -lo;
-            while end < tagged.len() && tagged[end].0 == key {
-                let tri = tagged[end].1;
-                for i in tri {
-                    let p = Vec3::from_array(part.vertices[i as usize].position);
-                    lo = lo.min(p);
-                    hi = hi.max(p);
-                    part.indices.push(i);
-                }
-                end += 1;
+    let tris = part.indices[range.clone()].as_chunks::<3>().0;
+    if tris.is_empty() {
+        return chunks;
+    }
+    let mut tagged: Vec<((bool, i32, i32), [u32; 3])> = Vec::with_capacity(tris.len());
+    for &tri in tris {
+        let p0 = Vec3::from_array(part.vertices[tri[0] as usize].position);
+        let p1 = Vec3::from_array(part.vertices[tri[1] as usize].position);
+        let p2 = Vec3::from_array(part.vertices[tri[2] as usize].position);
+        let c = (p0 + p1 + p2) * (1. / 3.);
+        let max_y = p0.y.max(p1.y).max(p2.y);
+        let key = (
+            max_y >= -0.5,
+            (c.x / 40.).floor() as i32,
+            (c.z / 40.).floor() as i32,
+        );
+        tagged.push((key, tri));
+    }
+    tagged.sort_by_key(|&(k, _)| k);
+    let out = &mut part.indices[range.clone()];
+    let mut write = 0usize;
+    let mut start = 0usize;
+    while start < tagged.len() {
+        let key = tagged[start].0;
+        let mut end = start;
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = -lo;
+        while end < tagged.len() && tagged[end].0 == key {
+            let tri = tagged[end].1;
+            for i in tri {
+                let p = Vec3::from_array(part.vertices[i as usize].position);
+                lo = lo.min(p);
+                hi = hi.max(p);
+                out[write] = i;
+                write += 1;
             }
-            let a = index_offset + (start * 3) as u32;
-            let b = index_offset + (end * 3) as u32;
-            chunks.push(LandChunk {
-                indices: a..b,
-                bounds: venue::Bounds::new(lo - 0.12, hi + 0.12),
-            });
-            start = end;
+            end += 1;
         }
-        index_offset += part.indices.len() as u32;
+        let a = (range.start + start * 3) as u32;
+        let b = (range.start + end * 3) as u32;
+        chunks.push(LandChunk {
+            indices: a..b,
+            bounds: venue::Bounds::new(lo - 0.12, hi + 0.12),
+        });
+        start = end;
     }
     chunks
 }
@@ -175,20 +176,69 @@ struct CachedHorizon {
     lamps: Vec<[f32; 4]>,
     sea: Option<f32>,
     river: Vec<venue::Bounds>,
-    land_shape: Option<Shape>,
-    land_chunks: Vec<LandChunk>,
     river_shape: Option<Shape>,
-    solid_depth: Vec<bool>,
     spray_active: Option<spillway::Outlets>,
     extent: f32,
     channel: [f32; 4],
     moving: bool,
     pass: LandscapePass,
-    strips: Vec<Strip>,
-    draws: Instances,
+    layers: Layers,
     meshes: BTreeMap<Shape, Geometry>,
     far_plants: BTreeMap<Shape, Geometry>,
     water_cols: Option<Box<[[f32; 4]]>>,
+}
+
+// Each layer has its own pipeline. One program for terrain, water and the
+// whole town spills registers on every pixel of the valley. Fronts and trim
+// never discard, so a tiled GPU shades only the walls that end up visible.
+const LAND: usize = 0;
+const FRONT: usize = 1;
+const TRIM: usize = 2;
+const PIERCED: usize = 3;
+const QUAY: usize = 4;
+type Layers = [Layer; 5];
+
+#[derive(Default)]
+struct Layer {
+    strips: Vec<Strip>,
+    draws: Instances,
+    solid_depth: Vec<bool>,
+    // The land is one mesh in two layers: turf first, then every triangle
+    // that the paving can reach.
+    ground: Option<(Shape, Range<u32>)>,
+    ground_chunks: Vec<LandChunk>,
+}
+
+// Matches paved_share() in vista.wgsl. Past the last house the quay is too far off
+// to resolve a stone.
+fn paved(v: &dream_scenery::Vertex) -> bool {
+    let [x, _, z] = v.position;
+    v.uv[0] < 7.6 && x.abs().max(z.abs()) < 150.
+}
+
+// Put the paved triangles behind the turf and return where they start.
+fn sort_ground(land: &mut dream_scenery::Part) -> u32 {
+    let (mut turf, stone): (Vec<[u32; 3]>, Vec<_>) = (land.indices.as_chunks().0.iter())
+        .partition(|t| !t.iter().any(|&i| paved(&land.vertices[i as usize])));
+    let start = 3 * turf.len() as u32;
+    turf.extend(stone);
+    land.indices = turf.into_flattened();
+    start
+}
+
+// The codes in x are those of township.wgsl.
+fn layer([x, y, _, style]: [f32; 4]) -> usize {
+    if style == 38. {
+        QUAY
+    } else if x < 0. || (style != 33. && style != 61.) {
+        LAND
+    } else if y > 0. && (style == 33. || x >= 1.5) {
+        FRONT
+    } else if y == 0. && matches!(x as u32, 6 | 7 | 10 | 13..=15) {
+        PIERCED
+    } else {
+        TRIM
+    }
 }
 
 // A View also owns non-Send room meshes. Only share the immutable
@@ -220,10 +270,7 @@ pub(super) struct Horizon {
     pub(super) lamps: Vec<[f32; 4]>,
     pub sea: Option<f32>,
     pub(super) river: Vec<venue::Bounds>,
-    land_shape: Option<Shape>,
-    land_chunks: Vec<LandChunk>,
     river_shape: Option<Shape>,
-    solid_depth: Vec<bool>,
     pub(super) spray: spillway::Spillways,
     extent: f32,
     channel: [f32; 4],
@@ -232,8 +279,7 @@ pub(super) struct Horizon {
     pass: LandscapePass,
     sun: Option<(Mat4, vista::Bend)>,
     sun_cache: Option<gpu::TextureView>,
-    strips: Vec<Strip>,
-    draws: Instances,
+    layers: Layers,
     meshes: BTreeMap<Shape, Geometry>,
     far_plants: BTreeMap<Shape, Geometry>,
     water_cols: Option<Box<[[f32; 4]]>>,
@@ -247,10 +293,7 @@ impl Horizon {
             lamps: Vec::new(),
             sea: None,
             river: Vec::new(),
-            land_shape: None,
-            land_chunks: Vec::new(),
             river_shape: None,
-            solid_depth: Vec::new(),
             spray: Default::default(),
             extent: 0.,
             channel: [0.; 4],
@@ -259,8 +302,7 @@ impl Horizon {
             pass: LandscapePass::General,
             sun: None,
             sun_cache: None,
-            strips: Vec::new(),
-            draws: Default::default(),
+            layers: Default::default(),
             meshes: BTreeMap::new(),
             far_plants: BTreeMap::new(),
             water_cols: None,
@@ -281,17 +323,13 @@ impl Horizon {
             lamps: std::mem::take(&mut self.lamps),
             sea: self.sea.take(),
             river: std::mem::take(&mut self.river),
-            land_shape: self.land_shape.take(),
-            land_chunks: std::mem::take(&mut self.land_chunks),
             river_shape: self.river_shape.take(),
-            solid_depth: std::mem::take(&mut self.solid_depth),
             spray_active: self.spray.take_active(),
             extent: std::mem::take(&mut self.extent),
             channel: std::mem::take(&mut self.channel),
             moving: self.moving,
             pass: self.pass,
-            strips: std::mem::take(&mut self.strips),
-            draws: std::mem::take(&mut self.draws),
+            layers: std::mem::take(&mut self.layers),
             meshes: std::mem::take(&mut self.meshes),
             far_plants: std::mem::take(&mut self.far_plants),
             water_cols: self.water_cols.take(),
@@ -339,10 +377,7 @@ impl Horizon {
             self.lamps = hit.lamps;
             self.sea = hit.sea;
             self.river = hit.river;
-            self.land_shape = hit.land_shape;
-            self.land_chunks = hit.land_chunks;
             self.river_shape = hit.river_shape;
-            self.solid_depth = hit.solid_depth;
             self.spray.set_active(hit.spray_active);
             self.extent = hit.extent;
             self.channel = hit.channel;
@@ -350,8 +385,7 @@ impl Horizon {
             self.sun = None;
             self.set_moving(d, hit.moving);
             self.pass = hit.pass;
-            self.strips = hit.strips;
-            self.draws = hit.draws;
+            self.layers = hit.layers;
             self.meshes = hit.meshes;
             self.far_plants = hit.far_plants;
             self.water_cols = hit.water_cols;
@@ -397,17 +431,15 @@ impl Horizon {
         self.key = Some((seed, site, recipe.clone()));
         // Overlap panorama extension and water-column baking; both only read
         // the immutable Vista.
-        let (((land, land_chunks), river, river_bounds, outskirts), water_cols) = rayon::join(
+        let ((mut land, river, river_bounds, outskirts), water_cols) = rayon::join(
             || {
-                let (mut land, river) = vista.panorama(seed, recipe);
+                let (land, river) = vista.panorama(seed, recipe);
                 let outskirts = vista.outskirts(seed, recipe, &land);
-                let chunks = chunk_land(&mut land);
                 let river_bounds = reflections::river_bounds(&river, recipe.waves);
-                ((land, chunks), river, river_bounds, outskirts)
+                (land, river, river_bounds, outskirts)
             },
             || (!vista.water.parts.is_empty()).then(|| water::columns(vista)),
         );
-        self.land_chunks = land_chunks;
         self.water_cols = water_cols.map(|cols| {
             water::upload(q, table, &cols);
             cols.into_boxed_slice()
@@ -443,25 +475,26 @@ impl Horizon {
             crate::thoroughfare::lamps(vista, &self.streets, time, recipe.lights, &mut objects);
         crate::thoroughfare::galleries(vista, &self.streets, site.center, time, &mut objects);
         self.river = river_bounds;
-        self.land_shape = (!land.parts.is_empty()).then(|| {
-            let s = objects.register_opaque(land);
-            objects.put(
-                s,
-                Mat4::IDENTITY,
-                Paint::new(
-                    recipe.ground,
-                    if recipe.fields.town.is_empty() {
-                        recipe.town
-                    } else {
-                        1.
-                    },
-                    0.,
-                    0.,
-                    35.,
-                ),
-            );
-            s
-        });
+        let turf = sort_ground(&mut land.parts[0]);
+        let end_ground = land.parts[0].indices.len();
+        let turf_chunks = chunk_indices(&mut land.parts[0], 0..turf as usize);
+        let quay_chunks = chunk_indices(&mut land.parts[0], turf as usize..end_ground);
+        let ends = turf..end_ground as u32;
+        objects.painted(
+            land,
+            Mat4::IDENTITY,
+            Paint::new(
+                recipe.ground,
+                if recipe.fields.town.is_empty() {
+                    recipe.town
+                } else {
+                    1.
+                },
+                0.,
+                0.,
+                35.,
+            ),
+        );
         self.river_shape = (!river.parts.is_empty()).then(|| {
             let s = objects.register_opaque(river);
             objects.put(s, Mat4::IDENTITY, Paint::new(recipe.lake, 0., 0., 0., 36.));
@@ -482,17 +515,26 @@ impl Horizon {
                 Piece::Glass { columns, floors } => {
                     (Shape::Block, columns as f32, floors as f32, 61.)
                 }
-                Piece::Wall { columns, floors } => {
-                    (Shape::Block, columns as f32, floors as f32, 33.)
-                }
+                Piece::Wall { columns, floors } => (
+                    Shape::Block,
+                    columns as f32 + i.course[0],
+                    floors as f32 + i.course[1],
+                    33.,
+                ),
                 Piece::Cedar { .. } => (Shape::Block, i.course[0], i.course[1], 95.),
                 Piece::Deck | Piece::Stone => (Shape::Block, i.course[0], i.course[1], 38.),
                 Piece::Iron => (Shape::Block, i.course[0], -i.course[1].max(1.), 33.),
+                Piece::Post if i.course != [0.; 2] => {
+                    (Shape::Cylinder, i.course[0], i.course[1], 33.)
+                }
                 Piece::Post => (Shape::Cylinder, 0., -1., 33.),
                 Piece::Lantern => (Shape::Block, 1., 0., 39.),
-                Piece::Cornice => (Shape::Block, 0., 0., 33.),
-                Piece::Roof => (Shape::Roof, 1., 0., 33.),
-                Piece::Spire => (Shape::Cone, 0., -1., 33.),
+                Piece::Cornice => (Shape::Block, i.course[0], 0., 33.),
+                Piece::Roof => (Shape::Roof, i.course[0].max(1.), 0., 33.),
+                Piece::Spire => {
+                    let bare = i.course[0] == 0.;
+                    (Shape::Cone, i.course[0], if bare { -1. } else { 0. }, 33.)
+                }
                 Piece::Light => (Shape::Block, 0., 0., 39.),
                 Piece::Pine(id) | Piece::Broadleaf(id) | Piece::Reed(id) | Piece::Rock(id) => {
                     let p = i.transform.w_axis;
@@ -586,65 +628,75 @@ impl Horizon {
         }
         // Drop per-landscape Craft GPU buffers and unused primitives; keep
         // procedural primitives reused by the incoming scene.
+        let mut batches: [Batch; 5] = Default::default();
+        for (&shape, rows) in &mut objects.opaque {
+            for row in rows.extract_if(.., |row| layer(row.params) != LAND) {
+                let town = &mut batches[layer(row.params)].opaque;
+                town.entry(shape).or_default().push(row);
+            }
+        }
+        objects.opaque.retain(|_, rows| !rows.is_empty());
+        let (&shape, row) = (objects.opaque.iter())
+            .find(|(_, rows)| rows[0].params[3] == 35.)
+            .unwrap();
+        self.layers[LAND].ground = Some((shape, 0..ends.start));
+        self.layers[LAND].ground_chunks = turf_chunks;
+        if !ends.is_empty() {
+            self.layers[QUAY].ground = Some((shape, ends));
+            self.layers[QUAY].ground_chunks = quay_chunks;
+            batches[QUAY].opaque.insert(shape, row.clone());
+        }
+        batches[LAND] = objects;
         self.meshes.retain(|shape, _| {
             !matches!(shape, Shape::Craft(..))
-                && (*shape == Shape::Block || objects.opaque.contains_key(shape))
+                && (*shape == Shape::Block || batches.iter().any(|b| b.opaque.contains_key(shape)))
         });
-        // The draw order inside one opaque recipe may be chosen once. Static
-        // instances stay in front of their moving siblings in the buffer.
-        sort_buckets(&mut objects.opaque, moving);
-        self.draws.upload(d, q, &mut self.meshes, &objects);
-        self.pass = LandscapePass::from_meshes(&self.draws.scratch);
         self.meshes
             .entry(Shape::Block)
-            .or_insert_with(|| Geometry::new(d, Shape::Block, &objects, false));
-        self.strips = self
-            .draws
-            .draws
-            .iter()
-            .map(|(shape, range)| {
-                let group = &objects.opaque[shape];
-                let bounds = group
-                    .first()
-                    .filter(|i| {
-                        matches!(
-                            shape,
-                            Shape::Block
-                                | Shape::Course(_)
-                                | Shape::Roof
-                                | Shape::Cylinder
-                                | Shape::Cone
-                        ) || visibility::vegetation(i)
-                    })
-                    .and_then(|_| {
+            .or_insert_with(|| Geometry::new(d, Shape::Block, &batches[LAND], false));
+        for (id, (layer, batch)) in self.layers.iter_mut().zip(&mut batches).enumerate() {
+            // The draw order inside one opaque recipe may be chosen once. Static
+            // instances stay in front of their moving siblings in the buffer.
+            sort_buckets(&mut batch.opaque, moving);
+            layer.draws.upload(d, q, &mut self.meshes, batch);
+            layer.strips = layer
+                .draws
+                .draws
+                .iter()
+                .map(|(shape, range)| {
+                    let group = &batch.opaque[shape];
+                    let bounds = if !by_cell(*shape, group) {
+                        None
+                    } else if self.far_plants.contains_key(shape) {
                         // Include the wider silhouette of the distance mesh.
-                        if self.far_plants.contains_key(shape) {
-                            Some(Piece::Reed(0).size())
-                        } else if matches!(shape, Shape::Cylinder | Shape::Cone) {
-                            Some((Vec3::ZERO, Vec3::new(1., 0.5, 1.)))
-                        } else {
-                            objects.bounds(*shape)
-                        }
-                    });
-                Strip::new(group, range.clone(), bounds)
-            })
-            .collect();
-        self.solid_depth = self
-            .draws
-            .draws
-            .iter()
-            .map(|(_, range)| {
-                self.draws.scratch[range.start as usize..range.end as usize]
-                    .iter()
-                    .all(|i| {
-                        i.params[0] >= 0.
-                            && matches!(
-                                i.params[3].round_ties_even() as u32,
-                                33 | 35 | 36 | 38 | 39 | 61 | 95
-                            )
-                    })
-            })
-            .collect();
+                        Some(Piece::Reed(0).size())
+                    } else if matches!(shape, Shape::Cylinder | Shape::Cone) {
+                        Some((Vec3::ZERO, Vec3::new(1., 0.5, 1.)))
+                    } else {
+                        batch.bounds(*shape)
+                    };
+                    Strip::new(group, range.clone(), bounds)
+                })
+                .collect();
+            layer.solid_depth = layer
+                .draws
+                .draws
+                .iter()
+                .map(|(_, range)| {
+                    id != PIERCED
+                        && layer.draws.scratch[range.start as usize..range.end as usize]
+                            .iter()
+                            .all(|i| {
+                                i.params[0] >= 0.
+                                    && matches!(
+                                        i.params[3].round_ties_even() as u32,
+                                        33 | 35 | 36 | 38 | 39 | 61 | 95
+                                    )
+                            })
+                })
+                .collect();
+        }
+        self.pass = LandscapePass::from_meshes(&self.layers[LAND].draws.scratch);
         self.set_moving(d, moving);
     }
 
@@ -713,7 +765,9 @@ impl Horizon {
             });
             r.set_pipeline(pipeline);
             r.set_bind_group(0, bindings, &[]);
-            self.draw_selected(&mut r, None, moving, false);
+            for layer in &self.layers {
+                self.draw_layer(layer, &mut r, None, moving, false);
+            }
         };
         let stationary = self.sun_cache.as_ref().filter(|_| self.moving);
         if changed {
@@ -744,94 +798,123 @@ impl Horizon {
         view: &venue::Frustum,
         reflection: bool,
     ) {
-        let Some(buffer) = &self.draws.buffer else {
-            return;
-        };
-        r.set_vertex_buffer(1, buffer.slice(..));
         let planes = Some(&view.planes);
         let bend = view.bend;
-        for (((shape, range), strip), &solid) in self
-            .draws
-            .draws
-            .iter()
-            .zip(&self.strips)
-            .zip(&self.solid_depth)
-        {
-            if !solid || (reflection && *shape == Shape::Cylinder) {
+        for (id, layer) in self.layers.iter().enumerate() {
+            if id == PIERCED {
                 continue;
             }
-            if self.river_shape == Some(*shape) {
-                if !self.river.iter().any(|&b| view.sees(b)) {
+            let Some(buffer) = &layer.draws.buffer else {
+                continue;
+            };
+            r.set_vertex_buffer(1, buffer.slice(..));
+            for (((shape, range), strip), &solid) in layer
+                .draws
+                .draws
+                .iter()
+                .zip(&layer.strips)
+                .zip(&layer.solid_depth)
+            {
+                if !solid || (reflection && *shape == Shape::Cylinder) {
                     continue;
                 }
-            } else if self.land_shape == Some(*shape) && !self.land_chunks.is_empty() {
-                let m = &self.meshes[shape];
-                let mut bound = false;
-                let mut run: Option<Range<u32>> = None;
-                for chunk in &self.land_chunks {
-                    if !view.sees(chunk.bounds) {
+                if self.river_shape == Some(*shape) {
+                    if !self.river.iter().any(|&b| view.sees(b)) {
                         continue;
                     }
-                    if let Some(span) = &mut run {
-                        if span.end == chunk.indices.start {
-                            span.end = chunk.indices.end;
+                } else if layer.ground.as_ref().is_some_and(|(g, _)| g == shape)
+                    && !layer.ground_chunks.is_empty()
+                {
+                    let m = &self.meshes[shape];
+                    let mut bound = false;
+                    let mut run: Option<Range<u32>> = None;
+                    for chunk in &layer.ground_chunks {
+                        if !view.sees(chunk.bounds) {
                             continue;
                         }
+                        if let Some(span) = &mut run {
+                            if span.end == chunk.indices.start {
+                                span.end = chunk.indices.end;
+                                continue;
+                            }
+                            if !bound {
+                                m.bind(r);
+                                bound = true;
+                            }
+                            r.draw_indexed(span.clone(), 0, range.clone());
+                        }
+                        run = Some(chunk.indices.clone());
+                    }
+                    if let Some(span) = run {
                         if !bound {
                             m.bind(r);
-                            bound = true;
                         }
-                        r.draw_indexed(span.clone(), 0, range.clone());
+                        r.draw_indexed(span, 0, range.clone());
                     }
-                    run = Some(chunk.indices.clone());
+                    continue;
                 }
-                if let Some(span) = run {
+                let m = if bend.bend[2] == 0. && matches!(shape, Shape::Course(_)) {
+                    &self.meshes[&Shape::Block]
+                } else {
+                    &self.meshes[shape]
+                };
+                let faces = match &layer.ground {
+                    Some((ground, faces)) if ground == shape => faces.clone(),
+                    _ => 0..m.n,
+                };
+                let mut bound = false;
+                strip.visible(planes, bend, false, None, |indices, _| {
                     if !bound {
                         m.bind(r);
+                        bound = true;
                     }
-                    r.draw_indexed(span, 0, range.clone());
-                }
-                continue;
+                    r.draw_indexed(faces.clone(), 0, indices);
+                });
             }
-            let m = if bend.bend[2] == 0. && matches!(shape, Shape::Course(_)) {
-                &self.meshes[&Shape::Block]
-            } else {
-                &self.meshes[shape]
-            };
-            let mut bound = false;
-            strip.visible(planes, bend, false, None, |indices, _| {
-                if !bound {
-                    m.bind(r);
-                    bound = true;
-                }
-                r.draw_indexed(0..m.n, 0, indices);
-            });
         }
     }
-    pub(super) fn draw(&self, r: &mut gpu::RenderPass, view: &venue::Frustum, reflection: bool) {
-        self.draw_selected(r, Some(view), false, reflection);
-    }
-    fn draw_selected(
+    // The caller has set the pipeline of the land.
+    pub(super) fn draw(
         &self,
+        r: &mut gpu::RenderPass,
+        view: &venue::Frustum,
+        p: &Pipelines,
+        reflection: bool,
+    ) {
+        let clipped = usize::from(view.planes[6] != Vec4::W);
+        for (id, layer) in self.layers.iter().enumerate() {
+            match id {
+                FRONT => r.set_pipeline(&p.town_front[clipped]),
+                TRIM => r.set_pipeline(&p.town_trim[clipped]),
+                PIERCED => r.set_pipeline(&p.town_pierced),
+                QUAY => r.set_pipeline(&p.quay[clipped]),
+                _ => {}
+            }
+            self.draw_layer(layer, r, Some(view), false, reflection);
+        }
+    }
+    fn draw_layer(
+        &self,
+        layer: &Layer,
         r: &mut gpu::RenderPass,
         view: Option<&venue::Frustum>,
         moving: bool,
         reflection: bool,
     ) {
-        let Some(buffer) = &self.draws.buffer else {
+        let Some(buffer) = &layer.draws.buffer else {
             return;
         };
         r.set_vertex_buffer(1, buffer.slice(..));
         let planes = view.map(|v| &v.planes);
         let bend = view.map_or_else(|| self.sun.map(|(_, b)| b).unwrap_or_default(), |v| v.bend);
-        for ((shape, range), strip) in self.draws.draws.iter().zip(&self.strips) {
+        for ((shape, range), strip) in layer.draws.draws.iter().zip(&layer.strips) {
             if reflection {
                 // Skip thin distant city lamp posts (Cylinder) and low riverbank
                 // reeds/rocks in the half-res blurred floor reflection.
                 if *shape == Shape::Cylinder {
                     continue;
                 }
-                let first = self.draws.scratch[range.start as usize];
+                let first = layer.draws.scratch[range.start as usize];
                 if visibility::vegetation(&first)
                     && matches!(first.params[1].round_ties_even() as u32, 2..=4)
                 {
@@ -843,11 +926,13 @@ impl Horizon {
                     if !self.river.iter().any(|&b| frustum.sees(b)) {
                         continue;
                     }
-                } else if self.land_shape == Some(*shape) && !self.land_chunks.is_empty() {
+                } else if layer.ground.as_ref().is_some_and(|(g, _)| g == shape)
+                    && !layer.ground_chunks.is_empty()
+                {
                     let m = &self.meshes[shape];
                     let mut bound = false;
                     let mut run: Option<Range<u32>> = None;
-                    for chunk in &self.land_chunks {
+                    for chunk in &layer.ground_chunks {
                         if !frustum.sees(chunk.bounds) {
                             continue;
                         }
@@ -893,7 +978,11 @@ impl Horizon {
                     mesh.bind(r);
                     bound = Some(far);
                 }
-                r.draw_indexed(0..mesh.n, 0, indices);
+                let faces = match &layer.ground {
+                    Some((ground, faces)) if ground == shape => faces.clone(),
+                    _ => 0..mesh.n,
+                };
+                r.draw_indexed(faces, 0, indices);
             });
         }
     }
@@ -1002,17 +1091,21 @@ fn landscape_finish(i: &Instance) -> bool {
         && (style == 60.
             || (kind >= 0.
                 && style.fract() == 0.
-                && matches!(style as u32, 33 | 35..=39 | 61 | 83..=85 | 95)))
+                && matches!(style as u32, 35..=37 | 39 | 83..=85 | 95)))
+}
+
+fn by_cell(shape: Shape, set: &[Instance]) -> bool {
+    matches!(
+        shape,
+        Shape::Block | Shape::Course(_) | Shape::Roof | Shape::Cylinder | Shape::Cone
+    ) || set.first().is_some_and(visibility::vegetation)
 }
 
 fn sort_buckets(opaque: &mut BTreeMap<Shape, Vec<Instance>>, moving: bool) {
     let mut buckets: Vec<_> = opaque
         .iter_mut()
         .filter_map(|(&shape, set)| {
-            let by_cell = matches!(
-                shape,
-                Shape::Block | Shape::Course(_) | Shape::Roof | Shape::Cylinder | Shape::Cone
-            ) || set.first().is_some_and(visibility::vegetation);
+            let by_cell = by_cell(shape, set);
             (set.len() > 1 && (by_cell || moving)).then_some((by_cell, set))
         })
         .collect();
@@ -1047,11 +1140,11 @@ mod tests {
             params: [0., 0., 0., 0.],
             motion: [0.; 4],
         };
-        for style in [33., 35., 36., 37., 38., 39., 60., 61., 83., 84., 85., 95.] {
+        for style in [35., 36., 37., 39., 60., 83., 84., 85., 95.] {
             row.params[3] = style;
             assert!(landscape_finish(&row));
         }
-        for style in [1., 31., 34., 36.5, 62., 86., 123., f32::NAN] {
+        for style in [1., 31., 33., 34., 36.5, 38., 61., 62., 86., 123., f32::NAN] {
             row.params[3] = style;
             assert!(!landscape_finish(&row));
         }
@@ -1145,8 +1238,8 @@ mod tests {
         let mut hor = Horizon::new(SHADOW_SIZE);
         hor.prepare(&d, &q, &table, &v_hotel);
         assert_eq!(hor.pass, LandscapePass::Open);
-        let hotel_draws = hor.draws.draws.clone();
-        let hotel_bytes = bytemuck::cast_slice::<_, u8>(&hor.draws.scratch).to_vec();
+        let hotel_draws = hor.layers[LAND].draws.draws.clone();
+        let hotel_bytes = bytemuck::cast_slice::<_, u8>(&hor.layers[LAND].draws.scratch).to_vec();
         let hotel_sea = hor.sea;
         let hotel_channel = hor.channel;
         let hotel_extent = hor.extent;
@@ -1169,7 +1262,12 @@ mod tests {
                 assert!(!hotel_craft_bufs.contains(&g.v));
             }
             assert!(
-                *k == Shape::Block || hor.draws.draws.iter().any(|(shape, _)| shape == k),
+                *k == Shape::Block
+                    || hor
+                        .layers
+                        .iter()
+                        .flat_map(|l| &l.draws.draws)
+                        .any(|(shape, _)| shape == k),
                 "stale unused mesh retained: {k:?}"
             );
         }
@@ -1180,15 +1278,15 @@ mod tests {
         assert_eq!(hor.meshes[&Shape::Block].v, block_buf);
         hor.prepare(&d, &q, &table, &v_ed);
         assert_ne!(
-            bytemuck::cast_slice::<_, u8>(&hor.draws.scratch),
+            bytemuck::cast_slice::<_, u8>(&hor.layers[LAND].draws.scratch),
             hotel_bytes.as_slice()
         );
         hor.prepare(&d, &q, &table, &v_hotel);
         assert_eq!(hor.meshes[&Shape::Block].v, block_buf);
         assert_eq!(hor.pass, LandscapePass::Open);
-        assert_eq!(hor.draws.draws, hotel_draws);
+        assert_eq!(hor.layers[LAND].draws.draws, hotel_draws);
         assert_eq!(
-            bytemuck::cast_slice::<_, u8>(&hor.draws.scratch),
+            bytemuck::cast_slice::<_, u8>(&hor.layers[LAND].draws.scratch),
             hotel_bytes.as_slice()
         );
         assert_eq!(hor.sea, hotel_sea);

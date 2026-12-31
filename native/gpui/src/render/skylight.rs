@@ -5,7 +5,8 @@ use super::*;
 const COLUMNS: u32 = 8192;
 const ROWS: u32 = 1952;
 /// Two relief maps, two horizon maps, the outline and two cloud maps.
-const HEIGHT: u32 = 2 * (704 + 352) + 4 + 2 * 640;
+const HEIGHT: u32 = 2 * (704 + 352) + 4 + 2 * CLOUDS;
+const CLOUDS: u32 = 896;
 /// Columns of each erosion grid and the steps spent on it.
 const LEVELS: [(u32, u32); 4] = [(256, 500), (512, 300), (1024, 200), (2048, 120)];
 const AVALANCHES: u32 = 90;
@@ -129,7 +130,11 @@ pub(super) fn panorama(d: &gpu::Device, q: &gpu::Queue) -> gpu::TextureView {
     let mut paint = |name, extra: &[(u32, gpu::BindingResource)], size| {
         run(&build(name), &[&view[..], extra].concat(), size);
     };
-    paint("sightlines", std::slice::from_ref(&sight), (COLUMNS / 64, 1));
+    paint(
+        "sightlines",
+        std::slice::from_ref(&sight),
+        (COLUMNS / 64, 1),
+    );
     paint(
         "expose",
         &[sight.clone(), out.clone()],
@@ -137,7 +142,44 @@ pub(super) fn panorama(d: &gpu::Device, q: &gpu::Queue) -> gpu::TextureView {
     );
     paint("shelter", &[sight, out.clone()], (COLUMNS / 8, 352 / 8));
     paint("outline", std::slice::from_ref(&out), (COLUMNS * 2 / 64, 1));
-    run(&build("billow"), &[out], (COLUMNS / 8, 640 / 8));
+    // Round cloud heads that repeat in all three directions.
+    const HEADS: u32 = 128;
+    let heads = d
+        .create_texture(&gpu::TextureDescriptor {
+            label: Some("Cloud heads"),
+            size: gpu::Extent3d {
+                width: HEADS,
+                height: HEADS,
+                depth_or_array_layers: HEADS,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D3,
+            format: gpu::TextureFormat::Rgba8Unorm,
+            usage: Tex::STORAGE_BINDING | Tex::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&Default::default());
+    run(
+        &build("vapour"),
+        &[(6, TV(&heads))],
+        (HEADS / 8, HEADS * HEADS / 8),
+    );
+    let tiled = d.create_sampler(&gpu::SamplerDescriptor {
+        address_mode_u: gpu::AddressMode::Repeat,
+        address_mode_v: gpu::AddressMode::Repeat,
+        address_mode_w: gpu::AddressMode::Repeat,
+        mag_filter: gpu::FilterMode::Linear,
+        min_filter: gpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let sky = [
+        out,
+        (7, TV(&heads)),
+        (8, gpu::BindingResource::Sampler(&tiled)),
+    ];
+    run(&build("billow"), &sky, (COLUMNS / 8, CLOUDS / 8));
     q.submit([cmd.finish()]);
     atlas
 }

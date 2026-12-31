@@ -2,9 +2,10 @@
 //! shape, or let it go. This module directs the performance on the dream clock.
 //! `render::fluid` solves it, so the same ticks always give the same splash.
 use crate::{
-    data::{Gesture, bearing, heading, xz},
+    data::{Gesture, NAMES, bearing, heading, xz},
     game::{DT, Game},
-    geometry::Shape,
+    geometry::{Shape, hash},
+    sound::{SoundCue, SoundKind},
     vigilance::Impact,
     wardrobe::{CAST, Motion, Performance},
 };
@@ -21,6 +22,8 @@ const MEMORY: usize = 1500;
 pub const BODIES: usize = 12;
 pub const SPRINGS: usize = 6;
 pub const SLABS: usize = 32;
+/// Flames bright and near enough to glint in it.
+pub const FLAMES: usize = 32;
 /// Seconds until she is whole, until she lets go by herself, until the puddles
 /// have soaked away and until the floor is dry.
 pub const GATHERED: f32 = 5.4;
@@ -34,6 +37,45 @@ pub const DRY: f32 = 95.;
 pub enum Wish {
     Lifted,
     Figure { who: String },
+}
+
+impl Wish {
+    pub fn known(&self) -> bool {
+        match self {
+            Wish::Lifted => true,
+            Wish::Figure { who } => NAMES.contains(&who.as_str()),
+        }
+    }
+    /// The words that ask for water, or for it to fall.
+    pub fn spoken(s: &str) -> Option<Option<Wish>> {
+        let shape = ["make the water remember ", "let the water remember "]
+            .iter()
+            .find_map(|p| s.strip_prefix(p))
+            .map(|who| who.strip_prefix("the ").unwrap_or(who));
+        if let Some(who) = shape {
+            let who = match who {
+                "her" | "bride" => NAMES[0],
+                "him" | "groom" => NAMES[1],
+                who => NAMES.into_iter().find(|n| n.eq_ignore_ascii_case(who))?,
+            };
+            return Some(Some(Wish::Figure { who: who.into() }));
+        }
+        Some(match s {
+            "lift the water" | "lift all the water" | "raise the water" | "let the water float" => {
+                Some(Wish::Lifted)
+            }
+            "let it fall" | "let the water fall" | "let the water go" | "release the water"
+            | "drop the water" => None,
+            _ => return None,
+        })
+    }
+    pub fn rule(wish: &Option<Wish>) -> String {
+        match wish {
+            Some(Wish::Figure { who }) => format!("waterFigure('{who}')"),
+            Some(Wish::Lifted) => "liftWater()".into(),
+            None => "releaseWater()".into(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +112,8 @@ pub struct Liquid {
     pub slabs: Vec<(Vec3, Vec3)>,
     /// The lamp that throws its shadow, from the same spot.
     pub lamp: Vec3,
+    /// Where flames burn around it, with their size in w.
+    pub flames: Vec<Vec4>,
     pub beats: VecDeque<Beat>,
     form: Form,
     since: f32,
@@ -143,18 +187,23 @@ impl Game {
             .map(|l| l.site.xz())
             .or_else(|| self.water_site())
             .unwrap_or(self.camera.p);
-        match (&self.mood.water, old) {
-            (Some(Wish::Figure { who }), _) => (
-                at,
-                format!("Water gathers in the air and remembers {who}."),
-                Impact::Impossible,
-            ),
-            (Some(Wish::Lifted), _) => (
-                at,
-                "Water rises from every glass and hangs in the air.".into(),
-                Impact::Impossible,
-            ),
-            (None, _) => (at, "The water lets go.".into(), Impact::Odd),
+        // Water that already hangs there may change its shape without alarming
+        // the room a second time.
+        let shock = if old.is_none() {
+            Impact::Impossible
+        } else {
+            Impact::Odd
+        };
+        match &self.mood.water {
+            Some(Wish::Figure { who }) => {
+                let line = format!("Water gathers in the air and remembers {who}.");
+                (at, line, shock)
+            }
+            Some(Wish::Lifted) => {
+                let line = "Water rises from every glass and hangs in the air.";
+                (at, line.into(), shock)
+            }
+            None => (at, "The water lets go.".into(), Impact::Odd),
         }
     }
 
@@ -233,6 +282,21 @@ impl Game {
             .unwrap_or(vec3(0.6, 4.2, -0.9))
     }
 
+    fn water_flames(&self, site: Vec3) -> Vec<Vec4> {
+        let far = |b: &Vec4| (b.truncate() - site - Vec3::Y).length() / b.w;
+        // Each flame has a wide halo too. Only its core is sharp.
+        let mut flames: Vec<_> = self
+            .hotel
+            .bulbs
+            .iter()
+            .filter(|b| (0.05..0.4).contains(&b.rgba[3]))
+            .map(|b| Vec4::from(b.pos).truncate().extend(b.rgba[3]))
+            .collect();
+        flames.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        flames.truncate(FLAMES);
+        flames
+    }
+
     fn water_slabs(&self, site: Vec3) -> Vec<(Vec3, Vec3)> {
         let mut near: Vec<_> = self
             .hotel
@@ -252,16 +316,97 @@ impl Game {
         near
     }
 
+    // Foley that the game already has, pitched down until it is water.
+    fn heard_water(&mut self, l: &Liquid) {
+        use SoundKind::{Glass, Hiss, Whoosh};
+        let score: &[(f32, SoundKind, f32, f32)] = match l.form {
+            Form::Loose => &[
+                (0.4, Whoosh, 0.5, 0.9),
+                (0.46, Hiss, 0.5, 1.),
+                (1.3, Hiss, 0.8, 0.3),
+            ],
+            _ => &[
+                (0.1, Hiss, 0.5, 0.45),
+                (1.6, Whoosh, 0.5, 0.45),
+                (3.4, Whoosh, 0.62, 0.5),
+                (GATHERED, Glass, 0.5, 0.35),
+            ],
+        };
+        for &(at, kind, pitch, volume) in score {
+            if at <= l.since && l.since < at + DT {
+                let cue = SoundCue {
+                    kind,
+                    at: Some((l.site + Vec3::Y * 0.9).to_array()),
+                    slot: None,
+                    range: 14.,
+                    volume,
+                    pitch,
+                };
+                self.emit_sound(cue, &mut Default::default());
+            }
+        }
+    }
+
+    // Whoever is free and can see it turns to the water. The person it copies
+    // walks up to it, and for a moment the two stand face to face.
+    fn watch_water(&mut self, l: &Liquid) {
+        let center = l.site.xz();
+        let now = self.time();
+        let free = |g: &Game, i: usize, range: f32| {
+            let p = &g.people[i];
+            g.alive(i)
+                && !p.frozen()
+                && !p.burning()
+                && p.hunter.is_none()
+                && p.follow.is_none()
+                && p.errand.is_none()
+                && p.notice.startled(now).is_none()
+                && !g.at_chat(i)
+                && !g.director.owns(i)
+                && !g.set.working(i)
+                && !g.mood.fire
+                && p.pos.distance(center) < range
+                && g.nav.line(xz(p.pos, p.floor + 1.5), l.site + Vec3::Y * 1.3)
+        };
+        if let Form::Figure(who) = l.form
+            && (1.6..1.6 + DT).contains(&l.since)
+            && free(self, who, 9.)
+        {
+            // Beside the line of sight, so that you see them both in profile.
+            for turn in [-0.5, -0.36, -0.64, 0.5, 0.64, 1.] {
+                let spot = center + heading(l.turn + turn * PI) * 1.35;
+                if self.nav.player(spot, 0.) && self.go(who, spot, "Meeting their double", 14.) {
+                    break;
+                }
+            }
+        }
+        if !self.step_no.is_multiple_of(20) {
+            return;
+        }
+        for i in 0..CAST {
+            let patience = match l.form {
+                Form::Loose => 4.,
+                _ => 10. + 14. * hash(i),
+            };
+            if l.since < patience && free(self, i, 7.5) {
+                let until = now + 0.7 + hash(i + 40);
+                let p = &mut self.people[i];
+                p.notice.glance = Some(center);
+                p.notice.glance_until = p.notice.glance_until.max(until);
+                if p.route.is_empty() {
+                    p.next = p.next.max(until);
+                }
+            }
+        }
+    }
+
     pub(crate) fn step_liquid(&mut self) {
         let wish = match &self.mood.water {
             None => Form::Loose,
             Some(Wish::Lifted) => Form::Lifted,
-            Some(Wish::Figure { who }) => Form::Figure(
-                crate::data::NAMES
-                    .iter()
-                    .position(|n| n == who)
-                    .unwrap_or(0),
-            ),
+            Some(Wish::Figure { who }) => {
+                Form::Figure(NAMES.iter().position(|n| n == who).unwrap_or(0))
+            }
         };
         if self.liquid.is_none() && wish == Form::Loose {
             return;
@@ -284,6 +429,7 @@ impl Game {
                 springs: self.water_springs(p),
                 slabs: self.water_slabs(site),
                 lamp: self.water_lamp(site),
+                flames: self.water_flames(site),
                 beats: VecDeque::new(),
                 form: wish,
                 since: 0.,
@@ -297,16 +443,16 @@ impl Game {
                 turn,
             }));
         }
-        let slabs = self
-            .step_no
-            .is_multiple_of(20)
-            .then(|| self.water_slabs(self.liquid.as_ref().unwrap().site));
+        let around = self.step_no.is_multiple_of(20).then(|| {
+            let site = self.liquid.as_ref().unwrap().site;
+            (self.water_slabs(site), self.water_flames(site))
+        });
         let eye = xz(self.camera.p, self.camera.eye);
         let bride = (self.people[0].gesture == Gesture::Duet)
             .then(|| (self.people[0].motion, self.director.pose()));
         let mut l = self.liquid.take().unwrap();
-        if let Some(slabs) = slabs {
-            l.slabs = slabs;
+        if let Some(around) = around {
+            (l.slabs, l.flames) = around;
         }
         if l.form != wish {
             l.form = wish;
@@ -360,6 +506,8 @@ impl Game {
             bodies,
             hands,
         });
+        self.heard_water(&l);
+        self.watch_water(&l);
         let over = l.form == Form::Loose && l.since > DRY;
         if l.since > LINGERS && l.form != Form::Loose {
             self.mood.water = None;

@@ -41,7 +41,8 @@ impl Hotel {
             });
             let cars = (0..2 * CARS_PER_SIDE).map(|i| ("car", i));
             let tables = (0..TABLES.len() as u32).map(|i| ("table", i));
-            prepare_recipes(props.chain(cars).chain(tables), mood.gravity);
+            let terrace = terrace::RECIPES.into_iter();
+            prepare_recipes(props.chain(cars).chain(tables).chain(terrace), mood.gravity);
         }
         Self::stage_with(d, mood, stage, CraftCache::default())
     }
