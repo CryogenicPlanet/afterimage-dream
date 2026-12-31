@@ -75,13 +75,14 @@ fn hair_lobes(t:vec3f,view:vec3f,wi:vec3f,base:vec3f,rough:f32,tilt:f32,through:
 // Light from one side of a whole head of hair. Every lock shades the ones
 // behind it, and light that has crossed a few of them takes their colour.
 fn hair_light(view:vec3f,wi:vec3f,n:vec3f,base:vec3f)->vec3f {
-    let t=normalize(strand.along+n*(strand.height-.5)*.30);
+    // Hair that stands up still lies along the head as far as a lamp can tell.
+    let t=normalize(strand.along-n*(.6*dot(strand.along,n)-(strand.height-.5)*.30));
     let facing=dot(n,wi);
     let clear=saturate(.34+.66*facing)*mix(.50,1.,strand.open);
     let lobes=hair_lobes(t,view,wi,base,.30,(strand.tone-.5)*.42,.55*strand.open);
     let fibre=1.-abs(dot(t,wi));
     let deep=mix(saturate(.5+.5*facing),fibre,.33);
-    return lobes*clear*(3.2*strand.gloss)+sqrt(base)*base*deep*.30*mix(.35,1.,strand.open);
+    return lobes*clear*(1.35*strand.gloss)+sqrt(base)*base*deep*.30*mix(.35,1.,strand.open);
 }
 // Cloth learns from `crease` in cloth.rs where it lies on a limb, and from
 // `layers` in faces.rs how much covers it.
