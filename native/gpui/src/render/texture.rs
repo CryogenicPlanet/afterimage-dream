@@ -437,27 +437,33 @@ fn drawn(d: &gpu::Device, q: &gpu::Queue) -> [(String, gpu::TextureView); 4] {
     let ((marble, loom), (cleft, scratches)) = rayon::join(
         || {
             rayon::join(
-                || slabs::draw(slabs::marble, byte),
-                || slabs::draw(slabs::loom, byte),
+                || publish(d, q, "marble", size, slabs::draw(slabs::marble, byte), Filter::Data),
+                || publish(d, q, "loom", size, slabs::draw(slabs::loom, byte), Filter::Data),
             )
         },
         || {
             rayon::join(
                 || {
                     let height = slabs::draw(|u, v| [slabs::cleft(u, v)], |h| h);
-                    slabs::slopes(&height, slabs::SIDE as f32 * 0.012)
+                    let raw = slabs::slopes(&height, slabs::SIDE as f32 * 0.012);
+                    drop(height);
+                    publish(d, q, "cleft", size, raw, Filter::Normal)
                 },
-                || slabs::slopes(&slabs::scratches(), 1.2),
+                || {
+                    let height = slabs::scratches();
+                    let raw = slabs::slopes(&height, 1.2);
+                    drop(height);
+                    publish(d, q, "scratches", size, raw, Filter::Normal)
+                },
             )
         },
     );
     [
-        ("marble", marble, Filter::Data),
-        ("cleft", cleft, Filter::Normal),
-        ("loom", loom, Filter::Data),
-        ("scratches", scratches, Filter::Normal),
+        ("marble".to_owned(), marble),
+        ("cleft".to_owned(), cleft),
+        ("loom".to_owned(), loom),
+        ("scratches".to_owned(), scratches),
     ]
-    .map(|(name, raw, filter)| (name.to_owned(), publish(d, q, name, size, raw, filter)))
 }
 
 fn upload_format(
@@ -535,22 +541,44 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
     // across workers. Bound decoded images without a barrier per batch.
     const STREAMS: usize = 8;
     let items: Vec<_> = list.into_iter().collect();
-    let mut maps = (0..STREAMS)
-        .into_par_iter()
-        .flat_map_iter(|i| items.iter().skip(i).step_by(STREAMS).enumerate())
-        .map(|(n, (name, normal, room))| {
-            let dir = if *room { &res.materials } else { &res.wardrobe };
-            let view = load(d, q, &dir.join(name), *normal, *room)?;
-            // Release staging memory during loading, before allocating
-            // shadow maps and frame targets. Queue writes stay ordered.
-            if (n + 1).is_multiple_of(4) {
-                q.submit([]);
-            }
-            Ok((name.clone(), view))
-        })
-        .collect::<Result<Maps>>()?;
-    maps.extend(drawn(d, q));
-    q.submit([]);
+    let (file_maps, (drawn_maps, strands_entry)) = rayon::join(
+        || {
+            (0..STREAMS)
+                .into_par_iter()
+                .flat_map_iter(|i| items.iter().skip(i).step_by(STREAMS).enumerate())
+                .map(|(n, (name, normal, room))| {
+                    let dir = if *room { &res.materials } else { &res.wardrobe };
+                    let view = load(d, q, &dir.join(name), *normal, *room)?;
+                    // Release staging memory during loading, before allocating
+                    // shadow maps and frame targets. Queue writes stay ordered.
+                    if (n + 1).is_multiple_of(2) {
+                        q.submit([]);
+                    }
+                    Ok((name.clone(), view))
+                })
+                .collect::<Result<Maps>>()
+        },
+        || {
+            rayon::join(
+                || drawn(d, q),
+                || {
+                    let (size, levels, strands) = crate::wardrobe::hair::sheet();
+                    upload_format(
+                        d,
+                        q,
+                        "Strands",
+                        size,
+                        levels,
+                        gpu::TextureFormat::Rgba8Unorm,
+                        &strands,
+                    )
+                },
+            )
+        },
+    );
+    let mut maps = file_maps?;
+    maps.extend(drawn_maps);
+    maps.insert("strands".into(), strands_entry);
     maps.insert(
         String::new(),
         upload_format(
@@ -561,19 +589,6 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
             1,
             gpu::TextureFormat::Rgba8UnormSrgb,
             &[255; 4],
-        ),
-    );
-    let (size, levels, strands) = crate::wardrobe::hair::sheet();
-    maps.insert(
-        "strands".into(),
-        upload_format(
-            d,
-            q,
-            "Strands",
-            size,
-            levels,
-            gpu::TextureFormat::Rgba8Unorm,
-            &strands,
         ),
     );
     maps.insert(
@@ -588,6 +603,7 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
             &[128, 128],
         ),
     );
+    q.submit([]);
     Ok(maps)
 }
 

@@ -20,6 +20,7 @@ mod temporal;
 mod texture;
 mod venue;
 mod volume;
+mod wgsl_prune;
 use crate::{
     data::{Resources, xz},
     environment::Lens,
@@ -1223,8 +1224,9 @@ fn reflection_targets(
             fallback.clone()
         }
     });
-    let reflection_depth =
-        target(d, rw, rh, pipeline::DEPTH, Tex::TEXTURE_BINDING).create_view(&Default::default());
+    let (depth_w, depth_h) = if reflections > 0 { (rw, rh) } else { (1, 1) };
+    let reflection_depth = target(d, depth_w, depth_h, pipeline::DEPTH, Tex::TEXTURE_BINDING)
+        .create_view(&Default::default());
     let glass = pipeline::group_from(
         d,
         &p.glass,
@@ -1412,11 +1414,11 @@ impl Targets {
             &glow_blur,
             &reading,
         );
+        // Reuse `fresh` as the Ultra tonemap -> RCAS intermediate; `fresh` is
+        // only read by `settle` and unused for the remainder of the frame.
         let ultra_film = ultra.then(|| {
-            let view = target(d, w, h, pipeline::HDR, Tex::TEXTURE_BINDING)
-                .create_view(&Default::default());
-            let bg = lens(STAGE, &view, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback);
-            (view, bg)
+            let bg = lens(STAGE, &fresh, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback);
+            (fresh.clone(), bg)
         });
         Self {
             w,
@@ -1501,6 +1503,13 @@ impl Targets {
         self.glass = glass;
     }
     fn ensure_reflection(&mut self, d: &gpu::Device, p: &Pipelines, slot: usize) {
+        if self.reflection_depth.texture().width() != self.rw
+            || self.reflection_depth.texture().height() != self.rh
+        {
+            self.reflection_depth =
+                target(d, self.rw, self.rh, pipeline::DEPTH, Tex::TEXTURE_BINDING)
+                    .create_view(&Default::default());
+        }
         if self.reflection[slot].texture().width() == 1 {
             self.reflection[slot] =
                 target(d, self.rw, self.rh, pipeline::HDR, Tex::TEXTURE_BINDING)
@@ -1807,19 +1816,191 @@ impl Renderer {
                 | rays::features(&adapter)
                 | (adapter.features()
                     & (gpu::Features::TEXTURE_COMPRESSION_BC
-                        | gpu::Features::RG11B10UFLOAT_RENDERABLE)),
+                        | gpu::Features::RG11B10UFLOAT_RENDERABLE
+                        | gpu::Features::PIPELINE_CACHE)),
             required_limits: rays::limits(&adapter),
             // SAFETY: ray queries are the only experimental feature asked for.
             experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
             ..Default::default()
         }))?;
-        let sky = skylight::panorama(&d, &q);
-        let wardrobe = Wardrobe::load(&res.wardrobe)?;
-        let (pipelines, maps) = rayon::join(
-            || Pipelines::new(&d, format),
-            || texture::maps(&d, &q, res, &wardrobe),
+        let reflections = quality.0.min(3);
+        let shadows = quality.1.min(3);
+        let ultra = reflections >= 3 || shadows >= 3;
+        let rt_enabled = !rays::input(&d).is_empty();
+        // Submit the sky panorama early so its compute work finishes on the GPU
+        // while the CPU compiles startup pipelines, decodes textures and rigs the cast.
+        let (sky, wardrobe) = rayon::join(
+            || skylight::panorama(&d, &q),
+            || Wardrobe::load(&res.wardrobe),
+        );
+        let wardrobe = wardrobe?;
+        struct PreparedPart {
+            range: Range<u32>,
+            albedo: String,
+            normal: String,
+            material: gpu::Buffer,
+            joints: venue::Joints,
+            finish: Finish,
+        }
+        struct PreparedActor {
+            limbs: Vec<rays::Limb>,
+            seams: crate::fire::Seams,
+            joints: venue::Joints,
+            grain_joints: venue::Joints,
+            samples: gpu::Buffer,
+            surface: Vec<crate::wardrobe::SkinVertex>,
+            vertices: gpu::Buffer,
+            indices: gpu::Buffer,
+            strike_mesh: StrikeMesh,
+            parts: Vec<PreparedPart>,
+        }
+        let ((pipelines, maps), ((prepared_cast, (signs, album)), (spectrum, rays))) = rayon::join(
+            || {
+                rayon::join(
+                    || {
+                        Pipelines::new(
+                            &d,
+                            pipeline::StartupConfig {
+                                adapter: &adapter,
+                                output: format,
+                                reflections,
+                                ultra,
+                                rt_enabled,
+                            },
+                        )
+                    },
+                    || texture::maps(&d, &q, res, &wardrobe),
+                )
+            },
+            || {
+                rayon::join(
+                    || {
+                        rayon::join(
+                            || {
+                                use rayon::prelude::*;
+                                wardrobe
+                                    .actors()
+                                    .par_iter()
+                                    .enumerate()
+                                    .map(|(id, a)| -> Result<PreparedActor> {
+                                        let (mut v, mut i) = a.mesh(&res.wardrobe)?;
+                                        let mut sections = a.parts.clone();
+                                        crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
+                                        faces::shade(&mut v, &i, &sections, a.height);
+                                        faces::layers(&mut v, &i, &sections, a.height);
+                                        crate::wardrobe::cloth::crease(
+                                            &mut v, &i, &sections, &a.joints,
+                                        );
+                                        crate::wardrobe::hair::grow(
+                                            &mut v,
+                                            &mut i,
+                                            &mut sections,
+                                            id,
+                                            a.height,
+                                        )?;
+                                        let cloud = diffraction::cloud(&v, &i, &sections);
+                                        let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
+                                            .with_context(|| {
+                                                format!("No clothing surface on {}", a.file)
+                                            })?;
+                                        let marks = seams.marks();
+                                        let mut first = 0u32;
+                                        let mut parts = Vec::with_capacity(sections.len());
+                                        let mut hues = Vec::with_capacity(sections.len());
+                                        for p in &sections {
+                                            let geometry::Paint(mut tint, params) =
+                                                texture::fabric(p, id);
+                                            hues.push((
+                                                first..first + p.indices as u32,
+                                                Vec4::from(tint).truncate() * rays::worn(&p.kind),
+                                            ));
+                                            tint[3] = a.height;
+                                            let mut fabric = vec![tint, params];
+                                            fabric.extend(marks);
+                                            let finish = match p.kind.as_str() {
+                                                "hair" => Finish::Frayed,
+                                                "brow" | "lash" => Finish::Soft,
+                                                _ => Finish::Solid,
+                                            };
+                                            if p.kind == "skin" || finish == Finish::Soft {
+                                                // A face never burns. Its scalp and brows take the colour
+                                                // of its hair.
+                                                fabric[2] = texture::hair_tint(id);
+                                            }
+                                            let material = init(
+                                                &d,
+                                                "Fabric",
+                                                Use::UNIFORM,
+                                                cast_slice(&fabric),
+                                            );
+                                            let albedo = if p.kind == "bridal" {
+                                                String::new()
+                                            } else {
+                                                p.albedo.clone()
+                                            };
+                                            let normal = p
+                                                .normal
+                                                .clone()
+                                                .unwrap_or_else(|| "flat".to_owned());
+                                            let end = first + p.indices as u32;
+                                            let joints = venue::Joints::for_part(
+                                                &v,
+                                                &i[first as usize..end as usize],
+                                            );
+                                            parts.push(PreparedPart {
+                                                range: first..end,
+                                                albedo,
+                                                normal,
+                                                material,
+                                                joints,
+                                                finish,
+                                            });
+                                            first = end;
+                                        }
+                                        Ok(PreparedActor {
+                                            limbs: rays::limbs(&v, &i, &hues),
+                                            seams,
+                                            joints: venue::Joints::new(&v),
+                                            grain_joints: venue::Joints::new(&cloud),
+                                            samples: init(
+                                                &d,
+                                                "Silver grains",
+                                                Use::VERTEX,
+                                                cast_slice(&cloud),
+                                            ),
+                                            surface: cloud[..256].to_vec(),
+                                            vertices: init(&d, &a.file, Use::VERTEX, cast_slice(&v)),
+                                            indices: init(
+                                                &d,
+                                                "Skin elements",
+                                                Use::INDEX,
+                                                cast_slice(&i),
+                                            ),
+                                            strike_mesh: StrikeMesh::new(&v, i, &sections),
+                                            parts,
+                                        })
+                                    })
+                                    .collect::<Result<Vec<_>>>()
+                            },
+                            || rayon::join(|| texture::signs(&d, &q), || texture::album(&d, &q)),
+                        )
+                    },
+                    || {
+                        rayon::join(
+                            || spectrum::Spectrum::new(&d),
+                            || (reflections >= 2).then(|| rays::Rays::new(&d, &q)).flatten(),
+                        )
+                    },
+                )
+            },
         );
         let maps = maps?;
+        let signs = signs?;
+        let album = album?;
+        let prepared_cast = prepared_cast?;
+        // Reclaim completed panorama and texture upload staging buffers before
+        // allocating large shadow maps and render targets.
+        let _ = d.poll(gpu::PollType::Poll);
         let frame =
             std::array::from_fn(|_| storage(&d, "Camera", Use::UNIFORM, size_of::<Frame>() as u64));
         let frost = storage(
@@ -1848,7 +2029,6 @@ impl Renderer {
             anisotropy_clamp: 16,
             ..Default::default()
         });
-        let signs = texture::signs(&d, &q)?;
         let n = crate::basin::N as u32;
         let basin = target(
             &d,
@@ -1861,9 +2041,6 @@ impl Renderer {
             dimension: Some(gpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let reflections = quality.0.min(3);
-        let shadows = quality.1.min(3);
-        let ultra = reflections >= 3 || shadows >= 3;
         let atlas = practicals::Atlas::new(shadows);
         let light_cameras = practicals::Cameras::new(&d, &pipelines.projection);
         let light_depth = target(
@@ -1890,7 +2067,6 @@ impl Renderer {
             .textures()
             .each_ref()
             .map(|f| f.create_view(&Default::default()));
-        let album = texture::album(&d, &q)?;
         // Both sets bind the same shadow slot, with a different range and
         // field of view. Distant scenery never pollutes the indoor atlas.
         let valley_size = atlas.valley();
@@ -1903,7 +2079,6 @@ impl Renderer {
         )
         .create_view(&Default::default());
         let river_columns = horizon::water::buffer(&d);
-        let spectrum = spectrum::Spectrum::new(&d);
         let lighting = LightingResources {
             river_columns,
             frost,
@@ -1939,71 +2114,39 @@ impl Renderer {
             (&valley_depth, &spectrum.view, None),
             ultra,
         );
-        let mut cast = vec![];
-        for (id, a) in wardrobe.actors().iter().enumerate() {
-            let (mut v, mut i) = a.mesh(&res.wardrobe)?;
-            let mut sections = a.parts.clone();
-            crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
-            faces::shade(&mut v, &i, &sections, a.height);
-            faces::layers(&mut v, &i, &sections, a.height);
-            crate::wardrobe::cloth::crease(&mut v, &i, &sections, &a.joints);
-            crate::wardrobe::hair::grow(&mut v, &mut i, &mut sections, id, a.height)?;
-            let cloud = diffraction::cloud(&v, &i, &sections);
-            let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
-                .with_context(|| format!("No clothing surface on {}", a.file))?;
-            let marks = seams.marks();
-            let mut first = 0u32;
-            let mut parts = vec![];
-            let mut hues = vec![];
-            for p in &sections {
-                let geometry::Paint(mut tint, params) = texture::fabric(p, id);
-                hues.push((
-                    first..first + p.indices as u32,
-                    Vec4::from(tint).truncate() * rays::worn(&p.kind),
-                ));
-                tint[3] = a.height;
-                let mut fabric = vec![tint, params];
-                fabric.extend(marks);
-                let finish = match p.kind.as_str() {
-                    "hair" => Finish::Frayed,
-                    "brow" | "lash" => Finish::Soft,
-                    _ => Finish::Solid,
-                };
-                if p.kind == "skin" || finish == Finish::Soft {
-                    // A face never burns. Its scalp and brows take the colour
-                    // of its hair.
-                    fabric[2] = texture::hair_tint(id);
+        let cast: Vec<Model> = prepared_cast
+            .into_iter()
+            .map(|a| {
+                let parts = a
+                    .parts
+                    .into_iter()
+                    .map(|p| {
+                        let binding = group(
+                            &d,
+                            &pipelines.cloth,
+                            &[
+                                TV(&maps[p.albedo.as_str()]),
+                                TV(&maps[p.normal.as_str()]),
+                                p.material.as_entire_binding(),
+                            ],
+                        );
+                        (p.range, binding, p.joints, p.finish)
+                    })
+                    .collect();
+                Model {
+                    limbs: a.limbs,
+                    seams: a.seams,
+                    joints: a.joints,
+                    grain_joints: a.grain_joints,
+                    samples: a.samples,
+                    surface: a.surface,
+                    vertices: a.vertices,
+                    indices: a.indices,
+                    strike_mesh: a.strike_mesh,
+                    parts,
                 }
-                let material = init(&d, "Fabric", Use::UNIFORM, cast_slice(&fabric));
-                let albedo = if p.kind == "bridal" { "" } else { &p.albedo };
-                let normal = p.normal.as_deref().unwrap_or("flat");
-                let binding = group(
-                    &d,
-                    &pipelines.cloth,
-                    &[
-                        TV(&maps[albedo]),
-                        TV(&maps[normal]),
-                        material.as_entire_binding(),
-                    ],
-                );
-                let end = first + p.indices as u32;
-                let part_joints = venue::Joints::for_part(&v, &i[first as usize..end as usize]);
-                parts.push((first..end, binding, part_joints, finish));
-                first = end;
-            }
-            cast.push(Model {
-                limbs: rays::limbs(&v, &i, &hues),
-                seams,
-                joints: venue::Joints::new(&v),
-                grain_joints: venue::Joints::new(&cloud),
-                samples: init(&d, "Silver grains", Use::VERTEX, cast_slice(&cloud)),
-                surface: cloud[..256].to_vec(),
-                vertices: init(&d, &a.file, Use::VERTEX, cast_slice(&v)),
-                indices: init(&d, "Skin elements", Use::INDEX, cast_slice(&i)),
-                strike_mesh: StrikeMesh::new(&v, i, &sections),
-                parts,
-            });
-        }
+            })
+            .collect();
         let water_supported = fluid::supported(&d, &adapter);
         let targets = Targets::new(
             &d,
@@ -2014,13 +2157,14 @@ impl Renderer {
             reflections,
             ultra,
         );
-        let rays = rays::Rays::new(&d, &q);
+        // Grow on demand up to 98,304 particles so calm scenes avoid 3 MB idle VRAM.
         let sparks = storage(
             &d,
             "Afterglow",
             Use::VERTEX,
-            (98304 * size_of::<LightPoint>()) as u64,
+            (4096 * size_of::<LightPoint>()) as u64,
         );
+        pipelines.start_warmup();
         eprintln!(
             "{description}, {w}x{h}, {} meshes, {} texture maps, ready in {:.2}s",
             cast.len(),
@@ -2091,6 +2235,13 @@ impl Renderer {
         self.reflections = reflections;
         self.shadows = shadows;
         let now_ultra = self.is_ultra();
+        if self.reflections >= 2 {
+            if self.rays.is_none() {
+                self.rays = rays::Rays::new(&self.device, &self.queue);
+            }
+        } else if let Some(rays) = &mut self.rays {
+            rays.drop_canvas();
+        }
         if was_ultra != now_ultra {
             self.targets = Targets::new(
                 &self.device,
@@ -2375,7 +2526,11 @@ impl Renderer {
         } else {
             0.
         };
-        let light_shell = if !v.dark && mezzanine == 0. {
+        let unreal_shell = ((v.tension - 0.5) * 0.9)
+            .max(v.transition)
+            .max(v.environment.lens.prism - 0.95)
+            .clamp(0., 1.);
+        let light_shell = if !v.dark && mezzanine == 0. && (unreal_shell > 0. || v.flux.state[0] > 0.) {
             use dream_layers::SceneStyle;
             match v.room_style {
                 None => Some(0usize),
@@ -2894,7 +3049,15 @@ impl Renderer {
         }
         ensure!(v.points.len() <= 98304, "Particle budget exceeded");
         if !v.points.is_empty() {
-            q.write_buffer(&self.sparks, 0, cast_slice(&v.points));
+            let data = cast_slice(&v.points);
+            if self.sparks.size() < data.len() as u64 {
+                let cap = data
+                    .len()
+                    .next_power_of_two()
+                    .min(98304 * size_of::<LightPoint>());
+                self.sparks = storage(d, "Afterglow", Use::VERTEX, cap as u64);
+            }
+            q.write_buffer(&self.sparks, 0, data);
         }
         let mut times = gpu_profile::Passes::new(self.gpu_profile.as_mut(), &mut cmd);
         if self.horizon.sea.is_some() {
@@ -3018,7 +3181,7 @@ impl Renderer {
                 let p = &self.pipelines;
                 for batch in [&self.room, &self.foreground] {
                     let pipes = [&p.opaque, &p.covered, &p.core_covered, &p.core_wall];
-                    batch.colour_opaque(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                    batch.colour_opaque(&mut r, &self.meshes, &frustum, pipes.map(|p| p[lit].get()));
                 }
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &probe.valley[*face], &[]);
@@ -3039,7 +3202,7 @@ impl Renderer {
                 r.draw(0..3, 0..1);
                 for batch in [&self.room, &self.foreground] {
                     let pipes = [&p.alpha, &p.core_alpha, &p.optical_alpha];
-                    batch.colour_alpha(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                    batch.colour_alpha(&mut r, &self.meshes, &frustum, pipes.map(|p| p[lit].get()));
                 }
             }
             if !due.is_empty() {
@@ -3296,7 +3459,7 @@ impl Renderer {
             r.set_bind_group(1, glass, &[]);
             let clipped_view = view.clip != Vec4::W;
             let floor_only = pass == 0;
-            let tier_pipes = [
+            let tier_pipes: [&gpu::RenderPipeline; 4] = [
                 &self.pipelines.opaque[lit],
                 if clipped_view {
                     &self.pipelines.clipped[lit]
@@ -3345,7 +3508,7 @@ impl Renderer {
                 draw_cast(&mut r, &self.pipelines.wisps[lit], true);
             }
             r.set_bind_group(1, glass, &[]);
-            let alpha_pipes = [
+            let alpha_pipes: [&gpu::RenderPipeline; 3] = [
                 &self.pipelines.alpha[lit],
                 &self.pipelines.core_alpha[lit],
                 &self.pipelines.optical_alpha[lit],

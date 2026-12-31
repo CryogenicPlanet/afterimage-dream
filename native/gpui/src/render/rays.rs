@@ -801,9 +801,12 @@ impl Rays {
         let usage = Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING;
         let sheet = || layered(d, size, usage);
         let mirrored = target(d, w, h, pipeline::HDR, usage).create_view(&Default::default());
-        let raw = sheet();
         let past = [sheet(), sheet()];
         let work = [sheet(), sheet()];
+        // `trace` writes `work[0]`, `gather` reads it into `past[turn]`, and
+        // `smooth[0]` overwrites `work[0]` after `gather` finishes — saving
+        // one full 4-layer HDR history sheet (~25.6 MB at 2263x1414 Ultra).
+        let raw = &work[0];
         let camera = frame.as_entire_binding();
         let trace = pipeline::group(
             d,
@@ -821,7 +824,7 @@ impl Rays {
                 self.bodies.as_entire_binding(),
                 self.bulbs.as_entire_binding(),
                 self.cells.as_entire_binding(),
-                TV(&raw),
+                TV(raw),
             ],
         );
         let mirror = pipeline::group(
@@ -849,7 +852,7 @@ impl Rays {
                     camera.clone(),
                     TV(depth),
                     TV(stride),
-                    TV(&raw),
+                    TV(raw),
                     TV(&past[1 - i]),
                     TV(&past[i]),
                 ],
@@ -886,6 +889,11 @@ impl Rays {
     /// The light on every surface, and what the polished ones reflect.
     pub fn lit(&self) -> Option<&[gpu::TextureView; 2]> {
         self.canvas.as_ref().map(|c| &c.lit)
+    }
+
+    /// Release ray-tracing screen targets when quality drops below High.
+    pub fn drop_canvas(&mut self) {
+        self.canvas = None;
     }
 
     pub fn cast(&mut self, cmd: &mut gpu::CommandEncoder, times: &mut super::gpu_profile::Passes) {
