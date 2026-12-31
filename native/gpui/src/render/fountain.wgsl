@@ -77,7 +77,7 @@ fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
 
     // Follow the bent ray to the stone.
     let bent=refract(-view,n,.7502);
-    let d=to_local(v,bent.xz);
+    let d=laid_over(v.local.xz,v,bent.xz);
     let sink=max(.08,-bent.y);
     var far=.046/sink;
     var wall=vec2f(0.);

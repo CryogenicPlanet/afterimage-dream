@@ -5,12 +5,12 @@ fn clear_surface(id:u32,v:Varying,normal:vec3f,outside:bool)->vec4f {
     return wine_caustic(v,outside);
 }
 
-// Turn a level direction in the room into the space of a level mesh.
-fn to_local(v:Varying,w:vec2f)->vec2f {
+// Express a level direction in the room in coordinates laid over a level mesh.
+fn laid_over(q:vec2f,v:Varying,w:vec2f)->vec2f {
     let x=dpdx(v.p).xz; let y=dpdy(v.p).xz;
     let det=x.x*y.y-x.y*y.x;
     let share=vec2f(w.x*y.y-w.y*y.x,x.x*w.y-x.y*w.x)/select(min(det,-1e-12),max(det,1e-12),det>0.);
-    return share.x*dpdx(v.local).xz+share.y*dpdy(v.local).xz;
+    return share.x*dpdx(q)+share.y*dpdy(q);
 }
 // What reaches a level surface from the lamps and the sky.
 fn level_light(v:Varying,outside:bool)->vec3f {
@@ -45,8 +45,9 @@ fn crystal_surface(v:Varying,normal:vec3f,outside:bool)->vec4f {
 fn wine_caustic(v:Varying,outside:bool)->vec4f {
     if v.satin==HELD || abs(v.n.y)<.99 {return vec4f(0.);}
     let beam=textureSampleLevel(direct,tiles,volume_uv(v.p+vec3f(0.,.14,0.)),0.).xyz*2.-1.;
-    let away=to_local(v,-beam.xz/max(length(beam.xz),.001));
-    let q=v.local.xz-away*(.120*min(.85,length(beam.xz)/max(.18,beam.y)));
+    // A laid table is one mesh, so UV holds the metres from the glass.
+    let away=laid_over(v.uv,v,-beam.xz/max(length(beam.xz),.001));
+    let q=v.uv-away*(.120*min(.85,length(beam.xz)/max(.18,beam.y)));
     let s=dot(q,away)/.038+.55;
     let w=abs(q.x*away.y-q.y*away.x)/.038;
     let cusp=max(s,0.)*sqrt(max(s,0.))*.42;

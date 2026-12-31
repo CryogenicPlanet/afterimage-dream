@@ -109,15 +109,16 @@ pub(crate) fn drink(m: &mut Model, wine: bool) {
         (radial(TAU * u) * r + V::Y * y, [u, thin])
     });
     // The bowl is a lens. The host finds where its red light falls.
-    m.grid(GLOW, 32, 5, true, |u, t| {
-        radial(u * TAU) * (0.17 * t) + V::Y * 0.0009
+    m.mapped(GLOW, 32, 5, true, |u, t| {
+        let p = radial(u * TAU) * (0.17 * t);
+        (p + V::Y * 0.0009, [p.x, p.z])
     });
     // Somebody has drunk from this one.
-    let print = surface("lipstick", 0xa3324a, 62, 0);
+    let print = surface("lipstick", 0xb9515f, 62, 0).alpha(58);
     for (a, width, low) in [(0.5, 0.2, 0.0052), (0.54, 0.17, 0.0108)] {
-        m.grid(print, 9, 3, false, |u, t| {
+        m.grid(print, 18, 4, false, |u, t| {
             let s = 2. * u - 1.;
-            let y = 0.1816 - low + 0.0042 * (1. - s * s) * (t - 0.4) + 0.0006 * (s * 9.).sin();
+            let y = 0.1816 - low + 0.0042 * (1. - s * s) * (t - 0.4);
             let r = 0.0324 + (0.1815 - y) * 0.36 + 0.0002;
             radial(a + s * width) * r + V::Y * y
         });

@@ -63,7 +63,7 @@ pub(crate) fn taper(m: &mut Model, p: V, r: f32, h: f32, seed: u32, fire: bool) 
         let start = h * 0.985 + lip(a) * r;
         let (sides, rows) = if m.distant { (6, 5) } else { (10, 16) };
         m.mapped(wax, sides, rows, true, |u, t| {
-            let (s, c) = (u * TAU).sin_cos();
+            let (s, c) = (-u * TAU).sin_cos();
             // A thin stream that swells into the bead where it froze.
             let bead = ((t - 0.86) / 0.14).clamp(-1., 1.);
             let swell = 0.075 * (1. - bead * bead).max(0.).sqrt();
