@@ -415,23 +415,18 @@ impl Hotel {
         // Low billowing steam drifting gently from beneath the coach bogies, pipes and steps
         // without obscuring the carriage door or waist stripes.
         let steam_plumes = [
-            (vec3(2.60, 0.30, 2.75), 2.15, 0.68, 0.21, 0.14, 0.31),
-            (vec3(2.76, 0.24, 1.55), 2.45, 0.60, 0.18, -0.18, 0.62),
-            (vec3(2.56, 0.34, 0.15), 2.25, 0.72, 0.16, 0.22, 0.19),
-            (vec3(2.72, 0.26, -1.55), 2.65, 0.64, 0.19, -0.12, 0.77),
-            (vec3(2.58, 0.32, -3.15), 2.35, 0.68, 0.17, 0.16, 0.43),
-            (vec3(2.74, 0.25, -4.85), 2.55, 0.62, 0.18, -0.20, 0.88),
-            (vec3(2.58, 0.32, -6.65), 2.35, 0.68, 0.17, 0.19, 0.24),
-            (vec3(2.72, 0.27, -8.65), 2.75, 0.66, 0.20, -0.14, 0.53),
-            (vec3(2.58, 0.31, -10.25), 2.30, 0.68, 0.19, 0.21, 0.91),
+            (vec3(2.64, 0.28, 2.55), 2.15, 0.62, 0.19, 0.12, 0.31),
+            (vec3(2.74, 0.24, 0.45), 2.45, 0.58, 0.16, -0.16, 0.62),
+            (vec3(2.68, 0.26, -1.75), 2.55, 0.60, 0.18, 0.14, 0.77),
+            (vec3(2.72, 0.25, -4.35), 2.55, 0.58, 0.17, -0.18, 0.88),
+            (vec3(2.64, 0.28, -6.95), 2.45, 0.62, 0.17, 0.16, 0.24),
+            (vec3(2.70, 0.26, -9.55), 2.65, 0.62, 0.19, -0.14, 0.53),
             // Low horizontal steam wisps curling out over the platform coping stones.
-            (vec3(2.38, 0.14, 2.25), 2.05, 1.35, 0.18, 0.0, 0.37),
-            (vec3(2.38, 0.12, -1.85), 2.25, 1.45, 0.16, 0.0, 0.71),
-            (vec3(2.38, 0.13, -5.65), 2.15, 1.40, 0.16, 0.0, 0.13),
-            (vec3(2.38, 0.14, -9.25), 2.25, 1.45, 0.18, 0.0, 0.84),
+            (vec3(2.40, 0.13, 1.95), 2.10, 1.30, 0.16, 0.0, 0.37),
+            (vec3(2.40, 0.12, -3.45), 2.25, 1.35, 0.15, 0.0, 0.71),
         ];
         for (idx, (p, w, h, alpha, yaw_off, seed_f)) in steam_plumes.into_iter().enumerate() {
-            let low = idx >= 9;
+            let low = idx >= 6;
             let q = if low {
                 Quat::from_rotation_y(yaw_off) * Quat::from_rotation_z(0.18)
             } else {
@@ -478,17 +473,17 @@ impl Hotel {
         // Warm brass task lamps clamped to both prints desks.
         self.lamp(
             vec3(3.75, 1.28, 1.55),
-            vec3(2.05, 1.06, 0.42),
+            vec3(1.28, 0.66, 0.26),
             vec3(0.18, -0.94, -0.28).normalize(),
-            3.5,
-            0.30,
+            3.3,
+            0.32,
         );
         self.lamp(
             vec3(-3.92, 1.28, 3.78),
-            vec3(1.95, 1.02, 0.40),
+            vec3(1.22, 0.64, 0.26),
             vec3(-0.18, -0.94, 0.28).normalize(),
-            3.5,
-            0.30,
+            3.3,
+            0.32,
         );
         // Banker's lamp on top of the archive cabinets illuminating the open drawers.
         self.lamp(

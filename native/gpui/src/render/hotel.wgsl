@@ -1888,16 +1888,18 @@ fn station_sign(v:Varying,style:u32,n:vec3f)->vec4f {
     } else {
         // Departure timetable board: dark slate enamel, ruled header & 4 train rows.
         bg=vec3f(.015,.019,.028);
-        let rule_h=step(abs(uv.y-.24),.007)+step(abs(uv.y-.42),.004)+step(abs(uv.y-.59),.004)+step(abs(uv.y-.76),.004);
-        let header_bg=1.-smoothstep(.22,.25,uv.y);
-        bg=mix(bg,vec3f(.040,.018,.018),header_bg);
+        let rule_h=step(abs(uv.y-.236),.006)+step(abs(uv.y-.414),.0035)+step(abs(uv.y-.593),.0035)+step(abs(uv.y-.771),.0035);
+        let header_bg=1.-smoothstep(.225,.242,uv.y);
+        bg=mix(bg,vec3f(.045,.018,.018),header_bg);
         let band=uv.y*5.6-.32;
-        let r_idx=u32(clamp(floor(band),0.,4.));
-        let ly=fract(band);
-        if uv.x>.07 && uv.x<.93 && ly>.16 && ly<.84 {
-            text=sign_text_row(vec2f((uv.x-.07)/.86,(ly-.16)/.68),r_idx,style);
+        if band>=0. && band<5. {
+            let r_idx=u32(floor(band));
+            let ly=fract(band);
+            if uv.x>.07 && uv.x<.93 && ly>.16 && ly<.84 {
+                text=sign_text_row(vec2f((uv.x-.07)/.86,(ly-.16)/.68),r_idx,style);
+            }
+            ink=mix(vec3f(.92,.83,.62),vec3f(.98,.52,.22),step(3.5,f32(r_idx))*step(.65,uv.x));
         }
-        ink=mix(vec3f(.92,.83,.62),vec3f(.98,.52,.22),step(3.5,f32(r_idx))*step(.65,uv.x));
         bg=mix(bg,vec3f(.42,.29,.12),saturate(rule_h)*.75);
     }
     var col=mix(bg,vec3f(.46,.30,.12),border);
