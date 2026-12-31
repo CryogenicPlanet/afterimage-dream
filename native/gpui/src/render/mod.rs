@@ -25,9 +25,12 @@ use crate::{
     environment::Lens,
     geometry::{self, Batch, Mesh, Shape},
     stage::{LightPoint, VISITORS, View},
-    wardrobe::{CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id},
+    wardrobe::{
+        CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id,
+        tulle::{self, Tulle},
+    },
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use glam::{Mat4, Vec3, Vec4};
 use pipeline::{Pipelines, group};
@@ -148,6 +151,8 @@ struct CastPart {
     minor: bool,
 }
 
+/// Where the points of the bride's veil start in the same buffer.
+const VEIL: u64 = 2 * PALETTES;
 struct Model {
     joints: venue::Joints,
     grain_joints: venue::Joints,
@@ -194,7 +199,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=152 | 198..=199
+            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=157 | 198..=199
         )
 }
 
@@ -238,7 +243,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152 | 155 | 157) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -257,8 +262,11 @@ fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
             | (101, 39, 4)
             | (102, 68, 0)
             | (103, 72 | 73, 0)
+            | (105, 4 | 6, 15)
             | (106, 25, 81)
             | (106, 23, 79)
+            | (109, 4, 0)
+            | (110, 78, 0)
             | (111, 48, 11)
             | (113, 61, 0)
             | (121, 48, 3)
@@ -464,8 +472,12 @@ fn stock_furniture_keeps_crafted_finishes_and_special_surfaces_on_the_full_shade
         (2, 68, 0),
         (3, 72, 0),
         (3, 73, 0),
+        (5, 4, 15),
+        (5, 6, 15),
         (6, 25, 81),
         (6, 23, 79),
+        (9, 4, 0),
+        (10, 78, 0),
         (11, 48, 11),
         (13, 61, 0),
         (21, 48, 3),
@@ -1244,7 +1256,6 @@ struct Targets {
     post: gpu::BindGroup,
     optical: [gpu::BindGroup; 2],
     optical_halo: gpu::BindGroup,
-    linked_air: [gpu::BindGroup; VIEWS - STAGE - 1],
     diffusion: [gpu::TextureView; 4],
     air_depth: gpu::TextureView,
     glow_blur: gpu::TextureView,
@@ -1527,19 +1538,6 @@ impl Targets {
             &fallback,
             &fallback,
         );
-        let linked_air = std::array::from_fn(|i| {
-            lens(
-                STAGE + 1 + i,
-                &hdr,
-                &hdr,
-                &hdr,
-                &hdr,
-                &hdr,
-                &hdr,
-                &fallback,
-                &fallback,
-            )
-        });
         let post = lens(
             STAGE,
             &hdr,
@@ -1583,7 +1581,6 @@ impl Targets {
             post,
             optical,
             optical_halo,
-            linked_air,
             memory,
             afterimage,
             samples: mw * mh,
@@ -1666,10 +1663,8 @@ struct LightingResources {
     sampler: gpu::Sampler,
     sampler_ultra: gpu::Sampler,
     shadow_filter: gpu::Sampler,
-    marble: gpu::TextureView,
-    marble_n: gpu::TextureView,
-    wall: gpu::TextureView,
-    wall_n: gpu::TextureView,
+    surfaces: gpu::TextureView,
+    reliefs: gpu::TextureView,
     deck: gpu::TextureView,
     deck_n: gpu::TextureView,
     signs: gpu::TextureView,
@@ -1702,37 +1697,36 @@ impl LightingResources {
             let frame = &frame[view];
             // Rays start from what the stage camera sees, so only it can use them.
             let [light, mirror] = traced.filter(|_| view == STAGE).unwrap_or(&self.untraced);
-            group(
+            pipeline::group_indexed(
                 d,
                 layout,
                 &[
-                    frame.as_entire_binding(),
-                    skin.as_entire_binding(),
-                    S(sampler),
-                    TV(&self.marble),
-                    TV(&self.marble_n),
-                    TV(&self.wall),
-                    TV(&self.wall_n),
-                    TV(&self.deck),
-                    TV(&self.deck_n),
-                    TV(&self.signs),
-                    TV(shadow),
-                    S(&self.shadow_filter),
-                    TV(ripples),
-                    TV(&self.album),
-                    TV(&self.fields[0]),
-                    TV(&self.fields[1]),
-                    TV(&self.sky),
-                    self.river_columns.as_entire_binding(),
-                    self.frost.as_entire_binding(),
-                    TV(light),
-                    TV(mirror),
+                    (0, frame.as_entire_binding()),
+                    (1, skin.as_entire_binding()),
+                    (2, S(sampler)),
+                    (3, TV(&self.surfaces)),
+                    (4, TV(&self.reliefs)),
+                    (7, TV(&self.deck)),
+                    (8, TV(&self.deck_n)),
+                    (9, TV(&self.signs)),
+                    (10, TV(shadow)),
+                    (11, S(&self.shadow_filter)),
+                    (12, TV(ripples)),
+                    (13, TV(&self.album)),
+                    (14, TV(&self.fields[0])),
+                    (15, TV(&self.fields[1])),
+                    (16, TV(&self.sky)),
+                    (17, self.river_columns.as_entire_binding()),
+                    (18, self.frost.as_entire_binding()),
+                    (19, TV(light)),
+                    (20, TV(mirror)),
                 ],
             )
         })
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) enum SurfaceFrame {
     Presented,
     Retry,
@@ -1881,6 +1875,9 @@ pub struct Renderer {
     frost_state: Option<[crate::precipitation::reach::Front; 2]>,
     skin: gpu::Buffer,
     last_palette: Vec<[Mat4; PALETTE]>,
+    tulle: Tulle,
+    /// The triangles of the veil, and the range of each of its tiers.
+    weft: (gpu::Buffer, [Range<u32>; 2]),
     exposure: gpu::Buffer,
     targets: Targets,
     meshes: BTreeMap<Shape, Geometry>,
@@ -1896,7 +1893,6 @@ pub struct Renderer {
     cast: Vec<Model>,
     rays: Option<rays::Rays>,
     tears: [Tear; CAST],
-    lights: [Option<(gpu::Buffer, venue::LightField)>; 3],
     echoes: crate::effects::Echoes,
     sparks: gpu::Buffer,
     pub description: String,
@@ -1941,16 +1937,21 @@ impl Renderer {
         } else {
             pipeline::OUTPUT
         };
+        let ray_features = rays::features(&adapter);
         let (d, q) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some(crate::GAME_TITLE),
             required_features: gpu_profile::features(&adapter)
-                | rays::features(&adapter)
+                | ray_features
                 | (adapter.features()
                     & (gpu::Features::TEXTURE_COMPRESSION_BC
                         | gpu::Features::RG11B10UFLOAT_RENDERABLE)),
             required_limits: rays::limits(&adapter),
-            // SAFETY: ray queries are the only experimental feature asked for.
-            experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
+            experimental_features: if ray_features.is_empty() {
+                gpu::ExperimentalFeatures::disabled()
+            } else {
+                // SAFETY: ray queries are the only experimental feature asked for.
+                unsafe { gpu::ExperimentalFeatures::enabled() }
+            },
             ..Default::default()
         }))?;
         let sky = skylight::panorama(&d, &q);
@@ -1968,7 +1969,12 @@ impl Renderer {
             Use::UNIFORM,
             size_of::<[crate::precipitation::reach::Front; 2]>() as u64,
         );
-        let skin = storage(&d, "Pose palette", Use::STORAGE, 2 * PALETTES);
+        let skin = storage(
+            &d,
+            "Pose palette",
+            Use::STORAGE,
+            VEIL + 16 * tulle::POINTS as u64,
+        );
         let exposure = storage(&d, "Exposure", Use::UNIFORM, 48);
         let sampler = d.create_sampler(&gpu::SamplerDescriptor {
             address_mode_u: gpu::AddressMode::Repeat,
@@ -2050,10 +2056,8 @@ impl Renderer {
             sampler,
             sampler_ultra,
             shadow_filter,
-            marble: maps["marble"].clone(),
-            marble_n: maps["cleft"].clone(),
-            wall: maps["loom"].clone(),
-            wall_n: maps["scratches"].clone(),
+            surfaces: maps["surfaces"].clone(),
+            reliefs: maps["reliefs"].clone(),
             deck: maps["deck_diff.jpg"].clone(),
             deck_n: maps["deck_nor_gl.jpg"].clone(),
             signs,
@@ -2080,14 +2084,22 @@ impl Renderer {
             ultra,
         );
         let mut cast = vec![];
+        let mut tulle = None;
+        let weft = tulle::weft();
+        let weft = (init(&d, "Veil", Use::INDEX, cast_slice(&weft.0)), weft.1);
         for (id, a) in wardrobe.actors().iter().enumerate() {
             let (mut v, mut i) = a.mesh(&res.wardrobe)?;
             let mut sections = a.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut sections)?;
+            crate::wardrobe::cloth::drape(&mut v, &i, &sections, &a.joints, id);
+            crate::wardrobe::cloth::hem(&mut v, &mut i, &mut sections);
             faces::shade(&mut v, &i, &sections, a.height);
             faces::layers(&mut v, &i, &sections, a.height);
             crate::wardrobe::cloth::crease(&mut v, &i, &sections, &a.joints);
             crate::wardrobe::hair::grow(&mut v, &mut i, &mut sections, id, a.height)?;
+            if id == 0 {
+                tulle = Some(Tulle::new(&v));
+            }
             let cloud = diffraction::cloud(&v, &i, &sections);
             let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
                 .with_context(|| format!("No clothing surface on {}", a.file))?;
@@ -2280,6 +2292,8 @@ impl Renderer {
             frost_state: None,
             skin,
             last_palette: vec![],
+            tulle: tulle.context("Nobody wears the veil")?,
+            weft,
             exposure,
             targets,
             meshes: BTreeMap::new(),
@@ -2295,7 +2309,6 @@ impl Renderer {
             cast,
             rays,
             tears: [Tear::default(); CAST],
-            lights: [const { None }; 3],
             echoes: Default::default(),
             sparks,
             description,
@@ -2413,6 +2426,7 @@ impl Renderer {
         self.submitted
             .saturating_sub(self.completed.load(Ordering::Acquire))
     }
+    #[cfg(target_os = "macos")]
     pub fn present(&mut self, view: View, s: &gpu::Surface) -> Result<SurfaceFrame> {
         let image = match s.get_current_texture() {
             gpu::CurrentSurfaceTexture::Success(i) | gpu::CurrentSurfaceTexture::Suboptimal(i) => i,
@@ -2422,7 +2436,9 @@ impl Renderer {
             }
             gpu::CurrentSurfaceTexture::Timeout => return Ok(SurfaceFrame::Retry),
             gpu::CurrentSurfaceTexture::Occluded => return Ok(SurfaceFrame::Occluded),
-            gpu::CurrentSurfaceTexture::Validation => bail!("Failed to acquire display surface"),
+            gpu::CurrentSurfaceTexture::Validation => {
+                anyhow::bail!("Failed to acquire display surface")
+            }
         };
         let target = image.texture.create_view(&Default::default());
         self.live = true;
@@ -2443,6 +2459,11 @@ impl Renderer {
         self.device.poll(gpu::PollType::wait_indefinitely())?;
         Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn water_actor(&self) -> Option<usize> {
+        self.water.as_ref().map(fluid::Fluid::actor)
+    }
+
     pub fn readback_aperture(&mut self, view: View) -> Result<image::RgbaImage> {
         self.aperture_subframe = true;
         let result = self.readback(view, false);
@@ -2484,28 +2505,7 @@ impl Renderer {
         image::RgbaImage::from_raw(t.w, t.h, bytes).context("Invalid capture stride")
     }
 
-    fn prism_field(d: &gpu::Device, shell: usize) -> (gpu::Buffer, venue::LightField) {
-        let mut field = match shell {
-            0 => crate::effects::field(),
-            1 => {
-                let mut pts = Vec::with_capacity(135_000);
-                crate::effects::spectrum(&mut pts, false);
-                pts
-            }
-            _ => {
-                let mut pts = Vec::with_capacity(100_000);
-                crate::effects::spectrum(&mut pts, true);
-                pts
-            }
-        };
-        let n = field.len() as u32;
-        let spans = [0..n, 0..0, 0..0];
-        let lf = venue::LightField::build(&mut field, spans);
-        let buf = init(d, "Prism", Use::VERTEX, cast_slice(&field));
-        (buf, lf)
-    }
-
-    fn prepare_scene(&mut self, v: &View, light_shell: Option<usize>) {
+    fn prepare_scene(&mut self, v: &View) {
         let d = &self.device;
         let q = &self.queue;
         let key = RoomKey {
@@ -2525,17 +2525,15 @@ impl Renderer {
         if relight && let Some(probe) = &mut self.probe {
             probe.refresh();
         }
-        let missing = light_shell.filter(|&i| self.lights[i].is_none());
         let mut room = || {
             self.room_cache
                 .prepare(d, q, key, v, &mut self.room, &mut self.meshes)
         };
-        if !relight && missing.is_none() && pending.is_none() {
+        if !relight && pending.is_none() {
             room();
             return;
         }
         let bake = relight.then(|| self.fields.prepare(q, &v.venue));
-        let lights = &mut self.lights;
         // Borrow the survey without sending its Rc to another thread. Finish
         // all independent uploads before flags, shadows or afterimages read them.
         rayon::in_place_scope(|scope| {
@@ -2544,9 +2542,6 @@ impl Renderer {
             }
             if let Some(bake) = bake {
                 scope.spawn(move |_| bake());
-            }
-            if let Some(shell) = missing {
-                scope.spawn(move |_| lights[shell] = Some(Self::prism_field(d, shell)));
             }
             room();
         });
@@ -2615,18 +2610,7 @@ impl Renderer {
         } else {
             0.
         };
-        let light_shell = if !v.dark && mezzanine == 0. {
-            use dream_layers::SceneStyle;
-            match v.room_style {
-                None => Some(0usize),
-                Some(SceneStyle::Rail) => Some(1),
-                Some(SceneStyle::Conservatory) => Some(2),
-                Some(SceneStyle::Pavilion) => None,
-            }
-        } else {
-            None
-        };
-        self.prepare_scene(&v, light_shell);
+        self.prepare_scene(&v);
         self.prepare_water(&v)?;
         let t = &mut self.targets;
         let d = &self.device;
@@ -2712,13 +2696,10 @@ impl Renderer {
             v.returning,
         );
         let past = trail.past.unwrap_or(current);
-        // An ordinary night is photographed plainly. A dive, a hunt or an
-        // authored lens lets the colours split and the scaffolding show.
+        // An ordinary night is photographed plainly. A dive or a hunt lets the
+        // colours split; mounting a camera lens stays purely optical.
         let Lens { prism, stars, .. } = v.environment.lens;
-        let unreal = ((v.tension - 0.5) * 0.9)
-            .max(v.transition)
-            .max(prism - 0.95)
-            .clamp(0., 1.);
+        let unreal = ((v.tension - 0.5) * 0.9).max(v.transition).clamp(0., 1.);
         let (prism, stars) = (prism.max(unreal), stars.max(0.8 * unreal));
         let elapsed = (v.flux.state[2] - t.read_at).clamp(0., 0.25);
         t.read_at = v.flux.state[2];
@@ -3032,6 +3013,21 @@ impl Renderer {
         self.last_palette.fill([Mat4::ZERO; PALETTE]);
         for &id in &visible {
             self.last_palette[id] = palette[id];
+        }
+        let veiled = visible.contains(&0);
+        if veiled {
+            let bride = palette[0][0].w_axis;
+            let near = |id: &&usize| palette[**id][0].w_axis.distance(bride) < 1.2;
+            let limbs: Vec<_> = visible
+                .iter()
+                .filter(near)
+                .flat_map(|&id| {
+                    let (limbs, bones) = (&self.cast[model_id(id)].limbs, &palette[id]);
+                    limbs.iter().filter_map(move |l| l.solid(bones))
+                })
+                .collect();
+            let points = self.tulle.follow(&v, &palette[0], &limbs);
+            q.write_buffer(&self.skin, VEIL, cast_slice(&points));
         }
         // Preserve suspended dream layers' moving meshes across layer swaps,
         // while still evicting retired movers in the active scene immediately.
@@ -3356,7 +3352,6 @@ impl Renderer {
             };
             let stage = pass == STAGE;
             let half = pass < STAGE;
-            let linked_air = pass > STAGE && !v.dark && flags.scene[0] == 0. && prism > 0.;
             let colour = match pass {
                 0 => &t.floor_mip0,
                 1..STAGE => &t.reflection[pass],
@@ -3636,7 +3631,6 @@ impl Renderer {
                             gpu::LoadOp::Clear(1.)
                         },
                         store: if !stage
-                            && !linked_air
                             && shade.is_none()
                             && !split_fx
                             && !(pass == 0 && self.water.is_some())
@@ -3661,6 +3655,7 @@ impl Renderer {
                 self.horizon.life.draw_opaque(
                     &self.device,
                     &mut r,
+                    &frustum,
                     &self.pipelines,
                     &self.valley[pass],
                 );
@@ -3676,6 +3671,7 @@ impl Renderer {
                 self.horizon.life.draw_fx(
                     &self.device,
                     &mut r,
+                    &frustum,
                     &self.pipelines,
                     &self.valley[pass],
                 );
@@ -3720,6 +3716,7 @@ impl Renderer {
             self.horizon.life.draw_opaque(
                 &self.device,
                 &mut r,
+                &frustum,
                 &self.pipelines,
                 &self.valley[pass],
             );
@@ -3749,6 +3746,7 @@ impl Renderer {
             self.horizon.life.draw_fx(
                 &self.device,
                 &mut r,
+                &frustum,
                 &self.pipelines,
                 &self.valley[pass],
             );
@@ -3756,6 +3754,18 @@ impl Renderer {
             if pass >= STAGE {
                 // Frayed edges blend over everything opaque behind them.
                 draw_cast(&mut r, &self.pipelines.wisps[lit], true, false, false);
+            }
+            if veiled {
+                let [lower, upper] = self.weft.1.clone();
+                let back = palette[0][4].transform_vector3(Vec3::NEG_Z);
+                let from = view.eye_time.truncate() - palette[0][4].w_axis.truncate();
+                r.set_pipeline(&self.pipelines.tulle[lit]);
+                r.set_bind_group(1, &self.cast[0].parts[0].material, &[]);
+                r.set_index_buffer(self.weft.0.slice(..), gpu::IndexFormat::Uint16);
+                let behind = back.dot(from) > 0.;
+                for tier in if behind { [lower, upper] } else { [upper, lower] } {
+                    r.draw_indexed(tier, 0, 0..1);
+                }
             }
             r.set_bind_group(1, glass, &[]);
             let alpha_pipes = [
@@ -3795,11 +3805,7 @@ impl Renderer {
                         view: if half { &t.reflection_depth } else { &t.depth },
                         depth_ops: Some(gpu::Operations {
                             load: gpu::LoadOp::Load,
-                            store: if !stage
-                                && !linked_air
-                                && shade.is_none()
-                                && self.water.is_none()
-                            {
+                            store: if !stage && shade.is_none() && self.water.is_none() {
                                 gpu::StoreOp::Discard
                             } else {
                                 gpu::StoreOp::Store
@@ -3871,16 +3877,8 @@ impl Renderer {
                     }
                 }
             }
-            r.set_pipeline(&self.pipelines.particles);
-            if !floor_only
-                && (unreal > 0. || v.flux.state[0] > 0.)
-                && let Some(shell) = light_shell
-                && let Some((ref buf, ref lf)) = self.lights[shell]
-            {
-                r.set_vertex_buffer(0, buf.slice(..));
-                lf.visible(0, &frustum, |span| r.draw(0..6, span));
-            }
             if !v.points.is_empty() {
+                r.set_pipeline(&self.pipelines.particles);
                 r.set_vertex_buffer(0, self.sparks.slice(..));
                 r.draw(0..6, 0..v.points.len() as u32);
             }
@@ -3893,11 +3891,9 @@ impl Renderer {
                 r.set_bind_group(0, &t.afterimage, &[]);
                 r.draw(0..6, 0..t.samples);
             }
-            // The final emulsion sees only the threshold's depth. Expose
-            // the sliver of air on the other side before reusing its depth
-            // buffer. Additive blending preserves the film holdout. Beams
-            // also hang in front of a looking glass and a polished floor.
-            if linked_air || (shade.is_some() && !stage) {
+            // Beams also hang in front of a looking glass, portal and polished
+            // floor. Expose them before reusing this pass's depth buffer.
+            if shade.is_some() && !stage {
                 drop(r);
                 let mut dst = attachment(colour).unwrap();
                 dst.ops.load = gpu::LoadOp::Load;
@@ -3915,18 +3911,11 @@ impl Renderer {
                 });
                 let [x, y, w, h] = window.unwrap();
                 air.set_scissor_rect(x, y, w, h);
-                if linked_air {
-                    air.set_pipeline(&self.pipelines.linked_air);
-                    air.set_bind_group(0, &t.linked_air[pass - STAGE - 1], &[]);
-                    air.draw(0..3, 0..1);
-                }
-                if shade.is_some() {
-                    haze(
-                        &mut air,
-                        pass,
-                        if half { &t.reflection_depth } else { &t.depth },
-                    );
-                }
+                haze(
+                    &mut air,
+                    pass,
+                    if half { &t.reflection_depth } else { &t.depth },
+                );
             } else {
                 drop(r);
             }
@@ -4001,14 +3990,8 @@ impl Renderer {
                     ..Default::default()
                 });
                 haze(&mut hr, STAGE, &t.depth);
-            } else if idx == 3
-                && !v.dark
-                && v.lens_focus <= 0.
-                && stars > 0.
-                && prism > 0.
-                && (prism > 1. || v.bend.bend[3].abs() > 1.)
-            {
-                // Match starLens() in optics.wgsl. The cross-screen pass already
+            } else if idx == 3 && !v.dark && v.lens_focus <= 0. && stars > 0. {
+                // Match starLens() in optics.wgsl. The diffraction pass already
                 // binds both the quarter-size emulsion and the original HDR image.
                 let source = t.diffusion[0].texture();
                 r.set_pipeline(&self.pipelines.starburst);

@@ -147,3 +147,26 @@ fn water_is_the_same_every_time_and_survives_the_other_layers() {
     edit(&mut g, "releaseWater()");
     advance(&mut g, 1.);
 }
+
+#[test]
+fn player_hands_in_liquid_do_not_reach_through_walls() {
+    let mut g = scene(SEED);
+    g.automatic = false;
+    // Stand against the solid garage partition (z = 8.8..9.2) facing directly into it.
+    g.camera.p = vec2(0., 8.55);
+    g.camera.yaw = std::f32::consts::PI;
+    g.cut_camera();
+    assert!(g.nav.player(g.camera.p, g.feet));
+    calm(&mut g, "liftWater()");
+    g.tick();
+    let l = g.liquid.as_ref().unwrap();
+    let beat = l.beat(l.tick).unwrap();
+    let chest = xz(g.camera.p, g.camera.eye - 0.36);
+    for hand in beat.hands {
+        let world = l.site + hand;
+        assert!(
+            g.nav.line(chest, world) && g.nav.body_clear(vec2(world.x, world.z), g.feet, 0.08),
+            "hand {world:?} reached through wall from {chest:?}"
+        );
+    }
+}

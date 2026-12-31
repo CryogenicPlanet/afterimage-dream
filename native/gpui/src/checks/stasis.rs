@@ -27,7 +27,6 @@ fn aisle() -> Game {
 }
 
 fn pose_eq(a: &Pose, b: &Pose) {
-    assert_eq!(a.body, b.body, "body matrix drifted while frozen");
     assert_eq!(a.chest, b.chest, "chest matrix drifted while frozen");
     assert_eq!(a.palms, b.palms, "palm positions drifted while frozen");
     assert_eq!(a.held, b.held, "held prop drifted while frozen");

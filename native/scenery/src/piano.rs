@@ -22,29 +22,34 @@ fn rim(t: f32, side: f32) -> V {
     v(mix(l, r, side), 0., z)
 }
 
-fn board(m: &mut Model, wood: Finish, y: f32, thick: f32, n: usize) {
+fn board_inset(m: &mut Model, wood: Finish, y: f32, thick: f32, n: usize, inset: V) {
+    let edge = |t, s| rim(t, s) * inset;
     for s in [0., 1.] {
         let h = y + s * thick;
         m.grid(wood, 1, n, false, |u, t| {
-            rim(t, if s == 1. { u } else { 1. - u }) + V::Y * h
+            edge(t, if s == 1. { u } else { 1. - u }) + V::Y * h
         });
         m.grid(wood, n, 1, false, |t, u| {
-            rim(if s == 1. { t } else { 1. - t }, s) + V::Y * (y + u * thick)
+            edge(if s == 1. { t } else { 1. - t }, s) + V::Y * (y + u * thick)
         });
     }
     for t in [0., 1.] {
         m.grid(wood, 1, 1, false, |s, u| {
-            rim(t, if t == 0. { s } else { 1. - s }) + V::Y * (y + u * thick)
+            edge(t, if t == 0. { s } else { 1. - s }) + V::Y * (y + u * thick)
         });
     }
+}
+
+fn board(m: &mut Model, wood: Finish, y: f32, thick: f32, n: usize) {
+    board_inset(m, wood, y, thick, n, V::ONE);
 }
 
 pub(crate) fn grand(m: &mut Model, seed: u32, f: Form) {
     let shell = surface(
         "lacquer",
-        [0x140f1c, 0x291419, 0x0d191d, 0x151622][seed as usize % 4],
-        17,
-        27,
+        [0x0b0a0c, 0x1a0c0c, 0x0a0f11, 0x0d0d12][seed as usize % 4],
+        5,
+        0,
     );
     let plate = surface("cast plate", 0xb77e33, 32, 72);
     let spruce = surface("soundboard", 0xb57542, 63, 2);
@@ -56,10 +61,11 @@ pub(crate) fn grand(m: &mut Model, seed: u32, f: Form) {
     );
     m.solid(v(-0.29, 0.5, -0.741), v(0.92, 1., 0.555));
     board(m, shell, 0.628, 0.065, n);
-    board(m, spruce, 0.691, 0.017, n);
+    // Keep the spruce soundboard inside the lacquer rim so their sides never z-fight.
+    board_inset(m, spruce, 0.691, 0.017, n, v(0.965, 1., 0.982));
     for s in [0., 1.] {
         m.grid(shell, n, 1, false, |t, u| {
-            rim(if s == 1. { t } else { 1. - t }, s) + V::Y * mix(0.645, 1.002, u)
+            rim(if s == 1. { t } else { 1. - t }, s) + V::Y * mix(0.693, 1.002, u)
         });
         m.grid(plate, n, 1, false, |t, u| {
             rim(if s == 0. { t } else { 1. - t }, s) * v(0.952, 1., 0.973)

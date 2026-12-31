@@ -192,3 +192,132 @@ fn a_ball_that_rolls_to_rest_beside_a_guest_is_nothing_to_look_at() {
     let ball = g.world.bodies.last().unwrap().center();
     assert!(ball.distance(xz(AT, 0.1)) < 0.9, "{ball}");
 }
+
+#[test]
+fn dead_and_reviving_guests_do_not_nod_drink_or_carry_stale_regard() {
+    let wardrobe = crate::wardrobe::Wardrobe::load(
+        &crate::data::Resources::locate().unwrap().wardrobe,
+    )
+    .unwrap();
+    // Guest 12 (id 11) carries a champagne flute when idle and settled.
+    let who = 11;
+    let mut g = scene(1737324);
+    g.automatic = false;
+    g.set.present.fill(false);
+    g.set.present[who] = true;
+    g.people[who].pos = AT;
+    g.people[who].yaw = std::f32::consts::FRAC_PI_2;
+    g.people[who].route.clear();
+    g.people[who].next = 1e6;
+    g.camera.p = AT + vec2(3.4, 0.);
+    g.camera.yaw = bearing(g.camera.p - AT);
+    g.cut_camera();
+    // Settle into idle ease, then walk up until they greet and are mid-nod.
+    advance(&mut g, 2.5);
+    assert!(g.people[who].ease > 0.9);
+    g.camera.p = AT + vec2(1.6, 0.);
+    g.cut_camera();
+    for _ in 0..90 {
+        g.tick();
+        if g.people[who].nod > 0.05 {
+            break;
+        }
+    }
+    assert!(g.people[who].nod > 0.05, "expected active nod before death");
+
+    // Kill mid-nod: nod, ease and held flute must clear immediately and stay clear.
+    edit(&mut g, "kill('Guest 12')");
+    assert_eq!(g.people[who].nod, 0., "dead guest stayed mid-nod");
+    assert_eq!(g.people[who].ease, 0., "dead guest kept idle ease");
+    let pose = wardrobe.sample(who, &g.people[who].motion, g.time(), Default::default());
+    assert!(pose.held.is_none(), "dead guest still held a flute");
+
+    advance(&mut g, 2.0);
+    assert_eq!(g.people[who].nod, 0., "corpse still nodding after collapse");
+
+    // Revive while the player stands beside them: do not greet or nod while
+    // still lying on the floor (collapse > 0).
+    edit(&mut g, "revive('Guest 12')");
+    assert!(g.people[who].collapse > 0.5);
+    for _ in 0..30 {
+        g.tick();
+        assert!(g.people[who].collapse > 0.);
+        assert_eq!(g.people[who].nod, 0., "reviving guest nodded on the floor");
+        assert!(
+            !g.people[who].regard_object() && g.people[who].attention < 0.1,
+            "reviving guest looked at player while still flat on the floor"
+        );
+    }
+}
+
+#[test]
+fn regard_ignores_player_across_walls_and_floors_and_drops_removed_targets() {
+    // Wall between player and guest within crowding range: guest must not back away or look.
+    let mut g = scene(1737324);
+    g.automatic = false;
+    g.set.present.fill(false);
+    g.set.present[0] = true;
+    // Solid garage partition spans z = 8.8..9.2 (x in -3..3).
+    // Bride clearance is 0.95 (crowded threshold 1.19), 1.05 m across the partition.
+    let guest = vec2(0., 8.40);
+    g.people[0].pos = guest;
+    g.people[0].yaw = 0.;
+    g.people[0].route.clear();
+    g.people[0].next = 1e6;
+    g.camera.p = vec2(0., 9.45);
+    g.camera.yaw = 0.;
+    g.cut_camera();
+    assert!(g.nav.clear(guest) && g.nav.player(g.camera.p, g.feet));
+    assert!(g.camera.p.distance(guest) < crate::game::clearance(0) + 0.24);
+    assert!(!g.sight_of_player(0));
+    advance(&mut g, 2.5);
+    assert_eq!(g.people[0].pos, guest, "made room through a solid wall");
+    assert!(g.people[0].attention < 0.1, "stared through a solid wall");
+
+    // Floating three metres overhead in zero-g must not count as nose-to-nose crowding.
+    let mut g = pair(0.75);
+    edit(&mut g, "w.gravity=0");
+    g.r.tension = 0;
+    let from = g.people[WHO].pos;
+    g.feet = 3.0;
+    g.camera.eye = 4.63;
+    g.cut_camera();
+    advance(&mut g, 2.5);
+    assert_eq!(g.people[WHO].pos, from, "crowded by player 3m overhead");
+
+    // Removing a thrown object drops stale regard and Dynamics::thrown.
+    let (mut g, _) = throw(0.35);
+    assert!(g.people[WHO].regard_object() && g.world.thrown.is_some());
+    edit(&mut g, "clearProps()");
+    g.tick();
+    assert!(g.world.thrown.is_none(), "thrown handle survived removal");
+    assert!(!g.people[WHO].regard_object(), "stared at deleted object");
+
+    // Expired throw clears Dynamics::thrown after BLAME seconds.
+    let (mut g, _) = throw(0.35);
+    assert!(g.world.thrown.is_some());
+    advance(&mut g, 4.2);
+    assert!(g.world.thrown.is_none(), "thrown stayed set forever");
+
+    // Undoing a dragon releases guests' dread instead of reacting to empty air.
+    let mut g = scene(1737324);
+    g.automatic = false;
+    edit(&mut g, "create('dragon',0,1.5)");
+    advance(&mut g, 0.5);
+    let dreaded: Vec<usize> = (0..crate::wardrobe::CAST)
+        .filter(|&i| g.people[i].reaction.is_some() && g.people[i].notice.shock.is_some())
+        .collect();
+    assert!(!dreaded.is_empty());
+    g.replay_edit(false, false).unwrap();
+    advance(&mut g, 1.0);
+    for i in dreaded {
+        assert!(
+            g.people[i].notice.shock.is_none(),
+            "guest {i} stayed shocked by removed dragon"
+        );
+        assert!(
+            g.people[i].reaction.is_none(),
+            "guest {i} kept reacting to removed dragon"
+        );
+    }
+}

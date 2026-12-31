@@ -45,6 +45,7 @@ fn write(
     play(g, &mut |game| {
         let mut mix = ear.hear(game);
         mix.piano = Vec2::ZERO;
+        mix.score = Default::default();
         mixer.update(mix);
         let mut stereo = [0_i16; 2 * HZ as usize / 60];
         mixer.render(&mut stereo, 2, true);

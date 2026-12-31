@@ -603,9 +603,20 @@ impl FrameMeter {
 }
 
 /// Adaptive frame-time governor (inspired by Terminus's `src/quality.ts`).
-/// Steps down render scale in gentle 5% increments and separates reflection
-/// and shadow tier drops onto distinct levels so a slow moment never visibly
-/// pops, then probes back up with exponential backoff once headroom returns.
+///
+/// Tuned against Apple M1 Pro (`VOWS_ADAPTIVE_FPS=30`, `33.33 ms`) and Apple
+/// M4 Max (`VOWS_ADAPTIVE_FPS=60`, `16.67 ms`) workloads:
+/// - Keeps a calm dead-zone around the frame budget (`0.88×..1.08×` avg,
+///   `0.98×..1.20×` p95) so steady Hotel High (`~33 ms` on M1 Pro) and Retina
+///   Ultra (`~15.8 ms` on M4 Max) never churn.
+/// - Rescues moderate spikes (e.g. `attention` at `~40 ms`) in one calm step
+///   (`850 ms` hysteresis) and severe stutters (e.g. `bench-edits` moving
+///   creations at `~56 ms`, `>= 1.50×` budget) with a fast 2-tier drop
+///   (`425 ms`) to skip guaranteed-failing intermediate resizes.
+/// - Exits `Ultra` cleanly (`100% Ultra -> 90% Ultra -> 100% High`) so
+///   dropping `is_ultra()` never creates a 2× pixel-budget + scale cliff.
+/// - Detects upward probe bounces (`< 8 s` after step-up) and applies
+///   exponential backoff (`4 s -> 60 s`) so boundary scenes stay rock-solid.
 #[derive(Clone, Debug)]
 pub struct FrameGovernor {
     target_ms: f32,
@@ -614,12 +625,24 @@ pub struct FrameGovernor {
     over_budget_ms: f32,
     under_budget_ms: f32,
     backoff_s: f32,
-    smooth_avg_ms: Option<f32>,
-    smooth_p95_ms: Option<f32>,
+    since_step_up_s: f32,
+    stable_s: f32,
+    pending_probe: bool,
 }
 
 impl FrameGovernor {
-    pub const MAX_LEVEL: u8 = 10;
+    pub const MAX_LEVEL: u8 = 5;
+    const MIN_BACKOFF_S: f32 = 4.0;
+    const MAX_BACKOFF_S: f32 = 60.0;
+    const MAX_STEP_S: f32 = 0.5;
+    const STEP_DOWN_MS: f32 = 850.0;
+    const AVG_HIGH_WATER: f32 = 1.08;
+    const P95_HIGH_WATER: f32 = 1.20;
+    const SEVERE_AVG_FACTOR: f32 = 1.50;
+    const AVG_LOW_WATER: f32 = 0.88;
+    const P95_LOW_WATER: f32 = 0.98;
+    const PROBE_BOUNCE_WINDOW_S: f32 = 8.0;
+    const STABLE_RESET_S: f32 = 12.0;
 
     pub const fn new(ceiling: Graphics, target_ms: f32) -> Self {
         Self {
@@ -628,9 +651,10 @@ impl FrameGovernor {
             level: 0,
             over_budget_ms: 0.,
             under_budget_ms: 0.,
-            backoff_s: 3.5,
-            smooth_avg_ms: None,
-            smooth_p95_ms: None,
+            backoff_s: Self::MIN_BACKOFF_S,
+            since_step_up_s: Self::MAX_BACKOFF_S,
+            stable_s: 0.,
+            pending_probe: false,
         }
     }
 
@@ -639,90 +663,128 @@ impl FrameGovernor {
         self.level
     }
 
+    #[cfg(test)]
+    pub const fn backoff_s(&self) -> f32 {
+        self.backoff_s
+    }
+
     pub fn set_ceiling(&mut self, ceiling: Graphics) {
         self.ceiling = ceiling.sanitized();
         self.level = 0;
         self.over_budget_ms = 0.;
         self.under_budget_ms = 0.;
-        self.backoff_s = 3.5;
-        self.smooth_avg_ms = None;
-        self.smooth_p95_ms = None;
+        self.backoff_s = Self::MIN_BACKOFF_S;
+        self.since_step_up_s = Self::MAX_BACKOFF_S;
+        self.stable_s = 0.;
+        self.pending_probe = false;
     }
 
-    fn effective_for(&self, level: u8) -> Graphics {
+    fn effective_at(&self, level: u8) -> Graphics {
         let mut g = self.ceiling;
-        match level {
-            0 => {}
-            1 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(5));
+        if self.ceiling.is_ultra() {
+            // Ultra doubles the native pixel budget and runs full-res room air
+            // and 1:1 reflections. Shave 10% scale inside Ultra first (resize
+            // only), then step cleanly to High at ceiling scale before reducing
+            // scale/reflections/shadows further.
+            let cap_high = |q: Quality| match q {
+                Quality::Ultra => Quality::High,
+                other => other,
+            };
+            match level {
+                0 => {}
+                1 => {
+                    g.set_render_scale_percent(g.render_scale_percent.saturating_sub(10));
+                }
+                2 => {
+                    g.reflections = cap_high(g.reflections);
+                    g.shadows = cap_high(g.shadows);
+                }
+                3 => {
+                    g.set_render_scale_percent(g.render_scale_percent.saturating_sub(20));
+                    g.reflections = cap_high(g.reflections).step(-1);
+                    g.shadows = cap_high(g.shadows);
+                }
+                4 => {
+                    g.set_render_scale_percent(g.render_scale_percent.saturating_sub(30));
+                    g.reflections = cap_high(g.reflections).step(-1);
+                    g.shadows = cap_high(g.shadows).step(-1);
+                }
+                _ => {
+                    g.set_render_scale_percent(g.render_scale_percent.saturating_sub(40));
+                    g.reflections = Quality::Low;
+                    g.shadows = Quality::Low;
+                }
             }
-            2 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(10));
-            }
-            3 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(15));
-            }
-            4 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(15));
-                g.reflections = g.reflections.step(-1);
-            }
-            5 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(20));
-                g.reflections = g.reflections.step(-1);
-            }
-            6 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(25));
-                g.reflections = g.reflections.step(-1);
-            }
-            7 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(25));
-                g.reflections = g.reflections.step(-1);
-                g.shadows = g.shadows.step(-1);
-            }
-            8 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(30));
-                g.reflections = g.reflections.step(-1);
-                g.shadows = g.shadows.step(-1);
-            }
-            9 => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(35));
-                g.reflections = g.reflections.step(-2);
-                g.shadows = g.shadows.step(-1);
-            }
-            _ => {
-                g.set_render_scale_percent(g.render_scale_percent.saturating_sub(40));
-                g.reflections = Quality::Low;
-                g.shadows = Quality::Low;
+        } else {
+            match level {
+                0 => {}
+                1 => {
+                    g.set_render_scale_percent(g.render_scale_percent.saturating_sub(10));
+                }
+                2 => {
+                    g.set_render_scale_percent(g.render_scale_percent.saturating_sub(20));
+                    g.reflections = g.reflections.step(-1);
+                }
+                3 => {
+                    g.set_render_scale_percent(g.render_scale_percent.saturating_sub(30));
+                    g.reflections = g.reflections.step(-1);
+                    g.shadows = g.shadows.step(-1);
+                }
+                4 => {
+                    g.set_render_scale_percent(g.render_scale_percent.saturating_sub(40));
+                    g.reflections = Quality::Low;
+                    g.shadows = Quality::Low;
+                }
+                _ => {
+                    g.set_render_scale_percent(MIN_RENDER_SCALE_PERCENT);
+                    g.reflections = Quality::Low;
+                    g.shadows = Quality::Low;
+                }
             }
         }
         g.sanitized()
     }
 
-    fn next_distinct_level(&self, dir: i8) -> Option<u8> {
-        let cur = self.effective_for(self.level);
-        let mut next = self.level;
+    fn next_distinct_down(&self, steps: u8) -> Option<u8> {
+        let mut cur = self.level;
+        let mut cur_gfx = self.effective_at(cur);
+        let mut moved = 0;
+        while cur < Self::MAX_LEVEL && moved < steps {
+            let mut cand = cur + 1;
+            while cand <= Self::MAX_LEVEL && self.effective_at(cand) == cur_gfx {
+                cand += 1;
+            }
+            if cand > Self::MAX_LEVEL {
+                break;
+            }
+            cur = cand;
+            cur_gfx = self.effective_at(cur);
+            moved += 1;
+        }
+        (cur != self.level).then_some(cur)
+    }
+
+    fn next_distinct_up(&self) -> Option<u8> {
+        if self.level == 0 {
+            return None;
+        }
+        let cur_gfx = self.effective_at(self.level);
+        let mut cand = self.level - 1;
         loop {
-            if dir > 0 {
-                if next >= Self::MAX_LEVEL {
-                    return None;
-                }
-                next += 1;
-            } else {
-                if next == 0 {
-                    return None;
-                }
-                next -= 1;
+            if self.effective_at(cand) != cur_gfx {
+                return Some(cand);
             }
-            if self.effective_for(next) != cur {
-                return Some(next);
+            if cand == 0 {
+                return None;
             }
+            cand -= 1;
         }
     }
 
     /// Effective graphics profile at the current governor level, never rising
     /// above the user's selected ceiling or dropping below the safe floor.
     pub fn effective(&self) -> Graphics {
-        self.effective_for(self.level)
+        self.effective_at(self.level)
     }
 
     /// Feed a rolling `FrameSample` and elapsed wall-clock step in seconds.
@@ -731,54 +793,79 @@ impl FrameGovernor {
         if !sample.active || sample.samples < 12 || !dt_s.is_finite() || dt_s <= 0. {
             return None;
         }
+        // Clamp wall-clock step so pause/unfocus gaps never trigger an instant
+        // tier change from stale pre-pause cadence samples.
+        let dt_s = dt_s.min(Self::MAX_STEP_S);
         let dt_ms = dt_s * 1000.0;
-        let alpha = (dt_s / (0.45 + dt_s)).clamp(0.05, 0.65);
-        let avg = match self.smooth_avg_ms {
-            Some(prev) => prev + (sample.avg_ms - prev) * alpha,
-            None => sample.avg_ms,
-        };
-        let p95 = match self.smooth_p95_ms {
-            Some(prev) => prev + (sample.p95_ms - prev) * alpha,
-            None => sample.p95_ms,
-        };
-        self.smooth_avg_ms = Some(avg);
-        self.smooth_p95_ms = Some(p95);
+        self.since_step_up_s = (self.since_step_up_s + dt_s).min(Self::MAX_BACKOFF_S * 2.0);
 
-        let severe = avg > self.target_ms * 1.32 || p95 > self.target_ms * 1.50;
-        let over = avg > self.target_ms * 1.06 || p95 > self.target_ms * 1.18;
-        let under = avg < self.target_ms * 0.84 && p95 < self.target_ms * 0.92;
-        if over {
-            self.over_budget_ms += dt_ms;
+        let avg_high = self.target_ms * Self::AVG_HIGH_WATER;
+        let p95_high = self.target_ms * Self::P95_HIGH_WATER;
+        let avg_low = self.target_ms * Self::AVG_LOW_WATER;
+        let p95_low = self.target_ms * Self::P95_LOW_WATER;
+        let severe = sample.avg_ms >= self.target_ms * Self::SEVERE_AVG_FACTOR;
+
+        if sample.avg_ms > avg_high || sample.p95_ms > p95_high {
+            let rate = if severe { 2.0 } else { 1.0 };
+            self.over_budget_ms += dt_ms * rate;
             self.under_budget_ms = 0.;
-            // Hold off on brief slow moments (~1.2 s) so transient spikes never
-            // pop, while still rescuing severe overload quickly (~0.75 s).
-            let dwell_ms = if severe { 750. } else { 1200. };
-            if self.over_budget_ms >= dwell_ms
-                && let Some(next) = self.next_distinct_level(1)
-            {
-                self.level = next;
-                self.over_budget_ms = 0.;
-                self.smooth_avg_ms = None;
-                self.smooth_p95_ms = None;
-                self.backoff_s = (self.backoff_s * 1.5).min(24.0);
-                return Some(self.effective());
-            }
-        } else if under {
-            self.under_budget_ms += dt_ms;
-            self.over_budget_ms = 0.;
-            if self.under_budget_ms >= self.backoff_s * 1000.0
-                && let Some(next) = self.next_distinct_level(-1)
-            {
-                self.level = next;
-                self.under_budget_ms = 0.;
-                self.smooth_avg_ms = None;
-                self.smooth_p95_ms = None;
-                self.backoff_s = (self.backoff_s * 0.85).max(3.5);
-                return Some(self.effective());
+            self.stable_s = 0.;
+            if self.over_budget_ms >= Self::STEP_DOWN_MS {
+                let steps = if severe { 2 } else { 1 };
+                if let Some(next_level) = self.next_distinct_down(steps) {
+                    self.level = next_level;
+                    self.over_budget_ms = 0.;
+                    let bounced =
+                        self.pending_probe && self.since_step_up_s < Self::PROBE_BOUNCE_WINDOW_S;
+                    let mult = if bounced { 2.5 } else { 1.5 };
+                    self.backoff_s = (self.backoff_s * mult).min(Self::MAX_BACKOFF_S);
+                    self.pending_probe = false;
+                    self.since_step_up_s = Self::MAX_BACKOFF_S;
+                    return Some(self.effective());
+                }
+                self.over_budget_ms = Self::STEP_DOWN_MS;
             }
         } else {
-            self.over_budget_ms = (self.over_budget_ms - dt_ms).max(0.);
-            self.under_budget_ms = (self.under_budget_ms - dt_ms * 0.5).max(0.);
+            if self.pending_probe && self.since_step_up_s >= Self::PROBE_BOUNCE_WINDOW_S {
+                // Previous upward probe held cleanly past the bounce window.
+                self.pending_probe = false;
+                self.backoff_s = (self.backoff_s * 0.75).max(Self::MIN_BACKOFF_S);
+            }
+            if sample.avg_ms < avg_low && sample.p95_ms < p95_low {
+                self.over_budget_ms = 0.;
+                self.stable_s += dt_s;
+                if self.level > 0 {
+                    self.under_budget_ms += dt_ms;
+                    if self.under_budget_ms >= self.backoff_s * 1000.0
+                        && let Some(prev_level) = self.next_distinct_up()
+                    {
+                        if self.pending_probe {
+                            // Sustained headroom across a full backoff window
+                            // confirms the prior probe succeeded.
+                            self.backoff_s = (self.backoff_s * 0.75).max(Self::MIN_BACKOFF_S);
+                        }
+                        self.level = prev_level;
+                        self.under_budget_ms = 0.;
+                        self.stable_s = 0.;
+                        self.pending_probe = true;
+                        self.since_step_up_s = 0.;
+                        return Some(self.effective());
+                    }
+                } else if self.stable_s >= Self::STABLE_RESET_S {
+                    self.backoff_s = Self::MIN_BACKOFF_S;
+                    self.stable_s = Self::STABLE_RESET_S;
+                }
+            } else {
+                // In-band dead-zone: decay accumulators gently so minor jitter
+                // neither drifts downward nor prematurely probes upward.
+                self.over_budget_ms = (self.over_budget_ms - dt_ms * 0.5).max(0.);
+                self.under_budget_ms = (self.under_budget_ms - dt_ms * 0.5).max(0.);
+                self.stable_s += dt_s;
+                if self.level == 0 && self.stable_s >= Self::STABLE_RESET_S {
+                    self.backoff_s = Self::MIN_BACKOFF_S;
+                    self.stable_s = Self::STABLE_RESET_S;
+                }
+            }
         }
         None
     }
@@ -993,85 +1080,243 @@ mod tests {
         assert_eq!(meter.snapshot().samples, 0);
     }
 
+    fn sample_ms(avg_ms: f32, p95_ms: f32) -> FrameSample {
+        FrameSample {
+            avg_ms,
+            p95_ms,
+            fps: if avg_ms > 0. { 1000.0 / avg_ms } else { 0. },
+            draw_ms: (avg_ms - 1.5).max(0.5),
+            samples: 30,
+            active: true,
+        }
+    }
+
+    fn advance_gov(
+        gov: &mut FrameGovernor,
+        sample: FrameSample,
+        total_s: f32,
+        step_s: f32,
+    ) -> Vec<Graphics> {
+        let mut changes = Vec::new();
+        let mut elapsed = 0.0;
+        while elapsed + 1e-5 < total_s {
+            let dt = step_s.min(total_s - elapsed);
+            if let Some(gfx) = gov.update(sample, dt) {
+                changes.push(gfx);
+            }
+            elapsed += dt;
+        }
+        changes
+    }
+
     #[test]
     fn frame_governor_rescues_stutter_and_recovers_with_backoff() {
         let mut gov = FrameGovernor::new(Preset::High.graphics(), 33.33);
         assert_eq!(gov.level(), 0);
         assert_eq!(gov.effective(), Preset::High.graphics());
 
-        let mild_slow = FrameSample {
-            avg_ms: 37.0,
-            p95_ms: 42.0,
-            fps: 27.0,
-            draw_ms: 35.0,
-            samples: 30,
-            active: true,
-        };
-        // Brief slow moment (<1200ms) does not visibly pop.
-        assert!(gov.update(mild_slow, 0.9).is_none());
+        // Moderate breach (~1.20x budget, like M1 Pro `attention` at ~40 ms).
+        let spike = sample_ms(40.1, 45.6);
+        // Short blip (<850ms) does not drop quality prematurely.
+        assert!(gov.update(spike, 0.5).is_none());
         assert_eq!(gov.level(), 0);
 
-        // Sustained mild load trims render scale by a gentle 5% step first.
-        let rescued = gov.update(mild_slow, 0.4).expect("should step down");
+        // Sustained spike (>850ms) triggers calm single-step rescue.
+        let rescued = gov.update(spike, 0.4).expect("should step down");
         assert_eq!(gov.level(), 1);
-        assert_eq!(rescued.render_scale_percent, 95);
+        assert_eq!(rescued.render_scale_percent, 90);
         assert_eq!(rescued.reflections, Quality::High);
-        assert_eq!(rescued.shadows, Quality::High);
 
-        // Early steps never drop render scale and reflections/shadows together.
-        let mut prev = rescued;
-        let spike = FrameSample {
-            avg_ms: 48.0,
-            p95_ms: 56.0,
-            fps: 20.8,
-            draw_ms: 46.0,
-            samples: 30,
-            active: true,
-        };
-        for _ in 0..7 {
-            let next = gov.update(spike, 0.8).expect("should step down on spike");
-            let changed = usize::from(next.render_scale_percent != prev.render_scale_percent)
-                + usize::from(next.reflections != prev.reflections)
-                + usize::from(next.shadows != prev.shadows);
-            assert_eq!(changed, 1, "expected single-axis step: {prev:?} -> {next:?}");
-            prev = next;
-        }
-
-        // Continued heavy load reaches floor safely.
-        for _ in 0..6 {
-            let _ = gov.update(spike, 0.8);
-        }
+        // Continued heavy load steps down reflections and scale further, clamping safely.
+        let _ = advance_gov(&mut gov, spike, 10.0, 0.25);
         assert_eq!(gov.level(), FrameGovernor::MAX_LEVEL);
         let floor = gov.effective();
-        assert!(floor.render_scale_percent >= MIN_RENDER_SCALE_PERCENT);
+        assert_eq!(floor.render_scale_percent, MIN_RENDER_SCALE_PERCENT);
         assert_eq!(floor.reflections, Quality::Low);
         assert_eq!(floor.shadows, Quality::Low);
 
         // Headroom returning does not bounce immediately; waits for backoff window.
-        let smooth = FrameSample {
-            avg_ms: 21.0,
-            p95_ms: 23.0,
-            fps: 47.6,
-            draw_ms: 19.0,
-            samples: 30,
-            active: true,
-        };
-        assert!(gov.update(smooth, 2.0).is_none());
+        let smooth = sample_ms(21.0, 23.0);
+        assert!(advance_gov(&mut gov, smooth, 3.0, 0.25).is_empty());
         assert_eq!(gov.level(), FrameGovernor::MAX_LEVEL);
 
         // Sustained headroom steps back up smoothly and never exceeds ceiling.
-        for _ in 0..16 {
-            let _ = gov.update(smooth, 25.0);
-        }
+        let recovered = advance_gov(&mut gov, smooth, 120.0, 0.25);
+        assert_eq!(recovered.len(), usize::from(FrameGovernor::MAX_LEVEL));
         assert_eq!(gov.level(), 0);
         assert_eq!(gov.effective(), Preset::High.graphics());
+    }
 
-        // Performance ceiling skips no-op reflection/shadow levels cleanly.
-        let mut perf_gov = FrameGovernor::new(Preset::Performance.graphics(), 33.33);
-        let s1 = perf_gov.update(spike, 0.8).expect("60 -> 55");
-        assert_eq!(s1.render_scale_percent, 55);
-        let s2 = perf_gov.update(spike, 0.8).expect("55 -> 50");
-        assert_eq!(s2.render_scale_percent, 50);
-        assert!(perf_gov.update(spike, 0.8).is_none());
+    #[test]
+    fn frame_governor_fast_rescues_bench_edits_spikes_and_recovers_smoothly() {
+        // Apple M1 Pro `VOWS_ADAPTIVE_FPS=30` (33.33 ms budget) on High ceiling.
+        let mut gov = FrameGovernor::new(Preset::High.graphics(), 33.33);
+
+        // Normal M1 Pro workloads (Hotel ~33.2 ms, Descent 31.2/38.2 ms, Lanterns
+        // 33.1/39.5 ms) sit inside the calm dead-zone and never drop quality.
+        for steady in [
+            sample_ms(33.2, 34.5),
+            sample_ms(31.2, 38.2),
+            sample_ms(33.1, 39.5),
+        ] {
+            assert!(advance_gov(&mut gov, steady, 20.0, 0.1).is_empty());
+            assert_eq!(gov.level(), 0);
+        }
+
+        // Three moving creations (`bench-edits` ~56 ms avg / ~57 ms p95 = 1.68x).
+        let movers = sample_ms(56.0, 57.0);
+        // Brief 200 ms crossing hitch does not trip rescue prematurely.
+        assert!(advance_gov(&mut gov, movers, 0.20, 0.05).is_empty());
+        assert_eq!(gov.level(), 0);
+
+        // By 450 ms of sustained severe overload, fast 2-tier rescue fires
+        // directly to Level 2 (80%, Medium reflections, High shadows), skipping
+        // the guaranteed-failing 90% resize.
+        let rescue = advance_gov(&mut gov, movers, 0.25, 0.05);
+        assert_eq!(rescue.len(), 1);
+        assert_eq!(gov.level(), 2);
+        assert_eq!(rescue[0].render_scale_percent, 80);
+        assert_eq!(rescue[0].reflections, Quality::Medium);
+        assert_eq!(rescue[0].shadows, Quality::High);
+
+        // Once creations clear and normal Hotel resumes (~25 ms at L2, ~28.5 ms
+        // at L1), the governor smoothly ramps back up all the way to 100% High
+        // without stalling at Level 1.
+        let l2_hotel = sample_ms(25.0, 27.0);
+        let up_to_l1 = advance_gov(&mut gov, l2_hotel, 10.0, 0.1);
+        assert_eq!(up_to_l1.len(), 1);
+        assert_eq!(gov.level(), 1);
+        assert_eq!(up_to_l1[0].render_scale_percent, 90);
+
+        let l1_hotel = sample_ms(28.5, 30.5);
+        let up_to_l0 = advance_gov(&mut gov, l1_hotel, 10.0, 0.1);
+        assert_eq!(up_to_l0.len(), 1);
+        assert_eq!(gov.level(), 0);
+        assert_eq!(up_to_l0[0], Preset::High.graphics());
+
+        // Long calm run at Level 0 resets backoff back to minimum.
+        assert!(advance_gov(&mut gov, sample_ms(33.2, 34.5), 15.0, 0.25).is_empty());
+        assert!((gov.backoff_s() - 4.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn frame_governor_resists_boundary_oscillation_with_exponential_backoff() {
+        // Boundary trap: Level 0 runs over budget (40.5 ms on 30 fps M1 Pro),
+        // while Level 1 runs well under low-water (26.5 ms) so it probes back up.
+        for (ceiling, target_ms, over, under) in [
+            (
+                Preset::High.graphics(),
+                33.33,
+                sample_ms(40.5, 45.0),
+                sample_ms(26.5, 29.0),
+            ),
+            (
+                Preset::Ultra.graphics(),
+                16.67,
+                sample_ms(20.5, 22.5),
+                sample_ms(13.2, 14.5),
+            ),
+        ] {
+            let mut gov = FrameGovernor::new(ceiling, target_ms);
+            let mut transitions = 0usize;
+            let mut last_transition_s = 0.0f32;
+            let mut elapsed = 0.0f32;
+            let dt = 0.1f32;
+            while elapsed < 120.0 {
+                let sample = if gov.level() == 0 { over } else { under };
+                if gov.update(sample, dt).is_some() {
+                    transitions += 1;
+                    last_transition_s = elapsed;
+                }
+                elapsed += dt;
+            }
+            // Probe-bounce backoff (6s -> 15s -> 37.5s -> 60s) keeps total
+            // switches over 2 full minutes tightly bounded and hits max backoff.
+            assert!(
+                transitions <= 8,
+                "too many boundary oscillations ({transitions}) for target {target_ms} ms"
+            );
+            assert!(
+                gov.backoff_s() >= 59.9,
+                "expected backoff saturation, got {}",
+                gov.backoff_s()
+            );
+            assert!(
+                120.0 - last_transition_s >= 40.0,
+                "expected long quiet stretch at end of 120s, last switch at {last_transition_s:.1}s"
+            );
+        }
+    }
+
+    #[test]
+    fn frame_governor_ultra_exits_cleanly_and_m4_max_60fps_holds_steady() {
+        // Apple M4 Max `VOWS_ADAPTIVE_FPS=60` (16.67 ms budget) on Ultra.
+        let mut gov = FrameGovernor::new(Preset::Ultra.graphics(), 16.67);
+
+        // Full Retina Hotel Ultra (15.81/17.52 ms) and 3 moving creations at
+        // 2263x1414 Ultra (17.21/18.36 ms) stay rock-solid at Level 0.
+        for steady in [sample_ms(15.81, 17.52), sample_ms(17.21, 18.36)] {
+            assert!(advance_gov(&mut gov, steady, 20.0, 0.1).is_empty());
+            assert_eq!(gov.level(), 0);
+        }
+
+        // Moderate Retina Ultra overload (~21 ms = 1.26x): Level 1 trims render
+        // scale to 90% while staying in Ultra (cheap resize, no shadow rebuild).
+        let load = sample_ms(21.0, 23.0);
+        let l1 = advance_gov(&mut gov, load, 1.0, 0.1);
+        assert_eq!(l1.len(), 1);
+        assert_eq!(gov.level(), 1);
+        assert!(l1[0].is_ultra());
+        assert_eq!(l1[0].render_scale_percent, 90);
+        assert_eq!(l1[0].quality_args(), (3, 3));
+
+        // Continued overload: Level 2 exits Ultra cleanly to 100% High without
+        // dropping scale and pixel budget simultaneously.
+        let l2 = advance_gov(&mut gov, load, 1.0, 0.1);
+        assert_eq!(l2.len(), 1);
+        assert_eq!(gov.level(), 2);
+        assert!(!l2[0].is_ultra());
+        assert_eq!(l2[0], Preset::High.graphics());
+
+        // Subsequent levels descend smoothly to Performance floor.
+        let rest = advance_gov(&mut gov, load, 10.0, 0.1);
+        assert_eq!(rest.len(), 3);
+        assert_eq!(rest[0].render_scale_percent, 80);
+        assert_eq!(rest[0].quality_args(), (1, 2));
+        assert_eq!(rest[1].render_scale_percent, 70);
+        assert_eq!(rest[1].quality_args(), (1, 1));
+        assert_eq!(rest[2], Preset::Performance.graphics());
+
+        // Recovery returns cleanly to 100% Ultra.
+        let calm = sample_ms(12.0, 13.5);
+        let ups = advance_gov(&mut gov, calm, 120.0, 0.25);
+        assert_eq!(ups.len(), 5);
+        assert_eq!(gov.level(), 0);
+        assert_eq!(gov.effective(), Preset::Ultra.graphics());
+    }
+
+    #[test]
+    fn frame_governor_clamps_pause_gaps_and_skips_noop_floor_levels() {
+        let mut gov = FrameGovernor::new(Preset::High.graphics(), 33.33);
+        let spike = sample_ms(44.0, 48.0);
+        // Returning from a 25-second pause with stale samples must not jump a
+        // tier in a single frame.
+        assert!(gov.update(spike, 25.0).is_none());
+        assert_eq!(gov.level(), 0);
+
+        // Low ceiling (Performance: 60%, Low, Low) only has one distinct lower
+        // tier (50%, Low, Low) and must never emit duplicate no-op changes.
+        gov.set_ceiling(Preset::Performance.graphics());
+        assert_eq!(gov.level(), 0);
+        let drops = advance_gov(&mut gov, sample_ms(56.0, 60.0), 10.0, 0.25);
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].render_scale_percent, MIN_RENDER_SCALE_PERCENT);
+        assert_eq!(drops[0].quality_args(), (0, 0));
+
+        // Recovery steps cleanly back to 60% Performance in one transition.
+        let ups = advance_gov(&mut gov, sample_ms(16.0, 18.0), 30.0, 0.25);
+        assert_eq!(ups.len(), 1);
+        assert_eq!(ups[0], Preset::Performance.graphics());
+        assert_eq!(gov.level(), 0);
     }
 }

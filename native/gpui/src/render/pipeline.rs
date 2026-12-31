@@ -62,6 +62,7 @@ pub struct Pipelines {
     pub threshold: RenderPipeline,
     pub skin: [RenderPipeline; 2],
     pub wisps: [RenderPipeline; 2],
+    pub tulle: [RenderPipeline; 2],
     pub alpha: [RenderPipeline; 2],
     pub core_alpha: [RenderPipeline; 2],
     pub optical_alpha: [RenderPipeline; 2],
@@ -69,6 +70,7 @@ pub struct Pipelines {
     pub town_paths: BindGroupLayout,
     pub town_life: RenderPipeline,
     pub town_life_fx: RenderPipeline,
+    pub town_life_glow: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
     pub grains: RenderPipeline,
@@ -80,7 +82,6 @@ pub struct Pipelines {
     pub starburst: RenderPipeline,
     pub meter_out: BindGroupLayout,
     pub meter: ComputePipeline,
-    pub linked_air: RenderPipeline,
     pub air: BindGroupLayout,
     pub shade: BindGroupLayout,
     pub beam_haze: RenderPipeline,
@@ -116,8 +117,45 @@ fn layout_from(
         entries: &entries,
     })
 }
+fn layout_indexed(
+    d: &Device,
+    name: &str,
+    bindings: &[(u32, (ShaderStages, BindingType))],
+) -> BindGroupLayout {
+    let entries = bindings
+        .iter()
+        .map(|&(binding, (visibility, ty))| BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        })
+        .collect::<Vec<_>>();
+    d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some(name),
+        entries: &entries,
+    })
+}
 pub fn group(d: &Device, l: &BindGroupLayout, items: &[BindingResource]) -> BindGroup {
     group_from(d, l, items, 0)
+}
+pub fn group_indexed(
+    d: &Device,
+    l: &BindGroupLayout,
+    items: &[(u32, BindingResource)],
+) -> BindGroup {
+    let entries = items
+        .iter()
+        .map(|(binding, r)| BindGroupEntry {
+            binding: *binding,
+            resource: r.clone(),
+        })
+        .collect::<Vec<_>>();
+    d.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        layout: l,
+        entries: &entries,
+    })
 }
 pub fn group_from(
     d: &Device,
@@ -198,45 +236,50 @@ impl Pipelines {
             &[(ShaderStages::VERTEX_FRAGMENT, storage.1)],
             8,
         );
-        let common = layout(
+        let sampled_array = (
+            ShaderStages::FRAGMENT,
+            BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+        );
+        // Bindings 3 and 4 pack (marble, loom) and (cleft, scratches) into 2-layer
+        // arrays so `[common, glass]` stays within the default 16 fragment textures.
+        // Bindings 7..=20 keep their numbers so downstream shaders need not shift.
+        let common = layout_indexed(
             d,
             "Stage",
             &[
-                uniform,
-                storage,
-                sampler,
-                sampled,
-                sampled,
-                sampled,
-                sampled,
-                sampled,
-                sampled,
-                sampled,
-                depth,
-                comparison,
+                (0, uniform),
+                (1, storage),
+                (2, sampler),
+                (3, sampled_array),
+                (4, sampled_array),
+                (7, sampled),
+                (8, sampled),
+                (9, sampled),
+                (10, depth),
+                (11, comparison),
+                (12, sampled_array),
+                (13, sampled),
+                (14, volume),
+                (15, volume),
+                (16, sampled),
+                (17, (ShaderStages::FRAGMENT, storage.1)),
+                (18, uniform),
                 (
-                    ShaderStages::FRAGMENT,
-                    BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: true },
-                        view_dimension: TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
+                    19,
+                    (
+                        ShaderStages::FRAGMENT,
+                        BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: false },
+                            view_dimension: TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                    ),
                 ),
-                sampled,
-                volume,
-                volume,
-                sampled,
-                (ShaderStages::FRAGMENT, storage.1),
-                uniform,
-                (
-                    ShaderStages::FRAGMENT,
-                    BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                ),
-                sampled,
+                (20, sampled),
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);
@@ -310,7 +353,13 @@ impl Pipelines {
                     "\n",
                     include_str!("flora.wgsl"),
                     "\n",
+                    include_str!("glass.wgsl"),
+                    "\n",
+                    include_str!("fountain.wgsl"),
+                    "\n",
                     include_str!("hotel.wgsl"),
+                    "\n",
+                    include_str!("textiles.wgsl"),
                     "\n",
                     include_str!("stonework.wgsl"),
                     "\n",
@@ -319,6 +368,8 @@ impl Pipelines {
                     include_str!("canvases.wgsl"),
                     "\n",
                     include_str!("people.wgsl"),
+                    "\n",
+                    include_str!("tulle.wgsl"),
                     "\n",
                     include_str!("rime.wgsl"),
                     "\n",
@@ -342,7 +393,9 @@ impl Pipelines {
                     "\n",
                     include_str!("townlife.wgsl"),
                     "\n",
-                    include_str!("weather.wgsl")
+                    include_str!("weather.wgsl"),
+                    "\n",
+                    include_str!("coachwork.wgsl")
                 )
             );
             ShaderModuleDescriptor {
@@ -431,7 +484,6 @@ impl Pipelines {
                     | "diffuse_halo"
                     | "downsample"
                     | "air"
-                    | "linked_air"
                     | "beam_haze"
                     | "imprint"
                     | "diffraction"
@@ -666,13 +718,10 @@ impl Pipelines {
             rayon::join(
                 || lit_core("person", "clothPixel", &wardrobe, &actors, None, true),
                 || {
-                    lit_core(
-                        "person",
-                        "wispPixel",
-                        &wardrobe,
-                        &actors,
-                        Some(ALPHA_KEEP),
-                        false,
+                    let sheer = Some(ALPHA_KEEP);
+                    rayon::join(
+                        || lit_core("person", "wispPixel", &wardrobe, &actors, sheer, false),
+                        || lit_core("tulle", "tullePixel", &wardrobe, &[], sheer, false),
                     )
                 },
             )
@@ -685,7 +734,7 @@ impl Pipelines {
             (
                 (alpha, (core_alpha, optical_alpha)),
                 (
-                    (skin, wisps),
+                    (skin, (wisps, tulle)),
                     [
                         landscape,
                         open_landscape,
@@ -768,6 +817,21 @@ impl Pipelines {
             Some(ALPHA_KEEP),
             false,
         );
+        let town_life_glow = new(
+            "townFxVertex",
+            "townFxPixel",
+            &[Some(&common), Some(&town_paths)],
+            &buildings,
+            Some(BlendState {
+                color: add,
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
+            false,
+        );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
         let gloss = new("building", "roomGloss", &walls, &buildings, None, false);
         let skin_stride = new(
@@ -844,7 +908,6 @@ impl Pipelines {
             cache: None,
         });
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
-        let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let haze = [Some(&air), Some(&shade)];
         let beam_haze = new("screen", "beam_haze", &haze, &[], additive, false);
         let motes = new("mote", "motePixel", &[Some(&common)], &[], additive, false);
@@ -924,8 +987,10 @@ impl Pipelines {
             town_paths,
             town_life,
             town_life_fx,
+            town_life_glow,
             skin,
             wisps,
+            tulle,
             sky,
             particles,
             grains,
@@ -943,7 +1008,6 @@ impl Pipelines {
             starburst,
             meter_out,
             meter,
-            linked_air,
             air,
             shade,
             beam_haze,

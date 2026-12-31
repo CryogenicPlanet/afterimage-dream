@@ -5,6 +5,7 @@ use crate::{data::Stationery, evidence::Trace};
 
 const PATINA: Paint = Paint::new(0x233739, 0.29, 0.71, 0., 0.);
 const ALABASTER: Paint = Paint::new(0xffdaa5, 0.35, 0.17, 0.6, 4.);
+const TUBE: Paint = Paint::new(0xfff0dc, 0.35, 0., 0.6, 4.);
 const ENAMEL: Paint = Paint::new(0xc4caab, 0.27, 0.12, 0., 0.);
 
 impl Hotel {
@@ -177,12 +178,13 @@ impl Hotel {
         let seal = m.transform_point3(vec3(-0.03, 0.017, 0.039));
         self.room
             .shade(m.transform_point3(vec3(0., 0.002, 0.)), 0.68, 0.44);
+        // Enough to find it by, and too little to look like a lamp.
         self.lamp(
-            seal + Vec3::Y * 1.2,
-            vec3(1.84, 1.18, 0.59),
+            seal + Vec3::Y * 0.5,
+            vec3(0.34, 0.24, 0.14),
             Vec3::NEG_Y,
-            1.77,
-            0.44,
+            0.9,
+            0.3,
         );
     }
     fn service(&mut self, p: Vec3, drinks: bool) {
@@ -238,9 +240,10 @@ impl Hotel {
             self.room.block(
                 pair + vec3(-0.081, 3.235, 0.),
                 vec3(0.054, 0.042, 0.891),
-                ALABASTER,
+                TUBE,
             );
-            self.wash(pair + vec3(0.12, 3.12, 0.), 1.14, vec3(-0.11, -0.99, 0.));
+            let tube = pair + vec3(0.12, 3.12, 0.);
+            self.shine(tube, 1.14, vec3(-0.11, -0.99, 0.), COLD);
         }
         self.asset("dresser", drinks as u32, Mat4::from_translation(p));
         // One arrangement was over, and is going home with a cook.

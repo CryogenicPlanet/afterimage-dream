@@ -39,39 +39,38 @@ fn lake(q:vec2f,soft:f32)->vec3f {
     let hull=max(abs(q.x-.60)-.052+.5*max(.27-q.y,0.),abs(q.y-.262)-.012);
     return mix(c,vec3f(.09,.035,.018),dab(hull,soft));
 }
+// Only what one lamp caught, a brow, a cheek and a collar. The rest went down
+// into the varnish long ago.
 fn founder(q_in:vec2f,soft:f32)->vec3f {
     let q=vec2f((q_in.x-.5)*.77,q_in.y);
-    var c=vec3f(.055,.034,.020)*(.55+1.0*strokes(q*9.))+vec3f(.11,.066,.034)*exp(-7.*dot(q-vec2f(.13,.68),q-vec2f(.13,.68)));
-    // Coat, shirt front and white tie.
-    let shoulder=.44-.95*q.x*q.x-.05*abs(q.x)-.32*smoothstep(.26,.40,abs(q.x));
-    let coat=vec3f(.017,.015,.019)*(.7+1.1*strokes(q*vec2f(22.,9.)));
-    c=mix(c,coat+vec3f(.028,.022,.019)*smoothstep(.0,.30,-q.x),dab(q.y-shoulder,soft+.003));
-    let shirt=max(abs(q.x)-.012-.21*(q.y-.17),q.y-.45);
-    c=mix(c,vec3f(.60,.52,.41)*(.72+.35*smoothstep(.05,-.05,q.x)),dab(shirt,soft)*step(.17,q.y));
-    c=mix(c,vec3f(.66,.58,.47),dab(max(abs(q.y-.435)-.012-.12*abs(q.x),abs(q.x)-.055),soft));
-    // Head, turned slightly to the window.
-    let head=ball(q,vec2f(0.,.625),vec2f(.112,.150));
-    if head>=0. {
-        let turn=vec2f((q.x+.014)/.112,(q.y-.625)/.150);
-        var skin=mix(vec3f(.115,.045,.024),vec3f(.62,.36,.215),smoothstep(.08,.92,head));
-        skin+=vec3f(.10,.012,.004)*exp(-40.*dot(turn-vec2f(-.42,-.22),turn-vec2f(-.42,-.22)));
-        for(var s=-1.;s<2.;s+=2.) {
-            let e=(turn-vec2f(.36*s,.10))/vec2f(.20,.11);
-            skin*=1.-.62*exp(-2.2*dot(e,e));
-            let brow=(turn-vec2f(.37*s,.27-.02*s))/vec2f(.23,.045);
-            skin*=1.-.66*exp(-2.*dot(brow,brow));
-            let glint=(turn-vec2f(.36*s-.03,.12))/vec2f(.022,.022);
-            skin+=.33*exp(-dot(glint,glint));
-        }
-        let nose=(turn-vec2f(.10,-.12))/vec2f(.09,.21);
-        skin*=1.-.42*exp(-2.*dot(nose,nose));
-        let beard=smoothstep(-.32,-.50,turn.y+.26*turn.x*turn.x-.05*strokes(q*90.));
-        let lip=(turn-vec2f(0.,-.38))/vec2f(.40,.075);
-        let hair=max(beard,exp(-2.*dot(lip,lip)));
-        let grey=vec3f(.20,.165,.135)*(.35+1.1*head)*(.55+.9*strokes(q*vec2f(120.,34.)));
-        skin=mix(skin,grey,hair);
-        skin=mix(skin,grey*.7,smoothstep(.62,.74,turn.y+.55*turn.x*turn.x-.10*turn.x));
-        c=mix(c,skin,smoothstep(0.,.10,head+.05));
+    let touch=strokes(q*vec2f(46.,31.)+vec2f(q.y,-q.x)*19.);
+    let glow=q-vec2f(.13,.66);
+    var c=vec3f(.022,.014,.009)*(.5+1.1*strokes(q*9.))+vec3f(.052,.031,.016)*exp(-8.*dot(glow,glow));
+    let shoulder=.45-1.05*q.x*q.x-.30*smoothstep(.25,.42,abs(q.x));
+    c=mix(c,vec3f(.0085,.0075,.009)*(.7+.9*touch),.92*dab(q.y-shoulder,soft+.022));
+    let collar=max(abs(q.x+.008)-.010-.17*(q.y-.24),abs(q.y-.40)-.075);
+    c=mix(c,vec3f(.27,.215,.150)*(.45+.75*smoothstep(.05,-.07,q.x))*(.6+.6*touch),dab(collar,soft+.012));
+    let d=(q-vec2f(0.,.625))/vec2f(.104,.150);
+    let far=dot(d,d);
+    if far<1.5 {
+        let n=normalize(vec3f(d,sqrt(max(.02,1.-far))));
+        // The light is high on the left and most of the face is out of it.
+        let light=smoothstep(.34,1.02,dot(n,vec3f(-.62,.44,.65))+.16*(touch-.5));
+        var skin=mix(vec3f(.020,.011,.007),vec3f(.35,.190,.105),light);
+        skin+=vec3f(.045,.006,.002)*exp(-9.*dot(d-vec2f(-.40,-.18),d-vec2f(-.40,-.18)));
+        // One shadow under the brow serves for both eyes.
+        let socket=vec2f(d.x+.05,(d.y-.12-.05*d.x)/.17);
+        skin*=1.-.74*exp(-socket.y*socket.y)*smoothstep(.95,.2,abs(d.x))*(1.-.45*exp(-60.*(d.x+.02)*(d.x+.02)));
+        let ridge=(d-vec2f(-.03,-.10))/vec2f(.055,.20);
+        skin+=vec3f(.11,.062,.034)*exp(-dot(ridge,ridge));
+        let cheek=(d-vec2f(.11,-.13))/vec2f(.10,.17);
+        skin*=1.-.45*exp(-dot(cheek,cheek));
+        // Whiskers and hair are the same grey scumble.
+        let beard=smoothstep(-.26,-.52,d.y+.22*d.x*d.x-.10*touch);
+        let crown=smoothstep(.56,.76,d.y+.42*d.x*d.x-.08*d.x);
+        let grey=vec3f(.110,.092,.074)*(.12+1.1*light)*(.45+1.1*touch);
+        skin=mix(skin,grey,max(.85*beard,.9*crown));
+        c=mix(c,skin,1.-smoothstep(.72,1.18,far+.22*(touch-.5)+.30*smoothstep(-.2,.9,d.x)));
     }
     return c;
 }
@@ -189,11 +188,13 @@ fn larder(q:vec2f,soft:f32)->vec3f {
     c=mix(c,mix(vec3f(.14,.11,.085),vec3f(.62,.54,.43),smoothstep(.30,.72,fold+.25*(.5-q.x))),dab(q.y-cloth,soft+.003));
     // Decanter behind, then fruit from back to front.
     let d=q-vec2f(.72,.30);
-    let wide=select(.085*sqrt(max(0.,1.-pow(d.y/.19-.55,2.))),.020+.012*smoothstep(.36,.42,d.y),d.y>.24);
+    let dw=d.y/.19-.55;
+    let wide=select(.085*sqrt(max(0.,1.-dw*dw)),.020+.012*smoothstep(.36,.42,d.y),d.y>.24);
     let glass=.35+.65*smoothstep(.05,-.06,d.x);
     if d.y>.0 && d.y<.42 {
         c=mix(c,mix(vec3f(.062,.010,.010),vec3f(.10,.075,.055)*glass,smoothstep(.15,.17,d.y)),dab(abs(d.x)-wide,soft));
-        c+=vec3f(.70,.62,.50)*exp(-pow((d.x+.045)/.009,2.)-pow((d.y-.11)/.05,2.));
+        let glint=(d-vec2f(-.045,.11))/vec2f(.009,.05);
+        c+=vec3f(.70,.62,.50)*exp(-dot(glint,glint));
     }
     for(var i=0;i<18;i++) {
         let k=f32(i);
@@ -231,11 +232,16 @@ fn painting(uv:vec2f,pixel:f32)->vec3f {
         default: {c=larder(q,soft);}
     }
     if subject>=10u {
-        let grey=pow(dot(c,vec3f(.30,.59,.11)),.82);
+        let grey=pow(max(dot(c,vec3f(.30,.59,.11)),0.),.82);
         let fade=.62+.5*smoothstep(0.,.10,min(min(q.x,1.-q.x),min(q.y,1.-q.y)));
         return mix(vec3f(.045,.028,.018),vec3f(.78,.63,.44),saturate(grey*1.35))*fade;
     }
-    // A century of varnish and candle smoke, thickest under the rail.
+    // A century of varnish and candle smoke. It has browned the oils more than
+    // the prints under their glass, and settled into the corners.
+    let oil=kind!=2u && kind!=8u && kind!=6u;
     let smoke=strokes(q*3.+f32(subject));
-    return c*mix(vec3f(1.),vec3f(.93,.76,.50),.35+.35*smoke)*(.92+.16*fibres(q*vec2f(210.,190.)));
+    let middle=q-vec2f(.5,.54);
+    let corner=select(0.,smoothstep(.10,.46,dot(middle,middle)),oil);
+    let brown=mix(vec3f(1.),select(vec3f(.93,.76,.50),vec3f(.80,.57,.31),oil),.35+.35*smoke);
+    return c*brown*(1.-.55*corner)*(.92+.16*fibres(q*vec2f(210.,190.)));
 }

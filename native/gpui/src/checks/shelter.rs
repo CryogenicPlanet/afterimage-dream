@@ -143,3 +143,115 @@ fn shelter_cannot_cancel_a_search_or_replace_a_fire_escape() {
     assert!(g.mood.fire);
     assert!(g.people[4].activity.starts_with("Escaping"));
 }
+
+#[test]
+fn frozen_weather_halts_wetting_and_lightning_and_clear_weather_returns_to_zero() {
+    let mut g = scene(SEED);
+    edit(&mut g, "storm()");
+    advance(&mut g, 2.5);
+    assert!(g.world.snow.state.wetness > 0.4);
+    assert!(g.world.snow.state.storm_dark > 0.3);
+
+    // Freezing the storm (speed: 0) must not keep wetting, firing new bolts or dripping.
+    edit(
+        &mut g,
+        "shower('rain',{density:1.6,wind:[7,-4],lightning:1,speed:0})",
+    );
+    advance(&mut g, 0.7); // let any in-flight flash finish
+    let wet = g.world.snow.state.wetness;
+    let puddle = g.world.snow.state.puddle_fill;
+    for _ in 0..240 {
+        g.tick();
+        assert_eq!(g.world.snow.state.wetness, wet, "frozen rain kept wetting");
+        assert_eq!(
+            g.world.snow.state.puddle_fill, puddle,
+            "frozen rain kept filling puddles"
+        );
+        let frame = g.world.snow.storm_frame(&g.mood.weather(), 0.0);
+        assert_eq!(frame.bolt[3], 0.0, "frozen storm fired lightning");
+    }
+
+    // Clearing weather must eventually decay storm_dark to exact zero as well.
+    edit(&mut g, "clearWeather()");
+    advance(&mut g, 50.0);
+    let frame = g.world.snow.storm_frame(&g.mood.weather(), 0.0);
+    assert_eq!(frame.state[0], 0.0, "wetness did not dry");
+    assert_eq!(frame.sky[0], 0.0, "puddle did not dry");
+    assert_eq!(frame.sky[2], 0.0, "storm_dark never returned to zero");
+}
+
+#[test]
+fn snow_footprints_ignore_airborne_dead_and_teleported_bodies() {
+    let mut g = scene(SEED);
+    g.automatic = false;
+    g.set.present.fill(false);
+    g.set.present[8] = true;
+    g.people[8].pos = vec2(0., 0.);
+    g.people[8].route.clear();
+    g.people[8].next = 1e6;
+    edit(&mut g, "w.snow=1");
+    advance(&mut g, 3.0);
+    assert!(g.world.snow.cover > 0.15);
+    let [left, _, right, edge] = g.hotel.uncovered.unwrap();
+    let z = edge - 2.5;
+    let x0 = (left + right) * 0.5 - 4.0;
+
+    // Airborne player flying across the snowy terrace leaves no footprints.
+    edit(&mut g, "w.gravity=0");
+    g.camera.p = vec2(x0, z);
+    g.feet = 2.0;
+    g.camera.eye = 3.63;
+    g.cut_camera();
+    for step in 0..6 {
+        g.camera.p = vec2(x0 + step as f32 * 0.6, z);
+        g.tick();
+    }
+    assert_eq!(
+        g.world.snow.storm_frame(&g.mood.weather(), 0.0).prints[0][3],
+        0.0,
+        "airborne player left snow footprints"
+    );
+
+    // Dead guest dragged across the terrace leaves no footprints.
+    g.people[8].pos = vec2(x0 + 1.0, z);
+    g.people[8].fallen = true;
+    for step in 0..5 {
+        g.people[8].pos = vec2(x0 + 1.0 + step as f32 * 0.6, z);
+        g.tick();
+    }
+    assert_eq!(
+        g.world.snow.storm_frame(&g.mood.weather(), 0.0).prints[0][3],
+        0.0,
+        "dead guest left snow footprints"
+    );
+
+    // Grounded player walking leaves footprints, then a teleport across the terrace does not.
+    g.feet = 0.0;
+    g.camera.eye = 1.63;
+    g.camera.p = vec2(x0, z);
+    g.camera.yaw = 0.;
+    g.cut_camera();
+    g.tick();
+    g.camera.p = vec2(x0 + 0.6, z);
+    g.tick();
+    let count_before = g
+        .world
+        .snow
+        .storm_frame(&g.mood.weather(), 0.0)
+        .prints
+        .iter()
+        .filter(|p| p[3] > 0.)
+        .count();
+    assert_eq!(count_before, 1);
+    g.camera.p = vec2(x0 + 8.0, z);
+    g.tick();
+    let count_after = g
+        .world
+        .snow
+        .storm_frame(&g.mood.weather(), 0.0)
+        .prints
+        .iter()
+        .filter(|p| p[3] > 0.)
+        .count();
+    assert_eq!(count_after, 1, "teleport stamped a bogus snow footprint");
+}
