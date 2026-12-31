@@ -3,26 +3,65 @@
 #include "wedding.h"
 #include <stdint.h>
 #include <string.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <time.h>
+#endif
 
 typedef struct {
     uint64_t elapsed, work;
 } Budget;
 
+#ifdef _WIN32
+static uint64_t monotonic_ns(void) {
+    LARGE_INTEGER freq, count;
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) return 0;
+    if (!QueryPerformanceCounter(&count) || count.QuadPart < 0) return 0;
+    uint64_t ticks = (uint64_t) count.QuadPart;
+    uint64_t hz = (uint64_t) freq.QuadPart;
+    uint64_t secs = ticks / hz;
+    uint64_t rem = ticks % hz;
+    return secs * 1000000000ull + (rem * 1000000000ull) / hz;
+}
+
+static uint64_t thread_cpu_ns(void) {
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0;
+    uint64_t k = ((uint64_t) kernel.dwHighDateTime << 32) | (uint64_t) kernel.dwLowDateTime;
+    uint64_t u = ((uint64_t) user.dwHighDateTime << 32) | (uint64_t) user.dwLowDateTime;
+    return (k + u) * 100ull;
+}
+#else
 static uint64_t now_ns(clockid_t clock) {
     struct timespec now;
     if (clock_gettime(clock, &now) != 0) return 0;
-    return (uint64_t) now.tv_sec * 1000000000ull + now.tv_nsec;
+    return (uint64_t) now.tv_sec * 1000000000ull + (uint64_t) now.tv_nsec;
 }
+
+static uint64_t monotonic_ns(void) {
+    return now_ns(CLOCK_MONOTONIC);
+}
+
+static uint64_t thread_cpu_ns(void) {
+    return now_ns(CLOCK_THREAD_CPUTIME_ID);
+}
+#endif
 
 static int interrupt(JSContext *ctx, void *opaque) {
     (void) ctx;
     const Budget *budget = opaque;
-    return now_ns(CLOCK_MONOTONIC) >= budget->elapsed ||
-           now_ns(CLOCK_THREAD_CPUTIME_ID) >= budget->work;
+    return monotonic_ns() >= budget->elapsed ||
+           thread_cpu_ns() >= budget->work;
 }
 
-enum { STRICT = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT };
+enum { EVAL_STRICT = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT };
 
 // This compiles only the application's immutable built-in library. Nothing
 // from a request, a world snapshot or a file ever enters this byte buffer.
@@ -32,7 +71,7 @@ size_t vows_compile_library(const char *source, size_t len, uint8_t *out, size_t
     JSContext *ctx = JS_NewContext(rt);
     size_t written = 0;
     if (ctx) {
-        JSValue program = JS_Eval(ctx, source, len, "library", STRICT | JS_EVAL_FLAG_COMPILE_ONLY);
+        JSValue program = JS_Eval(ctx, source, len, "library", EVAL_STRICT | JS_EVAL_FLAG_COMPILE_ONLY);
         if (!JS_IsException(program)) {
             size_t n = 0;
             uint8_t *bytes = JS_WriteObject(ctx, &n, program, JS_WRITE_OBJ_BYTECODE |
@@ -112,7 +151,7 @@ static JSValue run(JSContext *ctx, const char *source, size_t len,
                 return JS_EXCEPTION;
             }
         }
-        JSValue init = JS_Eval(ctx, snapshot, snapshot_len, "snapshot", STRICT);
+        JSValue init = JS_Eval(ctx, snapshot, snapshot_len, "snapshot", EVAL_STRICT);
         if (JS_IsException(init)) {
             JS_FreeValue(ctx, program);
             return init;
@@ -128,7 +167,7 @@ static JSValue run(JSContext *ctx, const char *source, size_t len,
         delete_global(ctx, global, "__vowsInit");
         JS_FreeValue(ctx, global);
     }
-    JSValue result = JS_Eval(ctx, source, len, "dream", STRICT);
+    JSValue result = JS_Eval(ctx, source, len, "dream", EVAL_STRICT);
     if (JS_IsException(result) || !library || mode == 0) {
         JS_FreeValue(ctx, hooks);
         return result;
@@ -182,8 +221,8 @@ int dream_eval(const char *script, size_t length, char *out, size_t capacity,
         // A busy GPU driver or a background compilation can deschedule the
         // game for a frame. Charge the rule for CPU time on this thread
         // and retain a separate wall-clock ceiling for stalled executions.
-        deadline.elapsed = now_ns(CLOCK_MONOTONIC) + 100000000;
-        deadline.work = now_ns(CLOCK_THREAD_CPUTIME_ID) + 20000000;
+        deadline.elapsed = monotonic_ns() + 100000000ull;
+        deadline.work = thread_cpu_ns() + 20000000ull;
         JS_SetInterruptHandler(rt, interrupt, &deadline);
         JS_SetContextOpaque(ctx, &ml);
         JSValue result = run(ctx, script, length, library, library_len,

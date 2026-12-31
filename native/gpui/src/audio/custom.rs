@@ -4,6 +4,7 @@
 //! any sample rate) or raw 24 kHz mono s16le `.pcm` file at:
 //!   - macOS: `~/Library/Application Support/After the Vows GPUI/music/kick.wav` (or `kick.pcm`)
 //!   - Linux/other: `$XDG_DATA_HOME/After the Vows/music/kick.wav` (or `~/.local/share/...`)
+//!   - Windows: `%LOCALAPPDATA%\After the Vows GPUI\music\kick.wav` (or `kick.pcm`)
 //!
 //! Or point `VOWS_KICK_TRACK=/path/to/track.wav` at any local audio file.
 //!
@@ -46,40 +47,84 @@ pub(super) fn kick_track() -> Option<&'static [u8]> {
     })
 }
 
-fn candidate_paths() -> Vec<PathBuf> {
+#[derive(Clone, Copy)]
+enum Platform {
+    Macos,
+    Windows,
+    Other,
+}
+
+impl Platform {
+    const CURRENT: Self = if cfg!(target_os = "macos") {
+        Self::Macos
+    } else if cfg!(target_os = "windows") {
+        Self::Windows
+    } else {
+        Self::Other
+    };
+}
+
+fn candidate_paths_from(
+    override_track: Option<std::ffi::OsString>,
+    music_dir: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    if let Some(env) = override_track.filter(|v| !v.is_empty()) {
+        return vec![PathBuf::from(env)];
+    }
     let mut paths = Vec::new();
-    if let Some(env) = std::env::var_os("VOWS_KICK_TRACK")
-        && !env.is_empty()
-    {
-        paths.push(PathBuf::from(env));
-        return paths;
-    }
-    // Keep unit tests deterministic even if the developer has a personal file installed.
-    if cfg!(test) {
-        return paths;
-    }
-    if let Some(dir) = default_music_dir() {
+    if let Some(dir) = music_dir {
         paths.push(dir.join("kick.wav"));
         paths.push(dir.join("kick.pcm"));
     }
     paths
 }
 
-pub(super) fn default_music_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        std::env::var_os("HOME").map(|home| {
+fn candidate_paths() -> Vec<PathBuf> {
+    // Keep unit tests deterministic even if the developer has a personal file installed.
+    candidate_paths_from(
+        std::env::var_os("VOWS_KICK_TRACK"),
+        (!cfg!(test)).then(default_music_dir).flatten(),
+    )
+}
+
+fn resolve_music_dir(
+    platform: Platform,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let var = |key| get(key).filter(|v| !v.is_empty());
+    match platform {
+        Platform::Macos => var("HOME").map(|home| {
             PathBuf::from(home).join("Library/Application Support/After the Vows GPUI/music")
-        })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-            return Some(PathBuf::from(xdg).join("After the Vows/music"));
+        }),
+        Platform::Windows => {
+            for key in ["LOCALAPPDATA", "APPDATA"] {
+                if let Some(base) = var(key) {
+                    return Some(
+                        PathBuf::from(base)
+                            .join("After the Vows GPUI")
+                            .join("music"),
+                    );
+                }
+            }
+            var("USERPROFILE").map(|profile| {
+                PathBuf::from(profile)
+                    .join("AppData")
+                    .join("Local")
+                    .join("After the Vows GPUI")
+                    .join("music")
+            })
         }
-        std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join(".local/share/After the Vows/music"))
+        Platform::Other => {
+            if let Some(xdg) = var("XDG_DATA_HOME") {
+                return Some(PathBuf::from(xdg).join("After the Vows/music"));
+            }
+            var("HOME").map(|home| PathBuf::from(home).join(".local/share/After the Vows/music"))
+        }
     }
+}
+
+pub(super) fn default_music_dir() -> Option<PathBuf> {
+    resolve_music_dir(Platform::CURRENT, |key| std::env::var_os(key))
 }
 
 /// Load a `.wav` or `.pcm` file and convert it to normalized, seamlessly loopable
@@ -349,5 +394,92 @@ mod tests {
         fs::write(&bad_path, b"not a wav file")?;
         assert!(load_file(&bad_path).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn music_paths_resolve_per_platform_and_respect_override() {
+        fn lookup<'a>(
+            pairs: &'a [(&'a str, &'a str)],
+        ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        }
+
+        assert_eq!(
+            candidate_paths_from(
+                Some(std::ffi::OsString::from(r"D:\audio\custom.wav")),
+                resolve_music_dir(
+                    Platform::Windows,
+                    lookup(&[("LOCALAPPDATA", r"C:\Users\Alice\AppData\Local")]),
+                ),
+            ),
+            vec![PathBuf::from(r"D:\audio\custom.wav")]
+        );
+        assert_eq!(
+            candidate_paths_from(
+                Some(std::ffi::OsString::new()),
+                resolve_music_dir(Platform::Macos, lookup(&[("HOME", "/Users/alice")])),
+            ),
+            vec![
+                PathBuf::from(
+                    "/Users/alice/Library/Application Support/After the Vows GPUI/music/kick.wav",
+                ),
+                PathBuf::from(
+                    "/Users/alice/Library/Application Support/After the Vows GPUI/music/kick.pcm",
+                ),
+            ]
+        );
+        assert_eq!(
+            resolve_music_dir(
+                Platform::Other,
+                lookup(&[("XDG_DATA_HOME", "/srv/share"), ("HOME", "/home/alice")]),
+            ),
+            Some(PathBuf::from("/srv/share/After the Vows/music"))
+        );
+        assert_eq!(
+            resolve_music_dir(
+                Platform::Other,
+                lookup(&[("XDG_DATA_HOME", ""), ("HOME", "/home/alice")]),
+            ),
+            Some(PathBuf::from(
+                "/home/alice/.local/share/After the Vows/music"
+            ))
+        );
+        assert_eq!(
+            candidate_paths_from(
+                None,
+                resolve_music_dir(
+                    Platform::Windows,
+                    lookup(&[("LOCALAPPDATA", r"C:\Users\Alice\AppData\Local")]),
+                ),
+            ),
+            vec![
+                PathBuf::from(r"C:\Users\Alice\AppData\Local")
+                    .join("After the Vows GPUI")
+                    .join("music")
+                    .join("kick.wav"),
+                PathBuf::from(r"C:\Users\Alice\AppData\Local")
+                    .join("After the Vows GPUI")
+                    .join("music")
+                    .join("kick.pcm"),
+            ]
+        );
+        assert_eq!(
+            resolve_music_dir(
+                Platform::Windows,
+                lookup(&[("LOCALAPPDATA", ""), ("USERPROFILE", r"C:\Users\Alice")]),
+            ),
+            Some(
+                PathBuf::from(r"C:\Users\Alice")
+                    .join("AppData")
+                    .join("Local")
+                    .join("After the Vows GPUI")
+                    .join("music")
+            )
+        );
     }
 }
