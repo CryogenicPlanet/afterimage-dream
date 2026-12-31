@@ -39,6 +39,7 @@ pub(crate) struct Reaction {
     pub(crate) pitch: f32,
     /// How far the danger itself reaches, in metres. Zero for a mere noise.
     threat: f32,
+    dragon: bool,
     /// When the knees go. A partner reaches the body first.
     pub(crate) kneel: f32,
     /// Well clear of it: who is next to them and where to take their arm, and
@@ -286,6 +287,7 @@ impl Game {
             decided: false,
             fleeing: false,
             threat,
+            dragon: true,
             level: (1.15 - 0.2 * p.pos.distance(at.xz()) / threat).clamp(0.45, 1.),
             hold: 3.4 + 2.2 * hash(key + 83),
             route_epoch: p.epoch,
@@ -354,6 +356,9 @@ impl Game {
                 r.fleeing = false;
                 r.loud = false;
                 r.threat = threat;
+                r.dragon = false;
+                r.friend = None;
+                r.point = 0.;
                 r.level = strength;
                 r.route_epoch = p.epoch;
             } else if pending {
@@ -459,7 +464,7 @@ impl Game {
         let pos = self.people[i].pos;
         let at = r.at.xz();
         let report = r.report.xz();
-        let mut away = (pos - at).normalize_or_zero();
+        let mut away = (pos - at).normalize_or(-heading(self.people[i].yaw));
         if r.loud {
             away = (away + (pos - report).normalize_or_zero() * 0.56).normalize_or_zero();
         }
@@ -515,7 +520,7 @@ impl Game {
         }
         let key = self.dream.seed as usize + i * 173;
         let until = r.start + r.hold;
-        let away = (from - at).normalize_or_zero();
+        let away = (from - at).normalize_or(-heading(self.people[i].yaw));
         if distance < 2. * r.threat {
             let stride = 1.2 + 1.3 * hash(key + 21);
             let Some(goal) = self.landing_where(i, from + away * stride, 0.8, |q| {
@@ -590,7 +595,7 @@ impl Game {
         let at = r.at.xz();
         let pos = self.people[i].pos;
         let distance = pos.distance(at);
-        let away = (pos - at).normalize_or_zero();
+        let away = (pos - at).normalize_or(-heading(self.people[i].yaw));
         let key = self.dream.seed as usize + i * 173;
         let stride = if r.partner {
             // A half-step before the knees buckle keeps the train grounded.
@@ -659,6 +664,39 @@ impl Game {
             if r.fleeing && (redirected || self.occupied(i) || self.people[i].route.is_empty()) {
                 r.fleeing = false;
             }
+            if r.dragon
+                && !self
+                    .mood
+                    .props
+                    .iter()
+                    .any(|p| p.asset == "dragon" && p.at().distance_squared(r.at.xz()) < 1.)
+            {
+                let end = r.start + r.hold;
+                r.dragon = false;
+                r.threat = 0.;
+                r.loud = false;
+                r.fleeing = false;
+                r.friend = None;
+                let p = &mut self.people[i];
+                if let Some((_, until)) = p.notice.shock
+                    && (until - end).abs() < 0.001
+                {
+                    p.notice.shock = None;
+                }
+                if p.epoch == r.route_epoch
+                    && matches!(
+                        p.activity.as_str(),
+                        "Running for cover" | "Backing away" | "Holding on to a friend"
+                    )
+                {
+                    p.route.clear();
+                }
+                if age < 0. {
+                    p.reaction = None;
+                    continue;
+                }
+                r.hold = r.hold.min(age - 0.26);
+            }
             // Pick up the flinch before the hands drop. Only the striking
             // arm leaves guard. The hit and route still belong to pursue().
             if r.guard > 0. || ready && (swinging || age >= PURSUIT_FLINCH) {
@@ -704,7 +742,9 @@ impl Game {
             if let Some((j, arm)) = &mut r.friend {
                 let (me, them) = (&self.people[i], &self.people[*j]);
                 let apart = me.pos - them.pos;
-                if self.alive(*j) && apart.length() < 0.95 {
+                if !self.alive(*j) {
+                    r.friend = None;
+                } else if apart.length() < 0.95 {
                     show = r.decided && !r.fleeing && age < r.hold.min(4.6);
                     *arm = xz(them.pos + apart.normalize_or_zero() * 0.2, them.floor + 1.2);
                 }

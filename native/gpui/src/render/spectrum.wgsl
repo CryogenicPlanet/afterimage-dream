@@ -63,14 +63,15 @@ fn vertical(@builtin(local_invocation_index) j:u32,@builtin(workgroup_id) id:vec
     row[j]=scratch[base];
     row[j+128u]=scratch[base+32768u];
     inverse(j);
-    textureStore(surface,vec2u(id.x,j),id.y,row[j]);
-    textureStore(surface,vec2u(id.x,j+128u),id.y,row[j+128u]);
+    textureStore(surface,vec2i(i32(id.x),i32(j)),i32(id.y),row[j]);
+    textureStore(surface,vec2i(i32(id.x),i32(j+128u)),i32(id.y),row[j+128u]);
 }
 @compute @workgroup_size(8,8)
 fn downsample(@builtin(global_invocation_id) id:vec3u) {
     if any(id.xy>=textureDimensions(surface)){ return; }
-    let p=id.xy*2u;
-    let s=textureLoad(finer,p,id.z,0)+textureLoad(finer,p+vec2u(1,0),id.z,0)
-        +textureLoad(finer,p+vec2u(0,1),id.z,0)+textureLoad(finer,p+vec2u(1,1),id.z,0);
-    textureStore(surface,id.xy,id.z,s*.25);
+    let p=vec2i(id.xy)*2;
+    let layer=i32(id.z);
+    let s=textureLoad(finer,p,layer,0)+textureLoad(finer,p+vec2i(1,0),layer,0)
+        +textureLoad(finer,p+vec2i(0,1),layer,0)+textureLoad(finer,p+vec2i(1,1),layer,0);
+    textureStore(surface,vec2i(id.xy),layer,s*.25);
 }

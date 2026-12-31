@@ -446,6 +446,7 @@ impl Game {
     }
     pub(crate) fn staged_hotel(&self, w: &Mood) -> Hotel {
         let mut h = self.hotel.restage(&self.dream, w, &self.set);
+        self.reapply_party_chairs(&mut h);
         h.resume_chairs(self.step_no, &w.props);
         h.resume_service(self.step_no);
         for d in &mut h.dragons {
@@ -555,6 +556,9 @@ impl Game {
         );
         for (i, a) in self.people.iter().enumerate() {
             if !self.set.present[i] {
+                continue;
+            }
+            if self.party.seated_clear_in(i, &h, &self.nav, nav, a.pos) {
                 continue;
             }
             let guest_floor = a.floor.max(nav.step_floor(a.pos, foot));

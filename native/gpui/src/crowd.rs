@@ -114,6 +114,10 @@ impl Intent {
         self.face = Some(point);
         self.gesture = Gesture::Watch;
     }
+    pub(crate) fn watch_social(&mut self, point: Vec2) {
+        self.face = Some(point);
+        self.gesture = Gesture::Idle;
+    }
     pub(crate) fn crossed(&mut self, link: crate::portal::Link) {
         self.velocity = link.vector(self.velocity);
         self.detour = 0;
@@ -392,6 +396,9 @@ impl Game {
     }
 
     pub fn round(&mut self, id: usize) {
+        if self.party_next_destination(id) {
+            return;
+        }
         let storm = self.storm();
         let dry = |p| storm.is_none_or(|deck| !exposed(deck, p, 0.35));
         let job = JOBS.get(id).copied().unwrap_or("Guest");
@@ -935,8 +942,10 @@ impl Game {
     /// A walk that ends early still takes a step to stop.
     pub(crate) fn coast(&mut self, i: usize) {
         let a = &self.people[i];
-        if a.speed == 0. {
-            self.people[i].accelerate(0.);
+        if a.speed == 0. || a.floor > 0. || a.intent.velocity.length_squared() < 1e-6 {
+            let a = &mut self.people[i];
+            a.intent.velocity = Vec2::ZERO;
+            a.accelerate(0.);
             return;
         }
         let gain = if a.hunter.is_some() || self.mood.fire {
@@ -946,10 +955,13 @@ impl Game {
         };
         let speed = (a.speed - gain * DT).max(0.);
         let at = a.pos;
-        let q = at + a.intent.velocity.normalize_or_zero() * (speed * DT);
+        let dir = a.intent.velocity.normalize();
+        let q = at + dir * (speed * DT);
         let apart = |p: Vec2, r: f32| q.distance(p) >= r.min(at.distance(p));
         let clear = self.nav.clear(q)
             && self.nav.step_floor(q, crate::navigation::FOOT_RADIUS) == 0.
+            && self.doorway_clear(q, 0.)
+            && !self.fleet.blocked(q, 0.)
             && apart(self.camera.p, self.personal_space(i))
             && self
                 .people
@@ -959,8 +971,10 @@ impl Game {
         let a = &mut self.people[i];
         if clear {
             a.pos = q;
+            a.intent.velocity = dir * speed;
             a.accelerate(speed);
         } else {
+            a.intent.velocity = Vec2::ZERO;
             a.accelerate(0.);
         }
     }
@@ -1049,6 +1063,8 @@ impl Game {
                     || b.hunter.is_some()
                     || self.unrest.looks(j, now)
                     || !b.route.is_empty()
+                    || b.seated > 0.
+                    || self.party.is_waiter(j)
                     || self.at_chat(j)
                     || self.director.owns(j)
                     || self.director.waiting_in_dark(j, now)

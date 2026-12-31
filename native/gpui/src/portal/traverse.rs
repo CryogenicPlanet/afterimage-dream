@@ -139,6 +139,7 @@ impl Game {
         before: Vec2,
         carry: Vec2,
         goal: Option<Vec2>,
+        facing: &mut f32,
     ) -> (Vec2, Vec2) {
         let pairs = &self.mood.environment.portals;
         let a = &self.people[i];
@@ -163,6 +164,8 @@ impl Game {
         a.floor = floor;
         a.fall = fall;
         a.yaw += link.yaw;
+        *facing += link.yaw;
+        a.pivot = Default::default();
         a.look_at = link.map.transform_point3(a.look_at);
         a.intent.crossed(link);
         if self.nav.planned_portal(&a.route) == Some(link.entry.p) {

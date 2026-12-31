@@ -298,27 +298,37 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
                     lp = rot_y(lp, vec3f(0., 1.40, 0.16), 0.24 * look);
                 }
             } else if act == 3u {
-                // Seated on a cafe chair beside a marble table.
-                let talk = sin(t * 1.35 + c2.z);
+                // Seated on a cafe chair beside a marble table with smooth continuous knee bend.
+                let talk = sin(t * 1.25 + c2.z);
+                let lean_var = 0.14 + 0.12 * sin(seed * 19.3) + 0.03 * talk;
                 if part == 2u || part == 3u {
                     let hx = select(0.092, -0.092, part == 2u);
-                    if w <= 0.50 {
-                        lp = rot_x(lp, vec3f(hx, 0.86, 0.), -1.32);
-                        ln = rot_x_n(ln, -1.32);
-                    } else {
-                        // Lower leg hangs down vertically from forward knee.
-                        let knee_pos = rot_x(vec3f(hx, 0.45, 0.), vec3f(hx, 0.86, 0.), -1.32);
-                        lp = knee_pos + vec3f(0., lp.y - 0.45, lp.z);
-                    }
+                    let t_thigh = saturate(w / 0.50);
+                    let t_shin = saturate((w - 0.50) / 0.50);
+                    let thigh_len = 0.40;
+                    let shin_len = 0.44;
+                    let knee = vec3f(hx, 0.84 - thigh_len * 0.12, thigh_len);
+                    let ankle = vec3f(hx, 0.84 - thigh_len * 0.12 - shin_len, thigh_len + 0.04);
+                    let center = select(
+                        mix(vec3f(hx, 0.84, 0.), knee, t_thigh),
+                        mix(knee, ankle, t_shin),
+                        w > 0.50,
+                    );
+                    let rad = vec3f(lp.x - hx, 0., lp.z);
+                    lp = center + vec3f(rad.x, 0., rad.z * select(0.55, 1.0, w > 0.50));
                 } else if part == 4u {
-                    lp.z += 0.22 * w;
-                    lp.y = mix(lp.y, 0.48, w * 0.65);
+                    lp.z += 0.28 * w;
+                    lp.y = mix(lp.y, 0.58, w * 0.55);
+                } else if part == 0u || part == 1u {
+                    lp = rot_x(lp, vec3f(0., 0.84, 0.), lean_var);
+                    ln = rot_x_n(ln, lean_var);
+                    if part == 1u {
+                        lp = rot_y(lp, vec3f(0., 1.44, 0.08), 0.16 * talk);
+                    }
                 } else if part == 5u || part == 6u {
-                    let arm_a = -0.58 - 0.08 * select(talk, -talk, part == 5u);
-                    lp = rot_x(lp, vec3f(select(0.208, -0.208, part == 5u), 1.36, 0.), arm_a);
+                    let arm_a = -0.68 - 0.10 * select(talk, -talk, part == 5u);
+                    lp = rot_x(lp, vec3f(select(0.208, -0.208, part == 5u), 1.34, 0.), arm_a);
                     ln = rot_x_n(ln, arm_a);
-                } else if part == 1u {
-                    lp = rot_y(lp, vec3f(0., 1.44, 0.), 0.12 * talk);
                 }
                 lp.y = max(0.0, lp.y - 0.36);
             }
@@ -385,10 +395,10 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             if part == 0u {
                 out_color = tint.rgb;
             } else if part == 2u {
-                emissive = 3.8;
-                out_color = mix(inst_params.rgb, vec3f(1.0, 0.78, 0.44), 0.45);
+                emissive = 2.05;
+                out_color = mix(inst_params.rgb, vec3f(1.0, 0.72, 0.36), 0.50);
             } else if part == 3u {
-                emissive = 12.0;
+                emissive = 11.5;
                 out_color = mix(inst_params.rgb, vec3f(1.0, 0.82, 0.48), 0.35);
             } else if part == 4u {
                 emissive = 7.5;
@@ -414,14 +424,14 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             } else if part == 2u {
                 // Keep locomotive mostly dark except forward cab windows; coaches warmly lit.
                 let pane_seed = grain(vec2f(v_params.w * 11. + c2.y * 7.3, seed * 43.));
-                let lit_pane = select(select(0.45, 1.0, pane_seed > 0.16), select(0.0, 0.85, v_params.w > 0.72), variant == 1u);
-                emissive = 4.2 * lit_pane;
-                out_color = mix(inst_params.rgb, vec3f(1.0, 0.82, 0.48), 0.35);
+                let lit_pane = select(select(0.55, 1.0, pane_seed > 0.14), select(0.0, 0.90, v_params.w > 0.72), variant == 1u);
+                emissive = 8.8 * lit_pane;
+                out_color = mix(inst_params.rgb, vec3f(1.0, 0.80, 0.42), 0.42);
             } else if part == 3u {
-                emissive = 22.0;
+                emissive = 26.0;
                 out_color = vec3f(1.0, 0.90, 0.68);
             } else if part == 4u {
-                emissive = 11.0;
+                emissive = 14.0;
                 out_color = vec3f(1.0, 0.12, 0.08);
             }
             lp *= scale;
@@ -467,30 +477,32 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
     if v.satin > 0.01 {
         var glow = base * v.satin * mix(1.0, 0.25, f.air.x);
         if kind == TL_BOAT && part == 2u {
-            // Subtle warm cabin glow with dark interior depth gradient.
-            glow *= 0.72 + 0.55 * smoothstep(0.1, 0.85, v.uv.y);
+            glow *= 0.78 + 0.52 * smoothstep(0.1, 0.85, v.uv.y);
+        }
+        if kind == TL_TRAIN {
+            let delta = v.p - f.eye_time.xyz;
+            return floor_pack(v, vec4f(valley_air(v, glow, delta, length(delta)), 1.));
         }
         return floor_pack(v, vec4f(outdoor_air(v, glow), 1.));
     }
 
     let field = lantern_field(v);
     let vis = sunlit(v.p, n);
-    let direct = town_light(field * 1.35, n, up, vis, 0.92);
+    let direct = town_light(field * select(1.45, 2.25, kind == TL_PERSON), n, up, vis, 0.92);
     var lit = base * direct;
 
     // Crisp rim light from passing gas street lamps + cool wet sky Fresnel.
     let ndv = saturate(abs(dot(n, eye)));
-    let fresnel = pow(1. - ndv, 4.0);
+    let fresnel = pow(1. - ndv, 3.6);
     let r = reflect(-eye, n);
     let sky_r = roof_sky(r, up);
 
     if kind == TL_PERSON {
-        // Dark wool coat texture micro-variation + warm lamp edge rim so people pop
-        // cinematically against bright shopfronts and wet stone like GTA VI night frames.
-        let cloth_tex = 0.86 + 0.28 * fibres(v.local.xy * 18. + v.intrinsic.xz * 2.0);
+        // Tailored wool weave variation + warm directional street-lamp rim and cool moon sheen.
+        let cloth_tex = 0.84 + 0.32 * fibres(v.local.xy * 18. + v.intrinsic.xz * 2.0);
         lit *= cloth_tex;
-        let lamp_rim = gas_hue() * length(field) * fresnel * 3.8 * night;
-        let sky_rim = sky_r * fresnel * select(0.14, 0.55, part == 7u); // wet umbrella sheen
+        let lamp_rim = gas_hue() * (0.06 + length(field) * 4.4) * fresnel * night;
+        let sky_rim = sky_r * fresnel * select(0.22, 0.68, part == 7u);
         lit += lamp_rim + sky_rim;
     } else if kind == TL_CAR {
         let is_glass = part == 7u;
@@ -565,19 +577,22 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let cycle = floor(t / max(1.0, life) + phase);
         let jitter = vec2f(grain(vec2f(seed * 73., cycle)), grain(vec2f(cycle, seed * 41.))) - 0.5;
         // Buoyancy rises briskly out of the pot, then bends cleanly downwind with curl.
-        let dy = rise * (1. - pow(1. - age, 1.65));
-        let drift = (wind + jitter * 0.14) * life * pow(age, 1.38);
+        let dy = rise * (1. - pow(max(1. - age, 0.), 1.65));
+        let drift = (wind + jitter * 0.14) * life * pow(max(age, 0.), 1.38);
         let curl = vec2f(
             sin(age * 4.8 + seed * 23. + t * 0.38),
             cos(age * 4.2 + seed * 17. - t * 0.31),
         ) * (0.38 * age);
         let center_intr = pot + vec3f(drift.x + curl.x, dy, drift.y + curl.y);
         let center = bendPoint(center_intr);
-        let radius = mix(r0, r1, pow(age, 0.72));
+        if distance(f.eye_time.xyz, center) > 215. { return dead; }
+        let radius = mix(r0, r1, pow(max(age, 0.), 0.70));
         let right = normalize(f.inv[0].xyz);
         let up = normalize(f.inv[1].xyz);
         let q = uv * 2. - 1.;
-        let world = center + (right * q.x + up * q.y) * radius;
+        // Stretch slightly along the rising plume axis so adjacent puffs merge seamlessly.
+        let stretch = vec2f(1.0 + 0.28 * age, 1.32);
+        let world = center + (right * q.x * stretch.x + up * q.y * stretch.y) * radius;
         let clip = f.vp * vec4f(world, 1.);
         return Varying(
             clip,
@@ -605,7 +620,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let offset_s = (boat_hl * 0.65 - v_aft * wake_len) * dir_sign;
         let pose = town_sample_path(c0, c1, c3, -1., offset_s);
         if pose.fade < 0.01 { return dead; }
-        let spread = mix(1.05, wake_hw, pow(v_aft, 0.78));
+        let spread = mix(1.05, wake_hw, pow(max(v_aft, 0.), 0.78));
         let x_m = pos.x * spread; // pos.x in [-1..1]
         var intr = vec3f(pose.pos.x, sea, pose.pos.z) + pose.right * x_m;
         intr.y += riverSwell(intr.xz).z * 0.9 + 0.025;
@@ -633,6 +648,8 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         let hl = c2.y;
         let intr = pose.pos + pose.right * (pos.x * hw) + pose.fwd * (pos.z * hl) + vec3f(0., 0.022, 0.);
         let world = bendPoint(intr);
+        // Contact shadows are sub-pixel beyond 120 m; skip fragment work.
+        if distance(f.eye_time.xyz, world) > 120. { return dead; }
         var clip = f.vp * vec4f(world, 1.);
         clip.z -= 0.0000005 * clip.w;
         return Varying(
@@ -698,7 +715,8 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
     let l = to_bulb * inverseSqrt(d2);
     let nl = saturate(dot(n, l));
     if nl <= 0. { return 0.; }
-    let h = normalize(eye + l);
+    let hv = eye + l;
+    let h = hv * inverseSqrt(max(1e-8, dot(hv, hv)));
     let nh = saturate(dot(n, h));
     let a = rough + 0.045 * inverseSqrt(d2);
     let a2 = a * a;
@@ -715,9 +733,9 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
     if fx == FX_SHADOW {
         let r2 = dot(v.local.xy, v.local.xy);
         if r2 >= 1.0 { discard; }
-        let soft = pow(1. - smoothstep(0.08, 1.0, r2), 1.45);
-        let alpha = soft * v.tint.a * (1. - 0.35 * f.air.x);
-        return vec4f(vec3f(0.004, 0.004, 0.007), alpha);
+        let soft = pow(max(1. - smoothstep(0.06, 1.0, r2), 0.), 1.35);
+        let alpha = soft * v.tint.a * 1.15 * (1. - 0.35 * f.air.x);
+        return vec4f(vec3f(0.004, 0.004, 0.007), saturate(alpha));
     }
 
     if fx == FX_SMOKE {
@@ -734,7 +752,7 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let n3 = fibres(p * 5.2 + n2 * 1.8);
         let wisp = n1 * 0.50 + n2 * 0.32 + n3 * 0.18;
         let mask = (1. - smoothstep(0.18, 0.98, r + 0.36 * (0.5 - wisp))) * smoothstep(0.24, 0.78, wisp + 0.18 * (1. - r));
-        let env = smoothstep(0.0, 0.10, age) * pow(1. - age, 1.18);
+        let env = smoothstep(0.0, 0.10, age) * pow(max(1. - age, 0.), 1.18);
         let alpha = mask * env * v.tint.a;
         if alpha < 0.003 { discard; }
         let night = 1. - 0.88 * f.air.x;
@@ -756,34 +774,39 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let seed = v.params.w;
         let wake_len = v.params.y;
         let dist_aft = v_aft * wake_len;
-        // Kelvin V-wake arms (half-angle ~19.5 deg -> tan ≈ 0.35).
-        let arm_x = 0.55 + dist_aft * 0.25;
+        // Delicate Kelvin V-wake arms for a slow canal launch (narrow crisp crests, dark water inside).
+        let arm_x = 0.44 + dist_aft * 0.165;
         let d_arm = abs(abs(x_m) - arm_x);
-        let p_noise = v.intrinsic.xz * 1.65 - vec2f(t * 0.55, t * 0.22);
+        let p_noise = v.intrinsic.xz * 2.4 - vec2f(t * 0.55, t * 0.22);
         let n1 = fibres(p_noise + seed * 17.);
-        let n2 = fibres(p_noise * 3.1 + n1 * 1.8);
-        let n3 = fibres(p_noise * 7.4 - n2 * 1.5);
-        let froth_tex = smoothstep(0.28, 0.78, 0.45 * n1 + 0.35 * n2 + 0.20 * n3);
-        let arm_w = 0.28 + dist_aft * 0.065;
-        let v_arm = exp(-pow(d_arm / arm_w, 2.0)) * smoothstep(0.02, 0.14, v_aft) * (1. - smoothstep(0.65, 1.0, v_aft));
-        // Secondary ripple chevrons inside the V.
-        let ripple = (0.5 + 0.5 * sin(d_arm * 9.5 - dist_aft * 1.8 + n1 * 3.0)) * step(abs(x_m), arm_x + 0.35);
-        // Stern propeller boil centered behind transom.
-        let stern_d = max(0., dist_aft - boat_hl * 1.15);
-        let boil = exp(-pow(x_m / (0.48 + stern_d * 0.09), 2.0))
-            * smoothstep(boat_hl * 0.85, boat_hl * 1.35, dist_aft)
-            * exp(-stern_d * 0.14);
-        let foam = saturate((v_arm * (0.45 + 0.75 * froth_tex) + boil * (0.55 + 0.65 * froth_tex) + v_arm * ripple * 0.22)) * v.tint.a;
+        let n2 = fibres(p_noise * 3.6 + n1 * 1.7);
+        let n3 = fibres(p_noise * 8.5 - n2 * 1.4);
+        let froth_tex = smoothstep(0.36, 0.84, 0.42 * n1 + 0.36 * n2 + 0.22 * n3);
+        let arm_w = 0.075 + dist_aft * 0.022;
+        let arm_q = d_arm / arm_w;
+        let v_arm = exp(-(arm_q * arm_q)) * smoothstep(0.03, 0.14, v_aft) * (1. - smoothstep(0.58, 1.0, v_aft));
+        // Fine feathered ripples trailing slightly inside the V-arms.
+        let rip_s = 0.5 + 0.5 * sin(d_arm * 16.0 - dist_aft * 2.4 + n1 * 2.6);
+        let ripple = (rip_s * rip_s)
+            * exp(-d_arm * 2.2) * step(abs(x_m), arm_x + 0.15) * (1. - smoothstep(0.45, 0.92, v_aft));
+        // Narrow stern prop froth immediately behind the transom.
+        let stern_d = max(0., dist_aft - boat_hl * 1.05);
+        let boil_q = x_m / (0.20 + stern_d * 0.042);
+        let boil = exp(-(boil_q * boil_q))
+            * smoothstep(boat_hl * 0.88, boat_hl * 1.25, dist_aft)
+            * exp(-stern_d * 0.28);
+        let foam = saturate((v_arm * (0.42 + 0.68 * froth_tex) + boil * (0.40 + 0.58 * froth_tex) + ripple * 0.20 * froth_tex)) * v.tint.a;
 
-        // Warm boat lantern & cabin glow dancing on the rippled wake immediately around & behind the boat!
+        // Warm boat lantern & cabin glow dancing along the rippled wake behind the stern.
         let night = 1. - 0.90 * f.air.x;
-        let glow_env = exp(-pow(x_m / 1.85, 2.0)) * exp(-dist_aft * 0.22) * night;
-        let shimmer = 0.55 + 0.85 * pow(n2 * 0.6 + n3 * 0.4, 2.0);
+        let glow_q = x_m / 0.92;
+        let glow_env = exp(-(glow_q * glow_q)) * exp(-dist_aft * 0.30) * night;
+        let shimmer = 0.40 + 1.10 * pow(max(0., n2 * 0.6 + n3 * 0.4), 2.6);
         let warm_glow = v.tint.rgb * glow_env * shimmer * 1.15;
 
-        let foam_col = mix(vec3f(0.24, 0.32, 0.42), vec3f(0.68, 0.76, 0.84), f.air.x) * (0.55 + 0.75 * froth_tex)
-            + v.tint.rgb * 0.42 * glow_env;
-        let alpha = saturate(foam * 0.68 + glow_env * shimmer * 0.32);
+        let foam_col = mix(vec3f(0.18, 0.26, 0.36), vec3f(0.68, 0.76, 0.84), f.air.x) * (0.50 + 0.72 * froth_tex)
+            + v.tint.rgb * 0.48 * glow_env;
+        let alpha = saturate(foam * 0.38 + glow_env * shimmer * 0.22);
         if alpha < 0.005 { discard; }
         let out_rgb = foam_col * foam + warm_glow;
         return vec4f(outdoor_air(v, out_rgb / max(0.08, alpha)), alpha);
@@ -800,7 +823,8 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
 
         let up = normalize(bendDirection(vec3f(0., 1., 0.), v.intrinsic));
         let fwd = normalize(v.n);
-        let right = normalize(cross(up, fwd));
+        let cr_r = cross(up, fwd);
+        let right = cr_r * inverseSqrt(max(1e-8, dot(cr_r, cr_r)));
         let eye = normalize(f.eye_time.xyz - v.p);
 
         let wet = road_wetness(v.intrinsic.xz);
@@ -814,57 +838,60 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let bulb_y = select(0.64, 0.72, is_bike);
         var light = vec3f(0.);
 
-        // 1. Twin warm headlamps (+Z ahead of nose): diffuse cobble beam pool + wet specular streaks!
+        // 1. Twin warm headlamps (+Z ahead of nose): additive cobble beam pool + wet specular streaks!
         let ahead = z_m - hl;
-        if ahead > -0.35 {
-            let spread = select(0.42 + 0.27 * max(0., ahead), 0.26 + 0.20 * max(0., ahead), is_bike);
-            let cone_l = exp(-pow((x_m + bulb_x) / spread, 2.0));
-            let cone_r = exp(-pow((x_m - bulb_x) / spread, 2.0));
+        if ahead > -0.25 {
+            let spread = select(0.36 + 0.24 * max(0., ahead), 0.22 + 0.18 * max(0., ahead), is_bike);
+            let cl_q = (x_m + bulb_x) / spread;
+            let cr_q = (x_m - bulb_x) / spread;
+            let cone_l = exp(-(cl_q * cl_q));
+            let cone_r = exp(-(cr_q * cr_q));
             let beam = select(0.55 * (cone_l + cone_r), cone_l, is_bike)
-                * smoothstep(-0.25, 0.55, ahead)
-                * exp(-max(0., ahead) * select(0.18, 0.34, is_bike));
-            let diff = beam * cobble * mix(0.85, 0.45, puddle) * select(0.85, 0.52, is_bike);
+                * smoothstep(-0.15, 0.55, ahead)
+                * exp(-max(0., ahead) * select(0.20, 0.36, is_bike));
+            let diff = beam * cobble * mix(0.52, 0.24, puddle) * select(0.62, 0.38, is_bike);
 
             // Real view-dependent glossy streaks on wet cobbles & puddles from each headlamp bulb.
             let to_l = right * (-bulb_x - x_m) + fwd * (hl - z_m) + up * bulb_y;
             let to_r = right * (bulb_x - x_m) + fwd * (hl - z_m) + up * bulb_y;
             let spec = select(
                 wet_streak(eye, n_wet, to_l, rough) + wet_streak(eye, n_wet, to_r, rough),
-                wet_streak(eye, n_wet, to_l, rough) * 0.65,
+                wet_streak(eye, n_wet, to_l, rough) * 0.60,
                 is_bike,
-            ) * film * smoothstep(-0.25, 0.35, ahead) * select(1.15, 0.75, is_bike);
-            light += vec3f(1.0, 0.76, 0.40) * (diff + spec);
+            ) * film * smoothstep(-0.15, 0.35, ahead) * select(0.85, 0.55, is_bike);
+            light += vec3f(1.0, 0.78, 0.42) * (diff + spec);
         }
 
-        // 2. Twin ruby-crimson taillights (-Z behind rear): rich red wet reflection streaks & road wash!
+        // 2. Twin ruby-crimson taillights (-Z behind rear): additive wet-cobble red streaks, never a flat rug!
         let behind = -hl - z_m;
-        if behind > -0.35 {
-            let spread_r = select(0.36 + 0.22 * max(0., behind), 0.22 + 0.16 * max(0., behind), is_bike);
-            let tail_l = exp(-pow((x_m + bulb_x) / spread_r, 2.0));
-            let tail_r = exp(-pow((x_m - bulb_x) / spread_r, 2.0));
-            let wash = select(0.55 * (tail_l + tail_r), tail_l, is_bike)
-                * smoothstep(-0.25, 0.35, behind)
-                * exp(-max(0., behind) * select(0.28, 0.48, is_bike))
-                * cobble * select(0.55, 0.30, is_bike);
+        if behind > -0.25 {
+            let spread_r = select(0.26 + 0.16 * max(0., behind), 0.18 + 0.12 * max(0., behind), is_bike);
+            let tl_q = (x_m + bulb_x) / spread_r;
+            let tr_q = (x_m - bulb_x) / spread_r;
+            let tail_l = exp(-(tl_q * tl_q));
+            let tail_r = exp(-(tr_q * tr_q));
+            let wash = select(0.50 * (tail_l + tail_r), tail_l, is_bike)
+                * smoothstep(-0.15, 0.30, behind)
+                * exp(-max(0., behind) * select(0.45, 0.65, is_bike))
+                * cobble * select(0.20, 0.12, is_bike);
 
             let to_tl = right * (-bulb_x - x_m) + fwd * (-hl - z_m) + up * bulb_y;
             let to_tr = right * (bulb_x - x_m) + fwd * (-hl - z_m) + up * bulb_y;
             let red_spec = select(
                 wet_streak(eye, n_wet, to_tl, rough) + wet_streak(eye, n_wet, to_tr, rough),
-                wet_streak(eye, n_wet, to_tl, rough) * 0.5,
+                wet_streak(eye, n_wet, to_tl, rough) * 0.45,
                 is_bike,
-            ) * film * smoothstep(-0.25, 0.30, behind) * select(1.35, 0.65, is_bike);
+            ) * film * (0.35 + 0.65 * cobble) * smoothstep(-0.15, 0.25, behind) * select(0.95, 0.48, is_bike);
             light += vec3f(1.0, 0.08, 0.05) * (wash + red_spec);
         }
 
-        // Soft boundary fade at the quad edges so no rectangle ever shows.
-        let edge_x = 1. - smoothstep(0.72, 1.0, abs(v.uv.x * 2. - 1.));
-        let edge_y = smoothstep(0.0, 0.10, v.uv.y) * (1. - smoothstep(0.88, 1.0, v.uv.y));
-        light *= night * v.tint.a * edge_x * edge_y;
-        let lum = max(light.r, max(light.g, light.b));
-        if lum < 0.004 { discard; }
-        let alpha = saturate(lum * 0.92);
-        return vec4f(outdoor_air(v, light / max(0.08, alpha)), alpha);
+        // Soft boundary fade & pure atmospheric transmittance (never add fog in additive pass).
+        let edge_x = 1. - smoothstep(0.68, 1.0, abs(v.uv.x * 2. - 1.));
+        let edge_y = smoothstep(0.0, 0.12, v.uv.y) * (1. - smoothstep(0.86, 1.0, v.uv.y));
+        let air_t = exp(-0.004 * max(0., distance(f.eye_time.xyz, v.p) - 14.) * (0.3 + f.air.y));
+        light *= night * v.tint.a * 1.45 * edge_x * edge_y * air_t;
+        if max(light.r, max(light.g, light.b)) < 0.003 { discard; }
+        return vec4f(light, 1.0);
     }
 
     discard;
@@ -882,28 +909,29 @@ fn town_window_walker(
     lo_y: f32,
     id: vec2f,
     aa: f32,
-    fine: f32,
+    pixel: f32,
     front: bool,
 ) -> vec3f {
-    if !front || fine <= 0.01 { return colour; }
+    let vis = 1. - smoothstep(0.06, 0.16, pixel);
+    if !front || vis <= 0.01 { return colour; }
     let luma = dot(mean, vec3f(0.3, 0.5, 0.2));
-    if luma < 0.05 { return colour; }
+    if luma < 0.04 { return colour; }
     let h0 = grain(id + vec2f(17.3, 53.1));
-    if h0 < 0.82 { return colour; }
+    if h0 < 0.64 { return colour; }
     let h1 = grain(id + vec2f(91.7, 11.4));
-    let period = 13.0 + 14.0 * h1;
+    let period = 11.0 + 13.0 * h1;
     let phase = fract(f.eye_time.w / period + h0 * 17.3);
-    // Cross the window during the active 38% of the cycle so several windows are mid-cross at once.
-    if phase > 0.38 { return colour; }
-    let u = phase / 0.38;
+    // Cross the window during the active 56% of the cycle so several windows are mid-cross at once.
+    if phase > 0.56 { return colour; }
+    let u = phase / 0.56;
     let dir = select(-1., 1., fract(h1 * 19.3) > 0.5);
-    let x_pos = dir * mix(-half_w * 1.45, half_w * 1.45, u);
-    let step_bob = abs(sin(u * 15.7)) * 0.036;
-    let m = q + slope * 0.54 - vec2f(x_pos, 0.);
+    let x_pos = dir * mix(-half_w * 1.38, half_w * 1.38, u);
+    let step_bob = abs(sin(u * 15.7)) * 0.038;
+    let m = q + slope * 0.52 - vec2f(x_pos, 0.);
     let base_y = lo_y - 0.22 + step_bob;
-    let head = length((m - vec2f(0., base_y + 1.38)) * vec2f(1.12, 1.0)) - 0.105;
-    let neck = boxed(m - vec2f(0., base_y + 1.21), vec2f(0.044, 0.095));
-    let torso = length(vec2f(m.x * 1.04, max(0., abs(m.y - base_y - 0.64) - 0.42))) - 0.205;
-    let sil = proud(min(head, min(neck, torso)), aa * 1.35) * fine;
-    return mix(colour, colour * 0.10 + mean * 0.04, sil);
+    let head = length((m - vec2f(0., base_y + 1.38)) * vec2f(1.12, 1.0)) - 0.115;
+    let neck = boxed(m - vec2f(0., base_y + 1.21), vec2f(0.050, 0.095));
+    let torso = length(vec2f(m.x * 1.02, max(0., abs(m.y - base_y - 0.64) - 0.42))) - 0.220;
+    let sil = proud(min(head, min(neck, torso)), aa * 1.4) * vis;
+    return mix(colour, colour * 0.05 + mean * 0.02, sil);
 }

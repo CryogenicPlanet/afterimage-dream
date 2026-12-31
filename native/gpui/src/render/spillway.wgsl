@@ -156,7 +156,7 @@ fn spillSheet(v:Spill,eye:vec3f,foam:vec3f,footprint:vec2f,key:f32)->vec4f {
     let source=pow(saturate(dot(f.moon.xyz,r)),156.)*key;
     let glint=smoothstep(.575,.82,.61*thread+.39*bubbles);
     let spark=dispersion(16.*rib+6.9*thread+3.1*u+r.y*2.2);
-    let lamp=pow(f.lamps.rgb,vec3f(2.2))*(1.-f.air.x);
+    let lamp=pow(max(f.lamps.rgb,vec3f(0.)),vec3f(2.2))*(1.-f.air.x);
     let hot=exp(-10.*max(0.,v.uv.y));
     let gleam=lamp*(.12+.69*hot)*(rim+.13+glint);
     // Under-lip light scattered through the entrained air. Its strongest
