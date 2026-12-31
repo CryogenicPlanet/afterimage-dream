@@ -113,6 +113,8 @@ pub(crate) fn nearest([a, b, c]: [Vec3; 3], p: Vec3) -> Vec3 {
 
 /// How far around a point the cloth is looked for, in metres.
 const REACH: f32 = 0.028;
+/// The joints of both legs, from the hips to the soles.
+const LEGS: std::ops::RangeInclusive<u8> = 27..=32;
 
 /// The triangles and open sides of the cloth within reach of a cell.
 #[derive(Default)]
@@ -222,6 +224,54 @@ pub fn tuck(v: &mut [SkinVertex], indices: &[u16], parts: &[Part]) {
         for (k, under) in laid {
             v[k as usize] = under;
         }
+        if p.kind == "dress" {
+            stow(v, &skin, own);
+        }
+    }
+}
+
+/// Inside a skirt the legs stop a hand above the hem. Hang that end on the
+/// cloth around it, or the thigh of a leg set forward comes through the front.
+fn stow(v: &mut [SkinVertex], skin: &BTreeSet<u16>, dress: &[u16]) {
+    let at = |k: u16| Vec3::from(v[k as usize].pos);
+    let low = |k: &u16| at(*k).y < 0.9;
+    let hem: Vec<Vec3> = (open_edges(v, dress).iter())
+        .map(|e| at(e.a))
+        .filter(|p| p.y < 0.7)
+        .collect();
+    let skirt: BTreeSet<u16> = dress.iter().copied().filter(low).collect();
+    let mut hung = vec![];
+    for &k in skin.iter().filter(|k| low(k)) {
+        let bare = v[k as usize];
+        let own = || bare.joints.into_iter().zip(bare.weights);
+        let leg: f32 = own().filter(|(j, _)| LEGS.contains(j)).map(|x| x.1).sum();
+        let p = at(k);
+        let below = hem.iter().min_by(|a, b| {
+            let far = |q: &Vec3| (q - p).with_y(0.).length_squared();
+            far(a).total_cmp(&far(b))
+        });
+        let hold = below.map_or(0., |q| smooth(0., 0.03, p.y - q.y));
+        if leg < 0.5 || hold == 0. {
+            continue;
+        }
+        let near = |k: &&u16| at(**k).distance_squared(p);
+        let Some(&over) = skirt.iter().min_by(|a, b| near(a).total_cmp(&near(b))) else {
+            continue;
+        };
+        let over = v[over as usize];
+        let cloth = over.joints.into_iter().zip(over.weights);
+        let (joints, weights) = blend(
+            (own().map(|(j, w)| (j, w * (1. - hold)))).chain(cloth.map(|(j, w)| (j, w * hold))),
+        );
+        let under = SkinVertex {
+            joints,
+            weights,
+            ..bare
+        };
+        hung.push((k, under));
+    }
+    for (k, under) in hung {
+        v[k as usize] = under;
     }
 }
 
@@ -608,6 +658,77 @@ mod tests {
             let bare = open.iter().filter(|e| e.a < sheet && e.b < sheet).count();
             assert_eq!(bare, 0, "{id}: sides without a hem");
         }
+    }
+
+    #[test]
+    fn no_leg_comes_through_the_skirt_of_a_standing_guest() {
+        let dir = Resources::locate().unwrap().wardrobe;
+        let cast = Wardrobe::load(&dir).unwrap();
+        let mut worst = (0, 0, 0.);
+        for body in [4, 6, 8, 10, 12, 14] {
+            let actor = &cast.actors()[body];
+            let (mut v, mut i) = actor.mesh(&dir).unwrap();
+            let mut parts = actor.parts.clone();
+            crate::wardrobe::satin::fit(&mut v, &mut i, &mut parts).unwrap();
+            curve(&mut v, &mut i, &mut parts);
+            tuck(&mut v, &i, &parts);
+            let at = |k: u16| Vec3::from(v[k as usize].pos);
+            let skirt: Vec<[u16; 3]> = (own(&i, &parts, |p| p.kind == "dress").as_chunks::<3>().0)
+                .iter()
+                .filter(|t| t.iter().any(|&k| at(k).y < 0.95))
+                .copied()
+                .collect();
+            // Whether there is cloth within some metres of a point that way.
+            let cloth = |place: &[Vec3], p: Vec3, out: Vec3, reach: f32| {
+                skirt.iter().any(|t| {
+                    let [a, b, c] = t.map(|k| place[k as usize]);
+                    let (ab, ac) = (b - a, c - a);
+                    let across = out.cross(ac);
+                    let turn = ab.dot(across);
+                    let (x, y) = ((p - a).dot(across), (p - a).cross(ab));
+                    let (x, y, far) = (x / turn, out.dot(y) / turn, ac.dot(y) / turn);
+                    x >= 0. && y >= 0. && x + y <= 1. && (0. ..reach).contains(&far)
+                })
+            };
+            let rest: Vec<Vec3> = v.iter().map(|v| v.pos.into()).collect();
+            let hem = (open_edges(&v, &own(&i, &parts, |p| p.kind == "dress")).iter())
+                .map(|e| at(e.a).y)
+                .filter(|y| *y < 0.7)
+                .fold(0., f32::max);
+            let leg: Vec<u16> = (own(&i, &parts, |p| p.kind == "skin").into_iter())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter(|&k| (hem + 0.03..0.9).contains(&at(k).y) && at(k).x.abs() < 0.25)
+                .filter(|&k| cloth(&rest, at(k), v[k as usize].normal.into(), 0.4))
+                .collect();
+            assert!(leg.len() > 40, "{body}: only {} under the skirt", leg.len());
+            let guests =
+                (body..crate::wardrobe::CAST).filter(|&id| crate::wardrobe::model_id(id) == body);
+            for id in guests {
+                for f in 0..12 {
+                    let time = f as f32 * 2.5;
+                    let motion = Motion {
+                        ease: 1.,
+                        ..Default::default()
+                    };
+                    let pose = cast.sample(id, &motion, time, Performance::default());
+                    let place: Vec<Vec3> = v.iter().map(|v| posed(v, &pose.bones)).collect();
+                    // Skin that has come through has the skirt close behind it.
+                    let bare = (leg.iter())
+                        .filter(|&&k| {
+                            let p = place[k as usize];
+                            let out = turned(&v[k as usize], &pose.bones).normalize();
+                            !cloth(&place, p, out, 0.4) && cloth(&place, p, -out, 0.06)
+                        })
+                        .count();
+                    if bare > worst.0 {
+                        worst = (bare, id, time);
+                    }
+                }
+            }
+        }
+        let (bare, id, time) = worst;
+        assert_eq!(bare, 0, "points of {id}'s legs show at {time} s");
     }
 
     #[test]
