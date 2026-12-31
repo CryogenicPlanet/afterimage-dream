@@ -351,10 +351,23 @@ fn diffuse(source:texture_2d<f32>,uv:vec2f,size:vec2f)->vec3f{
 fn circle_of_confusion(uv:vec2f,centre:vec3f,near:f32,reach:f32,count:u32)->vec3f {
     let size=vec2f(textureDimensions(surfaces));
     let lens=vec2f(camera.inv[2].w,camera.inv[3].w);
-    let last=size-1.;
-    let here=saturate(1.-near*(lens.x*textureLoad(surfaces,vec2i(clamp(uv*size,vec2f(0.),last)),0)+lens.y));
+    let last_i=vec2i(size)-1;
+    // Align depth reads with the TAA-settled HDR image so silhouettes do not
+    // breathe back and forth with the sub-pixel camera jitter.
+    let j_uv=camera.jitter.xy*vec2f(.5,-.5);
+    let at=(uv+j_uv)*size-.5;
+    let base=vec2i(floor(at));
+    let frac=at-vec2f(base);
+    let c00=1.-near*(lens.x*textureLoad(surfaces,clamp(base,vec2i(0),last_i),0)+lens.y);
+    let c10=1.-near*(lens.x*textureLoad(surfaces,clamp(base+vec2i(1,0),vec2i(0),last_i),0)+lens.y);
+    let c01=1.-near*(lens.x*textureLoad(surfaces,clamp(base+vec2i(0,1),vec2i(0),last_i),0)+lens.y);
+    let c11=1.-near*(lens.x*textureLoad(surfaces,clamp(base+vec2i(1,1),vec2i(0),last_i),0)+lens.y);
+    let here_bil=mix(mix(c00,c10,frac.x),mix(c01,c11,frac.x),frac.y);
+    let here_min=min(min(c00,c10),min(c01,c11));
+    // Never blur a pixel whose footprint touches sharp foreground geometry.
+    let here=saturate(min(here_bil,max(0.,here_min)*2.5));
     let radius=reach*here;
-    if radius*size.y<.8 {return centre;}
+    if radius*size.y<.6 {return centre;}
     let pupil=vec2f(size.y/size.x,1.)*radius;
     let start=noise(floor(uv*size))*6.283185;
     var sample=vec2f(cos(start),sin(start));
@@ -363,13 +376,18 @@ fn circle_of_confusion(uv:vec2f,centre:vec3f,near:f32,reach:f32,count:u32)->vec3
     for(var i=0u;i<count;i++){
         let out=sqrt((f32(i)+.5)/f32(count));
         let q=uv+pupil*sample*out;
-        let there=1.-near*(lens.x*textureLoad(surfaces,vec2i(clamp(q*size,vec2f(0.),last)),0)+lens.y);
-        // Only what is itself spread this wide reaches here.
-        let valid=smoothstep(.55*out,out,there/here)*step(.004,there);
+        let q_at=(q+j_uv)*size-.5;
+        let q0=vec2i(floor(q_at));
+        let t0=1.-near*(lens.x*textureLoad(surfaces,clamp(q0,vec2i(0),last_i),0)+lens.y);
+        let t1=1.-near*(lens.x*textureLoad(surfaces,clamp(q0+vec2i(1,1),vec2i(0),last_i),0)+lens.y);
+        // Conservative depth check keeps bilinear tap(q) from bleeding a sharp sitter
+        // into the blurred background, with a smooth focal-plane transition.
+        let there=min(t0,t1);
+        let valid=smoothstep(.55*out,out,there/here)*smoothstep(0.,.06,there);
         total+=vec4f(tap(q),1.)*valid;
         sample=spiral*sample;
     }
-    return mix(centre,total.rgb/total.a,smoothstep(.8,2.4,radius*size.y));
+    return mix(centre,total.rgb/total.a,smoothstep(.6,2.8,radius*size.y));
 }
 // The toe of a print. Real shadows in a lit room end in black, not in grey.
 fn deepen(x:vec3f)->vec3f {
