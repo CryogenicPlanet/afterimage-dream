@@ -1514,8 +1514,11 @@ impl Renderer {
         }))?;
         let sky = skydome(&d, &q);
         let wardrobe = Wardrobe::load(&res.wardrobe)?;
-        let pipelines = Pipelines::new(&d, format);
-        let maps = texture::maps(&d, &q, res, &wardrobe)?;
+        let (pipelines, maps) = rayon::join(
+            || Pipelines::new(&d, format),
+            || texture::maps(&d, &q, res, &wardrobe),
+        );
+        let maps = maps?;
         let frame =
             std::array::from_fn(|_| storage(&d, "Camera", Use::UNIFORM, size_of::<Frame>() as u64));
         let frost = storage(

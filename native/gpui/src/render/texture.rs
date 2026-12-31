@@ -233,19 +233,20 @@ fn encode_bc7_mode6_block(px: &[[u8; 4]; 16]) -> [u8; 16] {
     };
     let mut p0 = pbit(e0);
     let mut p1 = pbit(e1);
-    let quant = |c: u8, p: u8| -> u8 { ((c as i32 - p as i32 + 1) >> 1).clamp(0, 127) as u8 };
-    let mut q0 = [
-        quant(e0[0], p0),
-        quant(e0[1], p0),
-        quant(e0[2], p0),
-        quant(e0[3], p0),
-    ];
-    let mut q1 = [
-        quant(e1[0], p1),
-        quant(e1[1], p1),
-        quant(e1[2], p1),
-        quant(e1[3], p1),
-    ];
+    // Round ties in opposite directions. With identical endpoints this
+    // lets interpolation reproduce even RGB values despite odd opaque P-bits.
+    let mut q0 = e0.map(|c| c.saturating_sub(p0) >> 1);
+    let mut q1 = e1.map(|c| c.saturating_add(1 - p1) >> 1);
+    if mn[3] == 255.0 {
+        // A pixel at either extreme can be off-axis in colour. Project
+        // the endpoints onto the fitted line, leaving alpha exactly 255.
+        for c in 0..3 {
+            let low = mean[c] + t_min * axis[c];
+            let high = mean[c] + t_max * axis[c];
+            q0[c] = ((low * 0.5).ceil() - 1.0).clamp(0.0, 127.0) as u8;
+            q1[c] = (high * 0.5).clamp(0.0, 127.0) as u8;
+        }
+    }
     let recon = |q: [u8; 4], p: u8| -> [f32; 4] {
         [
             ((q[0] << 1) | p) as f32,
@@ -320,7 +321,13 @@ fn encode_bc7_mip(rgba: &[u8], w: u32, h: u32, out: &mut Vec<u8>) {
     }
 }
 
-fn load(d: &gpu::Device, q: &gpu::Queue, path: &Path, normal: bool) -> Result<gpu::TextureView> {
+fn load(
+    d: &gpu::Device,
+    q: &gpu::Queue,
+    path: &Path,
+    normal: bool,
+    room: bool,
+) -> Result<gpu::TextureView> {
     let image = image::open(path).with_context(|| format!("reading {}", path.display()))?;
     let limit = if path.to_string_lossy().contains("skins-") {
         1536
@@ -379,7 +386,18 @@ fn load(d: &gpu::Device, q: &gpu::Queue, path: &Path, normal: bool) -> Result<gp
         if w == 1 && h == 1 {
             break;
         }
-        let (next, nw, nh) = downsample_mip(&raw, w, h, normal);
+        // Keep the original portrait filter on skin, hair and clothing.
+        // Tiny shifts in minified colour can light an extra star in a
+        // frozen afterimage. Surface maps retain linear-light filtering.
+        let (next, nw, nh) = if !normal && !room {
+            let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+            let source = image::RgbaImage::from_raw(w, h, raw).expect("complete RGBA mip");
+            let pixels =
+                image::imageops::resize(&source, nw, nh, image::imageops::FilterType::Triangle);
+            (pixels.into_raw(), nw, nh)
+        } else {
+            downsample_mip(&raw, w, h, normal)
+        };
         raw = next;
         w = nw;
         h = nh;
@@ -472,21 +490,25 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
     ] {
         list.insert((name.to_owned(), name.contains("_nor"), true));
     }
-    // Decode and compress in bounded chunks of 4 so startup does not hold 60
-    // full uncompressed RGBA mip buffers simultaneously (~250-400 MiB spike).
+    // Stride through the sorted names so large portraits are shared
+    // across workers. Bound decoded images without a barrier per batch.
+    const STREAMS: usize = 8;
     let items: Vec<_> = list.into_iter().collect();
-    let mut maps: Maps = BTreeMap::new();
-    for chunk in items.chunks(4) {
-        let loaded: Vec<(String, gpu::TextureView)> = chunk
-            .par_iter()
-            .map(|(name, normal, room)| {
-                let dir = if *room { &res.materials } else { &res.wardrobe };
-                let view = load(d, q, &dir.join(name), *normal)?;
-                Ok((name.clone(), view))
-            })
-            .collect::<Result<_>>()?;
-        maps.extend(loaded);
-    }
+    let mut maps = (0..STREAMS)
+        .into_par_iter()
+        .flat_map_iter(|i| items.iter().skip(i).step_by(STREAMS).enumerate())
+        .map(|(n, (name, normal, room))| {
+            let dir = if *room { &res.materials } else { &res.wardrobe };
+            let view = load(d, q, &dir.join(name), *normal, *room)?;
+            // Release staging memory during loading, before allocating
+            // shadow maps and frame targets. Queue writes stay ordered.
+            if (n + 1).is_multiple_of(4) {
+                q.submit([]);
+            }
+            Ok((name.clone(), view))
+        })
+        .collect::<Result<Maps>>()?;
+    q.submit([]);
     maps.insert(
         String::new(),
         upload_format(
@@ -709,6 +731,8 @@ mod tests {
             }
             out
         };
+        let opaque = [[100, 152, 204, 255]; 16];
+        assert_eq!(decode_bc7_m6(encode_bc7_mode6_block(&opaque)), opaque);
         let grad: [[u8; 4]; 16] = std::array::from_fn(|i| {
             let t = i as u8;
             [40 + t * 12, 80 + t * 8, 220 - t * 6, 255 - t * 10]
