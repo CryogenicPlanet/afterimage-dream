@@ -146,6 +146,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let human=person && style>=20u && style<30u;
     let skin_tone=person && style==20u;
     let has_hair=person && style==22u;
+    let coach_finish=!person && style>=140u && style<=144u;
     let rough=clamp(v.params.x,.08,1.);
     let metal=saturate(v.params.y);
     let p=v.p; let eye=f.eye_time.xyz;
@@ -382,7 +383,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let fresnel=mix(vec3f(.035),base,metal);
     let spec_power=mix(280.,6.,rough*rough);
     let need_glint=(ray.share<=0. && !(human && !cornea)) || cornea
-        || (!person && (style==8u || (!CORE_ONLY && (style==126u || style==127u || style==128u || style==130u || (style>=140u && style<=143u)))));
+        || (!person && (style==8u || (coach_finish && style<=143u) || (!CORE_ONLY && (style==126u || style==127u || style==128u || style==130u))));
     var glint=vec3f(0.);
     if need_glint {glint=gallery_light(reflect_dir,rough);}
     var environment=.21*light_field;
@@ -468,7 +469,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     }
     var spec=0.;
     var lamp_sheen=0.;
-    if !use_ggx || (!CORE_ONLY && (style==126u || style==127u || style==128u || style==130u || (style>=140u && style<=142u))) {
+    if !use_ggx || (coach_finish && style<=142u) || (!CORE_ONLY && (style==126u || style==127u || style==128u || style==130u)) {
         let hvk=key+view;
         let hvl=to_lamp+view;
         spec=pow(saturate(dot(n,hvk*inverseSqrt(max(1e-8,dot(hvk,hvk))))),spec_power);
@@ -504,9 +505,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         rgb+=mirror*(fresnel+(max(vec3f(1.-rough),fresnel)-fresnel)*pow5(facing));
     }
     // People, vehicles, glass, water and the other individual finishes.
-    if style>=7u && (style<30u || (!CORE_ONLY && !person && style>=115u)) {
-        if !CORE_ONLY && !person {
-            if style>=140u && style<=142u {
+    if style>=7u && (style<30u || coach_finish || (!CORE_ONLY && !person && style>=115u)) {
+        if coach_finish {
+            if style<=142u {
                 // The high windows and roofline of a station reflected in the clearcoat.
                 // Use the world-space ray, so pools of light travel along a moving car.
                 let r=reflect_dir;
@@ -550,11 +551,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     rgb=rgb*.31+field*(.34+rim*.62)+vec3f(.072,.19,.262)*(.137+.35*rim)
                         +gleam*.39+(.047+.26*rim)*vault(r);
                 }
+                rgb+=boulevard_glint(v,n,base);
             }else if style==143u {
                 let fletch=pow(.5+.5*cos(v.uv.x*81.6814),6.);
                 let arc=spectral_order(.5+v.uv.y*.47-.32*facing+.036*fletch);
                 rgb=(base*(.19+.72*facing*facing+fletch*.22)+arc*(.78+fletch*1.74)+.11*glint)*power;
-            }else if style==144u {
+            }else {
                 // The writing lamp pools on the folded drapery and the compartment walls.
                 let q=v.local;
                 let height=q.y-2.471;
@@ -566,6 +568,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 rgb=.40*rgb+base*vec3f(1.,.612,.387)*weave*(.23+.86*abs(n.y)+1.67*warm)
                     *(.24+power*.76)*pleat*(.31+.69*reach);
             }
+        }
+        if !CORE_ONLY && !person {
             if style==126u || style==127u || style==130u {
                 let coat_light=day*occlusion*(glint+lamp.rgb*lamp_sheen+2.2*spec*visibility);
                 rgb=blown_glass(v.local,v.uv,base,facing,reflect_dir,style-100u,irradiance,coat_light);
@@ -584,7 +588,6 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let lateral=normalize(vec3f(view.z,.0001,-view.x));
                 rgb=.013*rgb+light_fibre(v.local,v.uv,base,dot(lateral,normalize(v.n)),f.eye_time.w);
             }
-            if style>=140u && style<=142u {rgb+=boulevard_glint(v,n,base);}
         }
         if person {
             if cornea {

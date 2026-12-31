@@ -254,7 +254,12 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 146..=152 | 155 | 157) {
+    if style.fract() != 0.
+        || !matches!(
+            style as u32,
+            100..=114 | 118..=125 | 140..=144 | 146..=152 | 155 | 157
+        )
+    {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -597,20 +602,11 @@ fn stock_furniture_keeps_crafted_finishes_and_special_surfaces_on_the_full_shade
         ];
         assert!(!stock_finish(params), "{params:?}");
     }
-    for style in [
-        99.,
-        101.5,
-        115.,
-        116.,
-        117.,
-        123.,
-        125.,
-        126.,
-        129.,
-        140.,
-        f32::NAN,
-    ] {
+    for style in [99., 101.5, 115., 116., 117., 126., 129., 145., f32::NAN] {
         assert!(!stock_finish([0.51, 0.05, 0., style]));
+    }
+    for style in [123., 124., 125., 140., 141., 142., 143., 144.] {
+        assert!(stock_finish([0.51, 0.05, 0., style]));
     }
     for rough in [0.3849, 0.395, -0.1, f32::NAN] {
         assert!(!stock_finish([rough, 0.04, 0., 101.]));
