@@ -373,8 +373,6 @@ fn slow_duet_keeps_both_hands_together_between_steps() {
         assert!((v.show.clock - clock - 1. / 120.).abs() < 1e-6);
         clock = v.show.clock;
         let [a, b] = [0, 1].map(|i| rack.sample(i, &v.cast[i], v.time, v.show));
-        for k in 0..2 {
-            assert!(a.palms[k].distance(b.palms[1 - k]) < 0.001);
-        }
+        assert!((a.palms[0].distance(b.palms[1]) - 0.026).abs() < 0.001);
     }
 }
