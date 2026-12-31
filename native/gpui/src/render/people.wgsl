@@ -325,6 +325,20 @@ fn arm(skin:Skin,uv:vec2f,local:vec3f,own:f32,pixel:f32)->Skin {
 fn measured(photo:vec3f)->vec3f {
     return vec3f(.685,.545,.485)*pow(max(photo,vec3f(1e-4)),vec3f(.74,.61,.56));
 }
+// Teeth, along the row from zero to one and from the gum to the edge. The two
+// in the middle are the widest. See teeth.rs.
+fn enamel(q:vec2f)->Skin {
+    let a=abs(2.*q.x-1.);
+    let place=5.9*a-.45*smoothstep(0.,.25,a);
+    let from_gap=.5-abs(fract(place)-.5);
+    let own=fract(floor(place)*.618+.2);
+    let gap=1.-smoothstep(0.,.11,from_gap);
+    let corner=smoothstep(.90,1.04,q.y+.22*pow(1.-2.*from_gap,4.));
+    let gum=1.-smoothstep(.10,.16,q.y-.10*(1.-2.*from_gap));
+    var color=vec3f(.50,.425,.325)*(.93+.10*own)*mix(vec3f(1.),vec3f(.90,.80,.62),.5*a+.4*(1.-q.y));
+    color=mix(color*(1.-.70*gap),vec3f(.30,.085,.075),gum)*(1.-.85*corner);
+    return Skin(color,.55*(1.-corner),0.);
+}
 fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let photo=measured(scan);
     let pixel=max(length(du),length(dv));
@@ -607,7 +621,10 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
     if cloth.params.w==20. {
         // The opening is shortened where hair grows. Roots stain the skin.
         let roots=smoothstep(.04,.96,2.-2.*length(v.params.xyz));
-        let skin=complexion(tex.rgb,v.uv,v.local,actor,du,dv);
+        let teeth=v.uv.x<-.5;
+        var skin:Skin;
+        if teeth {skin=enamel(v.uv+vec2f(2.,0.));}
+        else {skin=complexion(tex.rgb,v.uv,v.local,actor,du,dv);}
         flesh=Flesh(normalize(v.params.xyz),max(v.params.w,.8*roots),normalize(v.n),skin.oil*(1.-roots));
         let photo=tex.rgb;
         tex=vec4f(skin.color,1.);
@@ -617,7 +634,7 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
             tex=vec4f(mix(tex.rgb,hair_tone(cloth.seams[0].rgb,actor)*depth,.88*roots),1.);
         }
         v.params=cloth.params;
-        if f.scene.z!=1. || ultra_tier() {n=pores(n,photo,v.uv,dp,dq,du,dv,skin.height);}
+        if !teeth && (f.scene.z!=1. || ultra_tier()) {n=pores(n,photo,v.uv,dp,dq,du,dv,skin.height);}
     }
     let tailoring=cloth.params.w==25. || cloth.params.w==29.;
     if tailoring || cloth.params.w==23. {
