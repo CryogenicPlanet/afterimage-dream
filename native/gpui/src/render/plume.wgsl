@@ -521,7 +521,7 @@ fn spallStone(v: Varying, n: vec3f, dp: vec3f, dq: vec3f) -> vec4f {
         let coord = select(v.p.xy, v.p.zy, end);
         let du = select(dp.xy, dp.zy, end);
         let dv = select(dq.xy, dq.zy, end);
-        coat *= 0.86 + 0.20 * textureSampleGrad(wall, tiles, coord * 0.475, du * 0.475, dv * 0.475).a;
+        coat *= 0.86 + 0.20 * textureSampleGrad(surfaces, tiles, coord * 0.475, 1, du * 0.475, dv * 0.475).a;
     }
     let ash = mix(vec3f(0.009, 0.007, 0.009), coat, smoothstep(0.28, 0.56, gouge));
     let broken = 1. - smoothstep(0.15, 0.29, gouge + 0.075 * (bed - 0.5));

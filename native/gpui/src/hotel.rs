@@ -694,8 +694,14 @@ impl Hotel {
                 let u = (j as f32 + 0.5) * span - width * 0.5;
                 let b = base + orient(u, 0., 0.17 * face);
                 let door = b.x > 23. && SUITES.iter().any(|z| (z - b.z).abs() < 1.3);
+                // Keep sconces and pictures clear of the ballroom columns and garland posts.
+                let column = side
+                    && b.x.abs() > 9.5
+                    && b.x.abs() < 10.5
+                    && [-4.1, 4.1].iter().any(|&z| (z - b.z).abs() < 0.72);
+                let post = !side && (b.z - 9.).abs() < 0.3 && b.x.abs() < 4.3;
                 let held = opening.is_none_or(|section| section.supports_sconce(u));
-                if lintel || door || width < 1.25 || !held {
+                if lintel || door || column || post || width < 1.25 || !held {
                     continue;
                 }
                 let yaw = if side {
@@ -993,14 +999,25 @@ impl Hotel {
             210,
             5,
         );
-        self.sign(0, vec3(0., 4.32, -7.35), 0., 1.2);
-        self.sign(4, vec3(0., 4.78, -8.25), PI, 1.2);
+        // Transom bar across the springing line carries the fanlight hub and sign.
+        self.room
+            .block(vec3(0., 4.32, -7.80), vec3(7.24, 0.14, 0.12), TIMBER);
+        for dy in [-0.078, 0.078] {
+            self.room
+                .block(vec3(0., 4.32 + dy, -7.80), vec3(7.28, 0.022, 0.15), GOLD);
+        }
+        self.sign(0, vec3(0., 4.32, -7.71), 0., 1.2);
+        self.sign(4, vec3(0., 4.78, -8.14), PI, 1.2);
         if !mirror {
             for z in [-7.6, -3.7, 0.2, 4.1, 8.] {
                 self.room
                     .block(vec3(0., 7.3, z), vec3(20.6, 0.66, 0.35), CREAM);
                 self.room
                     .block(vec3(0., 6.96, z), vec3(20.6, 0.054, 0.39), GOLD);
+                // Omit the north-wall string so it does not slice across the arch garland.
+                if z < -7. {
+                    continue;
+                }
                 for i in -25..=25 {
                     let x = i as f32 * 0.39;
                     let p = vec3(x, 5.05 + 0.018 * x * x, z);
@@ -1234,20 +1251,21 @@ impl Hotel {
             return;
         }
         self.room.block(
-            vec3(8., 0.014, -12.),
+            vec3(8., 0.012, -12.),
             vec3(5.94, 0.024, 5.13),
             Paint::new(0x983754, 0.72, 0., 0., 5.),
         );
         for s in [-1., 1.] {
             for d in [0.11, 0.16] {
+                // Stop the Z-strips inside the X-strips so the corner frames never z-fight.
                 self.room.block(
-                    vec3(8. + (3. - d) * s, 0.027, -12.),
-                    vec3(0.021, 0.005, 5.13),
+                    vec3(8. + (3. - d) * s, 0.025, -12.),
+                    vec3(0.021, 0.004, 2. * (2.6 - d) - 0.021),
                     GOLD,
                 );
                 self.room.block(
-                    vec3(8., 0.027, -12. + (2.6 - d) * s),
-                    vec3(5.94, 0.005, 0.021),
+                    vec3(8., 0.025, -12. + (2.6 - d) * s),
+                    vec3(2. * (3. - d) + 0.021, 0.004, 0.021),
                     GOLD,
                 );
             }

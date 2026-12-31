@@ -4,7 +4,8 @@
 //! joint closes.
 use super::{Part, SkinVertex, smooth};
 use glam::{Vec3, vec3};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::f32::consts::TAU;
 
 struct Bend {
     /// The joint, and a bone on either side of it.
@@ -87,9 +88,233 @@ pub fn crease(v: &mut [SkinVertex], indices: &[u16], parts: &[Part], joints: &[V
     }
 }
 
+/// A bone from one joint to the next, with the half of it cloth turns towards.
+struct Limb {
+    from: Vec3,
+    along: Vec3,
+    length: f32,
+    front: Vec3,
+    side: Vec3,
+}
+impl Limb {
+    fn new(from: Vec3, to: Vec3) -> Self {
+        let along = (to - from).normalize();
+        let front = Vec3::Z.reject_from_normalized(along).normalize();
+        Self {
+            from,
+            along,
+            length: from.distance(to),
+            front,
+            side: along.cross(front),
+        }
+    }
+    /// The share of the way down the limb, and the angle round it from the front.
+    fn at(&self, p: Vec3) -> (f32, f32) {
+        let d = p - self.from;
+        let round = d.dot(self.side).atan2(d.dot(self.front));
+        (d.dot(self.along) / self.length, round)
+    }
+}
+
+/// How wide a sleeve is cut from the shoulder (0) past the elbow (1) to the
+/// cuff (2), in metres from its middle.
+fn sleeve(s: f32) -> f32 {
+    const CUT: [(f32, f32); 6] = [
+        (0.15, 0.074),
+        (0.5, 0.066),
+        (1.0, 0.058),
+        (1.4, 0.053),
+        (1.8, 0.045),
+        (2.05, 0.041),
+    ];
+    let next = CUT.iter().position(|c| s < c.0).unwrap_or(CUT.len() - 1);
+    let [a, b] = [CUT[next.max(1) - 1], CUT[next.max(1)]];
+    a.1 + (b.1 - a.1) * ((s - a.0) / (b.0 - a.0)).clamp(0., 1.)
+}
+
+/// How far the folds a suit keeps after a day of wear stand off it, in metres.
+/// `arm` and `leg` say how much of the cloth here belongs to a sleeve or leg.
+fn rumple(p: Vec3, [upper, lower, thigh, shin]: &[Limb; 4], arm: f32, leg: f32, own: f32) -> f32 {
+    // A fold is a narrow ridge between wide valleys.
+    let ridge = |x: f32| (0.5 + 0.5 * x.sin()).powi(2) - 0.375;
+    let over = |x: f32, a: f32, b: f32, c: f32, d: f32| smooth(a, b, x) * smooth(d, c, x);
+    // A pad squares the shoulder and the sleeve is gathered into it.
+    let pad = (p - upper.from - vec3(upper.from.x.signum() * 0.004, 0.062, -0.004))
+        / vec3(0.040, 0.045, 0.060);
+    let mut high = 0.0110 * (-pad.length_squared()).exp();
+    if arm > 0. {
+        let bent = (p - lower.from).dot(upper.along + lower.along) > 0.;
+        let (s, round) = if bent { lower.at(p) } else { upper.at(p) };
+        let s = if bent { 1. + s.max(0.) } else { s.min(1.) };
+        let down = s * upper.length * TAU;
+        let crook = 0.5 + 0.5 * round.cos();
+        let drift = 1.2 * (2. * round + 3. * own).sin() + 0.9 * (5. * s + 7. * own).sin();
+        // It hangs in spirals from the shoulder, crowds into the crook of
+        // the elbow and settles above the cuff.
+        let hung = ridge(down / 0.072 + round + drift) * over(s, 0.25, 0.5, 0.85, 1.15);
+        let back = ridge(down / 0.095 - 2. * round + drift) * over(s, 0.15, 0.4, 0.9, 1.3);
+        let crowd = ridge(down / 0.046 + 0.7 * drift) * over(s, 0.72, 0.92, 1.1, 1.36);
+        let settled = ridge(down / 0.058 + round + 1.3 * drift) * over(s, 1.2, 1.42, 1.62, 1.78);
+        high += arm
+            * (0.0078 * hung * (0.3 + 0.7 * crook)
+                + 0.0066 * back * (1. - 0.7 * crook)
+                + 0.0076 * crowd * crook
+                + 0.0060 * settled * (1. - 0.5 * crook));
+    }
+    if leg > 0. {
+        let low = p.y < shin.from.y;
+        let (s, round) = if low { shin.at(p) } else { thigh.at(p) };
+        let down = s * thigh.length * TAU;
+        let drift = 1.1 * (2. * round + 5. * own).sin() + 0.8 * (4. * s + 9. * own).sin();
+        let high_up = ridge(down / 0.105 + round + drift) * over(s, 0.05, 0.2, 0.5, 0.9);
+        let knee = ridge(down / 0.066 + drift)
+            * if low {
+                smooth(0.3, 0., s)
+            } else {
+                smooth(0.8, 1., s)
+            };
+        // The hem rests on the shoe, and the leg above it breaks.
+        let brk =
+            ridge(down / 0.080 + 0.6 * round.cos() + 0.7 * drift) * over(s, 0.55, 0.82, 0.93, 1.02);
+        high += leg
+            * (0.0052 * high_up * f32::from(!low)
+                + 0.0062 * knee * (0.6 - 0.4 * round.cos())
+                + 0.0100 * brk * f32::from(low));
+    }
+    let body = (1. - arm) * (1. - leg);
+    if body > 0. {
+        let hip = thigh.from.y;
+        let chest = upper.from.y;
+        let y = (p.y - hip) / (chest - hip);
+        let behind = smooth(0.02, -0.05, p.z);
+        let x = p.x.abs();
+        // Drawn from under the arm to the small of the back, and loose in
+        // columns under the waist.
+        let drawn = ridge((p.y + 0.8 * x) * TAU / 0.082 + 2. * own * TAU + 9. * p.x)
+            * over(y, 0.25, 0.45, 0.75, 0.95)
+            * smooth(0.02, 0.10, x);
+        let columns =
+            ridge(x * TAU / 0.078 + 2.4 * own + 5. * p.y) * over(y, -0.6, -0.2, 0.15, 0.4);
+        let waist = ridge(p.y * TAU / 0.060 + 6. * x + 3. * own)
+            * over(y, 0.10, 0.25, 0.32, 0.5)
+            * smooth(0.05, 0.12, x);
+        high += body * (0.0062 * drawn * behind + 0.0056 * columns * behind + 0.0044 * waist);
+    }
+    high
+}
+
+/// The scanned suits are smooth and full, more like a jersey than a coat. Cut
+/// their sleeves to a tailor's measure and let the wool hang in folds, deep
+/// enough to show in the outline.
+pub fn drape(v: &mut [SkinVertex], indices: &[u16], parts: &[Part], joints: &[Vec3], id: usize) {
+    let mut first = 0;
+    for part in parts {
+        let own = &indices[first..first + part.indices];
+        first += part.indices;
+        if part.kind != "suit" {
+            continue;
+        }
+        let own: BTreeSet<u16> = own.iter().copied().collect();
+        let held = |v: &SkinVertex, bones: &[usize]| -> f32 {
+            (v.joints.iter().zip(v.weights))
+                .filter(|(j, _)| bones.contains(&(**j as usize)))
+                .map(|(_, w)| w)
+                .sum()
+        };
+        for (k, [up, low, end, hip, knee, sole]) in
+            [[6, 7, 8, 27, 28, 29], [16, 17, 18, 30, 31, 32]]
+                .into_iter()
+                .enumerate()
+        {
+            let limbs = [(up, low), (low, end), (hip, knee), (knee, sole)]
+                .map(|(a, b)| Limb::new(joints[a], joints[b]));
+            let [upper, lower, ..] = &limbs;
+            let reach = |p: Vec3| {
+                if (p - lower.from).dot(upper.along + lower.along) > 0. {
+                    1. + lower.at(p).0.max(0.)
+                } else {
+                    upper.at(p).0.min(1.)
+                }
+            };
+            // The middle and the width of the scanned sleeve all the way down.
+            let mut rings = [(Vec3::ZERO, 0., 0.); 27];
+            let near = |i: usize, s: f32| (-((s - i as f32 * 0.08) / 0.07).powi(2)).exp();
+            let arm: Vec<_> = own
+                .iter()
+                .map(|&i| (i, held(&v[i as usize], &[up, low, end])))
+                .filter(|(_, w)| *w > 0.)
+                .collect();
+            for &(i, w) in &arm {
+                let p = Vec3::from(v[i as usize].pos);
+                for (n, ring) in rings.iter_mut().enumerate() {
+                    let w = w * near(n, reach(p));
+                    ring.0 += p * w;
+                    ring.2 += w;
+                }
+            }
+            for ring in &mut rings {
+                ring.0 /= ring.2.max(1e-6);
+            }
+            let axis = |s: f32| if s > 1. { lower.along } else { upper.along };
+            for &(i, w) in &arm {
+                let p = Vec3::from(v[i as usize].pos);
+                for (n, ring) in rings.iter_mut().enumerate() {
+                    let out = (p - ring.0).reject_from_normalized(axis(n as f32 * 0.08));
+                    ring.1 += out.length() * w * near(n, reach(p));
+                }
+            }
+            for (i, w) in arm {
+                let p = Vec3::from(v[i as usize].pos);
+                let s = reach(p);
+                let x = (s / 0.08).clamp(0., 25.99);
+                let [a, b] = [0, 1].map(|n| rings[x as usize + n]);
+                let middle = a.0.lerp(b.0, x.fract());
+                let wide =
+                    a.1 / a.2.max(1e-6) + (b.1 / b.2.max(1e-6) - a.1 / a.2.max(1e-6)) * x.fract();
+                let fit = (sleeve(s) * upper.length / 0.27 / wide.max(0.01)).clamp(0.78, 1.25);
+                let fit = 1. + (fit - 1.) * smooth(0.10, 0.42, s) * smooth(0.5, 0.95, w);
+                let out = (p - middle).reject_from_normalized(axis(s));
+                v[i as usize].pos = (p + out * (fit - 1.)).into();
+            }
+            // Corners in the same place have to move together.
+            let mut out = HashMap::new();
+            for &i in &own {
+                let v = &v[i as usize];
+                *out.entry(v.pos.map(f32::to_bits)).or_insert(Vec3::ZERO) += Vec3::from(v.normal);
+            }
+            let sign = 1. - 2. * k as f32;
+            let seed = (id * 2 + k) as f32 * 0.618;
+            for &i in &own {
+                let v = &mut v[i as usize];
+                let p = Vec3::from(v.pos);
+                if p.x * sign < 0. {
+                    continue;
+                }
+                let arm = smooth(0.3, 0.9, held(v, &[up, low, end]));
+                let leg = smooth(0.3, 0.9, held(v, &[hip, knee, sole]));
+                // Lapels and buttons lie flat on the chest.
+                let flat = 1.
+                    - (1. - arm)
+                        * smooth(0.02, 0.06, p.z)
+                        * smooth(joints[hip].y, joints[hip].y + 0.1, p.y);
+                let middle = arm.max(smooth(0., 0.03, p.x * sign));
+                let high = |p| rumple(p, &limbs, arm, leg, seed.fract()) * flat * middle;
+                const E: f32 = 0.004;
+                let slope = Vec3::from_array(
+                    [Vec3::X, Vec3::Y, Vec3::Z]
+                        .map(|d| (high(p + d * E) - high(p - d * E)) / (2. * E)),
+                );
+                let n = Vec3::from(v.normal);
+                let lift = out[&v.pos.map(f32::to_bits)].normalize_or(n) * high(p);
+                v.pos = (p + lift).into();
+                v.normal = (n - slope.reject_from_normalized(n)).normalize().into();
+            }
+        }
+    }
+}
+
 /// Give clothes the thickness of folded cloth. The scans are single sheets, so
-/// lapels, cuffs and hems end like paper and a vent shows the inside of the
-/// coat. Turn every open edge under, and lay a second flap behind each vent.
+/// lapels, cuffs and hems end like paper. Turn every open edge under.
 pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
     let mut first = 0;
     for p in parts {
@@ -103,6 +328,9 @@ pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
             }
         };
         let edges = open_edges(v, &i[first..last]);
+        if p.kind == "suit" {
+            close_vents(v, &i[first..last], &edges);
+        }
         // Which way each corner of an edge faces out of the cloth.
         let mut out = BTreeMap::new();
         for e in &edges {
@@ -124,13 +352,10 @@ pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
                 (k, (v.len() - 1) as u16)
             })
             .collect();
-        let mut more: Vec<_> = edges
+        let more: Vec<_> = edges
             .iter()
             .flat_map(|e| [e.b, e.a, under[&e.a], e.b, under[&e.a], under[&e.b]])
             .collect();
-        if p.kind == "suit" {
-            vents(v, &edges, &mut more);
-        }
         p.indices += more.len();
         i.splice(last..last, more);
         first += p.indices;
@@ -170,8 +395,9 @@ fn open_edges(v: &[SkinVertex], indices: &[u16]) -> Vec<Edge> {
     edges
 }
 
-/// Under the edge on one side of a vent, run cloth to just past the other.
-fn vents(v: &mut Vec<SkinVertex>, edges: &[Edge], indices: &mut Vec<u16>) {
+/// A coat at rest hangs shut. Draw the two sides of each vent together until
+/// one laps over the other.
+fn close_vents(v: &mut [SkinVertex], indices: &[u16], edges: &[Edge]) {
     let at = |k: u16| Vec3::from(v[k as usize].pos);
     let upright = |e: &&Edge| {
         let (a, b) = (at(e.a), at(e.b));
@@ -181,37 +407,31 @@ fn vents(v: &mut Vec<SkinVertex>, edges: &[Edge], indices: &mut Vec<u16>) {
         .iter()
         .filter(upright)
         .partition(|e| at(e.b).y > at(e.a).y);
-    let far = |k: u16| {
-        let p = at(k);
-        let across = |e: &&&Edge| (at(e.a) - p) * vec3(1., 2.5, 1.);
-        let other = falling
-            .iter()
-            .min_by(|a, b| across(a).length().total_cmp(&across(b).length()))
-            .filter(|e| across(e).length() < 0.07)?;
-        let gap = (at(other.a) - p).with_y(0.);
-        let past = gap + gap.normalize_or_zero() * 0.018;
-        Some(p + past - Vec3::from(v[other.a as usize].normal) * 0.008)
-    };
-    let flaps: Vec<_> = rising
-        .iter()
-        .filter_map(|e| Some((e.a, e.b, far(e.a)?, far(e.b)?)))
-        .collect();
-    for (a, b, over, above) in flaps {
-        let mut lay = |own: u16, to: Option<Vec3>| {
-            let own = v[own as usize];
-            let under = Vec3::from(own.pos) - Vec3::from(own.normal) * 0.005;
-            v.push(SkinVertex {
-                pos: to.unwrap_or(under).into(),
-                ..own
-            });
-            (v.len() - 1) as u16
-        };
-        let [a, b, c, d] = [
-            lay(a, None),
-            lay(b, None),
-            lay(b, Some(above)),
-            lay(a, Some(over)),
-        ];
-        indices.extend([b, a, d, b, d, c]);
+    let mut shut = HashMap::new();
+    for (side, other, lift) in [(&rising, &falling, 0.0016), (&falling, &rising, -0.0030)] {
+        for k in side.iter().flat_map(|e| [e.a, e.b]) {
+            let p = at(k);
+            let across = |e: &&Edge| {
+                let (a, b) = (at(e.a), at(e.b));
+                let along = (p.y - a.y) / (b.y - a.y);
+                (a.lerp(b, along.clamp(0., 1.)) - p) * vec3(1., 2.5, 1.)
+            };
+            let near = other.iter().map(across);
+            let Some(gap) = near.min_by(|a, b| a.length().total_cmp(&b.length())) else {
+                continue;
+            };
+            if gap.length() < 0.07 {
+                let gap = gap.with_y(0.);
+                let open = smooth(0., 0.012, gap.length());
+                let lap = gap.normalize_or_zero() * 0.007 + Vec3::from(v[k as usize].normal) * lift;
+                shut.insert(v[k as usize].pos.map(f32::to_bits), gap * 0.5 + lap * open);
+            }
+        }
+    }
+    for k in indices.iter().copied().collect::<HashSet<_>>() {
+        let pos = &mut v[k as usize].pos;
+        if let Some(by) = shut.get(&pos.map(f32::to_bits)) {
+            *pos = (Vec3::from(*pos) + by).into();
+        }
     }
 }

@@ -308,6 +308,15 @@ impl Game {
         p.hunter = None;
         p.speaking = 0.;
         p.gait = 0.;
+        p.speed = 0.;
+        p.push = 0.;
+        p.pivot = Default::default();
+        p.ease = 0.;
+        p.nod = 0.;
+        p.regard = Default::default();
+        p.shaken = 0.;
+        p.spin = 0.;
+        p.turning = false;
         p.swing = 0.;
         p.warning = 0.;
         p.shove = 0.;
@@ -499,6 +508,10 @@ impl Game {
             p.notice.glance = None;
             p.notice.glance_until = 0.;
             p.notice.unusual = None;
+            p.regard = Default::default();
+            p.nod = 0.;
+            p.spin = 0.;
+            p.turning = false;
             p.alarm = false;
             p.swing = 0.;
             p.offhand = false;

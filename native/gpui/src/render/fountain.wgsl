@@ -4,9 +4,9 @@
 const SUNK_LAMP=vec3f(.50,.170,.40);
 
 fn water_finish(id:u32)->bool {return (id>=15u && id<=17u) || id==20u || id==53u;}
-fn water_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,pixel:f32)->vec4f {
-    if id==16u {return pool_surface(v,normal,outside,pixel);}
-    if id==53u {return wet_ground(v,normal);}
+fn water_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,pixel:f32)->vec4f {
+    if id==16u {return pool_surface(v,normal,outside,dp,dq,dlx,dly,pixel);}
+    if id==53u {return wet_ground(v,normal,dlx,dly);}
     return stream_surface(id,v,normal,base,outside);
 }
 // One warm lamp stands on the floor of the basin and points at the surface.
@@ -46,7 +46,7 @@ fn tossed_coin(q:vec2f,aa:f32)->vec4f {
     return vec4f(metal*relief*(.45+.9*grain(cell+31.7)),1.-smoothstep(size-aa,size+aa,d));
 }
 
-fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
+fn pool_surface(v:Varying,normal:vec3f,outside:bool,dp:vec3f,dq:vec3f,dlx:vec3f,dly:vec3f,pixel:f32)->vec4f {
     let view=normalize(f.eye_time.xyz-v.p);
     let t=fountainClock(116u,v.intrinsic-v.local);
     let tiered=v.params.z>0.;
@@ -55,7 +55,8 @@ fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
     // fountain has its own reflecting, gravity-driven wave field.
     let tier=step(.63,v.local.y)+step(1.3,v.local.y);
     let radius=select(select(1.064,.704,tier>.5),.373,tier>1.5);
-    let calm=1./(1.+pow(pixel/.012,2.));
+    let p12=pixel/.012;
+    let calm=1./(1.+p12*p12);
     // Rings spread from where the water lands. V is the way to that radius.
     var fall=vec2f(0.,v.uv.y);
     if tiered {
@@ -77,7 +78,7 @@ fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
 
     // Follow the bent ray to the stone.
     let bent=refract(-view,n,.7502);
-    let d=laid_over(v.local.xz,v,bent.xz);
+    let d=laid_over(dlx.xz,dly.xz,dp.xz,dq.xz,bent.xz);
     let sink=max(.08,-bent.y);
     var far=.046/sink;
     var wall=vec2f(0.);
@@ -85,7 +86,7 @@ fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
         far=.143/sink;
         let rim=way_to_circle(q,d,1.044,true);
         let post=way_to_circle(q,d,.400,false);
-        if min(rim,post)<far {far=min(rim,post); wall=normalize(q+d*far)*select(1.,-1.,rim<post);}
+        if min(rim,post)<far {far=min(rim,post); let wv=q+d*far; wall=wv*inverseSqrt(max(1e-12,dot(wv,wv)))*select(1.,-1.,rim<post);}
     } else if tiered {
         far=0.;
         for(var i=0;i<4;i++) {
@@ -93,7 +94,7 @@ fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
             far=.168*max(.02,1.-x*x*x*x)/sink;
         }
         let post=way_to_circle(q,d,select(.210,.105,tier>1.5),false);
-        if post<far {far=post; wall=normalize(q+d*far);}
+        if post<far {far=post; let wv=q+d*far; wall=wv*inverseSqrt(max(1e-12,dot(wv,wv)));}
     }
     let hit=vec3f(q+d*far,v.local.y-sink*far).xzy;
     let footing=select(vec3f(0.,1.,0.),vec3f(wall.x,0.,wall.y),dot(wall,wall)>0.);
@@ -111,14 +112,16 @@ fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
     stone=mix(stone,coin.rgb,coin.a);
 
     let depth=max(0.,v.local.y-hit.y);
-    let net=mix(1.,gathered(hit.xz,t),saturate(depth*12.)/(1.+pow(pixel/.014,2.)));
+    let p14=pixel/.014;
+    let net=mix(1.,gathered(hit.xz,t),saturate(depth*12.)/(1.+p14*p14));
     var light=level_light(v,outside)*net*(.35+.65*footing.y);
     light*=1.25*exp(-1.2*depth);
     let falls=.02+.98*pow5(saturate(dot(n,view)));
     let absorb=exp(-vec3f(1.0,.36,.40)*(far+depth));
     var below=stone*light;
     if tiered && tier<.5 {
-        let toward=normalize(SUNK_LAMP+vec3f(0.,.035,0.)-hit);
+        let tv=SUNK_LAMP+vec3f(0.,.035,0.)-hit;
+        let toward=tv*inverseSqrt(max(1e-12,dot(tv,tv)));
         below+=stone*sunk_lamp(hit+vec3f(0.,.05,0.))*(.30+.70*saturate(dot(footing,toward)))*mix(1.,net,.7);
         // The glass of the lamp, its bronze collar, and its beam in the water.
         let off=length(hit.xz-SUNK_LAMP.xz);
@@ -138,7 +141,8 @@ fn pool_surface(v:Varying,normal:vec3f,outside:bool,pixel:f32)->vec4f {
     var rgb=radiance(face,n,vec3f(0.),false,false)+(1.-falls)*below*absorb;
     // Air beaten into the water where a jet lands, rising as fine bubbles.
     let bubbles=fibres(q*95.+vec2f(t*2.1,-t*1.7))*fibres(q*210.-t*3.);
-    let froth=exp(-pow(gone/.040,2.))*(.35+1.5*bubbles);
+    let g40=gone/.040;
+    let froth=exp(-(g40*g40))*(.35+1.5*bubbles);
     let foam=.75*level_light(v,outside)+select(vec3f(0.),.35*sunk_lamp(vec3f(q.x,v.local.y,q.y)),tiered);
     rgb=mix(rgb,foam,saturate(.62*froth));
     return vec4f(rgb,1.);
@@ -180,10 +184,10 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
 }
 
 // Spray has soaked the ground. V runs from the wet stone to the dry.
-fn wet_ground(v:Varying,normal:vec3f)->vec4f {
+fn wet_ground(v:Varying,normal:vec3f,dlx:vec3f,dly:vec3f)->vec4f {
     let view=normalize(f.eye_time.xyz-v.p);
-    let soil=textureSample(wall,tiles,v.local.xz*.43);
-    let grime=textureSample(wall,tiles,v.local.zx*.13+.37);
+    let soil=textureSampleGrad(surfaces,tiles,v.local.xz*.43,1,dlx.xz*.43,dly.xz*.43);
+    let grime=textureSampleGrad(surfaces,tiles,v.local.zx*.13+.37,1,dlx.zx*.13,dly.zx*.13);
     let ragged=v.uv.y+1.3*(soil.g-.5)+.9*(grime.b-.5);
     let damp=1.-smoothstep(.40,.95,ragged);
     let film=1.-smoothstep(-.10,.02,ragged);

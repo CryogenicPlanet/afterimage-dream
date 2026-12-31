@@ -4,11 +4,6 @@
 const CORNER=vec3f(-25.6,-1.,-17.92);
 const LIVE_BODIES=16384u;
 fn gradient_noise(p:vec2f)->f32 {return fract(52.9829189*fract(dot(p,vec2f(.06711056,.00583715))));}
-fn chance(px:vec2f,k:f32)->vec2f {
-    let turn=f32(u32(f.jitter.w)&63u);
-    let p=px+5.588238*turn+vec2f(47.*k,17.*k);
-    return vec2f(gradient_noise(p),gradient_noise(p.yx+vec2f(113.5,71.3)));
-}
 fn basis(n:vec3f)->mat3x3f {
     let s=select(-1.,1.,n.z>=0.);
     let a=-1./(s+n.z);

@@ -143,6 +143,9 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
         }
         offset = end;
     }
+    if triangles.is_empty() {
+        return (vec![], 0.);
+    }
     let mut out: Vec<Target> = (0..n as usize)
         .into_par_iter()
         .map(|i| {
@@ -515,13 +518,20 @@ impl Fluid {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn actor(&self) -> usize {
+        self.figure.actor
+    }
+
     pub(super) fn fits(&self, scene: u32, l: &Liquid, drops: u32) -> bool {
-        let same = l.beat(l.tick).is_none_or(|b| match b.form {
-            Form::Figure(who) => model_id(who) == self.figure.actor,
-            _ => true,
-        });
-        same && (self.drops == drops
-            || ((self.scene, self.run) == (scene, l.run) && l.tick > l.beats.len() as u32))
+        fits_spec(
+            (self.scene, self.run),
+            (scene, l.run),
+            l,
+            self.figure.actor,
+            self.drops,
+            drops,
+        )
     }
 
     /// Catch up with the dream. A live view gives up after a few ticks rather
@@ -540,7 +550,7 @@ impl Fluid {
         if reset {
             self.scene = scene;
             self.run = l.run;
-            self.tick = 0;
+            self.tick = replay_start(l, live);
             self.posed = false;
             self.figure.floats = false;
             self.wet = 0;
@@ -563,7 +573,7 @@ impl Fluid {
         let mut done = 0;
         while self.tick < l.tick {
             self.tick += 1;
-            if live && done == 3 {
+            if live && !reset && done == 3 {
                 self.tick = l.tick;
             }
             let Some(beat) = l.beat(self.tick) else {
@@ -748,12 +758,10 @@ impl Fluid {
     /// Match the picture, which shows people between their last two steps.
     pub(super) fn focus(&self, d: &gpu::Device, q: &gpu::Queue, l: &Liquid, fraction: f32) {
         let up = Mat4::from_translation(l.site);
-        let bones: Vec<Mat4> = (0..PALETTE)
-            .map(|i| {
-                let (a, b) = (self.palette[0][i], self.palette[1][i]);
-                up * (a * (1. - fraction) + b * fraction)
-            })
-            .collect();
+        let bones: [Mat4; PALETTE] = std::array::from_fn(|i| {
+            let (a, b) = (self.palette[0][i], self.palette[1][i]);
+            up * (a * (1. - fraction) + b * fraction)
+        });
         q.write_buffer(&self.draw.pose, 0, cast_slice(&bones));
         let now = l.beat(l.tick);
         let (held, soft) = match now.map(|b| b.form) {
@@ -1468,26 +1476,16 @@ impl Draw {
             r.set_bind_group(0, finer, &[]);
             r.draw(0..3, 0..1);
         }
+        let near = [to(&s.raw, Some(1000.)), to(&s.skin, Some(0.))];
+        let far = [to(&s.far, Some(1000.))];
         for (back, name, colours, buffer, start) in [
-            (
-                0,
-                "water_near",
-                vec![to(&s.raw, Some(1000.)), to(&s.skin, Some(0.))],
-                &s.zbuffer,
-                1.,
-            ),
-            (
-                1,
-                "water_far",
-                vec![to(&s.far, Some(1000.))],
-                &s.far_buffer,
-                0.,
-            ),
+            (0, "water_near", &near[..], &s.zbuffer, 1.),
+            (1, "water_far", &far[..], &s.far_buffer, 0.),
         ] {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some(name),
                 timestamp_writes: times.render(name),
-                color_attachments: &colours,
+                color_attachments: colours,
                 depth_stencil_attachment: z(
                     buffer,
                     gpu::LoadOp::Clear(start),
@@ -1559,5 +1557,124 @@ impl Draw {
         r.set_bind_group(1, &s.water, &[]);
         r.set_bind_group(2, &s.laid, &[]);
         r.draw(0..3, 0..1);
+    }
+}
+
+fn fits_spec(
+    cur: (u32, u32),
+    next: (u32, u32),
+    l: &Liquid,
+    actor: usize,
+    cur_drops: u32,
+    next_drops: u32,
+) -> bool {
+    let same = l.beat(l.tick).is_none_or(|b| match b.form {
+        Form::Figure(who) => model_id(who) == actor,
+        _ => true,
+    });
+    same && (cur_drops == next_drops || (cur == next && l.tick > l.beats.len() as u32))
+}
+
+/// Once early beats have been evicted (or on a live wake/figure swap), settle
+/// the final half-second via `late_born` drops instead of replaying up to
+/// `MEMORY` ticks on one frame.
+fn replay_start(l: &Liquid, live: bool) -> u32 {
+    if l.beat(1).is_none() || (live && l.tick > 30) {
+        l.tick.saturating_sub(30)
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+
+    #[test]
+    fn empty_costume_places_returns_empty_without_panicking() {
+        let (targets, volume) = places(&[], &[], &[], 64);
+        assert!(targets.is_empty());
+        assert_eq!(volume, 0.);
+
+        let eye_only = [Part {
+            kind: "eye".into(),
+            indices: 3,
+            albedo: String::new(),
+            normal: None,
+        }];
+        let v = SkinVertex {
+            pos: [0.; 3],
+            normal: [0., 1., 0.],
+            uv: [0.; 2],
+            weights: [1., 0., 0., 0.],
+            joints: [0; 4],
+            open: [0; 4],
+        };
+        let (targets, volume) = places(&[v, v, v], &[0, 1, 2], &eye_only, 64);
+        assert!(targets.is_empty());
+        assert_eq!(volume, 0.);
+    }
+
+    fn run_liquid(rule: &str, ticks: usize) -> Game {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.automatic = false;
+        g.rule(rule, 0).unwrap();
+        g.r.tension = 0;
+        for _ in 0..ticks {
+            g.tick();
+        }
+        g
+    }
+
+    #[test]
+    fn fits_rebuilds_on_costume_swap_and_preserves_wrapped_live_run_across_quality_change() {
+        let mut g = run_liquid("waterFigure('Mira')", 60);
+        let l = g.liquid.as_ref().unwrap();
+        let run = l.run;
+        assert!(fits_spec((0, run), (0, run), l, model_id(0), DROPS[2], DROPS[2]));
+        // Early run can rebuild cleanly at a new drop tier.
+        assert!(!fits_spec((0, run), (0, run), l, model_id(0), DROPS[2], DROPS[3]));
+        assert!(!fits_spec((0, run + 99), (0, run), l, model_id(0), DROPS[2], DROPS[3]));
+
+        // Swapping to Julian on the same run must reject Mira's actor mesh.
+        g.rule("waterFigure('Julian')", 0).unwrap();
+        g.r.tension = 0;
+        g.tick();
+        let l = g.liquid.as_ref().unwrap();
+        assert_eq!(l.run, run);
+        assert!(!fits_spec((0, run), (0, run), l, model_id(0), DROPS[2], DROPS[2]));
+        assert!(fits_spec((0, run), (0, run), l, model_id(1), DROPS[2], DROPS[2]));
+
+        // Lifting water (defaults to Mira's actor) then shaping Julian must also rebuild.
+        let mut g2 = run_liquid("liftWater()", 30);
+        let run2 = g2.liquid.as_ref().unwrap().run;
+        assert_ne!(run, run2);
+        g2.rule("waterFigure('Julian')", 0).unwrap();
+        g2.r.tension = 0;
+        g2.tick();
+        let l2 = g2.liquid.as_ref().unwrap();
+        assert!(!fits_spec((0, run2), (0, run2), l2, model_id(0), DROPS[2], DROPS[2]));
+
+        // Once beat memory has wrapped, a quality change keeps the active actor run alive.
+        let wrapped = run_liquid("waterFigure('Mira')", 1600);
+        let lw = wrapped.liquid.as_ref().unwrap();
+        assert!(fits_spec((0, lw.run), (0, lw.run), lw, model_id(0), DROPS[2], DROPS[3]));
+        assert!(!fits_spec((1, lw.run), (0, lw.run), lw, model_id(0), DROPS[2], DROPS[3]));
+    }
+
+    #[test]
+    fn replay_start_preserves_early_stills_and_caps_wrapped_or_live_catchup() {
+        let early = run_liquid("waterFigure('Mira')", 180);
+        let l = early.liquid.as_ref().unwrap();
+        assert_eq!(replay_start(l, false), 0);
+        assert_eq!(replay_start(l, true), 150);
+
+        let wrapped = run_liquid("waterFigure('Mira')", 1600);
+        let l = wrapped.liquid.as_ref().unwrap();
+        assert!(l.beat(1).is_none());
+        assert_eq!(replay_start(l, false), l.tick - 30);
+        assert_eq!(replay_start(l, true), l.tick - 30);
     }
 }

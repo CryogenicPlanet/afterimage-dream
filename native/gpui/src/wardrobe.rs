@@ -11,6 +11,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 pub mod cloth;
 mod fall;
+mod fingers;
 mod flinch;
 mod gaze;
 pub mod hair;
@@ -111,6 +112,13 @@ impl Actor {
             self.file
         );
         self.relax_brows(&mut vertices, &elements);
+        let mut first = 0;
+        for p in &self.parts {
+            if p.kind == "skin" {
+                fingers::relax(&mut vertices, &elements[first..first + p.indices]);
+            }
+            first += p.indices;
+        }
         for i in self.eye_elements(&elements) {
             let v = &mut vertices[i];
             v.weights = [1., 0., 0., 0.];
@@ -330,9 +338,17 @@ pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-fn hand_frame(finger: Vec3, thumb: Vec3) -> Mat3 {
-    let z = finger.normalize();
-    let x = thumb.cross(z).normalize();
+#[cfg(test)]
+pub(crate) fn bend_for_test(a: f32, b: f32, delta: Vec3, pole: Vec3) -> (Vec3, Vec3) {
+    Rig::bend(a, b, delta, pole)
+}
+
+pub(crate) fn hand_frame(finger: Vec3, thumb: Vec3) -> Mat3 {
+    let z = finger.try_normalize().unwrap_or(Vec3::Z);
+    let x = thumb.cross(z).try_normalize().unwrap_or_else(|| {
+        let up = if z.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        up.cross(z).normalize()
+    });
     Mat3::from_cols(x, z.cross(x), z)
 }
 
@@ -353,12 +369,15 @@ impl Rig<'_> {
         }
     }
     fn bend(a: f32, b: f32, delta: Vec3, pole: Vec3) -> (Vec3, Vec3) {
-        let dir = delta.normalize_or_zero();
+        let dir = delta.try_normalize().unwrap_or(Vec3::NEG_Y);
         let d = delta.length().clamp((a - b).abs() + 0.001, a + b - 0.00015);
         let k = (d * d + a * a - b * b) / (2. * d);
         let n = (pole - dir * pole.dot(dir))
             .try_normalize()
-            .unwrap_or(Vec3::Z);
+            .unwrap_or_else(|| {
+                let fallback = if dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+                fallback.reject_from_normalized(dir).normalize()
+            });
         let elbow = dir * k + n * (a * a - k * k).max(0.).sqrt();
         (elbow, dir * d)
     }
@@ -366,8 +385,11 @@ impl Rig<'_> {
         let first = self.rest[upper + 1] - self.rest[upper];
         let (a, b) = (first.length(), end.length());
         let (elbow, end_point) = Self::bend(a, b, delta, pole);
-        let u = Quat::from_rotation_arc(first / a, elbow.normalize());
-        let l = Quat::from_rotation_arc(end / b, (end_point - elbow).normalize());
+        let u = Quat::from_rotation_arc(first / a, elbow.try_normalize().unwrap_or(first / a));
+        let l = Quat::from_rotation_arc(
+            end / b,
+            (end_point - elbow).try_normalize().unwrap_or(end / b),
+        );
         self.local[upper] = u;
         self.local[upper + 1] = u.inverse() * l;
         l
@@ -642,8 +664,14 @@ impl Wardrobe {
             rig.local[channel] = q;
         }
         rig.breathe(breath);
-        if m.ease > 0.002 {
-            rig.settle(id, time, m.ease);
+        let burning = m.stasis.map_or(m.burning(), |s| s.burning);
+        let ease = if m.collapse == 0. && !burning {
+            m.ease
+        } else {
+            0.
+        };
+        if ease > 0.002 {
+            rig.settle(id, time, ease);
         }
         let arms = pair.then(|| {
             let (hold, arms) = self.waltz(first, &show, stand);
@@ -655,7 +683,7 @@ impl Wardrobe {
         });
         body = rig.base;
         if sit > 0. {
-            rig.apply_seat(id, m, (time, beat, step), sit, root);
+            rig.apply_seat(id, m, [time, beat, step], sit, root);
         }
         let lean = if m.gesture == Pose { m.lean } else { 0. };
         if lean.abs() > 0.001 {
@@ -669,7 +697,11 @@ impl Wardrobe {
         }
         let sway = 0.008 * breath;
         let weight = 0.48 * (time * 0.89 + ph).sin() + 0.52 * (time * 0.476 + ph).sin();
-        let sip = seat::sip_amount(id, m, time, sit);
+        let sip = if m.collapse == 0. && !burning && m.strike.is_none() {
+            seat::sip_amount(id, m, time, sit)
+        } else {
+            0.
+        };
         let (sip_pitch, _) = seat::seated_head_nudge(m, sip, sit);
         let (nod, turn) = match m.gesture {
             Duet => (0.024 * breath, 0.),
@@ -680,7 +712,7 @@ impl Wardrobe {
             _ => (
                 0.024 * breath
                     + 0.045 * m.dance * beat.sin()
-                    + stance::nod(id, time) * (m.ease + sit * 0.85).min(1.) * m.attention * (1. - m.social)
+                    + stance::nod(id, time) * (ease + sit * 0.85).min(1.) * m.attention * (1. - m.social)
                     + sip_pitch,
                 0.14 * weight * (1. - m.gait),
             ),
@@ -722,7 +754,6 @@ impl Wardrobe {
         } else {
             temper.brow + 0.0017 * vowel + 0.001 * smile
         };
-        rig.local[35] *= Quat::from_rotation_z(temper.slant);
         rig.offset[36] = vec3(0.0061, 0.017, -0.005) * smile;
         rig.offset[37] = vec3(-0.0061, 0.016, -0.005) * smile;
         rig.offset[38] = vec3(0., -0.012, -0.007) * vowel;
@@ -746,7 +777,9 @@ impl Wardrobe {
                 rig.local[upper + 2] = lower.inverse() * Quat::from_rotation_y(-s * 0.04);
             }
         }
-        rig.local[26] *= Quat::from_rotation_x(m.nod);
+        if m.collapse == 0. {
+            rig.local[26] *= Quat::from_rotation_x(m.nod);
+        }
         rig.balance(m);
         if m.attention > 0.002 {
             // The captured conversational clip glances away. Correct it in
@@ -775,7 +808,6 @@ impl Wardrobe {
                 * Quat::from_rotation_x(0.6 * pitch * near);
             rig.forward(25, BONES);
         }
-        let burning = m.stasis.map_or(m.burning(), |s| s.burning);
         let responsive = !burning
             && (m.collapse == 0. || impact.is_some_and(|s| !s.recovering))
             && matches!(
@@ -887,6 +919,8 @@ impl Wardrobe {
             ),
             _ if seat::carries_flute(id, m)
                 && !m.alarm
+                && m.collapse == 0.
+                && m.strike.is_none()
                 && m.gait < 0.05
                 && m.dance < 0.01
                 && m.gesture != Pose =>
@@ -971,7 +1005,7 @@ impl Wardrobe {
             let speak_busy = rig.speak_gestures(id, m, time, speak_free);
             let free = [0, 1].map(|s| {
                 if targets[s].is_none() && partner_busy[s] < 0.05 && speak_busy[s] < 0.05 {
-                    m.ease * (1. - m.social) * (1. - sip) * (1. - m.applause)
+                    ease * (1. - m.social) * (1. - sip) * (1. - m.applause)
                 } else {
                     0.
                 }
@@ -1025,7 +1059,8 @@ impl Wardrobe {
             let follow = (0.60 * look[0].y * (1. - shut)).max(-lid.min(shut) * (1. - shut));
             rig.offset[joint] += vec3(0., -0.0186, sign * 0.0075) * follow;
         }
-        rig.forward(33, 35);
+        rig.local[35] = Quat::from_rotation_z(temper.slant * (1. - m.collapse).max(0.));
+        rig.forward(33, 36);
         let palms = [18, 8].map(|wrist| {
             rig.world[wrist].transform_point3((rig.rest[wrist + 1] - rig.rest[wrist]) * 0.73)
         });
@@ -1042,16 +1077,12 @@ impl Wardrobe {
                 r.guard * smooth(0., 0.86, r.cover) * (1. - smooth(0., 0.14, m.collapse))
             });
         // An empty hand hangs half closed.
-        let idle = targets.map(|t| match t {
-            None => 1. - boundary.map_or(0., |b| b.stop),
-            Some(_) => 0.,
-        });
-        let idle = if pair { [1.; 2] } else { idle };
-        let slack = |s: usize| match &arms {
-            Some(a) => a.curl[s],
-            None => 0.34 * idle[s] * (1. - 0.7 * busy[s]),
+        let slack = |s: usize| match (&arms, targets[s]) {
+            (Some(a), _) => a.curl[s],
+            (None, Some(_)) => 0.,
+            (None, None) => 0.34 * (1. - boundary.map_or(0., |b| b.stop)) * (1. - 0.7 * busy[s]),
         };
-        rig.close_fingers(&mut bones, [0, 1].map(|s| clenched.max(slack(s))), idle);
+        rig.close_fingers(&mut bones, [0, 1].map(|s| clenched.max(slack(s))));
         if first {
             let feet = [bones[29], bones[32]];
             bones[BONES] = if m.collapse > 0. {
@@ -1071,8 +1102,9 @@ impl Wardrobe {
         }
         let mut chest = rig.world[3];
         let mut palms = palms;
-        if id >= 8 {
-            let own = stance::stature(id, crate::geometry::at(xz(m.pos, support), m.yaw));
+        if id >= 16 {
+            let feet = crate::geometry::at(xz(m.pos, support), m.yaw);
+            let own = stance::stature(id, m.collapse, feet);
             bones.iter_mut().for_each(|b| *b = own * *b);
             palms = palms.map(|p| own.transform_point3(p));
             chest = own * chest;

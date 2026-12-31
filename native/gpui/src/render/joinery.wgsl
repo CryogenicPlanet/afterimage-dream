@@ -42,7 +42,7 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         // Growth rings are contours of a slow field drawn out along the board.
         let scale=vec2f(.45,1.6);
         var fibre=slow(at*scale,pixel*1.1);
-        if fine>0. {fibre=mix(fibre,textureSampleGrad(wall,tiles,at*scale,du*scale,dv*scale),fine);}
+        if fine>0. {fibre=mix(fibre,textureSampleGrad(surfaces,tiles,at*scale,1,du*scale,dv*scale),fine);}
         let ring=.5+.5*cos(6.2832*(fibre.g*3.4+at.y*5.));
         let figure=mix(.5,ring,1.-smoothstep(.004,.022,pixel))*.38+.62*fibre.a;
         let pore=smoothstep(.60,.80,fibre.a)*close;
@@ -52,14 +52,14 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         c.pigment*=1.-.62*nook;
         // French polish is deepest where nobody touches it.
         c.rough=clamp(v.params.x*mix(.58,1.10,age.g)+.10*worn+.20*nook-.05*hands,.14,.9);
-        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(wall_n,tiles,at*1.7,du*1.7,dv*1.7).rgb,.16*fine);}
+        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,at*1.7,1,du*1.7,dv*1.7).rgb,.16*fine);}
     }else if style==14u {
         // Brushed oil paint, rubbed back on the arrises with umber left in
         // the quirks. Hands darken and polish it at the height of a rail.
         let scale=vec2f(.8,2.7);
         let brush=slow(at*scale,pixel*1.5);
         var crackle=0.;
-        if close>0. {crackle=textureSampleGrad(stone,tiles,at*1.31,du*1.31,dv*1.31).g*close;}
+        if close>0. {crackle=textureSampleGrad(surfaces,tiles,at*1.31,0,du*1.31,dv*1.31).g*close;}
         c.pigment=paint*(.86+.20*brush.a+.16*(age.g-.5))*(1.-.30*crackle);
         let chip=smoothstep(.62,.70,.52*brush.b+.44*bare+.10*age.g);
         c.pigment=mix(c.pigment,vec3f(.46,.38,.28),.72*chip*bare);
@@ -72,13 +72,13 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         // Lamp smoke settles on the upper wall.
         c.pigment*=1.-.13*smoothstep(2.6,5.2,height)*age.b;
         c.rough=clamp(v.params.x*(.72+.34*brush.a+.26*(age.g-.5))-.12*hands+.24*nook+.2*chip,.16,.9);
-        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(wall_n,tiles,at*1.3,du*1.3,dv*1.3).rgb,.13*fine);}
+        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,at*1.3,1,du*1.3,dv*1.3).rgb,.13*fine);}
     }else if style==15u {
         // Silk damask over wadding. uv holds half the panel and local its
         // plane. The satin figure floats warp, the ground is ribbed by weft.
         let hang=room*vec2f(3.04,-2.026);
         let hu=ru*vec2f(3.04,-2.026);let hv=rv*vec2f(3.04,-2.026);
-        let cloth_at=textureSampleGrad(wall,tiles,hang,hu,hv);
+        let cloth_at=textureSampleGrad(surfaces,tiles,hang,1,hu,hv);
         let slub=slow(room.yx*vec2f(.9,5.3),pixel*3.).a;
         let figure=cloth_at.r;
         let view=normalize(f.eye_time.xyz-v.p);
@@ -104,7 +104,7 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         // Distemper on lath and plaster, with settlement cracks and one old leak.
         let trowel=slow(room*.83,pixel*.83);
         var crack=(1.-smoothstep(.006,.024,pixel))*smoothstep(.44,.62,age.g);
-        if crack>0. {crack*=textureSampleGrad(stone,tiles,room*.29,ru*.29,rv*.29).g;}
+        if crack>0. {crack*=textureSampleGrad(surfaces,tiles,room*.29,0,ru*.29,rv*.29).g;}
         let stain=abs(age.g-.60);
         c.pigment=paint*(.84+.30*trowel.b*trowel.g+.18*(age.g-.5))*(1.-.42*crack);
         c.pigment*=mix(vec3f(1.),vec3f(.79,.67,.50),.6*smoothstep(.030,.0,stain)*smoothstep(.5,.7,trowel.g));
@@ -125,13 +125,13 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
             c.pigment*=1.-.45*smoothstep(.016,.0,abs(flake))*(1.-smoothstep(.004,.02,pixel));
         }
         c.rough=.74+.16*trowel.b;
-        if fine>0. {c.n=perturb(face,dp,dq,ru,rv,textureSampleGrad(stone_n,tiles,room*.61,ru*.61,rv*.61).rgb,.075*fine);}
+        if fine>0. {c.n=perturb(face,dp,dq,ru,rv,textureSampleGrad(reliefs,tiles,room*.61,0,ru*.61,rv*.61).rgb,.075*fine);}
     }else if style==17u {
         // Polished column stone. The seams climb the shaft at a slant.
         let turn=vec2f(at.y*.34+q.x*.11,q.x*.30);
         let tu=vec2f(du.y*.34+su.x*.11,su.x*.30);let tv=vec2f(dv.y*.34+sv.x*.11,sv.x*.30);
-        c.pigment=veined(paint,textureSampleGrad(stone,tiles,turn,tu,tv))*(1.-.5*nook);
-        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(wall_n,tiles,at*1.1,du*1.1,dv*1.1).rgb,.10*fine);}
+        c.pigment=veined(paint,textureSampleGrad(surfaces,tiles,turn,0,tu,tv))*(1.-.5*nook);
+        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,at*1.1,1,du*1.1,dv*1.1).rgb,.10*fine);}
         c.rough=clamp(v.params.x*(.75+.5*age.g)+.12*hands,.12,.8);
     }else if style==19u {
         // Glazed brick in stretcher bond, crazed and never quite in plane.
@@ -147,7 +147,7 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         let edge=min(h.x,h.y);
         let joint=mix(.075,saturate((.0022-edge)/(2.*aa)+.5),seen);
         var craze=0.;
-        if close>0. {craze=textureSampleGrad(stone,tiles,room*2.7+seed,ru*2.7,rv*2.7).g*close;}
+        if close>0. {craze=textureSampleGrad(surfaces,tiles,room*2.7+seed,0,ru*2.7,rv*2.7).g*close;}
         let grease=smoothstep(.50,.72,.6*age.g+.4*age.b);
         c.pigment=paint*(1.+(.34*(seed.x-.5)+.12*smoothstep(.03,.0,h.y))*seen)*(1.-.35*craze);
         c.pigment*=mix(vec3f(1.),vec3f(.83,.74,.58),.55*grease+.35*hands);
@@ -182,7 +182,7 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
         let print=smoothstep(.55,.75,brush.b)*exp(-5.*touch*touch);
         c.rough=clamp(v.params.x*(.72+.44*brush.a)+.30*tarnish+.13*print-.05*bare,.13,.9);
         c.metal=v.params.y*(1.-.48*tarnish);
-        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(wall_n,tiles,at*2.3,du*2.3,dv*2.3).rgb,.24*fine);}
+        if fine>0. {c.n=perturb(face,dp,dq,du,dv,textureSampleGrad(reliefs,tiles,at*2.3,1,du*2.3,dv*2.3).rgb,.24*fine);}
     }
     if moulded {
         // A bead thinner than a pixel is a soft line, never a row of sparks.
@@ -191,63 +191,6 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,su:vec3
     c.pigment=mix(c.pigment,vec3f(.21,.19,.165),.36*dust);
     c.rough=mix(c.rough,.86,.55*dust);
     c.metal*=1.-.5*dust;
-    return c;
-}
-
-// Wool pile with metal-wrapped thread along the borders. uv spans the carpet.
-fn pile(v:Varying,dye:vec3f,face:vec3f,aisle:bool,pixel:f32)->Coat {
-    let p=v.p.xz;
-    let brushed=slow(p*.57,pixel*.57);
-    let tuft=slow(p*3.1,pixel*3.1);
-    let view=normalize(f.eye_time.xyz-v.p);
-    // The nap was laid in one direction. Vacuums and shoes push it both ways,
-    // and it looks deep from one side and pale from the other.
-    let turn=2.6*(brushed.g-.5)+.9*(brushed.b-.5);
-    var lay=vec2f(sin(turn),-cos(turn));
-    let side=abs(2.*v.uv.x-1.);
-    if aisle && pixel<.02 {
-        // Two people, one going out and one coming back.
-        for(var i=0;i<2;i++) {
-            let way=f32(1-2*i);
-            let walk=vec2f((p.x-.62*way+.14*sin(p.y*.7+way))*way,p.y*way/.74);
-            let n=floor(walk.y);
-            let foot=n-2.*floor(n*.5);
-            let q=vec2f(walk.x+.11*(2.*foot-1.),(walk.y-n-.5)*.74);
-            let sole=length(q/vec2f(.050,.085)-vec2f(0.,.55));
-            let heel=length(q/vec2f(.034,.040)+vec2f(0.,2.1));
-            let print=1.-smoothstep(.85,1.05,min(sole,heel));
-            lay=mix(lay,vec2f(0.,way),.8*print*step(.3,grain(vec2f(n,f32(i)))));
-        }
-    }
-    let sight=dot(view.xz,lay);
-    let trodden=select(0.,(1.-smoothstep(.10,.70,side))*(.72+.28*brushed.b),aisle);
-    // Each new lot of wool took the dye a little differently.
-    let lot=.93+.14*fibres(vec2f(p.y*3.3,4.7));
-    var c=Coat(dye*lot*(1.+.17*sight)*(.80+.40*tuft.b),face,.93,0.);
-    c.pigment=mix(c.pigment,c.pigment*.80+vec3f(.020,.013,.009),.75*trodden);
-    c.n=normalize(face+vec3f(lay.x,0.,lay.y)*.13);
-    let close=1.-smoothstep(.0009,.0045,pixel);
-    let knot=v.uv*vec2f(select(620.,1240.,aisle),select(930.,4440.,aisle));
-    let id=floor(knot);
-    if close>0. {
-        let yarn=grain(id)-.5;
-        let gap=length(fract(knot)-.5);
-        c.pigment*=1.+close*(.34*yarn-.42*smoothstep(.30,.62,gap));
-        c.n=normalize(c.n+close*vec3f(yarn,0.,grain(id+7.7)-.5)*.42);
-    }
-    // Gold thread shows as warm, bright ink in the woven border.
-    let gilt=smoothstep(.075,.13,dye.g)*smoothstep(.06,.13,dye.r-dye.b);
-    if gilt>0. {
-        let ply=vec2f(grain(id*vec2f(1.,.5)),grain(id+31.))-.5;
-        let strand=normalize(face+vec3f(ply.x,0.,ply.y)*mix(.34,.75,close));
-        let spark=pow(saturate(dot(strand,normalize(view+vec3f(.18,1.05,-.22)))),36.);
-        let dream=saturate(1.4*f.focus.w-.25+6.*abs(f.bend.z));
-        let order=mix(vec3f(1.,.74,.40),.5+.5*cos(6.2832*(v.uv.y*9.+dot(view,vec3f(1.7,.6,.9)))+vec3f(0.,2.1,4.2)),dream);
-        c.pigment=mix(c.pigment,dye*vec3f(1.10,.92,.70),gilt)+gilt*order*spark*(.55+1.5*dream)*f.weather.x*close;
-        c.n=normalize(mix(c.n,strand,gilt*.7));
-        c.rough=mix(c.rough,.42,gilt);
-        c.metal=.66*gilt;
-    }
     return c;
 }
 
@@ -272,17 +215,17 @@ fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:vec3f
         c.rough=clamp(c.rough+.10*nap*fade,.2,1.);
         return c;
     }
-    let mark=textureSampleGrad(wall_n,tiles,at*2.9,du*2.9,dv*2.9).rgb;
+    let mark=textureSampleGrad(reliefs,tiles,at*2.9,1,du*2.9,dv*2.9).rgb;
     if id==11u {
         // Cut and polished, so it shows the same veins as the floors.
-        c.pigment=veined(pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)),textureSampleGrad(stone,tiles,at*.62,du*.62,dv*.62));
+        c.pigment=veined(pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)),textureSampleGrad(surfaces,tiles,at*.62,0,du*.62,dv*.62));
         c.rough=clamp(c.rough*(1.+.8*grime),.1,.6);
         c.n=perturb(face,dp,dq,du,dv,mark,.08*fade);
         return c;
     }
     if id==21u {
         // Creased where it bends and rubbed pale along the creases.
-        let crease=textureSampleGrad(stone,tiles,at*2.3,du*2.3,dv*2.3).g*fade;
+        let crease=textureSampleGrad(surfaces,tiles,at*2.3,0,du*2.3,dv*2.3).g*fade;
         c.pigment*=(1.+.7*grime)*(1.-.45*crease);
         c.rough=clamp(c.rough*(1.+.6*grime)+.16*crease,.12,.95);
         c.n=perturb(face,dp,dq,du,dv,mark,.20*fade);

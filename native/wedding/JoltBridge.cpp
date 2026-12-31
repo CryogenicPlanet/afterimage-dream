@@ -1,4 +1,7 @@
 #include "JoltBridge.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
@@ -22,7 +25,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
 #include <cmath>
+#include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <type_traits>
@@ -172,7 +178,7 @@ struct VowsWorld {
                 const float closing = -(v2 - v1).Dot(normal);
                 if (closing > bestClosing) {
                     bestClosing = closing;
-                    bestPos = (p1 + p2) * 0.5;
+                    bestPos = (p1 + p2) * Real(0.5);
                 }
             }
             if (!std::isfinite(bestClosing)) return;

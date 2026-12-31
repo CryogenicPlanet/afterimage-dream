@@ -1,0 +1,14 @@
+# Standalone cross-backend WGSL portability checker for Borrowed Sleep.
+# Intentionally NOT a workspace member of native/gpui so native/gpui/Cargo.lock
+# remains completely untouched.
+
+[workspace]
+
+[package]
+name = "shader-portability"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+naga = { version = "=31.0.1", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out", "glsl-out"] }

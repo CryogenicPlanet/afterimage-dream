@@ -178,12 +178,13 @@ impl Hotel {
         let seal = m.transform_point3(vec3(-0.03, 0.017, 0.039));
         self.room
             .shade(m.transform_point3(vec3(0., 0.002, 0.)), 0.68, 0.44);
+        // Enough to find it by, and too little to look like a lamp.
         self.lamp(
-            seal + Vec3::Y * 1.2,
-            vec3(1.84, 1.18, 0.59),
+            seal + Vec3::Y * 0.5,
+            vec3(0.34, 0.24, 0.14),
             Vec3::NEG_Y,
-            1.77,
-            0.44,
+            0.9,
+            0.3,
         );
     }
     fn service(&mut self, p: Vec3, drinks: bool) {

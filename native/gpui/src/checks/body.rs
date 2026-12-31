@@ -360,3 +360,62 @@ fn ducking_changes_sight_and_speed_without_moving_the_floor() {
         assert_eq!(g.viewpoint().eye, start.eye);
     }
 }
+
+#[test]
+fn player_body_and_neck_never_push_the_lens_into_a_wall() {
+    let mut g = stand(false);
+    // Back right up against the solid garage partition at z = 9.0, facing -Z (hips = 0).
+    g.camera.p = vec2(0., 8.2);
+    g.camera.yaw = 0.;
+    g.cut_camera();
+    g.input.forward = -1.;
+    g.input.sprint = true;
+    for _ in 0..45 {
+        g.tick();
+    }
+    assert!(g.camera.p.y > 8.5 && g.nav.player(g.camera.p, g.feet));
+    // Whip the head 180 degrees toward +Z (into the wall) and crouch: neck (+11 cm)
+    // plus crouch bow (+5.6 cm) must never cross the near-plane clearance or wall.
+    g.input.forward = 0.;
+    g.input.crouch = true;
+    for step in 0..30 {
+        if step == 2 {
+            g.camera.yaw = std::f32::consts::PI;
+        }
+        g.tick();
+        let sim = xz(g.camera.p, g.camera.eye);
+        let cam = g.player_camera();
+        let eye = xz(cam.p, cam.eye);
+        assert!(
+            g.nav.line(sim, eye) && g.nav.body_clear(cam.p, g.feet, 0.075),
+            "step {step}: lens poked into wall at {eye:?} from {sim:?}"
+        );
+    }
+}
+
+#[test]
+fn rotated_portal_crossing_does_not_whip_neck_or_sway() {
+    let mut g = walk(false);
+    edit(&mut g, "portal([0,5,0],[-3,2,180])");
+    g.mood.time_scale = 0.2;
+    g.camera.p = vec2(0., 5.5);
+    g.cut_camera();
+    for _ in 0..120 {
+        g.advance(TICK);
+        if g.crossings > 0 {
+            break;
+        }
+    }
+    assert_eq!(g.crossings, 1);
+    let mut last = g.player_camera().p;
+    for _ in 0..5 {
+        g.advance(TICK);
+        let now = g.player_camera().p;
+        assert!(
+            now.distance(last) < 0.03,
+            "neck/sway jumped {} m after 180-deg portal",
+            now.distance(last)
+        );
+        last = now;
+    }
+}

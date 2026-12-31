@@ -116,9 +116,11 @@ fn skin_gloss(n:vec3f,view:vec3f,to:vec3f,aa_var:f32)->f32 {
     let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
     let ndh=saturate(dot(n,h));
     let f=.028+.972*pow5(saturate(dot(view,h)));
-    let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+aa_var,.16,1.));
+    // Dry skin, on an arm or a shoulder, is chalkier than a face.
+    let dry=1.-smoothstep(.05,.22,flesh.oil);
+    let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+.15*dry+aa_var,.16,1.));
     let oil=ggx_lobe(ndv,ndl,ndh,clamp(.05+aa_var,.05,1.));
-    return f*(1.02*broad+flesh.oil*.40*oil);
+    return f*((1.02-.25*dry)*broad+flesh.oil*.40*oil);
 }
 // Microfiber grazing sheen (Estevez & Kulla Charlie-style falloff) for satin,
 // velvet and wool silhouettes.
@@ -198,8 +200,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     var approach=mix(.53,cosine,lamp_strength);
     // A single plane should not heavily shadow its own face. Keep the
     // original contact weight on floors and between adjoining solids.
+    let no_rays=f.scene.z<.5 && f.mood.z<=0.;
     let corner=max(beam.w,abs(n.y));
-    var occlusion=select(1.-lamp.w*(.24+.32*corner),mix(.42,1.,ray.open),ray.share>0.);
+    var occlusion=select(1.-lamp.w*select(.24+.32*corner,.36+.38*corner,no_rays),mix(.42,1.,ray.open),ray.share>0.);
     // A layer of clothing shades the one beneath it.
     if human && (style==23u || style==25u || style==29u) {occlusion*=1.-.82*cut.closed;}
     let key=normalize(vec3f(-.41,1.,.28));
@@ -228,10 +231,15 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // Rays already found the light of the sky, the walls and the floor. What
     // stands in for it elsewhere would only fill the shadows again.
     let guess=1.-ray.share;
-    let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess;
-    let cool=vec3f(.198,.327,.68)*(1.+.34*station);
-    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,1.,guess);
-    let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess;
+    // The rays dim each lamp themselves, and what remains in the dark is fire and dusk.
+    let lamp_power=mix(power,1.,ray.share);
+    let kept=mix(power*day,1.,ray.share);
+    let fallback=select(1.,mix(.32,.92,garden),no_rays);
+    let cool_scale=select(1.,mix(.16,.78,garden),no_rays);
+    let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess*fallback;
+    let cool=vec3f(.198,.327,.68)*(1.+.34*station)*cool_scale;
+    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,select(1.,mix(.26,.70,garden),no_rays),guess);
+    let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess*fallback;
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
     let coverage=(1.-smoothstep(3.60,4.40,p.y))*(1.-smoothstep(.92,1.,max(projected.x,projected.y)));
@@ -250,7 +258,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         stage=(ambient+veil+cool*(.46*b*guess)+pin*a*visibility)*occlusion;
         stage+=vec3f(1.,.73,.52)*spot*(.12+.68*a)*visibility;
     }
-    stage+=power*light_field*mix(visibility,vec3f(1.),.55);
+    var found=kept*light_field*mix(visibility,vec3f(1.),.55);
     if human {
         let camera=normalize(view+vec3f(-.4,.45,.32));
         let fill_face=.014+.052*saturate(dot(n,camera));
@@ -263,12 +271,15 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
             let around=p-view*1.3+vec3f(0.,.3,0.);
             behind=energy(volume_uv(select(around,vec3f(around.x,f.fabric.w-around.y,around.z),reflected))).rgb;
         }
-        behind*=power*day;
+        behind*=kept;
         behind*=(.55+.45*n.y)*occlusion/(1.+.9*max(behind.r,max(behind.g,behind.b)));
-        stage+=behind*rim*1.5;
-        // The dream lights both edges of a person while it bends.
-        let side=mix(vec3f(.21,.49,1.),vec3f(1.,.174,.32),smoothstep(-.25,.25,dot(n,vec3f(1.,0.,.5))));
-        stage+=side*(.24+rim*1.18)*b*dream_bend();
+        found+=behind*rim*1.5;
+        // Subtle warm-key / cool-shadow rim shift while the dream bends (no neon cyan/pink).
+        let bend_w=dream_bend();
+        if bend_w>0. {
+            let side_rim=mix(vec3f(.12,.16,.24),vec3f(.34,.22,.14),smoothstep(-.25,.25,dot(n,vec3f(1.,0.,.5))));
+            stage+=side_rim*(.06+rim*.28)*b*bend_w*power;
+        }
         if skin_tone {
             kindness+=(vec3f(.060,.018,.010)*(1.-a)+vec3f(.043,.036,.033))*nook;
         }
@@ -276,11 +287,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     }
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
-    var irradiance=stage*day;
-    let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x);
+    var irradiance=stage*day+found;
+    let sky_bounce=select(1.,mix(.20,1.,outdoors),no_rays);
+    let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x*sky_bounce);
     let peak=max(returned.r,max(returned.g,returned.b));
     irradiance+=returned*nook*occlusion*transfer*(guess/(1.+.78*peak));
-    irradiance+=wash*f.air.x*mix(.14,1.07,outdoors)*occlusion*guess;
+    irradiance+=wash*f.air.x*mix(.14*sky_bounce,1.07,outdoors)*occlusion*guess;
     irradiance*=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
     irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
     // The room probes cannot resolve a millimetre between the layers of
@@ -330,7 +342,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         // The rays know what is over there. The bars are a guess.
         environment=mix(environment,.8*received(ray.light,reflect_dir),ray.share);
     }
-    if !person && metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
+    if !person && metal>.21 && rough<.57 {environment+=vault(reflect_dir)*(.82+garden*1.5);}
     // What is polished mirrors the room itself.
     var polish=0.;
     var mirror=vec3f(0.);
@@ -467,7 +479,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     rgb=rgb*.39+base*(field*1.02+.066+.096*a+.185*roll)+sqrt(base)*(.133*high+.099*rim+.085*spec)+gleam*.19;
                 }else {
                     rgb=rgb*.31+field*(.34+rim*.62)+vec3f(.072,.19,.262)*(.137+.35*rim)
-                        +gleam*.39+(.047+.26*rim)*dome(r);
+                        +gleam*.39+(.047+.26*rim)*vault(r);
                 }
             }else if style==143u {
                 let fletch=pow(.5+.5*cos(v.uv.x*81.6814),6.);
@@ -523,7 +535,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 // of the concave iris stroma, plus a thin wet tear meniscus.
                 let iris_world=eye_info.right*eye_info.iris_uv.x+eye_info.below*eye_info.iris_uv.y;
                 let concave=normalize(eye_info.axis*.60-iris_world*1.40);
-                let iris_caustic=pow(saturate(dot(concave,to_lamp)),2.2)*lamp.rgb*power
+                let iris_caustic=pow(saturate(dot(concave,to_lamp)),2.2)*lamp.rgb*lamp_power
                     +pow(saturate(dot(concave,key)),2.2)*pin*visibility;
                 let tear_line=tint*(select(.22,.28,ultra)*eye_info.meniscus*saturate(dot(eye_info.axis,view)));
                 rgb+=day*base*(.03+iris_caustic*eye_info.iris_mask*.18)
@@ -540,24 +552,24 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     +(.55*lit+vec3f(.135,.112,.10))*skin_gloss(n,view,across,aa_var)*unshaded(across));
             } else if style==23u {
                 // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
-                let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
+                let fold=(cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*lamp_power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.22*sqrt(base)+day*(.16*spec*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
                 // Its floats lie flat enough to mirror the brighter side of the
                 // room, which is what draws the folds.
-                if ray.share>0. {rgb+=power*received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
+                if ray.share>0. {rgb+=received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
             } else if style==22u {
                 let deep=mix(.22,1.,strand.open*strand.open);
                 let hb=vec3f(0.,.35,0.)-view;
                 let back_dir=hb*inverseSqrt(max(1e-8,dot(hb,hb)));
-                rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(
+                rgb=(base*.55+mix(.050,.022,strand.gloss))*(stage*day+found)*deep+day*occlusion*(
                     hair_light(view,key,n,base)*pin*visibility*2.6
-                    +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*power*lamp_strength)
+                    +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*lamp_power*lamp_strength)
                     +hair_light(view,fill,n,base)*cool*(.8*guess))
                     +hair_light(view,handDir,n,base)*handLight*3.
                     +behind*hair_light(view,back_dir,-n,base)*(1.-facing)*(1.-facing)*5.;
             } else if style==25u || style==29u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
-                let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
+                let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*lamp_power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.10+day*(.022*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
             }
         } else {
@@ -566,47 +578,74 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 rgb+=day*glint*(.09+.16*rim+.10*wave*wave)+day*vec3f(.022,.11,.19)*(.5+.5*wave);
             }
             if !CORE_ONLY && style==9u {
-                // A vein running down each finger blooms only along the thin
-                // trailing film. Dispersion depends on the incident direction.
-                let u=abs(2.*v.uv.x-1.);
-                let thin=smoothstep(.865,1.,v.uv.y);
-                let stria=sin(63.*v.local.y+3.*sin(v.local.x*6.)+27.*v.local.z);
-                let phase=v.local.x*4.5+v.local.y*3.1+facing*4.7+stria*.38;
-                let opal=.5+.5*cos(phase+vec3f(0.,2.1,4.2));
-                let scatter=opal*opal*(.36+.31*stria)*(.91+.57*rim);
-                let scar=pow(saturate(u),10.);
-                let vein=pow(saturate(.5+.5*cos(74.*u+sin(18.*v.uv.y)*2.)),5.);
-                let film=vec3f(.172,.017,.025)*(.31+.08*stria)*(1.-u*u);
-                rgb+=film*(.38+vein*.51+rim)+scatter*(thin*thin+.12*vein+.39*scar);
+                if v.params.z<.05 {
+                    // Summoned dragon wing membrane: obeys room light with organic
+                    // leather texture, dark vascular ridges, and warm translucent
+                    // subsurface transmission where lamps shine behind thin webbing.
+                    let u=abs(2.*v.uv.x-1.);
+                    let thin=smoothstep(.15,.92,v.uv.y)*(1.-u*u*.65);
+                    let stria=sin(58.*v.local.y+2.6*sin(v.local.x*6.)+24.*v.local.z);
+                    let micro=fibres(v.local.xy*34.+v.local.z*19.);
+                    let vein=pow(saturate(.5+.5*cos(68.*u+sin(16.*v.uv.y)*1.8)),6.);
+                    let backlit=saturate(dot(-n,to_lamp))*lamp.rgb*lamp_power+saturate(dot(-n,key))*pin*visibility*day;
+                    let sss=vec3f(.38,.055,.022)*thin*(1.-.55*vein)*(backlit*1.45+irradiance*.28);
+                    let ridge_ao=1.-.42*vein-.20*pow(saturate(u),8.);
+                    let leather_spec=day*occlusion*(.03+.18*rim)*(.55+.45*micro)*environment*(.35+.25*stria);
+                    rgb=rgb*ridge_ao*(.82+.28*micro)+sss+leather_spec;
+                } else {
+                    // Bridal pearls and cut stones retain their baseline look unchanged.
+                    let u=abs(2.*v.uv.x-1.);
+                    let thin=smoothstep(.865,1.,v.uv.y);
+                    let stria=sin(63.*v.local.y+3.*sin(v.local.x*6.)+27.*v.local.z);
+                    let phase=v.local.x*4.5+v.local.y*3.1+facing*4.7+stria*.38;
+                    let opal=.5+.5*cos(phase+vec3f(0.,2.1,4.2));
+                    let scatter=opal*opal*(.36+.31*stria)*(.91+.57*rim);
+                    let scar=pow(saturate(u),10.);
+                    let vein=pow(saturate(.5+.5*cos(74.*u+sin(18.*v.uv.y)*2.)),5.);
+                    let film=vec3f(.172,.017,.025)*(.31+.08*stria)*(1.-u*u);
+                    rgb+=film*(.38+vein*.51+rim)+scatter*(thin*thin+.12*vein+.39*scar);
+                }
             }
             if !CORE_ONLY && style==11u {
-                let a=v.local.y*6.+dot(n,vec3f(-.4,.9,.4))*3.6+v.local.z*3.;
-                let oil=.5+.5*cos(a+vec3f(.0,2.1,4.2));
-                let polish=saturate(.62+.38*sin(110.*v.local.y+36.*v.local.z));
-                rgb+=day*(.003+rim*(.062+.26*polish*polish))*mix(vec3f(.24,.25,.27),oil*oil*oil,f.mood.x);
+                // Dragon keratin scales, armour plates and horn ridges: dark matte-satin
+                // organic texture with crevice occlusion and directional room-lamp sheen
+                // — zero oil-slick rainbow or unlit uniform rim.
+                let sc_p=v.local.xz*28.+v.local.y*vec2f(19.,-23.);
+                let scale_cell=fibres(sc_p);
+                let ridge=fibres(sc_p*2.6+scale_cell*1.4);
+                let crevice=smoothstep(.18,.62,scale_cell*.65+ridge*.35);
+                let ridge_spec=pow(saturate(ridge),3.)*(.12+.88*rim);
+                let lit_rim=(lamp.rgb*lamp_power*approach+pin*visibility*day+environment*.45)*ridge_spec*.22;
+                rgb=rgb*(.58+.52*crevice)+lit_rim*(base*.6+vec3f(.16,.15,.18));
             }
             if style==12u {
-                let stripe=pow(abs(sin(7.*n.x+3.*n.z+view.x)),28.);
-                rgb+=day*(vec3f(.19,.21,.34)*rim+vec3f(1.,.88,.64)*stripe*(.24+.52*rim));
+                if v.params.z>.2 {
+                    // Strata gallery lamps and glass tabletops: real Fresnel catch of
+                    // the gallery lights, no view-locked sine stripe.
+                    rgb+=day*occlusion*(environment*(.12+.36*rim)+lamp.rgb*lamp_sheen*.25);
+                } else {
+                    let stripe=pow(abs(sin(7.*n.x+3.*n.z+view.x)),28.);
+                    rgb+=day*(vec3f(.19,.21,.34)*rim+vec3f(1.,.88,.64)*stripe*(.24+.52*rim));
+                }
             }
             if style==7u {
-                let threads=cos(p.y*26.+n.x*5.+vec3f(0.,2.1,4.2));
-                rgb+=day*(.8+1.94*rim)*(threads*.21*f.mood.x+vec3f(.92,.91,.89));
+                // Keep resting bridal veil (f.mood.x==0) identical; under dream effects
+                // keep the sheen warm and woven instead of rainbow-striped.
+                let weave_s=(.5+.5*cos(p.y*28.+n.x*5.))*.14*f.mood.x;
+                rgb+=day*(.8+1.94*rim)*(vec3f(.92,.91,.89)+vec3f(.18,.15,.10)*weave_s);
             }
         }
     }
     if f.fabric.w>0. && abs(p.x)<10.4 && abs(p.z-.5)<8.75 {
-        // The prism in the high window throws the same ribbon on both rugs.
+        // Warm chandelier spill falls naturally onto both mirrored floors (no rainbow ribbon).
         let high=min(p.y,f.fabric.w-p.y);
-        let across=p.x+.62*p.z-.12*high-.20*sin(f.eye_time.w*.29);
-        let streak=across*.175+high*.028;
-        let prism=.5+.5*cos(streak*6.28318+vec3f(0.,-2.094,2.094));
-        let beam=pow(max(.0,1.-abs(fract(streak+.5)-.5)*2.0),2.1);
-        let grazing=(1.-smoothstep(.07,.43,high))*(1.-smoothstep(2.,7.,abs(p.x)));
-        rgb+=power*prism*prism*beam*grazing*(.24+.24*base);
+        let across=p.x+.62*p.z-.12*high;
+        let shaft=exp(-across*across*.095);
+        let grazing=(1.-smoothstep(.07,.45,high))*(1.-smoothstep(2.,7.,abs(p.x)));
+        rgb+=power*vec3f(.18,.13,.085)*shaft*grazing*(.24+.24*base);
         if reflected {
-            rgb+=base*vec3(.44,.16,.12)*power*(.52-.48*n.y);
-            rgb+=vec3(.08,.026,.015)*power*max(0.,-n.y);
+            rgb+=base*vec3(.34,.14,.10)*power*(.52-.48*n.y);
+            rgb+=vec3(.06,.024,.014)*power*max(0.,-n.y);
         }
         if human {rgb*=.5+.48*(1.-smoothstep(1.7,6.,distance(p,eye)));}
     }

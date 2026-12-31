@@ -168,7 +168,7 @@ impl Rig<'_> {
         &mut self,
         id: usize,
         m: &Motion,
-        (time, beat, step): (f32, f32, f32),
+        [time, beat, step]: [f32; 3],
         sit: f32,
         root: Vec3,
     ) {

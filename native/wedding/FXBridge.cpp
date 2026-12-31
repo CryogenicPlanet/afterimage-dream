@@ -1,9 +1,14 @@
 #include "FXBridge.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Effekseer.h>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
