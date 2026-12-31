@@ -8,7 +8,7 @@ use super::{
 use crate::{
     game::DT,
     geometry::hash,
-    liquid::{BODIES, Form, Liquid, SLABS, SOAKS, SPRINGS},
+    liquid::{Form, Liquid, SLABS, SOAKS, SPRINGS},
     wardrobe::{PALETTE, Part, SkinVertex, Wardrobe, model_id},
 };
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
@@ -275,7 +275,7 @@ pub(super) fn supported(d: &gpu::Device, adapter: &gpu::Adapter) -> bool {
         .flags
         .contains(gpu::DownlevelFlags::COMPUTE_SHADERS | gpu::DownlevelFlags::INDIRECT_EXECUTION)
         && l.max_storage_buffers_per_shader_stage >= 8
-        && l.max_storage_buffer_binding_size as u64 >= BLOCKS * 64 * 16
+        && l.max_storage_buffer_binding_size >= BLOCKS * 64 * 16
         && l.max_compute_invocations_per_workgroup >= 64
 }
 
@@ -606,8 +606,7 @@ impl Fluid {
                 sim.capsules[capsules] = c;
                 capsules += 1;
             };
-            for i in 0..BODIES {
-                let p = beat.bodies[i];
+            for &p in &beat.bodies {
                 if p.w <= 0. || p.truncate().length() > 7. {
                     continue;
                 }
