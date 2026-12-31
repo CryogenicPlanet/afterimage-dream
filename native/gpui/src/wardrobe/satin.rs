@@ -194,6 +194,10 @@ impl Motion {
     }
 }
 
+/// Clearances inside the folds at the height of a shoe.
+const TOE: f32 = 0.34;
+const HEEL: f32 = 0.40;
+
 impl Train {
     pub(super) fn drape(
         self,
@@ -207,10 +211,8 @@ impl Train {
         base.w_axis.y = floor;
         let inv = base.inverse();
         let lag = inv.transform_vector3(crate::data::xz(self.center - m.pos, 0.));
-        // Inner fold clearances at shoe height. Fit both ends of the
-        // stride, then let the floor edge slide within the remaining slack.
-        const TOE: f32 = 0.34;
-        const HEEL: f32 = 0.40;
+        // Fit both ends of the stride, then let the floor edge slide within
+        // the remaining slack.
         let (mut front, back) = shoe_reach(inv, feet);
         // On the floor it is the knees that hold the front out.
         for knee in knees.map(|p| inv.transform_point3(p)) {
@@ -251,6 +253,34 @@ fn shoe_reach(inv: Mat4, feet: [Mat4; 2]) -> (f32, f32) {
         })
         .fold(0., f32::max);
     (reach, heel)
+}
+
+/// Dance close to somebody. The gown keeps outside the shins of the other and
+/// still covers her own shoes.
+pub(super) fn yielding(body: Mat4, support: f32, feet: [Mat4; 2], shins: [Vec3; 2]) -> Mat4 {
+    const SHIN: f32 = 0.085;
+    const FOLDS: f32 = 0.045;
+    let mut base = body;
+    base.w_axis.y = support;
+    let inverse = base.inverse();
+    let (front, back) = shoe_reach(inverse, feet);
+    let depth = ((front + back) / (TOE + HEEL)).max(1.);
+    let away = shins.map(|p| {
+        let p = inverse.transform_point3(p).with_y(0.);
+        let out = p.normalize_or_zero();
+        let form = outline(1., (-out.z).max(0.)) + FOLDS;
+        let edge = 1. / (out.x / form.x).hypot(out.z / (form.y * depth)).max(0.1);
+        out * -(edge + SHIN - p.length()).max(0.)
+    });
+    // Two legs on one side push as far as the nearer one.
+    let push = away[0].min(away[1]).min(Vec3::ZERO) + away[0].max(away[1]).max(Vec3::ZERO);
+    let aside = 0.5 * push.x.clamp(-0.16, 0.16);
+    let shift = push.z.min(HEEL * depth - back).max(front - TOE * depth);
+    let mut hem = Mat4::from_scale(vec3(1. + 0.15 * (depth - 1.), 1., depth));
+    hem.w_axis = vec3(aside, 0., shift).extend(1.);
+    // The waist stays where it is.
+    (hem.y_axis.x, hem.y_axis.z) = (-aside, -shift);
+    base * hem
 }
 
 /// Compute lift from the longer step while keeping the back edge grounded.
