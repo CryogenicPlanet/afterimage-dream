@@ -178,6 +178,17 @@ pub(crate) fn cascade(m: &mut Model, seed: u32, f: Form, gravity: f32) {
     }
     let high = h - 0.211;
     let width = wide - 0.18;
+    // Thin continuous backing sheet of falling water behind the braided streams
+    // so the curtain reads as one living veil rather than gapped vertical ribbons.
+    if gravity >= 0.06 {
+        let track = blood::fall(high - pool, 0.42, gravity, 18);
+        m.mapped(FLOW, 12, 17, false, |u, t| {
+            let [z_f, y_f, travel] = track[(t * 17.).round() as usize];
+            let x = (u - 0.5) * width;
+            let ripple = 0.008 * (u * 29. + t * 14.).sin() * t;
+            (v(x, high - y_f, -0.218 + z_f + ripple), [u * 7.5, travel])
+        });
+    }
     let mut z = 0.;
     for i in 0..f.repeat {
         let step = width / f.repeat as f32;
