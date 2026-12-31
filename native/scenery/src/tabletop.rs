@@ -196,9 +196,7 @@ const TULIP: [(f32, f32); 27] = [
 ];
 
 pub(crate) fn flute(m: &mut Model) {
-    // A silver foot and stem under the crystal, as for a toast at a wedding.
-    thrown(m, SALVER, 24, &TULIP[..12]);
-    thrown(m, CLEAR, 36, &TULIP[11..]);
+    thrown(m, CLEAR, 36, &TULIP);
     gilt_line(m, 0.0235, 0.1713);
     let fill = [
         (0., 0.0682, 0.),
