@@ -190,19 +190,37 @@ fn garage_floor(p:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32)->Paving {
     var c=base*mix(vec3f(.96),tint*(.62+.76*seed.y),seen)*(.52+.40*s.b+.50*s.a);
     c=mix(c,vec3f(.022,.020,.019),.9*joint);
 
-    // Bays stand six metres apart, with the engine towards the wall.
-    let bay=p.x-6.*round(p.x/6.);
-    let track=abs(abs(bay)-.79)+.05*(close.g-.5);
-    let tyre=smoothstep(.16,.07,track)*smoothstep(.30,.62,.5*close.a+.5*soil.b)*(1.-smoothstep(16.2,16.6,p.y))*step(3.,abs(p.x));
-    c*=1.-.62*tyre;
-    let sump=length((vec2f(bay,p.y-14.7+.5*(grain(vec2f(round(p.x/6.),4.))-.5)))*vec2f(1.5,1.))+.62*(soil.g-.5)+.24*(close.g-.5);
-    let oil=smoothstep(.42,.20,sump)*step(3.,abs(p.x));
-    let drip=smoothstep(.62,.74,close.b*.7+.3*soil.b)*smoothstep(.95,.3,sump);
-    let black=max(oil,.7*drip);
-    c*=1.-.86*black;
-    let rough=clamp(.60+.22*s.a-.22*tyre-.46*black+.2*joint,.10,1.);
-    let tilt=cut*.46*seen*(1.-.7*black)+out*crown*.42+(seed-.5)*.035*seen;
-    return Paving(c,tilt,rough,0.,.8*black*(1.-joint),joint);
+    // Bays stand six metres apart; cars sit at z = 13.5 facing -Z (engine near z = 12.2).
+    // Curved approach tyre tracks swing into each bay from the z = 9.5..11.5 aisle,
+    // and glossy oil spots gather under the front sump and beside the nose.
+    let bay_id=round(p.x/6.);
+    let bay=p.x-6.*bay_id;
+    let in_bay=step(3.,abs(p.x));
+    let turn=max(0.,11.8-p.y);
+    let swing=bay-sign(p.x)*.24*turn*turn;
+    let track=abs(abs(swing)-.82)+.045*(close.g-.5);
+    let tyre=smoothstep(.20,.06,track)*smoothstep(.22,.60,.5*close.a+.5*soil.b)
+        *(1.-smoothstep(15.6,16.4,p.y))*smoothstep(9.2,9.8,p.y)*in_bay;
+    // Slight turning scuff beside the front-left wheel where cars park and pull out.
+    let scuff_d=abs(abs(bay+.18*max(0.,12.3-p.y))-.88);
+    let scuff=smoothstep(.15,.04,scuff_d)*smoothstep(9.8,11.0,p.y)*(1.-smoothstep(12.2,13.6,p.y))
+        *smoothstep(.28,.64,close.b*.6+.4*soil.g)*in_bay;
+    let rubber=max(tyre,.82*scuff);
+    c*=1.-.78*rubber;
+    let bay_seed=grain(vec2f(bay_id,4.1));
+    let sump_a=length((vec2f(bay-.14*(bay_seed-.5),p.y-12.15+.25*(bay_seed-.5)))*vec2f(1.25,1.))
+        +.48*(soil.g-.5)+.20*(close.g-.5);
+    // Secondary stray drip spot visible right beside / ahead of the front bumper & flank.
+    let side_x=bay+sign(p.x)*1.18+.18*(bay_seed-.5);
+    let side_y=p.y-11.55-.35*(grain(vec2f(bay_id,9.7))-.5);
+    let spot_b=length(vec2f(side_x*1.45,side_y*1.25))+.28*(soil.b-.5)+.16*(close.g-.5);
+    let oil=max(smoothstep(.52,.22,sump_a),smoothstep(.34,.14,spot_b)*.92)*in_bay;
+    let drip=smoothstep(.60,.74,close.b*.68+.32*soil.b)*smoothstep(1.05,.25,min(sump_a,spot_b))*in_bay;
+    let black=max(oil,.72*drip);
+    c*=1.-.88*black;
+    let rough=clamp(.60+.22*s.a-.28*rubber-.50*black+.2*joint,.08,1.);
+    let tilt=cut*.46*seen*(1.-.8*black)+out*crown*.42+(seed-.5)*.035*seen;
+    return Paving(c,tilt,rough,0.,.88*black*(1.-joint),joint);
 }
 
 // White octagons and small black dots, set by hand and scrubbed every night.

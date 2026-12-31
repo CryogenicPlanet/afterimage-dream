@@ -397,7 +397,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         spec=pow(saturate(dot(n,normalize(key+view))),spec_power);
         lamp_sheen=pow(saturate(dot(n,normalize(to_lamp+view))),spec_power*.56);
     }
-    if use_ggx {
+    let car_coat=!CORE_ONLY && !person && is_car_paint(style,v.params);
+    if car_coat {
+        rgb=car_paint_radiance(v,n,base,view,irradiance,lamp.rgb,to_lamp,approach,key,pin,visibility,occlusion,day,environment,mirror,polish);
+    } else if use_ggx {
         // Energy-conserving GGX + roughness-attenuated Schlick Fresnel + geometric
         // specular AA for marble, brass, lacquered wood and furnishings.
         let ndv=max(.001,facing);
@@ -419,7 +422,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
         rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;
     }
-    if polish>0. {
+    if polish>0. && !car_coat {
         rgb+=mirror*(fresnel+(max(vec3f(1.-rough),fresnel)-fresnel)*pow5(facing));
     }
     // People, vehicles, glass, water and the other individual finishes.
@@ -633,7 +636,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         }
     }
     if MADE_LIGHTS && (person || !(style==100u && v.params.z>0.)) {
-        rgb+=practical_light(p,n,nd,view,base,rough,metal,skin_tone,nook,aa_var);
+        if !car_coat {rgb+=practical_light(p,n,nd,view,base,rough,metal,skin_tone,nook,aa_var);}
         var lit=vec3f(0.);
         var fill=vec3f(0.);
         for(var i=0u;i<SPOTS;i++) {

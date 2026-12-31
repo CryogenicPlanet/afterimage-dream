@@ -196,6 +196,7 @@ pub fn material_id(name: &str) -> u32 {
         "earth" => 47,
         "blade" => 48,
         "wrought" => 49,
+        "car shadow" => 50,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,
