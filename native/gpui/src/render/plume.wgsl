@@ -86,7 +86,7 @@ fn scorchPixel(v: Varying, dp: vec3f, dq: vec3f) -> vec4f {
         + vec3f(0.032, 0.028, 0.038);
 
     // 1. Softly feathered singed umber-soot wool halo ahead of carbonization.
-    let toasted = vec3f(0.036, 0.013, 0.007) * (0.35 + 0.65 * room);
+    let toasted = vec3f(0.085, 0.030, 0.012) * (0.55 + 0.45 * m2) * (0.35 + 0.65 * room);
     // 2. Matte velvety black charred wool with fine carbonized pile grain.
     let char_col = vec3f(0.0042, 0.0035, 0.0041) * (0.26 + 1.10 * m2 * (0.65 + 0.55 * m3)) * (0.26 + 0.74 * room);
     // 3. Powdery grey ash collecting subtly where fuel is spent and cooling.
@@ -114,11 +114,14 @@ fn scorchPixel(v: Varying, dp: vec3f, dq: vec3f) -> vec4f {
         let coal = rim_coal * 1.30 + bed_coal * 0.75;
         let coal_temp = saturate(0.10 + 0.46 * rim_coal + 0.26 * bed_coal + 0.14 * draft);
         ember_emit = fire_blackbody(coal_temp) * coal;
+        // Flames share one bed: a low sheet licks over the pile between them.
+        let sheet = smoothstep(0.35, 0.95, heat) * smoothstep(0.34, 0.80, 0.50 * draft + 0.20 * m1 + 0.30 * m2);
+        ember_emit += fire_blackbody(0.10 + 0.52 * sheet) * sheet * 0.42;
     }
 
     // Soft smoky feather into the unburned carpet pile (no hard puddle border).
-    let singe_a = smoothstep(0.04, 0.48, char_v);
-    let char_a = smoothstep(0.24, 0.70, char_v);
+    let singe_a = smoothstep(0.02, 0.55, char_v);
+    let char_a = smoothstep(0.50, 1.00, char_v);
     let surface_col = mix(mix(toasted, char_col, char_a), ash_col, ash_mask);
     let alpha = saturate(singe_a * 0.56 + char_a * 0.43 + rim_coal * 0.72);
     if alpha < 0.004 {
