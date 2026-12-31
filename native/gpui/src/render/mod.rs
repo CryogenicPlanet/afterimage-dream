@@ -2301,6 +2301,9 @@ impl Renderer {
         let horizon = &mut self.horizon;
         let pending = horizon.resolve(d, q, table, landscape);
         let relight = changed || self.lamps_revision != v.venue.lamps_revision;
+        if relight && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         let missing = light_shell.filter(|&i| self.lights[i].is_none());
         let mut room = || {
             self.room_cache
@@ -2338,7 +2341,11 @@ impl Renderer {
         };
         let tier = usize::from(self.reflections.max(self.shadows).min(3));
         let drops = fluid::DROPS[tier];
-        if self.water.as_ref().is_none_or(|w| !w.fits(l, drops)) {
+        let rebuilt = self
+            .water
+            .as_ref()
+            .is_none_or(|w| !w.fits(v.scene_id, l, drops));
+        if rebuilt {
             let actor = l.model();
             let a = &self.wardrobe.actors()[actor];
             let (mut vertices, mut indices) = a.mesh(&self.costumes)?;
@@ -2353,8 +2360,18 @@ impl Renderer {
             ));
         }
         let water = self.water.as_mut().unwrap();
-        water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
+        let reset = water.advance(
+            &self.device,
+            &self.queue,
+            &self.wardrobe,
+            v.scene_id,
+            l,
+            self.live,
+        );
         water.focus(&self.device, &self.queue, l, *fraction);
+        if (rebuilt || reset) && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         if self.probe.is_none() {
             self.probe = Some(probe::Probe::new(
                 &self.device,
@@ -2842,11 +2859,24 @@ impl Renderer {
             label: Some("Hotel"),
         });
         // Rays run straight, and one frame of them is too coarse to print.
-        let straight = v.bend.bend[2] == 0. && mezzanine == 0. && v.lens_focus <= 0.;
+        let rays_enabled = self.reflections >= 2 && v.bend.bend[2] == 0. && mezzanine == 0.;
+        if !rays_enabled
+            && let Some(scene) = &mut self.rays
+            && scene.drop_canvas()
+        {
+            self.common = self.lighting.groups(
+                d,
+                &self.pipelines.common,
+                &self.frame,
+                &self.skin,
+                (&self.light_depth, &self.lighting.basin, None),
+                flags.impulse_color.w > 0.5,
+            );
+        }
         let mut rays = self
             .rays
             .as_mut()
-            .filter(|_| straight && self.reflections >= 2);
+            .filter(|_| rays_enabled && v.lens_focus <= 0.);
         if let Some(scene) = &mut rays {
             let limbs = |id: usize| {
                 let bones = &palette[id];

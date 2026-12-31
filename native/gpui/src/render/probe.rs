@@ -165,6 +165,11 @@ impl Probe {
         }
     }
 
+    pub(super) fn refresh(&mut self) {
+        self.taken = 0;
+        self.waited = 0;
+    }
+
     /// The cameras to expose this time. A still wants all of them at once. In
     /// play the first drops have barely risen when the last face is ready.
     pub(super) fn due(
@@ -199,6 +204,9 @@ impl Probe {
                 view.screen[1] = FACE as f32;
                 view.screen[2] = 1.;
                 view.scene[2] = 4.;
+                view.jitter.x = 0.;
+                view.jitter.y = 0.;
+                view.mood.z = 0.;
                 view.clip = Vec4::W;
                 view.jitter = Vec4::ZERO;
                 q.write_buffer(&self.frames[face], 0, bytemuck::bytes_of(&view));

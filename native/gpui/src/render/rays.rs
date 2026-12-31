@@ -235,6 +235,7 @@ struct Canvas {
 pub(super) struct Rays {
     still: gpu::Tlas,
     live: gpu::Tlas,
+    caps: [u32; 2],
     counts: [usize; 2],
     facets: gpu::Buffer,
     /// The next free facet, and how often the list has started over.
@@ -533,9 +534,12 @@ impl Rays {
         let known = facets(&round);
         let facets = storage(d, "Facets", Use::STORAGE, FACETS * 8);
         q.write_buffer(&facets, 0, cast_slice(&known));
+        let max = d.limits().max_tlas_instance_count;
+        let caps = [STILL.min(max), LIVE.min(max)];
         Some(Self {
-            still: tlas(STILL),
-            live: tlas(LIVE),
+            still: tlas(caps[0]),
+            live: tlas(caps[1]),
+            caps,
             counts: [0; 2],
             facets,
             top: known.len() as u32,
@@ -665,7 +669,7 @@ impl Rays {
             let (turning, rows): (Vec<_>, Vec<_>) =
                 rows.into_iter().partition(|(_, row, _)| turns(row));
             self.turning = turning;
-            let rows = rows.iter().take(STILL as usize).enumerate();
+            let rows = rows.iter().take(self.caps[0] as usize).enumerate();
             let rows = rows.map(|(i, (blas, row, info))| {
                 (instance(blas, row.transform, i, stops(info)), *info)
             });
@@ -688,7 +692,7 @@ impl Rays {
             .chain(&self.turning)
             .map(|(blas, row, info)| (blas, moved(row, time), *info));
         let people = people.map(|(at, tint)| (&self.ball, at, [0, colour(tint, 0.), 0, 0]));
-        let rows = people.chain(props).take(LIVE as usize).enumerate();
+        let rows = people.chain(props).take(self.caps[1] as usize).enumerate();
         let rows = rows.map(|(i, (blas, at, info))| (instance(blas, at, i, stops(&info)), info));
         fill(
             &mut self.live,
@@ -886,6 +890,11 @@ impl Rays {
     /// The light on every surface, and what the polished ones reflect.
     pub fn lit(&self) -> Option<&[gpu::TextureView; 2]> {
         self.canvas.as_ref().map(|c| &c.lit)
+    }
+
+    /// Release the ray targets and history when rays are turned off or bent.
+    pub fn drop_canvas(&mut self) -> bool {
+        self.canvas.take().is_some()
     }
 
     pub fn cast(&mut self, cmd: &mut gpu::CommandEncoder, times: &mut super::gpu_profile::Passes) {

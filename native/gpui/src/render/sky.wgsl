@@ -170,7 +170,7 @@ fn mountain_light(d:vec3f,u:f32,y:f32,air:vec3f)->vec3f {
     let b=panorama(u,RELIEF_ROWS,RELIEF_ROWS,t);
     let first=panorama(u,2.*RELIEF_ROWS,SHELTER_ROWS,t);
     let last=panorama(u,2.*RELIEF_ROWS+SHELTER_ROWS,SHELTER_ROWS,t);
-    let ahead=normalize(d.xz);
+    let ahead=d.xz*inverseSqrt(max(1e-8,dot(d.xz,d.xz)));
     let s=sun_across(ahead);
     // Normal to the right, up and ahead. The bake stores the side it turns
     // towards the hotel.
@@ -293,8 +293,8 @@ fn moon_disc(d:vec3f,behind:vec3f,pixel:f32)->vec3f {
     let radius=f.moon.w*.80;
     let off=distance(axis,d);
     var col=behind;
-    if off<radius+pixel {
-        let zenith=select(vec3f(0.,1.,0.),vec3f(0.,0.,1.),axis.y>.97);
+    if radius>0. && off<radius+pixel {
+        let zenith=select(vec3f(0.,1.,0.),vec3f(0.,0.,1.),abs(axis.y)>.97);
         let right=normalize(cross(axis,zenith));
         let p=vec2f(dot(d,right),dot(d,cross(right,axis)))/radius;
         // The face tilts as it rises. The full disc has no limb darkening.

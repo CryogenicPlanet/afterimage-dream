@@ -152,9 +152,10 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     // `globe` draws the surface of a floating body.
     for(var k=0u;k<5u;k++) {
         let d=centre-look.lift[k].xyz;
-        if dot(d,d)>2.4*look.lift[k].w*look.lift[k].w {continue;}
-        let o=normalize(d);
-        if length(d)<look.lift[k].w*ring(o,k,look.clock.y)*1.24 && filled[k*GLOBE+nearest(o)]>.72 {return;}
+        let r2=dot(d,d);
+        if look.lift[k].w<=0. || r2>2.4*look.lift[k].w*look.lift[k].w {continue;}
+        let o=select(vec3f(0.,1.,0.),d*inverseSqrt(r2),r2>1e-10);
+        if sqrt(r2)<look.lift[k].w*ring(o,k,look.clock.y)*1.24 && filled[k*GLOBE+nearest(o)]>.72 {return;}
     }
     // Deep in her body a drop can be neither seen nor missed.
     if look.clock.z>0. && full>.62 && aims[i].hold>.99 && aims[i].pull>12.
@@ -414,7 +415,9 @@ fn near_normal(at:vec2i,z:f32,p:vec3f)->vec3f {
     if max(jump.x,jump.y)>limit {gx=select(p-point_at(at-x,l),point_at(at+x,r)-p,jump.y<jump.x);}
     var gy=point_at(at+y,d)-point_at(at-y,u);
     if max(jump.z,jump.w)>limit {gy=select(p-point_at(at-y,u),point_at(at+y,d)-p,jump.w<jump.z);}
-    return normalize(cross(gy,gx));
+    let c=cross(gy,gx);
+    let c2=dot(c,c);
+    return select(vec3f(0.,1.,0.),c*inverseSqrt(c2),c2>1e-12);
 }
 fn far_point(uv:vec2f)->vec4f {
     // Too fine a depth for the sampler, which only blends half floats.
@@ -454,7 +457,7 @@ fn march(p:vec3f,d:vec3f)->Met {
 }
 // The whole room in every direction, see probe.wgsl.
 fn surroundings(d:vec3f,level:f32)->vec3f {
-    let q=d/(abs(d.x)+abs(d.y)+abs(d.z));
+    let q=d/max(1e-6,abs(d.x)+abs(d.y)+abs(d.z));
     var e=q.xz;
     if q.y<0. {e=(1.-abs(e.yx))*select(vec2f(-1.),vec2f(1.),e>=vec2f(0.));}
     return textureSampleLevel(around,smoothly,e*.5+.5,level).rgb;
@@ -497,11 +500,15 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     let wall=textureLoad(scene_z,at,0).r;
     let eye=f.eye_time.xyz;
     let p=eye+ray(v.uv)*min(z,NONE);
-    let i=normalize(p-eye);
+    let i=normalize(ray(v.uv));
     let own=textureLoad(skin_n,at,0);
     var n=near_normal(at,z,p);
-    n=normalize(mix(n,own.xyz,own.w*.86));
-    if dot(n,i)>0. {n=normalize(n-1.02*dot(n,i)*i);}
+    let blended=mix(n,own.xyz,own.w*.86);
+    n=blended*inverseSqrt(max(1e-12,dot(blended,blended)));
+    if dot(n,i)>0. {
+        let bent=n-1.02*dot(n,i)*i;
+        n=bent*inverseSqrt(max(1e-12,dot(bent,bent)));
+    }
     let bulk=textureSampleLevel(body,smoothly,v.uv,0.);
     let back=far_point(v.uv);
     let across=max(0.,back.w-z);
@@ -571,9 +578,10 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
 struct Laid { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
 @fragment fn lay(v:Screen)->Laid {
     let at=vec2i(v.clip.xy);
+    let last=vec2i(textureDimensions(film))-1;
     var sum=vec4f(0.);
     for(var y=-1;y<=1;y++) {for(var x=-1;x<=1;x++) {
-        sum+=textureLoad(film,at+vec2i(x,y),0)*f32((2-abs(x))*(2-abs(y)))/16.;
+        sum+=textureLoad(film,clamp(at+vec2i(x,y),vec2i(0),last),0)*f32((2-abs(x))*(2-abs(y)))/16.;
     }}
     if sum.a<=0. {discard;}
     let own=textureLoad(film,at,0);

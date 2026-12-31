@@ -459,12 +459,12 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
 @fragment fn clothStride(v:Stride)->@location(0) vec4f {
     let hair=cloth.params.w==22.;
     if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) {discard;}
-    let trip=(v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5);
+    let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
     return vec4f(trip,folded(v.n));
 }
 // A normal on an octahedron, y up, for the rays to start from.
 fn folded(normal:vec3f)->vec2f {
-    let n=normal/(abs(normal.x)+abs(normal.y)+abs(normal.z));
+    let n=normal/max(1e-8,abs(normal.x)+abs(normal.y)+abs(normal.z));
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
     return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
@@ -1417,7 +1417,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     let lamps=max(pow(saturate(dot(out,normalize(vec3f(-.30,1.,.22)))),90.),
         .7*pow(saturate(dot(out,normalize(vec3f(.62,.30,-.72)))),120.));
     let p=vec4f(at+n*.002,1.);
-    let clip=f.vp*p;
+    let clip=steady(f.vp*p);
     if lamps<.02 || dot(f.clip,p)<.003 || clip.w<.23 {return none;}
     // Two millimetres across. Below a pixel it dims instead of shrinking.
     let size=f.screen.z*f.screen.y*.5/clip.w*.0022;

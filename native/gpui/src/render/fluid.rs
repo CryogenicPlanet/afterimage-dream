@@ -286,8 +286,10 @@ struct Figure {
 
 pub(super) struct Fluid {
     drops: u32,
+    scene: u32,
     run: u32,
     tick: u32,
+    posed: bool,
     figure: Figure,
     b: Buffers,
     mark: Group,
@@ -479,8 +481,10 @@ impl Fluid {
         let draw = Draw::new(d, frames, &look, &b, drops);
         Self {
             drops,
+            scene: u32::MAX,
             run: 0,
             tick: 0,
+            posed: false,
             figure: Figure {
                 actor,
                 indices: init(d, "Water figure", Use::INDEX, cast_slice(&kept)),
@@ -509,27 +513,35 @@ impl Fluid {
         }
     }
 
-    pub(super) fn fits(&self, l: &Liquid, drops: u32) -> bool {
+    pub(super) fn fits(&self, scene: u32, l: &Liquid, drops: u32) -> bool {
         let same = l.beat(l.tick).is_none_or(|b| match b.form {
             Form::Figure(who) => model_id(who) == self.figure.actor,
             _ => true,
         });
-        self.run == l.run || (same && self.drops == drops)
+        same && (self.drops == drops
+            || ((self.scene, self.run) == (scene, l.run) && l.tick > l.beats.len() as u32))
     }
 
     /// Catch up with the dream. A live view gives up after a few ticks rather
     /// than fall further behind. A still replays everything it remembers.
+    /// Returns true when the solver started over for a new scene or run.
     pub(super) fn advance(
         &mut self,
         d: &gpu::Device,
         q: &gpu::Queue,
         wardrobe: &Wardrobe,
+        scene: u32,
         l: &Liquid,
         live: bool,
-    ) {
-        if self.run != l.run {
+    ) -> bool {
+        let reset = (self.scene, self.run) != (scene, l.run);
+        if reset {
+            self.scene = scene;
             self.run = l.run;
             self.tick = 0;
+            self.posed = false;
+            self.figure.floats = false;
+            self.wet = 0;
             self.site = l.site;
             let mut cmd = d.create_command_encoder(&Default::default());
             let [a, b] = &self.b.pools;
@@ -574,12 +586,13 @@ impl Fluid {
                     .sample(who, &beat.motion, beat.time, beat.show)
                     .bones
                     .map(|m| down * m);
-                self.palette[0] = if self.tick == 1 {
-                    bones
-                } else {
+                self.palette[0] = if self.posed {
                     self.palette[1]
+                } else {
+                    bones
                 };
                 self.palette[1] = bones;
+                self.posed = true;
                 q.write_buffer(&self.b.bones, 0, cast_slice(&self.palette));
             }
             let age = self.tick as f32 * DT;
@@ -702,6 +715,7 @@ impl Fluid {
             q.submit([cmd.finish()]);
             self.wet = 1 - self.tick as usize % 2;
         }
+        reset
     }
 
     /// Where to photograph the room from. Level with her heart.

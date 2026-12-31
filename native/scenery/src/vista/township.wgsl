@@ -40,9 +40,9 @@ fn lantern_field(v:Varying)->vec3f {
     let p=v.intrinsic;
     if any(abs(p.xz)>vec2f(127.9)) || f.air.x>.99 {return vec3f(0.);}
     let q=vec2u((p.xz+128.)*.25);
-    let tile=(q.y*64u+q.x)*6u;
+    let tile=(q.y*64u+q.x)*7u;
     var sum=vec3f(0.);
-    for(var slot=0u;slot<24u;slot++) {
+    for(var slot=0u;slot<28u;slot++) {
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
@@ -51,7 +51,7 @@ fn lantern_field(v:Varying)->vec3f {
         let reach=saturate(1.-r2/196.);
         if reach<=0. {continue;}
         let power=f32(u32(l.w)>>16u)/255.;
-        sum+=to*(reach*reach*power*power*inverseSqrt(r2)/(.8+r2));
+        sum+=to*(reach*reach*power*power*inverseSqrt(max(r2,1e-6))/(.8+r2));
     }
     return bendDirection(sum,v.intrinsic);
 }
@@ -61,10 +61,10 @@ fn lamp_glints(v:Varying,n:vec3f,eye:vec3f,rough:f32,metal:f32)->vec3f {
     let p=v.intrinsic.xz;
     if any(abs(p)>vec2f(127.9)) || f.air.x>.99 {return vec3f(0.);}
     let q=vec2u((p+128.)*.25);
-    let tile=(q.y*64u+q.x)*6u;
+    let tile=(q.y*64u+q.x)*7u;
     let nv=max(.02,dot(n,eye));
     var sum=0.;
-    for(var slot=0u;slot<24u;slot++) {
+    for(var slot=0u;slot<28u;slot++) {
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
@@ -165,8 +165,8 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
     let depth=select(3.1+1.3*e,4.6,shop);
     let still=.012+.020*c;
 
-    let ahead=sign(s);
-    let run=(vec2f(ahead.x*half,select(base_y,head_y,s.y>0.))-q)/select(s,ahead*.0001+.00001,abs(s)<vec2f(.0001));
+    let ahead=select(vec2f(-1.),vec2f(1.),s>=vec2f(0.));
+    let run=(vec2f(ahead.x*half,select(base_y,head_y,s.y>0.))-q)/select(s,ahead*.0001,abs(s)<vec2f(.0001));
     let t=min(depth,min(run.x,run.y));
     let hit=q+s*t;
     let across=run.x<min(run.y,depth);
@@ -180,7 +180,7 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
     let r2=dot(to,to);
     let facing=select(select(to.z,-ahead.x*to.x,across)*vec2f(-1.,1.).x*-1.,-ahead.y*to.y,level_face);
     let depth_face=!across && !level_face;
-    let cosine=max(0.,select(facing,-to.z,depth_face))*inverseSqrt(r2);
+    let cosine=max(0.,select(facing,-to.z,depth_face))*inverseSqrt(max(r2,1e-6));
     var glow=.11+1.55*cosine/(.55+r2);
 
     var paper=mix(vec3f(.62,.52,.38),vec3f(.38,.42,.34),smoothstep(.2,.7,e));
