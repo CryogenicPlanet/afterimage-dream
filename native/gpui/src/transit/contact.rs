@@ -587,14 +587,14 @@ impl Game {
         }
         let mut target = to;
         let mut reacting = false;
-        let clear = |world: &Game, p: Vec2| {
+        let clear = |world: &Game, p: Vec2, gap: f32| {
             world.nav.clear(p)
                 && world.camera.p.distance(p)
                     >= crate::game::clearance(id).min(world.camera.p.distance(at))
                 && world.people.iter().enumerate().all(|(j, a)| {
                     j == id
                         || !world.set.present[j]
-                        || p.distance(a.pos) >= 0.53f32.min(at.distance(a.pos))
+                        || p.distance(a.pos) >= gap.min(at.distance(a.pos))
                 })
         };
         let goal = self.people[id].route.last().copied().unwrap_or(to) - at;
@@ -604,12 +604,16 @@ impl Game {
             if pass.wait_if_blocked {
                 target = at;
             }
-            for &step in &pass.choices[..pass.count] {
-                let q = at + step;
-                if clear(self, q) && !self.fleet.blocked(q, floor) {
-                    target = q;
-                    reacting = true;
-                    break;
+            // Prefer comfortable guest spacing, but allow brushing past a close
+            // partner rather than freezing inside an approaching vehicle.
+            'dodge: for gap in [0.53_f32, 0.30] {
+                for &step in &pass.choices[..pass.count] {
+                    let q = at + step;
+                    if clear(self, q, gap) && !self.fleet.blocked(q, floor) {
+                        target = q;
+                        reacting = true;
+                        break 'dodge;
+                    }
                 }
             }
             let a = &mut self.people[id];
@@ -639,7 +643,7 @@ impl Game {
         let pushed = result.xz();
         let mut carry = Vec2::ZERO;
         if (pushed - target).length_squared() > 1e-10 {
-            if clear(self, pushed)
+            if clear(self, pushed, 0.30)
                 && self.nav.player(pushed, result.y)
                 && self.doorway_clear(pushed, result.y)
                 && self.nav.clear_segment(before + Vec3::Y, result + Vec3::Y)

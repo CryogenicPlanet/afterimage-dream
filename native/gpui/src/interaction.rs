@@ -472,7 +472,7 @@ impl Game {
         );
         Ok(())
     }
-    fn candidate(&self, w: &Mood, replay: bool) -> Result<(Hotel, Option<Routes>)> {
+    fn candidate(&self, w: &Mood) -> Result<(Hotel, Option<Routes>)> {
         crate::portal::validate(&w.environment.portals, self.hotel.bounds)
             .map_err(anyhow::Error::msg)?;
         let h = self.staged_hotel(w);
@@ -563,12 +563,11 @@ impl Game {
                 i,
                 &h,
                 nav,
-                &self.mood,
-                w,
                 a.pos,
+                a.floor,
                 self.camera.p,
                 now,
-                replay,
+                w.environment.mezzanine,
             ) {
                 continue;
             }
@@ -802,10 +801,7 @@ impl Game {
         if replay.is_some() {
             self.restore_service_flights(&mut w);
         }
-        let stage = self
-            .restage(&w)
-            .then(|| self.candidate(&w, replay.is_some()))
-            .transpose()?;
+        let stage = self.restage(&w).then(|| self.candidate(&w)).transpose()?;
         // A motion edit can enlarge the swept volume on a table without
         // rebuilding any static geometry.
         if stage.is_none() && self.mood.environment.motion != w.environment.motion {

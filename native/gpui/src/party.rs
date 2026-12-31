@@ -160,7 +160,7 @@ impl Default for Party {
             waiter: None,
             waiter_last_pos: Vec2::ZERO,
             cues: [SocialCue::default(); CAST],
-            displaced_until: [0.; CAST],
+            displaced_until: [-1.; CAST],
             last_group_tick: 0,
         }
     }
@@ -309,31 +309,33 @@ impl Party {
         })
     }
 
-    /// True if guest `id` either remains cleanly seated in `h`/`nav` or can
-    /// get up and step clear for an Architect edit, table/chair alteration,
-    /// mezzanine toggle, or undo/redo without blocking the player's action.
+    /// True if guest `id` either remains cleanly seated in `h`/`nav` or is
+    /// seated on, rising from, walking to, or recently displaced from a chair
+    /// and can step clear for an Architect edit without blocking it.
+    /// Guests who are standing, dancing, or elevated (`floor >= 0.5`) never yield.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn guest_clear_or_yield(
         &self,
         id: usize,
         h: &Hotel,
         nav: &Routes,
-        old: &Mood,
-        w: &Mood,
         pos: Vec2,
+        floor: f32,
         player: Vec2,
         now: f32,
-        replay: bool,
+        mezzanine: bool,
     ) -> bool {
+        if floor >= 0.5 {
+            return false;
+        }
         if self.seated_clear_in(id, h, nav, pos) {
             return true;
         }
-        let seated = self.is_chair_seated(id);
-        let displaced = now <= self.displaced_until[id];
-        let furniture_or_replay =
-            replay || old.fixes != w.fixes || old.environment.mezzanine != w.environment.mezzanine;
-        if seated || displaced || (furniture_or_replay && id >= NAMES.len()) {
-            return find_edit_escape_spot(nav, h, pos, player, w.environment.mezzanine).is_some();
+        let on_or_for_chair = self.claims[id]
+            .is_some_and(|c| !c.seated || pos.distance(c.last_pos) <= 0.15);
+        let displaced = now < self.displaced_until[id];
+        if on_or_for_chair || displaced {
+            return find_edit_escape_spot(nav, h, pos, player, mezzanine).is_some();
         }
         false
     }
@@ -560,7 +562,7 @@ impl Game {
             waiter,
             waiter_last_pos,
             cues: [SocialCue::default(); CAST],
-            displaced_until: [0.; CAST],
+            displaced_until: [-1.; CAST],
             last_group_tick: u32::MAX,
         };
         // Populate initial conversation turns immediately so frame 0 has live gaze/speech.
@@ -620,96 +622,132 @@ impl Game {
         let chairs_now = self.hotel.banquet_chairs(&self.mood.props);
 
         for i in 0..CAST {
-            if !self.alive(i) || self.people[i].frozen() {
+            if self.people[i].frozen() || self.people[i].floor >= 0.5 {
                 continue;
             }
-            if let Some(mut claim) = self.party.claims[i]
-                && claim.seated
-            {
-                let slot = &self.party.chairs[claim.slot];
-                let slot_table = slot.table;
-                let slot_fixture_id = slot.fixture_id.clone();
-                let slot_seat_pos = slot.seat_pos;
-                let slot_seat_yaw = slot.seat_yaw;
-                let table_key = format!("table.{}", slot_table + 1);
-                let old_fix = old.fixes.get(&table_key);
-                let new_fix = self.mood.fixes.get(&table_key);
-                let table_changed = match (old_fix, new_fix) {
-                    (None, None) => false,
-                    (a, b) => {
-                        let physical = |f: Option<&crate::scenery_edit::Alteration>| {
-                            f.map(|x| {
-                                (
-                                    x.hidden,
-                                    x.x.map(f32::to_bits),
-                                    x.z.map(f32::to_bits),
-                                    x.scale.map(f32::to_bits),
-                                    x.spill.is_some(),
-                                )
-                            })
-                        };
-                        physical(a) != physical(b)
+            if !self.alive(i) {
+                if let Some(claim) = self.party.claims[i]
+                    && claim.seated
+                {
+                    self.party.claims[i] = None;
+                    self.party.displaced_until[i] = f32::INFINITY;
+                }
+                if now < self.party.displaced_until[i] {
+                    let pos = self.people[i].pos;
+                    if !self.nav.clear_static(pos) || !self.nav.player(pos, 0.) {
+                        let q = self.find_party_escape_spot(i, pos, mezzanine);
+                        self.people[i].pos = q;
                     }
-                };
-                let chair_ok = chairs_now.iter().find(|c| c.id == slot_fixture_id).is_some_and(
-                    |c| {
-                        let dy = (c.yaw - slot_seat_yaw).sin().atan2((c.yaw - slot_seat_yaw).cos());
-                        !c.disturbed && c.pos.distance(slot_seat_pos) <= 0.14 && dy.abs() <= 0.35
-                    },
-                );
+                }
+                continue;
+            }
+            if let Some(mut claim) = self.party.claims[i] {
+                if claim.seated && self.people[i].pos.distance(claim.last_pos) > 0.15 {
+                    // External teleport (e.g. a test moving a guest): drop the
+                    // stale chair claim without relocating them.
+                    self.party.claims[i] = None;
+                    if self.people[i].gesture == Gesture::Sit {
+                        self.people[i].seated = 0.;
+                        self.people[i].gesture = Gesture::Idle;
+                    }
+                    continue;
+                }
+                if claim.seated {
+                    let slot = &self.party.chairs[claim.slot];
+                    let slot_table = slot.table;
+                    let slot_fixture_id = slot.fixture_id.clone();
+                    let slot_seat_pos = slot.seat_pos;
+                    let slot_seat_yaw = slot.seat_yaw;
+                    let table_key = format!("table.{}", slot_table + 1);
+                    let old_fix = old.fixes.get(&table_key);
+                    let new_fix = self.mood.fixes.get(&table_key);
+                    let table_changed = match (old_fix, new_fix) {
+                        (None, None) => false,
+                        (a, b) => {
+                            let physical = |f: Option<&crate::scenery_edit::Alteration>| {
+                                f.map(|x| {
+                                    (
+                                        x.hidden,
+                                        x.x.map(f32::to_bits),
+                                        x.z.map(f32::to_bits),
+                                        x.scale.map(f32::to_bits),
+                                        x.spill.is_some(),
+                                    )
+                                })
+                            };
+                            physical(a) != physical(b)
+                        }
+                    };
+                    let chair_ok = chairs_now.iter().find(|c| c.id == slot_fixture_id).is_some_and(
+                        |c| {
+                            let dy = (c.yaw - slot_seat_yaw).sin().atan2((c.yaw - slot_seat_yaw).cos());
+                            !c.disturbed && c.pos.distance(slot_seat_pos) <= 0.14 && dy.abs() <= 0.35
+                        },
+                    );
+                    let pos = self.people[i].pos;
+                    let own = self.hotel.chair_solids(&slot_fixture_id);
+                    let table_ok = own_table_clearance(&self.hotel, slot_table, pos);
+                    let hit_by_solid = self.nav.solids.iter().enumerate().any(|(j, s)| {
+                        !own.contains(&j)
+                            && !table_ok.as_ref().is_some_and(|r| r.contains(&j))
+                            && s.hits(pos, 0., 0.22)
+                    });
+                    let portal_hit = self
+                        .hotel
+                        .portals
+                        .iter()
+                        .flat_map(crate::portal::Pair::doors)
+                        .any(|d| d.blocks(pos, 0.));
+                    let stair_hit = mezzanine && slot_table == 0;
+                    if hit_by_solid || portal_hit || stair_hit {
+                        // Physically obstructed by new geometry (e.g. scaled table,
+                        // wall, prop, or mezzanine stair): step onto clear floor at once.
+                        let q = self.find_party_escape_spot(i, pos, mezzanine);
+                        let a = &mut self.people[i];
+                        a.pos = q;
+                        a.seated = 0.;
+                        a.gesture = Gesture::Idle;
+                        a.route.clear();
+                        a.activity = "Stepping clear".into();
+                        a.next = now + 1.5;
+                        self.party.claims[i] = None;
+                        self.party.displaced_until[i] = now + 35.;
+                    } else if (!chair_ok || table_changed) && !claim.rising {
+                        // Open floor around them while their chair or table vanished,
+                        // moved away, or spilled: rise smoothly via a real blend.
+                        claim.rising = true;
+                        claim.rise_at = now;
+                        self.party.claims[i] = Some(claim);
+                        self.party.displaced_until[i] = now + 35.;
+                    }
+                    continue;
+                }
+                // Walking to a chair: if an edit puts new geometry on them, step clear.
                 let pos = self.people[i].pos;
-                let own = self.hotel.chair_solids(&slot_fixture_id);
-                let table_ok = own_table_clearance(&self.hotel, slot_table, pos);
-                let hit_by_solid = self.nav.solids.iter().enumerate().any(|(j, s)| {
-                    !own.contains(&j)
-                        && !table_ok.as_ref().is_some_and(|r| r.contains(&j))
-                        && s.hits(pos, 0., 0.22)
-                });
-                let portal_hit = self
-                    .hotel
-                    .portals
-                    .iter()
-                    .flat_map(crate::portal::Pair::doors)
-                    .any(|d| d.blocks(pos, 0.));
-                let stair_hit = mezzanine && slot_table == 0;
-                if hit_by_solid || portal_hit || stair_hit {
-                    // Physically obstructed by new geometry (e.g. scaled table,
-                    // wall, prop, or mezzanine stair): step onto clear floor at once.
+                let stair_blocked = mezzanine_opened && in_mezzanine_stair_zone(pos);
+                if !self.nav.clear_static(pos) || !self.nav.player(pos, 0.) || stair_blocked {
                     let q = self.find_party_escape_spot(i, pos, mezzanine);
                     let a = &mut self.people[i];
                     a.pos = q;
-                    a.seated = 0.;
-                    a.gesture = Gesture::Idle;
                     a.route.clear();
-                    a.activity = "Stepping clear".into();
-                    a.next = now + 1.5;
                     self.party.claims[i] = None;
-                    self.party.displaced_until[i] = now + 35.;
-                } else if (!chair_ok || table_changed) && !claim.rising {
-                    // Open floor around them while their chair or table vanished,
-                    // moved away, or spilled: rise smoothly via a real blend.
-                    claim.rising = true;
-                    claim.rise_at = now;
-                    self.party.claims[i] = Some(claim);
                     self.party.displaced_until[i] = now + 35.;
                 }
                 continue;
             }
 
-            // Standing (or walking-to-seat) guest caught inside a newly restored
-            // table/chair/mezzanine footprint on edit or undo: step clear cleanly.
-            let pos = self.people[i].pos;
-            let stair_blocked =
-                mezzanine_opened && i >= NAMES.len() && in_mezzanine_stair_zone(pos);
-            if self.people[i].floor < 0.5
-                && (!self.nav.clear_static(pos) || !self.nav.player(pos, 0.) || stair_blocked)
-            {
-                let q = self.find_party_escape_spot(i, pos, mezzanine);
-                let a = &mut self.people[i];
-                a.pos = q;
-                a.route.clear();
-                self.party.claims[i] = None;
-                self.party.displaced_until[i] = now + 35.;
+            // Only guests previously displaced from a chair yield if a follow-up
+            // edit or undo restores furniture/geometry onto their current spot.
+            if now < self.party.displaced_until[i] {
+                let pos = self.people[i].pos;
+                let stair_blocked = mezzanine_opened && in_mezzanine_stair_zone(pos);
+                if !self.nav.clear_static(pos) || !self.nav.player(pos, 0.) || stair_blocked {
+                    let q = self.find_party_escape_spot(i, pos, mezzanine);
+                    let a = &mut self.people[i];
+                    a.pos = q;
+                    a.route.clear();
+                    self.party.displaced_until[i] = now + 35.;
+                }
             }
         }
     }
@@ -747,6 +785,9 @@ impl Game {
             // If someone died or was externally teleported (e.g. a test harness),
             // drop the claim immediately so nothing pulls them back.
             if !self.alive(i) || (claim.seated && p.pos.distance(claim.last_pos) > 0.15) {
+                if !self.alive(i) && claim.seated {
+                    self.party.displaced_until[i] = f32::INFINITY;
+                }
                 self.party.claims[i] = None;
                 if self.alive(i) && p.gesture == Gesture::Sit {
                     self.people[i].seated = 0.;
@@ -811,6 +852,9 @@ impl Game {
                 if startled || chair_gone_or_moved || chair_taken || called {
                     claim.rising = true;
                     claim.rise_at = now;
+                    if claim.seated && (startled || chair_gone_or_moved) {
+                        self.party.displaced_until[i] = now + 35.;
+                    }
                 } else if duet_active {
                     claim.rising = true;
                     claim.rise_at = now + 1.35 * hash(self.dream.seed as usize + i * 23);
@@ -967,6 +1011,24 @@ impl Game {
         if !claim.seated {
             return false;
         }
+        if self.fleet.active() {
+            let at = self.people[i].pos;
+            let near_fleet = self.fleet.blocked(at, 0.)
+                || [
+                    vec2(0.45, 0.),
+                    vec2(-0.45, 0.),
+                    vec2(0., 0.45),
+                    vec2(0., -0.45),
+                ]
+                .into_iter()
+                .any(|o| self.fleet.blocked(at + o, 0.));
+            if near_fleet {
+                self.party.claims[i] = None;
+                self.people[i].seated = 0.;
+                self.people[i].gesture = Gesture::Idle;
+                return false;
+            }
+        }
         let slot_stand_pos = self.party.chairs[claim.slot].stand_pos;
         let slot_seat_pos = self.party.chairs[claim.slot].seat_pos;
         let slot_seat_yaw = self.party.chairs[claim.slot].seat_yaw;
@@ -988,6 +1050,8 @@ impl Game {
                 };
                 let unoccupied = |q: Vec2| {
                     self.nav.clear(q)
+                        && !self.fleet.blocked(q, 0.)
+                        && !self.fleet.blocked(slot_seat_pos.lerp(q, 0.5), 0.)
                         && q.distance(self.camera.p) > 0.55
                         && self.people.iter().enumerate().all(|(j, other)| {
                             j == i || !self.alive(j) || other.pos.distance(q) > 0.58
@@ -996,28 +1060,35 @@ impl Game {
                 let landing = stand_spot_candidates(slot_seat_pos, TABLES[slot_table], side_pref)
                     .into_iter()
                     .find(|&q| unoccupied(q) && self.nav.approach(q, Vec2::ZERO).is_some())
-                    .or_else(|| self.nav.clear(slot_stand_pos).then_some(slot_stand_pos))
+                    .or_else(|| {
+                        (self.nav.clear(slot_stand_pos) && !self.fleet.blocked(slot_stand_pos, 0.))
+                            .then_some(slot_stand_pos)
+                    })
                     .unwrap_or_else(|| self.nav.nearest(slot_seat_pos));
                 claim.rise_started = true;
                 claim.origin = self.people[i].pos;
                 claim.stand_target = landing;
                 claim.rise_start = self.people[i].seated.max(0.05);
             }
-            let a = &mut self.people[i];
-            let before = a.pos;
             let landing = claim.stand_target;
-            // Stand up by one continuous blend: if fully seated, hips rise
-            // over the seat first (`1.0 -> 0.65`), then step out onto `landing`.
-            // If interrupted mid-sit, blend smoothly from `claim.origin` with zero pop.
             let rate = if urgent { 2.15 } else { 1.18 };
-            a.seated = (a.seated - DT * rate).max(0.);
+            let next_seated = (self.people[i].seated - DT * rate).max(0.);
             let move_hi = if claim.rise_start >= 0.85 {
                 0.65
             } else {
                 claim.rise_start
             };
-            let move_t = smooth(0., move_hi, a.seated);
+            let move_t = smooth(0., move_hi, next_seated);
             let next_pos = landing.lerp(claim.origin, move_t);
+            if self.fleet.active() && self.fleet.blocked(next_pos, 0.) {
+                return true;
+            }
+            let a = &mut self.people[i];
+            let before = a.pos;
+            // Stand up by one continuous blend: if fully seated, hips rise
+            // over the seat first (`1.0 -> 0.65`), then step out onto `landing`.
+            // If interrupted mid-sit, blend smoothly from `claim.origin` with zero pop.
+            a.seated = next_seated;
             let dist = before.distance(next_pos);
             a.pos = next_pos;
             a.travel += dist;
@@ -1056,13 +1127,20 @@ impl Game {
             return true;
         }
 
-        let a = &mut self.people[i];
-        let before = a.pos;
         // Sitting down or remaining comfortably seated at the banquet table.
-        if a.seated < 1. {
-            a.seated = (a.seated + DT * 1.08).min(1.);
-            let move_t = smooth(0., 0.62, a.seated);
+        if self.people[i].seated < 1. {
+            let next_seated = (self.people[i].seated + DT * 1.08).min(1.);
+            let move_t = smooth(0., 0.62, next_seated);
             let next_pos = claim.origin.lerp(slot_seat_pos, move_t);
+            if self.fleet.active() && self.fleet.blocked(next_pos, 0.) {
+                self.party.claims[i] = None;
+                self.people[i].seated = 0.;
+                self.people[i].gesture = Gesture::Idle;
+                return false;
+            }
+            let a = &mut self.people[i];
+            let before = a.pos;
+            a.seated = next_seated;
             let dist = before.distance(next_pos);
             a.pos = next_pos;
             a.travel += dist;
@@ -1070,11 +1148,13 @@ impl Game {
             a.gait += (step_gait - a.gait) * (DT * 12.);
             a.turn(slot_seat_yaw, 5.);
         } else {
+            let a = &mut self.people[i];
             a.pos = slot_seat_pos;
             a.yaw = slot_seat_yaw;
             a.gait += (0. - a.gait) * (DT * 10.);
             a.accelerate(0.);
         }
+        let a = &mut self.people[i];
         a.gesture = Gesture::Sit;
         a.alarm = false;
         a.applause = 0.;
@@ -1413,6 +1493,7 @@ impl Game {
                     .is_some_and(|c| !c.disturbed);
                 if !ok_chair
                     || !self.nav.clear(slot_stand_pos)
+                    || self.fleet.blocked(slot_stand_pos, 0.)
                     || slot_stand_pos.distance(self.camera.p) < clearance(id) + 0.35
                 {
                     continue;
