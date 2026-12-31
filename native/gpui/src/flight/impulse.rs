@@ -185,7 +185,7 @@ impl Game {
         if tipped {
             self.replan();
         }
-        let seats = self.scatter_chairs(field);
+        let seats = self.scatter_chairs(field, false);
         let table = self.push_service(field).changed;
         let mut guests = false;
         for i in 0..self.people.len() {

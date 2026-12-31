@@ -46,7 +46,7 @@ struct Trace {
     var out=Trace(vec4f(-4.,-4.,2.,1.),vec2f(0.),vec3f(0.),0.);
     // Only bright surfaces release physical airborne dust & afterimage motes.
     // Keep shadows clean and dark — never spray rainbow glitter across the room.
-    if b<.16 || r>.055+.16*cue.x+saturate(b)*.14 || sample.a<.0001 {
+    if b<.16 || r>.014+.04*cue.x+saturate(b)*.035 || sample.a<.0001 {
         return out;
     }
     let h=camera.past*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),1.-sample.a*sample.a,1.);
@@ -82,7 +82,10 @@ struct Trace {
     // Ramp ghost flares continuously across marginal highlights instead of
     // jumping from a 1 px mote straight to a full-size cross at a step edge.
     let scale=clamp(camera.screen.y/800.,.75,1.8);
-    let radius=(.45+.75*s+beam*.35)*scale;
+    // A point of one pixel reads as noise. Most motes are soft, and a few float
+    // close to the eye, large and out of focus.
+    let bokeh=1.7+.9*s+4.5*pow(s,14.)+beam*.35;
+    let radius=bokeh*scale;
     // Soft airborne dust motes & warm emulsion highlights — no giant neon cross stars.
     let flare=select(0.,smoothstep(.82,1.45,b),r<.008)*0.45;
     let flareSize=scale*(4.5+9.*flash+4.*beam)*cue.x;
@@ -93,7 +96,7 @@ struct Trace {
     let dust_tint=mix(min(sample.rgb,vec3f(1.8)),vec3f(1.,.82,.56)*lum,.35);
     let color=dust_tint*(.42+.58*saturate(b));
     let life=smoothstep(0.,.18,phase)*(1.-smoothstep(.72,1.,phase));
-    let energy=life*cue.x*upheaval(pos,camera.rewrite,camera.scene.w)*(.32+.68*crest)*(.28+.72*s)*.55;
+    let energy=life*cue.x*upheaval(pos,camera.rewrite,camera.scene.w)*(.32+.68*crest)*(.28+.72*s)*1.6/(bokeh*bokeh);
     out.clip=vec4f(at.xy+corner*span*at.w*2./camera.screen.xy,at.zw);
     out.q=corner;
     out.light=color*energy*(1.+flare*flash*1.2);

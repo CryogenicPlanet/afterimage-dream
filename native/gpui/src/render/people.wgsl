@@ -75,13 +75,14 @@ fn hair_lobes(t:vec3f,view:vec3f,wi:vec3f,base:vec3f,rough:f32,tilt:f32,through:
 // Light from one side of a whole head of hair. Every lock shades the ones
 // behind it, and light that has crossed a few of them takes their colour.
 fn hair_light(view:vec3f,wi:vec3f,n:vec3f,base:vec3f)->vec3f {
-    let t=normalize(strand.along+n*(strand.height-.5)*.30);
+    // Hair that stands up still lies along the head as far as a lamp can tell.
+    let t=normalize(strand.along-n*(.6*dot(strand.along,n)-(strand.height-.5)*.30));
     let facing=dot(n,wi);
     let clear=saturate(.34+.66*facing)*mix(.50,1.,strand.open);
     let lobes=hair_lobes(t,view,wi,base,.30,(strand.tone-.5)*.42,.55*strand.open);
     let fibre=1.-abs(dot(t,wi));
     let deep=mix(saturate(.5+.5*facing),fibre,.33);
-    return lobes*clear*(3.2*strand.gloss)+sqrt(base)*base*deep*.30*mix(.35,1.,strand.open);
+    return lobes*clear*(1.35*strand.gloss)+sqrt(base)*base*deep*.30*mix(.35,1.,strand.open);
 }
 // Cloth learns from `crease` in cloth.rs where it lies on a limb, and from
 // `layers` in faces.rs how much covers it.
@@ -367,7 +368,7 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin
     let under=spot(q,vec2f(.853,.034),vec2f(.0065,.016));
     let lips=1.-smoothstep(.62,1.,length((q-vec2f(.911,0.))/vec2f(.0165,.0215)));
     let flush=.55+.75*own;
-    var blood=(1.05*nose+.72*cheek+1.45*ear+.42*chin+.46*hands)*flush*(.45+1.1*patchy)
+    var blood=(.80*nose+.34*cheek+1.15*ear+.42*chin+.46*hands)*flush*(.45+1.1*patchy)
         +.30*lid+.34*(patchy-.5)+.20*(mottle-.5);
     // The same photograph serves several people. Some spend more time outdoors.
     let sun=select(0.,fract(f32(actor)*.379+.2)-.5,actor>=16u);
@@ -380,10 +381,9 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin
     var color=max(photo+(photo-soft)*raise,photo*.35);
     color*=mix(vec3f(1.),vec3f(.62,.52,.46),max(0.,sun))*(1.-.36*min(0.,sun));
     color*=mix(vec3f(1.),vec3f(1.09,.74,.67),clamp(blood,-.35,1.25));
-    // The forehead is golden, and the jaw cooler than the cheeks above it.
-    let brow=spot(q,vec2f(.792,0.),vec2f(.024,.085));
+    // The jaw is a little cooler than the cheeks above it.
     let jowl=smoothstep(.900,.950,uv.x)*(1.-smoothstep(.11,.16,q.y));
-    color*=mix(vec3f(1.),vec3f(1.03,1.,.90),brow)*mix(vec3f(1.),vec3f(.93,.965,.99),jowl*(1.-chin));
+    color*=mix(vec3f(1.),vec3f(.97,.99,1.01),jowl*(1.-chin));
     color*=(1.+.15*(broad-.5))*mix(vec3f(1.03,1.,.94),vec3f(.985,1.,1.05),fibres(at*17.+3.1*own));
     // Tired under the eyes, more on some than on others.
     color*=mix(vec3f(1.),vec3f(.80,.74,.80),under*(.40+.55*twin)*(1.-.5*powder));
@@ -393,17 +393,17 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin
     // Grease lies in patches, which is what breaks up a highlight.
     oil*=(.20+1.6*patchy*mix(1.,.5+mottle,.8))*(1.-.75*powder)*(.7+.6*twin);
     // On dark skin the highlights are most of what shows its shape.
-    oil*=1.+1.1*(1.-smoothstep(.10,.28,photo.g));
+    oil*=1.+.55*(1.-smoothstep(.10,.28,photo.g));
 
     let fine=1.-smoothstep(.0004,.0011,pixel);
     if fine>0. {
-        height+=fine*(.00015*(mottle-.5)+.00030*(patchy-.5));
+        height+=fine*(mix(.00015,.00034,head)*(mottle-.5)+mix(.00030,.00038,head)*(patchy-.5));
         let pit=speck(uv*760.);
-        let porous=saturate(.35+1.3*nose+.9*spot(q,vec2f(.868,.030),vec2f(.018,.018))+.4*spot(q,vec2f(.79,0.),vec2f(.03,.06)));
+        let porous=saturate(.60+1.3*nose+.9*spot(q,vec2f(.868,.030),vec2f(.018,.018))+.4*spot(q,vec2f(.79,0.),vec2f(.03,.06)));
         let sharp=1.-smoothstep(.0002,.0007,pixel);
         let pore=(1.-smoothstep(.10,.42,pit.x))*step(.25,pit.y)*porous*sharp*head;
-        height-=pore*.000055;
-        color*=1.-.09*pore;
+        height-=pore*.00011;
+        color*=1.-.14*pore;
         oil*=1.-.5*pore;
     }
     // Freckles come in crowds, across the nose and shoulders of the fair.
@@ -456,8 +456,16 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin
         }
         oil=mix(oil,(.45+.75*groove)*select(.55,1.,!man),lips);
     }
-    // The rim of the lower lid is wet and pink.
+    // The eye sits in a hollow, deepest against the nose. The upper lid folds
+    // over itself, and its lashes darken the edge they grow from.
+    let socket=max(spot(q,vec2f(.833,.018),vec2f(.013,.011)),.75*spot(q,vec2f(.830,.038),vec2f(.007,.022)));
     let rim=length((q-vec2f(.8385,.0365))/vec2f(.0075,.0172));
+    let upper=smoothstep(.8405,.8365,uv.x);
+    let off=(vec2f(rim)-vec2f(1.62,1.))/vec2f(.16,.17);
+    let drawn=exp(-off*off)*upper;
+    color*=mix(vec3f(1.),vec3f(.72,.66,.67),socket*.62)*(1.-.30*drawn.x*fine)*mix(vec3f(1.),vec3f(.30,.24,.22),drawn.y*.85);
+    oil*=1.-.7*socket;
+    // The rim of the lower lid is wet and pink.
     let rw=(rim-.92)/.16;
     let wet=exp(-rw*rw)*smoothstep(.8385,.842,uv.x);
     color=mix(color,color*vec3f(1.10,.72,.70),wet*.6);

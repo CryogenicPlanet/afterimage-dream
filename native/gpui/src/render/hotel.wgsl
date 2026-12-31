@@ -366,6 +366,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         if finish.y==3. || finish.y==4. {p=parted(p);}
     }
     if style==118u {p=guttered(p,uv.y,f.eye_time.w);}
+    if style==150u {p=sloshed(p,local,m);}
     if style==148u {p=parted(p);}
     if (style==113u || style==114u) && m[3].y>-.01 && m[3].y<.05 && dot(c0.xyz,c0.xyz)<.004 {
         p=strewn(p,m[3].xyz,f.eye_time.w);
@@ -1668,7 +1669,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
     }
     if style>=100u {
         let id=style-100u;
-        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v,dlx,dly);}
+        if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside,dp,dq,chart_u,chart_v,dlx,dly,length(dnx)+length(dny));}
         if !CORE_ONLY && !optical && water_finish(id) {return water_surface(id,v,n,base,outside,dp,dq,dlx,dly,pixel);}
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
@@ -1843,7 +1844,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
         if tint.w<= -8. {return waterloop_spark(clip,corners[id],tint);}
         return ribbon_spark(clip,p.xyz,corners[id],tint);
     }
-    if tint.w<0. {
+    if tint.w<0. && floor(pos.w)!=2. {
         let a=f.eye_time.w*.24+p.x*3.7+p.y;
         p+=vec4f(sin(a),cos(a*1.4),0,0)*.085;
     }
@@ -1863,8 +1864,9 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
             return weather_sprite_vertex(kind,pos,tint,uv,clip,px,w);
         }
         let is_rain=kind<2.5;
-        let span=select(clamp(px,1.52,128.),clamp(px,1.02,2.35),is_rain);
-        var energy=tint.rgb*smoothstep(.32,1.,clip.w)*min(1.,px/select(1.52,1.02,is_rain));
+        let span=select(clamp(px,1.52,128.),clamp(1.6*px,2.5,9.),is_rain);
+        let fade=smoothstep(.32,1.,clip.w)*min(1.,px/select(1.52,1.02,is_rain));
+        var energy=tint.rgb*fade;
         var out_glow=kind;
         if kind<3.5 {
             // Signed 7-bit velocity components. Rain has a short
@@ -1881,8 +1883,12 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
             let delta=across*(uv.x*span)+along*(uv.y*max(trail,span)-trail);
             clip+=vec4f(delta*clip.w/f.screen.xy,0.,0.);
             if is_rain {
-                let lit=weather_sprite_light(pos.xyz,energy,true,true);
-                energy=lit.rgb;
+                // A drop close to the lens is a broad smear, not a bright needle.
+                let seen=fade*rain_front(pos.xyz)*.62/(1.+.5*px*px);
+                // Drops beside a street lantern come with its light on them.
+                var lit=vec4f(tint.rgb*(1.-f.air.x),1.);
+                if tint.w>0. {lit=weather_sprite_light(pos.xyz,tint.rgb,true,true);}
+                energy=lit.rgb*seen;
                 out_glow=2.+lit.a*.98;
             }
         } else if kind<5.5 {
@@ -2067,11 +2073,12 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
             }
             let scale=f.screen.z*f.screen.y*.5/max(.45,clip.w);
             let fine=clamp(scale*.0061,2.45,6.9);
+            let whole=min(1.,scale*.0061/2.45);
             let pulse=.5+.5*sin(s*103.+flow*(5.7+3.*r));
             let flash=pulse*pulse*pulse*pulse;
             let fibre=r<.34 && (seed.y>.5 || pos.y<1.42);
             let hue=fibreSpectrum(pos,phase,run*21.+r*.63+select(0.,uv.x*.86,fibre));
-            let energy=(hue+vec3f(.12*flash)*f.weather.x)*spread*fade*f.flux.x*near*(.75+1.8*flash);
+            let energy=(hue+vec3f(.12*flash)*f.weather.x)*(spread*fade*f.flux.x*near*(.75+1.8*flash)*whole*whole);
             if fibre {
                 // Slope and curvature of the sine above. The integral part of
                 // glow is a stable strand ID, its fractional offset the bend.
@@ -2105,7 +2112,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     // and Retina playback. Integrate subpixel glints over their footprint
     // instead of painting every distant outfit in full-energy stars.
     let pixelPitch=clamp(f.screen.y/840.,.34,2.5);
-    let projected=clamp(f.screen.z*f.screen.y*.5/max(1.,clip.w)*.007,2.10*pixelPitch,5.2*pixelPitch);
+    let projected=min(f.screen.z*f.screen.y*.5/max(1.,clip.w)*.007,5.2*pixelPitch);
     let fine=max(1.55,projected);
     let coverage=projected/fine;
     let star=flare>.5 && r>.69;

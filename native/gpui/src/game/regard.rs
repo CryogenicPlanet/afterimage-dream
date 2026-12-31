@@ -283,6 +283,14 @@ impl Game {
             }
         }
 
+        // The bride looks up as you come in.
+        if i == 0 && r.looks == 0 && now < 1. && d < 6. && front > 0.3 {
+            r.meet = [1.1, 4.4];
+            r.rested = 6.;
+            r.nod = 2.4;
+            r.looks = 1;
+        }
+
         if !sees {
             r.meet = [0.; 2];
             if now < r.nod {

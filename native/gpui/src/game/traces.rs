@@ -1,7 +1,7 @@
 //! What people and blasts leave behind them: prints, soot and moving air. The
 //! shader decides what each kind of ground does with a print. This remembers
 //! where and when each one fell, and how wet the shoe still was.
-use super::{Game, Shoe, heading, xz};
+use super::{Game, Shoe, bump::Jolt, heading, xz};
 use crate::{
     dynamics::characters::ACTOR_HEIGHTS,
     geometry::Batch,
@@ -45,6 +45,9 @@ pub(crate) struct Sheet {
     /// Air that a passing body or a blast has set moving, and how far around.
     /// Then its velocity, and in w how fast it spreads.
     gusts: [[Vec4; 2]; GUSTS],
+    /// The table that was knocked last, how wide it is, and the slope of the
+    /// wine on it.
+    pub(super) slosh: [Vec4; 2],
 }
 
 pub(crate) const NONE: Sheet = Sheet {
@@ -53,6 +56,7 @@ pub(crate) const NONE: Sheet = Sheet {
     legs: Vec4::ZERO,
     scorches: [Vec4::ZERO; SCARS],
     gusts: [[Vec4::ZERO; 2]; GUSTS],
+    slosh: [Vec4::ZERO; 2],
 };
 
 #[derive(Clone, Copy)]
@@ -81,6 +85,9 @@ pub(crate) struct Traces {
     /// The guests whose shoes are wet, how wet, and how far their walk was.
     guests: BTreeMap<usize, (f32, f32)>,
     scorches: VecDeque<Scorch>,
+    pub(super) jolt: Option<Jolt>,
+    /// When the player can next run into something.
+    pub(super) braced: f32,
 }
 
 /// Water left on a sole after one more step.
@@ -149,6 +156,9 @@ impl Game {
         for (to, from) in sheet.gusts.iter_mut().zip(gusts) {
             *to = from;
         }
+        if let Some(j) = t.jolt {
+            sheet.slosh = j.slosh(self.time() + dt, self.mood.gravity);
+        }
         Some(sheet)
     }
 
@@ -191,6 +201,7 @@ impl Game {
 
     /// Air follows a body and arrives a moment after it.
     fn gusts(&self, dt: f32) -> Vec<[Vec4; 2]> {
+        let now = self.time() + dt;
         let eye = self.camera.p;
         let wake = |p: Vec2, floor: f32, v: Vec2| {
             let at = xz(p - v * 0.22, floor + 1.);
@@ -200,7 +211,8 @@ impl Game {
             let speed = 11. * b.pressure * (-1.9 * (b.age + dt)).exp();
             [b.at.extend(4. * b.radius), Vec4::W * speed]
         });
-        let player = wake(eye, self.feet, self.velocity);
+        let v = self.body.velocity();
+        let player = wake(eye, self.feet, v);
         // Not the bride's, which would blow her veil ahead of her.
         let mut near: Vec<_> = (1..self.people.len())
             .filter(|&i| self.alive(i) && self.people[i].motion.speed > 0.9)
@@ -213,8 +225,10 @@ impl Game {
             let far = |g: &[Vec4; 2]| g[0].truncate().distance_squared(xz(eye, 1.));
             far(a).total_cmp(&far(b))
         });
+        let jolt = self.traces.jolt.filter(|j| !j.still(now));
         bursts
-            .chain((self.velocity.length() > 0.6).then_some(player))
+            .chain(jolt.map(|j| j.gust(now)))
+            .chain((v.length() > 0.6).then_some(player))
             .chain(near)
             .take(GUSTS)
             .collect()
