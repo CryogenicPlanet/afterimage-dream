@@ -278,15 +278,17 @@ fn hand(skin:Skin,uv:vec2f,actor:u32,own:f32,pixel:f32)->Skin {
     return s;
 }
 // Shoulder to wrist, the arms mirror each other in the atlas as well.
-fn arm(skin:Skin,uv:vec2f,own:f32,pixel:f32)->Skin {
+fn arm(skin:Skin,uv:vec2f,local:vec3f,own:f32,pixel:f32)->Skin {
     let a=vec2f(abs(uv.x-.3805),uv.y);
-    let here=smoothstep(.150,.185,a.x)*(1.-smoothstep(.372,.384,a.x))*step(uv.y,.29);
+    // The back and the nape lie beside the arms in the photograph.
+    let here=smoothstep(.165,.215,abs(local.x))*(1.-smoothstep(.372,.384,a.x))*step(uv.y,.6);
     if here<=0. {return skin;}
     var s=skin;
     // The side that faces the sky has seen more sun than the side that rests
     // against the body, where the veins show.
-    let within=smoothstep(.178,.222,a.y)*(1.-.6*smoothstep(.245,.275,a.y))*here;
-    s.color*=mix(vec3f(.93,.885,.85),vec3f(1.05,1.06,1.07),within)*mix(1.,.93,own);
+    // The photograph is cut along the underside: both ends must agree.
+    let within=max(smoothstep(.178,.222,a.y)*(1.-.6*smoothstep(.245,.275,a.y)),.4-.4*smoothstep(.105,.135,a.y))*here;
+    s.color*=mix(vec3f(1.),mix(vec3f(.93,.885,.85),vec3f(1.05,1.06,1.07),within)*mix(1.,.93,own),here);
     let below=smoothstep(.265,.30,a.x);
     let bend=.010*(vec2f(fibres(uv*52.),fibres(uv*52.+7.))-.5);
     let web=abs(2.*fibres((a+bend)*vec2f(21.,64.)+5.3*own)-1.);
@@ -316,7 +318,7 @@ fn arm(skin:Skin,uv:vec2f,own:f32,pixel:f32)->Skin {
 fn measured(photo:vec3f)->vec3f {
     return vec3f(.70,.56,.50)*pow(max(photo,vec3f(1e-4)),vec3f(.84,.69,.63));
 }
-fn complexion(scan:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
+fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let photo=measured(scan);
     let pixel=max(length(du),length(dv));
     let q=vec2f(uv.x,abs(uv.y-.518));
@@ -327,9 +329,15 @@ fn complexion(scan:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let head=smoothstep(.735,.775,uv.x)*(1.-smoothstep(.17,.20,q.y));
     let hands=step(.79,uv.y)*step(.35,uv.x)*step(uv.x,.775);
     // Skin is never one colour. Blood gathers where it is thin or cold.
-    let broad=fibres(uv*31.+11.*own);
-    let patchy=fibres(uv*84.+5.3);
-    let mottle=fibres(uv*240.+2.7);
+    // The photograph is cut across the back and arms, and a patch would end
+    // there in a line, so measure below the chin on the body itself.
+    let at=select(1.7*vec2f(local.y+.43*local.z,local.x+.71*local.z),uv,uv.x>.70);
+    let broad=fibres(at*31.+11.*own);
+    let patchy=fibres(at*84.+1.6*broad+5.3);
+    // From across the room the finest of it is narrower than a pixel.
+    let close=1.-smoothstep(.0012,.0028,pixel);
+    var mottle=.5;
+    if close>0. {mottle=mix(.5,fibres(at*240.+2.7),close);}
     let nose=spot(q,vec2f(.873,0.),vec2f(.013,.013));
     let cheek=spot(q,vec2f(.869,.057),vec2f(.019,.026))*(1.+.35*side*(twin-.5));
     let ear=spot(q,vec2f(.852,.146),vec2f(.034,.026));
@@ -345,7 +353,8 @@ fn complexion(scan:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let powder=select(.42*smoothstep(.2,.7,twin),0.,man)*head;
     blood*=1.-.6*powder;
     // Bring out the photograph's own creases, spots and hairs.
-    let soft=measured(textureSampleGrad(albedo,tiles,uv,du*12.,dv*12.).rgb);
+    var soft=photo;
+    if close>0. {soft=mix(photo,measured(textureSampleGrad(albedo,tiles,uv,du*12.,dv*12.).rgb),close);}
     let raise=select(.42,.95,hands>0.)*(1.-.5*powder);
     var color=max(photo+(photo-soft)*raise,photo*.35);
     color*=mix(vec3f(1.),vec3f(.62,.52,.46),max(0.,sun))*(1.-.36*min(0.,sun));
@@ -354,7 +363,7 @@ fn complexion(scan:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let brow=spot(q,vec2f(.792,0.),vec2f(.024,.085));
     let jowl=smoothstep(.900,.950,uv.x)*(1.-smoothstep(.11,.16,q.y));
     color*=mix(vec3f(1.),vec3f(1.03,1.,.90),brow)*mix(vec3f(1.),vec3f(.93,.965,.99),jowl*(1.-chin));
-    color*=(1.+.15*(broad-.5))*mix(vec3f(1.03,1.,.94),vec3f(.985,1.,1.05),fibres(uv*17.+3.1*own));
+    color*=(1.+.15*(broad-.5))*mix(vec3f(1.03,1.,.94),vec3f(.985,1.,1.05),fibres(at*17.+3.1*own));
     // Tired under the eyes, more on some than on others.
     color*=mix(vec3f(1.),vec3f(.80,.74,.80),under*(.40+.55*twin)*(1.-.5*powder));
     var height=0.;
@@ -430,8 +439,10 @@ fn complexion(scan:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     let wet=exp(-rw*rw)*smoothstep(.8385,.842,uv.x);
     color=mix(color,color*vec3f(1.10,.72,.70),wet*.6);
     oil+=1.5*wet;
-    if hands>0. {return hand(Skin(color,oil,height),uv,actor,own,pixel);}
-    return arm(Skin(color,oil,height),uv,own,pixel);
+    let skin=Skin(color,oil,height);
+    if pixel>.005 {return skin;}
+    if hands>0. {return hand(skin,uv,actor,own,pixel);}
+    return arm(skin,uv,local,own,pixel);
 }
 // Pores and wrinkles are in the photograph too. Raise them where a pixel is
 // finer than they are, or they would shimmer. `height` adds the drawn relief.
@@ -560,7 +571,7 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
     if cloth.params.w==20. {
         // The opening is shortened where hair grows. Roots stain the skin.
         let roots=smoothstep(.04,.96,2.-2.*length(v.params.xyz));
-        let skin=complexion(tex.rgb,v.uv,actor,du,dv);
+        let skin=complexion(tex.rgb,v.uv,v.local,actor,du,dv);
         flesh=Flesh(normalize(v.params.xyz),max(v.params.w,.8*roots),normalize(v.n),skin.oil*(1.-roots));
         let photo=tex.rgb;
         tex=vec4f(skin.color,1.);
