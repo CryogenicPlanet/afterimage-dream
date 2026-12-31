@@ -1,4 +1,5 @@
 //! Load each material map once, with smooth mip transitions at reception distance.
+use super::slabs;
 use crate::{
     data::Resources,
     geometry::{Paint, rgb},
@@ -339,22 +340,47 @@ fn load(
     } else {
         image.to_rgba8()
     };
-    let (base_w, base_h) = pixels.dimensions();
+    let size = [pixels.width(), pixels.height()];
+    let filter = match (normal, room) {
+        (true, _) => Filter::Normal,
+        (_, true) => Filter::Colour,
+        _ => Filter::Portrait,
+    };
+    let name = path.to_str().unwrap_or("texture");
+    Ok(publish(d, q, name, size, pixels.into_raw(), filter))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Filter {
+    Normal,
+    Colour,
+    Portrait,
+    /// Four unrelated measurements, which block compression would mix up.
+    Data,
+}
+
+/// Build the whole mip chain on the CPU, then upload it once.
+fn publish(
+    d: &gpu::Device,
+    q: &gpu::Queue,
+    name: &str,
+    [base_w, base_h]: [u32; 2],
+    mut raw: Vec<u8>,
+    filter: Filter,
+) -> gpu::TextureView {
+    let normal = filter == Filter::Normal;
     let use_bc = d.features().contains(gpu::Features::TEXTURE_COMPRESSION_BC)
+        && filter != Filter::Data
         && base_w >= 4
         && base_h >= 4
         && base_w.is_multiple_of(4)
         && base_h.is_multiple_of(4);
-    let format = if use_bc {
-        if normal {
-            gpu::TextureFormat::Bc5RgUnorm
-        } else {
-            gpu::TextureFormat::Bc7RgbaUnormSrgb
-        }
-    } else if normal {
-        gpu::TextureFormat::Rg8Unorm
-    } else {
-        gpu::TextureFormat::Rgba8UnormSrgb
+    let format = match filter {
+        Filter::Normal if use_bc => gpu::TextureFormat::Bc5RgUnorm,
+        Filter::Normal => gpu::TextureFormat::Rg8Unorm,
+        Filter::Data => gpu::TextureFormat::Rgba8Unorm,
+        _ if use_bc => gpu::TextureFormat::Bc7RgbaUnormSrgb,
+        _ => gpu::TextureFormat::Rgba8UnormSrgb,
     };
     let bpp = if use_bc {
         1
@@ -365,7 +391,6 @@ fn load(
     };
     let mut bytes = Vec::with_capacity((base_w as usize * base_h as usize * bpp * 4) / 3 + 64);
     let mut levels = 0u32;
-    let mut raw = pixels.into_raw();
     let (mut w, mut h) = (base_w, base_h);
     loop {
         if use_bc {
@@ -389,7 +414,7 @@ fn load(
         // Keep the original portrait filter on skin, hair and clothing.
         // Tiny shifts in minified colour can light an extra star in a
         // frozen afterimage. Surface maps retain linear-light filtering.
-        let (next, nw, nh) = if !normal && !room {
+        let (next, nw, nh) = if matches!(filter, Filter::Portrait | Filter::Data) {
             let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
             let source = image::RgbaImage::from_raw(w, h, raw).expect("complete RGBA mip");
             let pixels =
@@ -402,15 +427,37 @@ fn load(
         w = nw;
         h = nh;
     }
-    Ok(upload_format(
-        d,
-        q,
-        path.to_str().unwrap_or("texture"),
-        [base_w, base_h],
-        levels,
-        format,
-        &bytes,
-    ))
+    upload_format(d, q, name, [base_w, base_h], levels, format, &bytes)
+}
+
+/// The hotel's own stone, cloth and wear.
+fn drawn(d: &gpu::Device, q: &gpu::Queue) -> [(String, gpu::TextureView); 4] {
+    let byte = |v: f32| (v.clamp(0., 1.) * 255. + 0.5) as u8;
+    let size = [slabs::SIDE as u32; 2];
+    let ((marble, loom), (cleft, scratches)) = rayon::join(
+        || {
+            rayon::join(
+                || slabs::draw(slabs::marble, byte),
+                || slabs::draw(slabs::loom, byte),
+            )
+        },
+        || {
+            rayon::join(
+                || {
+                    let height = slabs::draw(|u, v| [slabs::cleft(u, v)], |h| h);
+                    slabs::slopes(&height, slabs::SIDE as f32 * 0.012)
+                },
+                || slabs::slopes(&slabs::scratches(), 1.2),
+            )
+        },
+    );
+    [
+        ("marble", marble, Filter::Data),
+        ("cleft", cleft, Filter::Normal),
+        ("loom", loom, Filter::Data),
+        ("scratches", scratches, Filter::Normal),
+    ]
+    .map(|(name, raw, filter)| (name.to_owned(), publish(d, q, name, size, raw, filter)))
 }
 
 fn upload_format(
@@ -480,14 +527,7 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
             }
         }
     }
-    for name in [
-        "maker_marble_albedo.png",
-        "maker_marble_normal.png",
-        "maker_stone_wall_albedo.png",
-        "maker_stone_wall_normal.png",
-        "deck_diff.jpg",
-        "deck_nor_gl.jpg",
-    ] {
+    for name in ["deck_diff.jpg", "deck_nor_gl.jpg"] {
         list.insert((name.to_owned(), name.contains("_nor"), true));
     }
     // Stride through the sorted names so large portraits are shared
@@ -508,6 +548,7 @@ pub fn maps(d: &gpu::Device, q: &gpu::Queue, res: &Resources, wardrobe: &Wardrob
             Ok((name.clone(), view))
         })
         .collect::<Result<Maps>>()?;
+    maps.extend(drawn(d, q));
     q.submit([]);
     maps.insert(
         String::new(),

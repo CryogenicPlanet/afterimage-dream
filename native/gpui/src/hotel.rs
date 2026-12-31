@@ -3,6 +3,7 @@
 use crate::{
     data::{ASSETS, Cut, Dream, Mood, Prop, xz},
     geometry::*,
+    moulding::Moulding,
     navigation::Solid,
     scenery_edit::{Access, Registry},
     stage::LightPoint,
@@ -184,9 +185,47 @@ impl CraftCache {
 mod fixturecast;
 pub(crate) use fixturecast::{SurfaceHit, SurfaceOwner};
 
-const INK: Paint = Paint::stone(0x172740);
-const JADE: Paint = Paint::stone(0x154143);
-const PLUM: Paint = Paint::stone(0x582d43);
+// Oil paint on the panelling. The silk inside each frame is dyed to match.
+const INK: Paint = Paint::new(0x8a94ab, 0.46, 0., 0., 14.);
+const JADE: Paint = Paint::new(0x93ad98, 0.46, 0., 0., 14.);
+const PLUM: Paint = Paint::new(0xb98a85, 0.46, 0., 0., 14.);
+const CREAM: Paint = Paint::new(0xc9b48f, 0.52, 0., 0., 14.);
+const LIMESTONE: Paint = Paint::new(0xb3a48c, 0.78, 0., 0., 2.);
+const WHITEWARE: Paint = Paint::new(0xd9d6c6, 0.17, 0., 0., 19.);
+const BOTTLE_GLAZE: Paint = Paint::new(0x1d4438, 0.15, 0., 0., 14.);
+const OXBLOOD: Paint = Paint::new(0x6e2620, 0.18, 0., 0., 19.);
+
+/// What the face of a wall looks out on decides how it is finished.
+#[derive(Clone, Copy)]
+enum Room {
+    Salon,
+    /// Glazed brick up to this height, then paint.
+    Service(Paint, f32),
+    Terrace,
+}
+impl Room {
+    fn beyond(p: Vec3) -> Self {
+        if p.z < -8. {
+            Self::Terrace
+        } else if p.z > 9. {
+            Self::Service(OXBLOOD, 1.46)
+        } else if p.x < -10. {
+            Self::Service(WHITEWARE, 2.34)
+        } else {
+            Self::Salon
+        }
+    }
+}
+/// Silk a few shades deeper than the woodwork around it.
+fn damask(wood: Paint) -> Paint {
+    let [r, g, b, a] = wood.0;
+    let grey = 0.3 * r + 0.55 * g + 0.15 * b;
+    let dye = |c: f32| (grey + (c - grey) * 2.1).clamp(0.08, 1.) * 0.92;
+    Paint([dye(r), dye(g), dye(b), a], [0.5, 0., 0., 15.])
+}
+const DISTEMPER: Paint = Paint::new(0x9db3d6, 0.8, 0., 0., 16.);
+const PLASTER: Paint = Paint::new(0xded3bd, 0.8, 0., 0., 16.);
+const PORPHYRY: Paint = Paint::new(0x8a4a48, 0.22, 0., 0., 17.);
 const SILK: Paint = Paint::new(0x882944, 0.53, 0.07, 0., 3.);
 pub const SIGNS: [&str; 9] = [
     "GARDEN",
@@ -422,7 +461,7 @@ impl Hotel {
                     };
                     hse.block(base + Vec3::Y * (h * 0.5), size, color);
                 }
-                hse.wall_detail(base, width, h, side, opening.as_ref());
+                hse.wall_detail(base, width, h, side, color, opening.as_ref());
             },
         );
     }
@@ -432,13 +471,11 @@ impl Hotel {
         width: f32,
         h: f32,
         side: bool,
+        color: Paint,
         opening: Option<&breach::Section>,
     ) {
         let orient = |a, b, c| if side { vec3(c, b, a) } else { vec3(a, b, c) };
-        let trim = |room: &mut Batch, p: Vec3, size: Vec3, paint: Paint| {
-            let mut piece = |q: Vec3, s: Vec3| {
-                room.block(base + orient(q.x, q.y, q.z), orient(s.x, s.y, s.z), paint);
-            };
+        let pieces = |p: Vec3, size: Vec3, piece: &mut dyn FnMut(Vec3, Vec3)| {
             if let Some(section) = opening {
                 section.trim(p, size, piece);
             } else {
@@ -448,50 +485,140 @@ impl Hotel {
         let count = (width / 1.54).round().max(1.) as usize;
         let span = width / count as f32;
         for face in [-1., 1.] {
-            for (y, thick, depth, paint) in [
-                (0.13, 0.26, 0.067, TIMBER),
-                (0.26, 0.026, 0.073, GOLD),
-                (0.96, 0.096, 0.061, TIMBER),
-                (1.027, 0.027, 0.065, GOLD),
-                (h - 0.16, 0.27, 0.052, TIMBER),
-                (h - 0.314, 0.034, 0.066, BRONZE),
-            ] {
-                trim(
-                    &mut self.room,
-                    vec3(0., y, face * 0.18),
-                    vec3(width, thick, depth),
-                    paint,
-                );
+            let out = orient(0., 0., face);
+            // A stick of moulding from u to v, with its outer edge towards `up`.
+            let mut mould = |part, p: Vec3, size: Vec3, up: Vec3, depth: f32, paint| {
+                pieces(p, size, &mut |q, s| {
+                    let upright = up.x != 0.;
+                    let (long, thick) = if upright { (s.y, s.x) } else { (s.x, s.y) };
+                    let along = if upright { Vec3::Y } else { orient(1., 0., 0.) };
+                    self.room.put(
+                        Shape::Joinery(part),
+                        Mat4::from_cols(
+                            (along * long).extend(0.),
+                            (orient(up.x, up.y, 0.) * thick).extend(0.),
+                            (out * depth).extend(0.),
+                            (base + orient(q.x, q.y, face * 0.159)).extend(1.),
+                        ),
+                        paint,
+                    );
+                });
+            };
+            let look = Room::beyond(base + out * 0.3);
+            let mut run = |part, y: f32, thick: f32, depth, paint| {
+                // Twelve dentils to a stick, so cut the row into bays.
+                let bays = if part == Moulding::Dentils { count } else { 1 };
+                let long = width / bays as f32;
+                for j in 0..bays {
+                    mould(
+                        part,
+                        vec3((j as f32 + 0.5) * long - width * 0.5, y, 0.),
+                        vec3(long, thick, 0.),
+                        Vec3::Y,
+                        depth,
+                        paint,
+                    );
+                }
+            };
+            // Panels as bottom, top, stick width and filling.
+            let mut frames: Vec<(f32, f32, f32, Option<Paint>)> = vec![];
+            match look {
+                Room::Salon => {
+                    run(Moulding::Skirting, 0.135, 0.27, 0.062, TIMBER);
+                    run(Moulding::Rail, 0.985, 0.135, 0.068, TIMBER);
+                    run(Moulding::Cornice, h - 0.15, 0.30, 0.20, CREAM);
+                    run(Moulding::Dentils, h - 0.35, 0.062, 0.038, CREAM);
+                    run(Moulding::Frame, h - 0.415, 0.052, 0.030, GOLD);
+                    frames.push((0.345, 0.835, 0.034, None));
+                    // Tall rooms carry a second, shallow panel above eye level.
+                    let top = if h > 4. { 3.30 } else { h - 0.56 };
+                    frames.push((1.155, top, 0.048, Some(damask(color))));
+                    if h > 4. {
+                        frames.push((3.46, h - 0.56, 0.034, None));
+                    }
+                }
+                Room::Service(glaze, top) => {
+                    run(Moulding::Skirting, 0.10, 0.20, 0.045, glaze);
+                    run(Moulding::Rail, top + 0.05, 0.10, 0.036, BOTTLE_GLAZE);
+                    run(Moulding::Rail, h - 0.10, 0.16, 0.07, CREAM);
+                }
+                Room::Terrace => {
+                    run(Moulding::Skirting, 0.20, 0.40, 0.085, LIMESTONE);
+                    run(Moulding::Cornice, h - 0.17, 0.34, 0.24, LIMESTONE);
+                }
             }
             for j in 0..count {
                 let u = (j as f32 + 0.5) * span - width * 0.5;
-                let b = base + orient(u, 0., 0.17 * face);
-                for (bottom, top) in [(0.34, 0.837), (1.146, h - 0.45)] {
+                for &(low, high, stick, _) in &frames {
+                    let half = span * 0.5 - 0.088;
+                    let mid = (low + high) * 0.5;
                     for s in [-1., 1.] {
-                        trim(
-                            &mut self.room,
-                            vec3(
-                                u + s * (span * 0.5 - 0.084),
-                                (bottom + top) * 0.5,
-                                0.17 * face,
-                            ),
-                            vec3(0.023, top - bottom, 0.023),
-                            BRONZE,
+                        mould(
+                            Moulding::Frame,
+                            vec3(u + s * half, mid, 0.),
+                            vec3(stick, high - low, 0.),
+                            Vec3::X * s,
+                            stick * 0.62,
+                            GOLD,
                         );
-                    }
-                    for y in [bottom, top] {
-                        trim(
-                            &mut self.room,
-                            vec3(u, y, 0.17 * face),
-                            vec3(span - 0.14, 0.025, 0.023),
-                            BRONZE,
+                        mould(
+                            Moulding::Frame,
+                            vec3(u, mid + s * (high - low) * 0.5, 0.),
+                            vec3(half * 2., stick, 0.),
+                            Vec3::Y * s,
+                            stick * 0.62,
+                            GOLD,
                         );
                     }
                 }
+            }
+            let mut slab = |p: Vec3, size: Vec3, paint| {
+                pieces(p + Vec3::Z * (0.160 * face), size, &mut |q, s| {
+                    self.room
+                        .block(base + orient(q.x, q.y, q.z), orient(s.x, s.y, s.z), paint);
+                });
+            };
+            match look {
+                Room::Service(glaze, top) => {
+                    let mid = (0.19 + top) * 0.5;
+                    slab(vec3(0., mid, 0.), vec3(width, top - 0.19, 0.022), glaze);
+                }
+                Room::Terrace => {
+                    // Rusticated courses, broken like brickwork.
+                    let rows = ((h - 0.74) / 0.42).round();
+                    let tall = (h - 0.74) / rows;
+                    for row in 0..rows as usize {
+                        let lean = (row % 2) as f32 * 0.5;
+                        for j in 0..=count {
+                            let a = ((j as f32 - lean) * span - width * 0.5).max(-width * 0.5);
+                            let b = ((j as f32 + 1. - lean) * span - width * 0.5).min(width * 0.5);
+                            if b - a > 0.05 {
+                                slab(
+                                    vec3((a + b) * 0.5, 0.40 + (row as f32 + 0.5) * tall, 0.),
+                                    vec3(b - a - 0.012, tall - 0.012, 0.075),
+                                    LIMESTONE,
+                                );
+                            }
+                        }
+                    }
+                }
+                Room::Salon => {}
+            }
+            for &(low, high, _, fill) in &frames {
+                let Some(silk) = fill else { continue };
+                let mid = (low + high) * 0.5;
+                for j in 0..count {
+                    let u = (j as f32 + 0.5) * span - width * 0.5;
+                    slab(vec3(u, mid, 0.), vec3(span - 0.18, high - low, 0.014), silk);
+                }
+            }
+            for j in 0..count {
+                let u = (j as f32 + 0.5) * span - width * 0.5;
                 if j % 2 == 0
                     && width > 1.25
                     && opening.is_none_or(|section| section.supports_sconce(u))
                 {
+                    let b = base + orient(u, 0., 0.17 * face);
                     let bulb = b + orient(0., 2.13, 0.087 * face);
                     let yaw = if side {
                         FRAC_PI_2 * face
@@ -535,27 +662,78 @@ impl Hotel {
     fn column(&mut self, x: f32, z: f32) {
         let p = vec3(x, 0., z);
         self.solid(x, z, 0.76, 7.7, 0.76);
-        self.room
-            .disc(p + Vec3::Y * 3.85, 0.347, 7.7, Paint::stone(0x51323f));
-        for i in 0..22 {
-            self.room.disc(
-                p + radial(i as f32 * TAU / 22.) * 0.35 + Vec3::Y * 2.62,
-                0.013,
-                4.44,
-                BRONZE,
+        let mut turn = |part, from: f32, to: f32, r: f32, paint| {
+            self.room.put(
+                Shape::Joinery(part),
+                transform(
+                    p + Vec3::Y * (from + to) * 0.5,
+                    vec3(r, to - from, r),
+                    Quat::IDENTITY,
+                ),
+                paint,
             );
-        }
-        for (y, r, h) in [
-            (0.1, 0.445, 0.20),
-            (0.258, 0.414, 0.122),
-            (0.37, 0.379, 0.055),
-            (0.424, 0.369, 0.034),
-            (4.863, 0.385, 0.061),
-            (4.95, 0.398, 0.094),
-            (5.11, 0.446, 0.215),
-            (7.09, 0.421, 0.14),
-        ] {
-            self.room.disc(p + Vec3::Y * y, r, h, GOLD);
+        };
+        turn(Moulding::Base, 0.13, 0.43, 0.445, GOLD);
+        turn(Moulding::Shaft, 0.40, 4.72, 0.345, PORPHYRY);
+        turn(Moulding::Capital, 4.70, 5.30, 0.47, GOLD);
+        // The shaft carries on behind the clerestory to the beams.
+        turn(Moulding::Shaft, 5.28, 7.0, 0.315, PORPHYRY);
+        turn(Moulding::Capital, 6.90, 7.24, 0.40, GOLD);
+        self.room
+            .block(p + Vec3::Y * 0.065, vec3(0.94, 0.13, 0.94), PORPHYRY);
+    }
+    /// Painted fields between beams, each in a gilded cornice with a boss.
+    fn coffers(&mut self) {
+        self.room
+            .block(vec3(0., 7.82, 0.5), vec3(20.7, 0.3, 17.5), DISTEMPER);
+        const ROWS: [f32; 5] = [-7.6, -3.7, 0.2, 4.1, 8.];
+        const PITCH: f32 = 3.9;
+        for row in ROWS.windows(2) {
+            let z = (row[0] + row[1]) * 0.5;
+            for i in 0..6 {
+                let x = (i as f32 - 2.5) * PITCH;
+                self.room
+                    .block(vec3(x, 7.40, z), vec3(0.30, 0.54, PITCH - 0.34), CREAM);
+                self.room
+                    .block(vec3(x, 7.12, z), vec3(0.15, 0.03, PITCH - 0.34), GOLD);
+            }
+            for i in 0..5 {
+                let c = vec3((i as f32 - 2.) * PITCH, 7.67, z);
+                let half = vec2(PITCH * 0.5 - 0.15, PITCH * 0.5 - 0.175);
+                for (out, reach, long) in [
+                    (Vec3::X, half.x, half.y),
+                    (Vec3::NEG_X, half.x, half.y),
+                    (Vec3::Z, half.y, half.x),
+                    (Vec3::NEG_Z, half.y, half.x),
+                ] {
+                    // The cove springs from the beam and dies on the field.
+                    self.room.put(
+                        Shape::Joinery(Moulding::Cornice),
+                        Mat4::from_cols(
+                            (Vec3::Y.cross(out) * long * 2.).extend(0.),
+                            (Vec3::Y * 0.26).extend(0.),
+                            (-out * 0.24).extend(0.),
+                            (c + out * reach - Vec3::Y * 0.13).extend(1.),
+                        ),
+                        CREAM,
+                    );
+                    self.room.put(
+                        Shape::Joinery(Moulding::Frame),
+                        Mat4::from_cols(
+                            (Vec3::Y.cross(out) * (long - 0.42) * 2.).extend(0.),
+                            (out * 0.075).extend(0.),
+                            (Vec3::NEG_Y * 0.045).extend(0.),
+                            (c + out * (reach - 0.42)).extend(1.),
+                        ),
+                        GOLD,
+                    );
+                }
+                self.room.put(
+                    Shape::Joinery(Moulding::Rosette),
+                    transform(c, Vec3::splat(0.62), Quat::from_rotation_x(FRAC_PI_2)),
+                    GOLD,
+                );
+            }
         }
     }
     fn ballroom(&mut self, mirror: bool) {
@@ -578,11 +756,7 @@ impl Hotel {
             if mirror {
                 return;
             }
-            h.room.block(
-                vec3(0., 7.82, 0.5),
-                vec3(20.7, 0.3, 17.5),
-                Paint::stone(0x3d2337),
-            );
+            h.coffers();
         });
         if !mirror {
             for s in [-1., 1.] {
@@ -723,7 +897,7 @@ impl Hotel {
         if !mirror {
             for z in [-7.6, -3.7, 0.2, 4.1, 8.] {
                 self.room
-                    .block(vec3(0., 7.3, z), vec3(20.6, 0.66, 0.35), TIMBER);
+                    .block(vec3(0., 7.3, z), vec3(20.6, 0.66, 0.35), CREAM);
                 self.room
                     .block(vec3(0., 6.96, z), vec3(20.6, 0.054, 0.39), GOLD);
                 for i in -25..=25 {
@@ -806,7 +980,7 @@ impl Hotel {
             h.room.block(
                 vec3(0., -0.04, -12.5),
                 vec3(48., 0.08, 9.),
-                Paint::new(0x516f6c, 0.55, 0., 0., 1.),
+                Paint::new(0x7f7b72, 0.72, 0., 0., 1.),
             );
         });
         self.fixture("floor", vec3(0., 0., 13.), Access::Finish, |h| {
@@ -817,7 +991,7 @@ impl Hotel {
             );
         });
         self.room
-            .block(vec3(0., 5.32, 13.), vec3(48., 0.23, 8.05), INK);
+            .block(vec3(0., 5.32, 13.), vec3(48., 0.23, 8.05), PLASTER);
         self.panel(0., 17., 48., 5.3, INK, Mount::Front);
         for s in [-1., 1.] {
             let wing = if s < 0. { JADE } else { PLUM };
@@ -829,7 +1003,7 @@ impl Hotel {
                 );
             });
             self.room
-                .block(vec3(17. * s, 5.3, 0.5), vec3(14., 0.26, 17.), TIMBER);
+                .block(vec3(17. * s, 5.3, 0.5), vec3(14., 0.26, 17.), PLASTER);
             self.panel(23.965 * s, 0.5, 17., 5.3, wing, Mount::Side);
             self.panel(24. * s, 13., 8., 5.3, INK, Mount::Side);
             for z in [-8., 9.] {
