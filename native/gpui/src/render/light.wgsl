@@ -334,10 +334,18 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     var mirror=vec3f(0.);
     if !person && f.mood.z>0. && rough<.5 {
         polish=1.-smoothstep(.36,.5,rough);
-        let seen=textureLoad(mirrors,vec2i(v.clip.xy),0);
+        // The rays of nine neighbours cover the lean of one evenly.
         let z=1./v.clip.w;
-        if abs(seen.a-z)>.01*z+.02 {polish=0.;}
-        mirror=seen.rgb*polish;
+        let share=smoothstep(.03,.14,rough);
+        var seen=vec4f(0.);
+        for(var i=0;i<9;i++) {
+            let o=vec2i(i%3,i/3)-1;
+            let one=textureLoad(mirrors,vec2i(v.clip.xy)+o,0);
+            let weight=select(share,1.,all(o==vec2i(0)))*step(abs(one.a-z),.01*z+.02);
+            seen+=vec4f(one.rgb,1.)*weight;
+        }
+        if seen.a<=0. {polish=0.;}
+        mirror=seen.rgb/max(seen.a,.001)*polish;
         environment*=1.-polish;
     }
     var rgb=base*irradiance*(1.-.65*metal);
