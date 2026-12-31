@@ -375,7 +375,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         polish=1.-smoothstep(.36,.5,rough);
         // The rays of nine neighbours cover the lean of one evenly.
         let z=1./v.clip.w;
-        let share=smoothstep(.03,.14,rough);
+        let share=smoothstep(.055,.15,v.params.x);
         let last=vec2i(textureDimensions(mirrors))-1;
         var seen=vec4f(0.);
         for(var i=0;i<9;i++) {
@@ -388,9 +388,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         mirror=seen.rgb/max(seen.a,.001)*polish;
         environment*=1.-polish;
     }
-    var rgb=base*irradiance*(1.-.65*metal);
+    let true_mirror=!person && polish>.9 && metal>.92 && v.params.x<.10;
+    var rgb=base*irradiance*select(1.-.65*metal,1.-metal,true_mirror);
     if designed {environment*=cavity; mirror*=cavity;}
-    if designed && v.params.z<=0. {
+    if designed && v.params.z<=0. && !true_mirror {
         // A broad window and a narrower warm return, fixed in the room so
         // glints travel over the piece as the player walks around it.
         let distance_fade=1.-smoothstep(3.4,12.,length(eye-p));
@@ -447,8 +448,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         let r_eff=clamp(rough,.10,1.);
         let key_ggx=ggx_spec(n,view,ndv,key,fresnel,r_eff,aa_var);
         let lamp_ggx=ggx_spec(n,view,ndv,to_lamp,fresnel,clamp(r_eff*1.12,.14,1.),aa_var);
-        rgb+=day*occlusion*(f_env*(.07+coat*.82)*environment+key_ggx*visibility*(.55*environment+pin*.72));
-        rgb+=day*lamp.rgb*lamp_ggx*(1.35*approach);
+        let mirror_spec=select(1.,.06,true_mirror);
+        rgb+=day*occlusion*(f_env*(.07+coat*.82)*environment+key_ggx*visibility*(.55*environment+pin*.72)*mirror_spec);
+        rgb+=day*lamp.rgb*lamp_ggx*(1.35*approach*mirror_spec);
         if ultra && rough<.48 && metal<.35 {
             // Ultra dual-lobe dielectric clearcoat for lacquered oak, honed
             // marble, grand pianos and fine furnishings (strictly AA-clamped).
@@ -722,7 +724,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         }
     }
     if MADE_LIGHTS && (person || !(style==100u && v.params.z>0.)) {
-        if !car_coat {rgb+=practical_light(p,n,nd,view,base,rough,metal,skin_tone,nook,aa_var)*hall_lamp_keep;}
+        if !car_coat && !true_mirror {rgb+=practical_light(p,n,nd,view,base,rough,metal,skin_tone,nook,aa_var)*hall_lamp_keep;}
         var lit=vec3f(0.);
         var fill=vec3f(0.);
         for(var i=0u;i<SPOTS;i++) {
