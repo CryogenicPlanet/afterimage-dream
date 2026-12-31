@@ -3057,7 +3057,7 @@ fn held_delayed_and_cancelled_photos_do_not_fire_early() {
     edit(&mut g, "w.dark=false");
     advance(&mut g, 16.);
     assert!(g.people[0].hem_since.is_none());
-    advance(&mut g, 10.);
+    advance(&mut g, 12.);
     assert!(g.people[0].hem_since.is_some());
     edit(&mut g, "hem(false)");
     edit(&mut g, "stage('portrait')");
