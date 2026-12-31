@@ -41,6 +41,7 @@ pub struct Pipelines {
     pub skin: [RenderPipeline; 2],
     pub alpha: [RenderPipeline; 2],
     pub core_alpha: [RenderPipeline; 2],
+    pub optical_alpha: [RenderPipeline; 2],
     pub spillway: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
@@ -484,26 +485,32 @@ impl Pipelines {
                 },
             )
         };
+        let alpha_pipeline = |fs| {
+            lit(
+                "building",
+                fs,
+                &walls,
+                &buildings,
+                Some(BlendState::ALPHA_BLENDING),
+                false,
+            )
+        };
         let translucent = || {
             rayon::join(
+                || alpha_pipeline("roomPixel"),
                 || {
-                    lit(
-                        "building",
-                        "roomPixel",
-                        &walls,
-                        &buildings,
-                        Some(BlendState::ALPHA_BLENDING),
-                        false,
-                    )
-                },
-                || {
-                    lit_core(
-                        "building",
-                        "coreAlphaPixel",
-                        &walls,
-                        &buildings,
-                        Some(BlendState::ALPHA_BLENDING),
-                        false,
+                    rayon::join(
+                        || {
+                            lit_core(
+                                "building",
+                                "coreAlphaPixel",
+                                &walls,
+                                &buildings,
+                                Some(BlendState::ALPHA_BLENDING),
+                                false,
+                            )
+                        },
+                        || alpha_pipeline("opticalPixel"),
                     )
                 },
             )
@@ -515,7 +522,7 @@ impl Pipelines {
                 (opaque, (covered, clipped)),
                 ((core_covered, core_wall), (core_clipped, core_clipped_wall)),
             ),
-            ((alpha, core_alpha), (skin, landscape)),
+            ((alpha, (core_alpha, optical_alpha)), (skin, landscape)),
         ) = rayon::join(rooms, || {
             rayon::join(translucent, || rayon::join(costumes, landscape))
         });
@@ -648,6 +655,7 @@ impl Pipelines {
             threshold,
             alpha,
             core_alpha,
+            optical_alpha,
             spillway,
             skin,
             sky,

@@ -525,8 +525,7 @@ impl Instances {
         r: &mut gpu::RenderPass,
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
-        core_pipe: &gpu::RenderPipeline,
-        full_pipe: &gpu::RenderPipeline,
+        pipes: [&gpu::RenderPipeline; 3],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start >= self.draws.len() {
@@ -534,14 +533,14 @@ impl Instances {
         }
         let groups = self.groups.as_ref().unwrap();
         r.set_vertex_buffer(1, buffer.slice(..));
-        let mut active: Option<bool> = None;
+        let mut active = None;
         for index in self.alpha_start..self.draws.len() {
-            let is_core = self.alpha_core[index - self.alpha_start];
+            let tier = self.alpha_tier[index - self.alpha_start];
             let mut bound = false;
             groups.visible(index, view, |indices, rows| {
-                if active != Some(is_core) {
-                    r.set_pipeline(if is_core { core_pipe } else { full_pipe });
-                    active = Some(is_core);
+                if active != Some(tier) {
+                    r.set_pipeline(pipes[tier as usize]);
+                    active = Some(tier);
                 }
                 if !bound {
                     let m = &meshes[&self.draws[index].0];

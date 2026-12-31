@@ -220,6 +220,7 @@ enum MeshFinish {
     Covered,
     Room { floor: bool },
     Furnishing,
+    Optical,
 }
 
 impl MeshFinish {
@@ -235,6 +236,19 @@ impl MeshFinish {
         }
     }
 
+    fn alpha(self, key: Shape, i: &geometry::Instance) -> AlphaTier {
+        if self == Self::Optical
+            && i.params == geometry::WHITE.1
+            && !matches!(i.motion[3], -1. | -2. | -7.)
+        {
+            AlphaTier::Optical
+        } else if self.core(key, i) && !self.floor(i.params) {
+            AlphaTier::Core
+        } else {
+            AlphaTier::Full
+        }
+    }
+
     fn floor(self, params: [f32; 4]) -> bool {
         instance_may_floor(params, matches!(self, Self::Room { floor: true }))
     }
@@ -247,6 +261,7 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
     let mut core = true;
     let mut floor = false;
     let mut furnishing = true;
+    let mut optical = true;
     let mut previous = None;
     for tri in mesh.indices.as_chunks::<3>().0 {
         let [a, b, c] = tri.map(|i| &mesh.vertices[i as usize].params);
@@ -258,6 +273,7 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
             core = core_finish(style);
             floor |= style == 1.;
         }
+        optical &= (126.0..=130.0).contains(&style);
         if furnishing {
             furnishing =
                 style >= 100. && a == b && a == c && (previous == Some(a) || stock_finish(*a));
@@ -266,6 +282,8 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
     }
     if core {
         MeshFinish::Room { floor }
+    } else if optical {
+        MeshFinish::Optical
     } else if furnishing {
         MeshFinish::Furnishing
     } else {
@@ -465,6 +483,49 @@ fn stock_furniture_does_not_interpolate_through_a_crafted_finish() {
     assert_eq!(classify_mesh(&mesh), MeshFinish::Covered);
 }
 
+#[test]
+fn optical_alpha_requires_a_uniform_material_family_and_inherited_finish() {
+    let mut mesh = Mesh {
+        vertices: vec![geometry::Vertex::zeroed(); 6],
+        indices: (0..6).collect(),
+    };
+    let key = Shape::Moving(1, 0, true);
+    let mut row = geometry::Instance {
+        transform: Mat4::IDENTITY,
+        tint: geometry::WHITE.0,
+        params: geometry::WHITE.1,
+        motion: [0.; 4],
+    };
+    for v in &mut mesh.vertices {
+        v.params = [0.09, 0.06, 0., 126.];
+    }
+    for style in 126..=130 {
+        for v in &mut mesh.vertices[3..] {
+            v.params[3] = style as f32;
+        }
+        assert_eq!(classify_mesh(&mesh).alpha(key, &row), AlphaTier::Optical);
+    }
+    let finish = classify_mesh(&mesh);
+    row.motion[3] = -3.; // A flex joint changes position but keeps the finish.
+    assert_eq!(finish.alpha(key, &row), AlphaTier::Optical);
+    for motion in [-1., -2., -7.] {
+        row.motion[3] = motion;
+        assert_eq!(finish.alpha(key, &row), AlphaTier::Full);
+    }
+    row.motion = [0.; 4];
+    for params in [[-2., 0.8, 0., -1.], [0.24, 0.2, 0., 60.]] {
+        row.params = params;
+        assert_eq!(finish.alpha(key, &row), AlphaTier::Full);
+    }
+    row.params = geometry::WHITE.1;
+    mesh.vertices[5].params[3] = 127.; // Interpolating a different ID within a triangle.
+    assert_eq!(classify_mesh(&mesh).alpha(key, &row), AlphaTier::Full);
+    for v in &mut mesh.vertices[3..] {
+        v.params[3] = 106.;
+    }
+    assert_eq!(classify_mesh(&mesh).alpha(key, &row), AlphaTier::Full);
+}
+
 struct PreparedGeometry {
     finish: MeshFinish,
     mesh: Mesh,
@@ -612,6 +673,14 @@ pub(super) enum DrawTier {
     CoreWall,
 }
 
+// Indices into the colour pass pipeline array. Never reorder translucent draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlphaTier {
+    Full,
+    Core,
+    Optical,
+}
+
 #[derive(Default)]
 struct Instances {
     buffer: Option<gpu::Buffer>,
@@ -619,7 +688,7 @@ struct Instances {
     draws: Vec<(Shape, Range<u32>)>,
     draw_covered: Vec<bool>,
     draw_tier: Vec<DrawTier>,
-    alpha_core: Vec<bool>,
+    alpha_tier: Vec<AlphaTier>,
     alpha_start: usize,
     covered: bool,
     any_covered: bool,
@@ -647,7 +716,7 @@ impl Instances {
         self.draws.clear();
         self.draw_covered.clear();
         self.draw_tier.clear();
-        self.alpha_core.clear();
+        self.alpha_tier.clear();
         if let Some(groups) = &mut self.groups {
             groups.clear();
         }
@@ -786,18 +855,15 @@ impl Instances {
                         }
                     } else {
                         // Preserve exact alpha submission order by splitting only into contiguous runs.
-                        let is_core_of = |i: &geometry::Instance| {
-                            mesh.finish.core(key, i) && !mesh.finish.floor(i.params)
-                        };
+                        let tier_of = |i: &geometry::Instance| mesh.finish.alpha(key, i);
                         let mut cur = start as usize;
                         while cur < end as usize {
-                            let is_core = is_core_of(&self.scratch[cur]);
+                            let tier = tier_of(&self.scratch[cur]);
                             let mut next = cur + 1;
-                            while next < end as usize && is_core_of(&self.scratch[next]) == is_core
-                            {
+                            while next < end as usize && tier_of(&self.scratch[next]) == tier {
                                 next += 1;
                             }
-                            self.alpha_core.push(is_core);
+                            self.alpha_tier.push(tier);
                             groups.add(key, mesh, &self.scratch[cur..next], cur as u32, false);
                             self.draws.push((cache_key, cur as u32..next as u32));
                             cur = next;
@@ -2585,20 +2651,14 @@ impl Renderer {
             );
             r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
-            self.room.colour_alpha(
-                &mut r,
-                &self.meshes,
-                &frustum,
-                &self.pipelines.core_alpha[lit],
+            let alpha_pipes = [
                 &self.pipelines.alpha[lit],
-            );
-            self.foreground.colour_alpha(
-                &mut r,
-                &self.meshes,
-                &frustum,
                 &self.pipelines.core_alpha[lit],
-                &self.pipelines.alpha[lit],
-            );
+                &self.pipelines.optical_alpha[lit],
+            ];
+            for batch in [&self.room, &self.foreground] {
+                batch.colour_alpha(&mut r, &self.meshes, &frustum, alpha_pipes);
+            }
             // No CPU copy of the current silhouette. Six vertices identify the
             // actor and every instance looks up that actor's current bone palette.
             if !v.dark {

@@ -1207,6 +1207,22 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         n=normalize(n+vec3f(slopes.x,0.,slopes.y)*1.38);
     }
     if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
+    return roomFinish(v,n,base,style,outside,max(length(dp),length(dq)),false);
+}
+
+// Translucent glass, opal, brass, fibre and prism finishes (126..130).
+// Keep the window and frost paths. Only blown glass can have a worked coat.
+@fragment fn opticalPixel(v:Varying)->@location(0) vec4f {
+    let style=u32(round(v.params.w));
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    if clipped(v.p) {discard;}
+    let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
+    let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    return glaze(v,roomFinish(v,normalize(v.n),base,style,outside,pixel,true),pixel);
+}
+fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:f32,optical:bool)->vec4f {
+    var n=normal;
+    var base=pigment;
     var surface=v;
     var sheen=vec3f(0.);
     var worked=false;
@@ -1218,7 +1234,8 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         // when it enters the hand. The glass lens uses its own optics.
         // Stock furnishings keep all normal material effects. The CPU excludes
         // every crafted_finish match from the core pipeline before drawing.
-        worked=!CORE_ONLY && (v.satin>=0. || (v.satin==HELD && id!=26u)) && crafted_finish(id,v.params.xy);
+        worked=!CORE_ONLY && (!optical || id==26u) &&
+            (v.satin>=0. || (v.satin==HELD && id!=26u)) && crafted_finish(id,v.params.xy);
         if worked {
             let view=normalize(f.eye_time.xyz-v.p);
             let distance_to_eye=length(f.eye_time.xyz-v.p);
@@ -1234,14 +1251,14 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 }
             }
             let beam=2.*distance_to_eye/max(1.,f.screen.y*f.screen.z);
-            let coat=worked_surface(id,v.local,v.uv,v.p,n,view,base,v.params.xy,beam,f.eye_time.w);
+            let coat=worked_surface(select(id,26u,optical),v.local,v.uv,v.p,n,view,base,v.params.xy,beam,f.eye_time.w);
             base=coat.pigment;
             n=coat.normal;
             // The new clear coat supplies its own internal reflection. Keep
             // the glass ID below for transmission and back-face opacity.
             surface.params=vec4f(coat.finish,v.params.z,select(v.params.w,100.,id==26u));
             sheen=coat.reflection*room;
-            if coat.soft>0. {
+            if !optical && coat.soft>0. {
                 // Matte bodies have little reflection to describe their form.
                 // Shape them with the baked lamps already around them, wrapped
                 // over the pile and closed off beside a solid.
@@ -1252,11 +1269,11 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 let turn=saturate(.42+.58*dot(n,to_lamp));
                 sheen+=coat.pigment*lamp.rgb*(coat.soft*f.weather.x*air*turn*turn*(1.-.68*lamp.w));
             }
-        }else{base=surface_tint(id,v.local,v.uv,base);}
+        }else if !optical {base=surface_tint(id,v.local,v.uv,base);}
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
     }
     if outside && v.p.y<.15 && n.y>.9 && frost[0].point.w<0. {
-        let powder=driftCover(v.p,max(length(dp),length(dq)),0.,f.weather.y);
+        let powder=driftCover(v.p,pixel,0.,f.weather.y);
         base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
     }
     let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,v.tint.a);
