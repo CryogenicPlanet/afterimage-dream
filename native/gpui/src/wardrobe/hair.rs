@@ -72,16 +72,16 @@ fn bearing(d: Vec3) -> (f32, f32) {
 /// down the sideburn, over the ear and down to the nape.
 fn hairline(az: f32, recede: f32, sideburn: f32) -> f32 {
     let line = [
-        (0., 25.),
-        (16., 26.),
+        (0., 25. + 0.35 * recede),
+        (16., 26. + 0.6 * recede),
         (34., 26. + recede),
         (48., 22. + 0.8 * recede),
         (58., 13. + 0.3 * recede),
         (66., 5.),
         (71., sideburn),
         (79., sideburn),
-        (83., 9.),
-        (97., 11.),
+        (83., 6.),
+        (97., 7.5),
         (108., 3.),
         (114., -17.),
         (126., -35.),
