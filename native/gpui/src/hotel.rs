@@ -1137,25 +1137,97 @@ impl Hotel {
                     BRONZE,
                 );
             }
+            let garden_h = if mirror { 5.86 } else { 6.51 };
             self.room.put(
                 Shape::Velvet,
                 transform(
                     vec3(3.91 * s, 0., -7.75),
-                    vec3(1.46, if mirror { 5.86 } else { 6.51 }, 1.),
+                    vec3(1.46, garden_h, 1.),
                     Quat::IDENTITY,
                 ),
                 SILK,
             );
+            // Gilded curtain rod, turned finials and carved mahogany-and-gold pelmet
+            // crowning each Garden arch curtain so the top heading tucks cleanly inside.
+            let g_rod_y = garden_h - 0.01;
+            self.room.rod(
+                vec3(3.91 * s - 0.90, g_rod_y, -7.74),
+                vec3(3.91 * s + 0.90, g_rod_y, -7.74),
+                0.026,
+                GOLD,
+            );
+            for end in [-0.94, 0.94] {
+                self.room.oval(
+                    vec3(3.91 * s + end, g_rod_y, -7.74),
+                    vec3(0.058, 0.044, 0.044),
+                    GOLD,
+                );
+            }
+            for br in [-0.74, 0.74] {
+                self.room.rod(
+                    vec3(3.91 * s + br, g_rod_y, -7.95),
+                    vec3(3.91 * s + br, g_rod_y, -7.73),
+                    0.016,
+                    BRONZE,
+                );
+            }
+            self.room.block(
+                vec3(3.91 * s, garden_h + 0.015, -7.73),
+                vec3(1.76, 0.19, 0.34),
+                TIMBER,
+            );
+            for dy in [-0.098, 0.098] {
+                self.room.block(
+                    vec3(3.91 * s, garden_h + 0.015 + dy, -7.72),
+                    vec3(1.80, 0.026, 0.37),
+                    GOLD,
+                );
+            }
             for dir in [-1., 1.] {
                 self.room.put(
                     Shape::Velvet,
                     transform(
                         vec3(9.75 * s, 0., 2.33 * dir),
                         vec3(1.13, 5.04, 1.),
-                        Quat::from_rotation_y(FRAC_PI_2),
+                        Quat::from_rotation_y(-s * FRAC_PI_2),
                     ),
                     SILK,
                 );
+                // Matching gilded rod, finials and pelmet box for Kitchen & Suites arch drapes.
+                let s_rod_y = 4.99;
+                self.room.rod(
+                    vec3(9.74 * s, s_rod_y, 2.33 * dir - 0.70),
+                    vec3(9.74 * s, s_rod_y, 2.33 * dir + 0.70),
+                    0.024,
+                    GOLD,
+                );
+                for end in [-0.74, 0.74] {
+                    self.room.oval(
+                        vec3(9.74 * s, s_rod_y, 2.33 * dir + end),
+                        vec3(0.042, 0.042, 0.056),
+                        GOLD,
+                    );
+                }
+                for br in [-0.56, 0.56] {
+                    self.room.rod(
+                        vec3(9.94 * s, s_rod_y, 2.33 * dir + br),
+                        vec3(9.73 * s, s_rod_y, 2.33 * dir + br),
+                        0.015,
+                        BRONZE,
+                    );
+                }
+                self.room.block(
+                    vec3(9.73 * s, 5.01, 2.33 * dir),
+                    vec3(0.32, 0.175, 1.38),
+                    TIMBER,
+                );
+                for dy in [-0.090, 0.090] {
+                    self.room.block(
+                        vec3(9.72 * s, 5.01 + dy, 2.33 * dir),
+                        vec3(0.35, 0.024, 1.42),
+                        GOLD,
+                    );
+                }
             }
         }
         self.fixture("tripod", vec3(7.85, 0., 1.08), Access::Movable, |h| {
