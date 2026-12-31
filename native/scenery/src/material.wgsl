@@ -918,7 +918,7 @@ fn scenery_motion(id:u32,p:vec3f,uv:vec2f,t:f32)->vec3f {
         q.x+=sin(tick+p.x*7.)*.006*smoothstep(.05,.7,uv.y);
         q.z+=.003*cos(p.x*31.+tick*.79);
     } else if id==16u {
-        let r=uv.y;
+        let r=abs(uv.y);
         q.y+=.0048*sin(r*81.-t*9.9+1.5*sin(uv.x*18.))*exp(-3.1*r);
         q.y+=.0029*sin(p.x*26.+t*4.6)*sin(p.z*28.-t*3.2);
     }
@@ -993,8 +993,6 @@ fn light_fibre(p:vec3f,uv:vec2f,base:vec3f,across:f32,time:f32)->vec3f {
         flare*hot*tail*12.);
 }
 
-// The ribbons contain flight time rather than height. Advect highlights with
-// the local stream velocity. Ripples use distance to the impact curve.
 fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->vec4f{
     let facing=saturate(abs(dot(view,n)));
     if id==26u || id==27u || id==30u {
@@ -1039,43 +1037,6 @@ fn scenery_finish(id:u32,p:vec3f,uv:vec2f,n:vec3f,view:vec3f,t:f32,lit:vec4f)->v
         let spark=pow(saturate(.5+.5*sin(ray.y*17.+ray.x*8.+uv.x*11.+.33*sin(t))),27.);
         let glow=gallery_light(ray,.09);
         return vec4f(.39*lit.rgb+glow*(fire+.47)+spark*(fire*2.4+1.25),clamp(.31+spark+.49*(1.-facing),.31,.96));
-    }
-    if id==20u {
-        let glint=pow(.5+.5*cos(uv.x*39.8+t*3.45),6.)*(1.-facing);
-        let interference=.5+.5*cos(vec3f(1.5,3.6,5.7)+uv.x*23.+t);
-        return vec4f(vec3f(.13,.31,.48)+glint*(2.+1.25*interference),.5+.36*(1.-facing));
-    }
-    if id==17u {
-        let twinkle=pow(.5+.5*sin(uv.x*456.+t*18.),6.);
-        return vec4f(vec3f(.43,.71,.93)+vec3f(.86,.41,.26)*twinkle*3.,.46+.51*twinkle);
-    }
-    if id==15u {
-        let travel=uv.y-t;
-        let flow=vec2f(uv.x*8.6,travel*8.4);
-        let a=fibres(flow+vec2f(.44*sin(travel*27.+uv.x),0.));
-        let b=fibres(flow*vec2f(3.46,3.1)+52.);
-        let c=fibres(flow*vec2f(1.71,1.63)+16.);
-        let normal=normalize(n+vec3f(a-.5,b-.5,c-.5)*.78);
-        let refl=reflect(-view,normal);
-        let glare=pow(1.-abs(dot(normal,view)),3.);
-        let spark=smoothstep(.63,.89,b*.61+a*.39);
-        let rgb=refraction(refl)*(.43+.8*glare)+vec3f(.026,.088,.103);
-        let pearl=vec3f(.75,.78,.91)*(spark*2.+.32*glare);
-        return vec4f(rgb+pearl,clamp(.06+.49*a+.24*glare+spark*.63,.15,.85));
-    }
-    if id==16u{
-        let r=uv.y;
-        let jitter=fibres(p.xz*28.+t*.8);
-        let foam=exp(-r*20.)*jitter;
-        let rip=sin(r*81.-t*9.9+1.5*sin(uv.x*18.))*exp(-3.1*r);
-        let q=vec3f(cos(1.7*p.x+p.z),.07,sin(2.3*p.z-p.x));
-        let flex=vec3f(cos(p.x*28.-t*3.4),0.,sin(p.z*29.+t*3.2));
-        let surface=normalize(n+q*(rip*.32+(jitter-.5)*.15)+.082*flex);
-        let reflectance=pow(1.-abs(dot(view,surface)),3.);
-        let env=refraction(reflect(-view,surface));
-        let bed=vec3f(.013,.048,.062)*(.68+.29*jitter);
-        let edge=pow(saturate(.5+.5*rip),9.)*exp(-r*7.);
-        return vec4f(bed+env*(.26+reflectance)+foam*.17+edge*.31,1.);
     }
     return lit;
 }

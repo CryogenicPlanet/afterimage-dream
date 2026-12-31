@@ -1153,15 +1153,6 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         base*=.53+1.2*textureSampleGrad(oak,tiles,uv,du,dv).rgb;
         n=perturb(n,dp,dq,du,dv,textureSampleGrad(oak_n,tiles,uv,du,dv).rgb,.3);
     }
-    // The rectangular waterfall pool ends at y=.267. Above that surface
-    // each fountain tier uses its own reflecting, gravity-driven wave field.
-    if !CORE_ONLY && style==116u && v.local.y>.276 {
-        let tier=step(.63,v.local.y)+step(1.3,v.local.y);
-        let radius=select(select(1.064,.704,tier>.5),.373,tier>1.5);
-        let p=clamp(.5+.5*v.local.xz/radius,vec2f(.012),vec2f(.988));
-        let slopes=textureSampleLevel(waves,tiles,vec2f(p.x,(p.y+tier)/3.),0,0.).xy-.502;
-        n=normalize(n+vec3f(slopes.x,0.,slopes.y)*1.38);
-    }
     if style==3u {base=surface_tint(2u,v.p,v.uv,base);}
     return roomFinish(v,n,base,style,outside,max(length(dp),length(dq)),false);
 }
@@ -1187,6 +1178,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
     if style>=100u {
         let id=style-100u;
         if !CORE_ONLY && !optical && clear_finish(id) {return clear_surface(id,v,n,outside);}
+        if !CORE_ONLY && !optical && water_finish(id) {return water_surface(id,v,n,base,outside,pixel);}
         // Keep the grain, wear and room reflections of a crafted piece
         // when it enters the hand. The glass lens uses its own optics.
         // Stock furnishings keep all normal material effects. The CPU excludes
@@ -1263,7 +1255,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
     let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,surface.tint.a);
     if style>=100u {
         let view=normalize(f.eye_time.xyz-v.p);
-        let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);
+        let solid=scenery_finish(style-100u,v.local,v.uv,n,view,phase_time(style),lit);
         if clarity<=0. {return solid;}
         let blend=mix(vec4f(solid.rgb*solid.a,solid.a),window,clarity);
         return vec4f(blend.rgb/blend.a,blend.a);
