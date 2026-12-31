@@ -12,14 +12,18 @@ pub(super) fn vegetation(i: &Instance) -> bool {
 pub(super) fn animated(i: &Instance) -> bool {
     i.motion[2] != 0. || i.motion[3] != 0.
 }
-pub(super) fn cell(i: &Instance) -> (i32, i32) {
+pub(super) fn cell(i: &Instance) -> (bool, i32, i32) {
     let p = i.transform.w_axis;
     let width = if vegetation(i) && i.params[1] == 3. {
         12.
     } else {
         32.
     };
-    ((p.x / width).floor() as i32, (p.z / width).floor() as i32)
+    (
+        p.y >= -1.,
+        (p.x / width).floor() as i32,
+        (p.z / width).floor() as i32,
+    )
 }
 struct Tile {
     span: Range<u32>,

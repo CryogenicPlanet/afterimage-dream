@@ -139,7 +139,7 @@ struct Model {
     surface: Vec<crate::wardrobe::SkinVertex>,
     vertices: gpu::Buffer,
     indices: gpu::Buffer,
-    parts: Vec<(Range<u32>, gpu::BindGroup, venue::Joints)>,
+    parts: Vec<(Range<u32>, gpu::BindGroup, venue::Joints, bool)>,
 }
 
 // Keep the fast path opt-in. The other shader also supports flame volumes,
@@ -1923,7 +1923,8 @@ impl Renderer {
                 );
                 let end = first + p.indices as u32;
                 let part_joints = venue::Joints::for_part(&v, &i[first as usize..end as usize]);
-                parts.push((first..end, binding, part_joints));
+                let minor = matches!(p.kind.as_str(), "eye" | "brow" | "lash");
+                parts.push((first..end, binding, part_joints, minor));
                 first = end;
             }
             cast.push(Model {
@@ -2501,7 +2502,9 @@ impl Renderer {
         views[STAGE].jitter.y = step.jitter.y;
         if self.reflections > 0 {
             // Use the floor reflection pass on the visited terrace.
+            // Keep the blurred reflection on the lean shading path even on Ultra.
             views[0] = flags.reflected(Vec4::new(0., 1., 0., -v.reflection_y), 1., t.rw, t.rh);
+            views[0].impulse_color.w = 0.;
         }
         if let Some(y) = self.horizon.sea {
             views[2] = flags.reflected(Vec4::new(0., 1., 0., -y), 3., t.rw, t.rh);
@@ -2867,42 +2870,57 @@ impl Renderer {
                 pass != 2 && (lights[0].center.w > 0. || view.spots.iter().any(|s| s.lit())),
             );
             let frustum = venue::Frustum::new(view, window);
-            let draw_cast = |r: &mut gpu::RenderPass, pipeline: &gpu::RenderPipeline| {
-                r.set_pipeline(pipeline);
-                for &id in &visible {
-                    let bounds = posed[id];
-                    if bounds.is_none() && pass > STAGE && !t.portals.sees(pass, view, centers[id])
-                    {
-                        continue;
-                    }
-                    if !frustum.sees_skin(bounds) {
-                        continue;
-                    }
-                    let model = &self.cast[model_id(id)];
-                    let inside = frustum.contains_skin(bounds);
-                    let mut bound = false;
-                    let i = id as u32;
-                    for (range, materials, part_joints) in &model.parts {
-                        if !inside {
-                            let part_bounds = if id == 0 {
-                                part_joints.posed_bride(&palette[id], caught)
-                            } else {
-                                part_joints.posed(&palette[id])
-                            };
-                            if !frustum.sees_skin(part_bounds) {
+            let floor_only = pass == 0;
+            let floor_opaque = floor_only.then_some(venue::FloorFilter {
+                reflection_y: v.reflection_y,
+                min_px: 7.,
+            });
+            let floor_alpha = floor_only.then_some(venue::FloorFilter {
+                reflection_y: v.reflection_y,
+                min_px: 10.,
+            });
+            let draw_cast =
+                |r: &mut gpu::RenderPass, pipeline: &gpu::RenderPipeline, skip_minor: bool| {
+                    r.set_pipeline(pipeline);
+                    for &id in &visible {
+                        let bounds = posed[id];
+                        if bounds.is_none()
+                            && pass > STAGE
+                            && !t.portals.sees(pass, view, centers[id])
+                        {
+                            continue;
+                        }
+                        if !frustum.sees_skin(bounds) {
+                            continue;
+                        }
+                        let model = &self.cast[model_id(id)];
+                        let inside = frustum.contains_skin(bounds);
+                        let mut bound = false;
+                        let i = id as u32;
+                        for (range, materials, part_joints, minor) in &model.parts {
+                            if skip_minor && *minor {
                                 continue;
                             }
+                            if !inside {
+                                let part_bounds = if id == 0 {
+                                    part_joints.posed_bride(&palette[id], caught)
+                                } else {
+                                    part_joints.posed(&palette[id])
+                                };
+                                if !frustum.sees_skin(part_bounds) {
+                                    continue;
+                                }
+                            }
+                            if !bound {
+                                r.set_vertex_buffer(0, model.vertices.slice(..));
+                                r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
+                                bound = true;
+                            }
+                            r.set_bind_group(1, materials, &[]);
+                            r.draw_indexed(range.clone(), 0, i..i + 1);
                         }
-                        if !bound {
-                            r.set_vertex_buffer(0, model.vertices.slice(..));
-                            r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
-                            bound = true;
-                        }
-                        r.set_bind_group(1, materials, &[]);
-                        r.draw_indexed(range.clone(), 0, i..i + 1);
                     }
-                }
-            };
+                };
             // Run the depth prepass in its own depth-only render pass so TBDR
             // GPUs resolve Early-Z cleanly (and avoid overflowing the tile
             // parameter buffer) before shading opaque walls, cast and particles.
@@ -2937,17 +2955,29 @@ impl Renderer {
                 z.set_bind_group(0, &self.common[pass], &[]);
                 z.set_bind_group(1, glass, &[]);
                 if self.room.any_covered || (prepass_dynamic && self.foreground.any_covered) {
-                    z.set_pipeline(&self.pipelines.room_depth);
                     if self.room.any_covered {
-                        self.room.depth_prepass(&mut z, &self.meshes, &frustum);
+                        self.room.depth_prepass(
+                            &mut z,
+                            &self.meshes,
+                            &frustum,
+                            floor_opaque,
+                            &self.pipelines.room_depth_solid,
+                            &self.pipelines.room_depth,
+                        );
                     }
                     if prepass_dynamic && self.foreground.any_covered {
-                        self.foreground
-                            .depth_prepass(&mut z, &self.meshes, &frustum);
+                        self.foreground.depth_prepass(
+                            &mut z,
+                            &self.meshes,
+                            &frustum,
+                            floor_opaque,
+                            &self.pipelines.room_depth_solid,
+                            &self.pipelines.room_depth,
+                        );
                     }
                 }
                 if stage {
-                    draw_cast(&mut z, &self.pipelines.skin_depth);
+                    draw_cast(&mut z, &self.pipelines.skin_depth, false);
                 }
             }
             if stage {
@@ -2975,12 +3005,13 @@ impl Renderer {
                     ..Default::default()
                 });
                 r.set_bind_group(0, &self.common[pass], &[]);
-                draw_cast(&mut r, &self.pipelines.skin_stride);
+                draw_cast(&mut r, &self.pipelines.skin_stride, true);
             }
-            // Split additive particle/glint overlays (coatGrain + 195k prism
-            // field quads + sparks) into their own pass on stage and floor so
-            // neither pass overflows Apple Silicon's tiled vertex buffer.
-            let split_fx = stage || pass == 0;
+            // Split additive particle/glint overlays on stage so TAA settles
+            // opaque/alpha geometry before additive overlays are drawn. On the
+            // blurred floor reflection, micro-particles are skipped so no extra
+            // pass split (tile store/load) is needed.
+            let split_fx = stage;
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 timestamp_writes: times.render(match pass {
                     0 => "floor",
@@ -3036,7 +3067,7 @@ impl Renderer {
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
-                self.horizon.draw(&mut r, &frustum);
+                self.horizon.draw(&mut r, &frustum, false);
                 r.set_pipeline(&self.pipelines.sky);
                 r.set_bind_group(0, &self.common[pass], &[]);
                 r.draw(0..3, 0..1);
@@ -3050,38 +3081,41 @@ impl Renderer {
             }
             r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
-            let clipped_view = view.clip != Vec4::W;
-            let floor_only = pass == 0;
-            let tier_pipes = [
+            let solid_pipes = [
                 &self.pipelines.opaque[lit],
-                if clipped_view {
-                    &self.pipelines.clipped[lit]
-                } else {
-                    &self.pipelines.covered[lit]
-                },
-                if clipped_view {
-                    if floor_only {
-                        &self.pipelines.core_clipped_wall[lit]
-                    } else {
-                        &self.pipelines.core_clipped[lit]
-                    }
+                &self.pipelines.covered[lit],
+                if floor_only {
+                    &self.pipelines.core_wall[lit]
                 } else {
                     &self.pipelines.core_covered[lit]
                 },
-                if clipped_view {
+                &self.pipelines.core_wall[lit],
+            ];
+            let clipped_pipes = [
+                &self.pipelines.opaque[lit],
+                &self.pipelines.clipped[lit],
+                if floor_only {
                     &self.pipelines.core_clipped_wall[lit]
                 } else {
-                    &self.pipelines.core_wall[lit]
+                    &self.pipelines.core_clipped[lit]
                 },
+                &self.pipelines.core_clipped_wall[lit],
             ];
             for batch in [&self.room, &self.foreground] {
-                batch.colour_opaque(&mut r, &self.meshes, &frustum, tier_pipes);
+                batch.colour_opaque(
+                    &mut r,
+                    &self.meshes,
+                    &frustum,
+                    floor_opaque,
+                    solid_pipes,
+                    clipped_pipes,
+                );
             }
             r.set_pipeline(horizon_pipeline);
             r.set_bind_group(0, &self.valley[pass], &[]);
-            self.horizon.draw(&mut r, &frustum);
+            self.horizon.draw(&mut r, &frustum, floor_only);
             r.set_bind_group(0, &self.common[pass], &[]);
-            draw_cast(&mut r, &self.pipelines.skin[lit]);
+            draw_cast(&mut r, &self.pipelines.skin[lit], floor_only);
             if pass >= STAGE {
                 t.portals.draw(&mut r, pass, &self.pipelines, &t.blank);
             }
@@ -3089,12 +3123,14 @@ impl Renderer {
             r.set_pipeline(&self.pipelines.sky);
             r.set_bind_group(0, &self.common[pass], &[]);
             r.draw(0..3, 0..1);
-            self.horizon.spray.draw(
-                &mut r,
-                &frustum,
-                &self.pipelines.spillway,
-                &self.valley[pass],
-            );
+            if !floor_only || self.horizon.sea.is_some_and(|y| y + 3.0 >= v.reflection_y) {
+                self.horizon.spray.draw(
+                    &mut r,
+                    &frustum,
+                    &self.pipelines.spillway,
+                    &self.valley[pass],
+                );
+            }
             r.set_bind_group(0, &self.common[pass], &[]);
             r.set_bind_group(1, glass, &[]);
             let alpha_pipes = [
@@ -3103,7 +3139,7 @@ impl Renderer {
                 &self.pipelines.optical_alpha[lit],
             ];
             for batch in [&self.room, &self.foreground] {
-                batch.colour_alpha(&mut r, &self.meshes, &frustum, alpha_pipes);
+                batch.colour_alpha(&mut r, &self.meshes, &frustum, floor_alpha, alpha_pipes);
             }
             if split_fx {
                 drop(r);
@@ -3152,7 +3188,8 @@ impl Renderer {
             }
             // No CPU copy of the current silhouette. Six vertices identify the
             // actor and every instance looks up that actor's current bone palette.
-            if !v.dark && (unreal > 0. || v.flux.state[0] > 0.) {
+            // Skip micro-grain dust and static prism dust in the blurred floor reflection.
+            if !floor_only && !v.dark && (unreal > 0. || v.flux.state[0] > 0.) {
                 let detail = if !half {
                     1.
                 } else {
@@ -3206,7 +3243,8 @@ impl Renderer {
                 }
             }
             r.set_pipeline(&self.pipelines.particles);
-            if (unreal > 0. || v.flux.state[0] > 0.)
+            if !floor_only
+                && (unreal > 0. || v.flux.state[0] > 0.)
                 && let Some(shell) = light_shell
                 && let Some((ref buf, ref lf)) = self.lights[shell]
             {
@@ -3217,7 +3255,7 @@ impl Renderer {
                 r.set_vertex_buffer(0, self.sparks.slice(..));
                 r.draw(0..6, 0..v.points.len() as u32);
             }
-            if standing > 0 {
+            if !floor_only && standing > 0 {
                 r.set_pipeline(&self.pipelines.motes);
                 r.draw(0..6, 0..practicals::MOTES * standing);
             }

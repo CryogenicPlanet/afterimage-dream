@@ -46,6 +46,7 @@ pub struct Pipelines {
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
     pub room_depth: RenderPipeline,
+    pub room_depth_solid: RenderPipeline,
     pub skin_depth: RenderPipeline,
     pub skin_stride: RenderPipeline,
     pub temporal: BindGroupLayout,
@@ -625,6 +626,35 @@ impl Pipelines {
             rayon::join(translucent, || rayon::join(costumes, landscape))
         });
         let room_depth = new("building", "roomDepth", &walls, &buildings, None, true);
+        let room_depth_solid = {
+            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("roomDepthSolid"),
+                bind_group_layouts: &walls,
+                immediate_size: 0,
+            });
+            d.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("roomDepthSolid"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &shader,
+                    entry_point: Some("building"),
+                    buffers: &buildings,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let threshold = new(
             "threshold",
             "linkedRoom",
@@ -779,6 +809,7 @@ impl Pipelines {
             core_covered,
             core_wall,
             room_depth,
+            room_depth_solid,
             skin_depth,
             skin_stride,
             temporal,
