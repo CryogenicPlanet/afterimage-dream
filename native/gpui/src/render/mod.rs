@@ -173,7 +173,7 @@ enum Finish {
 /// no order, so the first few cover it evenly. `lock` in people.wgsl widens
 /// those that remain by the same rule.
 fn thin(hair: &Range<u32>, distance: f32) -> Range<u32> {
-    let share = (1.8 / distance).powf(1.25).clamp(0.12, 1.);
+    let share = (1.8 / distance.max(1e-4)).powf(1.25).clamp(0.12, 1.);
     let triangles = hair.len() as f32 / 3. * share;
     hair.start..hair.start + 3 * triangles as u32
 }
@@ -3510,6 +3510,12 @@ impl Renderer {
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
                 self.horizon.draw(&mut r, &frustum, &self.pipelines, false);
+                self.horizon.life.draw_opaque(
+                    &self.device,
+                    &mut r,
+                    &self.pipelines,
+                    &self.valley[pass],
+                );
                 r.set_pipeline(&self.pipelines.sky);
                 r.set_bind_group(0, &self.common[pass], &[]);
                 r.draw(0..3, 0..1);
@@ -3517,6 +3523,12 @@ impl Renderer {
                     &mut r,
                     &frustum,
                     &self.pipelines.spillway,
+                    &self.valley[pass],
+                );
+                self.horizon.life.draw_fx(
+                    &self.device,
+                    &mut r,
+                    &self.pipelines,
                     &self.valley[pass],
                 );
                 continue;
@@ -3557,6 +3569,12 @@ impl Renderer {
             r.set_bind_group(0, &self.valley[pass], &[]);
             self.horizon
                 .draw(&mut r, &frustum, &self.pipelines, floor_only);
+            self.horizon.life.draw_opaque(
+                &self.device,
+                &mut r,
+                &self.pipelines,
+                &self.valley[pass],
+            );
             r.set_bind_group(0, &self.common[pass], &[]);
             draw_cast(
                 &mut r,
@@ -3580,6 +3598,12 @@ impl Renderer {
                     &self.valley[pass],
                 );
             }
+            self.horizon.life.draw_fx(
+                &self.device,
+                &mut r,
+                &self.pipelines,
+                &self.valley[pass],
+            );
             r.set_bind_group(0, &self.common[pass], &[]);
             if pass >= STAGE {
                 // Frayed edges blend over everything opaque behind them.

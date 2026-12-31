@@ -380,8 +380,12 @@ fn dome(d:vec3f)->vec3f {
         }
         // Long bars of stratus lie across the last light.
         if d.y<.24 {
-            let bar=fibres(vec2f(bearing*17.+f.eye_time.w*.004,d.y*54.+2.*sin(bearing*31.)));
-            let drawn=smoothstep(.52,.86,bar+.25*fibres(vec2f(bearing*61.,d.y*130.))-.12);
+            let u=fract(bearing+f.eye_time.w*.00024);
+            let wrap=smoothstep(0.,.06,u);
+            let wave=d.y*54.+2.*sin(bearing*31.415927);
+            let bar=mix(fibres(vec2f((u+1.)*17.,wave)),fibres(vec2f(u*17.,wave)),wrap);
+            let detail=mix(fibres(vec2f((u+1.)*61.,d.y*130.)),fibres(vec2f(u*61.,d.y*130.)),wrap);
+            let drawn=smoothstep(.52,.86,bar+.25*detail-.12);
             space=mix(space,air*vec3f(.80,.78,.86),drawn*.62*smoothstep(.24,.09,d.y)*smoothstep(0.,.15,f.clouds.x)*(1.-.6*day));
         }
         if f.moon.w>0. {space=moon_disc(d,space,pixel);}

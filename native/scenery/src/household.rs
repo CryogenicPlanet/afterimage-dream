@@ -3037,16 +3037,13 @@ fn palm(m: &mut Model, base: V, tall: f32, rng: &mut Random) {
             for s in [-1., 1.] {
                 let tip = (side * s * 0.86 + along * 0.62 - V::Y * 0.30).normalize() * long;
                 let width = along * 0.011 * tall;
-                m.grid(leaf, 1, 2, false, |u, q| {
-                    let w = (1. - q) * (0.3 + q) * 2.4;
-                    let edge = if s > 0. { 0.5 - u } else { u - 0.5 };
-                    p + tip * q + width * edge * 2. * w - V::Y * 0.16 * long * q * q
-                });
-                m.grid(leaf, 1, 2, false, |u, q| {
-                    let w = (1. - q) * (0.3 + q) * 2.4;
-                    let edge = if s > 0. { u - 0.5 } else { 0.5 - u };
-                    p + tip * q + width * edge * 2. * w - V::Y * (0.16 * long * q * q + 0.0006)
-                });
+                for (flip, drop) in [(1., 0.), (-1., 0.0006)] {
+                    m.grid(leaf, 1, 2, false, |u, q| {
+                        let w = (1. - q) * (0.3 + q) * 2.4;
+                        let edge = if s * flip > 0. { 0.5 - u } else { u - 0.5 };
+                        p + tip * q + width * edge * 2. * w - V::Y * (0.16 * long * q * q + drop)
+                    });
+                }
             }
         }
     }

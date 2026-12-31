@@ -252,9 +252,8 @@ fn emulsion(image:vec3f,uv:vec2f,glow:vec3f,glow_center:vec3f,bloom:vec3f,o:vec2
     var red=bloom*vec3f(.35,.231,.278)*(1.-.15*dream)
         +glow*vec3f(.24,.215,.248)*(1.+.32*dream);
     if is_ultra() && dream<.5 {
-        // 35mm dual-band crimson-amber optical halation (inspired by Terminus
-        // optics.ts): tight crimson inner ring + wider warm amber veil around
-        // bright candles, sconces and chandeliers, held off faces and dreams.
+        // 35mm dual-band crimson-amber halation around bright sources, held
+        // off faces and dreams.
         let hot_g=max(glow.r,max(glow.g,glow.b));
         let hot_b=max(bloom.r,max(bloom.g,bloom.b));
         let hal_tight=smoothstep(.42,1.85,hot_g)*glow*vec3f(.24,.044,.013);

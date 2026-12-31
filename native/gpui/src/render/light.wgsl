@@ -324,6 +324,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         // Cloth and skin are too rough to mirror a window bar.
         environment=.21*light_field;
         if ray.share>0. {environment=.45*received(ray.light,reflect_dir);}
+    } else if !human && ray.share>0. {
+        // The rays know what is over there. The bars are a guess.
+        environment=mix(environment,.8*received(ray.light,reflect_dir),ray.share);
     }
     if !person && metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
     // What is polished mirrors the room itself.
@@ -354,7 +357,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         let distance_fade=1.-smoothstep(3.4,12.,length(eye-p));
         let daylight=.045+.84*power+.43*f.air.x;
         let room=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
-        let wrap_light=room*(distance_fade*daylight*cavity*occlusion*(1.-studio*f.scene.y));
+        let wrap_light=room*(distance_fade*daylight*cavity*occlusion*guess*(1.-studio*f.scene.y));
         let vertical=select(reflect_dir.y,-reflect_dir.y,reflected);
         let across=reflect_dir.x*.90+reflect_dir.z*.436;
         let width=.034+.32*rough*rough;

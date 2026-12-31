@@ -517,16 +517,16 @@ pub(crate) fn place(m: &mut Model, rng: &mut Random, used: bool) {
         p.x = p.x.min(cut);
         p.with_y(p.y.max(0.0006))
     };
+    let face_x = roll(0.25, 0.5).x;
     m.apply(bread, Quat::from_rotation_y(knob), |m| {
         m.grid(crust, 30, 14, true, roll);
         m.grid(crumb, 10, 8, false, |u, t| {
-            let p = roll(0.25, 0.5).with_y(0.);
             let (y, z) = ((t - 0.5) * 0.034, (0.5 - u) * 0.040);
             let rough = 0.0016 * (y * 700.).sin() + 0.0016 * (z * 610.).cos();
             let round = (1. - (y / 0.0185).powi(2) - (z / 0.0215).powi(2))
                 .max(0.)
                 .sqrt();
-            v(p.x - 0.004 + 0.006 * round + rough, y + 0.0195, z)
+            v(face_x - 0.004 + 0.006 * round + rough, y + 0.0195, z)
         });
     });
     for i in 0..34 {

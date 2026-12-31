@@ -74,20 +74,8 @@ impl<'a> Ground<'a> {
 fn grain(p: Vec2) -> f32 {
     let mut k = (vec3(p.x, p.y, p.x) * vec3(0.1031, 0.1099, 0.1371)).fract_gl();
     k += Vec3::splat(k.dot(vec3(k.y, k.z, k.x) + 33.33));
-    ((k.x + k.y) * k.z).fract_gl()
-}
-trait Fract {
-    fn fract_gl(self) -> Self;
-}
-impl Fract for Vec3 {
-    fn fract_gl(self) -> Self {
-        self - self.floor()
-    }
-}
-impl Fract for f32 {
-    fn fract_gl(self) -> Self {
-        self - self.floor()
-    }
+    let v = (k.x + k.y) * k.z;
+    v - v.floor()
 }
 fn fibres(p: Vec2) -> f32 {
     let i = p.floor();

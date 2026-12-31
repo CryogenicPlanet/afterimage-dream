@@ -216,6 +216,10 @@ impl Room {
         }
     }
 }
+/// A fluorescent tube, greenish white, or grey at the end of its life.
+fn tube(power: f32) -> Paint {
+    Paint::new(0xe9f5ee, 0.3, 0., 6. * power, 4.)
+}
 /// Silk a few shades deeper than the woodwork around it.
 fn damask(wood: Paint) -> Paint {
     let [r, g, b, a] = wood.0;
@@ -666,7 +670,7 @@ impl Hotel {
                         let hung = (b.x * 0.7 + b.z * 1.9 + 60.) as u32;
                         self.room.asset("picture", hung % 8, at(b, yaw));
                     }
-                } else {
+                } else if !matches!(look, Room::Service(..)) {
                     let bulb = b + orient(0., 2.13, 0.087 * face);
                     self.room.asset("sconce", 1, at(b + Vec3::Y * 1.80, yaw));
                     self.wash(
@@ -1054,24 +1058,25 @@ impl Hotel {
                 self.fixture("car", vec3(x, 0., 13.5), Access::Movable, |h| {
                     h.car(vec3(x, 0., 13.5), seed);
                 });
-                self.lamp(
-                    vec3(x - 1.78, 4.55, 13.),
-                    vec3(7.23, 7.86, 11.5),
-                    -Vec3::Y,
-                    7.6,
-                    1.5,
-                );
-                self.lamp(
-                    vec3(x + 1.86, 2.24, 15.41),
-                    vec3(2.75, 0.46, 0.27),
-                    Vec3::NEG_Z,
-                    4.81,
-                    1.15,
-                );
+                // Two lamps along each tube, the last one of them failing.
+                let worn = if s > 0. && j + 1 == CARS_PER_SIDE {
+                    0.12
+                } else {
+                    1.
+                };
+                for z in [11.3, 14.7] {
+                    self.lamp(
+                        vec3(x - 2.1, 4.9, z),
+                        vec3(6.6, 7.5, 7.4) * worn,
+                        -Vec3::Y,
+                        8.6,
+                        1.3,
+                    );
+                }
                 self.room
                     .block(vec3(x + 2.34, 0.01, 13.), vec3(0.059, 0.012, 7.), IVORY);
                 self.room
-                    .block(vec3(x - 2.1, 5.13, 13.), vec3(0.154, 0.075, 6.7), BULB);
+                    .block(vec3(x - 2.1, 5.13, 13.), vec3(0.09, 0.075, 6.7), tube(worn));
             }
             for i in 0..7 {
                 let z = 0.5 + (i as f32 - 3.) * 2.3;

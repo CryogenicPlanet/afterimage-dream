@@ -29,7 +29,8 @@ fn recall(p:vec3f,away:vec3f,rough:f32,seen:f32,extent:vec2f)->Memory {
     if abs(old.x-was.w)>.02*was.w+.01 {return none;}
     let reach=select(seen,old.y,seen<0.);
     let ghost=f.before*vec4f(p+away*reach*saturate(1.-2.5*rough),1.);
-    let uv=ghost.xy/max(.05,ghost.w)*vec2f(.5,-.5)+.5;
+    if ghost.w<.05 {return none;}
+    let uv=ghost.xy/ghost.w*vec2f(.5,-.5)+.5;
     if any(uv<vec2f(0.)) || any(uv>vec2f(1.)) {return none;}
     let same=unpack2x16float(textureLoad(past_trail,min(vec2i(uv*extent),vec2i(extent)-1),0).r);
     let one=textureSampleLevel(past,tiles,uv,0.);

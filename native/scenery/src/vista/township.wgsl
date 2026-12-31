@@ -61,10 +61,10 @@ fn lantern_field(v:Varying)->vec3f {
         if r2>=LAMP_REACH {continue;}
         let reach=1.-r2/LAMP_REACH;
         let c=lamp_colour(l.w)*(reach*reach/(.8+r2));
-        sum+=to*(max(c.r,c.b)*inverseSqrt(max(r2,1e-6)));
+        sum+=to*(max(c.r,max(c.g,c.b))*inverseSqrt(max(r2,1e-6)));
         hue+=c;
     }
-    lamp_hue=hue/max(max(hue.r,hue.b),1.e-6);
+    lamp_hue=hue/max(max(hue.r,max(hue.g,hue.b)),1.e-6);
     return bendDirection(sum,v.intrinsic);
 }
 // The lanterns again, mirrored in a wet or polished surface. A low lamp draws
@@ -189,9 +189,8 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
     let lamp=select(place,vec3f(0.,head_y-.52,1.7),shop);
     let to=lamp-vec3f(hit,t);
     let r2=dot(to,to);
-    let facing=select(select(to.z,-ahead.x*to.x,across)*vec2f(-1.,1.).x*-1.,-ahead.y*to.y,level_face);
-    let depth_face=!across && !level_face;
-    let cosine=max(0.,select(facing,-to.z,depth_face))*inverseSqrt(max(r2,1e-6));
+    let facing=select(select(-to.z,-ahead.x*to.x,across),-ahead.y*to.y,level_face);
+    let cosine=max(0.,facing)*inverseSqrt(max(r2,1e-6));
     var glow=.11+1.55*cosine/(.55+r2);
 
     var paper=mix(vec3f(.62,.52,.38),vec3f(.38,.42,.34),smoothstep(.2,.7,e));
@@ -656,6 +655,7 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
         let roller=select(0.,smoothstep(blind_y-aa,blind_y+aa,c.y),drape>.80);
         let back=dot(room.mean,vec3f(.35,.5,.15))*vec3f(1.)*.35+room.mean*.75;
         let fabric=cloth*fold*back*1.7;
+        room.colour=town_window_walker(room.colour,room.mean,q,slope,o.half,o.lo,id,aa,fine,front);
         var dressed=mix(room.colour,room.mean*vec3f(1.,.98,.92)*(1.05+.22*(fold-.8)*3.),sheer);
         dressed=mix(dressed,fabric,drawn*step(drape,.80));
         dressed=mix(dressed,room.mean*vec3f(1.16,1.02,.82)*(1.-.35*fract(c.y*9.)*fine*step(.92,drape)),roller*.92);
@@ -1028,7 +1028,7 @@ fn moulding(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Tow
 }
 
 // The flat roof of a block: worn asphalt that ponds a little after rain.
-fn leads(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
+fn leads(v:Varying,base:vec3f,n:vec3f,visible:f32,field:vec3f)->Town {
     let p=v.intrinsic.xz;
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
     let cloud=fibres(p*.9)*.6+fibres(p*3.7)*.4;
@@ -1195,7 +1195,7 @@ fn signboard(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->To
 }
 
 // Trailing plants in a trough. The outline is eaten away into leaves.
-fn trailing(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
+fn trailing(v:Varying,base:vec3f,n:vec3f,visible:f32,field:vec3f)->Town {
     let q=v.uv+v.params.z*vec2f(17.,5.);
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
     let e=vec3f(.5)-abs(v.local);
@@ -1355,7 +1355,7 @@ fn town_ground(v:Varying)->Ground {
 fn house_front(v:Varying)->Town {
     let g=town_ground(v);
     if abs(v.local.y)>=max(abs(v.local.x),abs(v.local.z)) && fract(v.params.y)<.2 {
-        return leads(v,g.base,g.n,g.pixel,g.visible,g.field);
+        return leads(v,g.base,g.n,g.visible,g.field);
     }
     if v.params.w>60. {return glazed_tower(v,g.base,g.n,g.pixel,g.visible,g.field);}
     return facade(v,g.base,g.n,g.pixel,g.visible,g.field);
@@ -1379,7 +1379,7 @@ fn pierced_work(v:Varying)->Town {
     switch u32(v.params.x) {
         case 6u: {return awning(v,g.base,g.n,g.pixel,g.visible,g.field);}
         case 7u: {return grille(v,g.base,g.n,g.pixel,g.visible,g.field);}
-        case 10u: {return trailing(v,g.base,g.n,g.pixel,g.visible,g.field);}
+        case 10u: {return trailing(v,g.base,g.n,g.visible,g.field);}
         case 13u: {return dial(v,g.base,g.n,g.pixel,g.visible,g.field);}
         case 14u: {return louvres(v,g.base,g.n,g.pixel,g.visible,g.field);}
         default: {return bicycle(v,g.base,g.n,g.pixel,g.visible,g.field);}

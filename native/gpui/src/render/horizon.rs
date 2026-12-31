@@ -106,6 +106,8 @@ impl SkyFrame {
 
 #[path = "spillway.rs"]
 mod spillway;
+#[path = "townlife.rs"]
+mod townlife;
 pub(super) mod transfer;
 mod visibility;
 pub(super) mod water;
@@ -178,6 +180,7 @@ struct CachedHorizon {
     river: Vec<venue::Bounds>,
     river_shape: Option<Shape>,
     spray_active: Option<spillway::Outlets>,
+    life_active: Option<townlife::ActiveLife>,
     extent: f32,
     channel: [f32; 4],
     moving: bool,
@@ -272,6 +275,7 @@ pub(super) struct Horizon {
     pub(super) river: Vec<venue::Bounds>,
     river_shape: Option<Shape>,
     pub(super) spray: spillway::Spillways,
+    pub(super) life: townlife::TownLife,
     extent: f32,
     channel: [f32; 4],
     shadow_size: u32,
@@ -295,6 +299,7 @@ impl Horizon {
             river: Vec::new(),
             river_shape: None,
             spray: Default::default(),
+            life: Default::default(),
             extent: 0.,
             channel: [0.; 4],
             shadow_size,
@@ -325,6 +330,7 @@ impl Horizon {
             river: std::mem::take(&mut self.river),
             river_shape: self.river_shape.take(),
             spray_active: self.spray.take_active(),
+            life_active: self.life.take_active(),
             extent: std::mem::take(&mut self.extent),
             channel: std::mem::take(&mut self.channel),
             moving: self.moving,
@@ -379,6 +385,7 @@ impl Horizon {
             self.river = hit.river;
             self.river_shape = hit.river_shape;
             self.spray.set_active(hit.spray_active);
+            self.life.set_active(hit.life_active);
             self.extent = hit.extent;
             self.channel = hit.channel;
             // valley_depth is shared across layers; always re-render it on swap.
@@ -470,6 +477,7 @@ impl Horizon {
         let mut objects = Batch::default();
         streets.clone_into(&mut self.streets);
         self.spray.prepare(d, vista, scene, &mut objects);
+        self.life.prepare(d, vista, &land, scene);
         crate::thoroughfare::curbs(vista, &self.streets, time, &mut objects);
         self.lamps =
             crate::thoroughfare::lamps(vista, &self.streets, time, recipe.lights, &mut objects);
@@ -641,11 +649,13 @@ impl Horizon {
             .unwrap();
         self.layers[LAND].ground = Some((shape, 0..ends.start));
         self.layers[LAND].ground_chunks = turf_chunks;
-        if !ends.is_empty() {
-            self.layers[QUAY].ground = Some((shape, ends));
-            self.layers[QUAY].ground_chunks = quay_chunks;
+        self.layers[QUAY].ground = (!ends.is_empty()).then_some((shape, ends));
+        self.layers[QUAY].ground_chunks = if self.layers[QUAY].ground.is_some() {
             batches[QUAY].opaque.insert(shape, row.clone());
-        }
+            quay_chunks
+        } else {
+            Vec::new()
+        };
         batches[LAND] = objects;
         self.meshes.retain(|shape, _| {
             !matches!(shape, Shape::Craft(..))
