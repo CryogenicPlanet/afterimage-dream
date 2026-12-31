@@ -273,7 +273,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         mix(mix(visibility,vec3f(1.),.55),vec3f(1.),f.air.x),f.air.x>0. && ray.share>0.);
     var hall_lamp_keep=1.;
     if f.air.x>0. && ((f.scene.x==0. && p.z<8.9 && abs(p.x)<10.8) || f.scene.x==1.) {
-        hall_lamp_keep=1.-.90*smoothstep(.35,.95,f.air.x);
+        hall_lamp_keep=1.-.97*smoothstep(.42,.95,f.air.x);
     }
     var found=kept*mix(hall_lamp_keep,1.,ray.share)*light_field*vis_mix;
     if human {

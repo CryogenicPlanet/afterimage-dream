@@ -9,10 +9,15 @@ const CLEAR: Finish = surface("cut glass", 0xf4f4f2, 5, 0).alpha(11);
 /// Nearly opaque to the eye. To a sweep it must count as glass, not as a wall.
 const CLARET: Finish = surface("claret", 0x5a0a1c, 12, 0).alpha(99);
 const GLOW: Finish = surface("caustic", 0xffffff, 90, 0).alpha(5);
+const RED_GLOW: Finish = surface("caustic", 0xb01020, 90, 0).alpha(5);
+/// Where something stands on the cloth and keeps the light out.
+const CONTACT: Finish = surface("caustic", 0x000000, 90, 0).alpha(5);
 const WINE: Finish = surface("wine", 0x8c132e, 15, 2).alpha(87);
-const PAPER: Finish = surface("paper", 0xefe4cc, 86, 0);
+const PAPER: Finish = surface("paper", 0xf6f0e2, 86, 0);
 /// Pen strokes. U counts letters and V crosses the line of writing.
 pub(crate) const INK: Finish = surface("handwriting", 0x33231f, 70, 0).alpha(98);
+/// Letters counted from here on are printed instead.
+const PRINTED: f32 = 1000.;
 /// How many letters fill a word this long, on a line this tall.
 pub(crate) fn letters(long: f32, tall: f32) -> f32 {
     (long / (0.42 * tall)).round().max(2.)
@@ -20,7 +25,10 @@ pub(crate) fn letters(long: f32, tall: f32) -> f32 {
 
 /// A smooth vessel of revolution about Y.
 fn thrown(m: &mut Model, finish: Finish, sides: usize, profile: &[(f32, f32)]) {
-    m.grid(finish, sides, profile.len() - 2, true, |u, t| {
+    // Every kink shows in the outline of a clear wall.
+    let fine = if finish == CLEAR && !m.distant { 2 } else { 1 };
+    let rows = (profile.len() - 2) * fine;
+    m.grid(finish, sides, rows, true, |u, t| {
         let (r, y) = turned(profile, t);
         radial(TAU * u) * r + V::Y * y
     });
@@ -84,9 +92,15 @@ fn gilt_line(m: &mut Model, r: f32, y: f32) {
 }
 
 pub(crate) fn drink(m: &mut Model, wine: bool) {
-    thrown(m, CLEAR, 34, &GOBLET);
+    thrown(m, CLEAR, 40, &GOBLET);
     gilt_line(m, 0.0317, 0.1828);
     gilt_line(m, 0.0349, 0.0016);
+    // The bowl is a lens. The host finds where its light falls.
+    let glow = if wine { RED_GLOW } else { GLOW };
+    m.mapped(glow, 32, 5, true, |u, t| {
+        let p = radial(u * TAU) * (0.17 * t);
+        (p + V::Y * 0.0009, [p.x, p.z])
+    });
     if !wine {
         return;
     }
@@ -107,11 +121,6 @@ pub(crate) fn drink(m: &mut Model, wine: bool) {
     m.mapped(CLARET, 32, last, true, |u, t| {
         let (r, y, thin) = fill[(t * last as f32).round() as usize];
         (radial(TAU * u) * r + V::Y * y, [u, thin])
-    });
-    // The bowl is a lens. The host finds where its red light falls.
-    m.mapped(GLOW, 32, 5, true, |u, t| {
-        let p = radial(u * TAU) * (0.17 * t);
-        (p + V::Y * 0.0009, [p.x, p.z])
     });
     // Somebody has drunk from this one.
     let print = surface("lipstick", 0xb9515f, 62, 0).alpha(58);
@@ -167,7 +176,19 @@ pub(crate) fn spill(m: &mut Model) {
     }
 }
 
+/// The dark line around the foot of anything solid, `r` wide at the cloth.
+/// V fades it out.
+fn contact(m: &mut Model, r: f32, reach: f32) {
+    m.mapped(CONTACT, 40, 3, true, |u, t| {
+        (
+            radial(u * TAU) * (r - 0.006 + (reach + 0.006) * t) + V::Y * 0.0007,
+            [0., 1. - t],
+        )
+    });
+}
+
 pub(crate) fn plate(m: &mut Model) {
+    contact(m, 0.135, 0.062);
     // A gilt charger under a porcelain plate with a turned foot.
     thrown(
         m,
@@ -346,6 +367,7 @@ pub(crate) fn linen(m: &mut Model, red: bool) {
 
 /// A lobed silver-gilt bowl on a turned foot, for the centrepiece.
 pub(crate) fn bowl(m: &mut Model, c: V) {
+    m.apply(c, Quat::IDENTITY, |m| contact(m, 0.136, 0.045));
     let profile = [
         (0., 0.001),
         (0.128, 0.),
@@ -386,6 +408,7 @@ pub(crate) fn bowl(m: &mut Model, c: V) {
 }
 
 pub(crate) fn votive(m: &mut Model, i: u32, lit: bool) {
+    contact(m, 0.066, 0.026);
     thrown(
         m,
         GOLD,
@@ -457,7 +480,7 @@ pub(crate) fn stalk(m: &mut Model, bowl: V, head: V, turn: Quat, pick: usize) {
     m.tube(green, 5, if m.distant { 2 } else { 6 }, |t| {
         (bezier(bend, t), 0.0036 - 0.001 * t)
     });
-    if pick % 2 == 1 {
+    if pick.is_multiple_of(4) {
         return;
     }
     let level = usize::from(m.distant);
@@ -502,12 +525,18 @@ pub(crate) fn place(m: &mut Model, rng: &mut Random, used: bool) {
             // Three courses, each with its dish set wider than its sides.
             let y = 0.73 - 0.062 * i as f32 - 0.045 * (i / 3) as f32;
             let wide = if i % 3 == 0 { 0.7 } else { rng.span(0.34, 0.6) };
+            // Long words and short ones share the line.
             let words = 2 + i % 3;
-            for k in 0..words {
-                let x = ((k as f32 + 0.5) / words as f32 - 0.5) * wide;
-                let long = wide / words as f32 * rng.span(0.7, 0.9);
+            let sizes: Vec<f32> = (0..words).map(|_| rng.span(0.3, 1.2)).collect();
+            let sum: f32 = sizes.iter().sum();
+            let mut left = -0.5 * wide;
+            for size in sizes {
+                let room = wide * size / sum;
+                let long = room - 0.02;
+                let x = left + 0.5 * room;
+                left += room;
                 let tall = if i % 3 == 0 { 0.052 } else { 0.044 };
-                let from = rng.span(0., 60.).floor();
+                let from = PRINTED + rng.span(0., 600.).floor();
                 m.mapped(INK, 2, 1, false, |u, t| {
                     let at = leaf(0.5 + x + (u - 0.5) * long, y + t * tall, spring, 0.0004);
                     (at, [from + letters(0.086 * long, 0.118 * tall) * u, t])

@@ -16,13 +16,13 @@ fn sunk_lamp(p:vec3f)->vec3f {
     let beam=saturate(.30+.85*d.y*inverseSqrt(r2+1e-5));
     return vec3f(1.,.47,.135)*(.30*beam/(r2+.020))*f.weather.x;
 }
-// Ripples gather the light on the stone in a slack, moving net.
+// Ripples gather the light on the stone in a slack net of fine bright lines.
 fn gathered(q:vec2f,t:f32)->f32 {
     let bend=vec2f(fibres(q*4.+vec2f(t*.31,0.)),fibres(q*4.+vec2f(19.,-t*.27)));
-    let a=1.-abs(2.*fibres(q*8.+bend*1.7+vec2f(t*.42,t*.2))-1.);
-    let b=1.-abs(2.*fibres(q.yx*11.-bend*1.9+vec2f(7.-t*.36,t*.31))-1.);
-    let net=a*b;
-    return .72+.62*net*net*net;
+    let a=1.-abs(2.*fibres(q*13.+bend*1.7+vec2f(t*.42,t*.2))-1.);
+    let b=1.-abs(2.*fibres(q.yx*19.-bend*2.3+vec2f(7.-t*.36,t*.31))-1.);
+    let net=max(pow(a,9.),.7*pow(b,7.));
+    return .78+.70*net+.10*(a-.5);
 }
 fn way_to_circle(o:vec2f,d:vec2f,r:f32,leaving:bool)->f32 {
     let a=max(dot(d,d),1e-9);
@@ -154,8 +154,11 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
     let view=normalize(f.eye_time.xyz-v.p);
     let t=fountainClock(115u,v.intrinsic-v.local);
     let sheet=id==15u;
+    // The cascade in water.rs is a curtain of broad ribbons, each many
+    // strands across, under a strip of lamps. The fountain throws cords.
+    let curtain=sheet && v.params.z<=0.;
     let ride=v.uv.y-t;
-    let lane=select(v.uv.x*61.7,floor(v.uv.x)*3.71,sheet);
+    let lane=select(v.uv.x*61.7,select(floor(v.uv.x)*3.71,v.uv.x*13.,curtain),sheet);
     // The pattern falls with the water.
     let lump=vec3f(fibres(vec2f(v.uv.x*4.,ride*31.)),fibres(vec2f(v.uv.x*7.+9.,ride*67.)),
         fibres(vec2f(v.uv.x*4.+31.,ride*29.)))-.5;
@@ -164,9 +167,11 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
     let facing=saturate(abs(dot(n,view)));
     let edge=pow(1.-facing,2.);
     var cover=1.;
+    var white=1.;
     if sheet {
         // Drops of every length, and longer gaps the longer it has fallen.
         let torn=smoothstep(.08,.36,v.uv.y);
+        white=smoothstep(.24,.60,v.uv.y);
         let beads=fibres(vec2f(lane,ride*46.))*.62+fibres(vec2f(lane+7.,ride*113.))*.38;
         cover=mix(1.,smoothstep(.34,.50,beads),torn);
     }
@@ -175,12 +180,15 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
     face.satin=0.;
     // A rod of water gathers every lamp behind it into one bright line.
     let shine=2.6*radiance(face,n,vec3f(0.),false,false);
-    let warm=select(vec3f(0.),sunk_lamp(v.local),v.params.z>0.);
+    let strip=vec3f(1.,.76,.48)*(2.1/(1.+.8*max(0.,2.63-v.local.y)))*f.weather.x;
+    let warm=select(select(vec3f(0.),strip,curtain),sunk_lamp(v.local),v.params.z>0.);
+    let spark=select(0.,smoothstep(.62,.84,fibres(vec2f(lane*1.7+3.,ride*58.))),curtain);
     let around=level_light(v,outside);
-    let rgb=shine+(.05+.60*edge)*(.50*around+.55*warm);
+    // Broken water is full of surfaces, so it turns white as it tears.
+    let rgb=shine+(.05+.60*edge+.34*white)*(.50*around+.55*warm)+.85*spark*warm;
     let glow=max(rgb.r,max(rgb.g,rgb.b));
-    let alpha=saturate(.05+.46*edge+.8*glow)*cover*select(.35,1.,front);
-    return vec4f(rgb/max(.25,saturate(.20+.9*edge+glow)),alpha*.92);
+    let alpha=saturate(.05+.46*edge+.24*white+.8*glow)*cover*select(.35,1.,front);
+    return vec4f(rgb/max(.25,saturate(.20+.9*edge+.36*white+glow)),alpha*.92);
 }
 
 // Spray has soaked the ground. V runs from the wet stone to the dry.

@@ -292,7 +292,7 @@ fn fitting_power(p:vec3f)->f32 {
         // Terrace railing lanterns and pergola string bulbs turn off by noon;
         // sunlit ballroom fittings dim far below daylight while enclosed rooms stay lit.
         if p.z<-8.2 {return f.weather.x*(1.-smoothstep(.20,.80,day));}
-        if p.z<8.9 && abs(p.x)<10.8 {return f.weather.x*(1.-.90*smoothstep(.35,.95,day));}
+        if p.z<8.9 && abs(p.x)<10.8 {return f.weather.x*(1.-.97*smoothstep(.42,.95,day));}
         return f.weather.x;
     }
     if f.scene.x==1. {return f.weather.x*(1.-.88*smoothstep(.30,.90,day));}
@@ -899,7 +899,14 @@ fn fitting_candle_core(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
     let blue=vec3f(.09,.22,1.05)*(1.-smoothstep(.02,.24,h));
     let hot=vec3f(4.6,2.55,.78)*pow(max(facing,1e-4),1.2)*smoothstep(.08,.36,h)*(1.-smoothstep(.65,1.,h));
     let tip=vec3f(2.1,.52,.06)*smoothstep(.35,.85,h);
-    return blue+hot+tip;
+    let flame=blue+hot+tip;
+    if f.air.x>0. && f.scene.x==0. && v.p.z<-8.2 {
+        // Terrace railing gas mantles turn off in broad daylight; leave pale ceramic mantle.
+        let on=1.-smoothstep(.20,.80,f.air.x);
+        let mantle=vec3f(.30,.33,.36)*(.45+.55*facing)*f.air.x;
+        return flame*on+mantle*(1.-on);
+    }
+    return flame;
 }
 
 // Ivory chandelier candle sleeves: warm top rim lit directly by the flame bulb.

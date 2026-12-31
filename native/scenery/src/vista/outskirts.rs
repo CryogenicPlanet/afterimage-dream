@@ -488,10 +488,16 @@ impl Vista {
                 out.lamps
                     .push((vec3(q.x, ground.at(q) + 2.6 * size, q.y), size));
             }
-            let knots: Vec<_> = path
-                .iter()
-                .step_by(5)
-                .map(|&p| vec3(p.x, ground.at(p) + 0.9 * size_at(p), p.y))
+            // A leg is straight, so it has to clear the bumps along it.
+            const LEG: usize = 5;
+            let crest = |i: usize| {
+                (path[i.saturating_sub(LEG)..path.len().min(i + LEG + 1)].iter())
+                    .map(|&p| ground.at(p))
+                    .fold(f32::MIN, f32::max)
+            };
+            let knots: Vec<_> = (0..path.len())
+                .step_by(LEG)
+                .map(|i| vec3(path[i].x, crest(i) + 1.5 * size_at(path[i]), path[i].y))
                 .collect();
             out.road = knots.windows(2).map(|k| (k[0], k[1])).collect();
             for (k, p) in path.iter().rev().step_by(7).take(3).enumerate() {
