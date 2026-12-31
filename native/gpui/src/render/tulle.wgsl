@@ -114,9 +114,11 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
         let hole=min(ridge.x,min(ridge.y,ridge.z));
         net*=mix(1.,3.*(1.-smoothstep(.05,.13+pixel,hole))+.25,near);
     }
+    // One layer falls to the hem, where the gathers above have opened out.
+    net*=1.-.6*smoothstep(.55,1.,v.uv.y);
     var cover=1.-exp(-net);
     // A narrow satin ribbon binds the cut edge.
-    cover=max(cover,.85*(1.-smoothstep(.003,.0045+rim,edge))*saturate(.007/max(rim,.0001)));
+    cover=max(cover,.45*(1.-smoothstep(.003,.0045+rim,edge))*saturate(.007/max(rim,.0001)));
     var lit=v;
     lit.clip=beneath(v.clip,v.params.xyz);
     lit.params=vec4f(.72,0.,0.,24.);
@@ -130,5 +132,7 @@ fn beneath(clip:vec4f,back:vec3f)->vec4f {
     let ray=traced_light(lit.clip);
     let through=select(energy(volume_uv(v.p-.4*view)).rgb*f.weather.x,received(ray.light,-n),ray.share>0.);
     light+=.55*pigment*through;
+    // White net on a white gown must not look like a shadow on it.
+    light*=1.3;
     return vec4f(light,cover);
 }
