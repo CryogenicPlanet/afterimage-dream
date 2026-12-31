@@ -1130,7 +1130,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         }
     }
     if style>=40u && style<60u {
-        // Brushed brass, with the name cut into it and filled with black wax.
+        // Engraved brass room plates (high metal) and printed paper place cards (low metal).
         let row=vec2f(textureDimensions(signs));
         let at=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./row.y);
         let o=vec2f(1.5)/row;
@@ -1138,10 +1138,17 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         let lean=vec2f(textureSampleLevel(signs,tiles,at+vec2f(o.x,0.),0.).r-textureSampleLevel(signs,tiles,at-vec2f(o.x,0.),0.).r,
             textureSampleLevel(signs,tiles,at-vec2f(0.,o.y),0.).r-textureSampleLevel(signs,tiles,at+vec2f(0.,o.y),0.).r);
         let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),chart_u*vec2f(.31,9.),chart_v*vec2f(.31,9.)).r;
-        n=perturb(n,dp,dq,chart_u*vec2f(6.,1.),chart_v*vec2f(6.,1.),vec3f(.5-.5*lean,1.),.8);
+        let brass=v.params.y>.5;
+        n=perturb(n,dp,dq,chart_u*vec2f(6.,1.),chart_v*vec2f(6.,1.),vec3f(.5-.5*lean,1.),select(.18,.8,brass));
         var plate=v;
-        plate.params=vec4f(mix(.25+.20*brushed,.58,cut),mix(.96,0.,cut),v.params.z,0.);
-        return vec4f(radiance(plate,n,mix(base*(.72+.4*brushed),vec3f(.011,.009,.008),cut),false,false),1.);
+        plate.params=vec4f(
+            select(mix(.52,.62,cut),mix(.38+.18*brushed,.65,cut),brass),
+            select(0.,mix(.76,0.,cut),brass),
+            v.params.z,
+            0.,
+        );
+        let field=select(base*(.92+.08*brushed),base*(.72+.36*brushed),brass);
+        return vec4f(radiance(plate,n,mix(field,vec3f(.011,.009,.008),cut),false,false),1.);
     }
     if style==6u {
         // A painted shadow, for where rays do not find the real one.
