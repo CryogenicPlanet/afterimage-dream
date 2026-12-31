@@ -81,8 +81,8 @@ fn march_flame_ex(
         return vec4f(0.);
     }
 
-    // Clip analytically against the tight horizontal cylinder holding the flame.
-    let rad = 0.70;
+    // Clip analytically against the tight horizontal cylinder and vertical slab holding the flame.
+    let rad = 0.66;
     let a = dot(ray.xz, ray.xz);
     var t0 = 0.;
     var t1 = box_span;
@@ -96,15 +96,24 @@ fn march_flame_ex(
         let s = sqrt(disc);
         t0 = max(0., (-b - s) / a);
         t1 = min(box_span, (-b + s) / a);
-        if t1 <= t0 + 0.002 {
-            return vec4f(0.);
-        }
     } else if dot(front.xz, front.xz) > rad * rad {
         return vec4f(0.);
     }
+    if abs(ray.y) > 1e-5 {
+        let ty0 = (0.0 - front.y) / ray.y;
+        let ty1 = (1.65 - front.y) / ray.y;
+        t0 = max(t0, min(ty0, ty1));
+        t1 = min(t1, max(ty0, ty1));
+    } else if front.y < 0.0 || front.y > 1.65 {
+        return vec4f(0.);
+    }
+    if t1 <= t0 + 0.002 {
+        return vec4f(0.);
+    }
 
+    let march_steps = min(steps, 6);
     let span = t1 - t0;
-    let stride = span / f32(steps);
+    let stride = span / f32(march_steps);
     let local_to_world = eye_dist / local_len;
     let jitter = fire_ign(frag_xy, frame);
     let time = clock * 1.24;
@@ -118,21 +127,21 @@ fn march_flame_ex(
 
     var intensity = vec3f(0.);
     var through = 1.;
-    for (var i = 0; i < steps; i++) {
+    for (var i = 0; i < march_steps; i++) {
         let t = t0 + (f32(i) + jitter) * stride;
         let p = front + ray * t;
         let y = p.y;
         // Soft wispy lift off the carpet pile (no hard white cut-out edge on the floor).
-        let v_fade = smoothstep(0.0, 0.10, y) * (1. - smoothstep(1.20, 1.66, y));
+        let v_fade = smoothstep(0.0, 0.10, y) * (1. - smoothstep(1.20, 1.65, y));
         if v_fade < 0.003 {
             continue;
         }
         let h = clamp(y / 1.54, 0., 1.);
         let q = p.xz - gust * (0.20 * h + 0.34 * h * h);
-        let taper = mix(0.66, 0.25, pow(max(h, 1e-4), 0.80));
+        let taper = mix(0.64, 0.25, pow(max(h, 1e-4), 0.80));
         let q_len = length(q);
         // Reject samples outside the tapered flame cone before touching 3D noise.
-        if q_len > taper + 0.18 {
+        if q_len > taper + 0.15 {
             continue;
         }
 
@@ -191,11 +200,11 @@ fn march_flame_ex(
                 - 0.44 * h
         );
 
-        // Clean cerulean-blue pyrolysis lip at the lowest carpet pile: mix (never add
-        // onto orange) so blue + orange stays blue-orange with zero purple cast.
-        let blue_lip = (1. - smoothstep(0.015, 0.13, y))
+        // Clean cyan-blue pyrolysis lip strictly at the lowest carpet pile:
+        // balanced G/B ratio avoids purple/lavender when blended with orange body.
+        let blue_lip = (1. - smoothstep(0.012, 0.088, y))
             * smoothstep(0.01, 0.16, fuel)
-            * (1. - smoothstep(0.28, 0.58, temp));
+            * (1. - smoothstep(0.22, 0.44, temp));
 
         // Wispy black carbon soot detaching off the cooling upper tips.
         let soot_mask = smoothstep(0.42, 0.84, h)
@@ -215,7 +224,7 @@ fn march_flame_ex(
 
         let op = 1. - exp(-sigma * stride);
         let bb = fire_blackbody(temp) * (0.68 + 0.46 * silk);
-        let emit = mix(bb, vec3f(0.07, 0.44, 1.50), blue_lip * 0.64);
+        let emit = mix(bb, vec3f(0.07, 0.50, 0.84), blue_lip * 0.48);
         let under_glow = vec3f(0.52, 0.09, 0.008) * (1. - smoothstep(0.38, 0.92, h)) * (0.30 + 0.70 * n1);
         let soot_col = vec3f(0.008, 0.007, 0.009) + soot_light * (0.34 + 0.66 * n1) + under_glow * 0.24;
         let col = (flame_sigma * emit + soot_sigma * soot_col) / sigma;
