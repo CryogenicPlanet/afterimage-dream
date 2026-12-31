@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use dream_scenery::piano::{BENCH_Z, KEY_Y, KEY_Z, SEAT_Y, STAND_Z};
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec3};
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 pub mod cloth;
 mod fall;
@@ -109,12 +109,36 @@ impl Actor {
             "bad index {}",
             self.file
         );
+        self.relax_brows(&mut vertices, &elements);
         for i in self.eye_elements(&elements) {
             let v = &mut vertices[i];
             v.weights = [1., 0., 0., 0.];
             v.joints = [(EYES + usize::from(v.pos[0] < 0.)) as u8, 0, 0, 0];
         }
         Ok((vertices, elements))
+    }
+    /// Several of the brows were fitted falling towards the nose, which makes
+    /// a calm face look furious. Lift the inner ends until they lie easy.
+    fn relax_brows(&self, vertices: &mut [SkinVertex], elements: &[u16]) {
+        let mut first = 0;
+        let part = self.parts.iter().find(|p| {
+            first += p.indices;
+            p.kind == "brow"
+        });
+        let Some(part) = part else { return };
+        let hairs: BTreeSet<_> = elements[first - part.indices..first].iter().collect();
+        let height = |from: f32, to: f32| {
+            let near = hairs.iter().map(|&&i| vertices[i as usize].pos);
+            let there: Vec<_> = near.filter(|p| (from..to).contains(&p[0].abs())).collect();
+            there.iter().map(|p| p[1]).sum::<f32>() / there.len().max(1) as f32
+        };
+        let lift = (0.8 * (height(0.030, 0.042) - height(0., 0.018) - 0.0015)).max(0.);
+        for &&i in &hairs {
+            let [x, y, z] = &mut vertices[i as usize].pos;
+            let inner = 1. - smooth(0.012, 0.038, x.abs());
+            *y += lift * inner;
+            *z += 0.12 * lift * inner;
+        }
     }
 }
 
@@ -687,10 +711,11 @@ impl Wardrobe {
             * Quat::from_rotation_z(0.021 * weight);
         let near = arms.as_ref().map_or(0., |a| a.near);
         let blink = (time + ph * 1.72 + 1.05) % (3.7 + 0.92 * (ph * 7.3).sin());
+        let temper = stance::temper(id, time);
         let rest_lid = if m.alarm {
             0.04
         } else {
-            0.087 + 0.015 * weight
+            0.055 + temper.lid + 0.015 * weight
         };
         let lid = if m.gesture == Pose || m.alarm {
             rest_lid
@@ -703,17 +728,18 @@ impl Wardrobe {
         } else if matches!(m.gesture, Duet | Pose | Cheers | Applause) {
             if m.gesture == Pose { 1.0 } else { 0.72 }
         } else {
-            0.25 + 0.09 * breath
+            temper.smile + 0.09 * breath
         };
         let vowel = (0.46 + 0.26 * ((time + ph) * 20.8).sin() + 0.22 * ((time + ph) * 31.5).sin())
             * if m.gesture == Toast { 1. } else { m.social };
         rig.offset[33] = vec3(0., -0.0186, 0.0075) * lid;
         rig.offset[34] = vec3(0., -0.0186, -0.0075) * lid;
         rig.offset[35].y = if m.alarm {
-            0.0035
+            0.0075
         } else {
-            0.001 + 0.0017 * vowel + 0.001 * smile
+            temper.brow + 0.0017 * vowel + 0.001 * smile
         };
+        rig.local[35] *= Quat::from_rotation_z(temper.slant);
         rig.offset[36] = vec3(0.0061, 0.017, -0.005) * smile;
         rig.offset[37] = vec3(-0.0061, 0.016, -0.005) * smile;
         rig.offset[38] = vec3(0., -0.012, -0.007) * vowel;
@@ -1033,8 +1059,19 @@ impl Wardrobe {
         } else if skirt {
             bones[BONES] = rig.skirt(m, bones[1]);
         }
+        let mut chest = rig.world[3];
+        let mut palms = palms;
+        if id >= 8 {
+            let own = stance::stature(id, crate::geometry::at(xz(m.pos, support), m.yaw));
+            bones.iter_mut().for_each(|b| *b = own * *b);
+            palms = palms.map(|p| own.transform_point3(p));
+            chest = own * chest;
+            if let Some((_, frame)) = &mut held {
+                *frame = own * *frame;
+            }
+        }
         self::Pose {
-            chest: rig.world[3],
+            chest,
             bones,
             palms,
             held,

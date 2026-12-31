@@ -504,7 +504,7 @@ fn pressed(p:vec3f)->vec3f {
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    var p=m*vec4f(caught_satin(actor,ids.x,pos,uv),1.);
+    var p=m*vec4f(caught_satin(actor,ids.x,pos,uv)+normal*own_bone(actor,uv),1.);
     // The fitted train belongs to the pelvis. Resolve its edge against the
     // actual carpet while the dancer sinks into a step.
     if actor==0u && cloth.params.w==23. {
@@ -514,7 +514,6 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
     }
     var tone=cloth.tint.rgb;
     let material=cloth.params.w;
-    let variant=actor/8u;
     if actor>=8u && material==23. {
         // Reserve white silk for the couple. Dye background dresses once
         // in a restrained jewel-tone ensemble so repeated rigs stay distinct.
@@ -523,12 +522,6 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
             vec3f(.26,.43,.78),vec3f(.74,.34,.52),vec3f(.23,.59,.40),vec3f(.51,.57,.23));
         let slot=(actor-8u)/2u;
         tone*=jewels[(slot+(slot/8u)*2u)%8u];
-    } else if actor>=8u && material==25. {
-        // Reserve white silk for the couple. Dye alternate outfits rather
-        // than repeating the same outfit each time a background rig is reused.
-        let dyes=array<vec3f,4>(vec3f(.41,.75,.72),vec3f(.72,.67,.81),vec3f(1.,.54,.46),vec3f(.71,.78,.55));
-        let dye=dyes[(variant+actor*7u)%4u];
-        tone=tone*dye*1.13+vec3f(.08,.04,.06);
     }
     // Only fabric can carry fuel or a tear. Pass the facing weight and wearer.
     var fabric=vec3f(0.,0.,f32(actor));

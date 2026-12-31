@@ -618,12 +618,7 @@ pub fn fabric(p: &Part, id: usize) -> Paint {
             }
         }
         "dress" => [0xb47184, 0x5facab, 0x846699, 0xd09759, 0x7d96c5][id / 2 % 5],
-        "suit" => match id {
-            2 => 0x73988a,
-            11 => 0xc7796d,
-            15 => 0x78a781,
-            _ => 0xffffff,
-        },
+        "suit" if id == 2 => 0x73988a,
         _ => 0xffffff,
     };
     let tint = if p.kind == "hair" {
@@ -731,7 +726,7 @@ mod tests {
         assert_eq!(ada.1, [0.52, 0., 0., 29.]);
 
         let bg_suit = fabric(&part("suit", "1317-diffuse.jpg"), 11);
-        assert_eq!(bg_suit.0, rgb(0xc7796d));
+        assert_eq!(bg_suit.0, rgb(0xffffff));
         assert_eq!(bg_suit.1, [0.59, 0., 0., 25.]);
 
         let skin = fabric(&part("skin", "skins-young_asian_female.jpg"), 8);
