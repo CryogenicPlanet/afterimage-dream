@@ -12,7 +12,7 @@ pub(super) fn vegetation(i: &Instance) -> bool {
 pub(super) fn animated(i: &Instance) -> bool {
     i.motion[2] != 0. || i.motion[3] != 0.
 }
-pub(super) fn cell(i: &Instance) -> (i32, i32) {
+pub(super) fn cell(i: &Instance) -> (bool, i32, i32) {
     let p = i.transform.w_axis;
     let width = match (vegetation(i), i.params[1]) {
         (true, 3.) => 12.,
@@ -20,7 +20,11 @@ pub(super) fn cell(i: &Instance) -> (i32, i32) {
         (true, 5.) => 128.,
         _ => 32.,
     };
-    ((p.x / width).floor() as i32, (p.z / width).floor() as i32)
+    (
+        p.y >= -1.,
+        (p.x / width).floor() as i32,
+        (p.z / width).floor() as i32,
+    )
 }
 struct Tile {
     span: Range<u32>,
@@ -68,7 +72,12 @@ impl Strip {
                         + t.z_axis.truncate().abs() * half.z;
                     let mut lower = c - r;
                     let mut upper = c + r;
-                    if i.motion[2] != 0. {
+                    if i.motion[3] < -4. {
+                        // The slot holds a journey, not a centre and a rate.
+                        let way = Vec3::from_slice(&i.motion);
+                        lower = lower.min(lower + way);
+                        upper = upper.max(upper + way);
+                    } else if i.motion[2] != 0. {
                         let dx = (c.x - i.motion[0]).abs() + r.x;
                         let dz = (c.z - i.motion[1]).abs() + r.z;
                         let span = dx.hypot(dz);
@@ -77,7 +86,7 @@ impl Strip {
                         lower.z = i.motion[1] - span;
                         upper.z = i.motion[1] + span;
                     }
-                    upper.y += i.motion[3];
+                    upper.y += i.motion[3].max(0.);
                     lo = lo.min(lower);
                     hi = hi.max(upper);
                 }

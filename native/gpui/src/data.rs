@@ -102,7 +102,6 @@ pub fn bearing(v: Vec2) -> f32 {
 pub struct Resources {
     pub wardrobe: PathBuf,
     pub materials: PathBuf,
-    pub bridge: PathBuf,
 }
 impl Resources {
     pub fn locate() -> Result<Self> {
@@ -117,17 +116,15 @@ impl Resources {
             Self {
                 wardrobe: base.join("Wardrobe"),
                 materials: base.join("materials"),
-                bridge: base.join("bridge.py"),
             }
         } else {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
             Self {
                 wardrobe: root.join("wedding/anatomy/Wardrobe"),
                 materials: root.join("wedding/materials"),
-                bridge: root.join("bridge.py"),
             }
         };
-        for path in [&dirs.wardrobe, &dirs.materials, &dirs.bridge] {
+        for path in [&dirs.wardrobe, &dirs.materials] {
             ensure!(path.exists(), "Missing {}", path.display());
         }
         Ok(dirs)
@@ -159,6 +156,16 @@ pub enum Cover {
     Microphone,
     Pair,
 }
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endings {
+    #[serde(default)]
+    pub won: String,
+    #[serde(default)]
+    pub collapsed: String,
+    #[serde(default)]
+    pub timeout: String,
+}
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Mission {
@@ -170,6 +177,8 @@ pub struct Mission {
     pub memories: Option<std::collections::BTreeMap<String, crate::memory::Clues>>,
     pub intro: String,
     pub lead: String,
+    #[serde(default)]
+    pub endings: Endings,
     pub secret: String,
     pub witness: String,
     pub witness_index: usize,
@@ -241,6 +250,7 @@ pub enum Gesture {
     Print,
     Recorder,
     Piano,
+    Sit,
 }
 impl Gesture {
     pub fn activity(self) -> &'static str {
@@ -258,6 +268,7 @@ impl Gesture {
             Self::Print => "Examining a photograph",
             Self::Recorder => "Switching off a recorder",
             Self::Piano => "Playing the grand piano",
+            Self::Sit => "Seated at dinner",
         }
     }
 }

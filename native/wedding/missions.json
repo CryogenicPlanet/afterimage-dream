@@ -44,8 +44,13 @@
       }
     },
     "question": "Who is Mira leaving with?",
-    "intro": "Mira plans to leave with a guest. Crack the dream or breach the sealed garage to uncover who before the last car goes.",
-    "lead": "Enter a guest’s dream (F) and crack their subconscious safe (Tab), or breach the sealed garage wall.",
+    "intro": "Mira plans to leave with a guest. Crack a dream or open the sealed garage wall to uncover who before the last car goes.",
+    "lead": "Enter a guest’s dream (F) and crack their safe (Tab), or tell the Architect to “open the garage wall”.",
+    "endings": {
+      "won": "Extracted  /  {who}. You caught Mira’s runaway partner before the last car.",
+      "collapsed": "The dream collapsed  /  {who} slipped away with Mira as the room turned.",
+      "timeout": "Time ran out  /  {who}. The last car pulled away with Mira in the dark."
+    },
     "secret": "Mira and {who} are running away together in the last car. They hid matching cases behind the sealed garage wall.",
     "witness": "You saw someone load a matching case next to Mira’s behind the sealed garage wall, and Mira tipped you to stay quiet. You did not catch their name — tell a stranger to look behind the garage wall or inside Mira’s mind if asked about the bags.",
     "alignmentClue": "garage",
@@ -139,6 +144,11 @@
     "question": "Who stole the photograph?",
     "intro": "Someone stole the only photograph of Mira’s mother. Crack the darkroom strongbox or enter a guest’s dream to uncover the thief.",
     "lead": "Shape the dream (Tab) to crack the Suite 302 strongbox, or dive into a guest’s dream (F) and break their subconscious safe.",
+    "endings": {
+      "won": "Extracted  /  {who}. They hid the portrait to spare Mira the sight of her mother.",
+      "collapsed": "The dream collapsed  /  {who} kept the stolen portrait as the room turned.",
+      "timeout": "Time ran out  /  {who}. The portrait of Mira’s mother vanished with the night."
+    },
     "secret": "{who} took the portrait to save Mira from seeing her estranged mother. Only Mira and the thief know why. Return the print to Suite 302 privately.",
     "witness": "You counted the prints and noticed the missing portrait was locked away outside Suite 302 before the toast. You never saw the thief’s face — tell a stranger to check the strongbox or ask Mira in private.",
     "alignmentClue": "garden",
@@ -228,8 +238,13 @@
     },
     "cover": "microphone",
     "question": "Who planted the recorder?",
-    "intro": "Someone wired the wedding toast for a live broadcast. Breach the sealed garage or crack a guest’s subconscious safe to expose them.",
-    "lead": "Check the mic, then breach the sealed garage wall (Tab) for the backup tape — or enter a guest’s dream (F) and crack their safe.",
+    "intro": "Someone wired the wedding toast for a live broadcast. Open the sealed garage wall or crack a guest’s safe to expose them.",
+    "lead": "Check the mic, then tell the Architect (Tab) to “open the garage wall” for the backup tape — or enter a guest’s dream (F).",
+    "endings": {
+      "won": "Extracted  /  {who}. You cut the hidden broadcast before the toast went live.",
+      "collapsed": "The dream collapsed  /  {who}’s hidden broadcast survived the collapse.",
+      "timeout": "Time ran out  /  {who}. The wedding toast went out live across the valley."
+    },
     "secret": "{who} planted a recorder near the toast to expose a family cover-up. Mira discovered it. The culprit hid the backup tape behind the sealed garage wall.",
     "witness": "The microphone whistled during sound check when someone tested a small black transmitter and slipped toward the garage. You didn’t catch their face — tell a stranger about the backup tape behind the garage wall.",
     "alignmentClue": "kitchen",

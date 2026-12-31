@@ -58,7 +58,6 @@ pub enum Shape {
     Flora(dream_scenery::Flora),
     Cone,
     Plane,
-    Veil,
     Velvet,
     Filigree,
     Ferrule,
@@ -289,14 +288,15 @@ impl Batch {
         let Shape::Craft(slot, _) = key else {
             return None;
         };
+        let asset = self.authored.get(slot)?;
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
-        for v in self.authored[slot].parts.iter().flat_map(|p| &p.vertices) {
+        for v in asset.parts.iter().flat_map(|p| &p.vertices) {
             let p = Vec3::from_array(v.position);
             lo = lo.min(p);
             hi = hi.max(p);
         }
-        Some(((hi + lo) * 0.5, (hi - lo) * 0.5))
+        lo.is_finite().then_some(((hi + lo) * 0.5, (hi - lo) * 0.5))
     }
     /// Register opaque geometry separately so a distance mesh can use the
     /// same instances as the near mesh without submitting a second draw.
@@ -707,34 +707,6 @@ impl Mesh {
                 }
                 s.feature = 1.;
             }
-            Shape::Veil => {
-                for layer in [0., 1.] {
-                    let p = |u: f32, v: f32| {
-                        let a = 2. * u - 1.;
-                        let w = 0.069 + 0.17 * (1. - (-v * 6.).exp()) + 0.11 * v;
-                        let wave = (61. * u + (v * 3.).sin() * 2.).sin()
-                            + 0.37 * (107. * u - v * 4.).sin();
-                        vec3(
-                            a * w + (0.004 + 0.01 * v) * (23. * u + v * 5.).sin(),
-                            1.696
-                                - v * (1.32 - 0.64 * layer) * (1. - 0.18 * a.abs().powi(5))
-                                - a * a * 0.039,
-                            -0.031 - 0.16 * (1. - (-6. * v).exp()) - 0.18 * v * v - layer * 0.042
-                                + 0.102 * a * a
-                                + wave * (0.008 + 0.018 * v),
-                        )
-                    };
-                    s.patch(100, 28, |u, v| {
-                        let q = p(u, v);
-                        (
-                            q,
-                            (p(u + 0.001, v) - q)
-                                .cross(p(u, v + 0.001) - q)
-                                .normalize_or_zero(),
-                        )
-                    });
-                }
-            }
             Shape::Setting(_, alpha)
             | Shape::Recipe(_, _, _, alpha)
             | Shape::Craft(_, alpha)
@@ -744,6 +716,7 @@ impl Mesh {
                 // Each entry gives the size of the relief that a far mesh drops.
                 if let Shape::Recipe(kind, seed, g, _) = key
                     && let Some(feature) = match kind {
+                        "car" => Some(0.85),
                         "planter" => Some(0.15),
                         "railing" | "lantern" => Some(0.085),
                         "pergola" => Some(0.12),
@@ -818,5 +791,13 @@ mod recipe_tests {
                     );
                 }
             });
+    }
+
+    #[test]
+    fn empty_or_missing_craft_bounds_returns_none() {
+        let mut batch = Batch::default();
+        let empty = batch.register_opaque(Asset::default());
+        assert_eq!(batch.bounds(empty), None);
+        assert_eq!(batch.bounds(Shape::Craft(99, false)), None);
     }
 }

@@ -98,7 +98,134 @@ impl Dialogue {
         !self.context(Channel::Guest(i)).is_empty()
     }
 }
+/// Summary of what investigative evidence the player has uncovered in
+/// `Game::notes` and `Game::opened`, used by local detective interrogations.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ClueLedger {
+    /// True once the player has recorded at least one clue.
+    pub any_clue: bool,
+    /// Suspects (`2..=5`) named together in a Layer-1 `{pair}` dream clue.
+    pub paired_suspects: [bool; COUNT],
+    /// True if a Layer-1 `{pair}` dream clue is in `notes` or `opened`.
+    pub has_pair: bool,
+    /// True if a partial `{initial}` or `{last}` clue has been gathered.
+    pub has_partial: bool,
+    /// True if a sealed garage wall or darkroom strongbox clue was uncovered.
+    pub has_breach_clue: bool,
+    /// True if hard `{who}` evidence has been uncovered (Layer-3 reveal,
+    /// broken strongbox receipt, garage backup tape, witnessed opportunity,
+    /// or private confidence).
+    pub has_direct_reveal: bool,
+}
+
+impl ClueLedger {
+    pub fn suspect_in_pair(&self, id: usize) -> bool {
+        id < COUNT && self.paired_suspects[id]
+    }
+}
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 impl Game {
+    pub fn clue_ledger(&self) -> ClueLedger {
+        let mut ledger = ClueLedger {
+            any_clue: !self.notes.is_empty() || !self.opened.is_empty(),
+            ..Default::default()
+        };
+        let who = NAMES[self.dream.answer];
+        let initial = &who[..1];
+        let last = &who[who.len() - 2..];
+
+        if self.opened.contains("garage") {
+            ledger.has_breach_clue = true;
+            if self.dream.index == 0 {
+                ledger.has_partial = true;
+            } else if self.dream.index == 2 {
+                ledger.has_direct_reveal = true;
+            }
+        }
+        if self.dream.index == 1 && (self.opened.contains("suites") || self.safe_opened) {
+            ledger.has_breach_clue = true;
+            if self.opened.contains("suites") {
+                ledger.has_direct_reveal = true;
+            }
+        }
+        if self.opened.contains("memory/1") {
+            ledger.has_pair = true;
+        }
+        if self.opened.contains("memory/2") {
+            ledger.has_partial = true;
+        }
+        if self.opened.contains("memory/3")
+            || self.opened.contains("observed")
+            || self.opened.contains("confidence")
+        {
+            ledger.has_direct_reveal = true;
+        }
+
+        let curly_last = format!("“{last}”");
+        let straight_last = format!("\"{last}\"");
+        let curly_initial = format!("“{initial}”");
+        let straight_initial = format!("\"{initial}\"");
+        let tagged = format!("tagged {initial}");
+
+        for note in &self.notes {
+            // Strip any personal-dream host prefix ("Ada  /  ...") so entering
+            // the culprit's own dream at Layer 1 or 2 never reads as a Layer-3 reveal.
+            let body = note.split_once("  /  ").map_or(note.as_str(), |(_, b)| b);
+            let mut is_pair_note = false;
+            for a in 2..=5 {
+                for b in (a + 1)..=5 {
+                    let pair = format!("{} and {}", NAMES[a], NAMES[b]);
+                    if body.contains(&pair) {
+                        ledger.has_pair = true;
+                        ledger.paired_suspects[a] = true;
+                        ledger.paired_suspects[b] = true;
+                        is_pair_note = true;
+                    }
+                }
+            }
+            if body.contains(&curly_last)
+                || body.contains(&straight_last)
+                || body.contains(&curly_initial)
+                || body.contains(&straight_initial)
+                || body.contains(&tagged)
+            {
+                ledger.has_partial = true;
+            }
+            let lower = body.to_lowercase();
+            if lower.contains("sealed wall")
+                || lower.contains("strongbox")
+                || lower.contains("photo-lab receipt")
+                || lower.contains("backup for ")
+                || lower.contains("matching bags")
+            {
+                ledger.has_breach_clue = true;
+            }
+            if !is_pair_note && contains_word(body, who) {
+                ledger.has_direct_reveal = true;
+            }
+        }
+        ledger
+    }
+
+    /// Returns the area label where guest `id` currently sees or recently saw `other`.
+    pub fn recent_sighting(&self, id: usize, other: usize) -> Option<&'static str> {
+        if self.sighted(id, other) {
+            return Some(self.area_label(self.people[other].pos));
+        }
+        if let Some((t, place)) = self.dialogue.seen[id][other]
+            && self.time() - t < 75.
+        {
+            return Some(place);
+        }
+        None
+    }
+
     pub fn listen(&mut self, who: Channel, request: &str, reply: &str) {
         self.dialogue
             .remember(who, request, reply, self.time() as u32);
@@ -243,5 +370,79 @@ impl Game {
                 "Evening. Shall I bring your car around?",
             ][id],
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::NAMES;
+
+    #[test]
+    fn clue_ledger_classifies_pair_partial_breach_and_direct_evidence() {
+        for seed in 1737324..1737327 {
+            let mut g = Game::new(seed).unwrap();
+            assert_eq!(g.clue_ledger(), ClueLedger::default());
+
+            let culprit = g.dream.answer;
+            let other = 2 + ((culprit - 2) ^ 1);
+            let pair = format!(
+                "{} and {}",
+                NAMES[culprit.min(other)],
+                NAMES[culprit.max(other)]
+            );
+            // Include the culprit as the dream host prefix ("Ada  /  ...") to ensure
+            // Layer-1/2 notes from the culprit's own dream never count as a Layer-3 reveal.
+            g.notes.push(format!(
+                "{}  /  Two names appear together: {pair}.",
+                NAMES[culprit]
+            ));
+            let ledger = g.clue_ledger();
+            assert!(ledger.any_clue);
+            assert!(ledger.has_pair);
+            assert!(ledger.suspect_in_pair(culprit));
+            assert!(ledger.suspect_in_pair(other));
+            assert!(!ledger.has_partial);
+            assert!(!ledger.has_direct_reveal);
+
+            // Layer-2 partial letter hint from the culprit's own dream.
+            let who = NAMES[culprit];
+            let partial = if g.dream.index == 2 {
+                format!("{}  /  A label bears the initial “{}”.", who, &who[..1])
+            } else {
+                format!(
+                    "{}  /  The signature ends in “{}”.",
+                    who,
+                    &who[who.len() - 2..]
+                )
+            };
+            g.notes.push(partial);
+            let ledger = g.clue_ledger();
+            assert!(ledger.has_partial);
+            assert!(!ledger.has_direct_reveal);
+
+            // Direct Layer-3 reveal naming the culprit in the body.
+            g.notes.push(format!(
+                "Mira  /  The dial clears and shows {} at the scene.",
+                NAMES[culprit]
+            ));
+            let ledger = g.clue_ledger();
+            assert!(ledger.has_direct_reveal);
+        }
+    }
+
+    #[test]
+    fn recent_sighting_tracks_live_and_remembered_positions() {
+        let mut g = Game::new(1737324).unwrap();
+        g.people[4].pos = g.people[2].pos + glam::vec2(0.5, 0.);
+        assert!(g.recent_sighting(2, 4).is_some());
+        g.step_no = 2 * 4;
+        g.remember_faces();
+        let expected = g.area_label(g.people[4].pos);
+        g.people[4].pos = glam::vec2(0., 13.);
+        assert!(!g.sighted(2, 4));
+        assert_eq!(g.recent_sighting(2, 4), Some(expected));
+        g.step_no += 60 * 76;
+        assert_eq!(g.recent_sighting(2, 4), None);
     }
 }

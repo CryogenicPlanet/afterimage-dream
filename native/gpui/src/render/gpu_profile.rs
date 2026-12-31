@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const QUERIES: u32 = 64;
+const QUERIES: u32 = 192;
 const BYTES: u64 = QUERIES as u64 * size_of::<u64>() as u64;
 
 pub(super) fn features(adapter: &gpu::Adapter) -> gpu::Features {
@@ -90,6 +90,10 @@ impl Profiler {
     fn resolve_ready(&self, cmd: &mut gpu::CommandEncoder) {
         let ready = std::mem::take(&mut self.pool.lock().unwrap().ready);
         for sample in ready {
+            if sample.names.is_empty() {
+                self.pool.lock().unwrap().free.push(sample);
+                continue;
+            }
             let frame = sample.frame;
             let n = sample.names.len() as u32 * 2;
             let bytes = u64::from(n) * size_of::<u64>() as u64;
@@ -205,7 +209,9 @@ impl Passes {
 }
 
 fn report(frame: u64, names: &[&str], ticks: &[u64], ms: f64) {
-    let first = ticks.iter().copied().min().unwrap();
+    let Some(first) = ticks.iter().copied().min() else {
+        return;
+    };
     let mut line = format!("gpu_ms frame={frame}");
     for (name, t) in names.iter().zip(ticks.as_chunks::<2>().0) {
         if t[0] == 0 || t[1] == u64::MAX || t[1] <= t[0] {
@@ -217,4 +223,17 @@ fn report(frame: u64, names: &[&str], ticks: &[u64], ms: f64) {
         let _ = write!(line, " {name}={a:.6}..{b:.6}");
     }
     eprintln!("{line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_report_does_not_panic_and_budget_fits_ultra_with_fluid_and_portals() {
+        report(0, &[], &[], 1.0);
+        // Ultra with rays, 4 smooth passes, fluid + 6 probe faces, mirror, floor mips and portals
+        // emits up to ~70 passes (140 timestamps).
+        const { assert!(QUERIES >= 160) };
+    }
 }

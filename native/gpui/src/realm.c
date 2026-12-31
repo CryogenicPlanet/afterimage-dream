@@ -1,28 +1,100 @@
 // A separate bounded QuickJS realm per edit. No host modules or file bindings.
 #include "quickjs.h"
 #include "wedding.h"
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <time.h>
+#endif
+
+#ifdef __APPLE__
+static const uint64_t CPU_BUDGET_NS = 20000000ull;
+#elif defined(_WIN32)
+// MSVC compiles QuickJS without computed-goto dispatch (DIRECT_DISPATCH=0).
+static const uint64_t CPU_BUDGET_NS = 80000000ull;
+#else
+// Other hosts vary more in single-thread speed.
+static const uint64_t CPU_BUDGET_NS = 60000000ull;
+#endif
+static const uint64_t WALL_CEILING_NS = 5000000000ull;
 
 typedef struct {
     uint64_t elapsed, work;
+    bool has_work;
+#ifdef _WIN32
+    uint64_t min_wall;
+#endif
 } Budget;
 
-static uint64_t now_ns(clockid_t clock) {
-    struct timespec now;
-    if (clock_gettime(clock, &now) != 0) return 0;
-    return (uint64_t) now.tv_sec * 1000000000ull + now.tv_nsec;
+#ifdef _WIN32
+static bool monotonic_ns(uint64_t *out) {
+    LARGE_INTEGER freq, count;
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) return false;
+    if (!QueryPerformanceCounter(&count) || count.QuadPart < 0) return false;
+    uint64_t ticks = (uint64_t) count.QuadPart;
+    uint64_t hz = (uint64_t) freq.QuadPart;
+    *out = ticks / hz * 1000000000ull + ticks % hz * 1000000000ull / hz;
+    return true;
 }
+
+static bool thread_cpu_ns(uint64_t *out) {
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return false;
+    uint64_t k = ((uint64_t) kernel.dwHighDateTime << 32) | (uint64_t) kernel.dwLowDateTime;
+    uint64_t u = ((uint64_t) user.dwHighDateTime << 32) | (uint64_t) user.dwLowDateTime;
+    *out = (k + u) * 100ull;
+    return true;
+}
+#else
+static bool now_ns(clockid_t clock, uint64_t *out) {
+    struct timespec now;
+    if (clock_gettime(clock, &now) != 0 || now.tv_sec < 0 || now.tv_nsec < 0)
+        return false;
+    *out = (uint64_t) now.tv_sec * 1000000000ull + (uint64_t) now.tv_nsec;
+    return true;
+}
+
+static bool monotonic_ns(uint64_t *out) { return now_ns(CLOCK_MONOTONIC, out); }
+static bool thread_cpu_ns(uint64_t *out) { return now_ns(CLOCK_THREAD_CPUTIME_ID, out); }
+#endif
 
 static int interrupt(JSContext *ctx, void *opaque) {
     (void) ctx;
     const Budget *budget = opaque;
-    return now_ns(CLOCK_MONOTONIC) >= budget->elapsed ||
-           now_ns(CLOCK_THREAD_CPUTIME_ID) >= budget->work;
+    uint64_t now;
+    if (!monotonic_ns(&now) || now >= budget->elapsed) return 1;
+#ifdef _WIN32
+    // Windows GetThreadTimes() updates in coarse ~15.625 ms OS clock quanta
+    // (independently for kernel and user time), so a short call straddling a
+    // tick boundary can report +15.6..31.25 ms after <2 ms of real work. A
+    // single thread can never consume more CPU time than elapsed wall time.
+    if (now < budget->min_wall) return 0;
+#endif
+    return budget->has_work && (!thread_cpu_ns(&now) || now >= budget->work);
 }
 
-enum { STRICT = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT };
+static bool start_rule_budget(Budget *budget) {
+    uint64_t wall_now = 0, cpu_now = 0;
+    if (!monotonic_ns(&wall_now)) return false;
+    budget->has_work = thread_cpu_ns(&cpu_now);
+    budget->work = cpu_now + CPU_BUDGET_NS;
+    budget->elapsed = wall_now + (budget->has_work ? WALL_CEILING_NS : CPU_BUDGET_NS);
+#ifdef _WIN32
+    budget->min_wall = wall_now + CPU_BUDGET_NS;
+#endif
+    return true;
+}
+
+enum { EVAL_STRICT = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT };
 
 // This compiles only the application's immutable built-in library. Nothing
 // from a request, a world snapshot or a file ever enters this byte buffer.
@@ -32,7 +104,7 @@ size_t vows_compile_library(const char *source, size_t len, uint8_t *out, size_t
     JSContext *ctx = JS_NewContext(rt);
     size_t written = 0;
     if (ctx) {
-        JSValue program = JS_Eval(ctx, source, len, "library", STRICT | JS_EVAL_FLAG_COMPILE_ONLY);
+        JSValue program = JS_Eval(ctx, source, len, "library", EVAL_STRICT | JS_EVAL_FLAG_COMPILE_ONLY);
         if (!JS_IsException(program)) {
             size_t n = 0;
             uint8_t *bytes = JS_WriteObject(ctx, &n, program, JS_WRITE_OBJ_BYTECODE |
@@ -60,6 +132,7 @@ typedef const char *(*VowsMotionLoader)(
 typedef struct {
     VowsMotionLoader loader;
     const void *userdata;
+    Budget *budget;
 } MotionLoader;
 
 static JSValue js_load_motion(JSContext *ctx, JSValueConst this_val,
@@ -74,11 +147,21 @@ static JSValue js_load_motion(JSContext *ctx, JSValueConst this_val,
         return JS_EXCEPTION;
     if (kind != 0 && kind != 1)
         return JS_ThrowRangeError(ctx, "Invalid motion field");
+    // Hydrating already-validated geometry from the snapshot moved here from
+    // Realm::new/snapshot setup so untouched motions stay cheap. Each field
+    // hydrates at most once, so exclude that host setup from the rule's own
+    // 20 ms CPU budget while keeping the wall ceiling and heap limit active.
+    uint64_t cpu_before = 0, cpu_after = 0;
+    bool pause = ml->budget && ml->budget->has_work &&
+                 thread_cpu_ns(&cpu_before);
     size_t len = 0;
     const char *json = ml->loader(ml->userdata, handle, kind, &len);
-    if (!json)
-        return JS_ThrowRangeError(ctx, "Unknown motion handle");
-    return JS_ParseJSON(ctx, json, len, "<motion>");
+    JSValue val = json
+        ? JS_ParseJSON(ctx, json, len, "<motion>")
+        : JS_ThrowRangeError(ctx, "Unknown motion handle");
+    if (pause && thread_cpu_ns(&cpu_after) && cpu_after > cpu_before)
+        ml->budget->work += cpu_after - cpu_before;
+    return val;
 }
 
 static void delete_global(JSContext *ctx, JSValueConst global, const char *name) {
@@ -92,7 +175,7 @@ static void delete_global(JSContext *ctx, JSValueConst global, const char *name)
 static JSValue run(JSContext *ctx, const char *source, size_t len,
                    const uint8_t *library, size_t library_len,
                    const char *snapshot, size_t snapshot_len,
-                   VowsMotionLoader loader, int mode) {
+                   VowsMotionLoader loader, int mode, Budget *budget) {
     JSValue hooks = JS_UNDEFINED;
     if (library) {
         // Read before the snapshot or native bindings intern any names so
@@ -112,7 +195,7 @@ static JSValue run(JSContext *ctx, const char *source, size_t len,
                 return JS_EXCEPTION;
             }
         }
-        JSValue init = JS_Eval(ctx, snapshot, snapshot_len, "snapshot", STRICT);
+        JSValue init = JS_Eval(ctx, snapshot, snapshot_len, "snapshot", EVAL_STRICT);
         if (JS_IsException(init)) {
             JS_FreeValue(ctx, program);
             return init;
@@ -128,7 +211,13 @@ static JSValue run(JSContext *ctx, const char *source, size_t len,
         delete_global(ctx, global, "__vowsInit");
         JS_FreeValue(ctx, global);
     }
-    JSValue result = JS_Eval(ctx, source, len, "dream", STRICT);
+    // Give every rule the same 20 ms thread CPU budget, independent of trusted
+    // VM setup (library bytecode and host snapshot) and OS preemption.
+    if (!start_rule_budget(budget)) {
+        JS_FreeValue(ctx, hooks);
+        return JS_ThrowInternalError(ctx, "Clock unavailable");
+    }
+    JSValue result = JS_Eval(ctx, source, len, "dream", EVAL_STRICT);
     if (JS_IsException(result) || !library || mode == 0) {
         JS_FreeValue(ctx, hooks);
         return result;
@@ -174,45 +263,48 @@ int dream_eval(const char *script, size_t length, char *out, size_t capacity,
     if (!rt) return -1;
     JS_SetMemoryLimit(rt, 12*1024*1024);
     JS_SetMaxStackSize(rt, 192*1024);
+    JS_SetCanBlock(rt, false);
     JSContext *ctx = JS_NewContext(rt);
     int written = -1;
-    Budget deadline;
-    MotionLoader ml = { loader, loader_ctx };
+    Budget deadline = {0};
+    MotionLoader ml = { loader, loader_ctx, &deadline };
     if (ctx) {
-        // A busy GPU driver or a background compilation can deschedule the
-        // game for a frame. Charge the rule for CPU time on this thread
-        // and retain a separate wall-clock ceiling for stalled executions.
-        deadline.elapsed = now_ns(CLOCK_MONOTONIC) + 100000000;
-        deadline.work = now_ns(CLOCK_THREAD_CPUTIME_ID) + 20000000;
-        JS_SetInterruptHandler(rt, interrupt, &deadline);
-        JS_SetContextOpaque(ctx, &ml);
-        JSValue result = run(ctx, script, length, library, library_len,
-                             snapshot, snapshot_len, loader, mode);
-        if (JS_IsException(result)) {
-            // Return a short diagnostic to the rule author. Keep the same
-            // interrupt handler and heap limit while converting exceptions.
-            JSValue exception = JS_GetException(ctx);
-            size_t n = 0;
-            const char *reason = JS_ToCStringLen(ctx, &n, exception);
-            if (reason && n && capacity > 0) {
-                if (n > 320) n = 320;
-                if (n > capacity) n = capacity;
-                memcpy(out, reason, n);
-                written = -1 - (int) n;
+        // Guard trusted setup with the multi-second wall ceiling, then charge
+        // the rule itself for CPU time on this thread so OS preemption on a
+        // busy machine cannot abort a fast edit.
+        uint64_t wall_start = 0;
+        if (monotonic_ns(&wall_start)) {
+            deadline.elapsed = wall_start + WALL_CEILING_NS;
+            JS_SetInterruptHandler(rt, interrupt, &deadline);
+            JS_SetContextOpaque(ctx, &ml);
+            JSValue result = run(ctx, script, length, library, library_len,
+                                 snapshot, snapshot_len, loader, mode, &deadline);
+            if (JS_IsException(result)) {
+                // Return a short diagnostic to the rule author. Keep the same
+                // interrupt handler and heap limit while converting exceptions.
+                JSValue exception = JS_GetException(ctx);
+                size_t n = 0;
+                const char *reason = JS_ToCStringLen(ctx, &n, exception);
+                if (reason && n && capacity > 0) {
+                    if (n > 320) n = 320;
+                    if (n > capacity) n = capacity;
+                    memcpy(out, reason, n);
+                    written = -1 - (int) n;
+                }
+                if (reason) JS_FreeCString(ctx, reason);
+                JS_FreeValue(ctx, exception);
+            } else if (JS_IsString(result)) {
+                size_t n = 0;
+                const char *bytes = JS_ToCStringLen(ctx, &n, result);
+                if (bytes && n < capacity) {
+                    memcpy(out, bytes, n);
+                    written = (int) n;
+                }
+                if (bytes) JS_FreeCString(ctx, bytes);
             }
-            if (reason) JS_FreeCString(ctx, reason);
-            JS_FreeValue(ctx, exception);
-        } else if (JS_IsString(result)) {
-            size_t n = 0;
-            const char *bytes = JS_ToCStringLen(ctx, &n, result);
-            if (bytes && n < capacity) {
-                memcpy(out, bytes, n);
-                written = (int) n;
-            }
-            if (bytes) JS_FreeCString(ctx, bytes);
+            JS_FreeValue(ctx, result);
+            JS_SetContextOpaque(ctx, NULL);
         }
-        JS_FreeValue(ctx, result);
-        JS_SetContextOpaque(ctx, NULL);
         JS_FreeContext(ctx);
     }
     JS_FreeRuntime(rt);

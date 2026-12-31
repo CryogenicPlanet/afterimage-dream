@@ -5,6 +5,7 @@ use crate::{data::Stationery, evidence::Trace};
 
 const PATINA: Paint = Paint::new(0x233739, 0.29, 0.71, 0., 0.);
 const ALABASTER: Paint = Paint::new(0xffdaa5, 0.35, 0.17, 0.6, 4.);
+const TUBE: Paint = Paint::new(0xfff0dc, 0.35, 0., 0.6, 4.);
 const ENAMEL: Paint = Paint::new(0xc4caab, 0.27, 0.12, 0., 0.);
 
 impl Hotel {
@@ -177,14 +178,20 @@ impl Hotel {
         let seal = m.transform_point3(vec3(-0.03, 0.017, 0.039));
         self.room
             .shade(m.transform_point3(vec3(0., 0.002, 0.)), 0.68, 0.44);
-        // Keep the Suite 302 floor-clue pool overhead and clear of the walnut door face
-        // so it does not cast an unmotivated waist-height hotspot onto the door panel.
-        let (lamp_at, intensity) = if seal.x > 20. {
-            (seal + vec3(-0.48, 2.15, 0.), vec3(1.15, 0.74, 0.38))
+        // Enough to find it by, and pulled clear of Suite 302's walnut door face
+        // so it never casts a bright blotch onto the lower door panel.
+        let lamp_at = if seal.x > 20. {
+            seal + vec3(-0.24, 0.50, 0.)
         } else {
-            (seal + Vec3::Y * 1.2, vec3(1.84, 1.18, 0.59))
+            seal + Vec3::Y * 0.5
         };
-        self.lamp(lamp_at, intensity, Vec3::NEG_Y, 1.77, 0.44);
+        self.lamp(
+            lamp_at,
+            vec3(0.34, 0.24, 0.14),
+            Vec3::NEG_Y,
+            0.9,
+            0.3,
+        );
     }
     fn service(&mut self, p: Vec3, drinks: bool) {
         self.block(p + Vec3::Y * 0.467, vec3(0.824, 0.934, 5.98), TIMBER);
@@ -239,9 +246,10 @@ impl Hotel {
             self.room.block(
                 pair + vec3(-0.081, 3.235, 0.),
                 vec3(0.054, 0.042, 0.891),
-                ALABASTER,
+                TUBE,
             );
-            self.wash(pair + vec3(0.12, 3.12, 0.), 1.14, vec3(-0.11, -0.99, 0.));
+            let tube = pair + vec3(0.12, 3.12, 0.);
+            self.shine(tube, 1.14, vec3(-0.11, -0.99, 0.), COLD);
         }
         self.asset("dresser", drinks as u32, Mat4::from_translation(p));
         // Only the pastry/dry-stores dresser holds the leftover floral arrangement,

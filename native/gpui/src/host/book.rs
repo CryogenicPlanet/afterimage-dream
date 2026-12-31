@@ -122,16 +122,14 @@ impl Host {
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .w(px(if compact { panel } else { panel - 24. - photo }))
+            .gap(px(8.))
+            .w(px(if compact { panel } else { panel - 26. - photo }))
             .min_w_0()
             .child(hud::title(s.title, title_size))
             .child(
-                div()
-                    .text_color(rgb(0xf4dfcb))
-                    .text_size(px(15.))
-                    .line_height(px(20.))
-                    .child(format!("“{}”", s.request)),
+                hud::serif(format!("“{}”", s.request), 18.)
+                    .italic()
+                    .text_color(rgb(0xf0e4cf)),
             )
             .child(hud::small(s.hint).w_full());
         let turn = div()
@@ -153,14 +151,16 @@ impl Host {
         let story = div()
             .flex()
             .items_center()
-            .gap(px(24.))
+            .gap(px(26.))
             .when(!compact, |d| {
                 d.child(
                     img(self.book.photo(s))
                         .flex_none()
                         .w(px(photo))
                         .h(px(photo * 9. / 16.))
-                        .rounded(px(3.)),
+                        .rounded(px(2.))
+                        .border_1()
+                        .border_color(gpui::rgba(0xf6eedc24)),
                 )
             })
             .child(body);

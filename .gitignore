@@ -4,9 +4,6 @@ target/
 dist/
 *.app/
 *.dSYM/
-node_modules/
-/hotel/index.html
-/hotel/Hotel-Reverie.html
 *.o
 *.a
 *.rlib

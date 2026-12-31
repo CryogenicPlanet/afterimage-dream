@@ -1202,7 +1202,65 @@ mod tests {
     #[test]
     fn quickjs_is_bounded() {
         assert_eq!(evaluate("'ready'".into()).unwrap(), b"ready");
-        assert!(evaluate("while(true){}".into()).is_err());
+        let err = evaluate("while(true){}".into()).unwrap_err().to_string();
+        assert!(err.contains("interrupted"), "{err}");
         assert!(evaluate("std.open('file')".into()).is_err());
+        assert!(
+            evaluate("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5000)".into())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn quickjs_budget_ignores_wall_preemption_and_stops_runaway_cpu() {
+        unsafe extern "C" fn stall_loader(
+            _: *const c_void,
+            _: u32,
+            _: i32,
+            out_len: *mut usize,
+        ) -> *const c_char {
+            // Simulate 150 ms of OS preemption with negligible thread CPU work.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            static PAYLOAD: &[u8] = b"1\0";
+            unsafe {
+                *out_len = 1;
+            }
+            PAYLOAD.as_ptr().cast::<c_char>()
+        }
+        let lib_src =
+            CString::new("const load=__vowsLoadMotion; globalThis.pause=()=>load(0,0);").unwrap();
+        let mut lib = vec![0_u8; 4096];
+        let lib_len = unsafe {
+            vows_compile_library(
+                lib_src.as_ptr(),
+                lib_src.as_bytes().len(),
+                lib.as_mut_ptr(),
+                lib.len(),
+            )
+        };
+        assert!(lib_len > 0 && lib_len <= lib.len());
+        let snap = CString::new(";").unwrap();
+        // Loop past JS_INTERRUPT_COUNTER_INIT (10_000) after the pause so the
+        // interrupt handler runs once wall time exceeds the old 100 ms limit.
+        let script =
+            CString::new("pause(); let s=0; for(let i=0;i<25000;i++) s+=i; 'ok'").unwrap();
+        let mut out = vec![0_u8; 64];
+        let n = unsafe {
+            dream_eval(
+                script.as_ptr(),
+                script.as_bytes().len(),
+                out.as_mut_ptr(),
+                out.len(),
+                lib.as_ptr(),
+                lib_len,
+                snap.as_ptr(),
+                snap.as_bytes().len(),
+                Some(stall_loader),
+                std::ptr::null(),
+                0,
+            )
+        };
+        assert_eq!(n, 2, "fast rule interrupted after wall-clock stall");
+        assert_eq!(&out[..2], b"ok");
     }
 }

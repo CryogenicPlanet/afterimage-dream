@@ -1,7 +1,7 @@
 use crate::model::*;
 use crate::tabletop::{self, bloom, drink, linen, plate, silver, spill, stem, votive};
 const WOOD: Finish = surface("walnut", 0x734331, 33, 16);
-const NAPERY: Finish = surface("linen", 0xeddcc5, 82, 0);
+const NAPERY: Finish = surface("table linen", 0xeddcc5, 82, 0);
 const PIPING: Finish = surface("silk", 0xdcae7b, 47, 12);
 fn velvet(seed: u32) -> Finish {
     surface(
@@ -114,10 +114,13 @@ fn base(m: &mut Model, f: Form) {
     let phase = f.variation * TAU;
     let hem = |u: f32, t: f32| {
         let a = TAU * u;
-        let k = a * 28. + phase + (0.31 * (a * 3. + t * 2.).cos());
-        let fold = k.cos() * 0.038 + (2. * k).cos() * 0.013 + 0.017 * (a * 9.).sin();
-        radial(a) * (r - 0.023 + (1. - t).powf(0.7) * (0.032 + fold))
-            + V::Y * mix(0.037 + fold * 0.38, top - 0.014, t)
+        // No two folds are as wide or as deep as each other. They hang from the
+        // edge and stay under it, or a lamp above would pick out every crest.
+        let k = a * 23. + phase + 1.1 * (a * 2. + phase).sin() + 0.8 * (a * 5.).sin();
+        let deep = 0.7 + 0.3 * (a * 7. + 2. * phase).sin();
+        let fold = (k.cos() * 0.038 + (2. * k).cos() * 0.012) * deep + 0.013 * (a * 9.).sin();
+        radial(a) * (r - 0.023 + (1. - t).powf(0.7) * (fold - 0.052))
+            + V::Y * mix(0.037 + fold * 0.3, top - 0.014, t)
     };
     m.grid(NAPERY, 224, 10, true, hem);
     m.turn(
@@ -126,9 +129,9 @@ fn base(m: &mut Model, f: Form) {
         128,
         &[
             (r - 0.023, -0.015),
-            (r - 0.026, -0.005),
-            (r - 0.033, 0.),
-            (r - 0.055, 0.),
+            (r - 0.028, -0.007),
+            (r - 0.044, -0.002),
+            (r - 0.075, 0.),
             (0., 0.),
         ],
     );

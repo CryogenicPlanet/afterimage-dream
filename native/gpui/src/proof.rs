@@ -44,7 +44,9 @@ fn camera(p: Vec2, focus: Vec2, pitch: f32) -> Camera {
 
 pub fn capture(res: &Resources, seed: u32, dir: &Path, size: [u32; 2]) -> Result<()> {
     fs::create_dir_all(dir)?;
-    let mut r = Renderer::new(res, &wgpu::Instance::default(), None, size[0], size[1])?;
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let mut r = Renderer::new(res, &instance, None, size[0], size[1])?;
     let mut g = Game::new(seed)?;
     g.start();
     shot(&g, &mut r, dir, "arrival")?;
@@ -409,14 +411,9 @@ impl<'a> Still<'a> {
     }
     fn renderer(&self, res: &Resources, size: [u32; 2]) -> Result<Renderer> {
         let [w, h] = self.graphics.scaled_size(size);
-        Renderer::with_quality(
-            res,
-            &wgpu::Instance::default(),
-            None,
-            w,
-            h,
-            self.graphics.quality_args(),
-        )
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        Renderer::with_quality(res, &instance, None, w, h, self.graphics.quality_args())
     }
     /// Reproduce the delay until the live rule landed. Occupancy and
     /// sight lines depend on where guests were at the time of the edit.
@@ -693,7 +690,9 @@ pub fn album(res: &Resources, seed: u32, path: &Path) -> Result<()> {
     const W: u32 = 480;
     const H: u32 = 320;
     let mut out = GrayImage::new(W * 2, H * 3);
-    let mut r = Renderer::new(res, &wgpu::Instance::default(), None, W * 2, H * 2)?;
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let mut r = Renderer::new(res, &instance, None, W * 2, H * 2)?;
     let mut g = Game::new(seed)?;
     g.start();
     let portraits: &[(&[usize], f32, f32)] = &[
