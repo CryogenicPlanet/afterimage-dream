@@ -348,10 +348,18 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
                 dye_in=mix(mix(vec3f(.42,.07,.05),vec3f(.06,.17,.24),step(.4,w)),vec3f(.62,.52,.33),step(.75,w))*(.7+.5*r);
                 dye_in=mix(dye_in,vec3f(.75,.66,.46),proud(boxed(vec2f(x,g.y-.17),vec2f(.045,.018)),aa));
             } else if kind==3u {
-                let tier=select(g.y,g.y-.27,g.y>.22);
-                form=(length(vec2f(x/.112,(tier-.045)/.058))-1.)*.058;
-                form=min(form,boxed(vec2f(x,g.y-.235),vec2f(.2,.010)));
-                dye_in=mix(vec3f(.45,.21,.065),vec3f(.62,.38,.15),smoothstep(-.02,.09,tier)*(.5+.5*w));
+                // Round loaves and long ones, slashed, floured and partly sold.
+                let upper=g.y>.22;
+                let tier=select(g.y,g.y-.245,upper);
+                let bake=grain(vec2f(slot,id.x+select(17.,29.,upper)));
+                let lying=vec2f((x-.02*(bake-.5))/mix(.062,.092,bake),(tier-.004)/mix(.115,.066,bake));
+                form=select((length(lying)-1.)*.07,1.,bake>.84 || tier<0.);
+                let slash=facade_line(fract(x*mix(9.,23.,bake)+tier*5.)-.5,.10,aa*20.)*(1.-smoothstep(.35,.75,abs(lying.x)))*step(.35,lying.y);
+                dye_in=mix(vec3f(.20,.075,.022),vec3f(.46,.22,.075),smoothstep(.1,.95,lying.y)*(.45+.55*w));
+                dye_in=mix(dye_in,vec3f(.62,.44,.24),.65*slash)*(.86+.28*fibres(g*83.));
+                let tray=boxed(vec2f(x,g.y-.235),vec2f(.2,.010));
+                dye_in=select(dye_in,vec3f(.17,.13,.09),tray<form);
+                form=min(form,tray);
             } else {
                 let head=length(vec2f(x*.9,g.y-.30-.10*r))-.095-.045*(fibres(g*31.)-.5)*fine;
                 form=min(head,boxed(vec2f(x,g.y-.085),vec2f(.050-.1*(.085-g.y)*.2,.085)));
@@ -444,7 +452,10 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
     let view=normalize(v.p-f.eye_time.xyz);
     let cosine=saturate(-dot(view,n));
     let slope=vec2f(dot(view,tangent),dot(view,rise_axis))/max(.09,cosine);
-    let aa=clamp(pixel*.62,.0011,.28);
+    // Lit panes are far brighter than the wall. A pixel that nears the width of
+    // a bar needs a wider edge, or a slow step turns it on and off.
+    let far=smoothstep(.045,.105,pixel);
+    let aa=clamp(pixel*mix(.62,1.05,far),.0011,.28);
     let nearby=1.-smoothstep(.055,.17,pixel);
 
     let attic=tall<2.2;
@@ -792,6 +803,8 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
         let iron=mix(vec3f(.115,.125,.120),vec3f(.17,.080,.042),.6*rust)*ribs*(.8+.35*cloud);
         pane=iron*town_light(field,normalize(n+rise_axis*(slat-.5)*.9),up,visible,.6);
     }
+    // Too thin to draw, the bars dim the whole pane by the share they cover.
+    bar=mix(bar,select(.27,.12,shop),far);
     let joinery=select(mix(vec3f(.46,.43,.37),vec3f(.16,.17,.16),step(.55,fract(seed*23.))),vec3f(.045,.050,.046),shop || rooflight);
     let timber=joinery*(.8+.3*grit)*town_light(field,n,up,visible,.55);
     pane=mix(pane,timber,bar);

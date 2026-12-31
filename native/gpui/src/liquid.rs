@@ -5,6 +5,7 @@ use crate::{
     data::{Gesture, NAMES, bearing, heading, xz},
     game::{DT, Game},
     geometry::{Shape, hash},
+    precipitation::reach::Shelter,
     sound::{SoundCue, SoundKind},
     vigilance::Impact,
     wardrobe::{CAST, Motion, Performance},
@@ -44,6 +45,10 @@ const LINGERS: f32 = 46.;
 pub const SOAKS: f32 = 7.;
 const SOAKED: f32 = SOAKS + 16.;
 pub const DRY: f32 = 95.;
+/// The water does what it sees half a second later.
+const LATE: usize = 30;
+/// Seconds that two people who look alike have for each other.
+const MEETING: f32 = 8.;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "form", rename_all = "camelCase", deny_unknown_fields)]
@@ -133,6 +138,21 @@ pub struct Liquid {
     figure: Motion,
     show: Performance,
     turn: f32,
+    /// Whom it copies, and how they moved in the last half second.
+    who: usize,
+    seen: VecDeque<Motion>,
+    /// Seconds that they have stood face to face, until they part.
+    met: f32,
+    parted: bool,
+    /// How far their hands have come together, where, and which hand it is.
+    reach: f32,
+    palm: Vec3,
+    side: f32,
+}
+
+/// Rises from nothing at `a` and is gone again at `b`.
+fn swell(a: f32, b: f32, t: f32) -> f32 {
+    (((t - a) / (b - a)).clamp(0., 1.) * PI).sin().powi(2)
 }
 
 impl Liquid {
@@ -161,10 +181,35 @@ impl Liquid {
         self.beats.get(self.beats.len().checked_sub(behind + 1)?)
     }
 
+    fn meeting(&self) -> bool {
+        self.met > 0. && !self.parted
+    }
+
+    // Face to face she is a mirror that runs a little late. Then she looks up
+    // at whoever is watching, and does not let go.
+    fn mirror(&mut self, original: Vec2, eye: Vec2) {
+        let m = &mut self.figure;
+        let ease = |yaw: f32, to: f32, rate: f32| {
+            let d = to - yaw;
+            yaw + d.sin().atan2(d.cos()) * rate * DT
+        };
+        let to = bearing(original - m.pos);
+        let aside = bearing(eye - m.pos) - to;
+        let aside = aside.sin().atan2(aside.cos()).clamp(-0.55, 0.55);
+        m.yaw = ease(m.yaw, to + aside * swell(2.6, 6.4, self.met), 3.);
+        self.turn = m.yaw;
+        if let Some(old) = self.seen.front() {
+            m.gesture = old.gesture;
+            m.lean = -old.lean;
+            m.clasp = old.clasp + xz((m.pos - original).normalize_or_zero(), 0.) * 0.045;
+            m.nod = old.nod;
+        }
+    }
+
     // She stands, looks about her, walks a circle and dances. The circle is
     // short enough to stay inside the space that was found for her.
     fn perform(&mut self, regard: Vec3, partner: Option<(Motion, Performance)>) {
-        let t = self.since - GATHERED;
+        let t = self.since - GATHERED - self.met;
         let m = &mut self.figure;
         let before = m.pos;
         let cycle = t.max(0.) % 24.;
@@ -172,7 +217,10 @@ impl Liquid {
         m.look_at = regard;
         let center = self.site.xz();
         let mut walking = 0.;
-        m.gesture = Gesture::Idle;
+        if self.met == 0. || self.parted {
+            m.gesture = Gesture::Idle;
+            m.nod = 0.;
+        }
         if t > 0. && (4.0..11.).contains(&cycle) {
             let u = (cycle - 4.) / 7.;
             let ease = u * u * (3. - 2. * u);
@@ -253,10 +301,20 @@ impl Game {
         None
     }
 
-    // The fountain when it is close by, otherwise the wine and water on the
-    // tables, and always a little straight out of the floor.
+    // The rain when it falls on that spot, then the fountain when it is close
+    // by, otherwise the wine and water on the tables, and always a little
+    // straight out of the floor.
     fn water_springs(&self, site: Vec2) -> Vec<Vec4> {
         let mut springs = vec![Vec4::new(0., 0.02, 0., 0.62)];
+        let ground = xz(site, 0.05);
+        let open = |s: &Shelter| s.exposed(ground, Vec3::NEG_Y);
+        if self.mood.weather().rain() > 0.3 && self.world.snow.shelter().is_some_and(open) {
+            springs.extend((1..SPRINGS).map(|k| {
+                let out = heading(k as f32 * 2.399) * 1.3;
+                Vec4::new(out.x, 4.2 + 0.3 * k as f32, out.y, 0.9)
+            }));
+            return springs;
+        }
         if let Some(f) = self
             .hotel
             .fountains
@@ -355,70 +413,88 @@ impl Game {
         };
         for &(at, kind, pitch, volume) in score {
             if at <= l.since && l.since < at + DT {
-                let cue = SoundCue {
-                    kind,
-                    at: Some((l.site + Vec3::Y * 0.9).to_array()),
-                    slot: None,
-                    range: 14.,
-                    volume,
-                    pitch,
-                };
-                self.emit_sound(cue, &mut Default::default());
+                self.water_cue(l, kind, pitch, volume);
             }
         }
     }
+    fn water_cue(&mut self, l: &Liquid, kind: SoundKind, pitch: f32, volume: f32) {
+        let cue = SoundCue {
+            kind,
+            at: Some((l.site + Vec3::Y * 0.9).to_array()),
+            slot: None,
+            range: 14.,
+            volume,
+            pitch,
+        };
+        self.emit_sound(cue, &mut Default::default());
+    }
 
-    // Whoever is free and can see it turns to the water. The person it copies
-    // walks up to it, and for a moment the two stand face to face.
+    fn can_watch(&self, i: usize, l: &Liquid, range: f32) -> bool {
+        let p = &self.people[i];
+        self.alive(i)
+            && !p.frozen()
+            && !p.burning()
+            && p.hunter.is_none()
+            && p.follow.is_none()
+            && p.errand.is_none()
+            && p.notice
+                .startled(self.time())
+                .is_none_or(|by| by == l.site.xz())
+            && !self.at_chat(i)
+            && !self.director.owns(i)
+            && !self.set.working(i)
+            && !self.mood.fire
+            && p.pos.distance(l.site.xz()) < range
+            && self
+                .nav
+                .line(xz(p.pos, p.floor + 1.5), l.site + Vec3::Y * 1.3)
+    }
+
+    /// Has eyes for nothing but the water, not even for whoever wished for it.
+    pub(crate) fn rapt(&self, i: usize) -> bool {
+        let n = &self.people[i].notice;
+        self.time() < n.glance_until
+            && self
+                .liquid
+                .as_ref()
+                .is_some_and(|l| n.glance == Some(l.site.xz()))
+    }
+
+    // Whoever is free and can see it turns to the water, and whoever stands
+    // close steps back from it. The person it copies takes a long look first
+    // and then walks up to it.
     fn watch_water(&mut self, l: &Liquid) {
         let center = l.site.xz();
         let now = self.time();
-        let free = |g: &Game, i: usize, range: f32| {
-            let p = &g.people[i];
-            g.alive(i)
-                && !p.frozen()
-                && !p.burning()
-                && p.hunter.is_none()
-                && p.follow.is_none()
-                && p.errand.is_none()
-                && p.notice.startled(now).is_none()
-                && !g.at_chat(i)
-                && !g.director.owns(i)
-                && !g.set.working(i)
-                && !g.mood.fire
-                && p.pos.distance(center) < range
-                && g.nav.line(xz(p.pos, p.floor + 1.5), l.site + Vec3::Y * 1.3)
-        };
-        let rises = l.form != Form::Loose && (1.6..1.6 + DT).contains(&l.since);
-        if rises {
+        if l.form != Form::Loose && (1.6..1.6 + DT).contains(&l.since) {
             self.startle_witnesses(l.site + Vec3::Y * 1.3, false, None, 0., 6.);
-            self.step_back_from(l.site);
         }
-        if let Form::Figure(who) = l.form
-            && rises
-            && free(self, who, 9.)
+        if matches!(l.form, Form::Figure(_))
+            && (3.4..3.4 + DT).contains(&l.since)
+            && self.can_watch(l.who, l, 9.)
         {
             // Beside the line of sight, so that you see them both in profile.
             for turn in [-0.5, -0.36, -0.64, 0.5, 0.64, 1.] {
-                let spot = center + heading(l.turn + turn * PI) * 1.35;
-                if self.nav.player(spot, 0.) && self.go(who, spot, "Meeting their double", 14.) {
+                let spot = center + heading(l.turn + turn * PI) * 1.05;
+                if self.nav.player(spot, 0.) && self.go(l.who, spot, "Meeting their double", 14.) {
                     break;
                 }
             }
         }
         // It takes this long to fall and reach the nearest shoes.
-        if l.form == Form::Loose && (0.4..0.4 + DT).contains(&l.since) {
-            self.step_back_from(l.site);
-        }
+        let moved = if l.form == Form::Loose { 0.4 } else { 1.6 };
+        self.step_back_from(l.site, l.since - moved);
         if !self.step_no.is_multiple_of(20) {
             return;
         }
         for i in 0..CAST {
             let patience = match l.form {
                 Form::Loose => 4.,
+                // Nobody this close turns their back on it while it stands.
+                _ if self.people[i].pos.distance(center) < 5. => f32::INFINITY,
                 _ => 10. + 14. * hash(i),
             };
-            if l.since < patience && free(self, i, 7.5) {
+            if l.since < patience && self.can_watch(i, l, 7.5) {
                 let until = now + 0.7 + hash(i + 40);
                 let p = &mut self.people[i];
                 p.notice.glance = Some(center);
@@ -427,6 +503,57 @@ impl Game {
                     p.next = p.next.max(until);
                 }
             }
+        }
+    }
+
+    // Whoever it copies raises a hand to it. The water has seen that half a
+    // second later, and for a moment the two hold on to each other.
+    fn meet_double(&mut self, l: &mut Liquid) {
+        let at = l.figure.pos;
+        let p = &self.people[l.who];
+        let to = at - p.pos;
+        let close = matches!(l.form, Form::Figure(_))
+            && l.since > GATHERED
+            && at.distance(l.site.xz()) < 0.05
+            && p.route.is_empty()
+            && to.length() < 1.4
+            && heading(p.yaw).dot(to.normalize_or_zero()) > 0.8
+            && self.can_watch(l.who, l, 2.);
+        if close && l.met < MEETING && !l.parted {
+            if l.met == 0. {
+                // The hands on your side, so that neither body hides them.
+                let across = vec2(to.y, -to.x).normalize_or_zero();
+                let middle = p.pos + to * 0.5;
+                l.side = across.dot(self.camera.p - middle).signum();
+                l.palm = xz(middle + across * l.side * 0.13, p.floor + 1.25);
+            }
+            l.met += DT;
+        } else if l.met > 0. {
+            l.parted = true;
+        }
+        let holding = l.meeting() && (0.5..5.3).contains(&l.met);
+        let step = if holding { DT / 1.7 } else { -DT / 1.1 };
+        l.reach = (l.reach + step).clamp(0., 1.);
+        let now = self.time();
+        let p = &mut self.people[l.who];
+        if l.meeting() {
+            p.next = p.next.max(now + 0.5);
+            p.notice.glance = Some(at);
+            p.notice.glance_until = now + 0.5;
+            p.look_at = xz(at, l.figure.floor + 1.5);
+            p.nod += 0.3 * swell(6.1, 7.2, l.met);
+        }
+        if l.reach > 0. && !p.frozen() {
+            p.gesture = Gesture::Pose;
+            p.lean = l.side * l.reach * l.reach * (3. - 2. * l.reach);
+            p.clasp = l.palm - xz(to.normalize_or_zero(), 0.) * 0.02;
+        }
+        if l.seen.len() > LATE {
+            l.seen.pop_front();
+        }
+        l.seen.push_back(p.motion);
+        if l.meeting() && (2.7..2.7 + DT).contains(&l.met) {
+            self.water_cue(l, SoundKind::Glass, 0.42, 0.4);
         }
     }
 
@@ -470,6 +597,13 @@ impl Game {
                 },
                 show: Performance::default(),
                 turn,
+                who: 0,
+                seen: VecDeque::new(),
+                met: 0.,
+                parted: false,
+                reach: 0.,
+                palm: Vec3::ZERO,
+                side: 1.,
             }));
         }
         let around = self.step_no.is_multiple_of(20).then(|| {
@@ -487,16 +621,31 @@ impl Game {
             l.form = wish;
             l.since = 0.;
         }
+        if let Form::Figure(who) = l.form
+            && l.since == 0.
+        {
+            (l.who, l.met, l.parted) = (who, 0., false);
+            l.seen.clear();
+        }
         l.since += DT;
         l.tick += 1;
+        self.meet_double(&mut l);
         if let Form::Figure(who) = l.form {
             // She turns first to the person who was copied, then to you.
             let original = &self.people[who];
-            let regard = if (l.since - GATHERED).rem_euclid(24.) < 1.9 && self.alive(who) {
+            let first = if l.meeting() {
+                !(3.1..5.9).contains(&l.met)
+            } else {
+                (l.since - GATHERED - l.met).rem_euclid(24.) < 1.9
+            };
+            let regard = if first && self.alive(who) {
                 xz(original.pos, original.floor + 1.55)
             } else {
                 eye
             };
+            if l.meeting() {
+                l.mirror(original.pos, self.camera.p);
+            }
             l.perform(regard, bride);
         }
         let mut bodies = [Vec4::ZERO; BODIES];
@@ -527,9 +676,8 @@ impl Game {
                 self.camera.p + forward * 0.46 + right * (0.19 * s),
                 self.camera.eye - 0.36,
             ) + vec3(0., 0.4 * self.camera.pitch.sin(), 0.);
-            let clear = |q: Vec3| {
-                self.nav.line(chest, q) && self.nav.body_clear(q.xz(), self.feet, 0.085)
-            };
+            let clear =
+                |q: Vec3| self.nav.line(chest, q) && self.nav.body_clear(q.xz(), self.feet, 0.085);
             let at = if clear(want) {
                 want
             } else {
@@ -553,7 +701,7 @@ impl Game {
             form: l.form,
             since: l.since,
             gravity: self.mood.gravity,
-            time: self.time(),
+            time: (self.time() - LATE as f32 * DT).max(0.),
             motion: l.figure,
             show: l.show,
             bodies,

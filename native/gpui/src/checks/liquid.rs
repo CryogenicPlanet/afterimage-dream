@@ -35,8 +35,16 @@ fn water_rules_accept_guests_and_reject_everything_else() {
     assert!(g.liquid.is_none());
     for (rule, wish) in [
         ("waterFigure()", her()),
-        ("waterFigure('the groom')", Some(Wish::Figure { who: "Julian".into() })),
-        ("waterFigure(guest('Tess'))", Some(Wish::Figure { who: "Tess".into() })),
+        (
+            "waterFigure('the groom')",
+            Some(Wish::Figure {
+                who: "Julian".into(),
+            }),
+        ),
+        (
+            "waterFigure(guest('Tess'))",
+            Some(Wish::Figure { who: "Tess".into() }),
+        ),
         ("liftWater()", Some(Wish::Lifted)),
         ("releaseWater()", None),
     ] {
@@ -57,7 +65,10 @@ fn plain_words_shape_lift_and_drop_the_water() {
     let tick = g.liquid.as_ref().unwrap().tick;
     ask(&mut g, "make the water remember Mira");
     advance(&mut g, 0.5);
-    assert!(g.liquid.as_ref().unwrap().tick > tick, "asking twice began again");
+    assert!(
+        g.liquid.as_ref().unwrap().tick > tick,
+        "asking twice began again"
+    );
     ask(&mut g, "lift the water");
     assert_eq!(g.mood.water, Some(Wish::Lifted));
     ask(&mut g, "Let it fall!");
@@ -66,7 +77,12 @@ fn plain_words_shape_lift_and_drop_the_water() {
         .unwrap()
         .unwrap();
     advance(&mut g, 1.2);
-    assert_eq!(g.mood.water, Some(Wish::Figure { who: "Julian".into() }));
+    assert_eq!(
+        g.mood.water,
+        Some(Wish::Figure {
+            who: "Julian".into()
+        })
+    );
 }
 
 #[test]
@@ -112,16 +128,98 @@ fn undo_drops_the_figure_and_redo_calls_it_back() {
 }
 
 #[test]
-fn the_bride_walks_up_to_her_double() {
+fn she_comes_out_of_the_rain_only_under_the_open_sky() {
+    for outside in [true, false] {
+        let mut g = scene(SEED);
+        if outside {
+            let [left, _, right, edge] = g.hotel.uncovered.unwrap();
+            g.camera.p = g.nav.nearest(vec2((left + right) * 0.5, edge - 2.));
+            g.camera.yaw = 0.;
+        }
+        edit(&mut g, "shower('rain')");
+        advance(&mut g, 0.1);
+        calm(&mut g, "waterFigure()");
+        g.tick();
+        let overhead = g
+            .liquid
+            .as_ref()
+            .unwrap()
+            .springs
+            .iter()
+            .filter(|s| s.y > 3.)
+            .count();
+        assert_eq!(overhead > 0, outside, "{overhead} springs overhead");
+    }
+}
+
+/// Someone with nothing to do, moved to a place seen from the player.
+fn bystander(g: &mut Game, ahead: f32, aside: f32) -> usize {
+    let free = |i: &usize| !g.party.is_seated_or_claiming(*i) && !g.party.is_waiter(*i);
+    let who = (1..g.people.len()).find(free).unwrap();
+    let front = -heading(g.camera.yaw);
+    let at = g.camera.p + front * ahead + vec2(-front.y, front.x) * aside;
+    g.people[who].pos = g.nav.nearest(at);
+    g.people[who].next = 60.;
+    who
+}
+
+#[test]
+fn guests_back_away_from_the_water_and_keep_their_eyes_on_it() {
+    let mut g = scene(SEED);
+    // On the side with free floor to step back onto.
+    let who = bystander(&mut g, 0.6, -1.5);
+    g.people[who].speaking = g.time() + 60.;
+    let faces = |g: &Game, at: Vec2| {
+        let p = &g.people[who];
+        heading(p.yaw).dot((at - p.pos).normalize())
+    };
+    advance(&mut g, 1.5);
+    assert!(faces(&g, g.camera.p) > 0.9);
+    // The wish alarms the room, and the room looks at whoever made it.
+    edit(&mut g, "waterFigure()");
+    advance(&mut g, 1.);
+    let site = g.liquid.as_ref().unwrap().site;
+    let site = vec2(site.x, site.z);
+    let stood = g.people[who].pos;
+    for tick in 0..30 * 60 {
+        g.tick();
+        let facing = faces(&g, site);
+        assert!(facing > 0.8, "turned away to {facing} after {tick} ticks");
+    }
+    let backed = g.people[who].pos.distance(site) - stood.distance(site);
+    assert!(backed > 0.2, "made only {backed} m of room for it");
+}
+
+#[test]
+fn the_bride_and_her_double_hold_hands_and_part() {
     let mut g = scene(SEED);
     edit(&mut g, "waterFigure('Mira')");
-    advance(&mut g, GATHERED + 1.5);
-    let site = g.liquid.as_ref().unwrap().site;
-    let bride = &g.people[0];
-    let to = vec2(site.x, site.z) - bride.pos;
-    assert!((0.9..1.8).contains(&to.length()), "{} m away", to.length());
-    let off = (bearing(to) - bride.yaw).sin().abs();
-    assert!(off < 0.35, "she looks past it by {off}");
+    advance(&mut g, GATHERED);
+    // Which of the two has a hand out, and when.
+    let (mut first, mut second, mut held) = (None, None, 0);
+    for tick in 0..14 * 60 {
+        g.tick();
+        let l = g.liquid.as_ref().unwrap();
+        let (bride, double) = (&g.people[0], &l.beat(l.tick).unwrap().motion);
+        if bride.lean.abs() > 0.5 {
+            first.get_or_insert(tick);
+        }
+        if double.lean.abs() > 0.5 {
+            second.get_or_insert(tick);
+        }
+        if bride.lean.abs() > 0.99 && double.lean.abs() > 0.99 {
+            let apart = bride.pos.distance(double.pos);
+            assert!((0.9..1.4).contains(&apart), "{apart} m apart");
+            assert!((bride.lean + double.lean).abs() < 0.02, "not mirrored");
+            assert!(bride.clasp.distance(double.clasp) < 0.06);
+            assert!(heading(bride.yaw).dot(heading(double.yaw)) < -0.5);
+            held += 1;
+        }
+    }
+    let late = second.unwrap() - first.unwrap();
+    assert!((25..=35).contains(&late), "{late} ticks late");
+    assert!(held > 120, "they touched for {held} ticks");
+    assert_eq!(g.people[0].lean, 0., "she never took her hand back");
 }
 
 #[test]

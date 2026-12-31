@@ -2,7 +2,7 @@
 // that a pixel looks at four of them at most.
 struct Footfall { at:vec4f, way:vec4f }
 struct Gust { at:vec4f, way:vec4f }
-struct Traces { squares:array<vec4u,64>, prints:array<Footfall,128>, legs:vec4f, scorches:array<vec4f,6>, gusts:array<Gust,8> }
+struct Traces { squares:array<vec4u,64>, prints:array<Footfall,128>, legs:vec4f, scorches:array<vec4f,6>, gusts:array<Gust,8>, slosh:Gust }
 @group(0) @binding(21) var<uniform> traces:Traces;
 
 // `edge` is the distance to the outline of the nearest sole, negative under it,
@@ -110,6 +110,20 @@ fn rattled(p:vec3f,local:vec3f,t:f32)->vec3f {
     let drop=floor(local*11.);
     let phase=6.28*vec2f(grain(drop.xz+drop.y),grain(drop.zx-drop.y+5.));
     return p+min(.011,.0035*speed)*vec3f(sin(31.*t+phase.x),0.,sin(27.*t+phase.y));
+}
+// Wine swings in its glass when somebody runs into the table. Eight glasses
+// stand in a ring on a laid table, and one that has been moved stands alone.
+fn sloshed(p:vec3f,local:vec3f,m:mat4x4f)->vec3f {
+    let table=traces.slosh.at;
+    if distance(p.xz,table.xz)>table.w || abs(p.y-table.y)>.3 {return p;}
+    var middle=vec3f(0.);
+    if length(local.xz)>.2 {
+        let turn=round((atan2(local.x,local.z)+.2382)/.7854)*.7854-.2382;
+        middle=vec3f(.7204*sin(turn),.78,.7204*cos(turn));
+    }
+    let off=local-middle;
+    let rise=dot((m*vec4f(off.x,0.,off.z,0.)).xz,traces.slosh.way.xy);
+    return p+vec3f(0.,rise*smoothstep(.105,.136,off.y),0.);
 }
 // Soot flies out in a ragged star and blackens the faces that it meets.
 fn soot(p:vec3f,n:vec3f)->f32 {
