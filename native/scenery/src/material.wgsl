@@ -113,13 +113,15 @@ fn petal_tissue(uv:vec2f,base:vec3f,outer:bool)->Tissue {
     let shade=.13+.87*shelter;
     body*=shade/(1.-min(tone,vec3f(.88))*(1.-shade))*(1.+.20*cloud);
     body=mix(body,body*hue*vec3f(.94,.88,.89),.10*vein);
-    // The margin is thinner and paler, and on a few petals it dries first.
-    let margin=max(smoothstep(.80,1.,reach),smoothstep(.84,1.,abs(s))*reach);
+    // Toward the margin the tissue thins to a cell or two and lets the light
+    // through, unevenly. On a few petals it dries first.
+    let frayed=.16*(fibres(at*vec2f(17.,2.))-.5);
+    let margin=max(smoothstep(.72,1.,reach+frayed),smoothstep(.78,1.,abs(s)+frayed)*reach);
     let dry=smoothstep(.93,1.,margin)*smoothstep(.60,.84,fibres(at*vec2f(19.,3.)))*step(.62,own.z);
-    body=mix(body,mix(vec3f(peak),tone,.5),.30*margin);
+    body=mix(body,mix(vec3f(peak),tone,.7),.16*margin);
     body=mix(body,vec3f(.30,.185,.09)*(.3+peak),.45*dry);
     if outer {body=mix(body,vec3f(dot(body,vec3f(.3,.59,.11)))*vec3f(1.02,1.05,.92),.22);}
-    return Tissue(body,4.6*pleat-.22*vein,shelter*(1.-.15*vein)*(1.+.4*margin),.56);
+    return Tissue(body,4.6*pleat-.22*vein,shelter*(1.-.15*vein)*(1.+1.3*margin),.56);
 }
 fn leaf_tissue(uv:vec2f,base:vec3f,under:bool)->Tissue {
     let s=abs(2.*uv.x-1.);
