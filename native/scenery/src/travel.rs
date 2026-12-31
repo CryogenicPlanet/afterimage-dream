@@ -170,6 +170,51 @@ pub(crate) fn suitcase(m: &mut Model, seed: u32, f: Form) {
             );
         }
     });
+    // Travel stickers from past journeys: aged hotel & alpine rail labels.
+    if !m.distant {
+        let labels = [
+            (
+                v(-0.08, hh + 0.04, d * 0.5 + 0.003),
+                0.18,
+                v(0.095, 0.062, 0.002),
+                surface("linen", 0xd8c398, 68, 2),
+                surface("enamel", 0x9b2d26, 56, 4),
+            ),
+            (
+                v(0.05, hh - 0.07, d * 0.5 + 0.003),
+                -0.24,
+                v(0.074, 0.074, 0.002),
+                surface("linen", 0x26435c, 64, 3),
+                surface("linen", 0xead7ac, 66, 2),
+            ),
+            (
+                v(-0.03, hh + 0.02, -d * 0.5 - 0.003),
+                0.12,
+                v(0.102, 0.056, 0.002),
+                surface("linen", 0xc89a4c, 66, 2),
+                surface("linen", 0x2c2422, 70, 2),
+            ),
+        ];
+        let count = 1 + (seed as usize % 3);
+        for (pos, tilt, sz, bg, stripe) in labels.into_iter().take(count) {
+            let z_sign = pos.z.signum();
+            m.apply(pos, Quat::from_rotation_z(tilt), |m| {
+                m.block(bg, V::ZERO, sz, 0.001);
+                m.block(
+                    stripe,
+                    v(0., sz.y * 0.14, 0.0014 * z_sign),
+                    v(sz.x * 0.78, sz.y * 0.24, 0.001),
+                    0.,
+                );
+                m.block(
+                    HARD,
+                    v(0., -sz.y * 0.18, 0.0014 * z_sign),
+                    v(sz.x * 0.62, sz.y * 0.08, 0.001),
+                    0.,
+                );
+            });
+        }
+    }
 }
 
 fn lens(m: &mut Model, origin: V, r: f32) {
@@ -204,9 +249,9 @@ pub(crate) fn camera(m: &mut Model, seed: u32, f: Form) {
     let wood = surface(
         "rosewood",
         if seed.is_multiple_of(3) {
-            0x573733
+            0x6a3e31
         } else {
-            0xa15329
+            0x9e542b
         },
         36,
         6,
@@ -264,6 +309,7 @@ pub(crate) fn camera(m: &mut Model, seed: u32, f: Form) {
         m.disc(finish, o + V::Y * y, r, h, 22);
     }
     m.block(wood, o + V::Y * 0.034, v(0.357, 0.044, 0.451), 0.01);
+    // Brass corner protection plates and focusing rack rails along the bed.
     for s in [-1., 1.] {
         m.rod(
             GOLD,
@@ -273,16 +319,108 @@ pub(crate) fn camera(m: &mut Model, seed: u32, f: Form) {
             0.012,
             10,
         );
+        m.block(
+            BRONZE,
+            o + v(s * 0.128, 0.058, 0.01),
+            v(0.018, 0.008, 0.41),
+            0.002,
+        );
         m.apply(
             o + v(s * 0.19, 0.043, 0.16),
             Quat::from_rotation_z(HALF_PI),
-            |m| m.disc(BRONZE, V::ZERO, 0.036, 0.033, 20),
+            |m| {
+                m.disc(BRONZE, V::ZERO, 0.036, 0.033, 20);
+                m.ring(GOLD, V::Y * 0.013, 0.037, 0.003, 18);
+                m.disc(GOLD, V::Y * 0.017, 0.016, 0.008, 12);
+            },
+        );
+        // Rear tilt locking knob and tripod collar brass thumbscrew.
+        m.apply(
+            o + v(s * 0.228, 0.092, -0.176),
+            Quat::from_rotation_z(HALF_PI),
+            |m| m.disc(GOLD, V::ZERO, 0.021, 0.022, 14),
         );
     }
     let c = o + V::Y * 0.213;
+    let ground_glass = surface("auto glass", 0x6f685a, 38, 14).alpha(84).lit(1);
+    let hood = surface("velvet", 0x2c1620, 88, 0);
     m.block(wood, c - V::Z * 0.178, v(0.429, 0.319, 0.077), 0.012);
+    // Brass reinforcement corners on the rear mahogany box.
+    for sx in [-1., 1.] {
+        for sy in [-1., 1.] {
+            m.block(
+                GOLD,
+                c + v(sx * 0.205, sy * 0.151, -0.178),
+                v(0.034, 0.034, 0.084),
+                0.005,
+            );
+            m.block(
+                BRONZE,
+                c + v(sx * 0.155, sy * 0.138, 0.163),
+                v(0.028, 0.028, 0.056),
+                0.004,
+            );
+        }
+    }
     m.block(INK, c - V::Z * 0.218, v(0.383, 0.275, 0.018), 0.004);
-    m.block(FELT, c - V::Z * 0.23, v(0.331, 0.222, 0.011), 0.003);
+    // Warm frosted ground-glass focusing screen with brass retainer clips & reticle.
+    m.block(ground_glass, c - V::Z * 0.228, v(0.326, 0.216, 0.008), 0.002);
+    m.block(BRONZE, c + v(0., -0.145, -0.225), v(0.36, 0.016, 0.014), 0.003);
+    m.block(GOLD, c + v(0., 0.145, -0.225), v(0.074, 0.020, 0.018), 0.003);
+    for sx in [-1., 1.] {
+        for sy in [-1., 1.] {
+            m.block(GOLD, c + v(sx * 0.156, sy * 0.102, -0.232), v(0.024, 0.012, 0.006), 0.002);
+        }
+    }
+    // Protruding mahogany double dark-slide plate holder with brass pull ring.
+    m.block(wood, c + v(0.04, 0.025, -0.194), v(0.39, 0.26, 0.022), 0.005);
+    m.block(BLACK, c + v(0.245, 0.025, -0.194), v(0.052, 0.236, 0.012), 0.003);
+    m.apply(
+        c + v(0.276, 0.025, -0.194),
+        Quat::from_rotation_y(HALF_PI),
+        |m| m.ring(GOLD, V::ZERO, 0.016, 0.003, 12),
+    );
+    // Focusing dark-cloth folded neatly over the top-left corner and hanging off the left flank,
+    // leaving the rear ground-glass screen & mahogany joinery cleanly exposed.
+    if !m.distant {
+        m.grid(hood, 10, 12, false, |u, t| {
+            let z = mix(-0.02, -0.195, u);
+            let pleat = 0.009 * (u * TAU * 2.5 + t * 1.1).sin() * t;
+            let (x, y) = if t < 0.30 {
+                let s = t / 0.30;
+                (mix(-0.07, -0.222, s), 0.166 + 0.008 * (s * PI).sin())
+            } else {
+                let s = (t - 0.30) / 0.70;
+                (-0.222 - 0.032 * s + pleat, mix(0.164, -0.24, s))
+            };
+            c + v(x, y, z + pleat * 0.4)
+        });
+        // Maker's brass plaque on the side of the rear standard.
+        m.block(GOLD, c + v(0.217, 0.02, -0.175), v(0.005, 0.044, 0.072), 0.001);
+        m.block(INK, c + v(0.219, 0.02, -0.175), v(0.003, 0.034, 0.06), 0.);
+        // Braided shutter-release cable looping from the lens down beside the tripod head.
+        m.arc(
+            BLACK,
+            [
+                c + v(0.088, -0.045, 0.245),
+                c + v(0.21, -0.18, 0.18),
+                c + v(0.23, -0.44, -0.04),
+                c + v(0.13, -0.56, -0.14),
+            ],
+            0.0045,
+            0.0045,
+            14,
+        );
+        m.rod(
+            GOLD,
+            c + v(0.13, -0.56, -0.14),
+            c + v(0.115, -0.625, -0.15),
+            0.009,
+            0.007,
+            8,
+        );
+        m.oval(BRONZE, c + v(0.112, -0.634, -0.152), v(0.014, 0.01, 0.014), 8);
+    }
     for j in 0..15 {
         let t = j as f32 / 14.;
         let ridge = if j % 2 == 0 { 0.014 } else { 0. };
@@ -318,6 +456,7 @@ pub(crate) fn camera(m: &mut Model, seed: u32, f: Form) {
         0.009,
     );
     m.rod(BLACK, flash - V::Y * 0.24, flash, 0.016, 0.016, 10);
+    m.ring(GOLD, flash - V::Y * 0.12, 0.021, 0.004, 14);
     m.apply(flash, Quat::from_rotation_x(HALF_PI), |m| {
         m.turn(
             STEEL,
@@ -336,8 +475,15 @@ pub(crate) fn camera(m: &mut Model, seed: u32, f: Form) {
             ],
         );
         m.ring(BRONZE, V::Y * 0.049, 0.128, 0.004, 32);
-        m.oval(GLASS, V::Y * 0.018, v(0.03, 0.042, 0.03), 12);
-        m.oval(IVORY, V::Y * 0.018, v(0.013, 0.028, 0.013), 10);
+        // Brass socket, clear glass flashbulb and internal warm filament glow.
+        m.disc(GOLD, V::Y * -0.012, 0.022, 0.024, 14);
+        m.oval(GLASS, V::Y * 0.024, v(0.032, 0.044, 0.032), 14);
+        m.oval(
+            surface("opal", 0xffe4b0, 22, 5).lit(7),
+            V::Y * 0.022,
+            v(0.012, 0.024, 0.012),
+            10,
+        );
     });
     handle(m, c + v(0., 0.16, -0.175));
 }
