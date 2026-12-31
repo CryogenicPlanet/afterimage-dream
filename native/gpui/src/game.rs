@@ -1513,15 +1513,20 @@ impl Game {
             DT,
         );
         if self.world.snow.cover > 0.08 {
-            let guests: Vec<_> = self
-                .people
-                .iter()
-                .enumerate()
-                .map(|(i, a)| (a.motion.pos, a.motion.yaw, self.set.present[i]))
-                .collect();
-            self.world
-                .snow
-                .record_footprints((self.camera.p, self.camera.yaw), &guests);
+            let player = (self.excursion.is_none() && self.feet <= 0.08)
+                .then_some((self.camera.p, self.camera.yaw));
+            let people = &self.people;
+            let present = &self.set.present;
+            self.world.snow.record_footprints(
+                player,
+                people.iter().enumerate().map(|(i, a)| {
+                    (
+                        a.motion.pos,
+                        a.motion.yaw,
+                        present[i] && !a.fallen && a.motion.floor <= 0.08,
+                    )
+                }),
+            );
         }
         if self.step_no.is_multiple_of(2) && !self.hotel.fountains.is_empty() {
             self.water.tick(self.mood.gravity);

@@ -195,7 +195,7 @@ pub(crate) fn gust_vector(shower: &Shower, time: f32) -> Vec2 {
 /// explicit lightning request. Calm rain has low storminess; heavy gusts,
 /// dense clouds or explicit lightning drive thunderheads and strikes.
 pub(crate) fn storm_intensity(shower: &Shower, clouds: f32) -> f32 {
-    if shower.kind != Downpour::Rain || shower.density <= 0.0 {
+    if shower.kind != Downpour::Rain || shower.density <= 0.0 || shower.speed == 0.0 {
         return 0.0;
     }
     let wind = Vec2::from_array(shower.wind).length();
@@ -216,7 +216,6 @@ pub(crate) struct WeatherState {
     pub rain_rate: f32,
     pub snow_rate: f32,
     pub storm_dark: f32,
-    pub gust: Vec2,
     pub clock: f32,
     lightning: Lightning,
     prints: [[f32; 4]; MAX_PRINTS],
@@ -232,7 +231,6 @@ impl Default for WeatherState {
             rain_rate: 0.0,
             snow_rate: 0.0,
             storm_dark: 0.0,
-            gust: Vec2::ZERO,
             clock: 0.0,
             lightning: Lightning::default(),
             prints: [[0.0; 4]; MAX_PRINTS],
@@ -273,7 +271,9 @@ impl WeatherState {
 
         // Wet darkening arrives gradually during rain and dries slowly once
         // the sky clears; puddles swell behind surface dampness and linger longer.
-        if active_rain > 0.0 {
+        let frozen = weather.density > 0.0 && weather.speed == 0.0;
+        let falling_rain = active_rain > 0.0 && rate_scale > 0.0;
+        if falling_rain {
             let target_wet = (0.34 + 0.66 * active_rain.min(1.5) / 1.5).clamp(0.0, 1.0);
             let wet_rate = 0.38 + 0.32 * active_rain.min(1.5);
             self.wetness = (self.wetness + (target_wet - self.wetness) * (1.0 - (-wet_rate * dt).exp()))
@@ -284,13 +284,13 @@ impl WeatherState {
             self.puddle_fill = (self.puddle_fill
                 + (target_puddle - self.puddle_fill) * (1.0 - (-puddle_rate * dt).exp()))
                 .clamp(0.0, 1.0);
-        } else {
+        } else if active_rain == 0.0 && !frozen {
             let dry = if active_snow > 0.0 { 0.085 } else { 0.044 };
             self.wetness = (self.wetness - dry * dt).max(0.0);
             self.puddle_fill = (self.puddle_fill - dry * 0.58 * dt).max(0.0);
         }
         // Heavy settled snow covers wet stone until it thaws.
-        if snow_cover > 0.7 {
+        if snow_cover > 0.7 && !frozen {
             self.puddle_fill *= (1.0 - 0.5 * dt).max(0.0);
         }
 
@@ -301,16 +301,22 @@ impl WeatherState {
             0.0
         };
         self.storm_dark += (dark_target - self.storm_dark) * (1.0 - (-1.4 * dt).exp());
+        if dark_target == 0.0 && self.storm_dark < 1e-4 {
+            self.storm_dark = 0.0;
+        }
 
-        self.gust = gust_vector(weather, self.clock);
         self.lightning.step(storm, dt);
 
         // Refill snow footprints gradually while snow falls or melts.
         if self.print_count > 0 {
             let refill = if snow_cover <= 0.04 {
                 1.8
+            } else if frozen {
+                0.0
             } else {
-                0.014 + active_snow * 0.038 + active_rain * 0.22
+                0.014
+                    + active_snow * rate_scale.min(1.8) * 0.038
+                    + active_rain * rate_scale.min(1.8) * 0.22
             };
             let mut write = 0;
             for read in 0..self.print_count {
@@ -359,7 +365,12 @@ impl WeatherState {
             return;
         }
         let delta = pos - track.last;
-        if delta.length_squared() < 0.48 * 0.48 {
+        let d2 = delta.length_squared();
+        if d2 > 2.5 * 2.5 {
+            track.last = pos;
+            return;
+        }
+        if d2 < 0.48 * 0.48 {
             return;
         }
         let heading = delta.normalize();
@@ -383,9 +394,16 @@ impl WeatherState {
         }
     }
 
+    /// Clear tracking for a slot that is airborne, dead, or absent.
+    pub fn reset_track(&mut self, slot: usize) {
+        if slot < self.tracks.len() {
+            self.tracks[slot].valid = false;
+        }
+    }
+
     /// Ready audio hook: returns `(elapsed_seconds, intensity)` once a
     /// lightning bolt's speed-of-sound thunder reaches the hotel.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn thunder_cue(&self) -> Option<(f32, f32)> {
         self.lightning
             .thunder_live
