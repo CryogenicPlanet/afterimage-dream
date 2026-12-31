@@ -299,8 +299,8 @@ impl Rig<'_> {
             let delta = inverse.transform_point3(ankle) - (self.rest[upper] - self.rest[1]);
             let shin = self.rest[upper + 2] - self.rest[upper + 1];
             let toe = inverse.transform_vector3(foot * Vec3::Z);
-            // Inside a skirt the knees point ahead, whatever the toes do.
-            let knee = if gown { toe.lerp(ahead, 0.7) } else { toe };
+            // Knees point ahead more than toes do, above all inside a skirt.
+            let knee = toe.lerp(ahead, if gown { 0.7 } else { 0.3 });
             let lower = self.chain(upper, shin, delta, knee);
             self.local[upper + 2] = lower.inverse() * Quat::from_mat4(&pelvis).inverse() * foot;
         }
@@ -460,19 +460,31 @@ pub(super) fn nod(id: usize, time: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wardrobe::{Performance, Wardrobe};
+    use crate::wardrobe::{CAST, Performance, Wardrobe};
     use std::path::Path;
 
+    /// One guest at one moment: the joints, and the balls of the left and the
+    /// right foot, which carry the weight.
+    struct Seen<'a> {
+        id: usize,
+        time: f32,
+        gown: bool,
+        at: &'a [Vec3],
+        balls: [Vec3; 2],
+    }
+
     /// Everybody standing about for half a minute with nothing to do.
-    fn watch(mut each: impl FnMut(usize, f32, [Vec3; 2], &[Vec3])) {
+    fn watch(mut each: impl FnMut(Seen)) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wedding/anatomy/Wardrobe");
         let wardrobe = Wardrobe::load(&dir).unwrap();
-        for id in 0..crate::wardrobe::CAST {
-            let m = Motion {
-                ease: 1.,
-                ..Default::default()
-            };
-            let rest = &wardrobe.actors()[crate::wardrobe::model_id(id)].joints;
+        let m = Motion {
+            ease: 1.,
+            ..Default::default()
+        };
+        for id in 0..CAST {
+            let actor = &wardrobe.actors()[crate::wardrobe::model_id(id)];
+            let rest = &actor.joints;
+            let gown = !actor.parts.iter().any(|p| p.kind == "suit");
             for i in 0..1800 {
                 let time = i as f32 / 60.;
                 let bones = wardrobe.sample(id, &m, time, Performance::default()).bones;
@@ -481,57 +493,83 @@ mod tests {
                     .zip(bones)
                     .map(|(p, b)| b.transform_point3(*p))
                     .collect();
-                each(id, time, [at[29], at[32]], &at);
+                let ball =
+                    |j: usize| bones[j].transform_point3(rest[j].with_y(0.) + Vec3::Z * 0.13);
+                each(Seen {
+                    id,
+                    time,
+                    gown,
+                    at: &at,
+                    balls: [ball(29), ball(32)],
+                });
+            }
+        }
+    }
+
+    /// The largest value seen, and who showed it when.
+    #[derive(Default, Clone, Copy)]
+    struct Most(f32, usize, f32);
+    impl std::fmt::Debug for Most {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "{:.4} m by {} at {:.1} s", self.0, self.1, self.2)
+        }
+    }
+    impl Most {
+        fn see(&mut self, value: f32, seen: &Seen) {
+            if value > self.0 {
+                *self = Self(value, seen.id, seen.time);
             }
         }
     }
 
     #[test]
     fn guests_stand_with_their_feet_a_hand_apart_and_their_knees_together() {
-        watch(|id, time, [l, r], at| {
-            // One of them may be passing the other.
-            let apart = (l - r).with_y(0.).length();
-            assert!(
-                (0.17..0.255).contains(&apart),
-                "{id} stands {apart} apart at {time}"
-            );
-            let knees = at[28].x - at[31].x;
-            let hips = at[27].distance(at[30]);
-            assert!(
-                knees < hips + 0.03,
-                "{id} has {knees} between the knees at {time}"
-            );
+        let (mut wide, mut narrow, mut knees) =
+            (Most::default(), Most::default(), [Most::default(); 2]);
+        watch(|seen| {
+            let at = seen.at;
+            // One foot may be passing the other.
+            let apart = (at[29] - at[32]).with_y(0.).length();
+            wide.see(apart, &seen);
+            narrow.see(1. - apart, &seen);
+            let past = at[28].x - at[31].x - at[27].distance(at[30]);
+            knees[usize::from(seen.gown)].see(past, &seen);
         });
+        println!("feet {wide:?} apart and 1 - {narrow:?}, knees past the hips {knees:?}");
+        assert!(wide.0 < 0.25 && narrow.0 < 0.83, "{wide:?} {narrow:?}");
+        // A soft knee turns out with its toes. A quarter of its width on each side
+        // looks easy in trousers. A skirt would show it.
+        assert!(knees[0].0 < 0.05 && knees[1].0 < 0.01, "{knees:?}");
     }
 
     #[test]
     fn a_standing_foot_never_slides_and_is_lifted_to_a_new_place_every_few_seconds() {
-        let mut last = None::<(usize, [Vec3; 2])>;
-        let mut landed = [[0f32; 2]; crate::wardrobe::CAST];
+        let (mut slip, mut last) = (Most::default(), None::<(usize, [Vec3; 2])>);
+        let mut landed = [[0f32; 2]; CAST];
         let mut waits = vec![];
-        let mut far = [0f32; crate::wardrobe::CAST];
-        let mut ground = [[f32::MAX; 2]; crate::wardrobe::CAST];
-        watch(|id, _, feet, _| {
-            for k in 0..2 {
-                ground[id][k] = ground[id][k].min(feet[k].y);
-            }
-        });
-        watch(|id, time, feet, at| {
+        let mut far = [0f32; CAST];
+        let floor = crate::wardrobe::footing(Vec2::ZERO);
+        watch(|seen| {
+            let (id, balls) = (seen.id, seen.balls);
             if let Some((_, old)) = last.filter(|(who, _)| *who == id) {
                 for k in 0..2 {
-                    let slip = (feet[k] - old[k]).with_y(0.).length();
-                    let up = feet[k].y.max(old[k].y) - ground[id][k];
-                    assert!(slip < 0.0007 || up > 0.002, "{id} slides {slip} at {time}");
-                    if feet[k].y - ground[id][k] < 0.001 && old[k].y - ground[id][k] >= 0.001 {
-                        waits.push((id, time - landed[id][0].max(landed[id][1])));
-                        landed[id][k] = time;
+                    // The heel comes up first and swings the ankle over the ball,
+                    // which stays where it is until the foot leaves the floor.
+                    let [down, was] = [balls[k].y, old[k].y].map(|y| y < floor + 0.002);
+                    if down && was {
+                        slip.see(balls[k].with_y(0.).distance(old[k].with_y(0.)), &seen);
+                    } else if down {
+                        waits.push((id, seen.time - landed[id][0].max(landed[id][1])));
+                        landed[id][k] = seen.time;
                     }
                 }
             }
-            last = Some((id, feet));
-            let middle = (feet[0] + feet[1]) * 0.5;
-            far[id] = far[id].max((at[1] - middle).with_y(0.).length());
+            last = Some((id, balls));
+            let middle = (seen.at[29] + seen.at[32]) * 0.5;
+            far[id] = far[id].max((seen.at[1] - middle).with_y(0.).length());
         });
+        println!("a foot on the floor moves {slip:?} at most in a tick");
+        assert!(slip.0 < 0.0005, "{slip:?}");
         for (id, far) in far.into_iter().enumerate() {
             let own: Vec<_> = waits.iter().filter(|w| w.0 == id).skip(1).collect();
             assert!(own.len() > 3, "{id} took {} steps", own.len());

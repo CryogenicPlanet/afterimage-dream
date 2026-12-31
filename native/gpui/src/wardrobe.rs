@@ -1133,7 +1133,11 @@ impl Wardrobe {
                 let knees = [28, 31].map(|k| rig.world[k].w_axis.truncate());
                 train.drape(rig.base, support, feet, knees, m)
             } else {
-                satin::hem(rig.base, support, feet)
+                let hem = satin::hem(rig.base, support, feet);
+                arms.as_ref().map_or(hem, |a| {
+                    let beside = satin::yielding(rig.base, support, feet, a.shins);
+                    hem * (1. - a.close) + beside * a.close
+                })
             };
         } else if skirt {
             bones[BONES] = if sit > 0.01 && m.collapse <= 0.13 {
