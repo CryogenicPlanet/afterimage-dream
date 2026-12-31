@@ -182,8 +182,8 @@ fn diffuse_from_coarse(
                         // Include the stage's ambient and overhead key. Limit
                         // geometric spill from a probe right next to a bulb.
                         let key = key_dir.dot(n).max(0.);
-                        let ambient = vec3(0.051, 0.049, 0.113) * (0.81 + 0.36 * n.y)
-                            + vec3(0.23, 0.16, 0.12) * key;
+                        let ambient = vec3(0.018, 0.017, 0.040) * (0.81 + 0.36 * n.y)
+                            + vec3(0.081, 0.056, 0.042) * key;
                         let lamp = e / (1. + 0.32 * e.max_element()) + ambient;
                         let sky = vec3(0.69, 0.85, 1.)
                             * ((0.45 + n.y * 0.41) * (0.14 + 0.86 * sky_access[i]));

@@ -1,25 +1,39 @@
 // A separate bounded QuickJS realm per edit. No host modules or file bindings.
 #include "quickjs.h"
 #include "wedding.h"
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
 
+static const uint64_t CPU_BUDGET_NS = 20000000ull;
+static const uint64_t WALL_CEILING_NS = 5000000000ull;
+
 typedef struct {
     uint64_t elapsed, work;
+    bool has_work;
 } Budget;
 
-static uint64_t now_ns(clockid_t clock) {
+static bool now_ns(clockid_t clock, uint64_t *out) {
     struct timespec now;
-    if (clock_gettime(clock, &now) != 0) return 0;
-    return (uint64_t) now.tv_sec * 1000000000ull + now.tv_nsec;
+    if (clock_gettime(clock, &now) != 0 || now.tv_sec < 0 || now.tv_nsec < 0)
+        return false;
+    *out = (uint64_t) now.tv_sec * 1000000000ull + (uint64_t) now.tv_nsec;
+    return true;
 }
 
 static int interrupt(JSContext *ctx, void *opaque) {
     (void) ctx;
     const Budget *budget = opaque;
-    return now_ns(CLOCK_MONOTONIC) >= budget->elapsed ||
-           now_ns(CLOCK_THREAD_CPUTIME_ID) >= budget->work;
+    uint64_t now;
+    if (budget->has_work &&
+        (!now_ns(CLOCK_THREAD_CPUTIME_ID, &now) || now >= budget->work)) {
+        return 1;
+    }
+    if (!now_ns(CLOCK_MONOTONIC, &now) || now >= budget->elapsed) {
+        return 1;
+    }
+    return 0;
 }
 
 enum { STRICT = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT };
@@ -174,45 +188,51 @@ int dream_eval(const char *script, size_t length, char *out, size_t capacity,
     if (!rt) return -1;
     JS_SetMemoryLimit(rt, 12*1024*1024);
     JS_SetMaxStackSize(rt, 192*1024);
+    JS_SetCanBlock(rt, false);
     JSContext *ctx = JS_NewContext(rt);
     int written = -1;
-    Budget deadline;
+    Budget deadline = {0};
     MotionLoader ml = { loader, loader_ctx };
     if (ctx) {
-        // A busy GPU driver or a background compilation can deschedule the
-        // game for a frame. Charge the rule for CPU time on this thread
-        // and retain a separate wall-clock ceiling for stalled executions.
-        deadline.elapsed = now_ns(CLOCK_MONOTONIC) + 100000000;
-        deadline.work = now_ns(CLOCK_THREAD_CPUTIME_ID) + 20000000;
-        JS_SetInterruptHandler(rt, interrupt, &deadline);
-        JS_SetContextOpaque(ctx, &ml);
-        JSValue result = run(ctx, script, length, library, library_len,
-                             snapshot, snapshot_len, loader, mode);
-        if (JS_IsException(result)) {
-            // Return a short diagnostic to the rule author. Keep the same
-            // interrupt handler and heap limit while converting exceptions.
-            JSValue exception = JS_GetException(ctx);
-            size_t n = 0;
-            const char *reason = JS_ToCStringLen(ctx, &n, exception);
-            if (reason && n && capacity > 0) {
-                if (n > 320) n = 320;
-                if (n > capacity) n = capacity;
-                memcpy(out, reason, n);
-                written = -1 - (int) n;
+        // Charge the rule for CPU time on this thread so preemption on a busy
+        // machine cannot abort a fast edit. Keep a multi-second wall-clock
+        // ceiling only to stop a stalled or sleeping execution, and fall back
+        // to the strict wall limit if thread CPU time is unavailable.
+        uint64_t wall_start = 0, cpu_start = 0;
+        if (now_ns(CLOCK_MONOTONIC, &wall_start)) {
+            deadline.has_work = now_ns(CLOCK_THREAD_CPUTIME_ID, &cpu_start);
+            deadline.work = cpu_start + CPU_BUDGET_NS;
+            deadline.elapsed = wall_start + (deadline.has_work ? WALL_CEILING_NS : CPU_BUDGET_NS);
+            JS_SetInterruptHandler(rt, interrupt, &deadline);
+            JS_SetContextOpaque(ctx, &ml);
+            JSValue result = run(ctx, script, length, library, library_len,
+                                 snapshot, snapshot_len, loader, mode);
+            if (JS_IsException(result)) {
+                // Return a short diagnostic to the rule author. Keep the same
+                // interrupt handler and heap limit while converting exceptions.
+                JSValue exception = JS_GetException(ctx);
+                size_t n = 0;
+                const char *reason = JS_ToCStringLen(ctx, &n, exception);
+                if (reason && n && capacity > 0) {
+                    if (n > 320) n = 320;
+                    if (n > capacity) n = capacity;
+                    memcpy(out, reason, n);
+                    written = -1 - (int) n;
+                }
+                if (reason) JS_FreeCString(ctx, reason);
+                JS_FreeValue(ctx, exception);
+            } else if (JS_IsString(result)) {
+                size_t n = 0;
+                const char *bytes = JS_ToCStringLen(ctx, &n, result);
+                if (bytes && n < capacity) {
+                    memcpy(out, bytes, n);
+                    written = (int) n;
+                }
+                if (bytes) JS_FreeCString(ctx, bytes);
             }
-            if (reason) JS_FreeCString(ctx, reason);
-            JS_FreeValue(ctx, exception);
-        } else if (JS_IsString(result)) {
-            size_t n = 0;
-            const char *bytes = JS_ToCStringLen(ctx, &n, result);
-            if (bytes && n < capacity) {
-                memcpy(out, bytes, n);
-                written = (int) n;
-            }
-            if (bytes) JS_FreeCString(ctx, bytes);
+            JS_FreeValue(ctx, result);
+            JS_SetContextOpaque(ctx, NULL);
         }
-        JS_FreeValue(ctx, result);
-        JS_SetContextOpaque(ctx, NULL);
         JS_FreeContext(ctx);
     }
     JS_FreeRuntime(rt);

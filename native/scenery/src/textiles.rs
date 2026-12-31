@@ -3,7 +3,7 @@ pub(crate) fn carpet(m: &mut Model, f: Form, seed: u32, runner: bool) {
     let kind = if runner { "runner" } else { "rug" };
     let base = surface(
         kind,
-        [0x89263c, 0x265168, 0x8c393a, 0x55344e][seed as usize % 4],
+        [0x862f33, 0x265168, 0x8c393a, 0x55344e][seed as usize % 4],
         88,
         0,
     );

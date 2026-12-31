@@ -148,7 +148,7 @@ fn recall(uv:vec2f,size:vec2f)->vec4f {
     // both when still and during slow pans.
     let luma_diff=abs(kept.x-now.x)/max(.05,max(kept.x,now.x));
     let calm=1.-.62*luma_diff*(1.-reject)*(1.-saturate(speed*.08));
-    let spike=smoothstep(.50,.78,now.x)*smoothstep(.05,.24,now.x-kept.x)*(1.-reject);
+    let spike=smoothstep(.50,.78,max(now.x,kept.x))*smoothstep(.05,.24,abs(now.x-kept.x))*(1.-reject);
     let base_blend=mix(.022,.11,saturate(speed*.14))*calm*(1.-.55*spike);
     let blend=max(f.jitter.z,mix(base_blend,select(.36,.52,dynamic),reject));
     return vec4f(stretch(mix(kept,now.xyz,blend)),

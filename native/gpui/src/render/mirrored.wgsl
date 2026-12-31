@@ -11,10 +11,13 @@
 @group(0) @binding(8) var<storage,read> facets:array<vec2u>;
 @group(0) @binding(9) var<storage,read> bodies:array<vec4u>;
 @group(0) @binding(10) var canvas:texture_storage_2d<rgba16float,write>;
-@group(0) @binding(11) var past_mirror:texture_2d<f32>;
+// How far the surface is, and how far beyond it lies what it shows.
+@group(0) @binding(11) var trail:texture_storage_2d<r32uint,write>;
+@group(0) @binding(12) var past:texture_2d<f32>;
+@group(0) @binding(13) var past_trail:texture_2d<u32>;
 
-// 8-point orthogonal Latin hypercube averaging to zero over 8 frames; pure ALU
-// switch avoids function-local array spills during ray queries.
+// 8-point orthogonal Latin hypercube averaging to zero over 8 active traces;
+// pure ALU switch avoids function-local array spills during ray queries.
 fn mirror_strata(i:u32)->vec2f {
     switch i {
         case 0u: {return vec2f(.4375,.4375);}
@@ -28,9 +31,11 @@ fn mirror_strata(i:u32)->vec2f {
     }
 }
 fn mirror_sample(px:vec2f)->vec2f {
-    let frame=u32(f.jitter.w);
-    let phase=(frame+5u)&7u;
-    let cycle=(frame>>3u)&3u;
+    // Each pixel traces on alternating frames (checkerboard), so advance the
+    // stratum by frame >> 1 so every pixel walks all 8 strata cleanly.
+    let turn=u32(f.jitter.w)>>1u;
+    let phase=(turn+5u)&7u;
+    let cycle=(turn>>3u)&3u;
     let sub=(vec2f(f32(cycle&1u),f32(cycle>>1u))-.5)*.0625;
     let p=px+vec2f(235.,85.);
     let shift=vec2f(gradient_noise(p),gradient_noise(p.yx+vec2f(113.5,71.3)));
@@ -41,7 +46,7 @@ fn mirror_sample(px:vec2f)->vec2f {
 fn sample_vndf(v_local:vec3f,a:f32,u:vec2f)->vec3f {
     let vh=normalize(vec3f(a*v_local.x,a*v_local.y,v_local.z));
     let phi=6.2831853*u.y;
-    let z=(1.-u.x*.82)*(1.+vh.z)-vh.z;
+    let z=(1.-u.x*.86)*(1.+vh.z)-vh.z;
     let sin_t=sqrt(saturate(1.-z*z));
     let h=vec3f(sin_t*cos(phi),sin_t*sin(phi),z)+vh;
     return normalize(vec3f(a*h.x,a*h.y,max(.001,h.z)));
@@ -52,29 +57,74 @@ fn untone(x:vec3f)->vec3f {
     return c/(1.-max(c.r,max(c.g,c.b)));
 }
 
+struct Memory { colour:vec3f, reach:f32, speed:f32, known:bool }
+// What this point showed a frame ago. Things in a mirror stand still behind the
+// glass, so follow them there. The rougher or more curved the polish, the nearer
+// its picture. Subtracting current jitter keeps still reflections crisp.
+fn recall(p:vec3f,away:vec3f,ndc:vec2f,uv:vec2f,rough:f32,flatness:f32,seen:f32,extent:vec2f)->Memory {
+    let none=Memory(vec3f(0.),0.,0.,false);
+    let was=f.before*vec4f(p,1.);
+    if f.jitter.z>=1. || was.w<.05 {return none;}
+    let trip_surf=(ndc-f.jitter.xy-was.xy/was.w)*vec2f(.5,-.5);
+    let there=vec2i((uv-trip_surf)*extent);
+    if any(there<vec2i(0)) || any(there>=vec2i(extent)) {return none;}
+    let old=unpack2x16float(textureLoad(past_trail,there,0).r);
+    if abs(old.x-was.w)>.02*was.w+.01 {return none;}
+    let reach=select(seen,old.y,seen<0.);
+    let ghost=f.before*vec4f(p+away*reach*saturate(1.-2.5*rough)*flatness,1.);
+    if ghost.w<.05 {return none;}
+    let trip_ref=(ndc-f.jitter.xy-ghost.xy/ghost.w)*vec2f(.5,-.5);
+    let back=uv-trip_ref;
+    if any(back<vec2f(0.)) || any(back>vec2f(1.)) {return none;}
+    let ref_px=min(vec2i(back*extent),vec2i(extent)-1);
+    let same=unpack2x16float(textureLoad(past_trail,ref_px,0).r);
+    let speed=length(trip_ref*extent);
+    // Exact texel read when still avoids recursive bilinear blur across resting frames.
+    let one=select(
+        textureSampleLevel(past,tiles,back,0.),
+        textureLoad(past,ref_px,0),
+        speed<.05);
+    // Unpolished neighbours are black with no depth, so they thin both alike.
+    if one.a<.7*same.x || one.a>1.3*same.x || abs(same.x-was.w)>.12*was.w+.02 {return none;}
+    return Memory(one.rgb*(same.x/max(1e-4,one.a)),reach,speed,true);
+}
+
 @compute @workgroup_size(8,8) fn mirror(@builtin(global_invocation_id) id:vec3u) {
     let extent=textureDimensions(canvas);
     if any(id.xy>=extent) {return;}
-    // `roomGloss` leaves the polish behind 9, and people stay below 8.
-    let surface=textureLoad(stride,id.xy,0);
-    let rough=surface.x-9.;
-    if rough<=0. || rough>=.5 {textureStore(canvas,id.xy,vec4f(0.)); return;}
-    let size=vec2f(extent);
     let px=vec2i(id.xy);
-    let last=vec2i(extent)-1;
+    // `roomGloss` leaves the polish behind 9, and people stay below 8.
+    let surface=textureLoad(stride,px,0);
+    let rough=surface.x-9.;
+    if rough<=0. || rough>=.5 {
+        textureStore(canvas,px,vec4f(0.));
+        textureStore(trail,px,vec4u(0u));
+        return;
+    }
+    let size=vec2f(extent);
     let uv=(vec2f(id.xy)+.5)/size;
     let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
-    let d0=textureLoad(depth,id.xy,0);
+    let d0=textureLoad(depth,px,0);
     let h=f.inv*vec4f(ndc,d0,1.);
     let p=h.xyz/h.w;
-    let z_view=(f.vp*vec4f(p,1.)).w;
     let away=normalize(p-f.eye_time.xyz);
+    let here=(f.vp*vec4f(p,1.)).w;
+    // Every other pixel rests in turn, unless it has nothing to remember.
+    if ((id.x+id.y+u32(f.jitter.w))&1u)==1u {
+        let kept=recall(p,away,ndc,uv,rough,1.,-1.,size);
+        if kept.known {
+            textureStore(canvas,px,vec4f(kept.colour,here));
+            textureStore(trail,px,vec4u(pack2x16float(vec2f(here,kept.reach))));
+            return;
+        }
+    }
     var n=opened(surface.zw);
     if dot(n,away)>0. {n=-n;}
 
     // Widen the specular lobe by forward-difference normal variance so curved copper,
     // brass and rounded mouldings do not shimmer as sub-pixel jitter crosses curvature.
     var n_var=0.;
+    let last=vec2i(extent)-1;
     let lens=vec2f(f.inv[2].w,f.inv[3].w);
     let inv_z0=lens.x*d0+lens.y;
     for(var k=0;k<2;k++) {
@@ -106,57 +156,21 @@ fn untone(x:vec3f)->vec3f {
     if hit.distance>=0. {seen=hit.colour*(known(start+dir*hit.distance,hit.normal)+hit.glow);}
     let peak=max(seen.r,max(seen.g,seen.b));
     if peak>6. {seen*=6./peak;}
-
-    // Temporal accumulation with virtual-depth reprojection on flat mirrors and
-    // surface reprojection on curved/rougher gloss so reflections neither flicker nor lag.
-    if f.jitter.z<1. {
-        let hit_d=select(10.,min(hit.distance,10.),hit.distance>=0.);
-        let flat_mirror=(1.-smoothstep(.04,.24,rough_eff))*(1.-smoothstep(.01,.06,n_var));
-        let virt_share=flat_mirror*smoothstep(.15,1.2,hit_d);
-        let p_reproj=p+away*(hit_d*virt_share);
-        let was_surf=f.before*vec4f(p,1.);
-        let was_ref=f.before*vec4f(p_reproj,1.);
-        if was_surf.w>.05 && was_ref.w>.05 {
-            let trip=(ndc-f.jitter.xy-was_ref.xy/was_ref.w)*vec2f(.5,-.5);
-            let back=uv-trip;
-            if all(back>=vec2f(0.)) && all(back<=vec2f(1.)) {
-                let speed=length(trip*size);
-                var old_sum=vec3f(0.);
-                var w_sum=0.;
-                let z_slack=.025*was_surf.w+.03;
-                if speed<.05 {
-                    let sample_old=textureLoad(past_mirror,px,0);
-                    if sample_old.a>0. && abs(sample_old.a-was_surf.w)<=z_slack {
-                        old_sum=tone(sample_old.rgb);
-                        w_sum=1.;
-                    }
-                } else {
-                    let q=back*size-.5;
-                    let base=vec2i(floor(q));
-                    let frac=q-vec2f(base);
-                    for(var i=0;i<4;i++) {
-                        let o=vec2i(i&1,i>>1u);
-                        let s=base+o;
-                        if any(s<vec2i(0)) || any(s>last) {continue;}
-                        let sample_old=textureLoad(past_mirror,s,0);
-                        if sample_old.a<=0. || abs(sample_old.a-was_surf.w)>z_slack {continue;}
-                        let w=mix(1.-frac.x,frac.x,f32(o.x))*mix(1.-frac.y,frac.y,f32(o.y))+1e-4;
-                        old_sum+=tone(sample_old.rgb)*w;
-                        w_sum+=w;
-                    }
-                }
-                if w_sum>.02 {
-                    let old_t=old_sum/w_sum;
-                    let new_t=tone(seen);
-                    let diff=length(new_t-old_t);
-                    // Stay responsive in motion or when reflected light shifts rapidly.
-                    let base_a=mix(.07,.24,saturate(speed*.14));
-                    let reactive=smoothstep(.18,.65,diff)*saturate(speed*.45);
-                    let alpha=max(f.jitter.z,mix(base_a,.45,reactive));
-                    seen=untone(mix(old_t,new_t,alpha));
-                }
-            }
-        }
+    let reach=select(60.,hit.distance,hit.distance>=0.);
+    let flatness=1.-smoothstep(.01,.06,n_var);
+    let old=recall(p,away,ndc,uv,rough_eff,flatness,reach,size);
+    if old.known {
+        // Tone-compressed blend suppresses fireflies without darkening reflections
+        // and speeds up in motion so reflections neither flicker nor lag.
+        let old_t=tone(old.colour);
+        let new_t=tone(seen);
+        let diff=length(new_t-old_t);
+        let base_a=mix(.42,.12,smoothstep(.0,.16,rough_eff));
+        let move_a=mix(base_a,min(.5,base_a+.18),saturate(old.speed*.14));
+        let reactive=smoothstep(.20,.65,diff)*saturate(old.speed*.45);
+        let alpha=max(f.jitter.z,mix(move_a,.55,reactive));
+        seen=untone(mix(old_t,new_t,alpha));
     }
-    textureStore(canvas,id.xy,vec4f(seen,z_view));
+    textureStore(canvas,px,vec4f(seen,here));
+    textureStore(trail,px,vec4u(pack2x16float(vec2f(here,reach))));
 }

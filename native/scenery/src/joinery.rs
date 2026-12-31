@@ -196,8 +196,7 @@ pub(crate) fn leaf(m: &mut Model, seed: u32) {
         m.rod(INLAY, p + d * 0.057, b, 0.0014, 0.0024, 5);
         m.oval(INLAY, b, v(0.0032, 0.005, 0.0025), 6);
     }
-    m.block(GOLD, v(0., 1.819, 0.076), v(0.62, 0.138, 0.02), 0.008);
-    m.block(GLAZE, v(0., 1.819, 0.086), v(0.598, 0.119, 0.009), 0.003);
+    m.block(GOLD, v(0., 1.819, 0.074), v(0.262, 0.062, 0.018), 0.009);
     m.apply(v(0.488, 1.053, 0.072), Quat::IDENTITY, escutcheon);
     for y in [0.255, 1.22, 2.18] {
         m.turn(

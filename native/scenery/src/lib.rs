@@ -9,17 +9,20 @@ pub mod cutout;
 pub mod design;
 mod fixtures;
 mod flora;
+mod fountain;
 mod furniture;
 mod garden;
 mod household;
 pub mod ironwork;
 mod joinery;
+mod keepsakes;
 pub mod line;
 mod model;
 pub mod mount;
 pub mod piano;
 mod pottery;
 mod studio_props;
+mod tabletop;
 mod textiles;
 mod travel;
 mod vault;
@@ -29,6 +32,7 @@ pub use blood::{Form, KINDS, fall, form, wick};
 pub use cache::{Detail, Library};
 pub use flora::Flora;
 pub use furniture::{TableItem, TablePart, table_items};
+pub use household::PIERS;
 use model::{Model, V};
 
 #[derive(Clone, Debug, Default)]
@@ -111,11 +115,13 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
         "car" => coach::vehicle(&mut m, seed, f),
         "tank" => crawler::tank(&mut m, seed, f),
         "planter" => pottery::planter(&mut m, seed, f),
+        "tulle" => keepsakes::veil(&mut m, seed),
+        "envelope" => keepsakes::envelope(&mut m, seed),
         "railing" => ironwork::railing(&mut m),
         "lantern" => ironwork::lantern(&mut m),
         "pergola" => ironwork::pergola(&mut m),
         "waterfall" => water::cascade(&mut m, seed, f, gravity),
-        "fountain" => water::fountain(&mut m, seed, f, gravity),
+        "fountain" => fountain::fountain(&mut m, seed, f, gravity),
         "rug" | "runner" => textiles::carpet(&mut m, f, seed, kind == "runner"),
         "door" => {
             joinery::jamb(&mut m, f);
@@ -196,6 +202,15 @@ pub fn material_id(name: &str) -> u32 {
         "earth" => 47,
         "blade" => 48,
         "wrought" => 49,
+        "claret" => 50,
+        "tulle" => 51,
+        "paper" => 52,
+        "wet ground" => 53,
+        "cut glass" => 54,
+        "table linen" => 55,
+        "caustic" => 56,
+        "handwriting" => 57,
+        "car shadow" => 58,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,

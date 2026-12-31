@@ -22,9 +22,9 @@ const LONGEST=36.;
         for(var i=0;i<4;i++) {textureStore(kept,px,i,select(vec4f(0.),vec4f(0.,0.,60000.,1.),i==1));}
         return;
     }
-    // Clamp outliers against the 8 surrounding neighbours (excluding the centre
+    // Clamp fireflies against the 8 surrounding neighbours (excluding the centre
     // pixel itself, which would otherwise inflate its own ceiling) and reuse
-    // their spatial variance to seed young/disoccluded pixels.
+    // their spatial variance to seed young or disoccluded pixels.
     var sum_same=0.;
     var sq_same=0.;
     var n_same=0.;
@@ -33,13 +33,13 @@ const LONGEST=36.;
     for(var i=0;i<9;i++) {
         if i==4 {continue;}
         let s=clamp(px+vec2i(i%3,i/3)-1,vec2i(0),extent-1);
-        let y=textureLoad(raw,s,0,0).w;
-        sum_all+=y;
-        sq_all+=y*y;
+        let ly=textureLoad(raw,s,0,0).w;
+        sum_all+=ly;
+        sq_all+=ly*ly;
         let nf=textureLoad(raw,s,2,0);
         if nf.w>0. && dot(nf.xyz,face.xyz)>.5 {
-            sum_same+=y;
-            sq_same+=y*y;
+            sum_same+=ly;
+            sq_same+=ly*ly;
             n_same+=1.;
         }
     }
@@ -48,9 +48,10 @@ const LONGEST=36.;
     let n_mean=select(sum_all,sum_same,use_same)/denom;
     let spatial_var=max(0.,select(sq_all,sq_same,use_same)/denom-n_mean*n_mean);
     let n_std=sqrt(spatial_var);
-    let ceiling=max(n_mean+2.5*n_std,1.35*n_mean)+.002;
+    let ceiling=max(n_mean+3.2*n_std,1.5*n_mean)+.002;
     let scale=min(1.,ceiling/max(1e-6,shape.w));
     shape*=scale;
+    let y=shape.w;
     tint=vec4f(tint.xy*scale,tint.zw);
 
     let size=vec2f(textureDimensions(depth));
@@ -90,6 +91,7 @@ const LONGEST=36.;
             total+=w;
         }
     }
+    var fresh_n=1.;
     if total>.02 {
         old_shape/=total; old_tint/=total; old_spread/=total; age/=total;
         // Shorten history when lighting genuinely shifts (e.g. a moving shadow).
@@ -97,10 +99,22 @@ const LONGEST=36.;
         let lag_cap=mix(LONGEST,5.,smoothstep(1.2,3.2,shift));
         age=min(age,lag_cap);
     } else {
-        age=0.;
-        old_shape=shape;
-        old_tint=tint;
-        old_spread=vec4f(shape.w,shape.w*shape.w,spatial_var,0.);
+        // Nothing to remember here yet, so average fresh neighbours on this surface.
+        age=0.; total=0.; old_shape=vec4f(0.); old_tint=vec4f(0.);
+        old_spread=vec4f(n_mean,n_mean*n_mean+spatial_var,spatial_var,0.);
+        for(var i=0;i<25;i++) {
+            let s=clamp(px+vec2i(i%5,i/5)-2,vec2i(0),extent-1);
+            let there=textureLoad(raw,s,2,0);
+            let far=textureLoad(raw,s,1,0);
+            if there.w!=face.w || dot(there.xyz,face.xyz)<.8 || abs(far.z-tint.z)>.05*tint.z {continue;}
+            let one=textureLoad(raw,s,0,0);
+            let w=min(1.,ceiling/max(1e-6,one.w));
+            old_shape+=w*one; old_tint+=vec4f(w*far.xy,far.zw); total+=1.;
+        }
+        fresh_n=max(1.,total);
+        shape=old_shape/fresh_n;
+        tint=vec4f(old_tint.xy/fresh_n,tint.z,old_tint.w/fresh_n);
+        old_shape=shape; old_tint=tint;
     }
     let speed=length(trip*size);
     let max_age=select(mix(LONGEST,18.,saturate(speed*.08)),10.,person);
@@ -108,11 +122,12 @@ const LONGEST=36.;
     let k=1./next;
     shape=mix(old_shape,shape,k);
     let blended=mix(old_tint,tint,k);
-    let y=textureLoad(raw,px,0,0).w*scale;
     let spread=mix(old_spread.xy,vec2f(y,y*y),max(k,.08));
     let temp_var=max(0.,spread.y-spread.x*spread.x);
-    // Young and disoccluded samples have not measured temporal variance yet.
-    let out_var=mix(spatial_var,temp_var,smoothstep(1.,5.,next));
+    // Young and disoccluded samples have not measured temporal variance yet;
+    // scale by the fresh neighbour count so smooth_light clears residual seams.
+    let init_var=spatial_var/sqrt(fresh_n);
+    let out_var=mix(init_var,temp_var,smoothstep(1.,5.,next));
     textureStore(kept,px,0,shape);
     textureStore(kept,px,1,vec4f(blended.xy,tint.z,blended.w));
     textureStore(kept,px,2,vec4f(face.xyz,next));
