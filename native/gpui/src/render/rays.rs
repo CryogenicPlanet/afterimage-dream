@@ -809,42 +809,28 @@ impl Rays {
         let past = [sheet(), sheet()];
         let work = [sheet(), sheet()];
         let camera = frame.as_entire_binding();
-        let trace = pipeline::group(
-            d,
-            &self.layouts[0],
-            &[
-                camera.clone(),
-                TV(depth),
-                TV(stride),
-                TV(&fields[0]),
-                TV(&fields[1]),
-                S(linear),
-                self.still.as_binding(),
-                self.live.as_binding(),
-                self.facets.as_entire_binding(),
-                self.bodies.as_entire_binding(),
-                self.bulbs.as_entire_binding(),
-                self.cells.as_entire_binding(),
-                TV(&raw),
-            ],
-        );
-        let mirror = pipeline::group(
-            d,
-            &self.layouts[3],
-            &[
-                camera.clone(),
-                TV(depth),
-                TV(stride),
-                TV(&fields[0]),
-                TV(&fields[1]),
-                S(linear),
-                self.still.as_binding(),
-                self.live.as_binding(),
-                self.facets.as_entire_binding(),
-                self.bodies.as_entire_binding(),
-                TV(&mirrored),
-            ],
-        );
+        let common = [
+            camera.clone(),
+            TV(depth),
+            TV(stride),
+            TV(&fields[0]),
+            TV(&fields[1]),
+            S(linear),
+            self.still.as_binding(),
+            self.live.as_binding(),
+            self.facets.as_entire_binding(),
+            self.bodies.as_entire_binding(),
+        ];
+        let mut trace_entries = common.to_vec();
+        trace_entries.extend([
+            self.bulbs.as_entire_binding(),
+            self.cells.as_entire_binding(),
+            TV(&raw),
+        ]);
+        let trace = pipeline::group(d, &self.layouts[0], &trace_entries);
+        let mut mirror_entries = common.to_vec();
+        mirror_entries.push(TV(&mirrored));
+        let mirror = pipeline::group(d, &self.layouts[3], &mirror_entries);
         let gather = std::array::from_fn(|i| {
             pipeline::group(
                 d,

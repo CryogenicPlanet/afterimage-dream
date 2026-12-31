@@ -33,6 +33,7 @@ const LONGEST=30.;
     let ceiling=mean+3.*sqrt(max(0.,square-mean*mean))+1e-4;
     let scale=min(1.,ceiling/max(1e-6,shape.w));
     shape*=scale;
+    let y=shape.w;
     tint=vec4f(tint.xy*scale,tint.zw);
 
     let size=vec2f(textureDimensions(depth));
@@ -76,7 +77,6 @@ const LONGEST=30.;
     let k=1./next;
     shape=mix(old_shape,shape,k);
     let blended=mix(old_tint,tint,k);
-    let y=textureLoad(raw,px,0,0).w*scale;
     let spread=mix(old_spread.xy,vec2f(y,y*y),max(k,.12));
     textureStore(kept,px,0,shape);
     textureStore(kept,px,1,vec4f(blended.xy,tint.z,blended.w));
