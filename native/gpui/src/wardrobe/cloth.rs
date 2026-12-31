@@ -88,8 +88,7 @@ pub fn crease(v: &mut [SkinVertex], indices: &[u16], parts: &[Part], joints: &[V
 }
 
 /// Give clothes the thickness of folded cloth. The scans are single sheets, so
-/// lapels, cuffs and hems end like paper and a vent shows the inside of the
-/// coat. Turn every open edge under, and lay a second flap behind each vent.
+/// lapels, cuffs and hems end like paper. Turn every open edge under.
 pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
     let mut first = 0;
     for p in parts {
@@ -103,6 +102,9 @@ pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
             }
         };
         let edges = open_edges(v, &i[first..last]);
+        if p.kind == "suit" {
+            close_vents(v, &i[first..last], &edges);
+        }
         // Which way each corner of an edge faces out of the cloth.
         let mut out = BTreeMap::new();
         for e in &edges {
@@ -124,13 +126,10 @@ pub fn hem(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
                 (k, (v.len() - 1) as u16)
             })
             .collect();
-        let mut more: Vec<_> = edges
+        let more: Vec<_> = edges
             .iter()
             .flat_map(|e| [e.b, e.a, under[&e.a], e.b, under[&e.a], under[&e.b]])
             .collect();
-        if p.kind == "suit" {
-            vents(v, &edges, &mut more);
-        }
         p.indices += more.len();
         i.splice(last..last, more);
         first += p.indices;
@@ -170,8 +169,9 @@ fn open_edges(v: &[SkinVertex], indices: &[u16]) -> Vec<Edge> {
     edges
 }
 
-/// Under the edge on one side of a vent, run cloth to just past the other.
-fn vents(v: &mut Vec<SkinVertex>, edges: &[Edge], indices: &mut Vec<u16>) {
+/// A coat at rest hangs shut. Draw the two sides of each vent together until
+/// one laps over the other.
+fn close_vents(v: &mut [SkinVertex], indices: &[u16], edges: &[Edge]) {
     let at = |k: u16| Vec3::from(v[k as usize].pos);
     let upright = |e: &&Edge| {
         let (a, b) = (at(e.a), at(e.b));
@@ -181,37 +181,31 @@ fn vents(v: &mut Vec<SkinVertex>, edges: &[Edge], indices: &mut Vec<u16>) {
         .iter()
         .filter(upright)
         .partition(|e| at(e.b).y > at(e.a).y);
-    let far = |k: u16| {
-        let p = at(k);
-        let across = |e: &&&Edge| (at(e.a) - p) * vec3(1., 2.5, 1.);
-        let other = falling
-            .iter()
-            .min_by(|a, b| across(a).length().total_cmp(&across(b).length()))
-            .filter(|e| across(e).length() < 0.07)?;
-        let gap = (at(other.a) - p).with_y(0.);
-        let past = gap + gap.normalize_or_zero() * 0.018;
-        Some(p + past - Vec3::from(v[other.a as usize].normal) * 0.008)
-    };
-    let flaps: Vec<_> = rising
-        .iter()
-        .filter_map(|e| Some((e.a, e.b, far(e.a)?, far(e.b)?)))
-        .collect();
-    for (a, b, over, above) in flaps {
-        let mut lay = |own: u16, to: Option<Vec3>| {
-            let own = v[own as usize];
-            let under = Vec3::from(own.pos) - Vec3::from(own.normal) * 0.005;
-            v.push(SkinVertex {
-                pos: to.unwrap_or(under).into(),
-                ..own
-            });
-            (v.len() - 1) as u16
-        };
-        let [a, b, c, d] = [
-            lay(a, None),
-            lay(b, None),
-            lay(b, Some(above)),
-            lay(a, Some(over)),
-        ];
-        indices.extend([b, a, d, b, d, c]);
+    let mut shut = HashMap::new();
+    for (side, other, lift) in [(&rising, &falling, 0.0016), (&falling, &rising, -0.0030)] {
+        for k in side.iter().flat_map(|e| [e.a, e.b]) {
+            let p = at(k);
+            let across = |e: &&Edge| {
+                let (a, b) = (at(e.a), at(e.b));
+                let along = (p.y - a.y) / (b.y - a.y);
+                (a.lerp(b, along.clamp(0., 1.)) - p) * vec3(1., 2.5, 1.)
+            };
+            let near = other.iter().map(across);
+            let Some(gap) = near.min_by(|a, b| a.length().total_cmp(&b.length())) else {
+                continue;
+            };
+            if gap.length() < 0.07 {
+                let gap = gap.with_y(0.);
+                let open = smooth(0., 0.012, gap.length());
+                let lap = gap.normalize_or_zero() * 0.007 + Vec3::from(v[k as usize].normal) * lift;
+                shut.insert(v[k as usize].pos.map(f32::to_bits), gap * 0.5 + lap * open);
+            }
+        }
+    }
+    for k in indices.iter().copied().collect::<HashSet<_>>() {
+        let pos = &mut v[k as usize].pos;
+        if let Some(by) = shut.get(&pos.map(f32::to_bits)) {
+            *pos = (Vec3::from(*pos) + by).into();
+        }
     }
 }

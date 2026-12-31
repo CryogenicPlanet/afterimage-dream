@@ -565,7 +565,13 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
     var finish=cloth.params;
     if material==20. {finish=vec4f((m*vec4f(open.xyz,0.)).xyz,open.w);}
     else if material==23. || material==25. || material==29. {finish=tailored(open,actor);}
-    return Varying(f.vp*p,p.xyz,normalize((m*vec4f(facing,0.)).xyz),uv,vec4f(tone,cloth.tint.a),finish,pos,select(0.,f.fabric.x,actor==0u && ids.x==39u),fabric);
+    var worn=select(0.,f.fabric.x,actor==0u && ids.x==39u);
+    if material==25. || material==29. {
+        // How much of this cloth moves with an arm tells a sleeve from a coat.
+        let arms=(ids>=vec4u(6u) & ids<=vec4u(14u)) | (ids>=vec4u(16u) & ids<=vec4u(24u));
+        worn=dot(weight,select(vec4f(0.),vec4f(1.),arms));
+    }
+    return Varying(f.vp*p,p.xyz,normalize((m*vec4f(facing,0.)).xyz),uv,vec4f(tone,cloth.tint.a),finish,pos,worn,fabric);
 }
 
 fn perturb(n:vec3f,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f,sample_n:vec3f,strength:f32)->vec3f{

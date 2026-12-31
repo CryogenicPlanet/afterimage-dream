@@ -739,7 +739,6 @@ impl Wardrobe {
         } else {
             temper.brow + 0.0017 * vowel + 0.001 * smile
         };
-        rig.local[35] *= Quat::from_rotation_z(temper.slant);
         rig.offset[36] = vec3(0.0061, 0.017, -0.005) * smile;
         rig.offset[37] = vec3(-0.0061, 0.016, -0.005) * smile;
         rig.offset[38] = vec3(0., -0.012, -0.007) * vowel;
@@ -1022,7 +1021,8 @@ impl Wardrobe {
             let follow = (0.60 * look[0].y * (1. - shut)).max(-lid.min(shut) * (1. - shut));
             rig.offset[joint] += vec3(0., -0.0186, sign * 0.0075) * follow;
         }
-        rig.forward(33, 35);
+        rig.local[35] = Quat::from_rotation_z(temper.slant * (1. - m.collapse).max(0.));
+        rig.forward(33, 36);
         let palms = [18, 8].map(|wrist| {
             rig.world[wrist].transform_point3((rig.rest[wrist + 1] - rig.rest[wrist]) * 0.73)
         });
@@ -1064,8 +1064,9 @@ impl Wardrobe {
         }
         let mut chest = rig.world[3];
         let mut palms = palms;
-        if id >= 8 {
-            let own = stance::stature(id, crate::geometry::at(xz(m.pos, support), m.yaw));
+        if id >= 16 {
+            let feet = crate::geometry::at(xz(m.pos, support), m.yaw);
+            let own = stance::stature(id, m.collapse, feet);
             bones.iter_mut().for_each(|b| *b = own * *b);
             palms = palms.map(|p| own.transform_point3(p));
             chest = own * chest;

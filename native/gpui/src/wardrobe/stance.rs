@@ -37,11 +37,13 @@ fn weight(id: usize, time: f32) -> f32 {
     held(n + 1) + (held(n + 2) - held(n + 1)) * smooth(0., 1.5, t)
 }
 
-/// Guests from the ninth on share eight bodies. Make each of them somebody
-/// else by their height and build. `feet` is where they stand.
-pub(super) fn stature(id: usize, feet: Mat4) -> Mat4 {
-    let own = |k: usize| hash(id * 41 + k) - 0.5;
-    let tall = 1. + 0.12 * own(1);
+/// The last two dozen guests share eight bodies. Make each of them somebody
+/// else by their height and build. `feet` is where they stand. A fall is
+/// aimed at the body as it was made, so whoever goes down gives this up.
+pub(super) fn stature(id: usize, collapse: f32, feet: Mat4) -> Mat4 {
+    let up = 1. - smooth(0., 0.3, collapse);
+    let own = |k: usize| (hash(id * 41 + k) - 0.5) * up;
+    let tall = 1. + 0.09 * own(1);
     let wide = 1. + 0.10 * own(2) + 0.4 * (tall - 1.);
     let deep = wide + 0.07 * own(3);
     feet * Mat4::from_scale(vec3(wide, tall, deep)) * feet.inverse()
@@ -137,12 +139,17 @@ impl Rig<'_> {
         self.forward(27, 33);
         let feet = [27, 30].map(|upper| self.world[upper + 2]);
         let side = weight(id, time) * calm;
-        self.base *= Mat4::from_translation(vec3(0.045 * side, -0.009 * calm, 0.006 * side.abs()));
-        let roll = 0.082 * side;
+        self.base *= Mat4::from_translation(vec3(0.052 * side, -0.014 * calm, 0.006 * side.abs()));
+        let roll = 0.100 * side;
         let turn = |angle: f32, yaw: f32| Quat::from_rotation_z(angle) * Quat::from_rotation_y(yaw);
         self.local[1] = turn(roll, 0.05 * side) * self.local[1];
         for (joint, share) in [(2, 0.60), (3, 0.50), (4, 0.36), (25, -0.18), (26, -0.16)] {
             self.local[joint] = turn(-roll * share, -0.02 * side * share) * self.local[joint];
+        }
+        // Some slouch and some hold themselves up. The eyes stay level.
+        let slump = (0.15 * hash(id * 41 + 5) - 0.05) * calm;
+        for (joint, share) in [(2, 0.30), (3, 0.40), (4, 0.45), (25, 0.10), (26, -1.15)] {
+            self.local[joint] *= Quat::from_rotation_x(slump * share);
         }
         self.forward(0, 2);
         let pelvis = self.world[1];
@@ -150,9 +157,11 @@ impl Rig<'_> {
         for (k, upper) in [27, 30].into_iter().enumerate() {
             let sign = 1. - 2. * k as f32;
             let seed = |n: usize| hash(id * 23 + k * 5 + n);
-            // Everybody places their feet a little differently.
-            let out = Quat::from_rotation_y(sign * (0.04 + 0.16 * seed(1)));
-            let step = vec3(sign * 0.018 * seed(2), 0., 0.05 * (seed(3) - 0.5));
+            // Everybody places their feet differently, and most of them one
+            // ahead of the other.
+            let out = Quat::from_rotation_y(sign * (0.04 + 0.26 * seed(1)));
+            let ahead = 0.13 * (hash(id * 23 + 3) - 0.5) * sign;
+            let step = vec3(sign * 0.040 * seed(2), 0., ahead + 0.02 * (seed(3) - 0.5));
             let ankle = feet[k].w_axis.truncate() + self.base.transform_vector3(step);
             let foot = Quat::from_mat4(&self.base)
                 * out
