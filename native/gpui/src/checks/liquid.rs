@@ -35,8 +35,16 @@ fn water_rules_accept_guests_and_reject_everything_else() {
     assert!(g.liquid.is_none());
     for (rule, wish) in [
         ("waterFigure()", her()),
-        ("waterFigure('the groom')", Some(Wish::Figure { who: "Julian".into() })),
-        ("waterFigure(guest('Tess'))", Some(Wish::Figure { who: "Tess".into() })),
+        (
+            "waterFigure('the groom')",
+            Some(Wish::Figure {
+                who: "Julian".into(),
+            }),
+        ),
+        (
+            "waterFigure(guest('Tess'))",
+            Some(Wish::Figure { who: "Tess".into() }),
+        ),
         ("liftWater()", Some(Wish::Lifted)),
         ("releaseWater()", None),
     ] {
@@ -57,7 +65,10 @@ fn plain_words_shape_lift_and_drop_the_water() {
     let tick = g.liquid.as_ref().unwrap().tick;
     ask(&mut g, "make the water remember Mira");
     advance(&mut g, 0.5);
-    assert!(g.liquid.as_ref().unwrap().tick > tick, "asking twice began again");
+    assert!(
+        g.liquid.as_ref().unwrap().tick > tick,
+        "asking twice began again"
+    );
     ask(&mut g, "lift the water");
     assert_eq!(g.mood.water, Some(Wish::Lifted));
     ask(&mut g, "Let it fall!");
@@ -66,7 +77,12 @@ fn plain_words_shape_lift_and_drop_the_water() {
         .unwrap()
         .unwrap();
     advance(&mut g, 1.2);
-    assert_eq!(g.mood.water, Some(Wish::Figure { who: "Julian".into() }));
+    assert_eq!(
+        g.mood.water,
+        Some(Wish::Figure {
+            who: "Julian".into()
+        })
+    );
 }
 
 #[test]
@@ -112,16 +128,48 @@ fn undo_drops_the_figure_and_redo_calls_it_back() {
 }
 
 #[test]
-fn the_bride_walks_up_to_her_double() {
+fn the_bride_and_her_double_hold_hands_and_part() {
     let mut g = scene(SEED);
+    let crowd: Vec<_> = g.people.iter().map(|p| p.pos).collect();
     edit(&mut g, "waterFigure('Mira')");
     advance(&mut g, GATHERED + 1.5);
     let site = g.liquid.as_ref().unwrap().site;
-    let bride = &g.people[0];
-    let to = vec2(site.x, site.z) - bride.pos;
-    assert!((0.9..1.8).contains(&to.length()), "{} m away", to.length());
-    let off = (bearing(to) - bride.yaw).sin().abs();
+    let site = vec2(site.x, site.z);
+    let to = site - g.people[0].pos;
+    assert!((0.9..1.4).contains(&to.length()), "{} m away", to.length());
+    let off = (bearing(to) - g.people[0].yaw).sin().abs();
     assert!(off < 0.35, "she looks past it by {off}");
+    let near = |p: Vec2| p.distance(site) < 2.5;
+    let backed = (1..crowd.len())
+        .filter(|&i| {
+            near(crowd[i]) && g.people[i].pos.distance(site) > crowd[i].distance(site) + 0.2
+        })
+        .count();
+    assert!(backed > 0, "nobody made room for it");
+
+    // Which of the two has a hand out, and when.
+    let (mut first, mut second, mut held) = (None, None, 0);
+    for tick in 0..12 * 60 {
+        g.tick();
+        let l = g.liquid.as_ref().unwrap();
+        let (bride, double) = (&g.people[0], &l.beat(l.tick).unwrap().motion);
+        if bride.lean.abs() > 0.5 {
+            first.get_or_insert(tick);
+        }
+        if double.lean.abs() > 0.5 {
+            second.get_or_insert(tick);
+        }
+        if bride.lean.abs() > 0.99 && double.lean.abs() > 0.99 {
+            assert_eq!(bride.lean, -double.lean, "not the mirrored hand");
+            assert!(bride.clasp.distance(double.clasp) < 0.06);
+            assert!(heading(bride.yaw).dot(heading(double.yaw)) < -0.5);
+            held += 1;
+        }
+    }
+    let late = second.unwrap() - first.unwrap();
+    assert!((25..=35).contains(&late), "{late} ticks late");
+    assert!(held > 120, "they touched for {held} ticks");
+    assert_eq!(g.people[0].lean, 0., "she never took her hand back");
 }
 
 #[test]

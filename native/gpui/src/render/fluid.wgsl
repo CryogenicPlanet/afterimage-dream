@@ -231,11 +231,11 @@ fn ribbon(origin:vec4f,k:u32,to:vec3f,u:f32)->vec3f {
             let trail=select(0.,1.,form==FIGURE)*max((1.-smoothstep(.1,.75,t.rest.y)),select(0.,1.,t.depth<0.));
             a.v*=1.-.30*trail;
             a.pull*=1.-.35*trail;
-            // Fingers, elbows and chin let go of a drop now and then. It is
-            // caught again before it is lost.
+            // Fingers and hem let go of a drop now and then, the rest of her
+            // hardly ever. It is caught again before it is lost.
             let j=unpack4xU8(t.joints).x;
             let tips=(j>=8u && j<=14u) || (j>=18u && j<=24u);
-            let loose=select(.030,.16,tips)+.10*(1.-smoothstep(.05,.30,t.rest.y));
+            let loose=select(.004,.16,tips)+.10*(1.-smoothstep(.05,.30,t.rest.y));
             if form==FIGURE && late>1.6 && seed<loose {
                 let beat=fract(age/(2.1+2.4*seed3)+seed2);
                 if beat<.24 {a.pull=0.;a.hold=0.;}
@@ -480,6 +480,13 @@ fn cell(st:ptr<function,Stencil>,n:vec3i)->u32 {
     affine[i]=Affine(vec4f(bx*g,normal.x),vec4f(by*g,normal.y),vec4f(bz*g,normal.z));
     density[i]=rho/s.water.x;
 
+    // Threads that thin in the air break into beads. The grid cannot part drops
+    // that share a cell, so each one there goes its own way.
+    if s.form.x==LOOSE && p.y>2.*dx {
+        let lone=1.-smoothstep(.14,.42,rho/s.water.x);
+        let own=vec3f(hash(i*11u+1u),hash(i*11u+2u),hash(i*11u+3u))-.5;
+        v=mix(v,vel[i].xyz+own*9.*dt,lone*.8);
+    }
     // The outermost drops are drawn in, which rounds a body and mends its edge.
     v-=normal*smoothstep(.04,.30,length(normal))*s.look.y*dt;
 

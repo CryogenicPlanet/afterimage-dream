@@ -588,11 +588,7 @@ impl Fluid {
                     .sample(who, &beat.motion, beat.time, beat.show)
                     .bones
                     .map(|m| down * m);
-                self.palette[0] = if self.posed {
-                    self.palette[1]
-                } else {
-                    bones
-                };
+                self.palette[0] = if self.posed { self.palette[1] } else { bones };
                 self.palette[1] = bones;
                 self.posed = true;
                 q.write_buffer(&self.b.bones, 0, cast_slice(&self.palette));

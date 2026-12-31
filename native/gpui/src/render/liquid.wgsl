@@ -163,6 +163,10 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     let astray=distance(p.xyz,aims[i].at)/gap;
     // Deep in her body a drop can be neither seen nor missed.
     if firm && full>.62 && astray<1.6 {return;}
+    // Pressure pushes some of what fills her out through her skin. Once she is
+    // whole it would only crust over her face.
+    let clad=held && aims[i].at.y>.95 && look.clock.y>6.5;
+    if clad && astray<7. && astray>select(4.,1.6,firm) {return;}
     let alone=1.-smoothstep(.16,.42,full);
     let n=vec3f(a.x.w,a.y.w,a.z.w);
     let edge=length(n);
@@ -173,17 +177,20 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     let sheet=smoothstep(.10,.32,edge)*(1.-alone);
     // Once it lies still a drop belongs to the film that `ground` draws.
     let sunk=(1.-smoothstep(.6,2.2,p.y/gap))*(1.-smoothstep(.25,1.1,fast))*(1.-look.clock.z);
-    var r=gap*size*(1.-.85*sunk)*mix(1.30,.50+.42*fract(f32(i)*.618034),alone);
+    // Spray is mostly fine, with a few heavy drops in it.
+    let share=fract(f32(i)*.618034);
+    var r=gap*size*(1.-.85*sunk)*mix(1.30,.24+.80*share*share*share,alone);
     var axis=vec3f(0.,1.,0.); var stretch=1.;
     if alone>.5 {
         if fast>.05 {axis=v.xyz/fast;}
-        stretch=1.+min(2.2,fast*.0055/r)*alone;
+        stretch=1.+min(1.5,fast*.0042/r)*smoothstep(.5,1.,alone);
         r/=sqrt(sqrt(stretch));
     } else if edge>.001 {
         axis=n/edge;
         stretch=1.-.52*sheet;
         r*=1.+.34*sheet;
     }
+    if clad && firm {r*=.5;}
     let shear=length(a.x.xyz)+length(a.y.xyz)+length(a.z.xyz);
     let foam=saturate((shear-55.)/160.)*smoothstep(1.2,3.6,fast)*(1.-.6*alone);
     let at=atomicAdd(&tally.drops,1u);
@@ -233,8 +240,7 @@ struct Face { @location(0) z:f32, @location(1) n:vec4f, @builtin(frag_depth) dep
 @fragment fn dropFront(v:Drop)->Face {
     let h=meet(v);
     let d=normalize(v.world-f.eye_time.xyz);
-    // Behind her skin, where there is one. Pressure pushes some of what fills
-    // her out through it. A running bead stays in front.
+    // Behind her skin, where there is one. A running bead stays in front.
     let sunk=look.clock.z*look.origin.w*max(1.5*(1.-v.shape.x),6.*v.shape.w);
     let z=depth_of(f.eye_time.xyz+d*(h.near+sunk));
     // Only a loose drop keeps its own normal. The rest are smoothed together.
@@ -563,8 +569,10 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     through=mix(surroundings(out,clamp(log2(turn*150.),0.,5.)),through,met.sure);
     let mirror=mix(surroundings(r,clamp(log2(turned*150.),0.,5.)),
         textureSampleLevel(scene,smoothly,glance,clamp(log2(max(1.,wider)),0.,5.)).rgb,mirrored.sure);
-    let polish=lamplight(mirror)+strips(r,turned)*19.+flames(p,r,turned)*1100.;
-    through+=flames(q,out,turn)*30.;
+    // Right before the eye a glint is too far out of focus to be bright.
+    let focus=smoothstep(.12,1.3,z);
+    let polish=lamplight(mirror)+(strips(r,turned)*19.+flames(p,r,turned)*1100.)*focus;
+    through+=flames(q,out,turn)*30.*focus;
 
     let clear=exp(-CLEAR*depth);
     let wine=exp(-vec3f(1.5,30.,24.)*bulk.g);
