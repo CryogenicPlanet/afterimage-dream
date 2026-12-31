@@ -819,11 +819,23 @@ impl Hotel {
                     } else if !matches!(look, Room::Service(..)) {
                         let bulb = b + orient(0., 2.13, 0.087 * face);
                         self.room.asset("sconce", 1, at(b + Vec3::Y * 1.80, yaw));
-                        self.wash(
-                            bulb + orient(0., 0., 0.255 * face),
-                            1.45,
-                            orient(0., 0., face) * 0.42,
-                        );
+                        // Pull ballroom sconce lamps slightly clear of the damask so the
+                        // silk behind them does not clip white while warm light reaches
+                        // the dado rail, chairs, piano corner and marble floor below.
+                        if matches!(look, Room::Salon) && b.x.abs() < 10.5 && b.z < 9.2 {
+                            let p = bulb + orient(0., -0.06, 0.38 * face);
+                            self.lamp(p, WARM * 1.60, orient(0., -0.26, 0.38 * face), 6.8, 0.72);
+                            let halo = 0.47 * WARM.powf(1.7);
+                            let glow = bulb + orient(0., 0., 0.14 * face);
+                            self.bulbs.push(LightPoint::new(glow, halo * 0.72, 0.62));
+                            self.bulbs.push(LightPoint::new(glow, halo * 0.85, 0.18));
+                        } else {
+                            self.wash(
+                                bulb + orient(0., 0., 0.255 * face),
+                                1.45,
+                                orient(0., 0., face) * 0.42,
+                            );
+                        }
                     }
                 }
             }
@@ -1042,15 +1054,28 @@ impl Hotel {
                     return;
                 }
                 h.asset("table", j as u32, at(c, 0.));
-                h.room.shade(c + Vec3::Y * 0.014, 3.74, 3.74);
+                h.room.shade(c + Vec3::Y * 0.014, 2.35, 2.35);
                 h.lamps.push(crate::stage::Lamp {
-                    at: c + Vec3::Y * 1.63,
-                    intensity: vec3(1.85, 1.02, 0.55),
+                    at: c + Vec3::Y * 1.56,
+                    intensity: vec3(1.48, 0.82, 0.42),
                     axis: Vec3::ZERO,
-                    radius: 3.8,
-                    core: 0.75,
+                    radius: 4.5,
+                    core: 0.78,
                     flame: true,
                 });
+                // Candlelight bounced off the cream linen tablecloth skirt reaches
+                // the surrounding banquet chairs, guests' laps, dado and floor.
+                for i in 0..4 {
+                    let out = radial(i as f32 * FRAC_PI_2 + PI * 0.25);
+                    h.lamps.push(crate::stage::Lamp {
+                        at: c + out * 1.08 + Vec3::Y * 0.72,
+                        intensity: vec3(0.56, 0.36, 0.20),
+                        axis: (out * 0.75 - Vec3::Y * 0.66).normalize(),
+                        radius: 3.4,
+                        core: 0.85,
+                        flame: true,
+                    });
+                }
             });
             for i in 0..8 {
                 let a = i as f32 * TAU / 8.;
@@ -1224,9 +1249,9 @@ impl Hotel {
                 h.room.disc(vec3(0., 6.73, z), 0.025, 1.56, GOLD);
                 h.lamp(
                     vec3(0., bottom + 0.09, z),
-                    vec3(15.6, 9.6, 5.3),
+                    vec3(11.0, 6.8, 3.8),
                     -Vec3::Y,
-                    7.7,
+                    13.5,
                     1.34,
                 );
                 for i in 0..12 {
@@ -1811,7 +1836,17 @@ impl Hotel {
             "obelisk" => {
                 self.solid(p.x, p.z, 0.76, 3., 0.76);
                 self.room.asset("obelisk", 0, at(q, 0.));
-                self.light(q + Vec3::Y * 3.04, 1.32);
+                // Lift the lantern source into the glazed head and spill warm light onto
+                // the ballroom side so the shaft, arch jamb, dado and floor read clearly.
+                self.light(q + Vec3::Y * 3.16, 1.55);
+                let inward = if p.x.abs() > 1. { -p.x.signum() } else { 0. };
+                self.lamp(
+                    q + vec3(inward * 0.36, 2.86, 0.),
+                    WARM * 1.15,
+                    vec3(inward * 0.45, -0.89, 0.),
+                    5.8,
+                    0.62,
+                );
             }
             "throne" => {
                 self.asset("throne", 0, at(q, 0.));
@@ -1821,18 +1856,27 @@ impl Hotel {
             _ => {
                 assert!(self.asset(key, seed, at(q, 0.)), "Missing scenery: {key}");
                 if key == "piano" {
-                    self.room.shade(q + Vec3::Y * 0.021, 2.01, 2.56);
+                    self.room.shade(q + Vec3::Y * 0.021, 1.75, 2.15);
                     self.room.shade(
                         q + vec3(0., 0.021, dream_scenery::piano::BENCH_Z),
-                        1.22,
-                        0.85,
+                        1.05,
+                        0.72,
                     );
                     self.lamp(
                         q + vec3(0.21, 2.67, 1.31),
-                        vec3(1.85, 0.86, 0.41),
+                        vec3(1.85, 0.95, 0.46),
                         -Vec3::Y,
-                        3.94,
-                        0.68,
+                        5.4,
+                        0.76,
+                    );
+                    // Warm marble floor bounce beneath the piano lifts the legs,
+                    // lower case and open lid underside without blowing out the score.
+                    self.lamp(
+                        q + vec3(0.35, 0.38, 0.78),
+                        vec3(0.48, 0.33, 0.21),
+                        vec3(-0.25, 0.90, -0.35),
+                        4.2,
+                        0.90,
                     );
                 }
                 if key == "fountain" {
