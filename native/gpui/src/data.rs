@@ -1522,6 +1522,10 @@ impl Change {
             "Use ignite or extinguish"
         );
         ensure!(
+            w.water.as_ref().is_none_or(crate::liquid::Wish::known),
+            "Water can only remember a guest"
+        );
+        ensure!(
             w.props.len() <= 60
                 && w.removed.len() <= 60
                 && w.cuts.len() <= 24

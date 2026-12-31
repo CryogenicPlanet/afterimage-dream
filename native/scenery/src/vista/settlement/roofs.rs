@@ -1,9 +1,18 @@
 //! Roof assemblies share the parcel's eave datum. Each fitting remains an
 //! ordinary instance, including during a fold, a district edit or picking.
+use super::house::cover;
 use super::*;
 
 // Horizontal end cuts keep collision above the eave on steep sites.
-fn course(out: &mut Vec<Instance>, p: Vec3, span: Vec2, axis: Vec3, color: u32, seed: f32) {
+fn course(
+    out: &mut Vec<Instance>,
+    p: Vec3,
+    span: Vec2,
+    axis: Vec3,
+    color: u32,
+    seed: f32,
+    cover: f32,
+) {
     let i = out.len();
     place(
         out,
@@ -15,6 +24,7 @@ fn course(out: &mut Vec<Instance>, p: Vec3, span: Vec2, axis: Vec3, color: u32, 
         seed,
     );
     out[i].transform.y_axis = axis.extend(0.);
+    out[i].course[0] = cover;
 }
 
 pub(super) fn build(
@@ -24,11 +34,11 @@ pub(super) fn build(
     face: f32,
     floors: u8,
     n: u32,
-    [slate, trim]: [u32; 2],
+    [slate, trim, wall]: [u32; 3],
 ) {
     let r = |i: u32| noise(n.wrapping_add(i));
     let [w, d] = size.to_array();
-    let zinc = [0x7d8b97, 0x918687, 0x74818b][(r(30) * 2.999) as usize];
+    let zinc = [0x7f8a93, 0x8b8a8a, 0x76828a][(r(30) * 2.999) as usize];
     let close = vec2(eaves.x, eaves.z).length_squared() < 52. * 52.;
     let attic = r(31) < if floors == 1 { 0.32 } else { 0.77 };
     let rise = if attic { 1.89 + 0.38 * r(32) } else { 0. };
@@ -69,8 +79,8 @@ pub(super) fn build(
             eaves + Vec3::Y * (rise * 0.5),
             vec3(w + 0.205, rise - 0.042, depth - 0.38),
             0.,
-            slate,
-            r(38),
+            wall,
+            r(0),
         );
         let surround = [0xa8917b, 0x78797f, 0x757d7b, 0xb29f8a][(r(39) * 3.999) as usize];
         let count = if r(35) > 0.52 && w > 6.35 { 3 } else { 2 };
@@ -88,6 +98,11 @@ pub(super) fn build(
                 axis,
                 slate,
                 r(0),
+                if r(41) < 0.72 {
+                    cover::SLATE
+                } else {
+                    cover::ZINC
+                },
             );
             if !front && r(37) < 0.35 {
                 continue;
@@ -104,6 +119,7 @@ pub(super) fn build(
                         axis,
                         zinc,
                         r(0),
+                        0.,
                     );
                 }
             }
@@ -179,6 +195,15 @@ pub(super) fn build(
         slate,
         r(0),
     );
+    // Zinc over a mansard. Rendered houses keep their clay tiles.
+    let rendered = matches!((r(0) * 4.999) as u32, 1 | 3 | 4);
+    out.last_mut().unwrap().course[0] = if attic && r(42) < 0.85 {
+        cover::ZINC_HIP
+    } else if rendered && r(42) < 0.6 {
+        cover::TILE_HIP
+    } else {
+        1.
+    };
     place(
         out,
         Piece::Cornice,
@@ -196,7 +221,7 @@ pub(super) fn build(
             for sign in [-1., 1.] {
                 let axis = vec3(-sign * breadth * 0.228, pitch, -side * half_run);
                 let p = pivot + Vec3::X * (sign * breadth * 0.386);
-                course(out, p, vec2(0.046, 0.071), axis * 0.956, zinc, r(0));
+                course(out, p, vec2(0.046, 0.071), axis * 0.956, zinc, r(0), 0.);
             }
         }
         if (side == lit && r(56) > 0.14) || r(60) > 0.61 {
@@ -219,40 +244,62 @@ pub(super) fn build(
         }
     }
 
-    // Shared flues sit near party walls. Keep round chimney pots in the
-    // foreground and use the cheaper square section on distant rooftops.
-    let side = if r(13) < 0.5 { -1. } else { 1. };
-    let brick = [0xa96651, 0x976551, 0xc1987d][(r(47) * 2.999) as usize];
-    let stacks = if r(48) < 0.27 { 2 } else { 1 };
+    // Flues climb both party walls in long stacks, one pot to a hearth.
+    // Round pots stay in the foreground and distant roofs get square ones.
+    let first = if r(13) < 0.5 { -1. } else { 1. };
+    let brick = [0x9a6350, 0x8d6250, 0xb4977d][(r(47) * 2.999) as usize];
+    let stacks = 1 + (r(48) < 0.58) as u32;
     let pot = if close { Piece::Post } else { Piece::Cornice };
     for row in 0..stacks {
-        let x = side * (1. - row as f32 * 2.) * (w * 0.5 - 0.32 - 0.49 * r(74 + row));
-        let z = (r(49 + row) - 0.5) * d * 0.36;
-        let pots = if r(51 + row) > 0.52 { 3 } else { 2 };
-        let len = 0.288 * pots as f32 + 0.12;
-        let top = high + 0.14 + r(53 + row) * 0.49;
+        let x = first * (1. - row as f32 * 2.) * (w * 0.5 - 0.27 - 0.1 * r(74 + row));
+        let pots = 2 + (r(51 + row) * r(43 + row) * 6.) as u32;
+        let len = 0.31 * pots as f32 + 0.16;
+        let z = (r(49 + row) - 0.5) * (d * 0.62 - len).max(0.);
+        let top = high + 0.2 + r(53 + row) * 0.85;
         let shaft = top - rise + 0.18;
-        let mut add = |piece, y, dz, size, tint| {
-            place(out, piece, eaves + vec3(x, y, z + dz), size, 0., tint, r(0))
+        let mut add = |piece, y, dz, size, tint, cover| {
+            place(out, piece, eaves + vec3(x, y, z + dz), size, 0., tint, r(0));
+            out.last_mut().unwrap().course[0] = cover;
         };
+        let stack = vec3(0.47, shaft, len);
         add(
-            Piece::Stone,
+            Piece::Cornice,
             top - shaft * 0.5,
             0.,
-            vec3(0.47, shaft, len),
+            stack,
             brick,
+            cover::BRICK,
         );
-        add(Piece::Cornice, top, 0., vec3(0.574, 0.125, len + 0.1), trim);
+        for (y, over) in [(top - 0.2, 0.06), (top, 0.12)] {
+            let cap = vec3(0.47 + over, 0.09, len + over);
+            add(Piece::Cornice, y, 0., cap, trim, 0.);
+        }
         for j in 0..pots {
-            let offset = (j as f32 - (pots - 1) as f32 * 0.5) * 0.288;
-            let h = 0.32 + 0.21 * r(65 + row * 3 + j);
+            let offset = (j as f32 - (pots - 1) as f32 * 0.5) * 0.31;
+            let k = noise(n.wrapping_add(65 + row * 11 + j));
+            let h = 0.26 + 0.34 * k * k;
+            let size = vec3(0.15 + 0.05 * k, h, 0.15 + 0.05 * k);
+            let clay = [0x9c5437, 0xa8674a, 0x7d7266][(k * 2.999) as usize];
+            add(pot, top + 0.045 + h * 0.5, offset, size, clay, cover::STONE);
+        }
+        if close && row == 0 && r(44) < 0.4 {
+            // A wireless mast strapped to the stack.
+            let mast = 1.5 + 0.9 * r(45);
+            let iron = 0x4a4c52;
+            let y = top + mast * 0.5 - 0.4;
             add(
-                pot,
-                top + 0.051 + h * 0.5,
-                offset,
-                vec3(0.184, h, 0.184),
-                0x9c5437,
+                Piece::Iron,
+                y,
+                len * 0.5,
+                vec3(0.026, mast, 0.026),
+                iron,
+                0.,
             );
+            for (k, reach) in [0.86, 0.7, 0.62, 0.54].into_iter().enumerate() {
+                let rod = vec3(reach, 0.012, 0.012);
+                let y = top + mast - 0.45 - 0.11 * k as f32;
+                add(Piece::Iron, y, len * 0.5, rod, iron, 0.);
+            }
         }
     }
 }

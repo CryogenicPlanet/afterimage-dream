@@ -1,0 +1,2740 @@
+//! What a hotel leaves lying about. Each room is one asset in hotel
+//! coordinates, so a hundred small things cost a single draw. Only heavy
+//! pieces are solid.
+use crate::furniture::drink;
+use crate::model::*;
+
+const IRON: Finish = surface("steel", 0x3b3836, 47, 62);
+const COPPER: Finish = surface("aged bronze", 0xb9653c, 27, 82);
+const TIN: Finish = surface("steel", 0xb9bbb6, 41, 78);
+const OAK: Finish = surface("oak", 0x7d5636, 57, 0);
+const DARK_OAK: Finish = surface("oak", 0x3f2719, 46, 0);
+const CLOTH: Finish = surface("linen", 0xe6ddcb, 84, 0);
+const STRIPE: Finish = surface("linen", 0x56779a, 84, 0);
+const PAPER: Finish = surface("paper", 0xe9dfc6, 80, 0);
+const PRINT: Finish = surface("paper", 0x3a322c, 80, 0);
+const RUBBER: Finish = surface("tyre", 0x18181a, 86, 0);
+const SLATE: Finish = surface("paper", 0x202623, 77, 0);
+const CHINA: Finish = surface("porcelain", 0xf3ece0, 19, 2);
+const HIDE: Finish = surface("leather", 0x5b2f22, 45, 2);
+const PATENT: Finish = surface("leather", 0x17120f, 21, 4);
+const RED: Finish = surface("enamel", 0x9c2620, 34, 5);
+const CREAM: Finish = surface("enamel", 0xd8cfb4, 31, 3);
+const CORD: Finish = surface("linen", 0x7a6238, 79, 0);
+const WINE_GLASS: Finish = surface("porcelain", 0x17301f, 9, 6);
+const WOOL: Finish = surface("velvet", 0x27303f, 90, 0);
+const CAMEL: Finish = surface("velvet", 0xa8835a, 90, 0);
+const SATIN: Finish = surface("silk", 0xb58f9c, 37, 3);
+
+/// Build one of these by name. False when the kind belongs to another file.
+pub(crate) fn dress(m: &mut Model, kind: &str, seed: u32) -> bool {
+    match kind {
+        "picture" => picture(m, seed),
+        "soiree" => soiree(m),
+        "galley" => galley(m),
+        "motor court" => motor_court(m),
+        "landing" => landing(m),
+        "litter" => litter(m),
+        "obelisk" => obelisk(m),
+        "throne" => throne(m),
+        _ => return false,
+    }
+    true
+}
+
+/// A collider around a box in the current frame.
+fn solid(m: &mut Model, c: V, s: V) {
+    let [x, y, z] = [V::X, V::Y, V::Z].map(|a| (m.angle * a).abs());
+    m.solid(m.origin + m.angle * c, x * s.x + y * s.y + z * s.z);
+}
+fn yaw(a: f32) -> Quat {
+    Quat::from_rotation_y(a)
+}
+fn sheet(m: &mut Model, f: Finish, c: V, size: V, turn: f32) {
+    m.apply(c, yaw(turn), |m| m.block(f, V::ZERO, size, 0.0004));
+}
+/// A page with a few lines of writing and one lifted corner.
+fn page(m: &mut Model, c: V, w: f32, d: f32, turn: f32, lines: usize) {
+    m.apply(c, yaw(turn), |m| {
+        m.grid(PAPER, 5, 5, false, |u, t| {
+            let lift = (u + 1. - t - 1.35).max(0.);
+            v((u - 0.5) * w, 0.001 + 0.05 * lift * lift, (0.5 - t) * d)
+        });
+        for i in 0..lines {
+            let long = w * (0.74 - 0.19 * ((i * 7) % 3) as f32);
+            let z = d * (0.86 * (i as f32 + 0.5) / lines as f32 - 0.43);
+            m.block(
+                PRINT,
+                v((long - w * 0.74) * 0.5, 0.0024, z),
+                v(long, 0.0004, d * 0.012),
+                0.,
+            );
+        }
+    });
+}
+fn bottle(m: &mut Model, c: V, seed: u32) {
+    let label = [CREAM, RED, PAPER][seed as usize % 3];
+    m.turn(
+        WINE_GLASS,
+        c,
+        16,
+        &[
+            (0., 0.004),
+            (0.034, 0.),
+            (0.038, 0.006),
+            (0.038, 0.175),
+            (0.034, 0.198),
+            (0.017, 0.228),
+            (0.0145, 0.245),
+            (0.0145, 0.292),
+            (0.017, 0.294),
+            (0.017, 0.305),
+            (0., 0.305),
+        ],
+    );
+    m.turn(label, c, 16, &[(0.0387, 0.062), (0.0387, 0.138)]);
+    if seed.is_multiple_of(2) {
+        m.turn(
+            GOLD,
+            c,
+            14,
+            &[
+                (0.0155, 0.246),
+                (0.0178, 0.294),
+                (0.0178, 0.307),
+                (0., 0.309),
+            ],
+        );
+    }
+}
+/// Hang a pan by the hole in its handle.
+fn pan(m: &mut Model, hook: V, r: f32, deep: f32, turn: f32) {
+    m.apply(hook, yaw(turn), |m| {
+        m.arc(
+            IRON,
+            [
+                v(0., 0.05, 0.),
+                v(0.03, 0.06, 0.),
+                v(0.03, -0.02, 0.),
+                v(0., -0.015, 0.),
+            ],
+            0.004,
+            0.003,
+            7,
+        );
+        m.block(IRON, v(0., -0.11, 0.), v(0.024, 0.21, 0.007), 0.003);
+        m.apply(
+            v(0., -0.21 - r, 0.012),
+            Quat::from_rotation_x(HALF_PI),
+            |m| {
+                m.turn(
+                    COPPER,
+                    V::ZERO,
+                    26,
+                    &[
+                        (0., -deep),
+                        (r * 0.95, -deep),
+                        (r, -deep * 0.9),
+                        (r, 0.),
+                        (r + 0.004, 0.003),
+                        (r - 0.004, 0.003),
+                    ],
+                );
+                m.turn(
+                    TIN,
+                    V::ZERO,
+                    26,
+                    &[
+                        (r - 0.004, 0.003),
+                        (r - 0.005, -deep * 0.86),
+                        (0., -deep * 0.95),
+                    ],
+                );
+            },
+        );
+    });
+}
+fn stockpot(m: &mut Model, c: V, r: f32, h: f32, lid: bool) {
+    m.turn(
+        COPPER,
+        c,
+        28,
+        &[
+            (0., 0.),
+            (r * 0.97, 0.),
+            (r, 0.012),
+            (r, h),
+            (r + 0.006, h + 0.004),
+            (r - 0.005, h + 0.004),
+            (r - 0.006, h * 0.6),
+            (0., h * 0.6),
+        ],
+    );
+    for s in [-1., 1.] {
+        let a = c + v(s * r, h * 0.76, 0.);
+        m.arc(
+            BRONZE,
+            [
+                a - V::Z * 0.045,
+                a + v(s * 0.05, 0.01, -0.045),
+                a + v(s * 0.05, 0.01, 0.045),
+                a + V::Z * 0.045,
+            ],
+            0.007,
+            0.007,
+            9,
+        );
+    }
+    if lid {
+        m.apply(
+            c + v(0.02, h + 0.012, 0.),
+            Quat::from_rotation_z(0.07),
+            |m| {
+                m.turn(
+                    COPPER,
+                    V::ZERO,
+                    26,
+                    &[(r + 0.004, 0.), (r, 0.008), (r * 0.5, 0.022), (0., 0.026)],
+                );
+                m.arc(
+                    BRONZE,
+                    [
+                        v(-0.05, 0.02, 0.),
+                        v(-0.04, 0.07, 0.),
+                        v(0.04, 0.07, 0.),
+                        v(0.05, 0.02, 0.),
+                    ],
+                    0.006,
+                    0.006,
+                    8,
+                );
+            },
+        );
+    }
+}
+/// Folded cloths, never squarely stacked.
+fn linens(m: &mut Model, c: V, w: f32, d: f32, count: usize, seed: u32) {
+    let mut rng = Random::new(seed);
+    for i in 0..count {
+        let f = if i % 4 == 2 { STRIPE } else { CLOTH };
+        let at = c + v(rng.span(-0.008, 0.008), 0.014 + i as f32 * 0.024, 0.);
+        m.apply(at, yaw(rng.span(-0.07, 0.07)), |m| {
+            m.block(f, V::ZERO, v(w, 0.023, d), 0.010)
+        });
+    }
+}
+/// A coat on a hanger. The cloth falls from the shoulders in deep folds.
+fn coat(m: &mut Model, f: Finish, hook: V, turn: f32, long: f32) {
+    m.apply(hook, yaw(turn), |m| {
+        m.arc(
+            IRON,
+            [
+                V::ZERO,
+                v(0.03, 0.02, 0.),
+                v(0.03, -0.06, 0.),
+                v(0., -0.07, 0.),
+            ],
+            0.003,
+            0.003,
+            8,
+        );
+        m.grid(f, 40, 16, true, |u, t| {
+            let (s, c) = (u * TAU).sin_cos();
+            let drop = t.powf(1.25);
+            let fold = 1.
+                + 0.10 * drop * (7. * u * TAU + 3. * t).sin()
+                + 0.05 * (13. * u * TAU).cos() * drop;
+            let shoulder = (t / 0.10).min(1.).sqrt();
+            v(
+                s * (0.045 + 0.185 * shoulder + 0.03 * drop) * fold,
+                -0.075 - 0.10 * (1. - (1. - s * s).max(0.).sqrt()) * shoulder - long * drop,
+                c * (0.035 + 0.045 * shoulder + 0.045 * drop) * fold,
+            )
+        });
+        for s in [-1., 1.] {
+            m.tube(f, 11, 12, |t| {
+                let bend = v(0.035 * s * (t * PI).sin(), 0., 0.05 * t);
+                (
+                    v(0.205 * s, -0.16 - 0.56 * t, 0.) + bend,
+                    0.062 - 0.012 * t + 0.004 * (t * 21.).sin(),
+                )
+            });
+        }
+        m.block(BRONZE, v(0.02, -0.34, 0.115), v(0.014, 0.014, 0.006), 0.003);
+    });
+}
+fn shoe(m: &mut Model, f: Finish, c: V, turn: f32, heel: f32) {
+    m.apply(c, yaw(turn), |m| {
+        // Sole and upper follow one last. A dress shoe opens at the ankle.
+        let lift = |t: f32| heel * (1. - (t / 0.62).min(1.)).powf(1.4);
+        let wide =
+            |t: f32| 0.032 + 0.013 * (t * PI * 1.15 - 0.55).sin() - 0.02 * (t - 0.86).max(0.) * 5.;
+        m.grid(f, 14, 14, false, |u, t| {
+            let a = (u - 0.5) * PI;
+            let tall = 0.062 - 0.040 * (t / 0.45).min(1.);
+            let open = if t < 0.42 { 0.45 } else { 1. };
+            v(
+                a.sin() * wide(t),
+                lift(t) + 0.004 + tall * (a.cos() * open).max(0.).powf(0.6),
+                -0.13 + 0.26 * t,
+            )
+        });
+        m.grid(PATENT, 6, 14, false, |u, t| {
+            v(
+                (0.5 - u) * 2.06 * wide(t),
+                lift(t) + 0.002,
+                -0.13 + 0.262 * t,
+            )
+        });
+        m.rod(
+            PATENT,
+            v(0., 0., -0.108),
+            v(0., heel + 0.004, -0.112),
+            if heel > 0.04 { 0.006 } else { 0.028 },
+            0.026,
+            10,
+        );
+    });
+}
+fn tag(m: &mut Model, a: V, turn: f32) {
+    m.apply(a, yaw(turn), |m| {
+        m.rod(CORD, V::ZERO, v(0.01, -0.045, 0.004), 0.0012, 0.0012, 5);
+        m.block(
+            PAPER,
+            v(0.012, -0.085, 0.005),
+            v(0.045, 0.08, 0.0012),
+            0.0004,
+        );
+        m.ring(BRONZE, v(0.011, -0.05, 0.005), 0.003, 0.001, 8);
+    });
+}
+
+/// Food in one colour. Wax lets a little light through, as pastry does.
+const fn food(c: u32, rough: u8) -> Finish {
+    surface("wax", c, rough, 0)
+}
+fn salver(m: &mut Model, w: f32, d: f32) {
+    m.grid(STEEL, 40, 8, true, |u, t| {
+        const RIM: [(f32, f32); 9] = [
+            (0., 0.010),
+            (0.70, 0.010),
+            (0.78, 0.013),
+            (0.93, 0.026),
+            (0.975, 0.028),
+            (1., 0.024),
+            (0.97, 0.019),
+            (0.72, 0.),
+            (0.0, 0.),
+        ];
+        let (r, y) = RIM[8 - (t * 8.).round() as usize];
+        let edge = 1. + 0.018 * (u * TAU * 10.).cos() * r.powi(6);
+        radial(u * TAU) * v(w * 0.5 * r * edge, 0., d * 0.5 * r * edge) + V::Y * y
+    });
+}
+/// One dish of a cold supper, already picked at. The base is on the slab.
+fn dish(m: &mut Model, kind: usize, rng: &mut Random) {
+    let herb = food(0x4d6a2c, 71);
+    let crumb = food(0xc48a4a, 74);
+    match kind {
+        // Under a silver cover.
+        0 => {
+            salver(m, 0.56, 0.42);
+            m.apply(V::Y * 0.022, Quat::IDENTITY, |m| {
+                let dome: [(f32, f32); 9] = [
+                    (0.99, 0.),
+                    (1., 0.012),
+                    (0.96, 0.018),
+                    (0.95, 0.06),
+                    (0.90, 0.115),
+                    (0.74, 0.172),
+                    (0.45, 0.205),
+                    (0.14, 0.215),
+                    (0., 0.216),
+                ];
+                m.grid(STEEL, 40, 8, true, |u, t| {
+                    let (r, y) = dome[(t * 8.).round() as usize];
+                    let flute = 1. + 0.010 * (u * TAU * 20.).cos() * (t * PI).sin();
+                    radial(u * TAU) * v(0.225 * r, 0., 0.165 * r) * flute + V::Y * y
+                });
+                m.arc(
+                    STEEL,
+                    [
+                        v(-0.045, 0.21, 0.),
+                        v(-0.055, 0.275, 0.),
+                        v(0.055, 0.275, 0.),
+                        v(0.045, 0.21, 0.),
+                    ],
+                    0.009,
+                    0.009,
+                    14,
+                );
+            });
+        }
+        // A ham with the first slices off.
+        1 => {
+            salver(m, 0.60, 0.40);
+            m.grid(food(0x9a4a22, 38), 32, 18, true, |u, t| {
+                let a = PI * (t - 0.5);
+                let score = 0.004 * ((u * 38.).sin() * (t * 25. + u * 12.).sin()).abs();
+                let p = (radial(u * TAU) * a.cos() + V::Y * a.sin()) * (1. - score * 6.);
+                let taper = 1. - 0.42 * p.x.max(0.);
+                let cut = (p.x * 0.17).max(-0.115);
+                v(cut - 0.03, 0.098 + p.y * 0.082 * taper, p.z * 0.105 * taper)
+            });
+            m.apply(v(-0.146, 0.098, 0.), Quat::from_rotation_z(HALF_PI), |m| {
+                m.disc(food(0xc97565, 52), V::ZERO, 0.056, 0.003, 22);
+                m.disc(IVORY, V::Y * 0.002, 0.012, 0.003, 12);
+            });
+            m.rod(
+                IVORY,
+                v(0.12, 0.10, 0.),
+                v(0.25, 0.115, 0.),
+                0.016,
+                0.013,
+                10,
+            );
+            for i in 0..4 {
+                let c = v(
+                    -0.19 - 0.012 * i as f32,
+                    0.03 + 0.006 * i as f32,
+                    0.02 * i as f32,
+                );
+                m.apply(c, Quat::from_rotation_z(0.35 + 0.1 * i as f32), |m| {
+                    m.disc(food(0xcf7f6c, 50), V::ZERO, 0.055, 0.004, 18)
+                });
+            }
+            for i in 0..16 {
+                let a = i as f32 * 2.4;
+                let p = radial(a) * v(0.20, 0., 0.145) + V::Y * 0.032;
+                let f = if i % 3 == 0 { herb } else { food(0xd0983f, 52) };
+                m.oval(f, p, v(0.022, 0.016, 0.019) * rng.span(0.7, 1.15), 9);
+            }
+        }
+        // Three tiers of small cakes, the best ones gone.
+        2 => {
+            m.rod(GOLD, V::ZERO, V::Y * 0.52, 0.006, 0.006, 10);
+            m.ring(GOLD, V::Y * 0.545, 0.024, 0.004, 18);
+            for (i, (r, y)) in [(0.175, 0.035), (0.135, 0.20), (0.095, 0.35)]
+                .into_iter()
+                .enumerate()
+            {
+                m.turn(
+                    CHINA,
+                    V::Y * y,
+                    34,
+                    &[
+                        (0., -0.004),
+                        (r * 0.6, -0.004),
+                        (r, 0.012),
+                        (r + 0.004, 0.015),
+                        (r * 0.98, 0.015),
+                        (r * 0.62, 0.002),
+                        (0., 0.002),
+                    ],
+                );
+                let count = 13 - 3 * i;
+                for k in 0..count {
+                    if rng.unit() < 0.27 {
+                        continue;
+                    }
+                    let c = radial(k as f32 * TAU / count as f32) * r * 0.76 + V::Y * (y + 0.004);
+                    let f = [
+                        food(0xd9a0a4, 58),
+                        food(0xa9bd84, 58),
+                        food(0x5a3220, 44),
+                        food(0xe2c27c, 58),
+                    ][(k + i) % 4];
+                    m.disc(f, c + V::Y * 0.007, 0.019, 0.011, 14);
+                    m.disc(IVORY, c + V::Y * 0.0145, 0.017, 0.005, 12);
+                    m.disc(f, c + V::Y * 0.022, 0.019, 0.011, 14);
+                }
+            }
+        }
+        // A salmon in aspic under lemon.
+        3 => {
+            salver(m, 0.72, 0.30);
+            let body = |t: f32| 0.052 * (t * PI).sin().max(0.).powf(0.55) * (1. - 0.45 * t);
+            m.grid(food(0xc98a78, 26), 18, 30, true, |u, t| {
+                let (s, c) = (u * TAU).sin_cos();
+                let r = body(t) + 0.004;
+                let bend = 0.018 * (t * 5.).sin();
+                v(-0.27 + 0.50 * t, 0.022 + (r + r * c) * 0.72, bend + s * r)
+            });
+            m.grid(food(0x6f7477, 30), 6, 1, false, |u, t| {
+                v(0.21 + 0.075 * t, 0.045, (u - 0.5) * (0.03 + 0.12 * t))
+            });
+            for i in 0..9 {
+                let t = 0.16 + i as f32 * 0.085;
+                let c = v(
+                    -0.27 + 0.5 * t,
+                    0.026 + 1.45 * body(t),
+                    0.018 * (t * 5.).sin(),
+                );
+                m.apply(c, Quat::from_rotation_z(-0.32), |m| {
+                    m.disc(food(0xe3c043, 40), V::ZERO, 0.022, 0.003, 14);
+                });
+            }
+            for i in 0..22 {
+                let a = i as f32 * 2.4;
+                let p = radial(a) * v(0.29, 0., 0.112) + V::Y * 0.03;
+                m.oval(herb, p, v(0.020, 0.008, 0.012) * rng.span(0.6, 1.3), 7);
+            }
+        }
+        // Cheeses with a wedge taken.
+        4 => {
+            m.block(OAK, V::Y * 0.013, v(0.50, 0.026, 0.32), 0.008);
+            for (x, z, r, h, f) in [
+                (-0.13, 0.02, 0.085, 0.055, food(0xe8dcc0, 77)),
+                (0.05, -0.06, 0.055, 0.045, food(0xd5a045, 55)),
+                (0.16, 0.05, 0.045, 0.035, food(0xe6e0cf, 70)),
+            ] {
+                let slice = 0.82;
+                m.grid(f, 26, 4, false, |u, t| {
+                    let (r, y) = [(0., 0.), (r, 0.), (r * 1.01, h * 0.5), (r, h), (0., h)]
+                        [(t * 4.).round() as usize];
+                    v(x, 0.026 + y, z) + radial(u * TAU * slice) * r
+                });
+                for a in [0., TAU * slice] {
+                    let s = if a == 0. { -1. } else { 1. };
+                    m.grid(food(0xecd9a0, 60), 1, 1, false, |u, t| {
+                        let k = if s < 0. { u } else { 1. - u };
+                        v(x, 0.026 + h * t, z) + radial(a) * r * k
+                    });
+                }
+            }
+            for i in 0..26 {
+                let p = v(0.03, 0.036, 0.095)
+                    + radial(i as f32 * 2.4) * 0.011 * (i as f32).sqrt()
+                    + V::Y * rng.span(0., 0.02);
+                m.oval(food(0x3b1a33, 34), p, V::splat(0.0095), 8);
+            }
+        }
+        // Rows of canapes. People take from the near side.
+        5 => {
+            m.block(STEEL, V::Y * 0.006, v(0.62, 0.012, 0.36), 0.005);
+            for i in 0..32 {
+                let (x, z) = ((i % 8) as f32, (i / 8) as f32);
+                if rng.unit() < 0.12 + 0.17 * z {
+                    m.oval(
+                        crumb,
+                        v(0.075 * (x - 3.5), 0.013, 0.08 * (z - 1.5)),
+                        V::splat(0.004),
+                        5,
+                    );
+                    continue;
+                }
+                let jog = v(rng.span(-0.007, 0.007), 0., rng.span(-0.007, 0.007));
+                m.apply(
+                    v(0.075 * (x - 3.5), 0.012, 0.08 * (z - 1.5)) + jog,
+                    yaw(rng.span(-0.4, 0.4)),
+                    |m| {
+                        m.block(crumb, V::Y * 0.008, v(0.042, 0.016, 0.042), 0.004);
+                        let top =
+                            [food(0xd86a42, 42), food(0xeee3c4, 60), food(0x1d1a1c, 28)][i % 3];
+                        m.oval(top, V::Y * 0.020, v(0.017, 0.008, 0.016), 9);
+                        m.oval(herb, v(0.006, 0.028, 0.), v(0.008, 0.003, 0.005), 6);
+                    },
+                );
+            }
+        }
+        // A tower of choux that has lost its corner.
+        6 => {
+            m.turn(
+                CHINA,
+                V::ZERO,
+                32,
+                &[
+                    (0.07, 0.),
+                    (0.03, 0.05),
+                    (0.05, 0.065),
+                    (0.17, 0.072),
+                    (0.17, 0.08),
+                    (0., 0.08),
+                ],
+            );
+            for i in 0..74 {
+                let h = i as f32 / 74.;
+                let a = i as f32 * 2.4;
+                if h > 0.55 && (a % TAU) < 1.5 {
+                    continue;
+                }
+                let r = 0.125 * (1. - h) + 0.012;
+                m.oval(
+                    food(0xc58a3e, 41),
+                    radial(a) * r + V::Y * (0.10 + 0.36 * h),
+                    v(0.024, 0.021, 0.024),
+                    9,
+                );
+            }
+            m.tube(food(0xe2ab55, 22), 5, 90, |t| {
+                (
+                    radial(t * 43.) * (0.150 * (1. - t) + 0.026) + V::Y * (0.10 + 0.38 * t),
+                    0.0011,
+                )
+            });
+        }
+        // Oysters on ice.
+        _ => {
+            m.turn(
+                STEEL,
+                V::ZERO,
+                36,
+                &[
+                    (0.09, 0.),
+                    (0.05, 0.05),
+                    (0.06, 0.07),
+                    (0.23, 0.10),
+                    (0.235, 0.105),
+                    (0.21, 0.10),
+                    (0., 0.09),
+                ],
+            );
+            for i in 0..60 {
+                let p = radial(i as f32 * 2.4) * 0.026 * (i as f32).sqrt() + V::Y * 0.104;
+                m.apply(p, yaw(i as f32 * 1.7), |m| {
+                    m.block(GLASS, V::ZERO, V::splat(rng.span(0.014, 0.028)), 0.004)
+                });
+            }
+            for i in 0..11 {
+                let a = i as f32 * TAU / 11.;
+                m.apply(radial(a) * 0.145 + V::Y * 0.122, yaw(a), |m| {
+                    m.grid(food(0x8d8677, 66), 14, 4, true, |u, t| {
+                        let edge = 1. + 0.09 * (u * TAU * 5.).sin();
+                        radial(u * TAU) * v(0.030, 0., 0.042) * t * edge + V::Y * 0.015 * t * t
+                    });
+                    if i % 4 != 1 {
+                        m.oval(food(0xcfc8b4, 14), V::Y * 0.007, v(0.018, 0.006, 0.026), 10);
+                    }
+                });
+            }
+            m.oval(
+                food(0xe3c043, 40),
+                v(0., 0.135, 0.),
+                v(0.03, 0.024, 0.024),
+                12,
+            );
+        }
+    }
+}
+
+/// Mitred frame around an opening, in the XY plane and proud along Z.
+fn surround(m: &mut Model, f: Finish, w: f32, h: f32, wide: f32, deep: f32) {
+    const RIM: [(f32, f32); 13] = [
+        (0., 0.08),
+        (0., 0.34),
+        (0.07, 0.40),
+        (0.14, 0.32),
+        (0.22, 0.26),
+        (0.42, 0.34),
+        (0.58, 0.58),
+        (0.68, 0.88),
+        (0.77, 1.),
+        (0.86, 0.94),
+        (0.92, 0.72),
+        (1., 0.66),
+        (1., 0.),
+    ];
+    for k in 0..4 {
+        let (along, across) = if k % 2 == 0 { (w, h) } else { (h, w) };
+        let turn = Quat::from_rotation_z(k as f32 * HALF_PI);
+        m.apply(V::ZERO, turn, |m| {
+            m.grid(f, 1, RIM.len() - 1, false, |u, t| {
+                let (o, z) = RIM[(t * (RIM.len() - 1) as f32).round() as usize];
+                let half = along * 0.5 + o * wide;
+                v((2. * u - 1.) * half, across * 0.5 + o * wide, z * deep)
+            });
+        });
+    }
+}
+/// A canvas picks its subject by the whole part of u.
+fn canvas(m: &mut Model, subject: u32, c: V, w: f32, h: f32) {
+    let paint = surface("oil painting", 0xffffff, 41, 0);
+    m.mapped(paint, 1, 1, false, |u, t| {
+        (
+            c + v((u - 0.5) * w, (t - 0.5) * h, 0.),
+            [subject as f32 + 0.002 + 0.996 * u, t],
+        )
+    });
+}
+/// One thing to hang in a wall panel. The origin is on the silk.
+fn picture(m: &mut Model, seed: u32) {
+    let hang = |m: &mut Model, y: f32, w: f32, h: f32, tilt: f32, build: &dyn Fn(&mut Model)| {
+        let nail = v(0., y + h * 0.5 + 0.20, 0.012);
+        m.oval(BRONZE, nail, V::splat(0.009), 9);
+        for s in [-1., 1.] {
+            let eye = v(s * w * 0.36, y + h * 0.5 + 0.02, 0.012);
+            m.rod(CORD, nail, eye, 0.0017, 0.0017, 5);
+        }
+        let turn = Quat::from_rotation_z(tilt) * Quat::from_rotation_x(0.022);
+        m.apply(v(0., y, 0.010), turn, |m| build(m));
+    };
+    match seed % 8 {
+        // Lake, sailing ship and fruit in heavy gilt.
+        k @ (0 | 5 | 7) => {
+            let (w, h) = [(0.84, 0.56), (0.76, 0.50), (0.52, 0.62)][(k as usize) / 3];
+            hang(
+                m,
+                2.24,
+                w,
+                h,
+                [0.012, -0.017, 0.008][k as usize / 3],
+                &|m| {
+                    canvas(m, k, V::Z * 0.006, w, h);
+                    surround(m, GOLD, w, h, 0.095, 0.052);
+                    for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+                        let c = v(x * (w * 0.5 + 0.05), y * (h * 0.5 + 0.05), 0.045);
+                        for i in 0..5 {
+                            let a = (i as f32 - 2.) * 0.44 + (-y).atan2(-x);
+                            let d = v(a.cos(), a.sin(), 0.);
+                            m.oval(GOLD, c + d * 0.030, v(0.013, 0.013, 0.012), 7);
+                        }
+                        m.oval(GOLD, c, v(0.017, 0.017, 0.016), 9);
+                    }
+                    m.block(
+                        BRONZE,
+                        v(0., -h * 0.5 - 0.047, 0.050),
+                        v(0.11, 0.020, 0.004),
+                        0.002,
+                    );
+                },
+            );
+        }
+        // The founder, in black walnut.
+        1 => hang(m, 2.26, 0.54, 0.70, -0.010, &|m| {
+            canvas(m, 1, V::Z * 0.006, 0.54, 0.70);
+            surround(m, GOLD, 0.54, 0.70, 0.030, 0.026);
+            surround(m, DARK_OAK, 0.60, 0.76, 0.075, 0.048);
+        }),
+        // Two flower prints on wide mounts.
+        2 => {
+            for (y, k, tilt) in [(2.62, 2, 0.014), (1.92, 8, -0.021)] {
+                hang(m, y, 0.36, 0.44, tilt, &|m| {
+                    m.block(PAPER, V::Z * 0.004, v(0.36, 0.44, 0.004), 0.001);
+                    canvas(m, k, V::Z * 0.0075, 0.25, 0.32);
+                    surround(m, DARK_OAK, 0.36, 0.44, 0.026, 0.024);
+                });
+            }
+        }
+        // An arched glass, foxed at the edges.
+        3 => {
+            let glass = surface("steel", 0xb8c2c4, 9, 97);
+            let rim = |a: f32, k: f32| {
+                let (s, c) = a.sin_cos();
+                v(
+                    c * 0.37 * k,
+                    if s > 0. {
+                        0.44 + s * 0.30 * k
+                    } else {
+                        -0.62 * k
+                    },
+                    0.,
+                )
+            };
+            m.apply(V::Y * 2.05, Quat::from_rotation_x(0.018), |m| {
+                m.grid(glass, 48, 1, true, |u, t| rim(u * TAU, t) + V::Z * 0.014);
+                for (k, r, f) in [
+                    (1.02, 0.020, GOLD),
+                    (1.10, 0.030, GOLD),
+                    (1.17, 0.012, BRONZE),
+                ] {
+                    m.tube(f, 8, 72, |t| (rim(t * TAU, k) + V::Z * 0.018, r));
+                }
+                for i in 0..7 {
+                    let a = (i as f32 - 3.) * 0.30;
+                    let d = v(a.sin(), a.cos(), 0.);
+                    m.oval(
+                        GOLD,
+                        v(0., 0.80, 0.03) + d * 0.075,
+                        v(0.026, 0.026, 0.018),
+                        9,
+                    );
+                }
+                m.oval(GOLD, v(0., 0.79, 0.04), v(0.04, 0.03, 0.026), 12);
+            });
+        }
+        // Staff photographs, hung whenever there was a nail.
+        4 => {
+            for (x, y, w, h, k, tilt) in [
+                (-0.27, 2.62, 0.30, 0.22, 6, 0.02),
+                (0.15, 2.66, 0.22, 0.29, 1, -0.012),
+                (-0.24, 2.18, 0.24, 0.32, 8, -0.026),
+                (0.17, 2.20, 0.34, 0.24, 0, 0.009),
+                (-0.05, 1.76, 0.42, 0.19, 5, 0.017),
+            ] {
+                m.apply(V::X * x, Quat::IDENTITY, |m| {
+                    hang(m, y, w, h, tilt, &|m| {
+                        m.block(PAPER, V::Z * 0.004, v(w, h, 0.004), 0.001);
+                        canvas(m, k + 10, V::Z * 0.0075, w - 0.06, h - 0.06);
+                        surround(m, [DARK_OAK, BRONZE][k as usize % 2], w, h, 0.017, 0.018);
+                    });
+                });
+            }
+        }
+        // The architect's elevation of the hotel.
+        _ => hang(m, 2.26, 0.80, 0.52, 0.006, &|m| {
+            m.block(PAPER, V::Z * 0.004, v(0.80, 0.52, 0.004), 0.001);
+            canvas(m, 6, V::Z * 0.0075, 0.68, 0.40);
+            surround(m, HIDE, 0.80, 0.52, 0.034, 0.028);
+        }),
+    }
+}
+
+fn galley(m: &mut Model) {
+    let mut rng = Random::new(811);
+    for z in [-5.4, 5.4] {
+        // Pan rails either side of the lamps, slung from the ceiling.
+        for s in [-1., 1.] {
+            let a = v(-18.7, 2.36, z + 0.44 * s);
+            m.rod(IRON, a, a + V::X * 5.4, 0.013, 0.013, 9);
+            for x in [0.1, 2.7, 5.3] {
+                m.rod(IRON, a + V::X * x, a + v(x, 2.8, 0.), 0.006, 0.006, 6);
+            }
+            for i in 0..13 {
+                let hook = a + v(0.32 + i as f32 * 0.405, -0.04, 0.);
+                match (i * 5 + (s > 0.) as usize) % 6 {
+                    0 | 3 | 4 => {
+                        let r = rng.span(0.075, 0.135);
+                        pan(m, hook, r, r * rng.span(0.45, 0.85), rng.span(-0.5, 0.5));
+                    }
+                    1 => {
+                        // A ladle.
+                        m.rod(TIN, hook, hook - V::Y * 0.31, 0.005, 0.005, 6);
+                        m.turn(
+                            TIN,
+                            hook - V::Y * 0.36,
+                            14,
+                            &[
+                                (0., 0.),
+                                (0.03, 0.006),
+                                (0.043, 0.03),
+                                (0.045, 0.05),
+                                (0.04, 0.03),
+                                (0., 0.004),
+                            ],
+                        );
+                    }
+                    2 => {
+                        m.block(TIN, hook - V::Y * 0.34, v(0.082, 0.12, 0.003), 0.001);
+                        m.rod(TIN, hook, hook - V::Y * 0.29, 0.005, 0.004, 6);
+                    }
+                    _ => {
+                        m.rod(OAK, hook, hook - V::Y * 0.12, 0.011, 0.011, 8);
+                        for k in 0..6 {
+                            let d = radial(k as f32 * PI / 6.);
+                            let top = hook - V::Y * 0.12;
+                            m.arc(
+                                TIN,
+                                [
+                                    top,
+                                    top - V::Y * 0.10 + d * 0.06,
+                                    top - V::Y * 0.24 + d * 0.05,
+                                    top - V::Y * 0.24,
+                                ],
+                                0.0014,
+                                0.0014,
+                                8,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Supper down the middle and along both edges, no two dishes alike.
+        let top = 1.002;
+        for i in 0..5 {
+            let kind = [0, 2, 1, 6, 0, 3, 0, 7, 2, 1][i + if z > 0. { 5 } else { 0 }];
+            let at = v(-18.36 + i as f32 * 1.18, top, z + rng.span(-0.05, 0.05));
+            m.apply(at, yaw(rng.span(-0.25, 0.25)), |m| dish(m, kind, &mut rng));
+        }
+        for (i, x) in [-18.25, -17.1, -15.95, -14.55].into_iter().enumerate() {
+            for s in [-1., 1.] {
+                let kind = [5, 4, 5, 3][(i + (s * z > 0.) as usize) % 4];
+                let at = v(x + rng.span(-0.08, 0.08), top, z + 0.55 * s);
+                let turn = yaw(HALF_PI - HALF_PI * s + rng.span(-0.12, 0.12));
+                m.apply(at, turn, |m| dish(m, kind, &mut rng));
+            }
+        }
+        // Between the dishes somebody is still working.
+        let spot = |i: usize| v(-17.77 + i as f32 * 1.18, top, z);
+        let flip = z > 0.;
+        let c = spot(if flip { 2 } else { 1 });
+        m.apply(c, yaw(0.16), |m| {
+            m.block(OAK, V::Y * 0.014, v(0.42, 0.028, 0.27), 0.006);
+            m.block(STEEL, v(0.05, 0.031, 0.05), v(0.20, 0.003, 0.034), 0.001);
+            m.block(
+                DARK_OAK,
+                v(-0.11, 0.035, 0.05),
+                v(0.11, 0.016, 0.022),
+                0.005,
+            );
+            let lemon = surface("wax", 0xe0b63a, 47, 0);
+            m.oval(lemon, v(-0.10, 0.055, -0.06), v(0.036, 0.027, 0.027), 14);
+            for i in 0..5 {
+                let x = 0.0 + i as f32 * 0.027;
+                m.apply(v(x, 0.036, -0.06), Quat::from_rotation_z(1.1), |m| {
+                    m.disc(lemon, V::ZERO, 0.026, 0.004, 14)
+                });
+            }
+        });
+        let c = spot(if flip { 0 } else { 3 });
+        for (i, (x, z)) in [(-0.1, -0.05), (0.0, 0.06), (0.09, -0.04)]
+            .into_iter()
+            .enumerate()
+        {
+            bottle(m, c + v(x, 0., z), i as u32 + flip as u32);
+        }
+        drink(m, c + v(0.17, 0., 0.10), true, false);
+        linens(
+            m,
+            spot(if flip { 3 } else { 2 }),
+            0.30,
+            0.22,
+            7,
+            5 + flip as u32,
+        );
+        let c = spot(if flip { 1 } else { 0 });
+        m.turn(
+            CREAM,
+            c,
+            28,
+            &[
+                (0., 0.004),
+                (0.07, 0.),
+                (0.075, 0.012),
+                (0.135, 0.10),
+                (0.142, 0.13),
+                (0.134, 0.13),
+                (0.12, 0.09),
+                (0., 0.03),
+            ],
+        );
+        m.rod(
+            OAK,
+            c + v(0.02, 0.05, 0.),
+            c + v(0.19, 0.20, 0.07),
+            0.009,
+            0.007,
+            8,
+        );
+        // Orders on a spike, and flour nobody has wiped up.
+        let c = spot(1) + v(0.30, 0., 0.20);
+        m.disc(IRON, c + V::Y * 0.006, 0.04, 0.012, 16);
+        m.rod(IRON, c, c + V::Y * 0.14, 0.002, 0.001, 6);
+        for i in 0..6 {
+            sheet(
+                m,
+                PAPER,
+                c + V::Y * (0.02 + i as f32 * 0.008),
+                v(0.075, 0.0008, 0.12),
+                i as f32 * 0.4,
+            );
+        }
+    }
+
+    // The range stands against the ballroom wall.
+    let wall = -10.17;
+    m.apply(v(wall, 0., -5.82), yaw(-HALF_PI), |m| {
+        solid(m, v(0., 0.47, 0.39), v(2.2, 0.94, 0.78));
+        m.block(IRON, v(0., 0.49, 0.38), v(2.2, 0.78, 0.72), 0.014);
+        m.block(IRON, v(0., 0.05, 0.36), v(2.1, 0.10, 0.60), 0.006);
+        m.block(TIN, v(0., 0.905, 0.39), v(2.26, 0.045, 0.80), 0.012);
+        for i in 0..3 {
+            let x = (i as f32 - 1.) * 0.70;
+            m.block(IRON, v(x, 0.50, 0.755), v(0.62, 0.50, 0.034), 0.016);
+            m.block(CREAM, v(x, 0.60, 0.775), v(0.15, 0.055, 0.006), 0.006);
+            m.rod(
+                STEEL,
+                v(x - 0.22, 0.70, 0.81),
+                v(x + 0.22, 0.70, 0.81),
+                0.010,
+                0.010,
+                10,
+            );
+            for s in [-1., 1.] {
+                m.rod(
+                    BRONZE,
+                    v(x + 0.2 * s, 0.70, 0.77),
+                    v(x + 0.2 * s, 0.70, 0.81),
+                    0.008,
+                    0.008,
+                    8,
+                );
+            }
+            for k in 0..3 {
+                let c = v(x + (k as f32 - 1.) * 0.17, 0.835, 0.75);
+                m.apply(c, Quat::from_rotation_x(HALF_PI), |m| {
+                    m.disc(BRONZE, V::Y * 0.02, 0.024, 0.032, 14)
+                });
+            }
+        }
+        // Towel rail with one cloth still damp.
+        m.rod(
+            BRONZE,
+            v(-1.08, 0.88, 0.86),
+            v(1.08, 0.88, 0.86),
+            0.012,
+            0.012,
+            10,
+        );
+        for (x, f) in [(-0.46, CLOTH), (0.62, STRIPE)] {
+            m.grid(f, 12, 10, false, |u, t| {
+                let y = 0.895 - 0.42 * (2. * t - 1.).abs();
+                let side = if t < 0.5 { 0.018 } else { -0.018 };
+                v(
+                    x + (u - 0.5) * 0.30,
+                    y - 0.03 * u * (2. * t - 1.).abs(),
+                    0.86 + side * (1. - (1. - (2. * t - 1.).abs() * 6.).max(0.))
+                        + 0.008 * (u * 19.).sin(),
+                )
+            });
+        }
+        stockpot(m, v(-0.74, 0.93, 0.36), 0.19, 0.28, true);
+        stockpot(m, v(-0.18, 0.93, 0.46), 0.14, 0.17, false);
+        stockpot(m, v(0.42, 0.93, 0.32), 0.17, 0.22, true);
+        m.turn(
+            IRON,
+            v(0.84, 0.93, 0.45),
+            24,
+            &[
+                (0., 0.),
+                (0.12, 0.),
+                (0.15, 0.045),
+                (0.145, 0.045),
+                (0.115, 0.006),
+                (0., 0.006),
+            ],
+        );
+        m.rod(
+            IRON,
+            v(0.92, 0.965, 0.55),
+            v(1.05, 0.99, 0.75),
+            0.012,
+            0.010,
+            8,
+        );
+        // Hood, blackened under its lip.
+        m.grid(TIN, 1, 1, false, |u, t| {
+            v(
+                (u - 0.5) * mix(2.3, 1.0, t),
+                2.44 + 0.62 * t,
+                mix(0.86, 0.34, t),
+            )
+        });
+        for s in [-1., 1.] {
+            m.grid(TIN, 1, 1, false, |u, t| {
+                let k = if s > 0. { 1. - u } else { u };
+                v(
+                    s * 0.5 * mix(2.3, 1.0, t),
+                    2.44 + 0.62 * t,
+                    k * mix(0.86, 0.34, t),
+                )
+            });
+        }
+        m.block(BRONZE, v(0., 2.42, 0.44), v(2.34, 0.05, 0.90), 0.010);
+        m.block(IRON, v(0., 3.9, 0.18), v(0.96, 1.7, 0.32), 0.008);
+    });
+    // Chalkboard and the rail of tickets still to go out.
+    m.apply(v(wall, 0., -2.9), yaw(-HALF_PI), |m| {
+        m.block(SLATE, v(0., 1.86, 0.018), v(0.86, 0.72, 0.012), 0.002);
+        m.apply(v(0., 1.86, 0.012), Quat::IDENTITY, |m| {
+            surround(m, OAK, 0.86, 0.72, 0.045, 0.028)
+        });
+        for i in 0..8 {
+            let long = [0.34, 0.56, 0.62, 0.47, 0.20, 0.58, 0.51, 0.38][i];
+            let y = 2.12 - i as f32 * 0.072;
+            for k in 0..(long / 0.045) as usize {
+                let x = -0.36 + k as f32 * 0.045;
+                let tall = 0.014 + 0.012 * ((i * 5 + k * 3) % 4) as f32 / 3.;
+                m.block(CHINA, v(x, y, 0.0252), v(0.030, tall, 0.0008), 0.);
+            }
+        }
+        m.block(STEEL, v(0., 1.36, 0.022), v(1.0, 0.040, 0.020), 0.005);
+        for i in 0..7 {
+            let x = -0.44 + i as f32 * 0.142;
+            let long = 0.13 + 0.05 * (i % 3) as f32;
+            m.apply(v(x, 1.355, 0.034), Quat::from_rotation_x(-0.10), |m| {
+                m.block(PAPER, v(0., -long * 0.5, 0.), v(0.092, long, 0.0008), 0.);
+                for k in 0..4 {
+                    let w = 0.066 - 0.012 * ((k + i) % 3) as f32;
+                    m.block(
+                        PRINT,
+                        v(-0.004, -0.035 - 0.02 * k as f32, 0.001),
+                        v(w, 0.004, 0.0006),
+                        0.,
+                    );
+                }
+            });
+        }
+    });
+    // Aprons by the door.
+    m.apply(v(wall, 0., -7.72), yaw(-HALF_PI), |m| {
+        m.block(OAK, v(0., 1.82, 0.016), v(0.42, 0.075, 0.030), 0.005);
+        for (x, f) in [(-0.12, CLOTH), (0.12, STRIPE)] {
+            m.rod(BRONZE, v(x, 1.81, 0.02), v(x, 1.83, 0.075), 0.007, 0.009, 8);
+            m.grid(f, 16, 12, false, |u, t| {
+                let w = 0.05 + 0.22 * t.powf(0.6);
+                v(
+                    x + (u - 0.5) * w,
+                    1.82 - 0.86 * t,
+                    0.05 + 0.020 * (u * 14. + 2. * t).sin() * t,
+                )
+            });
+        }
+    });
+    // Steel shelves of trays, glasses and clean linen.
+    m.apply(v(wall, 0., 4.75), yaw(-HALF_PI), |m| {
+        solid(m, v(0., 0.95, 0.24), v(1.36, 1.9, 0.46));
+        for x in [-0.66, 0.66] {
+            for z in [0.03, 0.45] {
+                m.rod(TIN, v(x, 0., z), v(x, 1.92, z), 0.014, 0.014, 8);
+            }
+        }
+        for (i, y) in [0.24, 0.80, 1.34, 1.88].into_iter().enumerate() {
+            m.block(TIN, v(0., y, 0.24), v(1.36, 0.022, 0.46), 0.006);
+            match i {
+                0 => {
+                    for k in 0..3 {
+                        let c = v(-0.42 + k as f32 * 0.42, y + 0.15, 0.24);
+                        m.block(OAK, c, v(0.36, 0.26, 0.36), 0.008);
+                        for a in 0..4 {
+                            bottle(
+                                m,
+                                c + v(
+                                    (a % 2) as f32 * 0.14 - 0.07,
+                                    0.0,
+                                    (a / 2) as f32 * 0.14 - 0.07,
+                                ),
+                                a,
+                            );
+                        }
+                    }
+                }
+                1 => {
+                    linens(m, v(-0.42, y + 0.01, 0.24), 0.38, 0.32, 11, 21);
+                    linens(m, v(0.02, y + 0.01, 0.22), 0.36, 0.32, 8, 22);
+                    linens(m, v(0.44, y + 0.01, 0.25), 0.36, 0.32, 13, 23);
+                }
+                2 => {
+                    for k in 0..12 {
+                        let c = v(
+                            -0.55 + (k % 6) as f32 * 0.10,
+                            y + 0.011,
+                            0.14 + (k / 6) as f32 * 0.13,
+                        );
+                        m.turn(GLASS, c, 12, &[(0.026, 0.), (0.030, 0.10), (0.034, 0.12)]);
+                    }
+                    for k in 0..5 {
+                        let turn = Quat::from_rotation_z(0.06 + 0.02 * k as f32);
+                        m.apply(v(0.24 + k as f32 * 0.055, y + 0.19, 0.22), turn, |m| {
+                            m.block(TIN, V::ZERO, v(0.010, 0.36, 0.40), 0.004)
+                        });
+                    }
+                }
+                _ => {
+                    stockpot(m, v(-0.40, y + 0.011, 0.24), 0.17, 0.24, false);
+                    stockpot(m, v(0.34, y + 0.011, 0.24), 0.14, 0.18, true);
+                }
+            }
+        }
+    });
+    // Mop and bucket, pushed out of the way for the evening.
+    let c = v(-10.55, 0., 8.28);
+    solid(m, c + V::Y * 0.17, v(0.36, 0.34, 0.36));
+    m.turn(
+        TIN,
+        c,
+        24,
+        &[
+            (0., 0.012),
+            (0.115, 0.),
+            (0.155, 0.30),
+            (0.162, 0.305),
+            (0.15, 0.29),
+            (0.11, 0.05),
+            (0., 0.05),
+        ],
+    );
+    m.arc(
+        IRON,
+        [
+            c + v(-0.155, 0.29, 0.),
+            c + v(-0.16, 0.10, 0.2),
+            c + v(0.16, 0.10, 0.2),
+            c + v(0.155, 0.29, 0.),
+        ],
+        0.004,
+        0.004,
+        14,
+    );
+    m.rod(
+        OAK,
+        c + v(0.03, 0.10, 0.02),
+        c + v(0.33, 1.52, 0.30),
+        0.013,
+        0.012,
+        9,
+    );
+    for i in 0..22 {
+        let a = i as f32 * 2.4;
+        let from = c + v(0.03, 0.17, 0.02);
+        m.arc(
+            CORD,
+            [
+                from,
+                from + radial(a) * 0.05 + V::Y * 0.02,
+                from + radial(a) * 0.09 - V::Y * 0.05,
+                from + radial(a) * 0.10 - V::Y * 0.12,
+            ],
+            0.008,
+            0.005,
+            6,
+        );
+    }
+}
+
+fn tyre(m: &mut Model, c: V, turn: f32) {
+    m.apply(c, yaw(turn), |m| {
+        m.turn(
+            RUBBER,
+            V::ZERO,
+            40,
+            &[
+                (0.205, -0.06),
+                (0.24, -0.095),
+                (0.30, -0.098),
+                (0.325, -0.075),
+                (0.332, 0.),
+                (0.325, 0.075),
+                (0.30, 0.098),
+                (0.24, 0.095),
+                (0.205, 0.06),
+                (0.205, -0.06),
+            ],
+        );
+        for i in 0..40 {
+            let a = i as f32 * TAU / 40.;
+            for s in [-1., 1.] {
+                m.apply(radial(a) * 0.327 + V::Y * 0.045 * s, yaw(a), |m| {
+                    m.block(RUBBER, V::ZERO, v(0.026, 0.052, 0.016), 0.003)
+                });
+            }
+        }
+    });
+}
+fn can(m: &mut Model, f: Finish, c: V, turn: f32, size: V) {
+    m.apply(c, yaw(turn), |m| {
+        m.block(f, V::Y * size.y * 0.5, size, 0.012);
+        m.block(
+            CREAM,
+            v(0., size.y * 0.5, size.z * 0.5),
+            v(size.x * 0.72, size.y * 0.42, 0.003),
+            0.001,
+        );
+        m.arc(
+            IRON,
+            [
+                v(-0.05, size.y, 0.),
+                v(-0.05, size.y + 0.05, 0.),
+                v(0.05, size.y + 0.05, 0.),
+                v(0.05, size.y, 0.),
+            ],
+            0.005,
+            0.005,
+            8,
+        );
+        m.rod(
+            BRONZE,
+            v(size.x * 0.36, size.y, 0.),
+            v(size.x * 0.36, size.y + 0.035, 0.),
+            0.014,
+            0.014,
+            10,
+        );
+    });
+}
+
+fn motor_court(m: &mut Model) {
+    let mut rng = Random::new(4102);
+    // Workbench under a board where every tool has a painted outline.
+    m.apply(v(0., 0., 16.83), yaw(PI), |m| {
+        solid(m, v(0., 0.45, 0.32), v(2.5, 0.9, 0.62));
+        for i in 0..4 {
+            m.block(
+                OAK,
+                v(0., 0.87, 0.10 + i as f32 * 0.148),
+                v(2.5 - 0.03 * (i % 2) as f32, 0.055, 0.143),
+                0.008,
+            );
+        }
+        for x in [-1.15, 1.15] {
+            for z in [0.08, 0.56] {
+                m.block(DARK_OAK, v(x, 0.42, z), v(0.09, 0.84, 0.09), 0.008);
+            }
+        }
+        m.block(OAK, v(0., 0.24, 0.32), v(2.36, 0.035, 0.52), 0.006);
+        m.block(DARK_OAK, v(0.62, 0.74, 0.50), v(0.62, 0.17, 0.10), 0.008);
+        m.oval(BRONZE, v(0.62, 0.74, 0.565), v(0.020, 0.020, 0.020), 10);
+        m.block(CREAM, v(0., 1.70, 0.018), v(2.3, 0.72, 0.020), 0.004);
+        // Jars of screws on a shelf under the tools.
+        m.block(OAK, v(0., 1.36, 0.075), v(2.3, 0.022, 0.13), 0.004);
+        for i in 0..14 {
+            let c = v(
+                -1.02 + 0.157 * i as f32 + rng.span(-0.02, 0.02),
+                1.371,
+                0.08,
+            );
+            let h = rng.span(0.05, 0.085);
+            let fill = [BRONZE, STEEL, HIDE][i % 3];
+            m.turn(
+                fill,
+                c,
+                12,
+                &[(0., 0.), (0.027, 0.), (0.027, h * 0.7), (0., h * 0.7)],
+            );
+            m.turn(GLASS, c, 14, &[(0.030, 0.), (0.031, h)]);
+            m.disc(
+                [RED, TIN, CREAM][i % 3],
+                c + V::Y * (h + 0.006),
+                0.031,
+                0.014,
+                14,
+            );
+        }
+        for i in 0..11 {
+            let x = -1.02 + i as f32 * 0.205;
+            let top = 1.96 - 0.03 * (i % 3) as f32;
+            m.rod(
+                IRON,
+                v(x, top, 0.02),
+                v(x, top + 0.012, 0.06),
+                0.004,
+                0.004,
+                6,
+            );
+            let missing = i == 7;
+            let f = if missing { SLATE } else { STEEL };
+            let z = if missing { 0.0295 } else { 0.045 };
+            let thick = if missing { 0.001 } else { 0.012 };
+            match i % 4 {
+                0 => {
+                    let long = 0.20 + 0.03 * i as f32 / 2.;
+                    m.block(f, v(x, top - long * 0.5, z), v(0.018, long, thick), 0.003);
+                    m.block(f, v(x, top - 0.01, z), v(0.046, 0.045, thick), 0.004);
+                    m.block(f, v(x, top - long, z), v(0.040, 0.036, thick), 0.004);
+                }
+                1 => {
+                    m.rod(
+                        DARK_OAK,
+                        v(x, top - 0.02, z),
+                        v(x, top - 0.33, z),
+                        0.013,
+                        0.015,
+                        8,
+                    );
+                    m.block(IRON, v(x, top - 0.01, z), v(0.115, 0.034, 0.030), 0.006);
+                }
+                2 => {
+                    m.rod(RED, v(x, top, z), v(x, top - 0.10, z), 0.014, 0.012, 9);
+                    m.rod(
+                        STEEL,
+                        v(x, top - 0.10, z),
+                        v(x, top - 0.26, z),
+                        0.004,
+                        0.004,
+                        6,
+                    );
+                }
+                _ => {
+                    m.block(f, v(x, top - 0.18, z), v(0.034, 0.34, thick * 0.6), 0.002);
+                    m.block(f, v(x, top - 0.02, z), v(0.052, 0.06, thick * 0.8), 0.004);
+                }
+            }
+        }
+        // Vice, oil cans, a rag, a lamp left burning and tomorrow's paper.
+        m.block(IRON, v(-0.92, 0.95, 0.50), v(0.12, 0.11, 0.17), 0.010);
+        for z in [0.56, 0.63] {
+            m.block(IRON, v(-0.92, 1.02, z), v(0.15, 0.055, 0.032), 0.006);
+        }
+        m.rod(
+            STEEL,
+            v(-1.02, 0.95, 0.70),
+            v(-0.82, 0.95, 0.70),
+            0.006,
+            0.006,
+            7,
+        );
+        can(m, RED, v(-0.46, 0.90, 0.20), 0.3, v(0.15, 0.20, 0.08));
+        can(m, TIN, v(-0.27, 0.90, 0.17), -0.4, v(0.12, 0.15, 0.07));
+        m.grid(CLOTH, 10, 10, false, |u, t| {
+            let h = 0.025 * ((u * 9.).sin() * (t * 7.).cos()).abs();
+            v(
+                0.05 + 0.26 * (u - 0.5) + 0.03 * (t * 6.).sin(),
+                0.903 + h,
+                0.36 - 0.22 * (t - 0.5),
+            )
+        });
+        page(m, v(0.52, 0.90, 0.36), 0.30, 0.40, 0.34, 14);
+        m.turn(
+            CREAM,
+            v(0.95, 0.90, 0.24),
+            18,
+            &[
+                (0., 0.),
+                (0.03, 0.),
+                (0.038, 0.07),
+                (0.041, 0.09),
+                (0.036, 0.085),
+                (0.03, 0.012),
+                (0., 0.012),
+            ],
+        );
+        m.disc(HIDE, v(0.95, 0.968, 0.24), 0.034, 0.002, 16);
+        for _ in 0..9 {
+            let c = v(rng.span(-0.2, 1.1), 0.904, rng.span(0.3, 0.58));
+            m.disc(BRONZE, c, 0.007, 0.007, 6);
+        }
+        for i in 0..3 {
+            can(
+                m,
+                [CREAM, RED, IRON][i],
+                v(-0.9 + i as f32 * 0.32, 0.26, 0.30),
+                0.2 * i as f32,
+                v(0.17, 0.25, 0.11),
+            );
+        }
+        m.block(OAK, v(0.6, 0.36, 0.30), v(0.50, 0.20, 0.32), 0.008);
+    });
+    // Spare tyres, one leaning on the others.
+    let c = v(-3.12, 0.10, 16.36);
+    solid(m, c + V::Y * 0.20, v(0.7, 0.62, 0.7));
+    for i in 0..3 {
+        tyre(
+            m,
+            c + v(0.02 * i as f32, 0.197 * i as f32, 0.015 * i as f32),
+            i as f32,
+        );
+    }
+    m.apply(
+        c + v(0.62, 0.225, -0.05),
+        Quat::from_rotation_z(1.36),
+        |m| tyre(m, V::ZERO, 0.),
+    );
+    // Oil drum with a pump, jack, and a bucket still full of suds.
+    let c = v(3.2, 0., 16.36);
+    solid(m, c + V::Y * 0.44, v(0.6, 0.88, 0.6));
+    m.turn(
+        surface("enamel", 0x23404a, 47, 22),
+        c,
+        36,
+        &[
+            (0., 0.01),
+            (0.285, 0.),
+            (0.29, 0.012),
+            (0.285, 0.28),
+            (0.296, 0.295),
+            (0.285, 0.31),
+            (0.285, 0.57),
+            (0.296, 0.585),
+            (0.285, 0.60),
+            (0.285, 0.86),
+            (0.292, 0.875),
+            (0.275, 0.875),
+            (0.27, 0.86),
+            (0., 0.86),
+        ],
+    );
+    m.rod(
+        BRONZE,
+        c + v(0.12, 0.86, 0.),
+        c + v(0.12, 1.24, 0.),
+        0.018,
+        0.018,
+        10,
+    );
+    m.arc(
+        BRONZE,
+        [
+            c + v(0.12, 1.2, 0.),
+            c + v(0.02, 1.34, 0.),
+            c + v(-0.12, 1.30, -0.1),
+            c + v(-0.16, 1.05, -0.14),
+        ],
+        0.011,
+        0.009,
+        10,
+    );
+    m.apply(v(8.55, 0., 14.9), yaw(0.6), |m| {
+        m.block(RED, v(0., 0.09, 0.), v(0.20, 0.10, 0.52), 0.016);
+        m.rod(IRON, v(0., 0.13, 0.2), v(0., 0.72, 0.62), 0.013, 0.013, 9);
+        for (x, z) in [(-0.11, 0.2), (0.11, 0.2), (-0.11, -0.2), (0.11, -0.2)] {
+            m.apply(v(x, 0.045, z), Quat::from_rotation_z(HALF_PI), |m| {
+                m.disc(IRON, V::ZERO, 0.045, 0.03, 16)
+            });
+        }
+    });
+    let c = v(3.55, 0., 12.2);
+    m.turn(
+        TIN,
+        c,
+        24,
+        &[
+            (0., 0.01),
+            (0.10, 0.),
+            (0.145, 0.26),
+            (0.15, 0.262),
+            (0.138, 0.25),
+            (0.13, 0.20),
+            (0., 0.20),
+        ],
+    );
+    m.arc(
+        IRON,
+        [
+            c + v(-0.145, 0.25, 0.),
+            c + v(-0.15, 0.40, 0.1),
+            c + v(0.15, 0.40, 0.1),
+            c + v(0.145, 0.25, 0.),
+        ],
+        0.004,
+        0.004,
+        14,
+    );
+    for i in 0..26 {
+        let r = 0.11 * rng.unit().sqrt();
+        let p = c + radial(i as f32 * 2.4) * r + V::Y * 0.205;
+        m.oval(CHINA, p, V::splat(rng.span(0.010, 0.026)), 7);
+    }
+    m.oval(
+        surface("wax", 0xcf9a4c, 91, 0),
+        c + v(0.22, 0.03, 0.09),
+        v(0.07, 0.03, 0.05),
+        12,
+    );
+
+    // Keys behind the desk. Every hook has a tag but one is bare.
+    m.apply(v(5.14, 0., 9.17), Quat::IDENTITY, |m| {
+        m.block(
+            surface("velvet", 0x3f5a48, 88, 0),
+            v(0., 1.76, 0.016),
+            v(1.06, 0.66, 0.030),
+            0.006,
+        );
+        m.apply(v(0., 1.76, 0.022), Quat::IDENTITY, |m| {
+            surround(m, OAK, 1.06, 0.66, 0.040, 0.026)
+        });
+        for i in 0..24 {
+            let p = v(
+                -0.44 + (i % 8) as f32 * 0.125,
+                1.98 - (i / 8) as f32 * 0.20,
+                0.032,
+            );
+            m.rod(BRONZE, p, p + v(0., 0.008, 0.024), 0.003, 0.004, 6);
+            m.block(
+                CREAM,
+                p + v(0., 0.045, 0.001),
+                v(0.034, 0.018, 0.002),
+                0.001,
+            );
+            if i % 7 == 3 || i == 12 {
+                continue;
+            }
+            let swing = Quat::from_rotation_z(rng.span(-0.16, 0.16));
+            m.apply(p + v(0., 0., 0.018), swing, |m| {
+                m.block(STEEL, v(0.004, -0.040, 0.), v(0.009, 0.055, 0.003), 0.001);
+                m.block(
+                    HIDE,
+                    v(-0.004, -0.062, 0.005),
+                    v(0.026, 0.055, 0.004),
+                    0.002,
+                );
+            });
+        }
+        // The valet's stand, with the ledger open.
+        solid(m, v(0., 0.55, 0.42), v(0.62, 1.1, 0.42));
+        m.block(DARK_OAK, v(0., 0.52, 0.42), v(0.58, 1.02, 0.38), 0.010);
+        m.block(OAK, v(0., 0.05, 0.42), v(0.64, 0.10, 0.44), 0.010);
+        m.apply(v(0., 1.08, 0.42), Quat::from_rotation_x(-0.22), |m| {
+            m.block(DARK_OAK, V::ZERO, v(0.68, 0.030, 0.46), 0.008);
+            m.block(HIDE, v(-0.06, 0.021, -0.01), v(0.42, 0.014, 0.29), 0.004);
+            for s in [-1., 1.] {
+                page(m, v(-0.06 + s * 0.098, 0.030, -0.01), 0.19, 0.26, PI, 11);
+            }
+            m.rod(
+                PATENT,
+                v(0.20, 0.024, 0.08),
+                v(0.26, 0.024, -0.06),
+                0.005,
+                0.003,
+                7,
+            );
+        });
+        m.turn(
+            BRONZE,
+            v(0.24, 1.12, 0.28),
+            18,
+            &[
+                (0.045, 0.),
+                (0.045, 0.006),
+                (0.036, 0.028),
+                (0.012, 0.042),
+                (0., 0.044),
+            ],
+        );
+    });
+    // Red sand buckets and a coiled hose on the brick.
+    for (i, x) in [-9.9, -8.35, 9.0].into_iter().enumerate() {
+        let c = v(x, 1.72, 16.70);
+        if i == 1 {
+            for k in 0..5 {
+                m.apply(
+                    c + V::Z * (0.03 - 0.028 * k as f32),
+                    Quat::from_rotation_x(HALF_PI),
+                    |m| m.ring(RUBBER, V::ZERO, 0.21 + 0.006 * (k % 2) as f32, 0.015, 36),
+                );
+            }
+            m.rod(
+                BRONZE,
+                c + v(0.16, -0.16, -0.05),
+                c + v(0.20, -0.52, -0.05),
+                0.014,
+                0.019,
+                10,
+            );
+        } else {
+            m.turn(
+                RED,
+                c - V::Y * 0.30,
+                22,
+                &[
+                    (0., 0.),
+                    (0.085, 0.),
+                    (0.125, 0.24),
+                    (0.13, 0.245),
+                    (0.118, 0.23),
+                    (0., 0.21),
+                ],
+            );
+            m.arc(
+                IRON,
+                [
+                    c + v(-0.12, -0.06, 0.),
+                    c + v(-0.1, 0.14, 0.),
+                    c + v(0.1, 0.14, 0.),
+                    c + v(0.12, -0.06, 0.),
+                ],
+                0.004,
+                0.004,
+                14,
+            );
+            m.rod(
+                IRON,
+                c + v(0., 0.09, 0.13),
+                c + v(0., 0.09, -0.02),
+                0.007,
+                0.007,
+                7,
+            );
+        }
+    }
+    // Pipes and conduit cross the ceiling on hangers.
+    for (z, y, r, f) in [
+        (10.05, 4.96, 0.055, CREAM),
+        (10.24, 5.02, 0.030, COPPER),
+        (10.36, 5.03, 0.018, TIN),
+        (16.45, 4.92, 0.070, CREAM),
+    ] {
+        m.rod(f, v(-23.6, y, z), v(23.6, y, z), r, r, 14);
+        for i in 0..12 {
+            let x = -22. + 4. * i as f32;
+            m.apply(v(x, y, z), Quat::from_rotation_z(HALF_PI), |m| {
+                m.ring(IRON, V::ZERO, r + 0.004, 0.006, 16)
+            });
+            m.rod(IRON, v(x, y + r, z), v(x, 5.21, z), 0.006, 0.006, 6);
+        }
+    }
+    for x in [-15.1, 9.1] {
+        m.rod(
+            COPPER,
+            v(x, 5.02, 16.72),
+            v(x, 0.1, 16.72),
+            0.024,
+            0.024,
+            12,
+        );
+        m.apply(v(x, 1.05, 16.72), Quat::IDENTITY, |m| {
+            m.oval(BRONZE, V::ZERO, V::splat(0.040), 12);
+            m.apply(V::Z * -0.05, Quat::from_rotation_x(HALF_PI), |m| {
+                m.ring(RED, V::ZERO, 0.055, 0.008, 18)
+            });
+        });
+    }
+    // Bay plates, numbered by hand.
+    for (i, x) in [-18., -12., -6., 6., 12., 18.].into_iter().enumerate() {
+        m.apply(v(x, 2.96, 16.83), yaw(PI), |m| {
+            m.apply(V::Z * 0.008, Quat::from_rotation_x(HALF_PI), |m| {
+                m.disc(CREAM, V::ZERO, 0.21, 0.012, 36)
+            });
+            for k in 0..=i {
+                let x = (k as f32 - i as f32 * 0.5) * 0.042;
+                m.block(PRINT, v(x, 0., 0.0155), v(0.016, 0.19, 0.002), 0.);
+            }
+        });
+        // A chock kicked against one wheel.
+        let c = v(x + 0.86, 0., 12.1 + 0.2 * (i % 3) as f32);
+        m.grid(OAK, 1, 1, false, |u, t| {
+            c + v((u - 0.5) * 0.13, 0.10 * t, 0.16 * (1. - t))
+        });
+        m.block(OAK, c + v(0., 0.05, -0.01), v(0.13, 0.10, 0.02), 0.004);
+    }
+}
+
+/// A lapis needle on four gilt balls. The hotel puts a lamp on its point.
+fn obelisk(m: &mut Model) {
+    let lapis = surface("stone", 0x22396e, 17, 0);
+    let dark = surface("stone", 0x2b2527, 19, 0);
+    m.block(dark, V::Y * 0.05, v(0.72, 0.10, 0.72), 0.010);
+    m.block(dark, V::Y * 0.29, v(0.54, 0.38, 0.54), 0.008);
+    for (y, w, h) in [
+        (0.118, 0.61, 0.036),
+        (0.148, 0.575, 0.024),
+        (0.49, 0.60, 0.036),
+        (0.518, 0.56, 0.02),
+    ] {
+        m.block(GOLD, V::Y * y, v(w, h, w), 0.009);
+    }
+    let half = |y: f32| 0.205 - 0.088 * (y - 0.62) / 2.16;
+    for k in 0..4 {
+        m.apply(V::ZERO, yaw(k as f32 * HALF_PI), |m| {
+            m.oval(GOLD, v(0.155, 0.573, 0.155), V::splat(0.048), 14);
+            // Chamfered faces, so an edge always carries a line of light.
+            m.grid(lapis, 1, 1, false, |u, t| {
+                let y = 0.62 + 2.16 * t;
+                v((2. * u - 1.) * (half(y) - 0.012), y, half(y))
+            });
+            m.grid(GOLD, 1, 1, false, |u, t| {
+                let y = 0.62 + 2.16 * t;
+                let (a, b) = (half(y) - 0.012, half(y));
+                v(mix(a, b, u), y, mix(b, a, u))
+            });
+            m.grid(GOLD, 1, 1, false, |u, t| {
+                let w = half(2.78) * (1. - t);
+                v((2. * u - 1.) * w, 2.78 + 0.26 * t, w)
+            });
+            // A wreath and a trophy of leaves on every side.
+            m.apply(v(0., 0.30, 0.272), Quat::from_rotation_x(HALF_PI), |m| {
+                m.ring(GOLD, V::ZERO, 0.085, 0.010, 28);
+                for i in 0..16 {
+                    let a = i as f32 * TAU / 16.;
+                    m.apply(radial(a) * 0.085, yaw(a + 1.2), |m| {
+                        m.oval(GOLD, V::ZERO, v(0.009, 0.007, 0.024), 7)
+                    });
+                }
+            });
+            for i in 0..7 {
+                let y = 0.80 + 0.13 * i as f32;
+                for s in [-1., 1.] {
+                    let turn = Quat::from_rotation_z(-0.75 * s);
+                    let c = v(0.034 * s, y, half(y) + 0.004);
+                    let long = 0.050 - 0.004 * i as f32;
+                    m.apply(c, turn, |m| m.oval(GOLD, V::ZERO, v(0.014, long, 0.007), 8));
+                }
+            }
+            m.rod(
+                GOLD,
+                v(0., 0.72, half(0.72)),
+                v(0., 1.72, half(1.72)),
+                0.006,
+                0.004,
+                7,
+            );
+        });
+    }
+    for y in [0.632, 1.98, 2.77] {
+        let w = 2. * half(y) + 0.022;
+        m.block(GOLD, V::Y * y, v(w, 0.030, w), 0.008);
+    }
+}
+/// The chair nobody at a wedding dares to sit in.
+fn throne(m: &mut Model) {
+    let cloth = surface("velvet", 0x7a1c34, 76, 0);
+    solid(m, v(0., 0.34, 0.), v(0.966, 0.68, 0.812));
+    m.block(GOLD, v(0., 0.44, 0.01), v(0.84, 0.11, 0.70), 0.016);
+    m.grid(cloth, 18, 14, false, |u, t| {
+        let (x, z) = (2. * u - 1., 1. - 2. * t);
+        let puff = ((1. - x.powi(6)) * (1. - z.powi(6))).max(0.).powf(0.4);
+        v(0.39 * x, 0.485 + 0.135 * puff, 0.01 + 0.325 * z)
+    });
+    for s in [-1., 1.] {
+        for front in [-1., 1.] {
+            let top = v(0.37 * s, 0.42, 0.01 + 0.30 * front);
+            let foot = top * v(1.04, 0., 1.10);
+            let knee = top + v(0.035 * s, -0.10, 0.035 * front);
+            m.arc(
+                GOLD,
+                [
+                    top,
+                    knee,
+                    foot + V::Y * 0.16 - v(0.03 * s, 0., 0.03 * front),
+                    foot + V::Y * 0.03,
+                ],
+                0.046,
+                0.020,
+                14,
+            );
+            m.oval(GOLD, foot + V::Y * 0.030, v(0.038, 0.030, 0.042), 12);
+        }
+        // Arms end in a scroll and carry a worn pad.
+        let back = v(0.42 * s, 0.86, -0.28);
+        let hand = v(0.445 * s, 0.80, 0.30);
+        m.arc(
+            GOLD,
+            [
+                back,
+                back + v(0.02 * s, 0., 0.2),
+                hand + v(0., 0.07, -0.14),
+                hand,
+            ],
+            0.026,
+            0.030,
+            18,
+        );
+        m.arc(
+            GOLD,
+            [
+                v(0.40 * s, 0.49, 0.20),
+                v(0.47 * s, 0.60, 0.16),
+                v(0.43 * s, 0.70, 0.30),
+                hand,
+            ],
+            0.030,
+            0.026,
+            14,
+        );
+        m.apply(hand, Quat::from_rotation_z(HALF_PI), |m| {
+            m.ring(GOLD, V::ZERO, 0.026, 0.018, 16);
+            m.disc(GOLD, V::ZERO, 0.024, 0.036, 14);
+        });
+        m.tube(cloth, 12, 14, |t| {
+            let p = bezier(
+                [
+                    back,
+                    back + v(0.02 * s, 0., 0.2),
+                    hand + v(0., 0.07, -0.14),
+                    hand,
+                ],
+                0.18 + 0.56 * t,
+            );
+            (
+                p + V::Y * 0.018,
+                0.034 * (1. - (2. * t - 1.).powi(8)).max(0.).powf(0.3),
+            )
+        });
+        m.arc(
+            GOLD,
+            [
+                v(0.38 * s, 0.44, -0.33),
+                v(0.42 * s, 0.9, -0.33),
+                v(0.39 * s, 1.6, -0.40),
+                v(0.36 * s, 1.86, -0.42),
+            ],
+            0.034,
+            0.028,
+            22,
+        );
+        m.oval(GOLD, v(0.36 * s, 1.92, -0.42), v(0.036, 0.055, 0.036), 14);
+        m.arc(
+            GOLD,
+            [
+                v(0.35 * s, 1.84, -0.42),
+                v(0.28 * s, 2.02, -0.42),
+                v(0.13 * s, 1.92, -0.42),
+                v(0., 2.07, -0.42),
+            ],
+            0.028,
+            0.034,
+            20,
+        );
+    }
+    let lean = |y: f32| -0.325 - 0.09 * ((y - 0.6) / 1.26).max(0.).powf(1.5);
+    // Buttoned in a diamond. Folds run from one button to the next.
+    m.grid(cloth, 36, 48, false, |u, t| {
+        let (x, y) = (
+            2. * u - 1.,
+            mix(0.60, 1.86 + 0.09 * (1. - (2. * u - 1.).powi(2)), t),
+        );
+        let (a, b) = (3. * x + 5. * t, 3. * x - 5. * t);
+        let tuft = ((a * PI * 0.5).sin() * (b * PI * 0.5).sin())
+            .abs()
+            .powf(0.45);
+        let edge = ((1. - x.powi(8)) * (1. - (2. * t - 1.).powi(8)))
+            .max(0.)
+            .powf(0.4);
+        v(0.355 * x, y, lean(y) + edge * (0.026 + 0.034 * tuft))
+    });
+    m.grid(DARK_OAK, 1, 8, false, |u, t| {
+        let y = mix(0.45, 1.88, t);
+        v(0.37 * (1. - 2. * u), y, lean(y) - 0.02)
+    });
+    m.block(GOLD, v(0., 0.585, -0.318), v(0.74, 0.05, 0.05), 0.012);
+    for i in 0..9 {
+        let a = (i as f32 - 4.) * 0.30;
+        let d = v(a.sin(), a.cos(), 0.);
+        m.apply(
+            v(0., 2.09, -0.41) + d * 0.066,
+            Quat::from_rotation_z(-a),
+            |m| m.oval(GOLD, V::ZERO, v(0.016, 0.050, 0.016), 9),
+        );
+    }
+    m.oval(GOLD, v(0., 2.07, -0.40), v(0.050, 0.040, 0.030), 14);
+}
+fn armchair(m: &mut Model) {
+    let cloth = surface("velvet", 0x6b2536, 74, 0);
+    solid(m, v(0., 0.42, 0.), v(0.78, 0.84, 0.76));
+    m.block(cloth, v(0., 0.27, 0.02), v(0.72, 0.24, 0.68), 0.05);
+    m.block(cloth, v(0., 0.43, 0.06), v(0.54, 0.15, 0.58), 0.065);
+    for s in [-1., 1.] {
+        m.tube(cloth, 16, 14, |t| {
+            let r = 0.075 - 0.02 * (2. * t - 1.).powi(8);
+            (v(0.33 * s, 0.58 - 0.02 * t, -0.28 + 0.62 * t), r)
+        });
+        m.block(cloth, v(0.33 * s, 0.42, 0.03), v(0.11, 0.30, 0.62), 0.04);
+        for z in [-0.28, 0.32] {
+            m.rod(
+                DARK_OAK,
+                v(0.31 * s, 0., z),
+                v(0.30 * s, 0.16, z),
+                0.015,
+                0.026,
+                10,
+            );
+        }
+    }
+    m.grid(cloth, 28, 16, true, |u, t| {
+        let (s, c) = (TAU * u).sin_cos();
+        let y = 0.42 + 0.52 * t;
+        let w = 0.345 * (1. - 0.20 * t.powi(4)) * (1. - (2. * t - 1.).powi(12)).max(0.).powf(0.3);
+        let button = 0.012 * ((s * 9.).cos() * (t * 16.).cos()).max(0.) * c.max(0.);
+        v(s * w, y, -0.29 - 0.07 * t + c * 0.085 - button)
+    });
+}
+fn landing(m: &mut Model) {
+    let mut rng = Random::new(98);
+    // Supper trays put out for collection, each eaten differently.
+    for (i, z) in [-4.72, 3.32].into_iter().enumerate() {
+        m.apply(v(23.12, 0.002, z), yaw(-1.42 + 0.3 * i as f32), |m| {
+            m.block(TIN, V::Y * 0.012, v(0.56, 0.012, 0.40), 0.005);
+            for s in [-1., 1.] {
+                m.rod(
+                    TIN,
+                    v(0.28 * s, 0.028, -0.18),
+                    v(0.28 * s, 0.028, 0.18),
+                    0.008,
+                    0.008,
+                    8,
+                );
+                m.rod(
+                    TIN,
+                    v(-0.28, 0.028, 0.2 * s),
+                    v(0.28, 0.028, 0.2 * s),
+                    0.008,
+                    0.008,
+                    8,
+                );
+            }
+            m.turn(
+                CHINA,
+                v(-0.09, 0.018, 0.03),
+                32,
+                &[
+                    (0., 0.),
+                    (0.09, 0.),
+                    (0.135, 0.014),
+                    (0.136, 0.018),
+                    (0.095, 0.008),
+                    (0., 0.006),
+                ],
+            );
+            let sauce = surface("wax", 0x6d2c18, 28, 0);
+            m.disc(sauce, v(-0.06, 0.026, 0.05), 0.045, 0.002, 14);
+            for k in 0..7 {
+                let c = v(-0.12, 0.030, 0.0) + radial(k as f32 * 2.4) * rng.span(0.01, 0.06);
+                m.oval(
+                    surface("wax", 0xc79a5a, 77, 0),
+                    c,
+                    V::splat(rng.span(0.004, 0.012)),
+                    6,
+                );
+            }
+            m.block(STEEL, v(-0.10, 0.034, -0.02), v(0.19, 0.003, 0.014), 0.001);
+            m.block(STEEL, v(-0.04, 0.034, 0.09), v(0.17, 0.003, 0.012), 0.001);
+            m.grid(CLOTH, 12, 10, false, |u, t| {
+                let h = 0.05 * ((u * 7.).sin() * (t * 5. + u).cos()).abs();
+                v(
+                    0.17 + 0.16 * (u - 0.5) + 0.02 * (t * 7.).sin(),
+                    0.022 + h,
+                    0.06 - 0.2 * (t - 0.5),
+                )
+            });
+            drink(m, v(0.18, 0.018, -0.13), i == 0, false);
+            if i == 0 {
+                // The cover, set down beside the plate.
+                m.turn(
+                    TIN,
+                    v(0.52, 0., 0.10),
+                    30,
+                    &[
+                        (0.15, 0.),
+                        (0.15, 0.012),
+                        (0.138, 0.07),
+                        (0.09, 0.12),
+                        (0., 0.135),
+                    ],
+                );
+                m.oval(BRONZE, v(0.52, 0.15, 0.10), v(0.016, 0.018, 0.016), 12);
+            } else {
+                bottle(m, v(-0.33, 0.018, -0.12), 2);
+            }
+        });
+    }
+    // Shoes left out to be polished, and a card on the handle.
+    for (z, f, heel) in [
+        (-2.52, PATENT, 0.022),
+        (1.42, SATIN, 0.072),
+        (7.12, HIDE, 0.022),
+    ] {
+        shoe(m, f, v(23.30, 0., z), -1.52, heel);
+        shoe(m, f, v(23.29, 0., z + 0.115), -1.70, heel);
+    }
+    m.apply(v(23.50, 1.0, -1.42), yaw(-HALF_PI), |m| {
+        m.block(RED, v(0., -0.09, 0.055), v(0.075, 0.20, 0.002), 0.001);
+        m.block(PAPER, v(0., -0.10, 0.0565), v(0.050, 0.012, 0.0008), 0.);
+        m.block(PAPER, v(0., -0.13, 0.0565), v(0.036, 0.008, 0.0008), 0.);
+    });
+    // Hall table: lamp, a letter nobody finished, the key to 304.
+    m.apply(v(12.3, 0., 8.83), yaw(PI), |m| {
+        solid(m, v(0., 0.42, 0.21), v(1.16, 0.84, 0.40));
+        m.block(
+            surface("stone", 0x2c3a36, 21, 0),
+            v(0., 0.83, 0.21),
+            v(1.18, 0.030, 0.42),
+            0.008,
+        );
+        m.block(DARK_OAK, v(0., 0.755, 0.21), v(1.08, 0.12, 0.36), 0.008);
+        m.block(GOLD, v(0., 0.755, 0.392), v(0.34, 0.045, 0.006), 0.003);
+        for (x, z) in [(-0.50, 0.06), (0.50, 0.06), (-0.50, 0.36), (0.50, 0.36)] {
+            let foot = v(x * 1.06, 0., z);
+            let knee = v(x, 0.70, z);
+            m.arc(
+                DARK_OAK,
+                [
+                    foot,
+                    foot + v(-x * 0.16, 0.22, 0.),
+                    knee + v(x * 0.10, -0.18, 0.),
+                    knee,
+                ],
+                0.014,
+                0.026,
+                12,
+            );
+            m.oval(GOLD, foot + V::Y * 0.018, v(0.022, 0.018, 0.022), 10);
+        }
+        let c = v(-0.38, 0.845, 0.20);
+        m.turn(
+            BRONZE,
+            c,
+            22,
+            &[
+                (0., 0.),
+                (0.075, 0.),
+                (0.075, 0.012),
+                (0.03, 0.03),
+                (0.016, 0.06),
+                (0.030, 0.12),
+                (0.014, 0.17),
+                (0.010, 0.34),
+                (0., 0.34),
+            ],
+        );
+        m.turn(
+            surface("linen", 0xf3d9a4, 78, 0).lit(7),
+            c,
+            30,
+            &[(0.155, 0.29), (0.085, 0.50)],
+        );
+        for (r, y) in [(0.155, 0.29), (0.085, 0.50)] {
+            m.ring(GOLD, c + V::Y * y, r, 0.004, 30);
+        }
+        page(m, v(0.06, 0.846, 0.23), 0.17, 0.23, 0.28, 9);
+        page(m, v(0.19, 0.847, 0.18), 0.17, 0.23, -0.12, 6);
+        m.rod(
+            PATENT,
+            v(0.03, 0.853, 0.33),
+            v(0.15, 0.853, 0.28),
+            0.005,
+            0.003,
+            8,
+        );
+        m.apply(v(0.40, 0.848, 0.26), yaw(0.7), |m| {
+            m.ring(BRONZE, V::Y * 0.004, 0.018, 0.003, 16);
+            m.rod(
+                BRONZE,
+                v(0.018, 0.004, 0.),
+                v(0.075, 0.004, 0.),
+                0.0035,
+                0.0035,
+                7,
+            );
+            m.block(
+                BRONZE,
+                v(0.070, 0.004, 0.009),
+                v(0.014, 0.003, 0.016),
+                0.001,
+            );
+            m.block(HIDE, v(-0.055, 0.004, 0.), v(0.070, 0.005, 0.030), 0.002);
+        });
+        drink(m, v(0.47, 0.845, 0.12), true, false);
+    });
+    // Somebody meant to come straight back for this coat.
+    m.apply(v(13.72, 0., 8.24), yaw(PI + 0.38), |m| {
+        armchair(m);
+        m.grid(CAMEL, 22, 26, false, |u, t| {
+            // Over the back, down the seat and off the front edge.
+            let path = [
+                v(0., 0.62, -0.47),
+                v(0., 1.00, -0.40),
+                v(0., 0.80, -0.22),
+                v(0., 0.53, -0.10),
+                v(0., 0.52, 0.22),
+                v(0., 0.30, 0.41),
+            ];
+            let s = t * (path.len() - 1) as f32;
+            let i = (s as usize).min(path.len() - 2);
+            let k = s - i as f32;
+            let p = path[i].lerp(path[i + 1], k * k * (3. - 2. * k));
+            let x = (u - 0.5) * (0.50 - 0.10 * (t - 0.4).abs()) + 0.06 * (t * 5.).sin();
+            p + v(
+                x,
+                0.006 * (u * 13. + t * 6.).sin() - 0.05 * (2. * u - 1.).powi(4),
+                0.010 * (u * 13.).cos(),
+            )
+        });
+        tag(m, v(0.16, 0.50, 0.34), 0.4);
+    });
+    // Porter's cart: a brass cage over somebody's whole life.
+    m.apply(v(16.4, 0., 8.12), yaw(0.05), |m| {
+        solid(m, v(0., 0.5, 0.), v(1.16, 1.0, 0.62));
+        m.block(
+            surface("velvet", 0x5c1f2c, 88, 0),
+            v(0., 0.24, 0.),
+            v(1.08, 0.022, 0.54),
+            0.006,
+        );
+        m.block(BRONZE, v(0., 0.215, 0.), v(1.14, 0.035, 0.60), 0.012);
+        for (x, z) in [(-0.44, 0.2), (0.44, 0.2), (-0.44, -0.2), (0.44, -0.2)] {
+            m.apply(v(x, 0.085, z), Quat::from_rotation_x(HALF_PI), |m| {
+                m.disc(RUBBER, V::ZERO, 0.085, 0.032, 22)
+            });
+            m.rod(BRONZE, v(x, 0.10, z), v(x, 0.21, z), 0.012, 0.016, 8);
+        }
+        for s in [-1., 1.] {
+            for z in [-0.25, 0.25] {
+                m.arc(
+                    GOLD,
+                    [
+                        v(0.53 * s, 0.23, z),
+                        v(0.56 * s, 1.45, z),
+                        v(0.38 * s, 1.80, z),
+                        v(0., 1.84, z),
+                    ],
+                    0.016,
+                    0.016,
+                    26,
+                );
+            }
+        }
+        m.rod(
+            GOLD,
+            v(0., 1.84, -0.25),
+            v(0., 1.84, 0.25),
+            0.016,
+            0.016,
+            10,
+        );
+        m.oval(GOLD, v(0., 1.89, 0.), v(0.034, 0.05, 0.034), 14);
+        m.block(HIDE, v(-0.10, 0.36, 0.02), v(0.74, 0.21, 0.44), 0.03);
+        for x in [-0.34, 0.14] {
+            m.block(PATENT, v(x, 0.36, 0.02), v(0.035, 0.216, 0.446), 0.012);
+            m.block(BRONZE, v(x, 0.41, 0.245), v(0.042, 0.032, 0.008), 0.003);
+        }
+        m.apply(v(-0.06, 0.555, 0.), yaw(0.12), |m| {
+            m.block(
+                surface("leather", 0x23414a, 47, 2),
+                V::ZERO,
+                v(0.60, 0.18, 0.38),
+                0.026,
+            );
+            m.block(BRONZE, v(0., 0.02, 0.192), v(0.10, 0.03, 0.006), 0.003);
+        });
+        m.turn(
+            surface("velvet", 0xa97f86, 78, 0),
+            v(-0.12, 0.65, 0.),
+            32,
+            &[
+                (0., 0.),
+                (0.17, 0.),
+                (0.172, 0.15),
+                (0.178, 0.152),
+                (0.178, 0.19),
+                (0.168, 0.20),
+                (0., 0.205),
+            ],
+        );
+        m.block(HIDE, v(0.42, 0.34, -0.03), v(0.16, 0.19, 0.34), 0.05);
+        tag(m, v(-0.30, 0.42, 0.255), 0.1);
+        tag(m, v(0.10, 0.60, 0.21), -0.2);
+        coat(m, WOOL, v(0.28, 1.80, 0.), 1.4, 0.86);
+    });
+    // Umbrellas, and a morning paper outside 302.
+    let c = v(10.44, 0., 8.40);
+    solid(m, c + V::Y * 0.3, v(0.3, 0.6, 0.3));
+    m.turn(
+        COPPER,
+        c,
+        24,
+        &[
+            (0., 0.02),
+            (0.11, 0.),
+            (0.12, 0.02),
+            (0.105, 0.28),
+            (0.13, 0.54),
+            (0.136, 0.55),
+            (0.12, 0.53),
+            (0.095, 0.28),
+            (0., 0.05),
+        ],
+    );
+    for (i, f) in [WOOL, RED, PATENT].into_iter().enumerate() {
+        let d = radial(i as f32 * 2.2) * 0.075;
+        let (a, b) = (c + d * 0.3 + V::Y * 0.05, c + d * 1.5 + V::Y * 0.80);
+        m.tube(f, 9, 14, |t| (a.lerp(b, t), 0.010 + 0.022 * (t * PI).sin()));
+        m.arc(
+            DARK_OAK,
+            [
+                b,
+                b + v(0., 0.12, 0.),
+                b + v(0.07, 0.13, 0.),
+                b + v(0.065, 0.05, 0.),
+            ],
+            0.010,
+            0.010,
+            10,
+        );
+    }
+    m.apply(v(22.86, 0.004, 0.62), yaw(0.5), |m| {
+        for i in 0..5 {
+            m.block(
+                PAPER,
+                v(0.004 * i as f32, 0.003 + 0.005 * i as f32, 0.),
+                v(0.30, 0.0045, 0.40),
+                0.002,
+            );
+        }
+        page(m, v(0.016, 0.027, 0.), 0.29, 0.39, 0., 21);
+    });
+}
+
+fn soiree(m: &mut Model) {
+    let mut rng = Random::new(1889);
+    // Guest book, open at a page with one name struck out.
+    m.apply(v(5.14, 0., 8.83), yaw(PI), |m| {
+        solid(m, v(0., 0.42, 0.22), v(1.24, 0.84, 0.42));
+        m.block(
+            surface("stone", 0xc9bfae, 19, 0),
+            v(0., 0.835, 0.22),
+            v(1.26, 0.032, 0.44),
+            0.009,
+        );
+        m.block(GOLD, v(0., 0.762, 0.22), v(1.16, 0.10, 0.38), 0.010);
+        for x in [-0.52, 0.52] {
+            for z in [0.06, 0.38] {
+                m.turn(
+                    GOLD,
+                    v(x, 0., z),
+                    14,
+                    &[
+                        (0., 0.),
+                        (0.022, 0.),
+                        (0.028, 0.03),
+                        (0.014, 0.06),
+                        (0.020, 0.30),
+                        (0.030, 0.62),
+                        (0.020, 0.66),
+                        (0.036, 0.71),
+                        (0., 0.71),
+                    ],
+                );
+            }
+        }
+        m.arc(
+            GOLD,
+            [
+                v(-0.5, 0.2, 0.22),
+                v(-0.2, 0.34, 0.22),
+                v(0.2, 0.34, 0.22),
+                v(0.5, 0.2, 0.22),
+            ],
+            0.012,
+            0.012,
+            20,
+        );
+        let top = 0.852;
+        m.block(
+            HIDE,
+            v(0.02, top + 0.012, 0.25),
+            v(0.50, 0.024, 0.33),
+            0.006,
+        );
+        for s in [-1., 1.] {
+            m.grid(PAPER, 8, 2, false, |u, t| {
+                let x = if s > 0. { u } else { 1. - u };
+                v(
+                    0.02 + s * (0.004 + 0.225 * x),
+                    top + 0.026 + 0.022 * (x * PI).sin() * (1. - x),
+                    0.25 + (0.5 - t) * 0.29,
+                )
+            });
+            for i in 0..11 {
+                let long = rng.span(0.07, 0.17);
+                let z = 0.13 + i as f32 * 0.022;
+                m.block(
+                    PRINT,
+                    v(0.02 + s * 0.12 - 0.02, top + 0.0425, z),
+                    v(long, 0.0006, 0.003),
+                    0.,
+                );
+            }
+        }
+        m.block(
+            RED,
+            v(0.12, top + 0.0435, 0.218),
+            v(0.15, 0.0006, 0.003),
+            0.,
+        );
+        m.rod(
+            PATENT,
+            v(0.24, top + 0.05, 0.30),
+            v(0.16, top + 0.045, 0.19),
+            0.006,
+            0.003,
+            9,
+        );
+        // Gloves taken off to sign, a dish of sugared almonds, a tired flute.
+        for i in 0..2 {
+            m.apply(
+                v(0.44, top + 0.004 + 0.012 * i as f32, 0.24),
+                yaw(0.5 - 0.5 * i as f32),
+                |m| {
+                    m.block(CHINA, v(0., 0.006, 0.05), v(0.07, 0.011, 0.13), 0.005);
+                    for k in 0..4 {
+                        let x = (k as f32 - 1.5) * 0.017;
+                        m.rod(
+                            CHINA,
+                            v(x, 0.006, -0.01),
+                            v(x * 1.35, 0.006, -0.085),
+                            0.008,
+                            0.006,
+                            8,
+                        );
+                    }
+                    m.rod(
+                        CHINA,
+                        v(0.032, 0.006, 0.04),
+                        v(0.066, 0.006, -0.01),
+                        0.009,
+                        0.006,
+                        8,
+                    );
+                },
+            );
+        }
+        m.turn(
+            TIN,
+            v(-0.42, top, 0.26),
+            26,
+            &[
+                (0., 0.),
+                (0.04, 0.),
+                (0.03, 0.02),
+                (0.085, 0.045),
+                (0.088, 0.05),
+                (0.03, 0.028),
+                (0., 0.026),
+            ],
+        );
+        for i in 0..24 {
+            let p = v(-0.42, top + 0.038 + 0.006 * (i % 3) as f32, 0.26)
+                + radial(i as f32 * 2.4) * (0.012 * (i as f32).sqrt());
+            let f = [CHINA, SATIN, surface("wax", 0xb9cfa8, 47, 0)][i % 3];
+            m.oval(f, p, v(0.011, 0.007, 0.007), 7);
+        }
+        drink(m, v(-0.24, top, 0.12), false, false);
+        drink(m, v(-0.17, top, 0.30), true, false);
+    });
+    // Coats of everyone who came in from the cold.
+    m.apply(v(-5.14, 0., 8.42), yaw(PI), |m| {
+        solid(m, v(0., 0.85, 0.), v(1.72, 1.7, 0.42));
+        for s in [-1., 1.] {
+            m.rod(
+                GOLD,
+                v(0.82 * s, 0.05, 0.),
+                v(0.82 * s, 1.72, 0.),
+                0.016,
+                0.016,
+                12,
+            );
+            m.rod(
+                GOLD,
+                v(0.82 * s, 0.05, -0.22),
+                v(0.82 * s, 0.05, 0.22),
+                0.014,
+                0.014,
+                10,
+            );
+            m.oval(GOLD, v(0.82 * s, 1.75, 0.), v(0.028, 0.034, 0.028), 12);
+        }
+        m.rod(
+            GOLD,
+            v(-0.82, 1.68, 0.),
+            v(0.82, 1.68, 0.),
+            0.014,
+            0.014,
+            12,
+        );
+        let coats = [
+            WOOL,
+            CAMEL,
+            PATENT,
+            surface("velvet", 0x5a2436, 80, 0),
+            WOOL,
+            surface("velvet", 0x8f8a80, 92, 0),
+            WOOL,
+        ];
+        for (i, f) in coats.into_iter().enumerate() {
+            let x = -0.66 + i as f32 * 0.205 + rng.span(-0.02, 0.02);
+            coat(
+                m,
+                f,
+                v(x, 1.69, 0.),
+                HALF_PI + rng.span(-0.22, 0.22),
+                rng.span(0.82, 1.08),
+            );
+        }
+        // A top hat and a scarf that slid to the floor.
+        m.turn(
+            PATENT,
+            v(0.62, 0.06, 0.02),
+            30,
+            &[
+                (0.075, 0.),
+                (0.14, 0.004),
+                (0.142, 0.010),
+                (0.082, 0.012),
+                (0.078, 0.13),
+                (0.084, 0.145),
+                (0., 0.148),
+            ],
+        );
+        m.grid(surface("silk", 0xd8cfc0, 52, 0), 26, 5, false, |u, t| {
+            v(
+                -0.5 + 0.62 * u + 0.05 * (u * 9.).sin(),
+                0.006 + 0.022 * ((u * 21.).sin() * (t * 4.).cos()).abs(),
+                0.25 + 0.14 * (t - 0.5) + 0.07 * (u * 6.).sin(),
+            )
+        });
+    });
+    // Champagne, on a trolley parked in the corner.
+    m.apply(v(8.35, 0., -7.36), yaw(-0.16), |m| {
+        solid(m, v(0., 0.42, 0.), v(0.92, 0.84, 0.52));
+        for (x, z) in [(-0.42, 0.22), (0.42, 0.22), (-0.42, -0.22), (0.42, -0.22)] {
+            m.rod(GOLD, v(x, 0.06, z), v(x, 0.92, z), 0.011, 0.011, 9);
+            m.apply(v(x, 0.05, z), Quat::from_rotation_z(HALF_PI), |m| {
+                m.disc(RUBBER, V::ZERO, 0.05, 0.022, 18)
+            });
+        }
+        for y in [0.30, 0.80] {
+            m.block(DARK_OAK, v(0., y, 0.), v(0.90, 0.020, 0.50), 0.006);
+            for s in [-1., 1.] {
+                m.rod(
+                    GOLD,
+                    v(-0.42, y + 0.06, 0.24 * s),
+                    v(0.42, y + 0.06, 0.24 * s),
+                    0.006,
+                    0.006,
+                    8,
+                );
+            }
+        }
+        let c = v(-0.18, 0.81, 0.);
+        m.turn(
+            STEEL,
+            c,
+            32,
+            &[
+                (0., 0.),
+                (0.085, 0.),
+                (0.11, 0.17),
+                (0.125, 0.20),
+                (0.118, 0.198),
+                (0.10, 0.16),
+                (0., 0.15),
+            ],
+        );
+        for i in 0..18 {
+            let p = c + radial(i as f32 * 2.4) * (0.022 * (i as f32).sqrt()) + V::Y * 0.165;
+            m.apply(p, yaw(i as f32), |m| {
+                m.block(GLASS, V::ZERO, V::splat(0.034), 0.006)
+            });
+        }
+        for (a, lean) in [(0.4, 0.34), (2.7, 0.42)] {
+            m.apply(c + V::Y * 0.05, yaw(a) * Quat::from_rotation_z(lean), |m| {
+                bottle(m, V::ZERO, 0)
+            });
+        }
+        m.grid(CLOTH, 14, 10, false, |u, t| {
+            v(
+                -0.10 + 0.26 * (u - 0.5),
+                1.02 - 0.24 * (2. * t - 1.).powi(2) + 0.006 * (u * 20.).sin(),
+                0.10 + 0.05 * (2. * t - 1.),
+            )
+        });
+        for i in 0..7 {
+            let c = v(
+                0.10 + (i % 4) as f32 * 0.085,
+                0.81,
+                -0.12 + (i / 4) as f32 * 0.11,
+            );
+            drink(m, c, i % 3 == 1, false);
+        }
+        for i in 0..5 {
+            m.apply(
+                v(-0.30 + i as f32 * 0.13, 0.352, 0.02),
+                Quat::from_rotation_x(HALF_PI),
+                |m| bottle(m, V::Y * -0.15, i),
+            );
+        }
+        for _ in 0..4 {
+            let p = v(rng.span(-0.6, 0.7), 0.011, rng.span(0.32, 0.7));
+            m.apply(
+                p,
+                yaw(rng.span(0., 6.)) * Quat::from_rotation_z(HALF_PI),
+                |m| {
+                    m.turn(
+                        surface("wax", 0xb58a57, 88, 0),
+                        V::ZERO,
+                        10,
+                        &[
+                            (0., -0.014),
+                            (0.010, -0.014),
+                            (0.009, 0.002),
+                            (0.013, 0.006),
+                            (0.012, 0.016),
+                            (0., 0.018),
+                        ],
+                    );
+                },
+            );
+        }
+    });
+    // The decorators' ladder never got further than the curtain.
+    m.apply(v(4.92, 0., -7.30), Quat::from_rotation_x(-0.135), |m| {
+        solid(m, v(0., 0.6, 0.), v(0.46, 1.2, 0.10));
+        for s in [-1., 1.] {
+            m.block(OAK, v(0.20 * s, 1.72, 0.), v(0.028, 3.44, 0.062), 0.006);
+        }
+        for i in 0..11 {
+            let y = 0.24 + i as f32 * 0.30;
+            m.rod(OAK, v(-0.20, y, 0.), v(0.20, y, 0.), 0.015, 0.015, 9);
+        }
+        for i in 0..4 {
+            let c = v(-0.06 + i as f32 * 0.012, 0.26 + 0.02 * i as f32, 0.05);
+            m.apply(c, Quat::from_rotation_x(HALF_PI - 0.2), |m| {
+                m.ring(CORD, V::ZERO, 0.085, 0.006, 26)
+            });
+        }
+    });
+    // A gust from the terrace took the second violin's part.
+    for i in 0..9 {
+        let p = v(
+            -4.05 + rng.span(-0.62, 0.9),
+            0.002 + 0.0012 * i as f32,
+            -3.35 + rng.span(-0.7, 0.55),
+        );
+        let turn = rng.span(-1.6, 1.6);
+        page(m, p, 0.22, 0.30, turn, 0);
+        m.apply(p, yaw(turn), |m| {
+            for line in 0..6 {
+                let z = -0.115 + line as f32 * 0.046;
+                for k in 0..3 {
+                    m.block(
+                        PRINT,
+                        v(0., 0.0022, z + k as f32 * 0.005),
+                        v(0.18, 0.0003, 0.0008),
+                        0.,
+                    );
+                }
+                for k in 0..9 {
+                    let x = -0.08 + k as f32 * 0.019;
+                    let up = 0.004 * ((k * 7 + line * 3 + i) % 4) as f32;
+                    m.block(PRINT, v(x, 0.0025, z + up), v(0.005, 0.0004, 0.004), 0.);
+                }
+            }
+        });
+    }
+    // One slipper under the edge of the cloth. She is not coming back for it.
+    shoe(m, SATIN, v(-4.92, 0., 4.62), 0.9, 0.075);
+    m.apply(
+        v(-4.66, 0.027, 4.90),
+        yaw(2.2) * Quat::from_rotation_z(1.32),
+        |m| shoe(m, SATIN, V::ZERO, 0., 0.075),
+    );
+    // A place card torn across, and the halves dropped apart.
+    for (x, z, turn, side) in [(4.71, 4.28, 0.4, -1.), (4.88, 4.13, -0.5, 1.)] {
+        m.apply(v(x, 0.002, z), yaw(turn), |m| {
+            m.grid(PAPER, 8, 1, false, |u, t| {
+                let rip = 0.006 * (u * 41.).sin() + 0.003 * (u * 97.).cos();
+                let z = if t > 0.5 { rip } else { 0.040 * side };
+                let (x, z) = (
+                    (u - 0.5) * 0.10,
+                    if side < 0. { -0.040 + (z + 0.040) } else { z },
+                );
+                v(x * -side, 0.003 + 0.004 * (u * 5.).sin().abs(), z)
+            });
+            m.block(
+                PRINT,
+                v(0., 0.0085, 0.018 * side),
+                v(0.055, 0.0004, 0.005),
+                0.,
+            );
+            m.rod(
+                GOLD,
+                v(-0.05, 0.008, 0.036 * side),
+                v(0.05, 0.008, 0.036 * side),
+                0.0008,
+                0.0008,
+                4,
+            );
+        });
+    }
+    // Glasses end up on whatever is flat. The dado rail is just wide enough.
+    for (i, (s, z)) in [
+        (-1., -5.42),
+        (-1., -3.35),
+        (1., -6.32),
+        (1., 3.86),
+        (1., 4.06),
+        (-1., 7.38),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        drink(m, v(9.808 * s, 1.0525, z), i % 2 == 0, false);
+    }
+    drink(m, v(-8.42, 0., 3.02), true, false);
+    m.apply(
+        v(4.62, 0.036, -2.60),
+        yaw(0.7) * Quat::from_rotation_z(HALF_PI - 0.1),
+        |m| drink(m, V::ZERO, false, false),
+    );
+    m.grid(CLOTH, 16, 14, false, |u, t| {
+        let h = 0.045 * ((u * 8. + t).sin() * (t * 6.).cos()).abs() * (1. - (2. * u - 1.).powi(4));
+        v(
+            8.62 + 0.42 * (u - 0.5) + 0.05 * (t * 7.).sin(),
+            0.003 + h,
+            -2.72 - 0.38 * (t - 0.5) + 0.04 * (u * 8.).cos(),
+        )
+    });
+    // Power for the photographer, taped where people cross it.
+    let run = |t: f32| {
+        let p = bezier(
+            [
+                v(7.86, 0.009, 1.16),
+                v(8.9, 0.009, 1.9),
+                v(8.2, 0.009, 3.0),
+                v(9.74, 0.009, 3.92),
+            ],
+            t,
+        );
+        p + v(0.05 * (t * 19.).sin(), 0., 0.04 * (t * 13.).cos())
+    };
+    m.tube(RUBBER, 7, 70, |t| (run(t), 0.0065));
+    for t in [0.24, 0.52, 0.80] {
+        let d = run(t + 0.01) - run(t);
+        sheet(
+            m,
+            SLATE,
+            run(t) + V::Y * 0.005,
+            v(0.055, 0.004, 0.24),
+            d.x.atan2(d.z) + HALF_PI,
+        );
+    }
+    m.block(CREAM, v(9.806, 0.40, 3.92), v(0.022, 0.12, 0.08), 0.006);
+    m.arc(
+        RUBBER,
+        [
+            v(9.74, 0.009, 3.92),
+            v(9.80, 0.02, 3.92),
+            v(9.77, 0.25, 3.92),
+            v(9.80, 0.38, 3.92),
+        ],
+        0.0065,
+        0.0065,
+        14,
+    );
+}
+
+/// Dry leaves the wind has sorted into the corners of the terrace.
+fn litter(m: &mut Model) {
+    let mut rng = Random::new(77);
+    let tones = [0x7a4a22, 0x9a6a2c, 0x5a3420, 0x86331f].map(|c| surface("paper", c, 74, 0));
+    let drifts = [
+        (-23.2, -16.3, 0.7, 34),
+        (23.2, -16.2, 0.7, 34),
+        (-15.0, -15.3, 0.9, 20),
+        (-9.0, -15.2, 0.9, 18),
+        (4.0, -15.3, 0.9, 20),
+        (15.0, -15.2, 0.9, 20),
+        (-9.6, -8.5, 1.1, 26),
+        (-4.2, -8.5, 0.6, 20),
+        (5.4, -8.5, 1.0, 26),
+        (12.4, -8.5, 1.1, 24),
+        (23.1, -8.6, 0.6, 16),
+        (3.6, -11.4, 1.3, 14),
+        (0., -12.6, 5.5, 44),
+        (-13., -12.4, 5.5, 40),
+        (15., -12.3, 5.0, 34),
+    ];
+    for (x, z, reach, count) in drifts {
+        for _ in 0..count {
+            let r = reach * rng.unit().powf(0.8);
+            let p = v(x, 0., z) + radial(rng.span(0., TAU)) * r * v(1.5, 0., 0.42);
+            if p.z > -8.24 || p.z < -16.7 || p.x.abs() > 23.7 {
+                continue;
+            }
+            let long = rng.span(0.026, 0.055);
+            let curl = rng.span(0.15, 0.75);
+            let twist = rng.span(-0.4, 0.4);
+            let f = tones[(rng.unit() * 3.99) as usize];
+            m.apply(p + V::Y * 0.003, yaw(rng.span(0., TAU)), |m| {
+                m.grid(f, 4, 5, false, |u, t| {
+                    let s = 2. * u - 1.;
+                    let w = 0.46
+                        * (PI * (0.06 + 0.92 * t)).sin().max(0.).powf(0.7)
+                        * (1. + 0.12 * (t * 25.).cos());
+                    let y = curl * (0.55 * (t - 0.5).powi(2) + 0.35 * s * s * w)
+                        + twist * s * (t - 0.5) * 0.3;
+                    v(s * w * long, y.max(0.) * long * 1.6, (0.5 - t) * 2. * long)
+                });
+            });
+        }
+    }
+}

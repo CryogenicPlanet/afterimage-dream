@@ -8,6 +8,7 @@ use crate::{
 use glam::{Vec2, vec2};
 
 mod equipment;
+mod liquid;
 mod mechanism;
 mod plots;
 mod pressure;

@@ -42,12 +42,16 @@ pub struct Pipelines {
     pub opaque: [RenderPipeline; 2],
     pub landscape: RenderPipeline,
     pub open_landscape: RenderPipeline,
+    pub town_front: [RenderPipeline; 2],
+    pub town_trim: [RenderPipeline; 2],
+    pub town_pierced: RenderPipeline,
     pub covered: [RenderPipeline; 2],
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
     pub room_depth: RenderPipeline,
     pub skin_depth: RenderPipeline,
     pub skin_stride: RenderPipeline,
+    pub gloss: RenderPipeline,
     pub temporal: BindGroupLayout,
     pub settle: RenderPipeline,
     pub clipped: [RenderPipeline; 2],
@@ -220,6 +224,7 @@ impl Pipelines {
                         multisampled: false,
                     },
                 ),
+                sampled,
             ],
         );
         let cloth = layout(d, "Wardrobe", &[sampled, sampled, uniform]);
@@ -272,6 +277,8 @@ impl Pipelines {
                     include_str!("stonework.wgsl"),
                     "\n",
                     include_str!("joinery.wgsl"),
+                    "\n",
+                    include_str!("canvases.wgsl"),
                     "\n",
                     include_str!("people.wgsl"),
                     "\n",
@@ -422,7 +429,7 @@ impl Pipelines {
             let color_target = [Some(ColorTargetState {
                 format: if finish {
                     output
-                } else if fs == "clothStride" {
+                } else if matches!(fs, "clothStride" | "roomGloss") {
                     STRIDE
                 } else if matches!(
                     fs,
@@ -579,19 +586,20 @@ impl Pipelines {
             )
         };
         let landscape = || {
-            rayon::join(
-                || new("building", "horizonPixel", &walls, &buildings, None, true),
-                || {
-                    new(
-                        "building",
-                        "openHorizonPixel",
-                        &walls,
-                        &buildings,
-                        None,
-                        true,
-                    )
-                },
-            )
+            use rayon::prelude::*;
+            let outdoor: Vec<_> = [
+                "horizonPixel",
+                "openHorizonPixel",
+                "frontPixel",
+                "frontClipped",
+                "trimPixel",
+                "trimClipped",
+                "piercedPixel",
+            ]
+            .into_par_iter()
+            .map(|fs| new("building", fs, &walls, &buildings, None, true))
+            .collect();
+            <[RenderPipeline; 7]>::try_from(outdoor).unwrap()
         };
         let costumes = || {
             rayon::join(
@@ -613,7 +621,21 @@ impl Pipelines {
                 (opaque, (covered, clipped)),
                 ((core_covered, core_wall), (core_clipped, core_clipped_wall)),
             ),
-            ((alpha, (core_alpha, optical_alpha)), ((skin, wisps), (landscape, open_landscape))),
+            (
+                (alpha, (core_alpha, optical_alpha)),
+                (
+                    (skin, wisps),
+                    [
+                        landscape,
+                        open_landscape,
+                        front,
+                        front_cut,
+                        trim,
+                        trim_cut,
+                        town_pierced,
+                    ],
+                ),
+            ),
         ) = rayon::join(rooms, || {
             rayon::join(translucent, || rayon::join(costumes, landscape))
         });
@@ -639,6 +661,7 @@ impl Pipelines {
             false,
         );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
+        let gloss = new("building", "roomGloss", &walls, &buildings, None, false);
         let skin_stride = new(
             "personStride",
             "clothStride",
@@ -765,12 +788,16 @@ impl Pipelines {
             opaque,
             landscape,
             open_landscape,
+            town_front: [front, front_cut],
+            town_trim: [trim, trim_cut],
+            town_pierced,
             covered,
             core_covered,
             core_wall,
             room_depth,
             skin_depth,
             skin_stride,
+            gloss,
             temporal,
             settle,
             clipped,

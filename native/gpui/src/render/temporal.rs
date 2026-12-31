@@ -23,6 +23,8 @@ pub(super) struct Sample {
     /// Least weight of the new frame. One discards the history.
     pub fresh: f32,
     pub index: u32,
+    /// How far the eye moved since the last frame.
+    pub travelled: f32,
 }
 
 fn halton(mut i: u32, base: u32) -> f32 {
@@ -55,6 +57,7 @@ impl Temporal {
         let i = self.index % CYCLE + 1;
         let jitter = Vec2::new(halton(i, 2) - 0.5, halton(i, 3) - 0.5) * 2.
             / Vec2::new(size.0 as f32, size.1 as f32);
+        let travelled = past.as_ref().map_or(0., |p| p.eye.distance(eye));
         let before = past.map_or(vp, |p| p.vp);
         if live {
             self.last = Some(Past { vp, eye, world });
@@ -64,6 +67,7 @@ impl Temporal {
             before,
             fresh: 1. / (self.run + 1) as f32,
             index: self.index,
+            travelled,
         }
     }
 }

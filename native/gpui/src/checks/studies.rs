@@ -36,7 +36,7 @@ fn every_offered_page_is_a_real_playable_request() {
         for s in pages {
             let mut g = layer(depth);
             let words = s.request;
-            let before = g.mood.environment.clone();
+            let before = (g.mood.environment.clone(), g.mood.water.clone());
             let picture = image::load_from_memory(s.picture).unwrap();
             assert_eq!((picture.width(), picture.height()), (640, 360));
             let request = g
@@ -47,7 +47,7 @@ fn every_offered_page_is_a_real_playable_request() {
                 Some(Err(e)) => errors.push(format!("{depth} {words} failed: {e:#}")),
                 Some(Ok(_)) => {
                     advance(&mut g, 0.5);
-                    if g.mood.environment == before {
+                    if (&g.mood.environment, &g.mood.water) == (&before.0, &before.1) {
                         errors.push(format!("{depth} {words}: no change"))
                     }
                 }

@@ -109,7 +109,7 @@ pub(crate) fn chair(m: &mut Model, seed: u32, shape: Form) {
     }
 }
 
-fn drink(m: &mut Model, c: V, wine: bool, broken: bool) {
+pub(crate) fn drink(m: &mut Model, c: V, wine: bool, broken: bool) {
     let profile = [
         (0., 0.),
         (0.035, 0.001),

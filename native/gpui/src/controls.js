@@ -820,7 +820,7 @@ function clearMobius(){w.environment.mobius=null}
 function fifthLift(options={},visit=true){walkSpace("lift",options,visit,["brass"])}
 function clearLift(){w.environment.lift=null}
 function onRoom(room,code,caption){schedule({room},code,caption)}
-function waterFigure(who="Mira"){w.water={form:"figure",who}}
+function waterFigure(who="Mira"){w.water={form:"figure",who:guest(stasisTarget(who)).name}}
 function liftWater(){w.water={form:"lifted"}}
 function releaseWater(){
   if(!w.water)throw Error("Lift the water first.")

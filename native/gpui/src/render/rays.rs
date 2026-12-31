@@ -8,6 +8,7 @@
 //! baked lamp field and screen-space contact light the room as before.
 use super::{
     CAST, Geometry, Instances, S, Shape, TV, Tex, Use, VISITORS, gpu, init, pipeline, storage,
+    target,
 };
 use crate::{
     geometry::{Instance, Mesh, Vertex},
@@ -41,8 +42,8 @@ pub(super) fn features(adapter: &gpu::Adapter) -> gpu::Features {
 }
 pub(super) fn limits(adapter: &gpu::Adapter) -> gpu::Limits {
     let mut limits = gpu::Limits {
-        // The stage reads the traced light besides its sixteen materials.
-        max_sampled_textures_per_shader_stage: 17,
+        // The stage reads the traced light and reflections besides its sixteen materials.
+        max_sampled_textures_per_shader_stage: 18,
         ..Default::default()
     };
     if !features(adapter).is_empty() {
@@ -225,9 +226,10 @@ struct Canvas {
     depth: gpu::TextureView,
     size: [u32; 2],
     trace: gpu::BindGroup,
+    mirror: gpu::BindGroup,
     gather: [gpu::BindGroup; 2],
     smooth: [[gpu::BindGroup; PASSES]; 2],
-    lit: gpu::TextureView,
+    lit: [gpu::TextureView; 2],
 }
 
 pub(super) struct Rays {
@@ -247,8 +249,9 @@ pub(super) struct Rays {
     turning: Vec<(gpu::Blas, Instance, [u32; 4])>,
     bulbs: gpu::Buffer,
     cells: gpu::Buffer,
-    layouts: [gpu::BindGroupLayout; 3],
+    layouts: [gpu::BindGroupLayout; 4],
     trace: gpu::ComputePipeline,
+    mirror: gpu::ComputePipeline,
     gather: gpu::ComputePipeline,
     smooth: [gpu::ComputePipeline; PASSES],
     canvas: Option<Canvas>,
@@ -418,14 +421,18 @@ impl Rays {
             stage,
             gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
         );
-        let output = (
-            stage,
-            gpu::BindingType::StorageTexture {
-                access: gpu::StorageTextureAccess::WriteOnly,
-                format: pipeline::HDR,
-                view_dimension: gpu::TextureViewDimension::D2Array,
-            },
-        );
+        let written = |view_dimension| {
+            (
+                stage,
+                gpu::BindingType::StorageTexture {
+                    access: gpu::StorageTextureAccess::WriteOnly,
+                    format: pipeline::HDR,
+                    view_dimension,
+                },
+            )
+        };
+        let output = written(gpu::TextureViewDimension::D2Array);
+        let picture = written(gpu::TextureViewDimension::D2);
         let layouts = [
             pipeline::layout(
                 d,
@@ -441,6 +448,14 @@ impl Rays {
                 &[uniform, depth, screen, layers, layers, output],
             ),
             pipeline::layout(d, "Smoothed light", &[uniform, layers, output]),
+            pipeline::layout(
+                d,
+                "Reflections",
+                &[
+                    uniform, depth, screen, volume, volume, sampler, scene, scene, list, list,
+                    picture,
+                ],
+            ),
         ];
         let module = |label, body: &str| {
             d.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -456,7 +471,20 @@ impl Rays {
                 "\n",
                 include_str!("harmonics.wgsl"),
                 "\n",
+                include_str!("sight.wgsl"),
+                "\n",
                 include_str!("rays.wgsl")
+            ),
+        );
+        let mirroring = module(
+            "Reflections",
+            concat!(
+                "enable wgpu_ray_query;\n",
+                include_str!("frame.wgsl"),
+                "\n",
+                include_str!("sight.wgsl"),
+                "\n",
+                include_str!("mirrored.wgsl")
             ),
         );
         let settling = module(
@@ -530,6 +558,7 @@ impl Rays {
                 (GRID.iter().product::<usize>() * PER_CELL * 2) as u64,
             ),
             trace: compute(&casting, "trace", &layouts[0], &[]),
+            mirror: compute(&mirroring, "mirror", &layouts[3], &[]),
             gather: compute(&settling, "gather", &layouts[1], &[]),
             smooth: std::array::from_fn(|i| {
                 compute(
@@ -769,7 +798,9 @@ impl Rays {
         {
             return false;
         }
-        let sheet = || layered(d, size, Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING);
+        let usage = Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING;
+        let sheet = || layered(d, size, usage);
+        let mirrored = target(d, w, h, pipeline::HDR, usage).create_view(&Default::default());
         let raw = sheet();
         let past = [sheet(), sheet()];
         let work = [sheet(), sheet()];
@@ -791,6 +822,23 @@ impl Rays {
                 self.bulbs.as_entire_binding(),
                 self.cells.as_entire_binding(),
                 TV(&raw),
+            ],
+        );
+        let mirror = pipeline::group(
+            d,
+            &self.layouts[3],
+            &[
+                camera.clone(),
+                TV(depth),
+                TV(stride),
+                TV(&fields[0]),
+                TV(&fields[1]),
+                S(linear),
+                self.still.as_binding(),
+                self.live.as_binding(),
+                self.facets.as_entire_binding(),
+                self.bodies.as_entire_binding(),
+                TV(&mirrored),
             ],
         );
         let gather = std::array::from_fn(|i| {
@@ -827,22 +875,24 @@ impl Rays {
             depth: depth.clone(),
             size,
             trace,
+            mirror,
             gather,
             smooth,
-            lit,
+            lit: [lit, mirrored],
         });
         true
     }
 
-    pub fn lit(&self) -> Option<&gpu::TextureView> {
+    /// The light on every surface, and what the polished ones reflect.
+    pub fn lit(&self) -> Option<&[gpu::TextureView; 2]> {
         self.canvas.as_ref().map(|c| &c.lit)
     }
 
     pub fn cast(&mut self, cmd: &mut gpu::CommandEncoder, times: &mut super::gpu_profile::Passes) {
         let Some(canvas) = &self.canvas else { return };
-        let [w, h] = canvas.size.map(|x| x.div_ceil(8));
+        let half = canvas.size.map(|x| x.div_ceil(8));
         self.turn = 1 - self.turn;
-        let mut run = |name, pipeline, group| {
+        let mut run = |name, pipeline, group, [w, h]: [u32; 2]| {
             let mut c = cmd.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some(name),
                 timestamp_writes: times.compute(name),
@@ -851,10 +901,17 @@ impl Rays {
             c.set_bind_group(0, group, &[]);
             c.dispatch_workgroups(w, h, 1);
         };
-        run("rays", &self.trace, &canvas.trace);
-        run("gather", &self.gather, &canvas.gather[self.turn]);
+        run("rays", &self.trace, &canvas.trace, half);
+        // The one pass at full size. Most of it finds nothing polished and stops.
+        run(
+            "mirrors",
+            &self.mirror,
+            &canvas.mirror,
+            canvas.size.map(|x| x.div_ceil(4)),
+        );
+        run("gather", &self.gather, &canvas.gather[self.turn], half);
         for (pipe, group) in self.smooth.iter().zip(&canvas.smooth[self.turn]) {
-            run("smooth", pipe, group);
+            run("smooth", pipe, group, half);
         }
     }
 }
@@ -882,8 +939,13 @@ fn layered(d: &gpu::Device, [w, h]: [u32; 2], usage: Tex) -> gpu::TextureView {
         ..Default::default()
     })
 }
-pub(super) fn untraced(d: &gpu::Device) -> gpu::TextureView {
-    layered(d, [1, 1], Tex::TEXTURE_BINDING)
+/// The same as `Rays::lit`, for whoever goes without.
+pub(super) fn untraced(d: &gpu::Device) -> [gpu::TextureView; 2] {
+    let blank = target(d, 1, 1, pipeline::HDR, Tex::TEXTURE_BINDING);
+    [
+        layered(d, [1, 1], Tex::TEXTURE_BINDING),
+        blank.create_view(&Default::default()),
+    ]
 }
 
 /// Water, painted mountains, the boxes that hold flame and smoke, and the
