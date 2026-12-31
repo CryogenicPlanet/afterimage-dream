@@ -1698,30 +1698,51 @@ impl Game {
         for idx in 0..count {
             let site = self.hotel.dragons[idx].p;
             let eye_from = self.hotel.dragons[idx].threat_point();
-            // Pick the nearest visible person or player within 18 m (zero allocation).
-            let mut best: Option<(f32, glam::Vec3)> = None;
-            let player_pt = xz(self.camera.p, self.camera.eye);
-            if self.excursion.as_ref().is_none_or(|e| !e.detached()) {
-                let d2 = site.distance_squared(self.camera.p);
-                if d2 < 18. * 18. && self.nav.line(eye_from, player_pt) {
-                    best = Some((d2, player_pt));
-                }
-            }
+            let fwd = self.hotel.dragons[idx].facing();
+            // Prefer someone close in front/flanks; when nobody else is near (< 6.8 m),
+            // lock onto the player so the dragon turns its chest and head toward the
+            // entrance rather than staring back at a guest hiding behind its tail.
+            let player = if self.excursion.as_ref().is_none_or(|e| !e.detached()) {
+                let d = site.distance(self.camera.p);
+                let pt = xz(self.camera.p, self.camera.eye);
+                (d < 20. && self.nav.line(eye_from, pt)).then_some((d, pt))
+            } else {
+                None
+            };
+            let mut near_guest: Option<(f32, glam::Vec3)> = None;
+            let mut any_guest: Option<(f32, glam::Vec3)> = None;
             for i in 0..CAST {
                 let p = &self.people[i];
                 if !self.alive(i) || p.frozen() {
                     continue;
                 }
-                let d2 = site.distance_squared(p.pos);
-                if d2 >= 18. * 18. || best.is_some_and(|(bd2, _)| d2 >= bd2) {
+                let d = site.distance(p.pos);
+                if d >= 18. {
+                    continue;
+                }
+                let behind = (p.pos - site).normalize_or_zero().dot(fwd) < -0.1;
+                let score = d + if behind { 3.5 } else { 0. };
+                let need_near = d < 6.8 && near_guest.is_none_or(|(bs, _)| score < bs);
+                let need_any = any_guest.is_none_or(|(bs, _)| score < bs);
+                if !need_near && !need_any {
                     continue;
                 }
                 let target = p.sight_point(1.48);
                 if self.nav.line(eye_from, target) {
-                    best = Some((d2, target));
+                    if need_near {
+                        near_guest = Some((score, target));
+                    }
+                    if need_any {
+                        any_guest = Some((score, target));
+                    }
                 }
             }
-            let nearest = best.map(|(_, pt)| pt);
+            let nearest = match (near_guest, player) {
+                (Some((gs, gpt)), Some((pd, ppt))) => Some(if gs < pd { gpt } else { ppt }),
+                (Some((_, gpt)), None) => Some(gpt),
+                (None, Some((_, ppt))) => Some(ppt),
+                (None, None) => any_guest.map(|(_, pt)| pt),
+            };
             let cue = self.hotel.dragons[idx].step(now, DT, seed, nearest, &self.hotel.solids);
             if let Some((kind, at, range, volume, pitch)) = cue.sound {
                 self.story_sound(kind, at, range, volume, pitch);
