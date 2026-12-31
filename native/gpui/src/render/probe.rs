@@ -206,6 +206,21 @@ impl Probe {
             .collect()
     }
 
+    /// Depth alone, before the picture of the same face.
+    pub(super) fn measure<'a>(
+        &self,
+        cmd: &'a mut gpu::CommandEncoder,
+        times: &mut gpu_profile::Passes,
+    ) -> gpu::RenderPass<'a> {
+        cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+            label: Some("Depth around the water"),
+            timestamp_writes: times.render("water_around_z"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(self.depth(gpu::LoadOp::Clear(1.))),
+            ..Default::default()
+        })
+    }
+
     pub(super) fn expose<'a>(
         &self,
         cmd: &'a mut gpu::CommandEncoder,
@@ -216,16 +231,20 @@ impl Probe {
             label: Some("Room around the water"),
             timestamp_writes: times.render("water_around"),
             color_attachments: &[attachment(&self.faces[face])],
-            depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                view: &self.depth,
-                depth_ops: Some(gpu::Operations {
-                    load: gpu::LoadOp::Clear(1.),
-                    store: gpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            }),
+            depth_stencil_attachment: Some(self.depth(gpu::LoadOp::Load)),
             ..Default::default()
         })
+    }
+
+    fn depth(&self, load: gpu::LoadOp<f32>) -> gpu::RenderPassDepthStencilAttachment<'_> {
+        gpu::RenderPassDepthStencilAttachment {
+            view: &self.depth,
+            depth_ops: Some(gpu::Operations {
+                load,
+                store: gpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }
     }
 
     pub(super) fn develop(&self, cmd: &mut gpu::CommandEncoder, p: &pipeline::Pipelines) {

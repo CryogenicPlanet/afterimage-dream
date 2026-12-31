@@ -3622,14 +3622,23 @@ impl Renderer {
             let due = probe.due(q, &views[STAGE], water.middle(), self.live);
             for (face, view) in &due {
                 let frustum = venue::Frustum::new(view, None);
+                let p = &self.pipelines;
+                // Without depth first the full room shader ran for every layer
+                // of the room, which cost as much as the stage itself.
+                let mut z = probe.measure(&mut cmd, &mut times);
+                z.set_bind_group(0, &probe.common[*face], &[]);
+                z.set_bind_group(1, &t.blank, &[]);
+                for batch in [&self.room, &self.foreground] {
+                    let pipe = &p.room_depth_solid;
+                    batch.depth_prepass(&mut z, &self.meshes, &frustum, None, pipe, pipe);
+                }
+                drop(z);
                 let mut r = probe.expose(&mut cmd, *face, &mut times);
                 r.set_bind_group(0, &probe.common[*face], &[]);
                 r.set_bind_group(1, &t.blank, &[]);
-                let p = &self.pipelines;
                 for batch in [&self.room, &self.foreground] {
-                    // The 256x256 water probe runs without a depth prepass, so
-                    // draw with depth-writing opaque pipelines.
-                    let pipes = [p.opaque[lit].get(); 4];
+                    let pipes = [&p.opaque, &p.covered, &p.core_covered, &p.core_wall];
+                    let pipes = pipes.map(|p| p[lit].get());
                     batch.colour_opaque(&mut r, &self.meshes, &frustum, None, pipes, pipes);
                 }
                 r.set_pipeline(horizon_pipeline);
@@ -3640,13 +3649,13 @@ impl Renderer {
                 for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
                     let model = &self.cast[model_id(id)];
                     r.set_vertex_buffer(0, model.vertices.slice(..));
-                    r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
+                    r.set_index_buffer(model.lod_indices.slice(..), gpu::IndexFormat::Uint16);
                     for part in &model.parts {
-                        if part.finish == Finish::Soft {
+                        if part.finish == Finish::Soft || part.minor {
                             continue;
                         }
                         r.set_bind_group(1, &part.material, &[]);
-                        r.draw_indexed(part.full.clone(), 0, id as u32..id as u32 + 1);
+                        r.draw_indexed(part.lod.clone(), 0, id as u32..id as u32 + 1);
                     }
                 }
                 r.set_pipeline(&p.sky);
