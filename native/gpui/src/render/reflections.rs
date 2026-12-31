@@ -6,7 +6,7 @@ use super::{
 };
 use crate::geometry::{Instance, Vertex};
 use crate::wardrobe::SkinVertex;
-use glam::{Vec2, Vec3, Vec3Swizzles, Vec4, vec2, vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles, vec2, vec3};
 use std::{collections::HashMap, ops::Range};
 
 struct Slab {
@@ -54,7 +54,7 @@ impl Receivers {
                 continue;
             }
             // Only upward faces within 16 mm of y=0 sample marble_floor.
-            if (c.y + h.y).abs() < 0.02 {
+            if (c.y + h.y).abs() < 0.016 {
                 let lo = c.xz() - h.xz();
                 let hi = c.xz() + h.xz();
                 if c.y + h.y != 0. {
@@ -132,10 +132,12 @@ pub(super) fn floor(view: &Frame, size: Vec2, batches: [&Receivers; 2]) -> Optio
     if !lo.cmple(hi).all() {
         return None;
     }
-    // Longest tap (.57,.93), roll-dependent stretch <= .80 + 1.06.
-    // Radius <= .023 UV, so add .094 in NDC, then two filter texels.
+    // Ballroom radius <= .023 UV (0.094 NDC); wet dream flagstones stretch up
+    // to .088 * .96 * 1.38 = .117 UV (0.24 NDC). Add two filter texels.
+    let dream = view.scene[0] == 1. || view.scene[0] == 2.;
+    let pad = if dream { 0.24 } else { 0.094 };
     let edge = |x, y| {
-        vec2(reach(x, scale.x, scale.y), reach(y, scale.y, scale.x)) + 0.094 * vec2(1. / aspect, 1.)
+        vec2(reach(x, scale.x, scale.y), reach(y, scale.y, scale.x)) + pad * vec2(1. / aspect, 1.)
     };
     let min = ((0.5 - 0.5 * edge(-lo.x, hi.y)) * size).floor() - 2.;
     let max = ((0.5 + 0.5 * edge(hi.x, -lo.y)) * size).ceil() + 2.;
@@ -201,19 +203,53 @@ fn covered(view: &Frame, b: Bounds, batches: [&Receivers; 2]) -> bool {
     })
 }
 
-/// Water can sample far beyond its own pixels. Keep the entire reflection
-/// whenever a single displaced patch may reach the stage.
-pub(super) fn water(view: &Frame, batches: [&Receivers; 2], river: &[Bounds]) -> bool {
+/// Project visible uncovered river patches into the waterline pass, keeping
+/// generous wave-slope margins and falling back to the full target when close.
+pub(super) fn water(
+    view: &Frame,
+    size: Vec2,
+    batches: [&Receivers; 2],
+    river: &[Bounds],
+) -> Option<[u32; 4]> {
+    let full = Some([0, 0, size.x as u32, size.y as u32]);
     if view.bend[2] != 0. || batches.iter().any(|r| r.unknown) {
-        return true;
+        return full;
     }
     let f = Frustum::new(
         view,
         Some([0, 0, view.screen[0] as u32, view.screen[1] as u32]),
     );
-    river
-        .iter()
-        .any(|&b| f.sees(b) && !covered(view, b, batches))
+    let mut lo = Vec2::INFINITY;
+    let mut hi = Vec2::NEG_INFINITY;
+    let mut any = false;
+    for &b in river {
+        if !f.sees(b) || covered(view, b, batches) {
+            continue;
+        }
+        any = true;
+        for i in 0..8 {
+            let sign = [1, 2, 4].map(|bit| if i & bit != 0 { 1. } else { -1. });
+            let clip = view.vp * (b.center + b.extent * Vec3::from_array(sign)).extend(1.);
+            if clip.w < 12. || !clip.is_finite() {
+                return full;
+            }
+            let uv = clip.xy() / clip.w * vec2(0.5, -0.5) + 0.5;
+            lo = lo.min(uv);
+            hi = hi.max(uv);
+        }
+    }
+    if !any {
+        return None;
+    }
+    let pad = vec2(0.16, 0.26);
+    let a = (((lo - pad) * size).floor() - 2.)
+        .max(Vec2::ZERO)
+        .as_uvec2();
+    let b = (((hi + pad) * size).ceil() + 2.).min(size).as_uvec2();
+    if a.x >= b.x || a.y >= b.y {
+        return None;
+    }
+    Some([a.x, a.y, b.x - a.x, b.y - a.y])
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -382,7 +418,10 @@ pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -
 /// (6 mm and 17 mm cells) for heavy rigid scene props without authored coarse
 /// meshes, returning `(feature_radius, levels)` so transitions occur below
 /// ~0.5 px vertex error.
-pub(super) fn simplify_mesh_stand_ins(vertices: &[Vertex], indices: &[u32]) -> (f32, Vec<Vec<u32>>) {
+pub(super) fn simplify_mesh_stand_ins(
+    vertices: &[Vertex],
+    indices: &[u32],
+) -> (f32, Vec<Vec<u32>>) {
     let mut levels = Vec::new();
     if let Some(l1) = simplify_mesh_impl(vertices, indices, 4_500, &[0.006], 0.80, 0.78, true) {
         let l2 = simplify_mesh_impl(vertices, indices, 4_500, &[0.017], 0.72, 0.55, true)
@@ -580,17 +619,31 @@ mod tests {
         let mut room = Receivers::default();
         let other = Receivers::default();
         let mut v = view(-0.06, 0.);
+        let size = vec2(565., 353.);
         let river = [Bounds::new(vec3(-1., -12., -44.), vec3(1., -11., -40.))];
-        assert!(water(&v, [&room, &other], &river));
+        assert!(water(&v, size, [&room, &other], &river).is_some());
         for (x, opaque, visible) in [(5., true, false), (5.001, true, true), (5., false, true)] {
             room.clear();
             room.add(Shape::Block, &[slab(-5.), slab(x)], opaque, false);
-            assert_eq!(water(&v, [&room, &other], &river), visible);
+            assert_eq!(water(&v, size, [&room, &other], &river).is_some(), visible);
         }
+        // Platform coping slabs sit 18 mm above y=0 (> 16 mm marble_floor cutoff)
+        // and must not set `unknown` or disable floor scissor / river occlusion.
+        let mut coping = slab(0.);
+        coping.transform = glam::Mat4::from_translation(vec3(1.88, 0.010, 0.))
+            * glam::Mat4::from_scale(vec3(0.472, 0.016, 0.478));
+        room.clear();
+        room.add(Shape::Block, &[slab(-5.), slab(5.), coping], true, false);
+        assert!(!room.unknown);
+        assert!(water(&v, size, [&room, &other], &river).is_none());
+
         room.clear();
         room.add(Shape::Block, &[slab(0.)], true, false);
         v.bend[2] = 0.01;
-        assert!(water(&v, [&room, &other], &river));
+        assert_eq!(
+            water(&v, size, [&room, &other], &river),
+            Some([0, 0, 565, 353])
+        );
         assert_eq!(
             floor(&v, vec2(1131., 707.), [&room, &other]),
             Some([0, 0, 1131, 707])
