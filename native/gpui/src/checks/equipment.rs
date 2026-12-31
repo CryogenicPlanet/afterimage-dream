@@ -14,7 +14,7 @@ fn aisle() -> Game {
     g.automatic = false;
     g.camera.p = vec2(0., 4.2);
     for i in 0..g.people.len() {
-        g.people[i].pos = vec2(7. + 0.02 * i as f32, -3.);
+        g.people[i].pos = vec2(7. + 0.02 * i as f32, -2.2);
     }
     g.people[1].pos = vec2(0., 0.);
     g.people[1].yaw = 0.;
@@ -874,7 +874,7 @@ fn heat_requires_prolonged_contact_and_shared_space() {
 fn a_muzzle_straddling_a_portal_is_not_a_point_blank_hit() {
     for z in [4.2, 3., 2.2] {
         let mut g = aisle();
-        g.people[1].pos = vec2(7., -3.);
+        g.people[1].pos = vec2(7., -2.2);
         edit(&mut g, "portal([0,2,0],[0,7.8,180])");
         g.camera.p = vec2(0., z);
         g.camera.yaw = 0.;

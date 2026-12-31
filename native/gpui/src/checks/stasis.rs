@@ -18,7 +18,7 @@ fn aisle() -> Game {
     g.automatic = false;
     g.camera.p = vec2(0., 4.2);
     for i in 0..g.people.len() {
-        g.people[i].pos = vec2(7. + 0.02 * i as f32, -3.);
+        g.people[i].pos = vec2(7. + 0.02 * i as f32, -2.2);
     }
     g.people[1].pos = vec2(0., 0.);
     g.people[1].yaw = 0.;

@@ -341,9 +341,10 @@ impl Party {
     }
 
     /// True if guest `id` either remains cleanly seated in `h`/`nav` or is
-    /// seated on, rising from, walking to, or recently displaced from a chair
-    /// and can step clear for an Architect edit without blocking it.
-    /// Guests who are standing, dancing, or elevated (`floor >= 0.5`) never yield.
+    /// seated on, rising from, walking to, or recently displaced from a chair,
+    /// or still stands in the circle the evening opened with, and can step clear
+    /// for an Architect edit without blocking it.
+    /// Others who are standing, dancing, or elevated (`floor >= 0.5`) never yield.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn guest_clear_or_yield(
         &self,
@@ -355,6 +356,7 @@ impl Party {
         player: Vec2,
         now: f32,
         mezzanine: bool,
+        circle: bool,
     ) -> bool {
         if floor >= 0.5 {
             return false;
@@ -365,7 +367,7 @@ impl Party {
         let on_or_for_chair = self.claims[id]
             .is_some_and(|c| !c.seated || pos.distance(c.last_pos) <= 0.15);
         let displaced = now < self.displaced_until[id];
-        if on_or_for_chair || displaced {
+        if on_or_for_chair || displaced || circle {
             return find_edit_escape_spot(nav, h, pos, player, mezzanine).is_some();
         }
         false
@@ -832,10 +834,10 @@ impl Game {
                 continue;
             }
 
-            // Only guests previously displaced from a chair yield if a follow-up
-            // edit or undo restores furniture/geometry onto their current spot.
-            if now < self.party.displaced_until[i] {
-                let pos = self.people[i].pos;
+            // Only guests in an opening circle, or previously displaced, yield if
+            // an edit or undo puts furniture/geometry onto their current spot.
+            let pos = self.people[i].pos;
+            if now < self.party.displaced_until[i] || self.people[i].intent.circle(pos).is_some() {
                 let stair_blocked = mezzanine_opened && in_mezzanine_stair_zone(pos);
                 if !self.nav.clear_static(pos) || !self.nav.player(pos, 0.) || stair_blocked {
                     let q = self.find_party_escape_spot(i, pos, mezzanine);

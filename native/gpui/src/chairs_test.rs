@@ -97,6 +97,10 @@ fn fresh_blast_can_be_undone_without_a_tick() {
 #[test]
 fn a_blast_on_a_laid_table_reaches_the_chairs_past_its_flowers() {
     let mut g = game();
+    // Whoever is at dinner holds a chair down.
+    for p in &mut g.people {
+        (p.pos, p.seated) = (vec2(2., 2.), 0.);
+    }
     g.rule("blast({x:6.4,y:1.1,z:-4.9},3,1.5)", 0).unwrap();
     let thrown = (g.mood.fixes.iter())
         .filter(|(id, f)| id.starts_with("chair.") && f.fall.is_some())

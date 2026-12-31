@@ -125,6 +125,10 @@ impl Intent {
         self.watch_social(middle);
         self.circle = true;
     }
+    /// The middle of the circle they stand in, until they leave it.
+    pub(crate) fn circle(&self, at: Vec2) -> Option<Vec2> {
+        self.face.filter(|p| self.circle && at.distance(*p) < 1.3)
+    }
     pub(crate) fn crossed(&mut self, link: crate::portal::Link) {
         self.velocity = link.vector(self.velocity);
         self.detour = 0;
@@ -524,9 +528,8 @@ impl Game {
             return None;
         }
         // Whoever has been moved out of their circle has no use for its middle.
-        let middle = a.intent.face.filter(|p| a.pos.distance(*p) < 1.3);
         if a.intent.circle {
-            return middle.map(|p| (p, Gesture::Idle));
+            return a.intent.circle(a.pos).map(|p| (p, Gesture::Idle));
         }
         let mut nearest = 2.2 * 2.2;
         let mut other = None;

@@ -323,7 +323,7 @@ mod tests {
         g.camera.p = vec2(0., 2.);
         g.camera.pitch = -0.12;
         for a in &mut g.people {
-            a.pos = vec2(7., -3.);
+            a.pos = vec2(7., -2.2);
         }
         g.people[1].pos = Vec2::ZERO;
         g.rule("equip('pistol')", 0).unwrap();

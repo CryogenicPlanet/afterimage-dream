@@ -568,6 +568,7 @@ impl Game {
                 self.camera.p,
                 now,
                 w.environment.mezzanine,
+                a.intent.circle(a.pos).is_some(),
             ) {
                 continue;
             }

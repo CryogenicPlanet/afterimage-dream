@@ -135,7 +135,7 @@ fn a_drive_holds_its_pose_across_move_pause_and_resume() {
     let mut g = Game::new(613998).unwrap();
     g.start();
     for (i, p) in g.people.iter_mut().enumerate() {
-        p.pos = Vec2::new(7. + 0.01 * i as f32, -3.);
+        p.pos = Vec2::new(7. + 0.01 * i as f32, -2.2);
         p.route.clear();
     }
     g.rule(

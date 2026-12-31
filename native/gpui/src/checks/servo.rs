@@ -12,7 +12,7 @@ fn hall() -> Game {
     g.automatic = false;
     g.camera.p = vec2(0., 5.2);
     for (i, p) in g.people.iter_mut().enumerate() {
-        p.pos = vec2(7. + 0.022 * i as f32, -3.);
+        p.pos = vec2(7. + 0.022 * i as f32, -2.2);
         p.route.clear();
         p.directed = 120.;
         p.next = 120.;

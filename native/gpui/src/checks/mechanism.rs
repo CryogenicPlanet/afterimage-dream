@@ -7,7 +7,7 @@ fn hall() -> Game {
     g.automatic = false;
     g.camera.p = vec2(0., 5.2);
     for (i, p) in g.people.iter_mut().enumerate() {
-        p.pos = vec2(7. + 0.022 * i as f32, -3.);
+        p.pos = vec2(7. + 0.022 * i as f32, -2.2);
         p.route.clear();
         p.directed = 120.;
         p.next = 120.;
@@ -157,7 +157,7 @@ fn only_the_first_reachable_surface_offers_a_control() {
     focus(&mut g, 0., 1.2, 3.3);
     g.people[1].pos = vec2(0., 4.2);
     assert!(g.mechanism_label().is_none());
-    g.people[1].pos = vec2(7., -3.);
+    g.people[1].pos = vec2(7., -2.2);
     edit(&mut g, "create('wall',0,4.2)");
     assert!(g.mechanism_label().is_none());
     assert_eq!(state(&g), 0);
@@ -1092,14 +1092,14 @@ fn small_control_forgiveness_covers_near_miss_occlusion_motion_and_portals() {
     edit(&mut g, "removeProp('wall',0,5.4)");
     g.people[1].pos = vec2(0., 5.4);
     assert!(g.mechanism_label().is_none());
-    g.people[1].pos = vec2(7., -3.);
+    g.people[1].pos = vec2(7., -2.2);
     edit(&mut g, "moveProp('Toy key',0,4.725,.45,4.725)");
     g.camera.p = vec2(0., 6.625);
     focus(&mut g, 0.35, 0.025, 4.725);
     assert!(g.sightline(2.65).prop(&g).is_none() && g.mechanism_label() == Some("Wind train"));
     g.people[1].pos = vec2(0., 4.725);
     assert!(g.talk_target() == Ok(1) && g.mechanism_label().is_none());
-    g.people[1].pos = vec2(7., -3.);
+    g.people[1].pos = vec2(7., -2.2);
     edit(
         &mut g,
         r#"animate('Key',[box('brass',[0,.45,0],[.1,.12,.04])],[.45,0,4.725],{solid:false,mount:nearestProp('Toy key',.45,4.725)})"#,
