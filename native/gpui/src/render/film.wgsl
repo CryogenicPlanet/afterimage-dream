@@ -642,14 +642,14 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         let aim=mix(-3.5,-2.75,bright);
         let speed=mix(.50,.72,bright);
         let floor_exp=mix(.55,.16,bright);
-        let gain=clamp(.92*exp2(speed*(aim-reading.x)),floor_exp,1.7)*(1.-mix(.46,.28,bright)*radial);
+        let gain=clamp(.92*exp2(speed*(aim-reading.x)),floor_exp,2.4)*(1.-mix(.46,.28,bright)*radial);
         let wb=mix(balance(reading.y),vec3f(1.),.58*bright);
         x*=wb*gain;
         let lx=luma(x);
         let curve=x*pow(clamp(lx,.005,mix(.7,1.25,bright))/mix(.11,.20,bright),mix(.28,.13,bright));
         graded=response(curve);
     } else {
-        x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,1.7)*(1.-.46*radial));
+        x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,2.4)*(1.-.46*radial));
         graded=response(steepen(x));
     }
     if ultra {

@@ -112,6 +112,10 @@ impl Walls {
             ..Default::default()
         }
     }
+
+    pub(crate) fn is_intact(&self) -> bool {
+        self.fixed.is_empty()
+    }
 }
 
 impl Wall {

@@ -20,7 +20,7 @@ pub(crate) fn record(
     write(g, Path::new(&path), play)
 }
 
-fn write(
+pub(super) fn write(
     g: &mut Game,
     path: &Path,
     play: impl FnOnce(&mut Game, &mut dyn FnMut(&Game) -> Result<()>) -> Result<()>,

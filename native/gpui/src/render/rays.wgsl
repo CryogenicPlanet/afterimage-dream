@@ -101,7 +101,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
 
     // Weigh every lamp in reach, and test the shadow of one via bitmask-pruned
     // 1D CDF inversion so 8-frame stratification stays exact without array spills.
-    if f.weather.x>0. && all(cell>=vec3i(0)) && all(cell<vec3i(40,8,28)) {
+    if all(cell>=vec3i(0)) && all(cell<vec3i(40,8,28)) {
         let slot=u32((cell.z*8+cell.y)*40+cell.x);
         var total=0.;
         var hits=0u;
@@ -164,7 +164,7 @@ fn day_bulb_dim(at:vec3f)->f32 {
             let far=length(to);
             let shade=clamp(.72*l.core,.2,.85);
             if far<=shade+near+.02 || clear_way(start,to/max(far,1e-5),near,far-shade) {
-                light=harmonic(chosen*(total/weight)*(.90*f.weather.x),toward);
+                light=harmonic(chosen*(total/weight)*.90,toward);
             }
         }
     }
@@ -223,7 +223,9 @@ fn day_bulb_dim(at:vec3f)->f32 {
             let far=length(to);
             let shade=.5*l.core;
             if far<=shade+near+.01 || clear_way(start,to/max(far,1e-5),near,far-shade) {
-                let h=harmonic(e*(total/weight),to/max(far,1e-5));
+                // Right under a fire all there is to see is flame, and no spot
+                // is lit brighter than that.
+                let h=harmonic(e*(total/weight/(1.+total/16.)),to/max(far,1e-5));
                 light=Harmonics(light.shape+h.shape,light.tint+h.tint);
             }
         }

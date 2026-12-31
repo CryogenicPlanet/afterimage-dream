@@ -88,6 +88,7 @@ fn emitting_face_and_bounds() {
         axis: Vec3::X,
         radius: 2.,
         core: 0.5,
+        flame: false,
     };
     let [[data, _], _] = project(&[lamp], &[], &[]);
     let at = |x: usize| data[80 + x + (10 + 56 * 32) * 160] & 255;
