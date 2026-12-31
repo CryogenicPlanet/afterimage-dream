@@ -294,7 +294,9 @@ fn drip(at:vec2f,share:u32) {
     let own=pool_in[at];
     let l=pool_in[at-1]; let r=pool_in[at+1]; let u=pool_in[at-PUDDLE]; let d=pool_in[at+PUDDLE];
     let near=(l+r+u+d)*.25;
-    let dt=s.step.w;
+    // Keep the explicit puddle wave equation strictly within its CFL bound
+    // even when the MPM solver runs at a coarser calm-standing cadence.
+    let dt=min(s.step.w,0.0167);
     let fallen=f32(got&0xffffu)/64.*s.lamp.w;
     var film=mix(own.z,near.z,.16);
     let more=min(fallen,.012)-film;

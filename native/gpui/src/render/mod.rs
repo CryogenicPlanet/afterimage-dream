@@ -4872,7 +4872,7 @@ impl Renderer {
             if pass == 0
                 && let Some(water) = &self.water
             {
-                water.reflect(&mut cmd, colour, &t.reflection_depth, window, &mut times);
+                water.reflect(&mut cmd, view, colour, &t.reflection_depth, window, &mut times);
             }
             if pass == 0 && !t.floor_mips.is_empty() {
                 for (mip_idx, (dst, bg)) in t.floor_mips.iter().enumerate() {
@@ -4894,7 +4894,13 @@ impl Renderer {
             }
         }
         if let Some(water) = &mut self.water {
-            water.draw(&mut cmd, &self.pipelines, (&t.hdr, &t.depth), &mut times);
+            water.draw(
+                &mut cmd,
+                &self.pipelines,
+                &views[STAGE],
+                (&t.hdr, &t.depth),
+                &mut times,
+            );
         }
         {
             let mut c = cmd.begin_compute_pass(&gpu::ComputePassDescriptor {

@@ -62,9 +62,9 @@ struct Behind { @location(0) light:vec4f, @location(1) z:f32 }
 @fragment fn behind(v:Screen)->Behind {
     let at=vec2i(v.clip.xy);
     let d=textureLoad(room_depth,at,0);
-    let q=f.inv*vec4f(v.uv*vec2f(2.,-2.)+vec2f(-1.,1.),d,1.);
-    let w=(f.vp*vec4f(q.xyz/q.w,1.)).w;
-    return Behind(textureLoad(room_image,at,0),w);
+    let ndc=v.uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let qw=f.inv[0].w*ndc.x+f.inv[1].w*ndc.y+f.inv[2].w*d+f.inv[3].w;
+    return Behind(textureLoad(room_image,at,0),1./qw);
 }
 
 // --- the floor -----------------------------------------------------------
@@ -164,7 +164,11 @@ const DRIPS:u32=19u; const PAUSE:f32=2.3;
     let firm=held && aims[i].pull>12.;
     let astray=distance(p.xyz,aims[i].at)/gap;
     // Deep in her body a drop can be neither seen nor missed.
-    if firm && full>.62 && astray<1.6 {return;}
+    if (firm && full>.62 && astray<1.6) || (held && full>.74 && astray<1.25) {return;}
+    // Beneath her clad gown, her skinned mesh already draws the surface; keep
+    // one in four interior drops to fill narrow lace tears seamlessly.
+    let skirt_kept=held && look.clock.y>5.9 && aims[i].at.y<=.95 && astray<2.2 && full>.35;
+    if skirt_kept && (i&3u)!=0u {return;}
     // Pressure pushes some of what fills her out through her skin. Once she is
     // whole it would only crust over her face.
     let clad=held && aims[i].at.y>.95 && look.clock.y>6.5;
@@ -197,6 +201,7 @@ const DRIPS:u32=19u; const PAUSE:f32=2.3;
     // Spray is mostly fine, with a few heavy drops in it.
     let share=fract(f32(i)*.618034);
     var r=gap*size*(1.-.85*sunk)*mix(1.30,.24+.80*share*share*share,alone);
+    if skirt_kept {r*=1.32;}
     var axis=vec3f(0.,1.,0.); var stretch=1.;
     if alone>.5 {
         if fast>.05 {axis=v.xyz/fast;}
@@ -220,7 +225,7 @@ struct Drop {
     @location(2) @interpolate(flat) axis:vec4f,
     @location(3) @interpolate(flat) shape:vec4f,
 }
-@vertex fn drop(@builtin(vertex_index) corner:u32,@builtin(instance_index) i:u32)->Drop {
+fn drop_vert(corner:u32,i:u32)->Drop {
     let d=shown[i];
     let centre=d.at.xyz;
     let reach=d.at.w*max(1.,d.axis.w)*1.03;
@@ -230,6 +235,18 @@ struct Drop {
     let q=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(-1.,1.),vec2f(-1.,1.),vec2f(1.,-1.),vec2f(1.,1.))[corner];
     let world=centre+(side*q.x+up*q.y)*reach+to*reach;
     return Drop(project(world),world,d.at,d.axis,d.shape);
+}
+@vertex fn drop(@builtin(vertex_index) corner:u32,@builtin(instance_index) i:u32)->Drop {
+    return drop_vert(corner,i);
+}
+// Clad drops with no foam or wine lie behind her skin, where `water` uses the
+// exact back-to-front span instead of `body`; cull them before rasterisation.
+@vertex fn dropBodyVert(@builtin(vertex_index) corner:u32,@builtin(instance_index) i:u32)->Drop {
+    let d=shown[i];
+    if look.clock.z>0. && d.shape.w>.5 && d.shape.y<.005 && d.shape.z<.005 {
+        return Drop(vec4f(0.,0.,2.,1.),vec3f(0.),d.at,d.axis,d.shape);
+    }
+    return drop_vert(corner,i);
 }
 struct Hit { near:f32, far:f32, n:vec3f }
 // Squash space along the axis until the ellipsoid is a ball.
@@ -249,8 +266,12 @@ fn meet(v:Drop)->Hit {
     return Hit(t,(-b+q)/a,normalize(e+k*dot(e,v.axis.xyz)*v.axis.xyz));
 }
 fn depth_of(p:vec3f)->vec2f {
-    let c=project(p);
-    return vec2f(c.z/c.w,c.w);
+    let cz=f.vp[0].z*p.x+f.vp[1].z*p.y+f.vp[2].z*p.z+f.vp[3].z;
+    let cw=f.vp[0].w*p.x+f.vp[1].w*p.y+f.vp[2].w*p.z+f.vp[3].w;
+    return vec2f(cz/cw,cw);
+}
+fn view_z_of(p:vec3f)->f32 {
+    return f.vp[0].w*p.x+f.vp[1].w*p.y+f.vp[2].w*p.z+f.vp[3].w;
 }
 struct Face { @location(0) z:f32, @location(1) n:vec4f, @builtin(frag_depth) depth:f32 }
 @fragment fn dropFront(v:Drop)->Face {
@@ -273,8 +294,9 @@ struct Back { @location(0) z:f32, @builtin(frag_depth) depth:f32 }
 @fragment fn dropBody(v:Drop)->@location(0) vec4f {
     let h=meet(v);
     let d=normalize(v.world-f.eye_time.xyz);
-    let z=depth_of(f.eye_time.xyz+d*h.near).y;
-    let wall=textureLoad(scene_z,vec2i(v.clip.xy*2.),0).r;
+    let z=view_z_of(f.eye_time.xyz+d*h.near);
+    let full_xy=clamp(vec2i(v.clip.xy*4.),vec2i(0),vec2i(textureDimensions(scene_z))-1);
+    let wall=textureLoad(scene_z,full_xy,0).r;
     if z>wall {discard;}
     // Neighbouring drops overlap by about this much.
     let through=(h.far-h.near)*.30;
@@ -282,7 +304,7 @@ struct Back { @location(0) z:f32, @builtin(frag_depth) depth:f32 }
 }
 
 // --- her surface ---------------------------------------------------------
-struct Skin { @builtin(position) clip:vec4f, @location(0) world:vec3f, @location(1) n:vec3f, @location(2) full:f32, @location(3) rest:vec3f }
+struct Skin { @builtin(position) clip:vec4f, @location(0) world:vec3f, @location(1) n:vec3f, @location(2) full:f32, @location(3) rest:vec3f, @location(4) z_view:f32 }
 fn wash(q:vec3f,t:f32)->vec4f {
     // Three sheets of capillary ripple sliding down her at different speeds.
     let a=q.y*62.+t*8.1+2.2*sin(q.x*23.+t*1.3)+1.7*sin(q.z*29.-t*.9);
@@ -304,7 +326,8 @@ fn wash(q:vec3f,t:f32)->vec4f {
     let loose=(1.-smoothstep(.35,1.05,pos.y));
     let swell=.0030*w.y+.0010*w.x+loose*(.0065*w.y-.011*lace(pos,look.clock.y));
     let p=(m*vec4f(pos,1.)).xyz+n*(.004+swell-.034*(1.-full)*(1.-full));
-    return Skin(project(p),p,n,full,pos);
+    let c=project(p);
+    return Skin(c,p,n,full,pos,c.w);
 }
 // Weightless water pulls itself round. The solver says where it is whole.
 @vertex fn globe(@builtin(vertex_index) id:u32,@builtin(instance_index) which:u32)->Skin {
@@ -321,16 +344,65 @@ fn wash(q:vec3f,t:f32)->vec4f {
     let n=normalize(cross(b*ring(b,which,look.clock.y)-p,a*ring(a,which,look.clock.y)-p));
     let full=filled[which*GLOBE+at];
     let world=c.xyz+p*c.w*(1.10-.26*(1.-smoothstep(.25,.80,full)));
-    var out=Skin(project(world),world,n*sign(dot(n,o)),full,o*c.w+vec3f(0.,3.+f32(which),0.));
+    let clip=project(world);
+    var out=Skin(clip,world,n*sign(dot(n,o)),full,o*c.w+vec3f(0.,3.+f32(which),0.),clip.w);
     if c.w<=0. {out.clip=vec4f(0.,0.,2.,1.);}
     return out;
 }
 // The gown is a falling sheet. It thins, tears and heals as it runs down.
 fn lace(q:vec3f,t:f32)->f32 {
+    if q.y>=1.02 {return 0.;}
     let a=sin(q.x*17.+1.9*sin(q.y*6.3+t*1.3))*sin(q.z*15.+1.6*sin(q.y*5.1-t*.9)+q.y*3.);
     let b=sin(q.y*11.+t*5.4+3.2*sin(q.x*7.+q.z*8.));
     let c=sin(q.x*41.-q.z*37.+2.2*sin(q.y*13.+t*3.7));
     return (a+.55*b+.35*c)/1.9*(1.-smoothstep(.30,1.02,q.y));
+}
+fn lace_grad(q:vec3f,t:f32)->vec4f {
+    if q.y>=1.02 {return vec4f(0.);}
+    let s1=q.x*17.+1.9*sin(q.y*6.3+t*1.3);
+    let s2=q.z*15.+1.6*sin(q.y*5.1-t*.9)+q.y*3.;
+    let sa1=sin(s1); let ca1=cos(s1); let sa2=sin(s2); let ca2=cos(s2);
+    let a=sa1*sa2;
+    let ds1=vec3f(17.,1.9*6.3*cos(q.y*6.3+t*1.3),0.);
+    let ds2=vec3f(0.,1.6*5.1*cos(q.y*5.1-t*.9)+3.,15.);
+    let ga=ca1*sa2*ds1+sa1*ca2*ds2;
+    let s3=q.y*11.+t*5.4+3.2*sin(q.x*7.+q.z*8.);
+    let b=sin(s3);
+    let cb3=3.2*cos(q.x*7.+q.z*8.);
+    let gb=cos(s3)*vec3f(cb3*7.,11.,cb3*8.);
+    let s4=q.x*41.-q.z*37.+2.2*sin(q.y*13.+t*3.7);
+    let c=sin(s4);
+    let gc=cos(s4)*vec3f(41.,2.2*13.*cos(q.y*13.+t*3.7),-37.);
+    let se=clamp((q.y-.30)/.72,0.,1.);
+    let env=1.-se*se*(3.-2.*se);
+    let denv=-6.*se*(1.-se)/.72;
+    let raw=(a+.55*b+.35*c)/1.9;
+    let g=(ga+.55*gb+.35*gc)*(env/1.9)+vec3f(0.,raw*denv,0.);
+    return vec4f(g,raw*env);
+}
+fn wash_grad(q:vec3f,t:f32)->vec3f {
+    let a=q.y*62.+t*8.1+2.2*sin(q.x*23.+t*1.3)+1.7*sin(q.z*29.-t*.9);
+    let b=q.y*31.+t*5.2+2.9*sin(q.z*15.+q.x*11.+t*.7);
+    let c=(q.x+q.z*.7)*88.+3.*sin(q.y*21.+t*4.4);
+    let u=q.x*47.+q.z*41.+1.3*sin(q.y*9.+t*1.9)+.5*sin(q.y*23.+t*3.1);
+    let ga=vec3f(2.2*23.*cos(q.x*23.+t*1.3),62.,1.7*29.*cos(q.z*29.-t*.9));
+    let cb=2.9*cos(q.z*15.+q.x*11.+t*.7);
+    let gb=vec3f(11.*cb,31.,15.*cb);
+    let gc=vec3f(88.,3.*21.*cos(q.y*21.+t*4.4),88.*.7);
+    let gu=vec3f(47.,1.3*9.*cos(q.y*9.+t*1.9)+.5*23.*cos(q.y*23.+t*3.1),41.);
+    let p5=.5+.5*cos(u);
+    let p5_2=p5*p5; let p5_5=p5_2*p5_2*p5; let p5_6=p5_5*p5;
+    let ma=q.y*19.+t*9.+u*.35;
+    let mv=.6+.4*sin(ma);
+    let d=p5_6*mv;
+    let ddu=-3.*p5_5*sin(u)*mv+p5_6*.14*cos(ma);
+    let gd=ddu*gu+vec3f(0.,p5_6*7.6*cos(ma),0.);
+    let base=.00100*sin(a)+.0022*sin(b)+.00042*sin(c)+.0026*d;
+    let gbase=.00100*cos(a)*ga+.0022*cos(b)*gb+.00042*cos(c)*gc+.0026*gd;
+    let sc=clamp((q.y-1.36)/.14,0.,1.);
+    let calm=1.-.80*sc*sc*(3.-2.*sc);
+    let dcalm=-.80*6.*sc*(1.-sc)/.14;
+    return gbase*calm+vec3f(0.,base*dcalm,0.);
 }
 const RIP:f32=.47;
 fn torn(v:Skin)->bool {
@@ -338,36 +410,28 @@ fn torn(v:Skin)->bool {
     return v.full<.42+.10*w.x*w.z || lace(v.rest,look.clock.y)>RIP;
 }
 fn skin_normal(v:Skin)->vec3f {
-    let w=wash(v.rest,look.clock.y);
-    let e=.0016;
-    let dx=wash(v.rest+vec3f(e,0.,0.),look.clock.y)-w;
-    let dy=wash(v.rest+vec3f(0.,e,0.),look.clock.y)-w;
-    let dz=wash(v.rest+vec3f(0.,0.,e),look.clock.y)-w;
-    let amp=vec4f(.00100,.0022,.00042,.0026)/e;
-    let g=vec3f(dot(dx,amp),dot(dy,amp),dot(dz,amp));
+    let g=wash_grad(v.rest,look.clock.y);
     var n=normalize(v.n);
     // Surface tension draws the edge of a tear up into a round bead.
-    let rip=lace(v.rest,look.clock.y);
-    let k=.004;
-    let edge=vec3f(lace(v.rest+vec3f(k,0.,0.),look.clock.y),lace(v.rest+vec3f(0.,k,0.),look.clock.y),
-        lace(v.rest+vec3f(0.,0.,k),look.clock.y))-rip;
+    let lg=lace_grad(v.rest,look.clock.y);
+    let rip=lg.w;
+    let grad=lg.xyz;
     let bead=smoothstep(RIP-.13,RIP,rip);
-    let tilt=g*.9-edge/k*(.011*(1.-smoothstep(.35,1.05,v.rest.y))+.0035)+edge/max(length(edge),1e-6)*bead*1.5;
+    let tilt=g*.9-grad*(.011*(1.-smoothstep(.35,1.05,v.rest.y))+.0035)+grad/max(length(grad),1e-6)*bead*1.5;
     n=normalize(n-(tilt-n*dot(tilt,n)));
     let to=normalize(f.eye_time.xyz-v.world);
     if dot(n,to)<0. {n=normalize(n-1.02*dot(n,to)*to);}
     return n;
 }
-@fragment fn figureFront(v:Skin)->Face {
+struct SkinFace { @location(0) z:f32, @location(1) n:vec4f }
+@fragment fn figureFront(v:Skin)->SkinFace {
     if torn(v) {discard;}
     let n=skin_normal(v);
-    let z=depth_of(v.world);
-    return Face(z.y,vec4f(n,1.),z.x);
+    return SkinFace(v.z_view,vec4f(n,1.));
 }
-@fragment fn figureBack(v:Skin)->Back {
+@fragment fn figureBack(v:Skin)->@location(0) f32 {
     if torn(v) {discard;}
-    let z=depth_of(v.world);
-    return Back(-z.y,z.x);
+    return -v.z_view;
 }
 
 // --- smoothing -----------------------------------------------------------
@@ -466,21 +530,26 @@ fn far_point(uv:vec2f)->vec4f {
 // picture knows nothing beyond its edges or behind what it shows.
 struct Met { t:f32, sure:f32 }
 fn march(p:vec3f,d:vec3f)->Met {
+    let cp=project(p);
+    let cd=f.vp*vec4f(d,0.);
+    let cdj=vec4f(cd.xy-f.jitter.xy*cd.w,cd.zw);
     var t=.10;
     for(var i=0;i<12;i++) {
-        let q=onto(p+d*t);
-        if q.z<.1 || any(abs(q.xy-.5)>vec2f(.5)) {return Met(t,0.);}
-        let over=q.z-textureLoad(scene_z,vec2i(q.xy*f.screen.xy),0).r;
+        let c=cp+cdj*t;
+        let qxy=c.xy/c.w*vec2f(.5,-.5)+.5;
+        if c.w<.1 || any(abs(qxy-.5)>vec2f(.5)) {return Met(t,0.);}
+        let over=c.w-textureLoad(scene_z,vec2i(qxy*f.screen.xy),0).r;
         let stride=clamp(-over*.85,.10,2.6);
         if over>0. {
-            let rim=min(q.xy,1.-q.xy);
+            let rim=min(qxy,1.-qxy);
             return Met(t,smoothstep(0.,.07,min(rim.x,rim.y))*(1.-smoothstep(.5,1.6,over)));
         }
         t+=stride;
     }
-    let q=onto(p+d*300.);
-    let rim=min(q.xy,1.-q.xy);
-    return Met(300.,select(0.,smoothstep(0.,.07,min(rim.x,rim.y)),q.z>.1));
+    let c=cp+cdj*300.;
+    let qxy=c.xy/c.w*vec2f(.5,-.5)+.5;
+    let rim=min(qxy,1.-qxy);
+    return Met(300.,select(0.,smoothstep(0.,.07,min(rim.x,rim.y)),c.w>.1));
 }
 // The whole room in every direction, see probe.wgsl.
 fn surroundings(d:vec3f,level:f32)->vec3f {
@@ -513,9 +582,10 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
     var sum=0.;
     for(var k=0;k<32;k++) {
         let lamp=look.flames[k];
+        if lamp.w<=0. {break;}
         let to=lamp.xyz-p;
         let along=dot(to,d);
-        if along<=0. || lamp.w<=0. {continue;}
+        if along<=0. {continue;}
         let off=dot(to,to)-along*along;
         let core=lamp.w*lamp.w*.05;
         let blur=core+spread*spread*along*along*.5;
@@ -549,57 +619,77 @@ fn tamed(c:vec3f,most:f32)->vec3f {return c/(1.+max(0.,bright(c)-.5*most)/most);
     let at=vec2i(v.clip.xy);
     let z=textureLoad(near_z,at,0).r;
     let wall=textureLoad(scene_z,at,0).r;
+    let hit=z<NONE && z<wall;
     let eye=f.eye_time.xyz;
-    let p=eye+ray(v.uv)*min(z,NONE);
-    let i=normalize(ray(v.uv));
-    let own=textureLoad(skin_n,at,0);
-    var n=near_normal(at,z,p);
-    let blended=mix(n,own.xyz,own.w*.86);
-    n=blended*inverseSqrt(max(1e-12,dot(blended,blended)));
-    if dot(n,i)>0. {
-        let bent=n-1.02*dot(n,i)*i;
-        n=bent*inverseSqrt(max(1e-12,dot(bent,bent)));
+    var p=eye;
+    var i=vec3f(0.,0.,-1.);
+    var own=vec4f(0.);
+    var n=vec3f(0.,1.,0.);
+    var bulk=vec4f(0.);
+    var depth=.002;
+    var fresnel=.02;
+    var within=i;
+    var q=p;
+    var out=i;
+    var split=vec3f(0.);
+    var r=i;
+    var met=Met(300.,0.);
+    var mirrored=Met(300.,0.);
+    var seen=v.uv;
+    var glance=v.uv;
+    if hit {
+        let rv=ray(v.uv);
+        p=eye+rv*z;
+        i=normalize(rv);
+        own=textureLoad(skin_n,at,0);
+        n=near_normal(at,z,p);
+        let blended=mix(n,own.xyz,own.w*.86);
+        n=blended*inverseSqrt(max(1e-12,dot(blended,blended)));
+        if dot(n,i)>0. {
+            let bent=n-1.02*dot(n,i)*i;
+            n=bent*inverseSqrt(max(1e-12,dot(bent,bent)));
+        }
+        bulk=textureSampleLevel(body,smoothly,v.uv,0.);
+        let back=far_point(v.uv);
+        let across=max(0.,back.w-z);
+        depth=clamp(select(min(bulk.r,across),across,own.w>.5 && look.clock.z>0.),.002,.5);
+
+        // In through the near face.
+        let cosine=saturate(-dot(n,i));
+        fresnel=.02+.98*pow(1.-cosine,5.);
+        within=refract(i,n,1./1.333);
+        q=p+within*depth;
+        // Out through the far one, which bends violet more than red.
+        let uv=onto(q).xy;
+        let e=4./f.screen.xy;
+        let b=far_point(uv);
+        let bx=far_point(uv+vec2f(e.x,0.)).xyz-b.xyz;
+        let by=far_point(uv+vec2f(0.,e.y)).xyz-b.xyz;
+        var m=normalize(cross(by,bx)+vec3f(1e-7));
+        if dot(m,within)>0. {m=-m;}
+        if length(bx)>.16 || length(by)>.16 || b.w>=NONE*.5 {m=-within;}
+        // A real back is smoother than its drops. Take the edge off its slope.
+        // Through her head it would only be a tangle of hair, so let her face be
+        // the last thing that bends the light.
+        let face=look.clock.z*(1.-smoothstep(.11,.18,distance(p,look.head.xyz)));
+        m=normalize(mix(m,-within,mix(.38,.9,face)));
+        out=refract(within,m,1.333);
+        let trapped=dot(out,out)<.5;
+        if trapped {out=reflect(within,m);}
+        split=select(out-within,vec3f(0.),trapped)*.010;
+        r=reflect(i,n);
+
+        met=march(q,out);
+        mirrored=march(p,r);
+        seen=onto(q+out*met.t).xy;
+        glance=onto(p+r*mirrored.t).xy;
     }
-    let bulk=textureSampleLevel(body,smoothly,v.uv,0.);
-    let back=far_point(v.uv);
-    let across=max(0.,back.w-z);
-    let depth=clamp(select(min(bulk.r,across),across,own.w>.5 && look.clock.z>0.),.002,.5);
-
-    // In through the near face.
-    let cosine=saturate(-dot(n,i));
-    let fresnel=.02+.98*pow(1.-cosine,5.);
-    let within=refract(i,n,1./1.333);
-    let q=p+within*depth;
-    // Out through the far one, which bends violet more than red.
-    let uv=onto(q).xy;
-    let e=3./f.screen.xy;
-    let b=far_point(uv);
-    let bx=far_point(uv+vec2f(e.x,0.)).xyz-far_point(uv-vec2f(e.x,0.)).xyz;
-    let by=far_point(uv+vec2f(0.,e.y)).xyz-far_point(uv-vec2f(0.,e.y)).xyz;
-    var m=normalize(cross(by,bx)+vec3f(1e-7));
-    if dot(m,within)>0. {m=-m;}
-    if length(bx)>.25 || length(by)>.25 || b.w>=NONE*.5 {m=-within;}
-    // A real back is smoother than its drops. Take the edge off its slope.
-    // Through her head it would only be a tangle of hair, so let her face be
-    // the last thing that bends the light.
-    let face=look.clock.z*(1.-smoothstep(.11,.18,distance(p,look.head.xyz)));
-    m=normalize(mix(m,-within,mix(.38,.9,face)));
-    var out=refract(within,m,1.333);
-    let trapped=dot(out,out)<.5;
-    if trapped {out=reflect(within,m);}
-    let split=select(out-within,vec3f(0.),trapped)*.010;
-    let r=reflect(i,n);
-
-    let met=march(q,out);
-    let mirrored=march(p,r);
-    let seen=onto(q+out*met.t).xy;
-    let glance=onto(p+r*mirrored.t).xy;
     // A steep lens squeezes many pixels of the room into one of its own.
     let wide=max(length(dpdx(seen)*f.screen.xy),length(dpdy(seen)*f.screen.xy));
     let wider=max(length(dpdx(glance)*f.screen.xy),length(dpdy(glance)*f.screen.xy));
     let turn=max(length(dpdx(out)),length(dpdy(out)));
     let turned=max(length(dpdx(r)),length(dpdy(r)));
-    if z>=NONE || z>=wall {discard;}
+    if !hit {discard;}
 
     let low=1.-smoothstep(.15,.75,p.y-look.origin.y);
     let hers=look.clock.z*max(max(own.w,low),step(distance(p,look.head.xyz),.26));
@@ -689,7 +779,10 @@ fn glimpse(p:vec3f,n:vec3f,thick:f32)->vec4f {
 }
 @fragment fn figureGlimpse(v:Skin)->@location(0) vec4f {
     if torn(v) {discard;}
-    return glimpse(v.world,skin_normal(v),.16);
+    var n=normalize(v.n);
+    let to=normalize(f.eye_time.xyz-v.world);
+    if dot(n,to)<0. {n=normalize(n-1.02*dot(n,to)*to);}
+    return glimpse(v.world,n,.16);
 }
 struct Glint { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
 @fragment fn dropGlimpse(v:Drop)->Glint {
