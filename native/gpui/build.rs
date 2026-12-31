@@ -18,7 +18,11 @@ fn find_blood(root: &Path) -> PathBuf {
     }
     let exe = format!("blood{}", env::consts::EXE_SUFFIX);
     for candidate in [
+        root.join("../.scratch/blood-0.0.25-windows-x86_64/bin")
+            .join(&exe),
+        root.join("../.scratch/bin").join(&exe),
         root.join("../.scratch").join(&exe),
+        root.join("../scenery/.tools/bin").join(&exe),
         root.join("../scenery/.tools").join(&exe),
     ] {
         if candidate.is_file() {
@@ -26,6 +30,22 @@ fn find_blood(root: &Path) -> PathBuf {
         }
     }
     PathBuf::from(exe)
+}
+
+/// Copy a Windows `.dll` built in `OUT_DIR` beside Cargo's target binaries
+/// (`target/<profile>/` and `target/<profile>/deps/`) so `cargo run` and
+/// `cargo test` can load it at runtime without modifying `PATH`.
+fn stage_windows_dll(out: &Path, dll_path: &Path, file_name: &str) {
+    let Some(profile_dir) = out.ancestors().nth(3) else {
+        return;
+    };
+    let deps_dir = profile_dir.join("deps");
+    if deps_dir.is_dir() {
+        let _ = fs::copy(dll_path, deps_dir.join(file_name));
+    }
+    if profile_dir.is_dir() {
+        let _ = fs::copy(dll_path, profile_dir.join(file_name));
+    }
 }
 
 fn find_static_lib(dir: &Path, subdir: &str, name: &str, is_msvc: bool) -> PathBuf {
@@ -65,20 +85,31 @@ fn main() {
     for file in ["package.blood", "main.blood"] {
         println!("cargo:rerun-if-changed=../wedding/sim/{file}");
     }
-    let wedding_lib = out.join(static_lib_filename("wedding", is_msvc));
-    let status = Command::new(&blood)
-        .current_dir(root.join("../wedding/sim"))
-        .args([
-            "build",
-            ".",
-            "--release",
-            "--emit",
+    let is_windows = target_os == "windows";
+    let (emit_kind, wedding_out) = if is_windows {
+        ("cdylib", out.join("wedding.dll"))
+    } else {
+        (
             "staticlib",
-            "--emit-header",
-        ])
+            out.join(static_lib_filename("wedding", is_msvc)),
+        )
+    };
+    let mut blood_cmd = Command::new(&blood);
+    blood_cmd.current_dir(root.join("../wedding/sim")).args([
+        "build",
+        ".",
+        "--release",
+        "--emit",
+        emit_kind,
+    ]);
+    if is_windows {
+        blood_cmd.args(["--rt-prefix", "wedding_rt"]);
+    }
+    let status = blood_cmd
+        .arg("--emit-header")
         .arg(out.join("wedding.h"))
         .arg("-o")
-        .arg(&wedding_lib)
+        .arg(&wedding_out)
         .status()
         .unwrap_or_else(|e| {
             panic!(
@@ -90,7 +121,14 @@ fn main() {
         status.success(),
         "Blood could not build the hotel simulation"
     );
-    println!("cargo:rustc-link-lib=static=wedding");
+    if is_windows {
+        // Blood 0.0.25 on Windows emits a cdylib (`wedding.dll`) plus its
+        // MSVC import library (`wedding.lib`).
+        println!("cargo:rustc-link-lib=dylib=wedding");
+        stage_windows_dll(&out, &wedding_out, "wedding.dll");
+    } else {
+        println!("cargo:rustc-link-lib=static=wedding");
+    }
 
     let fx = dir.join("effekseer");
     let burst = fx.join("Burst.efkefc");
@@ -209,4 +247,151 @@ fn main() {
     } else if !is_msvc {
         println!("cargo:rustc-link-lib=stdc++");
     }
+
+    // Match macOS/Linux 8 MiB main-thread stack on Windows MSVC (default is 1 MiB).
+    if is_msvc {
+        println!("cargo:rustc-link-arg=/STACK:8388608");
+    }
+
+    if target_os == "windows" {
+        compile_windows_resources(&root, &out, is_msvc);
+    }
+}
+
+enum RcKind {
+    MsvcRc,
+    LlvmRc,
+    Windres,
+}
+
+fn find_on_path(candidates: &[&str]) -> Option<PathBuf> {
+    let paths = env::var_os("PATH")?;
+    for dir in env::split_paths(&paths) {
+        for name in candidates {
+            let full = dir.join(name);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+fn find_windows_kit_rc() -> Option<PathBuf> {
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86") => "x86",
+        _ => "x64",
+    };
+    let mut roots = Vec::new();
+    if let Some(sdk) = env::var_os("WindowsSdkDir").filter(|v| !v.is_empty()) {
+        roots.push(PathBuf::from(sdk).join("bin"));
+    }
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(pf) = env::var_os(var).filter(|v| !v.is_empty()) {
+            roots.push(PathBuf::from(pf).join("Windows Kits/10/bin"));
+        }
+    }
+    for bin_root in roots {
+        let Ok(entries) = fs::read_dir(&bin_root) else {
+            continue;
+        };
+        let mut versions: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        versions.sort();
+        for ver in versions.into_iter().rev() {
+            let rc = ver.join(arch).join("rc.exe");
+            if rc.is_file() {
+                return Some(rc);
+            }
+        }
+    }
+    None
+}
+
+fn find_resource_compiler(is_msvc: bool) -> Option<(RcKind, PathBuf)> {
+    if is_msvc {
+        if let Some(rc) = find_on_path(&["rc.exe", "rc"]) {
+            return Some((RcKind::MsvcRc, rc));
+        }
+        if let Some(rc) = find_windows_kit_rc() {
+            return Some((RcKind::MsvcRc, rc));
+        }
+        if let Some(rc) = find_on_path(&["llvm-rc.exe", "llvm-rc"]) {
+            return Some((RcKind::LlvmRc, rc));
+        }
+        if let Some(rc) = find_on_path(&["windres.exe", "windres"]) {
+            return Some((RcKind::Windres, rc));
+        }
+    } else {
+        if let Some(rc) = find_on_path(&["windres.exe", "x86_64-w64-mingw32-windres", "windres"]) {
+            return Some((RcKind::Windres, rc));
+        }
+        if let Some(rc) = find_on_path(&["llvm-rc.exe", "llvm-rc"]) {
+            return Some((RcKind::LlvmRc, rc));
+        }
+        if let Some(rc) = find_on_path(&["rc.exe", "rc"]) {
+            return Some((RcKind::MsvcRc, rc));
+        }
+    }
+    None
+}
+
+fn compile_windows_resources(root: &Path, out: &Path, is_msvc: bool) {
+    let ui_dir = root.join("ui");
+    for file in ["app.rc", "moongate.ico", "BorrowedSleep.manifest"] {
+        println!("cargo:rerun-if-changed=ui/{file}");
+    }
+    let Some((kind, compiler)) = find_resource_compiler(is_msvc) else {
+        println!(
+            "cargo:warning=No Windows resource compiler (rc.exe, llvm-rc, or windres) found; building without embedded icon/manifest"
+        );
+        return;
+    };
+    let output = match (&kind, is_msvc) {
+        (RcKind::Windres, false) => out.join("app.o"),
+        _ => out.join("app.res"),
+    };
+    let mut cmd = Command::new(&compiler);
+    cmd.current_dir(&ui_dir);
+    match kind {
+        RcKind::MsvcRc => {
+            cmd.arg("/nologo").arg("/fo").arg(&output).arg("app.rc");
+        }
+        RcKind::LlvmRc => {
+            cmd.arg("/fo").arg(&output).arg("app.rc");
+        }
+        RcKind::Windres => {
+            cmd.args([
+                "-O",
+                if is_msvc { "res" } else { "coff" },
+                "-i",
+                "app.rc",
+                "-o",
+            ])
+            .arg(&output);
+        }
+    }
+    let status = match cmd.status() {
+        Ok(status) => status,
+        Err(e) => {
+            println!(
+                "cargo:warning=Failed to invoke Windows resource compiler ({}): {e}; continuing without embedded icon/manifest",
+                compiler.display()
+            );
+            return;
+        }
+    };
+    assert!(
+        status.success(),
+        "Windows resource compiler ({}) failed compiling ui/app.rc",
+        compiler.display()
+    );
+    println!(
+        "cargo:rustc-link-arg-bin=after-the-vows={}",
+        output.display()
+    );
 }

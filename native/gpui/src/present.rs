@@ -384,6 +384,8 @@ pub struct Pointer {
     last: Option<(f32, f32)>,
     #[cfg(target_os = "macos")]
     last_event: Option<(usize, u64)>,
+    #[cfg(target_os = "windows")]
+    win: win::Capture,
 }
 impl Pointer {
     pub fn grab(&mut self) {
@@ -394,6 +396,10 @@ impl Pointer {
         {
             self.relative = mac::lock();
             self.last_event = None;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = self.win.engage();
         }
         self.captured = true;
         self.skip = true;
@@ -408,6 +414,8 @@ impl Pointer {
             self.relative = false;
             self.last_event = None;
         }
+        #[cfg(target_os = "windows")]
+        self.win.release();
         self.captured = false;
         self.skip = false;
         self.last = None;
@@ -425,14 +433,228 @@ impl Pointer {
         if self.relative {
             return mac::delta(&mut self.last_event);
         }
+        #[cfg(target_os = "windows")]
+        if self.win.is_active() {
+            return self.win.poll_delta();
+        }
         old.map(|a| (p.0 - a.0, p.1 - a.1))
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Drop for Pointer {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
         if self.relative {
             mac::unlock();
+        }
+        #[cfg(target_os = "windows")]
+        self.win.release();
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn win_rect_center(rect: WinRect) -> Option<WinPoint> {
+    let w = rect.right.checked_sub(rect.left)?;
+    let h = rect.bottom.checked_sub(rect.top)?;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some(WinPoint {
+        x: rect.left + w / 2,
+        y: rect.top + h / 2,
+    })
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn win_relative_delta(pos: WinPoint, center: WinPoint) -> Option<(f32, f32)> {
+    let dx = pos.x.saturating_sub(center.x);
+    let dy = pos.y.saturating_sub(center.y);
+    if dx == 0 && dy == 0 {
+        None
+    } else {
+        Some((dx as f32, dy as f32))
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win {
+    use super::{WinPoint, WinRect, win_rect_center, win_relative_delta};
+    use std::{ffi::c_void, ptr};
+
+    type Hwnd = *mut c_void;
+    type Bool = i32;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> Hwnd;
+        fn GetClientRect(hwnd: Hwnd, rect: *mut WinRect) -> Bool;
+        fn ClientToScreen(hwnd: Hwnd, point: *mut WinPoint) -> Bool;
+        fn ClipCursor(rect: *const WinRect) -> Bool;
+        fn ShowCursor(show: Bool) -> i32;
+        fn GetCursorPos(point: *mut WinPoint) -> Bool;
+        fn SetCursorPos(x: i32, y: i32) -> Bool;
+    }
+
+    #[derive(Default)]
+    pub(super) struct Capture {
+        hwnd: usize,
+        rect: WinRect,
+        center: WinPoint,
+        clipped: bool,
+        hidden: bool,
+        hide_steps: u32,
+    }
+
+    fn client_screen_rect(hwnd: Hwnd) -> Option<(WinRect, WinPoint)> {
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut client = WinRect::default();
+        if unsafe { GetClientRect(hwnd, &mut client) } == 0 {
+            return None;
+        }
+        let mut tl = WinPoint {
+            x: client.left,
+            y: client.top,
+        };
+        let mut br = WinPoint {
+            x: client.right,
+            y: client.bottom,
+        };
+        if unsafe { ClientToScreen(hwnd, &mut tl) } == 0
+            || unsafe { ClientToScreen(hwnd, &mut br) } == 0
+        {
+            return None;
+        }
+        let rect = WinRect {
+            left: tl.x,
+            top: tl.y,
+            right: br.x,
+            bottom: br.y,
+        };
+        let center = win_rect_center(rect)?;
+        Some((rect, center))
+    }
+
+    impl Capture {
+        pub(super) fn is_active(&self) -> bool {
+            self.clipped
+        }
+
+        pub(super) fn engage(&mut self) -> bool {
+            if self.clipped {
+                return true;
+            }
+            let hwnd = unsafe { GetForegroundWindow() };
+            let Some((rect, center)) = client_screen_rect(hwnd) else {
+                return false;
+            };
+            if unsafe { ClipCursor(&rect) } == 0 {
+                return false;
+            }
+            self.hwnd = hwnd.expose_provenance();
+            self.rect = rect;
+            self.center = center;
+            self.clipped = true;
+            self.hide_cursor();
+            unsafe {
+                let _ = SetCursorPos(center.x, center.y);
+            }
+            true
+        }
+
+        pub(super) fn release(&mut self) {
+            if self.clipped {
+                unsafe {
+                    let _ = ClipCursor(ptr::null());
+                }
+                self.clipped = false;
+            }
+            self.show_cursor();
+            self.hwnd = 0;
+            self.rect = WinRect::default();
+            self.center = WinPoint::default();
+        }
+
+        pub(super) fn poll_delta(&mut self) -> Option<(f32, f32)> {
+            if !self.clipped || self.hwnd == 0 {
+                return None;
+            }
+            let hwnd: Hwnd = ptr::with_exposed_provenance_mut(self.hwnd);
+            // If another window took focus (Alt-Tab, UAC, etc.), release clip
+            // immediately instead of warping the cursor across another app.
+            if unsafe { GetForegroundWindow() } != hwnd {
+                self.release();
+                return None;
+            }
+            let mut pos = WinPoint::default();
+            if unsafe { GetCursorPos(&mut pos) } == 0 {
+                return None;
+            }
+            let delta = win_relative_delta(pos, self.center);
+            let mut rewarp = delta.is_some();
+            // Keep the clip rectangle and warp center synchronized if the window
+            // moved or resized while captured.
+            if let Some((rect, center)) = client_screen_rect(hwnd)
+                && rect != self.rect
+                && unsafe { ClipCursor(&rect) } != 0
+            {
+                self.rect = rect;
+                self.center = center;
+                rewarp = true;
+            }
+            if rewarp {
+                unsafe {
+                    let _ = SetCursorPos(self.center.x, self.center.y);
+                }
+            }
+            delta
+        }
+
+        fn hide_cursor(&mut self) {
+            if self.hidden {
+                return;
+            }
+            let mut steps = 0u32;
+            while steps < 16 {
+                steps += 1;
+                if unsafe { ShowCursor(0) } < 0 {
+                    break;
+                }
+            }
+            self.hidden = true;
+            self.hide_steps = steps;
+        }
+
+        fn show_cursor(&mut self) {
+            if !self.hidden {
+                return;
+            }
+            for _ in 0..self.hide_steps {
+                unsafe {
+                    let _ = ShowCursor(1);
+                }
+            }
+            self.hidden = false;
+            self.hide_steps = 0;
         }
     }
 }
@@ -841,5 +1063,42 @@ mod tests {
         pointer.release();
         assert!(!pointer.captured);
         assert_eq!(pointer.delta(&move_to(120.0, 210.0)), None);
+    }
+
+    #[test]
+    fn win_capture_math_computes_center_and_ignores_synthetic_rewarp() {
+        let rect = WinRect {
+            left: 100,
+            top: 50,
+            right: 2020,
+            bottom: 1130,
+        };
+        let center = win_rect_center(rect).expect("valid client rect");
+        assert_eq!(center, WinPoint { x: 1060, y: 590 });
+        // Re-warp to center yields None so SetCursorPos never loops.
+        assert_eq!(win_relative_delta(center, center), None);
+        assert_eq!(
+            win_relative_delta(WinPoint { x: 1085, y: 578 }, center),
+            Some((25.0, -12.0))
+        );
+        // Degenerate or minimized rects are rejected.
+        assert_eq!(
+            win_rect_center(WinRect {
+                left: 10,
+                top: 10,
+                right: 10,
+                bottom: 50,
+            }),
+            None
+        );
+        assert_eq!(
+            win_rect_center(WinRect {
+                left: 20,
+                top: 10,
+                right: 10,
+                bottom: 50,
+            }),
+            None
+        );
     }
 }

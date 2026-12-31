@@ -18,6 +18,8 @@ use std::{
     thread,
     time::Duration,
 };
+#[cfg(any(target_os = "windows", test))]
+use std::{ffi::OsStr, path::PathBuf};
 
 const GROUNDING: &str = "Stay in role. Use only your own actions. A walk or invitation just accepted by \
 the game is still in progress. Never claim you arrived, gave an item, met \
@@ -399,32 +401,192 @@ fn forward_mcp_call(addr: &str, params: &Value) -> Result<Value> {
     read_json_line(&mut reader).context("No bridge acknowledgement")
 }
 
+#[cfg(any(target_os = "windows", test))]
+#[allow(dead_code)]
+mod win_job_layout {
+    pub const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct JobObjectBasicLimitInformation {
+        pub per_process_user_time_limit: i64,
+        pub per_job_user_time_limit: i64,
+        pub limit_flags: u32,
+        pub minimum_working_set_size: usize,
+        pub maximum_working_set_size: usize,
+        pub active_process_limit: u32,
+        pub affinity: usize,
+        pub priority_class: u32,
+        pub scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct IoCounters {
+        pub read_operation_count: u64,
+        pub write_operation_count: u64,
+        pub other_operation_count: u64,
+        pub read_transfer_count: u64,
+        pub write_transfer_count: u64,
+        pub other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct JobObjectExtendedLimitInformation {
+        pub basic_limit_information: JobObjectBasicLimitInformation,
+        pub io_info: IoCounters,
+        pub process_memory_limit: usize,
+        pub job_memory_limit: usize,
+        pub peak_process_memory_used: usize,
+        pub peak_job_memory_used: usize,
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_job {
+    use super::win_job_layout::{
+        JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JobObjectExtendedLimitInformation,
+    };
+    use std::{ffi::c_void, mem::size_of, os::windows::io::AsRawHandle, process::Child, ptr};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(job_attributes: *mut c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            info_class: u32,
+            info: *const c_void,
+            info_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    /// Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    /// Dropping the handle terminates the provider process and every child
+    /// (including `--mcp-bridge`) atomically.
+    pub(super) struct JobObject(*mut c_void);
+
+    // SAFETY: Win32 kernel HANDLEs are process-wide opaque tokens safe to move
+    // across threads and close on Drop.
+    unsafe impl Send for JobObject {}
+
+    impl JobObject {
+        pub(super) fn attach(child: &Child) -> Option<Self> {
+            let handle = unsafe { CreateJobObjectW(ptr::null_mut(), ptr::null()) };
+            if handle.is_null() {
+                return None;
+            }
+            let job = Self(handle);
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let configured = unsafe {
+                SetInformationJobObject(
+                    job.0,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&raw const info).cast::<c_void>(),
+                    size_of::<JobObjectExtendedLimitInformation>() as u32,
+                )
+            };
+            if configured == 0 {
+                return None;
+            }
+            let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) };
+            if assigned == 0 {
+                return None;
+            }
+            Some(job)
+        }
+    }
+
+    impl Drop for JobObject {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ChildSlot {
+    child: Option<Child>,
+    #[cfg(target_os = "windows")]
+    job: Option<win_job::JobObject>,
+    dropped: bool,
+}
+
+struct TakenChild {
+    child: Option<Child>,
+    #[cfg(target_os = "windows")]
+    job: Option<win_job::JobObject>,
+}
+
 /// Owns the spawned provider process and cleans up its process group on Drop.
 pub(super) struct Guard {
-    child: Arc<Mutex<Option<Child>>>,
+    slot: Arc<Mutex<ChildSlot>>,
 }
 impl Guard {
     fn new() -> Self {
         Self {
-            child: Arc::new(Mutex::new(None)),
+            slot: Arc::new(Mutex::new(ChildSlot::default())),
         }
+    }
+
+    fn register(slot: &Mutex<ChildSlot>, mut proc: Child) -> bool {
+        #[cfg(target_os = "windows")]
+        let job = win_job::JobObject::attach(&proc);
+        if let Ok(mut state) = slot.lock()
+            && !state.dropped
+        {
+            state.child = Some(proc);
+            #[cfg(target_os = "windows")]
+            {
+                state.job = job;
+            }
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        drop(job);
+        terminate_process(proc.id());
+        let _ = proc.kill();
+        let _ = proc.wait();
+        false
     }
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        let child = self.child.lock().ok().and_then(|mut slot| slot.take());
-        if let Some(mut proc) = child {
-            terminate_process(proc.id());
-            thread::spawn(move || {
-                for _ in 0..40 {
-                    if matches!(proc.try_wait(), Ok(Some(_))) {
-                        return;
+        let taken = self.slot.lock().ok().map(|mut state| {
+            state.dropped = true;
+            TakenChild {
+                child: state.child.take(),
+                #[cfg(target_os = "windows")]
+                job: state.job.take(),
+            }
+        });
+        if let Some(taken) = taken {
+            // On Windows, closing the kill-on-close Job Object terminates the
+            // entire provider + `--mcp-bridge` process tree immediately.
+            #[cfg(target_os = "windows")]
+            drop(taken.job);
+            if let Some(mut proc) = taken.child {
+                terminate_process(proc.id());
+                thread::spawn(move || {
+                    for _ in 0..40 {
+                        if matches!(proc.try_wait(), Ok(Some(_))) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(50));
                     }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                let _ = proc.kill();
-                let _ = proc.wait();
-            });
+                    let _ = proc.kill();
+                    let _ = proc.wait();
+                });
+            }
         }
     }
 }
@@ -448,19 +610,48 @@ fn terminate_process(pid: u32) {
     let _ = pid;
 }
 
+/// Resolve `program` on Windows against `search_path`, checking `.exe`, `.cmd`,
+/// and `.bat` so npm-installed CLIs (`codex.cmd`, `claude.cmd`) launch cleanly
+/// via `CreateProcessW` / Rust's batch launcher.
+#[cfg(any(target_os = "windows", test))]
+fn resolve_windows_program(program: &str, search_path: &OsStr) -> PathBuf {
+    let direct = Path::new(program);
+    if direct.components().count() > 1 {
+        return direct.to_path_buf();
+    }
+    let has_ext = direct.extension().is_some();
+    for dir in env::split_paths(search_path) {
+        if has_ext {
+            let candidate = dir.join(program);
+            if candidate.is_file() {
+                return candidate;
+            }
+        } else {
+            for ext in ["exe", "cmd", "bat"] {
+                let candidate = dir.join(format!("{program}.{ext}"));
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    PathBuf::from(program)
+}
+
 fn provider_command(program: &str, cwd: &Path) -> Command {
+    let search = backend::search_path(
+        env::var_os("PATH").as_deref(),
+        env::var_os("HOME").as_deref(),
+    );
+    #[cfg(target_os = "windows")]
+    let mut cmd = Command::new(resolve_windows_program(program, &search));
+    #[cfg(not(target_os = "windows"))]
     let mut cmd = Command::new(program);
     cmd.current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    cmd.env(
-        "PATH",
-        backend::search_path(
-            env::var_os("PATH").as_deref(),
-            env::var_os("HOME").as_deref(),
-        ),
-    );
+    cmd.env("PATH", &search);
     // A launched game must not inherit a parent agent session or transport.
     for (key, _) in env::vars_os() {
         let name = key.to_string_lossy();
@@ -486,6 +677,14 @@ fn provider_command(program: &str, cwd: &Path) -> Command {
                 Ok(())
             });
         }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Prevent provider CLI / `--mcp-bridge` subprocesses from flashing
+        // black console windows over the game.
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
 }
@@ -528,7 +727,7 @@ pub(super) fn spawn(
     let (input, requests) = mpsc::sync_channel::<Value>(8);
     let (responses, output) = mpsc::sync_channel::<Value>(80);
     let guard = Guard::new();
-    let child_slot = Arc::clone(&guard.child);
+    let child_slot = Arc::clone(&guard.slot);
     thread::spawn(move || {
         let _ = run_session(init, requests, responses, child_slot);
     });
@@ -539,8 +738,11 @@ fn run_session(
     init: SessionInit,
     requests: Receiver<Value>,
     responses: SyncSender<Value>,
-    child_slot: Arc<Mutex<Option<Child>>>,
+    child_slot: Arc<Mutex<ChildSlot>>,
 ) -> Result<()> {
+    if child_slot.lock().is_ok_and(|state| state.dropped) {
+        return Ok(());
+    }
     let spec = role_tools(&init.role, &init.ability);
     let temp = tempfile::Builder::new().prefix("station-").tempdir()?;
     let is_codex = init.model.starts_with("gpt-");
@@ -560,8 +762,8 @@ fn run_session(
         let mut proc = cmd.spawn()?;
         let stdin = proc.stdin.take().context("Codex stdin")?;
         let stdout = proc.stdout.take().context("Codex stdout")?;
-        if let Ok(mut slot) = child_slot.lock() {
-            *slot = Some(proc);
+        if !Guard::register(&child_slot, proc) {
+            return Ok(());
         }
         run_codex_loop(
             &init,
@@ -616,8 +818,8 @@ fn run_session(
         let mut proc = cmd.spawn()?;
         let stdin = proc.stdin.take().context("Claude stdin")?;
         let stdout = proc.stdout.take().context("Claude stdout")?;
-        if let Ok(mut slot) = child_slot.lock() {
-            *slot = Some(proc);
+        if !Guard::register(&child_slot, proc) {
+            return Ok(());
         }
         run_claude_loop(
             &init.role,
@@ -1268,5 +1470,55 @@ mod tests {
         handle.join().unwrap();
         assert_eq!(ack["ok"], json!(true));
         assert_eq!(ack["result"], json!("Walking over."));
+    }
+
+    #[test]
+    fn win32_job_object_abi_matches_windows_sdk_sizes() {
+        use super::win_job_layout::*;
+        use std::mem::size_of;
+
+        assert_eq!(JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, 9);
+        assert_eq!(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0x2000);
+        assert_eq!(size_of::<IoCounters>(), 48);
+        if size_of::<usize>() == 8 {
+            assert_eq!(size_of::<JobObjectBasicLimitInformation>(), 64);
+            assert_eq!(size_of::<JobObjectExtendedLimitInformation>(), 144);
+        } else {
+            assert_eq!(size_of::<JobObjectBasicLimitInformation>(), 48);
+            assert_eq!(size_of::<JobObjectExtendedLimitInformation>(), 112);
+        }
+    }
+
+    #[test]
+    fn windows_program_resolution_finds_exe_cmd_and_bat_in_path_order() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        std::fs::write(dir_a.path().join("codex.cmd"), b"@echo off\r\n").unwrap();
+        std::fs::write(dir_b.path().join("codex.exe"), b"").unwrap();
+        std::fs::write(dir_a.path().join("claude.bat"), b"@echo off\r\n").unwrap();
+        std::fs::write(dir_b.path().join("dual.cmd"), b"").unwrap();
+        std::fs::write(dir_b.path().join("dual.exe"), b"").unwrap();
+
+        let search = env::join_paths([dir_a.path(), dir_b.path()]).unwrap();
+        // Earlier directory wins even if it holds a `.cmd` wrapper (npm global bin).
+        assert_eq!(
+            resolve_windows_program("codex", &search),
+            dir_a.path().join("codex.cmd")
+        );
+        // `.bat` wrappers are also resolved.
+        assert_eq!(
+            resolve_windows_program("claude", &search),
+            dir_a.path().join("claude.bat")
+        );
+        // Within the same directory, `.exe` takes precedence over `.cmd`.
+        assert_eq!(
+            resolve_windows_program("dual", &search),
+            dir_b.path().join("dual.exe")
+        );
+        // Unknown program falls back cleanly to the bare name.
+        assert_eq!(
+            resolve_windows_program("missing-cli", &search),
+            PathBuf::from("missing-cli")
+        );
     }
 }

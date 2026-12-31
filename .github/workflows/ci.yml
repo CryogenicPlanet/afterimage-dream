@@ -29,20 +29,42 @@ jobs:
             native/gpui/check.sh \
             native/gpui/blood.sh
 
-      - name: Check PowerShell script syntax (native.ps1)
+      - name: Check PowerShell script syntax (native/env/setup/build/run.ps1)
         shell: pwsh
         run: |
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path native/gpui/native.ps1).Path,
-            [ref]$null,
-            [ref]$errors
+          $scripts = @(
+            "native/gpui/native.ps1",
+            "native/gpui/env.ps1",
+            "native/gpui/setup.ps1",
+            "native/gpui/build.ps1",
+            "native/gpui/run.ps1"
           )
-          if ($errors -and $errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_.ToString() }
-            exit 1
+          foreach ($script in $scripts) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $script).Path,
+              [ref]$null,
+              [ref]$errors
+            )
+            if ($errors -and $errors.Count -gt 0) {
+              Write-Error "Syntax errors in ${script}:"
+              $errors | ForEach-Object { Write-Error $_.ToString() }
+              exit 1
+            }
+            Write-Host "$script parsed cleanly."
           }
-          Write-Host "native.ps1 parsed cleanly."
+
+      - name: Validate Windows manifest XML and ICO header
+        run: |
+          python3 - <<'PY'
+          import struct, xml.etree.ElementTree as ET
+          ET.parse("native/gpui/ui/BorrowedSleep.manifest")
+          with open("native/gpui/ui/moongate.ico", "rb") as f:
+              data = f.read()
+          reserved, kind, count = struct.unpack("<HHH", data[:6])
+          assert (reserved, kind) == (0, 1) and count == 6, (reserved, kind, count)
+          print(f"Manifest XML and moongate.ico ({count} icons, {len(data)} bytes) validated.")
+          PY
 
   build-and-test:
     name: Build, Clippy & Test (${{ matrix.name }})
@@ -187,3 +209,179 @@ jobs:
           source ./env.sh
           cargo run --locked --features ui-checks -- --offline --seed 1737324 --smoke .scratch/smoke
           cargo run --locked --features ui-checks -- --offline --seed 1737324 --smoke-native .scratch/smoke
+
+  build-windows:
+    name: Build, Clippy & Package (Windows x86_64 MSVC)
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Initialize Visual Studio 2022 x64 environment
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) {
+            throw "Visual Studio 2022 C++ tools not found on runner"
+          }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $envDump = cmd /c "`"$vcvars`" >nul && set"
+          foreach ($line in $envDump) {
+            $eq = $line.IndexOf('=')
+            if ($eq -gt 0) {
+              $k = $line.Substring(0, $eq)
+              $v = $line.Substring($eq + 1)
+              if ($k -ieq "PATH") {
+                foreach ($entry in ($v -split ';')) {
+                  if ($entry) { Add-Content -Path $env:GITHUB_PATH -Value $entry }
+                }
+              }
+              elseif ($k -match '^(INCLUDE|LIB|LIBPATH|WindowsSdkDir|WindowsSDKVersion|VCToolsInstallDir)$') {
+                Add-Content -Path $env:GITHUB_ENV -Value "$k=$v"
+              }
+            }
+          }
+
+      - name: Install pinned Rust toolchain (x86_64-pc-windows-msvc)
+        run: |
+          $text = Get-Content -LiteralPath native/gpui/rust-toolchain.toml -Raw
+          $channel = [regex]::Match($text, 'channel\s*=\s*"([^"]+)"').Groups[1].Value
+          rustup toolchain install $channel --target x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
+          rustup override set $channel
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & git index
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-windows-${{ runner.arch }}-${{ hashFiles('native/gpui/Cargo.lock') }}
+          restore-keys: |
+            cargo-windows-${{ runner.arch }}-
+
+      - name: Ensure LLVM clang.exe and lld-link.exe are on PATH
+        run: |
+          $llvmBin = Join-Path $env:ProgramFiles "LLVM\bin"
+          if (Test-Path -LiteralPath (Join-Path $llvmBin "clang.exe") -PathType Leaf) {
+            Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+            $env:PATH = "$llvmBin;$env:PATH"
+          }
+          clang --version
+          lld-link --version
+
+      - name: Resolve Blood 0.0.25 (Windows x86_64 official zip)
+        env:
+          # Defaults to the official Blood 0.0.25 Windows x86_64 release zip;
+          # override via repository variables BLOOD_WINDOWS_URL / BLOOD_WINDOWS_SHA256 if needed.
+          BLOOD_WINDOWS_URL: ${{ vars.BLOOD_WINDOWS_URL }}
+          BLOOD_WINDOWS_SHA256: ${{ vars.BLOOD_WINDOWS_SHA256 }}
+        run: |
+          $url = if (-not [string]::IsNullOrWhiteSpace($env:BLOOD_WINDOWS_URL)) {
+            $env:BLOOD_WINDOWS_URL
+          } else {
+            "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip"
+          }
+          $expectedSha = if (-not [string]::IsNullOrWhiteSpace($env:BLOOD_WINDOWS_SHA256)) {
+            $env:BLOOD_WINDOWS_SHA256
+          } elseif ([string]::IsNullOrWhiteSpace($env:BLOOD_WINDOWS_URL)) {
+            "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+          } else {
+            ""
+          }
+          $scratch = Join-Path (Get-Location).Path "native\.scratch"
+          $bloodDir = Join-Path $scratch "blood-0.0.25-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          $archive = Join-Path $scratch "blood-0.0.25-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+          if (-not [string]::IsNullOrWhiteSpace($expectedSha)) {
+            $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expectedSha.ToLowerInvariant()) {
+              throw "SHA-256 mismatch for blood-0.0.25-windows-x86_64.zip: $actual"
+            }
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bloodDir -Force
+          $bloodExe = Get-ChildItem -Path $bloodDir -Filter "blood.exe" -Recurse | Select-Object -First 1
+          if (-not $bloodExe) {
+            throw "blood.exe was not found after extracting $archive"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "BLOOD=$($bloodExe.FullName)"
+          Add-Content -Path $env:GITHUB_ENV -Value "HAS_BLOOD=true"
+          & $bloodExe.FullName --version
+
+      - name: Cache prebuilt native C/C++ libraries (Windows MSVC)
+        if: env.HAS_BLOOD == 'true'
+        id: native-cache-win
+        uses: actions/cache@v4
+        with:
+          path: native/gpui/.scratch/native
+          key: native-abi-windows-${{ runner.arch }}-${{ hashFiles('native/gpui/native.ps1', 'native/wedding/NavBridge.cpp', 'native/wedding/NavBridge.h') }}
+
+      - name: Build native C/C++/Blood ABI libraries
+        if: env.HAS_BLOOD == 'true' && steps.native-cache-win.outputs.cache-hit != 'true'
+        working-directory: native/gpui
+        run: .\native.ps1
+
+      - name: Run Blood package tests
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          . .\env.ps1
+          foreach ($pkg in @("..\layers\rules", "..\scenery\recipes", "..\wedding\sim")) {
+            Push-Location $pkg
+            try {
+              & $env:BLOOD test
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            finally {
+              Pop-Location
+            }
+          }
+
+      - name: Test supporting Rust crates (dream_layers, dream_scenery)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          . .\env.ps1
+          cargo test --manifest-path ..\layers\Cargo.toml --locked --lib --tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path ..\scenery\Cargo.toml --locked --lib --tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Clippy (default and ui-checks features, warnings denied)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          . .\env.ps1
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --features ui-checks --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Release unit & integration tests (offline)
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          . .\env.ps1
+          cargo test --release --locked --bins -- --test-threads=8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows dist-win64 bundle and zip
+        if: env.HAS_BLOOD == 'true'
+        working-directory: native/gpui
+        run: |
+          .\build.ps1 -Zip
+          foreach ($required in @(
+            "dist-win64\Borrowed Sleep\bin\after-the-vows.exe",
+            "dist-win64\Borrowed Sleep\bin\wedding.dll",
+            "dist-win64\Borrowed Sleep\Borrowed Sleep.bat",
+            "Borrowed-Sleep-win64.zip"
+          )) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "Expected packaged artifact missing: $required"
+            }
+          }

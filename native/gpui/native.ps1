@@ -5,14 +5,15 @@
 .DESCRIPTION
     Downloads, SHA-256 verifies, and compiles the pinned native libraries into
     native/gpui/.scratch/native:
-      - Blood 0.0.25 simulation staticlib (wedding.lib + wedding.h)
+      - Blood 0.0.25 simulation cdylib (wedding.dll + wedding.lib + wedding.h)
       - QuickJS-ng v0.19.0 amalgam (quickjs-amalgam.c + quickjs.h)
       - RecastNavigation / Detour v1.6.0 + NavBridge.cpp (Navigation.lib)
-      - JoltPhysics v5.7.0 CPU compute (VowsJolt.lib)
+      - JoltPhysics v5.7.0 CPU compute, baseline SSE2 (VowsJolt.lib)
       - EffekseerForCpp 1.80.8 CPU graph (Effekseer.lib + Burst.efkefc)
 
     All MSVC C++ static libraries are built with the dynamic release CRT (/MD)
-    to match Rust's default x86_64-pc-windows-msvc target linkage.
+    to match Rust's default x86_64-pc-windows-msvc target linkage. Blood 0.0.25
+    on Windows requires LLVM clang.exe (16+) and lld-link.exe on PATH.
 
 .PARAMETER Jobs
     Parallel build job count (defaults to logical processor count).
@@ -54,8 +55,17 @@ function Require-Tool {
     }
 }
 
+# Ensure LLVM clang.exe + lld-link.exe are discoverable (required by Blood 0.0.25 on Windows).
+$llvmBin = Join-Path $env:ProgramFiles "LLVM\bin"
+if (-not (Get-Command "clang.exe" -ErrorAction SilentlyContinue) -and
+    (Test-Path -LiteralPath (Join-Path $llvmBin "clang.exe") -PathType Leaf)) {
+    $env:PATH = "$llvmBin;$env:PATH"
+}
+
 Require-Tool -Name "cmake" -Hint "Install CMake >= 3.22 (https://cmake.org/download/ or Visual Studio Installer)."
 Require-Tool -Name "tar" -Hint "Windows 10 1803+ / Windows 11 includes bsdtar at C:\Windows\System32\tar.exe."
+Require-Tool -Name "clang.exe" -Hint "Blood 0.0.25 on Windows requires LLVM 16+ (clang.exe + lld-link.exe). Install via 'winget install LLVM.LLVM' or https://releases.llvm.org/."
+Require-Tool -Name "lld-link.exe" -Hint "Blood 0.0.25 on Windows requires LLVM 16+ (clang.exe + lld-link.exe). Install via 'winget install LLVM.LLVM' or https://releases.llvm.org/."
 
 function Resolve-Blood {
     param([string]$Requested)
@@ -63,31 +73,37 @@ function Resolve-Blood {
     if (-not [string]::IsNullOrWhiteSpace($Requested)) {
         $candidates += $Requested
     }
+    $candidates += (Join-Path $base "..\.scratch\blood-0.0.25-windows-x86_64\bin\blood.exe")
+    $candidates += (Join-Path $base "..\.scratch\bin\blood.exe")
     $candidates += (Join-Path $base "..\.scratch\blood.exe")
+    $candidates += (Join-Path $base "..\scenery\.tools\bin\blood.exe")
     $candidates += (Join-Path $base "..\scenery\.tools\blood.exe")
     foreach ($candidate in $candidates) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             return (Resolve-Path -LiteralPath $candidate).Path
         }
     }
-    $onPath = Get-Command "blood.exe" -ErrorAction SilentlyContinue
-    if ($onPath) {
-        return $onPath.Source
+    foreach ($cmdName in @("blood.exe", "blood")) {
+        $onPath = Get-Command $cmdName -ErrorAction SilentlyContinue
+        if ($onPath) {
+            return $onPath.Source
+        }
     }
-    throw "Blood 0.0.25 (blood.exe) not found. Set `$env:BLOOD or pass -Blood C:\path\to\blood.exe (see docs\PORTABILITY.md)."
+    throw "Blood 0.0.25 (blood.exe) not found. Run .\setup.ps1 to download it automatically, or pass -Blood C:\path\to\bin\blood.exe (see docs\PORTABILITY.md)."
 }
 
 $bloodExe = Resolve-Blood -Requested $Blood
 Write-Host "Using Blood compiler: $bloodExe"
 
-# Build the reception simulation static library and header via Blood.
+# Build the reception simulation cdylib + MSVC import library and header via Blood.
+# Blood 0.0.25 emits cdylib (.dll + .lib) on Windows rather than staticlib.
 $simOut = Join-Path $out "sim"
 Copy-Item -Path (Join-Path $base "..\wedding\sim\*.blood") -Destination $simOut -Force
 Push-Location $simOut
 try {
     & $bloodExe test
     if ($LASTEXITCODE -ne 0) { throw "blood test failed with exit code $LASTEXITCODE" }
-    & $bloodExe build . --release --emit staticlib --emit-header (Join-Path $out "wedding.h") -o (Join-Path $out "wedding.lib")
+    & $bloodExe build . --release --emit cdylib --rt-prefix wedding_rt --emit-header (Join-Path $out "wedding.h") -o (Join-Path $out "wedding.dll")
     if ($LASTEXITCODE -ne 0) { throw "blood build failed with exit code $LASTEXITCODE" }
 }
 finally {
@@ -243,7 +259,11 @@ set_target_properties(Navigation PROPERTIES
     ARCHIVE_OUTPUT_DIRECTORY_RELEASE "$outCMake/nav")
 "@
 
-Set-Content -LiteralPath (Join-Path $out "jolt\CMakeLists.txt") -Value $cmakeLists -Encoding UTF8
+[System.IO.File]::WriteAllText(
+    (Join-Path $out "jolt\CMakeLists.txt"),
+    $cmakeLists,
+    (New-Object System.Text.UTF8Encoding($false))
+)
 
 & cmake @cmakeGenArgs -S (Join-Path $out "jolt") -B (Join-Path $out "jolt\build") `
     "-DCMAKE_BUILD_TYPE=Release" `
@@ -257,6 +277,14 @@ Set-Content -LiteralPath (Join-Path $out "jolt\CMakeLists.txt") -Value $cmakeLis
     "-DJPH_USE_MTL=OFF" `
     "-DJPH_USE_VK=OFF" `
     "-DJPH_USE_DX12=OFF" `
+    "-DUSE_AVX2=OFF" `
+    "-DUSE_AVX=OFF" `
+    "-DUSE_SSE4_2=OFF" `
+    "-DUSE_SSE4_1=OFF" `
+    "-DUSE_LZCNT=OFF" `
+    "-DUSE_TZCNT=OFF" `
+    "-DUSE_F16C=OFF" `
+    "-DUSE_FMADD=OFF" `
     "-DFLOATING_POINT_EXCEPTIONS_ENABLED=OFF"
 if ($LASTEXITCODE -ne 0) { throw "CMake configure for Jolt/Navigation failed" }
 
@@ -266,6 +294,7 @@ if ($LASTEXITCODE -ne 0) { throw "CMake build for Jolt/Navigation failed" }
 Write-Host ""
 Write-Host "Native ABI ready in $out (x86_64-pc-windows-msvc, jobs=$Jobs)"
 Write-Host "Next steps in PowerShell (from native\gpui):"
-Write-Host "  `$env:VOWS_NATIVE_LIBS = '$out'"
 Write-Host "  `$env:BLOOD = '$bloodExe'"
-Write-Host "  cargo build --release --locked"
+Write-Host "  . .\env.ps1"
+Write-Host "  .\build.ps1       # or .\build.ps1 -Zip"
+Write-Host "  .\run.ps1 --offline"
