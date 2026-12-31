@@ -381,8 +381,13 @@ impl Game {
                 && p.pos.distance(center) < range
                 && g.nav.line(xz(p.pos, p.floor + 1.5), l.site + Vec3::Y * 1.3)
         };
+        let rises = l.form != Form::Loose && (1.6..1.6 + DT).contains(&l.since);
+        if rises {
+            self.startle_witnesses(l.site + Vec3::Y * 1.3, false, None, 0., 6.);
+            self.step_back_from(l.site);
+        }
         if let Form::Figure(who) = l.form
-            && (1.6..1.6 + DT).contains(&l.since)
+            && rises
             && free(self, who, 9.)
         {
             // Beside the line of sight, so that you see them both in profile.
@@ -392,6 +397,10 @@ impl Game {
                     break;
                 }
             }
+        }
+        // It takes this long to fall and reach the nearest shoes.
+        if l.form == Form::Loose && (0.4..0.4 + DT).contains(&l.since) {
+            self.step_back_from(l.site);
         }
         if !self.step_no.is_multiple_of(20) {
             return;

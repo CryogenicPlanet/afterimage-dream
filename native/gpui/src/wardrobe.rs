@@ -17,6 +17,7 @@ mod gaze;
 pub mod hair;
 mod palms;
 mod pivot;
+pub(crate) mod run;
 mod seat;
 pub(crate) mod stance;
 mod strike;
@@ -612,7 +613,8 @@ impl Wardrobe {
         let stride = clips[1].travel * actor.height / if id % 2 == 0 { 1.70 } else { 1.83 };
         let timed = |i: usize| clips[i].frame(&self.values, time / clips[i].seconds + phase);
         let idle = timed(0);
-        let walk = clips[1].frame(&self.values, m.travel / stride + phase);
+        let cycle = m.travel / stride + phase;
+        let walk = clips[1].frame(&self.values, cycle);
         let talk = timed(if id > 7 && id % 5 == 1 { 3 } else { 2 });
         let clap = timed(4);
         let pair = m.gesture == Duet;
@@ -663,6 +665,7 @@ impl Wardrobe {
             }
             rig.local[channel] = q;
         }
+        rig.run(id % 2, m, cycle, stride * run::stretch(m.speed), root.y);
         rig.breathe(breath);
         let burning = m.stasis.map_or(m.burning(), |s| s.burning);
         let ease = if m.collapse == 0. && !burning {

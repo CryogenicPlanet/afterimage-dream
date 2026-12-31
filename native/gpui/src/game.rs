@@ -323,7 +323,7 @@ pub struct Game {
     pub(crate) liquid: Option<Box<crate::liquid::Liquid>>,
     pub(crate) weather_clock: f32,
     rng: u32,
-    velocity: Vec2,
+    pub(crate) velocity: Vec2,
     pub(crate) lift: f32,
     pub(crate) body: Body,
     /// Last contact that a guest has already felt.
@@ -1310,6 +1310,14 @@ impl Game {
                 && mark.is_none()
                 && !self.set.working(i)
                 && self.people[i].hem_since.is_some_and(|at| now - at < 1.65);
+            // Nobody's feet move on the same beat as their neighbour's.
+            let lag = 0.04 + 0.3 * crate::geometry::hash(self.dream.seed as usize + i * 211);
+            let n = &mut self.people[i].notice;
+            n.glancing = if n.glance.is_some() && now < n.glance_until {
+                n.glancing + DT
+            } else {
+                0.
+            };
             let destination = self.people[i].route.first().copied();
             let walking = !self.people[i].route.is_empty()
                 && !chat
@@ -1331,7 +1339,7 @@ impl Game {
                     .and_then(|job| job.gaze.map(|p| (vec2(p.x, p.z), job.gesture())))
                 {
                     Some((point, gesture))
-                } else if let Some(p) = notice.glance.filter(|_| now < notice.glance_until) {
+                } else if let Some(p) = notice.glance.filter(|_| notice.glancing > lag) {
                     Some((p, Gesture::Watch))
                 } else {
                     self.resting(i)
@@ -1414,10 +1422,13 @@ impl Game {
             let regard = if aware { self.regard(i) } else { None };
             let party_cue = self.party.cues[i];
             let eye_target = if let Some(p) = danger {
+                // Whatever has just appeared is tall. The player is not.
+                let near = p.distance(self.camera.p) < 0.8;
+                let above = if near { self.camera.eye } else { 3.15 };
                 Some(
                     self.people[i]
                         .reaction
-                        .map_or_else(|| xz(p, 3.15), |r| r.at),
+                        .map_or_else(|| xz(p, above), |r| r.at),
                 )
             } else if paired {
                 let (partner, _) = waltz::place(&show, i != 0);
@@ -1464,6 +1475,7 @@ impl Game {
                 (a.speed / 0.6).min(1.)
             };
             // Use the same captured step in reverse when backing away.
+            let dist = dist / crate::wardrobe::run::stretch(a.speed);
             a.travel += if danger.is_some() && (a.pos - before).dot(heading(a.yaw)) < 0. {
                 -dist
             } else {
@@ -1638,6 +1650,7 @@ impl Game {
             self.evacuate(false);
         }
         self.feel_objects();
+        self.barge();
         self.keep_clear();
         self.step_party();
         self.move_people();
