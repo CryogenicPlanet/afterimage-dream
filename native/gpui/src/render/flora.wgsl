@@ -156,7 +156,7 @@ fn champagne_surface(v:Varying,normal:vec3f,outside:bool)->Living {
     let beyond=normalize(2.*dot(within,-view)*within+view);
     let there=energy(volume_uv(v.p+beyond*.9)).rgb+energy(volume_uv(v.p+beyond*2.8)).rgb;
     let depth=max(-dot(within,n),0.);
-    let gold=exp(-depth*vec3f(.10,.46,1.75))*mix(.38,1.,smoothstep(.62,.97,depth));
+    let gold=exp(-depth*vec3f(.05,.34,1.32))*mix(.38,1.,smoothstep(.62,.97,depth));
     // Lamps behind the glass gather low in the bowl, where the lens is strongest.
     let gather=light_behind(v.p,n,outside)*pow(depth,6.)*.22;
     let lane=v.uv.x*24.;
@@ -169,7 +169,7 @@ fn champagne_surface(v:Varying,normal:vec3f,outside:bool)->Living {
     let bead=(1.-smoothstep(size-.5*pixel,size+.5*pixel,length(at)))*min(1.,size*size/(pixel*pixel*.3))*step(.35,luck.x);
     // Foam clings in a thin ring where the drink meets the wall.
     let foam=.35*smoothstep(.8,1.,v.uv.y);
-    let light=(there*.125*f.weather.x+gather)*gold+light_behind(v.p,n,outside)*(.30*bead+foam)*vec3f(1.,.9,.68);
+    let light=(there*.155*f.weather.x+gather)*gold+light_behind(v.p,n,outside)*(.30*bead+foam)*vec3f(1.,.9,.68);
     return Living(vec3f(.05,.035,.012),normal,.06,0.,light,1.,0.);
 }
 // Red wine is nearly black in the bowl. V is 1 where it thins to ruby.
