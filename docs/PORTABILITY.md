@@ -11,7 +11,7 @@ This document describes the cross-platform architecture, build prerequisites, an
 | Platform | GPU Backend (`wgpu 31`) | Windowing / Presentation (`gpui 0.3`) | Audio (`cpal 0.18`) | Native Libs Builder | Current Status |
 | --- | --- | --- | --- | --- | --- |
 | **macOS arm64** | Metal 4 (primary) | Native `NSView`/`CALayer` zero-copy surface (`--portable` fallback available) | CoreAudio | `./native.sh` | **Tier 1 (Shipping)** |
-| **Linux x86_64 / aarch64** | Vulkan (primary), OpenGL ES (fallback) | X11 & Wayland via `gpui_platform` + portable `RenderImage` readback | ALSA / PipeWire-ALSA | `./native.sh` | **Tier 1.5 (Verified on Linux x86_64 NVIDIA Vulkan; 1,242/1,242 release tests pass)** |
+| **Linux x86_64 / aarch64** | Vulkan (primary), OpenGL ES (fallback) | X11 & Wayland via `gpui_platform` + portable `RenderImage` readback | ALSA / PipeWire-ALSA | `./native.sh` | **Tier 1.5 (Verified on Linux x86_64 NVIDIA Vulkan; 1,249/1,249 release tests pass)** |
 | **Windows x86_64 (MSVC)** | DirectX 12 (primary), Vulkan (via `WGPU_BACKEND=vulkan`) | Win32 via `gpui_platform` + portable `RenderImage` readback + Win32 relative mouse capture + PerMonitorV2 High-DPI manifest | WASAPI | `.\native.ps1` / `.\setup.ps1` | **Tier 2 (Full Win32 app pipeline, Job Object cleanup, packaging & CI ready; requires Blood 0.0.25)** |
 
 ---

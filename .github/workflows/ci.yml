@@ -87,7 +87,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config curl tar unzip \
+            build-essential clang lld cmake ninja-build pkg-config curl tar unzip \
             libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
             libvulkan-dev libwayland-dev libfontconfig1-dev libfreetype6-dev \
             mesa-vulkan-drivers xvfb
@@ -142,9 +142,8 @@ jobs:
             chmod +x native/.scratch/blood
             echo "BLOOD=$PWD/native/.scratch/blood" >> "$GITHUB_ENV"
           else
-            echo "::notice::Skipping Linux Rust/Blood build: set repository variable BLOOD_LINUX_URL (and BLOOD_LINUX_SHA256) to a Linux Blood 0.0.25 tarball to enable full Linux CI compilation."
-            echo "HAS_BLOOD=false" >> "$GITHUB_ENV"
-            exit 0
+            ./native/scenery/get-blood.sh
+            echo "BLOOD=$PWD/native/scenery/.tools/blood" >> "$GITHUB_ENV"
           fi
           echo "HAS_BLOOD=true" >> "$GITHUB_ENV"
 
