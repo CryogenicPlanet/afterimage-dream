@@ -1,14 +1,27 @@
 use std::{
-    env,
+    env, fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
-fn static_lib_filename(name: &str, is_msvc: bool) -> String {
-    if is_msvc {
-        format!("{name}.lib")
-    } else {
-        format!("lib{name}.a")
+fn copy_dll_to_target(dll: &Path, out: &Path) {
+    let Some(file_name) = dll.file_name() else {
+        return;
+    };
+    let Some(profile_dir) = out.parent().and_then(Path::parent).and_then(Path::parent) else {
+        return;
+    };
+    for dir in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
+        if dir.is_dir() {
+            let dest = dir.join(file_name);
+            fs::copy(dll, &dest).unwrap_or_else(|e| {
+                panic!(
+                    "Failed to copy {} to {}: {e}",
+                    dll.display(),
+                    dest.display()
+                )
+            });
+        }
     }
 }
 
@@ -29,7 +42,7 @@ fn find_blood(root: &Path) -> PathBuf {
 }
 
 fn main() {
-    let is_msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    let is_windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let blood = find_blood(&root);
@@ -37,14 +50,20 @@ fn main() {
         println!("cargo:rerun-if-changed={f}");
     }
     println!("cargo:rerun-if-env-changed=BLOOD");
-    let scenery_lib = out.join(static_lib_filename("scenery_recipe", is_msvc));
+    // Blood 0.0.25 supports --emit cdylib (not staticlib) on Windows MSVC,
+    // emitting scenery_recipe.dll + scenery_recipe.lib + recipes.h with --rt-prefix support.
+    let (emit, scenery_out, link_kind) = if is_windows {
+        ("cdylib", out.join("scenery_recipe.dll"), "dylib")
+    } else {
+        ("staticlib", out.join("libscenery_recipe.a"), "static")
+    };
     let status = Command::new(&blood)
         .current_dir(root.join("recipes"))
         .args([
             "build",
             ".",
             "--emit",
-            "staticlib",
+            emit,
             "--release",
             "--rt-prefix",
             "scenery_rt",
@@ -52,7 +71,7 @@ fn main() {
         ])
         .arg(out.join("recipes.h"))
         .arg("-o")
-        .arg(&scenery_lib)
+        .arg(&scenery_out)
         .status()
         .unwrap_or_else(|e| {
             panic!(
@@ -61,6 +80,9 @@ fn main() {
             )
         });
     assert!(status.success(), "Blood did not build the scenery recipes");
+    if is_windows {
+        copy_dll_to_target(&scenery_out, &out);
+    }
     println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=scenery_recipe");
+    println!("cargo:rustc-link-lib={link_kind}=scenery_recipe");
 }
