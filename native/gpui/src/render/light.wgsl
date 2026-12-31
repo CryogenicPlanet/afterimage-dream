@@ -200,8 +200,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     var approach=mix(.53,cosine,lamp_strength);
     // A single plane should not heavily shadow its own face. Keep the
     // original contact weight on floors and between adjoining solids.
+    let no_rays=f.scene.z<.5 && f.mood.z<=0.;
     let corner=max(beam.w,abs(n.y));
-    var occlusion=select(1.-lamp.w*(.24+.32*corner),mix(.42,1.,ray.open),ray.share>0.);
+    var occlusion=select(1.-lamp.w*select(.24+.32*corner,.36+.38*corner,no_rays),mix(.42,1.,ray.open),ray.share>0.);
     // A layer of clothing shades the one beneath it.
     if human && (style==23u || style==25u || style==29u) {occlusion*=1.-.82*cut.closed;}
     let key=normalize(vec3f(-.41,1.,.28));
@@ -233,10 +234,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     // The rays dim each lamp themselves, and what remains in the dark is fire and dusk.
     let lamp_power=mix(power,1.,ray.share);
     let kept=mix(power*day,1.,ray.share);
-    let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess;
-    let cool=vec3f(.198,.327,.68)*(1.+.34*station);
-    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,1.,guess);
-    let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess;
+    let fallback=select(1.,mix(.32,.92,garden),no_rays);
+    let cool_scale=select(1.,mix(.16,.78,garden),no_rays);
+    let ambient=mix(vec3f(.040,.036,.055),vec3f(.112,.140,.270),garden)*(.81+.36*nd.y)*nook*guess*fallback;
+    let cool=vec3f(.198,.327,.68)*(1.+.34*station)*cool_scale;
+    let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden)*mix(.55*garden,select(1.,mix(.26,.70,garden),no_rays),guess);
+    let veil=vec3f(.026,.018,.028)*(.5+.5*nd.y)*guess*fallback;
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
     let coverage=(1.-smoothstep(3.60,4.40,p.y))*(1.-smoothstep(.92,1.,max(projected.x,projected.y)));
@@ -285,10 +288,11 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let outdoors=saturate(garden+.51*station+.58*studio+.87*step(2.5,f.scene.x));
     let wash=vec3f(.69,.85,1.)*(.24+.8*saturate(dot(n,f.moon.xyz)));
     var irradiance=stage*day+found;
-    let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x);
+    let sky_bounce=select(1.,mix(.20,1.,outdoors),no_rays);
+    let returned=lamp_return.rgb*lamp_return.rgb*(5.1*power)+sky_return.rgb*sky_return.rgb*(3.8*f.air.x*sky_bounce);
     let peak=max(returned.r,max(returned.g,returned.b));
     irradiance+=returned*nook*occlusion*transfer*(guess/(1.+.78*peak));
-    irradiance+=wash*f.air.x*mix(.14,1.07,outdoors)*occlusion*guess;
+    irradiance+=wash*f.air.x*mix(.14*sky_bounce,1.07,outdoors)*occlusion*guess;
     irradiance*=mix(vec3f(1.),f.sky_tint.rgb,.21+outdoors*.49);
     irradiance+=vec3f(.018,.073,.057)*outdoors*f.air.z*(.73+.27*sin(p.x*.9+f.eye_time.w*.4));
     // The room probes cannot resolve a millimetre between the layers of
