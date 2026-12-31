@@ -1844,7 +1844,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
         if tint.w<= -8. {return waterloop_spark(clip,corners[id],tint);}
         return ribbon_spark(clip,p.xyz,corners[id],tint);
     }
-    if tint.w<0. {
+    if tint.w<0. && floor(pos.w)!=2. {
         let a=f.eye_time.w*.24+p.x*3.7+p.y;
         p+=vec4f(sin(a),cos(a*1.4),0,0)*.085;
     }
@@ -1864,8 +1864,9 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
             return weather_sprite_vertex(kind,pos,tint,uv,clip,px,w);
         }
         let is_rain=kind<2.5;
-        let span=select(clamp(px,1.52,128.),clamp(px,1.02,2.35),is_rain);
-        var energy=tint.rgb*smoothstep(.32,1.,clip.w)*min(1.,px/select(1.52,1.02,is_rain));
+        let span=select(clamp(px,1.52,128.),clamp(1.6*px,2.5,9.),is_rain);
+        let fade=smoothstep(.32,1.,clip.w)*min(1.,px/select(1.52,1.02,is_rain));
+        var energy=tint.rgb*fade;
         var out_glow=kind;
         if kind<3.5 {
             // Signed 7-bit velocity components. Rain has a short
@@ -1882,8 +1883,12 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
             let delta=across*(uv.x*span)+along*(uv.y*max(trail,span)-trail);
             clip+=vec4f(delta*clip.w/f.screen.xy,0.,0.);
             if is_rain {
-                let lit=weather_sprite_light(pos.xyz,energy,true,true);
-                energy=lit.rgb;
+                // A drop close to the lens is a broad smear, not a bright needle.
+                let seen=fade*rain_front(pos.xyz)*.62/(1.+.5*px*px);
+                // Drops beside a street lantern come with its light on them.
+                var lit=vec4f(tint.rgb*(1.-f.air.x),1.);
+                if tint.w>0. {lit=weather_sprite_light(pos.xyz,tint.rgb,true,true);}
+                energy=lit.rgb*seen;
                 out_glow=2.+lit.a*.98;
             }
         } else if kind<5.5 {

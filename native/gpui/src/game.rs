@@ -1763,6 +1763,8 @@ impl Game {
         ) {
             h.draw(v, &mut foreground, &mut points);
         } else {
+            let rains = air.rain() > 0.;
+            let town = rains.then(|| self.exterior_view()).flatten();
             crate::precipitation::precipitation(
                 &mut points,
                 &air,
@@ -1771,6 +1773,7 @@ impl Game {
                 flow,
                 self.hotel.footprint_site(),
                 self.excursion.as_ref().map(|e| e.surface.as_ref()),
+                town.as_deref(),
                 self.hotel.uncovered,
                 self.world.snow.shelter(),
                 self.world.snow.wetness(),
