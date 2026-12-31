@@ -1559,7 +1559,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool,carpet:bool)->ve
                     exposure=mix(1.05,1.52,h1);
                 }
                 let at=(cell+uv_print)/vec2f(2.,3.);
-                let density=textureSampleLevel(album,clamp_linear,at,0.).r;
+                let density=textureSampleLevel(album,clamp_linear,at*vec2f(960./1024.,960./2048.),0.).r;
                 let scratches=grain(floor(at*vec2f(960.,960.)));
                 let paper=tone*(.025+exposure*density)*(.93+.14*scratches);
                 let oblique=pow(saturate(1.-abs(dot(n,normalize(v.p-f.eye_time.xyz)))),4.);

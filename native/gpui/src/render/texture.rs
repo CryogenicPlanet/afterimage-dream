@@ -550,25 +550,44 @@ fn upload_format(
 }
 
 pub fn album(d: &gpu::Device, q: &gpu::Queue) -> Result<gpu::TextureView> {
+    // Pack the 960x960 darkroom print sheet in the upper half (0..1024) and the
+    // two 504x704 painted portrait canvases in the lower half (1152..1856) with
+    // edge-replicated mip gutters, reusing binding 13 with zero new texture slots.
+    const W: usize = 1024;
+    const H: usize = 2048;
+    const PORT_Y: usize = 1152;
     let sheet = image::load_from_memory(include_bytes!("album.png"))?.to_rgba8();
-    let s2l = srgb_to_lin_lut();
-    // Pre-linearize the single luminance channel sampled by hotel.wgsl (.r)
-    // so R8Unorm matches the prior Rgba8UnormSrgb linear decode at 4x less VRAM.
-    let gray: Vec<u8> = sheet
-        .as_raw()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|px| (s2l[px[0] as usize] * 255.0 + 0.5) as u8)
-        .collect();
-    Ok(upload_format(
+    let portraits = image::load_from_memory(include_bytes!("portraits.jpg"))?.to_rgba8();
+    let (sw, sh) = (sheet.width() as usize, sheet.height() as usize);
+    let (pw, ph) = (portraits.width() as usize, portraits.height() as usize);
+    let sraw = sheet.as_raw();
+    let praw = portraits.as_raw();
+
+    let mut rgba = vec![0u8; W * H * 4];
+    for y in 0..1024 {
+        let sy = y.min(sh - 1);
+        for x in 0..W {
+            let sx = x.min(sw - 1);
+            let src = (sy * sw + sx) * 4;
+            let dst = (y * W + x) * 4;
+            let g = sraw[src];
+            rgba[dst..dst + 4].copy_from_slice(&[g, g, g, 255]);
+        }
+    }
+    for y in 1024..H {
+        let py = y.saturating_sub(PORT_Y).min(ph - 1);
+        let src_row = py * pw * 4;
+        let dst_row = y * W * 4;
+        let copy_w = pw.min(W);
+        rgba[dst_row..dst_row + copy_w * 4].copy_from_slice(&praw[src_row..src_row + copy_w * 4]);
+    }
+    Ok(publish(
         d,
         q,
         "Silver gelatin",
-        [sheet.width(), sheet.height()],
-        1,
-        gpu::TextureFormat::R8Unorm,
-        &gray,
+        [W as u32, H as u32],
+        rgba,
+        Filter::Colour,
     ))
 }
 

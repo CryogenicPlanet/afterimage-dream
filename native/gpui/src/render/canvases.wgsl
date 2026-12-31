@@ -144,458 +144,24 @@ fn cnv_smax(a: f32, b: f32, k: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// 1. ~1900 ACADEMIC PORTRAITS (Sargent / Lely craft: subject 1 + photo 11).
-//    Regal 11-deg 3/4 turn with Loomis anatomical cranial & jaw planes, single
-//    upper-left north-window key light, warm sienna-umber half-shadow, crisp
-//    white evening shirtfront / frothy ivory lace Bertha, warm burnt-umber
-//    ground with soft lighter halo behind the head, lost shadow-side edges,
-//    and loaded impasto strictly in the lights. North wall: Founder; south
-//    wall: Chatelaine.
+// 1. ~1900 OIL PORTRAITS (Founder & Lady painted from the cast in `album`).
+//    Sampled from the mipmapped atlas (zero new binding), deriving luminance-
+//    gradient brush flow and light-only impasto for hog-bristle relief,
+//    <1 m hairline craquelure, and yellowed dammar varnish sheen on top.
 // ---------------------------------------------------------------------------
-fn cnv_portrait(q_in: vec2f, soft: f32, lady: bool) -> OilSample {
-    let p = vec2f((q_in.x - .5) * .7714, q_in.y);
-    let bs = cnv_fbm2(p * 6.0 + vec2f(2.1, 5.4));
-    let fine = cnv_fbm2(p * 26. + vec2f(6.7, 1.3));
-    // Expressive Sargent hog-bristle strokes (confident directional slashes, never airbrushed!).
-    let st1 = fibres(vec2f(p.x * 14. + p.y * 8. + 2.1, p.y * 40. - p.x * 14. + 4.3)) - .5;
-    let st2 = fibres(vec2f(p.x * 36. - p.y * 12. + 8.2, p.y * 15. + p.x * 7. + 1.5)) - .5;
-    let st3 = fibres(vec2f(p.x * 62. + p.y * 22. + 1.3, p.y * 28. - p.x * 18. + 6.1)) - .5;
-    let brush = .50 * st1 + .34 * st2 + .16 * st3;
-
-    // 0) Rich warm burnt-umber studio ground with Sargent/Lely soft lighter halo behind head!
-    let imprim = vec3f(.165, .090, .044) * (.78 + .44 * bs);
-    let hp = (p - vec2f(.04, .62)) * vec2f(1.06, .90);
-    let halo = exp(-3.0 * dot(hp, hp));
-    let bg_brush = .70 + .46 * bs + .26 * st1 + .16 * st2;
-    var col = vec3f(.056, .034, .018) * bg_brush
-            + vec3f(.195, .120, .062) * halo * (.76 + .38 * fine + .26 * brush);
-    var imp = .08 + .07 * bs;
-    var flow = normalize(vec2f(.80, .60) + .30 * vec2f(bs - .5, fine - .5));
-
-    // Single decisive upper-left north-window studio light (strong 3/4 chiaroscuro!).
-    let L = normalize(vec3f(-.84, .42, .34));
-    let H_p = normalize(L + vec3f(0., 0., 1.));
-
-    // 1) Proportional human neck & luminous collarbone / décolletage (half-head neck length).
-    let neck_x = select(-.020, -.022, lady);
-    let neck_w = select(.076, .062, lady) + select(.064, .170, lady) * smoothstep(.465, .320, p.y);
-    let nx_c = neck_x + .012 * smoothstep(.48, .34, p.y);
-    let neck_d = max(abs(p.x - nx_c) - neck_w, max(p.y - .520, select(.365, .300, lady) - p.y));
-    let neck_m = cnv_dab(neck_d, soft + mix(.005, .024, smoothstep(.01, .10, p.x - nx_c)));
-    if neck_m > .001 {
-        let nx = clamp((p.x - nx_c) / max(neck_w, .02), -1., 1.);
-        let scm = exp(-cnv_sq((p.x - (nx_c - .018 + .032 * smoothstep(.48, .36, p.y))) / .020)) * smoothstep(.35, .46, p.y);
-        let clav_l = select(0., exp(-cnv_sq((p.y - (.376 + .018 * abs(p.x - nx_c))) / .015)) * smoothstep(.20, .02, abs(p.x - nx_c)), lady);
-        let hollow_t = select(0., exp(-cnv_sq((p.x - nx_c) / .024) - cnv_sq((p.y - .372) / .016)), lady);
-        let cyl_n = normalize(vec3f(nx * .85 - .18 * scm, select(-.06, .20 * smoothstep(.43, .32, p.y), lady) + .28 * clav_l, sqrt(max(.14, 1. - nx * nx * .78))));
-        let ndl = saturate(dot(cyl_n, L));
-        let jaw_sh = smoothstep(.488, .402, p.y - .10 * nx);
-        let lit_n = saturate((ndl * (.26 + .74 * jaw_sh) + .28 * clav_l * smoothstep(.14, -.15, p.x)) * (1. - .34 * hollow_t));
-        let n_sh = select(vec3f(.130, .064, .039), vec3f(.155, .078, .048), lady);
-        let n_mid = select(vec3f(.41, .240, .155), vec3f(.49, .295, .198), lady);
-        let n_hi = select(vec3f(.76, .52, .36), vec3f(.86, .64, .47), lady);
-        var ncol = mix(n_sh, n_mid, smoothstep(.06, .42, lit_n));
-        ncol = mix(ncol, n_hi, smoothstep(.36, .82, lit_n));
-        ncol += vec3f(.10, .048, .025) * saturate(nx) * (1. - lit_n);
-        ncol *= .90 + .16 * fine + .12 * brush;
-        if lady {
-            // Gleaming graduated Edwardian pearl necklace with subtle cast shadow on throat!
-            let cy_p = .408 + 1.05 * cnv_sq(p.x - nx_c);
-            let u_p = (p.x - nx_c) * 40.;
-            let pidx = floor(u_p + .5);
-            let bead_r = .0070 * (1. - .18 * saturate(abs(pidx) / 5.));
-            let bead = length(vec2f((u_p - pidx) / 40., p.y - cy_p));
-            let pm = cnv_dab(bead - bead_r, soft + .0020) * smoothstep(.082, .054, abs(p.x - nx_c));
-            let p_sh = exp(-cnv_sq((p.y - (cy_p - .007)) / .006)) * smoothstep(.080, .048, abs(p.x - nx_c));
-            ncol *= 1. - .34 * p_sh;
-            let p_lit = .32 + .68 * smoothstep(.070, -.066, p.x - nx_c);
-            let p_spec = exp(-cnv_sq((p.x - nx_c - (pidx / 40. - .0020)) / .0026) - cnv_sq((p.y - (cy_p + .0020)) / .0026));
-            let pcol = vec3f(.90, .84, .74) * p_lit + vec3f(.36, .32, .25) * p_spec * p_lit;
-            ncol = mix(ncol, pcol, pm * .95);
-            imp = mix(imp, .88 * p_lit, pm);
-        }
-        col = mix(col, ncol, neck_m);
-        imp = mix(imp, .18 + .50 * lit_n, neck_m);
-        flow = mix(flow, vec2f(.18, -.98), neck_m);
-    }
-
-    // 2) Broad, naturally sculpted Edwardian shoulders & tailoring!
-    let cx_sh = select(-.018, -.014, lady);
-    let dx_sh = p.x - cx_sh;
-    let trap = select(.048, .026, lady) * exp(-cnv_sq(dx_sh / select(.130, .115, lady)));
-    let shoulder_drop = select(.048, .058, lady) * smoothstep(.08, .28, abs(dx_sh))
-                      + select(.48, .56, lady) * cnv_sq(max(0., abs(dx_sh) - .115));
-    let sh_y = select(.422, .390, lady) + trap - shoulder_drop
-             - .022 * smoothstep(.04, .34, dx_sh) + .008 * (bs - .5);
-    let scoop_y = select(1., .324 + 1.38 * cnv_sq(dx_sh) - .010 * exp(-cnv_sq(dx_sh / .065)), lady);
-    let body_top = select(sh_y, min(sh_y, scoop_y), lady);
-    let edge_sh = soft + mix(.008, .044, smoothstep(-.02, .30, dx_sh));
-    let torso_m = cnv_dab(p.y - body_top, edge_sh);
-    if torso_m > .001 {
-        let tex = cnv_fbm2(p * vec2f(13., 7.) + vec2f(3.2, 1.7));
-        let sh_lit = smoothstep(.24, -.32, dx_sh) * smoothstep(.02, .45, p.y);
-        let sh_rim = exp(-cnv_sq((p.y - (body_top - .036)) / .055)) * smoothstep(.06, -.26, dx_sh);
-        var garment: vec3f;
-        if lady {
-            let fold1 = .5 + .5 * sin(dx_sh * 17. + p.y * 10. + tex * 2.4);
-            let fold2 = .5 + .5 * sin(dx_sh * 32. - p.y * 8. + fine * 2.0);
-            let drape = .65 * fold1 + .35 * fold2;
-            let dark_v = mix(vec3f(.058, .014, .016), imprim * .35, .24);
-            garment = mix(dark_v, vec3f(.42, .068, .072), saturate(sh_lit * (.28 + .72 * drape)))
-                    + vec3f(.58, .14, .13) * sh_rim * drape * .44;
-            garment *= .86 + .28 * tex + .14 * brush;
-        } else {
-            let sx_c = -.018;
-            let vu = saturate((p.y - .21) / .24);
-            let sw_v = .006 + .072 * cnv_pow(vu, .78);
-            let lapel_w = .044 + .032 * sin(vu * 3.14159);
-            let lap_l = smoothstep(.006, -.006, p.x - (sx_c - sw_v)) * smoothstep(-.012, .012, p.x - (sx_c - sw_v - lapel_w))
-                      * smoothstep(.18, .25, p.y) * smoothstep(.46, .41, p.y);
-            let lap_r = smoothstep(-.006, .006, p.x - (sx_c + sw_v)) * smoothstep(.012, -.012, p.x - (sx_c + sw_v + lapel_w * .88))
-                      * smoothstep(.18, .25, p.y) * smoothstep(.46, .41, p.y);
-            let lap_edge_l = exp(-cnv_sq((p.x - (sx_c - sw_v - lapel_w)) / .010)) * smoothstep(.20, .28, p.y) * smoothstep(.45, .39, p.y);
-            let coat_fold = .5 + .5 * sin(dx_sh * 14. - p.y * 8. + tex * 2.2);
-            let dark_w = mix(vec3f(.030, .023, .018), imprim * .30, .22);
-            garment = mix(dark_w, vec3f(.138, .104, .078), saturate(sh_lit * (.45 + .55 * coat_fold) + .44 * sh_rim))
-                    + vec3f(.064, .052, .043) * (lap_l * (.60 + .40 * sh_lit) + lap_r * .22)
-                    + vec3f(.076, .060, .046) * (lap_edge_l * .72);
-            garment *= .88 + .24 * tex + .14 * brush;
-        }
-        col = mix(col, garment, torso_m);
-        imp = mix(imp, .12 + .26 * sh_lit, torso_m);
-        flow = mix(flow, normalize(vec2f(-.38 * sign(p.x + .02), -.92)), torso_m);
-    }
-
-    // 3) Founder's crisp white evening shirtfront & wing collar / Lady's frothy ivory lace Bertha!
-    if !lady {
-        let sx_c = -.018;
-        let vu = saturate((p.y - .215) / .240);
-        let sw = .004 + .072 * cnv_pow(vu, .78);
-        let shirt = cnv_dab(max(abs(p.x - sx_c) - sw, max(p.y - .460, .215 - p.y)), soft + .005) * torso_m;
-        let wing_y = .452 + .12 * abs(p.x - sx_c);
-        let wing = cnv_dab(max(abs(p.y - wing_y) - .022, abs(p.x - sx_c) - .068), soft + .005);
-        let w_lit = .34 + .66 * smoothstep(.072, -.068, p.x - sx_c);
-        let b_sh = .54 + .46 * smoothstep(.482, .415, p.y);
-        let plastron_shade = .84 + .16 * smoothstep(.22, .39, p.y) + .08 * brush;
-        col = mix(col, vec3f(.95, .90, .80) * w_lit * b_sh * plastron_shade, shirt * .96);
-
-        let knot = exp(-cnv_sq((p.x - sx_c) / .025) - cnv_sq((p.y - .416) / .023));
-        let blade_w = .023 * smoothstep(.230, .34, p.y) + .007 * exp(-cnv_sq((p.y - .345) / .06));
-        let blade = cnv_dab(max(abs(p.x - (sx_c + .004 * sin((p.y - .35) * 18.))) - blade_w,
-                                max(p.y - .428, .245 - p.y)), soft + .0045) * shirt;
-        let crav_m = saturate(max(blade, knot * .95 * shirt));
-        let silk_fold = .55 + .45 * sin((p.x - sx_c) * 95. + p.y * 32. + fine * 2.);
-        let crav_c = vec3f(.065, .042, .038) * (.45 + .95 * w_lit) * (.68 + .45 * silk_fold)
-                   + vec3f(.11, .085, .070) * knot * w_lit * .65;
-        col = mix(col, crav_c, crav_m);
-        let pin = cnv_dab(length(p - vec2f(sx_c - .002, .366)) - .0056, soft + .0018);
-        col = mix(col, vec3f(.95, .78, .38), pin);
-        col = mix(col, vec3f(.97, .93, .83) * w_lit * b_sh * (.92 + .14 * fine + .08 * brush), wing * .96);
-        imp = mix(imp, .86 * w_lit * b_sh, max(max(shirt * .78, wing), pin));
-    } else {
-        // Frothy ivory lace Bertha clipped smoothly along her velvet neckline & shoulders!
-        let span_l = smoothstep(.220, .130, abs(dx_sh)) * smoothstep(sh_y + .016, sh_y - .012, p.y);
-        let lace_w = .034 + .014 * exp(-cnv_sq(dx_sh / .085));
-        let scallop = .007 * sin(dx_sh * 78. + .5) + .006 * (fine - .5);
-        let lace_m = cnv_dab(abs(p.y - (scoop_y - .014 + scallop)) - lace_w, soft + .008) * span_l;
-        let lacy1 = smoothstep(.24, .68, cnv_fbm(p * 58.));
-        let lacy2 = smoothstep(.35, .78, fibres(p * 115. + vec2f(2.3, 0.)));
-        let fold_l = .62 + .38 * sin(dx_sh * 32. + p.y * 18. + bs * 2.);
-        let fil = saturate(.42 + .44 * lacy1 + .24 * lacy2) * fold_l;
-        let l_lit = .30 + .70 * smoothstep(.18, -.18, dx_sh);
-        let lace_sh = cnv_dab(abs(p.y - (scoop_y - .022 - lace_w * .7)) - .016, soft + .012) * span_l * torso_m;
-        col *= 1. - .35 * lace_sh;
-        let l_col = vec3f(.95, .89, .77) * l_lit * (.86 + .22 * fine + .14 * brush);
-        col = mix(col, l_col, saturate(lace_m * fil * .94));
-        imp = mix(imp, .84 * l_lit, saturate(lace_m * fil));
-    }
-
-    // 4) Classic noble oval head proportions (1:1.36 ratio!) & sculptural hair masses!
-    let head_c = select(vec2f(-.014, .628), vec2f(-.012, .614), lady);
-    let head_r = select(vec2f(.136, .182), vec2f(.130, .178), lady);
-    let t = (p - head_c) / head_r;
-
-    if lady {
-        let side_l = cnv_dab(length((t - vec2f(-.56, .16)) / vec2f(.70, .80)) - 1., soft * 5. + .08);
-        let side_r = cnv_dab(length((t - vec2f(.44, .14)) / vec2f(.64, .74)) - 1., soft * 5. + .09);
-        let top_wave = cnv_dab(length((t - vec2f(-.04, .44)) / vec2f(1.14, .70)) - 1., soft * 5. + .08);
-        let chignon = cnv_dab(length((t - vec2f(-.66, .46)) / vec2f(.44, .46)) - 1., soft * 5. + .09);
-        let nape = cnv_dab(length((t - vec2f(-.44, -.48)) / vec2f(.44, .40)) - 1., soft * 5. + .12);
-        let hm = max(max(max(side_l, side_r), max(top_wave, chignon)), nape * .82);
-        if hm > .001 {
-            let rad = length(vec2f(t.x * .8, t.y - .25));
-            let ang = atan2(t.y - .25, t.x * .8);
-            let str = cnv_fbm2(vec2f(ang * 3.8, rad * 10. + 2.1));
-            let hl = smoothstep(.55, -.82, t.x) * smoothstep(-.35, .85, t.y);
-            let sheen_h = exp(-cnv_sq((t.y - .56 + .20 * t.x) / .22)) * smoothstep(.20, -.78, t.x);
-            let hdark = mix(vec3f(.032, .015, .010), imprim * .28, .20);
-            let hcol = mix(hdark, vec3f(.30, .135, .062), saturate(hl * (.32 + .55 * str) + .45 * sheen_h * (.4 + .6 * str)));
-            col = mix(col, hcol, hm * mix(.58, 1., smoothstep(.95, -.10, t.x)));
-            imp = mix(imp, .20 + .32 * hl, hm);
-        }
-    } else {
-        let crown_bg = cnv_dab(length((t - vec2f(-.04, .16)) / vec2f(1.06, .90)) - 1., soft * 5. + .06) * smoothstep(-.22, .18, t.y);
-        let temple_l = cnv_dab(length((t - vec2f(-.72, .04)) / vec2f(.36, .52)) - 1., soft * 5. + .07);
-        let hm = max(crown_bg, temple_l * .90);
-        if hm > .001 {
-            let hr = cnv_rot(t, -.25);
-            let str = cnv_fbm2(vec2f(hr.x * 7., hr.y * 18.));
-            let hl = smoothstep(.50, -.78, t.x) * smoothstep(-.15, .92, t.y);
-            let silver = exp(-cnv_sq((t.x + .78) / .22) - cnv_sq((t.y - .06) / .32)) * smoothstep(.32, .85, str);
-            let hdark = mix(vec3f(.034, .024, .017), imprim * .28, .20);
-            var hcol = mix(hdark, vec3f(.22, .165, .122), hl * (.40 + .55 * str));
-            hcol = mix(hcol, vec3f(.36, .31, .26), silver * .52);
-            col = mix(col, hcol, hm * mix(.55, 1., smoothstep(.92, -.15, t.x)));
-            imp = mix(imp, .18 + .26 * hl, hm);
-        }
-    }
-
-    // Lit near ear tucked organically beside temple/jaw edge (visible pearl drop on Lady!).
-    let ear_m = cnv_dab(length((t - vec2f(-.90, -.04)) / vec2f(.11, .19)) - 1., soft * 4. + .05);
-    if ear_m > .001 {
-        let es = .26 + .44 * smoothstep(.10, -.18, t.x + .90) * smoothstep(-.20, .18, t.y + .04);
-        let ear_in = exp(-cnv_sq((t.x + .87) / .045) - cnv_sq((t.y + .04) / .085));
-        let ec = select(vec3f(.58, .34, .21), vec3f(.66, .40, .26), lady) * es * (1. - .42 * ear_in);
-        col = mix(col, ec, ear_m * .84);
-        if lady {
-            let drop = cnv_dab(length(t - vec2f(-.89, -.25)) - .064, soft * 4. + .02);
-            col = mix(col, vec3f(.96, .90, .78), drop);
-            imp = mix(imp, .90, drop);
-        }
-    }
-
-    // 5) Classic aristocratic oval jaw & cheekbone silhouette (graceful rounded chin, zero egg/pinch!).
-    let near_side = smoothstep(.25, -.35, t.x);
-    let jaw_w = select(.96, .94, lady)
-              + .032 * exp(-cnv_sq((t.y + .02) / .24))
-              - select(.09, .13, lady) * smoothstep(-.10, -.84, t.y) * (1. - .26 * near_side)
-              + select(.045, .030, lady) * exp(-cnv_sq((t.y + .50) / .25)) * (.4 + .6 * near_side);
-    let sx = (t.x - .032 * smoothstep(-.12, -.92, t.y)) / max(jaw_w, .64);
-    let sy = select(t.y, t.y * select(1.02, 1.08, lady), t.y < 0.);
-    let chin_fill = smoothstep(-.56, -.94, sy) * exp(-cnv_sq(sx / .52));
-    let r2 = sx * sx + sy * sy - select(.10, .06, lady) * chin_fill;
-    let sk_soft = mix(.036, .15, smoothstep(.32, .92, t.x));
-    let skull_m = 1. - smoothstep(.95 - sk_soft, 1.02 + sk_soft * .45, sqrt(max(r2, 0.)));
-
-    if skull_m > .001 {
-        // Refined 11-deg regal 3/4 turn into symmetric head-local 3D coordinates (hx, hy, hz).
-        let cy = .9816; let sy_r = .1908;
-        let z0 = sqrt(max(.05, 1. - min(r2, .95)));
-        let hx = sx * cy - z0 * sy_r;
-        let hz = sx * sy_r + z0 * cy;
-        let hy = sy;
-
-        // ---- STRUCTURAL SARGENT / LELY 3D CRANIAL PLANES ----
-        var hn = vec3f(hx * .86, hy * .58, max(.24, hz));
-        let temp_m = smoothstep(.46, .80, abs(hx)) * smoothstep(-.26, .32, hy) * smoothstep(.86, .40, hy);
-        hn.x += sign(hx) * .40 * temp_m;
-        hn.z -= .14 * temp_m;
-
-        // Sculpted brow ridge overhang & deep orbital sockets (eye line at classical midpoint!).
-        let brow = exp(-cnv_sq((hy - .255) / .082)) * smoothstep(.76, .10, abs(hx));
-        hn.y += .42 * brow;
-        hn.z += .24 * brow;
-        let orb = exp(-cnv_sq((hx + .39) / .22) - cnv_sq((hy - .085) / .095))
-                + exp(-cnv_sq((hx - .39) / .22) - cnv_sq((hy - .085) / .095));
-        hn.y -= select(1.04, .80, lady) * orb;
-        hn.z -= .24 * orb;
-
-        // High sculpted zygomatic cheekbones + refined buccal contour.
-        let cheek_l = exp(-cnv_sq((hx + .44) / .25) - cnv_sq((hy + .12) / .18));
-        let cheek_r = exp(-cnv_sq((hx - .43) / .24) - cnv_sq((hy + .12) / .18));
-        hn.y += .32 * (cheek_l + cheek_r);
-        hn.z += .34 * (cheek_l + cheek_r);
-        let buccal = (exp(-cnv_sq((hx + .50) / .24)) + exp(-cnv_sq((hx - .48) / .24))) * exp(-cnv_sq((hy + .38) / .19));
-        hn.y -= select(.24, .14, lady) * buccal;
-
-        // Crisp 3-plane anatomical nose (aquiline dorsal ridge, shadow side plane, alae, dark base).
-        let n_span = smoothstep(.19, .06, hy) * smoothstep(-.29, -.15, hy);
-        let nw = select(.106, .092, lady) + select(.056, .046, lady) * smoothstep(.08, -.23, hy);
-        let n_side = exp(-cnv_sq((abs(hx) - nw * .76) / (nw * .48))) * n_span;
-        let n_ridge = exp(-cnv_sq(hx / (nw * .50))) * n_span;
-        let n_tip = exp(-cnv_sq(hx / select(.118, .100, lady)) - cnv_sq((hy + .230) / .068));
-        let w_off = select(.132, .116, lady);
-        let n_wings = (exp(-cnv_sq((hx + w_off) / .052)) + exp(-cnv_sq((hx - w_off) / .052))) * exp(-cnv_sq((hy + .246) / .044));
-        let n_base = exp(-cnv_sq(hx / select(.178, .156, lady)) - cnv_sq((hy + .288) / .040));
-        hn.x += sign(hx) * (1.06 * n_side + .46 * n_wings);
-        hn.z += .54 * n_ridge + .50 * n_tip + .22 * n_wings;
-        hn.y += .18 * n_tip - 1.18 * n_base;
-
-        // Mouth barrel & rounded sculpted chin boss.
-        let mouth_w = smoothstep(.36, .05, abs(hx));
-        hn.y -= .36 * exp(-cnv_sq((hy + .432) / .038)) * mouth_w;
-        hn.y += .44 * exp(-cnv_sq((hy + .504) / .042)) * mouth_w;
-        hn.y -= .34 * exp(-cnv_sq((hy + .595) / .046)) * smoothstep(.30, .05, abs(hx));
-        let chin_b = exp(-cnv_sq(hx / .25) - cnv_sq((hy + .735) / .14));
-        hn.y += .34 * chin_b;
-        hn.z += .32 * chin_b;
-
-        let hn_u = normalize(hn);
-        let N = normalize(vec3f(hn_u.x * cy + hn_u.z * sy_r, hn_u.y, -hn_u.x * sy_r + hn_u.z * cy));
-        let ndl_raw = dot(N, L);
-
-        // Decisive Sargent/Rembrandt cast nose & brow shadows + warm far-cheek triangle!
-        let nose_sh = smoothstep(.02, .15, hx) * smoothstep(.58, .20, hx)
-                    * smoothstep(.06, -.09, hy) * smoothstep(-.45, -.21, hy);
-        let brow_sh = smoothstep(-.02, .16, hy) * smoothstep(.27, .12, hy)
-                    * (smoothstep(.06, .26, hx) * smoothstep(.78, .38, hx) * .82
-                     + smoothstep(-.64, -.34, hx) * smoothstep(-.14, -.34, hx) * .26);
-        let rembrandt = .38 * cheek_r * (1. - nose_sh);
-        let key_vis = saturate(1. - .82 * nose_sh - .68 * brow_sh);
-
-        let f_brush = fibres(vec2f(hx * 16. + hy * 6. + 3.1, hy * 34. - hx * 10. + 1.7)) - .5;
-        let ndl_p = ndl_raw + .10 * (.6 * f_brush + .4 * brush);
-        let light_v = saturate(ndl_p * key_vis + rembrandt * .46);
-        let shadow_fam = smoothstep(-.10, .44, ndl_p * (.28 + .72 * key_vis) + rembrandt * .34);
-        let ao = 1. - .40 * orb - .50 * n_base;
-
-        // ---- SARGENT / LELY CHIAROSCURO OIL FLESH PALETTE (L* 62-68 key, warm half-shadow!) ----
-        let flesh_sh = select(vec3f(.140, .070, .041), vec3f(.155, .078, .046), lady);
-        let flesh_cool = select(vec3f(.39, .28, .205), vec3f(.43, .31, .23), lady);
-        let flesh_mid = select(vec3f(.60, .370, .240), vec3f(.64, .41, .280), lady);
-        let flesh_hi = select(vec3f(.92, .68, .48), vec3f(.95, .73, .54), lady);
-
-        var skin = mix(mix(flesh_sh, imprim * .95, .22), flesh_mid, shadow_fam * ao);
-        let cool_zone = exp(-cnv_sq((ndl_p - .18) / .18)) * (.24 + .32 * temp_m + .24 * smoothstep(.08, -.55, hy));
-        skin = mix(skin, flesh_cool * (.88 + .24 * ao), saturate(cool_zone) * .26);
-        skin = mix(skin, flesh_hi, smoothstep(.28, .80, light_v * ao));
-        // Crisp bright lit dorsal nose ridge & tip for unmistakable 4 m nose readability!
-        skin += vec3f(.14, .095, .062) * (n_ridge * .78 + n_tip * .88) * (.30 + .70 * key_vis);
-        // Warm vermilion life along shadow terminator + rosy cheeks & nose tip!
-        skin += vec3f(.155, .038, .018) * exp(-cnv_sq((ndl_p - .02) / .18)) * key_vis;
-        let blush = (cheek_l + .74 * cheek_r + .38 * n_tip) * (.26 + .74 * light_v);
-        skin += vec3f(.125, .024, .018) * blush * select(.85, 1.25, lady);
-        // Warm amber-sienna reflected light inside far shadow cheek!
-        skin += vec3f(.115, .056, .029) * saturate(N.x) * (1. - shadow_fam) * (.55 + .45 * smoothstep(.22, -.60, hy));
-        // Natural turn of the near jaw-ramus / temple edge so left cheek reads in 3D!
-        let near_turn = smoothstep(-.62, -.96, sx) * smoothstep(.35, -.65, sy);
-        skin *= 1. - .22 * near_turn;
-        if !lady {
-            let nl = exp(-cnv_sq((abs(hx) - (.16 + .22 * saturate((-.24 - hy) / .26))) / .048))
-                   * smoothstep(-.20, -.30, hy) * smoothstep(-.50, -.36, hy);
-            skin *= 1. - .20 * nl;
-        }
-        skin *= .89 + .16 * fine + .13 * (.6 * f_brush + .4 * brush);
-
-        // Loaded oil impasto specular on brow boss, nose bridge/tip & lit cheekbone!
-        let spec = cnv_pow(saturate(dot(N, H_p)), 18.) * key_vis * ao;
-        skin += vec3f(.28, .21, .15) * spec;
-
-        // ---- EXPRESSIVE NOBLE ALMOND EYES (classical midpoint hy = 0.052 -> reads clearly at 4 m!) ----
-        for (var e = 0; e < 2; e++) {
-            let re = e == 1;
-            let ec = vec2f(select(-.39, .38, re), .052);
-            let er = vec2f(select(.174, .162, re), select(.048, .054, lady));
-            let ep = (vec2f(hx, hy) - ec) / er;
-            let arch = sqrt(max(1. - ep.x * ep.x, 0.));
-            let lid_sh = exp(-cnv_sq((ep.y - .68 * arch) / .36)) * smoothstep(1.24, .18, abs(ep.x));
-            let crease = exp(-cnv_sq((ep.y - 1.22 * arch - .20) / .34)) * smoothstep(1.26, .25, abs(ep.x));
-            let lo_lid = exp(-cnv_sq((ep.y + .88 * arch + .16) / .40)) * smoothstep(1.15, .28, abs(ep.x));
-            skin *= 1. - .72 * lid_sh - .42 * crease - .22 * lo_lid;
-
-            let eye_open = smoothstep(.02, .24, 1. - ep.x * ep.x) * smoothstep(.96, .40, abs(ep.y + .08) / max(arch, .10));
-            if eye_open > .01 {
-                let esh = select(.84, .42, re) * smoothstep(.76, -.52, ep.y);
-                var eye_c = vec3f(.68, .60, .51) * (.34 + .66 * esh);
-                let ic = ec + vec2f(-.014, .008);
-                let ir = length((vec2f(hx, hy) - ic) / vec2f(.078, .066));
-                let iris_c = mix(vec3f(.040, .022, .014),
-                                 select(vec3f(.145, .088, .052), vec3f(.18, .105, .058), lady),
-                                 smoothstep(.40, .86, ir)) * select(1., .64, re);
-                eye_c = mix(eye_c, iris_c, 1. - smoothstep(.70, 1.04, ir));
-                eye_c = mix(eye_c, vec3f(.010, .006, .006), 1. - smoothstep(.32, .56, ir));
-                let gl = length((vec2f(hx, hy) - (ic + vec2f(-.022, .018))) / vec2f(.025, .021));
-                eye_c += vec3f(1.18, 1.04, .86) * exp(-gl * gl * 2.2) * select(1.0, .54, re);
-                skin = mix(skin, eye_c, eye_open * select(.94, .88, re));
-            }
-            let bc = vec2f(select(-.40, .39, re), select(.190, .205, lady));
-            let bp = vec2f(hx - bc.x, hy - bc.y);
-            let bx = bp.x * select(-1., 1., re);
-            let arch_y = select(.018 * sin(saturate((bx + .22) / .44) * 3.14159) - .020 * smoothstep(.08, .26, bx) + .012 * smoothstep(.04, -.18, bx),
-                                .046 * sin(saturate((bx + .22) / .44) * 3.14159) - .026 * smoothstep(.06, .24, bx), lady);
-            let bw = select(.045 * (1. - .35 * smoothstep(.06, .24, bx)), .026 * (1. - .45 * smoothstep(.04, .22, bx)), lady);
-            let bm = exp(-cnv_sq(bp.x / .23) - cnv_sq((bp.y - arch_y) / max(bw, .012)));
-            let b_hair = .62 + .38 * fibres(vec2f(hx * 36., hy * 18.));
-            let b_col = select(vec3f(.056, .035, .024), vec3f(.068, .032, .018), lady) * select(1.0, .64, re);
-            skin = mix(skin, b_col, saturate(bm * b_hair * select(.90, .78, lady)));
-        }
-
-        // Crisp dark nostrils under the lit nose tip.
-        skin *= 1. - .78 * (cnv_gauss(vec2f(hx, hy), vec2f(-.076, -.272), vec2f(.042, .022))
-                          + cnv_gauss(vec2f(hx, hy), vec2f(.080, -.272), vec2f(.040, .021)));
-
-        // Graceful Cupid's-bow mouth (darker upper lip, crisp parting line, warm lit lower lip -> reads at 4 m!).
-        let mw = select(.275, .240, lady);
-        let lx = hx / mw;
-        let bow = .028 * exp(-cnv_sq((abs(lx) - .34) / .36)) - .010 * exp(-cnv_sq(lx / .20));
-        let curve_m = .014 * lx * lx;
-        let up_l = exp(-lx * lx * 1.05 - cnv_sq((hy + .428 - bow + curve_m) / select(.032, .036, lady)));
-        let lo_l = exp(-cnv_sq(lx * 1.16) - cnv_sq((hy + .498 + curve_m * .6) / select(.042, .048, lady)));
-        let pline = exp(-cnv_sq(lx * 1.02) - cnv_sq((hy + .460 + curve_m * .8) / .013));
-        let corners = cnv_gauss(vec2f(hx, hy), vec2f(-mw * .96, -.464), vec2f(.046, .026))
-                    + cnv_gauss(vec2f(hx, hy), vec2f(mw * .96, -.464), vec2f(.046, .026));
-        let lip_c = select(vec3f(.42, .155, .110), vec3f(.56, .155, .125), lady);
-        skin = mix(skin, lip_c * (.28 + .44 * shadow_fam), up_l * select(.82, .88, lady));
-        skin = mix(skin, lip_c * (.50 + .85 * light_v) + vec3f(.24, .17, .12) * (spec + .16 * lo_l * light_v), lo_l * select(.84, .90, lady));
-        skin *= 1. - .74 * pline - .45 * corners;
-
-        // ---- CLEAN NATURAL HAIRLINE & GROOMED BEARD (screen-space sx sideburns -> zero cheek dent!) ----
-        let sf = cnv_fbm2(vec2f(hx * 9. + .28 * hy, hy * 4.8));
-        let sfin = fibres(vec2f(hx * 26., hy * 10.));
-        if !lady {
-            let beard_y = -.46 + .24 * cnv_sq(clamp(sx, -.88, .88)) + .045 * (sf - .5);
-            let beard = smoothstep(beard_y + .14, beard_y - .16, hy);
-            let sideb = (smoothstep(-.78, -.95, sx) + smoothstep(.84, .98, sx)) * smoothstep(.38, -.05, sy) * smoothstep(-.70, -.20, sy);
-            let stache = saturate(1.12 * (cnv_gauss(cnv_rot(vec2f(hx + .125, hy + .380), -.26), vec2f(0.), vec2f(.185, .048))
-                                        + cnv_gauss(cnv_rot(vec2f(hx - .125, hy + .380), .26), vec2f(0.), vec2f(.175, .046))));
-            let mouth_clear = saturate(lo_l * 1.25 + pline * 1.05);
-            let b_mask = saturate(max(max(beard, sideb * .86), stache) - mouth_clear * (1. - stache * .30));
-            let b_lit = .22 + .78 * saturate(light_v * .90 + .10);
-            let b_col = mix(vec3f(.042, .028, .020), vec3f(.25, .185, .140),
-                            smoothstep(.30, .85, sf + .24 * sfin + .24 * smoothstep(.05, -.60, sx)));
-            skin = mix(skin, b_col * b_lit, b_mask * .94);
-
-            // Side-parted 1890s gentleman's hairline with clean noble brow!
-            let part_notch = .08 * exp(-cnv_sq((sx + .36) / .14));
-            let sweep = -.075 * smoothstep(-.36, .55, sx) + .04 * smoothstep(-.36, -.78, sx);
-            let hl = .555 - .26 * cnv_sq(sx) + part_notch + sweep + .034 * (sf - .5);
-            let crown_m = smoothstep(hl - .075, hl + .085, sy);
-            let clit = .24 + .76 * smoothstep(.55, -.68, sx) * smoothstep(.08, .92, sy);
-            let crown_c = mix(vec3f(.040, .028, .020), vec3f(.25, .19, .145), .42 * sf + .34 * sfin + .30 * smoothstep(-.08, -.72, sx));
-            skin = mix(skin, crown_c * clit, crown_m * .96);
-        } else {
-            // Soft, gracefully asymmetric Sargent swept hairline framing BOTH temples!
-            let sweep_l = -.042 * smoothstep(-.30, .48, sx) + .025 * exp(-cnv_sq((sx + .30) / .18));
-            let hl = .56 - .35 * cnv_sq(sx) + sweep_l + .028 * (sf - .5);
-            let temple_w = (smoothstep(-.78, -.96, sx) + smoothstep(.82, .98, sx)) * smoothstep(-.20, .24, sy) * .88;
-            let hm = saturate(max(smoothstep(hl - .09, hl + .08, sy), temple_w));
-            let hlit = .24 + .76 * smoothstep(.52, -.72, sx) * smoothstep(-.08, .92, sy);
-            let sheen_b = exp(-cnv_sq((sy - .58 + .18 * sx) / .16)) * smoothstep(.25, -.62, sx);
-            let hc = mix(vec3f(.038, .018, .012), vec3f(.32, .15, .070), .38 * sf + .28 * sfin + .58 * sheen_b);
-            skin = mix(skin, hc * hlit, hm * .96);
-        }
-
-        let contour_w = skull_m * mix(.70, 1., smoothstep(.92, -.08, t.x));
-        col = mix(col, skin, contour_w);
-        // Impasto STRICTLY in the loaded lights (dark shadow side stays thin & velvety!).
-        let face_imp = .10 + .74 * smoothstep(.24, .82, light_v * ao) + .26 * spec;
-        imp = mix(imp, face_imp, contour_w);
-        let face_flow = normalize(mix(vec2f(-.32, -.94), vec2f(.92, -.24 * t.x), smoothstep(-.12, .45, t.y)));
-        flow = mix(flow, face_flow, contour_w);
-    }
-
-    // Founder's neatly trimmed Vandyke chin beard (frames wing collar without covering it!).
-    if !lady {
-        let bt = cnv_dab(length((t - vec2f(.03, -.84)) / vec2f(.44, .19)) - 1., soft * 5. + .10) * smoothstep(-.56, -.84, t.y);
-        if bt > .001 {
-            let sf2 = cnv_fbm2(t * vec2f(10., 14.));
-            let b_lit = .22 + .78 * smoothstep(.48, -.58, t.x);
-            let bc = mix(vec3f(.042, .028, .020), vec3f(.22, .165, .120), sf2);
-            col = mix(col, bc * b_lit, bt * .90);
-            imp = mix(imp, .14 + .22 * b_lit, bt);
-        }
-    }
-    return OilSample(col, saturate(imp), flow);
+fn cnv_portrait(q: vec2f, pixel: f32, lady: bool) -> OilSample {
+    let u = select(mix(1. / 1024., 503. / 1024., q.x), mix(521. / 1024., 1023. / 1024., q.x), lady);
+    let v = mix(1153. / 2048., 1855. / 2048., 1. - q.y);
+    let lod = clamp(log2(max(pixel * 930., 1.)), 0., 3.5);
+    let col = textureSampleLevel(album, clamp_linear, vec2f(u, v), lod).rgb;
+    let lum = dot(col, vec3f(.2126, .7152, .0722));
+    let du = select(1.5 / 1024., -1.5 / 1024., q.x > .98);
+    let dv = select(-1.5 / 2048., 1.5 / 2048., q.y > .98);
+    let gx = dot(textureSampleLevel(album, clamp_linear, vec2f(u + du, v), lod).rgb - col, vec3f(.2126, .7152, .0722));
+    let gy = dot(textureSampleLevel(album, clamp_linear, vec2f(u, v + dv), lod).rgb - col, vec3f(.2126, .7152, .0722));
+    let flow = normalize(vec2f(-gy, gx) + vec2f(.004, .003));
+    let imp = saturate(.08 + .82 * smoothstep(.12, .44, lum));
+    return OilSample(col, imp, flow);
 }
 
 // ---------------------------------------------------------------------------
@@ -1430,12 +996,12 @@ fn painting_surface(v: Varying, face_n: vec3f, pixel: f32) -> CanvasFinish {
     let needs_oil = !is_paper || (is_photo && (kind == 0u || kind == 1u));
     var oil = OilSample(vec3f(0.), 0., vec2f(1., 0.));
     if needs_oil {
-        let drag_fade = (1. - smoothstep(.0024, .010, pixel)) * select(1., 0., is_photo);
+        let drag_fade = (1. - smoothstep(.0024, .010, pixel)) * select(select(1., .22, kind == 1u), 0., is_photo);
         let drag = (vec2f(fibres(m * vec2f(64., 22.)), fibres(m * vec2f(24., 70.))) - .5) * .0032 * drag_fade;
         let q = clamp(q_raw + drag, vec2f(.001), vec2f(.999));
         switch kind {
             case 0u: { oil = cnv_lake(q, soft); }
-            case 1u: { oil = cnv_portrait(q, soft, is_photo || v.p.x < 0.); }
+            case 1u: { oil = cnv_portrait(q, pixel, is_photo || v.p.x < 0.); }
             case 5u: { oil = cnv_clipper(q, soft); }
             default: { oil = cnv_larder(q, soft); }
         }
@@ -1447,7 +1013,7 @@ fn painting_surface(v: Varying, face_n: vec3f, pixel: f32) -> CanvasFinish {
             var lum: f32;
             if kind == 1u {
                 let oval_r = length((q_raw - vec2f(.5, .52)) / vec2f(.42, .44));
-                lum = mix(dot(oil.col, vec3f(.35, .52, .13)) * .78, .16 + .10 * cnv_fbm2(q_raw * 5.), smoothstep(.78, 1.08, oval_r));
+                lum = mix(dot(oil.col, vec3f(.35, .52, .13)) * 1.18, .16 + .10 * cnv_fbm2(q_raw * 5.), smoothstep(.78, 1.08, oval_r));
             } else if kind == 0u {
                 let jetty = cnv_dab(max(abs(q_raw.y - (.19 + .05 * (1. - q_raw.x))) - .014, q_raw.x - .92), soft * 1.2) * step(.52, q_raw.x);
                 lum = mix(dot(oil.col, vec3f(.32, .54, .14)) * 1.45, .12, jetty);
@@ -1514,12 +1080,12 @@ fn painting_surface(v: Varying, face_n: vec3f, pixel: f32) -> CanvasFinish {
 
     let smoke = cnv_fbm2(q_raw * 3.2 + vec2f(f32(subject) * 1.7, 2.3));
     let is_port = kind == 1u;
-    let vig = 1. - select(.34, .30, is_port) * smoothstep(select(.52, .46, is_port), select(1.06, 1.02, is_port), length((q_raw - .5) * 1.40));
-    let soot = 1. - select(.15, .10, is_port) * smoothstep(.62, 1., q_raw.y) * (.55 + .45 * smoke);
+    let vig = 1. - select(.34, .14, is_port) * smoothstep(select(.52, .48, is_port), select(1.06, 1.02, is_port), length((q_raw - .5) * 1.40));
+    let soot = 1. - select(.15, .08, is_port) * smoothstep(.62, 1., q_raw.y) * (.55 + .45 * smoke);
     let rab_m = min(min(m.x, dims.x - m.x), min(m.y, dims.y - m.y));
     let rab_sh = (.54 + .46 * smoothstep(0., .016, rab_m)) * (.72 + .28 * smoothstep(0., .026, dims.y - m.y));
     // Yellowed aged dammar varnish tint + darker aged corners.
-    let var_amt = select(.28 + .24 * smoke, .22 + .12 * smoke, is_port);
+    let var_amt = select(.28 + .24 * smoke, .12 + .10 * smoke, is_port);
     col = col * mix(vec3f(1.), vec3f(.95, .83, .60), var_amt) * vig * soot * rab_sh;
 
     let paint_n = normalize(face_n + tang * slope.x + bitang * slope.y);
@@ -1532,12 +1098,12 @@ fn painting_surface(v: Varying, face_n: vec3f, pixel: f32) -> CanvasFinish {
               * (.010 + .16 * graze) * (1. - .35 * crack.x);
     if is_port {
         // Warm overhead hotel picture-wash illumination calibrated to ballroom wall exposure
-        // (lit face L* 60-70, warm umber halo L* 18-28, crisp white shirt & lace; vanishes in blackout).
+        // (lit face L* 60-70, warm umber halo L* 18-28, crisp collar & cream pearls; vanishes in blackout).
         let beam_x = exp(-1.25 * cnv_sq(q_raw.x - .48));
         let beam_y = smoothstep(-.14, .56, q_raw.y) * (1. - .18 * smoothstep(.84, 1.0, q_raw.y));
         let wash = (.38 + .62 * beam_x * beam_y) * (.04 + .96 * f.weather.x);
         let imp_catch = .88 + .16 * saturate(dot(paint_n, normalize(face_n * .82 + bitang * .52 - tang * .18)));
-        let wall_gain = select(.128, .118, v.p.x < 0.);
+        let wall_gain = select(.215, .198, v.p.x < 0.);
         sheen += col * vec3f(1.06, .88, .66) * (wall_gain * wash * imp_catch);
     }
     if mid_d > 0. && graze > .015 {
