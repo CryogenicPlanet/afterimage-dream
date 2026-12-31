@@ -13,7 +13,7 @@ use super::{
 use crate::{
     geometry::{Instance, Mesh, Vertex},
     stage::Lamp,
-    wardrobe::{PALETTE, SkinVertex},
+    wardrobe::{BONES, PALETTE, SkinVertex},
 };
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{Mat3, Mat4, Vec3, Vec4};
@@ -116,6 +116,14 @@ pub(super) struct Limb {
 impl Limb {
     pub fn posed(&self, bones: &[Mat4; PALETTE]) -> (Mat4, Vec3) {
         (bones[self.joint] * self.shape, self.tint)
+    }
+    /// For cloth to rest on. The ellipsoids sit inside a body so that it does
+    /// not shade itself, but a comb stands right on the hair. A whole skirt is
+    /// no ellipsoid.
+    pub fn solid(&self, bones: &[Mat4; PALETTE]) -> Option<Mat4> {
+        let size = if self.joint == 26 { 1. } else { 1.18 };
+        let grown = || self.posed(bones).0 * Mat4::from_scale(Vec3::splat(size));
+        (self.joint != BONES).then(grown)
     }
 }
 /// The colour a costume's cloth comes to from across the room.
@@ -221,12 +229,17 @@ struct Bulb {
     pad: f32,
 }
 
+/// Two half floats a pixel, see `trail` in mirrored.wgsl.
+const TRAIL: gpu::TextureFormat = gpu::TextureFormat::R32Uint;
+
 struct Canvas {
     /// The size and depth buffer these groups were made for.
     depth: gpu::TextureView,
     size: [u32; 2],
     trace: gpu::BindGroup,
     mirror: gpu::BindGroup,
+    /// What the polished things showed: colour and distances, now and before.
+    shown: [[gpu::Texture; 2]; 2],
     gather: [gpu::BindGroup; 2],
     smooth: [[gpu::BindGroup; PASSES]; 2],
     lit: [gpu::TextureView; 2],
@@ -235,6 +248,7 @@ struct Canvas {
 pub(super) struct Rays {
     still: gpu::Tlas,
     live: gpu::Tlas,
+    caps: [u32; 2],
     counts: [usize; 2],
     facets: gpu::Buffer,
     /// The next free facet, and how often the list has started over.
@@ -421,18 +435,30 @@ impl Rays {
             stage,
             gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
         );
-        let written = |view_dimension| {
+        let written = |view_dimension, format| {
             (
                 stage,
                 gpu::BindingType::StorageTexture {
                     access: gpu::StorageTextureAccess::WriteOnly,
-                    format: pipeline::HDR,
+                    format,
                     view_dimension,
                 },
             )
         };
-        let output = written(gpu::TextureViewDimension::D2Array);
-        let picture = written(gpu::TextureViewDimension::D2);
+        let output = written(gpu::TextureViewDimension::D2Array, pipeline::HDR);
+        let picture = written(gpu::TextureViewDimension::D2, pipeline::HDR);
+        let trail = written(gpu::TextureViewDimension::D2, TRAIL);
+        let shown = (
+            stage,
+            texture(
+                gpu::TextureViewDimension::D2,
+                gpu::TextureSampleType::Float { filterable: true },
+            ),
+        );
+        let marks = (
+            stage,
+            texture(gpu::TextureViewDimension::D2, gpu::TextureSampleType::Uint),
+        );
         let layouts = [
             pipeline::layout(
                 d,
@@ -453,7 +479,7 @@ impl Rays {
                 "Reflections",
                 &[
                     uniform, depth, screen, volume, volume, sampler, scene, scene, list, list,
-                    picture,
+                    picture, trail, shown, marks,
                 ],
             ),
         ];
@@ -533,9 +559,12 @@ impl Rays {
         let known = facets(&round);
         let facets = storage(d, "Facets", Use::STORAGE, FACETS * 8);
         q.write_buffer(&facets, 0, cast_slice(&known));
+        let max = d.limits().max_tlas_instance_count;
+        let caps = [STILL.min(max), LIVE.min(max)];
         Some(Self {
-            still: tlas(STILL),
-            live: tlas(LIVE),
+            still: tlas(caps[0]),
+            live: tlas(caps[1]),
+            caps,
             counts: [0; 2],
             facets,
             top: known.len() as u32,
@@ -665,7 +694,7 @@ impl Rays {
             let (turning, rows): (Vec<_>, Vec<_>) =
                 rows.into_iter().partition(|(_, row, _)| turns(row));
             self.turning = turning;
-            let rows = rows.iter().take(STILL as usize).enumerate();
+            let rows = rows.iter().take(self.caps[0] as usize).enumerate();
             let rows = rows.map(|(i, (blas, row, info))| {
                 (instance(blas, row.transform, i, stops(info)), *info)
             });
@@ -688,7 +717,7 @@ impl Rays {
             .chain(&self.turning)
             .map(|(blas, row, info)| (blas, moved(row, time), *info));
         let people = people.map(|(at, tint)| (&self.ball, at, [0, colour(tint, 0.), 0, 0]));
-        let rows = people.chain(props).take(LIVE as usize).enumerate();
+        let rows = people.chain(props).take(self.caps[1] as usize).enumerate();
         let rows = rows.map(|(i, (blas, at, info))| (instance(blas, at, i, stops(&info)), info));
         fill(
             &mut self.live,
@@ -800,7 +829,11 @@ impl Rays {
         }
         let usage = Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING;
         let sheet = || layered(d, size, usage);
-        let mirrored = target(d, w, h, pipeline::HDR, usage).create_view(&Default::default());
+        let shown = [Tex::STORAGE_BINDING | Tex::COPY_SRC, Tex::COPY_DST]
+            .map(|u| [pipeline::HDR, TRAIL].map(|f| target(d, w, h, f, Tex::TEXTURE_BINDING | u)));
+        let [[mirrored, trail], [past_mirrored, past_trail]] = shown
+            .each_ref()
+            .map(|t| t.each_ref().map(|t| t.create_view(&Default::default())));
         let past = [sheet(), sheet()];
         let work = [sheet(), sheet()];
         // `trace` writes `work[0]`, `gather` reads it into `past[turn]`, and
@@ -808,42 +841,33 @@ impl Rays {
         // one full 4-layer HDR history sheet (~25.6 MB at 2263x1414 Ultra).
         let raw = &work[0];
         let camera = frame.as_entire_binding();
-        let trace = pipeline::group(
-            d,
-            &self.layouts[0],
-            &[
-                camera.clone(),
-                TV(depth),
-                TV(stride),
-                TV(&fields[0]),
-                TV(&fields[1]),
-                S(linear),
-                self.still.as_binding(),
-                self.live.as_binding(),
-                self.facets.as_entire_binding(),
-                self.bodies.as_entire_binding(),
-                self.bulbs.as_entire_binding(),
-                self.cells.as_entire_binding(),
-                TV(raw),
-            ],
-        );
-        let mirror = pipeline::group(
-            d,
-            &self.layouts[3],
-            &[
-                camera.clone(),
-                TV(depth),
-                TV(stride),
-                TV(&fields[0]),
-                TV(&fields[1]),
-                S(linear),
-                self.still.as_binding(),
-                self.live.as_binding(),
-                self.facets.as_entire_binding(),
-                self.bodies.as_entire_binding(),
-                TV(&mirrored),
-            ],
-        );
+        let common = [
+            camera.clone(),
+            TV(depth),
+            TV(stride),
+            TV(&fields[0]),
+            TV(&fields[1]),
+            S(linear),
+            self.still.as_binding(),
+            self.live.as_binding(),
+            self.facets.as_entire_binding(),
+            self.bodies.as_entire_binding(),
+        ];
+        let mut trace_entries = common.to_vec();
+        trace_entries.extend([
+            self.bulbs.as_entire_binding(),
+            self.cells.as_entire_binding(),
+            TV(raw),
+        ]);
+        let trace = pipeline::group(d, &self.layouts[0], &trace_entries);
+        let mut mirror_entries = common.to_vec();
+        mirror_entries.extend([
+            TV(&mirrored),
+            TV(&trail),
+            TV(&past_mirrored),
+            TV(&past_trail),
+        ]);
+        let mirror = pipeline::group(d, &self.layouts[3], &mirror_entries);
         let gather = std::array::from_fn(|i| {
             pipeline::group(
                 d,
@@ -879,6 +903,7 @@ impl Rays {
             size,
             trace,
             mirror,
+            shown,
             gather,
             smooth,
             lit: [lit, mirrored],
@@ -891,9 +916,9 @@ impl Rays {
         self.canvas.as_ref().map(|c| &c.lit)
     }
 
-    /// Release ray-tracing screen targets when quality drops below High.
-    pub fn drop_canvas(&mut self) {
-        self.canvas = None;
+    /// Release the ray targets and history when rays are turned off or bent.
+    pub fn drop_canvas(&mut self) -> bool {
+        self.canvas.take().is_some()
     }
 
     pub fn cast(&mut self, cmd: &mut gpu::CommandEncoder, times: &mut super::gpu_profile::Passes) {
@@ -920,6 +945,10 @@ impl Rays {
         run("gather", &self.gather, &canvas.gather[self.turn], half);
         for (pipe, group) in self.smooth.iter().zip(&canvas.smooth[self.turn]) {
             run("smooth", pipe, group, half);
+        }
+        let [now, before] = &canvas.shown;
+        for (from, to) in now.iter().zip(before) {
+            cmd.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
         }
     }
 }

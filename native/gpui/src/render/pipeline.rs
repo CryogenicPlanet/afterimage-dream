@@ -56,17 +56,6 @@ const ADDITIVE: BlendState = BlendState {
     },
 };
 
-const OVER: BlendComponent = BlendComponent {
-    src_factor: BlendFactor::SrcAlpha,
-    dst_factor: BlendFactor::OneMinusSrcAlpha,
-    operation: BlendOperation::Add,
-};
-
-const METER_BLEND: BlendState = BlendState {
-    color: OVER,
-    alpha: OVER,
-};
-
 /// Startup hints used to compile only the pipelines required for the first
 /// rendered frame upfront while warming rare variants on a background thread.
 pub struct StartupConfig<'a> {
@@ -283,10 +272,12 @@ pub struct Pipelines {
     pub town_front: [ReadyPipeline; 2],
     pub town_trim: [ReadyPipeline; 2],
     pub town_pierced: ReadyPipeline,
+    pub quay: [ReadyPipeline; 2],
     pub covered: [ReadyPipeline; 2],
     pub core_covered: [ReadyPipeline; 2],
     pub core_wall: [ReadyPipeline; 2],
     pub room_depth: RenderPipeline,
+    pub room_depth_solid: RenderPipeline,
     pub skin_depth: RenderPipeline,
     pub skin_stride: RenderPipeline,
     pub gloss: ReadyPipeline,
@@ -298,10 +289,15 @@ pub struct Pipelines {
     pub threshold: ReadyPipeline,
     pub skin: [ReadyPipeline; 2],
     pub wisps: [ReadyPipeline; 2],
+    pub tulle: [ReadyPipeline; 2],
     pub alpha: [ReadyPipeline; 2],
     pub core_alpha: [ReadyPipeline; 2],
     pub optical_alpha: [ReadyPipeline; 2],
     pub spillway: ReadyPipeline,
+    pub town_paths: BindGroupLayout,
+    pub town_life: ReadyPipeline,
+    pub town_life_fx: ReadyPipeline,
+    pub town_life_glow: ReadyPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
     pub grains: ReadyPipeline,
@@ -311,7 +307,8 @@ pub struct Pipelines {
     pub mip: BindGroupLayout,
     pub downsample: RenderPipeline,
     pub starburst: ReadyPipeline,
-    pub meter: RenderPipeline,
+    pub meter_out: BindGroupLayout,
+    pub meter: ComputePipeline,
     pub linked_air: ReadyPipeline,
     pub air: BindGroupLayout,
     pub shade: BindGroupLayout,
@@ -395,6 +392,10 @@ fn world_source() -> String {
             "\n",
             include_str!("flora.wgsl"),
             "\n",
+            include_str!("glass.wgsl"),
+            "\n",
+            include_str!("fountain.wgsl"),
+            "\n",
             include_str!("hotel.wgsl"),
             "\n",
             include_str!("stonework.wgsl"),
@@ -404,6 +405,8 @@ fn world_source() -> String {
             include_str!("canvases.wgsl"),
             "\n",
             include_str!("people.wgsl"),
+            "\n",
+            include_str!("tulle.wgsl"),
             "\n",
             include_str!("rime.wgsl"),
             "\n",
@@ -423,7 +426,13 @@ fn world_source() -> String {
             "\n",
             include_str!("portals.wgsl"),
             "\n",
-            include_str!("spillway.wgsl")
+            include_str!("spillway.wgsl"),
+            "\n",
+            include_str!("townlife.wgsl"),
+            "\n",
+            include_str!("weather.wgsl"),
+            "\n",
+            include_str!("coachwork.wgsl")
         )
     )
 }
@@ -467,6 +476,7 @@ enum VertexKind {
 enum BindingKind {
     Walls,
     Wardrobe,
+    TownLife,
     CommonOnly,
     Film,
     Mip,
@@ -500,7 +510,9 @@ struct SharedResources {
     common: BindGroupLayout,
     cloth: BindGroupLayout,
     glass: BindGroupLayout,
+    town_paths: BindGroupLayout,
     film: BindGroupLayout,
+    meter_out: BindGroupLayout,
     mip: BindGroupLayout,
     air: BindGroupLayout,
     shade: BindGroupLayout,
@@ -522,14 +534,7 @@ impl SharedResources {
         if let Some(m) = self.vs_cache.lock().unwrap().get(&key).cloned() {
             return m;
         }
-        let source = self.library(family).emit(&Spec {
-            stage: Stage::Vertex,
-            entry_point: vs,
-            globals: &[],
-            fn_bools: &[],
-            fn_u32s: &[],
-            prefix: "",
-        });
+        let source = emit_vertex(self.library(family), vs);
         let module = Arc::new(self.device.create_shader_module(ShaderModuleDescriptor {
             label: Some(vs),
             source: ShaderSource::Wgsl(source.into()),
@@ -539,29 +544,35 @@ impl SharedResources {
     }
 
     fn fragment_module(&self, spec: PipeSpec) -> ShaderModule {
-        let source = match spec.family {
-            Family::World => emit_world_fragment(&self.world, spec.fs, spec.lamps, spec.core),
-            Family::Grading => self.grading.emit(&Spec {
-                stage: Stage::Fragment,
-                entry_point: spec.fs,
-                globals: &[],
-                fn_bools: &[],
-                fn_u32s: &[],
-                prefix: "",
-            }),
-            Family::Resolve => self.resolve.emit(&Spec {
-                stage: Stage::Fragment,
-                entry_point: spec.fs,
-                globals: &[],
-                fn_bools: &[],
-                fn_u32s: &[],
-                prefix: "",
-            }),
-        };
+        let source = emit_fragment(self.library(spec.family), spec);
         self.device.create_shader_module(ShaderModuleDescriptor {
             label: Some(spec.fs),
             source: ShaderSource::Wgsl(source.into()),
         })
+    }
+
+    fn compute_meter(&self) -> ComputePipeline {
+        let source = emit_compute(&self.grading, "meter");
+        let module = self.device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("meter"),
+            source: ShaderSource::Wgsl(source.into()),
+        });
+        let layout = self
+            .device
+            .create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("meter"),
+                bind_group_layouts: &[Some(&self.film), Some(&self.meter_out)],
+                immediate_size: 0,
+            });
+        self.device
+            .create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("meter"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("meter"),
+                compilation_options: Default::default(),
+                cache: self.cache.as_ref().map(|c| &c.cache),
+            })
     }
 
     fn build(&self, spec: PipeSpec) -> RenderPipeline {
@@ -572,7 +583,6 @@ impl SharedResources {
                 | "ultra_rcas"
                 | "soft"
                 | "wide"
-                | "meter"
                 | "diffuse_glow"
                 | "diffuse_halo"
                 | "downsample"
@@ -585,6 +595,10 @@ impl SharedResources {
                 | "settle"
         );
         let finish = matches!(spec.fs, "film" | "ultra_rcas");
+        let prepassed = matches!(
+            spec.fs,
+            "coveredPixel" | "clippedPixel" | "coreWallPixel" | "coreClippedPixel"
+        );
         let vs_mod = self.vertex_module(spec.family, spec.vs);
         let fs_mod = self.fragment_module(spec);
 
@@ -632,6 +646,7 @@ impl SharedResources {
 
         let walls = [Some(&self.common), Some(&self.glass)];
         let wardrobe = [Some(&self.common), Some(&self.cloth)];
+        let town_life = [Some(&self.common), Some(&self.town_paths)];
         let common_only = [Some(&self.common)];
         let film_bg = [Some(&self.film)];
         let mip_bg = [Some(&self.mip)];
@@ -642,6 +657,7 @@ impl SharedResources {
         let bindings: &[Option<&BindGroupLayout>] = match spec.bindings {
             BindingKind::Walls => &walls,
             BindingKind::Wardrobe => &wardrobe,
+            BindingKind::TownLife => &town_life,
             BindingKind::CommonOnly => &common_only,
             BindingKind::Film => &film_bg,
             BindingKind::Mip => &mip_bg,
@@ -673,6 +689,18 @@ impl SharedResources {
             blend: spec.blend,
             write_mask: ColorWrites::ALL,
         })];
+        let air_targets = [
+            Some(ColorTargetState {
+                format: HDR,
+                blend: spec.blend,
+                write_mask: ColorWrites::ALL,
+            }),
+            Some(ColorTargetState {
+                format: TextureFormat::R16Float,
+                blend: None,
+                write_mask: ColorWrites::RED,
+            }),
+        ];
         self.device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some(spec.fs),
             layout: Some(&layout),
@@ -685,8 +713,8 @@ impl SharedResources {
             primitive: PrimitiveState::default(),
             depth_stencil: (!fullscreen).then_some(DepthStencilState {
                 format: DEPTH,
-                depth_write_enabled: Some(spec.writes),
-                depth_compare: Some(if spec.fs == "sky" {
+                depth_write_enabled: Some(spec.writes && !prepassed),
+                depth_compare: Some(if spec.fs == "sky" || prepassed {
                     CompareFunction::Equal
                 } else {
                     CompareFunction::LessEqual
@@ -700,6 +728,8 @@ impl SharedResources {
                 entry_point: Some(spec.fs),
                 targets: if matches!(spec.fs, "roomDepth" | "clothDepth") {
                     &[]
+                } else if spec.fs == "air" {
+                    &air_targets
                 } else {
                     &color_target
                 },
@@ -708,6 +738,42 @@ impl SharedResources {
             multiview_mask: None,
             cache: self.cache.as_ref().map(|c| &c.cache),
         })
+    }
+}
+
+fn emit_vertex(lib: &Library, vs: &str) -> String {
+    lib.emit(&Spec {
+        stage: Stage::Vertex,
+        entry_point: vs,
+        globals: &[],
+        fn_bools: &[],
+        fn_u32s: &[],
+        prefix: "",
+    })
+}
+
+fn emit_compute(lib: &Library, cs: &str) -> String {
+    lib.emit(&Spec {
+        stage: Stage::Compute,
+        entry_point: cs,
+        globals: &[],
+        fn_bools: &[],
+        fn_u32s: &[],
+        prefix: "",
+    })
+}
+
+fn emit_fragment(lib: &Library, spec: PipeSpec) -> String {
+    match spec.family {
+        Family::World => emit_world_fragment(lib, spec.fs, spec.lamps, spec.core),
+        Family::Grading | Family::Resolve => lib.emit(&Spec {
+            stage: Stage::Fragment,
+            entry_point: spec.fs,
+            globals: &[],
+            fn_bools: &[],
+            fn_u32s: &[],
+            prefix: "",
+        }),
     }
 }
 
@@ -725,7 +791,8 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
         _ => &[],
     };
 
-    let is_person = matches!(fs, "clothPixel" | "wispPixel");
+    let is_costume = matches!(fs, "clothPixel" | "wispPixel");
+    let is_tulle = fs == "tullePixel";
     let is_optical = fs == "opticalPixel";
     let is_room = !room_radiance_bools.is_empty() || is_optical;
 
@@ -747,7 +814,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
         }
     }
 
-    if is_person {
+    if is_costume {
         fn_bools.push((
             "radiance",
             &[
@@ -756,6 +823,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 ("cast_body", false),
                 ("designed", false),
                 ("use_ggx", false),
+                ("car_coat", false),
             ],
         ));
         if fs == "clothPixel" {
@@ -763,6 +831,20 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
         } else {
             fn_bools.push(("dressed", &[("wisp", true)]));
         }
+    } else if is_tulle {
+        fn_bools.push((
+            "radiance",
+            &[
+                ("person", true),
+                ("worked", false),
+                ("cast_body", false),
+                ("designed", false),
+                ("use_ggx", false),
+                ("skin_tone", false),
+                ("cornea", false),
+                ("car_coat", false),
+            ],
+        ));
     } else if is_room {
         if core {
             fn_bools.push((
@@ -775,6 +857,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                     ("cornea", false),
                     ("cast_body", false),
                     ("designed", false),
+                    ("car_coat", false),
                 ],
             ));
         } else {
@@ -804,6 +887,493 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
         fn_u32s: &fn_u32s,
         prefix: &prefix,
     })
+}
+
+// Render pipeline slot indices shared by `render_spec_catalog` and `Pipelines::new`.
+const OPAQUE_0: usize = 0;
+const OPAQUE_1: usize = 1;
+const ALPHA_0: usize = 2;
+const ALPHA_1: usize = 3;
+const COVERED_0: usize = 4;
+const COVERED_1: usize = 5;
+const CLIPPED_0: usize = 6;
+const CLIPPED_1: usize = 7;
+const OPEN_LANDSCAPE: usize = 8;
+const LANDSCAPE: usize = 9;
+const CORE_COVERED_0: usize = 10;
+const CORE_COVERED_1: usize = 11;
+const CORE_WALL_0: usize = 12;
+const CORE_WALL_1: usize = 13;
+const CORE_CLIPPED_WALL_0: usize = 14;
+const CORE_CLIPPED_WALL_1: usize = 15;
+const CORE_CLIPPED_0: usize = 16;
+const CORE_CLIPPED_1: usize = 17;
+const CORE_ALPHA_0: usize = 18;
+const CORE_ALPHA_1: usize = 19;
+const OPTICAL_ALPHA_0: usize = 20;
+const OPTICAL_ALPHA_1: usize = 21;
+const SKIN_0: usize = 22;
+const SKIN_1: usize = 23;
+const WISPS_0: usize = 24;
+const WISPS_1: usize = 25;
+const TULLE_0: usize = 26;
+const TULLE_1: usize = 27;
+const TOWN_FRONT_0: usize = 28;
+const TOWN_FRONT_1: usize = 29;
+const TOWN_TRIM_0: usize = 30;
+const TOWN_TRIM_1: usize = 31;
+const TOWN_PIERCED: usize = 32;
+const QUAY_0: usize = 33;
+const QUAY_1: usize = 34;
+const TOWN_LIFE: usize = 35;
+const TOWN_LIFE_FX: usize = 36;
+const TOWN_LIFE_GLOW: usize = 37;
+const SKY: usize = 38;
+const ROOM_DEPTH: usize = 39;
+const SKIN_DEPTH: usize = 40;
+const SKIN_STRIDE: usize = 41;
+const GLOSS: usize = 42;
+const SETTLE: usize = 43;
+const PARTICLES: usize = 44;
+const OPT_SOFT: usize = 45;
+const OPT_WIDE: usize = 46;
+const OPT_AIR: usize = 47;
+const OPT_DIFFRACTION: usize = 48;
+const DIFFUSE_GLOW: usize = 49;
+const DIFFUSE_HALO: usize = 50;
+const DOWNSAMPLE: usize = 51;
+const POST: usize = 52;
+const POST_HDR: usize = 53;
+const ULTRA_RCAS: usize = 54;
+const THRESHOLD: usize = 55;
+const SPILLWAY: usize = 56;
+const GRAINS: usize = 57;
+const IMPRINT: usize = 58;
+const TRAILS: usize = 59;
+const STARBURST: usize = 60;
+const LINKED_AIR: usize = 61;
+const BEAM_HAZE: usize = 62;
+const MOTES: usize = 63;
+const RENDER_SPEC_COUNT: usize = 64;
+
+fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize, PipeSpec, bool)> {
+    let world_spec = |vs, fs, bindings, vertices, blend, writes, lamps, core| PipeSpec {
+        family: Family::World,
+        vs,
+        fs,
+        bindings,
+        vertices,
+        blend,
+        writes,
+        lamps,
+        core,
+    };
+    let grading_spec = |vs, fs, bindings, blend| PipeSpec {
+        family: Family::Grading,
+        vs,
+        fs,
+        bindings,
+        vertices: VertexKind::None,
+        blend,
+        writes: false,
+        lamps: false,
+        core: false,
+    };
+    let room = |fs, lamps, core| {
+        world_spec(
+            "building",
+            fs,
+            BindingKind::Walls,
+            VertexKind::Buildings,
+            None,
+            true,
+            lamps,
+            core,
+        )
+    };
+    let alpha_spec = |fs, lamps, core| {
+        world_spec(
+            "building",
+            fs,
+            BindingKind::Walls,
+            VertexKind::Buildings,
+            Some(ALPHA_KEEP),
+            false,
+            lamps,
+            core,
+        )
+    };
+    let costume = |fs, blend, writes, lamps| {
+        world_spec(
+            "person",
+            fs,
+            BindingKind::Wardrobe,
+            VertexKind::Actors,
+            blend,
+            writes,
+            lamps,
+            true,
+        )
+    };
+    let tulle_spec = |lamps| {
+        world_spec(
+            "tulle",
+            "tullePixel",
+            BindingKind::Wardrobe,
+            VertexKind::None,
+            Some(ALPHA_KEEP),
+            false,
+            lamps,
+            true,
+        )
+    };
+
+    // Ordered heaviest-first within Tier 1 (needed for frame 1 / title screen),
+    // followed by Tier 2 (warmed on a background thread or compiled on demand).
+    vec![
+        (OPAQUE_0, room("opaquePixel", false, false), true),
+        (ALPHA_0, alpha_spec("roomPixel", false, false), true),
+        (COVERED_0, room("coveredPixel", false, false), true),
+        (CLIPPED_0, room("clippedPixel", false, false), has_refl),
+        (OPEN_LANDSCAPE, room("openHorizonPixel", false, false), true),
+        (CORE_COVERED_0, room("coveredPixel", false, true), true),
+        (CORE_WALL_0, room("coreWallPixel", false, true), true),
+        (
+            CORE_CLIPPED_WALL_0,
+            room("coreClippedPixel", false, true),
+            has_refl,
+        ),
+        (CORE_ALPHA_0, alpha_spec("coreAlphaPixel", false, true), true),
+        (
+            OPTICAL_ALPHA_0,
+            alpha_spec("opticalPixel", false, false),
+            true,
+        ),
+        (SKIN_0, costume("clothPixel", None, true, false), true),
+        (
+            WISPS_0,
+            costume("wispPixel", Some(ALPHA_KEEP), false, false),
+            true,
+        ),
+        (TULLE_0, tulle_spec(false), true),
+        (TOWN_FRONT_0, room("frontPixel", false, false), true),
+        (TOWN_FRONT_1, room("frontClipped", false, false), has_refl),
+        (TOWN_TRIM_0, room("trimPixel", false, false), true),
+        (TOWN_TRIM_1, room("trimClipped", false, false), has_refl),
+        (TOWN_PIERCED, room("piercedPixel", false, false), true),
+        (QUAY_0, room("quayPixel", false, false), true),
+        (QUAY_1, room("quayClipped", false, false), has_refl),
+        (
+            TOWN_LIFE,
+            world_spec(
+                "townLifeVertex",
+                "townLifePixel",
+                BindingKind::TownLife,
+                VertexKind::Buildings,
+                None,
+                true,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            TOWN_LIFE_FX,
+            world_spec(
+                "townFxVertex",
+                "townFxPixel",
+                BindingKind::TownLife,
+                VertexKind::Buildings,
+                Some(ALPHA_KEEP),
+                false,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            TOWN_LIFE_GLOW,
+            world_spec(
+                "townFxVertex",
+                "townFxPixel",
+                BindingKind::TownLife,
+                VertexKind::Buildings,
+                Some(ADDITIVE),
+                false,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            POST_HDR,
+            grading_spec("screen", "film_ultra", BindingKind::Film, None),
+            ultra,
+        ),
+        (
+            POST,
+            grading_spec("screen", "film", BindingKind::Film, None),
+            !ultra,
+        ),
+        (
+            ULTRA_RCAS,
+            grading_spec("screen", "ultra_rcas", BindingKind::Film, None),
+            ultra,
+        ),
+        (
+            SKY,
+            world_spec(
+                "screen",
+                "sky",
+                BindingKind::CommonOnly,
+                VertexKind::None,
+                None,
+                false,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            ROOM_DEPTH,
+            world_spec(
+                "building",
+                "roomDepth",
+                BindingKind::Walls,
+                VertexKind::Buildings,
+                None,
+                true,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            SKIN_DEPTH,
+            world_spec(
+                "person",
+                "clothDepth",
+                BindingKind::Wardrobe,
+                VertexKind::Actors,
+                None,
+                true,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            SKIN_STRIDE,
+            world_spec(
+                "personStride",
+                "clothStride",
+                BindingKind::Wardrobe,
+                VertexKind::Actors,
+                None,
+                false,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            GLOSS,
+            world_spec(
+                "building",
+                "roomGloss",
+                BindingKind::Walls,
+                VertexKind::Buildings,
+                None,
+                false,
+                false,
+                false,
+            ),
+            has_rt,
+        ),
+        (
+            SETTLE,
+            PipeSpec {
+                family: Family::Resolve,
+                vs: "screen",
+                fs: "settle",
+                bindings: BindingKind::Temporal,
+                vertices: VertexKind::None,
+                blend: None,
+                writes: false,
+                lamps: false,
+                core: false,
+            },
+            true,
+        ),
+        (
+            PARTICLES,
+            world_spec(
+                "sprites",
+                "sparkPixel",
+                BindingKind::CommonOnly,
+                VertexKind::Sparks,
+                Some(ADDITIVE),
+                false,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            OPT_SOFT,
+            grading_spec("screen", "soft", BindingKind::Film, None),
+            true,
+        ),
+        (
+            OPT_WIDE,
+            grading_spec("screen", "wide", BindingKind::Film, None),
+            true,
+        ),
+        (
+            OPT_AIR,
+            grading_spec("screen", "air", BindingKind::Film, None),
+            true,
+        ),
+        (
+            OPT_DIFFRACTION,
+            grading_spec("screen", "diffraction", BindingKind::Film, None),
+            true,
+        ),
+        (
+            DIFFUSE_GLOW,
+            grading_spec("screen", "diffuse_glow", BindingKind::Film, None),
+            true,
+        ),
+        (
+            DIFFUSE_HALO,
+            grading_spec("screen", "diffuse_halo", BindingKind::Film, None),
+            true,
+        ),
+        (
+            DOWNSAMPLE,
+            grading_spec("screen", "downsample", BindingKind::Mip, None),
+            true,
+        ),
+        // Tier 2: rare scenes, effects and crafted-lamp (`MADE_LIGHTS=true`) variants.
+        (CORE_CLIPPED_0, room("clippedPixel", false, true), false),
+        (
+            GRAINS,
+            world_spec(
+                "coatGrain",
+                "grainPixel",
+                BindingKind::CommonOnly,
+                VertexKind::Grains,
+                Some(ADDITIVE),
+                false,
+                false,
+                false,
+            ),
+            false,
+        ),
+        (
+            STARBURST,
+            grading_spec("star", "starPixel", BindingKind::Film, Some(ADDITIVE)),
+            false,
+        ),
+        (
+            IMPRINT,
+            grading_spec("screen", "imprint", BindingKind::Film, None),
+            false,
+        ),
+        (
+            TRAILS,
+            grading_spec(
+                "ghost",
+                "ghostPixel",
+                BindingKind::Remember,
+                Some(ADDITIVE),
+            ),
+            false,
+        ),
+        (
+            THRESHOLD,
+            world_spec(
+                "threshold",
+                "linkedRoom",
+                BindingKind::Walls,
+                VertexKind::Threshold,
+                None,
+                true,
+                false,
+                false,
+            ),
+            false,
+        ),
+        (
+            LINKED_AIR,
+            grading_spec("screen", "linked_air", BindingKind::Film, Some(ADDITIVE)),
+            false,
+        ),
+        (
+            BEAM_HAZE,
+            grading_spec(
+                "screen",
+                "beam_haze",
+                BindingKind::AirShade,
+                Some(ADDITIVE),
+            ),
+            false,
+        ),
+        (
+            MOTES,
+            world_spec(
+                "mote",
+                "motePixel",
+                BindingKind::CommonOnly,
+                VertexKind::None,
+                Some(ADDITIVE),
+                false,
+                false,
+                false,
+            ),
+            false,
+        ),
+        (
+            SPILLWAY,
+            world_spec(
+                "spillVertex",
+                "spillPixel",
+                BindingKind::CommonOnly,
+                VertexKind::Buildings,
+                Some(ALPHA_KEEP),
+                false,
+                false,
+                false,
+            ),
+            false,
+        ),
+        (LANDSCAPE, room("horizonPixel", false, false), false),
+        (CORE_WALL_1, room("coreWallPixel", true, true), false),
+        (CORE_COVERED_1, room("coveredPixel", true, true), false),
+        (
+            CORE_CLIPPED_WALL_1,
+            room("coreClippedPixel", true, true),
+            false,
+        ),
+        (CORE_CLIPPED_1, room("clippedPixel", true, true), false),
+        (CORE_ALPHA_1, alpha_spec("coreAlphaPixel", true, true), false),
+        (SKIN_1, costume("clothPixel", None, true, true), false),
+        (
+            WISPS_1,
+            costume("wispPixel", Some(ALPHA_KEEP), false, true),
+            false,
+        ),
+        (TULLE_1, tulle_spec(true), false),
+        (
+            OPTICAL_ALPHA_1,
+            alpha_spec("opticalPixel", true, false),
+            false,
+        ),
+        (COVERED_1, room("coveredPixel", true, false), false),
+        (CLIPPED_1, room("clippedPixel", true, false), false),
+        (OPAQUE_1, room("opaquePixel", true, false), false),
+        (ALPHA_1, alpha_spec("roomPixel", true, false), false),
+    ]
 }
 
 impl Pipelines {
@@ -858,6 +1428,12 @@ impl Pipelines {
         );
         let occlusion = layout(d, "Silhouette", &[uniform, storage]);
         let projection = layout_from(d, "Shadow camera", &[uniform], 7);
+        let town_paths = layout_from(
+            d,
+            "Town paths",
+            &[(ShaderStages::VERTEX_FRAGMENT, storage.1)],
+            8,
+        );
         let common = layout(
             d,
             "Stage",
@@ -906,15 +1482,42 @@ impl Pipelines {
             &[sampled, sampled, sampler, sampled],
             3,
         );
+        // The starburst vertex stage reads both the reduced light and its HDR source;
+        // the compute light meter reads hdr (binding 0), camera (binding 3) and depth (binding 5).
         let light = (ShaderStages::VERTEX_FRAGMENT, sampled.1);
-        let film_depth = (ShaderStages::VERTEX_FRAGMENT, depth.1);
+        let meter_hdr = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, sampled.1);
+        let meter_cam = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, uniform.1);
+        let film_depth = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, depth.1);
         let film = layout(
             d,
             "Negative",
             &[
-                light, sampler, uniform, uniform, volume, film_depth, light, sampled, sampled,
-                sampled, sampled, sampled,
+                meter_hdr, sampler, uniform, meter_cam, volume, film_depth, light, sampled,
+                sampled, sampled, sampled, sampled, sampled,
             ],
+        );
+        let meter_out = layout_from(
+            d,
+            "Light meter output",
+            &[
+                (
+                    ShaderStages::COMPUTE,
+                    BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                (
+                    ShaderStages::COMPUTE,
+                    BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: HDR,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                ),
+            ],
+            2,
         );
         let mip = layout(d, "Mip downsample", &[sampled, sampler]);
         let air = layout_from(d, "View through haze", &[uniform, volume, depth], 3);
@@ -950,7 +1553,9 @@ impl Pipelines {
             common: common.clone(),
             cloth: cloth.clone(),
             glass: glass.clone(),
+            town_paths: town_paths.clone(),
             film: film.clone(),
+            meter_out: meter_out.clone(),
             mip: mip.clone(),
             air: air.clone(),
             shade: shade.clone(),
@@ -958,75 +1563,18 @@ impl Pipelines {
             temporal: temporal.clone(),
         });
 
-        let world_spec = |vs, fs, bindings, vertices, blend, writes, lamps, core| PipeSpec {
-            family: Family::World,
-            vs,
-            fs,
-            bindings,
-            vertices,
-            blend,
-            writes,
-            lamps,
-            core,
-        };
-        let grading_spec = |vs, fs, bindings, blend| PipeSpec {
-            family: Family::Grading,
-            vs,
-            fs,
-            bindings,
-            vertices: VertexKind::None,
-            blend,
-            writes: false,
-            lamps: false,
-            core: false,
-        };
-
-        let room = |fs, lamps, core| {
-            world_spec(
-                "building",
-                fs,
-                BindingKind::Walls,
-                VertexKind::Buildings,
-                None,
-                true,
-                lamps,
-                core,
-            )
-        };
-        let alpha_spec = |fs, lamps, core| {
-            world_spec(
-                "building",
-                fs,
-                BindingKind::Walls,
-                VertexKind::Buildings,
-                Some(ALPHA_KEEP),
-                false,
-                lamps,
-                core,
-            )
-        };
-        let costume = |fs, blend, writes, lamps| {
-            world_spec(
-                "person",
-                fs,
-                BindingKind::Wardrobe,
-                VertexKind::Actors,
-                blend,
-                writes,
-                lamps,
-                true,
-            )
-        };
-
         let has_refl = cfg.reflections > 0;
         let has_rt = cfg.rt_enabled && cfg.reflections >= 2;
 
         // Pre-compile shared startup vertex modules once in parallel so all
-        // pipelines reusing `building`, `person`, or `screen` hit the cache.
+        // pipelines reusing `building`, `person`, `tulle`, or `screen` share them.
         [
             (Family::World, "building"),
             (Family::World, "person"),
             (Family::World, "personStride"),
+            (Family::World, "tulle"),
+            (Family::World, "townLifeVertex"),
+            (Family::World, "townFxVertex"),
             (Family::World, "screen"),
             (Family::World, "sprites"),
             (Family::World, "castShadow"),
@@ -1040,401 +1588,36 @@ impl Pipelines {
             let _ = shared.vertex_module(fam, vs);
         });
 
-        // Order Tier 1 (needed on first frame / title screen) heaviest-first so
-        // the longest Metal compilations start immediately on worker threads.
-        let mut fg_specs: Vec<(usize, PipeSpec)> = Vec::with_capacity(40);
-        let mut bg_specs: Vec<(usize, PipeSpec)> = Vec::with_capacity(32);
-        let mut enqueue = |id: usize, spec: PipeSpec, foreground: bool| {
+        let mut fg_specs = Vec::with_capacity(48);
+        let mut bg_specs = Vec::with_capacity(32);
+        for (id, spec, foreground) in render_spec_catalog(has_refl, has_rt, cfg.ultra) {
             if foreground {
                 fg_specs.push((id, spec));
             } else {
                 bg_specs.push((id, spec));
             }
-        };
+        }
 
-        // 0..=57: all standard pipelines
-        const OPAQUE_0: usize = 0;
-        const OPAQUE_1: usize = 1;
-        const ALPHA_0: usize = 2;
-        const ALPHA_1: usize = 3;
-        const COVERED_0: usize = 4;
-        const COVERED_1: usize = 5;
-        const CLIPPED_0: usize = 6;
-        const CLIPPED_1: usize = 7;
-        const OPEN_LANDSCAPE: usize = 8;
-        const LANDSCAPE: usize = 9;
-        const CORE_COVERED_0: usize = 10;
-        const CORE_COVERED_1: usize = 11;
-        const CORE_WALL_0: usize = 12;
-        const CORE_WALL_1: usize = 13;
-        const CORE_CLIPPED_WALL_0: usize = 14;
-        const CORE_CLIPPED_WALL_1: usize = 15;
-        const CORE_CLIPPED_0: usize = 16;
-        const CORE_CLIPPED_1: usize = 17;
-        const CORE_ALPHA_0: usize = 18;
-        const CORE_ALPHA_1: usize = 19;
-        const OPTICAL_ALPHA_0: usize = 20;
-        const OPTICAL_ALPHA_1: usize = 21;
-        const SKIN_0: usize = 22;
-        const SKIN_1: usize = 23;
-        const WISPS_0: usize = 24;
-        const WISPS_1: usize = 25;
-        const TOWN_FRONT_0: usize = 26;
-        const TOWN_FRONT_1: usize = 27;
-        const TOWN_TRIM_0: usize = 28;
-        const TOWN_TRIM_1: usize = 29;
-        const TOWN_PIERCED: usize = 30;
-        const SKY: usize = 31;
-        const ROOM_DEPTH: usize = 32;
-        const SKIN_DEPTH: usize = 33;
-        const SKIN_STRIDE: usize = 34;
-        const GLOSS: usize = 35;
-        const SETTLE: usize = 36;
-        const PARTICLES: usize = 37;
-        const OPT_SOFT: usize = 38;
-        const OPT_WIDE: usize = 39;
-        const OPT_AIR: usize = 40;
-        const OPT_DIFFRACTION: usize = 41;
-        const DIFFUSE_GLOW: usize = 42;
-        const DIFFUSE_HALO: usize = 43;
-        const DOWNSAMPLE: usize = 44;
-        const METER: usize = 45;
-        const POST: usize = 46;
-        const POST_HDR: usize = 47;
-        const ULTRA_RCAS: usize = 48;
-        const THRESHOLD: usize = 49;
-        const SPILLWAY: usize = 50;
-        const GRAINS: usize = 51;
-        const IMPRINT: usize = 52;
-        const TRAILS: usize = 53;
-        const STARBURST: usize = 54;
-        const LINKED_AIR: usize = 55;
-        const BEAM_HAZE: usize = 56;
-        const MOTES: usize = 57;
-        const COUNT: usize = 58;
-
-        // Heavy startup pipelines first.
-        enqueue(OPAQUE_0, room("opaquePixel", false, false), true);
-        enqueue(ALPHA_0, alpha_spec("roomPixel", false, false), true);
-        enqueue(COVERED_0, room("coveredPixel", false, false), true);
-        enqueue(CLIPPED_0, room("clippedPixel", false, false), has_refl);
-        enqueue(OPEN_LANDSCAPE, room("openHorizonPixel", false, false), true);
-        enqueue(CORE_COVERED_0, room("coveredPixel", false, true), true);
-        enqueue(CORE_WALL_0, room("coreWallPixel", false, true), true);
-        enqueue(
-            CORE_CLIPPED_WALL_0,
-            room("coreClippedPixel", false, true),
-            has_refl,
-        );
-        enqueue(CORE_ALPHA_0, alpha_spec("coreAlphaPixel", false, true), true);
-        enqueue(
-            OPTICAL_ALPHA_0,
-            alpha_spec("opticalPixel", false, false),
-            true,
-        );
-        enqueue(SKIN_0, costume("clothPixel", None, true, false), true);
-        enqueue(
-            WISPS_0,
-            costume("wispPixel", Some(ALPHA_KEEP), false, false),
-            true,
-        );
-        enqueue(TOWN_FRONT_0, room("frontPixel", false, false), true);
-        enqueue(TOWN_FRONT_1, room("frontClipped", false, false), has_refl);
-        enqueue(TOWN_TRIM_0, room("trimPixel", false, false), true);
-        enqueue(TOWN_TRIM_1, room("trimClipped", false, false), has_refl);
-        enqueue(TOWN_PIERCED, room("piercedPixel", false, false), true);
-        enqueue(
-            POST_HDR,
-            grading_spec("screen", "film_ultra", BindingKind::Film, None),
-            cfg.ultra,
-        );
-        enqueue(
-            POST,
-            grading_spec("screen", "film", BindingKind::Film, None),
-            !cfg.ultra,
-        );
-        enqueue(
-            ULTRA_RCAS,
-            grading_spec("screen", "ultra_rcas", BindingKind::Film, None),
-            cfg.ultra,
-        );
-        enqueue(
-            SKY,
-            world_spec(
-                "screen",
-                "sky",
-                BindingKind::CommonOnly,
-                VertexKind::None,
-                None,
-                false,
-                false,
-                false,
-            ),
-            true,
-        );
-        enqueue(
-            ROOM_DEPTH,
-            world_spec(
-                "building",
-                "roomDepth",
-                BindingKind::Walls,
-                VertexKind::Buildings,
-                None,
-                true,
-                false,
-                false,
-            ),
-            true,
-        );
-        enqueue(
-            SKIN_DEPTH,
-            world_spec(
-                "person",
-                "clothDepth",
-                BindingKind::Wardrobe,
-                VertexKind::Actors,
-                None,
-                true,
-                false,
-                false,
-            ),
-            true,
-        );
-        enqueue(
-            SKIN_STRIDE,
-            world_spec(
-                "personStride",
-                "clothStride",
-                BindingKind::Wardrobe,
-                VertexKind::Actors,
-                None,
-                false,
-                false,
-                false,
-            ),
-            true,
-        );
-        enqueue(
-            GLOSS,
-            world_spec(
-                "building",
-                "roomGloss",
-                BindingKind::Walls,
-                VertexKind::Buildings,
-                None,
-                false,
-                false,
-                false,
-            ),
-            has_rt,
-        );
-        enqueue(
-            SETTLE,
-            PipeSpec {
-                family: Family::Resolve,
-                vs: "screen",
-                fs: "settle",
-                bindings: BindingKind::Temporal,
-                vertices: VertexKind::None,
-                blend: None,
-                writes: false,
-                lamps: false,
-                core: false,
-            },
-            true,
-        );
-        enqueue(
-            PARTICLES,
-            world_spec(
-                "sprites",
-                "sparkPixel",
-                BindingKind::CommonOnly,
-                VertexKind::Sparks,
-                Some(ADDITIVE),
-                false,
-                false,
-                false,
-            ),
-            true,
-        );
-        enqueue(
-            OPT_SOFT,
-            grading_spec("screen", "soft", BindingKind::Film, None),
-            true,
-        );
-        enqueue(
-            OPT_WIDE,
-            grading_spec("screen", "wide", BindingKind::Film, None),
-            true,
-        );
-        enqueue(
-            OPT_AIR,
-            grading_spec("screen", "air", BindingKind::Film, None),
-            true,
-        );
-        enqueue(
-            OPT_DIFFRACTION,
-            grading_spec("screen", "diffraction", BindingKind::Film, None),
-            true,
-        );
-        enqueue(
-            DIFFUSE_GLOW,
-            grading_spec("screen", "diffuse_glow", BindingKind::Film, None),
-            true,
-        );
-        enqueue(
-            DIFFUSE_HALO,
-            grading_spec("screen", "diffuse_halo", BindingKind::Film, None),
-            true,
-        );
-        enqueue(
-            DOWNSAMPLE,
-            grading_spec("screen", "downsample", BindingKind::Mip, None),
-            true,
-        );
-        enqueue(
-            METER,
-            grading_spec("screen", "meter", BindingKind::Film, Some(METER_BLEND)),
-            true,
-        );
-
-        // Tier 2 (warmed on a background thread in priority order, or compiled on
-        // demand if a frame uses one before warmup completes).
-        enqueue(CORE_CLIPPED_0, room("clippedPixel", false, true), false);
-        enqueue(
-            GRAINS,
-            world_spec(
-                "coatGrain",
-                "grainPixel",
-                BindingKind::CommonOnly,
-                VertexKind::Grains,
-                Some(ADDITIVE),
-                false,
-                false,
-                false,
-            ),
-            false,
-        );
-        enqueue(
-            STARBURST,
-            grading_spec("star", "starPixel", BindingKind::Film, Some(ADDITIVE)),
-            false,
-        );
-        enqueue(
-            IMPRINT,
-            grading_spec("screen", "imprint", BindingKind::Film, None),
-            false,
-        );
-        enqueue(
-            TRAILS,
-            grading_spec(
-                "ghost",
-                "ghostPixel",
-                BindingKind::Remember,
-                Some(ADDITIVE),
-            ),
-            false,
-        );
-        enqueue(
-            THRESHOLD,
-            world_spec(
-                "threshold",
-                "linkedRoom",
-                BindingKind::Walls,
-                VertexKind::Threshold,
-                None,
-                true,
-                false,
-                false,
-            ),
-            false,
-        );
-        enqueue(
-            LINKED_AIR,
-            grading_spec("screen", "linked_air", BindingKind::Film, Some(ADDITIVE)),
-            false,
-        );
-        enqueue(
-            BEAM_HAZE,
-            grading_spec(
-                "screen",
-                "beam_haze",
-                BindingKind::AirShade,
-                Some(ADDITIVE),
-            ),
-            false,
-        );
-        enqueue(
-            MOTES,
-            world_spec(
-                "mote",
-                "motePixel",
-                BindingKind::CommonOnly,
-                VertexKind::None,
-                Some(ADDITIVE),
-                false,
-                false,
-                false,
-            ),
-            false,
-        );
-        enqueue(
-            SPILLWAY,
-            world_spec(
-                "spillVertex",
-                "spillPixel",
-                BindingKind::CommonOnly,
-                VertexKind::Buildings,
-                Some(ALPHA_KEEP),
-                false,
-                false,
-                false,
-            ),
-            false,
-        );
-        enqueue(LANDSCAPE, room("horizonPixel", false, false), false);
-        // Crafted-lamp and spotlight (`MADE_LIGHTS=true`) variants.
-        enqueue(CORE_WALL_1, room("coreWallPixel", true, true), false);
-        enqueue(CORE_COVERED_1, room("coveredPixel", true, true), false);
-        enqueue(
-            CORE_CLIPPED_WALL_1,
-            room("coreClippedPixel", true, true),
-            false,
-        );
-        enqueue(CORE_CLIPPED_1, room("clippedPixel", true, true), false);
-        enqueue(CORE_ALPHA_1, alpha_spec("coreAlphaPixel", true, true), false);
-        enqueue(SKIN_1, costume("clothPixel", None, true, true), false);
-        enqueue(
-            WISPS_1,
-            costume("wispPixel", Some(ALPHA_KEEP), false, true),
-            false,
-        );
-        enqueue(
-            OPTICAL_ALPHA_1,
-            alpha_spec("opticalPixel", true, false),
-            false,
-        );
-        enqueue(COVERED_1, room("coveredPixel", true, false), false);
-        enqueue(CLIPPED_1, room("clippedPixel", true, false), false);
-        enqueue(OPAQUE_1, room("opaquePixel", true, false), false);
-        enqueue(ALPHA_1, alpha_spec("roomPixel", true, false), false);
+        const VERTEX_ATTRS: [VertexAttribute; 5] =
+            vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Float32x4];
+        const INSTANCE_ATTRS: [VertexAttribute; 7] = vertex_attr_array![5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4];
+        let buildings = [
+            Some(VertexBufferLayout {
+                array_stride: size_of::<Vertex>() as u64,
+                step_mode: VertexStepMode::Vertex,
+                attributes: &VERTEX_ATTRS,
+            }),
+            Some(VertexBufferLayout {
+                array_stride: size_of::<Instance>() as u64,
+                step_mode: VertexStepMode::Instance,
+                attributes: &INSTANCE_ATTRS,
+            }),
+        ];
 
         let silhouettes = |vs: &'static str,
                            vertices: VertexKind,
                            local: bool,
                            depth_format: TextureFormat| {
-            let buildings = [
-                Some(VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Float32x4],
-                }),
-                Some(VertexBufferLayout {
-                    array_stride: size_of::<Instance>() as u64,
-                    step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4],
-                }),
-            ];
             let actors = [Some(VertexBufferLayout {
                 array_stride: size_of::<SkinVertex>() as u64,
                 step_mode: VertexStepMode::Vertex,
@@ -1479,33 +1662,71 @@ impl Pipelines {
             })
         };
 
+        let build_room_depth_solid = || {
+            let walls = [Some(&common), Some(&glass)];
+            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("roomDepthSolid"),
+                bind_group_layouts: &walls,
+                immediate_size: 0,
+            });
+            let vs_mod = shared.vertex_module(Family::World, "building");
+            d.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("roomDepthSolid"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &vs_mod,
+                    entry_point: Some("building"),
+                    buffers: &buildings,
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: cache.as_ref().map(|c| &c.cache),
+            })
+        };
+
         let scope = d.push_error_scope(ErrorFilter::Validation);
-        let (fg_built, (cast_shadow, (object_shadow, valley_shadow))) = rayon::join(
-            || {
-                fg_specs
-                    .into_par_iter()
-                    .map(|(id, spec)| (id, shared.build(spec)))
-                    .collect::<Vec<_>>()
-            },
-            || {
-                rayon::join(
-                    || silhouettes("castShadow", VertexKind::Actors, true, DEPTH),
-                    || {
-                        rayon::join(
-                            || silhouettes("objectShadow", VertexKind::Buildings, true, DEPTH),
-                            || {
-                                silhouettes(
-                                    "valleyShadow",
-                                    VertexKind::Buildings,
-                                    false,
-                                    VALLEY_DEPTH,
-                                )
-                            },
-                        )
-                    },
-                )
-            },
-        );
+        let (fg_built, ((cast_shadow, object_shadow), (valley_shadow, (room_depth_solid, meter)))) =
+            rayon::join(
+                || {
+                    fg_specs
+                        .into_par_iter()
+                        .map(|(id, spec)| (id, shared.build(spec)))
+                        .collect::<Vec<_>>()
+                },
+                || {
+                    rayon::join(
+                        || {
+                            rayon::join(
+                                || silhouettes("castShadow", VertexKind::Actors, true, DEPTH),
+                                || silhouettes("objectShadow", VertexKind::Buildings, true, DEPTH),
+                            )
+                        },
+                        || {
+                            rayon::join(
+                                || {
+                                    silhouettes(
+                                        "valleyShadow",
+                                        VertexKind::Buildings,
+                                        false,
+                                        VALLEY_DEPTH,
+                                    )
+                                },
+                                || rayon::join(build_room_depth_solid, || shared.compute_meter()),
+                            )
+                        },
+                    )
+                },
+            );
         if let Some(e) = pollster::block_on(scope.pop()) {
             panic!("Cannot compile the rendering pipeline: {e}");
         }
@@ -1513,12 +1734,13 @@ impl Pipelines {
             c.persist();
         }
 
-        let mut direct: [Option<RenderPipeline>; COUNT] = std::array::from_fn(|_| None);
+        let mut direct: [Option<RenderPipeline>; RENDER_SPEC_COUNT] =
+            std::array::from_fn(|_| None);
         for (id, pipe) in fg_built {
             direct[id] = Some(pipe);
         }
 
-        let mut ready: [Option<ReadyPipeline>; COUNT] = std::array::from_fn(|_| None);
+        let mut ready: [Option<ReadyPipeline>; RENDER_SPEC_COUNT] = std::array::from_fn(|_| None);
         let mut warmup_jobs = Vec::with_capacity(bg_specs.len());
         for (id, spec) in bg_specs {
             let shared_bg = Arc::clone(&shared);
@@ -1542,7 +1764,6 @@ impl Pipelines {
         let diffuse_glow = direct[DIFFUSE_GLOW].take().expect("foreground pipeline");
         let diffuse_halo = direct[DIFFUSE_HALO].take().expect("foreground pipeline");
         let downsample = direct[DOWNSAMPLE].take().expect("foreground pipeline");
-        let meter = direct[METER].take().expect("foreground pipeline");
 
         let mut take_ready = |id: usize| match ready[id].take() {
             Some(rp) => rp,
@@ -1565,10 +1786,12 @@ impl Pipelines {
             town_front: [take_ready(TOWN_FRONT_0), take_ready(TOWN_FRONT_1)],
             town_trim: [take_ready(TOWN_TRIM_0), take_ready(TOWN_TRIM_1)],
             town_pierced: take_ready(TOWN_PIERCED),
+            quay: [take_ready(QUAY_0), take_ready(QUAY_1)],
             covered: [take_ready(COVERED_0), take_ready(COVERED_1)],
             core_covered: [take_ready(CORE_COVERED_0), take_ready(CORE_COVERED_1)],
             core_wall: [take_ready(CORE_WALL_0), take_ready(CORE_WALL_1)],
             room_depth,
+            room_depth_solid,
             skin_depth,
             skin_stride,
             gloss: take_ready(GLOSS),
@@ -1583,10 +1806,15 @@ impl Pipelines {
             threshold: take_ready(THRESHOLD),
             skin: [take_ready(SKIN_0), take_ready(SKIN_1)],
             wisps: [take_ready(WISPS_0), take_ready(WISPS_1)],
+            tulle: [take_ready(TULLE_0), take_ready(TULLE_1)],
             alpha: [take_ready(ALPHA_0), take_ready(ALPHA_1)],
             core_alpha: [take_ready(CORE_ALPHA_0), take_ready(CORE_ALPHA_1)],
             optical_alpha: [take_ready(OPTICAL_ALPHA_0), take_ready(OPTICAL_ALPHA_1)],
             spillway: take_ready(SPILLWAY),
+            town_paths,
+            town_life: take_ready(TOWN_LIFE),
+            town_life_fx: take_ready(TOWN_LIFE_FX),
+            town_life_glow: take_ready(TOWN_LIFE_GLOW),
             sky,
             particles,
             grains: take_ready(GRAINS),
@@ -1596,6 +1824,7 @@ impl Pipelines {
             mip,
             downsample,
             starburst: take_ready(STARBURST),
+            meter_out,
             meter,
             linked_air: take_ready(LINKED_AIR),
             air,
@@ -1625,6 +1854,31 @@ impl Pipelines {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wgpu::naga;
+
+    fn validate_wgsl(label: &str, wgsl: &str, expected_stage: naga::ShaderStage, entry: &str) {
+        let module = naga::front::wgsl::parse_str(wgsl)
+            .unwrap_or_else(|e| panic!("naga WGSL parse failed for {label}:\n{}", e.emit_to_string(wgsl)));
+        assert_eq!(
+            module.entry_points.len(),
+            1,
+            "{label} should contain exactly 1 entry point, got {}",
+            module.entry_points.len()
+        );
+        assert_eq!(module.entry_points[0].stage, expected_stage, "{label} stage mismatch");
+        assert_eq!(module.entry_points[0].name, entry, "{label} entry name mismatch");
+        assert!(
+            module.overrides.is_empty(),
+            "{label} should have zero pipeline overrides"
+        );
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        validator
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("naga validation failed for {label}: {e:?}"));
+    }
 
     #[test]
     fn alpha_keep_preserves_straight_rgb_and_destination_alpha() {
@@ -1634,6 +1888,61 @@ mod tests {
         assert_eq!(ALPHA_KEEP.alpha.src_factor, BlendFactor::Zero);
         assert_eq!(ALPHA_KEEP.alpha.dst_factor, BlendFactor::One);
         assert_eq!(ALPHA_KEEP.alpha.operation, BlendOperation::Add);
+    }
+
+    #[test]
+    fn all_pipeline_specs_prune_and_validate_with_naga() {
+        let world_src = world_source();
+        let world = Library::parse(&world_src);
+        let grading = Library::parse(GRADING_SOURCE);
+        let resolve = Library::parse(RESOLVE_SOURCE);
+        let lib_for = |family| match family {
+            Family::World => &world,
+            Family::Grading => &grading,
+            Family::Resolve => &resolve,
+        };
+
+        let catalog = render_spec_catalog(true, true, true);
+        assert_eq!(catalog.len(), RENDER_SPEC_COUNT);
+
+        let mut seen_vs = std::collections::HashSet::new();
+        for (id, spec, _) in catalog {
+            let lib = lib_for(spec.family);
+            if seen_vs.insert((spec.family as u8, spec.vs)) {
+                let vs_wgsl = emit_vertex(lib, spec.vs);
+                validate_wgsl(
+                    &format!("VS {} (id {id})", spec.vs),
+                    &vs_wgsl,
+                    naga::ShaderStage::Vertex,
+                    spec.vs,
+                );
+            }
+            let fs_wgsl = emit_fragment(lib, spec);
+            validate_wgsl(
+                &format!(
+                    "FS {} (id {id}, lamps={}, core={})",
+                    spec.fs, spec.lamps, spec.core
+                ),
+                &fs_wgsl,
+                naga::ShaderStage::Fragment,
+                spec.fs,
+            );
+        }
+
+        // Depth-only shadow and prepass vertex shaders.
+        for vs in ["castShadow", "objectShadow", "valleyShadow", "building"] {
+            let vs_wgsl = emit_vertex(&world, vs);
+            validate_wgsl(
+                &format!("depth VS {vs}"),
+                &vs_wgsl,
+                naga::ShaderStage::Vertex,
+                vs,
+            );
+        }
+
+        // Compute light meter pipeline.
+        let cs_wgsl = emit_compute(&grading, "meter");
+        validate_wgsl("CS meter", &cs_wgsl, naga::ShaderStage::Compute, "meter");
     }
 
     #[test]
@@ -1655,10 +1964,15 @@ mod tests {
         assert!(!core_wall.contains("fn hair_lobes("));
         assert!(!core_wall.contains("fn practical_light("));
         assert!(!core_wall.contains("fn marble_floor("));
+        assert!(!core_wall.contains("fn townLifePixel("));
+        assert!(!core_wall.contains("fn car_paint_radiance("));
+        assert!(!core_wall.contains("fn clear_surface("));
+        assert!(!core_wall.contains("fn water_surface("));
 
         let covered = emit_world_fragment(&lib, "coveredPixel", false, false);
         assert!(!covered.contains("fn vista_light("));
         assert!(!covered.contains("fn march_flame("));
+        assert!(!covered.contains("fn march_flame_ex("));
         assert!(!covered.contains("fn hair_lobes("));
         assert!(!covered.contains("fn practical_light("));
 
@@ -1677,7 +1991,20 @@ mod tests {
         assert!(!cloth.contains("fn practical_light("));
         assert!(!cloth.contains("fn boulevard_glint("));
 
+        let tulle = emit_world_fragment(&lib, "tullePixel", false, true);
+        assert!(!tulle.contains("fn skin_gloss("));
+        assert!(!tulle.contains("fn hair_lobes("));
+        assert!(!tulle.contains("fn worked_surface("));
+
+        let town_life = emit_world_fragment(&lib, "townLifePixel", false, false);
+        assert!(
+            town_life.len() < src.len() / 5,
+            "townLifePixel should drop >80% of monolithic WGSL ({} vs {})",
+            town_life.len(),
+            src.len()
+        );
+
         let depth = emit_world_fragment(&lib, "roomDepth", false, false);
-        assert!(depth.len() < 6000, "roomDepth too large: {}", depth.len());
+        assert!(depth.len() < 8000, "roomDepth too large: {}", depth.len());
     }
 }

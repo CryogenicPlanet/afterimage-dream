@@ -73,6 +73,9 @@ impl Library {
     }
 
     /// Emit a single-entry-point WGSL module specialized for `spec`.
+    ///
+    /// Panics if the entry point or any override target/identifier is missing,
+    /// so shader refactors cannot silently disable pruning.
     pub(super) fn emit(&self, spec: &Spec<'_>) -> String {
         let root = *self
             .entry_points
@@ -84,8 +87,52 @@ impl Library {
                 )
             });
 
+        let prefix_idents: HashSet<String> = collect_idents(spec.prefix).into_iter().collect();
+        for &(global, _) in spec.globals {
+            assert!(
+                prefix_idents.contains(global) || self.by_name.contains_key(global),
+                "WGSL global override '{global}' not declared for entry point '{}'",
+                spec.entry_point
+            );
+            assert!(
+                self.items
+                    .iter()
+                    .any(|it| it.idents.iter().any(|id| id == global)),
+                "WGSL global override '{global}' is not referenced in shader source for entry point '{}'",
+                spec.entry_point
+            );
+        }
+        let validate_fn_overrides = |fn_name: &str, params: &[&str]| {
+            let indices = self.by_name.get(fn_name).unwrap_or_else(|| {
+                panic!(
+                    "WGSL override function '{fn_name}' not found for entry point '{}'",
+                    spec.entry_point
+                )
+            });
+            for &param in params {
+                let found = indices.iter().any(|&i| {
+                    matches!(self.items[i].kind, Kind::Fn { .. })
+                        && self.items[i].idents.iter().any(|id| id == param)
+                });
+                assert!(
+                    found,
+                    "WGSL override identifier '{param}' not found in function '{fn_name}' for entry point '{}'",
+                    spec.entry_point
+                );
+            }
+        };
+        for &(fn_name, bools) in spec.fn_bools {
+            let names: Vec<&str> = bools.iter().map(|&(k, _)| k).collect();
+            validate_fn_overrides(fn_name, &names);
+        }
+        for &(fn_name, u32s) in spec.fn_u32s {
+            let names: Vec<&str> = u32s.iter().map(|&(k, _)| k).collect();
+            validate_fn_overrides(fn_name, &names);
+        }
+
         let mut specialized: HashMap<usize, (String, Vec<String>)> = HashMap::new();
         let mut keep = vec![false; self.items.len()];
+        let mut visited_fns: HashSet<&str> = HashSet::new();
         let mut stack = vec![root];
 
         for (i, item) in self.items.iter().enumerate() {
@@ -102,6 +149,7 @@ impl Library {
 
             let idents: &[String] = match &self.items[idx].kind {
                 Kind::Fn { name, .. } => {
+                    visited_fns.insert(name.as_str());
                     let fn_bools = spec
                         .fn_bools
                         .iter()
@@ -142,6 +190,21 @@ impl Library {
                     }
                 }
             }
+        }
+
+        for &(fn_name, _) in spec.fn_bools {
+            assert!(
+                visited_fns.contains(fn_name),
+                "WGSL bool override target '{fn_name}' is unreachable from entry point '{}'",
+                spec.entry_point
+            );
+        }
+        for &(fn_name, _) in spec.fn_u32s {
+            assert!(
+                visited_fns.contains(fn_name),
+                "WGSL u32 override target '{fn_name}' is unreachable from entry point '{}'",
+                spec.entry_point
+            );
         }
 
         let mut capacity = spec.prefix.len() + 64;
@@ -980,5 +1043,67 @@ fn worked(id: u32) -> f32 {
         });
         assert!(emitted.contains("fn glass"));
         assert!(!emitted.contains("fn walnut"));
+    }
+
+    #[test]
+    #[should_panic(expected = "not found")]
+    fn panics_on_missing_entry_point() {
+        let lib = Library::parse("@fragment fn entry() -> @location(0) vec4f { return vec4f(0.0); }");
+        let _ = lib.emit(&Spec {
+            stage: Stage::Fragment,
+            entry_point: "does_not_exist",
+            globals: &[],
+            fn_bools: &[],
+            fn_u32s: &[],
+            prefix: "",
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "override identifier")]
+    fn panics_on_missing_override_parameter() {
+        let lib = Library::parse(
+            "fn f(flag: bool) -> f32 { if flag { return 1.0; } return 0.0; }\n\
+             @fragment fn entry() -> @location(0) vec4f { return vec4f(f(true)); }",
+        );
+        let _ = lib.emit(&Spec {
+            stage: Stage::Fragment,
+            entry_point: "entry",
+            globals: &[],
+            fn_bools: &[("f", &[("renamed_flag", true)])],
+            fn_u32s: &[],
+            prefix: "",
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "unreachable")]
+    fn panics_on_unreachable_override_function() {
+        let lib = Library::parse(
+            "fn dead(flag: bool) -> f32 { if flag { return 1.0; } return 0.0; }\n\
+             @fragment fn entry() -> @location(0) vec4f { return vec4f(0.0); }",
+        );
+        let _ = lib.emit(&Spec {
+            stage: Stage::Fragment,
+            entry_point: "entry",
+            globals: &[],
+            fn_bools: &[("dead", &[("flag", true)])],
+            fn_u32s: &[],
+            prefix: "",
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "not referenced")]
+    fn panics_on_unused_global_override() {
+        let lib = Library::parse("@fragment fn entry() -> @location(0) vec4f { return vec4f(0.0); }");
+        let _ = lib.emit(&Spec {
+            stage: Stage::Fragment,
+            entry_point: "entry",
+            globals: &[("NO_SUCH_GLOBAL", true)],
+            fn_bools: &[],
+            fn_u32s: &[],
+            prefix: "const NO_SUCH_GLOBAL:bool=true;",
+        });
     }
 }

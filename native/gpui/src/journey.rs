@@ -276,6 +276,7 @@ impl Game {
         }
         incoming.save_issue = self.save_issue;
         incoming.automatic = self.automatic;
+        incoming.steady = self.steady;
         incoming.requests.clear();
         incoming.dialogue.forget_waits();
         incoming.started = true;

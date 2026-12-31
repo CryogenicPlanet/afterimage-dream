@@ -48,7 +48,7 @@ fn ribbon_enamel(v:Varying,stone:vec3f,pixel:f32,across:vec3f)->vec3f{
     // the moonstone disappear before their spacing falls under a pixel.
     let h=aa/size;
     let wave=sin(4.*a);
-    let petal=.133+.58*pow(1.-abs(wave),2.3);
+    let petal=.133+.58*pow(saturate(1.-abs(wave)),2.3);
     let margin=abs(r-.858);
     let inset=1.-smoothstep(.94,.958,r);
     let dial=1.-smoothstep(.743,.75,r);
