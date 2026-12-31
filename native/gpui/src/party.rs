@@ -111,6 +111,9 @@ pub(crate) struct SeatClaim {
     pub(crate) rise_start: f32,
     /// Remembered chair world position to detect external teleports (e.g., tests).
     pub(crate) last_pos: Vec2,
+    /// Anchor position and deadline to cancel a blocked walking-to-seat stroll.
+    pub(crate) walk_anchor: Vec2,
+    pub(crate) walk_check_at: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -466,6 +469,8 @@ impl Game {
                 stand_target: slot.stand_pos,
                 rise_start: 1.,
                 last_pos: seat_pos,
+                walk_anchor: seat_pos,
+                walk_check_at: 0.,
             });
             table_occupants[table].push(guest_id);
         }
@@ -696,7 +701,9 @@ impl Game {
             let pos = self.people[i].pos;
             let stair_blocked =
                 mezzanine_opened && i >= NAMES.len() && in_mezzanine_stair_zone(pos);
-            if !self.nav.clear_static(pos) || !self.nav.player(pos, 0.) || stair_blocked {
+            if self.people[i].floor < 0.5
+                && (!self.nav.clear_static(pos) || !self.nav.player(pos, 0.) || stair_blocked)
+            {
                 let q = self.find_party_escape_spot(i, pos, mezzanine);
                 let a = &mut self.people[i];
                 a.pos = q;
@@ -748,6 +755,16 @@ impl Game {
                 continue;
             }
             if !claim.seated {
+                if !p.route.is_empty() && now >= claim.walk_check_at {
+                    if p.pos.distance(claim.walk_anchor) < 0.18 {
+                        self.party.claims[i] = None;
+                        self.people[i].route.clear();
+                        self.people[i].next = now + 1.5;
+                        continue;
+                    }
+                    claim.walk_anchor = p.pos;
+                    claim.walk_check_at = now + 0.55;
+                }
                 claim.last_pos = p.pos;
                 self.party.claims[i] = Some(claim);
             }
@@ -811,14 +828,14 @@ impl Game {
                 continue;
             }
 
-            // If walking to sit down and arrived near `stand_pos`, start the sit blend!
-            if !claim.seated
-                && p.route.is_empty()
-                && p.pos.distance(slot_stand_pos) < 0.45
-            {
-                // Only sit on already-pulled, undisturbed, unoccupied chairs so
-                // hotel solids and craft caches stay invariant mid-game.
-                if !slot_pulled || chair_gone_or_moved || chair_taken {
+            // If walking to sit down and the route finished, either start the
+            // sit blend (if we reached the chair) or drop the claim cleanly.
+            if !claim.seated && p.route.is_empty() {
+                if p.pos.distance(slot_stand_pos) >= 0.45
+                    || !slot_pulled
+                    || chair_gone_or_moved
+                    || chair_taken
+                {
                     self.party.claims[i] = None;
                 } else {
                     let start_pos = p.pos;
@@ -1421,6 +1438,8 @@ impl Game {
                         stand_target: slot_stand_pos,
                         rise_start: 1.,
                         last_pos: self.people[id].pos,
+                        walk_anchor: self.people[id].pos,
+                        walk_check_at: now + 0.75,
                     });
                     return true;
                 }
@@ -1659,8 +1678,8 @@ mod tests {
                 if g.step_no.is_multiple_of(60) {
                     let mut slots = Vec::new();
                     let mut seated_at = Vec::new();
-                    for i in 0..CAST {
-                        if let Some(c) = g.party.claims[i] {
+                    for (i, claim) in g.party.claims.iter().enumerate() {
+                        if let Some(c) = *claim {
                             assert!(
                                 !slots.contains(&c.slot),
                                 "seed {seed} t={:.1}s: two guests share chair slot {}",
