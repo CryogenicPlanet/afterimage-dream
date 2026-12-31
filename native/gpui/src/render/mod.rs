@@ -175,7 +175,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=149 | 198..=199
+            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=152 | 198..=199
         )
 }
 
@@ -219,7 +219,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=149) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -1024,7 +1024,9 @@ impl Instances {
                 continue;
             }
             m.bind(r);
-            r.draw_indexed(0..m.n, 0, range.clone());
+            // Petals and leaves are finer than a texel of these maps.
+            let indices = m.stand_ins.levels.first().cloned().unwrap_or(0..m.n);
+            r.draw_indexed(indices, 0, range.clone());
         }
     }
 }

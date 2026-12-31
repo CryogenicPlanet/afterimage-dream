@@ -63,6 +63,8 @@ pub const KINDS: &[&str] = &[
     "railing",
     "lantern",
     "pergola",
+    "tulle",
+    "envelope",
 ];
 
 pub fn form(kind: &str, seed: u32) -> Option<Form> {
@@ -72,7 +74,7 @@ pub fn form(kind: &str, seed: u32) -> Option<Form> {
     if kind == "planter" {
         return Some(crate::pottery::form(seed));
     }
-    if let Some(form) = crate::ironwork::form(kind) {
+    if let Some(form) = crate::garden::form(kind) {
         return Some(form);
     }
     let i = KINDS.iter().position(|&s| s == kind)?;
