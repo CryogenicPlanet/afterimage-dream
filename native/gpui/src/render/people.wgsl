@@ -212,18 +212,22 @@ fn speck(q:vec2f)->vec3f {
     return best;
 }
 // Guests who share a head differ in the bone under it: nose, cheeks, jaw, chin
-// and lips. The atlas is the same for all heads, so it says where those are.
+// and lips. The atlas is the same for all heads, so it says where those are. It
+// also cuts the skin along the jaw and between the lips. Both sides of a cut
+// have to stay where they are, or it opens.
 fn own_bone(actor:u32,uv:vec2f)->f32 {
     if actor<8u || cloth.params.w!=20. || uv.x<.81 {return 0.;}
     let q=vec2f(uv.x,abs(uv.y-.518));
     let a=fract(f32(actor)*vec4f(.618,.755,.570,.854)+vec4f(.1,.4,.7,.2))-.5;
     let b=fract(f32(actor)*vec2f(.324,.443)+vec2f(.6,.3))-.5;
+    let jaw=smoothstep(0.,.026,1.0065-q.x-.555*q.y);
+    let mouth=smoothstep(.0028,.0085,abs(q.x-.9091));
     return .0100*a.x*spot(q,vec2f(.868,0.),vec2f(.013,.017))
         +.0050*a.y*spot(q,vec2f(.846,0.),vec2f(.012,.010))
         +.0100*a.z*spot(q,vec2f(.874,.064),vec2f(.017,.022))
-        +.0150*a.w*spot(q,vec2f(.925,.090),vec2f(.022,.034))
+        +.0150*a.w*spot(q,vec2f(.925,.090),vec2f(.022,.034))*jaw
         +.0130*b.x*spot(q,vec2f(.944,0.),vec2f(.014,.028))
-        +.0040*b.y*spot(q,vec2f(.911,0.),vec2f(.011,.021));
+        +.0052*b.y*spot(q,vec2f(.911,0.),vec2f(.013,.021))*mouth;
 }
 // Where each finger's tendon leaves the wrist, its two knuckles and its nail
 // are in the atlas. The two hands mirror each other in it.
