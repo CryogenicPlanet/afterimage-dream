@@ -278,6 +278,8 @@ struct Figure {
     spacing: f32,
     /// The water floats in globes, or did before it fell.
     floats: bool,
+    /// A surface of hers or a globe holds most of the water.
+    held: bool,
     /// Behind her eyes, before she is posed.
     head: Vec3,
 }
@@ -487,6 +489,7 @@ impl Fluid {
                 points,
                 spacing,
                 floats: false,
+                held: false,
                 head,
             },
             b,
@@ -553,6 +556,7 @@ impl Fluid {
                 continue;
             };
             done += 1;
+            self.figure.held = beat.form != Form::Loose;
             let floats = match beat.form {
                 Form::Loose => self.figure.floats,
                 form => form == Form::Lifted,
@@ -818,7 +822,10 @@ impl Fluid {
         let s = self.draw.screen.as_ref().unwrap();
         r.set_bind_group(0, &self.draw.below, &[]);
         r.set_bind_group(1, &s.only_z, &[]);
-        self.draw.bodies(&mut r, &self.draw.glimpse, &self.figure);
+        // Beads that run down her are too fine for the floor to show.
+        let drops = !self.figure.held;
+        self.draw
+            .bodies(&mut r, &self.draw.glimpse, &self.figure, drops);
     }
 
     /// Draw over the finished room.
@@ -1357,6 +1364,7 @@ impl Draw {
         r: &mut gpu::RenderPass,
         [skin, globe, drop]: &[gpu::RenderPipeline; 3],
         figure: &Figure,
+        drops: bool,
     ) {
         if figure.floats {
             r.set_pipeline(globe);
@@ -1367,8 +1375,10 @@ impl Draw {
             r.set_index_buffer(figure.indices.slice(..), gpu::IndexFormat::Uint16);
             r.draw_indexed(0..figure.count, 0, 0..1);
         }
-        r.set_pipeline(drop);
-        r.draw_indirect(&self.tally, 0);
+        if drops {
+            r.set_pipeline(drop);
+            r.draw_indirect(&self.tally, 0);
+        }
     }
 
     fn paint(
@@ -1472,7 +1482,7 @@ impl Draw {
             });
             r.set_bind_group(0, world, &[]);
             r.set_bind_group(1, &s.only_z, &[]);
-            self.bodies(&mut r, &self.faces[back], figure);
+            self.bodies(&mut r, &self.faces[back], figure, true);
         }
         {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -1486,7 +1496,7 @@ impl Draw {
             r.set_pipeline(&self.body);
             r.draw_indirect(&self.tally, 0);
         }
-        for (way, input, from, out) in [
+        let round = [
             (0, &s.level_input, &s.level_first, &s.spare[1]),
             (1, &s.level_input, &s.level[1], &s.spare[0]),
             (0, &s.level_input, &s.level[0], &s.spare[1]),
@@ -1494,7 +1504,10 @@ impl Draw {
             (2, &s.level_input, &s.level[0], &s.spare[1]),
             (0, &s.far_input, &s.far_level[0], &s.far_spare),
             (1, &s.far_input, &s.far_level[1], &s.far),
-        ] {
+        ];
+        // A second round is for water that has no surface but its drops.
+        let second = |i: &usize| figure.held && (2..4).contains(i);
+        for (way, input, from, out) in (0..7).filter(|i| !second(i)).map(|i| round[i]) {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("Still the water"),
                 timestamp_writes: times.render("water_level"),

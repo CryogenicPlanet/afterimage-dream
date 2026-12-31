@@ -122,7 +122,7 @@ fn net(p:vec2f,t:f32)->f32 {
     let glint=lamplight(above);
     // Her body gathers the light that it takes from her shadow.
     let light=net(p.xz,f.eye_time.w)*smoothstep(.05,.50,here.w)*3.4+.30*smoothstep(.45,.95,here.w);
-    let dark=(1.-.46*here.z*(1.-.25*film))*(1.-.50*here.w)*(1.-mirror);
+    let dark=(1.-.58*here.z*(1.-.25*film))*(1.-.50*here.w)*(1.-mirror);
     return vec4f(glint*mirror,dark*(1.+light));
 }
 
