@@ -537,7 +537,8 @@ fn treetops(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
 // Light from the whole sky on a slope, as mountain_light sees it.
 fn country_sky(n:vec3f,view:vec3f)->vec3f {
     let above=overhead()*3.;
-    let turned=saturate(.42-.58*dot(n.xz,normalize(view.xz)));
+    let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
+    let turned=saturate(.42-.58*dot(n.xz,flat));
     let back=heavens(normalize(vec3f(-view.x,.10,-view.z)))*turned*(1.-.75*f.air.x);
     return (above*(.45+.75*n.y)+back*.85)*(1.9-.9*f.air.x);
 }
@@ -577,8 +578,9 @@ fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3
     if wood>0. {
         let grade=-n.xz/max(.2,n.y);
         let tree=treetops(p,grade,view,pixel,.86*wood);
-        let right=normalize(vec3f(-view.z,0.,view.x));
-        let toward=normalize(vec3f(-view.x,0.,-view.z));
+        let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
+        let right=vec3f(-flat.y,0.,flat.x);
+        let toward=vec3f(-flat.x,0.,-flat.y);
         let crown=normalize(-right*tree.x*.85+toward*.55+vec3f(0.,.42,0.));
         let green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),tree.z)*(.45+1.05*tree.y);
         // Under one pixel the trees become the average of the same stand.
