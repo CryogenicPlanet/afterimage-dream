@@ -603,6 +603,36 @@ struct PreparedGeometry {
     design: Option<Box<practicals::Design>>,
     scene: bool,
 }
+fn cluster_opaque_triangles(mesh: &mut Mesh) {
+    let tris = mesh.indices.as_chunks::<3>().0;
+    if tris.len() < 12_000 {
+        return;
+    }
+    let mut tagged: Vec<((u8, i32, i32, i32), [u32; 3])> = Vec::with_capacity(tris.len());
+    for &tri in tris {
+        let p0 = Vec3::from_array(mesh.vertices[tri[0] as usize].position);
+        let p1 = Vec3::from_array(mesh.vertices[tri[1] as usize].position);
+        let p2 = Vec3::from_array(mesh.vertices[tri[2] as usize].position);
+        let c = (p0 + p1 + p2) * (1. / 3.);
+        let max_y = p0.y.max(p1.y).max(p2.y);
+        let hi_band = u8::from(max_y > 4.35);
+        tagged.push((
+            (
+                hi_band,
+                (c.x / 2.5).floor() as i32,
+                (c.z / 2.5).floor() as i32,
+                (c.y / 2.5).floor() as i32,
+            ),
+            tri,
+        ));
+    }
+    tagged.sort_by_key(|&(k, _)| k);
+    mesh.indices.clear();
+    for (_, tri) in tagged {
+        mesh.indices.extend_from_slice(&tri);
+    }
+}
+
 impl PreparedGeometry {
     fn build(
         mut mesh: Mesh,
@@ -611,12 +641,16 @@ impl PreparedGeometry {
         design_row: Option<geometry::Instance>,
         trace_transfer: bool,
         scene: bool,
+        alpha: bool,
     ) -> Self {
         if is_design && let Some(asset) = source {
             crevice::pack(asset, &mut mesh);
         }
         if trace_transfer {
             horizon::transfer::trace(&mut mesh.vertices);
+        }
+        if scene && !alpha && mesh.coarse.is_empty() && mesh.indices.len() >= 3 * 12_000 {
+            cluster_opaque_triangles(&mut mesh);
         }
         let finish = if scene {
             classify_mesh(&mesh)
@@ -641,7 +675,7 @@ impl PreparedGeometry {
                 mesh.feature = feature;
             }
         }
-        let lod_indices = if scene {
+        let lod_indices = if scene && pieces.is_rigid() && pieces.is_compact_prop() {
             reflections::simplify_mesh(&mesh.vertices, &mesh.indices, 0.028)
         } else {
             None
@@ -771,6 +805,13 @@ impl Geometry {
                 .get(&key)
                 .and_then(|items| items.first())
                 .is_some_and(|i| i.params[3] == 35.);
+        let is_alpha = matches!(
+            key,
+            Shape::Setting(_, true)
+                | Shape::Recipe(_, _, _, true)
+                | Shape::Craft(_, true)
+                | Shape::Moving(_, _, true)
+        );
         PreparedGeometry::build(
             mesh,
             source.as_deref(),
@@ -778,6 +819,7 @@ impl Geometry {
             design_row,
             trace_transfer,
             scene,
+            is_alpha,
         )
         .upload(d)
     }
@@ -953,6 +995,13 @@ impl Instances {
                             .get(&key)
                             .and_then(|items| items.first())
                             .is_some_and(|i| i.params[3] == 35.);
+                    let is_alpha = matches!(
+                        key,
+                        Shape::Setting(_, true)
+                            | Shape::Recipe(_, _, _, true)
+                            | Shape::Craft(_, true)
+                            | Shape::Moving(_, _, true)
+                    );
                     (
                         cache_key,
                         mesh,
@@ -960,13 +1009,22 @@ impl Instances {
                         is_design,
                         design_row,
                         trace_transfer,
+                        is_alpha,
                     )
                 })
                 .collect();
             let built: Vec<(Shape, PreparedGeometry)> = jobs
                 .into_par_iter()
                 .map(
-                    |(cache_key, mesh, source, is_design, design_row, trace_transfer)| {
+                    |(
+                        cache_key,
+                        mesh,
+                        source,
+                        is_design,
+                        design_row,
+                        trace_transfer,
+                        is_alpha,
+                    )| {
                         (
                             cache_key,
                             PreparedGeometry::build(
@@ -976,6 +1034,7 @@ impl Instances {
                                 design_row,
                                 trace_transfer,
                                 scene,
+                                is_alpha,
                             ),
                         )
                     },
@@ -3777,7 +3836,11 @@ impl Renderer {
                             continue;
                         }
                         let (idx_slot, base_range) = if use_lod {
-                            (2u8, &part.lod)
+                            if eff_dist > 9.0 {
+                                (3u8, &part.far)
+                            } else {
+                                (2u8, &part.lod)
+                            }
                         } else if part.finish == Finish::Frayed {
                             (0u8, &part.full)
                         } else if eff_dist > 20.0 {
@@ -4084,13 +4147,15 @@ impl Renderer {
             r.set_bind_group(0, &self.valley[pass], &[]);
             self.horizon
                 .draw(&mut r, &frustum, &self.pipelines, floor_only);
-            self.horizon.life.draw_opaque(
-                &self.device,
-                &mut r,
-                &frustum,
-                &self.pipelines,
-                &self.valley[pass],
-            );
+            if !floor_only {
+                self.horizon.life.draw_opaque(
+                    &self.device,
+                    &mut r,
+                    &frustum,
+                    &self.pipelines,
+                    &self.valley[pass],
+                );
+            }
             r.set_bind_group(0, &self.common[pass], &[]);
             draw_cast(
                 &mut r,
@@ -4114,13 +4179,15 @@ impl Renderer {
                     &self.valley[pass],
                 );
             }
-            self.horizon.life.draw_fx(
-                &self.device,
-                &mut r,
-                &frustum,
-                &self.pipelines,
-                &self.valley[pass],
-            );
+            if !floor_only {
+                self.horizon.life.draw_fx(
+                    &self.device,
+                    &mut r,
+                    &frustum,
+                    &self.pipelines,
+                    &self.valley[pass],
+                );
+            }
             r.set_bind_group(0, &self.common[pass], &[]);
             if pass >= STAGE {
                 // Frayed edges blend over everything opaque behind them.

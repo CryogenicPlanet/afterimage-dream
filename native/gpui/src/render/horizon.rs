@@ -813,7 +813,6 @@ impl Horizon {
         view: &venue::Frustum,
         reflection: bool,
     ) {
-        let planes = Some(&view.planes);
         let bend = view.bend;
         for (id, layer) in self.layers.iter().enumerate() {
             if id == PIERCED {
@@ -834,7 +833,7 @@ impl Horizon {
                     continue;
                 }
                 if self.river_shape == Some(*shape) {
-                    if !self.river.iter().any(|&b| view.sees(b)) {
+                    if !self.river.iter().any(|&b| view.sees_horizon(b)) {
                         continue;
                     }
                 } else if layer.ground.as_ref().is_some_and(|(g, _)| g == shape)
@@ -844,7 +843,7 @@ impl Horizon {
                     let mut bound = false;
                     let mut run: Option<Range<u32>> = None;
                     for chunk in &layer.ground_chunks {
-                        if !view.sees(chunk.bounds) {
+                        if !view.sees_horizon(chunk.bounds) {
                             continue;
                         }
                         if let Some(span) = &mut run {
@@ -878,7 +877,7 @@ impl Horizon {
                     _ => 0..m.n,
                 };
                 let mut bound = false;
-                strip.visible(planes, bend, false, None, |indices, _| {
+                strip.visible_in(view, false, None, |indices, _| {
                     if !bound {
                         m.bind(r);
                         bound = true;
@@ -938,7 +937,7 @@ impl Horizon {
             }
             if let Some(frustum) = view {
                 if self.river_shape == Some(*shape) {
-                    if !self.river.iter().any(|&b| frustum.sees(b)) {
+                    if !self.river.iter().any(|&b| frustum.sees_horizon(b)) {
                         continue;
                     }
                 } else if layer.ground.as_ref().is_some_and(|(g, _)| g == shape)
@@ -948,7 +947,7 @@ impl Horizon {
                     let mut bound = false;
                     let mut run: Option<Range<u32>> = None;
                     for chunk in &layer.ground_chunks {
-                        if !frustum.sees(chunk.bounds) {
+                        if !frustum.sees_horizon(chunk.bounds) {
                             continue;
                         }
                         if let Some(span) = &mut run {
@@ -987,7 +986,7 @@ impl Horizon {
                 }
             });
             let mut bound = None;
-            strip.visible(planes, bend, moving, detail, |indices, far| {
+            let submit = |indices: Range<u32>, far: bool| {
                 let mesh = if far { simple.unwrap() } else { m };
                 if bound != Some(far) {
                     mesh.bind(r);
@@ -998,7 +997,12 @@ impl Horizon {
                     _ => 0..mesh.n,
                 };
                 r.draw_indexed(faces, 0, indices);
-            });
+            };
+            if let Some(frustum) = view {
+                strip.visible_in(frustum, moving, detail, submit);
+            } else {
+                strip.visible(planes, bend, moving, detail, submit);
+            }
         }
     }
 }
