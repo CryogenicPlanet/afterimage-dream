@@ -4,6 +4,7 @@ mod afterimage;
 mod crevice;
 mod diffraction;
 mod faces;
+mod fluid;
 mod gpu_profile;
 mod horizon;
 mod pipeline;
@@ -1589,6 +1590,11 @@ pub struct Renderer {
     reflections: u8,
     shadows: u8,
     aperture_subframe: bool,
+    // The display drops ticks it cannot afford. Captures replay them all.
+    live: bool,
+    water: Option<fluid::Fluid>,
+    water_supported: bool,
+    costumes: std::path::PathBuf,
     basin: gpu::Texture,
     fields: volume::Fields,
     pipelines: Pipelines,
@@ -1843,6 +1849,7 @@ impl Renderer {
                 parts,
             });
         }
+        let water_supported = fluid::supported(&d, &adapter);
         let targets = Targets::new(
             &d,
             &pipelines,
@@ -1875,6 +1882,10 @@ impl Renderer {
             reflections,
             shadows,
             aperture_subframe: false,
+            live: false,
+            water: None,
+            water_supported,
+            costumes: res.wardrobe.clone(),
             basin,
             fields,
             pipelines,
@@ -2026,6 +2037,7 @@ impl Renderer {
             gpu::CurrentSurfaceTexture::Validation => bail!("Failed to acquire display surface"),
         };
         let target = image.texture.create_view(&Default::default());
+        self.live = true;
         self.render(view, &target, false)?;
         self.queue.present(image);
         // Release one-shot photograph capture buffers once back in live native play.
@@ -2150,6 +2162,34 @@ impl Renderer {
         self.lamps_revision = v.venue.lamps_revision;
     }
 
+    /// Bring the simulated water up to the picture's instant.
+    fn prepare_water(&mut self, v: &View) -> Result<()> {
+        let Some((l, fraction)) = v.liquid.as_ref().filter(|_| self.water_supported) else {
+            self.water = None;
+            return Ok(());
+        };
+        let tier = usize::from(self.reflections.max(self.shadows).min(3));
+        let drops = fluid::DROPS[tier];
+        if self.water.as_ref().is_none_or(|w| !w.fits(l, drops)) {
+            let actor = l.model();
+            let a = &self.wardrobe.actors()[actor];
+            let (mut vertices, mut indices) = a.mesh(&self.costumes)?;
+            let mut parts = a.parts.clone();
+            crate::wardrobe::satin::fit(&mut vertices, &mut indices, &mut parts)?;
+            self.water = Some(fluid::Fluid::new(
+                &self.device,
+                drops,
+                actor,
+                (&vertices, &indices, &parts),
+                &self.frame[STAGE],
+            ));
+        }
+        let water = self.water.as_mut().unwrap();
+        water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
+        water.focus(&self.queue, l, *fraction);
+        Ok(())
+    }
+
     fn render(&mut self, mut v: View, output: &gpu::TextureView, read: bool) -> Result<()> {
         let mezzanine = if v.depth == dream_layers::Depth::Hotel && v.environment.mezzanine {
             crate::mezzanine::HEIGHT
@@ -2168,6 +2208,7 @@ impl Renderer {
             None
         };
         self.prepare_scene(&v, light_shell);
+        self.prepare_water(&v)?;
         let t = &mut self.targets;
         let d = &self.device;
         let q = &self.queue;
@@ -3099,6 +3140,9 @@ impl Renderer {
                     mip.draw(0..3, 0..1);
                 }
             }
+        }
+        if let Some(water) = &mut self.water {
+            water.draw(d, &mut cmd, &t.hdr, &t.depth, &mut times);
         }
         for (idx, dest) in t.diffusion.iter().enumerate() {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {

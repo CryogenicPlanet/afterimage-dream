@@ -1,0 +1,1129 @@
+//! Simulates and draws the water directed by `crate::liquid`. Nothing here is
+//! created until a rule first asks for water, and nothing runs once it is dry.
+use super::{Tex, Use, gpu, init, pipeline, storage};
+use crate::{
+    game::DT,
+    geometry::hash,
+    liquid::{BODIES, Form, Liquid, SLABS, SOAKS, SPRINGS},
+    wardrobe::{PALETTE, Part, SkinVertex, Wardrobe, model_id},
+};
+use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
+use glam::{Mat4, Vec3, Vec4, vec3};
+use rayon::prelude::*;
+
+/// Drops at each quality tier.
+pub(super) const DROPS: [u32; 4] = [28_000, 52_000, 96_000, 160_000];
+const BLOCKS: u64 = 12_288;
+const CLAIMS: u64 = 128 * 64 * 128;
+pub(super) const PUDDLE: u32 = 512;
+const SUBSTEPS: u32 = 8;
+const ZSURFACE: gpu::TextureFormat = gpu::TextureFormat::R32Float;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Capsule {
+    a: Vec4,
+    b: Vec4,
+    v: Vec4,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Sim {
+    step: [f32; 4],
+    water: [f32; 4],
+    form: [f32; 4],
+    look: [f32; 4],
+    lift: [Vec4; 5],
+    source: [Vec4; SPRINGS],
+    count: [u32; 4],
+    capsules: [Capsule; 16],
+    slabs: [[Vec4; 2]; SLABS],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Look {
+    origin: Vec4,
+    clock: [f32; 4],
+    room: Vec4,
+    probe: Vec4,
+}
+/// A drop's place in her, or a vertex of her surface.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Target {
+    rest: Vec3,
+    joints: u32,
+    weights: u32,
+    normal: u32,
+    rank: f32,
+    depth: f32,
+}
+
+fn fold(n: Vec3) -> u32 {
+    let n = n / (n.x.abs() + n.y.abs() + n.z.abs()).max(1e-6);
+    let sign = |v: f32| if v >= 0. { 1. } else { -1. };
+    let [x, y] = if n.z >= 0. {
+        [n.x, n.y]
+    } else {
+        [(1. - n.y.abs()) * sign(n.x), (1. - n.x.abs()) * sign(n.y)]
+    };
+    let q = |v: f32| (v.clamp(-1., 1.) * 32767.).round() as i16 as u16 as u32;
+    q(x) | q(y) << 16
+}
+
+/// How deep the water lies under a point of the costume. Limbs are full. The
+/// gown is a heavy falling sheet.
+fn depth(kind: &str, v: &SkinVertex) -> f32 {
+    if kind == "bridal" || kind == "dress" {
+        return 0.036;
+    }
+    if kind == "hair" {
+        return 0.024;
+    }
+    let at = |j: u8| match j {
+        8 | 18 => 0.013,
+        9..=14 | 19..=24 => 0.0075,
+        7 | 17 => 0.030,
+        6 | 16 => 0.040,
+        25 => 0.046,
+        26 | 33..=38 => 0.060,
+        29 | 32 => 0.022,
+        28 | 31 => 0.040,
+        _ => 0.075,
+    };
+    v.joints
+        .iter()
+        .zip(v.weights)
+        .map(|(&j, w)| at(j) * w)
+        .sum::<f32>()
+}
+
+fn target(v: &SkinVertex, depth: f32) -> Target {
+    let unorm = v.weights.map(|w| (w * 255.).round() as u8);
+    Target {
+        rest: v.pos.into(),
+        joints: u32::from_le_bytes(v.joints),
+        weights: u32::from_le_bytes(unorm),
+        normal: fold(v.normal.into()),
+        rank: 0.,
+        depth,
+    }
+}
+
+/// Fill the figure evenly by volume. The rank orders drops from hem to crown,
+/// so that she rises out of her own feet. Also returns her volume in m³.
+fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (Vec<Target>, f32) {
+    let mut sum = 0.;
+    let mut triangles = Vec::with_capacity(indices.len() / 3);
+    let mut offset = 0;
+    for p in parts {
+        let end = offset + p.indices;
+        if !matches!(p.kind.as_str(), "eye" | "brow" | "lash" | "shoe") {
+            for &corners in indices[offset..end].as_chunks::<3>().0 {
+                let v = corners.map(|i| &vertices[i as usize]);
+                let [a, b, c] = v.map(|v| Vec3::from(v.pos));
+                let d = v.map(|v| depth(&p.kind, v)).iter().sum::<f32>() / 3.;
+                // Limbs taper towards their axis. A sheet does not.
+                let taper = if d == 0.036 { 1. } else { 0.55 };
+                sum += (b - a).cross(c - a).length() * 0.5 * d * taper;
+                triangles.push((sum, corners, d, taper));
+            }
+        }
+        offset = end;
+    }
+    let mut out: Vec<Target> = (0..n as usize)
+        .into_par_iter()
+        .map(|i| {
+            let at = ((i as f64 * 0.618_033_988_749_894_9 + 0.5).fract() as f32) * sum;
+            let (_, corners, d, taper) = triangles[triangles
+                .partition_point(|t| t.0 < at)
+                .min(triangles.len() - 1)];
+            let x = hash(4 * i).sqrt();
+            let y = hash(4 * i + 1);
+            let bary = [1. - x, x * (1. - y), x * y];
+            let corner = corners.map(|i| &vertices[i as usize]);
+            let mix = |f: fn(&SkinVertex) -> [f32; 3]| {
+                corner
+                    .iter()
+                    .zip(bary)
+                    .map(|(v, w)| Vec3::from(f(v)) * w)
+                    .sum::<Vec3>()
+            };
+            let normal = mix(|v| v.normal).normalize_or(Vec3::Y);
+            // The strongest corner is close enough. Triangles are small.
+            let owner = corner[(0..3).max_by(|&a, &b| bary[a].total_cmp(&bary[b])).unwrap()];
+            let u = hash(4 * i + 2);
+            let inside = d * if taper == 1. {
+                u
+            } else {
+                1. - (1. - u).powf(0.55)
+            };
+            let mut v = *owner;
+            v.pos = (mix(|v| v.pos) - normal * (inside + 0.003)).into();
+            v.normal = normal.into();
+            target(&v, inside)
+        })
+        .collect();
+    // Order by height with a little disorder, then hand the drops out so that
+    // any run of indices is still spread over the whole of her.
+    let mut order: Vec<usize> = (0..out.len()).collect();
+    let height = |i: &usize| out[*i].rest.y + 0.11 * (hash(i * 7 + 5) - 0.5);
+    order.sort_unstable_by(|a, b| height(a).total_cmp(&height(b)));
+    for (rank, &i) in order.iter().enumerate() {
+        out[i].rank = rank as f32 / n as f32;
+    }
+    (out, sum)
+}
+
+struct Group {
+    pipeline: gpu::ComputePipeline,
+    bind: gpu::BindGroup,
+}
+impl Group {
+    fn run(&self, r: &mut gpu::ComputePass, groups: u32) {
+        r.set_pipeline(&self.pipeline);
+        r.set_bind_group(0, &self.bind, &[]);
+        r.dispatch_workgroups(groups, 1, 1);
+    }
+    fn run_blocks(&self, r: &mut gpu::ComputePass, plan: &gpu::Buffer) {
+        r.set_pipeline(&self.pipeline);
+        r.set_bind_group(0, &self.bind, &[]);
+        r.dispatch_workgroups_indirect(plan, 0);
+    }
+}
+
+struct Buffers {
+    sim: gpu::Buffer,
+    pos: gpu::Buffer,
+    vel: gpu::Buffer,
+    affine: gpu::Buffer,
+    density: gpu::Buffer,
+    aims: gpu::Buffer,
+    targets: gpu::Buffer,
+    bones: gpu::Buffer,
+    claims: gpu::Buffer,
+    blocks: gpu::Buffer,
+    plan: gpu::Buffer,
+    fresh: gpu::Buffer,
+    cells: gpu::Buffer,
+    puddle: gpu::Buffer,
+    filled: gpu::Buffer,
+    surface: gpu::Buffer,
+    subs: Vec<gpu::Buffer>,
+}
+
+struct Figure {
+    actor: usize,
+    indices: gpu::Buffer,
+    vertices: gpu::Buffer,
+    count: u32,
+    points: u32,
+    spacing: f32,
+}
+
+pub(super) struct Fluid {
+    drops: u32,
+    run: u32,
+    tick: u32,
+    figure: Figure,
+    b: Buffers,
+    mark: Group,
+    aim: Group,
+    wipe: Group,
+    scatter: Group,
+    settle: Group,
+    gather: Vec<Group>,
+    fill: Group,
+    palette: [[Mat4; PALETTE]; 2],
+    look: gpu::Buffer,
+    draw: Draw,
+}
+
+/// Portable limits are generous enough almost everywhere. Without them the
+/// rules still run and simply leave the room dry.
+pub(super) fn supported(d: &gpu::Device, adapter: &gpu::Adapter) -> bool {
+    let l = d.limits();
+    adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(gpu::DownlevelFlags::COMPUTE_SHADERS | gpu::DownlevelFlags::INDIRECT_EXECUTION)
+        && l.max_storage_buffers_per_shader_stage >= 8
+        && l.max_storage_buffer_binding_size as u64 >= BLOCKS * 64 * 16
+        && l.max_compute_invocations_per_workgroup >= 64
+}
+
+fn module(d: &gpu::Device, name: &str, source: &str) -> gpu::ShaderModule {
+    let scope = d.push_error_scope(gpu::ErrorFilter::Validation);
+    let module = d.create_shader_module(gpu::ShaderModuleDescriptor {
+        label: Some(name),
+        source: gpu::ShaderSource::Wgsl(source.into()),
+    });
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        for m in pollster::block_on(module.get_compilation_info()).messages {
+            eprintln!("{} {:?}", m.message, m.location);
+        }
+        panic!("Cannot compile {name}: {e}");
+    }
+    module
+}
+
+impl Fluid {
+    pub(super) fn new(
+        d: &gpu::Device,
+        drops: u32,
+        actor: usize,
+        costume: (&[SkinVertex], &[u16], &[Part]),
+        frame: &gpu::Buffer,
+    ) -> Self {
+        let (vertices, indices, parts) = costume;
+        let (targets, volume) = places(vertices, indices, parts, drops);
+        let spacing = (volume / drops as f32).cbrt();
+        let mut kept = Vec::new();
+        let mut offset = 0;
+        for p in parts {
+            let end = offset + p.indices;
+            if !matches!(p.kind.as_str(), "brow" | "lash" | "shoe") {
+                kept.extend_from_slice(&indices[offset..end]);
+            }
+            offset = end;
+        }
+        let surface: Vec<Target> = vertices.iter().map(|v| target(v, depth("", v))).collect();
+        let rw = Use::STORAGE;
+        let n = u64::from(drops);
+        let b = Buffers {
+            sim: storage(d, "Water rules", Use::UNIFORM, size_of::<Sim>() as u64),
+            pos: storage(d, "Drops", rw, n * 16),
+            vel: storage(d, "Drop velocities", rw, n * 16),
+            affine: storage(d, "Drop gradients", rw, n * 48),
+            density: storage(d, "Drop densities", rw, n * 4),
+            aims: storage(d, "Drop aims", rw, n * 32),
+            targets: init(d, "Places in her", rw, cast_slice(&targets)),
+            bones: storage(d, "Her pose", rw, (2 * PALETTE * size_of::<Mat4>()) as u64),
+            claims: storage(d, "Water blocks", rw, CLAIMS * 4),
+            blocks: storage(d, "Wet blocks", rw, BLOCKS * 4),
+            plan: storage(d, "Wet block count", rw | Use::INDIRECT, 16),
+            fresh: init(d, "No blocks", Use::COPY_SRC, cast_slice(&[0u32, 1, 1, 0])),
+            cells: storage(d, "Water grid", rw, BLOCKS * 64 * 16),
+            puddle: storage(d, "Puddles", rw, u64::from(PUDDLE * PUDDLE) * 4),
+            filled: storage(d, "Filled skin", rw, vertices.len() as u64 * 4),
+            surface: init(d, "Her skin", rw, cast_slice(&surface)),
+            subs: (0..SUBSTEPS)
+                .map(|_| storage(d, "Substep", Use::UNIFORM, 16))
+                .collect(),
+        };
+        let shader = module(d, "Water", include_str!("fluid.wgsl"));
+        let build = |name: &str, bound: &[(u32, &gpu::Buffer)]| {
+            let pipeline = d.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: None,
+                module: &shader,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let entries: Vec<_> = bound
+                .iter()
+                .map(|(binding, buffer)| gpu::BindGroupEntry {
+                    binding: *binding,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+            let bind = d.create_bind_group(&gpu::BindGroupDescriptor {
+                label: Some(name),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            });
+            Group { pipeline, bind }
+        };
+        let mark = build(
+            "mark",
+            &[
+                (0, &b.sim),
+                (21, &b.pos),
+                (22, &b.vel),
+                (7, &b.claims),
+                (8, &b.blocks),
+                (9, &b.plan),
+            ],
+        );
+        let aim = build(
+            "aim",
+            &[
+                (0, &b.sim),
+                (1, &b.pos),
+                (2, &b.vel),
+                (3, &b.affine),
+                (4, &b.aims),
+                (5, &b.targets),
+                (6, &b.bones),
+                (11, &b.puddle),
+            ],
+        );
+        let wipe = build("wipe", &[(10, &b.cells)]);
+        let scatter = build(
+            "scatter",
+            &[
+                (0, &b.sim),
+                (21, &b.pos),
+                (22, &b.vel),
+                (23, &b.affine),
+                (35, &b.density),
+                (27, &b.claims),
+                (10, &b.cells),
+            ],
+        );
+        let settle = build("settle", &[(0, &b.sim), (28, &b.blocks), (10, &b.cells)]);
+        let gather = b
+            .subs
+            .iter()
+            .map(|sub| {
+                build(
+                    "gather",
+                    &[
+                        (0, &b.sim),
+                        (13, sub),
+                        (1, &b.pos),
+                        (2, &b.vel),
+                        (3, &b.affine),
+                        (15, &b.density),
+                        (24, &b.aims),
+                        (27, &b.claims),
+                        (30, &b.cells),
+                    ],
+                )
+            })
+            .collect();
+        let fill = build(
+            "fill",
+            &[
+                (0, &b.sim),
+                (14, &b.surface),
+                (6, &b.bones),
+                (27, &b.claims),
+                (30, &b.cells),
+                (12, &b.filled),
+            ],
+        );
+        let look = storage(d, "Water's look", Use::UNIFORM, size_of::<Look>() as u64);
+        let draw = Draw::new(d, frame, &look, &b);
+        Self {
+            drops,
+            run: 0,
+            tick: 0,
+            figure: Figure {
+                actor,
+                indices: init(d, "Water figure", Use::INDEX, cast_slice(&kept)),
+                vertices: init(d, "Water figure", Use::VERTEX, cast_slice(vertices)),
+                count: kept.len() as u32,
+                points: vertices.len() as u32,
+                spacing,
+            },
+            b,
+            mark,
+            aim,
+            wipe,
+            scatter,
+            settle,
+            gather,
+            fill,
+            palette: [[Mat4::IDENTITY; PALETTE]; 2],
+            look,
+            draw,
+        }
+    }
+
+    pub(super) fn fits(&self, l: &Liquid, drops: u32) -> bool {
+        let same = l.beat(l.tick).is_none_or(|b| match b.form {
+            Form::Figure(who) => model_id(who) == self.figure.actor,
+            _ => true,
+        });
+        self.run == l.run || (same && self.drops == drops)
+    }
+
+    /// Catch up with the dream. A live view gives up after a few ticks rather
+    /// than fall further behind. A still replays everything it remembers.
+    pub(super) fn advance(
+        &mut self,
+        d: &gpu::Device,
+        q: &gpu::Queue,
+        wardrobe: &Wardrobe,
+        l: &Liquid,
+        live: bool,
+    ) {
+        if self.run != l.run {
+            self.run = l.run;
+            self.tick = 0;
+            let mut cmd = d.create_command_encoder(&Default::default());
+            for b in [&self.b.pos, &self.b.vel, &self.b.density, &self.b.filled] {
+                cmd.clear_buffer(b, 0, None);
+            }
+            q.submit([cmd.finish()]);
+        }
+        let mut done = 0;
+        while self.tick < l.tick {
+            self.tick += 1;
+            if live && done == 3 {
+                self.tick = l.tick;
+            }
+            let Some(beat) = l.beat(self.tick) else {
+                continue;
+            };
+            done += 1;
+            let prior = l.beat(self.tick - 1).filter(|_| self.tick > 1);
+            if let Form::Figure(who) = beat.form {
+                let down = Mat4::from_translation(-l.site);
+                let bones = wardrobe
+                    .sample(who, &beat.motion, beat.time, beat.show)
+                    .bones
+                    .map(|m| down * m);
+                self.palette[0] = if self.tick == 1 {
+                    bones
+                } else {
+                    self.palette[1]
+                };
+                self.palette[1] = bones;
+                q.write_buffer(&self.b.bones, 0, cast_slice(&self.palette));
+            }
+            let age = self.tick as f32 * DT;
+            let n: u32 = match beat.form {
+                Form::Loose if beat.since < 2.6 => 6,
+                Form::Loose if beat.since < 6. => 4,
+                Form::Figure(_) if age < 7. => 4,
+                _ => 3,
+            };
+            let dt = DT / n as f32;
+            // Two and a bit drops along each cell edge.
+            let dx = self.figure.spacing * 2.1;
+            let speed = (0.62 * dx / dt).min(14.);
+            let mut sim = Sim::zeroed();
+            sim.step = [dt, dx, 1. / dx, DT];
+            sim.water = [
+                (dx / self.figure.spacing).powi(3),
+                speed * speed,
+                0.0015,
+                0.25,
+            ];
+            sim.form = [
+                match beat.form {
+                    Form::Loose => 0.,
+                    Form::Figure(_) => 1.,
+                    Form::Lifted => 2.,
+                },
+                beat.since,
+                age,
+                9.81 * beat.gravity,
+            ];
+            sim.look = [self.figure.spacing, n as f32, 85., SOAKS];
+            for (i, blob) in sim.lift.iter_mut().enumerate() {
+                let share = [0.36, 0.24, 0.18, 0.13, 0.09][i];
+                let r = (0.8 * share * self.volume() / 4.19).cbrt() * 1.55;
+                let a = i as f32 * 2.399 + age * 0.09;
+                let far = 0.28 + 0.27 * i as f32;
+                *blob = vec3(
+                    far * a.cos(),
+                    1.55 + 0.34 * (i as f32 * 1.9).sin() + 0.06 * (age * 0.8 + i as f32).sin(),
+                    far * a.sin(),
+                )
+                .extend(r);
+            }
+            for (slot, s) in sim.source.iter_mut().zip(&l.springs) {
+                *slot = *s;
+            }
+            let mut capsules = 0;
+            let mut push = |c: Capsule| {
+                sim.capsules[capsules] = c;
+                capsules += 1;
+            };
+            for i in 0..BODIES {
+                let p = beat.bodies[i];
+                if p.w <= 0. || p.truncate().length() > 7. {
+                    continue;
+                }
+                // The nearest body in the last beat was the same person.
+                let was = prior
+                    .and_then(|b| {
+                        b.bodies
+                            .iter()
+                            .filter(|q| q.w > 0.)
+                            .min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+                    })
+                    .map_or(p, |q| *q);
+                let v = ((p - was) / DT).truncate().clamp_length_max(4.);
+                let foot = p.truncate();
+                push(Capsule {
+                    a: (foot + Vec3::Y * 0.12).extend(0.19),
+                    b: (foot + Vec3::Y * (1.52 * p.w).max(0.2)).extend(0.),
+                    v: v.extend(0.),
+                });
+            }
+            for i in 0..2 {
+                let p = beat.hands[i];
+                let v = prior.map_or(Vec3::ZERO, |b| (p - b.hands[i]) / DT);
+                push(Capsule {
+                    a: p.extend(0.085),
+                    b: (p + Vec3::Y * 0.01).extend(0.),
+                    v: v.clamp_length_max(6.).extend(0.),
+                });
+            }
+            for (slot, (lo, hi)) in sim.slabs.iter_mut().zip(&l.slabs) {
+                *slot = [lo.extend(0.), hi.extend(0.)];
+            }
+            sim.count = [
+                self.drops,
+                capsules as u32,
+                l.slabs.len() as u32,
+                l.springs.len() as u32,
+            ];
+            q.write_buffer(&self.b.sim, 0, bytes_of(&sim));
+            for (k, sub) in self.b.subs[..n as usize].iter().enumerate() {
+                let left = 1. - (k + 1) as f32 / n as f32;
+                q.write_buffer(sub, 0, cast_slice(&[k as f32, left, 0., 0.]));
+            }
+            let mut cmd = d.create_command_encoder(&gpu::CommandEncoderDescriptor {
+                label: Some("Water"),
+            });
+            cmd.clear_buffer(&self.b.claims, 0, None);
+            cmd.copy_buffer_to_buffer(&self.b.fresh, 0, &self.b.plan, 0, 16);
+            {
+                let mut r = cmd.begin_compute_pass(&Default::default());
+                let groups = self.drops.div_ceil(64);
+                self.aim.run(&mut r, groups);
+                self.mark.run(&mut r, groups);
+                for k in 0..n as usize {
+                    self.wipe.run_blocks(&mut r, &self.b.plan);
+                    self.scatter.run(&mut r, groups);
+                    self.settle.run_blocks(&mut r, &self.b.plan);
+                    self.gather[k].run(&mut r, groups);
+                }
+                self.fill.run(&mut r, self.figure.points.div_ceil(64));
+            }
+            q.submit([cmd.finish()]);
+        }
+    }
+
+    fn volume(&self) -> f32 {
+        self.figure.spacing.powi(3) * self.drops as f32
+    }
+
+    /// Match the picture, which shows people between their last two steps.
+    pub(super) fn focus(&self, q: &gpu::Queue, l: &Liquid, fraction: f32) {
+        let up = Mat4::from_translation(l.site);
+        let bones: Vec<Mat4> = (0..PALETTE)
+            .map(|i| {
+                let (a, b) = (self.palette[0][i], self.palette[1][i]);
+                up * (a * (1. - fraction) + b * fraction)
+            })
+            .collect();
+        q.write_buffer(&self.draw.pose, 0, cast_slice(&bones));
+        let held = l.beat(l.tick).map_or(0., |b| match b.form {
+            Form::Figure(_) => 1.,
+            _ => 0.,
+        });
+        q.write_buffer(
+            &self.look,
+            0,
+            bytes_of(&Look {
+                origin: l.site.extend(self.figure.spacing),
+                clock: [
+                    (1. - fraction) * DT,
+                    (l.tick as f32 - 1. + fraction) * DT,
+                    held,
+                    self.drops as f32,
+                ],
+                room: Vec4::ZERO,
+                probe: Vec4::ZERO,
+            }),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw(
+        &mut self,
+        d: &gpu::Device,
+        cmd: &mut gpu::CommandEncoder,
+        hdr: &gpu::TextureView,
+        depth: &gpu::TextureView,
+        times: &mut super::gpu_profile::Passes,
+    ) {
+        self.draw
+            .paint(d, cmd, hdr, depth, &self.figure, self.drops, times);
+    }
+}
+
+struct Screen {
+    source: gpu::TextureView,
+    behind: gpu::BindGroup,
+    scene: gpu::TextureView,
+    scene_z: gpu::TextureView,
+    raw: gpu::TextureView,
+    skin: gpu::TextureView,
+    zbuffer: gpu::TextureView,
+    spare: [gpu::TextureView; 2],
+    level: [gpu::BindGroup; 2],
+    level_first: gpu::BindGroup,
+    level_input: gpu::BindGroup,
+    far: gpu::TextureView,
+    far_buffer: gpu::TextureView,
+    body: gpu::TextureView,
+    far_spare: gpu::TextureView,
+    far_level: [gpu::BindGroup; 2],
+    far_input: gpu::BindGroup,
+    only_z: gpu::BindGroup,
+    water: gpu::BindGroup,
+}
+
+struct Draw {
+    pose: gpu::Buffer,
+    world: gpu::BindGroup,
+    maps: gpu::BindGroupLayout,
+    one: gpu::BindGroupLayout,
+    room: gpu::BindGroupLayout,
+    sampler: gpu::Sampler,
+    blank: gpu::TextureView,
+    behind: gpu::RenderPipeline,
+    drop: [gpu::RenderPipeline; 3],
+    skin: [gpu::RenderPipeline; 2],
+    level: [gpu::RenderPipeline; 2],
+    water: gpu::RenderPipeline,
+    screen: Option<Screen>,
+}
+
+impl Draw {
+    fn new(d: &gpu::Device, frame: &gpu::Buffer, look: &gpu::Buffer, b: &Buffers) -> Self {
+        use gpu::ShaderStages as At;
+        let shader = module(
+            d,
+            "Water surface",
+            concat!(
+                include_str!("frame.wgsl"),
+                "\n",
+                include_str!("liquid.wgsl")
+            ),
+        );
+        let entry = |binding, visibility, ty| gpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        };
+        let uniform = gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let read = gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let texture = |filterable| gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable },
+            view_dimension: gpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let layout = |label, entries: &[_]| {
+            d.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let mut world = vec![
+            entry(0, At::VERTEX_FRAGMENT, uniform),
+            entry(1, At::VERTEX_FRAGMENT, uniform),
+        ];
+        world.extend((2..8).map(|i| entry(i, At::VERTEX, read)));
+        let world_layout = layout("Water in the world", &world);
+        let maps = layout(
+            "Water faces",
+            &[
+                entry(0, At::FRAGMENT, texture(true)),
+                entry(1, At::FRAGMENT, texture(false)),
+                entry(2, At::FRAGMENT, texture(false)),
+                entry(3, At::FRAGMENT, texture(true)),
+                entry(4, At::FRAGMENT, texture(false)),
+                entry(5, At::FRAGMENT, texture(true)),
+                entry(
+                    6,
+                    At::FRAGMENT,
+                    gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        );
+        let one = layout("Rough water", &[entry(0, At::FRAGMENT, texture(false))]);
+        let room = layout(
+            "Finished room",
+            &[
+                entry(0, At::FRAGMENT, texture(true)),
+                entry(
+                    1,
+                    At::FRAGMENT,
+                    gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Depth,
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+            ],
+        );
+        let pose = storage(d, "Drawn pose", Use::STORAGE, (PALETTE * 64) as u64);
+        let entries: Vec<_> = [
+            frame, look, &b.pos, &b.vel, &b.affine, &b.density, &pose, &b.filled,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, buffer)| gpu::BindGroupEntry {
+            binding: i as u32,
+            resource: buffer.as_entire_binding(),
+        })
+        .collect();
+        let world = d.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("Water in the world"),
+            layout: &world_layout,
+            entries: &entries,
+        });
+        let person = [Some(gpu::VertexBufferLayout {
+            array_stride: size_of::<SkinVertex>() as u64,
+            step_mode: gpu::VertexStepMode::Vertex,
+            attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Uint8x4],
+        })];
+        let build = |vs: &str,
+                     fs: &str,
+                     groups: &[Option<&gpu::BindGroupLayout>],
+                     targets: &[gpu::TextureFormat],
+                     depth: Option<gpu::CompareFunction>,
+                     add: bool| {
+            let layout = d.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+                label: Some(fs),
+                bind_group_layouts: groups,
+                immediate_size: 0,
+            });
+            let one = gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::One,
+                dst_factor: gpu::BlendFactor::One,
+                operation: gpu::BlendOperation::Add,
+            };
+            let targets: Vec<_> = targets
+                .iter()
+                .map(|&format| {
+                    Some(gpu::ColorTargetState {
+                        format,
+                        blend: add.then_some(gpu::BlendState {
+                            color: one,
+                            alpha: one,
+                        }),
+                        write_mask: gpu::ColorWrites::ALL,
+                    })
+                })
+                .collect();
+            d.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+                label: Some(fs),
+                layout: Some(&layout),
+                vertex: gpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    buffers: if vs == "figure" { &person } else { &[] },
+                    compilation_options: Default::default(),
+                },
+                primitive: Default::default(),
+                depth_stencil: depth.map(|compare| gpu::DepthStencilState {
+                    format: pipeline::DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(gpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        use gpu::CompareFunction::{Greater, Less, LessEqual};
+        let hdr = pipeline::HDR;
+        let w = Some(&world_layout);
+        let m = Some(&maps);
+        let sampler = d.create_sampler(&gpu::SamplerDescriptor {
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let blank =
+            super::target(d, 1, 1, hdr, Tex::TEXTURE_BINDING).create_view(&Default::default());
+        Self {
+            behind: build(
+                "whole",
+                "behind",
+                &[w, m, Some(&room)],
+                &[hdr, ZSURFACE],
+                None,
+                false,
+            ),
+            drop: [
+                build(
+                    "drop",
+                    "dropFront",
+                    &[w, m],
+                    &[ZSURFACE, hdr],
+                    Some(Less),
+                    false,
+                ),
+                build(
+                    "drop",
+                    "dropBack",
+                    &[w, m],
+                    &[ZSURFACE],
+                    Some(Greater),
+                    false,
+                ),
+                build("drop", "dropBody", &[w, m], &[hdr], None, true),
+            ],
+            skin: [
+                build(
+                    "figure",
+                    "figureFront",
+                    &[w, m],
+                    &[ZSURFACE, hdr],
+                    Some(Less),
+                    false,
+                ),
+                build(
+                    "figure",
+                    "figureBack",
+                    &[w, m],
+                    &[ZSURFACE],
+                    Some(Greater),
+                    false,
+                ),
+            ],
+            level: [
+                build(
+                    "whole",
+                    "across",
+                    &[w, m, Some(&one)],
+                    &[ZSURFACE],
+                    None,
+                    false,
+                ),
+                build(
+                    "whole",
+                    "down",
+                    &[w, m, Some(&one)],
+                    &[ZSURFACE],
+                    None,
+                    false,
+                ),
+            ],
+            water: build("whole", "water", &[w, m], &[hdr], Some(LessEqual), false),
+            pose,
+            world,
+            maps,
+            one,
+            room,
+            sampler,
+            blank,
+            screen: None,
+        }
+    }
+
+    fn fit(&mut self, d: &gpu::Device, hdr: &gpu::TextureView, depth: &gpu::TextureView) {
+        if self.screen.as_ref().is_some_and(|s| s.source == *hdr) {
+            return;
+        }
+        let size = hdr.texture().size();
+        let make = |div: u32, format| {
+            super::target(
+                d,
+                (size.width / div).max(1),
+                (size.height / div).max(1),
+                format,
+                Tex::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default())
+        };
+        let scene = make(1, pipeline::HDR);
+        let scene_z = make(1, ZSURFACE);
+        let raw = make(1, ZSURFACE);
+        let skin = make(1, pipeline::HDR);
+        let spare = [make(1, ZSURFACE), make(1, ZSURFACE)];
+        let far = make(2, ZSURFACE);
+        let far_spare = make(2, ZSURFACE);
+        let body = make(2, pipeline::HDR);
+        let maps = |scene: &_, scene_z: &_, near: &_, skin: &_, far: &_, body: &_| {
+            pipeline::group(
+                d,
+                &self.maps,
+                &[
+                    super::TV(scene),
+                    super::TV(scene_z),
+                    super::TV(near),
+                    super::TV(skin),
+                    super::TV(far),
+                    super::TV(body),
+                    super::S(&self.sampler),
+                ],
+            )
+        };
+        let none = make(8, ZSURFACE);
+        let blank = &self.blank;
+        let one = |v: &_| pipeline::group(d, &self.one, &[super::TV(v)]);
+        self.screen = Some(Screen {
+            source: hdr.clone(),
+            behind: pipeline::group(d, &self.room, &[super::TV(hdr), super::TV(depth)]),
+            only_z: maps(blank, &scene_z, &none, blank, &none, blank),
+            level_input: maps(blank, &none, &none, &skin, &none, blank),
+            far_input: maps(blank, &none, &none, blank, &none, blank),
+            far_level: [one(&far), one(&far_spare)],
+            level_first: one(&raw),
+            level: [one(&spare[0]), one(&spare[1])],
+            water: maps(&scene, &scene_z, &spare[1], &skin, &far, &body),
+            zbuffer: make(1, pipeline::DEPTH),
+            far_buffer: make(2, pipeline::DEPTH),
+            scene,
+            scene_z,
+            raw,
+            skin,
+            spare,
+            far,
+            far_spare,
+            body,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &mut self,
+        d: &gpu::Device,
+        cmd: &mut gpu::CommandEncoder,
+        hdr: &gpu::TextureView,
+        depth: &gpu::TextureView,
+        figure: &Figure,
+        drops: u32,
+        times: &mut super::gpu_profile::Passes,
+    ) {
+        self.fit(d, hdr, depth);
+        let s = self.screen.as_ref().unwrap();
+        // Nothing yet drawn is infinitely far, or for the back infinitely near.
+        let to = |view, clear: Option<f64>| {
+            Some(gpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: gpu::Operations {
+                    load: clear.map_or(gpu::LoadOp::Load, |v| {
+                        gpu::LoadOp::Clear(gpu::Color {
+                            r: v,
+                            g: 0.,
+                            b: 0.,
+                            a: 0.,
+                        })
+                    }),
+                    store: gpu::StoreOp::Store,
+                },
+            })
+        };
+        let z = |view, load, store| {
+            Some(gpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(gpu::Operations { load, store }),
+                stencil_ops: None,
+            })
+        };
+        {
+            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("Room behind the water"),
+                timestamp_writes: times.render("water_room"),
+                color_attachments: &[to(&s.scene, Some(0.)), to(&s.scene_z, Some(0.))],
+                ..Default::default()
+            });
+            r.set_pipeline(&self.behind);
+            r.set_bind_group(0, &self.world, &[]);
+            r.set_bind_group(1, &s.level_input, &[]);
+            r.set_bind_group(2, &s.behind, &[]);
+            r.draw(0..3, 0..1);
+        }
+        for (back, name, colours, buffer, start) in [
+            (
+                0,
+                "water_near",
+                vec![to(&s.raw, Some(1000.)), to(&s.skin, Some(0.))],
+                &s.zbuffer,
+                1.,
+            ),
+            (
+                1,
+                "water_far",
+                vec![to(&s.far, Some(1000.))],
+                &s.far_buffer,
+                0.,
+            ),
+        ] {
+            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some(name),
+                timestamp_writes: times.render(name),
+                color_attachments: &colours,
+                depth_stencil_attachment: z(
+                    buffer,
+                    gpu::LoadOp::Clear(start),
+                    gpu::StoreOp::Discard,
+                ),
+                ..Default::default()
+            });
+            r.set_bind_group(0, &self.world, &[]);
+            r.set_bind_group(1, &s.only_z, &[]);
+            r.set_pipeline(&self.skin[back]);
+            r.set_vertex_buffer(0, figure.vertices.slice(..));
+            r.set_index_buffer(figure.indices.slice(..), gpu::IndexFormat::Uint16);
+            r.draw_indexed(0..figure.count, 0, 0..1);
+            r.set_pipeline(&self.drop[back]);
+            r.draw(0..6, 0..drops);
+        }
+        {
+            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("Body of water"),
+                timestamp_writes: times.render("water_body"),
+                color_attachments: &[to(&s.body, Some(0.))],
+                ..Default::default()
+            });
+            r.set_bind_group(0, &self.world, &[]);
+            r.set_bind_group(1, &s.only_z, &[]);
+            r.set_pipeline(&self.drop[2]);
+            r.draw(0..6, 0..drops);
+        }
+        for (way, input, from, out) in [
+            (0, &s.level_input, &s.level_first, &s.spare[0]),
+            (1, &s.level_input, &s.level[0], &s.spare[1]),
+            (0, &s.level_input, &s.level[1], &s.spare[0]),
+            (1, &s.level_input, &s.level[0], &s.spare[1]),
+            (0, &s.far_input, &s.far_level[0], &s.far_spare),
+            (1, &s.far_input, &s.far_level[1], &s.far),
+        ] {
+            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("Still the water"),
+                timestamp_writes: times.render("water_level"),
+                color_attachments: &[to(out, Some(1000.))],
+                ..Default::default()
+            });
+            r.set_pipeline(&self.level[way]);
+            r.set_bind_group(0, &self.world, &[]);
+            r.set_bind_group(1, input, &[]);
+            r.set_bind_group(2, from, &[]);
+            r.draw(0..3, 0..1);
+        }
+        let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+            label: Some("Water"),
+            timestamp_writes: times.render("water"),
+            color_attachments: &[to(hdr, None)],
+            depth_stencil_attachment: z(depth, gpu::LoadOp::Load, gpu::StoreOp::Store),
+            ..Default::default()
+        });
+        r.set_pipeline(&self.water);
+        r.set_bind_group(0, &self.world, &[]);
+        r.set_bind_group(1, &s.water, &[]);
+        r.draw(0..3, 0..1);
+    }
+}

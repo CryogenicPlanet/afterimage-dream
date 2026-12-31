@@ -36,6 +36,7 @@ mod interaction;
 mod journal;
 mod journey;
 mod life;
+mod liquid;
 mod mastery;
 mod mechanism;
 mod memory;

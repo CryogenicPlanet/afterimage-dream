@@ -1105,6 +1105,11 @@ impl Game {
         if old.gravity != self.mood.gravity {
             facts.push(format!("Gravity is now {:.1}%.", self.mood.gravity * 100.));
         }
+        if old.water != self.mood.water {
+            let (at, line, impact) = self.water_turned(&old.water);
+            facts.at(at, 1.1, line);
+            facts.impact(impact);
+        }
         if crate::spotlight::changed(&old, &self.mood) {
             facts.push(if self.scene_lights()[0].is_none() {
                 "The spotlight fades.".into()

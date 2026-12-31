@@ -290,6 +290,8 @@ pub struct Game {
     pub automatic: bool,
     pub requests: Vec<usize>,
     water: crate::basin::Basin,
+    pub(crate) liquid: Option<Box<crate::liquid::Liquid>>,
+    pub(crate) water_runs: u32,
     pub(crate) weather_clock: f32,
     rng: u32,
     velocity: Vec2,
@@ -444,6 +446,8 @@ impl Game {
             automatic: false,
             requests: vec![],
             water: crate::basin::Basin::new(),
+            liquid: None,
+            water_runs: 0,
             weather_clock: 0.,
             rng: seed,
             ui_ticks: 0.,
@@ -1460,6 +1464,7 @@ impl Game {
         }
         self.move_people();
         self.step_reactions();
+        self.step_liquid();
         if !self.people[0].frozen() {
             self.people[0].step_train(DT);
         }
@@ -1646,6 +1651,7 @@ impl Game {
             basin: (!self.hotel.fountains.is_empty())
                 .then(|| self.water.sample(self.mood.gravity, basin_phase)),
             flow,
+            liquid: self.liquid.as_deref().map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
             snow: cover,
             frost: self.world.snow.fronts(dt),
             rain: self.mood.weather().rain(),
