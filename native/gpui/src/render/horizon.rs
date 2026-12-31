@@ -178,6 +178,7 @@ struct CachedHorizon {
     land_shape: Option<Shape>,
     land_chunks: Vec<LandChunk>,
     river_shape: Option<Shape>,
+    solid_depth: Vec<bool>,
     spray_active: Option<spillway::Outlets>,
     extent: f32,
     channel: [f32; 4],
@@ -222,6 +223,7 @@ pub(super) struct Horizon {
     land_shape: Option<Shape>,
     land_chunks: Vec<LandChunk>,
     river_shape: Option<Shape>,
+    solid_depth: Vec<bool>,
     pub(super) spray: spillway::Spillways,
     extent: f32,
     channel: [f32; 4],
@@ -248,6 +250,7 @@ impl Horizon {
             land_shape: None,
             land_chunks: Vec::new(),
             river_shape: None,
+            solid_depth: Vec::new(),
             spray: Default::default(),
             extent: 0.,
             channel: [0.; 4],
@@ -281,6 +284,7 @@ impl Horizon {
             land_shape: self.land_shape.take(),
             land_chunks: std::mem::take(&mut self.land_chunks),
             river_shape: self.river_shape.take(),
+            solid_depth: std::mem::take(&mut self.solid_depth),
             spray_active: self.spray.take_active(),
             extent: std::mem::take(&mut self.extent),
             channel: std::mem::take(&mut self.channel),
@@ -338,6 +342,7 @@ impl Horizon {
             self.land_shape = hit.land_shape;
             self.land_chunks = hit.land_chunks;
             self.river_shape = hit.river_shape;
+            self.solid_depth = hit.solid_depth;
             self.spray.set_active(hit.spray_active);
             self.extent = hit.extent;
             self.channel = hit.channel;
@@ -623,6 +628,22 @@ impl Horizon {
                 Strip::new(group, range.clone(), bounds)
             })
             .collect();
+        self.solid_depth = self
+            .draws
+            .draws
+            .iter()
+            .map(|(_, range)| {
+                self.draws.scratch[range.start as usize..range.end as usize]
+                    .iter()
+                    .all(|i| {
+                        i.params[0] >= 0.
+                            && matches!(
+                                i.params[3].round_ties_even() as u32,
+                                33 | 35 | 36 | 38 | 39 | 61 | 95
+                            )
+                    })
+            })
+            .collect();
         self.set_moving(d, moving);
     }
 
@@ -714,6 +735,76 @@ impl Horizon {
             LandscapePass::General => &p.opaque[0],
             LandscapePass::Street => &p.landscape,
             LandscapePass::Open => &p.open_landscape,
+        }
+    }
+    pub(super) fn draw_depth(
+        &self,
+        r: &mut gpu::RenderPass,
+        view: &venue::Frustum,
+        reflection: bool,
+    ) {
+        let Some(buffer) = &self.draws.buffer else {
+            return;
+        };
+        r.set_vertex_buffer(1, buffer.slice(..));
+        let planes = Some(&view.planes);
+        let bend = view.bend;
+        for (((shape, range), strip), &solid) in self
+            .draws
+            .draws
+            .iter()
+            .zip(&self.strips)
+            .zip(&self.solid_depth)
+        {
+            if !solid || (reflection && *shape == Shape::Cylinder) {
+                continue;
+            }
+            if self.river_shape == Some(*shape) {
+                if !self.river.iter().any(|&b| view.sees(b)) {
+                    continue;
+                }
+            } else if self.land_shape == Some(*shape) && !self.land_chunks.is_empty() {
+                let m = &self.meshes[shape];
+                let mut bound = false;
+                let mut run: Option<Range<u32>> = None;
+                for chunk in &self.land_chunks {
+                    if !view.sees(chunk.bounds) {
+                        continue;
+                    }
+                    if let Some(span) = &mut run {
+                        if span.end == chunk.indices.start {
+                            span.end = chunk.indices.end;
+                            continue;
+                        }
+                        if !bound {
+                            m.bind(r);
+                            bound = true;
+                        }
+                        r.draw_indexed(span.clone(), 0, range.clone());
+                    }
+                    run = Some(chunk.indices.clone());
+                }
+                if let Some(span) = run {
+                    if !bound {
+                        m.bind(r);
+                    }
+                    r.draw_indexed(span, 0, range.clone());
+                }
+                continue;
+            }
+            let m = if bend.bend[2] == 0. && matches!(shape, Shape::Course(_)) {
+                &self.meshes[&Shape::Block]
+            } else {
+                &self.meshes[shape]
+            };
+            let mut bound = false;
+            strip.visible(planes, bend, false, None, |indices, _| {
+                if !bound {
+                    m.bind(r);
+                    bound = true;
+                }
+                r.draw_indexed(0..m.n, 0, indices);
+            });
         }
     }
     pub(super) fn draw(&self, r: &mut gpu::RenderPass, view: &venue::Frustum, reflection: bool) {

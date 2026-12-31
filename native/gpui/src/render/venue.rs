@@ -405,10 +405,14 @@ impl Groups {
                 for (j, piece) in pieces.local.iter().enumerate() {
                     let a = j as u32 * stride;
                     let mut mid_extent = 0_f32;
+                    let e = piece.extent;
                     let bounds = Bounds::enclosing(chunk.iter().map(|i| {
-                        let b = piece.transformed(i.transform);
-                        mid_extent = mid_extent.max(mid_axis(b.extent));
-                        b
+                        let m = i.transform;
+                        let raw = m.x_axis.truncate().abs() * e.x
+                            + m.y_axis.truncate().abs() * e.y
+                            + m.z_axis.truncate().abs() * e.z;
+                        mid_extent = mid_extent.max(mid_axis(raw));
+                        piece.transformed(m)
                     }));
                     self.spans.push(Span {
                         indices: a..(a + stride).min(n),
@@ -450,6 +454,48 @@ impl Groups {
             }
         }
         false
+    }
+
+    fn visible_instances_lod(
+        &self,
+        index: usize,
+        view: &Frustum,
+        floor: FloorFilter,
+        mut submit: impl FnMut(Range<u32>, bool),
+    ) {
+        let slice = &self.spans[self.draws[index].clone()];
+        let no_clip = view.planes[6] == Vec4::W;
+        let mut run: Option<(Range<u32>, bool)> = None;
+        let mut k = 0;
+        while k < slice.len() {
+            let rows = slice[k].rows.clone();
+            let mut any_visible = false;
+            let mut all_solid = true;
+            while k < slice.len() && slice[k].rows == rows {
+                let span = &slice[k];
+                if !Self::span_culled(span, view, Some(floor), true) {
+                    any_visible = true;
+                    if !no_clip && !span.bounds.is_some_and(|b| view.strictly_inside_clip(b)) {
+                        all_solid = false;
+                    }
+                }
+                k += 1;
+            }
+            if !any_visible {
+                continue;
+            }
+            if let Some((r, s)) = &mut run {
+                if *s == all_solid && r.end == rows.start {
+                    r.end = rows.end;
+                    continue;
+                }
+                submit(r.clone(), *s);
+            }
+            run = Some((rows, all_solid));
+        }
+        if let Some((r, s)) = run {
+            submit(r, s);
+        }
     }
 
     fn visible_with_clip(
@@ -604,19 +650,34 @@ impl Instances {
             if !self.draw_covered[index] {
                 continue;
             }
+            let m = &meshes[&self.draws[index].0];
             let mut bound = false;
-            groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
-                if active != Some(solid) {
-                    r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
-                    active = Some(solid);
-                }
-                if !bound {
-                    let m = &meshes[&self.draws[index].0];
-                    m.bind(r);
-                    bound = true;
-                }
-                r.draw_indexed(indices, 0, rows);
-            });
+            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+                groups.visible_instances_lod(index, view, f, |rows, solid| {
+                    if active != Some(solid) {
+                        r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
+                        active = Some(solid);
+                    }
+                    if !bound {
+                        r.set_vertex_buffer(0, m.v.slice(..));
+                        r.set_index_buffer(lod_buf.slice(..), *lod_fmt);
+                        bound = true;
+                    }
+                    r.draw_indexed(0..*lod_n, 0, rows);
+                });
+            } else {
+                groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
+                    if active != Some(solid) {
+                        r.set_pipeline(if solid { solid_pipe } else { clipped_pipe });
+                        active = Some(solid);
+                    }
+                    if !bound {
+                        m.bind(r);
+                        bound = true;
+                    }
+                    r.draw_indexed(indices, 0, rows);
+                });
+            }
         }
     }
 
@@ -638,21 +699,38 @@ impl Instances {
         let mut active: Option<(DrawTier, bool)> = None;
         for index in 0..self.alpha_start {
             let tier = self.draw_tier[index];
+            let m = &meshes[&self.draws[index].0];
             let mut bound = false;
-            groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
-                let key = (tier, solid);
-                if active != Some(key) {
-                    let pipes = if solid { solid_pipes } else { clipped_pipes };
-                    r.set_pipeline(pipes[tier as usize]);
-                    active = Some(key);
-                }
-                if !bound {
-                    let m = &meshes[&self.draws[index].0];
-                    m.bind(r);
-                    bound = true;
-                }
-                r.draw_indexed(indices, 0, rows);
-            });
+            if let (Some(f), Some((lod_buf, lod_fmt, lod_n))) = (floor, &m.lod) {
+                groups.visible_instances_lod(index, view, f, |rows, solid| {
+                    let key = (tier, solid);
+                    if active != Some(key) {
+                        let pipes = if solid { solid_pipes } else { clipped_pipes };
+                        r.set_pipeline(pipes[tier as usize]);
+                        active = Some(key);
+                    }
+                    if !bound {
+                        r.set_vertex_buffer(0, m.v.slice(..));
+                        r.set_index_buffer(lod_buf.slice(..), *lod_fmt);
+                        bound = true;
+                    }
+                    r.draw_indexed(0..*lod_n, 0, rows);
+                });
+            } else {
+                groups.visible_with_clip(index, view, floor, |indices, rows, solid| {
+                    let key = (tier, solid);
+                    if active != Some(key) {
+                        let pipes = if solid { solid_pipes } else { clipped_pipes };
+                        r.set_pipeline(pipes[tier as usize]);
+                        active = Some(key);
+                    }
+                    if !bound {
+                        m.bind(r);
+                        bound = true;
+                    }
+                    r.draw_indexed(indices, 0, rows);
+                });
+            }
         }
     }
 

@@ -4,8 +4,10 @@ use super::{
     Frame, Shape,
     venue::{Bounds, Frustum},
 };
-use crate::geometry::Instance;
+use crate::geometry::{Instance, Vertex};
+use crate::wardrobe::SkinVertex;
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4, vec2, vec3};
+use std::{collections::HashMap, ops::Range};
 
 struct Slab {
     lo: Vec2,
@@ -212,6 +214,174 @@ pub(super) fn water(view: &Frame, batches: [&Receivers; 2], river: &[Bounds]) ->
     river
         .iter()
         .any(|&b| f.sees(b) && !covered(view, b, batches))
+}
+
+/// Watertight vertex-clustering LOD index buffer for blurred floor reflections.
+/// Preserves topology (no cracks/holes) and references existing vertices.
+pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -> Option<Vec<u32>> {
+    if indices.len() < 9_000 {
+        return None;
+    }
+    let tris = indices.as_chunks::<3>().0;
+    let mut in_area = 0_f32;
+    for &[a, b, c] in tris {
+        let p0 = Vec3::from_array(vertices[a as usize].position);
+        let p1 = Vec3::from_array(vertices[b as usize].position);
+        let p2 = Vec3::from_array(vertices[c as usize].position);
+        in_area += (p1 - p0).cross(p2 - p0).length();
+    }
+    if in_area <= 1e-6 {
+        return None;
+    }
+    let mut used = vec![false; vertices.len()];
+    for &idx in indices {
+        used[idx as usize] = true;
+    }
+    for &step in &[cell_m, cell_m * 0.5] {
+        let inv = 1. / step;
+        let mut cells: HashMap<(i32, i32, i32, u32, [u8; 3]), (Vec3, u32, Vec<u32>)> =
+            HashMap::with_capacity(vertices.len() / 4);
+        for (vi, v) in vertices.iter().enumerate() {
+            if !used[vi] {
+                continue;
+            }
+            let p = Vec3::from_array(v.position);
+            let style = v.params[3].round_ties_even() as u32;
+            let emit = u32::from(v.params[2] > 0.);
+            let key = (
+                (p.x * inv).floor() as i32,
+                (p.y * inv).floor() as i32,
+                (p.z * inv).floor() as i32,
+                (style << 1) | emit,
+                [
+                    (v.tint[0].clamp(0., 1.) * 5.).round() as u8,
+                    (v.tint[1].clamp(0., 1.) * 5.).round() as u8,
+                    (v.tint[2].clamp(0., 1.) * 5.).round() as u8,
+                ],
+            );
+            let entry = cells.entry(key).or_insert((Vec3::ZERO, 0, Vec::new()));
+            entry.0 += p;
+            entry.1 += 1;
+            entry.2.push(vi as u32);
+        }
+        let mut remap = vec![0u32; vertices.len()];
+        for (sum, count, members) in cells.into_values() {
+            let center = sum / count as f32;
+            let rep = members
+                .iter()
+                .copied()
+                .min_by(|&a, &b| {
+                    let da =
+                        Vec3::from_array(vertices[a as usize].position).distance_squared(center);
+                    let db =
+                        Vec3::from_array(vertices[b as usize].position).distance_squared(center);
+                    da.total_cmp(&db)
+                })
+                .unwrap();
+            for m in members {
+                remap[m as usize] = rep;
+            }
+        }
+        let mut out = Vec::with_capacity(indices.len() / 3);
+        let mut out_area = 0_f32;
+        for &[a, b, c] in tris {
+            let ra = remap[a as usize];
+            let rb = remap[b as usize];
+            let rc = remap[c as usize];
+            if ra == rb || rb == rc || rc == ra {
+                continue;
+            }
+            let p0 = Vec3::from_array(vertices[ra as usize].position);
+            let p1 = Vec3::from_array(vertices[rb as usize].position);
+            let p2 = Vec3::from_array(vertices[rc as usize].position);
+            out_area += (p1 - p0).cross(p2 - p0).length();
+            out.extend_from_slice(&[ra, rb, rc]);
+        }
+        if out_area >= 0.70 * in_area && out.len() * 10 <= indices.len() * 6 {
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// Build a watertight reflection/distant-shadow LOD index buffer for one actor's
+/// non-minor parts, preserving dominant joints and UV islands.
+pub(super) fn simplify_skin(
+    vertices: &[SkinVertex],
+    indices: &[u16],
+    parts: &[(Range<u32>, bool, bool)],
+) -> (Vec<u16>, Vec<Range<u32>>) {
+    let mut out = Vec::with_capacity(indices.len() / 4);
+    let mut ranges = Vec::with_capacity(parts.len());
+    let mut seen = vec![false; vertices.len()];
+    let mut remap = vec![0u16; vertices.len()];
+    for &(ref range, is_hair, is_minor) in parts {
+        let start = out.len() as u32;
+        if is_minor {
+            ranges.push(start..start);
+            continue;
+        }
+        let slice = &indices[range.start as usize..range.end as usize];
+        let step = if is_hair { 0.016_f32 } else { 0.026_f32 };
+        let inv = 1. / step;
+        let uv_bins = if is_hair { 8. } else { 6. };
+        let tris = slice.as_chunks::<3>().0;
+        seen.fill(false);
+        let mut cells: HashMap<(u8, i32, i32, i32, u8, u8), (Vec3, u32, Vec<u16>)> =
+            HashMap::with_capacity(slice.len() / 6);
+        for &idx in slice {
+            let vi = idx as usize;
+            if seen[vi] {
+                continue;
+            }
+            seen[vi] = true;
+            let v = &vertices[vi];
+            let p = Vec3::from_array(v.pos);
+            let mut dom = 0usize;
+            for k in 1..4 {
+                if v.weights[k] > v.weights[dom] {
+                    dom = k;
+                }
+            }
+            let key = (
+                v.joints[dom],
+                (p.x * inv).floor() as i32,
+                (p.y * inv).floor() as i32,
+                (p.z * inv).floor() as i32,
+                (v.uv[0].clamp(0., 1.) * uv_bins).floor() as u8,
+                (v.uv[1].clamp(0., 1.) * uv_bins).floor() as u8,
+            );
+            let entry = cells.entry(key).or_insert((Vec3::ZERO, 0, Vec::new()));
+            entry.0 += p;
+            entry.1 += 1;
+            entry.2.push(idx);
+        }
+        for (sum, count, members) in cells.into_values() {
+            let center = sum / count as f32;
+            let rep = members
+                .iter()
+                .copied()
+                .min_by(|&a, &b| {
+                    let da = Vec3::from_array(vertices[a as usize].pos).distance_squared(center);
+                    let db = Vec3::from_array(vertices[b as usize].pos).distance_squared(center);
+                    da.total_cmp(&db)
+                })
+                .unwrap();
+            for m in members {
+                remap[m as usize] = rep;
+            }
+        }
+        for &[a, b, c] in tris {
+            let ra = remap[a as usize];
+            let rb = remap[b as usize];
+            let rc = remap[c as usize];
+            if ra != rb && rb != rc && rc != ra {
+                out.extend_from_slice(&[ra, rb, rc]);
+            }
+        }
+        ranges.push(start..out.len() as u32);
+    }
+    (out, ranges)
 }
 
 #[cfg(test)]

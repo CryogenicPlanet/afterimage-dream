@@ -455,6 +455,10 @@ impl Pipelines {
                     write_mask: ColorWrites::RED,
                 }),
             ];
+            let prepassed = matches!(
+                fs,
+                "coveredPixel" | "clippedPixel" | "coreWallPixel" | "coreClippedPixel"
+            );
             d.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(&layout),
@@ -467,8 +471,8 @@ impl Pipelines {
                 primitive: PrimitiveState::default(),
                 depth_stencil: (!fullscreen).then_some(DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(writes),
-                    depth_compare: Some(if fs == "sky" {
+                    depth_write_enabled: Some(writes && !prepassed),
+                    depth_compare: Some(if fs == "sky" || prepassed {
                         CompareFunction::Equal
                     } else {
                         CompareFunction::LessEqual
