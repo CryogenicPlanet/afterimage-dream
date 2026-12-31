@@ -833,10 +833,19 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
                 let tips=smoothstep(.24,.98,v.local.y);
                 let sun=saturate(dot(n,f.moon.xyz)*.67+.33);
                 let fresh=saturate(.49*v.params.z+.33*tips+.27*tuft+.28*sun-.24);
-                let gold=min(base.b,max(0.,base.g-base.r));
-                let hue=base*vec3f(.96,.78,.82)+vec3f(.65,.08,-.53)*gold*fresh;
+                // No two trees in a grove are the same age, and one limb
+                // always turns before the rest.
+                let peak=max(base.r,max(base.g,base.b));
+                let own=grain(vec2f(floor(v.params.z*977.),5.));
+                let limb=fibres(v.local.xz*vec2f(3.7,4.1)+v.local.y*vec2f(2.3,-1.7)+seeds);
+                let pale=smoothstep(.45,.95,own)*.55+.35*smoothstep(.50,.80,limb);
+                var tone=mix(base,mix(vec3f(peak),base,.42),pale)*(.62+.62*own);
+                let turned=smoothstep(.57,.80,limb*.75+.40*fract(own*7.3));
+                tone=mix(tone,tone*vec3f(.62,.95,.30)+peak*vec3f(.055,.050,.006),.80*turned);
+                let gold=min(tone.b,max(0.,tone.g-tone.r));
+                let hue=tone*vec3f(.96,.78,.82)+vec3f(.65,.08,-.53)*gold*fresh;
                 let tuft_light=.27*tuft+.32*needle+.59*detail;
-                let mottling=.24+1.68*tuft_light*tuft_light;
+                let mottling=.15+1.95*tuft_light*tuft_light;
                 let leaves=hue*mottling*(.62+.35*tips+.04*sun);
                 albedo=mix(leaves,vec3f(.61,.67,.78),frost);
                 let through=pow(saturate(dot(normalize(delta),f.moon.xyz)),4.);
