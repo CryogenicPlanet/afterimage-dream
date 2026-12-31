@@ -1333,6 +1333,12 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
                 let turn=saturate(.42+.58*dot(n,to_lamp));
                 sheen+=coat.pigment*lamp.rgb*(coat.soft*f.weather.x*air*turn*turn*(1.-.68*lamp.w));
             }
+        }else if !optical && (id==13u || id==14u) {
+            let living=living_surface(id,v,n,base,outside);
+            base=living.pigment;
+            n=living.normal;
+            surface.params.x=living.rough;
+            sheen=living.through;
         }else if !optical {base=surface_tint(id,v.local,v.uv,base);}
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
     }

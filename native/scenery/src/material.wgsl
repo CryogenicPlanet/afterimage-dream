@@ -69,6 +69,69 @@ fn weave(uv:vec2f,base:vec3f,aisle:bool)->vec3f{
     let n=grain(floor(q*vec2f(500.,790.)));
     return ink*(.79+.28*n+.11*fibres(q*80.))*(.87+.15*pow(abs(cos(q.y*64.)),2.));
 }
+// Thin living tissue. Charts follow scenery/src/flora.rs: U crosses the petal
+// or blade, V runs from the sheltered base to the lit lip or tip.
+struct Tissue {
+    pigment:vec3f,
+    // Height of the relief in units of the vein depth.
+    height:f32,
+    // Light a vein or a fold keeps from passing through.
+    clear:f32,
+    rough:f32,
+}
+// A ridge at each whole phase. It fades out before it is finer than a pixel.
+fn vein_line(phase:f32,sharp:f32)->f32 {
+    let line=pow(.5+.5*cos(6.2831853*phase),sharp);
+    return line*(1.-smoothstep(.16,.55,fwidth(phase)));
+}
+fn petal_tissue(uv:vec2f,base:vec3f,outer:bool)->Tissue {
+    let reach=saturate(uv.y);
+    let s=2.*uv.x-1.;
+    // Veins fan from the claw and fork on the way to the lip.
+    let wander=.5*fibres(vec2f(uv.x*9.,uv.y*3.))+.2*fibres(uv*vec2f(31.,9.));
+    let fan=vein_line(uv.x*15.+wander,6.);
+    let fork=vein_line(uv.x*33.+wander*2.,4.)*smoothstep(.3,.75,reach);
+    let vein=max(fan*(1.-.55*reach),.62*fork);
+    let cloud=fibres(uv*vec2f(5.,3.)+base.rg*31.)-.5;
+    // Pigment gathers toward the heart, where light bounces between petals
+    // and comes back warmer and more saturated.
+    let peak=max(base.r,max(base.g,base.b));
+    let hue=base/max(peak,.001);
+    let deep=pow(hue,vec3f(2.1))*peak*vec3f(1.02,.80,.70);
+    let shelter=smoothstep(0.,.62,reach);
+    var body=mix(deep,base,smoothstep(.12,.86,reach));
+    body*=(.13+.87*shelter)*(1.+.16*cloud);
+    body=mix(body,body*hue*vec3f(.90,.84,.86),.22*vein);
+    // The margin dries first. It is a little paler, then faintly tan.
+    let margin=max(smoothstep(.93,1.,reach),smoothstep(.95,1.,abs(s))*reach);
+    let dry=margin*smoothstep(.54,.78,fibres(uv*vec2f(19.,3.)+base.bg*17.));
+    body=mix(body,mix(vec3f(peak),base,.55),.32*margin);
+    body=mix(body,vec3f(.30,.185,.09)*(.3+peak),.55*dry);
+    if outer {body=mix(body,vec3f(dot(body,vec3f(.3,.59,.11)))*vec3f(1.02,1.05,.92),.22);}
+    return Tissue(body,-.6*vein,shelter*(1.-.42*vein),.62);
+}
+fn leaf_tissue(uv:vec2f,base:vec3f,under:bool)->Tissue {
+    let s=abs(2.*uv.x-1.);
+    let spread=max(fwidth(uv.x)*2.,.0001);
+    let rib=1.-smoothstep(.025,.07+spread,s);
+    // Paired side veins lean toward the tip and arch before the margin.
+    let phase=uv.y*8.5-.95*s+.28*s*s;
+    let vein=vein_line(phase,9.)*smoothstep(.02,.1,s)*(1.-.6*s);
+    let mesh=vein_line(fibres(uv*vec2f(26.,33.))*2.3,3.);
+    let cloud=fibres(uv*vec2f(4.,3.)+base.rg*43.);
+    let age=fibres(uv*vec2f(1.7,2.9)+base.gb*91.);
+    var body=base*(.74+.42*cloud);
+    // Older tissue turns yellow between the veins and dries at the margin.
+    body*=mix(vec3f(.90,1.,1.06),vec3f(1.28,1.09,.72),smoothstep(.45,.85,age));
+    body=mix(body,body*vec3f(1.5,1.42,1.05)+vec3f(.012,.017,.004),max(rib,.42*vein));
+    body*=1.-.12*mesh;
+    let margin=smoothstep(.90,1.,s)*smoothstep(.55,.8,fibres(uv.yx*vec2f(21.,3.)));
+    body=mix(body,vec3f(.13,.075,.024),.5*margin);
+    if under {body=mix(body,vec3f(dot(body,vec3f(.3,.59,.11))),.42)*1.24+vec3f(.007,.010,.006);}
+    let puff=.5+.5*cos(6.2831853*phase);
+    return Tissue(body,-max(1.3*rib,.8*vein)-.35*puff*(1.-s),
+        1.-max(.88*rib,max(.72*vein,.25*mesh)),select(.33+.2*cloud,.66,under));
+}
 fn surface_tint(id:u32,p:vec3f,uv:vec2f,base:vec3f)->vec3f{
     let xz=p.xz+vec2f(p.y*.34,p.y*.79);
     let n=grain(floor(xz*811.));
@@ -97,11 +160,8 @@ fn surface_tint(id:u32,p:vec3f,uv:vec2f,base:vec3f)->vec3f{
             let growth=sin(x*17.+fibres(p.xz*32.+p.y*2.)*6.);
             return base*(.83+.18*growth+.24*n);
         }
-        case 13u:{
-            let vein=exp(-abs(uv.x-.5)*38.);
-            return base*(.65+.47*uv.y+.12*n)+vec3f(.036,.049,.006)*vein;
-        }
-        case 14u:{return base*(.5+.63*uv.y+.06*n);}
+        case 13u:{return leaf_tissue(uv,base,false).pigment;}
+        case 14u:{return petal_tissue(uv,base,false).pigment;}
         case 21u:{
             let pelt=fibres(xz*217.+fibres(xz*52.)*1.4);
             return base*(.69+.21*n+.35*pelt+.12*fibres(xz*12.));

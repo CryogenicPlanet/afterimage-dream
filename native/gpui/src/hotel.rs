@@ -638,14 +638,16 @@ impl Hotel {
             for z in [-7.5, 8.5] {
                 let p = vec3(3.65 * s, 0., z);
                 self.block(p + Vec3::Y * 2.5, vec3(0.28, 5., 0.28), GOLD);
-                for k in 0..6 {
-                    self.room.flowers(
-                        at(p + Vec3::Y * (0.28 + k as f32 * 0.74), k as f32),
-                        0.259,
-                        14,
-                        k,
-                    );
-                }
+                // One rope of flowers winds up each post.
+                self.room.garland(
+                    |t| {
+                        let out = radial(s * (t * 9.4 + z));
+                        (p + out * 0.17 + Vec3::Y * (0.14 + 4.2 * t), out)
+                    },
+                    0.125,
+                    92,
+                    (p.x + p.z * 3.).abs() as usize,
+                );
             }
             let window = vec3(3.18 * s, 0., -7.93);
             self.solid(window.x, window.z, 1.22, 4.3, 0.19);
@@ -701,9 +703,19 @@ impl Hotel {
             let p = vec3(3.64 * a.cos(), 4.24 + 1.57 * a.sin(), -7.5);
             self.room
                 .rod(vec3(0., 4.33, -7.845), p - Vec3::Z * 0.24, 0.012, GOLD);
-            self.room
-                .flowers(at(p, a), 0.203 + 0.055 * (a * 13.).cos(), 13, i);
         }
+        self.room.garland(
+            |t| {
+                let a = t * PI;
+                let out = vec3(a.cos(), a.sin(), 0.);
+                let sag = 0.03 * (a * 11.).sin();
+                let p = vec3(3.64 * a.cos(), 4.24 + 1.57 * a.sin(), -7.46);
+                (p + out * sag, (out * 0.45 + Vec3::Z).normalize())
+            },
+            0.17,
+            210,
+            5,
+        );
         self.sign(0, vec3(0., 4.32, -7.35), 0., 2.39);
         self.sign(4, vec3(0., 4.78, -8.25), PI, 2.6);
         if !mirror {
@@ -774,15 +786,7 @@ impl Hotel {
                 0.027,
                 hash(i + 178) * 15.6 - 7.4,
             );
-            self.room.put(
-                Shape::Gem,
-                transform(
-                    p,
-                    vec3(0.016, 0.003, 0.026),
-                    Quat::from_rotation_y(hash(i + 10) * PI) * Quat::from_rotation_z(0.45),
-                ),
-                Paint::plain([0x973545, 0xf5beaf, 0xffdfbc][i % 3]),
-            );
+            self.room.fallen_petal(p - Vec3::Y * 0.01, 0.019, i);
         }
     }
     fn wings(&mut self, balcony: bool) {

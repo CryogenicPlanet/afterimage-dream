@@ -8,6 +8,7 @@ mod crawler;
 pub mod cutout;
 pub mod design;
 mod fixtures;
+mod flora;
 mod furniture;
 mod garden;
 mod joinery;
@@ -23,6 +24,7 @@ pub mod vista;
 mod water;
 pub use blood::{Form, KINDS, fall, form, wick};
 pub use cache::{Detail, Library};
+pub use flora::Flora;
 pub use furniture::{TableItem, TablePart, table_items};
 use model::{Model, V};
 
