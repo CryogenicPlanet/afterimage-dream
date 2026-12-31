@@ -296,8 +296,8 @@ pub(super) fn style(id: usize) -> Style {
                 ..Default::default()
             },
             recede: if id == 5 { 0. } else { 6. },
-            locks: 1500,
-            strays: 120,
+            locks: 2300,
+            strays: 160,
             width: 0.0075,
             rise: 0.6,
             stain: 1.,

@@ -179,10 +179,10 @@ fn coarse(q:vec2i)->vec4f {
         let n=before[u32(y)*plan.size.x+wrapped(i32(id.x)+AROUND[k].x,plan.size.x)];
         let far=size*select(1.,1.41421,(k&1)==1);
         let d=here.x+here.w-n.x-n.w;
-        let slip=max(0.,abs(d)-.78*far)*.11;
+        let slip=max(0.,abs(d)-.78*far)*.06;
         snow-=select(-min(slip,n.w*.12),min(slip,here.w*.12),d>0.);
         // Wind evens out the drifts. Without it steep faces come out speckled.
-        snow+=.005*(n.w-here.w);
+        snow+=.009*(n.w-here.w);
     }
     after[at]=vec4f(here.xyz,max(0.,snow));
 }
@@ -197,6 +197,10 @@ fn cubic(t:f32)->vec4f { // Catmull-Rom
     let t2=t*t;let t3=t2*t;
     return .5*vec4f(-t3+2.*t2-t,3.*t3-5.*t2+2.,-3.*t3+4.*t2+t,t3-t2);
 }
+fn spread(t:f32)->vec4f { // B-spline, for cover that must not ring
+    let t2=t*t;let t3=t2*t;
+    return vec4f(1.-3.*t+3.*t2-t3,4.-6.*t2+3.*t3,1.+3.*t+3.*t2-3.*t3,t3)/6.;
+}
 // Total height, snow and drainage at any bearing and distance.
 fn terrain(u:f32,v:f32)->vec3f {
     let q=vec2f(u,v)*vec2f(plan.size)-.5;
@@ -204,11 +208,14 @@ fn terrain(u:f32,v:f32)->vec3f {
     let f=fract(q);
     let wx=cubic(f.x);
     let wy=cubic(f.y);
+    let sx=spread(f.x);
+    let sy=spread(f.y);
     var sum=vec3f(0.);
     for(var j=0;j<4;j++) {
         for(var i=0;i<4;i++) {
             let c=tap(b.x+i-1,b.y+j-1);
-            sum+=vec3f(c.x+c.w,c.w,log(c.y+1e-6))*(wx[i]*wy[j]);
+            sum+=vec3f(c.x+c.w,0.,log(c.y+1e-6))*(wx[i]*wy[j]);
+            sum.y+=c.w*sx[i]*sy[j];
         }
     }
     return sum;
@@ -241,7 +248,7 @@ fn streaks(q:vec2f,down:vec2f)->f32 {
         sum+=near*(noise(c*vec2f(.9,.17)+a*31.)-.5+.7*(noise(c*vec2f(2.1,.4)+a*17.+19.)-.5));
         total+=near;
     }
-    return sum/total;
+    return sum/max(total,1e-6);
 }
 fn slope_to(u:f32,v:f32)->f32 {
     let g=terrain(u,v);
@@ -290,13 +297,17 @@ fn face(u:f32,v:f32,pixel:vec2f)->Face {
     let west=terrain(u-e,v);
     let back=terrain(u,v+ev);
     let front=terrain(u,v-ev);
-    let bare=1.-smoothstep(.001,.007,g.y);
     let grade=vec2f(east.x-west.x,back.x-front.x)/(2.*pitch);
     // Ribs and flutes run down the face, finer than the grid.
     let size=r*tau/f32(plan.size.x);
     let steep=length(grade);
     let down=grade/max(steep,.001);
     let flute=streaks(vec2f(u*tau,v*SPAN)*f32(plan.size.x)/tau,down);
+    // Rock breaks through the snow along its ribs, and snow holds in the
+    // runnels between them.
+    let torn=.8*flute+.9*fbm(vec2f(u*tau,v*SPAN)*f32(plan.size.x)/tau*.45,3);
+    let held=g.y-size*(.05+.30*smoothstep(.55,1.25,steep))*(.35+1.6*torn);
+    let bare=1.-smoothstep(.0008,.0032,held);
     let beds=g.x*(5.+5.*noise(p*.31+4.))+5.*fbm(p*1.7,4)+.5*flute;
     let ledge=fract(beds);
     let stout=smoothstep(.42,.75,rand(vec2f(floor(beds),3.))*.6+.55*noise(p*2.9+floor(beds)*7.));
@@ -306,7 +317,7 @@ fn face(u:f32,v:f32,pixel:vec2f)->Face {
     let curve=(east.x+west.x+back.x+front.x-4.*g.x)/pitch;
     // Snow on ledges and in the runnels between the ribs.
     let dust=smoothstep(.95,1.7,g.x+.5*fbm(p*.9,3))*smoothstep(1.5,.75,steep-.8*flute+.5*(ledge-.5)*stout)*.75;
-    let snow=max(smoothstep(.0008,.005,g.y),dust);
+    let snow=max(1.-bare,dust);
     // Forest up to the tree line, broken by avalanche tracks and pasture.
     let track=smoothstep(-6.2,-3.2,g.z)*smoothstep(.25,.6,steep);
     let glade=fbm(p*1.3+5.,5);
@@ -395,55 +406,100 @@ fn split(x:f32)->vec2f {
 // ---- Clouds
 
 const DECK=2u*(RELIEF+SHELTER)+4u;
-const CLOUDS=640u;
-fn tufts(p:vec2f)->f32 {
-    let home=floor(p);
+const CLOUDS=896u;
+@group(0) @binding(6) var billows:texture_storage_3d<rgba8unorm,write>;
+@group(0) @binding(7) var heaps:texture_3d<f32>;
+@group(0) @binding(8) var tiled:sampler;
+fn scatter(c:vec3f)->vec3f {
+    let q=vec3f(dot(c,vec3f(127.1,311.7,74.7)),dot(c,vec3f(269.5,183.3,246.1)),dot(c,vec3f(113.5,271.9,124.6)));
+    return fract(sin(q)*43758.5453);
+}
+// Round heads packed together: high in the middle of a cell, with a crease
+// where two of them meet.
+fn heads(p:vec3f,cells:f32)->f32 {
+    let q=p*cells;
+    let home=floor(q);
     var near=1.;
-    for(var j=-1;j<=1;j++) {
-        for(var i=-1;i<=1;i++) {
-            let c=home+vec2f(f32(i),f32(j));
-            let d=p-c-.15-.7*vec2f(rand(c+3.),rand(c+27.));
-            near=min(near,dot(d,d));
-        }
+    for(var k=0;k<27;k++) {
+        let c=home+vec3f(f32(k%3)-1.,f32((k/3)%3)-1.,f32(k/9)-1.);
+        let wrapped=c-cells*floor(c/cells);
+        let d=q-c-scatter(wrapped+cells);
+        near=min(near,dot(d,d));
     }
-    return 1.-near;
+    return 1.-sqrt(near);
 }
-// Broken stratocumulus. The unit of length is the height of the deck.
-fn deck(p:vec2f)->f32 {
-    let drift=vec2f(fbm(p*.7+3.,3),fbm(p*.7+41.,3));
-    let q=p+.9*drift;
-    let weather=fbm(q*.36+11.,4);
-    let heaps=.62*tufts(q*vec2f(1.5,1.8))+.38*tufts(q*vec2f(3.7,4.3)+9.);
-    let wisps=fbm(q*6.1+4.*drift,5);
-    return .5+1.25*weather+.42*(heaps-.72)+.34*wisps;
+@compute @workgroup_size(8,8) fn vapour(@builtin(global_invocation_id) at:vec3u) {
+    let id=vec3u(at.x,at.y%128u,at.y/128u);
+    let p=(vec3f(id)+.5)/128.;
+    let broad=.56*heads(p,4.)+.29*heads(p,9.)+.15*heads(p,19.);
+    let small=.60*heads(p+.37,11.)+.40*heads(p+.61,25.);
+    textureStore(billows,id,vec4f(broad,small,0.,1.));
 }
-fn thickness(p:vec2f)->f32 {return max(0.,deck(p)-.47);}
+// Fair-weather cumulus in a layer from one to THICK above it, in units of the
+// height of its base. Flat below, heaped above. Cloud is where this passes
+// the threshold that the cover sets.
+const THICK=.62;
+const CLEAR=.47;
+fn cumulus(p:vec2f,z:f32,fine:f32)->f32 {
+    let q=p+.35*vec2f(fbm(p*.6+3.,2),fbm(p*.6+41.,2));
+    let weather=fbm(q*.38+11.,4);
+    let at=vec3f(q,z*THICK);
+    let big=textureSampleLevel(heaps,tiled,at/2.3,0.).x-.5;
+    let small=textureSampleLevel(heaps,tiled,at/1.05+.4,0.).y-.45;
+    let form=-.40*pow(z,1.4)-.55*smoothstep(.10,0.,z);
+    return .525+1.36*weather+form+.62*big+.30*fine*small;
+}
+fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
+    var depth=0.;
+    var run=.022;
+    for(var i=0;i<6;i++) {
+        let q=vec3f(p,z*THICK)+way*run;
+        let up=q.z/THICK;
+        if up<1. {depth+=max(0.,cumulus(q.xy,max(up,.1),1.)-CLEAR)*run*.8;}
+        run*=1.75;
+    }
+    // Light that has bounced around inside a cloud goes further.
+    return .72*exp(-46.*depth)+.28*exp(-9.*depth);
+}
 @compute @workgroup_size(8,8) fn billow(@builtin(global_invocation_id) id:vec3u) {
     if id.x>=COLUMNS || id.y>=CLOUDS {return;}
     let t=(f32(id.y)+.5)/f32(CLOUDS);
     let h=sin(t*t*tau*.25);
     let ahead=heading((f32(id.x)+.5)/f32(COLUMNS));
     let aside=vec2f(-ahead.y,ahead.x);
-    let p=ahead*sqrt((1.-h*h)/(h*h+.011));
-    let mass=deck(p);
-    var light=vec4f(0.);
-    let ways=array<vec2f,4>(aside,-aside,ahead,-ahead);
-    for(var k=0;k<4;k++) {
-        var shade=0.;
-        var run=.05;
-        for(var i=0;i<5;i++) {
-            shade+=thickness(p+ways[k]*run)*run*.9;
-            run*=1.75;
+    let out=sqrt((1.-h*h)/(h*h+.011));
+    let p=ahead*out;
+    // The ray climbs through the layer. Its densest point says at which cover
+    // it first meets a cloud. Light arrives a little below the first surface.
+    const STEPS=96;
+    var mass=0.;
+    var seat=0.;
+    var depth=0.;
+    var met=false;
+    let path=sqrt(1.+out*out)*THICK/f32(STEPS);
+    // Heads smaller than a step would show the steps.
+    let fine=1.-smoothstep(.014,.055,path);
+    for(var i=0;i<STEPS;i++) {
+        let z=(f32(i)+.5)/f32(STEPS);
+        let c=cumulus(p*(1.+z*THICK),z,fine);
+        if c>mass {
+            mass=c;
+            if !met {seat=z;}
         }
-        light[k]=exp(-9.*shade);
+        depth+=max(0.,c-CLEAR)*path;
+        if !met && depth>.006 {met=true;seat=z;}
     }
+    let at=p*(1.+seat*THICK);
+    let ways=array<vec2f,4>(aside,-aside,ahead,-ahead);
+    var light=vec4f(0.);
+    for(var k=0;k<4;k++) {light[k]=dimmed(at,seat,normalize(vec3f(ways[k],.36)));}
+    let above=dimmed(at,seat,vec3f(0.,0.,1.));
     // Ice streaks far above, combed by the wind at that height.
     let q=mat2x2f(.94,.34,-.34,.94)*p;
     let comb=q+.55*vec2f(fbm(q*.5+7.,3),fbm(q*.5+23.,3));
     let veil=smoothstep(-.12,.3,fbm(comb*vec2f(.35,.8)+5.,4));
     let ice=saturate(.5+1.5*fbm(comb*vec2f(.8,6.4),6))*veil;
-    let ripple=tufts(comb*vec2f(5.2,8.6))*smoothstep(.0,.26,fbm(comb*.6+60.,4))
-        *saturate(.6+1.6*fbm(comb*11.,4));
-    textureStore(atlas,vec2u(id.x,DECK+id.y),vec4f(mass,light.xyz));
-    textureStore(atlas,vec2u(id.x,DECK+CLOUDS+id.y),vec4f(light.w,ice,ripple,0.));
+    let ripple=saturate(.5+fbm(comb*vec2f(4.2,9.6),4)*1.8)*smoothstep(.0,.26,fbm(comb*.6+60.,4));
+    textureStore(atlas,vec2u(id.x,DECK+id.y),vec4f(mass,above,ice,ripple));
+    textureStore(atlas,vec2u(id.x,DECK+CLOUDS+id.y),light);
 }

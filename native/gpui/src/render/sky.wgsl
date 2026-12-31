@@ -51,10 +51,10 @@ fn polar_ribbons(d:vec3f)->vec3f {
 }
 
 // Rows of the panorama, in the order skylight.wgsl writes them.
-const PANORAMA=3396.;
+const PANORAMA=3908.;
 const RELIEF_ROWS=704.;
 const SHELTER_ROWS=352.;
-const CLOUD_ROWS=640.;
+const CLOUD_ROWS=896.;
 fn panorama(u:f32,first:f32,rows:f32,t:f32)->vec4f {
     return textureSampleLevel(sky_map,tiles,vec2f(u,(first+clamp(t*rows,.5,rows-.5))/PANORAMA),0.);
 }
@@ -129,17 +129,27 @@ fn heavens(d:vec3f)->vec3f {
     col=mix(col,pow(f.horizon.rgb,vec3f(2.2))*(1.-rise)+pow(f.zenith.rgb,vec3f(2.2))*rise,own.x+own.y);
     return col;
 }
-// What a long column of air adds to a view in this direction.
+// heavens() straight up. Everything lit by the sky asks for this one, so it
+// skips the terms that vanish at the zenith.
+fn overhead()->vec3f {
+    let day=f.air.x;
+    let night=vec3f(.0185,.0398,.1226)*(1.-day)*(1.-day);
+    let path=(1./(max(0.,f.moon.y)+.045+.12*day))*(1.+2.4*(1.-day)*(1.-day))*.268-.9;
+    let blue=vec3f(.057,.195,.509)*exp(-vec3f(.050,.128,.262)*max(0.,path));
+    return mix(night+blue*(.86+.14*f.moon.y)*day*(1.45-.45*day),
+        pow(f.zenith.rgb,vec3f(2.2)),f.zenith.w*.973);
+}
+// What a long column of air adds to a view in this direction. By day it has
+// the colour of the horizon behind it. At night the whole vault lights it.
 fn air_light(d:vec3f)->vec3f {
     let day=f.air.x;
     let level=normalize(vec3f(d.x,max(.032,.30*d.y+.028)*max(.05,length(d.xz)),d.z));
     let near=saturate(.5+.5*dot(level,f.moon.xyz));
     let source=saturate(f.moon.w*55.);
-    let warm=mix(vec3f(.10,.092,.105),vec3f(.55,.40,.26),day)*source*pow(near,10.);
-    // At night the column is lit by the whole vault, not only by what is
-    // behind it.
-    let vault=heavens(normalize(vec3f(d.x,.55,d.z)))*1.25;
-    return mix(vault,heavens(level),.42+.58*day)*mix(.72,.80,day)+warm*(.32+.68*day);
+    let n2=near*near;
+    let n4=n2*n2;
+    let warm=mix(vec3f(.10,.092,.105),vec3f(.55,.40,.26),day)*source*n4*n4*n2;
+    return mix(overhead()*2.35,heavens(level),.42+.58*day)*mix(.72,.80,day)+warm*(.32+.68*day);
 }
 
 // Sun or moon in the frame of a viewing direction: right, up and ahead.
@@ -153,14 +163,14 @@ fn key_colour()->vec3f {
     let sun=vec3f(1.25,1.12,.98)*exp(-vec3f(.045,.115,.235)*(path-.9));
     return (mix(vec3f(.185,.225,.34),sun,smoothstep(0.,.42,day)))*saturate(f.moon.w*55.);
 }
-fn mountain_light(d:vec3f,u:f32,y:f32)->vec3f {
+fn mountain_light(d:vec3f,u:f32,y:f32,air:vec3f)->vec3f {
     let day=f.air.x;
     let t=(y+.04)/.38;
     let a=panorama(u,0.,RELIEF_ROWS,t);
     let b=panorama(u,RELIEF_ROWS,RELIEF_ROWS,t);
     let first=panorama(u,2.*RELIEF_ROWS,SHELTER_ROWS,t);
     let last=panorama(u,2.*RELIEF_ROWS+SHELTER_ROWS,SHELTER_ROWS,t);
-    let ahead=normalize(d.xz);
+    let ahead=d.xz*inverseSqrt(max(1e-8,dot(d.xz,d.xz)));
     let s=sun_across(ahead);
     // Normal to the right, up and ahead. The bake stores the side it turns
     // towards the hotel.
@@ -204,7 +214,7 @@ fn mountain_light(d:vec3f,u:f32,y:f32)->vec3f {
     let bank=smoothstep(.34,.0,height-.55*(drift-.45))*smoothstep(3.2,8.,r);
     let mist=haze*bank*(.10+.028*r);
     let through=exp(-vec3f(.80,1.,1.32)*clear-mist);
-    return lit*through+lamps*mix(through,vec3f(1.),.3)+air_light(d)*(1.-through)*(1.+.22*bank);
+    return lit*through+lamps*mix(through,vec3f(1.),.3)+air*(1.-through)*(1.+.22*bank);
 }
 
 fn star_colour(t:f32)->vec3f {
@@ -283,8 +293,8 @@ fn moon_disc(d:vec3f,behind:vec3f,pixel:f32)->vec3f {
     let radius=f.moon.w*.80;
     let off=distance(axis,d);
     var col=behind;
-    if off<radius+pixel {
-        let zenith=select(vec3f(0.,1.,0.),vec3f(0.,0.,1.),axis.y>.97);
+    if radius>0. && off<radius+pixel {
+        let zenith=select(vec3f(0.,1.,0.),vec3f(0.,0.,1.),abs(axis.y)>.97);
         let right=normalize(cross(axis,zenith));
         let p=vec2f(dot(d,right),dot(d,cross(right,axis)))/radius;
         // The face tilts as it rises. The full disc has no limb darkening.
@@ -299,45 +309,45 @@ fn moon_disc(d:vec3f,behind:vec3f,pixel:f32)->vec3f {
 
 // Six directions of baked shade make the deck solid under any light. The
 // view through it comes from its own depth, so thin edges near the moon shine.
-fn cloud_light(d:vec3f,bearing:f32,behind:vec3f)->vec3f {
+fn cloud_light(d:vec3f,bearing:f32,behind:vec3f,air:vec3f)->vec3f {
     let day=f.air.x;
     let cover=f.clouds.x;
     let phase=f.eye_time.w*f.clouds.y;
     let t=sqrt(asin(clamp(d.y,0.,1.))*.636619772);
     let low=bearing+phase-.30;
-    let a=panorama(low,2116.,CLOUD_ROWS,t);
-    let toward=panorama(low,2116.+CLOUD_ROWS,CLOUD_ROWS,t).x;
-    let high=panorama(bearing+phase*.62-.27,2116.+CLOUD_ROWS,CLOUD_ROWS,t);
+    let body=panorama(low,2116.,CLOUD_ROWS,t);
+    let sides=panorama(low,2116.+CLOUD_ROWS,CLOUD_ROWS,t);
+    let high=panorama(bearing+phase*.62-.27,2116.,CLOUD_ROWS,t).zw;
     let s=sun_across(normalize(d.xz+vec2f(1e-5)));
     let mu=dot(d,f.moon.xyz);
     let key=key_colour();
-    let glow=heavens(normalize(vec3f(d.x,.10,d.z)));
-    let sky=heavens(vec3f(0.,1.,0.));
+    let sky=overhead();
     let forward=pow(saturate(mu),9.);
-    let bank=smoothstep(.0,.055,d.y);
+    let bank=smoothstep(.0,.045,d.y);
     let faint=smoothstep(0.,.10,cover);
 
-    let ice=(smoothstep(.36,.95,high.y)*.42+smoothstep(.45,.95,high.z)*.30)*bank*faint*(.45+.8*cover);
-    let silk=glow*.55+sky*.9+key*(.16+.75*forward+1.2*pow(saturate(mu),60.));
-    var col=mix(behind,silk,saturate(ice));
+    let ice=(smoothstep(.36,.95,high.x)*.42+smoothstep(.52,1.,high.y)*.22)*bank*faint*(.45+.8*cover);
+    let silk=air*.55+sky*.9+key*(.16+.75*forward+1.2*pow(saturate(mu),60.));
+    let col=mix(behind,silk,saturate(ice));
 
-    let mass=max(0.,a.x-(.660-.42*cover));
-    let depth=mass*mass*150./(mass*8.+1.);
-    let alpha=(1.-exp(-depth*1.55))*faint;
+    // The bake holds the cover at which this ray first meets a cloud.
+    let mass=max(0.,body.x-(.660-.42*cover));
+    let alpha=(1.-exp(-mass*(9.+260.*mass)))*faint;
     if alpha<=.002 {return col;}
-    let w=max(vec4f(s.x,-s.x,s.z,-s.z),vec4f(0.));
-    let flat=dot(w,vec4f(1.));
-    let shade=dot(w,vec4f(a.yzw,toward))/max(.05,flat);
-    let above=exp(-depth*1.05);
-    let direct=mix(shade*(.35+.65*above),above,saturate(s.y*s.y*1.3));
-    // Single scatter through the thin rim, over the bounced light inside.
-    let rim=exp(-depth*2.1);
-    let lining=pow(saturate(mu),16.)*2.6+pow(saturate(mu),120.)*7.;
-    let body=key*(direct*(.36+.55*forward)+rim*lining*(.25+.75*shade))
-        +sky*(1.45*above+.80)+glow*(.13+.20*above)
-        +pow(f.lamps.rgb,vec3f(2.2))*(1.-day)*f.foothills.z*.020*exp(-4.*d.y);
-    let air=exp(-.055*f.air.y/(d.y+.035));
-    return mix(col,mix(air_light(d),body,air),alpha*bank);
+    let flat=max(.05,length(s.xz));
+    let w=vec4f(s.x,-s.x,s.z,-s.z)/flat;
+    let toward=max(w,vec4f(0.))*max(w,vec4f(0.));
+    let away=max(-w,vec4f(0.))*max(-w,vec4f(0.));
+    let lit=mix(dot(toward,sides),body.y,saturate(s.y*s.y*1.2));
+    // Thin edges in front of the light glow. Thick ones keep it out.
+    let lining=(pow(saturate(mu),14.)*1.6+pow(saturate(mu),110.)*6.)*exp(-mass*24.);
+    // The last colour of the day still reaches the side turned to the west.
+    let west=heavens(normalize(vec3f(-f.moon.x,.12*flat,-f.moon.z)));
+    let light=key*(lit*(.85+.9*forward)+lining)
+        +sky*(.35+1.25*body.y)+air*.20
+        +west*dot(away,sides)*.55*(1.-day);
+    let clear=exp(-.050*f.air.y/(d.y+.035));
+    return mix(col,mix(air,light,clear),alpha*bank);
 }
 fn dome(d:vec3f)->vec3f {
     let bearing=atan2(d.x,select(-d.z,1.,abs(d.y)>=1.))*.159154943+.5;
@@ -349,13 +359,13 @@ fn dome(d:vec3f)->vec3f {
     let clear=mix(smoothstep(-pixel,pixel,d.y),open_sky(u,y,pixel/relief),ridges);
 
     let day=f.air.x;
+    let air=air_light(d);
     var col=vec3f(0.);
     if clear>0. {
-        let air=heavens(d);
         let source=saturate(f.moon.w*55.);
         let off=distance(f.moon.xyz,d);
         let corona=mix(vec3f(.80,.80,.86),vec3f(1.6,1.32,.98),day)*source;
-        var space=air+corona*(.050/(1.+off*off*260.)+.020/(1.+off*off*14.));
+        var space=heavens(d)+corona*(.050/(1.+off*off*260.)+.020/(1.+off*off*14.));
         if f.air.w>0. && d.y>.02 && day<.6 {
             let dark=(1.-day/.6)*(1.-smoothstep(.02,.24,dot(space,vec3f(.3,.5,.2))))*sqrt(f.air.w);
             space+=starfield(d,dark,pixel);
@@ -365,17 +375,17 @@ fn dome(d:vec3f)->vec3f {
             space=planet_light(d,f.orbs[i],space);
         }
         if f.air.z>0. && d.y>.02 && d.y<.96 {space+=polar_ribbons(d)*f.air.z;}
-        if f.clouds.x>0. && d.y>0. {space=cloud_light(d,bearing,space);}
+        if f.clouds.x>0. && d.y>0. {space=cloud_light(d,bearing,space,air);}
         // The lowest degree of sky shines through the most haze.
-        col=mix(space,air_light(d),saturate(.5*f.air.y*exp(-26.*max(0.,d.y))));
+        col=mix(space,air,saturate(.5*f.air.y*exp(-26.*max(0.,d.y))));
     }
     if clear<1. {
-        let land=mix(air_light(d)*.62,mountain_light(d,u,y),ridges);
+        let land=mix(air*.62,mountain_light(d,u,y,air),ridges);
         col=mix(land,col,clear);
     }
     if f.air.y>1. {
         let fog=(f.air.y-1.)*.21*exp(-3.2*max(0.,d.y));
-        col=mix(col,air_light(d),fog);
+        col=mix(col,air,fog);
     }
     return col*f.sky_tint.rgb;
 }

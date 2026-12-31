@@ -179,7 +179,7 @@ impl Head {
         // Every hairline wanders a little.
         let stray = 1.4 * (d.x * 310. + 2. * s.seed).sin() + 0.9 * (d.x * 730. + d.y * 280.).sin();
         let over = el - hairline(az, s.recede, s.sideburn) - stray;
-        smooth(-1.5, 3.5, over)
+        smooth(-2.5, 6., over)
     }
 
     /// Distance to the nearest skin or cloth, its outward side, and whether
@@ -254,10 +254,12 @@ fn faces(head: &Head, line: &[Vec3], roll: f32) -> Vec<Vec3> {
     (0..=last)
         .map(|k| {
             let t = (line[(k + 1).min(last)] - line[k.saturating_sub(1)]).normalize_or(Vec3::NEG_Y);
-            let out = head.near(line[k]).map_or_else(
-                || ((line[k] - head.centre) * vec3(1., 0.25, 1.)).normalize_or(Vec3::Z),
-                |(_, n)| n,
-            );
+            // Neighbours that share a smooth normal share one highlight.
+            let hull = ((line[k] - head.centre) * vec3(1., 0.25, 1.)).normalize_or(Vec3::Z);
+            let out = head.near(line[k]).map_or(hull, |(_, n)| {
+                let round = (line[k] - head.centre).normalize_or(n);
+                (n * 0.4 + round * 0.6).normalize_or(n)
+            });
             let n = out.reject_from_normalized(t);
             Quat::from_axis_angle(t, roll) * n.try_normalize().unwrap_or(t.any_orthonormal_vector())
         })
@@ -276,7 +278,7 @@ impl Head {
         let (az, el) = bearing(d0);
         // Nothing lies over the skin where the flow begins, so plant it closer.
         let over = el - hairline(az, s.recede, s.sideburn);
-        if r.next() > 0.42 + 0.58 * s.source(d0, over) {
+        if r.next() > 0.36 + 0.64 * s.source(d0, over) {
             return None;
         }
         let place = s.place(az, el);
@@ -364,16 +366,17 @@ impl Head {
         }
         self.wave(&mut line, s.wave.0 * r.span(0.7, 1.2), s.wave.1, phase);
         let (lock, wide) = s.ribbon(place.width, stray);
-        // Fine short hair where the skin begins.
-        let edge = dens < 0.6;
-        let roll = r.span(-0.14, 0.14);
+        // Hair is finer and thinner where the skin begins, so the line of
+        // the roots never shows.
+        let edge = dens < 0.95;
+        let roll = r.span(-0.07, 0.07);
         Some(Strip {
             face: faces(self, &line, roll),
             free: free as f32 / line.len() as f32,
-            half: 0.5 * wide * r.span(0.75, 1.2) * if edge { 0.6 } else { 1. },
+            half: 0.5 * wide * r.span(0.75, 1.2) * (0.22 + 0.78 * dens * dens),
             lock: match lock {
                 Lock::Coil => lock,
-                _ if edge && stray < 0.5 => Lock::Wisp,
+                _ if edge && stray < 0.6 * (1.4 - dens) => Lock::Wisp,
                 _ if edge => Lock::Loose,
                 _ => lock,
             },
@@ -450,14 +453,17 @@ impl Head {
         let wild = vec3(r.span(-1., 1.), r.span(-1., 1.), r.span(-1., 1.)) * 0.38;
         let along = (n * 0.35 + d * 0.65 + s.comb(d, az, el, r) * 0.25 + wild).normalize_or(n);
         // Tufts begin at every depth, so no gap shows through to the skin.
-        let start = place.length * 0.45 * r.next();
+        // Cropped hair turns tighter.
+        let full = smooth(0.016, 0.038, place.length);
+        let start = place.length * 0.45 * full * r.next();
         let len = (place.length - start) * r.span(0.75, 1.08);
-        let line = self.curl(root + n * start, along, len, (0.0046, len / 0.016), r);
+        let turn = (0.0017 + 0.0029 * full, len / (0.0095 + 0.0065 * full));
+        let line = self.curl(root + n * (start - 0.001), along, len, turn, r);
         let roll = r.next() * PI;
         Some(Strip {
             face: faces(self, &line, roll),
             line,
-            half: 0.0044,
+            half: 0.0021 + 0.0023 * full,
             lock: if r.next() < 0.55 {
                 Lock::Coil
             } else {
@@ -624,7 +630,7 @@ impl Head {
             let (az, el) = bearing(d);
             let dens = self.density(s, root);
             // Loose ends on a bare neck read as scratches.
-            if dens < 0.15 || (s.gather.is_some() && el < -8.) {
+            if dens < 0.08 || (s.gather.is_some() && el < -8.) {
                 continue;
             }
             let edge = dens < 0.75;
@@ -664,6 +670,13 @@ impl Head {
                 }
                 line.push(p);
             }
+            let on_face = |p: &Vec3| {
+                let (az, el) = bearing(*p - self.centre);
+                az < 42. && el < 14.
+            };
+            if !edge && line.iter().any(on_face) {
+                continue;
+            }
             out.push(Strip {
                 face: faces(self, &line, 0.),
                 line,
@@ -695,7 +708,7 @@ pub fn grow(
     ensure!(!head.scalp.is_empty(), "No scalp on wardrobe {id}");
     let mut r = Rng(id * 100_003 + 7);
     let mut strips = vec![];
-    let halo = s.coiled && s.gather.is_none() && s.place(90., 45.).length > 0.02;
+    let halo = s.coiled && s.gather.is_none();
     for _ in 0..s.locks * 12 {
         if strips.len() == s.locks {
             break;
@@ -826,7 +839,7 @@ fn emit(head: &Head, s: &Strip, depth: &Depth, out: &mut Vec<SkinVertex>) {
         let n = s.face[k];
         let side = along.cross(n).normalize_or(along.any_orthonormal_vector());
         // A lock is gathered at its root and again where its tips meet.
-        let half = s.half * (0.62 + 0.38 * smooth(0., 0.25, u)) * (1. - 0.62 * smooth(0.45, 1., u));
+        let half = s.half * (0.30 + 0.70 * smooth(0., 0.22, u)) * (1. - 0.62 * smooth(0.45, 1., u));
         // Shade turns gradually along a lock.
         let near = &open[k.saturating_sub(2)..(k + 3).min(last + 1)];
         let open = near.iter().sum::<f32>() / near.len() as f32;

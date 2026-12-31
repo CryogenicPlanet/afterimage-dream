@@ -3,6 +3,7 @@
 
 @group(0) @binding(16) var sky_map:texture_2d<f32>;
 @group(0) @binding(19) var traced:texture_2d_array<f32>;
+@group(0) @binding(20) var mirrors:texture_2d<f32>;
 // A metre-space volume, built when the set changes. Trilinear filtering is
 // important for moving silhouettes. Clamp explicitly to avoid wrapping an
 // offstage light back into the room.
@@ -70,14 +71,6 @@ fn unshaded(to:vec3f)->f32 {
     let bare=smoothstep(-.34,.34,dot(flesh.bare,to));
     return min(1.,(seen+.04)/(bare+.04));
 }
-// Every head has the same UV layout: the midline is at .518 and the lips are
-// centred on .910.
-fn oil_film(uv:vec2f)->f32 {
-    let q=uv-vec2f(.910,.518);
-    let lips=1.-smoothstep(.6,1.,length(q/vec2f(.0165,.024)));
-    let middle=exp(-q.y*q.y*900.)*smoothstep(.70,.76,uv.x)*(1.-smoothstep(.94,.97,uv.x));
-    return .12+.38*middle+.9*lips;
-}
 fn pow5(x:f32)->f32 {
     let t=1.-x;
     let t2=t*t;
@@ -124,7 +117,7 @@ fn skin_gloss(n:vec3f,view:vec3f,to:vec3f,aa_var:f32)->f32 {
     let f=.028+.972*pow5(saturate(dot(view,h)));
     let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+aa_var,.16,1.));
     let oil=ggx_lobe(ndv,ndl,ndh,clamp(.05+aa_var,.05,1.));
-    return f*(1.12*broad+flesh.oil*.24*oil);
+    return f*(1.02*broad+flesh.oil*.40*oil);
 }
 // Microfiber grazing sheen (Estevez & Kulla Charlie-style falloff) for satin,
 // velvet and wool silhouettes.
@@ -327,9 +320,34 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let spec_power=mix(280.,6.,rough*rough);
     let glint=gallery_light(reflect_dir,rough);
     var environment=glint*(.56+b*.23)+.21*light_field;
+    if human && !cornea {
+        // Cloth and skin are too rough to mirror a window bar.
+        environment=.21*light_field;
+        if ray.share>0. {environment=.45*received(ray.light,reflect_dir);}
+    }
     if !person && metal>.21 && rough<.57 {environment+=dome(reflect_dir)*(.82+garden*1.5);}
+    // What is polished mirrors the room itself.
+    var polish=0.;
+    var mirror=vec3f(0.);
+    if !person && f.mood.z>0. && rough<.5 {
+        polish=1.-smoothstep(.36,.5,rough);
+        // The rays of nine neighbours cover the lean of one evenly.
+        let z=1./v.clip.w;
+        let share=smoothstep(.03,.14,rough);
+        let last=vec2i(textureDimensions(mirrors))-1;
+        var seen=vec4f(0.);
+        for(var i=0;i<9;i++) {
+            let o=vec2i(i%3,i/3)-1;
+            let one=textureLoad(mirrors,clamp(vec2i(v.clip.xy)+o,vec2i(0),last),0);
+            let weight=select(share,1.,all(o==vec2i(0)))*step(abs(one.a-z),.01*z+.02);
+            seen+=vec4f(one.rgb,1.)*weight;
+        }
+        if seen.a<=0. {polish=0.;}
+        mirror=seen.rgb/max(seen.a,.001)*polish;
+        environment*=1.-polish;
+    }
     var rgb=base*irradiance*(1.-.65*metal);
-    if designed {environment*=cavity;}
+    if designed {environment*=cavity; mirror*=cavity;}
     if designed && v.params.z<=0. {
         // A broad window and a narrower warm return, fixed in the room so
         // glints travel over the piece as the player walks around it.
@@ -350,7 +368,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         let diffuse=base*(.048+.18*a+.10*b)*(1.-.6*metal);
         let strip=glancing*window*(.21+.81*(1.-rough))
             +edge*vec3f(.06,.10,.19)*(.28+.62*b);
-        rgb+=wrap_light*select(diffuse+strip,.68*diffuse,worked);
+        rgb+=wrap_light*select(diffuse+strip*(1.-polish),.68*diffuse,worked);
     }
     let coat=(1.-rough)*(1.-rough);
     let ultra=ultra_tier();
@@ -399,6 +417,9 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
         rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;
     }
+    if polish>0. {
+        rgb+=mirror*(fresnel+(max(vec3f(1.-rough),fresnel)-fresnel)*pow5(facing));
+    }
     // People, vehicles, glass, water and the other individual finishes.
     if style>=7u && (style<30u || (!CORE_ONLY && !person && style>=115u)) {
         if !CORE_ONLY && !person {
@@ -413,7 +434,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let trim=1.-smoothstep(.091,.19,pane);
                 let window=trim*trim*exp(-abs(r.y-.16-.033*r.x)*14.);
                 let night=mix(vec3f(.02,.025,.048),vec3f(.129,.224,.36),smoothstep(-.1,.71,r.y));
-                let silver=night+vec3f(.35,.61,.95)*(high+.17*cloud)+vec3f(1.,.52,.214)*window;
+                let silver=mix(night+vec3f(.35,.61,.95)*(high+.17*cloud)+vec3f(1.,.52,.214)*window,1.3*mirror,polish);
                 let field=(.35+.65*day)*(silver+.37*glint+.48*lamp.rgb*lamp_sheen);
                 let diffraction=spectral_order(.5+7.8*(r.y-.146-.033*r.x));
                 let gleam=window*window*diffraction*(.27+.73*day);

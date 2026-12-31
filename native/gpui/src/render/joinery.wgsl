@@ -103,6 +103,18 @@ fn interior(v:Varying,style:u32,paint:vec3f,face:vec3f,dp:vec3f,dq:vec3f,room:ve
         c.pigment=paint*(.84+.30*trowel.b*trowel.g+.18*(age.g-.5))*(1.-.42*crack);
         c.pigment*=mix(vec3f(1.),vec3f(.79,.67,.50),.6*smoothstep(.030,.0,stain)*smoothstep(.5,.7,trowel.g));
         c.pigment*=1.-.5*nook;
+        if abs(face.y)<.5 {
+            // On a wall, soot runs down from the pipes and the limewash
+            // flakes to the green coat below it.
+            let run=textureSampleGrad(wall,tiles,room.yx*vec2f(.21,1.3),ru.yx*vec2f(.21,1.3),rv.yx*vec2f(.21,1.3)).a;
+            c.pigment*=mix(vec3f(1.),vec3f(.50,.43,.35),.75*smoothstep(.52,.82,run)*smoothstep(1.4,5.2,height));
+            // It starts in one damp corner. The kitchen is repainted each spring.
+            let damp=textureSampleGrad(wall,tiles,room*.071+.4,ru*.071,rv*.071).g;
+            let flake=.30*trowel.g+.25*age.b+.85*damp-select(1.06,.95,v.p.z>9.);
+            let lost=smoothstep(0.,.012+pixel,flake);
+            c.pigment=mix(c.pigment,vec3f(.105,.135,.105)*(.7+.6*trowel.b),.85*lost);
+            c.pigment*=1.-.45*smoothstep(.016,.0,abs(flake))*(1.-smoothstep(.004,.02,pixel));
+        }
         c.rough=.74+.16*trowel.b;
         let lay=textureSampleGrad(stone_n,tiles,room*.61,ru*.61,rv*.61).rgb;
         c.n=perturb(face,dp,dq,ru,rv,lay,.075);
@@ -211,5 +223,55 @@ fn pile(v:Varying,dye:vec3f,face:vec3f,aisle:bool,pixel:f32)->Coat {
     c.n=normalize(mix(c.n,strand,gilt*.7));
     c.rough=mix(c.rough,.42,gilt);
     c.metal=.66*gilt;
+    return c;
+}
+
+// Furniture that has been used for years. pigment has the grain or weave of
+// its own finish already. This adds what hands, polish and dust did to it.
+fn handled(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,pixel:f32)->Coat {
+    var c=Coat(pigment,face,v.params.x,v.params.y);
+    let fade=1.-smoothstep(.004,.02,pixel);
+    if fade<=0. && id!=11u {return c;}
+    let q=v.local;
+    let at=vec2f(q.x+.61*q.z,q.y+.43*q.z);
+    let du=dpdx(at);let dv=dpdy(at);
+    let wear=textureSampleGrad(wall,tiles,at*1.9,du*1.9,dv*1.9);
+    let grime=(wear.g-.5)*fade;
+    if id==2u {
+        // Velvet keeps the last stroke of a hand, pale one way, dark the other.
+        let view=normalize(f.eye_time.xyz-v.p);
+        let nap=smoothstep(.34,.66,wear.g)*2.-1.;
+        let edge=1.-saturate(dot(view,face));
+        c.pigment*=1.+fade*nap*(.09+.24*edge)+.22*edge*edge;
+        c.rough=clamp(c.rough+.10*nap*fade,.2,1.);
+        return c;
+    }
+    let mark=textureSampleGrad(wall_n,tiles,at*2.9,du*2.9,dv*2.9).rgb;
+    if id==11u {
+        // Cut and polished, so it shows the same veins as the floors.
+        c.pigment=veined(pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)),textureSampleGrad(stone,tiles,at*.62,du*.62,dv*.62));
+        c.rough=clamp(c.rough*(1.+.8*grime),.1,.6);
+        c.n=perturb(face,dp,dq,du,dv,mark,.08*fade);
+        return c;
+    }
+    if id==21u {
+        // Creased where it bends and rubbed pale along the creases.
+        let crease=textureSampleGrad(stone,tiles,at*2.3,du*2.3,dv*2.3).g*fade;
+        c.pigment*=(1.+.7*grime)*(1.-.45*crease);
+        c.rough=clamp(c.rough*(1.+.6*grime)+.16*crease,.12,.95);
+        c.n=perturb(face,dp,dq,du,dv,mark,.20*fade);
+        return c;
+    }
+    let print=smoothstep(.55,.78,wear.b)*fade;
+    c.rough=clamp(c.rough*(1.+.9*grime)+.10*print,.08,.95);
+    c.n=perturb(face,dp,dq,du,dv,mark,select(.10,.20,id==6u)*fade);
+    if id==6u {
+        let tarnish=smoothstep(.10,.32,grime+.35*(wear.a-.5));
+        c.pigment*=mix(vec3f(1.04,1.02,1.),vec3f(.58,.50,.40),tarnish);
+        c.metal*=1.-.30*tarnish;
+        c.rough=min(c.rough+.14*tarnish,.95);
+    }else {
+        c.pigment*=1.+.42*grime;
+    }
     return c;
 }

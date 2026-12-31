@@ -11,14 +11,17 @@ mod fixtures;
 mod flora;
 mod furniture;
 mod garden;
+mod household;
 pub mod ironwork;
 mod joinery;
+mod keepsakes;
 pub mod line;
 mod model;
 pub mod mount;
 pub mod piano;
 mod pottery;
 mod studio_props;
+mod tabletop;
 mod textiles;
 mod travel;
 mod vault;
@@ -88,6 +91,9 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
     }
     let mut m = Model::default();
     m.distant = detail == Detail::Far;
+    if household::dress(&mut m, kind, seed) {
+        return Some(m.finish());
+    }
     let f = form(
         match kind {
             "stand" => "candelabra",
@@ -107,6 +113,8 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
         "car" => coach::vehicle(&mut m, seed, f),
         "tank" => crawler::tank(&mut m, seed, f),
         "planter" => pottery::planter(&mut m, seed, f),
+        "tulle" => keepsakes::veil(&mut m, seed),
+        "envelope" => keepsakes::envelope(&mut m, seed),
         "railing" => ironwork::railing(&mut m),
         "lantern" => ironwork::lantern(&mut m),
         "pergola" => ironwork::pergola(&mut m),
@@ -187,10 +195,14 @@ pub fn material_id(name: &str) -> u32 {
         "coach glass" => 42,
         "fresnel lens" => 43,
         "brocade" => 44,
+        "oil painting" => 45,
         "weathered" => 46,
         "earth" => 47,
         "blade" => 48,
         "wrought" => 49,
+        "claret" => 50,
+        "tulle" => 51,
+        "paper" => 52,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,

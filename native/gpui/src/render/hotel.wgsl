@@ -405,6 +405,14 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
             surface_uv=vec2f(dot(eye,across),dot(eye,along))*to_metres*(2.502/max(.25,height));
         }
     }
+    var satin=select(0.,-tint.a,designed);
+    if style==33u || style==61u {
+        // Chart the town in metres before any fold bends it.
+        let chart=town_chart(pos,normal,uv,finish,c0.xyz,c1.xyz,c2.xyz);
+        surface_uv=chart.uv;
+        paint.a=chart.span;
+        satin=chart.tall;
+    }
     if style==36u {
         // The broad swell moves the silhouette. Fine crests stay in the
         // lighting pass. Pin the shore and avoid drawing the reflected
@@ -425,7 +433,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         if f.scene.z>=.5 {projected=vec4f(0.,0.,2.,1.);}
     }
     let piece=fract(sin(dot(c3.xyz,vec3f(12.9898,78.233,37.719)))*43758.547);
-    let seal=select(select(0.,-tint.a,designed),piece,fitted);
+    let seal=select(satin,piece,fitted);
     return Varying(projected,p,normalize(n),surface_uv,paint,finish,local,select(seal,HELD,motion.w==HELD),intrinsic);
 }
 
@@ -451,11 +459,14 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
 @fragment fn clothStride(v:Stride)->@location(0) vec4f {
     let hair=cloth.params.w==22.;
     if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) {discard;}
-    let trip=(v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5);
-    // The normal folds onto an octahedron, y up, for the rays to start from.
-    let n=v.n/(abs(v.n.x)+abs(v.n.y)+abs(v.n.z));
+    let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
+    return vec4f(trip,folded(v.n));
+}
+// A normal on an octahedron, y up, for the rays to start from.
+fn folded(normal:vec3f)->vec2f {
+    let n=normal/max(1e-8,abs(normal.x)+abs(normal.y)+abs(normal.z));
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
-    return vec4f(trip,select((1.-abs(n.zx))*side,n.xz,n.y>=0.));
+    return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*42u);
@@ -833,7 +844,7 @@ fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f
         if road.x>=0. {return vec4f(road,1.);}
     }
     var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
-    if f.boulevard[0].w>0. && (style==33u || style==35u || style==37u || style==38u || style==61u) {
+    if f.boulevard[0].w>0. && (style==35u || style==37u || style==38u) {
         light+=boulevard_glint(v,n,base);
     }
     return vec4f(light,1.);
@@ -850,6 +861,27 @@ fn floor_pack(v:Varying,c:vec4f)->vec4f {
 }
 @fragment fn openHorizonPixel(v:Varying)->@location(0) vec4f {
     return floor_pack(v,horizonSurface(v,false));
+}
+// The town has a program for each kind of surface. Only the pierced pieces,
+// and a pass with a clipping plane, may discard.
+@fragment fn frontPixel(v:Varying)->@location(0) vec4f {return town_pack(v,house_front(v));}
+@fragment fn frontClipped(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    return town_pack(v,house_front(v));
+}
+@fragment fn trimPixel(v:Varying)->@location(0) vec4f {return town_pack(v,house_trim(v));}
+@fragment fn trimClipped(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    return town_pack(v,house_trim(v));
+}
+@fragment fn piercedPixel(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    return town_pack(v,pierced_work(v));
+}
+fn town_pack(v:Varying,town:Town)->vec4f {
+    var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
+    if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
+    return floor_pack(v,vec4f(evening_air(v,lit),1.));
 }
 fn horizonSurface(v:Varying,streets:bool)->vec4f {
     let style=u32(round(v.params.w));
@@ -881,6 +913,13 @@ fn clipped(p:vec3f)->bool {
 }
 @fragment fn roomDepth(v:Varying){
     if clipped(v.p) {discard;}
+}
+// For the rays: where a surface faces, and how rough it is behind a 9 that
+// tells it from the stride of a person. The floor has a mirror of its own.
+@fragment fn roomGloss(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    let floor=abs(v.p.y)<.016 && abs(v.n.y)>.99;
+    return vec4f(9.+select(clamp(v.params.x,.05,1.),1.,floor),0.,folded(normalize(v.n)));
 }
 @fragment fn coveredPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
@@ -974,7 +1013,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 return vec4f(radiance(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19)),false,false),1.);
             }
         }
-        if !covered && (style==33u || (style>=35u && style<=39u) || style==60u || style==61u || (style>=83u && style<=85u) || style==95u) {
+        if !covered && ((style>=35u && style<=39u) || style==60u || (style>=83u && style<=85u) || style==95u) {
             return horizonColour(v,style,n,base,max(length(dp),length(dq)),metric);
         }
         if !covered && style==31u {
@@ -1192,16 +1231,24 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             n=living.normal;
             surface.params.x=living.rough;
             surface.params.y=living.metal;
+            surface.params.z=living.emit;
             sheen=living.through;
             surface.tint.a*=living.cover;
         }else if !optical {
-            base=surface_tint(id,v.local,v.uv,base);
+            if id==45u {base=painting(v.uv,pixel);}
+            else {base=surface_tint(id,v.local,v.uv,base);}
             if (id==7u || id==8u) && n.y>.6 {
                 let wool=pile(v,base,n,id==8u,pixel);
                 base=wool.pigment;
                 n=wool.n;
                 surface.params.x=wool.rough;
                 surface.params.y=wool.metal;
+            }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
+                let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),pixel);
+                base=used.pigment;
+                n=used.n;
+                surface.params.x=used.rough;
+                surface.params.y=used.metal;
             }
         }
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
@@ -1370,7 +1417,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     let lamps=max(pow(saturate(dot(out,normalize(vec3f(-.30,1.,.22)))),90.),
         .7*pow(saturate(dot(out,normalize(vec3f(.62,.30,-.72)))),120.));
     let p=vec4f(at+n*.002,1.);
-    let clip=f.vp*p;
+    let clip=steady(f.vp*p);
     if lamps<.02 || dot(f.clip,p)<.003 || clip.w<.23 {return none;}
     // Two millimetres across. Below a pixel it dims instead of shrinking.
     let size=f.screen.z*f.screen.y*.5/clip.w*.0022;

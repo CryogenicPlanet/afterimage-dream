@@ -162,7 +162,7 @@ enum Finish {
 /// no order, so the first few cover it evenly. `lock` in people.wgsl widens
 /// those that remain by the same rule.
 fn thin(hair: &Range<u32>, distance: f32) -> Range<u32> {
-    let share = (2.2 / distance).clamp(0.22, 1.);
+    let share = (1.8 / distance).powf(1.25).clamp(0.12, 1.);
     let triangles = hair.len() as f32 / 3. * share;
     hair.start..hair.start + 3 * triangles as u32
 }
@@ -175,7 +175,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=144 | 146..=149 | 198..=199
+            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=152 | 198..=199
         )
 }
 
@@ -219,7 +219,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 146..=149) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -1024,7 +1024,9 @@ impl Instances {
                 continue;
             }
             m.bind(r);
-            r.draw_indexed(0..m.n, 0, range.clone());
+            // Petals and leaves are finer than a texel of these maps.
+            let indices = m.stand_ins.levels.first().cloned().unwrap_or(0..m.n);
+            r.draw_indexed(indices, 0, range.clone());
         }
     }
 }
@@ -1537,7 +1539,7 @@ struct LightingResources {
     album: gpu::TextureView,
     fields: [gpu::TextureView; 2],
     sky: gpu::TextureView,
-    untraced: gpu::TextureView,
+    untraced: [gpu::TextureView; 2],
 }
 impl LightingResources {
     fn groups(
@@ -1549,7 +1551,7 @@ impl LightingResources {
         (shadow, ripples, traced): (
             &gpu::TextureView,
             &gpu::TextureView,
-            Option<&gpu::TextureView>,
+            Option<&[gpu::TextureView; 2]>,
         ),
         ultra: bool,
     ) -> [gpu::BindGroup; VIEWS] {
@@ -1561,7 +1563,7 @@ impl LightingResources {
         std::array::from_fn(|view| {
             let frame = &frame[view];
             // Rays start from what the stage camera sees, so only it can use them.
-            let traced = traced.filter(|_| view == STAGE).unwrap_or(&self.untraced);
+            let [light, mirror] = traced.filter(|_| view == STAGE).unwrap_or(&self.untraced);
             group(
                 d,
                 layout,
@@ -1585,7 +1587,8 @@ impl LightingResources {
                     TV(&self.sky),
                     self.river_columns.as_entire_binding(),
                     self.frost.as_entire_binding(),
-                    TV(traced),
+                    TV(light),
+                    TV(mirror),
                 ],
             )
         })
@@ -2298,6 +2301,9 @@ impl Renderer {
         let horizon = &mut self.horizon;
         let pending = horizon.resolve(d, q, table, landscape);
         let relight = changed || self.lamps_revision != v.venue.lamps_revision;
+        if relight && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         let missing = light_shell.filter(|&i| self.lights[i].is_none());
         let mut room = || {
             self.room_cache
@@ -2335,7 +2341,11 @@ impl Renderer {
         };
         let tier = usize::from(self.reflections.max(self.shadows).min(3));
         let drops = fluid::DROPS[tier];
-        if self.water.as_ref().is_none_or(|w| !w.fits(l, drops)) {
+        let rebuilt = self
+            .water
+            .as_ref()
+            .is_none_or(|w| !w.fits(v.scene_id, l, drops));
+        if rebuilt {
             let actor = l.model();
             let a = &self.wardrobe.actors()[actor];
             let (mut vertices, mut indices) = a.mesh(&self.costumes)?;
@@ -2350,8 +2360,18 @@ impl Renderer {
             ));
         }
         let water = self.water.as_mut().unwrap();
-        water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
+        let reset = water.advance(
+            &self.device,
+            &self.queue,
+            &self.wardrobe,
+            v.scene_id,
+            l,
+            self.live,
+        );
         water.focus(&self.device, &self.queue, l, *fraction);
+        if (rebuilt || reset) && let Some(probe) = &mut self.probe {
+            probe.refresh();
+        }
         if self.probe.is_none() {
             self.probe = Some(probe::Probe::new(
                 &self.device,
@@ -2482,6 +2502,13 @@ impl Renderer {
         let elapsed = (v.flux.state[2] - t.read_at).clamp(0., 0.25);
         t.read_at = v.flux.state[2];
         let reading = step.fresh.max(1. - (-2.6 * elapsed).exp());
+        // Nobody focuses on one thing while running.
+        let pace = step.travelled / elapsed.max(1e-3);
+        let focus = if self.reflections >= 2 && v.lens_focus <= 0. {
+            1. - ((pace - 2.4) / 1.4).clamp(0., 1.)
+        } else {
+            0.
+        };
         let mut spots = [practicals::Spot::zeroed(); practicals::SPOTS];
         if let Some(tool) =
             practicals::Spot::from_hand(&v, Mat4::from_rotation_translation(grip, eye))
@@ -2491,7 +2518,7 @@ impl Renderer {
         let flags = Frame {
             before: step.before,
             jitter: Vec4::new(0., 0., step.fresh, step.index as f32),
-            mood: Vec4::new(unreal, reading, 0., 0.),
+            mood: Vec4::new(unreal, reading, 0., focus),
             practicals: Default::default(),
             spots,
             contact: Vec4::ZERO,
@@ -2832,11 +2859,24 @@ impl Renderer {
             label: Some("Hotel"),
         });
         // Rays run straight, and one frame of them is too coarse to print.
-        let straight = v.bend.bend[2] == 0. && mezzanine == 0. && v.lens_focus <= 0.;
+        let rays_enabled = self.reflections >= 2 && v.bend.bend[2] == 0. && mezzanine == 0.;
+        if !rays_enabled
+            && let Some(scene) = &mut self.rays
+            && scene.drop_canvas()
+        {
+            self.common = self.lighting.groups(
+                d,
+                &self.pipelines.common,
+                &self.frame,
+                &self.skin,
+                (&self.light_depth, &self.lighting.basin, None),
+                flags.impulse_color.w > 0.5,
+            );
+        }
         let mut rays = self
             .rays
             .as_mut()
-            .filter(|_| straight && self.reflections >= 2);
+            .filter(|_| rays_enabled && v.lens_focus <= 0.);
         if let Some(scene) = &mut rays {
             let limbs = |id: usize| {
                 let bones = &palette[id];
@@ -3014,7 +3054,7 @@ impl Renderer {
                 }
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &probe.valley[*face], &[]);
-                self.horizon.draw(&mut r, &frustum);
+                self.horizon.draw(&mut r, &frustum, p);
                 r.set_bind_group(0, &probe.common[*face], &[]);
                 r.set_pipeline(&p.skin[lit]);
                 for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
@@ -3119,8 +3159,13 @@ impl Renderer {
                         r.set_bind_group(1, materials, &[]);
                         let range = match finish {
                             Finish::Frayed => {
-                                let far = view.eye_time.truncate().distance(centers[id]);
-                                thin(range, far / view.screen[2])
+                                let far = view.eye_time.truncate().distance(centers[id])
+                                    / view.screen[2];
+                                // Past this a frayed edge is finer than a pixel.
+                                if soft && far > 4.5 {
+                                    continue;
+                                }
+                                thin(range, far)
                             }
                             _ => range.clone(),
                         };
@@ -3200,6 +3245,13 @@ impl Renderer {
                     ..Default::default()
                 });
                 r.set_bind_group(0, &self.common[pass], &[]);
+                if view.mood.z > 0. {
+                    r.set_bind_group(1, glass, &[]);
+                    r.set_pipeline(&self.pipelines.gloss);
+                    for batch in [&self.room, &self.foreground] {
+                        batch.depth_prepass(&mut r, &self.meshes, &frustum);
+                    }
+                }
                 draw_cast(&mut r, &self.pipelines.skin_stride, false);
                 drop(r);
                 if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {
@@ -3265,7 +3317,7 @@ impl Renderer {
                 r.set_pipeline(horizon_pipeline);
                 r.set_bind_group(0, &self.valley[pass], &[]);
                 r.set_bind_group(1, glass, &[]);
-                self.horizon.draw(&mut r, &frustum);
+                self.horizon.draw(&mut r, &frustum, &self.pipelines);
                 r.set_pipeline(&self.pipelines.sky);
                 r.set_bind_group(0, &self.common[pass], &[]);
                 r.draw(0..3, 0..1);
@@ -3308,7 +3360,7 @@ impl Renderer {
             }
             r.set_pipeline(horizon_pipeline);
             r.set_bind_group(0, &self.valley[pass], &[]);
-            self.horizon.draw(&mut r, &frustum);
+            self.horizon.draw(&mut r, &frustum, &self.pipelines);
             r.set_bind_group(0, &self.common[pass], &[]);
             draw_cast(&mut r, &self.pipelines.skin[lit], false);
             if pass >= STAGE {

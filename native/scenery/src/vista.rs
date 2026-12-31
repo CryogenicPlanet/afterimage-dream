@@ -36,11 +36,15 @@ use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 pub use understory::{broadleaf, far_sedge, outcrop, sedge};
 
-pub const FINISH: &str = include_str!("vista.wgsl");
+pub const FINISH: &str = concat!(
+    include_str!("vista.wgsl"),
+    include_str!("vista/township.wgsl")
+);
 pub const RANGE: f32 = 138.;
 const RAIL_HEAD: f32 = 0.275;
 const TRACK_HALF: f32 = crate::line::HALF_GAUGE + 0.11;
 const HALF: usize = 106;
+const PAVED: f32 = 6.6;
 const N: usize = 2 * HALF + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -691,6 +695,19 @@ impl Grid {
             }
         }
         (lo, hi)
+    }
+    /// Set a lot in the same stone as the quay. Its distance from the water
+    /// stays past the 6.4 m that reads as an open promenade.
+    fn pave(&mut self, lot: &settlement::Lot) {
+        let [l, r, t, b] = self.rectangle(lot.center, lot.half + 2.4);
+        for j in t..=b {
+            for v in &mut self.part.vertices[j * N + l..=j * N + r] {
+                v.uv[0] = v.uv[0].min(PAVED);
+            }
+        }
+    }
+    fn paved(&self, p: Vec2) -> bool {
+        self.part.vertices[index(p.y) * N + index(p.x)].uv[0] <= PAVED
     }
     fn light(&mut self, p: Vec2, r: f32, energy: f32) {
         self.lighting.push((p, r, energy));

@@ -7,410 +7,6 @@ fn evening(base:vec3f,n:vec3f)->vec3f{
     return base*(vec3f(.084,.11,.26)+vec3f(.21,.39,.58)*max(0.,dot(n,moon))
       +vec3f(.21,.075,.04)*warm)+vec3f(.0015,.002,.005);
 }
-// The frontage is laid out in 1.78 m bays on a 2.84 m storey. Use the
-// same cut at both ends of the reveal, including at a folded street corner.
-fn bay_cut(p:vec2f,width:f32,arched:bool,shop:bool)->f32 {
-    if shop {return max(abs(p.x)-.669,abs(p.y+.031)-.917);}
-    let head=length(vec2f(p.x,max(0.,p.y-.42)))-width;
-    let lintel=max(abs(p.x)-width,p.y-.807);
-    return max(select(lintel,head,arched),-p.y-.798);
-}
-
-// Preserve the original room IDs across edits, reflections and level of detail.
-fn bay_id(v:Varying,cell:vec2f,side:bool)->vec2f {
-    let face=select(v.local.z,v.local.x,side);
-    return cell+v.params.z*vec2f(198.,46.)+select(3.2,88.4,side)+sign(face)*31.;
-}
-
-// Box-filter a narrow line, including when it occupies less than one pixel.
-fn facade_line(d:f32,r:f32,aa:f32)->f32 {
-    return saturate(min(2.*r,r+aa-abs(d))/(2.*aa));
-}
-// One opaque pane per bay. Intersect the view ray with a shallow room so
-// the reveals, fittings and hanging lamps separate as the camera walks by.
-fn office(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
-    let dims=v.params.xy;
-    let local=abs(v.local);
-    let side=local.x>local.z;
-    let door=v.params.w>60. && dims.x<1.5;
-    let modern=v.params.w>60. && !door;
-    if local.y>max(local.x,local.z) || (door && side) {return evening(base,n);}
-    let bay=v.uv*dims;
-    let cell=floor(bay);
-    let face_q=fract(bay)-.5;
-    let shop=!modern && !door && !side && cell.y<.5 && dims.x>2.;
-    let lobby=modern && dims.y<1.5;
-    let id=bay_id(v,cell,side);
-    let unit=grain(id);
-    let shade=grain(id+7.72);
-    let suite=grain(vec2f(floor(id.x*.43),id.y));
-    let aa=clamp(pixel*.29,.0007,.093);
-    let detail=1.-smoothstep(.043,.11,pixel);
-    let view=normalize(v.p-f.eye_time.xyz);
-    let cosine=saturate(abs(dot(view,n)));
-    // The window head follows the local street normal through the fold.
-    let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
-    let across=cross(up,n);
-    let tangent=across*inverseSqrt(max(.00001,dot(across,across)));
-    let size=select(select(vec2f(1.78,2.84),vec2f(1.37,3.15),modern),vec2f(1.08,2.28),door);
-    let slope=vec2f(dot(view,tangent),dot(view,cross(n,tangent)))/(max(.075,cosine)*size);
-    let house=!modern && !door;
-    let arched=v.params.z>.36;
-    let inset=select(0.,select(.111,.032,shop),house);
-    let q=face_q+slope*inset;
-    let edge_cut=bay_cut(q*size,.355+.074*v.params.z,arched,shop);
-    let penumbra=clamp(pixel*.64,.001,.18);
-    let jamb=evening(mix(base,vec3f(.59,.412,.26),.36),n)
-        *(.25+.43*smoothstep(0.,.16,edge_cut));
-    if house && edge_cut>penumbra {return jamb;}
-    let depth=select(1.56+.78*shade,2.85,modern);
-    let edge=(.5-sign(slope)*q)/max(abs(slope),vec2f(.0001));
-    let t=min(depth,min(edge.x,edge.y));
-    let hit=q+t*slope;
-    let sidewall=edge.x<min(edge.y,depth);
-    let horizontal=edge.y<min(edge.x,depth);
-    let wall=vec2f(select(hit.x,t/depth-.5,sidewall),hit.y);
-    let source=vec2f((shade-.5)*.33,.069+.099*unit);
-
-    let lights=pow(f.lamps.rgb,vec3f(2.2));
-    let amber=mix(lights*vec3f(1.,.78,.73),vec3f(1.,.74,.5),.05+.52*shade);
-    let fluorescent=mix(vec3f(1.,.52,.23),vec3f(.39,.75,1.),suite);
-    let tint=select(select(amber,vec3f(.25,.59,.89),unit>.927 && !shop),fluorescent,modern);
-    let occupied=select(unit>.52,suite>.46 && unit>.15,modern);
-    let life=grain(id+vec2f(67.4,5.3));
-    // A few bright rooms surrounded by dimmer neighbours. Keep their
-    // luminosity at street scale, even when curtains and bulbs fade out.
-    let hot=smoothstep(.83,.99,life);
-    let intensity=select(.54+1.29*life+1.12*hot,.67+.87*life+.72*hot,shop || modern || door);
-    let lights_on=occupied || shop || lobby || door;
-    let level=select(.038+.048*life,intensity,lights_on)*(1.-.925*f.air.x);
-    let pool=max(0.,1.-1.54*length(wall-source));
-    let wainscot=smoothstep(-.18-aa,-.16+aa,wall.y);
-    var room=tint*(.227+.65*pool)*(.32+.68*wainscot)*select(1.,.69,sidewall);
-    if horizontal {
-        room=tint*select(.107,.419,hit.y>0.)*(.74+.26*t/depth);
-    }
-
-    if detail>0. {
-        // A second plane inside the glass. Stop it where a side wall,
-        // floor or ceiling is nearer than the display.
-        let distance_in=select(.51+.21*unit,1.04,modern);
-        let lamp=q+distance_in*slope-source;
-        let visible=smoothstep(distance_in-.05,distance_in+.02,t)*detail
-            *select(1.,.08,house && !shop && life<.33);
-        let canopy=select(max(abs(lamp.x)+lamp.y*.69-.081,abs(lamp.y)-.036),
-            max(abs(lamp.x)-.26,abs(lamp.y)-.013),modern);
-        let shade_mask=1.-smoothstep(-aa,aa,canopy);
-        let cable=facade_line(lamp.x,.0023,aa)*step(.03,lamp.y);
-        let halo=exp(-31.*dot(lamp,lamp));
-        let filament=lamp+vec2f(0.,.031);
-        let focus=1./(1.+1250.*aa*aa);
-        let bulb=focus*exp(-890.*focus*dot(filament,filament));
-        room*=1.-.78*cable*visible;
-        let hem=facade_line(lamp.y+.028,.003,aa);
-        let glow=.31*halo+(.93-.58*hem)*shade_mask+(4.4+3.2*life)*bulb;
-        room+=tint*visible*select(-.09*shade_mask,glow,lights_on);
-
-        if shop || lobby {
-            // A counter and a changing display of books or bottles. Their
-            // widths and heights are fixed in the bay, including in mirrors.
-            let shelf=q+slope*.238;
-            let x=(shelf.x+.5)*13.;
-            let item=grain(id+vec2f(1.77,3.29)*floor(x)+17.);
-            let y=shelf.y+.171;
-            let height=.057+.088*item;
-            let bottle=v.params.z>.49;
-            let width=select(.034,.028-.018*smoothstep(.52,.74,y/height),bottle);
-            let u=(fract(x)-.5)/13.;
-            let profile=max(abs(u)-width,abs(y-.5*height)-.5*height);
-            let object=(1.-smoothstep(-aa,aa,profile))*step(.11,item);
-            let label=facade_line(y-(.34+.15*item)*height,.007+.009*item,aa);
-            let foil=facade_line(y-.78*height,.0026,aa)+facade_line(y-.115*height,.0026,aa);
-            let leather=mix(vec3f(.014,.065,.058),vec3f(.21,.05,.02),item);
-            let gloss=facade_line(u+.018,.003,aa);
-            let paint=leather*(.86-.42*clamp(u/width,-1.,1.))+tint*(.077*gloss+.21*foil+.16*label);
-            let cover=smoothstep(.21,.26,t)*detail;
-            room=mix(room,paint,cover*object);
-            let counter=1.-smoothstep(-aa,aa,y);
-            let lip=facade_line(y+.009,.007,aa)+.49*facade_line(y+.026,.003,aa);
-            room=mix(room,tint*(.073+.26*lip),counter*cover);
-        } else if !door {
-            // A raised blind, parted drapes or a clear view of the room.
-            // The hems sit behind the mullions.
-            let panel=q+slope*.081;
-            let gap=.035+.143*life+.037*cos(9.*panel.y);
-            let curtain=smoothstep(gap-aa,gap+.013+aa,abs(panel.x+.067*(shade-.5)));
-            let drop=select(.28-.39*life,.51-.51*shade,modern);
-            let blind=smoothstep(drop-aa,drop+aa,panel.y);
-            let fine=1.-smoothstep(.014,.045,pixel);
-            let pleat=cos(126.*panel.x+sin(panel.y*6.3+life*16.))*fine;
-            let slat=cos(panel.y*153.)*fine;
-            let screen=modern || shade<.26;
-            let fabric=select(.237+.126*pleat,.279+.112*slat,screen);
-            let veil=select(select(0.,curtain,shade<.84),blind,screen);
-            let opacity=veil*detail*smoothstep(.075,.093,t);
-            room=mix(room,tint*fabric*(1.2-.84*abs(panel.y)),opacity*.84);
-
-            // A plant on the inside sill, between the curtains and glass.
-            if house && life<.314 {
-                let sill=(q+slope*.036+vec2f(select(.117,-.117,shade>.5),.274))*size;
-                let pot=max(abs(sill.x)-.062-.15*sill.y,abs(sill.y-.069)-.069);
-                let stem=sill-vec2f(0.,.107);
-                let fan=vec2f(abs(stem.x+.41*(shade-.5)*stem.y),stem.y+.91*stem.x*(shade-.54));
-                let leaf=length(vec2f(fan.x,(fan.y-.123)*.339))-.043;
-                let bough=length(vec2f((fan.x+fan.y-.145)*.231,fan.x-.87*fan.y))-.034;
-                let plant=min(pot,min(leaf,bough));
-                let profile=1.-smoothstep(-penumbra,penumbra,plant);
-                let rim=facade_line(sill.y-.118,.012,penumbra);
-                room=mix(room,room*.094+tint*(.023+.13*rim),profile*detail);
-            }
-        }
-    }
-
-    // Sample the same skyline as the landscape, once per pane fragment.
-    // The small difference in tilt belongs to the sheet, not the camera.
-    let r=reflect(view,n);
-    var elevation=r.y+.018*(shade-.5);
-    if f.fabric.y>0. && detail>0. {
-        let rivulet=fibres(q*vec2f(72.,6.)+vec2f(v.params.z*17.,f.eye_time.w*.67));
-        elevation+=.055*(rivulet-.5)*detail*f.fabric.y;
-    }
-    let az=atan2(r.x,-r.z)*.159154943+.5+f.clouds.z;
-    let height=clamp((elevation/max(.032,f.sky_tint.w)+.32)/1.48,.001,.499);
-    let ridge=ridge_sample(vec2f(az,height));
-    let sky=mix(vec3f(.19,.054,.135),vec3f(.52,.72,.96),f.air.x);
-    let flat=smoothstep(-.024,.023,elevation);
-    let open=mix(flat,ridge.a,smoothstep(0.,.034,f.sky_tint.w));
-    let image=mix(ridge.rgb+vec3f(.009,.013,.035),sky,open);
-    let grey=dot(image,vec3f(.26,.59,.15));
-    let glass=mix(vec3f(.028,.061,.126)+.58*grey,image,select(.32,.9,modern));
-    let sun=pow(saturate(dot(r,f.moon.xyz)),227.)*saturate(f.moon.w*52.);
-    let fresnel=select(.11,.143,modern)+.68*pow(1.-cosine,3.);
-    let reflected=glass*fresnel+vec3f(.92,.72,.51)*sun;
-    var pane=room*level*(1.-.63*fresnel)+reflected+base*select(.019,.114,modern);
-
-    var wood=evening(base,n);
-    var rail:f32;
-    if modern {
-        rail=min(.476-abs(q.x),.419-abs(q.y));
-        wood=wood*.74+reflected*.25;
-    } else if door {
-        // Tempered upper glass, leaded transom and routed lower panels.
-        let graininess=fibres(v.uv*vec2f(53.,6.));
-        let panel=max(abs(abs(q.x)-.188)-.134,abs(q.y+.293)-.101);
-        let bevel=1.-smoothstep(.002,.01+aa,abs(panel));
-        wood=wood*(.76+.49*graininess+.73*bevel)+lights*(.021+.079*bevel);
-        let window=max(abs(q.x)-.285,abs(q.y-.044)-.181);
-        let fanlight=max(abs(q.x)-.398,abs(q.y-.344)-.077);
-        let lead=abs(fract((q.x+vec2f(2.11,-2.11)*q.y)*5.)-.5);
-        let grille=1.-smoothstep(.009,.041+aa*3.,min(lead.x,lead.y));
-        let frost=tint*(.55+.63*graininess)*(.94-.63*grille)*(1.-.86*f.air.x);
-        pane=mix(pane,frost,step(.25,q.y));
-        rail=-min(window,fanlight);
-    } else {
-        if shop {
-            rail=min(abs(q.y-.171)-.009,max(.171-q.y,abs(abs(q.x)-.132)-.011));
-        } else {
-            // A fanlight above the impost. Secondary glazing bars vary
-            // between frontages but keep the same rhythm down a stack.
-            rail=min(abs(q.x)-.013,abs(q.y-.148)-.011);
-            let muntin=abs(q.y+.074)-.0046;
-            let spoke=abs(abs(q.x)*.627-(q.y-.148))*.707-.0038;
-            if arched {rail=min(rail,max(.148-q.y,spoke));}
-            if v.params.z<.78 {rail=min(rail,muntin);}
-        }
-        rail=min(rail,-edge_cut*.35-.011);
-        wood=wood*.19+vec3f(.008,.005,.004);
-        pane*=.68+.32*smoothstep(0.,.1,-edge_cut);
-    }
-    let bead=facade_line(rail,.0038,aa);
-    let casing=wood+vec3f(.061,.039,.023)*bead*detail;
-    let window=mix(casing,pane,smoothstep(-aa,aa,rail));
-    return mix(window,jamb,select(0.,smoothstep(-penumbra,penumbra,edge_cut),house));
-}
-// The unit hip tapers by .228 on the ends and .47 on the long slopes.
-// Keep its chart on the moving roof, even on the far side of the fold.
-fn slate_roof(v:Varying,lit:vec3f,n:vec3f,pixel:f32)->vec3f {
-    let rise=v.local.y+.5;
-    let hip=.5-abs(v.local.xz)-vec2f(.228,.47)*rise;
-    let end=hip.x<hip.y;
-    // The same mesh covers a room or a dormer. Compare footprint areas
-    // before bending; perspective and foreshortening cancel in the ratio.
-    let metres=cross(dpdx(v.intrinsic),dpdy(v.intrinsic));
-    let unit=cross(dpdx(v.local),dpdy(v.local));
-    let scale=select(.225,1.,dot(metres,metres)>25.*dot(unit,unit));
-    let span=select(v.local.x*6.88,v.local.z*6.14,end)*scale;
-    let run=rise*select(3.47,2.62,end)*scale;
-    let aa=max(.001,pixel*.58);
-    let seed=v.params.z;
-    let wash=fibres(vec2f(span*2.7,run*.64)+seed*37.);
-    let fine=1.-smoothstep(.04,.145,pixel);
-    let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
-    let exposed=smoothstep(.22,.7,dot(n,up));
-    let ray=reflect(normalize(v.p-f.eye_time.xyz),n);
-    let sky=vec3f(.024,.034,.057)*(.27+.73*exposed);
-    let sheen=smoothstep(-.12,.86,ray.y)*(.37+.71*f.fabric.y);
-    var surface=(lit*1.09+sky*(.54+sheen))*(.74+.55*wash);
-    if fine>0. {
-        // Slate overlaps in staggered courses. Other roofs carry longer
-        // standing-seam sheets, with a narrow highlight along each roll.
-        let zinc=seed>.61;
-        let size=select(vec2f(.291,.218),vec2f(.536,1.27),zinc);
-        let course=run/size.y;
-        let tile=vec2f(span/size.x+select(fract(floor(course)*.5),0.,zinc),course);
-        let seam=(.5-abs(fract(tile)-.5))*size;
-        let mineral=grain(floor(tile)+floor(seed*719.));
-        let lap=facade_line(seam.y,.012,aa);
-        let join=facade_line(seam.x,select(.007,.017,zinc),aa);
-        let bevel=facade_line(select(seam.y-.021,seam.x-.022,zinc),.007,aa);
-        let relief=(.783+.423*mineral)*(1.-.54*lap-.45*join+.46*bevel);
-        surface*=mix(1.,relief,fine);
-        surface+=sky*(.43+sheen)*bevel*fine;
-    }
-    let cap=min(6.*max(hip.x,hip.y),(1.-rise)*3.)*scale;
-    let flashing=1.-smoothstep(.043-aa,.062+aa,cap);
-    let metal=sky*(1.23+.74*wash+sheen)+lit*.78;
-    return mix(surface,metal,flashing)+exposed*f.weather.y*vec3f(.19,.21,.29);
-}
-fn township(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
-    var lit=evening(base,n);
-    let dims=v.params.xy;
-    let seed=v.params.z;
-    if dims.y<0. {
-        let view=normalize(v.p-f.eye_time.xyz);
-        let gloss=reflect(view,n);
-        let sky=vec3f(.29,.37,.71)*pow(saturate(gloss.y),2.);
-        let edge=pow(1.-saturate(abs(dot(n,view))),2.7);
-        let lacquer=pow(saturate(dot(gloss,normalize(vec3f(.15,.56,.8)))),34.);
-        let key=pow(f.lamps.rgb,vec3f(2.2))*(1.-f.air.x*.87);
-        var pool=saturate(seed);
-        var brush=v.local.xz*6.7+v.local.y*vec2f(2.1,3.7);
-        var lip=0.;
-        if dims.x>0. {
-            let station=seed+v.local.z*dims.x;
-            let gap=station-round(station/dims.y)*dims.y;
-            pool=1./(1.+.44*gap*gap);
-            brush=vec2f(station*4.3,v.local.x*13.2+v.local.y*6.4);
-            lip=smoothstep(.39,.496,min(abs(v.local.x),abs(v.local.y)));
-        }
-        let patina=.78+.36*fibres(brush);
-        let highlight=(.069+.75*edge+lacquer+lip*.46)*key*(.33+.67*pool);
-        return (lit+base*(sky+highlight)+highlight*.097)*patina;
-    }
-    if dims.y>0. && abs(v.local.y)<max(abs(v.local.x),abs(v.local.z)) {
-        let bay=v.uv*dims;
-        let side=abs(v.local.x)>abs(v.local.z);
-        let shop=!side && bay.y<1. && dims.x>2.;
-        let p=(fract(bay)-.5)*vec2f(1.78,2.84);
-        let width=.355+.074*seed;
-        let arched=seed>.36;
-        let bound=bay_cut(p,width,arched,shop);
-        let aa=clamp(pixel*.62,.001,.28);
-        let nearby=1.-smoothstep(.055,.18,pixel);
-        let opening=1.-smoothstep(-aa,aa,bound);
-
-        var pane=vec3f(0.);
-        if opening>0. {
-            pane=office(v,base,n,pixel)*(.66+.34*smoothstep(.0,.077,-bound));
-            if opening==1. {return pane;}
-        }
-        // Rain drags soot from the drip course. The lower courses hold
-        // moisture; the stone directly under projecting work stays darker.
-        let stains=fibres(bay*vec2f(5.9,1.7)+seed*23.);
-        let under=1.-smoothstep(.04,.53,1.42-p.y);
-        let damp=1.-smoothstep(.08,.37,bay.y+.09*stains);
-        let sill=select(.876,.997,shop);
-        let reach=select(width+.209,.772,shop);
-        let sill_x=abs(p.x)-reach;
-        let sill_y=p.y+sill;
-        let drip=(1.-smoothstep(.01,.12+aa,abs(sill_x+.053)))*smoothstep(.05,.21,-sill_y);
-        let shade=(1.-smoothstep(.02,.23,sill_x))*(1.-smoothstep(.06,.37,-sill_y))*smoothstep(.04,.072,-sill_y);
-        lit*=(.82+.37*stains)*(1.-.47*under-.26*damp-.39*shade-.25*drip*nearby);
-
-        var trim=evening(mix(vec3f(.718,.514,.354),base,.17),n);
-        if nearby>0. {
-            // Eight courses per storey. Wide rustication at street level,
-            // fine joints above it, with a chipped lit edge on each bed.
-            let row=floor(8.*bay.y);
-            let block=vec2f(bay.x*2.+fract(.5*row),8.*bay.y);
-            let gaps=(.5-abs(fract(block)-.5))*vec2f(.89,.355);
-            let cut=select(.005,.011,bay.y<1.);
-            let grit=(fibres(bay*vec2f(47.,71.)+seed*53.)-.5)*(1.-smoothstep(.014,.052,pixel));
-            let fleck=(grain(floor(bay*vec2f(185.,297.)))-.5)*(1.-smoothstep(.002,.009,pixel));
-            trim*=1.+.21*grit+.14*fleck;
-            let bed=facade_line(min(gaps.x,gaps.y),cut,aa);
-            let lip=facade_line(.355*fract(-block.y)-cut-.009,.008,aa);
-            let stone=grain(floor(block)+floor(seed*991.));
-            let graininess=.905+.19*stone+.26*grit+.21*fleck;
-            lit*=mix(1.,graininess*(1.-.47*bed+.35*lip),nearby);
-
-            if !arched && !shop {
-                // Painted louvres in a rebated timber frame.
-                let slat=vec2f(abs(p.x)-width-.251,p.y);
-                let edge=max(abs(slat.x)-.137,abs(slat.y)-.79);
-                let shutter=1.-smoothstep(-aa,aa,edge);
-                let recess=(1.-smoothstep(-.043-aa,-.043+aa,edge))*smoothstep(.025,.04,abs(slat.y));
-                let blades=cos(slat.y*88.)*(1.-smoothstep(.017,.047,pixel));
-                let wood=evening(mix(vec3f(.061,.12,.15),base,.22),n);
-                let wear=.97+.32*grit+.67*facade_line(edge+.012,.009,aa);
-                let slats=wood*wear*mix(1.,.58+.31*blades,recess);
-                lit=mix(lit,slats,shutter*nearby);
-            }
-        }
-
-        // Projecting limestone, with a narrow shadow between the two
-        // mouldings. A wider key locks the crown of a round-headed arch.
-        let outer=select(.133,.075,shop);
-        let distance_to_trim=bound-outer;
-        lit*=.53+.47*smoothstep(.0,.095+aa,distance_to_trim);
-        let surround=1.-smoothstep(-aa,aa,distance_to_trim);
-        let bead=facade_line(bound-.092,.012,aa);
-        let cove=facade_line(bound-.063,.014,aa);
-        let reveal=1.-smoothstep(.009-aa,.044+aa,bound);
-        let rim=clamp(.8*(p.y-.27)+.53*p.x,-.63,.65);
-        let raised=trim*(.91+.65*bead-.36*cove-.62*reveal)*(.86+.29*stains+rim*.28);
-        lit=mix(lit,raised,surround);
-        if !shop {
-            let crown=select(.807,.42+width,arched);
-            let key=max(abs(p.x)-select(width+.175,.094+.18*(p.y-crown),arched),
-                abs(p.y-crown-.103)-.082);
-            let wedge=(1.-smoothstep(-aa,aa,key))*nearby;
-            let bevel=.84+.29*smoothstep(.056,.13,p.y-crown)+.38*facade_line(key+.015,.008,aa);
-            lit=mix(lit,trim*bevel,wedge);
-            let ledge=max(sill_x,abs(sill_y)-.069);
-            let course=1.-smoothstep(-aa,aa,ledge);
-            let step_face=.62+.51*smoothstep(-.037-aa,-.017+aa,sill_y);
-            let drip_edge=facade_line(sill_y-.049,.016,aa);
-            let snow=vec3f(.29,.32,.41)*f.weather.y*drip_edge;
-            lit=mix(lit,trim*(step_face+.76*drip_edge)+snow,course);
-        }
-        // The lit room catches the underside of the arch and the sill.
-        let unit=grain(bay_id(v,floor(bay),side));
-        let occupied=unit>.52 || shop;
-        let lamps=pow(f.lamps.rgb,vec3f(2.2));
-        let tint=select(lamps,vec3f(.25,.59,.89),unit>.927 && !shop);
-        let spill=(1.-smoothstep(.01,.19+aa,bound))*(.028+.065*abs(p.y));
-        lit+=(lamps*.104*exp(-1.88*bay.y)+tint*select(0.,spill,occupied))*(1.-.91*f.air.x);
-        return mix(lit,pane,opening);
-    } else if dims.x>0. && dims.y==0. {
-        lit=slate_roof(v,lit,n,pixel);
-    }
-    return lit;
-}
-fn masonry(p:vec2f,base:vec3f,n:vec3f,pixel:f32)->vec3f{
-    var tile=p*vec2f(1.22,2.6);
-    tile.x+=floor(tile.y)*.5;
-    let dx=abs(fract(tile)-.5);
-    let joint=min((.5-dx.x)*.82,(.5-dx.y)*.38);
-    let aa=max(.001,pixel*.41);
-    let bond=smoothstep(.004-aa,.012+aa,joint);
-    let bevel=bond*(1.-smoothstep(.012,.024+aa,joint));
-    let fleck=fibres(p*43.);
-    let marbling=fibres(p*3.3+grain(floor(tile))*.97);
-    let variance=.54+.24*grain(floor(tile))+.36*marbling+.26*fleck;
-    let patina=variance*(.28+.72*bond)+.32*bevel;
-    return evening(base,n)*mix(patina,.92,smoothstep(.042,.21,pixel));
-}
 // Smooth noise in x with its slope along each axis of p in yz.
 fn loam(p:vec2f)->vec3f{
     let i=floor(p);
@@ -524,7 +120,7 @@ fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->Land{
     let layers=1.-.29*smoothstep(.72,.99,face)*(1.-smoothstep(.13,.3,pixel));
     let root=mix(vec3f(.077,.067,.071),vec3f(.209,.187,.172),field)*(.56+detail*.42+veins*.47)*layers;
     let moss=smoothstep(.49,.94,vertical+veins*.17-.074);
-    let path=(1.-smoothstep(5.69,6.85,v.uv.x+.31*turf))*smoothstep(.24,.99,v.uv.x)*smoothstep(0.,.2,v.params.x);
+    let path=(1.-smoothstep(6.95,7.55,v.uv.x+.31*turf))*smoothstep(.24,.99,v.uv.x)*smoothstep(0.,.2,v.params.x);
     let wet=1.-smoothstep(.24,1.1,v.uv.x);
     var slope=.12*keep.x*swell.yz+.13*keep.y*mound.yz+.09*keep.z*clod.yz;
 
@@ -627,17 +223,25 @@ fn land_light(v:Varying,base:vec3f,n:vec3f,pixel:f32)->Land{
     slope=(slope+open*moss*gravel_slope)*(1.-.6*frost)*max(0.,vertical);
     let normal=normalize(n-(east*slope.x+south*slope.y)*(1.-path));
 
-    let sand=vec3f(.59,.42,.32);
     let earth=evening(mix(ground*1.3,ground,frost),normal);
     let lamp=max(0.,v.uv.y);
-    let trim=(1.-smoothstep(.048,.113+pixel,abs(v.uv.x-1.11)))*path;
-    let bounce=mix(.13,.47,path)+trim*.19;
-    let lamp_light=pow(f.lamps.rgb,vec3f(2.2))*(1.-.96*f.air.x)*lamp*(bounce+.093*detail);
-    var lit=mix(earth,masonry(xz,sand,n,pixel),path*.88);
-    lit+=trim*vec3f(.109,.084,.05);
+    let lamp_light=pow(f.lamps.rgb,vec3f(2.2))*(1.-.96*f.air.x)*lamp*(.13+.093*detail);
     let contact=clamp(v.uv.y,-1.,0.);
-    lit=lit*(1.+.64*contact)*(1.-wet*.26)+lamp_light;
-    return Land(lit,mix(ground*(1.+.4*contact),base,path),normal);
+    var land=Land((earth+ground*lamp_light*2.)*(1.+.64*contact)*(1.-wet*.26),ground*(1.+.4*contact),normal);
+    if path>0. {
+        // Setts on the level, coursed rubble where the bank is walled.
+        let wall=max(1.-smoothstep(.62,.80,vertical),1.-smoothstep(.98,1.08,v.uv.x));
+        var paved=Town(vec3f(0.),vec3f(0.),n);
+        if wall<1. {paved=setts(v,n,pixel);}
+        if wall>0. {
+            let q=vec2f(select(xz.x,xz.y,abs(dot(n,east))>abs(dot(n,south))),v.intrinsic.y);
+            let rubble=vec3f(.27,.245,.215);
+            paved.lit=mix(paved.lit,embankment(v,q,rubble,n,pixel)*(1.-f.air.x),wall);
+            paved.albedo=mix(paved.albedo,rubble,wall);
+        }
+        land=Land(mix(land.lit,paved.lit,path),mix(land.albedo,paved.albedo,path),normalize(mix(normal,paved.normal,path)));
+    }
+    return land;
 }
 fn spume(p:vec2f,aa:f32)->f32{
     let c=floor(p);
@@ -690,11 +294,18 @@ fn river_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,uv:vec2f,metric:mat2x2f)->
     let b=p-(other-.5)*speed*2.32558;
     let gust=fibres(p*vec2f(.27,.59)+1.9*wind);
     let swell=riverSwell(p);
-    let swellPeak=mix(textureSampleGrad(waves,tiles,b/9.6,0,metric[0]/9.6,metric[1]/9.6),
+    // The second phase is turned and stretched, so that no crest comes round
+    // again one tile further on.
+    let turned=mat2x2f(.0650,.0489,-.0489,.0650);
+    let cross=textureSampleGrad(waves,tiles,turned*b,0,turned*metric[0],turned*metric[1]);
+    let swellPeak=mix(vec4f((cross.xy*turned)*12.3,cross.zw),
                  textureSampleGrad(waves,tiles,a/9.6,0,metric[0]/9.6,metric[1]/9.6),w);
     let cap=mix(textureSampleGrad(waves,tiles,b/1.12,1,metric[0]/1.12,metric[1]/1.12),
                 textureSampleGrad(waves,tiles,a/1.12,1,metric[0]/1.12,metric[1]/1.12),w);
-    let short=swellPeak.xy*(.59+.87*gust)+cap.xy*(.52+1.21*gust+water.z+.74*f.fabric.y);
+    // Gusts roughen the river in long patches and leave slicks between them.
+    let slick=smoothstep(.36,.62,.7*fibres(p*vec2f(.041,.060)+tide*vec2f(.021,.013))+.3*fibres(p*vec2f(.17,.23)-tide*.03));
+    let breeze=.30+.95*slick;
+    let short=breeze*swellPeak.xy*(.59+.87*gust)+cap.xy*(.52+1.21*gust+water.z+.74*f.fabric.y);
     let slope=fade*(swell.xy+short*f.flow.y*(1.+water.z*.5)/sqrt(w*w+(1.-w)*(1.-w))+.18*ripple);
     let normal=normalize(bendNormal(vec3f(-slope.x,1.,-slope.y),v.intrinsic));
     let ray=reflect(-view,normal);
@@ -710,10 +321,20 @@ fn river_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,uv:vec2f,metric:mat2x2f)->
         let distanceToScene=clamp(4.6/max(ray.y,.108),1.,43.);
         let reflected=f.vp*vec4f(v.p+reflect(ray,vec3f(0.,1.,0.))*distanceToScene,1.);
         let q=clamp(.5+reflected.xy*vec2f(.5,-.5)/max(.01,reflected.w),vec2f(.002),vec2f(.998));
-        let spread=vec2f(.00057,.0014)*(1.+.76*far);
-        image=textureSampleLevel(estuary,clamp_linear,q,0.).rgb*.76
-            +textureSampleLevel(estuary,clamp_linear,q+spread,0.).rgb*.12
-            +textureSampleLevel(estuary,clamp_linear,q-spread,0.).rgb*.12;
+        // Ripples too small to draw still tilt the mirror towards the eye
+        // and away from it, which pulls every light out into a long streak.
+        let tilt=mix(.0012,.030,smoothstep(.006,.11,pixel))*breeze*f.flow.y;
+        let long=vec2f(.0004+.02*tilt,tilt*f.screen.z*2.);
+        let phase=fract(7.13*cap.w+3.7*swellPeak.w)-.5;
+        var total=0.;
+        for(var i=0;i<7;i++) {
+            let k=(f32(i)-3.+phase)/3.;
+            let share=exp(-1.6*k*k);
+            let o=vec2f(long.x*sin(f32(i)*2.4),long.y*k);
+            image+=share*textureSampleLevel(estuary,clamp_linear,clamp(q+o,vec2f(.002),vec2f(.998)),0.).rgb;
+            total+=share;
+        }
+        image/=total;
     }
     if planar<1. {
         // Real world sky through the gap. Broad scattered light fills
@@ -800,23 +421,15 @@ fn bridge_finish(v:Varying,base:vec3f,pixel:f32)->vec3f {
 }
 fn bridge_light(v:Varying,albedo:vec3f,n:vec3f,pixel:f32)->vec3f {
     let p=v.local.xz;
-    let pitch=v.params.y;
-    let gap=p.y-round(p.y/pitch)*pitch;
-    let across=vec2f(1.56)+vec2f(p.x,-p.x);
-    let falloff=1./(1.+.37*(across*across+gap*gap));
-    let pool=dot(falloff,falloff);
-    let lamp=pow(f.lamps.rgb,vec3f(2.2))*(1.-.94*f.air.x);
-    let wet=fibres(p*vec2f(9.3,2.16));
-    // Intersect the reflected viewing ray with the height of the glass.
-    // Clamp to the five real lamp pairs so the approaches have no ghosts.
-    let ray=p-v.uv;
-    let delta=vec2f(abs(ray.x)-1.56,ray.y-clamp(round(ray.y/pitch),-2.,2.)*pitch);
-    let streak=exp(-dot(delta*delta,vec2f(3.3,.61)));
+    let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
     let eye=normalize(f.eye_time.xyz-v.p);
-    let edge=pow(1.-saturate(dot(eye,n)),3.);
-    let polished=(.14+.86*wet*wet)*(1.-smoothstep(.04,.18,pixel));
-    let shine=streak*lamp*(.66+.64*edge)+edge*vec3f(.043,.068,.114);
-    return evening(albedo,n)+albedo*lamp*pool*.84+polished*shine;
+    let wet=fibres(p*vec2f(9.3,2.16));
+    let film=smoothstep(.30,.72,wet*.5+.5*fibres(p*vec2f(1.3,.8)+4.));
+    let relief=normalize(n+(vec3f(wet,.5,fibres(p*7.7))-.5)*.05*(1.-film)*(1.-smoothstep(.04,.18,pixel)));
+    let edge=pow(1.-saturate(dot(eye,relief)),5.);
+    let glints=lamp_glints(v,relief,eye,mix(.13,.02,film),.03)*(.35+.65*film);
+    return albedo*town_light(lantern_field(v)*1.8,relief,up,sunlit(v.p,n),1.)*(1.-.35*film)
+        +glints+roof_sky(reflect(-eye,relief),up)*(.03+.8*edge)*(.3+.7*film);
 }
 
 fn redwood(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
@@ -857,6 +470,19 @@ fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
     let through=exp(-vec3f(.86,1.,1.24)*depth);
     return lit*through+air_light(ray)*f.sky_tint.rgb*(1.-through);
 }
+// Everything outdoors ends here, the town with it.
+fn evening_air(v:Varying,lit:vec3f)->vec3f {
+    let delta=v.p-f.eye_time.xyz;
+    let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
+    let fogged=valley_air(v,lit,delta,length(delta));
+    // The rim of the mesh lies on the valley floor behind the last hills. The
+    // tail of a folded map can pass directly over the origin, even when it is
+    // beyond the last tile.
+    let folded=smoothstep(.001,.012,abs(f.bend.z));
+    let far=mix(smoothstep(610.,690.,extent),smoothstep(105.,151.,extent),folded);
+    if far<=0. {return fogged;}
+    return mix(fogged,beyond(normalize(delta)),far);
+}
 // Which slopes carry forest. outskirts.rs plants the trees on the skyline by
 // the same rule.
 fn woods(p:vec2f,h:f32)->f32 {
@@ -869,7 +495,7 @@ fn woods(p:vec2f,h:f32)->f32 {
 // of the ground plane: angles are kept, and trees shrink with their distance
 // from the hotel, so that a few hundred metres of hillside read as miles.
 // Returns cover, the side of the crown, height on the tree and its own tint.
-fn canopy(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
+fn treetops(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
     let r=length(p);
     let turn=p/r;
     let scale=r/504.;               // plots in a metre
@@ -910,8 +536,9 @@ fn canopy(p:vec2f,grade:vec2f,view:vec3f,pixel:f32,stand:f32)->vec4f {
 }
 // Light from the whole sky on a slope, as mountain_light sees it.
 fn country_sky(n:vec3f,view:vec3f)->vec3f {
-    let above=heavens(vec3f(0.,1.,0.))*2.1+heavens(normalize(vec3f(view.x,.42,view.z)))*.55;
-    let turned=saturate(.42-.58*dot(n.xz,normalize(view.xz)));
+    let above=overhead()*3.;
+    let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
+    let turned=saturate(.42-.58*dot(n.xz,flat));
     let back=heavens(normalize(vec3f(-view.x,.10,-view.z)))*turned*(1.-.75*f.air.x);
     return (above*(.45+.75*n.y)+back*.85)*(1.9-.9*f.air.x);
 }
@@ -950,9 +577,10 @@ fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3
     var shade=1.;
     if wood>0. {
         let grade=-n.xz/max(.2,n.y);
-        let tree=canopy(p,grade,view,pixel,.86*wood);
-        let right=normalize(vec3f(-view.z,0.,view.x));
-        let toward=normalize(vec3f(-view.x,0.,-view.z));
+        let tree=treetops(p,grade,view,pixel,.86*wood);
+        let flat=view.xz*inverseSqrt(max(1e-8,dot(view.xz,view.xz)));
+        let right=vec3f(-flat.y,0.,flat.x);
+        let toward=vec3f(-flat.x,0.,-flat.y);
         let crown=normalize(-right*tree.x*.85+toward*.55+vec3f(0.,.42,0.));
         let green=mix(vec3f(.012,.026,.019),vec3f(.034,.052,.026),tree.z)*(.45+1.05*tree.y);
         // Under one pixel the trees become the average of the same stand.
@@ -963,7 +591,7 @@ fn country_light(v:Varying,base:vec3f,n:vec3f,pixel:f32,delta:vec3f,d:f32)->vec3
         normal=normalize(mix(normal,mix(crown,normal,lod),cover));
     }
     // Snow on the highest crests.
-    let snow=smoothstep(82.,104.,h+34.*(patchy-.5)-60.*steep+f.weather.y*90.);
+    let snow=smoothstep(104.,128.,h+44.*(patchy-.5)-70.*steep+f.weather.y*110.);
     ground=mix(ground,vec3f(.66,.73,.84),snow);
 
     let sky=v.params.y;
@@ -989,8 +617,6 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
     var relief=n;
     switch style {
         case 95u: {lit=redwood(v,base,n,pixel);}
-        case 33u: {lit=township(v,base,n,pixel);}
-        case 61u: {lit=office(v,base,n,pixel);}
         case 35u: {
             let land=land_light(v,base,n,pixel);
             lit=land.lit;
@@ -1132,11 +758,12 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
         }
         case 38u: {
             if v.params.y==0. {
-                let planar=select(v.p.xy,v.p.zy,abs(n.x)>.5);
-                let paving=select(planar,v.p.xz,abs(n.y)>.5);
-                lit=masonry(paving,base,n,pixel);
+                let q=v.intrinsic;
+                let end=abs(v.local.x)>max(abs(v.local.y),abs(v.local.z));
+                let top=abs(v.local.y)>max(abs(v.local.x),abs(v.local.z));
+                lit=embankment(v,select(select(q.xy,q.zy,end),q.xz,top),base,n,pixel);
             } else if v.local.y<0. {
-                lit=masonry(v.uv,base,n,pixel*abs(v.local.y));
+                lit=embankment(v,v.uv,base,n,pixel*abs(v.local.y));
             } else {
                 let footprint=pixel*v.local.y;
                 albedo=bridge_finish(v,base,footprint);
@@ -1175,7 +802,8 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
         }
     }
     let day=f.air.x;
-    if style!=36u {
+    // Bridges and quay walls light their own relief, by day as well.
+    if style!=36u && style!=38u {
         if style==39u {lit*=1.-day*.93;}
         else {
             let terrain=style==35u;
@@ -1192,20 +820,12 @@ fn vista_light(v:Varying,style:u32,base:vec3f,n:vec3f,pixel:f32,screen_uv:vec2f,
             lit*=mix(.63+.37*visible,1.,neon);
             lit*=1.-day*.45;
             let indirect=select(albedo,albedo*(.38+.84*saturate(v.local.y)),style==37u);
-            let shine=select(sun,sun*.16,style==33u && v.params.y>0. && max(lit.r,lit.b)<.037);
-            lit+=day*(indirect*shine*vec3f(1.18,1.12,1.)+vec3f(.008,.015,.023));
+            lit+=day*(indirect*sun*vec3f(1.18,1.12,1.)+vec3f(.008,.015,.023));
             lit*=mix(vec3f(1.),f.sky_tint.rgb,.73);
         }
     }
     let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
     let plain=smoothstep(96.,150.,extent);
     if style==35u && plain>0. {lit=mix(lit,country_light(v,base,n,pixel,delta,d),plain);}
-    let fogged=valley_air(v,lit,delta,d);
-    // The rim of the mesh lies on the valley floor behind the last hills. The
-    // tail of a folded map can pass directly over the origin, even when it is
-    // beyond the last tile.
-    let folded=smoothstep(.001,.012,abs(f.bend.z));
-    let far=mix(smoothstep(610.,690.,extent),smoothstep(105.,151.,extent),folded);
-    if far<=0. {return fogged;}
-    return mix(fogged,beyond(normalize(delta)),far);
+    return evening_air(v,lit);
 }
