@@ -1695,6 +1695,23 @@ fn galley(m: &mut Model) {
         stockpot(m, v(-0.74, 0.93, 0.36), 0.19, 0.28, true);
         stockpot(m, v(-0.18, 0.93, 0.46), 0.14, 0.17, false);
         stockpot(m, v(0.42, 0.93, 0.32), 0.17, 0.22, true);
+        // Active gas burner jets flickering beneath the boiling stockpots on the range.
+        let gas = surface("flame", 0x62a8ff, 12, 0).lit(6);
+        for &(bx, bz, r) in &[(-0.74, 0.36, 0.155_f32), (-0.18, 0.46, 0.125_f32)] {
+            for k in 0..10 {
+                let a = k as f32 * TAU / 10.;
+                m.oval(
+                    gas,
+                    v(bx + a.cos() * r, 0.942, bz + a.sin() * r),
+                    v(0.011, 0.022, 0.011),
+                    6,
+                );
+            }
+        }
+        // Dark simmering stock inside the open pot with a ladle resting out its rim.
+        let broth = surface("wax", 0x5c2610, 12, 0);
+        m.disc(broth, v(-0.18, 1.065, 0.46), 0.132, 0.008, 22);
+        m.rod(TIN, v(-0.18, 1.02, 0.46), v(-0.04, 1.24, 0.56), 0.005, 0.005, 6);
         m.turn(
             IRON,
             v(0.84, 0.93, 0.45),
@@ -2252,6 +2269,57 @@ fn galley(m: &mut Model) {
         });
     });
     // Mop and bucket, pushed out of the way for the evening.
+    // Galvanized rinse bucket with damp towel and wet tile water spills around active stations.
+    let spill_water = surface("crystal", 0x8ea8a6, 8, 12).alpha(65);
+    for &(wx, wz, wr) in &[
+        (-18.65, 1.98, 0.52_f32),
+        (-18.30, 2.30, 0.34_f32),
+        (-20.32, 0.92, 0.44_f32),
+        (-15.45, -6.92, 0.56_f32),
+    ] {
+        m.disc(spill_water, v(wx, 0.0025, wz), wr, 0.002, 22);
+    }
+    m.apply(v(-18.88, 0., 2.18), yaw(-0.4), |m| {
+        m.turn(
+            TIN,
+            V::ZERO,
+            24,
+            &[
+                (0., 0.01),
+                (0.115, 0.),
+                (0.155, 0.26),
+                (0.162, 0.265),
+                (0.148, 0.25),
+                (0.135, 0.21),
+                (0., 0.21),
+            ],
+        );
+        m.disc(spill_water, v(0., 0.215, 0.), 0.136, 0.004, 20);
+        // Damp striped cloth slung casually over the rinse bucket rim.
+        m.grid(STRIPE, 10, 10, false, |u, t| {
+            let a = (u - 0.5) * 0.9;
+            let r = if t < 0.4 { 0.135 + 0.05 * t } else { 0.162 + 0.025 * (t - 0.4) };
+            let y = if t < 0.35 {
+                0.22 + 0.055 * (t / 0.35)
+            } else {
+                0.275 - 0.20 * ((t - 0.35) / 0.65)
+            };
+            v(a.cos() * r, y, a.sin() * r)
+        });
+    });
+    // Rumpled chef's cloth draped over the near corner of the foreground south marble buffet.
+    m.apply(v(-19.04, 1.002, 5.18), yaw(0.18), |m| {
+        m.grid(STRIPE, 10, 12, false, |u, t| {
+            let (s, x, y) = if t < 0.42 {
+                let k = t / 0.42;
+                (u - 0.5, 0.22 * (1. - k), 0.006 + 0.008 * (u * 9. + k * 4.).sin())
+            } else {
+                let k = (t - 0.42) / 0.58;
+                (u - 0.5, -0.015 - 0.014 * (u * 7. + k * 5.).sin(), 0.004 - 0.26 * k)
+            };
+            v(x, y, s * 0.30 + 0.02 * (t * 6.).sin())
+        });
+    });
     let c = v(-10.55, 0., 8.28);
     solid(m, c + V::Y * 0.17, v(0.36, 0.34, 0.36));
     m.turn(
@@ -2352,11 +2420,11 @@ fn pastry(m: &mut Model, top: f32, rng: &mut Random) {
             );
         },
     );
-    for i in 0..15 {
+    for i in 0..9 {
         let c = v(
-            0.16 + 0.085 * (i % 5) as f32,
+            0.06 + 0.085 * (i % 3) as f32,
             top + 0.012,
-            -0.10 + 0.095 * (i / 5) as f32,
+            -0.10 + 0.095 * (i / 3) as f32,
         );
         m.disc(
             dough,
@@ -2384,7 +2452,28 @@ fn pastry(m: &mut Model, top: f32, rng: &mut Random) {
         let p = v(rng.span(-0.7, 0.6), top + 0.001, rng.span(-0.34, 0.34));
         m.oval(flour, p, v(1., 0.12, 0.8) * rng.span(0.004, 0.017), 6);
     }
-    linens(m, v(0.72, top, -0.20), 0.26, 0.20, 4, 12);
+    // Active simmering copper marmite on a cast-iron trivet, lid propped askew and ladle sticking out.
+    let broth = surface("wax", 0x5c2610, 12, 0);
+    m.ring(IRON, v(0.56, top + 0.010, 0.02), 0.165, 0.010, 22);
+    stockpot(m, v(0.56, top + 0.018, 0.02), 0.175, 0.22, false);
+    m.disc(broth, v(0.56, top + 0.205, 0.02), 0.164, 0.008, 22);
+    // Copper lid leaned crooked across the rear rim so steam escapes cleanly.
+    m.apply(v(0.51, top + 0.245, -0.06), Quat::from_rotation_x(0.28) * yaw(0.35), |m| {
+        m.disc(COPPER, V::ZERO, 0.175, 0.012, 24);
+        m.oval(BRONZE, V::Y * 0.024, v(0.022, 0.016, 0.022), 10);
+    });
+    m.rod(TIN, v(0.58, top + 0.17, 0.04), v(0.74, top + 0.37, 0.14), 0.0055, 0.0055, 6);
+    // Rumpled flour-dusted linen dish towel draped casually off the near east corner.
+    m.grid(CLOTH, 12, 12, false, |u, t| {
+        let (x, y) = if t < 0.45 {
+            let k = t / 0.45;
+            (0.68 + 0.27 * k, top + 0.006 + 0.010 * (u * 8. + k * 5.).sin().abs())
+        } else {
+            let k = (t - 0.45) / 0.55;
+            (0.955 + 0.014 * (u * 7. + k * 5.).sin(), top + 0.004 - 0.27 * k)
+        };
+        v(x, y, -0.20 + (u - 0.5) * 0.32 + 0.02 * (t * 5.).sin())
+    });
     stockpot(m, v(-0.45, 0.216, 0.), 0.19, 0.26, true);
     stockpot(m, v(0.06, 0.216, 0.02), 0.15, 0.20, false);
     m.block(OAK, v(0.52, 0.34, 0.), v(0.44, 0.24, 0.40), 0.008);
@@ -2392,31 +2481,28 @@ fn pastry(m: &mut Model, top: f32, rng: &mut Random) {
 /// Crates tipped out for the cooks.
 fn greens(m: &mut Model, top: f32, rng: &mut Random) {
     let leaf = food(0x5f7f38, 72);
-    for (i, (x, f)) in [(-0.62, food(0xb3331f, 34)), (0.64, food(0xc9862e, 62))]
-        .into_iter()
-        .enumerate()
-    {
-        m.apply(v(x, top, 0.02), yaw(0.12 - 0.3 * i as f32), |m| {
-            for z in [-0.17, 0.17] {
-                for y in [0.035, 0.095] {
-                    m.block(OAK, v(0., y, z), v(0.46, 0.05, 0.012), 0.003);
-                }
+    // Crate of tomatoes on the west end, leaving the east end clear for hot sauce service.
+    m.apply(v(-0.66, top, -0.04), yaw(0.12), |m| {
+        let f = food(0xb3331f, 34);
+        for z in [-0.17, 0.17] {
+            for y in [0.035, 0.095] {
+                m.block(OAK, v(0., y, z), v(0.46, 0.05, 0.012), 0.003);
             }
-            for x in [-0.225, 0.225] {
-                m.block(OAK, v(x, 0.07, 0.), v(0.014, 0.14, 0.34), 0.003);
-            }
-            m.block(OAK, v(0., 0.012, 0.), v(0.44, 0.012, 0.33), 0.002);
-            for k in 0..26 {
-                let layer = (k / 13) as f32;
-                let p = v(
-                    -0.17 + 0.085 * (k % 5) as f32 + rng.span(-0.01, 0.01),
-                    0.055 + 0.05 * layer,
-                    -0.11 + 0.10 * ((k % 13) / 5) as f32 + rng.span(-0.01, 0.01),
-                );
-                m.oval(f, p, V::splat(rng.span(0.034, 0.042)) * v(1., 0.88, 1.), 11);
-            }
-        });
-    }
+        }
+        for x in [-0.225, 0.225] {
+            m.block(OAK, v(x, 0.07, 0.), v(0.014, 0.14, 0.34), 0.003);
+        }
+        m.block(OAK, v(0., 0.012, 0.), v(0.44, 0.012, 0.33), 0.002);
+        for k in 0..26 {
+            let layer = (k / 13) as f32;
+            let p = v(
+                -0.17 + 0.085 * (k % 5) as f32 + rng.span(-0.01, 0.01),
+                0.055 + 0.05 * layer,
+                -0.11 + 0.10 * ((k % 13) / 5) as f32 + rng.span(-0.01, 0.01),
+            );
+            m.oval(f, p, V::splat(rng.span(0.034, 0.042)) * v(1., 0.88, 1.), 11);
+        }
+    });
     // Cabbages, a colander of beans, leeks and the knife that trims them.
     for (x, z, r) in [
         (-0.22, -0.18, 0.085),
@@ -2485,6 +2571,52 @@ fn greens(m: &mut Model, top: f32, rng: &mut Random) {
         v(0.12, 0.018, 0.024),
         0.005,
     );
+    // Wide steaming copper braiser on an iron trivet, water pitcher with spill and crumpled dish cloth.
+    let jus = surface("wax", 0x5c2610, 12, 0);
+    let spill = surface("crystal", 0x8ea8a6, 8, 12).alpha(65);
+    m.ring(IRON, v(0.56, top + 0.008, -0.02), 0.155, 0.008, 20);
+    stockpot(m, v(0.56, top + 0.015, -0.02), 0.165, 0.12, false);
+    m.disc(jus, v(0.56, top + 0.115, -0.02), 0.155, 0.006, 20);
+    m.rod(OAK, v(0.55, top + 0.09, -0.02), v(0.72, top + 0.23, 0.10), 0.007, 0.006, 7);
+    // Stainless water pitcher and spilled water ring on the front-west oak prep planks.
+    m.disc(spill, v(-0.56, top + 0.002, 0.26), 0.14, 0.002, 18);
+    m.turn(
+        TIN,
+        v(-0.56, top, 0.26),
+        22,
+        &[
+            (0., 0.006),
+            (0.062, 0.),
+            (0.072, 0.06),
+            (0.056, 0.16),
+            (0.064, 0.21),
+            (0.058, 0.21),
+            (0., 0.16),
+        ],
+    );
+    m.arc(
+        TIN,
+        [
+            v(-0.62, top + 0.19, 0.26),
+            v(-0.68, top + 0.16, 0.26),
+            v(-0.68, top + 0.07, 0.26),
+            v(-0.63, top + 0.05, 0.26),
+        ],
+        0.007,
+        0.007,
+        10,
+    );
+    // Crumpled striped chef's cloth hanging casually off the near east corner.
+    m.grid(STRIPE, 10, 12, false, |u, t| {
+        let (x, y) = if t < 0.44 {
+            let k = t / 0.44;
+            (0.72 + 0.23 * k, top + 0.006 + 0.011 * (u * 9. + k * 4.).sin().abs())
+        } else {
+            let k = (t - 0.44) / 0.56;
+            (0.955 + 0.014 * (u * 8. + k * 5.).sin(), top + 0.004 - 0.25 * k)
+        };
+        v(x, y, 0.16 + (u - 0.5) * 0.28 + 0.02 * (t * 6.).sin())
+    });
     stockpot(m, v(0.42, 0.216, 0.), 0.20, 0.30, true);
     stockpot(m, v(-0.08, 0.216, 0.02), 0.17, 0.22, true);
     m.turn(

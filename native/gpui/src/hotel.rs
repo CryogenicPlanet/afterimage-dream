@@ -1334,15 +1334,6 @@ impl Hotel {
                 }
             }
         }
-        // Warm overhead task pendant above the central butcher's block and ice chest.
-        self.room.disc(vec3(-21.1, 4.1, 0.35), 0.012, 2.2, TIMBER);
-        self.room.put(
-            Shape::Cone,
-            transform(vec3(-21.1, 2.89, 0.35), vec3(0.32, 0.33, 0.32), Quat::IDENTITY),
-            GOLD,
-        );
-        self.room.disc(vec3(-21.1, 2.712, 0.35), 0.305, 0.032, BULB);
-        self.light(vec3(-21.1, 2.658, 0.35), 1.65);
         // Painted bay lines start behind the floor drain gutter and frame all six bays evenly.
         let bay_paint = Paint::new(0xc7bfaa, 0.72, 0., 0., 0.);
         for x in [-21., -15., -9., -3., 3., 9., 15., 21.] {
@@ -1362,8 +1353,35 @@ impl Hotel {
             }
         }
         self.asset("galley", 0, Mat4::IDENTITY);
-        for z in [-2.75, 2.75] {
-            self.pendant(vec3(-20., 2.72, z));
+        for p in [
+            vec3(-20., 2.72, -2.75),
+            vec3(-20.8, 2.72, 0.35),
+            vec3(-20., 2.72, 2.75),
+        ] {
+            self.pendant(p);
+        }
+        // Rising translucent curl-noise steam plumes (VAPOUR style 177) above the simmering
+        // copper marmite on the south prep table, the north braiser and the range stockpot.
+        for &(base, height, spread, seed_base) in &[
+            (vec3(-19.44, 1.24, 2.75), 0.86_f32, 0.44_f32, 0.13_f32),
+            (vec3(-19.44, 1.15, -2.75), 0.76_f32, 0.38_f32, 0.47_f32),
+            (vec3(-10.63, 1.20, -6.00), 0.96_f32, 0.48_f32, 0.81_f32),
+        ] {
+            for k in 0..4 {
+                let t = k as f32 / 3.0;
+                let y = base.y + height * t;
+                let drift = vec3(-0.08 * t, 0., 0.04 * (k as f32 * 1.9).sin() * t);
+                let size = spread * (0.68 + 0.75 * t);
+                let alpha = 0.25 * (1.0 - 0.52 * t);
+                let yaw = k as f32 * 0.85 + seed_base * 6.0;
+                let q = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(FRAC_PI_2);
+                self.room.put(
+                    Shape::Plane,
+                    transform(base + drift + Vec3::Y * (y - base.y), vec3(size, 1., size), q),
+                    Paint::new(0xf2ede4, 0.3 + 0.45 * t, seed_base + 0.19 * k as f32, 0., 177.)
+                        .alpha(alpha),
+                );
+            }
         }
         self.asset("motor court", 0, Mat4::IDENTITY);
         self.asset("landing", 0, Mat4::IDENTITY);
@@ -1583,7 +1601,10 @@ impl Hotel {
     }
     fn pendant(&mut self, rim: Vec3) {
         self.room.asset("pendant", 0, at(rim, 0.));
-        self.shine(rim - Vec3::Y * 0.06, 2.9, -Vec3::Y, COLD);
+        // Focused neutral work pool without oversized glare sprites that wash out the shelves.
+        self.lamp(rim - Vec3::Y * 0.08, COLD * 2.35, -Vec3::Y, 6.2, 0.50);
+        self.bulbs
+            .push(LightPoint::new(rim - Vec3::Y * 0.03, COLD * 0.24, 0.30));
     }
     fn partition(&mut self, cuts: &[Cut]) {
         self.lintel(vec3(0., 3.0, 9.), 6.12, 2.3, false, INK);
