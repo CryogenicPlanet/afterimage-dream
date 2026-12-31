@@ -13,15 +13,15 @@ fn within(d:f32,aa:f32)->f32 {return saturate(.5-d/(2.*aa));}
 // chosen here. A directional filter costs up to sixteen. wide is the width of a
 // pixel in the units of at.
 fn slow(at:vec2f,wide:f32)->vec4f {
-    return textureSampleLevel(wall,tiles,at,log2(max(1.,wide*700.)));
+    return textureSampleLevel(surfaces,tiles,at,1,log2(max(1.,wide*700.)));
 }
 // Everyday scratches at two sizes, for as long as a pixel can show them.
 fn abrasion(p:vec2f,aa:f32)->vec2f {
     let seen=1.-smoothstep(.0015,.004,aa);
     if seen<=0. {return vec2f(0.);}
     let turned=mat2x2f(.8,.6,-.6,.8)*p;
-    let broad=textureSampleLevel(wall_n,tiles,p*.83,log2(max(1.,aa*1160.))).xy;
-    let fine=textureSampleLevel(wall_n,tiles,turned*2.3,log2(max(1.,aa*3200.))).xy;
+    let broad=textureSampleLevel(reliefs,tiles,p*.83,1,log2(max(1.,aa*1160.))).xy;
+    let fine=textureSampleLevel(reliefs,tiles,turned*2.3,1,log2(max(1.,aa*3200.))).xy;
     return (broad+fine-1.)*seen;
 }
 
@@ -37,7 +37,7 @@ fn ballroom_floor(p:vec2f,base:vec3f,rough:f32,dx:vec2f,dy:vec2f,aa:f32)->Paving
     let flip=1.-2.*(tile-2.*block);
     let seed=vec2f(grain(block),grain(block+37.23));
     let leaf=vec2f(grain(tile+5.1),grain(tile+71.7));
-    let s=textureSampleGrad(stone,tiles,q*flip*.36+seed,dx*flip*.36,dy*flip*.36);
+    let s=textureSampleGrad(surfaces,tiles,q*flip*.36+seed,0,dx*flip*.36,dy*flip*.36);
     let age=slow(p*.117,aa*.234);
     let near=slow(p*.61,aa*1.22);
 
@@ -61,7 +61,7 @@ fn ballroom_floor(p:vec2f,base:vec3f,rough:f32,dx:vec2f,dy:vec2f,aa:f32)->Paving
     slab*=1.-.52*hair*(1.-seam);
     var c=slab;
     if border+bezel>0. {
-        let rail=textureSampleGrad(stone,tiles,p*.53+.31,dx*.53,dy*.53);
+        let rail=textureSampleGrad(surfaces,tiles,p*.53+.31,0,dx*.53,dy*.53);
         let pale=veined(vec3f(.40,.335,.25)*(.86+.28*grain(tile+vec2f(step(edge.x,edge.y),19.))),rail);
         c=mix(mix(c,pale,border),veined(vec3f(.115,.022,.020),rail),bezel);
     }
@@ -135,8 +135,8 @@ fn terrace_floor(p_in:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32,rain:f32)->Pavin
     let swap=seed.x>.5;
     let uv=select(q,q.yx,swap)*flip*.62+seed;
     let du=select(dx,dx.yx,swap)*flip*.62;let dv=select(dy,dy.yx,swap)*flip*.62;
-    let s=textureSampleGrad(stone,tiles,uv,du,dv);
-    var cut=(textureSampleGrad(stone_n,tiles,uv,du,dv).xy-.5)*flip;
+    let s=textureSampleGrad(surfaces,tiles,uv,0,du,dv);
+    var cut=(textureSampleGrad(reliefs,tiles,uv,0,du,dv).xy-.5)*flip;
     cut=select(cut,cut.yx,swap);
 
     // Rounded, broken arrises. A bite is missing from some of the corners.
@@ -188,8 +188,8 @@ fn garage_floor(p:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32)->Paving {
     let id=floor(g);
     let q=(g-id-.5)*sett;
     let seed=vec2f(grain(id),grain(id+19.7));
-    let s=textureSampleGrad(stone,tiles,p*1.27+seed,dx*1.27,dy*1.27);
-    let cut=textureSampleGrad(stone_n,tiles,p*2.1+seed,dx*2.1,dy*2.1).xy-.5;
+    let s=textureSampleGrad(surfaces,tiles,p*1.27+seed,0,dx*1.27,dy*1.27);
+    let cut=textureSampleGrad(reliefs,tiles,p*2.1+seed,0,dx*2.1,dy*2.1).xy-.5;
     let h=.5*sett-abs(q);
     let edge=min(min(h.x,h.y),(h.x+h.y-.016)*.7071)-.005*(close.b-.5);
     let seen=1.-smoothstep(.018,.07,aa);
@@ -249,7 +249,7 @@ fn kitchen_floor(p:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32)->Paving {
     let seen=1.-smoothstep(.012,.05,aa);
     let joint=mix(.05,within(edge-.0014,max(aa,.0005)),seen);
     let black=mix(.17,within(corner,aa*1.42),seen);
-    let s=textureSampleGrad(stone,tiles,p*.9+seed,dx*.9,dy*.9);
+    let s=textureSampleGrad(surfaces,tiles,p*.9+seed,0,dx*.9,dy*.9);
     var c=mix(base*vec3f(2.5,2.3,2.0)*(.90+.22*seed.x*seen),vec3f(.020,.022,.026),black);
     c*=.86+.22*s.b;
     // Some are crazed, one or two have been replaced with a yellower batch.
@@ -290,7 +290,7 @@ fn suite_floor(p:vec2f,base:vec3f,dx:vec2f,dy:vec2f,aa:f32)->Paving {
     let seen=1.-smoothstep(.010,.045,aa);
     let gu=vec2f(dot(dx,along),dot(dx,across));let gv=vec2f(dot(dy,along),dot(dy,across));
     let scale=vec2f(.62,2.1);
-    let fibre=textureSampleGrad(wall,tiles,q*scale+seed,gu*scale,gv*scale);
+    let fibre=textureSampleGrad(surfaces,tiles,q*scale+seed,1,gu*scale,gv*scale);
     let soil=slow(p*.21,aa*.42);
     let ring=.5+.5*cos(6.2832*(fibre.g*6.+q.y*(16.+40.*seed.x)+seed.y));
     let figure=mix(.5,ring,1.-smoothstep(.003,.016,aa))*.45+.55*fibre.a;
@@ -317,7 +317,7 @@ fn slab_floor(p:vec2f,base:vec3f,rough:f32,setting:f32,dx:vec2f,dy:vec2f,aa:f32)
     let seed=vec2f(grain(tile),grain(tile+37.23));
     let flip=step(vec2f(.5),seed)*2.-1.;
     let uv=q*flip*.48+seed;
-    let s=textureSampleGrad(stone,tiles,uv,dx*flip*.48,dy*flip*.48);
+    let s=textureSampleGrad(surfaces,tiles,uv,0,dx*flip*.48,dy*flip*.48);
     let age=slow(p*.23,aa*.46);
     let h=.5*cell-abs(q);
     let edge=min(h.x,h.y);
@@ -329,7 +329,7 @@ fn slab_floor(p:vec2f,base:vec3f,rough:f32,setting:f32,dx:vec2f,dy:vec2f,aa:f32)
     var c=veined(base*(1.02+.36*(seed.y-.5)),s)*(1.-.62*max(joint,bezel*setting));
     c*=1.-.2*age.g;
     let bevel=(1.-smoothstep(vec2f(.002),vec2f(.009),h))*(1.-smoothstep(.002,.011,aa));
-    let cut=(textureSampleGrad(stone_n,tiles,uv,dx*flip*.48,dy*flip*.48).xy-.5)*flip;
+    let cut=(textureSampleGrad(reliefs,tiles,uv,0,dx*flip*.48,dy*flip*.48).xy-.5)*flip;
     let tilt=cut*mix(.34,.03,setting)+abrasion(p,aa)*.05+.0026*(seed-.5)+.027*sign(q)*bevel;
     let r=clamp(rough*(.78+.44*age.g)+.1*(seed.x-.5)+.26*joint,.10,1.);
     return Paving(mix(c,vec3f(.39,.20,.061),brass),tilt,mix(r,.34,brass),.81*brass,0.,max(joint,bezel*setting));

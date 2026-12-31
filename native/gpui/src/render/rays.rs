@@ -37,15 +37,25 @@ const SHADES: u8 = 2;
 /// À-trous passes after the temporal one, each reaching twice as far.
 const PASSES: usize = 4;
 
+fn ray_limits_supported(l: &gpu::Limits) -> bool {
+    l.max_acceleration_structures_per_shader_stage >= 2
+        && l.max_blas_primitive_count > 0
+        && l.max_blas_geometry_count > 0
+        && l.max_tlas_instance_count > 0
+}
 pub(super) fn features(adapter: &gpu::Adapter) -> gpu::Features {
-    adapter.features() & gpu::Features::EXPERIMENTAL_RAY_QUERY
+    if adapter
+        .features()
+        .contains(gpu::Features::EXPERIMENTAL_RAY_QUERY)
+        && ray_limits_supported(&adapter.limits())
+    {
+        gpu::Features::EXPERIMENTAL_RAY_QUERY
+    } else {
+        gpu::Features::empty()
+    }
 }
 pub(super) fn limits(adapter: &gpu::Adapter) -> gpu::Limits {
-    let mut limits = gpu::Limits {
-        // The stage reads the traced light and reflections besides its sixteen materials.
-        max_sampled_textures_per_shader_stage: 18,
-        ..Default::default()
-    };
+    let mut limits = gpu::Limits::default();
     if !features(adapter).is_empty() {
         let has = adapter.limits();
         limits.max_blas_primitive_count = has.max_blas_primitive_count;
@@ -57,7 +67,9 @@ pub(super) fn limits(adapter: &gpu::Adapter) -> gpu::Limits {
 }
 /// What a mesh buffer needs so that rays can hit it.
 pub(super) fn input(d: &gpu::Device) -> Use {
-    if d.features().contains(gpu::Features::EXPERIMENTAL_RAY_QUERY) {
+    if d.features().contains(gpu::Features::EXPERIMENTAL_RAY_QUERY)
+        && ray_limits_supported(&d.limits())
+    {
         Use::BLAS_INPUT
     } else {
         Use::empty()
@@ -1137,5 +1149,33 @@ mod tests {
         assert_eq!(at(0.), [1, 0, u16::MAX]);
         assert_eq!(at(20.), [2, u16::MAX, u16::MAX]);
         assert_eq!(at(10.), [u16::MAX; 3]);
+    }
+
+    #[test]
+    fn pipelines_and_ray_fallback_work_with_default_limits_and_no_ray_queries() {
+        let instance = gpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+            power_preference: gpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("GPU adapter");
+        let (d, q) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+            label: Some("portable-defaults"),
+            required_features: gpu::Features::empty(),
+            required_limits: gpu::Limits::default(),
+            experimental_features: gpu::ExperimentalFeatures::disabled(),
+            ..Default::default()
+        }))
+        .expect("device with default limits and no ray queries");
+        let scope = d.push_error_scope(gpu::ErrorFilter::Validation);
+        let _pipelines = pipeline::Pipelines::new(&d, pipeline::OUTPUT);
+        assert!(input(&d).is_empty());
+        assert!(Rays::new(&d, &q).is_none());
+        let _fallback = untraced(&d);
+        if let Some(err) = pollster::block_on(scope.pop()) {
+            panic!("validation error under default limits without ray queries: {err}");
+        }
     }
 }

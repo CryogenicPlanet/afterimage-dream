@@ -1645,10 +1645,8 @@ struct LightingResources {
     sampler: gpu::Sampler,
     sampler_ultra: gpu::Sampler,
     shadow_filter: gpu::Sampler,
-    marble: gpu::TextureView,
-    marble_n: gpu::TextureView,
-    wall: gpu::TextureView,
-    wall_n: gpu::TextureView,
+    surfaces: gpu::TextureView,
+    reliefs: gpu::TextureView,
     deck: gpu::TextureView,
     deck_n: gpu::TextureView,
     signs: gpu::TextureView,
@@ -1681,31 +1679,29 @@ impl LightingResources {
             let frame = &frame[view];
             // Rays start from what the stage camera sees, so only it can use them.
             let [light, mirror] = traced.filter(|_| view == STAGE).unwrap_or(&self.untraced);
-            group(
+            pipeline::group_indexed(
                 d,
                 layout,
                 &[
-                    frame.as_entire_binding(),
-                    skin.as_entire_binding(),
-                    S(sampler),
-                    TV(&self.marble),
-                    TV(&self.marble_n),
-                    TV(&self.wall),
-                    TV(&self.wall_n),
-                    TV(&self.deck),
-                    TV(&self.deck_n),
-                    TV(&self.signs),
-                    TV(shadow),
-                    S(&self.shadow_filter),
-                    TV(ripples),
-                    TV(&self.album),
-                    TV(&self.fields[0]),
-                    TV(&self.fields[1]),
-                    TV(&self.sky),
-                    self.river_columns.as_entire_binding(),
-                    self.frost.as_entire_binding(),
-                    TV(light),
-                    TV(mirror),
+                    (0, frame.as_entire_binding()),
+                    (1, skin.as_entire_binding()),
+                    (2, S(sampler)),
+                    (3, TV(&self.surfaces)),
+                    (4, TV(&self.reliefs)),
+                    (7, TV(&self.deck)),
+                    (8, TV(&self.deck_n)),
+                    (9, TV(&self.signs)),
+                    (10, TV(shadow)),
+                    (11, S(&self.shadow_filter)),
+                    (12, TV(ripples)),
+                    (13, TV(&self.album)),
+                    (14, TV(&self.fields[0])),
+                    (15, TV(&self.fields[1])),
+                    (16, TV(&self.sky)),
+                    (17, self.river_columns.as_entire_binding()),
+                    (18, self.frost.as_entire_binding()),
+                    (19, TV(light)),
+                    (20, TV(mirror)),
                 ],
             )
         })
@@ -1924,16 +1920,21 @@ impl Renderer {
         } else {
             pipeline::OUTPUT
         };
+        let ray_features = rays::features(&adapter);
         let (d, q) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some(crate::GAME_TITLE),
             required_features: gpu_profile::features(&adapter)
-                | rays::features(&adapter)
+                | ray_features
                 | (adapter.features()
                     & (gpu::Features::TEXTURE_COMPRESSION_BC
                         | gpu::Features::RG11B10UFLOAT_RENDERABLE)),
             required_limits: rays::limits(&adapter),
-            // SAFETY: ray queries are the only experimental feature asked for.
-            experimental_features: unsafe { gpu::ExperimentalFeatures::enabled() },
+            experimental_features: if ray_features.is_empty() {
+                gpu::ExperimentalFeatures::disabled()
+            } else {
+                // SAFETY: ray queries are the only experimental feature asked for.
+                unsafe { gpu::ExperimentalFeatures::enabled() }
+            },
             ..Default::default()
         }))?;
         let sky = skylight::panorama(&d, &q);
@@ -2038,10 +2039,8 @@ impl Renderer {
             sampler,
             sampler_ultra,
             shadow_filter,
-            marble: maps["marble"].clone(),
-            marble_n: maps["cleft"].clone(),
-            wall: maps["loom"].clone(),
-            wall_n: maps["scratches"].clone(),
+            surfaces: maps["surfaces"].clone(),
+            reliefs: maps["reliefs"].clone(),
             deck: maps["deck_diff.jpg"].clone(),
             deck_n: maps["deck_nor_gl.jpg"].clone(),
             signs,
