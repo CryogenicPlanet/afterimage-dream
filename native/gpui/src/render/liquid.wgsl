@@ -154,7 +154,7 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
         let d=centre-look.lift[k].xyz;
         let r2=dot(d,d);
         if look.lift[k].w<=0. || r2>2.4*look.lift[k].w*look.lift[k].w {continue;}
-        let o=select(vec3f(0.,1.,0.),d*inverseSqrt(r2),r2>1e-10);
+        let o=select(vec3f(0.,1.,0.),d*inverseSqrt(max(r2,1e-10)),r2>1e-10);
         if sqrt(r2)<look.lift[k].w*ring(o,k,look.clock.y)*1.24 && filled[k*GLOBE+nearest(o)]>.72 {return;}
     }
     let held=look.clock.z>0. && aims[i].hold>.99 && aims[i].pull>10.;
@@ -166,7 +166,7 @@ struct Tally { corners:u32, drops:atomic<u32>, corner:u32, drop:u32 }
     let alone=1.-smoothstep(.16,.42,full);
     let n=vec3f(a.x.w,a.y.w,a.z.w);
     let edge=length(n);
-    let size=pow(p.w,1./3.);
+    let size=pow(max(p.w,0.),1./3.);
     let fast=length(v.xyz);
     // A sheet flattens its drops against the surface. A loose drop is drawn
     // out along its path by the shutter.
@@ -421,7 +421,7 @@ fn near_normal(at:vec2i,z:f32,p:vec3f)->vec3f {
     if max(jump.z,jump.w)>limit {gy=select(p-point_at(at-y,u),point_at(at+y,d)-p,jump.w<jump.z);}
     let c=cross(gy,gx);
     let c2=dot(c,c);
-    return select(vec3f(0.,1.,0.),c*inverseSqrt(c2),c2>1e-12);
+    return select(vec3f(0.,1.,0.),c*inverseSqrt(max(c2,1e-12)),c2>1e-12);
 }
 fn far_point(uv:vec2f)->vec4f {
     // Too fine a depth for the sampler, which only blends half floats.
@@ -477,8 +477,10 @@ fn lamplight(c:vec3f)->vec3f {
 fn strips(r:vec3f,spread:f32)->vec3f {
     let across=r.x*.90+r.z*.436;
     let a=.030+spread; let b=.022+spread;
-    let sky=exp(-pow(abs(across+.47)/a,2.))*smoothstep(-.35,.1,r.y)*(1.-smoothstep(.62,.80,r.y))*(.030/a);
-    let side=exp(-pow(abs(across-.65)/b,2.))*(1.-smoothstep(.30,.62,abs(r.y-.10)))*(.022/b);
+    let sa=(across+.47)/a;
+    let sb=(across-.65)/b;
+    let sky=exp(-sa*sa)*smoothstep(-.35,.1,r.y)*(1.-smoothstep(.62,.80,r.y))*(.030/a);
+    let side=exp(-sb*sb)*(1.-smoothstep(.30,.62,abs(r.y-.10)))*(.022/b);
     return (vec3f(.62,.82,1.22)*sky+vec3f(1.40,.80,.42)*side)*f.weather.x;
 }
 // The map of the room is too coarse to hold a flame, and flames are what make
@@ -560,8 +562,8 @@ fn flames(p:vec3f,d:vec3f,spread:f32)->vec3f {
         let o=q+(out+split*f32(c-1))*met.t;
         through[c]=textureSampleLevel(scene,smoothly,onto(o).xy,lod)[c];
     }
-    through=mix(surroundings(out,clamp(log2(turn*150.),0.,5.)),through,met.sure);
-    let mirror=mix(surroundings(r,clamp(log2(turned*150.),0.,5.)),
+    through=mix(surroundings(out,clamp(log2(max(1.,turn*150.)),0.,5.)),through,met.sure);
+    let mirror=mix(surroundings(r,clamp(log2(max(1.,turned*150.)),0.,5.)),
         textureSampleLevel(scene,smoothly,glance,clamp(log2(max(1.,wider)),0.,5.)).rgb,mirrored.sure);
     let polish=lamplight(mirror)+strips(r,turned)*19.+flames(p,r,turned)*1100.;
     through+=flames(q,out,turn)*30.;

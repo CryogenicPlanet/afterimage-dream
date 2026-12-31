@@ -70,6 +70,7 @@ pub struct Pipelines {
     pub town_paths: BindGroupLayout,
     pub town_life: RenderPipeline,
     pub town_life_fx: RenderPipeline,
+    pub town_life_glow: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
     pub grains: RenderPipeline,
@@ -311,6 +312,10 @@ impl Pipelines {
                     "\n",
                     include_str!("flora.wgsl"),
                     "\n",
+                    include_str!("glass.wgsl"),
+                    "\n",
+                    include_str!("fountain.wgsl"),
+                    "\n",
                     include_str!("hotel.wgsl"),
                     "\n",
                     include_str!("stonework.wgsl"),
@@ -345,7 +350,9 @@ impl Pipelines {
                     "\n",
                     include_str!("townlife.wgsl"),
                     "\n",
-                    include_str!("weather.wgsl")
+                    include_str!("weather.wgsl"),
+                    "\n",
+                    include_str!("coachwork.wgsl")
                 )
             );
             ShaderModuleDescriptor {
@@ -768,6 +775,21 @@ impl Pipelines {
             Some(ALPHA_KEEP),
             false,
         );
+        let town_life_glow = new(
+            "townFxVertex",
+            "townFxPixel",
+            &[Some(&common), Some(&town_paths)],
+            &buildings,
+            Some(BlendState {
+                color: add,
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
+            false,
+        );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
         let gloss = new("building", "roomGloss", &walls, &buildings, None, false);
         let skin_stride = new(
@@ -924,6 +946,7 @@ impl Pipelines {
             town_paths,
             town_life,
             town_life_fx,
+            town_life_glow,
             skin,
             wisps,
             tulle,

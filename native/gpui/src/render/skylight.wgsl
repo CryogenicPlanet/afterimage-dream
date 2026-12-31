@@ -141,7 +141,7 @@ fn coarse(q:vec2i)->vec4f {
     // Hard beds stand as walls over ledges of softer rock.
     let bed=here.x*2.6+rock.z*4.;
     let band=smoothstep(.28,.5,abs(fract(bed)-.5)*2.)*smoothstep(.5,1.2,here.x);
-    let k=select(0.,2.6*pow(water,.42)*(1.35-.75*rock.y)*(1.15-.5*band)/run,exit<8.);
+    let k=select(0.,2.6*pow(max(water,0.),.42)*(1.35-.75*rock.y)*(1.15-.5*band)/run,exit<8.);
     let dt=.05;
     var h=(here.x+dt*(rock.x+k*low))/(1.+dt*k);
     let hold=mix(.5,1.15,rock.y)+smoothstep(.45,1.5,here.x)*(.25+1.7*band*rock.y*rock.y);
@@ -445,7 +445,7 @@ fn cumulus(p:vec2f,z:f32,fine:f32)->f32 {
     let weather=fbm(q*.27+11.,3);
     let at=vec3f(q,z*THICK);
     let big=textureSampleLevel(heaps,tiled,at/3.3,0.).x-.5;
-    let form=-.36*pow(z,1.4)-.55*smoothstep(.10,0.,z);
+    let form=-.36*pow(max(z,0.),1.4)-.55*smoothstep(.10,0.,z);
     let body=.625+1.70*weather+form+.56*big;
     // Finer heads only ever carve, hardest along the rim. Adding them would
     // scatter loose puffs around every cloud.

@@ -54,7 +54,8 @@ fn traced_light(clip:vec4f)->Traced {
 }
 fn pointLight(p:vec3f,n:vec3f,source:vec3f,strength:f32)->f32{
     let d=source-p;
-    return strength*(.17+.83*saturate(dot(n,normalize(d))))/(.53+dot(d,d));
+    let dn=d*inverseSqrt(max(1e-8,dot(d,d)));
+    return strength*(.17+.83*saturate(dot(n,dn)))/(.53+dot(d,d));
 }
 
 // Bare skin, set by the wardrobe's pixel stage. The direction in which it is
@@ -258,7 +259,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         var kindness=fill_face*vec3f(.92,.88,1.)*.70*nook+vec3f(.07,.020,.021)*(1.-shade)*b;
         // Lamps on the far side graze the outline.
         if ray.share>0. {
-            behind=received(ray.light,normalize(n-1.4*view));
+            let bv=n-1.4*view;
+            behind=received(ray.light,bv*inverseSqrt(max(1e-8,dot(bv,bv))));
         }else{
             let around=p-view*1.3+vec3f(0.,.3,0.);
             behind=energy(volume_uv(select(around,vec3f(around.x,f.fabric.w-around.y,around.z),reflected))).rgb;
@@ -378,11 +380,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let coat=(1.-rough)*(1.-rough);
     let ultra=ultra_tier();
     let use_ggx=!person && rough<.78 && (f.scene.z!=1. || ultra);
-    var aa_var=0.;
-    if person || use_ggx {
-        let dndx=dpdxCoarse(n); let dndy=dpdyCoarse(n);
-        aa_var=min(.16,.16*(dot(dndx,dndx)+dot(dndy,dndy)));
-    }
+    let dndx=dpdxCoarse(n); let dndy=dpdyCoarse(n);
+    let aa_var=select(0.,min(.16,.16*(dot(dndx,dndx)+dot(dndy,dndy))),person || use_ggx);
     if cornea {
         rgb+=handLight*tear_glint(reflect_dir,handDir,.098,eye_spread)*.67;
     }else if skin_tone {
@@ -397,10 +396,15 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     var spec=0.;
     var lamp_sheen=0.;
     if !use_ggx || (!CORE_ONLY && (style==126u || style==127u || style==128u || style==130u || (style>=140u && style<=142u))) {
-        spec=pow(saturate(dot(n,normalize(key+view))),spec_power);
-        lamp_sheen=pow(saturate(dot(n,normalize(to_lamp+view))),spec_power*.56);
+        let hvk=key+view;
+        let hvl=to_lamp+view;
+        spec=pow(saturate(dot(n,hvk*inverseSqrt(max(1e-8,dot(hvk,hvk))))),spec_power);
+        lamp_sheen=pow(saturate(dot(n,hvl*inverseSqrt(max(1e-8,dot(hvl,hvl))))),spec_power*.56);
     }
-    if use_ggx {
+    let car_coat=!CORE_ONLY && !person && is_car_paint(style,v.params);
+    if car_coat {
+        rgb=car_paint_radiance(v,n,base,view,irradiance,lamp.rgb,to_lamp,approach,key,pin,visibility,occlusion,day,environment,mirror,polish);
+    } else if use_ggx {
         // Energy-conserving GGX + roughness-attenuated Schlick Fresnel + geometric
         // specular AA for marble, brass, lacquered wood and furnishings.
         let ndv=max(.001,facing);
@@ -422,7 +426,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         rgb+=day*(.78*spec*(1.-rough)*visibility+(.07+coat*.85+rim*.58))*environment*fresnel*occlusion;
         rgb+=day*lamp.rgb*lamp_sheen*fresnel*(.25+coat*1.08)*approach;
     }
-    if polish>0. {
+    if polish>0. && !car_coat {
         rgb+=mirror*(fresnel+(max(vec3f(1.-rough),fresnel)-fresnel)*pow5(facing));
     }
     // People, vehicles, glass, water and the other individual finishes.
@@ -449,11 +453,12 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                     // Fine double lining with a row of peened fasteners along
                     // the lower panels. Integrate it across oblique pixels.
                     let q=vec2f(v.local.z+.8, v.local.y-1.4);
+                    let fq=fwidth(q);
                     if abs(q.x)<5.684 && abs(q.y)<.374 && abs(v.local.x)>1.442 {
-                        let aa=clamp(.62*fwidth(q.y),.001,.10);
+                        let aa=clamp(.62*fq.y,.001,.10);
                         let stripe=inlay_line(abs(q.y)-.296,.009,aa)+inlay_line(abs(q.y)-.257,.003,aa);
                         let cell=abs(fract(q.x/1.442+.5)-.5)*1.442;
-                        let seam=inlay_line(cell,.005,clamp(.55*fwidth(q.x),.001,.10));
+                        let seam=inlay_line(cell,.005,clamp(.55*fq.x,.001,.10));
                         let bolt=length(vec2f(fract(q.x*5.54+.5)-.5,5.54*(abs(q.y)-.331)));
                         let head=inlay_line(bolt,.051,5.54*aa)*(1.-smoothstep(.016,.063,aa));
                         let gilt=vec3f(.49,.26,.091)*(.46+.41*field);
@@ -544,19 +549,21 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 if ray.share>0. {rgb+=power*received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
             } else if style==22u {
                 let deep=mix(.22,1.,strand.open*strand.open);
+                let hb=vec3f(0.,.35,0.)-view;
+                let back_dir=hb*inverseSqrt(max(1e-8,dot(hb,hb)));
                 rgb=(base*.55+mix(.050,.022,strand.gloss))*stage*day*deep+day*occlusion*(
                     hair_light(view,key,n,base)*pin*visibility*2.6
                     +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*power*lamp_strength)
                     +hair_light(view,fill,n,base)*cool*(.8*guess))
                     +hair_light(view,handDir,n,base)*handLight*3.
-                    +behind*hair_light(view,normalize(vec3f(0.,.35,0.)-view),-n,base)*(1.-facing)*(1.-facing)*5.;
+                    +behind*hair_light(view,back_dir,-n,base)*(1.-facing)*(1.-facing)*5.;
             } else if style==25u || style==29u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
                 let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.10+day*(.022*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
             }
         } else {
-            if style==8u || (!CORE_ONLY && style>=115u && style<=117u) {
+            if style==8u {
                 let wave=sin(35.*p.x+sin(14.*p.z+f.eye_time.w*3.)+f.eye_time.w*sqrt(f.weather.z+.01)*5.+v.uv.y*22.);
                 rgb+=day*glint*(.09+.16*rim+.10*wave*wave)+day*vec3f(.022,.11,.19)*(.5+.5*wave);
             }
@@ -639,7 +646,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         }
     }
     if MADE_LIGHTS && (person || !(style==100u && v.params.z>0.)) {
-        rgb+=practical_light(p,n,nd,view,base,rough,metal,skin_tone,nook,aa_var);
+        if !car_coat {rgb+=practical_light(p,n,nd,view,base,rough,metal,skin_tone,nook,aa_var);}
         var lit=vec3f(0.);
         var fill=vec3f(0.);
         for(var i=0u;i<SPOTS;i++) {

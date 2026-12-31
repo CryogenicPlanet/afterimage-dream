@@ -192,7 +192,7 @@ fn covered_finish(style: f32) -> bool {
         && style.fract() == 0.
         && matches!(
             style as u32,
-            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=152 | 198..=199
+            0..=19 | 34 | 40..=48 | 50..=59 | 62..=65 | 72..=79 | 86 | 89..=92 | 100..=130 | 140..=157 | 198..=199
         )
 }
 
@@ -236,7 +236,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152 | 155 | 157) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -255,8 +255,11 @@ fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
             | (101, 39, 4)
             | (102, 68, 0)
             | (103, 72 | 73, 0)
+            | (105, 4 | 6, 15)
             | (106, 25, 81)
             | (106, 23, 79)
+            | (109, 4, 0)
+            | (110, 78, 0)
             | (111, 48, 11)
             | (113, 61, 0)
             | (121, 48, 3)
@@ -462,8 +465,12 @@ fn stock_furniture_keeps_crafted_finishes_and_special_surfaces_on_the_full_shade
         (2, 68, 0),
         (3, 72, 0),
         (3, 73, 0),
+        (5, 4, 15),
+        (5, 6, 15),
         (6, 25, 81),
         (6, 23, 79),
+        (9, 4, 0),
+        (10, 78, 0),
         (11, 48, 11),
         (13, 61, 0),
         (21, 48, 3),
@@ -3552,6 +3559,7 @@ impl Renderer {
                 self.horizon.life.draw_opaque(
                     &self.device,
                     &mut r,
+                    &frustum,
                     &self.pipelines,
                     &self.valley[pass],
                 );
@@ -3567,6 +3575,7 @@ impl Renderer {
                 self.horizon.life.draw_fx(
                     &self.device,
                     &mut r,
+                    &frustum,
                     &self.pipelines,
                     &self.valley[pass],
                 );
@@ -3611,6 +3620,7 @@ impl Renderer {
             self.horizon.life.draw_opaque(
                 &self.device,
                 &mut r,
+                &frustum,
                 &self.pipelines,
                 &self.valley[pass],
             );
@@ -3640,6 +3650,7 @@ impl Renderer {
             self.horizon.life.draw_fx(
                 &self.device,
                 &mut r,
+                &frustum,
                 &self.pipelines,
                 &self.valley[pass],
             );
