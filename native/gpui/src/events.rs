@@ -34,9 +34,25 @@ struct Blackout {
     waiting: Vec<usize>,
 }
 
+fn place_phrase(location: &str) -> &'static str {
+    match location {
+        "ballroom" => "in the ballroom",
+        "toast" => "by the toast table",
+        "garden" => "in the garden",
+        "kitchen" => "in the kitchen",
+        "suites" => "by the suites",
+        "garage" => "in the garage",
+        "balcony" => "on the balcony",
+        "bar" => "by the bar",
+        "photo" => "by the photo stand",
+        _ => "nearby",
+    }
+}
+
 pub struct Run {
     blackout: Option<Blackout>,
     pub started: bool,
+    called: bool,
     queued: bool,
     pub cue: Cue,
     pub phase: Phase,
@@ -47,6 +63,7 @@ pub struct Run {
     pub sight: f32,
     off_camera: bool,
     opportunity: bool,
+    opportunity_sounded: bool,
     seated: bool,
     next_flash: f32,
     checking_film: Option<f32>,
@@ -62,6 +79,7 @@ impl Run {
             phase: Phase::Waiting,
             blackout: None,
             started: false,
+            called: false,
             queued,
             center: Vec2::ZERO,
             clock: 0.,
@@ -70,6 +88,7 @@ impl Run {
             sight: 0.,
             off_camera: false,
             opportunity: false,
+            opportunity_sounded: false,
             seated: false,
             next_flash: 2.5,
             checking_film: None,
@@ -529,6 +548,24 @@ impl Game {
             }
             r.phase = Phase::Assembling;
             r.check = self.r.seconds() + 1.;
+            let where_at = place_phrase(r.cue.location());
+            self.latest = format!("{} ({where_at}).", event.call);
+            if !r.called {
+                r.called = true;
+                if self.excursion.is_none()
+                    && (self.ui_time() >= self.until || self.speech.is_empty())
+                {
+                    self.say(format!("{} — {where_at}.", event.call), 4.5);
+                }
+                if let Some((kind, pitch)) = match r.cue.id.as_str() {
+                    "toast" => Some((crate::sound::SoundKind::Glass, 1.18)),
+                    "departure" => Some((crate::sound::SoundKind::Bell, 0.94)),
+                    "dance" => Some((crate::sound::SoundKind::Glass, 0.96)),
+                    _ => None,
+                } {
+                    self.story_sound(kind, xz(r.center, 1.5), 22., 0.65, pitch);
+                }
+            }
             self.record(
                 "Reception",
                 &format!(
@@ -605,7 +642,7 @@ impl Game {
         }
     }
     pub fn schedule(&mut self, dt: f32) {
-        if self.set.room().is_some() || self.set.shoot.is_some() {
+        if self.set.room().is_some() || self.set.shoot.is_some() || self.set.closing.is_some() {
             return;
         }
         let now = self.r.seconds();
@@ -780,16 +817,34 @@ impl Game {
                 r.started = true;
                 self.cue_started(&r.cue.id);
             }
+            let mut opened_balcony = false;
             if event.opens_balcony {
                 self.history.balcony_opened();
                 if !self.mood.balcony {
                     self.mood.balcony = true;
+                    opened_balcony = true;
                     self.rebuild();
                 }
             }
             let line = r.live_line();
+            let far = self.camera.p.distance(r.center) > 7.5 || self.excursion.is_some();
+            let mut caption = if far {
+                format!("{line} ({})", place_phrase(r.cue.location()))
+            } else {
+                line.to_owned()
+            };
+            if opened_balcony {
+                caption.push_str("\nThe terrace balcony doors stand open.");
+            }
+            if let Some((kind, pitch)) = match r.cue.id.as_str() {
+                "toast" => Some((crate::sound::SoundKind::Glass, 1.24)),
+                "departure" => Some((crate::sound::SoundKind::Bell, 1.02)),
+                _ => None,
+            } {
+                self.story_sound(kind, xz(r.center, 1.5), 22., 0.78, pitch);
+            }
             self.record("Reception", line);
-            self.say(line, 3.);
+            self.say(caption, 5.5);
             self.signal_from(r.center, line);
         }
         if let Some(elapsed) = &mut r.checking_film {
@@ -881,14 +936,28 @@ impl Game {
             r.opportunity = true;
             self.record(NAMES[i], &format!("Slipped away → {}", op.place));
         }
-        let a = &self.people[i];
-        if !a.route.is_empty()
-            || !r.marks[i].is_some_and(|m| m.action == op.action && a.pos.distance(m.point) < 0.08)
-        {
+        let (pos, floor, done) = {
+            let a = &self.people[i];
+            let arrived = a.route.is_empty()
+                && r.marks[i]
+                    .is_some_and(|m| m.action == op.action && a.pos.distance(m.point) < 0.08);
+            (a.pos, a.floor, arrived)
+        };
+        if !done {
             r.sight = 0.;
             return;
         }
-        if a.pos.distance(self.camera.p) < 5.8 && self.sees_clue(i) {
+        if !r.opportunity_sounded {
+            r.opportunity_sounded = true;
+            let spot = xz(pos, floor + 1.15);
+            let (kind, pitch) = match op.action {
+                Gesture::Key => (crate::sound::SoundKind::Metal, 1.28),
+                Gesture::Recorder => (crate::sound::SoundKind::Click, 1.12),
+                _ => (crate::sound::SoundKind::Scuff, 1.05),
+            };
+            self.story_sound(kind, spot, 12., 0.55, pitch);
+        }
+        if pos.distance(self.camera.p) < 5.8 && self.sees_clue(i) {
             r.sight += dt;
         } else {
             r.sight = 0.;
@@ -896,5 +965,69 @@ impl Game {
         if r.sight > 0.85 {
             self.evidence("observed", self.dream.fill(&op.seen));
         }
+    }
+}
+
+#[cfg(test)]
+mod story_tests {
+    use super::*;
+    use crate::sound::SoundKind;
+
+    #[test]
+    fn scenes_announce_their_room_sound_cues_balcony_and_opportunity() {
+        // Mission 2 ("album") stages the group photograph in the garden at 35s (call at 15s).
+        let mut g = Game::new(1737325).unwrap();
+        g.start();
+        g.automatic = false;
+        g.advance(16.);
+        assert_eq!(
+            g.director.current.as_ref().map(|r| r.phase),
+            Some(Phase::Assembling)
+        );
+        assert!(
+            g.speech.contains("in the garden"),
+            "assembly should announce room: {}",
+            g.speech
+        );
+        g.advance(21.);
+        assert_eq!(
+            g.director.current.as_ref().map(|r| r.phase),
+            Some(Phase::Live)
+        );
+        assert!(
+            g.speech.contains("in the garden"),
+            "live cue from afar should name room: {}",
+            g.speech
+        );
+        drop(g);
+
+        // Mission 1 ("evening"): toast chimes on call, dance announces the balcony,
+        // and the culprit's garage opportunity emits a subtle metal key sound.
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.automatic = false;
+        let before = g.sound_serial();
+        g.advance(44.);
+        assert!(
+            g.speech.contains("toast"),
+            "toast call should notify player: {}",
+            g.speech
+        );
+        assert!(g.sounds_since(before).any(|s| s.kind == SoundKind::Glass));
+        let before_op = g.sound_serial();
+        g.quick_effect("start the first dance").unwrap().unwrap();
+        g.advance(12.);
+        assert!(g.mood.balcony);
+        assert!(
+            g.speech.contains("balcony"),
+            "dance should announce balcony doors: {}",
+            g.speech
+        );
+        g.advance(32.);
+        assert!(
+            g.sounds_since(before_op)
+                .any(|s| s.kind == SoundKind::Metal),
+            "culprit reaching garage key should emit a subtle metal cue"
+        );
     }
 }
