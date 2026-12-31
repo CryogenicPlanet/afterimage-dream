@@ -24,6 +24,12 @@ fn tap(p:vec2f)->vec3f {return textureSampleLevel(hdr,bilinear,p,0.).rgb;}
 const GLOW=vec2f(1.7,5.);
 fn energy(c:vec3f)->vec3f {
     let b=max(c.r,max(c.g,c.b));
+    if camera.air.x>0. {
+        // Raise the bloom threshold by day so clouds and sunlit stone stay crisp.
+        let lo=GLOW.x+2.8*camera.air.x;
+        let hi=GLOW.y+5.5*camera.air.x;
+        return c*smoothstep(lo,hi,b)*.93/(1.+.05*b);
+    }
     return c*smoothstep(GLOW.x,GLOW.y,b)*.93/(1.+.05*b);
 }
 fn luma(c:vec3f)->f32{return dot(c,vec3f(.2126,.7152,.0722));}
@@ -86,7 +92,8 @@ fn meter(@builtin(local_invocation_id) lid:vec3u, @builtin(local_invocation_inde
             let p=clamp(vec2i(uv*size),vec2i(0),last);
             let c=textureLoad(hdr,p,0).rgb;
             let y=luma(c);
-            total+=vec2f(log2(clamp(y,.004,1.5)),1.)*weight;
+            let hi=select(1.5,mix(1.5,12.,camera.air.x),camera.air.x>0.);
+            total+=vec2f(log2(clamp(y,.004,hi)),1.)*weight;
             // Something grey lies on the line between those lights. What lies off
             // it, such as a red carpet, says nothing about them.
             let hue=log2(max(c,vec3f(.0002)));
@@ -329,7 +336,11 @@ struct AirOut {
         atten*=atten_step;
     }
     let haze=select(.0032,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
-    return AirOut(vec4f(cone+fog*haze*step_len*camera.weather.x,shade),inv_w);
+    var air_gain=camera.weather.x;
+    if camera.air.x>0. && ((camera.scene.x==0. && camera.eye_time.z<8.9 && abs(camera.eye_time.x)<10.8) || camera.scene.x==1.) {
+        air_gain*=1.-.85*smoothstep(.35,.95,camera.air.x);
+    }
+    return AirOut(vec4f(cone+fog*haze*step_len*air_gain,shade),inv_w);
 }
 const DIFFUSE_OFFSET=array<vec2f,8>(
     vec2f(0.5916080,0.0000000),vec2f(-0.8567427,0.7848516),vec2f(0.1340112,-1.5271022),
@@ -404,7 +415,8 @@ fn steepen(x:vec3f)->vec3f {
 fn finish_tone(x:vec3f,sat:f32)->vec3f {
     let lx=luma(x);
     let toe=1.-smoothstep(.008,.34,lx);
-    return mix(vec3f(lx),x,sat)+vec3f(.0,.00074,.0023)*toe;
+    let tint=select(vec3f(.0,.00074,.0023),vec3f(.0,.00074,.0023)*(1.-.85*camera.air.x),camera.air.x>0.);
+    return mix(vec3f(lx),x,sat)+tint*toe;
 }
 fn print_film(c:vec3f)->vec3f {
     let t=max(vec3f(0.),c-.0023);
@@ -621,8 +633,25 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         x=refraction(x,uv,world_p,glow,bloom);
     }
     // Meet a dark room most of the way, and leave it darker than a lit one.
-    x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,1.7)*(1.-.46*radial));
-    let graded=response(steepen(x));
+    var graded:vec3f;
+    if camera.air.x>0. {
+        let day=camera.air.x;
+        // Stop down smoothly for sunlit rooms and open sky while leaving
+        // windowless dark interiors (garage, kitchen) at their natural exposure.
+        let bright=day*smoothstep(-2.6,-.4,reading.x);
+        let aim=mix(-3.5,-2.75,bright);
+        let speed=mix(.50,.72,bright);
+        let floor_exp=mix(.55,.16,bright);
+        let gain=clamp(.92*exp2(speed*(aim-reading.x)),floor_exp,2.4)*(1.-mix(.46,.28,bright)*radial);
+        let wb=mix(balance(reading.y),vec3f(1.),.58*bright);
+        x*=wb*gain;
+        let lx=luma(x);
+        let curve=x*pow(clamp(lx,.005,mix(.7,1.25,bright))/mix(.11,.20,bright),mix(.28,.13,bright));
+        graded=response(curve);
+    } else {
+        x*=balance(reading.y)*(clamp(.92*exp2(.50*(-3.5-reading.x)),.55,2.4)*(1.-.46*radial));
+        graded=response(steepen(x));
+    }
     if ultra {
         x=print_film_ultra(graded);
     } else {

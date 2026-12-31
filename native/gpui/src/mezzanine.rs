@@ -168,6 +168,7 @@ fn glow(h: &mut Hotel, p: Vec3, power: f32) {
         radius: 3.75,
         core: 0.58,
         axis: Vec3::ZERO,
+        flame: false,
     });
     h.bulbs.push(LightPoint::new(p, tone * power * 0.63, 0.76));
     h.bulbs.push(LightPoint::new(p, tone * power * 1.40, 0.14));
@@ -449,6 +450,7 @@ pub fn build(h: &mut Hotel) {
                 axis: -Vec3::Y,
                 radius: 3.51,
                 core: 1.1,
+                flame: false,
             });
         }
     }
@@ -464,6 +466,7 @@ pub fn build(h: &mut Hotel) {
                 axis: -Vec3::Y,
                 radius: 5.,
                 core: 1.19,
+                flame: false,
             });
         }
     }

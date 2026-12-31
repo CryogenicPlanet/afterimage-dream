@@ -245,7 +245,25 @@ impl Uplift {
             height += depth * (rib - 0.2);
             fall += turn * (depth / width);
         }
-        height
+        self.benches(p, height)
+    }
+
+    /// Hard beds stand out of the slope as cliffs, with soft ground on the
+    /// bench above each. They follow the folds of the range and die out
+    /// sideways, so no band runs round the whole valley.
+    fn benches(&self, p: Vec2, height: f32) -> f32 {
+        const BED: f32 = 31.;
+        let fold = 13. * perlin(p / 137., self.seed ^ 0x52c1);
+        let t = (height + fold) / BED;
+        let k = t.floor();
+        let u = t - k;
+        let hard = fade(
+            -0.05,
+            0.4,
+            perlin(p / 93. + vec2(3.17, 1.83) * k, self.seed ^ 0x7e21),
+        );
+        let stepped = 0.5 * u + 0.5 * fade(0.52, 0.8, u);
+        blend(height, (k + stepped) * BED - fold, hard)
     }
 
     pub(super) fn natural(&self, h: &Highlands, p: Vec2, margin: f32, town: f32) -> f32 {

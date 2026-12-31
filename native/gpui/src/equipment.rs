@@ -545,9 +545,7 @@ impl Equipment {
             None if self.swings() => "Swing",
             None => "Use",
         };
-        Some(format!(
-            "{label}      Click   {action}      X   Put away      Tab   Architect"
-        ))
+        Some(format!("{label}      Click   {action}      X   Put away"))
     }
 }
 

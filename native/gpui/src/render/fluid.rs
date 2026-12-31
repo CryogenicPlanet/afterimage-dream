@@ -143,6 +143,9 @@ fn places(vertices: &[SkinVertex], indices: &[u16], parts: &[Part], n: u32) -> (
         }
         offset = end;
     }
+    if triangles.is_empty() {
+        return (vec![], 0.);
+    }
     let mut out: Vec<Target> = (0..n as usize)
         .into_par_iter()
         .map(|i| {
@@ -751,12 +754,10 @@ impl Fluid {
     /// Match the picture, which shows people between their last two steps.
     pub(super) fn focus(&self, d: &gpu::Device, q: &gpu::Queue, l: &Liquid, fraction: f32) {
         let up = Mat4::from_translation(l.site);
-        let bones: Vec<Mat4> = (0..PALETTE)
-            .map(|i| {
-                let (a, b) = (self.palette[0][i], self.palette[1][i]);
-                up * (a * (1. - fraction) + b * fraction)
-            })
-            .collect();
+        let bones: [Mat4; PALETTE] = std::array::from_fn(|i| {
+            let (a, b) = (self.palette[0][i], self.palette[1][i]);
+            up * (a * (1. - fraction) + b * fraction)
+        });
         q.write_buffer(&self.draw.pose, 0, cast_slice(&bones));
         let now = l.beat(l.tick);
         let (held, soft) = match now.map(|b| b.form) {
@@ -1471,26 +1472,16 @@ impl Draw {
             r.set_bind_group(0, finer, &[]);
             r.draw(0..3, 0..1);
         }
+        let near = [to(&s.raw, Some(1000.)), to(&s.skin, Some(0.))];
+        let far = [to(&s.far, Some(1000.))];
         for (back, name, colours, buffer, start) in [
-            (
-                0,
-                "water_near",
-                vec![to(&s.raw, Some(1000.)), to(&s.skin, Some(0.))],
-                &s.zbuffer,
-                1.,
-            ),
-            (
-                1,
-                "water_far",
-                vec![to(&s.far, Some(1000.))],
-                &s.far_buffer,
-                0.,
-            ),
+            (0, "water_near", &near[..], &s.zbuffer, 1.),
+            (1, "water_far", &far[..], &s.far_buffer, 0.),
         ] {
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some(name),
                 timestamp_writes: times.render(name),
-                color_attachments: &colours,
+                color_attachments: colours,
                 depth_stencil_attachment: z(
                     buffer,
                     gpu::LoadOp::Clear(start),
@@ -1595,6 +1586,31 @@ fn replay_start(l: &Liquid, live: bool) -> u32 {
 mod tests {
     use super::*;
     use crate::game::Game;
+
+    #[test]
+    fn empty_costume_places_returns_empty_without_panicking() {
+        let (targets, volume) = places(&[], &[], &[], 64);
+        assert!(targets.is_empty());
+        assert_eq!(volume, 0.);
+
+        let eye_only = [Part {
+            kind: "eye".into(),
+            indices: 3,
+            albedo: String::new(),
+            normal: None,
+        }];
+        let v = SkinVertex {
+            pos: [0.; 3],
+            normal: [0., 1., 0.],
+            uv: [0.; 2],
+            weights: [1., 0., 0., 0.],
+            joints: [0; 4],
+            open: [0; 4],
+        };
+        let (targets, volume) = places(&[v, v, v], &[0, 1, 2], &eye_only, 64);
+        assert!(targets.is_empty());
+        assert_eq!(volume, 0.);
+    }
 
     fn run_liquid(rule: &str, ticks: usize) -> Game {
         let mut g = Game::new(1737324).unwrap();

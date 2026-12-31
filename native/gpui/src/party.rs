@@ -470,8 +470,7 @@ impl Game {
 
         // Start stationary standing guests already settled into relaxed weight-on-one-leg
         // stances rather than warming up from symmetric neutral at arrival.
-        for i in 0..CAST {
-            let p = &mut self.people[i];
+        for p in self.people.iter_mut().take(CAST) {
             if p.seated == 0. && p.route.is_empty() && !p.fallen {
                 p.ease = 1.;
             }

@@ -1047,9 +1047,11 @@ mod tests {
 
     #[test]
     fn portable_pointer_computes_deltas_after_skip_and_resets_on_release() {
-        let mut pointer = Pointer::default();
-        pointer.captured = true;
-        pointer.skip = true;
+        let mut pointer = Pointer {
+            captured: true,
+            skip: true,
+            ..Default::default()
+        };
         let move_to = |x: f32, y: f32| MouseMoveEvent {
             position: gpui::point(gpui::px(x), gpui::px(y)),
             ..Default::default()

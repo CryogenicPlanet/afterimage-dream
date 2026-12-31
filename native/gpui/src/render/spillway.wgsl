@@ -151,7 +151,7 @@ fn spillSheet(v:Spill,eye:vec3f,foam:vec3f,footprint:vec2f,key:f32)->vec4f {
     let n=normalize(v.n+v.axis*(.6*(rib-.5)+.49*(thread-.5))+roll*(.27*(swell-.5)+.39*(bubbles-.5)));
     let r=reflect(-eye,n);
     let fresnel=pow(1.-saturate(abs(dot(n,eye))),3.7);
-    let sky=dome(r);
+    let sky=vault(r);
     let rim=exp(-8.7*abs(r.y-.31));
     let source=pow(saturate(dot(f.moon.xyz,r)),156.)*key;
     let glint=smoothstep(.575,.82,.61*thread+.39*bubbles);
@@ -162,12 +162,13 @@ fn spillSheet(v:Spill,eye:vec3f,foam:vec3f,footprint:vec2f,key:f32)->vec4f {
     // Under-lip light scattered through the entrained air. Its strongest
     // return is right at the mouth and it switches off in daylight.
     let led=mix(vec3f(.85,.88,1.12),f.lamps.rgb,.13)*(1.-smoothstep(.06,.71,f.air.x));
-    let scattered=led*(.19+1.76*exp(-5.6*age*age))*(.24+.98*rib+.21*thread);
+    let scattered=led*(.03+.42*exp(-9.*age))*(.15+.98*rib*rib+.31*thread);
     let water=mix(vec3f(.013,.043,.056),foam,.09+.79*froth);
     var light=water*(.41+froth)+(.075+.34*fresnel)*sky+.13*rim*foam+.54*gleam+scattered;
     light+=source*vec3f(3.,2.3,1.7)+glint*(foam*.64+spark*.86*(1.-f.air.x));
-    let holes=smoothstep(.125,.46,rib*.66+swell*.18+.16*bubbles+.24-age*.4);
-    var opacity=(.26+.53*froth+.16*fresnel+.16*hot)*(.16+.84*holes);
+    // The sheet leaves the pipe as clear water, tears and only then whitens.
+    let holes=smoothstep(.30,.58,rib*.62+swell*.20+.18*thread+.16-age*.22);
+    var opacity=(.14+.60*froth*smoothstep(.0,.55,age+.25*thread)+.30*fresnel)*(.10+.90*holes);
     if v.layer==2u {
         opacity=(1.-abs(v.data.y))*smoothstep(.08,.46,age)*smoothstep(.24,.62,swell)*.79;
         light+=foam*(.36+glint*.4);

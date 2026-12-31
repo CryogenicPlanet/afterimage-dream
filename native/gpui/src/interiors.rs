@@ -116,7 +116,12 @@ impl Hotel {
                 |h| {
                     let m = at(p, yaw);
                     let old = h.solids.len();
-                    h.asset(key, seed, m);
+                    let recipe_key = if key == "clock" && room.style == SceneStyle::Rail {
+                        "platform_clock"
+                    } else {
+                        key
+                    };
+                    h.asset(recipe_key, seed, m);
                     if key == "clock" && p.y > 1. {
                         let cap = p + Vec3::Y * dream_scenery::form(key, seed).unwrap().height;
                         let vault = if room.style == SceneStyle::Rail {
@@ -256,39 +261,44 @@ impl Hotel {
                 .asset("concourse", i.unsigned_abs() % 3, at(vec3(0., 0., z), 0.));
             self.room
                 .asset("sconce", 0, at(vec3(-6.94, 2.37, z - 2.), FRAC_PI_2));
-            self.light(vec3(-6.79, 2.43, z - 2.), 1.58);
-            self.light(vec3(0., 8.1, z - 2.), 1.8);
+            self.light(vec3(-6.79, 2.43, z - 2.), 1.72);
+            self.light(vec3(0., 8.1, z - 2.), 1.65);
             self.lamp(
                 vec3(-0.53, 5.24, z),
-                vec3(3.94, 5.77, 9.74),
+                vec3(1.15, 1.65, 2.95),
                 Vec3::NEG_Y,
                 8.21,
                 1.51,
             );
             self.lamp(
                 vec3(2.53, 1.58, z),
-                vec3(1.62, 0.74, 0.19),
+                vec3(1.75, 0.80, 0.24),
                 Vec3::NEG_X,
                 4.7,
                 0.68,
             );
         }
         self.windows(vec3(-7.16, 0., 0.), FRAC_PI_2, 2. * end, 4.7, 21);
-        // The yellow line marks the safe edge at the gap between platform and carriage.
-        for x in [1.58, 2.165, -4.38, -5.] {
+        // Worn bronze expansion strips and carved coping slabs along the platform edge.
+        for x in [1.58, 2.18, -4.38, -5.] {
             self.room
-                .block(vec3(x, 0.004, 0.), vec3(0.029, 0.009, 2. * end), GOLD);
+                .block(vec3(x, 0.004, 0.), vec3(0.025, 0.008, 2. * end), BRONZE);
         }
-        for i in -27..=27 {
+        for i in -27i32..=27 {
             let z = i as f32 * 0.49;
+            let tint = match i.rem_euclid(3) {
+                0 => 0x6f7175,
+                1 => 0x64676c,
+                _ => 0x777671,
+            };
             self.room.block(
-                vec3(1.87, 0.008, z),
-                vec3(0.467, 0.021, 0.478),
-                Paint::new(0xbe914c, 0.52, 0.15, 0., 0.),
+                vec3(1.88, 0.010, z),
+                vec3(0.472, 0.016, 0.478),
+                Paint::new(tint, 0.72, 0.03, 0., 1.),
             );
-            for x in [1.72, 1.87, 2.02] {
+            for x in [1.73, 1.88, 2.03] {
                 for dz in [-0.159, 0., 0.159] {
-                    self.room.disc(vec3(x, 0.022, z + dz), 0.034, 0.012, BRONZE);
+                    self.room.disc(vec3(x, 0.020, z + dz), 0.026, 0.007, BRONZE);
                 }
             }
         }
@@ -327,6 +337,7 @@ impl Hotel {
             self.room
                 .block(vec3(x, 4.46, 0.), vec3(0.027, 0.037, 60.), BRONZE);
         }
+        self.dress_station();
     }
     fn low_fence(&mut self, p: Vec3, width: f32) {
         for y in [0.22, 1.05] {
@@ -396,6 +407,7 @@ impl Hotel {
                     .block(vec3(x * s, 0.006, 0.), vec3(0.027, 0.013, 18.), BRONZE);
             }
         }
+        self.dress_glasshouse();
         self.site = Some(dream_scenery::vista::Site::new(Vec2::ZERO, half, 2.15));
     }
 }

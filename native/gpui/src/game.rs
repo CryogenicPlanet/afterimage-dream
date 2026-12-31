@@ -302,6 +302,7 @@ pub struct Game {
     /// True once the layer's subconscious safe or darkroom strongbox has been
     /// cracked open using a dream power (Architect edit, blast, tool, or physics bend).
     pub safe_opened: bool,
+    clock_warned: u8,
     pub guess_at: f32,
     pub hits: u32,
     pub(crate) unrest: unrest::Unrest,
@@ -461,6 +462,7 @@ impl Game {
             dialogue: Default::default(),
             opened: BTreeSet::new(),
             safe_opened: false,
+            clock_warned: 0,
             guess_at: 0.,
             hits: 0,
             unrest: Default::default(),
@@ -681,6 +683,25 @@ impl Game {
             self.say("Wrong guest. The dream is watching.", 4.);
         }
     }
+    pub(crate) fn story_sound(
+        &mut self,
+        kind: crate::sound::SoundKind,
+        at: glam::Vec3,
+        range: f32,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let cue = crate::sound::SoundCue {
+            kind,
+            at: Some(at.to_array()),
+            slot: None,
+            range,
+            volume,
+            pitch,
+        };
+        let detached = self.excursion.as_ref().is_some_and(|e| e.detached());
+        self.sounds.push(self.time(), cue, at, None, detached);
+    }
     pub fn ending(&self) -> String {
         if self.set.memory.is_some() {
             return "The memory breaks.".into();
@@ -692,6 +713,16 @@ impl Game {
                 3 => crate::journey::SCRIPT.missed.clone(),
                 _ => String::new(),
             };
+        }
+        let endings = &self.dream.mission().endings;
+        let authored = match self.r.outcome {
+            1 => &endings.won,
+            2 => &endings.collapsed,
+            3 => &endings.timeout,
+            _ => return String::new(),
+        };
+        if !authored.is_empty() {
+            return self.dream.fill(authored);
         }
         let tag = match self.r.outcome {
             1 => "Extracted",
@@ -1054,7 +1085,31 @@ impl Game {
                 },
                 &line,
             );
-            self.say(line, 8.);
+            let at = xz(self.camera.p, self.camera.eye);
+            let (kind, pitch) = if matches!(key, "observed" | "confidence" | "memory" | "idea") {
+                (crate::sound::SoundKind::Bell, 1.16)
+            } else {
+                (crate::sound::SoundKind::Click, 1.06)
+            };
+            self.story_sound(kind, at, 8., 0.52, pitch);
+            let caption = if self.set.memory.is_some() {
+                if self.dives.depth() < self.dives.limit() {
+                    format!(
+                        "{line}\nSaved to Notes (N)   ·   F   Dive deeper   ·   R   Wake to {}",
+                        self.dives.parent()
+                    )
+                } else {
+                    format!(
+                        "{line}\nSaved to Notes (N)   ·   R   Wake to {}",
+                        self.dives.parent()
+                    )
+                }
+            } else if self.frame.is_none() {
+                format!("{line}\nSaved to Notes   ·   Press N to review clues or name the culprit")
+            } else {
+                line
+            };
+            self.say(caption, 8.);
         }
     }
     pub fn go(&mut self, i: usize, target: Vec2, activity: &str, wait: f32) -> bool {
@@ -1513,6 +1568,9 @@ impl Game {
         self.step_no += 1;
         if self.step_no.is_multiple_of(2) {
             self.blood(0);
+            if self.r.outcome == 0 {
+                self.check_clock_warnings();
+            }
         }
         if self.r.outcome != 0 {
             return;
@@ -1600,6 +1658,54 @@ impl Game {
         }
         if self.step_no.is_multiple_of(9) && self.r.outcome == 0 {
             self.save_frame();
+        }
+    }
+    fn check_clock_warnings(&mut self) {
+        let left = (self.r.deadline - self.r.ticks).max(0);
+        let at = xz(self.camera.p, self.camera.eye);
+        if self.set.memory.is_some() {
+            if left <= 15 * 30 && left > 0 && self.clock_warned < 1 {
+                self.clock_warned = 1;
+                self.story_sound(crate::sound::SoundKind::Rattle, at, 10., 0.65, 0.92);
+                let tail = if self.remembered() {
+                    format!(
+                        "Press R to wake cleanly to {} and keep your training credit.",
+                        self.dives.parent()
+                    )
+                } else {
+                    "Grab the keepsake or press R to wake before the memory breaks.".into()
+                };
+                self.say(
+                    format!("The memory is destabilising — 15 seconds left.\n{tail}"),
+                    5.5,
+                );
+            }
+            return;
+        }
+        if self.frame.is_some() || self.set.room().is_some() {
+            return;
+        }
+        if left <= 20 * 30 && left > 0 && self.clock_warned < 2 {
+            self.clock_warned = 2;
+            self.story_sound(crate::sound::SoundKind::Bell, at, 16., 0.78, 1.08);
+            self.say(
+                "Twenty seconds left in the dream.\nPress N to open Notes and make your accusation.",
+                6.,
+            );
+        } else if left <= 45 * 30 && left > 0 && self.clock_warned < 1 {
+            self.clock_warned = 1;
+            self.story_sound(crate::sound::SoundKind::Bell, at, 16., 0.64, 0.96);
+            if self.ui_time() >= self.until || self.speech.is_empty() {
+                let lead = match self.dream.index {
+                    0 => "Less than a minute before the last car leaves.",
+                    1 => "Less than a minute before the night ends.",
+                    _ => "Less than a minute before the broadcast goes live.",
+                };
+                self.say(
+                    format!("{lead}\nPress N to open Notes and name the culprit."),
+                    6.,
+                );
+            }
         }
     }
     pub fn view(&self) -> View<'_> {
@@ -1791,5 +1897,82 @@ impl Game {
             tension: self.r.tension as f32 * 0.01,
             points,
         }
+    }
+}
+
+#[cfg(test)]
+mod story_tests {
+    use super::*;
+    use crate::sound::SoundKind;
+
+    #[test]
+    fn extraction_endings_and_clock_warnings_land_with_story_and_cues() {
+        for index in 0..3_u32 {
+            let mut g = Game::new(1737324 + index).unwrap();
+            g.start();
+            let who = NAMES[g.dream.answer];
+            // Evidence emits a cue, keeps Notes clean, and reminds the player to press N.
+            let before_ev = g.sound_serial();
+            g.evidence("test_clue", format!("A note naming {who}."));
+            assert_eq!(g.notes.last().unwrap(), &format!("A note naming {who}."));
+            assert!(g.speech.contains("Press N"), "{}", g.speech);
+            assert!(g.sound_serial() > before_ev);
+
+            // Check all three endings carry authored story payoff and the culprit's name.
+            for (outcome, prefix) in [
+                (1, "Extracted"),
+                (2, "The dream collapsed"),
+                (3, "Time ran out"),
+            ] {
+                g.r.outcome = outcome;
+                let line = g.ending();
+                assert!(line.starts_with(prefix), "{index}/{outcome}: {line}");
+                assert!(line.contains(who), "{index}/{outcome}: {line}");
+                assert!(!line.contains(['{', '}']), "{line}");
+                assert!(
+                    line.len() > prefix.len() + who.len() + 12,
+                    "ending should tell the player what happened: {line}"
+                );
+            }
+        }
+
+        // Hotel 45s and 20s clock warnings emit a bell and tell the player to accuse.
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.automatic = false;
+        g.director.pending.clear();
+        g.speech.clear();
+        g.r.ticks = g.r.deadline - 45 * 30 - 1;
+        let before_45 = g.sound_serial();
+        g.advance(0.2);
+        assert!(g.speech.contains("Less than a minute"), "{}", g.speech);
+        assert!(g.sounds_since(before_45).any(|e| e.kind == SoundKind::Bell));
+
+        g.r.ticks = g.r.deadline - 20 * 30 - 1;
+        let before_20 = g.sound_serial();
+        g.advance(0.2);
+        assert!(g.speech.contains("Twenty seconds"), "{}", g.speech);
+        assert!(g.sounds_since(before_20).any(|e| e.kind == SoundKind::Bell));
+
+        // Personal dream 15s destabilisation warning emits a rattle and reminds R to wake.
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        let mira = g.people[0].pos;
+        g.camera.p = mira + vec2(0., 1.8);
+        g.camera.yaw = 0.;
+        g.enter_dream().unwrap();
+        g.r.ticks = g.r.deadline - 15 * 30 - 1;
+        let before_15 = g.sound_serial();
+        g.advance(0.2);
+        assert!(g.speech.contains("15 seconds"), "{}", g.speech);
+        assert!(
+            g.speech.contains("press R") || g.speech.contains("Press R"),
+            "{}",
+            g.speech
+        );
+        assert!(
+            g.sounds_since(before_15)
+                .any(|e| e.kind == SoundKind::Rattle)
+        );
     }
 }
