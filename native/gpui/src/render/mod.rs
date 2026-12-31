@@ -30,7 +30,7 @@ use crate::{
         tulle::{self, Tulle},
     },
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use glam::{Mat4, Vec3, Vec4};
 use pipeline::{Pipelines, group};
@@ -1712,6 +1712,7 @@ impl LightingResources {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) enum SurfaceFrame {
     Presented,
     Retry,
@@ -2346,6 +2347,7 @@ impl Renderer {
         self.submitted
             .saturating_sub(self.completed.load(Ordering::Acquire))
     }
+    #[cfg(target_os = "macos")]
     pub fn present(&mut self, view: View, s: &gpu::Surface) -> Result<SurfaceFrame> {
         let image = match s.get_current_texture() {
             gpu::CurrentSurfaceTexture::Success(i) | gpu::CurrentSurfaceTexture::Suboptimal(i) => i,
@@ -2355,7 +2357,9 @@ impl Renderer {
             }
             gpu::CurrentSurfaceTexture::Timeout => return Ok(SurfaceFrame::Retry),
             gpu::CurrentSurfaceTexture::Occluded => return Ok(SurfaceFrame::Occluded),
-            gpu::CurrentSurfaceTexture::Validation => bail!("Failed to acquire display surface"),
+            gpu::CurrentSurfaceTexture::Validation => {
+                anyhow::bail!("Failed to acquire display surface")
+            }
         };
         let target = image.texture.create_view(&Default::default());
         self.live = true;

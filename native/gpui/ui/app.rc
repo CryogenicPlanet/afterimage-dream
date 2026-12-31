@@ -1,0 +1,41 @@
+// Windows application icon and version metadata for Borrowed Sleep.
+// Compiled by native/gpui/build.rs via rc.exe, llvm-rc, or windres on Windows.
+//
+// NOTE: Do NOT embed `1 24 "BorrowedSleep.manifest"` here.
+// `gpui 0.3.0` (`resources/windows/gpui.rc`) already embeds resource ID 1
+// `RT_MANIFEST` (`gpui.manifest.xml`: PerMonitorV2, SegmentHeap, Common
+// Controls v6, Windows 10/11 compatibility, asInvoker), and `gpui_platform
+// 0.3.0` / `gpui_platform_windows 0.3.0` unconditionally enable
+// `gpui/windows-manifest` on Windows. Adding a second `1 24` manifest causes
+// MSVC `CVTRES : fatal error CVT1100: duplicate resource. type:MANIFEST, name:1`.
+// `BorrowedSleep.manifest` is kept alongside this file only as a reference.
+
+1 ICON "moongate.ico"
+
+1 VERSIONINFO
+FILEVERSION     0,1,0,0
+PRODUCTVERSION  0,1,0,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          0x00040004L
+FILETYPE        0x00000001L
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "Borrowed Sleep"
+            VALUE "FileDescription",  "Borrowed Sleep"
+            VALUE "FileVersion",      "0.1.0.0"
+            VALUE "InternalName",     "after-the-vows"
+            VALUE "OriginalFilename", "after-the-vows.exe"
+            VALUE "ProductName",      "Borrowed Sleep"
+            VALUE "ProductVersion",   "0.1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
