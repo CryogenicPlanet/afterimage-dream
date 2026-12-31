@@ -221,6 +221,7 @@ struct MeshCellKey {
     pos: [i32; 3],
     style_emit: u32,
     tint: [u8; 3],
+    normal_oct: u8,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -251,10 +252,16 @@ struct CellBucket<I> {
     members: Vec<I>,
 }
 
-/// Watertight vertex-clustering LOD index buffer for blurred floor reflections.
-/// Preserves topology (no cracks/holes) and references existing vertices.
-pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -> Option<Vec<u32>> {
-    if indices.len() < 9_000 {
+fn simplify_mesh_impl(
+    vertices: &[Vertex],
+    indices: &[u32],
+    min_indices: usize,
+    steps: &[f32],
+    min_area_ratio: f32,
+    max_out_ratio: f32,
+    keep_normal_oct: bool,
+) -> Option<Vec<u32>> {
+    if indices.len() < min_indices {
         return None;
     }
     let tris = indices.as_chunks::<3>().0;
@@ -272,7 +279,7 @@ pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -
     for &idx in indices {
         used[idx as usize] = true;
     }
-    for &step in &[cell_m, cell_m * 0.5] {
+    for &step in steps {
         let inv = 1. / step;
         let mut cells: HashMap<MeshCellKey, CellBucket<u32>> =
             HashMap::with_capacity(vertices.len() / 4);
@@ -295,6 +302,11 @@ pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -
                     (v.tint[1].clamp(0., 1.) * 5.).round() as u8,
                     (v.tint[2].clamp(0., 1.) * 5.).round() as u8,
                 ],
+                normal_oct: if keep_normal_oct {
+                    normal_octant(v.normal)
+                } else {
+                    0
+                },
             };
             let entry = cells.entry(key).or_insert(CellBucket {
                 sum: Vec3::ZERO,
@@ -343,11 +355,51 @@ pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -
             out_area += (p1 - p0).cross(p2 - p0).length();
             out.extend_from_slice(&[ra, rb, rc]);
         }
-        if out_area >= 0.70 * in_area && out.len() * 10 <= indices.len() * 6 {
+        if out_area >= min_area_ratio * in_area
+            && (out.len() as f32) <= (indices.len() as f32) * max_out_ratio
+        {
             return Some(out);
         }
     }
     None
+}
+
+/// Watertight vertex-clustering LOD index buffer for blurred floor reflections.
+/// Preserves topology (no cracks/holes) and references existing vertices.
+pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -> Option<Vec<u32>> {
+    simplify_mesh_impl(
+        vertices,
+        indices,
+        9_000,
+        &[cell_m, cell_m * 0.5],
+        0.70,
+        0.60,
+        false,
+    )
+}
+
+/// Build up to two normal-preserving watertight distance stand-in index lists
+/// (6 mm and 17 mm cells) for heavy rigid scene props without authored coarse
+/// meshes, returning `(feature_radius, levels)` so transitions occur below
+/// ~0.5 px vertex error.
+pub(super) fn simplify_mesh_stand_ins(vertices: &[Vertex], indices: &[u32]) -> (f32, Vec<Vec<u32>>) {
+    let mut levels = Vec::new();
+    if let Some(l1) = simplify_mesh_impl(vertices, indices, 4_500, &[0.006], 0.80, 0.78, true) {
+        let l2 = simplify_mesh_impl(vertices, indices, 4_500, &[0.017], 0.72, 0.55, true)
+            .filter(|ids| ids.len() * 100 <= l1.len() * 75);
+        levels.push(l1);
+        if let Some(l2) = l2 {
+            levels.push(l2);
+        }
+        return (35. * 0.006, levels);
+    }
+    if let Some(l2) = simplify_mesh_impl(vertices, indices, 4_500, &[0.017], 0.75, 0.65, true) {
+        levels.push(l2);
+        // Scale feature to 35x the 17 mm cell so the single level activates at
+        // ~17.7 m (~0.6 px half-cell error at 42 px) rather than 6.25 m.
+        return (35. * 0.017, levels);
+    }
+    (0., levels)
 }
 
 fn cluster_skin_part(

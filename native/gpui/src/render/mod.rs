@@ -623,6 +623,24 @@ impl PreparedGeometry {
         } else {
             MeshFinish::Fallback
         };
+        let pieces = if scene {
+            venue::Pieces::new(&mesh)
+        } else {
+            Default::default()
+        };
+        if scene
+            && mesh.coarse.is_empty()
+            && pieces.is_rigid()
+            && pieces.max_extent() <= 4.5
+            && mesh.indices.len() >= 4_500
+        {
+            let (feature, auto) =
+                reflections::simplify_mesh_stand_ins(&mesh.vertices, &mesh.indices);
+            if !auto.is_empty() {
+                mesh.coarse = auto;
+                mesh.feature = feature;
+            }
+        }
         let lod_indices = if scene {
             reflections::simplify_mesh(&mesh.vertices, &mesh.indices, 0.028)
         } else {
@@ -638,11 +656,7 @@ impl PreparedGeometry {
             } else {
                 None
             },
-            pieces: if scene {
-                venue::Pieces::new(&mesh)
-            } else {
-                Default::default()
-            },
+            pieces,
             lod_indices,
             mesh,
             scene,
@@ -984,6 +998,18 @@ impl Instances {
                 let end = self.scratch.len() as u32;
                 if start == end {
                     continue;
+                }
+                // Spatially cluster opaque flora instances so neighboring sprigs
+                // select the same stand-in LOD level and batch into fewer draws.
+                if opaque && matches!(key, Shape::Flora(_)) && end - start > 1 {
+                    self.scratch[start as usize..end as usize].sort_by_key(|i| {
+                        let p = i.transform.w_axis;
+                        (
+                            (p.x * 0.5).floor() as i32,
+                            (p.z * 0.5).floor() as i32,
+                            (p.y * 0.5).floor() as i32,
+                        )
+                    });
                 }
                 let cache_key = mesh_key(key);
                 let mesh = meshes
