@@ -4,8 +4,9 @@
 
 .DESCRIPTION
     Compiles `after-the-vows.exe` (`cargo build --release --locked`) with embedded
-    Windows icon, PerMonitorV2 High-DPI manifest, and version metadata, then stages
-    a self-contained folder at `dist-win64\Borrowed Sleep\`:
+    Windows icon and version metadata (with PerMonitorV2 / SegmentHeap / Common
+    Controls v6 manifest provided by gpui), then stages a self-contained folder at
+    `dist-win64\Borrowed Sleep\`:
       - bin\after-the-vows.exe       (matches Resources::locate()'s ../Resources path)
       - bin\wedding.dll              (Blood 0.0.25 cdylib simulation runtime)
       - bin\exposure.dll             (Blood 0.0.25 cdylib layer rules runtime)
@@ -19,24 +20,107 @@
       - Borrowed Sleep.lnk           (Windows Explorer shortcut with moongate.ico)
 
 .PARAMETER Zip
-    Also archive the staged `Borrowed Sleep` directory to `Borrowed-Sleep-win64.zip`.
+    Also archive the staged `Borrowed Sleep` directory to `Borrowed-Sleep-win64.zip`
+    and write its `Borrowed-Sleep-win64.zip.sha256` sidecar checksum.
+
+.PARAMETER Installer
+    Also build `Borrowed-Sleep-Setup-x64.exe` via Inno Setup 6 (`ui\BorrowedSleep.iss`)
+    and write its `Borrowed-Sleep-Setup-x64.exe.sha256` sidecar checksum.
 
 .PARAMETER OutDir
     Destination root directory (defaults to `dist-win64` beside this script).
+
+.PARAMETER Version
+    Optional version string passed to Inno Setup (defaults to Cargo.toml's package version).
 #>
 [CmdletBinding()]
 param(
     [switch]$Zip,
-    [string]$OutDir = ""
+    [switch]$Installer,
+    [string]$OutDir = "",
+    [string]$Version = ""
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+function Write-Sha256Sidecar {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ArtifactPath
+    )
+    $resolved = (Resolve-Path -LiteralPath $ArtifactPath).Path
+    $hash = (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash.ToLowerInvariant()
+    $fileName = [System.IO.Path]::GetFileName($resolved)
+    $sidecarPath = "$resolved.sha256"
+    # Standard GNU sha256sum format (`<64-hex>  <filename>\n`), UTF-8 without BOM.
+    [System.IO.File]::WriteAllText(
+        $sidecarPath,
+        "$hash  $fileName`n",
+        (New-Object System.Text.UTF8Encoding($false))
+    )
+    Write-Host "Wrote SHA-256 checksum $sidecarPath ($hash)"
+}
+
+function Find-InnoSetupCompiler {
+    foreach ($cmdName in @("ISCC.exe", "iscc")) {
+        $found = Get-Command $cmdName -ErrorAction SilentlyContinue
+        if ($found) {
+            return $found.Source
+        }
+    }
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)})) {
+        $candidates += Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+        $candidates += Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $candidates += Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
+    }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
+}
+
+function Resolve-AppVersion {
+    param(
+        [string]$Override,
+        [string]$CargoTomlPath
+    )
+    if (-not [string]::IsNullOrWhiteSpace($Override)) {
+        return ($Override.Trim() -replace '^[vV]', '')
+    }
+    if (Test-Path -LiteralPath $CargoTomlPath -PathType Leaf) {
+        $toml = Get-Content -LiteralPath $CargoTomlPath -Raw
+        $match = [regex]::Match($toml, '(?m)^\s*version\s*=\s*"([^"]+)"')
+        if ($match.Success) {
+            return $match.Groups[1].Value
+        }
+    }
+    return "0.1.0"
+}
+
 $base = $PSScriptRoot
 Push-Location $base
 $stage = $null
 try {
+    $iscc = $null
+    $issScript = Join-Path $base "ui\BorrowedSleep.iss"
+    if ($Installer) {
+        $iscc = Find-InnoSetupCompiler
+        if (-not $iscc) {
+            throw "Inno Setup 6 compiler (ISCC.exe) was not found on PATH or in standard Program Files / LocalAppData directories. Install Inno Setup 6 (e.g. 'winget install JRSoftware.InnoSetup' or https://jrsoftware.org/isinfo.php) and re-run .\build.ps1 -Installer."
+        }
+        if (-not (Test-Path -LiteralPath $issScript -PathType Leaf)) {
+            throw "Inno Setup script not found at $issScript"
+        }
+    }
+
     . (Join-Path $base "env.ps1")
 
     & cargo build --release --locked
@@ -96,11 +180,8 @@ try {
         if ($dllPath) {
             Copy-Item -LiteralPath $dllPath -Destination (Join-Path $stagedBin $dll) -Force
         }
-        elseif ($dll -eq "wedding.dll") {
-            throw "Required Blood runtime DLL '$dll' was not found in '$env:CARGO_TARGET_DIR\release' or '$env:VOWS_NATIVE_LIBS'."
-        }
         else {
-            Write-Warning "Blood runtime DLL '$dll' was not found in target\release; ensure dream_layers/dream_scenery built with --emit cdylib on Windows."
+            throw "Required Blood runtime DLL '$dll' was not found in '$env:CARGO_TARGET_DIR\release' or '$env:VOWS_NATIVE_LIBS'."
         }
     }
 
@@ -195,6 +276,33 @@ try {
         }
         Compress-Archive -Path $finalApp -DestinationPath $zipPath -CompressionLevel Optimal -Force
         Write-Host "Packaged $zipPath"
+        Write-Sha256Sidecar -ArtifactPath $zipPath
+    }
+
+    if ($Installer) {
+        $appVersion = Resolve-AppVersion -Override $Version -CargoTomlPath (Join-Path $base "Cargo.toml")
+        $installerBase = "Borrowed-Sleep-Setup-x64"
+        $installerPath = Join-Path $base "$installerBase.exe"
+        if (Test-Path -LiteralPath $installerPath) {
+            Remove-Item -LiteralPath $installerPath -Force
+        }
+        $sourceDirClean = $finalApp.TrimEnd('\')
+        $outputDirClean = $base.TrimEnd('\')
+        Write-Host "Compiling Windows installer with $iscc (version $appVersion)..."
+        & $iscc `
+            "/DAppVersion=$appVersion" `
+            "/DSourceDir=$sourceDirClean" `
+            "/DOutputDir=$outputDirClean" `
+            "/DOutputBaseFilename=$installerBase" `
+            $issScript
+        if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler ($iscc) failed with exit code $LASTEXITCODE"
+        }
+        if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
+            throw "Expected installer was not produced at $installerPath"
+        }
+        Write-Host "Built installer $installerPath"
+        Write-Sha256Sidecar -ArtifactPath $installerPath
     }
 }
 finally {
