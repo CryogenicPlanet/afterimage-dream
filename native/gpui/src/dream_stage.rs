@@ -318,7 +318,7 @@ impl Hotel {
         }
     }
 
-    fn enamel_sign(&mut self, style: f32, p: Vec3, yaw: f32, width: f32, height: f32) {
+    fn enamel_sign(&mut self, style: f32, variant: u32, p: Vec3, yaw: f32, width: f32, height: f32) {
         let root = at(p, yaw);
         self.room.put(
             Shape::Block,
@@ -329,6 +329,11 @@ impl Hotel {
             ),
             BRONZE,
         );
+        let code = match variant {
+            0 => 0xffffff,
+            1 => 0x808080,
+            _ => 0x202020,
+        };
         self.room.put(
             Shape::Plane,
             root * transform(
@@ -336,7 +341,15 @@ impl Hotel {
                 vec3(width, 1., height),
                 Quat::from_rotation_x(FRAC_PI_2),
             ),
-            Paint::new(0xffffff, 0.30, 0.08, 0., style),
+            Paint::new(code, 0.30, 0.08, 0., style),
+        );
+    }
+
+    fn contact_shadow(&mut self, p: Vec3, w: f32, d: f32, yaw: f32, alpha: f32) {
+        self.room.put(
+            Shape::Plane,
+            transform(vec3(p.x, 0.004, p.z), vec3(w, 1., d), Quat::from_rotation_y(yaw)),
+            SHADOW.alpha(alpha),
         );
     }
 
@@ -358,58 +371,91 @@ impl Hotel {
     pub(super) fn dress_station(&mut self) {
         self.asset("platform_set", self.seed, Mat4::IDENTITY);
         // Readable departure timetable board inside the west concourse kiosk.
-        self.enamel_sign(58., vec3(-6.292, 1.48, -0.82), FRAC_PI_2, 1.28, 0.98);
-        // Overhead enamel station name & express plaques along the west bays.
-        for (z, style) in [(-6.0, 57.), (-2.0, 59.), (2.0, 57.)] {
-            self.enamel_sign(style, vec3(-6.86, 3.42, z), FRAC_PI_2, 1.56, 0.32);
+        self.enamel_sign(58., 0, vec3(-6.292, 1.48, -0.82), FRAC_PI_2, 1.28, 0.98);
+        // Distinct station enamel plaques along the west bays so no two signs repeat in one view.
+        for (z, style, variant) in [(-6.0, 59., 0), (-2.0, 57., 2), (2.0, 59., 1)] {
+            self.enamel_sign(style, variant, vec3(-6.86, 3.42, z), FRAC_PI_2, 1.56, 0.32);
         }
-        // Enamel platform plaque beside the porter's bell desk, plus a double-sided
-        // hanging concourse sign facing along the platform length.
-        self.enamel_sign(57., vec3(-6.88, 2.28, 4.48), FRAC_PI_2, 0.96, 0.22);
-        self.enamel_sign(57., vec3(-4.25, 3.58, -1.98), 0., 1.38, 0.29);
-        self.enamel_sign(59., vec3(-4.25, 3.58, -2.02), PI, 1.38, 0.29);
+        // Baggage & mail plaque beside the porter's bell desk, plus one double-sided
+        // hanging concourse sign (PLATFORM 4 / ALPINE LINE).
+        self.enamel_sign(57., 1, vec3(-6.88, 2.28, 4.48), FRAC_PI_2, 1.06, 0.22);
+        self.enamel_sign(57., 0, vec3(-4.25, 3.58, -1.98), 0., 1.38, 0.29);
+        self.enamel_sign(59., 1, vec3(-4.25, 3.58, -2.02), PI, 1.38, 0.29);
+        // Grounded contact shadows beneath every station prop, bench, trolley & luggage group.
+        for (x, z, w, d, yaw, a) in [
+            (-5.85, 2.85, 1.28, 1.88, 0.18, 0.72),
+            (-5.68, -6.82, 1.28, 1.88, -0.14, 0.72),
+            (-6.34, -0.82, 1.75, 0.65, FRAC_PI_2, 0.68),
+            (-6.36, -3.52, 0.78, 0.78, 0., 0.66),
+            (-6.36, 3.72, 0.78, 0.78, 0., 0.66),
+            (-6.06, 4.48, 1.48, 0.96, FRAC_PI_2, 0.68),
+            (-6.18, -2.20, 1.98, 0.94, FRAC_PI_2, 0.70),
+            (-6.18, 8.10, 1.98, 0.94, FRAC_PI_2, 0.70),
+            (-5.99, -9.10, 1.98, 0.94, FRAC_PI_2, 0.70),
+            (-2.00, 3.42, 1.25, 1.25, 0., 0.56),
+            (0.99, -1.47, 1.38, 0.72, -1.29, 0.58),
+            (0.65, -5.06, 0.92, 0.68, -0.49, 0.64),
+            (1.34, -4.84, 0.92, 0.68, -0.84, 0.64),
+            (0.36, -4.68, 0.42, 0.42, 0., 0.52),
+            (-5.84, 1.51, 0.88, 0.66, 0.77, 0.64),
+            (-5.67, 9.77, 0.88, 0.66, 0.94, 0.64),
+            (-5.99, -4.71, 1.65, 1.65, 0., 0.62),
+            (-6.11, 0.48, 1.65, 1.65, 0., 0.62),
+        ] {
+            self.contact_shadow(vec3(x, 0., z), w, d, yaw, a);
+        }
+        // Subtle under-body shadow along the rail lip beneath the heavy carriage steps.
+        self.contact_shadow(vec3(2.38, 0., -3.1), 0.72, 15.8, 0., 0.42);
         // Warm pools tied directly to visible practical sources on the platform.
         // Hooded timetable lamp casting warm amber across the board and adjacent bench.
         self.lamp(
             vec3(-6.02, 1.98, -0.82),
-            vec3(1.95, 0.98, 0.42),
+            vec3(1.85, 0.94, 0.40),
             vec3(-0.35, -0.92, 0.),
-            4.2,
+            4.1,
             0.35,
         );
-        // Banker's lamp on the porter's bell desk.
+        // Banker's lamp on the porter's bell desk (aligned directly inside the green shade).
         self.lamp(
-            vec3(-5.88, 1.32, 4.10),
-            vec3(1.65, 0.88, 0.38),
-            vec3(0.15, -0.98, 0.),
-            3.4,
-            0.32,
+            vec3(-6.12, 1.30, 4.11),
+            vec3(1.42, 0.76, 0.32),
+            vec3(0.24, -0.96, 0.14).normalize(),
+            3.2,
+            0.30,
         );
         // Railway oil lantern beside Mira's suitcases.
         self.lamp(
-            vec3(0.36, 0.32, -4.68),
+            vec3(0.36, 0.24, -4.68),
             vec3(1.45, 0.68, 0.22),
             Vec3::ZERO,
             2.9,
             0.25,
         );
-        // Grazing warm accent on the hanging platform clock face & brass bezel.
+        // Gentle downward graze from the twin brass cowl lamps on the clock's top collar.
         self.lamp(
-            vec3(-1.69, 3.92, -5.25),
-            vec3(1.05, 0.68, 0.34),
-            vec3(0., -0.25, -0.96),
-            2.8,
-            0.35,
+            vec3(-1.69, 4.46, -6.04),
+            vec3(0.42, 0.28, 0.14),
+            Vec3::NEG_Y,
+            2.2,
+            0.28,
         );
-        // Warm pools spilling from the lit saloon windows & vestibule doors onto
-        // the worn coping stones, steam and drainage puddles.
-        for z in [-7.4, -4.5, -1.6, 1.3, 2.55] {
+        // Warm pools spilling strictly from the 7 LIT Pullman windows & lit vestibule doors
+        // (leaving the 3 dark/closed/berth compartments genuinely unlit outside).
+        for (z, power) in [
+            (-10.30, 0.82),
+            (-7.49, 1.00),
+            (-6.04, 0.95),
+            (-3.16, 1.05),
+            (-1.72, 0.98),
+            (1.17, 1.08),
+            (2.51, 0.92),
+        ] {
             self.lamp(
-                vec3(2.42, 1.88, z),
-                vec3(2.45, 1.02, 0.32),
-                vec3(-0.85, -0.52, 0.),
-                4.9,
-                0.55,
+                vec3(2.52, 1.92, z),
+                vec3(2.25, 0.96, 0.30) * power,
+                vec3(-0.82, -0.57, 0.).normalize(),
+                4.6,
+                0.52,
             );
         }
         // Low billowing steam drifting gently from beneath the coach bogies, pipes and steps
@@ -446,25 +492,40 @@ impl Hotel {
 
     pub(super) fn dress_glasshouse(&mut self) {
         self.asset("archive_set", self.seed, Mat4::IDENTITY);
-        // Warm practical pools carved out of cool moonlit glasshouse shadows.
-        // Green-shaded brass lamp on the enlarger table + warm working pool on the easel.
+        // Grounded contact shadows beneath every archive desk, cabinet, crate, bench & planter.
+        for (x, z, w, d, yaw, a) in [
+            (0.0, -1.66, 2.05, 1.32, 0., 0.72),
+            (0.46, -1.70, 0.62, 0.54, -0.22, 0.72),
+            (-0.52, -1.82, 0.48, 0.48, 0., 0.68),
+            (3.91, 1.14, 1.52, 0.96, -FRAC_PI_2, 0.70),
+            (-4.09, 4.23, 1.52, 0.96, FRAC_PI_2, 0.70),
+            (-4.26, -6.35, 1.72, 0.92, FRAC_PI_2, 0.74),
+            (2.96, -6.59, 1.56, 0.96, 0., 0.74),
+            (1.64, -6.59, 1.56, 0.96, 0., 0.74),
+            (-3.96, -2.20, 0.72, 0.72, 0., 0.64),
+            (-2.52, 3.92, 1.25, 1.25, 0., 0.56),
+            (3.99, 3.91, 1.98, 0.94, -FRAC_PI_2, 0.70),
+            (-4.06, 0.79, 1.98, 0.94, FRAC_PI_2, 0.70),
+            (-0.85, -7.85, 3.35, 1.48, 0., 0.62),
+            (-3.79, -4.55, 1.65, 1.65, 0., 0.64),
+            (3.86, -2.75, 1.65, 1.65, 0., 0.64),
+            (3.81, 6.79, 1.65, 1.65, 0., 0.64),
+            (-3.76, 6.69, 1.65, 1.65, 0., 0.64),
+        ] {
+            self.contact_shadow(vec3(x, 0., z), w, d, yaw, a);
+        }
+        // Every archive lamp originates strictly from a visible glowing fixture.
+        // Green-shaded brass banker's lamp on the enlarger table.
         self.lamp(
-            vec3(-0.60, 1.36, -1.94),
-            vec3(1.18, 0.62, 0.26),
+            vec3(-0.60, 1.34, -1.94),
+            vec3(1.42, 0.74, 0.30),
             vec3(0.45, -0.88, 0.22).normalize(),
-            3.3,
+            3.5,
             0.32,
         );
+        // Subtle ruby optical beam directly under the enlarger lens onto the glass negative.
         self.lamp(
-            vec3(0.0, 1.58, -1.60),
-            vec3(0.82, 0.40, 0.16),
-            Vec3::NEG_Y,
-            2.9,
-            0.38,
-        );
-        // Subtle ruby optical pool directly under the enlarger lens onto the glass negative.
-        self.lamp(
-            vec3(0.0, 1.28, -1.62),
+            vec3(0.0, 1.24, -1.62),
             vec3(1.05, 0.14, 0.05),
             Vec3::NEG_Y,
             1.45,
@@ -487,35 +548,47 @@ impl Hotel {
         );
         // Banker's lamp on top of the archive cabinets illuminating the open drawers.
         self.lamp(
-            vec3(2.30, 2.02, -6.25),
-            vec3(2.10, 1.04, 0.40),
+            vec3(2.30, 2.02, -6.28),
+            vec3(2.05, 1.02, 0.40),
             vec3(0., -0.78, 0.62).normalize(),
             3.9,
             0.35,
         );
-        // Warm pool over the west darkroom wash bench.
+        // Clamped brass gooseneck work lamp mounted to the west darkroom wash bench.
         self.lamp(
-            vec3(-4.05, 1.48, -6.35),
-            vec3(1.55, 0.80, 0.34),
+            vec3(-4.24, 1.40, -6.41),
+            vec3(1.48, 0.78, 0.32),
+            vec3(0.14, -0.98, 0.08).normalize(),
+            3.0,
+            0.30,
+        );
+        // Bronze cornice weir light rail & twin submerged basin uplights on the water curtain.
+        self.lamp(
+            vec3(-0.85, 2.60, -7.72),
+            vec3(0.68, 0.80, 0.94),
             Vec3::NEG_Y,
-            3.2,
-            0.32,
+            3.8,
+            0.40,
         );
-        // Overhead warm-cool accent lighting the water curtain weir & splash line.
-        self.lamp(
-            vec3(-0.85, 2.65, -7.62),
-            vec3(1.35, 1.48, 1.65),
-            Vec3::NEG_Y,
-            4.1,
-            0.42,
-        );
-        self.lamp(
-            vec3(-0.85, 0.56, -7.35),
-            vec3(0.55, 0.82, 0.96),
-            Vec3::Y,
-            2.9,
-            0.38,
-        );
+        for sx in [-1.45, -0.25] {
+            self.lamp(
+                vec3(sx, 0.28, -7.42),
+                vec3(0.32, 0.46, 0.56),
+                vec3(0., 0.92, -0.39).normalize(),
+                2.6,
+                0.35,
+            );
+        }
+        // Subtle warm pools from the glowing wall sconces illuminating the hanging drying lines.
+        for (x, z) in [(4.72, -2.0), (4.72, 2.0), (-4.72, 2.0)] {
+            self.lamp(
+                vec3(x, 2.15, z),
+                vec3(0.75, 0.44, 0.18),
+                vec3(-x.signum() * 0.55, -0.83, 0.).normalize(),
+                3.6,
+                0.42,
+            );
+        }
         // Drifting golden dust motes suspended in the warm lamplight pools.
         let warm = vec3(1.0, 0.74, 0.40);
         let cool = vec3(0.62, 0.80, 1.0);
