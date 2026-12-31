@@ -10,13 +10,11 @@ const SEAMS: usize = 168;
 const ROWS: usize = 56;
 const HEIGHT: f32 = 1.054;
 
-fn silk(t: f32, angle: f32) -> Vec3 {
-    let side = angle.sin();
-    let front = angle.cos();
-    let back = (-front).max(0.);
+/// The skirt without its folds: half its width, half its depth and how far
+/// forward its middle is. `back` is 1 straight behind her.
+fn outline(t: f32, back: f32) -> Vec3 {
     let fall = t.powf(1.45);
     let hem = smooth(0.81, 1., t);
-    let waist = smooth(0., 0.026, t);
     let hip = smooth(0., 0.225, t);
     let flare = 0.163 + 0.052 * hip + 0.177 * fall + 0.063 * hem;
     let spread = 0.112
@@ -24,6 +22,33 @@ fn silk(t: f32, angle: f32) -> Vec3 {
         + 0.193 * fall
         + 0.059 * hem
         + back * back * (0.144 * hem + 0.056 * fall);
+    vec3(flare, spread, 0.058 - 0.032 * hip - 0.03 * hem)
+}
+
+/// The nearest point on the outside of the folds to one that is `gap` or less
+/// from them.
+pub(super) fn outside(p: Vec3, gap: f32) -> Option<Vec3> {
+    let t = 1. - (p.y - 0.008) / HEIGHT;
+    if !(0. ..=1.).contains(&t) {
+        return None;
+    }
+    let away = p.z - outline(t, 0.).z;
+    let back = (-away / away.hypot(p.x).max(1e-4)).max(0.);
+    let form = outline(t, back) + vec3(1., 1., 0.) * (gap + 0.030 * t);
+    let reach = (p.x / form.x).hypot(away / form.y);
+    (reach < 1.).then(|| {
+        let out = 1. / reach.max(0.05);
+        vec3(p.x * out, p.y, form.z + away * out)
+    })
+}
+
+fn silk(t: f32, angle: f32) -> Vec3 {
+    let side = angle.sin();
+    let front = angle.cos();
+    let back = (-front).max(0.);
+    let fall = t.powf(1.45);
+    let waist = smooth(0., 0.026, t);
+    let form = outline(t, back);
     let gather = 0.0053 * waist + 0.024 * fall;
     let tail = t * t * (0.04 * side - 0.12 * back);
     let a = angle + 0.055 * (3. * angle + t * 1.6).sin() + tail;
@@ -37,9 +62,9 @@ fn silk(t: f32, angle: f32) -> Vec3 {
     let y =
         HEIGHT * (1. - t) + 0.008 + t * t * t * (0.004 * (9. * angle + 0.147).cos() - 0.003 * back);
     vec3(
-        (flare + drape) * side,
+        (form.x + drape) * side,
         y,
-        (spread + drape) * front + 0.058 - 0.032 * hip - 0.03 * hem,
+        (form.y + drape) * front + form.z,
     )
 }
 

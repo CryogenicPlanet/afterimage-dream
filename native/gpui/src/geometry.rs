@@ -58,7 +58,6 @@ pub enum Shape {
     Flora(dream_scenery::Flora),
     Cone,
     Plane,
-    Veil,
     Tulle,
     Velvet,
     Filigree,
@@ -728,34 +727,6 @@ impl Mesh {
                             .normalize_or_zero(),
                     )
                 });
-            }
-            Shape::Veil => {
-                for layer in [0., 1.] {
-                    let p = |u: f32, v: f32| {
-                        let a = 2. * u - 1.;
-                        let w = 0.069 + 0.17 * (1. - (-v * 6.).exp()) + 0.11 * v;
-                        let wave = (61. * u + (v * 3.).sin() * 2.).sin()
-                            + 0.37 * (107. * u - v * 4.).sin();
-                        vec3(
-                            a * w + (0.004 + 0.01 * v) * (23. * u + v * 5.).sin(),
-                            1.696
-                                - v * (1.32 - 0.64 * layer) * (1. - 0.18 * a.abs().powi(5))
-                                - a * a * 0.039,
-                            -0.031 - 0.16 * (1. - (-6. * v).exp()) - 0.18 * v * v - layer * 0.042
-                                + 0.102 * a * a
-                                + wave * (0.008 + 0.018 * v),
-                        )
-                    };
-                    s.patch(100, 28, |u, v| {
-                        let q = p(u, v);
-                        (
-                            q,
-                            (p(u + 0.001, v) - q)
-                                .cross(p(u, v + 0.001) - q)
-                                .normalize_or_zero(),
-                        )
-                    });
-                }
             }
             Shape::Setting(_, alpha)
             | Shape::Recipe(_, _, _, alpha)

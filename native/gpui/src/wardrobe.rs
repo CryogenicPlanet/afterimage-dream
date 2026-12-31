@@ -18,6 +18,7 @@ mod palms;
 mod pivot;
 pub(crate) mod stance;
 mod strike;
+pub(crate) mod tulle;
 pub(crate) mod waltz;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};
 pub mod satin;
@@ -259,7 +260,6 @@ pub struct Pose {
     pub bones: [Mat4; PALETTE],
     pub palms: [Vec3; 2],
     pub held: Option<(Held, Mat4)>,
-    pub body: Mat4,
 }
 #[derive(Clone, Copy)]
 enum Grasp {
@@ -1021,22 +1021,15 @@ impl Wardrobe {
             None => 0.34 * idle[s] * (1. - 0.7 * busy[s]),
         };
         rig.close_fingers(&mut bones, [0, 1].map(|s| clenched.max(slack(s))), idle);
-        let mut body = rig.base;
         if first {
             let feet = [bones[29], bones[32]];
-            if m.collapse > 0. {
-                (body, bones[BONES]) = rig.drape(m, support, bones[4], feet);
+            bones[BONES] = if m.collapse > 0. {
+                rig.drape(m, support, feet)
+            } else if let Some(train) = m.train.filter(|_| reaction.is_some()) {
+                train.drape(rig.base, support, feet, m)
             } else {
-                bones[BONES] = if let Some(train) = m.train.filter(|_| reaction.is_some()) {
-                    train.drape(body, support, feet, m)
-                } else {
-                    satin::hem(body, support, feet)
-                };
-                // The veil hangs vertically from the comb as the head moves.
-                let pin = vec3(0., 1.696, -0.031);
-                let shift = bones[26].transform_point3(pin) - body.transform_point3(pin);
-                body.w_axis += shift.extend(0.);
-            }
+                satin::hem(rig.base, support, feet)
+            };
         } else if skirt {
             bones[BONES] = rig.skirt(m, bones[1]);
         }
@@ -1045,7 +1038,6 @@ impl Wardrobe {
             bones,
             palms,
             held,
-            body,
         }
     }
 }
