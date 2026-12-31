@@ -248,7 +248,7 @@ fn streaks(q:vec2f,down:vec2f)->f32 {
         sum+=near*(noise(c*vec2f(.9,.17)+a*31.)-.5+.7*(noise(c*vec2f(2.1,.4)+a*17.+19.)-.5));
         total+=near;
     }
-    return sum/total;
+    return sum/max(total,1e-6);
 }
 fn slope_to(u:f32,v:f32)->f32 {
     let g=terrain(u,v);
@@ -431,7 +431,7 @@ fn heads(p:vec3f,cells:f32)->f32 {
 @compute @workgroup_size(8,8) fn vapour(@builtin(global_invocation_id) at:vec3u) {
     let id=vec3u(at.x,at.y%128u,at.y/128u);
     let p=(vec3f(id)+.5)/128.;
-    let broad=.56*heads(p,4.)+.29*heads(p,9.)+.15*heads(p,19.);
+    let broad=.68*heads(p,4.)+.24*heads(p,9.)+.08*heads(p,19.);
     let small=.60*heads(p+.37,11.)+.40*heads(p+.61,25.);
     textureStore(billows,id,vec4f(broad,small,0.,1.));
 }
@@ -441,13 +441,20 @@ fn heads(p:vec3f,cells:f32)->f32 {
 const THICK=.62;
 const CLEAR=.47;
 fn cumulus(p:vec2f,z:f32,fine:f32)->f32 {
-    let q=p+.35*vec2f(fbm(p*.6+3.,2),fbm(p*.6+41.,2));
-    let weather=fbm(q*.38+11.,4);
+    let q=p+.5*vec2f(fbm(p*.45+3.,2),fbm(p*.45+41.,2));
+    let weather=fbm(q*.27+11.,3);
     let at=vec3f(q,z*THICK);
-    let big=textureSampleLevel(heaps,tiled,at/2.3,0.).x-.5;
-    let small=textureSampleLevel(heaps,tiled,at/1.05+.4,0.).y-.45;
-    let form=-.40*pow(z,1.4)-.55*smoothstep(.10,0.,z);
-    return .525+1.36*weather+form+.62*big+.30*fine*small;
+    let big=textureSampleLevel(heaps,tiled,at/3.3,0.).x-.5;
+    let form=-.36*pow(z,1.4)-.55*smoothstep(.10,0.,z);
+    let body=.625+1.70*weather+form+.56*big;
+    // Finer heads only ever carve, hardest along the rim. Adding them would
+    // scatter loose puffs around every cloud.
+    let rim=saturate(1.-(body-CLEAR)/.17);
+    if body<CLEAR-.06 {return body;}
+    let small=textureSampleLevel(heaps,tiled,at/1.25+.4,0.).y;
+    let shreds=textureSampleLevel(heaps,tiled,at*vec3f(1.,.62,1.4)/.71+.2,0.).y;
+    let grain=textureSampleLevel(heaps,tiled,at/.47+.7,0.).y;
+    return body-fine*((.17+.13*rim)*(1.-small)+(.045+.05*rim)*(1.-grain)+.17*rim*rim*(1.-shreds));
 }
 fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
     var depth=0.;
@@ -459,7 +466,7 @@ fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
         run*=1.75;
     }
     // Light that has bounced around inside a cloud goes further.
-    return .72*exp(-46.*depth)+.28*exp(-9.*depth);
+    return .72*exp(-44.*depth)+.28*exp(-7.*depth);
 }
 @compute @workgroup_size(8,8) fn billow(@builtin(global_invocation_id) id:vec3u) {
     if id.x>=COLUMNS || id.y>=CLOUDS {return;}
@@ -487,7 +494,7 @@ fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
             if !met {seat=z;}
         }
         depth+=max(0.,c-CLEAR)*path;
-        if !met && depth>.006 {met=true;seat=z;}
+        if !met && depth>.008 {met=true;seat=z;}
     }
     let at=p*(1.+seat*THICK);
     let ways=array<vec2f,4>(aside,-aside,ahead,-ahead);

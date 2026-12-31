@@ -45,6 +45,7 @@ pub struct Pipelines {
     pub town_front: [RenderPipeline; 2],
     pub town_trim: [RenderPipeline; 2],
     pub town_pierced: RenderPipeline,
+    pub quay: [RenderPipeline; 2],
     pub covered: [RenderPipeline; 2],
     pub core_covered: [RenderPipeline; 2],
     pub core_wall: [RenderPipeline; 2],
@@ -65,6 +66,9 @@ pub struct Pipelines {
     pub core_alpha: [RenderPipeline; 2],
     pub optical_alpha: [RenderPipeline; 2],
     pub spillway: RenderPipeline,
+    pub town_paths: BindGroupLayout,
+    pub town_life: RenderPipeline,
+    pub town_life_fx: RenderPipeline,
     pub sky: RenderPipeline,
     pub particles: RenderPipeline,
     pub grains: RenderPipeline,
@@ -187,6 +191,12 @@ impl Pipelines {
         );
         let occlusion = layout(d, "Silhouette", &[uniform, storage]);
         let projection = layout_from(d, "Shadow camera", &[uniform], 7);
+        let town_paths = layout_from(
+            d,
+            "Town paths",
+            &[(ShaderStages::VERTEX_FRAGMENT, storage.1)],
+            8,
+        );
         let common = layout(
             d,
             "Stage",
@@ -303,7 +313,11 @@ impl Pipelines {
                     "\n",
                     include_str!("portals.wgsl"),
                     "\n",
-                    include_str!("spillway.wgsl")
+                    include_str!("spillway.wgsl"),
+                    "\n",
+                    include_str!("townlife.wgsl"),
+                    "\n",
+                    include_str!("weather.wgsl")
                 )
             );
             ShaderModuleDescriptor {
@@ -598,11 +612,13 @@ impl Pipelines {
                 "trimPixel",
                 "trimClipped",
                 "piercedPixel",
+                "quayPixel",
+                "quayClipped",
             ]
             .into_par_iter()
             .map(|fs| new("building", fs, &walls, &buildings, None, true))
             .collect();
-            <[RenderPipeline; 7]>::try_from(outdoor).unwrap()
+            <[RenderPipeline; 9]>::try_from(outdoor).unwrap()
         };
         let costumes = || {
             rayon::join(
@@ -633,6 +649,8 @@ impl Pipelines {
                         trim,
                         trim_cut,
                         town_pierced,
+                        quay,
+                        quay_cut,
                     ],
                 ),
             ),
@@ -656,6 +674,22 @@ impl Pipelines {
             "spillVertex",
             "spillPixel",
             &[Some(&common)],
+            &buildings,
+            Some(ALPHA_KEEP),
+            false,
+        );
+        let town_life = new(
+            "townLifeVertex",
+            "townLifePixel",
+            &[Some(&common), Some(&town_paths)],
+            &buildings,
+            None,
+            true,
+        );
+        let town_life_fx = new(
+            "townFxVertex",
+            "townFxPixel",
+            &[Some(&common), Some(&town_paths)],
             &buildings,
             Some(ALPHA_KEEP),
             false,
@@ -791,6 +825,7 @@ impl Pipelines {
             town_front: [front, front_cut],
             town_trim: [trim, trim_cut],
             town_pierced,
+            quay: [quay, quay_cut],
             covered,
             core_covered,
             core_wall,
@@ -808,6 +843,9 @@ impl Pipelines {
             core_alpha,
             optical_alpha,
             spillway,
+            town_paths,
+            town_life,
+            town_life_fx,
             skin,
             wisps,
             tulle,

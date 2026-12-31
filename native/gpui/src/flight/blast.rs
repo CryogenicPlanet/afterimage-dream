@@ -177,7 +177,7 @@ impl Game {
             glass: service.glass,
             pressure: w.force,
         };
-        self.startle_at(center, true);
+        self.startle_blast(center, w.radius);
         facts.at(
             center.xz(),
             w.radius,

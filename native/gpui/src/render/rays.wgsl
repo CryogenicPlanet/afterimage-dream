@@ -137,8 +137,9 @@ fn clear_way(start:vec3f,toward:vec3f,near:f32,far:f32)->bool {
             let o=l.core*vec3f(.5*(v.x-.5),.9*(v.y-.35),.5*fract(7.*v.x)-.25);
             let to=l.at+o-start;
             let far=length(to);
-            if clear_way(start,to/far,near,max(near+.01,far-.5*l.core)) {
-                let h=harmonic(e*(total/weight),to/far);
+            let shade=.5*l.core;
+            if far<=shade+near+.01 || clear_way(start,to/far,near,far-shade) {
+                let h=harmonic(e*(total/weight),to/max(far,1e-5));
                 light=Harmonics(light.shape+h.shape,light.tint+h.tint);
             }
         }

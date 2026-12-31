@@ -448,10 +448,15 @@ Object.defineProperty(w,"snow",{
   set(level){castSnow=true;visitSnow=level; w.environment.shower=null}
 })
 function shower(kind,options={}){
-  const next={kind,color:null,wind:[0,0],density:1,scale:1,speed:1}
+  const next={kind,color:null,wind:[0,0],density:1,scale:1,speed:1,lightning:0}
   patchScene(next,options,["color"])
   castSnow=kind==="snow"
   w.environment.shower=next
+}
+function storm(options={}){
+  const {haze=2.1,clouds=0.95,drift=3.8,...rain}=options
+  sky({haze,clouds,drift})
+  shower("rain",{wind:[7,-4],density:1.6,lightning:1,...rain})
 }
 function clearWeather(){shower("snow",{density:0})}
 function fold(options={}){

@@ -311,7 +311,7 @@ fn carries_flute(id: usize) -> bool {
     id >= 8 && id % 4 == 3
 }
 
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
+pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
@@ -802,6 +802,7 @@ impl Wardrobe {
             .or_else(|| (responsive && m.swing != 0.).then(|| flinch::fight(m.swing)));
         let grief = flinch::Grief::sample(reaction, event_time, sit);
         let reflex = reaction.map(|r| rig.flinch(id, m, r, grief, event_time));
+        rig.kneel(grief, !first);
         let mut targets = [None, None];
         let mut held = None;
         let mut grip = |item: Held, q: Vec3, offsets: [Option<Vec3>; 2], tilt: f32| {
@@ -988,6 +989,7 @@ impl Wardrobe {
         }
         if let Some(flinch) = reflex.filter(|_| m.gesture != Piano) {
             rig.cover_face(flinch, prop, grief, m);
+            rig.point_out(flinch, prop, grief);
             if carries_flute(id) && prop.is_none() && sit == 0. {
                 rig.release_flute(
                     flinch,
@@ -1052,7 +1054,8 @@ impl Wardrobe {
             bones[BONES] = if m.collapse > 0. {
                 rig.drape(m, support, feet)
             } else if let Some(train) = m.train.filter(|_| reaction.is_some()) {
-                train.drape(rig.base, support, feet, m)
+                let knees = [28, 31].map(|k| rig.world[k].w_axis.truncate());
+                train.drape(rig.base, support, feet, knees, m)
             } else {
                 satin::hem(rig.base, support, feet)
             };

@@ -33,26 +33,38 @@ fn gas_hue()->vec3f {
     let c=pow(f.lamps.rgb,vec3f(2.2));
     return mix(c,vec3f(dot(c,vec3f(.4,.5,.1))),.18);
 }
+// Colour of the lamplight on this fragment: every lantern and shop sign adds
+// its own. Set by the two loops below, read wherever a surface is lit.
+var<private> lamp_hue:vec3f;
+const LAMP_REACH=196.;
+fn lamp_colour(packed:f32)->vec3f {
+    let c=vec3f((vec3u(u32(packed))>>vec3u(16u,8u,0u))&vec3u(255u))/255.;
+    return mix(c*c,vec3f(dot(c*c,vec3f(.4,.5,.1))),.18);
+}
 // The street lanterns within reach, as one irradiance vector. Its length is
 // the light on a surface that faces the source, so a relief normal can be lit
 // from the actual side without visiting the lamps again.
 fn lantern_field(v:Varying)->vec3f {
     let p=v.intrinsic;
+    lamp_hue=gas_hue();
     if any(abs(p.xz)>vec2f(127.9)) || f.air.x>.99 {return vec3f(0.);}
     let q=vec2u((p.xz+128.)*.25);
-    let tile=(q.y*64u+q.x)*6u;
+    let tile=(q.y*64u+q.x)*7u;
     var sum=vec3f(0.);
-    for(var slot=0u;slot<24u;slot++) {
+    var hue=vec3f(0.);
+    for(var slot=0u;slot<28u;slot++) {
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
         let to=landmarkMotion(l.xyz,quay.lights[2u*j-1u],true)-p;
         let r2=dot(to,to);
-        let reach=saturate(1.-r2/196.);
-        if reach<=0. {continue;}
-        let power=f32(u32(l.w)>>16u)/255.;
-        sum+=to*(reach*reach*power*power*inverseSqrt(r2)/(.8+r2));
+        if r2>=LAMP_REACH {continue;}
+        let reach=1.-r2/LAMP_REACH;
+        let c=lamp_colour(l.w)*(reach*reach/(.8+r2));
+        sum+=to*(max(c.r,max(c.g,c.b))*inverseSqrt(max(r2,1e-6)));
+        hue+=c;
     }
+    lamp_hue=hue/max(max(hue.r,max(hue.g,hue.b)),1.e-6);
     return bendDirection(sum,v.intrinsic);
 }
 // The lanterns again, mirrored in a wet or polished surface. A low lamp draws
@@ -61,19 +73,19 @@ fn lamp_glints(v:Varying,n:vec3f,eye:vec3f,rough:f32,metal:f32)->vec3f {
     let p=v.intrinsic.xz;
     if any(abs(p)>vec2f(127.9)) || f.air.x>.99 {return vec3f(0.);}
     let q=vec2u((p+128.)*.25);
-    let tile=(q.y*64u+q.x)*6u;
+    let tile=(q.y*64u+q.x)*7u;
     let nv=max(.02,dot(n,eye));
-    var sum=0.;
-    for(var slot=0u;slot<24u;slot++) {
+    var sum=vec3f(0.);
+    for(var slot=0u;slot<28u;slot++) {
         let j=u32(quay.bins[tile+slot/4u][slot%4u]);
         if j==0u {break;}
         let l=quay.lights[2u*j-2u];
         let to=bendPoint(landmarkMotion(l.xyz,quay.lights[2u*j-1u],true))-v.p;
         let d2=max(.02,dot(to,to));
-        let reach=saturate(1.-d2/196.);
         let li=to*inverseSqrt(d2);
         let nl=dot(n,li);
-        if reach<=0. || nl<=0. {continue;}
+        if d2>=LAMP_REACH || nl<=0. {continue;}
+        let reach=1.-d2/LAMP_REACH;
         let h=normalize(li+eye);
         // The lantern is a hand wide: spread the lobe by what it subtends.
         let a=rough+.055*inverseSqrt(d2);
@@ -82,10 +94,9 @@ fn lamp_glints(v:Varying,n:vec3f,eye:vec3f,rough:f32,metal:f32)->vec3f {
         let t=nh*nh*(a2-1.)+1.;
         let shade=.5/(nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
         let fresnel=metal+(1.-metal)*pow(1.-saturate(dot(h,li)),5.);
-        let power=f32(u32(l.w)>>16u)/255.;
-        sum+=min(a2/(3.1416*t*t)*shade*fresnel*nl*reach*reach*power*power/(.8+d2)*36.,5.);
+        sum+=lamp_colour(l.w)*min(a2/(3.1416*t*t)*shade*fresnel*nl*reach*reach/(.8+d2)*36.,5.);
     }
-    return gas_hue()*sum;
+    return sum;
 }
 // Light arriving on a unit normal. Sky is deep blue overhead and paler in the
 // quarter of the moon. Streets without a lamp keep only that.
@@ -96,7 +107,7 @@ fn town_light(field:vec3f,n:vec3f,up:vec3f,visible:f32,open:f32)->vec3f {
     let moon=saturate(dot(n,f.moon.xyz))*visible;
     let sky=mix(vec3f(.040,.045,.072),vec3f(.108,.146,.265),lift)+vec3f(.052,.043,.070)*quarter*quarter;
     let night=sky*open+vec3f(.36,.50,.76)*moon*saturate(f.moon.w*55.);
-    let lamps=gas_hue()*(saturate(dot(n,field))+.13*length(field))*7.4;
+    let lamps=lamp_hue*(saturate(dot(n,field))+.13*length(field))*7.4;
     let noon=mix(vec3f(.17,.18,.19),vec3f(.29,.37,.50),lift)*open+vec3f(1.78,1.60,1.32)*moon;
     return mix(night+lamps,noon,day);
 }
@@ -165,12 +176,13 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
     let depth=select(3.1+1.3*e,4.6,shop);
     let still=.012+.020*c;
 
-    let ahead=sign(s);
-    let run=(vec2f(ahead.x*half,select(base_y,head_y,s.y>0.))-q)/select(s,ahead*.0001+.00001,abs(s)<vec2f(.0001));
+    let ahead=select(vec2f(-1.),vec2f(1.),s>=vec2f(0.));
+    let run=(vec2f(ahead.x*half,select(base_y,head_y,s.y>0.))-q)/select(s,ahead*.0001,abs(s)<vec2f(.0001));
     let t=min(depth,min(run.x,run.y));
     let hit=q+s*t;
     let across=run.x<min(run.y,depth);
     let level_face=run.y<min(run.x,depth);
+    let depth_face=!across && !level_face;
     // One lamp: a pendant, a standard lamp in a corner or a light by the window.
     let place=select(select(vec3f((b-.5)*1.1*half,head_y-.62,depth*.48),
         vec3f(sign(b-.5)*.62*half,base_y+1.42,depth*.70),e>.42),
@@ -178,9 +190,8 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
     let lamp=select(place,vec3f(0.,head_y-.52,1.7),shop);
     let to=lamp-vec3f(hit,t);
     let r2=dot(to,to);
-    let facing=select(select(to.z,-ahead.x*to.x,across)*vec2f(-1.,1.).x*-1.,-ahead.y*to.y,level_face);
-    let depth_face=!across && !level_face;
-    let cosine=max(0.,select(facing,-to.z,depth_face))*inverseSqrt(r2);
+    let facing=select(select(-to.z,-ahead.x*to.x,across),-ahead.y*to.y,level_face);
+    let cosine=max(0.,facing)*inverseSqrt(max(r2,1e-6));
     var glow=.11+1.55*cosine/(.55+r2);
 
     var paper=mix(vec3f(.62,.52,.38),vec3f(.38,.42,.34),smoothstep(.2,.7,e));
@@ -205,7 +216,7 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
         let crown=1.-smoothstep(-aa,aa,head_y-.13-hit.y);
         skin=mix(paper*.48,paper*stripe,dado);
         skin=mix(skin,vec3f(.66,.60,.50),max(crown,.7*facade_line(hit.y-base_y-.92,.025,aa)));
-        if depth_face && !shop {
+        if !across && !level_face && !shop {
             // Something hangs or stands against the far wall in every home.
             let side_x=hit.x-(c-.5)*half;
             if b<.38 {
@@ -225,7 +236,7 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
                 let panels=boxed(vec2f(abs(side_x)-.19,abs(hit.y-base_y-1.05)-.46),vec2f(.125,.34));
                 skin=mix(skin,vec3f(.50,.45,.36)*(1.-.35*facade_line(panels,.016,aa)),proud(door,aa));
             }
-        } else if shop && depth_face {
+        } else if shop && !across && !level_face {
             // Shelves the length of the shop, dressed for the trade.
             let row=(hit.y-base_y)*2.7;
             let item=vec2f(floor(hit.x*select(17.,6.5,kind==3u)),floor(row));
@@ -645,6 +656,7 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
         let roller=select(0.,smoothstep(blind_y-aa,blind_y+aa,c.y),drape>.80);
         let back=dot(room.mean,vec3f(.35,.5,.15))*vec3f(1.)*.35+room.mean*.75;
         let fabric=cloth*fold*back*1.7;
+        room.colour=town_window_walker(room.colour,room.mean,q,slope,o.half,o.lo,id,aa,fine,front);
         var dressed=mix(room.colour,room.mean*vec3f(1.,.98,.92)*(1.05+.22*(fold-.8)*3.),sheer);
         dressed=mix(dressed,fabric,drawn*step(drape,.80));
         dressed=mix(dressed,room.mean*vec3f(1.16,1.02,.82)*(1.-.35*fract(c.y*9.)*fine*step(.92,drape)),roller*.92);
@@ -958,7 +970,7 @@ fn metalwork(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->To
 }
 
 // Moulded stone, painted timber and render, with the arrises rounded over.
-fn ashlar(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
+fn moulding(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
     let kind=v.params.x;
     let q=v.uv;
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
@@ -1017,7 +1029,7 @@ fn ashlar(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
 }
 
 // The flat roof of a block: worn asphalt that ponds a little after rain.
-fn leads(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
+fn leads(v:Varying,base:vec3f,n:vec3f,visible:f32,field:vec3f)->Town {
     let p=v.intrinsic.xz;
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
     let cloud=fibres(p*.9)*.6+fibres(p*3.7)*.4;
@@ -1029,7 +1041,7 @@ fn leads(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
 }
 
 // Canvas over a shop front. The lamps behind it come through the cloth.
-fn canopy(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
+fn awning(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
     let q=v.uv;
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
     let aa=clamp(pixel*.62,.0011,.2);
@@ -1159,7 +1171,7 @@ fn lettering(p:vec2f,word:vec2u,cap:f32,aa:f32)->f32 {
     return ink;
 }
 fn signboard(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
-    let board=ashlar(v,base*.8,n,pixel,visible,field);
+    let board=moulding(v,base*.8,n,pixel,visible,field);
     let end=abs(v.local.x)>abs(v.local.z);
     let span=abs(v.tint.a);
     let tall=v.satin;
@@ -1184,7 +1196,7 @@ fn signboard(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->To
 }
 
 // Trailing plants in a trough. The outline is eaten away into leaves.
-fn trailing(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
+fn trailing(v:Varying,base:vec3f,n:vec3f,visible:f32,field:vec3f)->Town {
     let q=v.uv+v.params.z*vec2f(17.,5.);
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
     let e=vec3f(.5)-abs(v.local);
@@ -1294,6 +1306,46 @@ fn bicycle(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town
     return metalwork(v,paint,n,pixel,visible,field);
 }
 
+// Quays, lots, bridges and embankments. The turf beside the paving stays the
+// same as in land_light, so the two programs meet without a seam.
+fn quay_stone(v:Varying)->vec3f {
+    let n=normalize(v.n);
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    if v.params.w<36. {return paved_ground(v,base,n,pixel);}
+    if v.params.y==0. {
+        let q=v.intrinsic;
+        let end=abs(v.local.x)>max(abs(v.local.y),abs(v.local.z));
+        let top=abs(v.local.y)>max(abs(v.local.x),abs(v.local.z));
+        return embankment(v,select(select(q.xy,q.zy,end),q.xz,top),base,n,pixel);
+    }
+    if v.local.y<0. {return embankment(v,v.uv,base,n,pixel*abs(v.local.y));}
+    let footprint=pixel*v.local.y;
+    return bridge_light(v,bridge_finish(v,base,footprint),n,footprint);
+}
+fn paved_ground(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f {
+    let path=paved_share(v,loam(v.intrinsic.xz*.73).x);
+    var land=Land(vec3f(0.),vec3f(0.),n);
+    if path<.999 {land=land_light(v,base,n,pixel);}
+    if path>0. {
+        // Setts on the level, coursed rubble where the bank is walled.
+        let east=bendDirection(vec3f(1.,0.,0.),v.intrinsic);
+        let south=bendDirection(vec3f(0.,0.,1.),v.intrinsic);
+        let vertical=dot(n,bendDirection(vec3f(0.,1.,0.),v.intrinsic));
+        let wall=max(1.-smoothstep(.62,.80,vertical),1.-smoothstep(.98,1.08,v.uv.x));
+        var paved=Town(vec3f(0.),vec3f(0.),n);
+        if wall<1. {paved=setts(v,n,pixel);}
+        if wall>0. {
+            let q=vec2f(select(v.intrinsic.x,v.intrinsic.z,abs(dot(n,east))>abs(dot(n,south))),v.intrinsic.y);
+            let rubble=vec3f(.27,.245,.215);
+            paved.lit=mix(paved.lit,embankment(v,q,rubble,n,pixel)*(1.-f.air.x),wall);
+            paved.albedo=mix(paved.albedo,rubble,wall);
+        }
+        land=Land(mix(land.lit,paved.lit,path),mix(land.albedo,paved.albedo,path),normalize(mix(land.normal,paved.normal,path)));
+    }
+    return countryside(v,under_sky(v,35u,land.lit,land.albedo,land.normal,n),base,n,pixel);
+}
+
 // What every piece of the town starts from.
 struct Ground { base:vec3f, n:vec3f, pixel:f32, visible:f32, field:vec3f }
 fn town_ground(v:Varying)->Ground {
@@ -1304,7 +1356,7 @@ fn town_ground(v:Varying)->Ground {
 fn house_front(v:Varying)->Town {
     let g=town_ground(v);
     if abs(v.local.y)>=max(abs(v.local.x),abs(v.local.z)) && fract(v.params.y)<.2 {
-        return leads(v,g.base,g.n,g.pixel,g.visible,g.field);
+        return leads(v,g.base,g.n,g.visible,g.field);
     }
     if v.params.w>60. {return glazed_tower(v,g.base,g.n,g.pixel,g.visible,g.field);}
     return facade(v,g.base,g.n,g.pixel,g.visible,g.field);
@@ -1316,19 +1368,19 @@ fn house_trim(v:Varying)->Town {
         if abs(v.local.z)>=abs(v.local.x) {return entrance(v,g.base,g.n,g.pixel,g.visible,g.field);}
     } else if v.params.y<0. {return metalwork(v,g.base,g.n,g.pixel,g.visible,g.field);}
     else if kind>0u && kind<4u {return roofing(v,g.base,g.n,g.pixel,g.visible,g.field);}
-    else if kind==5u {return canopy(v,g.base,g.n,g.pixel,g.visible,g.field);}
+    else if kind==5u {return awning(v,g.base,g.n,g.pixel,g.visible,g.field);}
     else if kind==9u {return signboard(v,g.base,g.n,g.pixel,g.visible,g.field);}
     else if (kind==11u || kind==12u) && abs(v.local.y)<.4999 {
         return steeple(v,g.base,g.n,g.pixel,g.visible,g.field);
     }
-    return ashlar(v,g.base,g.n,g.pixel,g.visible,g.field);
+    return moulding(v,g.base,g.n,g.pixel,g.visible,g.field);
 }
 fn pierced_work(v:Varying)->Town {
     let g=town_ground(v);
     switch u32(v.params.x) {
-        case 6u: {return canopy(v,g.base,g.n,g.pixel,g.visible,g.field);}
+        case 6u: {return awning(v,g.base,g.n,g.pixel,g.visible,g.field);}
         case 7u: {return grille(v,g.base,g.n,g.pixel,g.visible,g.field);}
-        case 10u: {return trailing(v,g.base,g.n,g.pixel,g.visible,g.field);}
+        case 10u: {return trailing(v,g.base,g.n,g.visible,g.field);}
         case 13u: {return dial(v,g.base,g.n,g.pixel,g.visible,g.field);}
         case 14u: {return louvres(v,g.base,g.n,g.pixel,g.visible,g.field);}
         default: {return bicycle(v,g.base,g.n,g.pixel,g.visible,g.field);}
@@ -1488,7 +1540,6 @@ fn setts(v:Varying,n:vec3f,pixel:f32)->Town {
     if day>.99 {return Town(lit,pigment,relief);}
 
     let eye=normalize(f.eye_time.xyz-v.p);
-    let slope=max(.02,dot(relief,eye));
     // Unresolved stones widen the lobe instead of flickering.
     let rough=mix(mix(.34,.44,1.-fine),.075,puddle);
     let film=mix(.55*damp+.20,1.,puddle);

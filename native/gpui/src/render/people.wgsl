@@ -11,7 +11,7 @@ fn lock_uv(uv:vec2f)->vec2f {
 }
 // The share of its locks that `thin` in mod.rs still draws at this distance.
 fn locks_drawn(at:vec3f)->f32 {
-    return clamp(pow(1.8*f.screen.z/distance(f.eye_time.xyz,at),1.25),.12,1.);
+    return clamp(pow(1.8*f.screen.z/max(distance(f.eye_time.xyz,at),1e-4),1.25),.12,1.);
 }
 fn lock(m:mat4x4f,at:vec3f,normal:vec3f,uv:vec2f,open:vec4f,tint:vec4f,rest:vec3f,fabric:vec3f)->Varying {
     var p=at;
@@ -328,7 +328,7 @@ fn complexion(photo:vec3f,uv:vec2f,actor:u32,du:vec2f,dv:vec2f)->Skin {
     }
     if lips>0. {
         // Lips are creased from top to bottom. Some are painted.
-        let groove=pow(abs(sin(uv.y*1450.+3.*sin(uv.y*410.)+2.4*fibres(uv*vec2f(120.,300.)))),.7);
+        let groove=pow(max(abs(sin(uv.y*1450.+3.*sin(uv.y*410.)+2.4*fibres(uv*vec2f(120.,300.)))),1e-6),.7);
         let near=1.-smoothstep(.0004,.0010,pixel);
         height+=lips*(groove-.6)*.00016*near;
         color*=1.-lips*(1.-groove)*.30*near;
@@ -468,17 +468,18 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         soften=eye.blur;
     }
     var n=select(perturb(normalize(v.n),dp,dq,du,dv,bump,.61),v.n,ocular);
+    let actor=u32(round(v.intrinsic.z));
     if cloth.params.w==20. {
         // The opening is shortened where hair grows. Roots stain the skin.
         let roots=smoothstep(.04,.96,2.-2.*length(v.params.xyz));
-        let skin=complexion(tex.rgb,v.uv,u32(round(v.intrinsic.z)),du,dv);
+        let skin=complexion(tex.rgb,v.uv,actor,du,dv);
         flesh=Flesh(normalize(v.params.xyz),max(v.params.w,.8*roots),normalize(v.n),skin.oil*(1.-roots));
         let photo=tex.rgb;
         tex=vec4f(skin.color,1.);
         if roots>0. {
             // The gaps between a few wide locks stand for hair, not for scalp.
             let depth=mix(.92,.60,locks_drawn(v.p));
-            tex=vec4f(mix(tex.rgb,hair_tone(cloth.seams[0].rgb,u32(round(v.intrinsic.z)))*depth,.88*roots),1.);
+            tex=vec4f(mix(tex.rgb,hair_tone(cloth.seams[0].rgb,actor)*depth,.88*roots),1.);
         }
         v.params=cloth.params;
         if f.scene.z!=1. || ultra_tier() {n=pores(n,photo,v.uv,dp,dq,du,dv,skin.height);}
@@ -520,7 +521,6 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
     let fibre=sin(lock+2.4*sin(lock*.46)+12.*v.local.y);
     let ratio=v.local.y/v.tint.w;
     if tex.a<select(select(.31,LOCK_CORE,hair),.02,wisp) || (wisp && hair && tex.a>=LOCK_CORE) || dot(f.clip,vec4f(v.p,1.))<.002 {discard;}
-    let actor=u32(round(v.intrinsic.z));
     let dye=pow(v.tint.rgb,vec3f(2.2));
     var color=tex.rgb*dye;
     if actor>=8u && v.params.w==23. {
@@ -588,6 +588,7 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
     // here, where a face seen through a doorway still has its own distance.
     let portrait=smoothstep(.862,.900,ratio)*(1.-smoothstep(.99,1.03,ratio));
     let softness=saturate(.294*f.screen.z/max(.1,distance(f.eye_time.xyz,v.p)));
+    color=weather_person_coat(v.p,v.local,n,u32(round(v.params.w)),color);
     var light=illuminate(v,n,color);
     if f.flux.x>0. && f.weather.x>0. && v.local.y>1.20 && !cosmetic && !ocular {
         let edge=1.-smoothstep(.02,select(.56,.82,hair),abs(dot(normalize(v.n),normalize(f.eye_time.xyz-v.p))));

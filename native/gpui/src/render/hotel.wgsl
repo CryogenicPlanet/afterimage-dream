@@ -199,29 +199,24 @@ fn incident(p:vec3f,n:vec3f,frag_xy:vec2f)->f32{
             +key_tap(KEY_SPIRAL[1],grade,slope,step,max_v)
             +key_tap(KEY_SPIRAL[2],grade,slope,step,max_v)
             +key_tap(KEY_SPIRAL[3],grade,slope,step,max_v));
-    } else if dim.x<4000. {
-        // Per-pixel IGN-rotated 4-tap Vogel disk matches the 8-tap penumbra
-        // width without fixed-pattern banding while halving shadow fetches.
-        let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
-        let ca=cos(ang); let sa=sin(ang);
-        let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
-        let step=texel*.88;
-        visible=.25*(key_tap(rot*vec2f(.760,0.),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(-.970,.889),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(.150,-1.696),grade,slope,step,max_v)
-            +key_tap(rot*vec2f(1.224,1.596),grade,slope,step,max_v));
     } else {
-        // Ultra 6144x4608 key shadow map: 8-tap IGN-rotated Vogel disk for
-        // razor-sharp close contact shadows and silky noise-free penumbras.
         let ang=6.2831853*fract(52.9829189*fract(dot(floor(frag_xy)+5.588238*f32(u32(f.jitter.w)&63u),vec2f(.06711056,.00583715))));
         let ca=cos(ang); let sa=sin(ang);
         let rot=mat2x2f(vec2f(ca,sa),vec2f(-sa,ca));
-        let step=texel*1.22;
-        var sum=0.;
-        for(var i=0;i<8;i++) {
-            sum+=key_tap(rot*KEY_SPIRAL[i],grade,slope,step,max_v);
+        if dim.x<4000. {
+            let step=texel*.88;
+            visible=.25*(key_tap(rot*vec2f(.760,0.),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(-.970,.889),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(.150,-1.696),grade,slope,step,max_v)
+                +key_tap(rot*vec2f(1.224,1.596),grade,slope,step,max_v));
+        } else {
+            let step=texel*1.22;
+            var sum=0.;
+            for(var i=0;i<8;i++) {
+                sum+=key_tap(rot*KEY_SPIRAL[i],grade,slope,step,max_v);
+            }
+            visible=sum*.125;
         }
-        visible=sum*.125;
     }
     return mix(.58,visible,smoothstep(-.17,.18,to_key));
 }
@@ -342,6 +337,7 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
         let phase=uv.x*7.+f.eye_time.w*1.93-local.y*2.;
         p+=loose*(c0.xyz*.018*sin(phase)+c2.xyz*.021*cos(phase*1.74));
     }
+    p+=weather_sway(style,p,local,uv,finish,c0.xyz,c2.xyz);
     // Cofactors preserve the normal on banked spans and on non-uniformly
     // stretched local pieces. The sign accounts for mirrored meshes.
     let a=cross(c1.xyz,c2.xyz);
@@ -459,12 +455,12 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
 @fragment fn clothStride(v:Stride)->@location(0) vec4f {
     let hair=cloth.params.w==22.;
     if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) {discard;}
-    let trip=(v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5);
+    let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
     return vec4f(trip,folded(v.n));
 }
 // A normal on an octahedron, y up, for the rays to start from.
 fn folded(normal:vec3f)->vec2f {
-    let n=normal/(abs(normal.x)+abs(normal.y)+abs(normal.z));
+    let n=normal/max(1e-8,abs(normal.x)+abs(normal.y)+abs(normal.z));
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
     return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
@@ -767,23 +763,25 @@ fn lantern_glass(v:Varying,base:vec3f,n:vec3f,flat:vec3f,axis:vec3f,jewel:bool)-
 fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let aa=.5*(abs(dx)+abs(dy));
     let pixel=max(max(aa.x,aa.y),.0001);
-    // Only rain on the uncovered stone pools.
-    let laid=paving(v,base,dx,dy,select(0.,f.fabric.y,outside));
-    let film=laid.film;
-    let rough=laid.rough;
-    let recess=laid.recess;
+    // Only rain on uncovered stone (or an opened ballroom ceiling) pools.
+    let exposed=weather_exposed(v.p);
+    let laid=paving(v,base,dx,dy,f.fabric.y*exposed);
+    let wet=wet_paving(v.p,pixel,exposed,laid.pigment,laid.slope,laid.rough,laid.film,laid.recess);
+    let film=wet.film;
+    let rough=wet.rough;
+    let recess=wet.recess;
     var cover=vec3f(0.);
-    if outside || frost[0].point.w>=0. {cover=driftCover(v.p,pixel,recess,select(0.,f.weather.y,outside));}
+    if exposed>0. || frost[0].point.w>=0. {cover=driftCover(v.p,pixel,recess,f.weather.y*exposed);}
     let snow=cover.x;
     let polish=1.-smoothstep(.07,.70,rough);
-    let n=normalize(vec3f(laid.slope.x,1.,laid.slope.y));
-    let pigment=laid.pigment;
+    let n=normalize(vec3f(wet.slope.x,1.,wet.slope.y));
+    let pigment=wet.pigment;
     var surface=v;
     surface.params.x=mix(rough,.36+.43*cover.z,snow);
     surface.params.y=laid.metal*(1.-snow);
-    let frostColour=vec3f(.338,.539,.815)*(.12+1.18*cover.z)+.09*pigment;
+    let frostColour=vec3f(.44,.58,.82)*(.26+1.02*cover.z)+.08*pigment;
     let diffuse=mix(pigment*(1.-.45*film),frostColour,snow*.86);
-    let lit=radiance(surface,n,diffuse,false,false)+vec3f(.24,.59,1.08)*cover.y;
+    let lit=radiance(surface,n,diffuse,false,false)+vec3f(.24,.59,1.08)*cover.y+vec3f(.48,.62,.86)*wet.glint*.14*(1.-snow);
     if f.scene.z>=.5 || f.fabric.z!=0. {return vec4f(lit,v.tint.a);}
 
     // Project the perturbed ray through the flat mirror's camera and scale
@@ -868,10 +866,10 @@ fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f
     let screen_uv=v.clip.xy/f.screen.xy;
     if style==35u && f.streets[0].end>0. {
         let road=street_material(v,n,pixel);
-        if road.x>=0. {return vec4f(road,1.);}
+        if road.x>=0. {return vec4f(weather_town_finish(v,n,vec3f(.18),road,pixel),1.);}
     }
     var light=vista_light(v,style,base,n,pixel,screen_uv,metric);
-    if f.boulevard[0].w>0. && (style==35u || style==37u || style==38u) {
+    if f.boulevard[0].w>0. && (style==35u || style==37u) {
         light+=boulevard_glint(v,n,base);
     }
     return vec4f(light,1.);
@@ -905,10 +903,26 @@ fn floor_pack(v:Varying,c:vec4f)->vec4f {
     if clipped(v.p) {discard;}
     return town_pack(v,pierced_work(v));
 }
+@fragment fn quayPixel(v:Varying)->@location(0) vec4f {return quay_pack(v);}
+@fragment fn quayClipped(v:Varying)->@location(0) vec4f {
+    if clipped(v.p) {discard;}
+    return quay_pack(v);
+}
+fn quay_pack(v:Varying)->vec4f {
+    if v.params.w<36. && f.streets[0].end>0. {
+        let road=street_material(v,normalize(v.n),max(length(dpdx(v.p)),length(dpdy(v.p))));
+        if road.x>=0. {return floor_pack(v,vec4f(road,1.));}
+    }
+    var lit=quay_stone(v);
+    if f.boulevard[0].w>0. {lit+=boulevard_glint(v,normalize(v.n),pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2)));}
+    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
+}
 fn town_pack(v:Varying,town:Town)->vec4f {
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     var lit=town.lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
     if f.boulevard[0].w>0. {lit+=boulevard_glint(v,town.normal,town.albedo);}
-    return floor_pack(v,vec4f(evening_air(v,lit),1.));
+    lit=weather_town_finish(v,town.normal,town.albedo,lit,pixel);
+    return floor_pack(v,vec4f(outdoor_air(v,lit),1.));
 }
 fn horizonSurface(v:Varying,streets:bool)->vec4f {
     let style=u32(round(v.params.w));
@@ -982,11 +996,11 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
     let plane=on_face(v.p,n);
     let uv=plane*.475;
     let dp=dpdx(v.p);let dq=dpdy(v.p);let du=dpdx(uv);let dv=dpdy(uv);
+    let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
     if clip && (clipped(v.p) || (!CORE_ONLY && style==36u && f.scene.z==3.)) {discard;}
     var base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     if !CORE_ONLY {
         let metric=mat2x2f(dpdx(v.intrinsic.xz),dpdy(v.intrinsic.xz));
-        let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
         if !covered && style>=190u && style<=193u {return singePixel(v,style,max(length(chart_u),length(chart_v)));}
         if !covered && style>=185u && style<=189u {return plumePixel(v,style,dp,dq);}
         let screen_uv=v.clip.xy/f.screen.xy;
@@ -1040,7 +1054,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
                 return vec4f(radiance(panel,n,surface.base*mix(base,vec3f(1.),saturate(surface.metal+.19)),false,false),1.);
             }
         }
-        if !covered && ((style>=35u && style<=39u) || style==60u || (style>=83u && style<=85u) || style==95u) {
+        if !covered && ((style>=35u && style<=37u) || style==39u || style==60u || (style>=83u && style<=85u) || style==95u) {
             return horizonColour(v,style,n,base,max(length(dp),length(dq)),metric);
         }
         if !covered && style==31u {
@@ -1143,15 +1157,18 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         }
     }
     if style>=40u && style<60u {
-        let labels=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./f32(textureDimensions(signs).y));
-        let glyph=textureSampleLevel(signs,tiles,labels,0.).r;
-        let px=vec2f(v.uv.x*768.,(1.-v.uv.y)*128.);
-        let edge=min(min(px.x,768.-px.x),min(px.y,128.-px.y));
-        let border=step(6.,edge)*(1.-step(9.,edge));
-        // Exact linear equivalents of the sRGB navy [13,24,43], gold [166,122,73], ivory [255,229,195].
-        let bg=mix(vec3f(.0040,.0091,.0242),vec3f(.3813,.1946,.0666),border);
-        let ink=vec3f(1.,.7835,.5457);
-        return vec4f(mix(bg,ink,glyph)*(.09+f.weather.x*.95),1.);
+        // Brushed brass, with the name cut into it and filled with black wax.
+        let row=vec2f(textureDimensions(signs));
+        let at=vec2f(v.uv.x,(f32(style-40u)+1.-v.uv.y)*128./row.y);
+        let o=vec2f(1.5)/row;
+        let cut=textureSampleLevel(signs,tiles,at,0.).r;
+        let lean=vec2f(textureSampleLevel(signs,tiles,at+vec2f(o.x,0.),0.).r-textureSampleLevel(signs,tiles,at-vec2f(o.x,0.),0.).r,
+            textureSampleLevel(signs,tiles,at-vec2f(0.,o.y),0.).r-textureSampleLevel(signs,tiles,at+vec2f(0.,o.y),0.).r);
+        let brushed=textureSampleGrad(stone,tiles,v.uv*vec2f(.31,9.),chart_u*vec2f(.31,9.),chart_v*vec2f(.31,9.)).r;
+        n=perturb(n,dp,dq,chart_u*vec2f(6.,1.),chart_v*vec2f(6.,1.),vec3f(.5-.5*lean,1.),.8);
+        var plate=v;
+        plate.params=vec4f(mix(.25+.20*brushed,.58,cut),mix(.96,0.,cut),v.params.z,0.);
+        return vec4f(radiance(plate,n,mix(base*(.72+.4*brushed),vec3f(.011,.009,.008),cut),false,false),1.);
     }
     if style==6u {
         // A painted shadow, for where rays do not find the real one.
@@ -1163,7 +1180,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         return marble_floor(v,base,dp.xz,dq.xz,outside);
     }
     if style>=13u && style<=19u {
-        let coat=interior(v,style,base,n,dp,dq,plane,on_face(dp,n),on_face(dq,n),max(length(dp),length(dq)));
+        let coat=interior(v,style,base,n,dp,dq,plane,on_face(dp,n),on_face(dq,n),coarse(max(length(dp),length(dq))));
         var surface=v;
         surface.params=vec4f(coat.rough,coat.metal,v.params.z,0.);
         return vec4f(radiance(surface,coat.n,coat.pigment,false,false),v.tint.a);
@@ -1258,19 +1275,20 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             n=living.normal;
             surface.params.x=living.rough;
             surface.params.y=living.metal;
+            surface.params.z=living.emit;
             sheen=living.through;
             surface.tint.a*=living.cover;
         }else if !optical {
             if id==45u {base=painting(v.uv,pixel);}
             else {base=surface_tint(id,v.local,v.uv,base);}
             if (id==7u || id==8u) && n.y>.6 {
-                let wool=pile(v,base,n,id==8u,pixel);
+                let wool=pile(v,base,n,id==8u,coarse(pixel));
                 base=wool.pigment;
                 n=wool.n;
                 surface.params.x=wool.rough;
                 surface.params.y=wool.metal;
             }else if id==1u || id==2u || id==6u || id==21u || (id==11u && v.params.x<.3 && v.params.y<.01) {
-                let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),pixel);
+                let used=handled(v,id,base,n,dpdx(v.p),dpdy(v.p),coarse(pixel));
                 base=used.pigment;
                 n=used.n;
                 surface.params.x=used.rough;
@@ -1279,16 +1297,27 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
         }
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
     }
-    if outside && v.p.y<.15 && n.y>.9 && frost[0].point.w<0. {
-        let powder=driftCover(v.p,pixel,0.,f.weather.y);
-        base=mix(base,vec3f(.45,.58,.84)*(.48+.61*powder.z),powder.x*.85)+vec3f(.2,.55,1.)*powder.y;
+    let exposed=weather_exposed(v.p);
+    let glass_pane=(style==0u || style==105u) && v.tint.a<.72 && v.params.x<.30 && v.params.y>.15;
+    if exposed>0. && !glass_pane && v.params.z<.5 && (style<115u || style>119u) && style!=4u && style!=6u && style!=7u {
+        let wc=wet_surface(v.p,n,base,surface.params.x,exposed);
+        base=wc.pigment;
+        surface.params.x=wc.rough;
+        if frost[0].point.w<0. {
+            let sc=snow_settle(v.p,n,pixel,exposed,base,surface.params.x);
+            base=sc.pigment;
+            surface.params.x=sc.rough;
+            sheen+=sc.shine;
+        }
     }
-    let lit=vec4f(radiance(surface,n,base,false,worked)+sheen,surface.tint.a);
+    var lit=vec4f(radiance(surface,n,base,false,worked)+sheen,surface.tint.a);
+    let view_w=normalize(f.eye_time.xyz-v.p);
+    if glass_pane {lit=window_rain_glass(v,n,view_w,base,lit,pixel);}
     if style>=100u {
-        let view=normalize(f.eye_time.xyz-v.p);
-        let solid=scenery_finish(style-100u,v.local,v.uv,n,view,fountainClock(style,v.intrinsic-v.local),lit);
+        let solid=scenery_finish(style-100u,v.local,v.uv,n,view_w,fountainClock(style,v.intrinsic-v.local),lit);
         if clarity<=0. {return solid;}
-        let blend=mix(vec4f(solid.rgb*solid.a,solid.a),window,clarity);
+        let pane=window_rain_glass(v,n,view_w,base,window,pixel);
+        let blend=mix(vec4f(solid.rgb*solid.a,solid.a),pane,clarity);
         return vec4f(blend.rgb/blend.a,blend.a);
     }
     return lit;
@@ -1329,23 +1358,33 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
     if pos.w>=2. {
         let kind=floor(pos.w);
         let uv=corners[id];
-        let span=clamp(px,1.52,128.);
-        var energy=tint.rgb*smoothstep(.32,1.,clip.w)*min(1.,px/1.52);
         let w=max(.04,clip.w);
+        if kind>=6.5 {
+            return weather_sprite_vertex(kind,pos,tint,uv,clip,px,w);
+        }
+        let is_rain=kind<2.5;
+        let span=select(clamp(px,1.52,128.),clamp(px,1.05,2.55),is_rain);
+        var energy=tint.rgb*smoothstep(.32,1.,clip.w)*min(1.,px/select(1.52,1.05,is_rain));
+        var out_glow=kind;
         if kind<3.5 {
             // Signed 7-bit velocity components. Rain has a short
             // exposure. A meteor leaves a longer trail of hot gas.
             let bits=u32(fract(pos.w)*2097152.);
             let velocity=vec3f(vec3u(bits>>14u,(bits>>7u)&127u,bits&127u))-63.;
-            let axis=velocity*vec3f(1.,sqrt(max(0.,f.weather.z)),1.)*select(.01,.23,kind>2.5);
+            let axis=velocity*vec3f(1.,sqrt(max(0.,f.weather.z)),1.)*select(.011,.23,kind>2.5);
             let d=f.vp*vec4f(bendDirection(axis,pos.xyz),0.);
             let projected=(d.xy-clip.xy*(d.w/w))*(.5*f.screen.xy/w);
             let n=length(projected);
             let along=select(vec2f(0.,-1.),projected/max(n,.0001),n>.0001);
             let across=vec2f(along.y,-along.x);
-            let trail=min(n,420.);
+            let trail=min(n,select(145.,420.,kind>2.5));
             let delta=across*(uv.x*span)+along*(uv.y*max(trail,span)-trail);
             clip+=vec4f(delta*clip.w/f.screen.xy,0.,0.);
+            if is_rain {
+                let lit=weather_sprite_light(pos.xyz,energy,true);
+                energy=lit.rgb;
+                out_glow=2.+lit.a*.98;
+            }
         } else if kind<5.5 {
             // Real rotating planes, so the fold turns edge-on and back.
             let bits=u32(fract(pos.w)*1048576.);
@@ -1358,7 +1397,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
         } else {
             clip+=vec4f(uv*span*clip.w/f.screen.xy,0.,0.);
         }
-        return Spark(clip,uv,energy,kind);
+        return Spark(clip,uv,energy,out_glow);
     }
     if pos.w==.625 {
         // Fine suspended dust retains energy without turning into opaque
@@ -1384,6 +1423,7 @@ struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) 
     return Spark(clip+vec4f(offset,0.,0.),corners[id],c,select(step(.19,diameter),pos.w,pos.w== -1.));
 }
 @fragment fn sparkPixel(v:Spark)->@location(0) vec4f{
+    if v.glow>=7. || (v.glow>=2. && v.glow<3.) {return weather_sprite_pixel(v);}
     if v.glow>1.5 {
         let x=v.uv.x;
         let y=v.uv.y;
@@ -1443,7 +1483,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
     let lamps=max(pow(saturate(dot(out,normalize(vec3f(-.30,1.,.22)))),90.),
         .7*pow(saturate(dot(out,normalize(vec3f(.62,.30,-.72)))),120.));
     let p=vec4f(at+n*.002,1.);
-    let clip=f.vp*p;
+    let clip=steady(f.vp*p);
     if lamps<.02 || dot(f.clip,p)<.003 || clip.w<.23 {return none;}
     // Two millimetres across. Below a pixel it dims instead of shrinking.
     let size=f.screen.z*f.screen.y*.5/clip.w*.0022;
