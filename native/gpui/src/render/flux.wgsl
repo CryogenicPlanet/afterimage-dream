@@ -93,7 +93,11 @@ struct Trace {
         vec2f(-1.,1.),vec2f(1.,-1.),vec2f(1.,1.))[i];
     let beam=smoothstep(.58,3.7,b);
     let flash=pow(max(0.,sin(t*3.4+19.*s+wobble)),7.);
-    let flare=select(0.,1.,(s>.992 && b>.24) || (r<.032 && b>.71));
+    // Ramp ghost flares continuously across marginal highlights instead of
+    // jumping from a 1 px mote straight to a full-size cross at a step edge.
+    let low_flare=select(0.,smoothstep(.24,.38,b),s>.992);
+    let high_flare=select(0.,smoothstep(.71,.92,b),r<.032);
+    let flare=max(low_flare,high_flare);
     let scale=clamp(camera.screen.y/800.,.75,1.8);
     let radius=(.53+.91*s+beam*.46)*scale;
     let flareSize=scale*(17.+76.*flash+30.*beam)*cue.x;
@@ -110,10 +114,12 @@ struct Trace {
 }
 @fragment fn ghostPixel(v:Trace)->@location(0) vec4f{
     let q=abs(v.q);
-    if v.kind>.5 {
+    if v.kind>0. {
         let line=exp(-q.x*76.-q.y*4.)+exp(-q.y*116.-q.x*4.);
         let core=exp(-length(q*vec2f(1.8,.85))*22.);
-        return vec4f(v.light*(line+core*2.),0.);
+        let dot_q=q*vec2f(1.+38.*v.kind,1.+17.*v.kind);
+        let dot_body=max(0.,1.-dot(dot_q,dot_q));
+        return vec4f(v.light*mix(dot_body,line+core*2.,v.kind),0.);
     }
     return vec4f(v.light*max(0.,1.-dot(q,q)),0.);
 }

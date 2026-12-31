@@ -72,12 +72,12 @@ fn ggx_spec(n:vec3f,view:vec3f,ndv:f32,wi:vec3f,f0:vec3f,rough:f32,aa_var:f32)->
     return f*ggx_lobe(ndv,ndl,ndh,a);
 }
 // Chromatic subsurface wrap for skin: red light scatters further past the
-// terminator than green or blue, keeping facial planes soft without muddying
-// pores or washing out deep skin tones.
+// terminator than green or blue, keeping facial planes warm and soft without
+// muddying pores, washing out deep skin tones, or spiking red on backlit rims.
 fn skin_diffuse(ndl:f32)->vec3f {
-    let w=vec3f(.44,.26,.17);
+    let w=vec3f(.36,.28,.22);
     let wrapped=saturate((vec3f(ndl)+w)/(1.+w));
-    let band=exp2(-14.*(ndl+.05)*(ndl+.05))*vec3f(.12,.034,.012);
+    let band=exp2(-14.*(ndl+.05)*(ndl+.05))*vec3f(.055,.016,.005);
     return wrapped+band;
 }
 // Skin reflects through a thin film of oil. Dual-lobe GGX with geometric AA:
