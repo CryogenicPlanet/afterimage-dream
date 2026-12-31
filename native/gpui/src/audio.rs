@@ -24,8 +24,10 @@ use std::{
 type Clip = &'static [u8];
 mod cadence;
 mod cues;
+mod custom;
 mod impacts;
 mod pressure;
+mod score;
 mod shot;
 mod tools;
 mod wav;
@@ -113,6 +115,7 @@ struct Mix {
     piano: Vec2,
     water: Vec2,
     room: Vec2,
+    score: score::ScoreMix,
     flow: f64,
     time_scale: f64,
     effects: [Voice; 15],
@@ -184,6 +187,7 @@ struct Listener {
     film_stuck: bool,
     porter: bool,
     departed: bool,
+    safe_opened: bool,
     step: i32,
     airborne: bool,
     projecting: bool,
@@ -210,6 +214,7 @@ impl Default for Listener {
             film_stuck: false,
             porter: false,
             departed: false,
+            safe_opened: false,
             step: 0,
             airborne: false,
             projecting: false,
@@ -327,6 +332,11 @@ impl Listener {
                 Vec2::splat(0.13),
                 if level > prev { -0.73 } else { 0.68 },
             );
+            if level > prev {
+                mix.emit(score::DREAM_DROP, Vec2::splat(0.28), 1.);
+            } else if level < prev {
+                mix.emit(score::DREAM_WAKE, Vec2::splat(0.26), 1.);
+            }
         }
         // A click persists across frames, but the sound starts once.
         // Entering a suspended room must not replay its previous action.
@@ -402,6 +412,11 @@ impl Listener {
             mix.emit(RAIL, vec2(0.24, 0.34), 1.);
         }
         self.departed = g.set.departure > 0.;
+        if !entering && !self.safe_opened && g.safe_opened {
+            let pos = g.safe_position().unwrap_or(g.camera.p);
+            mix.emit(score::SAFE_BREACH, from(g, pos, 0.56, 15.), 1.);
+        }
+        self.safe_opened = g.safe_opened;
         let trip = g.excursion.as_ref();
         let (step, feet) = trip.map_or(
             (
@@ -496,6 +511,7 @@ impl Listener {
         }
         self.pressure
             .hear(g, &mut mix, entering, pressure, g.brass_contact());
+        mix.score = score::direct(g, pressure.0, shocked, mix.piano.length_squared() > 1e-4);
         for v in hunters {
             if !v.clip.is_empty() {
                 mix.emit(v.clip, v.gain, v.speed);
@@ -538,6 +554,7 @@ struct Mixer {
     piano: Voice,
     target: [Vec2; 3],
     lounge: [Voice; 2],
+    score: score::ScoreBus,
     master: f32,
     dt: f64,
     time_scale: f64,
@@ -558,6 +575,7 @@ impl Mixer {
                     ..Voice::new(ROOM, Vec2::ZERO, 1.)
                 },
             ],
+            score: score::ScoreBus::new(rate),
             master: 0.,
             dt: RATE / rate as f64,
             time_scale: 1.,
@@ -566,6 +584,7 @@ impl Mixer {
     fn clear_effects(&mut self) {
         self.playing.fill(Voice::default());
         self.gunfire = Default::default();
+        self.score.reset_filter();
     }
     fn update(&mut self, m: Mix) {
         // Pause and resume can both happen before the callback next runs.
@@ -573,6 +592,7 @@ impl Mixer {
             self.clear_effects();
         }
         self.target = [m.water, m.piano, m.room];
+        self.score.update(m.score);
         self.time_scale = m.time_scale;
         self.water.speed = m.flow;
         if m.new_layer {
@@ -642,6 +662,7 @@ impl Mixer {
                         sum += voice.gain * voice.sample(dt, true);
                     }
                 }
+                sum += self.score.sample(fade, dt, self.time_scale);
                 for v in &mut self.playing {
                     if !v.clip.is_empty() {
                         let mut gain = v.gain;
@@ -793,6 +814,7 @@ impl Audio {
             self.listener.activations,
             self.listener.swing,
             self.listener.launch,
+            self.listener.safe_opened,
             self.listener.pressure,
             self.listener.impacts,
             self.listener.cues,
@@ -810,6 +832,7 @@ impl Audio {
                 self.listener.activations,
                 self.listener.swing,
                 self.listener.launch,
+                self.listener.safe_opened,
                 self.listener.pressure,
                 self.listener.impacts,
                 self.listener.cues,
