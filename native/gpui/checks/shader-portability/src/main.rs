@@ -824,6 +824,22 @@ fn check_module(
             return report;
         }
     };
+    let (module, info) = if !module.overrides.is_empty() {
+        match naga::back::pipeline_constants::process_overrides(
+            &module,
+            &info,
+            None,
+            &naga::back::PipelineConstants::default(),
+        ) {
+            Ok((m, i)) => (m.into_owned(), i.into_owned()),
+            Err(e) => {
+                report.errors.push(format!("process_overrides failed: {e}"));
+                return report;
+            }
+        }
+    } else {
+        (module, info)
+    };
 
     report.ep_count = module.entry_points.len();
 
