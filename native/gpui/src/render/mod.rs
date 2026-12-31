@@ -2857,11 +2857,24 @@ impl Renderer {
             label: Some("Hotel"),
         });
         // Rays run straight, and one frame of them is too coarse to print.
-        let straight = v.bend.bend[2] == 0. && mezzanine == 0. && v.lens_focus <= 0.;
+        let rays_enabled = self.reflections >= 2 && v.bend.bend[2] == 0. && mezzanine == 0.;
+        if !rays_enabled
+            && let Some(scene) = &mut self.rays
+            && scene.drop_canvas()
+        {
+            self.common = self.lighting.groups(
+                d,
+                &self.pipelines.common,
+                &self.frame,
+                &self.skin,
+                (&self.light_depth, &self.lighting.basin, None),
+                flags.impulse_color.w > 0.5,
+            );
+        }
         let mut rays = self
             .rays
             .as_mut()
-            .filter(|_| straight && self.reflections >= 2);
+            .filter(|_| rays_enabled && v.lens_focus <= 0.);
         if let Some(scene) = &mut rays {
             let limbs = |id: usize| {
                 let bones = &palette[id];
