@@ -114,6 +114,10 @@ impl Intent {
         self.face = Some(point);
         self.gesture = Gesture::Watch;
     }
+    pub(crate) fn watch_social(&mut self, point: Vec2) {
+        self.face = Some(point);
+        self.gesture = Gesture::Idle;
+    }
     pub(crate) fn crossed(&mut self, link: crate::portal::Link) {
         self.velocity = link.vector(self.velocity);
         self.detour = 0;
@@ -392,6 +396,9 @@ impl Game {
     }
 
     pub fn round(&mut self, id: usize) {
+        if self.party_next_destination(id) {
+            return;
+        }
         let storm = self.storm();
         let dry = |p| storm.is_none_or(|deck| !exposed(deck, p, 0.35));
         let job = JOBS.get(id).copied().unwrap_or("Guest");
@@ -1056,6 +1063,8 @@ impl Game {
                     || b.hunter.is_some()
                     || self.unrest.looks(j, now)
                     || !b.route.is_empty()
+                    || b.seated > 0.
+                    || self.party.is_waiter(j)
                     || self.at_chat(j)
                     || self.director.owns(j)
                     || self.director.waiting_in_dark(j, now)

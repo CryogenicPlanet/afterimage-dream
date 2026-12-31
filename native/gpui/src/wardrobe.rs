@@ -4,7 +4,7 @@
 use crate::data::{Gesture, read_json, xz};
 use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
-use dream_scenery::piano::{BENCH_Z, KEY_Y, KEY_Z, SEAT_Y, STAND_Z};
+use dream_scenery::piano::{KEY_Y, KEY_Z, STAND_Z};
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec3};
 use serde::Deserialize;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -17,6 +17,7 @@ mod gaze;
 pub mod hair;
 mod palms;
 mod pivot;
+mod seat;
 pub(crate) mod stance;
 mod strike;
 pub(crate) mod tulle;
@@ -234,6 +235,14 @@ pub struct Motion {
     pub(crate) train: Option<satin::Train>,
     /// How far someone has settled where they stand, with nothing to do.
     pub(crate) ease: f32,
+    /// Shared laughter intensity in [0, 1] (lifts shoulders, tilts head, opens smile).
+    pub laugh: f32,
+    /// World target on a nearby partner's mid-back, signed arm (-1 right, +1 left), and blend.
+    pub partner_back: Vec3,
+    pub partner_side: i8,
+    pub partner_blend: f32,
+    /// Whether this guest is currently carrying the waiter's champagne tray.
+    pub tray: bool,
     pub collapse: f32,
     pub(crate) strike: Option<Strike>,
     pub burn_for: f32,
@@ -286,6 +295,7 @@ pub enum Held {
     Recorder,
     Print,
     Tickets,
+    Tray,
 }
 pub struct Pose {
     pub chest: Mat4,
@@ -316,7 +326,11 @@ struct Rig<'a> {
 }
 
 fn carries_flute(id: usize) -> bool {
-    id >= 8 && id % 4 == 3
+    id >= 8 && matches!(id % 7, 1 | 3 | 6)
+}
+
+pub(crate) fn seat_carries_flute(id: usize, m: &Motion) -> bool {
+    seat::carries_flute(id, m)
 }
 
 pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
@@ -611,17 +625,9 @@ impl Wardrobe {
         let step = beat * 0.5 + if first { 0. } else { std::f32::consts::PI };
         let mut root = idle.root().lerp(walk.root(), m.gait);
         root.y += 0.009 * m.dance * (1. + (beat * 2.).sin());
-        let sit = m.seated * m.seated * (3. - 2. * m.seated);
+        let sit = seat::sit_weight(m);
         if sit > 0. {
-            let hip = (actor.joints[27].y + actor.joints[30].y) * 0.5;
-            root = root.lerp(
-                vec3(
-                    0.016 * step.sin(),
-                    SEAT_Y + 0.092 - hip,
-                    STAND_Z - BENCH_Z + 0.138,
-                ),
-                sit,
-            );
+            root = seat::seat_root(id, m, actor, time, step, sit, root);
         }
         let stand =
             Mat4::from_rotation_translation(Quat::from_rotation_y(m.yaw), xz(m.pos, support));
@@ -677,31 +683,7 @@ impl Wardrobe {
         });
         body = rig.base;
         if sit > 0. {
-            for joint in &mut rig.local {
-                *joint = joint.slerp(Quat::IDENTITY, sit);
-            }
-            // Lean into the keys from the spine. Keep the feet planted
-            // while the pelvis travels backwards onto the cushion.
-            for joint in &mut rig.local[2..=4] {
-                *joint *= Quat::from_rotation_x(sit * (0.142 + 0.01 * step.sin()));
-            }
-            rig.local[3] *= Quat::from_rotation_z(0.05 * sit * (beat * 0.34).sin());
-            for (j, upper) in [30, 27].into_iter().enumerate() {
-                let sign = j as f32 * 2. - 1.;
-                let rest = rig.rest[upper + 2] - rig.rest[upper];
-                let delta = vec3(
-                    rest.x - sign * 0.024 * sit,
-                    rest.y - root.y,
-                    rest.z + (0.155 + 0.058 * sign) * sit - root.z,
-                );
-                let lower = rig.chain(
-                    upper,
-                    rig.rest[upper + 2] - rig.rest[upper + 1],
-                    delta,
-                    vec3(0.19 * sign, 0., 1.),
-                );
-                rig.local[upper + 2] = lower.inverse() * Quat::from_rotation_y(sign * 0.08);
-            }
+            rig.apply_seat(id, m, time, beat, step, sit, root);
         }
         let lean = if m.gesture == Pose { m.lean } else { 0. };
         if lean.abs() > 0.001 {
@@ -715,11 +697,12 @@ impl Wardrobe {
         }
         let sway = 0.008 * breath;
         let weight = 0.48 * (time * 0.89 + ph).sin() + 0.52 * (time * 0.476 + ph).sin();
-        let sip = if carries_flute(id) && m.strike.is_none() {
-            stance::sip(id, time) * ease * (1. - m.social)
+        let sip = if m.collapse == 0. && !burning && m.strike.is_none() {
+            seat::sip_amount(id, m, time, sit)
         } else {
             0.
         };
+        let (sip_pitch, _) = seat::seated_head_nudge(m, sip, sit);
         let (nod, turn) = match m.gesture {
             Duet => (0.024 * breath, 0.),
             Camera => (0.42 * show.camera_down, 0.04 * weight),
@@ -729,14 +712,15 @@ impl Wardrobe {
             _ => (
                 0.024 * breath
                     + 0.045 * m.dance * beat.sin()
-                    + stance::nod(id, time) * ease * m.attention * (1. - m.social)
-                    - 0.11 * sip,
+                    + stance::nod(id, time) * (ease + sit * 0.85).min(1.) * m.attention * (1. - m.social)
+                    + sip_pitch,
                 0.14 * weight * (1. - m.gait),
             ),
         };
         rig.local[26] *= Quat::from_rotation_y(turn)
             * Quat::from_rotation_x(nod)
             * Quat::from_rotation_z(0.021 * weight);
+        rig.apply_laugh(id, m, time);
         let near = arms.as_ref().map_or(0., |a| a.near);
         let blink = (time + ph * 1.72 + 1.05) % (3.7 + 0.92 * (ph * 7.3).sin());
         let temper = stance::temper(id, time);
@@ -750,16 +734,19 @@ impl Wardrobe {
         } else {
             rest_lid + (1. - rest_lid) * (1. - (blink - 0.102).abs() / 0.101).max(0.).powf(1.16)
         };
+        let lid = (lid + 0.18 * m.laugh).min(0.85);
         let lid = lid + (0.97 - lid).max(0.) * smooth(0.35, 0.9, near);
         let smile = if m.alarm {
             0.
         } else if matches!(m.gesture, Duet | Pose | Cheers | Applause) {
             if m.gesture == Pose { 1.0 } else { 0.72 }
         } else {
-            temper.smile + 0.09 * breath
+            (temper.smile + 0.09 * breath + 0.72 * m.laugh).min(1.)
         };
-        let vowel = (0.46 + 0.26 * ((time + ph) * 20.8).sin() + 0.22 * ((time + ph) * 31.5).sin())
-            * if m.gesture == Toast { 1. } else { m.social };
+        let laugh_jaw = m.laugh * (0.62 + 0.35 * ((time + ph) * 16.5).sin().abs());
+        let vowel = ((0.46 + 0.26 * ((time + ph) * 20.8).sin() + 0.22 * ((time + ph) * 31.5).sin())
+            * if m.gesture == Toast { 1. } else { m.social })
+            .max(laugh_jaw);
         rig.offset[33] = vec3(0., -0.0186, 0.0075) * lid;
         rig.offset[34] = vec3(0., -0.0186, -0.0075) * lid;
         rig.offset[35].y = if m.alarm {
@@ -823,7 +810,10 @@ impl Wardrobe {
         }
         let responsive = !burning
             && (m.collapse == 0. || impact.is_some_and(|s| !s.recovering))
-            && matches!(m.gesture, Idle | Watch | Applause | Toast | Cheers | Piano);
+            && matches!(
+                m.gesture,
+                Idle | Watch | Applause | Toast | Cheers | Piano | Sit
+            );
         let reaction = m
             .reaction
             .filter(|r| responsive && (r.look > 0. || sit > 0.))
@@ -841,14 +831,9 @@ impl Wardrobe {
             targets = offsets.map(|o| o.map(|v| body.transform_point3(q + v)));
         };
         // The near side of the rim meets the lower lip.
-        let mouth = rig.world[26].transform_point3(vec3(0.004, -0.034, 0.111));
-        let tilt = -0.62 * sip;
-        let flute = vec3(0.114, 1.097 + sway, 0.255).lerp(
-            body.inverse().transform_point3(mouth)
-                - Quat::from_rotation_x(tilt) * vec3(0., 0.17, -0.0235),
-            sip,
-        );
-        let flute_grip = vec3(0.019, 0., 0.);
+        let mouth = rig.world[26].transform_point3(vec3(0.004, -0.030, 0.108));
+        let flute_base = seat::flute_rest(id, m, stand, body, sway, sit);
+        let (flute, flute_grip, tilt) = seat::flute_sip_pose(mouth, flute_base, body, sip);
         match m.gesture {
             Duet => targets = arms.as_ref().unwrap().targets,
             Cheers | Toast => {
@@ -932,7 +917,7 @@ impl Wardrobe {
                 ],
                 0.43,
             ),
-            _ if carries_flute(id)
+            _ if seat::carries_flute(id, m)
                 && !m.alarm
                 && m.collapse == 0.
                 && m.strike.is_none()
@@ -955,7 +940,10 @@ impl Wardrobe {
             rig.brace_for_push(b, m);
         }
         let clip = rig.local;
-        let rising = ((reaction.is_some() || boundary.is_some()) && sit > 0. && m.gesture != Piano)
+        let chair_seated = sit > 0. && m.gesture == Sit;
+        let piano_seated = sit > 0. && m.gesture != Sit;
+        let waiter_tray = m.tray && !m.alarm && !burning && m.collapse == 0. && sit == 0. && held.is_none();
+        let rising = ((reaction.is_some() || boundary.is_some()) && piano_seated && m.gesture != Piano)
             .then_some(clip);
         for (s, target) in targets.iter_mut().enumerate() {
             let mut grasp = held.map(|v| match v.0 {
@@ -972,7 +960,7 @@ impl Wardrobe {
                     grasp = Some(Grasp::Clasp);
                 }
             }
-            if sit > 0. {
+            if piano_seated {
                 let sign = 2. * s as f32 - 1.;
                 let touch = (beat * (1.64 + sign * 0.23) + sign).sin();
                 let glide = (beat * 0.42 + sign * 1.46).sin();
@@ -998,14 +986,33 @@ impl Wardrobe {
             }
             rig.forward(6, 25);
         }
-        let free = targets.map(|t| {
-            if t.is_none() {
-                ease * (1. - m.social) * (1. - sip)
-            } else {
-                0.
-            }
-        });
-        let busy = rig.fidget(id, time, free);
+        let busy = if waiter_tray {
+            let (item, mat, palm) = rig.waiter_tray(m, stand, time);
+            held = Some((item, mat));
+            targets[1] = palm;
+            [1., 1.]
+        } else if chair_seated {
+            rig.chair_hands(id, m, stand, time, sit, targets.map(|t| t.is_some()))
+        } else {
+            let partner_busy = rig.touch_partner_back(m, targets.map(|t| t.is_some()));
+            let speak_free = [0, 1].map(|s| {
+                if targets[s].is_none() && partner_busy[s] < 0.05 {
+                    (1. - sip) * (1. - m.applause)
+                } else {
+                    0.
+                }
+            });
+            let speak_busy = rig.speak_gestures(id, m, time, speak_free);
+            let free = [0, 1].map(|s| {
+                if targets[s].is_none() && partner_busy[s] < 0.05 && speak_busy[s] < 0.05 {
+                    ease * (1. - m.social) * (1. - sip) * (1. - m.applause)
+                } else {
+                    0.
+                }
+            });
+            let fidget_busy = rig.fidget(id, time, free);
+            [0, 1].map(|s| partner_busy[s].max(speak_busy[s]).max(fidget_busy[s]))
+        };
         // Release the keys progressively while rising. Otherwise the
         // reaching hand jumps to the idle clip on the last seated tick.
         if let Some(clip) = rising {
@@ -1020,7 +1027,7 @@ impl Wardrobe {
         if let Some(flinch) = reflex.filter(|_| m.gesture != Piano) {
             rig.cover_face(flinch, prop, grief, m);
             rig.point_out(flinch, prop, grief);
-            if carries_flute(id) && prop.is_none() && sit == 0. {
+            if seat::carries_flute(id, m) && prop.is_none() && sit == 0. {
                 rig.release_flute(
                     flinch,
                     m,
@@ -1087,7 +1094,11 @@ impl Wardrobe {
                 satin::hem(rig.base, support, feet)
             };
         } else if skirt {
-            bones[BONES] = rig.skirt(m, bones[1]);
+            bones[BONES] = if sit > 0.01 && m.collapse <= 0.13 {
+                rig.seated_skirt(m, bones[1], sit)
+            } else {
+                rig.skirt(m, bones[1])
+            };
         }
         let mut chest = rig.world[3];
         let mut palms = palms;
@@ -1097,8 +1108,12 @@ impl Wardrobe {
             bones.iter_mut().for_each(|b| *b = own * *b);
             palms = palms.map(|p| own.transform_point3(p));
             chest = own * chest;
-            if let Some((_, frame)) = &mut held {
-                *frame = own * *frame;
+            if let Some((kind, frame)) = &mut held {
+                if *kind == Held::Tray {
+                    frame.w_axis = own.transform_point3(frame.w_axis.truncate()).extend(1.);
+                } else {
+                    *frame = own * *frame;
+                }
             }
         }
         self::Pose {

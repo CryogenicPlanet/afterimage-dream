@@ -80,7 +80,7 @@ impl Person {
         let fall = t * t * (3. - 2. * t);
         xz(
             self.pos - 0.68 * heading(self.yaw) * fall,
-            self.floor + 0.96 - 0.77 * fall,
+            self.floor + 0.96 - 0.44 * self.seated - 0.77 * fall,
         )
     }
     fn douse(&mut self) -> bool {
@@ -326,6 +326,9 @@ impl Game {
         p.social = 0.;
         p.attention = 0.;
         p.seated = 0.;
+        p.laugh = 0.;
+        p.partner_blend = 0.;
+        p.tray = false;
         p.alarm = false;
         p.look_at = Vec3::ZERO;
         for b in &mut self.people {
