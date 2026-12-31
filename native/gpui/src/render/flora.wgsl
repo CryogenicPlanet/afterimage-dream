@@ -3,7 +3,7 @@
 struct Living { pigment:vec3f, normal:vec3f, rough:f32, metal:f32, through:vec3f, cover:f32, emit:f32 }
 
 fn garden_finish(id:u32)->bool {
-    return id==4u || id==13u || id==14u || (id>=46u && id<=52u) || id==55u || id==57u || id==59u;
+    return id==4u || id==13u || id==14u || (id>=46u && id<=52u) || id==55u || id==57u || id==59u || id==60u;
 }
 fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f,dy:vec3f)->Living {
     if id==13u || id==14u || id==48u {return living_surface(id,v,normal,base,outside,dx,dy);}
@@ -18,6 +18,7 @@ fn garden_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool,dx:vec3f
         case 47u: {worn=planted_earth(v.local,base);}
         case 52u: {worn=letter_paper(v.local,base);}
         case 55u: {worn=table_linen(v.local,base);}
+        case 60u: {worn=baked_dough(v.local,v.uv,base);}
         // Panels share one mesh, so their wear follows the place.
         default: {worn=wrought_iron(v.p,normal.y,base);}
     }
