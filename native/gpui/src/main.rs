@@ -323,8 +323,9 @@ Offline checks
     }
     if let Some(path) = arg("--memory") {
         std::fs::create_dir_all(path)?;
-        let mut r =
-            render::Renderer::new(&res, &wgpu::Instance::default(), None, size[0], size[1])?;
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let mut r = render::Renderer::new(&res, &instance, None, size[0], size[1])?;
         return proof::memory(&mut r, seed, path.as_ref());
     }
     let smoke = if let Some(p) = arg("--smoke").or_else(|| arg("--smoke-native")) {

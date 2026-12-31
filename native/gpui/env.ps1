@@ -48,6 +48,7 @@
     else {
         foreach ($candidate in @(
                 (Join-Path $base "..\.scratch\blood-0.0.25-windows-x86_64\bin\blood.exe"),
+                (Join-Path $base "..\.scratch\blood\bin\blood.exe"),
                 (Join-Path $base "..\.scratch\bin\blood.exe"),
                 (Join-Path $base "..\.scratch\blood.exe"),
                 (Join-Path $base "..\scenery\.tools\bin\blood.exe"),

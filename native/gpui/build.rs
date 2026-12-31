@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -20,6 +22,7 @@ fn find_blood(root: &Path) -> PathBuf {
     for candidate in [
         root.join("../.scratch/blood-0.0.25-windows-x86_64/bin")
             .join(&exe),
+        root.join("../.scratch/blood/bin").join(&exe),
         root.join("../.scratch/bin").join(&exe),
         root.join("../.scratch").join(&exe),
         root.join("../scenery/.tools/bin").join(&exe),
@@ -36,7 +39,11 @@ fn find_blood(root: &Path) -> PathBuf {
 /// (`target/<profile>/` and `target/<profile>/deps/`) so `cargo run` and
 /// `cargo test` can load it at runtime without modifying `PATH`.
 fn stage_windows_dll(out: &Path, dll_path: &Path, file_name: &str) {
-    let Some(profile_dir) = out.ancestors().nth(3) else {
+    let Some(profile_dir) = out
+        .ancestors()
+        .find(|p| p.file_name() == Some(OsStr::new("build")))
+        .and_then(Path::parent)
+    else {
         return;
     };
     let deps_dir = profile_dir.join("deps");
@@ -216,7 +223,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../wedding/Wind.c");
     println!("cargo:rerun-if-changed=../wedding/vendor/FastNoiseLite.h");
     let mut realm = cc::Build::new();
-    realm.warnings(false).opt_level(2);
+    realm.define("NDEBUG", None).warnings(false).opt_level(2);
     if is_msvc {
         realm
             .define("_CRT_SECURE_NO_WARNINGS", None)

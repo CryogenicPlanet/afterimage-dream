@@ -2,3 +2,5 @@
 /.scratch/
 /*.app/
 /dist/
+/dist-win64/
+/Borrowed-Sleep-win64.zip
