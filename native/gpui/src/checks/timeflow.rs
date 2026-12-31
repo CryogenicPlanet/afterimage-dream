@@ -304,6 +304,7 @@ fn a_walk_interpolates_on_screen_but_the_shutter_freezes_the_simulated_guest() {
     g.set.present.fill(false);
     g.set.present[0] = true;
     g.people[0].pos = vec2(0., 1.5);
+    g.people[0].yaw = std::f32::consts::PI;
     assert!(g.go(0, Vec2::ZERO, "Taking a bow", 10.));
     g.advance(0.3);
     let old = g.people[0].motion;

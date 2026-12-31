@@ -103,7 +103,7 @@ Offline checks
   --capture DIR
   --memory DIR
   --album FILE.png
-  --shot FILE.png | --bench [--take INPUT.json] | --bench-edits | --rehearse INPUT.json | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
+  --shot FILE.png | --bench [--take INPUT.json] | --bench-edits | --rehearse INPUT.json [--path FILE.tsv] | --sequence DIR [--take INPUT.json | --edit JS --pan DEGREES]
     [--quality high|balanced|performance]  Scale --size and set reflection and shadow detail for shots, sequences and benchmarks.
     [--observe-from x,y,z --observe-to x,y,z]  Fixed witness camera on a sequence
     [--layer hotel|platform|archive|Mira/Ada/Nico] [--mastery 0|1|2] [--export-environment FILE.json] [--from X,Y,Z --to X,Y,Z] [--request TEXT] [--before-rule SECONDS] [--at SECONDS] [--walk SECONDS] [--pitch DEGREES] [--rule JS]
@@ -134,6 +134,7 @@ Offline checks
             | "--environment"
             | "--export-environment"
             | "--rehearse"
+            | "--path"
             | "--request"
             | "--before-rule"
             | "--at"
@@ -202,6 +203,10 @@ Offline checks
     ensure!(
         !has("--take") || has("--sequence") || has("--bench"),
         "--take requires --sequence or --bench"
+    );
+    ensure!(
+        !has("--path") || has("--rehearse"),
+        "--path requires --rehearse"
     );
     ensure!(
         !has("--take") || !(has("--edit") || has("--pan")),
@@ -277,7 +282,7 @@ Offline checks
         .mastery(arg("--mastery"))?
         .before_rule(arg("--before-rule"), arg("--request"))?;
         if let Some(input) = arg("--rehearse") {
-            return shot.rehearse(seed, input.as_ref());
+            return shot.rehearse(seed, input.as_ref(), arg("--path").map(std::path::Path::new));
         }
         if let Some(path) = arg("--shot").or_else(|| arg("--sequence")) {
             let pan = arg("--pan").unwrap_or("0").parse::<f32>()?;

@@ -13,6 +13,7 @@ mod fall;
 mod flinch;
 mod gaze;
 mod palms;
+mod pivot;
 mod strike;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};
 pub mod satin;
@@ -167,6 +168,10 @@ pub struct Motion {
     pub fall: f32,
     pub yaw: f32,
     pub travel: f32,
+    /// Metres a second over the floor, and the push that is changing it.
+    pub speed: f32,
+    pub push: f32,
+    pub(crate) pivot: pivot::Pivot,
     pub gait: f32,
     pub seated: f32,
     pub social: f32,
@@ -698,7 +703,7 @@ impl Wardrobe {
                 rig.local[upper + 2] = lower.inverse() * Quat::from_rotation_y(-s * 0.04);
             }
         }
-        rig.forward(0, BONES);
+        rig.balance(m);
         if m.attention > 0.002 {
             // The captured conversational clip glances away. Correct it in
             // head space, preserving the torso, any tilt, and a natural range.

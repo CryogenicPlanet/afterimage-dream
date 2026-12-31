@@ -667,6 +667,7 @@ impl Host {
             self.audio.silence();
             return;
         }
+        g.steady = self.graphics.steady_camera;
         let outdoors = g.excursion.is_some();
         let epoch = g.dives.epoch;
         if !matches!(g.mode, Mode::Paused | Mode::Notes(_)) {

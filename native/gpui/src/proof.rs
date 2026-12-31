@@ -439,8 +439,11 @@ impl<'a> Still<'a> {
         }
         Ok(self)
     }
-    pub fn rehearse(&self, seed: u32, path: &Path) -> Result<()> {
+    /// Play a take without drawing it. `track` receives the camera on every
+    /// tick, to plot how a movement feels.
+    pub fn rehearse(&self, seed: u32, path: &Path, track: Option<&Path>) -> Result<()> {
         let mut g = self.simulate(seed, true)?;
+        let mut lines = String::from("x\teye\tz\tyaw\tpitch\troll\n");
         let mut stage = String::new();
         take::run(
             path,
@@ -456,8 +459,19 @@ impl<'a> Still<'a> {
                 }
                 Ok(())
             },
-            &mut |_| Ok(()),
-        )
+            &mut |g| {
+                let c = g.player_camera();
+                lines += &format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\n",
+                    c.p.x, c.eye, c.p.y, c.yaw, c.pitch, c.roll
+                );
+                Ok(())
+            },
+        )?;
+        if let Some(file) = track {
+            fs::write(file, lines)?;
+        }
+        Ok(())
     }
     fn simulate(&self, seed: u32, report_edits: bool) -> Result<Game> {
         let mut g = Game::new(seed)?;
