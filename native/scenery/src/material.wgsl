@@ -978,9 +978,11 @@ fn scenery_motion(id:u32,p:vec3f,uv:vec2f,t:f32)->vec3f {
 }
 
 fn refraction(d:vec3f)->vec3f{
-    let beam=exp(-abs(d.y-.22)*16.);
-    let band=.5+.5*cos(7.*d.x+3.1*d.z+vec3f(.09,2.16,4.22));
-    return gallery_light(d,.22)*.31+(.06+beam*.79)*band*band;
+    let beam=exp(-abs(d.y-.24)*14.);
+    let moon=smoothstep(-.15,.72,d.y);
+    let sky=mix(vec3f(.045,.075,.115),vec3f(.24,.34,.52),moon);
+    let warm=vec3f(.86,.58,.30)*exp(-abs(d.y-.08)*12.)*smoothstep(-.2,.8,d.x);
+    return gallery_light(d,.26)*.22+sky*(.55+.50*beam)+warm*.35;
 }
 
 // A narrow, dispersed reflection. The three caustics meet in the white

@@ -7,6 +7,7 @@ mod coach;
 mod crawler;
 pub mod cutout;
 pub mod design;
+mod dream_props;
 mod fixtures;
 mod flora;
 mod fountain;
@@ -95,7 +96,7 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
     }
     let mut m = Model::default();
     m.distant = detail == Detail::Far;
-    if household::dress(&mut m, kind, seed) {
+    if household::dress(&mut m, kind, seed) || dream_props::dress(&mut m, kind, seed) {
         return Some(m.finish());
     }
     let f = form(

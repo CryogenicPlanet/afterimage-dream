@@ -26,6 +26,7 @@ const FX_SHADOW: f32 = 10.0;
 const FX_CAR_LIGHTS: f32 = 11.0;
 const FX_BOAT_WAKE: f32 = 12.0;
 const FX_SMOKE: f32 = 13.0;
+const FX_TRAIN_BEAM: f32 = 14.0;
 
 const ACT_WALK: f32 = 0.0;
 const ACT_STAND: f32 = 1.0;
@@ -175,6 +176,7 @@ pub(super) struct ActiveLife {
     train: Option<Bucket>,
     fx_quads: Option<Bucket>,
     glow_quads: Option<Bucket>,
+    train_beam: Option<Bucket>,
     wakes: Option<Bucket>,
 }
 
@@ -263,6 +265,12 @@ impl TownLife {
                 &plan.glow_quads,
                 bucket_bounds(&plan.glow_quads, &path_data, vec3(15.0, 1.5, 15.0)),
             ),
+            train_beam: Bucket::upload(
+                d,
+                "Town train beam",
+                &plan.train_beam,
+                bucket_bounds(&plan.train_beam, &path_data, vec3(12.0, 5.0, 12.0)),
+            ),
             wakes: Bucket::upload(
                 d,
                 "Town wakes",
@@ -342,16 +350,20 @@ impl TownLife {
         };
         draw_bucket(&meshes.wake, &active.wakes);
         draw_bucket(&meshes.fx_quad, &active.fx_quads);
-        if let Some(b) = &active.glow_quads
-            && view.sees(b.bounds)
-        {
+        let mut draw_glow = |bucket: &Option<Bucket>| {
+            let Some(b) = bucket else { return };
+            if !view.sees(b.bounds) {
+                return;
+            }
             r.set_pipeline(&p.town_life_glow);
             r.set_bind_group(0, valley, &[]);
             r.set_bind_group(1, path_group, &[]);
             meshes.fx_quad.bind(r);
             r.set_vertex_buffer(1, b.buf.slice(..));
             r.draw_indexed(0..meshes.fx_quad.n, 0, 0..b.count);
-        }
+        };
+        draw_glow(&active.glow_quads);
+        draw_glow(&active.train_beam);
     }
 }
 
@@ -366,6 +378,7 @@ struct Plan {
     train: Vec<Instance>,
     fx_quads: Vec<Instance>,
     glow_quads: Vec<Instance>,
+    train_beam: Vec<Instance>,
     wakes: Vec<Instance>,
 }
 
@@ -379,6 +392,7 @@ impl Plan {
             && self.train.is_empty()
             && self.fx_quads.is_empty()
             && self.glow_quads.is_empty()
+            && self.train_beam.is_empty()
             && self.wakes.is_empty()
     }
 
@@ -871,6 +885,69 @@ fn populate_traffic(
                 [FX_CAR_LIGHTS, 1.0, rnd(seed, k + 7), 1.0],
             ));
             bike_id += 1;
+        }
+    }
+
+    // On narrower-quay seeds where full-width car lanes break up, cyclists still
+    // fit comfortably along the quay cobbles (half-width 0.42 m).
+    if plan.cyclists.is_empty() {
+        let bike_segs = trace_quay_segments(
+            vista,
+            obstacles,
+            recipe,
+            site,
+            seed,
+            3.50,
+            &[0.0, 0.25, -0.25, 0.50, -0.50, 0.75, -0.75],
+            0.42,
+            12.0,
+        );
+        for (seg_idx, pts) in bike_segs.iter().enumerate() {
+            let Some(span) = plan.push_path(pts, 1.5) else {
+                continue;
+            };
+            let dir = if seg_idx.is_multiple_of(2) {
+                1.0_f32
+            } else {
+                -1.0
+            };
+            let n_bikes = ((span.length / 26.0).round() as usize).clamp(1, 3);
+            let b_space = span.length / n_bikes as f32;
+            for i in 0..n_bikes {
+                let k = 22_000 + bike_id * 41;
+                let s0 = (i as f32 + 0.35 + 0.30 * rnd(seed, k)) * b_space;
+                let speed = dir * (3.0 + 0.8 * rnd(seed, k + 1));
+                let c0 = [span.start as f32, span.count as f32, span.ds, speed];
+                let c1 = [s0, 0.0, 0.0, 0.96 + 0.08 * rnd(seed, k + 2)];
+                let c2 = [0.33, 0.24, 0.86, 0.0];
+                plan.cyclists.push(inst(
+                    c0,
+                    c1,
+                    c2,
+                    [0.0; 4],
+                    coat_palette(rnd(seed, k + 3)),
+                    accent_palette(rnd(seed, k + 4)),
+                    [KIND_CYCLIST, 0.0, rnd(seed, k + 5), 1.0],
+                ));
+                add_shadow(
+                    plan,
+                    c0,
+                    c1,
+                    [0.36, 0.96, 0.60, 0.0],
+                    [0.0; 4],
+                    rnd(seed, k + 6),
+                );
+                plan.glow_quads.push(inst(
+                    c0,
+                    c1,
+                    [1.0, 0.26, 0.86, 0.58],
+                    [0.0; 4],
+                    [1.0, 0.82, 0.50, 1.0],
+                    [1.0, 0.14, 0.10, 1.0],
+                    [FX_CAR_LIGHTS, 1.0, rnd(seed, k + 7), 1.0],
+                ));
+                bike_id += 1;
+            }
         }
     }
 
@@ -1506,6 +1583,84 @@ fn populate_birds(vista: &Vista, seed: u32, plan: &mut Plan) {
     }
 }
 
+// Exact match to `woods()` in outskirts.rs / vista.wgsl so the railway alignment
+// prefers forested mid-slope stretches where real trees naturally screen parts of the train.
+fn hillside_grain(p: Vec2) -> f32 {
+    let mut k = (vec3(p.x, p.y, p.x) * vec3(0.1031, 0.1099, 0.1371)).fract_gl();
+    k += Vec3::splat(k.dot(vec3(k.y, k.z, k.x) + 33.33));
+    let v = (k.x + k.y) * k.z;
+    v - v.floor()
+}
+
+fn hillside_fibres(p: Vec2) -> f32 {
+    let i = p.floor();
+    let f = p - i;
+    let t = f * f * (3.0 - 2.0 * f);
+    let mix = |a: f32, b: f32, w: f32| a + (b - a) * w;
+    mix(
+        mix(hillside_grain(i), hillside_grain(i + Vec2::X), t.x),
+        mix(
+            hillside_grain(i + Vec2::Y),
+            hillside_grain(i + Vec2::ONE),
+            t.x,
+        ),
+        t.y,
+    )
+}
+
+fn hillside_woods(p: Vec2, height: f32, forest: f32) -> bool {
+    let n = 0.55 * hillside_fibres(p * 0.0113 + 12.0)
+        + 0.30 * hillside_fibres(p * 0.034 + 5.0)
+        + 0.15 * hillside_fibres(p * 0.11 + 71.0);
+    let line = height + 40.0 * (hillside_fibres(p * 0.021 + 33.0) - 0.5);
+    forest > 0.0 && n > 0.66 - 0.34 * forest && height > 2.5 && line < 71.0
+}
+
+/// Fit a smooth low-curvature parabola `z(u) = a0 + a1*u + a2*u^2` via normal equations
+/// so the mountain railway follows one even sweeping curve with zero zigzags.
+fn fit_quadratic(us: &[f32], zs: &[f32]) -> Option<[f32; 3]> {
+    if us.len() < 6 || us.len() != zs.len() {
+        return None;
+    }
+    let mut s0 = 0.0_f64;
+    let mut s1 = 0.0_f64;
+    let mut s2 = 0.0_f64;
+    let mut s3 = 0.0_f64;
+    let mut s4 = 0.0_f64;
+    let mut b0 = 0.0_f64;
+    let mut b1 = 0.0_f64;
+    let mut b2 = 0.0_f64;
+    for (&u, &z) in us.iter().zip(zs) {
+        let u = u as f64;
+        let z = z as f64;
+        let u2 = u * u;
+        s0 += 1.0;
+        s1 += u;
+        s2 += u2;
+        s3 += u2 * u;
+        s4 += u2 * u2;
+        b0 += z;
+        b1 += u * z;
+        b2 += u2 * z;
+    }
+    // Gentle Tikhonov regularization on curvature term keeps the bend sweeping & rail-like.
+    s4 += 0.35;
+    let det3 = |m: [[f64; 3]; 3]| -> f64 {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let a = [[s0, s1, s2], [s1, s2, s3], [s2, s3, s4]];
+    let d = det3(a);
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let a0 = det3([[b0, s1, s2], [b1, s2, s3], [b2, s3, s4]]) / d;
+    let a1 = det3([[s0, b0, s2], [s1, b1, s3], [s2, b2, s4]]) / d;
+    let a2 = det3([[s0, s1, b0], [s1, s2, b1], [s2, s3, b2]]) / d;
+    Some([a0 as f32, a1 as f32, (a2 as f32).clamp(-42.0, 42.0)])
+}
+
 fn populate_train(
     panorama_land: &Asset,
     recipe: &Landscape,
@@ -1517,115 +1672,199 @@ fn populate_train(
     let Some(ground) = PanoramaGround::new(panorama_land) else {
         return;
     };
-    // Trace a smooth continuous mid-slope railway shelf across the northern foothills —
-    // clearly above the town roofs yet nestled against the dark mountainside below the ridge crest.
-    let mut best_pts: Vec<Vec3> = Vec::new();
-    let mut best_score = 0.0_f32;
-    for candidate in 0..6 {
-        let target_h = sea + 24.5 + candidate as f32 * 2.2;
-        let mut longest: Vec<Vec3> = Vec::new();
-        let mut run: Vec<Vec3> = Vec::new();
-        let mut last_z: Option<f32> = None;
-        let mut x = -250.0_f32;
-        while x <= 250.0 {
-            let mut best_z = None;
-            let mut best_err = f32::INFINITY;
-            let mut z = -165.0_f32;
-            while z >= -340.0 {
-                let y = ground.at(vec2(x, z));
-                let jump = last_z.map_or(0.0, |lz| (z - lz).abs());
-                if jump <= 18.0 && (y - target_h).abs() < 7.0 {
-                    let err = (y - target_h).abs() + jump * 0.14;
-                    if err < best_err {
-                        best_err = err;
-                        best_z = Some((z, y));
+    // Fit one smooth, constant-grade horizontal curve cut across the northern foothills.
+    // Because elevation is strictly linear `y(x) = h_mid + grade * x` and `z(x)` is a
+    // single low-curvature quadratic, the carriages never zigzag or rollercoaster over bumps;
+    // projecting hillside spurs and conifer stands naturally hide sections of the passing train.
+    let eye = vec3(site.center.x, 2.0, site.center.y - site.half.y);
+    let x_min = -225.0_f32;
+    let x_max = 275.0_f32;
+    let x_norm = 260.0_f32;
+    let mut best_curve: Option<([f32; 3], f32, f32)> = None;
+    let mut best_score = f32::NEG_INFINITY;
+
+    for h_step in 0..7 {
+        let h_mid = sea + 16.0 + h_step as f32 * 2.2;
+        for &grade in &[-0.010_f32, -0.005, 0.0, 0.005, 0.010] {
+            let mut us = Vec::new();
+            let mut zs = Vec::new();
+            let mut last_z: Option<f32> = None;
+            let mut x = x_min;
+            while x <= x_max {
+                let y_r = h_mid + grade * x;
+                let mut best_z = None;
+                let mut best_err = f32::INFINITY;
+                let mut z = -175.0_f32;
+                while z >= -420.0 {
+                    let gy = ground.at(vec2(x, z));
+                    let jump = last_z.map_or(0.0, |lz| (z - lz).abs());
+                    if jump <= 26.0 && (gy - y_r).abs() < 6.0 {
+                        let err = (gy - y_r).abs() + jump * 0.12;
+                        if err < best_err {
+                            best_err = err;
+                            best_z = Some(z);
+                        }
+                    }
+                    z -= 5.0;
+                }
+                if let Some(zh) = best_z {
+                    us.push(x / x_norm);
+                    zs.push(zh);
+                    last_z = Some(zh);
+                }
+                x += 12.0;
+            }
+            let Some(base_q) = fit_quadratic(&us, &zs) else {
+                continue;
+            };
+            // Try gentle uphill/downhill offsets so the cut hugs the slope tightly without
+            // floating over gullies while letting ridges and trees occlude parts of the track.
+            for &z_bias in &[-6.0_f32, -2.5, 0.0, 2.5, 5.5] {
+                let q = [base_q[0] + z_bias, base_q[1], base_q[2]];
+                let mut on_cut = 0i32;
+                let mut central_open = 0i32;
+                let mut ridge_hidden = 0i32;
+                let mut wooded = 0i32;
+                let mut floating = 0i32;
+                let mut floating_central = 0i32;
+                let samples = 64usize;
+                for s in 0..samples {
+                    let fx = x_min + (x_max - x_min) * (s as f32 / (samples - 1) as f32);
+                    let u = fx / x_norm;
+                    let fz = q[0] + q[1] * u + q[2] * u * u;
+                    let fy = h_mid + grade * fx;
+                    let gy = ground.at(vec2(fx, fz));
+                    let err = gy - fy;
+                    let is_central = (-85.0..=85.0).contains(&fx);
+                    if err < -1.8 {
+                        floating += 1;
+                        if is_central {
+                            floating_central += 1;
+                        }
+                        continue;
+                    }
+                    // Check foreground terrain line-of-sight occlusion from the hotel terrace.
+                    let mut los_blocked = err > 1.5;
+                    if !los_blocked {
+                        for k in 3..10 {
+                            let frac = k as f32 / 10.0;
+                            let rx = eye.x + (fx - eye.x) * frac;
+                            let rz = eye.z + (fz - eye.z) * frac;
+                            let ry = eye.y + (fy + 0.5 - eye.y) * frac;
+                            if ground.at(vec2(rx, rz)) > ry + 0.3 {
+                                los_blocked = true;
+                                break;
+                            }
+                        }
+                    }
+                    if los_blocked {
+                        ridge_hidden += 1;
+                    } else {
+                        on_cut += 1;
+                        if is_central {
+                            central_open += 1;
+                        }
+                        if hillside_woods(vec2(fx, fz), fy - sea, recipe.forest) {
+                            wooded += 1;
+                        }
                     }
                 }
-                z -= 4.0;
-            }
-            if let Some((z_hit, y_hit)) = best_z {
-                run.push(vec3(x, y_hit + 0.65, z_hit));
-                last_z = Some(z_hit);
-            } else {
-                if run.len() > longest.len() {
-                    longest = std::mem::take(&mut run);
-                } else {
-                    run.clear();
+                if on_cut < 12 || central_open < 4 {
+                    continue;
                 }
-                last_z = None;
-            }
-            x += 8.0;
-        }
-        if run.len() > longest.len() {
-            longest = run;
-        }
-        let mut pts = longest;
-        if pts.len() >= 22 {
-            smooth_points(&mut pts, 5);
-            for p in &mut pts {
-                let gy = ground.at(p.xz());
-                p.y = gy + 0.55;
-            }
-            smooth_points(&mut pts, 3);
-            for p in &mut pts {
-                let gy = ground.at(p.xz());
-                p.y = p.y.max(gy + 0.45);
-            }
-            // Reject steep/kinked mountain paths and prefer a smooth mid-slope shelf.
-            let max_grade = pts
-                .windows(2)
-                .map(|w| (w[1].y - w[0].y).abs() / w[0].xz().distance(w[1].xz()).max(1.0))
-                .fold(0.0_f32, f32::max);
-            let eye = vec3(site.center.x, 2.0, site.center.y - site.half.y);
-            let mid = pts[pts.len() / 2];
-            let elev = (mid.y - eye.y) / mid.xz().distance(eye.xz()).max(1.0);
-            let grade_ok = if max_grade < 0.055 { 2.0 } else { 0.4 };
-            let elev_ok = if (0.072..0.128).contains(&elev) {
-                3.0
-            } else if (0.055..0.16).contains(&elev) {
-                1.2
-            } else {
-                0.2
-            };
-            let score = pts.len() as f32 * grade_ok * elev_ok;
-            if score > best_score {
-                best_score = score;
-                best_pts = pts;
+                let mid_z = q[0];
+                let mid_d = (mid_z - eye.z).abs().max(100.0);
+                let elev = (h_mid - eye.y) / mid_d;
+                let elev_bonus = if (0.042..=0.098).contains(&elev) {
+                    24.0
+                } else if (0.030..=0.125).contains(&elev) {
+                    10.0
+                } else {
+                    -20.0
+                };
+                let dist_bonus = if (220.0..=360.0).contains(&mid_d) {
+                    14.0
+                } else {
+                    4.0
+                };
+                // Reward natural forest screening and partial ridge occlusion; reject floating.
+                let score = on_cut as f32 * 1.4
+                    + central_open as f32 * 1.6
+                    + wooded.min(28) as f32 * 1.5
+                    + ridge_hidden.min(26) as f32 * 0.9
+                    + elev_bonus
+                    + dist_bonus
+                    - floating as f32 * 8.0
+                    - floating_central as f32 * 28.0;
+                if score > best_score {
+                    best_score = score;
+                    best_curve = Some((q, h_mid, grade));
+                }
             }
         }
     }
-    if best_pts.len() < 20 {
-        return;
-    }
-    let Some(span) = plan.push_path(&best_pts, 4.0) else {
+    let Some((q, h_mid, grade)) = best_curve else {
         return;
     };
 
-    // Keep coaches tightly coupled so the valley express reads as one continuous illuminated train.
-    let scale = 0.78_f32;
-    let car_gap = 14.35 * scale;
-    let speed = 11.2_f32;
-    let head_s0 = span.length * (0.50 + 0.04 * (rnd(seed, 140_001) - 0.5));
-    let cars = 8usize;
+    let mut pts = Vec::with_capacity(126);
+    for i in 0..=125 {
+        let fx = x_min + (x_max - x_min) * (i as f32 / 125.0);
+        let u = fx / x_norm;
+        let fz = q[0] + q[1] * u + q[2] * u * u;
+        let fy = h_mid + grade * fx;
+        pts.push(vec3(fx, fy, fz));
+    }
+    let Some(span) = plan.push_path(&pts, 4.0) else {
+        return;
+    };
+
+    // Match the hillside distance compression in outskirts.rs / vista.wgsl (`140 / r`)
+    // so the distant express reads at true ~1 km scale rather than as a giant toy on the hill.
+    let mid_r = vec2(0.0, q[0]).length().max(200.0);
+    let scale = (0.34 * 280.0 / mid_r).clamp(0.24, 0.38);
+    let car_gap = 18.25 * scale;
+    let speed = 13.5_f32;
+    // Long 120-second schedule: the train is away from view most of the time (~68% completely
+    // off-track, ~88% absent from the central garden doorway), absent at t = 2 s, gliding across
+    // the central forested hillside around t = 20 s, and departing by t = 40 s.
+    let cycle_len = 120.0 * speed;
+    let head_s0 = (cycle_len - 33.0 + (rnd(seed, 140_001) - 0.5) * 6.0).rem_euclid(cycle_len);
+    let cars = 9usize;
     let lamp = rgb(recipe.lights);
     for i in 0..cars {
-        let s0 = (head_s0 - i as f32 * car_gap).rem_euclid(span.length);
+        let s0 = (head_s0 - i as f32 * car_gap).rem_euclid(cycle_len);
         let variant = if i == 0 {
-            1.0 // locomotive
+            1.0 // locomotive with single white headlight
         } else if i + 1 == cars {
-            2.0 // tail carriage with red markers
+            2.0 // tail carriage with dim ruby markers
         } else {
-            0.0 // lit passenger carriage
+            0.0 // dark sleeper/passenger carriage with faint warm window line
         };
+        let c0 = [span.start as f32, span.count as f32, span.ds, speed];
+        let c1 = [s0, 0.0, 0.0, scale];
+        let c3 = [0.0, 0.0, 0.0, cycle_len];
         plan.train.push(inst(
-            [span.start as f32, span.count as f32, span.ds, speed],
-            [s0, 0.0, 0.0, scale],
+            c0,
+            c1,
             [variant, i as f32, 0.0, 0.0],
-            [0.0; 4],
-            [0.14, 0.16, 0.22, 1.0],
+            c3,
+            [0.08, 0.095, 0.13, 1.0],
             lamp,
             [KIND_TRAIN, variant, rnd(seed, 140_010 + i as u32), 1.0],
         ));
+        if i == 0 {
+            // Short pale-white locomotive headlight cone cast along the cut ahead of the engine.
+            plan.train_beam.push(inst(
+                c0,
+                c1,
+                [22.0 * scale, 3.0 * scale, 9.0 * scale, 1.0],
+                c3,
+                [0.96, 0.94, 0.88, 1.0],
+                [0.0; 4],
+                [FX_TRAIN_BEAM, 0.0, rnd(seed, 140_099), 1.0],
+            ));
+        }
     }
 }
 
@@ -1664,6 +1903,10 @@ mod tests {
             assert!(a.birds.len() >= 20, "missing spire birds");
             assert!(a.train.len() >= 6, "missing distant valley train");
             assert!(
+                !a.train_beam.is_empty(),
+                "missing locomotive headlight ground beam"
+            );
+            assert!(
                 a.fx_quads.iter().any(|q| q.motion[0] == FX_SMOKE),
                 "missing chimney smoke"
             );
@@ -1671,6 +1914,40 @@ mod tests {
                 a.glow_quads.iter().any(|q| q.motion[0] == FX_CAR_LIGHTS),
                 "missing wet-road light streaks"
             );
+
+            // Train path stays at a smooth, constant gentle slope with no zigzags.
+            {
+                let loco = &a.train[0];
+                let start = loco.transform.x_axis.x as usize;
+                let count = loco.transform.x_axis.y as usize;
+                let pts = &a.paths[start..start + count];
+                let grades: Vec<f32> = pts
+                    .windows(2)
+                    .map(|w| {
+                        let d = vec2(w[1][0] - w[0][0], w[1][2] - w[0][2])
+                            .length()
+                            .max(1e-3);
+                        (w[1][1] - w[0][1]) / d
+                    })
+                    .collect();
+                let mean_g = grades.iter().sum::<f32>() / grades.len() as f32;
+                assert!(mean_g.abs() <= 0.015, "train slope too steep: {mean_g}");
+                for &g in &grades {
+                    assert!(
+                        (g - mean_g).abs() < 0.005,
+                        "train slope zigzags: {g} vs mean {mean_g}"
+                    );
+                }
+                for w in pts.windows(3) {
+                    let v0 = vec2(w[1][0] - w[0][0], w[1][2] - w[0][2]).normalize();
+                    let v1 = vec2(w[2][0] - w[1][0], w[2][2] - w[1][2]).normalize();
+                    assert!(
+                        v0.dot(v1) > 0.998,
+                        "train curve kinks horizontally: dot={}",
+                        v0.dot(v1)
+                    );
+                }
+            }
 
             // Every path sample is finite.
             for p in &a.paths {

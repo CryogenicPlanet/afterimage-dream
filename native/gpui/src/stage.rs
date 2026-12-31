@@ -68,6 +68,8 @@ pub struct Lamp {
     pub axis: Vec3,
     pub radius: f32,
     pub core: f32,
+    /// A flame stays lit when the power is cut.
+    pub flame: bool,
 }
 use std::borrow::Cow;
 // Background performances may be rooted on surfaces with their own gravity.

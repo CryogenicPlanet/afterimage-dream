@@ -285,6 +285,20 @@ fn fitting_unit(v:vec3f)->vec3f {
     return v*inverseSqrt(max(1e-12,dot(v,v)));
 }
 
+fn fitting_power(p:vec3f)->f32 {
+    if f.air.x<=0. {return f.weather.x;}
+    let day=f.air.x;
+    if f.scene.x==0. {
+        // Terrace railing lanterns and pergola string bulbs turn off by noon;
+        // sunlit ballroom fittings dim far below daylight while enclosed rooms stay lit.
+        if p.z<-8.2 {return f.weather.x*(1.-smoothstep(.20,.80,day));}
+        if p.z<8.9 && abs(p.x)<10.8 {return f.weather.x*(1.-.97*smoothstep(.42,.95,day));}
+        return f.weather.x;
+    }
+    if f.scene.x==1. {return f.weather.x*(1.-.88*smoothstep(.30,.90,day));}
+    return f.weather.x;
+}
+
 // Nearest chandelier flame-bulb ring vectors in chandelier-local space.
 // Outer ring: 12 bulbs at r=0.68, y=0.94; inner ring: 6 bulbs at r=0.204, y=1.11.
 fn fitting_chandelier_bulbs(local:vec3f,n:vec3f,view:vec3f,f0:vec3f,rough:f32,aa_var:f32)->vec3f {
@@ -322,7 +336,10 @@ fn fitting_env(r:vec3f,rough:f32,power:f32)->vec3f {
     let lower_warm=exp(-abs(r.y+.38)*k*.48)*pow(max(0.,.5+.5*cos(r.x*5.8+r.z*4.7)),4.)*.24;
     // Cool dusk clerestory skylight from the garden end (-Z) and side windows.
     let clerestory=smoothstep(.05,.45,r.y)*(1.-smoothstep(.58,.86,r.y))*smoothstep(.28,.72,-r.z);
-    let sky_glow=vec3f(.14,.28,.56)*clerestory*(.45+.55*f.air.x);
+    var sky_glow=vec3f(.14,.28,.56)*clerestory*(.45+.55*f.air.x);
+    if f.air.x>0. {
+        sky_glow+=vec3f(.28,.48,.88)*clerestory*f.air.x*1.35+vec3f(.08,.14,.26)*smoothstep(-.05,.80,r.y)*f.air.x;
+    }
     let warm_light=vec3f(1.,.64,.24)*power*(1.75*lamp_band+2.35*upper_glint+lower_warm);
     return dark_room+warm_light+sky_glow;
 }
@@ -332,7 +349,7 @@ fn fitting_env(r:vec3f,rough:f32,power:f32)->vec3f {
 // one by one without flickering.
 fn fitting_crystal(v:Varying,n_in:vec3f,base:vec3f,dp:vec3f,dq:vec3f)->vec4f {
     let view=fitting_unit(f.eye_time.xyz-v.p);
-    let power=f.weather.x;
+    let power=fitting_power(v.p);
     let time=f.eye_time.w;
     let px=max(length(dp),length(dq));
 
@@ -512,7 +529,7 @@ fn fitting_brass(v:Varying,n_in:vec3f,base:vec3f,dp:vec3f,dq:vec3f)->vec3f {
     let view=fitting_unit(f.eye_time.xyz-v.p);
     var n=n_in;
     if dot(n,view)<0. {n=-n;}
-    let power=f.weather.x;
+    let power=fitting_power(v.p);
     let px=max(length(dp),length(dq));
     let near=1.-smoothstep(.0012,.007,px);
 
@@ -583,7 +600,7 @@ fn fitting_flame_bulb(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
     let view=fitting_unit(f.eye_time.xyz-v.p);
     var n=n_in;
     if dot(n,view)<0. {n=-n;}
-    let power=f.weather.x;
+    let power=fitting_power(v.p);
     let facing=saturate(dot(n,view));
     let t=saturate(v.uv.y);
 
@@ -630,7 +647,10 @@ fn fitting_flame_bulb(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
     let hot_core=vec3f(7.6,4.3,1.75)*filament;
     let warm_aura=vec3f(1.45,.52,.11)*filament_halo*.78+vec3f(.42,.14,.025)*bulb_scatter;
     let rim_glow=vec3f(1.05,.46,.12)*(glass_rim*(.26+.52*bulb_scatter)+tip_caustic);
-    let lit_glass=dark_glass+power*(hot_core+warm_aura+rim_glow)+vec3f(.95,.85,.70)*spec*(.25+.75*power);
+    var lit_glass=dark_glass+power*(hot_core+warm_aura+rim_glow)+vec3f(.95,.85,.70)*spec*(.25+.75*power);
+    if f.air.x>0. {
+        lit_glass+=vec3f(.26,.36,.52)*(.06+.42*glass_rim)*f.air.x*(1.-power);
+    }
 
     let brass_base=vec3f(.055,.032,.012)+vec3f(.45,.25,.08)*pow(saturate(dot(n,fitting_unit(view+vec3f(0.,.6,.2)))),18.)*power;
     return mix(lit_glass,brass_base,collar);
@@ -639,7 +659,7 @@ fn fitting_flame_bulb(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
 // Lit milk glass body (shared between sconces with separate brass caps and
 // cylinder sconces with integrated caps).
 fn fitting_milk_glass_body(v:Varying,n:vec3f,view:vec3f,base:vec3f,h:f32,u_around:f32,fw_u:f32,px:f32)->vec3f {
-    let power=f.weather.x;
+    let power=fitting_power(v.p);
     let facing=saturate(dot(n,view));
     // Internal bulb hot spot: brightest in the middle, warm falloff to edges
     // and top/bottom caps, darkening cleanly into the brass socket lips.
@@ -667,7 +687,16 @@ fn fitting_milk_glass_body(v:Varying,n:vec3f,view:vec3f,base:vec3f,h:f32,u_aroun
     let fresnel=.04+.96*pow5(facing);
     let glass_spec=fitting_env(refl,.12,power)*fresnel*.85+vec3f(.8,.68,.55)*seam*.08*power;
     let unlit=base*vec3f(.14,.13,.12)*(.45+.55*facing)*cap_shadow*(.08+.92*power);
-    return unlit+emissive+glass_spec;
+    var col=unlit+emissive+glass_spec;
+    if f.air.x>0. {
+        // Unlit milk glass in daylight reads as crisp frosted glass lit by sky and sun.
+        let sun_l=key_colour()*.26*saturate(dot(n,f.moon.xyz));
+        let sky_l=mix(vec3f(.18,.24,.34),vec3f(.30,.44,.68),.5+.5*n.y);
+        let day_glass=base*(sky_l+sun_l)*cap_shadow*(.45+.55*facing);
+        let sky_spec=vault(normalize(vec3f(refl.x,max(.02,refl.y),refl.z)))*fresnel*.55;
+        col+=(day_glass+sky_spec)*f.air.x*(1.-power);
+    }
+    return col;
 }
 
 // Lit milk glass for wall sconces, suite over-door cylinders, and globes:
@@ -677,7 +706,7 @@ fn fitting_milk_glass(v:Varying,n_in:vec3f,base:vec3f,h_raw:f32,u_around:f32,wit
     let view=fitting_unit(f.eye_time.xyz-v.p);
     var n=n_in;
     if dot(n,view)<0. {n=-n;}
-    let power=f.weather.x;
+    let power=fitting_power(v.p);
     let px=max(length(dpdx(v.p)),length(dpdy(v.p)));
     let cap_fw=max(fwidth(h_raw),.002);
     let fw_u=max(fwidth(u_around*2.),.003);
@@ -704,7 +733,7 @@ fn fitting_lampshade(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
     let view=fitting_unit(f.eye_time.xyz-v.p);
     var n=n_in;
     if dot(n,view)<0. {n=-n;}
-    let power=f.weather.x;
+    let power=fitting_power(v.p);
     let facing=saturate(dot(n,view));
     let px=max(length(dpdx(v.p)),length(dpdy(v.p)));
     let is_panel=v.params.z>1.1; // Obelisk hexagonal lantern vs conical table shade.
@@ -769,7 +798,11 @@ fn fitting_lampshade(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
     // Exterior diffuse lighting on the linen fabric + crisp stitched thread.
     let probe=volume_uv(v.p+.12*n);
     let room_l=energy(probe).rgb*power+vec3f(.024,.022,.028);
-    let ext_cloth=base*(1.+cloth_var)*.22*room_l*(1.-.28*hem);
+    var ext_cloth=base*(1.+cloth_var)*.22*room_l*(1.-.28*hem);
+    if f.air.x>0. {
+        let day_linen=base*(1.+cloth_var)*(vec3f(.24,.30,.40)+key_colour()*.22*saturate(dot(n,f.moon.xyz)))*(1.-.28*hem);
+        ext_cloth+=day_linen*f.air.x*(1.-power);
+    }
     let thread_col=mix(vec3f(.24,.12,.04),vec3f(.95,.66,.32),hot*power);
     return mix(ext_cloth+backlit,thread_col,.68*stitch);
 }
@@ -780,7 +813,7 @@ fn fitting_bulb(v:Varying,n_in:vec3f,base:vec3f,dp:vec3f,dq:vec3f)->vec3f {
     let view=fitting_unit(f.eye_time.xyz-v.p);
     var n=n_in;
     if dot(n,view)<0. {n=-n;}
-    let power=f.weather.x;
+    let power=fitting_power(v.p);
     let facing=saturate(dot(n,view));
 
     // Kitchen buffet flat pendant diffuser discs (horizontal under brass cones).
@@ -824,7 +857,11 @@ fn fitting_bulb(v:Varying,n_in:vec3f,base:vec3f,dp:vec3f,dq:vec3f)->vec3f {
         let spec=pow(saturate(dot(n,fitting_unit(view+vec3f(-.3,.8,.5)))),92.);
         let glass=vec3f(.020,.010,.005)+fitting_env(reflect(-view,n),.06,power)*(.04+.38*rim);
         let emit=power*(vec3f(8.2,4.6,1.85)*fil+vec3f(1.85,.72,.15)*aura*.82+vec3f(.95,.46,.12)*rim*.40);
-        let bulb_col=glass+emit+vec3f(.95,.85,.70)*spec*(.2+.8*power);
+        var bulb_col=glass+emit+vec3f(.95,.85,.70)*spec*(.2+.8*power);
+        if f.air.x>0. {
+            let r_day=reflect(-view,n);
+            bulb_col+=vault(normalize(vec3f(r_day.x,max(.02,r_day.y),r_day.z)))*(.10+.45*rim)*f.air.x*(1.-power);
+        }
         let sock_col=vec3f(.008,.007,.007)+vec3f(.42,.22,.06)*brass_lip*power;
         return mix(bulb_col,sock_col,is_sock);
     }
@@ -839,7 +876,7 @@ fn fitting_cable(v:Varying,n_in:vec3f,dp:vec3f,dq:vec3f)->vec3f {
     let view=fitting_unit(f.eye_time.xyz-v.p);
     var n=n_in;
     if dot(n,view)<0. {n=-n;}
-    let power=f.weather.x;
+    let power=fitting_power(v.p);
     let px=max(length(dp),length(dq));
     // Round the square cable cross-section visually and add braided twist.
     let across=clamp(v.local.z/.010,-1.,1.);
@@ -862,7 +899,14 @@ fn fitting_candle_core(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
     let blue=vec3f(.09,.22,1.05)*(1.-smoothstep(.02,.24,h));
     let hot=vec3f(4.6,2.55,.78)*pow(max(facing,1e-4),1.2)*smoothstep(.08,.36,h)*(1.-smoothstep(.65,1.,h));
     let tip=vec3f(2.1,.52,.06)*smoothstep(.35,.85,h);
-    return blue+hot+tip;
+    let flame=blue+hot+tip;
+    if f.air.x>0. && f.scene.x==0. && v.p.z<-8.2 {
+        // Terrace railing gas mantles turn off in broad daylight; leave pale ceramic mantle.
+        let on=1.-smoothstep(.20,.80,f.air.x);
+        let mantle=vec3f(.30,.33,.36)*(.45+.55*facing)*f.air.x;
+        return flame*on+mantle*(1.-on);
+    }
+    return flame;
 }
 
 // Ivory chandelier candle sleeves: warm top rim lit directly by the flame bulb.
@@ -870,7 +914,7 @@ fn fitting_candle_sleeve(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
     let view=fitting_unit(f.eye_time.xyz-v.p);
     var n=n_in;
     if dot(n,view)<0. {n=-n;}
-    let power=f.weather.x;
+    let power=fitting_power(v.p);
     let h=saturate(v.uv.y);
     let top_lit=exp(-3.8*(1.-h));
     let facing=saturate(dot(n,view));
@@ -878,5 +922,9 @@ fn fitting_candle_sleeve(v:Varying,n_in:vec3f,base:vec3f)->vec3f {
     let env=fitting_env(reflect(-view,n),.38,power);
     let wax_body=base*mix(vec3f(.16,.115,.072)*(.12+.88*power),vec3f(1.06,.74,.38),top_lit*power)*(.42+.58*facing)*(.35+.65*collar_shade);
     let rim_lip=vec3f(.62,.32,.09)*smoothstep(.88,1.,h)*power;
-    return wax_body+rim_lip+env*(.03+.09*pow5(facing));
+    var col=wax_body+rim_lip+env*(.03+.09*pow5(facing));
+    if f.air.x>0. {
+        col+=base*vec3f(.24,.28,.36)*(.40+.60*facing)*f.air.x*(1.-power);
+    }
+    return col;
 }
