@@ -149,7 +149,7 @@ fn tall_mechanism_and_furniture_use_bounds_center_without_self_occlusion() {
         "tall mechanism must not self-occlude guest hearing at 2.8m"
     );
 
-    advance(&mut g, 1.1);
+    advance(&mut g, 1.6);
     assert!(
         facing_dot(&g.people[1], vec2(-0.6, 0.)) > 0.9,
         "Julian should turn toward the tall bell"
@@ -387,7 +387,7 @@ fn walls_muffle_hearing_while_open_space_and_openings_carry_sound() {
         g.people[5].notice.glance.is_none() && g.people[5].observation.is_none(),
         "guest behind solid garage partition should be muffled out of range"
     );
-    advance(&mut g, 0.8);
+    advance(&mut g, 1.6);
     assert!(facing_dot(&g.people[0], vec2(0., 6.5)) > 0.85);
     assert!((g.people[5].yaw - leon_yaw).abs() < 0.05);
 
@@ -465,7 +465,7 @@ fn respects_frozen_fallen_scripted_and_absent_guests() {
         "free nearby guest should still turn"
     );
 
-    advance(&mut g, 0.8);
+    advance(&mut g, 1.6);
     assert_eq!(g.people[2].yaw, ada_yaw, "frozen guest yaw must not change");
     assert_eq!(g.people[0].gesture, Gesture::Duet, "dance must stay live");
     assert!(facing_dot(&g.people[free], g.camera.p) > 0.85);

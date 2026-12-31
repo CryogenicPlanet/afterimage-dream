@@ -159,7 +159,7 @@ fn glaze(v:Varying,sample:vec4f,pixel:f32)->vec4f {
     if style==1u && abs(v.p.y)<.016 && n.y>.99 {return sample;}
     // Thin particles, lighting cards, live haze and UI surfaces must
     // remain transparent. Only actual solids, glass, and water can frost.
-    if !((style<=6u && style!=4u) || style==34u || style>=62u && style<=92u ||
+    if !((style<=6u && style!=4u) || style>=13u && style<=19u || style==34u || style>=62u && style<=92u ||
           style>=100u && style<=129u && style!=118u && style!=119u) {return sample;}
     let near=distance(frost[0].point.xyz,v.p);
     if near>14. && (frost[1].point.w<0. || distance(frost[1].point.xyz,v.p)>14.) {return sample;}

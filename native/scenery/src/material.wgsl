@@ -69,6 +69,136 @@ fn weave(uv:vec2f,base:vec3f,aisle:bool)->vec3f{
     let n=grain(floor(q*vec2f(500.,790.)));
     return ink*(.79+.28*n+.11*fibres(q*80.))*(.87+.15*pow(abs(cos(q.y*64.)),2.));
 }
+// Thin living tissue. Charts follow scenery/src/flora.rs: U crosses the petal
+// or blade, V runs from the sheltered base to the lit lip or tip.
+struct Tissue {
+    pigment:vec3f,
+    // Height of the relief in units of the vein depth.
+    height:f32,
+    // Light a vein or a fold keeps from passing through.
+    clear:f32,
+    rough:f32,
+}
+// A ridge at each whole phase. It fades out before it is finer than a pixel.
+fn vein_line(phase:f32,sharp:f32)->f32 {
+    let line=pow(.5+.5*cos(6.2831853*phase),sharp);
+    return line*(1.-smoothstep(.09,.28,fwidth(phase)));
+}
+fn petal_tissue(uv:vec2f,base:vec3f,outer:bool)->Tissue {
+    let reach=saturate(uv.y);
+    let s=2.*uv.x-1.;
+    // Veins fan from the claw and fork on the way to the lip.
+    let wander=.5*fibres(vec2f(uv.x*9.,uv.y*3.))+.2*fibres(uv*vec2f(31.,9.));
+    let fan=vein_line(uv.x*15.+wander,6.);
+    let fork=vein_line(uv.x*33.+wander*2.,4.)*smoothstep(.3,.75,reach);
+    let vein=max(fan*(1.-.55*reach),.62*fork);
+    let cloud=fibres(uv*vec2f(5.,3.)+base.rg*31.)-.5;
+    // Pigment gathers toward the heart, where light bounces between petals
+    // and comes back warmer and more saturated.
+    let peak=max(base.r,max(base.g,base.b));
+    let hue=base/max(peak,.001);
+    let deep=pow(hue,vec3f(2.1))*peak*vec3f(1.02,.80,.70);
+    let shelter=smoothstep(0.,.62,reach);
+    var body=mix(deep,base,smoothstep(.12,.86,reach));
+    body*=(.13+.87*shelter)*(1.+.16*cloud);
+    body=mix(body,body*hue*vec3f(.90,.84,.86),.17*vein);
+    // The margin dries first. It is a little paler, then faintly tan.
+    let margin=max(smoothstep(.93,1.,reach),smoothstep(.95,1.,abs(s))*reach);
+    let dry=margin*smoothstep(.54,.78,fibres(uv*vec2f(19.,3.)+base.bg*17.));
+    body=mix(body,mix(vec3f(peak),base,.55),.32*margin);
+    body=mix(body,vec3f(.30,.185,.09)*(.3+peak),.55*dry);
+    if outer {body=mix(body,vec3f(dot(body,vec3f(.3,.59,.11)))*vec3f(1.02,1.05,.92),.22);}
+    return Tissue(body,-.4*vein+.5*cloud,shelter*(1.-.42*vein),.62);
+}
+fn leaf_tissue(uv:vec2f,base:vec3f,under:bool)->Tissue {
+    let s=abs(2.*uv.x-1.);
+    let spread=max(fwidth(uv.x)*2.,.0001);
+    let rib=1.-smoothstep(.025,.07+spread,s);
+    // Paired side veins lean toward the tip and arch before the margin.
+    let phase=uv.y*8.5-.95*s+.28*s*s;
+    let vein=vein_line(phase,9.)*smoothstep(.02,.1,s)*(1.-.6*s);
+    let mesh=vein_line(fibres(uv*vec2f(26.,33.))*2.3,3.);
+    let cloud=fibres(uv*vec2f(4.,3.)+base.rg*43.);
+    let age=fibres(uv*vec2f(1.7,2.9)+base.gb*91.);
+    var body=base*(.74+.42*cloud);
+    // Older tissue turns yellow between the veins and dries at the margin.
+    body*=mix(vec3f(.90,1.,1.06),vec3f(1.28,1.09,.72),smoothstep(.45,.85,age));
+    body=mix(body,body*vec3f(1.5,1.42,1.05)+vec3f(.012,.017,.004),max(rib,.42*vein));
+    body*=1.-.12*mesh;
+    let margin=smoothstep(.90,1.,s)*smoothstep(.55,.8,fibres(uv.yx*vec2f(21.,3.)));
+    body=mix(body,vec3f(.13,.075,.024),.5*margin);
+    if under {body=mix(body,vec3f(dot(body,vec3f(.3,.59,.11))),.42)*1.24+vec3f(.007,.010,.006);}
+    let puff=.5+.5*cos(6.2831853*phase);
+    return Tissue(body,-max(1.3*rib,.8*vein)-.35*puff*(1.-s),
+        1.-max(.88*rib,max(.72*vein,.25*mesh)),select(.33+.2*cloud,.66,under));
+}
+struct Worn { pigment:vec3f, height:f32, rough:f32, metal:f32 }
+// Cast stone and terracotta that stood outside for years. p is in metres from
+// the foot, so the damp climbs from the paving it stands on.
+fn weathered_stone(p:vec3f,base:vec3f)->Worn {
+    let broad=fleck(p*7.+3.).w;
+    let mottle=fleck(p*31.).w;
+    let grit=fleck(p*170.).w;
+    // Turn the lattice of the noise away from the axis of the vessel.
+    let q=vec3f(.80*p.x+.36*p.y+.48*p.z,.86*p.y-.45*p.x+.24*p.z,.79*p.z-.37*p.y-.49*p.x);
+    let pits=smoothstep(.25,.38,fleck(q*71.+9.).w);
+    let around=atan2(p.x,p.z);
+    var body=base*(.86+.52*broad+.34*mottle+.20*grit)*(1.-.42*pits);
+    // Rain washes salts down from the rim and leaves dark tracks beside them.
+    let drift=around+.05*fleck(vec3f(p.x*8.,p.y*11.,p.z*8.)).w;
+    let run=fibres(vec2f(drift*13.,p.y*1.9))*.55+fibres(vec2f(drift*37.,p.y*4.1))*.45;
+    let salt=smoothstep(.52,.95,run)*smoothstep(.04,.34,p.y)*(.55+1.2*(grit+mottle));
+    let soot=smoothstep(.55,.95,fibres(vec2f(drift*19.+70.,p.y*1.3)))*smoothstep(.0,.5,p.y);
+    body=mix(body,vec3f(.60,.575,.50)*(.72+.6*mottle),saturate(.38*salt));
+    body*=1.-.26*soot;
+    // Damp rises unevenly, with a pale tidemark and algae along it.
+    let tide=.10+.13*fleck(vec3f(p.x*9.,0.,p.z*9.)).w+.05*mottle;
+    let damp=1.-smoothstep(tide-.05,tide+.045,p.y);
+    let mark=exp(-pow((p.y-tide-.05)*46.,2.));
+    let algae=smoothstep(-.12,.26,fleck(p*19.+31.).w+.32*fleck(p*67.).w)*damp;
+    body=mix(body,vec3f(.52,.50,.44),.22*mark);
+    body*=1.-.36*damp;
+    body=mix(body,vec3f(.075,.098,.031)*(1.+1.4*mottle),.62*algae);
+    let height=.0022*mottle+.0011*grit-.0016*pits+.0012*algae;
+    return Worn(max(body,vec3f(.002)),height,mix(.88,.56,damp*(1.-algae)),0.);
+}
+// Potting soil, and moss wherever the pigment is green.
+fn planted_earth(p:vec3f,base:vec3f)->Worn {
+    let clods=fleck(p*52.).w;
+    let crumbs=fleck(p*148.+5.).w;
+    let dust=fleck(p*390.).w;
+    let moss=step(base.r*1.04,base.g);
+    var body=base*(1.+1.1*clods+.9*crumbs+.5*dust);
+    // Flecks of perlite and bark in the soil, pale growing tips on moss.
+    let fleckle=smoothstep(.25,.31,fleck(p*211.+17.).w);
+    body=mix(body,mix(vec3f(.42,.39,.33),base*2.6,moss),fleckle*mix(.55,.4,moss));
+    return Worn(max(body,vec3f(.002)),.006*clods+.0028*crumbs+.0008*dust,.95,0.);
+}
+// Painted iron. Rust starts where the paint is knocked off and at the ground.
+fn wrought_iron(p:vec3f,up:f32,base:vec3f)->Worn {
+    let hammer=fleck(p*vec3f(61.,47.,61.)).w;
+    let coat=fleck(p*230.).w;
+    let wear=fleck(p*23.+7.).w+.46*fleck(p*97.).w;
+    let low=exp(-max(p.y,0.)*9.);
+    let bare=smoothstep(.27,.33,wear+.20*low);
+    let edge=smoothstep(.20,.27,wear+.20*low)-bare;
+    let rust=mix(vec3f(.155,.058,.020),vec3f(.27,.115,.038),saturate(.5+1.7*coat));
+    var body=base*(1.+.45*hammer+.22*coat);
+    body=mix(body,rust,bare);
+    body=mix(body,rust*.55,.6*edge);
+    // Dust rests on whatever faces the sky.
+    body=mix(body,vec3f(.21,.19,.165),.24*smoothstep(.55,.95,up)*(.6+coat));
+    return Worn(max(body,vec3f(.002)),.0013*hammer+.0004*coat-.0005*bare,
+        mix(.44+.24*coat,.90,bare),mix(.32,.04,bare));
+}
+fn grass_tissue(uv:vec2f,base:vec3f)->Tissue {
+    let s=abs(2.*uv.x-1.);
+    let ribs=vein_line(uv.x*7.,3.);
+    let tip=smoothstep(.72,1.,uv.y+.16*fibres(uv*vec2f(2.,5.)+base.rg*51.));
+    var body=base*mix(.34,1.22,smoothstep(0.,.7,uv.y))*(1.-.16*ribs);
+    body=mix(body,vec3f(.33,.235,.095),.72*tip);
+    return Tissue(body,-ribs-1.4*(1.-smoothstep(.0,.25,s)),smoothstep(.0,.45,uv.y)*(1.-.35*ribs),.52);
+}
 fn surface_tint(id:u32,p:vec3f,uv:vec2f,base:vec3f)->vec3f{
     let xz=p.xz+vec2f(p.y*.34,p.y*.79);
     let n=grain(floor(xz*811.));
@@ -97,11 +227,12 @@ fn surface_tint(id:u32,p:vec3f,uv:vec2f,base:vec3f)->vec3f{
             let growth=sin(x*17.+fibres(p.xz*32.+p.y*2.)*6.);
             return base*(.83+.18*growth+.24*n);
         }
-        case 13u:{
-            let vein=exp(-abs(uv.x-.5)*38.);
-            return base*(.65+.47*uv.y+.12*n)+vec3f(.036,.049,.006)*vein;
-        }
-        case 14u:{return base*(.5+.63*uv.y+.06*n);}
+        case 13u:{return leaf_tissue(uv,base,false).pigment;}
+        case 14u:{return petal_tissue(uv,base,false).pigment;}
+        case 46u:{return weathered_stone(p,base).pigment;}
+        case 47u:{return planted_earth(p,base).pigment;}
+        case 48u:{return grass_tissue(uv,base).pigment;}
+        case 49u:{return wrought_iron(p,0.,base).pigment;}
         case 21u:{
             let pelt=fibres(xz*217.+fibres(xz*52.)*1.4);
             return base*(.69+.21*n+.35*pelt+.12*fibres(xz*12.));
@@ -672,6 +803,11 @@ fn scenery_motion(id:u32,p:vec3f,uv:vec2f,t:f32)->vec3f {
         q.x+=w*gust*.042;
         q.z+=w*.019*cos(p.y+t*.74);
         if id==13u {q.y+=w*uv.y*.014*sin(t*4.1+p.z*11.);}
+    } else if id==48u {
+        // Grass is rooted at V=0 and gives way more toward the tip.
+        let gust=sin(1.9*t+5.*p.x)+.45*sin(3.7*t+7.*p.z);
+        let give=uv.y*uv.y;
+        q+=vec3f(.052*gust,-.014*abs(gust),.028*cos(2.3*t+4.*p.x))*give;
     } else if id==18u {
         let x=fract(sin(dot(floor(p.xz*3.),vec2f(120.,71.)))*251.)*11.;
         q.x+=.006*uv.y*uv.y*(sin(12.*t+x)+.46*sin(21.4*t+x-.8));

@@ -72,4 +72,22 @@ struct Frame {
     practicals:array<Practical,4>, // position and reach, linear intensity and source radius
     contact:vec4f, // centre and occupied half extents of the ground map
     spots:array<Spot,SPOTS>,
+    before:mat4x4f,     // the last frame's projection
+    jitter:vec4f,       // sub-pixel offset in clip units, least weight of a new frame, frame count
+    mood:vec4f,         // how far reality has given way, weight of a new light reading, rays traced
+}
+// How strongly an edit disturbs a point. The change itself stays readable, and
+// the rest of the room stays a photograph. A dive or a global law has no site.
+fn upheaval(p:vec3f,site:vec4f,crossing:f32)->f32 {
+    if site.w==0. {return select(.30,1.,crossing>0.);}
+    let d=distance(p,site.xyz)/max(1.1,1.35*abs(site.w));
+    let near=exp2(-1.4*d*d);
+    return select(near,near*smoothstep(.45,1.1,d),site.w<0.)+.02;
+}
+// The dream's scaffolding shows as a shell that runs out from an edit.
+fn scaffold(p:vec3f,site:vec4f,eye:vec3f,cue:vec4f)->f32 {
+    if cue.y<0. || cue.x<=0. {return 0.;}
+    let d=distance(p,select(eye,site.xyz,site.w!=0.));
+    let q=(d-cue.y*11.5)/(.35+.09*d);
+    return exp2(-2.*q*q)*(1.-smoothstep(5.,13.,d));
 }

@@ -1,0 +1,1045 @@
+//! Light that knows where things are. Each half-resolution pixel sends one ray
+//! to a nearby lamp and one into the room, so chairs ground themselves, sconces
+//! throw soft shadows and a red carpet warms the cloth above it. Anything the
+//! Architect makes is in the scene the moment it is drawn. The result is stored
+//! as first-order harmonics, so that folds and pores still shape it.
+//!
+//! Needs `EXPERIMENTAL_RAY_QUERY`. Without it `Rays::new` returns None, and the
+//! baked lamp field and screen-space contact light the room as before.
+use super::{
+    CAST, Geometry, Instances, S, Shape, TV, Tex, Use, VISITORS, gpu, init, pipeline, storage,
+};
+use crate::{
+    geometry::{Instance, Mesh, Vertex},
+    stage::Lamp,
+    wardrobe::{PALETTE, SkinVertex},
+};
+use bytemuck::{Pod, Zeroable, cast_slice};
+use glam::{Mat3, Mat4, Vec3, Vec4};
+use gpu::BufferBindingType as Buf;
+use std::collections::BTreeMap;
+
+const STILL: u32 = 1 << 14;
+const LIVE: u32 = 1 << 12;
+/// Half the width of the bounce volume's cells, and the same corner.
+const GRID: [usize; 3] = [40, 8, 28];
+const CELL: f32 = 1.28;
+const PER_CELL: usize = 16;
+/// Fixed lamps, and after them the fires that burn this moment.
+const BULBS: usize = 4096;
+const FLAMES: usize = 32;
+const FACETS: u64 = 1 << 22;
+const HELD: f32 = -7.;
+/// Which rays an instance stops. `clear_way` in rays.wgsl uses the second.
+const SEEN: u8 = 1;
+const SHADES: u8 = 2;
+/// À-trous passes after the temporal one, each reaching twice as far.
+const PASSES: usize = 4;
+
+pub(super) fn features(adapter: &gpu::Adapter) -> gpu::Features {
+    adapter.features() & gpu::Features::EXPERIMENTAL_RAY_QUERY
+}
+pub(super) fn limits(adapter: &gpu::Adapter) -> gpu::Limits {
+    let mut limits = gpu::Limits {
+        // The stage reads the traced light besides its sixteen materials.
+        max_sampled_textures_per_shader_stage: 17,
+        ..Default::default()
+    };
+    if !features(adapter).is_empty() {
+        let has = adapter.limits();
+        limits.max_blas_primitive_count = has.max_blas_primitive_count;
+        limits.max_blas_geometry_count = has.max_blas_geometry_count;
+        limits.max_tlas_instance_count = has.max_tlas_instance_count.min(STILL);
+        limits.max_acceleration_structures_per_shader_stage = 2;
+    }
+    limits
+}
+/// What a mesh buffer needs so that rays can hit it.
+pub(super) fn input(d: &gpu::Device) -> Use {
+    if d.features().contains(gpu::Features::EXPERIMENTAL_RAY_QUERY) {
+        Use::BLAS_INPUT
+    } else {
+        Use::empty()
+    }
+}
+
+/// One triangle as a ray sees it: a normal, and a colour with its glow.
+pub(super) type Facet = [u32; 2];
+pub(super) fn facets(mesh: &Mesh) -> Vec<Facet> {
+    mesh.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|tri| {
+            let v = tri.map(|i| &mesh.vertices[i as usize]);
+            let [a, b, c] = v.map(|v| Vec3::from(v.position));
+            let shading: Vec3 = v.iter().map(|v| Vec3::from(v.normal)).sum();
+            let flat = (b - a).cross(c - a).normalize_or(Vec3::Y);
+            let n = if flat.dot(shading) < 0. { -flat } else { flat };
+            let tint = v.iter().map(|v| Vec4::from(v.tint)).sum::<Vec4>() / 3.;
+            let glow = v.iter().map(|v| v.params[2]).fold(0., f32::max);
+            [octahedral(n), colour(tint.truncate(), glow)]
+        })
+        .collect()
+}
+fn octahedral(n: Vec3) -> u32 {
+    let n = n / (n.x.abs() + n.y.abs() + n.z.abs()).max(1e-9);
+    let sign = |x: f32| if x < 0. { -1. } else { 1. };
+    let (x, y) = if n.y >= 0. {
+        (n.x, n.z)
+    } else {
+        ((1. - n.z.abs()) * sign(n.x), (1. - n.x.abs()) * sign(n.z))
+    };
+    let pack = |x: f32| u32::from((x.clamp(-1., 1.) * 32767.).round() as i16 as u16);
+    pack(x) | pack(y) << 16
+}
+fn colour(c: Vec3, glow: f32) -> u32 {
+    let byte = |x: f32| (x.clamp(0., 1.) * 255.).round() as u32;
+    byte(c.x) | byte(c.y) << 8 | byte(c.z) << 16 | byte(glow / 8.) << 24
+}
+
+/// A mesh in the ray scene. `base` is its first facet, as of `edition`.
+pub(super) struct Body {
+    blas: gpu::Blas,
+    base: u32,
+    edition: u32,
+}
+/// A rounded volume on one bone. Nobody's lashes need to cast a shadow, but
+/// their arms, skirt and head do.
+#[derive(Clone, Copy)]
+pub(super) struct Limb {
+    joint: usize,
+    shape: Mat4,
+    tint: Vec3,
+}
+impl Limb {
+    pub fn posed(&self, bones: &[Mat4; PALETTE]) -> (Mat4, Vec3) {
+        (bones[self.joint] * self.shape, self.tint)
+    }
+}
+/// The colour a costume's cloth comes to from across the room.
+pub(super) fn worn(kind: &str) -> Vec3 {
+    match kind {
+        "skin" => glam::vec3(0.74, 0.55, 0.46),
+        "hair" => Vec3::ONE,
+        "bridal" => Vec3::splat(0.95),
+        "dress" => Vec3::splat(0.55),
+        _ => Vec3::splat(0.25),
+    }
+}
+pub(super) fn limbs(
+    vertices: &[SkinVertex],
+    indices: &[u16],
+    tints: &[(std::ops::Range<u32>, Vec3)],
+) -> Vec<Limb> {
+    #[derive(Clone, Copy, Default)]
+    struct Mass {
+        n: f32,
+        sum: Vec3,
+        outer: Mat3,
+        tint: Vec3,
+    }
+    let mut mass = [Mass {
+        outer: Mat3::ZERO,
+        ..Default::default()
+    }; PALETTE];
+    for (range, tint) in tints {
+        for tri in indices[range.start as usize..range.end as usize]
+            .as_chunks::<3>()
+            .0
+        {
+            let v = tri.map(|i| &vertices[i as usize]);
+            let [a, b, c] = v.map(|v| Vec3::from(v.pos));
+            let area = (b - a).cross(c - a).length();
+            for v in v {
+                let k = (0..4)
+                    .max_by(|&a, &b| v.weights[a].total_cmp(&v.weights[b]))
+                    .unwrap();
+                let m = &mut mass[usize::from(v.joints[k])];
+                let p = Vec3::from(v.pos);
+                m.n += area;
+                m.sum += p * area;
+                m.outer += Mat3::from_cols(p * p.x, p * p.y, p * p.z) * area;
+                m.tint += *tint * area;
+            }
+        }
+    }
+    mass.iter()
+        .enumerate()
+        .filter(|(_, m)| m.n > 1e-4)
+        .filter_map(|(joint, m)| {
+            let c = m.sum / m.n;
+            let spread = m.outer * m.n.recip() - Mat3::from_cols(c * c.x, c * c.y, c * c.z);
+            let (axes, variance) = principal(spread);
+            // The variance across a hollow shell is a third of its radius squared.
+            let half = (variance.max(Vec3::ZERO) * 3.).map(f32::sqrt) * 0.88;
+            (half.max_element() > 0.035).then(|| Limb {
+                joint,
+                shape: Mat4::from_translation(c)
+                    * Mat4::from_mat3(axes)
+                    * Mat4::from_scale(half.max(Vec3::splat(0.012))),
+                tint: m.tint / m.n,
+            })
+        })
+        .collect()
+}
+/// Jacobi rotations of a symmetric matrix: its axes, and the spread along each.
+fn principal(mut m: Mat3) -> (Mat3, Vec3) {
+    let mut axes = Mat3::IDENTITY;
+    for _ in 0..8 {
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            let off = m.col(q)[p];
+            if off.abs() < 1e-12 {
+                continue;
+            }
+            let angle = 0.5 * (2. * off).atan2(m.col(q)[q] - m.col(p)[p]);
+            let (s, c) = angle.sin_cos();
+            let mut r = Mat3::IDENTITY;
+            r.col_mut(p)[p] = c;
+            r.col_mut(q)[q] = c;
+            r.col_mut(q)[p] = s;
+            r.col_mut(p)[q] = -s;
+            m = r.transpose() * m * r;
+            axes *= r;
+        }
+    }
+    if axes.determinant() < 0. {
+        axes.x_axis = -axes.x_axis;
+    }
+    (axes, glam::vec3(m.x_axis.x, m.y_axis.y, m.z_axis.z))
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Bulb {
+    at: Vec3,
+    core: f32,
+    intensity: Vec3,
+    radius: f32,
+    axis: Vec3,
+    pad: f32,
+}
+
+struct Canvas {
+    /// The size and depth buffer these groups were made for.
+    depth: gpu::TextureView,
+    size: [u32; 2],
+    trace: gpu::BindGroup,
+    gather: [gpu::BindGroup; 2],
+    smooth: [[gpu::BindGroup; PASSES]; 2],
+    lit: gpu::TextureView,
+}
+
+pub(super) struct Rays {
+    still: gpu::Tlas,
+    live: gpu::Tlas,
+    counts: [usize; 2],
+    facets: gpu::Buffer,
+    /// The next free facet, and how often the list has started over.
+    top: u32,
+    edition: u32,
+    ball_facets: u32,
+    /// What each instance is made of: still ones first, then live ones.
+    bodies: gpu::Buffer,
+    ball: gpu::Blas,
+    pending: Vec<Pending>,
+    /// Whatever turns or bobs in the room moves with the live scene.
+    turning: Vec<(gpu::Blas, Instance, [u32; 4])>,
+    bulbs: gpu::Buffer,
+    cells: gpu::Buffer,
+    layouts: [gpu::BindGroupLayout; 3],
+    trace: gpu::ComputePipeline,
+    gather: gpu::ComputePipeline,
+    smooth: [gpu::ComputePipeline; PASSES],
+    canvas: Option<Canvas>,
+    room: Option<(u32, u64, u64)>,
+    lamps: Option<(u32, u64)>,
+    flames: usize,
+    turn: usize,
+}
+struct Pending {
+    blas: gpu::Blas,
+    size: gpu::BlasTriangleGeometrySizeDescriptor,
+    v: gpu::Buffer,
+    i: gpu::Buffer,
+}
+impl Pending {
+    fn new(
+        d: &gpu::Device,
+        v: &gpu::Buffer,
+        i: &gpu::Buffer,
+        (format, n): (gpu::IndexFormat, u32),
+    ) -> Self {
+        let size = gpu::BlasTriangleGeometrySizeDescriptor {
+            vertex_format: gpu::VertexFormat::Float32x3,
+            vertex_count: (v.size() / size_of::<Vertex>() as u64) as u32,
+            index_format: Some(format),
+            index_count: Some(n),
+            flags: gpu::AccelerationStructureGeometryFlags::OPAQUE,
+        };
+        let blas = d.create_blas(
+            &gpu::CreateBlasDescriptor {
+                label: Some("Mesh for rays"),
+                flags: gpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: gpu::AccelerationStructureUpdateMode::Build,
+            },
+            gpu::BlasGeometrySizeDescriptors::Triangles {
+                descriptors: vec![size.clone()],
+            },
+        );
+        Self {
+            blas,
+            size,
+            v: v.clone(),
+            i: i.clone(),
+        }
+    }
+}
+
+fn sphere() -> Mesh {
+    // An icosahedron split twice is round enough at half resolution.
+    let g = (1. + 5_f32.sqrt()) / 2.;
+    let mut p: Vec<Vec3> = [
+        [-1., g, 0.],
+        [1., g, 0.],
+        [-1., -g, 0.],
+        [1., -g, 0.],
+        [0., -1., g],
+        [0., 1., g],
+        [0., -1., -g],
+        [0., 1., -g],
+        [g, 0., -1.],
+        [g, 0., 1.],
+        [-g, 0., -1.],
+        [-g, 0., 1.],
+    ]
+    .map(|p| Vec3::from(p).normalize())
+    .to_vec();
+    let mut f: Vec<[u32; 3]> = vec![
+        [0, 11, 5],
+        [0, 5, 1],
+        [0, 1, 7],
+        [0, 7, 10],
+        [0, 10, 11],
+        [1, 5, 9],
+        [5, 11, 4],
+        [11, 10, 2],
+        [10, 7, 6],
+        [7, 1, 8],
+        [3, 9, 4],
+        [3, 4, 2],
+        [3, 2, 6],
+        [3, 6, 8],
+        [3, 8, 9],
+        [4, 9, 5],
+        [2, 4, 11],
+        [6, 2, 10],
+        [8, 6, 7],
+        [9, 8, 1],
+    ];
+    f = f
+        .iter()
+        .flat_map(|&[a, b, c]| {
+            let mut mid = |a: u32, b: u32| {
+                p.push((p[a as usize] + p[b as usize]).normalize());
+                p.len() as u32 - 1
+            };
+            let (x, y, z) = (mid(a, b), mid(b, c), mid(c, a));
+            [[a, x, z], [b, y, x], [c, z, y], [x, y, z]]
+        })
+        .collect();
+    Mesh {
+        vertices: p
+            .iter()
+            .map(|p| Vertex {
+                position: p.to_array(),
+                normal: p.to_array(),
+                tint: [1.; 4],
+                ..Zeroable::zeroed()
+            })
+            .collect(),
+        indices: f.into_flattened(),
+        ..Default::default()
+    }
+}
+
+impl Rays {
+    pub fn new(d: &gpu::Device, q: &gpu::Queue) -> Option<Self> {
+        if input(d).is_empty() {
+            return None;
+        }
+        let tlas = |n| {
+            d.create_tlas(&gpu::CreateTlasDescriptor {
+                label: Some("Room for rays"),
+                max_instances: n,
+                flags: gpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: gpu::AccelerationStructureUpdateMode::Build,
+            })
+        };
+        let stage = gpu::ShaderStages::COMPUTE;
+        let texture = |view_dimension, sample_type| gpu::BindingType::Texture {
+            sample_type,
+            view_dimension,
+            multisampled: false,
+        };
+        let flat = gpu::TextureSampleType::Float { filterable: false };
+        let layers = (stage, texture(gpu::TextureViewDimension::D2Array, flat));
+        let screen = (stage, texture(gpu::TextureViewDimension::D2, flat));
+        let depth = (
+            stage,
+            texture(gpu::TextureViewDimension::D2, gpu::TextureSampleType::Depth),
+        );
+        let volume = (
+            stage,
+            texture(
+                gpu::TextureViewDimension::D3,
+                gpu::TextureSampleType::Float { filterable: true },
+            ),
+        );
+        let buffer = |ty| {
+            (
+                stage,
+                gpu::BindingType::Buffer {
+                    ty,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            )
+        };
+        let uniform = buffer(Buf::Uniform);
+        let list = buffer(Buf::Storage { read_only: true });
+        let scene = (
+            stage,
+            gpu::BindingType::AccelerationStructure {
+                vertex_return: false,
+            },
+        );
+        let sampler = (
+            stage,
+            gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+        );
+        let output = (
+            stage,
+            gpu::BindingType::StorageTexture {
+                access: gpu::StorageTextureAccess::WriteOnly,
+                format: pipeline::HDR,
+                view_dimension: gpu::TextureViewDimension::D2Array,
+            },
+        );
+        let layouts = [
+            pipeline::layout(
+                d,
+                "Rays",
+                &[
+                    uniform, depth, screen, volume, volume, sampler, scene, scene, list, list,
+                    list, list, output,
+                ],
+            ),
+            pipeline::layout(
+                d,
+                "Gathered light",
+                &[uniform, depth, screen, layers, layers, output],
+            ),
+            pipeline::layout(d, "Smoothed light", &[uniform, layers, output]),
+        ];
+        let module = |label, body: &str| {
+            d.create_shader_module(gpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: gpu::ShaderSource::Wgsl(body.into()),
+            })
+        };
+        let casting = module(
+            "Rays",
+            concat!(
+                "enable wgpu_ray_query;\n",
+                include_str!("frame.wgsl"),
+                "\n",
+                include_str!("harmonics.wgsl"),
+                "\n",
+                include_str!("rays.wgsl")
+            ),
+        );
+        let settling = module(
+            "Gathered light",
+            concat!(
+                include_str!("frame.wgsl"),
+                "\n",
+                include_str!("harmonics.wgsl"),
+                "\n",
+                include_str!("gather.wgsl")
+            ),
+        );
+        let compute = |module, entry, layout, constants: &[(&str, f64)]| {
+            d.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&d.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+                    label: Some(entry),
+                    bind_group_layouts: &[Some(layout)],
+                    immediate_size: 0,
+                })),
+                module,
+                entry_point: Some(entry),
+                compilation_options: gpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
+                cache: None,
+            })
+        };
+        let round = sphere();
+        let (v, i) = (
+            init(
+                d,
+                "Limb",
+                Use::VERTEX | Use::BLAS_INPUT,
+                cast_slice(&round.vertices),
+            ),
+            init(
+                d,
+                "Limb",
+                Use::INDEX | Use::BLAS_INPUT,
+                cast_slice(&round.indices),
+            ),
+        );
+        let first = Pending::new(d, &v, &i, (gpu::IndexFormat::Uint32, i.size() as u32 / 4));
+        let known = facets(&round);
+        let facets = storage(d, "Facets", Use::STORAGE, FACETS * 8);
+        q.write_buffer(&facets, 0, cast_slice(&known));
+        Some(Self {
+            still: tlas(STILL),
+            live: tlas(LIVE),
+            counts: [0; 2],
+            facets,
+            top: known.len() as u32,
+            edition: 1,
+            ball_facets: known.len() as u32,
+            bodies: storage(d, "Bodies", Use::STORAGE, u64::from(STILL + LIVE) * 16),
+            ball: first.blas.clone(),
+            pending: vec![first],
+            turning: vec![],
+            bulbs: storage(
+                d,
+                "Bulbs",
+                Use::STORAGE,
+                ((BULBS + FLAMES) * size_of::<Bulb>()) as u64,
+            ),
+            cells: storage(
+                d,
+                "Lamps in reach",
+                Use::STORAGE,
+                (GRID.iter().product::<usize>() * PER_CELL * 2) as u64,
+            ),
+            trace: compute(&casting, "trace", &layouts[0], &[]),
+            gather: compute(&settling, "gather", &layouts[1], &[]),
+            smooth: std::array::from_fn(|i| {
+                compute(
+                    &settling,
+                    "smooth_light",
+                    &layouts[2],
+                    &[("REACH", f64::from(1 << i))],
+                )
+            }),
+            layouts,
+            canvas: None,
+            room: None,
+            lamps: None,
+            flames: 1,
+            turn: 0,
+        })
+    }
+
+    /// Where a mesh keeps its facets. None once the list is full.
+    fn enlist(&mut self, d: &gpu::Device, q: &gpu::Queue, mesh: &mut Geometry) -> Option<u32> {
+        let body = mesh.body.get_or_insert_with(|| {
+            let pending = Pending::new(d, &mesh.v, &mesh.i, (mesh.index_format, mesh.n));
+            let blas = pending.blas.clone();
+            self.pending.push(pending);
+            Body {
+                blas,
+                base: 0,
+                edition: 0,
+            }
+        });
+        if body.edition != self.edition {
+            let end = self.top + mesh.facets.len() as u32;
+            if u64::from(end) > FACETS {
+                return None;
+            }
+            q.write_buffer(
+                &self.facets,
+                u64::from(self.top) * 8,
+                cast_slice(&mesh.facets),
+            );
+            body.base = std::mem::replace(&mut self.top, end);
+            body.edition = self.edition;
+        }
+        Some(body.base)
+    }
+
+    /// Every solid instance with what it is made of, or None when the facets
+    /// of long-gone meshes fill the list. The next frame starts it over.
+    fn place(
+        &mut self,
+        (d, q): (&gpu::Device, &gpu::Queue),
+        scene: &Instances,
+        meshes: &mut BTreeMap<Shape, Geometry>,
+    ) -> Option<Vec<(gpu::Blas, Instance, [u32; 4])>> {
+        let mut out = vec![];
+        for (key, range) in &scene.draws[..scene.alpha_start] {
+            let mesh = meshes.get_mut(key).expect("uploaded geometry");
+            if mesh.facets.is_empty() {
+                continue;
+            }
+            let Some(base) = self.enlist(d, q, mesh) else {
+                self.edition += 1;
+                self.top = self.ball_facets;
+                self.room = None;
+                return None;
+            };
+            let blas = &mesh.body.as_ref().unwrap().blas;
+            for row in &scene.scratch[range.start as usize..range.end as usize] {
+                if !solid(row) {
+                    continue;
+                }
+                let own = row.params[0] >= 0.;
+                let dyed = row.params[0] == -2.;
+                let glow = if own { row.params[2] } else { 0. };
+                let info = [
+                    base,
+                    colour(Vec4::from(row.tint).truncate(), glow),
+                    u32::from(own) | u32::from(dyed) << 1,
+                    0,
+                ];
+                out.push((blas.clone(), *row, info));
+            }
+        }
+        Some(out)
+    }
+
+    /// Bring both scenes up to date. False if this frame has to do without.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build(
+        &mut self,
+        (d, q): (&gpu::Device, &gpu::Queue),
+        cmd: &mut gpu::CommandEncoder,
+        room_key: (u32, u64, u64),
+        [room, foreground]: [&Instances; 2],
+        meshes: &mut BTreeMap<Shape, Geometry>,
+        people: impl Iterator<Item = (Mat4, Vec3)>,
+        time: f32,
+    ) -> bool {
+        let changed = self.room != Some(room_key);
+        if changed {
+            let Some(rows) = self.place((d, q), room, meshes) else {
+                return false;
+            };
+            let (turning, rows): (Vec<_>, Vec<_>) =
+                rows.into_iter().partition(|(_, row, _)| turns(row));
+            self.turning = turning;
+            let rows = rows.iter().take(STILL as usize).enumerate();
+            let rows = rows.map(|(i, (blas, row, info))| {
+                (instance(blas, row.transform, i, stops(info)), *info)
+            });
+            fill(
+                &mut self.still,
+                &mut self.counts[0],
+                q,
+                &self.bodies,
+                0,
+                rows.collect(),
+            );
+            self.room = Some(room_key);
+        }
+        self.burn(q, foreground);
+        let Some(props) = self.place((d, q), foreground, meshes) else {
+            return false;
+        };
+        let props = props
+            .iter()
+            .chain(&self.turning)
+            .map(|(blas, row, info)| (blas, moved(row, time), *info));
+        let people = people.map(|(at, tint)| (&self.ball, at, [0, colour(tint, 0.), 0, 0]));
+        let rows = people.chain(props).take(LIVE as usize).enumerate();
+        let rows = rows.map(|(i, (blas, at, info))| (instance(blas, at, i, stops(&info)), info));
+        fill(
+            &mut self.live,
+            &mut self.counts[1],
+            q,
+            &self.bodies,
+            STILL,
+            rows.collect(),
+        );
+        let pending = std::mem::take(&mut self.pending);
+        let entries: Vec<_> = pending
+            .iter()
+            .map(|p| gpu::BlasBuildEntry {
+                blas: &p.blas,
+                geometry: gpu::BlasGeometries::TriangleGeometries(vec![
+                    gpu::BlasTriangleGeometry {
+                        size: &p.size,
+                        vertex_buffer: &p.v,
+                        first_vertex: 0,
+                        vertex_stride: size_of::<Vertex>() as u64,
+                        index_buffer: Some(&p.i),
+                        first_index: Some(0),
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    },
+                ]),
+            })
+            .collect();
+        let scenes: &[&gpu::Tlas] = if changed {
+            &[&self.still, &self.live]
+        } else {
+            &[&self.live]
+        };
+        cmd.build_acceleration_structures(entries.iter(), scenes.iter().copied());
+        true
+    }
+
+    pub fn light(&mut self, q: &gpu::Queue, key: (u32, u64), lamps: &[Lamp]) {
+        if self.lamps == Some(key) {
+            return;
+        }
+        self.lamps = Some(key);
+        let bulbs: Vec<_> = lamps
+            .iter()
+            .take(BULBS)
+            .map(|l| Bulb {
+                at: l.at,
+                core: l.core,
+                intensity: l.intensity,
+                radius: l.radius,
+                axis: l.axis,
+                pad: 0.,
+            })
+            .collect();
+        if !bulbs.is_empty() {
+            q.write_buffer(&self.bulbs, 0, cast_slice(&bulbs));
+        }
+        q.write_buffer(&self.cells, 0, cast_slice(&reach(lamps)));
+    }
+
+    /// Every fire in the scene lights it. Candles have their own fixed lamps.
+    fn burn(&mut self, q: &gpu::Queue, scene: &Instances) {
+        let rows = scene.draws[scene.alpha_start..]
+            .iter()
+            .flat_map(|(_, r)| &scene.scratch[r.start as usize..r.end as usize]);
+        let mut flames: Vec<_> = rows
+            .filter(|row| row.params[3] == 31. && row.params[1] > 0.1)
+            .map(|row| Bulb {
+                at: row.transform.w_axis.truncate(),
+                core: 0.5 * row.params[1],
+                intensity: Vec4::from(row.tint).truncate()
+                    * glam::vec3(1., 0.44, 0.13)
+                    * (6. * row.params[1]),
+                radius: 11.,
+                axis: Vec3::ZERO,
+                pad: 0.,
+            })
+            .collect();
+        flames.sort_by(|a, b| b.intensity.x.total_cmp(&a.intensity.x));
+        flames.truncate(FLAMES);
+        let n = flames.len();
+        if n + self.flames == 0 {
+            return;
+        }
+        self.flames = n;
+        flames.resize(n.max(1), Zeroable::zeroed());
+        flames[0].pad = n as f32;
+        let at = (BULBS * size_of::<Bulb>()) as u64;
+        q.write_buffer(&self.bulbs, at, cast_slice(&flames));
+    }
+
+    /// True when the stage needs a bind group with a new texture.
+    pub fn fit(
+        &mut self,
+        d: &gpu::Device,
+        frame: &gpu::Buffer,
+        fields: &[gpu::TextureView; 2],
+        (depth, stride): (&gpu::TextureView, &gpu::TextureView),
+        (w, h): (u32, u32),
+        linear: &gpu::Sampler,
+    ) -> bool {
+        let size = [w.div_ceil(2), h.div_ceil(2)];
+        if self
+            .canvas
+            .as_ref()
+            .is_some_and(|c| c.size == size && c.depth == *depth)
+        {
+            return false;
+        }
+        let sheet = || layered(d, size, Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING);
+        let raw = sheet();
+        let past = [sheet(), sheet()];
+        let work = [sheet(), sheet()];
+        let camera = frame.as_entire_binding();
+        let trace = pipeline::group(
+            d,
+            &self.layouts[0],
+            &[
+                camera.clone(),
+                TV(depth),
+                TV(stride),
+                TV(&fields[0]),
+                TV(&fields[1]),
+                S(linear),
+                self.still.as_binding(),
+                self.live.as_binding(),
+                self.facets.as_entire_binding(),
+                self.bodies.as_entire_binding(),
+                self.bulbs.as_entire_binding(),
+                self.cells.as_entire_binding(),
+                TV(&raw),
+            ],
+        );
+        let gather = std::array::from_fn(|i| {
+            pipeline::group(
+                d,
+                &self.layouts[1],
+                &[
+                    camera.clone(),
+                    TV(depth),
+                    TV(stride),
+                    TV(&raw),
+                    TV(&past[1 - i]),
+                    TV(&past[i]),
+                ],
+            )
+        });
+        let smooth = std::array::from_fn(|i| {
+            std::array::from_fn(|pass| {
+                let from = if pass == 0 {
+                    &past[i]
+                } else {
+                    &work[(pass + 1) % 2]
+                };
+                pipeline::group(
+                    d,
+                    &self.layouts[2],
+                    &[camera.clone(), TV(from), TV(&work[pass % 2])],
+                )
+            })
+        });
+        let [_, lit] = work;
+        const { assert!(PASSES.is_multiple_of(2)) };
+        self.canvas = Some(Canvas {
+            depth: depth.clone(),
+            size,
+            trace,
+            gather,
+            smooth,
+            lit,
+        });
+        true
+    }
+
+    pub fn lit(&self) -> Option<&gpu::TextureView> {
+        self.canvas.as_ref().map(|c| &c.lit)
+    }
+
+    pub fn cast(&mut self, cmd: &mut gpu::CommandEncoder, times: &mut super::gpu_profile::Passes) {
+        let Some(canvas) = &self.canvas else { return };
+        let [w, h] = canvas.size.map(|x| x.div_ceil(8));
+        self.turn = 1 - self.turn;
+        let mut run = |name, pipeline, group| {
+            let mut c = cmd.begin_compute_pass(&gpu::ComputePassDescriptor {
+                label: Some(name),
+                timestamp_writes: times.compute(name),
+            });
+            c.set_pipeline(pipeline);
+            c.set_bind_group(0, group, &[]);
+            c.dispatch_workgroups(w, h, 1);
+        };
+        run("rays", &self.trace, &canvas.trace);
+        run("gather", &self.gather, &canvas.gather[self.turn]);
+        for (pipe, group) in self.smooth.iter().zip(&canvas.smooth[self.turn]) {
+            run("smooth", pipe, group);
+        }
+    }
+}
+
+/// Four layers: brightness by direction, colour with depth and openness, the
+/// normal with the age of the sample, and its variance.
+fn layered(d: &gpu::Device, [w, h]: [u32; 2], usage: Tex) -> gpu::TextureView {
+    d.create_texture(&gpu::TextureDescriptor {
+        label: Some("Traced light"),
+        size: gpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 4,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        format: pipeline::HDR,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+    .create_view(&gpu::TextureViewDescriptor {
+        dimension: Some(gpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+pub(super) fn untraced(d: &gpu::Device) -> gpu::TextureView {
+    layered(d, [1, 1], Tex::TEXTURE_BINDING)
+}
+
+/// Water, painted mountains, the boxes that hold flame and smoke, and the
+/// thing in your own hand stay out.
+fn solid(i: &Instance) -> bool {
+    !matches!(i.params[3], 31. | 35. | 36. | 39. | 49. | 185.0..=193.)
+        && !matches!(i.motion[3], HELD | -2.)
+}
+/// A lamp is seen, but its own globe must not shade what it lights.
+fn stops(info: &[u32; 4]) -> u8 {
+    let glows = info[2] & 1 != 0 && info[1] >> 24 != 0;
+    if glows { SEEN } else { SEEN | SHADES }
+}
+fn turns(row: &Instance) -> bool {
+    let [_, _, spin, bob] = row.motion;
+    bob >= 0. && (spin != 0. || bob != 0.)
+}
+/// `landmarkMotion` in hotel.wgsl.
+fn moved(row: &Instance, time: f32) -> Mat4 {
+    if !turns(row) {
+        return row.transform;
+    }
+    let [x, z, spin, bob] = row.motion;
+    let y = bob * (0.5 - 0.5 * (time * 0.86 + x * 0.23 + z * 0.19).cos());
+    let pivot = glam::vec3(x, 0., z);
+    Mat4::from_translation(pivot + Vec3::Y * y)
+        * Mat4::from_rotation_y(-time * spin)
+        * Mat4::from_translation(-pivot)
+        * row.transform
+}
+fn instance(blas: &gpu::Blas, m: Mat4, index: usize, mask: u8) -> gpu::TlasInstance {
+    let rows = m.transpose().to_cols_array();
+    gpu::TlasInstance::new(
+        blas,
+        std::array::from_fn(|i| rows[i]),
+        index as u32,
+        mask,
+        0,
+        gpu::AccelerationStructureInstanceFlags::empty(),
+    )
+}
+fn fill(
+    scene: &mut gpu::Tlas,
+    count: &mut usize,
+    q: &gpu::Queue,
+    bodies: &gpu::Buffer,
+    first: u32,
+    rows: Vec<(gpu::TlasInstance, [u32; 4])>,
+) {
+    let n = rows.len();
+    let (placed, info): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    if n > 0 {
+        q.write_buffer(bodies, u64::from(first) * 16, cast_slice(&info));
+    }
+    let slots = scene
+        .get_mut_slice(0..n.max(*count))
+        .expect("within the scene's capacity");
+    for (slot, new) in slots
+        .iter_mut()
+        .zip(placed.into_iter().map(Some).chain(std::iter::repeat(None)))
+    {
+        *slot = new;
+    }
+    *count = n;
+}
+
+/// The brightest lamps that can reach each cell of air, by index.
+fn reach(lamps: &[Lamp]) -> Vec<u16> {
+    let corner = glam::vec3(-25.6, -1., -17.92);
+    let mut near: Vec<Vec<(f32, u16)>> = vec![vec![]; GRID.iter().product()];
+    for (index, l) in lamps.iter().enumerate().take(BULBS) {
+        let at = l.at - corner;
+        let lo = ((at - l.radius) / CELL).floor().max(Vec3::ZERO).as_uvec3();
+        let hi = ((at + l.radius) / CELL).floor().max(Vec3::ZERO).as_uvec3();
+        for z in lo.z as usize..=(hi.z as usize).min(GRID[2] - 1) {
+            for y in lo.y as usize..=(hi.y as usize).min(GRID[1] - 1) {
+                for x in lo.x as usize..=(hi.x as usize).min(GRID[0] - 1) {
+                    let cell = glam::vec3(x as f32, y as f32, z as f32) * CELL;
+                    let d2 = at.distance_squared(at.clamp(cell, cell + CELL));
+                    let fade = 1. - d2 / (l.radius * l.radius);
+                    if fade > 0. {
+                        let power = l.intensity.dot(glam::vec3(0.21, 0.72, 0.07));
+                        let light = power * fade * fade / (d2 + l.core * l.core);
+                        near[(z * GRID[1] + y) * GRID[0] + x].push((light, index as u16));
+                    }
+                }
+            }
+        }
+    }
+    near.iter_mut()
+        .flat_map(|list| {
+            list.sort_by(|a, b| b.0.total_cmp(&a.0));
+            std::array::from_fn::<u16, PER_CELL, _>(|i| list.get(i).map_or(u16::MAX, |l| l.1))
+        })
+        .collect()
+}
+
+const _: () = assert!(CAST + VISITORS <= 64);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limb_fits_a_tilted_shell() {
+        let turn = Mat3::from_euler(glam::EulerRot::XYZ, 0.4, -0.9, 0.2);
+        let half = glam::vec3(0.3, 0.1, 0.05);
+        let ball = sphere();
+        let vertices: Vec<_> = ball
+            .vertices
+            .iter()
+            .map(|v| SkinVertex {
+                pos: (turn * (Vec3::from(v.position) * half) + Vec3::Y).to_array(),
+                weights: [1., 0., 0., 0.],
+                joints: [7, 0, 0, 0],
+                ..Zeroable::zeroed()
+            })
+            .collect();
+        let indices: Vec<u16> = ball.indices.iter().map(|&i| i as u16).collect();
+        let n = indices.len() as u32;
+        let [limb] = limbs(&vertices, &indices, &[(0..n, Vec3::ONE)])[..] else {
+            panic!("one joint, one limb")
+        };
+        assert_eq!(limb.joint, 7);
+        assert!(limb.shape.w_axis.truncate().distance(Vec3::Y) < 0.01);
+        let volume = limb.shape.determinant();
+        assert!(
+            (volume / half.element_product() - 1.).abs() < 0.35,
+            "{volume}"
+        );
+        let long = [limb.shape.x_axis, limb.shape.y_axis, limb.shape.z_axis]
+            .into_iter()
+            .max_by(|a, b| a.length().total_cmp(&b.length()))
+            .unwrap()
+            .truncate()
+            .normalize();
+        assert!(long.dot(turn.x_axis).abs() > 0.99);
+    }
+
+    #[test]
+    fn each_cell_lists_only_lamps_that_reach_it_brightest_first() {
+        let lamp = |x: f32, power: f32| Lamp {
+            at: glam::vec3(x, 1., 0.),
+            intensity: Vec3::splat(power),
+            axis: Vec3::ZERO,
+            radius: 3.,
+            core: 0.5,
+        };
+        let cells = reach(&[lamp(0., 1.), lamp(0.5, 4.), lamp(20., 1.)]);
+        let at = |x: f32| {
+            let c = ((glam::vec3(x, 1., 0.) - glam::vec3(-25.6, -1., -17.92)) / CELL).as_uvec3();
+            let i = (c.z as usize * GRID[1] + c.y as usize) * GRID[0] + c.x as usize;
+            &cells[i * PER_CELL..][..3]
+        };
+        assert_eq!(at(0.), [1, 0, u16::MAX]);
+        assert_eq!(at(20.), [2, u16::MAX, u16::MAX]);
+        assert_eq!(at(10.), [u16::MAX; 3]);
+    }
+}

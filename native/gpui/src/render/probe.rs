@@ -75,7 +75,16 @@ impl Probe {
                 size_of::<Frame>() as u64,
             )
         });
-        let groups = |maps| lighting.groups(d, &p.common, &frames, skin, maps, ultra);
+        let groups = |(shadow, ripples)| {
+            lighting.groups(
+                d,
+                &p.common,
+                &frames,
+                skin,
+                (shadow, ripples, None),
+                ultra,
+            )
+        };
         let (common, valley) = (groups(near), groups(far));
         let texture = |label, size, layers, mips| {
             d.create_texture(&gpu::TextureDescriptor {

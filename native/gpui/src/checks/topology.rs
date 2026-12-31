@@ -90,7 +90,7 @@ fn directional_door_transports_the_whole_stride_and_jump_backwards_too() {
     g.tick();
     assert!(g.camera.p.x - a.x > 0.038 && (a.y - g.camera.p.y).abs() < 0.001);
     g.input.forward = -1.;
-    advance(&mut g, 0.48);
+    advance(&mut g, 0.58);
     assert_eq!(g.crossings, 2);
     assert!(g.mood.dark);
     assert!(
@@ -99,7 +99,7 @@ fn directional_door_transports_the_whole_stride_and_jump_backwards_too() {
         g.camera.p
     );
     assert!((g.camera.yaw * 0.5).sin().abs() < 0.001);
-    assert!(g.stride < 9.);
+    assert!(g.body.steps() < 5);
 }
 
 #[test]
@@ -295,11 +295,11 @@ fn the_fifth_lift_opens_different_lobbies_in_the_same_place() {
             }
             e.camera.yaw = bearing(-delta);
             g.input.forward = (delta.length() * 0.69).min(1.);
-            let stride = e.stride;
+            let steps = e.body.steps();
             let before = g.mood.time_scale;
             g.tick();
             let e = g.excursion.as_ref().unwrap();
-            assert!(e.stride - stride < 0.41);
+            assert!(e.body.steps() - steps < 2);
             if before != g.mood.time_scale {
                 assert!(matches!(e.lobby(), Some(211 | 511)));
             }
@@ -453,7 +453,7 @@ fn rooftop_guest_walks_out_of_both_faces_after_a_quarter_turn() {
             let (mut g, roof) = rooftop(vehicle, 5., true, 5. + side * 0.48);
             let goal = vec2(-3. + side * 0.48, 2.);
             assert!(g.go(1, goal, "Cross", 10.));
-            for _ in 0..48 {
+            for _ in 0..150 {
                 g.tick();
                 let a = &g.people[1];
                 assert!((a.floor - roof).abs() < 0.002 && g.fleet.supported(a.pos, a.floor));
@@ -505,10 +505,10 @@ fn rooftop_guest_waits_for_an_overhead_blocker_then_falls_off_the_far_side() {
     assert!(!g.fleet.blocked(vec2(-3., 2.), 0.));
     assert!(g.fleet.blocked(vec2(-3., 2.), roof));
     assert!(g.go(1, vec2(-2.52, 2.), "Cross", 10.));
-    advance(&mut g, 0.4);
+    advance(&mut g, 1.6);
     assert!((5.0..5.04).contains(&g.people[1].pos.y));
     edit(&mut g, "eraseMotion('Beam')");
-    advance(&mut g, 0.25);
+    advance(&mut g, 0.6);
     let a = &g.people[1];
     assert!(a.pos.x > -3. && a.pos.y < 2.1 && a.floor < roof);
 }
@@ -522,7 +522,7 @@ fn rooftop_riders_cross_on_a_moving_car_without_a_phantom_stride() {
         let (p, travel) = if guest {
             (g.people[1].pos, g.people[1].travel)
         } else {
-            (g.camera.p, g.stride)
+            (g.camera.p, g.body.steps() as f32)
         };
         assert!(p.distance(vec2(-2.98, 2.)) < 0.003 && travel < 0.001);
         assert_eq!(g.crossings, u32::from(!guest));

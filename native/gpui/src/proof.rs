@@ -17,7 +17,7 @@ fn advance(g: &mut Game, seconds: f32) {
 }
 fn shot(g: &Game, r: &mut Renderer, dir: &Path, name: &str) -> Result<()> {
     let path = dir.join(format!("{name}.png"));
-    let frame = r.readback(g.view(), false)?;
+    let frame = still(r, g)?;
     let (min, max) = frame
         .pixels()
         .fold((255, 0), |(l, h), p| (l.min(p[1]), h.max(p[1])));
@@ -25,6 +25,13 @@ fn shot(g: &Game, r: &mut Renderer, dir: &Path, name: &str) -> Result<()> {
     frame.save(&path)?;
     println!("{}   t={:.2} s   {}", path.display(), g.time(), g.status());
     Ok(())
+}
+/// Let the temporal history settle on a fixed instant before saving it.
+fn still(r: &mut Renderer, g: &Game) -> Result<image::RgbaImage> {
+    for _ in 1..Renderer::SETTLE {
+        r.offscreen(g.view())?;
+    }
+    r.readback(g.view(), false)
 }
 fn camera(p: Vec2, focus: Vec2, pitch: f32) -> Camera {
     Camera {
@@ -141,7 +148,7 @@ fn check_window_contrast(r: &mut Renderer) -> Result<()> {
     )?
     .mastery(Some("2"))?
     .simulate(1737325, false)?;
-    let frame = r.readback(g.view(), false)?;
+    let frame = still(r, &g)?;
     // Average green over two panes to tolerate snow, dithering and MSAA.
     let pane = |left: u32| {
         let mut sum = 0u32;
@@ -439,8 +446,11 @@ impl<'a> Still<'a> {
         }
         Ok(self)
     }
-    pub fn rehearse(&self, seed: u32, path: &Path) -> Result<()> {
+    /// Play a take without drawing it. `track` receives the camera on every
+    /// tick, to plot how a movement feels.
+    pub fn rehearse(&self, seed: u32, path: &Path, track: Option<&Path>) -> Result<()> {
         let mut g = self.simulate(seed, true)?;
+        let mut lines = String::from("x\teye\tz\tyaw\tpitch\troll\n");
         let mut stage = String::new();
         take::run(
             path,
@@ -456,8 +466,19 @@ impl<'a> Still<'a> {
                 }
                 Ok(())
             },
-            &mut |_| Ok(()),
-        )
+            &mut |g| {
+                let c = g.player_camera();
+                lines += &format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\n",
+                    c.p.x, c.eye, c.p.y, c.yaw, c.pitch, c.roll
+                );
+                Ok(())
+            },
+        )?;
+        if let Some(file) = track {
+            fs::write(file, lines)?;
+        }
+        Ok(())
     }
     fn simulate(&self, seed: u32, report_edits: bool) -> Result<Game> {
         let mut g = Game::new(seed)?;
@@ -562,7 +583,7 @@ impl<'a> Still<'a> {
         if let Some(sequence) = sequence {
             sequence.save(path, self, &mut g, &mut renderer)?;
         } else {
-            renderer.readback(g.view(), false)?.save(path)?;
+            self::still(&mut renderer, &g)?.save(path)?;
         }
         if let Some(p) = export {
             g.mood.environment.save(g.hotel.seed, p)?;
