@@ -47,6 +47,7 @@ const WORLD_FILES: &[&str] = &[
     "native/gpui/src/render/people.wgsl",
     "native/gpui/src/render/tulle.wgsl",
     "native/gpui/src/render/rime.wgsl",
+    "native/gpui/src/render/traces.wgsl",
     "native/gpui/src/render/singe.wgsl",
     "native/gpui/src/render/plume.wgsl",
     "native/gpui/src/render/garment.wgsl",

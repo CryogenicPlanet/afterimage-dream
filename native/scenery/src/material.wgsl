@@ -106,7 +106,7 @@ fn petal_tissue(uv:vec2f,base:vec3f,outer:bool)->Tissue {
     let tone=base*(1.+.18*(own.x-.6))*mix(vec3f(1.),vec3f(1.04,.95,.91),own.y);
     let peak=max(tone.r,max(tone.g,tone.b));
     let hue=tone/max(peak,.001);
-    let deep=pow(hue,vec3f(2.1))*peak*vec3f(1.02,.80,.70);
+    let deep=pow(max(hue,vec3f(0.)),vec3f(2.1))*peak*vec3f(1.02,.80,.70);
     let shelter=smoothstep(0.,.62,reach);
     var body=mix(deep,tone,smoothstep(.12,.86,reach));
     // Pale tissue throws the light on, so its heart stays bright.
