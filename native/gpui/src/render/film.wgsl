@@ -13,6 +13,7 @@ struct Print { exposure: vec4f, optics: vec4f, stock: vec4f }
 @group(0) @binding(8) var room_air:texture_2d<f32>;
 @group(0) @binding(10) var glow_blur:texture_2d<f32>;
 @group(0) @binding(11) var metered:texture_2d<f32>;
+@group(0) @binding(12) var air_depth:texture_2d<f32>;
 struct Vertex { @builtin(position) clip:vec4f,@location(0) uv:vec2f }
 @vertex fn screen(@builtin(vertex_index) i:u32)->Vertex{
     let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
@@ -259,8 +260,8 @@ fn crystal_air(uv:vec2f)->vec3f {
 
 fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32,ultra:bool)->f32 {
     if dist>select(19.,26.,ultra) {return 1.;}
-    // At half-res use 2-texel differences; Ultra runs room_air at full
-    // resolution so 1-texel differences capture cutlery, folds and lashes.
+    // At half-res on High/Med/Low use 2-texel differences; Ultra keeps 1-texel
+    // full-res depth differences so cutlery, folds and lashes keep crisp normals.
     let step_xy=1./camera.screen.xy;
     let diff=select(2.,1.,ultra);
     let dx=step_xy*vec2f(diff,0.);
@@ -310,15 +311,20 @@ fn contact(uv:vec2f,p:vec3f,dist:f32,seed:f32,ultra:bool)->f32 {
             var hit=0.;
             let max_d=.22;
             let stride=max_d/6.;
+            let vp_p=camera.vp*vec4f(p,1.);
+            let vp_k=camera.vp*vec4f(key_dir,0.);
+            let sz=camera.screen.xy;
+            let full=vec2i(textureDimensions(surfaces))-1;
+            let lens=vec2f(camera.inv[2].w,camera.inv[3].w);
             for(var s=0;s<6;s++) {
                 let t=(f32(s)+.35+.65*seed)*stride+.010;
-                let sp=p+key_dir*t;
-                let sc=camera.vp*vec4f(sp,1.);
+                let sc=vp_p+vp_k*t;
                 if sc.w<=.05 {break;}
                 let suv=sc.xy/sc.w*vec2f(.5,-.5)+.5;
                 if any(suv<=vec2f(0.)) || any(suv>=vec2f(1.)) {break;}
-                let scene_p=point(suv);
-                let scene_w=(camera.vp*vec4f(scene_p,1.)).w;
+                let spx=clamp(vec2i(suv*sz),vec2i(0),full);
+                let sz_val=textureLoad(surfaces,spx,0);
+                let scene_w=1./(lens.x*sz_val+lens.y);
                 let thickness=sc.w-scene_w;
                 if thickness>.0045 && thickness<.052 {
                     hit=max(hit,smoothstep(.0045,.014,thickness)*(1.-smoothstep(.028,.052,thickness)));
@@ -377,10 +383,20 @@ fn shaft(p:vec3f)->vec3f {
     return camera.spots[0].colour.rgb*(mass*.044);
 }
 
-@fragment fn air(v:Vertex)->@location(0) vec4f{
+struct AirOut {
+    @location(0) air:vec4f,
+    @location(1) depth:vec4f,
+}
+
+@fragment fn air(v:Vertex)->AirOut{
     let ultra=is_ultra();
-    let uv=(floor(v.uv*camera.screen.xy)+.5)/camera.screen.xy;
-    let p=point(uv);
+    let sz=camera.screen.xy;
+    let pixel=clamp(floor(v.uv*sz),vec2f(0.),sz-1.);
+    let uv=(pixel+.5)/sz;
+    let z=textureLoad(surfaces,vec2i(pixel),0);
+    let h=camera.inv*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),z,1.);
+    let p=h.xyz/h.w;
+    let inv_w=vec4f(h.w,0.,0.,0.);
     let ray=p-camera.eye_time.xyz;
     let dist=length(ray);
     let seed=noise(v.clip.xy);
@@ -389,7 +405,7 @@ fn shaft(p:vec3f)->vec3f {
     if camera.spots[0].origin.w>0. {cone=shaft(p);}
     let air_gain=crystal_gain();
     if air_gain>0. {cone+=crystal_air_parts(p,air_gain,1u);}
-    if camera.weather.x<=0. {return vec4f(cone,shade);}
+    if camera.weather.x<=0. {return AirOut(vec4f(cone,shade),inv_w);}
     let depth=min(dist,21.);
     let steps=select(12u,20u,ultra);
     let step_len=depth/f32(steps);
@@ -410,7 +426,7 @@ fn shaft(p:vec3f)->vec3f {
         atten*=atten_step;
     }
     let haze=select(.0045,.0073,camera.scene.x>0.)*mix(1.,.62,min(1.,settings.optics.w));
-    return vec4f(cone+fog*haze*step_len*camera.weather.x,shade);
+    return AirOut(vec4f(cone+fog*haze*step_len*camera.weather.x,shade),inv_w);
 }
 const DIFFUSE_OFFSET=array<vec2f,8>(
     vec2f(0.5916080,0.0000000),vec2f(-0.8567427,0.7848516),vec2f(0.1340112,-1.5271022),
@@ -485,29 +501,41 @@ fn print_film_ultra(c:vec3f)->vec3f {
 }
 // 4-tap depth-aware cross-bilateral upsample of half-size room_air (both
 // volumetric beam RGB and contact AO alpha), preventing dark AO halos and
-// blocky beam edges across foreground silhouettes at 2.25x lower cost.
+// blocky beam edges across foreground silhouettes.
 fn clear_edges(uv:vec2f)->vec4f {
-    let size=vec2f(textureDimensions(room_air));
-    let last=vec2i(textureDimensions(room_air))-1;
     let full=vec2i(textureDimensions(surfaces))-1;
     let lens=vec2f(camera.inv[2].w,camera.inv[3].w);
     let here=lens.x*textureLoad(surfaces,clamp(vec2i(uv*camera.screen.xy),vec2i(0),full),0)+lens.y;
+    let there4=textureGather(0,air_depth,bilinear,uv);
+    let diff4=abs(vec4f(here)-there4)/max(min(vec4f(here),there4),vec4f(1e-6));
+    if all(diff4<vec4f(.025)) {
+        return textureSampleLevel(room_air,bilinear,uv,0.);
+    }
+    let size=vec2f(textureDimensions(room_air));
+    let last=vec2i(size)-1;
     let at=uv*size-.5;
     let base=vec2i(floor(at));
     let f=fract(at);
     var total=vec4f(0.);
     var wsum=0.;
+    var best_diff=1e9;
+    var best_val=vec4f(0.,0.,0.,1.);
     for(var j=0;j<4;j++) {
         let off=vec2i(j&1,j>>1);
         let texel=clamp(base+off,vec2i(0),last);
-        let pixel=clamp(vec2i((vec2f(texel)+.5)/size*camera.screen.xy),vec2i(0),full);
-        let there=lens.x*textureLoad(surfaces,pixel,0)+lens.y;
+        let there=textureLoad(air_depth,texel,0).x;
+        let diff=abs(here-there)/max(min(here,there),1e-6);
+        let val=textureLoad(room_air,texel,0);
+        if diff<best_diff {
+            best_diff=diff;
+            best_val=val;
+        }
         let bil=mix(1.-f.x,f.x,f32(off.x))*mix(1.-f.y,f.y,f32(off.y));
-        let weight=bil*exp2(-28.*abs(1.-here/there))+1e-5;
-        total+=textureLoad(room_air,texel,0)*weight;
+        let weight=bil*exp2(-36.*diff);
+        total+=val*weight;
         wsum+=weight;
     }
-    return total/wsum;
+    return select(best_val,total/wsum,wsum>1e-4);
 }
 // Linear print space. A traveller keeps the same silhouette and animation
 // in every process. The two diagonal pairs are already sampled for AA.
@@ -644,12 +672,9 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         world_p=point(uv);
     }
     if need_coc {image=circle_of_confusion(uv,world_p,image,exposure.z);}
-    var atmosphere=textureSampleLevel(room_air,bilinear,uv,0.);
-    // Ultra renders room_air at full 1:1 resolution; lower presets apply
-    // 4-tap depth-aware bilateral upsampling for standing volumetric beams.
-    if !ultra && camera.spots[1].origin.w>0. {
-        atmosphere=clear_edges(uv);
-    }
+    // room_air is traced at half resolution; upsample with depth-aware
+    // cross-bilateral weights so silhouettes stay free of AO halos and haze bleed.
+    let atmosphere=clear_edges(uv);
     // Jimenez colored multi-bounce contact AO with emissive protection:
     // keep chandeliers and bright highlights un-darkened while letting
     // velvet, wood, marble and skin crevices bounce warm surface pigment.

@@ -1081,6 +1081,7 @@ struct Targets {
     optical_halo: gpu::BindGroup,
     linked_air: [gpu::BindGroup; VIEWS - STAGE - 1],
     diffusion: [gpu::TextureView; 4],
+    air_depth: gpu::TextureView,
     glow_blur: gpu::TextureView,
     halo_blur: gpu::TextureView,
     ultra: bool,
@@ -1237,11 +1238,10 @@ impl Targets {
             glass,
         } = reflection_targets(d, p, w, h, reflections, &sampler, &fallback);
         let hdr_rgb = pipeline::hdr_rgb(d);
-        let air_scale = if ultra { 1 } else { 2 };
         let diffusion = [
             (4, pipeline::HDR),
             (16, hdr_rgb),
-            (air_scale, pipeline::HDR),
+            (2, pipeline::HDR),
             (2, hdr_rgb),
         ]
         .map(|(scale, fmt)| {
@@ -1254,6 +1254,14 @@ impl Targets {
             )
             .create_view(&Default::default())
         });
+        let air_depth = target(
+            d,
+            (w / 2).max(1),
+            (h / 2).max(1),
+            gpu::TextureFormat::R16Float,
+            Tex::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
         let glow_blur = target(
             d,
             (w / 4).max(1),
@@ -1278,7 +1286,8 @@ impl Targets {
                     c: &gpu::TextureView,
                     stars: &gpu::TextureView,
                     glow: &gpu::TextureView,
-                    read: &gpu::TextureView| {
+                    read: &gpu::TextureView,
+                    air_z: &gpu::TextureView| {
             group(
                 d,
                 &p.film,
@@ -1295,6 +1304,7 @@ impl Targets {
                     TV(stars),
                     TV(glow),
                     TV(read),
+                    TV(air_z),
                 ],
             )
         };
@@ -1315,7 +1325,7 @@ impl Targets {
             ],
         );
         let optical = [
-            lens(STAGE, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback),
+            lens(STAGE, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback, &fallback),
             lens(
                 STAGE,
                 &diffusion[0],
@@ -1324,6 +1334,7 @@ impl Targets {
                 &hdr,
                 &hdr,
                 &hdr,
+                &fallback,
                 &fallback,
             ),
         ];
@@ -1336,9 +1347,20 @@ impl Targets {
             &hdr,
             &hdr,
             &fallback,
+            &fallback,
         );
         let linked_air = std::array::from_fn(|i| {
-            lens(STAGE + 1 + i, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback)
+            lens(
+                STAGE + 1 + i,
+                &hdr,
+                &hdr,
+                &hdr,
+                &hdr,
+                &hdr,
+                &hdr,
+                &fallback,
+                &fallback,
+            )
         });
         let post = lens(
             STAGE,
@@ -1349,11 +1371,12 @@ impl Targets {
             &diffusion[3],
             &glow_blur,
             &reading,
+            &air_depth,
         );
         let ultra_film = ultra.then(|| {
             let view = target(d, w, h, pipeline::HDR, Tex::TEXTURE_BINDING)
                 .create_view(&Default::default());
-            let bg = lens(STAGE, &view, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback);
+            let bg = lens(STAGE, &view, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback, &fallback);
             (view, bg)
         });
         Self {
@@ -1388,6 +1411,7 @@ impl Targets {
             samples: mw * mh,
             history: Default::default(),
             diffusion,
+            air_depth,
             glow_blur,
             halo_blur,
             ultra,
@@ -3259,6 +3283,8 @@ impl Renderer {
             r.draw(0..3, 0..1);
         }
         for (idx, dest) in t.diffusion.iter().enumerate() {
+            let air_attachments = [attachment(dest), attachment(&t.air_depth)];
+            let one_attachment = [attachment(dest)];
             let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some(
                     [
@@ -3269,24 +3295,36 @@ impl Renderer {
                     ][idx],
                 ),
                 timestamp_writes: times.render(["emulsion", "halation", "shafts", "stars"][idx]),
-                color_attachments: &[attachment(dest)],
+                color_attachments: if idx == 2 {
+                    &air_attachments
+                } else {
+                    &one_attachment
+                },
                 ..Default::default()
             });
             r.set_pipeline(&self.pipelines.optical[idx]);
             r.set_bind_group(0, &t.optical[idx % 2], &[]);
             r.draw(0..3, 0..1);
             if idx == 2 && shade.is_some() {
-                haze(&mut r, STAGE, &t.depth);
-            }
-            // Match starLens() in optics.wgsl. The cross-screen pass already
-            // binds both the quarter-size emulsion and the original HDR image.
-            if idx == 3
+                drop(r);
+                let mut dst = attachment(dest).unwrap();
+                dst.ops.load = gpu::LoadOp::Load;
+                let mut hr = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                    label: Some("Standing beam haze"),
+                    timestamp_writes: times.render("beam_haze"),
+                    color_attachments: &[Some(dst)],
+                    ..Default::default()
+                });
+                haze(&mut hr, STAGE, &t.depth);
+            } else if idx == 3
                 && !v.dark
                 && v.lens_focus <= 0.
                 && stars > 0.
                 && prism > 0.
                 && (prism > 1. || v.bend.bend[3].abs() > 1.)
             {
+                // Match starLens() in optics.wgsl. The cross-screen pass already
+                // binds both the quarter-size emulsion and the original HDR image.
                 let source = t.diffusion[0].texture();
                 r.set_pipeline(&self.pipelines.starburst);
                 r.draw(0..3, 0..source.width() * source.height());

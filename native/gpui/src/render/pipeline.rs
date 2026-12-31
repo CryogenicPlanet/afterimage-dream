@@ -228,7 +228,7 @@ impl Pipelines {
             "Negative",
             &[
                 light, sampler, uniform, uniform, volume, film_depth, light, sampled, sampled,
-                sampled, sampled, sampled,
+                sampled, sampled, sampled, sampled,
             ],
         );
         let mip = layout(d, "Mip downsample", &[sampled, sampler]);
@@ -416,6 +416,18 @@ impl Pipelines {
                 blend,
                 write_mask: ColorWrites::ALL,
             })];
+            let air_targets = [
+                Some(ColorTargetState {
+                    format: HDR,
+                    blend,
+                    write_mask: ColorWrites::ALL,
+                }),
+                Some(ColorTargetState {
+                    format: TextureFormat::R16Float,
+                    blend: None,
+                    write_mask: ColorWrites::RED,
+                }),
+            ];
             d.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(&layout),
@@ -443,6 +455,8 @@ impl Pipelines {
                     entry_point: Some(fs),
                     targets: if matches!(fs, "roomDepth" | "clothDepth") {
                         &[]
+                    } else if fs == "air" {
+                        &air_targets
                     } else {
                         &color_target
                     },
