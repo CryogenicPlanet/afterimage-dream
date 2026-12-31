@@ -518,17 +518,19 @@ impl Fluid {
         }
     }
 
-    pub(super) fn fits(&self, scene: u32, l: &Liquid, drops: u32, live: bool) -> bool {
-        let same = l.beat(l.tick).is_none_or(|b| match b.form {
-            Form::Figure(who) => model_id(who) == self.figure.actor,
-            _ => true,
-        });
-        same && keep_run_budget(
-            (self.scene, self.run) == (scene, l.run),
-            self.drops == drops,
-            l.tick,
-            l.beats.len(),
-            live,
+    #[cfg(test)]
+    pub(super) fn actor(&self) -> usize {
+        self.figure.actor
+    }
+
+    pub(super) fn fits(&self, scene: u32, l: &Liquid, drops: u32) -> bool {
+        fits_spec(
+            (self.scene, self.run),
+            (scene, l.run),
+            l,
+            self.figure.actor,
+            self.drops,
+            drops,
         )
     }
 
@@ -548,7 +550,7 @@ impl Fluid {
         if reset {
             self.scene = scene;
             self.run = l.run;
-            self.tick = 0;
+            self.tick = replay_start(l, live);
             self.posed = false;
             self.figure.floats = false;
             self.wet = 0;
@@ -571,7 +573,7 @@ impl Fluid {
         let mut done = 0;
         while self.tick < l.tick {
             self.tick += 1;
-            if live && done == 3 {
+            if live && !reset && done == 3 {
                 self.tick = l.tick;
             }
             let Some(beat) = l.beat(self.tick) else {
@@ -1558,22 +1560,36 @@ impl Draw {
     }
 }
 
-/// Live play caps catch-up to three ticks, so rebuilding the solver mid-run on
-/// a quality change would skip past every drop's birth window. Keep the active
-/// run in live play and only rebuild when a still can replay from tick zero.
-fn keep_run_budget(
-    same_run: bool,
-    same_drops: bool,
-    tick: u32,
-    remembered: usize,
-    live: bool,
+fn fits_spec(
+    cur: (u32, u32),
+    next: (u32, u32),
+    l: &Liquid,
+    actor: usize,
+    cur_drops: u32,
+    next_drops: u32,
 ) -> bool {
-    same_drops || (same_run && (live || tick > remembered as u32))
+    let same = l.beat(l.tick).is_none_or(|b| match b.form {
+        Form::Figure(who) => model_id(who) == actor,
+        _ => true,
+    });
+    same && (cur_drops == next_drops || (cur == next && l.tick > l.beats.len() as u32))
+}
+
+/// Once early beats have been evicted (or on a live wake/figure swap), settle
+/// the final half-second via `late_born` drops instead of replaying up to
+/// `MEMORY` ticks on one frame.
+fn replay_start(l: &Liquid, live: bool) -> u32 {
+    if l.beat(1).is_none() || (live && l.tick > 30) {
+        l.tick.saturating_sub(30)
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::Game;
 
     #[test]
     fn empty_costume_places_returns_empty_without_panicking() {
@@ -1600,11 +1616,65 @@ mod tests {
         assert_eq!(volume, 0.);
     }
 
+    fn run_liquid(rule: &str, ticks: usize) -> Game {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        g.automatic = false;
+        g.rule(rule, 0).unwrap();
+        g.r.tension = 0;
+        for _ in 0..ticks {
+            g.tick();
+        }
+        g
+    }
+
     #[test]
-    fn live_quality_change_keeps_active_fluid_run_while_offline_still_rebuilds() {
-        assert!(keep_run_budget(true, false, 180, 180, true));
-        assert!(!keep_run_budget(true, false, 180, 180, false));
-        assert!(keep_run_budget(true, false, 1600, 1500, false));
-        assert!(!keep_run_budget(false, false, 180, 180, true));
+    fn fits_rebuilds_on_costume_swap_and_preserves_wrapped_live_run_across_quality_change() {
+        let mut g = run_liquid("waterFigure('Mira')", 60);
+        let l = g.liquid.as_ref().unwrap();
+        let run = l.run;
+        assert!(fits_spec((0, run), (0, run), l, model_id(0), DROPS[2], DROPS[2]));
+        // Early run can rebuild cleanly at a new drop tier.
+        assert!(!fits_spec((0, run), (0, run), l, model_id(0), DROPS[2], DROPS[3]));
+        assert!(!fits_spec((0, run + 99), (0, run), l, model_id(0), DROPS[2], DROPS[3]));
+
+        // Swapping to Julian on the same run must reject Mira's actor mesh.
+        g.rule("waterFigure('Julian')", 0).unwrap();
+        g.r.tension = 0;
+        g.tick();
+        let l = g.liquid.as_ref().unwrap();
+        assert_eq!(l.run, run);
+        assert!(!fits_spec((0, run), (0, run), l, model_id(0), DROPS[2], DROPS[2]));
+        assert!(fits_spec((0, run), (0, run), l, model_id(1), DROPS[2], DROPS[2]));
+
+        // Lifting water (defaults to Mira's actor) then shaping Julian must also rebuild.
+        let mut g2 = run_liquid("liftWater()", 30);
+        let run2 = g2.liquid.as_ref().unwrap().run;
+        assert_ne!(run, run2);
+        g2.rule("waterFigure('Julian')", 0).unwrap();
+        g2.r.tension = 0;
+        g2.tick();
+        let l2 = g2.liquid.as_ref().unwrap();
+        assert!(!fits_spec((0, run2), (0, run2), l2, model_id(0), DROPS[2], DROPS[2]));
+
+        // Once beat memory has wrapped, a quality change keeps the active actor run alive.
+        let wrapped = run_liquid("waterFigure('Mira')", 1600);
+        let lw = wrapped.liquid.as_ref().unwrap();
+        assert!(fits_spec((0, lw.run), (0, lw.run), lw, model_id(0), DROPS[2], DROPS[3]));
+        assert!(!fits_spec((1, lw.run), (0, lw.run), lw, model_id(0), DROPS[2], DROPS[3]));
+    }
+
+    #[test]
+    fn replay_start_preserves_early_stills_and_caps_wrapped_or_live_catchup() {
+        let early = run_liquid("waterFigure('Mira')", 180);
+        let l = early.liquid.as_ref().unwrap();
+        assert_eq!(replay_start(l, false), 0);
+        assert_eq!(replay_start(l, true), 150);
+
+        let wrapped = run_liquid("waterFigure('Mira')", 1600);
+        let l = wrapped.liquid.as_ref().unwrap();
+        assert!(l.beat(1).is_none());
+        assert_eq!(replay_start(l, false), l.tick - 30);
+        assert_eq!(replay_start(l, true), l.tick - 30);
     }
 }

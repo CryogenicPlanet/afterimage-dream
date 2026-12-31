@@ -219,11 +219,6 @@ impl View<'_> {
         );
         if id == 0 {
             bridal_jewellery(outfit, pose);
-            outfit.put(
-                Shape::Veil,
-                pose.body,
-                Paint::new(0xfff0de, 0.23, 0.05, 0.07, 7.).alpha(0.27),
-            );
         }
         if id == 1 || id == 5 {
             let pin = pose.bones[4] * at(vec3(0.102, 1.387, 0.145), 0.);
@@ -366,6 +361,27 @@ impl View<'_> {
                     vec3(0.139, 0.075, 0.004),
                     if kind == Held::Print { GLASS } else { RUG },
                 );
+            }
+            Held::Tray => {
+                let silver = Paint::new(0xdedfe4, 0.14, 0.94, 0.02, 0.);
+                let rim = Paint::new(0xd2aa68, 0.18, 0.88, 0.02, 0.);
+                disc(outfit, Vec3::ZERO, 0.23, 0.010, silver);
+                disc(outfit, Vec3::Y * 0.009, 0.214, 0.005, rim);
+                for k in 0..4 {
+                    let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.35;
+                    let off = radial(a) * 0.095 + Vec3::Y * 0.072;
+                    let flute_mat = base * Mat4::from_translation(off);
+                    outfit.put(
+                        Shape::Flute(false),
+                        flute_mat,
+                        Paint::new(0xc0d0ee, 0.071, 0.71, 0.02, 12.).alpha(0.41),
+                    );
+                    outfit.put(
+                        Shape::Flute(true),
+                        flute_mat,
+                        Paint::new(0xe89433, 0.16, 0.24, 0.042, 12.).alpha(0.76),
+                    );
+                }
             }
         }
     }

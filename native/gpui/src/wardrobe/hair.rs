@@ -72,16 +72,16 @@ fn bearing(d: Vec3) -> (f32, f32) {
 /// down the sideburn, over the ear and down to the nape.
 fn hairline(az: f32, recede: f32, sideburn: f32) -> f32 {
     let line = [
-        (0., 25.),
-        (16., 26.),
+        (0., 25. + 0.35 * recede),
+        (16., 26. + 0.6 * recede),
         (34., 26. + recede),
         (48., 22. + 0.8 * recede),
         (58., 13. + 0.3 * recede),
         (66., 5.),
         (71., sideburn),
         (79., sideburn),
-        (83., 9.),
-        (97., 11.),
+        (83., 6.),
+        (97., 7.5),
         (108., 3.),
         (114., -17.),
         (126., -35.),
@@ -501,12 +501,12 @@ impl Head {
                     dir = (dir * 0.6 + Vec3::NEG_Y * 0.4).normalize_or(dir);
                     q += dir * len / count as f32;
                     if let Some((gap, n)) = self.near(q)
-                        && gap < 0.007
+                        && gap < 0.003
                     {
-                        q += n * (0.007 - gap);
+                        q += n * (0.003 - gap);
                     }
                     let a = phase + side * u * turns * TAU + 0.35 * lock as f32;
-                    let w = 0.0068 * smooth(0.05, 0.6, u);
+                    let w = 0.0030 * smooth(0.05, 0.6, u);
                     line.push(q + vec3(a.cos(), 0., a.sin()) * w);
                 }
                 out.push(Strip {
@@ -646,14 +646,14 @@ impl Head {
             };
             let steps = if edge { 4 } else { 9 };
             let step = len / steps as f32;
-            let rise = if edge { 0.35 } else { r.span(0.4, 1.4) };
+            let rise = if edge { 0.35 } else { r.span(0.05, 0.25) };
             let mut dir = (n * rise + s.comb(d, az, el, r)).normalize_or(n);
             let mut p = root;
             let mut line = vec![p];
             let lift = if edge {
                 0.002
             } else {
-                place.loft * r.span(1.0, 1.9) + 0.003
+                place.loft * r.span(1.05, 1.25) + 0.002
             };
             let bend = vec3(r.span(-1., 1.), r.span(-0.7, 0.6), r.span(-1., 1.)) * 0.15;
             for k in 1..=steps {
@@ -733,6 +733,7 @@ pub fn grow(
     let Some(part) = part else { return Ok(()) };
     let first = i.len() - part.indices;
     i.truncate(first);
+    drop_unused(v, i);
     let skin = v.len();
     for strip in &strips {
         let base = v.len();
@@ -762,6 +763,20 @@ pub fn grow(
         }
     }
     Ok(())
+}
+
+/// The hair of the scan, and the legs under a long skirt, take up vertices
+/// that no triangle needs any more.
+fn drop_unused(v: &mut Vec<SkinVertex>, i: &mut [u16]) {
+    let mut place = vec![None; v.len()];
+    let mut kept = vec![];
+    for k in i {
+        *k = *place[*k as usize].get_or_insert_with(|| {
+            kept.push(v[*k as usize]);
+            (kept.len() - 1) as u16
+        });
+    }
+    *v = kept;
 }
 
 /// How much hair fills each part of the space around the head.

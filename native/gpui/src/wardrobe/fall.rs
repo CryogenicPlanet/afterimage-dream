@@ -274,14 +274,8 @@ impl Rig<'_> {
     }
 
     // The bridal train has a separate fitted mesh. Spread the hem over
-    // the toes and flatten the veil under the shoulders as they land.
-    pub(super) fn drape(
-        &self,
-        m: &Motion,
-        floor: f32,
-        spine: Mat4,
-        feet: [Mat4; 2],
-    ) -> (Mat4, Mat4) {
+    // the toes as they land.
+    pub(super) fn drape(&self, m: &Motion, floor: f32, feet: [Mat4; 2]) -> Mat4 {
         if m.strike.is_some_and(|s| s.active()) {
             // Keep the waistband fixed. Aim the satin down both shins,
             // compressing its vertical spread when the skirt meets the floor.
@@ -292,12 +286,6 @@ impl Rig<'_> {
             let fall = (hip - ankles).try_normalize().unwrap_or(Vec3::Y);
             let tilt = smooth(0.92, 0.18, fall.y);
             let mut train = Mat4::from_quat(Quat::from_rotation_arc(q * Vec3::Y, fall) * q);
-            let mut veil = spine;
-            let pin = spine.transform_point3(self.rest[4]);
-            veil.x_axis.y *= 1. - 0.75 * tilt;
-            veil.z_axis.y *= 1. - 0.75 * tilt;
-            veil.y_axis.y *= 1. - 0.92 * tilt;
-            veil.w_axis = (pin - veil.transform_vector3(self.rest[4])).extend(1.);
             let highest = feet
                 .into_iter()
                 .zip([1., -1.])
@@ -315,10 +303,7 @@ impl Rig<'_> {
             let hem = (ankles + (ankles - hip) * 0.21).with_y(floor + reach);
             train.w_axis = hem.extend(1.);
             train.y_axis = ((hip - hem) / self.rest[1].y).extend(0.);
-            return (
-                self.base * (1. - enter) + veil * enter,
-                satin::hem(self.base, floor, feet) * (1. - enter) + train * enter,
-            );
+            return satin::hem(self.base, floor, feet) * (1. - enter) + train * enter;
         }
         let tilt = smooth(0.14, 0.67, m.collapse);
         let yaw = Quat::from_rotation_y(m.yaw);
@@ -329,15 +314,11 @@ impl Rig<'_> {
             yaw * Quat::from_rotation_x(-1.38 * tilt),
             hem,
         );
-        let veil = spine * Mat4::from_scale(vec3(1. + 0.15 * tilt, 1., 1. - 0.69 * tilt));
         let enter = smooth(0., RELEASE, m.collapse);
         if enter < 1. {
-            (
-                self.base * (1. - enter) + veil * enter,
-                satin::hem(self.base, floor, feet) * (1. - enter) + train * enter,
-            )
+            satin::hem(self.base, floor, feet) * (1. - enter) + train * enter
         } else {
-            (veil, train)
+            train
         }
     }
 }

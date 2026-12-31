@@ -2,7 +2,27 @@
 use glam::{Mat4, Vec2, Vec3, vec3};
 
 /// One full cycle of sample positions. A still picture settles within two.
+/// Each 8-frame half is an orthogonal Latin hypercube that averages to zero.
 pub const CYCLE: u32 = 16;
+
+const STRATA: [[f32; 2]; CYCLE as usize] = [
+    [-1. / 16., -1. / 16.],
+    [3. / 16., 5. / 16.],
+    [-5. / 16., 3. / 16.],
+    [5. / 16., -5. / 16.],
+    [-3. / 16., 7. / 16.],
+    [7. / 16., 1. / 16.],
+    [-7. / 16., -3. / 16.],
+    [1. / 16., -7. / 16.],
+    [1. / 16., -1. / 16.],
+    [-5. / 16., 5. / 16.],
+    [5. / 16., 7. / 16.],
+    [-1. / 16., -5. / 16.],
+    [-3. / 16., 1. / 16.],
+    [7. / 16., -3. / 16.],
+    [-7. / 16., -7. / 16.],
+    [3. / 16., 3. / 16.],
+];
 
 struct Past {
     vp: Mat4,
@@ -26,16 +46,6 @@ pub(super) struct Sample {
     pub index: u32,
     /// How far the eye moved since the last frame.
     pub travelled: f32,
-}
-
-fn halton(mut i: u32, base: u32) -> f32 {
-    let (mut f, mut r) = (1., 0.);
-    while i > 0 {
-        f /= base as f32;
-        r += f * (i % base) as f32;
-        i /= base;
-    }
-    r
 }
 
 impl Temporal {
@@ -62,8 +72,8 @@ impl Temporal {
         });
         self.run = if past.is_some() { self.run + 1 } else { 0 };
         self.index = self.index.wrapping_add(1);
-        let i = self.index % CYCLE + 1;
-        let jitter = Vec2::new(halton(i, 2) - 0.5, halton(i, 3) - 0.5) * 2.
+        let [jx, jy] = STRATA[(self.index.wrapping_sub(1) % CYCLE) as usize];
+        let jitter = Vec2::new(jx, jy) * 2.
             / Vec2::new(size.0.max(1) as f32, size.1.max(1) as f32);
         let travelled = past.as_ref().map_or(0., |p| p.eye.distance(eye));
         let before = past.map_or(vp, |p| p.vp);
@@ -100,6 +110,7 @@ mod tests {
     fn samples_cover_the_pixel_evenly_and_a_cut_drops_the_history() {
         let mut t = Temporal::default();
         let mut mean = Vec2::ZERO;
+        let mut half = Vec2::ZERO;
         for n in 0..CYCLE {
             let s = t.advance(
                 Mat4::IDENTITY,
@@ -113,8 +124,13 @@ mod tests {
             assert!(px.abs().max_element() <= 0.5);
             assert_eq!(s.fresh, 1. / (n + 1) as f32);
             mean += px / CYCLE as f32;
+            half += px / 8.;
+            if n % 8 == 7 {
+                assert!(half.length() < 1e-6, "half {half}");
+                half = Vec2::ZERO;
+            }
         }
-        assert!(mean.length() < 0.05, "{mean}");
+        assert!(mean.length() < 1e-6, "{mean}");
         for (eye, forward, world, live) in [
             (Vec3::X * 2., Vec3::NEG_Z, (0, 1, 0), true),
             (Vec3::X * 2., Vec3::Z, (0, 1, 0), true),
