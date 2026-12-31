@@ -110,6 +110,8 @@ pub struct View<'a> {
     pub hand: Option<(&'a crate::equipment::Equipment, f32, f32)>,
     pub cast: [Motion; CAST],
     pub visitors: Vec<Visitor>,
+    /// The body behind the camera.
+    pub wearer: Option<crate::wardrobe::wearer::Wearer>,
     pub show: Performance,
     pub dark: bool,
     pub snow: f32,

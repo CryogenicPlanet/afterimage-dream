@@ -27,7 +27,7 @@ mod optics;
 mod poses;
 pub(crate) mod regard;
 mod unrest;
-pub(crate) use body::{Body, Footing, Stance, slide};
+pub(crate) use body::{BALL, Body, Footing, Shoe, Stance, slide};
 
 pub const DT: f32 = 1. / 60.;
 #[derive(Default, Clone, Copy, Debug)]
@@ -1012,6 +1012,9 @@ impl Game {
                 fall,
                 travel,
                 gravity: self.mood.gravity,
+                ground: &|p| {
+                    self.nav.step_floor(p, 0.05).max(crate::wardrobe::footing(p))
+                },
             },
         );
     }
@@ -1649,6 +1652,7 @@ impl Game {
             self.replan();
             self.evacuate(false);
         }
+        self.step_hands();
         self.feel_objects();
         self.barge();
         self.keep_clear();
@@ -1830,6 +1834,10 @@ impl Game {
         if let Some(f) = substep {
             self.poses.sample(&mut cast, &mut show, f);
         }
+        let wearer = self.wearer(match substep {
+            Some(_) => self.player_camera(),
+            None => camera,
+        });
         View {
             beam_target: self.beam_target(),
             shafts: self.scene_lights(),
@@ -1890,6 +1898,7 @@ impl Game {
             } else {
                 Vec::new()
             },
+            wearer,
             show,
             dark: self.mood.dark,
             basin: (!self.hotel.fountains.is_empty())

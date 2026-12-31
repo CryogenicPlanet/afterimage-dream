@@ -23,6 +23,7 @@ pub(crate) mod stance;
 mod strike;
 pub(crate) mod tulle;
 pub(crate) mod waltz;
+pub mod wearer;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};
 pub mod satin;
 pub const BONES: usize = 39;

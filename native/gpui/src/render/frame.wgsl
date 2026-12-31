@@ -74,6 +74,8 @@ struct Frame {
     spots:array<Spot,SPOTS>,
     before:mat4x4f,     // the last frame's projection
     jitter:vec4f,       // sub-pixel offset in clip units, least weight of a new frame, frame count
+    collar:vec4f,       // where the player's head folds away, and whether this view is through its eyes
+    shoulder:vec4f,     // the same for the arm that holds a tool
     mood:vec4f,         // how far reality has given way, weight of a new light reading, rays traced, lens blur
     storm:array<vec4f,3>, // [wet, rain, gust.xz], [bolt.xyz, flash], [puddle, roof_flags, dark, snow]
     prints:array<vec4f,24>, // snow footprints [x, z, yaw, depth]

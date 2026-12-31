@@ -29,6 +29,7 @@ use crate::{
     wardrobe::{
         CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id,
         tulle::{self, Tulle},
+        wearer::WEARER,
     },
 };
 use anyhow::{Context, Result};
@@ -89,6 +90,8 @@ struct Frame {
     spots: [practicals::Spot; practicals::SPOTS],
     before: Mat4,
     jitter: Vec4,
+    collar: Vec4,
+    shoulder: Vec4,
     mood: Vec4,
     storm: crate::precipitation::storm::StormFrame,
 }
@@ -3038,6 +3041,8 @@ impl Renderer {
         let flags = Frame {
             before: step.before,
             jitter: Vec4::new(0., 0., step.fresh, step.index as f32),
+            collar: Vec4::ZERO,
+            shoulder: Vec4::ZERO,
             mood: Vec4::new(unreal, reading, 0., focus),
             storm: v.storm,
             practicals: Default::default(),
@@ -3304,6 +3309,16 @@ impl Renderer {
             );
             visible.push(id);
         }
+        if let Some(w) = v.wearer.filter(|_| mezzanine == 0.) {
+            let worn = self.wardrobe.wear(&w, v.time);
+            palette[WEARER] = worn.bones;
+            centers[WEARER] = worn.bones[1].transform_point3(Vec3::Y);
+            if eye.distance(w.eye) < 0.2 {
+                views[STAGE].collar = worn.collar.extend(1.);
+                views[STAGE].shoulder = worn.shoulder.extend(f32::from(u8::from(w.armed)));
+            }
+            visible.push(WEARER);
+        }
         let mut posed = [None; CAST + VISITORS];
         let mut grain_posed = [None; CAST + VISITORS];
         let caught = flags.fabric[0] > 0.;
@@ -3322,7 +3337,7 @@ impl Renderer {
         if show_echoes {
             self.echoes.finish(&mut v, unreal);
         }
-        let people = CAST + v.visitors.len().min(VISITORS);
+        let people = visible.last().map_or(0, |&id| id + 1);
         q.write_buffer(&self.skin, 0, cast_slice(&palette[..people]));
         // Someone who was out of sight, or whose slot changed hands, has no
         // last position to move from. Cuts and photographs discard history.
@@ -3733,6 +3748,10 @@ impl Renderer {
                     .distance_squared(view_eye)
                     .total_cmp(&centers[b].distance_squared(view_eye))
             });
+            let own = &self.cast[model_id(WEARER)].joints;
+            if stage && view.collar.w > 0. && !own.in_own_view(&palette[WEARER], &frustum) {
+                ordered.retain(|&id| id != WEARER);
+            }
             let zoom_norm = 1.7675 / view.screen[2].max(0.1);
             let draw_cast = |r: &mut gpu::RenderPass,
                              pipeline: &gpu::RenderPipeline,
@@ -4193,7 +4212,7 @@ impl Renderer {
                     } else {
                         v.camera.p
                     };
-                    for &id in &visible {
+                    for &id in &ordered {
                         let gbounds = grain_posed[id];
                         if gbounds.is_none()
                             && pass > STAGE

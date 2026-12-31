@@ -500,6 +500,15 @@ fn folded(normal:vec3f)->vec2f {
     let side=select(vec2f(-1.),vec2f(1.),n.xz>=vec2f(0.));
     return select((1.-abs(n.zx))*side,n.xz,n.y>=0.);
 }
+// The player's own body. Through its own eyes the head folds away into the
+// collar, and an arm that the tool in hand already shows into its shoulder.
+const WEARER=63u;
+fn tucked(p:vec3f,weight:vec4f,ids:vec4u)->vec3f {
+    let head=dot(weight,select(vec4f(0.),vec4f(1.),(ids>=vec4u(25u) & ids<=vec4u(26u)) | ids>=vec4u(33u)));
+    let arm=dot(weight,select(vec4f(0.),vec4f(1.),ids>=vec4u(16u) & ids<=vec4u(24u)));
+    let q=mix(p,f.collar.xyz,f.collar.w*smoothstep(0.,.6,head));
+    return mix(q,f.shoulder.xyz,f.shoulder.w*smoothstep(0.,.6,arm));
+}
 // Her partner steps in between the folds of the gown. Let the satin give way
 // in front of his legs instead of closing over them.
 fn pressed(p:vec3f)->vec3f {
@@ -544,6 +553,7 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
         p.y=max(p.y,.003+.017*smoothstep(-.045,.0,edge));
         p=vec4f(pressed(p.xyz),1.);
     }
+    if actor==WEARER {p=vec4f(tucked(p.xyz,weight,ids),1.);}
     var tone=cloth.tint.rgb;
     let material=cloth.params.w;
     if actor>=8u && material==23. {
