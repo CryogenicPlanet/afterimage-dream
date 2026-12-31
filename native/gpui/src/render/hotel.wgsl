@@ -321,8 +321,36 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
             local*=arris(side,normal);
         }
     }
-    let vertex=flexVertex(local,normal,motion);
+    let is_cable=style==13u && form<0. && side.y<.028 && side.z<.028 && side.x>.30 && c3.y>4.95 && c3.y<6.92;
+    let bulb_r=length(c0.xyz);
+    let is_string_bulb=style==4u && finish.y>.05 && c3.y>4.5 && abs(c3.x)<11.5 && bulb_r<.045 && abs(length(c1.xyz)-bulb_r)<.005;
+    var shape_p=local;
+    var shape_n=normal;
+    if is_cable {
+        // Slim the string-light wire to a sleek 8.5 mm electrical cord.
+        shape_p.y*=.44;
+        shape_p.z*=.44;
+    } else if is_string_bulb {
+        // Sculpt each string-light sphere into a teardrop glass bulb hanging
+        // from a narrow neck and dark socket that meets the sagging cable.
+        if pos.y>.42 {
+            let u=saturate((pos.y-.42)/.58);
+            let r_s=mix(.70,.36,smoothstep(0.,.35,u));
+            shape_p=vec3f(pos.x*r_s,mix(.42,2.06,u),pos.z*r_s);
+            shape_n=normalize(mix(normal,vec3f(pos.x,pos.y*.15,pos.z)+vec3f(0.,.001,0.),smoothstep(0.,.35,u)));
+        } else {
+            let t_b=saturate((pos.y+1.)/1.42);
+            let r_b=mix(.94,.72,t_b*t_b);
+            shape_p=vec3f(pos.x*r_b,pos.y*.96,pos.z*r_b);
+        }
+    }
+    let vertex=flexVertex(shape_p,shape_n,motion);
     var p=(m*vec4f(vertex.p,1.)).xyz;
+    if is_cable {
+        // Match the exact parabolic catenary across each cable segment.
+        let dx_seg=p.x-c3.x;
+        p.y+=.018*dx_seg*dx_seg;
+    }
     if style==37u && finish.x>.5 && finish.y!=2. {
         let reach=local.y*local.y;
         p.x+=reach*.053*sin(f.eye_time.w*1.45+p.x*.37+p.z*.72);
@@ -1153,10 +1181,16 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool)->vec4f {
         return marble_floor(v,base,dp.xz,dq.xz,outside);
     }
     if style>=13u && style<=19u {
+        if style==13u && v.p.y>4.9 && v.p.y<6.95 && v.uv.x>0. && v.uv.x<.013 && v.uv.y>0. && v.uv.y<.013 {
+            return vec4f(fitting_cable(v,n,dp,dq),v.tint.a);
+        }
         let coat=interior(v,style,base,n,dp,dq,plane,on_face(dp,n),on_face(dq,n),coarse(max(length(dp),length(dq))));
         var surface=v;
         surface.params=vec4f(coat.rough,coat.metal,v.params.z,0.);
         return vec4f(radiance(surface,coat.n,coat.pigment,false,false),v.tint.a);
+    }
+    if style==4u && abs(v.params.y-.1)<.02 {
+        return vec4f(fitting_bulb(v,n,base,dp,dq),v.tint.a);
     }
     if style==1u {
         base=veined(base,textureSampleGrad(stone,tiles,uv,du,dv));
@@ -1201,6 +1235,9 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
     var worked=false;
     var clarity=0.;
     var window=vec4f(0.);
+    if style==122u {
+        return fitting_crystal(v,n,base,dpdx(v.p),dpdy(v.p));
+    }
     if style>=100u {
         let id=style-100u;
         // Keep the grain, wear and room reflections of a crafted piece
@@ -1269,6 +1306,25 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             }
         }
         if v.satin>.5 {sheen*=mix(.34,1.,saturate(v.satin-1.));}
+        if !optical && !worked {
+            if id==0u && v.params.z>.5 {
+                if v.params.y>.06 && v.params.z<2.4 {
+                    if v.p.y>3.7 {return vec4f(fitting_flame_bulb(v,n,base),surface.tint.a);}
+                    let curv_o=max(length(dpdx(n))/max(1e-6,length(dpdx(v.p))),length(dpdy(n))/max(1e-6,length(dpdy(v.p))));
+                    if abs(n.y)<.85 && curv_o>4. {
+                        return vec4f(fitting_milk_glass(v,n,base,clamp((v.uv.y-.4)*5.,0.,1.),v.uv.x,false),surface.tint.a);
+                    }
+                } else if v.params.z>2.5 && v.params.y<.06 {
+                    return vec4f(fitting_candle_core(v,n,base),surface.tint.a);
+                }
+            } else if id==0u && v.params.z==0. && v.p.y>3.7 && abs(v.params.x-.47)<.03 && abs(v.params.y-.05)<.02 {
+                return vec4f(fitting_candle_sleeve(v,n,base),surface.tint.a);
+            } else if id==3u && v.params.z>.05 {
+                return vec4f(fitting_lampshade(v,n,base),surface.tint.a);
+            } else if id==6u && v.params.y>.60 && base.r>base.b*1.35 {
+                return vec4f(fitting_brass(v,n,base,dpdx(v.p),dpdy(v.p)),surface.tint.a);
+            }
+        }
     }
     let exposed=weather_exposed(v.p);
     let glass_pane=(style==0u || style==105u) && v.tint.a<.72 && v.params.x<.30 && v.params.y>.15;
