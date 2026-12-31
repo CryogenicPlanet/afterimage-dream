@@ -93,7 +93,9 @@ fn day_bulb_dim(at:vec3f)->f32 {
     if trip.x!=9. {n=opened(trip.zw);}
     let eye=f.eye_time.xyz-p;
     let range=length(eye);
-    if dot(n,eye)<0. {n=-n;}
+    // Cloth and hair that curve just out of sight are still lit from outside.
+    let turned_away=dot(n,eye)/range;
+    if turned_away<-.4 {n=-n;} else {n=normalize(n-eye/range*min(0.,turned_away));}
     let start=p+n*(.004+.0016*range+select(0.,.03,person));
     // Where two rounded limbs overlap, one would shade the skin of the other.
     let near=select(.002,.13,person);

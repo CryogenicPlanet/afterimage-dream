@@ -236,6 +236,8 @@ struct Strip {
     /// The side the ribbon shows.
     face: Vec<Vec3>,
     half: f32,
+    /// How far from the skin it has spread to its full width.
+    spread: f32,
     lock: Lock,
     /// Share of the ribbon, from the tip, that swings free of the skull.
     free: f32,
@@ -278,12 +280,14 @@ impl Head {
         let (az, el) = bearing(d0);
         // Nothing lies over the skin where the flow begins, so plant it closer.
         let over = el - hairline(az, s.recede, s.sideburn);
-        if r.next() > 0.36 + 0.64 * s.source(d0, over) {
+        // Short hair covers little more than its own root.
+        let place = s.place(az, el);
+        let fill = 0.55 - 0.33 * smooth(0.04, 0.12, place.length);
+        if r.next() > fill + (1. - fill) * s.source(d0, over) {
             return None;
         }
-        let place = s.place(az, el);
         let len = place.length * r.span(0.80, 1.10);
-        let count = ((len / place.step).ceil() as usize).clamp(3, 24);
+        let count = ((len / place.step).ceil() as usize).clamp(2, 24);
         let step = len / count as f32;
         let long = count > 6;
         // Neighbours share a wave, a lift and a phase. Strays differ.
@@ -294,7 +298,7 @@ impl Head {
         };
         let stray = r.next();
         let layer = r.span(0.35, 1.) * (1. + 0.10 * clump(1.6));
-        let phase = 1.5 * clump(0.8) + 0.35 * stray;
+        let phase = 1.5 * clump(0.8) + 1.6 * stray;
         let side = if d0.x.abs() < 0.03 {
             (stray - 0.5).signum()
         } else {
@@ -317,12 +321,17 @@ impl Head {
             let u = travel / len;
             let d = (p - self.centre).normalize_or(Vec3::Y);
             let (az, el) = bearing(d);
-            let held = smooth(-52., -20., el);
+            // Pins hold it all the way down to the nape.
+            let held = if s.gather.is_some() {
+                1.
+            } else {
+                smooth(-52., -20., el)
+            };
             let lay = s.comb(d, az, el, r) * held + Vec3::NEG_Y * (1. - held + s.weight * u);
             dir = (dir * place.stiff + lay * (1. - place.stiff)).normalize_or(dir);
             p += dir * step;
             let limit = self.centre.y + s.brow + 0.006 * (stray - 0.5);
-            if az < 30. && s.brow > 0. {
+            if s.brow > 0. && az < 56. {
                 // A fringe is cut over the eyes.
                 if p.y < limit {
                     let last = line[line.len() - 1];
@@ -361,19 +370,26 @@ impl Head {
                 break;
             }
         }
-        if line.len() < 3 {
+        // One hair alone across a forehead looks like a scratch.
+        if line.len() < 3 || (s.brow == 0. && line.iter().any(|&p| self.on_face(s, p))) {
             return None;
         }
         self.wave(&mut line, s.wave.0 * r.span(0.7, 1.2), s.wave.1, phase);
         let (lock, wide) = s.ribbon(place.width, stray);
         // Hair is finer and thinner where the skin begins, so the line of
-        // the roots never shows.
+        // the roots never shows. Drawn back, it hides nothing.
         let edge = dens < 0.95;
+        let fine = if s.gather.is_some() {
+            0.22 + 0.78 * dens * dens
+        } else {
+            0.40 + 0.60 * dens
+        };
         let roll = r.span(-0.07, 0.07);
         Some(Strip {
             face: faces(self, &line, roll),
             free: free as f32 / line.len() as f32,
-            half: 0.5 * wide * r.span(0.75, 1.2) * (0.22 + 0.78 * dens * dens),
+            half: 0.5 * wide * r.span(0.75, 1.2) * fine,
+            spread: if s.gather.is_some() { 0.05 } else { 0.018 },
             lock: match lock {
                 Lock::Coil => lock,
                 _ if edge && stray < 0.6 * (1.4 - dens) => Lock::Wisp,
@@ -383,6 +399,12 @@ impl Head {
             fine: false,
             line,
         })
+    }
+
+    /// Whether a point hangs over the forehead or the eyes.
+    fn on_face(&self, s: &Style, p: Vec3) -> bool {
+        let (az, el) = bearing(p - self.centre);
+        az < 58. && el < hairline(az, s.recede, s.sideburn) - 3. && el > -50.
     }
 
     /// Long hair parts around a face instead of falling over it.
@@ -419,32 +441,10 @@ impl Head {
         }
     }
 
-    /// A springy curl that starts at a point and leaves along a direction.
-    fn curl(
-        &self,
-        at: Vec3,
-        along: Vec3,
-        len: f32,
-        (radius, turns): (f32, f32),
-        r: &mut Rng,
-    ) -> Vec<Vec3> {
-        let steps = ((turns * 5.).ceil() as usize).clamp(4, 22);
-        let (x, y) = along.any_orthonormal_pair();
-        let start = r.next() * TAU;
-        (0..=steps)
-            .map(|k| {
-                let u = k as f32 / steps as f32;
-                let a = start + u * turns * TAU;
-                let w = radius * smooth(0., 0.18, u);
-                at + along * (len * u) + (x * a.cos() + y * a.sin()) * w
-            })
-            .collect()
-    }
-
     /// One springy tuft of coiled hair, standing out from the scalp.
     fn tuft(&self, s: &Style, r: &mut Rng) -> Option<Strip> {
         let (root, n) = self.root(r);
-        if r.next() > self.density(s, root).max(0.1) {
+        if r.next() > self.density(s, root) {
             return None;
         }
         let d = (root - self.centre).normalize_or(Vec3::Y);
@@ -457,13 +457,21 @@ impl Head {
         let full = smooth(0.016, 0.038, place.length);
         let start = place.length * 0.45 * full * r.next();
         let len = (place.length - start) * r.span(0.75, 1.08);
-        let turn = (0.0017 + 0.0029 * full, len / (0.0095 + 0.0065 * full));
-        let line = self.curl(root + n * (start - 0.001), along, len, turn, r);
+        // The curls are on the sheet. The card only stands up and leans over.
+        let steps = if full > 0.5 { 4 } else { 2 };
+        let lean = vec3(r.span(-1., 1.), r.span(-1.4, 0.4), r.span(-1., 1.)) * 0.35;
+        let line: Vec<_> = (0..=steps)
+            .map(|k| {
+                let u = k as f32 / steps as f32;
+                root + n * (start - 0.001) + (along + lean * u) * (len * u)
+            })
+            .collect();
         let roll = r.next() * PI;
         Some(Strip {
             face: faces(self, &line, roll),
             line,
-            half: 0.0021 + 0.0023 * full,
+            half: 0.0032 + 0.0030 * full,
+            spread: 0.004,
             lock: if r.next() < 0.55 {
                 Lock::Coil
             } else {
@@ -513,6 +521,7 @@ impl Head {
                     face: faces(self, &line, 0.),
                     line,
                     half: 0.0021 - 0.0004 * lock as f32,
+                    spread: 0.05,
                     lock: if lock == 0 { Lock::Body } else { Lock::Loose },
                     free: 0.8,
                     fine: true,
@@ -560,6 +569,7 @@ impl Head {
                     line,
                     face,
                     half: 0.5 * tube * r.span(0.85, 1.25),
+                    spread: 0.05,
                     lock: if r.next() < 0.55 {
                         Lock::Dense
                     } else {
@@ -611,6 +621,7 @@ impl Head {
                 face: faces(self, &line, roll),
                 line,
                 half: 0.5 * wide,
+                spread: 0.05,
                 lock,
                 free: 1.,
                 fine: false,
@@ -630,10 +641,14 @@ impl Head {
             let (az, el) = bearing(d);
             let dens = self.density(s, root);
             // Loose ends on a bare neck read as scratches.
-            if dens < 0.08 || (s.gather.is_some() && el < -8.) {
+            if dens < 0.40 || (s.gather.is_some() && (el < -8. || d.z < -0.3 && el < 15.)) {
                 continue;
             }
+            // So do fine hairs along the edge of coiled hair.
             let edge = dens < 0.75;
+            if edge && s.coiled {
+                continue;
+            }
             if r.next() < if edge { 0. } else { 0.55 } {
                 continue;
             }
@@ -655,11 +670,17 @@ impl Head {
             } else {
                 place.loft * r.span(1.05, 1.25) + 0.002
             };
-            let bend = vec3(r.span(-1., 1.), r.span(-0.7, 0.6), r.span(-1., 1.)) * 0.15;
+            let hang = if s.gather.is_some() {
+                0.
+            } else {
+                0.7 * s.weight
+            };
+            let bend = vec3(r.span(-1., 1.), r.span(-0.7, 0.4), r.span(-1., 1.)) * 0.11;
             for k in 1..=steps {
                 let d = (p - self.centre).normalize_or(Vec3::Y);
                 let (az, el) = bearing(d);
-                dir = (dir * 0.62 + s.comb(d, az, el, r) * 0.38 + bend).normalize_or(dir);
+                let down = Vec3::NEG_Y * (hang * k as f32 / steps as f32);
+                dir = (dir * 0.62 + s.comb(d, az, el, r) * 0.38 + bend + down).normalize_or(dir);
                 p += dir * step;
                 let cover = lift * smooth(0., 0.5, k as f32 / steps as f32);
                 if let Some((gap, out)) = self.near(p) {
@@ -670,18 +691,14 @@ impl Head {
                 }
                 line.push(p);
             }
-            // One hair alone across a forehead looks like a scratch.
-            let on_face = |p: &Vec3| {
-                let (az, el) = bearing(*p - self.centre);
-                az < 66. && el < hairline(az, s.recede, s.sideburn) - 1.
-            };
-            if !edge && line.iter().any(on_face) {
+            if !edge && line.iter().any(|&p| self.on_face(s, p)) {
                 continue;
             }
             out.push(Strip {
                 face: faces(self, &line, 0.),
                 line,
                 half: if edge { 0.0032 } else { r.span(0.0010, 0.0026) },
+                spread: 0.05,
                 lock: if s.coiled {
                     Lock::Frizz
                 } else if edge {
@@ -855,7 +872,8 @@ fn emit(head: &Head, s: &Strip, depth: &Depth, out: &mut Vec<SkinVertex>) {
         let n = s.face[k];
         let side = along.cross(n).normalize_or(along.any_orthonormal_vector());
         // A lock is gathered at its root and again where its tips meet.
-        let half = s.half * (0.30 + 0.70 * smooth(0., 0.22, u)) * (1. - 0.62 * smooth(0.45, 1., u));
+        let grown = smooth(0., (0.22 * len).min(s.spread), travel);
+        let half = s.half * (0.30 + 0.70 * grown) * (1. - 0.62 * smooth(0.45, 1., u));
         // Shade turns gradually along a lock.
         let near = &open[k.saturating_sub(2)..(k + 3).min(last + 1)];
         let open = near.iter().sum::<f32>() / near.len() as f32;

@@ -94,7 +94,7 @@ impl Style {
             length,
             // A wave needs enough bends to look round.
             step: if length < 0.05 {
-                0.011
+                0.013
             } else {
                 (self.wave.1 / 5.5).clamp(0.0125, 0.020)
             },
@@ -105,6 +105,10 @@ impl Style {
             cling: 0.9,
         }
     }
+    /// Share of a place whose hair falls over the forehead.
+    pub fn bangs(&self, az: f32, el: f32) -> f32 {
+        (self.fringe * smooth(46., 26., az) * smooth(70., 52., el)).min(1.)
+    }
     pub fn comb(&self, d: Vec3, az: f32, el: f32, r: &mut Rng) -> Vec3 {
         let stray = vec3(r.span(-1., 1.), r.span(-1., 1.), r.span(-1., 1.)) * 0.10;
         if let Some(goal) = self.gather {
@@ -112,17 +116,18 @@ impl Style {
         }
         let top = Self::crown(az, el);
         let blend = |f: fn(&Comb) -> f32| f(&self.sides) + (f(&self.top) - f(&self.sides)) * top;
-        // The part closes toward the crown.
+        // The part closes toward the crown, where hair is combed back over it.
+        let closed = blend(|c| c.aside) * smooth(-0.10, -0.50, d.z);
         let away = if d.x > self.part { 1. } else { -1. };
         let crown = vec3(0.12 * self.part.signum(), 0.80, -0.58).normalize();
-        let mut lay = toward(d, vec3(0., -0.42, -0.90)) * blend(|c| c.back)
+        let mut lay = toward(d, vec3(0., -0.42, -0.90)) * (blend(|c| c.back) + closed)
             + (Vec3::NEG_Y).reject_from_normalized(d) * blend(|c| c.down)
             + toward(d, vec3(0., 0.10, 1.)) * blend(|c| c.forward)
-            + toward(d, vec3(away, -0.10, 0.)) * blend(|c| c.aside)
+            + toward(d, vec3(away, -0.10, 0.)) * (blend(|c| c.aside) - closed)
             - toward(d, crown) * blend(|c| c.fall);
-        if self.fringe > 0. {
-            let front = self.fringe * smooth(46., 26., az) * smooth(70., 52., el);
-            lay = lay.lerp(toward(d, vec3(0.30 * away, -0.25, 1.)), front.min(1.));
+        let front = self.bangs(az, el);
+        if front > 0. {
+            lay = lay.lerp(toward(d, vec3(1.3 * d.x, -0.25, 1.)), front);
         }
         (lay.normalize_or(Vec3::NEG_Y) + stray).normalize_or(Vec3::NEG_Y)
     }
@@ -138,9 +143,11 @@ impl Style {
     pub fn source(&self, d: Vec3, over: f32) -> f32 {
         let edge = smooth(16., 5., over);
         let part = self.top.aside.min(1.)
-            * smooth(0.24, 0.05, (d.x - self.part).abs())
+            * smooth(0.17, 0.03, (d.x - self.part).abs())
             * smooth(-0.6, -0.3, d.z);
-        let crown = self.top.fall.min(1.) * smooth(0.72, 0.93, d.dot(vec3(0., 0.80, -0.58)));
+        // Behind the end of a part, hair falls to every side.
+        let open = (self.top.fall + self.top.aside).min(1.);
+        let crown = open * smooth(0.72, 0.93, d.dot(vec3(0., 0.80, -0.58)));
         edge.max(part * smooth(0.3, 0.6, d.y)).max(crown)
     }
     pub fn ribbon(&self, width: f32, pick: f32) -> (Lock, f32) {
@@ -159,7 +166,7 @@ impl Style {
 pub(super) fn style(id: usize) -> Style {
     let base = Style {
         seed: id as f32 * 1.7,
-        locks: 1150,
+        locks: 2200,
         strays: 230,
         tendrils: 0,
         recede: 0.,
@@ -167,7 +174,7 @@ pub(super) fn style(id: usize) -> Style {
         stain: 0.85,
         length: [0.065, 0.026, 0.020],
         loft: [0.013, 0.005],
-        width: 0.012,
+        width: 0.0072,
         rise: 0.7,
         top: Comb::default(),
         sides: Comb {
@@ -190,6 +197,7 @@ pub(super) fn style(id: usize) -> Style {
         sideburn: -3.,
         recede: -2.5,
         stain: 0.75,
+        width: 0.012,
         locks: 760,
         strays: 330,
         ..base
@@ -238,7 +246,7 @@ pub(super) fn style(id: usize) -> Style {
                 ..Default::default()
             },
             sides: Comb::default(),
-            locks: 1050,
+            locks: 2700,
             strays: 320,
             stain: 1.,
             ..woman
@@ -257,6 +265,7 @@ pub(super) fn style(id: usize) -> Style {
                 ..Default::default()
             },
             recede: 1.5,
+            locks: 1900,
             rise: 0.6,
             wave: (0.0012, 0.05),
             ..base
@@ -278,7 +287,7 @@ pub(super) fn style(id: usize) -> Style {
                 ..Default::default()
             },
             part: 0.16,
-            wave: (0.0085, 0.105),
+            wave: (0.0080, 0.118),
             weight: 0.55,
             cut: Some(-0.15),
             locks: 640,
@@ -299,7 +308,7 @@ pub(super) fn style(id: usize) -> Style {
                 ..Default::default()
             },
             recede: if id == 5 { 0. } else { 6. },
-            locks: 2300,
+            locks: 4600,
             strays: 160,
             width: 0.0075,
             rise: 0.6,
@@ -438,7 +447,7 @@ pub(super) fn style(id: usize) -> Style {
             },
             part: -0.22,
             weight: 0.5,
-            wave: (0.0058, 0.062),
+            wave: (0.0052, 0.084),
             cut: Some(-0.018),
             locks: 640,
             ..woman

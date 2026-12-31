@@ -78,7 +78,7 @@ fn hair_light(view:vec3f,wi:vec3f,n:vec3f,base:vec3f)->vec3f {
     let t=normalize(strand.along+n*(strand.height-.5)*.30);
     let facing=dot(n,wi);
     let clear=saturate(.34+.66*facing)*mix(.50,1.,strand.open);
-    let lobes=hair_lobes(t,view,wi,base,.30,(strand.tone-.5)*.24,.55*strand.open);
+    let lobes=hair_lobes(t,view,wi,base,.30,(strand.tone-.5)*.42,.55*strand.open);
     let fibre=1.-abs(dot(t,wi));
     let deep=mix(saturate(.5+.5*facing),fibre,.33);
     return lobes*clear*(3.2*strand.gloss)+sqrt(base)*base*deep*.30*mix(.35,1.,strand.open);
@@ -595,12 +595,15 @@ fn dressed(skinned:Varying,wisp:bool)->vec4f {
         let coiled=v.uv.x-8.*floor(v.uv.x*.125)>=6.;
         strand=Strand(normalize(v.params.xyz),v.params.w,tex.r,tex.g,v.uv.y,select(1.,.13,coiled));
         v.params=cloth.params;
-        // Round the lock, so that it turns from the light at both edges.
-        let across=fract(v.uv.x)-.5;
+        // Round the lock, and each bundle in it, so that they turn from the
+        // light at both edges.
+        let across=(fract(v.uv.x)-.5)*.6+(tex.b-.5)*1.6;
         let side=cross(strand.along,normalize(v.n));
-        var out=normalize(v.n);
-        if dot(out,f.eye_time.xyz-v.p)<0. {out=-out;}
-        n=normalize(out+side*across*.55);
+        // A lock just past the horizon still faces the sky and not the floor.
+        // Turn it as far as the edge of the head, never over.
+        let toward=normalize(f.eye_time.xyz-v.p);
+        let skin=normalize(v.n);
+        n=normalize(skin-toward*min(0.,dot(skin,toward)-.05)+side*across*.55);
     }
     let cosmetic=v.params.w==26. || v.params.w==27.;
     let lock=v.local.x*546.+v.local.y*94.+v.local.z*310.;
