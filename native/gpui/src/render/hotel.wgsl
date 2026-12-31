@@ -1339,6 +1339,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,pixel:
             n=living.normal;
             surface.params.x=living.rough;
             surface.params.y=living.metal;
+            surface.params.z=living.emit;
             sheen=living.through;
             surface.tint.a*=living.cover;
         }else if !optical {base=surface_tint(id,v.local,v.uv,base);}

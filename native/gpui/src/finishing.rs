@@ -141,11 +141,8 @@ impl Hotel {
         self.envelope(suite, d.mission().suite_item);
         self.envelope(terrace, d.mission().garden_item);
         if d.mission().garden_item == Stationery::Place {
-            self.room.put(
-                Shape::Tulle,
-                terrace * Mat4::from_translation(vec3(-0.261, 0.008, 0.024)),
-                Paint::new(0xfff6ea, 0.21, 0.21, 0., 3.).alpha(0.48),
-            );
+            // It trails away from the letter, clear of the place card.
+            self.asset("tulle", 0, terrace * at(vec3(-0.13, 0., 0.06), -1.75));
             let m = terrace * at(vec3(0.09, 0.023, 0.06), 0.14);
             let slot = SIGNS.len() + d.answer;
             self.room.put(
@@ -160,52 +157,26 @@ impl Hotel {
         }
     }
     fn envelope(&mut self, m: Mat4, kind: Stationery) {
-        let mut card = |x, y, z, w, d, h, rot, paint| {
+        let state = match kind {
+            Stationery::Receipt | Stationery::Program => 1,
+            Stationery::Print => 2,
+            _ => 0,
+        };
+        self.asset("envelope", state, m);
+        if kind == Stationery::Print {
+            let print = m * at(vec3(-0.129, 0.013, 0.064), 0.21);
             self.room.put(
                 Shape::Block,
-                m * transform(vec3(x, y, z), vec3(w, h, d), Quat::from_rotation_y(rot)),
-                paint,
-            )
-        };
-        card(0., 0.005, 0., 0.42, 0.272, 0.01, 0., IVORY);
-        for sign in [-1., 1.] {
-            card(
-                sign * 0.104,
-                0.011,
-                -0.041,
-                0.275,
-                0.0019,
-                0.001,
-                sign * 0.719,
-                BRONZE,
+                print * Mat4::from_scale(vec3(0.288, 0.003, 0.196)),
+                ENAMEL,
             );
-        }
-        if matches!(kind, Stationery::Receipt | Stationery::Program) {
-            for i in 0..9 {
-                let y = i as f32 * 0.024 - 0.088;
-                card(
-                    0.007,
-                    0.012,
-                    y,
-                    if i % 3 == 0 { 0.213 } else { 0.277 },
-                    0.0033,
-                    0.001,
-                    0.,
-                    TIMBER,
-                );
-            }
-            card(-0.048, 0.015, 0., 0.016, 0.272, 0.004, 0., CRIMSON);
-        } else if kind == Stationery::Print {
-            card(-0.129, 0.013, 0.064, 0.288, 0.196, 0.003, 0.21, ENAMEL);
             self.room.put(
                 Shape::Plane,
-                m * at(vec3(-0.129, 0.015, 0.061), 0.21) * Mat4::from_scale(vec3(0.267, 1., 0.168)),
+                print * Mat4::from_translation(Vec3::Y * 0.002) * Mat4::from_scale(vec3(0.267, 1., 0.168)),
                 Paint::new(0xffffff, 0.52, 0., 0., 125.),
             );
         }
         let seal = m.transform_point3(vec3(-0.03, 0.017, 0.039));
-        self.room.disc(seal, 0.032, 0.013, CRIMSON);
-        self.room.disc(seal + Vec3::Y * 0.007, 0.015, 0.002, BRONZE);
         self.room
             .shade(m.transform_point3(vec3(0., 0.002, 0.)), 0.68, 0.44);
         self.lamp(
