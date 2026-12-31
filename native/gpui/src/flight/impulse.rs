@@ -134,7 +134,7 @@ impl Push {
         stand: Option<&crate::dynamics::Stand>,
         body: Option<i32>,
     ) -> bool {
-        if !g.pressure_to(self.ray_start, p, receiver) {
+        if !g.pressure_to(self.ray_start, p, receiver, self.axis.is_some()) {
             return false;
         }
         // The target may itself be a loose body. Leave its face out of
