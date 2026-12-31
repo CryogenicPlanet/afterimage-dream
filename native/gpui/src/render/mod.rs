@@ -221,7 +221,7 @@ fn covered_instance([kind, _, _, style]: [f32; 4]) -> bool {
 fn core_finish(style: f32) -> bool {
     style >= 0.
         && style.fract() == 0.
-        && matches!(style as u32, 0..=8 | 10 | 12..=19 | 40..=48 | 50..=59)
+        && matches!(style as u32, 0..=8 | 10 | 12..=19 | 40..=48 | 50..=56)
 }
 
 fn arch_finish(style: f32) -> bool {
@@ -254,7 +254,7 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
 // room for rounding. Water, glass optics and vehicle paint keep the full shader.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
-    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 145..=152 | 155 | 157) {
+    if style.fract() != 0. || !matches!(style as u32, 100..=114 | 118..=122 | 146..=152 | 155 | 157) {
         return false;
     }
     let [r, m] = [rough * 100., metal * 100.];
@@ -296,6 +296,7 @@ enum MeshFinish {
     Furnishing,
     Carpet,
     Crystal,
+    GlassPane,
     Optical,
 }
 
@@ -303,7 +304,7 @@ impl MeshFinish {
     fn core(self, key: Shape, i: &geometry::Instance) -> bool {
         match self {
             Self::Room { .. } => core_instance(i.params, i.motion),
-            Self::Furnishing | Self::Carpet | Self::Crystal => {
+            Self::Furnishing | Self::Carpet | Self::Crystal | Self::GlassPane => {
                 // Flowers inherit a stock finish and only dye it.
                 matches!(key, Shape::Recipe(..) | Shape::Setting(..) | Shape::Flora(_))
                     && i.params == geometry::WHITE.1
@@ -322,7 +323,7 @@ impl MeshFinish {
         }
         match self {
             Self::Carpet => DrawTier::CoreCarpet,
-            Self::Furnishing | Self::Crystal => DrawTier::CoreWall,
+            Self::Furnishing | Self::Crystal | Self::GlassPane => DrawTier::CoreWall,
             Self::Room {
                 floor,
                 pure_floor,
@@ -359,6 +360,8 @@ impl MeshFinish {
             AlphaTier::Optical
         } else if self == Self::Crystal && self.core(key, i) {
             AlphaTier::Crystal
+        } else if self == Self::GlassPane && self.core(key, i) {
+            AlphaTier::Pane
         } else if self == Self::Carpet {
             AlphaTier::Full
         } else if self.core(key, i) && !self.floor(i.params) {
@@ -393,6 +396,7 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
     let mut any_carpet = false;
     let mut all_carpet_family = true;
     let mut all_crystal = true;
+    let mut all_glass_pane = true;
     let mut optical = true;
     let mut previous = None;
     for tri in mesh.indices.as_chunks::<3>().0 {
@@ -417,6 +421,7 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
                 any_carpet |= s == 107 || s == 108;
                 all_carpet_family &= s == 102 || s == 107 || s == 108;
                 all_crystal &= s == 122;
+                all_glass_pane &= s == 105 && a[0] < 0.30 && a[1] > 0.15;
             }
         }
     }
@@ -437,6 +442,8 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
             }
         } else if all_crystal {
             MeshFinish::Crystal
+        } else if all_glass_pane {
+            MeshFinish::GlassPane
         } else {
             MeshFinish::Furnishing
         }
@@ -487,7 +494,7 @@ fn depth_coverage_requires_known_solid_finishes() {
 fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides() {
     let neutral = [0.; 4];
     for style in [
-        0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 12., 13., 19., 40., 48., 50., 59.,
+        0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 12., 13., 19., 40., 48., 50., 56.,
     ] {
         assert!(core_finish(style), "expected core finish {style}");
         assert!(core_instance([0.4, 0., 0., style], neutral));
@@ -503,6 +510,9 @@ fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides()
         34.,
         35.,
         49.,
+        57.,
+        58.,
+        59.,
         60.,
         62.,
         72.,
@@ -511,6 +521,7 @@ fn core_shader_classifier_handles_mixed_special_materials_and_motion_overrides()
         100.,
         123.,
         140.,
+        145.,
         300.,
     ] {
         assert!(!core_finish(style), "unexpected core finish {style}");

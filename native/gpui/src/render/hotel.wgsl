@@ -1553,7 +1553,7 @@ fn roomRadiance(v:Varying,covered:bool,clip:bool,has_floor:bool,carpet:bool)->ve
             }
         }
     }
-    if style>=57u && style<=59u {
+    if !CORE_ONLY && style>=57u && style<=59u {
         return station_sign(v,style,n);
     }
     if style>=40u && style<60u {
@@ -1727,7 +1727,7 @@ fn roomFinish(v:Varying,normal:vec3f,pigment:vec3f,style:u32,outside:bool,dp:vec
             if !CORE_ONLY && is_car_glass(style,v.params) {
                 return car_glass_pixel(v,n,base,chart_u,chart_v);
             }
-            if id==45u {
+            if !CORE_ONLY && id==45u {
                 let art=painting_surface(v,n,pixel);
                 base=art.pigment; n=art.n; surface.params.x=art.rough; sheen+=art.sheen;
             }
@@ -2360,42 +2360,43 @@ fn coach_wear(v:Varying,id:u32,pigment:vec3f,face:vec3f,dp:vec3f,dq:vec3f,dlx:ve
 }
 
 // Crisp 5x7 uppercase & digit bitmap font for vintage railway enamel signs and
-// departure timetables.
+// departure timetables (bit-packed into pure register ALU; zero local array spills).
 fn sign_glyph(ch:u32,gx:i32,gy:i32)->f32 {
     if gx<0 || gx>=5 || gy<0 || gy>=7 {return 0.;}
-    var r=0u;
+    var g=vec2u(0u,0u);
     switch ch {
-        case 65u: {var a=array<u32,7>(14u,17u,17u,31u,17u,17u,17u); r=a[gy];}
-        case 66u: {var a=array<u32,7>(30u,17u,17u,30u,17u,17u,30u); r=a[gy];}
-        case 67u: {var a=array<u32,7>(14u,17u,16u,16u,16u,17u,14u); r=a[gy];}
-        case 68u: {var a=array<u32,7>(30u,17u,17u,17u,17u,17u,30u); r=a[gy];}
-        case 69u: {var a=array<u32,7>(31u,16u,16u,30u,16u,16u,31u); r=a[gy];}
-        case 70u: {var a=array<u32,7>(31u,16u,16u,30u,16u,16u,16u); r=a[gy];}
-        case 71u: {var a=array<u32,7>(14u,17u,16u,23u,17u,17u,14u); r=a[gy];}
-        case 72u: {var a=array<u32,7>(17u,17u,17u,31u,17u,17u,17u); r=a[gy];}
-        case 73u: {var a=array<u32,7>(14u,4u,4u,4u,4u,4u,14u); r=a[gy];}
-        case 75u: {var a=array<u32,7>(17u,18u,20u,24u,20u,18u,17u); r=a[gy];}
-        case 76u: {var a=array<u32,7>(16u,16u,16u,16u,16u,16u,31u); r=a[gy];}
-        case 77u: {var a=array<u32,7>(17u,27u,21u,21u,17u,17u,17u); r=a[gy];}
-        case 78u: {var a=array<u32,7>(17u,25u,21u,19u,17u,17u,17u); r=a[gy];}
-        case 79u: {var a=array<u32,7>(14u,17u,17u,17u,17u,17u,14u); r=a[gy];}
-        case 80u: {var a=array<u32,7>(30u,17u,17u,30u,16u,16u,16u); r=a[gy];}
-        case 82u: {var a=array<u32,7>(30u,17u,17u,30u,20u,18u,17u); r=a[gy];}
-        case 83u: {var a=array<u32,7>(15u,16u,16u,14u,1u,1u,30u); r=a[gy];}
-        case 84u: {var a=array<u32,7>(31u,4u,4u,4u,4u,4u,4u); r=a[gy];}
-        case 85u: {var a=array<u32,7>(17u,17u,17u,17u,17u,17u,14u); r=a[gy];}
-        case 86u: {var a=array<u32,7>(17u,17u,17u,17u,17u,10u,4u); r=a[gy];}
-        case 87u: {var a=array<u32,7>(17u,17u,17u,21u,21u,27u,17u); r=a[gy];}
-        case 88u: {var a=array<u32,7>(17u,17u,10u,4u,10u,17u,17u); r=a[gy];}
-        case 48u: {var a=array<u32,7>(14u,17u,19u,21u,25u,17u,14u); r=a[gy];}
-        case 49u: {var a=array<u32,7>(4u,12u,4u,4u,4u,4u,14u); r=a[gy];}
-        case 50u: {var a=array<u32,7>(14u,17u,1u,6u,8u,16u,31u); r=a[gy];}
-        case 51u: {var a=array<u32,7>(30u,1u,1u,14u,1u,1u,30u); r=a[gy];}
-        case 52u: {var a=array<u32,7>(2u,6u,10u,18u,31u,2u,2u); r=a[gy];}
-        case 53u: {var a=array<u32,7>(31u,16u,30u,1u,1u,17u,14u); r=a[gy];}
-        case 58u: {var a=array<u32,7>(0u,4u,4u,0u,4u,4u,0u); r=a[gy];}
-        default: {return 0.;}
+        case 65u: { g=vec2u(0xfc62eu,0x4631u); }
+        case 66u: { g=vec2u(0xf463eu,0x7a31u); }
+        case 67u: { g=vec2u(0x8422eu,0x3a30u); }
+        case 68u: { g=vec2u(0x8c63eu,0x7a31u); }
+        case 69u: { g=vec2u(0xf421fu,0x7e10u); }
+        case 70u: { g=vec2u(0xf421fu,0x4210u); }
+        case 71u: { g=vec2u(0xbc22eu,0x3a31u); }
+        case 72u: { g=vec2u(0xfc631u,0x4631u); }
+        case 73u: { g=vec2u(0x2108eu,0x3884u); }
+        case 75u: { g=vec2u(0xc5251u,0x4654u); }
+        case 76u: { g=vec2u(0x84210u,0x7e10u); }
+        case 77u: { g=vec2u(0xad771u,0x4631u); }
+        case 78u: { g=vec2u(0x9d731u,0x4631u); }
+        case 79u: { g=vec2u(0x8c62eu,0x3a31u); }
+        case 80u: { g=vec2u(0xf463eu,0x4210u); }
+        case 82u: { g=vec2u(0xf463eu,0x4654u); }
+        case 83u: { g=vec2u(0x7420fu,0x7821u); }
+        case 84u: { g=vec2u(0x2109fu,0x1084u); }
+        case 85u: { g=vec2u(0x8c631u,0x3a31u); }
+        case 86u: { g=vec2u(0x8c631u,0x1151u); }
+        case 87u: { g=vec2u(0xac631u,0x4775u); }
+        case 88u: { g=vec2u(0x22a31u,0x462au); }
+        case 48u: { g=vec2u(0xace2eu,0x3a39u); }
+        case 49u: { g=vec2u(0x21184u,0x3884u); }
+        case 50u: { g=vec2u(0x3062eu,0x7e08u); }
+        case 51u: { g=vec2u(0x7043eu,0x7821u); }
+        case 52u: { g=vec2u(0x928c2u,0x85fu); }
+        case 53u: { g=vec2u(0xfa1fu,0x3a21u); }
+        case 58u: { g=vec2u(0x1080u,0x84u); }
+        default: { return 0.; }
     }
+    let r=select((g.y>>u32((gy-4)*5))&31u,(g.x>>u32(gy*5))&31u,gy<4);
     return f32((r>>u32(4-gx))&1u);
 }
 
@@ -2407,49 +2408,53 @@ fn sign_text_row(uv:vec2f,row:u32,style:u32,variant:u32)->f32 {
     let gx=i32(floor(sub));
     let gy=i32(floor(cell.y));
     if idx<0 || idx>=cols || gx>=5 {return 0.;}
-    var ch=32u;
+    var pack=vec4u(0x20202020u);
     if style==57u {
         if variant==0u {
             // " PLATFORM 4  "
-            var s=array<u32,13>(32u,80u,76u,65u,84u,70u,79u,82u,77u,32u,52u,32u,32u);
-            ch=s[idx];
+            pack=vec4u(0x414c5020u,0x524f4654u,0x2034204du,0x20202020u);
         } else if variant==1u {
             // " BAGGAGE DESK"
-            var s=array<u32,13>(32u,66u,65u,71u,71u,65u,71u,69u,32u,68u,69u,83u,75u);
-            ch=s[idx];
+            pack=vec4u(0x47414220u,0x45474147u,0x53454420u,0x2020204bu);
         } else {
             // " WAITING ROOM"
-            var s=array<u32,13>(32u,87u,65u,73u,84u,73u,78u,71u,32u,82u,79u,79u,77u);
-            ch=s[idx];
+            pack=vec4u(0x49415720u,0x474e4954u,0x4f4f5220u,0x2020204du);
         }
     } else if style==59u {
         if variant==0u {
             // "NIGHT EXPRESS"
-            var s=array<u32,13>(78u,73u,71u,72u,84u,32u,69u,88u,80u,82u,69u,83u,83u);
-            ch=s[idx];
+            pack=vec4u(0x4847494eu,0x58452054u,0x53455250u,0x20202053u);
         } else {
             // " ALPINE LINE "
-            var s=array<u32,13>(32u,65u,76u,80u,73u,78u,69u,32u,76u,73u,78u,69u,32u);
-            ch=s[idx];
+            pack=vec4u(0x504c4120u,0x20454e49u,0x454e494cu,0x20202020u);
         }
     } else {
         if row==0u {
-            var s=array<u32,16>(32u,32u,32u,68u,69u,80u,65u,82u,84u,85u,82u,69u,83u,32u,32u,32u);
-            ch=s[idx];
+            // "   DEPARTURES   "
+            pack=vec4u(0x44202020u,0x52415045u,0x45525554u,0x20202053u);
         } else if row==1u {
-            var s=array<u32,16>(50u,51u,58u,52u,53u,32u,65u,76u,80u,73u,78u,69u,32u,32u,80u,52u);
-            ch=s[idx];
+            // "23:45 ALPINE  P4"
+            pack=vec4u(0x343a3332u,0x4c412035u,0x454e4950u,0x34502020u);
         } else if row==2u {
-            var s=array<u32,16>(48u,48u,58u,49u,53u,32u,86u,65u,76u,76u,79u,78u,32u,32u,80u,50u);
-            ch=s[idx];
+            // "00:15 VALLON  P2"
+            pack=vec4u(0x313a3030u,0x41562035u,0x4e4f4c4cu,0x32502020u);
         } else if row==3u {
-            var s=array<u32,16>(48u,48u,58u,52u,48u,32u,71u,76u,65u,67u,73u,69u,82u,32u,80u,49u);
-            ch=s[idx];
+            // "00:40 GLACIER P1"
+            pack=vec4u(0x343a3030u,0x4c472030u,0x45494341u,0x31502052u);
         } else {
-            var s=array<u32,16>(78u,73u,71u,72u,84u,32u,69u,88u,80u,32u,32u,32u,72u,69u,76u,68u);
-            ch=s[idx];
+            // "NIGHT EXP   HELD"
+            pack=vec4u(0x4847494eu,0x58452054u,0x20202050u,0x444c4548u);
         }
     }
+    let u=u32(idx);
+    var word=pack.w;
+    switch u>>2u {
+        case 0u: { word=pack.x; }
+        case 1u: { word=pack.y; }
+        case 2u: { word=pack.z; }
+        default: { word=pack.w; }
+    }
+    let ch=(word>>((u&3u)*8u))&255u;
     return sign_glyph(ch,gx,gy);
 }
 
