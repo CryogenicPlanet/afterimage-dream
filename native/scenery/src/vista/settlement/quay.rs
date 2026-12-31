@@ -1,5 +1,6 @@
 //! The revetment is a thin facing on the existing walkable triangles.
 //! Keep the lamp falloff on the stone and a clear path down to the water.
+use super::house::cover;
 use super::*;
 
 pub(super) fn facing(
@@ -290,6 +291,64 @@ fn drain(out: &mut Vec<Instance>, g: &Grid, p: Vec2, along: Vec2, side: f32) {
     for i in -2..=2 {
         add(Piece::Iron, i as f32 * 0.071, 0.026, 0.027, 0.27, 0x59463a);
     }
+}
+
+/// A string of bulbs that sags from one lamp to the next, over people's heads.
+pub(super) fn festoon(out: &mut Vec<Instance>, from: Vec3, to: Vec3, r: f32) {
+    let sag = |t: f32| from.lerp(to, t) - Vec3::Y * (0.3 + 0.14 * r) * 4. * t * (1. - t);
+    let run = to - from;
+    for i in 0..5 {
+        let [a, b] = [sag(i as f32 * 0.2), sag((i + 1) as f32 * 0.2)];
+        let mut transform = Mat4::from_translation((a + b) * 0.5);
+        transform.x_axis = (b - a).extend(0.);
+        transform.y_axis *= 0.014;
+        transform.z_axis *= 0.014;
+        out.push(Instance {
+            piece: Piece::Iron,
+            transform,
+            color: 0x1c1b20,
+            course: [0.; 2],
+            seed: r,
+            motion: [0.; 4],
+        });
+    }
+    let bulbs = (run.length() / 0.62) as u32;
+    for i in 1..bulbs {
+        let p = sag(i as f32 / bulbs as f32) - Vec3::Y * 0.055;
+        let glass = [0xffc983, 0xff9a55, 0xffe2b0, 0xff6a4a][(i % 4) as usize];
+        place(
+            out,
+            Piece::Light,
+            p,
+            vec3(0.062, 0.085, 0.062),
+            0.,
+            glass,
+            r,
+        );
+    }
+}
+
+/// An advertising column: a drum of bills under a lit crown and a zinc dome.
+pub(super) fn column(g: &Grid, out: &mut Vec<Instance>, p: Vec2, lights: u32, r: f32) {
+    let base = vec3(p.x, g.sample(p) - 0.03, p.y);
+    let green = 0x23392f;
+    let mut add = |piece, cover, y, w, h, color| {
+        place(out, piece, base + Vec3::Y * y, vec3(w, h, w), 0., color, r);
+        out.last_mut().unwrap().course[0] = cover;
+    };
+    for (y, w, h) in [
+        (0.12, 1.24, 0.24),
+        (0.34, 1.12, 0.22),
+        (2.86, 1.14, 0.09),
+        (3.1, 1.3, 0.1),
+        (3.7, 0.16, 0.16),
+    ] {
+        add(Piece::Post, 0., y, w, h, green);
+    }
+    add(Piece::Post, cover::BILLS, 1.63, 1.02, 2.38, 0x8a8272);
+    add(Piece::Lantern, 0., 2.98, 0.74, 0.15, lights);
+    add(Piece::Spire, cover::SLATE_SPIRE, 3.42, 0.62, 0.56, 0x6c7480);
+    add(Piece::Spire, 0., 3.92, 0.05, 0.36, green);
 }
 
 // Slatted oak inside the existing seat and back. Seat the two feet

@@ -137,13 +137,11 @@ const LONGEST=36.;
 @group(0) @binding(1) var rough:texture_2d_array<f32>;
 @group(0) @binding(2) var smoothed:texture_storage_2d_array<rgba16float,write>;
 
-fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
-    // View-space position up to a common rotation is enough for a plane test.
-    let ndc=(vec2f(px)+.25)/vec2f(extent)*vec2f(2.,-2.)+vec2f(-1.,1.);
+// World ray per unit view-Z: since inv = vp^-1, far = inv*(ndc,1,1) has
+// ahead = 1/far.w, so ray/ahead = far.xyz - eye*far.w is affine in pixel coords.
+fn ray_unit(ndc:vec2f)->vec3f {
     let far=f.inv*vec4f(ndc,1.,1.);
-    let ray=far.xyz/far.w-f.eye_time.xyz;
-    let ahead=(f.vp*vec4f(f.eye_time.xyz+ray,1.)).w;
-    return ray*(z/max(1e-4,ahead));
+    return far.xyz-f.eye_time.xyz*far.w;
 }
 @compute @workgroup_size(8,8) fn smooth_light(@builtin(global_invocation_id) id:vec3u) {
     let extent=vec2i(textureDimensions(rough));
@@ -160,7 +158,13 @@ fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
         textureStore(smoothed,px,3,spread);
         return;
     }
-    let p=place(px,tint.z,extent);
+    let ext_f=vec2f(extent);
+    let ndc=(vec2f(px)+.25)/ext_f*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let dir_c=ray_unit(ndc);
+    let p=dir_c*tint.z;
+    let step_ndc=vec2f(2.,-2.)*(f32(REACH)/ext_f);
+    let d_dir_x=(f.inv[0].xyz-f.eye_time.xyz*f.inv[0].w)*step_ndc.x;
+    let d_dir_y=(f.inv[1].xyz-f.eye_time.xyz*f.inv[1].w)*step_ndc.y;
     // Smooth the local variance estimate so edge-stopping weights do not boil.
     let last=extent-1;
     let v_smooth=.40*spread.z+.15*(
@@ -173,6 +177,8 @@ fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
     let young=1.-smoothstep(1.,5.,face.w);
     let doubt=1.+10./(face.w*face.w);
     let slack=2.4*sqrt(max(0.,v_smooth)*doubt)+(.02+.06*young)*shape.w+.001;
+    let inv_gap=1./(.006*tint.z+.002);
+    let inv_slack=1./slack;
     let c_w=mix(.14,.055,young);
     var sum=shape*c_w;
     var hue=vec3f(tint.xy,tint.w)*c_w;
@@ -185,12 +191,18 @@ fn place(px:vec2i,z:f32,extent:vec2i)->vec3f {
         if any(s<vec2i(0)) || any(s>=extent) {continue;}
         let there=textureLoad(rough,s,2,0);
         if there.w<=0. {continue;}
+        let ndn=dot(there.xyz,face.xyz);
+        if ndn<=.55 {continue;}
         let colour=textureLoad(rough,s,1,0);
         let light=textureLoad(rough,s,0,0);
-        let gap=abs(dot(place(s,colour.z,extent)-p,face.xyz));
-        let level=pow(saturate(dot(there.xyz,face.xyz)),24.);
+        let ps=(dir_c+f32(o.x)*d_dir_x+f32(o.y)*d_dir_y)*colour.z;
+        let gap=abs(dot(ps-p,face.xyz));
+        let n2=ndn*ndn;
+        let n4=n2*n2;
+        let n8=n4*n4;
+        let level=n8*n8*n8;
         let kernel=select(.0751,.1238,o.x==0 || o.y==0);
-        let w=kernel*level*exp(-gap/(.006*tint.z+.002)-abs(light.w-shape.w)/slack);
+        let w=kernel*level*exp(-gap*inv_gap-abs(light.w-shape.w)*inv_slack);
         sum+=light*w;
         hue+=vec3f(colour.xy,colour.w)*w;
         noise+=textureLoad(rough,s,3,0).z*w*w;

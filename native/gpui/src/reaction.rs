@@ -444,6 +444,7 @@ impl Game {
             || self.set.working(i)
             || self.director.owns(i)
             || p.hunter.is_some()
+            || self.unrest.intercepted(i)
             || p.follow.is_some()
             || p.errand.is_some()
             || self.time() < p.directed
@@ -645,8 +646,14 @@ impl Game {
             }
             let pursuing = p.hunter.is_some();
             let swinging = p.swing.abs() > 0.001;
-            let ready =
-                pursuing && (swinging || (p.route.is_empty() && p.attention > 0.1 && p.alarm));
+            let guard_step = pursuing
+                && p.pos.distance_squared(self.camera.p) < 1.01_f32.powi(2)
+                && p.route
+                    .first()
+                    .is_some_and(|dest| dest.distance_squared(self.camera.p) < 0.90_f32.powi(2))
+                && self.sight_of_player(i);
+            let ready = pursuing
+                && (swinging || ((p.route.is_empty() || guard_step) && p.attention > 0.1 && p.alarm));
             if p.reaction.is_none() && !ready {
                 continue;
             }
