@@ -141,6 +141,44 @@ impl Hotel {
         out
     }
 
+    /// Pull the deterministic initial dinner chairs back slightly from their
+    /// round tables inside `Hotel::new_with` so `Hotel::stage`, `restage`,
+    /// undo/redo, and the craft cache all agree bit-for-bit on chair solids.
+    pub(crate) fn apply_party_chair_pulls(&mut self) {
+        let seed = self.seed;
+        let chairs: Vec<(String, Vec2)> = self
+            .chairs
+            .all
+            .iter()
+            .filter_map(|&c| {
+                let SurfaceOwner::Fixture(fi) = c.owner else {
+                    return None;
+                };
+                let f = self.fixtures.all.get(fi)?;
+                Some((f.id.clone(), c.base.w_axis.truncate().xz()))
+            })
+            .collect();
+        for (id, base_pos) in chairs {
+            let Some((table, &tpos)) = TABLES
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    a.distance_squared(base_pos)
+                        .total_cmp(&b.distance_squared(base_pos))
+                })
+                .filter(|(_, p)| p.distance(base_pos) < 2.2)
+            else {
+                continue;
+            };
+            let rel = base_pos - tpos;
+            let angle = rel.x.atan2(rel.y).rem_euclid(TAU);
+            let seat_i = ((angle / (TAU / 8.)).round() as usize) % 8;
+            if let Some((pull, yaw_delta)) = crate::party::initial_chair_pull(seed, table, seat_i) {
+                let _ = self.set_chair_offset(&id, vec2(0., -pull), yaw_delta);
+            }
+        }
+    }
+
     /// Pull an unaltered banquet chair out from its table by a local offset
     /// and subtle angle, updating draw, shadow, surface, mirror and solids.
     pub(crate) fn set_chair_offset(

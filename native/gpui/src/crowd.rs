@@ -280,7 +280,7 @@ impl Game {
         accept: impl Fn(Vec2) -> bool,
         prefer: impl Fn(Vec2) -> f32,
     ) -> Option<Vec2> {
-        let start = self.people[id].pos;
+        let start = self.party.route_origin(id).unwrap_or(self.people[id].pos);
         let mut best = None;
         let mut score = -1.;
         for k in 0..42 {
@@ -930,7 +930,7 @@ impl Game {
         if distance < a.intent.best - 0.038 {
             a.intent.best = distance;
             a.intent.stalled = 0.;
-        } else if round > 0.5 {
+        } else if round > 0.5 || bias != 0 || winning == f32::NEG_INFINITY {
             a.intent.stalled += DT;
         }
         if a.intent.stalled < 0.56 || clock < a.intent.retry {
@@ -1064,7 +1064,7 @@ impl Game {
                     || self.unrest.looks(j, now)
                     || !b.route.is_empty()
                     || b.seated > 0.
-                    || self.party.is_waiter(j)
+                    || (self.party.is_waiter(j) && !self.director.owns(i))
                     || self.at_chat(j)
                     || self.director.owns(j)
                     || self.director.waiting_in_dark(j, now)

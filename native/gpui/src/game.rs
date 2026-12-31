@@ -1116,7 +1116,8 @@ impl Game {
         if !self.alive(i) || self.people[i].frozen() {
             return false;
         }
-        let Some(path) = self.nav.route(self.people[i].pos, target) else {
+        let origin = self.party.route_origin(i).unwrap_or(self.people[i].pos);
+        let Some(path) = self.nav.route(origin, target) else {
             return false;
         };
         let until = self.time() + wait;

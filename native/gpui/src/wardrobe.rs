@@ -326,7 +326,7 @@ struct Rig<'a> {
 }
 
 fn carries_flute(id: usize) -> bool {
-    id >= 8 && matches!(id % 7, 1 | 3 | 6)
+    id >= 8 && matches!(id % 8, 3 | 5 | 6)
 }
 
 pub(crate) fn seat_carries_flute(id: usize, m: &Motion) -> bool {
