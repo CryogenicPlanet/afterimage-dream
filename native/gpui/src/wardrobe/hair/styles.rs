@@ -45,7 +45,6 @@ pub(super) struct Style {
     pub seed: f32,
     pub locks: usize,
     pub strays: usize,
-    pub tendrils: usize,
     pub recede: f32,
     pub sideburn: f32,
     /// How dark the roots leave the skin.
@@ -168,7 +167,6 @@ pub(super) fn style(id: usize) -> Style {
         seed: id as f32 * 1.7,
         locks: 2200,
         strays: 230,
-        tendrils: 0,
         recede: 0.,
         sideburn: -14.,
         stain: 0.85,
@@ -203,7 +201,7 @@ pub(super) fn style(id: usize) -> Style {
         ..base
     };
     match id {
-        // Mira. Swept back into rolled curls high on the crown, tendrils loose.
+        // Mira. Swept back into rolled curls high on the crown.
         0 => Style {
             gather: Some(vec3(0., 0.66, -0.75).normalize()),
             length: [0.24, 0.24, 0.24],
@@ -218,7 +216,6 @@ pub(super) fn style(id: usize) -> Style {
                 rolls: 11,
             }),
             recede: -7.,
-            tendrils: 6,
             locks: 620,
             ..woman
         },
@@ -365,7 +362,6 @@ pub(super) fn style(id: usize) -> Style {
                 locks: 90,
                 length: 0.27,
             }),
-            tendrils: 2,
             locks: 600,
             ..woman
         },
@@ -466,7 +462,6 @@ pub(super) fn style(id: usize) -> Style {
                 radius: 0.044,
                 rolls: 8,
             }),
-            tendrils: 2,
             locks: 620,
             ..woman
         },

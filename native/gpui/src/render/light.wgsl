@@ -627,13 +627,13 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 // room, which is what draws the folds.
                 if ray.share>0. {rgb+=received(ray.light,reflect_dir)*(.02+.05*max(base.r,base.b)+.25*rim)*occlusion;}
             } else if has_hair {
-                let deep=mix(.22,1.,strand.open*strand.open);
+                let deep=mix(.32,1.,strand.open*sqrt(strand.open));
                 let hb=vec3f(0.,.35,0.)-view;
                 let back_dir=hb*inverseSqrt(max(1e-8,dot(hb,hb)));
                 var hair_direct=hair_light(view,key,n,base)*pin*visibility*2.6
                     +hair_light(view,to_lamp,n,base)*lamp.rgb*(1.9*lamp_power*lamp_strength);
                 if guess>0. {hair_direct+=hair_light(view,fill,n,base)*cool*(.8*guess);}
-                rgb=(base*.55+mix(.050,.022,strand.gloss))*(stage*day+found)*deep+day*occlusion*hair_direct
+                rgb=(base*.85+mix(.050,.012,strand.gloss))*(stage*day+found)*deep+day*occlusion*hair_direct
                     +behind*hair_light(view,back_dir,-n,base)*(1.-facing)*(1.-facing)*5.;
                 if f.handheld.w>.001 {rgb+=hair_light(view,handDir,n,base)*handLight*3.;}
             } else if style==25u || style==29u {
