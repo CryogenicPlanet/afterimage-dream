@@ -799,8 +799,70 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
     return result;
 }
 
-// Curtain wall of a modern block: one pane per bay, with lit floors, ribbon
-// lamps and blinds at different heights.
+// An open floor of desks: panels in the ceiling, a column here and there and
+// screens that nobody switched off. q and s are those of room_light().
+fn office_light(q:vec2f,s:vec2f,base_y:f32,head_y:f32,id:vec2f,pixel:f32)->vec3f {
+    let a=grain(id+5.);
+    let b=grain(id+23.);
+    let aa=clamp(pixel*.62,.001,.2);
+    let fine=1.-smoothstep(.03,.11,pixel);
+    let depth=5.+3.5*b;
+    let above=s.y>0.;
+    let run=(select(base_y,head_y,above)-q.y)/select(s.y,select(-.0001,.0001,above),abs(s.y)<.0001);
+    let t=min(run,depth);
+    let hit=q+s*t;
+    // The far end of the floor is lit by fewer panels.
+    let glow=.45+.55/(1.+.05*t*t);
+    var colour=vec3f(0.);
+    if t<depth && above {
+        let g=(fract(vec2f(hit.x/1.5,t/1.9))-.5)*vec2f(1.5,1.9);
+        colour=vec3f(.30)+2.5*mix(.126,proud(boxed(g,vec2f(.15,.60)),aa*(1.+.3*t)),fine);
+    } else if t<depth {
+        colour=vec3f(.060,.056,.060)*(.8+.4*step(.5,fract(hit.x*.5)))*fine+vec3f(.056)*(1.-fine);
+    } else {
+        let h=hit.y-base_y;
+        colour=mix(vec3f(.26,.235,.21),vec3f(.17,.21,.225),step(.5,a))*(.55+.20*h);
+        let x=(fract(hit.x/3.1+b)-.5)*3.1;
+        let kind=grain(vec2f(floor(hit.x/3.1+b),id.y));
+        let board=boxed(vec2f(x,h-1.55),vec2f(.85,.48));
+        let door=boxed(vec2f(x,h-1.05),vec2f(.46,1.05));
+        colour=mix(colour,vec3f(.42),proud(board,aa)*step(.62,kind)*fine);
+        colour=mix(colour,vec3f(.085,.055,.035),proud(door,aa)*step(kind,.34)*fine);
+    }
+    colour*=glow;
+    if fine<=0. {return colour;}
+    let post=q.x+s.x*2.3;
+    colour=mix(colour,vec3f(.20,.195,.19),facade_line((fract(post/6.2+a)-.5)*6.2,.17,aa)*step(2.3,t)*fine);
+    for(var k=0;k<2;k++) {
+        let z=3.6-2.5*f32(k);
+        if t<z {continue;}
+        let o=q+s*z;
+        let y=o.y-base_y;
+        let u=o.x/1.75+f32(k)*.37+a;
+        let r=grain(vec2f(floor(u)+f32(k)*31.,id.x+id.y));
+        let x=(fract(u)-.5)*1.75;
+        let desk=min(boxed(vec2f(x,y-.73),vec2f(.74,.022)),boxed(vec2f(abs(x)-.66,y-.36),vec2f(.02,.36)));
+        let chair=length(max(abs(vec2f(x+.1,y-.74))-vec2f(.13,.24),vec2f(0.)))-.07;
+        colour=mix(colour,vec3f(.045,.042,.045),proud(min(desk,chair),aa)*fine);
+        let screen=proud(boxed(vec2f(x-.32,y-1.0),vec2f(.27,.165)),aa)*fine;
+        colour=mix(colour,select(vec3f(.018),vec3f(.24,.36,.55)*(.7+.6*fibres(vec2f(x,y)*19.+r*7.)),r>.55),screen);
+        if r<.10 {
+            let leaf=length(vec2f(x*1.2,y-1.15))-.30-.16*(fibres(o*13.)-.5);
+            colour=mix(colour,vec3f(.035,.075,.028),proud(leaf,aa)*fine);
+        } else if r>.93 {
+            let sway=.03*sin(f.eye_time.w*(.3+r)+r*40.);
+            let trunk=max(abs(vec2f(x+.45+.5*sway,y-1.02))-vec2f(.13-.10*abs(y-1.02),.30),vec2f(0.));
+            let legs=boxed(vec2f(abs(x+.45)-.09,y-.40),vec2f(.07,.40));
+            let body=min(min(length(vec2f((x+.45+sway)*1.15,y-1.60))-.10,length(trunk)-.09),legs);
+            colour=mix(colour,vec3f(.028,.026,.030),proud(body,aa)*fine);
+        }
+    }
+    return colour;
+}
+
+// Curtain wall of a modern block. A room is three panes wide. Some blocks are
+// offices that light whole floors at once, others are flats, and there are
+// shops along the pavement.
 fn glazed_tower(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town {
     let dims=v.params.xy;
     let pitch=vec2f(abs(v.tint.a)/dims.x,v.satin);
@@ -809,8 +871,8 @@ fn glazed_tower(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)-
     let p=(fract(bay)-.5)*pitch;
     let side=abs(v.local.x)>abs(v.local.z);
     let id=bay_id(v,cell,side);
-    let unit=grain(id);
-    let suite=vec2f(floor(id.x*.34),id.y);
+    let bays=floor(cell.x/3.);
+    let suite=bay_id(v,vec2f(bays,cell.y),side);
     let up=bendDirection(vec3f(0.,1.,0.),v.intrinsic);
     let lateral=cross(up,n);
     let tangent=lateral*inverseSqrt(max(.00001,dot(lateral,lateral)));
@@ -819,19 +881,32 @@ fn glazed_tower(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)-
     let s=vec2f(dot(view,tangent),dot(view,cross(n,tangent)))/max(.09,cosine);
     let aa=clamp(pixel*.62,.0011,.28);
     let fine=1.-smoothstep(.04,.12,pixel);
+    let q=vec2f((bay.x-3.*bays-1.5)*pitch.x,p.y);
+    let low=-.5*pitch.y+.1;
+    let head=.5*pitch.y-.35;
     let lobby=dims.y<1.5;
-    let office=grain(suite);
-    let lit_floor=lobby || (office>.52 && unit>.12);
-    var room=room_light(p+vec2f((fract(id.x*.34)-.5)*3.*pitch.x,0.),s,1.6*pitch.x,-.5*pitch.y+.1,.5*pitch.y-.35,suite,0u,pixel);
-    let cold=mix(vec3f(1.,.66,.40),vec3f(.62,.82,1.),step(.45,grain(suite+4.)));
-    let level=select(.010,.30+.55*unit,lit_floor)*select(1.-.93*f.air.x,1.-smoothstep(.25,.82,f.air.x),f.air.x>0.);
-    let far=(.5*pitch.y-.35-p.y)/select(s.y,.0001,abs(s.y)<.0001);
-    let ceiling=p+s*far;
-    let strip=select(0.,facade_line((fract(ceiling.x*.62)-.5)*1.6,.07,aa)*step(far,5.),s.y>0.)*fine;
-    var pane=cold*level*(.45+.55*saturate(.5+p.y/pitch.y))+room.mean*.4+cold*strip*level*2.4;
+    var pane=vec3f(0.);
+    var hue=vec3f(1.,.80,.58);
+    var lit=false;
+    if lobby || fract(v.params.z*29.3)>.55 {
+        let trade=select(0u,1u+u32(4.999*grain(suite+2.)),lobby);
+        let room=room_light(q,s,1.5*pitch.x,low,head,suite,trade,pixel);
+        pane=room.colour;
+        hue=room.mean;
+        lit=!lobby;
+    } else {
+        let busy=grain(vec2f(floor(v.params.z*997.),cell.y))>.60;
+        lit=grain(suite+11.)>select(.91,.20,busy);
+        hue=mix(mix(vec3f(1.,.74,.46),vec3f(1.,.88,.72),step(.3,fract(v.params.z*61.))),vec3f(.76,.90,1.),step(.68,fract(v.params.z*61.)));
+        hue*=(.55+.55*grain(suite+4.))*select(1.-.93*f.air.x,1.-smoothstep(.25,.82,f.air.x),f.air.x>0.);
+        if lit {pane=office_light(q,s,low,head,suite,pixel)*hue;}
+        else {pane=vec3f(.005,.006,.010);}
+        hue*=.24*f32(lit);
+    }
+    // Blinds, let down as far as each desk liked it.
     let drop=mix(-.5,.5,grain(id+9.))*pitch.y;
-    let shaded=smoothstep(drop-aa,drop+aa,p.y)*step(.55,grain(id+17.));
-    pane=mix(pane,cold*level*(.5+.12*sin(p.y*92.)*fine),shaded);
+    let shaded=smoothstep(drop-aa,drop+aa,p.y)*step(.70,grain(id+17.))*select(0.,.80,lit);
+    pane=mix(pane,hue*(.75+.35*sin(p.y*92.)*fine),shaded);
     let tilt=vec2f(grain(id+3.),grain(id+8.))-.5;
     let r=reflect(view,normalize(n+tangent*tilt.x*.02+up*tilt.y*.02));
     let fresnel=.10+.75*pow(saturate(1.-cosine),3.4);
