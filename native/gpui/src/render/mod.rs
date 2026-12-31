@@ -1055,7 +1055,7 @@ struct Targets {
     settled: gpu::Texture,
     stride: gpu::TextureView,
     settle: gpu::BindGroup,
-    reading: gpu::TextureView,
+    meter_out: gpu::BindGroup,
     read_at: f32,
     memory: gpu::TextureView,
     afterimage: gpu::BindGroup,
@@ -1308,8 +1308,21 @@ impl Targets {
                 ],
             )
         };
-        let reading =
-            target(d, 1, 1, pipeline::HDR, Tex::TEXTURE_BINDING).create_view(&Default::default());
+        let reading = target(
+            d,
+            1,
+            1,
+            pipeline::HDR,
+            Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING,
+        )
+        .create_view(&Default::default());
+        let meter_state = storage(d, "Meter state", Use::STORAGE, 16);
+        let meter_out = pipeline::group_from(
+            d,
+            &p.meter_out,
+            &[meter_state.as_entire_binding(), TV(&reading)],
+            2,
+        );
         let mw = w.clamp(1, 576);
         let mh = ((h * mw) / w.max(1)).clamp(1, 512);
         let memory =
@@ -1389,7 +1402,7 @@ impl Targets {
             settled,
             stride,
             settle,
-            reading,
+            meter_out,
             read_at: 0.,
             clamp_linear: sampler,
             fallback,
@@ -3270,17 +3283,14 @@ impl Renderer {
             }
         }
         {
-            let mut reading = attachment(&t.reading).unwrap();
-            reading.ops.load = gpu::LoadOp::Load;
-            let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+            let mut c = cmd.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("Light meter"),
-                timestamp_writes: times.render("meter"),
-                color_attachments: &[Some(reading)],
-                ..Default::default()
+                timestamp_writes: times.compute("meter"),
             });
-            r.set_pipeline(&self.pipelines.meter);
-            r.set_bind_group(0, &t.optical[0], &[]);
-            r.draw(0..3, 0..1);
+            c.set_pipeline(&self.pipelines.meter);
+            c.set_bind_group(0, &t.optical[0], &[]);
+            c.set_bind_group(1, &t.meter_out, &[]);
+            c.dispatch_workgroups(1, 1, 1);
         }
         for (idx, dest) in t.diffusion.iter().enumerate() {
             let air_attachments = [attachment(dest), attachment(&t.air_depth)];

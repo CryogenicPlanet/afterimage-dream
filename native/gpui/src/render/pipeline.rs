@@ -68,7 +68,8 @@ pub struct Pipelines {
     pub mip: BindGroupLayout,
     pub downsample: RenderPipeline,
     pub starburst: RenderPipeline,
-    pub meter: RenderPipeline,
+    pub meter_out: BindGroupLayout,
+    pub meter: ComputePipeline,
     pub linked_air: RenderPipeline,
     pub air: BindGroupLayout,
     pub shade: BindGroupLayout,
@@ -220,16 +221,42 @@ impl Pipelines {
             &[sampled, sampled, sampler, sampled],
             3,
         );
-        // The starburst vertex stage reads both the reduced light and its HDR source.
+        // The starburst vertex stage reads both the reduced light and its HDR source;
+        // the compute light meter reads hdr (binding 0) and camera (binding 3).
         let light = (ShaderStages::VERTEX_FRAGMENT, sampled.1);
+        let meter_hdr = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, sampled.1);
+        let meter_cam = (ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE, uniform.1);
         let film_depth = (ShaderStages::VERTEX_FRAGMENT, depth.1);
         let film = layout(
             d,
             "Negative",
             &[
-                light, sampler, uniform, uniform, volume, film_depth, light, sampled, sampled,
-                sampled, sampled, sampled, sampled,
+                meter_hdr, sampler, uniform, meter_cam, volume, film_depth, light, sampled,
+                sampled, sampled, sampled, sampled, sampled,
             ],
+        );
+        let meter_out = layout_from(
+            d,
+            "Light meter output",
+            &[
+                (
+                    ShaderStages::COMPUTE,
+                    BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                (
+                    ShaderStages::COMPUTE,
+                    BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: HDR,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                ),
+            ],
+            2,
         );
         let mip = layout(d, "Mip downsample", &[sampled, sampler]);
         // The film's camera, field and depth keep their binding numbers, so
@@ -359,7 +386,6 @@ impl Pipelines {
                     | "ultra_rcas"
                     | "soft"
                     | "wide"
-                    | "meter"
                     | "diffuse_glow"
                     | "diffuse_halo"
                     | "downsample"
@@ -680,16 +706,19 @@ impl Pipelines {
         let diffuse_glow = new("screen", "diffuse_glow", &[Some(&film)], &[], None, false);
         let diffuse_halo = new("screen", "diffuse_halo", &[Some(&film)], &[], None, false);
         let downsample = new("screen", "downsample", &[Some(&mip)], &[], None, false);
-        let over = BlendComponent {
-            src_factor: BlendFactor::SrcAlpha,
-            dst_factor: BlendFactor::OneMinusSrcAlpha,
-            operation: BlendOperation::Add,
-        };
-        let meter = Some(BlendState {
-            color: over,
-            alpha: over,
+        let meter_layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("meter"),
+            bind_group_layouts: &[Some(&film), Some(&meter_out)],
+            immediate_size: 0,
         });
-        let meter = new("screen", "meter", &[Some(&film)], &[], meter, false);
+        let meter = d.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("meter"),
+            layout: Some(&meter_layout),
+            module: &grading,
+            entry_point: Some("meter"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let starburst = new("star", "starPixel", &[Some(&film)], &[], additive, false);
         let linked_air = new("screen", "linked_air", &[Some(&film)], &[], additive, false);
         let haze = [Some(&air), Some(&shade)];
@@ -778,6 +807,7 @@ impl Pipelines {
             mip,
             downsample,
             starburst,
+            meter_out,
             meter,
             linked_air,
             air,

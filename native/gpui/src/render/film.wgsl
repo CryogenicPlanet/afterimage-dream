@@ -62,19 +62,44 @@ fn noise(p:vec2f)->f32 {
     return vec4f(mean,mix(diffusePeak,mass/16.,lens));
 }
 // Centre-weighted log average, as an eye or a camera would read the room.
-// Blended over the last reading, so walking from a lamp to the dusk adapts.
-@fragment fn meter()->@location(0) vec4f {
+// Reduced in parallel across one 16x9 workgroup (4 samples/thread = 32x18 grid)
+// and blended over the last reading, so walking from a lamp to the dusk adapts.
+@group(1) @binding(2) var<storage, read_write> meter_state:vec4f;
+@group(1) @binding(3) var meter_out:texture_storage_2d<rgba16float, write>;
+var<workgroup> meter_acc:array<vec2f,144>;
+
+@compute @workgroup_size(16, 9, 1)
+fn meter(@builtin(local_invocation_id) lid:vec3u, @builtin(local_invocation_index) idx:u32) {
     let size=vec2f(textureDimensions(hdr));
+    let last=vec2i(textureDimensions(hdr))-1;
     let nudge=vec2f(scatter(u32(camera.jitter.w)*2u),scatter(u32(camera.jitter.w)*2u+1u));
+    let base=vec2u(lid.x*2u,lid.y*2u);
     var total=vec2f(0.);
-    for(var j=0u;j<576u;j++) {
-        let uv=(vec2f(f32(j%32u),f32(j/32u))+nudge)/vec2f(32.,18.);
-        let o=uv-.5;
-        let weight=exp2(-5.*dot(o,o));
-        let y=luma(textureLoad(hdr,vec2i(uv*size),0).rgb);
-        total+=vec2f(log2(clamp(y,.004,1.5)),1.)*weight;
+    for(var dy=0u;dy<2u;dy++) {
+        for(var dx=0u;dx<2u;dx++) {
+            let uv=(vec2f(f32(base.x+dx),f32(base.y+dy))+nudge)/vec2f(32.,18.);
+            let o=uv-.5;
+            let weight=exp2(-5.*dot(o,o));
+            let y=luma(textureLoad(hdr,clamp(vec2i(uv*size),vec2i(0),last),0).rgb);
+            total+=vec2f(log2(clamp(y,.004,1.5)),1.)*weight;
+        }
     }
-    return vec4f(total.x/total.y,0.,0.,camera.mood.y);
+    meter_acc[idx]=total;
+    workgroupBarrier();
+    if idx<16u {meter_acc[idx]+=meter_acc[idx+128u];}
+    workgroupBarrier();
+    for(var stride=64u;stride>0u;stride>>=1u) {
+        if idx<stride {meter_acc[idx]+=meter_acc[idx+stride];}
+        workgroupBarrier();
+    }
+    if idx==0u {
+        let cur=meter_acc[0].x/meter_acc[0].y;
+        let prev=meter_state.x;
+        let blend=camera.mood.y;
+        let next=select(mix(prev,cur,blend),cur,blend>=1.);
+        meter_state=vec4f(next,0.,0.,1.);
+        textureStore(meter_out,vec2i(0),vec4f(next,0.,0.,1.));
+    }
 }
 @fragment fn wide(v:Vertex)->@location(0) vec4f{
     let d=1./vec2f(textureDimensions(hdr));
