@@ -28,7 +28,7 @@ struct Shown { at:vec4f, axis:vec4f, shape:vec4f }
 
 const NONE:f32=1000.;
 // What a metre of it takes from red, green and blue.
-const CLEAR:vec3f=vec3f(2.7,.80,.62);
+const CLEAR:vec3f=vec3f(1.35,.40,.31);
 
 struct Screen { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
 @vertex fn whole(@builtin(vertex_index) i:u32)->Screen {
@@ -617,14 +617,14 @@ fn tamed(c:vec3f,most:f32)->vec3f {return c/(1.+max(0.,bright(c)-.5*most)/most);
     let focus=smoothstep(.12,1.3,z);
     var polish=lamplight(mirror)+(strips(r,turned)*mix(19.,5.,hers)+flames(p,r,turned)*1100.)*focus;
     // Her hem lies almost flat and would throw a whole window back at once.
-    polish/=1.+hers*mix(.10,1.4,low)*bright(polish);
+    polish/=1.+hers*mix(.10,6.,low)*bright(polish);
     through+=flames(q,out,turn)*30.*focus;
     through=mix(through,tamed(through,.7),hers);
 
     let clear=exp(-CLEAR*depth);
     let wine=exp(-vec3f(1.5,30.,24.)*bulk.g);
     // A trace of the room scattered back by a thick body of it.
-    let milk=surroundings(n,6.)*vec3f(.07,.24,.30)*(1.-exp(-7.*depth));
+    let milk=surroundings(n,6.)*vec3f(.04,.11,.14)*(1.-exp(-7.*depth));
     var lit=through*clear*wine+milk;
     // The currents inside her blur what lies behind and scatter some of the
     // light back. That, and not a mirror, is what shows the shape of a face.
@@ -635,10 +635,10 @@ fn tamed(c:vec3f,most:f32)->vec3f {return c/(1.+max(0.,bright(c)-.5*most)/most);
     let lamp=saturate(dot(form,key));
     // One bend is enough for a blur, and unlike two it never breaks into facets.
     let beyond_her=onto(q+within*1.5).xy;
-    let blurred=tamed(textureSampleLevel(scene,smoothly,clamp(beyond_her,vec2f(.02),vec2f(.98)),5.).rgb,.16);
+    let blurred=tamed(textureSampleLevel(scene,smoothly,clamp(beyond_her,vec2f(.02),vec2f(.98)),mix(3.,5.,near_head)).rgb,mix(.34,.16,near_head));
     let room=surroundings(form,6.);
-    let soft=blurred*clear*(.18+.62*facing*facing)+(room*vec3f(.62,.88,1.)+.05)*(.06+mix(.75,1.25,near_head)*lamp*lamp);
-    lit=mix(lit,soft,hers*mix(mix(.34,.72,low),.88,near_head));
+    let soft=blurred*clear*mix(.45+.55*facing*facing,.18+.62*facing*facing,near_head)+(room*vec3f(.80,.94,1.)+.05)*(.06+mix(.30,1.25,near_head)*lamp*lamp);
+    lit=mix(lit,soft,hers*mix(mix(.30,.50,low),.88,near_head));
     var light=mix(lit,polish,fresnel);
     // White only where the water is breaking up.
     let pixel=z*distance(ray(v.uv),ray(v.uv+vec2f(0.,1./f.screen.y)));
