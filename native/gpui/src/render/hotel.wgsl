@@ -596,7 +596,8 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
         light=memory+iridescence*((.08+.65*rim)*rim+sweep*(.1+.5*rim));
     }
     if v.intrinsic.x>0. {light=scorch(v,light,wearerTime(actor));}
-    return vec4f(light,1.-portrait*(.3+.7*soften*softness));
+    let holdout=1.-portrait*(.3+.7*soften*softness);
+    return vec4f(light,select(holdout,v.clip.w,f.scene.z==1.));
 }
 // Use the swept chart for the nap and lamp pools, so the weave, the
 // light and the shadow register as gravity turns through 90 degrees.
@@ -876,20 +877,27 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
     let lit=radiance(surface,n,diffuse,false,false)+vec3f(.24,.59,1.08)*cover.y;
     if f.scene.z>=.5 || f.fabric.z!=0. {return vec4f(lit,v.tint.a);}
 
-    // Project the perturbed ray through the flat mirror's camera. The half-
-    // resolution pass has no hit distance, so temper the parallax at contact.
+    // Project the perturbed ray through the flat mirror's camera and scale
+    // parallax and blur by the reflected inverse depth packed in pavement.a
+    // during pass 0. Near floor contact (shoes, hems, tripod and furniture
+    // feet), parallax and cone radius tighten to crisp mirror contact while
+    // respecting the 0.49 scissor bound in reflections::floor().
     let eye=normalize(f.eye_time.xyz-v.p);
     let facing=saturate(dot(eye,n));
     let ray=reflect(-eye,n);
     let clip=f.vp*vec4f(ray.x,-ray.y,ray.z,0.);
     let screen=v.clip.xy/f.screen.xy;
     let target_uv=.5+clip.xy*vec2f(.5,-.5)/max(.16,clip.w);
-    let at=mix(screen,target_uv,.49);
+    let inv_w=max(1e-5,v.clip.w);
+    let inv_d0=textureSampleLevel(pavement,clamp_linear,screen,0.).a;
+    let hit0=saturate(1.-inv_d0/inv_w);
+    let at=mix(screen,target_uv,min(.49,hit0*1.08));
+    let contact_cone=mix(.06,1.,smoothstep(.005,.42,hit0));
     // Stretch the lobe along projected vertical, including when the view rolls.
     let aspect=f.screen.x/f.screen.y;
     let up=f.vp[1].xy*vec2f(aspect,-1.);
     let along=up*inverseSqrt(max(.04,dot(up,up)));
-    let radius=vec2f(1./aspect,1.)*min(.023,.0014+.040*rough*rough);
+    let radius=vec2f(1./aspect,1.)*min(.023,(.0014+.040*rough*rough)*contact_cone);
     let taps=array<vec2f,4>(vec2f(.43,.18),vec2f(-.23,.54),vec2f(.86,-.50),vec2f(.57,.93));
     var image=.24*textureSampleLevel(pavement,clamp_linear,at,0.).rgb;
     for(var i=0u;i<4u;i++) {
@@ -899,8 +907,9 @@ fn marble_floor(v:Varying,base:vec3f,dx:vec2f,dy:vec2f,outside:bool)->vec4f {
                 +textureSampleLevel(pavement,clamp_linear,at-delta,0.).rgb;
         image+=pair*select(.067,.123,i<2u);
     }
-    let fresnel=pow(1.-facing,3.);
-    let coat=(.021+.22*polish*polish+.17*film+fresnel*(.09+.34*polish))
+    let g=1.-facing;
+    let fresnel=g*g*g;
+    let coat=(.021+.22*polish*polish+.17*film+fresnel*(.095+.35*polish))
             *(1.-.83*recess)*(1.-.93*snow);
     let light=dot(image,vec3f(.24,.64,.12));
     return vec4f(lit*(1.-coat*.84)+image*coat/(1.+light*.066),1.);
@@ -948,12 +957,17 @@ fn horizonColour(v:Varying,style:u32,n:vec3f,base:vec3f,pixel:f32,metric:mat2x2f
     return vec4f(light,1.);
 }
 
+// Pack reflected inverse depth into pavement.a on pass 0 (f.scene.z == 1)
+// for opaque draws, keeping alpha untouched for blended draws and stage passes.
+fn floor_pack(v:Varying,c:vec4f)->vec4f {
+    return vec4f(c.rgb,select(c.a,v.clip.w,f.scene.z==1.));
+}
 // The landscape batch has its own depth atlas and never samples indoor material maps.
 @fragment fn horizonPixel(v:Varying)->@location(0) vec4f {
-    return horizonSurface(v,true);
+    return floor_pack(v,horizonSurface(v,true));
 }
 @fragment fn openHorizonPixel(v:Varying)->@location(0) vec4f {
-    return horizonSurface(v,false);
+    return floor_pack(v,horizonSurface(v,false));
 }
 fn horizonSurface(v:Varying,streets:bool)->vec4f {
     let style=u32(round(v.params.w));
@@ -970,6 +984,10 @@ fn horizonSurface(v:Varying,streets:bool)->vec4f {
     return colour;
 }
 
+@fragment fn opaquePixel(v:Varying)->@location(0) vec4f{
+    let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
+    return floor_pack(v,glaze(v,roomRadiance(v,false,true,true),pixel));
+}
 @fragment fn roomPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     return glaze(v,roomRadiance(v,false,true,true),pixel);
@@ -985,19 +1003,19 @@ fn clipped(p:vec3f)->bool {
 }
 @fragment fn coveredPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return glaze(v,roomRadiance(v,true,false,true),pixel);
+    return floor_pack(v,glaze(v,roomRadiance(v,true,false,true),pixel));
 }
 @fragment fn clippedPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return glaze(v,roomRadiance(v,true,true,true),pixel);
+    return floor_pack(v,glaze(v,roomRadiance(v,true,true,true),pixel));
 }
 @fragment fn coreWallPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return glaze(v,roomRadiance(v,true,false,false),pixel);
+    return floor_pack(v,glaze(v,roomRadiance(v,true,false,false),pixel));
 }
 @fragment fn coreClippedPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
-    return glaze(v,roomRadiance(v,true,true,false),pixel);
+    return floor_pack(v,glaze(v,roomRadiance(v,true,true,false),pixel));
 }
 @fragment fn coreAlphaPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
@@ -1304,7 +1322,7 @@ struct Quad { @builtin(position) clip:vec4f, @location(0) uv:vec2f }
 @fragment fn sky(q:Quad)->@location(0) vec4f{
     let ray=f.inv*vec4f(q.uv*vec2f(2.,-2.)+vec2f(-1.,1.),1.,1.);
     let dir=normalize(ray.xyz/ray.w-f.eye_time.xyz);
-    return vec4f(beyond(dir),1.);
+    return vec4f(beyond(dir),select(1.,0.,f.scene.z==1.));
 }
 struct Spark { @builtin(position) clip:vec4f,@location(0) uv:vec2f,@location(1) color:vec3f,@location(2) glow:f32 }
 @vertex fn sprites(@builtin(vertex_index) id:u32,@location(0) pos:vec4f,@location(1) tint:vec4f)->Spark{

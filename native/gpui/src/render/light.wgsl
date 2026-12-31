@@ -47,17 +47,77 @@ fn oil_film(uv:vec2f)->f32 {
     let middle=exp(-q.y*q.y*900.)*smoothstep(.70,.76,uv.x)*(1.-smoothstep(.94,.97,uv.x));
     return .12+.38*middle+.9*lips;
 }
-// Skin reflects through a thin film of oil. The broad lobe draws the planes of
-// a cheek or brow, and carries most of the form on dark skin. The narrow one
-// sits on the nose, forehead and lips.
-fn skin_gloss(n:vec3f,view:vec3f,to:vec3f)->f32 {
+fn pow5(x:f32)->f32 {
+    let t=1.-x;
+    let t2=t*t;
+    return t2*t2*t;
+}
+// Energy-conserving GGX microfacet specular with Hammon's height-correlated
+// Smith visibility (zero sqrt, single division) and Schlick Fresnel.
+fn ggx_lobe(ndv:f32,ndl:f32,ndh:f32,a:f32)->f32 {
+    let a2=a*a;
+    let denom=ndh*ndh*(a2-1.)+1.;
+    let vis_denom=mix(2.*ndl*ndv,ndl+ndv,a);
+    return a2*ndl/max(1e-5,6.2831853*denom*denom*vis_denom);
+}
+fn ggx_spec(n:vec3f,view:vec3f,ndv:f32,wi:vec3f,f0:vec3f,rough:f32,aa_var:f32)->vec3f {
+    let ndl=dot(n,wi);
+    if ndl<=0. {return vec3f(0.);}
+    let hv=wi+view;
+    let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
+    let ndh=saturate(dot(n,h));
+    let vdh=saturate(dot(view,h));
+    let a=clamp(rough*rough+aa_var,.05,1.);
+    let f=f0+(1.-f0)*pow5(vdh);
+    return f*ggx_lobe(ndv,ndl,ndh,a);
+}
+// Chromatic subsurface wrap for skin: red light scatters further past the
+// terminator than green or blue, keeping facial planes soft without muddying
+// pores or washing out deep skin tones.
+fn skin_diffuse(ndl:f32)->vec3f {
+    let w=vec3f(.44,.26,.17);
+    let wrapped=saturate((vec3f(ndl)+w)/(1.+w));
+    let band=exp2(-14.*(ndl+.05)*(ndl+.05))*vec3f(.12,.034,.012);
+    return wrapped+band;
+}
+// Skin reflects through a thin film of oil. Dual-lobe GGX with geometric AA:
+// a broad dermis sheen draws the planes of a cheek or brow, while a crisp
+// narrow oil lobe sits on the nose, forehead and lips without subpixel shimmer.
+fn skin_gloss(n:vec3f,view:vec3f,to:vec3f,aa_var:f32)->f32 {
     let ndl=dot(n,to);
     if ndl<=0. {return 0.;}
+    let ndv=max(.001,abs(dot(n,view)));
     let hv=to+view;
     let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
-    let nh=saturate(dot(n,h));
-    let f=.028+.972*pow(1.-saturate(dot(view,h)),5.);
-    return f*(2.05*pow(nh,14.)+flesh.oil*7.*pow(nh,64.))*ndl;
+    let ndh=saturate(dot(n,h));
+    let f=.028+.972*pow5(saturate(dot(view,h)));
+    let broad=ggx_lobe(ndv,ndl,ndh,clamp(.21+aa_var,.16,1.));
+    let oil=ggx_lobe(ndv,ndl,ndh,clamp(.05+aa_var,.05,1.));
+    return f*(1.12*broad+flesh.oil*.24*oil);
+}
+// Dual-shifted Kajiya-Kay anisotropic highlight along the hair strand axis.
+fn hair_sheen(n:vec3f,t:vec3f,view:vec3f,wi:vec3f,base:vec3f)->vec3f {
+    let ndl=saturate(dot(n,wi)*.65+.35);
+    let hv=wi+view;
+    let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
+    let t1=normalize(t-.08*n);
+    let t2=normalize(t+.14*n);
+    let s1=sqrt(max(0.,1.-dot(t1,h)*dot(t1,h)));
+    let s2=sqrt(max(0.,1.-dot(t2,h)*dot(t2,h)));
+    let primary=pow(s1,56.)*vec3f(.18,.16,.17);
+    let secondary=pow(s2,18.)*(base*.36+vec3f(.045,.035,.03));
+    return (primary+secondary)*ndl;
+}
+// Microfiber grazing sheen (Estevez & Kulla Charlie-style falloff) for satin,
+// velvet and wool silhouettes.
+fn cloth_sheen(n:vec3f,view:vec3f,wi:vec3f,rough:f32)->f32 {
+    let ndl=saturate(dot(n,wi));
+    if ndl<=0. {return 0.;}
+    let hv=wi+view;
+    let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
+    let sin2h=max(.001,1.-dot(n,h)*dot(n,h));
+    let inv_r=1./max(.22,rough);
+    return (2.+inv_r)*pow(sin2h,inv_r*.5)*.032*ndl;
 }
 fn illuminate(v:Varying,n:vec3f,base:vec3f)->vec3f {
     return radiance(v,n,base,true,false);
@@ -77,6 +137,10 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let view=normalize(eye-p);
     var n=n_in;
     if dot(n,view)<0. && (style==7u || style==9u || style==11u || style==12u || style==22u || style==23u || style>=100u) {n=-n;}
+    // On skin, diffuse light scatters smoothly beneath the epidermis while
+    // pores and fine creases sharpen only the surface oil specular.
+    var nd=n;
+    if skin_tone {nd=normalize(mix(flesh.bare,n,.38));}
     let facing=saturate(abs(dot(n,view)));
     let rim=pow(1.-facing,3.);
     let power=f.weather.x;
@@ -107,20 +171,24 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     if reflected {direction.y=-direction.y;}
     let to_lamp=normalize(direction+vec3f(0.,.012,0.));
     let wrap=select(.10,.31,skin_tone);
-    let cosine=saturate((dot(n,to_lamp)+wrap)/(1.+wrap));
-    var approach=mix(.53,cosine,saturate(length(direction)*1.47));
+    let lamp_dot=dot(nd,to_lamp);
+    let cosine=saturate((lamp_dot+wrap)/(1.+wrap));
+    let lamp_strength=saturate(length(direction)*1.47);
+    var approach=mix(.53,cosine,lamp_strength);
     // A single plane should not heavily shadow its own face. Keep the
     // original contact weight on floors and between adjoining solids.
     let corner=max(beam.w,abs(n.y));
     let occlusion=1.-lamp.w*(.24+.32*corner);
     let key=normalize(vec3f(-.41,1.,.28));
     let fill=normalize(vec3f(.49,.43,-.81));
-    var a=saturate((dot(n,key)+wrap)/(1.+wrap));
-    var b=saturate(dot(n,fill));
+    let key_dot=dot(nd,key);
+    var a=saturate((key_dot+wrap)/(1.+wrap));
+    var b=saturate(dot(nd,fill));
     var lamp_clear=1.;
     var key_clear=1.;
     // Light returned by neighbouring skin keeps a crease red instead of grey.
     var nook=vec3f(1.);
+    var light_field=lamp.rgb*(.113+.83*approach);
     if skin_tone {
         lamp_clear=unshaded(to_lamp);
         key_clear=unshaded(key);
@@ -128,13 +196,13 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         a*=key_clear;
         b*=unshaded(fill);
         nook=pow(vec3f(max(1.-flesh.closed,.0001)),vec3f(.85,1.15,1.25));
+        light_field=lamp.rgb*(.113*nook+.83*mix(vec3f(.53),skin_diffuse(lamp_dot),lamp_strength)*lamp_clear);
     }
-    let light_field=lamp.rgb*(.113*nook+.83*approach);
-    let ambient=mix(vec3f(.051,.049,.113),vec3f(.131,.159,.335),garden)*(.81+.36*n.y)*nook;
+    let ambient=mix(vec3f(.051,.049,.113),vec3f(.131,.159,.335),garden)*(.81+.36*nd.y)*nook;
     let cool=vec3f(.198,.327,.68)*(1.+.34*station);
     let pin=mix(vec3f(.34,.237,.174),vec3f(.42,.48,.71),garden);
     let spectral=.52+.48*cos(p.z*.61+p.x*.37+vec3f(.2,2.6,4.7));
-    let veil=vec3f(.071,.042,.108)*spectral*(.5+.5*n.y);
+    let veil=vec3f(.071,.042,.108)*spectral*(.5+.5*nd.y);
     let spot=f.focus.z*(1.-smoothstep(.95,3.,distance(p.xz,f.focus.xy)));
     let projected=abs(from_light(p).xy);
     let coverage=(1.-smoothstep(3.60,4.40,p.y))*(1.-smoothstep(.92,1.,max(projected.x,projected.y)));
@@ -143,9 +211,16 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let visibility=mix(vec3f(.16,.21,.36),vec3f(1.),shade);
     // Clear edge light on people in front of a cool window. A diffuse wrap
     // and a little back-scattered red soften skin in deep shadow.
-    var stage=(ambient+veil+cool*.46*b+pin*a*visibility)*occlusion;
+    var stage:vec3f;
+    if skin_tone {
+        let a_rgb=skin_diffuse(key_dot)*key_clear;
+        stage=(ambient+veil+cool*.46*b+pin*a_rgb*visibility)*occlusion;
+        stage+=vec3f(1.,.73,.52)*spot*(.12+.68*a_rgb)*visibility;
+    } else {
+        stage=(ambient+veil+cool*.46*b+pin*a*visibility)*occlusion;
+        stage+=vec3f(1.,.73,.52)*spot*(.12+.68*a)*visibility;
+    }
     stage+=power*light_field*mix(visibility,vec3f(1.),.55);
-    stage+=vec3f(1.,.73,.52)*spot*(.12+.68*a)*visibility;
     if human {
         let camera=normalize(view+vec3f(-.4,.45,.32));
         let fill_face=.026+.086*saturate(dot(n,camera));
@@ -191,7 +266,8 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let handDir=handDelta*inverseSqrt(max(.00001,distance2));
     var hand_clear=1.;
     if skin_tone {hand_clear=unshaded(handDir);}
-    irradiance+=handLight*(.075*nook+.88*hand_clear*saturate(dot(n,handDir)))*mix(.16,1.,smoothstep(.06,.6,distance2));
+    let hand_diff=select(vec3f(saturate(dot(nd,handDir))),skin_diffuse(dot(nd,handDir)),skin_tone);
+    irradiance+=handLight*(.075*nook+.88*hand_clear*hand_diff)*mix(.16,1.,smoothstep(.06,.6,distance2));
     let red=vec3f(1.,.038,.008)*studio*f.scene.y*power;
     irradiance+=red*(pointLight(p,n,vec3f(-3.96,1.62,-2.2),5.6)+pointLight(p,n,vec3f(0.,1.45,-1.66),3.1));
 
@@ -230,10 +306,15 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         rgb+=wrap_light*select(diffuse+strip,.68*diffuse,worked);
     }
     let coat=(1.-rough)*(1.-rough);
+    var aa_var=0.;
+    if person {
+        let dndx=dpdxCoarse(n); let dndy=dpdyCoarse(n);
+        aa_var=min(.16,.16*(dot(dndx,dndx)+dot(dndy,dndy)));
+    }
     if cornea {
         rgb+=handLight*tear_glint(reflect_dir,handDir,.098,eye_spread)*.67;
     }else if skin_tone {
-        rgb+=handLight*skin_gloss(n,view,handDir)*hand_clear;
+        rgb+=handLight*skin_gloss(n,view,handDir,aa_var)*hand_clear;
     }else{
         rgb+=handLight*fresnel*(.3+coat)*pow(saturate(dot(reflect_dir,handDir)),spec_power*.3);
     }
@@ -343,21 +424,24 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 let across=normalize(view+vec3f(-.62,.62,.32));
                 // Hold violet lamps to half their tint. On dark skin it looks like ash.
                 let lit=mix(lamp.rgb,dot(lamp.rgb,vec3f(.3,.59,.11))*vec3f(1.16,.97,.80),.5);
-                rgb+=day*occlusion*(lit*skin_gloss(n,view,to_lamp)*lamp_clear
-                    +pin*1.4*visibility*skin_gloss(n,view,key)*key_clear
-                    +(.55*lit+vec3f(.135,.112,.10))*skin_gloss(n,view,across)*unshaded(across));
+                rgb+=day*occlusion*(lit*skin_gloss(n,view,to_lamp,aa_var)*lamp_clear
+                    +pin*1.4*visibility*skin_gloss(n,view,key,aa_var)*key_clear
+                    +(.55*lit+vec3f(.135,.112,.10))*skin_gloss(n,view,across,aa_var)*unshaded(across));
             } else if style==23u {
-                // Two lobes for satin, with a cool narrow highlight at grazing angles.
-                let silk=dot(n,normalize(key+view));
-                rgb+=day*(.39*rim+.25*spec+.073*pow(saturate(silk),6.))*sqrt(base);
+                // Satin: directional Charlie sheen plus pearlescent grazing fold depth.
+                let fold=cloth_sheen(n,view,key,.34)*visibility+cloth_sheen(n,view,to_lamp,.42)*lamp.rgb*power*approach;
+                rgb+=day*((.34*rim+.16*spec)*sqrt(base)+fold*(base*.65+vec3f(.35))*occlusion);
             } else if style==22u {
-                // Comb the reflection into a narrow band transverse to the lock.
+                // Dual-lobe anisotropic strand highlight driven by chandeliers, key and fill.
                 let tangent=normalize(vec3f(.0001,1.,.0001) - n*n.y);
-                let lobe=dot(tangent,normalize(view+fill));
-                let anisotropy=pow(saturate(1.-lobe*lobe),24.)*b;
-                rgb+=day*(vec3f(.049,.089,.158)*rim+.015*sqrt(base)+vec3f(.17,.14,.154)*anisotropy);
+                let strand=hair_sheen(n,tangent,view,key,base)*pin*visibility
+                    +hair_sheen(n,tangent,view,to_lamp,base)*lamp.rgb*(.45*power+.2)
+                    +hair_sheen(n,tangent,view,fill,base)*cool*.55;
+                rgb+=day*(vec3f(.045,.082,.145)*rim+.015*sqrt(base)+strand*occlusion);
             } else if style==25u || style==29u {
-                rgb+=day*(vec3f(.081,.142,.217)*rim+.036*sqrt(base));
+                // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
+                let nap=cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*power*approach;
+                rgb+=day*(vec3f(.072,.128,.196)*rim+.032*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);
             }
         } else {
             if style==8u || (!CORE_ONLY && style>=115u && style<=117u) {
@@ -443,13 +527,13 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         }
     }
     if MADE_LIGHTS && (person || !(style==100u && v.params.z>0.)) {
-        rgb+=practical_light(p,n,view,base,rough,metal,skin_tone,nook);
+        rgb+=practical_light(p,n,nd,view,base,rough,metal,skin_tone,nook,aa_var);
         var lit=vec3f(0.);
         var fill=vec3f(0.);
         for(var i=0u;i<SPOTS;i++) {
             // A tool never lights itself, though it can enter another beam.
             if f.spots[i].origin.w<=0. || (!person && !CORE_ONLY && i==0u && v.satin==HELD) {continue;}
-            lit+=lens_light(i,p,n,view,base,rough,metal,cornea,eye_spread,skin_tone,nook);
+            lit+=lens_light(i,p,n,nd,view,base,rough,metal,cornea,eye_spread,skin_tone,nook,aa_var);
             fill+=return_light(i,p,n);
         }
         // Keep the eye catchlights, folds and skin values readable at

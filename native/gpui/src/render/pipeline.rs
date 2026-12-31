@@ -17,6 +17,17 @@ pub fn hdr_rgb(d: &Device) -> TextureFormat {
     }
 }
 
+// Blend straight-alpha RGB while preserving destination alpha (face holdout
+// on the stage and reflected inverse depth on the floor reflection pass).
+const ALPHA_KEEP: BlendState = BlendState {
+    color: BlendState::ALPHA_BLENDING.color,
+    alpha: BlendComponent {
+        src_factor: BlendFactor::Zero,
+        dst_factor: BlendFactor::One,
+        operation: BlendOperation::Add,
+    },
+};
+
 pub struct Pipelines {
     pub occlusion: BindGroupLayout,
     pub projection: BindGroupLayout,
@@ -469,7 +480,7 @@ impl Pipelines {
             rayon::join(
                 || {
                     rayon::join(
-                        || room("roomPixel"),
+                        || room("opaquePixel"),
                         || rayon::join(|| room("coveredPixel"), || room("clippedPixel")),
                     )
                 },
@@ -486,16 +497,7 @@ impl Pipelines {
                 },
             )
         };
-        let alpha_pipeline = |fs| {
-            lit(
-                "building",
-                fs,
-                &walls,
-                &buildings,
-                Some(BlendState::ALPHA_BLENDING),
-                false,
-            )
-        };
+        let alpha_pipeline = |fs| lit("building", fs, &walls, &buildings, Some(ALPHA_KEEP), false);
         let translucent = || {
             rayon::join(
                 || alpha_pipeline("roomPixel"),
@@ -507,7 +509,7 @@ impl Pipelines {
                                 "coreAlphaPixel",
                                 &walls,
                                 &buildings,
-                                Some(BlendState::ALPHA_BLENDING),
+                                Some(ALPHA_KEEP),
                                 false,
                             )
                         },
@@ -559,7 +561,7 @@ impl Pipelines {
             "spillPixel",
             &[Some(&common)],
             &buildings,
-            Some(BlendState::ALPHA_BLENDING),
+            Some(ALPHA_KEEP),
             false,
         );
         let skin_depth = new("person", "clothDepth", &wardrobe, &actors, None, true);
@@ -694,5 +696,20 @@ impl Pipelines {
             object_shadow,
             valley_shadow,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alpha_keep_preserves_straight_rgb_and_destination_alpha() {
+        assert_eq!(ALPHA_KEEP.color.src_factor, BlendFactor::SrcAlpha);
+        assert_eq!(ALPHA_KEEP.color.dst_factor, BlendFactor::OneMinusSrcAlpha);
+        assert_eq!(ALPHA_KEEP.color.operation, BlendOperation::Add);
+        assert_eq!(ALPHA_KEEP.alpha.src_factor, BlendFactor::Zero);
+        assert_eq!(ALPHA_KEEP.alpha.dst_factor, BlendFactor::One);
+        assert_eq!(ALPHA_KEEP.alpha.operation, BlendOperation::Add);
     }
 }

@@ -2574,7 +2574,19 @@ impl Renderer {
                     STAGE => "Stage",
                     _ => "Linked room",
                 }),
-                color_attachments: &[attachment(colour)],
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view: colour,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(if pass == 0 {
+                            gpu::Color::TRANSPARENT
+                        } else {
+                            gpu::Color::BLACK
+                        }),
+                        store: gpu::StoreOp::Store,
+                    },
+                })],
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
                     view: if half { &t.reflection_depth } else { &t.depth },
                     depth_ops: Some(gpu::Operations {

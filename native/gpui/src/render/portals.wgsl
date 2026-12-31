@@ -126,11 +126,15 @@ struct Passage { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
     if v.plane.z<.002 || v.plane.x>v.plane.y {discard;}
     let depth=saturate(v.plane.x/v.plane.y);
     if textureDimensions(pavement).x<=1u {
-        return Passage(portal_horizon(v),depth);
+        let h=portal_horizon(v);
+        return Passage(vec4f(h.rgb,select(h.a,v.pos.w,f.scene.z==1.)),depth);
     }
     let screen_uv=v.pos.xy/f.screen.xy;
     var room=textureSampleLevel(pavement,clamp_linear,screen_uv,0.);
-    if room.a<0. {return Passage(farther(v,room),depth);}
+    if room.a<0. {
+        let far=farther(v,room);
+        return Passage(vec4f(far.rgb,select(far.a,v.pos.w,f.scene.z==1.)),depth);
+    }
     let fade=smoothstep(.12,.72,v.eye.z);
     if edge<.21 && fade>0. {
         let along=select(v.point.x,v.point.y,d.x<d.y);
@@ -154,5 +158,5 @@ struct Passage { @location(0) light:vec4f, @builtin(frag_depth) depth:f32 }
         let arc=bands*bands*(.018+.16*caustic+.11*frost)+fleck*vec3f(5.,3.6,2.7);
         room=vec4f(mix(room.rgb,split,.87*strength)+arc*strength,room.a);
     }
-    return Passage(room,depth);
+    return Passage(vec4f(room.rgb,select(room.a,v.pos.w,f.scene.z==1.)),depth);
 }
