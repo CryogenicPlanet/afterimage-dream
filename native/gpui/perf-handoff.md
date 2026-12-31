@@ -37,6 +37,25 @@ Calibrated `FrameGovernor` against M1 Pro (`VOWS_ADAPTIVE_FPS=30`, `33.33 ms`) a
 
 ---
 
+## Apple M4 Max after the overnight picture work (December 31, 2026)
+
+Traced light, people, cloth, water and the town cost about 4.5 to 5 ms a frame. GPU time of a whole frame, seed `1737324`, `2263 × 1414`, runs alternating with the build before that night, laptop in use:
+
+| Scene | Preset | Before, median / p95 | Now, median / p95 |
+| --- | --- | ---: | ---: |
+| Ballroom | High | 7.9 / 8.2 ms | 13.2 / 15.0 ms |
+| Ballroom | **Ultra** | 10.5 / 10.9 ms | 15.2 / 17.0 ms |
+| Platform 4 | **Ultra** | 13.3 / 14.0 ms | 17.9 / 18.7 ms |
+| The archive | **Ultra** | 11.8 / 12.4 ms | 15.3 / 16.2 ms |
+| Fire on the runner | **Ultra** | 10.8 / 11.7 ms | 17.3 / 19.6 ms |
+| Dragon | **Ultra** | 11.1 / 12.2 ms | 22.7 / 28.3 ms |
+| Storm from the terrace | **Ultra** | – | 15.8 / 18.4 ms |
+| `waterFigure('Mira')` | **Ultra** | – | 19.4 / 21.5 ms |
+
+At the old `6.4 MP` ceiling the ballroom took 21.8 ms on a 3024 × 1964 screen and 23.4 ms on a 4K one. Ultra now stops at `3.6 MP`, which takes 16.0 and 16.1 ms there and is hard to tell apart after the temporal pass and RCAS.
+
+Over budget on Ultra: Platform 4, fire, the dragon and the water figure.
+
 ## Apple M4 Max — Ultra Graphics Mode (December 30, 2026)
 
 Measured on Apple M4 Max (40-core Metal 4 GPU, 48 GiB unified memory) after syncing `0087128`, banking the smooth/grain `crystal_air_at()` split, and adding **`Preset::Ultra` / `Quality::Ultra`**.
@@ -57,7 +76,7 @@ Measured on Apple M4 Max (40-core Metal 4 GPU, 48 GiB unified memory) after sync
 ### What landed in Ultra (while keeping Performance / Balanced / High fast)
 
 - **Crystal air smooth/grain split (`src/render/film.wgsl`):** Smooth volumetric shafts, haze, and caustics moved into `air()` (`room_air`), while full-resolution `film()` evaluates only the sparkling `prism_grains` residual and immediately skips distant/grazing/defocused slices where `diffuse_fraction >= 1.0`.
-- **Full Retina budget + full 1:1 reflections + 16× anisotropy (`src/graphics.rs`, `src/render/mod.rs`, `src/render/hotel.wgsl`):** Ultra raises the native Metal pixel budget to `6.4 MP` (1:1 native 2× Retina on 14″/16″ MacBook Pros), renders floor/mirror/estuary reflections at full `1:1` resolution with a 5-mip anisotropic contact-hardening gather (`marble_floor`), retains full GGX PBR + skin pores + filtered shadows inside reflections, and switches material sampling to `anisotropy_clamp: 16`.
+- **Full Retina budget + full 1:1 reflections + 16× anisotropy (`src/graphics.rs`, `src/render/mod.rs`, `src/render/hotel.wgsl`):** Ultra raised the native Metal pixel budget to `6.4 MP` (lowered to `3.6 MP` on December 31, see above), renders floor/mirror/estuary reflections at full `1:1` resolution with a 5-mip anisotropic contact-hardening gather (`marble_floor`), retains full GGX PBR + skin pores + filtered shadows inside reflections, and switches material sampling to `anisotropy_clamp: 16`.
 - **2× Shadow Atlas (`6144 × 5120`, valley `4096 × 4096`) with 8-tap IGN Vogel PCF (`src/render/practicals.rs`, `src/render/hotel.wgsl`, `src/render/practicals.wgsl`):** Exact 2× integer scaling preserves all normalized atlas UVs across key, practical cubemap faces (`384 × 384`), spot tiles (`512 × 512`), and foot contact maps (`1536 × 512`).
 - **Full-res 16-tap dual-radius GTAO + screen-space micro-contact shadows + 20-step volumetric fog (`src/render/film.wgsl`, `src/render/mod.rs`):** Runs `room_air` at 1:1 resolution with 1-texel surface normals, 8+8 dual-radius AO, 6-step thickness-guarded screen-space contact shadows along the overhead key light, and 20-step IGN-dithered 3D fog.
 - **AgX highlight roll-off + 35mm dual-band crimson-amber halation + Depth- & Dark-Guarded FidelityFX RCAS (`src/render/film.wgsl`, `src/render/optics.wgsl`, `src/render/pipeline.rs`):** Troy Sobotka Rec.709 AgX inset/outset highlight shoulder preserves candle flame, brass, satin, and velvet hues; 35mm halation adds restrained crimson/amber optical glow off faces and dreams; post-tonemap depth/dark/bright-guarded RCAS sharpens micro-detail (~0.10 ms on M4 Max) while passing through stylized `dream_print` styles and dream transitions untouched.

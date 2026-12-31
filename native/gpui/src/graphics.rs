@@ -276,7 +276,7 @@ impl Graphics {
 
     /// Compute the 3D framebuffer dimensions for a GPUI viewport.
     /// At 100% scale on High this matches the original full-quality budget
-    /// bit-for-bit; Ultra raises the Retina pixel ceiling for high-headroom
+    /// bit-for-bit; Ultra raises the Retina pixel ceiling a little for high-headroom
     /// Apple Silicon while lower scales shrink both axes uniformly.
     pub fn scaled_dimensions(
         self,
@@ -289,7 +289,8 @@ impl Graphics {
         let h = viewport_height.max(16.);
         // Leave enough bandwidth to composite the full-resolution GPUI overlay.
         let pixel_budget = if self.is_ultra() {
-            if native { 6_400_000. } else { 2_400_000. }
+            // The ballroom takes 16 ms at this size on an M4 Max.
+            if native { 3_600_000. } else { 2_400_000. }
         } else if native {
             3_200_000.
         } else {
@@ -622,7 +623,7 @@ impl FrameMeter {
 ///   creations at `~56 ms`, `>= 1.50×` budget) with a fast 2-tier drop
 ///   (`425 ms`) to skip guaranteed-failing intermediate resizes.
 /// - Exits `Ultra` cleanly (`100% Ultra -> 90% Ultra -> 100% High`) so
-///   dropping `is_ultra()` never creates a 2× pixel-budget + scale cliff.
+///   dropping `is_ultra()` never creates a pixel-budget + scale cliff.
 /// - Detects upward probe bounces (`< 8 s` after step-up) and applies
 ///   exponential backoff (`4 s -> 60 s`) so boundary scenes stay rock-solid.
 #[derive(Clone, Debug)]
@@ -690,10 +691,9 @@ impl FrameGovernor {
     fn effective_at(&self, level: u8) -> Graphics {
         let mut g = self.ceiling;
         if self.ceiling.is_ultra() {
-            // Ultra doubles the native pixel budget and runs full-res room air
-            // and 1:1 reflections. Shave 10% scale inside Ultra first (resize
-            // only), then step cleanly to High at ceiling scale before reducing
-            // scale/reflections/shadows further.
+            // Ultra runs full-res room air and 1:1 reflections. Shave 10% scale
+            // inside Ultra first (resize only), then step cleanly to High at
+            // ceiling scale before reducing scale/reflections/shadows further.
             let cap_high = |q: Quality| match q {
                 Quality::Ultra => Quality::High,
                 other => other,
@@ -932,12 +932,12 @@ mod tests {
         assert_eq!(ultra.preset(), Some(Preset::Ultra));
         assert_eq!(ultra.profile_label(), "Ultra");
         assert_eq!(
-            ultra.scaled_dimensions(1280., 800., 2.0, true),
-            [2560, 1600]
+            ultra.scaled_dimensions(1440., 900., 2.0, true),
+            [2400, 1500]
         );
         assert_eq!(
-            ultra.scaled_dimensions(1440., 900., 2.0, true),
-            [2880, 1800]
+            ultra.scaled_dimensions(1920., 1080., 2.0, true),
+            [2530, 1423]
         );
     }
 
