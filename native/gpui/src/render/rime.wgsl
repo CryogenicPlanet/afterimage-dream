@@ -76,7 +76,21 @@ fn snowOn(point:vec3f,normal:vec3f,pixel:f32,joint:f32,deposit:f32)->vec3f {
     let crystal=mix(fibres(axis*plane*124.),.5,smoothstep(.004,.017,pixel));
     let fluff=.28*joint+.27*wide+.06*crystal;
     var coverage=smoothstep(.36,.87,deposit*.71+fluff)*smoothstep(0.,.17,deposit);
-    if frost[0].point.w<0. {return vec3f(coverage,0.,wide*.7+crystal*.3);}
+    var snow_glint=0.;
+    if deposit>.0001 {
+        // Compress snow inside recent outdoor footprints and raise a subtle rim.
+        if abs(point.y)<.16 && normal.y>.82 {
+            let fp=snow_footprint(point.xz);
+            coverage=saturate(coverage*(1.-.82*fp.x)+fp.y*.22*smoothstep(.05,.35,deposit));
+        }
+        // Subtle anti-aliased snow-crystal glints under moonlight and lanterns.
+        let gl_cell=axis*plane*108.+cap*4.2;
+        let gl_h=grain(floor(gl_cell));
+        let gl_q=fract(gl_cell)-.5;
+        snow_glint=(1.-smoothstep(.002,.042,dot(gl_q,gl_q)))*smoothstep(.88,.99,gl_h)
+            *(1.-smoothstep(.002,.011,pixel))*coverage*.24;
+    }
+    if frost[0].point.w<0. {return vec3f(coverage,snow_glint,wide*.7+crystal*.3);}
 
     let turn=mat2x2f(.925,.38,-.38,.925);
     let leaf=sprig(turn*plane*1.71+cap*.36,pixel*1.71);

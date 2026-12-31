@@ -113,6 +113,7 @@ pub struct View<'a> {
     pub snow: f32,
     pub frost: [crate::precipitation::reach::Front; 2],
     pub rain: f32,
+    pub storm: crate::precipitation::storm::StormFrame,
     pub disturbance: Option<Cow<'a, [[f32; 4]]>>,
     #[cfg(test)]
     pub wakes: [[f32; 4]; 6],

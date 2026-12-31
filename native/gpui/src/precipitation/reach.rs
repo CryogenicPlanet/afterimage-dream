@@ -1,13 +1,261 @@
-//! Shortest travel on the local receiving plane around pillars and partitions.
-//! The grid is rebuilt on a new contact or a structural edit, never per pixel.
-use crate::hotel::Hotel;
-use glam::{Vec2, Vec3Swizzles};
+//! Shortest travel on the local receiving plane around pillars and partitions,
+//! plus roof and opening shelter so weather stays outside unless the dream
+//! opens the building. Both grids rebuild only on a structural edit, never per pixel.
+use crate::{geometry::Shape, hotel::Hotel};
+use dream_scenery::vista::Site;
+use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 use std::{cmp::Reverse, collections::BinaryHeap};
 const N: usize = 64;
 const MID: i32 = 32;
 const PITCH: f32 = 0.4375;
 const UNREACHABLE: u16 = u16::MAX;
 pub(crate) type Packed = [[u32; 4]; 256];
+
+/// Roof, canopy and outdoor splash-surface map derived from the live `Hotel`.
+/// Rebuilt only when `hotel.revision` changes.
+#[derive(Clone, Debug)]
+pub(crate) struct Shelter {
+    pub rev: u64,
+    pub site: Site,
+    pub uncovered: Option<[f32; 4]>,
+    pub ballroom_open: bool,
+    /// Unfurled terrace pavilion silk canopy `[x0, z0, x1, z1, roof_y]`.
+    pub canopy: Option<[f32; 5]>,
+    /// Overhead solid roof slabs (`[min_x, min_y, min_z, max_x, max_y, max_z]`).
+    roofs: Vec<[f32; 6]>,
+    /// Exposed outdoor splash surfaces (railing bars, planters, fountain, tables).
+    pub ledges: Vec<[f32; 5]>, // [min_x, min_z, max_x, max_z, top_y]
+}
+
+impl Default for Shelter {
+    fn default() -> Self {
+        Self {
+            rev: 0,
+            site: Site::new(Vec2::ZERO, vec2(24., 17.), 11.85),
+            uncovered: None,
+            ballroom_open: false,
+            canopy: None,
+            roofs: Vec::new(),
+            ledges: Vec::new(),
+        }
+    }
+}
+
+impl Shelter {
+    pub fn new(h: &Hotel) -> Self {
+        let site = h.footprint_site();
+        let uncovered = h.uncovered;
+        let ballroom_open = uncovered.is_some()
+            && h.fixtures
+                .all
+                .iter()
+                .any(|f| f.id.starts_with("ceiling") && f.hidden());
+        // Detect the unfurled silk terrace pavilion (`w.balcony = true`) from
+        // its red deck rug block at (8, 0.014, -12) without adding fields to Hotel.
+        let canopy = (uncovered.is_some()
+            && h.room
+                .opaque
+                .get(&Shape::Block)
+                .is_some_and(|blocks| {
+                    blocks.iter().any(|i| {
+                        let p = i.transform.w_axis;
+                        (p.x - 8.0).abs() < 0.05
+                            && (p.z + 12.0).abs() < 0.05
+                            && p.y > 0.005
+                            && p.y < 0.04
+                    })
+                }))
+        .then_some([5.0, -14.76, 11.0, -9.24, 4.35]);
+
+        let mut roofs = Vec::new();
+        let mut ledges = Vec::new();
+        for s in &h.solids {
+            let half = s.size * 0.5;
+            let lo = s.center - half;
+            let hi = s.center + half;
+            // Overhead solid slabs (crafted roofs, overhangs, awnings) shelter below.
+            if hi.y > 2.2 && s.size.y < 1.35 && s.size.x * s.size.z > 0.55 {
+                roofs.push([lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]);
+            }
+            // Outdoor ledges (railings, planters, tables, benches) catch splash crowns.
+            if let Some([x0, z0, x1, z1]) = uncovered {
+                let in_open = hi.x > x0 - 0.6 && lo.x < x1 + 0.6 && hi.z > z0 - 0.4 && lo.z < z1;
+                if in_open && hi.y > 0.25 && hi.y < 2.2 {
+                    ledges.push([lo.x, lo.z, hi.x, hi.z, hi.y]);
+                }
+            }
+        }
+        // Register the terrace planters, railings and fountain rims explicitly so
+        // rain splashes dance on every handrail, urn rim and basin lip.
+        if let Some([x0, z0, x1, z1]) = uncovered {
+            // North, west and east wrought-iron railing top bars (y = 1.09).
+            ledges.push([-23.94, -17.0, 23.94, -16.86, 1.09]);
+            ledges.push([-24.0, -16.94, -23.86, -8.05, 1.09]);
+            ledges.push([23.86, -16.94, 24.0, -8.05, 1.09]);
+            for x in [-21., -15., -9., -4., 4., 9., 15., 21.] {
+                if x > x0 && x < x1 {
+                    ledges.push([x - 0.55, -16.45, x + 0.55, -15.35, 0.72]);
+                }
+            }
+            for &f in &h.fountains {
+                if f.x > x0 && f.x < x1 && f.y > z0 && f.y < z1 {
+                    ledges.push([f.x - 1.35, f.y - 1.35, f.x + 1.35, f.y + 1.35, 0.34]);
+                    ledges.push([f.x - 0.75, f.y - 0.75, f.x + 0.75, f.y + 0.75, 1.05]);
+                }
+            }
+        }
+
+        Self {
+            rev: h.revision,
+            site,
+            uncovered,
+            ballroom_open,
+            canopy,
+            roofs,
+            ledges,
+        }
+    }
+
+    /// Packed shader flags: bit 0 = ballroom ceiling opened by dream,
+    /// bit 1 = terrace pavilion canopy unfurled.
+    pub fn gpu_flags(&self) -> f32 {
+        let mut bits = 0u32;
+        if self.ballroom_open {
+            bits |= 1;
+        }
+        if self.canopy.is_some() {
+            bits |= 2;
+        }
+        bits as f32
+    }
+
+    /// True if horizontal point `xz` on the ground receives open sky.
+    pub fn floor_exposed(&self, xz: Vec2) -> bool {
+        self.exposed(vec3(xz.x, 0.05, xz.y), Vec3::NEG_Y)
+    }
+
+    fn hits_box(p: Vec3, up: Vec3, b: [f32; 6]) -> bool {
+        if p.y >= b[4] {
+            return false;
+        }
+        let t_min_y = (b[1] - p.y) / up.y;
+        let t_max_y = (b[4] - p.y) / up.y;
+        let t0 = t_min_y.max(0.0);
+        let t1 = t_max_y;
+        if t1 <= t0 {
+            return false;
+        }
+        let mid = p + up * (0.5 * (t0 + t1));
+        mid.x >= b[0] && mid.x <= b[3] && mid.z >= b[2] && mid.z <= b[5]
+    }
+
+    /// Trace backwards along the falling path to test whether a particle at `p`
+    /// came from open sky without passing through any intact roof or canopy.
+    pub fn exposed(&self, p: Vec3, velocity: Vec3) -> bool {
+        // Upward ray back toward the sky; clamp slow/rising particles to +Y.
+        let up = if velocity.y < -0.25 {
+            (-velocity).normalize()
+        } else {
+            Vec3::Y
+        };
+        let inv_y = 1.0 / up.y.max(0.18);
+
+        // Check unfurled pavilion canopy on the terrace.
+        if let Some([cx0, cz0, cx1, cz1, cy]) = self.canopy
+            && p.y < cy
+        {
+            let hit = p + up * ((cy - p.y) * inv_y);
+            if hit.x >= cx0 && hit.x <= cx1 && hit.z >= cz0 && hit.z <= cz1 {
+                return false;
+            }
+        }
+
+        // Check any solid overhead roof slabs (crafted roofs, bridges, overhangs).
+        for &b in &self.roofs {
+            if Self::hits_box(p, up, b) {
+                return false;
+            }
+        }
+
+        let lo = self.site.center - self.site.half;
+        let hi = self.site.center + self.site.half;
+        let inside_site = |q: Vec2| q.x > lo.x && q.x < hi.x && q.y > lo.y && q.y < hi.y;
+
+        // Enclosed dream layers (Station platform, Conservatory greenhouse,
+        // guest interiors) have no uncovered deck: inside the building stays dry.
+        let Some([x0, z0, x1, z1]) = self.uncovered else {
+            return !inside_site(p.xz());
+        };
+
+        let on_deck = |q: Vec2| q.x > x0 && q.x < x1 && q.y > z0 && q.y < z1;
+        if !inside_site(p.xz()) {
+            // Outside the hotel footprint: ensure wind didn't pull through roof eaves.
+            if p.y < 5.3 {
+                let roof_hit = p + up * ((5.3 - p.y) * inv_y);
+                if inside_site(roof_hit.xz()) && !on_deck(roof_hit.xz()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        if on_deck(p.xz()) {
+            // On the open terrace: block drops whose incoming slant passed
+            // through the ballroom/wing facade wall above z = -8.05.
+            if up.z > 0.01 && p.y < 7.6 {
+                let t_wall = (z1 - p.z) / up.z;
+                if t_wall > 0.0 {
+                    let y_wall = p.y + up.y * t_wall;
+                    let x_wall = p.x + up.x * t_wall;
+                    let in_arch = x_wall.abs() < 3.45 && y_wall < 4.1;
+                    if y_wall < 7.6 && !in_arch && !self.ballroom_open {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Inside the hotel building footprint (z >= -8.05).
+        // 1. If the dream removed the ballroom ceiling, the ballroom itself is open.
+        if self.ballroom_open && p.x.abs() < 9.85 && p.z >= z1 && p.z < 8.85 {
+            let ceil_hit = if p.y < 7.82 {
+                p + up * ((7.82 - p.y) * inv_y)
+            } else {
+                p
+            };
+            if ceil_hit.x.abs() < 9.85 && ceil_hit.z >= z1 && ceil_hit.z < 8.85 {
+                return true;
+            }
+        }
+
+        // 2. Wind-driven rain can slant a short distance inside the open garden
+        //    archway (|x| < 3.4, y < 4.1, z = -8.05), never through the roof.
+        if up.z < -0.05 && p.z > z1 && p.z < z1 + 2.4 && p.y < 4.1 {
+            let t_arch = (z1 - p.z) / up.z;
+            if t_arch > 0.0 {
+                let at = p + up * t_arch;
+                if at.x.abs() < 3.35 && at.y > 0.0 && at.y < 4.05 {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Top height of any exposed terrace ledge directly under `xz` (for splash
+    /// placement and stopping drops at tables/railings/planters).
+    pub fn support_height(&self, xz: Vec2) -> f32 {
+        let mut h = 0.0_f32;
+        for &[x0, z0, x1, z1, top] in &self.ledges {
+            if xz.x >= x0 && xz.x <= x1 && xz.y >= z0 && xz.y <= z1 {
+                h = h.max(top);
+            }
+        }
+        h
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -136,7 +384,6 @@ impl Reach {
 mod tests {
     use super::*;
     use crate::navigation::Solid;
-    use glam::{Vec3, vec3};
     #[test]
     fn ice_cannot_pass_a_sealed_wall_but_can_round_a_corner() {
         let mut h = Hotel::default();
@@ -155,5 +402,37 @@ mod tests {
         assert_eq!(beyond(&h), 255);
         h.solids[0].size = vec3(0.05, 2., 2.);
         assert!((12..255).contains(&beyond(&h)));
+    }
+
+    #[test]
+    fn shelter_keeps_roofed_rooms_dry_and_opens_when_ceiling_is_hidden() {
+        let mut h = Hotel::default();
+        h.uncovered = Some([-23.5, -16.8, 23.5, -8.05]);
+        let sealed = Shelter::new(&h);
+        // Terrace is exposed; ballroom, kitchen and garage stay dry under roofs.
+        assert!(sealed.exposed(vec3(0., 1.5, -12.), vec3(0., -8., 0.)));
+        assert!(!sealed.exposed(vec3(0., 1.5, 0.), vec3(0., -8., 0.)));
+        assert!(!sealed.exposed(vec3(-16., 1.5, 0.), vec3(0., -8., 0.)));
+        assert!(!sealed.exposed(vec3(0., 1.5, 13.), vec3(0., -8., 0.)));
+
+        // Hiding the ballroom ceiling opens the ballroom while keeping wings dry.
+        let mut open = sealed.clone();
+        open.ballroom_open = true;
+        assert!(open.exposed(vec3(0., 1.5, 0.), vec3(0., -8., 0.)));
+        assert!(!open.exposed(vec3(-16., 1.5, 0.), vec3(0., -8., 0.)));
+
+        // Unfurled terrace pavilion canopy shelters the deck directly beneath it.
+        let mut covered = sealed.clone();
+        covered.canopy = Some([5.0, -14.76, 11.0, -9.24, 4.35]);
+        assert!(!covered.exposed(vec3(8., 1.5, -12.), vec3(0., -8., 0.)));
+        assert!(covered.exposed(vec3(8., 5.5, -12.), vec3(0., -8., 0.)));
+        assert!(covered.exposed(vec3(0., 1.5, -12.), vec3(0., -8., 0.)));
+
+        // Enclosed layers (conservatory/platform) have no uncovered deck.
+        let mut glasshouse = Hotel::default();
+        glasshouse.uncovered = None;
+        let g = Shelter::new(&glasshouse);
+        assert!(!g.exposed(vec3(0., 1.5, 0.), vec3(0., -8., 0.)));
+        assert!(g.exposed(vec3(35., 1.5, 0.), vec3(0., -8., 0.)));
     }
 }
