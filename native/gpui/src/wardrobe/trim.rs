@@ -121,6 +121,16 @@ struct Near {
     rims: Vec<[Vec3; 2]>,
 }
 
+/// How far a point of the cloth lies from its open sides, up to `REACH`.
+fn inside(rims: &[[Vec3; 2]], q: Vec3) -> f32 {
+    rims.iter()
+        .map(|&[a, b]| {
+            let t = (q - a).dot(b - a) / a.distance_squared(b).max(1e-12);
+            q.distance(a.lerp(b, t.clamp(0., 1.)))
+        })
+        .fold(REACH, f32::min)
+}
+
 /// Lay the skin that a dress or a shoe covers well under it, and hang it on the
 /// joints of the cloth above. Past the edge both changes fade out.
 pub fn tuck(v: &mut [SkinVertex], indices: &[u16], parts: &[Part]) {
@@ -189,16 +199,9 @@ pub fn tuck(v: &mut [SkinVertex], indices: &[u16], parts: &[Part]) {
             let out = out * out.dot(bare.normal.into()).signum();
             let height = (p - q).dot(out);
             let beyond = ((p - q) - out * height).length();
-            let inside = rims
-                .iter()
-                .map(|&[a, b]| {
-                    let t = (q - a).dot(b - a) / a.distance_squared(b).max(1e-12);
-                    q.distance(a.lerp(b, t.clamp(0., 1.)))
-                })
-                .fold(REACH, f32::min);
             // The legs move about freely inside a skirt.
             let snug = if skirt { smooth(0.92, 1.02, p.y) } else { 1. };
-            let depth = 0.0026 + 0.0054 * smooth(0., 0.020, inside);
+            let depth = 0.0026 + 0.0054 * smooth(0., 0.020, inside(rims, q));
             let depth = depth * (1. - smooth(0., 0.018, beyond));
             let pos = (p - out * ((depth + height).clamp(0., 0.012) * snug)).into();
             let hold = snug * (1. - smooth(0.013, REACH, gap));
@@ -387,8 +390,11 @@ fn shirt(
         * (2. / sleeve.len() as f32);
     // How far the skin comes out on every side where the cuff ends.
     let wrist: Vec<Vec3> = (skin.iter().map(|&k| Vec3::from(v[k as usize].pos) - hand))
-        .filter(|p| (jacket - 0.01..end + 0.004).contains(&p.dot(along)) && p.length() < 0.07)
-        .map(|p| p.reject_from_normalized(along))
+        .filter(|p| p.length() < 0.07)
+        .map(|p| (p.dot(along), p.reject_from_normalized(along)))
+        .map(|(level, out)| (level - slant.dot(out.normalize()), out))
+        .filter(|(level, _)| (jacket - 0.01..end + 0.004).contains(level))
+        .map(|(_, out)| out)
         .collect();
     let bound = |d: Vec3| wrist.iter().map(|p| p.dot(d)).fold(0.020, f32::max);
     let start = v.len() as u16;
@@ -398,7 +404,16 @@ fn shirt(
             let d = e1 * x + e2 * y;
             // An ellipse through the bounds on four sides.
             let [a, b] = [bound(e1 * x.signum()), bound(e2 * y.signum())];
-            let p = e1 * (x * a) + e2 * (y * b) + d * 0.004;
+            let mut p = e1 * (x * a) + e2 * (y * b) + d * 0.004;
+            if s == end {
+                // The root of the thumb stands out between those sides.
+                let way = p.normalize();
+                let thumb = (wrist.iter())
+                    .map(|q| (q.dot(way), q.length()))
+                    .filter(|(out, whole)| *out > 0.96 * whole)
+                    .fold(0., |most, (out, _)| f32::max(most, out));
+                p = way * p.length().max(thumb + 0.0015);
+            }
             let p = hand + p + along * (s + slant.dot(d));
             let own = sleeve
                 .iter()
@@ -461,6 +476,36 @@ mod tests {
             .sum()
     }
 
+    fn own(i: &[u16], parts: &[Part], kind: impl Fn(&Part) -> bool) -> Vec<u16> {
+        let mut first = 0;
+        let mut own = vec![];
+        for p in parts {
+            if kind(p) {
+                own.extend_from_slice(&i[first..first + p.indices]);
+            }
+            first += p.indices;
+        }
+        own
+    }
+
+    /// A point of a mesh, held by the corners of its triangle.
+    type Spot = ([u16; 3], Vec3);
+
+    fn on((tri, share): Spot, of: impl Fn(u16) -> Vec3) -> Vec3 {
+        (0..3).map(|n| of(tri[n]) * share[n]).sum()
+    }
+
+    /// The spot closest to a point.
+    fn closest(mesh: &[[u16; 3]], p: Vec3, at: impl Fn(u16) -> Vec3) -> Spot {
+        mesh.iter()
+            .map(|t| (*t, nearest(t.map(&at), p)))
+            .min_by(|a, b| {
+                let far = |s: Spot| on(s, &at).distance(p);
+                far(*a).total_cmp(&far(*b))
+            })
+            .unwrap()
+    }
+
     #[test]
     fn necklines_curve_and_no_skin_breaks_through_a_dress_that_moves() {
         let dir = Resources::locate().unwrap().wardrobe;
@@ -470,23 +515,14 @@ mod tests {
             let (mut v, mut i) = actor.mesh(&dir).unwrap();
             let mut parts = actor.parts.clone();
             crate::wardrobe::satin::fit(&mut v, &mut i, &mut parts).unwrap();
+            crate::wardrobe::cloth::drape(&mut v, &i, &parts, &actor.joints, id);
             let count = v.len();
             curve(&mut v, &mut i, &mut parts);
             tuck(&mut v, &i, &parts);
             assert!(v.len() < count + 700, "{id}: {} more", v.len() - count);
             assert_eq!(i.len(), parts.iter().map(|p| p.indices).sum::<usize>());
-            let part = |f: &dyn Fn(&Part) -> bool| {
-                let mut first = 0;
-                let mut own = vec![];
-                for p in &parts {
-                    if f(p) {
-                        own.extend_from_slice(&i[first..first + p.indices]);
-                    }
-                    first += p.indices;
-                }
-                own
-            };
-            let (dress, skin) = (part(&is_dress), part(&|p| p.kind == "skin"));
+            let dress = own(&i, &parts, is_dress);
+            let skin = own(&i, &parts, |p| p.kind == "skin");
             let mut bends = turns(&v, &dress);
             bends.sort_by(f32::total_cmp);
             let usual = bends[bends.len() * 9 / 10].to_degrees();
@@ -495,34 +531,33 @@ mod tests {
                 "{id}: the edge turns {usual} degrees at a time"
             );
 
-            // Skin that lies a centimetre inside the edge in the bind pose
-            // stays behind the cloth in every pose.
+            // Skin that the dress covers in the bind pose stays behind the
+            // cloth in every pose.
             let at = |k: u16| Vec3::from(v[k as usize].pos);
-            let rims: Vec<_> = (open_edges(&v, &dress).iter())
-                .map(|e| at(e.a).midpoint(at(e.b)))
-                .collect();
-            let upper: Vec<[u16; 3]> = (dress.as_chunks::<3>().0.iter())
-                .filter(|t| t.iter().all(|&k| at(k).y > 1.05))
-                .copied()
-                .collect();
-            let under: Vec<(u16, [u16; 3], Vec3)> = (skin.iter().copied())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .filter_map(|k| {
-                    let p = at(k);
-                    let (tri, share, q) = upper
-                        .iter()
-                        .map(|t| {
-                            let share = nearest(t.map(at), p);
-                            (*t, share, (0..3).map(|n| at(t[n]) * share[n]).sum::<Vec3>())
-                        })
-                        .min_by(|a, b| a.2.distance(p).total_cmp(&b.2.distance(p)))?;
-                    let covered =
-                        q.distance(p) < 0.012 && rims.iter().all(|r| r.distance(q) > 0.010);
-                    covered.then_some((k, tri, share))
-                })
+            let upper = |own: &[u16]| -> Vec<[u16; 3]> {
+                let all = own.as_chunks::<3>().0.iter().copied();
+                all.filter(|t| t.iter().all(|&k| at(k).y > 1.05)).collect()
+            };
+            let (cloth, body) = (upper(&dress), upper(&skin));
+            let edges = open_edges(&v, &dress);
+            let rims: Vec<_> = edges.iter().map(|e| [at(e.a), at(e.b)]).collect();
+            let close = |&(bare, over): &(Spot, Spot)| on(bare, at).distance(on(over, at)) < 0.012;
+            let under: Vec<_> = (skin.iter().collect::<BTreeSet<_>>().into_iter())
+                .map(|&k| (([k; 3], Vec3::X), closest(&cloth, at(k), at)))
+                .filter(|&(_, over)| inside(&rims, on(over, at)) > 0.002)
+                .filter(close)
                 .collect();
             assert!(under.len() > 40, "{id}: only {} covered", under.len());
+            // So does the skin all along the edge of a halter, which is one
+            // sheet laid on the body. The other dresses are turned in at the
+            // edge or stand clear of the skin there.
+            let along: Vec<_> = (edges.iter())
+                .filter(|e| [0, 8, 14].contains(&id) && at(e.a).y.min(at(e.b).y) > 1.05)
+                .map(|e| ([e.a, e.b, e.b], vec3(0.5, 0.5, 0.)))
+                .map(|over| (closest(&body, on(over, at), at), over))
+                .filter(close)
+                .collect();
+            assert_eq!(along.len() > 200, [0, 8, 14].contains(&id), "{id}");
             for f in 0..24 {
                 let time = f as f32 * 0.37;
                 let motion = Motion {
@@ -544,23 +579,34 @@ mod tests {
                         ..Default::default()
                     },
                 );
-                let out = under
-                    .iter()
-                    .map(|(k, tri, share)| {
-                        // One triangle in the fold of an armpit may turn over,
-                        // so go by the normals of the cloth around it. Those
-                        // of a lining face the skin.
-                        let out = |of: &dyn Fn(&SkinVertex) -> Vec3| -> Vec3 {
-                            (0..3).map(|n| of(&v[tri[n] as usize]) * share[n]).sum()
-                        };
-                        let side = out(&|v| v.normal.into()).dot(v[*k as usize].normal.into());
-                        let up = out(&|v| turned(v, &pose.bones)).normalize() * side.signum();
-                        let q = out(&|v| posed(v, &pose.bones));
-                        (posed(&v[*k as usize], &pose.bones) - q).dot(up)
-                    })
-                    .fold(f32::MIN, f32::max);
-                assert!(out < -0.001, "{id}: skin comes to {out} m at frame {f}");
+                let out = |of: &[(Spot, Spot)]| {
+                    of.iter()
+                        .map(|&(bare, over)| {
+                            // One triangle in the fold of an armpit may turn
+                            // over, so go by the normals of the cloth around
+                            // it. Those of a lining face the skin.
+                            let normal = |k: u16| Vec3::from(v[k as usize].normal);
+                            let side = on(over, normal).dot(on(bare, normal));
+                            let up = on(over, |k| turned(&v[k as usize], &pose.bones));
+                            let to = |s| on(s, |k| posed(&v[k as usize], &pose.bones));
+                            (to(bare) - to(over)).dot(up.normalize() * side.signum())
+                        })
+                        .fold(f32::MIN, f32::max)
+                };
+                let (skin, edge) = (out(&under), out(&along));
+                assert!(skin < -0.001, "{id}: skin comes to {skin} m at frame {f}");
+                assert!(
+                    edge < 0.,
+                    "{id}: skin comes over the edge by {edge} m at {f}"
+                );
             }
+
+            // A side without a hem ends short of its neighbours.
+            let sheet = v.len() as u16;
+            crate::wardrobe::cloth::hem(&mut v, &mut i, &mut parts);
+            let open = open_edges(&v, &own(&i, &parts, is_dress));
+            let bare = open.iter().filter(|e| e.a < sheet && e.b < sheet).count();
+            assert_eq!(bare, 0, "{id}: sides without a hem");
         }
     }
 
@@ -579,6 +625,7 @@ mod tests {
             assert_eq!(i.len(), parts.iter().map(|p| p.indices).sum::<usize>());
             let suit = parts.iter().position(|p| p.kind == "suit").unwrap();
             let first = parts[..suit].iter().map(|p| p.indices).sum::<usize>();
+            let skin = own(&i, &parts, |p| p.kind == "skin");
             let own = &i[first..first + parts[suit].indices];
             for wrist in [8, 18] {
                 let hand = actor.joints[wrist];
@@ -603,6 +650,29 @@ mod tests {
                     };
                     let shown = end(true) - end(false);
                     assert!((0.007..0.012).contains(&shown), "{id}: {shown} of linen");
+
+                    // The wrist fills the cuff without coming through it.
+                    let split = |k: u16| {
+                        let p = Vec3::from(v[k as usize].pos) - hand;
+                        (p.dot(along), p.reject_from_normalized(along))
+                    };
+                    let linen: Vec<_> = (own.iter())
+                        .filter(|&&k| v[k as usize].uv == BARE_SLEEVES.1)
+                        .map(|&k| split(k))
+                        .filter(|(level, _)| (end(true) - 0.03..0.06).contains(level))
+                        .collect();
+                    for (level, out) in skin.iter().map(|&k| split(k)) {
+                        let over = (linen.iter())
+                            .filter(|(end, _)| (level + 0.0005..level + 0.008).contains(end))
+                            .filter(|(_, q)| q.length() > 0.02 && q.angle_between(out) < 0.12)
+                            .map(|(_, q)| q.length())
+                            .reduce(f32::max);
+                        let past = over.map_or(0., |over| out.length() - over);
+                        assert!(
+                            past <= 0. || out.length() > 0.07,
+                            "{id}: {past} m at {wrist}"
+                        );
+                    }
                 }
             }
         }
