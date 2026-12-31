@@ -359,6 +359,7 @@ fn sphere() -> Mesh {
             })
             .collect(),
         indices: f.into_flattened(),
+        ..Default::default()
     }
 }
 

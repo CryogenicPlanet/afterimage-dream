@@ -4,6 +4,8 @@ mod afterimage;
 mod crevice;
 mod diffraction;
 mod faces;
+mod fluid;
+mod probe;
 mod gpu_profile;
 mod horizon;
 mod pipeline;
@@ -589,6 +591,11 @@ impl PreparedGeometry {
     fn upload(self, d: &gpu::Device) -> Geometry {
         // Stand-ins follow the full mesh, so 0..n is always the whole detail.
         let n = self.mesh.indices.len() as u32;
+        let facets = if rays::input(d).is_empty() {
+            vec![]
+        } else {
+            rays::facets(&self.mesh)
+        };
         let mut indices = self.mesh.indices;
         let coarse = self.mesh.coarse.iter().map(|level| {
             let start = indices.len() as u32;
@@ -606,11 +613,7 @@ impl PreparedGeometry {
         };
         Geometry {
             finish: self.finish,
-            facets: if rays::input(d).is_empty() {
-                vec![]
-            } else {
-                rays::facets(&self.mesh)
-            },
+            facets,
             body: None,
             v: init(
                 d,
@@ -1698,6 +1701,12 @@ pub struct Renderer {
     reflections: u8,
     shadows: u8,
     aperture_subframe: bool,
+    // The display drops ticks it cannot afford. Captures replay them all.
+    live: bool,
+    water: Option<fluid::Fluid>,
+    water_supported: bool,
+    probe: Option<probe::Probe>,
+    costumes: std::path::PathBuf,
     basin: gpu::Texture,
     fields: volume::Fields,
     pipelines: Pipelines,
@@ -1962,6 +1971,7 @@ impl Renderer {
                 parts,
             });
         }
+        let water_supported = fluid::supported(&d, &adapter);
         let targets = Targets::new(
             &d,
             &pipelines,
@@ -1995,6 +2005,11 @@ impl Renderer {
             reflections,
             shadows,
             aperture_subframe: false,
+            live: false,
+            water: None,
+            probe: None,
+            water_supported,
+            costumes: res.wardrobe.clone(),
             basin,
             fields,
             pipelines,
@@ -2065,6 +2080,8 @@ impl Renderer {
         }
     }
     fn rebuild_shadows(&mut self) {
+        // It holds on to the old shadow maps.
+        self.probe = None;
         let ultra = self.is_ultra();
         let atlas = practicals::Atlas::new(self.shadows);
         let valley = atlas.valley();
@@ -2152,6 +2169,7 @@ impl Renderer {
             gpu::CurrentSurfaceTexture::Validation => bail!("Failed to acquire display surface"),
         };
         let target = image.texture.create_view(&Default::default());
+        self.live = true;
         self.render(view, &target, false)?;
         self.queue.present(image);
         // Release one-shot photograph capture buffers once back in live native play.
@@ -2276,6 +2294,48 @@ impl Renderer {
         self.lamps_revision = v.venue.lamps_revision;
     }
 
+    /// Bring the simulated water up to the picture's instant.
+    fn prepare_water(&mut self, v: &View) -> Result<()> {
+        let Some((l, fraction)) = v.liquid.as_ref().filter(|_| self.water_supported) else {
+            self.water = None;
+            self.probe = None;
+            return Ok(());
+        };
+        let tier = usize::from(self.reflections.max(self.shadows).min(3));
+        let drops = fluid::DROPS[tier];
+        if self.water.as_ref().is_none_or(|w| !w.fits(l, drops)) {
+            let actor = l.model();
+            let a = &self.wardrobe.actors()[actor];
+            let (mut vertices, mut indices) = a.mesh(&self.costumes)?;
+            let mut parts = a.parts.clone();
+            crate::wardrobe::satin::fit(&mut vertices, &mut indices, &mut parts)?;
+            self.water = Some(fluid::Fluid::new(
+                &self.device,
+                drops,
+                actor,
+                (&vertices, &indices, &parts),
+                [&self.frame[STAGE], &self.frame[0]],
+            ));
+        }
+        let water = self.water.as_mut().unwrap();
+        water.advance(&self.device, &self.queue, &self.wardrobe, l, self.live);
+        water.focus(&self.queue, l, *fraction);
+        if self.probe.is_none() {
+            self.probe = Some(probe::Probe::new(
+                &self.device,
+                &self.pipelines,
+                &self.lighting,
+                &self.skin,
+                [
+                    (&self.light_depth, &self.lighting.basin),
+                    (&self.valley_depth, &self.spectrum.view),
+                ],
+                self.is_ultra(),
+            ));
+        }
+        Ok(())
+    }
+
     fn render(&mut self, mut v: View, output: &gpu::TextureView, read: bool) -> Result<()> {
         let mezzanine = if v.depth == dream_layers::Depth::Hotel && v.environment.mezzanine {
             crate::mezzanine::HEIGHT
@@ -2294,6 +2354,7 @@ impl Renderer {
             None
         };
         self.prepare_scene(&v, light_shell);
+        self.prepare_water(&v)?;
         let t = &mut self.targets;
         let d = &self.device;
         let q = &self.queue;
@@ -2897,6 +2958,47 @@ impl Renderer {
         let horizon_pipeline = self
             .horizon
             .pipeline(&self.pipelines, !v.foreground.streets.is_empty());
+        if let (Some(water), Some(probe)) = (&mut self.water, &mut self.probe) {
+            let lit = usize::from(lights[0].center.w > 0. || flags.spots[0].lit());
+            let due = probe.due(q, &views[STAGE], water.middle(), self.live);
+            for (face, view) in &due {
+                let frustum = venue::Frustum::new(view, None);
+                let mut r = probe.expose(&mut cmd, *face, &mut times);
+                r.set_bind_group(0, &probe.common[*face], &[]);
+                r.set_bind_group(1, &t.blank, &[]);
+                let p = &self.pipelines;
+                for batch in [&self.room, &self.foreground] {
+                    let pipes = [&p.opaque, &p.covered, &p.core_covered, &p.core_wall];
+                    batch.colour_opaque(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                }
+                r.set_pipeline(horizon_pipeline);
+                r.set_bind_group(0, &probe.valley[*face], &[]);
+                self.horizon.draw(&mut r, &frustum);
+                r.set_bind_group(0, &probe.common[*face], &[]);
+                r.set_pipeline(&p.skin[lit]);
+                for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
+                    let model = &self.cast[model_id(id)];
+                    r.set_vertex_buffer(0, model.vertices.slice(..));
+                    r.set_index_buffer(model.indices.slice(..), gpu::IndexFormat::Uint16);
+                    for (range, materials, _) in &model.parts {
+                        r.set_bind_group(1, materials, &[]);
+                        r.draw_indexed(range.clone(), 0, id as u32..id as u32 + 1);
+                    }
+                }
+                r.set_pipeline(&p.sky);
+                r.set_bind_group(1, &t.blank, &[]);
+                r.draw(0..3, 0..1);
+                for batch in [&self.room, &self.foreground] {
+                    let pipes = [&p.alpha, &p.core_alpha, &p.optical_alpha];
+                    batch.colour_alpha(&mut r, &self.meshes, &frustum, pipes.map(|p| &p[lit]));
+                }
+            }
+            if !due.is_empty() {
+                probe.develop(&mut cmd, &self.pipelines);
+            }
+            let seen = (&t.hdr, &t.depth, &probe.map, &t.reflection[0]);
+            water.fit(d, &self.pipelines, seen);
+        }
         for &pass in &passes {
             // Project receivers with the stage camera, then clip in texels
             // of this pass. Reduced quality tiers have smaller targets.
@@ -3209,7 +3311,11 @@ impl Renderer {
                         view: if half { &t.reflection_depth } else { &t.depth },
                         depth_ops: Some(gpu::Operations {
                             load: gpu::LoadOp::Load,
-                            store: if !stage && !linked_air && shade.is_none() {
+                            store: if !stage
+                                && !linked_air
+                                && shade.is_none()
+                                && self.water.is_none()
+                            {
                                 gpu::StoreOp::Discard
                             } else {
                                 gpu::StoreOp::Store
@@ -3338,6 +3444,11 @@ impl Renderer {
             } else {
                 drop(r);
             }
+            if pass == 0
+                && let Some(water) = &self.water
+            {
+                water.reflect(&mut cmd, colour, &t.reflection_depth, window, &mut times);
+            }
             if pass == 0 && !t.floor_mips.is_empty() {
                 for (mip_idx, (dst, bg)) in t.floor_mips.iter().enumerate() {
                     let mut mip = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -3356,6 +3467,9 @@ impl Renderer {
                     mip.draw(0..3, 0..1);
                 }
             }
+        }
+        if let Some(water) = &mut self.water {
+            water.draw(&mut cmd, &self.pipelines, (&t.hdr, &t.depth), &mut times);
         }
         {
             let mut reading = attachment(&t.reading).unwrap();
