@@ -408,7 +408,7 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,frown:f32,du:vec2f,dv:ve
     // Tired under the eyes, more on some than on others.
     color*=mix(vec3f(1.),vec3f(.80,.74,.80),under*(.40+.55*twin)*(1.-.5*powder));
     var height=0.;
-    var oil=.10+.42*(spot(q,vec2f(.790,0.),vec2f(.028,.060))+nose+spot(q,vec2f(.852,0.),vec2f(.020,.007))
+    var oil=.08+.28*(spot(q,vec2f(.790,0.),vec2f(.028,.060))+nose+spot(q,vec2f(.852,0.),vec2f(.020,.007))
         +.45*chin+.85*spot(q,vec2f(.858,.052),vec2f(.012,.022)));
     // Grease lies in patches, which is what breaks up a highlight.
     oil*=(.20+1.6*patchy*mix(1.,.5+mottle,.8))*(1.-.75*powder)*(.7+.6*twin);
