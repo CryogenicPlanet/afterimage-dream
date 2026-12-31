@@ -315,7 +315,7 @@ Rebuild the local app with `./build.sh`. For changes to the native Jolt or Detou
 "./Borrowed Sleep.app/Contents/MacOS/after-the-vows" --offline --seed 1737325
 ```
 
-The three reference extraction seeds are 1737324, 1737325 and 1737326. A normal launch picks a fresh variant of the first. Use `DREAM_SEED` or `--seed` to repeat a setup. `--agents codex|luna|terra|sonnet` selects a preset. `--offline` disables live sessions. `VOWS_MUTE=1` starts muted. `--portable` switches from native presentation to a GPUI image surface. The latter uses window-relative mouse deltas. Both paths have been checked on Apple silicon. Other operating systems still need platform dependencies, a compatible Blood toolchain and their own build and input tests.
+The three reference extraction seeds are 1737324, 1737325 and 1737326. A normal launch picks a fresh variant of the first. Use `DREAM_SEED` or `--seed` to repeat a setup. `--agents codex|luna|terra|sonnet` selects a preset. `--offline` disables live sessions. `VOWS_MUTE=1` starts muted. To substitute your own personal kick/chanson track (e.g., an Edith Piaf `.wav` recording) without modifying the repo, drop a `.wav` or 24 kHz mono s16le `.pcm` at `~/Library/Application Support/After the Vows GPUI/music/kick.wav` or set `VOWS_KICK_TRACK=/path/to/track.wav`; it plays in the ballroom and time-stretches through deeper dream layers, falling back to the built-in original chanson when absent. `--portable` switches from native presentation to a GPUI image surface. The latter uses window-relative mouse deltas. Both paths have been checked on Apple silicon. Other operating systems still need platform dependencies, a compatible Blood toolchain and their own build and input tests.
 
 ## Verification
 

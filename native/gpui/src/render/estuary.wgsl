@@ -1,11 +1,13 @@
 // Paired with render/horizon/water.rs. Occupancy and real quay lights are
 // baked in the unfurled map. Project a ray back into it, even on the return
 // leg of the fold, instead of clamping to pixels in the current viewport.
+struct WaterRow { cells:array<vec4f,384> }
+struct StreamRow { cells:array<vec4f,256> }
 struct Waterfront {
-    columns:array<vec4f,147456>, // ground, bottom and top of second layer, material
+    columns:array<WaterRow,384>, // ground, bottom and top of second layer, material
     lights:array<vec4f,1024>,   // alternating xyz/colour and animation
     bins:array<vec4f,28672>,
-    stream:array<vec4f,65536>,
+    stream:array<StreamRow,256>,
     wakeOrigin:vec4f,
     wake:array<vec4f,9216>,
 }
@@ -23,9 +25,8 @@ fn streamAt(p:vec2f)->vec4f {
     let q=clamp(p+127.5,vec2f(0.),vec2f(255.));
     let b=min(vec2u(q),vec2u(254u));
     let u=q-vec2f(b);
-    let i=b.x+b.y*256u;
-    return mix(mix(quay.stream[i],quay.stream[i+1u],u.x),
-               mix(quay.stream[i+256u],quay.stream[i+257u],u.x),u.y);
+    return mix(mix(quay.stream[b.y].cells[b.x],quay.stream[b.y].cells[b.x+1u],u.x),
+               mix(quay.stream[b.y+1u].cells[b.x],quay.stream[b.y+1u].cells[b.x+1u],u.x),u.y);
 }
 fn wakeAt(p:vec2f)->vec4f {
     let domain=quay.wakeOrigin;
@@ -39,7 +40,7 @@ fn wakeAt(p:vec2f)->vec4f {
 }
 fn waterCell(p:vec2f)->vec4f {
     let q=vec2u(clamp(floor((p+128.)*1.5),vec2f(0.),vec2f(383.)));
-    return quay.columns[q.x+384u*q.y];
+    return quay.columns[q.y].cells[q.x];
 }
 // Same inverse as Bend::unmap: this probe only needs the compressed height
 // for its interval tests. It can pass through the empty centre of the curl.
@@ -123,7 +124,8 @@ fn quayLights(v:Varying,normal:vec3f,view:vec3f,up:vec3f,pixel:f32)->vec3f {
         let li=to*inverseSqrt(dist2);
         let exposure=dot(up,li);
         if exposure<.017 {continue;}
-        let h=normalize(view+li);
+        let hv=view+li;
+        let h=hv*inverseSqrt(max(1e-8,dot(hv,hv)));
         // The river's waves lie across its banks, so light runs further
         // along the line of sight than to its sides.
         let off=h-normal*dot(normal,h);
@@ -135,57 +137,93 @@ fn quayLights(v:Varying,normal:vec3f,view:vec3f,up:vec3f,pixel:f32)->vec3f {
         let wash=1./(1.+49.*u);
         let color=u32(l.w);
         let light=vec3f(vec3u(color>>16u,color>>8u,color)&vec3u(255u))/255.;
-        let glint=peak*core*core+.13*wash*wash+.023*exposure;
-        total+=(light*light+.37*core)*glint*falloff*smoothstep(.017,.19,exposure);
+        let glint=peak*core*core+.022*wash*wash;
+        // What enters the water comes back green. Red is absorbed first.
+        let body=light*vec3f(.0022,.0100,.0092)*exposure;
+        total+=((light*light+.37*core)*glint+body)*falloff*smoothstep(.017,.19,exposure);
     }
     return total*(1.-f.air.x)*(1.-f.air.x*.7);
 }
 
-// A cluster of submerged stones. Metric space keeps shingle a few
-// centimetres across, down to the silt that fills the contact shadows.
-fn shingle(p:vec2f,light:vec2f,pixel:f32)->vec3f {
-    let sand=mix(vec3f(.102,.077,.054),vec3f(.42,.338,.15),fibres(p*1.41));
-    let gravel=fibres(p*23.)*.55+fibres(p*7.4)*.45;
-    let grit=sand*(.34+gravel);
-    if pixel>.089{return grit;}
-    let gravelBank=fibres(p*.81+.47*gravel);
-    let grid=p*vec2f(8.97,11.1)+.22*fibres(2.46*p)+vec2f(1.16*gravelBank,.81*fibres(p*1.41));
-    let home=floor(grid);
-    var d=4.;
-    var edge=4.;
-    var hit=vec2f(0.);
-    var shade=.5;
-    for(var j=-1;j<=1;j++){
-        for(var i=-1;i<=1;i++) {
-            let cell=home+vec2f(f32(i),f32(j));
-            let seed=vec2f(grain(cell),grain(cell+vec2f(9.3,18.1)));
-            let delta=grid-cell-.5-(seed-.5)*.91;
-            let ds=dot(delta,delta);
-            if ds<d {
-                edge=d;d=ds;hit=delta;shade=grain(cell*.719+3.);
-            }else{edge=min(ds,edge);}
-        }
+// One layer of water-worn stones, each an ellipse with a flattened crown.
+// Where two overlap the higher one hides the other, so every stone keeps a
+// round outline. Returns the slope of the crown, its height and a number for
+// its colour. Between stones the height is minus the gap to the nearest one.
+fn cobbles(p:vec2f,size:f32,share:f32)->vec4f {
+    let q=p/size;
+    let home=floor(q);
+    var top=vec4f(0.,0.,-1.,0.);
+    for(var k=0;k<9;k++) {
+        let c=home+vec2f(f32(k%3)-1.,f32(k/3)-1.);
+        let s=vec3f(grain(c),grain(c+17.3),grain(c+41.9));
+        if s.z>share {continue;}
+        let turn=6.2831853*fract(s.x*7.3+s.y*3.1);
+        let axis=vec2f(cos(turn),sin(turn));
+        let r=vec2f(.60,.45)*(.62+.60*fract(s.x*31.+s.y));
+        let d=q-c-.5-(s.xy-.5)*.62;
+        let u=vec2f(dot(d,axis),dot(d,vec2f(-axis.y,axis.x)))/r;
+        let l=dot(u,u);
+        if l<1. {
+            let h=r.y*sqrt(1.-l*l);
+            if h>top.z {
+                let g=min(2.*l*r.y*r.y/max(h,.01),1.6)*u/r;
+                top=vec4f(g.x*axis+g.y*vec2f(-axis.y,axis.x),h,fract(s.z*57.+s.x));
+            }
+        } else if top.z<=0. {top.z=max(top.z,1.-l);}
     }
-    let h=sqrt(saturate(1.-d*2.03));
-    let bevel=smoothstep(.0,.19,edge-d);
-    let lightness=.49+.49*dot(normalize(vec3f(1.22*hit,h+.24)),normalize(vec3f(light,.47)));
-    let stone=mix(vec3f(.073,.057,.045),vec3f(.72,.68,.53),shade*shade);
-    let pebbles=mix(grit*.38,stone*(.42+gravel*.51)*lightness,bevel*smoothstep(.0,.39,h)*smoothstep(.09,.65,gravelBank));
-    return mix(pebbles,grit,smoothstep(.012,.088,pixel));
+    return top;
+}
+// The bed of the river and the strand beside it: boulders over cobbles over
+// gravel, with sand where the current is slack. All sizes are in metres.
+fn shingle(p:vec2f,light:vec2f,pixel:f32)->vec3f {
+    let slack=fibres(p*.47+13.);
+    let gravel=fibres(p*23.)*.55+fibres(p*7.4)*.45;
+    let sand=mix(vec3f(.075,.062,.048),vec3f(.215,.178,.118),fibres(p*1.41))*(.42+.9*gravel);
+    let worn=mix(vec3f(.155,.150,.140),sand,.35+.4*smoothstep(.55,.75,slack));
+    let fade=smoothstep(.030,.095,pixel);
+    if fade>=1. {return worn*(.75+.5*gravel);}
+    // Bend the lattice, so that no outline is an exact ellipse.
+    let q=p+.045*(vec2f(fibres(p*6.1),fibres(p*6.1+19.))-.5)+.012*(gravel-.5);
+    var bed=cobbles(q,.62,.34*smoothstep(.72,.45,slack));
+    var shade=1.;
+    if bed.z<=0. {
+        shade=smoothstep(-.1,.55,-bed.z);
+        bed=cobbles(q+31.7,.23,.94-.75*smoothstep(.55,.75,slack));
+    }
+    if bed.z<=0. && pixel<.03 {
+        shade*=.25+.75*smoothstep(0.,.8,-bed.z);
+        bed=cobbles(q*mat2x2f(.8,.6,-.6,.8),.085,.80);
+    }
+    var ground=sand*shade*(.45+.55*smoothstep(0.,.8,-bed.z));
+    if bed.z>0. {
+        let kind=bed.w;
+        let grit=fibres(p*61.+kind*90.)*.6+fibres(p*(17.+20.*kind)+7.)*.4;
+        var stone=mix(vec3f(.070,.078,.088),vec3f(.245,.228,.202),kind*kind);
+        stone=mix(stone,vec3f(.185,.112,.080),.7*step(.80,kind)*step(kind,.90));
+        stone=mix(stone,vec3f(.47,.455,.425),step(.955,kind));
+        // Slime greens the crowns where the water stands.
+        stone=mix(stone,vec3f(.050,.060,.028),.55*smoothstep(.35,.7,slack)*smoothstep(.5,.15,length(bed.xy)));
+        let n=normalize(vec3f(-bed.xy*1.15,1.));
+        let lit=.42+.70*saturate(dot(n,normalize(vec3f(light,.75))))*n.z;
+        ground=stone*(.66+.62*grit)*lit*shade;
+    }
+    return mix(ground,worn,fade);
 }
 fn riverBed(v:Varying,normal:vec3f,n:vec3f,view:vec3f,base:vec3f,depth:f32,pixel:f32,visibility:f32,tide:f32)->vec3f {
     let light=f.air.x;
     let water=vec3f(.0016,.003,.007)+base*vec3f(.109,.183,.114)*(.082+.88*light)*(.69+.31*visibility);
     let x=bendDirection(vec3f(1.,0.,0.),v.intrinsic);
-    let z=normalize(cross(x,n));
+    let cz=cross(x,n);
+    let z=cz*inverseSqrt(max(1e-8,dot(cz,cz)));
     let r=refract(-view,normal,.75019);
     let slope=vec2f(dot(r,x),dot(r,z))/max(.33,-dot(n,r));
     // Two corrections against the actual edited bed. A flat constant
-    // depth would make the stones slide when looking along a bank.
+    // depth would make the stones slide when looking along a bank. The bed
+    // meets the bank at the waterline, so nothing jumps there.
     let p=v.intrinsic.xz;
     let near=streamAt(p+slope*depth).w;
     let second=streamAt(p+slope*max(0.,near)).w;
-    let metres=clamp(.39*depth+.33*near+.28*second,.03,depth+.86);
+    let metres=clamp(.39*depth+.33*near+.28*second,.02,2.2*depth+.02);
     let uv=p+slope*metres;
     let path=metres*(.9+1./max(.34,-dot(n,r)));
     let silt=.44*fibres(uv*.37)+.55*fibres(uv*.083);

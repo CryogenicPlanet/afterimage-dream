@@ -45,7 +45,8 @@ pub fn cloud(vertices: &[SkinVertex], indices: &[u16], parts: &[Part]) -> Vec<Sk
         .map(|i| {
             // Low discrepancy across both the surface and the LOD boundaries.
             let a = ((i as f64 * 0.618_033_988_749_894_9 + 0.5).fract() as f32) * area;
-            let (_, corners, sewn) = triangles[triangles.partition_point(|tri| tri.0 < a)];
+            let (_, corners, sewn) =
+                triangles[triangles.partition_point(|tri| tri.0 < a).min(triangles.len() - 1)];
             let x = hash(3 * i).sqrt();
             let y = hash(3 * i + 1);
             let bc = [1. - x, x * (1. - y), x * y];

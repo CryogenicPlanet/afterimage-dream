@@ -31,14 +31,7 @@ impl MeshData {
         id
     }
 
-    fn quad(
-        &mut self,
-        corners: [Vec3; 4],
-        n: Vec3,
-        uvs: [Vec2; 4],
-        color: u32,
-        params: [f32; 4],
-    ) {
+    fn quad(&mut self, corners: [Vec3; 4], n: Vec3, uvs: [Vec2; 4], color: u32, params: [f32; 4]) {
         let base = self.vertices.len() as u32;
         for (p, uv) in corners.into_iter().zip(uvs) {
             self.push_vert(p, n, uv, color, params);
@@ -153,7 +146,8 @@ impl MeshData {
             );
             for i in 0..stride {
                 let next = (i + 1) % stride;
-                self.indices.extend_from_slice(&[bot, base + next, base + i]);
+                self.indices
+                    .extend_from_slice(&[bot, base + next, base + i]);
             }
             let &(y1, _, _, z1, w1) = rings.last().unwrap();
             let top = self.push_vert(
@@ -254,16 +248,16 @@ impl MeshData {
             let d = base + stride + i;
             self.indices.extend_from_slice(&[a, d, c, a, c, b]);
         }
-        // Sidewalls + hubcaps
+        // Sidewalls + vintage painted steel rim with subtle chrome hubcap
         for sx in [-1.0_f32, 1.0] {
             let nx = vec3(sx, 0., 0.);
-            let hub_r = radius * 0.56;
+            let hub_r = radius * 0.36;
             let hub_c = self.push_vert(
                 center + vec3(sx * (half_width + 0.014), 0., 0.),
                 nx,
                 vec2(0.1, 0.5),
                 rim_color,
-                [0.24, 0.85, part_id, 0.],
+                [0.26, 0.72, part_id, 0.],
             );
             let ring_inner = self.vertices.len() as u32;
             for i in 0..sides {
@@ -274,7 +268,7 @@ impl MeshData {
                     nx,
                     vec2(0.1, 0.5),
                     rim_color,
-                    [0.28, 0.78, part_id, 0.],
+                    [0.42, 0.38, part_id, 0.],
                 );
             }
             let ring_outer = self.vertices.len() as u32;
@@ -286,7 +280,7 @@ impl MeshData {
                     nx,
                     vec2(0.0, 0.5),
                     tyre_color,
-                    [0.82, 0.02, part_id, 0.],
+                    [0.88, 0.02, part_id, 0.],
                 );
             }
             for i in 0..stride {
@@ -328,15 +322,15 @@ impl MeshData {
 pub fn person_mesh() -> MeshData {
     let mut m = MeshData::new();
 
-    // Part 0: Upper overcoat torso (y = 0.84 .. 1.42) + collar/scarf
+    // Part 0: Upper overcoat torso (y = 0.84 .. 1.42) + tailored shoulders & collar
     m.loft_y(
         Vec3::ZERO,
         &[
-            (0.84, 0.165, 0.115, 0.0, 0.0),
-            (0.98, 0.158, 0.110, 0.005, 0.25),
-            (1.16, 0.185, 0.122, 0.008, 0.6),
-            (1.33, 0.205, 0.118, 0.002, 0.9),
-            (1.40, 0.140, 0.092, 0.0, 1.0),
+            (0.84, 0.158, 0.110, 0.0, 0.0),
+            (0.98, 0.146, 0.104, 0.005, 0.25),
+            (1.16, 0.184, 0.120, 0.008, 0.6),
+            (1.34, 0.214, 0.120, 0.002, 0.9),
+            (1.40, 0.144, 0.094, 0.0, 1.0),
             (1.43, 0.072, 0.072, 0.0, 1.0),
         ],
         10,
@@ -347,13 +341,13 @@ pub fn person_mesh() -> MeshData {
         0.0,
         true,
     );
-    // Warm scarf / coat collar band
+    // Warm scarf / coat collar band + draped front tail catching lamp light
     m.loft_y(
         Vec3::ZERO,
         &[
-            (1.375, 0.112, 0.098, 0.015, 1.0),
-            (1.425, 0.102, 0.092, 0.012, 1.0),
-            (1.455, 0.076, 0.076, 0.004, 1.0),
+            (1.365, 0.120, 0.104, 0.018, 1.0),
+            (1.425, 0.106, 0.096, 0.014, 1.0),
+            (1.460, 0.078, 0.078, 0.005, 1.0),
         ],
         10,
         0xffffff,
@@ -363,15 +357,23 @@ pub fn person_mesh() -> MeshData {
         0.0,
         false,
     );
+    m.box_part(
+        vec3(0.03, 1.24, 0.118),
+        vec3(0.055, 0.13, 0.018),
+        Quat::IDENTITY,
+        0xffffff,
+        0.95,
+        [0.88, 0.0, 0.0, 0.8],
+    );
 
-    // Part 4: Coat lower skirt / hem (y = 0.36 .. 0.88), swings with stride in shader
+    // Part 4: Tailored knee-length coat skirt (y = 0.48 .. 0.88), leaving striding legs visible
     m.loft_y(
         Vec3::ZERO,
         &[
-            (0.36, 0.235, 0.168, -0.01, 1.0),
-            (0.54, 0.205, 0.145, -0.005, 0.66),
-            (0.72, 0.180, 0.126, 0.0, 0.30),
-            (0.88, 0.165, 0.115, 0.0, 0.0),
+            (0.48, 0.218, 0.156, -0.008, 1.0),
+            (0.62, 0.196, 0.140, -0.004, 0.65),
+            (0.76, 0.175, 0.122, 0.0, 0.30),
+            (0.88, 0.158, 0.110, 0.0, 0.0),
         ],
         10,
         0xffffff,
@@ -487,9 +489,9 @@ pub fn person_mesh() -> MeshData {
         );
     }
 
-    // Part 7: 8-panel domed rain umbrella + curved shaft held over right shoulder
-    let umb_base = vec3(0.16, 1.18, 0.22);
-    let umb_tip = vec3(0.08, 2.02, 0.12);
+    // Part 7: 8-panel domed rain umbrella + curved shaft held cleanly above shoulder
+    let umb_base = vec3(0.20, 1.24, 0.24);
+    let umb_tip = vec3(0.10, 2.15, 0.12);
     m.tube(
         umb_base,
         umb_tip,
@@ -502,7 +504,7 @@ pub fn person_mesh() -> MeshData {
         [0.45, 0.2, 7.0, 1.0],
     );
     // Curved canopy dome (two-sided via outer and thin inner shell)
-    let center = vec3(0.09, 1.92, 0.13);
+    let center = vec3(0.11, 2.04, 0.13);
     let rings_u = [
         (0.08, 0.01),
         (0.065, 0.18),
@@ -539,9 +541,8 @@ pub fn person_mesh() -> MeshData {
             let b = base_v + r * sides_u as u32 + next;
             let c = base_v + (r + 1) * sides_u as u32 + next;
             let d = base_v + (r + 1) * sides_u as u32 + i;
-            // Both outer and inner faces so umbrella reads solid from street level
-            m.indices
-                .extend_from_slice(&[a, b, c, a, c, d, a, c, b, a, d, c]);
+            // Pipeline has cull_mode: None, so single-sided indices render from both sides.
+            m.indices.extend_from_slice(&[a, b, c, a, c, d]);
         }
     }
 
@@ -582,7 +583,13 @@ pub fn car_mesh() -> MeshData {
             let crown = if c > 0. { (1. - s * s) * 0.04 } else { 0. };
             let p = vec3(rx, mid_y + ry + crown, z);
             let n = vec3(s / hw, c / hy, 0.0).normalize();
-            m.push_vert(p, n, vec2(0.1, (z + 2.02) / 4.04), 0xffffff, [0.18, 0.42, 0.0, 0.0]);
+            m.push_vert(
+                p,
+                n,
+                vec2(0.1, (z + 2.02) / 4.04),
+                0xffffff,
+                [0.18, 0.42, 0.0, 0.0],
+            );
         }
     }
     let stride = prof as u32;
@@ -597,7 +604,10 @@ pub fn car_mesh() -> MeshData {
         }
     }
     // Cap nose and tail
-    for (ring_idx, z, nz) in [(0u32, -2.02, -1.0), (z_stations.len() as u32 - 1, 2.02, 1.0)] {
+    for (ring_idx, z, nz) in [
+        (0u32, -2.02, -1.0),
+        (z_stations.len() as u32 - 1, 2.02, 1.0),
+    ] {
         let (_, _, y0, y1) = z_stations[ring_idx as usize];
         let ctr = m.push_vert(
             vec3(0., (y0 + y1) * 0.5, z),
@@ -625,9 +635,9 @@ pub fn car_mesh() -> MeshData {
         (0.66, 0.66, 0.89),
     ];
     // Glass band around cabin
-    for s_idx in 0..cab_z.len() - 1 {
-        let (z0, w0, y0) = cab_z[s_idx];
-        let (z1, w1, y1) = cab_z[s_idx + 1];
+    for (s_idx, pair) in cab_z.windows(2).enumerate() {
+        let (z0, w0, y0) = pair[0];
+        let (z1, w1, y1) = pair[1];
         let is_roof = s_idx == 1;
         let part = if is_roof { 0.0 } else { 7.0 };
         let col = if is_roof { 0xffffff } else { 0x1a2634 };
@@ -718,8 +728,8 @@ pub fn car_mesh() -> MeshData {
                 0.30,
                 0.095,
                 12,
-                0x19191e,
-                0xc8cfd6,
+                0x111216,
+                0x464b54,
                 part_id,
             );
         }
@@ -767,8 +777,24 @@ pub fn cyclist_mesh() -> MeshData {
     let mut m = MeshData::new();
 
     // Spinning front and rear wheels (radius 0.33 m)
-    m.wheel_x(vec3(0., 0.33, 0.54), 0.33, 0.022, 12, 0x19191e, 0x7c8288, 1.0);
-    m.wheel_x(vec3(0., 0.33, -0.54), 0.33, 0.022, 12, 0x19191e, 0x7c8288, 2.0);
+    m.wheel_x(
+        vec3(0., 0.33, 0.54),
+        0.33,
+        0.022,
+        12,
+        0x19191e,
+        0x7c8288,
+        1.0,
+    );
+    m.wheel_x(
+        vec3(0., 0.33, -0.54),
+        0.33,
+        0.022,
+        12,
+        0x19191e,
+        0x7c8288,
+        2.0,
+    );
 
     // Classic steel diamond frame
     let bb = vec3(0., 0.30, -0.06);
@@ -923,14 +949,15 @@ pub fn cyclist_mesh() -> MeshData {
     m
 }
 
-/// Classic European wooden river launch (7.2 m long, 2.0 m beam, 1.42 m max height
+/// Classic European wooden river launch (7.2 m long, 2.0 m beam, 1.44 m max height
 /// so it glides safely beneath the 1.78 m stone bridge arch clearance).
-/// `part_id`: 0 = painted hull, 1 = teak/cream/brass trim, 2 = warm lit cabin glass,
-/// 3 = warm golden bow & stern lanterns, 4 = port/starboard nav lamps.
+/// `part_id`: 0 = painted hull, 1 = varnished mahogany/brass trim, 2 = warm lit cabin & skylight glass,
+/// 3 = warm golden bow & stern lantern cores, 4 = port/starboard nav lenses,
+/// 5 = cambered planked coachroof, 6 = oiled caulked teak foredeck & cockpit sole.
 pub fn boat_mesh() -> MeshData {
     let mut m = MeshData::new();
 
-    // Pointed hull stations along Z (-3.50 stern to +3.60 bow)
+    // Pointed hull stations along Z (-3.45 stern to +3.60 bow)
     // (z, half_beam_top, half_beam_chine, sheer_y, keel_y)
     let stations: &[(f32, f32, f32, f32, f32)] = &[
         (-3.45, 0.72, 0.56, 0.44, -0.24),
@@ -950,10 +977,10 @@ pub fn boat_mesh() -> MeshData {
             vec3(0., yk, z),
             vec3(wc, ym, z),
             vec3(wt, ys, z),
-            vec3(0., ys + 0.03, z), // deck centerline
+            vec3(0., ys + 0.035, z), // cambered deck centerline
         ]
     };
-    // Hull outer skin (part 0, tinted by instance)
+    // Hull outer skin (part 0, tinted by instance) + caulked teak decks (part 6)
     for pair in stations.windows(2) {
         let a = prof_pts(pair[0]);
         let b = prof_pts(pair[1]);
@@ -968,10 +995,9 @@ pub fn boat_mesh() -> MeshData {
                 n,
                 [vec2(0.1, 0.), vec2(0.1, 0.5), vec2(0.1, 1.), vec2(0.1, 0.5)],
                 0xffffff,
-                [0.28, 0.12, 0.0, 0.0],
+                [0.26, 0.14, 0.0, 0.0],
             );
         }
-        // Teak foredeck & side decks (part 1)
         for (l, r) in [(0usize, 5usize), (5usize, 4usize)] {
             let p0 = a[l];
             let p1 = a[r];
@@ -980,9 +1006,14 @@ pub fn boat_mesh() -> MeshData {
             m.quad(
                 [p0, p3, p2, p1],
                 Vec3::Y,
-                [vec2(0., 0.), vec2(0., 1.), vec2(1., 1.), vec2(1., 0.)],
-                0x6e4228,
-                [0.52, 0.06, 1.0, 0.0],
+                [
+                    vec2(p0.x, p0.z),
+                    vec2(p3.x, p3.z),
+                    vec2(p2.x, p2.z),
+                    vec2(p1.x, p1.z),
+                ],
+                0x6e4429,
+                [0.44, 0.06, 6.0, 0.0],
             );
         }
     }
@@ -994,7 +1025,7 @@ pub fn boat_mesh() -> MeshData {
             Vec3::NEG_Z,
             [vec2(0.1, 0.), vec2(0.1, 0.), vec2(0.1, 1.), vec2(0.1, 1.)],
             0xffffff,
-            [0.28, 0.12, 0.0, 0.0],
+            [0.26, 0.14, 0.0, 0.0],
         );
     }
 
@@ -1006,8 +1037,8 @@ pub fn boat_mesh() -> MeshData {
             m.tube(
                 a,
                 b,
-                0.025,
-                0.025,
+                0.024,
+                0.024,
                 5,
                 0xc89550,
                 0.0,
@@ -1017,105 +1048,458 @@ pub fn boat_mesh() -> MeshData {
         }
     }
 
-    // Low wooden passenger cabin (y = 0.44 .. 1.24, z = -1.75 .. +1.25)
-    // Lower cabin coaming (varnished mahogany)
+    // Varnished mahogany passenger cabin (z = -1.78 .. +1.28)
+    let cab_z0 = -1.78_f32;
+    let cab_z1 = 1.28_f32;
+    let cab_zc = 0.5 * (cab_z0 + cab_z1);
+    let cab_hz = 0.5 * (cab_z1 - cab_z0);
+    // Lower cabin mahogany coaming (y = 0.44 .. 0.76)
     m.box_part(
-        vec3(0., 0.62, -0.25),
-        vec3(0.76, 0.18, 1.48),
+        vec3(0., 0.60, cab_zc),
+        vec3(0.75, 0.16, cab_hz),
         Quat::IDENTITY,
-        0x522a1b,
+        0x442116,
+        0.0,
+        [0.32, 0.08, 1.0, 0.],
+    );
+    // Projecting mahogany window sill & upper eave lintel trim
+    m.box_part(
+        vec3(0., 0.755, cab_zc),
+        vec3(0.77, 0.022, cab_hz + 0.02),
+        Quat::IDENTITY,
+        0x2e150d,
+        0.0,
+        [0.34, 0.08, 1.0, 0.],
+    );
+    m.box_part(
+        vec3(0., 1.115, cab_zc),
+        vec3(0.745, 0.024, cab_hz + 0.01),
+        Quat::IDENTITY,
+        0x2e150d,
+        0.0,
+        [0.34, 0.08, 1.0, 0.],
+    );
+
+    // Recessed warm cabin glass walls on all 4 sides with vertical uv.y (0 sill -> 1 eave)
+    let gx = 0.70_f32;
+    let gy0 = 0.76_f32;
+    let gy1 = 1.10_f32;
+    let gz0 = cab_z0 + 0.05;
+    let gz1 = cab_z1 - 0.05;
+    // Starboard (+X) & Port (-X) glass
+    m.quad(
+        [
+            vec3(gx, gy0, gz0),
+            vec3(gx, gy0, gz1),
+            vec3(gx, gy1, gz1),
+            vec3(gx, gy1, gz0),
+        ],
+        Vec3::X,
+        [vec2(0., 0.), vec2(1., 0.), vec2(1., 1.), vec2(0., 1.)],
+        0xffbe68,
+        [0.16, 0.0, 2.0, 1.0],
+    );
+    m.quad(
+        [
+            vec3(-gx, gy0, gz1),
+            vec3(-gx, gy0, gz0),
+            vec3(-gx, gy1, gz0),
+            vec3(-gx, gy1, gz1),
+        ],
+        Vec3::NEG_X,
+        [vec2(0., 0.), vec2(1., 0.), vec2(1., 1.), vec2(0., 1.)],
+        0xffbe68,
+        [0.16, 0.0, 2.0, 1.0],
+    );
+    // Forward (+Z) & Aft (-Z) cabin glass
+    m.quad(
+        [
+            vec3(-gx, gy0, gz1),
+            vec3(gx, gy0, gz1),
+            vec3(gx, gy1, gz1),
+            vec3(-gx, gy1, gz1),
+        ],
+        Vec3::Z,
+        [vec2(0., 0.), vec2(0.5, 0.), vec2(0.5, 1.), vec2(0., 1.)],
+        0xffbe68,
+        [0.16, 0.0, 2.0, 1.0],
+    );
+    m.quad(
+        [
+            vec3(gx, gy0, gz0),
+            vec3(-gx, gy0, gz0),
+            vec3(-gx, gy1, gz0),
+            vec3(gx, gy1, gz0),
+        ],
+        Vec3::NEG_Z,
+        [vec2(0., 0.), vec2(0.5, 0.), vec2(0.5, 1.), vec2(0., 1.)],
+        0xffbe68,
+        [0.16, 0.0, 2.0, 1.0],
+    );
+
+    // Dark varnished mahogany corner stiles & paned mullions on all 4 cabin sides
+    for sx in [-1.0_f32, 1.0] {
+        for &sz in &[cab_z0 + 0.03, cab_z1 - 0.03] {
+            m.box_part(
+                vec3(sx * 0.71, 0.93, sz),
+                vec3(0.055, 0.185, 0.055),
+                Quat::IDENTITY,
+                0x2f170f,
+                0.0,
+                [0.36, 0.08, 1.0, 0.],
+            );
+        }
+    }
+    for mz in [-1.24, -0.74, -0.24, 0.26, 0.76] {
+        m.box_part(
+            vec3(0., 0.93, mz),
+            vec3(0.735, 0.185, 0.036),
+            Quat::IDENTITY,
+            0x341a11,
+            0.0,
+            [0.38, 0.08, 1.0, 0.],
+        );
+    }
+    for mx in [-0.24_f32, 0.24] {
+        for &mz in &[gz0 - 0.015, gz1 + 0.015] {
+            m.box_part(
+                vec3(mx, 0.93, mz),
+                vec3(0.034, 0.185, 0.030),
+                Quat::IDENTITY,
+                0x341a11,
+                0.0,
+                [0.38, 0.08, 1.0, 0.],
+            );
+        }
+    }
+
+    // Solid cambered coachroof (y = 1.12 .. 1.305) with curved underside soffit,
+    // closed arched fore/aft gables, overhanging mahogany drip-rails, brass-stanchioned
+    // grab rails, and a low glazed butterfly skylight hatch.
+    let roof_half_w = 0.85_f32;
+    let roof_z0 = -1.92_f32;
+    let roof_z1 = 1.44_f32;
+    let roof_thick = 0.046_f32;
+    let roof_y_top = |x: f32| -> f32 {
+        let u = x / roof_half_w;
+        1.305 - 0.170 * u * u
+    };
+    const R_SEGS: usize = 10;
+    let xs: [f32; R_SEGS + 1] =
+        std::array::from_fn(|i| -roof_half_w + 2.0 * roof_half_w * (i as f32 / R_SEGS as f32));
+    // 1. Top cambered planked coachroof surface (part 5)
+    let top_base = m.vertices.len() as u32;
+    let rn = xs.len() as u32;
+    for (zi, &rz) in [roof_z0, roof_z1].iter().enumerate() {
+        for (xi, &rx) in xs.iter().enumerate() {
+            let ry = roof_y_top(rx);
+            let dydx = -0.340 * rx / (roof_half_w * roof_half_w);
+            let n = vec3(-dydx, 1.0, 0.).normalize();
+            m.push_vert(
+                vec3(rx, ry, rz),
+                n,
+                vec2(xi as f32 / R_SEGS as f32, zi as f32),
+                0x5a4536,
+                [0.34, 0.06, 5.0, 0.],
+            );
+        }
+    }
+    for i in 0..(rn - 1) {
+        let a = top_base + i;
+        let b = top_base + i + 1;
+        let c = top_base + rn + i + 1;
+        let d = top_base + rn + i;
+        m.indices.extend_from_slice(&[a, d, c, a, c, b]);
+    }
+    // 2. Underside roof soffit (dark varnished mahogany, part 1)
+    let bot_base = m.vertices.len() as u32;
+    for (zi, &rz) in [roof_z0, roof_z1].iter().enumerate() {
+        for (xi, &rx) in xs.iter().enumerate() {
+            let ry = roof_y_top(rx) - roof_thick;
+            m.push_vert(
+                vec3(rx, ry, rz),
+                Vec3::NEG_Y,
+                vec2(xi as f32 / R_SEGS as f32, zi as f32),
+                0x29140d,
+                [0.44, 0.06, 1.0, 0.],
+            );
+        }
+    }
+    for i in 0..(rn - 1) {
+        let a = bot_base + i;
+        let b = bot_base + i + 1;
+        let c = bot_base + rn + i + 1;
+        let d = bot_base + rn + i;
+        m.indices.extend_from_slice(&[a, b, c, a, c, d]);
+    }
+    // 3. Closed arched fore & aft roof fascia edges (follows camber curve cleanly!)
+    for (rz, nz) in [(roof_z0, Vec3::NEG_Z), (roof_z1, Vec3::Z)] {
+        for w in xs.windows(2) {
+            let (x0, x1) = (w[0], w[1]);
+            let (t0, t1) = (roof_y_top(x0), roof_y_top(x1));
+            let (b0, b1) = (t0 - roof_thick, t1 - roof_thick);
+            let corners = if nz.z > 0. {
+                [
+                    vec3(x0, b0, rz),
+                    vec3(x1, b1, rz),
+                    vec3(x1, t1, rz),
+                    vec3(x0, t0, rz),
+                ]
+            } else {
+                [
+                    vec3(x1, b1, rz),
+                    vec3(x0, b0, rz),
+                    vec3(x0, t0, rz),
+                    vec3(x1, t1, rz),
+                ]
+            };
+            m.quad(
+                corners,
+                nz,
+                [vec2(0., 0.), vec2(1., 0.), vec2(1., 1.), vec2(0., 1.)],
+                0x2b150e,
+                [0.36, 0.08, 1.0, 0.],
+            );
+        }
+    }
+    // 4. Closed mahogany arched gable bulkheads sealing cabin lintel up to curved roof soffit
+    for (gz, nz) in [(cab_z0 + 0.01, Vec3::NEG_Z), (cab_z1 - 0.01, Vec3::Z)] {
+        let base_y = 1.10_f32;
+        let gx_cab = 0.74_f32;
+        let gxs: [f32; 9] = std::array::from_fn(|i| -gx_cab + 2.0 * gx_cab * (i as f32 / 8.0));
+        for w in gxs.windows(2) {
+            let (x0, x1) = (w[0], w[1]);
+            let (y0, y1) = (
+                (roof_y_top(x0) - roof_thick + 0.01).max(base_y),
+                (roof_y_top(x1) - roof_thick + 0.01).max(base_y),
+            );
+            let corners = if nz.z > 0. {
+                [
+                    vec3(x0, base_y, gz),
+                    vec3(x1, base_y, gz),
+                    vec3(x1, y1, gz),
+                    vec3(x0, y0, gz),
+                ]
+            } else {
+                [
+                    vec3(x1, base_y, gz),
+                    vec3(x0, base_y, gz),
+                    vec3(x0, y0, gz),
+                    vec3(x1, y1, gz),
+                ]
+            };
+            m.quad(
+                corners,
+                nz,
+                [vec2(0., 0.), vec2(1., 0.), vec2(1., 1.), vec2(0., 1.)],
+                0x361b12,
+                [0.36, 0.08, 1.0, 0.],
+            );
+        }
+    }
+    // 5. Dark mahogany overhanging eave drip-rails + brass roof grab rails with stanchion posts
+    for sx in [-1.0_f32, 1.0] {
+        let ey = roof_y_top(sx * roof_half_w) - 0.020;
+        m.box_part(
+            vec3(sx * (roof_half_w + 0.01), ey, 0.5 * (roof_z0 + roof_z1)),
+            vec3(0.024, 0.032, 0.5 * (roof_z1 - roof_z0) + 0.01),
+            Quat::IDENTITY,
+            0x28130c,
+            0.0,
+            [0.36, 0.08, 1.0, 0.],
+        );
+        // Brass roof grab rail anchored by 4 solid vertical brass stanchions
+        let rx = sx * 0.56;
+        let ry_base = roof_y_top(rx) - 0.01;
+        let ry_top = ry_base + 0.095;
+        m.tube(
+            vec3(rx, ry_top, -1.60),
+            vec3(rx, ry_top, 1.12),
+            0.014,
+            0.014,
+            6,
+            0xc89550,
+            0.0,
+            [0.24, 0.86, 1.0, 0.],
+            [0.24, 0.86, 1.0, 0.],
+        );
+        for sz in [-1.54_f32, -0.66, 0.22, 1.06] {
+            m.tube(
+                vec3(rx, ry_base, sz),
+                vec3(rx, ry_top, sz),
+                0.013,
+                0.011,
+                5,
+                0xb88440,
+                0.0,
+                [0.26, 0.84, 1.0, 0.],
+                [0.26, 0.84, 1.0, 0.],
+            );
+        }
+    }
+
+    // 6. Low glazed mahogany butterfly skylight hatch centered on the coachroof (y = 1.29 .. 1.40)
+    let sky_z0 = -0.82_f32;
+    let sky_z1 = 0.26_f32;
+    let sky_zc = 0.5 * (sky_z0 + sky_z1);
+    let sky_hz = 0.5 * (sky_z1 - sky_z0);
+    // Coaming curb
+    m.box_part(
+        vec3(0., 1.315, sky_zc),
+        vec3(0.28, 0.032, sky_hz),
+        Quat::IDENTITY,
+        0x341b12,
         0.0,
         [0.36, 0.08, 1.0, 0.],
     );
-    // Warmly lit cabin window band (part 2, emissive warm amber cabin interior!)
+    // Pitched warm-glazed skylight panes (part 2, uv.y = 0.65 so they glow softly)
+    for sx in [-1.0_f32, 1.0] {
+        let p_eave0 = vec3(sx * 0.27, 1.342, sky_z0 + 0.03);
+        let p_eave1 = vec3(sx * 0.27, 1.342, sky_z1 - 0.03);
+        let p_ridge1 = vec3(0., 1.402, sky_z1 - 0.03);
+        let p_ridge0 = vec3(0., 1.402, sky_z0 + 0.03);
+        let n = vec3(sx * 0.22, 0.97, 0.).normalize();
+        let corners = if sx > 0. {
+            [p_eave0, p_ridge0, p_ridge1, p_eave1]
+        } else {
+            [p_ridge0, p_eave0, p_eave1, p_ridge1]
+        };
+        m.quad(
+            corners,
+            n,
+            [
+                vec2(0.1, 0.62),
+                vec2(0.9, 0.62),
+                vec2(0.9, 0.68),
+                vec2(0.1, 0.68),
+            ],
+            0xffba64,
+            [0.14, 0.0, 2.0, 0.55],
+        );
+        // 3 fine brass guard rods across each skylight pane
+        for &rz in &[-0.62_f32, -0.28, 0.06] {
+            m.tube(
+                vec3(sx * 0.26, 1.352, rz),
+                vec3(sx * 0.03, 1.402, rz),
+                0.008,
+                0.008,
+                4,
+                0xc89550,
+                0.0,
+                [0.24, 0.86, 1.0, 0.],
+                [0.24, 0.86, 1.0, 0.],
+            );
+        }
+    }
+    // Mahogany skylight ridge cap & end frames
     m.box_part(
-        vec3(0., 0.96, -0.25),
-        vec3(0.72, 0.18, 1.38),
+        vec3(0., 1.405, sky_zc),
+        vec3(0.032, 0.018, sky_hz + 0.01),
         Quat::IDENTITY,
-        0xffc472,
+        0x2a140d,
         0.0,
-        [0.18, 0.0, 2.0, 1.0],
+        [0.36, 0.08, 1.0, 0.],
     );
-    // Window mullions around the lit cabin glass so it reads as paned windows
-    for mz in [-1.25, -0.58, 0.08, 0.74] {
+    for &rz in &[sky_z0 + 0.015, sky_z1 - 0.015] {
         m.box_part(
-            vec3(0., 0.96, mz),
-            vec3(0.745, 0.19, 0.045),
+            vec3(0., 1.355, rz),
+            vec3(0.275, 0.038, 0.022),
             Quat::IDENTITY,
-            0x3c2118,
+            0x2a140d,
             0.0,
-            [0.44, 0.06, 1.0, 0.],
+            [0.36, 0.08, 1.0, 0.],
         );
     }
-    // Arched cream cabin roof (y = 1.15 .. 1.27)
+
+    // Aft cockpit varnished bench & mahogany backrest coaming
     m.box_part(
-        vec3(0., 1.19, -0.25),
-        vec3(0.79, 0.055, 1.54),
+        vec3(0., 0.52, -2.58),
+        vec3(0.62, 0.07, 0.26),
         Quat::IDENTITY,
-        0xd8ccb8,
+        0x522e1d,
         0.0,
-        [0.52, 0.04, 1.0, 0.],
+        [0.42, 0.06, 1.0, 0.],
+    );
+    m.box_part(
+        vec3(0., 0.62, -2.84),
+        vec3(0.64, 0.12, 0.045),
+        Quat::IDENTITY,
+        0x3c1f14,
+        0.0,
+        [0.38, 0.06, 1.0, 0.],
     );
 
-    // Brass bow lantern stanchion & warm amber bow lantern (y = 0.96)
-    m.tube(
-        vec3(0., 0.68, 3.25),
-        vec3(0., 1.06, 3.25),
-        0.022,
-        0.018,
-        6,
-        0xb88642,
-        0.0,
-        [0.24, 0.85, 1.0, 0.],
-        [0.24, 0.85, 1.0, 0.],
-    );
-    m.box_part(
-        vec3(0., 1.04, 3.25),
-        vec3(0.085, 0.115, 0.085),
-        Quat::IDENTITY,
-        0xffcb78,
-        0.0,
-        [0.12, 0.0, 3.0, 1.0],
-    );
+    // Capped brass carriage lantern at bow (max y = 1.14) and stern (max y = 1.44 < 1.65 bridge clearance)
+    for (lz, y_base, y_lamp) in [(3.25_f32, 0.68_f32, 1.01_f32), (-3.15, 0.44, 1.31)] {
+        m.tube(
+            vec3(0., y_base, lz),
+            vec3(0., y_lamp - 0.07, lz),
+            0.022,
+            0.016,
+            6,
+            0xb88642,
+            0.0,
+            [0.24, 0.85, 1.0, 0.],
+            [0.24, 0.85, 1.0, 0.],
+        );
+        // Dark bronze lantern base collar
+        m.box_part(
+            vec3(0., y_lamp - 0.075, lz),
+            vec3(0.075, 0.018, 0.075),
+            Quat::IDENTITY,
+            0x2a1f16,
+            0.0,
+            [0.32, 0.78, 1.0, 0.],
+        );
+        // Warm glowing amber lantern glass core (part 3)
+        m.box_part(
+            vec3(0., y_lamp, lz),
+            vec3(0.056, 0.075, 0.056),
+            Quat::IDENTITY,
+            0xffc670,
+            0.0,
+            [0.12, 0.0, 3.0, 1.0],
+        );
+        // Dark bronze lantern hood cap & top finial
+        m.box_part(
+            vec3(0., y_lamp + 0.088, lz),
+            vec3(0.082, 0.020, 0.082),
+            Quat::IDENTITY,
+            0x241a12,
+            0.0,
+            [0.30, 0.80, 1.0, 0.],
+        );
+        m.box_part(
+            vec3(0., y_lamp + 0.118, lz),
+            vec3(0.042, 0.018, 0.042),
+            Quat::IDENTITY,
+            0x2a1f16,
+            0.0,
+            [0.30, 0.80, 1.0, 0.],
+        );
+    }
 
-    // Brass stern lantern mast & warm aft lantern (y = 1.40, safely under 1.78 m bridge!)
-    m.tube(
-        vec3(0., 0.44, -3.15),
-        vec3(0., 1.42, -3.15),
-        0.024,
-        0.018,
-        6,
-        0xb88642,
-        0.0,
-        [0.24, 0.85, 1.0, 0.],
-        [0.24, 0.85, 1.0, 0.],
-    );
-    m.box_part(
-        vec3(0., 1.38, -3.15),
-        vec3(0.095, 0.125, 0.095),
-        Quat::IDENTITY,
-        0xffbd64,
-        0.0,
-        [0.12, 0.0, 3.0, 1.0],
-    );
-
-    // Port (left, red) and Starboard (right, emerald) side running lamps on cabin roof edges
-    m.box_part(
-        vec3(-0.77, 1.12, 0.85),
-        vec3(0.045, 0.045, 0.055),
-        Quat::IDENTITY,
-        0xff2a22,
-        0.0,
-        [0.14, 0.0, 4.0, 1.0],
-    );
-    m.box_part(
-        vec3(0.77, 1.12, 0.85),
-        vec3(0.045, 0.045, 0.055),
-        Quat::IDENTITY,
-        0x2ee888,
-        0.0,
-        [0.14, 0.0, 4.0, 1.0],
-    );
+    // Hooded bronze port (red) & starboard (emerald) navigation lamps tucked cleanly on forward eaves
+    for (sx, lens_col) in [(-1.0_f32, 0xff2820u32), (1.0, 0x28d880u32)] {
+        // Dark bronze hooded side-board shield
+        m.box_part(
+            vec3(sx * 0.80, 1.18, 0.94),
+            vec3(0.042, 0.048, 0.068),
+            Quat::IDENTITY,
+            0x241912,
+            0.0,
+            [0.34, 0.72, 1.0, 0.],
+        );
+        // Compact forward-set glowing fresnel lens (part 4)
+        m.box_part(
+            vec3(sx * 0.825, 1.18, 0.99),
+            vec3(0.024, 0.028, 0.028),
+            Quat::IDENTITY,
+            lens_col,
+            0.0,
+            [0.14, 0.0, 4.0, 1.0],
+        );
+    }
 
     m
 }
@@ -1129,17 +1513,28 @@ pub fn bird_mesh() -> MeshData {
     let dark = 0x101016;
     // Sleek body + fanned tail (double-sided)
     let body_tris: &[[Vec3; 3]] = &[
-        [vec3(0., 0.02, 0.24), vec3(-0.045, 0., 0.02), vec3(0.045, 0., 0.02)],
-        [vec3(-0.045, 0., 0.02), vec3(0., 0., -0.16), vec3(0.045, 0., 0.02)],
-        [vec3(0., 0., -0.12), vec3(-0.075, 0.01, -0.27), vec3(0.075, 0.01, -0.27)],
+        [
+            vec3(0., 0.02, 0.24),
+            vec3(-0.045, 0., 0.02),
+            vec3(0.045, 0., 0.02),
+        ],
+        [
+            vec3(-0.045, 0., 0.02),
+            vec3(0., 0., -0.16),
+            vec3(0.045, 0., 0.02),
+        ],
+        [
+            vec3(0., 0., -0.12),
+            vec3(-0.075, 0.01, -0.27),
+            vec3(0.075, 0.01, -0.27),
+        ],
     ];
     for &[a, b, c] in body_tris {
         let base = m.vertices.len() as u32;
         for p in [a, b, c] {
             m.push_vert(p, Vec3::Y, vec2(0., 0.), dark, [0.85, 0.02, 0.0, 0.0]);
         }
-        m.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 1]);
+        m.indices.extend_from_slice(&[base, base + 1, base + 2]);
     }
     // Left (-X, parts 1 & 2) and Right (+X, parts 3 & 4) two-segment wings
     for (sx, inner_p, outer_p) in [(-1.0_f32, 1.0_f32, 2.0_f32), (1.0, 3.0, 4.0)] {
@@ -1148,109 +1543,163 @@ pub fn bird_mesh() -> MeshData {
         let mid_f = vec3(sx * 0.23, 0.025, 0.07);
         let mid_b = vec3(sx * 0.23, 0.015, -0.06);
         let tip = vec3(sx * 0.46, 0.01, -0.02);
-        // Inner wing quad (both faces)
+        // Inner wing quad (single-sided; pipeline uses cull_mode: None)
         let b0 = m.vertices.len() as u32;
         for (p, w) in [(root_f, 0.0), (root_b, 0.0), (mid_b, 1.0), (mid_f, 1.0)] {
             m.push_vert(p, Vec3::Y, vec2(w, 0.5), dark, [0.85, 0.02, inner_p, w]);
         }
-        m.indices.extend_from_slice(&[
-            b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3,
-            b0, b0 + 2, b0 + 1, b0, b0 + 3, b0 + 2,
-        ]);
-        // Outer tapered primary wingtip triangle (both faces)
+        m.indices
+            .extend_from_slice(&[b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3]);
+        // Outer tapered primary wingtip triangle
         let b1 = m.vertices.len() as u32;
         for (p, w) in [(mid_f, 0.0), (mid_b, 0.0), (tip, 1.0)] {
             m.push_vert(p, Vec3::Y, vec2(1.0, w), dark, [0.85, 0.02, outer_p, w]);
         }
-        m.indices
-            .extend_from_slice(&[b1, b1 + 1, b1 + 2, b1, b1 + 2, b1 + 1]);
+        m.indices.extend_from_slice(&[b1, b1 + 1, b1 + 2]);
     }
     m
 }
 
-/// Distant valley express carriage / locomotive (14.4 m long, 2.85 m wide, 3.65 m high).
-/// `part_id`: 0 = dark steel body, 1 = roof & underframe, 2 = warmly lit windows,
-/// 3 = locomotive front headlamp (hidden on coaches), 4 = tail coach red lamps.
+/// Distant valley express carriage / locomotive (18.0 m long, 2.86 m wide, 3.92 m high,
+/// with a deep dark embankment skirt down to -0.75 m so it hugs the hillside cut without floating).
+/// `part_id`: 0 = dark steel body, 1 = arched dark roofline & underframe skirt,
+/// 2 = continuous window band (analytically box-integrated in WGSL),
+/// 3 = single white locomotive headlamp (hidden on coaches), 4 = tail coach dim ruby lamps.
 pub fn train_car_mesh() -> MeshData {
     let mut m = MeshData::new();
-    // Underframe & bogies
+    // Deep dark underframe & rail-cut embankment skirt (prevents any floating gap on undulations)
     m.box_part(
-        vec3(0., 0.52, 0.),
-        vec3(1.32, 0.42, 6.85),
+        vec3(0., 0.05, 0.),
+        vec3(1.34, 0.80, 8.95),
         Quat::IDENTITY,
-        0x16171d,
+        0x090a0e,
         0.0,
-        [0.75, 0.35, 1.0, 0.],
+        [0.82, 0.25, 1.0, 0.],
     );
-    // Main carriage body
+    // Dark inter-car gangway bellows so adjacent carriages couple seamlessly
+    for sz in [-9.06_f32, 9.06] {
+        m.box_part(
+            vec3(0., 2.02, sz),
+            vec3(0.92, 1.12, 0.14),
+            Quat::IDENTITY,
+            0x08090c,
+            0.0,
+            [0.85, 0.15, 1.0, 0.],
+        );
+    }
+    // Dark night-slate carriage body
     m.box_part(
-        vec3(0., 2.12, 0.),
-        vec3(1.42, 1.20, 7.05),
+        vec3(0., 2.05, 0.),
+        vec3(1.43, 1.20, 8.95),
         Quat::IDENTITY,
-        0x1d2330,
-        0.1,
-        [0.42, 0.25, 0.0, 0.],
+        0x0e1118,
+        0.08,
+        [0.48, 0.22, 0.0, 0.],
     );
-    // Arched clerestory roof
-    m.box_part(
-        vec3(0., 3.45, 0.),
-        vec3(1.34, 0.18, 7.12),
-        Quat::IDENTITY,
-        0x262932,
-        0.0,
-        [0.58, 0.15, 1.0, 0.],
-    );
-    // 8 warmly lit passenger windows along each flank
-    for sx in [-1.0_f32, 1.0] {
-        for i in 0..8 {
-            let z = (i as f32 - 3.5) * 1.56;
-            let x = sx * 1.445;
-            let n = vec3(sx, 0., 0.);
-            let corners = if sx > 0. {
+    // Smooth arched dark clerestory roofline (y = 3.25 .. 3.92) for crisp silhouette against the hill
+    let r_pts: &[(f32, f32)] = &[
+        (-1.43, 3.25),
+        (-1.05, 3.66),
+        (-0.48, 3.87),
+        (0.0, 3.92),
+        (0.48, 3.87),
+        (1.05, 3.66),
+        (1.43, 3.25),
+    ];
+    let r_base = m.vertices.len() as u32;
+    let rn = r_pts.len() as u32;
+    for (zi, &rz) in [-8.98_f32, 8.98].iter().enumerate() {
+        for &(rx, ry) in r_pts {
+            let n = vec3(rx * 0.45, 1.0, 0.).normalize();
+            m.push_vert(
+                vec3(rx, ry, rz),
+                n,
+                vec2(0., zi as f32),
+                0x0a0c11,
+                [0.62, 0.14, 1.0, 0.],
+            );
+        }
+    }
+    for i in 0..(rn - 1) {
+        let a = r_base + i;
+        let b = r_base + i + 1;
+        let c = r_base + rn + i + 1;
+        let d = r_base + rn + i;
+        m.indices.extend_from_slice(&[a, d, c, a, c, b]);
+    }
+    // Closed dark arched roof ends
+    for (rz, nz) in [(-8.98_f32, Vec3::NEG_Z), (8.98, Vec3::Z)] {
+        for w in r_pts.windows(2) {
+            let (x0, y0) = w[0];
+            let (x1, y1) = w[1];
+            let corners = if nz.z > 0. {
                 [
-                    vec3(x, 1.72, z + 0.52),
-                    vec3(x, 1.72, z - 0.52),
-                    vec3(x, 2.74, z - 0.52),
-                    vec3(x, 2.74, z + 0.52),
+                    vec3(x0, 3.25, rz),
+                    vec3(x1, 3.25, rz),
+                    vec3(x1, y1, rz),
+                    vec3(x0, y0, rz),
                 ]
             } else {
                 [
-                    vec3(x, 1.72, z - 0.52),
-                    vec3(x, 1.72, z + 0.52),
-                    vec3(x, 2.74, z + 0.52),
-                    vec3(x, 2.74, z - 0.52),
+                    vec3(x1, 3.25, rz),
+                    vec3(x0, 3.25, rz),
+                    vec3(x0, y0, rz),
+                    vec3(x1, y1, rz),
                 ]
             };
             m.quad(
                 corners,
-                n,
-                [
-                    vec2(i as f32 / 8.0, 0.),
-                    vec2((i + 1) as f32 / 8.0, 0.),
-                    vec2((i + 1) as f32 / 8.0, 1.),
-                    vec2(i as f32 / 8.0, 1.),
-                ],
-                0xffc470,
-                [0.10, 0.0, 2.0, i as f32 / 8.0],
+                nz,
+                [vec2(0., 0.), vec2(1., 0.), vec2(1., 1.), vec2(0., 1.)],
+                0x0a0c11,
+                [0.62, 0.14, 1.0, 0.],
             );
         }
     }
-    // Locomotive headlamp at +Z nose (part 3)
+    // Continuous flank window strip (9 bays in uv.x [0..9], height 0.70 m -> sub-pixel at 1 km,
+    // integrated analytically via fwidth in townlife.wgsl so windows form a soft faint warm line).
+    for sx in [-1.0_f32, 1.0] {
+        let x = sx * 1.445;
+        let n = vec3(sx, 0., 0.);
+        let corners = if sx > 0. {
+            [
+                vec3(x, 2.02, 7.85),
+                vec3(x, 2.02, -7.85),
+                vec3(x, 2.72, -7.85),
+                vec3(x, 2.72, 7.85),
+            ]
+        } else {
+            [
+                vec3(x, 2.02, -7.85),
+                vec3(x, 2.02, 7.85),
+                vec3(x, 2.72, 7.85),
+                vec3(x, 2.72, -7.85),
+            ]
+        };
+        m.quad(
+            corners,
+            n,
+            [vec2(0., 0.), vec2(9.0, 0.), vec2(9.0, 1.), vec2(0., 1.)],
+            0xffbe68,
+            [0.14, 0.0, 2.0, 0.5],
+        );
+    }
+    // Single crisp white locomotive headlamp at +Z nose (part 3)
     m.box_part(
-        vec3(0., 2.25, 7.12),
-        vec3(0.42, 0.42, 0.14),
+        vec3(0., 2.38, 9.02),
+        vec3(0.24, 0.24, 0.10),
         Quat::IDENTITY,
-        0xffe7b8,
+        0xfff8ea,
         0.0,
         [0.08, 0.0, 3.0, 1.0],
     );
-    // Tail coach twin ruby tail lamps at -Z end (part 4)
+    // Tail coach twin subtle ruby tail markers at -Z end (part 4)
     for sx in [-1.0_f32, 1.0] {
         m.box_part(
-            vec3(sx * 0.92, 1.80, -7.12),
-            vec3(0.24, 0.24, 0.12),
+            vec3(sx * 0.92, 1.85, -9.02),
+            vec3(0.15, 0.15, 0.08),
             Quat::IDENTITY,
-            0xff221c,
+            0xff2218,
             0.0,
             [0.10, 0.0, 4.0, 1.0],
         );
@@ -1271,7 +1720,8 @@ pub fn fx_quad_mesh() -> MeshData {
     for (p, uv) in corners {
         m.push_vert(p, Vec3::Y, uv, 0xffffff, [0., 0., 0., 0.]);
     }
-    m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]);
+    // Single-sided quad (pipeline uses cull_mode: None, avoiding 2x FX overdraw).
+    m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
     m
 }
 
@@ -1286,7 +1736,13 @@ pub fn wake_ribbon_mesh() -> MeshData {
         for i in 0..=cols {
             let u = i as f32 / cols as f32;
             let x = u * 2.0 - 1.0;
-            m.push_vert(vec3(x, 0., v), Vec3::Y, vec2(u, v), 0xffffff, [0., 0., 1., v]);
+            m.push_vert(
+                vec3(x, 0., v),
+                Vec3::Y,
+                vec2(u, v),
+                0xffffff,
+                [0., 0., 1., v],
+            );
         }
     }
     let stride = cols + 1;
@@ -1296,7 +1752,7 @@ pub fn wake_ribbon_mesh() -> MeshData {
             let b = a + 1;
             let c = a + stride + 1;
             let d = a + stride;
-            m.indices.extend_from_slice(&[a, b, c, a, c, d, a, c, b, a, d, c]);
+            m.indices.extend_from_slice(&[a, b, c, a, c, d]);
         }
     }
     m

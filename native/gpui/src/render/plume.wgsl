@@ -1,242 +1,609 @@
+// Volumetric smoke, carpet scorch, and blast detonation shaders.
+// All raymarched and sliced volumes use temporally jittered IGN so low step
+// counts resolve cleanly through the temporal pass without card banding.
+
+fn scorchVertex(
+    pos: vec3f,
+    normal: vec3f,
+    uv: vec2f,
+    m: mat4x4f,
+    tint: vec4f,
+    params: vec4f,
+    motion: vec4f,
+) -> Varying {
+    // Hardware-clip non-top faces of Shape::Block so carpet scorch rasterizes
+    // only its top surface while drawing in the Block pass before flames.
+    if normal.y < 0.5 {
+        return Varying(
+            vec4f(0., 0., 2., 1.),
+            vec3f(0.),
+            vec3f(0., 1., 0.),
+            uv,
+            tint,
+            params,
+            vec3f(0.),
+            0.,
+            vec3f(0.),
+        );
+    }
+    let p = bendPoint((m * vec4f(pos.x, 0.5, pos.z, 1.)).xyz);
+    // Pack 4 corner burn values into v.tint and 4 corner heat values into (v.local, v.satin).
+    let corners_burn = vec4f(tint.xyz, params.x);
+    return Varying(
+        f.vp * vec4f(p, 1.),
+        p,
+        vec3f(0., 1., 0.),
+        uv,
+        corners_burn,
+        params,
+        motion.xyz,
+        motion.w,
+        p,
+    );
+}
+
+fn scorchPixel(v: Varying, dp: vec3f, dq: vec3f) -> vec4f {
+    let u = v.uv.x;
+    let w = v.uv.y;
+    let b_raw = mix(mix(v.tint.x, v.tint.y, u), mix(v.tint.z, v.tint.w, u), w);
+    let m_raw = mix(mix(v.local.x, v.local.y, u), mix(v.local.z, v.satin, u), w);
+    let h_raw = max(m_raw, 0.);
+    let wet_corner = max(-m_raw, 0.);
+    let wet = select(v.params.y, wet_corner, m_raw < 0.);
+    if b_raw <= 0.001 && h_raw <= 0.001 && wet <= 0.005 {
+        discard;
+    }
+
+    let pixel = max(length(dp), length(dq));
+    let xz = v.p.xz;
+    let m0 = fibres(xz * 3.1 + vec2f(4.7, 1.9));
+    let m1 = fibres(xz * 10.8 + m0 * 1.45);
+    let m2 = mix(fibres(xz * 34.0 + m1 * 1.65), 0.5, smoothstep(0.008, 0.032, pixel));
+    let m3 = mix(fibres(xz * 78.0), 0.5, smoothstep(0.003, 0.014, pixel));
+
+    // Seamless damp carpet darken when soaked with water.
+    if wet > 0.02 && b_raw < 0.04 && h_raw < 0.02 {
+        let damp = smoothstep(0.02, 0.45, wet + 0.22 * (m0 - 0.5) * smoothstep(0.0, 0.2, wet));
+        if damp < 0.005 {
+            discard;
+        }
+        return vec4f(vec3f(0.012, 0.008, 0.014), damp * 0.46);
+    }
+
+    // Perturb bilinear burn and heat smoothly using world-space carpet grain
+    // so adjacent tiles merge into one organic jagged char and ember line.
+    let warp = 0.26 * (m0 - 0.5) + 0.16 * (m1 - 0.5) + 0.08 * (m2 - 0.5);
+    let edge_fade = smoothstep(0.0, 0.16, b_raw) * (1. - 0.45 * smoothstep(0.84, 1.0, b_raw));
+    let burn = saturate(b_raw + warp * edge_fade);
+    let heat = saturate(h_raw + (0.20 * (m1 - 0.5) + 0.11 * (m2 - 0.5)) * smoothstep(0.0, 0.14, h_raw));
+
+    let room = energy(volume_uv(v.p + vec3f(0., 0.10, 0.))).rgb * f.weather.x
+        + vec3f(0.032, 0.028, 0.038);
+
+    // 1. Singed umber-brown wool margin ahead of full carbonization.
+    let toasted = vec3f(0.048, 0.017, 0.007) * (0.45 + 0.55 * room);
+    // 2. Matte carbonized black char with fine cracked nap texture.
+    let char_col = vec3f(0.0055, 0.0045, 0.0052) * (0.32 + 1.05 * m2) * (0.32 + 0.68 * room);
+    // 3. Powdery grey ash collecting subtly where fuel is spent and cooling.
+    let ash_noise = 0.54 * m1 + 0.34 * m2 + 0.20 * m0;
+    let ash_mask = smoothstep(0.56, 0.92, burn)
+        * smoothstep(0.45, 0.80, ash_noise)
+        * (1. - 0.78 * smoothstep(0.26, 0.78, heat));
+    let ash_col = vec3f(0.165, 0.155, 0.148) * (0.60 + 0.55 * m3) * (0.24 + 0.76 * room);
+
+    // 4. Creeping glowing ember rim and cracked incandescent coal bed.
+    let t = f.eye_time.w;
+    let draft = fibres(xz * 6.8 - vec2f(t * 0.72, t * 0.44)) * 0.65
+        + fibres(xz * 17.5 + vec2f(t * 0.38, -t * 0.91)) * 0.35;
+    let rim_band = abs(burn - 0.23 - 0.09 * (m1 - 0.5));
+    let rim_coal = (1. - smoothstep(0.014, 0.115, rim_band))
+        * smoothstep(0.05, 0.28, heat)
+        * smoothstep(0.20, 0.76, m2 + 0.46 * draft);
+    let crack = (1. - smoothstep(0.008, 0.072, abs(m1 - 0.47 + 0.17 * (m2 - 0.5))))
+        * smoothstep(0.20, 0.80, burn);
+    let bed_coal = smoothstep(0.14, 0.72, heat)
+        * (0.20 * smoothstep(0.32, 0.82, m2 + 0.38 * draft)
+            + 0.90 * crack * (0.48 + 0.82 * draft));
+    let coal = rim_coal * 1.18 + bed_coal * 0.78;
+    let coal_temp = saturate(0.14 + 0.46 * rim_coal + 0.34 * bed_coal + 0.18 * draft);
+    let ember_emit = fire_blackbody(coal_temp) * coal;
+
+    let surface_col = mix(mix(toasted, char_col, smoothstep(0.14, 0.40, burn)), ash_col, ash_mask);
+    let alpha = saturate(smoothstep(0.025, 0.32, burn) * 0.98 + rim_coal * 0.84 + bed_coal * 0.42);
+    if alpha < 0.004 {
+        discard;
+    }
+    return vec4f(surface_col + ember_emit, alpha);
+}
+
 // Slice a world-locked field separately in the primary lens and every mirror.
 // The mesh supplies raster coverage, not the visible boundary of the gas.
-fn plumeVertex(pos:vec3f,uv:vec2f,m:mat4x4f,tint:vec4f,params:vec4f,motion:vec4f)->Varying {
-    let style=u32(params.w);
-    let center=m[3].xyz;
-    var q=pos;
-    var p=center;
-    var aspect=0.;
-    let forward=vec3f(f.vp[0].w,f.vp[1].w,f.vp[2].w);
-    let right=normalize(f.inv[0].xyz);
-    let up=normalize(f.inv[1].xyz);
-    if style==185u {
-        let z=params.y;
-        let corner=(uv*2.-1.)*sqrt(1.-z*z);
-        aspect=motion.w;
-        if aspect>0. {
+fn plumeVertex(pos: vec3f, uv: vec2f, m: mat4x4f, tint: vec4f, params: vec4f, motion: vec4f) -> Varying {
+    let style = u32(params.w);
+    let center = m[3].xyz;
+    var q = pos;
+    var p = center;
+    var aspect = 0.;
+    let forward = vec3f(f.vp[0].w, f.vp[1].w, f.vp[2].w);
+    let right = normalize(f.inv[0].xyz);
+    let up = normalize(f.inv[1].xyz);
+    if style == 185u {
+        aspect = motion.w;
+        if aspect < -0.5 {
+            // Raymarched fire smoke puff (-1), ceiling smoke blanket (-2),
+            // or convective heat shimmer (-3). Place one tight camera-facing
+            // bounding quad at the near surface of the world ellipsoid.
+            let radii = max(abs(m[0].xyz), vec3f(0.05));
+            let vol_c = motion.xyz;
+            let to_c = vol_c - f.eye_time.xyz;
+            let dist = length(to_c);
+            let view_dir = select(forward, to_c / max(dist, 0.0001), dist > 0.0001);
+            let rx = length(radii * right);
+            let ry = length(radii * up);
+            let rz = length(radii * view_dir);
+            let corner = uv * 2. - 1.;
+            if dist <= rz + 0.18 {
+                let near_d = 0.16;
+                let span = near_d * 2.6;
+                p = f.eye_time.xyz + forward * near_d + (right * corner.x + up * corner.y) * span;
+            } else {
+                let front_d = max(0.14, dist - rz * 0.96);
+                let persp = (front_d / max(0.12, dist - rz * 0.65)) * 1.18;
+                let quad_c = vol_c - view_dir * (dist - front_d);
+                p = quad_c + right * (corner.x * rx * persp) + up * (corner.y * ry * persp);
+            }
+            return Varying(f.vp * vec4f(p, 1.), p, radii, uv, tint, params, center, aspect, vol_c);
+        }
+        let z = params.y;
+        let corner = (uv * 2. - 1.) * sqrt(1. - z * z);
+        if aspect > 0. {
             // Slice the ellipsoid in camera depth, including in a mirror.
             // Its short axis stays aligned to the impact normal.
-            let n=m[1].xyz;
-            let toCenter=motion.xyz-f.eye_time.xyz;
-            let ray=select(forward,normalize(toCenter),dot(toCenter,toCenter)>.000001);
-            let axis=normalize(ray+(1./aspect-1.)*n*dot(n,ray));
-            let u=normalize(cross(axis,select(up,right,abs(dot(axis,up))>.95)));
-            let v=cross(u,axis);
-            q=u*corner.x+v*corner.y+axis*z;
-            p=motion.xyz+m[0].x*(q+(aspect-1.)*n*dot(n,q));
+            let n = m[1].xyz;
+            let toCenter = motion.xyz - f.eye_time.xyz;
+            let ray = select(forward, toCenter * inverseSqrt(max(dot(toCenter, toCenter), 0.000001)), dot(toCenter, toCenter) > 0.000001);
+            let axis = normalize(ray + (1. / aspect - 1.) * n * dot(n, ray));
+            let u = normalize(cross(axis, select(up, right, abs(dot(axis, up)) > 0.95)));
+            let v = cross(u, axis);
+            q = u * corner.x + v * corner.y + axis * z;
+            p = motion.xyz + m[0].x * (q + (aspect - 1.) * n * dot(n, q));
         } else {
-            q=right*corner.x+up*corner.y+forward*z;
-            p=motion.xyz+m[0].x*q;
+            q = right * corner.x + up * corner.y + forward * z;
+            p = motion.xyz + m[0].x * q;
         }
-    } else if style==187u && params.z<0. {
-        p=bendPoint((m*vec4f(pos,1.)).xyz);
-    } else if style==187u {
+    } else if style == 187u && params.z < 0. {
+        p = bendPoint((m * vec4f(pos, 1.)).xyz);
+    } else if style == 187u {
         // Shared corner noise keeps adjacent facets closed. Split a thicker
         // heel from a thin sheared edge; every eight-corner hull is distinct.
-        let salt=motion.w*38.;
-        let chip=vec3f(ember_hash(pos+salt),ember_hash(pos+salt+9.),ember_hash(pos+salt+16.));
-        let slope=select(pos.x,-pos.x,motion.w>.5);
-        q.x=pos.x*(.42+.62*chip.x)+.18*pos.y+.18*pos.z;
-        q.z=pos.z*(.48+.56*chip.z)*(.86+.74*slope)+pos.x*(motion.w-.5)*.54;
-        q.y=select(-.5,-.5+(.47+.5*chip.y)*(.88-.79*slope),pos.y>0.);
-        p=(m*vec4f(q,1.)).xyz;
-    } else if style==189u {
-        p=(m*vec4f(pos,1.)).xyz;
+        let salt = motion.w * 38.;
+        let chip = vec3f(ember_hash(pos + salt), ember_hash(pos + salt + 9.), ember_hash(pos + salt + 16.));
+        let slope = select(pos.x, -pos.x, motion.w > 0.5);
+        q.x = pos.x * (0.42 + 0.62 * chip.x) + 0.18 * pos.y + 0.18 * pos.z;
+        q.z = pos.z * (0.48 + 0.56 * chip.z) * (0.86 + 0.74 * slope) + pos.x * (motion.w - 0.5) * 0.54;
+        q.y = select(-0.5, -0.5 + (0.47 + 0.5 * chip.y) * (0.88 - 0.79 * slope), pos.y > 0.);
+        p = (m * vec4f(q, 1.)).xyz;
+    } else if style == 189u {
+        p = (m * vec4f(pos, 1.)).xyz;
     } else {
-        let axis=m[0].xyz;
-        let offset=f.eye_time.xyz-center;
-        let view=select(-forward,normalize(offset),dot(offset,offset)>.000001);
-        let across=cross(axis,view);
-        let tangent=select(right,normalize(across),dot(across,across)>.00000001);
-        let pixels=2.*max(.05,dot(center-f.eye_time.xyz,forward))/(f.screen.y*f.screen.z);
-        let width=max(3.3*pixels,m[2].z);
-        let along=axis+cross(view,tangent)*width;
-        p=center+along*(uv.x-.5)+tangent*(uv.y-.5)*width;
+        let axis = m[0].xyz;
+        let offset = f.eye_time.xyz - center;
+        let view = select(-forward, offset * inverseSqrt(max(dot(offset, offset), 0.000001)), dot(offset, offset) > 0.000001);
+        let across = cross(axis, view);
+        let tangent = select(right, across * inverseSqrt(max(dot(across, across), 0.00000001)), dot(across, across) > 0.00000001);
+        let pixels = 2. * max(0.05, dot(center - f.eye_time.xyz, forward)) / (f.screen.y * f.screen.z);
+        let width = max(2.6 * pixels, m[2].z);
+        let along = axis + cross(view, tangent) * width;
+        p = center + along * (uv.x - 0.5) + tangent * (uv.y - 0.5) * width;
     }
-    return Varying(f.vp*vec4f(p,1.),p,forward,uv,tint,params,q,aspect,motion.xyz);
+    return Varying(f.vp * vec4f(p, 1.), p, forward, uv, tint, params, q, aspect, motion.xyz);
+}
+
+// Raymarched fire smoke column (-1), ceiling smoke blanket (-2), and convective
+// heat shimmer wisps (-3). Lit from below by the fire and around by room lamps.
+fn fireSmoke(v: Varying) -> vec4f {
+    let radii = v.n;
+    let center = v.intrinsic;
+    let fire_pos = v.local;
+    let mode = v.satin;
+    let ro = f.eye_time.xyz;
+    let to_p = v.p - ro;
+    let to_len = length(to_p);
+    if to_len <= 1e-5 {
+        discard;
+    }
+    let rd = to_p / to_len;
+
+    // Analytical ray-ellipsoid intersection.
+    let inv_r = 1. / radii;
+    let o = (ro - center) * inv_r;
+    let d = rd * inv_r;
+    let a = dot(d, d);
+    let b = dot(o, d);
+    let c = dot(o, o) - 1.0;
+    let disc = b * b - a * c;
+    if disc <= 0. {
+        discard;
+    }
+    let sq = sqrt(disc);
+    var t0 = max(0.06, (-b - sq) / a);
+    var t1 = (-b + sq) / a;
+    if t1 <= t0 + 0.01 {
+        discard;
+    }
+
+    let seed = v.tint.x * vec3f(23.7, 13.1, 41.3);
+    let fire_power = v.tint.y;
+    let dens_scale = v.tint.z;
+    let opacity_cap = v.tint.a;
+    let dist = length(center - ro);
+
+    // Convective heat shimmer wisps above the active flame front.
+    if mode < -2.5 {
+        let steps = 3;
+        let dt = (t1 - t0) / f32(steps);
+        let jitter = fire_ign(v.clip.xy, f.jitter.w);
+        let time = f.eye_time.w;
+        var acc = vec3f(0.);
+        var alpha_acc = 0.;
+        for (var i = 0; i < steps; i++) {
+            let t = t0 + (f32(i) + jitter) * dt;
+            let wp = ro + rd * t;
+            let u = (wp - center) * inv_r;
+            let r2 = dot(u, u);
+            if r2 >= 0.88 {
+                continue;
+            }
+            let env = (1. - smoothstep(0.18, 0.88, r2)) * smoothstep(-0.85, -0.20, u.y) * (1. - smoothstep(0.35, 0.92, u.y));
+            let sc = vec3f(wp.x * 7.2, wp.y * 4.4 - time * 5.8, wp.z * 7.2) + seed;
+            let n0 = ember_noise(sc);
+            let ripple = 0.5 + 0.5 * sin(sc.x * 3.1 + sc.z * 2.7 + n0 * 7.5 - time * 6.2);
+            let caustic = pow(saturate(1. - abs(2. * ripple - 1.)), 4.0) * smoothstep(0.30, 0.78, n0);
+            let height_fade = exp(-max(0., wp.y - fire_pos.y) * 0.95);
+            let w = env * caustic * height_fade * dt * 0.48;
+            let col = vec3f(1.05, 0.42, 0.14) * fire_power * 0.28 + vec3f(0.24, 0.22, 0.26) * f.weather.x * 0.25;
+            acc += (1. - alpha_acc) * w * col;
+            alpha_acc += (1. - alpha_acc) * w * 0.32;
+        }
+        let a_out = clamp(alpha_acc * opacity_cap, 0., 0.18);
+        if a_out < 0.002 {
+            discard;
+        }
+        return vec4f(acc / max(0.002, a_out), a_out);
+    }
+
+    let is_ceiling = mode < -1.5;
+    let steps = select(
+        3,
+        select(4, 5, ultra_tier() && dist < 15.),
+        f.scene.z < 0.5,
+    );
+    let dt = (t1 - t0) / f32(steps);
+    let jitter = fire_ign(v.clip.xy, f.jitter.w);
+    let time = f.eye_time.w;
+
+    // Sample the room's baked lamp field at entry and exit of the volume so
+    // chandeliers and sconces naturally light upper and outer smoke curls.
+    let lamp_a = energy(volume_uv(ro + rd * t0)).rgb * f.weather.x;
+    let lamp_b = energy(volume_uv(ro + rd * t1)).rgb * f.weather.x;
+    let dusk_fill = vec3f(0.042, 0.052, 0.088) * (0.28 + 0.72 * f.air.x);
+
+    var light_acc = vec3f(0.);
+    var through = 1.;
+    for (var i = 0; i < steps; i++) {
+        let frac = (f32(i) + jitter) / f32(steps);
+        let t = t0 + frac * (t1 - t0);
+        let wp = ro + rd * t;
+        // Clip cleanly at floor, ceiling, and ballroom interior walls before touching noise.
+        if wp.y < 0.04 || wp.y > 7.66 || abs(wp.x) > 10.2 || wp.z < -7.45 || wp.z > 8.55 {
+            continue;
+        }
+        let u = (wp - center) * inv_r;
+        let r2 = dot(u, u);
+        if r2 >= 0.90 || (is_ceiling && u.y < -0.84) {
+            continue;
+        }
+
+        var d_local = 0.;
+        var billow_top = 0.5;
+        var billow_bot = 0.5;
+        var thin_edge = 0.5;
+        if is_ceiling {
+            // Stratified gravity-current smoke spreading horizontally under the ceiling.
+            let radial = length(u.xz);
+            let out_dir = u.xz / max(0.08, radial);
+            let spread_p = vec3f(
+                wp.x * 0.44 - out_dir.x * time * 0.16,
+                wp.y * 0.62 - time * 0.11,
+                wp.z * 0.44 - out_dir.y * time * 0.16,
+            ) + seed * 0.25;
+            let n0 = ember_noise(spread_p);
+            let n1 = ember_noise(FIRE_ROT * (spread_p * 2.25) + vec3f(n0 * 1.4, n0 * 0.8, -n0 * 1.2));
+            let puffs = 0.54 * n0 + 0.30 * n1 + 0.16 * (1. - abs(2. * n1 - 1.));
+            let hang = smoothstep(-0.84, 0.26, u.y + 0.54 * (puffs - 0.48)) * (1. - smoothstep(0.86, 1.0, u.y));
+            let disk = 1. - smoothstep(0.28, 0.95, radial + 0.26 * (n0 - 0.5));
+            d_local = smoothstep(0.30, 0.72, puffs) * hang * disk;
+            billow_top = saturate(0.26 + 0.52 * (n1 - n0) + 0.32 * u.y + 0.22);
+            billow_bot = saturate(0.50 + 0.48 * (n0 - n1) - 0.36 * u.y);
+            thin_edge = 1. - smoothstep(0.12, 0.58, d_local);
+        } else {
+            // Buoyant rolling plume with toroidal mushroom curl as hot gas rises.
+            let rad_xz = length(u.xz);
+            let curl_d = vec2f(rad_xz - 0.42, u.y - 0.08);
+            let spin = 0.85 / (1. + 3.4 * dot(curl_d, curl_d));
+            let cs = vec2f(cos(spin), sin(spin));
+            let rot = vec2f(dot(curl_d, cs * vec2f(1., -1.)), dot(curl_d.yx, cs)) - curl_d;
+            let roll_v = vec3f(u.xz * (rot.x / max(0.35, rad_xz)), rot.y).xzy;
+
+            let flow = (wp + roll_v * 0.48) * 1.75 - vec3f(0.12 * time, 1.46 * time, -0.08 * time) + seed * 0.3;
+            let n0 = ember_noise(flow);
+            let n1 = ember_noise(FIRE_ROT * (flow * 2.25) + vec3f(n0, 1. - n0, n0 - 0.5) * 1.45);
+            let ridge = 1. - abs(2. * n1 - 1.);
+            let billow = 0.52 * n0 + 0.30 * n1 + 0.18 * ridge;
+            let env = 1. - smoothstep(0.05, 0.80, sqrt(r2) - 0.75 * (billow - 0.48));
+            let base_soft = smoothstep(0.04, 0.28, wp.y - fire_pos.y);
+            d_local = smoothstep(0.36, 0.72, billow) * env * base_soft;
+            billow_top = saturate(0.26 + 0.40 * u.y + 0.58 * (n1 - n0) + 0.24);
+            billow_bot = saturate(0.46 - 0.44 * u.y + 0.54 * (n0 - n1));
+            thin_edge = 1. - smoothstep(0.14, 0.62, d_local);
+        }
+
+        let sigma = d_local * dens_scale;
+        if sigma <= 0.004 {
+            continue;
+        }
+        let op = 1. - exp(-sigma * dt);
+
+        // Dual lighting with Beer-powder self-shadowing:
+        // 1) Warm firelight from below catches the under-bellies of rising rolls.
+        let to_fire = fire_pos - wp;
+        let df2 = dot(to_fire, to_fire);
+        let powder = 1. - exp(-d_local * 2.8);
+        let fire_scatter = vec3f(1.15, 0.24, 0.03)
+            * (fire_power * billow_bot * exp(-d_local * 1.30) * (0.40 + 0.60 * powder) / (0.45 + df2 * 0.34));
+
+        // 2) Chandeliers and sconces illuminate upper & outer smoke folds while
+        // carbon-rich interiors stay deeply dark and cast real darkness.
+        let room_l = mix(lamp_a, lamp_b, frac) + dusk_fill;
+        let self_shadow = exp(-d_local * 1.95) * (0.12 + 0.88 * billow_top);
+        let soot_albedo = mix(vec3f(0.009, 0.008, 0.011), vec3f(0.078, 0.072, 0.076), thin_edge);
+        let sample_col = soot_albedo * (room_l * (0.26 + 1.35 * self_shadow) + vec3f(0.007, 0.006, 0.009))
+            + fire_scatter * mix(0.22, 0.68, thin_edge);
+
+        light_acc += through * op * sample_col;
+        through *= 1. - op;
+        if through < 0.035 {
+            break;
+        }
+    }
+
+    let alpha = (1. - through) * opacity_cap;
+    if alpha < 0.003 {
+        discard;
+    }
+    return vec4f(light_acc / max(0.002, 1. - through), alpha);
 }
 
 // The dust released by the facing carries the flash out to the perimeter.
 // The uncompressed coordinate follows each lobe as it leaves the wall.
-fn spallDust(v:Varying,r:f32)->vec4f {
-    let t=v.tint.z;
-    let a=v.local*4.3+v.tint.x*67.-vec3f(.7,2.8,-.6)*t;
-    let cloud=ember_noise(a);
-    let roll=ember_noise(a.yzx*2.71+cloud*2.3);
-    let grit=ember_noise(a.zxy*8.13+roll*1.53);
-    let swirl=vec2f(a.x+.31*a.z,a.y-.51*a.z);
-    let powder=fibres(swirl*19.3+grit*3.77);
-    let fines=fibres(swirl*53.1+powder*2.37);
-    let torn=.52*(cloud-.5)+.41*(roll-.5)+.32*(grit-.5)+.27*(powder-.5)+.18*(fines-.5);
-    let edge=1.-smoothstep(.67,.97,r-.64*torn);
-    let fill=1.-smoothstep(.84,.98,r);
-    let density=(edge*8.2+.29)*fill;
-    let near=smoothstep(.05,.24,1./v.clip.w);
-    let ground=smoothstep(.0,min(.13,v.params.x*.045),v.p.y-min(0.,v.intrinsic.y));
-    let opacity=1.-exp(-v.params.z*v.tint.a*density*near*ground);
-    let dust=mix(vec3f(.014,.010,.011),vec3f(.235,.178,.139),saturate(.39+.28*v.local.y-1.35*torn));
-    let distance=length(v.p-v.intrinsic)/v.params.x;
-    let heat=v.tint.y*exp(-t*19.)*(1.-smoothstep(.02,.62,distance+.46*torn));
-    let light=vec3f(1.79,.31,.029)*heat*(.24+roll)+vec3f(2.31,1.13,.42)*heat*heat*heat;
-    return vec4f(dust*(.6+.4*f.weather.x)+light,opacity);
+fn spallDust(v: Varying, r: f32) -> vec4f {
+    let t = v.tint.z;
+    let a = v.local * 4.3 + v.tint.x * 67. - vec3f(0.7, 2.8, -0.6) * t;
+    let cloud = ember_noise(a);
+    let roll = ember_noise(a.yzx * 2.71 + cloud * 2.3);
+    let grit = ember_noise(a.zxy * 8.13 + roll * 1.53);
+    let swirl = vec2f(a.x + 0.31 * a.z, a.y - 0.51 * a.z);
+    let powder = fibres(swirl * 19.3 + grit * 3.77);
+    let fines = fibres(swirl * 53.1 + powder * 2.37);
+    let torn = 0.52 * (cloud - 0.5) + 0.41 * (roll - 0.5) + 0.32 * (grit - 0.5) + 0.27 * (powder - 0.5) + 0.18 * (fines - 0.5);
+    let edge = 1. - smoothstep(0.67, 0.97, r - 0.64 * torn);
+    let fill = 1. - smoothstep(0.84, 0.98, r);
+    let density = (edge * 8.6 + 0.32) * fill;
+    let near = smoothstep(0.05, 0.24, 1. / v.clip.w);
+    let ground = smoothstep(0.0, min(0.13, v.params.x * 0.045), v.p.y - min(0., v.intrinsic.y));
+    let opacity = 1. - exp(-v.params.z * v.tint.a * density * near * ground);
+    let lamp = energy(volume_uv(v.p)).rgb * f.weather.x;
+    let dust = mix(vec3f(0.012, 0.009, 0.010), vec3f(0.24, 0.185, 0.145), saturate(0.38 + 0.30 * v.local.y - 1.35 * torn));
+    let distance = length(v.p - v.intrinsic) / v.params.x;
+    let heat = v.tint.y * exp(-t * 16.) * (1. - smoothstep(0.02, 0.64, distance + 0.44 * torn));
+    let light = fire_blackbody(saturate(heat * (0.55 + 0.65 * roll))) * heat * 0.72;
+    return vec4f(dust * (0.32 + 0.68 * lamp + 0.25 * f.weather.x) + light, opacity);
 }
 
-fn plumeGas(v:Varying)->vec4f {
-    let step=v.params.z;
-    let heat=v.tint.y;
-    let phase=v.tint.x*vec3f(27.,61.,12.);
-    let q=v.local;
-    let r=length(q);
-    if r>=.98 {discard;}
-    if v.satin>0. {return spallDust(v,r);}
-    // A vortex around the updraft turns the head outwards and back down.
-    let clock=v.tint.z;
-    let torus=length(q.xz);
-    let d=vec2f(torus-.44,q.y-.085);
-    let turn=clock*.91/(1.+4.*dot(d,d));
-    let cs=vec2f(cos(turn),sin(turn));
-    let rolled=vec2f(dot(d,cs*vec2f(1.,-1.)),dot(d.yx,cs))-d;
-    let roll_axis=vec3f(q.xz*(rolled.x/max(.47,torus)),rolled.y).xzy;
-    let flow=q+roll_axis-vec3f(.053*clock,.195*clock,-.063*clock);
-    let p=flow*3.13+phase;
-    let lobe=ember_noise(p);
-    let spin=ember_noise(p.yzx+vec3f(17.,23.,7.));
-    let curl=p*2.24+vec3f(lobe,spin,spin-lobe)*2.14;
-    let roll=ember_noise(curl);
-    let turbulent=ember_noise(curl.zxy*2.43+roll*1.63);
-    let grain=fibres((curl.xy+.71*curl.z)*5.83+turbulent*1.76);
-    let fray=fibres((curl.yz-.58*curl.x)*13.67+grain*2.6);
-    let ripple=.58*(lobe-.5)+.36*(spin-.5)+.31*(roll-.5)+.17*(turbulent-.5)+.09*(grain-.5)+.06*(fray-.5);
-    let body=.635-r+.93*ripple;
-    let edge=1.-smoothstep(.79,.98,r);
-    let clump=smoothstep(-.047,.096,body);
-    let density=edge*(clump*7.1+.61*smoothstep(-.21,.0,body));
-    let vein=.64*roll+.41*turbulent+.18*grain+.13*fray-.68;
-    let fuel=.77-.97*r+.55*vein+.37*(spin-.5)+.19*(lobe-.5)+.32*ripple-.015*q.y;
-    let burn=smoothstep(.13,.34,fuel-.63*(1.-heat))*smoothstep(.03,.39,heat);
-    let hot=smoothstep(.19,.72,fuel-.45*(1.-heat));
-    let white=hot*hot*hot*hot*(.76+.24*heat);
-    let light=vec3f(.91,.031,.001)+vec3f(1.69,.365,.012)*hot+vec3f(2.06,2.61,1.08)*white;
-    let scatter=clamp(.62+.43*q.y+.36*spin-.47*roll-.55*vein-.18*clump,0.,1.);
-    let ash=mix(vec3f(.014,.012,.018),vec3f(.235,.197,.161),scatter*scatter)*(.52+.48*f.weather.x);
-    let smoke=ash+vec3f(.41,.072,.011)*heat*heat*smoothstep(-.09,.36,fuel)*(.33+scatter);
-    // Resolve partial sections where the ray hits the deck or near plane.
-    let span=v.params.x*step;
-    let slope=abs((v.p.y-f.eye_time.y)*v.clip.w);
-    let ground=smoothstep(.026,.026+span*(.18+1.45*slope),v.p.y-min(0.,v.intrinsic.y));
-    let near=smoothstep(.05,.05+span,1./v.clip.w);
-    let alpha=1.-exp(-step*density*v.tint.a*near*ground);
-    let exposure=.51+.49*smoothstep(.35,1.08,distance(f.eye_time.xyz,v.intrinsic)/v.params.x);
-    return vec4f(mix(smoke,light*exposure,burn),alpha);
+fn plumeGas(v: Varying) -> vec4f {
+    if v.satin < -0.5 {
+        return fireSmoke(v);
+    }
+    let step = v.params.z;
+    let heat = v.tint.y;
+    let phase = v.tint.x * vec3f(27., 61., 12.);
+    // Temporally jitter the slice sample along the view ray so 14 slices resolve
+    // into a continuous band-free 3D volume through TAA.
+    let j = (fire_ign(v.clip.xy, f.jitter.w) - 0.5) * step;
+    let q = v.local + v.n * j;
+    let r = length(q);
+    if r >= 0.98 {
+        discard;
+    }
+    if v.satin > 0. {
+        return spallDust(v, r);
+    }
+
+    // A vortex around the updraft turns the blast head outwards and rolls it into soot.
+    let clock = v.tint.z;
+    let torus = length(q.xz);
+    let d = vec2f(torus - 0.44, q.y - 0.085);
+    let turn = clock * 1.12 / (1. + 3.6 * dot(d, d));
+    let cs = vec2f(cos(turn), sin(turn));
+    let rolled = vec2f(dot(d, cs * vec2f(1., -1.)), dot(d.yx, cs)) - d;
+    let roll_axis = vec3f(q.xz * (rolled.x / max(0.45, torus)), rolled.y).xzy;
+    let flow = q + roll_axis - vec3f(0.055 * clock, 0.22 * clock, -0.065 * clock);
+    let p = flow * 3.15 + phase;
+    let lobe = ember_noise(p);
+    let spin = ember_noise(p.yzx + vec3f(17., 23., 7.));
+    let curl = p * 2.28 + vec3f(lobe, spin, spin - lobe) * 2.24;
+    let roll = ember_noise(curl);
+    let turbulent = ember_noise(curl.zxy * 2.48 + roll * 1.68);
+    let billow = 1. - abs(2. * turbulent - 1.);
+    let grain = fibres((curl.xy + 0.71 * curl.z) * 5.83 + turbulent * 1.76);
+    let fray = fibres((curl.yz - 0.58 * curl.x) * 13.67 + grain * 2.6);
+
+    let ripple = 0.56 * (lobe - 0.5) + 0.36 * (spin - 0.5) + 0.32 * (roll - 0.5)
+        + 0.20 * (turbulent - 0.5) + 0.12 * (billow - 0.5) + 0.08 * (grain - 0.5) + 0.05 * (fray - 0.5);
+    let body = 0.65 - r + 0.96 * ripple;
+    let edge = 1. - smoothstep(0.76, 0.98, r);
+    let clump = smoothstep(-0.04, 0.10, body);
+    // Denser cauliflower soot shell so the detonation casts real darkness as it cools.
+    let density = edge * (clump * 9.8 + 0.78 * smoothstep(-0.20, 0.02, body));
+
+    // Hot incandescent fissures crack through heavy dark rolling soot caps
+    // so early fireballs show dramatic black-soot silhouettes around a blazing core.
+    let vein = 0.58 * roll + 0.48 * billow + 0.18 * grain + 0.12 * fray - 0.68;
+    let fuel = 0.72 - 1.18 * r + 0.66 * vein + 0.32 * (spin - 0.5) + 0.18 * (lobe - 0.5) + 0.28 * ripple - 0.04 * q.y;
+    let burn_edge = smoothstep(0.14, 0.36, fuel - 0.52 * (1. - heat)) * smoothstep(0.04, 0.36, heat);
+    let temp = saturate((fuel - 0.10 - 0.46 * (1. - heat)) * 1.32 + 0.24 * heat * heat);
+    let core_emit = fire_blackbody(temp) * (0.85 + 0.42 * heat);
+
+    // Dark heavy charcoal soot with sculpted upper rim light from room chandeliers.
+    let room_l = energy(volume_uv(v.p)).rgb * f.weather.x + vec3f(0.032, 0.034, 0.046);
+    let top_light = saturate(0.42 + 0.54 * q.y + 0.38 * spin - 0.44 * roll - 0.32 * vein - 0.18 * clump);
+    let soot_albedo = mix(vec3f(0.008, 0.007, 0.010), vec3f(0.195, 0.172, 0.156), top_light * top_light);
+    let under_scatter = fire_blackbody(saturate(0.18 + 0.42 * heat))
+        * heat * heat * smoothstep(-0.18, 0.30, fuel) * (0.16 + 0.34 * (1. - clump));
+    let smoke = soot_albedo * (0.26 + 1.05 * room_l) + under_scatter * 0.30;
+
+    // Resolve partial sections smoothly where the ray hits the floor or near plane.
+    let span = v.params.x * step;
+    let slope = abs((v.p.y - f.eye_time.y) * v.clip.w);
+    let ground = smoothstep(0.026, 0.026 + span * (0.20 + 1.55 * slope), v.p.y - min(0., v.intrinsic.y));
+    let near = smoothstep(0.05, 0.05 + span, 1. / v.clip.w);
+    let alpha = 1. - exp(-step * density * v.tint.a * near * ground);
+    let exposure = 0.62 + 0.38 * smoothstep(0.32, 1.05, distance(f.eye_time.xyz, v.intrinsic) / v.params.x);
+    return vec4f(mix(smoke, core_emit * exposure, burn_edge), alpha);
 }
 
 // Panel-space coordinates keep the broken bond and mortar continuous around
 // the reveal and through a move, restoration or change of viewing side.
-fn spallStone(v:Varying,n:vec3f,dp:vec3f,dq:vec3f)->vec4f {
-    let p=v.local;
-    let m=p.xy+p.z*vec2f(.65,.27);
-    let pixel=max(length(dp),length(dq));
-    let pores=mix(ember_noise(p*48.),.5,smoothstep(.014,.04,pixel));
-    let grit=mix(fibres(m*162.+pores*1.8),.5,smoothstep(.003,.013,pixel));
-    let chips=ember_noise(p*13.+pores*1.14);
-    let rough=(chips-.5)*.69+(pores-.5)*.43+(grit-.5)*.32;
-    let st=vec2f(p.x,p.y)+vec2f(.033,-.021)*rough;
-    let row=floor(st.y/.19);
-    let brick=vec2f(st.x/.39+row*.5,st.y/.19);
-    let joint=(.5-abs(fract(brick)-.5))*vec2f(.39,.19);
-    let edge=min(joint.x,joint.y);
-    let aa=min(.024,.75*pixel);
-    let seam=1.-smoothstep(.003-aa,.011+aa,edge+.011*rough);
-    let bed=ember_hash(vec3f(floor(brick),.73));
-    let brickColor=mix(vec3f(.122,.056,.043),vec3f(.46,.212,.114),bed);
-    let lime=vec3f(.49,.386,.277);
-    let exposed=mix(brickColor,vec3f(.089,.066,.053),seam);
-    let depth=abs(p.z)/v.params.x;
-    let d=v.uv.x/max(.01,v.uv.y);
-    let gouge=d+.112*rough;
-    let mortar=smoothstep(.77,.93,depth+.24*rough);
-    var core=mix(exposed,lime,mortar);
-    let skin=pow(v.tint.rgb,vec3f(2.2));
-    var coat=skin;
-    if v.params.y>0. {
-        let scale=vec2f(1.6,.41);
-        let wood=textureSampleGrad(oak,tiles,v.p.xy*scale,dp.xy*scale,dq.xy*scale).rgb;
-        let inlay=marquetry(p.xy,v.params.y,wood,clamp(.46*pixel,.00048,.024));
-        coat=inlay.base*mix(skin,vec3f(1.),saturate(inlay.metal+.19));
-        core=vec3f(.34,.165,.074)*(.51+wood)*(.6+.7*pores);
+fn spallStone(v: Varying, n: vec3f, dp: vec3f, dq: vec3f) -> vec4f {
+    let p = v.local;
+    let m = p.xy + p.z * vec2f(0.65, 0.27);
+    let pixel = max(length(dp), length(dq));
+    let pores = mix(ember_noise(p * 48.), 0.5, smoothstep(0.014, 0.04, pixel));
+    let grit = mix(fibres(m * 162. + pores * 1.8), 0.5, smoothstep(0.003, 0.013, pixel));
+    let chips = ember_noise(p * 13. + pores * 1.14);
+    let rough = (chips - 0.5) * 0.69 + (pores - 0.5) * 0.43 + (grit - 0.5) * 0.32;
+    let st = vec2f(p.x, p.y) + vec2f(0.033, -0.021) * rough;
+    let row = floor(st.y / 0.19);
+    let brick = vec2f(st.x / 0.39 + row * 0.5, st.y / 0.19);
+    let joint = (0.5 - abs(fract(brick) - 0.5)) * vec2f(0.39, 0.19);
+    let edge = min(joint.x, joint.y);
+    let aa = min(0.024, 0.75 * pixel);
+    let seam = 1. - smoothstep(0.003 - aa, 0.011 + aa, edge + 0.011 * rough);
+    let bed = ember_hash(vec3f(floor(brick), 0.73));
+    let brickColor = mix(vec3f(0.122, 0.056, 0.043), vec3f(0.46, 0.212, 0.114), bed);
+    let lime = vec3f(0.49, 0.386, 0.277);
+    let exposed = mix(brickColor, vec3f(0.089, 0.066, 0.053), seam);
+    let depth = abs(p.z) / v.params.x;
+    let d = v.uv.x / max(0.01, v.uv.y);
+    let gouge = d + 0.112 * rough;
+    let mortar = smoothstep(0.77, 0.93, depth + 0.24 * rough);
+    var core = mix(exposed, lime, mortar);
+    let skin = pow(max(v.tint.rgb, vec3f(0.)), vec3f(2.2));
+    var coat = skin;
+    if v.params.y > 0. {
+        let scale = vec2f(1.6, 0.41);
+        let wood = textureSampleGrad(oak, tiles, v.p.xy * scale, dp.xy * scale, dq.xy * scale).rgb;
+        let inlay = marquetry(p.xy, v.params.y, wood, clamp(0.46 * pixel, 0.00048, 0.024));
+        coat = inlay.base * mix(skin, vec3f(1.), saturate(inlay.metal + 0.19));
+        core = vec3f(0.34, 0.165, 0.074) * (0.51 + wood) * (0.6 + 0.7 * pores);
     } else {
-        let end=abs(n.x)>abs(n.z);
-        let coord=select(v.p.xy,v.p.zy,end);
-        let du=select(dp.xy,dp.zy,end);
-        let dv=select(dq.xy,dq.zy,end);
-        coat*=.86+.20*textureSampleGrad(wall,tiles,coord*.475,du*.475,dv*.475).a;
+        let end = abs(n.x) > abs(n.z);
+        let coord = select(v.p.xy, v.p.zy, end);
+        let du = select(dp.xy, dp.zy, end);
+        let dv = select(dq.xy, dq.zy, end);
+        coat *= 0.86 + 0.20 * textureSampleGrad(surfaces, tiles, coord * 0.475, 1, du * 0.475, dv * 0.475).a;
     }
-    let ash=mix(vec3f(.009,.007,.009),coat,smoothstep(.28,.56,gouge));
-    let broken=1.-smoothstep(.15,.29,gouge+.075*(bed-.5));
-    let shade=.61+.39*depth;
-    let grain=clamp(.63+.57*grit+.87*rough,.16,1.54);
-    let base=mix(ash,core*shade,broken)*mix(grain,1.,smoothstep(.31,.57,gouge));
-    var surface=v;
-    surface.n=n;
-    surface.params=vec4f(.91,0.,0.,111.);
-    return vec4f(radiance(surface,n,base,false,false),1.);
+    let ash = mix(vec3f(0.009, 0.007, 0.009), coat, smoothstep(0.28, 0.56, gouge));
+    let broken = 1. - smoothstep(0.15, 0.29, gouge + 0.075 * (bed - 0.5));
+    let shade = 0.61 + 0.39 * depth;
+    let grain = clamp(0.63 + 0.57 * grit + 0.87 * rough, 0.16, 1.54);
+    let base = mix(ash, core * shade, broken) * mix(grain, 1., smoothstep(0.31, 0.57, gouge));
+    var surface = v;
+    surface.n = n;
+    surface.params = vec4f(0.91, 0., 0., 111.);
+    return vec4f(radiance(surface, n, base, false, false), 1.);
 }
 
-fn plumePixel(v:Varying,style:u32,dp:vec3f,dq:vec3f)->vec4f {
-    if style==185u {return plumeGas(v);}
-    let age=v.params.x;
-    let salt=v.tint.x;
-    let heat=v.tint.y;
-    let q=2.*v.uv-1.;
-    if style==187u {
-        let normal=normalize(cross(dq,dp));
-        let n=faceForward(normal,v.p-f.eye_time.xyz,normal);
-        if v.params.z<0. {return spallStone(v,n,dp,dq);}
-        let grit=.52+.69*ember_noise(v.local*22.);
-        let rock=pow(v.tint.rgb,vec3f(2.2));
-        let rim=saturate(dot(n,normalize(v.intrinsic-v.p)));
-        let lamp=energy(volume_uv(v.p+.079*n)).rgb;
-        let skylight=vec3f(.32,.26,.23)*saturate(dot(n,vec3f(-.36,.86,.26)));
-        let light=vec3f(.12,.083,.107)+skylight+.41*lamp;
-        let glow=vec3f(1.24,.32,.041)*v.params.z*rim;
-        return vec4f((rock*light*(.24+.76*f.weather.x)+glow)*grit,1.);
+fn plumePixel(v: Varying, style: u32, dp: vec3f, dq: vec3f) -> vec4f {
+    if style == 185u {
+        return plumeGas(v);
     }
-    if style==188u {
-        let x=v.uv.x;
-        let y=q.y/(.51+.49*x);
-        let flare=exp2(-7.*y*y);
-        let tail=smoothstep(.0,.74,x)*(1.-smoothstep(.76,1.,x));
-        let ghost=mix(vec3f(.19,.83,1.72),vec3f(1.12,.24,.57),x);
-        let color=mix(vec3f(2.8,.19,.014),vec3f(7.,3.82,1.22),flare*(.27+.73*x)*(.33+.67*heat));
-        return vec4f(mix(color,ghost,v.tint.z),tail*(.71*flare+.29*(1.-smoothstep(.0,1.,abs(y))))*v.tint.a);
+    let age = v.params.x;
+    let salt = v.tint.x;
+    let heat = v.tint.y;
+    let q = 2. * v.uv - 1.;
+    if style == 187u {
+        let normal = normalize(cross(dq, dp));
+        let n = faceForward(normal, v.p - f.eye_time.xyz, normal);
+        if v.params.z < 0. {
+            return spallStone(v, n, dp, dq);
+        }
+        let grit = 0.52 + 0.69 * ember_noise(v.local * 22.);
+        let rock = pow(max(v.tint.rgb, vec3f(0.)), vec3f(2.2));
+        let rim = saturate(dot(n, normalize(v.intrinsic - v.p)));
+        let lamp = energy(volume_uv(v.p + 0.079 * n)).rgb;
+        let skylight = vec3f(0.32, 0.26, 0.23) * saturate(dot(n, vec3f(-0.36, 0.86, 0.26)));
+        let light = vec3f(0.12, 0.083, 0.107) + skylight + 0.41 * lamp;
+        let glow = vec3f(1.24, 0.32, 0.041) * v.params.z * rim;
+        return vec4f((rock * light * (0.24 + 0.76 * f.weather.x) + glow) * grit, 1.);
     }
-    if style==189u {
-        let r=length(q);
-        if r<.39 || r>.99 {discard;}
-        let a=q/r;
-        let torn=fibres(a*5.4+salt*88.);
-        let gust=fibres(q*14.+torn*1.31);
-        let spray=fibres(q*43.+gust*2.);
-        let d=r-.755-.09*(torn-.5)-.084*(gust-.5)-.037*(spray-.5);
-        let sweep=exp2(-96.*d*d);
-        let line=exp2(-1370.*d*d);
-        let fringe=exp2(-1790.*(d+.038)*(d+.038));
-        let rupture=smoothstep(.76,1.13,torn*.72+gust*.55+spray*.42);
-        let pressure=.21*sweep+.16*line+.116*fringe;
-        return vec4f(vec3f(.52,.29,.17)+vec3f(.04,.47,.73)*fringe+.28*line,pressure*rupture*v.tint.a);
+    if style == 188u {
+        // Blazing incandescent spark streak: white-hot leading head cooling to
+        // fiery orange-crimson tail along the shutter exposure.
+        let x = v.uv.x;
+        let y = q.y / (0.38 + 0.62 * x);
+        let core_line = exp2(-9.5 * y * y);
+        let halo = exp2(-2.6 * y * y);
+        let tail = smoothstep(0.0, 0.68, x) * (1. - smoothstep(0.84, 1.0, x));
+        let head = smoothstep(0.68, 0.96, x) * (1. - smoothstep(0.95, 1.0, x));
+        let life_cool = saturate(1. - v.tint.z);
+        let temp = saturate(0.26 + 0.48 * x * life_cool + 0.32 * core_line * (0.4 + 0.6 * heat) + 0.22 * head);
+        let color = fire_blackbody(temp) * (0.95 + 0.65 * core_line + 0.55 * head);
+        let alpha = tail * (0.78 * core_line + 0.22 * halo) * v.tint.a;
+        return vec4f(color, saturate(alpha));
     }
-    let p=vec2f(v.uv.x*5.89-age*1.63,q.y*1.87)+salt*156.;
-    let drift=fibres(p);
-    let flow=p+vec2f(1.2,1.5)*(drift-.5);
-    let billow=fibres(flow*2.47);
-    let wisp=fibres(flow*6.8+billow*1.77);
-    let grit=fibres(flow*14.+wisp*2.56);
-    let noise=drift*.65+billow*.48+wisp*.27+grit*.21-.805;
-    let width=abs(q.y+.48*(drift-.5));
-    let taper=(1.-smoothstep(.45,.99,abs(q.x)))*(1.-smoothstep(.74,.99,abs(q.y)));
-    let shape=width+.45*q.x*q.x;
-    let thickness=smoothstep(-.06,.34,.48-shape+noise*1.32)*taper;
-    let soot=mix(vec3f(.018,.011,.012),vec3f(.33,.26,.191),saturate(.71-noise-width+.26*v.tint.z));
-    let lit=soot+vec3f(.94,.19,.027)*heat*heat*(1.-v.uv.x)*(.13+v.tint.z);
-    return vec4f(lit,thickness*v.tint.a*.69);
+    if style == 189u {
+        let r = length(q);
+        if r < 0.36 || r > 0.99 {
+            discard;
+        }
+        let a = q / r;
+        let torn = fibres(a * 5.4 + salt * 88.);
+        let gust = fibres(q * 14. + torn * 1.31);
+        let spray = fibres(q * 43. + gust * 2.);
+        let d = r - 0.74 - 0.095 * (torn - 0.5) - 0.088 * (gust - 0.5) - 0.038 * (spray - 0.5);
+        let sweep = exp2(-72. * d * d);
+        let line = exp2(-980. * d * d);
+        let rupture = smoothstep(0.62, 1.08, torn * 0.72 + gust * 0.55 + spray * 0.42);
+        let lamp = energy(volume_uv(v.p)).rgb * f.weather.x + vec3f(0.10, 0.08, 0.07);
+        let dust_col = vec3f(0.32, 0.24, 0.17) * lamp + fire_blackbody(0.45) * 0.14 * heat * line;
+        return vec4f(dust_col, (0.34 * sweep + 0.24 * line) * rupture * v.tint.a);
+    }
+    // Style 186u: kicked floor dust and trailing blast dust fingers.
+    let p = vec2f(v.uv.x * 5.6 - age * 1.55, q.y * 1.82) + salt * 156.;
+    let drift = fibres(p);
+    let flow = p + vec2f(1.25, 1.45) * (drift - 0.5);
+    let billow = fibres(flow * 2.45);
+    let wisp = fibres(flow * 6.8 + billow * 1.75);
+    let grit = fibres(flow * 14. + wisp * 2.5);
+    let noise = drift * 0.62 + billow * 0.48 + wisp * 0.28 + grit * 0.20 - 0.79;
+    let width = abs(q.y + 0.46 * (drift - 0.5));
+    let taper = (1. - smoothstep(0.42, 0.99, abs(q.x))) * (1. - smoothstep(0.72, 0.99, abs(q.y)));
+    let shape = width + 0.42 * q.x * q.x;
+    let thickness = smoothstep(-0.08, 0.34, 0.50 - shape + noise * 1.34) * taper;
+    let lamp = energy(volume_uv(v.p)).rgb * f.weather.x + vec3f(0.06, 0.055, 0.065);
+    let dust_shade = saturate(0.68 - noise - width + 0.28 * v.tint.z);
+    let soot = mix(vec3f(0.024, 0.018, 0.016), vec3f(0.36, 0.28, 0.21), dust_shade) * (0.35 + 0.75 * lamp);
+    let lit = soot + fire_blackbody(0.42) * 0.26 * heat * heat * (1. - v.uv.x) * (0.16 + v.tint.z);
+    return vec4f(lit, thickness * v.tint.a * 0.78);
 }

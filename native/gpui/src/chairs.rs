@@ -63,9 +63,116 @@ pub(crate) struct Chairs {
     moving: Vec<Chair>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct BanquetChair {
+    pub(crate) id: String,
+    pub(crate) base_pos: Vec2,
+    pub(crate) base_yaw: f32,
+    pub(crate) pos: Vec2,
+    pub(crate) yaw: f32,
+    pub(crate) disturbed: bool,
+}
+
 impl Chairs {
     pub(super) fn still(&self) -> bool {
         self.moving.is_empty()
+    }
+}
+
+impl Hotel {
+    fn chair_by_id(&self, id: &str) -> Option<(Chair, usize)> {
+        self.chairs.all.iter().copied().find_map(|c| {
+            let SurfaceOwner::Fixture(fi) = c.owner else {
+                return None;
+            };
+            (self.fixtures.all.get(fi)?.id == id).then_some((c, fi))
+        })
+    }
+
+    /// Snapshot of all upright banquet fixture chairs for party seating.
+    pub(crate) fn banquet_chairs(&self, props: &[Prop]) -> Vec<BanquetChair> {
+        self.chairs
+            .all
+            .iter()
+            .filter_map(|&c| {
+                let SurfaceOwner::Fixture(fi) = c.owner else {
+                    return None;
+                };
+                let f = self.fixtures.all.get(fi)?;
+                if f.hidden() || f.solids.is_empty() {
+                    return None;
+                }
+                let patch = c.patch(&self.fixtures, props);
+                let disturbed = patch.fall.is_some()
+                    || patch.x.is_some()
+                    || patch.z.is_some()
+                    || patch.yaw.is_some()
+                    || patch.scale.is_some()
+                    || self
+                        .chairs
+                        .moving
+                        .iter()
+                        .any(|m| m.owner == c.owner);
+                let m = self.room.opaque.get(&c.shape)?.get(c.place.slot)?.transform;
+                let base_fwd = c.base.z_axis.truncate().xz();
+                let fwd = m.z_axis.truncate().xz();
+                Some(BanquetChair {
+                    id: f.id.clone(),
+                    base_pos: c.base.w_axis.truncate().xz(),
+                    base_yaw: base_fwd.x.atan2(base_fwd.y),
+                    pos: m.w_axis.truncate().xz(),
+                    yaw: fwd.x.atan2(fwd.y),
+                    disturbed,
+                })
+            })
+            .collect()
+    }
+
+    /// Solid indices owned by a banquet chair (lower and optional mezzanine mirror).
+    pub(crate) fn chair_solids(&self, id: &str) -> Vec<usize> {
+        let Some((c, _)) = self.chair_by_id(id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(4);
+        for (p, _) in c.places() {
+            out.push(p.solid);
+            out.push(p.solid + 1);
+        }
+        out
+    }
+
+    /// Pull an unaltered banquet chair out from its table by a local offset
+    /// and subtle angle, updating draw, shadow, surface, mirror and solids.
+    pub(crate) fn set_chair_offset(
+        &mut self,
+        id: &str,
+        offset_local: Vec2,
+        yaw_delta: f32,
+    ) -> Option<Vec<usize>> {
+        let (c, fi) = self.chair_by_id(id)?;
+        let f = self.fixtures.all.get(fi)?;
+        if f.hidden()
+            || f.solids.is_empty()
+            || f.patch.fall.is_some()
+            || f.patch.x.is_some()
+            || f.patch.z.is_some()
+            || f.patch.yaw.is_some()
+            || self.chairs.moving.iter().any(|m| m.owner == c.owner)
+        {
+            return None;
+        }
+        let pose = c.upright
+            * Mat4::from_rotation_translation(
+                Quat::from_rotation_y(yaw_delta),
+                xz(offset_local, 0.),
+            );
+        c.set(self, pose);
+        let mut moved = Vec::with_capacity(4);
+        for (p, _) in c.places() {
+            moved.push(p.solid);
+            moved.push(p.solid + 1);
+        }
+        Some(moved)
     }
 }
 

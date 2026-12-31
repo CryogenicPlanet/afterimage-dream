@@ -4,8 +4,10 @@ use super::{
     Frame, Shape,
     venue::{Bounds, Frustum},
 };
-use crate::geometry::Instance;
+use crate::geometry::{Instance, Vertex};
+use crate::wardrobe::SkinVertex;
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4, vec2, vec3};
+use std::{collections::HashMap, ops::Range};
 
 struct Slab {
     lo: Vec2,
@@ -212,6 +214,334 @@ pub(super) fn water(view: &Frame, batches: [&Receivers; 2], river: &[Bounds]) ->
     river
         .iter()
         .any(|&b| f.sees(b) && !covered(view, b, batches))
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct MeshCellKey {
+    pos: [i32; 3],
+    style_emit: u32,
+    tint: [u8; 3],
+    normal_oct: u8,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct SkinCellKey {
+    joint: u8,
+    pos: [i32; 3],
+    uv: [u8; 2],
+    normal_oct: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SkinKind {
+    Cloth,
+    Skin,
+    Eye,
+    Brow,
+    Lash,
+    Hair,
+}
+
+fn normal_octant(n: [f32; 3]) -> u8 {
+    u8::from(n[0] >= 0.) | (u8::from(n[1] >= 0.) << 1) | (u8::from(n[2] >= 0.) << 2)
+}
+
+struct CellBucket<I> {
+    sum: Vec3,
+    count: u32,
+    members: Vec<I>,
+}
+
+fn simplify_mesh_impl(
+    vertices: &[Vertex],
+    indices: &[u32],
+    min_indices: usize,
+    steps: &[f32],
+    min_area_ratio: f32,
+    max_out_ratio: f32,
+    keep_normal_oct: bool,
+) -> Option<Vec<u32>> {
+    if indices.len() < min_indices {
+        return None;
+    }
+    let tris = indices.as_chunks::<3>().0;
+    let mut in_area = 0_f32;
+    for &[a, b, c] in tris {
+        let p0 = Vec3::from_array(vertices[a as usize].position);
+        let p1 = Vec3::from_array(vertices[b as usize].position);
+        let p2 = Vec3::from_array(vertices[c as usize].position);
+        in_area += (p1 - p0).cross(p2 - p0).length();
+    }
+    if in_area <= 1e-6 {
+        return None;
+    }
+    let mut used = vec![false; vertices.len()];
+    for &idx in indices {
+        used[idx as usize] = true;
+    }
+    for &step in steps {
+        let inv = 1. / step;
+        let mut cells: HashMap<MeshCellKey, CellBucket<u32>> =
+            HashMap::with_capacity(vertices.len() / 4);
+        for (vi, v) in vertices.iter().enumerate() {
+            if !used[vi] {
+                continue;
+            }
+            let p = Vec3::from_array(v.position);
+            let style = v.params[3].round_ties_even() as u32;
+            let emit = u32::from(v.params[2] > 0.);
+            let key = MeshCellKey {
+                pos: [
+                    (p.x * inv).floor() as i32,
+                    (p.y * inv).floor() as i32,
+                    (p.z * inv).floor() as i32,
+                ],
+                style_emit: (style << 1) | emit,
+                tint: [
+                    (v.tint[0].clamp(0., 1.) * 5.).round() as u8,
+                    (v.tint[1].clamp(0., 1.) * 5.).round() as u8,
+                    (v.tint[2].clamp(0., 1.) * 5.).round() as u8,
+                ],
+                normal_oct: if keep_normal_oct {
+                    normal_octant(v.normal)
+                } else {
+                    0
+                },
+            };
+            let entry = cells.entry(key).or_insert(CellBucket {
+                sum: Vec3::ZERO,
+                count: 0,
+                members: Vec::new(),
+            });
+            entry.sum += p;
+            entry.count += 1;
+            entry.members.push(vi as u32);
+        }
+        let mut remap = vec![0u32; vertices.len()];
+        for CellBucket {
+            sum,
+            count,
+            members,
+        } in cells.into_values()
+        {
+            let center = sum / count as f32;
+            let rep = members
+                .iter()
+                .copied()
+                .min_by(|&a, &b| {
+                    let da =
+                        Vec3::from_array(vertices[a as usize].position).distance_squared(center);
+                    let db =
+                        Vec3::from_array(vertices[b as usize].position).distance_squared(center);
+                    da.total_cmp(&db)
+                })
+                .unwrap();
+            for m in members {
+                remap[m as usize] = rep;
+            }
+        }
+        let mut out = Vec::with_capacity(indices.len() / 3);
+        let mut out_area = 0_f32;
+        for &[a, b, c] in tris {
+            let ra = remap[a as usize];
+            let rb = remap[b as usize];
+            let rc = remap[c as usize];
+            if ra == rb || rb == rc || rc == ra {
+                continue;
+            }
+            let p0 = Vec3::from_array(vertices[ra as usize].position);
+            let p1 = Vec3::from_array(vertices[rb as usize].position);
+            let p2 = Vec3::from_array(vertices[rc as usize].position);
+            out_area += (p1 - p0).cross(p2 - p0).length();
+            out.extend_from_slice(&[ra, rb, rc]);
+        }
+        if out_area >= min_area_ratio * in_area
+            && (out.len() as f32) <= (indices.len() as f32) * max_out_ratio
+        {
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// Watertight vertex-clustering LOD index buffer for blurred floor reflections.
+/// Preserves topology (no cracks/holes) and references existing vertices.
+pub(super) fn simplify_mesh(vertices: &[Vertex], indices: &[u32], cell_m: f32) -> Option<Vec<u32>> {
+    simplify_mesh_impl(
+        vertices,
+        indices,
+        9_000,
+        &[cell_m, cell_m * 0.5],
+        0.70,
+        0.60,
+        false,
+    )
+}
+
+/// Build up to two normal-preserving watertight distance stand-in index lists
+/// (6 mm and 17 mm cells) for heavy rigid scene props without authored coarse
+/// meshes, returning `(feature_radius, levels)` so transitions occur below
+/// ~0.5 px vertex error.
+pub(super) fn simplify_mesh_stand_ins(vertices: &[Vertex], indices: &[u32]) -> (f32, Vec<Vec<u32>>) {
+    let mut levels = Vec::new();
+    if let Some(l1) = simplify_mesh_impl(vertices, indices, 4_500, &[0.006], 0.80, 0.78, true) {
+        let l2 = simplify_mesh_impl(vertices, indices, 4_500, &[0.017], 0.72, 0.55, true)
+            .filter(|ids| ids.len() * 100 <= l1.len() * 75);
+        levels.push(l1);
+        if let Some(l2) = l2 {
+            levels.push(l2);
+        }
+        return (35. * 0.006, levels);
+    }
+    if let Some(l2) = simplify_mesh_impl(vertices, indices, 4_500, &[0.017], 0.75, 0.65, true) {
+        levels.push(l2);
+        // Scale feature to 35x the 17 mm cell so the single level activates at
+        // ~17.7 m (~0.6 px half-cell error at 42 px) rather than 6.25 m.
+        return (35. * 0.017, levels);
+    }
+    (0., levels)
+}
+
+fn cluster_skin_part(
+    vertices: &[SkinVertex],
+    slice: &[u16],
+    step: f32,
+    uv_bins: f32,
+    seen: &mut [bool],
+    remap: &mut [u16],
+    out: &mut Vec<u16>,
+) {
+    let inv = 1. / step;
+    let tris = slice.as_chunks::<3>().0;
+    seen.fill(false);
+    let mut cells: HashMap<SkinCellKey, CellBucket<u16>> = HashMap::with_capacity(slice.len() / 6);
+    for &idx in slice {
+        let vi = idx as usize;
+        if seen[vi] {
+            continue;
+        }
+        seen[vi] = true;
+        let v = &vertices[vi];
+        let p = Vec3::from_array(v.pos);
+        let mut dom = 0usize;
+        for k in 1..4 {
+            if v.weights[k] > v.weights[dom] {
+                dom = k;
+            }
+        }
+        let key = SkinCellKey {
+            joint: v.joints[dom],
+            pos: [
+                (p.x * inv).floor() as i32,
+                (p.y * inv).floor() as i32,
+                (p.z * inv).floor() as i32,
+            ],
+            uv: [
+                (v.uv[0].clamp(0., 1.) * uv_bins).floor() as u8,
+                (v.uv[1].clamp(0., 1.) * uv_bins).floor() as u8,
+            ],
+            normal_oct: normal_octant(v.normal),
+        };
+        let entry = cells.entry(key).or_insert(CellBucket {
+            sum: Vec3::ZERO,
+            count: 0,
+            members: Vec::new(),
+        });
+        entry.sum += p;
+        entry.count += 1;
+        entry.members.push(idx);
+    }
+    for CellBucket {
+        sum,
+        count,
+        members,
+    } in cells.into_values()
+    {
+        let center = sum / count as f32;
+        let rep = members
+            .iter()
+            .copied()
+            .min_by(|&a, &b| {
+                let da = Vec3::from_array(vertices[a as usize].pos).distance_squared(center);
+                let db = Vec3::from_array(vertices[b as usize].pos).distance_squared(center);
+                da.total_cmp(&db)
+            })
+            .unwrap();
+        for m in members {
+            remap[m as usize] = rep;
+        }
+    }
+    for &[a, b, c] in tris {
+        let ra = remap[a as usize];
+        let rb = remap[b as usize];
+        let rc = remap[c as usize];
+        if ra != rb && rb != rc && rc != ra {
+            out.extend_from_slice(&[ra, rb, rc]);
+        }
+    }
+}
+
+pub(super) struct SkinLodSpec {
+    pub(super) skin_step: f32,
+    pub(super) cloth_step: f32,
+    pub(super) uv_bins: f32,
+    pub(super) hair_keep: f32,
+    pub(super) keep_eyes: bool,
+    pub(super) keep_brows: bool,
+}
+
+/// Build a watertight LOD index buffer for one actor, preserving normal
+/// octants, dominant joints, UV islands, and optional facial details.
+pub(super) fn simplify_skin(
+    vertices: &[SkinVertex],
+    indices: &[u16],
+    parts: &[(Range<u32>, SkinKind)],
+    spec: SkinLodSpec,
+) -> (Vec<u16>, Vec<Range<u32>>) {
+    let mut out = Vec::with_capacity(indices.len() / 3);
+    let mut ranges = Vec::with_capacity(parts.len());
+    let mut seen = vec![false; vertices.len()];
+    let mut remap = vec![0u16; vertices.len()];
+    for &(ref range, kind) in parts {
+        let start = out.len() as u32;
+        let slice = &indices[range.start as usize..range.end as usize];
+        match kind {
+            SkinKind::Lash => {}
+            SkinKind::Eye if spec.keep_eyes => out.extend_from_slice(slice),
+            SkinKind::Brow if spec.keep_brows => out.extend_from_slice(slice),
+            SkinKind::Eye | SkinKind::Brow => {}
+            SkinKind::Hair => {
+                // Procedural hair locks encode strand tangents and widths per vertex
+                // in unordered ribbons; keep a thinned prefix instead of clustering.
+                let keep = ((slice.len() / 3) as f32 * spec.hair_keep) as usize * 3;
+                out.extend_from_slice(&slice[..keep]);
+            }
+            SkinKind::Skin => {
+                cluster_skin_part(
+                    vertices,
+                    slice,
+                    spec.skin_step,
+                    spec.uv_bins,
+                    &mut seen,
+                    &mut remap,
+                    &mut out,
+                );
+            }
+            SkinKind::Cloth => {
+                cluster_skin_part(
+                    vertices,
+                    slice,
+                    spec.cloth_step,
+                    spec.uv_bins,
+                    &mut seen,
+                    &mut remap,
+                    &mut out,
+                );
+            }
+        }
+        ranges.push(start..out.len() as u32);
+    }
+    (out, ranges)
 }
 
 #[cfg(test)]

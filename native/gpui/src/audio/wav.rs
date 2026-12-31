@@ -20,7 +20,7 @@ pub(crate) fn record(
     write(g, Path::new(&path), play)
 }
 
-fn write(
+pub(super) fn write(
     g: &mut Game,
     path: &Path,
     play: impl FnOnce(&mut Game, &mut dyn FnMut(&Game) -> Result<()>) -> Result<()>,
@@ -45,6 +45,7 @@ fn write(
     play(g, &mut |game| {
         let mut mix = ear.hear(game);
         mix.piano = Vec2::ZERO;
+        mix.score = Default::default();
         mixer.update(mix);
         let mut stereo = [0_i16; 2 * HZ as usize / 60];
         mixer.render(&mut stereo, 2, true);

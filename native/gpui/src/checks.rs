@@ -10,6 +10,7 @@ use glam::{Vec2, vec2};
 mod equipment;
 mod liquid;
 mod mechanism;
+mod playtest_break;
 mod plots;
 mod pressure;
 mod restpose;
@@ -1631,9 +1632,8 @@ fn local_danger_interrupts_the_party_and_leaves_the_room_to_escape() {
     let flight = g.hotel.dragons[0];
     let pose = |d: crate::dragon::Flight| {
         let mut b = crate::geometry::Batch::default();
-        let mut lights = vec![];
-        d.draw(&mut b, &mut lights, 1.);
-        lights[35].pos
+        d.draw(&mut b, 1.);
+        b.opaque[&crate::geometry::Shape::Dragon(crate::dragon::Section::Wing)][0].transform
     };
     g.camera.p = vec2(3., 2.);
     g.rule("w.gravity=0.66", 0).unwrap();

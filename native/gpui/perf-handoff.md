@@ -1,5 +1,42 @@
 # Borrowed Sleep performance & Ultra preset
 
+## Apple M1 Pro — `938c76c` Baseline & Adaptive `FrameGovernor` Polish (December 31, 2026)
+
+Measured on Apple M1 Pro (`cryo-compute-mps`, 16-core Metal 3 GPU, 10-core CPU, 32 GiB unified memory) after syncing `938c76c` (Ultra mode, redesigned GPUI menus & subconscious mood meter, 3D Subconscious Safes across all levels, Parisian chanson / time-dilated score, 4-ray spatial room acoustics + embodied audio, and pure native Rust LLM transport).
+
+Because `cryo-compute-mps` ran concurrent build/test farm jobs during measurement (adding ~3–4 ms of unified-memory wall-clock overhead to both builds), every `0087128` vs `938c76c` comparison below was run **paired** back-to-back against the exact `0087128` signed executable (`SHA-256 0530544637e4c12f669526aa5d8011b8a6f0f585dee745eff61151436a15dbd3`), alongside hardware `VOWS_GPU_PROFILE=1` timestamps and the archived idle `0087128` reference.
+
+| Workload (Apple M1 Pro, Metal, `2263×1414` base) | `0087128` Idle Ref | `0087128` Paired | `938c76c` Paired | Paired Delta |
+| --- | ---: | ---: | ---: | ---: |
+| Hotel `Performance` (`1358 × 848`), median / p95 | 15.98 ms | 19.42 / 21.66 ms | **17.44 / 21.62 ms** | **−1.98 ms (−10.2%)** |
+| Hotel `Balanced` (`1697 × 1061`), median / p95 | 25.77 ms | 29.04 / 31.97 ms | **30.50 / 33.73 ms** | +1.46 ms (+5.0%) |
+| Hotel `High` (`2263 × 1414`), median / p95 | 33.19 ms | 37.38 / 40.93 ms | **38.24 / 40.30 ms** | **+0.86 ms (+2.3%)** |
+| Hotel `High` GPU span (clean frames), median / p95 | 30.82 ms | 31.27 / 31.84 ms | **32.08 / 32.87 ms** | **+0.81 ms (+2.6%)** |
+| Hotel `Ultra` (`2263 × 1414`, NEW), median / p95 | — | — | **49.83 / 52.84 ms** *(GPU span 44.63 ms)* | *new (~20 fps)* |
+| Descent (`takes/descend.json`, 673 frames, High), median | 31.15 ms | 37.40 ms *(step 0.078 ms)* | **37.54 ms** *(step 0.076 ms)* | **+0.14 ms (+0.4%)** |
+| Pursuit (`takes/attention.json`, 693 frames, High), median | 40.12 ms | 45.35 ms *(step 0.252 ms)* | **45.80 ms** *(step 0.254 ms)* | **+0.46 ms (+1.0%)** |
+| Lanterns (`takes/lanterns.json`, 403 frames, High), median | 33.05 ms | 36.27 ms *(step 0.080 ms)* | **37.18 ms** *(step 0.080 ms)* | **+0.91 ms (+2.5%)** |
+| Three moving creations (`steady_moving`, High), median / p95 | 56.03 / 57.03 ms | 59.28 / 63.94 ms | **60.15 / 64.76 ms** | **+0.87 ms (+1.5%)** |
+
+### M1 Pro regression audit (`0087128` → `938c76c`)
+
+- **Zero CPU/simulation regression from new features:** 4-ray spatial room acoustics (`audio/acoustics.rs`) runs off the simulation tick on the audio mix path, and 3D Subconscious Safes (`memory.rs`, exercised in `takes/descend.json` with safe-cracking) add negligible vertex cost — simulation `step_p50_ms` stayed flat (`0.078 → 0.076 ms` on Descent, `0.252 → 0.254 ms` on Pursuit, `0.080 → 0.080 ms` on Lanterns). Cached dream transitions in `--bench-edits` remained fast (`layer_enter` min `58.93 → 55.75 ms`, `layer_wake` min `65.20 → 64.25 ms`).
+- **Tiny `+0.81 ms` (`+2.6%`) GPU delta on `High`:** Paired `VOWS_GPU_PROFILE=1` timestamps (114–120 clean frames) isolated the exact delta between `0087128` (`31.27 ms` GPU span) and `938c76c` (`32.08 ms` GPU span):
+  - `stage` (`+0.50 ms`, `16.47 → 16.97 ms` delta) and `floor`/`floor_fx` (`+0.18 ms`) from dynamic `if ultra_tier()` branches added to `hotel.wgsl`/`light.wgsl` in `fb92f41`. (Reclaimable in a future shader pass via pipeline `override` specialization constants.)
+  - `shafts` (`+0.20 ms`, `0.68 → 0.88 ms`) from moving smooth `crystal_air_parts` scatter into half-res `room_air`, while `film` stayed flat (`2.32 → 2.35 ms`) on High and sped up `Performance` by `−1.98 ms` in the uncontended ABBA pair (`19.42 → 17.44 ms`, `19.46 ms` in an earlier sweep).
+- **M1 Pro `Ultra` pass breakdown (`32.08 → 44.63 ms` GPU span, `+12.55 ms` / `+39.1%`, ~20 fps at `2263×1414`):** `floor` + `floor_fx` + 5-mip chain (`+7.24 ms`, 1:1 reflections with full PBR/shadows), `shafts` (`+3.84 ms`, full-res 16-tap GTAO + 6-step micro-contact shadows + 20-step fog), `stage` (`+0.95 ms`, 16× anisotropy + 8-tap Vogel PCF + 5-tap reflection gather), `rcas` (`+0.48 ms`), `shadow` 2× atlas (`+0.47 ms`), `film` AgX/halation (`+0.00 ms`).
+
+### Adaptive `FrameGovernor` tuning (`src/graphics.rs`)
+
+Calibrated `FrameGovernor` against M1 Pro (`VOWS_ADAPTIVE_FPS=30`, `33.33 ms`) and M4 Max (`VOWS_ADAPTIVE_FPS=60`, `16.67 ms`):
+- **Calm dead-zone (`0.88×..1.08×` avg, `0.98×..1.20×` p95):** Keeps steady Hotel High (`~33 ms`), Descent (`31.2 / 38.2 ms`), and Lanterns (`33.1 / 39.5 ms`) on M1 Pro — and full Retina Ultra (`15.8 / 17.5 ms`) + 3-mover Ultra (`17.2 / 18.4 ms`) on M4 Max — locked at Level 0, while allowing Level 1 (`~28.5 ms` on M1 Pro / `~13.5 ms` on M4 Max) to recover cleanly back to Level 0 instead of sticking permanently below the old `0.78×` threshold.
+- **Fast 2-tier stutter rescue for `bench-edits` spikes (`avg >= 1.50×` target):** Moderate breaches (`attention` at `~40 ms`) still wait `850 ms` and drop 1 tier calmly; severe sustained overload (`~56 ms`, `1.68×` of `33.33 ms`) accumulates at `2×` (`425 ms` rescue while still ignoring `<= 200 ms` crossing hitches) and jumps 2 distinct tiers (`100% High → 80% Med/High`) to skip guaranteed-failing intermediate resizes.
+- **Cliff-free `Ultra` exit ladder (`MAX_LEVEL = 5`):** `100% Ultra → 90% Ultra (resize only) → 100% High → 80% Med/High → 70% Med/Med → 60% Low/Low` eliminates the prior `High/Ultra` hybrid and simultaneous `2×` pixel-budget + `70%` scale cliff.
+- **Probe-bounce exponential backoff (`4 s → 60 s`) & hygiene:** Step-downs within `8 s` of an upward probe multiply backoff by `2.5×` (`6 s → 15 s → 37.5 s → 60 s`) without shrinking on failed probes; successful probes relax backoff smoothly (`×0.75`, resetting to `4 s` after `12 s` clean at Level 0). Clamps `dt_s` to `0.5 s` so pause/unfocus resume gaps never trigger instant tier jumps, and skips duplicate floor tiers on `Balanced`/`Performance` ceilings.
+- **Verification:** `rustfmt --edition 2024 src/graphics.rs`, Clippy (`--all-targets` + `--features ui-checks` with `-D warnings`), Blood tests (`layers/rules`, `scenery/recipes`, `wedding/sim`), `dream_layers` (9) + `dream_scenery` (126), all **1,230 release tests** (`0 failed`, including 5 `FrameGovernor` unit tests), and `./build.sh` (`codesign`, `plutil`, zero Swift/SceneKit/Python linkage) passed.
+
+---
+
 ## Apple M4 Max — Ultra Graphics Mode (December 30, 2026)
 
 Measured on Apple M4 Max (40-core Metal 4 GPU, 48 GiB unified memory) after syncing `0087128`, banking the smooth/grain `crystal_air_at()` split, and adding **`Preset::Ultra` / `Quality::Ultra`**.

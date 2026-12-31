@@ -141,7 +141,7 @@ fn coarse(q:vec2i)->vec4f {
     // Hard beds stand as walls over ledges of softer rock.
     let bed=here.x*2.6+rock.z*4.;
     let band=smoothstep(.28,.5,abs(fract(bed)-.5)*2.)*smoothstep(.5,1.2,here.x);
-    let k=select(0.,2.6*pow(water,.42)*(1.35-.75*rock.y)*(1.15-.5*band)/run,exit<8.);
+    let k=select(0.,2.6*pow(max(water,0.),.42)*(1.35-.75*rock.y)*(1.15-.5*band)/run,exit<8.);
     let dt=.05;
     var h=(here.x+dt*(rock.x+k*low))/(1.+dt*k);
     let hold=mix(.5,1.15,rock.y)+smoothstep(.45,1.5,here.x)*(.25+1.7*band*rock.y*rock.y);
@@ -347,8 +347,8 @@ fn face(u:f32,v:f32,pixel:vec2f)->Face {
             b+=w*vec4f(h.v,s.tone,s.wood,s.glow);
         }
     }
-    textureStore(atlas,vec2u(id.x,id.y),a);
-    textureStore(atlas,vec2u(id.x,RELIEF+id.y),b);
+    textureStore(atlas,vec2i(id.xy),a);
+    textureStore(atlas,vec2i(i32(id.x),i32(RELIEF+id.y)),b);
 }
 // Sine of the horizon in eight directions around each point, turned with the
 // bearing so that neighbouring columns filter.
@@ -378,8 +378,8 @@ fn face(u:f32,v:f32,pixel:vec2f)->Face {
         }
         open[k]=top/sqrt(1.+top*top);
     }
-    textureStore(atlas,vec2u(id.x,2u*RELIEF+id.y),vec4f(open[0],open[1],open[2],open[3]));
-    textureStore(atlas,vec2u(id.x,2u*RELIEF+SHELTER+id.y),vec4f(open[4],open[5],open[6],open[7]));
+    textureStore(atlas,vec2i(i32(id.x),i32(2u*RELIEF+id.y)),vec4f(open[0],open[1],open[2],open[3]));
+    textureStore(atlas,vec2i(i32(id.x),i32(2u*RELIEF+SHELTER+id.y)),vec4f(open[4],open[5],open[6],open[7]));
 }
 fn split(x:f32)->vec2f {
     let k=round(saturate(x)*65535.);
@@ -399,7 +399,7 @@ fn split(x:f32)->vec2f {
         }
         pair[i]=top/sqrt(1.+top*top);
     }
-    let texel=vec2u(id.x%COLUMNS,2u*(RELIEF+SHELTER)+id.x/COLUMNS);
+    let texel=vec2i(i32(id.x%COLUMNS),i32(2u*(RELIEF+SHELTER)+id.x/COLUMNS));
     textureStore(atlas,texel,vec4f(split(pair.x*2.),split(pair.y*2.)));
 }
 
@@ -433,7 +433,7 @@ fn heads(p:vec3f,cells:f32)->f32 {
     let p=(vec3f(id)+.5)/128.;
     let broad=.68*heads(p,4.)+.24*heads(p,9.)+.08*heads(p,19.);
     let small=.60*heads(p+.37,11.)+.40*heads(p+.61,25.);
-    textureStore(billows,id,vec4f(broad,small,0.,1.));
+    textureStore(billows,vec3i(id),vec4f(broad,small,0.,1.));
 }
 // Fair-weather cumulus in a layer from one to THICK above it, in units of the
 // height of its base. Flat below, heaped above. Cloud is where this passes
@@ -445,16 +445,20 @@ fn cumulus(p:vec2f,z:f32,fine:f32)->f32 {
     let weather=fbm(q*.27+11.,3);
     let at=vec3f(q,z*THICK);
     let big=textureSampleLevel(heaps,tiled,at/3.3,0.).x-.5;
-    let form=-.36*pow(z,1.4)-.55*smoothstep(.10,0.,z);
+    let form=-.36*pow(max(z,0.),1.4)-.55*smoothstep(.10,0.,z);
     let body=.625+1.70*weather+form+.56*big;
     // Finer heads only ever carve, hardest along the rim. Adding them would
     // scatter loose puffs around every cloud.
     let rim=saturate(1.-(body-CLEAR)/.17);
     if body<CLEAR-.06 {return body;}
-    let small=textureSampleLevel(heaps,tiled,at/1.25+.4,0.).y;
-    let shreds=textureSampleLevel(heaps,tiled,at*vec3f(1.,.62,1.4)/.71+.2,0.).y;
-    let grain=textureSampleLevel(heaps,tiled,at/.47+.7,0.).y;
-    return body-fine*((.17+.13*rim)*(1.-small)+(.045+.05*rim)*(1.-grain)+.17*rim*rim*(1.-shreds));
+    // The wind shears the finer heads into strands, most of all at the rim.
+    let torn=.12*(.25+rim)*vec3f(fbm(q*11.+3.,4),fbm(q*11.+19.,4),fbm(q*11.+37.+4.*z,4));
+    let small=textureSampleLevel(heaps,tiled,(at+torn)/1.25+.4,0.).y;
+    let shreds=textureSampleLevel(heaps,tiled,(at+torn)*vec3f(1.,.62,1.4)/.71+.2,0.).y;
+    let grain=textureSampleLevel(heaps,tiled,(at+torn)/.47+.7,0.).y;
+    let carved=body-fine*((.17+.13*rim)*(1.-small)+(.045+.05*rim)*(1.-grain)+.17*rim*rim*(1.-shreds));
+    // A head cut loose from the rim has little left in it: a wisp, no ball.
+    return carved-.88*max(0.,carved-CLEAR)*(1.-smoothstep(.04,.22,body-CLEAR));
 }
 fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
     var depth=0.;
@@ -507,6 +511,6 @@ fn dimmed(p:vec2f,z:f32,way:vec3f)->f32 {
     let veil=smoothstep(-.12,.3,fbm(comb*vec2f(.35,.8)+5.,4));
     let ice=saturate(.5+1.5*fbm(comb*vec2f(.8,6.4),6))*veil;
     let ripple=saturate(.5+fbm(comb*vec2f(4.2,9.6),4)*1.8)*smoothstep(.0,.26,fbm(comb*.6+60.,4));
-    textureStore(atlas,vec2u(id.x,DECK+id.y),vec4f(mass,above,ice,ripple));
-    textureStore(atlas,vec2u(id.x,DECK+CLOUDS+id.y),light);
+    textureStore(atlas,vec2i(i32(id.x),i32(DECK+id.y)),vec4f(mass,above,ice,ripple));
+    textureStore(atlas,vec2i(i32(id.x),i32(DECK+CLOUDS+id.y)),light);
 }

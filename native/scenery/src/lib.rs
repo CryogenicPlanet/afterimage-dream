@@ -7,8 +7,10 @@ mod coach;
 mod crawler;
 pub mod cutout;
 pub mod design;
+mod dream_props;
 mod fixtures;
 mod flora;
+mod fountain;
 mod furniture;
 mod garden;
 mod household;
@@ -92,7 +94,7 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
     }
     let mut m = Model::default();
     m.distant = detail == Detail::Far;
-    if household::dress(&mut m, kind, seed) {
+    if household::dress(&mut m, kind, seed) || dream_props::dress(&mut m, kind, seed) {
         return Some(m.finish());
     }
     let f = form(
@@ -120,7 +122,7 @@ pub fn build(kind: &str, seed: u32, gravity: f32, detail: Detail) -> Option<Asse
         "lantern" => ironwork::lantern(&mut m),
         "pergola" => ironwork::pergola(&mut m),
         "waterfall" => water::cascade(&mut m, seed, f, gravity),
-        "fountain" => water::fountain(&mut m, seed, f, gravity),
+        "fountain" => fountain::fountain(&mut m, seed, f, gravity),
         "rug" | "runner" => textiles::carpet(&mut m, f, seed, kind == "runner"),
         "door" => {
             joinery::jamb(&mut m, f);
@@ -204,6 +206,12 @@ pub fn material_id(name: &str) -> u32 {
         "claret" => 50,
         "tulle" => 51,
         "paper" => 52,
+        "wet ground" => 53,
+        "cut glass" => 54,
+        "table linen" => 55,
+        "caustic" => 56,
+        "handwriting" => 57,
+        "car shadow" => 58,
         "studio" => 99,
         "burn sample" => 98,
         _ => 0,
