@@ -158,10 +158,11 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
     // strands across, under a strip of lamps. The fountain throws cords.
     let curtain=sheet && v.params.z<=0.;
     let ride=v.uv.y-t;
-    let lane=select(v.uv.x*61.7,select(floor(v.uv.x)*3.71,v.uv.x*13.,curtain),sheet);
+    let lane=select(v.uv.x*61.7,floor(v.uv.x)*3.71,sheet);
     // The pattern falls with the water.
-    let lump=vec3f(fibres(vec2f(v.uv.x*4.,ride*31.)),fibres(vec2f(v.uv.x*7.+9.,ride*67.)),
-        fibres(vec2f(v.uv.x*4.+31.,ride*29.)))-.5;
+    let along=select(vec2f(1.),vec2f(7.,.16),curtain);
+    let lump=vec3f(fibres(vec2f(v.uv.x*4.,ride*31.)*along),fibres(vec2f(v.uv.x*7.+9.,ride*67.)*along),
+        fibres(vec2f(v.uv.x*4.+31.,ride*29.)*along))-.5;
     let front=dot(normal,view)>=0.;
     let n=normalize(select(-normal,normal,front)+select(0.,.95,sheet)*lump);
     let facing=saturate(abs(dot(n,view)));
@@ -174,15 +175,23 @@ fn stream_surface(id:u32,v:Varying,normal:vec3f,base:vec3f,outside:bool)->vec4f 
         white=smoothstep(.24,.60,v.uv.y);
         let beads=fibres(vec2f(lane,ride*46.))*.62+fibres(vec2f(lane+7.,ride*113.))*.38;
         cover=mix(1.,smoothstep(.34,.50,beads),torn);
+        if curtain {
+            // It falls too fast for the eye to hold a drop, so each one draws a
+            // long thread. Threads keep together in skeins with gaps between.
+            let thread=fibres(vec2f(v.uv.x*61.,ride*5.))*.6+fibres(vec2f(v.uv.x*97.+7.,ride*13.))*.4;
+            let skein=fibres(vec2f(v.uv.x*9.+31.,ride*2.2));
+            cover=mix(.55+.45*thread,smoothstep(.40,.68,.72*thread+.34*skein),smoothstep(.03,.30,v.uv.y));
+            white*=.35;
+        }
     }
     var face=v;
     face.params=vec4f(.12,0.,0.,100.);
     face.satin=0.;
     // A rod of water gathers every lamp behind it into one bright line.
-    let shine=2.6*radiance(face,n,vec3f(0.),false,false);
+    let shine=select(2.6,1.1,curtain)*radiance(face,n,vec3f(0.),false,false);
     let strip=vec3f(1.,.76,.48)*(2.1/(1.+.8*max(0.,2.63-v.local.y)))*f.weather.x;
     let warm=select(select(vec3f(0.),strip,curtain),sunk_lamp(v.local),v.params.z>0.);
-    let spark=select(0.,smoothstep(.62,.84,fibres(vec2f(lane*1.7+3.,ride*58.))),curtain);
+    let spark=select(0.,smoothstep(.62,.84,fibres(vec2f(v.uv.x*61.+3.,ride*11.))),curtain);
     let around=level_light(v,outside);
     // Broken water is full of surfaces, so it turns white as it tears.
     let rgb=shine+(.05+.60*edge+.34*white)*(.50*around+.55*warm)+.85*spark*warm;
