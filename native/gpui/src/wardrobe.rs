@@ -19,8 +19,10 @@ mod gaze;
 pub mod hair;
 pub(crate) mod identity;
 pub mod momentum;
+pub(crate) mod outfit;
 mod palms;
 mod pivot;
+pub(crate) mod ride;
 pub(crate) mod run;
 mod seat;
 pub(crate) mod stance;
@@ -282,6 +284,8 @@ pub struct Motion {
     pub partner_blend: f32,
     /// Whether this guest is currently carrying the waiter's champagne tray.
     pub tray: bool,
+    /// Whether the right hand holds up an umbrella.
+    pub umbrella: bool,
     pub collapse: f32,
     pub(crate) strike: Option<Strike>,
     pub burn_for: f32,
@@ -650,6 +654,11 @@ impl Wardrobe {
     pub fn sample(&self, id: usize, m: &Motion, time: f32, show: Performance) -> Pose {
         self.sample_at(id, m, time, show, footing(m.pos).max(m.floor), self.eyes(id))
     }
+    /// Metres that guest `id` covers in one turn of the walk clip.
+    pub(crate) fn stride(&self, id: usize) -> f32 {
+        let made_for = if id.is_multiple_of(2) { 1.70 } else { 1.83 };
+        self.clips[id % 2][1].travel * self.actors()[model_id(id)].height / made_for
+    }
     pub(crate) fn sample_at(
         &self,
         id: usize,
@@ -679,7 +688,7 @@ impl Wardrobe {
         let actor = &self.actors()[model_id(id)];
         let clips = &self.clips[id % 2];
         let phase = id as f32 * 0.618034;
-        let stride = clips[1].travel * actor.height / if id % 2 == 0 { 1.70 } else { 1.83 };
+        let stride = self.stride(id);
         let timed = |i: usize| clips[i].frame(&self.values, time / clips[i].seconds + phase);
         let idle = timed(0);
         let cycle = m.travel / stride + phase;
@@ -1048,6 +1057,18 @@ impl Wardrobe {
             }
             if let Some(a) = &arms {
                 grasp = a.grasps[s];
+            }
+            if m.umbrella && s == 0 {
+                // The shaft leans on the shoulder a little.
+                let sway = 0.008 * (std::f32::consts::TAU * cycle * 2.).sin() * m.gait;
+                let grip = vec3(-0.155, 0.69 * actor.height + sway, 0.235) - root;
+                *target = Some(body.transform_point3(grip));
+                grasp = Some(Grasp::Rest {
+                    finger: vec3(0.45, 0.16, 1.),
+                    thumb: vec3(0.02, 1., -0.10),
+                    pole: vec3(-0.55, -1., -0.25),
+                    bend: 1.16,
+                });
             }
             rig.arm(s, *target, grasp, m.dance, beat);
         }

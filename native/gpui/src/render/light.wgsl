@@ -134,7 +134,78 @@ fn cloth_sheen(n:vec3f,view:vec3f,wi:vec3f,rough:f32)->f32 {
     return (2.+inv_r)*pow(sin2h,inv_r*.5)*.032*ndl;
 }
 fn illuminate(v:Varying,n:vec3f,base:vec3f)->vec3f {
-    return radiance(v,n,base,true,false);
+    // Past the terrace the town lights people, not the hotel.
+    let out=select(0.,smoothstep(17.,21.,-v.p.z),f.scene.x==0.);
+    if out<=0. {return radiance(v,n,base,true,false);}
+    let lit=abroad(v,n,base);
+    if out>=1. {return lit;}
+    return mix(radiance(v,n,base,true,false),lit,out);
+}
+// A person under the sun or moon, the sky and the lanterns of the street. Only
+// those within a few metres have a body, where the air does not show.
+fn abroad(person:Varying,facing:vec3f,base:vec3f)->vec3f {
+    var v=person;
+    v.intrinsic=v.p;
+    let style=u32(round(v.params.w));
+    let skin=style==20u;
+    let has_hair=style==22u;
+    let day=f.air.x;
+    let rough=clamp(v.params.x,.16,1.);
+    let eye=normalize(f.eye_time.xyz-v.p);
+    var n=facing;
+    if dot(n,eye)<0. && (has_hair || style==23u) {n=-n;}
+    var nd=n;
+    var open=1.;
+    if skin {
+        nd=normalize(mix(flesh.bare,n,.38));
+        open=max(1.-flesh.closed,.0001);
+    } else if style==23u || style==25u || style>=28u {open=1.-.82*cut.closed;}
+    let nook=select(vec3f(open),pow(vec3f(open),vec3f(.88,1.03,1.09)),skin);
+    let up=normalize(bendDirection(vec3f(0.,1.,0.),v.p));
+    let clear=sunlit_once(v.p,normalize(v.n));
+    let field=lantern_field(v)*2.;
+    let reach=length(field);
+    let toward=field/max(reach,1.e-5);
+    let dusk=(1.-day)*(1.-day);
+    let sun=(key_colour()*1.08*day+vec3f(.40,.56,.86)*saturate(f.moon.w*55.)*(1.-day))*clear;
+    let lantern=lamp_hue*(reach*8.6*dusk);
+    var light=town_light(field,nd,up,clear,.92)*select(1.,mix(.68,.47,day),skin);
+    if skin {
+        // Red light travels furthest under skin, past the edge of a shadow.
+        let a=dot(nd,f.moon.xyz);
+        let b=dot(nd,toward);
+        light+=(skin_diffuse(a)-saturate(a))*.7*sun+(skin_diffuse(b)-saturate(b))*lantern;
+    }
+    let facing_eye=saturate(abs(dot(n,eye)));
+    let rim=pow(1.-facing_eye,3.);
+    // Below the horizon lies the street, which is darker.
+    let mirrored=reflect(-eye,n);
+    let sky=roof_sky(mirrored,up)*mix(.22,1.,smoothstep(-.35,.1,dot(mirrored,up)));
+    var lit=base*light*nook;
+    if style==21u {
+        let window=normalize(eye+f.moon.xyz*.5+up*.2);
+        let spread=max(length(fwidth(n)),.0005);
+        lit+=sky*.05+(key_colour()*day*.55+vec3f(.30,.34,.44))*tear_glint(mirrored,window,.085,spread)
+            +min(lantern,vec3f(2.))*tear_glint(mirrored,normalize(eye+toward*.6),.07,spread);
+    } else if skin {
+        lit+=nook*(sun*skin_gloss(n,eye,f.moon.xyz,0.)+lantern*skin_gloss(n,eye,toward,0.)+sky*(.03+.25*rim));
+    } else if has_hair {
+        let deep=mix(.32,1.,strand.open*strand.open);
+        lit=base*light*deep+hair_light(eye,f.moon.xyz,n,base)*sun+hair_light(eye,toward,n,base)*lantern+sky*(.10*rim*deep);
+    } else {
+        let nap=cloth_sheen(n,eye,f.moon.xyz,.5)*sun+cloth_sheen(n,eye,toward,.5)*lantern;
+        // Shoe leather and horn shine, wool does not.
+        let gloss=(1.-rough)*(1.-rough);
+        let half_way=normalize(eye+mix(toward,f.moon.xyz,day));
+        let shine=pow(saturate(dot(n,half_way)),mix(90.,8.,rough*rough))*gloss;
+        lit+=nook*(nap*(base*.8+vec3f(.06))+(sun+lantern)*shine*.35+sky*rim*(.10+.5*(1.-rough)));
+    }
+    if f.handheld.w>.001 {
+        let to=f.handheld.xyz-v.p;
+        let d2=dot(to,to);
+        lit+=base*f.hand_color.rgb*nook*(f.handheld.w*saturate(dot(nd,to*inverseSqrt(max(d2,1.e-5))))*(1.-smoothstep(12.,35.,d2))/(2.34+d2));
+    }
+    return lit*mix(vec3f(1.),f.sky_tint.rgb,.73);
 }
 // Pass person=false as a constant where no skin, hair or clothing can
 // appear, so the compiler can drop those finishes.
@@ -173,7 +244,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
         abs(p.x)<10.4 && abs(p.z-.5)<8.95;
     var ray=traced_light(v.clip);
     // The rays meet a solid body where a skirt or an armpit shows its inside.
-    let lining=person && (style==23u || style==25u || style==29u) && dot(v.n,view)<-.05*length(v.n);
+    let lining=person && (style==23u || style==25u || style>=28u) && dot(v.n,view)<-.05*length(v.n);
     if lining {ray.share=0.;}
     var lamp=vec4f(0.);
     var direction=vec3f(0.);
@@ -222,7 +293,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
     let corner=max(beam_w,abs(n.y));
     var occlusion=select(1.-lamp.w*select(.24+.32*corner,.36+.38*corner,no_rays),mix(.42,1.,ray.open),ray.share>0.);
     // A layer of clothing shades the one beneath it.
-    if human && (style==23u || style==25u || style==29u) {occlusion*=1.-.82*cut.closed;}
+    if human && (style==23u || style==25u || style>=28u) {occlusion*=1.-.82*cut.closed;}
     if lining {occlusion*=.4;}
     let key=normalize(vec3f(-.41,1.,.28));
     let fill=normalize(vec3f(.49,.43,-.81));
@@ -649,7 +720,7 @@ fn radiance(v:Varying,n_in:vec3f,pigment:vec3f,person:bool,worked:bool)->vec3f{
                 rgb=(base*.85+mix(.050,.012,strand.gloss))*(stage*day+found)*deep+day*occlusion*hair_direct
                     +behind*hair_light(view,back_dir,-n,base)*(1.-facing)*(1.-facing)*5.;
                 if f.handheld.w>.001 {rgb+=hair_light(view,handDir,n,base)*handLight*3.;}
-            } else if style==25u || style==29u {
+            } else if style==25u || style>=28u {
                 // Tailored wool and evening velvet: directional microfiber sheen on lapels and shoulders.
                 let nap=(cloth_sheen(n,view,key,.54)*visibility+cloth_sheen(n,view,to_lamp,.58)*lamp.rgb*lamp_power*approach)*select(1.,1.15,ultra);
                 rgb+=behind*rim*.10+day*(.022*sqrt(base)+nap*(base*.85+vec3f(.16))*occlusion);

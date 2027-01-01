@@ -624,26 +624,68 @@ fn silk_tie(uv:vec2f,actor:u32,pixel:f32)->vec4f {
 // A few suits serve all the guests. Weave each man's in a cloth of his own. The
 // dark parts of the atlas are the cloth, and the shirt is the only part both
 // bright and pale.
-fn guest_suit(photo:vec3f,actor:u32)->vec3f {
+fn suiting(actor:u32)->vec3f {
     let cloths=array<vec3f,8>(vec3f(.040,.041,.045),vec3f(.016,.022,.048),vec3f(.013,.012,.013),vec3f(.092,.092,.096),
         vec3f(.062,.040,.026),vec3f(.014,.032,.025),vec3f(.060,.013,.021),vec3f(.215,.185,.140));
+    return cloths[(actor*3u+actor/8u)%8u];
+}
+fn guest_suit(photo:vec3f,cloth:vec3f)->vec3f {
     let peak=max(photo.r,max(photo.g,photo.b));
     let low=min(photo.r,min(photo.g,photo.b));
     let level=dot(photo,vec3f(.21,.72,.07));
-    let own=cloths[(actor*3u+actor/8u)%8u]*(level/.037);
+    let own=cloth*(level/.037);
     let shirt=smoothstep(.26,.42,low);
     return mix(own,photo*mix(vec3f(1.),vec3f(1.04,1.,1.02),shirt),smoothstep(.095,.15,peak));
+}
+// Overcoats, scarves, hats and umbrellas, by the numbers of `Stuff` in
+// outfit.rs. Charts are in metres. Returns the colour and how rough it is, and
+// leaves a relief in `nap`.
+var<private> nap:f32;
+fn worn_street(uv:vec2f,stuff:u32,dye:vec3f,pixel:f32)->vec4f {
+    nap=0.;
+    let near=1.-smoothstep(.0005,.0016,pixel);
+    let fleck=fibres(uv*310.)-.5;
+    let blot=fibres(uv*vec2f(23.,19.)+7.)-.5;
+    if stuff==0u {
+        // Herringbone: a twill that turns every finger's width.
+        let row=uv.x/.0115;
+        let way=abs(fract(row*.5)-.5)*2.;
+        let rib=sin(6.2832*(uv.y/.0026+way*2.1));
+        let wale=1.-smoothstep(.0,.10,abs(way-.5)-.40);
+        nap=near*(.00010*rib*(1.-.6*wale)+.00022*fleck);
+        return vec4f(dye*(1.+near*(.20*rib*(1.-wale*.7)+.34*fleck)+.20*blot),.86);
+    }
+    if stuff==1u {return vec4f(dye*.16+vec3f(.006,.005,.006),.6);}
+    if stuff==2u {return vec4f(mix(vec3f(.020,.013,.009),vec3f(.075,.044,.024),fibres(uv*260.)),.34);}
+    if stuff==3u {
+        nap=near*.00016*fleck;
+        return vec4f(mix(dye*.55,vec3f(dot(dye,vec3f(.3,.5,.2)))*.5,.45)*(1.+.25*near*fleck+.22*blot),.92);
+    }
+    if stuff==4u {
+        let rib=sin(6.2832*uv.y/.0011);
+        return vec4f((dye*.14+vec3f(.007))*(1.+.35*rib*(1.-smoothstep(.0003,.0007,pixel))),.45);
+    }
+    if stuff==5u {return vec4f(dye*(.92+.16*near*fleck),.40);}
+    if stuff==6u {return vec4f(vec3f(.30,.30,.31),.32);}
+    if stuff==7u {return vec4f(mix(vec3f(.055,.022,.009),vec3f(.13,.058,.022),fibres(uv*vec2f(190.,23.))),.34);}
+    // Ribs of knitted wool.
+    let stitch=uv/vec2f(.0052,.0044);
+    let wide=1.-smoothstep(.0009,.0026,pixel);
+    let rib=cos(6.2832*stitch.x);
+    let purl=cos(6.2832*(stitch.y+.5*abs(fract(stitch.x)-.5)*4.));
+    nap=wide*(.0006*rib+.00028*purl+.0002*fleck);
+    return vec4f(dye*(1.+wide*(.26*rib+.16*purl+.3*fleck)+.16*blot),.95);
 }
 // Seed depth only for fully opaque texels. Leave the entire fringe and
 // its strand-dependent coverage to the original colour pass below.
 @fragment fn clothDepth(v:Varying){
     let hair=cloth.params.w==22.;
     let alpha=textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a;
-    if alpha<select(1.,LOCK_CORE,hair) || clipped(v.p) {discard;}
+    if alpha<select(1.,LOCK_CORE,hair) || clipped(v.p) || dissolved(v.clip,v.intrinsic.z) {discard;}
 }
 // Clip-only depth pass for opaque Finish::Solid actor parts in reflections.
 @fragment fn clothDepthClipped(v:Varying){
-    if clipped(v.p) {discard;}
+    if clipped(v.p) || dissolved(v.clip,v.intrinsic.z) {discard;}
 }
 // The covered core of a lock is solid and writes depth. Its frayed edges are
 // blended over the finished picture, so they stay soft at any distance.
@@ -715,6 +757,17 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
         v.satin=0.;
         n=relief(n,height,dp,dq);
     }
+    let street=cloth.params.w==28.;
+    var outer=vec4f(0.);
+    if street {
+        cut=Cut(0.,0.,0.,v.params.x);
+        let stuff=u32(round(v.params.w*127.));
+        let dye=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+        outer=worn_street(v.uv,stuff,dye,max(length(dp),length(dq)));
+        v.params=vec4f(outer.w,select(0.,1.,stuff==6u),0.,28.);
+        n=relief(n,nap,dp,dq);
+        if dot(v.n,f.eye_time.xyz-v.p)<0. {n=-n; v.n=-v.n;}
+    }
     if hair {
         // Coils turn too tightly to mirror a lamp as one band.
         let coiled=v.uv.x-8.*floor(v.uv.x*.125)>=6.;
@@ -739,7 +792,7 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
     let fibre=sin(lock+2.4*sin(lock*.46)+12.*v.local.y);
     let ratio=v.local.y/v.tint.w;
     if !solid {
-        if tex.a<select(select(.31,LOCK_CORE,hair),.02,wisp) || (wisp && hair && tex.a>=LOCK_CORE) || dot(f.clip,vec4f(v.p,1.))<.002 {discard;}
+        if tex.a<select(select(.31,LOCK_CORE,hair),.02,wisp) || (wisp && hair && tex.a>=LOCK_CORE) || dot(f.clip,vec4f(v.p,1.))<.002 || dissolved(v.clip,v.intrinsic.z) {discard;}
     }
     let dye=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
     var color=tex.rgb*dye;
@@ -772,11 +825,12 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
             let grey=saturate(1.-6.*(max(color.r,max(color.g,color.b))-min(color.r,min(color.g,color.b))));
             color=mix(color,vec3f(.62,.565,.495),smoothstep(.34,.55,level)*grey);
         }
-        if actor>=8u && v.params.w==25. {color=guest_suit(tex.rgb,actor);}
+        if actor>=8u && v.params.w==25. {color=guest_suit(tex.rgb,select(suiting(actor),dye,townsperson(actor)));}
         let tie=silk_tie(v.uv,actor,max(length(dp),length(dq)));
         color=mix(color,tie.rgb,tie.a);
         color*=(1.+(yarn.x-.5)*.26*yarn.y)*(1.-.30*joined);
     }
+    if street {color=outer.rgb;}
     if v.params.w==29. {
         // Ada wears ink wool over a cream blouse. Retain the actual seam
         // and button shadows in the suit atlas.

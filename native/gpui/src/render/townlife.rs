@@ -14,6 +14,10 @@ use std::sync::OnceLock;
 
 #[path = "townlife/meshes.rs"]
 mod meshes;
+#[path = "townlife/passers.rs"]
+mod passers;
+use meshes::cars;
+pub(in crate::render) use passers::Passer;
 
 const KIND_PERSON: f32 = 1.0;
 const KIND_CAR: f32 = 2.0;
@@ -30,8 +34,7 @@ const FX_TRAIN_BEAM: f32 = 14.0;
 
 const ACT_WALK: f32 = 0.0;
 const ACT_STAND: f32 = 1.0;
-const ACT_LEAN: f32 = 2.0;
-const ACT_SEATED: f32 = 3.0;
+const ACT_SEATED: f32 = 2.0;
 
 #[derive(Clone, Copy)]
 struct PathSpan {
@@ -72,7 +75,7 @@ impl GpuMesh {
 
 struct SharedMeshes {
     person: GpuMesh,
-    car: GpuMesh,
+    cars: [GpuMesh; cars::VARIANTS],
     cyclist: GpuMesh,
     boat: GpuMesh,
     bird: GpuMesh,
@@ -85,7 +88,7 @@ impl SharedMeshes {
     fn new(d: &gpu::Device) -> Self {
         Self {
             person: GpuMesh::upload(d, "Town person", meshes::person_mesh()),
-            car: GpuMesh::upload(d, "Town car", meshes::car_mesh()),
+            cars: cars::car_meshes().map(|m| GpuMesh::upload(d, "Town car", m)),
             cyclist: GpuMesh::upload(d, "Town cyclist", meshes::cyclist_mesh()),
             boat: GpuMesh::upload(d, "Town boat", meshes::boat_mesh()),
             bird: GpuMesh::upload(d, "Town bird", meshes::bird_mesh()),
@@ -113,7 +116,7 @@ impl Bucket {
             return None;
         }
         Some(Self {
-            buf: init(d, label, Use::VERTEX, cast_slice(rows)),
+            buf: init(d, label, Use::VERTEX | Use::COPY_DST, cast_slice(rows)),
             count: rows.len() as u32,
             bounds,
         })
@@ -166,10 +169,11 @@ fn bucket_bounds(rows: &[Instance], paths: &[[f32; 4]], pad: Vec3) -> venue::Bou
 }
 
 pub(super) struct ActiveLife {
+    town: passers::Town,
     paths: gpu::Buffer,
     group: OnceLock<gpu::BindGroup>,
     people: Option<Bucket>,
-    cars: Option<Bucket>,
+    cars: [Option<Bucket>; cars::VARIANTS],
     cyclists: Option<Bucket>,
     boats: Option<Bucket>,
     birds: Option<Bucket>,
@@ -208,6 +212,7 @@ impl TownLife {
             return;
         }
         self.meshes.get_or_insert_with(|| SharedMeshes::new(d));
+        let town = passers::Town::new(&plan);
         let path_data = if plan.paths.is_empty() {
             vec![[0.0_f32; 4]]
         } else {
@@ -215,6 +220,7 @@ impl TownLife {
         };
         let paths = init(d, "Town life paths", Use::STORAGE, cast_slice(&path_data));
         self.active = Some(ActiveLife {
+            town,
             paths,
             group: OnceLock::new(),
             people: Bucket::upload(
@@ -223,12 +229,16 @@ impl TownLife {
                 &plan.people,
                 bucket_bounds(&plan.people, &path_data, vec3(1.5, 2.5, 1.5)),
             ),
-            cars: Bucket::upload(
-                d,
-                "Town cars",
-                &plan.cars,
-                bucket_bounds(&plan.cars, &path_data, vec3(3.0, 2.0, 3.0)),
-            ),
+            cars: std::array::from_fn(|body| {
+                let rows: Vec<_> = plan
+                    .cars
+                    .iter()
+                    .filter(|car| car.motion[1] as usize == body)
+                    .copied()
+                    .collect();
+                let bounds = bucket_bounds(&rows, &path_data, vec3(3.0, 2.0, 3.0));
+                Bucket::upload(d, "Town cars", &rows, bounds)
+            }),
             cyclists: Bucket::upload(
                 d,
                 "Town cyclists",
@@ -280,6 +290,44 @@ impl TownLife {
         });
     }
 
+    /// The people with bodies of their own for this frame. Their cheap figures
+    /// and their shadows follow them.
+    pub(in crate::render) fn meet(
+        &mut self,
+        q: &gpu::Queue,
+        rack: &crate::wardrobe::Wardrobe,
+        player: Vec3,
+        time: f32,
+    ) -> Vec<Passer> {
+        let Some(active) = &mut self.active else {
+            return vec![];
+        };
+        let met = active.town.meet(rack, player, time);
+        let send = |bucket: &Option<Bucket>, at: usize, row: &Instance| {
+            let bucket = &bucket.as_ref().expect("town life bucket").buf;
+            q.write_buffer(
+                bucket,
+                (at * size_of::<Instance>()) as u64,
+                cast_slice(&[*row]),
+            );
+        };
+        for (i, train) in active.town.updates() {
+            let row = &active.town.rows[i];
+            match i.checked_sub(active.town.walkers) {
+                Some(i) => send(&active.cyclists, i, row),
+                None => send(&active.people, i, row),
+            }
+            for (kind, at, quad) in &train {
+                let bucket = match kind {
+                    passers::Quads::Fx => &active.fx_quads,
+                    passers::Quads::Glow => &active.glow_quads,
+                };
+                send(bucket, *at, quad);
+            }
+        }
+        met
+    }
+
     pub(in crate::render) fn draw_opaque(
         &self,
         d: &gpu::Device,
@@ -311,7 +359,9 @@ impl TownLife {
             r.draw_indexed(0..mesh.n, 0, 0..b.count);
         };
         draw_bucket(&meshes.person, &active.people);
-        draw_bucket(&meshes.car, &active.cars);
+        for (mesh, cars) in meshes.cars.iter().zip(&active.cars) {
+            draw_bucket(mesh, cars);
+        }
         draw_bucket(&meshes.cyclist, &active.cyclists);
         draw_bucket(&meshes.boat, &active.boats);
         draw_bucket(&meshes.bird, &active.birds);
@@ -369,6 +419,9 @@ impl TownLife {
 
 #[derive(Default)]
 struct Plan {
+    seed: u32,
+    /// What nobody on foot may step into: a middle and a radius.
+    blocks: Vec<(Vec2, f32)>,
     paths: Vec<[f32; 4]>,
     people: Vec<Instance>,
     cars: Vec<Instance>,
@@ -680,14 +733,6 @@ impl<'a> PanoramaGround<'a> {
     }
 }
 
-fn coat_palette(u: f32) -> [f32; 4] {
-    // Rich tailored wool evening coats (charcoal, navy, burgundy, tweed brown, loden, camel trench, slate, plum).
-    const COATS: [u32; 8] = [
-        0x343844, 0x2c3b54, 0x622b36, 0x524034, 0x35463b, 0x7c6248, 0x4b4c56, 0x42323e,
-    ];
-    rgb(COATS[(u * COATS.len() as f32).min(7.0) as usize])
-}
-
 fn accent_palette(u: f32) -> [f32; 4] {
     // Scarves & wet rain umbrellas: wine red, maritime navy, hunter green, camel gold, plum, warm grey.
     const ACCENTS: [u32; 6] = [0x8c2e38, 0x2c4868, 0x2e5846, 0xa87e54, 0x5a344e, 0x6c655c];
@@ -707,8 +752,11 @@ fn survey(
     site: Site,
     raw_seed: u32,
 ) -> Plan {
-    let mut plan = Plan::default();
     let seed = recipe.seed.unwrap_or(raw_seed);
+    let mut plan = Plan {
+        seed,
+        ..Plan::default()
+    };
     let sea = vista
         .water
         .parts
@@ -784,6 +832,31 @@ fn add_shadow(
     ));
 }
 
+/// Someone on a bicycle, with the shadow and the lamps that go along.
+fn add_cyclist(plan: &mut Plan, c0: [f32; 4], c1: [f32; 4], c3: [f32; 4], seed: u32, k: u32) {
+    plan.cyclists.push(inst(
+        c0,
+        c1,
+        [0.; 4],
+        c3,
+        [0.; 4],
+        accent_palette(rnd(seed, k + 4)),
+        [KIND_CYCLIST, 0., rnd(seed, k + 5), 1.],
+    ));
+    let shape = [0.36, 0.96, 0.60, 0.];
+    add_shadow(plan, c0, c1, shape, c3, rnd(seed, k + 6));
+    // The dynamo lamp's pool and a small red glint on wet cobbles.
+    plan.glow_quads.push(inst(
+        c0,
+        c1,
+        [1., 0.26, 0.86, 0.58],
+        c3,
+        [1., 0.82, 0.50, 1.],
+        [1., 0.14, 0.10, 1.],
+        [FX_CAR_LIGHTS, 1., rnd(seed, k + 7), 1.],
+    ));
+}
+
 fn populate_traffic(
     vista: &Vista,
     obstacles: &[(Vec2, f32)],
@@ -824,6 +897,8 @@ fn populate_traffic(
         );
     }
 
+    // No two neighbours share a body.
+    let body = |car: u32| (seed.wrapping_add(car) % cars::VARIANTS as u32) as f32;
     let mut car_id = 0u32;
     let mut bike_id = 0u32;
     for (seg_idx, pts) in road_segs.iter().enumerate() {
@@ -839,33 +914,35 @@ fn populate_traffic(
         let cycle = span.length + 14.0;
         let n_cars = ((span.length / 34.0).round() as usize).clamp(1, 5);
         let spacing = cycle / n_cars as f32;
+        // Everyone in a lane keeps one pace, and a cyclist rides in the gap
+        // behind each car, so nothing on wheels ever passes through another.
+        let speed = dir * (4.7 + 0.9 * rnd(seed, 10_001 + seg_idx as u32 * 97));
         for i in 0..n_cars {
             let k = 10_000 + car_id * 37;
             // Stagger car phases across the off-stage cycle so cars glide smoothly
             // through town and clear the far edge before re-entering.
             let s0 = (i as f32 + 0.14 + 0.32 * rnd(seed, k)) * spacing;
-            let speed = dir * (4.8 + 1.4 * rnd(seed, k + 1));
             let color = car_palette(rnd(seed, k + 2));
             let scale = 0.96 + 0.08 * rnd(seed, k + 3);
             let c0 = [span.start as f32, span.count as f32, span.ds, speed];
             let c1 = [s0, 0.0, 0.0, scale];
-            let c2 = [0.30, 0.78 * scale, 2.02 * scale, 0.0];
             let c3 = [0.0, 0.0, 0.0, cycle];
+            let (wide, long) = (cars::HALF_WIDTH * scale, cars::HALF_LENGTH * scale);
             plan.cars.push(inst(
                 c0,
                 c1,
-                c2,
+                [0.0; 4],
                 c3,
                 color,
-                [1.0, 0.84, 0.56, 1.0],
-                [KIND_CAR, 0.0, rnd(seed, k + 4), 1.0],
+                [0.0; 4],
+                [KIND_CAR, body(car_id), rnd(seed, k + 4), 1.0],
             ));
             // Underbody contact shadow
             add_shadow(
                 plan,
                 c0,
                 c1,
-                [0.96 * scale, 2.28 * scale, 0.76, 0.0],
+                [1.30 * wide, 1.30 * long, 0.94, 0.0],
                 c3,
                 rnd(seed, k + 5),
             );
@@ -873,7 +950,7 @@ fn populate_traffic(
             plan.glow_quads.push(inst(
                 c0,
                 c1,
-                [0.0, 0.78 * scale, 2.02 * scale, 1.0],
+                [0.0, wide, long, 1.0],
                 c3,
                 [1.0, 0.80, 0.48, 1.0],
                 [1.0, 0.14, 0.10, 1.0],
@@ -882,46 +959,13 @@ fn populate_traffic(
             car_id += 1;
         }
 
-        // Vintage cyclists gliding smoothly along the inner edge of the quay road,
-        // staggered well clear of cars.
-        let n_bikes = ((span.length / 32.0).round() as usize).clamp(1, 4);
-        let b_space = span.length / n_bikes as f32;
-        for i in 0..n_bikes {
+        for i in 0..n_cars {
             let k = 20_000 + bike_id * 41;
-            let b_dir = if i.is_multiple_of(2) { dir } else { -dir };
-            let s0 = (i as f32 + 0.64 + 0.16 * rnd(seed, k)) * b_space;
-            let speed = b_dir * (3.0 + 0.8 * rnd(seed, k + 1));
-            let lat = if b_dir * dir > 0.0 { 0.46 } else { -0.46 };
+            let s0 = (i as f32 + 0.76 + 0.10 * rnd(seed, k)) * spacing;
             let c0 = [span.start as f32, span.count as f32, span.ds, speed];
-            let c1 = [s0, lat, 0.0, 0.96 + 0.08 * rnd(seed, k + 2)];
-            let c2 = [0.33, 0.24, 0.86, 0.0];
-            plan.cyclists.push(inst(
-                c0,
-                c1,
-                c2,
-                [0.0; 4],
-                coat_palette(rnd(seed, k + 3)),
-                accent_palette(rnd(seed, k + 4)),
-                [KIND_CYCLIST, 0.0, rnd(seed, k + 5), 1.0],
-            ));
-            add_shadow(
-                plan,
-                c0,
-                c1,
-                [0.36, 0.96, 0.60, 0.0],
-                [0.0; 4],
-                rnd(seed, k + 6),
-            );
-            // Cyclist dynamo lamp pool & tiny red tail glint on wet cobbles
-            plan.glow_quads.push(inst(
-                c0,
-                c1,
-                [1.0, 0.26, 0.86, 0.58],
-                [0.0; 4],
-                [1.0, 0.82, 0.50, 1.0],
-                [1.0, 0.14, 0.10, 1.0],
-                [FX_CAR_LIGHTS, 1.0, rnd(seed, k + 7), 1.0],
-            ));
+            let c1 = [s0, 0.46, 0.0, 0.97 + 0.05 * rnd(seed, k + 2)];
+            let c3 = [0.0, 0.0, 0.0, cycle];
+            add_cyclist(plan, c0, c1, c3, seed, k);
             bike_id += 1;
         }
     }
@@ -951,39 +995,14 @@ fn populate_traffic(
             };
             let n_bikes = ((span.length / 22.0).round() as usize).clamp(1, 3);
             let b_space = span.length / n_bikes as f32;
+            let speed = dir * (3.0 + 0.8 * rnd(seed, 22_001 + seg_idx as u32 * 97));
             for i in 0..n_bikes {
                 let k = 22_000 + bike_id * 41;
                 let s0 = (i as f32 + 0.35 + 0.30 * rnd(seed, k)) * b_space;
-                let speed = dir * (3.0 + 0.8 * rnd(seed, k + 1));
                 let c0 = [span.start as f32, span.count as f32, span.ds, speed];
-                let c1 = [s0, 0.0, 0.0, 0.96 + 0.08 * rnd(seed, k + 2)];
-                let c2 = [0.33, 0.24, 0.86, 0.0];
-                plan.cyclists.push(inst(
-                    c0,
-                    c1,
-                    c2,
-                    [0.0; 4],
-                    coat_palette(rnd(seed, k + 3)),
-                    accent_palette(rnd(seed, k + 4)),
-                    [KIND_CYCLIST, 0.0, rnd(seed, k + 5), 1.0],
-                ));
-                add_shadow(
-                    plan,
-                    c0,
-                    c1,
-                    [0.36, 0.96, 0.60, 0.0],
-                    [0.0; 4],
-                    rnd(seed, k + 6),
-                );
-                plan.glow_quads.push(inst(
-                    c0,
-                    c1,
-                    [1.0, 0.26, 0.86, 0.58],
-                    [0.0; 4],
-                    [1.0, 0.82, 0.50, 1.0],
-                    [1.0, 0.14, 0.10, 1.0],
-                    [FX_CAR_LIGHTS, 1.0, rnd(seed, k + 7), 1.0],
-                ));
+                let c1 = [s0, 0.0, 0.0, 0.97 + 0.05 * rnd(seed, k + 2)];
+                let c3 = [0.0; 4];
+                add_cyclist(plan, c0, c1, c3, seed, k);
                 bike_id += 1;
             }
         }
@@ -1008,26 +1027,26 @@ fn populate_traffic(
         };
         let cycle = span.length + 14.0;
         let n = ((span.length / 36.0).round() as usize).clamp(1, 2);
+        let speed = -(4.4 + 0.9 * rnd(seed, 15_001 + car_id * 37));
+        let c0 = [span.start as f32, span.count as f32, span.ds, speed];
+        let c3 = [0.0, 0.0, 0.0, cycle];
         for i in 0..n {
             let k = 15_000 + car_id * 37;
-            let s0 = (i as f32 + 0.3 + 0.4 * rnd(seed, k)) * (cycle / n as f32);
-            let speed = -(4.4 + 1.2 * rnd(seed, k + 1));
-            let c0 = [span.start as f32, span.count as f32, span.ds, speed];
+            let s0 = (i as f32 + 0.14 + 0.32 * rnd(seed, k)) * (cycle / n as f32);
             let c1 = [s0, 0.0, 0.0, 1.0];
-            let c3 = [0.0, 0.0, 0.0, cycle];
             plan.cars.push(inst(
                 c0,
                 c1,
-                [0.30, 0.78, 2.02, 0.0],
+                [0.0; 4],
                 c3,
                 car_palette(rnd(seed, k + 2)),
-                [1.0, 0.84, 0.56, 1.0],
-                [KIND_CAR, 0.0, rnd(seed, k + 3), 1.0],
+                [0.0; 4],
+                [KIND_CAR, body(car_id), rnd(seed, k + 3), 1.0],
             ));
             plan.glow_quads.push(inst(
                 c0,
                 c1,
-                [0.0, 0.78, 2.02, 0.95],
+                [0.0, cars::HALF_WIDTH, cars::HALF_LENGTH, 0.95],
                 c3,
                 [1.0, 0.80, 0.48, 1.0],
                 [1.0, 0.14, 0.10, 1.0],
@@ -1035,41 +1054,13 @@ fn populate_traffic(
             ));
             car_id += 1;
         }
-        // If no quay bike lane fit at all, place cyclists cleanly on the inner town avenue too.
+        // If no quay bike lane fit at all, cyclists follow these cars instead.
         if plan.cyclists.is_empty() {
-            for i in 0..2 {
+            for i in 0..n {
                 let k = 24_000 + bike_id * 41;
-                let s0 = (i as f32 + 0.45) * (span.length * 0.5);
-                let speed = 3.1 + 0.6 * rnd(seed, k + 1);
-                let c0 = [span.start as f32, span.count as f32, span.ds, speed];
+                let s0 = (i as f32 + 0.80) * (cycle / n as f32);
                 let c1 = [s0, 0.48, 0.0, 0.98];
-                let c2 = [0.33, 0.24, 0.86, 0.0];
-                plan.cyclists.push(inst(
-                    c0,
-                    c1,
-                    c2,
-                    [0.0; 4],
-                    coat_palette(rnd(seed, k + 3)),
-                    accent_palette(rnd(seed, k + 4)),
-                    [KIND_CYCLIST, 0.0, rnd(seed, k + 5), 1.0],
-                ));
-                add_shadow(
-                    plan,
-                    c0,
-                    c1,
-                    [0.36, 0.96, 0.60, 0.0],
-                    [0.0; 4],
-                    rnd(seed, k + 6),
-                );
-                plan.glow_quads.push(inst(
-                    c0,
-                    c1,
-                    [1.0, 0.26, 0.86, 0.58],
-                    [0.0; 4],
-                    [1.0, 0.82, 0.50, 1.0],
-                    [1.0, 0.14, 0.10, 1.0],
-                    [FX_CAR_LIGHTS, 1.0, rnd(seed, k + 7), 1.0],
-                ));
+                add_cyclist(plan, c0, c1, c3, seed, k);
                 bike_id += 1;
             }
         }
@@ -1147,16 +1138,21 @@ fn populate_people(
     for &c in &car_pts {
         ped_obstacles.push((c, 1.36));
     }
+    plan.blocks
+        .extend(ped_obstacles.iter().map(|&(p, r)| (p, r - 0.14)));
 
     let mut pid = 0u32;
     let spawn_walker = |plan: &mut Plan,
                         span: PathSpan,
                         s0: f32,
-                        lat: f32,
+                        beside: Vec2,
                         speed: f32,
-                        ping_pong: bool,
                         umbrella: bool,
+                        ends: [f32; 2],
                         k: u32| {
+        // Companions share a pace and a turning point, and keep their places
+        // around it, so nobody walks through a friend.
+        let lat = beside.x;
         let safe_lat = if span_clears_cars(&plan.paths, span, lat, &car_pts) {
             lat
         } else if span_clears_cars(&plan.paths, span, 0.0, &car_pts) {
@@ -1164,30 +1160,25 @@ fn populate_people(
         } else {
             return;
         };
-        let scale = 0.94 + 0.12 * rnd(seed, k);
-        let walk_freq = 1.65 + 0.30 * rnd(seed, k + 1);
-        let phase = rnd(seed, k + 2) * TAU;
-        let pp = if ping_pong { 1.0 } else { 0.0 };
-        let c0 = [span.start as f32, span.count as f32, span.ds, speed];
-        let c1 = [s0, safe_lat, 0.0, scale];
-        let c2 = [if umbrella { 1.0 } else { 0.0 }, walk_freq, phase, pp];
+        let rest = speed.abs() * passers::REST;
+        let start = if speed > 0. {
+            s0 + 0.5 * rest
+        } else {
+            2. * (span.length - ends[0] - ends[1]) - s0 + 1.5 * rest
+        };
+        let c3 = [ends[0], ends[1], 0., 0.];
+        let c0 = [span.start as f32, span.count as f32, span.ds, speed.abs()];
+        let c1 = [start, safe_lat, beside.y, 1.];
         plan.people.push(inst(
             c0,
             c1,
-            c2,
-            [0.0; 4],
-            coat_palette(rnd(seed, k + 3)),
+            [if umbrella { 1. } else { 0. }, 0., 0., 1.],
+            c3,
+            [0.; 4],
             accent_palette(rnd(seed, k + 4)),
-            [KIND_PERSON, ACT_WALK, rnd(seed, k + 5), 1.0],
+            [KIND_PERSON, ACT_WALK, rnd(seed, k + 5), 1.],
         ));
-        add_shadow(
-            plan,
-            c0,
-            c1,
-            [0.34 * scale, 0.36 * scale, 0.58, pp],
-            [0.0; 4],
-            rnd(seed, k + 6),
-        );
+        add_shadow(plan, c0, c1, [0.34, 0.36, 0.58, 1.], c3, rnd(seed, k + 6));
     };
 
     // 4a. Dedicated pedestrian zones strictly separated from the carriageway:
@@ -1231,7 +1222,9 @@ fn populate_people(
             let Some(span) = plan.push_path(pts, 1.35) else {
                 continue;
             };
+            // A short promenade has room for a few.
             let share = ((span.length / total_len) * density as f32)
+                .min(span.length / 3.)
                 .round()
                 .max(1.0) as usize;
             let mut g_idx = 0usize;
@@ -1240,61 +1233,24 @@ fn populate_people(
                 let s0 = ((g_idx as f32 + 0.15 + 0.7 * rnd(seed, k)) / share as f32) * span.length;
                 let dir = if rnd(seed, k + 7) > 0.48 { 1.0 } else { -1.0 };
                 let speed = dir * (0.98 + 0.42 * rnd(seed, k + 8));
-                let ping_pong = span.length < 48.0 || rnd(seed, k + 9) < 0.35;
                 let r_group = rnd(seed, k + 10);
-                if r_group < 0.42 && g_idx + 1 < share {
-                    // Couple walking side by side
-                    let umb_a = rnd(seed, k + 11) < 0.38;
-                    let umb_b = !umb_a && rnd(seed, k + 12) < 0.12;
-                    let pad = 0.2_f32.min(span.length * 0.5);
-                    spawn_walker(plan, span, s0, -0.24, speed, ping_pong, umb_a, k);
-                    spawn_walker(
-                        plan,
-                        span,
-                        (s0 + 0.16).clamp(pad, span.length - pad),
-                        0.24,
-                        speed,
-                        ping_pong,
-                        umb_b,
-                        k + 19,
-                    );
-                    pid += 2;
-                    g_idx += 2;
+                let party: &[(f32, f32, f32)] = if r_group < 0.42 && g_idx + 1 < share {
+                    &[(-0.30, 0., 0.38), (0.30, 0.04, 0.12)]
                 } else if r_group < 0.56 && g_idx + 2 < share {
-                    // Small lively group of 3 strolling together
-                    let umb = rnd(seed, k + 11) < 0.40;
-                    let pad = 0.2_f32.min(span.length * 0.5);
-                    spawn_walker(plan, span, s0, -0.26, speed, ping_pong, umb, k);
-                    spawn_walker(
-                        plan,
-                        span,
-                        (s0 + 0.22).clamp(pad, span.length - pad),
-                        0.24,
-                        speed,
-                        ping_pong,
-                        false,
-                        k + 19,
-                    );
-                    spawn_walker(
-                        plan,
-                        span,
-                        (s0 - 0.65).clamp(pad, span.length - pad),
-                        0.05,
-                        speed,
-                        ping_pong,
-                        rnd(seed, k + 13) < 0.25,
-                        k + 31,
-                    );
-                    pid += 3;
-                    g_idx += 3;
+                    &[(-0.32, 0., 0.40), (0.30, 0.10, 0.), (0.02, -0.72, 0.25)]
                 } else {
-                    // Solo walker
-                    let umb = rnd(seed, k + 11) < 0.30;
-                    let lat = (rnd(seed, k + 14) - 0.5) * 0.24;
-                    spawn_walker(plan, span, s0, lat, speed, ping_pong, umb, k);
-                    pid += 1;
-                    g_idx += 1;
+                    &[((rnd(seed, k + 14) - 0.5) * 0.24, 0., 0.30)]
+                };
+                // Nobody turns around where somebody else does.
+                let gap = (0.6 * span.length / share as f32).min(1.2);
+                let ends = [g_idx, share - 1 - g_idx].map(|k| 0.5 + gap * k as f32);
+                for (i, &(lat, ahead, wet)) in party.iter().enumerate() {
+                    let k = k + 19 * i as u32;
+                    let umbrella = rnd(seed, k + 11) < wet;
+                    spawn_walker(plan, span, s0, vec2(lat, ahead), speed, umbrella, ends, k);
                 }
+                pid += party.len() as u32;
+                g_idx += party.len();
             }
         }
     }
@@ -1312,33 +1268,42 @@ fn populate_people(
         // One couple with umbrella + one solo walker strolling across each bridge.
         let s_pair = (0.34 + 0.26 * rnd(seed, k)) * span.length;
         let speed = if rnd(seed, k + 1) > 0.5 { 1.08 } else { -1.08 };
-        let pad = 0.2_f32.min(span.length * 0.5);
-        spawn_walker(plan, span, s_pair, -0.34, speed, true, true, k + 2);
         spawn_walker(
             plan,
             span,
-            (s_pair + 0.16).clamp(pad, span.length - pad),
-            0.34,
+            s_pair,
+            vec2(-0.32, 0.),
             speed,
             true,
+            [0.5, 1.5],
+            k + 2,
+        );
+        spawn_walker(
+            plan,
+            span,
+            s_pair,
+            vec2(0.34, 0.05),
+            speed,
             false,
+            [0.5, 1.5],
             k + 17,
         );
         let s_solo = (0.68 + 0.18 * rnd(seed, k + 25)) * span.length;
+        let wet = rnd(seed, k + 26) < 0.3;
         spawn_walker(
             plan,
             span,
             s_solo,
-            0.55,
+            vec2(0.95, 0.),
             -speed * 0.92,
-            true,
-            rnd(seed, k + 26) < 0.3,
+            wet,
+            [1.5, 0.5],
             k + 29,
         );
         pid += 3;
     }
 
-    // 4c. Static figures: leaning on the river parapet wall looking over the water!
+    // 4c. Static figures: standing at the river's edge, looking over the water.
     let mut placed_static: Vec<Vec2> = Vec::new();
     let static_clear = |p: Vec2| -> bool {
         car_pts.iter().all(|c| c.distance(p) > 1.48)
@@ -1349,29 +1314,21 @@ fn populate_people(
             if !static_clear(pos.xz()) {
                 return;
             }
-            let scale = 0.95 + 0.10 * rnd(seed, k);
             let phase = rnd(seed, k + 1) * TAU;
             let c0 = [0.0; 4]; // path_count == 0 -> static pose at c3
-            let c1 = [0.0, 0.0, 0.0, scale];
-            let c2 = [if umbrella { 1.0 } else { 0.0 }, 0.85, phase, 0.0];
+            let c1 = [0.0, 0.0, 0.0, 1.0];
+            let c2 = [if umbrella { 1.0 } else { 0.0 }, 0.0, phase, 0.0];
             let c3 = [pos.x, pos.y, pos.z, yaw];
             plan.people.push(inst(
                 c0,
                 c1,
                 c2,
                 c3,
-                coat_palette(rnd(seed, k + 2)),
+                [0.; 4],
                 accent_palette(rnd(seed, k + 3)),
                 [KIND_PERSON, activity, rnd(seed, k + 4), 1.0],
             ));
-            add_shadow(
-                plan,
-                c0,
-                c1,
-                [0.35 * scale, 0.35 * scale, 0.60, 0.0],
-                c3,
-                rnd(seed, k + 5),
-            );
+            add_shadow(plan, c0, c1, [0.35, 0.35, 0.60, 0.0], c3, rnd(seed, k + 5));
         };
 
     for slot in -10i32..=10 {
@@ -1398,7 +1355,7 @@ fn populate_people(
         let out = -inland;
         let yaw = out.x.atan2(out.y);
         let pair = rnd(seed, k + 6) < 0.48;
-        spawn_static(plan, vec3(p.x, y, p.y), yaw + 0.12, ACT_LEAN, false, k + 7);
+        spawn_static(plan, vec3(p.x, y, p.y), yaw + 0.12, ACT_STAND, false, k + 7);
         placed_static.push(p);
         pid += 1;
         if pair {
@@ -1408,7 +1365,7 @@ fn populate_people(
                     plan,
                     vec3(p2.x, y2, p2.y),
                     yaw - 0.16,
-                    ACT_LEAN,
+                    ACT_STAND,
                     false,
                     k + 19,
                 );
@@ -1506,7 +1463,21 @@ fn populate_people(
         }
     }
 
-    // 4e. Small standing/conversing pairs outside glowing shopfronts & near benches
+    // 4e. Small conversing pairs outside glowing shopfronts & near benches, beside
+    //     the lanes where others walk and clear of walls and steps.
+    let lanes = collect_vehicle_points(&plan.people, &plan.paths);
+    let aside = |p: Vec2| {
+        let floor = dry_floor(vista, p)?;
+        let clear = static_clear(p)
+            && lanes.iter().all(|q| q.distance(p) > 1.25)
+            && (ped_obstacles.iter()).all(|&(q, r)| q.distance(p) > r + 0.25)
+            && (0..8).all(|k| {
+                let way = Vec2::from_angle(k as f32 * TAU / 8.);
+                let level = dry_floor(vista, p + way * 0.45);
+                level.is_some_and(|y| (y - floor).abs() < 0.08)
+            });
+        clear.then_some(vec3(p.x, floor, p.y))
+    };
     for slot in -8i32..=8 {
         let k = 75_000 + (slot + 12) as u32 * 61;
         if rnd(seed, k) > 0.34 {
@@ -1514,42 +1485,28 @@ fn populate_people(
         }
         let x = slot as f32 * 7.4 + (rnd(seed, k + 1) - 0.5) * 2.5;
         let (zr, wr) = recipe.river_at(seed, site, x);
-        let p = vec2(x, zr - wr - 5.05);
-        if recipe.fields.town_at(p, recipe.town) < 0.20
-            || !static_clear(p)
-            || placed_static.iter().any(|q| q.distance(p) < 4.5)
-            || cafe_tables.iter().any(|t| t.xz().distance(p) < 2.2)
-        {
-            continue;
-        }
-        let Some(y) = dry_floor(vista, p) else {
-            continue;
-        };
-        let p2 = p + vec2(0.76, -0.10);
-        if !static_clear(p2) {
-            continue;
-        }
-        let Some(y2) = dry_floor(vista, p2) else {
+        let pair = [5.05, 6.2, 6.6, 7.0, 4.2].into_iter().find_map(|off| {
+            let p = vec2(x, zr - wr - off);
+            let lonely = recipe.fields.town_at(p, recipe.town) >= 0.20
+                && placed_static.iter().all(|q| q.distance(p) >= 4.5)
+                && cafe_tables.iter().all(|t| t.xz().distance(p) >= 2.2);
+            lonely.then_some(())?;
+            Some((aside(p)?, aside(p + vec2(0.76, -0.10))?))
+        });
+        let Some((p, p2)) = pair else {
             continue;
         };
-        let a = (p2 - p).x.atan2((p2 - p).y);
+        let a = (p2 - p).x.atan2((p2 - p).z);
+        spawn_static(plan, p, a + 0.2, ACT_STAND, rnd(seed, k + 2) < 0.28, k + 3);
         spawn_static(
             plan,
-            vec3(p.x, y, p.y),
-            a + 0.2,
-            ACT_STAND,
-            rnd(seed, k + 2) < 0.28,
-            k + 3,
-        );
-        spawn_static(
-            plan,
-            vec3(p2.x, y2, p2.y),
+            p2,
             a + std::f32::consts::PI - 0.2,
             ACT_STAND,
             false,
             k + 17,
         );
-        placed_static.push(p);
+        placed_static.push(p.xz());
         pid += 2;
     }
     let _ = pid;
@@ -2099,7 +2056,7 @@ mod tests {
     use super::*;
     use dream_scenery::vista::generate;
 
-    fn hotel_vista(seed: u32, spec: &Landscape) -> (Site, Vista, Asset) {
+    pub(super) fn hotel_vista(seed: u32, spec: &Landscape) -> (Site, Vista, Asset) {
         let site = Site::new(Vec2::ZERO, vec2(24., 17.), 11.85);
         let vista = generate(seed, site, spec).unwrap();
         let (land, _) = vista.panorama(seed, spec);
