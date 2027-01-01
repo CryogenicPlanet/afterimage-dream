@@ -40,15 +40,8 @@ impl Studio {
         cast: &[Model],
         identity: Identity,
     ) -> Portrait {
-        let f = identity.generate();
-        let (v, eyes) = cast[rig].head.sculpt(f, &cast[f.brow].head);
-        let mut hair = texture::hair_tint(f.hair);
-        // Vary melanin within each swatch, keeping the highlight below
-        // the bright golds of the wedding jewellery.
-        let dye = if matches!(f.hair, 4 | 12) { 0.53 } else { 0.92 };
-        for c in &mut hair[..3] {
-            *c *= dye * (1. + 0.32 * f.tone);
-        }
+        let (f, v, eyes) = cast[rig].head.sculpt(identity);
+        let hair = f.hair.extend(1.).to_array();
         let bind = |kind: &str, donor: usize| {
             let part = rack.actors()[donor]
                 .parts
@@ -67,7 +60,7 @@ impl Studio {
             // Head materials never burn. Use spare seam rows for the
             // complexion, brow density and lay of the locks.
             fabric[3] = [f.age, f.warmth, f.tone, 1.];
-            fabric[4] = [f.sweep, f.loft, f.thickness, 0.];
+            fabric[4] = [f.sweep, f.loft, f.brow_density, 0.];
             let material = init(d, "Portrait", Use::UNIFORM, cast_slice(&fabric));
             let albedo = if kind == "hair" {
                 "strands"
