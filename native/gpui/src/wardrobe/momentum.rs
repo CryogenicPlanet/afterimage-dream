@@ -1,20 +1,106 @@
 //! Bodies have weight. When a guest takes up something new, the limbs travel
 //! there from where they were instead of arriving in the same frame.
-use super::{BONES, CAST, EYES, Held, Motion, Pose, Wardrobe, model_id};
+use super::{BONES, CAST, EYES, Held, Motion, PALETTE, Pose, Rig, Wardrobe, model_id};
 use glam::{Mat4, Quat, Vec3, vec3};
 
 /// Everything below the face. The face is quick, and rides on the head.
 const LIMBS: usize = 33;
-/// Knuckles take a fitted shape that no rotation describes.
-const KNUCKLES: [usize; 6] = [9, 10, 11, 19, 20, 21];
 /// Wrists and ankles. A little turn in every joint above adds up at the end.
 const ENDS: [usize; 4] = [8, 18, 29, 32];
 
 #[derive(Clone)]
 struct Stance {
     hips: Vec3,
-    turn: [Quat; LIMBS],
-    knuckles: [Mat4; 6],
+    root: Quat,
+    turn: [Vec3; LIMBS],
+}
+
+impl Stance {
+    fn read(
+        rack: &Wardrobe,
+        id: usize,
+        bones: &[Mat4; PALETTE],
+        spot: Vec3,
+    ) -> (Self, [Quat; LIMBS]) {
+        let rest = &rack.actors()[model_id(id)].joints;
+        let world: [Quat; LIMBS] = std::array::from_fn(|j| Quat::from_mat4(&bones[j]).normalize());
+        let local = std::array::from_fn(|j| match rack.index.parents[j] {
+            ..0 => world[j],
+            p => world[p as usize].inverse() * world[j],
+        });
+        let stance = Self {
+            hips: bones[0].w_axis.truncate() - spot,
+            root: world[0],
+            turn: std::array::from_fn(|j| {
+                if j == 0 {
+                    Vec3::ZERO
+                } else {
+                    Rig::coordinates(rest, j, local[j])
+                }
+            }),
+        };
+        (stance, local)
+    }
+
+    fn step(&self, from: &Self, j: usize) -> Vec3 {
+        if j == 0 {
+            between(from.root, self.root)
+        } else {
+            self.turn[j] - from.turn[j]
+        }
+    }
+
+    fn apply(&self, rack: &Wardrobe, id: usize, spot: Vec3, out: &mut [Mat4; PALETTE]) {
+        let parents = &rack.index.parents;
+        let rest = &rack.actors()[model_id(id)].joints;
+        let bones = *out;
+        let mut rig = Rig {
+            rest,
+            parents,
+            local: [Quat::IDENTITY; BONES],
+            offset: [Vec3::ZERO; BONES],
+            world: [Mat4::IDENTITY; BONES],
+            base: Mat4::from_translation(spot + self.hips),
+        };
+        rig.local[0] = self.root;
+        rig.interpolate(&self.turn);
+        for j in 0..LIMBS {
+            out[j] = rig.world[j] * Mat4::from_translation(-rest[j]);
+        }
+        rig.forearms(out);
+        let moved = |j: usize| out[j] * bones[j].inverse();
+        let (hips, head) = (moved(0), moved(26));
+        for j in LIMBS..BONES {
+            out[j] = head * bones[j];
+        }
+        out[BONES] = hips * bones[BONES];
+        for eye in [EYES, EYES + 1] {
+            out[eye] = head * bones[eye];
+        }
+    }
+}
+
+impl Wardrobe {
+    /// Water figures interpolate two cached samples. Interpolating whole
+    /// skin matrices would shrink the rotating parts between ticks.
+    pub(crate) fn between_poses(
+        &self,
+        id: usize,
+        pair: &[[Mat4; PALETTE]; 2],
+        t: f32,
+    ) -> [Mat4; PALETTE] {
+        let [a, b] = pair
+            .each_ref()
+            .map(|bones| Stance::read(self, id, bones, Vec3::ZERO).0);
+        let pose = Stance {
+            root: a.root.slerp(b.root, t),
+            hips: a.hips.lerp(b.hips, t),
+            turn: std::array::from_fn(|j| a.turn[j].lerp(b.turn[j], t)),
+        };
+        let mut out = pair[1];
+        pose.apply(self, id, Vec3::ZERO, &mut out);
+        out
+    }
 }
 
 /// How far a limb still is from where it should be, and how fast that changes.
@@ -35,6 +121,7 @@ struct Guest {
     spot: Vec3,
     /// Where the animation wants the body, and how fast that moves.
     aim: Stance,
+    local: [Quat; LIMBS],
     speed: [Vec3; LIMBS],
     ends: [Vec3; 4],
     reach: [Vec3; 4],
@@ -44,8 +131,6 @@ struct Guest {
     glide: Vec3,
     turn: [Drift; LIMBS],
     hips: Drift,
-    /// The knuckles' way to go when the last change came.
-    knuckles: [Mat4; 6],
     age: f32,
     stiff: f32,
     /// A new pose has appeared. One more tick will tell how fast it moves.
@@ -58,8 +143,13 @@ impl Guest {
     }
 }
 
-#[derive(Default)]
-pub struct Momentum(Vec<Option<Box<Guest>>>);
+pub struct Momentum(Box<[Option<Guest>]>);
+
+impl Default for Momentum {
+    fn default() -> Self {
+        Self((0..CAST + crate::stage::VISITORS).map(|_| None).collect())
+    }
+}
 
 /// The turn that takes `from` to `to`, the short way round. The same rotation
 /// has two quaternions, and one of them says to go round the other way.
@@ -75,36 +165,26 @@ fn quick(v: Vec3) -> Vec3 {
 impl Momentum {
     /// A cut shows everybody where they are.
     pub fn forget(&mut self) {
-        self.0.clear();
+        self.0.fill_with(|| None);
     }
 
     /// Carry the last drawn pose of guest `id` into this one.
     pub fn carry(&mut self, rack: &Wardrobe, id: usize, m: &Motion, time: f32, pose: &mut Pose) {
-        if self.0.len() <= id {
-            self.0.resize_with(id.max(CAST) + 1, || None);
-        }
-        let (parents, rest) = (&rack.index.parents, &rack.actors()[model_id(id)].joints);
+        let rest = &rack.actors()[model_id(id)].joints;
         let bones = pose.bones;
-        let within: [Mat4; LIMBS] = std::array::from_fn(|j| match parents[j] {
-            ..0 => bones[j],
-            p => bones[p as usize].inverse() * bones[j],
-        });
         let spot = vec3(m.pos.x, m.floor, m.pos.y);
         let at = |j: usize| bones[j].transform_point3(rest[j]);
         let ends = ENDS.map(|j| at(j) - spot);
-        let aim = Stance {
-            hips: at(0) - spot,
-            turn: within.map(|b| b.to_scale_rotation_translation().1),
-            knuckles: KNUCKLES.map(|j| within[j]),
-        };
+        let (aim, local) = Stance::read(rack, id, &bones, spot);
         let slot = &mut self.0[id];
         let Some(g) = slot
             .as_mut()
             .filter(|g| (0. ..0.1).contains(&(time - g.time)) && g.spot.distance(spot) < 0.6)
         else {
-            *slot = Some(Box::new(Guest {
+            *slot = Some(Guest {
                 time,
                 spot,
+                local,
                 speed: [Vec3::ZERO; LIMBS],
                 ends,
                 reach: [Vec3::ZERO; 4],
@@ -113,12 +193,11 @@ impl Momentum {
                 drawn: aim.clone(),
                 turn: [Drift::default(); LIMBS],
                 hips: Drift::default(),
-                knuckles: [Mat4::ZERO; 6],
                 aim,
                 age: 9.,
                 stiff: 9.,
                 startled: false,
-            }));
+            });
             return;
         };
         let dt = time - g.time;
@@ -127,14 +206,17 @@ impl Momentum {
             // The limbs of somebody who flees are flung.
             let wild = if m.alarm { 1.5 } else { 1. };
             let mut leap = 0_f32;
-            for j in 0..LIMBS {
-                let step = between(g.aim.turn[j], aim.turn[j]);
+            // Detect cuts in physical orientation. A slow rotation can
+            // cross an angular coordinate seam without accelerating.
+            for (j, &q) in local.iter().enumerate() {
+                let step = between(g.local[j], q);
                 let sudden = (step - g.speed[j] * dt).length();
-                if sudden > wild * (0.09 + 36. * dt * dt) && !KNUCKLES.contains(&j) {
+                if sudden > wild * (0.09 + 36. * dt * dt) {
                     leap = leap.max(sudden);
                 }
                 g.speed[j] = step / dt;
             }
+            g.local = local;
             for (k, (new, old)) in ends.iter().zip(&g.ends).enumerate() {
                 let step = *new - *old;
                 let sudden = (step - g.reach[k] * dt).length();
@@ -147,24 +229,18 @@ impl Momentum {
             if aim.hips.distance(g.aim.hips) > 0.03 + 2. * dt {
                 leap = leap.max(0.4);
             }
-            for (new, old) in aim.knuckles.iter().zip(&g.aim.knuckles) {
-                if (*new - *old).to_cols_array().iter().any(|v| v.abs() > 0.12) {
-                    leap = leap.max(0.2);
-                }
-            }
             let last = g.drawn.clone();
             if g.startled || leap > 0. {
                 // Start from what was drawn. How fast the new pose moves shows one
                 // tick later.
                 let known = f32::from(u8::from(g.startled));
                 for j in 0..LIMBS {
-                    let speed = quick(g.speed[j]) * known;
-                    let far = between(aim.turn[j], last.turn[j]);
+                    let speed = quick(aim.step(&g.aim, j) / dt) * known;
+                    let far = last.step(&aim, j);
                     g.turn[j] = Drift(far + speed * dt, g.pace[j] - speed);
                 }
                 let glide = quick(glide) * known;
                 g.hips = Drift(last.hips - aim.hips + glide * dt, g.glide - glide);
-                g.knuckles = std::array::from_fn(|k| last.knuckles[k] - aim.knuckles[k]);
                 g.age = 0.;
                 if !g.startled {
                     g.stiff = if m.alarm || m.strike.is_some() {
@@ -177,20 +253,27 @@ impl Momentum {
             }
             g.age += dt;
             g.drawn = aim.clone();
+            // Ease onto the shared contact clock. Retain the last drawn
+            // frame and velocity for a release or an interrupted duet.
+            if pose.contact >= 1. {
+                g.age = 9.;
+                g.startled = false;
+            }
             if g.moving() {
-                for (turn, drift) in g.drawn.turn.iter_mut().zip(&mut g.turn) {
+                for (j, drift) in g.turn.iter_mut().enumerate() {
                     drift.pull(g.stiff, dt);
-                    *turn = Quat::from_scaled_axis(drift.0) * *turn;
+                    let d = drift.0 * (1. - pose.contact);
+                    if j == 0 {
+                        g.drawn.root = Quat::from_scaled_axis(d) * g.drawn.root;
+                    } else {
+                        g.drawn.turn[j] += d;
+                    }
                 }
                 g.hips.pull(g.stiff, dt);
-                g.drawn.hips += g.hips.0;
-                let left = (1. + g.stiff * g.age) * (-g.stiff * g.age).exp();
-                for (hand, gap) in g.drawn.knuckles.iter_mut().zip(&g.knuckles) {
-                    *hand += *gap * left;
-                }
+                g.drawn.hips += g.hips.0 * (1. - pose.contact);
             }
             for (j, pace) in g.pace.iter_mut().enumerate() {
-                *pace = quick(between(last.turn[j], g.drawn.turn[j]) / dt);
+                *pace = quick(g.drawn.step(&last, j) / dt);
             }
             g.glide = quick((g.drawn.hips - last.hips) / dt);
             (g.time, g.ends, g.aim) = (time, ends, aim);
@@ -200,37 +283,7 @@ impl Momentum {
             return;
         }
 
-        for j in 0..LIMBS {
-            pose.bones[j] = if parents[j] < 0 {
-                // Turn about the hips from outside, so a guest keeps their build.
-                let by = g.drawn.turn[j] * g.aim.turn[j].inverse();
-                Mat4::from_translation(spot + g.drawn.hips)
-                    * Mat4::from_quat(by)
-                    * Mat4::from_translation(-(spot + g.aim.hips))
-                    * bones[j]
-            } else {
-                let parent = pose.bones[parents[j] as usize];
-                if let Some(k) = KNUCKLES.iter().position(|k| *k == j) {
-                    parent * g.drawn.knuckles[k]
-                } else {
-                    parent
-                        * Mat4::from_rotation_translation(
-                            g.drawn.turn[j],
-                            within[j].transform_point3(rest[j]),
-                        )
-                        * Mat4::from_translation(-rest[j])
-                }
-            };
-        }
-        let moved = |j: usize| pose.bones[j] * bones[j].inverse();
-        let (hips, head) = (moved(0), moved(26));
-        for j in LIMBS..BONES {
-            pose.bones[j] = head * bones[j];
-        }
-        pose.bones[BONES] = hips * bones[BONES];
-        for eye in [EYES, EYES + 1] {
-            pose.bones[eye] = head * bones[eye];
-        }
+        g.drawn.apply(rack, id, spot, &mut pose.bones);
         pose.chest = pose.bones[3] * bones[3].inverse() * pose.chest;
         let hands = [18, 8].map(|wrist| pose.bones[wrist] * bones[wrist].inverse());
         if let Some((kind, frame)) = &mut pose.held {

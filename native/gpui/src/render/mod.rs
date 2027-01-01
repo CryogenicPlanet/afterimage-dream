@@ -2394,6 +2394,7 @@ impl Renderer {
                                             a.height,
                                         )?;
                                         crate::wardrobe::teeth::fit(&mut v, &mut i, &mut sections);
+                                        a.fit_forearms(&mut v);
                                         let tulle = (id == 0).then(|| Tulle::new(&v));
                                         let cloud = diffraction::cloud(&v, &i, &sections);
                                         let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
@@ -3174,6 +3175,7 @@ impl Renderer {
             let (mut vertices, mut indices) = a.mesh(&self.costumes)?;
             let mut parts = a.parts.clone();
             crate::wardrobe::satin::fit(&mut vertices, &mut indices, &mut parts)?;
+            a.fit_forearms(&mut vertices);
             self.water = Some(fluid::Fluid::new(
                 &self.device,
                 drops,
@@ -3191,7 +3193,7 @@ impl Renderer {
             l,
             self.live,
         );
-        water.focus(&self.device, &self.queue, l, *fraction);
+        water.focus(&self.device, &self.queue, &self.wardrobe, l, *fraction);
         if (rebuilt || reset) && let Some(probe) = &mut self.probe {
             probe.refresh();
         }
@@ -3611,6 +3613,7 @@ impl Renderer {
                 self.momentum
                     .carry(&self.wardrobe, id, &m, v.time, &mut pose);
             }
+            pose.place_instance(id, &m, m.floor.max(crate::wardrobe::footing(m.pos)));
             *bones = pose.bones;
             m.send_face(bones);
             v.accessorize(id, &pose, &self.cast[model_id(id)].seams);
@@ -3645,6 +3648,7 @@ impl Renderer {
                 .sample_at(id, &m, v.time, Default::default(), m.floor);
             self.momentum
                 .carry(&self.wardrobe, id, &m, v.time, &mut pose);
+            pose.place_instance(id, &m, m.floor);
             palette[id] = pose.bones.map(|b| visitor.frame * b);
             m.send_face(&mut palette[id]);
             v.foreground.moving(

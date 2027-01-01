@@ -106,10 +106,12 @@ impl Rig<'_> {
             // A leg that was straight has no side to bend to. Its toes do.
             let toe = frame.transform_vector3(swing.transform_vector3(ankle.z_axis.truncate()));
             let knee = to(self.world[upper + 1].w_axis.truncate()) + toe * (0.4 * raised);
-            let shin = self.rest[upper + 2] - self.rest[upper + 1];
-            let lower = self.chain(upper, shin, target, knee);
-            self.local[upper + 2] =
-                lower.inverse() * Quat::from_mat4(&(frame * swing * ankle)).normalize();
+            self.plant_leg(
+                upper,
+                target,
+                knee,
+                Quat::from_mat4(&(frame * swing * ankle)).normalize(),
+            );
         }
         self.forward(27, 33);
     }

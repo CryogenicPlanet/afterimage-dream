@@ -9,6 +9,7 @@ use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec3};
 use serde::Deserialize;
 use std::{collections::BTreeSet, fs, path::Path};
 
+mod anatomy;
 pub mod cloth;
 pub mod face;
 mod fall;
@@ -31,8 +32,8 @@ pub mod wearer;
 pub(crate) use strike::{Strike, StrikeMesh, Tear};
 pub mod satin;
 pub const BONES: usize = 39;
-/// The skirt and each eyeball follow the skeleton on joints of their own.
-pub const PALETTE: usize = BONES + 3;
+/// Skirt, eyes and two twist frames per forearm. Keep the WGSL stride in sync.
+pub const PALETTE: usize = BONES + 7;
 const EYES: usize = BONES + 1;
 pub const CAST: usize = 40;
 pub fn model_id(id: usize) -> usize {
@@ -337,12 +338,47 @@ pub struct Pose {
     pub chest: Mat4,
     pub bones: [Mat4; PALETTE],
     pub palms: [Vec3; 2],
+    /// A shared IK target takes up any remaining inertial drift.
+    contact: f32,
     pub held: Option<(Held, Mat4)>,
 }
+impl Pose {
+    /// Apply the uniform instance transform only after solving all joints.
+    pub(crate) fn place_instance(&mut self, id: usize, m: &Motion, floor: f32) {
+        let size = stance::size(id, m.collapse);
+        if size == 1. {
+            return;
+        }
+        let feet = xz(m.pos, floor);
+        let own = Mat4::from_scale_rotation_translation(
+            Vec3::splat(size),
+            Quat::IDENTITY,
+            feet * (1. - size),
+        );
+        self.bones.iter_mut().for_each(|b| *b = own * *b);
+        self.palms = self.palms.map(|p| own.transform_point3(p));
+        self.chest = own * self.chest;
+        if let Some((kind, frame)) = &mut self.held {
+            if *kind == Held::Tray {
+                frame.w_axis = own * frame.w_axis;
+            } else {
+                *frame = own * *frame;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Grasp {
     Carry(Held, f32),
     Clasp,
+    /// A flat contact. The normal points at the partner in world space.
+    Joined {
+        finger: Vec3,
+        thumb: Vec3,
+        pole: Vec3,
+        normal: Vec3,
+    },
     Keys(f32),
     /// An empty hand, by the way its fingers and thumb point.
     Rest {
@@ -404,32 +440,6 @@ impl Rig<'_> {
                 );
         }
     }
-    fn bend(a: f32, b: f32, delta: Vec3, pole: Vec3) -> (Vec3, Vec3) {
-        let dir = delta.try_normalize().unwrap_or(Vec3::NEG_Y);
-        let d = delta.length().clamp((a - b).abs() + 0.001, a + b - 0.00015);
-        let k = (d * d + a * a - b * b) / (2. * d);
-        let n = (pole - dir * pole.dot(dir))
-            .try_normalize()
-            .unwrap_or_else(|| {
-                let fallback = if dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
-                fallback.reject_from_normalized(dir).normalize()
-            });
-        let elbow = dir * k + n * (a * a - k * k).max(0.).sqrt();
-        (elbow, dir * d)
-    }
-    fn chain(&mut self, upper: usize, end: Vec3, delta: Vec3, pole: Vec3) -> Quat {
-        let first = self.rest[upper + 1] - self.rest[upper];
-        let (a, b) = (first.length(), end.length());
-        let (elbow, end_point) = Self::bend(a, b, delta, pole);
-        let u = Quat::from_rotation_arc(first / a, elbow.try_normalize().unwrap_or(first / a));
-        let l = Quat::from_rotation_arc(
-            end / b,
-            (end_point - elbow).try_normalize().unwrap_or(end / b),
-        );
-        self.local[upper] = u;
-        self.local[upper + 1] = u.inverse() * l;
-        l
-    }
     fn arm(
         &mut self,
         side: usize,
@@ -443,6 +453,9 @@ impl Rig<'_> {
         let wrist = upper + 2;
         let palm = (self.rest[wrist + 1] - self.rest[wrist]) * 0.73;
         let end = self.rest[wrist] - self.rest[wrist - 1] + palm;
+        if let Some(world) = target {
+            self.raise_shoulder(upper, world);
+        }
         let parent = self.world[upper - 1];
         let axis = palm.cross(vec3(-sign, 0., 0.)).normalize();
         let mut flex = if target.is_some() { 0.64 } else { 0.24 };
@@ -452,7 +465,7 @@ impl Rig<'_> {
                 - (self.rest[upper] - self.rest[upper - 1]);
             let pole = match prop {
                 Some(Grasp::Keys(_)) => vec3(sign * 0.22, -1., -0.55),
-                Some(Grasp::Rest { pole, .. }) => pole,
+                Some(Grasp::Rest { pole, .. } | Grasp::Joined { pole, .. }) => pole,
                 // Tuck the elbows under a camera. Reaching the face from
                 // below needs a different elbow plane to carrying luggage.
                 Some(Grasp::Carry(Held::Camera, _)) => {
@@ -468,6 +481,7 @@ impl Rig<'_> {
                 // then solve to the wrist instead of the middle fingertip.
                 let bind = hand_frame(palm, self.rest[wrist + 4] - self.rest[wrist]);
                 let (facing, bend) = match kind {
+                    Grasp::Joined { finger, thumb, .. } => (hand_frame(finger, thumb), -0.57),
                     Grasp::Clasp => (
                         hand_frame(
                             vec3(sign * 0.84, -0.052, 0.53),
@@ -499,15 +513,25 @@ impl Rig<'_> {
                 let world_hand = Quat::from_mat3(&(facing * bind.transpose()));
                 let hand =
                     Quat::from_mat4(&parent).inverse() * Quat::from_mat4(&self.base) * world_hand;
-                let forearm = self.rest[wrist] - self.rest[wrist - 1];
-                let lower = self.chain(upper, forearm, delta - hand * palm, pole);
-                self.local[wrist] = lower.inverse() * hand;
+                let pressure = if let Grasp::Joined { normal, .. } = kind {
+                    Some(Quat::from_mat4(&parent).inverse() * normal)
+                } else {
+                    None
+                };
+                self.aim_hand(upper, delta, pole, hand, pressure);
                 hinge = -sign * bind.y_axis;
                 flex = bend;
-                // Oppose the thumb against the first two curled fingers.
-                self.local[wrist + 4] = Quat::from_axis_angle(hinge, -0.14);
-                self.local[wrist + 5] = Quat::from_axis_angle(hinge, 0.32);
-                self.local[wrist + 6] = Quat::from_axis_angle(hinge, 0.28);
+                if pressure.is_some() {
+                    // Abduct the thumb to lie along the contact plane.
+                    self.local[wrist + 4] = Quat::from_axis_angle(bind.z_axis, -sign * 0.61);
+                    self.local[wrist + 5] = Quat::from_axis_angle(hinge, -0.24);
+                    self.local[wrist + 6] = Quat::IDENTITY;
+                } else {
+                    // Oppose the thumb against the first two curled fingers.
+                    self.local[wrist + 4] = Quat::from_axis_angle(hinge, -0.14);
+                    self.local[wrist + 5] = Quat::from_axis_angle(hinge, 0.32);
+                    self.local[wrist + 6] = Quat::from_axis_angle(hinge, 0.28);
+                }
             } else {
                 self.chain(upper, end, delta, pole);
                 self.local[wrist] = Quat::IDENTITY;
@@ -727,7 +751,13 @@ impl Wardrobe {
             for (q, to) in rig.local.iter_mut().zip(hold.local) {
                 *q = q.slerp(to, arms.close);
             }
-            rig.base = rig.base * (1. - arms.close) + hold.base * arms.close;
+            rig.base = Mat4::from_rotation_translation(
+                Quat::from_mat4(&rig.base).slerp(Quat::from_mat4(&hold.base), arms.close),
+                rig.base
+                    .w_axis
+                    .truncate()
+                    .lerp(hold.base.w_axis.truncate(), arms.close),
+            );
             arms
         });
         body = rig.base;
@@ -1089,6 +1119,17 @@ impl Wardrobe {
             }
             rig.forward(0, BONES);
         }
+        // An empty hand hangs half closed.
+        let slack = |s: usize| match (&arms, targets[s]) {
+            (Some(a), _) => a.curl[s],
+            (None, Some(_)) => 0.,
+            (None, None) => {
+                let open = boundary.map_or(0., |b| b.stop).max(reaction.map_or(0., |r| r.cover));
+                0.34 * (1. - open) * (1. - 0.7 * busy[s])
+            }
+        };
+        rig.close_fingers([0, 1].map(|s| clenched.max(slack(s))));
+        rig.constrain();
         // Track after the entire body has reacted. The upper lid follows a
         // glance on an open eye, without undoing a squint or a closed lid.
         let eyes = &self.eyes[model_id(id)];
@@ -1101,23 +1142,25 @@ impl Wardrobe {
         }
         rig.local[35] = Quat::from_rotation_z(temper.slant * (1. - m.collapse).max(0.));
         rig.forward(33, 36);
-        let palms = [18, 8].map(|wrist| {
-            rig.world[wrist].transform_point3((rig.rest[wrist + 1] - rig.rest[wrist]) * 0.73)
+        let palms = [0, 1].map(|side| {
+            let wrist = [18, 8][side];
+            let hand = rig.world[wrist];
+            let pressure = match arms.as_ref().and_then(|a| a.grasps[side]) {
+                Some(Grasp::Joined { normal, .. }) => {
+                    Some(Quat::from_mat4(&hand).inverse() * normal)
+                }
+                _ => None,
+            };
+            hand.transform_point3(rig.palm(wrist, pressure))
         });
         let mut bones = [Mat4::IDENTITY; PALETTE];
         for (i, bone) in bones[..BONES].iter_mut().enumerate() {
             *bone = rig.world[i] * Mat4::from_translation(-actor.joints[i]);
         }
+        rig.forearms(&mut bones);
         let [left, right] = gaze::pose(bones[26], eyes, look);
         bones[EYES] = left;
         bones[EYES + 1] = right;
-        // An empty hand hangs half closed.
-        let slack = |s: usize| match (&arms, targets[s]) {
-            (Some(a), _) => a.curl[s],
-            (None, Some(_)) => 0.,
-            (None, None) => 0.34 * (1. - boundary.map_or(0., |b| b.stop)) * (1. - 0.7 * busy[s]),
-        };
-        rig.close_fingers(&mut bones, [0, 1].map(|s| clenched.max(slack(s))));
         if first {
             let feet = [bones[29], bones[32]];
             bones[BONES] = if m.collapse > 0. {
@@ -1139,26 +1182,16 @@ impl Wardrobe {
                 rig.skirt(m, bones[1])
             };
         }
-        let mut chest = rig.world[3];
-        let mut palms = palms;
-        if id >= 16 {
-            let feet = crate::geometry::at(xz(m.pos, support), m.yaw);
-            let own = stance::stature(id, m.collapse, feet);
-            bones.iter_mut().for_each(|b| *b = own * *b);
-            palms = palms.map(|p| own.transform_point3(p));
-            chest = own * chest;
-            if let Some((kind, frame)) = &mut held {
-                if *kind == Held::Tray {
-                    frame.w_axis = own.transform_point3(frame.w_axis.truncate()).extend(1.);
-                } else {
-                    *frame = own * *frame;
-                }
-            }
-        }
+        let chest = rig.world[3];
         self::Pose {
             chest,
             bones,
             palms,
+            contact: if burning || impact.is_some() || m.collapse > 0. {
+                0.
+            } else {
+                arms.as_ref().map_or(0., |a| a.close)
+            },
             held,
         }
     }
@@ -1268,3 +1301,6 @@ mod tests {
 
 #[cfg(test)]
 mod palms_test;
+
+#[cfg(test)]
+mod anatomy_test;

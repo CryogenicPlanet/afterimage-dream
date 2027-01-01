@@ -219,11 +219,9 @@ impl Wardrobe {
             let upper = 27 + 3 * k;
             let pelvis = rig.world[1];
             let inverse = pelvis.inverse();
-            let shin = rest[upper + 2] - rest[upper + 1];
             let delta = inverse.transform_point3(ankle) - (rest[upper] - rest[1]);
             let toe = inverse.transform_vector3(turn * vec3(0.12 - 0.24 * k as f32, 0., 1.));
-            let lower = rig.chain(upper, shin, delta, toe);
-            rig.local[upper + 2] = lower.inverse() * Quat::from_mat4(&pelvis).inverse() * turn;
+            rig.plant_leg(upper, delta, toe, Quat::from_mat4(&pelvis).inverse() * turn);
         }
         rig
     }
@@ -246,29 +244,22 @@ impl Wardrobe {
         // Beside them is as high as her eyes.
         let beside = ((hers + his) * 0.5).with_y(crown.y)
             + turn * vec3(-0.29, -0.06 * hold.dip - 0.14 * (1. - hold.close), 0.);
-        let over = crown + vec3(0., 0.345, 0.) + turn * vec3(0., 0., 0.11);
+        let over = crown + vec3(0., 0.33, 0.) + turn * vec3(0., 0., 0.12);
         let mut meet = beside.lerp(over, hold.under);
-        // Fingers point up and out. While she turns, hers pivot under his.
-        let raised = |finger: Vec3, thumb: Vec3, up: Vec3, turned: Vec3| {
-            (
-                finger.lerp(up, hold.under).normalize(),
-                thumb.lerp(turned, hold.under).normalize(),
-            )
-        };
-        let grips = [
-            raised(
-                vec3(-0.78, 0.60, 0.16),
-                vec3(0.60, 0.78, 0.),
-                vec3(-0.15, 1., 0.1),
-                vec3(1., 0.15, 0.),
-            ),
-            raised(
-                vec3(0.30, 0.90, 0.30),
-                vec3(-0.90, 0.34, 0.15),
-                vec3(0.12, 0.62, 0.78),
-                vec3(-1., 0.1, 0.),
-            ),
-        ];
+        // Both normals follow the same contact plane. Turn the grip
+        // palm-up under his hand so she can swivel without winding up
+        // either wrist or passing the back of her hand through his.
+        // At the dip his forearm points downwards. Let the grip slope
+        // towards her so his fingers can stay in the same plane as hers.
+        let tilt = hold.under * PI * 0.5 + 0.33 * hold.dip;
+        let plane = Quat::from_rotation_x(-tilt);
+        let grips = [0, 1].map(|who| {
+            let side = if who == 0 { 1. } else { -1. };
+            let q = Quat::from_rotation_x(-side * tilt);
+            let spread = [0.75, 0.42][who] * (1. - hold.under);
+            let finger = vec3(-side * spread.sin(), spread.cos(), -0.04);
+            (q * finger, q * vec3(side * finger.y, -side * finger.x, 0.))
+        });
         let palms = [0, 1].map(|who| {
             let rig = &pair[who];
             let upper = [16, 6][who];
@@ -276,12 +267,14 @@ impl Wardrobe {
             let palm = (rig.rest[wrist + 1] - rig.rest[wrist]) * 0.73;
             let bind = hand_frame(palm, rig.rest[wrist + 4] - rig.rest[wrist]);
             let (finger, thumb) = grips[who];
-            let hand = hand_frame(finger, thumb) * bind.transpose() * palm;
+            let aim = hand_frame(finger, thumb) * bind.transpose();
             let reach = 0.985
                 * (rig.rest[upper].distance(rig.rest[upper + 1])
                     + rig.rest[upper + 1].distance(rig.rest[wrist]));
             // Palm to palm, not through each other.
-            let gap = turn * vec3(0., 0., if who == 0 { -0.013 } else { 0.013 });
+            let gap = turn * plane * vec3(0., 0., if who == 0 { -0.013 } else { 0.013 });
+            let n = rig.base.inverse().transform_vector3(-gap.normalize());
+            let hand = aim * rig.palm(wrist, Some(aim.transpose() * n));
             (
                 shoulder(who, upper),
                 rig.base.transform_vector3(hand),
@@ -348,11 +341,17 @@ impl Wardrobe {
         let her_touch = sleeve.lerp(loose, released) + arc;
         let who = usize::from(!bride);
         let (finger, thumb) = grips[who];
+        let normal = place.transform_vector3(-palms[who].3.normalize());
         let (touch, grasps) = if bride {
             (
                 her_touch,
                 [
-                    rest(finger, thumb, vec3(-1., -0.75, -0.15), 0.34),
+                    Some(Grasp::Joined {
+                        finger,
+                        thumb,
+                        normal,
+                        pole: vec3(-1., -0.75, -0.15).lerp(vec3(-0.50, 0.68, 1.), hold.under),
+                    }),
                     rest(
                         blend(lay(vec3(-0.10, -0.10, 1.)), vec3(0.45, -0.85, 0.35)),
                         blend(lay(vec3(-0.85, 0.50, -0.05)), vec3(-0.2, 0.3, 1.)),
@@ -364,7 +363,15 @@ impl Wardrobe {
         } else {
             (
                 his_touch,
-                [his_hand, rest(finger, thumb, vec3(1., -0.65, -0.15), 0.52)],
+                [
+                    his_hand,
+                    Some(Grasp::Joined {
+                        finger,
+                        thumb,
+                        normal,
+                        pole: vec3(1., -0.65, 0.66).lerp(vec3(1., -0.65, -0.15), hold.under),
+                    }),
+                ],
             )
         };
         pair[1].forward(27, 33);
@@ -385,9 +392,9 @@ impl Wardrobe {
                 },
                 grasps,
                 curl: if bride {
-                    [0.30, 0.10 + 0.2 * released]
+                    [0., 0.10 + 0.2 * released]
                 } else {
-                    [0.06 + 0.3 * released, 0.44]
+                    [0.06 + 0.3 * released, 0.]
                 },
                 near: hold.near.max(0.8 * hold.dip),
                 close: hold.close,

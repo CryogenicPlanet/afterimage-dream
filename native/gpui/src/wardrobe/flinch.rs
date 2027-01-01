@@ -118,13 +118,12 @@ impl Rig<'_> {
             let lower = self.local[upper] * self.local[upper + 1];
             let foot = lower * self.local[upper + 2];
             let delta = hip + knee + lower * shin - self.local[1].inverse() * shift;
-            let bent = self.chain(
+            self.plant_leg(
                 upper,
-                shin,
                 back * delta - hip,
                 back * (knee + vec3(sign * (0.2 - 0.10 * brace), 0., 1.) * dip * 5.),
+                back * foot,
             );
-            self.local[upper + 2] = bent.inverse() * back * foot;
         }
         self.local[1] *= tuck;
         self.local[2] = back * self.local[2];
@@ -245,6 +244,7 @@ impl Rig<'_> {
                     * Quat::from_rotation_z((0.205 + shrug) * side * drive);
             }
         }
+        self.trunk();
         // Squint at a report without losing the sight line during a volley.
         let squint = 0.04 + m.face.lid() + kick * (0.31 + 0.14 * reach) * (1. - 0.65 * r.guard);
         for (lid, sign) in [(33, 1.), (34, -1.)] {
@@ -310,14 +310,12 @@ impl Rig<'_> {
             let roll = Quat::from_rotation_x(1.12 * down);
             let frame = (into * self.world[1]).inverse();
             let to = frame.transform_point3(ball + roll * (at - ball));
-            let lower = self.chain(
+            self.plant_leg(
                 upper,
-                self.rest[upper + 2] - self.rest[upper + 1],
                 to - (self.rest[upper] - self.rest[1]),
                 frame.transform_vector3(vec3(0., -0.35, 1.)),
+                Quat::from_mat4(&frame) * roll * Quat::from_mat4(&ankle),
             );
-            self.local[upper + 2] =
-                lower.inverse() * (Quat::from_mat4(&frame) * roll * Quat::from_mat4(&ankle));
         }
         self.forward(27, 33);
     }
@@ -445,7 +443,11 @@ impl Rig<'_> {
                     vec3(
                         side * (0.035 + 0.042 * grief.fold + 0.008 * grief.tremor),
                         -0.047 + 0.024 * grief.fold - 0.027 * grief.sway + 0.007 * grief.tremor,
-                        0.14 + 0.014 * grief.sway + 0.007 * grief.tremor,
+                        // The nose can sit 14 cm ahead of the head joint.
+                        // Leave room for the pad and the relaxed knuckles.
+                        0.14 + 0.40 * self.rest[wrist].distance(self.rest[wrist + 1])
+                            + 0.014 * grief.sway
+                            + 0.007 * grief.tremor,
                     ),
                     vec3(-side * 0.95, 0.71, 0.12),
                     vec3(side, 0., 0.),
@@ -584,9 +586,6 @@ impl Rig<'_> {
                 from.lerp(delta - hand * palm, amount) + vec3(side * 0.092, 0., 0.159) * arc;
             let pole = elbow.lerp(down, amount);
             let prior: [_; 9] = std::array::from_fn(|j| self.local[upper + j]);
-            let lower = self.chain(upper, forearm, reach, pole);
-            self.hinge_elbow(upper, lower);
-            let lower = self.local[upper] * self.local[upper + 1];
             // Going straight from fingers down to fingers up crosses the
             // quaternion half-turn as a walker swings the opposite arm.
             // Pass through a forward palm, applying head tilt near contact.
@@ -594,8 +593,7 @@ impl Rig<'_> {
             let lift = (old * self.local[wrist]).slerp(carry, amount);
             let aim = Quat::IDENTITY.slerp(tilt, amount * amount)
                 * lift.slerp(carry.slerp(guard, amount), amount);
-            let roll = lower.inverse() * aim;
-            self.turn_wrist(wrist, roll, 1.);
+            self.reach_hand(upper, reach + aim * palm, pole, aim);
             self.loose_hand(
                 wrist,
                 side,

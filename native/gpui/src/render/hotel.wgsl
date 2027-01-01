@@ -163,7 +163,7 @@ fn caught_satin(actor:u32,joint:u32,pos:vec3f,uv:vec2f)->vec3f {
     return pos+vec3f(.010+side*.031,.008+side*.026,.011+movement)*flap;
 }
 @vertex fn castShadow(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u)->@builtin(position) vec4f{
-    let j=ids+vec4u(actor*42u);
+    let j=ids+vec4u(actor*46u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     let p=vec4f((m*vec4f(caught_satin(actor,ids.x,pos,uv),1.)).xyz,1.);
     if shadow_camera.mode.x!=0u {return shadow_camera.vp*p;}
@@ -525,9 +525,9 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
 @vertex fn personStride(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
       @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Stride {
     let v=figure(actor,pos,normal,uv,weight,ids,open);
-    let j=ids+vec4u(actor*42u+64u*42u);
+    let j=ids+vec4u(actor*46u+64u*46u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    let i=ids+vec4u(actor*42u);
+    let i=ids+vec4u(actor*46u);
     let now=skin[i.x]*weight.x+skin[i.y]*weight.y+skin[i.z]*weight.z+skin[i.w]*weight.w;
     // Whatever else shapes the body this frame shaped it the last one too.
     let was=f.before*vec4f((m*vec4f(pos,1.)-now*vec4f(pos,1.)).xyz+v.p,1.);
@@ -559,7 +559,7 @@ fn folded(normal:vec3f)->vec2f {
 // Hip, knee, ankle and toe, from the shape the rig was made in.
 fn leg_line(person:u32,leg:u32,rest:array<vec3f,4>)->array<vec3f,4> {
     let side=vec3f(select(-1.,1.,leg==0u),1.,1.);
-    let bone=person*42u+27u+3u*leg;
+    let bone=person*46u+27u+3u*leg;
     return array<vec3f,4>((skin[bone]*vec4f(rest[0]*side,1.)).xyz,(skin[bone+1u]*vec4f(rest[1]*side,1.)).xyz,
         (skin[bone+2u]*vec4f(rest[2]*side,1.)).xyz,(skin[bone+2u]*vec4f(rest[3]*side,1.)).xyz);
 }
@@ -567,15 +567,15 @@ fn leg_line(person:u32,leg:u32,rest:array<vec3f,4>)->array<vec3f,4> {
 // collar, and an arm that the tool in hand already shows into its shoulder.
 const WEARER=63u;
 fn tucked(p:vec3f,weight:vec4f,ids:vec4u)->vec3f {
-    let head=dot(weight,select(vec4f(0.),vec4f(1.),(ids>=vec4u(25u) & ids<=vec4u(26u)) | ids>=vec4u(33u)));
-    let arm=dot(weight,select(vec4f(0.),vec4f(1.),ids>=vec4u(16u) & ids<=vec4u(24u)));
+    let head=dot(weight,select(vec4f(0.),vec4f(1.),(ids>=vec4u(25u) & ids<=vec4u(26u)) | (ids>=vec4u(33u) & ids<vec4u(42u))));
+    let arm=dot(weight,select(vec4f(0.),vec4f(1.),(ids>=vec4u(16u) & ids<=vec4u(24u)) | ids>=vec4u(44u)));
     let q=mix(p,f.collar.xyz,f.collar.w*smoothstep(0.,.6,head));
     return mix(q,f.shoulder.xyz,f.shoulder.w*smoothstep(0.,.6,arm));
 }
 // Her partner steps in between the folds of the gown. Let the satin give way
 // in front of his legs instead of closing over them.
 fn pressed(p:vec3f)->vec3f {
-    if all(skin[43][3].xyz==vec3f(0.)) {return p;}
+    if all(skin[46u+1u][3].xyz==vec3f(0.)) {return p;}
     var q=p;
     let axis=skin[39][3].xz;
     for(var leg=0u;leg<2u;leg++) {
@@ -615,7 +615,7 @@ fn pressed(p:vec3f)->vec3f {
     return q;
 }
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
-    let j=ids+vec4u(actor*42u);
+    let j=ids+vec4u(actor*46u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     let rest=caught_satin(actor,ids.x,pos,uv)+normal*own_bone(actor,uv)+expression(actor,pos,uv);
     var p=vec4f((m*vec4f(rest,1.)).xyz,1.);
@@ -665,7 +665,7 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
     if material==20. && uv.x>.77 {worn=dot(feeling(actor),vec2f(1.,-1.));}
     if material==25. || material==29. {
         // How much of this cloth moves with an arm tells a sleeve from a coat.
-        let arms=(ids>=vec4u(6u) & ids<=vec4u(14u)) | (ids>=vec4u(16u) & ids<=vec4u(24u));
+        let arms=(ids>=vec4u(6u) & ids<=vec4u(14u)) | (ids>=vec4u(16u) & ids<=vec4u(24u)) | ids>=vec4u(42u);
         worn=dot(weight,select(vec4f(0.),vec4f(1.),arms));
     }
     return Varying(f.vp*p,p.xyz,normalize((m*vec4f(facing,0.)).xyz),uv,vec4f(tone,cloth.tint.a),finish,pos,worn,fabric);
@@ -2104,7 +2104,7 @@ fn sequin(at:vec3f,n:vec3f,eye:vec3f,seed:vec2f,actor:u32,corner:vec2f)->Spark {
 @vertex fn coatGrain(@builtin(vertex_index) vertex:u32,@builtin(instance_index) actor:u32,
    @location(0) pos:vec3f, @location(1) normal:vec3f, @location(2) seed:vec2f,
    @location(3) weight:vec4f, @location(4) ids:vec4u)->Spark{
-    let j=ids+vec4u(actor*42u);
+    let j=ids+vec4u(actor*46u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
     let n=normalize((m*vec4f(normal,0.)).xyz);
     let surface=(m*vec4f(pos,1.)).xyz;

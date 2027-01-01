@@ -109,7 +109,7 @@ fn tailored(open:vec4f,actor:u32)->vec4f {
         vec2u(5u,6u),vec2u(15u,16u),vec2u(1u,27u),vec2u(1u,30u));
     let code=round(max(open.z,0.)*127.);
     let k=floor(code/15.);
-    let bones=bends[min(u32(k),7u)]+vec2u(actor*42u);
+    let bones=bends[min(u32(k),7u)]+vec2u(actor*46u);
     let a=skin[bones.x]; let b=skin[bones.y];
     // The trace of a rotation gives its angle.
     let turned=1.-.5*(dot(a[0].xyz,b[0].xyz)+dot(a[1].xyz,b[1].xyz)+dot(a[2].xyz,b[2].xyz)-1.);
@@ -251,7 +251,7 @@ fn own_bone(actor:u32,uv:vec2f)->f32 {
 }
 // Anger and fear, from `Motion::send_face`.
 fn feeling(actor:u32)->vec2f {
-    let brow=skin[actor*42u+35u];
+    let brow=skin[actor*46u+35u];
     return vec2f(brow[0].w,brow[1].w);
 }
 // Anger draws the inner ends of the brows down and together, fright lifts

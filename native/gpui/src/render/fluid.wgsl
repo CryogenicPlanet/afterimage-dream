@@ -116,13 +116,13 @@ fn weights(fx:vec3f)->array<vec3f,3> {
 }
 
 fn skinned(t:Target,frame:u32)->vec3f {
-    let j=unpack4xU8(t.joints)+vec4u(frame*42u);
+    let j=unpack4xU8(t.joints)+vec4u(frame*46u);
     let w=unpack4x8unorm(t.weights);
     let m=bones[j.x]*w.x+bones[j.y]*w.y+bones[j.z]*w.z+bones[j.w]*w.w;
     return (m*vec4f(t.rest,1.)).xyz/max(.001,w.x+w.y+w.z+w.w);
 }
 fn turned(t:Target,n:vec3f)->vec3f {
-    let j=unpack4xU8(t.joints)+vec4u(42u);
+    let j=unpack4xU8(t.joints)+vec4u(46u);
     let w=unpack4x8unorm(t.weights);
     let m=bones[j.x]*w.x+bones[j.y]*w.y+bones[j.z]*w.z+bones[j.w]*w.w;
     return normalize((m*vec4f(n,0.)).xyz);
