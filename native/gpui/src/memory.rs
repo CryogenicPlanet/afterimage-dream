@@ -364,6 +364,7 @@ impl Game {
             // Independent physics arena. Siblings can be at exactly the same
             // coordinates and still retain their original velocities and handles.
             let mut g = Box::new(Self::load_scene(self.dream.seed, set, None)?);
+            g.sandbox = self.sandbox;
             g.r.deadline = self.dives.seconds() * 30;
             g
         };

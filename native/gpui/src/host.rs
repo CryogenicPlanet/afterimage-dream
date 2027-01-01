@@ -27,6 +27,7 @@ const LEFT_MOUSE: &str = "mouse-left";
 
 pub struct Launch {
     pub frame: bool,
+    pub sandbox: bool,
     pub res: Resources,
     pub seed: u32,
     pub offline: bool,
@@ -158,10 +159,12 @@ impl Host {
         });
         match game {
             Ok(mut g) => {
-                if self.config.frame {
+                g.dives.loadout = crate::mastery::Loadout::from_career(&self.career);
+                if self.config.sandbox {
+                    g.select_sandbox();
+                } else if self.config.frame {
                     g.select_planting();
                 }
-                g.dives.loadout = crate::mastery::Loadout::from_career(&self.career);
                 g.automatic = !self.config.offline;
                 self.game = Some(g);
             }
@@ -1283,13 +1286,25 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
     );
     handle.update(cx, |s, _, _| s.allow_providers = false)?;
     redraw(cx)?;
-    press(cx, width * 0.62, height - 65. * scale)?;
+    press(cx, width * 0.50, height - 65. * scale)?;
     redraw(cx)?;
     let picked = handle.read(cx)?.game.as_ref().unwrap();
     ensure!(
         !picked.started && picked.dream.index == 2,
         "Mouse chose the wrong story or started it"
     );
+    key(cx, "s")?;
+    redraw(cx)?;
+    ensure!(
+        handle
+            .read(cx)?
+            .game
+            .as_ref()
+            .is_some_and(|g| !g.started && g.sandbox),
+        "S did not select Sandbox"
+    );
+    key(cx, "3")?;
+    redraw(cx)?;
     key(cx, "1")?;
     redraw(cx)?;
     press(cx, 200., 200.)?;

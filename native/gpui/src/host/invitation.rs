@@ -10,8 +10,12 @@ use crate::{
 };
 use gpui::{Div, linear_color_stop as stop, linear_gradient as fade, rgba};
 
+const SANDBOX_INTRO: &str = "No timer, no pursuit, no story progression. Shape the ballroom, fold the city, try the anamorphic lens, or dive freely into any guest’s dream.";
+
 fn selected(g: &Game) -> usize {
-    if g.frame.is_some() {
+    if g.sandbox {
+        MISSIONS.len() + 1
+    } else if g.frame.is_some() {
         MISSIONS.len()
     } else {
         g.dream.index
@@ -24,7 +28,8 @@ impl Host {
             return;
         }
         self.config.frame = slot == MISSIONS.len();
-        let seed = if self.config.frame {
+        self.config.sandbox = slot == MISSIONS.len() + 1;
+        let seed = if self.config.frame || self.config.sandbox {
             g.dream.seed
         } else {
             let n = MISSIONS.len() as u32;
@@ -44,11 +49,12 @@ impl Host {
             self.game.as_mut().unwrap().cycle_sedative();
             return true;
         }
-        let count = MISSIONS.len() + 1;
+        let count = MISSIONS.len() + 2;
         let slot = match key {
             "left" => (selected(g) + count - 1) % count,
             "right" => (selected(g) + 1) % count,
-            "f" if g.frame.is_none() => count - 1,
+            "f" if g.frame.is_none() => MISSIONS.len(),
+            "s" if !g.sandbox => MISSIONS.len() + 1,
             digit if digit.len() == 1 => match digit.parse::<usize>() {
                 Ok(i) if (1..=count).contains(&i) => i - 1,
                 _ => return false,
@@ -74,10 +80,14 @@ impl Host {
         let slot = selected(game);
         let scale = (w / 1240.).min(h / 802.).clamp(0.69, 1.28);
         let margin = hud::margin(w, h);
-        let intro = MISSIONS
-            .get(slot)
-            .map_or(SCRIPT.introduction.as_str(), |m| m.intro.as_str());
-        let layered = game.can_dive() || game.frame.is_some();
+        let intro = if game.sandbox {
+            SANDBOX_INTRO
+        } else {
+            MISSIONS
+                .get(slot)
+                .map_or(SCRIPT.introduction.as_str(), |m| m.intro.as_str())
+        };
+        let layered = !game.sandbox && (game.can_dive() || game.frame.is_some());
         let ready = game.ready_to_start();
         let dosage = game.dives.loadout;
         let unlocked = dosage.unlocked();
@@ -178,7 +188,12 @@ impl Host {
             )
             .when(layered, |i| i.child(preparation))
             .child(div().mt(px(22. * scale)).child(if ready {
-                row("↵", "enter", "Enter dream", 27. * scale.max(0.85), true)
+                let enter = if game.sandbox {
+                    "Enter sandbox"
+                } else {
+                    "Enter dream"
+                };
+                row("↵", "enter", enter, 27. * scale.max(0.85), true)
                     .child(mark())
                     .into_any_element()
             } else if unlocked == Sedative::Light {
@@ -198,7 +213,7 @@ impl Host {
         for (i, name) in MISSIONS
             .iter()
             .map(|m| m.title.as_str())
-            .chain([SCRIPT.title.as_str()])
+            .chain([SCRIPT.title.as_str(), "Sandbox"])
             .enumerate()
         {
             let active = i == slot;

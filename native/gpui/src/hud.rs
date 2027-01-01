@@ -827,7 +827,7 @@ pub(crate) fn overlay(
     } else {
         MUTED
     };
-    let low_memory_time = g.set.memory.is_some() && g.frame.is_none() && secs <= 15;
+    let low_memory_time = !g.sandbox && g.set.memory.is_some() && g.frame.is_none() && secs <= 15;
     let time_ink = if low_memory_time && secs <= 5 {
         WARN
     } else if low_memory_time {
@@ -835,7 +835,9 @@ pub(crate) fn overlay(
     } else {
         CREAM
     };
-    let time = if g.frame.is_some() {
+    let time = if g.sandbox {
+        "Sandbox".into()
+    } else if g.frame.is_some() {
         g.station_label().unwrap_or_else(|| match g.set.depth {
             Depth::Hotel => "I".into(),
             _ => "III".into(),
@@ -893,6 +895,8 @@ pub(crate) fn overlay(
         } else {
             "R   Wake     N   Notes"
         })
+    } else if g.sandbox {
+        Some("Tab   Architect     G   Graphics & Lens     F   Enter a dream")
     } else if g.can_dive() {
         Some(if g.notes.len() >= 2 {
             "F   Enter a dream     N   Extract / Notes"

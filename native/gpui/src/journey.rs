@@ -148,7 +148,9 @@ impl Game {
         self.set.depth == Depth::Platform && i == slot(&SCRIPT.helper)
     }
     pub fn title(&self) -> &str {
-        if self.frame.is_some() {
+        if self.sandbox {
+            "Sandbox"
+        } else if self.frame.is_some() {
             &SCRIPT.title
         } else {
             &self.dream.mission().title
@@ -156,6 +158,19 @@ impl Game {
     }
     pub fn avoids_portrait(&self, id: usize) -> bool {
         self.contract().is_some_and(|c| c.idea().is_none()) && id == slot(&SCRIPT.subject)
+    }
+    pub fn select_sandbox(&mut self) {
+        assert_eq!(self.set.depth, Depth::Hotel);
+        self.sandbox = true;
+        self.frame = None;
+        self.r.deadline = 86400 * 30;
+        self.dives.loadout = crate::mastery::Loadout::staged(2);
+        self.latest = "Free dream — no timer, no pursuit, no story progression.".into();
+        self.say(
+            "Sandbox   /   The Grand Ballroom\nPress Tab to shape the dream, G for Graphics & Anamorphic Lens, F to dive into any guest’s dream.",
+            8.,
+        );
+        self.record("Contract", "Sandbox");
     }
     pub fn select_planting(&mut self) {
         assert_eq!(self.set.depth, Depth::Hotel);
@@ -184,6 +199,9 @@ impl Game {
             } else {
                 &world.room.objective
             };
+        }
+        if self.sandbox {
+            return "Free dream";
         }
         if let Some(c) = self.contract() {
             c.goal(&SCRIPT)

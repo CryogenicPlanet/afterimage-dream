@@ -270,6 +270,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood, groups: &[Vec2]) -> [Pe
 
 pub struct Game {
     pub frame: Option<Box<Journey>>,
+    pub sandbox: bool,
     pub dives: crate::memory::Dives,
     pub set: Set,
     pub dream: Dream,
@@ -423,6 +424,7 @@ impl Game {
         let mut game = Self {
             set,
             frame: None,
+            sandbox: false,
             dives: Default::default(),
             dream,
             crossings: 0,
@@ -674,7 +676,7 @@ impl Game {
         camera.pitch = (camera.pitch - dy * scale).clamp(-1.35, 1.35);
     }
     pub fn answer(&mut self, i: usize) {
-        if self.frame.is_some() || self.set.memory.is_some() {
+        if self.sandbox || self.frame.is_some() || self.set.memory.is_some() {
             return;
         }
         if self.time() < self.guess_at || !(2..=5).contains(&i) || self.r.outcome != 0 {
@@ -738,7 +740,7 @@ impl Game {
         format!("{tag}  /  {}", NAMES[self.dream.answer])
     }
     pub fn blood(&mut self, event: i32) {
-        if self.r.outcome != 0 {
+        if self.sandbox || self.r.outcome != 0 {
             return;
         }
         let previous = self.r.tension;
@@ -1606,7 +1608,7 @@ impl Game {
     }
     fn simulate(&mut self) {
         self.step_no += 1;
-        if self.step_no.is_multiple_of(2) {
+        if self.step_no.is_multiple_of(2) && !self.sandbox {
             self.blood(0);
             if self.r.outcome == 0 {
                 self.check_clock_warnings();
@@ -2087,5 +2089,35 @@ mod story_tests {
             g.sounds_since(before_15)
                 .any(|e| e.kind == SoundKind::Rattle)
         );
+    }
+
+    #[test]
+    fn sandbox_mode_has_no_timer_pursuit_or_story_ending_and_fold_keeps_camera_in_place() {
+        let mut g = Game::new(1737324).unwrap();
+        g.select_sandbox();
+        g.start();
+        assert!(g.sandbox);
+        assert_eq!(g.title(), "Sandbox");
+        assert_eq!(g.goal(), "Free dream");
+        assert_eq!(g.dives.limit(), 3);
+
+        // Clock never advances, tension never climbs, accusations never end sandbox.
+        g.advance(2.0);
+        assert_eq!(g.r.ticks, 0);
+        assert_eq!(g.r.outcome, 0);
+        g.blood(90);
+        assert_eq!(g.r.tension, 0);
+        assert!(!g.hunted());
+        g.answer(g.dream.answer);
+        assert_eq!(g.r.outcome, 0);
+
+        // Folding the city keeps the player's camera where they stand (no roam teleport).
+        let before_pos = g.camera.p;
+        g.quick_effect("fold the city")
+            .expect("fold quick effect")
+            .expect("fold succeeds");
+        assert!(g.mood.environment.fold.is_some());
+        assert!(g.excursion.is_none());
+        assert_eq!(g.camera.p, before_pos);
     }
 }

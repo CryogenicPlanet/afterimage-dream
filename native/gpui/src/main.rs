@@ -175,8 +175,8 @@ Offline checks
                 .next()
                 .filter(|s| !s.starts_with("--"))
                 .with_context(|| format!("Missing value for {key}"))?,
-            "--offline" | "--portable" | "--bench" | "--bench-edits" | "--frame" | "--raw"
-            | "--anamorphic" => String::new(),
+            "--offline" | "--portable" | "--bench" | "--bench-edits" | "--frame" | "--sandbox"
+            | "--raw" | "--anamorphic" => String::new(),
             _ => anyhow::bail!("Unknown option {key}. Use --help for options."),
         };
         ensure!(
@@ -370,6 +370,7 @@ Offline checks
     host::launch(host::Launch {
         models,
         frame: has("--frame"),
+        sandbox: has("--sandbox"),
         res,
         seed,
         offline: has("--offline") || smoke.is_some(),
