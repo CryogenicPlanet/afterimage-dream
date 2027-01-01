@@ -907,7 +907,8 @@ fn room_smoke_veil(eye:vec3f,hit_p:vec3f,smoke:f32,frag_xy:vec2f)->vec4f {
         let wisp=smoke_wisp(pos,camera.eye_time.w);
         let rel_y=pos.y-floor_y;
         let layer=mix(.38,1.35,smoothstep(.15,2.4,rel_y))*(1.-.18*smoothstep(6.2,9.5,rel_y));
-        let sigma=smoke*(.014+.21*wisp*wisp)*layer;
+        // Only the room holds smoke. Outside, a storm has the haze of the sky.
+        let sigma=smoke*(.014+.21*wisp*wisp)*layer*in_box;
         let step_tr=exp(-sigma*step_len);
         let lit=e*(.32*camera.weather.x)+ambient*(.45+1.15*wisp);
         scat+=tr*lit*(1.-step_tr);
